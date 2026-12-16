@@ -1235,6 +1235,38 @@ int thread_kernel_selftest(void) {
     ownership_probe.blocked_syscall = 0;
 
     /*
+     * Exercise both cancellation outcomes against a real initialized IPC
+     * channel. A missing waiter registration must preserve the pin and
+     * syscall metadata; once the exact waiter edge exists, cleanup must
+     * remove it and release precisely the retained channel reference.
+     */
+    static struct pros_ipc_channel ownership_channel;
+    static struct pros_thread registered_waiter_probe;
+    if (ipc_channel_init(&ownership_channel) != PROSENJIT_IPC_OK ||
+        object_retain(&ownership_channel.object) != 0)
+        return -8;
+    registered_waiter_probe = (struct pros_thread){0};
+    registered_waiter_probe.wait_channel = &ownership_channel;
+    registered_waiter_probe.blocked_object = &ownership_channel.object;
+    registered_waiter_probe.blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
+    if (thread_cancel_wait_ownership(&registered_waiter_probe) == 0 ||
+        registered_waiter_probe.wait_channel != &ownership_channel ||
+        registered_waiter_probe.blocked_object != &ownership_channel.object ||
+        registered_waiter_probe.blocked_syscall != PROSENJIT_SYS_IPC_RECEIVE ||
+        __atomic_load_n(&ownership_channel.object.refcount, __ATOMIC_ACQUIRE) != 2u)
+        return -8;
+    ownership_channel.waiters[0] = &registered_waiter_probe;
+    ownership_channel.waiter_count = 1u;
+    if (thread_cancel_wait_ownership(&registered_waiter_probe) != 0 ||
+        ownership_channel.waiter_count != 0u ||
+        ownership_channel.waiters[0] != 0 ||
+        registered_waiter_probe.wait_channel != 0 ||
+        registered_waiter_probe.blocked_object != 0 ||
+        registered_waiter_probe.blocked_syscall != 0 ||
+        __atomic_load_n(&ownership_channel.object.refcount, __ATOMIC_ACQUIRE) != 1u)
+        return -8;
+
+    /*
      * Exercise the current-process teardown path with a synthetic owned
      * thread. Publish its stack as RSP0, terminate it, and verify that the
      * bootstrap stack is restored before the thread stack can be reaped.
