@@ -21,6 +21,8 @@ enum pros_security_level {
 
 struct pros_vfs_vnode;
 struct pros_vfs_mount;
+struct pros_vfs_file;
+struct pros_vfs_dir;
 
 struct pros_process {
     struct pros_object object;
