@@ -16,10 +16,14 @@
 #define PROS_OBJECT_SOCKET PROSENJIT_OBJECT_SOCKET
 #define PROS_OBJECT_IPC PROSENJIT_OBJECT_IPC
 
+struct pros_object;
+typedef void (*pros_object_destroy_fn)(struct pros_object *object);
+
 struct pros_object {
     uint16_t type;
     uint16_t reserved;
     uint32_t refcount;
+    pros_object_destroy_fn destroy;
 };
 
 struct pros_handle_entry {
@@ -34,6 +38,10 @@ struct pros_handle_table {
 };
 
 void object_init(struct pros_object *object, uint16_t type);
+/* Install once, before publishing the object through any handle table. */
+int object_set_destructor(struct pros_object *object,
+                          pros_object_destroy_fn destroy);
+int object_lifetime_selftest(void);
 int object_retain(struct pros_object *object);
 int object_release(struct pros_object *object);
 

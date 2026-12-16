@@ -22,6 +22,16 @@ void object_init(struct pros_object *object, uint16_t type) {
     object->type = type;
     object->reserved = 0;
     object->refcount = 1;
+    object->destroy = 0;
+}
+
+int object_set_destructor(struct pros_object *object,
+                          pros_object_destroy_fn destroy) {
+    if (!object || object->type == PROS_OBJECT_NONE ||
+        object->refcount != 1 || !destroy || object->destroy)
+        return -1;
+    object->destroy = destroy;
+    return 0;
 }
 
 int object_retain(struct pros_object *object) {
@@ -34,7 +44,12 @@ int object_retain(struct pros_object *object) {
 int object_release(struct pros_object *object) {
     if (!object || object->refcount == 0) return -1;
     --object->refcount;
-    if (object->refcount == 0) object->type = PROS_OBJECT_NONE;
+    if (object->refcount == 0) {
+        pros_object_destroy_fn destroy = object->destroy;
+        object->type = PROS_OBJECT_NONE;
+        object->destroy = 0;
+        if (destroy) destroy(object);
+    }
     return 0;
 }
 
@@ -228,4 +243,43 @@ uint64_t handle_transfer_move(struct pros_handle_table *source_table,
     }
 
     return target_handle;
+}
+
+
+/* Destructor callback runs exactly once when the final owned reference drops. */
+static uint32_t object_selftest_destroy_count;
+
+static void object_selftest_destroy(struct pros_object *object)
+{
+    if (object && object->type == PROS_OBJECT_NONE)
+        ++object_selftest_destroy_count;
+}
+
+int object_lifetime_selftest(void)
+{
+    struct pros_object object;
+    struct pros_handle_table handles;
+    uint64_t handle;
+
+    object_selftest_destroy_count = 0u;
+    object_init(&object, PROS_OBJECT_FILE);
+    handle_table_init(&handles);
+    if (object_set_destructor(&object, object_selftest_destroy) != 0)
+        return -1;
+    handle = handle_alloc(&handles, &object, PROSENJIT_CAP_READ);
+    if (handle == PROSENJIT_HANDLE_INVALID || object.refcount != 2u)
+        return -2;
+
+    /* Drop the creator's reference; the published handle owns the last one. */
+    if (object_release(&object) != 0 || object.refcount != 1u ||
+        object_selftest_destroy_count != 0u)
+        return -3;
+    if (handle_close(&handles, handle) != 0 ||
+        object_selftest_destroy_count != 1u ||
+        object.type != PROS_OBJECT_NONE || object.destroy != 0)
+        return -4;
+    if (handle_close(&handles, handle) == 0 ||
+        object_selftest_destroy_count != 1u)
+        return -5;
+    return 0;
 }
