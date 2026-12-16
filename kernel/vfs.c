@@ -1140,7 +1140,7 @@ int vfs_vnode_get(struct pros_vfs_vnode *vnode)
 {
     uint32_t count;
 
-    if (!vnode || !vnode->initialized)
+    if (!vnode || !vnode->initialized || !vnode->ops)
         return PROS_VFS_EINVAL;
 
     count = __atomic_load_n(&vnode->refcount, __ATOMIC_ACQUIRE);
@@ -2563,6 +2563,19 @@ static int vfs_vnode_api_selftest(void)
         return -1013;
     }
     __atomic_store_n(&hello_node.refcount, 1u, __ATOMIC_RELEASE);
+
+    /* Missing provider operations must not consume the final vnode reference. */
+    {
+        const struct pros_vfs_vnode_ops *saved_ops = hello_node.ops;
+        uint32_t saved_refs = __atomic_load_n(&hello_node.refcount, __ATOMIC_ACQUIRE);
+        hello_node.ops = 0;
+        if (vfs_vnode_put(&hello_node) != PROS_VFS_EINVAL ||
+            __atomic_load_n(&hello_node.refcount, __ATOMIC_ACQUIRE) != saved_refs) {
+            hello_node.ops = saved_ops;
+            return -1014;
+        }
+        hello_node.ops = saved_ops;
+    }
 
     /*
      * Permission metadata is inode-derived and unknown metadata denies

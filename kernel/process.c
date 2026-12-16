@@ -193,7 +193,7 @@ static int process_release_resources(struct pros_process *process) {
         handle_table_validate(&process->handles, PROSENJIT_CAP_RIGHTS_ALL) != 0 ||
         address_space_can_destroy(&process->address_space) != 0 ||
         (process->root_vnode &&
-         (!process->root_vnode->initialized ||
+         (!process->root_vnode->initialized || !process->root_vnode->ops ||
           __atomic_load_n(&process->root_vnode->refcount, __ATOMIC_ACQUIRE) == 0u)))
         return -1;
 
