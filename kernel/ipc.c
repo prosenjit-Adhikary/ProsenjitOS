@@ -66,13 +66,14 @@ static int ipc_messages_valid_locked(const struct pros_ipc_channel *channel) {
 }
 
 static int ipc_channel_valid(const struct pros_ipc_channel *channel) {
+    /*
+     * Only inspect immutable/object-lifetime metadata before taking the
+     * channel lock. Ring indices, counts, and waiter metadata are mutable
+     * channel state and are validated by the locked integrity helpers.
+     */
     return channel &&
            channel->object.type == PROS_OBJECT_IPC &&
-           __atomic_load_n(&channel->object.refcount, __ATOMIC_ACQUIRE) != 0u &&
-           channel->head < PROSENJIT_IPC_CAPACITY &&
-           channel->tail < PROSENJIT_IPC_CAPACITY &&
-           channel->count <= PROSENJIT_IPC_CAPACITY &&
-           channel->waiter_count <= PROSENJIT_IPC_CAPACITY;
+           __atomic_load_n(&channel->object.refcount, __ATOMIC_ACQUIRE) != 0u;
 }
 
 int ipc_channel_init(struct pros_ipc_channel *channel) {
