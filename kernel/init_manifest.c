@@ -303,8 +303,12 @@ int pros_init_authorization_consume(struct pros_init_authorization *a,
         pros_sha256(image, length, digest);
         valid = init_auth_equal(digest, copy.digest, PROS_FILE_SHA256_BYTES);
     }
-    /* The registry reference is released only after the record is detached. */
-    if (copy.target_process)
+    /*
+     * On success, transfer the registry-held process reference to the
+     * authorized ELF-loader caller. It must release the reference only after
+     * the loader has finished touching the process object.
+     */
+    if (copy.target_process && !valid)
         (void)object_release((struct pros_object *)&copy.target_process->object);
     return valid;
 }

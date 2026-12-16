@@ -681,7 +681,16 @@ int pros_elf_load_init_authorized(
     struct pros_init_authorization *authorization,
     struct pros_elf_load_result *result)
 {
-    if (!pros_init_authorization_consume(authorization, process, image, size))
+    if (!process ||
+        !pros_init_authorization_consume(authorization, process, image, size))
         return PROS_ELF_EPERM;
-    return pros_elf_load(process, image, size, result);
+
+    /*
+     * Consume transfers the authorization registry's process reference here.
+     * Keep the object pinned across every process access in pros_elf_load(),
+     * then release it on both success and failure.
+     */
+    int rc = pros_elf_load(process, image, size, result);
+    (void)object_release(&process->object);
+    return rc;
 }

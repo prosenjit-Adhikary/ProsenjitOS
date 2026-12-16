@@ -81,6 +81,11 @@ int pros_init_manifest_authorize(
     const struct pros_init_manifest *manifest, struct pros_process *target_process,
     const uint8_t *image, uint64_t image_length,
     struct pros_init_authorization *authorization);
+/*
+ * On success, transfers the registry-held process reference to the caller.
+ * The caller must object_release(&target_process->object) after its protected
+ * operation (currently the authorized ELF load) has completely returned.
+ */
 int pros_init_authorization_consume(
     struct pros_init_authorization *authorization,
     const struct pros_process *target_process,
