@@ -391,15 +391,21 @@ int thread_process_termination_preflight(const struct pros_process *process) {
             __atomic_load_n(&thread->blocked_object->refcount,
                             __ATOMIC_ACQUIRE) == 0u)
             return -1;
-        /* A blocked IPC thread owns a retained channel pin and one
-         * registration. Verify both before termination mutates any thread. */
-        if (thread->wait_channel &&
-            (!thread->blocked_object ||
+        /*
+         * The retained object pin and waiter registration are one ownership
+         * edge. Reject either half being absent: otherwise termination could
+         * release the pin while leaving a stale thread pointer in a channel.
+         */
+        if (thread->blocked_object &&
+            (!thread->wait_channel ||
              (void *)thread->blocked_object != thread->wait_channel ||
              thread->blocked_object->type != PROS_OBJECT_IPC ||
+             thread->blocked_syscall != PROSENJIT_SYS_IPC_RECEIVE ||
              ipc_channel_has_waiter(
                  (struct pros_ipc_channel *)thread->wait_channel, thread) !=
                  PROSENJIT_IPC_OK))
+            return -1;
+        if (thread->wait_channel && !thread->blocked_object)
             return -1;
     }
     return 0;

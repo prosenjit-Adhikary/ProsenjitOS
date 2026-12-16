@@ -313,6 +313,18 @@ grep -Fq 'object_release(thread->blocked_object)' "$THREAD_C" || {
     echo "thread termination/reap does not release its retained IPC object" >&2
     exit 1
 }
+grep -Fq '!thread->wait_channel' "$THREAD_C" || {
+    echo "IPC teardown does not reject an orphaned retained-object pin" >&2
+    exit 1
+}
+grep -Fq 'thread->blocked_syscall != PROSENJIT_SYS_IPC_RECEIVE' "$THREAD_C" || {
+    echo "IPC teardown does not validate blocked syscall ownership" >&2
+    exit 1
+}
+grep -Fq 'IPC orphan waiter metadata preflight regression passed' "$KERNEL_C" || {
+    echo "runtime IPC orphan-waiter metadata regression is missing" >&2
+    exit 1
+}
 grep -Fq 'int handle_acquire(' "$OBJECT_C" || {
     echo "synchronized handle acquire API is missing" >&2
     exit 1

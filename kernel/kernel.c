@@ -1239,6 +1239,34 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         ipc_exit_thread.wait_channel = &ipc_exit_channel;
         ipc_exit_thread.blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
 
+        /*
+         * A lost wait_channel pointer must not let teardown drop the retained
+         * pin while the channel still contains this thread's waiter entry.
+         */
+        ipc_exit_thread.wait_channel = 0;
+        if (process_exit(&ipc_exit_process, 20) == 0 ||
+            ipc_exit_process.state != PROS_PROCESS_READY ||
+            ipc_exit_thread.state != PROS_THREAD_BLOCKED ||
+            ipc_exit_thread.blocked_object != &ipc_exit_channel.object ||
+            ipc_exit_channel.waiter_count != 0u ||
+            __atomic_load_n(&ipc_exit_channel.object.refcount, __ATOMIC_ACQUIRE) != 2u) {
+            serial_write("ProsenjitOS: ERROR IPC orphan waiter metadata preflight was destructive\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        ipc_exit_thread.wait_channel = &ipc_exit_channel;
+        serial_write("ProsenjitOS: IPC orphan waiter metadata preflight regression passed\\n");
+
+        /* A blocked receive pin must retain its matching syscall identity. */
+        ipc_exit_thread.blocked_syscall = 0u;
+        if (process_exit(&ipc_exit_process, 19) == 0 ||
+            ipc_exit_thread.wait_channel != &ipc_exit_channel ||
+            ipc_exit_thread.blocked_object != &ipc_exit_channel.object ||
+            __atomic_load_n(&ipc_exit_channel.object.refcount, __ATOMIC_ACQUIRE) != 2u) {
+            serial_write("ProsenjitOS: ERROR IPC blocked-syscall ownership preflight failed\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        ipc_exit_thread.blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
+
         /* Missing channel registration must reject exit before any mutation. */
         uint32_t ipc_exit_original_state = ipc_exit_process.state;
         if (process_exit(&ipc_exit_process, 21) == 0 ||
