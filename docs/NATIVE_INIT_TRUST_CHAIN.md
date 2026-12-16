@@ -172,12 +172,13 @@ Keep generic metadata admission separate from cryptographic admission.
 - The init loader discards caller trust metadata and quarantines `/init`.
 - A bounded fixed-width v1 manifest parser, image-digest binding helper, and
   domain-separated signature-message builder now exist and are built/tested.
-  They validate structure and bind image bytes, but do not verify signatures
-  or authorize a signer.
+  `pros_init_manifest_verify()` additionally checks the complete image digest,
+  resolves a purpose-authorized key from the kernel trust store, and verifies
+  the Ed25519 signature. Parsing alone remains non-authoritative.
 - A kernel-owned trust-store lookup API now exists with purpose, enabled, and
   revoked-state handling. Its production table contains zero keys and a
   sentinel only; unknown IDs fail closed. No production trust anchor is
-  provisioned, 
+  provisioned.
 - `pros_init_manifest_verify()` reparses canonical bytes, checks the full image
   digest and size, resolves the key only from the kernel trust store, and runs
   domain-separated Ed25519 verification. Host tests cover digest mismatch and

@@ -71,10 +71,9 @@ int pros_init_load(struct pros_vfs_mount *mount,
      * The caller-supplied metadata is deliberately not an execution trust
      * authority. In particular, local_trusted, reputation, provenance, and
      * signature booleans must not turn an initramfs file into trusted code.
-     * Until a production trust root and signed init manifest are installed,
-     * /init has no cryptographic evidence and must be quarantined fail-closed.
-     * A future signed-manifest path will call the dedicated signed admission
-     * API after verifying the manifest against an immutable trust root.
+     * The manifest verifier and one-time authorization API exist, but this
+     * boot handoff does not yet provide a signed /init manifest. Therefore
+     * /init has no cryptographic evidence and must remain quarantined.
      */
     (void)metadata;
     init_metadata.format_valid = 1u;
