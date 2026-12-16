@@ -94,8 +94,18 @@ int pros_file_admission_evaluate_signed(
     input.metadata.provenance_known = 0u;
 
     if (signature_result != PROS_SIGNATURE_RESULT_VALID) {
-        input.metadata.signature_present = 1u;
+        /*
+         * The generic metadata-only admission boundary deliberately strips
+         * signature flags because callers cannot assert cryptographic facts.
+         * Preserve the verifier's negative result as restrictive reputation
+         * evidence so that this verified failure cannot be erased by that
+         * boundary. Explicit denial/malicious evidence remains stronger.
+         */
+        input.metadata.signature_present = 0u;
         input.metadata.signature_valid = 0u;
+        if (!input.metadata.local_denied &&
+            input.metadata.reputation != PROS_FILE_REPUTATION_MALICIOUS)
+            input.metadata.reputation = PROS_FILE_REPUTATION_SUSPICIOUS;
     }
 
     return pros_file_admission_evaluate(&input, record);
