@@ -1445,9 +1445,37 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR duplicate IPC waiter queue was mutated\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    /* A stale nonzero tail slot is also corruption, not an extra waiter. */
+    /* A null hole inside waiter_count must not be mistaken for a valid queue. */
     ipc_wait_test.waiters[1] = 0;
+    ipc_wait_test.waiter_count = 2u;
+    if (ipc_channel_has_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EINVAL ||
+        ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EINVAL ||
+        ipc_channel_send(&ipc_wait_test, wait_message, sizeof(wait_message)) != PROSENJIT_IPC_EINVAL ||
+        ipc_channel_wait(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EINVAL ||
+        ipc_wait_test.waiter_count != 2u ||
+        ipc_wait_test.waiters[0] != &init_thread ||
+        ipc_wait_test.waiters[1] != 0 ||
+        thread_state(&init_thread) != PROS_THREAD_BLOCKED) {
+        serial_write("ProsenjitOS: ERROR null IPC waiter slot was accepted\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    /* A count beyond capacity must be rejected before indexing the waiter array. */
+    ipc_wait_test.waiter_count = PROSENJIT_IPC_CAPACITY + 1u;
+    if (ipc_channel_has_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EINVAL ||
+        ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EINVAL ||
+        ipc_channel_send(&ipc_wait_test, wait_message, sizeof(wait_message)) != PROSENJIT_IPC_EINVAL ||
+        ipc_channel_wait(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EINVAL ||
+        ipc_channel_wake_one(&ipc_wait_test) != PROSENJIT_IPC_EINVAL ||
+        ipc_wait_test.waiter_count != PROSENJIT_IPC_CAPACITY + 1u ||
+        ipc_wait_test.waiters[0] != &init_thread ||
+        thread_state(&init_thread) != PROS_THREAD_BLOCKED) {
+        serial_write("ProsenjitOS: ERROR oversized IPC waiter count was accepted\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
     ipc_wait_test.waiter_count = 1u;
+
+    /* A stale nonzero tail slot is also corruption, not an extra waiter. */
     ipc_wait_test.waiters[PROSENJIT_IPC_CAPACITY - 1u] = &init_thread;
     if (ipc_channel_has_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EINVAL ||
         ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EINVAL ||
