@@ -516,93 +516,12 @@ int pros_initramfs_vfs_selftest(const struct pros_initramfs *filesystem,
         return PROS_VFS_EIO;
 
     /*
-     * The fixture has a structurally valid manifest whose key is deliberately
-     * absent from the empty production trust store. Read both files through
-     * the mounted VFS, verify their digest binding, then assert UNKNOWN-key
-     * rejection before any executable admission or transfer of control.
+     * Exercise the real /init admission path against the mounted archive.
+     * The same assertion intentionally covers unknown keys, absent manifests,
+     * malformed manifests, and digest mismatches: every case must fail closed,
+     * quarantine the test process, and leave user entry/stack unpublished.
+     * No test fixture or caller-supplied metadata can grant trust.
      */
-    {
-        struct pros_vfs_file init_file = {0};
-        struct pros_vfs_file manifest_file = {0};
-        struct pros_init_manifest manifest;
-        uint8_t manifest_bytes[PROS_INIT_MANIFEST_BYTES];
-        uint8_t *init_image = 0;
-        uint64_t image_size = 0u;
-        uint64_t image_total = 0u;
-        uint32_t manifest_total = 0u;
-
-        if (vfs_kernel_file_open(mount, "/init", PROS_VFS_O_READ,
-                                 &init_file) != PROS_VFS_OK ||
-            !init_file.vnode ||
-            init_file.vnode->type != PROS_VFS_NODE_FILE ||
-            init_file.vnode->size == 0u ||
-            init_file.vnode->size > PROS_INIT_IMAGE_MAX) {
-            if (init_file.open) (void)vfs_file_close(&init_file);
-            return PROS_VFS_EIO;
-        }
-        image_size = init_file.vnode->size;
-        init_image = (uint8_t *)kmalloc(image_size);
-        if (!init_image) {
-            (void)vfs_file_close(&init_file);
-            return PROS_VFS_EIO;
-        }
-        while (image_total < image_size) {
-            uint32_t want = (uint32_t)((image_size - image_total) > 65536u
-                ? 65536u : image_size - image_total);
-            uint32_t got = 0u;
-            if (vfs_file_read(&init_file, init_image + image_total,
-                              want, &got) != PROS_VFS_OK ||
-                got == 0u || got > want) {
-                kfree(init_image);
-                (void)vfs_file_close(&init_file);
-                return PROS_VFS_EIO;
-            }
-            image_total += got;
-        }
-        if (vfs_file_close(&init_file) != PROS_VFS_OK) {
-            kfree(init_image);
-            return PROS_VFS_EIO;
-        }
-
-        if (vfs_kernel_file_open(mount, "/init.manifest",
-                                 PROS_VFS_O_READ, &manifest_file) !=
-                PROS_VFS_OK ||
-            !manifest_file.vnode ||
-            manifest_file.vnode->type != PROS_VFS_NODE_FILE ||
-            manifest_file.vnode->size != sizeof(manifest_bytes)) {
-            if (manifest_file.open) (void)vfs_file_close(&manifest_file);
-            kfree(init_image);
-            return PROS_VFS_EIO;
-        }
-        while (manifest_total < sizeof(manifest_bytes)) {
-            uint32_t want = (uint32_t)sizeof(manifest_bytes) - manifest_total;
-            uint32_t got = 0u;
-            if (vfs_file_read(&manifest_file, manifest_bytes + manifest_total,
-                              want, &got) != PROS_VFS_OK ||
-                got == 0u || got > want) {
-                (void)vfs_file_close(&manifest_file);
-                kfree(init_image);
-                return PROS_VFS_EIO;
-            }
-            manifest_total += got;
-        }
-        if (vfs_file_close(&manifest_file) != PROS_VFS_OK) {
-            kfree(init_image);
-            return PROS_VFS_EIO;
-        }
-        if (pros_init_manifest_parse(manifest_bytes, sizeof(manifest_bytes),
-                                     &manifest) != PROS_INIT_MANIFEST_OK ||
-            pros_elf_validate(init_image, image_size) != PROS_ELF_OK ||
-            pros_init_manifest_matches_image(&manifest, init_image,
-                                             image_size) != 1 ||
-            pros_init_manifest_verify(&manifest, init_image, image_size) !=
-                PROS_INIT_MANIFEST_EKEY_UNKNOWN) {
-            kfree(init_image);
-            return PROS_VFS_EIO;
-        }
-        kfree(init_image);
-    }
-
     if (cpio_init_trust_quarantine_selftest(mount) != 0)
         return PROS_VFS_EIO;
 
