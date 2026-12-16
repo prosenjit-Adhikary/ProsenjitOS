@@ -28,7 +28,8 @@ static int ipc_channel_valid(const struct pros_ipc_channel *channel) {
            __atomic_load_n(&channel->object.refcount, __ATOMIC_ACQUIRE) != 0u &&
            channel->head < PROSENJIT_IPC_CAPACITY &&
            channel->tail < PROSENJIT_IPC_CAPACITY &&
-           channel->count <= PROSENJIT_IPC_CAPACITY;
+           channel->count <= PROSENJIT_IPC_CAPACITY &&
+           channel->waiter_count <= PROSENJIT_IPC_CAPACITY;
 }
 
 int ipc_channel_init(struct pros_ipc_channel *channel) {
@@ -171,6 +172,22 @@ int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
     }
     ipc_unlock(channel, irq_flags);
     return PROSENJIT_IPC_EEMPTY;
+}
+
+int ipc_channel_has_waiter(struct pros_ipc_channel *channel,
+                           struct pros_thread *thread) {
+    if (!ipc_channel_valid(channel) || !thread)
+        return PROSENJIT_IPC_EINVAL;
+    uint64_t irq_flags = ipc_lock(channel);
+    int found = 0;
+    for (uint32_t i = 0; i < channel->waiter_count; ++i) {
+        if (channel->waiters[i] == thread) {
+            found = 1;
+            break;
+        }
+    }
+    ipc_unlock(channel, irq_flags);
+    return found ? PROSENJIT_IPC_OK : PROSENJIT_IPC_EEMPTY;
 }
 
 int ipc_channel_wake_one(struct pros_ipc_channel *channel) {

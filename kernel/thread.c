@@ -385,10 +385,21 @@ int thread_process_termination_preflight(const struct pros_process *process) {
     if (!process) return -1;
     for (struct pros_thread *thread = thread_registry; thread;
          thread = thread->registry_next) {
-        if (thread->process != process || !thread->blocked_object)
+        if (thread->process != process)
             continue;
-        if (__atomic_load_n(&thread->blocked_object->refcount,
+        if (thread->blocked_object &&
+            __atomic_load_n(&thread->blocked_object->refcount,
                             __ATOMIC_ACQUIRE) == 0u)
+            return -1;
+        /* A blocked IPC thread owns a retained channel pin and one
+         * registration. Verify both before termination mutates any thread. */
+        if (thread->wait_channel &&
+            (!thread->blocked_object ||
+             (void *)thread->blocked_object != thread->wait_channel ||
+             thread->blocked_object->type != PROS_OBJECT_IPC ||
+             ipc_channel_has_waiter(
+                 (struct pros_ipc_channel *)thread->wait_channel, thread) !=
+                 PROSENJIT_IPC_OK))
             return -1;
     }
     return 0;
