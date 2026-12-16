@@ -80,11 +80,23 @@ int main(void)
             &parsed, message, sizeof(message), &message_length) !=
         PROS_INIT_MANIFEST_OK)
         return 5;
-    if (message_length != PROS_INIT_MANIFEST_SIGNATURE_MESSAGE_MAX ||
-        message[message_length - PROS_INIT_MANIFEST_SIGNATURE_OFFSET - 1u] !=
-            bytes[PROS_INIT_MANIFEST_SIGNATURE_OFFSET - 1u] ||
-        message[message_length - 1u] != bytes[PROS_INIT_MANIFEST_SIGNATURE_OFFSET - 1u])
-        return 6;
+    {
+        static const uint8_t expected_domain[] =
+            "ProsenjitOS:init-manifest:v1";
+        const uint32_t domain_length = (uint32_t)sizeof(expected_domain);
+        if (message_length != PROS_INIT_MANIFEST_SIGNATURE_MESSAGE_MAX ||
+            message_length != domain_length +
+                PROS_INIT_MANIFEST_SIGNATURE_OFFSET)
+            return 6;
+        for (uint32_t i = 0u; i < domain_length; ++i) {
+            if (message[i] != expected_domain[i])
+                return 6;
+        }
+        for (uint32_t i = 0u; i < PROS_INIT_MANIFEST_SIGNATURE_OFFSET; ++i) {
+            if (message[domain_length + i] != bytes[i])
+                return 6;
+        }
+    }
     if (pros_init_manifest_signature_message(
             &parsed, message, message_length - 1u, &message_length) !=
         PROS_INIT_MANIFEST_EOUTPUT)

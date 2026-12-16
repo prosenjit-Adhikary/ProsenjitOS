@@ -98,8 +98,8 @@ int pros_init_manifest_matches_image(
 {
     uint8_t digest[PROS_FILE_SHA256_BYTES];
 
-    if (!manifest || !image || image_length == 0u ||
-        image_length != manifest->image_bytes ||
+    if (!manifest || !manifest->image_sha256 || !image ||
+        image_length == 0u || image_length != manifest->image_bytes ||
         image_length > PROS_INIT_MANIFEST_MAX_IMAGE_BYTES)
         return 0;
 
@@ -116,6 +116,9 @@ int pros_init_manifest_signature_message(
     static const uint8_t domain[] = "ProsenjitOS:init-manifest:v1";
 
     if (!manifest || !manifest->canonical_bytes ||
+        manifest->canonical_length != PROS_INIT_MANIFEST_SIGNATURE_OFFSET ||
+        manifest->signature !=
+            manifest->canonical_bytes + PROS_INIT_MANIFEST_SIGNATURE_OFFSET ||
         !output || !output_length)
         return PROS_INIT_MANIFEST_EINVAL;
 
