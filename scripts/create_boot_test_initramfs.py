@@ -73,11 +73,11 @@ def main() -> int:
     elf_header = struct.pack(
         "<16sHHIQQQIHHHHHH",
         b"\x7fELF\x02\x01\x01" + b"\x00" * 9,
-        2, 62, 1, 0x400000, 64, 0, 0,
+        2, 62, 1, 0x0000008000000000, 64, 0, 0,
         64, 56, 1, 0, 0, 0,
     )
     program_header = struct.pack(
-        "<IIQQQQQQ", 1, 5, 4096, 0x400000, 0,
+        "<IIQQQQQQ", 1, 5, 4096, 0x0000008000000000, 0,
         2, 4096, 4096,
     )
     init_image = elf_header + program_header
