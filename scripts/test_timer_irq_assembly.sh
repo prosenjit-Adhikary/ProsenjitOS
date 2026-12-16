@@ -321,7 +321,7 @@ grep -Fq 'thread->blocked_syscall != PROSENJIT_SYS_IPC_RECEIVE' "$THREAD_C" || {
     echo "IPC teardown does not validate blocked syscall ownership" >&2
     exit 1
 }
-grep -Fq 'IPC orphan waiter metadata preflight regression passed' "$KERNEL_C" || {
+grep -Fq 'IPC orphan waiter metadata preflight regression passed' "$ROOT/kernel/kernel.c" || {
     echo "runtime IPC orphan-waiter metadata regression is missing" >&2
     exit 1
 }
