@@ -427,6 +427,14 @@ int process_vfs_path_lookup(struct pros_process *process, const char *path,
                             struct pros_vfs_vnode **result)
 {
     struct pros_vfs_mount *mount;
+
+    /*
+     * Match the VFS lookup ownership contract: every failed lookup leaves
+     * the caller with no output reference. Clear a supplied output before
+     * validating process identity so EPERM/ESTALE cannot expose stale data.
+     */
+    if (result)
+        *result = 0;
     if (!process_is_active(process) || process_current() != process ||
         !path || !result)
         return PROS_VFS_EPERM;
