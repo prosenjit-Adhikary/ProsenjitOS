@@ -441,6 +441,15 @@ int thread_reap_process(struct pros_process *process) {
             thread_is_queued(thread))
             return -1;
         /*
+         * The detach phase later drops this reference. A zero refcount is
+         * corruption and must be rejected before any thread is unlinked;
+         * otherwise the ignored release error would silently lose ownership.
+         */
+        if (thread->blocked_object &&
+            __atomic_load_n(&thread->blocked_object->refcount,
+                            __ATOMIC_ACQUIRE) == 0u)
+            return -1;
+        /*
          * Every registered process thread owns a guarded kernel stack.
          * A missing base is corruption, not an optional-stack case: accepting
          * it here would detach the thread while leaking its slot/pages.
