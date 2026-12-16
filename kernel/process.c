@@ -27,6 +27,7 @@ static void process_lifetime_lock_release(void) {
 }
 
 int process_manager_init(void) {
+    __atomic_store_n(&process_lifetime_lock, 0u, __ATOMIC_RELAXED);
     process_list = 0;
     current_process = 0;
     next_pid = 1;
@@ -40,9 +41,43 @@ struct pros_process *process_lookup(uint64_t pid) {
     return 0;
 }
 
+/*
+ * Resolve and pin a runnable process while holding the list/reap gate.
+ * Unlike process_lookup(), the returned pointer owns a reference and must
+ * be released with object_release() by the caller.
+ */
+struct pros_process *process_lookup_retain(uint64_t pid) {
+    struct pros_process *result = 0;
+    if (pid == 0u)
+        return 0;
+
+    process_lifetime_lock_acquire();
+    for (struct pros_process *p = process_list; p; p = p->next) {
+        if (p->pid != pid || p->object.type != PROS_OBJECT_PROCESS ||
+            (p->state != PROS_PROCESS_READY &&
+             p->state != PROS_PROCESS_RUNNING) ||
+            p->quarantined || p->reaping)
+            continue;
+        if (object_retain(&p->object) == 0)
+            result = p;
+        break;
+    }
+    process_lifetime_lock_release();
+    return result;
+}
+
 int process_register(struct pros_process *process) {
     if (!process_is_live(process) || process->pid == 0 ||
-        process_lookup(process->pid) != 0) return -1;
+        process->reaping)
+        return -1;
+
+    process_lifetime_lock_acquire();
+    for (struct pros_process *it = process_list; it; it = it->next) {
+        if (it->pid == process->pid && it->state != PROS_PROCESS_DEAD) {
+            process_lifetime_lock_release();
+            return -1;
+        }
+    }
     process->next = process_list;
     process_list = process;
     if (process->pid >= next_pid) {
@@ -51,6 +86,7 @@ int process_register(struct pros_process *process) {
         else
             next_pid = process->pid + 1;
     }
+    process_lifetime_lock_release();
     return 0;
 }
 
@@ -593,6 +629,16 @@ int process_selftest(void)
         return -3;
     if (process_create(&parent, &child, 1002u, PROS_SECURITY_LIMITED) != 0)
         return -4;
+    struct pros_process *lookup_pin = process_lookup_retain(child.pid);
+    if (lookup_pin != &child ||
+        __atomic_load_n(&child.object.refcount, __ATOMIC_ACQUIRE) != 2u) {
+        if (lookup_pin)
+            (void)object_release(&lookup_pin->object);
+        return -32;
+    }
+    if (object_release(&lookup_pin->object) != 0 ||
+        __atomic_load_n(&child.object.refcount, __ATOMIC_ACQUIRE) != 1u)
+        return -33;
     if (parent.uid != 0u || parent.gid != 0u ||
         child.uid != 1002u || child.gid != 1002u)
         return -30;

@@ -61,6 +61,8 @@ int process_init(struct pros_process *process,
                  uint32_t security_level);
 int process_manager_init(void);
 struct pros_process *process_lookup(uint64_t pid);
+/* Returns an active process with a retained object reference; caller releases it. */
+struct pros_process *process_lookup_retain(uint64_t pid);
 int process_register(struct pros_process *process);
 int process_unregister(struct pros_process *process);
 /* Atomically pins an active process against final unregister/reap. */
