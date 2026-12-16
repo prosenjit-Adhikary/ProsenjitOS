@@ -9,6 +9,7 @@ int pros_init_load(struct pros_vfs_mount *mount,
 {
     struct pros_vfs_file file;
     struct pros_file_admission_record admission;
+    struct pros_file_security_metadata init_metadata = {0};
     uint8_t *image = 0;
     uint64_t length;
     uint32_t total = 0;
@@ -58,7 +59,32 @@ int pros_init_load(struct pros_vfs_mount *mount,
         return PROS_INIT_EIO;
     }
 
-    if (vfs_file_admit(mount, image, length, metadata, &admission) != PROS_VFS_OK) {
+    /* Validate the executable format before asking policy to admit it. */
+    if (pros_elf_validate(image, length) != PROS_ELF_OK) {
+        kfree(image);
+        return PROS_INIT_EFORMAT;
+    }
+
+    /*
+     * The caller-supplied metadata is deliberately not an execution trust
+     * authority. In particular, local_trusted, reputation, provenance, and
+     * signature booleans must not turn an initramfs file into trusted code.
+     * Until a production trust root and signed init manifest are installed,
+     * /init has no cryptographic evidence and must be quarantined fail-closed.
+     * A future signed-manifest path will call the dedicated signed admission
+     * API after verifying the manifest against an immutable trust root.
+     */
+    (void)metadata;
+    init_metadata.format_valid = 1u;
+    init_metadata.signature_valid = 0u;
+    init_metadata.signature_present = 0u;
+    init_metadata.local_trusted = 0u;
+    init_metadata.local_denied = 0u;
+    init_metadata.reputation = PROS_FILE_REPUTATION_UNAVAILABLE;
+    init_metadata.provenance_known = 0u;
+
+    if (vfs_file_admit(mount, image, length, &init_metadata, &admission) !=
+        PROS_VFS_OK) {
         kfree(image);
         return PROS_INIT_ESECURITY;
     }
@@ -78,11 +104,6 @@ int pros_init_load(struct pros_vfs_mount *mount,
             kfree(image);
             return PROS_INIT_ESECURITY;
         }
-    }
-
-    if (pros_elf_validate(image, length) != PROS_ELF_OK) {
-        kfree(image);
-        return PROS_INIT_EFORMAT;
     }
 
     {
