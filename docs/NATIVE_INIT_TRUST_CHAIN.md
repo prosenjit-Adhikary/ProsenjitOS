@@ -186,7 +186,7 @@ Keep generic metadata admission separate from cryptographic admission.
 - `pros_init_manifest_authorize()` issues an opaque registry-backed handle
   only after successful verification. The registry binds it to the exact target process, image pointer, length,
   digest, ABI and release sequence; consuming it removes the registry entry,
-  so copied handles cannot replay or be redirected to another process. The init-specific ELF
+  so copied handles cannot replay or be redirected to another process. The registry also retains the target process object until consumption or explicit handle clearing, preventing process storage from being reclaimed and reused while an authorization is outstanding. The init-specific ELF
   loader wrapper consumes the handle before loading and rejects absent,
   replayed, mismatched, or modified-image handles. `pros_init_load()` now uses
   this wrapper rather than the generic loader.

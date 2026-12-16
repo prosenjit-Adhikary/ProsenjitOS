@@ -225,6 +225,7 @@ static void init_auth_record_clear(struct init_auth_record *r)
 }
 static void init_auth_handle_clear(struct pros_init_authorization *a)
 {
+    const struct pros_process *retained_process = 0;
     if (!a) return;
     uint64_t id = a->id;
     a->id = 0u;
@@ -232,11 +233,15 @@ static void init_auth_handle_clear(struct pros_init_authorization *a)
     init_auth_lock_acquire();
     for (uint32_t i = 0u; i < PROS_INIT_AUTH_SLOTS; ++i) {
         if (init_auth_records[i].active && init_auth_records[i].id == id) {
+            retained_process = init_auth_records[i].target_process;
             init_auth_record_clear(&init_auth_records[i]);
             break;
         }
     }
     init_auth_lock_release();
+    /* Object destruction must never run while the authorization spinlock is held. */
+    if (retained_process)
+        (void)object_release((struct pros_object *)&retained_process->object);
 }
 static int init_auth_issue(struct pros_init_authorization *a,
     const struct pros_process *target_process, const uint8_t *image,
@@ -247,6 +252,9 @@ static int init_auth_issue(struct pros_init_authorization *a,
         !sequence || !abi_major)
         return -1;
     init_auth_handle_clear(a);
+    /* Pin the process object until this one-shot authorization is consumed or cleared. */
+    if (object_retain((struct pros_object *)&target_process->object) != 0)
+        return -3;
     init_auth_lock_acquire();
     uint32_t slot = PROS_INIT_AUTH_SLOTS;
     for (uint32_t i = 0u; i < PROS_INIT_AUTH_SLOTS; ++i)
@@ -254,6 +262,7 @@ static int init_auth_issue(struct pros_init_authorization *a,
     if (slot == PROS_INIT_AUTH_SLOTS ||
         init_auth_next_id == 0u || init_auth_next_id == UINT64_MAX) {
         init_auth_lock_release();
+        (void)object_release((struct pros_object *)&target_process->object);
         return -2;
     }
     uint64_t id = init_auth_next_id++;
@@ -285,13 +294,19 @@ int pros_init_authorization_consume(struct pros_init_authorization *a,
         }
     }
     init_auth_lock_release();
-    if (!found || !target_process || copy.target_process != target_process ||
-        !image || copy.image != image ||
-        copy.image_length != length || !length)
+    if (!found)
         return 0;
-    uint8_t digest[PROS_FILE_SHA256_BYTES];
-    pros_sha256(image, length, digest);
-    return init_auth_equal(digest, copy.digest, PROS_FILE_SHA256_BYTES);
+    int valid = target_process && copy.target_process == target_process &&
+        image && copy.image == image && copy.image_length == length && length;
+    if (valid) {
+        uint8_t digest[PROS_FILE_SHA256_BYTES];
+        pros_sha256(image, length, digest);
+        valid = init_auth_equal(digest, copy.digest, PROS_FILE_SHA256_BYTES);
+    }
+    /* The registry reference is released only after the record is detached. */
+    if (copy.target_process)
+        (void)object_release((struct pros_object *)&copy.target_process->object);
+    return valid;
 }
 
 int pros_init_manifest_authorize(const struct pros_init_manifest *manifest,
