@@ -77,6 +77,12 @@ int pros_init_manifest_signature_message(
 int pros_init_manifest_verify(const struct pros_init_manifest *manifest,
                               const uint8_t *image, uint64_t image_length);
 
+/*
+ * The caller must keep image bytes allocated and immutable until the
+ * authorization is consumed or cleared. The authorization registry pins the
+ * target process; successful consume transfers that process reference to the
+ * authorized loader, which releases it after loading completes.
+ */
 int pros_init_manifest_authorize(
     const struct pros_init_manifest *manifest, struct pros_process *target_process,
     const uint8_t *image, uint64_t image_length,

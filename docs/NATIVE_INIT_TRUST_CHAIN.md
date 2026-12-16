@@ -127,7 +127,11 @@ Keep generic metadata admission separate from cryptographic admission.
 - The ELF loader must accept that typed result (or an equivalent kernel-private
   authorization token), not caller-supplied metadata.
 - The authorization token must be bound to the exact image digest and length
-  and consumed once for the intended process creation.
+  and consumed once for the intended process creation. The caller must keep
+  the image buffer allocated and immutable until the token is consumed or
+  cleared. The registry pins the target process while the token is outstanding;
+  successful consumption transfers that reference to the authorized ELF-loader
+  wrapper, which releases it only after the load operation returns.
 
 ## Required validation before enabling /init
 
