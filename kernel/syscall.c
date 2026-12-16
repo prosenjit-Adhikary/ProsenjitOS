@@ -7,6 +7,8 @@
 #include "intent.h"
 #include "ipc.h"
 #include "usercopy.h"
+#include "heap.h"
+#include "vfs.h"
 #include "../include/abi/syscall.h"
 
 #define COM1_PORT 0x3F8u
@@ -47,6 +49,153 @@ static void syscall_serial_hex64(uint64_t value) {
 static int syscall_rights_valid(uint64_t rights) {
     return rights != 0 &&
            (rights & ~PROSENJIT_CAP_RIGHTS_ALL) == 0;
+}
+
+
+#define PROS_SYSCALL_FILE_READ_MAX 4096u
+
+struct syscall_file_object {
+    struct pros_object object;
+    struct pros_vfs_file file;
+};
+
+static void syscall_file_destroy(struct pros_object *object) {
+    struct syscall_file_object *file =
+        (struct syscall_file_object *)object;
+    /*
+     * A provider close failure leaves the allocation intact rather than
+     * freeing storage that the provider may still reference. The object is
+     * already unreachable, so this is a fail-safe leak, not a use-after-free.
+     */
+    if (vfs_file_close(&file->file) == PROS_VFS_OK)
+        kfree(file);
+}
+
+static int syscall_copy_user_path(struct pros_process *process,
+                                  uint64_t user_path,
+                                  char path[PROS_VFS_PATH_MAX + 1u]) {
+    if (!process || user_path == 0u)
+        return -1;
+    for (uint32_t i = 0u; i <= PROS_VFS_PATH_MAX; ++i) {
+        uint8_t byte = 0u;
+        if (user_path > UINT64_MAX - i ||
+            copy_from_user(&process->address_space, &byte,
+                           user_path + i, sizeof(byte)) != 0)
+            return -1;
+        path[i] = (char)byte;
+        if (byte == 0u)
+            return i == 0u ? -1 : 0;
+    }
+    return -1;
+}
+
+static uint64_t syscall_file_open(struct pros_process *process,
+                                  uint64_t user_path) {
+    char path[PROS_VFS_PATH_MAX + 1u];
+    struct syscall_file_object *file;
+    uint64_t handle = PROSENJIT_HANDLE_INVALID;
+    struct pros_intent intent;
+    struct pros_thread *thread = thread_current();
+    uint64_t reason = PROS_REASON_NONE;
+    uint64_t tid = thread ? thread->tid : 0u;
+
+    if (!process || syscall_copy_user_path(process, user_path, path) != 0)
+        return PROSENJIT_SYSCALL_EBADF;
+
+    file = (struct syscall_file_object *)kmalloc(sizeof(*file));
+    if (!file)
+        return PROSENJIT_SYSCALL_EPERM;
+    for (uint64_t i = 0u; i < sizeof(*file); ++i)
+        ((uint8_t *)file)[i] = 0u;
+
+    if (process_vfs_file_open(process, path, PROS_VFS_O_READ,
+                              &file->file) != PROS_VFS_OK) {
+        kfree(file);
+        return PROSENJIT_SYSCALL_EPERM;
+    }
+
+    object_init(&file->object, PROS_OBJECT_FILE);
+    if (object_set_destructor(&file->object, syscall_file_destroy) != 0) {
+        (void)vfs_file_close(&file->file);
+        kfree(file);
+        return PROSENJIT_SYSCALL_EPERM;
+    }
+    if (process_grant_handle(process, &file->object,
+                             PROSENJIT_CAP_READ | PROSENJIT_CAP_DUPLICATE,
+                             &handle) != 0) {
+        (void)object_release(&file->object);
+        return PROSENJIT_SYSCALL_EPERM;
+    }
+    /* The handle now owns the only remaining reference. */
+    (void)object_release(&file->object);
+
+    if (security_make_intent(&intent, PROS_INTENT_READ, PROS_OBJECT_FILE,
+                             handle, PROSENJIT_CAP_READ) != 0 ||
+        security_authorize(process, &intent, tid, &reason) !=
+            PROS_DECISION_ALLOW) {
+        (void)process_close_handle(process, handle);
+        return PROSENJIT_SYSCALL_EPERM;
+    }
+    return handle;
+}
+
+static uint64_t syscall_file_read(struct pros_process *process,
+                                  uint64_t handle,
+                                  uint64_t user_buffer,
+                                  uint64_t requested) {
+    uint8_t bounce[PROS_SYSCALL_FILE_READ_MAX];
+    uint32_t bytes_read = 0u;
+    uint32_t slot;
+    uint16_t generation;
+    struct pros_handle_entry *entry;
+    struct pros_object *object;
+    struct syscall_file_object *file;
+    struct pros_intent intent;
+    struct pros_thread *thread = thread_current();
+    uint64_t reason = PROS_REASON_NONE;
+    uint64_t tid = thread ? thread->tid : 0u;
+    int rc;
+
+    if (!process || requested > PROS_SYSCALL_FILE_READ_MAX ||
+        (requested != 0u &&
+         address_space_validate_user_range(&process->address_space,
+                                           user_buffer, requested, 1) != 0) ||
+        process_check_handle(process, handle, PROSENJIT_CAP_READ,
+                             PROS_OBJECT_FILE) != 0)
+        return PROSENJIT_SYSCALL_EBADF;
+
+    if (security_make_intent(&intent, PROS_INTENT_READ, PROS_OBJECT_FILE,
+                             handle, PROSENJIT_CAP_READ) != 0 ||
+        security_authorize(process, &intent, tid, &reason) !=
+            PROS_DECISION_ALLOW)
+        return PROSENJIT_SYSCALL_EPERM;
+
+    slot = (uint32_t)(handle & 0xFFULL);
+    generation = (uint16_t)(handle >> 8);
+    if (slot == 0u || slot >= PROSENJIT_HANDLE_MAX || generation == 0u)
+        return PROSENJIT_SYSCALL_EBADF;
+    entry = &process->handles.entries[slot];
+    if (!entry->object || entry->generation != generation ||
+        entry->object->type != PROS_OBJECT_FILE ||
+        object_retain(entry->object) != 0)
+        return PROSENJIT_SYSCALL_EBADF;
+
+    object = entry->object;
+    file = (struct syscall_file_object *)object;
+    if (requested == 0u) {
+        (void)object_release(object);
+        return 0u;
+    }
+
+    rc = vfs_file_read(&file->file, bounce, (uint32_t)requested,
+                       &bytes_read);
+    if (rc == PROS_VFS_OK &&
+        copy_to_user(&process->address_space, user_buffer,
+                     bounce, bytes_read) != 0)
+        rc = PROS_VFS_EIO;
+    (void)object_release(object);
+    return rc == PROS_VFS_OK ? (uint64_t)bytes_read :
+           PROSENJIT_SYSCALL_EBADF;
 }
 
 extern void user_mode_exit_trampoline(void);
@@ -109,6 +258,24 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
         case PROSENJIT_SYS_GET_VERSION:
             registers[0] = PROSENJIT_ABI_VERSION;
             return;
+
+
+        case PROSENJIT_SYS_FILE_OPEN: {
+            struct pros_process *process = process_current();
+            registers[0] = process
+                ? syscall_file_open(process, registers[5])
+                : PROSENJIT_SYSCALL_EPERM;
+            return;
+        }
+
+        case PROSENJIT_SYS_FILE_READ: {
+            struct pros_process *process = process_current();
+            registers[0] = process
+                ? syscall_file_read(process, registers[5], registers[4],
+                                    registers[3])
+                : PROSENJIT_SYSCALL_EPERM;
+            return;
+        }
 
         case PROSENJIT_SYS_HANDLE_DUP: {
             struct pros_process *process = process_current();
