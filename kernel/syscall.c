@@ -435,6 +435,8 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
              */
             struct pros_object *resume_pin = current ? current->blocked_object : 0;
             if (resume_pin && resume_pin->type != PROS_OBJECT_IPC) {
+                current->blocked_object=0;
+                (void)object_release(resume_pin);
                 registers[0]=PROSENJIT_SYSCALL_EPERM; return;
             }
             if (!process || capacity>PROSENJIT_IPC_MESSAGE_MAX || capacity==0 ||

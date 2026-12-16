@@ -269,7 +269,10 @@ for invariant in \
     'current->blocked_object=object' \
     'ipc_channel_wait((struct pros_ipc_channel *)current->blocked_object,current)' \
     'object=current->blocked_object' \
-    'object_release(current->blocked_object)'; do
+    'struct pros_object *resume_pin = current ? current->blocked_object : 0' \
+    'resume_pin != object' \
+    'current->blocked_object=0' \
+    'object_release(resume_pin)'; do
     grep -Fq "$invariant" <<<"$ipc_receive_block" || {
         echo "missing IPC object lifetime invariant: $invariant" >&2
         exit 1
@@ -288,6 +291,23 @@ awk '
         }
     }
 ' <<<"$ipc_receive_block" || exit 1
+
+# A resumed receive keeps its old object pin through capability lookup, then
+# verifies that the handle still resolves to that exact object before dropping
+# the old pin. Every rejected continuation must clear and release its pin.
+resume_lookup="$(grep -nF 'struct pros_object *resume_pin = current ? current->blocked_object : 0' <<<"$ipc_receive_block" | cut -d: -f1)"
+resume_acquire="$(grep -nF 'handle_acquire(&process->handles,handle,PROSENJIT_CAP_READ,PROS_OBJECT_IPC,&object,0)' <<<"$ipc_receive_block" | tail -n1 | cut -d: -f1)"
+resume_compare="$(grep -nF 'if (resume_pin != object)' <<<"$ipc_receive_block" | cut -d: -f1)"
+resume_release="$(grep -nF 'object_release(resume_pin)' <<<"$ipc_receive_block" | tail -n1 | cut -d: -f1)"
+[[ -n "$resume_lookup" && -n "$resume_acquire" && -n "$resume_compare" && -n "$resume_release" ]] && \\
+   (( resume_lookup < resume_acquire && resume_acquire < resume_compare && resume_compare < resume_release )) || {
+    echo "IPC resume must retain and identity-check its original channel through handle reacquisition" >&2
+    exit 1
+}
+grep -Fq 'current->blocked_object=0;' <<<"$ipc_receive_block" || {
+    echo "IPC resume error paths must clear the retained object slot" >&2
+    exit 1
+}
 
 grep -Fq 'object_release(thread->blocked_object)' "$THREAD_C" || {
     echo "thread termination/reap does not release its retained IPC object" >&2
