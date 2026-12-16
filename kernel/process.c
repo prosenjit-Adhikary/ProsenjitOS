@@ -778,12 +778,14 @@ int process_selftest(void)
     /* An active CR3 must reject wait before any thread/handle/root teardown.
      * The same zombie must remain retryable after returning to kernel CR3. */
     uint64_t child_root = (uint64_t)(uintptr_t)child.address_space.root;
-    if (address_space_switch(&child.address_space) != 0 ||
-        process_wait(&parent, child.pid, &exit_code) != -3 ||
+    if (address_space_switch(&child.address_space) != 0)
+        return -35;
+    int32_t active_cr3_wait_rc = process_wait(&parent, child.pid, &exit_code);
+    int kernel_cr3_rc = paging_switch_kernel();
+    if (active_cr3_wait_rc != -3 || kernel_cr3_rc != 0 ||
         child.state != PROS_PROCESS_ZOMBIE ||
         (uint64_t)(uintptr_t)child.address_space.root != child_root ||
-        __atomic_load_n(&child.object.refcount, __ATOMIC_ACQUIRE) != 1u ||
-        paging_switch_kernel() != 0)
+        __atomic_load_n(&child.object.refcount, __ATOMIC_ACQUIRE) != 1u)
         return -35;
 
     if (process_wait(&parent, child.pid, &exit_code) != 0 ||
