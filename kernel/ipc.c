@@ -179,15 +179,16 @@ int ipc_channel_has_waiter(struct pros_ipc_channel *channel,
     if (!ipc_channel_valid(channel) || !thread)
         return PROSENJIT_IPC_EINVAL;
     uint64_t irq_flags = ipc_lock(channel);
-    int found = 0;
+    uint32_t matches = 0u;
     for (uint32_t i = 0; i < channel->waiter_count; ++i) {
-        if (channel->waiters[i] == thread) {
-            found = 1;
-            break;
-        }
+        if (channel->waiters[i] == thread)
+            ++matches;
     }
     ipc_unlock(channel, irq_flags);
-    return found ? PROSENJIT_IPC_OK : PROSENJIT_IPC_EEMPTY;
+    /* A blocked thread owns exactly one waiter registration, never aliases. */
+    if (matches > 1u)
+        return PROSENJIT_IPC_EINVAL;
+    return matches == 1u ? PROSENJIT_IPC_OK : PROSENJIT_IPC_EEMPTY;
 }
 
 int ipc_channel_wake_one(struct pros_ipc_channel *channel) {
