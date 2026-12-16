@@ -142,6 +142,9 @@ int main(void)
         put_le64(bad + 20u, (uint64_t)PROS_INIT_MANIFEST_MAX_IMAGE_BYTES + 1u);
         if (!expect_error(bad, sizeof(bad), PROS_INIT_MANIFEST_EIMAGE_SIZE)) return 19;
         for (uint32_t i = 0u; i < sizeof(bytes); ++i) bad[i] = bytes[i];
+        put_le64(bad + 20u, UINT64_MAX);
+        if (!expect_error(bad, sizeof(bad), PROS_INIT_MANIFEST_EIMAGE_SIZE)) return 24;
+        for (uint32_t i = 0u; i < sizeof(bytes); ++i) bad[i] = bytes[i];
         put_le32(bad + 28u, 0u);
         if (!expect_error(bad, sizeof(bad), PROS_INIT_MANIFEST_EIDENTITY)) return 20;
         for (uint32_t i = 0u; i < sizeof(bytes); ++i) bad[i] = bytes[i];

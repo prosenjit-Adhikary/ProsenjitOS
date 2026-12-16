@@ -124,14 +124,21 @@ int pros_init_manifest_signature_message(
 
     const uint32_t required =
         (uint32_t)sizeof(domain) + PROS_INIT_MANIFEST_SIGNATURE_OFFSET;
+    uint8_t message[PROS_INIT_MANIFEST_SIGNATURE_MESSAGE_MAX];
+
+    if (manifest->version != PROS_INIT_MANIFEST_VERSION ||
+        manifest->algorithm != PROS_INIT_MANIFEST_ALGORITHM_ED25519)
+        return PROS_INIT_MANIFEST_EINVAL;
     if (output_capacity < required)
         return PROS_INIT_MANIFEST_EOUTPUT;
 
     for (uint32_t i = 0u; i < (uint32_t)sizeof(domain); ++i)
-        output[i] = domain[i];
+        message[i] = domain[i];
     for (uint32_t i = 0u; i < PROS_INIT_MANIFEST_SIGNATURE_OFFSET; ++i)
-        output[(uint32_t)sizeof(domain) + i] =
+        message[(uint32_t)sizeof(domain) + i] =
             manifest->canonical_bytes[i];
+    for (uint32_t i = 0u; i < required; ++i)
+        output[i] = message[i];
 
     *output_length = required;
     return PROS_INIT_MANIFEST_OK;
