@@ -255,38 +255,56 @@ syscall_schedule="$(grep -nF 'call thread_schedule_interrupt' <<<"$syscall_isr" 
     exit 1
 }
 
-# IPC receiver resume metadata must be published before waiter registration.
+# IPC receiver resume metadata and object pins must survive handle close while blocked.
 SYSCALL_C="$ROOT/kernel/syscall.c"
-ipc_wait_block="$(sed -n '/ipc_receive_retry:/,/if (rc != PROSENJIT_IPC_OK)/p' "$SYSCALL_C")"
-[[ -n "$ipc_wait_block" ]] || {
-    echo "IPC receive retry/block section not found" >&2
+OBJECT_C="$ROOT/kernel/object.c"
+THREAD_C="$ROOT/kernel/thread.c"
+ipc_receive_block="$(sed -n '/case PROSENJIT_SYS_IPC_RECEIVE:/,/case PROSENJIT_SYS_USER_TEST_COMPLETE:/p' "$SYSCALL_C")"
+[[ -n "$ipc_receive_block" ]] || {
+    echo "IPC receive implementation section not found" >&2
     exit 1
 }
-# Compare all publication/rollback positions inside one AWK process.
-# Avoid splitting captured line numbers through shell command substitution/read.
-awk '
-    /current->interrupt_frame = 0;/ { frame_invalidate = NR }
-    /current->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;/ { frame_kind_clear = NR }
-    /current->blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;/ { resume_publish = NR }
-    /ipc_channel_wait\(/ { wait_register = NR }
-    /current->blocked_syscall = 0;/ {
-        clear_count++
-        if (clear_count == 1) already_clear = NR
-        if (clear_count == 2) error_clear = NR
+for invariant in \
+    'handle_acquire(&process->handles,handle,PROSENJIT_CAP_READ,PROS_OBJECT_IPC,&object,0)' \
+    'current->blocked_object=object' \
+    'ipc_channel_wait((struct pros_ipc_channel *)current->blocked_object,current)' \
+    'object=current->blocked_object' \
+    'object_release(current->blocked_object)'; do
+    grep -Fq "$invariant" <<<"$ipc_receive_block" || {
+        echo "missing IPC object lifetime invariant: $invariant" >&2
+        exit 1
     }
+done
+awk '
+    /current->blocked_object=object/ { pin_publish = NR }
+    /ipc_channel_wait\(/ { wait_register = NR }
+    /object=current->blocked_object/ { pin_reclaim = NR; reclaim_count++ }
+    /current->blocked_object=0/ { clear_count++ }
     END {
-        if (clear_count != 2 ||
-            !frame_invalidate || !frame_kind_clear || !resume_publish || !wait_register ||
-            !(frame_invalidate < frame_kind_clear &&
-              frame_kind_clear < resume_publish &&
-              resume_publish < wait_register &&
-              wait_register < already_clear &&
-              already_clear < error_clear)) {
-            print "IPC wait must invalidate stale frame before publication and clear resume state on retry/error" > "/dev/stderr"
+        if (!pin_publish || !wait_register || !pin_reclaim || reclaim_count < 2 ||
+            clear_count < 3 || !(pin_publish < wait_register && wait_register < pin_reclaim)) {
+            print "IPC wait must publish the retained object before waiter registration and reclaim it on retry/error/resume" > "/dev/stderr"
             exit 1
         }
     }
-' <<<"$ipc_wait_block" || exit 1
+' <<<"$ipc_receive_block" || exit 1
+
+grep -Fq 'object_release(thread->blocked_object)' "$THREAD_C" || {
+    echo "thread termination/reap does not release its retained IPC object" >&2
+    exit 1
+}
+grep -Fq 'int handle_acquire(' "$OBJECT_C" || {
+    echo "synchronized handle acquire API is missing" >&2
+    exit 1
+}
+grep -Fq 'handle_table_lock(table)' "$OBJECT_C" || {
+    echo "handle table operations are not serialized" >&2
+    exit 1
+}
+if grep -Fq 'process->handles.entries[slot]' "$SYSCALL_C"; then
+    echo "syscall path still dereferences raw handle-table entries" >&2
+    exit 1
+fi
 
 IPC_C="$ROOT/kernel/ipc.c"
 KERNEL_C="$ROOT/kernel/kernel.c"
