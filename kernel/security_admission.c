@@ -196,7 +196,7 @@ int pros_file_admission_selftest(void) {
                 record.security.action != PROS_FILE_QUARANTINE)
                 return -310;
         }
-    } }
+    }
 
     return 0;
 }
