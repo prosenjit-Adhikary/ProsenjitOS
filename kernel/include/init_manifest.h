@@ -41,6 +41,8 @@ enum pros_init_manifest_result {
 /* Kernel-private single-use handle; zero-initialize before first authorization. */
 struct pros_init_authorization { uint64_t id; };
 
+struct pros_process;
+
 struct pros_init_manifest {
     uint16_t version;
     uint16_t algorithm;
@@ -76,10 +78,12 @@ int pros_init_manifest_verify(const struct pros_init_manifest *manifest,
                               const uint8_t *image, uint64_t image_length);
 
 int pros_init_manifest_authorize(
-    const struct pros_init_manifest *manifest, const uint8_t *image,
-    uint64_t image_length, struct pros_init_authorization *authorization);
+    const struct pros_init_manifest *manifest, struct pros_process *target_process,
+    const uint8_t *image, uint64_t image_length,
+    struct pros_init_authorization *authorization);
 int pros_init_authorization_consume(
     struct pros_init_authorization *authorization,
+    const struct pros_process *target_process,
     const uint8_t *image, uint64_t image_length);
 
 #endif

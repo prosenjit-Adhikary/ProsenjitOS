@@ -2,6 +2,7 @@
 #include "security_file.h"
 #include "init_trust_store.h"
 #include "security_signature.h"
+#include "process.h"
 
 static const uint8_t manifest_magic[8] = {
     'P', 'R', 'O', 'S', 'I', 'N', 'I', 'T'
@@ -186,6 +187,7 @@ int pros_init_manifest_verify(const struct pros_init_manifest *manifest,
 #define PROS_INIT_AUTH_SLOTS 8u
 struct init_auth_record {
     uint64_t id;
+    const struct pros_process *target_process;
     const uint8_t *image;
     uint64_t image_length;
     uint8_t digest[PROS_FILE_SHA256_BYTES];
@@ -216,7 +218,7 @@ static int init_auth_equal(const uint8_t *a, const uint8_t *b, uint32_t n)
 }
 static void init_auth_record_clear(struct init_auth_record *r)
 {
-    r->id = 0u; r->image = 0; r->image_length = 0u;
+    r->id = 0u; r->target_process = 0; r->image = 0; r->image_length = 0u;
     for (uint32_t i = 0u; i < PROS_FILE_SHA256_BYTES; ++i) r->digest[i] = 0u;
     r->release_sequence = 0u; r->abi_major = 0u; r->abi_minor = 0u;
     r->active = 0u;
@@ -237,10 +239,12 @@ static void init_auth_handle_clear(struct pros_init_authorization *a)
     init_auth_lock_release();
 }
 static int init_auth_issue(struct pros_init_authorization *a,
-    const uint8_t *image, uint64_t length, const uint8_t digest[32],
-    uint64_t sequence, uint32_t abi_major, uint32_t abi_minor)
+    const struct pros_process *target_process, const uint8_t *image,
+    uint64_t length, const uint8_t digest[32], uint64_t sequence,
+    uint32_t abi_major, uint32_t abi_minor)
 {
-    if (!a || !image || !length || !digest || !sequence || !abi_major)
+    if (!a || !target_process || !image || !length || !digest ||
+        !sequence || !abi_major)
         return -1;
     init_auth_handle_clear(a);
     init_auth_lock_acquire();
@@ -254,7 +258,8 @@ static int init_auth_issue(struct pros_init_authorization *a,
     }
     uint64_t id = init_auth_next_id++;
     struct init_auth_record *r = &init_auth_records[slot];
-    r->id = id; r->image = image; r->image_length = length;
+    r->id = id; r->target_process = target_process;
+    r->image = image; r->image_length = length;
     for (uint32_t i = 0u; i < PROS_FILE_SHA256_BYTES; ++i) r->digest[i] = digest[i];
     r->release_sequence = sequence; r->abi_major = abi_major;
     r->abi_minor = abi_minor; r->active = 1u; a->id = id;
@@ -263,6 +268,7 @@ static int init_auth_issue(struct pros_init_authorization *a,
 }
 
 int pros_init_authorization_consume(struct pros_init_authorization *a,
+                                    const struct pros_process *target_process,
                                     const uint8_t *image, uint64_t length)
 {
     struct init_auth_record copy = {0};
@@ -279,7 +285,8 @@ int pros_init_authorization_consume(struct pros_init_authorization *a,
         }
     }
     init_auth_lock_release();
-    if (!found || !image || copy.image != image ||
+    if (!found || !target_process || copy.target_process != target_process ||
+        !image || copy.image != image ||
         copy.image_length != length || !length)
         return 0;
     uint8_t digest[PROS_FILE_SHA256_BYTES];
@@ -288,11 +295,11 @@ int pros_init_authorization_consume(struct pros_init_authorization *a,
 }
 
 int pros_init_manifest_authorize(const struct pros_init_manifest *manifest,
-    const uint8_t *image, uint64_t image_length,
-    struct pros_init_authorization *authorization)
+    struct pros_process *target_process, const uint8_t *image,
+    uint64_t image_length, struct pros_init_authorization *authorization)
 {
     struct pros_init_manifest verified;
-    if (!authorization) return PROS_INIT_MANIFEST_EINVAL;
+    if (!authorization || !target_process) return PROS_INIT_MANIFEST_EINVAL;
     init_auth_handle_clear(authorization);
     int rc = pros_init_manifest_verify(manifest, image, image_length);
     if (rc != PROS_INIT_MANIFEST_OK) return rc;
@@ -300,7 +307,7 @@ int pros_init_manifest_authorize(const struct pros_init_manifest *manifest,
         pros_init_manifest_parse(manifest->canonical_bytes,
             PROS_INIT_MANIFEST_BYTES, &verified) != PROS_INIT_MANIFEST_OK)
         return PROS_INIT_MANIFEST_EINVAL;
-    return init_auth_issue(authorization, image, image_length,
+    return init_auth_issue(authorization, target_process, image, image_length,
         verified.image_sha256, verified.release_sequence,
         verified.abi_major, verified.abi_minor) == 0
         ? PROS_INIT_MANIFEST_OK : PROS_INIT_MANIFEST_ECRYPTO;

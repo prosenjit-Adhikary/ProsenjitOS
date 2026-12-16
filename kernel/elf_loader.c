@@ -681,7 +681,7 @@ int pros_elf_load_init_authorized(
     struct pros_init_authorization *authorization,
     struct pros_elf_load_result *result)
 {
-    if (!pros_init_authorization_consume(authorization, image, size))
+    if (!pros_init_authorization_consume(authorization, process, image, size))
         return PROS_ELF_EPERM;
     return pros_elf_load(process, image, size, result);
 }

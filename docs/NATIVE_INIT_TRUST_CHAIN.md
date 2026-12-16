@@ -184,9 +184,9 @@ Keep generic metadata admission separate from cryptographic admission.
   domain-separated Ed25519 verification. Host tests cover digest mismatch and
   the empty-keyring UNKNOWN result; no production key is provisioned.
 - `pros_init_manifest_authorize()` issues an opaque registry-backed handle
-  only after successful verification. The registry binds it to the exact image
-  pointer, length, digest, ABI and release sequence; consuming it removes the
-  registry entry, so copied handles cannot replay. The init-specific ELF
+  only after successful verification. The registry binds it to the exact target process, image pointer, length,
+  digest, ABI and release sequence; consuming it removes the registry entry,
+  so copied handles cannot replay or be redirected to another process. The init-specific ELF
   loader wrapper consumes the handle before loading and rejects absent,
   replayed, mismatched, or modified-image handles. `pros_init_load()` now uses
   this wrapper rather than the generic loader.
