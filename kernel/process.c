@@ -360,7 +360,7 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
         handle_table_validate(&child->handles, PROSENJIT_CAP_RIGHTS_ALL) != 0 ||
         address_space_can_destroy(&child->address_space) != 0 ||
         (child->root_vnode &&
-         (!child->root_vnode->initialized ||
+         (!child->root_vnode->initialized || !child->root_vnode->ops ||
           __atomic_load_n(&child->root_vnode->refcount, __ATOMIC_ACQUIRE) == 0u))) {
         process_lifetime_lock_acquire();
         child->reaping = 0u;
