@@ -170,7 +170,12 @@ Keep generic metadata admission separate from cryptographic admission.
 - Signed admission accepts caller-supplied public key material but deliberately
   does not treat that key as an authorized signer.
 - The init loader discards caller trust metadata and quarantines `/init`.
-- There is no immutable production trust store, signed init manifest parser,
-  durable revocation store, or durable anti-rollback counter.
+- A bounded fixed-width v1 manifest parser, image-digest binding helper, and
+  domain-separated signature-message builder now exist and are built/tested.
+  They validate structure and bind image bytes, but do not verify signatures
+  or authorize a signer.
+- There is no immutable production trust store, verified-key lookup, typed
+  execution authorization token, durable revocation store, or durable
+  anti-rollback counter.
 - Therefore `/init` must remain non-executable. This is intentional fail-closed
   behavior, not a missing check to bypass.
