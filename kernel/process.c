@@ -781,6 +781,30 @@ int process_selftest(void)
         __atomic_load_n(&child.object.refcount, __ATOMIC_ACQUIRE) != 2u)
         return -8;
 
+    /*
+     * A corrupt blocked-object reference must reject termination before the
+     * process changes address spaces or any registered thread is mutated.
+     * Restore the synthetic corruption immediately so normal teardown can
+     * release the test-owned reference through thread_reap_process().
+     */
+    struct pros_thread blocked_ref_test_thread = {0};
+    struct pros_object blocked_ref_test_object;
+    if (thread_init(&blocked_ref_test_thread, &child, 9003u, 1u) != 0)
+        return -38;
+    blocked_ref_test_thread.state = PROS_THREAD_DEAD;
+    object_init(&blocked_ref_test_object, PROS_OBJECT_IPC);
+    blocked_ref_test_thread.blocked_object = &blocked_ref_test_object;
+    __atomic_store_n(&blocked_ref_test_object.refcount, 0u, __ATOMIC_RELEASE);
+    int blocked_ref_preflight_rc =
+        thread_process_termination_preflight(&child);
+    __atomic_store_n(&blocked_ref_test_object.refcount, 1u, __ATOMIC_RELEASE);
+    if (blocked_ref_preflight_rc == 0 ||
+        blocked_ref_test_thread.process != &child ||
+        blocked_ref_test_thread.state != PROS_THREAD_DEAD ||
+        blocked_ref_test_thread.blocked_object != &blocked_ref_test_object ||
+        !thread_process_reapable(&child))
+        return -39;
+
     /* Security quarantine metadata must be cleared when a process exits. */
     child.quarantined = 1u;
     child.quarantine_previous_state = (uint8_t)PROS_PROCESS_READY + 1u;
