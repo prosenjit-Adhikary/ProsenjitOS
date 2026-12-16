@@ -1507,7 +1507,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         corrupt_receive_buffer[i] = 0xCCu;
     if (ipc_channel_send(&ipc_wait_test, wait_message, sizeof(wait_message)) != PROSENJIT_IPC_OK ||
         ipc_channel_count(&ipc_wait_test) != 1u) {
-        serial_write("ProsenjitOS: ERROR IPC receive-corruption setup failed\\n");
+        serial_write("ProsenjitOS: ERROR IPC receive-corruption setup failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     ipc_wait_test.waiters[0] = &init_thread;
@@ -1519,7 +1519,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         ipc_channel_count(&ipc_wait_test) != 1u ||
         corrupt_receive_length != 0xA5A5A5A5u ||
         corrupt_receive_buffer[0] != 0xCCu) {
-        serial_write("ProsenjitOS: ERROR IPC receive consumed data from corrupt waiter queue\\n");
+        serial_write("ProsenjitOS: ERROR IPC receive consumed data from corrupt waiter queue\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     ipc_wait_test.waiters[0] = 0;
@@ -1534,7 +1534,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         corrupt_receive_buffer[0] != wait_message[0] ||
         corrupt_receive_buffer[sizeof(wait_message) - 1u] !=
             wait_message[sizeof(wait_message) - 1u]) {
-        serial_write("ProsenjitOS: ERROR IPC receive recovery after queue repair failed\\n");
+        serial_write("ProsenjitOS: ERROR IPC receive recovery after queue repair failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
