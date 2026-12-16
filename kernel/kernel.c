@@ -408,6 +408,13 @@ void exception_dispatch(uint64_t *frame) {
 }
 
 void user_mode_test_complete(void) {
+    /*
+     * Reaching this completion syscall means every CPL3 assertion returned
+     * successfully. When GRUB supplied the validated initramfs, the user
+     * test also completed FILE_OPEN, FILE_READ, byte comparison and CLOSE.
+     */
+    if (boot_initramfs.magic == PROS_INITRAMFS_MAGIC)
+        serial_write("ProsenjitOS: CPL3 FILE_OPEN/FILE_READ/HANDLE_CLOSE test passed\n");
     serial_write("ProsenjitOS: CPL3 user-mode and IPC syscall test passed\n");
     vga_write("ProsenjitOS: CPL3 user mode online", 0x0F);
     for (;;) __asm__ volatile ("cli; hlt");
