@@ -620,6 +620,15 @@ int process_selftest(void)
     if (process_exit(&parent, 7) == 0)
         return -7;
 
+    /*
+     * An outstanding init authorization pins the process object. Final wait
+     * must not reclaim its storage until the one-shot authorization releases
+     * that reference, even after the process has become a zombie.
+     */
+    if (process_authorization_retain(&child) != 0 ||
+        __atomic_load_n(&child.object.refcount, __ATOMIC_ACQUIRE) != 2u)
+        return -8;
+
     /* Security quarantine metadata must be cleared when a process exits. */
     child.quarantined = 1u;
     child.quarantine_previous_state = (uint8_t)PROS_PROCESS_READY + 1u;
@@ -627,11 +636,15 @@ int process_selftest(void)
         process_state(&child) != PROS_PROCESS_ZOMBIE ||
         child.quarantined ||
         child.quarantine_previous_state != 0u)
-        return -8;
+        return -9;
+    if (process_wait(&parent, child.pid, &exit_code) != -10)
+        return -11;
+    if (object_release(&child.object) != 0)
+        return -12;
     if (process_wait(&parent, child.pid, &exit_code) != 0 ||
         exit_code != 42 ||
         process_lookup(child.pid) != 0)
-        return -9;
+        return -13;
 
     parent.quarantined = 1u;
     parent.quarantine_previous_state = (uint8_t)PROS_PROCESS_READY + 1u;
