@@ -58,6 +58,9 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic \
     -I"$ROOT/kernel/include" \
     "$ROOT/kernel/initramfs.c" "$ROOT/tests/initramfs_test.c" \
     -o "$BUILD/initramfs_test"
+
+# Exercise deterministic initramfs fixtures for the init trust-chain negative paths.
+python3 "$ROOT/scripts/test_boot_initramfs_fixtures.py"
 "$BUILD/initramfs_test"
 
 # Exercise the fixed-width init trust manifest parser and exact image binding.
