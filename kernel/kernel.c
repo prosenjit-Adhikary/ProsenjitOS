@@ -1558,7 +1558,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         ipc_channel_wake_one(&ipc_wait_test) != PROSENJIT_IPC_EINVAL ||
         ipc_wait_test.count != 0u ||
         corrupt_receive_length != 0x5A5A5A5Au) {
-        serial_write("ProsenjitOS: ERROR IPC ring-index corruption was not rejected\\n");
+        serial_write("ProsenjitOS: ERROR IPC ring-index corruption was not rejected\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     ipc_wait_test.tail = ring_saved_tail;
@@ -1578,7 +1578,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                             &corrupt_receive_length) != PROSENJIT_IPC_EINVAL ||
         ipc_wait_test.messages[ring_slot].length !=
             PROSENJIT_IPC_MESSAGE_MAX + 1u) {
-        serial_write("ProsenjitOS: ERROR IPC stale message-slot metadata was accepted\\n");
+        serial_write("ProsenjitOS: ERROR IPC stale message-slot metadata was accepted\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     ipc_wait_test.messages[ring_slot].length = 0u;
