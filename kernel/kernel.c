@@ -862,16 +862,6 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR process manager initialization failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    /*
-     * Attach the validated read-only initramfs root to the bootstrap process.
-     * This establishes real process-owned namespace/lifetime state, but does
-     * not execute /init: executable trust admission remains fail-closed.
-     */
-    if (boot_initramfs.magic == PROS_INITRAMFS_MAGIC &&
-        process_set_root(&init_process, &boot_root_mount) != 0) {
-        serial_write("ProsenjitOS: ERROR bootstrap process root assignment failed\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
     struct pros_ipc_channel user_test_channel;
     uint64_t user_test_handle;
     if (ipc_channel_init(&user_test_channel) != PROSENJIT_IPC_OK ||
@@ -883,40 +873,6 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     process_set_current(&init_process);
-    if (boot_initramfs.magic == PROS_INITRAMFS_MAGIC) {
-        static const char expected_root_file[] =
-            "ProsenjitOS GRUB initramfs module handoff test.\n";
-        struct pros_vfs_file root_file = {0};
-        char root_readback[sizeof(expected_root_file)];
-        uint32_t root_bytes = 0u;
-        int root_rc = process_root_mount(&init_process) == &boot_root_mount
-            ? process_vfs_file_open(&init_process,
-                "/etc/prosenjitos-boot-handoff.txt", PROS_VFS_O_READ,
-                &root_file)
-            : PROS_VFS_ESTALE;
-        if (root_rc == PROS_VFS_OK)
-            root_rc = vfs_file_read(&root_file, root_readback,
-                                    sizeof(expected_root_file) - 1u,
-                                    &root_bytes);
-        if (root_rc != PROS_VFS_OK ||
-            root_bytes != sizeof(expected_root_file) - 1u) {
-            if (root_file.open) (void)vfs_file_close(&root_file);
-            serial_write("ProsenjitOS: ERROR process-rooted initramfs read failed\n");
-            for (;;) __asm__ volatile ("cli; hlt");
-        }
-        for (uint32_t i = 0u; i < sizeof(expected_root_file) - 1u; ++i) {
-            if (root_readback[i] != expected_root_file[i]) {
-                (void)vfs_file_close(&root_file);
-                serial_write("ProsenjitOS: ERROR process-rooted initramfs data mismatch\n");
-                for (;;) __asm__ volatile ("cli; hlt");
-            }
-        }
-        if (vfs_file_close(&root_file) != PROS_VFS_OK) {
-            serial_write("ProsenjitOS: ERROR process-rooted initramfs close failed\n");
-            for (;;) __asm__ volatile ("cli; hlt");
-        }
-        serial_write("ProsenjitOS: bootstrap process root assignment and process-scoped read passed\n");
-    }
     if (syscall_selftest(&init_process) != 0) {
         serial_write("ProsenjitOS: ERROR syscall dispatcher runtime self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
@@ -1682,6 +1638,55 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             for (;;) __asm__ volatile ("cli; hlt");
         }
         serial_write("ProsenjitOS: initramfs read-only VFS root mount and file/directory I/O passed\n");
+    }
+
+    /*
+     * The initramfs VFS self-test above mounts and remounts boot_root_mount.
+     * Only now may the bootstrap process acquire a reference to that root.
+     */
+    /*
+     * Attach the validated read-only initramfs root to the bootstrap process.
+     * This establishes real process-owned namespace/lifetime state, but does
+     * not execute /init: executable trust admission remains fail-closed.
+     */
+    if (boot_initramfs.magic == PROS_INITRAMFS_MAGIC &&
+        process_set_root(&init_process, &boot_root_mount) != 0) {
+        serial_write("ProsenjitOS: ERROR bootstrap process root assignment failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (boot_initramfs.magic == PROS_INITRAMFS_MAGIC) {
+        static const char expected_root_file[] =
+            "ProsenjitOS GRUB initramfs module handoff test.\n";
+        struct pros_vfs_file root_file = {0};
+        char root_readback[sizeof(expected_root_file)];
+        uint32_t root_bytes = 0u;
+        int root_rc = process_root_mount(&init_process) == &boot_root_mount
+            ? process_vfs_file_open(&init_process,
+                "/etc/prosenjitos-boot-handoff.txt", PROS_VFS_O_READ,
+                &root_file)
+            : PROS_VFS_ESTALE;
+        if (root_rc == PROS_VFS_OK)
+            root_rc = vfs_file_read(&root_file, root_readback,
+                                    sizeof(expected_root_file) - 1u,
+                                    &root_bytes);
+        if (root_rc != PROS_VFS_OK ||
+            root_bytes != sizeof(expected_root_file) - 1u) {
+            if (root_file.open) (void)vfs_file_close(&root_file);
+            serial_write("ProsenjitOS: ERROR process-rooted initramfs read failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        for (uint32_t i = 0u; i < sizeof(expected_root_file) - 1u; ++i) {
+            if (root_readback[i] != expected_root_file[i]) {
+                (void)vfs_file_close(&root_file);
+                serial_write("ProsenjitOS: ERROR process-rooted initramfs data mismatch\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+        }
+        if (vfs_file_close(&root_file) != PROS_VFS_OK) {
+            serial_write("ProsenjitOS: ERROR process-rooted initramfs close failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        serial_write("ProsenjitOS: bootstrap process root assignment and process-scoped read passed\n");
     }
     {
         int fatfs_test_rc = pros_fatfs_provider_selftest();
