@@ -626,6 +626,20 @@ int process_selftest(void)
      * must not reclaim its storage until the one-shot authorization releases
      * that reference, even after the process has become a zombie.
      */
+    /* Authorization pins are forbidden for blocked or quarantined targets. */
+    child.quarantined = 1u;
+    if (process_authorization_retain(&child) == 0) {
+        (void)object_release(&child.object);
+        return -8;
+    }
+    child.quarantined = 0u;
+    child.state = PROS_PROCESS_BLOCKED;
+    if (process_authorization_retain(&child) == 0) {
+        (void)object_release(&child.object);
+        return -8;
+    }
+    child.state = PROS_PROCESS_READY;
+
     if (process_authorization_retain(&child) != 0 ||
         __atomic_load_n(&child.object.refcount, __ATOMIC_ACQUIRE) != 2u)
         return -8;
