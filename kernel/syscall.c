@@ -57,6 +57,8 @@ static int syscall_rights_valid(uint64_t rights) {
 struct syscall_file_object {
     struct pros_object object;
     struct pros_vfs_file file;
+    /* Serialize read/copy/rollback as one logical operation per open handle. */
+    uint8_t read_busy;
 };
 
 static void syscall_file_destroy(struct pros_object *object) {
@@ -152,8 +154,26 @@ static uint64_t syscall_file_read(struct pros_process *process,uint64_t handle,u
     if (handle_acquire(&process->handles,handle,PROSENJIT_CAP_READ,PROS_OBJECT_FILE,&object,0)!=0) return PROSENJIT_SYSCALL_EBADF;
     file=(struct syscall_file_object *)object;
     if (requested==0u) { (void)object_release(object); return 0u; }
+
+    /*
+     * Keep the VFS cursor stable across the provider read and user copy. If
+     * copy_to_user rejects the destination, restore the original cursor before
+     * another syscall can read from this same open-file description.
+     */
+    if (__atomic_test_and_set(&file->read_busy, __ATOMIC_ACQUIRE)) {
+        (void)object_release(object);
+        return PROSENJIT_SYSCALL_EPERM;
+    }
+    uint64_t original_position = file->file.position;
     rc=vfs_file_read(&file->file,bounce,(uint32_t)requested,&bytes_read);
-    if (rc==PROS_VFS_OK && copy_to_user(&process->address_space,user_buffer,bounce,bytes_read)!=0) rc=PROS_VFS_EIO;
+    if (rc==PROS_VFS_OK &&
+        copy_to_user(&process->address_space,user_buffer,bounce,bytes_read)!=0) {
+        rc = vfs_file_seek(&file->file, original_position);
+        if (rc != PROS_VFS_OK)
+            syscall_serial_write("ProsenjitOS: FILE_READ failed to restore cursor after user-copy fault\\n");
+        rc = PROS_VFS_EIO;
+    }
+    __atomic_clear(&file->read_busy, __ATOMIC_RELEASE);
     (void)object_release(object);
     return rc==PROS_VFS_OK?(uint64_t)bytes_read:PROSENJIT_SYSCALL_EBADF;
 }
