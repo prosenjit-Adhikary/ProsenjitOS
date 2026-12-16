@@ -407,6 +407,43 @@ user_test_entry:
     cmp byte [r14 + 34], 'C'
     jne .user_halt
 
+    ; Exercise the real CPL3 FILE_OPEN -> FILE_READ -> HANDLE_CLOSE path
+    ; against the read-only initramfs root attached to this process.
+    lea rdi, [rel .user_test_file_path]
+    mov rax, 8
+    int 0x80
+    mov rcx, rax
+    shr rcx, 32
+    test ecx, ecx
+    jnz .user_halt
+    test rax, rax
+    jz .user_halt
+    mov r15, rax
+
+    ; Read the complete known initramfs marker into writable user memory.
+    mov rdi, r15
+    lea rsi, [r14 + 128]
+    mov rdx, 48
+    mov rax, 9
+    int 0x80
+    cmp rax, 48
+    jne .user_halt
+
+    ; Compare all bytes, including the final newline, with the expected file.
+    lea rsi, [r14 + 128]
+    lea rdi, [rel .user_test_file_expected]
+    mov rcx, 48
+    cld
+    repe cmpsb
+    jne .user_halt
+
+    ; Closing the file handle must release the open VFS object.
+    mov rdi, r15
+    mov rax, 3
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+
     ; Close the duplicated READ-only capability.
     mov rdi, r13
     mov rax, 3
@@ -443,6 +480,11 @@ user_test_entry:
     int 0x80
 .user_halt:
     jmp .user_halt
+
+.user_test_file_path:
+    db '/etc/prosenjitos-boot-handoff.txt', 0
+.user_test_file_expected:
+    db 'ProsenjitOS GRUB initramfs module handoff test.', 10
 
 section .data
 align 8
