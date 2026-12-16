@@ -281,7 +281,8 @@ static int thread_initialize(struct pros_thread *thread,
         (owner_kind == PROS_THREAD_OWNER_PROCESS && !process) ||
         (owner_kind == PROS_THREAD_OWNER_KERNEL && process))
         return -1;
-    if (process && (process_state(process) == PROS_PROCESS_DEAD ||
+    if (process && (process->reaping || process->quarantined ||
+                    process_state(process) == PROS_PROCESS_DEAD ||
                     process_state(process) == PROS_PROCESS_ZOMBIE))
         return -1;
     for (struct pros_thread *existing = thread_registry; existing; existing = existing->registry_next) {

@@ -715,10 +715,23 @@ int process_selftest(void)
     if (process_create(&parent, &child, 1002u, PROS_SECURITY_LIMITED) == 0)
         return -6;
 
+    /*
+     * Thread creation must not publish a process-owned thread while final
+     * reap has claimed the process or while security quarantine is active.
+     * Both checks happen before stack allocation/registry insertion.
+     */
+    struct pros_thread rejected_thread = {0};
+    child.reaping = 1u;
+    if (thread_init(&rejected_thread, &child, 9001u, 1u) == 0)
+        return -36;
+    child.reaping = 0u;
+
     /* Quarantine must prevent an ordinary state transition from escaping
-     * the security-enforced BLOCKED state. */
+     * the security-enforced BLOCKED state, and must reject new threads. */
     child.quarantined = 1u;
     child.state = PROS_PROCESS_BLOCKED;
+    if (thread_init(&rejected_thread, &child, 9002u, 1u) == 0)
+        return -37;
     child.quarantine_previous_state = (uint8_t)PROS_PROCESS_READY + 1u;
     if (process_set_state(&child, PROS_PROCESS_READY) == 0 ||
         process_state(&child) != PROS_PROCESS_BLOCKED)
