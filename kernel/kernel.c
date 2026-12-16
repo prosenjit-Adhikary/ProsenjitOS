@@ -1456,7 +1456,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         ipc_wait_test.waiters[0] != &init_thread ||
         ipc_wait_test.waiters[1] != 0 ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED) {
-        serial_write("ProsenjitOS: ERROR null IPC waiter slot was accepted\\n");
+        serial_write("ProsenjitOS: ERROR null IPC waiter slot was accepted\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
@@ -1470,7 +1470,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         ipc_wait_test.waiter_count != PROSENJIT_IPC_CAPACITY + 1u ||
         ipc_wait_test.waiters[0] != &init_thread ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED) {
-        serial_write("ProsenjitOS: ERROR oversized IPC waiter count was accepted\\n");
+        serial_write("ProsenjitOS: ERROR oversized IPC waiter count was accepted\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     ipc_wait_test.waiter_count = 1u;
