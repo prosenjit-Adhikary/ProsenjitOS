@@ -48,7 +48,7 @@ int process_unregister(struct pros_process *process) {
     struct pros_process **link = &process_list;
     while (*link && *link != process) link = &(*link)->next;
     if (!*link || process->state != PROS_PROCESS_DEAD ||
-        process->address_space.root != 0 || process->object.refcount != 1 ||
+        process->address_space.root != 0 || __atomic_load_n(&process->object.refcount, __ATOMIC_ACQUIRE) != 1u ||
         thread_process_has_live(process) || thread_process_is_current(process))
         return -1;
     if (thread_reap_process(process) != 0) return -1;
@@ -74,7 +74,7 @@ int process_unregister(struct pros_process *process) {
 
 static int process_is_live(const struct pros_process *process) {
     return process && process->object.type == PROS_OBJECT_PROCESS &&
-           process->object.refcount != 0;
+           __atomic_load_n(&process->object.refcount, __ATOMIC_ACQUIRE) != 0u;
 }
 
 static int process_is_active(const struct pros_process *process) {
@@ -212,7 +212,7 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
     struct pros_process *child = process_lookup(pid);
     if (!child || child->parent != parent) return -1;
     if (child->state != PROS_PROCESS_ZOMBIE) return -2;
-    if (child->object.refcount != 1 || !thread_process_reapable(child)) return -3;
+    if (__atomic_load_n(&child->object.refcount, __ATOMIC_ACQUIRE) != 1u || !thread_process_reapable(child)) return -3;
     int32_t child_exit_code = child->exit_code;
     if (process_release_resources(child) != 0) return -4;
     child->state = PROS_PROCESS_DEAD;

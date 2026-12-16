@@ -83,7 +83,7 @@ int pros_security_hardening_init(void)
 int pros_security_hardening_check_process(const struct pros_process *process)
 {
     if (!process || process->object.type != PROS_OBJECT_PROCESS ||
-        process->object.refcount == 0 || process->pid == 0)
+        __atomic_load_n(&process->object.refcount, __ATOMIC_ACQUIRE) == 0u || process->pid == 0)
         return -1;
     if (process->security_level != PROS_SECURITY_LIMITED &&
         process->security_level != PROS_SECURITY_SUPER)
