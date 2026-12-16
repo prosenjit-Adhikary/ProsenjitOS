@@ -451,6 +451,17 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
                 registers[0]=PROSENJIT_SYSCALL_EPERM; return;
             }
             if (resume_pin) {
+                /*
+                 * The numeric handle must still resolve to the exact channel
+                 * that originally blocked this thread. A different object
+                 * indicates a stale/corrupt continuation, not a valid retry.
+                 */
+                if (resume_pin != object) {
+                    (void)object_release(object);
+                    current->blocked_object=0;
+                    (void)object_release(resume_pin);
+                    registers[0]=PROSENJIT_SYSCALL_EPERM; return;
+                }
                 current->blocked_object=0;
                 (void)object_release(resume_pin);
             }
