@@ -14,6 +14,17 @@ static int process_release_resources(struct pros_process *process);
 static int process_has_children(const struct pros_process *process);
 static struct pros_process *process_list;
 static uint64_t next_pid = 1;
+/* Serializes authorization pins against the final process unregister path. */
+static volatile uint32_t process_lifetime_lock;
+
+static void process_lifetime_lock_acquire(void) {
+    while (__atomic_exchange_n(&process_lifetime_lock, 1u, __ATOMIC_ACQUIRE) != 0u) {
+        while (__atomic_load_n(&process_lifetime_lock, __ATOMIC_RELAXED) != 0u) { }
+    }
+}
+static void process_lifetime_lock_release(void) {
+    __atomic_store_n(&process_lifetime_lock, 0u, __ATOMIC_RELEASE);
+}
 
 int process_manager_init(void) {
     process_list = 0;
@@ -45,19 +56,48 @@ int process_register(struct pros_process *process) {
 
 int process_unregister(struct pros_process *process) {
     if (!process) return -1;
+
+    /*
+     * Claim final reap while holding the same gate used by the init
+     * authorization pin path. Once reaping is set, no new authorization
+     * reference can be acquired, closing the refcount-check/retain race.
+     */
+    process_lifetime_lock_acquire();
     struct pros_process **link = &process_list;
     while (*link && *link != process) link = &(*link)->next;
-    if (!*link || process->state != PROS_PROCESS_DEAD ||
-        process->address_space.root != 0 || __atomic_load_n(&process->object.refcount, __ATOMIC_ACQUIRE) != 1u ||
-        thread_process_has_live(process) || thread_process_is_current(process))
+    if (!*link || process->state != PROS_PROCESS_DEAD || process->reaping ||
+        process->address_space.root != 0 ||
+        __atomic_load_n(&process->object.refcount, __ATOMIC_ACQUIRE) != 1u ||
+        thread_process_has_live(process) || thread_process_is_current(process)) {
+        process_lifetime_lock_release();
         return -1;
-    if (thread_reap_process(process) != 0) return -1;
+    }
+    process->reaping = 1u;
+    process_lifetime_lock_release();
+
+    if (thread_reap_process(process) != 0) {
+        process_lifetime_lock_acquire();
+        process->reaping = 0u;
+        process_lifetime_lock_release();
+        return -1;
+    }
+
+    process_lifetime_lock_acquire();
+    link = &process_list;
+    while (*link && *link != process) link = &(*link)->next;
+    if (!*link || process->state != PROS_PROCESS_DEAD || !process->reaping ||
+        __atomic_load_n(&process->object.refcount, __ATOMIC_ACQUIRE) != 1u) {
+        process->reaping = 0u;
+        process_lifetime_lock_release();
+        return -1;
+    }
     *link = process->next;
     process->next = 0;
     if (current_process == process) {
         current_process = 0;
         (void)paging_switch_kernel();
     }
+    process_lifetime_lock_release();
 
     /*
      * Security telemetry is lifetime-scoped. At final reap, discard
@@ -69,6 +109,19 @@ int process_unregister(struct pros_process *process) {
     if (object_release(&process->object) != 0)
         return -1;
     return 0;
+}
+
+int process_authorization_retain(struct pros_process *process) {
+    if (!process) return -1;
+    process_lifetime_lock_acquire();
+    int rc = -1;
+    if (process->object.type == PROS_OBJECT_PROCESS &&
+        process->state != PROS_PROCESS_ZOMBIE &&
+        process->state != PROS_PROCESS_DEAD && !process->reaping &&
+        object_retain(&process->object) == 0)
+        rc = 0;
+    process_lifetime_lock_release();
+    return rc;
 }
 
 
@@ -138,6 +191,7 @@ int process_init(struct pros_process *process,
     process->exit_code = 0;
     process->quarantined = 0;
     process->quarantine_previous_state = 0;
+    process->reaping = 0u;
     process->root_vnode = 0;
     process->user_entry = 0;
     process->user_stack_top = 0;

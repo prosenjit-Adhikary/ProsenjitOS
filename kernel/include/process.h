@@ -43,7 +43,9 @@ struct pros_process {
     uint64_t syscall_policy;
     uint8_t quarantined;
     uint8_t quarantine_previous_state;
-    uint8_t security_reserved[6];
+    /* Set while final reap owns the last process reference. */
+    uint8_t reaping;
+    uint8_t security_reserved[5];
     struct pros_address_space address_space;
     /* Owned vnode reference pins the process root mount against unmount. */
     struct pros_vfs_vnode *root_vnode;
@@ -61,6 +63,8 @@ int process_manager_init(void);
 struct pros_process *process_lookup(uint64_t pid);
 int process_register(struct pros_process *process);
 int process_unregister(struct pros_process *process);
+/* Atomically pins an active process against final unregister/reap. */
+int process_authorization_retain(struct pros_process *process);
 int process_exit(struct pros_process *process, int32_t exit_code);
 int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code);
 

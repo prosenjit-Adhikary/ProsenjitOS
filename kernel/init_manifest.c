@@ -253,7 +253,7 @@ static int init_auth_issue(struct pros_init_authorization *a,
         return -1;
     init_auth_handle_clear(a);
     /* Pin the process object until this one-shot authorization is consumed or cleared. */
-    if (object_retain((struct pros_object *)&target_process->object) != 0)
+    if (process_authorization_retain((struct pros_process *)target_process) != 0)
         return -3;
     init_auth_lock_acquire();
     uint32_t slot = PROS_INIT_AUTH_SLOTS;
