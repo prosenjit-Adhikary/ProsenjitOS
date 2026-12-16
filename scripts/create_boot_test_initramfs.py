@@ -72,7 +72,7 @@ def main() -> int:
     # Minimal ELF64 executable used only by the negative init trust-chain test.
     elf_header = struct.pack(
         "<16sHHIQQQIHHHHHH",
-        b"\\x7fELF\\x02\\x01\\x01" + b"\\x00" * 9,
+        b"\x7fELF\x02\x01\x01" + b"\x00" * 9,
         2, 62, 1, 0x400000, 64, 0, 0,
         64, 56, 1, 0, 0, 0,
     )
@@ -81,7 +81,7 @@ def main() -> int:
         2, 4096, 4096,
     )
     init_image = elf_header + program_header
-    init_image += b"\\x00" * (4096 - len(init_image)) + b"\\x90\\xc3"
+    init_image += b"\x00" * (4096 - len(init_image)) + b"\x90\xc3"
 
     # Canonical 160-byte v1 manifest with a nonzero but unknown key ID.
     manifest = bytearray(160)

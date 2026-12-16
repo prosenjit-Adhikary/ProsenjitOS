@@ -516,6 +516,7 @@ int pros_initramfs_vfs_selftest(const struct pros_initramfs *filesystem,
         }
         if (pros_init_manifest_parse(manifest_bytes, sizeof(manifest_bytes),
                                      &manifest) != PROS_INIT_MANIFEST_OK ||
+            pros_elf_validate(init_image, image_size) != PROS_ELF_OK ||
             pros_init_manifest_matches_image(&manifest, init_image,
                                              image_size) != 1 ||
             pros_init_manifest_verify(&manifest, init_image, image_size) !=
