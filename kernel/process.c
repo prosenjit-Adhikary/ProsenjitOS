@@ -380,7 +380,8 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
 }
 
 int process_set_state(struct pros_process *process, uint32_t state) {
-    if (!process_is_live(process) || state > PROS_PROCESS_DEAD) return -1;
+    if (!process_is_live(process) || state > PROS_PROCESS_DEAD ||
+        process->reaping) return -1;
     if (process->state == PROS_PROCESS_DEAD &&
         state != PROS_PROCESS_DEAD) return -1;
     /* A quarantined process must remain scheduler-blocked until the security
@@ -765,6 +766,26 @@ int process_selftest(void)
         return -11;
     if (object_release(&child.object) != 0)
         return -12;
+
+    /* A reap claim freezes state transitions until the owner completes or
+     * abandons teardown. This prevents a zombie becoming runnable mid-reap. */
+    child.reaping = 1u;
+    if (process_set_state(&child, PROS_PROCESS_READY) == 0 ||
+        child.state != PROS_PROCESS_ZOMBIE)
+        return -34;
+    child.reaping = 0u;
+
+    /* An active CR3 must reject wait before any thread/handle/root teardown.
+     * The same zombie must remain retryable after returning to kernel CR3. */
+    uint64_t child_root = (uint64_t)(uintptr_t)child.address_space.root;
+    if (address_space_switch(&child.address_space) != 0 ||
+        process_wait(&parent, child.pid, &exit_code) != -3 ||
+        child.state != PROS_PROCESS_ZOMBIE ||
+        (uint64_t)(uintptr_t)child.address_space.root != child_root ||
+        __atomic_load_n(&child.object.refcount, __ATOMIC_ACQUIRE) != 1u ||
+        paging_switch_kernel() != 0)
+        return -35;
+
     if (process_wait(&parent, child.pid, &exit_code) != 0 ||
         exit_code != 42 ||
         process_lookup(child.pid) != 0)

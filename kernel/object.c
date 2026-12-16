@@ -338,5 +338,41 @@ int object_lifetime_selftest(void)
         handle_close(&target_table, moved_handle) != 0 ||
         object.type != PROS_OBJECT_NONE || object_selftest_destroy_count != 3u)
         return -16;
+
+    /*
+     * close-all is transactional with respect to table validation: a corrupt
+     * later slot must not detach an earlier valid handle.
+     */
+    struct pros_object first, second;
+    struct pros_handle_table close_all_table;
+    object_init(&first, PROS_OBJECT_FILE);
+    object_init(&second, PROS_OBJECT_FILE);
+    handle_table_init(&close_all_table);
+    if (object_set_destructor(&first, object_selftest_destroy) != 0 ||
+        object_set_destructor(&second, object_selftest_destroy) != 0)
+        return -17;
+    uint64_t first_handle = handle_alloc(&close_all_table, &first,
+                                         PROSENJIT_CAP_READ);
+    uint64_t second_handle = handle_alloc(&close_all_table, &second,
+                                          PROSENJIT_CAP_READ);
+    if (first_handle == PROSENJIT_HANDLE_INVALID ||
+        second_handle == PROSENJIT_HANDLE_INVALID ||
+        object_release(&first) != 0 || object_release(&second) != 0)
+        return -18;
+    uint32_t second_slot = handle_slot(second_handle);
+    uint64_t saved_rights = close_all_table.entries[second_slot].rights;
+    close_all_table.entries[second_slot].rights = UINT64_MAX;
+    if (handle_table_close_all(&close_all_table) == 0 ||
+        close_all_table.entries[handle_slot(first_handle)].object != &first ||
+        close_all_table.entries[second_slot].object != &second ||
+        object_selftest_destroy_count != 3u)
+        return -19;
+    close_all_table.entries[second_slot].rights = saved_rights;
+    if (handle_table_close_all(&close_all_table) != 0 ||
+        close_all_table.entries[handle_slot(first_handle)].object ||
+        close_all_table.entries[second_slot].object ||
+        first.type != PROS_OBJECT_NONE || second.type != PROS_OBJECT_NONE ||
+        object_selftest_destroy_count != 5u)
+        return -20;
     return 0;
 }
