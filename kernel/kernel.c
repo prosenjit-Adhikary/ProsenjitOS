@@ -1445,9 +1445,21 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR duplicate IPC waiter queue was mutated\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    /* Restore the sole legitimate registration, then exercise cancellation. */
+    /* A stale nonzero tail slot is also corruption, not an extra waiter. */
     ipc_wait_test.waiters[1] = 0;
     ipc_wait_test.waiter_count = 1u;
+    ipc_wait_test.waiters[PROSENJIT_IPC_CAPACITY - 1u] = &init_thread;
+    if (ipc_channel_has_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EINVAL ||
+        ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EINVAL ||
+        ipc_channel_send(&ipc_wait_test, wait_message, sizeof(wait_message)) != PROSENJIT_IPC_EINVAL ||
+        ipc_channel_wake_one(&ipc_wait_test) != PROSENJIT_IPC_EINVAL ||
+        ipc_wait_test.waiter_count != 1u ||
+        ipc_wait_test.waiters[0] != &init_thread ||
+        ipc_wait_test.waiters[PROSENJIT_IPC_CAPACITY - 1u] != &init_thread) {
+        serial_write("ProsenjitOS: ERROR stale IPC waiter tail was accepted\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    ipc_wait_test.waiters[PROSENJIT_IPC_CAPACITY - 1u] = 0;
     if (ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_OK ||
         ipc_wait_test.waiter_count != 0 ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED ||
