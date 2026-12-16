@@ -142,8 +142,12 @@ static int thread_kernel_stack_release(struct pros_thread *thread) {
  * the timer IRQ remains on its current interrupt-entry path.
  */
 static int thread_activate_kernel_stack(const struct pros_thread *thread) {
-    if (!thread || !thread->kernel_stack_base ||
-        thread->kernel_stack_size < PROS_THREAD_KERNEL_STACK_SIZE)
+    /*
+     * RSP0 is a privilege-boundary target, not merely a saved context value.
+     * Require the complete guarded stack ownership/mapping invariant before
+     * publishing it to the CPU's TSS.
+     */
+    if (!thread_kernel_stack_valid(thread))
         return -1;
 
     uint64_t base = (uint64_t)(uintptr_t)thread->kernel_stack_base;
@@ -1012,6 +1016,22 @@ int thread_kernel_selftest(void) {
         probe.state != PROS_THREAD_NEW ||
         !thread_kernel_stack_valid(&probe))
         return -3;
+
+    /*
+     * A plausible high-half base/size is insufficient for a privilege-entry
+     * stack: every owned frame and both guard pages must still validate.
+     * Rejection must leave the currently published TSS RSP0 unchanged.
+     */
+    uint64_t original_rsp0 = cpu_get_kernel_stack();
+    uint64_t original_stack_page = probe.kernel_stack_pages[0];
+    probe.kernel_stack_pages[0] = 0u;
+    int rejected_corrupt_stack = thread_activate_kernel_stack(&probe) != 0;
+    probe.kernel_stack_pages[0] = original_stack_page;
+    if (!rejected_corrupt_stack ||
+        cpu_get_kernel_stack() != original_rsp0 ||
+        !thread_kernel_stack_valid(&probe))
+        return -3;
+
     /* Reject owner/process mismatches before they can enter the run queue. */
     struct pros_process *saved_process = process_current();
     if (!saved_process) return -4;
