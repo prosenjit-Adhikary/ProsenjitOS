@@ -175,7 +175,7 @@ static int process_is_live(const struct pros_process *process) {
 }
 
 static int process_is_active(const struct pros_process *process) {
-    return process_is_live(process) &&
+    return process_is_live(process) && !process->reaping &&
            process->state != PROS_PROCESS_ZOMBIE &&
            process->state != PROS_PROCESS_DEAD;
 }
@@ -736,7 +736,9 @@ int process_selftest(void)
      */
     struct pros_thread rejected_thread = {0};
     child.reaping = 1u;
-    if (thread_init(&rejected_thread, &child, 9001u, 1u) == 0)
+    if (thread_init(&rejected_thread, &child, 9001u, 1u) == 0 ||
+        process_apply_syscall_policy(&parent, &child,
+                                     PROSENJIT_SYSCALL_POLICY_ALL) == 0)
         return -36;
     child.reaping = 0u;
 
