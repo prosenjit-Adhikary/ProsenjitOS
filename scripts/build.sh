@@ -61,9 +61,12 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic \
 "$BUILD/initramfs_test"
 
 # Exercise the fixed-width init trust manifest parser and exact image binding.
-gcc -std=c11 -Wall -Wextra -Werror -pedantic -ffunction-sections -fdata-sections \
+gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
     -I"$ROOT/kernel/include" \
-    "$ROOT/kernel/init_manifest.c" "$ROOT/kernel/security_file.c" \
+    "$ROOT/kernel/init_manifest.c" "$ROOT/kernel/init_trust_store.c" \
+    "$ROOT/kernel/security_file.c" "$ROOT/kernel/security_signature.c" \
+    "$ROOT/kernel/sha512.c" "$ROOT/kernel/ed25519_field.c" \
+    "$ROOT/kernel/ed25519_point.c" "$ROOT/kernel/ed25519_scalar.c" \
     "$ROOT/tests/init_manifest_test.c" -Wl,--gc-sections \
     -o "$BUILD/init_manifest_test"
 

@@ -76,6 +76,12 @@ int main(void)
     if (pros_init_manifest_matches_image(&parsed, image, sizeof(image) - 1u))
         return 4;
 
+    if (pros_init_manifest_verify(&parsed, image, sizeof(image)) != PROS_INIT_MANIFEST_EKEY_UNKNOWN) return 25;
+    { uint8_t changed[sizeof(image)]; for (uint32_t i=0;i<sizeof(image);++i) changed[i]=image[i]; changed[0]^=1u;
+      if (pros_init_manifest_verify(&parsed, changed, sizeof(changed)) != PROS_INIT_MANIFEST_EIMAGE_MISMATCH) return 26; }
+    { struct pros_init_manifest bad=parsed; bad.canonical_length--;
+      if (pros_init_manifest_verify(&bad, image, sizeof(image)) != PROS_INIT_MANIFEST_EINVAL) return 27; }
+
     if (pros_init_manifest_signature_message(
             &parsed, message, sizeof(message), &message_length) !=
         PROS_INIT_MANIFEST_OK)
@@ -165,6 +171,6 @@ int main(void)
             return 23;
     }
 
-    puts("Init manifest parser tests passed (bounds, canonical fields, digest binding).");
+    puts("Init manifest tests passed (parser, digest binding, fail-closed verification).");
     return 0;
 }

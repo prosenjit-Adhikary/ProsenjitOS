@@ -177,8 +177,13 @@ Keep generic metadata admission separate from cryptographic admission.
 - A kernel-owned trust-store lookup API now exists with purpose, enabled, and
   revoked-state handling. Its production table contains zero keys and a
   sentinel only; unknown IDs fail closed. No production trust anchor is
-  provisioned, and manifest verification is not yet connected to this lookup.
-- There is no typed execution authorization token, durable revocation store,
+  provisioned, 
+- `pros_init_manifest_verify()` reparses canonical bytes, checks the full image
+  digest and size, resolves the key only from the kernel trust store, and runs
+  domain-separated Ed25519 verification. Host tests cover digest mismatch and
+  the empty-keyring UNKNOWN result; no production key is provisioned.
+- Verification returns status only; no opaque one-time execution token, ELF
+  token gate, durable revocation store,
   or durable anti-rollback counter.
 - Therefore `/init` must remain non-executable. This is intentional fail-closed
   behavior, not a missing check to bypass.

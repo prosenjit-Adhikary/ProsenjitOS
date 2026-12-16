@@ -30,7 +30,12 @@ enum pros_init_manifest_result {
     PROS_INIT_MANIFEST_EIMAGE_SIZE = -9,
     PROS_INIT_MANIFEST_EIDENTITY = -10,
     PROS_INIT_MANIFEST_EKEY_ID = -11,
-    PROS_INIT_MANIFEST_EOUTPUT = -12
+    PROS_INIT_MANIFEST_EOUTPUT = -12,
+    PROS_INIT_MANIFEST_EKEY_UNKNOWN = -13,
+    PROS_INIT_MANIFEST_EKEY_POLICY = -14,
+    PROS_INIT_MANIFEST_ESIGNATURE = -15,
+    PROS_INIT_MANIFEST_ECRYPTO = -16,
+    PROS_INIT_MANIFEST_EIMAGE_MISMATCH = -17
 };
 
 struct pros_init_manifest {
@@ -63,5 +68,8 @@ int pros_init_manifest_signature_message(
     const struct pros_init_manifest *manifest,
     uint8_t *output, uint32_t output_capacity,
     uint32_t *output_length);
+
+int pros_init_manifest_verify(const struct pros_init_manifest *manifest,
+                              const uint8_t *image, uint64_t image_length);
 
 #endif

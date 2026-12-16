@@ -1,5 +1,7 @@
 #include "init_manifest.h"
 #include "security_file.h"
+#include "init_trust_store.h"
+#include "security_signature.h"
 
 static const uint8_t manifest_magic[8] = {
     'P', 'R', 'O', 'S', 'I', 'N', 'I', 'T'
@@ -141,5 +143,42 @@ int pros_init_manifest_signature_message(
         output[i] = message[i];
 
     *output_length = required;
+    return PROS_INIT_MANIFEST_OK;
+}
+
+int pros_init_manifest_verify(const struct pros_init_manifest *manifest,
+                              const uint8_t *image, uint64_t image_length)
+{
+    struct pros_init_manifest verified;
+    const uint8_t *public_key = 0;
+    uint8_t message[PROS_INIT_MANIFEST_SIGNATURE_MESSAGE_MAX];
+    uint32_t message_length = 0u;
+    enum pros_signature_result signature_result = PROS_SIGNATURE_RESULT_UNSUPPORTED;
+    if (!manifest || !manifest->canonical_bytes ||
+        manifest->canonical_length != PROS_INIT_MANIFEST_SIGNATURE_OFFSET ||
+        manifest->signature != manifest->canonical_bytes + PROS_INIT_MANIFEST_SIGNATURE_OFFSET ||
+        !image || image_length == 0u)
+        return PROS_INIT_MANIFEST_EINVAL;
+    if (pros_init_manifest_parse(manifest->canonical_bytes, PROS_INIT_MANIFEST_BYTES,
+                                 &verified) != PROS_INIT_MANIFEST_OK)
+        return PROS_INIT_MANIFEST_EINVAL;
+    if (!pros_init_manifest_matches_image(&verified, image, image_length))
+        return PROS_INIT_MANIFEST_EIMAGE_MISMATCH;
+    int trust_rc = pros_init_trust_key_lookup(verified.key_id,
+        PROS_INIT_KEY_PURPOSE_INIT_IMAGE, &public_key);
+    if (trust_rc == PROS_INIT_TRUST_KEY_UNKNOWN)
+        return PROS_INIT_MANIFEST_EKEY_UNKNOWN;
+    if (trust_rc != PROS_INIT_TRUST_KEY_OK || !public_key)
+        return PROS_INIT_MANIFEST_EKEY_POLICY;
+    if (pros_init_manifest_signature_message(&verified, message, sizeof(message),
+                                             &message_length) != PROS_INIT_MANIFEST_OK)
+        return PROS_INIT_MANIFEST_EINVAL;
+    if (pros_security_signature_verify(PROS_SIGNATURE_ALGORITHM_ED25519,
+            message, message_length, verified.signature,
+            PROS_INIT_MANIFEST_SIGNATURE_BYTES, public_key, 32u,
+            &signature_result) != 0)
+        return PROS_INIT_MANIFEST_ECRYPTO;
+    if (signature_result != PROS_SIGNATURE_RESULT_VALID)
+        return PROS_INIT_MANIFEST_ESIGNATURE;
     return PROS_INIT_MANIFEST_OK;
 }
