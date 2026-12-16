@@ -184,7 +184,12 @@ static int thread_process_runnable(const struct pros_thread *thread) {
 
     /* Only live, scheduler-eligible processes may own runnable threads.
      * In particular, BLOCKED and quarantined processes must never execute. */
-    if (process->quarantined ||
+    /*
+     * A process claimed for wait/reap is no longer executable or wakeable.
+     * The claim is published under process_lifetime_lock; scheduler paths
+     * observe it here before placing any owned thread back on the run queue.
+     */
+    if (process->quarantined || process->reaping ||
         (state != PROS_PROCESS_READY && state != PROS_PROCESS_RUNNING))
         return 0;
     return 1;
