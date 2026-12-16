@@ -1,4 +1,5 @@
 #include "process.h"
+#include "vfs.h"
 #include "../../include/abi/syscall.h"
 #include "paging.h"
 #include "thread.h"
@@ -93,7 +94,12 @@ static int process_has_children(const struct pros_process *process) {
 static int process_release_resources(struct pros_process *process) {
     if (!process) return -1;
     if (handle_table_close_all(&process->handles) != 0) return -1;
-    return address_space_destroy(&process->address_space);
+    if (address_space_destroy(&process->address_space) != 0) return -1;
+    if (process->root_vnode) {
+        if (vfs_vnode_put(process->root_vnode) != PROS_VFS_OK) return -1;
+        process->root_vnode = 0;
+    }
+    return 0;
 }
 
 int process_init(struct pros_process *process,
@@ -132,6 +138,7 @@ int process_init(struct pros_process *process,
     process->exit_code = 0;
     process->quarantined = 0;
     process->quarantine_previous_state = 0;
+    process->root_vnode = 0;
     process->user_entry = 0;
     process->user_stack_top = 0;
     process->parent = 0;
@@ -369,6 +376,45 @@ uint64_t process_transfer_handle_move(struct pros_process *source,
      */
     return handle_transfer_move(&source->handles, &target->handles,
                                 source_handle, requested_rights);
+}
+
+int process_set_root(struct pros_process *process, struct pros_vfs_mount *mount)
+{
+    struct pros_vfs_vnode *new_root = 0;
+    struct pros_vfs_vnode *old_root;
+
+    if (!process_is_active(process) || !mount || !mount->active || !mount->root)
+        return -1;
+
+    /*
+     * Use the VFS lookup admission protocol rather than taking a raw vnode
+     * reference. This atomically participates in mount draining: a successful
+     * lookup pins the root vnode, so unmount cannot reclaim it while a process
+     * owns it.
+     */
+    if (vfs_kernel_path_lookup(mount, "/", &new_root) != PROS_VFS_OK)
+        return -1;
+    if (!new_root || new_root != mount->root) {
+        if (new_root) (void)vfs_vnode_put(new_root);
+        return -1;
+    }
+
+    old_root = process->root_vnode;
+    process->root_vnode = new_root;
+    if (old_root && vfs_vnode_put(old_root) != PROS_VFS_OK) {
+        /* Preserve a valid root even if releasing the old reference fails. */
+        process->root_vnode = old_root;
+        (void)vfs_vnode_put(new_root);
+        return -1;
+    }
+    return 0;
+}
+
+struct pros_vfs_mount *process_root_mount(const struct pros_process *process)
+{
+    if (!process_is_active(process) || !process->root_vnode)
+        return 0;
+    return process->root_vnode->mount;
 }
 
 void process_set_current(struct pros_process *process) {

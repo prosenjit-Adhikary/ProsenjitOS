@@ -19,6 +19,9 @@ enum pros_security_level {
     PROS_SECURITY_SUPER = 2,
 };
 
+struct pros_vfs_vnode;
+struct pros_vfs_mount;
+
 struct pros_process {
     struct pros_object object;
     uint64_t pid;
@@ -40,6 +43,8 @@ struct pros_process {
     uint8_t quarantine_previous_state;
     uint8_t security_reserved[6];
     struct pros_address_space address_space;
+    /* Owned vnode reference pins the process root mount against unmount. */
+    struct pros_vfs_vnode *root_vnode;
     uint64_t user_entry;
     uint64_t user_stack_top;
     struct pros_handle_table handles;
@@ -93,6 +98,10 @@ uint64_t process_transfer_handle_move(struct pros_process *source,
                                       struct pros_process *target,
                                       uint64_t source_handle,
                                       uint64_t requested_rights);
+/* Kernel-only root assignment; returned mount is borrowed while process lives. */
+int process_set_root(struct pros_process *process, struct pros_vfs_mount *mount);
+struct pros_vfs_mount *process_root_mount(const struct pros_process *process);
+
 void process_set_current(struct pros_process *process);
 struct pros_process *process_current(void);
 
