@@ -265,14 +265,31 @@ static int cpio_directory_readdir(struct pros_vfs_vnode *vnode,
         }
         *cookie = cursor;
 
+        /*
+         * CPIO names are archive-backed, so never probe a directory prefix
+         * until the complete entry-name length has been bounded. A short
+         * unrelated entry may otherwise make entry.name[prefix_length]
+         * read beyond its NUL terminator (and potentially beyond the module).
+         */
+        uint32_t entry_name_length = 0u;
+        while (entry_name_length < PROS_INITRAMFS_PATH_MAX &&
+               entry.name[entry_name_length] != '\\0')
+            ++entry_name_length;
+        if (entry_name_length == 0u ||
+            entry_name_length >= PROS_INITRAMFS_PATH_MAX)
+            return PROS_VFS_ECORRUPT;
+
         const char *child_name = entry.name;
         if (directory->path_length != 0u) {
             uint32_t prefix_length = directory->path_length;
+            if (entry_name_length <= prefix_length ||
+                entry.name[prefix_length] != '/')
+                continue;
             uint32_t i;
             for (i = 0u; i < prefix_length; ++i)
                 if (entry.name[i] != directory->path[i])
                     break;
-            if (i != prefix_length || entry.name[prefix_length] != '/')
+            if (i != prefix_length)
                 continue;
             child_name = entry.name + prefix_length + 1u;
         }
