@@ -111,15 +111,33 @@ int handle_acquire(struct pros_handle_table *table,uint64_t handle,uint64_t requ
 }
 int handle_table_validate(struct pros_handle_table *table,uint64_t allowed_rights) {
     if (!table || (allowed_rights & ~PROSENJIT_CAP_RIGHTS_ALL)!=0) return -1;
-    uint64_t flags=handle_table_lock(table); int rc=0;
+    uint64_t flags=handle_table_lock(table);
+    int rc=0;
     for (uint32_t i=1;i<PROSENJIT_HANDLE_MAX;++i) {
         const struct pros_handle_entry *entry=&table->entries[i];
         if (!entry->object) continue;
-        if (entry->generation==0u || __atomic_load_n(&entry->object->refcount,__ATOMIC_ACQUIRE)==0u ||
-            entry->object->type==PROS_OBJECT_NONE || (entry->rights & ~PROSENJIT_CAP_RIGHTS_ALL)!=0u ||
-            (entry->rights & ~allowed_rights)!=0u) { rc=-1; break; }
+
+        /*
+         * Each occupied slot owns one reference. Validate the aggregate
+         * ownership for duplicate handles as well as the individual entry;
+         * process teardown relies on this check before it reaps threads.
+         */
+        uint32_t table_owned_refs=0u;
+        for (uint32_t j=1;j<PROSENJIT_HANDLE_MAX;++j)
+            if (table->entries[j].object==entry->object)
+                ++table_owned_refs;
+
+        if (entry->generation==0u ||
+            __atomic_load_n(&entry->object->refcount,__ATOMIC_ACQUIRE)<table_owned_refs ||
+            entry->object->type==PROS_OBJECT_NONE ||
+            (entry->rights & ~PROSENJIT_CAP_RIGHTS_ALL)!=0u ||
+            (entry->rights & ~allowed_rights)!=0u) {
+            rc=-1;
+            break;
+        }
     }
-    handle_table_unlock(table,flags); return rc;
+    handle_table_unlock(table,flags);
+    return rc;
 }
 
 int handle_check(const struct pros_handle_table *table,uint64_t handle,uint64_t required_rights,uint16_t expected_type) {
@@ -398,14 +416,16 @@ int object_lifetime_selftest(void)
         __atomic_load_n(&shared.refcount, __ATOMIC_ACQUIRE) != 2u)
         return -22;
     __atomic_store_n(&shared.refcount, 1u, __ATOMIC_RELEASE);
-    if (handle_table_close_all(&shared_table) == 0 ||
+    if (handle_table_validate(&shared_table, PROSENJIT_CAP_RIGHTS_ALL) == 0 ||
+        handle_table_close_all(&shared_table) == 0 ||
         shared_table.entries[handle_slot(shared_a)].object != &shared ||
         shared_table.entries[handle_slot(shared_b)].object != &shared ||
         shared.type != PROS_OBJECT_FILE ||
         object_selftest_destroy_count != 5u)
         return -23;
     __atomic_store_n(&shared.refcount, 2u, __ATOMIC_RELEASE);
-    if (handle_table_close_all(&shared_table) != 0 ||
+    if (handle_table_validate(&shared_table, PROSENJIT_CAP_RIGHTS_ALL) != 0 ||
+        handle_table_close_all(&shared_table) != 0 ||
         shared.type != PROS_OBJECT_NONE ||
         object_selftest_destroy_count != 6u)
         return -24;
