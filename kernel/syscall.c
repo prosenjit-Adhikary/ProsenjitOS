@@ -427,8 +427,16 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
             struct pros_thread *current=thread_current();
             uint64_t tid=current?current->tid:0,reason=PROS_REASON_NONE;
             struct pros_intent intent; struct pros_object *object=0; uint16_t object_type=PROS_OBJECT_NONE;
-            /* A resumed blocked syscall drops the pin retained by its previous invocation. */
-            if (current && current->blocked_object) { (void)object_release(current->blocked_object); current->blocked_object=0; }
+            /*
+             * A blocked receiver retains its channel until this continuation
+             * reacquires the caller's capability. Keep that pin during lookup:
+             * dropping it first could destroy the channel in the interval
+             * before handle_acquire(), if another thread closed the last handle.
+             */
+            struct pros_object *resume_pin = current ? current->blocked_object : 0;
+            if (resume_pin && resume_pin->type != PROS_OBJECT_IPC) {
+                registers[0]=PROSENJIT_SYSCALL_EPERM; return;
+            }
             if (!process || capacity>PROSENJIT_IPC_MESSAGE_MAX || capacity==0 ||
                 address_space_validate_user_range(&process->address_space,buffer,capacity,1)!=0 ||
                 address_space_validate_user_range(&process->address_space,length_out,sizeof(uint32_t),1)!=0 ||
@@ -436,7 +444,15 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
                 security_make_intent(&intent,PROS_INTENT_READ,PROS_OBJECT_IPC,handle,PROSENJIT_CAP_READ)!=0 ||
                 security_authorize(process,&intent,tid,&reason)!=PROS_DECISION_ALLOW ||
                 handle_acquire(&process->handles,handle,PROSENJIT_CAP_READ,PROS_OBJECT_IPC,&object,0)!=0) {
+                if (resume_pin) {
+                    current->blocked_object=0;
+                    (void)object_release(resume_pin);
+                }
                 registers[0]=PROSENJIT_SYSCALL_EPERM; return;
+            }
+            if (resume_pin) {
+                current->blocked_object=0;
+                (void)object_release(resume_pin);
             }
             uint8_t message[PROSENJIT_IPC_MESSAGE_MAX]; uint32_t received=0;
             for (;;) {
