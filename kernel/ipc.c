@@ -41,6 +41,30 @@ static int ipc_waiters_valid_locked(const struct pros_ipc_channel *channel) {
     return 1;
 }
 
+/* Caller holds the channel lock. Validate the bounded ring before access. */
+static int ipc_messages_valid_locked(const struct pros_ipc_channel *channel) {
+    if (!channel || channel->head >= PROSENJIT_IPC_CAPACITY ||
+        channel->tail >= PROSENJIT_IPC_CAPACITY ||
+        channel->count > PROSENJIT_IPC_CAPACITY ||
+        channel->tail != (channel->head + channel->count) %
+                        PROSENJIT_IPC_CAPACITY)
+        return 0;
+
+    for (uint32_t i = 0; i < PROSENJIT_IPC_CAPACITY; ++i) {
+        uint32_t distance = (i + PROSENJIT_IPC_CAPACITY - channel->head) %
+                            PROSENJIT_IPC_CAPACITY;
+        int occupied = distance < channel->count;
+        uint32_t length = channel->messages[i].length;
+        if (occupied) {
+            if (length > PROSENJIT_IPC_MESSAGE_MAX)
+                return 0;
+        } else if (length != 0u) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 static int ipc_channel_valid(const struct pros_ipc_channel *channel) {
     return channel &&
            channel->object.type == PROS_OBJECT_IPC &&
@@ -73,7 +97,8 @@ int ipc_channel_send(struct pros_ipc_channel *channel,
     if (length != 0 && !data) return PROSENJIT_IPC_EINVAL;
 
     uint64_t irq_flags = ipc_lock(channel);
-    if (!ipc_waiters_valid_locked(channel)) {
+    if (!ipc_waiters_valid_locked(channel) ||
+        !ipc_messages_valid_locked(channel)) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
     }
@@ -116,7 +141,8 @@ int ipc_channel_receive(struct pros_ipc_channel *channel,
 
     uint64_t irq_flags = ipc_lock(channel);
     /* Do not consume data while the channel's waiter ownership is corrupt. */
-    if (!ipc_waiters_valid_locked(channel)) {
+    if (!ipc_waiters_valid_locked(channel) ||
+        !ipc_messages_valid_locked(channel)) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
     }
@@ -147,7 +173,14 @@ int ipc_channel_receive(struct pros_ipc_channel *channel,
 }
 
 uint32_t ipc_channel_count(const struct pros_ipc_channel *channel) {
-    return ipc_channel_valid(channel) ? channel->count : 0;
+    if (!ipc_channel_valid(channel)) return 0u;
+    /* The lock is synchronization metadata; the API remains logically read-only. */
+    struct pros_ipc_channel *mutable_channel =
+        (struct pros_ipc_channel *)(void *)channel;
+    uint64_t irq_flags = ipc_lock(mutable_channel);
+    uint32_t count = ipc_messages_valid_locked(channel) ? channel->count : 0u;
+    ipc_unlock(mutable_channel, irq_flags);
+    return count;
 }
 
 uint32_t ipc_channel_capacity(const struct pros_ipc_channel *channel) {
@@ -158,7 +191,8 @@ int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *threa
     if (!ipc_channel_valid(channel) || !thread || thread_current() != thread)
         return PROSENJIT_IPC_EINVAL;
     uint64_t irq_flags = ipc_lock(channel);
-    if (!ipc_waiters_valid_locked(channel)) {
+    if (!ipc_waiters_valid_locked(channel) ||
+        !ipc_messages_valid_locked(channel)) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
     }
@@ -193,7 +227,8 @@ int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
                                 struct pros_thread *thread) {
     if (!ipc_channel_valid(channel) || !thread) return PROSENJIT_IPC_EINVAL;
     uint64_t irq_flags = ipc_lock(channel);
-    if (!ipc_waiters_valid_locked(channel)) {
+    if (!ipc_waiters_valid_locked(channel) ||
+        !ipc_messages_valid_locked(channel)) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
     }
@@ -215,7 +250,8 @@ int ipc_channel_has_waiter(struct pros_ipc_channel *channel,
     if (!ipc_channel_valid(channel) || !thread)
         return PROSENJIT_IPC_EINVAL;
     uint64_t irq_flags = ipc_lock(channel);
-    if (!ipc_waiters_valid_locked(channel)) {
+    if (!ipc_waiters_valid_locked(channel) ||
+        !ipc_messages_valid_locked(channel)) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
     }
@@ -234,7 +270,8 @@ int ipc_channel_has_waiter(struct pros_ipc_channel *channel,
 int ipc_channel_wake_one(struct pros_ipc_channel *channel) {
     if (!ipc_channel_valid(channel)) return PROSENJIT_IPC_EINVAL;
     uint64_t irq_flags = ipc_lock(channel);
-    if (!ipc_waiters_valid_locked(channel)) {
+    if (!ipc_waiters_valid_locked(channel) ||
+        !ipc_messages_valid_locked(channel)) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
     }

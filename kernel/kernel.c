@@ -1538,6 +1538,51 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
+    /*
+     * Corrupt ring metadata must fail closed before send, receive, waiter
+     * mutation, or count reporting can observe or alter the queue.
+     */
+    uint32_t ring_saved_tail = ipc_wait_test.tail;
+    ipc_wait_test.tail = (ring_saved_tail + 1u) % PROSENJIT_IPC_CAPACITY;
+    corrupt_receive_length = 0x5A5A5A5Au;
+    if (ipc_channel_count(&ipc_wait_test) != 0u ||
+        ipc_channel_send(&ipc_wait_test, wait_message, sizeof(wait_message)) !=
+            PROSENJIT_IPC_EINVAL ||
+        ipc_channel_receive(&ipc_wait_test, corrupt_receive_buffer,
+                            sizeof(corrupt_receive_buffer),
+                            &corrupt_receive_length) != PROSENJIT_IPC_EINVAL ||
+        ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) !=
+            PROSENJIT_IPC_EINVAL ||
+        ipc_channel_has_waiter(&ipc_wait_test, &init_thread) !=
+            PROSENJIT_IPC_EINVAL ||
+        ipc_channel_wake_one(&ipc_wait_test) != PROSENJIT_IPC_EINVAL ||
+        ipc_wait_test.count != 0u ||
+        corrupt_receive_length != 0x5A5A5A5Au) {
+        serial_write("ProsenjitOS: ERROR IPC ring-index corruption was not rejected\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    ipc_wait_test.tail = ring_saved_tail;
+
+    /*
+     * Empty slots must not retain message lengths. Reject stale slot metadata
+     * without modifying it, then recover after the test repairs the slot.
+     */
+    uint32_t ring_slot = ipc_wait_test.head;
+    ipc_wait_test.messages[ring_slot].length =
+        PROSENJIT_IPC_MESSAGE_MAX + 1u;
+    if (ipc_channel_count(&ipc_wait_test) != 0u ||
+        ipc_channel_send(&ipc_wait_test, wait_message, sizeof(wait_message)) !=
+            PROSENJIT_IPC_EINVAL ||
+        ipc_channel_receive(&ipc_wait_test, corrupt_receive_buffer,
+                            sizeof(corrupt_receive_buffer),
+                            &corrupt_receive_length) != PROSENJIT_IPC_EINVAL ||
+        ipc_wait_test.messages[ring_slot].length !=
+            PROSENJIT_IPC_MESSAGE_MAX + 1u) {
+        serial_write("ProsenjitOS: ERROR IPC stale message-slot metadata was accepted\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    ipc_wait_test.messages[ring_slot].length = 0u;
+
     if (thread_wake(&init_thread) != 0 ||
         thread_state(&init_thread) != PROS_THREAD_READY ||
         init_thread.wait_channel != 0 ||
