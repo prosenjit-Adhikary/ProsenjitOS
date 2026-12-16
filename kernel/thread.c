@@ -1112,6 +1112,32 @@ int thread_kernel_selftest(void) {
     probe.blocked_syscall = 0;
 
     /*
+     * A dead process thread must never retain either half of an IPC wait
+     * ownership edge. Exercise both corrupt metadata shapes without
+     * dereferencing the synthetic blocked-object pointer.
+     */
+    static struct pros_thread stale_dead_probe;
+    if (thread_process_termination_preflight(saved_process) != 0)
+        return -8;
+    stale_dead_probe = (struct pros_thread){0};
+    stale_dead_probe.process = saved_process;
+    stale_dead_probe.state = PROS_THREAD_DEAD;
+    stale_dead_probe.wait_channel = &stale_dead_probe;
+    stale_dead_probe.registry_next = thread_registry;
+    thread_registry = &stale_dead_probe;
+    int rejected_dead_waiter =
+        thread_process_termination_preflight(saved_process) != 0;
+    stale_dead_probe.wait_channel = 0;
+    stale_dead_probe.blocked_object =
+        (struct pros_object *)(uintptr_t)&stale_dead_probe;
+    int rejected_dead_pin =
+        thread_process_termination_preflight(saved_process) != 0;
+    thread_registry = stale_dead_probe.registry_next;
+    stale_dead_probe.registry_next = 0;
+    if (!rejected_dead_waiter || !rejected_dead_pin)
+        return -8;
+
+    /*
      * Kernel workers must execute with the kernel page tables, not retain the
      * outgoing user process context. Restore the original process afterwards.
      */
