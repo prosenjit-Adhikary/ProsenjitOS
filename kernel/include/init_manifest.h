@@ -38,6 +38,9 @@ enum pros_init_manifest_result {
     PROS_INIT_MANIFEST_EIMAGE_MISMATCH = -17
 };
 
+/* Kernel-private single-use handle; authority lives in the kernel registry. */
+struct pros_init_authorization { uint64_t id; };
+
 struct pros_init_manifest {
     uint16_t version;
     uint16_t algorithm;
@@ -71,5 +74,12 @@ int pros_init_manifest_signature_message(
 
 int pros_init_manifest_verify(const struct pros_init_manifest *manifest,
                               const uint8_t *image, uint64_t image_length);
+
+int pros_init_manifest_authorize(
+    const struct pros_init_manifest *manifest, const uint8_t *image,
+    uint64_t image_length, struct pros_init_authorization *authorization);
+int pros_init_authorization_consume(
+    struct pros_init_authorization *authorization,
+    const uint8_t *image, uint64_t image_length);
 
 #endif

@@ -182,8 +182,17 @@ Keep generic metadata admission separate from cryptographic admission.
   digest and size, resolves the key only from the kernel trust store, and runs
   domain-separated Ed25519 verification. Host tests cover digest mismatch and
   the empty-keyring UNKNOWN result; no production key is provisioned.
-- Verification returns status only; no opaque one-time execution token, ELF
-  token gate, durable revocation store,
+- `pros_init_manifest_authorize()` issues an opaque registry-backed handle
+  only after successful verification. The registry binds it to the exact image
+  pointer, length, digest, ABI and release sequence; consuming it removes the
+  registry entry, so copied handles cannot replay. The init-specific ELF
+  loader wrapper consumes the handle before loading and rejects absent,
+  replayed, mismatched, or modified-image handles. `pros_init_load()` now uses
+  this wrapper rather than the generic loader.
+- The current initramfs fixture has no signed manifest and the production key
+  store is empty, so `pros_init_load()` still quarantines `/init`; no token is
+  issued and no init image executes. Generic ELF loading remains for non-init
+  kernel-controlled paths. Durable revocation store,
   or durable anti-rollback counter.
 - Therefore `/init` must remain non-executable. This is intentional fail-closed
   behavior, not a missing check to bypass.

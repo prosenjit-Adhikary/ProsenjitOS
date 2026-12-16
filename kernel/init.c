@@ -1,6 +1,7 @@
 #include "init.h"
 #include "heap.h"
 #include "security_exec.h"
+#include "init_manifest.h"
 
 int pros_init_load(struct pros_vfs_mount *mount,
                    struct pros_process *process,
@@ -10,6 +11,7 @@ int pros_init_load(struct pros_vfs_mount *mount,
     struct pros_vfs_file file;
     struct pros_file_admission_record admission;
     struct pros_file_security_metadata init_metadata = {0};
+    struct pros_init_authorization init_authorization = {0};
     uint8_t *image = 0;
     uint64_t length;
     uint32_t total = 0;
@@ -107,7 +109,8 @@ int pros_init_load(struct pros_vfs_mount *mount,
     }
 
     {
-        int rc = pros_elf_load(process, image, length, result);
+        int rc = pros_elf_load_init_authorized(
+            process, image, length, &init_authorization, result);
         kfree(image);
         if (rc != PROS_ELF_OK)
             return rc == PROS_ELF_ENOMEM ? PROS_INIT_ENOMEM : PROS_INIT_EFORMAT;

@@ -2,6 +2,7 @@
 #include "address_space.h"
 #include "memory.h"
 #include "paging.h"
+#include "init_manifest.h"
 
 #define ELFCLASS64 2u
 #define ELFDATA2LSB 1u
@@ -222,6 +223,13 @@ int pros_elf_selftest(void)
     ph[0].align = ELF_PAGE;
 
     if (pros_elf_validate(image, data_off + 4) != PROS_ELF_OK) return -1;
+
+    {
+        struct pros_init_authorization unissued = {0};
+        if (pros_elf_load_init_authorized(0, image, data_off + 4,
+                                          &unissued, 0) != PROS_ELF_EPERM)
+            return -16;
+    }
 
     /* PT_LOAD page-congruence regression: p_align=1 does not waive the
      * mandatory p_vaddr/p_offset congruence modulo page size. */
@@ -665,4 +673,15 @@ int pros_elf_load(struct pros_process *process, const uint8_t *image,
     result->stack_top = PROSENJIT_USER_STACK_TOP;
     result->mapped_pages = mapped;
     return PROS_ELF_OK;
+}
+
+/* Init images require a single-use kernel authorization bound to exact bytes. */
+int pros_elf_load_init_authorized(
+    struct pros_process *process, const uint8_t *image, uint64_t size,
+    struct pros_init_authorization *authorization,
+    struct pros_elf_load_result *result)
+{
+    if (!pros_init_authorization_consume(authorization, image, size))
+        return PROS_ELF_EPERM;
+    return pros_elf_load(process, image, size, result);
 }

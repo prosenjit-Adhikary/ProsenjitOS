@@ -182,3 +182,126 @@ int pros_init_manifest_verify(const struct pros_init_manifest *manifest,
         return PROS_INIT_MANIFEST_ESIGNATURE;
     return PROS_INIT_MANIFEST_OK;
 }
+
+#define PROS_INIT_AUTH_SLOTS 8u
+struct init_auth_record {
+    uint64_t id;
+    const uint8_t *image;
+    uint64_t image_length;
+    uint8_t digest[PROS_FILE_SHA256_BYTES];
+    uint64_t release_sequence;
+    uint32_t abi_major;
+    uint32_t abi_minor;
+    uint32_t active;
+};
+static struct init_auth_record init_auth_records[PROS_INIT_AUTH_SLOTS];
+static volatile uint32_t init_auth_lock;
+static uint64_t init_auth_next_id = 1u;
+
+static void init_auth_lock_acquire(void)
+{
+    while (__atomic_exchange_n(&init_auth_lock, 1u, __ATOMIC_ACQUIRE) != 0u) {
+        while (__atomic_load_n(&init_auth_lock, __ATOMIC_RELAXED) != 0u) { }
+    }
+}
+static void init_auth_lock_release(void)
+{
+    __atomic_store_n(&init_auth_lock, 0u, __ATOMIC_RELEASE);
+}
+static int init_auth_equal(const uint8_t *a, const uint8_t *b, uint32_t n)
+{
+    uint8_t diff = 0u;
+    for (uint32_t i = 0u; i < n; ++i) diff |= (uint8_t)(a[i] ^ b[i]);
+    return diff == 0u;
+}
+static void init_auth_record_clear(struct init_auth_record *r)
+{
+    r->id = 0u; r->image = 0; r->image_length = 0u;
+    for (uint32_t i = 0u; i < PROS_FILE_SHA256_BYTES; ++i) r->digest[i] = 0u;
+    r->release_sequence = 0u; r->abi_major = 0u; r->abi_minor = 0u;
+    r->active = 0u;
+}
+static void init_auth_handle_clear(struct pros_init_authorization *a)
+{
+    if (!a) return;
+    uint64_t id = a->id;
+    a->id = 0u;
+    if (!id) return;
+    init_auth_lock_acquire();
+    for (uint32_t i = 0u; i < PROS_INIT_AUTH_SLOTS; ++i) {
+        if (init_auth_records[i].active && init_auth_records[i].id == id) {
+            init_auth_record_clear(&init_auth_records[i]);
+            break;
+        }
+    }
+    init_auth_lock_release();
+}
+static int init_auth_issue(struct pros_init_authorization *a,
+    const uint8_t *image, uint64_t length, const uint8_t digest[32],
+    uint64_t sequence, uint32_t abi_major, uint32_t abi_minor)
+{
+    if (!a || !image || !length || !digest || !sequence || !abi_major)
+        return -1;
+    init_auth_handle_clear(a);
+    init_auth_lock_acquire();
+    uint32_t slot = PROS_INIT_AUTH_SLOTS;
+    for (uint32_t i = 0u; i < PROS_INIT_AUTH_SLOTS; ++i)
+        if (!init_auth_records[i].active) { slot = i; break; }
+    if (slot == PROS_INIT_AUTH_SLOTS ||
+        init_auth_next_id == 0u || init_auth_next_id == UINT64_MAX) {
+        init_auth_lock_release();
+        return -2;
+    }
+    uint64_t id = init_auth_next_id++;
+    struct init_auth_record *r = &init_auth_records[slot];
+    r->id = id; r->image = image; r->image_length = length;
+    for (uint32_t i = 0u; i < PROS_FILE_SHA256_BYTES; ++i) r->digest[i] = digest[i];
+    r->release_sequence = sequence; r->abi_major = abi_major;
+    r->abi_minor = abi_minor; r->active = 1u; a->id = id;
+    init_auth_lock_release();
+    return 0;
+}
+
+int pros_init_authorization_consume(struct pros_init_authorization *a,
+                                    const uint8_t *image, uint64_t length)
+{
+    struct init_auth_record copy;
+    if (!a) return 0;
+    uint64_t id = a->id; a->id = 0u;
+    if (!id) return 0;
+    int found = 0;
+    init_auth_lock_acquire();
+    for (uint32_t i = 0u; i < PROS_INIT_AUTH_SLOTS; ++i) {
+        if (init_auth_records[i].active && init_auth_records[i].id == id) {
+            copy = init_auth_records[i];
+            init_auth_record_clear(&init_auth_records[i]);
+            found = 1; break;
+        }
+    }
+    init_auth_lock_release();
+    if (!found || !image || copy.image != image ||
+        copy.image_length != length || !length)
+        return 0;
+    uint8_t digest[PROS_FILE_SHA256_BYTES];
+    pros_sha256(image, length, digest);
+    return init_auth_equal(digest, copy.digest, PROS_FILE_SHA256_BYTES);
+}
+
+int pros_init_manifest_authorize(const struct pros_init_manifest *manifest,
+    const uint8_t *image, uint64_t image_length,
+    struct pros_init_authorization *authorization)
+{
+    struct pros_init_manifest verified;
+    if (!authorization) return PROS_INIT_MANIFEST_EINVAL;
+    init_auth_handle_clear(authorization);
+    int rc = pros_init_manifest_verify(manifest, image, image_length);
+    if (rc != PROS_INIT_MANIFEST_OK) return rc;
+    if (!manifest || !manifest->canonical_bytes ||
+        pros_init_manifest_parse(manifest->canonical_bytes,
+            PROS_INIT_MANIFEST_BYTES, &verified) != PROS_INIT_MANIFEST_OK)
+        return PROS_INIT_MANIFEST_EINVAL;
+    return init_auth_issue(authorization, image, image_length,
+        verified.image_sha256, verified.release_sequence,
+        verified.abi_major, verified.abi_minor) == 0
+        ? PROS_INIT_MANIFEST_OK : PROS_INIT_MANIFEST_ECRYPTO;
+}
