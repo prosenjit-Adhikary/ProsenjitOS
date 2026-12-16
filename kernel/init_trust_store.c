@@ -51,7 +51,7 @@ int pros_init_trust_key_lookup(
 
     *public_key = 0;
 
-    for (uint32_t i = 0u; i < PROS_INIT_TRUST_KEY_COUNT; ++i) {
+    for (uint32_t i = 0u; i != PROS_INIT_TRUST_KEY_COUNT; ++i) {
         const struct pros_init_trust_key *entry = &kernel_trust_keys[i];
         if (!bytes_equal(key_id, entry->key_id,
                          PROS_INIT_MANIFEST_KEY_ID_BYTES))
