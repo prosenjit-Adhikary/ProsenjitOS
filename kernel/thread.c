@@ -756,6 +756,43 @@ static int thread_interrupt_frame_valid(
     return 0;
 }
 
+/*
+ * Drop a blocked receiver's IPC ownership as one checked operation. If the
+ * waiter edge is inconsistent or cancellation fails, preserve its metadata:
+ * process teardown will then fail closed instead of freeing a live channel
+ * reference or silently leaking the retained object pin.
+ */
+static int thread_cancel_wait_ownership(struct pros_thread *thread) {
+    if (!thread)
+        return -1;
+
+    if (thread->wait_channel) {
+        if (thread->blocked_object &&
+            ((void *)thread->blocked_object != thread->wait_channel ||
+             thread->blocked_object->type != PROS_OBJECT_IPC))
+            return -1;
+        if (ipc_channel_cancel_waiter(
+                (struct pros_ipc_channel *)thread->wait_channel, thread) !=
+            PROSENJIT_IPC_OK)
+            return -1;
+        thread->wait_channel = 0;
+    } else if (thread->blocked_object) {
+        /* A retained channel pin without its waiter edge is corrupt. */
+        return -1;
+    }
+
+    if (thread->blocked_object) {
+        struct pros_object *pin = thread->blocked_object;
+        thread->blocked_object = 0;
+        if (object_release(pin) != 0) {
+            thread->blocked_object = pin;
+            return -1;
+        }
+    }
+    thread->blocked_syscall = 0;
+    return 0;
+}
+
 struct pros_interrupt_frame *thread_schedule_interrupt(
     struct pros_interrupt_frame *current_frame,
     enum pros_interrupt_frame_kind frame_kind) {
@@ -771,12 +808,12 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
          * privilege stack until another eligible thread can be scheduled.
          */
         if (prev) {
-            if (prev->wait_channel) {
-                (void)ipc_channel_cancel_waiter(
-                    (struct pros_ipc_channel *)prev->wait_channel, prev);
-            }
-            prev->wait_channel = 0;
-            prev->blocked_syscall = 0;
+            /*
+             * Do not erase a waiter edge unless channel cancellation and its
+             * retained-object release both succeed. A failed cleanup leaves
+             * the DEAD thread visibly unreapable to process preflight.
+             */
+            (void)thread_cancel_wait_ownership(prev);
             prev->interrupt_frame = 0;
             prev->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
             prev->state = PROS_THREAD_DEAD;
@@ -795,6 +832,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         prev->interrupt_frame = thread_capture_interrupt_frame(
             prev, current_frame, frame_kind);
         if (!prev->interrupt_frame) {
+            (void)thread_cancel_wait_ownership(prev);
             prev->state = PROS_THREAD_DEAD;
             current_thread = 0;
             (void)thread_activate_bootstrap_stack();
@@ -1174,6 +1212,27 @@ int thread_kernel_selftest(void) {
         probe.registry_next || probe.kernel_stack_base ||
         probe.kernel_stack_size)
         return -8;
+
+    /*
+     * An IPC pin without the matching waiter edge is corruption. Fatal-frame
+     * cleanup must refuse to erase/release that mismatched ownership pair.
+     */
+    static struct pros_thread ownership_probe;
+    static struct pros_object ownership_pin;
+    ownership_probe = (struct pros_thread){0};
+    object_init(&ownership_pin, PROS_OBJECT_IPC);
+    ownership_probe.wait_channel = &ownership_probe;
+    ownership_probe.blocked_object = &ownership_pin;
+    ownership_probe.blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
+    if (thread_cancel_wait_ownership(&ownership_probe) == 0 ||
+        ownership_probe.wait_channel != &ownership_probe ||
+        ownership_probe.blocked_object != &ownership_pin ||
+        ownership_probe.blocked_syscall != PROSENJIT_SYS_IPC_RECEIVE ||
+        object_release(&ownership_pin) != 0)
+        return -8;
+    ownership_probe.wait_channel = 0;
+    ownership_probe.blocked_object = 0;
+    ownership_probe.blocked_syscall = 0;
 
     /*
      * Exercise the current-process teardown path with a synthetic owned
