@@ -1,0 +1,141 @@
+# Native Init Trust Chain
+
+Status: design contract for Native v1.0. This document does not enable executable
+loading. Until every required stage below is implemented and validated, the
+kernel must keep `/init` quarantined and must not transfer control to it.
+
+## Security objective
+
+The kernel may execute an init image only when all of the following are true:
+
+1. The image bytes are read from the validated read-only initramfs.
+2. A bounded, canonical manifest binds the exact image digest, size, ABI, and
+   release identity.
+3. The manifest signature verifies using an authorized, kernel-owned trust
+   anchor—not a public key supplied by the manifest or caller.
+4. The signer/key is enabled for the requested purpose and is not revoked.
+5. The release version satisfies the anti-rollback policy.
+6. ELF validation and memory-layout checks succeed.
+7. The resulting process is created with the minimum bootstrap capabilities.
+
+A valid Ed25519 signature proves possession of a private key. It does not, by
+itself, prove that the key is authorized to sign ProsenjitOS init images.
+
+## Trust boundaries
+
+- The bootloader and its module metadata are untrusted inputs until checked.
+- The CPIO archive is untrusted data even when its physical pages are mapped
+  read-only. Read-only mapping prevents mutation; it does not authenticate data.
+- Manifest fields, key identifiers, signatures, lengths, and offsets are
+  untrusted until parsed and validated.
+- The manifest must never nominate its own trust anchor.
+- Caller-supplied `signature_valid`, `local_trusted`, provenance, or
+  reputation flags are not cryptographic authority.
+- Kernel-owned trust policy is the only source of signer authorization.
+
+## Manifest format requirements
+
+The first implementation should use a fixed, versioned binary format with:
+
+- fixed magic and format version;
+- fixed algorithm identifier (Ed25519 only initially);
+- bounded total manifest length;
+- bounded key identifier;
+- exact image byte length;
+- SHA-256 digest of the complete image;
+- ABI/version fields and monotonic release sequence;
+- signature over a domain-separated canonical byte sequence.
+
+Do not sign an in-memory C structure. Define byte offsets, byte order, reserved
+fields, and canonical serialization explicitly. Reject unknown versions,
+algorithms, non-zero reserved bytes, duplicate fields, trailing bytes, integer
+overflow, zero/oversized image length, and mismatched image digest.
+
+The signature input must include a fixed domain tag such as
+`ProsenjitOS:init-manifest:v1\0` followed by the canonical manifest bytes
+excluding the signature field. This prevents a signature for another object
+type or protocol from being replayed as an init manifest.
+
+## Trust anchor policy
+
+The trust store must be compiled into a kernel-owned read-only section for the
+initial implementation. Each entry needs a stable key ID, Ed25519 public key,
+permitted purpose, enabled/revoked state, and validity/release policy.
+
+- No trust key may be loaded from the initramfs or supplied by a userspace
+  caller.
+- No development/test key may be enabled in a production build.
+- A build with no configured production key must remain fail-closed.
+- Key rotation requires an update signed by an already trusted key or a
+  separately documented physical recovery procedure.
+- Revocation and rollback state must survive reboot before they can be treated
+  as production controls. Until durable protected storage exists, anti-rollback
+  must be described as unavailable rather than simulated with volatile RAM.
+
+The project owner must provision and protect the production signing private
+key outside the repository and CI logs. The repository contains public
+verification material only.
+
+## Admission API boundary
+
+Keep generic metadata admission separate from cryptographic admission.
+
+- Generic file metadata may report format validity and non-authoritative
+  reputation, but it must not create VERIFIED trust from caller-provided
+  signature flags.
+- Any local allow decision must originate from a kernel-owned policy decision
+  after validating the caller's authority and the requested purpose. A plain
+  `local_trusted=1` bit from an arbitrary metadata producer is not sufficient.
+- The signed-init path should return a typed, opaque verification result that
+  can only be constructed by the trust module after manifest, key-purpose,
+  revocation, digest, and signature checks.
+- The ELF loader must accept that typed result (or an equivalent kernel-private
+  authorization token), not caller-supplied metadata.
+- The authorization token must be bound to the exact image digest and length
+  and consumed once for the intended process creation.
+
+## Required validation before enabling /init
+
+1. Parser unit tests: valid manifest, truncated header/body, oversized lengths,
+   integer overflow, unknown version/algorithm, non-zero reserved bytes,
+   duplicate/extra data, and trailing bytes.
+2. Cryptographic tests: RFC 8032 known-answer vectors, changed image byte,
+   changed manifest field, wrong key, malformed/non-canonical signature,
+   small-order points, and domain-separation mismatch.
+3. Trust-policy tests: unknown key, wrong purpose, revoked key, disabled key,
+   valid signature from an untrusted key, and no-key production build.
+4. Rollback tests once a durable protected counter/store exists.
+5. Integration tests proving the init image digest matches the signed
+   manifest and that no alternate path can call the ELF loader without the
+   kernel-private authorization result.
+6. QEMU tests proving invalid, unsigned, unknown-key, revoked, and modified
+   images remain quarantined and never reach CPL3.
+7. Positive QEMU test only after a real project-owned production public key
+   has been provisioned and the corresponding private key is held securely
+   outside source control.
+
+## Implementation sequence
+
+1. Define the fixed manifest wire format and parser contract.
+2. Implement bounded parser and canonical serialization tests.
+3. Implement kernel-owned trust-anchor lookup with an empty production key
+   configuration remaining fail-closed.
+4. Implement typed verification result and purpose/revocation checks.
+5. Bind image digest, length, ABI, and release sequence to the authorization.
+6. Integrate with init admission without changing the current fail-closed
+   behavior.
+7. Add negative integration tests first; only then provision a real project
+   key and add the positive signed-init test.
+8. Implement durable rollback/revocation storage before claiming those
+   protections are production-ready.
+
+## Current implementation status
+
+- Ed25519 mathematical verification exists and has a known-answer self-test.
+- Signed admission accepts caller-supplied public key material but deliberately
+  does not treat that key as an authorized signer.
+- The init loader discards caller trust metadata and quarantines `/init`.
+- There is no immutable production trust store, signed init manifest parser,
+  durable revocation store, or durable anti-rollback counter.
+- Therefore `/init` must remain non-executable. This is intentional fail-closed
+  behavior, not a missing check to bypass.
