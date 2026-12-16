@@ -101,6 +101,13 @@ uint64_t process_transfer_handle_move(struct pros_process *source,
 /* Kernel-only root assignment; returned mount is borrowed while process lives. */
 int process_set_root(struct pros_process *process, struct pros_vfs_mount *mount);
 struct pros_vfs_mount *process_root_mount(const struct pros_process *process);
+/* Current-process-only VFS operations, always rooted at that process's root. */
+int process_vfs_path_lookup(struct pros_process *process, const char *path,
+                            struct pros_vfs_vnode **result);
+int process_vfs_file_open(struct pros_process *process, const char *path,
+                          uint32_t flags, struct pros_vfs_file *file);
+int process_vfs_dir_open(struct pros_process *process, const char *path,
+                         struct pros_vfs_dir *directory);
 int process_root_lifetime_selftest(struct pros_vfs_mount *mount);
 
 void process_set_current(struct pros_process *process);

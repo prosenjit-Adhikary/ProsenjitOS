@@ -417,6 +417,52 @@ struct pros_vfs_mount *process_root_mount(const struct pros_process *process)
     return process->root_vnode->mount;
 }
 
+/*
+ * Process-scoped VFS entry points. They deliberately accept no mount
+ * argument: callers cannot select a different filesystem root. Requiring
+ * the actor to be the current process also keeps VFS credentials bound to
+ * the same kernel-owned process identity used by the VFS permission checks.
+ */
+int process_vfs_path_lookup(struct pros_process *process, const char *path,
+                            struct pros_vfs_vnode **result)
+{
+    struct pros_vfs_mount *mount;
+    if (!process_is_active(process) || process_current() != process ||
+        !path || !result)
+        return PROS_VFS_EPERM;
+    mount = process_root_mount(process);
+    if (!mount || !mount->active)
+        return PROS_VFS_ESTALE;
+    return vfs_path_lookup(mount, path, result);
+}
+
+int process_vfs_file_open(struct pros_process *process, const char *path,
+                          uint32_t flags, struct pros_vfs_file *file)
+{
+    struct pros_vfs_mount *mount;
+    if (!process_is_active(process) || process_current() != process ||
+        !path || !file)
+        return PROS_VFS_EPERM;
+    mount = process_root_mount(process);
+    if (!mount || !mount->active)
+        return PROS_VFS_ESTALE;
+    return vfs_file_open(mount, path, flags, file);
+}
+
+int process_vfs_dir_open(struct pros_process *process, const char *path,
+                          struct pros_vfs_dir *directory)
+{
+    struct pros_vfs_mount *mount;
+    if (!process_is_active(process) || process_current() != process ||
+        !path || !directory)
+        return PROS_VFS_EPERM;
+    mount = process_root_mount(process);
+    if (!mount || !mount->active)
+        return PROS_VFS_ESTALE;
+    return vfs_dir_open(mount, path, directory);
+}
+
+
 
 /*
  * Exercise process-owned root lifetime against a real provider mount.
