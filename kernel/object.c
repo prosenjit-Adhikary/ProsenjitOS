@@ -129,7 +129,8 @@ int handle_check(const struct pros_handle_table *table,uint64_t handle,uint64_t 
 }
 
 int handle_table_close_all(struct pros_handle_table *table) {
-    if (!table) return -1; int rc=0;
+    if (!table) return -1;
+    int rc=0;
     for (uint32_t i=1;i<PROSENJIT_HANDLE_MAX;++i) {
         uint64_t flags=handle_table_lock(table);
         uint64_t handle=table->entries[i].object?make_handle(i,table->entries[i].generation):PROSENJIT_HANDLE_INVALID;
