@@ -417,6 +417,49 @@ struct pros_vfs_mount *process_root_mount(const struct pros_process *process)
     return process->root_vnode->mount;
 }
 
+
+/*
+ * Exercise process-owned root lifetime against a real provider mount.
+ * The caller performs the successful provider unmount/remount after this
+ * helper proves that releasing the process reference removes the VFS pin.
+ */
+int process_root_lifetime_selftest(struct pros_vfs_mount *mount)
+{
+    struct pros_process process;
+
+    if (!mount || !mount->active || !mount->provider || !mount->root)
+        return -1;
+    if (process_init(&process, UINT64_MAX - 1u, PROS_SECURITY_LIMITED) != 0)
+        return -2;
+    process.state = PROS_PROCESS_READY;
+
+    if (process_set_root(&process, mount) != 0 ||
+        process_root_mount(&process) != mount) {
+        (void)process_release_resources(&process);
+        process.state = PROS_PROCESS_DEAD;
+        (void)object_release(&process.object);
+        return -3;
+    }
+
+    /* Provider-aware deactivation must see the owned root vnode and refuse. */
+    if (vfs_mount_deactivate_provider(mount, mount->provider) !=
+        PROS_VFS_EBUSY) {
+        (void)process_release_resources(&process);
+        process.state = PROS_PROCESS_DEAD;
+        (void)object_release(&process.object);
+        return -4;
+    }
+
+    if (process_release_resources(&process) != 0)
+        return -5;
+    process.state = PROS_PROCESS_DEAD;
+    if (process_root_mount(&process) != 0)
+        return -6;
+    if (object_release(&process.object) != 0)
+        return -7;
+    return 0;
+}
+
 void process_set_current(struct pros_process *process) {
     struct pros_process *next = process_is_active(process) ? process : 0;
     if (next == current_process) return;

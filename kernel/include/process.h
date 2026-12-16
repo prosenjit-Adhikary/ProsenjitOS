@@ -101,6 +101,7 @@ uint64_t process_transfer_handle_move(struct pros_process *source,
 /* Kernel-only root assignment; returned mount is borrowed while process lives. */
 int process_set_root(struct pros_process *process, struct pros_vfs_mount *mount);
 struct pros_vfs_mount *process_root_mount(const struct pros_process *process);
+int process_root_lifetime_selftest(struct pros_vfs_mount *mount);
 
 void process_set_current(struct pros_process *process);
 struct pros_process *process_current(void);

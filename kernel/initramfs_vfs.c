@@ -456,6 +456,16 @@ int pros_initramfs_vfs_selftest(const struct pros_initramfs *filesystem,
     if (vfs_dir_close(&directory) != PROS_VFS_OK)
         return PROS_VFS_EIO;
 
-    /* Keep the validated read-only mount alive as the initial root candidate. */
+    /*
+     * A process-owned root vnode must block provider unmount. After the
+     * process releases its resources, unmount must succeed; remount so the
+     * validated initramfs remains available as the boot root candidate.
+     */
+    if (process_root_lifetime_selftest(mount) != 0)
+        return PROS_VFS_EIO;
+    if (pros_initramfs_vfs_unmount(mount) != PROS_VFS_OK)
+        return PROS_VFS_EIO;
+    if (pros_initramfs_vfs_mount(filesystem, mount) != PROS_VFS_OK)
+        return PROS_VFS_EIO;
     return PROS_VFS_OK;
 }
