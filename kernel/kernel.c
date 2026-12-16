@@ -1583,6 +1583,51 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     ipc_wait_test.messages[ring_slot].length = 0u;
 
+    /*
+     * Exercise a complete ring traversal starting at the current non-zero
+     * head/tail. This covers wraparound, full detection, FIFO order, and
+     * exact empty-state restoration after draining.
+     */
+    uint8_t ring_payloads[PROSENJIT_IPC_CAPACITY];
+    uint32_t ring_tail_before_full = ipc_wait_test.tail;
+    for (uint32_t i = 0; i < PROSENJIT_IPC_CAPACITY; ++i) {
+        ring_payloads[i] = (uint8_t)(0x30u + i);
+        if (ipc_channel_send(&ipc_wait_test, &ring_payloads[i], 1u) !=
+                PROSENJIT_IPC_OK) {
+            serial_write("ProsenjitOS: ERROR IPC ring wraparound enqueue failed\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    if (ipc_channel_count(&ipc_wait_test) != PROSENJIT_IPC_CAPACITY ||
+        ipc_wait_test.tail != ring_tail_before_full) {
+        serial_write("ProsenjitOS: ERROR IPC full ring metadata mismatch\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    uint8_t overflow_payload = 0xEEu;
+    if (ipc_channel_send(&ipc_wait_test, &overflow_payload, 1u) !=
+            PROSENJIT_IPC_EFULL ||
+        ipc_channel_count(&ipc_wait_test) != PROSENJIT_IPC_CAPACITY ||
+        ipc_wait_test.tail != ring_tail_before_full) {
+        serial_write("ProsenjitOS: ERROR IPC full ring accepted overflow\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    for (uint32_t i = 0; i < PROSENJIT_IPC_CAPACITY; ++i) {
+        uint8_t received_payload = 0u;
+        uint32_t received_size = 0u;
+        if (ipc_channel_receive(&ipc_wait_test, &received_payload,
+                                sizeof(received_payload), &received_size) !=
+                PROSENJIT_IPC_OK ||
+            received_size != 1u || received_payload != ring_payloads[i]) {
+            serial_write("ProsenjitOS: ERROR IPC ring FIFO/wraparound mismatch\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    if (ipc_channel_count(&ipc_wait_test) != 0u ||
+        ipc_wait_test.head != ipc_wait_test.tail) {
+        serial_write("ProsenjitOS: ERROR IPC ring did not return to empty state\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
     if (thread_wake(&init_thread) != 0 ||
         thread_state(&init_thread) != PROS_THREAD_READY ||
         init_thread.wait_channel != 0 ||
