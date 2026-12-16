@@ -56,6 +56,41 @@ The signature input must include a fixed domain tag such as
 excluding the signature field. This prevents a signature for another object
 type or protocol from being replayed as an init manifest.
 
+
+
+### v1 wire layout (implemented parser contract)
+
+The v1 manifest is exactly 160 bytes. Every integer is little-endian; there
+are no optional fields, variable-length sections, or extensions in v1.
+
+| Offset | Size | Field | Required value / meaning |
+|---:|---:|---|---|
+| 0 | 8 | Magic | ASCII `PROSINIT` |
+| 8 | 2 | Format version | 1 |
+| 10 | 2 | Header size | 160 |
+| 12 | 4 | Total size | 160 |
+| 16 | 2 | Signature algorithm | 1 = Ed25519 |
+| 18 | 2 | Flags | 0 |
+| 20 | 8 | Image size | 1 through 64 MiB |
+| 28 | 4 | ABI major | Non-zero |
+| 32 | 4 | ABI minor | Numeric minor version |
+| 36 | 8 | Release sequence | Non-zero monotonic release identity |
+| 44 | 16 | Key ID | Fixed-width, not all zero |
+| 60 | 32 | Image SHA-256 | Digest of the complete image |
+| 92 | 4 | Reserved | All zero |
+| 96 | 64 | Ed25519 signature | Signature over the domain-separated bytes below |
+
+The signed message is the exact byte sequence
+`"ProsenjitOS:init-manifest:v1" || 0x00 || manifest[0..95]`.
+The NUL byte is included. The signature field is excluded. The parser rejects
+any length other than 160 bytes, unknown version/algorithm, non-zero flags or
+reserved bytes, zero/oversized image length, zero ABI major/release sequence,
+and an all-zero key ID. It does not verify the signature or authorize the key.
+
+The host adversarial test covers every truncated length, trailing data,
+invalid magic/version/length/algorithm, reserved fields, image bounds,
+identity fields, key ID, output-buffer bounds, and image digest mismatch.
+
 ## Trust anchor policy
 
 The trust store must be compiled into a kernel-owned read-only section for the

@@ -60,6 +60,14 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic \
     -o "$BUILD/initramfs_test"
 "$BUILD/initramfs_test"
 
+# Exercise the fixed-width init trust manifest parser and exact image binding.
+gcc -std=c11 -Wall -Wextra -Werror -pedantic -ffunction-sections -fdata-sections \
+    -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/init_manifest.c" "$ROOT/kernel/security_file.c" \
+    "$ROOT/tests/init_manifest_test.c" -Wl,--gc-sections \
+    -o "$BUILD/init_manifest_test"
+"$BUILD/init_manifest_test"
+
 # Exercise the real PMM initializer against a parsed v1 handoff. The host
 # fixture verifies that only usable pages are exposed and all firmware-owned
 # ranges stay unavailable; unused kernel code is discarded at link time.
