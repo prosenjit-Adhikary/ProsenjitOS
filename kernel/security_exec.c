@@ -9,8 +9,9 @@ int pros_security_exec_admit(
     const struct pros_file_admission_record *record,
     uint64_t timestamp,
     uint64_t *quarantine_id) {
-    if (!process || !record || process_state(process) == PROS_PROCESS_DEAD ||
-        process_state(process) == PROS_PROCESS_ZOMBIE)
+    if (!process || !record || process->quarantined ||
+        (process_state(process) != PROS_PROCESS_READY &&
+         process_state(process) != PROS_PROCESS_RUNNING))
         return -1;
 
     if (record->security.action == PROS_FILE_ALLOW)
@@ -87,6 +88,18 @@ int pros_security_exec_selftest(void) {
         entry.state != PROS_FILE_SUSPICIOUS ||
         entry.action != PROS_FILE_QUARANTINE ||
         entry.evidence != PROS_FILE_EVIDENCE_REPUTATION_SUSPICIOUS)
+        goto fail;
+
+    /*
+     * A quarantined/blocked process must not be revived by a later ALLOW
+     * record, even if that record is otherwise well-formed.
+     */
+    record.security.state = PROS_FILE_VERIFIED;
+    record.security.action = PROS_FILE_ALLOW;
+    record.security.evidence = PROS_FILE_EVIDENCE_FORMAT_VALID |
+                               PROS_FILE_EVIDENCE_SIGNATURE_VALID;
+    if (pros_security_exec_admit(&process, &record, 4u, 0) ==
+        PROS_SECURITY_EXEC_ALLOW)
         goto fail;
 
     if (pros_security_quarantine_release(quarantine_id) != 0 ||

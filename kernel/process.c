@@ -116,8 +116,9 @@ int process_authorization_retain(struct pros_process *process) {
     process_lifetime_lock_acquire();
     int rc = -1;
     if (process->object.type == PROS_OBJECT_PROCESS &&
-        process->state != PROS_PROCESS_ZOMBIE &&
-        process->state != PROS_PROCESS_DEAD && !process->reaping &&
+        (process->state == PROS_PROCESS_READY ||
+         process->state == PROS_PROCESS_RUNNING) &&
+        !process->quarantined && !process->reaping &&
         object_retain(&process->object) == 0)
         rc = 0;
     process_lifetime_lock_release();

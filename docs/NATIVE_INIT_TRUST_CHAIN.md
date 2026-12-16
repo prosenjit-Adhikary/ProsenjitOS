@@ -188,8 +188,10 @@ Keep generic metadata admission separate from cryptographic admission.
   digest, ABI and release sequence; consuming it removes the registry entry,
   so copied handles cannot replay or be redirected to another process. The registry also retains the target process object until consumption or explicit handle clearing, preventing process storage from being reclaimed and reused while an authorization is outstanding. The init-specific ELF
   loader wrapper consumes the handle before loading and rejects absent,
-  replayed, mismatched, or modified-image handles. `pros_init_load()` now uses
-  this wrapper rather than the generic loader.
+  replayed, mismatched, or modified-image handles. Only READY/RUNNING,
+  non-quarantined processes may acquire an authorization reference or cross
+  the execution-admission boundary. `pros_init_load()` now uses this wrapper
+  rather than the generic loader.
 - The boot initramfs fixture now carries a minimal ELF64 `/init` and a
   structurally valid `/init.manifest` whose digest matches but whose key ID is
   intentionally absent from the production trust store. The VFS self-test
