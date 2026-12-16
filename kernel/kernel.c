@@ -2488,6 +2488,20 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     for (uint64_t i = 0; i < PROSENJIT_PAGE_SIZE; ++i)
         ((uint8_t *)(uintptr_t)user_data_page)[i] = 0;
 
+    /*
+     * The CPL3 test exercises real file syscalls only when this process owns
+     * the validated GRUB initramfs root. Native BIOS boot currently has no
+     * initramfs module handoff, so its unrelated IPC/syscall test must remain
+     * runnable without pretending a filesystem root exists.
+     */
+    uint8_t *user_test_data = (uint8_t *)(uintptr_t)user_data_page;
+    user_test_data[64] =
+        (boot_initramfs.magic == PROS_INITRAMFS_MAGIC &&
+         process_root_mount(&init_process) == &boot_root_mount) ? 1u : 0u;
+    serial_write(user_test_data[64]
+        ? "ProsenjitOS: CPL3 initramfs file syscall test enabled\n"
+        : "ProsenjitOS: CPL3 initramfs file syscall test skipped (no validated root)\n");
+
     if (address_space_map_user_page_owned(&init_process.address_space,
                                           PROSENJIT_USER_TEST_VA,
                                           user_data_page,

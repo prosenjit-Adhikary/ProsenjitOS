@@ -407,6 +407,12 @@ user_test_entry:
     cmp byte [r14 + 34], 'C'
     jne .user_halt
 
+    ; The GRUB path supplies the initramfs root; the native BIOS path
+    ; currently has no boot-module handoff. Only run this filesystem syscall
+    ; round-trip when the kernel explicitly published a validated root.
+    cmp byte [r14 + 64], 1
+    jne .skip_initramfs_file_test
+
     ; Exercise the real CPL3 FILE_OPEN -> FILE_READ -> HANDLE_CLOSE path
     ; against the read-only initramfs root attached to this process.
     lea rdi, [rel .user_test_file_path]
@@ -444,6 +450,7 @@ user_test_entry:
     test rax, rax
     jnz .user_halt
 
+.skip_initramfs_file_test:
     ; Close the duplicated READ-only capability.
     mov rdi, r13
     mov rax, 3
