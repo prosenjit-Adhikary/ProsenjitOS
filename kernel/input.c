@@ -29,7 +29,8 @@ static volatile uint32_t event_enqueue_position;
 static volatile uint32_t event_dequeue_position;
 static volatile uint64_t event_dropped;
 static uint8_t ps2_extended_prefix;
-static uint8_t ps2_pause_remaining;
+static uint8_t ps2_pause_state;
+static const uint8_t ps2_pause_tail[5] = { 0x1Du, 0x45u, 0xE1u, 0x9Du, 0xC5u };
 
 #ifndef PROSENJIT_HOST_TEST
 /*
@@ -141,7 +142,7 @@ void pros_input_init(void)
         __atomic_store_n(&event_sequence[i], i, __ATOMIC_RELAXED);
     __atomic_store_n(&event_dropped, 0u, __ATOMIC_RELEASE);
     ps2_extended_prefix = 0u;
-    ps2_pause_remaining = 0u;
+    ps2_pause_state = 0u;
 }
 
 int pros_input_submit_key(uint16_t keycode, uint8_t pressed,
@@ -192,12 +193,20 @@ int pros_input_ps2_scancode(uint8_t scancode, uint64_t timestamp)
     uint8_t code;
     uint16_t keycode;
 
-    if (ps2_pause_remaining != 0u) {
-        --ps2_pause_remaining;
-        return PROS_INPUT_OK;
+    /* Match Pause's exact tail; reprocess a mismatch as a fresh scan code. */
+    if (ps2_pause_state != 0u) {
+        uint8_t expected = ps2_pause_tail[ps2_pause_state - 1u];
+        if (scancode == expected) {
+            if (ps2_pause_state == sizeof(ps2_pause_tail))
+                ps2_pause_state = 0u;
+            else
+                ++ps2_pause_state;
+            return PROS_INPUT_OK;
+        }
+        ps2_pause_state = 0u;
     }
     if (scancode == 0xE1u) {
-        ps2_pause_remaining = 5u;
+        ps2_pause_state = 1u;
         ps2_extended_prefix = 0u;
         return PROS_INPUT_OK;
     }
@@ -311,6 +320,27 @@ int pros_input_selftest(void)
         events[5].flags != PROS_INPUT_FLAG_RELEASE ||
         events[6].value0 != 0x30 ||
         events[6].flags != PROS_INPUT_FLAG_PRESS)
+        return PROS_INPUT_EIO;
+
+    /* Malformed Pause prefixes must not swallow real or extended keys. */
+    pros_input_init();
+    if (pros_input_ps2_scancode(0xE1u, 200u) != PROS_INPUT_OK ||
+        pros_input_ps2_scancode(0x30u, 201u) != PROS_INPUT_OK ||
+        pros_input_ps2_scancode(0xE1u, 202u) != PROS_INPUT_OK ||
+        pros_input_ps2_scancode(0xE0u, 203u) != PROS_INPUT_OK ||
+        pros_input_ps2_scancode(0x48u, 204u) != PROS_INPUT_OK ||
+        pros_input_ps2_scancode(0xE1u, 205u) != PROS_INPUT_OK ||
+        pros_input_ps2_scancode(0x1Du, 205u) != PROS_INPUT_OK ||
+        pros_input_ps2_scancode(0x45u, 205u) != PROS_INPUT_OK ||
+        pros_input_ps2_scancode(0xE1u, 205u) != PROS_INPUT_OK ||
+        pros_input_ps2_scancode(0x9Du, 205u) != PROS_INPUT_OK ||
+        pros_input_ps2_scancode(0xC5u, 205u) != PROS_INPUT_OK ||
+        pros_input_ps2_scancode(0x20u, 206u) != PROS_INPUT_OK ||
+        pros_input_read_events(events, PROS_INPUT_QUEUE_CAPACITY, &count) != PROS_INPUT_OK ||
+        count != 3u || events[0].value0 != 0x30 ||
+        events[0].flags != PROS_INPUT_FLAG_PRESS || events[1].value0 != 0x148 ||
+        events[1].flags != PROS_INPUT_FLAG_PRESS || events[2].value0 != 0x20 ||
+        events[2].flags != PROS_INPUT_FLAG_PRESS)
         return PROS_INPUT_EIO;
 
     pros_input_init();
