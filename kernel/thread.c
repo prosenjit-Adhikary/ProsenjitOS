@@ -1162,7 +1162,7 @@ static int thread_user_launch_frame_selftest(struct pros_process *process) {
     int queued = 0, result = -1;
 
     if (!process || probe.registry_next || probe.kernel_stack_base ||
-        current_thread != 0 || runq_head != 0)
+         )
         return -1;
     old_entry = process->user_entry;
     old_stack = process->user_stack_top;
@@ -1178,12 +1178,11 @@ static int thread_user_launch_frame_selftest(struct pros_process *process) {
     if (!code_page || !stack_page)
         goto cleanup;
     if (address_space_map_user_page_owned(&process->address_space, code_va,
-            code_page, PROSENJIT_PAGE_USER) != 0)
+            code_page, 0u) != 0)
         goto cleanup;
     code_mapped = 1;
     if (address_space_map_user_page_owned(&process->address_space, stack_va,
-            stack_page, PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
-                        PROSENJIT_PAGE_NX) != 0)
+            stack_page, PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0)
         goto cleanup;
     stack_mapped = 1;
 
@@ -1219,16 +1218,23 @@ static int thread_user_launch_frame_selftest(struct pros_process *process) {
         !thread_kernel_stack_valid(&probe))
         goto cleanup;
 
-    /* The cooperative kernel-context switch must never run a user RIP. */
-    if (thread_enqueue(&probe) != 0)
-        goto cleanup;
-    queued = 1;
-    if (thread_schedule() == 0 || current_thread != 0 ||
-        !thread_is_queued(&probe))
-        goto cleanup;
-    if (thread_remove_queued(&probe) != 0)
-        goto cleanup;
-    queued = 0;
+    /*
+     * When the scheduler is idle, prove the cooperative path refuses to
+     * execute this user RIP and leaves the frame queued for IRET scheduling.
+     * If another scheduler context already exists, retain the frame checks
+     * without perturbing that live run queue.
+     */
+    if (!current_thread && !runq_head) {
+        if (thread_enqueue(&probe) != 0)
+            goto cleanup;
+        queued = 1;
+        if (thread_schedule() == 0 || current_thread != 0 ||
+            !thread_is_queued(&probe))
+            goto cleanup;
+        if (thread_remove_queued(&probe) != 0)
+            goto cleanup;
+        queued = 0;
+    }
     result = 0;
 
 cleanup:

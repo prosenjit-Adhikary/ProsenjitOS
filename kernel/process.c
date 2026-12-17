@@ -322,6 +322,8 @@ int process_exit(struct pros_process *process, int32_t exit_code) {
     /* Publish the exit result only after the irreversible thread transition
      * has succeeded, keeping failed exits observationally non-destructive. */
     process->exit_code = exit_code;
+    /* A pending initial-user launch token cannot survive process exit. */
+    process->exec_authorized = 0u;
     process->quarantined = 0u;
     process->quarantine_previous_state = 0u;
     process->state = PROS_PROCESS_ZOMBIE;
@@ -814,8 +816,10 @@ int process_selftest(void)
     /* Security quarantine metadata must be cleared when a process exits. */
     child.quarantined = 1u;
     child.quarantine_previous_state = (uint8_t)PROS_PROCESS_READY + 1u;
+    child.exec_authorized = 1u;
     if (process_exit(&child, 42) != 0 ||
         process_state(&child) != PROS_PROCESS_ZOMBIE ||
+        child.exec_authorized ||
         child.quarantined ||
         child.quarantine_previous_state != 0u)
         return -9;
