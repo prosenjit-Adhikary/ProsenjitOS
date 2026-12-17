@@ -124,6 +124,20 @@ int main(void)
             "malformed IOAPIC record accepted");
 
     length = base_table();
+    uint8_t bad_iso_bus[] = {2u,10u,1u,5u,0u,9u,0u,0u,0u,0u};
+    length = add(length, bad_iso_bus, sizeof(bad_iso_bus));
+    put32(table + 4, length); finish(length);
+    require(pros_acpi_parse_madt(table, length, &out) == PROS_ACPI_EFORMAT,
+            "non-ISA interrupt source override accepted");
+
+    length = base_table();
+    uint8_t bad_iso_source[] = {2u,10u,0u,16u,0u,9u,0u,0u,0u,0u};
+    length = add(length, bad_iso_source, sizeof(bad_iso_source));
+    put32(table + 4, length); finish(length);
+    require(pros_acpi_parse_madt(table, length, &out) == PROS_ACPI_EFORMAT,
+            "out-of-range ISA IRQ override source accepted");
+
+    length = base_table();
     uint8_t bad_iso[] = {2u,10u,0u,5u,0u,9u,0u,0u,0x08u,0u};
     length = add(length, bad_iso, sizeof(bad_iso));
     put32(table + 4, length); finish(length);

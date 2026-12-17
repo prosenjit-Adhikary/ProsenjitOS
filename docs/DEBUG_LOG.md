@@ -2269,3 +2269,14 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - `ipc_channel_wait()` appends the waiter immediately after successful `thread_block()` while still holding the channel lock. Every error return occurs before `thread_block()` or when its precondition check fails, so the caller's wait-error cleanup does not inherit a partially published waiter edge from this implementation.
 - The previous exact-head CI failure was the source test trying to match a helper call split across multiple source lines. The whitespace regex still failed because grep does not span newlines. Replaced it with a bounded AWK check that requires the helper invocation and its exact `current, current->blocked_object` arguments in the next three source lines.
 - This is test-only; no IPC runtime behavior changed. Fresh exact-head CI is required.
+
+
+### ACPI ISA interrupt-source resolution — 2026-12-17
+
+- Rechecked exact PR head `50676ce41d41a0e8e89c0040bb8269b969dc2a4f`, existing MADT parser/tests, PIC/IDT setup, PCI MSI/MSI-X discovery, build integration, and the canonical USB interrupt-delivery gates before adding code. No APIC hardware driver or ISA IRQ-to-GSI resolver existed.
+- Added `pros_acpi_resolve_isa_irq()` as a pure, fail-closed metadata resolver. ISA defaults are active-high and edge-triggered; MADT override flags decode explicit active-low/level settings. It does not perform MMIO or enable interrupts.
+- Hardened MADT parsing to reject non-ISA override buses and source IRQs outside 0–15, matching ACPI 6.5/6.6's ISA-only Interrupt Source Override contract.
+- Added focused host regressions for identity mapping, IRQ0-to-GSI2, conforming defaults, explicit polarity/trigger, reserved encodings/bits, duplicate entries, invalid source/bus, invalid counts, and output clearing.
+- Added the new source to the kernel build and focused host-test stage. Updated the USB interrupt-delivery gate document to state exactly what this metadata layer does and does not implement.
+- Standards reference: ACPI Specification 6.6, section 5.2.12.5, Tables 5.25–5.26; https://uefi.org/sites/default/files/resources/ACPI_6.6.pdf .
+- Validation is pending on the new exact commit. No APIC, MSI/MSI-X, xHCI interrupt, physical hardware, or QEMU interrupt-delivery support is claimed.

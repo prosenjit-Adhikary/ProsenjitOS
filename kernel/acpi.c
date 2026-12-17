@@ -85,7 +85,9 @@ static int parse_override(struct pros_acpi_madt *madt,
                           const uint8_t *entry)
 {
     struct pros_acpi_interrupt_override item;
-    if (!valid_override_flags(read_u16(entry + 8)))
+    /* MADT Interrupt Source Override records are ISA-only (bus 0). */
+    if (entry[2] != 0u || entry[3] >= 16u ||
+        !valid_override_flags(read_u16(entry + 8)))
         return PROS_ACPI_EFORMAT;
     item.bus = entry[2];
     item.source = entry[3];

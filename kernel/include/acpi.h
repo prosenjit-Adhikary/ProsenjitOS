@@ -70,6 +70,26 @@ struct pros_acpi_madt {
     struct pros_acpi_interrupt_override overrides[PROS_ACPI_MAX_OVERRIDES];
 };
 
+#define PROS_ACPI_IRQ_OK 0
+#define PROS_ACPI_IRQ_EINVAL -1
+#define PROS_ACPI_IRQ_EFORMAT -2
+
+struct pros_acpi_isa_irq_route {
+    uint32_t gsi;
+    uint8_t active_low;
+    uint8_t level_triggered;
+    uint8_t overridden;
+};
+
+/*
+ * Resolve an ISA IRQ through the MADT Interrupt Source Override list.
+ * The result is routing metadata only: callers must still prove that the
+ * GSI belongs to a live I/O APIC before programming any redirection entry.
+ */
+int pros_acpi_resolve_isa_irq(const struct pros_acpi_madt *madt,
+                              uint8_t irq,
+                              struct pros_acpi_isa_irq_route *out);
+
 /*
  * Parse an ACPI MADT (APIC) table from a bounded firmware-owned byte range.
  * The parser validates the SDT checksum, every variable-length record,

@@ -87,3 +87,11 @@ Implement and test the platform interrupt-controller and PCI MSI/MSI-X
 foundation independently before enabling xHCI interrupts. Do not set
 `USBCMD.INTE` or `IMAN.IE` until the complete vector, handler, EOI, and
 worker-notification path is live and verified.
+
+
+## Progress — ACPI ISA interrupt-source resolution
+
+- Added a pure resolver for the MADT ISA Interrupt Source Override records. Identity-mapped ISA IRQs default to active-high, edge-triggered; explicit MPS INTI polarity/trigger flags are decoded and reserved encodings fail closed.
+- MADT parsing now rejects non-ISA override buses and ISA source IRQ values outside 0–15, as required by ACPI.
+- This is routing-metadata preparation only. It does not prove GSI coverage by an I/O APIC, map/program APIC registers, enable local APIC delivery, configure MSI/MSI-X, or enable xHCI interrupts.
+- Focused host tests cover identity mapping, IRQ0-to-GSI2, conforming defaults, explicit flags, reserved bits, duplicate records, malformed source/bus, and output clearing.
