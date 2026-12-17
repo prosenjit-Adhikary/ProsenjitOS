@@ -25,8 +25,14 @@ extern char ist2_stack_top[];
 #define LARGE_PAGE_FLAG (1ULL << 7)
 #define MMIO_VIRTUAL_BASE  0xFFFFC00000000000ULL
 #define MMIO_VIRTUAL_LIMIT 0xFFFFD00000000000ULL
+#define READONLY_VIRTUAL_BASE  0xFFFFD00000000000ULL
+#define READONLY_VIRTUAL_LIMIT 0xFFFFE00000000000ULL
 
 static uint64_t mmio_next_virtual;
+static uint8_t readonly_mapping_active;
+static uint64_t readonly_mapping_virtual;
+static uint64_t readonly_mapping_length;
+static uint64_t readonly_mapping_span;
 /* Zero until the boot CPU's CPUID-derived physical limit is installed. */
 static uint64_t paging_physical_limit;
 
@@ -246,6 +252,77 @@ void paging_unmap_mmio_region(uint64_t virtual_address, uint64_t length) {
          offset_pages < rounded_span;
          offset_pages += PROSENJIT_PAGE_SIZE)
         paging_unmap_page(virtual_base + offset_pages);
+}
+
+
+/* Map one reserved physical byte range cacheably, supervisor-only, read-only
+ * and NX. Caller MUST prove the complete range is non-usable/reserved in the
+ * validated boot memory map. One active mapping bounds ownership and rollback. */
+int paging_map_readonly_region(uint64_t physical_address, uint64_t length,
+                               uint64_t *virtual_address)
+{
+    const uint64_t pte_limit = PAGE_MASK + PROSENJIT_PAGE_SIZE;
+    uint64_t offset, aligned_physical, span, rounded_span, pages, mapped = 0u;
+    uint64_t virtual_base = READONLY_VIRTUAL_BASE;
+
+    if (!kernel_pml4 || !virtual_address || length == 0u ||
+        readonly_mapping_active)
+        return -1;
+    if (paging_physical_limit == 0u ||
+        physical_address >= paging_physical_limit ||
+        length - 1u > (paging_physical_limit - 1u) - physical_address ||
+        physical_address >= pte_limit ||
+        length - 1u > (pte_limit - 1u) - physical_address)
+        return -2;
+    offset = physical_address & 0xFFFu;
+    aligned_physical = physical_address & ~0xFFFULL;
+    if (length > UINT64_MAX - offset)
+        return -3;
+    span = offset + length;
+    if (span > UINT64_MAX - 0xFFFu)
+        return -3;
+    rounded_span = (span + 0xFFFu) & ~0xFFFULL;
+    if (rounded_span == 0u ||
+        rounded_span > READONLY_VIRTUAL_LIMIT - virtual_base)
+        return -3;
+    pages = rounded_span / PROSENJIT_PAGE_SIZE;
+
+    while (mapped < pages) {
+        int rc = paging_map_page_internal(
+            virtual_base + mapped * PROSENJIT_PAGE_SIZE,
+            aligned_physical + mapped * PROSENJIT_PAGE_SIZE,
+            PROSENJIT_PAGE_NX, 0);
+        if (rc != 0) {
+            while (mapped != 0u) {
+                --mapped;
+                paging_unmap_page(virtual_base +
+                                  mapped * PROSENJIT_PAGE_SIZE);
+            }
+            return rc;
+        }
+        ++mapped;
+    }
+    readonly_mapping_active = 1u;
+    readonly_mapping_virtual = virtual_base + offset;
+    readonly_mapping_length = length;
+    readonly_mapping_span = rounded_span;
+    *virtual_address = readonly_mapping_virtual;
+    return 0;
+}
+
+void paging_unmap_readonly_region(uint64_t virtual_address, uint64_t length)
+{
+    if (!readonly_mapping_active ||
+        virtual_address != readonly_mapping_virtual ||
+        length != readonly_mapping_length)
+        return;
+    for (uint64_t offset = 0u; offset < readonly_mapping_span;
+         offset += PROSENJIT_PAGE_SIZE)
+        paging_unmap_page(READONLY_VIRTUAL_BASE + offset);
+    readonly_mapping_active = 0u;
+    readonly_mapping_virtual = 0u;
+    readonly_mapping_length = 0u;
+    readonly_mapping_span = 0u;
 }
 
 void paging_unmap_page(uint64_t virtual_address) {
@@ -593,6 +670,50 @@ int paging_selftest(void) {
         return -10;
     }
     physical_page_free(mmio_page);
+
+
+    /* Read-only firmware mappings preserve offsets, stay cacheable/NX, and
+     * reject concurrent ownership or mismatched unmap requests. */
+    uint64_t readonly_page = physical_page_alloc();
+    uint64_t readonly_va = 0u;
+    if (!readonly_page)
+        return -15;
+    ((volatile uint8_t *)(uintptr_t)readonly_page)[0x40u] = 0xA7u;
+    if (paging_map_readonly_region(readonly_page + 0x40u, 16u,
+                                   &readonly_va) != 0) {
+        physical_page_free(readonly_page);
+        return -16;
+    }
+    if ((readonly_va & 0xFFFu) != 0x40u ||
+        *(volatile uint8_t *)(uintptr_t)readonly_va != 0xA7u ||
+        paging_query_page(readonly_va, &flags) != 0 ||
+        (flags & PROSENJIT_PAGE_WRITABLE) != 0u ||
+        (flags & PROSENJIT_PAGE_NX) == 0u ||
+        (flags & (PROSENJIT_PAGE_CACHE_DISABLE |
+                  PROSENJIT_PAGE_WRITE_THROUGH)) != 0u) {
+        paging_unmap_readonly_region(readonly_va, 16u);
+        physical_page_free(readonly_page);
+        return -17;
+    }
+    uint64_t rejected_va = 0u;
+    if (paging_map_readonly_region(readonly_page, 1u, &rejected_va) == 0) {
+        paging_unmap_readonly_region(rejected_va, 1u);
+        paging_unmap_readonly_region(readonly_va, 16u);
+        physical_page_free(readonly_page);
+        return -18;
+    }
+    paging_unmap_readonly_region(readonly_va, 15u);
+    if (paging_translate(readonly_va) != readonly_page + 0x40u) {
+        paging_unmap_readonly_region(readonly_va, 16u);
+        physical_page_free(readonly_page);
+        return -19;
+    }
+    paging_unmap_readonly_region(readonly_va, 16u);
+    if (paging_translate(readonly_va) != 0u) {
+        physical_page_free(readonly_page);
+        return -20;
+    }
+    physical_page_free(readonly_page);
 
     /* PCI MMIO BARs commonly live above the allocator's 1-GiB RAM window. */
     if (paging_map_mmio_region(0x100000080ULL, 0x800u, &mmio_va) != 0)
