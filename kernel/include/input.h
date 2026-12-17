@@ -12,6 +12,7 @@
 #define PROS_INPUT_EIO     -5
 
 #define PROS_INPUT_QUEUE_CAPACITY 32u
+#define PROS_INPUT_USB_HID_KEY_MAX 6u
 
 void pros_input_init(void);
 int pros_input_submit_key(uint16_t keycode, uint8_t pressed,

@@ -30,6 +30,9 @@ static volatile uint32_t event_dequeue_position;
 static volatile uint64_t event_dropped;
 static uint8_t ps2_extended_prefix;
 static uint8_t ps2_pause_state;
+static uint8_t input_usb_hid_modifiers;
+static uint8_t input_usb_hid_usages[PROS_INPUT_USB_HID_KEY_MAX];
+static uint8_t input_usb_hid_usage_count;
 static const uint8_t ps2_pause_tail[5] = { 0x1Du, 0x45u, 0xE1u, 0x9Du, 0xC5u };
 
 #ifndef PROSENJIT_HOST_TEST
@@ -143,6 +146,8 @@ void pros_input_init(void)
     __atomic_store_n(&event_dropped, 0u, __ATOMIC_RELEASE);
     ps2_extended_prefix = 0u;
     ps2_pause_state = 0u;
+    input_usb_hid_modifiers = 0u;
+    input_usb_hid_usage_count = 0u;
 }
 
 int pros_input_submit_key(uint16_t keycode, uint8_t pressed,
@@ -277,8 +282,8 @@ static uint16_t input_hid_usage_to_keycode(uint8_t usage)
         0x41u, 0x42u, 0x43u, 0x44u, 0x57u, 0x58u
     };
     static const uint16_t keypad_digits[9] = {
-        0x14Fu, 0x150u, 0x151u, 0x14Bu, 0x04Cu,
-        0x14Du, 0x147u, 0x148u, 0x149u
+        0x04Fu, 0x050u, 0x051u, 0x04Bu, 0x04Cu,
+        0x04Du, 0x047u, 0x048u, 0x049u
     };
 
     if (usage >= 0x04u && usage <= 0x1Du)
@@ -352,10 +357,6 @@ static uint8_t input_hid_has_usage(const uint8_t *usages, uint8_t count,
     return 0u;
 }
 
-static uint8_t input_usb_hid_modifiers;
-static uint8_t input_usb_hid_usages[6];
-static uint8_t input_usb_hid_usage_count;
-
 /* The USB report consumer is single-owner; event publication remains MPMC. */
 int pros_input_usb_hid_report(uint8_t modifiers, const uint8_t *usages,
                               uint8_t usage_count, uint64_t timestamp)
@@ -363,11 +364,12 @@ int pros_input_usb_hid_report(uint8_t modifiers, const uint8_t *usages,
     uint8_t new_usages[6];
     uint8_t new_count = 0u;
 
-    if (usage_count > 6u || (usage_count != 0u && !usages))
+    if (usage_count > PROS_INPUT_USB_HID_KEY_MAX ||
+        (usage_count != 0u && !usages))
         return PROS_INPUT_EINVAL;
 
     for (uint8_t i = 0u; i < usage_count; ++i) {
-        if (usages[i] <= 3u)
+        if (usages[i] <= 3u || usages[i] >= 0xE0u)
             return PROS_INPUT_EINVAL;
         for (uint8_t j = 0u; j < i; ++j)
             if (usages[i] == usages[j])
