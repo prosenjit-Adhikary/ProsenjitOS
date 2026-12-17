@@ -44,6 +44,7 @@ int main(void)
     {
         static const uint8_t first_keys[] = { 0x04u, 0x05u };
         static const uint8_t second_keys[] = { 0x05u, 0x06u };
+        static const uint8_t duplicate_keys[] = { 0x04u, 0x04u };
         struct pros_input_event events[8];
         uint32_t count = 0u;
         pros_input_init();
@@ -62,7 +63,7 @@ int main(void)
             fputs("USB HID to common input event translation failed\n", stderr);
             return 1;
         }
-        if (pros_input_usb_hid_report(0u, first_keys, 2u, 302u) !=
+        if (pros_input_usb_hid_report(0u, duplicate_keys, 2u, 302u) !=
                 PROS_INPUT_EINVAL) {
             fputs("USB HID duplicate usage validation failed\n", stderr);
             return 1;
