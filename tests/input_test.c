@@ -45,7 +45,7 @@ int main(void)
         static const uint8_t first_keys[] = { 0x04u, 0x05u };
         static const uint8_t second_keys[] = { 0x05u, 0x06u };
         static const uint8_t duplicate_keys[] = { 0x04u, 0x04u };
-        struct pros_input_event events[8];
+        struct pros_input_event events[PROS_INPUT_QUEUE_CAPACITY];
         uint32_t count = 0u;
         pros_input_init();
         if (pros_input_usb_hid_report(0x02u, first_keys, 2u, 300u) !=
