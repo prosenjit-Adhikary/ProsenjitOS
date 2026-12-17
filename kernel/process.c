@@ -4,6 +4,7 @@
 #include "paging.h"
 #include "thread.h"
 #include "security_monitor.h"
+#include "device_broker.h"
 
 extern int paging_switch_kernel(void);
 
@@ -318,6 +319,14 @@ int process_exit(struct pros_process *process, int32_t exit_code) {
 
     if (current_process == process)
         current_process = 0;
+
+    /*
+     * Device grants are process-lifetime authority. Revoke them only after
+     * thread termination has irreversibly succeeded, so a retryable exit
+     * failure never strips authority from a still-live process.
+     */
+    if (process->pid <= UINT32_MAX)
+        pros_device_broker_drop_process((uint32_t)process->pid);
 
     /* Publish the exit result only after the irreversible thread transition
      * has succeeded, keeping failed exits observationally non-destructive. */
