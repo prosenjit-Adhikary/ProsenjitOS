@@ -2245,3 +2245,11 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - The error branch now clears the retry marker and delegates release to `syscall_release_ipc_resume_pin()`. The helper retains the pointer if release fails, allowing teardown preflight to detect the outstanding ownership instead of silently losing it.
 - Extended the IPC source invariant to require this checked release path. Also updated the legacy clear-count assertion to account for the clear now centralized in the helper; direct transfer clears remain independently counted.
 - Fresh exact-head Build/Boot and Security Architecture validation is required; no kernel/QEMU PASS is claimed for this change.
+
+
+### IPC source-check count aligned with pin transfer — 2026-12-17
+
+- Exact-head Build/Boot run `49961154891` passed architecture/docs, CI mapping, desktop and security-service checks, then failed in the IPC source invariant's legacy AWK count: it expected two textual `object=current->blocked_object` and direct-clear occurrences inside the receive switch.
+- The current implementation has one explicit early-message transfer back to the local reference. Retry/error/resume release is centralized in `syscall_release_ipc_resume_pin()`, already checked separately for clear/release/restore and waiter-registration failure use.
+- Updated the source check to require the single explicit transfer and clear, retain the publish-before-wait ordering, and explicitly verify the EALREADY transfer branch. This aligns the test with the current ownership design without weakening the helper's release-failure checks.
+- Fresh exact-head CI is required; the prior Build/Boot run skipped kernel build and QEMU after this source-check failure.

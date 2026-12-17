@@ -284,9 +284,9 @@ awk '
     /object=current->blocked_object/ { pin_reclaim = NR; reclaim_count++ }
     /current->blocked_object=0/ { clear_count++ }
     END {
-        if (!pin_publish || !wait_register || !pin_reclaim || reclaim_count < 2 ||
-            clear_count < 2 || !(pin_publish < wait_register && wait_register < pin_reclaim)) {
-            print "IPC wait must publish the retained object before waiter registration and reclaim it on retry/error/resume" > "/dev/stderr"
+        if (!pin_publish || !wait_register || !pin_reclaim || reclaim_count < 1 ||
+            clear_count < 1 || !(pin_publish < wait_register && wait_register < pin_reclaim)) {
+            print "IPC wait must publish the retained object before waiter registration and transfer/reclaim it on retry" > "/dev/stderr"
             exit 1
         }
     }
@@ -311,6 +311,14 @@ for invariant in \
 done
 grep -Fq 'syscall_release_ipc_resume_pin(current, current->blocked_object)' "$SYSCALL_C" || {
     echo "IPC waiter-registration failure does not preserve its pin on release failure" >&2
+    exit 1
+}
+grep -Fq 'if (wait_rc==PROSENJIT_IPC_EALREADY)' <<<"$ipc_receive_block" || {
+    echo "IPC retry path does not handle a message arriving before waiter registration" >&2
+    exit 1
+}
+grep -Fq 'object=current->blocked_object; current->blocked_object=0; current->blocked_syscall=0; continue;' <<<"$ipc_receive_block" || {
+    echo "IPC early-message retry does not transfer the retained pin back to the local receive reference" >&2
     exit 1
 }
 resume_lookup="$(grep -nF 'struct pros_object *resume_pin = current ? current->blocked_object : 0' <<<"$ipc_receive_block" | cut -d: -f1)"
