@@ -2229,3 +2229,11 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 
 
 - Refined the failed-release syscall fixture to keep the IPC object type intact while setting only its reference count to zero, ensuring the test reaches object_release() and verifies pointer restoration on that exact failure.
+
+
+### IPC continuation-pin source-check alignment — 2026-12-17
+
+- Exact-head Build/Boot run `49960715837` reached the timer/IRQ source-invariant script and failed because the script still required a direct `object_release(resume_pin)` call inside the IPC_RECEIVE switch case.
+- The implementation intentionally centralizes this operation in `syscall_release_ipc_resume_pin()`, which validates ownership, clears the thread slot only for the release attempt, and restores the pin if release fails.
+- Updated the source invariant to require the checked helper at IPC retry call sites and independently inspect the helper body for clear, release, and failure restoration. The check is strengthened rather than bypassed.
+- This is a CI source-contract correction; a fresh exact-head Build/Boot run is required. No kernel/QEMU PASS is claimed for this change.
