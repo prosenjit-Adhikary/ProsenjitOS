@@ -51,10 +51,12 @@ static int service_find(const char *name)
     return -1;
 }
 
-static int service_start_index(uint32_t index, uint8_t *visiting)
+static int service_start_index(uint32_t index, uint8_t *visiting,
+                                uint32_t *started, uint32_t *started_count)
 {
     struct pros_service *service;
-    if (index >= service_count || !visiting)
+    if (index >= service_count || !visiting || !started || !started_count ||
+        *started_count > PROS_SERVICE_MAX)
         return PROS_SERVICE_EINVAL;
     service = &services[index];
 
@@ -78,7 +80,8 @@ static int service_start_index(uint32_t index, uint8_t *visiting)
             visiting[index] = 0u;
             return PROS_SERVICE_ENOENT;
         }
-        rc = service_start_index((uint32_t)dep, visiting);
+        rc = service_start_index((uint32_t)dep, visiting,
+                                 started, started_count);
         if (rc != PROS_SERVICE_OK) {
             service->state = PROS_SERVICE_FAILED;
             visiting[index] = 0u;
@@ -94,7 +97,13 @@ static int service_start_index(uint32_t index, uint8_t *visiting)
         for (uint32_t attempt = 0; attempt <= limit; ++attempt) {
             int rc = service->definition.start(service->definition.context);
             if (rc == 0) {
+                if (*started_count >= PROS_SERVICE_MAX) {
+                    service->state = PROS_SERVICE_FAILED;
+                    visiting[index] = 0u;
+                    return PROS_SERVICE_ENOSPC;
+                }
                 service->state = PROS_SERVICE_RUNNING;
+                started[(*started_count)++] = index;
                 visiting[index] = 0u;
                 return PROS_SERVICE_OK;
             }
@@ -108,6 +117,34 @@ static int service_start_index(uint32_t index, uint8_t *visiting)
     service->state = PROS_SERVICE_FAILED;
     visiting[index] = 0u;
     return PROS_SERVICE_EFAILED;
+}
+
+/*
+ * Undo only services started by the current public start transaction.
+ * The list is dependency-first, so reverse order stops dependants before
+ * dependencies. If a stop fails, leave the remaining dependencies running:
+ * stopping beneath a service that may still be active is unsafe.
+ */
+static int service_rollback_started(const uint32_t *started,
+                                    uint32_t started_count)
+{
+    while (started_count > 0u) {
+        uint32_t index = started[--started_count];
+        struct pros_service *service;
+
+        if (index >= service_count)
+            return PROS_SERVICE_EINVAL;
+        service = &services[index];
+        if (service->state != PROS_SERVICE_RUNNING)
+            continue;
+        if (!service->definition.stop ||
+            service->definition.stop(service->definition.context) != 0) {
+            service->state = PROS_SERVICE_FAILED;
+            return PROS_SERVICE_EFAILED;
+        }
+        service->state = PROS_SERVICE_STOPPED;
+    }
+    return PROS_SERVICE_OK;
 }
 
 static int service_stop_index(uint32_t index, uint8_t *visiting)
@@ -216,9 +253,18 @@ int service_start(const char *name)
 {
     int index = service_find(name);
     uint8_t visiting[PROS_SERVICE_MAX] = {0};
+    uint32_t started[PROS_SERVICE_MAX] = {0};
+    uint32_t started_count = 0u;
+    int rc;
+
     if (index < 0)
         return PROS_SERVICE_ENOENT;
-    return service_start_index((uint32_t)index, visiting);
+    rc = service_start_index((uint32_t)index, visiting,
+                             started, &started_count);
+    if (rc != PROS_SERVICE_OK &&
+        service_rollback_started(started, started_count) != PROS_SERVICE_OK)
+        return PROS_SERVICE_EFAILED;
+    return rc;
 }
 
 int service_stop(const char *name)
@@ -240,10 +286,18 @@ int service_restart(const char *name)
 
 int service_start_all(void)
 {
+    uint32_t started[PROS_SERVICE_MAX] = {0};
+    uint32_t started_count = 0u;
+
     for (uint32_t i = 0; i < service_count; ++i) {
-        int rc = service_start(services[i].definition.name);
-        if (rc != PROS_SERVICE_OK)
+        uint8_t visiting[PROS_SERVICE_MAX] = {0};
+        int rc = service_start_index(i, visiting, started, &started_count);
+        if (rc != PROS_SERVICE_OK) {
+            if (service_rollback_started(started, started_count) !=
+                PROS_SERVICE_OK)
+                return PROS_SERVICE_EFAILED;
             return rc;
+        }
     }
     return PROS_SERVICE_OK;
 }
@@ -434,6 +488,57 @@ int service_manager_selftest(void)
             service_status("failing", &state, &retries) != PROS_SERVICE_OK ||
             state != PROS_SERVICE_FAILED || retries != 3u)
             return -13;
+    }
+    /*
+     * A failed service start must roll back dependencies started solely for
+     * that request. Previously the base service remained RUNNING.
+     */
+    if (service_manager_init() != PROS_SERVICE_OK)
+        return -18;
+    {
+        const struct pros_service_definition base = {
+            .name = "rollback-base", .start = sm_test_start,
+            .stop = sm_test_stop, .context = &a,
+            .dependency_count = 0, .max_retries = 0
+        };
+        const struct pros_service_definition failing_child = {
+            .name = "rollback-child", .start = sm_test_fail,
+            .stop = sm_test_stop, .context = &b,
+            .dependency_count = 1,
+            .dependencies = {"rollback-base"}, .max_retries = 0
+        };
+        a = 0u;
+        b = 0u;
+        if (service_register(&base) != PROS_SERVICE_OK ||
+            service_register(&failing_child) != PROS_SERVICE_OK ||
+            service_start("rollback-child") != PROS_SERVICE_EFAILED ||
+            service_status("rollback-base", &state, &retries) != PROS_SERVICE_OK ||
+            state != PROS_SERVICE_STOPPED || a != 0u || b != 0u)
+            return -19;
+    }
+
+    /* start_all is one transaction too: a later failure unwinds earlier starts. */
+    if (service_manager_init() != PROS_SERVICE_OK)
+        return -20;
+    {
+        const struct pros_service_definition base = {
+            .name = "all-base", .start = sm_test_start,
+            .stop = sm_test_stop, .context = &a,
+            .dependency_count = 0, .max_retries = 0
+        };
+        const struct pros_service_definition failing = {
+            .name = "all-failing", .start = sm_test_fail,
+            .stop = sm_test_stop, .context = &b,
+            .dependency_count = 0, .max_retries = 0
+        };
+        a = 0u;
+        b = 0u;
+        if (service_register(&base) != PROS_SERVICE_OK ||
+            service_register(&failing) != PROS_SERVICE_OK ||
+            service_start_all() != PROS_SERVICE_EFAILED ||
+            service_status("all-base", &state, &retries) != PROS_SERVICE_OK ||
+            state != PROS_SERVICE_STOPPED || a != 0u || b != 0u)
+            return -21;
     }
     return PROS_SERVICE_OK;
 }

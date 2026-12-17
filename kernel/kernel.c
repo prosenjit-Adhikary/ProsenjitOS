@@ -2168,6 +2168,16 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: service manager dependency/lifecycle self-test passed\n");
+    /*
+     * The self-test owns and resets the singleton registry. Reinitialize it
+     * before runtime so no test callbacks or stack-backed contexts survive
+     * into the kernel service-manager lifetime.
+     */
+    if (service_manager_init() != PROS_SERVICE_OK) {
+        serial_write("ProsenjitOS: ERROR runtime service manager initialization failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: runtime kernel service registry initialized (empty; no userspace init implied)\n");
 
     serial_write("ProsenjitOS: driver model registry/lifecycle self-test passed\n");
     (void)pros_log_emit(PROS_HEALTH_INFO, PROS_HEALTH_DRIVER,
