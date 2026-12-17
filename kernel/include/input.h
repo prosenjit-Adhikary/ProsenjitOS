@@ -31,7 +31,7 @@ int pros_input_read_events(struct pros_input_event *events,
                            uint32_t capacity, uint32_t *count_out);
 uint64_t pros_input_dropped_count(void);
 int pros_input_selftest(void);
-/* Register the active legacy input source with the device/permission model. */
+/* Register the shared native input event stream with the device/permission model. */
 int pros_input_register_device(uint32_t *device_id_out);
 /* Check the broker's READ grant before exposing the shared input stream. */
 int pros_input_check_read_access(uint64_t process_id);

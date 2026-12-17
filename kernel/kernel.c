@@ -2196,21 +2196,21 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("ProsenjitOS: device permission broker self-test passed\n");
 
     /*
-     * Publish the PS/2 event source only after the runtime driver registry
-     * and broker are ready. No process receives a grant here; userspace input
-     * access remains denied until a trusted input service is explicitly
-     * admitted and granted READ permission by kernel policy.
+     * Register the logical native input stream independently of any one
+     * hardware backend. PS/2 may be absent and USB HID can publish into the
+     * same queue when its interrupt-IN path is brought online. No process
+     * receives a grant here; trusted-service admission must grant READ later.
      */
-    if (ps2_keyboard_available) {
+    {
         uint32_t input_device_id = 0u;
         if (pros_input_register_device(&input_device_id) != PROS_INPUT_OK ||
             input_device_id == 0u) {
-            serial_write("ProsenjitOS: ERROR PS/2 input device registration failed\n");
+            serial_write("ProsenjitOS: ERROR native input stream registration failed\\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
-        serial_write("ProsenjitOS: PS/2 input event source registered; device id = ");
+        serial_write("ProsenjitOS: native input event stream registered; device id = ");
         serial_hex64(input_device_id);
-        serial_write("\n");
+        serial_write("\\n");
     }
 
     if (pros_display_selftest() != PROS_DRIVER_OK) {

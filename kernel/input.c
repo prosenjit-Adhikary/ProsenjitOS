@@ -38,9 +38,9 @@ static const uint8_t ps2_pause_tail[5] = { 0x1Du, 0x45u, 0xE1u, 0x9Du, 0xC5u };
 
 #ifndef PROSENJIT_HOST_TEST
 /*
- * The PS/2 controller feeds the common input event queue. Publish it as a
- * kernel-owned virtual input device so later userspace access must pass
- * through the ordinary device broker rather than bypassing device identity.
+ * All native input backends feed the common event queue. Publish that
+ * aggregate stream as a kernel-owned virtual input device so userspace access
+ * must pass through the ordinary device broker rather than bypassing device identity.
  */
 static int input_device_probe(struct pros_driver_device *device)
 {
@@ -81,7 +81,7 @@ static struct pros_driver_device input_device = {
     .class_id = PROS_DEVICE_CLASS_INPUT,
     .state = PROS_DEVICE_DISCOVERED,
     .hwid = { PROS_DRIVER_BUS_VIRTUAL, 0x5052u, 0x534Bu, 0x09u, 0u, 0u },
-    .name = "ps2-keyboard-event-source"
+    .name = "native-input-event-stream"
 };
 static uint8_t input_device_registered;
 
