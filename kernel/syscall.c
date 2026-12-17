@@ -51,6 +51,26 @@ static int syscall_rights_valid(uint64_t rights) {
            (rights & ~PROSENJIT_CAP_RIGHTS_ALL) == 0;
 }
 
+/*
+ * A woken IPC receiver owns one continuation reference until it reacquires
+ * the same channel through its capability. Clear the thread field only after
+ * a successful release; on failure preserve the pin so termination preflight
+ * can reject the damaged ownership state instead of silently losing it.
+ */
+static int syscall_release_ipc_resume_pin(struct pros_thread *thread,
+                                          struct pros_object *pin) {
+    if (!thread || !pin || thread->blocked_object != pin ||
+        thread->wait_channel || thread->blocked_syscall != 0u ||
+        pin->type != PROS_OBJECT_IPC)
+        return -1;
+
+    thread->blocked_object = 0;
+    if (object_release(pin) != 0) {
+        thread->blocked_object = pin;
+        return -1;
+    }
+    return 0;
+}
 
 #define PROS_SYSCALL_FILE_READ_MAX 4096u
 
@@ -434,9 +454,10 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
              * before handle_acquire(), if another thread closed the last handle.
              */
             struct pros_object *resume_pin = current ? current->blocked_object : 0;
-            if (resume_pin && resume_pin->type != PROS_OBJECT_IPC) {
-                current->blocked_object=0;
-                (void)object_release(resume_pin);
+            if (resume_pin &&
+                (resume_pin->type != PROS_OBJECT_IPC ||
+                 current->wait_channel || current->blocked_syscall != 0u)) {
+                /* Preserve inconsistent ownership for fail-closed teardown. */
                 registers[0]=PROSENJIT_SYSCALL_EPERM; return;
             }
             if (!process || capacity>PROSENJIT_IPC_MESSAGE_MAX || capacity==0 ||
@@ -446,10 +467,8 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
                 security_make_intent(&intent,PROS_INTENT_READ,PROS_OBJECT_IPC,handle,PROSENJIT_CAP_READ)!=0 ||
                 security_authorize(process,&intent,tid,&reason)!=PROS_DECISION_ALLOW ||
                 handle_acquire(&process->handles,handle,PROSENJIT_CAP_READ,PROS_OBJECT_IPC,&object,0)!=0) {
-                if (resume_pin) {
-                    current->blocked_object=0;
-                    (void)object_release(resume_pin);
-                }
+                if (resume_pin)
+                    (void)syscall_release_ipc_resume_pin(current, resume_pin);
                 registers[0]=PROSENJIT_SYSCALL_EPERM; return;
             }
             if (resume_pin) {
@@ -460,12 +479,13 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
                  */
                 if (resume_pin != object) {
                     (void)object_release(object);
-                    current->blocked_object=0;
-                    (void)object_release(resume_pin);
+                    (void)syscall_release_ipc_resume_pin(current, resume_pin);
                     registers[0]=PROSENJIT_SYSCALL_EPERM; return;
                 }
-                current->blocked_object=0;
-                (void)object_release(resume_pin);
+                if (syscall_release_ipc_resume_pin(current, resume_pin) != 0) {
+                    (void)object_release(object);
+                    registers[0]=PROSENJIT_SYSCALL_EPERM; return;
+                }
             }
             uint8_t message[PROSENJIT_IPC_MESSAGE_MAX]; uint32_t received=0;
             for (;;) {
@@ -538,6 +558,42 @@ int syscall_selftest(struct pros_process *process) {
     volatile uint64_t regs[6] = { 0, 0, 0, 0, 0, 0 };
     volatile uint64_t frame[7] = { 0, 0, 0, 0, 0, 0, 0 };
     uint64_t saved_policy = process ? process->syscall_policy : 0;
+
+    /*
+     * The IPC receive retry must retain its continuation pin if releasing
+     * that reference fails. Also reject a stale waiter/syscall marker rather
+     * than erasing ownership that no longer matches the post-wake state.
+     */
+    struct pros_thread resume_pin_probe = {0};
+    struct pros_object resume_pin_object;
+    object_init(&resume_pin_object, PROS_OBJECT_IPC);
+    if (object_retain(&resume_pin_object) != 0)
+        return -10;
+    resume_pin_probe.blocked_object = &resume_pin_object;
+    if (syscall_release_ipc_resume_pin(&resume_pin_probe,
+                                       &resume_pin_object) != 0 ||
+        resume_pin_probe.blocked_object != 0 ||
+        __atomic_load_n(&resume_pin_object.refcount, __ATOMIC_ACQUIRE) != 1u)
+        return -10;
+
+    object_init(&resume_pin_object, PROS_OBJECT_IPC);
+    if (object_release(&resume_pin_object) != 0)
+        return -10;
+    resume_pin_probe.blocked_object = &resume_pin_object;
+    if (syscall_release_ipc_resume_pin(&resume_pin_probe,
+                                       &resume_pin_object) == 0 ||
+        resume_pin_probe.blocked_object != &resume_pin_object)
+        return -10;
+    resume_pin_probe.blocked_object = 0;
+
+    object_init(&resume_pin_object, PROS_OBJECT_IPC);
+    resume_pin_probe.blocked_object = &resume_pin_object;
+    resume_pin_probe.blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
+    if (syscall_release_ipc_resume_pin(&resume_pin_probe,
+                                       &resume_pin_object) == 0 ||
+        resume_pin_probe.blocked_object != &resume_pin_object ||
+        __atomic_load_n(&resume_pin_object.refcount, __ATOMIC_ACQUIRE) != 1u)
+        return -10;
 
     /*
      * Exercise the FILE ABI's fail-closed argument boundaries without

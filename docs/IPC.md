@@ -113,3 +113,11 @@ A post-wake continuation pin is valid only while its thread is READY (queued for
 resume) or RUNNING (executing the retried receive path). A NEW thread or a
 BLOCKED/DEAD thread without a matching waiter registration cannot own this
 state; termination preflight rejects those combinations.
+
+
+The receive syscall retry must preserve the continuation-pin pointer whenever
+validation or object-reference release fails. The retry path clears
+blocked_object only after object_release succeeds; an inconsistent type,
+waiter marker, channel mismatch, or failed release remains visible to
+termination preflight and therefore cannot be silently converted into a
+reapable thread.

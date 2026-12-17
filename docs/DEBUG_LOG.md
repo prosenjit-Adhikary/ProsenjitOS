@@ -2217,3 +2217,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Added boot-time regression coverage for NEW and BLOCKED continuation-pin rejection alongside the existing READY acceptance, DEAD rejection, and cleanup checks.
 - Documented the state transition contract in docs/IPC.md.
 - Exact-head CI is pending for this commit; no new verification is claimed.
+
+
+## 2026-12-17 — Preserve IPC continuation ownership on syscall retry failures
+
+- Audited the IPC_RECEIVE retry path and found it cleared blocked_object before calling object_release(), ignoring release failure. This could erase the only record of a retained channel pin and allow later teardown to miss the ownership inconsistency.
+- Added a checked release helper: it validates the post-wake state, clears the thread field only for the release attempt, and restores the pointer if object_release fails.
+- Updated malformed-resume, argument/authorization failure, channel-handle mismatch, and successful reacquisition paths to use the checked helper. A type/state mismatch is now rejected without discarding the pin.
+- Added syscall self-tests for successful one-reference release, zero-refcount release failure with pointer preservation, and rejection of a stale blocked-syscall marker.
+- Exact-head CI is pending; no new verification is claimed.
