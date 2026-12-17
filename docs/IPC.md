@@ -107,3 +107,9 @@ Fatal-frame cleanup and process teardown must release the continuation pin
 without trying to cancel a waiter that no longer exists. A DEAD thread must
 never retain either state. This remains a single-CPU lifecycle contract; SMP
 scheduler and process-lifetime synchronization are separate work.
+
+
+A post-wake continuation pin is valid only while its thread is READY (queued for
+resume) or RUNNING (executing the retried receive path). A NEW thread or a
+BLOCKED/DEAD thread without a matching waiter registration cannot own this
+state; termination preflight rejects those combinations.

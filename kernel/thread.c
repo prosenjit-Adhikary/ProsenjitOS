@@ -420,8 +420,13 @@ int thread_process_termination_preflight(const struct pros_process *process) {
                     return -1;
             } else if (thread->blocked_object->type != PROS_OBJECT_IPC ||
                        thread->blocked_syscall != 0u ||
-                       thread->state == PROS_THREAD_DEAD) {
-                /* No waiter edge is valid only for a woken continuation pin. */
+                       (thread->state != PROS_THREAD_READY &&
+                        thread->state != PROS_THREAD_RUNNING)) {
+                /*
+                 * A post-wake continuation is runnable (READY) or executing
+                 * (RUNNING). NEW/BLOCKED/DEAD without a waiter edge cannot
+                 * legitimately own this pin and must fail closed.
+                 */
                 return -1;
             }
         }
@@ -1354,6 +1359,12 @@ int thread_kernel_selftest(void) {
     thread_registry = &resumed_process_probe;
     int accepted_resumed_pin =
         thread_process_termination_preflight(saved_process) == 0;
+    resumed_process_probe.state = PROS_THREAD_NEW;
+    int rejected_new_resumed_pin =
+        thread_process_termination_preflight(saved_process) != 0;
+    resumed_process_probe.state = PROS_THREAD_BLOCKED;
+    int rejected_blocked_resumed_pin =
+        thread_process_termination_preflight(saved_process) != 0;
     resumed_process_probe.state = PROS_THREAD_DEAD;
     int rejected_dead_resumed_pin =
         thread_process_termination_preflight(saved_process) != 0;
@@ -1366,7 +1377,8 @@ int thread_kernel_selftest(void) {
         thread_process_termination_preflight(saved_process) == 0;
     thread_registry = resumed_process_probe.registry_next;
     resumed_process_probe.registry_next = 0;
-    if (!accepted_resumed_pin || !rejected_dead_resumed_pin ||
+    if (!accepted_resumed_pin || !rejected_new_resumed_pin ||
+        !rejected_blocked_resumed_pin || !rejected_dead_resumed_pin ||
         !released_dead_resumed_pin || !accepted_clean_dead_thread)
         return -8;
 

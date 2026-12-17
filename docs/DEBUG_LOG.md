@@ -2209,3 +2209,11 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Added boot-time kernel self-tests for continuation-pin release, process-preflight acceptance of a live continuation pin, rejection of a DEAD thread retaining it, and acceptance after cleanup.
 - Updated docs/IPC.md and docs/PROCESS-LIFECYCLE.md with the two-state ownership contract.
 - Exact-head CI for this change is pending; no new build/QEMU result is claimed yet.
+
+
+## 2026-12-17 — Constrain post-wake IPC continuation state
+
+- Tightened process-termination preflight: a continuation pin without a waiter edge is accepted only for READY/RUNNING threads. NEW, BLOCKED, and DEAD states are inconsistent with a successful wake and fail closed.
+- Added boot-time regression coverage for NEW and BLOCKED continuation-pin rejection alongside the existing READY acceptance, DEAD rejection, and cleanup checks.
+- Documented the state transition contract in docs/IPC.md.
+- Exact-head CI is pending for this commit; no new verification is claimed.
