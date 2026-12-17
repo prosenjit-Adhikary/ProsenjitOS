@@ -20,6 +20,11 @@ int pros_ps2_status_valid(uint8_t status);
 int pros_ps2_response_status(uint8_t response);
 uint8_t pros_ps2_configure_first_port(uint8_t config);
 int pros_input_ps2_scancode(uint8_t scancode, uint64_t timestamp);
+/* Translate a USB HID boot-keyboard report into canonical input key events. */
+int pros_input_usb_hid_report(uint8_t modifiers, const uint8_t *usages,
+                              uint8_t usage_count, uint64_t timestamp);
+/* Synthesize releases for all keys held by the USB keyboard before detach. */
+int pros_input_usb_hid_release_all(uint64_t timestamp);
 int pros_input_read_events(struct pros_input_event *events,
                            uint32_t capacity, uint32_t *count_out);
 uint64_t pros_input_dropped_count(void);

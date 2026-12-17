@@ -255,6 +255,206 @@ int pros_input_ps2_scancode(uint8_t scancode, uint64_t timestamp)
     return pros_input_submit_key(keycode, (uint8_t)!released, timestamp);
 }
 
+
+/*
+ * USB HID Keyboard/Keypad usage IDs are translated to the same physical
+ * Set-1-style key identifiers used by the legacy PS/2 path. This is a
+ * physical-key mapping, not a character/layout conversion.
+ */
+static uint16_t input_hid_usage_to_keycode(uint8_t usage)
+{
+    static const uint8_t letters[26] = {
+        0x1Eu, 0x30u, 0x2Eu, 0x20u, 0x12u, 0x21u, 0x22u, 0x23u, 0x17u,
+        0x24u, 0x25u, 0x26u, 0x32u, 0x31u, 0x18u, 0x19u, 0x10u, 0x13u,
+        0x1Fu, 0x14u, 0x16u, 0x2Fu, 0x11u, 0x2Du, 0x15u, 0x2Cu
+    };
+    static const uint8_t digits[10] = {
+        0x02u, 0x03u, 0x04u, 0x05u, 0x06u,
+        0x07u, 0x08u, 0x09u, 0x0Au, 0x0Bu
+    };
+    static const uint8_t functions[12] = {
+        0x3Bu, 0x3Cu, 0x3Du, 0x3Eu, 0x3Fu, 0x40u,
+        0x41u, 0x42u, 0x43u, 0x44u, 0x57u, 0x58u
+    };
+    static const uint16_t keypad_digits[9] = {
+        0x14Fu, 0x150u, 0x151u, 0x14Bu, 0x04Cu,
+        0x14Du, 0x147u, 0x148u, 0x149u
+    };
+
+    if (usage >= 0x04u && usage <= 0x1Du)
+        return letters[usage - 0x04u];
+    if (usage >= 0x1Eu && usage <= 0x27u)
+        return digits[usage - 0x1Eu];
+    if (usage >= 0x3Au && usage <= 0x45u)
+        return functions[usage - 0x3Au];
+    if (usage >= 0x59u && usage <= 0x61u)
+        return keypad_digits[usage - 0x59u];
+
+    switch (usage) {
+    case 0x28u: return 0x01Cu; /* Enter */
+    case 0x29u: return 0x001u; /* Escape */
+    case 0x2Au: return 0x00Eu; /* Backspace */
+    case 0x2Bu: return 0x00Fu; /* Tab */
+    case 0x2Cu: return 0x039u; /* Space */
+    case 0x2Du: return 0x00Cu; /* - _ */
+    case 0x2Eu: return 0x00Du; /* = + */
+    case 0x2Fu: return 0x01Au; /* [ { */
+    case 0x30u: return 0x01Bu; /* ] } */
+    case 0x31u: return 0x02Bu; /* Backslash */
+    case 0x32u: return 0x056u; /* Non-US # ~ */
+    case 0x33u: return 0x027u; /* ; : */
+    case 0x34u: return 0x028u; /* ' " */
+    case 0x35u: return 0x029u; /* Grave/tilde */
+    case 0x36u: return 0x033u; /* , < */
+    case 0x37u: return 0x034u; /* . > */
+    case 0x38u: return 0x035u; /* / ? */
+    case 0x39u: return 0x03Au; /* Caps Lock */
+    case 0x46u: return 0x137u; /* Print Screen */
+    case 0x47u: return 0x046u; /* Scroll Lock */
+    case 0x49u: return 0x152u; /* Insert */
+    case 0x4Au: return 0x147u; /* Home */
+    case 0x4Bu: return 0x149u; /* Page Up */
+    case 0x4Cu: return 0x153u; /* Delete */
+    case 0x4Du: return 0x14Fu; /* End */
+    case 0x4Eu: return 0x151u; /* Page Down */
+    case 0x4Fu: return 0x14Du; /* Right */
+    case 0x50u: return 0x14Bu; /* Left */
+    case 0x51u: return 0x150u; /* Down */
+    case 0x52u: return 0x148u; /* Up */
+    case 0x53u: return 0x145u; /* Num Lock */
+    case 0x54u: return 0x135u; /* Keypad / */
+    case 0x55u: return 0x037u; /* Keypad * */
+    case 0x56u: return 0x04Au; /* Keypad - */
+    case 0x57u: return 0x04Eu; /* Keypad + */
+    case 0x58u: return 0x11Cu; /* Keypad Enter */
+    case 0x62u: return 0x052u; /* Keypad 0 */
+    case 0x63u: return 0x053u; /* Keypad . */
+    case 0x64u: return 0x056u; /* Non-US Backslash */
+    case 0x65u: return 0x15Du; /* Application */
+    case 0xE0u: return 0x01Du; /* Left Control */
+    case 0xE1u: return 0x02Au; /* Left Shift */
+    case 0xE2u: return 0x038u; /* Left Alt */
+    case 0xE3u: return 0x15Bu; /* Left GUI */
+    case 0xE4u: return 0x11Du; /* Right Control */
+    case 0xE5u: return 0x036u; /* Right Shift */
+    case 0xE6u: return 0x138u; /* Right Alt */
+    case 0xE7u: return 0x15Cu; /* Right GUI */
+    default: return 0u;
+    }
+}
+
+static uint8_t input_hid_has_usage(const uint8_t *usages, uint8_t count,
+                                   uint8_t usage)
+{
+    for (uint8_t i = 0u; i < count; ++i)
+        if (usages[i] == usage)
+            return 1u;
+    return 0u;
+}
+
+static uint8_t input_usb_hid_modifiers;
+static uint8_t input_usb_hid_usages[6];
+static uint8_t input_usb_hid_usage_count;
+
+/* The USB report consumer is single-owner; event publication remains MPMC. */
+int pros_input_usb_hid_report(uint8_t modifiers, const uint8_t *usages,
+                              uint8_t usage_count, uint64_t timestamp)
+{
+    uint8_t new_usages[6];
+    uint8_t new_count = 0u;
+
+    if (usage_count > 6u || (usage_count != 0u && !usages))
+        return PROS_INPUT_EINVAL;
+
+    for (uint8_t i = 0u; i < usage_count; ++i) {
+        if (usages[i] <= 3u)
+            return PROS_INPUT_EINVAL;
+        for (uint8_t j = 0u; j < i; ++j)
+            if (usages[i] == usages[j])
+                return PROS_INPUT_EINVAL;
+        if (input_hid_usage_to_keycode(usages[i]) != 0u)
+            new_usages[new_count++] = usages[i];
+    }
+
+    for (uint8_t bit = 0u; bit < 8u; ++bit) {
+        uint8_t mask = (uint8_t)(1u << bit);
+        if ((input_usb_hid_modifiers & mask) != 0u &&
+            (modifiers & mask) == 0u) {
+            int rc = pros_input_submit_key(
+                input_hid_usage_to_keycode((uint8_t)(0xE0u + bit)),
+                0u, timestamp);
+            if (rc != PROS_INPUT_OK)
+                return rc;
+            input_usb_hid_modifiers &= (uint8_t)~mask;
+        }
+    }
+
+    for (uint8_t i = 0u; i < input_usb_hid_usage_count;) {
+        uint8_t old_usage = input_usb_hid_usages[i];
+        if (!input_hid_has_usage(new_usages, new_count, old_usage)) {
+            int rc = pros_input_submit_key(
+                input_hid_usage_to_keycode(old_usage), 0u, timestamp);
+            if (rc != PROS_INPUT_OK)
+                return rc;
+            input_usb_hid_usages[i] =
+                input_usb_hid_usages[--input_usb_hid_usage_count];
+        } else {
+            ++i;
+        }
+    }
+
+    for (uint8_t bit = 0u; bit < 8u; ++bit) {
+        uint8_t mask = (uint8_t)(1u << bit);
+        if ((modifiers & mask) != 0u &&
+            (input_usb_hid_modifiers & mask) == 0u) {
+            int rc = pros_input_submit_key(
+                input_hid_usage_to_keycode((uint8_t)(0xE0u + bit)),
+                1u, timestamp);
+            if (rc != PROS_INPUT_OK)
+                return rc;
+            input_usb_hid_modifiers |= mask;
+        }
+    }
+
+    for (uint8_t i = 0u; i < new_count; ++i) {
+        uint8_t usage = new_usages[i];
+        if (!input_hid_has_usage(input_usb_hid_usages,
+                                 input_usb_hid_usage_count, usage)) {
+            int rc = pros_input_submit_key(
+                input_hid_usage_to_keycode(usage), 1u, timestamp);
+            if (rc != PROS_INPUT_OK)
+                return rc;
+            input_usb_hid_usages[input_usb_hid_usage_count++] = usage;
+        }
+    }
+    return PROS_INPUT_OK;
+}
+
+int pros_input_usb_hid_release_all(uint64_t timestamp)
+{
+    for (uint8_t bit = 0u; bit < 8u; ++bit) {
+        uint8_t mask = (uint8_t)(1u << bit);
+        if ((input_usb_hid_modifiers & mask) != 0u) {
+            int rc = pros_input_submit_key(
+                input_hid_usage_to_keycode((uint8_t)(0xE0u + bit)),
+                0u, timestamp);
+            if (rc != PROS_INPUT_OK)
+                return rc;
+            input_usb_hid_modifiers &= (uint8_t)~mask;
+        }
+    }
+    while (input_usb_hid_usage_count != 0u) {
+        uint8_t usage =
+            input_usb_hid_usages[input_usb_hid_usage_count - 1u];
+        int rc = pros_input_submit_key(
+            input_hid_usage_to_keycode(usage), 0u, timestamp);
+        if (rc != PROS_INPUT_OK)
+            return rc;
+        --input_usb_hid_usage_count;
+    }
+    return PROS_INPUT_OK;
+}
+
 int pros_input_read_events(struct pros_input_event *events,
                            uint32_t capacity, uint32_t *count_out)
 {

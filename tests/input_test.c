@@ -41,6 +41,43 @@ int main(void)
         fputs("native input decoder/queue tests failed\n", stderr);
         return 1;
     }
+    {
+        static const uint8_t first_keys[] = { 0x04u, 0x05u };
+        static const uint8_t second_keys[] = { 0x05u, 0x06u };
+        struct pros_input_event events[8];
+        uint32_t count = 0u;
+        pros_input_init();
+        if (pros_input_usb_hid_report(0x02u, first_keys, 2u, 300u) !=
+                PROS_INPUT_OK ||
+            pros_input_usb_hid_report(0u, second_keys, 2u, 301u) !=
+                PROS_INPUT_OK ||
+            pros_input_read_events(events, 8u, &count) != PROS_INPUT_OK ||
+            count != 6u ||
+            events[0].value0 != 0x02Au || events[0].flags != PROS_INPUT_FLAG_PRESS ||
+            events[1].value0 != 0x01Eu || events[1].flags != PROS_INPUT_FLAG_PRESS ||
+            events[2].value0 != 0x030u || events[2].flags != PROS_INPUT_FLAG_PRESS ||
+            events[3].value0 != 0x02Au || events[3].flags != PROS_INPUT_FLAG_RELEASE ||
+            events[4].value0 != 0x01Eu || events[4].flags != PROS_INPUT_FLAG_RELEASE ||
+            events[5].value0 != 0x02Eu || events[5].flags != PROS_INPUT_FLAG_PRESS) {
+            fputs("USB HID to common input event translation failed\n", stderr);
+            return 1;
+        }
+        if (pros_input_usb_hid_report(0u, first_keys, 2u, 302u) !=
+                PROS_INPUT_EINVAL) {
+            fputs("USB HID duplicate usage validation failed\n", stderr);
+            return 1;
+        }
+        if (pros_input_usb_hid_release_all(303u) != PROS_INPUT_OK ||
+            pros_input_read_events(events, 8u, &count) != PROS_INPUT_OK ||
+            count != 2u ||
+            events[0].value0 != 0x030u ||
+            events[0].flags != PROS_INPUT_FLAG_RELEASE ||
+            events[1].value0 != 0x02Eu ||
+            events[1].flags != PROS_INPUT_FLAG_RELEASE) {
+            fputs("USB HID detach key-release cleanup failed\n", stderr);
+            return 1;
+        }
+    }
     puts("native input decoder/queue tests passed");
     return 0;
 }
