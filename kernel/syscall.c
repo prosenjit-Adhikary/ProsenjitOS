@@ -91,8 +91,13 @@ static uint64_t syscall_input_read(struct pros_process *process,
     uint64_t bytes;
     int rc;
 
-    if (!process || requested == 0u ||
-        requested > PROS_SYSCALL_INPUT_READ_MAX)
+    if (!process)
+        return PROSENJIT_SYSCALL_EPERM;
+    /* Input is a shared, privacy-sensitive device stream: require an
+     * explicit per-process READ grant before even checking queue state. */
+    if (pros_input_check_read_access(process->pid) != PROS_INPUT_OK)
+        return PROSENJIT_SYSCALL_EPERM;
+    if (requested == 0u || requested > PROS_SYSCALL_INPUT_READ_MAX)
         return PROSENJIT_SYSCALL_EBADF;
     bytes = requested * sizeof(events[0]);
     if (address_space_validate_user_range(&process->address_space,

@@ -10,6 +10,7 @@
 #define PROS_INPUT_ENOENT  -3
 #define PROS_INPUT_ENOTSUP -4
 #define PROS_INPUT_EIO     -5
+#define PROS_INPUT_EPERM   -6
 
 #define PROS_INPUT_QUEUE_CAPACITY 32u
 #define PROS_INPUT_USB_HID_KEY_MAX 6u
@@ -32,6 +33,8 @@ uint64_t pros_input_dropped_count(void);
 int pros_input_selftest(void);
 /* Register the active legacy input source with the device/permission model. */
 int pros_input_register_device(uint32_t *device_id_out);
+/* Check the broker's READ grant before exposing the shared input stream. */
+int pros_input_check_read_access(uint64_t process_id);
 
 /* Optional legacy 8042/PS/2 keyboard source. */
 int pros_ps2_keyboard_init(void);
