@@ -32,6 +32,20 @@ int pros_usb_hid_select_boot_keyboard(
     const uint8_t *descriptors, uint32_t descriptor_length,
     struct pros_usb_hid_keyboard_interface *out);
 
+
+#define PROS_USB_HID_BOOT_REPORT_SIZE 8u
+#define PROS_USB_HID_BOOT_KEY_MAX 6u
+struct pros_usb_hid_boot_report {
+    uint8_t modifiers;
+    uint8_t key_count;
+    uint8_t keycodes[PROS_USB_HID_BOOT_KEY_MAX];
+};
+/* Decode an 8-byte USB HID boot-keyboard input report. Usage IDs are kept
+ * canonical here; event/keymap translation is performed by the input layer. */
+int pros_usb_hid_decode_boot_report(
+    const uint8_t *report, uint32_t report_length,
+    struct pros_usb_hid_boot_report *out);
+
 /* Deterministic parser regressions, safe to run before hardware enumeration. */
 int pros_usb_hid_selftest(void);
 

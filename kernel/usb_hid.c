@@ -244,6 +244,32 @@ int pros_usb_hid_select_boot_keyboard(
     return PROS_USB_HID_OK;
 }
 
+
+int pros_usb_hid_decode_boot_report(
+    const uint8_t *report, uint32_t report_length,
+    struct pros_usb_hid_boot_report *out)
+{
+    struct pros_usb_hid_boot_report decoded = {0};
+    if (!report || !out || report_length != PROS_USB_HID_BOOT_REPORT_SIZE)
+        return PROS_USB_HID_EINVAL;
+    decoded.modifiers = report[0];
+    for (uint32_t i = 2u; i < PROS_USB_HID_BOOT_REPORT_SIZE; ++i) {
+        uint8_t usage = report[i];
+        if (usage == 0u)
+            continue;
+        /* HID ErrorRollOver/ErrorPostFail/ErrorUndefined means the device
+         * cannot provide a trustworthy set of simultaneously-held keys. */
+        if (usage <= 3u)
+            return PROS_USB_HID_EFORMAT;
+        for (uint32_t j = 0u; j < decoded.key_count; ++j)
+            if (decoded.keycodes[j] == usage)
+                return PROS_USB_HID_EFORMAT;
+        decoded.keycodes[decoded.key_count++] = usage;
+    }
+    *out = decoded;
+    return PROS_USB_HID_OK;
+}
+
 int pros_usb_hid_selftest(void)
 {
     static const uint8_t valid[] = {
@@ -260,7 +286,22 @@ int pros_usb_hid_selftest(void)
         9u, 4u, 2u, 0u, 1u, 0x03u, 0x01u, 0x01u, 0u
     };
     struct pros_usb_hid_keyboard_interface selected;
+    struct pros_usb_hid_boot_report report_out;
+    static const uint8_t boot_report[8] = {0x05u, 0u, 0x04u, 0x05u, 0u, 0u, 0u, 0u};
+    static const uint8_t rollover_report[8] = {0u, 0u, 0x01u, 0u, 0u, 0u, 0u, 0u};
     uint8_t malformed[sizeof(valid)];
+    if (pros_usb_hid_decode_boot_report(boot_report, sizeof(boot_report),
+                                        &report_out) != PROS_USB_HID_OK ||
+        report_out.modifiers != 0x05u || report_out.key_count != 2u ||
+        report_out.keycodes[0] != 0x04u || report_out.keycodes[1] != 0x05u)
+        return -9;
+    if (pros_usb_hid_decode_boot_report(rollover_report,
+            sizeof(rollover_report), &report_out) != PROS_USB_HID_EFORMAT)
+        return -10;
+    if (pros_usb_hid_decode_boot_report(boot_report, 7u,
+            &report_out) != PROS_USB_HID_EINVAL)
+        return -11;
+
 
     if (pros_usb_hid_select_boot_keyboard(valid, sizeof(valid), &selected) !=
             PROS_USB_HID_OK ||
