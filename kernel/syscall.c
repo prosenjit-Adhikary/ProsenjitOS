@@ -9,6 +9,7 @@
 #include "usercopy.h"
 #include "heap.h"
 #include "vfs.h"
+#include "input.h"
 #include "../include/abi/syscall.h"
 
 #define COM1_PORT 0x3F8u
@@ -73,6 +74,43 @@ static int syscall_release_ipc_resume_pin(struct pros_thread *thread,
 }
 
 #define PROS_SYSCALL_FILE_READ_MAX 4096u
+
+#define PROS_SYSCALL_INPUT_READ_MAX PROSENJIT_INPUT_READ_MAX
+
+/*
+ * Read the shared native input stream into a bounded kernel staging buffer
+ * before copying to userspace. Range validation precedes queue consumption;
+ * current address-space policy has no concurrent userspace unmap syscall.
+ */
+static uint64_t syscall_input_read(struct pros_process *process,
+                                   uint64_t user_buffer,
+                                   uint64_t requested)
+{
+    struct pros_input_event events[PROS_SYSCALL_INPUT_READ_MAX];
+    uint32_t count = 0u;
+    uint64_t bytes;
+    int rc;
+
+    if (!process || requested == 0u ||
+        requested > PROS_SYSCALL_INPUT_READ_MAX)
+        return PROSENJIT_SYSCALL_EBADF;
+    bytes = requested * sizeof(events[0]);
+    if (address_space_validate_user_range(&process->address_space,
+                                          user_buffer, bytes, 1) != 0)
+        return PROSENJIT_SYSCALL_EBADF;
+
+    rc = pros_input_read_events(events, (uint32_t)requested, &count);
+    if (rc == PROS_INPUT_ENOENT)
+        return 0u;
+    if (rc != PROS_INPUT_OK || count == 0u ||
+        count > PROS_SYSCALL_INPUT_READ_MAX)
+        return PROSENJIT_SYSCALL_EBADF;
+    if (copy_to_user(&process->address_space, user_buffer, events,
+                     (uint64_t)count * sizeof(events[0])) != 0)
+        return PROSENJIT_SYSCALL_EBADF;
+    return count;
+}
+
 
 struct syscall_file_object {
     struct pros_object object;
@@ -273,6 +311,14 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
             registers[0] = process
                 ? syscall_file_read(process, registers[5], registers[4],
                                     registers[3])
+                : PROSENJIT_SYSCALL_EPERM;
+            return;
+        }
+
+        case PROSENJIT_SYS_INPUT_READ: {
+            struct pros_process *process = process_current();
+            registers[0] = process
+                ? syscall_input_read(process, registers[5], registers[4])
                 : PROSENJIT_SYSCALL_EPERM;
             return;
         }
@@ -619,6 +665,14 @@ int syscall_selftest(struct pros_process *process) {
     if (syscall_file_read(process, PROSENJIT_HANDLE_INVALID, 0, 0) !=
             PROSENJIT_SYSCALL_EBADF)
         return -9;
+
+    if (syscall_input_read(0, 0u, 1u) != PROSENJIT_SYSCALL_EBADF ||
+        syscall_input_read(process, 0u, 0u) != PROSENJIT_SYSCALL_EBADF ||
+        syscall_input_read(process, 0u,
+                           PROS_SYSCALL_INPUT_READ_MAX + 1u) !=
+            PROSENJIT_SYSCALL_EBADF ||
+        syscall_input_read(process, 0u, 1u) != PROSENJIT_SYSCALL_EBADF)
+        return -11;
 
     syscall_dispatch(regs, frame);
     if (regs[0] != PROSENJIT_SYSCALL_ENOSYS)
