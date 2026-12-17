@@ -22,7 +22,7 @@ int main(void)
         int expected = response == 0xFAu ? 1 :
                        response == 0xFEu ? 0 : -1;
         if (pros_ps2_response_status((uint8_t)response) != expected) {
-            fputs("PS/2 keyboard ACK/RESEND classification tests failed\\n", stderr);
+            fputs("PS/2 keyboard ACK/RESEND classification tests failed\n", stderr);
             return 1;
         }
     }
