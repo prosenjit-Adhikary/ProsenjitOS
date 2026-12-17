@@ -2226,3 +2226,6 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Updated malformed-resume, argument/authorization failure, channel-handle mismatch, and successful reacquisition paths to use the checked helper. A type/state mismatch is now rejected without discarding the pin.
 - Added syscall self-tests for successful one-reference release, zero-refcount release failure with pointer preservation, and rejection of a stale blocked-syscall marker.
 - Exact-head CI is pending; no new verification is claimed.
+
+
+- Refined the failed-release syscall fixture to keep the IPC object type intact while setting only its reference count to zero, ensuring the test reaches object_release() and verifies pointer restoration on that exact failure.

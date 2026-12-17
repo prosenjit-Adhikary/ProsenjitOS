@@ -577,8 +577,8 @@ int syscall_selftest(struct pros_process *process) {
         return -10;
 
     object_init(&resume_pin_object, PROS_OBJECT_IPC);
-    if (object_release(&resume_pin_object) != 0)
-        return -10;
+    /* Preserve the IPC type while simulating a corrupted zero reference count. */
+    __atomic_store_n(&resume_pin_object.refcount, 0u, __ATOMIC_RELEASE);
     resume_pin_probe.blocked_object = &resume_pin_object;
     if (syscall_release_ipc_resume_pin(&resume_pin_probe,
                                        &resume_pin_object) == 0 ||
