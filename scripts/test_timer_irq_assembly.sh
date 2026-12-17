@@ -309,7 +309,13 @@ for invariant in \
         exit 1
     }
 done
-grep -Eq 'syscall_release_ipc_resume_pin\([[:space:]]*current,[[:space:]]*current->blocked_object\)' "$SYSCALL_C" || {
+awk '
+    /syscall_release_ipc_resume_pin\\(/ { helper_line = NR }
+    helper_line && NR <= helper_line + 3 && /current,[[:space:]]*current->blocked_object/ {
+        found = 1
+    }
+    END { exit !found }
+' "$SYSCALL_C" || {
     echo "IPC waiter-registration failure does not preserve its pin on release failure" >&2
     exit 1
 }

@@ -2260,3 +2260,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Exact-head Build/Boot run `49961412338` passed the timer IRQ assembly checks, then failed because the source invariant searched for the checked IPC pin-release call as one literal line.
 - The implementation intentionally formats the helper call across multiple lines. Replaced the brittle literal-line assertion with a whitespace-tolerant regular expression that still requires the exact helper and both arguments.
 - No kernel behavior changed. The follow-up exact-head Build/Boot run must pass the IPC ownership source checks before kernel build and QEMU results can be claimed.
+
+
+### IPC waiter-registration failure-path audit — 2026-12-17
+
+- Rechecked `ipc_channel_wait()` and `thread_block()` on exact PR head `7391de773683e186e43749ebc72e201248400454`.
+- `thread_block()` validates current-thread, channel, and RUNNING state before mutating anything. Once validation passes, it sets `wait_channel` and BLOCKED state and returns success; there is no later failure point inside that function.
+- `ipc_channel_wait()` appends the waiter immediately after successful `thread_block()` while still holding the channel lock. Every error return occurs before `thread_block()` or when its precondition check fails, so the caller's wait-error cleanup does not inherit a partially published waiter edge from this implementation.
+- The previous exact-head CI failure was the source test trying to match a helper call split across multiple source lines. The whitespace regex still failed because grep does not span newlines. Replaced it with a bounded AWK check that requires the helper invocation and its exact `current, current->blocked_object` arguments in the next three source lines.
+- This is test-only; no IPC runtime behavior changed. Fresh exact-head CI is required.
