@@ -179,6 +179,9 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
                             uint64_t storage_phys,
                             void *storage,
                             size_t storage_capacity,
+                            uint64_t rsdp_storage_phys,
+                            void *rsdp_storage,
+                            size_t rsdp_storage_capacity,
                             uint64_t physical_limit,
                             struct pros_boot_v1_view *out)
 {
@@ -211,7 +214,16 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
         physical_limit < MB2_EARLY_PHYS_LIMIT ||
         physical_limit > (1ULL << 52) ||
         (physical_limit & (physical_limit - 1u)) != 0u ||
-        storage_capacity < PROS_GRUB_BOOT_V1_STORAGE_SIZE)
+        storage_capacity < PROS_GRUB_BOOT_V1_STORAGE_SIZE ||
+        (!rsdp_storage && (rsdp_storage_phys || rsdp_storage_capacity)) ||
+        (rsdp_storage &&
+         (!rsdp_storage_phys || !rsdp_storage_capacity ||
+          ((uintptr_t)rsdp_storage & 7u) != 0u ||
+          (rsdp_storage_phys & 7u) != 0u ||
+          rsdp_storage_capacity > 4096u ||
+          rsdp_storage_phys > UINT64_MAX - rsdp_storage_capacity ||
+          rsdp_storage_phys + rsdp_storage_capacity > physical_limit ||
+          rsdp_storage_phys + rsdp_storage_capacity > MB2_EARLY_PHYS_LIMIT)))
         return -1;
 
     info_size = read_le32(info);
@@ -260,14 +272,25 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
                                        &payload_phys) ||
                 payload_phys > MB2_EARLY_PHYS_LIMIT - payload_size)
                 return -5;
-            if ((type == MB2_TAG_ACPI_OLD && payload_size != 20u) ||
-                (type == MB2_TAG_ACPI_NEW &&
-                 (payload_size < 36u || payload_size > 4096u)) ||
-                pros_boot_v1_validate_rsdp(tag + 8u, payload_size) != 0)
-                return -5;
+            if (type == MB2_TAG_ACPI_OLD) {
+                if (payload_size != 20u ||
+                    pros_boot_v1_validate_rsdp(tag + 8u, 20u) != 0)
+                    return -5;
+                rsdp_size = 20u;
+            } else {
+                uint32_t declared_size;
+                if (payload_size < 36u || payload_size > 4096u)
+                    return -5;
+                declared_size = read_le32(tag + 8u + 20u);
+                if (declared_size < 36u || declared_size > payload_size ||
+                    declared_size > 4096u ||
+                    pros_boot_v1_validate_rsdp(tag + 8u, declared_size) != 0)
+                    return -5;
+                rsdp_size = declared_size;
+            }
             rsdp_bytes = tag + 8u;
-            rsdp_size = payload_size;
-            rsdp_phys = payload_phys;
+            if (!rsdp_storage || rsdp_storage_capacity < rsdp_size)
+                return -5;
         } else if (type == MB2_TAG_MODULE) {
             uint32_t module_type, module_flags;
             uint32_t start, end;
@@ -311,6 +334,21 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
         if (multiboot_info_phys < module_end && modules[i].start < info_end)
             return -7;
     }
+    if (rsdp_size) {
+        uint64_t rsdp_end;
+        rsdp_phys = rsdp_storage_phys;
+        if (!add_u64(rsdp_phys, rsdp_size, &rsdp_end) ||
+            rsdp_end > physical_limit || rsdp_end > MB2_EARLY_PHYS_LIMIT ||
+            (rsdp_phys < kernel_end && kernel_start < rsdp_end) ||
+            (rsdp_phys < storage_end && storage_phys < rsdp_end) ||
+            (rsdp_phys < info_end && multiboot_info_phys < rsdp_end))
+            return -7;
+        for (uint32_t i = 0u; i < module_count; ++i) {
+            uint64_t module_end = modules[i].start + modules[i].length;
+            if (rsdp_phys < module_end && modules[i].start < rsdp_end)
+                return -7;
+        }
+    }
 
     if (range_append(reserved, &reserved_count,
                      PROSENJIT_BOOT_V1_MAX_MODULES + 3u,
@@ -328,26 +366,10 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
                          modules[i].start, end, 1u) != 0)
             return -7;
     }
-    if (rsdp_size != 0u) {
+    if (rsdp_size) {
         uint64_t rsdp_end;
         if (!add_u64(rsdp_phys, rsdp_size, &rsdp_end) ||
-            (rsdp_phys < storage_phys + storage_capacity &&
-             storage_phys < rsdp_end))
-            return -7;
-        for (uint32_t i = 0u; i < module_count; ++i) {
-            uint64_t module_end = modules[i].start + modules[i].length;
-            if (rsdp_phys < module_end && modules[i].start < rsdp_end)
-                return -7;
-        }
-        /*
-         * GRUB may place its information block (and therefore the RSDP
-         * payload) inside the kernel's reserved physical span. That is safe
-         * for allocator ownership: the kernel range already protects it.
-         * Mark the RSDP reservation non-module so range_normalize() merges
-         * overlapping kernel/storage reservations, while module overlap is
-         * still rejected above.
-         */
-        if (range_append(reserved, &reserved_count,
+            range_append(reserved, &reserved_count,
                          PROSENJIT_BOOT_V1_MAX_MODULES + 3u,
                          rsdp_phys, rsdp_end, 0u) != 0)
             return -7;
@@ -460,6 +482,10 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
                                       storage_phys, physical_limit,
                                       &parsed) != 0)
         return -13;
+    /* Publish an owned exact-length copy, never a pointer into the GRUB MBI. */
+    if (rsdp_size)
+        for (uint32_t i = 0u; i < rsdp_size; ++i)
+            ((uint8_t *)rsdp_storage)[i] = rsdp_bytes[i];
     *out = parsed;
     return 0;
 }

@@ -16,9 +16,10 @@
  * addresses of the raw info block, kernel image, and output storage because
  * early x86 bootstrap mappings are identity mappings.
  *
- * The adapter reserves the kernel, output block, and every module in the
- * normalized memory map before asking the common Boot v1 parser to validate
- * the completed handoff. No output view is published on failure.
+ * The adapter reserves the kernel, output block, every module, and a separate
+ * exact-length RSDP copy in the normalized memory map before asking the common
+ * Boot v1 parser to validate the completed handoff. No output view is published
+ * on failure; the RSDP pointer never refers into the transient GRUB MBI.
  */
 int pros_grub_boot_v1_build(const void *multiboot_info,
                             size_t available_bytes,
@@ -28,6 +29,9 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
                             uint64_t storage_phys,
                             void *storage,
                             size_t storage_capacity,
+                            uint64_t rsdp_storage_phys,
+                            void *rsdp_storage,
+                            size_t rsdp_storage_capacity,
                             uint64_t physical_limit,
                             struct pros_boot_v1_view *out);
 

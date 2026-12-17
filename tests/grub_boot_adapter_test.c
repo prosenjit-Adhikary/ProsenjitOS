@@ -12,6 +12,7 @@
 
 static uint8_t info[INFO_CAPACITY] __attribute__((aligned(8)));
 static uint8_t storage[PROS_GRUB_BOOT_V1_STORAGE_SIZE] __attribute__((aligned(8)));
+static uint8_t rsdp_storage[4096u] __attribute__((aligned(8)));
 
 static void put32(uint8_t *p, uint32_t value)
 {
@@ -123,7 +124,8 @@ static int build(uint32_t info_size, struct pros_boot_v1_view *view)
     return pros_grub_boot_v1_build(info, info_size, 0x900000u,
                                    0x100000u, 0x200000u,
                                    0x180000u, storage, sizeof(storage),
-                                   1ULL << 30, view);
+                                    0x210000u, rsdp_storage, sizeof(rsdp_storage),
+                                    1ULL << 30, view);
 }
 
 int main(void)
@@ -169,7 +171,7 @@ int main(void)
         put32(info, tag_end);
         CHECK(build(tag_end, &view) == 0);
         CHECK(view.header->acpi_rsdp_size == 20u);
-        CHECK(view.header->acpi_rsdp_phys == 0x900000u + cursor + 8u);
+        CHECK(view.header->acpi_rsdp_phys == 0x210000u);
         uint32_t rsdp_reserved = 0u;
         for (uint32_t i = 0u; i < view.header->mmap_count; ++i) {
             uint64_t start = view.mmap[i].base;
@@ -198,8 +200,9 @@ int main(void)
         CHECK(pros_grub_boot_v1_build(info, tag_end, 0x150000u,
                                       0x100000u, 0x200000u,
                                       0x180000u, storage, sizeof(storage),
-                                      1ULL << 30, &view) == 0);
-        CHECK(view.header->acpi_rsdp_phys == 0x150000u + cursor + 8u);
+                                   0x210000u, rsdp_storage, sizeof(rsdp_storage),
+                                   1ULL << 30, &view) == 0);
+        CHECK(view.header->acpi_rsdp_phys == 0x210000u);
         uint32_t covered_by_kernel_reservation = 0u;
         for (uint32_t i = 0u; i < view.header->mmap_count; ++i) {
             uint64_t start = view.mmap[i].base;
@@ -222,7 +225,7 @@ int main(void)
         put32(info, tag_end);
         CHECK(build(tag_end, &view) == 0);
         CHECK(view.header->acpi_rsdp_size == 36u);
-        CHECK(view.header->acpi_rsdp_phys == 0x900000u + cursor + 8u);
+        CHECK(view.header->acpi_rsdp_phys == 0x210000u);
     }
 
     size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
@@ -273,11 +276,13 @@ int main(void)
     CHECK(pros_grub_boot_v1_build(info, size, 0x150000u,
                                   0x100000u, 0x200000u,
                                   0x180000u, storage, sizeof(storage),
-                                  1ULL << 30, &view) == 0);
+                                   0x210000u, rsdp_storage, sizeof(rsdp_storage),
+                                   1ULL << 30, &view) == 0);
     CHECK(pros_grub_boot_v1_build(info, size, 0x180000u,
                                   0x100000u, 0x200000u,
                                   0x180000u, storage, sizeof(storage),
-                                  1ULL << 30, &view) != 0);
+                                   0x210000u, rsdp_storage, sizeof(rsdp_storage),
+                                   1ULL << 30, &view) != 0);
 
     /* A module may not alias the kernel image or the handoff storage. */
     size = make_info(1u, "initramfs", 0x180000u, 0x181000u, "", 0u, 0u);
@@ -302,11 +307,13 @@ int main(void)
     CHECK(pros_grub_boot_v1_build(info, sizeof(info), 0x900000u,
                                   0x100000u, 0x200000u,
                                   0x180000u, storage, sizeof(storage) - 8u,
-                                  1ULL << 30, &view) != 0);
+                                   0x210000u, rsdp_storage, sizeof(rsdp_storage),
+                                   1ULL << 30, &view) != 0);
     CHECK(pros_grub_boot_v1_build(info, sizeof(info), 0x900000u,
                                   0x100000u, 0x200000u,
                                   0x180000u, storage, sizeof(storage),
-                                  (1ULL << 30) - 1u, &view) != 0);
+                                   0x210000u, rsdp_storage, sizeof(rsdp_storage),
+                                   (1ULL << 30) - 1u, &view) != 0);
 
     puts("GRUB Multiboot2 to Boot Protocol v1 adapter tests passed");
     return 0;
