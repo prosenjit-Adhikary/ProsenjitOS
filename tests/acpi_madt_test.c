@@ -76,6 +76,27 @@ int main(void)
             out.overrides[0].gsi == 0u,
             "valid MADT fields decoded incorrectly");
 
+    /* x2APIC records and 64-bit LAPIC address overrides are decoded. */
+    length = base_table();
+    uint8_t x2cpu[16] = {9u,16u,0u,0u};
+    put16(x2cpu + 2, 0u);
+    put32(x2cpu + 4, 0x12345678u);
+    put32(x2cpu + 8, 1u);
+    put32(x2cpu + 12, 77u);
+    const uint8_t lapic_override_prefix[] = {5u,12u,0u,0u};
+    length = add(length, x2cpu, sizeof(x2cpu));
+    length = add(length, lapic_override_prefix,
+                 sizeof(lapic_override_prefix));
+    put64(table + length, 0x00000001FEE00000ULL);
+    length += 8u;
+    put32(table + 4, length); finish(length);
+    require(pros_acpi_parse_madt(table, length, &out) == PROS_ACPI_OK &&
+            out.processor_count == 1u &&
+            out.processors[0].uid == 77u &&
+            out.processors[0].apic_id == 0x12345678u &&
+            out.local_apic_address == 0x00000001FEE00000ULL,
+            "x2APIC or 64-bit LAPIC address override decoded incorrectly");
+
     /* Truncation and checksum failures must leave output fully cleared. */
     memset(&out, 0xA5, sizeof(out));
     require(pros_acpi_parse_madt(table, length - 1u, &out) == PROS_ACPI_EBOUNDS,
