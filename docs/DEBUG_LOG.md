@@ -2253,3 +2253,10 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - The current implementation has one explicit early-message transfer back to the local reference. Retry/error/resume release is centralized in `syscall_release_ipc_resume_pin()`, already checked separately for clear/release/restore and waiter-registration failure use.
 - Updated the source check to require the single explicit transfer and clear, retain the publish-before-wait ordering, and explicitly verify the EALREADY transfer branch. This aligns the test with the current ownership design without weakening the helper's release-failure checks.
 - Fresh exact-head CI is required; the prior Build/Boot run skipped kernel build and QEMU after this source-check failure.
+
+
+### IPC waiter-registration source check formatting correction — 2026-12-17
+
+- Exact-head Build/Boot run `49961412338` passed the timer IRQ assembly checks, then failed because the source invariant searched for the checked IPC pin-release call as one literal line.
+- The implementation intentionally formats the helper call across multiple lines. Replaced the brittle literal-line assertion with a whitespace-tolerant regular expression that still requires the exact helper and both arguments.
+- No kernel behavior changed. The follow-up exact-head Build/Boot run must pass the IPC ownership source checks before kernel build and QEMU results can be claimed.
