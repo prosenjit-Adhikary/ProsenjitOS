@@ -78,6 +78,52 @@ int main(void)
             fputs("USB HID detach key-release cleanup failed\n", stderr);
             return 1;
         }
+        {
+            static const uint8_t navigation_keys[] = { 0x4Fu, 0x59u };
+            if (pros_input_usb_hid_report(0x80u, navigation_keys, 2u, 304u) !=
+                    PROS_INPUT_OK ||
+                pros_input_read_events(events, 8u, &count) != PROS_INPUT_OK ||
+                count != 3u ||
+                events[0].value0 != 0x15Cu ||
+                events[1].value0 != 0x14Du ||
+                events[2].value0 != 0x04Fu ||
+                pros_input_usb_hid_release_all(305u) != PROS_INPUT_OK ||
+                pros_input_read_events(events, 8u, &count) != PROS_INPUT_OK ||
+                count != 3u) {
+                fputs("USB HID navigation/keypad/modifier mapping failed\n", stderr);
+                return 1;
+            }
+        }
+        {
+            static const uint8_t all_keys[] = {
+                0x04u, 0x05u, 0x06u, 0x07u, 0x08u, 0x09u
+            };
+            pros_input_init();
+            if (pros_input_usb_hid_report(0xFFu, all_keys, 6u, 306u) !=
+                    PROS_INPUT_OK)
+                return 1;
+            for (uint32_t i = 0u; i < 18u; ++i)
+                if (pros_input_submit_key((uint16_t)(0x60u + i), 1u, 307u) !=
+                    PROS_INPUT_OK)
+                    return 1;
+            if (pros_input_usb_hid_report(0u, 0, 0u, 308u) !=
+                    PROS_INPUT_ENOSPC ||
+                pros_input_read_events(events, PROS_INPUT_QUEUE_CAPACITY,
+                                       &count) != PROS_INPUT_OK ||
+                count != PROS_INPUT_QUEUE_CAPACITY ||
+                pros_input_usb_hid_report(0u, 0, 0u, 309u) !=
+                    PROS_INPUT_OK ||
+                pros_input_read_events(events, 8u, &count) != PROS_INPUT_OK ||
+                count != 14u) {
+                fputs("USB HID queue backpressure recovery failed\n", stderr);
+                return 1;
+            }
+            for (uint32_t i = 0u; i < count; ++i)
+                if (events[i].flags != PROS_INPUT_FLAG_RELEASE) {
+                    fputs("USB HID queue retry lost held-key state\n", stderr);
+                    return 1;
+                }
+        }
     }
     puts("native input decoder/queue tests passed");
     return 0;
