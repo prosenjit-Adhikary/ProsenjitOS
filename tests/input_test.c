@@ -113,7 +113,8 @@ int main(void)
                 count != PROS_INPUT_QUEUE_CAPACITY ||
                 pros_input_usb_hid_report(0u, 0, 0u, 309u) !=
                     PROS_INPUT_OK ||
-                pros_input_read_events(events, 8u, &count) != PROS_INPUT_OK ||
+                pros_input_read_events(events, PROS_INPUT_QUEUE_CAPACITY,
+                                       &count) != PROS_INPUT_OK ||
                 count != 14u) {
                 fputs("USB HID queue backpressure recovery failed\n", stderr);
                 return 1;
