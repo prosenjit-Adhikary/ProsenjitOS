@@ -743,7 +743,7 @@ int thread_schedule(void) {
     struct pros_thread *prev = current_thread;
 
     struct pros_thread *first_user_frame = 0;
-    do {
+    for (;;) {
         next = thread_dequeue();
         if (!next) return -1;
         /*
@@ -768,8 +768,10 @@ int thread_schedule(void) {
             /* A blocked kernel worker remains wakeable; invalid owners die. */
             next->state = thread_ineligible_state(next);
         }
-    } while (next->state == PROS_THREAD_DEAD ||
-             next->state == PROS_THREAD_BLOCKED);
+        if (next->state != PROS_THREAD_DEAD &&
+            next->state != PROS_THREAD_BLOCKED)
+            break;
+    }
 
     /*
      * Queue the previous runnable thread before changing address spaces.
