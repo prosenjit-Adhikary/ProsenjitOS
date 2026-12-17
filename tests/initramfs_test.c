@@ -117,6 +117,52 @@ int main(void)
     CHECK(pros_initramfs_open(archive, PROS_INITRAMFS_MAX_SIZE + 1u, &fs) ==
           PROS_INITRAMFS_EINVAL);
 
+    /* Header arithmetic and reserved-field corruption must fail closed. */
+    size = make_archive();
+    hex32(archive + 54u, 0xFFFFFFFFu); /* first record c_filesize */
+    CHECK(pros_initramfs_open(archive, size, &fs) ==
+          PROS_INITRAMFS_EOVERFLOW);
+
+    size = make_archive();
+    hex32(archive + 102u, 1u); /* c_check is reserved in newc */
+    CHECK(pros_initramfs_open(archive, size, &fs) ==
+          PROS_INITRAMFS_EFORMAT);
+
+    /* Unsupported hard links, directory payloads, and device nodes reject. */
+    size = 0u;
+    size = append_entry(size, "hardlink", 0100644u,
+                        (const uint8_t *)"x", 1u, 2u);
+    size = append_entry(size, "TRAILER!!!", 0u, 0, 0u, 1u);
+    CHECK(pros_initramfs_open(archive, size, &fs) ==
+          PROS_INITRAMFS_ENOTSUP);
+
+    size = 0u;
+    size = append_entry(size, "bad-dir", 0040755u,
+                        (const uint8_t *)"x", 1u, 1u);
+    size = append_entry(size, "TRAILER!!!", 0u, 0, 0u, 1u);
+    CHECK(pros_initramfs_open(archive, size, &fs) ==
+          PROS_INITRAMFS_EFORMAT);
+
+    size = 0u;
+    size = append_entry(size, "device", 0020600u, 0, 0u, 1u);
+    size = append_entry(size, "TRAILER!!!", 0u, 0, 0u, 1u);
+    CHECK(pros_initramfs_open(archive, size, &fs) ==
+          PROS_INITRAMFS_ENOTSUP);
+
+    /* Backslash paths and bytes after the trailer are never admitted. */
+    size = 0u;
+    size = append_entry(size, "bad\\path", 0100644u,
+                        (const uint8_t *)"x", 1u, 1u);
+    size = append_entry(size, "TRAILER!!!", 0u, 0, 0u, 1u);
+    CHECK(pros_initramfs_open(archive, size, &fs) ==
+          PROS_INITRAMFS_EFORMAT);
+
+    size = make_archive();
+    archive[size] = 0u;
+    ++size;
+    CHECK(pros_initramfs_open(archive, size, &fs) ==
+          PROS_INITRAMFS_EFORMAT);
+
     puts("native newc initramfs parser tests passed");
     return 0;
 }
