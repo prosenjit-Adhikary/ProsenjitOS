@@ -2,6 +2,7 @@
 #include "heap.h"
 #include "security_exec.h"
 #include "init_manifest.h"
+#include "thread.h"
 
 static int init_read_exact_file(struct pros_vfs_mount *mount,
                                 const char *path,
@@ -199,6 +200,54 @@ int pros_init_load(struct pros_vfs_mount *mount,
     return PROS_INIT_OK;
 }
 
+/*
+ * Complete the trusted initial-user handoff. This is deliberately limited to
+ * a fresh, root-mounted process with no live threads: image admission, first
+ * CPL3 frame construction, and run-queue publication form one ordered path.
+ * A failed enqueue reaps the newly-created thread instead of leaking its
+ * supervisor stack or leaving a half-published user task.
+ */
+int pros_init_start(struct pros_vfs_mount *mount,
+                    struct pros_process *process,
+                    const struct pros_file_security_metadata *metadata,
+                    struct pros_elf_load_result *result,
+                    struct pros_thread *thread,
+                    uint64_t tid)
+{
+    if (!mount || !process || !metadata || !result || !thread || tid == 0u)
+        return PROS_INIT_EINVAL;
+    if (!mount->active)
+        return PROS_INIT_EIO;
+    if (process_state(process) != PROS_PROCESS_READY ||
+        process->quarantined || process->reaping ||
+        process->exec_authorized || process->user_entry ||
+        process->user_stack_top || process_root_mount(process) != mount ||
+        thread_process_has_live(process) || thread_process_is_current(process) ||
+        thread->next || thread->prev || thread->registry_next ||
+        thread->process || thread->kernel_stack_base ||
+        thread->interrupt_frame || thread->wait_channel ||
+        thread->blocked_object || thread->blocked_syscall ||
+        thread->owner_kind != 0u || thread->state != PROS_THREAD_NEW)
+        return PROS_INIT_EINVAL;
+
+    int rc = pros_init_load(mount, process, metadata, result);
+    if (rc != PROS_INIT_OK)
+        return rc;
+    if (process->exec_authorized != 1u)
+        return PROS_INIT_ESECURITY;
+
+    if (thread_init_user(thread, process, tid) != 0)
+        return PROS_INIT_EIO;
+    if (thread_enqueue(thread) != 0) {
+        if (thread_set_state(thread, PROS_THREAD_DEAD) != 0 ||
+            thread_reap_process(process) != 0)
+            return PROS_INIT_EIO;
+        *thread = (struct pros_thread){0};
+        return PROS_INIT_EIO;
+    }
+    return PROS_INIT_OK;
+}
+
 int pros_init_selftest(void)
 {
     struct pros_vfs_mount inactive = {0};
@@ -206,11 +255,20 @@ int pros_init_selftest(void)
     struct pros_process *process = &dummy_process;
     struct pros_file_security_metadata metadata = {0};
     struct pros_elf_load_result result = {0};
+    struct pros_thread untouched_thread = {0};
 
     if (pros_init_load(0, process, &metadata, &result) != PROS_INIT_EINVAL)
         return -1;
+    if (pros_init_start(0, process, &metadata, &result,
+                        &untouched_thread, 1u) != PROS_INIT_EINVAL ||
+        untouched_thread.kernel_stack_base || untouched_thread.registry_next)
+        return -2;
     inactive.active = 0u;
     if (pros_init_load(&inactive, process, &metadata, &result) != PROS_INIT_EIO)
-        return -2;
+        return -3;
+    if (pros_init_start(&inactive, process, &metadata, &result,
+                        &untouched_thread, 1u) != PROS_INIT_EIO ||
+        untouched_thread.kernel_stack_base || untouched_thread.registry_next)
+        return -4;
     return PROS_INIT_OK;
 }
