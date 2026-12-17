@@ -381,20 +381,6 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
         if (multiboot_info_phys < module_end && modules[i].start < info_end)
             return -7;
     }
-    if (rsdp_size) {
-        uint64_t rsdp_end;
-        if (rsdp_storage && rsdp_storage_capacity < rsdp_size)
-            return -7;
-        if (range_normalize(reserved, &reserved_count) != 0 ||
-            find_rsdp_storage(mmap_entries, mmap_count, mmap_entry_size,
-                              reserved, reserved_count,
-                              multiboot_info_phys, info_end, rsdp_size,
-                              physical_limit, &rsdp_phys) != 0 ||
-            !add_u64(rsdp_phys, rsdp_size, &rsdp_end))
-            return -7;
-        (void)rsdp_end;
-    }
-
     if (range_append(reserved, &reserved_count,
                      PROSENJIT_BOOT_V1_MAX_MODULES + 3u,
                      kernel_start, kernel_end, 0u) != 0 ||
@@ -411,6 +397,20 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
                          modules[i].start, end, 1u) != 0)
             return -7;
     }
+    if (rsdp_size) {
+        uint64_t rsdp_end;
+        if (rsdp_storage && rsdp_storage_capacity < rsdp_size)
+            return -7;
+        if (range_normalize(reserved, &reserved_count) != 0 ||
+            find_rsdp_storage(mmap_entries, mmap_count, mmap_entry_size,
+                              reserved, reserved_count,
+                              multiboot_info_phys, info_end, rsdp_size,
+                              physical_limit, &rsdp_phys) != 0 ||
+            !add_u64(rsdp_phys, rsdp_size, &rsdp_end))
+            return -7;
+        (void)rsdp_end;
+    }
+
     if (rsdp_size) {
         uint64_t rsdp_end;
         if (!add_u64(rsdp_phys, rsdp_size, &rsdp_end) ||
