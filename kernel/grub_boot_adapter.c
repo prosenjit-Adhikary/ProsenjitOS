@@ -523,10 +523,10 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
             output_modules[i] = modules[i];
     }
 
-    if (pros_boot_v1_parse_with_limit(storage, (size_t)total_size,
-                                      storage_phys, physical_limit,
-                                      &parsed) != 0)
-        return -13;
+    int parse_rc = pros_boot_v1_parse_with_limit(
+        storage, (size_t)total_size, storage_phys, physical_limit, &parsed);
+    if (parse_rc != 0)
+        return -100 + parse_rc;
     /* Publish an owned exact-length copy, never a pointer into the GRUB MBI. */
     if (rsdp_size) {
         uint8_t *copy = rsdp_storage
