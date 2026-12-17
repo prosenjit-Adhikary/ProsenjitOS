@@ -101,6 +101,13 @@ int pros_boot_v1_parse_with_limit(const void *allocation, size_t available_bytes
                                   uint64_t expected_phys, uint64_t physical_limit,
                                   struct pros_boot_v1_view *out);
 
+/* Return 1 only when the complete physical range is covered by validated
+ * non-usable memory-map descriptors (including firmware-reclaimable/NVS
+ * types); return 0 for usable memory, gaps, malformed views, or overflow.
+ * The view must remain backed by the allocation accepted by parse(). */
+int pros_boot_v1_range_is_reserved(const struct pros_boot_v1_view *view,
+                                   uint64_t base, uint64_t length);
+
 /* Decode the boot CPU's effective MAXPHYADDR from captured CPUID values.
  * If leaf 0x80000008 is unavailable, require PAE and use the 36-bit
  * architectural fallback. Outputs are written only on success. */
