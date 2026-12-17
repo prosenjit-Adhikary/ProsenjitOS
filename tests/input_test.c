@@ -84,7 +84,7 @@ int main(void)
             pros_input_read_begin(reserved, PROS_INPUT_QUEUE_CAPACITY + 1u,
                                   &count) != PROS_INPUT_EINVAL ||
             pros_input_read_begin(reserved, 1u, 0) != PROS_INPUT_EINVAL) {
-            fputs("input read invalid-argument handling failed\\n", stderr);
+            fputs("input read invalid-argument handling failed\n", stderr);
             return 1;
         }
         if (pros_input_submit_key(0x1Eu, 1u, 200u) != PROS_INPUT_OK ||
@@ -93,7 +93,7 @@ int main(void)
             pros_input_read_commit(0u) != PROS_INPUT_EINVAL ||
             pros_input_read_commit(2u) != PROS_INPUT_EINVAL ||
             pros_input_read_begin(received, 2u, &count) != PROS_INPUT_EBUSY) {
-            fputs("input read rejected-commit reservation recovery failed\\n", stderr);
+            fputs("input read rejected-commit reservation recovery failed\n", stderr);
             return 1;
         }
         pros_input_read_abort();
@@ -101,7 +101,7 @@ int main(void)
             count != 1u || received[0].value0 != 0x1Eu ||
             pros_input_read_commit(1u) != PROS_INPUT_OK ||
             pros_input_read_begin(received, 2u, &count) != PROS_INPUT_ENOENT) {
-            fputs("input read abort after rejected commit lost queued data\\n", stderr);
+            fputs("input read abort after rejected commit lost queued data\n", stderr);
             return 1;
         }
     }
@@ -112,34 +112,34 @@ int main(void)
         for (uint32_t i = 0u; i < PROS_INPUT_QUEUE_CAPACITY; ++i)
             if (pros_input_submit_key((uint16_t)(0x40u + i), 1u, 400u + i) !=
                 PROS_INPUT_OK) {
-                fputs("input queue wraparound initial fill failed\\n", stderr);
+                fputs("input queue wraparound initial fill failed\n", stderr);
                 return 1;
             }
         if (pros_input_read_events(events, 24u, &count) != PROS_INPUT_OK ||
             count != 24u) {
-            fputs("input queue wraparound initial drain failed\\n", stderr);
+            fputs("input queue wraparound initial drain failed\n", stderr);
             return 1;
         }
         for (uint32_t i = 0u; i < 24u; ++i)
             if (pros_input_submit_key((uint16_t)(0x80u + i), 1u, 500u + i) !=
                 PROS_INPUT_OK) {
-                fputs("input queue wraparound refill failed\\n", stderr);
+                fputs("input queue wraparound refill failed\n", stderr);
                 return 1;
             }
         if (pros_input_read_events(events, PROS_INPUT_QUEUE_CAPACITY,
                                    &count) != PROS_INPUT_OK ||
             count != PROS_INPUT_QUEUE_CAPACITY) {
-            fputs("input queue wraparound drain failed\\n", stderr);
+            fputs("input queue wraparound drain failed\n", stderr);
             return 1;
         }
         for (uint32_t i = 0u; i < 8u; ++i)
             if (events[i].value0 != (int32_t)(0x58u + i)) {
-                fputs("input queue wraparound FIFO prefix mismatch\\n", stderr);
+                fputs("input queue wraparound FIFO prefix mismatch\n", stderr);
                 return 1;
             }
         for (uint32_t i = 0u; i < 24u; ++i)
             if (events[8u + i].value0 != (int32_t)(0x80u + i)) {
-                fputs("input queue wraparound FIFO suffix mismatch\\n", stderr);
+                fputs("input queue wraparound FIFO suffix mismatch\n", stderr);
                 return 1;
             }
     }
