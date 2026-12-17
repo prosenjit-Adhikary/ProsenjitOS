@@ -72,9 +72,18 @@ int pros_boot_v1_range_is_reserved(const struct pros_boot_v1_view *view,
     if (header->magic != PROSENJIT_BOOT_V1_MAGIC ||
         header->version != PROSENJIT_BOOT_V1_VERSION ||
         header->header_size != PROSENJIT_BOOT_V1_HEADER_SIZE ||
+        header->total_size < PROSENJIT_BOOT_V1_HEADER_SIZE ||
+        header->total_size > PROSENJIT_BOOT_V1_MAX_SIZE ||
         header->mmap_count == 0u ||
         header->mmap_count > PROSENJIT_BOOT_V1_MAX_MMAP_ENTRIES ||
-        header->mmap_entry_size != sizeof(struct pros_boot_v1_mmap_entry))
+        header->mmap_entry_size != sizeof(struct pros_boot_v1_mmap_entry) ||
+        header->mmap_offset < PROSENJIT_BOOT_V1_HEADER_SIZE ||
+        (header->mmap_offset & 7u) != 0u ||
+        header->mmap_offset > header->total_size ||
+        (uint64_t)header->mmap_count * header->mmap_entry_size >
+            (uint64_t)header->total_size - header->mmap_offset ||
+        view->mmap != (const struct pros_boot_v1_mmap_entry *)
+            ((const uint8_t *)header + header->mmap_offset))
         return 0;
 
     /* Recheck the borrowed descriptors before using them outside parse().

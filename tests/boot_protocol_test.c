@@ -111,6 +111,16 @@ int main(void)
     CHECK(pros_boot_v1_range_is_reserved(&view, UINT64_MAX - 3u, 8u) == 0);
     CHECK(pros_boot_v1_range_is_reserved(&view, 0x200000u, 0u) == 0);
     CHECK(pros_boot_v1_range_is_reserved(0, 0x200000u, 1u) == 0);
+    {
+        struct pros_boot_v1_header *h = (struct pros_boot_v1_header *)block;
+        h->mmap_count = PROSENJIT_BOOT_V1_MAX_MMAP_ENTRIES;
+        CHECK(pros_boot_v1_range_is_reserved(&view, 0x200000u, 0x100u) == 0);
+        h->mmap_count = 2u;
+        h->mmap_offset = 120u;
+        CHECK(pros_boot_v1_range_is_reserved(&view, 0x200000u, 0x100u) == 0);
+    }
+    make_valid();
+    CHECK(pros_boot_v1_parse(block, sizeof(block), 0x200000u, &view) == 0);
 
     /* Adjacent reserved and ACPI-reclaimable descriptors jointly cover a range. */
     make_valid();
