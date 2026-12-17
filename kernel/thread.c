@@ -771,9 +771,15 @@ static int thread_cancel_wait_ownership(struct pros_thread *thread) {
             ((void *)thread->blocked_object != thread->wait_channel ||
              thread->blocked_object->type != PROS_OBJECT_IPC))
             return -1;
-        if (ipc_channel_cancel_waiter(
-                (struct pros_ipc_channel *)thread->wait_channel, thread) !=
-            PROSENJIT_IPC_OK)
+        struct pros_ipc_channel *channel =
+            (struct pros_ipc_channel *)thread->wait_channel;
+        /*
+         * Cancellation removes one edge. Prove there is exactly one first;
+         * otherwise a duplicate waiter entry could survive after the object
+         * pin is released, leaving a dangling thread pointer in the channel.
+         */
+        if (ipc_channel_has_waiter(channel, thread) != PROSENJIT_IPC_OK ||
+            ipc_channel_cancel_waiter(channel, thread) != PROSENJIT_IPC_OK)
             return -1;
         thread->wait_channel = 0;
     } else if (thread->blocked_object) {
@@ -1256,7 +1262,19 @@ int thread_kernel_selftest(void) {
         __atomic_load_n(&ownership_channel.object.refcount, __ATOMIC_ACQUIRE) != 2u)
         return -8;
     ownership_channel.waiters[0] = &registered_waiter_probe;
+    ownership_channel.waiters[1] = &registered_waiter_probe;
+    ownership_channel.waiter_count = 2u;
+    if (thread_cancel_wait_ownership(&registered_waiter_probe) == 0 ||
+        ownership_channel.waiter_count != 2u ||
+        ownership_channel.waiters[0] != &registered_waiter_probe ||
+        ownership_channel.waiters[1] != &registered_waiter_probe ||
+        registered_waiter_probe.wait_channel != &ownership_channel ||
+        registered_waiter_probe.blocked_object != &ownership_channel.object ||
+        registered_waiter_probe.blocked_syscall != PROSENJIT_SYS_IPC_RECEIVE ||
+        __atomic_load_n(&ownership_channel.object.refcount, __ATOMIC_ACQUIRE) != 2u)
+        return -8;
     ownership_channel.waiter_count = 1u;
+    ownership_channel.waiters[1] = 0;
     if (thread_cancel_wait_ownership(&registered_waiter_probe) != 0 ||
         ownership_channel.waiter_count != 0u ||
         ownership_channel.waiters[0] != 0 ||
