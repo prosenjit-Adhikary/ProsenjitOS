@@ -74,6 +74,65 @@ static volatile uint8_t health_previous_crash_pending;
 static volatile uint8_t exception_dispatch_active;
 static uint8_t ps2_keyboard_available;
 
+/*
+ * The native BIOS handoff lives in low memory, which paging_init() removes
+ * from the direct map. Keep an owned compact copy of the validated memory map
+ * for post-paging ACPI reserved-range checks.
+ */
+#define ACPI_BOOT_SNAPSHOT_BYTES \
+    (PROSENJIT_BOOT_V1_HEADER_SIZE + \
+     PROSENJIT_BOOT_V1_MAX_MMAP_ENTRIES * \
+         sizeof(struct pros_boot_v1_mmap_entry))
+static uint8_t acpi_boot_snapshot[ACPI_BOOT_SNAPSHOT_BYTES]
+    __attribute__((aligned(8)));
+
+static int acpi_snapshot_boot_view(
+    const struct pros_boot_v1_view *source,
+    struct pros_boot_v1_view *snapshot)
+{
+    struct pros_boot_v1_header *header;
+    uint8_t *destination = acpi_boot_snapshot;
+    const uint8_t *source_header;
+    const uint8_t *source_map;
+
+    if (!source || !source->header || !source->mmap || !snapshot ||
+        source->header->mmap_count == 0u ||
+        source->header->mmap_count > PROSENJIT_BOOT_V1_MAX_MMAP_ENTRIES ||
+        source->header->mmap_entry_size !=
+            sizeof(struct pros_boot_v1_mmap_entry))
+        return -1;
+
+    source_header = (const uint8_t *)source->header;
+    for (uint32_t i = 0u; i < PROSENJIT_BOOT_V1_HEADER_SIZE; ++i)
+        destination[i] = source_header[i];
+
+    header = (struct pros_boot_v1_header *)destination;
+    header->mmap_offset = PROSENJIT_BOOT_V1_HEADER_SIZE;
+    header->total_size = PROSENJIT_BOOT_V1_HEADER_SIZE +
+        source->header->mmap_count *
+            (uint32_t)sizeof(struct pros_boot_v1_mmap_entry);
+    header->modules_offset = 0u;
+    header->modules_count = 0u;
+    header->module_entry_size = 0u;
+    header->boot_device_offset = 0u;
+    header->boot_device_size = 0u;
+    header->boot_device_kind = PROSENJIT_BOOT_DEVICE_NONE;
+
+    source_map = (const uint8_t *)source->mmap;
+    for (uint32_t i = 0u;
+         i < source->header->mmap_count *
+                 (uint32_t)sizeof(struct pros_boot_v1_mmap_entry);
+         ++i)
+        destination[PROSENJIT_BOOT_V1_HEADER_SIZE + i] = source_map[i];
+
+    snapshot->header = header;
+    snapshot->mmap = (const struct pros_boot_v1_mmap_entry *)
+        (destination + PROSENJIT_BOOT_V1_HEADER_SIZE);
+    snapshot->modules = 0;
+    snapshot->boot_device = 0;
+    return 0;
+}
+
 /* PCI bus_data pointers retained by the driver model must outlive this scope. */
 static struct pros_pci_device pci_inventory[PROS_PCI_MAX_DEVICES];
 
@@ -587,6 +646,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("ProsenjitOS: boot magic = "); serial_hex64(boot_magic); serial_write("\n");
     vga_clear();
     struct pros_boot_v1_view boot_v1_view;
+    struct pros_boot_v1_view acpi_boot_view;
+    uint64_t acpi_rsdp_phys = 0u;
+    uint32_t acpi_rsdp_size = 0u;
+    uint8_t acpi_boot_view_valid = 0u;
     if (boot_magic == MULTIBOOT2_BOOT_MAGIC) {
         uintptr_t adapter_storage = (uintptr_t)grub_boot_v1_storage;
         serial_write("ProsenjitOS: GRUB info phys = ");
@@ -644,6 +707,15 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             for (;;) __asm__ volatile ("cli; hlt");
         }
         serial_write("ProsenjitOS: ProsenjitOS Boot Protocol v1 validated\n");
+        /*
+         * The native BIOS handoff is at 0x6000. paging_init() intentionally
+         * removes low identity mappings, so post-paging firmware discovery
+         * must not retain pointers into that borrowed handoff allocation.
+         */
+        acpi_rsdp_phys = boot_v1_view.header->acpi_rsdp_phys;
+        acpi_rsdp_size = boot_v1_view.header->acpi_rsdp_size;
+        if (acpi_snapshot_boot_view(&boot_v1_view, &acpi_boot_view) == 0)
+            acpi_boot_view_valid = 1u;
         if (!native_storage_boot) {
             const struct pros_boot_v1_module_entry *initramfs_module = 0;
             uint32_t initramfs_count = 0u;
@@ -824,19 +896,17 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
      * parser input, and releases each mapping before the next table.
      */
     if (boot_magic == PROSENJIT_BOOT_V1_MAGIC &&
-        boot_v1_view.header->acpi_rsdp_phys != 0u &&
-        boot_v1_view.header->acpi_rsdp_size != 0u) {
+        acpi_boot_view_valid && acpi_rsdp_phys != 0u &&
+        acpi_rsdp_size != 0u) {
         const struct pros_acpi_physical_ops acpi_ops = {
-            &boot_v1_view,
+            &acpi_boot_view,
             acpi_boot_range_reserved,
             acpi_boot_map_readonly,
             acpi_boot_unmap_readonly
         };
         struct pros_acpi_discovery acpi_info;
         int acpi_rc = pros_acpi_discover(
-            boot_v1_view.header->acpi_rsdp_phys,
-            boot_v1_view.header->acpi_rsdp_size,
-            &acpi_ops, &acpi_info);
+            acpi_rsdp_phys, acpi_rsdp_size, &acpi_ops, &acpi_info);
         if (acpi_rc == PROS_ACPI_DISCOVERY_OK) {
             serial_write("ProsenjitOS: ACPI root validated; format = ");
             serial_write(acpi_info.is_xsdt ? "XSDT" : "RSDT");
