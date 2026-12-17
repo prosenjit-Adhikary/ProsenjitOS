@@ -4,6 +4,13 @@
 #include "timer.h"
 #endif
 
+/* The sequence-number ring indexes slots with a power-of-two mask. */
+_Static_assert((PROS_INPUT_QUEUE_CAPACITY &
+                (PROS_INPUT_QUEUE_CAPACITY - 1u)) == 0u,
+               "input queue capacity must be a power of two");
+_Static_assert(PROS_INPUT_QUEUE_CAPACITY < 0x80000000u,
+               "input queue capacity must fit signed sequence differences");
+
 _Static_assert(sizeof(struct pros_input_event) == 32u,
                "input event ABI size must remain stable");
 
