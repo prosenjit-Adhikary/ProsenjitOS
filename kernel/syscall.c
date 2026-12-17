@@ -671,12 +671,17 @@ int syscall_selftest(struct pros_process *process) {
             PROSENJIT_SYSCALL_EBADF)
         return -9;
 
-    if (syscall_input_read(0, 0u, 1u) != PROSENJIT_SYSCALL_EBADF ||
-        syscall_input_read(process, 0u, 0u) != PROSENJIT_SYSCALL_EBADF ||
+    /*
+     * No process is granted access to the shared input device during boot.
+     * The authorization gate therefore precedes argument/range validation:
+     * every probe here must fail closed with EPERM.
+     */
+    if (syscall_input_read(0, 0u, 1u) != PROSENJIT_SYSCALL_EPERM ||
+        syscall_input_read(process, 0u, 0u) != PROSENJIT_SYSCALL_EPERM ||
         syscall_input_read(process, 0u,
                            PROS_SYSCALL_INPUT_READ_MAX + 1u) !=
-            PROSENJIT_SYSCALL_EBADF ||
-        syscall_input_read(process, 0u, 1u) != PROSENJIT_SYSCALL_EBADF)
+            PROSENJIT_SYSCALL_EPERM ||
+        syscall_input_read(process, 0u, 1u) != PROSENJIT_SYSCALL_EPERM)
         return -11;
 
     syscall_dispatch(regs, frame);
