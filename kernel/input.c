@@ -418,12 +418,20 @@ static int ps2_wait_input_empty(void)
     return PROS_INPUT_EIO;
 }
 
-static int ps2_wait_output_full(void)
+/*
+ * Drain stale controller output before issuing a command. A bounded drain
+ * must end with OBF clear; otherwise command/response framing is ambiguous.
+ */
+static int ps2_drain_output(void)
 {
-    for (uint32_t i = 0u; i < 100000u; ++i)
-        if ((ps2_in8(0x64u) & 0x01u) != 0u)
+    for (uint32_t i = 0u; i < 32u; ++i) {
+        uint8_t status = ps2_in8(0x64u);
+        if ((status & 0x01u) == 0u)
             return PROS_INPUT_OK;
-    return PROS_INPUT_EIO;
+        (void)ps2_in8(0x60u);
+    }
+    return (ps2_in8(0x64u) & 0x01u) == 0u ?
+        PROS_INPUT_OK : PROS_INPUT_EIO;
 }
 
 static int ps2_command(uint8_t command)
@@ -444,10 +452,25 @@ static int ps2_data_write(uint8_t value)
 
 static int ps2_data_read(uint8_t *value)
 {
-    if (!value || ps2_wait_output_full() != PROS_INPUT_OK)
+    if (!value)
         return PROS_INPUT_EIO;
-    *value = ps2_in8(0x60u);
-    return PROS_INPUT_OK;
+
+    /*
+     * Controller output can contain auxiliary-device or corrupt bytes.
+     * Always consume OBF data, but accept only a clean first-port response.
+     */
+    for (uint32_t i = 0u; i < 100000u; ++i) {
+        uint8_t status = ps2_in8(0x64u);
+        uint8_t response;
+        if ((status & 0x01u) == 0u)
+            continue;
+        response = ps2_in8(0x60u);
+        if (!pros_ps2_status_valid(status))
+            continue;
+        *value = response;
+        return PROS_INPUT_OK;
+    }
+    return PROS_INPUT_EIO;
 }
 
 int pros_ps2_keyboard_init(void)
@@ -456,10 +479,9 @@ int pros_ps2_keyboard_init(void)
     uint8_t response;
 
     /* Disable the first PS/2 port while configuring its controller. */
-    if (ps2_command(0xADu) != PROS_INPUT_OK)
+    if (ps2_command(0xADu) != PROS_INPUT_OK ||
+        ps2_drain_output() != PROS_INPUT_OK)
         return PROS_INPUT_EIO;
-    for (uint32_t i = 0u; i < 32u && (ps2_in8(0x64u) & 0x01u); ++i)
-        (void)ps2_in8(0x60u);
 
     if (ps2_command(0x20u) != PROS_INPUT_OK ||
         ps2_data_read(&config) != PROS_INPUT_OK)
@@ -468,11 +490,19 @@ int pros_ps2_keyboard_init(void)
     config = (uint8_t)((config | 0x41u) & (uint8_t)~0x10u);
     if (ps2_command(0x60u) != PROS_INPUT_OK ||
         ps2_data_write(config) != PROS_INPUT_OK ||
-        ps2_command(0xAEu) != PROS_INPUT_OK ||
-        ps2_data_write(0xF4u) != PROS_INPUT_OK ||
-        ps2_data_read(&response) != PROS_INPUT_OK ||
-        response != 0xFAu)
+        ps2_command(0xAEu) != PROS_INPUT_OK)
         return PROS_INPUT_EIO;
+
+    /* Keyboard may request RESEND; retry the bounded F4 command sequence. */
+    for (uint32_t attempt = 0u; attempt < 3u; ++attempt) {
+        if (ps2_data_write(0xF4u) != PROS_INPUT_OK ||
+            ps2_data_read(&response) != PROS_INPUT_OK)
+            return PROS_INPUT_EIO;
+        if (response == 0xFAu)
+            break;
+        if (response != 0xFEu || attempt == 2u)
+            return PROS_INPUT_EIO;
+    }
 
     if (pic_enable_irq(1u) != 0)
         return PROS_INPUT_EIO;
