@@ -186,6 +186,12 @@ int pros_input_submit_key(uint16_t keycode, uint8_t pressed,
         }
     }
 }
+int pros_ps2_status_valid(uint8_t status)
+{
+    /* OBF must be set; auxiliary, timeout and parity-error bytes are rejected. */
+    return (status & 0x01u) != 0u && (status & 0xE0u) == 0u;
+}
+
 int pros_input_ps2_scancode(uint8_t scancode, uint64_t timestamp)
 {
     uint8_t extended;
@@ -478,7 +484,7 @@ void pros_ps2_keyboard_irq(void)
     uint8_t status = ps2_in8(0x64u);
     if ((status & 0x01u) != 0u) {
         uint8_t value = ps2_in8(0x60u);
-        if ((status & 0x20u) == 0u)
+        if (pros_ps2_status_valid(status))
             (void)pros_input_ps2_scancode(value, timer_uptime_ms());
     }
     pic_eoi_master();
