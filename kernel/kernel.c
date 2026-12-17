@@ -1413,7 +1413,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         init_thread.interrupt_frame->user_ss != 0x23 ||
         ipc_wait_test.waiter_count != 0 ||
         ipc_channel_count(&ipc_wait_test) != 1 ||
-        thread_schedule() != 0 ||
+        !early_wake_switch ||
+        !thread_schedule_interrupt(early_wake_switch,
+                                   PROS_INTERRUPT_FRAME_KERNEL) ||
         thread_current() != &init_thread ||
         thread_state(&init_thread) != PROS_THREAD_RUNNING) {
         serial_write("ProsenjitOS: ERROR IPC early-wakeup scheduler retry regression failed\n");
