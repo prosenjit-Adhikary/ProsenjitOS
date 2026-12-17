@@ -272,7 +272,7 @@ for invariant in \
     'struct pros_object *resume_pin = current ? current->blocked_object : 0' \
     'resume_pin != object' \
     'current->blocked_object=0' \
-    index($0, "syscall_release_ipc_resume_pin(") { helper_line = NR }
+    'syscall_release_ipc_resume_pin(current, resume_pin)' \
     grep -Fq "$invariant" <<<"$ipc_receive_block" || {
         echo "missing IPC object lifetime invariant: $invariant" >&2
         exit 1
@@ -310,7 +310,7 @@ for invariant in \
     }
 done
 awk '
-    /syscall_release_ipc_resume_pin\\(/ { helper_line = NR }
+    index($0, "syscall_release_ipc_resume_pin(") { helper_line = NR }
     helper_line && NR <= helper_line + 3 && /current,[[:space:]]*current->blocked_object/ {
         found = 1
     }
