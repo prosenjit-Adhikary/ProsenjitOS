@@ -767,9 +767,10 @@ static int thread_cancel_wait_ownership(struct pros_thread *thread) {
         return -1;
 
     if (thread->wait_channel) {
-        if (thread->blocked_object &&
-            ((void *)thread->blocked_object != thread->wait_channel ||
-             thread->blocked_object->type != PROS_OBJECT_IPC))
+        if (!thread->blocked_object ||
+            (void *)thread->blocked_object != thread->wait_channel ||
+            thread->blocked_object->type != PROS_OBJECT_IPC ||
+            thread->blocked_syscall != PROSENJIT_SYS_IPC_RECEIVE)
             return -1;
         struct pros_ipc_channel *channel =
             (struct pros_ipc_channel *)thread->wait_channel;
@@ -1262,6 +1263,17 @@ int thread_kernel_selftest(void) {
         __atomic_load_n(&ownership_channel.object.refcount, __ATOMIC_ACQUIRE) != 2u)
         return -8;
     ownership_channel.waiters[0] = &registered_waiter_probe;
+    ownership_channel.waiter_count = 1u;
+    registered_waiter_probe.blocked_syscall = PROSENJIT_SYS_IPC_SEND;
+    if (thread_cancel_wait_ownership(&registered_waiter_probe) == 0 ||
+        ownership_channel.waiter_count != 1u ||
+        ownership_channel.waiters[0] != &registered_waiter_probe ||
+        registered_waiter_probe.wait_channel != &ownership_channel ||
+        registered_waiter_probe.blocked_object != &ownership_channel.object ||
+        registered_waiter_probe.blocked_syscall != PROSENJIT_SYS_IPC_SEND ||
+        __atomic_load_n(&ownership_channel.object.refcount, __ATOMIC_ACQUIRE) != 2u)
+        return -8;
+    registered_waiter_probe.blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
     ownership_channel.waiters[1] = &registered_waiter_probe;
     ownership_channel.waiter_count = 2u;
     if (thread_cancel_wait_ownership(&registered_waiter_probe) == 0 ||
