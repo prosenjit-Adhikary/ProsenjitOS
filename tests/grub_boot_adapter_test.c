@@ -182,6 +182,36 @@ int main(void)
         CHECK(rsdp_reserved);
     }
 
+    /*
+     * Real GRUB layouts can place the Multiboot2 information block inside
+     * the kernel's broad reserved span. The RSDP remains readable there and
+     * is protected from PMM reuse by the existing kernel reservation.
+     */
+    size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
+    {
+        uint32_t cursor = size - 8u;
+        uint32_t tag_end = append_rsdp(cursor, MB2_TAG_ACPI_OLD, 0u);
+        put32(info + tag_end, MB2_TAG_END);
+        put32(info + tag_end + 4u, 8u);
+        tag_end += 8u;
+        put32(info, tag_end);
+        CHECK(pros_grub_boot_v1_build(info, tag_end, 0x150000u,
+                                      0x100000u, 0x200000u,
+                                      0x180000u, storage, sizeof(storage),
+                                      1ULL << 30, &view) == 0);
+        CHECK(view.header->acpi_rsdp_phys == 0x150000u + cursor + 8u);
+        uint32_t covered_by_kernel_reservation = 0u;
+        for (uint32_t i = 0u; i < view.header->mmap_count; ++i) {
+            uint64_t start = view.mmap[i].base;
+            uint64_t end = start + view.mmap[i].length;
+            if (start <= view.header->acpi_rsdp_phys &&
+                end >= view.header->acpi_rsdp_phys + 20u &&
+                view.mmap[i].type != PROSENJIT_BOOT_MEMORY_USABLE)
+                covered_by_kernel_reservation = 1u;
+        }
+        CHECK(covered_by_kernel_reservation);
+    }
+
     size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
     {
         uint32_t cursor = size - 8u;

@@ -331,7 +331,6 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
     if (rsdp_size != 0u) {
         uint64_t rsdp_end;
         if (!add_u64(rsdp_phys, rsdp_size, &rsdp_end) ||
-            (rsdp_phys < kernel_end && kernel_start < rsdp_end) ||
             (rsdp_phys < storage_phys + storage_capacity &&
              storage_phys < rsdp_end))
             return -7;
@@ -340,9 +339,17 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
             if (rsdp_phys < module_end && modules[i].start < rsdp_end)
                 return -7;
         }
+        /*
+         * GRUB may place its information block (and therefore the RSDP
+         * payload) inside the kernel's reserved physical span. That is safe
+         * for allocator ownership: the kernel range already protects it.
+         * Mark the RSDP reservation non-module so range_normalize() merges
+         * overlapping kernel/storage reservations, while module overlap is
+         * still rejected above.
+         */
         if (range_append(reserved, &reserved_count,
                          PROSENJIT_BOOT_V1_MAX_MODULES + 3u,
-                         rsdp_phys, rsdp_end, 1u) != 0)
+                         rsdp_phys, rsdp_end, 0u) != 0)
             return -7;
     }
     if (range_normalize(reserved, &reserved_count) != 0)
