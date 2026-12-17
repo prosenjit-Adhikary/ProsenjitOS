@@ -27,6 +27,7 @@
 #include "usb_xhci.h"
 #include "usb_xhci_ring.h"
 #include "usb_desc.h"
+#include "usb_hid.h"
 #include "driver.h"
 #include "network.h"
 #include "device_broker.h"
