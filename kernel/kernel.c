@@ -1676,7 +1676,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         init_thread.user_interrupt_frame_storage.rip != 0x2000 ||
         thread_schedule() != 0 ||
         thread_current() != &worker_thread ||
-        thread_schedule() != 0 ||
+        !thread_schedule_interrupt(worker_thread.interrupt_frame,
+                                   PROS_INTERRUPT_FRAME_KERNEL) ||
         thread_current() != &init_thread ||
         thread_state(&init_thread) != PROS_THREAD_RUNNING) {
         serial_write("ProsenjitOS: ERROR IPC waiter cancellation wake recovery regression failed\\n");
