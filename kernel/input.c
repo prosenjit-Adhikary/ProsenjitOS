@@ -28,6 +28,10 @@ static struct pros_input_event event_queue[PROS_INPUT_QUEUE_CAPACITY];
 static volatile uint32_t event_sequence[PROS_INPUT_QUEUE_CAPACITY];
 static volatile uint32_t event_enqueue_position;
 static volatile uint32_t event_dequeue_position;
+/* One consumer reservation may span copy_to_user; producers remain lock-free. */
+static volatile uint32_t event_consumer_lock;
+static uint32_t event_reserved_position;
+static uint32_t event_reserved_count;
 static volatile uint64_t event_dropped;
 static uint8_t ps2_extended_prefix;
 static uint8_t ps2_pause_state;
@@ -159,6 +163,9 @@ void pros_input_init(void)
      */
     __atomic_store_n(&event_enqueue_position, 0u, __ATOMIC_RELAXED);
     __atomic_store_n(&event_dequeue_position, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&event_consumer_lock, 0u, __ATOMIC_RELAXED);
+    event_reserved_position = 0u;
+    event_reserved_count = 0u;
     for (uint32_t i = 0u; i < PROS_INPUT_QUEUE_CAPACITY; ++i)
         __atomic_store_n(&event_sequence[i], i, __ATOMIC_RELAXED);
     __atomic_store_n(&event_dropped, 0u, __ATOMIC_RELEASE);
@@ -475,43 +482,86 @@ int pros_input_usb_hid_release_all(uint64_t timestamp)
     return PROS_INPUT_OK;
 }
 
-int pros_input_read_events(struct pros_input_event *events,
-                           uint32_t capacity, uint32_t *count_out)
+int pros_input_read_begin(struct pros_input_event *events,
+                          uint32_t capacity, uint32_t *count_out)
 {
     uint32_t count = 0u;
+    uint32_t position;
 
     if (count_out)
         *count_out = 0u;
     if (!events || !count_out || capacity == 0u ||
         capacity > PROS_INPUT_QUEUE_CAPACITY)
         return PROS_INPUT_EINVAL;
+    if (__atomic_exchange_n(&event_consumer_lock, 1u, __ATOMIC_ACQUIRE) != 0u)
+        return PROS_INPUT_EBUSY;
 
+    position = __atomic_load_n(&event_dequeue_position, __ATOMIC_RELAXED);
     while (count < capacity) {
-        uint32_t position = __atomic_load_n(&event_dequeue_position,
-                                            __ATOMIC_RELAXED);
-        uint32_t slot = position & (PROS_INPUT_QUEUE_CAPACITY - 1u);
+        uint32_t slot = (position + count) &
+                        (PROS_INPUT_QUEUE_CAPACITY - 1u);
         uint32_t sequence = __atomic_load_n(&event_sequence[slot],
                                             __ATOMIC_ACQUIRE);
-        int32_t difference = (int32_t)(sequence - (position + 1u));
-
+        int32_t difference = (int32_t)(sequence - (position + count + 1u));
         if (difference == 0) {
-            uint32_t expected = position;
-            if (__atomic_compare_exchange_n(&event_dequeue_position,
-                    &expected, position + 1u, 1,
-                    __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
-                events[count++] = event_queue[slot];
-                __atomic_store_n(&event_sequence[slot],
-                    position + PROS_INPUT_QUEUE_CAPACITY, __ATOMIC_RELEASE);
-                continue;
-            }
+            events[count++] = event_queue[slot];
             continue;
         }
         if (difference < 0)
             break;
+        /* A positive sequence gap is inconsistent with the single-consumer
+         * reservation contract; leave the queue untouched and fail closed. */
+        __atomic_store_n(&event_consumer_lock, 0u, __ATOMIC_RELEASE);
+        return PROS_INPUT_EIO;
     }
 
+    if (count == 0u) {
+        __atomic_store_n(&event_consumer_lock, 0u, __ATOMIC_RELEASE);
+        return PROS_INPUT_ENOENT;
+    }
+    event_reserved_position = position;
+    event_reserved_count = count;
     *count_out = count;
-    return count == 0u ? PROS_INPUT_ENOENT : PROS_INPUT_OK;
+    return PROS_INPUT_OK;
+}
+
+int pros_input_read_commit(uint32_t count)
+{
+    uint32_t position;
+    if (__atomic_load_n(&event_consumer_lock, __ATOMIC_RELAXED) != 1u ||
+        count == 0u || count != event_reserved_count)
+        return PROS_INPUT_EINVAL;
+
+    position = event_reserved_position;
+    for (uint32_t i = 0u; i < count; ++i) {
+        uint32_t slot = (position + i) &
+                        (PROS_INPUT_QUEUE_CAPACITY - 1u);
+        __atomic_store_n(&event_sequence[slot],
+            position + i + PROS_INPUT_QUEUE_CAPACITY, __ATOMIC_RELEASE);
+    }
+    __atomic_store_n(&event_dequeue_position, position + count,
+                     __ATOMIC_RELAXED);
+    event_reserved_count = 0u;
+    __atomic_store_n(&event_consumer_lock, 0u, __ATOMIC_RELEASE);
+    return PROS_INPUT_OK;
+}
+
+void pros_input_read_abort(void)
+{
+    if (__atomic_load_n(&event_consumer_lock, __ATOMIC_RELAXED) != 1u)
+        return;
+    event_reserved_count = 0u;
+    __atomic_store_n(&event_consumer_lock, 0u, __ATOMIC_RELEASE);
+}
+
+int pros_input_read_events(struct pros_input_event *events,
+                           uint32_t capacity, uint32_t *count_out)
+{
+    int rc = pros_input_read_begin(events, capacity, count_out);
+    if (rc != PROS_INPUT_OK)
+        return rc;
+    rc = pros_input_read_commit(*count_out);
+    return rc == PROS_INPUT_OK ? PROS_INPUT_OK : PROS_INPUT_EIO;
 }
 uint64_t pros_input_dropped_count(void)
 {

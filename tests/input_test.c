@@ -47,6 +47,32 @@ int main(void)
         return 1;
     }
     {
+        struct pros_input_event reserved[4], received[4];
+        uint32_t reserved_count = 0u, received_count = 0u;
+        pros_input_init();
+        if (pros_input_submit_key(0x1Eu, 1u, 100u) != PROS_INPUT_OK ||
+            pros_input_read_begin(reserved, 4u, &reserved_count) != PROS_INPUT_OK ||
+            reserved_count != 1u || reserved[0].value0 != 0x1Eu ||
+            pros_input_read_begin(received, 4u, &received_count) != PROS_INPUT_EBUSY) {
+            fputs("input transactional read reservation failed\\n", stderr);
+            return 1;
+        }
+        /* A producer may append while the consumer holds an uncommitted read. */
+        if (pros_input_submit_key(0x30u, 1u, 101u) != PROS_INPUT_OK) {
+            fputs("input producer blocked by read reservation\\n", stderr);
+            return 1;
+        }
+        pros_input_read_abort();
+        if (pros_input_read_begin(received, 4u, &received_count) != PROS_INPUT_OK ||
+            received_count != 2u || received[0].value0 != 0x1Eu ||
+            received[1].value0 != 0x30u ||
+            pros_input_read_commit(received_count) != PROS_INPUT_OK ||
+            pros_input_read_begin(received, 4u, &received_count) != PROS_INPUT_ENOENT) {
+            fputs("input read abort/commit did not preserve FIFO events\\n", stderr);
+            return 1;
+        }
+    }
+    {
         static const uint8_t first_keys[] = { 0x04u, 0x05u };
         static const uint8_t second_keys[] = { 0x05u, 0x06u };
         static const uint8_t duplicate_keys[] = { 0x04u, 0x04u };

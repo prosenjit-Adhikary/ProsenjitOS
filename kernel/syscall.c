@@ -104,14 +104,19 @@ static uint64_t syscall_input_read(struct pros_process *process,
                                           user_buffer, bytes, 1) != 0)
         return PROSENJIT_SYSCALL_EBADF;
 
-    rc = pros_input_read_events(events, (uint32_t)requested, &count);
+    rc = pros_input_read_begin(events, (uint32_t)requested, &count);
     if (rc == PROS_INPUT_ENOENT)
         return 0u;
     if (rc != PROS_INPUT_OK || count == 0u ||
         count > PROS_SYSCALL_INPUT_READ_MAX)
         return PROSENJIT_SYSCALL_EBADF;
     if (copy_to_user(&process->address_space, user_buffer, events,
-                     (uint64_t)count * sizeof(events[0])) != 0)
+                     (uint64_t)count * sizeof(events[0])) != 0) {
+        /* Abort leaves every event queued for a later successful read. */
+        pros_input_read_abort();
+        return PROSENJIT_SYSCALL_EBADF;
+    }
+    if (pros_input_read_commit(count) != PROS_INPUT_OK)
         return PROSENJIT_SYSCALL_EBADF;
     return count;
 }

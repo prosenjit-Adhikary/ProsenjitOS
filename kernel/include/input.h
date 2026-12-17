@@ -11,6 +11,7 @@
 #define PROS_INPUT_ENOTSUP -4
 #define PROS_INPUT_EIO     -5
 #define PROS_INPUT_EPERM   -6
+#define PROS_INPUT_EBUSY   -7
 
 #define PROS_INPUT_QUEUE_CAPACITY 32u
 #define PROS_INPUT_USB_HID_KEY_MAX 6u
@@ -27,6 +28,11 @@ int pros_input_usb_hid_report(uint8_t modifiers, const uint8_t *usages,
                               uint8_t usage_count, uint64_t timestamp);
 /* Synthesize releases for all keys held by the USB keyboard before detach. */
 int pros_input_usb_hid_release_all(uint64_t timestamp);
+/* Transactional single-consumer read: begin pins queue slots until commit/abort. */
+int pros_input_read_begin(struct pros_input_event *events,
+                          uint32_t capacity, uint32_t *count_out);
+int pros_input_read_commit(uint32_t count);
+void pros_input_read_abort(void);
 int pros_input_read_events(struct pros_input_event *events,
                            uint32_t capacity, uint32_t *count_out);
 uint64_t pros_input_dropped_count(void);
