@@ -239,6 +239,8 @@ int pros_init_start(struct pros_vfs_mount *mount,
     if (thread_init_user(thread, process, tid) != 0) {
         /* A failed first-thread construction must not leave launch authority reusable. */
         process->exec_authorized = 0u;
+        if (pros_elf_unload(process, result) != PROS_ELF_OK)
+            return PROS_INIT_EIO;
         return PROS_INIT_EIO;
     }
     if (thread_enqueue(thread) != 0) {
@@ -246,6 +248,8 @@ int pros_init_start(struct pros_vfs_mount *mount,
             thread_reap_process(process) != 0)
             return PROS_INIT_EIO;
         *thread = (struct pros_thread){0};
+        if (pros_elf_unload(process, result) != PROS_ELF_OK)
+            return PROS_INIT_EIO;
         return PROS_INIT_EIO;
     }
     return PROS_INIT_OK;

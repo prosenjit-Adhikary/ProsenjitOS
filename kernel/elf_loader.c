@@ -3,6 +3,7 @@
 #include "memory.h"
 #include "paging.h"
 #include "init_manifest.h"
+#include "thread.h"
 
 #define ELFCLASS64 2u
 #define ELFDATA2LSB 1u
@@ -330,9 +331,22 @@ int pros_elf_selftest(void)
             (void)object_release(&process.object);
             return -12;
         }
-        if (address_space_destroy(&process.address_space) != 0 ||
+        {
+            struct pros_elf_load_result invalid = loaded;
+            invalid.mapped_pages++;
+            if (pros_elf_unload(&process, &invalid) != PROS_ELF_EINVAL ||
+                process.user_entry != ELF_TEST_CODE_VA)
+                return -13;
+        }
+        if (pros_elf_unload(&process, &loaded) != PROS_ELF_OK ||
+            process.user_entry != 0u || process.user_stack_top != 0u ||
+            address_space_translate_user(&process.address_space,
+                ELF_TEST_CODE_VA, &physical, &flags) == 0 ||
+            address_space_translate_user(&process.address_space,
+                PROSENJIT_USER_STACK_VA, &physical, &flags) == 0 ||
+            address_space_destroy(&process.address_space) != 0 ||
             object_release(&process.object) != 0)
-            return -13;
+            return -14;
     }
 
     /* Positive mapping test: verify PT_LOAD bytes, zero-filled BSS, stack
@@ -672,6 +686,79 @@ int pros_elf_load(struct pros_process *process, const uint8_t *image,
     result->image_end = end;
     result->stack_top = PROSENJIT_USER_STACK_TOP;
     result->mapped_pages = mapped;
+    return PROS_ELF_OK;
+}
+
+/*
+ * Undo a successfully loaded but not yet launched image. This is restricted
+ * to an inactive process and the exact load result so callers cannot use it
+ * as a general address-space unmapper. Preflight every expected mapping
+ * before the first destructive unmap.
+ */
+int pros_elf_unload(struct pros_process *process,
+                    struct pros_elf_load_result *result)
+{
+    uint64_t image_pages = 0u;
+    uint64_t physical = 0u;
+    uint64_t flags = 0u;
+
+    if (!process || !result || !process->address_space.root ||
+        (process->state != PROS_PROCESS_NEW &&
+         process->state != PROS_PROCESS_READY) ||
+        process->reaping || thread_process_has_live(process) ||
+        result->image_start < ELF_PAGE ||
+        result->image_start >= result->image_end ||
+        (result->image_start & (ELF_PAGE - 1u)) != 0u ||
+        (result->image_end & (ELF_PAGE - 1u)) != 0u ||
+        result->image_end > ELF_USER_MAX ||
+        result->stack_top != PROSENJIT_USER_STACK_TOP ||
+        result->entry == 0u || process->user_entry != result->entry ||
+        process->user_stack_top != result->stack_top ||
+        result->mapped_pages < 2u ||
+        address_space_can_destroy(&process->address_space) != 0)
+        return PROS_ELF_EINVAL;
+
+    for (uint64_t va = result->image_start; va < result->image_end;
+         va += ELF_PAGE) {
+        if (address_space_translate_user(&process->address_space, va,
+                                         &physical, &flags) == 0) {
+            if (!(flags & PROSENJIT_PAGE_USER) ||
+                (physical & (ELF_PAGE - 1u)) != 0u)
+                return PROS_ELF_EINVAL;
+            ++image_pages;
+        }
+    }
+    if (image_pages == 0u ||
+        image_pages + 1u != result->mapped_pages ||
+        address_space_translate_user(&process->address_space,
+            PROSENJIT_USER_STACK_VA, &physical, &flags) != 0 ||
+        !(flags & PROSENJIT_PAGE_USER) ||
+        !(flags & PROSENJIT_PAGE_WRITABLE) ||
+        !(flags & PROSENJIT_PAGE_NX) ||
+        (physical & (ELF_PAGE - 1u)) != 0u)
+        return PROS_ELF_EINVAL;
+
+    /* The preflight above proves the full expected set before mutation. */
+    for (uint64_t va = result->image_start; va < result->image_end;
+         va += ELF_PAGE) {
+        if (address_space_translate_user(&process->address_space, va,
+                                         &physical, &flags) == 0) {
+            if (address_space_unmap_user_page(&process->address_space, va,
+                                              &physical) != 0)
+                return PROS_ELF_EINVAL;
+            physical_page_free(physical);
+        }
+    }
+    if (address_space_unmap_user_page(&process->address_space,
+                                      PROSENJIT_USER_STACK_VA,
+                                      &physical) != 0)
+        return PROS_ELF_EINVAL;
+    physical_page_free(physical);
+
+    process->user_entry = 0u;
+    process->user_stack_top = 0u;
+    process->exec_authorized = 0u;
+    *result = (struct pros_elf_load_result){0};
     return PROS_ELF_OK;
 }
 
