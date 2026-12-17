@@ -2237,3 +2237,11 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - The implementation intentionally centralizes this operation in `syscall_release_ipc_resume_pin()`, which validates ownership, clears the thread slot only for the release attempt, and restores the pin if release fails.
 - Updated the source invariant to require the checked helper at IPC retry call sites and independently inspect the helper body for clear, release, and failure restoration. The check is strengthened rather than bypassed.
 - This is a CI source-contract correction; a fresh exact-head Build/Boot run is required. No kernel/QEMU PASS is claimed for this change.
+
+
+### Preserve IPC pin when waiter registration fails — 2026-12-17
+
+- Continued auditing IPC_RECEIVE after the checked resume-pin helper was introduced. The waiter-registration error branch still detached `blocked_object` before calling `object_release()`, and ignored a release failure; this could lose the only ownership record on a corrupted reference count.
+- The error branch now clears the retry marker and delegates release to `syscall_release_ipc_resume_pin()`. The helper retains the pointer if release fails, allowing teardown preflight to detect the outstanding ownership instead of silently losing it.
+- Extended the IPC source invariant to require this checked release path. Also updated the legacy clear-count assertion to account for the clear now centralized in the helper; direct transfer clears remain independently counted.
+- Fresh exact-head Build/Boot and Security Architecture validation is required; no kernel/QEMU PASS is claimed for this change.

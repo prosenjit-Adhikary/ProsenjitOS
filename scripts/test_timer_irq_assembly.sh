@@ -285,7 +285,7 @@ awk '
     /current->blocked_object=0/ { clear_count++ }
     END {
         if (!pin_publish || !wait_register || !pin_reclaim || reclaim_count < 2 ||
-            clear_count < 3 || !(pin_publish < wait_register && wait_register < pin_reclaim)) {
+            clear_count < 2 || !(pin_publish < wait_register && wait_register < pin_reclaim)) {
             print "IPC wait must publish the retained object before waiter registration and reclaim it on retry/error/resume" > "/dev/stderr"
             exit 1
         }
@@ -309,6 +309,10 @@ for invariant in \
         exit 1
     }
 done
+grep -Fq 'syscall_release_ipc_resume_pin(current, current->blocked_object)' "$SYSCALL_C" || {
+    echo "IPC waiter-registration failure does not preserve its pin on release failure" >&2
+    exit 1
+}
 resume_lookup="$(grep -nF 'struct pros_object *resume_pin = current ? current->blocked_object : 0' <<<"$ipc_receive_block" | cut -d: -f1)"
 resume_acquire="$(grep -nF 'handle_acquire(&process->handles,handle,PROSENJIT_CAP_READ,PROS_OBJECT_IPC,&object,0)' <<<"$ipc_receive_block" | tail -n1 | cut -d: -f1)"
 resume_compare="$(grep -nF 'if (resume_pin != object)' <<<"$ipc_receive_block" | cut -d: -f1)"

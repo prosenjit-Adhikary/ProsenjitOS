@@ -500,8 +500,12 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
                         object=current->blocked_object; current->blocked_object=0; current->blocked_syscall=0; continue;
                     }
                     if (wait_rc!=PROSENJIT_IPC_OK) {
-                        object=current->blocked_object; current->blocked_object=0; current->blocked_syscall=0;
-                        (void)object_release(object); registers[0]=PROSENJIT_SYSCALL_EPERM; return;
+                        current->blocked_syscall=0;
+                        if (syscall_release_ipc_resume_pin(
+                                current, current->blocked_object) != 0) {
+                            registers[0]=PROSENJIT_SYSCALL_EPERM; return;
+                        }
+                        registers[0]=PROSENJIT_SYSCALL_EPERM; return;
                     }
                     registers[0]=PROSENJIT_SYSCALL_INTERNAL_BLOCK; return;
                 }
