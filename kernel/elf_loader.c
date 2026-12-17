@@ -331,10 +331,13 @@ int pros_elf_selftest(void)
             (void)object_release(&process.object);
             return -12;
         }
-        if (pros_elf_unload(&process, &loaded) != PROS_ELF_OK ||
-            process.user_entry != 0u || process.user_stack_top != 0u ||
+        /* A rejected load does not produce a valid unload descriptor.
+         * Preserve and verify the pre-existing mapping, then destroy the
+         * address space through its normal ownership path. */
+        if (process.user_entry != 0u || process.user_stack_top != 0u ||
             address_space_translate_user(&process.address_space,
-                ELF_TEST_CODE_VA, &physical, &flags) == 0 ||
+                ELF_TEST_CODE_VA, &physical, &flags) != 0 ||
+            physical != existing ||
             address_space_translate_user(&process.address_space,
                 PROSENJIT_USER_STACK_VA, &physical, &flags) == 0 ||
             address_space_destroy(&process.address_space) != 0 ||
