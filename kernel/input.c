@@ -7,17 +7,30 @@
 _Static_assert(sizeof(struct pros_input_event) == 32u,
                "input event ABI size must remain stable");
 
+/*
+ * Bounded sequence-number ring. Producers may run from different input
+ * backends (for example PS/2 IRQ and USB polling) without reserving the same
+ * slot. The sequence protocol also keeps the consumer from observing a
+ * partially published event.
+ */
 static struct pros_input_event event_queue[PROS_INPUT_QUEUE_CAPACITY];
-static volatile uint32_t event_head;
-static volatile uint32_t event_tail;
+static volatile uint32_t event_sequence[PROS_INPUT_QUEUE_CAPACITY];
+static volatile uint32_t event_enqueue_position;
+static volatile uint32_t event_dequeue_position;
 static volatile uint64_t event_dropped;
 static uint8_t ps2_extended_prefix;
 static uint8_t ps2_pause_remaining;
 
 void pros_input_init(void)
 {
-    __atomic_store_n(&event_head, 0u, __ATOMIC_RELEASE);
-    __atomic_store_n(&event_tail, 0u, __ATOMIC_RELEASE);
+    /*
+     * Initialization/reset is a quiescent operation: callers must ensure no
+     * producer or consumer is active while the queue is reinitialized.
+     */
+    __atomic_store_n(&event_enqueue_position, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&event_dequeue_position, 0u, __ATOMIC_RELAXED);
+    for (uint32_t i = 0u; i < PROS_INPUT_QUEUE_CAPACITY; ++i)
+        __atomic_store_n(&event_sequence[i], i, __ATOMIC_RELAXED);
     __atomic_store_n(&event_dropped, 0u, __ATOMIC_RELEASE);
     ps2_extended_prefix = 0u;
     ps2_pause_remaining = 0u;
@@ -26,19 +39,10 @@ void pros_input_init(void)
 int pros_input_submit_key(uint16_t keycode, uint8_t pressed,
                           uint64_t timestamp)
 {
-    uint32_t head;
-    uint32_t tail;
     struct pros_input_event event;
 
     if (keycode == 0u || keycode > 0x1FFu || pressed > 1u)
         return PROS_INPUT_EINVAL;
-
-    head = __atomic_load_n(&event_head, __ATOMIC_RELAXED);
-    tail = __atomic_load_n(&event_tail, __ATOMIC_ACQUIRE);
-    if ((uint32_t)(head - tail) >= PROS_INPUT_QUEUE_CAPACITY) {
-        (void)__atomic_add_fetch(&event_dropped, 1u, __ATOMIC_RELAXED);
-        return PROS_INPUT_ENOSPC;
-    }
 
     event.version = PROSENJIT_INPUT_ABI_VERSION;
     event.type = PROS_INPUT_KEY;
@@ -46,11 +50,33 @@ int pros_input_submit_key(uint16_t keycode, uint8_t pressed,
     event.value0 = (int32_t)keycode;
     event.value1 = 0;
     event.flags = pressed ? PROS_INPUT_FLAG_PRESS : PROS_INPUT_FLAG_RELEASE;
-    event_queue[head & (PROS_INPUT_QUEUE_CAPACITY - 1u)] = event;
-    __atomic_store_n(&event_head, head + 1u, __ATOMIC_RELEASE);
-    return PROS_INPUT_OK;
-}
 
+    for (;;) {
+        uint32_t position = __atomic_load_n(&event_enqueue_position,
+                                            __ATOMIC_RELAXED);
+        uint32_t slot = position & (PROS_INPUT_QUEUE_CAPACITY - 1u);
+        uint32_t sequence = __atomic_load_n(&event_sequence[slot],
+                                            __ATOMIC_ACQUIRE);
+        int32_t difference = (int32_t)(sequence - position);
+
+        if (difference == 0) {
+            uint32_t expected = position;
+            if (__atomic_compare_exchange_n(&event_enqueue_position,
+                    &expected, position + 1u, 1,
+                    __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+                event_queue[slot] = event;
+                __atomic_store_n(&event_sequence[slot], position + 1u,
+                                 __ATOMIC_RELEASE);
+                return PROS_INPUT_OK;
+            }
+            continue;
+        }
+        if (difference < 0) {
+            (void)__atomic_add_fetch(&event_dropped, 1u, __ATOMIC_RELAXED);
+            return PROS_INPUT_ENOSPC;
+        }
+    }
+}
 int pros_input_ps2_scancode(uint8_t scancode, uint64_t timestamp)
 {
     uint8_t extended;
@@ -89,8 +115,6 @@ int pros_input_ps2_scancode(uint8_t scancode, uint64_t timestamp)
 int pros_input_read_events(struct pros_input_event *events,
                            uint32_t capacity, uint32_t *count_out)
 {
-    uint32_t tail;
-    uint32_t head;
     uint32_t count = 0u;
 
     if (count_out)
@@ -99,19 +123,33 @@ int pros_input_read_events(struct pros_input_event *events,
         capacity > PROS_INPUT_QUEUE_CAPACITY)
         return PROS_INPUT_EINVAL;
 
-    tail = __atomic_load_n(&event_tail, __ATOMIC_RELAXED);
-    head = __atomic_load_n(&event_head, __ATOMIC_ACQUIRE);
-    while (tail != head && count < capacity) {
-        events[count++] =
-            event_queue[tail & (PROS_INPUT_QUEUE_CAPACITY - 1u)];
-        ++tail;
+    while (count < capacity) {
+        uint32_t position = __atomic_load_n(&event_dequeue_position,
+                                            __ATOMIC_RELAXED);
+        uint32_t slot = position & (PROS_INPUT_QUEUE_CAPACITY - 1u);
+        uint32_t sequence = __atomic_load_n(&event_sequence[slot],
+                                            __ATOMIC_ACQUIRE);
+        int32_t difference = (int32_t)(sequence - (position + 1u));
+
+        if (difference == 0) {
+            uint32_t expected = position;
+            if (__atomic_compare_exchange_n(&event_dequeue_position,
+                    &expected, position + 1u, 1,
+                    __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+                events[count++] = event_queue[slot];
+                __atomic_store_n(&event_sequence[slot],
+                    position + PROS_INPUT_QUEUE_CAPACITY, __ATOMIC_RELEASE);
+                continue;
+            }
+            continue;
+        }
+        if (difference < 0)
+            break;
     }
-    if (count != 0u)
-        __atomic_store_n(&event_tail, tail, __ATOMIC_RELEASE);
+
     *count_out = count;
     return count == 0u ? PROS_INPUT_ENOENT : PROS_INPUT_OK;
 }
-
 uint64_t pros_input_dropped_count(void)
 {
     return __atomic_load_n(&event_dropped, __ATOMIC_ACQUIRE);
@@ -183,6 +221,33 @@ int pros_input_selftest(void)
         pros_input_submit_key(0u, 1u, 0u) != PROS_INPUT_EINVAL ||
         pros_input_submit_key(1u, 2u, 0u) != PROS_INPUT_EINVAL)
         return PROS_INPUT_EIO;
+
+    /*
+     * Exercise repeated slot reuse across several ring wraps. This catches
+     * stale sequence publication and verifies that the queue remains usable
+     * after full/empty transitions.
+     */
+    for (uint32_t round = 0u; round < 16u; ++round) {
+        for (uint32_t i = 0u; i < PROS_INPUT_QUEUE_CAPACITY; ++i) {
+            uint16_t code = (uint16_t)(((round + i) % 0x1FFu) + 1u);
+            if (pros_input_submit_key(code, 1u,
+                    (uint64_t)round * PROS_INPUT_QUEUE_CAPACITY + i) !=
+                    PROS_INPUT_OK)
+                return PROS_INPUT_EIO;
+        }
+        if (pros_input_read_events(events, PROS_INPUT_QUEUE_CAPACITY,
+                                   &count) != PROS_INPUT_OK ||
+            count != PROS_INPUT_QUEUE_CAPACITY)
+            return PROS_INPUT_EIO;
+        for (uint32_t i = 0u; i < count; ++i) {
+            uint16_t expected =
+                (uint16_t)(((round + i) % 0x1FFu) + 1u);
+            if (events[i].value0 != expected ||
+                events[i].timestamp !=
+                    (uint64_t)round * PROS_INPUT_QUEUE_CAPACITY + i)
+                return PROS_INPUT_EIO;
+        }
+    }
 
     pros_input_init();
     return PROS_INPUT_OK;
