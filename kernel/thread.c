@@ -392,29 +392,44 @@ int thread_process_termination_preflight(const struct pros_process *process) {
          thread = thread->registry_next) {
         if (thread->process != process)
             continue;
-        /* A dead thread must have relinquished every blocking ownership edge. */
+        /*
+         * A dead thread must have relinquished both an active waiter edge and
+         * any post-wake continuation pin. A non-dead receiver may temporarily
+         * retain the channel after its waiter entry is removed: thread_wake()
+         * clears wait_channel/blocked_syscall, while the resumed syscall owns
+         * blocked_object until it retries IPC_RECEIVE.
+         */
         if (thread->state == PROS_THREAD_DEAD &&
-            (thread->wait_channel || thread->blocked_object))
+            (thread->wait_channel || thread->blocked_object ||
+             thread->blocked_syscall))
             return -1;
         if (thread->blocked_object &&
             __atomic_load_n(&thread->blocked_object->refcount,
                             __ATOMIC_ACQUIRE) == 0u)
             return -1;
-        /*
-         * The retained object pin and waiter registration are one ownership
-         * edge. Reject either half being absent: otherwise termination could
-         * release the pin while leaving a stale thread pointer in a channel.
-         */
-        if (thread->blocked_object &&
-            (!thread->wait_channel ||
-             (void *)thread->blocked_object != thread->wait_channel ||
-             thread->blocked_object->type != PROS_OBJECT_IPC ||
-             thread->blocked_syscall != PROSENJIT_SYS_IPC_RECEIVE ||
-             ipc_channel_has_waiter(
-                 (struct pros_ipc_channel *)thread->wait_channel, thread) !=
-                 PROSENJIT_IPC_OK))
-            return -1;
+        if (thread->blocked_object) {
+            if (thread->wait_channel) {
+                /* Active wait: the object pin and exactly one waiter edge
+                 * must identify the same IPC receive operation. */
+                if ((void *)thread->blocked_object != thread->wait_channel ||
+                    thread->blocked_object->type != PROS_OBJECT_IPC ||
+                    thread->blocked_syscall != PROSENJIT_SYS_IPC_RECEIVE ||
+                    ipc_channel_has_waiter(
+                        (struct pros_ipc_channel *)thread->wait_channel,
+                        thread) != PROSENJIT_IPC_OK)
+                    return -1;
+            } else if (thread->blocked_object->type != PROS_OBJECT_IPC ||
+                       thread->blocked_syscall != 0u ||
+                       thread->state == PROS_THREAD_DEAD) {
+                /* No waiter edge is valid only for a woken continuation pin. */
+                return -1;
+            }
+        }
         if (thread->wait_channel && !thread->blocked_object)
+            return -1;
+        if (thread->blocked_syscall != 0u &&
+            (!thread->wait_channel || !thread->blocked_object ||
+             thread->blocked_syscall != PROSENJIT_SYS_IPC_RECEIVE))
             return -1;
     }
     return 0;
@@ -784,7 +799,17 @@ static int thread_cancel_wait_ownership(struct pros_thread *thread) {
             return -1;
         thread->wait_channel = 0;
     } else if (thread->blocked_object) {
-        /* A retained channel pin without its waiter edge is corrupt. */
+        /*
+         * A successful wake removes the waiter edge and clears the syscall
+         * retry marker, but deliberately keeps the channel pinned until the
+         * resumed receive syscall reacquires its capability. Fatal-frame or
+         * teardown cleanup may release this distinct continuation-pin state.
+         */
+        if (thread->blocked_object->type != PROS_OBJECT_IPC ||
+            thread->blocked_syscall != 0u)
+            return -1;
+    } else if (thread->blocked_syscall != 0u) {
+        /* A retry marker without either half of its wait ownership is corrupt. */
         return -1;
     }
 
@@ -902,9 +927,9 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
              (!next->interrupt_frame &&
               next->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE))) {
             /* Never restore a stale/mistagged frame belonging to another ABI. */
+            (void)thread_cancel_wait_ownership(next);
             next->interrupt_frame = 0;
             next->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
-            next->blocked_syscall = 0;
             next->state = PROS_THREAD_DEAD;
         }
     } while (next->state == PROS_THREAD_DEAD ||
@@ -1294,6 +1319,55 @@ int thread_kernel_selftest(void) {
         registered_waiter_probe.blocked_object != 0 ||
         registered_waiter_probe.blocked_syscall != 0 ||
         __atomic_load_n(&ownership_channel.object.refcount, __ATOMIC_ACQUIRE) != 1u)
+        return -8;
+
+    /*
+     * A woken receiver no longer has a waiter edge, but it still owns the
+     * channel pin until the receive syscall retries. Verify fatal cleanup can
+     * release this continuation pin without requiring a waiter registration.
+     */
+    static struct pros_thread resumed_pin_probe;
+    resumed_pin_probe = (struct pros_thread){0};
+    if (object_retain(&ownership_channel.object) != 0)
+        return -8;
+    resumed_pin_probe.blocked_object = &ownership_channel.object;
+    if (thread_cancel_wait_ownership(&resumed_pin_probe) != 0 ||
+        resumed_pin_probe.blocked_object != 0 ||
+        resumed_pin_probe.wait_channel != 0 ||
+        resumed_pin_probe.blocked_syscall != 0 ||
+        __atomic_load_n(&ownership_channel.object.refcount,
+                        __ATOMIC_ACQUIRE) != 1u)
+        return -8;
+
+    /*
+     * Process termination must accept a live post-wake continuation pin so
+     * it can release it, but a DEAD thread may never reach reap with that pin.
+     */
+    static struct pros_thread resumed_process_probe;
+    resumed_process_probe = (struct pros_thread){0};
+    if (object_retain(&ownership_channel.object) != 0)
+        return -8;
+    resumed_process_probe.process = saved_process;
+    resumed_process_probe.state = PROS_THREAD_READY;
+    resumed_process_probe.blocked_object = &ownership_channel.object;
+    resumed_process_probe.registry_next = thread_registry;
+    thread_registry = &resumed_process_probe;
+    int accepted_resumed_pin =
+        thread_process_termination_preflight(saved_process) == 0;
+    resumed_process_probe.state = PROS_THREAD_DEAD;
+    int rejected_dead_resumed_pin =
+        thread_process_termination_preflight(saved_process) != 0;
+    int released_dead_resumed_pin =
+        thread_cancel_wait_ownership(&resumed_process_probe) == 0 &&
+        resumed_process_probe.blocked_object == 0 &&
+        __atomic_load_n(&ownership_channel.object.refcount,
+                        __ATOMIC_ACQUIRE) == 1u;
+    int accepted_clean_dead_thread =
+        thread_process_termination_preflight(saved_process) == 0;
+    thread_registry = resumed_process_probe.registry_next;
+    resumed_process_probe.registry_next = 0;
+    if (!accepted_resumed_pin || !rejected_dead_resumed_pin ||
+        !released_dead_resumed_pin || !accepted_clean_dead_thread)
         return -8;
 
     /*

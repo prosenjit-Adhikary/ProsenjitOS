@@ -2198,3 +2198,14 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Native BIOS QEMU was skipped by the changed-path policy; this is not a native BIOS pass. QEMU boot confirms controller/keyboard initialization, not injected key delivery.
 - Scope remains a kernel-internal keyboard foundation. A userspace input event interface, USB HID keyboard/pointer, pointer events, keymap/layout translation, and end-to-end desktop input delivery are not implemented.
 
+
+
+## 2026-12-17 — Distinguish IPC waiter ownership from post-wake continuation pins
+
+- Audited exact PR #794 head 3478d0e88e045e10ed31043b007a152f901ece0b after both exact-head workflows passed.
+- Found a lifecycle gap: thread_wake() removes the waiter edge and clears wait_channel/blocked_syscall, but intentionally retains blocked_object until the retried IPC receive syscall reacquires the channel. The old fatal-frame cleanup rejected this valid continuation-pin state, and the scheduler invalid-candidate-frame path cleared the retry marker without releasing the retained object reference.
+- Updated thread ownership validation to distinguish an active waiter (matching channel, IPC_RECEIVE marker, exactly one waiter entry) from a woken continuation pin (IPC object, no waiter edge, zero retry marker).
+- Fatal-frame cleanup now releases a validated continuation pin. Invalid saved-frame candidates use the same checked cleanup helper before being marked DEAD; cleanup failure preserves ownership metadata so process teardown fails closed.
+- Added boot-time kernel self-tests for continuation-pin release, process-preflight acceptance of a live continuation pin, rejection of a DEAD thread retaining it, and acceptance after cleanup.
+- Updated docs/IPC.md and docs/PROCESS-LIFECYCLE.md with the two-state ownership contract.
+- Exact-head CI for this change is pending; no new build/QEMU result is claimed yet.
