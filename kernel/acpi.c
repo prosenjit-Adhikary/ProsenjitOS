@@ -60,11 +60,11 @@ static int parse_ioapic(struct pros_acpi_madt *madt, const uint8_t *entry)
     struct pros_acpi_ioapic item;
     if (entry[2] != 12u || entry[3] != 0u)
         return PROS_ACPI_EFORMAT;
-    item.id = entry[4];
-    if (entry[5] != 0u)
+    item.id = entry[2];
+    if (entry[3] != 0u)
         return PROS_ACPI_EFORMAT;
-    item.address = read_u32(entry + 8);
-    item.gsi_base = read_u32(entry + 4 + 4);
+    item.address = read_u32(entry + 4);
+    item.gsi_base = read_u32(entry + 8);
     if (item.address == 0u || (item.address & 0xFFFu) != 0u)
         return PROS_ACPI_EFORMAT;
     for (uint32_t i = 0; i < madt->ioapic_count; ++i) {
@@ -87,7 +87,7 @@ static int parse_override(struct pros_acpi_madt *madt,
         return PROS_ACPI_EFORMAT;
     item.bus = entry[4];
     item.source = entry[5];
-    item.gsi = read_u32(entry + 6);
+    item.gsi = read_u32(entry + 4);
     item.flags = read_u16(entry + 8);
     for (uint32_t i = 0; i < madt->override_count; ++i) {
         const struct pros_acpi_interrupt_override *old =
@@ -134,6 +134,7 @@ int pros_acpi_parse_madt(const void *table, uint32_t available,
         return PROS_ACPI_EFORMAT;
 
     uint32_t offset = ACPI_MADT_FIXED_SIZE;
+    uint8_t lapic_override_seen = 0u;
     while (offset < length) {
         const uint8_t *entry = bytes + offset;
         uint8_t type, size;
@@ -162,8 +163,10 @@ int pros_acpi_parse_madt(const void *table, uint32_t available,
             rc = parse_override(&parsed, entry);
             break;
         case 5u: /* Local APIC Address Override */
-            if (size != 12u || !all_zero(entry + 2, 2u))
+            if (size != 12u || !all_zero(entry + 2, 2u) ||
+                lapic_override_seen)
                 return PROS_ACPI_EFORMAT;
+            lapic_override_seen = 1u;
             parsed.local_apic_address = read_u64(entry + 4);
             if (parsed.local_apic_address == 0u ||
                 (parsed.local_apic_address & 0xFFFu) != 0u)

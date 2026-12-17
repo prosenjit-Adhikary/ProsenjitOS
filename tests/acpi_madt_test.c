@@ -55,9 +55,9 @@ int main(void)
 
     /* Valid LAPIC processor, IOAPIC, ISO, and unknown forward-compatible record. */
     const uint8_t cpu[] = {0u,8u,2u,1u,0u,0u,0u,0u};
-    const uint8_t io[] = {1u,12u,3u,0u,0xF0u,0x00u,0x00u,0u,
-                          0x00u,0x00u,0xE0u,0xFEu};
-    const uint8_t iso[] = {2u,10u,0u,5u,0u,9u,0u,0u,0x0Fu,0u};
+    const uint8_t io[] = {1u,12u,3u,0u,0x00u,0x00u,0xC0u,0xFEu,
+                          0x00u,0x00u,0x00u,0u};
+    const uint8_t iso[] = {2u,10u,0u,5u,9u,0u,0u,0u,0x0Fu,0u};
     const uint8_t unknown[] = {0x7Fu,4u,0xAAu,0x55u};
     length = add(length, cpu, sizeof(cpu));
     length = add(length, io, sizeof(io));
@@ -70,7 +70,7 @@ int main(void)
             out.processor_count == 1u && out.processors[0].uid == 2u &&
             out.processors[0].apic_id == 1u && out.ioapic_count == 1u &&
             out.ioapics[0].id == 3u &&
-            out.ioapics[0].address == 0xFEE00000u &&
+            out.ioapics[0].address == 0xFEC00000u &&
             out.ioapics[0].gsi_base == 0u &&
             out.override_count == 1u && out.overrides[0].source == 9u &&
             out.overrides[0].gsi == 0u,
@@ -96,7 +96,7 @@ int main(void)
             "duplicate processor accepted");
 
     length = base_table();
-    uint8_t bad_io[] = {1u,11u,3u,0u,0xF0u,0u,0u,0u,0u,0u,0xE0u};
+    uint8_t bad_io[] = {1u,11u,3u,0u,0x00u,0x00u,0xC0u,0xFEu,0u,0u,0u};
     length = add(length, bad_io, sizeof(bad_io));
     put32(table + 4, length); finish(length);
     require(pros_acpi_parse_madt(table, length, &out) == PROS_ACPI_EFORMAT,
