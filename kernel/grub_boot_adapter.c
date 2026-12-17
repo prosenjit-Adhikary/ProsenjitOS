@@ -246,7 +246,7 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
     uint32_t mmap_entry_size = 0u;
     uint32_t mmap_count = 0u;
     struct pros_boot_v1_module_entry modules[PROSENJIT_BOOT_V1_MAX_MODULES];
-    struct reserved_range reserved[PROSENJIT_BOOT_V1_MAX_MODULES + 3u];
+    struct reserved_range reserved[PROSENJIT_BOOT_V1_MAX_MODULES + 4u];
     uint32_t module_count = 0u;
     uint32_t reserved_count = 0u;
     uint32_t initramfs_count = 0u;
@@ -381,11 +381,20 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
         if (multiboot_info_phys < module_end && modules[i].start < info_end)
             return -7;
     }
+    /*
+     * The legacy x86 low-memory area contains the IVT, BDA, EBDA, VGA
+     * aperture and firmware ROM. Some GRUB/E820 maps report portions of
+     * 0..1 MiB as available; never expose that region to PMM or use it for
+     * copied firmware data such as the RSDP.
+     */
     if (range_append(reserved, &reserved_count,
-                     PROSENJIT_BOOT_V1_MAX_MODULES + 3u,
+                     PROSENJIT_BOOT_V1_MAX_MODULES + 4u,
+                     0u, 0x100000u, 0u) != 0 ||
+        range_append(reserved, &reserved_count,
+                     PROSENJIT_BOOT_V1_MAX_MODULES + 4u,
                      kernel_start, kernel_end, 0u) != 0 ||
         range_append(reserved, &reserved_count,
-                     PROSENJIT_BOOT_V1_MAX_MODULES + 3u,
+                     PROSENJIT_BOOT_V1_MAX_MODULES + 4u,
                      storage_phys, storage_phys + storage_capacity, 0u) != 0)
         return -7;
 
@@ -393,7 +402,7 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
         uint64_t end;
         if (!add_u64(modules[i].start, modules[i].length, &end) ||
             range_append(reserved, &reserved_count,
-                         PROSENJIT_BOOT_V1_MAX_MODULES + 3u,
+                         PROSENJIT_BOOT_V1_MAX_MODULES + 4u,
                          modules[i].start, end, 1u) != 0)
             return -7;
     }
@@ -415,7 +424,7 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
         uint64_t rsdp_end;
         if (!add_u64(rsdp_phys, rsdp_size, &rsdp_end) ||
             range_append(reserved, &reserved_count,
-                         PROSENJIT_BOOT_V1_MAX_MODULES + 3u,
+                         PROSENJIT_BOOT_V1_MAX_MODULES + 4u,
                          rsdp_phys, rsdp_end, 0u) != 0)
             return -7;
     }

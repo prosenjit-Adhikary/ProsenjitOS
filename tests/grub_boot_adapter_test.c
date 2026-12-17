@@ -160,6 +160,34 @@ int main(void)
         CHECK(kernel_reserved && module_reserved);
     }
 
+    /*
+     * Firmware maps may label low legacy memory as available. It must still
+     * be reserved, and the RSDP copy must be placed above the kernel/lowmem.
+     */
+    size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
+    {
+        put32(info + 40u, 1u); /* incorrectly advertised low 1 MiB as usable */
+        uint32_t cursor = size - 8u;
+        uint32_t tag_end = append_rsdp(cursor, MB2_TAG_ACPI_OLD, 0u);
+        put32(info + tag_end, MB2_TAG_END);
+        put32(info + tag_end + 4u, 8u);
+        tag_end += 8u;
+        put32(info, tag_end);
+        CHECK(build(tag_end, &view) == 0);
+        CHECK(view.header->acpi_rsdp_phys >= 0x200000u);
+        CHECK(rsdp_storage[0] == 'R' && rsdp_storage[1] == 'S' &&
+              rsdp_storage[2] == 'D' && rsdp_storage[19] == 0u);
+        uint32_t lowmem_reserved = 0u;
+        for (uint32_t i = 0u; i < view.header->mmap_count; ++i) {
+            uint64_t start = view.mmap[i].base;
+            uint64_t end = start + view.mmap[i].length;
+            if (start == 0u && end >= 0x100000u &&
+                view.mmap[i].type != PROSENJIT_BOOT_MEMORY_USABLE)
+                lowmem_reserved = 1u;
+        }
+        CHECK(lowmem_reserved);
+    }
+
     /* Multiboot2 ACPI old/new tags are validated and reserved in the map. */
     size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
     {
