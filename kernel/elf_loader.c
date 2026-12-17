@@ -721,7 +721,9 @@ int pros_elf_unload(struct pros_process *process,
         (result->image_start & (ELF_PAGE - 1u)) != 0u ||
         (result->image_end & (ELF_PAGE - 1u)) != 0u ||
         result->image_end > ELF_USER_MAX ||
-        result->stack_top != PROSENJIT_USER_STACK_TOP ||
+        result->stack_top < PROSENJIT_USER_STACK_VA ||
+        result->stack_top > PROSENJIT_USER_STACK_TOP ||
+        (result->stack_top & 0xFULL) != 0u ||
         result->entry == 0u || process->user_entry != result->entry ||
         process->user_stack_top != result->stack_top ||
         result->mapped_pages < 2u ||
