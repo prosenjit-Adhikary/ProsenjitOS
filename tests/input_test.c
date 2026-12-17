@@ -13,7 +13,7 @@ int main(void)
         int expected = (status & 0x01u) != 0u &&
                        (status & 0xE0u) == 0u;
         if (pros_ps2_status_valid((uint8_t)status) != expected) {
-            fputs("PS/2 controller status filtering tests failed\\n", stderr);
+            fputs("PS/2 controller status filtering tests failed\n", stderr);
             return 1;
         }
     }
