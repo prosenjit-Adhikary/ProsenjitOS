@@ -1,6 +1,7 @@
 #include "input.h"
 #ifndef PROSENJIT_HOST_TEST
 #include "driver.h"
+#include "device_broker.h"
 #endif
 #ifndef PROSENJIT_HOST_TEST
 #include "pic.h"
@@ -123,11 +124,28 @@ int pros_input_register_device(uint32_t *device_id_out)
         *device_id_out = input_device.id;
     return PROS_INPUT_OK;
 }
+
+int pros_input_check_read_access(uint64_t process_id)
+{
+    if (process_id == 0u || process_id > UINT32_MAX)
+        return PROS_INPUT_EINVAL;
+    if (!input_device_registered || input_device.id == 0u)
+        return PROS_INPUT_ENOTSUP;
+    return pros_device_check(input_device.id, (uint32_t)process_id,
+                             PROS_DEVICE_PERMISSION_READ) == PROS_DRIVER_OK
+        ? PROS_INPUT_OK : PROS_INPUT_EPERM;
+}
 #else
 int pros_input_register_device(uint32_t *device_id_out)
 {
     if (device_id_out)
         *device_id_out = 0u;
+    return PROS_INPUT_ENOTSUP;
+}
+
+int pros_input_check_read_access(uint64_t process_id)
+{
+    (void)process_id;
     return PROS_INPUT_ENOTSUP;
 }
 #endif

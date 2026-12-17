@@ -9,6 +9,11 @@ _Static_assert(sizeof(struct pros_driver_input_event) == 8u,
 
 int main(void)
 {
+    if (pros_input_check_read_access(1u) != PROS_INPUT_ENOTSUP ||
+        pros_input_check_read_access(0u) != PROS_INPUT_ENOTSUP) {
+        fputs("host input access must remain unavailable without the device broker\n", stderr);
+        return 1;
+    }
     for (uint32_t status = 0u; status <= 0xFFu; ++status) {
         int expected = (status & 0x01u) != 0u &&
                        (status & 0xE0u) == 0u;
