@@ -1,5 +1,8 @@
 #include "input.h"
 #ifndef PROSENJIT_HOST_TEST
+#include "driver.h"
+#endif
+#ifndef PROSENJIT_HOST_TEST
 #include "pic.h"
 #include "timer.h"
 #endif
@@ -27,6 +30,104 @@ static volatile uint32_t event_dequeue_position;
 static volatile uint64_t event_dropped;
 static uint8_t ps2_extended_prefix;
 static uint8_t ps2_pause_remaining;
+
+#ifndef PROSENJIT_HOST_TEST
+/*
+ * The PS/2 controller feeds the common input event queue. Publish it as a
+ * kernel-owned virtual input device so later userspace access must pass
+ * through the ordinary device broker rather than bypassing device identity.
+ */
+static int input_device_probe(struct pros_driver_device *device)
+{
+    if (!device || device->class_id != PROS_DEVICE_CLASS_INPUT)
+        return PROS_DRIVER_EINVAL;
+    device->driver_data = (void *)(uintptr_t)1u;
+    return PROS_DRIVER_OK;
+}
+
+static int input_device_remove(struct pros_driver_device *device)
+{
+    if (!device)
+        return PROS_DRIVER_EINVAL;
+    device->driver_data = 0;
+    return PROS_DRIVER_OK;
+}
+
+static const struct pros_driver_id input_driver_ids[] = {
+    { PROS_DRIVER_BUS_VIRTUAL, 0x5052u, 0x534Bu, 0x09u, 0u, 0u }
+};
+static const struct pros_driver_ops input_driver_ops = {
+    .probe = input_device_probe,
+    .remove = input_device_remove
+};
+static const struct pros_driver input_driver = {
+    .name = "prosenjit-input-core",
+    .version = "1.0.0",
+    .abi_version = PROS_DRIVER_ABI_VERSION,
+    .flags = PROS_DRIVER_FLAG_NATIVE,
+    .origin = PROS_DRIVER_ORIGIN_NATIVE,
+    .ids = input_driver_ids,
+    .id_count = 1u,
+    .ops = &input_driver_ops
+};
+static struct pros_driver_device input_device = {
+    .id = 0u,
+    .bus = PROS_DRIVER_BUS_VIRTUAL,
+    .class_id = PROS_DEVICE_CLASS_INPUT,
+    .state = PROS_DEVICE_DISCOVERED,
+    .hwid = { PROS_DRIVER_BUS_VIRTUAL, 0x5052u, 0x534Bu, 0x09u, 0u, 0u },
+    .name = "ps2-keyboard-event-source"
+};
+static uint8_t input_device_registered;
+
+int pros_input_register_device(uint32_t *device_id_out)
+{
+    int rc;
+    if (device_id_out)
+        *device_id_out = 0u;
+    if (input_device_registered)
+        return PROS_INPUT_EIO;
+
+    rc = pros_driver_register(&input_driver);
+    if (rc != PROS_DRIVER_OK)
+        return PROS_INPUT_EIO;
+
+    rc = pros_device_register(&input_device);
+    if (rc != PROS_DRIVER_OK) {
+        (void)pros_driver_unregister(&input_driver);
+        return PROS_INPUT_EIO;
+    }
+
+    rc = pros_driver_bind(input_device.id);
+    if (rc != PROS_DRIVER_OK) {
+        (void)pros_device_unregister(input_device.id);
+        (void)pros_driver_unregister(&input_driver);
+        return PROS_INPUT_EIO;
+    }
+
+    if (input_device.state != PROS_DEVICE_BOUND ||
+        input_device.driver != &input_driver ||
+        input_device.driver_data == 0) {
+        (void)pros_driver_unbind(input_device.id);
+        (void)pros_device_unregister(input_device.id);
+        (void)pros_driver_unregister(&input_driver);
+        return PROS_INPUT_EIO;
+    }
+
+    input_device_registered = 1u;
+    if (device_id_out)
+        *device_id_out = input_device.id;
+    return PROS_INPUT_OK;
+}
+#else
+int pros_input_register_device(uint32_t *device_id_out)
+{
+    if (device_id_out)
+        *device_id_out = 0u;
+    return PROS_INPUT_ENOTSUP;
+}
+#endif
+
 
 void pros_input_init(void)
 {

@@ -21,6 +21,8 @@ int pros_input_read_events(struct pros_input_event *events,
                            uint32_t capacity, uint32_t *count_out);
 uint64_t pros_input_dropped_count(void);
 int pros_input_selftest(void);
+/* Register the active legacy input source with the device/permission model. */
+int pros_input_register_device(uint32_t *device_id_out);
 
 /* Optional legacy 8042/PS/2 keyboard source. */
 int pros_ps2_keyboard_init(void);

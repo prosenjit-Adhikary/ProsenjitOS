@@ -69,6 +69,7 @@ static volatile uint64_t health_previous_crash_rip;
 static volatile uint8_t health_previous_crash_pending;
 /* Prevent a fault in exception reporting from recursively re-entering it. */
 static volatile uint8_t exception_dispatch_active;
+static uint8_t ps2_keyboard_available;
 
 /* PCI bus_data pointers retained by the driver model must outlive this scope. */
 static struct pros_pci_device pci_inventory[PROS_PCI_MAX_DEVICES];
@@ -708,6 +709,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     pros_input_init();
     {
         int keyboard_rc = pros_ps2_keyboard_init();
+        ps2_keyboard_available = (uint8_t)(keyboard_rc == PROS_INPUT_OK);
         if (keyboard_rc == PROS_INPUT_OK) {
             serial_write("ProsenjitOS: PS/2 keyboard input IRQ1 online\n");
         } else {
@@ -2191,6 +2193,24 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: device permission broker self-test passed\n");
+
+    /*
+     * Publish the PS/2 event source only after the runtime driver registry
+     * and broker are ready. No process receives a grant here; userspace input
+     * access remains denied until a trusted input service is explicitly
+     * admitted and granted READ permission by kernel policy.
+     */
+    if (ps2_keyboard_available) {
+        uint32_t input_device_id = 0u;
+        if (pros_input_register_device(&input_device_id) != PROS_INPUT_OK ||
+            input_device_id == 0u) {
+            serial_write("ProsenjitOS: ERROR PS/2 input device registration failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        serial_write("ProsenjitOS: PS/2 input event source registered; device id = ");
+        serial_hex64(input_device_id);
+        serial_write("\n");
+    }
 
     if (pros_display_selftest() != PROS_DRIVER_OK) {
         serial_write("ProsenjitOS: ERROR display-device binding self-test failed\n");
