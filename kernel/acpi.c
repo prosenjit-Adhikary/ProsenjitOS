@@ -3,10 +3,10 @@
 #define ACPI_SDT_HEADER_SIZE 36u
 #define ACPI_MADT_FIXED_SIZE 44u
 #define ACPI_SIG_APIC 0x43495041u /* "APIC" little-endian */
-
-#define ACPI_SDT_HEADER_SIZE 36u
 #define ACPI_SIG_RSDT 0x54445352u /* "RSDT" little-endian */
 #define ACPI_SIG_XSDT 0x54445358u /* "XSDT" little-endian */
+#define ACPI_RSDP_V1_SIZE 20u
+#define ACPI_RSDP_V2_SIZE 36u
 
 static uint16_t read_u16(const uint8_t *p)
 {
@@ -103,6 +103,69 @@ static int parse_override(struct pros_acpi_madt *madt,
     return PROS_ACPI_OK;
 }
 
+/* This routine is intentionally a byte-buffer parser: it never follows the
+ * physical address selected from firmware. */
+int pros_acpi_parse_rsdp(const void *data, uint32_t available,
+                         struct pros_acpi_rsdp *out)
+{
+    const uint8_t *bytes = (const uint8_t *)data;
+    struct pros_acpi_rsdp parsed = {0};
+    uint8_t checksum = 0u;
+    uint32_t length;
+
+    if (!out)
+        return PROS_ACPI_EINVAL;
+    *out = parsed;
+    if (!data)
+        return PROS_ACPI_EINVAL;
+    if (available < ACPI_RSDP_V1_SIZE)
+        return PROS_ACPI_EBOUNDS;
+    if (bytes[0] != 'R' || bytes[1] != 'S' || bytes[2] != 'D' ||
+        bytes[3] != ' ' || bytes[4] != 'P' || bytes[5] != 'T' ||
+        bytes[6] != 'R' || bytes[7] != ' ')
+        return PROS_ACPI_EFORMAT;
+
+    for (uint32_t i = 0u; i < ACPI_RSDP_V1_SIZE; ++i)
+        checksum = (uint8_t)(checksum + bytes[i]);
+    if (checksum != 0u)
+        return PROS_ACPI_ECHECKSUM;
+
+    parsed.revision = bytes[15];
+    if (parsed.revision == 0u) {
+        parsed.root_address = read_u32(bytes + 16u);
+        parsed.is_xsdt = 0u;
+    } else if (parsed.revision >= 2u) {
+        if (available < ACPI_RSDP_V2_SIZE)
+            return PROS_ACPI_EBOUNDS;
+        length = read_u32(bytes + 20u);
+        if (length < ACPI_RSDP_V2_SIZE ||
+            length > PROS_ACPI_MAX_RSDP_LENGTH || length > available)
+            return PROS_ACPI_EBOUNDS;
+        if (!all_zero(bytes + 33u, 3u))
+            return PROS_ACPI_EFORMAT;
+        checksum = 0u;
+        for (uint32_t i = 0u; i < length; ++i)
+            checksum = (uint8_t)(checksum + bytes[i]);
+        if (checksum != 0u)
+            return PROS_ACPI_ECHECKSUM;
+
+        uint64_t xsdt = read_u64(bytes + 24u);
+        if (xsdt != 0u) {
+            parsed.root_address = xsdt;
+            parsed.is_xsdt = 1u;
+        } else {
+            parsed.root_address = read_u32(bytes + 16u);
+            parsed.is_xsdt = 0u;
+        }
+    } else {
+        return PROS_ACPI_EFORMAT;
+    }
+
+    if (parsed.root_address == 0u)
+        return PROS_ACPI_EFORMAT;
+    *out = parsed;
+    return PROS_ACPI_OK;
+}
 
 int pros_acpi_parse_root(const void *table, uint32_t available,
                          uint8_t expect_xsdt,
@@ -115,7 +178,7 @@ int pros_acpi_parse_root(const void *table, uint32_t available,
 
     if (!out || expect_xsdt > 1u)
         return PROS_ACPI_EINVAL;
-    for (uint32_t i = 0u; i < sizeof(*out); ++i)
+    for (uint32_t i = 0; i < sizeof(*out); ++i)
         ((uint8_t *)out)[i] = 0u;
     if (!table)
         return PROS_ACPI_EINVAL;
@@ -207,22 +270,22 @@ int pros_acpi_parse_madt(const void *table, uint32_t available,
             return PROS_ACPI_EBOUNDS;
 
         switch (type) {
-        case 0u: /* Processor Local APIC */
+        case 0u:
             if (size != 8u)
                 return PROS_ACPI_EFORMAT;
             rc = parse_processor(&parsed, entry[2], entry[3], read_u32(entry + 4));
             break;
-        case 1u: /* I/O APIC */
+        case 1u:
             if (size != 12u)
                 return PROS_ACPI_EFORMAT;
             rc = parse_ioapic(&parsed, entry);
             break;
-        case 2u: /* Interrupt Source Override */
+        case 2u:
             if (size != 10u)
                 return PROS_ACPI_EFORMAT;
             rc = parse_override(&parsed, entry);
             break;
-        case 5u: /* Local APIC Address Override */
+        case 5u:
             if (size != 12u || !all_zero(entry + 2, 2u) ||
                 lapic_override_seen)
                 return PROS_ACPI_EFORMAT;
@@ -232,7 +295,7 @@ int pros_acpi_parse_madt(const void *table, uint32_t available,
                 (parsed.local_apic_address & 0xFFFu) != 0u)
                 return PROS_ACPI_EFORMAT;
             break;
-        case 9u: /* Processor Local x2APIC */
+        case 9u:
             if (size != 16u || read_u16(entry + 2) != 0u ||
                 (read_u32(entry + 8) & ~3u) != 0u)
                 return PROS_ACPI_EFORMAT;
@@ -240,7 +303,6 @@ int pros_acpi_parse_madt(const void *table, uint32_t available,
                                 read_u32(entry + 4), read_u32(entry + 8));
             break;
         default:
-            /* Unknown records are safely skipped using their validated size. */
             break;
         }
         if (rc != PROS_ACPI_OK)

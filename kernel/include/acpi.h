@@ -14,6 +14,18 @@
 #define PROS_ACPI_MAX_IOAPICS 8u
 #define PROS_ACPI_MAX_OVERRIDES 16u
 #define PROS_ACPI_MAX_ROOT_ENTRIES 256u
+#define PROS_ACPI_MAX_RSDP_LENGTH 4096u
+
+struct pros_acpi_rsdp {
+    uint64_t root_address;
+    uint8_t revision;
+    uint8_t is_xsdt;
+};
+
+/* Parse an in-memory RSDP copy only. The selected physical root-table
+ * address is returned as data; callers must safely map/copy it before use. */
+int pros_acpi_parse_rsdp(const void *data, uint32_t available,
+                         struct pros_acpi_rsdp *out);
 
 struct pros_acpi_root {
     uint32_t entry_count;
@@ -27,7 +39,6 @@ struct pros_acpi_root {
 int pros_acpi_parse_root(const void *table, uint32_t available,
                          uint8_t expect_xsdt,
                          struct pros_acpi_root *out);
-
 
 struct pros_acpi_processor {
     uint32_t uid;

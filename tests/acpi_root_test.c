@@ -45,6 +45,7 @@ static uint32_t root_header(const char *signature)
 
 int main(void)
 {
+    test_rsdp();
     struct pros_acpi_root out;
     uint32_t length = root_header("RSDT");
     put32(table + length, 0x00100000u);
@@ -142,6 +143,6 @@ int main(void)
     require(pros_acpi_parse_root(table, 0u, 0u, NULL) ==
             PROS_ACPI_EINVAL, "null output accepted");
 
-    puts("ACPI RSDT/XSDT root parser tests passed.");
+    puts("ACPI RSDP/RSDT/XSDT parser tests passed.");
     return 0;
 }
