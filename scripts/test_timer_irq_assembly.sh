@@ -61,7 +61,7 @@ assert_aligned_call_and_restore() {
     local target="$1"
     awk -v target="call $target" '
         /and rsp, -16/ { aligned = 1; next }
-    'syscall_release_ipc_resume_pin(current, resume_pin)'; do
+        index($0, target) {
             if (!aligned) exit 1
             if (calls++) exit 1
             aligned = 0
@@ -272,7 +272,7 @@ for invariant in \
     'struct pros_object *resume_pin = current ? current->blocked_object : 0' \
     'resume_pin != object' \
     'current->blocked_object=0' \
-    'syscall_release_ipc_resume_pin(current, resume_pin)' \
+    'syscall_release_ipc_resume_pin(current, resume_pin)'; do
     grep -Fq "$invariant" <<<"$ipc_receive_block" || {
         echo "missing IPC object lifetime invariant: $invariant" >&2
         exit 1
