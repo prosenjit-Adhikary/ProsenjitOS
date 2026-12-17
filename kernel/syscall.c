@@ -116,8 +116,10 @@ static uint64_t syscall_input_read(struct pros_process *process,
         pros_input_read_abort();
         return PROSENJIT_SYSCALL_EBADF;
     }
-    if (pros_input_read_commit(count) != PROS_INPUT_OK)
+    if (pros_input_read_commit(count) != PROS_INPUT_OK) {
+        pros_input_read_abort();
         return PROSENJIT_SYSCALL_EBADF;
+    }
     return count;
 }
 

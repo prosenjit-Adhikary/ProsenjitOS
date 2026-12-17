@@ -54,12 +54,12 @@ int main(void)
             pros_input_read_begin(reserved, 4u, &reserved_count) != PROS_INPUT_OK ||
             reserved_count != 1u || reserved[0].value0 != 0x1Eu ||
             pros_input_read_begin(received, 4u, &received_count) != PROS_INPUT_EBUSY) {
-            fputs("input transactional read reservation failed\\n", stderr);
+            fputs("input transactional read reservation failed\n", stderr);
             return 1;
         }
         /* A producer may append while the consumer holds an uncommitted read. */
         if (pros_input_submit_key(0x30u, 1u, 101u) != PROS_INPUT_OK) {
-            fputs("input producer blocked by read reservation\\n", stderr);
+            fputs("input producer blocked by read reservation\n", stderr);
             return 1;
         }
         pros_input_read_abort();
@@ -68,7 +68,7 @@ int main(void)
             received[1].value0 != 0x30u ||
             pros_input_read_commit(received_count) != PROS_INPUT_OK ||
             pros_input_read_begin(received, 4u, &received_count) != PROS_INPUT_ENOENT) {
-            fputs("input read abort/commit did not preserve FIFO events\\n", stderr);
+            fputs("input read abort/commit did not preserve FIFO events\n", stderr);
             return 1;
         }
     }
