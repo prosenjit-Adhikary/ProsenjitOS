@@ -23,7 +23,8 @@ int main(void)
         uint8_t actual = pros_ps2_configure_first_port((uint8_t)config);
         uint8_t expected = (uint8_t)((config | 0x61u) & (uint8_t)~0x12u);
         if (actual != expected || (actual & 0x53u) != 0x41u ||
-            (actual & 0x60u) != 0x60u) {
+            (actual & 0x60u) != 0x60u ||
+            (actual & 0x8Cu) != ((uint8_t)config & 0x8Cu)) {
             fputs("PS/2 controller configuration tests failed\n", stderr);
             return 1;
         }
