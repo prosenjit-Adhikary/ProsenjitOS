@@ -577,7 +577,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 (uint64_t)(uintptr_t)__kernel_end,
                 (uint64_t)adapter_storage,
                 grub_boot_v1_storage, sizeof(grub_boot_v1_storage),
-                physical_limit, &boot_v1_view);
+                 0, 0u, physical_limit, &boot_v1_view);
         }
         if (grub_adapter_rc != 0) {
             serial_write("ProsenjitOS: ERROR GRUB Multiboot2 to Boot Protocol v1 translation rc=");
