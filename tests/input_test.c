@@ -17,6 +17,17 @@ int main(void)
             return 1;
         }
     }
+
+    /* Exhaustively check that only the primary keyboard port is enabled. */
+    for (uint32_t config = 0u; config <= 0xFFu; ++config) {
+        uint8_t actual = pros_ps2_configure_first_port((uint8_t)config);
+        uint8_t expected = (uint8_t)((config | 0x61u) & (uint8_t)~0x12u);
+        if (actual != expected || (actual & 0x53u) != 0x41u ||
+            (actual & 0x60u) != 0x60u) {
+            fputs("PS/2 controller configuration tests failed\n", stderr);
+            return 1;
+        }
+    }
     if (pros_input_selftest() != PROS_INPUT_OK) {
         fputs("native input decoder/queue tests failed\n", stderr);
         return 1;

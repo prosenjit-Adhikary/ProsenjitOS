@@ -192,6 +192,16 @@ int pros_ps2_status_valid(uint8_t status)
     return (status & 0x01u) != 0u && (status & 0xE0u) == 0u;
 }
 
+/*
+ * Select the first keyboard port only: enable IRQ1 and translation, disable
+ * IRQ12 and the auxiliary clock, and enable the first-port clock.
+ * Preserve controller system/reserved bits.
+ */
+uint8_t pros_ps2_configure_first_port(uint8_t config)
+{
+    return (uint8_t)((config | 0x61u) & (uint8_t)~0x12u);
+}
+
 int pros_input_ps2_scancode(uint8_t scancode, uint64_t timestamp)
 {
     uint8_t extended;
@@ -480,6 +490,7 @@ int pros_ps2_keyboard_init(void)
 
     /* Disable the first PS/2 port while configuring its controller. */
     if (ps2_command(0xADu) != PROS_INPUT_OK ||
+        ps2_command(0xA7u) != PROS_INPUT_OK ||
         ps2_drain_output() != PROS_INPUT_OK)
         return PROS_INPUT_EIO;
 
@@ -487,7 +498,7 @@ int pros_ps2_keyboard_init(void)
         ps2_data_read(&config) != PROS_INPUT_OK)
         return PROS_INPUT_EIO;
 
-    config = (uint8_t)((config | 0x41u) & (uint8_t)~0x10u);
+    config = pros_ps2_configure_first_port(config);
     if (ps2_command(0x60u) != PROS_INPUT_OK ||
         ps2_data_write(config) != PROS_INPUT_OK ||
         ps2_command(0xAEu) != PROS_INPUT_OK)
