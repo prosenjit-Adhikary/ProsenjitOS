@@ -61,7 +61,7 @@ assert_aligned_call_and_restore() {
     local target="$1"
     awk -v target="call $target" '
         /and rsp, -16/ { aligned = 1; next }
-        index($0, target) {
+    'syscall_release_ipc_resume_pin(current, resume_pin)' \
             if (!aligned) exit 1
             if (calls++) exit 1
             aligned = 0
