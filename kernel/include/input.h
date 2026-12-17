@@ -17,6 +17,7 @@ void pros_input_init(void);
 int pros_input_submit_key(uint16_t keycode, uint8_t pressed,
                           uint64_t timestamp);
 int pros_ps2_status_valid(uint8_t status);
+int pros_ps2_response_status(uint8_t response);
 uint8_t pros_ps2_configure_first_port(uint8_t config);
 int pros_input_ps2_scancode(uint8_t scancode, uint64_t timestamp);
 int pros_input_read_events(struct pros_input_event *events,

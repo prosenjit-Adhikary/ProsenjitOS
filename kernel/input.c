@@ -192,6 +192,16 @@ int pros_ps2_status_valid(uint8_t status)
     return (status & 0x01u) != 0u && (status & 0xE0u) == 0u;
 }
 
+/* Return 1 for ACK, 0 for RESEND, and -1 for every other response. */
+int pros_ps2_response_status(uint8_t response)
+{
+    if (response == 0xFAu)
+        return 1;
+    if (response == 0xFEu)
+        return 0;
+    return -1;
+}
+
 /*
  * Select the first keyboard port only: enable IRQ1 and translation, disable
  * IRQ12 and the auxiliary clock, and enable the first-port clock.
@@ -483,41 +493,58 @@ static int ps2_data_read(uint8_t *value)
     return PROS_INPUT_EIO;
 }
 
+static void ps2_keyboard_init_rollback(void)
+{
+    /* Never leave IRQ1 unmasked or the controller port enabled on failure. */
+    (void)pic_disable_irq(1u);
+    if (ps2_command(0xADu) == PROS_INPUT_OK)
+        (void)ps2_drain_output();
+}
+
 int pros_ps2_keyboard_init(void)
 {
     uint8_t config;
     uint8_t response;
 
-    /* Disable the first PS/2 port while configuring its controller. */
+    if (pic_disable_irq(1u) != 0)
+        return PROS_INPUT_EIO;
+
+    /* Disable both ports while configuring the first-port controller path. */
     if (ps2_command(0xADu) != PROS_INPUT_OK ||
         ps2_command(0xA7u) != PROS_INPUT_OK ||
         ps2_drain_output() != PROS_INPUT_OK)
-        return PROS_INPUT_EIO;
+        goto failed;
 
     if (ps2_command(0x20u) != PROS_INPUT_OK ||
         ps2_data_read(&config) != PROS_INPUT_OK)
-        return PROS_INPUT_EIO;
+        goto failed;
 
     config = pros_ps2_configure_first_port(config);
     if (ps2_command(0x60u) != PROS_INPUT_OK ||
         ps2_data_write(config) != PROS_INPUT_OK ||
         ps2_command(0xAEu) != PROS_INPUT_OK)
-        return PROS_INPUT_EIO;
+        goto failed;
 
     /* Keyboard may request RESEND; retry the bounded F4 command sequence. */
     for (uint32_t attempt = 0u; attempt < 3u; ++attempt) {
+        int response_status;
         if (ps2_data_write(0xF4u) != PROS_INPUT_OK ||
             ps2_data_read(&response) != PROS_INPUT_OK)
-            return PROS_INPUT_EIO;
-        if (response == 0xFAu)
+            goto failed;
+        response_status = pros_ps2_response_status(response);
+        if (response_status > 0)
             break;
-        if (response != 0xFEu || attempt == 2u)
-            return PROS_INPUT_EIO;
+        if (response_status < 0 || attempt == 2u)
+            goto failed;
     }
 
     if (pic_enable_irq(1u) != 0)
-        return PROS_INPUT_EIO;
+        goto failed;
     return PROS_INPUT_OK;
+
+failed:
+    ps2_keyboard_init_rollback();
+    return PROS_INPUT_EIO;
 }
 
 void pros_ps2_keyboard_irq(void)

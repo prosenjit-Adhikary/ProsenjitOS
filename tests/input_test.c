@@ -18,6 +18,14 @@ int main(void)
         }
     }
 
+    for (uint32_t response = 0u; response <= 0xFFu; ++response) {
+        int expected = response == 0xFAu ? 1 :
+                       response == 0xFEu ? 0 : -1;
+        if (pros_ps2_response_status((uint8_t)response) != expected) {
+            fputs("PS/2 keyboard ACK/RESEND classification tests failed\\n", stderr);
+            return 1;
+        }
+    }
     /* Exhaustively check that only the primary keyboard port is enabled. */
     for (uint32_t config = 0u; config <= 0xFFu; ++config) {
         uint8_t actual = pros_ps2_configure_first_port((uint8_t)config);
