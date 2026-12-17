@@ -79,6 +79,7 @@ int pros_usb_hid_select_boot_keyboard(
     struct pros_usb_hid_keyboard_interface *out)
 {
     uint8_t seen_interfaces[256];
+    uint8_t seen_default_interfaces[256];
     uint8_t config_value, declared_interfaces;
     uint16_t total_length;
     uint32_t offset, interface_count = 0u, matches = 0u;
@@ -90,8 +91,10 @@ int pros_usb_hid_select_boot_keyboard(
         return PROS_USB_HID_EINVAL;
     usb_hid_clear(out);
     usb_hid_clear(&selected);
-    for (uint32_t i = 0u; i < sizeof(seen_interfaces); ++i)
+    for (uint32_t i = 0u; i < sizeof(seen_interfaces); ++i) {
         seen_interfaces[i] = 0u;
+        seen_default_interfaces[i] = 0u;
+    }
 
     if (descriptor_length < 9u || descriptors[0] != 9u ||
         descriptors[1] != USB_HID_DESC_CONFIGURATION ||
@@ -130,6 +133,11 @@ int pros_usb_hid_select_boot_keyboard(
                     return rc;
             }
 
+            if (d[3] == 0u) {
+                if (seen_default_interfaces[d[2]] != 0u)
+                    return PROS_USB_HID_EFORMAT;
+                seen_default_interfaces[d[2]] = 1u;
+            }
             state.number = d[2];
             state.alternate = d[3];
             state.expected_endpoints = d[4];
@@ -244,6 +252,13 @@ int pros_usb_hid_selftest(void)
         9u, 0x21u, 0x11u, 0x01u, 0u, 1u, 0x22u, 63u, 0u,
         7u, 5u, 0x81u, 0x03u, 8u, 0u, 10u
     };
+    static const uint8_t duplicate_default[] = {
+        9u, 2u, 43u, 0u, 1u, 1u, 0u, 0x80u, 50u,
+        9u, 4u, 2u, 0u, 1u, 0x03u, 0x01u, 0x01u, 0u,
+        9u, 0x21u, 0x11u, 0x01u, 0u, 1u, 0x22u, 63u, 0u,
+        7u, 5u, 0x81u, 0x03u, 8u, 0u, 10u,
+        9u, 4u, 2u, 0u, 1u, 0x03u, 0x01u, 0x01u, 0u
+    };
     struct pros_usb_hid_keyboard_interface selected;
     uint8_t malformed[sizeof(valid)];
 
@@ -297,6 +312,11 @@ int pros_usb_hid_selftest(void)
     if (pros_usb_hid_select_boot_keyboard(malformed, sizeof(malformed),
                                           &selected) != PROS_USB_HID_EFORMAT)
         return -7;
+
+    if (pros_usb_hid_select_boot_keyboard(duplicate_default,
+                                          sizeof(duplicate_default),
+                                          &selected) != PROS_USB_HID_EFORMAT)
+        return -8;
 
     /* Failure must leave no partially selected endpoint authority. */
     if (selected.endpoint_in != 0u || selected.report_descriptor_length != 0u)
