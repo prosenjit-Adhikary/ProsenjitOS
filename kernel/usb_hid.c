@@ -359,6 +359,43 @@ int pros_usb_hid_selftest(void)
                                           &selected) != PROS_USB_HID_EFORMAT)
         return -8;
 
+    /*
+     * Every strict prefix of the valid configuration must fail closed and
+     * clear the caller's output, including cuts through descriptor headers.
+     */
+    for (uint32_t length = 0u; length < sizeof(valid); ++length) {
+        selected.endpoint_in = 0xFFu;
+        selected.report_descriptor_length = 0xFFFFu;
+        if (pros_usb_hid_select_boot_keyboard(valid, length, &selected) !=
+                PROS_USB_HID_EFORMAT ||
+            selected.endpoint_in != 0u ||
+            selected.report_descriptor_length != 0u ||
+            selected.configuration_value != 0u)
+            return -12;
+    }
+
+    /*
+     * A second interrupt-IN endpoint on the selected boot interface is
+     * ambiguous: reject it rather than silently choosing one.
+     */
+    {
+        uint8_t duplicate_endpoint[sizeof(valid) + 7u];
+        for (uint32_t i = 0u; i < sizeof(valid); ++i)
+            duplicate_endpoint[i] = valid[i];
+        duplicate_endpoint[2] = (uint8_t)sizeof(duplicate_endpoint);
+        duplicate_endpoint[3] = 0u;
+        duplicate_endpoint[13] = 2u; /* interface endpoint count */
+        for (uint32_t i = 0u; i < 7u; ++i)
+            duplicate_endpoint[sizeof(valid) + i] = valid[27u + i];
+        selected.endpoint_in = 0xFFu;
+        if (pros_usb_hid_select_boot_keyboard(duplicate_endpoint,
+                sizeof(duplicate_endpoint), &selected) !=
+                    PROS_USB_HID_EFORMAT ||
+            selected.endpoint_in != 0u ||
+            selected.report_descriptor_length != 0u)
+            return -13;
+    }
+
     /* Failure must leave no partially selected endpoint authority. */
     if (selected.endpoint_in != 0u || selected.report_descriptor_length != 0u)
         return -8;
