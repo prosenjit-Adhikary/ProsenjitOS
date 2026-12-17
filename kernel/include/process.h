@@ -45,7 +45,8 @@ struct pros_process {
     uint8_t quarantine_previous_state;
     /* Set while final reap owns the last process reference. */
     uint8_t reaping;
-    uint8_t security_reserved[5];
+    uint8_t exec_authorized; /* one-shot kernel admission for initial CPL3 launch */
+    uint8_t security_reserved[4];
     struct pros_address_space address_space;
     /* Owned vnode reference pins the process root mount against unmount. */
     struct pros_vfs_vnode *root_vnode;

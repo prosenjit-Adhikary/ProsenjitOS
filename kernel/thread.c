@@ -352,6 +352,56 @@ int thread_init(struct pros_thread *thread, struct pros_process *process,
                              tid, entry);
 }
 
+/*
+ * The first user frame is a privilege-boundary object, not a kernel bootstrap
+ * context. Only the authorized init-image loader can set exec_authorized;
+ * consume it once after the thread and its supervisor stack are constructed.
+ */
+int thread_init_user(struct pros_thread *thread, struct pros_process *process,
+                     uint64_t tid) {
+    uint64_t entry_physical = 0u, entry_flags = 0u;
+    uint64_t stack_physical = 0u, stack_flags = 0u;
+    if (!thread || !process || process->exec_authorized != 1u ||
+        (process_state(process) != PROS_PROCESS_READY &&
+         process_state(process) != PROS_PROCESS_RUNNING) ||
+        process->user_entry == 0u || process->user_stack_top == 0u ||
+        process->user_stack_top >= 0x0000800000000000ULL ||
+        (process->user_stack_top & 0xFULL) != 0u)
+        return -1;
+
+    if (address_space_translate_user(&process->address_space,
+            process->user_entry, &entry_physical, &entry_flags) != 0 ||
+        !(entry_flags & PROSENJIT_PAGE_USER) ||
+        (entry_flags & (PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX)) != 0u)
+        return -1;
+
+    if (address_space_translate_user(&process->address_space,
+            process->user_stack_top - 1u, &stack_physical,
+            &stack_flags) != 0 ||
+        !(stack_flags & PROSENJIT_PAGE_USER) ||
+        !(stack_flags & PROSENJIT_PAGE_WRITABLE) ||
+        !(stack_flags & PROSENJIT_PAGE_NX) ||
+        address_space_validate_user_range(&process->address_space,
+            process->user_stack_top - 1u, 1u, 1) != 0)
+        return -1;
+
+    if (thread_initialize(thread, process, PROS_THREAD_OWNER_PROCESS,
+                          tid, process->user_entry) != 0)
+        return -1;
+
+    struct pros_interrupt_frame *frame =
+        &thread->user_interrupt_frame_storage;
+    frame->rip = process->user_entry;
+    frame->cs = 0x1Bu;
+    frame->rflags = 0x202u;
+    frame->user_rsp = process->user_stack_top;
+    frame->user_ss = 0x23u;
+    thread->interrupt_frame = frame;
+    thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
+    process->exec_authorized = 0u;
+    return 0;
+}
+
 int thread_init_kernel(struct pros_thread *thread, uint64_t tid,
                        uint64_t entry) {
     return thread_initialize(thread, 0, PROS_THREAD_OWNER_KERNEL, tid, entry);
@@ -692,9 +742,28 @@ int thread_schedule(void) {
     struct pros_thread *next;
     struct pros_thread *prev = current_thread;
 
+    struct pros_thread *first_user_frame = 0;
     do {
         next = thread_dequeue();
         if (!next) return -1;
+        /*
+         * Cooperative context_switch returns through a kernel C bootstrap
+         * frame. A first-run CPL3 IRET frame must be selected only by the
+         * interrupt-frame scheduler; rotate it behind kernel candidates and
+         * stop after one complete queue pass if only user frames remain.
+         */
+        if (next->interrupt_frame_kind == PROS_INTERRUPT_FRAME_USER &&
+            thread_process_runnable(next)) {
+            if (next == first_user_frame) {
+                (void)thread_enqueue(next);
+                return -1;
+            }
+            if (!first_user_frame)
+                first_user_frame = next;
+            if (thread_enqueue(next) != 0)
+                return -1;
+            continue;
+        }
         if (!thread_process_runnable(next)) {
             /* A blocked kernel worker remains wakeable; invalid owners die. */
             next->state = thread_ineligible_state(next);
@@ -1079,6 +1148,133 @@ int thread_wake(struct pros_thread *thread) {
     return 0;
 }
 
+static int thread_user_launch_frame_selftest(struct pros_process *process) {
+    static struct pros_thread probe;
+    const uint64_t code_va = 0x0000700000000000ULL;
+    const uint64_t stack_va = code_va + PROSENJIT_PAGE_SIZE;
+    const uint64_t entry_va = code_va + 0x100u;
+    uint64_t code_page = 0u, stack_page = 0u;
+    uint64_t old_entry, old_stack, probe_physical = 0u, probe_flags = 0u;
+    uint8_t old_authorized;
+    int code_mapped = 0, stack_mapped = 0, registered = 0;
+    int queued = 0, result = -1;
+
+    if (!process || probe.registry_next || probe.kernel_stack_base ||
+        current_thread != 0 || runq_head != 0)
+        return -1;
+    old_entry = process->user_entry;
+    old_stack = process->user_stack_top;
+    old_authorized = process->exec_authorized;
+    if (address_space_translate_user(&process->address_space, code_va,
+                                     &probe_physical, &probe_flags) == 0 ||
+        address_space_translate_user(&process->address_space, stack_va,
+                                     &probe_physical, &probe_flags) == 0)
+        return -2;
+
+    code_page = physical_page_alloc_user();
+    stack_page = physical_page_alloc_user();
+    if (!code_page || !stack_page)
+        goto cleanup;
+    if (address_space_map_user_page_owned(&process->address_space, code_va,
+            code_page, PROSENJIT_PAGE_USER) != 0)
+        goto cleanup;
+    code_mapped = 1;
+    if (address_space_map_user_page_owned(&process->address_space, stack_va,
+            stack_page, PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
+                        PROSENJIT_PAGE_NX) != 0)
+        goto cleanup;
+    stack_mapped = 1;
+
+    process->user_entry = entry_va;
+    process->user_stack_top = stack_va + PROSENJIT_PAGE_SIZE;
+
+    /* A structurally valid image is still not launchable without admission. */
+    process->exec_authorized = 0u;
+    if (thread_init_user(&probe, process, UINT64_MAX - 4u) == 0 ||
+        probe.kernel_stack_base)
+        goto cleanup;
+
+    /* A writable/executable mapping must not be accepted as a user stack. */
+    process->exec_authorized = 1u;
+    process->user_stack_top = stack_va;
+    if (thread_init_user(&probe, process, UINT64_MAX - 4u) == 0 ||
+        probe.kernel_stack_base)
+        goto cleanup;
+
+    process->user_stack_top = stack_va + PROSENJIT_PAGE_SIZE;
+    if (thread_init_user(&probe, process, UINT64_MAX - 4u) != 0)
+        goto cleanup;
+    registered = 1;
+
+    if (process->exec_authorized != 0u ||
+        probe.interrupt_frame != &probe.user_interrupt_frame_storage ||
+        probe.interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
+        probe.interrupt_frame->rip != entry_va ||
+        probe.interrupt_frame->cs != 0x1Bu ||
+        probe.interrupt_frame->rflags != 0x202u ||
+        probe.interrupt_frame->user_rsp != stack_va + PROSENJIT_PAGE_SIZE ||
+        probe.interrupt_frame->user_ss != 0x23u ||
+        !thread_kernel_stack_valid(&probe))
+        goto cleanup;
+
+    /* The cooperative kernel-context switch must never run a user RIP. */
+    if (thread_enqueue(&probe) != 0)
+        goto cleanup;
+    queued = 1;
+    if (thread_schedule() == 0 || current_thread != 0 ||
+        !thread_is_queued(&probe))
+        goto cleanup;
+    if (thread_remove_queued(&probe) != 0)
+        goto cleanup;
+    queued = 0;
+    result = 0;
+
+cleanup:
+    if (queued)
+        (void)thread_remove_queued(&probe);
+    if (registered) {
+        struct pros_thread **link = &thread_registry;
+        while (*link && *link != &probe)
+            link = &(*link)->registry_next;
+        if (*link == &probe) {
+            *link = probe.registry_next;
+            probe.registry_next = 0;
+            probe.process = 0;
+            probe.state = PROS_THREAD_DEAD;
+            if (thread_kernel_stack_release(&probe) != 0)
+                result = -3;
+        } else {
+            result = -4;
+        }
+    }
+    process->user_entry = old_entry;
+    process->user_stack_top = old_stack;
+    process->exec_authorized = old_authorized;
+    if (stack_mapped) {
+        uint64_t physical = 0u;
+        if (address_space_unmap_user_page(&process->address_space, stack_va,
+                                          &physical) != 0 ||
+            physical != stack_page)
+            result = -5;
+        else
+            physical_page_free(physical);
+    } else if (stack_page) {
+        physical_page_free(stack_page);
+    }
+    if (code_mapped) {
+        uint64_t physical = 0u;
+        if (address_space_unmap_user_page(&process->address_space, code_va,
+                                          &physical) != 0 ||
+            physical != code_page)
+            result = -6;
+        else
+            physical_page_free(physical);
+    } else if (code_page) {
+        physical_page_free(code_page);
+    }
+    return result;
+}
+
 static void thread_kernel_selftest_entry(void) { }
 
 int thread_kernel_selftest(void) {
@@ -1110,6 +1306,7 @@ int thread_kernel_selftest(void) {
     /* Reject owner/process mismatches before they can enter the run queue. */
     struct pros_process *saved_process = process_current();
     if (!saved_process) return -4;
+    if (thread_user_launch_frame_selftest(saved_process) != 0) return -50;
     probe.process = saved_process;
     if (thread_process_runnable(&probe)) return -4;
     probe.process = 0;

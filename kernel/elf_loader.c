@@ -691,6 +691,13 @@ int pros_elf_load_init_authorized(
      * then release it on both success and failure.
      */
     int rc = pros_elf_load(process, image, size, result);
+    /*
+     * Publish one-shot CPL3 launch authority only after the authorized image
+     * load succeeds, while the authorization-held process reference still
+     * pins the target against final reap.
+     */
+    if (rc == PROS_ELF_OK)
+        process->exec_authorized = 1u;
     (void)object_release(&process->object);
     return rc;
 }

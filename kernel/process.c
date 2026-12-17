@@ -243,6 +243,7 @@ int process_init(struct pros_process *process,
     process->quarantined = 0;
     process->quarantine_previous_state = 0;
     process->reaping = 0u;
+    process->exec_authorized = 0u;
     process->root_vnode = 0;
     process->user_entry = 0;
     process->user_stack_top = 0;
