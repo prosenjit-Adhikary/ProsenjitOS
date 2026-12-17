@@ -13,6 +13,21 @@
 #define PROS_ACPI_MAX_PROCESSORS 64u
 #define PROS_ACPI_MAX_IOAPICS 8u
 #define PROS_ACPI_MAX_OVERRIDES 16u
+#define PROS_ACPI_MAX_ROOT_ENTRIES 256u
+
+struct pros_acpi_root {
+    uint32_t entry_count;
+    uint8_t is_xsdt;
+    uint64_t entries[PROS_ACPI_MAX_ROOT_ENTRIES];
+};
+
+/* Parse a checksum-validated RSDT/XSDT byte range. Physical table addresses
+ * are returned as data only; callers must validate/map each address before
+ * dereferencing it. No firmware physical pointer is followed here. */
+int pros_acpi_parse_root(const void *table, uint32_t available,
+                         uint8_t expect_xsdt,
+                         struct pros_acpi_root *out);
+
 
 struct pros_acpi_processor {
     uint32_t uid;

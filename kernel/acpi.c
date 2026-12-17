@@ -4,6 +4,10 @@
 #define ACPI_MADT_FIXED_SIZE 44u
 #define ACPI_SIG_APIC 0x43495041u /* "APIC" little-endian */
 
+#define ACPI_SDT_HEADER_SIZE 36u
+#define ACPI_SIG_RSDT 0x54445352u /* "RSDT" little-endian */
+#define ACPI_SIG_XSDT 0x54445358u /* "XSDT" little-endian */
+
 static uint16_t read_u16(const uint8_t *p)
 {
     return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
@@ -96,6 +100,62 @@ static int parse_override(struct pros_acpi_madt *madt,
     if (madt->override_count >= PROS_ACPI_MAX_OVERRIDES)
         return PROS_ACPI_ENOSPC;
     madt->overrides[madt->override_count++] = item;
+    return PROS_ACPI_OK;
+}
+
+
+int pros_acpi_parse_root(const void *table, uint32_t available,
+                         uint8_t expect_xsdt,
+                         struct pros_acpi_root *out)
+{
+    const uint8_t *bytes = (const uint8_t *)table;
+    struct pros_acpi_root parsed = {0};
+    uint32_t length, signature, entry_size;
+    uint8_t checksum = 0u;
+
+    if (!out || expect_xsdt > 1u)
+        return PROS_ACPI_EINVAL;
+    for (uint32_t i = 0u; i < sizeof(*out); ++i)
+        ((uint8_t *)out)[i] = 0u;
+    if (!table)
+        return PROS_ACPI_EINVAL;
+    if (available < ACPI_SDT_HEADER_SIZE)
+        return PROS_ACPI_EBOUNDS;
+
+    signature = read_u32(bytes);
+    if ((expect_xsdt && signature != ACPI_SIG_XSDT) ||
+        (!expect_xsdt && signature != ACPI_SIG_RSDT))
+        return PROS_ACPI_EFORMAT;
+    length = read_u32(bytes + 4u);
+    entry_size = expect_xsdt ? 8u : 4u;
+    if (length < ACPI_SDT_HEADER_SIZE || length > available ||
+        ((length - ACPI_SDT_HEADER_SIZE) % entry_size) != 0u)
+        return PROS_ACPI_EBOUNDS;
+
+    for (uint32_t i = 0u; i < length; ++i)
+        checksum = (uint8_t)(checksum + bytes[i]);
+    if (checksum != 0u)
+        return PROS_ACPI_ECHECKSUM;
+
+    parsed.entry_count = (length - ACPI_SDT_HEADER_SIZE) / entry_size;
+    parsed.is_xsdt = expect_xsdt;
+    if (parsed.entry_count > PROS_ACPI_MAX_ROOT_ENTRIES)
+        return PROS_ACPI_ENOSPC;
+
+    for (uint32_t i = 0u; i < parsed.entry_count; ++i) {
+        const uint8_t *entry = bytes + ACPI_SDT_HEADER_SIZE +
+                               i * entry_size;
+        uint64_t address = expect_xsdt ? read_u64(entry) : read_u32(entry);
+        if (address == 0u)
+            return PROS_ACPI_EFORMAT;
+        for (uint32_t j = 0u; j < i; ++j) {
+            if (parsed.entries[j] == address)
+                return PROS_ACPI_EFORMAT;
+        }
+        parsed.entries[i] = address;
+    }
+
+    *out = parsed;
     return PROS_ACPI_OK;
 }
 

@@ -1,0 +1,147 @@
+#include "acpi.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define TEST_CAP 4096u
+static uint8_t table[TEST_CAP];
+
+static void put32(uint8_t *p, uint32_t v)
+{
+    for (unsigned i = 0u; i < 4u; ++i)
+        p[i] = (uint8_t)(v >> (i * 8u));
+}
+
+static void put64(uint8_t *p, uint64_t v)
+{
+    put32(p, (uint32_t)v);
+    put32(p + 4u, (uint32_t)(v >> 32));
+}
+
+static void finish(uint32_t length)
+{
+    table[9] = 0u;
+    uint8_t sum = 0u;
+    for (uint32_t i = 0u; i < length; ++i)
+        sum = (uint8_t)(sum + table[i]);
+    table[9] = (uint8_t)(0u - sum);
+}
+
+static void require(int condition, const char *message)
+{
+    if (!condition) {
+        fprintf(stderr, "ACPI root test failed: %s\n", message);
+        exit(1);
+    }
+}
+
+static uint32_t root_header(const char *signature)
+{
+    memset(table, 0, sizeof(table));
+    memcpy(table, signature, 4u);
+    return 36u;
+}
+
+int main(void)
+{
+    struct pros_acpi_root out;
+    uint32_t length = root_header("RSDT");
+    put32(table + length, 0x00100000u);
+    length += 4u;
+    put32(table + length, 0x00200000u);
+    length += 4u;
+    put32(table + 4u, length);
+    finish(length);
+    require(pros_acpi_parse_root(table, length, 0u, &out) == PROS_ACPI_OK,
+            "valid RSDT rejected");
+    require(out.is_xsdt == 0u && out.entry_count == 2u &&
+            out.entries[0] == 0x00100000u &&
+            out.entries[1] == 0x00200000u,
+            "RSDT entries decoded incorrectly");
+
+    length = root_header("XSDT");
+    put64(table + length, 0x00000001FEE00000ULL);
+    length += 8u;
+    put64(table + length, 0x0000000200100000ULL);
+    length += 8u;
+    put32(table + 4u, length);
+    finish(length);
+    require(pros_acpi_parse_root(table, length, 1u, &out) == PROS_ACPI_OK,
+            "valid XSDT rejected");
+    require(out.is_xsdt == 1u && out.entry_count == 2u &&
+            out.entries[0] == 0x00000001FEE00000ULL &&
+            out.entries[1] == 0x0000000200100000ULL,
+            "XSDT 64-bit entries decoded incorrectly");
+
+    require(pros_acpi_parse_root(table, length, 0u, &out) == PROS_ACPI_EFORMAT,
+            "wrong root signature accepted");
+    require(out.entry_count == 0u,
+            "failed parse left partial root output");
+
+    length = root_header("RSDT");
+    put32(table + length, 0x00100000u);
+    length += 4u;
+    put32(table + 4u, length);
+    finish(length);
+    table[12] ^= 1u;
+    require(pros_acpi_parse_root(table, length, 0u, &out) ==
+            PROS_ACPI_ECHECKSUM, "bad root checksum accepted");
+    table[12] ^= 1u;
+    finish(length);
+
+    length = root_header("RSDT");
+    put32(table + length, 0u);
+    length += 4u;
+    put32(table + 4u, length);
+    finish(length);
+    require(pros_acpi_parse_root(table, length, 0u, &out) ==
+            PROS_ACPI_EFORMAT, "null table address accepted");
+
+    length = root_header("RSDT");
+    put32(table + length, 0x00100000u);
+    length += 4u;
+    put32(table + length, 0x00100000u);
+    length += 4u;
+    put32(table + 4u, length);
+    finish(length);
+    require(pros_acpi_parse_root(table, length, 0u, &out) ==
+            PROS_ACPI_EFORMAT, "duplicate table address accepted");
+
+    length = root_header("XSDT");
+    put64(table + length, 0x00100000u);
+    length += 8u;
+    put32(table + 4u, length);
+    finish(length);
+    require(pros_acpi_parse_root(table, length - 1u, 1u, &out) ==
+            PROS_ACPI_EBOUNDS, "truncated XSDT accepted");
+
+    length = root_header("RSDT");
+    put32(table + length, 0x00100000u);
+    length += 4u;
+    table[length++] = 0xAAu;
+    put32(table + 4u, length);
+    finish(length);
+    require(pros_acpi_parse_root(table, length, 0u, &out) ==
+            PROS_ACPI_EBOUNDS, "partial RSDT entry accepted");
+
+    length = root_header("XSDT");
+    for (uint32_t i = 0u; i <= PROS_ACPI_MAX_ROOT_ENTRIES; ++i) {
+        put64(table + length, 0x100000u + (uint64_t)i * 0x1000u);
+        length += 8u;
+    }
+    put32(table + 4u, length);
+    finish(length);
+    require(pros_acpi_parse_root(table, length, 1u, &out) ==
+            PROS_ACPI_ENOSPC, "oversized root table accepted");
+
+    require(pros_acpi_parse_root(NULL, 0u, 0u, &out) ==
+            PROS_ACPI_EINVAL, "null root table accepted");
+    require(pros_acpi_parse_root(table, sizeof(table), 2u, &out) ==
+            PROS_ACPI_EINVAL, "invalid root type accepted");
+    require(pros_acpi_parse_root(table, 0u, 0u, NULL) ==
+            PROS_ACPI_EINVAL, "null output accepted");
+
+    puts("ACPI RSDT/XSDT root parser tests passed.");
+    return 0;
+}

@@ -98,6 +98,13 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic \
     -I"$ROOT/kernel/include" \
     "$ROOT/kernel/acpi.c" "$ROOT/tests/acpi_madt_test.c" \
     -o "$BUILD/acpi_madt_test"
+# Exercise bounded ACPI RSDT/XSDT root-table decoding without following
+# firmware-provided physical pointers.
+gcc -std=c11 -Wall -Wextra -Werror -pedantic \
+    -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/acpi.c" "$ROOT/tests/acpi_root_test.c" \
+    -o "$BUILD/acpi_root_test"
+"$BUILD/acpi_root_test"
 "$BUILD/acpi_madt_test"
 
 # Native USB HID boot-keyboard descriptor parser regression.
