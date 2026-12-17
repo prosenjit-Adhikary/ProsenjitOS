@@ -122,7 +122,7 @@ jobs:
           set -euo pipefail
           packages=(python3)
           if [[ "${{ steps.changes.outputs.kernel_build }}" == "true" || "${{ steps.changes.outputs.desktop_tests }}" == "true" || "${{ steps.changes.outputs.security_service_tests }}" == "true" || "${{ steps.changes.outputs.timer_tests }}" == "true" ]]; then
-            packages+=(build-essential binutils nasm)
+            packages+=(build-essential binutils nasm openssl)
           fi
           if [[ "$ISO_BUILD" == "true" ]]; then
             packages+=(grub-common grub-pc-bin mtools xorriso)
@@ -149,7 +149,7 @@ jobs:
             done
           fi
           if [[ "${{ steps.changes.outputs.kernel_build }}" == "true" || "${{ steps.changes.outputs.desktop_tests }}" == "true" || "${{ steps.changes.outputs.security_service_tests }}" == "true" || "${{ steps.changes.outputs.timer_tests }}" == "true" ]]; then
-            for tool in awk bash cat cc chmod cmp cp dd gcc grep ld ln make mkdir nasm nm objcopy objdump python3 rm sha256sum stat truncate; do
+            for tool in awk bash cat cc chmod cmp cp dd gcc grep ld ln make mkdir nasm nm objcopy objdump openssl python3 rm sha256sum stat truncate; do
               command -v "$tool" >/dev/null 2>&1 || { echo "::error::Missing required build/test tool: $tool"; exit 1; }
             done
           fi
@@ -172,6 +172,13 @@ jobs:
             done
           fi
           echo "Selected runner toolchain verification passed."
+
+      - name: Test offline Ed25519 init-manifest signing tool
+        if: steps.changes.outputs.kernel_build == 'true'
+        run: |
+          set -euo pipefail
+          python3 -m py_compile scripts/create_init_manifest.py tests/test_create_init_manifest.py
+          python3 tests/test_create_init_manifest.py
 
       - name: Identify selected runner
         run: |

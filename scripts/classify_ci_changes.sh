@@ -100,6 +100,10 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       iso_build=true
       iso_boot=true
       ;;
+    scripts/create_init_manifest.py|tests/test_create_init_manifest.py)
+      # Offline manifest signing format and Ed25519 interoperability are host-tested.
+      kernel_build=true
+      ;;
     scripts/build.sh|Makefile)
       kernel_build=true
       iso_build=true
