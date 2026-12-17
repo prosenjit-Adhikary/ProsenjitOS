@@ -1,0 +1,56 @@
+#ifndef PROSENJIT_ACPI_H
+#define PROSENJIT_ACPI_H
+
+#include <stdint.h>
+
+#define PROS_ACPI_OK 0
+#define PROS_ACPI_EINVAL -1
+#define PROS_ACPI_EFORMAT -2
+#define PROS_ACPI_ECHECKSUM -3
+#define PROS_ACPI_EBOUNDS -4
+#define PROS_ACPI_ENOSPC -5
+
+#define PROS_ACPI_MAX_PROCESSORS 64u
+#define PROS_ACPI_MAX_IOAPICS 8u
+#define PROS_ACPI_MAX_OVERRIDES 16u
+
+struct pros_acpi_processor {
+    uint32_t uid;
+    uint32_t apic_id;
+    uint32_t flags;
+};
+
+struct pros_acpi_ioapic {
+    uint8_t id;
+    uint32_t address;
+    uint32_t gsi_base;
+};
+
+struct pros_acpi_interrupt_override {
+    uint8_t bus;
+    uint8_t source;
+    uint32_t gsi;
+    uint16_t flags;
+};
+
+struct pros_acpi_madt {
+    uint64_t local_apic_address;
+    uint32_t flags;
+    uint32_t processor_count;
+    uint32_t ioapic_count;
+    uint32_t override_count;
+    struct pros_acpi_processor processors[PROS_ACPI_MAX_PROCESSORS];
+    struct pros_acpi_ioapic ioapics[PROS_ACPI_MAX_IOAPICS];
+    struct pros_acpi_interrupt_override overrides[PROS_ACPI_MAX_OVERRIDES];
+};
+
+/*
+ * Parse an ACPI MADT (APIC) table from a bounded firmware-owned byte range.
+ * The parser validates the SDT checksum, every variable-length record,
+ * reserved fields, and duplicate processor/IOAPIC/override identities.
+ * It performs no MMIO, APIC enablement, interrupt routing, or port I/O.
+ */
+int pros_acpi_parse_madt(const void *table, uint32_t available,
+                         struct pros_acpi_madt *out);
+
+#endif
