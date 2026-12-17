@@ -71,9 +71,9 @@ int main(void)
         if (pros_input_usb_hid_release_all(303u) != PROS_INPUT_OK ||
             pros_input_read_events(events, 8u, &count) != PROS_INPUT_OK ||
             count != 2u ||
-            events[0].value0 != 0x030u ||
+            events[0].value0 != 0x02Eu ||
             events[0].flags != PROS_INPUT_FLAG_RELEASE ||
-            events[1].value0 != 0x02Eu ||
+            events[1].value0 != 0x030u ||
             events[1].flags != PROS_INPUT_FLAG_RELEASE) {
             fputs("USB HID detach key-release cleanup failed\n", stderr);
             return 1;
