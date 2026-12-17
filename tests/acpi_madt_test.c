@@ -57,7 +57,7 @@ int main(void)
     const uint8_t cpu[] = {0u,8u,2u,1u,0u,0u,0u,0u};
     const uint8_t io[] = {1u,12u,3u,0u,0x00u,0x00u,0xC0u,0xFEu,
                           0x00u,0x00u,0x00u,0u};
-    const uint8_t iso[] = {2u,10u,0u,5u,9u,0u,0u,0u,0x0Fu,0u};
+    const uint8_t iso[] = {2u,10u,0u,9u,0u,0u,0u,0u,0x0Fu,0u};
     const uint8_t unknown[] = {0x7Fu,4u,0xAAu,0x55u};
     length = add(length, cpu, sizeof(cpu));
     length = add(length, io, sizeof(io));

@@ -58,11 +58,9 @@ static int parse_processor(struct pros_acpi_madt *madt, uint32_t uid,
 static int parse_ioapic(struct pros_acpi_madt *madt, const uint8_t *entry)
 {
     struct pros_acpi_ioapic item;
-    if (entry[2] != 12u || entry[3] != 0u)
+    if (entry[1] != 12u || entry[3] != 0u)
         return PROS_ACPI_EFORMAT;
     item.id = entry[2];
-    if (entry[3] != 0u)
-        return PROS_ACPI_EFORMAT;
     item.address = read_u32(entry + 4);
     item.gsi_base = read_u32(entry + 8);
     if (item.address == 0u || (item.address & 0xFFFu) != 0u)
@@ -83,7 +81,7 @@ static int parse_override(struct pros_acpi_madt *madt,
                           const uint8_t *entry)
 {
     struct pros_acpi_interrupt_override item;
-    if (entry[2] != 10u || !valid_override_flags(read_u16(entry + 8)))
+    if (!valid_override_flags(read_u16(entry + 8)))
         return PROS_ACPI_EFORMAT;
     item.bus = entry[4];
     item.source = entry[5];
@@ -148,7 +146,7 @@ int pros_acpi_parse_madt(const void *table, uint32_t available,
 
         switch (type) {
         case 0u: /* Processor Local APIC */
-            if (size != 8u || (entry[3] & ~3u) != 0u)
+            if (size != 8u)
                 return PROS_ACPI_EFORMAT;
             rc = parse_processor(&parsed, entry[2], entry[3], read_u32(entry + 4));
             break;
