@@ -1,6 +1,8 @@
 #include "prosenjit.h"
 #include "memory.h"
 #include "paging.h"
+#include "acpi.h"
+#include "acpi_discovery.h"
 #include "heap.h"
 #include "health.h"
 #include "crash_record.h"
@@ -132,6 +134,35 @@ static inline uint8_t io_in8(uint16_t port) {
     return value;
 }
 #define COM1_PORT 0x3F8u
+
+
+static int acpi_boot_range_reserved(void *context, uint64_t physical,
+                                    uint64_t length)
+{
+    const struct pros_boot_v1_view *view =
+        (const struct pros_boot_v1_view *)context;
+    return pros_boot_v1_range_is_reserved(view, physical, length);
+}
+
+static int acpi_boot_map_readonly(void *context, uint64_t physical,
+                                 uint64_t length, const void **mapped)
+{
+    uint64_t virtual_address = 0u;
+    (void)context;
+    if (!mapped || paging_map_readonly_region(physical, length,
+                                               &virtual_address) != 0)
+        return -1;
+    *mapped = (const void *)(uintptr_t)virtual_address;
+    return 0;
+}
+
+static void acpi_boot_unmap_readonly(void *context, const void *mapped,
+                                     uint64_t length)
+{
+    (void)context;
+    if (mapped)
+        paging_unmap_readonly_region((uint64_t)(uintptr_t)mapped, length);
+}
 
 static uint16_t vga_entry(char c, uint8_t color) {
     return ((uint16_t)color << 8) | (uint8_t)c;
@@ -786,6 +817,52 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: paging deep invariant self-test passed\n");
+
+    /*
+     * ACPI firmware addresses are never dereferenced directly. The discovery
+     * layer proves each complete range reserved, maps it read-only/NX, copies
+     * parser input, and releases each mapping before the next table.
+     */
+    if (boot_magic == PROSENJIT_BOOT_V1_MAGIC &&
+        boot_v1_view.header->acpi_rsdp_phys != 0u &&
+        boot_v1_view.header->acpi_rsdp_size != 0u) {
+        const struct pros_acpi_physical_ops acpi_ops = {
+            &boot_v1_view,
+            acpi_boot_range_reserved,
+            acpi_boot_map_readonly,
+            acpi_boot_unmap_readonly
+        };
+        struct pros_acpi_discovery acpi_info;
+        int acpi_rc = pros_acpi_discover(
+            boot_v1_view.header->acpi_rsdp_phys,
+            boot_v1_view.header->acpi_rsdp_size,
+            &acpi_ops, &acpi_info);
+        if (acpi_rc == PROS_ACPI_DISCOVERY_OK) {
+            serial_write("ProsenjitOS: ACPI root validated; format = ");
+            serial_write(acpi_info.is_xsdt ? "XSDT" : "RSDT");
+            serial_write("; entries = ");
+            serial_hex64(acpi_info.root_entry_count);
+            serial_write("\n");
+            if (acpi_info.has_madt) {
+                serial_write("ProsenjitOS: ACPI MADT parsed; LAPIC = ");
+                serial_hex64(acpi_info.madt.local_apic_address);
+                serial_write("; CPUs = ");
+                serial_hex64(acpi_info.madt.processor_count);
+                serial_write("; IOAPICs = ");
+                serial_hex64(acpi_info.madt.ioapic_count);
+                serial_write("\n");
+            } else {
+                serial_write("ProsenjitOS: ACPI MADT not present; APIC remains disabled\n");
+            }
+        } else {
+            serial_write("ProsenjitOS: ACPI discovery safely skipped; rc = ");
+            serial_hex64((uint64_t)(int64_t)acpi_rc);
+            serial_write("\n");
+        }
+    } else {
+        serial_write("ProsenjitOS: ACPI RSDP unavailable in this boot handoff; skipped\n");
+    }
+
 
     if (heap_init() != 0) {
         serial_write("ProsenjitOS: ERROR kernel heap initialization failed\n");

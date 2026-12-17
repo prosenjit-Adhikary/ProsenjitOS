@@ -93,6 +93,13 @@ gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
     -o "$BUILD/boot_v1_pmm_test"
 "$BUILD/boot_v1_pmm_test"
 
+# ACPI physical discovery regression: reserved-range gates and mapping lifetime.
+gcc -std=c11 -Wall -Wextra -Werror -pedantic \
+    -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/acpi.c" "$ROOT/kernel/acpi_discovery.c" \
+    "$ROOT/tests/acpi_discovery_test.c" -o "$BUILD/acpi_discovery_test"
+"$BUILD/acpi_discovery_test"
+
 # ACPI MADT parser regression: hostile lengths, checksums, duplicates and bounds.
 gcc -std=c11 -Wall -Wextra -Werror -pedantic \
     -I"$ROOT/kernel/include" \
@@ -165,6 +172,7 @@ gcc "${CFLAGS[@]}" -c "$ROOT/kernel/security_monitor.c" -o "$BUILD/obj/security_
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/security_hardening.c" -o "$BUILD/obj/security_hardening.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/pic.c" -o "$BUILD/obj/pic.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/acpi.c" -o "$BUILD/obj/acpi.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/acpi_discovery.c" -o "$BUILD/obj/acpi_discovery.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/input.c" -o "$BUILD/obj/input.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/block.c" -o "$BUILD/obj/block.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/fatfs_disk.c" -o "$BUILD/obj/fatfs_disk.o"
