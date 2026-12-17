@@ -233,8 +233,12 @@ int pros_init_start(struct pros_vfs_mount *mount,
     int rc = pros_init_load(mount, process, metadata, result);
     if (rc != PROS_INIT_OK)
         return rc;
-    if (process->exec_authorized != 1u)
+    if (process->exec_authorized != 1u) {
+        /* Successful load must be rolled back if launch authority is absent. */
+        if (pros_elf_unload(process, result) != PROS_ELF_OK)
+            return PROS_INIT_EIO;
         return PROS_INIT_ESECURITY;
+    }
 
     if (thread_init_user(thread, process, tid) != 0) {
         /* A failed first-thread construction must not leave launch authority reusable. */
