@@ -331,13 +331,6 @@ int pros_elf_selftest(void)
             (void)object_release(&process.object);
             return -12;
         }
-        {
-            struct pros_elf_load_result invalid = loaded;
-            invalid.mapped_pages++;
-            if (pros_elf_unload(&process, &invalid) != PROS_ELF_EINVAL ||
-                process.user_entry != ELF_TEST_CODE_VA)
-                return -13;
-        }
         if (pros_elf_unload(&process, &loaded) != PROS_ELF_OK ||
             process.user_entry != 0u || process.user_stack_top != 0u ||
             address_space_translate_user(&process.address_space,
@@ -400,7 +393,21 @@ int pros_elf_selftest(void)
             (void)object_release(&process.object);
             return -12;
         }
-        if (address_space_destroy(&process.address_space) != 0 ||
+        {
+            struct pros_elf_load_result invalid = loaded;
+            invalid.mapped_pages++;
+            if (pros_elf_unload(&process, &invalid) != PROS_ELF_EINVAL ||
+                process.user_entry != ELF_TEST_CODE_VA ||
+                process.user_stack_top != loaded.stack_top)
+                return -13;
+        }
+        if (pros_elf_unload(&process, &loaded) != PROS_ELF_OK ||
+            process.user_entry != 0u || process.user_stack_top != 0u ||
+            address_space_translate_user(&process.address_space,
+                ELF_TEST_CODE_VA, &physical, &flags) == 0 ||
+            address_space_translate_user(&process.address_space,
+                PROSENJIT_USER_STACK_VA, &physical, &flags) == 0 ||
+            address_space_destroy(&process.address_space) != 0 ||
             object_release(&process.object) != 0)
             return -13;
     }
