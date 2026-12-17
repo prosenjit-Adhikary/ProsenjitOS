@@ -7,6 +7,8 @@
 #define MB2_TAG_END            0u
 #define MB2_TAG_MODULE         3u
 #define MB2_TAG_MMAP           6u
+#define MB2_TAG_ACPI_OLD       14u
+#define MB2_TAG_ACPI_NEW       15u
 #define MB2_MEMORY_AVAILABLE   1u
 
 struct reserved_range {
@@ -182,11 +184,14 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
 {
     const uint8_t *info = (const uint8_t *)multiboot_info;
     const uint8_t *mmap_entries = 0;
+    const uint8_t *rsdp_bytes = 0;
+    uint32_t rsdp_size = 0u;
+    uint64_t rsdp_phys = 0u;
     uint32_t mmap_tag_size = 0u;
     uint32_t mmap_entry_size = 0u;
     uint32_t mmap_count = 0u;
     struct pros_boot_v1_module_entry modules[PROSENJIT_BOOT_V1_MAX_MODULES];
-    struct reserved_range reserved[PROSENJIT_BOOT_V1_MAX_MODULES + 2u];
+    struct reserved_range reserved[PROSENJIT_BOOT_V1_MAX_MODULES + 3u];
     uint32_t module_count = 0u;
     uint32_t reserved_count = 0u;
     uint32_t initramfs_count = 0u;
@@ -247,6 +252,22 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
                 return -4;
             mmap_entries = tag + 16u;
             mmap_tag_size = size;
+        } else if (type == MB2_TAG_ACPI_OLD || type == MB2_TAG_ACPI_NEW) {
+            uint32_t payload_size = size - 8u;
+            uint64_t payload_phys;
+            if (rsdp_bytes || !add_u64(multiboot_info_phys,
+                                       (uint64_t)cursor + 8u,
+                                       &payload_phys) ||
+                payload_phys > MB2_EARLY_PHYS_LIMIT - payload_size)
+                return -5;
+            if ((type == MB2_TAG_ACPI_OLD && payload_size != 20u) ||
+                (type == MB2_TAG_ACPI_NEW &&
+                 (payload_size < 36u || payload_size > 4096u)) ||
+                pros_boot_v1_validate_rsdp(tag + 8u, payload_size) != 0)
+                return -5;
+            rsdp_bytes = tag + 8u;
+            rsdp_size = payload_size;
+            rsdp_phys = payload_phys;
         } else if (type == MB2_TAG_MODULE) {
             uint32_t module_type, module_flags;
             uint32_t start, end;
@@ -292,10 +313,10 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
     }
 
     if (range_append(reserved, &reserved_count,
-                     PROSENJIT_BOOT_V1_MAX_MODULES + 2u,
+                     PROSENJIT_BOOT_V1_MAX_MODULES + 3u,
                      kernel_start, kernel_end, 0u) != 0 ||
         range_append(reserved, &reserved_count,
-                     PROSENJIT_BOOT_V1_MAX_MODULES + 2u,
+                     PROSENJIT_BOOT_V1_MAX_MODULES + 3u,
                      storage_phys, storage_phys + storage_capacity, 0u) != 0)
         return -7;
 
@@ -303,8 +324,25 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
         uint64_t end;
         if (!add_u64(modules[i].start, modules[i].length, &end) ||
             range_append(reserved, &reserved_count,
-                         PROSENJIT_BOOT_V1_MAX_MODULES + 2u,
+                         PROSENJIT_BOOT_V1_MAX_MODULES + 3u,
                          modules[i].start, end, 1u) != 0)
+            return -7;
+    }
+    if (rsdp_size != 0u) {
+        uint64_t rsdp_end;
+        if (!add_u64(rsdp_phys, rsdp_size, &rsdp_end) ||
+            (rsdp_phys < kernel_end && kernel_start < rsdp_end) ||
+            (rsdp_phys < storage_phys + storage_capacity &&
+             storage_phys < rsdp_end))
+            return -7;
+        for (uint32_t i = 0u; i < module_count; ++i) {
+            uint64_t module_end = modules[i].start + modules[i].length;
+            if (rsdp_phys < module_end && modules[i].start < rsdp_end)
+                return -7;
+        }
+        if (range_append(reserved, &reserved_count,
+                         PROSENJIT_BOOT_V1_MAX_MODULES + 3u,
+                         rsdp_phys, rsdp_end, 1u) != 0)
             return -7;
     }
     if (range_normalize(reserved, &reserved_count) != 0)
@@ -396,6 +434,10 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
     header->mmap_offset = PROSENJIT_BOOT_V1_HEADER_SIZE;
     header->mmap_count = output_count;
     header->mmap_entry_size = sizeof(struct pros_boot_v1_mmap_entry);
+    if (rsdp_size != 0u) {
+        header->acpi_rsdp_phys = rsdp_phys;
+        header->acpi_rsdp_size = rsdp_size;
+    }
     if (module_count != 0u) {
         header->modules_offset = (uint32_t)module_offset;
         header->modules_count = module_count;

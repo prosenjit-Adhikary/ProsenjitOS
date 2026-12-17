@@ -7,6 +7,8 @@
 #define MB2_TAG_END 0u
 #define MB2_TAG_MODULE 3u
 #define MB2_TAG_MMAP 6u
+#define MB2_TAG_ACPI_OLD 14u
+#define MB2_TAG_ACPI_NEW 15u
 
 static uint8_t info[INFO_CAPACITY] __attribute__((aligned(8)));
 static uint8_t storage[PROS_GRUB_BOOT_V1_STORAGE_SIZE] __attribute__((aligned(8)));
@@ -45,6 +47,34 @@ static uint32_t append_module(uint32_t cursor, uint32_t start,
         info[cursor + 16u + i] = (uint8_t)command[i];
     info[cursor + 16u + length] = 0u;
     return align8(cursor + size);
+}
+
+static uint32_t append_rsdp(uint32_t cursor, uint32_t tag_type,
+                            uint32_t revision)
+{
+    uint32_t payload_size = revision == 0u ? 20u : 36u;
+    uint32_t tag_size = 8u + payload_size;
+    uint8_t *rsdp = info + cursor + 8u;
+    put32(info + cursor, tag_type);
+    put32(info + cursor + 4u, tag_size);
+    for (uint32_t i = 0u; i < payload_size; ++i)
+        rsdp[i] = 0u;
+    rsdp[0] = 'R'; rsdp[1] = 'S'; rsdp[2] = 'D'; rsdp[3] = ' ';
+    rsdp[4] = 'P'; rsdp[5] = 'T'; rsdp[6] = 'R'; rsdp[7] = ' ';
+    rsdp[15] = (uint8_t)revision;
+    if (revision != 0u)
+        put32(rsdp + 20u, payload_size);
+    uint8_t sum = 0u;
+    for (uint32_t i = 0u; i < 20u; ++i)
+        sum = (uint8_t)(sum + rsdp[i]);
+    rsdp[8] = (uint8_t)(0u - sum);
+    if (revision != 0u) {
+        sum = 0u;
+        for (uint32_t i = 0u; i < payload_size; ++i)
+            sum = (uint8_t)(sum + rsdp[i]);
+        rsdp[32] = (uint8_t)(0u - sum);
+    }
+    return align8(cursor + tag_size);
 }
 
 static uint32_t make_info(uint32_t module_count, const char *first_command,
@@ -126,6 +156,66 @@ int main(void)
                 module_reserved = 1u;
         }
         CHECK(kernel_reserved && module_reserved);
+    }
+
+    /* Multiboot2 ACPI old/new tags are validated and reserved in the map. */
+    size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
+    {
+        uint32_t cursor = size - 8u;
+        uint32_t tag_end = append_rsdp(cursor, MB2_TAG_ACPI_OLD, 0u);
+        put32(info + tag_end, MB2_TAG_END);
+        put32(info + tag_end + 4u, 8u);
+        tag_end += 8u;
+        put32(info, tag_end);
+        CHECK(build(tag_end, &view) == 0);
+        CHECK(view.header->acpi_rsdp_size == 20u);
+        CHECK(view.header->acpi_rsdp_phys == 0x900000u + cursor + 8u);
+        uint32_t rsdp_reserved = 0u;
+        for (uint32_t i = 0u; i < view.header->mmap_count; ++i) {
+            uint64_t start = view.mmap[i].base;
+            uint64_t end = start + view.mmap[i].length;
+            if (start <= view.header->acpi_rsdp_phys &&
+                end >= view.header->acpi_rsdp_phys + 20u &&
+                view.mmap[i].type != PROSENJIT_BOOT_MEMORY_USABLE)
+                rsdp_reserved = 1u;
+        }
+        CHECK(rsdp_reserved);
+    }
+
+    size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
+    {
+        uint32_t cursor = size - 8u;
+        uint32_t tag_end = append_rsdp(cursor, MB2_TAG_ACPI_NEW, 2u);
+        put32(info + tag_end, MB2_TAG_END);
+        put32(info + tag_end + 4u, 8u);
+        tag_end += 8u;
+        put32(info, tag_end);
+        CHECK(build(tag_end, &view) == 0);
+        CHECK(view.header->acpi_rsdp_size == 36u);
+        CHECK(view.header->acpi_rsdp_phys == 0x900000u + cursor + 8u);
+    }
+
+    size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
+    {
+        uint32_t cursor = size - 8u;
+        uint32_t tag_end = append_rsdp(cursor, MB2_TAG_ACPI_OLD, 0u);
+        info[cursor + 8u + 10u] ^= 1u;
+        put32(info + tag_end, MB2_TAG_END);
+        put32(info + tag_end + 4u, 8u);
+        tag_end += 8u;
+        put32(info, tag_end);
+        CHECK(build(tag_end, &view) != 0);
+    }
+    size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
+    {
+        uint32_t cursor = size - 8u;
+        uint32_t tag_end = append_rsdp(cursor, MB2_TAG_ACPI_OLD, 0u);
+        tag_end = append_rsdp(tag_end, MB2_TAG_ACPI_NEW, 2u);
+        put32(info + tag_end, MB2_TAG_END);
+        put32(info + tag_end + 4u, 8u);
+        tag_end += 8u;
+        put32(info, tag_end);
+        CHECK(build(tag_end, &view) != 0);
     }
 
     /* No module is a valid handoff and preserves the zeroed module fields. */
