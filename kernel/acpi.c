@@ -83,8 +83,8 @@ static int parse_override(struct pros_acpi_madt *madt,
     struct pros_acpi_interrupt_override item;
     if (!valid_override_flags(read_u16(entry + 8)))
         return PROS_ACPI_EFORMAT;
-    item.bus = entry[4];
-    item.source = entry[5];
+    item.bus = entry[2];
+    item.source = entry[3];
     item.gsi = read_u32(entry + 4);
     item.flags = read_u16(entry + 8);
     for (uint32_t i = 0; i < madt->override_count; ++i) {
@@ -107,10 +107,12 @@ int pros_acpi_parse_madt(const void *table, uint32_t available,
     uint32_t length;
     uint8_t checksum = 0u;
 
-    if (!table || !out)
+    if (!out)
         return PROS_ACPI_EINVAL;
     for (uint32_t i = 0; i < sizeof(*out); ++i)
         ((uint8_t *)out)[i] = 0u;
+    if (!table)
+        return PROS_ACPI_EINVAL;
 
     if (available < ACPI_MADT_FIXED_SIZE)
         return PROS_ACPI_EBOUNDS;
