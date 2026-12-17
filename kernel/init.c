@@ -236,8 +236,11 @@ int pros_init_start(struct pros_vfs_mount *mount,
     if (process->exec_authorized != 1u)
         return PROS_INIT_ESECURITY;
 
-    if (thread_init_user(thread, process, tid) != 0)
+    if (thread_init_user(thread, process, tid) != 0) {
+        /* A failed first-thread construction must not leave launch authority reusable. */
+        process->exec_authorized = 0u;
         return PROS_INIT_EIO;
+    }
     if (thread_enqueue(thread) != 0) {
         if (thread_set_state(thread, PROS_THREAD_DEAD) != 0 ||
             thread_reap_process(process) != 0)
