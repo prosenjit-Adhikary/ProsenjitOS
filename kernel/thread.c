@@ -1161,8 +1161,7 @@ static int thread_user_launch_frame_selftest(struct pros_process *process) {
     int code_mapped = 0, stack_mapped = 0, registered = 0;
     int queued = 0, result = -1;
 
-    if (!process || probe.registry_next || probe.kernel_stack_base ||
-         )
+    if (!process || probe.registry_next || probe.kernel_stack_base)
         return -1;
     old_entry = process->user_entry;
     old_stack = process->user_stack_top;
