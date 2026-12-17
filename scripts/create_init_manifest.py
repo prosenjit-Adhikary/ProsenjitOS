@@ -1,86 +1,170 @@
 #!/usr/bin/env python3
 """Create and locally verify a ProsenjitOS v1 Ed25519 /init manifest."""
 from __future__ import annotations
-import argparse, hashlib, os, struct, subprocess, tempfile
+
+import argparse
+import hashlib
+import os
+import struct
+import subprocess
+import tempfile
 from pathlib import Path
 
-MAGIC=b"PROSINIT"
-PREFIX=96
-TOTAL=160
-MAX_IMAGE=64*1024*1024
-DOMAIN=b"ProsenjitOS:init-manifest:v1\0"
+MAGIC = b"PROSINIT"
+PREFIX_BYTES = 96
+MANIFEST_BYTES = 160
+MAX_IMAGE_BYTES = 64 * 1024 * 1024
+DOMAIN = b"ProsenjitOS:init-manifest:v1\0"
+ED25519_SPKI_PREFIX = bytes.fromhex("302a300506032b6570032100")
 
-def openssl(*args):
+
+def openssl(*args: str) -> None:
     try:
-        subprocess.run(["openssl",*args],check=True,stdin=subprocess.DEVNULL,
-                       stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+        subprocess.run(
+            ["openssl", *args],
+            check=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
     except FileNotFoundError as exc:
         raise ValueError("OpenSSL was not found") from exc
     except subprocess.CalledProcessError as exc:
-        detail=exc.stderr.decode("utf-8",errors="replace").strip()
-        raise ValueError("OpenSSL failed"+(": "+detail if detail else "")) from exc
+        detail = exc.stderr.decode("utf-8", errors="replace").strip()
+        raise ValueError("OpenSSL failed" + (": " + detail if detail else "")) from exc
 
-def make_prefix(image,key_id,major,minor,sequence):
-    if not image or len(image)>MAX_IMAGE: raise ValueError("image must be 1 byte to 64 MiB")
-    if len(key_id)!=16 or not any(key_id): raise ValueError("key ID must be 16 nonzero bytes")
-    if not 1<=major<=0xffffffff: raise ValueError("ABI major must be nonzero uint32")
-    if not 0<=minor<=0xffffffff: raise ValueError("ABI minor must be uint32")
-    if not 1<=sequence<=0xffffffffffffffff: raise ValueError("release sequence must be nonzero uint64")
-    p=bytearray(PREFIX); p[:8]=MAGIC
-    struct.pack_into("<HHIHH",p,8,1,TOTAL,TOTAL,1,0)
-    struct.pack_into("<QIIQ",p,20,len(image),major,minor,sequence)
-    p[44:60]=key_id; p[60:92]=hashlib.sha256(image).digest()
-    return bytes(p)
 
-def main():
-    ap=argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--image",required=True)
-    ap.add_argument("--private-key",required=True,help="offline owner-controlled Ed25519 PEM key")
-    ap.add_argument("--key-id",required=True,help="32 hex characters (16 bytes)")
-    ap.add_argument("--release-sequence",required=True,type=int)
-    ap.add_argument("--abi-major",type=int,default=1)
-    ap.add_argument("--abi-minor",type=int,default=0)
-    ap.add_argument("--output",default="init.manifest")
-    ap.add_argument("--force",action="store_true")
-    a=ap.parse_args()
+def make_prefix(image: bytes, key_id: bytes, major: int,
+                minor: int, sequence: int) -> bytes:
+    if not image or len(image) > MAX_IMAGE_BYTES:
+        raise ValueError("image must be 1 byte to 64 MiB")
+    if len(key_id) != 16 or not any(key_id):
+        raise ValueError("key ID must be 16 nonzero bytes")
+    if not 1 <= major <= 0xFFFFFFFF:
+        raise ValueError("ABI major must be nonzero uint32")
+    if not 0 <= minor <= 0xFFFFFFFF:
+        raise ValueError("ABI minor must be uint32")
+    if not 1 <= sequence <= 0xFFFFFFFFFFFFFFFF:
+        raise ValueError("release sequence must be nonzero uint64")
+
+    prefix = bytearray(PREFIX_BYTES)
+    prefix[:8] = MAGIC
+    struct.pack_into("<HHIHH", prefix, 8, 1, MANIFEST_BYTES,
+                     MANIFEST_BYTES, 1, 0)
+    struct.pack_into("<QIIQ", prefix, 20, len(image), major, minor, sequence)
+    prefix[44:60] = key_id
+    prefix[60:92] = hashlib.sha256(image).digest()
+    return bytes(prefix)
+
+
+def publish_manifest(output: Path, manifest: bytes, force: bool) -> None:
+    """Publish atomically without clobbering another writer's output."""
+    fd, temporary_name = tempfile.mkstemp(
+        prefix=output.name + ".", suffix=".tmp", dir=str(output.parent)
+    )
+    temporary = Path(temporary_name)
     try:
-        image=Path(a.image).read_bytes(); key=Path(a.private_key)
-        if not key.is_file(): raise ValueError("private key file does not exist")
-        key_id=bytes.fromhex(a.key_id)
-        prefix=make_prefix(image,key_id,a.abi_major,a.abi_minor,a.release_sequence)
-        out=Path(a.output); out.parent.mkdir(parents=True,exist_ok=True)
-        if out.exists() and not a.force: raise ValueError("output exists; use --force to replace")
-        with tempfile.TemporaryDirectory(prefix="pros-init-sign-") as td:
-            d=Path(td); msg=d/"message"; sig=d/"signature"; pub=d/"public.pem"; der=d/"public.der"
-            msg.write_bytes(DOMAIN+prefix)
-            openssl("pkeyutl","-sign","-rawin","-inkey",str(key),"-in",str(msg),"-out",str(sig))
-            signature=sig.read_bytes()
-            if len(signature)!=64: raise ValueError("key did not produce a 64-byte Ed25519 signature")
-            openssl("pkey","-in",str(key),"-pubout","-out",str(pub))
-            openssl("pkey","-in",str(key),"-pubout","-outform","DER","-out",str(der))
-            public_der=der.read_bytes()
-            if len(public_der)<32: raise ValueError("cannot extract Ed25519 public key")
-            openssl("pkeyutl","-verify","-rawin","-pubin","-inkey",str(pub),
-                    "-in",str(msg),"-sigfile",str(sig))
-            manifest=prefix+signature
-            if len(manifest)!=TOTAL: raise ValueError("internal manifest length invariant failed")
-            tmp=out.with_name(out.name+".tmp")
-            try:
-                with tmp.open("xb") as f:
-                    f.write(manifest); f.flush(); os.fsync(f.fileno())
-                if out.exists() and not a.force: raise ValueError("output appeared during signing")
-                os.replace(tmp,out)
-            finally:
-                try: tmp.unlink()
-                except FileNotFoundError: pass
-        print("Created and locally verified 160-byte init.manifest: "+str(out))
-        print("Image SHA-256: "+hashlib.sha256(image).hexdigest())
-        print("Key ID: "+key_id.hex())
-        print("Ed25519 public key (raw 32-byte hex): "+public_der[-32:].hex())
-        print("Keep the private key offline; only public key and key ID may be provisioned.")
-    except (OSError,ValueError) as exc:
-        ap.error(str(exc))
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(manifest)
+            stream.flush()
+            os.fsync(stream.fileno())
+
+        if force:
+            os.replace(temporary, output)
+        else:
+            # A same-filesystem hard link is an atomic no-replace publish:
+            # it fails with EEXIST if another process created output meanwhile.
+            os.link(temporary, output)
+            temporary.unlink()
+
+        directory_fd = os.open(
+            str(output.parent),
+            os.O_RDONLY | getattr(os, "O_DIRECTORY", 0),
+        )
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    finally:
+        # This path is unique to this invocation; never remove a caller-owned
+        # fixed-name .tmp file when exclusive creation or publication fails.
+        try:
+            temporary.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def create(args: argparse.Namespace) -> None:
+    image = Path(args.image).read_bytes()
+    key = Path(args.private_key)
+    if not key.is_file():
+        raise ValueError("private key file does not exist")
+    key_id = bytes.fromhex(args.key_id)
+    prefix = make_prefix(image, key_id, args.abi_major,
+                         args.abi_minor, args.release_sequence)
+
+    output = Path(args.output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    if output.exists() and not args.force:
+        raise ValueError("output exists; use --force to replace")
+
+    with tempfile.TemporaryDirectory(prefix="pros-init-sign-") as directory:
+        work = Path(directory)
+        message_file = work / "message"
+        signature_file = work / "signature"
+        public_pem_file = work / "public.pem"
+        public_der_file = work / "public.der"
+        message_file.write_bytes(DOMAIN + prefix)
+
+        openssl("pkeyutl", "-sign", "-rawin", "-inkey", str(key),
+                "-in", str(message_file), "-out", str(signature_file))
+        signature = signature_file.read_bytes()
+        if len(signature) != 64:
+            raise ValueError("key did not produce a 64-byte Ed25519 signature")
+
+        openssl("pkey", "-in", str(key), "-pubout", "-out", str(public_pem_file))
+        openssl("pkey", "-in", str(key), "-pubout", "-outform", "DER",
+                "-out", str(public_der_file))
+        public_der = public_der_file.read_bytes()
+        if len(public_der) != len(ED25519_SPKI_PREFIX) + 32 or not public_der.startswith(ED25519_SPKI_PREFIX):
+            raise ValueError("private key is not an Ed25519 key")
+        public_raw = public_der[len(ED25519_SPKI_PREFIX):]
+
+        openssl("pkeyutl", "-verify", "-rawin", "-pubin", "-inkey",
+                str(public_pem_file), "-in", str(message_file),
+                "-sigfile", str(signature_file))
+
+        manifest = prefix + signature
+        if len(manifest) != MANIFEST_BYTES:
+            raise ValueError("internal manifest length invariant failed")
+        publish_manifest(output, manifest, args.force)
+
+    print("Created and locally verified 160-byte init.manifest: " + str(output))
+    print("Image SHA-256: " + hashlib.sha256(image).hexdigest())
+    print("Key ID: " + key_id.hex())
+    print("Ed25519 public key (raw 32-byte hex): " + public_raw.hex())
+    print("Keep the private key offline; only public key and key ID may be provisioned.")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--image", required=True)
+    parser.add_argument("--private-key", required=True,
+                        help="offline owner-controlled Ed25519 PEM key")
+    parser.add_argument("--key-id", required=True,
+                        help="32 hex characters (16 bytes)")
+    parser.add_argument("--release-sequence", required=True, type=int)
+    parser.add_argument("--abi-major", type=int, default=1)
+    parser.add_argument("--abi-minor", type=int, default=0)
+    parser.add_argument("--output", default="init.manifest")
+    parser.add_argument("--force", action="store_true")
+    args = parser.parse_args()
+    try:
+        create(args)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
     return 0
 
-if __name__=="__main__":
+
+if __name__ == "__main__":
     raise SystemExit(main())
