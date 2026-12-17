@@ -336,7 +336,7 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
                 rsdp_size = declared_size;
             }
             rsdp_bytes = tag + 8u;
-            if (!rsdp_storage || rsdp_storage_capacity < rsdp_size)
+            if (rsdp_storage && rsdp_storage_capacity < rsdp_size)
                 return -5;
         } else if (type == MB2_TAG_MODULE) {
             uint32_t module_type, module_flags;
@@ -383,7 +383,6 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
     }
     if (rsdp_size) {
         uint64_t rsdp_end;
-        rsdp_phys = rsdp_storage_phys;
         if (rsdp_storage && rsdp_storage_capacity < rsdp_size)
             return -7;
         if (range_normalize(reserved, &reserved_count) != 0 ||
@@ -393,6 +392,7 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
                               physical_limit, &rsdp_phys) != 0 ||
             !add_u64(rsdp_phys, rsdp_size, &rsdp_end))
             return -7;
+        (void)rsdp_end;
     }
 
     if (range_append(reserved, &reserved_count,

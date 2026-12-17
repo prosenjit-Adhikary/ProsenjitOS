@@ -172,6 +172,8 @@ int main(void)
         CHECK(build(tag_end, &view) == 0);
         CHECK(view.header->acpi_rsdp_size == 20u);
         CHECK(view.header->acpi_rsdp_phys == 0x200000u);
+        CHECK(rsdp_storage[0] == 'R' && rsdp_storage[1] == 'S' &&
+              rsdp_storage[2] == 'D' && rsdp_storage[19] == 0u);
         uint32_t rsdp_reserved = 0u;
         for (uint32_t i = 0u; i < view.header->mmap_count; ++i) {
             uint64_t start = view.mmap[i].base;
@@ -203,6 +205,8 @@ int main(void)
                                    rsdp_storage, sizeof(rsdp_storage),
                                    1ULL << 30, &view) == 0);
         CHECK(view.header->acpi_rsdp_phys == 0x200000u);
+        CHECK(rsdp_storage[0] == 'R' && rsdp_storage[1] == 'S' &&
+              rsdp_storage[2] == 'D' && rsdp_storage[19] == 0u);
         uint32_t covered_by_kernel_reservation = 0u;
         for (uint32_t i = 0u; i < view.header->mmap_count; ++i) {
             uint64_t start = view.mmap[i].base;
@@ -226,6 +230,8 @@ int main(void)
         CHECK(build(tag_end, &view) == 0);
         CHECK(view.header->acpi_rsdp_size == 36u);
         CHECK(view.header->acpi_rsdp_phys == 0x200000u);
+        CHECK(rsdp_storage[0] == 'R' && rsdp_storage[1] == 'S' &&
+              rsdp_storage[2] == 'D' && rsdp_storage[19] == 0u);
     }
 
     size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
