@@ -30,6 +30,13 @@ static void pic_io_wait(void) {
 
 int pic_init_for_timer(void) {
     /*
+     * Mask both controllers before changing vector offsets or wiring.
+     * Only PIT IRQ0 is unmasked after the complete ICW sequence.
+     */
+    pic_out8(0x21, 0xFFu);
+    pic_out8(0xA1, 0xFFu);
+
+    /*
      * Remap the 8259 PIC so hardware IRQ vectors do not overlap CPU
      * exceptions. Keep every IRQ masked except IRQ0 until a driver enables it.
      */
