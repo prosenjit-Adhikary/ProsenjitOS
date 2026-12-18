@@ -339,7 +339,7 @@ int main(void)
             pros_input_submit_key(0x1Eu, 1u, 706u) != PROS_INPUT_OK ||
             pros_input_read_text(&consumer, text, 1u, &count) != PROS_INPUT_OK ||
             count != 1u || text[0] != (uint32_t)'a') {
-            fputs("text consumer Caps Lock edge/modifier ordering failed\\n", stderr);
+            fputs("text consumer Caps Lock edge/modifier ordering failed\n", stderr);
             return 1;
         }
     }
