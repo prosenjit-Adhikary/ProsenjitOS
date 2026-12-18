@@ -3219,6 +3219,113 @@ int pros_xhci_configure_hid_interrupt_endpoint(
 
 
 /*
+ * Arm one interrupt-IN report TD. The endpoint ring and report buffer stay
+ * pinned for the lifetime of the configured device slot.
+ */
+int pros_xhci_submit_hid_keyboard_report(
+    struct pros_xhci_controller *controller,
+    struct pros_xhci_dma_resources *resources)
+{
+    struct pros_xhci_device_slot *slot;
+    uint64_t doorbell_offset;
+    volatile uint8_t *bar;
+    uint64_t trb_address;
+    int rc;
+
+    if (!controller || !resources || !controller->initialized ||
+        !controller->reset_complete || !controller->bar.virtual_address ||
+        !resources->initialized || !resources->hardware_referenced ||
+        !resources->device_slot.initialized ||
+        !resources->device_slot.hid_endpoint_configured ||
+        !resources->device_slot.hid_ring_allocated ||
+        !resources->device_slot.hid_in_ring.initialized ||
+        !resources->device_slot.hid_report_dma.virtual_address ||
+        resources->device_slot.hid_report_dma.size <
+            PROS_USB_HID_BOOT_REPORT_SIZE ||
+        resources->device_slot.hid_transfer_pending ||
+        resources->device_slot.hid_endpoint_poisoned)
+        return PROS_USB_XHCI_EINVAL;
+    slot = &resources->device_slot;
+    if (slot->hid_dci == 0u || slot->hid_dci > 31u ||
+        slot->slot_id == 0u ||
+        slot->slot_id > controller->capabilities.max_slots ||
+        slot->hid_in_ring.outstanding_count != 0u)
+        return PROS_USB_XHCI_EINVAL;
+
+    doorbell_offset = (uint64_t)controller->capabilities.doorbell_offset +
+                      (uint64_t)slot->slot_id * 4u;
+    if (!xhci_range_valid(doorbell_offset, 4u, controller->bar.size) ||
+        (doorbell_offset & 3u) != 0u ||
+        (controller->bar.virtual_address & 3u) != 0u)
+        return PROS_USB_XHCI_EBOUNDS;
+
+    {
+        uint8_t *report = (uint8_t *)slot->hid_report_dma.virtual_address;
+        for (uint32_t i = 0u; i < PROS_USB_HID_BOOT_REPORT_SIZE; ++i)
+            report[i] = 0u;
+    }
+    rc = pros_xhci_transfer_ring_enqueue_normal(
+        &slot->hid_in_ring, &slot->hid_report_dma,
+        PROS_USB_HID_BOOT_REPORT_SIZE, &trb_address);
+    if (rc != PROS_XHCI_RING_OK)
+        return PROS_USB_XHCI_EIO;
+    (void)trb_address;
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    bar = (volatile uint8_t *)(uintptr_t)controller->bar.virtual_address;
+    xhci_write32(bar, (uint32_t)doorbell_offset, slot->hid_dci);
+    slot->hid_transfer_pending = 1u;
+    return PROS_USB_XHCI_OK;
+}
+
+/*
+ * Consume at most one owned transfer event. On successful completion the
+ * caller receives the raw 8-byte Boot Protocol report and may publish it to
+ * the canonical input queue. A new TD is armed explicitly after consumption.
+ */
+int pros_xhci_poll_hid_keyboard_report(
+    struct pros_xhci_controller *controller,
+    struct pros_xhci_dma_resources *resources,
+    uint16_t interrupter, uint32_t max_events,
+    uint32_t *processed, uint8_t report[8])
+{
+    struct pros_xhci_device_slot *slot;
+    uint8_t completion_code = 0u;
+    uint32_t count = 0u;
+    int rc;
+
+    if (!controller || !resources || !processed || !report ||
+        !resources->device_slot.hid_transfer_pending)
+        return PROS_USB_XHCI_EINVAL;
+    *processed = 0u;
+    slot = &resources->device_slot;
+    rc = pros_xhci_poll_transfer_events(
+        controller, resources, &slot->hid_in_ring, interrupter,
+        slot->slot_id, slot->hid_dci, max_events, &count, &completion_code);
+    if (rc != PROS_USB_XHCI_OK)
+        return rc;
+    *processed = count;
+    if (count == 0u)
+        return PROS_USB_XHCI_OK;
+    if (count != 1u || completion_code != 1u ||
+        !slot->hid_report_dma.virtual_address ||
+        slot->hid_report_dma.size < PROS_USB_HID_BOOT_REPORT_SIZE) {
+        slot->hid_transfer_pending = 0u;
+        slot->hid_endpoint_poisoned = 1u;
+        return PROS_USB_XHCI_EIO;
+    }
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    {
+        const uint8_t *source =
+            (const uint8_t *)slot->hid_report_dma.virtual_address;
+        for (uint32_t i = 0u; i < PROS_USB_HID_BOOT_REPORT_SIZE; ++i)
+            report[i] = source[i];
+    }
+    slot->hid_transfer_pending = 0u;
+    return PROS_USB_XHCI_OK;
+}
+
+
+/*
  * Configure the selected BOT bulk IN/OUT endpoints in one atomic
  * Configure Endpoint command. The slot and EP0 contexts are copied from the
  * live output context; only the new endpoint contexts are added.
