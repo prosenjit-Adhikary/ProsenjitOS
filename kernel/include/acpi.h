@@ -179,6 +179,7 @@ int pros_acpi_lapic_read_metadata(
 #define PROS_ACPI_LAPIC_EIO -4
 #define PROS_ACPI_LAPIC_EFORMAT -5
 #define PROS_ACPI_LAPIC_MMIO_WINDOW_SIZE 0x400u
+#define PROS_ACPI_LAPIC_REG_EOI 0x0B0u
 /* Leaves the local APIC software-disabled with every implemented LVT masked.
  * Caller must verify CPUID and IA32_APIC_BASE xAPIC mode/base, and quiesce
  * legacy PIC delivery first: masking LINT0 can disable virtual-wire ExtINT. */
@@ -186,4 +187,9 @@ int pros_acpi_lapic_prepare_disabled(
     uint64_t physical_address,
     const struct pros_acpi_ioapic_mmio_ops *ops,
     const struct pros_acpi_lapic_metadata *metadata);
+
+/* Acknowledge one xAPIC interrupt through an already-mapped, uncached LAPIC
+ * MMIO window. The caller owns mapping lifetime and must call only after a
+ * valid APIC vector has been dispatched; EOI is write-only (no readback). */
+int pros_acpi_lapic_write_eoi(volatile uint32_t *registers);
 #endif
