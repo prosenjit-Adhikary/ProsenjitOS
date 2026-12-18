@@ -1,5 +1,18 @@
 #include "pic.h"
 
+#ifdef PROSENJIT_HOST_TEST
+/* Host tests inject port reads/writes to verify the actual EOI sequence. */
+extern void pic_test_out8(uint16_t port, uint8_t value);
+extern uint8_t pic_test_in8(uint16_t port);
+static inline void pic_out8(uint16_t port, uint8_t value)
+{
+    pic_test_out8(port, value);
+}
+static inline uint8_t pic_in8(uint16_t port)
+{
+    return pic_test_in8(port);
+}
+#else
 static inline void pic_out8(uint16_t port, uint8_t value) {
     __asm__ volatile ("outb %0, %1" : : "a"(value), "Nd"(port));
 }
@@ -9,6 +22,7 @@ static inline uint8_t pic_in8(uint16_t port) {
     __asm__ volatile ("inb %1, %0" : "=a"(value) : "Nd"(port));
     return value;
 }
+#endif
 
 static void pic_io_wait(void) {
     pic_out8(0x80, 0);
