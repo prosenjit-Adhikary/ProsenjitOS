@@ -90,6 +90,25 @@ int pros_acpi_resolve_isa_irq(const struct pros_acpi_madt *madt,
                               uint8_t irq,
                               struct pros_acpi_isa_irq_route *out);
 
+#define PROS_ACPI_GSI_ENOTFOUND -3
+
+struct pros_acpi_gsi_route {
+    uint32_t gsi;
+    uint16_t pin;
+    uint8_t ioapic_index;
+};
+
+/*
+ * Resolve a GSI using the maximum-redirection-entry values read from each
+ * MADT IOAPIC's version register. The supplied array is in MADT IOAPIC order.
+ * All ranges are checked for overflow and overlap before any route is returned.
+ * This is metadata validation only; it does not map or program IOAPIC MMIO.
+ */
+int pros_acpi_resolve_gsi(const struct pros_acpi_madt *madt,
+                          const uint8_t *max_redirection_entries,
+                          uint32_t entry_count, uint32_t gsi,
+                          struct pros_acpi_gsi_route *out);
+
 /*
  * Parse an ACPI MADT (APIC) table from a bounded firmware-owned byte range.
  * The parser validates the SDT checksum, every variable-length record,

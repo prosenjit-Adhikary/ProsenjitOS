@@ -2280,3 +2280,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Added the new source to the kernel build and focused host-test stage. Updated the USB interrupt-delivery gate document to state exactly what this metadata layer does and does not implement.
 - Standards reference: ACPI Specification 6.6, section 5.2.12.5, Tables 5.25–5.26; https://uefi.org/sites/default/files/resources/ACPI_6.6.pdf .
 - Validation is pending on the new exact commit. No APIC, MSI/MSI-X, xHCI interrupt, physical hardware, or QEMU interrupt-delivery support is claimed.
+
+
+### IOAPIC GSI range validation — 2026-12-18
+
+- Rechecked exact PR #794 head `6f647addb172c37598c86678353cbf10aea547d4`, MADT parser, ISA IRQ resolver, build/link integration, and USB interrupt-delivery gates before implementation; no GSI range resolver existed.
+- Added `pros_acpi_resolve_gsi()`. It consumes the maximum-redirection-entry byte from each IOAPIC version register (ordered like MADT IOAPIC entries), derives inclusive ranges, rejects overflow/overlap/duplicate controller identities, and resolves a GSI to a controller index and pin.
+- Added boundary, adjacency, uncovered-GSI, overlap, overflow, one-pin, duplicate-ID/address, alignment, and invalid-argument host regressions. Integrated the source and test into the build.
+- No MMIO mapping, APIC enablement, redirection programming, PIC transition, or physical interrupt delivery was added. Hardware-derived metadata and a safe MMIO mapping remain prerequisites.
+- Validation pending on the new exact commit.

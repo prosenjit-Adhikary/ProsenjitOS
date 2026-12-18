@@ -95,3 +95,12 @@ worker-notification path is live and verified.
 - MADT parsing now rejects non-ISA override buses and ISA source IRQ values outside 0–15, as required by ACPI.
 - This is routing-metadata preparation only. It does not prove GSI coverage by an I/O APIC, map/program APIC registers, enable local APIC delivery, configure MSI/MSI-X, or enable xHCI interrupts.
 - Focused host tests cover identity mapping, IRQ0-to-GSI2, conforming defaults, explicit flags, reserved bits, duplicate records, malformed source/bus, and output clearing.
+
+
+## Progress — IOAPIC GSI range validation
+
+- Added a pure GSI resolver that accepts the maximum-redirection-entry value read from each IOAPIC version register, in MADT order. It derives inclusive GSI ranges and validates the complete set before resolving a GSI to an IOAPIC index and pin.
+- Rejects overlapping ranges, 32-bit GSI range overflow, duplicate IOAPIC IDs/MMIO addresses, unaligned/zero MMIO addresses, mismatched hardware metadata, and uncovered GSIs.
+- A maximum-redirection-entry value of zero is correctly treated as one pin; 255 is 256 pins.
+- This helper does not read the version register, map MMIO, program redirection entries, enable the local APIC, or switch away from PIC mode. Callers must obtain the metadata from a safely mapped IOAPIC.
+- Host tests cover first/last boundaries, adjacent ranges, gaps, overlaps, overflow, one-entry controllers, duplicate identities, invalid addresses, and fail-closed arguments.
