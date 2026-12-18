@@ -317,6 +317,48 @@ int main(void)
         }
     }
 
+    {
+        struct pros_input_text_consumer consumer;
+        uint32_t text[4], count = 0u;
+
+        /*
+         * Caps Lock is edge-triggered: repeated make events must not toggle
+         * it twice. Modifier transitions and printable keys remain FIFO
+         * ordered even when a read ends between those transitions.
+         */
+        pros_input_init();
+        pros_input_text_consumer_reset(&consumer);
+        if (pros_input_submit_key(0x3Au, 1u, 700u) != PROS_INPUT_OK ||
+            pros_input_submit_key(0x3Au, 1u, 701u) != PROS_INPUT_OK ||
+            pros_input_submit_key(0x3Au, 0u, 702u) != PROS_INPUT_OK ||
+            pros_input_submit_key(0x1Eu, 1u, 703u) != PROS_INPUT_OK ||
+            pros_input_read_text(&consumer, text, 1u, &count) != PROS_INPUT_OK ||
+            count != 1u || text[0] != (uint32_t)'A' ||
+            pros_input_submit_key(0x2Au, 1u, 704u) != PROS_INPUT_OK ||
+            pros_input_submit_key(0x1Eu, 1u, 705u) != PROS_INPUT_OK ||
+            pros_input_read_text(&consumer, text, 1u, &count) != PROS_INPUT_OK ||
+            count != 1u || text[0] != (uint32_t)'a') {
+            fputs("text consumer Caps Lock edge/modifier ordering failed\\n", stderr);
+            return 1;
+        }
+    }
+
+    {
+        struct pros_input_text_consumer consumer;
+        uint32_t text[2], count = 0u;
+
+        /* Ctrl+C is emitted as a control code, never as printable 'c'. */
+        pros_input_init();
+        pros_input_text_consumer_reset(&consumer);
+        if (pros_input_submit_key(0x1Du, 1u, 710u) != PROS_INPUT_OK ||
+            pros_input_submit_key(0x2Eu, 1u, 711u) != PROS_INPUT_OK ||
+            pros_input_read_text(&consumer, text, 2u, &count) != PROS_INPUT_OK ||
+            count != 1u || text[0] != 3u) {
+            fputs("text consumer Ctrl+C control-code mapping failed\\n", stderr);
+            return 1;
+        }
+    }
+
     puts("native input decoder/queue tests passed");
     return 0;
 }
