@@ -109,6 +109,37 @@ int main(void)
                 return 1;
             }
         }
+        /* Detach/release-all must also resume after a partial queue commit. */
+        {
+            struct pros_input_event full[PROS_INPUT_QUEUE_CAPACITY];
+            pros_input_init();
+            if (pros_usb_hid_submit_boot_report(pressed, sizeof(pressed), 400u) !=
+                    PROS_USB_HID_OK ||
+                pros_input_read_events(events, 4u, &count) != PROS_INPUT_OK ||
+                count != 2u) {
+                fputs("USB HID release-all fixture could not establish held keys\\n", stderr);
+                return 1;
+            }
+            for (uint32_t i = 0u; i + 1u < PROS_INPUT_QUEUE_CAPACITY; ++i) {
+                if (pros_input_submit_key(0x1Eu, 1u, i) != PROS_INPUT_OK) {
+                    fputs("USB HID release-all fixture could not fill input queue\\n", stderr);
+                    return 1;
+                }
+            }
+            if (pros_input_usb_hid_release_all(401u) != PROS_INPUT_ENOSPC ||
+                pros_input_read_events(full, PROS_INPUT_QUEUE_CAPACITY, &count) !=
+                    PROS_INPUT_OK ||
+                count != PROS_INPUT_QUEUE_CAPACITY ||
+                full[count - 1u].value0 != 0x2Au ||
+                full[count - 1u].flags != PROS_INPUT_FLAG_RELEASE ||
+                pros_input_usb_hid_release_all(402u) != PROS_INPUT_OK ||
+                pros_input_read_events(events, 4u, &count) != PROS_INPUT_OK ||
+                count != 1u || events[0].value0 != 0x1Eu ||
+                events[0].flags != PROS_INPUT_FLAG_RELEASE) {
+                fputs("USB HID release-all queue-pressure retry duplicated or lost a release\\n", stderr);
+                return 1;
+            }
+        }
     }
     puts("USB HID descriptor/decode/input-queue/queue-pressure tests passed");
     return 0;
