@@ -2,11 +2,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-struct mock { uint32_t regs[16]; unsigned reserved_calls,map_calls,unmap_calls; uint64_t expected_map,expected_unmap; int reserved,fail_map; };
+struct mock { uint32_t regs[256]; unsigned reserved_calls,map_calls,unmap_calls,write_calls; uint8_t write_index[16]; uint32_t write_value[16]; uint64_t expected_map,expected_unmap; int reserved,fail_map,fail_write; };
 static void req(int ok,const char *s){if(!ok){fprintf(stderr,"IOAPIC MMIO test: %s\n",s);exit(1);}}
 static int reserve(void *p,uint64_t a,uint64_t n){struct mock*m=p;(void)a;req(n==PROS_ACPI_IOAPIC_MMIO_PAGE_SIZE,"reserved check did not cover complete MMIO page");m->reserved_calls++;return m->reserved;}
 static int map(void*p,uint64_t a,uint64_t n,volatile uint32_t **r){struct mock*m=p;(void)a;req(m->expected_map==0||n==m->expected_map,"wrong mapped register window");m->map_calls++;if(m->fail_map)return -1;*r=m->regs;return 0;}
 static void unmap(void*p,volatile uint32_t*r,uint64_t n){struct mock*m=p;m->unmap_calls++;req(r==m->regs&&(m->expected_unmap==0||n==m->expected_unmap),"wrong unmap");}
+static int read_reg(void*p,volatile uint32_t*r,uint8_t index,uint32_t*v){struct mock*m=p;req(r==m->regs&&v!=NULL,"bad indirect read");*v=m->regs[index];return 0;}
+static int write_reg(void*p,volatile uint32_t*r,uint8_t index,uint32_t v){struct mock*m=p;req(r==m->regs,"bad indirect write");m->write_calls++;if(m->write_calls<=16u){m->write_index[m->write_calls-1u]=index;m->write_value[m->write_calls-1u]=v;}if(m->fail_write==(int)m->write_calls)return -1;m->regs[index]=v;return 0;}
+
 int main(void){
  struct pros_acpi_ioapic io={.id=1,.address=0xFEC00000u,.gsi_base=0};
  struct mock m; struct pros_acpi_ioapic_mmio_ops o; uint32_t v;
@@ -63,6 +66,54 @@ int main(void){
       PROS_ACPI_LAPIC_EMAP&&m.unmap_calls==0u,"LAPIC map failure");
   req(pros_acpi_lapic_read_metadata(0xFEE00001u,&o,&meta)==
       PROS_ACPI_LAPIC_EINVAL,"unaligned LAPIC rejected");
+ }
+
+ {
+  struct pros_acpi_gsi_route route={.gsi=5u,.pin=5u,.ioapic_index=0u};
+  memset(&m,0,sizeof(m));m.reserved=1;m.expected_map=0x20u;m.expected_unmap=0x20u;
+  m.regs[1]=0x00170011u;m.regs[0x1Au]=0x55u;
+  o.context=&m;o.read_register=read_reg;o.write_register=write_reg;
+  req(pros_acpi_ioapic_program_redirection(&io,&route,&o,0x40u,2u,1u,0u,1u)==
+      PROS_ACPI_IOAPIC_OK,"masked-first IOAPIC route programming failed");
+  req(m.regs[0x1Au]==0x00012040u&&m.regs[0x1Bu]==0x02000000u,
+      "masked route low/high dwords incorrect");
+  req(m.write_calls==3u&&m.write_index[0]==0x1Au&&
+      m.write_index[1]==0x1Bu&&m.write_index[2]==0x1Au,
+      "route was not masked before destination/vector programming");
+  req(m.unmap_calls==1u,"successful route mapping leaked");
+
+  memset(&m,0,sizeof(m));m.reserved=1;m.regs[1]=0x00170011u;
+  o.context=&m;
+  req(pros_acpi_ioapic_program_redirection(&io,&route,&o,0x51u,0xA5u,1u,1u,0u)==
+      PROS_ACPI_IOAPIC_OK,"verified IOAPIC unmask failed");
+  req(m.regs[0x1Au]==0x0000A051u&&m.regs[0x1Bu]==0xA5000000u&&
+      m.write_calls==4u&&m.write_value[2]==0x0001A051u&&
+      m.write_value[3]==0x0000A051u,
+      "route was unmasked before masked readback verification");
+
+  memset(&m,0,sizeof(m));m.reserved=1;m.regs[1]=0x00170011u;
+  m.fail_write=2;o.context=&m;
+  req(pros_acpi_ioapic_program_redirection(&io,&route,&o,0x40u,2u,0u,0u,0u)==
+      PROS_ACPI_IOAPIC_EIO,"destination write failure not reported");
+  req((m.regs[0x1Au]&PROS_ACPI_IOAPIC_REDIR_MASKED)!=0u&&
+      m.unmap_calls==1u,"failed route was not left masked/unmapped");
+
+  memset(&m,0,sizeof(m));m.reserved=1;m.regs[1]=0x00170011u;
+  o.context=&m;route.pin=24u;route.gsi=24u;
+  req(pros_acpi_ioapic_program_redirection(&io,&route,&o,0x40u,2u,0u,0u,1u)==
+      PROS_ACPI_IOAPIC_EFORMAT,"out-of-range IOAPIC pin accepted");
+  req(m.map_calls==1u&&m.unmap_calls==1u,"out-of-range route mapping lifetime");
+  route.pin=5u;route.gsi=6u;
+  req(pros_acpi_ioapic_program_redirection(&io,&route,&o,0x40u,2u,0u,0u,1u)==
+      PROS_ACPI_IOAPIC_EINVAL,"mismatched GSI/pin accepted");
+  req(m.map_calls==1u,"invalid route mapped hardware");
+
+  memset(&m,0,sizeof(m));m.reserved=1;m.regs[1]=0x01000011u;
+  o.context=&m;route.gsi=5u;
+  req(pros_acpi_ioapic_program_redirection(&io,&route,&o,0x40u,2u,0u,0u,1u)==
+      PROS_ACPI_IOAPIC_EFORMAT,"reserved IOAPIC version bits accepted");
+  req(m.write_calls==0u&&m.unmap_calls==1u,
+      "malformed IOAPIC version changed routing state");
  }
  puts("ACPI IOAPIC/LAPIC safe metadata tests passed");return 0;
 }
