@@ -145,6 +145,13 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \
     "$ROOT/tests/usb_hid_test.c" -o "$BUILD/usb_hid_test"
 "$BUILD/usb_hid_test"
 
+# Exercise xHCI transfer/event rings and endpoint-context builders on the host.
+gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \
+    -I"$ROOT/include" -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/usb_xhci_ring.c" "$ROOT/tests/usb_xhci_ring_test.c" \
+    -o "$BUILD/usb_xhci_ring_test"
+"$BUILD/usb_xhci_ring_test"
+
 # Native input decoder and bounded IRQ-to-consumer queue regression.
 gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \
     -I"$ROOT/include" -I"$ROOT/kernel/include" \
