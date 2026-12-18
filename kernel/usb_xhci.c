@@ -3091,9 +3091,6 @@ static int pros_xhci_configure_hid_interrupt_endpoint_unlocked(
         dci = previous_max_dci;
     slot_context[0] = (slot_context[0] & ~(0x1Fu << 27)) | (dci << 27);
     input_control[1] = 1u | (1u << endpoint_id);
-    /* Identify the already-selected USB configuration/interface context. */
-    input_control[2] = (uint32_t)slot->hid_configuration_value |
-                       ((uint32_t)slot->hid_interface_number << 8);
     rc = pros_xhci_build_interrupt_in_endpoint_context(
         endpoint_context, slot->hid_endpoint_in, slot->hid_max_packet_in,
         slot->hid_interval, slot->speed,
