@@ -180,3 +180,163 @@ int pros_acpi_lapic_read_metadata(
     metadata->max_lvt = (uint8_t)((version_register >> 16) & 0xFFu);
     return PROS_ACPI_LAPIC_OK;
 }
+
+
+#define PROS_IOAPIC_REG_VERSION 0x01u
+#define PROS_IOAPIC_REG_REDIR_BASE 0x10u
+#define PROS_IOAPIC_MAX_REDIR_PIN 119u
+#define PROS_IOAPIC_REDIR_LOW_VERIFY_MASK 0x0001AFFFu
+#define PROS_IOAPIC_REDIR_HIGH_VERIFY_MASK 0xFF000000u
+
+static int ioapic_read_indirect(
+    const struct pros_acpi_ioapic_mmio_ops *ops,
+    volatile uint32_t *registers, uint8_t index, uint32_t *value)
+{
+    if (!ops || !ops->read_register || !value)
+        return PROS_ACPI_IOAPIC_EINVAL;
+    *value = 0u;
+    if (ops->read_register(ops->context, registers, index, value) != 0)
+        return PROS_ACPI_IOAPIC_EIO;
+    return PROS_ACPI_IOAPIC_OK;
+}
+
+static int ioapic_write_indirect(
+    const struct pros_acpi_ioapic_mmio_ops *ops,
+    volatile uint32_t *registers, uint8_t index, uint32_t value)
+{
+    if (!ops || !ops->write_register)
+        return PROS_ACPI_IOAPIC_EINVAL;
+    return ops->write_register(ops->context, registers, index, value) == 0
+        ? PROS_ACPI_IOAPIC_OK : PROS_ACPI_IOAPIC_EIO;
+}
+
+int pros_acpi_ioapic_program_redirection(
+    const struct pros_acpi_ioapic *ioapic,
+    const struct pros_acpi_gsi_route *route,
+    const struct pros_acpi_ioapic_mmio_ops *ops,
+    uint8_t vector, uint8_t destination_apic_id,
+    uint8_t active_low, uint8_t level_triggered, uint8_t masked)
+{
+    volatile uint32_t *registers = 0;
+    uint64_t entry = 0u;
+    uint32_t version = 0u, old_low = 0u, observed = 0u;
+    uint32_t high = 0u, low = 0u;
+    uint8_t max_entry = 0u, low_index, high_index;
+    uint8_t touched = 0u;
+    int rc;
+
+    if (!ioapic || !route || !ops || !ops->is_reserved ||
+        !ops->map_uncached || !ops->unmap || !ops->read_register ||
+        !ops->write_register || ioapic->address == 0u ||
+        (ioapic->address & 0xFFFu) != 0u ||
+        route->ioapic_index >= PROS_ACPI_MAX_IOAPICS ||
+        route->gsi < ioapic->gsi_base ||
+        route->gsi - ioapic->gsi_base != route->pin ||
+        route->pin > PROS_IOAPIC_MAX_REDIR_PIN ||
+        masked > 1u)
+        return PROS_ACPI_IOAPIC_EINVAL;
+
+    rc = pros_acpi_ioapic_build_redirection(
+        vector, destination_apic_id, active_low, level_triggered, 1u,
+        &entry);
+    if (rc != PROS_ACPI_IOAPIC_OK)
+        return rc;
+
+    if (!ops->is_reserved(ops->context, ioapic->address,
+                          PROS_ACPI_IOAPIC_MMIO_PAGE_SIZE))
+        return PROS_ACPI_IOAPIC_ERESERVED;
+
+    rc = ops->map_uncached(ops->context, ioapic->address,
+                           PROS_ACPI_IOAPIC_REGISTER_WINDOW_SIZE,
+                           &registers);
+    if (rc != 0 || !registers)
+        return PROS_ACPI_IOAPIC_EMAP;
+
+    rc = ioapic_read_indirect(ops, registers, PROS_IOAPIC_REG_VERSION,
+                              &version);
+    if (rc != PROS_ACPI_IOAPIC_OK)
+        goto out;
+    rc = pros_acpi_ioapic_decode_version(version, &max_entry);
+    if (rc != PROS_ACPI_IOAPIC_OK)
+        goto out;
+    if (max_entry > PROS_IOAPIC_MAX_REDIR_PIN ||
+        route->pin > max_entry) {
+        rc = PROS_ACPI_IOAPIC_EFORMAT;
+        goto out;
+    }
+
+    low_index = (uint8_t)(PROS_IOAPIC_REG_REDIR_BASE +
+                          (uint8_t)(route->pin * 2u));
+    high_index = (uint8_t)(low_index + 1u);
+    low = (uint32_t)entry;
+    high = (uint32_t)(entry >> 32);
+
+    /* First mask the existing input. Never switch a live source directly. */
+    rc = ioapic_read_indirect(ops, registers, low_index, &old_low);
+    if (rc != PROS_ACPI_IOAPIC_OK)
+        goto out;
+    touched = 1u;
+    rc = ioapic_write_indirect(ops, registers, low_index,
+                               old_low | PROS_ACPI_IOAPIC_REDIR_MASKED);
+    if (rc != PROS_ACPI_IOAPIC_OK)
+        goto out;
+    rc = ioapic_read_indirect(ops, registers, low_index, &observed);
+    if (rc != PROS_ACPI_IOAPIC_OK ||
+        (observed & PROS_ACPI_IOAPIC_REDIR_MASKED) == 0u) {
+        rc = PROS_ACPI_IOAPIC_EIO;
+        goto out;
+    }
+
+    /* Install and verify destination before the new vector/polarity. */
+    rc = ioapic_write_indirect(ops, registers, high_index, high);
+    if (rc != PROS_ACPI_IOAPIC_OK)
+        goto out;
+    rc = ioapic_read_indirect(ops, registers, high_index, &observed);
+    if (rc != PROS_ACPI_IOAPIC_OK ||
+        (observed & PROS_IOAPIC_REDIR_HIGH_VERIFY_MASK) !=
+            (high & PROS_IOAPIC_REDIR_HIGH_VERIFY_MASK)) {
+        rc = PROS_ACPI_IOAPIC_EIO;
+        goto out;
+    }
+
+    rc = ioapic_write_indirect(ops, registers, low_index, low);
+    if (rc != PROS_ACPI_IOAPIC_OK)
+        goto out;
+    rc = ioapic_read_indirect(ops, registers, low_index, &observed);
+    if (rc != PROS_ACPI_IOAPIC_OK ||
+        (observed & PROS_IOAPIC_REDIR_LOW_VERIFY_MASK) !=
+            (low & PROS_IOAPIC_REDIR_LOW_VERIFY_MASK)) {
+        rc = PROS_ACPI_IOAPIC_EIO;
+        goto out;
+    }
+
+    if (masked == 0u) {
+        low &= ~PROS_ACPI_IOAPIC_REDIR_MASKED;
+        rc = ioapic_write_indirect(ops, registers, low_index, low);
+        if (rc != PROS_ACPI_IOAPIC_OK)
+            goto out;
+        rc = ioapic_read_indirect(ops, registers, low_index, &observed);
+        if (rc != PROS_ACPI_IOAPIC_OK ||
+            (observed & PROS_IOAPIC_REDIR_LOW_VERIFY_MASK) !=
+                (low & PROS_IOAPIC_REDIR_LOW_VERIFY_MASK)) {
+            rc = PROS_ACPI_IOAPIC_EIO;
+            goto out;
+        }
+    }
+
+    rc = PROS_ACPI_IOAPIC_OK;
+out:
+    /*
+     * Any failure after touching the entry must leave it masked. If hardware
+     * refuses the mask write, retain the original error but never report
+     * success; the caller must treat this controller route as unsafe.
+     */
+    if (rc != PROS_ACPI_IOAPIC_OK && touched)
+        (void)ioapic_write_indirect(
+            ops, registers, low_index,
+            (masked == 0u ? (uint32_t)entry : low) |
+                PROS_ACPI_IOAPIC_REDIR_MASKED);
+    ops->unmap(ops->context, registers,
+               PROS_ACPI_IOAPIC_REGISTER_WINDOW_SIZE);
+    return rc;
+}
