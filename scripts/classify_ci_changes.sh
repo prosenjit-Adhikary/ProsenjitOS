@@ -104,6 +104,10 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       # Offline manifest signing format and Ed25519 interoperability are host-tested.
       kernel_build=true
       ;;
+    kernel/acpi_ioapic.c|kernel/include/acpi.h|tests/acpi_ioapic_mmio_test.c|scripts/test_acpi_ioapic_mmio.sh)
+      # IOAPIC register programming is exercised through mocked indirect-MMIO callbacks.
+      kernel_build=true
+      ;;
     scripts/build.sh|Makefile)
       kernel_build=true
       iso_build=true
