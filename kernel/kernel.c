@@ -2828,6 +2828,24 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                                         serial_write("ProsenjitOS: xHCI MSC interface configuration failed; rc = ");
                                         serial_hex64((uint64_t)(int64_t)msc_config_rc);
                                         serial_write("\n");
+                                        if (msc_config_rc == PROS_USB_XHCI_EUNSUPPORTED) {
+                                            int hid_config_rc =
+                                                pros_xhci_configure_hid_keyboard_interface(
+                                                    &controller, resources, 0u, 1000000u);
+                                            if (hid_config_rc == PROS_USB_XHCI_OK) {
+                                                serial_write("ProsenjitOS: xHCI HID boot-keyboard interface configured; interface = ");
+                                                serial_hex64(resources->device_slot.hid_interface_number);
+                                                serial_write("; Interrupt-IN = ");
+                                                serial_hex64(resources->device_slot.hid_endpoint_in);
+                                                serial_write("; report descriptor bytes = ");
+                                                serial_hex64(resources->device_slot.hid_report_descriptor_length);
+                                                serial_write("; SET_PROTOCOL and SET_IDLE passed; endpoint transfer not yet started\n");
+                                            } else {
+                                                serial_write("ProsenjitOS: xHCI HID boot-keyboard configuration unavailable; rc = ");
+                                                serial_hex64((uint64_t)(int64_t)hid_config_rc);
+                                                serial_write("\n");
+                                            }
+                                        }
                                     }
                                 } else {
                                     serial_write("ProsenjitOS: xHCI EP0 descriptor request failed; rc = ");
