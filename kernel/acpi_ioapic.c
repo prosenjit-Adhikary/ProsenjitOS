@@ -442,3 +442,16 @@ out:
                PROS_ACPI_LAPIC_MMIO_WINDOW_SIZE);
     return rc;
 }
+
+
+int pros_acpi_lapic_write_eoi(volatile uint32_t *registers)
+{
+    if (!registers)
+        return PROS_ACPI_LAPIC_EINVAL;
+
+    /* xAPIC EOI is a write-only register. Do not attempt a readback. */
+    __asm__ volatile ("" : : : "memory");
+    registers[PROS_ACPI_LAPIC_REG_EOI / sizeof(uint32_t)] = 0u;
+    __asm__ volatile ("" : : : "memory");
+    return PROS_ACPI_LAPIC_OK;
+}
