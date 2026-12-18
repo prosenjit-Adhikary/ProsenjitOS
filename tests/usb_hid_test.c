@@ -117,12 +117,12 @@ int main(void)
                     PROS_USB_HID_OK ||
                 pros_input_read_events(events, 4u, &count) != PROS_INPUT_OK ||
                 count != 2u) {
-                fputs("USB HID release-all fixture could not establish held keys\\n", stderr);
+                fputs("USB HID release-all fixture could not establish held keys\n", stderr);
                 return 1;
             }
             for (uint32_t i = 0u; i + 1u < PROS_INPUT_QUEUE_CAPACITY; ++i) {
                 if (pros_input_submit_key(0x1Eu, 1u, i) != PROS_INPUT_OK) {
-                    fputs("USB HID release-all fixture could not fill input queue\\n", stderr);
+                    fputs("USB HID release-all fixture could not fill input queue\n", stderr);
                     return 1;
                 }
             }
@@ -136,7 +136,7 @@ int main(void)
                 pros_input_read_events(events, 4u, &count) != PROS_INPUT_OK ||
                 count != 1u || events[0].value0 != 0x1Eu ||
                 events[0].flags != PROS_INPUT_FLAG_RELEASE) {
-                fputs("USB HID release-all queue-pressure retry duplicated or lost a release\\n", stderr);
+                fputs("USB HID release-all queue-pressure retry duplicated or lost a release\n", stderr);
                 return 1;
             }
         }
