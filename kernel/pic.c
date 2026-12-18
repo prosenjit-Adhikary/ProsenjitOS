@@ -67,6 +67,10 @@ int pic_disable_irq(uint8_t irq) {
         return -1;
     if (irq < 8u) {
         uint8_t mask = pic_in8(0x21);
+        /* IRQ2 is the slave-PIC cascade. Never mask it while a slave
+         * input remains enabled, or IRQ8-IRQ15 become undeliverable. */
+        if (irq == 2u && pic_in8(0xA1) != 0xFFu)
+            return -1;
         pic_out8(0x21, (uint8_t)(mask | (uint8_t)(1u << irq)));
         return 0;
     }
@@ -85,4 +89,15 @@ int pic_disable_irq(uint8_t irq) {
 
 void pic_eoi_master(void) {
     pic_out8(0x20, 0x20);
+}
+
+/* Acknowledge a real, non-spurious 8259 IRQ. Slave IRQs require EOI to
+ * the slave first and then the master cascade input. */
+int pic_eoi_irq(uint8_t irq) {
+    if (irq >= 16u)
+        return -1;
+    if (irq >= 8u)
+        pic_out8(0xA0, 0x20);
+    pic_out8(0x20, 0x20);
+    return 0;
 }
