@@ -245,6 +245,35 @@ static void acpi_ioapic_unmap_uncached(void *context,
         paging_unmap_mmio_region((uint64_t)(uintptr_t)registers, length);
 }
 
+/* IOAPIC uses an indirect IOREGSEL/IOWIN pair within the mapped MMIO page. */
+static int acpi_ioapic_read_register(void *context,
+                                     volatile uint32_t *registers,
+                                     uint8_t index, uint32_t *value)
+{
+    (void)context;
+    if (!registers || !value)
+        return -1;
+    registers[0] = index;
+    __asm__ volatile ("mfence" ::: "memory");
+    *value = registers[4];
+    __asm__ volatile ("mfence" ::: "memory");
+    return 0;
+}
+
+static int acpi_ioapic_write_register(void *context,
+                                      volatile uint32_t *registers,
+                                      uint8_t index, uint32_t value)
+{
+    (void)context;
+    if (!registers)
+        return -1;
+    registers[0] = index;
+    __asm__ volatile ("mfence" ::: "memory");
+    registers[4] = value;
+    __asm__ volatile ("mfence" ::: "memory");
+    return 0;
+}
+
 static uint16_t vga_entry(char c, uint8_t color) {
     return ((uint16_t)color << 8) | (uint8_t)c;
 }
@@ -943,7 +972,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                     &acpi_boot_view,
                     acpi_boot_range_reserved,
                     acpi_ioapic_map_uncached,
-                    acpi_ioapic_unmap_uncached
+                    acpi_ioapic_unmap_uncached,
+                    acpi_ioapic_read_register,
+                    acpi_ioapic_write_register
                 };
 
                 serial_write("ProsenjitOS: ACPI MADT parsed; LAPIC = ");
