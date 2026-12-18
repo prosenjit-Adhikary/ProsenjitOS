@@ -2,13 +2,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-struct mock { uint32_t regs[256]; unsigned reserved_calls,map_calls,unmap_calls,write_calls; uint8_t write_index[16]; uint32_t write_value[16]; uint64_t expected_map,expected_unmap; int reserved,fail_map,fail_write; };
+struct mock { uint32_t regs[256]; unsigned reserved_calls,map_calls,unmap_calls,write_calls,lock_calls,unlock_calls; uint8_t write_index[16]; uint32_t write_value[16]; uint64_t expected_map,expected_unmap; int reserved,fail_map,fail_write; };
 static void req(int ok,const char *s){if(!ok){fprintf(stderr,"IOAPIC MMIO test: %s\n",s);exit(1);}}
 static int reserve(void *p,uint64_t a,uint64_t n){struct mock*m=p;(void)a;req(n==PROS_ACPI_IOAPIC_MMIO_PAGE_SIZE,"reserved check did not cover complete MMIO page");m->reserved_calls++;return m->reserved;}
 static int map(void*p,uint64_t a,uint64_t n,volatile uint32_t **r){struct mock*m=p;(void)a;req(m->expected_map==0||n==m->expected_map,"wrong mapped register window");m->map_calls++;if(m->fail_map)return -1;*r=m->regs;return 0;}
 static void unmap(void*p,volatile uint32_t*r,uint64_t n){struct mock*m=p;m->unmap_calls++;req(r==m->regs&&(m->expected_unmap==0||n==m->expected_unmap),"wrong unmap");}
 static int read_reg(void*p,volatile uint32_t*r,uint8_t index,uint32_t*v){struct mock*m=p;req(r==m->regs&&v!=NULL,"bad indirect read");*v=m->regs[index];return 0;}
 static int write_reg(void*p,volatile uint32_t*r,uint8_t index,uint32_t v){struct mock*m=p;req(r==m->regs,"bad indirect write");m->write_calls++;if(m->write_calls<=16u){m->write_index[m->write_calls-1u]=index;m->write_value[m->write_calls-1u]=v;}if(m->fail_write==(int)m->write_calls)return -1;m->regs[index]=v;return 0;}
+static uint64_t lock_reg(void*p){struct mock*m=p;m->lock_calls++;return 0xA55Au;}
+static void unlock_reg(void*p,uint64_t state){struct mock*m=p;req(state==0xA55Au,"lock state not preserved");m->unlock_calls++;}
+
 
 int main(void){
  struct pros_acpi_ioapic io={.id=1,.address=0xFEC00000u,.gsi_base=0};
@@ -75,7 +78,7 @@ int main(void){
   route_madt.ioapics[0]=io;
   memset(&m,0,sizeof(m));m.reserved=1;m.expected_map=0x20u;m.expected_unmap=0x20u;
   m.regs[1]=0x00170011u;m.regs[0x1Au]=0x55u;
-  o.context=&m;o.read_register=read_reg;o.write_register=write_reg;
+  o.context=&m;o.read_register=read_reg;o.write_register=write_reg;o.lock=lock_reg;o.unlock=unlock_reg;
   req(pros_acpi_ioapic_program_redirection(&route_madt,&route,&o,0x40u,2u,1u,0u,1u)==
       PROS_ACPI_IOAPIC_OK,"masked-first IOAPIC route programming failed");
   req(m.regs[0x1Au]==0x00012040u&&m.regs[0x1Bu]==0x02000000u,
@@ -83,7 +86,7 @@ int main(void){
   req(m.write_calls==3u&&m.write_index[0]==0x1Au&&
       m.write_index[1]==0x1Bu&&m.write_index[2]==0x1Au,
       "route was not masked before destination/vector programming");
-  req(m.unmap_calls==1u,"successful route mapping leaked");
+  req(m.unmap_calls==1u&&m.lock_calls==1u&&m.unlock_calls==1u,"successful route mapping/lock lifetime");
 
   memset(&m,0,sizeof(m));m.reserved=1;m.regs[1]=0x00170011u;
   o.context=&m;
@@ -99,7 +102,7 @@ int main(void){
   req(pros_acpi_ioapic_program_redirection(&route_madt,&route,&o,0x40u,2u,0u,0u,0u)==
       PROS_ACPI_IOAPIC_EIO,"destination write failure not reported");
   req((m.regs[0x1Au]&PROS_ACPI_IOAPIC_REDIR_MASKED)!=0u&&
-      m.unmap_calls==1u,"failed route was not left masked/unmapped");
+      m.unmap_calls==1u&&m.lock_calls==1u&&m.unlock_calls==1u,"failed route was not left masked/unmapped");
 
   memset(&m,0,sizeof(m));m.reserved=1;m.regs[1]=0x00170011u;
   o.context=&m;route.pin=24u;route.gsi=24u;
