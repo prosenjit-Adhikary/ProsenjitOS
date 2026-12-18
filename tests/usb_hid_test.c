@@ -135,7 +135,10 @@ int main(void)
                 pros_input_usb_hid_release_all(402u) != PROS_INPUT_OK ||
                 pros_input_read_events(events, 4u, &count) != PROS_INPUT_OK ||
                 count != 1u || events[0].value0 != 0x1Eu ||
-                events[0].flags != PROS_INPUT_FLAG_RELEASE) {
+                events[0].flags != PROS_INPUT_FLAG_RELEASE ||
+                pros_input_usb_hid_release_all(403u) != PROS_INPUT_OK ||
+                pros_input_read_events(events, 4u, &count) != PROS_INPUT_ENOENT ||
+                count != 0u) {
                 fputs("USB HID release-all queue-pressure retry duplicated or lost a release\n", stderr);
                 return 1;
             }
