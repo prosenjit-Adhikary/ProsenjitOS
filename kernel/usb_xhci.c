@@ -2819,6 +2819,8 @@ static int pros_xhci_configure_hid_keyboard_interface_unlocked(
         {0x21u, 0x0Bu, 0u, 0u, 0u, 0u, 0u, 0u};
     uint8_t set_idle[8] =
         {0x21u, 0x0Au, 0u, 0u, 0u, 0u, 0u, 0u};
+    uint8_t get_report_descriptor[8] =
+        {0x81u, 6u, 0u, 0x22u, 0u, 0u, 0u, 0u};
     const uint8_t *descriptor;
     uint32_t total_length;
     int rc;
@@ -2864,6 +2866,23 @@ static int pros_xhci_configure_hid_keyboard_interface_unlocked(
     if (rc != PROS_USB_XHCI_OK)
         return rc;
 
+    /*
+     * Fetch the interface's declared Report descriptor after selecting the
+     * configuration. Even though Boot Protocol supplies the runtime's fixed
+     * 8-byte input format, fetching this descriptor verifies the device's
+     * advertised HID descriptor path before the interface is accepted.
+     */
+    get_report_descriptor[4] = selected.interface_number;
+    get_report_descriptor[6] =
+        (uint8_t)selected.report_descriptor_length;
+    get_report_descriptor[7] =
+        (uint8_t)(selected.report_descriptor_length >> 8);
+    rc = xhci_ep0_control_transfer_unlocked(controller, resources,
+        interrupter, get_report_descriptor,
+        selected.report_descriptor_length, 1u, completion_polls);
+    if (rc != PROS_USB_XHCI_OK)
+        return rc;
+
     set_protocol[4] = selected.interface_number;
     rc = xhci_ep0_control_transfer_unlocked(controller, resources,
         interrupter, set_protocol, 0u, 0u, completion_polls);
@@ -2881,6 +2900,7 @@ static int pros_xhci_configure_hid_keyboard_interface_unlocked(
     slot->hid_configuration_value = selected.configuration_value;
     slot->hid_max_packet_in = selected.max_packet_in;
     slot->hid_report_descriptor_length = selected.report_descriptor_length;
+    slot->hid_report_descriptor_fetched = 1u;
     slot->hid_interval = selected.interval;
     slot->hid_interface_valid = 1u;
     slot->hid_protocol_set = 1u;
