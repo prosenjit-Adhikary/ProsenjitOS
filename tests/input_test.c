@@ -355,7 +355,7 @@ int main(void)
             pros_input_submit_key(0x2Eu, 1u, 711u) != PROS_INPUT_OK ||
             pros_input_read_text(&consumer, text, 2u, &count) != PROS_INPUT_OK ||
             count != 1u || text[0] != 3u) {
-            fputs("text consumer Ctrl+C control-code mapping failed\\n", stderr);
+            fputs("text consumer Ctrl+C control-code mapping failed\n", stderr);
             return 1;
         }
     }
