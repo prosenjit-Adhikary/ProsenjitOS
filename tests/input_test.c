@@ -255,9 +255,9 @@ int main(void)
         KEY(0x3Au, 0u, 0u);
         KEY(0x02u, 1u, '!');
         KEY(0x02u, 0u, 0u);
-        KEY(0x1Cu, 1u, '\\n');
+        KEY(0x1Cu, 1u, '\n');
         KEY(0x1Cu, 0u, 0u);
-        KEY(0x0Fu, 1u, '\\t');
+        KEY(0x0Fu, 1u, '\t');
         KEY(0x0Fu, 0u, 0u);
         KEY(0x1Du, 1u, 0u);
         KEY(0x2Eu, 1u, 3u); /* Ctrl+C */

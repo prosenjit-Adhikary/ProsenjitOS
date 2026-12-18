@@ -510,7 +510,7 @@ static const struct input_keymap_entry input_us_keymap[] = {
     {0x08u,'7','&',0u},{0x09u,'8','*',0u},{0x0Au,'9','(',0u},
     {0x0Bu,'0',')',0u},{0x0Cu,'-','_',0u},{0x0Du,'=','+',0u},
     {0x1Au,'[','{',0u},{0x1Bu,']','}',0u},{0x2Bu,'\\','|',0u},
-    {0x27u,';',':',0u},{0x28u,'\\'','"',0u},{0x29u,'`','~',0u},
+    {0x27u,';',':',0u},{0x28u,'\'','"',0u},{0x29u,'`','~',0u},
     {0x33u,',','<',0u},{0x34u,'.','>',0u},{0x35u,'/','?',0u},
     {0x39u,' ',' ',0u}
 };
@@ -556,15 +556,15 @@ int pros_input_keymap_us_translate(struct pros_input_keymap_state *state,
         return PROS_INPUT_OK;
 
     if (keycode == 0x01Cu) {
-        *codepoint = control ? 0u : (uint32_t)'\\n';
+        *codepoint = control ? 0u : (uint32_t)'\n';
         return PROS_INPUT_OK;
     }
     if (keycode == 0x00Fu) {
-        *codepoint = control ? 0u : (uint32_t)'\\t';
+        *codepoint = control ? 0u : (uint32_t)'\t';
         return PROS_INPUT_OK;
     }
     if (keycode == 0x00Eu) {
-        *codepoint = control ? 0u : (uint32_t)'\\b';
+        *codepoint = control ? 0u : (uint32_t)'\b';
         return PROS_INPUT_OK;
     }
 
