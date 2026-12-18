@@ -5,6 +5,8 @@
 struct port_write { uint16_t port; uint8_t value; };
 static struct port_write writes[128];
 static uint32_t write_count;
+static uint16_t read_ports[32];
+static uint32_t read_count;
 static uint8_t master_isr, slave_isr, master_mask, slave_mask;
 
 void pic_test_out8(uint16_t port, uint8_t value) {
@@ -18,6 +20,8 @@ void pic_test_out8(uint16_t port, uint8_t value) {
 }
 
 uint8_t pic_test_in8(uint16_t port) {
+    if (read_count < 32u) read_ports[read_count] = port;
+    ++read_count;
     if (port == 0x20u) return master_isr;
     if (port == 0xA0u) return slave_isr;
     if (port == 0x21u) return master_mask;
@@ -27,6 +31,7 @@ uint8_t pic_test_in8(uint16_t port) {
 
 static void reset_ports(uint8_t m, uint8_t s) {
     write_count = 0u;
+    read_count = 0u;
     master_isr = m;
     slave_isr = s;
     master_mask = 0xFFu;
@@ -53,6 +58,24 @@ static int expect_writes(const char *n, const struct port_write *e,
     fprintf(stderr, "PIC EOI I/O: %s got %u writes expected %u\n",
             n, write_count, count);
     return 1;
+}
+
+static int expect_reads(const char *name, const uint16_t *expected,
+                         uint32_t count) {
+    uint32_t i;
+    if (read_count != count) {
+        fprintf(stderr, "PIC I/O: %s got %u reads expected %u\\n",
+                name, read_count, count);
+        return 1;
+    }
+    for (i = 0; i < count; ++i) {
+        if (read_ports[i] != expected[i]) {
+            fprintf(stderr, "PIC I/O: %s read %u used port %#x expected %#x\\n",
+                    name, i, read_ports[i], expected[i]);
+            return 1;
+        }
+    }
+    return 0;
 }
 
 static int test_init(void) {
@@ -102,28 +125,37 @@ static int test_eoi(void) {
     };
     static const struct port_write r8[] = {{0xA0, 0x20}, {0x20, 0x20}};
     static const struct port_write r0[] = {{0x20, 0x20}};
+    static const uint16_t master_read[] = {0x20};
+    static const uint16_t slave_read[] = {0xA0};
 
     reset_ports(0, 0);
     f += pic_eoi_irq(7) != 1;
     f += expect_writes("spurious IRQ7", s7, 1);
+    f += expect_reads("spurious IRQ7 ISR", master_read, 1);
     reset_ports(0x80, 0);
     f += pic_eoi_irq(7) != 0;
     f += expect_writes("real IRQ7", r7, 2);
+    f += expect_reads("real IRQ7 ISR", master_read, 1);
     reset_ports(0, 0);
     f += pic_eoi_irq(15) != 1;
     f += expect_writes("spurious IRQ15", s15, 2);
+    f += expect_reads("spurious IRQ15 ISR", slave_read, 1);
     reset_ports(0, 0x80);
     f += pic_eoi_irq(15) != 0;
     f += expect_writes("real IRQ15", r15, 3);
+    f += expect_reads("real IRQ15 ISR", slave_read, 1);
     reset_ports(0, 0);
     f += pic_eoi_irq(8) != 0;
     f += expect_writes("real IRQ8", r8, 2);
+    f += expect_reads("real IRQ8 has no ISR probe", NULL, 0);
     reset_ports(0, 0);
     f += pic_eoi_irq(0) != 0;
     f += expect_writes("real IRQ0", r0, 1);
+    f += expect_reads("real IRQ0 has no ISR probe", NULL, 0);
     reset_ports(0, 0);
     f += pic_eoi_irq(16) != -1;
     f += expect_writes("invalid IRQ", NULL, 0);
+    f += expect_reads("invalid IRQ has no ISR probe", NULL, 0);
     return f;
 }
 
