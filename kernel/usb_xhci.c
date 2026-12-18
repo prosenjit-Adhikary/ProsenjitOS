@@ -3326,6 +3326,63 @@ int pros_xhci_poll_hid_keyboard_report(
 
 
 /*
+ * Complete the HID report lifecycle without losing a report under input-queue
+ * pressure. A completed report remains in the DMA buffer until publication
+ * succeeds; only then is the next interrupt TD armed.
+ */
+int pros_xhci_service_hid_keyboard(
+    struct pros_xhci_controller *controller,
+    struct pros_xhci_dma_resources *resources,
+    uint16_t interrupter, uint32_t event_budget,
+    uint64_t timestamp, uint32_t *reports_published)
+{
+    struct pros_xhci_device_slot *slot;
+    uint8_t report[PROS_USB_HID_BOOT_REPORT_SIZE];
+    uint32_t completed = 0u;
+    int rc;
+
+    if (!controller || !resources || !reports_published ||
+        event_budget == 0u || !resources->device_slot.initialized ||
+        !resources->device_slot.hid_endpoint_configured)
+        return PROS_USB_XHCI_EINVAL;
+    *reports_published = 0u;
+    slot = &resources->device_slot;
+
+    if (!slot->hid_report_delivery_pending) {
+        if (!slot->hid_transfer_pending) {
+            rc = pros_xhci_submit_hid_keyboard_report(controller, resources);
+            if (rc != PROS_USB_XHCI_OK)
+                return rc;
+        }
+        rc = pros_xhci_poll_hid_keyboard_report(
+            controller, resources, interrupter, event_budget,
+            &completed, report);
+        if (rc != PROS_USB_XHCI_OK)
+            return rc;
+        if (completed == 0u)
+            return PROS_USB_XHCI_OK;
+        slot->hid_report_delivery_pending = 1u;
+    }
+
+    rc = pros_usb_hid_submit_boot_report(
+        (const uint8_t *)slot->hid_report_dma.virtual_address,
+        PROS_USB_HID_BOOT_REPORT_SIZE, timestamp);
+    if (rc == PROS_USB_HID_EQUEUE)
+        return PROS_USB_XHCI_ECOMPLETION; /* Keep report for retry. */
+
+    slot->hid_report_delivery_pending = 0u;
+    if (rc != PROS_USB_HID_OK) {
+        /* Reject malformed device data but keep the endpoint serviceable. */
+        int arm_rc = pros_xhci_submit_hid_keyboard_report(controller, resources);
+        return arm_rc == PROS_USB_XHCI_OK ? PROS_USB_XHCI_EINVAL : arm_rc;
+    }
+
+    *reports_published = 1u;
+    return pros_xhci_submit_hid_keyboard_report(controller, resources);
+}
+
+
+/*
  * Configure the selected BOT bulk IN/OUT endpoints in one atomic
  * Configure Endpoint command. The slot and EP0 contexts are copied from the
  * live output context; only the new endpoint contexts are added.
