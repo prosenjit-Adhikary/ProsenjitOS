@@ -3,6 +3,9 @@
 #include "pic.h"
 
 struct port_write { uint16_t port; uint8_t value; };
+struct io_event { char kind; uint16_t port; uint8_t value; };
+static struct io_event events[128];
+static uint32_t event_count;
 static struct port_write writes[128];
 static uint32_t write_count;
 static uint16_t read_ports[32];
@@ -10,6 +13,8 @@ static uint32_t read_count;
 static uint8_t master_isr, slave_isr, master_mask, slave_mask;
 
 void pic_test_out8(uint16_t port, uint8_t value) {
+    if (event_count < 128u) { events[event_count].kind = 'W'; events[event_count].port = port; events[event_count].value = value; }
+    ++event_count;
     if (write_count < 128u) {
         writes[write_count].port = port;
         writes[write_count].value = value;
@@ -20,18 +25,23 @@ void pic_test_out8(uint16_t port, uint8_t value) {
 }
 
 uint8_t pic_test_in8(uint16_t port) {
+    uint8_t value;
+    if (port == 0x20u) value = master_isr;
+    else if (port == 0xA0u) value = slave_isr;
+    else if (port == 0x21u) value = master_mask;
+    else if (port == 0xA1u) value = slave_mask;
+    else value = 0u;
+    if (event_count < 128u) { events[event_count].kind = 'R'; events[event_count].port = port; events[event_count].value = value; }
+    ++event_count;
     if (read_count < 32u) read_ports[read_count] = port;
     ++read_count;
-    if (port == 0x20u) return master_isr;
-    if (port == 0xA0u) return slave_isr;
-    if (port == 0x21u) return master_mask;
-    if (port == 0xA1u) return slave_mask;
-    return 0u;
+    return value;
 }
 
 static void reset_ports(uint8_t m, uint8_t s) {
     write_count = 0u;
     read_count = 0u;
+    event_count = 0u;
     master_isr = m;
     slave_isr = s;
     master_mask = 0xFFu;
@@ -78,6 +88,26 @@ static int expect_reads(const char *name, const uint16_t *expected,
     return 0;
 }
 
+
+static int expect_events(const char *name, const struct io_event *expected,
+                        uint32_t count) {
+    uint32_t i;
+    if (event_count != count) {
+        fprintf(stderr, "PIC I/O: %s got %u events expected %u\n",
+                name, event_count, count);
+        return 1;
+    }
+    for (i = 0; i < count; ++i) {
+        if (events[i].kind != expected[i].kind ||
+            events[i].port != expected[i].port ||
+            events[i].value != expected[i].value) {
+            fprintf(stderr, "PIC I/O: %s event %u mismatch\n", name, i);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static int test_init(void) {
     int f = 0;
     reset_ports(0, 0);
@@ -115,47 +145,50 @@ static int test_masks(void) {
     return f;
 }
 
+
 static int test_eoi(void) {
     int f = 0;
-    static const struct port_write s7[] = {{0x20, 0x0B}};
-    static const struct port_write r7[] = {{0x20, 0x0B}, {0x20, 0x20}};
-    static const struct port_write s15[] = {{0xA0, 0x0B}, {0x20, 0x20}};
-    static const struct port_write r15[] = {
-        {0xA0, 0x0B}, {0xA0, 0x20}, {0x20, 0x20}
+    static const struct io_event spurious7[] = {
+        {'W',0x20,0x0B}, {'R',0x20,0}
     };
-    static const struct port_write r8[] = {{0xA0, 0x20}, {0x20, 0x20}};
-    static const struct port_write r0[] = {{0x20, 0x20}};
-    static const uint16_t master_read[] = {0x20};
-    static const uint16_t slave_read[] = {0xA0};
+    static const struct io_event real7[] = {
+        {'W',0x20,0x0B}, {'R',0x20,0x80}, {'W',0x20,0x20}
+    };
+    static const struct io_event spurious15[] = {
+        {'W',0xA0,0x0B}, {'R',0xA0,0}, {'W',0x20,0x20}
+    };
+    static const struct io_event real15[] = {
+        {'W',0xA0,0x0B}, {'R',0xA0,0x80},
+        {'W',0xA0,0x20}, {'W',0x20,0x20}
+    };
+    static const struct io_event real8[] = {
+        {'W',0xA0,0x20}, {'W',0x20,0x20}
+    };
+    static const struct io_event real0[] = {{'W',0x20,0x20}};
 
     reset_ports(0, 0);
     f += pic_eoi_irq(7) != 1;
-    f += expect_writes("spurious IRQ7", s7, 1);
-    f += expect_reads("spurious IRQ7 ISR", master_read, 1);
+    f += expect_events("spurious IRQ7 ordered ISR probe", spurious7, 2);
     reset_ports(0x80, 0);
     f += pic_eoi_irq(7) != 0;
-    f += expect_writes("real IRQ7", r7, 2);
-    f += expect_reads("real IRQ7 ISR", master_read, 1);
+    f += expect_events("real IRQ7 ordered ISR probe and EOI", real7, 3);
     reset_ports(0, 0);
     f += pic_eoi_irq(15) != 1;
-    f += expect_writes("spurious IRQ15", s15, 2);
-    f += expect_reads("spurious IRQ15 ISR", slave_read, 1);
+    f += expect_events("spurious IRQ15 ordered ISR probe and master EOI",
+                       spurious15, 3);
     reset_ports(0, 0x80);
     f += pic_eoi_irq(15) != 0;
-    f += expect_writes("real IRQ15", r15, 3);
-    f += expect_reads("real IRQ15 ISR", slave_read, 1);
+    f += expect_events("real IRQ15 ordered ISR probe and slave/master EOI",
+                       real15, 4);
     reset_ports(0, 0);
     f += pic_eoi_irq(8) != 0;
-    f += expect_writes("real IRQ8", r8, 2);
-    f += expect_reads("real IRQ8 has no ISR probe", NULL, 0);
+    f += expect_events("real IRQ8 slave then master EOI", real8, 2);
     reset_ports(0, 0);
     f += pic_eoi_irq(0) != 0;
-    f += expect_writes("real IRQ0", r0, 1);
-    f += expect_reads("real IRQ0 has no ISR probe", NULL, 0);
+    f += expect_events("real IRQ0 master EOI only", real0, 1);
     reset_ports(0, 0);
     f += pic_eoi_irq(16) != -1;
-    f += expect_writes("invalid IRQ", NULL, 0);
-    f += expect_reads("invalid IRQ has no ISR probe", NULL, 0);
+    f += expect_events("invalid IRQ has no I/O", NULL, 0);
     return f;
 }
 
