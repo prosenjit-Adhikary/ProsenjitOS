@@ -175,6 +175,9 @@ int pros_acpi_lapic_read_metadata(
         (version_register & 0xFF00FF00u) != 0u)
         return PROS_ACPI_LAPIC_ERESERVED;
 
+    if (((version_register >> 16) & 0xFFu) > PROS_ACPI_LAPIC_MAX_LVT)
+        return PROS_ACPI_LAPIC_EFORMAT;
+
     metadata->apic_id = (uint8_t)(id_register >> 24);
     metadata->version = (uint8_t)(version_register & 0xFFu);
     metadata->max_lvt = (uint8_t)((version_register >> 16) & 0xFFu);
