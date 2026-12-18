@@ -188,6 +188,10 @@ int pros_usb_hid_select_boot_keyboard(
             if (!have_interface || length != 7u ||
                 state.actual_endpoints == 0xFFu)
                 return PROS_USB_HID_EFORMAT;
+            /* HID class-specific descriptors precede endpoint descriptors. */
+            if (state.is_boot_keyboard && state.alternate == 0u &&
+                !state.hid_descriptor_seen)
+                return PROS_USB_HID_EFORMAT;
             ++state.actual_endpoints;
             if (!state.is_boot_keyboard || state.alternate != 0u)
                 continue;
@@ -285,6 +289,12 @@ int pros_usb_hid_selftest(void)
         7u, 5u, 0x81u, 0x03u, 8u, 0u, 10u,
         9u, 4u, 2u, 0u, 1u, 0x03u, 0x01u, 0x01u, 0u
     };
+    static const uint8_t hid_after_endpoint[] = {
+        9u, 2u, 34u, 0u, 1u, 1u, 0u, 0x80u, 50u,
+        9u, 4u, 2u, 0u, 1u, 0x03u, 0x01u, 0x01u, 0u,
+        7u, 5u, 0x81u, 0x03u, 8u, 0u, 10u,
+        9u, 0x21u, 0x11u, 0x01u, 0u, 1u, 0x22u, 63u, 0u
+    };
     struct pros_usb_hid_keyboard_interface selected;
     struct pros_usb_hid_boot_report report_out;
     static const uint8_t boot_report[8] = {0x05u, 0u, 0x04u, 0x05u, 0u, 0u, 0u, 0u};
@@ -302,6 +312,12 @@ int pros_usb_hid_selftest(void)
             &report_out) != PROS_USB_HID_EINVAL)
         return -11;
 
+
+    if (pros_usb_hid_select_boot_keyboard(hid_after_endpoint,
+            sizeof(hid_after_endpoint), &selected) != PROS_USB_HID_EFORMAT ||
+        selected.endpoint_in != 0u ||
+        selected.report_descriptor_length != 0u)
+        return -14;
 
     if (pros_usb_hid_select_boot_keyboard(valid, sizeof(valid), &selected) !=
             PROS_USB_HID_OK ||

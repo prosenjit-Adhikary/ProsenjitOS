@@ -119,3 +119,10 @@ worker-notification path is live and verified.
 - Host regressions cover metadata decoding, reservation, mapping lifetime,
   map failure, and unaligned addresses. This is metadata inspection only,
   not APIC interrupt-controller bring-up or SMP support.
+
+
+## Progress — HID descriptor ordering hardening (2026-12-18)
+
+- The boot-keyboard configuration parser now rejects an interrupt endpoint that appears before its required HID class descriptor.
+- Added a malformed configuration regression with endpoint-before-HID ordering; the parser must fail closed and leave endpoint/report selection empty.
+- This is descriptor validation only. It does not configure a USB device, fetch its report descriptor, create an xHCI interrupt-IN transfer, deliver physical keyboard input, or change the USB hotplug/interrupt-delivery status.

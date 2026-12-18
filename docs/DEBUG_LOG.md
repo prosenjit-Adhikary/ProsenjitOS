@@ -2289,3 +2289,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Added boundary, adjacency, uncovered-GSI, overlap, overflow, one-pin, duplicate-ID/address, alignment, and invalid-argument host regressions. Integrated the source and test into the build.
 - No MMIO mapping, APIC enablement, redirection programming, PIC transition, or physical interrupt delivery was added. Hardware-derived metadata and a safe MMIO mapping remain prerequisites.
 - Validation pending on the new exact commit.
+
+
+### USB HID boot-keyboard descriptor ordering — 2026-12-18
+
+- Rechecked PR #794 exact head `287a9508d3ce5ed6930cf55a96f09c7018928232`, AGENTS.md, README.md, docs/ARCHITECTURE.md, docs/ROADMAP.md, the USB runtime gates, HID parser/header, common input path, existing HID/input tests, and build workflow before editing. No endpoint-before-HID descriptor ordering check existed.
+- Tightened `pros_usb_hid_select_boot_keyboard()`: a selected boot-keyboard interface now rejects endpoint descriptors until its single valid HID class descriptor has been parsed.
+- Added a malformed configuration regression with an interrupt-IN endpoint before the HID class descriptor; it must return EFORMAT and leave endpoint/report selection empty.
+- Updated docs/USB-HOTPLUG-RUNTIME-GATES.md. This is parser hardening only; no xHCI transfer, interrupt delivery, device configuration, or physical USB keyboard support is claimed.
+- The focused assertion is part of the existing `pros_usb_hid_selftest()` boot-time path. Exact-head Build/Boot and Security Architecture validation are pending; no new test result is claimed yet.
