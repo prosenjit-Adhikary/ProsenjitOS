@@ -174,4 +174,14 @@ int pros_acpi_lapic_read_metadata(
     uint64_t physical_address,
     const struct pros_acpi_ioapic_mmio_ops *ops,
     struct pros_acpi_lapic_metadata *metadata);
+
+#define PROS_ACPI_LAPIC_EIO -4
+#define PROS_ACPI_LAPIC_EFORMAT -5
+#define PROS_ACPI_LAPIC_MMIO_WINDOW_SIZE 0x400u
+/* Leaves the local APIC software-disabled with every implemented LVT masked.
+ * Caller must first verify CPUID and IA32_APIC_BASE xAPIC mode/base. */
+int pros_acpi_lapic_prepare_disabled(
+    uint64_t physical_address,
+    const struct pros_acpi_ioapic_mmio_ops *ops,
+    const struct pros_acpi_lapic_metadata *metadata);
 #endif
