@@ -3050,7 +3050,8 @@ static int pros_xhci_configure_hid_interrupt_endpoint_unlocked(
         return PROS_USB_XHCI_EINVAL;
 
     dci = (uint32_t)(slot->hid_endpoint_in & 0x0Fu) * 2u + 1u;
-    if (dci > 31u)
+    /* Add Context Flags has bits 0..31: DCI 31 has no representable bit. */
+    if (dci >= 31u)
         return PROS_USB_XHCI_EBOUNDS;
 
     context_size = controller->capabilities.context_size_64 ? 64u : 32u;
