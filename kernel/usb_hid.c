@@ -254,8 +254,15 @@ int pros_usb_hid_decode_boot_report(
     struct pros_usb_hid_boot_report *out)
 {
     struct pros_usb_hid_boot_report decoded = {0};
-    if (!report || !out || report_length != PROS_USB_HID_BOOT_REPORT_SIZE)
+    if (!out)
         return PROS_USB_HID_EINVAL;
+    /* A rejected device report must not leave stale key state in the caller. */
+    *out = decoded;
+    if (!report || report_length != PROS_USB_HID_BOOT_REPORT_SIZE)
+        return PROS_USB_HID_EINVAL;
+    /* Boot-protocol modifier bits 6-7 and byte 1 are reserved and must be zero. */
+    if ((report[0] & 0xC0u) != 0u || report[1] != 0u)
+        return PROS_USB_HID_EFORMAT;
     decoded.modifiers = report[0];
     for (uint32_t i = 2u; i < PROS_USB_HID_BOOT_REPORT_SIZE; ++i) {
         uint8_t usage = report[i];
@@ -299,6 +306,10 @@ int pros_usb_hid_selftest(void)
     struct pros_usb_hid_boot_report report_out;
     static const uint8_t boot_report[8] = {0x05u, 0u, 0x04u, 0x05u, 0u, 0u, 0u, 0u};
     static const uint8_t rollover_report[8] = {0u, 0u, 0x01u, 0u, 0u, 0u, 0u, 0u};
+    static const uint8_t reserved_modifier_report[8] =
+        {0x40u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
+    static const uint8_t reserved_byte_report[8] =
+        {0u, 1u, 0u, 0u, 0u, 0u, 0u, 0u};
     uint8_t malformed[sizeof(valid)];
     if (pros_usb_hid_decode_boot_report(boot_report, sizeof(boot_report),
                                         &report_out) != PROS_USB_HID_OK ||
@@ -311,6 +322,22 @@ int pros_usb_hid_selftest(void)
     if (pros_usb_hid_decode_boot_report(boot_report, 7u,
             &report_out) != PROS_USB_HID_EINVAL)
         return -11;
+    report_out.modifiers = 0xFFu;
+    report_out.key_count = 0xFFu;
+    report_out.keycodes[0] = 0xFFu;
+    if (pros_usb_hid_decode_boot_report(reserved_modifier_report,
+            sizeof(reserved_modifier_report), &report_out) !=
+                PROS_USB_HID_EFORMAT ||
+        report_out.modifiers != 0u || report_out.key_count != 0u ||
+        report_out.keycodes[0] != 0u)
+        return -15;
+    report_out.modifiers = 0xFFu;
+    report_out.key_count = 0xFFu;
+    if (pros_usb_hid_decode_boot_report(reserved_byte_report,
+            sizeof(reserved_byte_report), &report_out) !=
+                PROS_USB_HID_EFORMAT ||
+        report_out.modifiers != 0u || report_out.key_count != 0u)
+        return -16;
 
 
     if (pros_usb_hid_select_boot_keyboard(hid_after_endpoint,

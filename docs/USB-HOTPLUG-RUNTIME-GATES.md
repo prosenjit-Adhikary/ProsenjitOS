@@ -126,3 +126,10 @@ worker-notification path is live and verified.
 - The boot-keyboard configuration parser now rejects an interrupt endpoint that appears before its required HID class descriptor.
 - Added a malformed configuration regression with endpoint-before-HID ordering; the parser must fail closed and leave endpoint/report selection empty.
 - This is descriptor validation only. It does not configure a USB device, fetch its report descriptor, create an xHCI interrupt-IN transfer, deliver physical keyboard input, or change the USB hotplug/interrupt-delivery status.
+
+
+## Progress — boot-keyboard report reserved-field validation (2026-12-18)
+
+- The 8-byte boot-report decoder now rejects nonzero reserved modifier bits (6–7) and a nonzero reserved byte.
+- The output structure is cleared before report validation, so malformed reports cannot leave stale key/modifier state in the caller.
+- Self-tests cover both reserved-field violations and verify cleared output. This is report decoding hardening only; it does not establish physical USB input delivery.

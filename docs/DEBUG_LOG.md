@@ -2298,3 +2298,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Added a malformed configuration regression with an interrupt-IN endpoint before the HID class descriptor; it must return EFORMAT and leave endpoint/report selection empty.
 - Updated docs/USB-HOTPLUG-RUNTIME-GATES.md. This is parser hardening only; no xHCI transfer, interrupt delivery, device configuration, or physical USB keyboard support is claimed.
 - The focused assertion is part of the existing `pros_usb_hid_selftest()` boot-time path. Exact-head Build/Boot and Security Architecture validation are pending; no new test result is claimed yet.
+
+
+### USB HID boot-report reserved-field validation — 2026-12-18
+
+- Rechecked exact PR #794 head `cfa4a87beec5e0a863f78bd321a3898dd077d18e`, current HID decoder, public header, existing self-test call path, USB runtime gates, and CI results before extending the parser.
+- The 8-byte boot keyboard decoder now rejects nonzero reserved modifier bits and a nonzero reserved byte. It clears the output structure before validating the report, preventing stale key state from surviving a rejected report.
+- Added two negative self-tests that verify EFORMAT and cleared output for each reserved-field violation. Updated the public contract and USB runtime gate documentation.
+- Prior exact-head evidence for `cfa4a87beec5e0a863f78bd321a3898dd077d18e`: Build/Boot run 50210076437 PASS (including ISO QEMU, initramfs trust-chain QEMU variants, and native BIOS QEMU); Security Architecture run 50210076372 PASS. The new commit requires its own exact-head CI before validation can be claimed.
+- No physical USB keyboard, xHCI interrupt-IN transfer, APIC delivery, or hotplug support is claimed.

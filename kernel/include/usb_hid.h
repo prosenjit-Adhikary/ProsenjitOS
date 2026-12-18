@@ -40,8 +40,9 @@ struct pros_usb_hid_boot_report {
     uint8_t key_count;
     uint8_t keycodes[PROS_USB_HID_BOOT_KEY_MAX];
 };
-/* Decode an 8-byte USB HID boot-keyboard input report. Usage IDs are kept
- * canonical here; event/keymap translation is performed by the input layer. */
+/* Decode an 8-byte USB HID boot-keyboard input report. Reserved modifier
+ * bits and the reserved byte must be zero. Output is cleared on every failure.
+ * Usage IDs remain canonical; event/keymap translation is done by input. */
 int pros_usb_hid_decode_boot_report(
     const uint8_t *report, uint32_t report_length,
     struct pros_usb_hid_boot_report *out);
