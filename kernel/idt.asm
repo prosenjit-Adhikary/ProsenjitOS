@@ -11,7 +11,7 @@ extern syscall_dispatch
 extern timer_dispatch
 extern timer_should_preempt
 extern thread_schedule_interrupt
-extern pic_eoi_master
+extern pic_eoi_irq
 extern pros_ps2_keyboard_irq
 extern user_mode_exit_trampoline
 extern paging_switch_kernel
@@ -150,7 +150,8 @@ isr32:
     ; Complete the PIC IRQ before the scheduler can enter its interruptible
     ; idle loop. IF is still clear, so acknowledging early cannot nest an IRQ.
     and rsp, -16
-    call pic_eoi_master
+    xor edi, edi
+    call pic_eoi_irq
     mov rsp, rbx
     test r12d, r12d
     jz .timer_no_switch

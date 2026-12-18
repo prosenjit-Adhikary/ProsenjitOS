@@ -825,7 +825,7 @@ void pros_ps2_keyboard_irq(void)
         if (pros_ps2_status_valid(status))
             (void)pros_input_ps2_scancode(value, timer_uptime_ms());
     }
-    pic_eoi_master();
+    (void)pic_eoi_irq(1u);
 }
 #else
 int pros_ps2_keyboard_init(void)
