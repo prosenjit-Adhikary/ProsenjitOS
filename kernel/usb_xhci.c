@@ -3068,15 +3068,7 @@ static int pros_xhci_configure_hid_interrupt_endpoint_unlocked(
     if (rc != PROS_USB_XHCI_OK)
         return rc;
 
-    rc = pros_xhci_build_interrupt_in_endpoint_context(
-        (uint32_t[5]){0u, 0u, 0u, 0u, 0u},
-        slot->hid_endpoint_in, slot->hid_max_packet_in, slot->hid_interval,
-        slot->speed, slot->hid_in_ring_dma.physical_address, &endpoint_id);
-    if (rc != PROS_XHCI_RING_OK) {
-        slot->hid_dma_cleanup_pending = 1u;
-        (void)xhci_release_unpublished_hid_dma(slot);
-        return PROS_USB_XHCI_EINVAL;
-    }
+    endpoint_id = (uint8_t)dci;
 
     {
         uint8_t *input = (uint8_t *)slot->input_context.virtual_address;
