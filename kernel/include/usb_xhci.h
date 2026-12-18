@@ -249,6 +249,14 @@ int pros_xhci_port_event_selftest(void);
 int pros_xhci_address_device(struct pros_xhci_controller *,
                              struct pros_xhci_dma_resources *, uint16_t,
                              uint8_t, uint8_t, uint8_t, uint32_t);
+/* Submit a bounded EP0 control request for the addressed bootstrap device.
+ * setup[6:7] must match data_length; data_in must match bmRequestType.Dir.
+ * For IN requests, returned bytes are in device_slot.control_data; for OUT,
+ * callers populate that buffer before submission. */
+int pros_xhci_control_request(
+    struct pros_xhci_controller *, struct pros_xhci_dma_resources *,
+    uint16_t, const uint8_t setup[8], uint32_t data_length,
+    uint8_t data_in, uint32_t completion_polls);
 int pros_xhci_get_device_descriptor(
     struct pros_xhci_controller *, struct pros_xhci_dma_resources *,
     uint16_t, uint32_t);
