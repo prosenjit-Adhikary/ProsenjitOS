@@ -429,5 +429,57 @@ int object_lifetime_selftest(void)
         shared.type != PROS_OBJECT_NONE ||
         object_selftest_destroy_count != 6u)
         return -24;
+
+    /*
+     * DUP must require the source DUPLICATE right, attenuate the new handle,
+     * and reject stale generations after a slot is reused.
+     */
+    object_init(&object, PROS_OBJECT_FILE);
+    handle_table_init(&handles);
+    if (object_set_destructor(&object, object_selftest_destroy) != 0)
+        return -25;
+    uint64_t duplicate_source = handle_alloc(&handles, &object,
+        PROSENJIT_CAP_READ | PROSENJIT_CAP_DUPLICATE);
+    if (duplicate_source == PROSENJIT_HANDLE_INVALID ||
+        object_release(&object) != 0)
+        return -26;
+
+    uint64_t attenuated = handle_duplicate(&handles, duplicate_source,
+                                           PROSENJIT_CAP_READ);
+    if (attenuated == PROSENJIT_HANDLE_INVALID ||
+        attenuated == duplicate_source ||
+        handle_duplicate(&handles, duplicate_source,
+                         PROSENJIT_CAP_WRITE) != PROSENJIT_HANDLE_INVALID ||
+        handle_duplicate(&handles, attenuated,
+                         PROSENJIT_CAP_READ) != PROSENJIT_HANDLE_INVALID)
+        return -27;
+
+    struct pros_object *duplicate_pin = 0;
+    uint64_t duplicate_rights = 0;
+    if (handle_acquire(&handles, attenuated, PROSENJIT_CAP_READ,
+                       PROS_OBJECT_FILE, &duplicate_pin,
+                       &duplicate_rights) != 0 ||
+        duplicate_rights != PROSENJIT_CAP_READ ||
+        duplicate_pin != &object)
+        return -28;
+    if (object_release(duplicate_pin) != 0 ||
+        handle_close(&handles, duplicate_source) != 0 ||
+        handle_close(&handles, duplicate_source) == 0)
+        return -29;
+
+    /* Reusing the released slot must advance its generation. */
+    uint64_t reused = handle_alloc(&handles, &object, PROSENJIT_CAP_READ);
+    if (reused == PROSENJIT_HANDLE_INVALID ||
+        reused == duplicate_source ||
+        handle_acquire(&handles, duplicate_source, 0, PROS_OBJECT_NONE,
+                       &duplicate_pin, 0) == 0 ||
+        handle_close(&handles, duplicate_source) == 0)
+        return -30;
+
+    if (handle_close(&handles, attenuated) != 0 ||
+        handle_close(&handles, reused) != 0 ||
+        object.type != PROS_OBJECT_NONE ||
+        object_selftest_destroy_count != 7u)
+        return -31;
     return 0;
 }
