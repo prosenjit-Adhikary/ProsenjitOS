@@ -223,6 +223,28 @@ static void acpi_boot_unmap_readonly(void *context, const void *mapped,
         paging_unmap_readonly_region((uint64_t)(uintptr_t)mapped, length);
 }
 
+static int acpi_ioapic_map_uncached(void *context, uint64_t physical,
+                                    uint64_t length,
+                                    volatile uint32_t **registers)
+{
+    uint64_t virtual_address = 0u;
+    (void)context;
+    if (!registers ||
+        paging_map_mmio_region(physical, length, &virtual_address) != 0)
+        return -1;
+    *registers = (volatile uint32_t *)(uintptr_t)virtual_address;
+    return 0;
+}
+
+static void acpi_ioapic_unmap_uncached(void *context,
+                                       volatile uint32_t *registers,
+                                       uint64_t length)
+{
+    (void)context;
+    if (registers)
+        paging_unmap_mmio_region((uint64_t)(uintptr_t)registers, length);
+}
+
 static uint16_t vga_entry(char c, uint8_t color) {
     return ((uint16_t)color << 8) | (uint8_t)c;
 }
@@ -914,6 +936,15 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             serial_hex64(acpi_info.root_entry_count);
             serial_write("\n");
             if (acpi_info.has_madt) {
+                uint8_t max_entries[PROS_ACPI_MAX_IOAPICS] = {0u};
+                uint8_t ioapic_metadata_valid = 1u;
+                const struct pros_acpi_ioapic_mmio_ops ioapic_ops = {
+                    &acpi_boot_view,
+                    acpi_boot_range_reserved,
+                    acpi_ioapic_map_uncached,
+                    acpi_ioapic_unmap_uncached
+                };
+
                 serial_write("ProsenjitOS: ACPI MADT parsed; LAPIC = ");
                 serial_hex64(acpi_info.madt.local_apic_address);
                 serial_write("; CPUs = ");
@@ -921,6 +952,42 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 serial_write("; IOAPICs = ");
                 serial_hex64(acpi_info.madt.ioapic_count);
                 serial_write("\n");
+
+                for (uint32_t i = 0u; i < acpi_info.madt.ioapic_count; ++i) {
+                    uint32_t version = 0u;
+                    int ioapic_rc = pros_acpi_ioapic_read_version(
+                        &acpi_info.madt.ioapics[i], &ioapic_ops, &version);
+                    if (ioapic_rc != PROS_ACPI_IOAPIC_OK) {
+                        ioapic_metadata_valid = 0u;
+                        serial_write("ProsenjitOS: IOAPIC MMIO version read rejected; rc = ");
+                        serial_hex64((uint64_t)(int64_t)ioapic_rc);
+                        serial_write("\n");
+                        break;
+                    }
+                    max_entries[i] = (uint8_t)((version >> 16) & 0xFFu);
+                }
+
+                if (ioapic_metadata_valid && acpi_info.madt.ioapic_count != 0u) {
+                    for (uint32_t i = 0u; i < acpi_info.madt.override_count; ++i) {
+                        struct pros_acpi_isa_irq_route isa_route;
+                        struct pros_acpi_gsi_route gsi_route;
+                        if (pros_acpi_resolve_isa_irq(
+                                &acpi_info.madt,
+                                acpi_info.madt.overrides[i].source,
+                                &isa_route) != PROS_ACPI_IRQ_OK ||
+                            pros_acpi_resolve_gsi(
+                                &acpi_info.madt, max_entries,
+                                acpi_info.madt.ioapic_count, isa_route.gsi,
+                                &gsi_route) != PROS_ACPI_IRQ_OK) {
+                            ioapic_metadata_valid = 0u;
+                            serial_write("ProsenjitOS: ACPI IRQ override outside validated IOAPIC ranges; APIC remains disabled\n");
+                            break;
+                        }
+                    }
+                }
+                serial_write(ioapic_metadata_valid
+                    ? "ProsenjitOS: IOAPIC MMIO metadata validated; interrupt routing remains disabled\n"
+                    : "ProsenjitOS: IOAPIC metadata unavailable; APIC remains disabled\n");
             } else {
                 serial_write("ProsenjitOS: ACPI MADT not present; APIC remains disabled\n");
             }
