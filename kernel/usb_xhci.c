@@ -3091,6 +3091,198 @@ int pros_xhci_poll_port_events(
     return rc;
 }
 
+
+/*
+ * Consume bounded xHCI events for one active transfer ring. Port changes are
+ * deferred to the existing port path. A transfer event for another slot or
+ * endpoint is left queued for its owner; command completions are never stolen.
+ * The caller retains the data buffer until this function reports completion.
+ */
+int pros_xhci_poll_transfer_events(
+    struct pros_xhci_controller *controller,
+    struct pros_xhci_dma_resources *resources,
+    struct pros_xhci_transfer_ring *transfer_ring,
+    uint16_t interrupter, uint8_t slot_id, uint8_t endpoint_id,
+    uint32_t max_events, uint32_t *processed, uint8_t *completion_code_out)
+{
+    uint32_t count = 0u;
+    int rc = PROS_USB_XHCI_OK;
+
+    if (!controller || !resources || !transfer_ring || !processed ||
+        !completion_code_out || max_events == 0u || slot_id == 0u ||
+        endpoint_id == 0u || endpoint_id > 31u ||
+        !controller->initialized || !controller->reset_complete ||
+        !resources->initialized || !resources->hardware_referenced ||
+        !resources->event_ring.initialized || !resources->erst.initialized ||
+        !transfer_ring->initialized ||
+        interrupter >= controller->capabilities.max_interrupters)
+        return PROS_USB_XHCI_EINVAL;
+    *processed = 0u;
+    *completion_code_out = 0u;
+    if (!xhci_event_try_lock(resources))
+        return PROS_USB_XHCI_EIO;
+
+    while (count < max_events) {
+        struct pros_xhci_trb event;
+        uint64_t event_address;
+        uint8_t type, completion_code;
+        
+        rc = pros_xhci_event_ring_peek(&resources->event_ring, &event,
+                                       &event_address);
+        if (rc == PROS_XHCI_RING_EEMPTY) {
+            rc = PROS_USB_XHCI_OK;
+            break;
+        }
+        if (rc != PROS_XHCI_RING_OK ||
+            pros_xhci_event_type(&event, &type) != PROS_XHCI_RING_OK) {
+            rc = PROS_USB_XHCI_EIO;
+            break;
+        }
+        if (type == XHCI_TRB_TYPE_PORT_STATUS_CHANGE) {
+            rc = pros_xhci_event_ring_dequeue(&resources->event_ring, &event,
+                                              &event_address);
+            if (rc != PROS_XHCI_RING_OK) {
+                rc = PROS_USB_XHCI_EIO;
+                break;
+            }
+            rc = xhci_record_port_status_change(resources, controller, &event);
+            if (xhci_acknowledge_event_ring_owned(controller, resources,
+                                                   interrupter) !=
+                PROS_USB_XHCI_OK)
+                rc = PROS_USB_XHCI_EIO;
+            ++count;
+            if (rc != PROS_USB_XHCI_OK)
+                break;
+            continue;
+        }
+        if (type != 32u) {
+            rc = PROS_USB_XHCI_EUNSUPPORTED;
+            break;
+        }
+
+        /* Validate ownership before dequeue so another endpoint's event
+         * remains available to its transaction owner. */
+        if ((event.control & (1u << 2)) != 0u ||
+            (uint8_t)(event.control >> 24) != slot_id ||
+            (uint8_t)((event.control >> 16) & 0x1Fu) != endpoint_id ||
+            (event.parameter & 0xFu) != 0u ||
+            (uint8_t)(event.status >> 24) == 0u) {
+            rc = PROS_USB_XHCI_EINVAL;
+            break;
+        }
+
+        rc = pros_xhci_event_ring_dequeue(&resources->event_ring, &event,
+                                          &event_address);
+        if (rc != PROS_XHCI_RING_OK) {
+            rc = PROS_USB_XHCI_EIO;
+            break;
+        }
+        rc = pros_xhci_transfer_ring_handle_td_event(
+            transfer_ring, &event, slot_id, endpoint_id, &completion_code);
+        if (xhci_acknowledge_event_ring_owned(controller, resources,
+                                               interrupter) !=
+            PROS_USB_XHCI_OK) {
+            rc = PROS_USB_XHCI_EIO;
+            break;
+        }
+        if (rc != PROS_XHCI_RING_OK) {
+            rc = PROS_USB_XHCI_EIO;
+            break;
+        }
+        *completion_code_out = completion_code;
+        ++count;
+    }
+
+    *processed = count;
+    xhci_event_unlock(resources);
+    return rc;
+}
+
+static int xhci_transfer_event_poll_selftest(void)
+{
+    static uint64_t mmio[128] __attribute__((aligned(64)));
+    static struct pros_xhci_erst_entry table[1] __attribute__((aligned(64)));
+    static struct pros_xhci_trb event_trbs[8] __attribute__((aligned(64)));
+    static struct pros_xhci_trb transfer_trbs[8] __attribute__((aligned(64)));
+    static uint8_t report[8] __attribute__((aligned(16)));
+    struct pros_usb_dma_buffer table_dma = {
+        0xF00000u, table, sizeof(table), sizeof(table), 1u, 41u
+    };
+    struct pros_usb_dma_buffer event_dma = {
+        0xF01000u, event_trbs, sizeof(event_trbs), sizeof(event_trbs), 1u, 42u
+    };
+    struct pros_usb_dma_buffer transfer_dma = {
+        0xF02000u, transfer_trbs, sizeof(transfer_trbs),
+        sizeof(transfer_trbs), 1u, 43u
+    };
+    struct pros_usb_dma_buffer report_dma = {
+        0xF03000u, report, sizeof(report), sizeof(report), 1u, 44u
+    };
+    struct pros_xhci_erst erst;
+    struct pros_xhci_dma_resources resources = {0};
+    struct pros_xhci_controller controller = {0};
+    struct pros_xhci_transfer_ring transfer_ring;
+    volatile uint8_t *bar = (volatile uint8_t *)mmio;
+    uint64_t trb_address = 0u;
+    uint32_t processed = 99u;
+    uint8_t completion_code = 99u;
+
+    controller.initialized = 1u;
+    controller.reset_complete = 1u;
+    controller.bar.virtual_address = (uint64_t)(uintptr_t)bar;
+    controller.bar.size = sizeof(mmio);
+    controller.capabilities.runtime_offset = 0x100u;
+    controller.capabilities.max_interrupters = 1u;
+    resources.initialized = 1u;
+    resources.hardware_referenced = 1u;
+    if (pros_xhci_event_ring_init(&resources.event_ring, &event_dma, 8u) !=
+            PROS_XHCI_RING_OK ||
+        pros_xhci_erst_init(&erst, &table_dma, &event_dma, 8u) !=
+            PROS_XHCI_RING_OK ||
+        pros_xhci_transfer_ring_init(&transfer_ring, &transfer_dma, 8u) !=
+            PROS_XHCI_RING_OK ||
+        pros_xhci_transfer_ring_enqueue_td(&transfer_ring, &report_dma,
+            sizeof(report), sizeof(report), &trb_address) != PROS_XHCI_RING_OK ||
+        pros_xhci_program_interrupter_disabled(&controller, 0u, &erst,
+            &resources.event_ring, 0u) != PROS_USB_XHCI_OK)
+        return -1;
+    resources.erst = erst;
+
+    event_trbs[0].parameter = trb_address;
+    event_trbs[0].status = 1u << 24; /* Success completion code. */
+    event_trbs[0].control = (32u << PROS_XHCI_TRB_TYPE_SHIFT) |
+                            (1u << 24) | (3u << 16) |
+                            PROS_XHCI_TRB_CYCLE;
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+
+    /* A mismatched endpoint must not consume the event or retire its TD. */
+    if (pros_xhci_poll_transfer_events(&controller, &resources,
+            &transfer_ring, 0u, 1u, 4u, 4u, &processed,
+            &completion_code) != PROS_USB_XHCI_EINVAL ||
+        processed != 0u || completion_code != 0u ||
+        transfer_ring.outstanding_count != 1u ||
+        pros_xhci_event_ring_peek(&resources.event_ring, &(struct pros_xhci_trb){0},
+                                  &(uint64_t){0}) != PROS_XHCI_RING_OK)
+        return -2;
+
+    if (pros_xhci_poll_transfer_events(&controller, &resources,
+            &transfer_ring, 0u, 1u, 3u, 4u, &processed,
+            &completion_code) != PROS_USB_XHCI_OK ||
+        processed != 1u || completion_code != 1u ||
+        transfer_ring.outstanding_count != 0u ||
+        pros_xhci_event_ring_peek(&resources.event_ring, &(struct pros_xhci_trb){0},
+                                  &(uint64_t){0}) != PROS_XHCI_RING_EEMPTY)
+        return -3;
+    processed = 99u;
+    completion_code = 99u;
+    if (pros_xhci_poll_transfer_events(&controller, &resources,
+            &transfer_ring, 0u, 1u, 3u, 4u, &processed,
+            &completion_code) != PROS_USB_XHCI_OK ||
+        processed != 0u || completion_code != 0u)
+        return -4;
+    return PROS_USB_XHCI_OK;
+}
+
 int pros_xhci_port_event_poll_selftest(void)
 {
     static uint64_t mmio[128] __attribute__((aligned(64)));
@@ -4198,6 +4390,8 @@ int pros_xhci_selftest(void) {
         return -101;
     if (pros_xhci_port_event_poll_selftest() != PROS_USB_XHCI_OK)
         return -107;
+    if (xhci_transfer_event_poll_selftest() != PROS_USB_XHCI_OK)
+        return -113;
     if (pros_xhci_event_ring_ack_selftest() != PROS_USB_XHCI_OK)
         return -108;
     uint32_t registers[256] = {0};
