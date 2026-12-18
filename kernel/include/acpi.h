@@ -113,6 +113,11 @@ struct pros_acpi_ioapic_mmio_ops {
                         volatile uint32_t **registers);
     void (*unmap)(void *context, volatile uint32_t *registers,
                   uint64_t length);
+    /* Indirect IOREGSEL/IOWIN access; callbacks keep hardware and tests apart. */
+    int (*read_register)(void *context, volatile uint32_t *registers,
+                         uint8_t index, uint32_t *value);
+    int (*write_register)(void *context, volatile uint32_t *registers,
+                          uint8_t index, uint32_t value);
 };
 
 #define PROS_ACPI_IOAPIC_REDIR_VECTOR_MIN 32u
@@ -136,6 +141,16 @@ int pros_acpi_ioapic_read_version(
     const struct pros_acpi_ioapic *ioapic,
     const struct pros_acpi_ioapic_mmio_ops *ops,
     uint32_t *version_register);
+
+#define PROS_ACPI_IOAPIC_EIO -5
+/* Program one resolved GSI. The entry is installed masked and verified first;
+ * it is unmasked only after all fields have passed readback validation. */
+int pros_acpi_ioapic_program_redirection(
+    const struct pros_acpi_ioapic *ioapic,
+    const struct pros_acpi_gsi_route *route,
+    const struct pros_acpi_ioapic_mmio_ops *ops,
+    uint8_t vector, uint8_t destination_apic_id,
+    uint8_t active_low, uint8_t level_triggered, uint8_t masked);
 
 /* Decode IOAPICVER's max-redirection-entry field. Reserved bits are rejected
  * so malformed MMIO data cannot silently produce an incorrect GSI range. */
