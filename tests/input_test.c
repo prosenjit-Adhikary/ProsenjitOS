@@ -279,6 +279,44 @@ int main(void)
 #undef KEY
     }
 
+    {
+        struct pros_input_text_consumer consumer;
+        uint32_t text[4], count = 0u;
+        pros_input_init();
+        pros_input_text_consumer_reset(&consumer);
+        if (pros_input_submit_key(0x2Au, 1u, 600u) != PROS_INPUT_OK ||
+            pros_input_submit_key(0x1Eu, 1u, 601u) != PROS_INPUT_OK ||
+            pros_input_submit_key(0x1Eu, 0u, 602u) != PROS_INPUT_OK ||
+            pros_input_submit_key(0x2Au, 0u, 603u) != PROS_INPUT_OK ||
+            pros_input_submit_key(0x30u, 1u, 604u) != PROS_INPUT_OK ||
+            pros_input_read_text(&consumer, text, 4u, &count) != PROS_INPUT_OK ||
+            count != 2u || text[0] != (uint32_t)'A' ||
+            text[1] != (uint32_t)'b' ||
+            pros_input_read_text(&consumer, text, 4u, &count) != PROS_INPUT_ENOENT ||
+            count != 0u) {
+            fputs("native input event-to-text consumer integration failed\\n", stderr);
+            return 1;
+        }
+        /* Output capacity is a hard consumption boundary: no later key lost. */
+        pros_input_init();
+        pros_input_text_consumer_reset(&consumer);
+        if (pros_input_submit_key(0x1Eu, 1u, 610u) != PROS_INPUT_OK ||
+            pros_input_submit_key(0x30u, 1u, 611u) != PROS_INPUT_OK ||
+            pros_input_read_text(&consumer, text, 1u, &count) != PROS_INPUT_OK ||
+            count != 1u || text[0] != (uint32_t)'a' ||
+            pros_input_read_text(&consumer, text, 1u, &count) != PROS_INPUT_OK ||
+            count != 1u || text[0] != (uint32_t)'b') {
+            fputs("native input text consumer output-boundary test failed\\n", stderr);
+            return 1;
+        }
+        if (pros_input_read_text(0, text, 1u, &count) != PROS_INPUT_EINVAL ||
+            pros_input_read_text(&consumer, text, 0u, &count) != PROS_INPUT_EINVAL ||
+            pros_input_read_text(&consumer, text, 1u, 0) != PROS_INPUT_EINVAL) {
+            fputs("native input text consumer argument validation failed\\n", stderr);
+            return 1;
+        }
+    }
+
     puts("native input decoder/queue tests passed");
     return 0;
 }

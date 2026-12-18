@@ -31,6 +31,18 @@ struct pros_input_keymap_state {
     uint8_t caps_lock;
     uint8_t caps_down;
 };
+struct pros_input_text_consumer {
+    struct pros_input_keymap_state keymap;
+};
+void pros_input_text_consumer_reset(struct pros_input_text_consumer *consumer);
+/*
+ * Consume the shared event stream and return translated US-ASCII codepoints.
+ * The native input queue has one consumer; this API is intended for the
+ * single trusted text-input service, not concurrent independent readers.
+ */
+int pros_input_read_text(struct pros_input_text_consumer *consumer,
+                         uint32_t *codepoints, uint32_t capacity,
+                         uint32_t *count_out);
 void pros_input_keymap_us_reset(struct pros_input_keymap_state *state);
 int pros_input_keymap_us_translate(struct pros_input_keymap_state *state,
                                    uint16_t keycode, uint8_t pressed,

@@ -672,6 +672,75 @@ int pros_input_read_events(struct pros_input_event *events,
     rc = pros_input_read_commit(*count_out);
     return rc == PROS_INPUT_OK ? PROS_INPUT_OK : PROS_INPUT_EIO;
 }
+void pros_input_text_consumer_reset(struct pros_input_text_consumer *consumer)
+{
+    if (consumer)
+        pros_input_keymap_us_reset(&consumer->keymap);
+}
+
+int pros_input_read_text(struct pros_input_text_consumer *consumer,
+                         uint32_t *codepoints, uint32_t capacity,
+                         uint32_t *count_out)
+{
+    uint32_t produced = 0u;
+    uint32_t consumed = 0u;
+
+    if (count_out)
+        *count_out = 0u;
+    if (!consumer || !codepoints || !count_out || capacity == 0u ||
+        capacity > PROS_INPUT_QUEUE_CAPACITY)
+        return PROS_INPUT_EINVAL;
+
+    /* Read one event per transaction: never consume characters that do not
+     * fit in the caller's output buffer. Modifier-only events are committed
+     * too, so their state advances in FIFO order. */
+    while (produced < capacity && consumed < PROS_INPUT_QUEUE_CAPACITY) {
+        struct pros_input_event event;
+        uint32_t event_count = 0u;
+        uint32_t codepoint = 0u;
+        int rc = pros_input_read_begin(&event, 1u, &event_count);
+        if (rc == PROS_INPUT_ENOENT)
+            break;
+        if (rc != PROS_INPUT_OK) {
+            *count_out = produced;
+            return produced != 0u ? PROS_INPUT_OK : rc;
+        }
+        if (event_count != 1u) {
+            pros_input_read_abort();
+            *count_out = produced;
+            return produced != 0u ? PROS_INPUT_OK : PROS_INPUT_EIO;
+        }
+
+        if (event.type == PROS_INPUT_KEY && event.value0 > 0 &&
+            event.value0 <= 0x1FF &&
+            (event.flags == PROS_INPUT_FLAG_PRESS ||
+             event.flags == PROS_INPUT_FLAG_RELEASE)) {
+            rc = pros_input_keymap_us_translate(&consumer->keymap,
+                (uint16_t)event.value0,
+                event.flags == PROS_INPUT_FLAG_PRESS ? 1u : 0u,
+                &codepoint);
+            if (rc != PROS_INPUT_OK) {
+                pros_input_read_abort();
+                *count_out = produced;
+                return produced != 0u ? PROS_INPUT_OK : PROS_INPUT_EIO;
+            }
+        }
+
+        rc = pros_input_read_commit(1u);
+        if (rc != PROS_INPUT_OK) {
+            pros_input_read_abort();
+            *count_out = produced;
+            return produced != 0u ? PROS_INPUT_OK : PROS_INPUT_EIO;
+        }
+        ++consumed;
+        if (codepoint != 0u)
+            codepoints[produced++] = codepoint;
+    }
+
+    *count_out = produced;
+    return produced != 0u ? PROS_INPUT_OK : PROS_INPUT_ENOENT;
+}
+
 uint64_t pros_input_dropped_count(void)
 {
     return __atomic_load_n(&event_dropped, __ATOMIC_ACQUIRE);
