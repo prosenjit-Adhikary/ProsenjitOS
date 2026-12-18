@@ -1016,7 +1016,15 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                         serial_write("\n");
                         break;
                     }
-                    max_entries[i] = (uint8_t)((version >> 16) & 0xFFu);
+                    ioapic_rc = pros_acpi_ioapic_decode_version(
+                        version, &max_entries[i]);
+                    if (ioapic_rc != PROS_ACPI_IOAPIC_OK) {
+                        ioapic_metadata_valid = 0u;
+                        serial_write("ProsenjitOS: IOAPIC version reserved bits rejected; rc = ");
+                        serial_hex64((uint64_t)(int64_t)ioapic_rc);
+                        serial_write("\n");
+                        break;
+                    }
                 }
 
                 if (ioapic_metadata_valid && acpi_info.madt.ioapic_count != 0u) {
