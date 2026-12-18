@@ -294,7 +294,7 @@ int main(void)
             text[1] != (uint32_t)'b' ||
             pros_input_read_text(&consumer, text, 4u, &count) != PROS_INPUT_ENOENT ||
             count != 0u) {
-            fputs("native input event-to-text consumer integration failed\\n", stderr);
+            fputs("native input event-to-text consumer integration failed\n", stderr);
             return 1;
         }
         /* Output capacity is a hard consumption boundary: no later key lost. */
@@ -306,13 +306,13 @@ int main(void)
             count != 1u || text[0] != (uint32_t)'a' ||
             pros_input_read_text(&consumer, text, 1u, &count) != PROS_INPUT_OK ||
             count != 1u || text[0] != (uint32_t)'b') {
-            fputs("native input text consumer output-boundary test failed\\n", stderr);
+            fputs("native input text consumer output-boundary test failed\n", stderr);
             return 1;
         }
         if (pros_input_read_text(0, text, 1u, &count) != PROS_INPUT_EINVAL ||
             pros_input_read_text(&consumer, text, 0u, &count) != PROS_INPUT_EINVAL ||
             pros_input_read_text(&consumer, text, 1u, 0) != PROS_INPUT_EINVAL) {
-            fputs("native input text consumer argument validation failed\\n", stderr);
+            fputs("native input text consumer argument validation failed\n", stderr);
             return 1;
         }
     }
