@@ -4391,7 +4391,44 @@ static int xhci_slot_bulk_allocation_exhaustion_selftest(void)
     return PROS_USB_XHCI_OK;
 }
 
+static int xhci_control_request_validation_selftest(void)
+{
+    static const uint8_t set_protocol[8] =
+        {0x21u, 0x0Bu, 0u, 0u, 2u, 0u, 0u, 0u};
+    static const uint8_t set_idle[8] =
+        {0x21u, 0x0Au, 0u, 0u, 2u, 0u, 0u, 0u};
+    static const uint8_t get_report_descriptor[8] =
+        {0x81u, 6u, 0u, 0x22u, 2u, 0u, 63u, 0u};
+    static const uint8_t bad_length[8] =
+        {0x21u, 0x0Bu, 0u, 0u, 2u, 0u, 1u, 0u};
+
+    if (pros_xhci_control_request(0, 0, 0u, 0, 0u, 0u, 1u) !=
+            PROS_USB_XHCI_EINVAL ||
+        pros_xhci_control_request(0, 0, 0u, set_protocol, 0u, 0u, 0u) !=
+            PROS_USB_XHCI_EINVAL ||
+        pros_xhci_control_request(0, 0, 0u, set_protocol, 0u, 2u, 1u) !=
+            PROS_USB_XHCI_EINVAL ||
+        pros_xhci_control_request(0, 0, 0u, bad_length, 0u, 0u, 1u) !=
+            PROS_USB_XHCI_EINVAL ||
+        pros_xhci_control_request(0, 0, 0u, get_report_descriptor,
+                                  63u, 0u, 1u) != PROS_USB_XHCI_EINVAL)
+        return PROS_USB_XHCI_EINVAL;
+
+    /* Well-formed class requests must pass packet validation and reach the
+     * resource precondition; a null resource owner is then rejected safely. */
+    if (pros_xhci_control_request(0, 0, 0u, set_protocol, 0u, 0u, 1u) !=
+            PROS_USB_XHCI_EINVAL ||
+        pros_xhci_control_request(0, 0, 0u, set_idle, 0u, 0u, 1u) !=
+            PROS_USB_XHCI_EINVAL ||
+        pros_xhci_control_request(0, 0, 0u, get_report_descriptor,
+                                  63u, 1u, 1u) != PROS_USB_XHCI_EINVAL)
+        return PROS_USB_XHCI_EIO;
+    return PROS_USB_XHCI_OK;
+}
+
 int pros_xhci_selftest(void) {
+    if (xhci_control_request_validation_selftest() != PROS_USB_XHCI_OK)
+        return -114;
     if (!xhci_detach_state_is_quiescent(0u, 0u, XHCI_USBSTS_HCHALTED) ||
         xhci_detach_state_is_quiescent(1u << 2, 0u, XHCI_USBSTS_HCHALTED) ||
         xhci_detach_state_is_quiescent(0u, XHCI_USBCMD_RUN,
