@@ -165,6 +165,7 @@ int pros_acpi_ioapic_decode_version(uint32_t version_register,
 #define PROS_ACPI_LAPIC_ERESERVED -2
 #define PROS_ACPI_LAPIC_EMAP -3
 #define PROS_ACPI_LAPIC_REGISTER_WINDOW_SIZE 0x34u
+#define PROS_ACPI_LAPIC_MAX_LVT 6u
 struct pros_acpi_lapic_metadata {
     uint8_t apic_id;
     uint8_t version;
