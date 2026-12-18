@@ -56,6 +56,18 @@ int pros_acpi_resolve_gsi(const struct pros_acpi_madt *madt,
     return PROS_ACPI_IRQ_OK;
 }
 
+int pros_acpi_ioapic_decode_version(uint32_t version_register,
+                                    uint8_t *max_redirection_entry)
+{
+    if (!max_redirection_entry)
+        return PROS_ACPI_IOAPIC_EINVAL;
+    *max_redirection_entry = 0u;
+    if ((version_register & PROS_ACPI_IOAPIC_VERSION_RESERVED_MASK) != 0u)
+        return PROS_ACPI_IOAPIC_EFORMAT;
+    *max_redirection_entry = (uint8_t)((version_register >> 16) & 0xFFu);
+    return PROS_ACPI_IOAPIC_OK;
+}
+
 int pros_acpi_ioapic_read_version(
     const struct pros_acpi_ioapic *ioapic,
     const struct pros_acpi_ioapic_mmio_ops *ops,
@@ -71,7 +83,6 @@ int pros_acpi_ioapic_read_version(
         !ops->unmap || ioapic->address == 0u ||
         (ioapic->address & 0xFFFu) != 0u)
         return PROS_ACPI_IOAPIC_EINVAL;
-    /* paging_map_mmio_region maps complete 4-KiB pages, not just registers. */
     if (!ops->is_reserved(ops->context, ioapic->address,
                           PROS_ACPI_IOAPIC_MMIO_PAGE_SIZE))
         return PROS_ACPI_IOAPIC_ERESERVED;
@@ -82,7 +93,6 @@ int pros_acpi_ioapic_read_version(
     if (rc != 0 || !registers)
         return PROS_ACPI_IOAPIC_EMAP;
 
-    /* IOREGSEL and IOWIN are 32-bit registers at offsets 0x00 and 0x10. */
     registers[0] = PROS_ACPI_IOAPIC_REG_VERSION;
     __asm__ volatile ("" : : : "memory");
     *version_register = registers[4];
@@ -120,7 +130,6 @@ int pros_acpi_lapic_read_metadata(
     if (rc != 0 || !registers)
         return PROS_ACPI_LAPIC_EMAP;
 
-    /* xAPIC ID is at 0x20; version and max-LVT are at 0x30. */
     __asm__ volatile ("" : : : "memory");
     id_register = registers[8];
     version_register = registers[12];

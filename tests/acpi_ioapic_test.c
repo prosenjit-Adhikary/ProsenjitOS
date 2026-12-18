@@ -29,6 +29,26 @@ int main(void)
     struct pros_acpi_madt madt;
     struct pros_acpi_gsi_route route;
     uint8_t max_entries[2] = {23u, 23u};
+    uint8_t decoded = 0xFFu;
+
+    require(pros_acpi_ioapic_decode_version(0x00170011u, &decoded) ==
+                PROS_ACPI_IOAPIC_OK && decoded == 23u,
+            "valid IOAPICVER max-entry field did not decode");
+    decoded = 0xFFu;
+    require(pros_acpi_ioapic_decode_version(0x00000011u, &decoded) ==
+                PROS_ACPI_IOAPIC_OK && decoded == 0u,
+            "single-entry IOAPICVER field did not decode");
+    decoded = 0xFFu;
+    require(pros_acpi_ioapic_decode_version(0x01000011u, &decoded) ==
+                PROS_ACPI_IOAPIC_EFORMAT && decoded == 0u,
+            "reserved high IOAPICVER bits were accepted");
+    decoded = 0xFFu;
+    require(pros_acpi_ioapic_decode_version(0x00000111u, &decoded) ==
+                PROS_ACPI_IOAPIC_EFORMAT && decoded == 0u,
+            "reserved middle IOAPICVER bits were accepted");
+    require(pros_acpi_ioapic_decode_version(0x00170011u, NULL) ==
+                PROS_ACPI_IOAPIC_EINVAL,
+            "null IOAPICVER decode output was accepted");
 
     reset(&madt);
     require(pros_acpi_resolve_gsi(&madt, max_entries, 2u, 0u, &route) ==
