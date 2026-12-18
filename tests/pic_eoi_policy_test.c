@@ -107,6 +107,25 @@ static int test_masks(void) {
 }
 
 
+
+static int test_multiple_slave_irqs(void) {
+    int f = 0;
+    reset_ports(0, 0);
+    f += pic_enable_irq(10u) != 0;
+    f += slave_mask != 0xFBu;
+    f += master_mask != 0xFBu;
+    f += pic_enable_irq(11u) != 0;
+    f += slave_mask != 0xF3u;
+    f += master_mask != 0xFBu;
+    f += pic_disable_irq(10u) != 0;
+    f += slave_mask != 0xF7u;
+    f += master_mask != 0xFBu;
+    f += pic_disable_irq(11u) != 0;
+    f += slave_mask != 0xFFu;
+    f += master_mask != 0xFFu;
+    return f;
+}
+
 static int test_eoi(void) {
     int f = 0;
     static const struct io_event spurious7[] = {
@@ -154,7 +173,8 @@ static int test_eoi(void) {
 }
 
 int main(void) {
-    int f = test_init() + test_masks() + test_eoi();
+    int f = test_init() + test_masks() +
+            test_multiple_slave_irqs() + test_eoi();
     if (f) return 1;
     puts("ProsenjitOS: PIC initialization, mask lifecycle and EOI I/O tests passed");
     return 0;
