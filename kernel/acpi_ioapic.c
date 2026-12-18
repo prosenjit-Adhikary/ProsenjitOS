@@ -211,12 +211,13 @@ static int ioapic_write_indirect(
 }
 
 int pros_acpi_ioapic_program_redirection(
-    const struct pros_acpi_ioapic *ioapic,
+    const struct pros_acpi_madt *madt,
     const struct pros_acpi_gsi_route *route,
     const struct pros_acpi_ioapic_mmio_ops *ops,
     uint8_t vector, uint8_t destination_apic_id,
     uint8_t active_low, uint8_t level_triggered, uint8_t masked)
 {
+    const struct pros_acpi_ioapic *ioapic;
     volatile uint32_t *registers = 0;
     uint64_t entry = 0u;
     uint32_t version = 0u, old_low = 0u, observed = 0u;
@@ -225,15 +226,20 @@ int pros_acpi_ioapic_program_redirection(
     uint8_t touched = 0u;
     int rc;
 
-    if (!ioapic || !route || !ops || !ops->is_reserved ||
+    if (!madt || !route || !ops || !ops->is_reserved ||
         !ops->map_uncached || !ops->unmap || !ops->read_register ||
-        !ops->write_register || ioapic->address == 0u ||
-        (ioapic->address & 0xFFFu) != 0u ||
-        route->ioapic_index >= PROS_ACPI_MAX_IOAPICS ||
+        !ops->write_register || madt->ioapic_count == 0u ||
+        madt->ioapic_count > PROS_ACPI_MAX_IOAPICS ||
+        route->ioapic_index >= madt->ioapic_count ||
+        route->pin > PROS_IOAPIC_MAX_REDIR_PIN || masked > 1u)
+        return PROS_ACPI_IOAPIC_EINVAL;
+
+    /* Resolve the controller from the validated route index, not a second
+     * caller-supplied pointer that could refer to a different GSI domain. */
+    ioapic = &madt->ioapics[route->ioapic_index];
+    if (ioapic->address == 0u || (ioapic->address & 0xFFFu) != 0u ||
         route->gsi < ioapic->gsi_base ||
-        route->gsi - ioapic->gsi_base != route->pin ||
-        route->pin > PROS_IOAPIC_MAX_REDIR_PIN ||
-        masked > 1u)
+        route->gsi - ioapic->gsi_base != route->pin)
         return PROS_ACPI_IOAPIC_EINVAL;
 
     rc = pros_acpi_ioapic_build_redirection(
