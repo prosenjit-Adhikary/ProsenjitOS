@@ -285,6 +285,13 @@ int pros_xhci_configure_hid_keyboard_interface(
 int pros_xhci_configure_hid_interrupt_endpoint(
     struct pros_xhci_controller *, struct pros_xhci_dma_resources *,
     uint16_t, uint32_t);
+/* Submit one 8-byte Boot Protocol report request on the configured endpoint. */
+int pros_xhci_submit_hid_keyboard_report(
+    struct pros_xhci_controller *, struct pros_xhci_dma_resources *);
+/* Poll completion; processed=0 means still pending, 1 returns an 8-byte report. */
+int pros_xhci_poll_hid_keyboard_report(
+    struct pros_xhci_controller *, struct pros_xhci_dma_resources *,
+    uint16_t, uint32_t, uint32_t *, uint8_t[8]);
 int pros_xhci_configure_msc_interface(
     struct pros_xhci_controller *, struct pros_xhci_dma_resources *,
     uint16_t, uint32_t);
