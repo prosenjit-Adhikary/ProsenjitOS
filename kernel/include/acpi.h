@@ -180,7 +180,8 @@ int pros_acpi_lapic_read_metadata(
 #define PROS_ACPI_LAPIC_EFORMAT -5
 #define PROS_ACPI_LAPIC_MMIO_WINDOW_SIZE 0x400u
 /* Leaves the local APIC software-disabled with every implemented LVT masked.
- * Caller must first verify CPUID and IA32_APIC_BASE xAPIC mode/base. */
+ * Caller must verify CPUID and IA32_APIC_BASE xAPIC mode/base, and quiesce
+ * legacy PIC delivery first: masking LINT0 can disable virtual-wire ExtINT. */
 int pros_acpi_lapic_prepare_disabled(
     uint64_t physical_address,
     const struct pros_acpi_ioapic_mmio_ops *ops,
