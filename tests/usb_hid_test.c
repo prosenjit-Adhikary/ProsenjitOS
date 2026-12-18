@@ -32,6 +32,15 @@ int main(void)
             return 1;
         }
 
+        /* Repeating an unchanged report must not synthesize duplicate presses. */
+        if (pros_usb_hid_submit_boot_report(pressed, sizeof(pressed), 100u) !=
+                PROS_USB_HID_OK ||
+            pros_input_read_events(events, 4u, &count) != PROS_INPUT_ENOENT ||
+            count != 0u) {
+            fputs("USB HID repeated report generated duplicate key events\n", stderr);
+            return 1;
+        }
+
         /* Rollover is not a trustworthy state snapshot: it must not release keys. */
         if (pros_usb_hid_submit_boot_report(rollover, sizeof(rollover), 101u) !=
                 PROS_USB_HID_EFORMAT ||
@@ -46,7 +55,34 @@ int main(void)
             fputs("USB HID malformed report changed held-key state\n", stderr);
             return 1;
         }
+        /* A full queue must be retryable without losing the held-key transition. */
+        {
+            struct pros_input_event full[PROS_INPUT_QUEUE_CAPACITY];
+            pros_input_init();
+            for (uint32_t i = 0u; i < PROS_INPUT_QUEUE_CAPACITY; ++i) {
+                if (pros_input_submit_key(0x1Eu, 1u, i) != PROS_INPUT_OK) {
+                    fputs("USB HID queue-pressure fixture could not fill input queue\n", stderr);
+                    return 1;
+                }
+            }
+            if (pros_usb_hid_submit_boot_report(pressed, sizeof(pressed), 200u) !=
+                    PROS_USB_HID_EQUEUE ||
+                pros_input_read_events(full, PROS_INPUT_QUEUE_CAPACITY, &count) !=
+                    PROS_INPUT_OK ||
+                count != PROS_INPUT_QUEUE_CAPACITY ||
+                pros_usb_hid_submit_boot_report(pressed, sizeof(pressed), 201u) !=
+                    PROS_USB_HID_OK ||
+                pros_input_read_events(events, 4u, &count) != PROS_INPUT_OK ||
+                count != 2u ||
+                events[0].value0 != 0x2Au ||
+                events[0].flags != PROS_INPUT_FLAG_PRESS ||
+                events[1].value0 != 0x1Eu ||
+                events[1].flags != PROS_INPUT_FLAG_PRESS) {
+                fputs("USB HID queue-pressure retry lost key transitions\n", stderr);
+                return 1;
+            }
+        }
     }
-    puts("USB HID descriptor/decode/input-queue integration tests passed");
+    puts("USB HID descriptor/decode/input-queue/queue-pressure tests passed");
     return 0;
 }
