@@ -1026,8 +1026,9 @@ int pros_xhci_build_interrupt_in_endpoint_context(
                ((uint32_t)max_packet_size << 16);
     words[2] = (uint32_t)dequeue_pointer | 1u;
     words[3] = (uint32_t)(dequeue_pointer >> 32);
-    /* USB2 single-transaction HID endpoints have no high ESIT payload. */
-    words[4] = (uint32_t)max_packet_size;
+    /* DW4: Average TRB Length and Max ESIT Payload Lo. */
+    words[4] = (uint32_t)max_packet_size |
+               ((uint32_t)max_packet_size << 16);
 
     for (uint32_t i = 0u; i < 5u; ++i)
         context[i] = words[i];
@@ -1047,7 +1048,7 @@ int pros_xhci_transfer_ring_selftest(void)
             dci != 3u || context[0] != (7u << 16) ||
             context[1] != ((3u << 1) | (7u << 3) | (8u << 16)) ||
             context[2] != 0x12340001u || context[3] != 0u ||
-            context[4] != 8u)
+            context[4] != ((8u << 16) | 8u))
             return -50;
         if (pros_xhci_build_interrupt_in_endpoint_context(
                 context, 0x82u, 8u, 10u, 2u, 0x12340000u, &dci) !=
