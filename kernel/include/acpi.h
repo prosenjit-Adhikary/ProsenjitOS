@@ -139,4 +139,20 @@ int pros_acpi_ioapic_read_version(
     const struct pros_acpi_ioapic *ioapic,
     const struct pros_acpi_ioapic_mmio_ops *ops,
     uint32_t *version_register);
+
+#define PROS_ACPI_LAPIC_OK 0
+#define PROS_ACPI_LAPIC_EINVAL -1
+#define PROS_ACPI_LAPIC_ERESERVED -2
+#define PROS_ACPI_LAPIC_EMAP -3
+#define PROS_ACPI_LAPIC_REGISTER_WINDOW_SIZE 0x34u
+struct pros_acpi_lapic_metadata {
+    uint8_t apic_id;
+    uint8_t version;
+    uint8_t max_lvt;
+};
+/* Caller must verify IA32_APIC_BASE.EN=1, x2APIC=0, and matching MADT base. */
+int pros_acpi_lapic_read_metadata(
+    uint64_t physical_address,
+    const struct pros_acpi_ioapic_mmio_ops *ops,
+    struct pros_acpi_lapic_metadata *metadata);
 #endif

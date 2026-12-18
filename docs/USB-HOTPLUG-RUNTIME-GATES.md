@@ -104,3 +104,18 @@ worker-notification path is live and verified.
 - A maximum-redirection-entry value of zero is correctly treated as one pin; 255 is 256 pins.
 - This helper does not read the version register, map MMIO, program redirection entries, enable the local APIC, or switch away from PIC mode. Callers must obtain the metadata from a safely mapped IOAPIC.
 - Host tests cover first/last boundaries, adjacent ranges, gaps, overlaps, overflow, one-entry controllers, duplicate identities, invalid addresses, and fail-closed arguments.
+
+
+## Progress — local xAPIC metadata inspection
+
+- Added a bounded read-only xAPIC MMIO metadata helper for local APIC ID,
+  version, and maximum-LVT fields. It proves the complete 4-KiB physical page
+  is reserved, maps the register window uncached, and unmaps every successful
+  mapping.
+- Boot integration is gated by IA32_APIC_BASE: global APIC enable must already
+  be set, x2APIC mode must be clear, and the MSR base must match the MADT
+  address. No APIC enable, mode transition, EOI, vector routing, or interrupt
+  redirection is performed.
+- Host regressions cover metadata decoding, reservation, mapping lifetime,
+  map failure, and unaligned addresses. This is metadata inspection only,
+  not APIC interrupt-controller bring-up or SMP support.

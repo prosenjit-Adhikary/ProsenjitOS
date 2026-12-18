@@ -91,3 +91,45 @@ int pros_acpi_ioapic_read_version(
                PROS_ACPI_IOAPIC_REGISTER_WINDOW_SIZE);
     return PROS_ACPI_IOAPIC_OK;
 }
+
+int pros_acpi_lapic_read_metadata(
+    uint64_t physical_address,
+    const struct pros_acpi_ioapic_mmio_ops *ops,
+    struct pros_acpi_lapic_metadata *metadata)
+{
+    volatile uint32_t *registers = 0;
+    uint32_t id_register;
+    uint32_t version_register;
+    int rc;
+
+    if (!metadata)
+        return PROS_ACPI_LAPIC_EINVAL;
+    metadata->apic_id = 0u;
+    metadata->version = 0u;
+    metadata->max_lvt = 0u;
+    if (!ops || !ops->is_reserved || !ops->map_uncached || !ops->unmap ||
+        physical_address == 0u || (physical_address & 0xFFFu) != 0u)
+        return PROS_ACPI_LAPIC_EINVAL;
+    if (!ops->is_reserved(ops->context, physical_address,
+                          PROS_ACPI_IOAPIC_MMIO_PAGE_SIZE))
+        return PROS_ACPI_LAPIC_ERESERVED;
+
+    rc = ops->map_uncached(ops->context, physical_address,
+                           PROS_ACPI_LAPIC_REGISTER_WINDOW_SIZE,
+                           &registers);
+    if (rc != 0 || !registers)
+        return PROS_ACPI_LAPIC_EMAP;
+
+    /* xAPIC ID is at 0x20; version and max-LVT are at 0x30. */
+    __asm__ volatile ("" : : : "memory");
+    id_register = registers[8];
+    version_register = registers[12];
+    __asm__ volatile ("" : : : "memory");
+    ops->unmap(ops->context, registers,
+               PROS_ACPI_LAPIC_REGISTER_WINDOW_SIZE);
+
+    metadata->apic_id = (uint8_t)(id_register >> 24);
+    metadata->version = (uint8_t)(version_register & 0xFFu);
+    metadata->max_lvt = (uint8_t)((version_register >> 16) & 0xFFu);
+    return PROS_ACPI_LAPIC_OK;
+}
