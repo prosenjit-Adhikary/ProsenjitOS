@@ -121,5 +121,46 @@ int main(void){
   req(m.write_calls==0u&&m.unmap_calls==1u,
       "malformed IOAPIC version changed routing state");
  }
+
+ {
+  struct pros_acpi_lapic_metadata meta={.apic_id=1u,.version=0x14u,.max_lvt=5u};
+  const uint32_t lvt_offsets[]={0x320u,0x330u,0x340u,0x350u,0x360u,0x370u};
+  memset(&m,0,sizeof(m));m.reserved=1;
+  m.expected_map=PROS_ACPI_LAPIC_MMIO_WINDOW_SIZE;
+  m.expected_unmap=PROS_ACPI_LAPIC_MMIO_WINDOW_SIZE;
+  m.regs[0xF0u/4u]=0x00000123u;
+  m.regs[0x80u/4u]=0x55u;
+  for(unsigned i=0u;i<6u;i++)m.regs[lvt_offsets[i]/4u]=0x40u+i;
+  o.context=&m;
+  req(pros_acpi_lapic_prepare_disabled(0xFEE00000u,&o,&meta)==
+      PROS_ACPI_LAPIC_OK,"LAPIC disabled preparation failed");
+  req((m.regs[0xF0u/4u]&0x1FFu)==0xFFu,
+      "LAPIC SVR did not select spurious vector and remain software-disabled");
+  req(m.regs[0x80u/4u]==0u,"LAPIC task priority was not cleared");
+  for(unsigned i=0u;i<6u;i++)
+   req((m.regs[lvt_offsets[i]/4u]&(1u<<16))!=0u,
+       "implemented LAPIC LVT was not masked");
+  req(m.map_calls==1u&&m.unmap_calls==1u,
+      "LAPIC preparation mapping lifetime");
+
+  memset(&m,0,sizeof(m));m.reserved=1;o.context=&m;meta.max_lvt=6u;
+  m.expected_map=PROS_ACPI_LAPIC_MMIO_WINDOW_SIZE;
+  m.expected_unmap=PROS_ACPI_LAPIC_MMIO_WINDOW_SIZE;
+  m.regs[0x2F0u/4u]=0x77u;
+  req(pros_acpi_lapic_prepare_disabled(0xFEE00000u,&o,&meta)==
+      PROS_ACPI_LAPIC_OK&&
+      (m.regs[0x2F0u/4u]&(1u<<16))!=0u,
+      "LAPIC CMCI LVT was not masked when implemented");
+
+  memset(&m,0,sizeof(m));o.context=&m;meta.max_lvt=7u;
+  req(pros_acpi_lapic_prepare_disabled(0xFEE00000u,&o,&meta)==
+      PROS_ACPI_LAPIC_EFORMAT&&m.map_calls==0u,
+      "unsupported LAPIC LVT count reached MMIO");
+
+  meta.max_lvt=5u;memset(&m,0,sizeof(m));m.reserved=0;o.context=&m;
+  req(pros_acpi_lapic_prepare_disabled(0xFEE00000u,&o,&meta)==
+      PROS_ACPI_LAPIC_ERESERVED&&m.map_calls==0u,
+      "unreserved LAPIC preparation mapped MMIO");
+ }
  puts("ACPI IOAPIC/LAPIC safe metadata tests passed");return 0;
 }
