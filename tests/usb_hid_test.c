@@ -82,6 +82,33 @@ int main(void)
                 return 1;
             }
         }
+        /* A report that fills the final queue slot must resume at the first
+         * unpublished transition, not duplicate the modifier on retry. */
+        {
+            struct pros_input_event full[PROS_INPUT_QUEUE_CAPACITY];
+            pros_input_init();
+            for (uint32_t i = 0u; i + 1u < PROS_INPUT_QUEUE_CAPACITY; ++i) {
+                if (pros_input_submit_key(0x1Eu, 1u, i) != PROS_INPUT_OK) {
+                    fputs("USB HID partial-pressure fixture could not fill input queue\n", stderr);
+                    return 1;
+                }
+            }
+            if (pros_usb_hid_submit_boot_report(pressed, sizeof(pressed), 300u) !=
+                    PROS_USB_HID_EQUEUE ||
+                pros_input_read_events(full, PROS_INPUT_QUEUE_CAPACITY, &count) !=
+                    PROS_INPUT_OK ||
+                count != PROS_INPUT_QUEUE_CAPACITY ||
+                full[count - 1u].value0 != 0x2Au ||
+                full[count - 1u].flags != PROS_INPUT_FLAG_PRESS ||
+                pros_usb_hid_submit_boot_report(pressed, sizeof(pressed), 301u) !=
+                    PROS_USB_HID_OK ||
+                pros_input_read_events(events, 4u, &count) != PROS_INPUT_OK ||
+                count != 1u || events[0].value0 != 0x1Eu ||
+                events[0].flags != PROS_INPUT_FLAG_PRESS) {
+                fputs("USB HID partial queue-pressure retry duplicated or lost a key transition\n", stderr);
+                return 1;
+            }
+        }
     }
     puts("USB HID descriptor/decode/input-queue/queue-pressure tests passed");
     return 0;
