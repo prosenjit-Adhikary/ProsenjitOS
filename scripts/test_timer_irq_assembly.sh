@@ -21,7 +21,7 @@ frame_arg="$(line_of 'lea rdi, [rbx + 16]')"
 dispatch="$(line_of 'call timer_dispatch')"
 preempt="$(line_of 'call timer_should_preempt')"
 save_decision="$(line_of 'mov r12d, eax')"
-eoi="$(line_of 'call pic_eoi_master')"
+eoi="$(line_of 'call pic_eoi_irq')"
 schedule="$(line_of 'call thread_schedule_interrupt')"
 frame_kind="$(line_of 'mov esi, 1')"
 user_cpl="$(line_of 'test qword [rbx + 144], 3')"
@@ -84,12 +84,12 @@ assert_aligned_call_and_restore() {
 
 assert_aligned_call_and_restore timer_dispatch
 assert_aligned_call_and_restore timer_should_preempt
-assert_aligned_call_and_restore pic_eoi_master
+assert_aligned_call_and_restore pic_eoi_irq
 assert_aligned_call_and_restore thread_schedule_interrupt
 
-eoi_count="$(grep -Fc 'call pic_eoi_master' <<<"$isr")"
+eoi_count="$(grep -Fc 'call pic_eoi_irq' <<<"$isr")"
 [[ "$eoi_count" -eq 1 ]] || {
-    echo "expected exactly one early master-PIC EOI in ISR32; found $eoi_count" >&2
+    echo "expected exactly one early PIC IRQ EOI in ISR32; found $eoi_count" >&2
     exit 1
 }
 
@@ -178,8 +178,8 @@ grep -Fq 'pic_enable_irq(1u)' "$ROOT/kernel/input.c" || {
     echo "PS/2 keyboard initialization does not enable IRQ1 after ACK" >&2
     exit 1
 }
-grep -Fq 'pic_eoi_master();' "$ROOT/kernel/input.c" || {
-    echo "PS/2 IRQ handler does not acknowledge the master PIC" >&2
+grep -Fq 'pic_eoi_irq(1u);' "$ROOT/kernel/input.c" || {
+    echo "PS/2 IRQ handler does not acknowledge IRQ1 through the shared PIC EOI API" >&2
     exit 1
 }
 grep -Fq 'pic_out8(0x21, 0xFEu)' "$ROOT/kernel/pic.c" || {
