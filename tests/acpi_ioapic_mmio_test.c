@@ -170,5 +170,18 @@ int main(void){
       PROS_ACPI_LAPIC_ERESERVED&&m.map_calls==0u,
       "unreserved LAPIC preparation mapped MMIO");
  }
+ {
+  uint32_t lapic_registers[PROS_ACPI_LAPIC_MMIO_WINDOW_SIZE/sizeof(uint32_t)];
+  memset(lapic_registers,0xA5,sizeof(lapic_registers));
+  req(pros_acpi_lapic_write_eoi(lapic_registers)==PROS_ACPI_LAPIC_OK,
+      "LAPIC EOI write failed");
+  req(lapic_registers[PROS_ACPI_LAPIC_REG_EOI/sizeof(uint32_t)]==0u,
+      "LAPIC EOI register did not receive zero");
+  req(lapic_registers[0x80u/sizeof(uint32_t)]==0xA5A5A5A5u &&
+      lapic_registers[0xF0u/sizeof(uint32_t)]==0xA5A5A5A5u,
+      "LAPIC EOI touched unrelated registers");
+  req(pros_acpi_lapic_write_eoi(NULL)==PROS_ACPI_LAPIC_EINVAL,
+      "null LAPIC mapping accepted for EOI");
+ }
  puts("ACPI IOAPIC/LAPIC safe metadata tests passed");return 0;
 }
