@@ -37,6 +37,23 @@ int main(void){
       "LAPIC metadata decoded incorrectly");
   req(m.reserved_calls==1u&&m.map_calls==1u&&m.unmap_calls==1u,
       "LAPIC mapping lifetime");
+
+  /* Reserved LAPIC ID bits must be rejected and outputs remain cleared. */
+  memset(&m,0,sizeof(m));m.reserved=1;m.regs[8]=0x01000001u;
+  o.context=&m;meta.apic_id=0xAAu;meta.version=0xAAu;meta.max_lvt=0xAAu;
+  req(pros_acpi_lapic_read_metadata(0xFEE00000u,&o,&meta)==
+      PROS_ACPI_LAPIC_ERESERVED,"reserved LAPIC ID bits accepted");
+  req(meta.apic_id==0u&&meta.version==0u&&meta.max_lvt==0u&&
+      m.unmap_calls==1u,"reserved LAPIC ID result/lifetime");
+
+  /* Version register reserved bits are checked independently. */
+  memset(&m,0,sizeof(m));m.reserved=1;m.regs[8]=0x01000000u;
+  m.regs[12]=0x00140015u;o.context=&m;
+  req(pros_acpi_lapic_read_metadata(0xFEE00000u,&o,&meta)==
+      PROS_ACPI_LAPIC_ERESERVED,"reserved LAPIC version bits accepted");
+  req(meta.apic_id==0u&&meta.version==0u&&meta.max_lvt==0u&&
+      m.unmap_calls==1u,"reserved LAPIC version result/lifetime");
+
   memset(&m,0,sizeof(m));o.context=&m;
   req(pros_acpi_lapic_read_metadata(0xFEE00000u,&o,&meta)==
       PROS_ACPI_LAPIC_ERESERVED,"unreserved LAPIC rejected");
