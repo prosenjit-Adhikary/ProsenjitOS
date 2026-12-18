@@ -81,6 +81,15 @@ struct pros_xhci_device_slot {
     uint16_t product_id;
     uint8_t num_configurations;
     uint8_t device_descriptor_valid;
+    uint8_t hid_interface_number;
+    uint8_t hid_endpoint_in;
+    uint8_t hid_configuration_value;
+    uint16_t hid_max_packet_in;
+    uint16_t hid_report_descriptor_length;
+    uint8_t hid_interval;
+    uint8_t hid_interface_valid;
+    uint8_t hid_protocol_set;
+    uint8_t hid_idle_set;
     uint8_t msc_interface_number;
     uint8_t msc_endpoint_in;
     uint8_t msc_endpoint_out;
@@ -258,6 +267,9 @@ int pros_xhci_control_request(
     uint16_t, const uint8_t setup[8], uint32_t data_length,
     uint8_t data_in, uint32_t completion_polls);
 int pros_xhci_get_device_descriptor(
+    struct pros_xhci_controller *, struct pros_xhci_dma_resources *,
+    uint16_t, uint32_t);
+int pros_xhci_configure_hid_keyboard_interface(
     struct pros_xhci_controller *, struct pros_xhci_dma_resources *,
     uint16_t, uint32_t);
 int pros_xhci_configure_msc_interface(
