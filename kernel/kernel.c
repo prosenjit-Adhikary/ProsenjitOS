@@ -2833,13 +2833,25 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                                                 pros_xhci_configure_hid_keyboard_interface(
                                                     &controller, resources, 0u, 1000000u);
                                             if (hid_config_rc == PROS_USB_XHCI_OK) {
+                                                int hid_endpoint_rc =
+                                                    pros_xhci_configure_hid_interrupt_endpoint(
+                                                        &controller, resources, 0u, 1000000u);
                                                 serial_write("ProsenjitOS: xHCI HID boot-keyboard interface configured; interface = ");
                                                 serial_hex64(resources->device_slot.hid_interface_number);
                                                 serial_write("; Interrupt-IN = ");
                                                 serial_hex64(resources->device_slot.hid_endpoint_in);
                                                 serial_write("; report descriptor bytes = ");
                                                 serial_hex64(resources->device_slot.hid_report_descriptor_length);
-                                                serial_write("; SET_PROTOCOL and SET_IDLE passed; endpoint transfer not yet started\n");
+                                                serial_write("; SET_PROTOCOL, SET_IDLE and Report Descriptor fetch passed\n");
+                                                if (hid_endpoint_rc == PROS_USB_XHCI_OK) {
+                                                    serial_write("ProsenjitOS: xHCI HID Interrupt-IN endpoint context configured; DCI = ");
+                                                    serial_hex64(resources->device_slot.hid_dci);
+                                                    serial_write("; report transfer not yet started\n");
+                                                } else {
+                                                    serial_write("ProsenjitOS: xHCI HID Interrupt-IN endpoint configuration failed; rc = ");
+                                                    serial_hex64((uint64_t)(int64_t)hid_endpoint_rc);
+                                                    serial_write("\n");
+                                                }
                                             } else {
                                                 serial_write("ProsenjitOS: xHCI HID boot-keyboard configuration unavailable; rc = ");
                                                 serial_hex64((uint64_t)(int64_t)hid_config_rc);
