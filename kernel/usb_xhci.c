@@ -2679,6 +2679,37 @@ static int pros_xhci_get_device_descriptor_unlocked(
     return PROS_USB_XHCI_OK;
 }
 
+/*
+ * Public serialized EP0 request path for class/vendor requests such as HID
+ * SET_PROTOCOL, SET_IDLE and GET_DESCRIPTOR(Report). The shared event ring
+ * remains owned for the complete transfer, exactly as for device discovery.
+ */
+int pros_xhci_control_request(
+    struct pros_xhci_controller *controller,
+    struct pros_xhci_dma_resources *resources,
+    uint16_t interrupter, const uint8_t setup[8],
+    uint32_t data_length, uint8_t data_in, uint32_t completion_polls)
+{
+    uint16_t setup_length;
+    int rc;
+
+    if (!setup || data_in > 1u || completion_polls == 0u)
+        return PROS_USB_XHCI_EINVAL;
+    setup_length = (uint16_t)setup[6] | ((uint16_t)setup[7] << 8);
+    if (setup_length != data_length ||
+        (((setup[0] & 0x80u) != 0u) != (data_in != 0u)))
+        return PROS_USB_XHCI_EINVAL;
+    if (!resources)
+        return PROS_USB_XHCI_EINVAL;
+    if (!xhci_event_try_lock(resources))
+        return PROS_USB_XHCI_EIO;
+
+    rc = xhci_ep0_control_transfer_unlocked(controller, resources,
+        interrupter, setup, data_length, data_in, completion_polls);
+    xhci_event_unlock(resources);
+    return rc;
+}
+
 int pros_xhci_get_device_descriptor(
     struct pros_xhci_controller *controller,
     struct pros_xhci_dma_resources *resources,
