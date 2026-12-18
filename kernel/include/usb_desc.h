@@ -9,16 +9,6 @@
 #define PROS_USB_DESC_ENOTFOUND -3
 #define PROS_USB_DESC_EUNSUPPORTED -4
 
-struct pros_usb_hid_interface {
-    uint8_t interface_number;
-    uint8_t alternate_setting;
-    uint8_t endpoint_in;
-    uint16_t max_packet_in;
-    uint8_t interval;
-    uint8_t configuration_value;
-    uint16_t report_descriptor_length;
-};
-
 struct pros_usb_msc_interface {
     uint8_t interface_number;
     uint8_t alternate_setting;
@@ -37,11 +27,6 @@ struct pros_usb_msc_interface {
 int pros_usb_msc_select_interface(const uint8_t *descriptors,
                                   uint32_t descriptor_length,
                                   struct pros_usb_msc_interface *out);
-/* Select exactly one boot-keyboard or boot-mouse HID interface with one
- * Interrupt-IN endpoint and a valid Report descriptor length. */
-int pros_usb_hid_select_interface(const uint8_t *descriptors,
-                                  uint32_t descriptor_length,
-                                  struct pros_usb_hid_interface *out);
 int pros_usb_desc_selftest(void);
 
 #endif
