@@ -97,6 +97,7 @@ struct pros_xhci_device_slot {
     uint8_t hid_dci;
     uint8_t hid_ring_allocated;
     uint8_t hid_endpoint_configured;
+    uint8_t hid_transfer_pending;
     uint8_t hid_dma_cleanup_pending;
     uint8_t hid_endpoint_poisoned;
     uint8_t msc_interface_number;
