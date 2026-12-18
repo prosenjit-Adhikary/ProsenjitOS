@@ -3050,8 +3050,7 @@ static int pros_xhci_configure_hid_interrupt_endpoint_unlocked(
         return PROS_USB_XHCI_EINVAL;
 
     dci = (uint32_t)(slot->hid_endpoint_in & 0x0Fu) * 2u + 1u;
-    /* Add Context Flags has bits 0..31: DCI 31 has no representable bit. */
-    if (dci >= 31u)
+    if (dci > 31u)
         return PROS_USB_XHCI_EBOUNDS;
 
     context_size = controller->capabilities.context_size_64 ? 64u : 32u;
@@ -3092,16 +3091,10 @@ static int pros_xhci_configure_hid_interrupt_endpoint_unlocked(
         dci = previous_max_dci;
     slot_context[0] = (slot_context[0] & ~(0x1Fu << 27)) | (dci << 27);
     /*
-     * Input Control Context Add Context flags are indexed one position
-     * above the endpoint context index: bit 0 is Slot, bit 1 is EP0,
-     * and bit (DCI + 1) selects this endpoint context.
+     * Add Context Flags use bit 0 for Slot and bit DCI for the endpoint
+     * context (DCI 1 = EP0, DCI 2 = EP1 OUT, DCI 3 = EP1 IN).
      */
-    if (endpoint_id >= 31u) {
-        slot->hid_dma_cleanup_pending = 1u;
-        (void)xhci_release_unpublished_hid_dma(slot);
-        return PROS_USB_XHCI_EBOUNDS;
-    }
-    input_control[1] = 1u | (1u << (endpoint_id + 1u));
+    input_control[1] = 1u | (1u << endpoint_id);
     rc = pros_xhci_build_interrupt_in_endpoint_context(
         endpoint_context, slot->hid_endpoint_in, slot->hid_max_packet_in,
         slot->hid_interval, slot->speed,
