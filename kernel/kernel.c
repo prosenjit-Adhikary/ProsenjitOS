@@ -1622,10 +1622,22 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     init_thread.blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
     if (ipc_channel_init(&ipc_wait_test) != PROSENJIT_IPC_OK ||
-        thread_current() != &init_thread ||
+        object_retain(&ipc_wait_test.object) != 0) {
+        serial_write("ProsenjitOS: ERROR IPC wait-block ownership setup failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    /*
+     * Match syscall_dispatch(): an IPC receiver pins its channel before
+     * registering the waiter, so thread_block() can validate the complete
+     * continuation ownership edge rather than accepting a bare syscall tag.
+     */
+    init_thread.blocked_object = &ipc_wait_test.object;
+    if (thread_current() != &init_thread ||
         ipc_channel_wait(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_OK ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED ||
-        init_thread.wait_channel != &ipc_wait_test) {
+        init_thread.wait_channel != &ipc_wait_test ||
+        init_thread.blocked_object != &ipc_wait_test.object ||
+        __atomic_load_n(&ipc_wait_test.object.refcount, __ATOMIC_ACQUIRE) < 2u) {
         serial_write("ProsenjitOS: ERROR IPC wait-block regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
@@ -1956,8 +1968,15 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         !thread_schedule_interrupt(worker_thread.interrupt_frame,
                                    PROS_INTERRUPT_FRAME_KERNEL) ||
         thread_current() != &init_thread ||
-        thread_state(&init_thread) != PROS_THREAD_RUNNING) {
+        thread_state(&init_thread) != PROS_THREAD_RUNNING ||
+        init_thread.blocked_object != &ipc_wait_test.object ||
+        object_release(&ipc_wait_test.object) != 0) {
         serial_write("ProsenjitOS: ERROR IPC waiter cancellation wake recovery regression failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    init_thread.blocked_object = 0;
+    if (__atomic_load_n(&ipc_wait_test.object.refcount, __ATOMIC_ACQUIRE) != 1u) {
+        serial_write("ProsenjitOS: ERROR IPC continuation pin release regression failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: IPC waiter cancellation and wake recovery regression passed\\n");
