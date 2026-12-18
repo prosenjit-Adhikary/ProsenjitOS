@@ -50,6 +50,38 @@ int main(void)
                 PROS_ACPI_IOAPIC_EINVAL,
             "null IOAPICVER decode output was accepted");
 
+
+    {
+        uint64_t entry = UINT64_MAX;
+        require(pros_acpi_ioapic_build_redirection(0x40u, 2u, 0u, 0u,
+                    1u, &entry) == PROS_ACPI_IOAPIC_OK &&
+                entry == 0x0200000000010040ULL,
+                "masked edge/high redirection encoding is incorrect");
+        require(pros_acpi_ioapic_build_redirection(0x51u, 0xA5u, 1u, 1u,
+                    0u, &entry) == PROS_ACPI_IOAPIC_OK &&
+                entry == 0xA50000000000A051ULL,
+                "level/low redirection encoding is incorrect");
+        entry = UINT64_MAX;
+        require(pros_acpi_ioapic_build_redirection(31u, 0u, 0u, 0u,
+                    1u, &entry) == PROS_ACPI_IOAPIC_EFORMAT && entry == 0u,
+                "exception vector accepted or output not cleared");
+        require(pros_acpi_ioapic_build_redirection(255u, 0u, 0u, 0u,
+                    1u, &entry) == PROS_ACPI_IOAPIC_EFORMAT,
+                "reserved vector 255 accepted");
+        require(pros_acpi_ioapic_build_redirection(0x40u, 0u, 2u, 0u,
+                    1u, &entry) == PROS_ACPI_IOAPIC_EFORMAT,
+                "invalid polarity value accepted");
+        require(pros_acpi_ioapic_build_redirection(0x40u, 0u, 0u, 2u,
+                    1u, &entry) == PROS_ACPI_IOAPIC_EFORMAT,
+                "invalid trigger value accepted");
+        require(pros_acpi_ioapic_build_redirection(0x40u, 0u, 0u, 0u,
+                    2u, &entry) == PROS_ACPI_IOAPIC_EFORMAT,
+                "invalid mask value accepted");
+        require(pros_acpi_ioapic_build_redirection(0x40u, 0u, 0u, 0u,
+                    1u, NULL) == PROS_ACPI_IOAPIC_EINVAL,
+                "null redirection output accepted");
+    }
+
     reset(&madt);
     require(pros_acpi_resolve_gsi(&madt, max_entries, 2u, 0u, &route) ==
                 PROS_ACPI_IRQ_OK &&

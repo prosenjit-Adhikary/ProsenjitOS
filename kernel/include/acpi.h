@@ -115,6 +115,21 @@ struct pros_acpi_ioapic_mmio_ops {
                   uint64_t length);
 };
 
+#define PROS_ACPI_IOAPIC_REDIR_VECTOR_MIN 32u
+#define PROS_ACPI_IOAPIC_REDIR_VECTOR_MAX 254u
+#define PROS_ACPI_IOAPIC_REDIR_POLARITY_LOW (1u << 13)
+#define PROS_ACPI_IOAPIC_REDIR_TRIGGER_LEVEL (1u << 15)
+#define PROS_ACPI_IOAPIC_REDIR_MASKED (1u << 16)
+
+/* Build a redirection entry without touching hardware. Masked by default
+ * at call sites; the caller must explicitly request an unmasked entry. */
+int pros_acpi_ioapic_build_redirection(uint8_t vector,
+                                       uint8_t destination_apic_id,
+                                       uint8_t active_low,
+                                       uint8_t level_triggered,
+                                       uint8_t masked,
+                                       uint64_t *entry);
+
 /* Reads IOAPICVER after reserved-range validation and uncached mapping.
  * Always unmaps a successful mapping; never changes redirection entries. */
 int pros_acpi_ioapic_read_version(

@@ -56,6 +56,35 @@ int pros_acpi_resolve_gsi(const struct pros_acpi_madt *madt,
     return PROS_ACPI_IRQ_OK;
 }
 
+int pros_acpi_ioapic_build_redirection(uint8_t vector,
+                                       uint8_t destination_apic_id,
+                                       uint8_t active_low,
+                                       uint8_t level_triggered,
+                                       uint8_t masked,
+                                       uint64_t *entry)
+{
+    uint32_t low;
+
+    if (!entry)
+        return PROS_ACPI_IOAPIC_EINVAL;
+    *entry = 0u;
+    if (vector < PROS_ACPI_IOAPIC_REDIR_VECTOR_MIN ||
+        vector > PROS_ACPI_IOAPIC_REDIR_VECTOR_MAX ||
+        active_low > 1u || level_triggered > 1u || masked > 1u)
+        return PROS_ACPI_IOAPIC_EFORMAT;
+
+    low = vector;
+    if (active_low)
+        low |= PROS_ACPI_IOAPIC_REDIR_POLARITY_LOW;
+    if (level_triggered)
+        low |= PROS_ACPI_IOAPIC_REDIR_TRIGGER_LEVEL;
+    if (masked)
+        low |= PROS_ACPI_IOAPIC_REDIR_MASKED;
+
+    *entry = (uint64_t)low | ((uint64_t)destination_apic_id << 56);
+    return PROS_ACPI_IOAPIC_OK;
+}
+
 int pros_acpi_ioapic_decode_version(uint32_t version_register,
                                     uint8_t *max_redirection_entry)
 {
