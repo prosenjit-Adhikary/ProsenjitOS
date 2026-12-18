@@ -108,6 +108,17 @@ int pic_disable_irq(uint8_t irq) {
     return 0;
 }
 
+/*
+ * Quiesce both legacy 8259 controllers before an APIC routing handoff.
+ * The caller must execute with IF=0 and keep it clear until the replacement
+ * interrupt routes and handlers are fully installed.
+ */
+void pic_mask_all(void)
+{
+    pic_out8(0x21u, 0xFFu);
+    pic_out8(0xA1u, 0xFFu);
+}
+
 void pic_eoi_master(void) {
     pic_out8(0x20, 0x20);
 }
