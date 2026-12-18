@@ -274,6 +274,27 @@ static int acpi_ioapic_write_register(void *context,
     return 0;
 }
 
+/* One IOAPIC selector/data pair and its route transaction are indivisible. */
+static volatile uint8_t acpi_ioapic_lock_state;
+
+static uint64_t acpi_ioapic_lock(void *context)
+{
+    uint64_t flags;
+    (void)context;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
+    while (__atomic_test_and_set(&acpi_ioapic_lock_state, __ATOMIC_ACQUIRE))
+        __asm__ volatile ("pause");
+    return flags;
+}
+
+static void acpi_ioapic_unlock(void *context, uint64_t flags)
+{
+    (void)context;
+    __atomic_clear(&acpi_ioapic_lock_state, __ATOMIC_RELEASE);
+    if (flags & (1ull << 9))
+        __asm__ volatile ("sti" ::: "memory");
+}
+
 static uint16_t vga_entry(char c, uint8_t color) {
     return ((uint16_t)color << 8) | (uint8_t)c;
 }
@@ -974,7 +995,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                     acpi_ioapic_map_uncached,
                     acpi_ioapic_unmap_uncached,
                     acpi_ioapic_read_register,
-                    acpi_ioapic_write_register
+                    acpi_ioapic_write_register,
+                    acpi_ioapic_lock,
+                    acpi_ioapic_unlock
                 };
 
                 serial_write("ProsenjitOS: ACPI MADT parsed; LAPIC = ");
