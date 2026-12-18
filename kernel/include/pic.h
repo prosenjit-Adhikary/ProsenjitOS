@@ -5,6 +5,8 @@
 int pic_init_for_timer(void);
 int pic_enable_irq(uint8_t irq);
 int pic_disable_irq(uint8_t irq);
+/* Mask both 8259 controllers. Caller must have local interrupts disabled. */
+void pic_mask_all(void);
 void pic_eoi_master(void);
 enum pic_eoi_action {
     PIC_EOI_ACTION_INVALID = -1,
