@@ -166,6 +166,15 @@ int pros_acpi_lapic_read_metadata(
     ops->unmap(ops->context, registers,
                PROS_ACPI_LAPIC_REGISTER_WINDOW_SIZE);
 
+    /*
+     * Local APIC ID and Version registers have architecturally reserved bits.
+     * Reject unexpected values rather than publishing partially trusted
+     * firmware/MMIO metadata to later interrupt-routing code.
+     */
+    if ((id_register & 0x00FFFFFFu) != 0u ||
+        (version_register & 0xFF00FF00u) != 0u)
+        return PROS_ACPI_LAPIC_ERESERVED;
+
     metadata->apic_id = (uint8_t)(id_register >> 24);
     metadata->version = (uint8_t)(version_register & 0xFFu);
     metadata->max_lvt = (uint8_t)((version_register >> 16) & 0xFFu);
