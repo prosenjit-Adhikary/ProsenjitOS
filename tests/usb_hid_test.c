@@ -28,7 +28,7 @@ int main(void)
             events[0].flags != PROS_INPUT_FLAG_PRESS ||
             events[1].type != PROS_INPUT_KEY || events[1].value0 != 0x1Eu ||
             events[1].flags != PROS_INPUT_FLAG_PRESS) {
-            fputs("USB HID decoded report did not publish canonical key presses\\n", stderr);
+            fputs("USB HID decoded report did not publish canonical key presses\n", stderr);
             return 1;
         }
 
@@ -43,7 +43,7 @@ int main(void)
             events[0].flags != PROS_INPUT_FLAG_RELEASE ||
             events[1].value0 != 0x1Eu ||
             events[1].flags != PROS_INPUT_FLAG_RELEASE) {
-            fputs("USB HID malformed report changed held-key state\\n", stderr);
+            fputs("USB HID malformed report changed held-key state\n", stderr);
             return 1;
         }
     }
