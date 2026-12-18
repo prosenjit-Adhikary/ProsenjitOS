@@ -180,6 +180,13 @@ jobs:
           python3 -m py_compile scripts/create_init_manifest.py tests/test_create_init_manifest.py
           python3 tests/test_create_init_manifest.py
 
+      - name: Test IOAPIC masked-first route programming
+        if: steps.changes.outputs.kernel_build == 'true'
+        run: |
+          set -euo pipefail
+          bash -n scripts/test_acpi_ioapic_mmio.sh
+          bash scripts/test_acpi_ioapic_mmio.sh
+
       - name: Identify selected runner
         run: |
           set -eu
