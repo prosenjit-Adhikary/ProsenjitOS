@@ -8,8 +8,6 @@ static struct io_event events[128];
 static uint32_t event_count;
 static struct port_write writes[128];
 static uint32_t write_count;
-static uint16_t read_ports[32];
-static uint32_t read_count;
 static uint8_t master_isr, slave_isr, master_mask, slave_mask;
 
 void pic_test_out8(uint16_t port, uint8_t value) {
@@ -33,14 +31,11 @@ uint8_t pic_test_in8(uint16_t port) {
     else value = 0u;
     if (event_count < 128u) { events[event_count].kind = 'R'; events[event_count].port = port; events[event_count].value = value; }
     ++event_count;
-    if (read_count < 32u) read_ports[read_count] = port;
-    ++read_count;
     return value;
 }
 
 static void reset_ports(uint8_t m, uint8_t s) {
     write_count = 0u;
-    read_count = 0u;
     event_count = 0u;
     master_isr = m;
     slave_isr = s;
@@ -54,40 +49,6 @@ static int expect_write(uint32_t i, uint16_t p, uint8_t v, const char *n) {
     fprintf(stderr, "PIC I/O: %s failed at write %u\n", n, i);
     return 1;
 }
-
-static int expect_writes(const char *n, const struct port_write *e,
-                         uint32_t count) {
-    if (write_count == count) {
-        uint32_t i;
-        for (i = 0; i < count; ++i) {
-            if (writes[i].port != e[i].port ||
-                writes[i].value != e[i].value) break;
-        }
-        if (i == count) return 0;
-    }
-    fprintf(stderr, "PIC EOI I/O: %s got %u writes expected %u\n",
-            n, write_count, count);
-    return 1;
-}
-
-static int expect_reads(const char *name, const uint16_t *expected,
-                         uint32_t count) {
-    uint32_t i;
-    if (read_count != count) {
-        fprintf(stderr, "PIC I/O: %s got %u reads expected %u\\n",
-                name, read_count, count);
-        return 1;
-    }
-    for (i = 0; i < count; ++i) {
-        if (read_ports[i] != expected[i]) {
-            fprintf(stderr, "PIC I/O: %s read %u used port %#x expected %#x\\n",
-                    name, i, read_ports[i], expected[i]);
-            return 1;
-        }
-    }
-    return 0;
-}
-
 
 static int expect_events(const char *name, const struct io_event *expected,
                         uint32_t count) {
