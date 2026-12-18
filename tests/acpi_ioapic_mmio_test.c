@@ -36,10 +36,10 @@ int main(void){
   memset(&m,0,sizeof(m));m.reserved=1;
   m.expected_map=PROS_ACPI_LAPIC_REGISTER_WINDOW_SIZE;
   m.expected_unmap=PROS_ACPI_LAPIC_REGISTER_WINDOW_SIZE;
-  m.regs[8]=0x01000000u;m.regs[12]=0x00140014u;o.context=&m;
+  m.regs[8]=0x01000000u;m.regs[12]=0x00050014u;o.context=&m;
   req(pros_acpi_lapic_read_metadata(0xFEE00000u,&o,&meta)==PROS_ACPI_LAPIC_OK,
       "valid LAPIC metadata read");
-  req(meta.apic_id==1u&&meta.version==0x14u&&meta.max_lvt==0x14u,
+  req(meta.apic_id==1u&&meta.version==0x14u&&meta.max_lvt==5u,
       "LAPIC metadata decoded incorrectly");
   req(m.reserved_calls==1u&&m.map_calls==1u&&m.unmap_calls==1u,
       "LAPIC mapping lifetime");
@@ -59,6 +59,14 @@ int main(void){
       PROS_ACPI_LAPIC_ERESERVED,"reserved LAPIC version bits accepted");
   req(meta.apic_id==0u&&meta.version==0u&&meta.max_lvt==0u&&
       m.unmap_calls==1u,"reserved LAPIC version result/lifetime");
+
+  /* Max-LVT is a separate field; reject values outside the supported xAPIC map. */
+  memset(&m,0,sizeof(m));m.reserved=1;m.regs[8]=0x01000000u;
+  m.regs[12]=0x00140014u;o.context=&m;
+  req(pros_acpi_lapic_read_metadata(0xFEE00000u,&o,&meta)==
+      PROS_ACPI_LAPIC_EFORMAT,"unsupported LAPIC max-LVT value accepted");
+  req(meta.apic_id==0u&&meta.version==0u&&meta.max_lvt==0u&&
+      m.unmap_calls==1u,"unsupported max-LVT result/lifetime");
 
   memset(&m,0,sizeof(m));o.context=&m;
   req(pros_acpi_lapic_read_metadata(0xFEE00000u,&o,&meta)==
