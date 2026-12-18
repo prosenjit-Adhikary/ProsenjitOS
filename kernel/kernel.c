@@ -959,12 +959,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 {
                     uint32_t cpuid_eax = 1u;
                     uint32_t cpuid_ebx;
-                    uint32_t cpuid_ecx;
+                    uint32_t cpuid_ecx = 0u;
                     uint32_t cpuid_edx;
                     __asm__ volatile ("cpuid"
                         : "+a"(cpuid_eax), "=b"(cpuid_ebx),
-                          "=c"(cpuid_ecx), "=d"(cpuid_edx)
-                        : "c"(0u));
+                          "+c"(cpuid_ecx), "=d"(cpuid_edx));
                     if ((cpuid_edx & (1u << 9)) != 0u) {
                         uint32_t apic_base_lo;
                         uint32_t apic_base_hi;
