@@ -995,10 +995,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                                 serial_write("\n");
                             }
                         } else {
-                            serial_write("ProsenjitOS: xAPIC metadata skipped; firmware APIC mode/base not eligible\\n");
+                            serial_write("ProsenjitOS: xAPIC metadata skipped; firmware APIC mode/base not eligible\n");
                         }
                     } else {
-                        serial_write("ProsenjitOS: CPU does not advertise local APIC; metadata skipped\\n");
+                        serial_write("ProsenjitOS: CPU does not advertise local APIC; metadata skipped\n");
                     }
                 }
 
