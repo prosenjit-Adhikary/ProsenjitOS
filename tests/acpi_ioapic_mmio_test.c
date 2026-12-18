@@ -48,7 +48,7 @@ int main(void){
 
   /* Version register reserved bits are checked independently. */
   memset(&m,0,sizeof(m));m.reserved=1;m.regs[8]=0x01000000u;
-  m.regs[12]=0x00140015u;o.context=&m;
+  m.regs[12]=0x00140115u;o.context=&m;
   req(pros_acpi_lapic_read_metadata(0xFEE00000u,&o,&meta)==
       PROS_ACPI_LAPIC_ERESERVED,"reserved LAPIC version bits accepted");
   req(meta.apic_id==0u&&meta.version==0u&&meta.max_lvt==0u&&
