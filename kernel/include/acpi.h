@@ -118,4 +118,24 @@ int pros_acpi_resolve_gsi(const struct pros_acpi_madt *madt,
 int pros_acpi_parse_madt(const void *table, uint32_t available,
                          struct pros_acpi_madt *out);
 
+#define PROS_ACPI_IOAPIC_OK 0
+#define PROS_ACPI_IOAPIC_EINVAL -1
+#define PROS_ACPI_IOAPIC_ERESERVED -2
+#define PROS_ACPI_IOAPIC_EMAP -3
+#define PROS_ACPI_IOAPIC_REGISTER_WINDOW_SIZE 0x20u
+#define PROS_ACPI_IOAPIC_REG_VERSION 0x01u
+struct pros_acpi_ioapic_mmio_ops {
+    void *context;
+    int (*is_reserved)(void *context, uint64_t physical, uint64_t length);
+    int (*map_uncached)(void *context, uint64_t physical, uint64_t length,
+                        volatile uint32_t **registers);
+    void (*unmap)(void *context, volatile uint32_t *registers,
+                  uint64_t length);
+};
+/* Reads IOAPICVER after reserved-range validation and uncached mapping.
+ * Always unmaps a successful mapping; never changes redirection entries. */
+int pros_acpi_ioapic_read_version(
+    const struct pros_acpi_ioapic *ioapic,
+    const struct pros_acpi_ioapic_mmio_ops *ops,
+    uint32_t *version_register);
 #endif

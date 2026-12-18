@@ -127,6 +127,10 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic \
     "$ROOT/kernel/acpi_ioapic.c" "$ROOT/tests/acpi_ioapic_test.c" \
     -o "$BUILD/acpi_ioapic_test"
 "$BUILD/acpi_ioapic_test"
+gcc -std=c11 -Wall -Wextra -Werror -pedantic -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/acpi_ioapic.c" "$ROOT/tests/acpi_ioapic_mmio_test.c" \
+    -o "$BUILD/acpi_ioapic_mmio_test"
+"$BUILD/acpi_ioapic_mmio_test"
 
 # Native USB HID boot-keyboard descriptor parser regression.
 gcc -std=c11 -Wall -Wextra -Werror -pedantic \

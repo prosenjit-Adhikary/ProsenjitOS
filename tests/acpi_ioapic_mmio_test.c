@@ -1,0 +1,28 @@
+#include "acpi.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+struct mock { uint32_t regs[8]; unsigned reserved_calls,map_calls,unmap_calls; int reserved,fail_map; };
+static void req(int ok,const char *s){if(!ok){fprintf(stderr,"IOAPIC MMIO test: %s\n",s);exit(1);}}
+static int reserve(void *p,uint64_t a,uint64_t n){struct mock*m=p;(void)a;req(n==0x20,"wrong reserved length");m->reserved_calls++;return m->reserved;}
+static int map(void*p,uint64_t a,uint64_t n,volatile uint32_t **r){struct mock*m=p;(void)a;(void)n;m->map_calls++;if(m->fail_map)return -1;*r=m->regs;return 0;}
+static void unmap(void*p,volatile uint32_t*r,uint64_t n){struct mock*m=p;m->unmap_calls++;req(r==m->regs&&n==0x20,"wrong unmap");}
+int main(void){
+ struct pros_acpi_ioapic io={.id=1,.address=0xFEC00000u,.gsi_base=0};
+ struct mock m; struct pros_acpi_ioapic_mmio_ops o; uint32_t v;
+ memset(&m,0,sizeof(m));memset(&o,0,sizeof(o));m.reserved=1;m.regs[4]=0x00170011u;
+ o.context=&m;o.is_reserved=reserve;o.map_uncached=map;o.unmap=unmap;
+ req(pros_acpi_ioapic_read_version(&io,&o,&v)==0&&v==0x00170011u,"valid read");
+ req(m.regs[0]==1&&m.reserved_calls==1&&m.map_calls==1&&m.unmap_calls==1,"selector/lifetime");
+ memset(&m,0,sizeof(m));o.context=&m;v=99;
+ req(pros_acpi_ioapic_read_version(&io,&o,&v)==PROS_ACPI_IOAPIC_ERESERVED&&v==0,"unreserved rejected");
+ req(!m.map_calls&&!m.unmap_calls,"unreserved mapped");
+ memset(&m,0,sizeof(m));m.reserved=1;m.fail_map=1;o.context=&m;
+ req(pros_acpi_ioapic_read_version(&io,&o,&v)==PROS_ACPI_IOAPIC_EMAP&&!m.unmap_calls,"map failure");
+ io.address|=1u;memset(&m,0,sizeof(m));o.context=&m;
+ req(pros_acpi_ioapic_read_version(&io,&o,&v)==PROS_ACPI_IOAPIC_EINVAL&&!m.reserved_calls,"unaligned address");
+ io.address=0xFEC00000u;
+ req(pros_acpi_ioapic_read_version(&io,NULL,&v)==PROS_ACPI_IOAPIC_EINVAL,"null ops");
+ req(pros_acpi_ioapic_read_version(&io,&o,NULL)==PROS_ACPI_IOAPIC_EINVAL,"null output");
+ puts("ACPI IOAPIC safe version-register tests passed");return 0;
+}
