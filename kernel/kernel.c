@@ -954,6 +954,55 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 serial_hex64(acpi_info.madt.ioapic_count);
                 serial_write("\n");
 
+                /* Read-only xAPIC inspection is permitted only when CPUID
+                 * advertises APIC and firmware already enabled xAPIC mode. */
+                {
+                    uint32_t cpuid_eax = 1u;
+                    uint32_t cpuid_ebx;
+                    uint32_t cpuid_ecx;
+                    uint32_t cpuid_edx;
+                    __asm__ volatile ("cpuid"
+                        : "+a"(cpuid_eax), "=b"(cpuid_ebx),
+                          "=c"(cpuid_ecx), "=d"(cpuid_edx)
+                        : "c"(0u));
+                    if ((cpuid_edx & (1u << 9)) != 0u) {
+                        uint32_t apic_base_lo;
+                        uint32_t apic_base_hi;
+                        uint64_t apic_base_msr;
+                        __asm__ volatile ("rdmsr"
+                            : "=a"(apic_base_lo), "=d"(apic_base_hi)
+                            : "c"(0x1Bu));
+                        apic_base_msr = ((uint64_t)apic_base_hi << 32) |
+                                        apic_base_lo;
+                        if ((apic_base_msr & (1ULL << 11)) != 0u &&
+                            (apic_base_msr & (1ULL << 10)) == 0u &&
+                            (apic_base_msr & 0x0000000FFFFFF000ULL) ==
+                                acpi_info.madt.local_apic_address) {
+                            struct pros_acpi_lapic_metadata lapic;
+                            int lapic_rc = pros_acpi_lapic_read_metadata(
+                                acpi_info.madt.local_apic_address,
+                                &ioapic_ops, &lapic);
+                            if (lapic_rc == PROS_ACPI_LAPIC_OK) {
+                                serial_write("ProsenjitOS: xAPIC read-only metadata; ID = ");
+                                serial_hex64(lapic.apic_id);
+                                serial_write("; version = ");
+                                serial_hex64(lapic.version);
+                                serial_write("; max LVT = ");
+                                serial_hex64(lapic.max_lvt);
+                                serial_write("\\n");
+                            } else {
+                                serial_write("ProsenjitOS: xAPIC metadata read rejected; rc = ");
+                                serial_hex64((uint64_t)(int64_t)lapic_rc);
+                                serial_write("\\n");
+                            }
+                        } else {
+                            serial_write("ProsenjitOS: xAPIC metadata skipped; firmware APIC mode/base not eligible\\n");
+                        }
+                    } else {
+                        serial_write("ProsenjitOS: CPU does not advertise local APIC; metadata skipped\\n");
+                    }
+                }
+
                 for (uint32_t i = 0u; i < acpi_info.madt.ioapic_count; ++i) {
                     uint32_t version = 0u;
                     int ioapic_rc = pros_acpi_ioapic_read_version(
