@@ -1101,8 +1101,25 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
 
 int thread_block(void *wait_channel) {
     if (!current_thread || !wait_channel ||
-        current_thread->state != PROS_THREAD_RUNNING)
+        current_thread->state != PROS_THREAD_RUNNING ||
+        current_thread->wait_channel)
         return -1;
+
+    /*
+     * A wait is either an unowned kernel-worker wait, or the established IPC
+     * receive continuation. Never overwrite a stale/partial ownership edge:
+     * doing so could strand a waiter or its retained object reference.
+     */
+    if (current_thread->blocked_object) {
+        if (current_thread->blocked_object->type != PROS_OBJECT_IPC ||
+            current_thread->blocked_syscall != PROSENJIT_SYS_IPC_RECEIVE ||
+            __atomic_load_n(&current_thread->blocked_object->refcount,
+                            __ATOMIC_ACQUIRE) == 0u)
+            return -1;
+    } else if (current_thread->blocked_syscall != 0u) {
+        return -1;
+    }
+
     current_thread->wait_channel = wait_channel;
     current_thread->state = PROS_THREAD_BLOCKED;
     return 0;
@@ -1110,7 +1127,7 @@ int thread_block(void *wait_channel) {
 
 int thread_wake(struct pros_thread *thread) {
     if (!thread || thread->state != PROS_THREAD_BLOCKED ||
-        !thread_process_runnable(thread))
+        !thread->wait_channel || !thread_process_runnable(thread))
         return -1;
 
     if (thread->blocked_syscall != 0 &&
@@ -1357,13 +1374,32 @@ int thread_kernel_selftest(void) {
         return -5;
     probe.owner_kind = PROS_THREAD_OWNER_KERNEL;
 
-    /* A blocked kernel worker must remain eligible for a later wake. */
+    /*
+     * Kernel-worker waits must publish one stable channel, reject a second
+     * block without overwriting it, and refuse to wake an unregistered waiter.
+     */
+    struct pros_thread *saved_current_thread = current_thread;
     probe.state = PROS_THREAD_BLOCKED;
-    if (thread_wake(&probe) != 0 ||
-        probe.state != PROS_THREAD_READY ||
-        !thread_is_queued(&probe) ||
-        thread_remove_queued(&probe) != 0)
+    probe.wait_channel = 0;
+    if (thread_wake(&probe) == 0)
         return -5;
+    probe.state = PROS_THREAD_RUNNING;
+    current_thread = &probe;
+    if (thread_block(&probe) != 0 ||
+        probe.state != PROS_THREAD_BLOCKED ||
+        probe.wait_channel != &probe ||
+        thread_block(&saved_current_thread) == 0 ||
+        probe.state != PROS_THREAD_BLOCKED ||
+        probe.wait_channel != &probe ||
+        thread_wake(&probe) != 0 ||
+        probe.state != PROS_THREAD_READY ||
+        probe.wait_channel != 0 ||
+        !thread_is_queued(&probe) ||
+        thread_remove_queued(&probe) != 0) {
+        current_thread = saved_current_thread;
+        return -5;
+    }
+    current_thread = saved_current_thread;
 
     /*
      * A blocked user syscall must be repaired before queue publication, and
