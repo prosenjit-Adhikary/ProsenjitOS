@@ -71,6 +71,9 @@ struct pros_xhci_device_slot {
     struct pros_usb_dma_buffer bulk_in_ring_dma;
     struct pros_usb_dma_buffer bulk_out_ring_dma;
     struct pros_usb_dma_buffer bulk_bounce;
+    struct pros_usb_dma_buffer hid_in_ring_dma;
+    struct pros_usb_dma_buffer hid_report_dma;
+    struct pros_xhci_transfer_ring hid_in_ring;
     struct pros_xhci_transfer_ring bulk_in_ring;
     struct pros_xhci_transfer_ring bulk_out_ring;
     uint8_t slot_id;
@@ -91,6 +94,11 @@ struct pros_xhci_device_slot {
     uint8_t hid_interface_valid;
     uint8_t hid_protocol_set;
     uint8_t hid_idle_set;
+    uint8_t hid_dci;
+    uint8_t hid_ring_allocated;
+    uint8_t hid_endpoint_configured;
+    uint8_t hid_dma_cleanup_pending;
+    uint8_t hid_endpoint_poisoned;
     uint8_t msc_interface_number;
     uint8_t msc_endpoint_in;
     uint8_t msc_endpoint_out;
@@ -271,6 +279,10 @@ int pros_xhci_get_device_descriptor(
     struct pros_xhci_controller *, struct pros_xhci_dma_resources *,
     uint16_t, uint32_t);
 int pros_xhci_configure_hid_keyboard_interface(
+    struct pros_xhci_controller *, struct pros_xhci_dma_resources *,
+    uint16_t, uint32_t);
+/* Configure the selected HID Interrupt-IN endpoint; does not submit a report TD. */
+int pros_xhci_configure_hid_interrupt_endpoint(
     struct pros_xhci_controller *, struct pros_xhci_dma_resources *,
     uint16_t, uint32_t);
 int pros_xhci_configure_msc_interface(
