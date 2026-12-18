@@ -464,7 +464,7 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
                 return;
             }
             if (process_close_handle(process, handle) != 0) {
-                syscall_serial_write("ProsenjitOS: CLOSE failed: invalid/stale handle=");
+                syscall_serial_write("ProsenjitOS: CLOSE rejected with EBADF (invalid/stale handle)=");
                 syscall_serial_hex64(handle);
                 syscall_serial_write("\n");
                 registers[0] = PROSENJIT_SYSCALL_EBADF;
