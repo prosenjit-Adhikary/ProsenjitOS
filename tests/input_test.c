@@ -233,9 +233,9 @@ int main(void)
         struct pros_input_keymap_state state;
         uint32_t ch = 0u;
         pros_input_keymap_us_reset(&state);
-#define KEY(code, down, expected) \\
-        do { if (pros_input_keymap_us_translate(&state, (code), (down), &ch) != PROS_INPUT_OK || ch != (expected)) { \\
-            fputs("US keymap translation regression failed\\n", stderr); return 1; } } while (0)
+#define KEY(code, down, expected) \
+        do { if (pros_input_keymap_us_translate(&state, (code), (down), &ch) != PROS_INPUT_OK || ch != (expected)) { \
+            fputs("US keymap translation regression failed\n", stderr); return 1; } } while (0)
         KEY(0x1Eu, 1u, 'a');
         KEY(0x1Eu, 0u, 0u);
         KEY(0x2Au, 1u, 0u);
@@ -271,7 +271,7 @@ int main(void)
             pros_input_keymap_us_translate(&state, 0x1Eu, 2u, &ch) != PROS_INPUT_EINVAL ||
             pros_input_keymap_us_translate(0, 0x1Eu, 1u, &ch) != PROS_INPUT_EINVAL ||
             pros_input_keymap_us_translate(&state, 0x1Eu, 1u, 0) != PROS_INPUT_EINVAL) {
-            fputs("US keymap invalid-argument validation failed\\n", stderr);
+            fputs("US keymap invalid-argument validation failed\n", stderr);
             return 1;
         }
 #undef KEY
