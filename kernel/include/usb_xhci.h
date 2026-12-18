@@ -86,6 +86,7 @@ struct pros_xhci_device_slot {
     uint8_t hid_configuration_value;
     uint16_t hid_max_packet_in;
     uint16_t hid_report_descriptor_length;
+    uint8_t hid_report_descriptor_fetched;
     uint8_t hid_interval;
     uint8_t hid_interface_valid;
     uint8_t hid_protocol_set;
