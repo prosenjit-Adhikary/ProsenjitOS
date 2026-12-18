@@ -118,6 +118,9 @@ struct pros_acpi_ioapic_mmio_ops {
                          uint8_t index, uint32_t *value);
     int (*write_register)(void *context, volatile uint32_t *registers,
                           uint8_t index, uint32_t value);
+    /* Serialize the selector/data pair and complete multi-register updates. */
+    uint64_t (*lock)(void *context);
+    void (*unlock)(void *context, uint64_t state);
 };
 
 #define PROS_ACPI_IOAPIC_REDIR_VECTOR_MIN 32u
