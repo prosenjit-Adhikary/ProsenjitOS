@@ -16,6 +16,26 @@
 #define PROS_INPUT_QUEUE_CAPACITY 32u
 #define PROS_INPUT_USB_HID_KEY_MAX 6u
 
+/*
+ * Stateful US-QWERTY translation of canonical Set-1 physical key identifiers.
+ * The state belongs to the input consumer, not the shared kernel event queue.
+ * Output is ASCII/ASCII control only; zero means no character was generated.
+ */
+struct pros_input_keymap_state {
+    uint8_t left_shift;
+    uint8_t right_shift;
+    uint8_t left_ctrl;
+    uint8_t right_ctrl;
+    uint8_t left_alt;
+    uint8_t right_alt;
+    uint8_t caps_lock;
+    uint8_t caps_down;
+};
+void pros_input_keymap_us_reset(struct pros_input_keymap_state *state);
+int pros_input_keymap_us_translate(struct pros_input_keymap_state *state,
+                                   uint16_t keycode, uint8_t pressed,
+                                   uint32_t *codepoint);
+
 void pros_input_init(void);
 int pros_input_submit_key(uint16_t keycode, uint8_t pressed,
                           uint64_t timestamp);

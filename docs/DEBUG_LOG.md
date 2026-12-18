@@ -2307,3 +2307,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Added two negative self-tests that verify EFORMAT and cleared output for each reserved-field violation. Updated the public contract and USB runtime gate documentation.
 - Prior exact-head evidence for `cfa4a87beec5e0a863f78bd321a3898dd077d18e`: Build/Boot run 50210076437 PASS (including ISO QEMU, initramfs trust-chain QEMU variants, and native BIOS QEMU); Security Architecture run 50210076372 PASS. The new commit requires its own exact-head CI before validation can be claimed.
 - No physical USB keyboard, xHCI interrupt-IN transfer, APIC delivery, or hotplug support is claimed.
+
+
+## 2026-12-18 — Per-consumer US keyboard translation foundation
+
+- Added a stateful US-QWERTY translator for the canonical Set-1 physical key identifiers already emitted by PS/2 and USB HID input paths.
+- Modifier/caps state is explicitly owned by the consumer rather than shared globally. Left/right Shift and Ctrl are tracked independently; Caps Lock toggles only on the make edge; Alt suppresses character output.
+- Added ASCII letters, number-row and punctuation shift pairs, Space, Enter, Tab, Backspace, and Ctrl+A–Z control codes. Non-character/navigation keys produce no character; this is not a Unicode/IME or configurable-layout implementation.
+- Added host regression cases for modifier overlap, Caps Lock typematic behavior, Caps+Shift, punctuation, control keys, Alt suppression, and invalid arguments.
+- Exact-head validation pending. No physical USB HID interrupt-IN path or userspace input service is claimed by this change.

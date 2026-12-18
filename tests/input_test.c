@@ -228,6 +228,55 @@ int main(void)
                 }
         }
     }
+
+    {
+        struct pros_input_keymap_state state;
+        uint32_t ch = 0u;
+        pros_input_keymap_us_reset(&state);
+#define KEY(code, down, expected) \\
+        do { if (pros_input_keymap_us_translate(&state, (code), (down), &ch) != PROS_INPUT_OK || ch != (expected)) { \\
+            fputs("US keymap translation regression failed\\n", stderr); return 1; } } while (0)
+        KEY(0x1Eu, 1u, 'a');
+        KEY(0x1Eu, 0u, 0u);
+        KEY(0x2Au, 1u, 0u);
+        KEY(0x1Eu, 1u, 'A');
+        KEY(0x36u, 1u, 0u);
+        KEY(0x2Au, 0u, 0u);
+        KEY(0x1Eu, 1u, 'A'); /* right shift remains active */
+        KEY(0x36u, 0u, 0u);
+        KEY(0x3Au, 1u, 0u);
+        KEY(0x3Au, 1u, 0u); /* typematic make does not retoggle caps */
+        KEY(0x3Au, 0u, 0u);
+        KEY(0x1Eu, 1u, 'A');
+        KEY(0x2Au, 1u, 0u);
+        KEY(0x1Eu, 1u, 'a'); /* caps XOR shift */
+        KEY(0x2Au, 0u, 0u);
+        KEY(0x3Au, 1u, 0u);
+        KEY(0x3Au, 0u, 0u);
+        KEY(0x02u, 1u, '!');
+        KEY(0x02u, 0u, 0u);
+        KEY(0x1Cu, 1u, '\\n');
+        KEY(0x1Cu, 0u, 0u);
+        KEY(0x0Fu, 1u, '\\t');
+        KEY(0x0Fu, 0u, 0u);
+        KEY(0x1Du, 1u, 0u);
+        KEY(0x2Eu, 1u, 3u); /* Ctrl+C */
+        KEY(0x2Eu, 0u, 0u);
+        KEY(0x1Du, 0u, 0u);
+        KEY(0x138u, 1u, 0u); /* Alt suppresses printable output */
+        KEY(0x30u, 1u, 0u);
+        KEY(0x138u, 0u, 0u);
+        if (pros_input_keymap_us_translate(&state, 0u, 1u, &ch) != PROS_INPUT_EINVAL ||
+            pros_input_keymap_us_translate(&state, 0x200u, 1u, &ch) != PROS_INPUT_EINVAL ||
+            pros_input_keymap_us_translate(&state, 0x1Eu, 2u, &ch) != PROS_INPUT_EINVAL ||
+            pros_input_keymap_us_translate(0, 0x1Eu, 1u, &ch) != PROS_INPUT_EINVAL ||
+            pros_input_keymap_us_translate(&state, 0x1Eu, 1u, 0) != PROS_INPUT_EINVAL) {
+            fputs("US keymap invalid-argument validation failed\\n", stderr);
+            return 1;
+        }
+#undef KEY
+    }
+
     puts("native input decoder/queue tests passed");
     return 0;
 }

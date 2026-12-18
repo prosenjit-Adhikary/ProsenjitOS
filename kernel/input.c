@@ -482,6 +482,115 @@ int pros_input_usb_hid_release_all(uint64_t timestamp)
     return PROS_INPUT_OK;
 }
 
+/*
+ * US-QWERTY character translation is deliberately separate from physical
+ * input collection. Each consumer owns its modifier/caps state, so multiple
+ * sessions do not share sticky modifiers. Key identifiers are Set-1 make
+ * codes with bit 8 set for E0-prefixed keys.
+ */
+struct input_keymap_entry {
+    uint16_t keycode;
+    uint8_t normal;
+    uint8_t shifted;
+    uint8_t alphabetic;
+};
+
+static const struct input_keymap_entry input_us_keymap[] = {
+    {0x1Eu,'a','A',1u},{0x30u,'b','B',1u},{0x2Eu,'c','C',1u},
+    {0x20u,'d','D',1u},{0x12u,'e','E',1u},{0x21u,'f','F',1u},
+    {0x22u,'g','G',1u},{0x23u,'h','H',1u},{0x17u,'i','I',1u},
+    {0x24u,'j','J',1u},{0x25u,'k','K',1u},{0x26u,'l','L',1u},
+    {0x32u,'m','M',1u},{0x31u,'n','N',1u},{0x18u,'o','O',1u},
+    {0x19u,'p','P',1u},{0x10u,'q','Q',1u},{0x13u,'r','R',1u},
+    {0x1Fu,'s','S',1u},{0x14u,'t','T',1u},{0x16u,'u','U',1u},
+    {0x2Fu,'v','V',1u},{0x11u,'w','W',1u},{0x2Du,'x','X',1u},
+    {0x15u,'y','Y',1u},{0x2Cu,'z','Z',1u},
+    {0x02u,'1','!',0u},{0x03u,'2','@',0u},{0x04u,'3','#',0u},
+    {0x05u,'4','$',0u},{0x06u,'5','%',0u},{0x07u,'6','^',0u},
+    {0x08u,'7','&',0u},{0x09u,'8','*',0u},{0x0Au,'9','(',0u},
+    {0x0Bu,'0',')',0u},{0x0Cu,'-','_',0u},{0x0Du,'=','+',0u},
+    {0x1Au,'[','{',0u},{0x1Bu,']','}',0u},{0x2Bu,'\\','|',0u},
+    {0x27u,';',':',0u},{0x28u,'\\'','"',0u},{0x29u,'`','~',0u},
+    {0x33u,',','<',0u},{0x34u,'.','>',0u},{0x35u,'/','?',0u},
+    {0x39u,' ',' ',0u}
+};
+
+void pros_input_keymap_us_reset(struct pros_input_keymap_state *state)
+{
+    if (state)
+        *state = (struct pros_input_keymap_state){0};
+}
+
+int pros_input_keymap_us_translate(struct pros_input_keymap_state *state,
+                                   uint16_t keycode, uint8_t pressed,
+                                   uint32_t *codepoint)
+{
+    uint8_t shift, control, alt;
+
+    if (!state || !codepoint || keycode == 0u || keycode > 0x1FFu ||
+        pressed > 1u)
+        return PROS_INPUT_EINVAL;
+    *codepoint = 0u;
+
+    switch (keycode) {
+    case 0x02Au: state->left_shift = pressed; return PROS_INPUT_OK;
+    case 0x036u: state->right_shift = pressed; return PROS_INPUT_OK;
+    case 0x01Du: state->left_ctrl = pressed; return PROS_INPUT_OK;
+    case 0x11Du: state->right_ctrl = pressed; return PROS_INPUT_OK;
+    case 0x038u: state->left_alt = pressed; return PROS_INPUT_OK;
+    case 0x138u: state->right_alt = pressed; return PROS_INPUT_OK;
+    case 0x03Au:
+        if (pressed && !state->caps_down)
+            state->caps_lock ^= 1u;
+        state->caps_down = pressed;
+        return PROS_INPUT_OK;
+    default: break;
+    }
+
+    if (!pressed)
+        return PROS_INPUT_OK;
+    shift = (uint8_t)(state->left_shift || state->right_shift);
+    control = (uint8_t)(state->left_ctrl || state->right_ctrl);
+    alt = (uint8_t)(state->left_alt || state->right_alt);
+    if (alt)
+        return PROS_INPUT_OK;
+
+    if (keycode == 0x01Cu) {
+        *codepoint = control ? 0u : (uint32_t)'\\n';
+        return PROS_INPUT_OK;
+    }
+    if (keycode == 0x00Fu) {
+        *codepoint = control ? 0u : (uint32_t)'\\t';
+        return PROS_INPUT_OK;
+    }
+    if (keycode == 0x00Eu) {
+        *codepoint = control ? 0u : (uint32_t)'\\b';
+        return PROS_INPUT_OK;
+    }
+
+    for (uint32_t i = 0u;
+         i < sizeof(input_us_keymap) / sizeof(input_us_keymap[0]); ++i) {
+        const struct input_keymap_entry *entry = &input_us_keymap[i];
+        if (entry->keycode != keycode)
+            continue;
+        if (control) {
+            if (entry->alphabetic) {
+                uint8_t lower = entry->normal;
+                *codepoint = (uint32_t)(lower - 'a' + 1u);
+            }
+            return PROS_INPUT_OK;
+        }
+        if (entry->alphabetic)
+            *codepoint = (uint32_t)(((shift != 0u) ^
+                                     (state->caps_lock != 0u))
+                                    ? entry->shifted : entry->normal);
+        else
+            *codepoint = (uint32_t)(shift ? entry->shifted : entry->normal);
+        return PROS_INPUT_OK;
+    }
+    return PROS_INPUT_OK;
+}
+
 int pros_input_read_begin(struct pros_input_event *events,
                           uint32_t capacity, uint32_t *count_out)
 {
