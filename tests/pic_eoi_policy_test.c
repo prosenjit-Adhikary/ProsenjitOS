@@ -172,8 +172,25 @@ static int test_eoi(void) {
     return f;
 }
 
+static int test_mask_all(void) {
+    int f = 0;
+    static const struct io_event expected[] = {
+        {'W', 0x21u, 0xFFu},
+        {'W', 0xA1u, 0xFFu}
+    };
+    reset_ports(0, 0);
+    master_mask = 0xFEu;
+    slave_mask = 0xF7u;
+    pic_mask_all();
+    f += expect_events("mask both legacy PICs for APIC handoff",
+                       expected, 2u);
+    f += master_mask != 0xFFu;
+    f += slave_mask != 0xFFu;
+    return f;
+}
+
 int main(void) {
-    int f = test_init() + test_masks() +
+    int f = test_init() + test_masks() + test_mask_all() +
             test_multiple_slave_irqs() + test_eoi();
     if (f) return 1;
     puts("ProsenjitOS: PIC initialization, mask lifecycle and EOI I/O tests passed");
