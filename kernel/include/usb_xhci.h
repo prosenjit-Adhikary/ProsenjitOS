@@ -98,6 +98,7 @@ struct pros_xhci_device_slot {
     uint8_t hid_ring_allocated;
     uint8_t hid_endpoint_configured;
     uint8_t hid_transfer_pending;
+    uint8_t hid_report_delivery_pending;
     uint8_t hid_dma_cleanup_pending;
     uint8_t hid_endpoint_poisoned;
     uint8_t msc_interface_number;
@@ -293,6 +294,10 @@ int pros_xhci_submit_hid_keyboard_report(
 int pros_xhci_poll_hid_keyboard_report(
     struct pros_xhci_controller *, struct pros_xhci_dma_resources *,
     uint16_t, uint32_t, uint32_t *, uint8_t[8]);
+/* Poll, publish one report to the canonical input queue, and re-arm the TD. */
+int pros_xhci_service_hid_keyboard(
+    struct pros_xhci_controller *, struct pros_xhci_dma_resources *,
+    uint16_t, uint32_t, uint64_t, uint32_t *);
 int pros_xhci_configure_msc_interface(
     struct pros_xhci_controller *, struct pros_xhci_dma_resources *,
     uint16_t, uint32_t);
