@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include "usb_hid.h"
+#include "input.h"
 
 int main(void)
 {
@@ -7,6 +8,45 @@ int main(void)
         fputs("USB HID boot-keyboard descriptor tests failed\n", stderr);
         return 1;
     }
-    puts("USB HID boot-keyboard descriptor tests passed");
+    {
+        struct pros_input_event events[4];
+        uint32_t count = 0u;
+        static const uint8_t pressed[8] = {
+            0x02u, 0u, 0x04u, 0u, 0u, 0u, 0u, 0u
+        };
+        static const uint8_t rollover[8] = {
+            0u, 0u, 0x01u, 0u, 0u, 0u, 0u, 0u
+        };
+        static const uint8_t released[8] = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
+
+        pros_input_init();
+        if (pros_usb_hid_submit_boot_report(pressed, sizeof(pressed), 100u) !=
+                PROS_USB_HID_OK ||
+            pros_input_read_events(events, 4u, &count) != PROS_INPUT_OK ||
+            count != 2u ||
+            events[0].type != PROS_INPUT_KEY || events[0].value0 != 0x2Au ||
+            events[0].flags != PROS_INPUT_FLAG_PRESS ||
+            events[1].type != PROS_INPUT_KEY || events[1].value0 != 0x1Eu ||
+            events[1].flags != PROS_INPUT_FLAG_PRESS) {
+            fputs("USB HID decoded report did not publish canonical key presses\\n", stderr);
+            return 1;
+        }
+
+        /* Rollover is not a trustworthy state snapshot: it must not release keys. */
+        if (pros_usb_hid_submit_boot_report(rollover, sizeof(rollover), 101u) !=
+                PROS_USB_HID_EFORMAT ||
+            pros_usb_hid_submit_boot_report(released, sizeof(released), 102u) !=
+                PROS_USB_HID_OK ||
+            pros_input_read_events(events, 4u, &count) != PROS_INPUT_OK ||
+            count != 2u ||
+            events[0].value0 != 0x2Au ||
+            events[0].flags != PROS_INPUT_FLAG_RELEASE ||
+            events[1].value0 != 0x1Eu ||
+            events[1].flags != PROS_INPUT_FLAG_RELEASE) {
+            fputs("USB HID malformed report changed held-key state\\n", stderr);
+            return 1;
+        }
+    }
+    puts("USB HID descriptor/decode/input-queue integration tests passed");
     return 0;
 }

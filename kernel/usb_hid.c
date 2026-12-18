@@ -1,4 +1,5 @@
 #include "usb_hid.h"
+#include "input.h"
 
 #define USB_HID_DESC_CONFIGURATION 2u
 #define USB_HID_DESC_INTERFACE 4u
@@ -279,6 +280,26 @@ int pros_usb_hid_decode_boot_report(
     }
     *out = decoded;
     return PROS_USB_HID_OK;
+}
+
+
+/*
+ * Decode one boot-keyboard report and publish it to the canonical input queue.
+ * A malformed report never changes held-key state. Queue pressure is reported
+ * separately so the caller may retry the same report; the input publisher
+ * commits each event/state transition incrementally.
+ */
+int pros_usb_hid_submit_boot_report(const uint8_t *report,
+                                    uint32_t report_length,
+                                    uint64_t timestamp)
+{
+    struct pros_usb_hid_boot_report decoded;
+    int rc = pros_usb_hid_decode_boot_report(report, report_length, &decoded);
+    if (rc != PROS_USB_HID_OK)
+        return rc;
+    rc = pros_input_usb_hid_report(decoded.modifiers, decoded.keycodes,
+                                   decoded.key_count, timestamp);
+    return rc == PROS_INPUT_OK ? PROS_USB_HID_OK : PROS_USB_HID_EQUEUE;
 }
 
 int pros_usb_hid_selftest(void)

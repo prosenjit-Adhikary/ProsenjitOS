@@ -139,10 +139,10 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic -I"$ROOT/kernel/include" \
 "$BUILD/acpi_ioapic_mmio_test"
 
 # Native USB HID boot-keyboard descriptor parser regression.
-gcc -std=c11 -Wall -Wextra -Werror -pedantic \
-    -I"$ROOT/kernel/include" \
-    "$ROOT/kernel/usb_hid.c" "$ROOT/tests/usb_hid_test.c" \
-    -o "$BUILD/usb_hid_test"
+gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \
+    -I"$ROOT/include" -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/usb_hid.c" "$ROOT/kernel/input.c" \
+    "$ROOT/tests/usb_hid_test.c" -o "$BUILD/usb_hid_test"
 "$BUILD/usb_hid_test"
 
 # Native input decoder and bounded IRQ-to-consumer queue regression.

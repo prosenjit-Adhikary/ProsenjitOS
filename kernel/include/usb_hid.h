@@ -8,6 +8,7 @@
 #define PROS_USB_HID_EFORMAT -2
 #define PROS_USB_HID_ENOTFOUND -3
 #define PROS_USB_HID_EUNSUPPORTED -4
+#define PROS_USB_HID_EQUEUE -5
 
 /* A narrowly-scoped USB HID boot-keyboard interface candidate. */
 struct pros_usb_hid_keyboard_interface {
@@ -46,6 +47,12 @@ struct pros_usb_hid_boot_report {
 int pros_usb_hid_decode_boot_report(
     const uint8_t *report, uint32_t report_length,
     struct pros_usb_hid_boot_report *out);
+
+/* Decode a raw 8-byte boot report and publish canonical events to input queue.
+ * Returns EQUEUE if publication needs retry; malformed reports are not applied. */
+int pros_usb_hid_submit_boot_report(const uint8_t *report,
+                                    uint32_t report_length,
+                                    uint64_t timestamp);
 
 /* Deterministic parser regressions, safe to run before hardware enumeration. */
 int pros_usb_hid_selftest(void);
