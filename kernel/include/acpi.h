@@ -146,7 +146,7 @@ int pros_acpi_ioapic_read_version(
 /* Program one resolved GSI. The entry is installed masked and verified first;
  * it is unmasked only after all fields have passed readback validation. */
 int pros_acpi_ioapic_program_redirection(
-    const struct pros_acpi_ioapic *ioapic,
+    const struct pros_acpi_madt *madt,
     const struct pros_acpi_gsi_route *route,
     const struct pros_acpi_ioapic_mmio_ops *ops,
     uint8_t vector, uint8_t destination_apic_id,
