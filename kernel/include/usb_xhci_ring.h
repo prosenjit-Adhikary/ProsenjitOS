@@ -29,6 +29,10 @@ int pros_xhci_transfer_ring_enqueue_control(
     struct pros_xhci_transfer_ring *, const uint8_t[8],
     const struct pros_usb_dma_buffer *, uint32_t, uint8_t,
     uint64_t *, uint64_t *);
+int pros_xhci_build_interrupt_in_endpoint_context(
+    uint32_t context[5], uint8_t endpoint_address,
+    uint16_t max_packet_size, uint8_t interval,
+    uint8_t speed, uint64_t dequeue_pointer, uint8_t *endpoint_id);
 int pros_xhci_transfer_ring_handle_td_event(
     struct pros_xhci_transfer_ring *, const struct pros_xhci_trb *,
     uint8_t, uint8_t, uint8_t *);
