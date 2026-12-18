@@ -2316,3 +2316,10 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Added ASCII letters, number-row and punctuation shift pairs, Space, Enter, Tab, Backspace, and Ctrl+A–Z control codes. Non-character/navigation keys produce no character; this is not a Unicode/IME or configurable-layout implementation.
 - Added host regression cases for modifier overlap, Caps Lock typematic behavior, Caps+Shift, punctuation, control keys, Alt suppression, and invalid arguments.
 - Exact-head validation pending. No physical USB HID interrupt-IN path or userspace input service is claimed by this change.
+
+
+## 2026-12-18 — US keymap CI correction
+
+- Exact-head Build/Boot run 50283855316 reached the host input regression suite and exposed a test-fixture mistake: the shifted number-row expectation for `!` had not pressed Shift.
+- Corrected the fixture to explicitly press/release left Shift around the number-row key. The translator behavior was consistent with US-QWERTY (unshifted `1` without Shift).
+- Security architecture check 50283855104 passed on the prior exact head. Build/Boot rerun required for the corrected exact head; no QEMU result is claimed for the failed run because it stopped before image/boot stages.

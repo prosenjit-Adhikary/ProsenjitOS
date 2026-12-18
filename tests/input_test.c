@@ -253,8 +253,10 @@ int main(void)
         KEY(0x2Au, 0u, 0u);
         KEY(0x3Au, 1u, 0u);
         KEY(0x3Au, 0u, 0u);
+        KEY(0x2Au, 1u, 0u);
         KEY(0x02u, 1u, '!');
         KEY(0x02u, 0u, 0u);
+        KEY(0x2Au, 0u, 0u);
         KEY(0x1Cu, 1u, '\n');
         KEY(0x1Cu, 0u, 0u);
         KEY(0x0Fu, 1u, '\t');
