@@ -988,11 +988,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                                 serial_hex64(lapic.version);
                                 serial_write("; max LVT = ");
                                 serial_hex64(lapic.max_lvt);
-                                serial_write("\\n");
+                                serial_write("\n");
                             } else {
                                 serial_write("ProsenjitOS: xAPIC metadata read rejected; rc = ");
                                 serial_hex64((uint64_t)(int64_t)lapic_rc);
-                                serial_write("\\n");
+                                serial_write("\n");
                             }
                         } else {
                             serial_write("ProsenjitOS: xAPIC metadata skipped; firmware APIC mode/base not eligible\\n");
@@ -2473,7 +2473,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
         serial_write("ProsenjitOS: native input event stream registered; device id = ");
         serial_hex64(input_device_id);
-        serial_write("\\n");
+        serial_write("\n");
     }
 
     if (pros_display_selftest() != PROS_DRIVER_OK) {
