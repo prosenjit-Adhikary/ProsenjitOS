@@ -711,26 +711,37 @@ int pros_input_read_text(struct pros_input_text_consumer *consumer,
             return produced != 0u ? PROS_INPUT_OK : PROS_INPUT_EIO;
         }
 
-        if (event.type == PROS_INPUT_KEY && event.value0 > 0 &&
-            event.value0 <= 0x1FF &&
-            (event.flags == PROS_INPUT_FLAG_PRESS ||
-             event.flags == PROS_INPUT_FLAG_RELEASE)) {
-            rc = pros_input_keymap_us_translate(&consumer->keymap,
-                (uint16_t)event.value0,
-                event.flags == PROS_INPUT_FLAG_PRESS ? 1u : 0u,
-                &codepoint);
+        /*
+         * Translate against a private candidate state. Publish that state
+         * only after the matching queue event has been committed; if commit
+         * fails and the event is retried, modifiers/Caps must not advance
+         * twice for the same physical transition.
+         */
+        {
+            struct pros_input_keymap_state next_keymap = consumer->keymap;
+
+            if (event.type == PROS_INPUT_KEY && event.value0 > 0 &&
+                event.value0 <= 0x1FF &&
+                (event.flags == PROS_INPUT_FLAG_PRESS ||
+                 event.flags == PROS_INPUT_FLAG_RELEASE)) {
+                rc = pros_input_keymap_us_translate(&next_keymap,
+                    (uint16_t)event.value0,
+                    event.flags == PROS_INPUT_FLAG_PRESS ? 1u : 0u,
+                    &codepoint);
+                if (rc != PROS_INPUT_OK) {
+                    pros_input_read_abort();
+                    *count_out = produced;
+                    return produced != 0u ? PROS_INPUT_OK : PROS_INPUT_EIO;
+                }
+            }
+
+            rc = pros_input_read_commit(1u);
             if (rc != PROS_INPUT_OK) {
                 pros_input_read_abort();
                 *count_out = produced;
                 return produced != 0u ? PROS_INPUT_OK : PROS_INPUT_EIO;
             }
-        }
-
-        rc = pros_input_read_commit(1u);
-        if (rc != PROS_INPUT_OK) {
-            pros_input_read_abort();
-            *count_out = produced;
-            return produced != 0u ? PROS_INPUT_OK : PROS_INPUT_EIO;
+            consumer->keymap = next_keymap;
         }
         ++consumed;
         if (codepoint != 0u)
