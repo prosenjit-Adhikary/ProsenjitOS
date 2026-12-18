@@ -351,3 +351,91 @@ out:
                PROS_ACPI_IOAPIC_REGISTER_WINDOW_SIZE);
     return rc;
 }
+
+
+#define PROS_LAPIC_REG_TPR 0x080u
+#define PROS_LAPIC_REG_SVR 0x0F0u
+#define PROS_LAPIC_REG_LVT_CMCI 0x2F0u
+#define PROS_LAPIC_REG_LVT_TIMER 0x320u
+#define PROS_LAPIC_REG_LVT_THERMAL 0x330u
+#define PROS_LAPIC_REG_LVT_PERFORMANCE 0x340u
+#define PROS_LAPIC_REG_LVT_LINT0 0x350u
+#define PROS_LAPIC_REG_LVT_LINT1 0x360u
+#define PROS_LAPIC_REG_LVT_ERROR 0x370u
+#define PROS_LAPIC_SVR_VECTOR_MASK 0xFFu
+#define PROS_LAPIC_SVR_SOFTWARE_ENABLE (1u << 8)
+#define PROS_LAPIC_LVT_MASKED (1u << 16)
+
+static int lapic_write_verify(volatile uint32_t *registers,
+                              uint32_t offset, uint32_t value,
+                              uint32_t verify_mask)
+{
+    uint32_t observed;
+    registers[offset / sizeof(uint32_t)] = value;
+    __asm__ volatile ("mfence" ::: "memory");
+    observed = registers[offset / sizeof(uint32_t)];
+    __asm__ volatile ("mfence" ::: "memory");
+    return (observed & verify_mask) == (value & verify_mask)
+        ? PROS_ACPI_LAPIC_OK : PROS_ACPI_LAPIC_EIO;
+}
+
+int pros_acpi_lapic_prepare_disabled(
+    uint64_t physical_address,
+    const struct pros_acpi_ioapic_mmio_ops *ops,
+    const struct pros_acpi_lapic_metadata *metadata)
+{
+    static const uint32_t lvt_offsets[7] = {
+        PROS_LAPIC_REG_LVT_TIMER,
+        PROS_LAPIC_REG_LVT_THERMAL,
+        PROS_LAPIC_REG_LVT_PERFORMANCE,
+        PROS_LAPIC_REG_LVT_LINT0,
+        PROS_LAPIC_REG_LVT_LINT1,
+        PROS_LAPIC_REG_LVT_ERROR,
+        PROS_LAPIC_REG_LVT_CMCI
+    };
+    volatile uint32_t *registers = 0;
+    uint32_t svr;
+    int rc;
+
+    if (!ops || !ops->is_reserved || !ops->map_uncached || !ops->unmap ||
+        !metadata || physical_address == 0u ||
+        (physical_address & 0xFFFu) != 0u)
+        return PROS_ACPI_LAPIC_EINVAL;
+    /* Architectural xAPIC currently defines at most seven LVT entries. */
+    if (metadata->max_lvt > 6u)
+        return PROS_ACPI_LAPIC_EFORMAT;
+    if (!ops->is_reserved(ops->context, physical_address,
+                          PROS_ACPI_IOAPIC_MMIO_PAGE_SIZE))
+        return PROS_ACPI_LAPIC_ERESERVED;
+
+    rc = ops->map_uncached(ops->context, physical_address,
+                           PROS_ACPI_LAPIC_MMIO_WINDOW_SIZE, &registers);
+    if (rc != 0 || !registers)
+        return PROS_ACPI_LAPIC_EMAP;
+
+    /* Disable local APIC delivery before touching any individual LVT. */
+    svr = registers[PROS_LAPIC_REG_SVR / sizeof(uint32_t)];
+    svr = (svr & ~(PROS_LAPIC_SVR_VECTOR_MASK |
+                   PROS_LAPIC_SVR_SOFTWARE_ENABLE)) | 0xFFu;
+    rc = lapic_write_verify(registers, PROS_LAPIC_REG_SVR, svr,
+                            PROS_LAPIC_SVR_VECTOR_MASK |
+                            PROS_LAPIC_SVR_SOFTWARE_ENABLE);
+    if (rc != PROS_ACPI_LAPIC_OK)
+        goto out;
+
+    for (uint32_t i = 0u; i <= metadata->max_lvt; ++i) {
+        uint32_t old_value =
+            registers[lvt_offsets[i] / sizeof(uint32_t)];
+        rc = lapic_write_verify(registers, lvt_offsets[i],
+                                old_value | PROS_LAPIC_LVT_MASKED,
+                                PROS_LAPIC_LVT_MASKED);
+        if (rc != PROS_ACPI_LAPIC_OK)
+            goto out;
+    }
+
+    rc = lapic_write_verify(registers, PROS_LAPIC_REG_TPR, 0u, 0xFFu);
+out:
+    ops->unmap(ops->context, registers,
+               PROS_ACPI_LAPIC_MMIO_WINDOW_SIZE);
+    return rc;
+}
