@@ -2,6 +2,7 @@
 #include "usb_xhci_ring.h"
 #include "memory.h"
 #include "usb_desc.h"
+#include "usb_hid.h"
 
 #define XHCI_CAPABILITY_MIN_LENGTH 0x20u
 #define XHCI_OPERATIONAL_MIN_LENGTH 0x40u
@@ -2794,6 +2795,115 @@ static int pros_xhci_configure_msc_interface_unlocked(
     slot->msc_interface_valid = 1u;
     return PROS_USB_XHCI_OK;
 }
+
+
+/*
+ * Select and configure one HID boot-keyboard interface. This establishes the
+ * USB configuration and boot protocol only; Interrupt-IN endpoint DMA is a
+ * separate, later stage and is not claimed here.
+ */
+static int pros_xhci_configure_hid_keyboard_interface_unlocked(
+    struct pros_xhci_controller *controller,
+    struct pros_xhci_dma_resources *resources,
+    uint16_t interrupter, uint32_t completion_polls)
+{
+    static const uint8_t get_config_header[8] =
+        {0x80u, 6u, 0u, 2u, 0u, 0u, 9u, 0u};
+    struct pros_xhci_device_slot *slot;
+    struct pros_usb_hid_keyboard_interface selected;
+    uint8_t get_full_config[8] =
+        {0x80u, 6u, 0u, 2u, 0u, 0u, 0u, 0u};
+    uint8_t set_configuration[8] =
+        {0x00u, 9u, 0u, 0u, 0u, 0u, 0u, 0u};
+    uint8_t set_protocol[8] =
+        {0x21u, 0x0Bu, 0u, 0u, 0u, 0u, 0u, 0u};
+    uint8_t set_idle[8] =
+        {0x21u, 0x0Au, 0u, 0u, 0u, 0u, 0u, 0u};
+    const uint8_t *descriptor;
+    uint32_t total_length;
+    int rc;
+
+    if (!controller || !resources || !resources->device_slot.initialized ||
+        !resources->device_slot.addressed ||
+        !resources->device_slot.device_descriptor_valid ||
+        resources->device_slot.hid_interface_valid ||
+        resources->device_slot.msc_interface_valid ||
+        completion_polls == 0u)
+        return PROS_USB_XHCI_EINVAL;
+    slot = &resources->device_slot;
+
+    rc = xhci_ep0_control_transfer_unlocked(controller, resources,
+        interrupter, get_config_header, 9u, 1u, completion_polls);
+    if (rc != PROS_USB_XHCI_OK)
+        return rc;
+    descriptor = (const uint8_t *)slot->control_data.virtual_address;
+    if (!descriptor || descriptor[0] != 9u || descriptor[1] != 2u)
+        return PROS_USB_XHCI_EIO;
+    total_length = (uint32_t)descriptor[2] |
+                   ((uint32_t)descriptor[3] << 8);
+    if (total_length < 9u || total_length > slot->control_data.size)
+        return PROS_USB_XHCI_EBOUNDS;
+
+    get_full_config[6] = (uint8_t)total_length;
+    get_full_config[7] = (uint8_t)(total_length >> 8);
+    rc = xhci_ep0_control_transfer_unlocked(controller, resources,
+        interrupter, get_full_config, total_length, 1u, completion_polls);
+    if (rc != PROS_USB_XHCI_OK)
+        return rc;
+    descriptor = (const uint8_t *)slot->control_data.virtual_address;
+    rc = pros_usb_hid_select_boot_keyboard(descriptor, total_length,
+                                            &selected);
+    if (rc != PROS_USB_HID_OK)
+        return rc == PROS_USB_HID_ENOTFOUND ||
+               rc == PROS_USB_HID_EUNSUPPORTED ?
+               PROS_USB_XHCI_EUNSUPPORTED : PROS_USB_XHCI_EIO;
+
+    set_configuration[2] = selected.configuration_value;
+    rc = xhci_ep0_control_transfer_unlocked(controller, resources,
+        interrupter, set_configuration, 0u, 0u, completion_polls);
+    if (rc != PROS_USB_XHCI_OK)
+        return rc;
+
+    set_protocol[4] = selected.interface_number;
+    rc = xhci_ep0_control_transfer_unlocked(controller, resources,
+        interrupter, set_protocol, 0u, 0u, completion_polls);
+    if (rc != PROS_USB_XHCI_OK)
+        return rc;
+
+    set_idle[4] = selected.interface_number;
+    rc = xhci_ep0_control_transfer_unlocked(controller, resources,
+        interrupter, set_idle, 0u, 0u, completion_polls);
+    if (rc != PROS_USB_XHCI_OK)
+        return rc;
+
+    slot->hid_interface_number = selected.interface_number;
+    slot->hid_endpoint_in = selected.endpoint_in;
+    slot->hid_configuration_value = selected.configuration_value;
+    slot->hid_max_packet_in = selected.max_packet_in;
+    slot->hid_report_descriptor_length = selected.report_descriptor_length;
+    slot->hid_interval = selected.interval;
+    slot->hid_interface_valid = 1u;
+    slot->hid_protocol_set = 1u;
+    slot->hid_idle_set = 1u;
+    return PROS_USB_XHCI_OK;
+}
+
+int pros_xhci_configure_hid_keyboard_interface(
+    struct pros_xhci_controller *controller,
+    struct pros_xhci_dma_resources *resources,
+    uint16_t interrupter, uint32_t completion_polls)
+{
+    int rc;
+    if (!resources)
+        return PROS_USB_XHCI_EINVAL;
+    if (!xhci_event_try_lock(resources))
+        return PROS_USB_XHCI_EIO;
+    rc = pros_xhci_configure_hid_keyboard_interface_unlocked(
+        controller, resources, interrupter, completion_polls);
+    xhci_event_unlock(resources);
+    return rc;
+}
+
 
 int pros_xhci_configure_msc_interface(
     struct pros_xhci_controller *controller,
