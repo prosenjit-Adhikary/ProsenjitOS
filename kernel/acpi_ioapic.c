@@ -71,8 +71,9 @@ int pros_acpi_ioapic_read_version(
         !ops->unmap || ioapic->address == 0u ||
         (ioapic->address & 0xFFFu) != 0u)
         return PROS_ACPI_IOAPIC_EINVAL;
+    /* paging_map_mmio_region maps complete 4-KiB pages, not just registers. */
     if (!ops->is_reserved(ops->context, ioapic->address,
-                          PROS_ACPI_IOAPIC_REGISTER_WINDOW_SIZE))
+                          PROS_ACPI_IOAPIC_MMIO_PAGE_SIZE))
         return PROS_ACPI_IOAPIC_ERESERVED;
 
     rc = ops->map_uncached(ops->context, ioapic->address,

@@ -123,6 +123,7 @@ int pros_acpi_parse_madt(const void *table, uint32_t available,
 #define PROS_ACPI_IOAPIC_ERESERVED -2
 #define PROS_ACPI_IOAPIC_EMAP -3
 #define PROS_ACPI_IOAPIC_REGISTER_WINDOW_SIZE 0x20u
+#define PROS_ACPI_IOAPIC_MMIO_PAGE_SIZE 0x1000u
 #define PROS_ACPI_IOAPIC_REG_VERSION 0x01u
 struct pros_acpi_ioapic_mmio_ops {
     void *context;

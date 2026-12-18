@@ -937,7 +937,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             serial_write("\n");
             if (acpi_info.has_madt) {
                 uint8_t max_entries[PROS_ACPI_MAX_IOAPICS] = {0u};
-                uint8_t ioapic_metadata_valid = 1u;
+                uint8_t ioapic_metadata_valid =
+                    (uint8_t)(acpi_info.madt.ioapic_count != 0u);
                 const struct pros_acpi_ioapic_mmio_ops ioapic_ops = {
                     &acpi_boot_view,
                     acpi_boot_range_reserved,

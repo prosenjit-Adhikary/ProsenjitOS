@@ -4,7 +4,7 @@
 #include <string.h>
 struct mock { uint32_t regs[8]; unsigned reserved_calls,map_calls,unmap_calls; int reserved,fail_map; };
 static void req(int ok,const char *s){if(!ok){fprintf(stderr,"IOAPIC MMIO test: %s\n",s);exit(1);}}
-static int reserve(void *p,uint64_t a,uint64_t n){struct mock*m=p;(void)a;req(n==0x20,"wrong reserved length");m->reserved_calls++;return m->reserved;}
+static int reserve(void *p,uint64_t a,uint64_t n){struct mock*m=p;(void)a;req(n==PROS_ACPI_IOAPIC_MMIO_PAGE_SIZE,"reserved check did not cover complete MMIO page");m->reserved_calls++;return m->reserved;}
 static int map(void*p,uint64_t a,uint64_t n,volatile uint32_t **r){struct mock*m=p;(void)a;(void)n;m->map_calls++;if(m->fail_map)return -1;*r=m->regs;return 0;}
 static void unmap(void*p,volatile uint32_t*r,uint64_t n){struct mock*m=p;m->unmap_calls++;req(r==m->regs&&n==0x20,"wrong unmap");}
 int main(void){
