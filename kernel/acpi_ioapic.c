@@ -223,12 +223,14 @@ int pros_acpi_ioapic_program_redirection(
     uint32_t version = 0u, old_low = 0u, observed = 0u;
     uint32_t high = 0u, low = 0u;
     uint8_t max_entry = 0u, low_index, high_index;
-    uint8_t touched = 0u;
+    uint8_t touched = 0u, locked = 0u;
+    uint64_t lock_state = 0u;
     int rc;
 
     if (!madt || !route || !ops || !ops->is_reserved ||
         !ops->map_uncached || !ops->unmap || !ops->read_register ||
-        !ops->write_register || madt->ioapic_count == 0u ||
+        !ops->write_register || !ops->lock || !ops->unlock ||
+        madt->ioapic_count == 0u ||
         madt->ioapic_count > PROS_ACPI_MAX_IOAPICS ||
         route->ioapic_index >= madt->ioapic_count ||
         route->pin > PROS_IOAPIC_MAX_REDIR_PIN || masked > 1u)
@@ -258,6 +260,8 @@ int pros_acpi_ioapic_program_redirection(
     if (rc != 0 || !registers)
         return PROS_ACPI_IOAPIC_EMAP;
 
+    lock_state = ops->lock(ops->context);
+    locked = 1u;
     rc = ioapic_read_indirect(ops, registers, PROS_IOAPIC_REG_VERSION,
                               &version);
     if (rc != PROS_ACPI_IOAPIC_OK)
@@ -340,8 +344,9 @@ out:
     if (rc != PROS_ACPI_IOAPIC_OK && touched)
         (void)ioapic_write_indirect(
             ops, registers, low_index,
-            (masked == 0u ? (uint32_t)entry : low) |
-                PROS_ACPI_IOAPIC_REDIR_MASKED);
+            (uint32_t)entry | PROS_ACPI_IOAPIC_REDIR_MASKED);
+    if (locked)
+        ops->unlock(ops->context, lock_state);
     ops->unmap(ops->context, registers,
                PROS_ACPI_IOAPIC_REGISTER_WINDOW_SIZE);
     return rc;
