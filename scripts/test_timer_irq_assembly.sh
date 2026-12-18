@@ -182,6 +182,18 @@ grep -Fq 'pic_eoi_irq(1u);' "$ROOT/kernel/input.c" || {
     echo "PS/2 IRQ handler does not acknowledge IRQ1 through the shared PIC EOI API" >&2
     exit 1
 }
+grep -Fq 'pic_read_isr(0x20u)' "$ROOT/kernel/pic.c" || {
+    echo "PIC IRQ7 path does not inspect the master in-service register" >&2
+    exit 1
+}
+grep -Fq 'pic_read_isr(0xA0u)' "$ROOT/kernel/pic.c" || {
+    echo "PIC IRQ15 path does not inspect the slave in-service register" >&2
+    exit 1
+}
+grep -Fq 'PIC_EOI_ACTION_MASTER_ONLY' "$ROOT/kernel/pic.c" || {
+    echo "PIC IRQ15 spurious path does not restrict EOI to the master" >&2
+    exit 1
+}
 grep -Fq 'pic_out8(0x21, 0xFEu)' "$ROOT/kernel/pic.c" || {
     echo "PIC initialization must mask every master IRQ except PIT IRQ0" >&2
     exit 1

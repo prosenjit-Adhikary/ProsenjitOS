@@ -121,6 +121,12 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic \
     -o "$BUILD/acpi_irq_test"
 "$BUILD/acpi_irq_test"
 
+# 8259 spurious IRQ7/IRQ15 EOI policy (pure helper, host regression).
+gcc -std=c11 -Wall -Wextra -Werror -pedantic \
+    -I"$ROOT/kernel/include" "$ROOT/tests/pic_eoi_policy_test.c" \
+    -o "$BUILD/pic_eoi_policy_test"
+"$BUILD/pic_eoi_policy_test"
+
 # ACPI IOAPIC GSI range validation using version-register metadata.
 gcc -std=c11 -Wall -Wextra -Werror -pedantic \
     -I"$ROOT/kernel/include" \

@@ -91,13 +91,42 @@ void pic_eoi_master(void) {
     pic_out8(0x20, 0x20);
 }
 
-/* Acknowledge a real, non-spurious 8259 IRQ. Slave IRQs require EOI to
- * the slave first and then the master cascade input. */
+/*
+ * Read the in-service register (ISR), not the IRR. OCW3=0x0B selects ISR
+ * reads on the command port; the next command-port read returns its bits.
+ */
+static uint8_t pic_read_isr(uint16_t command_port)
+{
+    pic_out8(command_port, 0x0Bu);
+    return pic_in8(command_port);
+}
+
+/*
+ * IRQ7/IRQ15 can be spurious when the request disappears before the 8259
+ * acknowledges it. A spurious IRQ7 receives no EOI; a spurious IRQ15
+ * receives only the master cascade EOI. Real slave IRQs receive slave then
+ * master EOI. Callers must invoke this only from a PIC IRQ handler.
+ */
 int pic_eoi_irq(uint8_t irq) {
+    enum pic_eoi_action action;
+
     if (irq >= 16u)
         return -1;
-    if (irq >= 8u)
-        pic_out8(0xA0, 0x20);
-    pic_out8(0x20, 0x20);
-    return 0;
+
+    if (irq == 7u) {
+        action = pic_spurious_eoi_action(irq, pic_read_isr(0x20u));
+    } else if (irq == 15u) {
+        action = pic_spurious_eoi_action(irq, pic_read_isr(0xA0u));
+    } else {
+        action = PIC_EOI_ACTION_FULL;
+    }
+
+    if (action == PIC_EOI_ACTION_INVALID)
+        return -1;
+    if (action == PIC_EOI_ACTION_NONE)
+        return 1;
+    if (irq >= 8u && action == PIC_EOI_ACTION_FULL)
+        pic_out8(0xA0u, 0x20u);
+    pic_out8(0x20u, 0x20u);
+    return action == PIC_EOI_ACTION_MASTER_ONLY ? 1 : 0;
 }
