@@ -129,6 +129,12 @@ def create(args: argparse.Namespace) -> None:
         if len(public_der) != len(ED25519_SPKI_PREFIX) + 32 or not public_der.startswith(ED25519_SPKI_PREFIX):
             raise ValueError("private key is not an Ed25519 key")
         public_raw = public_der[len(ED25519_SPKI_PREFIX):]
+        expected_key_id = hashlib.sha256(public_raw).digest()[:16]
+        if key_id != expected_key_id:
+            raise ValueError(
+                "key ID must equal the first 16 bytes of SHA-256(public key): "
+                + expected_key_id.hex()
+            )
 
         openssl("pkeyutl", "-verify", "-rawin", "-pubin", "-inkey",
                 str(public_pem_file), "-in", str(message_file),
