@@ -250,6 +250,32 @@ for invariant in \
     }
 done
 
+# A blocked syscall continuation must be repaired before READY publication and
+# run-queue visibility. Clear wait ownership only after enqueue succeeds.
+wake_impl="$(sed -n '/^int thread_wake(/,/^}/p' "$THREAD_C")"
+[[ -n "$wake_impl" ]] || {
+    echo "thread_wake implementation not found" >&2
+    exit 1
+}
+awk '
+    /thread->interrupt_frame->rax = blocked_syscall/ { frame_rax = NR }
+    /thread->interrupt_frame->rip = original_rip - 2u/ { frame_rip = NR }
+    /thread->state = PROS_THREAD_READY/ { ready = NR }
+    /thread_enqueue\(thread\)/ { enqueue = NR }
+    /thread->blocked_syscall = 0/ { clear_syscall = NR }
+    /thread->wait_channel = 0/ { clear_waiter = NR }
+    END {
+        if (!frame_rax || !frame_rip || !ready || !enqueue ||
+            !clear_syscall || !clear_waiter ||
+            !(frame_rax < frame_rip && frame_rip < ready &&
+              ready < enqueue && enqueue < clear_syscall &&
+              clear_syscall < clear_waiter)) {
+            print "thread_wake must repair the saved syscall frame before READY/enqueue and clear wait ownership only after enqueue" > "/dev/stderr"
+            exit 1
+        }
+    }
+' <<<"$wake_impl" || exit 1
+
 # The syscall stub's frame starts at saved RAX: RIP is +120 and CS is +128.
 syscall_cs_test="$(grep -nF 'test qword [rbx + 128], 3' <<<"$syscall_isr" | cut -d: -f1)"
 syscall_kernel_kind="$(grep -nF 'mov esi, 1' <<<"$syscall_isr" | cut -d: -f1)"
