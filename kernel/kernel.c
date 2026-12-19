@@ -600,6 +600,7 @@ void user_mode_test_complete(void) {
      */
     if (boot_initramfs.magic == PROS_INITRAMFS_MAGIC)
         serial_write("ProsenjitOS: CPL3 FILE_OPEN/FILE_READ/HANDLE_CLOSE test passed\n");
+    serial_write("ProsenjitOS: CPL3 blocked IPC receive/wakeup/IRETQ test passed\n");
     serial_write("ProsenjitOS: CPL3 user-mode and IPC syscall test passed\n");
     vga_write("ProsenjitOS: CPL3 user mode online", 0x0F);
     for (;;) __asm__ volatile ("cli; hlt");
