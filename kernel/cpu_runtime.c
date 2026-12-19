@@ -140,7 +140,11 @@ uint32_t pros_cpu_runtime_state(const struct pros_cpu_runtime *runtime,
     if (!pros_cpu_runtime_valid(runtime) ||
         index >= runtime->topology.count)
         return UINT32_MAX;
-    return __atomic_load_n(&runtime->states[index], __ATOMIC_ACQUIRE);
+    uint32_t state = __atomic_load_n(&runtime->states[index], __ATOMIC_ACQUIRE);
+    if (state > PROS_CPU_FAILED ||
+        (index == runtime->topology.bsp_index && state != PROS_CPU_ONLINE))
+        return UINT32_MAX;
+    return state;
 }
 
 uint32_t pros_cpu_runtime_online_count(const struct pros_cpu_runtime *runtime)
@@ -148,9 +152,13 @@ uint32_t pros_cpu_runtime_online_count(const struct pros_cpu_runtime *runtime)
     uint32_t count = 0u;
     if (!pros_cpu_runtime_valid(runtime))
         return 0u;
-    for (uint32_t i = 0u; i < runtime->topology.count; ++i)
-        if (__atomic_load_n(&runtime->states[i], __ATOMIC_ACQUIRE) ==
-            PROS_CPU_ONLINE)
+    for (uint32_t i = 0u; i < runtime->topology.count; ++i) {
+        uint32_t state = __atomic_load_n(&runtime->states[i], __ATOMIC_ACQUIRE);
+        if (state > PROS_CPU_FAILED ||
+            (i == runtime->topology.bsp_index && state != PROS_CPU_ONLINE))
+            return 0u;
+        if (state == PROS_CPU_ONLINE)
             ++count;
+    }
     return count;
 }
