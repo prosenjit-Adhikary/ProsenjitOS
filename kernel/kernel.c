@@ -3347,10 +3347,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         thread_state(&worker_thread) != PROS_THREAD_READY ||
         !thread_has_runnable() ||
         process_current() != &init_process) {
-        serial_write("ProsenjitOS: ERROR CPL3 initial scheduler handoff failed\\n");
+        serial_write("ProsenjitOS: ERROR CPL3 initial scheduler handoff failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: CPL3 initial thread/TSS handoff passed\\n");
+    serial_write("ProsenjitOS: CPL3 initial thread/TSS handoff passed\n");
     scheduler_ipc_wake_channel = &user_test_channel;
     scheduler_ipc_wake_receiver = &init_thread;
     scheduler_ipc_wake_sender = &worker_thread;
@@ -3378,7 +3378,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("\\n");
     if (active_rsp0 != expected_rsp0 ||
         (expected_rsp0 & 0xFULL) != 0u) {
-        serial_write("ProsenjitOS: ERROR CPL3 RSP0 does not match owned stack top\\n");
+        serial_write("ProsenjitOS: ERROR CPL3 RSP0 does not match owned stack top\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: entering CPL3 blocked IPC receive/wakeup test\n");
