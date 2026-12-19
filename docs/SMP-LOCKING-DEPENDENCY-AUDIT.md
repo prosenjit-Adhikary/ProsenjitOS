@@ -99,3 +99,12 @@ At exact code HEAD `36b41db9705a92e8c4adb7172550b8d1badcc892`, Security Architec
 - The address-space lock serializes API entry points but does not provide object reference counting. Callers must keep the owning process/address-space object alive until each API call returns.
 - No remote address-space residency tracking, TLB shootdown IPI handler/acknowledgement, or deferred page reclamation exists. `apic_hw.c` contains bounded LAPIC INIT/SIPI command primitives, but there is no AP trampoline/startup lifecycle or safe AP-online publication path in this PR. AP startup, migration, and AP scheduling remain disabled.
 - These CI results validate the tested build/boot and security checks on this exact head; they do not establish multicore runtime correctness or physical-hardware SMP correctness.
+
+## Thread stack-slot reservation follow-up (2026-12-20)
+
+- Exact source head: `3165ff8ec1d299a5869c33e35429b4e26ef95b7d`.
+- Added a dedicated ticket lock for the global kernel-stack slot bitmap. Slot selection/reservation and slot release are serialized across CPUs.
+- The slot lock is held only while reading/updating the bitmap. It is released before physical-page allocation, page mapping/unmapping, and PMM calls; this avoids nesting the slot lock with paging/PMM locks.
+- A reserved slot remains marked allocated while its pages are mapped or reclaimed, so another allocator cannot reuse its virtual range during those operations.
+- This change protects only stack-slot reservation metadata. It does not protect thread registry membership, run-queue links/state, thread object lifetime, or remote CPU use of a stack. Reaping remains BSP-only until a scheduler/lifetime protocol proves no other CPU can execute or reference the thread.
+- Exact-head Build/Boot and Security workflows must pass on this source head before this follow-up is considered validated. No AP startup or AP scheduling is enabled.
