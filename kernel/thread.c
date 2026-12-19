@@ -7,14 +7,17 @@
 #include "kernel_cpu.h"
 #include "cpu_local.h"
 #include "irq_state.h"
+#include "ticket_lock.h"
 
 static struct pros_thread *runq_head;
 static struct pros_thread *runq_tail;
 static struct pros_thread *thread_registry;
 
 /*
- * The current execution owner is CPU-local. The global run queue, thread
- * registry and stack-slot allocator remain BSP-only until separately guarded.
+ * The current execution owner is CPU-local. The global run queue and thread
+ * registry remain BSP-only until separately guarded. Stack-slot reservation
+ * is independently serialized because allocation/release may run concurrently
+ * once thread creation is exposed to more than one CPU.
  */
 static struct pros_thread *thread_current_local(void) {
     struct pros_cpu_local *cpu = kernel_cpu_current_local();
@@ -35,11 +38,18 @@ extern char stack_top[];
 #define PROS_THREAD_STACK_SLOT_COUNT 64u
 #define PROS_THREAD_STACK_PAGE_COUNT 4u
 
-/* Single-CPU allocator until scheduler/run-queue locking is implemented. */
+/*
+ * Slot reservation is a short metadata-only critical section. Never hold this
+ * lock while allocating pages or entering paging/PMM locks.
+ */
+static struct pros_ticket_lock thread_stack_slot_lock =
+    PROS_TICKET_LOCK_INITIALIZER;
 static uint64_t thread_stack_slots[(PROS_THREAD_STACK_SLOT_COUNT + 63u) / 64u];
 
 static int thread_kernel_stack_allocate(struct pros_thread *thread) {
     uint32_t slot = PROS_THREAD_STACK_SLOT_COUNT;
+    uint64_t slot_irq_flags =
+        pros_ticket_lock_acquire(&thread_stack_slot_lock);
     for (uint32_t i = 0; i < PROS_THREAD_STACK_SLOT_COUNT; ++i) {
         uint64_t mask = 1ULL << (i & 63u);
         if (!(thread_stack_slots[i >> 6] & mask)) {
@@ -48,6 +58,7 @@ static int thread_kernel_stack_allocate(struct pros_thread *thread) {
             break;
         }
     }
+    pros_ticket_lock_release(&thread_stack_slot_lock, slot_irq_flags);
     if (slot == PROS_THREAD_STACK_SLOT_COUNT) return -1;
 
     uint64_t slot_base = PROS_THREAD_STACK_ARENA_BASE +
@@ -81,7 +92,9 @@ rollback:
     }
     for (uint32_t i = 0; i < PROS_THREAD_STACK_PAGE_COUNT; ++i)
         if (pages[i]) physical_page_free(pages[i]);
+    slot_irq_flags = pros_ticket_lock_acquire(&thread_stack_slot_lock);
     thread_stack_slots[slot >> 6] &= ~(1ULL << (slot & 63u));
+    pros_ticket_lock_release(&thread_stack_slot_lock, slot_irq_flags);
     return -1;
 }
 
@@ -138,7 +151,10 @@ static int thread_kernel_stack_release(struct pros_thread *thread) {
         physical_page_free(thread->kernel_stack_pages[i]);
         thread->kernel_stack_pages[i] = 0u;
     }
+    uint64_t slot_irq_flags =
+        pros_ticket_lock_acquire(&thread_stack_slot_lock);
     thread_stack_slots[slot >> 6] &= ~(1ULL << (slot & 63u));
+    pros_ticket_lock_release(&thread_stack_slot_lock, slot_irq_flags);
     thread->kernel_stack_base = 0;
     thread->kernel_stack_size = 0;
     thread->kernel_stack_slot = PROS_THREAD_STACK_SLOT_COUNT;
