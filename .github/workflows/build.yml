@@ -607,13 +607,6 @@ jobs:
 
       # QEMU serial/debug output is already printed in the job log. Skip artifact upload
       # because the GitHub Actions artifact quota is exhausted on this repository.
- || true
-              exit 1
-            fi
-          done
-          bash -n scripts/debug_qemu_gdb.sh
-          test -s scripts/prosenjit.gdb
-          echo "DWARF debug information and all configured GDB breakpoint symbols verified."
 
       - name: Diagnose ProsenjitFS block-init call/return path
         if: steps.changes.outputs.fs_diag == 'true'
