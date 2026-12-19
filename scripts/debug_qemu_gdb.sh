@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD="$ROOT/build"
+cd "$ROOT"
 MODE="${1:-iso}"
 IMAGE="${2:-}"
 PORT=1234
@@ -14,6 +15,10 @@ fi
 if [[ ! -s "$BUILD/prosenjit.elf" ]]; then
     echo "Missing $BUILD/prosenjit.elf; run ./scripts/build.sh first." >&2
     exit 1
+fi
+if ! command -v gdb >/dev/null 2>&1; then
+    echo "gdb is required; install the free GDB package." >&2
+    exit 127
 fi
 if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
     echo "qemu-system-x86_64 is required." >&2
