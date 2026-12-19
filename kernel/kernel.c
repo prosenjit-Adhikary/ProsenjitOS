@@ -1721,6 +1721,16 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     int ipc_wait_rc = ipc_channel_wait(&ipc_wait_test, &init_thread);
     serial_write("ProsenjitOS: IPC wait-queue regression stage 5 after ipc_channel_wait\n");
     __asm__ volatile ("pushfq; popq %0" : "=r"(ipc_wait_flags_after) :: "memory");
+    serial_write("ProsenjitOS: IPC wait result rc="); serial_hex64((uint64_t)(int64_t)ipc_wait_rc);
+    serial_write(" flags-before="); serial_hex64(ipc_wait_flags_before);
+    serial_write(" flags-after="); serial_hex64(ipc_wait_flags_after);
+    serial_write(" thread-state="); serial_hex64(thread_state(&init_thread));
+    serial_write(" wait-channel="); serial_hex64((uint64_t)(uintptr_t)init_thread.wait_channel);
+    serial_write(" expected-channel="); serial_hex64((uint64_t)(uintptr_t)&ipc_wait_test);
+    serial_write(" blocked-object="); serial_hex64((uint64_t)(uintptr_t)init_thread.blocked_object);
+    serial_write(" expected-object="); serial_hex64((uint64_t)(uintptr_t)&ipc_wait_test.object);
+    serial_write(" object-refcount="); serial_hex64(__atomic_load_n(&ipc_wait_test.object.refcount, __ATOMIC_ACQUIRE));
+    serial_write("\n");
     if (ipc_wait_rc != PROSENJIT_IPC_OK ||
         ((ipc_wait_flags_before ^ ipc_wait_flags_after) & (1ull << 9)) != 0u ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED ||
