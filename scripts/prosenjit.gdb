@@ -8,6 +8,7 @@ target remote 127.0.0.1:1234
 
 # Break at the real CPL3 transition, test completion, and scheduler boundaries.
 hbreak enter_user_mode
+hbreak user_mode_exit_trampoline
 hbreak user_mode_test_complete
 hbreak thread_prepare_user_handoff
 hbreak thread_schedule_preempt
