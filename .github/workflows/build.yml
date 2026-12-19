@@ -33,7 +33,7 @@ jobs:
           set -euo pipefail
           response=""
           if [[ -n "${GH_TOKEN:-}" ]]; then
-            response="$(curl --fail --silent --show-error \
+            response="$(curl --connect-timeout 3 --max-time 8 --fail --silent --show-error \
               -H "Accept: application/vnd.github+json" \
               -H "Authorization: Bearer $GH_TOKEN" \
               -H "X-GitHub-Api-Version: 2022-11-28" \
