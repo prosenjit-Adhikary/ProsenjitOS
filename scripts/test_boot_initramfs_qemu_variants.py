@@ -182,7 +182,7 @@ def main() -> int:
             f"CPIO entries={expected_entries}; initramfs root mount and I/O passed"
         )
 
-    print("All initramfs trust-chain fixture QEMU boots passed.")
+    print("All initramfs archive fixture QEMU boots passed; executable trust admission is not exercised by this test.")
     return 0
 
 
