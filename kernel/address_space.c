@@ -648,5 +648,17 @@ int address_space_selftest(void) {
         space.owned_pages != 0)
         return -9;
 
+    /* The lock remains valid after destruction, and every public operation
+     * must fail closed instead of touching reclaimed page-table memory. */
+    if (address_space_map_user_page(&space, PROSENJIT_USER_TEST_VA,
+                                    0x1000ULL, PROSENJIT_PAGE_NX) == 0 ||
+        address_space_unmap_user_page(&space, PROSENJIT_USER_TEST_VA, 0) == 0 ||
+        address_space_translate_user(&space, PROSENJIT_USER_TEST_VA,
+                                     &translated, &flags) == 0 ||
+        address_space_validate_user_range(&space, PROSENJIT_USER_TEST_VA,
+                                          PROSENJIT_PAGE_SIZE, 0) == 0 ||
+        address_space_switch(&space) == 0)
+        return -10;
+
     return 0;
 }
