@@ -1744,7 +1744,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     /* Neither a KERNEL tag nor a malformed USER tail may resume IPC. */
     init_thread.interrupt_frame = &scheduler_init_frame;
     init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_KERNEL;
-    if (thread_wake(&init_thread) == 0 ||
+    serial_write("ProsenjitOS: IPC invalid-kernel-frame wake begin\n");
+    int ipc_invalid_kernel_wake_rc = thread_wake(&init_thread);
+    serial_write("ProsenjitOS: IPC invalid-kernel-frame wake returned rc=");
+    serial_hex64((uint64_t)(int64_t)ipc_invalid_kernel_wake_rc);
+    serial_write("\n");
+    if (ipc_invalid_kernel_wake_rc == 0 ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED) {
         serial_write("ProsenjitOS: ERROR kernel-frame IPC wakeup was accepted\n");
         for (;;) __asm__ volatile ("cli; hlt");
