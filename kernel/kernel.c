@@ -1756,7 +1756,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
     scheduler_init_frame.user_ss = 0x08;
-    if (thread_wake(&init_thread) == 0 ||
+    serial_write("ProsenjitOS: IPC malformed-user-frame wake begin\\n");
+    int ipc_malformed_user_wake_rc = thread_wake(&init_thread);
+    serial_write("ProsenjitOS: IPC malformed-user-frame wake returned rc=");
+    serial_hex64((uint64_t)(int64_t)ipc_malformed_user_wake_rc);
+    serial_write("\\n");
+    if (ipc_malformed_user_wake_rc == 0 ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED) {
         serial_write("ProsenjitOS: ERROR malformed user-frame wakeup was accepted\n");
         for (;;) __asm__ volatile ("cli; hlt");
