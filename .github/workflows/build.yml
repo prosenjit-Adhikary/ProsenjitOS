@@ -360,7 +360,7 @@ jobs:
           tail -n 200 build/qemu-debug.log || true
 
           if [[ -f build/prosenjit.elf ]]; then
-            fault_rip=$(grep -F 'exception RIP =' build/qemu-serial.log | tail -n 1 | sed -E 's/.*0x([0-9A-Fa-f]+).*/\1/')
+            fault_rip=$(grep -F 'exception RIP =' build/qemu-serial.log | tail -n 1 | sed -E 's/.*0x([0-9A-Fa-f]+).*/\1/' || true)
             if [[ -n "$fault_rip" ]]; then
               echo "===== Faulting kernel instruction symbol/source ====="
               addr2line -e build/prosenjit.elf -f -C "0x${fault_rip}" || true
