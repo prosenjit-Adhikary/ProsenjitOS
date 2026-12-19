@@ -437,7 +437,6 @@ jobs:
           require_log "ProsenjitOS: CPL3 FILE_OPEN/FILE_READ/HANDLE_CLOSE test passed"
           require_log "ProsenjitOS: CPL3 user-mode and IPC syscall test passed"
           require_log "ProsenjitOS: CPL3 blocked IPC receive/wakeup/IRETQ test passed"
-          require_log "ProsenjitOS: CPL3 blocked IPC receive/wakeup/IRETQ test passed"
           require_log "ProsenjitOS: high-memory user-page allocation/mapping passed"
 
       - name: Boot-test initramfs archive fixture variants in QEMU
@@ -562,6 +561,7 @@ jobs:
           require_native_log "ProsenjitOS: xHCI lifecycle summary; reset = 0x0000000000000001; failures = 0x0000000000000000"
           require_native_log "ProsenjitOS: ELF64 userspace image loaded, mapped, and stack-validated"
           require_native_log "ProsenjitOS: CPL3 user-mode and IPC syscall test passed"
+          require_native_log "ProsenjitOS: CPL3 blocked IPC receive/wakeup/IRETQ test passed"
           # The fixed-LBA native BIOS image currently has no initramfs module
           # handoff. Assert the filesystem syscall test is explicitly skipped
           # rather than silently treating an absent root as a successful test.
