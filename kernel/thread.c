@@ -1093,8 +1093,26 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
      */
     const size_t kernel_frame_size =
         __builtin_offsetof(struct pros_interrupt_frame, user_rsp);
+    /*
+     * context.rsp points at the cooperative callee-saved register image
+     * (r15..rbx, return address), not at the top of an empty interrupt stack.
+     * A synthetic IRET frame must instead end exactly at the owned stack top:
+     * ring-0 IRET consumes RIP/CS/RFLAGS but does not load a new RSP.
+     */
+    if (!thread_kernel_stack_valid(next) ||
+        next->kernel_stack_size < kernel_frame_size ||
+        ((uint64_t)(uintptr_t)next->kernel_stack_base +
+         next->kernel_stack_size) & 0xFULL) {
+        next->state = PROS_THREAD_DEAD;
+        current_thread = 0;
+        (void)thread_activate_bootstrap_stack();
+        for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
+    }
+    uint64_t first_run_stack_top =
+        (uint64_t)(uintptr_t)next->kernel_stack_base +
+        next->kernel_stack_size;
     struct pros_interrupt_frame *frame =
-        (struct pros_interrupt_frame *)(uintptr_t)(next->context.rsp -
+        (struct pros_interrupt_frame *)(uintptr_t)(first_run_stack_top -
                                                    kernel_frame_size);
     frame->rax = frame->rbx = frame->rcx = frame->rdx = 0;
     frame->rsi = frame->rdi = frame->rbp = 0;
