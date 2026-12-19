@@ -272,7 +272,8 @@ static void destroy_table(uint64_t *table, uint32_t level) {
 
 static int address_space_unmap_user_page_impl(struct pros_address_space *space,
                                   uint64_t virtual_address,
-                                  uint64_t *physical_address_out) {
+                                  uint64_t *physical_address_out,
+                                  struct pros_owned_page **owned_page_out) {
     if (!space || !space->root || !user_va_valid(virtual_address))
         return -1;
     uint64_t e = space->root[PML4_INDEX(virtual_address)];
@@ -297,7 +298,7 @@ static int address_space_unmap_user_page_impl(struct pros_address_space *space,
         if ((*link)->virtual_address == virtual_address) {
             struct pros_owned_page *owned = *link;
             *link = owned->next;
-            kfree(owned);
+            if (owned_page_out) *owned_page_out = owned;
             break;
         }
         link = &(*link)->next;
@@ -332,10 +333,13 @@ int address_space_unmap_user_page(struct pros_address_space *space,
                                   uint64_t virtual_address,
                                   uint64_t *physical_address_out) {
     if (!space) return -1;
+    struct pros_owned_page *removed_owned = 0;
     uint64_t irq_flags = pros_ticket_lock_acquire(&space->lock);
     int rc = address_space_unmap_user_page_impl(space, virtual_address,
-                                                 physical_address_out);
+                                                 physical_address_out,
+                                                 &removed_owned);
     pros_ticket_lock_release(&space->lock, irq_flags);
+    if (removed_owned) kfree(removed_owned);
     return rc;
 }
 
