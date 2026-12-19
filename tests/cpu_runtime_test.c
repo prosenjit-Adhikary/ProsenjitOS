@@ -106,6 +106,16 @@ int main(void)
         runtime.topology.bsp_index = saved_bsp_index;
     }
     CHECK(pros_cpu_runtime_state(&runtime, topology.count) == UINT32_MAX);
+    {
+        uint32_t saved_state = __atomic_load_n(&runtime.states[topology.bsp_index],
+                                               __ATOMIC_ACQUIRE);
+        __atomic_store_n(&runtime.states[topology.bsp_index], UINT32_MAX,
+                         __ATOMIC_RELEASE);
+        CHECK(pros_cpu_runtime_state(&runtime, topology.bsp_index) == UINT32_MAX);
+        CHECK(pros_cpu_runtime_online_count(&runtime) == 0u);
+        __atomic_store_n(&runtime.states[topology.bsp_index], saved_state,
+                         __ATOMIC_RELEASE);
+    }
     CHECK(pros_cpu_runtime_state(NULL, 0u) == UINT32_MAX);
     CHECK(pros_cpu_runtime_find_apic_id(NULL, 0u, &index) == PROS_CPU_RUNTIME_EINVAL);
     CHECK(pros_cpu_runtime_find_apic_id(&runtime, 0u, NULL) == PROS_CPU_RUNTIME_EINVAL);
