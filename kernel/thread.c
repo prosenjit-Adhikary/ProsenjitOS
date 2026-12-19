@@ -1071,8 +1071,15 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         }
         if (next->state != PROS_THREAD_DEAD &&
             next->state != PROS_THREAD_BLOCKED &&
-            !thread_saved_interrupt_frame_valid(next)) {
-            /* Never restore a stale/mistagged frame belonging to another ABI. */
+            ((next->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE &&
+              !thread_saved_interrupt_frame_valid(next)) ||
+             (next->interrupt_frame_kind == PROS_INTERRUPT_FRAME_NONE &&
+              next->interrupt_frame != 0))) {
+            /*
+             * NONE is valid only for a first-run thread with no saved frame;
+             * every published frame must carry a recognized, owned ABI tag.
+             * Never restore a stale/mistagged frame belonging to another ABI.
+             */
             (void)thread_cancel_wait_ownership(next);
             next->interrupt_frame = 0;
             next->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
