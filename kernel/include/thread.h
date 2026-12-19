@@ -64,6 +64,7 @@ struct pros_thread {
     void *wait_channel;
     struct pros_object *blocked_object;
     uint64_t blocked_syscall;
+    uint8_t quarantine_stopped;
     struct pros_thread *next;
     struct pros_thread *prev;
     struct pros_thread *registry_next;
@@ -102,6 +103,8 @@ int thread_schedule(void);
 int thread_schedule_preempt(void);
 int thread_block(void *wait_channel);
 int thread_wake(struct pros_thread *thread);
+/* Requeue runnable threads parked by process security quarantine. */
+int thread_resume_quarantined_process(struct pros_process *process);
 int thread_has_runnable(void);
 
 /* Read-only scheduler population counters for observability. */
