@@ -3306,15 +3306,22 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     /*
-     * Arm the existing worker as a real IPC sender. The user test performs
-     * IPC_RECEIVE before any send; the worker waits for its waiter registration,
-     * sends the payload, and is timer-preempted back to the saved CPL3 frame.
+     * The scheduler rollback regression intentionally leaves worker_thread
+     * RUNNING while init_thread's saved CPL3 frame remains queued. Perform a
+     * one-way boot handoff: queue the outgoing worker, publish init_thread as
+     * current, and install its owned stack as TSS.RSP0 before user entry.
+     * Interrupts remain disabled until the first CPL3 IRETQ.
      */
-    if (thread_state(&worker_thread) != PROS_THREAD_READY ||
-        !thread_has_runnable()) {
-        serial_write("ProsenjitOS: ERROR CPL3 IPC wake worker is not queued/runnable\n");
+    if (thread_prepare_user_handoff(&init_thread) != 0 ||
+        thread_current() != &init_thread ||
+        thread_state(&init_thread) != PROS_THREAD_RUNNING ||
+        thread_state(&worker_thread) != PROS_THREAD_READY ||
+        !thread_has_runnable() ||
+        process_current() != &init_process) {
+        serial_write("ProsenjitOS: ERROR CPL3 initial scheduler handoff failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    serial_write("ProsenjitOS: CPL3 initial thread/TSS handoff passed\\n");
     scheduler_ipc_wake_channel = &user_test_channel;
     scheduler_ipc_wake_receiver = &init_thread;
     __atomic_store_n(&scheduler_ipc_wake_enabled, 1u, __ATOMIC_RELEASE);
