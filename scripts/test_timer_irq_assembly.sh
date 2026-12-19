@@ -44,7 +44,7 @@ grep -Fq 'call thread_schedule_interrupt' <<<"$syscall_isr" || {
     exit 1
 }
 no_switch="$(line_of '.timer_no_switch:')"
-skip_words="$(line_of 'add rsp, 24')"
+skip_words="$(line_of 'add rsp, 16')"
 restore_switched="$(line_of '.timer_restore_switched:')"
 
 (( saved_stack < frame_arg && frame_arg < dispatch && dispatch < preempt ))
@@ -103,14 +103,14 @@ grep -Fq 'je .timer_no_switch' <<<"$isr" || {
 }
 
 # The switched-frame restore path must not skip the IRQ vector/error pair:
-# saved thread frames start at RAX and IRETQ consumes 3-word CPL0 or
-# 5-word CPL3 tails according to the saved CS privilege level.
+# saved thread frames start at RAX; a same-CPL CPL0 IRETQ consumes the
+# three-word RIP/CS/RFLAGS tail. Only a privilege transition consumes RSP/SS.
 switched_block="$(sed -n '/^\.timer_restore_switched:/,/^%macro ISR_NO_ERROR/p' <<<"$isr")"
 [[ -n "$switched_block" ]] || {
     echo "switched-frame restore block not found" >&2
     exit 1
 }
-if grep -Fq 'add rsp, 24' <<<"$switched_block"; then
+if grep -Fq 'add rsp, 16' <<<"$switched_block"; then
     echo "switched-frame restore incorrectly skips vector/error words" >&2
     exit 1
 fi
