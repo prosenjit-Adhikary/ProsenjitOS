@@ -331,6 +331,32 @@ awk '
     echo "IPC waiter-registration failure does not preserve its pin on release failure" >&2
     exit 1
 }
+# The syscall-level receive path must publish the continuation before it
+# registers the waiter, and only return the internal block sentinel after a
+# successful waiter registration. This is a source-order guard, not a runtime
+# proof of the full CPL3 receive/wakeup/IRETQ interleaving.
+awk '
+    /current->blocked_syscall=PROSENJIT_SYS_IPC_RECEIVE/ { continuation = NR }
+    /ipc_channel_wait\(/ { waiter = NR }
+    /registers\[0\]=PROSENJIT_SYSCALL_INTERNAL_BLOCK/ { block_return = NR }
+    END {
+        if (!continuation || !waiter || !block_return ||
+            !(continuation < waiter && waiter < block_return)) {
+            print "IPC receive must publish syscall continuation before waiter registration and block return" > "/dev/stderr"
+            exit 1
+        }
+    }
+' <<<"$ipc_receive_block" || exit 1
+
+grep -Fq 'if (wait_rc!=PROSENJIT_IPC_OK)' <<<"$ipc_receive_block" || {
+    echo "IPC receive does not fail closed when waiter registration fails" >&2
+    exit 1
+}
+grep -Fq 'registers[0]=PROSENJIT_SYSCALL_INTERNAL_BLOCK; return;' <<<"$ipc_receive_block" || {
+    echo "IPC receive does not use the internal scheduler block sentinel" >&2
+    exit 1
+}
+
 grep -Fq 'if (wait_rc==PROSENJIT_IPC_EALREADY)' <<<"$ipc_receive_block" || {
     echo "IPC retry path does not handle a message arriving before waiter registration" >&2
     exit 1
