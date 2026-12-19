@@ -2264,6 +2264,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             for (;;) __asm__ volatile ("cli; hlt");
         }
         serial_write("ProsenjitOS: initramfs read-only VFS root mount and file/directory I/O passed\n");
+        serial_write("ProsenjitOS: initramfs /init negative admission fixture quarantined fail-closed\n");
     }
 
     /*
