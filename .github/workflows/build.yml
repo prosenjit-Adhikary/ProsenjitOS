@@ -287,6 +287,13 @@ jobs:
             user_mode_test_complete
             thread_prepare_user_handoff
             thread_schedule_preempt
+            ipc_channel_wake_one
+            scheduler_ipc_wake_channel
+            scheduler_ipc_wake_enabled
+            scheduler_ipc_wake_receiver
+            scheduler_ipc_wake_sender
+            scheduler_ipc_wake_return_thread
+            scheduler_worker_rsp0_verified
           )
           defined_symbols="$(nm -a --defined-only build/prosenjit.elf)"
           for symbol in "${required_symbols[@]}"; do
