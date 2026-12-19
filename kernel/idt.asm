@@ -181,7 +181,7 @@ isr32:
     je .timer_no_switch
 
     ; A switched thread supplies a saved pros_interrupt_frame whose layout
-    ; is RAX..R15, RIP, CS, RFLAGS. It has no synthetic vector/error pair.
+    ; is RAX..R15, RIP, CS, RFLAGS, RSP, SS. It has no vector/error pair.
     mov rsp, rax
     jmp .timer_restore_switched
 
