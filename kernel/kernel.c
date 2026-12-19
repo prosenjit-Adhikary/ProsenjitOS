@@ -1768,7 +1768,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     scheduler_init_frame.user_ss = 0x23;
     scheduler_init_frame.rflags = 0x3202;
-    if (thread_wake(&init_thread) == 0 ||
+    serial_write("ProsenjitOS: IPC privileged-RFLAGS wake begin\\n");
+    int ipc_privileged_rflags_wake_rc = thread_wake(&init_thread);
+    serial_write("ProsenjitOS: IPC privileged-RFLAGS wake returned rc=");
+    serial_hex64((uint64_t)(int64_t)ipc_privileged_rflags_wake_rc);
+    serial_write("\\n");
+    if (ipc_privileged_rflags_wake_rc == 0 ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED) {
         serial_write("ProsenjitOS: ERROR privileged user RFLAGS wakeup was accepted\n");
         for (;;) __asm__ volatile ("cli; hlt");
