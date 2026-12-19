@@ -2084,6 +2084,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         first_switch != worker_thread.interrupt_frame ||
         worker_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_KERNEL ||
         first_switch->rip != (uint64_t)(uintptr_t)thread_start_trampoline ||
+        (uint64_t)(uintptr_t)first_switch +
+            __builtin_offsetof(struct pros_interrupt_frame, user_rsp) !=
+            (uint64_t)(uintptr_t)worker_thread.kernel_stack_base +
+            worker_thread.kernel_stack_size ||
         worker_thread.interrupt_frame == &scheduler_init_frame ||
         cpu_get_kernel_stack() !=
             (uint64_t)(uintptr_t)worker_thread.kernel_stack_base +
