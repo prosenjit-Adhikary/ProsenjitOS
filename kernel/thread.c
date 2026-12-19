@@ -873,16 +873,13 @@ static int thread_saved_interrupt_frame_valid(
     if (!thread->interrupt_frame)
         return thread->interrupt_frame_kind == PROS_INTERRUPT_FRAME_NONE;
 
-    if (!thread_interrupt_frame_valid(
-            thread->interrupt_frame,
-            (enum pros_interrupt_frame_kind)thread->interrupt_frame_kind))
-        return 0;
-
     if (thread->interrupt_frame_kind == PROS_INTERRUPT_FRAME_USER)
         return thread->owner_kind == PROS_THREAD_OWNER_PROCESS &&
                thread->process != 0 &&
                thread->interrupt_frame ==
-                   &thread->user_interrupt_frame_storage;
+                   &thread->user_interrupt_frame_storage &&
+               thread_interrupt_frame_valid(
+                   thread->interrupt_frame, PROS_INTERRUPT_FRAME_USER);
 
     if (thread->interrupt_frame_kind == PROS_INTERRUPT_FRAME_KERNEL) {
         if (!thread_kernel_stack_valid(thread))
@@ -892,8 +889,11 @@ static int thread_saved_interrupt_frame_valid(
         uint64_t address = (uint64_t)(uintptr_t)thread->interrupt_frame;
         const uint64_t frame_size =
             __builtin_offsetof(struct pros_interrupt_frame, user_rsp);
-        return (address & 7u) == 0u && address >= base &&
-               address <= top && frame_size <= top - address;
+        if ((address & 7u) != 0u || address < base || address > top ||
+            frame_size > top - address)
+            return 0;
+        return thread_interrupt_frame_valid(
+            thread->interrupt_frame, PROS_INTERRUPT_FRAME_KERNEL);
     }
     return 0;
 }
@@ -902,8 +902,7 @@ static int thread_active_interrupt_frame_valid(
     const struct pros_thread *thread,
     const struct pros_interrupt_frame *frame,
     enum pros_interrupt_frame_kind frame_kind) {
-    if (!thread || !thread_kernel_stack_valid(thread) ||
-        !thread_interrupt_frame_valid(frame, frame_kind))
+    if (!thread || !thread_kernel_stack_valid(thread))
         return 0;
 
     uint64_t base = (uint64_t)(uintptr_t)thread->kernel_stack_base;
@@ -912,8 +911,10 @@ static int thread_active_interrupt_frame_valid(
     uint64_t frame_size = frame_kind == PROS_INTERRUPT_FRAME_USER
         ? sizeof(struct pros_interrupt_frame)
         : __builtin_offsetof(struct pros_interrupt_frame, user_rsp);
-    return (address & 7u) == 0u && address >= base &&
-           address <= top && frame_size <= top - address;
+    if ((address & 7u) != 0u || address < base || address > top ||
+        frame_size > top - address)
+        return 0;
+    return thread_interrupt_frame_valid(frame, frame_kind);
 }
 
 /*
