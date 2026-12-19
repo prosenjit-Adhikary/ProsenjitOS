@@ -10,7 +10,6 @@ import tempfile
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "create_init_manifest.py"
-KEY_ID = "00112233445566778899aabbccddeeff"
 
 
 @unittest.skipUnless(shutil.which("openssl"), "OpenSSL required")
@@ -28,11 +27,18 @@ class ManifestToolTests(unittest.TestCase):
             ["openssl", "genpkey", "-algorithm", "ED25519", "-out", str(self.key)],
             check=True, capture_output=True,
         )
+        der = self.root / "public.der"
+        subprocess.run(
+            ["openssl", "pkey", "-in", str(self.key), "-pubout", "-outform",
+             "DER", "-out", str(der)], check=True, capture_output=True,
+        )
+        self.public_raw = der.read_bytes()[-32:]
+        self.key_id = hashlib.sha256(self.public_raw).digest()[:16].hex()
 
     def run_tool(self, *extra, check=False):
         return subprocess.run(
             [sys.executable, str(SCRIPT), "--image", str(self.image),
-             "--private-key", str(self.key), "--key-id", KEY_ID,
+             "--private-key", str(self.key), "--key-id", self.key_id,
              "--release-sequence", "7", "--output", str(self.output), *extra],
             text=True, capture_output=True, check=check,
         )
@@ -46,7 +52,7 @@ class ManifestToolTests(unittest.TestCase):
                          (1, 160, 160, 1, 0))
         self.assertEqual(struct.unpack_from("<QIIQ", manifest, 20),
                          (len(self.payload), 1, 0, 7))
-        self.assertEqual(manifest[44:60], bytes.fromhex(KEY_ID))
+        self.assertEqual(manifest[44:60], bytes.fromhex(self.key_id))
         self.assertEqual(manifest[60:92], hashlib.sha256(self.payload).digest())
         self.assertEqual(manifest[92:96], b"\0" * 4)
         self.assertEqual(len(manifest[96:]), 64)
@@ -66,6 +72,15 @@ class ManifestToolTests(unittest.TestCase):
     def test_rejects_zero_key_id(self):
         result = self.run_tool("--key-id", "00" * 16)
         self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.output.exists())
+
+    def test_rejects_key_id_not_bound_to_public_key(self):
+        wrong_id = "00112233445566778899aabbccddeeff"
+        if wrong_id == self.key_id:
+            wrong_id = "ffeeddccbbaa99887766554433221100"
+        result = self.run_tool("--key-id", wrong_id)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("key ID must equal", result.stderr)
         self.assertFalse(self.output.exists())
 
     def test_existing_fixed_tmp_is_never_removed(self):
