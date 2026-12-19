@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Boot every initramfs trust-chain negative fixture in an isolated QEMU run."""
+"""Boot every initramfs archive fixture in an isolated QEMU run."""
 
 from pathlib import Path
 import subprocess
@@ -179,8 +179,7 @@ def main() -> int:
 
         print(
             f"PASS: {variant} initramfs QEMU boot; "
-            f"CPIO entries={expected_entries}; fail-closed /init admission "
-            "and quarantine self-test passed"
+            f"CPIO entries={expected_entries}; initramfs root mount and I/O passed"
         )
 
     print("All initramfs trust-chain fixture QEMU boots passed.")
