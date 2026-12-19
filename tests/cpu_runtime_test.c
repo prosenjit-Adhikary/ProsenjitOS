@@ -67,6 +67,18 @@ int main(void)
         CHECK(index == UINT32_MAX);
         runtime.topology.count = saved_count;
 
+        /* All lifecycle/query entry points must reject an oversized count
+         * before indexing the fixed-size state array. */
+        runtime.topology.count = PROS_CPU_TOPOLOGY_MAX_CPUS + 1u;
+        CHECK(pros_cpu_runtime_state(&runtime, 0u) == UINT32_MAX);
+        CHECK(pros_cpu_runtime_online_count(&runtime) == 0u);
+        CHECK(pros_cpu_runtime_begin_start(&runtime, 0u) == PROS_CPU_RUNTIME_EINVAL);
+        CHECK(pros_cpu_runtime_mark_online(&runtime, 0u, 2u) == PROS_CPU_RUNTIME_EINVAL);
+        CHECK(pros_cpu_runtime_mark_failed(&runtime, 0u) == PROS_CPU_RUNTIME_EINVAL);
+        CHECK(pros_cpu_runtime_begin_stop(&runtime, 0u) == PROS_CPU_RUNTIME_EINVAL);
+        CHECK(pros_cpu_runtime_mark_offline(&runtime, 0u) == PROS_CPU_RUNTIME_EINVAL);
+        runtime.topology.count = saved_count;
+
         uint32_t saved_bsp_index = runtime.topology.bsp_index;
         runtime.topology.bsp_index = runtime.topology.count;
         CHECK(pros_cpu_runtime_find_apic_id(&runtime, 2u, &index) ==
