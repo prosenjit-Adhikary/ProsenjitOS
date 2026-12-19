@@ -4,6 +4,7 @@
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -29,6 +30,66 @@ def run(command: list[str], *, label: str) -> subprocess.CompletedProcess:
             f"{result.stdout[-12000:]}"
         )
     return result
+
+
+def run_qemu_until_markers(
+    command: list[str], *, serial_log: Path, markers: tuple[str, ...],
+    timeout_seconds: float = 15.0,
+) -> tuple[subprocess.CompletedProcess, str]:
+    """Stop QEMU as soon as the complete boot assertion set is visible."""
+    process = subprocess.Popen(
+        command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    deadline = time.monotonic() + timeout_seconds
+    serial = ""
+    try:
+        while time.monotonic() < deadline:
+            if serial_log.is_file():
+                serial = serial_log.read_text(
+                    encoding="utf-8", errors="replace",
+                )
+                if all(marker in serial for marker in markers):
+                    process.terminate()
+                    try:
+                        output, _ = process.communicate(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        output, _ = process.communicate()
+                    return (
+                        subprocess.CompletedProcess(
+                            command, process.returncode, output,
+                        ),
+                        serial,
+                    )
+            if process.poll() is not None:
+                output, _ = process.communicate()
+                serial = (
+                    serial_log.read_text(encoding="utf-8", errors="replace")
+                    if serial_log.is_file() else ""
+                )
+                return (
+                    subprocess.CompletedProcess(
+                        command, process.returncode, output,
+                    ),
+                    serial,
+                )
+            time.sleep(0.05)
+
+        process.kill()
+        output, _ = process.communicate()
+        serial = (
+            serial_log.read_text(encoding="utf-8", errors="replace")
+            if serial_log.is_file() else ""
+        )
+        raise RuntimeError(
+            f"QEMU did not reach all boot markers within "
+            f"{timeout_seconds:.1f}s; serial tail:\\n{serial[-12000:]}\\n"
+            f"QEMU output:\\n{output[-4000:]}"
+        )
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.communicate()
 
 
 def main() -> int:
@@ -59,11 +120,19 @@ def main() -> int:
             label=f"{variant} ISO creation",
         )
 
-        # QEMU is intentionally stopped after the boot assertions. The
-        # timeout is therefore an expected exit, not a boot failure.
-        qemu = subprocess.run(
+        archive_marker = (
+            "ProsenjitOS: GRUB initramfs CPIO newc archive validated; "
+            f"entries = 0x{expected_entries:016x}"
+        )
+        required_markers = (
+            "ProsenjitOS: x86-64 long mode active",
+            "ProsenjitOS: GRUB initramfs module metadata accepted",
+            archive_marker,
+            ROOT_MOUNT_MARKER,
+        )
+        # Do not burn the full timeout after successful boot assertions.
+        qemu, serial = run_qemu_until_markers(
             [
-                "timeout", "-k", "2s", "15s",
                 "qemu-system-x86_64",
                 "-m", "1536M",
                 "-boot", "order=d",
@@ -73,35 +142,23 @@ def main() -> int:
                 "-no-reboot",
                 "-no-shutdown",
             ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            check=False,
+            serial_log=serial_log,
+            markers=required_markers,
         )
-        if qemu.returncode not in (0, 124):
+        if qemu.returncode not in (0, -15):
             raise RuntimeError(
-                f"{variant} QEMU exited unexpectedly ({qemu.returncode}):\n"
+                f"{variant} QEMU exited unexpectedly ({qemu.returncode}):\\n"
                 f"{qemu.stdout[-12000:]}"
             )
         if not serial_log.is_file():
             raise RuntimeError(f"{variant} QEMU did not create serial output")
 
-        serial = serial_log.read_text(encoding="utf-8", errors="replace")
-        archive_marker = (
-            "ProsenjitOS: GRUB initramfs CPIO newc archive validated; "
-            f"entries = 0x{expected_entries:016x}"
-        )
-        for marker in (
-            "ProsenjitOS: x86-64 long mode active",
-            "ProsenjitOS: GRUB initramfs module metadata accepted",
-            archive_marker,
-            ROOT_MOUNT_MARKER,
-        ):
+        for marker in required_markers:
             if marker not in serial:
                 raise RuntimeError(
-                    f"{variant} QEMU boot missed required marker: {marker}\n"
-                    f"Serial tail:\n{serial[-12000:]}\n"
-                    f"QEMU output:\n{qemu.stdout[-4000:]}"
+                    f"{variant} QEMU boot missed required marker: {marker}\\n"
+                    f"Serial tail:\\n{serial[-12000:]}\\n"
+                    f"QEMU output:\\n{qemu.stdout[-4000:]}"
                 )
 
         print(
