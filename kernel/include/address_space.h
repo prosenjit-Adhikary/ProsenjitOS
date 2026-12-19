@@ -11,6 +11,13 @@
 
 struct pros_owned_page;
 
+/*
+ * User page-table mutations and queries are serialized by lock. The owning
+ * process/address-space object must remain alive for the duration of every
+ * API call. Destroy rejects the locally active CR3 and publishes root=NULL
+ * before reclaiming tables. Remote CPU residency is not tracked yet: APs
+ * must remain offline until CPU masks and TLB shootdown are implemented.
+ */
 struct pros_address_space {
     uint64_t *root;
     struct pros_owned_page *owned_pages;
