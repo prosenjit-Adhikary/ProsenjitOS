@@ -182,18 +182,28 @@ static int thread_is_queued(const struct pros_thread *thread) {
 
 /* Unlink a specific queued thread without disturbing other runnable entries. */
 int thread_remove_queued(struct pros_thread *thread) {
-    if (!thread) return -1;
-    struct pros_thread *it = runq_head;
-    while (it && it != thread) it = it->next;
-    if (!it) return -1;
+    uint64_t irq_flags;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(irq_flags) :: "memory");
 
-    if (it->prev) it->prev->next = it->next;
-    else runq_head = it->next;
-    if (it->next) it->next->prev = it->prev;
-    else runq_tail = it->prev;
-    it->next = 0;
-    it->prev = 0;
-    return 0;
+    int rc = -1;
+    if (thread) {
+        struct pros_thread *it = runq_head;
+        while (it && it != thread) it = it->next;
+        if (it) {
+            if (it->prev) it->prev->next = it->next;
+            else runq_head = it->next;
+            if (it->next) it->next->prev = it->prev;
+            else runq_tail = it->prev;
+            it->next = 0;
+            it->prev = 0;
+            rc = 0;
+        }
+    }
+
+    /* Preserve the caller's interrupt state on every success/failure path. */
+    if (irq_flags & (1ull << 9))
+        __asm__ volatile ("sti" ::: "memory");
+    return rc;
 }
 
 static int thread_process_runnable(const struct pros_thread *thread) {
