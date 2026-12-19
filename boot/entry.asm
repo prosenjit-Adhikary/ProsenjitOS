@@ -377,19 +377,9 @@ user_test_entry:
     cmp rax, 0xFFFFFFFFFFFFFFF3 ; PROSENJIT_SYSCALL_EPERM
     jne .user_halt
 
-    ; Send a short message through the capability-mediated IPC syscall.
-    mov byte [r14 + 1], 'I'
-    mov byte [r14 + 2], 'P'
-    mov byte [r14 + 3], 'C'
-    mov rax, 5
-    mov rdi, r12
-    lea rsi, [r14 + 1]
-    mov rdx, 3
-    int 0x80
-    test rax, rax
-    jnz .user_halt
-
-    ; Receive it back and have the kernel write the message length to user memory.
+    ; Receive before any sender has published a message. This must block
+    ; in syscall_dispatch(), switch to the kernel worker, then resume this
+    ; exact CPL3 frame after the worker sends the wake payload.
     mov rax, 6
     mov rdi, r12
     lea rsi, [r14 + 32]
@@ -400,11 +390,11 @@ user_test_entry:
     jne .user_halt
     cmp dword [r14 + 16], 3
     jne .user_halt
-    cmp byte [r14 + 32], 'I'
+    cmp byte [r14 + 32], 'B'
     jne .user_halt
-    cmp byte [r14 + 33], 'P'
+    cmp byte [r14 + 33], 'L'
     jne .user_halt
-    cmp byte [r14 + 34], 'C'
+    cmp byte [r14 + 34], 'K'
     jne .user_halt
 
     ; The GRUB path supplies the initramfs root; the native BIOS path
