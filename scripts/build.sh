@@ -58,7 +58,28 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic \
     -I"$ROOT/kernel/include" \
     "$ROOT/kernel/initramfs.c" "$ROOT/tests/initramfs_test.c" \
     -o "$BUILD/initramfs_test"
+python3 "$ROOT/scripts/test_boot_initramfs_fixtures.py"
+
+# Exercise deterministic initramfs fixtures for the init trust-chain negative paths.
 "$BUILD/initramfs_test"
+
+# Exercise the fixed-width init trust manifest parser and exact image binding.
+gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
+    -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/init_manifest.c" "$ROOT/kernel/init_trust_store.c" \
+    "$ROOT/kernel/security_file.c" "$ROOT/kernel/security_signature.c" \
+    "$ROOT/kernel/sha512.c" "$ROOT/kernel/ed25519_field.c" \
+    "$ROOT/kernel/ed25519_point.c" "$ROOT/kernel/ed25519_scalar.c" \
+    "$ROOT/tests/init_manifest_test.c" -Wl,--gc-sections \
+    -o "$BUILD/init_manifest_test"
+
+# Verify the kernel-owned init keyring remains empty/fail-closed by default.
+gcc -std=c11 -Wall -Wextra -Werror -pedantic \
+    -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/init_trust_store.c" "$ROOT/tests/init_trust_store_test.c" \
+    -o "$BUILD/init_trust_store_test"
+"$BUILD/init_trust_store_test"
+"$BUILD/init_manifest_test"
 
 # Exercise the real PMM initializer against a parsed v1 handoff. The host
 # fixture verifies that only usable pages are exposed and all firmware-owned
@@ -72,6 +93,73 @@ gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
     -o "$BUILD/boot_v1_pmm_test"
 "$BUILD/boot_v1_pmm_test"
 
+# ACPI physical discovery regression: reserved-range gates and mapping lifetime.
+gcc -std=c11 -Wall -Wextra -Werror -pedantic \
+    -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/acpi.c" "$ROOT/kernel/acpi_discovery.c" \
+    "$ROOT/tests/acpi_discovery_test.c" -o "$BUILD/acpi_discovery_test"
+"$BUILD/acpi_discovery_test"
+
+# ACPI MADT parser regression: hostile lengths, checksums, duplicates and bounds.
+gcc -std=c11 -Wall -Wextra -Werror -pedantic \
+    -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/acpi.c" "$ROOT/tests/acpi_madt_test.c" \
+    -o "$BUILD/acpi_madt_test"
+# Exercise bounded ACPI RSDT/XSDT root-table decoding without following
+# firmware-provided physical pointers.
+gcc -std=c11 -Wall -Wextra -Werror -pedantic \
+    -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/acpi.c" "$ROOT/tests/acpi_root_test.c" \
+    -o "$BUILD/acpi_root_test"
+"$BUILD/acpi_root_test"
+"$BUILD/acpi_madt_test"
+
+# ACPI ISA IRQ override resolution: ISA defaults, electrical flags and hostile metadata.
+gcc -std=c11 -Wall -Wextra -Werror -pedantic \
+    -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/acpi_irq.c" "$ROOT/tests/acpi_irq_test.c" \
+    -o "$BUILD/acpi_irq_test"
+"$BUILD/acpi_irq_test"
+
+# 8259 EOI port-I/O sequence tests with injected host port operations.
+gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \
+    -I"$ROOT/kernel/include" "$ROOT/kernel/pic.c" \
+    "$ROOT/tests/pic_eoi_policy_test.c" -o "$BUILD/pic_eoi_policy_test"
+
+# APIC vector ownership and EOI policy: reject PIC/syscall collisions and
+# guarantee the architectural spurious vector is never acknowledged.
+gcc -std=c11 -Wall -Wextra -Werror -pedantic \
+    -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/apic_irq.c" "$ROOT/tests/apic_irq_test.c" \
+    -o "$BUILD/apic_irq_test"
+"$BUILD/apic_irq_test"
+"$BUILD/pic_eoi_policy_test"
+
+# ACPI IOAPIC GSI range validation using version-register metadata.
+gcc -std=c11 -Wall -Wextra -Werror -pedantic \
+    -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/acpi_ioapic.c" "$ROOT/tests/acpi_ioapic_test.c" \
+    -o "$BUILD/acpi_ioapic_test"
+"$BUILD/acpi_ioapic_test"
+gcc -std=c11 -Wall -Wextra -Werror -pedantic -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/acpi_ioapic.c" "$ROOT/tests/acpi_ioapic_mmio_test.c" \
+    -o "$BUILD/acpi_ioapic_mmio_test"
+"$BUILD/acpi_ioapic_mmio_test"
+
+# Native USB HID boot-keyboard descriptor parser regression.
+gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \
+    -I"$ROOT/include" -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/usb_hid.c" "$ROOT/kernel/input.c" \
+    "$ROOT/tests/usb_hid_test.c" -o "$BUILD/usb_hid_test"
+"$BUILD/usb_hid_test"
+
+# Exercise xHCI transfer/event rings and endpoint-context builders on the host.
+gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \
+    -I"$ROOT/include" -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/usb_xhci_ring.c" "$ROOT/tests/usb_xhci_ring_test.c" \
+    -o "$BUILD/usb_xhci_ring_test"
+"$BUILD/usb_xhci_ring_test"
+
 # Native input decoder and bounded IRQ-to-consumer queue regression.
 gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \
     -I"$ROOT/include" -I"$ROOT/kernel/include" \
@@ -79,19 +167,20 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \
     -o "$BUILD/input_test"
 "$BUILD/input_test"
 
-nasm -f elf64 "$ROOT/boot/multiboot2_header.asm" -o "$BUILD/obj/multiboot2_header.o"
-nasm -f elf64 "$ROOT/boot/entry.asm" -o "$BUILD/obj/entry.o"
-nasm -f elf64 "$ROOT/kernel/usercopy.asm" -o "$BUILD/obj/usercopy_asm.o"
-nasm -f elf64 "$ROOT/kernel/idt.asm" -o "$BUILD/obj/idt.o"
-nasm -f elf64 "$ROOT/kernel/context_switch.asm" -o "$BUILD/obj/context_switch.o"
+nasm -g -F dwarf -f elf64 "$ROOT/boot/multiboot2_header.asm" -o "$BUILD/obj/multiboot2_header.o"
+nasm -g -F dwarf -f elf64 "$ROOT/boot/entry.asm" -o "$BUILD/obj/entry.o"
+nasm -g -F dwarf -f elf64 "$ROOT/kernel/usercopy.asm" -o "$BUILD/obj/usercopy_asm.o"
+nasm -g -F dwarf -f elf64 "$ROOT/kernel/idt.asm" -o "$BUILD/obj/idt.o"
+nasm -g -F dwarf -f elf64 "$ROOT/kernel/context_switch.asm" -o "$BUILD/obj/context_switch.o"
 
-CFLAGS=(-m64 -march=x86-64 -mtune=generic -mno-bmi2 -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -fno-pie -fno-stack-protector -mno-red-zone -mno-sse -mno-mmx -I"$ROOT/kernel/include" -I"$ROOT/include" -I"$ROOT/third_party/fatfs" -I"$ROOT/third_party/fatfs/include" -Wall -Wextra -Werror -O2)
+CFLAGS=(-g -m64 -march=x86-64 -mtune=generic -mno-bmi2 -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -fno-pie -fno-stack-protector -mno-red-zone -mno-sse -mno-mmx -I"$ROOT/kernel/include" -I"$ROOT/include" -I"$ROOT/third_party/fatfs" -I"$ROOT/third_party/fatfs/include" -Wall -Wextra -Werror -O2)
 
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/kernel.c" -o "$BUILD/obj/kernel.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/memory.c" -o "$BUILD/obj/memory.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/boot_protocol.c" -o "$BUILD/obj/boot_protocol.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/grub_boot_adapter.c" -o "$BUILD/obj/grub_boot_adapter.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/initramfs.c" -o "$BUILD/obj/initramfs.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/initramfs_vfs.c" -o "$BUILD/obj/initramfs_vfs.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/paging.c" -o "$BUILD/obj/paging.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/heap.c" -o "$BUILD/obj/heap.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/address_space.c" -o "$BUILD/obj/address_space.o"
@@ -102,6 +191,8 @@ gcc "${CFLAGS[@]}" -c "$ROOT/kernel/usercopy.c" -o "$BUILD/obj/usercopy.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/ipc.c" -o "$BUILD/obj/ipc.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/process.c" -o "$BUILD/obj/process.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/init.c" -o "$BUILD/obj/init.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/init_manifest.c" -o "$BUILD/obj/init_manifest.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/init_trust_store.c" -o "$BUILD/obj/init_trust_store.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/service_manager.c" -o "$BUILD/obj/service_manager.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/thread.c" -o "$BUILD/obj/thread.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/timer.c" -o "$BUILD/obj/timer.o"
@@ -119,6 +210,11 @@ gcc "${CFLAGS[@]}" -c "$ROOT/kernel/security_exec.c" -o "$BUILD/obj/security_exe
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/security_monitor.c" -o "$BUILD/obj/security_monitor.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/security_hardening.c" -o "$BUILD/obj/security_hardening.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/pic.c" -o "$BUILD/obj/pic.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/acpi.c" -o "$BUILD/obj/acpi.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/acpi_discovery.c" -o "$BUILD/obj/acpi_discovery.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/acpi_irq.c" -o "$BUILD/obj/acpi_irq.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/acpi_ioapic.c" -o "$BUILD/obj/acpi_ioapic.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/apic_irq.c" -o "$BUILD/obj/apic_irq.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/input.c" -o "$BUILD/obj/input.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/block.c" -o "$BUILD/obj/block.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/fatfs_disk.c" -o "$BUILD/obj/fatfs_disk.o"
@@ -137,6 +233,7 @@ gcc "${CFLAGS[@]}" -c "$ROOT/kernel/usb_dma.c" -o "$BUILD/obj/usb_dma.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/usb_xhci.c" -o "$BUILD/obj/usb_xhci.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/usb_xhci_ring.c" -o "$BUILD/obj/usb_xhci_ring.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/usb_desc.c" -o "$BUILD/obj/usb_desc.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/usb_hid.c" -o "$BUILD/obj/usb_hid.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/driver.c" -o "$BUILD/obj/driver.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/health.c" -o "$BUILD/obj/health.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/crash_record.c" -o "$BUILD/obj/crash_record.o"
@@ -152,7 +249,7 @@ gcc "${CFLAGS[@]}" -c "$ROOT/kernel/nt_compat.c" -o "$BUILD/obj/nt_compat.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/pe_inspect.c" -o "$BUILD/obj/pe_inspect.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/ata_pio.c" -o "$BUILD/obj/ata_pio.o"
 
-ld -m elf_x86_64 -T "$ROOT/kernel/linker.ld" -nostdlib -o "$BUILD/prosenjit.elf"   "$BUILD/obj/multiboot2_header.o" "$BUILD/obj/entry.o" "$BUILD/obj/idt.o"   "$BUILD/obj/context_switch.o" "$BUILD/obj/kernel.o" "$BUILD/obj/memory.o" "$BUILD/obj/boot_protocol.o" "$BUILD/obj/grub_boot_adapter.o" "$BUILD/obj/initramfs.o"   "$BUILD/obj/paging.o" "$BUILD/obj/heap.o" "$BUILD/obj/address_space.o" "$BUILD/obj/elf_loader.o"   "$BUILD/obj/syscall.o" "$BUILD/obj/object.o" "$BUILD/obj/usercopy.o"   "$BUILD/obj/usercopy_asm.o" "$BUILD/obj/ipc.o" "$BUILD/obj/process.o" "$BUILD/obj/init.o" "$BUILD/obj/service_manager.o"   "$BUILD/obj/thread.o" "$BUILD/obj/timer.o" "$BUILD/obj/intent.o"   "$BUILD/obj/security_file.o" "$BUILD/obj/sha512.o" "$BUILD/obj/ed25519_field.o" "$BUILD/obj/ed25519_point.o" "$BUILD/obj/ed25519_scalar.o" "$BUILD/obj/security_provider.o" "$BUILD/obj/security_signature.o" "$BUILD/obj/security_admission.o"   "$BUILD/obj/security_quarantine.o" "$BUILD/obj/security_exec.o" "$BUILD/obj/security_monitor.o" "$BUILD/obj/security_hardening.o" "$BUILD/obj/pic.o" "$BUILD/obj/input.o"   "$BUILD/obj/block.o" "$BUILD/obj/fatfs_disk.o" "$BUILD/obj/fatfs_provider.o" "$BUILD/obj/fatfs_ff.o" "$BUILD/obj/fatfs_unicode.o" "$BUILD/obj/vfs.o" "$BUILD/obj/vfs_provider.o" "$BUILD/obj/prosenjitfs.o" "$BUILD/obj/partition.o" "$BUILD/obj/storage.o" "$BUILD/obj/fatfs_libc.o" "$BUILD/obj/pci.o" "$BUILD/obj/usb_msc.o" "$BUILD/obj/usb_dma.o" "$BUILD/obj/usb_xhci.o" "$BUILD/obj/usb_xhci_ring.o" "$BUILD/obj/usb_desc.o" "$BUILD/obj/driver.o" "$BUILD/obj/health.o" "$BUILD/obj/crash_record.o" "$BUILD/obj/log.o" "$BUILD/obj/log_persist.o" "$BUILD/obj/driver_class.o" "$BUILD/obj/network.o" "$BUILD/obj/driver_bundle.o" "$BUILD/obj/device_broker.o" "$BUILD/obj/display.o" "$BUILD/obj/driver_compat.o" "$BUILD/obj/nt_compat.o" "$BUILD/obj/pe_inspect.o" "$BUILD/obj/ata_pio.o"
+ld -m elf_x86_64 -T "$ROOT/kernel/linker.ld" -nostdlib -o "$BUILD/prosenjit.elf"   "$BUILD/obj/multiboot2_header.o" "$BUILD/obj/entry.o" "$BUILD/obj/idt.o"   "$BUILD/obj/context_switch.o" "$BUILD/obj/kernel.o" "$BUILD/obj/memory.o" "$BUILD/obj/boot_protocol.o" "$BUILD/obj/grub_boot_adapter.o" "$BUILD/obj/initramfs.o" "$BUILD/obj/initramfs_vfs.o"   "$BUILD/obj/paging.o" "$BUILD/obj/heap.o" "$BUILD/obj/address_space.o" "$BUILD/obj/elf_loader.o"   "$BUILD/obj/syscall.o" "$BUILD/obj/object.o" "$BUILD/obj/usercopy.o"   "$BUILD/obj/usercopy_asm.o" "$BUILD/obj/ipc.o" "$BUILD/obj/process.o" "$BUILD/obj/init.o" "$BUILD/obj/init_manifest.o" "$BUILD/obj/init_trust_store.o" "$BUILD/obj/service_manager.o"   "$BUILD/obj/thread.o" "$BUILD/obj/timer.o" "$BUILD/obj/intent.o"   "$BUILD/obj/security_file.o" "$BUILD/obj/sha512.o" "$BUILD/obj/ed25519_field.o" "$BUILD/obj/ed25519_point.o" "$BUILD/obj/ed25519_scalar.o" "$BUILD/obj/security_provider.o" "$BUILD/obj/security_signature.o" "$BUILD/obj/security_admission.o"   "$BUILD/obj/security_quarantine.o" "$BUILD/obj/security_exec.o" "$BUILD/obj/security_monitor.o" "$BUILD/obj/security_hardening.o" "$BUILD/obj/acpi.o" "$BUILD/obj/acpi_discovery.o" "$BUILD/obj/acpi_irq.o" "$BUILD/obj/acpi_ioapic.o" "$BUILD/obj/apic_irq.o" "$BUILD/obj/pic.o" "$BUILD/obj/input.o"   "$BUILD/obj/block.o" "$BUILD/obj/fatfs_disk.o" "$BUILD/obj/fatfs_provider.o" "$BUILD/obj/fatfs_ff.o" "$BUILD/obj/fatfs_unicode.o" "$BUILD/obj/vfs.o" "$BUILD/obj/vfs_provider.o" "$BUILD/obj/prosenjitfs.o" "$BUILD/obj/partition.o" "$BUILD/obj/storage.o" "$BUILD/obj/fatfs_libc.o" "$BUILD/obj/pci.o" "$BUILD/obj/usb_msc.o" "$BUILD/obj/usb_dma.o" "$BUILD/obj/usb_xhci.o" "$BUILD/obj/usb_xhci_ring.o" "$BUILD/obj/usb_desc.o" "$BUILD/obj/usb_hid.o" "$BUILD/obj/driver.o" "$BUILD/obj/health.o" "$BUILD/obj/crash_record.o" "$BUILD/obj/log.o" "$BUILD/obj/log_persist.o" "$BUILD/obj/driver_class.o" "$BUILD/obj/network.o" "$BUILD/obj/driver_bundle.o" "$BUILD/obj/device_broker.o" "$BUILD/obj/display.o" "$BUILD/obj/driver_compat.o" "$BUILD/obj/nt_compat.o" "$BUILD/obj/pe_inspect.o" "$BUILD/obj/ata_pio.o"
 
 # Verify the exact Multiboot2 header tag sequence independently of grub-file.
 # The loader requires the memory map and optionally accepts module tags.

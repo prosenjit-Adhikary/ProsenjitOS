@@ -33,7 +33,7 @@ jobs:
           set -euo pipefail
           response=""
           if [[ -n "${GH_TOKEN:-}" ]]; then
-            response="$(curl --fail --silent --show-error \
+            response="$(curl --connect-timeout 3 --max-time 8 --fail --silent --show-error \
               -H "Accept: application/vnd.github+json" \
               -H "Authorization: Bearer $GH_TOKEN" \
               -H "X-GitHub-Api-Version: 2022-11-28" \
@@ -122,7 +122,7 @@ jobs:
           set -euo pipefail
           packages=(python3)
           if [[ "${{ steps.changes.outputs.kernel_build }}" == "true" || "${{ steps.changes.outputs.desktop_tests }}" == "true" || "${{ steps.changes.outputs.security_service_tests }}" == "true" || "${{ steps.changes.outputs.timer_tests }}" == "true" ]]; then
-            packages+=(build-essential binutils nasm)
+            packages+=(build-essential binutils nasm openssl)
           fi
           if [[ "$ISO_BUILD" == "true" ]]; then
             packages+=(grub-common grub-pc-bin mtools xorriso)
@@ -149,7 +149,7 @@ jobs:
             done
           fi
           if [[ "${{ steps.changes.outputs.kernel_build }}" == "true" || "${{ steps.changes.outputs.desktop_tests }}" == "true" || "${{ steps.changes.outputs.security_service_tests }}" == "true" || "${{ steps.changes.outputs.timer_tests }}" == "true" ]]; then
-            for tool in awk bash cat cc chmod cmp cp dd gcc grep ld ln make mkdir nasm nm objcopy objdump python3 rm sha256sum stat truncate; do
+            for tool in awk bash cat cc chmod cmp cp dd gcc grep ld ln make mkdir nasm nm objcopy objdump openssl python3 rm sha256sum stat truncate; do
               command -v "$tool" >/dev/null 2>&1 || { echo "::error::Missing required build/test tool: $tool"; exit 1; }
             done
           fi
@@ -172,6 +172,20 @@ jobs:
             done
           fi
           echo "Selected runner toolchain verification passed."
+
+      - name: Test offline Ed25519 init-manifest signing tool
+        if: steps.changes.outputs.kernel_build == 'true'
+        run: |
+          set -euo pipefail
+          python3 -m py_compile scripts/create_init_manifest.py tests/test_create_init_manifest.py
+          python3 tests/test_create_init_manifest.py
+
+      - name: Test IOAPIC masked-first route programming
+        if: steps.changes.outputs.kernel_build == 'true'
+        run: |
+          set -euo pipefail
+          bash -n scripts/test_acpi_ioapic_mmio.sh
+          bash scripts/test_acpi_ioapic_mmio.sh
 
       - name: Identify selected runner
         run: |
@@ -263,6 +277,37 @@ jobs:
           chmod +x scripts/build.sh
           ./scripts/build.sh
 
+      - name: Verify source-level GDB symbols are present
+        if: steps.changes.outputs.kernel_build == 'true'
+        run: |
+          set -euo pipefail
+          readelf -SW build/prosenjit.elf | grep -Eq '[[:space:]]\.debug_info[[:space:]]'
+          required_symbols=(
+            enter_user_mode
+            user_mode_test_complete
+            thread_prepare_user_handoff
+            thread_schedule_preempt
+            ipc_channel_wake_one
+            scheduler_ipc_wake_channel
+            scheduler_ipc_wake_enabled
+            scheduler_ipc_wake_receiver
+            scheduler_ipc_wake_sender
+            scheduler_ipc_wake_return_thread
+            scheduler_worker_rsp0_verified
+          )
+          defined_symbols="$(nm -a --defined-only build/prosenjit.elf)"
+          for symbol in "${required_symbols[@]}"; do
+            if ! awk -v wanted="$symbol" '$NF == wanted { found = 1 } END { exit !found }' <<<"$defined_symbols"; then
+              echo "::error::Missing defined GDB breakpoint symbol: $symbol"
+              echo "Available related defined symbols:"
+              awk 'NF >= 3 { print $NF }' <<<"$defined_symbols" | sort -u | grep -E '^(enter_user_mode|user_mode_test_complete|thread_prepare_user_handoff|thread_schedule_preempt)$' || true
+              exit 1
+            fi
+          done
+          bash -n scripts/debug_qemu_gdb.sh
+          test -s scripts/prosenjit.gdb
+          echo "DWARF debug information and all configured GDB breakpoint symbols verified."
+ 
       - name: Diagnose ProsenjitFS block-init call/return path
         if: steps.changes.outputs.fs_diag == 'true'
         run: |
@@ -345,6 +390,16 @@ jobs:
           echo "===== QEMU exception diagnostics (tail) ====="
           tail -n 200 build/qemu-debug.log || true
 
+          if [[ -f build/prosenjit.elf ]]; then
+            fault_rip=$(grep -F 'exception RIP =' build/qemu-serial.log | tail -n 1 | sed -E 's/.*0x([0-9A-Fa-f]+).*/\1/' || true)
+            if [[ -n "$fault_rip" ]]; then
+              echo "===== Faulting kernel instruction symbol/source ====="
+              addr2line -e build/prosenjit.elf -f -C "0x${fault_rip}" || true
+              fault_addr=$((16#${fault_rip}))
+              objdump -d -Mintel --start-address="$((fault_addr - 32))" --stop-address="$((fault_addr + 48))" build/prosenjit.elf || true
+            fi
+          fi
+
           require_log() {
             local marker="$1"
             if ! grep -Fq "$marker" build/qemu-serial.log; then
@@ -356,10 +411,12 @@ jobs:
           require_log "ProsenjitOS: x86-64 long mode active"
           require_log "ProsenjitOS: GRUB Multiboot2 translated to Boot Protocol v1; modules = 0x0000000000000001"
           require_log "ProsenjitOS: GRUB initramfs module metadata accepted"
-          require_log "ProsenjitOS: GRUB initramfs CPIO newc archive validated; entries = 0x0000000000000001"
+          require_log "ProsenjitOS: GRUB initramfs CPIO newc archive validated; entries = 0x0000000000000004"
+          require_log "ProsenjitOS: GRUB initramfs reserved pages mapped read-only"
+          require_log "ProsenjitOS: initramfs read-only VFS root mount and file/directory I/O passed"
           require_log "ProsenjitOS: TSS RSP0 setter validation passed"
           require_log "ProsenjitOS: TSS RSP0 follows cooperative scheduler switches passed"
-          require_log "ProsenjitOS: TSS RSP0 follows interrupt-frame scheduler switches passed"
+          require_log "ProsenjitOS: TSS RSP0 follows live CPL3 interrupt scheduler switches passed"
           require_log "ProsenjitOS: physical memory deep invariant self-test passed"
           require_log "ProsenjitOS: page allocation/free test passed"
           require_log "ProsenjitOS: paging deep invariant self-test passed"
@@ -386,8 +443,8 @@ jobs:
           require_log "ProsenjitOS: kernel thread stack guard-page mapping passed"
           require_log "ProsenjitOS: process-thread stack reap regression passed"
           require_log "ProsenjitOS: TSS active-stack reap guard passed"
-          require_log "ProsenjitOS: IPC wait-queue block/wakeup test passed"
-          require_log "ProsenjitOS: interrupt-frame scheduler save/restore test passed"
+          require_log "ProsenjitOS: IPC wait-queue block/deferred-wakeup unit test passed"
+          require_log "ProsenjitOS: TSS RSP0 follows live CPL3 interrupt scheduler switches passed"
           require_log "ProsenjitOS: TSS RSP0 rollback after failed CR3 switch passed"
           require_log "ProsenjitOS: partition discovery self-test passed"
           require_log "ProsenjitOS: VFS provider registry boundary self-test passed"
@@ -417,8 +474,16 @@ jobs:
           require_log "ProsenjitOS: USB FAT32/exFAT partitions tested = 0x0000000000000002"
           require_log "ProsenjitOS: xHCI lifecycle summary; reset = 0x0000000000000001; failures = 0x0000000000000000"
           require_log "ProsenjitOS: ELF64 userspace image loaded, mapped, and stack-validated"
+          require_log "ProsenjitOS: CPL3 initramfs file syscall test enabled"
+          require_log "ProsenjitOS: CPL3 FILE_OPEN/FILE_READ/HANDLE_CLOSE test passed"
           require_log "ProsenjitOS: CPL3 user-mode and IPC syscall test passed"
+          require_log "ProsenjitOS: CPL3 blocked IPC receive/wakeup/IRETQ test passed"
           require_log "ProsenjitOS: high-memory user-page allocation/mapping passed"
+
+      - name: Boot-test initramfs archive fixture variants in QEMU
+        if: steps.changes.outputs.iso_boot == 'true'
+        run: |
+          python3 scripts/test_boot_initramfs_qemu_variants.py
 
       - name: Boot-test native BIOS image in QEMU
         if: steps.changes.outputs.native_boot == 'true'
@@ -488,7 +553,7 @@ jobs:
           require_native_log "ProsenjitOS: x86-64 long mode active"
           require_native_log "ProsenjitOS: TSS RSP0 setter validation passed"
           require_native_log "ProsenjitOS: TSS RSP0 follows cooperative scheduler switches passed"
-          require_native_log "ProsenjitOS: TSS RSP0 follows interrupt-frame scheduler switches passed"
+          require_native_log "ProsenjitOS: TSS RSP0 follows live CPL3 interrupt scheduler switches passed"
           require_native_log "ProsenjitOS: physical memory deep invariant self-test passed"
           require_native_log "ProsenjitOS: page allocation/free test passed"
           require_native_log "ProsenjitOS: paging deep invariant self-test passed"
@@ -516,8 +581,8 @@ jobs:
           require_native_log "ProsenjitOS: kernel thread stack guard-page mapping passed"
           require_native_log "ProsenjitOS: process-thread stack reap regression passed"
           require_native_log "ProsenjitOS: TSS active-stack reap guard passed"
-          require_native_log "ProsenjitOS: IPC wait-queue block/wakeup test passed"
-          require_native_log "ProsenjitOS: interrupt-frame scheduler save/restore test passed"
+          require_native_log "ProsenjitOS: IPC wait-queue block/deferred-wakeup unit test passed"
+          require_native_log "ProsenjitOS: TSS RSP0 follows live CPL3 interrupt scheduler switches passed"
           require_native_log "ProsenjitOS: TSS RSP0 rollback after failed CR3 switch passed"
           require_native_log "ProsenjitOS: partition discovery self-test passed"
           require_native_log "ProsenjitOS: VFS provider registry boundary self-test passed"
@@ -537,6 +602,15 @@ jobs:
           require_native_log "ProsenjitOS: xHCI lifecycle summary; reset = 0x0000000000000001; failures = 0x0000000000000000"
           require_native_log "ProsenjitOS: ELF64 userspace image loaded, mapped, and stack-validated"
           require_native_log "ProsenjitOS: CPL3 user-mode and IPC syscall test passed"
+          require_native_log "ProsenjitOS: CPL3 blocked IPC receive/wakeup/IRETQ test passed"
+          # The fixed-LBA native BIOS image currently has no initramfs module
+          # handoff. Assert the filesystem syscall test is explicitly skipped
+          # rather than silently treating an absent root as a successful test.
+          require_native_log "ProsenjitOS: CPL3 initramfs file syscall test skipped (no validated root)"
+          if grep -Fq "ProsenjitOS: CPL3 FILE_OPEN/FILE_READ/HANDLE_CLOSE test passed" build/native-qemu-serial.log; then
+            echo "::error::Native BIOS boot reported an initramfs file test without a validated root"
+            exit 1
+          fi
 
       # QEMU serial/debug output is already printed in the job log. Skip artifact upload
       # because the GitHub Actions artifact quota is exhausted on this repository.

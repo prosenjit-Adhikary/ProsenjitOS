@@ -30,16 +30,16 @@ struct pros_cpu_context {
     uint64_t rflags;
 };
 
-/* Shared assembly prefix: 15 GPRs followed by the CPU IRET tail.
- * CPL0 tail: RIP, CS, RFLAGS (18 qwords total).
- * CPL3 tail: RIP, CS, RFLAGS, user RSP, user SS (20 qwords total).
- * Timer IRQ synthetic vector/error words are before this pointer, not in it.
+/* Shared assembly prefix: 15 GPRs followed by the complete 64-bit IRETQ
+ * tail. In IA-32e 64-bit mode IRETQ always pops RIP, CS, RFLAGS, RSP and SS,
+ * including same-CPL returns. Timer IRQ vector/error words are before this
+ * pointer, not part of the saved frame.
  */
 struct pros_interrupt_frame {
     uint64_t rax, rbx, rcx, rdx, rsi, rdi, rbp;
     uint64_t r8, r9, r10, r11, r12, r13, r14, r15;
     uint64_t rip, cs, rflags;
-    uint64_t user_rsp, user_ss; /* valid only for PROS_INTERRUPT_FRAME_USER */
+    uint64_t user_rsp, user_ss; /* mandatory IRETQ tail; CPL-specific values */
 };
 
 _Static_assert(__builtin_offsetof(struct pros_interrupt_frame, rip) == 120,
@@ -62,7 +62,9 @@ struct pros_thread {
     struct pros_interrupt_frame user_interrupt_frame_storage;
     uint32_t interrupt_frame_kind;
     void *wait_channel;
+    struct pros_object *blocked_object;
     uint64_t blocked_syscall;
+    uint8_t quarantine_stopped;
     struct pros_thread *next;
     struct pros_thread *prev;
     struct pros_thread *registry_next;
@@ -73,11 +75,18 @@ struct pros_thread {
     uint32_t kernel_stack_slot;
 };
 
+
+_Static_assert(__builtin_offsetof(struct pros_thread, context) +
+               __builtin_offsetof(struct pros_cpu_context, rsp) == 88,
+               "thread_context_switch saved RSP offset changed");
 #define PROS_THREAD_KERNEL_STACK_SIZE 16384u
 
 int thread_manager_init(void);
 int thread_init(struct pros_thread *thread, struct pros_process *process,
                 uint64_t tid, uint64_t entry);
+/* Consume successful kernel executable admission and seed a CPL3 IRET frame. */
+int thread_init_user(struct pros_thread *thread, struct pros_process *process,
+                     uint64_t tid);
 /* Create a supervisor-only thread with no process/address-space owner. */
 int thread_init_kernel(struct pros_thread *thread, uint64_t tid, uint64_t entry);
 /* Validate kernel-thread ownership, queue admission, and stack cleanup. */
@@ -86,17 +95,24 @@ int thread_set_state(struct pros_thread *thread, uint32_t state);
 int thread_process_is_current(const struct pros_process *process);
 int thread_process_has_live(const struct pros_process *process);
 int thread_process_reapable(const struct pros_process *process);
+int thread_process_termination_preflight(const struct pros_process *process);
 int thread_terminate_process(struct pros_process *process);
 int thread_reap_process(struct pros_process *process);
 int thread_reap_kernel(struct pros_thread *thread);
 uint32_t thread_state(const struct pros_thread *thread);
 int thread_enqueue(struct pros_thread *thread);
 struct pros_thread *thread_dequeue(void);
+/* Remove one exact READY thread with local IRQ-state preservation. */
+int thread_remove_queued(struct pros_thread *thread);
 struct pros_thread *thread_current(void);
 int thread_schedule(void);
+/* Atomically publish TSS/process/current-thread state for the first CPL3 IRETQ. */
+int thread_prepare_user_handoff(struct pros_thread *next);
 int thread_schedule_preempt(void);
 int thread_block(void *wait_channel);
 int thread_wake(struct pros_thread *thread);
+/* Requeue runnable threads parked by process security quarantine. */
+int thread_resume_quarantined_process(struct pros_process *process);
 int thread_has_runnable(void);
 
 /* Read-only scheduler population counters for observability. */

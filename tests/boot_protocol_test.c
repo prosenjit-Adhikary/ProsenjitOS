@@ -103,6 +103,51 @@ int main(void)
     CHECK(pros_boot_v1_parse(block, sizeof(block), 0x200000u, &view) == 0);
     CHECK(view.header->mmap_count == 2u && view.modules == 0 && view.boot_device == 0);
 
+    /* Only complete, gap-free non-usable coverage is safe for firmware maps. */
+    CHECK(pros_boot_v1_range_is_reserved(&view, 0x200000u, 0x1000u) == 1);
+    CHECK(pros_boot_v1_range_is_reserved(&view, 0x200080u, 0x100u) == 1);
+    CHECK(pros_boot_v1_range_is_reserved(&view, 0x100000u, 0x1000u) == 0);
+    CHECK(pros_boot_v1_range_is_reserved(&view, 0x200fffu, 2u) == 0);
+    CHECK(pros_boot_v1_range_is_reserved(&view, UINT64_MAX - 3u, 8u) == 0);
+    CHECK(pros_boot_v1_range_is_reserved(&view, 0x200000u, 0u) == 0);
+    CHECK(pros_boot_v1_range_is_reserved(0, 0x200000u, 1u) == 0);
+    {
+        struct pros_boot_v1_header *h = (struct pros_boot_v1_header *)block;
+        h->mmap_count = PROSENJIT_BOOT_V1_MAX_MMAP_ENTRIES;
+        CHECK(pros_boot_v1_range_is_reserved(&view, 0x200000u, 0x100u) == 0);
+        h->mmap_count = 2u;
+        h->mmap_offset = 120u;
+        CHECK(pros_boot_v1_range_is_reserved(&view, 0x200000u, 0x100u) == 0);
+    }
+    make_valid();
+    CHECK(pros_boot_v1_parse(block, sizeof(block), 0x200000u, &view) == 0);
+
+    /* Adjacent reserved and ACPI-reclaimable descriptors jointly cover a range. */
+    make_valid();
+    {
+        struct pros_boot_v1_header *h = (struct pros_boot_v1_header *)block;
+        struct pros_boot_v1_mmap_entry *entries =
+            (struct pros_boot_v1_mmap_entry *)(block + 128u);
+        h->mmap_count = 3u;
+        h->total_size = 200u;
+        entries[1].length = 0x800u;
+        entries[2].base = 0x200800u;
+        entries[2].length = 0x800u;
+        entries[2].type = 3u; /* ACPI reclaimable is still non-usable. */
+        CHECK(pros_boot_v1_parse(block, sizeof(block), 0x200000u, &view) == 0);
+        CHECK(pros_boot_v1_range_is_reserved(&view, 0x200700u, 0x200u) == 1);
+        entries[2].base = 0x200900u; /* leave an uncovered 0x100-byte gap */
+        entries[2].length = 0x700u;
+        CHECK(pros_boot_v1_range_is_reserved(&view, 0x200700u, 0x300u) == 0);
+        CHECK(pros_boot_v1_range_is_reserved(&view, 0x200900u, 0x100u) == 1);
+        entries[2].base = 0x200800u;
+        entries[2].length = 0x800u;
+        entries[1].length = 0u;
+        CHECK(pros_boot_v1_range_is_reserved(&view, 0x200000u, 0x100u) == 0);
+    }
+    make_valid();
+    CHECK(pros_boot_v1_parse(block, sizeof(block), 0x200000u, &view) == 0);
+
     /* The handoff block is early-dereferenced below 1 GiB, but a framebuffer
      * may live above that window when it remains within CPU MAXPHYADDR. */
     make_valid();

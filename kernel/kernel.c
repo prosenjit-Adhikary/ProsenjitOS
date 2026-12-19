@@ -1,6 +1,8 @@
 #include "prosenjit.h"
 #include "memory.h"
 #include "paging.h"
+#include "acpi.h"
+#include "acpi_discovery.h"
 #include "heap.h"
 #include "health.h"
 #include "crash_record.h"
@@ -17,6 +19,7 @@
 #include "input.h"
 #include "grub_boot_adapter.h"
 #include "initramfs.h"
+#include "initramfs_vfs.h"
 #include "intent.h"
 #include "ipc.h"
 #include "usercopy.h"
@@ -26,6 +29,7 @@
 #include "usb_xhci.h"
 #include "usb_xhci_ring.h"
 #include "usb_desc.h"
+#include "usb_hid.h"
 #include "driver.h"
 #include "network.h"
 #include "device_broker.h"
@@ -53,11 +57,18 @@
 
 static volatile uint16_t *const VGA = (uint16_t *)VGA_ADDRESS;
 
-static struct pros_interrupt_frame scheduler_init_frame;
-static struct pros_interrupt_frame scheduler_worker_frame;
-
 static volatile uint64_t scheduler_test_init_progress;
 static volatile uint64_t scheduler_test_worker_progress;
+/* One-shot CPL3 blocked-receive integration test, serviced by the kernel worker. */
+static struct pros_ipc_channel *scheduler_ipc_wake_channel;
+static struct pros_thread *scheduler_ipc_wake_receiver;
+static struct pros_thread *scheduler_ipc_wake_sender;
+static struct pros_thread *scheduler_ipc_wake_return_thread;
+static volatile uint8_t scheduler_ipc_wake_enabled;
+static volatile uint8_t scheduler_worker_rsp0_verified;
+extern uint64_t cpu_get_kernel_stack(void);
+/* Used by the early scheduler worker before the serial implementation. */
+static void serial_write(const char *text);
 static volatile uint64_t health_exception_count;
 static volatile uint64_t health_page_fault_count;
 static volatile uint64_t health_recovered_page_fault_count;
@@ -68,6 +79,66 @@ static volatile uint64_t health_previous_crash_rip;
 static volatile uint8_t health_previous_crash_pending;
 /* Prevent a fault in exception reporting from recursively re-entering it. */
 static volatile uint8_t exception_dispatch_active;
+static uint8_t ps2_keyboard_available;
+
+/*
+ * The native BIOS handoff lives in low memory, which paging_init() removes
+ * from the direct map. Keep an owned compact copy of the validated memory map
+ * for post-paging ACPI reserved-range checks.
+ */
+#define ACPI_BOOT_SNAPSHOT_BYTES \
+    (PROSENJIT_BOOT_V1_HEADER_SIZE + \
+     PROSENJIT_BOOT_V1_MAX_MMAP_ENTRIES * \
+         sizeof(struct pros_boot_v1_mmap_entry))
+static uint8_t acpi_boot_snapshot[ACPI_BOOT_SNAPSHOT_BYTES]
+    __attribute__((aligned(8)));
+
+static int acpi_snapshot_boot_view(
+    const struct pros_boot_v1_view *source,
+    struct pros_boot_v1_view *snapshot)
+{
+    struct pros_boot_v1_header *header;
+    uint8_t *destination = acpi_boot_snapshot;
+    const uint8_t *source_header;
+    const uint8_t *source_map;
+
+    if (!source || !source->header || !source->mmap || !snapshot ||
+        source->header->mmap_count == 0u ||
+        source->header->mmap_count > PROSENJIT_BOOT_V1_MAX_MMAP_ENTRIES ||
+        source->header->mmap_entry_size !=
+            sizeof(struct pros_boot_v1_mmap_entry))
+        return -1;
+
+    source_header = (const uint8_t *)source->header;
+    for (uint32_t i = 0u; i < PROSENJIT_BOOT_V1_HEADER_SIZE; ++i)
+        destination[i] = source_header[i];
+
+    header = (struct pros_boot_v1_header *)destination;
+    header->mmap_offset = PROSENJIT_BOOT_V1_HEADER_SIZE;
+    header->total_size = PROSENJIT_BOOT_V1_HEADER_SIZE +
+        source->header->mmap_count *
+            (uint32_t)sizeof(struct pros_boot_v1_mmap_entry);
+    header->modules_offset = 0u;
+    header->modules_count = 0u;
+    header->module_entry_size = 0u;
+    header->boot_device_offset = 0u;
+    header->boot_device_size = 0u;
+    header->boot_device_kind = PROSENJIT_BOOT_DEVICE_NONE;
+
+    source_map = (const uint8_t *)source->mmap;
+    for (uint32_t i = 0u;
+         i < source->header->mmap_count *
+                 (uint32_t)sizeof(struct pros_boot_v1_mmap_entry);
+         ++i)
+        destination[PROSENJIT_BOOT_V1_HEADER_SIZE + i] = source_map[i];
+
+    snapshot->header = header;
+    snapshot->mmap = (const struct pros_boot_v1_mmap_entry *)
+        (destination + PROSENJIT_BOOT_V1_HEADER_SIZE);
+    snapshot->modules = 0;
+    snapshot->boot_device = 0;
+    return 0;
+}
 
 /* PCI bus_data pointers retained by the driver model must outlive this scope. */
 static struct pros_pci_device pci_inventory[PROS_PCI_MAX_DEVICES];
@@ -87,6 +158,10 @@ static uint8_t boot_user_elf[BOOT_ELF_IMAGE_CAP] __attribute__((aligned(16)));
 static uint8_t grub_boot_v1_storage[PROS_GRUB_BOOT_V1_STORAGE_SIZE]
     __attribute__((aligned(8)));
 static struct pros_initramfs boot_initramfs;
+static struct pros_vfs_mount boot_root_mount;
+static uint64_t boot_initramfs_physical_start;
+#define PROS_INITRAMFS_VA_BASE  0xFFFFA00000000000ULL
+#define PROS_INITRAMFS_VA_SIZE  (512ULL * 1024ULL * 1024ULL)
 extern char __kernel_start[];
 extern char __kernel_end[];
 
@@ -111,7 +186,38 @@ static void scheduler_test_init_entry(void) {
 }
 
 static void scheduler_test_worker_entry(void) {
+    static const uint8_t wake_payload[] = { 'B', 'L', 'K' };
     for (;;) {
+        /*
+         * The CPL3 test enables this only immediately before entering user
+         * mode. Do not send until the receiver is actually registered: this
+         * forces syscall_dispatch() to block and the interrupt scheduler to
+         * publish its per-thread USER frame before the worker wakes it.
+         */
+        if (__atomic_load_n(&scheduler_ipc_wake_enabled, __ATOMIC_ACQUIRE) != 0u) {
+            struct pros_ipc_channel *channel = scheduler_ipc_wake_channel;
+            struct pros_thread *receiver = scheduler_ipc_wake_receiver;
+            struct pros_thread *sender = scheduler_ipc_wake_sender;
+            /*
+             * This code executes only after the interrupt scheduler has
+             * restored the worker's kernel IRET frame. Verify that the live
+             * thread and TSS.RSP0 now agree before it wakes the CPL3 waiter.
+             */
+            if (!sender || thread_current() != sender ||
+                cpu_get_kernel_stack() !=
+                    (uint64_t)(uintptr_t)sender->kernel_stack_base +
+                    sender->kernel_stack_size) {
+                serial_write("ProsenjitOS: ERROR worker TSS RSP0 did not follow interrupt scheduler switch\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+            __atomic_store_n(&scheduler_worker_rsp0_verified, 1u, __ATOMIC_RELEASE);
+            if (channel && receiver &&
+                ipc_channel_has_waiter(channel, receiver) == PROSENJIT_IPC_OK &&
+                ipc_channel_send(channel, wake_payload,
+                                 (uint32_t)sizeof(wake_payload)) == PROSENJIT_IPC_OK) {
+                __atomic_store_n(&scheduler_ipc_wake_enabled, 0u, __ATOMIC_RELEASE);
+            }
+        }
         ++scheduler_test_worker_progress;
         __asm__ volatile ("pause");
     }
@@ -125,6 +231,107 @@ static inline uint8_t io_in8(uint16_t port) {
     return value;
 }
 #define COM1_PORT 0x3F8u
+
+
+static int acpi_boot_range_reserved(void *context, uint64_t physical,
+                                    uint64_t length)
+{
+    const struct pros_boot_v1_view *view =
+        (const struct pros_boot_v1_view *)context;
+    return pros_boot_v1_range_is_reserved(view, physical, length);
+}
+
+static int acpi_boot_map_readonly(void *context, uint64_t physical,
+                                 uint64_t length, const void **mapped)
+{
+    uint64_t virtual_address = 0u;
+    (void)context;
+    if (!mapped || paging_map_readonly_region(physical, length,
+                                               &virtual_address) != 0)
+        return -1;
+    *mapped = (const void *)(uintptr_t)virtual_address;
+    return 0;
+}
+
+static void acpi_boot_unmap_readonly(void *context, const void *mapped,
+                                     uint64_t length)
+{
+    (void)context;
+    if (mapped)
+        paging_unmap_readonly_region((uint64_t)(uintptr_t)mapped, length);
+}
+
+static int acpi_ioapic_map_uncached(void *context, uint64_t physical,
+                                    uint64_t length,
+                                    volatile uint32_t **registers)
+{
+    uint64_t virtual_address = 0u;
+    (void)context;
+    if (!registers ||
+        paging_map_mmio_region(physical, length, &virtual_address) != 0)
+        return -1;
+    *registers = (volatile uint32_t *)(uintptr_t)virtual_address;
+    return 0;
+}
+
+static void acpi_ioapic_unmap_uncached(void *context,
+                                       volatile uint32_t *registers,
+                                       uint64_t length)
+{
+    (void)context;
+    if (registers)
+        paging_unmap_mmio_region((uint64_t)(uintptr_t)registers, length);
+}
+
+/* IOAPIC uses an indirect IOREGSEL/IOWIN pair within the mapped MMIO page. */
+static int acpi_ioapic_read_register(void *context,
+                                     volatile uint32_t *registers,
+                                     uint8_t index, uint32_t *value)
+{
+    (void)context;
+    if (!registers || !value)
+        return -1;
+    registers[0] = index;
+    __asm__ volatile ("mfence" ::: "memory");
+    *value = registers[4];
+    __asm__ volatile ("mfence" ::: "memory");
+    return 0;
+}
+
+static int acpi_ioapic_write_register(void *context,
+                                      volatile uint32_t *registers,
+                                      uint8_t index, uint32_t value)
+{
+    (void)context;
+    if (!registers)
+        return -1;
+    registers[0] = index;
+    __asm__ volatile ("mfence" ::: "memory");
+    registers[4] = value;
+    __asm__ volatile ("mfence" ::: "memory");
+    return 0;
+}
+
+/* One IOAPIC selector/data pair and its route transaction are indivisible. */
+static volatile uint8_t acpi_ioapic_lock_state;
+
+static uint64_t acpi_ioapic_lock(void *context)
+{
+    uint64_t flags;
+    (void)context;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
+    while (__atomic_test_and_set(&acpi_ioapic_lock_state, __ATOMIC_ACQUIRE))
+        __asm__ volatile ("pause");
+    return flags;
+}
+
+static void acpi_ioapic_unlock(void *context, uint64_t flags)
+{
+    (void)context;
+    __atomic_clear(&acpi_ioapic_lock_state, __ATOMIC_RELEASE);
+    if (flags & (1ull << 9))
+        __asm__ volatile ("sti" ::: "memory");
+}
 
 static uint16_t vga_entry(char c, uint8_t color) {
     return ((uint16_t)color << 8) | (uint8_t)c;
@@ -156,6 +363,53 @@ static void serial_write(const char *text) {
         serial_putc(text[i]);
     }
 }
+static int map_boot_initramfs_readonly(void)
+{
+    const uint64_t page_size = PROSENJIT_PAGE_SIZE;
+    uint64_t offset, aligned_start, span, rounded, pages, mapped = 0u;
+
+    if (boot_initramfs.magic != PROS_INITRAMFS_MAGIC)
+        return 0;
+    if (!boot_initramfs_physical_start || !boot_initramfs.archive ||
+        boot_initramfs.archive_size == 0u ||
+        boot_initramfs.archive_size > PROS_INITRAMFS_MAX_SIZE)
+        return -1;
+
+    offset = boot_initramfs_physical_start & (page_size - 1u);
+    aligned_start = boot_initramfs_physical_start & ~(page_size - 1u);
+    if ((uint64_t)boot_initramfs.archive_size > UINT64_MAX - offset)
+        return -1;
+    span = offset + (uint64_t)boot_initramfs.archive_size;
+    if (span > UINT64_MAX - (page_size - 1u))
+        return -1;
+    rounded = (span + page_size - 1u) & ~(page_size - 1u);
+    if (rounded == 0u || rounded > PROS_INITRAMFS_VA_SIZE)
+        return -1;
+    pages = rounded / page_size;
+
+    while (mapped < pages) {
+        uint64_t virtual_address =
+            PROS_INITRAMFS_VA_BASE + mapped * page_size;
+        uint64_t physical_address = aligned_start + mapped * page_size;
+        if (paging_translate(virtual_address) != 0u ||
+            paging_map_page(virtual_address, physical_address,
+                            PROSENJIT_PAGE_NX) != 0) {
+            while (mapped != 0u) {
+                --mapped;
+                paging_unmap_page(PROS_INITRAMFS_VA_BASE +
+                                  mapped * page_size);
+            }
+            return -1;
+        }
+        ++mapped;
+    }
+
+    /* Reserved boot-module pages are exposed read-only, never to the PMM. */
+    boot_initramfs.archive =
+        (const uint8_t *)(uintptr_t)(PROS_INITRAMFS_VA_BASE + offset);
+    return 0;
+}
+
 static void serial_hex64(uint64_t value) {
     static const char hex[] = "0123456789ABCDEF";
     serial_write("0x");
@@ -356,6 +610,25 @@ void exception_dispatch(uint64_t *frame) {
 }
 
 void user_mode_test_complete(void) {
+    /*
+     * Reaching this completion syscall means every CPL3 assertion returned
+     * successfully. When GRUB supplied the validated initramfs, the user
+     * test also completed FILE_OPEN, FILE_READ, byte comparison and CLOSE.
+     */
+    if (boot_initramfs.magic == PROS_INITRAMFS_MAGIC)
+        serial_write("ProsenjitOS: CPL3 FILE_OPEN/FILE_READ/HANDLE_CLOSE test passed\n");
+    if (!scheduler_ipc_wake_return_thread ||
+        thread_current() != scheduler_ipc_wake_return_thread ||
+        thread_state(scheduler_ipc_wake_return_thread) != PROS_THREAD_RUNNING ||
+        !__atomic_load_n(&scheduler_worker_rsp0_verified, __ATOMIC_ACQUIRE) ||
+        cpu_get_kernel_stack() !=
+            (uint64_t)(uintptr_t)scheduler_ipc_wake_return_thread->kernel_stack_base +
+            scheduler_ipc_wake_return_thread->kernel_stack_size) {
+        serial_write("ProsenjitOS: ERROR CPL3 return TSS RSP0 did not follow interrupt scheduler switch\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: TSS RSP0 follows live CPL3 interrupt scheduler switches passed\n");
+    serial_write("ProsenjitOS: CPL3 blocked IPC receive/wakeup/IRETQ test passed\n");
     serial_write("ProsenjitOS: CPL3 user-mode and IPC syscall test passed\n");
     vga_write("ProsenjitOS: CPL3 user mode online", 0x0F);
     for (;;) __asm__ volatile ("cli; hlt");
@@ -495,6 +768,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("ProsenjitOS: boot magic = "); serial_hex64(boot_magic); serial_write("\n");
     vga_clear();
     struct pros_boot_v1_view boot_v1_view;
+    struct pros_boot_v1_view acpi_boot_view;
+    uint64_t acpi_rsdp_phys = 0u;
+    uint32_t acpi_rsdp_size = 0u;
+    uint8_t acpi_boot_view_valid = 0u;
     if (boot_magic == MULTIBOOT2_BOOT_MAGIC) {
         uintptr_t adapter_storage = (uintptr_t)grub_boot_v1_storage;
         serial_write("ProsenjitOS: GRUB info phys = ");
@@ -516,7 +793,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 (uint64_t)(uintptr_t)__kernel_end,
                 (uint64_t)adapter_storage,
                 grub_boot_v1_storage, sizeof(grub_boot_v1_storage),
-                physical_limit, &boot_v1_view);
+                 0, 0u, physical_limit, &boot_v1_view);
         }
         if (grub_adapter_rc != 0) {
             serial_write("ProsenjitOS: ERROR GRUB Multiboot2 to Boot Protocol v1 translation rc=");
@@ -552,6 +829,15 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             for (;;) __asm__ volatile ("cli; hlt");
         }
         serial_write("ProsenjitOS: ProsenjitOS Boot Protocol v1 validated\n");
+        /*
+         * The native BIOS handoff is at 0x6000. paging_init() intentionally
+         * removes low identity mappings, so post-paging firmware discovery
+         * must not retain pointers into that borrowed handoff allocation.
+         */
+        acpi_rsdp_phys = boot_v1_view.header->acpi_rsdp_phys;
+        acpi_rsdp_size = boot_v1_view.header->acpi_rsdp_size;
+        if (acpi_snapshot_boot_view(&boot_v1_view, &acpi_boot_view) == 0)
+            acpi_boot_view_valid = 1u;
         if (!native_storage_boot) {
             const struct pros_boot_v1_module_entry *initramfs_module = 0;
             uint32_t initramfs_count = 0u;
@@ -585,6 +871,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 serial_write("ProsenjitOS: ERROR GRUB initramfs newc archive validation failed\n");
                 for (;;) __asm__ volatile ("cli; hlt");
             }
+            boot_initramfs_physical_start = initramfs_module->start;
 
             {
                 static const char marker_text[] =
@@ -648,6 +935,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     pros_input_init();
     {
         int keyboard_rc = pros_ps2_keyboard_init();
+        ps2_keyboard_available = (uint8_t)(keyboard_rc == PROS_INPUT_OK);
         if (keyboard_rc == PROS_INPUT_OK) {
             serial_write("ProsenjitOS: PS/2 keyboard input IRQ1 online\n");
         } else {
@@ -699,6 +987,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         vga_write("ProsenjitOS: paging initialization failed", 0x4F);
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    if (map_boot_initramfs_readonly() != 0) {
+        serial_write("ProsenjitOS: ERROR reserved GRUB initramfs read-only mapping failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (boot_initramfs.magic == PROS_INITRAMFS_MAGIC)
+        serial_write("ProsenjitOS: GRUB initramfs reserved pages mapped read-only\n");
     if (percpu_init() != 0) {
         serial_write("ProsenjitOS: ERROR per-CPU usercopy fault state initialization failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
@@ -717,6 +1011,159 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: paging deep invariant self-test passed\n");
+
+    /*
+     * ACPI firmware addresses are never dereferenced directly. The discovery
+     * layer proves each complete range reserved, maps it read-only/NX, copies
+     * parser input, and releases each mapping before the next table.
+     */
+    if (boot_magic == PROSENJIT_BOOT_V1_MAGIC &&
+        acpi_boot_view_valid && acpi_rsdp_phys != 0u &&
+        acpi_rsdp_size != 0u) {
+        const struct pros_acpi_physical_ops acpi_ops = {
+            &acpi_boot_view,
+            acpi_boot_range_reserved,
+            acpi_boot_map_readonly,
+            acpi_boot_unmap_readonly
+        };
+        struct pros_acpi_discovery acpi_info;
+        int acpi_rc = pros_acpi_discover(
+            acpi_rsdp_phys, acpi_rsdp_size, &acpi_ops, &acpi_info);
+        if (acpi_rc == PROS_ACPI_DISCOVERY_OK) {
+            serial_write("ProsenjitOS: ACPI root validated; format = ");
+            serial_write(acpi_info.is_xsdt ? "XSDT" : "RSDT");
+            serial_write("; entries = ");
+            serial_hex64(acpi_info.root_entry_count);
+            serial_write("\n");
+            if (acpi_info.has_madt) {
+                uint8_t max_entries[PROS_ACPI_MAX_IOAPICS] = {0u};
+                uint8_t ioapic_metadata_valid =
+                    (uint8_t)(acpi_info.madt.ioapic_count != 0u);
+                const struct pros_acpi_ioapic_mmio_ops ioapic_ops = {
+                    &acpi_boot_view,
+                    acpi_boot_range_reserved,
+                    acpi_ioapic_map_uncached,
+                    acpi_ioapic_unmap_uncached,
+                    acpi_ioapic_read_register,
+                    acpi_ioapic_write_register,
+                    acpi_ioapic_lock,
+                    acpi_ioapic_unlock
+                };
+
+                serial_write("ProsenjitOS: ACPI MADT parsed; LAPIC = ");
+                serial_hex64(acpi_info.madt.local_apic_address);
+                serial_write("; CPUs = ");
+                serial_hex64(acpi_info.madt.processor_count);
+                serial_write("; IOAPICs = ");
+                serial_hex64(acpi_info.madt.ioapic_count);
+                serial_write("\n");
+
+                /* Read-only xAPIC inspection is permitted only when CPUID
+                 * advertises APIC and firmware already enabled xAPIC mode. */
+                {
+                    uint32_t cpuid_eax = 1u;
+                    uint32_t cpuid_ebx;
+                    uint32_t cpuid_ecx = 0u;
+                    uint32_t cpuid_edx;
+                    __asm__ volatile ("cpuid"
+                        : "+a"(cpuid_eax), "=b"(cpuid_ebx),
+                          "+c"(cpuid_ecx), "=d"(cpuid_edx));
+                    (void)cpuid_eax;
+                    (void)cpuid_ebx;
+                    (void)cpuid_ecx;
+                    if ((cpuid_edx & (1u << 9)) != 0u) {
+                        uint32_t apic_base_lo;
+                        uint32_t apic_base_hi;
+                        uint64_t apic_base_msr;
+                        __asm__ volatile ("rdmsr"
+                            : "=a"(apic_base_lo), "=d"(apic_base_hi)
+                            : "c"(0x1Bu));
+                        apic_base_msr = ((uint64_t)apic_base_hi << 32) |
+                                        apic_base_lo;
+                        if ((apic_base_msr & (1ULL << 11)) != 0u &&
+                            (apic_base_msr & (1ULL << 10)) == 0u &&
+                            (apic_base_msr & 0x0000000FFFFFF000ULL) ==
+                                acpi_info.madt.local_apic_address) {
+                            struct pros_acpi_lapic_metadata lapic;
+                            int lapic_rc = pros_acpi_lapic_read_metadata(
+                                acpi_info.madt.local_apic_address,
+                                &ioapic_ops, &lapic);
+                            if (lapic_rc == PROS_ACPI_LAPIC_OK) {
+                                serial_write("ProsenjitOS: xAPIC read-only metadata; ID = ");
+                                serial_hex64(lapic.apic_id);
+                                serial_write("; version = ");
+                                serial_hex64(lapic.version);
+                                serial_write("; max LVT = ");
+                                serial_hex64(lapic.max_lvt);
+                                serial_write("\n");
+                            } else {
+                                serial_write("ProsenjitOS: xAPIC metadata read rejected; rc = ");
+                                serial_hex64((uint64_t)(int64_t)lapic_rc);
+                                serial_write("\n");
+                            }
+                        } else {
+                            serial_write("ProsenjitOS: xAPIC metadata skipped; firmware APIC mode/base not eligible\n");
+                        }
+                    } else {
+                        serial_write("ProsenjitOS: CPU does not advertise local APIC; metadata skipped\n");
+                    }
+                }
+
+                for (uint32_t i = 0u; i < acpi_info.madt.ioapic_count; ++i) {
+                    uint32_t version = 0u;
+                    int ioapic_rc = pros_acpi_ioapic_read_version(
+                        &acpi_info.madt.ioapics[i], &ioapic_ops, &version);
+                    if (ioapic_rc != PROS_ACPI_IOAPIC_OK) {
+                        ioapic_metadata_valid = 0u;
+                        serial_write("ProsenjitOS: IOAPIC MMIO version read rejected; rc = ");
+                        serial_hex64((uint64_t)(int64_t)ioapic_rc);
+                        serial_write("\n");
+                        break;
+                    }
+                    ioapic_rc = pros_acpi_ioapic_decode_version(
+                        version, &max_entries[i]);
+                    if (ioapic_rc != PROS_ACPI_IOAPIC_OK) {
+                        ioapic_metadata_valid = 0u;
+                        serial_write("ProsenjitOS: IOAPIC version reserved bits rejected; rc = ");
+                        serial_hex64((uint64_t)(int64_t)ioapic_rc);
+                        serial_write("\n");
+                        break;
+                    }
+                }
+
+                if (ioapic_metadata_valid && acpi_info.madt.ioapic_count != 0u) {
+                    for (uint32_t i = 0u; i < acpi_info.madt.override_count; ++i) {
+                        struct pros_acpi_isa_irq_route isa_route;
+                        struct pros_acpi_gsi_route gsi_route;
+                        if (pros_acpi_resolve_isa_irq(
+                                &acpi_info.madt,
+                                acpi_info.madt.overrides[i].source,
+                                &isa_route) != PROS_ACPI_IRQ_OK ||
+                            pros_acpi_resolve_gsi(
+                                &acpi_info.madt, max_entries,
+                                acpi_info.madt.ioapic_count, isa_route.gsi,
+                                &gsi_route) != PROS_ACPI_IRQ_OK) {
+                            ioapic_metadata_valid = 0u;
+                            serial_write("ProsenjitOS: ACPI IRQ override outside validated IOAPIC ranges; APIC remains disabled\n");
+                            break;
+                        }
+                    }
+                }
+                serial_write(ioapic_metadata_valid
+                    ? "ProsenjitOS: IOAPIC MMIO metadata validated; interrupt routing remains disabled\n"
+                    : "ProsenjitOS: IOAPIC metadata unavailable; APIC remains disabled\n");
+            } else {
+                serial_write("ProsenjitOS: ACPI MADT not present; APIC remains disabled\n");
+            }
+        } else {
+            serial_write("ProsenjitOS: ACPI discovery safely skipped; rc = ");
+            serial_hex64((uint64_t)(int64_t)acpi_rc);
+            serial_write("\n");
+        }
+    } else {
+        serial_write("ProsenjitOS: ACPI RSDP unavailable in this boot handoff; skipped\n");
+    }
+
 
     if (heap_init() != 0) {
         serial_write("ProsenjitOS: ERROR kernel heap initialization failed\n");
@@ -911,11 +1358,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                                           PROSENJIT_PAGE_WRITABLE) == 0 ||
         process_grant_handle(&lifecycle_parent, &lifecycle_object,
                              PROSENJIT_CAP_READ, &lifecycle_handle) != 0 ||
-        lifecycle_object.refcount != 2 ||
+        __atomic_load_n(&lifecycle_object.refcount, __ATOMIC_ACQUIRE) != 2u ||
         process_exit(&lifecycle_parent, 13) != 0 ||
         process_wait(&init_process, lifecycle_parent.pid, &waited_exit) != 0 ||
         waited_exit != 13 ||
-        lifecycle_object.refcount != 1 ||
+        __atomic_load_n(&lifecycle_object.refcount, __ATOMIC_ACQUIRE) != 1u ||
         lifecycle_parent.address_space.root != 0) {
         serial_write("ProsenjitOS: ERROR process resource cleanup regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
@@ -1165,11 +1612,85 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             serial_write("ProsenjitOS: ERROR IPC waiter process-exit setup failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
+        if (object_retain(&ipc_exit_channel.object) != 0) {
+            serial_write("ProsenjitOS: ERROR IPC waiter channel pin setup failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        ipc_exit_thread.blocked_object = &ipc_exit_channel.object;
         ipc_exit_thread.wait_channel = &ipc_exit_channel;
         ipc_exit_thread.blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
+
+        /* Missing channel registration must reject exit before any mutation. */
+        uint32_t ipc_exit_original_state = ipc_exit_process.state;
+        if (process_exit(&ipc_exit_process, 21) == 0 ||
+            ipc_exit_process.state != ipc_exit_original_state ||
+            ipc_exit_thread.state != PROS_THREAD_BLOCKED ||
+            ipc_exit_thread.wait_channel != &ipc_exit_channel ||
+            ipc_exit_thread.blocked_object != &ipc_exit_channel.object ||
+            __atomic_load_n(&ipc_exit_channel.object.refcount, __ATOMIC_ACQUIRE) != 2u ||
+            ipc_exit_channel.waiter_count != 0u) {
+            serial_write("ProsenjitOS: ERROR IPC waiter preflight was destructive\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+
+        /*
+         * Model the valid channel registration, then corrupt only the thread's
+         * back-pointer. Teardown must reject without dropping the pin or
+         * leaving the channel's waiter entry behind.
+         */
         ipc_exit_channel.waiters[0] = &ipc_exit_thread;
         ipc_exit_channel.waiter_count = 1u;
+        ipc_exit_thread.wait_channel = 0;
+        if (process_exit(&ipc_exit_process, 20) == 0 ||
+            ipc_exit_thread.state != PROS_THREAD_BLOCKED ||
+            ipc_exit_thread.blocked_object != &ipc_exit_channel.object ||
+            ipc_exit_channel.waiter_count != 1u ||
+            ipc_exit_channel.waiters[0] != &ipc_exit_thread ||
+            __atomic_load_n(&ipc_exit_channel.object.refcount, __ATOMIC_ACQUIRE) != 2u) {
+            serial_write("ProsenjitOS: ERROR IPC orphan waiter metadata preflight was destructive\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        ipc_exit_thread.wait_channel = &ipc_exit_channel;
 
+        /* A retained IPC pin must also identify the blocked receive syscall. */
+        ipc_exit_thread.blocked_syscall = 0u;
+        if (process_exit(&ipc_exit_process, 19) == 0 ||
+            ipc_exit_thread.state != PROS_THREAD_BLOCKED ||
+            ipc_exit_thread.wait_channel != &ipc_exit_channel ||
+            ipc_exit_thread.blocked_object != &ipc_exit_channel.object ||
+            ipc_exit_channel.waiter_count != 1u ||
+            ipc_exit_channel.waiters[0] != &ipc_exit_thread ||
+            __atomic_load_n(&ipc_exit_channel.object.refcount, __ATOMIC_ACQUIRE) != 2u) {
+            serial_write("ProsenjitOS: ERROR IPC blocked-syscall ownership preflight failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        ipc_exit_thread.blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
+
+        /* Restore an empty queue before the duplicate-registration regression. */
+        ipc_exit_channel.waiters[0] = 0;
+        ipc_exit_channel.waiter_count = 0u;
+        serial_write("ProsenjitOS: IPC orphan waiter metadata preflight regression passed\n");
+
+        /* Duplicate waiter entries must also reject exit without mutation. */
+        ipc_exit_channel.waiters[0] = &ipc_exit_thread;
+        ipc_exit_channel.waiters[1] = &ipc_exit_thread;
+        ipc_exit_channel.waiter_count = 2u;
+        if (process_exit(&ipc_exit_process, 23) == 0 ||
+            ipc_exit_process.state != ipc_exit_original_state ||
+            ipc_exit_thread.state != PROS_THREAD_BLOCKED ||
+            ipc_exit_thread.wait_channel != &ipc_exit_channel ||
+            ipc_exit_thread.blocked_object != &ipc_exit_channel.object ||
+            __atomic_load_n(&ipc_exit_channel.object.refcount, __ATOMIC_ACQUIRE) != 2u ||
+            ipc_exit_channel.waiter_count != 2u ||
+            ipc_exit_channel.waiters[0] != &ipc_exit_thread ||
+            ipc_exit_channel.waiters[1] != &ipc_exit_thread) {
+            serial_write("ProsenjitOS: ERROR duplicate IPC waiter preflight was destructive\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+
+        /* Restore the single valid registration for the successful exit path. */
+        ipc_exit_channel.waiters[1] = 0;
+        ipc_exit_channel.waiter_count = 1u;
         if (process_exit(&ipc_exit_process, 22) != 0 ||
             thread_state(&ipc_exit_thread) != PROS_THREAD_DEAD ||
             ipc_exit_channel.waiter_count != 0u ||
@@ -1194,48 +1715,98 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
      * message arrival, then verify the interrupt scheduler retries the wake
      * only after publishing the fresh CPL3 syscall frame.
      */
+    serial_write("ProsenjitOS: IPC wait-queue regression stage 1 begin\n");
     struct pros_ipc_channel ipc_wait_test;
-    scheduler_init_frame.rax = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
-    scheduler_init_frame.rip = 0x1002;
-    scheduler_init_frame.cs = 0x1B;
-    scheduler_init_frame.rflags = 0x202;
-    scheduler_init_frame.user_rsp = PROSENJIT_USER_STACK_TOP;
-    scheduler_init_frame.user_ss = 0x23;
+    init_thread.user_interrupt_frame_storage.rax = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
+    init_thread.user_interrupt_frame_storage.rip = 0x1002;
+    init_thread.user_interrupt_frame_storage.cs = 0x1B;
+    init_thread.user_interrupt_frame_storage.rflags = 0x202;
+    init_thread.user_interrupt_frame_storage.user_rsp = PROSENJIT_USER_STACK_TOP;
+    init_thread.user_interrupt_frame_storage.user_ss = 0x23;
     init_thread.interrupt_frame = 0;
     init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     init_thread.blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
+    serial_write("ProsenjitOS: IPC wait-queue regression stage 2 before channel init\n");
     if (ipc_channel_init(&ipc_wait_test) != PROSENJIT_IPC_OK ||
-        thread_current() != &init_thread ||
-        ipc_channel_wait(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_OK ||
+        object_retain(&ipc_wait_test.object) != 0) {
+        serial_write("ProsenjitOS: ERROR IPC wait-block ownership setup failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: IPC wait-queue regression stage 3 channel initialized\n");
+    /*
+     * Match syscall_dispatch(): an IPC receiver pins its channel before
+     * registering the waiter, so thread_block() can validate the complete
+     * continuation ownership edge rather than accepting a bare syscall tag.
+     */
+    init_thread.blocked_object = &ipc_wait_test.object;
+    uint64_t ipc_wait_flags_before = 0u, ipc_wait_flags_after = 0u;
+    if (thread_current() != &init_thread) {
+        serial_write("ProsenjitOS: ERROR IPC wait-block current-thread setup failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    __asm__ volatile ("pushfq; popq %0" : "=r"(ipc_wait_flags_before) :: "memory");
+    serial_write("ProsenjitOS: IPC wait-queue regression stage 4 before ipc_channel_wait\n");
+    int ipc_wait_rc = ipc_channel_wait(&ipc_wait_test, &init_thread);
+    serial_write("ProsenjitOS: IPC wait-queue regression stage 5 after ipc_channel_wait\n");
+    __asm__ volatile ("pushfq; popq %0" : "=r"(ipc_wait_flags_after) :: "memory");
+    serial_write("ProsenjitOS: IPC wait result rc="); serial_hex64((uint64_t)(int64_t)ipc_wait_rc);
+    serial_write(" flags-before="); serial_hex64(ipc_wait_flags_before);
+    serial_write(" flags-after="); serial_hex64(ipc_wait_flags_after);
+    serial_write(" thread-state="); serial_hex64(thread_state(&init_thread));
+    serial_write(" wait-channel="); serial_hex64((uint64_t)(uintptr_t)init_thread.wait_channel);
+    serial_write(" expected-channel="); serial_hex64((uint64_t)(uintptr_t)&ipc_wait_test);
+    serial_write(" blocked-object="); serial_hex64((uint64_t)(uintptr_t)init_thread.blocked_object);
+    serial_write(" expected-object="); serial_hex64((uint64_t)(uintptr_t)&ipc_wait_test.object);
+    serial_write(" object-refcount="); serial_hex64(__atomic_load_n(&ipc_wait_test.object.refcount, __ATOMIC_ACQUIRE));
+    serial_write("\n");
+    if (ipc_wait_rc != PROSENJIT_IPC_OK ||
+        ((ipc_wait_flags_before ^ ipc_wait_flags_after) & (1ull << 9)) != 0u ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED ||
-        init_thread.wait_channel != &ipc_wait_test) {
-        serial_write("ProsenjitOS: ERROR IPC wait-block regression failed\n");
+        init_thread.wait_channel != &ipc_wait_test ||
+        init_thread.blocked_object != &ipc_wait_test.object ||
+        __atomic_load_n(&ipc_wait_test.object.refcount, __ATOMIC_ACQUIRE) < 2u) {
+        serial_write("ProsenjitOS: ERROR IPC wait-block/IF-preservation regression failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
     /* Neither a KERNEL tag nor a malformed USER tail may resume IPC. */
-    init_thread.interrupt_frame = &scheduler_init_frame;
+    init_thread.interrupt_frame = &init_thread.user_interrupt_frame_storage;
     init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_KERNEL;
-    if (thread_wake(&init_thread) == 0 ||
+    serial_write("ProsenjitOS: IPC invalid-kernel-frame wake begin\n");
+    int ipc_invalid_kernel_wake_rc = thread_wake(&init_thread);
+    serial_write("ProsenjitOS: IPC invalid-kernel-frame wake returned rc=");
+    serial_hex64((uint64_t)(int64_t)ipc_invalid_kernel_wake_rc);
+    serial_write("\n");
+    if (ipc_invalid_kernel_wake_rc == 0 ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED) {
         serial_write("ProsenjitOS: ERROR kernel-frame IPC wakeup was accepted\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
-    scheduler_init_frame.user_ss = 0x08;
-    if (thread_wake(&init_thread) == 0 ||
+    init_thread.user_interrupt_frame_storage.user_ss = 0x08;
+    serial_write("ProsenjitOS: IPC malformed-user-frame wake begin\\n");
+    int ipc_malformed_user_wake_rc = thread_wake(&init_thread);
+    serial_write("ProsenjitOS: IPC malformed-user-frame wake returned rc=");
+    serial_hex64((uint64_t)(int64_t)ipc_malformed_user_wake_rc);
+    serial_write("\\n");
+    if (ipc_malformed_user_wake_rc == 0 ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED) {
         serial_write("ProsenjitOS: ERROR malformed user-frame wakeup was accepted\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    scheduler_init_frame.user_ss = 0x23;
-    scheduler_init_frame.rflags = 0x3202;
-    if (thread_wake(&init_thread) == 0 ||
+    init_thread.user_interrupt_frame_storage.user_ss = 0x23;
+    init_thread.user_interrupt_frame_storage.rflags = 0x3202;
+    serial_write("ProsenjitOS: IPC privileged-RFLAGS wake begin\\n");
+    int ipc_privileged_rflags_wake_rc = thread_wake(&init_thread);
+    serial_write("ProsenjitOS: IPC privileged-RFLAGS wake returned rc=");
+    serial_hex64((uint64_t)(int64_t)ipc_privileged_rflags_wake_rc);
+    serial_write("\\n");
+    if (ipc_privileged_rflags_wake_rc == 0 ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED) {
         serial_write("ProsenjitOS: ERROR privileged user RFLAGS wakeup was accepted\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    scheduler_init_frame.rflags = 0x202;
+    init_thread.user_interrupt_frame_storage.rflags = 0x202;
 
     /*
      * Model a sender winning after waiter registration but before the
@@ -1245,7 +1816,13 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     init_thread.interrupt_frame = 0;
     init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     const uint8_t wait_message[] = { 'W', 'A', 'K', 'E' };
-    if (ipc_channel_send(&ipc_wait_test, wait_message, sizeof(wait_message)) != PROSENJIT_IPC_OK ||
+    serial_write("ProsenjitOS: IPC early-send begin\\n");
+    int ipc_early_send_rc = ipc_channel_send(&ipc_wait_test, wait_message,
+                                             sizeof(wait_message));
+    serial_write("ProsenjitOS: IPC early-send returned rc=");
+    serial_hex64((uint64_t)(int64_t)ipc_early_send_rc);
+    serial_write("\\n");
+    if (ipc_early_send_rc != PROSENJIT_IPC_OK ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED ||
         init_thread.wait_channel != &ipc_wait_test ||
         init_thread.blocked_syscall != PROSENJIT_SYS_IPC_RECEIVE ||
@@ -1255,32 +1832,56 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
-    struct pros_interrupt_frame *early_wake_switch =
-        thread_schedule_interrupt(&scheduler_init_frame, PROS_INTERRUPT_FRAME_USER);
-    if (!early_wake_switch ||
-        thread_current() != &worker_thread ||
+    /*
+     * Publish a valid per-thread USER continuation after the early send.
+     * This unit test exercises deferred wake without fabricating an active
+     * interrupt-entry frame on a global/static address. The real CPL3 syscall
+     * -> interrupt scheduler -> worker send -> IRETQ path is tested below.
+     */
+    init_thread.user_interrupt_frame_storage.rax =
+        PROSENJIT_SYSCALL_INTERNAL_BLOCK;
+    init_thread.user_interrupt_frame_storage.rip = 0x1002;
+    init_thread.user_interrupt_frame_storage.cs = 0x1B;
+    init_thread.user_interrupt_frame_storage.rflags = 0x202;
+    init_thread.user_interrupt_frame_storage.user_rsp =
+        PROSENJIT_USER_STACK_TOP;
+    init_thread.user_interrupt_frame_storage.user_ss = 0x23;
+    init_thread.interrupt_frame =
+        &init_thread.user_interrupt_frame_storage;
+    init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
+    if (ipc_channel_wake_one(&ipc_wait_test) != PROSENJIT_IPC_OK ||
         thread_state(&init_thread) != PROS_THREAD_READY ||
         init_thread.wait_channel != 0 ||
         init_thread.blocked_syscall != 0 ||
-        init_thread.interrupt_frame != &init_thread.user_interrupt_frame_storage ||
+        init_thread.interrupt_frame !=
+            &init_thread.user_interrupt_frame_storage ||
         init_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
-        init_thread.interrupt_frame == &scheduler_init_frame ||
-        scheduler_init_frame.rax != PROSENJIT_SYSCALL_INTERNAL_BLOCK ||
-        scheduler_init_frame.rip != 0x1002 ||
-        init_thread.interrupt_frame->rax != PROSENJIT_SYS_IPC_RECEIVE ||
-        init_thread.interrupt_frame->rip != 0x1000 ||
-        init_thread.interrupt_frame->user_rsp != PROSENJIT_USER_STACK_TOP ||
-        init_thread.interrupt_frame->user_ss != 0x23 ||
+        init_thread.user_interrupt_frame_storage.rax !=
+            PROSENJIT_SYS_IPC_RECEIVE ||
+        init_thread.user_interrupt_frame_storage.rip != 0x1000 ||
+        init_thread.user_interrupt_frame_storage.user_rsp !=
+            PROSENJIT_USER_STACK_TOP ||
+        init_thread.user_interrupt_frame_storage.user_ss != 0x23 ||
         ipc_wait_test.waiter_count != 0 ||
         ipc_channel_count(&ipc_wait_test) != 1 ||
-        thread_schedule() != 0 ||
-        thread_current() != &init_thread ||
-        thread_state(&init_thread) != PROS_THREAD_RUNNING) {
-        serial_write("ProsenjitOS: ERROR IPC early-wakeup scheduler retry regression failed\n");
+        init_thread.blocked_object != &ipc_wait_test.object ||
+        thread_remove_queued(&init_thread) != 0) {
+        serial_write("ProsenjitOS: ERROR IPC deferred wake after USER-frame publication failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: IPC wait-queue block/wakeup test passed\n");
-    serial_write("ProsenjitOS: IPC early-wakeup stale-frame retry regression passed\\n");
+    /*
+     * This self-test is still executing on init_thread's bootstrap C stack;
+     * restore its scheduler state after removing the test-only READY entry.
+     * A USER frame must not be selected by the cooperative scheduler.
+     */
+    init_thread.state = PROS_THREAD_RUNNING;
+    if (thread_current() != &init_thread ||
+        thread_state(&init_thread) != PROS_THREAD_RUNNING) {
+        serial_write("ProsenjitOS: ERROR IPC deferred-wake test cleanup failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: IPC wait-queue block/deferred-wakeup unit test passed\n");
+    serial_write("ProsenjitOS: IPC stale-frame wake deferred until USER-frame publication passed\\n");
 
     /*
      * Regression: if a message is already queued when a receiver tries to
@@ -1288,14 +1889,22 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
      * blocking the thread or adding a stale waiter. syscall_dispatch() must
      * retry receive for this result rather than return a spurious error.
      */
-    if (thread_current() != &init_thread ||
-        ipc_channel_wait(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EALREADY ||
+    uint64_t ipc_already_flags_before = 0u, ipc_already_flags_after = 0u;
+    if (thread_current() != &init_thread) {
+        serial_write("ProsenjitOS: ERROR IPC EALREADY current-thread setup failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    __asm__ volatile ("pushfq; popq %0" : "=r"(ipc_already_flags_before) :: "memory");
+    int ipc_already_rc = ipc_channel_wait(&ipc_wait_test, &init_thread);
+    __asm__ volatile ("pushfq; popq %0" : "=r"(ipc_already_flags_after) :: "memory");
+    if (ipc_already_rc != PROSENJIT_IPC_EALREADY ||
+        ((ipc_already_flags_before ^ ipc_already_flags_after) & (1ull << 9)) != 0u ||
         thread_state(&init_thread) != PROS_THREAD_RUNNING ||
         init_thread.wait_channel != 0 ||
         init_thread.blocked_syscall != 0 ||
         ipc_wait_test.waiter_count != 0 ||
         ipc_channel_count(&ipc_wait_test) != 1) {
-        serial_write("ProsenjitOS: ERROR IPC queued-message waiter race regression failed\n");
+        serial_write("ProsenjitOS: ERROR IPC queued-message waiter/IF regression failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: IPC queued-message waiter race regression passed\n");
@@ -1326,7 +1935,67 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     if (ipc_channel_wait(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_OK ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED ||
         ipc_wait_test.waiter_count != 1 ||
-        ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_OK ||
+        ipc_channel_has_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_OK) {
+        serial_write("ProsenjitOS: ERROR IPC waiter ownership setup failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    /* Corrupt the waiter queue with a duplicate: mutating APIs must fail closed. */
+    ipc_wait_test.waiters[1] = &init_thread;
+    ipc_wait_test.waiter_count = 2u;
+    if (ipc_channel_has_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EINVAL ||
+        ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EINVAL ||
+        ipc_channel_send(&ipc_wait_test, wait_message, sizeof(wait_message)) != PROSENJIT_IPC_EINVAL ||
+        ipc_channel_count(&ipc_wait_test) != 0u ||
+        ipc_wait_test.waiter_count != 2u ||
+        ipc_wait_test.waiters[0] != &init_thread ||
+        ipc_wait_test.waiters[1] != &init_thread) {
+        serial_write("ProsenjitOS: ERROR duplicate IPC waiter queue was mutated\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    /* A null hole inside waiter_count must not be mistaken for a valid queue. */
+    ipc_wait_test.waiters[1] = 0;
+    ipc_wait_test.waiter_count = 2u;
+    if (ipc_channel_has_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EINVAL ||
+        ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EINVAL ||
+        ipc_channel_send(&ipc_wait_test, wait_message, sizeof(wait_message)) != PROSENJIT_IPC_EINVAL ||
+        ipc_channel_wait(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EINVAL ||
+        ipc_wait_test.waiter_count != 2u ||
+        ipc_wait_test.waiters[0] != &init_thread ||
+        ipc_wait_test.waiters[1] != 0 ||
+        thread_state(&init_thread) != PROS_THREAD_BLOCKED) {
+        serial_write("ProsenjitOS: ERROR null IPC waiter slot was accepted\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    /* A count beyond capacity must be rejected before indexing the waiter array. */
+    ipc_wait_test.waiter_count = PROSENJIT_IPC_CAPACITY + 1u;
+    if (ipc_channel_has_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EINVAL ||
+        ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EINVAL ||
+        ipc_channel_send(&ipc_wait_test, wait_message, sizeof(wait_message)) != PROSENJIT_IPC_EINVAL ||
+        ipc_channel_wait(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EINVAL ||
+        ipc_channel_wake_one(&ipc_wait_test) != PROSENJIT_IPC_EINVAL ||
+        ipc_wait_test.waiter_count != PROSENJIT_IPC_CAPACITY + 1u ||
+        ipc_wait_test.waiters[0] != &init_thread ||
+        thread_state(&init_thread) != PROS_THREAD_BLOCKED) {
+        serial_write("ProsenjitOS: ERROR oversized IPC waiter count was accepted\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    ipc_wait_test.waiter_count = 1u;
+
+    /* A stale nonzero tail slot is also corruption, not an extra waiter. */
+    ipc_wait_test.waiters[PROSENJIT_IPC_CAPACITY - 1u] = &init_thread;
+    if (ipc_channel_has_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EINVAL ||
+        ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EINVAL ||
+        ipc_channel_send(&ipc_wait_test, wait_message, sizeof(wait_message)) != PROSENJIT_IPC_EINVAL ||
+        ipc_channel_wake_one(&ipc_wait_test) != PROSENJIT_IPC_EINVAL ||
+        ipc_wait_test.waiter_count != 1u ||
+        ipc_wait_test.waiters[0] != &init_thread ||
+        ipc_wait_test.waiters[PROSENJIT_IPC_CAPACITY - 1u] != &init_thread) {
+        serial_write("ProsenjitOS: ERROR stale IPC waiter tail was accepted\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    ipc_wait_test.waiters[PROSENJIT_IPC_CAPACITY - 1u] = 0;
+    if (ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_OK ||
         ipc_wait_test.waiter_count != 0 ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED ||
         init_thread.wait_channel != &ipc_wait_test ||
@@ -1334,63 +2003,191 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR IPC waiter cancellation registration regression failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+
+    /*
+     * A corrupt waiter list must not allow receive() to consume a queued
+     * message. The failed operation must preserve both message and outputs.
+     */
+    uint32_t corrupt_receive_length = 0xA5A5A5A5u;
+    uint8_t corrupt_receive_buffer[sizeof(wait_message)];
+    for (uint32_t i = 0; i < sizeof(corrupt_receive_buffer); ++i)
+        corrupt_receive_buffer[i] = 0xCCu;
+    if (ipc_channel_send(&ipc_wait_test, wait_message, sizeof(wait_message)) != PROSENJIT_IPC_OK ||
+        ipc_channel_count(&ipc_wait_test) != 1u) {
+        serial_write("ProsenjitOS: ERROR IPC receive-corruption setup failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    ipc_wait_test.waiters[0] = &init_thread;
+    ipc_wait_test.waiters[1] = &init_thread;
+    ipc_wait_test.waiter_count = 2u;
+    if (ipc_channel_receive(&ipc_wait_test, corrupt_receive_buffer,
+                            sizeof(corrupt_receive_buffer),
+                            &corrupt_receive_length) != PROSENJIT_IPC_EINVAL ||
+        ipc_channel_count(&ipc_wait_test) != 1u ||
+        corrupt_receive_length != 0xA5A5A5A5u ||
+        corrupt_receive_buffer[0] != 0xCCu) {
+        serial_write("ProsenjitOS: ERROR IPC receive consumed data from corrupt waiter queue\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    ipc_wait_test.waiters[0] = 0;
+    ipc_wait_test.waiters[1] = 0;
+    ipc_wait_test.waiter_count = 0u;
+    uint32_t recovered_receive_length = 0u;
+    if (ipc_channel_receive(&ipc_wait_test, corrupt_receive_buffer,
+                            sizeof(corrupt_receive_buffer),
+                            &recovered_receive_length) != PROSENJIT_IPC_OK ||
+        recovered_receive_length != sizeof(wait_message) ||
+        ipc_channel_count(&ipc_wait_test) != 0u ||
+        corrupt_receive_buffer[0] != wait_message[0] ||
+        corrupt_receive_buffer[sizeof(wait_message) - 1u] !=
+            wait_message[sizeof(wait_message) - 1u]) {
+        serial_write("ProsenjitOS: ERROR IPC receive recovery after queue repair failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    /*
+     * Corrupt ring metadata must fail closed before send, receive, waiter
+     * mutation, or count reporting can observe or alter the queue.
+     */
+    uint32_t ring_saved_tail = ipc_wait_test.tail;
+    ipc_wait_test.tail = (ring_saved_tail + 1u) % PROSENJIT_IPC_CAPACITY;
+    corrupt_receive_length = 0x5A5A5A5Au;
+    if (ipc_channel_count(&ipc_wait_test) != 0u ||
+        ipc_channel_send(&ipc_wait_test, wait_message, sizeof(wait_message)) !=
+            PROSENJIT_IPC_EINVAL ||
+        ipc_channel_receive(&ipc_wait_test, corrupt_receive_buffer,
+                            sizeof(corrupt_receive_buffer),
+                            &corrupt_receive_length) != PROSENJIT_IPC_EINVAL ||
+        ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) !=
+            PROSENJIT_IPC_EINVAL ||
+        ipc_channel_has_waiter(&ipc_wait_test, &init_thread) !=
+            PROSENJIT_IPC_EINVAL ||
+        ipc_channel_wake_one(&ipc_wait_test) != PROSENJIT_IPC_EINVAL ||
+        ipc_wait_test.count != 0u ||
+        corrupt_receive_length != 0x5A5A5A5Au) {
+        serial_write("ProsenjitOS: ERROR IPC ring-index corruption was not rejected\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    ipc_wait_test.tail = ring_saved_tail;
+
+    /*
+     * Empty slots must not retain message lengths. Reject stale slot metadata
+     * without modifying it, then recover after the test repairs the slot.
+     */
+    uint32_t ring_slot = ipc_wait_test.head;
+    ipc_wait_test.messages[ring_slot].length =
+        PROSENJIT_IPC_MESSAGE_MAX + 1u;
+    if (ipc_channel_count(&ipc_wait_test) != 0u ||
+        ipc_channel_send(&ipc_wait_test, wait_message, sizeof(wait_message)) !=
+            PROSENJIT_IPC_EINVAL ||
+        ipc_channel_receive(&ipc_wait_test, corrupt_receive_buffer,
+                            sizeof(corrupt_receive_buffer),
+                            &corrupt_receive_length) != PROSENJIT_IPC_EINVAL ||
+        ipc_wait_test.messages[ring_slot].length !=
+            PROSENJIT_IPC_MESSAGE_MAX + 1u) {
+        serial_write("ProsenjitOS: ERROR IPC stale message-slot metadata was accepted\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    ipc_wait_test.messages[ring_slot].length = 0u;
+
+    /*
+     * Exercise a complete ring traversal starting at the current non-zero
+     * head/tail. This covers wraparound, full detection, FIFO order, and
+     * exact empty-state restoration after draining.
+     */
+    uint8_t ring_payloads[PROSENJIT_IPC_CAPACITY];
+    uint32_t ring_tail_before_full = ipc_wait_test.tail;
+    for (uint32_t i = 0; i < PROSENJIT_IPC_CAPACITY; ++i) {
+        ring_payloads[i] = (uint8_t)(0x30u + i);
+        if (ipc_channel_send(&ipc_wait_test, &ring_payloads[i], 1u) !=
+                PROSENJIT_IPC_OK) {
+            serial_write("ProsenjitOS: ERROR IPC ring wraparound enqueue failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    if (ipc_channel_count(&ipc_wait_test) != PROSENJIT_IPC_CAPACITY ||
+        ipc_wait_test.tail != ring_tail_before_full) {
+        serial_write("ProsenjitOS: ERROR IPC full ring metadata mismatch\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    uint8_t overflow_payload = 0xEEu;
+    if (ipc_channel_send(&ipc_wait_test, &overflow_payload, 1u) !=
+            PROSENJIT_IPC_EFULL ||
+        ipc_channel_count(&ipc_wait_test) != PROSENJIT_IPC_CAPACITY ||
+        ipc_wait_test.tail != ring_tail_before_full) {
+        serial_write("ProsenjitOS: ERROR IPC full ring accepted overflow\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    for (uint32_t i = 0; i < PROSENJIT_IPC_CAPACITY; ++i) {
+        uint8_t received_payload = 0u;
+        uint32_t received_size = 0u;
+        if (ipc_channel_receive(&ipc_wait_test, &received_payload,
+                                sizeof(received_payload), &received_size) !=
+                PROSENJIT_IPC_OK ||
+            received_size != 1u || received_payload != ring_payloads[i]) {
+            serial_write("ProsenjitOS: ERROR IPC ring FIFO/wraparound mismatch\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    if (ipc_channel_count(&ipc_wait_test) != 0u ||
+        ipc_wait_test.head != ipc_wait_test.tail) {
+        serial_write("ProsenjitOS: ERROR IPC ring did not return to empty state\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
     if (thread_wake(&init_thread) != 0 ||
         thread_state(&init_thread) != PROS_THREAD_READY ||
         init_thread.wait_channel != 0 ||
         init_thread.blocked_syscall != 0 ||
         init_thread.user_interrupt_frame_storage.rax != PROSENJIT_SYS_IPC_RECEIVE ||
         init_thread.user_interrupt_frame_storage.rip != 0x2000 ||
-        thread_schedule() != 0 ||
-        thread_current() != &worker_thread ||
-        thread_schedule() != 0 ||
-        thread_current() != &init_thread ||
-        thread_state(&init_thread) != PROS_THREAD_RUNNING) {
+        init_thread.blocked_object != &ipc_wait_test.object ||
+        thread_remove_queued(&init_thread) != 0 ||
+        object_release(&ipc_wait_test.object) != 0) {
         serial_write("ProsenjitOS: ERROR IPC waiter cancellation wake recovery regression failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    init_thread.state = PROS_THREAD_RUNNING;
+    if (thread_current() != &init_thread ||
+        thread_state(&init_thread) != PROS_THREAD_RUNNING) {
+        serial_write("ProsenjitOS: ERROR IPC waiter wake test cleanup failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    init_thread.blocked_object = 0;
+    if (__atomic_load_n(&ipc_wait_test.object.refcount, __ATOMIC_ACQUIRE) != 1u) {
+        serial_write("ProsenjitOS: ERROR IPC continuation pin release regression failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: IPC waiter cancellation and wake recovery regression passed\\n");
 
-    /* Regression guard for interrupt-driven scheduler frame save/restore. */
-    scheduler_init_frame.rax = 0x1111111111111111ULL;
-    scheduler_init_frame.rip = 0xAAAAAAAAAAAAAAAAULL;
-    scheduler_init_frame.cs = 0x08;
-    scheduler_init_frame.rflags = 0x202;
-    struct pros_interrupt_frame *first_switch =
-        thread_schedule_interrupt(&scheduler_init_frame, PROS_INTERRUPT_FRAME_KERNEL);
-    if (thread_current() != &worker_thread ||
-        first_switch != worker_thread.interrupt_frame ||
-        worker_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_KERNEL ||
-        first_switch->rip != (uint64_t)(uintptr_t)thread_start_trampoline ||
-        worker_thread.interrupt_frame == &scheduler_init_frame ||
-        cpu_get_kernel_stack() !=
-            (uint64_t)(uintptr_t)worker_thread.kernel_stack_base +
-            worker_thread.kernel_stack_size) {
-        serial_write("ProsenjitOS: ERROR interrupt-frame first-switch regression failed\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
-
-    scheduler_worker_frame.rax = 0x2222222222222222ULL;
-    scheduler_worker_frame.rip = 0xBBBBBBBBBBBBBBBBULL;
-    scheduler_worker_frame.cs = 0x08;
-    scheduler_worker_frame.rflags = 0x202;
-    struct pros_interrupt_frame *second_switch =
-        thread_schedule_interrupt(&scheduler_worker_frame, PROS_INTERRUPT_FRAME_KERNEL);
-    if (thread_current() != &init_thread ||
-        second_switch != &scheduler_init_frame ||
-        init_thread.interrupt_frame != &scheduler_init_frame ||
-        init_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_KERNEL ||
-        worker_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_KERNEL ||
-        scheduler_init_frame.rax != 0x1111111111111111ULL ||
-        scheduler_init_frame.rip != 0xAAAAAAAAAAAAAAAAULL ||
-        worker_thread.interrupt_frame != &scheduler_worker_frame ||
+    /*
+     * Active interrupt frames must come from the current thread's guarded
+     * kernel stack. Do not feed global synthetic frames to the interrupt
+     * scheduler; a separate CPL3 interrupt-entry fixture is required to cover capture and IRETQ.
+     */
+    if (init_thread.interrupt_frame !=
+            &init_thread.user_interrupt_frame_storage ||
+        init_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
+        worker_thread.interrupt_frame != 0 ||
+        worker_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE ||
         cpu_get_kernel_stack() !=
             (uint64_t)(uintptr_t)init_thread.kernel_stack_base +
             init_thread.kernel_stack_size) {
-        serial_write("ProsenjitOS: ERROR interrupt-frame save/restore regression failed\n");
+        serial_write("ProsenjitOS: ERROR per-thread interrupt-frame ownership invariant failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: interrupt-frame scheduler save/restore test passed\n");
-    serial_write("ProsenjitOS: TSS RSP0 follows interrupt-frame scheduler switches passed\n");
+
+    uint64_t worker_stack_begin =
+        (uint64_t)(uintptr_t)worker_thread.kernel_stack_base;
+    uint64_t worker_stack_end = worker_stack_begin + worker_thread.kernel_stack_size;
+    if (worker_thread.interrupt_frame ||
+        worker_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE ||
+        worker_thread.context.rsp < worker_stack_begin ||
+        worker_thread.context.rsp >= worker_stack_end ||
+        worker_thread.context.rip != worker_thread.entry) {
+        serial_write("ProsenjitOS: ERROR synthetic scheduler frame leaked into worker runtime\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
 
     /* A failed CR3/address-space switch must not leave the still-executing
      * thread marked READY and linked in the run queue. Keep each call
@@ -1493,17 +2290,28 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             for (;;) __asm__ volatile ("cli; hlt");
         }
 
-        serial_write("ProsenjitOS: scheduler rollback diag 9 final thread_schedule begin\n");
+        /*
+         * The only remaining queued thread is init's saved CPL3 frame.
+         * Cooperative scheduling must refuse it; only the interrupt scheduler
+         * may restore that frame with IRETQ. The running kernel worker and its
+         * address-space/stack ownership must remain unchanged.
+         */
+        serial_write("ProsenjitOS: scheduler rollback diag 9 CPL3 cooperative-skip begin\n");
         stage_rc = thread_schedule();
-        serial_write("ProsenjitOS: scheduler rollback diag 9 final thread_schedule rc=");
+        serial_write("ProsenjitOS: scheduler rollback diag 9 cooperative-skip rc=");
         serial_hex64((uint64_t)(int64_t)stage_rc);
         serial_write("\n");
-        if (stage_rc != 0 || thread_current() != &init_thread ||
-            thread_state(&init_thread) != PROS_THREAD_RUNNING ||
+        if (stage_rc == 0 || thread_current() != &worker_thread ||
+            thread_state(&worker_thread) != PROS_THREAD_RUNNING ||
+            thread_state(&init_thread) != PROS_THREAD_READY ||
+            init_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
+            init_thread.interrupt_frame !=
+                &init_thread.user_interrupt_frame_storage ||
+            process_current() != &init_process ||
             cpu_get_kernel_stack() !=
-                (uint64_t)(uintptr_t)init_thread.kernel_stack_base +
-                init_thread.kernel_stack_size) {
-            serial_write("ProsenjitOS: ERROR scheduler switch-failure cleanup failed\n");
+                (uint64_t)(uintptr_t)worker_thread.kernel_stack_base +
+                worker_thread.kernel_stack_size) {
+            serial_write("ProsenjitOS: ERROR scheduler CPL3 cooperative-skip invariant failed\\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
     }
@@ -1569,6 +2377,67 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: VFS provider registry boundary self-test passed\n");
+    if (boot_initramfs.magic == PROS_INITRAMFS_MAGIC) {
+        int initramfs_vfs_rc =
+            pros_initramfs_vfs_selftest(&boot_initramfs, &boot_root_mount);
+        if (initramfs_vfs_rc != PROS_VFS_OK) {
+            serial_write("ProsenjitOS: ERROR initramfs read-only VFS root self-test failed rc=");
+            serial_hex64((uint64_t)(int64_t)initramfs_vfs_rc);
+            serial_write("\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        serial_write("ProsenjitOS: initramfs read-only VFS root mount and file/directory I/O passed\n");
+        serial_write("ProsenjitOS: initramfs /init negative admission fixture quarantined fail-closed\n");
+    }
+
+    /*
+     * The initramfs VFS self-test above mounts and remounts boot_root_mount.
+     * Only now may the bootstrap process acquire a reference to that root.
+     */
+    /*
+     * Attach the validated read-only initramfs root to the bootstrap process.
+     * This establishes real process-owned namespace/lifetime state, but does
+     * not execute /init: executable trust admission remains fail-closed.
+     */
+    if (boot_initramfs.magic == PROS_INITRAMFS_MAGIC &&
+        process_set_root(&init_process, &boot_root_mount) != 0) {
+        serial_write("ProsenjitOS: ERROR bootstrap process root assignment failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (boot_initramfs.magic == PROS_INITRAMFS_MAGIC) {
+        static const char expected_root_file[] =
+            "ProsenjitOS GRUB initramfs module handoff test.\n";
+        struct pros_vfs_file root_file = {0};
+        char root_readback[sizeof(expected_root_file)];
+        uint32_t root_bytes = 0u;
+        int root_rc = process_root_mount(&init_process) == &boot_root_mount
+            ? process_vfs_file_open(&init_process,
+                "/etc/prosenjitos-boot-handoff.txt", PROS_VFS_O_READ,
+                &root_file)
+            : PROS_VFS_ESTALE;
+        if (root_rc == PROS_VFS_OK)
+            root_rc = vfs_file_read(&root_file, root_readback,
+                                    sizeof(expected_root_file) - 1u,
+                                    &root_bytes);
+        if (root_rc != PROS_VFS_OK ||
+            root_bytes != sizeof(expected_root_file) - 1u) {
+            if (root_file.open) (void)vfs_file_close(&root_file);
+            serial_write("ProsenjitOS: ERROR process-rooted initramfs read failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        for (uint32_t i = 0u; i < sizeof(expected_root_file) - 1u; ++i) {
+            if (root_readback[i] != expected_root_file[i]) {
+                (void)vfs_file_close(&root_file);
+                serial_write("ProsenjitOS: ERROR process-rooted initramfs data mismatch\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+        }
+        if (vfs_file_close(&root_file) != PROS_VFS_OK) {
+            serial_write("ProsenjitOS: ERROR process-rooted initramfs close failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        serial_write("ProsenjitOS: bootstrap process root assignment and process-scoped read passed\n");
+    }
     {
         int fatfs_test_rc = pros_fatfs_provider_selftest();
         if (fatfs_test_rc != PROS_VFS_OK) {
@@ -1579,6 +2448,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
     }
     serial_write("ProsenjitOS: FAT32/exFAT provider mount/I/O/remount self-test passed\n");
+    if (object_lifetime_selftest() != 0) {
+        serial_write("ProsenjitOS: ERROR capability object lifetime self-test failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: capability object destructor/refcount self-test passed\\n");
     if (process_selftest() != 0) {
         serial_write("ProsenjitOS: ERROR process lifecycle self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
@@ -1768,6 +2642,16 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: service manager dependency/lifecycle self-test passed\n");
+    /*
+     * The self-test owns and resets the singleton registry. Reinitialize it
+     * before runtime so no test callbacks or stack-backed contexts survive
+     * into the kernel service-manager lifetime.
+     */
+    if (service_manager_init() != PROS_SERVICE_OK) {
+        serial_write("ProsenjitOS: ERROR runtime service manager initialization failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: runtime kernel service registry initialized (empty; no userspace init implied)\n");
 
     serial_write("ProsenjitOS: driver model registry/lifecycle self-test passed\n");
     (void)pros_log_emit(PROS_HEALTH_INFO, PROS_HEALTH_DRIVER,
@@ -1781,6 +2665,24 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: device permission broker self-test passed\n");
+
+    /*
+     * Register the logical native input stream independently of any one
+     * hardware backend. PS/2 may be absent and USB HID can publish into the
+     * same queue when its interrupt-IN path is brought online. No process
+     * receives a grant here; trusted-service admission must grant READ later.
+     */
+    {
+        uint32_t input_device_id = 0u;
+        if (pros_input_register_device(&input_device_id) != PROS_INPUT_OK ||
+            input_device_id == 0u) {
+            serial_write("ProsenjitOS: ERROR native input stream registration failed\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        serial_write("ProsenjitOS: native input event stream registered; device id = ");
+        serial_hex64(input_device_id);
+        serial_write("\n");
+    }
 
     if (pros_display_selftest() != PROS_DRIVER_OK) {
         serial_write("ProsenjitOS: ERROR display-device binding self-test failed\n");
@@ -1861,6 +2763,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: USB MSC descriptor self-test passed\n");
+    if (pros_usb_hid_selftest() != PROS_USB_HID_OK) {
+        serial_write("ProsenjitOS: ERROR USB HID boot-keyboard descriptor self-test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: USB HID boot-keyboard descriptor self-test passed\n");
     {
         uint32_t pci_count = 0u;
         if (pci_scan(pci_inventory, PROS_PCI_MAX_DEVICES, &pci_count) != PROS_PCI_OK) {
@@ -2118,6 +3025,36 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                                         serial_write("ProsenjitOS: xHCI MSC interface configuration failed; rc = ");
                                         serial_hex64((uint64_t)(int64_t)msc_config_rc);
                                         serial_write("\n");
+                                        if (msc_config_rc == PROS_USB_XHCI_EUNSUPPORTED) {
+                                            int hid_config_rc =
+                                                pros_xhci_configure_hid_keyboard_interface(
+                                                    &controller, resources, 0u, 1000000u);
+                                            if (hid_config_rc == PROS_USB_XHCI_OK) {
+                                                int hid_endpoint_rc =
+                                                    pros_xhci_configure_hid_interrupt_endpoint(
+                                                        &controller, resources, 0u, 1000000u);
+                                                serial_write("ProsenjitOS: xHCI HID boot-keyboard interface configured; interface = ");
+                                                serial_hex64(resources->device_slot.hid_interface_number);
+                                                serial_write("; Interrupt-IN = ");
+                                                serial_hex64(resources->device_slot.hid_endpoint_in);
+                                                serial_write("; report descriptor bytes = ");
+                                                serial_hex64(resources->device_slot.hid_report_descriptor_length);
+                                                serial_write("; SET_PROTOCOL, SET_IDLE and Report Descriptor fetch passed\n");
+                                                if (hid_endpoint_rc == PROS_USB_XHCI_OK) {
+                                                    serial_write("ProsenjitOS: xHCI HID Interrupt-IN endpoint context configured; DCI = ");
+                                                    serial_hex64(resources->device_slot.hid_dci);
+                                                    serial_write("; report transfer not yet started\n");
+                                                } else {
+                                                    serial_write("ProsenjitOS: xHCI HID Interrupt-IN endpoint configuration failed; rc = ");
+                                                    serial_hex64((uint64_t)(int64_t)hid_endpoint_rc);
+                                                    serial_write("\n");
+                                                }
+                                            } else {
+                                                serial_write("ProsenjitOS: xHCI HID boot-keyboard configuration unavailable; rc = ");
+                                                serial_hex64((uint64_t)(int64_t)hid_config_rc);
+                                                serial_write("\n");
+                                            }
+                                        }
                                     }
                                 } else {
                                     serial_write("ProsenjitOS: xHCI EP0 descriptor request failed; rc = ");
@@ -2364,6 +3301,20 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     for (uint64_t i = 0; i < PROSENJIT_PAGE_SIZE; ++i)
         ((uint8_t *)(uintptr_t)user_data_page)[i] = 0;
 
+    /*
+     * The CPL3 test exercises real file syscalls only when this process owns
+     * the validated GRUB initramfs root. Native BIOS boot currently has no
+     * initramfs module handoff, so its unrelated IPC/syscall test must remain
+     * runnable without pretending a filesystem root exists.
+     */
+    uint8_t *user_test_data = (uint8_t *)(uintptr_t)user_data_page;
+    user_test_data[64] =
+        (boot_initramfs.magic == PROS_INITRAMFS_MAGIC &&
+         process_root_mount(&init_process) == &boot_root_mount) ? 1u : 0u;
+    serial_write(user_test_data[64]
+        ? "ProsenjitOS: CPL3 initramfs file syscall test enabled\n"
+        : "ProsenjitOS: CPL3 initramfs file syscall test skipped (no validated root)\n");
+
     if (address_space_map_user_page_owned(&init_process.address_space,
                                           PROSENJIT_USER_TEST_VA,
                                           user_data_page,
@@ -2385,6 +3336,53 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR final user process/address-space switch failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: entering CPL3 user-mode syscall test\n");
+    /*
+     * The scheduler rollback regression intentionally leaves worker_thread
+     * RUNNING while init_thread's saved CPL3 frame remains queued. Perform a
+     * one-way boot handoff: queue the outgoing worker, publish init_thread as
+     * current, and install its owned stack as TSS.RSP0 before user entry.
+     * Interrupts remain disabled until the first CPL3 IRETQ.
+     */
+    if (thread_prepare_user_handoff(&init_thread) != 0 ||
+        thread_current() != &init_thread ||
+        thread_state(&init_thread) != PROS_THREAD_RUNNING ||
+        thread_state(&worker_thread) != PROS_THREAD_READY ||
+        !thread_has_runnable() ||
+        process_current() != &init_process) {
+        serial_write("ProsenjitOS: ERROR CPL3 initial scheduler handoff failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: CPL3 initial thread/TSS handoff passed\n");
+    scheduler_ipc_wake_channel = &user_test_channel;
+    scheduler_ipc_wake_receiver = &init_thread;
+    scheduler_ipc_wake_sender = &worker_thread;
+    scheduler_ipc_wake_return_thread = &init_thread;
+    __atomic_store_n(&scheduler_worker_rsp0_verified, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&scheduler_ipc_wake_enabled, 1u, __ATOMIC_RELEASE);
+    /*
+     * Capture the exact privilege-entry stack selected for the first CPL3
+     * transition. The QEMU fault showed IRETQ reading beyond the mapped stack;
+     * this makes the TSS value and owned mapping boundary explicit in serial
+     * output before user execution begins.
+     */
+    uint64_t expected_rsp0 =
+        (uint64_t)(uintptr_t)init_thread.kernel_stack_base +
+        init_thread.kernel_stack_size;
+    uint64_t active_rsp0 = cpu_get_kernel_stack();
+    serial_write("ProsenjitOS: CPL3 RSP0 expected=");
+    serial_hex64(expected_rsp0);
+    serial_write(" active=");
+    serial_hex64(active_rsp0);
+    serial_write(" stack_base=");
+    serial_hex64((uint64_t)(uintptr_t)init_thread.kernel_stack_base);
+    serial_write(" size=");
+    serial_hex64(init_thread.kernel_stack_size);
+    serial_write("\\n");
+    if (active_rsp0 != expected_rsp0 ||
+        (expected_rsp0 & 0xFULL) != 0u) {
+        serial_write("ProsenjitOS: ERROR CPL3 RSP0 does not match owned stack top\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: entering CPL3 blocked IPC receive/wakeup test\n");
     enter_user_mode(elf_result.entry, elf_result.stack_top, user_test_handle);
 }

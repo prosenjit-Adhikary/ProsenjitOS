@@ -844,9 +844,24 @@ static int vfs_file_close_impl(struct pros_vfs_file *file)
 
 static int vfs_file_seek_impl(struct pros_vfs_file *file, uint64_t position)
 {
+    int rc;
+
     if (!file || !file->open || !file->mount || !file->mount->active ||
         !file->vnode || !file->ops)
         return PROS_VFS_EINVAL;
+
+    /*
+     * Seeking mutates the shared open-handle position. Enforce the same
+     * open-time actor binding as read/write/truncate so a different process
+     * cannot redirect a handle's subsequent I/O merely by obtaining its
+     * kernel-side handle reference.
+     */
+    rc = vfs_operation_identity_validate(&file->auth);
+    if (rc != PROS_VFS_OK) {
+        vfs_health_error(rc);
+        return rc;
+    }
+
     if (position > UINT32_MAX && !file->ops->read64 &&
         !file->ops->write64)
         return PROS_VFS_EOVERFLOW;
@@ -982,6 +997,10 @@ int vfs_file_64bit_selftest(void)
             PROS_VFS_OK)
         return -3;
     file.vnode = &vnode;
+    file.auth.uid = 0u;
+    file.auth.gid = 0u;
+    file.auth.valid = 1u;
+    file.auth.privileged = 1u;
     if (vfs_file_seek(&file, offset) != PROS_VFS_EOVERFLOW ||
         vfs_file_close(&file) != PROS_VFS_OK)
         return -4;
@@ -1140,7 +1159,7 @@ int vfs_vnode_get(struct pros_vfs_vnode *vnode)
 {
     uint32_t count;
 
-    if (!vnode || !vnode->initialized)
+    if (!vnode || !vnode->initialized || !vnode->ops)
         return PROS_VFS_EINVAL;
 
     count = __atomic_load_n(&vnode->refcount, __ATOMIC_ACQUIRE);
@@ -1165,7 +1184,7 @@ int vfs_vnode_put(struct pros_vfs_vnode *vnode)
 {
     uint32_t count;
 
-    if (!vnode || !vnode->initialized)
+    if (!vnode || !vnode->initialized || !vnode->ops)
         return PROS_VFS_EINVAL;
 
     count = __atomic_load_n(&vnode->refcount, __ATOMIC_ACQUIRE);
@@ -2564,6 +2583,19 @@ static int vfs_vnode_api_selftest(void)
     }
     __atomic_store_n(&hello_node.refcount, 1u, __ATOMIC_RELEASE);
 
+    /* Missing provider operations must not consume the final vnode reference. */
+    {
+        const struct pros_vfs_vnode_ops *saved_ops = hello_node.ops;
+        uint32_t saved_refs = __atomic_load_n(&hello_node.refcount, __ATOMIC_ACQUIRE);
+        hello_node.ops = 0;
+        if (vfs_vnode_put(&hello_node) != PROS_VFS_EINVAL ||
+            __atomic_load_n(&hello_node.refcount, __ATOMIC_ACQUIRE) != saved_refs) {
+            hello_node.ops = saved_ops;
+            return -1014;
+        }
+        hello_node.ops = saved_ops;
+    }
+
     /*
      * Permission metadata is inode-derived and unknown metadata denies
      * access. Check owner, group and other classes independently.
@@ -2943,6 +2975,22 @@ static int vfs_vnode_api_selftest(void)
                 PROS_VFS_OK || actor_done != 1u) {
             actor_rc = -122;
             goto permission_actor_restore;
+        }
+        /*
+         * A different process identity must not be able to mutate this
+         * handle's shared file position, even though seek does not read data.
+         */
+        {
+            uint64_t saved_position = actor_file.position;
+            actor.fs_uid = 1003u;
+            if (vfs_file_seek(&actor_file, 0u) != PROS_VFS_EPERM ||
+                actor_file.position != saved_position) {
+                actor.fs_uid = 1002u;
+                (void)vfs_file_close(&actor_file);
+                actor_rc = -144;
+                goto permission_actor_restore;
+            }
+            actor.fs_uid = 1002u;
         }
         /* Simulate another CPU/context owning the handle gate. Every public
          * operation must fail fast before changing position or calling a provider. */

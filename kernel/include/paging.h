@@ -20,6 +20,10 @@ int paging_map_page(uint64_t virtual_address, uint64_t physical_address, uint64_
 int paging_map_mmio_region(uint64_t physical_address, uint64_t length,
                            uint64_t *virtual_address);
 void paging_unmap_mmio_region(uint64_t virtual_address, uint64_t length);
+/* Caller must prove the entire range is reserved/non-usable in the boot map. */
+int paging_map_readonly_region(uint64_t physical_address, uint64_t length,
+                               uint64_t *virtual_address);
+void paging_unmap_readonly_region(uint64_t virtual_address, uint64_t length);
 void paging_unmap_page(uint64_t virtual_address);
 uint64_t paging_translate(uint64_t virtual_address);
 int paging_query_page(uint64_t virtual_address, uint64_t *flags_out);

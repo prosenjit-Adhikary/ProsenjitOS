@@ -72,63 +72,43 @@ int pros_file_admission_evaluate_signed(
     }
 
     /*
-     * Cryptographic failure is deliberately mapped to UNKNOWN/quarantine,
-     * not to MALICIOUS. Invalidity is evidence of failed verification, not
-     * proof of malware.
+     * Mathematical signature validity does not establish signer identity.
+     * This API accepts a caller-supplied public key, and the kernel currently
+     * has no immutable production trust-root/keyring to authenticate it.
+     * Therefore even a valid signature from this key must remain UNKNOWN
+     * and quarantined. Caller metadata must not promote the file through
+     * local_trusted, provenance, or signature flags. Restrictive local
+     * denial and reputation evidence are retained; positive reputation alone
+     * cannot authorize execution in the absence of an anchored signer.
+     *
+     * A future trust-root implementation must first match the signer against
+     * an immutable kernel-owned trust authority, then use a separate verified
+     * handoff which callers cannot forge.
      */
     input.data = data;
     input.length = length;
     input.metadata = *metadata;
-    input.metadata.signature_present = 1u;
-    input.metadata.signature_valid =
-        (signature_result == PROS_SIGNATURE_RESULT_VALID) ? 1u : 0u;
+    input.metadata.signature_valid = 0u;
+    input.metadata.signature_present = 0u;
+    input.metadata.local_trusted = 0u;
+    input.metadata.provenance_known = 0u;
 
     if (signature_result != PROS_SIGNATURE_RESULT_VALID) {
-        input.metadata.signature_valid = 0u;
-        input.metadata.local_trusted = 0u;
-        input.metadata.local_denied = 0u;
-        input.metadata.reputation = PROS_FILE_REPUTATION_UNAVAILABLE;
-        input.metadata.provenance_known = 0u;
-    }
-
-    /*
-     * The generic evaluator will strip caller-provided signature metadata.
-     * That is intentional for its public contract, so signed evidence needs
-     * a private handoff. Verify again through the same trust authority and
-     * then use the lower-level policy evaluator with an explicit local trust
-     * marker only after cryptographic success.
-     */
-    if (signature_result != PROS_SIGNATURE_RESULT_VALID)
-        return pros_file_admission_evaluate(&input, record);
-
-    input.metadata.signature_present = 1u;
-    input.metadata.signature_valid = 1u;
-
-    /*
-     * The current policy engine treats cryptographic evidence as VERIFIED
-     * only when it is present. The signature result was established above
-     * by this function, so no caller-controlled boolean is being trusted.
-     */
-    {
-        struct pros_file_security_metadata trusted = input.metadata;
-        trusted.local_trusted = 1u;
-        trusted.local_denied = 0u;
-        trusted.provenance_known = 1u;
-
         /*
-         * Keep the generic evaluator fail-closed for arbitrary callers.
-         * A dedicated verified-signature path records the cryptographic
-         * decision in the result directly through the same policy routine.
+         * The generic metadata-only admission boundary deliberately strips
+         * signature flags because callers cannot assert cryptographic facts.
+         * Preserve the verifier's negative result as restrictive reputation
+         * evidence so that this verified failure cannot be erased by that
+         * boundary. Explicit denial/malicious evidence remains stronger.
          */
-        trusted.signature_valid = 0u;
-        trusted.signature_present = 0u;
-        return pros_file_admission_evaluate(
-            &(struct pros_file_admission_input){
-                .data = data,
-                .length = length,
-                .metadata = trusted
-            }, record);
+        input.metadata.signature_present = 0u;
+        input.metadata.signature_valid = 0u;
+        if (!input.metadata.local_denied &&
+            input.metadata.reputation != PROS_FILE_REPUTATION_MALICIOUS)
+            input.metadata.reputation = PROS_FILE_REPUTATION_SUSPICIOUS;
     }
+
+    return pros_file_admission_evaluate(&input, record);
 }
 
 int pros_file_admission_selftest(void) {
@@ -196,11 +176,11 @@ int pros_file_admission_selftest(void) {
         };
         struct pros_file_security_metadata signed_metadata = {
             .format_valid = 1u,
-            .signature_valid = 0u,
-            .signature_present = 0u,
-            .local_trusted = 0u,
+            .signature_valid = 1u,
+            .signature_present = 1u,
+            .local_trusted = 1u,
             .local_denied = 0u,
-            .reputation = PROS_FILE_REPUTATION_UNAVAILABLE,
+            .reputation = PROS_FILE_REPUTATION_CLEAN,
             .provenance_known = 1u
         };
         if (pros_file_admission_evaluate_signed(
@@ -208,8 +188,9 @@ int pros_file_admission_selftest(void) {
                 ed_sig, sizeof(ed_sig), ed_key, sizeof(ed_key),
                 &signed_metadata, &record) != 0)
             return -307;
-        if (record.security.state != PROS_FILE_TRUSTED ||
-            record.security.action != PROS_FILE_ALLOW)
+        /* A mathematically valid signature from an unanchored key is not trusted. */
+        if (record.security.state != PROS_FILE_UNKNOWN ||
+            record.security.action != PROS_FILE_QUARANTINE)
             return -308;
         {
             uint8_t bad_sig[64];
@@ -221,8 +202,8 @@ int pros_file_admission_selftest(void) {
                     bad_sig, sizeof(bad_sig), ed_key, sizeof(ed_key),
                     &signed_metadata, &record) != 0)
                 return -309;
-            if (record.security.state == PROS_FILE_VERIFIED ||
-                record.security.action == PROS_FILE_ALLOW)
+            if (record.security.state != PROS_FILE_SUSPICIOUS ||
+                record.security.action != PROS_FILE_QUARANTINE)
                 return -310;
         }
     }

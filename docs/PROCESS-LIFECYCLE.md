@@ -64,3 +64,15 @@ Any future process-manager change should preserve:
 - a parent cannot exit while a direct child remains live or zombie;
 - process objects are unregistered only after their final object reference is released.
 
+
+
+## IPC receiver continuation ownership
+
+A receiver that has been woken is no longer registered in the IPC wait queue,
+but retains one channel object reference until its receive syscall resumes and
+reacquires the capability handle. This reference is a continuation pin, not an
+active waiter registration. Process termination may release it for a live
+thread; fatal-frame cleanup must release it before marking the thread reapable.
+Termination preflight rejects a DEAD thread that still carries the pin or a
+nonzero blocked-syscall marker. The exact active-wait and post-wake states are
+specified in [IPC.md](IPC.md).

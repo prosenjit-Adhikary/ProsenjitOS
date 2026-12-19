@@ -86,3 +86,38 @@ case parks in an interruptible halt loop with `current_thread` detached; a later
 interrupt can dispatch a newly runnable thread without overwriting the blocked
 thread's saved interrupt frame. This is a single-CPU fallback, not a substitute for
 a proper idle thread and synchronized wakeup semantics.
+
+
+## Receiver continuation-pin ownership
+
+A successful wake removes the receiver from the channel waiter list and clears
+its wait_channel and blocked_syscall fields. The receiver deliberately keeps
+its retained blocked_object reference until the retried IPC_RECEIVE syscall
+reacquires the channel through its capability handle. This continuation pin
+prevents a concurrent handle close from destroying the channel in that interval.
+
+The two ownership states are distinct:
+
+- **Blocked waiter:** wait_channel and blocked_object identify the same IPC
+  channel, blocked_syscall is IPC_RECEIVE, and exactly one waiter entry exists.
+- **Woken continuation:** wait_channel is null, blocked_syscall is zero, and
+  blocked_object retains the IPC channel until syscall retry or cleanup.
+
+Fatal-frame cleanup and process teardown must release the continuation pin
+without trying to cancel a waiter that no longer exists. A DEAD thread must
+never retain either state. This remains a single-CPU lifecycle contract; SMP
+scheduler and process-lifetime synchronization are separate work.
+
+
+A post-wake continuation pin is valid only while its thread is READY (queued for
+resume) or RUNNING (executing the retried receive path). A NEW thread or a
+BLOCKED/DEAD thread without a matching waiter registration cannot own this
+state; termination preflight rejects those combinations.
+
+
+The receive syscall retry must preserve the continuation-pin pointer whenever
+validation or object-reference release fails. The retry path clears
+blocked_object only after object_release succeeds; an inconsistent type,
+waiter marker, channel mismatch, or failed release remains visible to
+termination preflight and therefore cannot be silently converted into a
+reapable thread.
