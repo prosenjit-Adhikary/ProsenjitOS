@@ -421,8 +421,22 @@ resume_release="$(grep -nF 'syscall_release_ipc_resume_pin(current, resume_pin)'
     echo "IPC resume must retain and identity-check its original channel through handle reacquisition" >&2
     exit 1
 }
-grep -Fq 'current->blocked_object=0;' <<<"$ipc_receive_block" || {
-    echo "IPC resume error paths must clear the retained object slot" >&2
+resume_pin_release_helper="$(sed -n '/^static int syscall_release_ipc_resume_pin(/,/^}/p' "$SYSCALL_C")"
+[[ -n "$resume_pin_release_helper" ]] || {
+    echo "checked IPC resume-pin release helper is missing" >&2
+    exit 1
+}
+for invariant in \
+    'thread->blocked_object = 0;' \
+    'thread->blocked_object = pin;' \
+    'object_release(pin) != 0'; do
+    grep -Fq "$invariant" <<<"$resume_pin_release_helper" || {
+        echo "IPC resume-pin release helper lacks invariant: $invariant" >&2
+        exit 1
+    }
+done
+grep -Fq 'syscall_release_ipc_resume_pin(current, resume_pin)' <<<"$ipc_receive_block" || {
+    echo "IPC resume error paths do not use checked retained-pin release" >&2
     exit 1
 }
 
