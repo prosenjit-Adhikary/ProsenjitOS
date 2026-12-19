@@ -70,3 +70,11 @@ At exact code HEAD `36b41db9705a92e8c4adb7172550b8d1badcc892`, Security Architec
 - `physical_memory_init()` and `physical_memory_init_from_boot_v1()` remain boot-only initialization routines and must complete before any AP is published online. They are not runtime reinitialization APIs.
 - This closes the PMM metadata race at the primitive/API boundary; it does **not** make the VMM, per-process address spaces, global scheduler queues, process/thread registries, or TLB lifetime SMP-safe. AP startup and AP scheduling remain disabled.
 - Exact-head Build/Boot and Security workflows were queued when this note was written. Do not mark this follow-up validated until both workflows finish successfully on this exact SHA.
+
+
+### PMM host concurrency regression
+
+- `tests/boot_v1_pmm_test.c` now starts four pthread workers. Each performs 5,000 public PMM allocate/free pairs against the real PMM implementation, then verifies the free-page count returns to its pre-stress value.
+- The host fixture links with `-pthread`; `PROSENJIT_HOST_TEST` disables only privileged local IRQ instructions, not the atomic ticket-lock operations.
+- This is a host concurrency regression for PMM lock coverage, not a substitute for multi-vCPU QEMU AP execution or physical hardware testing.
+- Current code head at this update: `cb0b1fd4dc4f579bda97180bec7f2ec9c391a1ca`. Exact-head CI is required before considering this checkpoint validated.
