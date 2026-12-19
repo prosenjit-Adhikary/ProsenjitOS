@@ -62,7 +62,11 @@ static volatile uint64_t scheduler_test_worker_progress;
 /* One-shot CPL3 blocked-receive integration test, serviced by the kernel worker. */
 static struct pros_ipc_channel *scheduler_ipc_wake_channel;
 static struct pros_thread *scheduler_ipc_wake_receiver;
+static struct pros_thread *scheduler_ipc_wake_sender;
+static struct pros_thread *scheduler_ipc_wake_return_thread;
 static volatile uint8_t scheduler_ipc_wake_enabled;
+static volatile uint8_t scheduler_worker_rsp0_verified;
+extern uint64_t cpu_get_kernel_stack(void);
 static volatile uint64_t health_exception_count;
 static volatile uint64_t health_page_fault_count;
 static volatile uint64_t health_recovered_page_fault_count;
@@ -191,6 +195,20 @@ static void scheduler_test_worker_entry(void) {
         if (__atomic_load_n(&scheduler_ipc_wake_enabled, __ATOMIC_ACQUIRE) != 0u) {
             struct pros_ipc_channel *channel = scheduler_ipc_wake_channel;
             struct pros_thread *receiver = scheduler_ipc_wake_receiver;
+            struct pros_thread *sender = scheduler_ipc_wake_sender;
+            /*
+             * This code executes only after the interrupt scheduler has
+             * restored the worker's kernel IRET frame. Verify that the live
+             * thread and TSS.RSP0 now agree before it wakes the CPL3 waiter.
+             */
+            if (!sender || thread_current() != sender ||
+                cpu_get_kernel_stack() !=
+                    (uint64_t)(uintptr_t)sender->kernel_stack_base +
+                    sender->kernel_stack_size) {
+                serial_write("ProsenjitOS: ERROR worker TSS RSP0 did not follow interrupt scheduler switch\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+            __atomic_store_n(&scheduler_worker_rsp0_verified, 1u, __ATOMIC_RELEASE);
             if (channel && receiver &&
                 ipc_channel_has_waiter(channel, receiver) == PROSENJIT_IPC_OK &&
                 ipc_channel_send(channel, wake_payload,
@@ -597,6 +615,17 @@ void user_mode_test_complete(void) {
      */
     if (boot_initramfs.magic == PROS_INITRAMFS_MAGIC)
         serial_write("ProsenjitOS: CPL3 FILE_OPEN/FILE_READ/HANDLE_CLOSE test passed\n");
+    if (!scheduler_ipc_wake_return_thread ||
+        thread_current() != scheduler_ipc_wake_return_thread ||
+        thread_state(scheduler_ipc_wake_return_thread) != PROS_THREAD_RUNNING ||
+        !__atomic_load_n(&scheduler_worker_rsp0_verified, __ATOMIC_ACQUIRE) ||
+        cpu_get_kernel_stack() !=
+            (uint64_t)(uintptr_t)scheduler_ipc_wake_return_thread->kernel_stack_base +
+            scheduler_ipc_wake_return_thread->kernel_stack_size) {
+        serial_write("ProsenjitOS: ERROR CPL3 return TSS RSP0 did not follow interrupt scheduler switch\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: TSS RSP0 follows live CPL3 interrupt scheduler switches passed\n");
     serial_write("ProsenjitOS: CPL3 blocked IPC receive/wakeup/IRETQ test passed\n");
     serial_write("ProsenjitOS: CPL3 user-mode and IPC syscall test passed\n");
     vga_write("ProsenjitOS: CPL3 user mode online", 0x0F);
@@ -1582,7 +1611,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             for (;;) __asm__ volatile ("cli; hlt");
         }
         if (object_retain(&ipc_exit_channel.object) != 0) {
-            serial_write("ProsenjitOS: ERROR IPC waiter channel pin setup failed\\n");
+            serial_write("ProsenjitOS: ERROR IPC waiter channel pin setup failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
         ipc_exit_thread.blocked_object = &ipc_exit_channel.object;
@@ -1849,7 +1878,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR IPC deferred-wake test cleanup failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: IPC wait-queue block/deferred-wakeup unit test passed\\n");
+    serial_write("ProsenjitOS: IPC wait-queue block/deferred-wakeup unit test passed\n");
     serial_write("ProsenjitOS: IPC stale-frame wake deferred until USER-frame publication passed\\n");
 
     /*
@@ -3324,6 +3353,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("ProsenjitOS: CPL3 initial thread/TSS handoff passed\\n");
     scheduler_ipc_wake_channel = &user_test_channel;
     scheduler_ipc_wake_receiver = &init_thread;
+    scheduler_ipc_wake_sender = &worker_thread;
+    scheduler_ipc_wake_return_thread = &init_thread;
+    __atomic_store_n(&scheduler_worker_rsp0_verified, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&scheduler_ipc_wake_enabled, 1u, __ATOMIC_RELEASE);
     /*
      * Capture the exact privilege-entry stack selected for the first CPL3
@@ -3349,6 +3381,6 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR CPL3 RSP0 does not match owned stack top\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: entering CPL3 blocked IPC receive/wakeup test\\n");
+    serial_write("ProsenjitOS: entering CPL3 blocked IPC receive/wakeup test\n");
     enter_user_mode(elf_result.entry, elf_result.stack_top, user_test_handle);
 }
