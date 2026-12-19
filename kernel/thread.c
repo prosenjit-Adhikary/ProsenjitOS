@@ -1085,22 +1085,17 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
     if (next->interrupt_frame)
         return next->interrupt_frame;
 
-    /* First interrupt-driven run: synthesize a CPL0 iret frame. */
     /*
-     * A first-run kernel frame has only the 15-GPR prefix plus the
-     * three-qword CPL0 IRET tail. Do not reserve the CPL3-only RSP/SS words:
-     * IRETQ will not consume them for a ring-0 return.
+     * In 64-bit mode IRETQ consumes the complete five-qword return image,
+     * including SS:RSP on a same-CPL return. Keep the synthetic kernel frame
+     * below the seven-qword cooperative startup image and provide a valid
+     * kernel stack pointer explicitly; a three-qword frame faults at the
+     * stack's upper guard page while IRETQ reads the final two words.
      */
-    const size_t kernel_frame_size =
-        __builtin_offsetof(struct pros_interrupt_frame, user_rsp);
-    /*
-     * context.rsp points at the cooperative callee-saved register image
-     * (r15..rbx, return address), not at the top of an empty interrupt stack.
-     * A synthetic IRET frame must instead end exactly at the owned stack top:
-     * ring-0 IRET consumes RIP/CS/RFLAGS but does not load a new RSP.
-     */
+    const size_t kernel_frame_size = sizeof(struct pros_interrupt_frame);
+    const size_t cooperative_frame_size = 7u * sizeof(uint64_t);
     if (!thread_kernel_stack_valid(next) ||
-        next->kernel_stack_size < kernel_frame_size ||
+        next->kernel_stack_size < kernel_frame_size + cooperative_frame_size ||
         ((uint64_t)(uintptr_t)next->kernel_stack_base +
          next->kernel_stack_size) & 0xFULL) {
         next->state = PROS_THREAD_DEAD;
@@ -1112,8 +1107,8 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         (uint64_t)(uintptr_t)next->kernel_stack_base +
         next->kernel_stack_size;
     struct pros_interrupt_frame *frame =
-        (struct pros_interrupt_frame *)(uintptr_t)(first_run_stack_top -
-                                                   kernel_frame_size);
+        (struct pros_interrupt_frame *)(uintptr_t)(
+            first_run_stack_top - kernel_frame_size - cooperative_frame_size);
     frame->rax = frame->rbx = frame->rcx = frame->rdx = 0;
     frame->rsi = frame->rdi = frame->rbp = 0;
     frame->r8 = frame->r9 = frame->r10 = frame->r11 = 0;
@@ -1122,6 +1117,8 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
     frame->rip = (uint64_t)(uintptr_t)thread_start_trampoline;
     frame->cs = 0x08;
     frame->rflags = 0x202;
+    frame->user_rsp = first_run_stack_top;
+    frame->user_ss = 0u;
     next->interrupt_frame = frame;
     next->interrupt_frame_kind = PROS_INTERRUPT_FRAME_KERNEL;
     return frame;
