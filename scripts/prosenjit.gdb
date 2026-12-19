@@ -1,22 +1,34 @@
 set pagination off
 set confirm off
 set disassembly-flavor intel
+set print pretty on
+set breakpoint pending on
 file build/prosenjit.elf
 target remote 127.0.0.1:1234
 
-# High-value lifecycle boundaries for the live CPL3 scheduler/IPC path.
+# Break at the real CPL3 transition, test completion, and scheduler boundaries.
 hbreak enter_user_mode
 hbreak user_mode_test_complete
 hbreak thread_prepare_user_handoff
 hbreak thread_schedule_preempt
 
-define regs
+# Human-style fault inspection: source line, symbol, registers, instructions,
+# stack memory, and the complete call chain at the current stop.
+define diagnose
+  echo \n===== CURRENT INSTRUCTION / SOURCE =====\n
+  info symbol $rip
+  info line *$rip
+  x/16i $rip
+  echo \n===== CPU REGISTERS =====\n
   info registers
-  x/12i $rip
-  bt
+  echo \n===== STACK MEMORY =====\n
+  x/24gx $rsp
+  echo \n===== CALL STACK =====\n
+  bt full
 end
 
 define threadstate
+  echo \n===== CPL3 IPC / RSP0 STATE =====\n
   p/x scheduler_ipc_wake_receiver
   p/x scheduler_ipc_wake_sender
   p/x scheduler_ipc_wake_return_thread
@@ -25,4 +37,4 @@ define threadstate
   p/x $cr3
 end
 
-echo \nGDB connected. Use 'continue', then 'regs' at a breakpoint.\n
+echo \nGDB connected. Run 'continue'; at each breakpoint run 'diagnose' and 'threadstate'.\n
