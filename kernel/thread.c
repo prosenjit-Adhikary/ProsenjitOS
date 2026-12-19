@@ -863,8 +863,9 @@ static int thread_interrupt_frame_valid(
 /*
  * A saved frame must be backed by the thread that owns it. CPL3 frames live
  * in the thread's dedicated storage; CPL0 frames remain on its guarded
- * supervisor stack. The active entry frame is checked separately before it
- * is captured, because it has not yet become the thread's saved frame.
+ * supervisor stack. Every 64-bit IRETQ frame is five qwords beyond the GPR
+ * prefix, including same-CPL returns. The active entry frame is checked
+ * separately before it is captured, because it is not yet a saved frame.
  */
 static int thread_saved_interrupt_frame_valid(
     const struct pros_thread *thread) {
@@ -886,10 +887,12 @@ static int thread_saved_interrupt_frame_valid(
         uint64_t base = (uint64_t)(uintptr_t)thread->kernel_stack_base;
         uint64_t top = base + thread->kernel_stack_size;
         uint64_t address = (uint64_t)(uintptr_t)thread->interrupt_frame;
-        const uint64_t frame_size =
-            __builtin_offsetof(struct pros_interrupt_frame, user_rsp);
+        const uint64_t frame_size = sizeof(struct pros_interrupt_frame);
         if ((address & 7u) != 0u || address < base || address > top ||
-            frame_size > top - address)
+            frame_size > top - address ||
+            thread->interrupt_frame->user_rsp < base ||
+            thread->interrupt_frame->user_rsp > top ||
+            thread->interrupt_frame->user_ss != 0x10u)
             return 0;
         return thread_interrupt_frame_valid(
             thread->interrupt_frame, PROS_INTERRUPT_FRAME_KERNEL);
@@ -907,11 +910,13 @@ static int thread_active_interrupt_frame_valid(
     uint64_t base = (uint64_t)(uintptr_t)thread->kernel_stack_base;
     uint64_t top = base + thread->kernel_stack_size;
     uint64_t address = (uint64_t)(uintptr_t)frame;
-    uint64_t frame_size = frame_kind == PROS_INTERRUPT_FRAME_USER
-        ? sizeof(struct pros_interrupt_frame)
-        : __builtin_offsetof(struct pros_interrupt_frame, user_rsp);
+    uint64_t frame_size = sizeof(struct pros_interrupt_frame);
     if ((address & 7u) != 0u || address < base || address > top ||
         frame_size > top - address)
+        return 0;
+    if (frame_kind == PROS_INTERRUPT_FRAME_KERNEL &&
+        (frame->user_rsp < base || frame->user_rsp > top ||
+         frame->user_ss != 0x10u))
         return 0;
     return thread_interrupt_frame_valid(frame, frame_kind);
 }
@@ -1154,12 +1159,10 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
 
     /* First interrupt-driven run: synthesize a CPL0 iret frame. */
     /*
-     * A same-CPL CPL0 IRETQ consumes only RIP, CS and RFLAGS. Reserve exactly
-     * the 15-GPR prefix plus those three qwords; the five-qword tail belongs
-     * only to a CPL3 return and is stored in the per-thread user frame.
+     * In 64-bit mode IRETQ always consumes five qwords: RIP, CS, RFLAGS,
+     * RSP and SS, even for a same-CPL return. Reserve the complete frame.
      */
-    const size_t kernel_frame_size =
-        __builtin_offsetof(struct pros_interrupt_frame, user_rsp);
+    const size_t kernel_frame_size = sizeof(struct pros_interrupt_frame);
     /*
      * context.rsp points at the cooperative callee-saved register image
      * (r15..rbx, return address), not at the top of an empty interrupt stack.
@@ -1188,6 +1191,8 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
     frame->rip = (uint64_t)(uintptr_t)thread_start_trampoline;
     frame->cs = 0x08;
     frame->rflags = 0x202;
+    frame->user_rsp = first_run_stack_top;
+    frame->user_ss = 0x10u;
     next->interrupt_frame = frame;
     next->interrupt_frame_kind = PROS_INTERRUPT_FRAME_KERNEL;
     return frame;
