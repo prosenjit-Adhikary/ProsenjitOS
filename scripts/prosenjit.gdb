@@ -8,7 +8,7 @@ target remote 127.0.0.1:1234
 hbreak enter_user_mode
 hbreak user_mode_test_complete
 hbreak thread_prepare_user_handoff
-hbreak thread_schedule_interrupt
+hbreak thread_schedule_preempt
 
 define regs
   info registers
