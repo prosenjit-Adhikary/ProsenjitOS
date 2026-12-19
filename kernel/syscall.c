@@ -73,6 +73,24 @@ static int syscall_release_ipc_resume_pin(struct pros_thread *thread,
     return 0;
 }
 
+/*
+ * EALREADY means the channel already contains a message, so no waiter edge
+ * was published. Transfer the retained channel reference back to the receive
+ * loop and clear only the matching continuation metadata.
+ */
+static int syscall_take_ipc_retry_pin(struct pros_thread *thread,
+                                     struct pros_object **object) {
+    if (!thread || !object || *object || !thread->blocked_object ||
+        thread->blocked_object->type != PROS_OBJECT_IPC ||
+        thread->wait_channel ||
+        thread->blocked_syscall != PROSENJIT_SYS_IPC_RECEIVE)
+        return -1;
+    *object = thread->blocked_object;
+    thread->blocked_object = 0;
+    thread->blocked_syscall = 0u;
+    return 0;
+}
+
 #define PROS_SYSCALL_FILE_READ_MAX 4096u
 
 #define PROS_SYSCALL_INPUT_READ_MAX PROSENJIT_INPUT_READ_MAX
@@ -555,7 +573,10 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
                     current->blocked_object=object; object=0;
                     int wait_rc=ipc_channel_wait((struct pros_ipc_channel *)current->blocked_object,current);
                     if (wait_rc==PROSENJIT_IPC_EALREADY) {
-                        object=current->blocked_object; current->blocked_object=0; current->blocked_syscall=0; continue;
+                        if (syscall_take_ipc_retry_pin(current, &object) != 0) {
+                            registers[0]=PROSENJIT_SYSCALL_EPERM; return;
+                        }
+                        continue;
                     }
                     if (wait_rc!=PROSENJIT_IPC_OK) {
                         current->blocked_syscall=0;
@@ -656,6 +677,35 @@ int syscall_selftest(struct pros_process *process) {
         resume_pin_probe.blocked_object != &resume_pin_object ||
         __atomic_load_n(&resume_pin_object.refcount, __ATOMIC_ACQUIRE) != 1u)
         return -10;
+
+    /*
+     * EALREADY has no registered waiter: reclaim the retained channel pin
+     * and clear only the matching retry metadata before receiving again.
+     */
+    struct pros_thread retry_pin_probe = {0};
+    struct pros_object retry_pin_object;
+    struct pros_object *retry_pin_out = 0;
+    object_init(&retry_pin_object, PROS_OBJECT_IPC);
+    retry_pin_probe.blocked_object = &retry_pin_object;
+    retry_pin_probe.blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
+    if (syscall_take_ipc_retry_pin(&retry_pin_probe, &retry_pin_out) != 0 ||
+        retry_pin_out != &retry_pin_object ||
+        retry_pin_probe.blocked_object != 0 ||
+        retry_pin_probe.blocked_syscall != 0u ||
+        retry_pin_probe.wait_channel != 0)
+        return -12;
+
+    /* A malformed waiter edge must remain intact and fail closed. */
+    retry_pin_out = 0;
+    retry_pin_probe.blocked_object = &retry_pin_object;
+    retry_pin_probe.blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
+    retry_pin_probe.wait_channel = &retry_pin_probe;
+    if (syscall_take_ipc_retry_pin(&retry_pin_probe, &retry_pin_out) == 0 ||
+        retry_pin_out != 0 ||
+        retry_pin_probe.blocked_object != &retry_pin_object ||
+        retry_pin_probe.blocked_syscall != PROSENJIT_SYS_IPC_RECEIVE ||
+        retry_pin_probe.wait_channel != &retry_pin_probe)
+        return -12;
 
     /*
      * Exercise the FILE ABI's fail-closed argument boundaries without
