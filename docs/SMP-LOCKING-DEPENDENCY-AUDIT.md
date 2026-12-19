@@ -108,3 +108,9 @@ At exact code HEAD `36b41db9705a92e8c4adb7172550b8d1badcc892`, Security Architec
 - A reserved slot remains marked allocated while its pages are mapped or reclaimed, so another allocator cannot reuse its virtual range during those operations.
 - This change protects only stack-slot reservation metadata. It does not protect thread registry membership, run-queue links/state, thread object lifetime, or remote CPU use of a stack. Reaping remains BSP-only until a scheduler/lifetime protocol proves no other CPU can execute or reference the thread.
 - Exact-head Build/Boot and Security workflows must pass on this source head before this follow-up is considered validated. No AP startup or AP scheduling is enabled.
+
+## Current PR head verification trigger (2026-12-20)
+
+- Current branch head: `b719c567f5dd2f8adb547e4345caf51325ece897`; the stack-slot implementation is in its parent source commit `3165ff8ec1d299a5869c33e35429b4e26ef95b7d`.
+- The first CI attempts for the source commit were cancelled when this audit follow-up was pushed. Re-run Build/Boot and Security on the updated branch head; do not treat the cancelled attempts as validation.
+- The implementation remains deliberately narrow: only stack-slot bitmap reservation is cross-CPU serialized. Global run queue, thread/process registry, thread object lifetime, AP startup, active-CPU tracking, and remote TLB shootdown remain incomplete and AP scheduling stays disabled.
