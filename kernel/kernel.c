@@ -67,6 +67,8 @@ static struct pros_thread *scheduler_ipc_wake_return_thread;
 static volatile uint8_t scheduler_ipc_wake_enabled;
 static volatile uint8_t scheduler_worker_rsp0_verified;
 extern uint64_t cpu_get_kernel_stack(void);
+/* Used by the early scheduler worker before the serial implementation. */
+static void serial_write(const char *text);
 static volatile uint64_t health_exception_count;
 static volatile uint64_t health_page_fault_count;
 static volatile uint64_t health_recovered_page_fault_count;
