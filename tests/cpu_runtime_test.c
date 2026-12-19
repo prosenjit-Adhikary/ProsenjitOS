@@ -84,6 +84,9 @@ int main(void)
         CHECK(pros_cpu_runtime_find_apic_id(&runtime, 2u, &index) ==
               PROS_CPU_RUNTIME_EINVAL);
         CHECK(index == UINT32_MAX);
+        CHECK(pros_cpu_runtime_state(&runtime, 0u) == UINT32_MAX);
+        CHECK(pros_cpu_runtime_online_count(&runtime) == 0u);
+        CHECK(pros_cpu_runtime_begin_start(&runtime, 0u) == PROS_CPU_RUNTIME_EINVAL);
         runtime.topology.bsp_index = saved_bsp_index;
     }
     CHECK(pros_cpu_runtime_state(&runtime, topology.count) == UINT32_MAX);
