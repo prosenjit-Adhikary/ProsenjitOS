@@ -1413,6 +1413,34 @@ int thread_kernel_selftest(void) {
     /* Reject owner/process mismatches before they can enter the run queue. */
     struct pros_process *saved_process = process_current();
     if (!saved_process) return -4;
+
+    /*
+     * A process quarantine must stop a currently-running user thread even
+     * when the run queue has no successor. The scheduler records this stop
+     * separately so an explicit quarantine clear can restore the thread.
+     */
+    uint32_t saved_quarantine = saved_process->quarantined;
+    saved_process->quarantined = 1u;
+    probe.owner_kind = PROS_THREAD_OWNER_PROCESS;
+    probe.process = saved_process;
+    probe.state = PROS_THREAD_RUNNING;
+    probe.wait_channel = 0;
+    probe.blocked_object = 0;
+    probe.blocked_syscall = 0u;
+    probe.quarantine_stopped = 0u;
+    int quarantine_parks =
+        thread_interrupt_should_park_without_successor(&probe);
+    uint32_t quarantine_state = thread_ineligible_state(&probe);
+    int quarantine_recorded = probe.quarantine_stopped == 1u;
+    saved_process->quarantined = saved_quarantine;
+    probe.owner_kind = PROS_THREAD_OWNER_KERNEL;
+    probe.process = 0;
+    probe.state = PROS_THREAD_NEW;
+    probe.quarantine_stopped = 0u;
+    if (!quarantine_parks || quarantine_state != PROS_THREAD_BLOCKED ||
+        !quarantine_recorded)
+        return -4;
+
     if (thread_user_launch_frame_selftest(saved_process) != 0) return -50;
     probe.process = saved_process;
     if (thread_process_runnable(&probe)) return -4;
