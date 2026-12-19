@@ -30,11 +30,10 @@ struct pros_cpu_context {
     uint64_t rflags;
 };
 
-/* Shared assembly prefix: 15 GPRs followed by the 64-bit IRETQ tail.
- * In long mode IRETQ always consumes five qwords: RIP, CS, RFLAGS, RSP, SS,
- * including same-privilege CPL0 returns. The last two fields therefore carry
- * the interrupted stack for either CPL; their names are retained for ABI
- * compatibility with the existing CPL3 validation code.
+/* Shared assembly prefix: 15 GPRs followed by the maximum 64-bit IRETQ tail.
+ * Same-privilege CPL0 IRETQ consumes RIP/CS/RFLAGS (three qwords); a CPL3
+ * privilege return additionally consumes RSP/SS (five qwords total). The
+ * final two fields are therefore populated and consumed only for CPL3 frames.
  * Timer IRQ synthetic vector/error words are before this pointer, not in it.
  */
 struct pros_interrupt_frame {
