@@ -60,12 +60,12 @@ static int cpio_init_trust_quarantine_selftest(struct pros_vfs_mount *mount)
         goto cleanup;
 
     /*
-     * The default QEMU fixture binds the correct image digest to an unknown
-     * key. The host fixture suite separately validates missing, malformed,
-     * and digest-mismatched manifests; this runtime assertion exercises the
-     * actual admission/quarantine path for the archive mounted in this boot.
-     * Forged positive caller metadata must never prevent quarantine, and the
-     * ELF entry/stack must remain unpublished.
+     * Every QEMU archive variant reaches this real pros_init_load() path:
+     * unknown key, missing manifest, malformed manifest, or digest mismatch.
+     * Each must be rejected and quarantined even when caller metadata claims
+     * a clean, signed, locally trusted image. The test process must not gain
+     * a user entry or stack. This tests negative admission only; it does not
+     * launch the bootstrap /init or prove a production trust anchor.
      */
     if (pros_init_load(mount, &process, &spoofed_metadata, &result) !=
             PROS_INIT_ESECURITY ||
