@@ -281,15 +281,26 @@ jobs:
         if: steps.changes.outputs.kernel_build == 'true'
         run: |
           set -euo pipefail
-          readelf -S build/prosenjit.elf | grep -Eq '\.debug_info'
-          for symbol in enter_user_mode user_mode_test_complete thread_prepare_user_handoff thread_schedule_preempt; do
-            if ! nm -a build/prosenjit.elf | awk -v wanted="$symbol" '$NF == wanted { found = 1 } END { exit !found }'; then
-              echo "::error::Missing GDB breakpoint symbol: $symbol"
-              nm -a build/prosenjit.elf | awk 'NF >= 3 { print $NF }' | sort -u | grep -E '^(enter_user_mode|user_mode_test_complete|thread_prepare_user_handoff|thread_schedule_preempt)
+          readelf -SW build/prosenjit.elf | grep -Eq '[[:space:]]\.debug_info[[:space:]]'
+          required_symbols=(
+            enter_user_mode
+            user_mode_test_complete
+            thread_prepare_user_handoff
+            thread_schedule_preempt
+          )
+          defined_symbols="$(nm -a --defined-only build/prosenjit.elf)"
+          for symbol in "${required_symbols[@]}"; do
+            if ! awk -v wanted="$symbol" '$NF == wanted { found = 1 } END { exit !found }' <<<"$defined_symbols"; then
+              echo "::error::Missing defined GDB breakpoint symbol: $symbol"
+              echo "Available related defined symbols:"
+              awk 'NF >= 3 { print $NF }' <<<"$defined_symbols" | sort -u | grep -E '^(enter_user_mode|user_mode_test_complete|thread_prepare_user_handoff|thread_schedule_preempt)$' || true
+              exit 1
+            fi
+          done
           bash -n scripts/debug_qemu_gdb.sh
           test -s scripts/prosenjit.gdb
           echo "DWARF debug information and all configured GDB breakpoint symbols verified."
-
+ 
       - name: Diagnose ProsenjitFS block-init call/return path
         if: steps.changes.outputs.fs_diag == 'true'
         run: |
