@@ -56,6 +56,17 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Validate GitHub Actions workflow YAML syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          ruby -ryaml -e '
+            Dir.glob(".github/workflows/*.{yml,yaml}").sort.each do |path|
+              YAML.parse_file(path)
+              puts "Workflow YAML syntax valid: #{path}"
+            end
+          '
+
       - name: Validate security architecture contract
         shell: bash
         run: |
