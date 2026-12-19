@@ -4,6 +4,7 @@
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import time
 
 
@@ -36,60 +37,75 @@ def run_qemu_until_markers(
     command: list[str], *, serial_log: Path, markers: tuple[str, ...],
     timeout_seconds: float = 15.0,
 ) -> tuple[subprocess.CompletedProcess, str]:
-    """Stop QEMU as soon as the complete boot assertion set is visible."""
-    process = subprocess.Popen(
-        command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-    )
-    deadline = time.monotonic() + timeout_seconds
-    serial = ""
-    try:
-        while time.monotonic() < deadline:
-            if serial_log.is_file():
-                serial = serial_log.read_text(
-                    encoding="utf-8", errors="replace",
-                )
-                if all(marker in serial for marker in markers):
-                    process.terminate()
-                    try:
-                        output, _ = process.communicate(timeout=2)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        output, _ = process.communicate()
+    """Stop QEMU only after this invocation has emitted every required marker."""
+    # Never let output from a previous invocation satisfy this boot's checks.
+    serial_log.parent.mkdir(parents=True, exist_ok=True)
+    serial_log.unlink(missing_ok=True)
+
+    # A file-backed capture avoids blocking QEMU if its diagnostic stdout fills
+    # an unread PIPE while the serial assertions are being polled.
+    with tempfile.TemporaryFile(mode="w+t", encoding="utf-8") as qemu_output:
+        process = subprocess.Popen(
+            command, stdout=qemu_output, stderr=subprocess.STDOUT, text=True,
+        )
+        deadline = time.monotonic() + timeout_seconds
+
+        def captured_output() -> str:
+            qemu_output.flush()
+            qemu_output.seek(0)
+            return qemu_output.read()
+
+        def stop_process() -> None:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+
+        try:
+            while time.monotonic() < deadline:
+                # Require a file created by this QEMU process, not a stale log.
+                if serial_log.is_file():
+                    serial = serial_log.read_text(
+                        encoding="utf-8", errors="replace",
+                    )
+                    if all(marker in serial for marker in markers):
+                        stop_process()
+                        return (
+                            subprocess.CompletedProcess(
+                                command, process.returncode, captured_output(),
+                            ),
+                            serial,
+                        )
+
+                if process.poll() is not None:
+                    process.wait()
+                    serial = (
+                        serial_log.read_text(encoding="utf-8", errors="replace")
+                        if serial_log.is_file() else ""
+                    )
                     return (
                         subprocess.CompletedProcess(
-                            command, process.returncode, output,
+                            command, process.returncode, captured_output(),
                         ),
                         serial,
                     )
-            if process.poll() is not None:
-                output, _ = process.communicate()
-                serial = (
-                    serial_log.read_text(encoding="utf-8", errors="replace")
-                    if serial_log.is_file() else ""
-                )
-                return (
-                    subprocess.CompletedProcess(
-                        command, process.returncode, output,
-                    ),
-                    serial,
-                )
-            time.sleep(0.05)
+                time.sleep(0.05)
 
-        process.kill()
-        output, _ = process.communicate()
-        serial = (
-            serial_log.read_text(encoding="utf-8", errors="replace")
-            if serial_log.is_file() else ""
-        )
-        raise RuntimeError(
-            f"QEMU did not reach all boot markers within "
-            f"{timeout_seconds:.1f}s; serial tail:\n{serial[-12000:]}\n"
-            f"QEMU output:\n{output[-4000:]}"
-        )
-    finally:
-        if process.poll() is None:
-            process.kill()
-            process.communicate()
+            stop_process()
+            serial = (
+                serial_log.read_text(encoding="utf-8", errors="replace")
+                if serial_log.is_file() else ""
+            )
+            raise RuntimeError(
+                f"QEMU did not reach all boot markers within "
+                f"{timeout_seconds:.1f}s; serial tail:\\n{serial[-12000:]}\\n"
+                f"QEMU output:\\n{captured_output()[-4000:]}"
+            )
+        finally:
+            stop_process()
 
 
 def main() -> int:
