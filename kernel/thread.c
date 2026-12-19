@@ -845,16 +845,75 @@ static int thread_interrupt_frame_valid(
     enum pros_interrupt_frame_kind frame_kind) {
     if (!frame) return 0;
     if (frame_kind == PROS_INTERRUPT_FRAME_KERNEL)
-        return frame->cs == 0x08u;
+        return frame->cs == 0x08u &&
+               (frame->rflags & 0x2u) != 0u &&
+               (frame->rflags & ((3ULL << 12) | (1ULL << 14) |
+                                 (1ULL << 17))) == 0u;
     if (frame_kind == PROS_INTERRUPT_FRAME_USER)
         return frame->cs == 0x1Bu &&
                frame->user_ss == 0x23u &&
                frame->user_rsp != 0u &&
                frame->user_rsp < 0x0000800000000000ULL &&
+               (frame->user_rsp & 0xFULL) == 0u &&
                (frame->rflags & 0x2u) != 0u &&
                (frame->rflags & ((3ULL << 12) | (1ULL << 14) |
                                  (1ULL << 17))) == 0u;
     return 0;
+}
+
+/*
+ * A saved frame must be backed by the thread that owns it. CPL3 frames live
+ * in the thread's dedicated storage; CPL0 frames remain on its guarded
+ * supervisor stack. The active entry frame is checked separately before it
+ * is captured, because it has not yet become the thread's saved frame.
+ */
+static int thread_saved_interrupt_frame_valid(
+    const struct pros_thread *thread) {
+    if (!thread) return 0;
+    if (!thread->interrupt_frame)
+        return thread->interrupt_frame_kind == PROS_INTERRUPT_FRAME_NONE;
+
+    if (!thread_interrupt_frame_valid(
+            thread->interrupt_frame,
+            (enum pros_interrupt_frame_kind)thread->interrupt_frame_kind))
+        return 0;
+
+    if (thread->interrupt_frame_kind == PROS_INTERRUPT_FRAME_USER)
+        return thread->owner_kind == PROS_THREAD_OWNER_PROCESS &&
+               thread->process != 0 &&
+               thread->interrupt_frame ==
+                   &thread->user_interrupt_frame_storage;
+
+    if (thread->interrupt_frame_kind == PROS_INTERRUPT_FRAME_KERNEL) {
+        if (!thread_kernel_stack_valid(thread))
+            return 0;
+        uint64_t base = (uint64_t)(uintptr_t)thread->kernel_stack_base;
+        uint64_t top = base + thread->kernel_stack_size;
+        uint64_t address = (uint64_t)(uintptr_t)thread->interrupt_frame;
+        const uint64_t frame_size =
+            __builtin_offsetof(struct pros_interrupt_frame, user_rsp);
+        return (address & 7u) == 0u && address >= base &&
+               address <= top && frame_size <= top - address;
+    }
+    return 0;
+}
+
+static int thread_active_interrupt_frame_valid(
+    const struct pros_thread *thread,
+    const struct pros_interrupt_frame *frame,
+    enum pros_interrupt_frame_kind frame_kind) {
+    if (!thread || !thread_kernel_stack_valid(thread) ||
+        !thread_interrupt_frame_valid(frame, frame_kind))
+        return 0;
+
+    uint64_t base = (uint64_t)(uintptr_t)thread->kernel_stack_base;
+    uint64_t top = base + thread->kernel_stack_size;
+    uint64_t address = (uint64_t)(uintptr_t)frame;
+    uint64_t frame_size = frame_kind == PROS_INTERRUPT_FRAME_USER
+        ? sizeof(struct pros_interrupt_frame)
+        : __builtin_offsetof(struct pros_interrupt_frame, user_rsp);
+    return (address & 7u) == 0u && address >= base &&
+           address <= top && frame_size <= top - address;
 }
 
 /*
@@ -917,8 +976,14 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
     struct pros_thread *prev = current_thread;
     if (!current_frame) return current_frame;
 
-    /* The selector privilege level must agree with the entry stub's tag. */
-    if (!thread_interrupt_frame_valid(current_frame, frame_kind)) {
+    /*
+     * The selector privilege level must agree with the entry stub's tag, and
+     * a live thread's transient entry frame must lie wholly on its own
+     * supervisor stack before any fields are read or copied.
+     */
+    if (!thread_interrupt_frame_valid(current_frame, frame_kind) ||
+        (prev && !thread_active_interrupt_frame_valid(
+            prev, current_frame, frame_kind))) {
         /*
          * Never IRET through a frame whose kind/selectors disagree. Returning
          * it unchanged would turn a failed validation into an unsafe resume.
@@ -1006,12 +1071,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         }
         if (next->state != PROS_THREAD_DEAD &&
             next->state != PROS_THREAD_BLOCKED &&
-            ((next->interrupt_frame &&
-              !thread_interrupt_frame_valid(
-                  next->interrupt_frame,
-                  (enum pros_interrupt_frame_kind)next->interrupt_frame_kind)) ||
-             (!next->interrupt_frame &&
-              next->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE))) {
+            !thread_saved_interrupt_frame_valid(next)) {
             /* Never restore a stale/mistagged frame belonging to another ABI. */
             (void)thread_cancel_wait_ownership(next);
             next->interrupt_frame = 0;
@@ -1087,12 +1147,12 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
 
     /* First interrupt-driven run: synthesize a CPL0 iret frame. */
     /*
-     * In 64-bit mode IRETQ always consumes the complete five-qword tail,
-     * including RSP and SS even when returning to CPL0. Keep all five slots
-     * inside the mapped stack; ending after RFLAGS would make IRETQ read the
-     * unmapped guard page.
+     * A same-CPL CPL0 IRETQ consumes only RIP, CS and RFLAGS. Reserve exactly
+     * the 15-GPR prefix plus those three qwords; the five-qword tail belongs
+     * only to a CPL3 return and is stored in the per-thread user frame.
      */
-    const size_t kernel_frame_size = sizeof(struct pros_interrupt_frame);
+    const size_t kernel_frame_size =
+        __builtin_offsetof(struct pros_interrupt_frame, user_rsp);
     /*
      * context.rsp points at the cooperative callee-saved register image
      * (r15..rbx, return address), not at the top of an empty interrupt stack.
@@ -1121,8 +1181,6 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
     frame->rip = (uint64_t)(uintptr_t)thread_start_trampoline;
     frame->cs = 0x08;
     frame->rflags = 0x202;
-    frame->user_rsp = first_run_stack_top;
-    frame->user_ss = 0x10;
     next->interrupt_frame = frame;
     next->interrupt_frame_kind = PROS_INTERRUPT_FRAME_KERNEL;
     return frame;
@@ -1221,9 +1279,7 @@ int thread_wake(struct pros_thread *thread) {
 
     if (thread->blocked_syscall != 0 &&
         (thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
-         thread->interrupt_frame != &thread->user_interrupt_frame_storage ||
-         !thread_interrupt_frame_valid(
-             thread->interrupt_frame, PROS_INTERRUPT_FRAME_USER) ||
+         !thread_saved_interrupt_frame_valid(thread) ||
          thread->interrupt_frame->rip < 2u))
         return -1;
 
