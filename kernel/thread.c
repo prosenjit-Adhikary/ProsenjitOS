@@ -1202,6 +1202,7 @@ int thread_wake(struct pros_thread *thread) {
 
     if (thread->blocked_syscall != 0 &&
         (thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
+         thread->interrupt_frame != &thread->user_interrupt_frame_storage ||
          !thread_interrupt_frame_valid(
              thread->interrupt_frame, PROS_INTERRUPT_FRAME_USER) ||
          thread->interrupt_frame->rip < 2u))
@@ -1513,15 +1514,16 @@ int thread_kernel_selftest(void) {
         probe.interrupt_frame != 0)
         return -6;
     wake_frame = (struct pros_interrupt_frame){0};
-    probe.interrupt_frame = &wake_frame;
-    probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
     wake_frame.rip = 0x1002u;
     wake_frame.cs = 0x1Bu;
     wake_frame.rflags = 0x202u;
     wake_frame.user_rsp = 0x70000000u;
     wake_frame.user_ss = 0x23u;
     wake_frame.rax = 0xDEADBEEFu;
-    probe.next = &probe; /* Force thread_enqueue() to reject this attempt. */
+
+    /* Reject a plausible but non-owned frame (for example a shared IST slot). */
+    probe.interrupt_frame = &wake_frame;
+    probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
     if (thread_wake(&probe) == 0 ||
         probe.state != PROS_THREAD_BLOCKED ||
         probe.blocked_syscall != 0x55u ||
@@ -1529,12 +1531,24 @@ int thread_kernel_selftest(void) {
         wake_frame.rip != 0x1002u ||
         probe.wait_channel != &probe)
         return -6;
+
+    /* Only the thread-owned stable CPL3 frame may be repaired and published. */
+    probe.user_interrupt_frame_storage = wake_frame;
+    probe.interrupt_frame = &probe.user_interrupt_frame_storage;
+    probe.next = &probe; /* Force thread_enqueue() to reject this attempt. */
+    if (thread_wake(&probe) == 0 ||
+        probe.state != PROS_THREAD_BLOCKED ||
+        probe.blocked_syscall != 0x55u ||
+        probe.user_interrupt_frame_storage.rax != 0xDEADBEEFu ||
+        probe.user_interrupt_frame_storage.rip != 0x1002u ||
+        probe.wait_channel != &probe)
+        return -6;
     probe.next = 0;
     if (thread_wake(&probe) != 0 ||
         probe.state != PROS_THREAD_READY ||
         probe.blocked_syscall != 0 ||
-        wake_frame.rax != 0x55u ||
-        wake_frame.rip != 0x1000u ||
+        probe.user_interrupt_frame_storage.rax != 0x55u ||
+        probe.user_interrupt_frame_storage.rip != 0x1000u ||
         probe.wait_channel != 0 ||
         !thread_is_queued(&probe) ||
         thread_remove_queued(&probe) != 0)
