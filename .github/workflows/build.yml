@@ -359,6 +359,16 @@ jobs:
           echo "===== QEMU exception diagnostics (tail) ====="
           tail -n 200 build/qemu-debug.log || true
 
+          if [[ -f build/prosenjit.elf ]]; then
+            fault_rip="$(grep -F \"exception RIP =\" build/qemu-serial.log | tail -n 1 | sed -E \"s/.*0x([0-9A-Fa-f]+).*/\\1/\")"
+            if [[ -n "$fault_rip" ]]; then
+              echo "===== Faulting kernel instruction symbol/source ====="
+              addr2line -e build/prosenjit.elf -f -C "0x${fault_rip}" || true
+              fault_addr=$((16#${fault_rip}))
+              objdump -d -Mintel --start-address="$((fault_addr - 32))" --stop-address="$((fault_addr + 48))" build/prosenjit.elf || true
+            fi
+          fi
+
           require_log() {
             local marker="$1"
             if ! grep -Fq "$marker" build/qemu-serial.log; then
