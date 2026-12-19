@@ -101,8 +101,8 @@ def run_qemu_until_markers(
             )
             raise RuntimeError(
                 f"QEMU did not reach all boot markers within "
-                f"{timeout_seconds:.1f}s; serial tail:\\n{serial[-12000:]}\\n"
-                f"QEMU output:\\n{captured_output()[-4000:]}"
+                f"{timeout_seconds:.1f}s; serial tail:\n{serial[-12000:]}\n"
+                f"QEMU output:\n{captured_output()[-4000:]}"
             )
         finally:
             stop_process()
@@ -163,7 +163,7 @@ def main() -> int:
         )
         if qemu.returncode not in (0, -15):
             raise RuntimeError(
-                f"{variant} QEMU exited unexpectedly ({qemu.returncode}):\\n"
+                f"{variant} QEMU exited unexpectedly ({qemu.returncode}):\n"
                 f"{qemu.stdout[-12000:]}"
             )
         if not serial_log.is_file():
@@ -172,9 +172,9 @@ def main() -> int:
         for marker in required_markers:
             if marker not in serial:
                 raise RuntimeError(
-                    f"{variant} QEMU boot missed required marker: {marker}\\n"
-                    f"Serial tail:\\n{serial[-12000:]}\\n"
-                    f"QEMU output:\\n{qemu.stdout[-4000:]}"
+                    f"{variant} QEMU boot missed required marker: {marker}\n"
+                    f"Serial tail:\n{serial[-12000:]}\n"
+                    f"QEMU output:\n{qemu.stdout[-4000:]}"
                 )
 
         print(
