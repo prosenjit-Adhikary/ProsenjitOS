@@ -96,6 +96,14 @@ int main(void)
         CHECK(pros_cpu_runtime_online_count(&runtime) == 0u);
         CHECK(pros_cpu_runtime_begin_start(&runtime, 0u) == PROS_CPU_RUNTIME_EINVAL);
         runtime.topology.bsp_index = saved_bsp_index;
+
+        /* An in-range but incorrect BSP index must not permit stopping the
+         * real BSP or expose any state from a corrupted topology. */
+        runtime.topology.bsp_index = 0u;
+        CHECK(pros_cpu_runtime_state(&runtime, 1u) == UINT32_MAX);
+        CHECK(pros_cpu_runtime_online_count(&runtime) == 0u);
+        CHECK(pros_cpu_runtime_begin_stop(&runtime, 1u) == PROS_CPU_RUNTIME_EINVAL);
+        runtime.topology.bsp_index = saved_bsp_index;
     }
     CHECK(pros_cpu_runtime_state(&runtime, topology.count) == UINT32_MAX);
     CHECK(pros_cpu_runtime_state(NULL, 0u) == UINT32_MAX);
