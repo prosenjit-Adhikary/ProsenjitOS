@@ -1,15 +1,13 @@
 #include "memory.h"
 #include "abi/boot.h"
-#include "include/irq_state.h"
+#include "include/ticket_lock.h"
 
-/* Host-side PMM fixtures cannot execute privileged CLI/STI instructions. */
-#ifdef PROSENJIT_HOST_TEST
-static inline uint64_t memory_irq_save_disable(void) { return 0u; }
-static inline void memory_irq_restore(uint64_t flags) { (void)flags; }
-#else
-#define memory_irq_save_disable() pros_irq_save_disable()
-#define memory_irq_restore(flags) pros_irq_restore(flags)
-#endif
+/*
+ * All public PMM metadata operations share this cross-CPU lock. Lock order:
+ * paging_lock -> pmm_lock is permitted; PMM internals never call paging APIs.
+ * Keep physical_memory_init* boot-only, before any AP is published online.
+ */
+static struct pros_ticket_lock pmm_lock = PROS_TICKET_LOCK_INITIALIZER;
 
 #define MULTIBOOT2_TAG_END 0u
 #define MULTIBOOT2_TAG_MMAP 6u
@@ -421,83 +419,82 @@ static uint64_t physical_memory_failed_allocations_impl(void) {
 
 
 /*
- * PMM metadata is shared mutable state. Until a cross-CPU allocator lock is
- * implemented, these guards only prevent same-CPU interrupt reentrancy;
- * AP startup remains disabled and these are not SMP locks.
+ * PMM metadata is shared mutable state. The ticket lock serializes callers
+ * across CPUs and masks local interrupts while held, preventing same-CPU
+ * interrupt re-entry. Do not call paging while holding pmm_lock.
  */
 uint64_t physical_page_alloc(void) {
-    uint64_t flags = memory_irq_save_disable();
+    uint64_t irq = pros_ticket_lock_acquire(&pmm_lock);
     uint64_t result = physical_page_alloc_impl();
-    memory_irq_restore(flags);
+    pros_ticket_lock_release(&pmm_lock, irq);
     return result;
 }
 
 uint64_t physical_page_alloc_contiguous(uint64_t page_count,
                                         uint64_t alignment_pages) {
-    uint64_t flags = memory_irq_save_disable();
+    uint64_t irq = pros_ticket_lock_acquire(&pmm_lock);
     uint64_t result = physical_page_alloc_contiguous_impl(page_count,
                                                           alignment_pages);
-    memory_irq_restore(flags);
+    pros_ticket_lock_release(&pmm_lock, irq);
     return result;
 }
 
 int physical_page_free_contiguous(uint64_t physical_address,
                                   uint64_t page_count) {
-    uint64_t flags = memory_irq_save_disable();
+    uint64_t irq = pros_ticket_lock_acquire(&pmm_lock);
     int result = physical_page_free_contiguous_impl(physical_address,
                                                     page_count);
-    memory_irq_restore(flags);
+    pros_ticket_lock_release(&pmm_lock, irq);
     return result;
 }
 
 uint64_t physical_page_alloc_user(void) {
-    uint64_t flags = memory_irq_save_disable();
+    uint64_t irq = pros_ticket_lock_acquire(&pmm_lock);
     uint64_t result = physical_page_alloc_user_impl();
-    memory_irq_restore(flags);
+    pros_ticket_lock_release(&pmm_lock, irq);
     return result;
 }
 
 int physical_page_is_allocated(uint64_t physical_address) {
-    uint64_t flags = memory_irq_save_disable();
+    uint64_t irq = pros_ticket_lock_acquire(&pmm_lock);
     int result = physical_page_is_allocated_impl(physical_address);
-    memory_irq_restore(flags);
+    pros_ticket_lock_release(&pmm_lock, irq);
     return result;
 }
 
 int physical_page_is_user_mappable(uint64_t physical_address) {
-    uint64_t flags = memory_irq_save_disable();
+    uint64_t irq = pros_ticket_lock_acquire(&pmm_lock);
     int result = physical_page_is_user_mappable_impl(physical_address);
-    memory_irq_restore(flags);
+    pros_ticket_lock_release(&pmm_lock, irq);
     return result;
 }
 
 void physical_page_free(uint64_t physical_address) {
-    uint64_t flags = memory_irq_save_disable();
+    uint64_t irq = pros_ticket_lock_acquire(&pmm_lock);
     physical_page_free_impl(physical_address);
-    memory_irq_restore(flags);
+    pros_ticket_lock_release(&pmm_lock, irq);
 }
 
 uint64_t physical_memory_total_pages(void) {
-    uint64_t flags = memory_irq_save_disable();
+    uint64_t irq = pros_ticket_lock_acquire(&pmm_lock);
     uint64_t result = physical_memory_total_pages_impl();
-    memory_irq_restore(flags);
+    pros_ticket_lock_release(&pmm_lock, irq);
     return result;
 }
 
 uint64_t physical_memory_free_pages(void) {
-    uint64_t flags = memory_irq_save_disable();
+    uint64_t irq = pros_ticket_lock_acquire(&pmm_lock);
     uint64_t result = physical_memory_free_pages_impl();
-    memory_irq_restore(flags);
+    pros_ticket_lock_release(&pmm_lock, irq);
     return result;
 }
 
 uint64_t physical_memory_failed_allocations(void) {
-    uint64_t flags = memory_irq_save_disable();
+    uint64_t irq = pros_ticket_lock_acquire(&pmm_lock);
     uint64_t result = physical_memory_failed_allocations_impl();
-    memory_irq_restore(flags);
+    pros_ticket_lock_release(&pmm_lock, irq);
     return result;
 }
-
 
 int physical_memory_selftest(void) {
     uint64_t before = free_pages;
