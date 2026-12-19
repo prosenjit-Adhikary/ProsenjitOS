@@ -5,10 +5,10 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD="$ROOT/build"
 MODE="${1:-iso}"
 IMAGE="${2:-}"
-PORT="${3:-1234}"
+PORT=1234
 
 if [[ ! "$PORT" =~ ^[0-9]+$ ]] || (( PORT < 1024 || PORT > 65535 )); then
-    echo "Usage: $0 [iso|native] [image-path] [gdb-port]" >&2
+    echo "Usage: $0 [iso|native] [image-path]" >&2
     exit 2
 fi
 if [[ ! -s "$BUILD/prosenjit.elf" ]]; then
@@ -37,7 +37,7 @@ case "$MODE" in
         echo "  gdb -q -x scripts/prosenjit.gdb"
         exec qemu-system-x86_64 -m 1536M \
             -drive "format=raw,file=$IMAGE,if=ide" \
-            -display none -serial stdio -debugcon stdio \
+            -display none -serial stdio -debugcon "file:$BUILD/native-gdb-debugcon.log" \
             -global isa-debugcon.iobase=0xe9 -no-reboot -no-shutdown \
             -S -gdb "tcp:127.0.0.1:$PORT"
         ;;
