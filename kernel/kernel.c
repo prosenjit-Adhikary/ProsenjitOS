@@ -1686,13 +1686,21 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
      * continuation ownership edge rather than accepting a bare syscall tag.
      */
     init_thread.blocked_object = &ipc_wait_test.object;
-    if (thread_current() != &init_thread ||
-        ipc_channel_wait(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_OK ||
+    uint64_t ipc_wait_flags_before = 0u, ipc_wait_flags_after = 0u;
+    if (thread_current() != &init_thread) {
+        serial_write("ProsenjitOS: ERROR IPC wait-block current-thread setup failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    __asm__ volatile ("pushfq; popq %0" : "=r"(ipc_wait_flags_before) :: "memory");
+    int ipc_wait_rc = ipc_channel_wait(&ipc_wait_test, &init_thread);
+    __asm__ volatile ("pushfq; popq %0" : "=r"(ipc_wait_flags_after) :: "memory");
+    if (ipc_wait_rc != PROSENJIT_IPC_OK ||
+        ((ipc_wait_flags_before ^ ipc_wait_flags_after) & (1ull << 9)) != 0u ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED ||
         init_thread.wait_channel != &ipc_wait_test ||
         init_thread.blocked_object != &ipc_wait_test.object ||
         __atomic_load_n(&ipc_wait_test.object.refcount, __ATOMIC_ACQUIRE) < 2u) {
-        serial_write("ProsenjitOS: ERROR IPC wait-block regression failed\n");
+        serial_write("ProsenjitOS: ERROR IPC wait-block/IF-preservation regression failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
