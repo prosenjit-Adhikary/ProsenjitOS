@@ -12,6 +12,7 @@ hbreak user_mode_exit_trampoline
 hbreak user_mode_test_complete
 hbreak thread_prepare_user_handoff
 hbreak thread_schedule_preempt
+hbreak ipc_channel_wake_one
 
 # Human-style fault inspection: source line, symbol, registers, instructions,
 # stack memory, and the complete call chain at the current stop.
@@ -30,6 +31,8 @@ end
 
 define threadstate
   echo \n===== CPL3 IPC / RSP0 STATE =====\n
+  p/x scheduler_ipc_wake_channel
+  p/x scheduler_ipc_wake_enabled
   p/x scheduler_ipc_wake_receiver
   p/x scheduler_ipc_wake_sender
   p/x scheduler_ipc_wake_return_thread
