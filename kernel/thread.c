@@ -1162,7 +1162,12 @@ int thread_resume_quarantined_process(struct pros_process *process) {
          thread = thread->registry_next) {
         if (thread->process != process || !thread->quarantine_stopped)
             continue;
+        /* thread_enqueue() accepts only non-BLOCKED candidates. Publish
+         * READY while interrupts remain disabled, then enqueue atomically
+         * with respect to this single-CPU scheduler. */
+        thread->state = PROS_THREAD_READY;
         if (thread_enqueue(thread) != 0) {
+            thread->state = PROS_THREAD_BLOCKED;
             /* Roll back every queue insertion from this attempt. */
             for (struct pros_thread *undo = thread_registry; undo;
                  undo = undo->registry_next) {
