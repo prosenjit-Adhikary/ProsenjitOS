@@ -2115,6 +2115,25 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("ProsenjitOS: interrupt-frame scheduler save/restore test passed\n");
     serial_write("ProsenjitOS: TSS RSP0 follows interrupt-frame scheduler switches passed\n");
 
+    /*
+     * The synthetic frame above is test-owned stack data, not a resumable
+     * context for worker_thread. Restore the real first-run state so the
+     * interrupt scheduler synthesizes its CPL0 IRET frame from context.rsp.
+     */
+    worker_thread.interrupt_frame = 0;
+    worker_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    uint64_t worker_stack_begin =
+        (uint64_t)(uintptr_t)worker_thread.kernel_stack_base;
+    uint64_t worker_stack_end = worker_stack_begin + worker_thread.kernel_stack_size;
+    if (worker_thread.interrupt_frame ||
+        worker_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE ||
+        worker_thread.context.rsp < worker_stack_begin ||
+        worker_thread.context.rsp >= worker_stack_end ||
+        worker_thread.context.rip != worker_thread.entry) {
+        serial_write("ProsenjitOS: ERROR synthetic scheduler frame leaked into worker runtime\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
     /* A failed CR3/address-space switch must not leave the still-executing
      * thread marked READY and linked in the run queue. Keep each call
      * separately bracketed so a boot hang identifies the exact operation. */
