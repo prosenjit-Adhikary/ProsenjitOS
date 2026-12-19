@@ -437,6 +437,7 @@ jobs:
           require_log "ProsenjitOS: CPL3 FILE_OPEN/FILE_READ/HANDLE_CLOSE test passed"
           require_log "ProsenjitOS: CPL3 user-mode and IPC syscall test passed"
           require_log "ProsenjitOS: CPL3 blocked IPC receive/wakeup/IRETQ test passed"
+          require_log "ProsenjitOS: CPL3 blocked IPC receive/wakeup/IRETQ test passed"
           require_log "ProsenjitOS: high-memory user-page allocation/mapping passed"
 
       - name: Boot-test initramfs archive fixture variants in QEMU
