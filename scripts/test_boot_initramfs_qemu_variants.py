@@ -83,8 +83,8 @@ def run_qemu_until_markers(
         )
         raise RuntimeError(
             f"QEMU did not reach all boot markers within "
-            f"{timeout_seconds:.1f}s; serial tail:\\n{serial[-12000:]}\\n"
-            f"QEMU output:\\n{output[-4000:]}"
+            f"{timeout_seconds:.1f}s; serial tail:\n{serial[-12000:]}\n"
+            f"QEMU output:\n{output[-4000:]}"
         )
     finally:
         if process.poll() is None:
