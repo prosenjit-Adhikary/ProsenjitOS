@@ -1833,7 +1833,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         init_thread.user_interrupt_frame_storage.user_ss != 0x23 ||
         ipc_wait_test.waiter_count != 0 ||
         ipc_channel_count(&ipc_wait_test) != 1 ||
-        init_thread.blocked_object != &ipc_wait_test.object) {
+        init_thread.blocked_object != &ipc_wait_test.object ||
+        thread_schedule() != 0 ||
+        thread_current() != &worker_thread ||
+        thread_schedule() != 0 ||
+        thread_current() != &init_thread ||
+        thread_state(&init_thread) != PROS_THREAD_RUNNING) {
         serial_write("ProsenjitOS: ERROR IPC deferred wake after USER-frame publication failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
