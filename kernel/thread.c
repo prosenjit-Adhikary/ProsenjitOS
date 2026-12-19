@@ -1496,11 +1496,25 @@ int thread_kernel_selftest(void) {
     probe.owner_kind = PROS_THREAD_OWNER_PROCESS;
     probe.process = saved_process;
     probe.state = PROS_THREAD_BLOCKED;
-    probe.interrupt_frame = &wake_frame;
-    probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
+    probe.interrupt_frame = 0;
+    probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     probe.wait_channel = &probe;
     probe.blocked_syscall = 0x55u;
+    /*
+     * Deterministic early-sender window: the waiter is registered but its
+     * fresh syscall frame has not yet been copied from the shared IST stack.
+     * Wake must fail without consuming the waiter or mutating continuation
+     * metadata; the interrupt scheduler retries after frame publication.
+     */
+    if (thread_wake(&probe) == 0 ||
+        probe.state != PROS_THREAD_BLOCKED ||
+        probe.blocked_syscall != 0x55u ||
+        probe.wait_channel != &probe ||
+        probe.interrupt_frame != 0)
+        return -6;
     wake_frame = (struct pros_interrupt_frame){0};
+    probe.interrupt_frame = &wake_frame;
+    probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
     wake_frame.rip = 0x1002u;
     wake_frame.cs = 0x1Bu;
     wake_frame.rflags = 0x202u;
