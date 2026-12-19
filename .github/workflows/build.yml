@@ -385,7 +385,7 @@ jobs:
           require_log "ProsenjitOS: initramfs read-only VFS root mount and file/directory I/O passed"
           require_log "ProsenjitOS: TSS RSP0 setter validation passed"
           require_log "ProsenjitOS: TSS RSP0 follows cooperative scheduler switches passed"
-          require_log "ProsenjitOS: TSS RSP0 follows interrupt-frame scheduler switches passed"
+          require_log "ProsenjitOS: TSS RSP0 follows live CPL3 interrupt scheduler switches passed"
           require_log "ProsenjitOS: physical memory deep invariant self-test passed"
           require_log "ProsenjitOS: page allocation/free test passed"
           require_log "ProsenjitOS: paging deep invariant self-test passed"
