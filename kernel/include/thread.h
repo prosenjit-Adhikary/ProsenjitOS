@@ -106,6 +106,8 @@ struct pros_thread *thread_dequeue(void);
 int thread_remove_queued(struct pros_thread *thread);
 struct pros_thread *thread_current(void);
 int thread_schedule(void);
+/* Atomically publish TSS/process/current-thread state for the first CPL3 IRETQ. */
+int thread_prepare_user_handoff(struct pros_thread *next);
 int thread_schedule_preempt(void);
 int thread_block(void *wait_channel);
 int thread_wake(struct pros_thread *thread);
