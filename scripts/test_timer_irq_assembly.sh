@@ -238,6 +238,11 @@ for invariant in \
     'thread_capture_interrupt_frame(' \
     'destination[i] = source[i]' \
     'return &thread->user_interrupt_frame_storage' \
+    'const uint64_t frame_size = sizeof(struct pros_interrupt_frame);' \
+    'uint64_t frame_size = sizeof(struct pros_interrupt_frame);' \
+    'const size_t kernel_frame_size = sizeof(struct pros_interrupt_frame);' \
+    'frame->user_rsp = first_run_stack_top;' \
+    'frame->user_ss = 0x10u;' \
     'thread->interrupt_frame->rip = original_rip - 2u' \
     'thread->interrupt_frame->rax = blocked_syscall' \
     'thread->interrupt_frame->rip = original_rip' \
