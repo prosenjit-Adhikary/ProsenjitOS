@@ -438,7 +438,7 @@ jobs:
           require_log "ProsenjitOS: CPL3 user-mode and IPC syscall test passed"
           require_log "ProsenjitOS: high-memory user-page allocation/mapping passed"
 
-      - name: Boot-test initramfs trust-chain fixture variants in QEMU
+      - name: Boot-test initramfs archive fixture variants in QEMU
         if: steps.changes.outputs.iso_boot == 'true'
         run: |
           python3 scripts/test_boot_initramfs_qemu_variants.py
