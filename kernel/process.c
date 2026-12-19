@@ -719,6 +719,30 @@ int process_selftest(void)
         return -3;
     if (process_create(&parent, &child, 1002u, PROS_SECURITY_LIMITED) != 0)
         return -4;
+
+    /*
+     * A BLOCK decision prefers process termination. The parent has a live
+     * child, so process_exit() must refuse; enforcement must then quarantine
+     * only the parent and leave the child's lifecycle untouched.
+     */
+    {
+        const struct pros_security_event block_event = {
+            .pid = parent.pid,
+            .timestamp = 1u,
+            .type = PROS_SECURITY_EVENT_PROCESS_INJECTION,
+            .severity = 1u
+        };
+        struct pros_security_monitor_state block_state;
+        if (pros_security_monitor_enforce(&parent, &block_event,
+                                          &block_state) !=
+                PROS_SECURITY_MONITOR_QUARANTINE ||
+            block_state.action != PROS_SECURITY_MONITOR_BLOCK ||
+            !parent.quarantined ||
+            process_state(&parent) != PROS_PROCESS_BLOCKED ||
+            child.quarantined ||
+            process_state(&child) != PROS_PROCESS_READY)
+            return -41;
+    }
     struct pros_process *lookup_pin = process_lookup_retain(child.pid);
     if (lookup_pin != &child ||
         __atomic_load_n(&child.object.refcount, __ATOMIC_ACQUIRE) != 2u) {
