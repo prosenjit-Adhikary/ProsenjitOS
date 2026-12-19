@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host-side structural tests for initramfs trust-chain fixtures."""
+"""Host-side structural tests for initramfs archive fixtures."""
 
 import hashlib
 import struct
@@ -48,8 +48,8 @@ def main() -> int:
                 )
 
     print(
-        "Initramfs trust-chain fixture tests passed "
-        "(unknown key, missing manifest, malformed manifest, digest mismatch)."
+        "Initramfs archive fixture structure tests passed "
+        "(unknown key metadata, missing manifest, malformed manifest, digest mismatch)."
     )
     return 0
 
