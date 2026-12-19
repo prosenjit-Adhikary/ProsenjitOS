@@ -1374,6 +1374,18 @@ static void thread_kernel_selftest_entry(void) { }
 
 int thread_kernel_selftest(void) {
     static struct pros_thread probe;
+
+    /*
+     * No-successor policy: a NULL current thread is the bootstrap idle
+     * interrupt frame and may return unchanged; a present but non-runnable
+     * predecessor must instead park on the bootstrap stack. Keep the NULL
+     * case explicit so future helper changes cannot accidentally classify
+     * the idle frame as a blocked process thread.
+     */
+    if (thread_interrupt_should_park_without_successor(0) ||
+        thread_interrupt_should_park_after_switch_failure(0) ||
+        thread_can_resume_interrupted(0))
+        return -1;
     if (probe.registry_next || probe.kernel_stack_base) return -1;
     if (thread_init_kernel(&probe, UINT64_MAX,
                            (uint64_t)(uintptr_t)thread_kernel_selftest_entry) != 0)
