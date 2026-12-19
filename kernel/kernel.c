@@ -1687,6 +1687,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
      * message arrival, then verify the interrupt scheduler retries the wake
      * only after publishing the fresh CPL3 syscall frame.
      */
+    serial_write("ProsenjitOS: IPC wait-queue regression stage 1 begin\n");
     struct pros_ipc_channel ipc_wait_test;
     scheduler_init_frame.rax = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
     scheduler_init_frame.rip = 0x1002;
@@ -1697,11 +1698,13 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     init_thread.interrupt_frame = 0;
     init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     init_thread.blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
+    serial_write("ProsenjitOS: IPC wait-queue regression stage 2 before channel init\n");
     if (ipc_channel_init(&ipc_wait_test) != PROSENJIT_IPC_OK ||
         object_retain(&ipc_wait_test.object) != 0) {
         serial_write("ProsenjitOS: ERROR IPC wait-block ownership setup failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    serial_write("ProsenjitOS: IPC wait-queue regression stage 3 channel initialized\n");
     /*
      * Match syscall_dispatch(): an IPC receiver pins its channel before
      * registering the waiter, so thread_block() can validate the complete
@@ -1714,7 +1717,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     __asm__ volatile ("pushfq; popq %0" : "=r"(ipc_wait_flags_before) :: "memory");
+    serial_write("ProsenjitOS: IPC wait-queue regression stage 4 before ipc_channel_wait\n");
     int ipc_wait_rc = ipc_channel_wait(&ipc_wait_test, &init_thread);
+    serial_write("ProsenjitOS: IPC wait-queue regression stage 5 after ipc_channel_wait\n");
     __asm__ volatile ("pushfq; popq %0" : "=r"(ipc_wait_flags_after) :: "memory");
     if (ipc_wait_rc != PROSENJIT_IPC_OK ||
         ((ipc_wait_flags_before ^ ipc_wait_flags_after) & (1ull << 9)) != 0u ||
@@ -1794,6 +1799,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR IPC early-wakeup scheduler retry regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    serial_write("ProsenjitOS: IPC wait-queue regression stage 6 scheduler retry passed\n");
     serial_write("ProsenjitOS: IPC wait-queue block/wakeup test passed\n");
     serial_write("ProsenjitOS: IPC early-wakeup stale-frame retry regression passed\\n");
 
