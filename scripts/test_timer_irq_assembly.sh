@@ -306,10 +306,9 @@ for invariant in \
     'handle_acquire(&process->handles,handle,PROSENJIT_CAP_READ,PROS_OBJECT_IPC,&object,0)' \
     'current->blocked_object=object' \
     'ipc_channel_wait((struct pros_ipc_channel *)current->blocked_object,current)' \
-    'object=current->blocked_object' \
+    'syscall_take_ipc_retry_pin(current, &object)' \
     'struct pros_object *resume_pin = current ? current->blocked_object : 0' \
     'resume_pin != object' \
-    'current->blocked_object=0' \
     'syscall_release_ipc_resume_pin(current, resume_pin)'; do
     grep -Fq "$invariant" <<<"$ipc_receive_block" || {
         echo "missing IPC object lifetime invariant: $invariant" >&2
@@ -319,7 +318,7 @@ done
 awk '
     /current->blocked_object=object/ { pin_publish = NR }
     /ipc_channel_wait\(/ { wait_register = NR }
-    /object=current->blocked_object/ { pin_reclaim = NR; reclaim_count++ }
+    /syscall_take_ipc_retry_pin\(current, &object\)/ { pin_reclaim = NR; reclaim_count++ }
     /current->blocked_object=0/ { clear_count++ }
     END {
         if (!pin_publish || !wait_register || !pin_reclaim || reclaim_count < 1 ||
@@ -329,6 +328,29 @@ awk '
         }
     }
 ' <<<"$ipc_receive_block" || exit 1
+
+# EALREADY retry must validate and transfer the exact retained IPC pin.
+retry_pin_helper="$(sed -n '/^static int syscall_take_ipc_retry_pin(/,/^}/p' "$SYSCALL_C")"
+[[ -n "$retry_pin_helper" ]] || {
+    echo "checked IPC EALREADY retry-pin helper is missing" >&2
+    exit 1
+}
+for invariant in \
+    'thread->blocked_object->type != PROS_OBJECT_IPC' \
+    'thread->wait_channel' \
+    'thread->blocked_syscall != PROSENJIT_SYS_IPC_RECEIVE' \
+    '*object = thread->blocked_object' \
+    'thread->blocked_object = 0' \
+    'thread->blocked_syscall = 0u'; do
+    grep -Fq "$invariant" <<<"$retry_pin_helper" || {
+        echo "IPC EALREADY retry helper lacks invariant: $invariant" >&2
+        exit 1
+    }
+done
+grep -Fq 'syscall_take_ipc_retry_pin(&retry_pin_probe, &retry_pin_out)' "$SYSCALL_C" || {
+    echo "syscall selftest does not exercise EALREADY retry-pin transfer" >&2
+    exit 1
+}
 
 # A resumed receive keeps its old object pin through capability lookup, then
 # verifies that the handle still resolves to that exact object before dropping
