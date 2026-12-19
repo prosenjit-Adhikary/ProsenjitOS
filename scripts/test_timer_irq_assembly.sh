@@ -103,8 +103,8 @@ grep -Fq 'je .timer_no_switch' <<<"$isr" || {
 }
 
 # The switched-frame restore path must not skip the IRQ vector/error pair:
-# saved thread frames start at RAX; a same-CPL CPL0 IRETQ consumes the
-# three-word RIP/CS/RFLAGS tail. Only a privilege transition consumes RSP/SS.
+# saved thread frames start at RAX; 64-bit IRETQ always consumes the five-word
+# RIP/CS/RFLAGS/RSP/SS tail, including same-CPL returns.
 switched_block="$(sed -n '/^\.timer_restore_switched:/,/^%macro ISR_NO_ERROR/p' <<<"$isr")"
 [[ -n "$switched_block" ]] || {
     echo "switched-frame restore block not found" >&2
