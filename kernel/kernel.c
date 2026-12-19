@@ -3287,6 +3287,30 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     scheduler_ipc_wake_channel = &user_test_channel;
     scheduler_ipc_wake_receiver = &init_thread;
     __atomic_store_n(&scheduler_ipc_wake_enabled, 1u, __ATOMIC_RELEASE);
-    serial_write("ProsenjitOS: entering CPL3 blocked IPC receive/wakeup test\n");
+    /*
+     * Capture the exact privilege-entry stack selected for the first CPL3
+     * transition. The QEMU fault showed IRETQ reading beyond the mapped stack;
+     * this makes the TSS value and owned mapping boundary explicit in serial
+     * output before user execution begins.
+     */
+    uint64_t expected_rsp0 =
+        (uint64_t)(uintptr_t)init_thread.kernel_stack_base +
+        init_thread.kernel_stack_size;
+    uint64_t active_rsp0 = cpu_get_kernel_stack();
+    serial_write("ProsenjitOS: CPL3 RSP0 expected=");
+    serial_hex64(expected_rsp0);
+    serial_write(" active=");
+    serial_hex64(active_rsp0);
+    serial_write(" stack_base=");
+    serial_hex64((uint64_t)(uintptr_t)init_thread.kernel_stack_base);
+    serial_write(" size=");
+    serial_hex64(init_thread.kernel_stack_size);
+    serial_write("\\n");
+    if (active_rsp0 != expected_rsp0 ||
+        (expected_rsp0 & 0xFULL) != 0u) {
+        serial_write("ProsenjitOS: ERROR CPL3 RSP0 does not match owned stack top\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: entering CPL3 blocked IPC receive/wakeup test\\n");
     enter_user_mode(elf_result.entry, elf_result.stack_top, user_test_handle);
 }
