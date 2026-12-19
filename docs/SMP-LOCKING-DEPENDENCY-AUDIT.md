@@ -1,8 +1,8 @@
 # SMP Locking Dependency Audit
 
-**Status:** Source audit only. No SMP lock primitive or multicore execution is claimed.
+**Status:** Source audit plus incremental SMP-lock implementation. No AP startup or multicore runtime correctness is claimed.
 **Audited branch:** `feat/smp-ticket-lock-foundation-20261214`
-**Audited code HEAD:** `36b41db9705a92e8c4adb7172550b8d1badcc892`
+**Audited code HEAD:** `401ad197961abe922a7dc74746b7fb2faf6e27e1`
 **Related PR:** [#790](https://github.com/prosenjit-Adhikary/ProsenjitOS/pull/790)
 
 ## Verified current baseline
@@ -18,7 +18,7 @@
 - Thread initialization inserts into a global registry and allocates from a global stack-slot bitmap. Reaping removes registry nodes and releases stack mappings/pages. These lifecycle paths must be included in any scheduler/registry synchronization design, not just timer scheduling.
 - `kernel/memory.c` protects every public PMM allocation/free, contiguous-range, user-page classification, allocation-state, and statistics operation with a dedicated fair `pros_ticket_lock`. This serializes PMM bitmap/counter metadata across CPUs when all callers use the public API. The user-page allocate-and-classify operation remains one protected transaction. Host tests define `PROSENJIT_HOST_TEST` only to suppress privileged CLI/STI instructions; the atomic ticket lock remains active. `physical_memory_init*()` is boot-only and must finish before AP publication. The PMM lock order is one-way: `paging_lock -> pmm_lock`; PMM internals never call paging APIs.
 - `kernel/paging.c` now serializes all public runtime kernel-page-table walks and mutations with `paging_lock`, a fair ticket lock that disables local maskable interrupts while waiting/holding. Map, unmap, region map/rollback, translation, and query paths use locked public wrappers and non-recursive internal helpers. `alloc_table()` may enter PMM while this lock is held, establishing the documented `paging_lock -> pmm_lock` nesting. This serializes the shared kernel page-table memory structures across CPUs, but it does not solve remote TLB coherence: `invlpg` and CR3 writes affect only the calling CPU, and no cross-CPU shootdown/acknowledgement protocol or address-space generation tracking exists. The region map/unmap helpers are atomic against other callers using the public API. `paging_unmap_page()` still does not reclaim empty PT/PD/PDPT pages, and rollback may leave empty intermediate tables allocated. Do not add table-page reclamation until exclusive ownership and remote TLB quiescence are guaranteed.
-- `kernel/address_space.c` has a separate per-process page-table path with no address-space lock. User map/unmap and the `owned_pages` list can be mutated concurrently without serialization. User unmap reclaims empty PT/PD/PDPT levels after only a local `invlpg`; on SMP that reclamation is unsafe until every CPU that could have loaded the address space has invalidated or stopped using it. `address_space_destroy()` checks only the executing CPU's CR3 before freeing user tables and owned leaf pages; it cannot prove that another CPU does not still run that address space. `address_space_switch()` writes only the local CR3 and there is no active-CPU mask, generation counter, shootdown request/ack, or deferred-free queue. Therefore neither the existing user-table reclamation nor address-space destruction may be treated as SMP-safe. Process migration/AP scheduling must remain disabled until address-space active-CPU ownership and TLB quiescence are implemented.
+- `kernel/address_space.c` now has a per-address-space `pros_ticket_lock`. User map/unmap, owned-page list updates, translation, range validation, and local CR3 switch are serialized through public API wrappers. `address_space_destroy()` takes the same lock, rejects the locally active CR3, publishes `root=NULL` and detaches the owned-page list before releasing the lock, then reclaims detached tables/pages; callers waiting on the lock therefore see an empty space rather than reclaimed page-table memory. This closes concurrent API mutation/query and local switch-vs-destroy races when all callers use these APIs and the address-space object itself remains alive. The lock is not an active-CPU residency protocol: destroy still checks only the executing CPU's CR3, unmap uses local `invlpg`, and there is no active-CPU mask, generation counter, remote shootdown request/ack, or deferred-free queue. APs must remain offline and process migration/AP scheduling prohibited until those mechanisms exist. Direct writes to page-table entries outside the API (the current self-test has one deliberate corruption case) must remain test-only or be brought under the same lock.
 - Interrupt entry stubs execute `cli`, which disables maskable interrupts only on the executing CPU. It does not serialize another CPU.
 - `kernel/paging.c::alloc_table()` calls the physical allocator while `paging_lock` is held. The current lock order is `paging_lock -> pmm_lock`; PMM code must never call paging while holding `pmm_lock`, or a lock-order cycle/deadlock would result.
 - Thread stack creation composes PMM allocation and kernel page mapping; stack release composes unmap and PMM free. These operations currently rely on the single-CPU execution model. The new PMM wrappers prevent local interrupt reentrancy but do not make the PMM SMP-safe.
@@ -42,8 +42,8 @@ The inspected single-CPU IPC path does **not** support the earlier hypothetical 
 2. Per-CPU current-thread/current-process ownership is now in place as an initial boundary. It is not a scheduler design by itself: define run-queue ownership, migration rules, process lifetime/current-owner checks, and transition atomicity before AP scheduling.
 3. Define atomic waiter registration, BLOCKED transition, wakeup, cancellation, and thread lifetime rules. Establish channel-lock/scheduler-lock ordering. No scheduler lock may be held across a context switch.
 4. Include thread registry, process registry/current-process state, thread exit/reap, kernel bootstrap/idle, and stack-slot allocation in the synchronization and ownership model.
-5. Add a real cross-CPU PMM lock/ownership protocol for bitmap/counter updates, including allocation/free/user-page bookkeeping and rollback. Local IRQ guards are only a single-CPU reentrancy boundary.
-6. Make kernel page-table mutation SMP-safe and implement cross-CPU TLB invalidation with acknowledgement before remote address-space reuse or physical-page reclamation.
+5. PMM public metadata operations now use a dedicated ticket lock. Preserve the one-way `paging_lock -> pmm_lock` order and keep initialization boot-only.
+6. Kernel VMM and per-address-space API mutations now use ticket locks. The remaining memory-safety gate is active-CPU address-space residency tracking plus cross-CPU TLB invalidation/acknowledgement before remote address-space reuse or physical-page reclamation.
 7. Audit all lock nesting across IPC, scheduler, registries, PMM, VMM, PCI configuration, and provider gates. Define failure/rollback behavior before converting existing locks.
 8. Only after these gates pass may AP scheduler participation be enabled. AP online publication must follow installation of that CPU's private descriptor, stack, interrupt, and local state.
 
@@ -78,3 +78,14 @@ At exact code HEAD `36b41db9705a92e8c4adb7172550b8d1badcc892`, Security Architec
 - The host fixture links with `-pthread`; `PROSENJIT_HOST_TEST` disables only privileged local IRQ instructions, not the atomic ticket-lock operations.
 - This is a host concurrency regression for PMM lock coverage, not a substitute for multi-vCPU QEMU AP execution or physical hardware testing.
 - Current code head at this update: `cb0b1fd4dc4f579bda97180bec7f2ec9c391a1ca`. Exact-head CI is required before considering this checkpoint validated.
+
+
+## Per-address-space lock follow-up (2026-12-20)
+
+- Exact code head: `401ad197961abe922a7dc74746b7fb2faf6e27e1`.
+- Added a per-address-space ticket lock to the address-space object.
+- Locked user map/unmap, owned-page bookkeeping, translation, range validation, and local address-space switch APIs.
+- Destruction now takes the same lock, checks the local CR3 while switch operations are excluded, publishes `root=NULL` and detaches owned-page metadata before releasing the lock, then reclaims the detached page tables and owned leaf pages. New API entrants fail closed after observing the empty root.
+- The lock does not prove remote CPU non-residency. The current local CR3 check and local `invlpg` are insufficient for remote CPUs; AP startup and process migration remain disabled pending active-CPU masks, TLB shootdown/acknowledgement, and deferred reclamation.
+- The address-space object itself must remain alive until all API callers have returned. Direct page-table writes bypass the lock and are not permitted in runtime paths.
+- Exact-head Build/Boot and Security CI were queued after this change. Do not mark this checkpoint validated until both pass on this exact SHA.
