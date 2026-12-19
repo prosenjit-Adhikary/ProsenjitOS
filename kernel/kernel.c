@@ -62,6 +62,10 @@ static struct pros_interrupt_frame scheduler_worker_frame;
 
 static volatile uint64_t scheduler_test_init_progress;
 static volatile uint64_t scheduler_test_worker_progress;
+/* One-shot CPL3 blocked-receive integration test, serviced by the kernel worker. */
+static struct pros_ipc_channel *scheduler_ipc_wake_channel;
+static struct pros_thread *scheduler_ipc_wake_receiver;
+static volatile uint8_t scheduler_ipc_wake_enabled;
 static volatile uint64_t health_exception_count;
 static volatile uint64_t health_page_fault_count;
 static volatile uint64_t health_recovered_page_fault_count;
@@ -179,7 +183,24 @@ static void scheduler_test_init_entry(void) {
 }
 
 static void scheduler_test_worker_entry(void) {
+    static const uint8_t wake_payload[] = { 'B', 'L', 'K' };
     for (;;) {
+        /*
+         * The CPL3 test enables this only immediately before entering user
+         * mode. Do not send until the receiver is actually registered: this
+         * forces syscall_dispatch() to block and the interrupt scheduler to
+         * publish its per-thread USER frame before the worker wakes it.
+         */
+        if (__atomic_load_n(&scheduler_ipc_wake_enabled, __ATOMIC_ACQUIRE) != 0u) {
+            struct pros_ipc_channel *channel = scheduler_ipc_wake_channel;
+            struct pros_thread *receiver = scheduler_ipc_wake_receiver;
+            if (channel && receiver &&
+                ipc_channel_has_waiter(channel, receiver) == PROSENJIT_IPC_OK &&
+                ipc_channel_send(channel, wake_payload,
+                                 (uint32_t)sizeof(wake_payload)) == PROSENJIT_IPC_OK) {
+                __atomic_store_n(&scheduler_ipc_wake_enabled, 0u, __ATOMIC_RELEASE);
+            }
+        }
         ++scheduler_test_worker_progress;
         __asm__ volatile ("pause");
     }
@@ -3229,6 +3250,19 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR final user process/address-space switch failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: entering CPL3 user-mode syscall test\n");
+    /*
+     * Arm the existing worker as a real IPC sender. The user test performs
+     * IPC_RECEIVE before any send; the worker waits for its waiter registration,
+     * sends the payload, and is timer-preempted back to the saved CPL3 frame.
+     */
+    if (thread_state(&worker_thread) != PROS_THREAD_READY ||
+        !thread_has_runnable()) {
+        serial_write("ProsenjitOS: ERROR CPL3 IPC wake worker is not queued/runnable\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    scheduler_ipc_wake_channel = &user_test_channel;
+    scheduler_ipc_wake_receiver = &init_thread;
+    __atomic_store_n(&scheduler_ipc_wake_enabled, 1u, __ATOMIC_RELEASE);
+    serial_write("ProsenjitOS: entering CPL3 blocked IPC receive/wakeup test\n");
     enter_user_mode(elf_result.entry, elf_result.stack_top, user_test_handle);
 }
