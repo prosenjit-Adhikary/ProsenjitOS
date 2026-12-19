@@ -24,4 +24,13 @@ for seconds in "${timeout_values[@]}"; do
   fi
 done
 
-echo "QEMU boot timeout policy test passed (ISO and native BIOS each have at least 30 seconds)."
+
+# A clean QEMU boot has no "exception RIP" record. With set -euo pipefail,
+# the optional diagnostic grep must not abort the boot test when no exception
+# was recorded; it should simply leave fault_rip empty and continue milestones.
+grep -Fq "grep -F 'exception RIP =' build/qemu-serial.log | tail -n 1 | sed -E 's/.*0x([0-9A-Fa-f]+).*/\\1/' || true" "$workflow_file" || {
+  echo "::error::Optional QEMU fault-RIP diagnostic is not safe when no exception is present"
+  exit 1
+}
+
+echo "QEMU boot timeout and clean-boot diagnostic policy tests passed."
