@@ -408,8 +408,8 @@ grep -Fq 'if (wait_rc==PROSENJIT_IPC_EALREADY)' <<<"$ipc_receive_block" || {
     echo "IPC retry path does not handle a message arriving before waiter registration" >&2
     exit 1
 }
-grep -Fq 'object=current->blocked_object; current->blocked_object=0; current->blocked_syscall=0; continue;' <<<"$ipc_receive_block" || {
-    echo "IPC early-message retry does not transfer the retained pin back to the local receive reference" >&2
+grep -Fq 'syscall_take_ipc_retry_pin(current, &object)' <<<"$ipc_receive_block" || {
+    echo "IPC early-message retry does not transfer the retained pin back through the checked helper" >&2
     exit 1
 }
 resume_lookup="$(grep -nF 'struct pros_object *resume_pin = current ? current->blocked_object : 0' <<<"$ipc_receive_block" | cut -d: -f1)"
