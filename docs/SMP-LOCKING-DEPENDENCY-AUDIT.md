@@ -2,7 +2,7 @@
 
 **Status:** Source audit plus incremental SMP-lock implementation. No AP startup or multicore runtime correctness is claimed.
 **Audited branch:** `feat/smp-ticket-lock-foundation-20261214`
-**Audited code HEAD:** `5651f2399dfd4ff33195822c02e162da51ebb0ad`
+**Audited code HEAD:** `c6997b7f85147b738eac18936b78bb8595fabb61`
 **Related PR:** [#790](https://github.com/prosenjit-Adhikary/ProsenjitOS/pull/790)
 
 ## Verified current baseline
@@ -91,9 +91,11 @@ At exact code HEAD `36b41db9705a92e8c4adb7172550b8d1badcc892`, Security Architec
 - Exact-head Build/Boot and Security CI were queued after this change. Do not mark this checkpoint validated until both pass on this exact SHA.
 
 
-## Follow-up audit pointer correction (2026-12-20)
+## Exact-head audit and CI verification (2026-12-20)
 
-- The current branch head is `5651f2399dfd4ff33195822c02e162da51ebb0ad`. Earlier sections preserve the exact historical source heads for each incremental checkpoint; the top-level audited-head pointer is updated to the current source revision.
-- The per-address-space lock serializes the API entry points, but does not provide object reference counting. The caller must hold the owning process/address-space lifetime stable until each API returns.
-- The lock cannot make an active address space safe to destroy on another CPU. No remote residency tracking, TLB shootdown IPI handler, acknowledgement, or deferred page reclamation exists. AP startup and migration stay disabled.
-- The current validation run for this exact head is Build/Boot [50529830190](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/50529830190), with ISO QEMU and LINT0 PM timer scheduler-handoff stages in progress at the time of this update. Security Architecture [50529830188](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/50529830188) passed.
+- Audited source HEAD: `c6997b7f85147b738eac18936b78bb8595fabb61`. Earlier sections preserve historical source heads for incremental checkpoints.
+- Exact-head Build/Boot workflow [50530037253](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/50530037253) completed successfully. Its `build` job, including native BIOS QEMU boot testing, passed.
+- Exact-head Security Architecture workflow [50530037241](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/50530037241) completed successfully.
+- The address-space lock serializes API entry points but does not provide object reference counting. Callers must keep the owning process/address-space object alive until each API call returns.
+- No remote address-space residency tracking, TLB shootdown IPI handler/acknowledgement, or deferred page reclamation exists. `apic_hw.c` contains bounded LAPIC INIT/SIPI command primitives, but there is no AP trampoline/startup lifecycle or safe AP-online publication path in this PR. AP startup, migration, and AP scheduling remain disabled.
+- These CI results validate the tested build/boot and security checks on this exact head; they do not establish multicore runtime correctness or physical-hardware SMP correctness.
