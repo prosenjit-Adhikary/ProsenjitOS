@@ -19,6 +19,7 @@ static int pros_cpu_local_topology_valid(
     for (uint32_t i = 0u; i < topology->count; ++i) {
         const struct pros_cpu_topology_entry *cpu = &topology->cpus[i];
         if (cpu->is_bsp > 1u || cpu->x2apic > 1u ||
+            (!cpu->x2apic && cpu->apic_id > 0xFFu) ||
             (i == topology->bsp_index) != (cpu->is_bsp != 0u))
             return 0;
         if (cpu->is_bsp)
