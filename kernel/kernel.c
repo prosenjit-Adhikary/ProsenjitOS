@@ -1788,7 +1788,13 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     init_thread.interrupt_frame = 0;
     init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     const uint8_t wait_message[] = { 'W', 'A', 'K', 'E' };
-    if (ipc_channel_send(&ipc_wait_test, wait_message, sizeof(wait_message)) != PROSENJIT_IPC_OK ||
+    serial_write("ProsenjitOS: IPC early-send begin\\n");
+    int ipc_early_send_rc = ipc_channel_send(&ipc_wait_test, wait_message,
+                                             sizeof(wait_message));
+    serial_write("ProsenjitOS: IPC early-send returned rc=");
+    serial_hex64((uint64_t)(int64_t)ipc_early_send_rc);
+    serial_write("\\n");
+    if (ipc_early_send_rc != PROSENJIT_IPC_OK ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED ||
         init_thread.wait_channel != &ipc_wait_test ||
         init_thread.blocked_syscall != PROSENJIT_SYS_IPC_RECEIVE ||
