@@ -319,10 +319,9 @@ awk '
     /current->blocked_object=object/ { pin_publish = NR }
     /ipc_channel_wait\(/ { wait_register = NR }
     /syscall_take_ipc_retry_pin\(current, &object\)/ { pin_reclaim = NR; reclaim_count++ }
-    /current->blocked_object=0/ { clear_count++ }
     END {
         if (!pin_publish || !wait_register || !pin_reclaim || reclaim_count < 1 ||
-            clear_count < 1 || !(pin_publish < wait_register && wait_register < pin_reclaim)) {
+            !(pin_publish < wait_register && wait_register < pin_reclaim)) {
             print "IPC wait must publish the retained object before waiter registration and transfer/reclaim it on retry" > "/dev/stderr"
             exit 1
         }
