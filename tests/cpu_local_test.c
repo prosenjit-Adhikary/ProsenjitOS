@@ -116,6 +116,10 @@ int main(void)
 
     /* A malformed topology must not destroy a previously valid registry. */
     before = registry;
+    topology.cpus[2].apic_id = 0x100u;
+    CHECK(pros_cpu_local_init(&registry, &topology) == PROS_CPU_LOCAL_EINVAL);
+    CHECK(memcmp(&registry, &before, sizeof(registry)) == 0);
+
     topology.cpus[2].apic_id = topology.cpus[0].apic_id;
     CHECK(pros_cpu_local_init(&registry, &topology) == PROS_CPU_LOCAL_EINVAL);
     CHECK(memcmp(&registry, &before, sizeof(registry)) == 0);
