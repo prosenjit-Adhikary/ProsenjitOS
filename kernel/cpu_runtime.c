@@ -77,10 +77,6 @@ int pros_cpu_runtime_begin_start(struct pros_cpu_runtime *runtime,
         return PROS_CPU_RUNTIME_EINVAL;
     if (index == runtime->topology.bsp_index)
         return PROS_CPU_RUNTIME_EBSP;
-    if (index == runtime->topology.bsp_index)
-        return PROS_CPU_RUNTIME_EBSP;
-    if (index == runtime->topology.bsp_index)
-        return PROS_CPU_RUNTIME_EBSP;
     return __atomic_compare_exchange_n(&runtime->states[index], &expected,
         PROS_CPU_STARTING, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)
         ? PROS_CPU_RUNTIME_OK : PROS_CPU_RUNTIME_ESTATE;
@@ -93,6 +89,8 @@ int pros_cpu_runtime_mark_online(struct pros_cpu_runtime *runtime,
     if (!pros_cpu_runtime_valid(runtime) ||
         index >= runtime->topology.count)
         return PROS_CPU_RUNTIME_EINVAL;
+    if (index == runtime->topology.bsp_index)
+        return PROS_CPU_RUNTIME_EBSP;
     if (runtime->topology.cpus[index].apic_id != observed_apic_id)
         return PROS_CPU_RUNTIME_EAPICID;
     if (!__atomic_compare_exchange_n(&runtime->states[index], &expected,
@@ -108,6 +106,8 @@ int pros_cpu_runtime_mark_failed(struct pros_cpu_runtime *runtime,
     if (!pros_cpu_runtime_valid(runtime) ||
         index >= runtime->topology.count)
         return PROS_CPU_RUNTIME_EINVAL;
+    if (index == runtime->topology.bsp_index)
+        return PROS_CPU_RUNTIME_EBSP;
     return __atomic_compare_exchange_n(&runtime->states[index], &expected,
         PROS_CPU_FAILED, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)
         ? PROS_CPU_RUNTIME_OK : PROS_CPU_RUNTIME_ESTATE;
