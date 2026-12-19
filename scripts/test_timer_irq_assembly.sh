@@ -484,7 +484,7 @@ grep -Fq 'init_thread.user_interrupt_frame_storage' "$KERNEL_C" || {
     echo "IPC wake regression does not use thread-owned USER-frame storage" >&2
     exit 1
 }
-if grep -Eq 'scheduler_(init|worker)_frame|thread_schedule_interrupt\\([^;]*PROS_INTERRUPT_FRAME_USER' "$KERNEL_C"; then
+if grep -Eq 'scheduler_(init|worker)_frame|thread_schedule_interrupt\([^;]*PROS_INTERRUPT_FRAME_USER' "$KERNEL_C"; then
     echo "boot self-test must not fabricate active interrupt frames for scheduler handoff" >&2
     exit 1
 fi
