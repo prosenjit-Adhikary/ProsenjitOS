@@ -844,9 +844,24 @@ static int vfs_file_close_impl(struct pros_vfs_file *file)
 
 static int vfs_file_seek_impl(struct pros_vfs_file *file, uint64_t position)
 {
+    int rc;
+
     if (!file || !file->open || !file->mount || !file->mount->active ||
         !file->vnode || !file->ops)
         return PROS_VFS_EINVAL;
+
+    /*
+     * Seeking mutates the shared open-handle position. Enforce the same
+     * open-time actor binding as read/write/truncate so a different process
+     * cannot redirect a handle's subsequent I/O merely by obtaining its
+     * kernel-side handle reference.
+     */
+    rc = vfs_operation_identity_validate(&file->auth);
+    if (rc != PROS_VFS_OK) {
+        vfs_health_error(rc);
+        return rc;
+    }
+
     if (position > UINT32_MAX && !file->ops->read64 &&
         !file->ops->write64)
         return PROS_VFS_EOVERFLOW;
@@ -2956,6 +2971,22 @@ static int vfs_vnode_api_selftest(void)
                 PROS_VFS_OK || actor_done != 1u) {
             actor_rc = -122;
             goto permission_actor_restore;
+        }
+        /*
+         * A different process identity must not be able to mutate this
+         * handle's shared file position, even though seek does not read data.
+         */
+        {
+            uint64_t saved_position = actor_file.position;
+            actor.fs_uid = 1003u;
+            if (vfs_file_seek(&actor_file, 0u) != PROS_VFS_EPERM ||
+                actor_file.position != saved_position) {
+                actor.fs_uid = 1002u;
+                (void)vfs_file_close(&actor_file);
+                actor_rc = -144;
+                goto permission_actor_restore;
+            }
+            actor.fs_uid = 1002u;
         }
         /* Simulate another CPU/context owning the handle gate. Every public
          * operation must fail fast before changing position or calling a provider. */
