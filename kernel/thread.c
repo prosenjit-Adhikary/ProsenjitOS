@@ -1087,17 +1087,16 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
 
     /* First interrupt-driven run: synthesize a CPL0 iret frame. */
     /*
-     * A first-run kernel frame has only the 15-GPR prefix plus the
-     * three-qword CPL0 IRET tail. Do not reserve the CPL3-only RSP/SS words:
-     * IRETQ will not consume them for a ring-0 return.
+     * In 64-bit mode IRETQ always consumes the complete five-qword tail,
+     * including RSP and SS even when returning to CPL0. Keep all five slots
+     * inside the mapped stack; ending after RFLAGS would make IRETQ read the
+     * unmapped guard page.
      */
-    const size_t kernel_frame_size =
-        __builtin_offsetof(struct pros_interrupt_frame, user_rsp);
+    const size_t kernel_frame_size = sizeof(struct pros_interrupt_frame);
     /*
      * context.rsp points at the cooperative callee-saved register image
      * (r15..rbx, return address), not at the top of an empty interrupt stack.
-     * A synthetic IRET frame must instead end exactly at the owned stack top:
-     * ring-0 IRET consumes RIP/CS/RFLAGS but does not load a new RSP.
+     * The complete synthetic IRETQ frame ends exactly at the owned stack top.
      */
     if (!thread_kernel_stack_valid(next) ||
         next->kernel_stack_size < kernel_frame_size ||
@@ -1122,6 +1121,8 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
     frame->rip = (uint64_t)(uintptr_t)thread_start_trampoline;
     frame->cs = 0x08;
     frame->rflags = 0x202;
+    frame->user_rsp = first_run_stack_top;
+    frame->user_ss = 0x10;
     next->interrupt_frame = frame;
     next->interrupt_frame_kind = PROS_INTERRUPT_FRAME_KERNEL;
     return frame;
