@@ -1834,12 +1834,19 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         ipc_wait_test.waiter_count != 0 ||
         ipc_channel_count(&ipc_wait_test) != 1 ||
         init_thread.blocked_object != &ipc_wait_test.object ||
-        thread_schedule() != 0 ||
-        thread_current() != &worker_thread ||
-        thread_schedule() != 0 ||
-        thread_current() != &init_thread ||
-        thread_state(&init_thread) != PROS_THREAD_RUNNING) {
+        thread_remove_queued(&init_thread) != 0) {
         serial_write("ProsenjitOS: ERROR IPC deferred wake after USER-frame publication failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    /*
+     * This self-test is still executing on init_thread's bootstrap C stack;
+     * restore its scheduler state after removing the test-only READY entry.
+     * A USER frame must not be selected by the cooperative scheduler.
+     */
+    init_thread.state = PROS_THREAD_RUNNING;
+    if (thread_current() != &init_thread ||
+        thread_state(&init_thread) != PROS_THREAD_RUNNING) {
+        serial_write("ProsenjitOS: ERROR IPC deferred-wake test cleanup failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: IPC wait-queue block/deferred-wakeup unit test passed\\n");
@@ -2103,14 +2110,16 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         init_thread.blocked_syscall != 0 ||
         init_thread.user_interrupt_frame_storage.rax != PROSENJIT_SYS_IPC_RECEIVE ||
         init_thread.user_interrupt_frame_storage.rip != 0x2000 ||
-        thread_schedule() != 0 ||
-        thread_current() != &worker_thread ||
-        thread_schedule() != 0 ||
-        thread_current() != &init_thread ||
-        thread_state(&init_thread) != PROS_THREAD_RUNNING ||
         init_thread.blocked_object != &ipc_wait_test.object ||
+        thread_remove_queued(&init_thread) != 0 ||
         object_release(&ipc_wait_test.object) != 0) {
         serial_write("ProsenjitOS: ERROR IPC waiter cancellation wake recovery regression failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    init_thread.state = PROS_THREAD_RUNNING;
+    if (thread_current() != &init_thread ||
+        thread_state(&init_thread) != PROS_THREAD_RUNNING) {
+        serial_write("ProsenjitOS: ERROR IPC waiter wake test cleanup failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     init_thread.blocked_object = 0;
@@ -2123,7 +2132,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     /*
      * Active interrupt frames must come from the current thread's guarded
      * kernel stack. Do not feed global synthetic frames to the interrupt
-     * scheduler; the real CPL3 QEMU test below covers capture and IRETQ.
+     * scheduler; a separate CPL3 interrupt-entry fixture is required to cover capture and IRETQ.
      */
     if (init_thread.interrupt_frame !=
             &init_thread.user_interrupt_frame_storage ||
