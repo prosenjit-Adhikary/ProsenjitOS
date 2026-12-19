@@ -13,10 +13,14 @@
  */
 static inline uint64_t pros_irq_save_disable(void)
 {
+#ifdef PROSENJIT_HOST_TEST
+    return 0u;
+#else
     uint64_t flags;
     __asm__ volatile ("pushfq; popq %0; cli"
                       : "=r"(flags) :: "memory");
     return flags;
+#endif
 }
 
 /*
@@ -25,8 +29,12 @@ static inline uint64_t pros_irq_save_disable(void)
  */
 static inline void pros_irq_restore(uint64_t flags)
 {
+#ifdef PROSENJIT_HOST_TEST
+    (void)flags;
+#else
     if ((flags & (1ull << 9)) != 0u)
         __asm__ volatile ("sti" ::: "memory");
+#endif
 }
 
 #endif
