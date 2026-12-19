@@ -216,3 +216,81 @@ Keep generic metadata admission separate from cryptographic admission.
   anti-rollback counter remain unavailable.
 - Therefore `/init` must remain non-executable. This is intentional fail-closed
   behavior, not a missing check to bypass.
+
+
+### Owner-operated production key provisioning (offline)
+
+This procedure is deliberately performed by the project owner on a trusted,
+offline machine. Do not generate the production private key in GitHub Actions,
+ChatGPT, a shared workstation, or this repository. Do not upload, paste, or
+commit the private key. Back it up offline under the owner's recovery policy.
+
+1. Create a private working directory and a new Ed25519 key without
+overwriting an existing file:
+
+   ```sh
+   umask 077
+   mkdir -m 700 prosenjitos-init-key
+   cd prosenjitos-init-key
+   test ! -e init-ed25519-private.pem
+   openssl genpkey -algorithm ED25519 -out init-ed25519-private.pem
+   chmod 600 init-ed25519-private.pem
+   ```
+
+2. Export only the public key, derive the stable key ID as the first 16 bytes
+of SHA-256 over the raw 32-byte Ed25519 public key, and print the exact
+kernel initializer. This command does not read or print private-key bytes:
+
+   ```sh
+   openssl pkey -in init-ed25519-private.pem -pubout -outform DER -out init-ed25519-public.der
+   python3 - <<'PY'
+   import hashlib
+   from pathlib import Path
+   der = Path("init-ed25519-public.der").read_bytes()
+   prefix = bytes.fromhex("302a300506032b6570032100")
+   if len(der) != len(prefix) + 32 or not der.startswith(prefix):
+       raise SystemExit("Not a valid Ed25519 SubjectPublicKeyInfo")
+   public = der[len(prefix):]
+   key_id = hashlib.sha256(public).digest()[:16]
+   print("Key ID:", key_id.hex())
+   print("Public key:", public.hex())
+   print("C key ID: {" + ", ".join("0x%02xu" % x for x in key_id) + "}")
+   print("C public: {" + ", ".join("0x%02xu" % x for x in public) + "}")
+   PY
+   ```
+
+3. Review the public key and key ID offline. Only after explicit project-owner
+approval, add those public values to the kernel-owned trust table with the
+init-image purpose, enabled state, and non-revoked state. Keep the trust
+table empty until that review is complete. Cross-check the key ID against the
+public-key hash before building. Never add the private key to source
+control or CI secrets.
+
+4. On the same owner-controlled offline machine, sign the exact `/init` image
+using the existing tool (replace the paths and sequence with the intended
+release values):
+
+   ```sh
+   python3 scripts/create_init_manifest.py \
+     --image ./init.elf \
+     --private-key ./prosenjitos-init-key/init-ed25519-private.pem \
+     --key-id YOUR_32_HEX_CHARACTER_KEY_ID \
+     --release-sequence 1 \
+     --output ./init.manifest
+   ```
+
+   The tool locally verifies the Ed25519 signature before publishing the
+manifest. Copy only `init.manifest` and the matching `init.elf` into the
+initramfs build input. The manifest must be rebuilt whenever any image byte
+changes. Keep the private key offline after signing.
+
+5. Run the negative QEMU matrix and the positive signed-init QEMU test against
+the exact public-key-enabled commit and exact release image. A positive
+result must prove the expected init identity reaches CPL3; merely seeing a
+successful signature or ELF parse is insufficient. Do not mark v1.0
+release-ready until this test and the remaining boot/service checks pass.
+
+The current trust-store implementation has no production-key entry and the
+kernel does not yet have a durable protected anti-rollback counter. This
+procedure documents safe owner-side provisioning; it does not itself enable
+execution, establish durable rollback protection, or authorize a release.
