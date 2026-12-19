@@ -46,6 +46,12 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" \
     "$ROOT/kernel/boot_protocol.c" "$ROOT/tests/boot_protocol_test.c" \
     -o "$BUILD/boot_protocol_test"
 
+# Exercise the fair ticket lock under real host-thread contention, including uint32 wraparound.
+gcc -std=c11 -Wall -Wextra -Werror -DPROSENJIT_HOST_TEST -pthread \
+    -I"$ROOT/kernel/include" "$ROOT/tests/ticket_lock_test.c" \
+    -o "$BUILD/ticket_lock_test"
+"$BUILD/ticket_lock_test"
+
 # Validate the bounded MADT CPU startup candidate list before AP bring-up is added.
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
     "$ROOT/kernel/cpu_topology.c" "$ROOT/tests/cpu_topology_test.c" \
