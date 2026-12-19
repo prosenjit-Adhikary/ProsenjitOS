@@ -1,5 +1,6 @@
 #include "intent.h"
 #include "process.h"
+#include "thread.h"
 #include "health.h"
 #include "timer.h"
 #include "security_file.h"
@@ -212,8 +213,16 @@ int security_clear_quarantine(struct pros_process *process) {
     if (process_state(process) == PROS_PROCESS_BLOCKED) {
         uint8_t previous_state = process->quarantine_previous_state;
         process->quarantine_previous_state = 0u;
-        if (previous_state != 0u)
+        if (previous_state != 0u) {
             process->state = (uint32_t)previous_state - 1u;
+            if (thread_resume_quarantined_process(process) != 0) {
+                /* Keep enforcement fail-closed if scheduler restoration fails. */
+                process->quarantined = 1u;
+                process->state = PROS_PROCESS_BLOCKED;
+                process->quarantine_previous_state = previous_state;
+                return -1;
+            }
+        }
     } else {
         process->quarantine_previous_state = 0u;
     }
