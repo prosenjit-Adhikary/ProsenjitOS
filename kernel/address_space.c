@@ -520,7 +520,7 @@ int address_space_validate_user_range(const struct pros_address_space *space,
 }
 
 int address_space_selftest(void) {
-    struct pros_address_space space = { 0, 0 };
+    struct pros_address_space space = { 0 };
     uint64_t physical = 0;
     uint64_t translated = 0;
     uint64_t flags = 0;
