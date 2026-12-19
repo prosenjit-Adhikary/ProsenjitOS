@@ -1208,6 +1208,74 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
     return frame;
 }
 
+
+/*
+ * Transfer the boot CPU from its running kernel worker to a queued initial
+ * user thread immediately before the first IRETQ to CPL3. The outgoing
+ * worker's cooperative context is retained on its owned stack and queued;
+ * the incoming thread becomes current and owns TSS.RSP0 before interrupts
+ * can be re-enabled by IRETQ. Success deliberately returns with IF cleared.
+ */
+int thread_prepare_user_handoff(struct pros_thread *next) {
+    struct pros_thread *prev = current_thread;
+    uint64_t irq_flags;
+    if (!prev || !next || prev == next ||
+        prev->state != PROS_THREAD_RUNNING ||
+        !thread_process_runnable(prev) ||
+        !thread_kernel_stack_valid(prev) ||
+        next->state != PROS_THREAD_READY ||
+        !thread_is_queued(next) ||
+        next->interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
+        !thread_saved_interrupt_frame_valid(next) ||
+        !thread_process_runnable(next) ||
+        !thread_kernel_stack_valid(next))
+        return -1;
+
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(irq_flags) :: "memory");
+    /* Revalidate queue/state under the local scheduler exclusion window. */
+    if (current_thread != prev || prev->state != PROS_THREAD_RUNNING ||
+        next->state != PROS_THREAD_READY || !thread_is_queued(next) ||
+        !thread_process_runnable(prev) || !thread_process_runnable(next) ||
+        thread_remove_queued(next) != 0) {
+        if (irq_flags & (1ull << 9))
+            __asm__ volatile ("sti" ::: "memory");
+        return -1;
+    }
+
+    if (thread_enqueue(prev) != 0) {
+        (void)thread_enqueue(next);
+        if (irq_flags & (1ull << 9))
+            __asm__ volatile ("sti" ::: "memory");
+        return -1;
+    }
+
+    if (thread_activate_kernel_stack(next) != 0) {
+        (void)thread_remove_queued(prev);
+        prev->state = PROS_THREAD_RUNNING;
+        (void)thread_enqueue(next);
+        if (irq_flags & (1ull << 9))
+            __asm__ volatile ("sti" ::: "memory");
+        return -1;
+    }
+
+    process_set_current(next->process);
+    if (process_current() != next->process) {
+        process_set_current(prev->process);
+        thread_restore_kernel_stack(prev);
+        (void)thread_remove_queued(prev);
+        prev->state = PROS_THREAD_RUNNING;
+        (void)thread_enqueue(next);
+        if (irq_flags & (1ull << 9))
+            __asm__ volatile ("sti" ::: "memory");
+        return -1;
+    }
+
+    current_thread = next;
+    next->state = PROS_THREAD_RUNNING;
+    /* Keep IF clear until the caller executes the first CPL3 IRETQ. */
+    return 0;
+}
+
 int thread_block(void *wait_channel) {
     if (!current_thread || !wait_channel ||
         current_thread->state != PROS_THREAD_RUNNING ||
