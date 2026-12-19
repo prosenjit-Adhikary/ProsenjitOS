@@ -42,7 +42,7 @@ case "$MODE" in
             -S -gdb "tcp:127.0.0.1:$PORT"
         ;;
     *)
-        echo "Usage: $0 [iso|native] [image-path] [gdb-port]" >&2
+        echo "Usage: $0 [iso|native] [image-path]" >&2
         exit 2
         ;;
 esac
