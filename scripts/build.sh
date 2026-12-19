@@ -118,7 +118,7 @@ gcc -std=c11 -Wall -Wextra -Werror -DPROSENJIT_HOST_TEST \
     -ffunction-sections -fdata-sections \
     -I"$ROOT/include" -I"$ROOT/kernel/include" \
     "$ROOT/kernel/boot_protocol.c" "$ROOT/kernel/memory.c" \
-    "$ROOT/tests/boot_v1_pmm_test.c" \
+    "$ROOT/tests/boot_v1_pmm_test.c" -pthread \
     -Wl,--gc-sections -Wl,--defsym=__kernel_start=0x100000 \
     -Wl,--defsym=__kernel_end=0x110000 \
     -o "$BUILD/boot_v1_pmm_test"
