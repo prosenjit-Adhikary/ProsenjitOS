@@ -2259,17 +2259,28 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             for (;;) __asm__ volatile ("cli; hlt");
         }
 
-        serial_write("ProsenjitOS: scheduler rollback diag 9 final thread_schedule begin\n");
+        /*
+         * The only remaining queued thread is init's saved CPL3 frame.
+         * Cooperative scheduling must refuse it; only the interrupt scheduler
+         * may restore that frame with IRETQ. The running kernel worker and its
+         * address-space/stack ownership must remain unchanged.
+         */
+        serial_write("ProsenjitOS: scheduler rollback diag 9 CPL3 cooperative-skip begin\n");
         stage_rc = thread_schedule();
-        serial_write("ProsenjitOS: scheduler rollback diag 9 final thread_schedule rc=");
+        serial_write("ProsenjitOS: scheduler rollback diag 9 cooperative-skip rc=");
         serial_hex64((uint64_t)(int64_t)stage_rc);
         serial_write("\n");
-        if (stage_rc != 0 || thread_current() != &init_thread ||
-            thread_state(&init_thread) != PROS_THREAD_RUNNING ||
+        if (stage_rc == 0 || thread_current() != &worker_thread ||
+            thread_state(&worker_thread) != PROS_THREAD_RUNNING ||
+            thread_state(&init_thread) != PROS_THREAD_READY ||
+            init_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
+            init_thread.interrupt_frame !=
+                &init_thread.user_interrupt_frame_storage ||
+            process_current() != &init_process ||
             cpu_get_kernel_stack() !=
-                (uint64_t)(uintptr_t)init_thread.kernel_stack_base +
-                init_thread.kernel_stack_size) {
-            serial_write("ProsenjitOS: ERROR scheduler switch-failure cleanup failed\n");
+                (uint64_t)(uintptr_t)worker_thread.kernel_stack_base +
+                worker_thread.kernel_stack_size) {
+            serial_write("ProsenjitOS: ERROR scheduler CPL3 cooperative-skip invariant failed\\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
     }
