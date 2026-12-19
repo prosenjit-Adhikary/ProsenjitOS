@@ -2,6 +2,7 @@
 #define PROSENJIT_ADDRESS_SPACE_H
 
 #include <stdint.h>
+#include "ticket_lock.h"
 
 #define PROSENJIT_USER_TEST_VA   0x0000008000001000ULL
 #define PROSENJIT_USER_CODE_VA   0x0000008000000000ULL
@@ -13,6 +14,7 @@ struct pros_owned_page;
 struct pros_address_space {
     uint64_t *root;
     struct pros_owned_page *owned_pages;
+    struct pros_ticket_lock lock;
 };
 
 int address_space_create(struct pros_address_space *space);
