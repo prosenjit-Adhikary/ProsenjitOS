@@ -1781,14 +1781,22 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
      * blocking the thread or adding a stale waiter. syscall_dispatch() must
      * retry receive for this result rather than return a spurious error.
      */
-    if (thread_current() != &init_thread ||
-        ipc_channel_wait(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EALREADY ||
+    uint64_t ipc_already_flags_before = 0u, ipc_already_flags_after = 0u;
+    if (thread_current() != &init_thread) {
+        serial_write("ProsenjitOS: ERROR IPC EALREADY current-thread setup failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    __asm__ volatile ("pushfq; popq %0" : "=r"(ipc_already_flags_before) :: "memory");
+    int ipc_already_rc = ipc_channel_wait(&ipc_wait_test, &init_thread);
+    __asm__ volatile ("pushfq; popq %0" : "=r"(ipc_already_flags_after) :: "memory");
+    if (ipc_already_rc != PROSENJIT_IPC_EALREADY ||
+        ((ipc_already_flags_before ^ ipc_already_flags_after) & (1ull << 9)) != 0u ||
         thread_state(&init_thread) != PROS_THREAD_RUNNING ||
         init_thread.wait_channel != 0 ||
         init_thread.blocked_syscall != 0 ||
         ipc_wait_test.waiter_count != 0 ||
         ipc_channel_count(&ipc_wait_test) != 1) {
-        serial_write("ProsenjitOS: ERROR IPC queued-message waiter race regression failed\n");
+        serial_write("ProsenjitOS: ERROR IPC queued-message waiter/IF regression failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: IPC queued-message waiter race regression passed\n");
