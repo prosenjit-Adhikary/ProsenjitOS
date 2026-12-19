@@ -72,10 +72,35 @@ def validate_newc(archive: bytes, variant: str) -> None:
             raise ValueError("missing-manifest fixture unexpectedly has a manifest")
     elif not has_manifest:
         raise ValueError("fixture is missing init.manifest")
-    elif variant == "malformed-manifest" and len(entries["init.manifest"]) == 160:
-        raise ValueError("malformed-manifest fixture unexpectedly has canonical length")
-    elif variant in ("unknown-key", "digest-mismatch") and len(entries["init.manifest"]) != 160:
-        raise ValueError("canonical-manifest fixture has an invalid length")
+    elif variant == "malformed-manifest":
+        if entries["init.manifest"] != b"NOTINIT!":
+            raise ValueError("malformed-manifest fixture content changed unexpectedly")
+    else:
+        manifest = entries["init.manifest"]
+        if len(manifest) != 160:
+            raise ValueError("canonical-manifest fixture has an invalid length")
+        if manifest[:8] != b"PROSINIT":
+            raise ValueError("canonical-manifest fixture has invalid magic")
+        version, header_bytes, total_bytes, algorithm, reserved = struct.unpack_from(
+            "<HHIHH", manifest, 8,
+        )
+        if (version, header_bytes, total_bytes, algorithm, reserved) != (
+            1, 160, 160, 1, 0,
+        ):
+            raise ValueError("canonical-manifest fixture header is not canonical")
+        image_bytes, abi_major, _abi_minor, release_sequence = struct.unpack_from(
+            "<QIIQ", manifest, 20,
+        )
+        if (image_bytes != len(entries["init"]) or abi_major == 0 or
+                release_sequence == 0 or manifest[44:60] == b"\\0" * 16):
+            raise ValueError("canonical-manifest fixture identity is invalid")
+        digest_matches = manifest[60:92] == hashlib.sha256(
+            entries["init"],
+        ).digest()
+        if variant == "unknown-key" and not digest_matches:
+            raise ValueError("unknown-key fixture must have a matching image digest")
+        if variant == "digest-mismatch" and digest_matches:
+            raise ValueError("digest-mismatch fixture unexpectedly matches the image")
 
 
 def build_archive(variant: str = "unknown-key") -> bytes:
