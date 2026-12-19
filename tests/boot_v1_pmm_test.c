@@ -4,6 +4,25 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
+#include <pthread.h>
+
+#define PMM_STRESS_THREADS 4u
+#define PMM_STRESS_ITERATIONS 5000u
+static volatile int pmm_stress_failed;
+
+static void *pmm_stress_worker(void *unused)
+{
+    (void)unused;
+    for (uint32_t i = 0u; i < PMM_STRESS_ITERATIONS; ++i) {
+        uint64_t page = physical_page_alloc();
+        if (page == 0u) {
+            __atomic_store_n(&pmm_stress_failed, 1, __ATOMIC_RELAXED);
+            return NULL;
+        }
+        physical_page_free(page);
+    }
+    return NULL;
+}
 
 #define HANDOFF_PHYS 0x200000ULL
 #define MODULE_PHYS  0x300000ULL
@@ -92,6 +111,19 @@ int main(void)
     /* Restore the valid handoff and reinitialize for exhaustive allocation. */
     CHECK(make_valid_view(&view) == 0);
     CHECK(physical_memory_init_from_boot_v1(&view, HANDOFF_PHYS) == 0);
+
+    /* Exercise the real PMM public API from concurrent host threads. */
+    {
+        pthread_t workers[PMM_STRESS_THREADS];
+        uint64_t free_before = physical_memory_free_pages();
+        __atomic_store_n(&pmm_stress_failed, 0, __ATOMIC_RELAXED);
+        for (uint32_t i = 0u; i < PMM_STRESS_THREADS; ++i)
+            CHECK(pthread_create(&workers[i], NULL, pmm_stress_worker, NULL) == 0);
+        for (uint32_t i = 0u; i < PMM_STRESS_THREADS; ++i)
+            CHECK(pthread_join(workers[i], NULL) == 0);
+        CHECK(__atomic_load_n(&pmm_stress_failed, __ATOMIC_RELAXED) == 0);
+        CHECK(physical_memory_free_pages() == free_before);
+    }
 
     uint64_t allocated = 0u;
     for (;;) {
