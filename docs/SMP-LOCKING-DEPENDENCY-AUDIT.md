@@ -59,3 +59,14 @@ The inspected single-CPU IPC path does **not** support the earlier hypothetical 
 ## Validation boundary
 
 At exact code HEAD `36b41db9705a92e8c4adb7172550b8d1badcc892`, Security Architecture passed (run [49276223012](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/49276223012)) and Build/Boot passed (run [49276223051](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/49276223051)). The PMM host fixture now defines `PROSENJIT_HOST_TEST` so its IRQ abstraction is a no-op in userspace tests; the kernel build retains the real local IRQ-save/restore implementation. The intermediate privileged-instruction host-test failure was corrected and both workflows pass at this exact HEAD. Repository CI is not proof of SMP correctness. This document records source-level dependencies; it does not enable AP startup or claim multicore runtime validation.
+
+
+## PMM ticket-lock follow-up (2026-12-20)
+
+- Exact source head: `b82136b8f475c8ffa64586f0d83ad0d21fa2180a`.
+- Replaced the PMM's local-IRQ-only wrappers with a dedicated `pros_ticket_lock` protecting every public PMM allocation, free, contiguous-range, user-page classification, allocation-state, and statistics operation.
+- The ticket lock disables local maskable interrupts while waiting/holding and serializes access across CPUs. The existing host-test IRQ abstraction remains in `irq_state.h`; host fixtures do not execute privileged CLI/STI instructions.
+- Lock nesting is explicitly one-way: `paging_lock -> pmm_lock` is permitted because page-table allocation/rollback may allocate or free physical page-table pages. PMM internals never call paging APIs, so the reverse edge is absent in the inspected implementation. Callers must not acquire paging while holding `pmm_lock`.
+- `physical_memory_init()` and `physical_memory_init_from_boot_v1()` remain boot-only initialization routines and must complete before any AP is published online. They are not runtime reinitialization APIs.
+- This closes the PMM metadata race at the primitive/API boundary; it does **not** make the VMM, per-process address spaces, global scheduler queues, process/thread registries, or TLB lifetime SMP-safe. AP startup and AP scheduling remain disabled.
+- Exact-head Build/Boot and Security workflows were queued when this note was written. Do not mark this follow-up validated until both workflows finish successfully on this exact SHA.
