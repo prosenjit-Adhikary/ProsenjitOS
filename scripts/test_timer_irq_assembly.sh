@@ -476,14 +476,18 @@ fi
 
 IPC_C="$ROOT/kernel/ipc.c"
 KERNEL_C="$ROOT/kernel/kernel.c"
-grep -Fq 'IPC early-wakeup stale-frame retry regression passed' "$KERNEL_C" || {
-    echo "runtime IPC early-wakeup regression is missing" >&2
+grep -Fq 'IPC stale-frame wake deferred until USER-frame publication passed' "$KERNEL_C" || {
+    echo "IPC deferred-wakeup unit regression is missing" >&2
     exit 1
 }
-grep -Fq 'thread_schedule_interrupt(&scheduler_init_frame, PROS_INTERRUPT_FRAME_USER)' "$KERNEL_C" || {
-    echo "runtime IPC regression does not exercise the interrupt scheduler handoff" >&2
+grep -Fq 'init_thread.user_interrupt_frame_storage' "$KERNEL_C" || {
+    echo "IPC wake regression does not use thread-owned USER-frame storage" >&2
     exit 1
 }
+if grep -Eq 'scheduler_(init|worker)_frame|thread_schedule_interrupt\\([^;]*PROS_INTERRUPT_FRAME_USER' "$KERNEL_C"; then
+    echo "boot self-test must not fabricate active interrupt frames for scheduler handoff" >&2
+    exit 1
+fi
 grep -Fq 'channel->waiter_count == 0 || channel->count == 0' "$IPC_C" || {
     echo "IPC wakeup can resume a receiver without a queued message" >&2
     exit 1
