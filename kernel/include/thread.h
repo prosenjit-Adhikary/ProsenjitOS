@@ -30,16 +30,18 @@ struct pros_cpu_context {
     uint64_t rflags;
 };
 
-/* Shared assembly prefix: 15 GPRs followed by the CPU IRET tail.
- * CPL0 tail: RIP, CS, RFLAGS (18 qwords total).
- * CPL3 tail: RIP, CS, RFLAGS, user RSP, user SS (20 qwords total).
+/* Shared assembly prefix: 15 GPRs followed by the 64-bit IRETQ tail.
+ * In long mode IRETQ always consumes five qwords: RIP, CS, RFLAGS, RSP, SS,
+ * including same-privilege CPL0 returns. The last two fields therefore carry
+ * the interrupted stack for either CPL; their names are retained for ABI
+ * compatibility with the existing CPL3 validation code.
  * Timer IRQ synthetic vector/error words are before this pointer, not in it.
  */
 struct pros_interrupt_frame {
     uint64_t rax, rbx, rcx, rdx, rsi, rdi, rbp;
     uint64_t r8, r9, r10, r11, r12, r13, r14, r15;
     uint64_t rip, cs, rflags;
-    uint64_t user_rsp, user_ss; /* valid only for PROS_INTERRUPT_FRAME_USER */
+    uint64_t user_rsp, user_ss; /* mandatory IRETQ tail; CPL-specific values */
 };
 
 _Static_assert(__builtin_offsetof(struct pros_interrupt_frame, rip) == 120,
