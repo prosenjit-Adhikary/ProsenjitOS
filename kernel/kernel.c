@@ -1804,8 +1804,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
+    serial_write("ProsenjitOS: IPC scheduler-retry begin\\n");
     struct pros_interrupt_frame *early_wake_switch =
         thread_schedule_interrupt(&scheduler_init_frame, PROS_INTERRUPT_FRAME_USER);
+    serial_write("ProsenjitOS: IPC scheduler-retry returned\\n");
     if (!early_wake_switch ||
         thread_current() != &worker_thread ||
         thread_state(&init_thread) != PROS_THREAD_READY ||
