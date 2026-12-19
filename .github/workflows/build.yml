@@ -277,6 +277,21 @@ jobs:
           chmod +x scripts/build.sh
           ./scripts/build.sh
 
+      - name: Verify source-level GDB symbols are present
+        if: steps.changes.outputs.kernel_build == 'true'
+        run: |
+          set -euo pipefail
+          readelf -S build/prosenjit.elf | grep -Eq '\\.debug_info'
+          for symbol in enter_user_mode user_mode_test_complete thread_prepare_user_handoff thread_schedule_preempt; do
+            if ! nm -a build/prosenjit.elf | awk '{print $NF}' | grep -Fxq "$symbol"; then
+              echo "::error::Missing GDB breakpoint symbol: $symbol"
+              exit 1
+            fi
+          done
+          bash -n scripts/debug_qemu_gdb.sh
+          test -s scripts/prosenjit.gdb
+          echo "DWARF debug information and all configured GDB breakpoint symbols verified."
+
       - name: Diagnose ProsenjitFS block-init call/return path
         if: steps.changes.outputs.fs_diag == 'true'
         run: |
