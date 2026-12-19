@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Boot every initramfs archive fixture in an isolated QEMU run."""
+"""Boot every initramfs fixture and assert real /init rejection in QEMU."""
 
 from pathlib import Path
 import subprocess
@@ -17,6 +17,9 @@ VARIANTS = ("unknown-key", "missing-manifest", "malformed-manifest",
 ROOT_MOUNT_MARKER = (
     "ProsenjitOS: initramfs read-only VFS root mount and "
     "file/directory I/O passed"
+)
+INIT_QUARANTINE_MARKER = (
+    "ProsenjitOS: initramfs /init negative admission fixture quarantined fail-closed"
 )
 
 
@@ -114,7 +117,7 @@ def main() -> int:
     if not kernel.is_file() or not grub_cfg.is_file():
         raise RuntimeError(
             "ISO staging tree is incomplete; build the boot ISO before "
-            "running trust-chain QEMU fixture tests"
+            "running initramfs admission QEMU fixture tests"
         )
 
     variant_dir = BUILD / "initramfs-qemu-variants"
@@ -145,6 +148,7 @@ def main() -> int:
             "ProsenjitOS: GRUB initramfs module metadata accepted",
             archive_marker,
             ROOT_MOUNT_MARKER,
+            INIT_QUARANTINE_MARKER,
         )
         # Do not burn the full timeout after successful boot assertions.
         qemu, serial = run_qemu_until_markers(
@@ -179,10 +183,10 @@ def main() -> int:
 
         print(
             f"PASS: {variant} initramfs QEMU boot; "
-            f"CPIO entries={expected_entries}; initramfs root mount and I/O passed"
+            f"CPIO entries={expected_entries}; root I/O and /init fail-closed quarantine passed"
         )
 
-    print("All initramfs archive fixture QEMU boots passed; executable trust admission is not exercised by this test.")
+    print("All initramfs fixture QEMU boots passed; real /init negative admission and quarantine were exercised. Production trusted /init launch is not exercised.")
     return 0
 
 
