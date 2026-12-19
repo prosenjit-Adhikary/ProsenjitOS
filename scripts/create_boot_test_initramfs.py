@@ -92,7 +92,7 @@ def validate_newc(archive: bytes, variant: str) -> None:
             "<QIIQ", manifest, 20,
         )
         if (image_bytes != len(entries["init"]) or abi_major == 0 or
-                release_sequence == 0 or manifest[44:60] == b"\\0" * 16):
+                release_sequence == 0 or manifest[44:60] == b"\0" * 16):
             raise ValueError("canonical-manifest fixture identity is invalid")
         digest_matches = manifest[60:92] == hashlib.sha256(
             entries["init"],
