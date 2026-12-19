@@ -38,6 +38,14 @@ int main(void)
         CHECK(index == UINT32_MAX);
         runtime.topology.cpus[2].apic_id = saved_apic;
 
+        uint32_t saved_xapic_id = runtime.topology.cpus[0].apic_id;
+        runtime.topology.cpus[0].apic_id = 0x100u;
+        index = UINT32_MAX;
+        CHECK(pros_cpu_runtime_find_apic_id(&runtime, 0x100u, &index) ==
+              PROS_CPU_RUNTIME_EINVAL);
+        CHECK(index == UINT32_MAX);
+        runtime.topology.cpus[0].apic_id = saved_xapic_id;
+
         uint8_t saved_bsp = runtime.topology.cpus[1].is_bsp;
         runtime.topology.cpus[1].is_bsp = 0u;
         CHECK(pros_cpu_runtime_find_apic_id(&runtime, 2u, &index) ==
