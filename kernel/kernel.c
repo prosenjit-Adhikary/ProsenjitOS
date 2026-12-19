@@ -1686,12 +1686,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
      */
     serial_write("ProsenjitOS: IPC wait-queue regression stage 1 begin\n");
     struct pros_ipc_channel ipc_wait_test;
-    scheduler_init_frame.rax = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
-    scheduler_init_frame.rip = 0x1002;
-    scheduler_init_frame.cs = 0x1B;
-    scheduler_init_frame.rflags = 0x202;
-    scheduler_init_frame.user_rsp = PROSENJIT_USER_STACK_TOP;
-    scheduler_init_frame.user_ss = 0x23;
+    init_thread.user_interrupt_frame_storage.rax = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
+    init_thread.user_interrupt_frame_storage.rip = 0x1002;
+    init_thread.user_interrupt_frame_storage.cs = 0x1B;
+    init_thread.user_interrupt_frame_storage.rflags = 0x202;
+    init_thread.user_interrupt_frame_storage.user_rsp = PROSENJIT_USER_STACK_TOP;
+    init_thread.user_interrupt_frame_storage.user_ss = 0x23;
     init_thread.interrupt_frame = 0;
     init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     init_thread.blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
@@ -1739,7 +1739,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
 
     /* Neither a KERNEL tag nor a malformed USER tail may resume IPC. */
-    init_thread.interrupt_frame = &scheduler_init_frame;
+    init_thread.interrupt_frame = &init_thread.user_interrupt_frame_storage;
     init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_KERNEL;
     serial_write("ProsenjitOS: IPC invalid-kernel-frame wake begin\n");
     int ipc_invalid_kernel_wake_rc = thread_wake(&init_thread);
@@ -1752,7 +1752,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
-    scheduler_init_frame.user_ss = 0x08;
+    init_thread.user_interrupt_frame_storage.user_ss = 0x08;
     serial_write("ProsenjitOS: IPC malformed-user-frame wake begin\\n");
     int ipc_malformed_user_wake_rc = thread_wake(&init_thread);
     serial_write("ProsenjitOS: IPC malformed-user-frame wake returned rc=");
@@ -1763,8 +1763,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR malformed user-frame wakeup was accepted\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    scheduler_init_frame.user_ss = 0x23;
-    scheduler_init_frame.rflags = 0x3202;
+    init_thread.user_interrupt_frame_storage.user_ss = 0x23;
+    init_thread.user_interrupt_frame_storage.rflags = 0x3202;
     serial_write("ProsenjitOS: IPC privileged-RFLAGS wake begin\\n");
     int ipc_privileged_rflags_wake_rc = thread_wake(&init_thread);
     serial_write("ProsenjitOS: IPC privileged-RFLAGS wake returned rc=");
@@ -1775,7 +1775,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR privileged user RFLAGS wakeup was accepted\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    scheduler_init_frame.rflags = 0x202;
+    init_thread.user_interrupt_frame_storage.rflags = 0x202;
 
     /*
      * Model a sender winning after waiter registration but before the
