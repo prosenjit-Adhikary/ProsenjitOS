@@ -128,7 +128,11 @@ int main(void)
     CHECK(pros_cpu_runtime_online_count(&runtime) == 2u);
     CHECK(pros_cpu_runtime_mark_failed(&runtime, 0u) == PROS_CPU_RUNTIME_ESTATE);
 
+    CHECK(pros_cpu_runtime_begin_start(&runtime, 1u) == PROS_CPU_RUNTIME_EBSP);
+    CHECK(pros_cpu_runtime_mark_online(&runtime, 1u, 7u) == PROS_CPU_RUNTIME_EBSP);
+    CHECK(pros_cpu_runtime_mark_failed(&runtime, 1u) == PROS_CPU_RUNTIME_EBSP);
     CHECK(pros_cpu_runtime_begin_stop(&runtime, 1u) == PROS_CPU_RUNTIME_EBSP);
+    CHECK(pros_cpu_runtime_mark_offline(&runtime, 1u) == PROS_CPU_RUNTIME_EBSP);
     CHECK(pros_cpu_runtime_begin_stop(&runtime, 0u) == PROS_CPU_RUNTIME_OK);
     CHECK(pros_cpu_runtime_mark_offline(&runtime, 0u) == PROS_CPU_RUNTIME_OK);
     CHECK(pros_cpu_runtime_online_count(&runtime) == 1u);
