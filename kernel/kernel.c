@@ -57,9 +57,6 @@
 
 static volatile uint16_t *const VGA = (uint16_t *)VGA_ADDRESS;
 
-static struct pros_interrupt_frame scheduler_init_frame;
-static struct pros_interrupt_frame scheduler_worker_frame;
-
 static volatile uint64_t scheduler_test_init_progress;
 static volatile uint64_t scheduler_test_worker_progress;
 /* One-shot CPL3 blocked-receive integration test, serviced by the kernel worker. */
@@ -1804,37 +1801,44 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
-    serial_write("ProsenjitOS: IPC scheduler-retry begin\\n");
-    struct pros_interrupt_frame *early_wake_switch =
-        thread_schedule_interrupt(&scheduler_init_frame, PROS_INTERRUPT_FRAME_USER);
-    serial_write("ProsenjitOS: IPC scheduler-retry returned\\n");
-    if (!early_wake_switch ||
-        thread_current() != &worker_thread ||
+    /*
+     * Publish a valid per-thread USER continuation after the early send.
+     * This unit test exercises deferred wake without fabricating an active
+     * interrupt-entry frame on a global/static address. The real CPL3 syscall
+     * -> interrupt scheduler -> worker send -> IRETQ path is tested below.
+     */
+    init_thread.user_interrupt_frame_storage.rax =
+        PROSENJIT_SYSCALL_INTERNAL_BLOCK;
+    init_thread.user_interrupt_frame_storage.rip = 0x1002;
+    init_thread.user_interrupt_frame_storage.cs = 0x1B;
+    init_thread.user_interrupt_frame_storage.rflags = 0x202;
+    init_thread.user_interrupt_frame_storage.user_rsp =
+        PROSENJIT_USER_STACK_TOP;
+    init_thread.user_interrupt_frame_storage.user_ss = 0x23;
+    init_thread.interrupt_frame =
+        &init_thread.user_interrupt_frame_storage;
+    init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
+    if (ipc_channel_wake_one(&ipc_wait_test) != PROSENJIT_IPC_OK ||
         thread_state(&init_thread) != PROS_THREAD_READY ||
         init_thread.wait_channel != 0 ||
         init_thread.blocked_syscall != 0 ||
-        init_thread.interrupt_frame != &init_thread.user_interrupt_frame_storage ||
+        init_thread.interrupt_frame !=
+            &init_thread.user_interrupt_frame_storage ||
         init_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
-        init_thread.interrupt_frame == &scheduler_init_frame ||
-        scheduler_init_frame.rax != PROSENJIT_SYSCALL_INTERNAL_BLOCK ||
-        scheduler_init_frame.rip != 0x1002 ||
-        init_thread.interrupt_frame->rax != PROSENJIT_SYS_IPC_RECEIVE ||
-        init_thread.interrupt_frame->rip != 0x1000 ||
-        init_thread.interrupt_frame->user_rsp != PROSENJIT_USER_STACK_TOP ||
-        init_thread.interrupt_frame->user_ss != 0x23 ||
+        init_thread.user_interrupt_frame_storage.rax !=
+            PROSENJIT_SYS_IPC_RECEIVE ||
+        init_thread.user_interrupt_frame_storage.rip != 0x1000 ||
+        init_thread.user_interrupt_frame_storage.user_rsp !=
+            PROSENJIT_USER_STACK_TOP ||
+        init_thread.user_interrupt_frame_storage.user_ss != 0x23 ||
         ipc_wait_test.waiter_count != 0 ||
         ipc_channel_count(&ipc_wait_test) != 1 ||
-        !early_wake_switch ||
-        !thread_schedule_interrupt(early_wake_switch,
-                                   PROS_INTERRUPT_FRAME_KERNEL) ||
-        thread_current() != &init_thread ||
-        thread_state(&init_thread) != PROS_THREAD_RUNNING) {
-        serial_write("ProsenjitOS: ERROR IPC early-wakeup scheduler retry regression failed\n");
+        init_thread.blocked_object != &ipc_wait_test.object) {
+        serial_write("ProsenjitOS: ERROR IPC deferred wake after USER-frame publication failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: IPC wait-queue regression stage 6 scheduler retry passed\n");
-    serial_write("ProsenjitOS: IPC wait-queue block/wakeup test passed\n");
-    serial_write("ProsenjitOS: IPC early-wakeup stale-frame retry regression passed\\n");
+    serial_write("ProsenjitOS: IPC wait-queue block/deferred-wakeup unit test passed\\n");
+    serial_write("ProsenjitOS: IPC stale-frame wake deferred until USER-frame publication passed\\n");
 
     /*
      * Regression: if a message is already queued when a receiver tries to
@@ -2096,8 +2100,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         init_thread.user_interrupt_frame_storage.rip != 0x2000 ||
         thread_schedule() != 0 ||
         thread_current() != &worker_thread ||
-        !thread_schedule_interrupt(worker_thread.interrupt_frame,
-                                   PROS_INTERRUPT_FRAME_KERNEL) ||
+        thread_schedule() != 0 ||
         thread_current() != &init_thread ||
         thread_state(&init_thread) != PROS_THREAD_RUNNING ||
         init_thread.blocked_object != &ipc_wait_test.object ||
@@ -2112,63 +2115,23 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     serial_write("ProsenjitOS: IPC waiter cancellation and wake recovery regression passed\\n");
 
-    /* Regression guard for interrupt-driven scheduler frame save/restore. */
-    scheduler_init_frame.rax = 0x1111111111111111ULL;
-    scheduler_init_frame.rip = 0xAAAAAAAAAAAAAAAAULL;
-    scheduler_init_frame.cs = 0x08;
-    scheduler_init_frame.rflags = 0x202;
-    struct pros_interrupt_frame *first_switch =
-        thread_schedule_interrupt(&scheduler_init_frame, PROS_INTERRUPT_FRAME_KERNEL);
-    if (thread_current() != &worker_thread ||
-        first_switch != worker_thread.interrupt_frame ||
-        worker_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_KERNEL ||
-        first_switch->rip != (uint64_t)(uintptr_t)thread_start_trampoline ||
-        (uint64_t)(uintptr_t)first_switch +
-            sizeof(struct pros_interrupt_frame) !=
-            (uint64_t)(uintptr_t)worker_thread.kernel_stack_base +
-            worker_thread.kernel_stack_size ||
-        first_switch->user_rsp !=
-            (uint64_t)(uintptr_t)worker_thread.kernel_stack_base +
-            worker_thread.kernel_stack_size ||
-        first_switch->user_ss != 0x10u ||
-        worker_thread.interrupt_frame == &scheduler_init_frame ||
-        cpu_get_kernel_stack() !=
-            (uint64_t)(uintptr_t)worker_thread.kernel_stack_base +
-            worker_thread.kernel_stack_size) {
-        serial_write("ProsenjitOS: ERROR interrupt-frame first-switch regression failed\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
-
-    scheduler_worker_frame.rax = 0x2222222222222222ULL;
-    scheduler_worker_frame.rip = 0xBBBBBBBBBBBBBBBBULL;
-    scheduler_worker_frame.cs = 0x08;
-    scheduler_worker_frame.rflags = 0x202;
-    struct pros_interrupt_frame *second_switch =
-        thread_schedule_interrupt(&scheduler_worker_frame, PROS_INTERRUPT_FRAME_KERNEL);
-    if (thread_current() != &init_thread ||
-        second_switch != &scheduler_init_frame ||
-        init_thread.interrupt_frame != &scheduler_init_frame ||
-        init_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_KERNEL ||
-        worker_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_KERNEL ||
-        scheduler_init_frame.rax != 0x1111111111111111ULL ||
-        scheduler_init_frame.rip != 0xAAAAAAAAAAAAAAAAULL ||
-        worker_thread.interrupt_frame != &scheduler_worker_frame ||
+    /*
+     * Active interrupt frames must come from the current thread's guarded
+     * kernel stack. Do not feed global synthetic frames to the interrupt
+     * scheduler; the real CPL3 QEMU test below covers capture and IRETQ.
+     */
+    if (init_thread.interrupt_frame !=
+            &init_thread.user_interrupt_frame_storage ||
+        init_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
+        worker_thread.interrupt_frame != 0 ||
+        worker_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE ||
         cpu_get_kernel_stack() !=
             (uint64_t)(uintptr_t)init_thread.kernel_stack_base +
             init_thread.kernel_stack_size) {
-        serial_write("ProsenjitOS: ERROR interrupt-frame save/restore regression failed\n");
+        serial_write("ProsenjitOS: ERROR per-thread interrupt-frame ownership invariant failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: interrupt-frame scheduler save/restore test passed\n");
-    serial_write("ProsenjitOS: TSS RSP0 follows interrupt-frame scheduler switches passed\n");
 
-    /*
-     * The synthetic frame above is test-owned stack data, not a resumable
-     * context for worker_thread. Restore the real first-run state so the
-     * interrupt scheduler synthesizes its CPL0 IRET frame from context.rsp.
-     */
-    worker_thread.interrupt_frame = 0;
-    worker_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     uint64_t worker_stack_begin =
         (uint64_t)(uintptr_t)worker_thread.kernel_stack_base;
     uint64_t worker_stack_end = worker_stack_begin + worker_thread.kernel_stack_size;
