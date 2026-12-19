@@ -1,4 +1,5 @@
 #include "paging.h"
+#include "ticket_lock.h"
 #include "memory.h"
 
 extern char __kernel_text_start[];
@@ -32,6 +33,11 @@ static uint64_t firmware_next_virtual;
 static uint64_t paging_physical_limit;
 
 static uint64_t *kernel_pml4;
+/* Serializes every runtime reader/writer of the shared kernel page tables. */
+static struct pros_ticket_lock paging_lock = PROS_TICKET_LOCK_INITIALIZER;
+
+/* Region rollback paths call the locked implementation before its definition. */
+static void paging_unmap_page_impl(uint64_t virtual_address);
 
 static int canonical_address(uint64_t address) {
     uint64_t upper = address >> 48;
@@ -167,12 +173,12 @@ static int paging_map_page_internal(uint64_t virtual_address,
     return 0;
 }
 
-int paging_map_page(uint64_t virtual_address, uint64_t physical_address,
+static int paging_map_page_impl(uint64_t virtual_address, uint64_t physical_address,
                     uint64_t flags) {
     return paging_map_page_internal(virtual_address, physical_address, flags, 0);
 }
 
-int paging_map_mmio_region(uint64_t physical_address, uint64_t length,
+static int paging_map_mmio_region_impl(uint64_t physical_address, uint64_t length,
                            uint64_t *virtual_address) {
     uint64_t offset, aligned_physical, span, rounded_span;
     uint64_t virtual_base, pages, mapped = 0u;
@@ -215,7 +221,7 @@ int paging_map_mmio_region(uint64_t physical_address, uint64_t length,
         if (rc != 0) {
             while (mapped != 0u) {
                 --mapped;
-                paging_unmap_page(virtual_base +
+                paging_unmap_page_impl(virtual_base +
                                   mapped * PROSENJIT_PAGE_SIZE);
             }
             return rc;
@@ -228,7 +234,7 @@ int paging_map_mmio_region(uint64_t physical_address, uint64_t length,
     return 0;
 }
 
-int paging_map_ram_region(uint64_t physical_address, uint64_t length,
+static int paging_map_ram_region_impl(uint64_t physical_address, uint64_t length,
                           uint64_t *virtual_address)
 {
     uint64_t offset, aligned_physical, span, rounded_span;
@@ -269,7 +275,7 @@ int paging_map_ram_region(uint64_t physical_address, uint64_t length,
         if (rc != 0) {
             while (mapped != 0u) {
                 --mapped;
-                paging_unmap_page(virtual_base +
+                paging_unmap_page_impl(virtual_base +
                                   mapped * PROSENJIT_PAGE_SIZE);
             }
             return rc;
@@ -282,7 +288,7 @@ int paging_map_ram_region(uint64_t physical_address, uint64_t length,
     return 0;
 }
 
-void paging_unmap_ram_region(uint64_t virtual_address, uint64_t length)
+static void paging_unmap_ram_region_impl(uint64_t virtual_address, uint64_t length)
 {
     uint64_t offset, span, rounded_span, virtual_base;
     if (length == 0u || virtual_address < FIRMWARE_VIRTUAL_BASE ||
@@ -301,10 +307,10 @@ void paging_unmap_ram_region(uint64_t virtual_address, uint64_t length)
     for (uint64_t offset_pages = 0u;
          offset_pages < rounded_span;
          offset_pages += PROSENJIT_PAGE_SIZE)
-        paging_unmap_page(virtual_base + offset_pages);
+        paging_unmap_page_impl(virtual_base + offset_pages);
 }
 
-void paging_unmap_mmio_region(uint64_t virtual_address, uint64_t length) {
+static void paging_unmap_mmio_region_impl(uint64_t virtual_address, uint64_t length) {
     uint64_t offset, span, rounded_span, virtual_base;
     if (length == 0u || virtual_address < MMIO_VIRTUAL_BASE ||
         virtual_address >= MMIO_VIRTUAL_LIMIT)
@@ -322,10 +328,10 @@ void paging_unmap_mmio_region(uint64_t virtual_address, uint64_t length) {
     for (uint64_t offset_pages = 0u;
          offset_pages < rounded_span;
          offset_pages += PROSENJIT_PAGE_SIZE)
-        paging_unmap_page(virtual_base + offset_pages);
+        paging_unmap_page_impl(virtual_base + offset_pages);
 }
 
-void paging_unmap_page(uint64_t virtual_address) {
+static void paging_unmap_page_impl(uint64_t virtual_address) {
     if (!kernel_pml4 || (virtual_address & 0xFFFULL) ||
         !canonical_address(virtual_address)) return;
     uint64_t pml4e = kernel_pml4[PML4_INDEX(virtual_address)];
@@ -342,7 +348,7 @@ void paging_unmap_page(uint64_t virtual_address) {
     __asm__ volatile ("invlpg (%0)" : : "r"(virtual_address) : "memory");
 }
 
-uint64_t paging_translate(uint64_t virtual_address) {
+static uint64_t paging_translate_impl(uint64_t virtual_address) {
     if (!kernel_pml4 || !canonical_address(virtual_address)) return 0;
     uint64_t entry = kernel_pml4[PML4_INDEX(virtual_address)];
     if (!(entry & PROSENJIT_PAGE_PRESENT)) return 0;
@@ -365,7 +371,7 @@ extern char __kernel_text_end[];
 extern char __kernel_rodata_start[];
 extern char __kernel_rodata_end[];
 
-int paging_query_page(uint64_t virtual_address, uint64_t *flags_out) {
+static int paging_query_page_impl(uint64_t virtual_address, uint64_t *flags_out) {
     if (!kernel_pml4 || !flags_out || !canonical_address(virtual_address))
         return -1;
 
@@ -513,17 +519,17 @@ int paging_init(void) {
 
     if (stack_end <= stack_start || ist1_end <= ist1_start ||
         ist2_end <= ist2_start ||
-        paging_translate(stack_end - 1u) == 0 ||
-        paging_translate(ist1_end - 1u) == 0 ||
-        paging_translate(ist2_end - 1u) == 0) {
-        paging_unmap_page(PROSENJIT_KERNEL_TEST_VA);
+        paging_translate_impl(stack_end - 1u) == 0 ||
+        paging_translate_impl(ist1_end - 1u) == 0 ||
+        paging_translate_impl(ist2_end - 1u) == 0) {
+        paging_unmap_page_impl(PROSENJIT_KERNEL_TEST_VA);
         physical_page_free(test_page);
         return -1;
     }
 
     __asm__ volatile ("mov %0, %%cr3" : : "r"((uint64_t)kernel_pml4) : "memory");
-    paging_unmap_page(PROSENJIT_KERNEL_TEST_VA);
-    if (paging_translate(PROSENJIT_KERNEL_TEST_VA) != 0) {
+    paging_unmap_page_impl(PROSENJIT_KERNEL_TEST_VA);
+    if (paging_translate_impl(PROSENJIT_KERNEL_TEST_VA) != 0) {
         physical_page_free(test_page);
         return -1;
     }
@@ -648,3 +654,63 @@ int paging_selftest(void) {
 
     return 0;
 }
+
+/*
+ * Public page-table API. All runtime table walks and mutations share one
+ * cross-CPU ticket lock. Local IF is saved by the lock so interrupt handlers
+ * cannot recursively acquire it on the same CPU. This does NOT provide TLB
+ * shootdown: unmap remains BSP-only until remote invalidation/ack exists.
+ */
+int paging_map_page(uint64_t va, uint64_t pa, uint64_t flags) {
+    uint64_t irq = pros_ticket_lock_acquire(&paging_lock);
+    int rc = paging_map_page_impl(va, pa, flags);
+    pros_ticket_lock_release(&paging_lock, irq);
+    return rc;
+}
+
+int paging_map_mmio_region(uint64_t pa, uint64_t length, uint64_t *va) {
+    uint64_t irq = pros_ticket_lock_acquire(&paging_lock);
+    int rc = paging_map_mmio_region_impl(pa, length, va);
+    pros_ticket_lock_release(&paging_lock, irq);
+    return rc;
+}
+
+int paging_map_ram_region(uint64_t pa, uint64_t length, uint64_t *va) {
+    uint64_t irq = pros_ticket_lock_acquire(&paging_lock);
+    int rc = paging_map_ram_region_impl(pa, length, va);
+    pros_ticket_lock_release(&paging_lock, irq);
+    return rc;
+}
+
+void paging_unmap_page(uint64_t va) {
+    uint64_t irq = pros_ticket_lock_acquire(&paging_lock);
+    paging_unmap_page_impl(va);
+    pros_ticket_lock_release(&paging_lock, irq);
+}
+
+void paging_unmap_mmio_region(uint64_t va, uint64_t length) {
+    uint64_t irq = pros_ticket_lock_acquire(&paging_lock);
+    paging_unmap_mmio_region_impl(va, length);
+    pros_ticket_lock_release(&paging_lock, irq);
+}
+
+void paging_unmap_ram_region(uint64_t va, uint64_t length) {
+    uint64_t irq = pros_ticket_lock_acquire(&paging_lock);
+    paging_unmap_ram_region_impl(va, length);
+    pros_ticket_lock_release(&paging_lock, irq);
+}
+
+uint64_t paging_translate(uint64_t va) {
+    uint64_t irq = pros_ticket_lock_acquire(&paging_lock);
+    uint64_t result = paging_translate_impl(va);
+    pros_ticket_lock_release(&paging_lock, irq);
+    return result;
+}
+
+int paging_query_page(uint64_t va, uint64_t *flags) {
+    uint64_t irq = pros_ticket_lock_acquire(&paging_lock);
+    int rc = paging_query_page_impl(va, flags);
+    pros_ticket_lock_release(&paging_lock, irq);
+    return rc;
+}
+

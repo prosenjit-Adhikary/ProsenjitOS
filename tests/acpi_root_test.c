@@ -9,12 +9,12 @@
 
 struct region {
     uint64_t base;
-    uint8_t bytes[256];
+    uint8_t bytes[1200];
     size_t size;
 };
 
 struct memory {
-    struct region regions[3];
+    struct region regions[130];
     size_t count;
 };
 
@@ -78,7 +78,7 @@ static void init_rsdp2(uint8_t *p, uint64_t xsdt)
 int main(void)
 {
     static const uint8_t fadt_signature[4] = {'F', 'A', 'C', 'P'};
-    struct memory memory = {0};
+    static struct memory memory;
     struct pros_acpi_root_result result;
     struct pros_acpi_root_result sentinel;
     struct pros_acpi_table_result table;
@@ -178,6 +178,35 @@ int main(void)
                               &memory, &result) == PROS_ACPI_ROOT_ERANGE);
     put64(memory.regions[0].bytes + 36u, 0x2000u);
     checksum(memory.regions[0].bytes, 52u, 9u);
+
+    /* More than the former 128-entry boot-reader budget must remain
+     * discoverable. The last candidate is the only matching MADT. */
+    memory.count = 130u;
+    memory.regions[0].base = 0x1000u;
+    memory.regions[0].size = 36u + 129u * 8u;
+    init_sdt(memory.regions[0].bytes, "XSDT",
+             (uint32_t)memory.regions[0].size);
+    for (uint32_t i = 0u; i < 129u; ++i) {
+        struct region *candidate = &memory.regions[i + 1u];
+        candidate->base = 0x2000u + (uint64_t)i * 0x100u;
+        candidate->size = 44u;
+        init_sdt(candidate->bytes, i == 128u ? "APIC" : "TEST", 44u);
+        put64(memory.regions[0].bytes + 36u + (size_t)i * 8u,
+              candidate->base);
+    }
+    checksum(memory.regions[0].bytes, memory.regions[0].size, 9u);
+    init_rsdp2(rsdp, 0x1000u);
+    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_phys,
+                              &memory, &result) == PROS_ACPI_ROOT_OK);
+    CHECK(result.madt_phys == memory.regions[129].base);
+    CHECK(result.root_table_length == 36u + 129u * 8u);
+
+    /* Restore the small fixture before exercising the legacy RSDT path. */
+    memory.count = 3u;
+    memory.regions[0].base = 0x1000u;
+    memory.regions[1].base = 0x2000u;
+    memory.regions[1].size = 44u;
+    init_sdt(memory.regions[1].bytes, "APIC", 44u);
 
     /* ACPI revision 0 uses the 32-bit RSDT path. */
     memory.regions[0].size = 40u;

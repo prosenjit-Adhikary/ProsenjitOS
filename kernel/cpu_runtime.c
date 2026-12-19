@@ -1,29 +1,34 @@
 #include "cpu_runtime.h"
 
-int pros_cpu_runtime_init(struct pros_cpu_runtime *runtime,
-                          const struct pros_cpu_topology *topology)
+static int pros_cpu_runtime_topology_valid(
+    const struct pros_cpu_topology *topology)
 {
-    if (!runtime || !topology || topology->count == 0u ||
+    if (!topology || topology->count == 0u ||
         topology->count > PROS_CPU_TOPOLOGY_MAX_CPUS ||
         topology->bsp_index >= topology->count)
-        return PROS_CPU_RUNTIME_EINVAL;
+        return 0;
 
-    if (!topology->cpus[topology->bsp_index].is_bsp)
-        return PROS_CPU_RUNTIME_EINVAL;
-
-    /* Validate the complete input before publishing any runtime state. */
     for (uint32_t i = 0u; i < topology->count; ++i) {
         const struct pros_cpu_topology_entry *cpu = &topology->cpus[i];
         if (cpu->is_bsp > 1u || cpu->x2apic > 1u ||
             (i == topology->bsp_index) != (cpu->is_bsp != 0u))
-            return PROS_CPU_RUNTIME_EINVAL;
+            return 0;
         for (uint32_t j = 0u; j < i; ++j) {
             if (topology->cpus[j].apic_id == cpu->apic_id ||
                 topology->cpus[j].processor_uid == cpu->processor_uid)
-                return PROS_CPU_RUNTIME_EINVAL;
+                return 0;
         }
     }
+    return 1;
+}
 
+int pros_cpu_runtime_init(struct pros_cpu_runtime *runtime,
+                          const struct pros_cpu_topology *topology)
+{
+    if (!runtime || !pros_cpu_runtime_topology_valid(topology))
+        return PROS_CPU_RUNTIME_EINVAL;
+
+    /* Validate the complete input before publishing any runtime state. */
     runtime->topology = *topology;
     for (uint32_t i = 0u; i < topology->count; ++i)
         __atomic_store_n(&runtime->states[i],
@@ -35,8 +40,15 @@ int pros_cpu_runtime_init(struct pros_cpu_runtime *runtime,
 int pros_cpu_runtime_find_apic_id(const struct pros_cpu_runtime *runtime,
                                   uint32_t apic_id, uint32_t *index)
 {
-    if (!runtime || !index || runtime->topology.count == 0u ||
-        runtime->topology.count > PROS_CPU_TOPOLOGY_MAX_CPUS)
+    if (!runtime || !index)
+        return PROS_CPU_RUNTIME_EINVAL;
+    /*
+     * The topology is immutable after initialization. Revalidate the complete
+     * bounded record before returning an index so post-init corruption,
+     * duplicate APIC IDs/UIDs, and malformed BSP metadata fail closed.
+     * Do not modify the caller's output unless a unique match is found.
+     */
+    if (!pros_cpu_runtime_topology_valid(&runtime->topology))
         return PROS_CPU_RUNTIME_EINVAL;
     for (uint32_t i = 0u; i < runtime->topology.count; ++i) {
         if (runtime->topology.cpus[i].apic_id == apic_id) {

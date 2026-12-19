@@ -32,6 +32,14 @@ int main(void)
     CHECK(__atomic_load_n(&registry.cpus[0].online, __ATOMIC_ACQUIRE) == 0u);
     CHECK(__atomic_load_n(&registry.cpus[2].online, __ATOMIC_ACQUIRE) == 0u);
     CHECK(registry.cpus[2].self == (uint64_t)(uintptr_t)&registry.cpus[2]);
+    CHECK(registry.cpus[0].current_thread == 0u && registry.cpus[0].current_process == 0u);
+    CHECK(registry.cpus[1].current_thread == 0u && registry.cpus[1].current_process == 0u);
+    /* Execution ownership slots must not alias between CPU records. */
+    registry.cpus[0].current_thread = 0x1000u;
+    registry.cpus[0].current_process = 0x2000u;
+    CHECK(registry.cpus[1].current_thread == 0u && registry.cpus[1].current_process == 0u);
+    registry.cpus[0].current_thread = 0u;
+    registry.cpus[0].current_process = 0u;
 
     /* Resolve the executing processor from the xAPIC ID register snapshot. */
     {

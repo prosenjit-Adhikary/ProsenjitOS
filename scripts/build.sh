@@ -46,6 +46,12 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" \
     "$ROOT/kernel/boot_protocol.c" "$ROOT/tests/boot_protocol_test.c" \
     -o "$BUILD/boot_protocol_test"
 
+# Exercise the fair ticket lock under real host-thread contention, including uint32 wraparound.
+gcc -std=c11 -Wall -Wextra -Werror -DPROSENJIT_HOST_TEST -pthread \
+    -I"$ROOT/kernel/include" "$ROOT/tests/ticket_lock_test.c" \
+    -o "$BUILD/ticket_lock_test"
+"$BUILD/ticket_lock_test"
+
 # Validate the bounded MADT CPU startup candidate list before AP bring-up is added.
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
     "$ROOT/kernel/cpu_topology.c" "$ROOT/tests/cpu_topology_test.c" \
@@ -108,10 +114,11 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" -I"$ROOT/kernel/include" \
 # Exercise the real PMM initializer against a parsed v1 handoff. The host
 # fixture verifies that only usable pages are exposed and all firmware-owned
 # ranges stay unavailable; unused kernel code is discarded at link time.
-gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
+gcc -std=c11 -Wall -Wextra -Werror -DPROSENJIT_HOST_TEST \
+    -ffunction-sections -fdata-sections \
     -I"$ROOT/include" -I"$ROOT/kernel/include" \
     "$ROOT/kernel/boot_protocol.c" "$ROOT/kernel/memory.c" \
-    "$ROOT/tests/boot_v1_pmm_test.c" \
+    "$ROOT/tests/boot_v1_pmm_test.c" -pthread \
     -Wl,--gc-sections -Wl,--defsym=__kernel_start=0x100000 \
     -Wl,--defsym=__kernel_end=0x110000 \
     -o "$BUILD/boot_v1_pmm_test"

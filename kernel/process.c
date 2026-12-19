@@ -3,10 +3,12 @@
 #include "paging.h"
 #include "thread.h"
 #include "security_monitor.h"
+#include "kernel_cpu.h"
+#include "cpu_local.h"
+#include "irq_state.h"
 
 extern int paging_switch_kernel(void);
 
-static struct pros_process *current_process;
 static int process_is_live(const struct pros_process *process);
 static int process_is_active(const struct pros_process *process);
 static int process_release_resources(struct pros_process *process);
@@ -14,21 +16,52 @@ static int process_has_children(const struct pros_process *process);
 static struct pros_process *process_list;
 static uint64_t next_pid = 1;
 
+/* Address-space ownership follows the executing CPU, not a global pointer. */
+static struct pros_process *process_current_local(void) {
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    return cpu ? (struct pros_process *)(uintptr_t)cpu->current_process : 0;
+}
+
 int process_manager_init(void) {
+    uint64_t irq_flags = pros_irq_save_disable();
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    if (!cpu) {
+        pros_irq_restore(irq_flags);
+        return -1;
+    }
+
+    /*
+     * A manager reset must not discard the software owner while CR3 still
+     * names that process. Leave its address space before clearing ownership.
+     */
+    if (cpu->current_process != 0u) {
+        if (paging_switch_kernel() != 0) {
+            pros_irq_restore(irq_flags);
+            return -1;
+        }
+        cpu->current_process = 0u;
+    }
     process_list = 0;
-    current_process = 0;
     next_pid = 1;
+    pros_irq_restore(irq_flags);
     return 0;
 }
 
-struct pros_process *process_lookup(uint64_t pid) {
+static struct pros_process * process_lookup_impl(uint64_t pid) {
     for (struct pros_process *p = process_list; p; p = p->next)
         if (p->pid == pid && p->state != PROS_PROCESS_DEAD)
             return p;
     return 0;
 }
+struct pros_process * process_lookup(uint64_t pid) {
+    uint64_t irq_flags = pros_irq_save_disable();
+    struct pros_process * rc = process_lookup_impl(pid);
+    pros_irq_restore(irq_flags);
+    return rc;
+}
 
-int process_register(struct pros_process *process) {
+
+static int process_register_impl(struct pros_process *process) {
     if (!process_is_live(process) || process->pid == 0 ||
         process_lookup(process->pid) != 0) return -1;
     process->next = process_list;
@@ -41,22 +74,55 @@ int process_register(struct pros_process *process) {
     }
     return 0;
 }
+int process_register(struct pros_process *process) {
+    uint64_t irq_flags = pros_irq_save_disable();
+    int rc = process_register_impl(process);
+    pros_irq_restore(irq_flags);
+    return rc;
+}
+
 
 int process_unregister(struct pros_process *process) {
-    if (!process) return -1;
+    /*
+     * The process list and thread registry are still BSP-owned globals.
+     * Keep local scheduling out while validating, reaping, and unlinking so
+     * another local thread cannot observe a partially removed lifetime.
+     */
+    uint64_t irq_flags = pros_irq_save_disable();
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    if (!process || !cpu) {
+        pros_irq_restore(irq_flags);
+        return -1;
+    }
     struct pros_process **link = &process_list;
     while (*link && *link != process) link = &(*link)->next;
     if (!*link || process->state != PROS_PROCESS_DEAD ||
         process->address_space.root != 0 || process->object.refcount != 1 ||
-        thread_process_has_live(process) || thread_process_is_current(process))
+        thread_process_has_live(process) || thread_process_is_current(process)) {
+        pros_irq_restore(irq_flags);
         return -1;
-    if (thread_reap_process(process) != 0) return -1;
+    }
+
+    /*
+     * Leave the current CR3 and clear CPU-local ownership before reaping or
+     * unlinking the process. If the CR3 transition fails, registry/lifetime
+     * state remains untouched and the caller can retry safely.
+     */
+    if ((struct pros_process *)(uintptr_t)cpu->current_process == process) {
+        if (paging_switch_kernel() != 0) {
+            pros_irq_restore(irq_flags);
+            return -1;
+        }
+        cpu->current_process = 0u;
+    }
+
+    if (thread_reap_process(process) != 0) {
+        pros_irq_restore(irq_flags);
+        return -1;
+    }
     *link = process->next;
     process->next = 0;
-    if (current_process == process) {
-        current_process = 0;
-        (void)paging_switch_kernel();
-    }
+    pros_irq_restore(irq_flags);
 
     /*
      * Security telemetry is lifetime-scoped. At final reap, discard
@@ -153,10 +219,18 @@ int process_create(struct pros_process *parent,
     if (process_lookup(pid) != 0) return -1;
     if (process_init(child, pid, security_level) != 0) return -1;
 
+    uint64_t irq_flags = pros_irq_save_disable();
+    if (parent && !process_is_active(parent)) {
+        pros_irq_restore(irq_flags);
+        (void)process_release_resources(child);
+        return -1;
+    }
     child->parent_pid = parent ? parent->pid : 0;
     child->parent = parent;
     child->state = PROS_PROCESS_READY;
-    if (process_register(child) != 0) {
+    int register_rc = process_register(child);
+    pros_irq_restore(irq_flags);
+    if (register_rc != 0) {
         (void)process_release_resources(child);
         return -1;
     }
@@ -172,35 +246,49 @@ int process_create(struct pros_process *parent,
 }
 
 int process_exit(struct pros_process *process, int32_t exit_code) {
-    if (!process_is_live(process) ||
+    /*
+     * The CR3 owner, current thread, run queue, and process state must move
+     * together. Local IRQ exclusion prevents the timer scheduler from
+     * observing the intermediate state; it is not an SMP lock.
+     */
+    uint64_t irq_flags = pros_irq_save_disable();
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    if (!cpu || !process_is_live(process) ||
         process->state == PROS_PROCESS_DEAD ||
         process->state == PROS_PROCESS_ZOMBIE ||
-        process_has_children(process))
+        process_has_children(process)) {
+        pros_irq_restore(irq_flags);
         return -1;
+    }
 
-    if (current_process == process) {
+    if ((struct pros_process *)(uintptr_t)cpu->current_process == process) {
         /*
          * Return to the kernel address space before terminating the current
          * process. A failed CR3 transition leaves both process and thread
          * state untouched, so the exit remains retryable.
          */
-        if (paging_switch_kernel() != 0)
+        if (paging_switch_kernel() != 0) {
+            pros_irq_restore(irq_flags);
             return -1;
-        current_process = 0;
+        }
+        cpu->current_process = 0u;
     }
 
-    if (thread_terminate_process(process) != 0)
+    if (thread_terminate_process(process) != 0) {
+        pros_irq_restore(irq_flags);
         return -1;
+    }
 
     /* Publish the exit result only after the irreversible thread transition
-     * has succeeded, keeping failed exits observationally non-destructive. */
+     * has succeeded, while local scheduling remains excluded. */
     process->exit_code = exit_code;
     process->quarantined = 0u;
     process->quarantine_previous_state = 0u;
     process->state = PROS_PROCESS_ZOMBIE;
+    pros_irq_restore(irq_flags);
     return 0;
 }
-int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) {
+static int process_wait_impl(struct pros_process *parent, uint64_t pid, int32_t *exit_code) {
     if (!process_is_active(parent) || !exit_code || pid == 0) return -1;
     struct pros_process *child = process_lookup(pid);
     if (!child || child->parent != parent) return -1;
@@ -217,8 +305,15 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
     *exit_code = child_exit_code;
     return 0;
 }
+int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) {
+    uint64_t irq_flags = pros_irq_save_disable();
+    int rc = process_wait_impl(parent, pid, exit_code);
+    pros_irq_restore(irq_flags);
+    return rc;
+}
 
-int process_set_state(struct pros_process *process, uint32_t state) {
+
+static int process_set_state_impl(struct pros_process *process, uint32_t state) {
     if (!process_is_live(process) || state > PROS_PROCESS_DEAD) return -1;
     if (process->state == PROS_PROCESS_DEAD &&
         state != PROS_PROCESS_DEAD) return -1;
@@ -229,6 +324,13 @@ int process_set_state(struct pros_process *process, uint32_t state) {
     process->state = state;
     return 0;
 }
+int process_set_state(struct pros_process *process, uint32_t state) {
+    uint64_t irq_flags = pros_irq_save_disable();
+    int rc = process_set_state_impl(process, state);
+    pros_irq_restore(irq_flags);
+    return rc;
+}
+
 
 uint32_t process_state(const struct pros_process *process) {
     return process_is_live(process) ? process->state : PROS_PROCESS_DEAD;
@@ -371,30 +473,99 @@ uint64_t process_transfer_handle_move(struct pros_process *source,
                                 source_handle, requested_rights);
 }
 
-void process_set_current(struct pros_process *process) {
-    struct pros_process *next = process_is_active(process) ? process : 0;
-    if (next == current_process) return;
-    if (next) {
-        if (address_space_switch(&next->address_space) != 0) return;
-        current_process = next;
-    } else {
-        if (paging_switch_kernel() != 0) return;
-        current_process = 0;
+int process_set_current(struct pros_process *process) {
+    /*
+     * CR3 and current_process form one local scheduler-visible state. Prevent
+     * a timer interrupt from observing the new CR3 with the old owner pointer.
+     * This is local IRQ exclusion, not an SMP lock.
+     */
+    uint64_t irq_flags = pros_irq_save_disable();
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    if (!cpu) {
+        pros_irq_restore(irq_flags);
+        return -1;
     }
+
+    struct pros_process *next = process_is_active(process) ? process : 0;
+    if (cpu->current_process == (uint64_t)(uintptr_t)next) {
+        pros_irq_restore(irq_flags);
+        return 0;
+    }
+    if (next) {
+        if (address_space_switch(&next->address_space) != 0) {
+            pros_irq_restore(irq_flags);
+            return -1;
+        }
+        cpu->current_process = (uint64_t)(uintptr_t)next;
+    } else {
+        if (paging_switch_kernel() != 0) {
+            pros_irq_restore(irq_flags);
+            return -1;
+        }
+        cpu->current_process = 0u;
+    }
+    pros_irq_restore(irq_flags);
+    return 0;
 }
 
 struct pros_process *process_current(void) {
-    return current_process;
+    return process_current_local();
 }
 
 int process_selftest(void)
 {
     struct pros_process parent;
     struct pros_process child;
+    struct pros_process *saved_current = process_current();
+    struct pros_process *registered_init = process_lookup(1u);
     int32_t exit_code = 0;
 
-    if (process_manager_init() != 0)
+    /*
+     * This is an in-place lifecycle self-test, not a manager reset. Preserve
+     * the boot process registry and current address-space owner.
+     */
+    if (!registered_init || saved_current != registered_init)
         return -1;
+
+    /*
+     * Exercise manager reset while a process address space is active, but
+     * preserve the live boot registry around this destructive reset API.
+     */
+    struct pros_process *saved_list = process_list;
+    uint64_t saved_next_pid = next_pid;
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    if (!cpu)
+        return -17;
+    uint64_t irq_flags = pros_irq_save_disable();
+    if (process_manager_init() != 0) {
+        process_list = saved_list;
+        next_pid = saved_next_pid;
+        pros_irq_restore(irq_flags);
+        return -18;
+    }
+    uint64_t active_cr3 = 0u;
+    __asm__ volatile ("mov %%cr3, %0" : "=r"(active_cr3));
+    if (cpu->current_process != 0u ||
+        (active_cr3 & ~0xFFFULL) !=
+            ((uint64_t)(uintptr_t)paging_kernel_root() & ~0xFFFULL)) {
+        process_list = saved_list;
+        next_pid = saved_next_pid;
+        if (saved_current)
+            (void)process_set_current(saved_current);
+        pros_irq_restore(irq_flags);
+        return -19;
+    }
+    process_list = saved_list;
+    next_pid = saved_next_pid;
+    if (process_set_current(saved_current) != 0 ||
+        process_current() != saved_current) {
+        pros_irq_restore(irq_flags);
+        return -20;
+    }
+    pros_irq_restore(irq_flags);
+
+    if (process_lookup(registered_init->pid) != registered_init)
+        return -21;
     if (process_create(0, &parent, 1001u, PROS_SECURITY_SUPER) != 0)
         return -2;
     if (parent.state != PROS_PROCESS_READY ||
@@ -413,6 +584,13 @@ int process_selftest(void)
         return -5;
     if (process_create(&parent, &child, 1002u, PROS_SECURITY_LIMITED) == 0)
         return -6;
+
+    /* Current-process publication must follow a successful CR3 transition. */
+    if (process_set_current(&parent) != 0 ||
+        process_current() != &parent)
+        return -32;
+    if (process_set_current(0) != 0 || process_current() != 0)
+        return -33;
 
     /* Quarantine must prevent an ordinary state transition from escaping
      * the security-enforced BLOCKED state. */
@@ -443,6 +621,10 @@ int process_selftest(void)
         process_lookup(child.pid) != 0)
         return -9;
 
+    /* A zombie process must never become the current address-space owner. */
+    if (process_set_current(&child) != 0 || process_current() != 0)
+        return -34;
+
     parent.quarantined = 1u;
     parent.quarantine_previous_state = (uint8_t)PROS_PROCESS_READY + 1u;
     if (process_exit(&parent, 7) != 0 ||
@@ -460,5 +642,10 @@ int process_selftest(void)
     parent.state = PROS_PROCESS_DEAD;
     if (process_unregister(&parent) != 0)
         return -14;
+    if (process_lookup(registered_init->pid) != registered_init)
+        return -15;
+    if (process_set_current(saved_current) != 0 ||
+        process_current() != saved_current)
+        return -16;
     return 0;
 }

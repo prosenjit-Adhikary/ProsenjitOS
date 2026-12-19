@@ -270,7 +270,10 @@ static void serial_hex64(uint64_t value) {
     for (int shift = 60; shift >= 0; shift -= 4) serial_putc(hex[(value >> shift) & 0xFu]);
 }
 
-#define BOOT_ACPI_READER_MAX_MAPPINGS 128u
+/* One root header + full root, every bounded root candidate header, and
+ * full MADT/FADT tables. Keep this in static storage: the maximum is larger
+ * than a safe bootstrap kernel-stack allocation. */
+#define BOOT_ACPI_READER_MAX_MAPPINGS (PROS_ACPI_ROOT_MAX_ENTRIES + 4u)
 
 struct boot_acpi_reader_mapping {
     uint64_t physical;
@@ -293,9 +296,10 @@ static int acpi_phys_reader(void *context, uint64_t physical,
         return -1;
 
     /*
-     * Do not infer accessibility from the early identity-map limit. The
-     * active page-table root may not preserve every firmware page mapping.
-     * Route ACPI table reads through the dedicated firmware virtual window.
+     * Always use a dedicated read-only, NX firmware alias instead of the
+     * broad writable bootstrap identity map. This gives ACPI-reclaim/NVS
+     * tables one consistent access policy and also supports tables above
+     * the 1-GiB bootstrap identity-map window.
      */
 
     for (uint32_t i = 0u; i < reader->mapping_count; ++i) {
@@ -326,7 +330,7 @@ static int acpi_phys_reader(void *context, uint64_t physical,
         int map_rc = paging_map_ram_region(physical, (uint64_t)length,
                                            &virtual_address);
         if (map_rc != 0) {
-            serial_write("ProsenjitOS: ACPI high-physical RAM map failed; phys=");
+            serial_write("ProsenjitOS: ACPI firmware RAM map failed; phys=");
             serial_hex64(physical);
             serial_write("; length=");
             serial_hex64((uint64_t)length);
@@ -616,8 +620,10 @@ static void acpi_discover_fadt_pm_timer(
 
 static void acpi_discover_boot_topology(void)
 {
-    struct boot_acpi_reader_context reader = {0};
+    static struct boot_acpi_reader_context reader;
     int rc;
+    /* Repeated discovery must not inherit stale aliases or consume budget. */
+    acpi_release_reader_mappings(&reader);
     if (boot_acpi_rsdp_size == 0u) {
         serial_write("ProsenjitOS: ACPI topology discovery skipped: no boot RSDP\n");
         return;
@@ -635,7 +641,7 @@ static void acpi_discover_boot_topology(void)
         serial_write("; RSDP bytes=");
         for (uint32_t i = 0u; i < 20u; ++i)
             serial_hex64(boot_acpi_rsdp[i]);
-        serial_write("; root signature read deferred to bounded ACPI reader\n");
+        serial_write("; root signature read deferred to the checked firmware mapping path\n");
     }
     rc = pros_acpi_find_madt(boot_acpi_rsdp, boot_acpi_rsdp_size,
                              acpi_phys_reader, &reader,
@@ -4052,6 +4058,27 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         native_rc = vfs_file_write(&native_file, native_payload,
                                    sizeof(native_payload), &done);
         if (native_rc != PROS_VFS_OK || done != sizeof(native_payload)) {
+            uint32_t tx_stage = 0u, tx_count = 0u;
+            uint32_t tx_before_clear = 0u, tx_after_clear = 0u;
+            int tx_clear_rc = PROSENJITFS_OK;
+            (void)prosenjitfs_tx_diag_get(&tx_stage, &tx_count,
+                                          &tx_before_clear,
+                                          &tx_after_clear, &tx_clear_rc);
+            serial_write("ProsenjitOS: native write diagnostics tx_stage=");
+            serial_hex64(tx_stage);
+            serial_write(" tx_count=");
+            serial_hex64(tx_count);
+            serial_write(" tx_before_clear=");
+            serial_hex64(tx_before_clear);
+            serial_write(" tx_after_clear=");
+            serial_hex64(tx_after_clear);
+            serial_write(" tx_clear_rc=");
+            serial_hex64((uint64_t)(int64_t)tx_clear_rc);
+            serial_write(" fs_io_lock=");
+            serial_hex64(__atomic_load_n(&native_fs.io_lock, __ATOMIC_ACQUIRE));
+            serial_write(" ata_trace_count=");
+            serial_hex64(native_ata.trace_count);
+            serial_write("\\n");
             (void)vfs_file_close(&native_file);
             (void)prosenjitfs_unmount(&native_fs);
             native_storage_fail("native persistence file write", native_rc);
