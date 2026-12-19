@@ -220,7 +220,7 @@ static int thread_process_runnable(const struct pros_thread *thread) {
 }
 
 /* Preserve a kernel worker's BLOCKED state so a later wake can requeue it. */
-static uint32_t thread_ineligible_state(const struct pros_thread *thread) {
+static uint32_t thread_ineligible_state(struct pros_thread *thread) {
     if (thread && thread->owner_kind == PROS_THREAD_OWNER_KERNEL &&
         !thread->process)
         return PROS_THREAD_BLOCKED;
@@ -228,8 +228,17 @@ static uint32_t thread_ineligible_state(const struct pros_thread *thread) {
         !thread->process)
         return PROS_THREAD_DEAD;
     uint32_t state = process_state(thread->process);
-    return (thread->process->quarantined ||
-            state == PROS_PROCESS_BLOCKED)
+    if (thread->process->quarantined) {
+        /* Remember only scheduler-stopped runnable threads. Existing IPC or
+         * kernel waits retain their own waiter ownership and must not resume. */
+        if ((thread->state == PROS_THREAD_READY ||
+             thread->state == PROS_THREAD_RUNNING) &&
+            !thread->wait_channel && !thread->blocked_object &&
+            thread->blocked_syscall == 0u)
+            thread->quarantine_stopped = 1u;
+        return PROS_THREAD_BLOCKED;
+    }
+    return state == PROS_PROCESS_BLOCKED
         ? PROS_THREAD_BLOCKED : PROS_THREAD_DEAD;
 }
 
@@ -317,6 +326,7 @@ static int thread_initialize(struct pros_thread *thread,
     thread->wait_channel = 0;
     thread->blocked_object = 0;
     thread->blocked_syscall = 0;
+    thread->quarantine_stopped = 0u;
     thread->context.r15 = 0;
     thread->context.r14 = 0;
     thread->context.r13 = 0;
@@ -1125,6 +1135,61 @@ int thread_block(void *wait_channel) {
     return 0;
 }
 
+int thread_resume_quarantined_process(struct pros_process *process) {
+    uint64_t irq_flags;
+    int rc = -1;
+    if (!process) return -1;
+    __asm__ volatile ("pushfq; popq %0; cli"
+                      : "=r"(irq_flags) :: "memory");
+
+    if (process->quarantined || process->reaping ||
+        (process_state(process) != PROS_PROCESS_READY &&
+         process_state(process) != PROS_PROCESS_RUNNING))
+        goto out;
+
+    /* Validate the entire resume set before changing any queue state. */
+    for (struct pros_thread *thread = thread_registry; thread;
+         thread = thread->registry_next) {
+        if (thread->process != process || !thread->quarantine_stopped)
+            continue;
+        if (thread->state != PROS_THREAD_BLOCKED || thread->wait_channel ||
+            thread->blocked_object || thread->blocked_syscall != 0u ||
+            thread_is_queued(thread) || thread->next || thread->prev)
+            goto out;
+    }
+
+    for (struct pros_thread *thread = thread_registry; thread;
+         thread = thread->registry_next) {
+        if (thread->process != process || !thread->quarantine_stopped)
+            continue;
+        if (thread_enqueue(thread) != 0) {
+            /* Roll back every queue insertion from this attempt. */
+            for (struct pros_thread *undo = thread_registry; undo;
+                 undo = undo->registry_next) {
+                if (undo->process != process || !undo->quarantine_stopped)
+                    continue;
+                if (undo->state == PROS_THREAD_READY &&
+                    thread_is_queued(undo)) {
+                    if (thread_remove_queued(undo) != 0)
+                        goto out;
+                    undo->state = PROS_THREAD_BLOCKED;
+                }
+            }
+            goto out;
+        }
+    }
+
+    for (struct pros_thread *thread = thread_registry; thread;
+         thread = thread->registry_next)
+        if (thread->process == process)
+            thread->quarantine_stopped = 0u;
+    rc = 0;
+out:
+    if (irq_flags & (1ull << 9))
+        __asm__ volatile ("sti" ::: "memory");
+    return rc;
+}
+
 int thread_wake(struct pros_thread *thread) {
     if (!thread || thread->state != PROS_THREAD_BLOCKED ||
         !thread->wait_channel || !thread_process_runnable(thread))
@@ -1347,6 +1412,23 @@ int thread_kernel_selftest(void) {
         thread_remove_queued(&probe) != 0 ||
         thread_state(&probe) != PROS_THREAD_READY)
         return -4;
+
+    /* A thread parked solely by quarantine must be restored on clear. */
+    probe.owner_kind = PROS_THREAD_OWNER_PROCESS;
+    probe.process = saved_process;
+    probe.state = PROS_THREAD_BLOCKED;
+    probe.quarantine_stopped = 1u;
+    probe.wait_channel = 0;
+    probe.blocked_object = 0;
+    probe.blocked_syscall = 0u;
+    if (thread_resume_quarantined_process(saved_process) != 0 ||
+        probe.state != PROS_THREAD_READY || probe.quarantine_stopped ||
+        !thread_is_queued(&probe) ||
+        thread_remove_queued(&probe) != 0)
+        return -4;
+    probe.owner_kind = PROS_THREAD_OWNER_KERNEL;
+    probe.process = 0;
+    probe.state = PROS_THREAD_READY;
 
     /* Both scheduler rollback paths must preserve a blocked kernel owner. */
     probe.state = PROS_THREAD_BLOCKED;
