@@ -23,12 +23,12 @@ static int pros_cpu_runtime_topology_valid(
     return 1;
 }
 
-static int pros_cpu_runtime_bounds_valid(
+static int pros_cpu_runtime_valid(
     const struct pros_cpu_runtime *runtime)
 {
-    return runtime && runtime->topology.count != 0u &&
-           runtime->topology.count <= PROS_CPU_TOPOLOGY_MAX_CPUS &&
-           runtime->topology.bsp_index < runtime->topology.count;
+    /* Validate the complete bounded topology before every indexed state
+     * access, including the BSP identity used by stop transitions. */
+    return runtime && pros_cpu_runtime_topology_valid(&runtime->topology);
 }
 
 int pros_cpu_runtime_init(struct pros_cpu_runtime *runtime,
@@ -72,7 +72,7 @@ int pros_cpu_runtime_begin_start(struct pros_cpu_runtime *runtime,
                                  uint32_t index)
 {
     uint32_t expected = PROS_CPU_DISCOVERED;
-    if (!pros_cpu_runtime_bounds_valid(runtime) ||
+    if (!pros_cpu_runtime_valid(runtime) ||
         index >= runtime->topology.count)
         return PROS_CPU_RUNTIME_EINVAL;
     return __atomic_compare_exchange_n(&runtime->states[index], &expected,
@@ -84,7 +84,7 @@ int pros_cpu_runtime_mark_online(struct pros_cpu_runtime *runtime,
                                  uint32_t index, uint32_t observed_apic_id)
 {
     uint32_t expected = PROS_CPU_STARTING;
-    if (!pros_cpu_runtime_bounds_valid(runtime) ||
+    if (!pros_cpu_runtime_valid(runtime) ||
         index >= runtime->topology.count)
         return PROS_CPU_RUNTIME_EINVAL;
     if (runtime->topology.cpus[index].apic_id != observed_apic_id)
@@ -99,7 +99,7 @@ int pros_cpu_runtime_mark_failed(struct pros_cpu_runtime *runtime,
                                  uint32_t index)
 {
     uint32_t expected = PROS_CPU_STARTING;
-    if (!pros_cpu_runtime_bounds_valid(runtime) ||
+    if (!pros_cpu_runtime_valid(runtime) ||
         index >= runtime->topology.count)
         return PROS_CPU_RUNTIME_EINVAL;
     return __atomic_compare_exchange_n(&runtime->states[index], &expected,
@@ -111,7 +111,7 @@ int pros_cpu_runtime_begin_stop(struct pros_cpu_runtime *runtime,
                                 uint32_t index)
 {
     uint32_t expected = PROS_CPU_ONLINE;
-    if (!pros_cpu_runtime_bounds_valid(runtime) ||
+    if (!pros_cpu_runtime_valid(runtime) ||
         index >= runtime->topology.count)
         return PROS_CPU_RUNTIME_EINVAL;
     if (index == runtime->topology.bsp_index)
@@ -125,7 +125,7 @@ int pros_cpu_runtime_mark_offline(struct pros_cpu_runtime *runtime,
                                   uint32_t index)
 {
     uint32_t expected = PROS_CPU_STOPPING;
-    if (!pros_cpu_runtime_bounds_valid(runtime) ||
+    if (!pros_cpu_runtime_valid(runtime) ||
         index >= runtime->topology.count)
         return PROS_CPU_RUNTIME_EINVAL;
     if (!__atomic_compare_exchange_n(&runtime->states[index], &expected,
@@ -137,7 +137,7 @@ int pros_cpu_runtime_mark_offline(struct pros_cpu_runtime *runtime,
 uint32_t pros_cpu_runtime_state(const struct pros_cpu_runtime *runtime,
                                 uint32_t index)
 {
-    if (!pros_cpu_runtime_bounds_valid(runtime) ||
+    if (!pros_cpu_runtime_valid(runtime) ||
         index >= runtime->topology.count)
         return UINT32_MAX;
     return __atomic_load_n(&runtime->states[index], __ATOMIC_ACQUIRE);
@@ -146,7 +146,7 @@ uint32_t pros_cpu_runtime_state(const struct pros_cpu_runtime *runtime,
 uint32_t pros_cpu_runtime_online_count(const struct pros_cpu_runtime *runtime)
 {
     uint32_t count = 0u;
-    if (!pros_cpu_runtime_bounds_valid(runtime))
+    if (!pros_cpu_runtime_valid(runtime))
         return 0u;
     for (uint32_t i = 0u; i < runtime->topology.count; ++i)
         if (__atomic_load_n(&runtime->states[i], __ATOMIC_ACQUIRE) ==
