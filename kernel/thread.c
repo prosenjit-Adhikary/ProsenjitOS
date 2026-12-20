@@ -1169,6 +1169,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         int capture_ok = prev->state != PROS_THREAD_DEAD;
         struct pros_object *blocked_object =
             __atomic_load_n(&prev->blocked_object, __ATOMIC_ACQUIRE);
+        void *wait_channel = prev->wait_channel;
         if (capture_ok) {
             prev->interrupt_frame = thread_capture_interrupt_frame(
                 prev, current_frame, frame_kind);
@@ -1178,9 +1179,13 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
             else
                 prev->state = PROS_THREAD_DEAD;
         }
+        if (!capture_ok) {
+            /* A dead thread must not retain a channel-list registration. */
+            prev->wait_channel = 0;
+            prev->blocked_syscall = 0;
+        }
         uint32_t prev_state = prev->state;
         uint64_t blocked_syscall = prev->blocked_syscall;
-        void *wait_channel = prev->wait_channel;
         pros_ticket_lock_release(&scheduler_queue_lock, queue_flags);
 
         if (!capture_ok || prev_state == PROS_THREAD_DEAD) {
