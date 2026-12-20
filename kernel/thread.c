@@ -1049,14 +1049,18 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
 
     if (!thread_interrupt_frame_valid(current_frame, frame_kind)) {
         if (prev) {
-            if (prev->wait_channel)
-                (void)ipc_channel_cancel_waiter(
-                    (struct pros_ipc_channel *)prev->wait_channel, prev);
+            uint64_t queue_flags =
+                pros_ticket_lock_acquire(&scheduler_queue_lock);
+            void *wait_channel = prev->wait_channel;
             prev->wait_channel = 0;
             prev->blocked_syscall = 0;
             prev->interrupt_frame = 0;
             prev->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
             prev->state = PROS_THREAD_DEAD;
+            pros_ticket_lock_release(&scheduler_queue_lock, queue_flags);
+            if (wait_channel)
+                (void)ipc_channel_cancel_waiter(
+                    (struct pros_ipc_channel *)wait_channel, prev);
             (void)thread_defer_cpu_reference_release(cpu, prev);
         }
         cpu->current_thread = 0u;
@@ -1065,23 +1069,35 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
     }
 
     if (prev) {
-        prev->interrupt_frame = thread_capture_interrupt_frame(
-            prev, current_frame, frame_kind);
-        if (!prev->interrupt_frame) {
-            prev->state = PROS_THREAD_DEAD;
+        uint64_t queue_flags =
+            pros_ticket_lock_acquire(&scheduler_queue_lock);
+        int capture_ok = prev->state != PROS_THREAD_DEAD;
+        if (capture_ok) {
+            prev->interrupt_frame = thread_capture_interrupt_frame(
+                prev, current_frame, frame_kind);
+            capture_ok = prev->interrupt_frame != 0;
+            if (capture_ok)
+                prev->interrupt_frame_kind = (uint32_t)frame_kind;
+            else
+                prev->state = PROS_THREAD_DEAD;
+        }
+        uint32_t prev_state = prev->state;
+        uint64_t blocked_syscall = prev->blocked_syscall;
+        void *wait_channel = prev->wait_channel;
+        pros_ticket_lock_release(&scheduler_queue_lock, queue_flags);
+
+        if (!capture_ok || prev_state == PROS_THREAD_DEAD) {
             (void)thread_defer_cpu_reference_release(cpu, prev);
             cpu->current_thread = 0u;
             (void)thread_activate_bootstrap_stack();
             for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
         }
-        prev->interrupt_frame_kind = (uint32_t)frame_kind;
 
         /* Retry a wake only after the fresh user continuation is published. */
-        if (prev->state == PROS_THREAD_BLOCKED &&
-            prev->blocked_syscall != 0 && prev->wait_channel != 0 &&
-            frame_kind == PROS_INTERRUPT_FRAME_USER) {
+        if (prev_state == PROS_THREAD_BLOCKED && blocked_syscall != 0 &&
+            wait_channel != 0 && frame_kind == PROS_INTERRUPT_FRAME_USER) {
             (void)ipc_channel_wake_one(
-                (struct pros_ipc_channel *)prev->wait_channel);
+                (struct pros_ipc_channel *)wait_channel);
         }
     }
 
