@@ -607,6 +607,14 @@ int process_selftest(void)
     if (parent.state != PROS_PROCESS_READY ||
         process_lookup(1001u) != &parent)
         return -3;
+
+    /* Retained lookup must pin the object until the caller releases it. */
+    struct pros_process *retained_parent = process_lookup_retain(parent.pid);
+    if (retained_parent != &parent || parent.object.refcount != 2u ||
+        object_release(&retained_parent->object) != 0 ||
+        parent.object.refcount != 1u)
+        return -35;
+
     if (process_create(&parent, &child, 1002u, PROS_SECURITY_LIMITED) != 0)
         return -4;
     if (parent.uid != 0u || parent.gid != 0u ||
