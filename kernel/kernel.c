@@ -3800,6 +3800,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    /* Model the assembly stack handoff before the next cooperative switch. */
+    thread_schedule_release_outgoing();
 
     int cancel_schedule_second = thread_schedule();
     if (cancel_schedule_second != 0 ||
@@ -3818,6 +3820,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    /* Release the outgoing worker CPU reference after the second handoff too. */
+    thread_schedule_release_outgoing();
     serial_write("ProsenjitOS: IPC waiter cancellation and wake recovery regression passed\\n");
 
     /* Regression guard for interrupt-driven scheduler frame save/restore. */
