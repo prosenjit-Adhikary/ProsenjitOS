@@ -1,5 +1,6 @@
 #include "intent.h"
 #include "process.h"
+#include "thread.h"
 #include "health.h"
 #include "timer.h"
 #include "security_file.h"
@@ -172,56 +173,16 @@ int security_make_intent(struct pros_intent *intent,
 }
 
 int security_quarantine(struct pros_process *process) {
-    if (!process ||
-        (process_state(process) != PROS_PROCESS_READY &&
-         process_state(process) != PROS_PROCESS_RUNNING &&
-         process_state(process) != PROS_PROCESS_BLOCKED))
-        return -1;
-    /* Repeated quarantine must be idempotent and preserve the original
-     * pre-quarantine state metadata. */
-    if (process->quarantined)
-        return 0;
-    /*
-     * Preserve the pre-quarantine schedulable state. A process that was
-     * already BLOCKED for an unrelated reason must remain BLOCKED when its
-     * security quarantine is cleared.
-     */
-    if (process_state(process) == PROS_PROCESS_RUNNING ||
-        process_state(process) == PROS_PROCESS_READY)
-        process->quarantine_previous_state = (uint8_t)process_state(process) + 1u;
-    else
-        process->quarantine_previous_state = 0u;
-
-    process->quarantined = 1;
-    if (process_state(process) == PROS_PROCESS_RUNNING ||
-        process_state(process) == PROS_PROCESS_READY)
-        process->state = PROS_PROCESS_BLOCKED;
-    return 0;
+    return thread_process_quarantine(process, 1);
 }
 
 int security_clear_quarantine(struct pros_process *process) {
-    if (!process ||
-        (process_state(process) != PROS_PROCESS_READY &&
-         process_state(process) != PROS_PROCESS_RUNNING &&
-         process_state(process) != PROS_PROCESS_BLOCKED))
-        return -1;
-    if (!process->quarantined)
-        return -1;
-
-    process->quarantined = 0;
-    if (process_state(process) == PROS_PROCESS_BLOCKED) {
-        uint8_t previous_state = process->quarantine_previous_state;
-        process->quarantine_previous_state = 0u;
-        if (previous_state != 0u)
-            process->state = (uint32_t)previous_state - 1u;
-    } else {
-        process->quarantine_previous_state = 0u;
-    }
-    return 0;
+    return thread_process_quarantine(process, 0);
 }
 
 int security_is_quarantined(const struct pros_process *process) {
-    return process && process->quarantined != 0;
+    return process &&
+        __atomic_load_n(&process->quarantined, __ATOMIC_ACQUIRE) != 0;
 }
 
 int security_quarantine_selftest(void) {
