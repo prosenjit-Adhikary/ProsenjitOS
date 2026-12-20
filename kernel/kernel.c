@@ -3341,37 +3341,68 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR kernel thread self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    uint32_t scheduler_failure_stage = 0u;
     if (thread_init(&init_thread, &init_process, 1,
-                    (uint64_t)(uintptr_t)scheduler_test_init_entry) != 0 ||
-        thread_init(&worker_thread, &init_process, 2,
-                    (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0 ||
-        thread_set_state(&init_thread, PROS_THREAD_READY) != 0 ||
-        thread_set_state(&worker_thread, PROS_THREAD_READY) != 0 ||
-        thread_enqueue(&init_thread) != 0 ||
-        thread_enqueue(&worker_thread) != 0 ||
-        /* Regression: changing a queued thread to BLOCKED must not leave a
-         * blocked entry linked into the runnable queue. */
-        thread_set_state(&worker_thread, PROS_THREAD_BLOCKED) == 0 ||
-        thread_state(&worker_thread) != PROS_THREAD_READY ||
-        thread_schedule() != 0 ||
-        thread_current() != &init_thread ||
-        thread_state(&init_thread) != PROS_THREAD_RUNNING ||
-        kernel_cpu_get_kernel_stack() !=
-            (uint64_t)(uintptr_t)init_thread.kernel_stack_base +
-            init_thread.kernel_stack_size ||
-        thread_schedule() != 0 ||
-        thread_current() != &worker_thread ||
-        thread_state(&worker_thread) != PROS_THREAD_RUNNING ||
-        kernel_cpu_get_kernel_stack() !=
-            (uint64_t)(uintptr_t)worker_thread.kernel_stack_base +
-            worker_thread.kernel_stack_size ||
-        thread_schedule() != 0 ||
-        thread_current() != &init_thread ||
-        thread_state(&init_thread) != PROS_THREAD_RUNNING ||
-        kernel_cpu_get_kernel_stack() !=
-            (uint64_t)(uintptr_t)init_thread.kernel_stack_base +
-            init_thread.kernel_stack_size) {
-        serial_write("ProsenjitOS: ERROR thread scheduler foundation test failed\n");
+                    (uint64_t)(uintptr_t)scheduler_test_init_entry) != 0)
+        scheduler_failure_stage = 1u;
+    else if (thread_init(&worker_thread, &init_process, 2,
+                         (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0)
+        scheduler_failure_stage = 2u;
+    else if (thread_set_state(&init_thread, PROS_THREAD_READY) != 0)
+        scheduler_failure_stage = 3u;
+    else if (thread_set_state(&worker_thread, PROS_THREAD_READY) != 0)
+        scheduler_failure_stage = 4u;
+    else if (thread_enqueue(&init_thread) != 0)
+        scheduler_failure_stage = 5u;
+    else if (thread_enqueue(&worker_thread) != 0)
+        scheduler_failure_stage = 6u;
+    /* A queued thread must reject direct BLOCKED publication. */
+    else if (thread_set_state(&worker_thread, PROS_THREAD_BLOCKED) == 0)
+        scheduler_failure_stage = 7u;
+    else if (thread_state(&worker_thread) != PROS_THREAD_READY)
+        scheduler_failure_stage = 8u;
+    else if (thread_schedule() != 0)
+        scheduler_failure_stage = 9u;
+    else if (thread_current() != &init_thread)
+        scheduler_failure_stage = 10u;
+    else if (thread_state(&init_thread) != PROS_THREAD_RUNNING)
+        scheduler_failure_stage = 11u;
+    else if (kernel_cpu_get_kernel_stack() !=
+             (uint64_t)(uintptr_t)init_thread.kernel_stack_base +
+             init_thread.kernel_stack_size)
+        scheduler_failure_stage = 12u;
+    else if (thread_schedule() != 0)
+        scheduler_failure_stage = 13u;
+    else if (thread_current() != &worker_thread)
+        scheduler_failure_stage = 14u;
+    else if (thread_state(&worker_thread) != PROS_THREAD_RUNNING)
+        scheduler_failure_stage = 15u;
+    else if (kernel_cpu_get_kernel_stack() !=
+             (uint64_t)(uintptr_t)worker_thread.kernel_stack_base +
+             worker_thread.kernel_stack_size)
+        scheduler_failure_stage = 16u;
+    else if (thread_schedule() != 0)
+        scheduler_failure_stage = 17u;
+    else if (thread_current() != &init_thread)
+        scheduler_failure_stage = 18u;
+    else if (thread_state(&init_thread) != PROS_THREAD_RUNNING)
+        scheduler_failure_stage = 19u;
+    else if (kernel_cpu_get_kernel_stack() !=
+             (uint64_t)(uintptr_t)init_thread.kernel_stack_base +
+             init_thread.kernel_stack_size)
+        scheduler_failure_stage = 20u;
+    if (scheduler_failure_stage != 0u) {
+        serial_write("ProsenjitOS: scheduler foundation failure stage=");
+        serial_hex64(scheduler_failure_stage);
+        serial_write("; current=");
+        serial_hex64((uint64_t)(uintptr_t)thread_current());
+        serial_write("; init-state=");
+        serial_hex64(thread_state(&init_thread));
+        serial_write("; worker-state=");
+        serial_hex64(thread_state(&worker_thread));
+        serial_write("; TSS-RSP0=");
+        serial_hex64(kernel_cpu_get_kernel_stack());
+        serial_write("\nProsenjitOS: ERROR thread scheduler foundation test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: kernel-owned thread ownership/queue/CR3 self-test passed\n");
