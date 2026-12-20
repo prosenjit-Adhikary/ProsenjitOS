@@ -142,3 +142,11 @@ At exact code HEAD `36b41db9705a92e8c4adb7172550b8d1badcc892`, Security Architec
 - `thread_terminate_process()` now holds the queue lock only while unlinking process-owned run-queue entries, and releases it before IPC waiter cancellation. This preserves the established lock order (IPC channel lock -> scheduler queue lock) and avoids taking a channel lock while holding the queue lock.
 - The lock is deliberately not held across address-space switching, context switching, IPC cancellation, page reclamation, or provider callbacks.
 - This is not a complete scheduler/registry/lifetime solution: the global thread registry remains unguarded; process termination still needs a two-phase waiter-detach protocol and object references; dequeue-to-run/current publication and thread stack reclamation still lack cross-CPU ownership guarantees. AP scheduling and thread migration remain disabled. Exact-head CI is required after the implementation phase is complete.
+
+
+### Scheduler lock source review (2026-12-20)
+
+- Current exact source head: `497696138cf38e2123679ecd8af507cfc4695501`.
+- Rechecked all scheduler queue-lock acquire/release sites: eight acquisitions and eight matching releases are present. Public enqueue/dequeue/remove/state/block/wake paths use the lock; the process-termination queue unlink releases it before IPC waiter cancellation.
+- The kernel-thread self-test exercises the queue/block/wake APIs, including enqueue rejection rollback. The existing host ticket-lock fixture tests contention and counter wraparound; neither test is a multi-CPU scheduler lifetime test.
+- Direct thread-registry traversal and several scheduler state transitions remain outside this lock. A dequeued thread is not yet protected by an explicit CPU-ownership/reference protocol, and stack reclamation still lacks cross-CPU quiescence. These remain hard blockers for AP scheduling.
