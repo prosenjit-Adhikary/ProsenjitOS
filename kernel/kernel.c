@@ -3792,6 +3792,35 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("ProsenjitOS: IPC queued-message waiter race regression passed\n");
 
     /*
+     * A waiter without a published syscall continuation must never become
+     * visible to senders. Drain the queued message, then verify registration
+     * fails without changing scheduler state or acquiring waiter references.
+     */
+    {
+        uint8_t drained_message[PROSENJIT_IPC_MESSAGE_MAX];
+        uint32_t drained_length = 0u;
+        uint32_t thread_refs_before = thread_reference_count(&init_thread);
+        uint32_t object_refs_before = ipc_wait_test.object.refcount;
+        if (ipc_channel_receive(&ipc_wait_test, drained_message,
+                                sizeof(drained_message), &drained_length) !=
+                PROSENJIT_IPC_OK ||
+            drained_length != sizeof(wait_message) ||
+            init_thread.blocked_syscall != 0u ||
+            ipc_channel_wait(&ipc_wait_test, &init_thread) !=
+                PROSENJIT_IPC_EINVAL ||
+            thread_state(&init_thread) != PROS_THREAD_RUNNING ||
+            init_thread.wait_channel != 0 ||
+            init_thread.blocked_object != 0 ||
+            ipc_wait_test.waiter_count != 0u ||
+            thread_reference_count(&init_thread) != thread_refs_before ||
+            ipc_wait_test.object.refcount != object_refs_before) {
+            serial_write("ProsenjitOS: ERROR unpublished IPC continuation registration regression failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    serial_write("ProsenjitOS: IPC unpublished continuation registration guard passed\n");
+
+    /*
      * Exact-waiter regression: with two receivers registered on one channel,
      * waking the second waiter must not consume the first waiter's slot or
      * transition the first thread. Teardown then verifies the remaining
