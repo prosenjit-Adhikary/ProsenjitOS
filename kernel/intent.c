@@ -200,6 +200,9 @@ int security_quarantine_selftest(void) {
     if (process_init(&process, 0x5151u, PROS_SECURITY_LIMITED) != 0)
         return -12;
 
+    /* Queue admission requires a scheduler-eligible process state. */
+    process.state = PROS_PROCESS_READY;
+
     /* A READY thread must leave the queue and regain exactly one queue ref. */
     if (thread_init(&ready_thread, &process, 0x5152u,
                     (uint64_t)(uintptr_t)security_quarantine_thread_probe_entry) != 0 ||
@@ -212,7 +215,6 @@ int security_quarantine_selftest(void) {
         thread_set_state(&blocked_thread, PROS_THREAD_BLOCKED) != 0)
         return -15;
 
-    process.state = PROS_PROCESS_READY;
     if (security_quarantine(&process) != 0 ||
         !process.quarantined ||
         process.state != PROS_PROCESS_BLOCKED ||
