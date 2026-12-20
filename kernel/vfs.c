@@ -102,7 +102,8 @@ int vfs_get_current_credentials(struct pros_vfs_credentials *credentials)
     process = process_current();
     /* NULL is not an implicit kernel/root context. Internal callers use
      * the explicit vfs_kernel_* entry points. */
-    if (!process || process->quarantined ||
+    if (!process ||
+        __atomic_load_n(&process->quarantined, __ATOMIC_ACQUIRE) != 0 ||
         (process->state != PROS_PROCESS_READY &&
          process->state != PROS_PROCESS_RUNNING) ||
         !process->fs_identity_valid ||
