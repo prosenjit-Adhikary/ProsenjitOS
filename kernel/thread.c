@@ -531,7 +531,6 @@ static int thread_initialize(struct pros_thread *thread,
     thread->quarantine_saved_valid = 0;
     thread->quarantine_reserved[0] = 0;
     thread->quarantine_reserved[1] = 0;
-    thread->quarantine_reserved[2] = 0;
     thread->context.r15 = 0;
     thread->context.r14 = 0;
     thread->context.r13 = 0;
