@@ -40,6 +40,7 @@ struct mock_syscalls {
     uint32_t request_valid;
     uint32_t malformed_ack;
     uint32_t deny_executable;
+    uint32_t ipc_create_mode;
     char observed_path[PROS_DML_NATIVE_PATH_MAX];
     char observed_argv0[PROS_DML_NATIVE_PATH_MAX];
 };
@@ -59,6 +60,10 @@ static uint64_t mock_invoke(uint64_t number, uint64_t arg1, uint64_t arg2,
             mock->control_send_handle = 0x10001u;
             mock->control_receive_handle = 0x10002u;
         }
+        if (mock->ipc_create_mode == 1u)
+            mock->control_receive_handle = 0u;
+        else if (mock->ipc_create_mode == 2u)
+            mock->control_receive_handle = mock->control_send_handle;
         if (rdx_out)
             *rdx_out = mock->control_receive_handle;
         return mock->control_send_handle;
@@ -213,6 +218,26 @@ int main(void)
     CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 0u,
                                        0, &mock, mock_invoke, &mock) ==
           PROS_DML_EINVAL, 0);
+    mock = (struct mock_syscalls){0};
+
+    /* Malformed IPC_CREATE output must close each distinct allocated handle. */
+    mock.ipc_create_mode = 1u; /* send endpoint only */
+    CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 0u,
+                                       mock_verify_executable, &mock,
+                                       mock_invoke, &mock) == PROS_DML_OK, 0);
+    CHECK(ops.start(&xfce, &handle, &backend) == PROS_DML_EBACKEND, 0);
+    CHECK(handle == 0u && mock.close_count == 1u &&
+          pros_dml_native_backend_active_count(&backend) == 0u, 0);
+
+    mock = (struct mock_syscalls){0};
+    mock.ipc_create_mode = 2u; /* aliased endpoints: close once, never twice */
+    CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 0u,
+                                       mock_verify_executable, &mock,
+                                       mock_invoke, &mock) == PROS_DML_OK, 0);
+    CHECK(ops.start(&xfce, &handle, &backend) == PROS_DML_EBACKEND, 0);
+    CHECK(handle == 0u && mock.close_count == 1u &&
+          pros_dml_native_backend_active_count(&backend) == 0u, 0);
+
     mock = (struct mock_syscalls){0};
 
     /* Graceful STOP/ACK, cooperative yield and process reap. */
