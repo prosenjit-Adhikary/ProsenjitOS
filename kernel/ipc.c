@@ -216,9 +216,10 @@ int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *threa
         }
     }
     /*
-     * The waiter slot owns a reference from publication until wake/cancel.
-     * Acquire before changing the thread to BLOCKED so teardown cannot free
-     * the object between the scheduler transition and waiter publication.
+     * The waiter slot owns a reference from publication through receive
+     * completion or cancellation. A successful wake removes the waiter-list
+     * entry but retains this ownership until the receiver consumes a message.
+     * Acquire before BLOCKED so teardown cannot free the object mid-publish.
      */
     if (__atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE) != 0 ||
         thread->ipc_wake_reserved ||
