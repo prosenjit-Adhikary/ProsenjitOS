@@ -28,6 +28,8 @@ struct pros_ipc_channel {
     struct pros_ipc_message messages[PROSENJIT_IPC_CAPACITY];
     struct pros_thread *waiters[PROSENJIT_IPC_CAPACITY];
     uint32_t waiter_count;
+    /* Woken receivers that have not yet completed/abandoned receive. */
+    uint32_t wake_outstanding;
     volatile uint8_t lock;
 };
 
