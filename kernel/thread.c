@@ -526,6 +526,7 @@ static int thread_initialize(struct pros_thread *thread,
     thread->wait_channel = 0;
     thread->blocked_object = 0;
     thread->blocked_syscall = 0;
+    thread->ipc_wake_reserved = 0u;
     thread->quarantine_saved_state = PROS_THREAD_NEW;
     thread->quarantine_saved_valid = 0;
     thread->quarantine_reserved[0] = 0;
@@ -661,11 +662,13 @@ int thread_terminate_process(struct pros_process *process) {
             continue;
 
         void *wait_channel = 0;
+        struct pros_object *blocked_object = 0;
         uint64_t queue_flags =
             pros_ticket_lock_acquire(&scheduler_queue_lock);
         if (thread_is_queued_locked(thread))
             (void)thread_remove_queued_impl(thread);
         wait_channel = thread->wait_channel;
+        blocked_object = thread->blocked_object;
         thread->wait_channel = 0;
         thread->blocked_syscall = 0;
         thread->quarantine_saved_valid = 0;
@@ -676,7 +679,11 @@ int thread_terminate_process(struct pros_process *process) {
         thread->state = PROS_THREAD_DEAD;
         pros_ticket_lock_release(&scheduler_queue_lock, queue_flags);
 
-        if (wait_channel)
+        if (blocked_object &&
+            blocked_object->type == PROS_OBJECT_IPC)
+            (void)ipc_channel_cancel_waiter(
+                (struct pros_ipc_channel *)blocked_object, thread);
+        else if (wait_channel)
             (void)ipc_channel_cancel_waiter(
                 (struct pros_ipc_channel *)wait_channel, thread);
 
@@ -768,6 +775,8 @@ static int thread_reap_process_impl(struct pros_process *process) {
         thread->interrupt_frame = 0;
         thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
         thread->wait_channel = 0;
+        thread->blocked_object = 0;
+        thread->ipc_wake_reserved = 0u;
         thread->blocked_syscall = 0;
     }
     return 0;
