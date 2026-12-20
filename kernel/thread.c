@@ -1166,7 +1166,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
     if (thread_activate_kernel_stack(next) != 0) {
         if (prev && prev->state == PROS_THREAD_READY &&
             thread_remove_queued(prev) == 0)
-            prev->state = PROS_THREAD_RUNNING;
+            (void)thread_claim_running(prev);
         (void)thread_requeue_transferred(next);
         if (thread_interrupt_should_park_after_switch_failure(prev)) {
             thread_mark_ineligible(prev);
@@ -1183,7 +1183,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
     if (prev && !thread_defer_cpu_reference_release(cpu, prev)) {
         if (prev->state == PROS_THREAD_READY &&
             thread_remove_queued(prev) == 0)
-            prev->state = PROS_THREAD_RUNNING;
+            (void)thread_claim_running(prev);
         (void)thread_requeue_transferred(next);
         thread_restore_kernel_stack(prev);
         return current_frame;
@@ -1194,11 +1194,11 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         thread_cancel_deferred_cpu_reference_release(cpu, prev);
         if (prev && prev->state == PROS_THREAD_READY &&
             thread_remove_queued(prev) == 0)
-            prev->state = PROS_THREAD_RUNNING;
+            (void)thread_claim_running(prev);
         (void)thread_requeue_transferred(next);
 
         if (thread_interrupt_should_park_after_switch_failure(prev)) {
-            prev->state = thread_ineligible_state(prev);
+            thread_mark_ineligible(prev);
             if (prev)
                 (void)thread_defer_cpu_reference_release(cpu, prev);
             cpu->current_thread = 0u;
