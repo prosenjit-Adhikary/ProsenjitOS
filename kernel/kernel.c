@@ -3854,6 +3854,61 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             serial_write("ProsenjitOS: ERROR exact IPC waiter wake isolation failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
+        /*
+         * Exercise the receive-side reservation release as if each awakened
+         * thread had resumed its syscall. Keep IRQs disabled while swapping
+         * only the test CPU's current-thread identity; no context switch occurs.
+         */
+        {
+            struct pros_cpu_local *test_cpu = kernel_cpu_current_local();
+            uint64_t saved_flags = 0;
+            uint64_t saved_current = 0;
+            uint8_t receive_buffer[sizeof(queued)];
+            uint32_t receive_length = 0;
+            if (!test_cpu) {
+                serial_write("ProsenjitOS: ERROR IPC reservation receive CPU lookup failed\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+            __asm__ volatile ("pushfq; pop %0; cli"
+                              : "=r"(saved_flags) :: "memory");
+            saved_current = test_cpu->current_thread;
+            test_cpu->current_thread = (uint64_t)(uintptr_t)&first_waiter;
+            int first_receive = ipc_channel_receive(
+                &multi_wait_channel, receive_buffer,
+                sizeof(receive_buffer), &receive_length);
+            int first_release_ok =
+                first_receive == PROSENJIT_IPC_OK &&
+                receive_length == sizeof(queued) &&
+                receive_buffer[0] == queued[0] &&
+                first_waiter.blocked_object == 0 &&
+                first_waiter.ipc_wake_reserved == 0u &&
+                multi_wait_channel.wake_outstanding == 1u &&
+                multi_wait_channel.object.refcount == 2u &&
+                thread_reference_count(&first_waiter) == 2u;
+
+            test_cpu->current_thread = (uint64_t)(uintptr_t)&second_waiter;
+            receive_length = 0;
+            int second_receive = ipc_channel_receive(
+                &multi_wait_channel, receive_buffer,
+                sizeof(receive_buffer), &receive_length);
+            int second_release_ok =
+                second_receive == PROSENJIT_IPC_OK &&
+                receive_length == sizeof(queued) &&
+                receive_buffer[0] == queued[0] &&
+                second_waiter.blocked_object == 0 &&
+                second_waiter.ipc_wake_reserved == 0u &&
+                multi_wait_channel.wake_outstanding == 0u &&
+                multi_wait_channel.count == 0u &&
+                multi_wait_channel.object.refcount == 1u &&
+                thread_reference_count(&second_waiter) == 2u;
+            test_cpu->current_thread = saved_current;
+            __asm__ volatile ("push %0; popfq" :: "r"(saved_flags)
+                              : "memory", "cc");
+            if (!first_release_ok || !second_release_ok) {
+                serial_write("ProsenjitOS: ERROR IPC receive reservation release regression failed\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+        }
         if (process_exit(&multi_wait_process, 23) != 0 ||
             multi_wait_channel.waiter_count != 0u ||
             multi_wait_channel.waiters[0] != 0 ||
