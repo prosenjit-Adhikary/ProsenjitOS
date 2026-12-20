@@ -589,6 +589,17 @@ int address_space_selftest(void) {
         return -4;
     }
 
+    /* Every active CPU bit must prevent page-table reclamation. */
+    if (address_space_cpu_enter(&space, 1u) != 0 ||
+        address_space_cpu_enter(&space, 2u) != 0 ||
+        address_space_destroy(&space) != -3 ||
+        address_space_cpu_leave(&space, 1u) != 0 ||
+        address_space_destroy(&space) != -3 ||
+        address_space_cpu_leave(&space, 2u) != 0) {
+        address_space_destroy(&space);
+        return -5;
+    }
+
     if (address_space_map_user_page(&space, PROSENJIT_USER_TEST_VA,
                                     physical, PROSENJIT_PAGE_NX) == 0 ||
         address_space_map_user_page_owned(&space, PROSENJIT_USER_TEST_VA + 0x1000ULL,
