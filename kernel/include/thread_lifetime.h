@@ -20,7 +20,9 @@ static inline int pros_thread_lifetime_get(volatile uint64_t *word) {
     uint64_t value = __atomic_load_n(word, __ATOMIC_ACQUIRE);
     for (;;) {
         uint64_t count = value & PROS_THREAD_LIFETIME_COUNT_MASK;
-        if ((value & PROS_THREAD_LIFETIME_RETIRING) || count == 0u ||
+        if ((value & ~(PROS_THREAD_LIFETIME_RETIRING |
+                       PROS_THREAD_LIFETIME_COUNT_MASK)) != 0u ||
+            (value & PROS_THREAD_LIFETIME_RETIRING) || count == 0u ||
             count == PROS_THREAD_LIFETIME_COUNT_MASK)
             return -1;
         uint64_t desired = value + 1u;
@@ -36,7 +38,9 @@ static inline int pros_thread_lifetime_put(volatile uint64_t *word) {
     uint64_t value = __atomic_load_n(word, __ATOMIC_ACQUIRE);
     for (;;) {
         uint64_t count = value & PROS_THREAD_LIFETIME_COUNT_MASK;
-        if (count <= 1u || (value & PROS_THREAD_LIFETIME_RETIRING))
+        if ((value & ~(PROS_THREAD_LIFETIME_RETIRING |
+                       PROS_THREAD_LIFETIME_COUNT_MASK)) != 0u ||
+            count <= 1u || (value & PROS_THREAD_LIFETIME_RETIRING))
             return -1;
         uint64_t desired = value - 1u;
         if (__atomic_compare_exchange_n(word, &value, desired, 0,
