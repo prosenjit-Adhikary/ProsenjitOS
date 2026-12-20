@@ -396,7 +396,7 @@ static int thread_process_runnable(const struct pros_thread *thread) {
 
     /* Only live, scheduler-eligible processes may own runnable threads.
      * In particular, BLOCKED and quarantined processes must never execute. */
-    if (process->quarantined ||
+    if (__atomic_load_n(&process->quarantined, __ATOMIC_ACQUIRE) != 0 ||
         (state != PROS_PROCESS_READY && state != PROS_PROCESS_RUNNING))
         return 0;
     return 1;
@@ -411,7 +411,7 @@ static uint32_t thread_ineligible_state(const struct pros_thread *thread) {
         !thread->process)
         return PROS_THREAD_DEAD;
     uint32_t state = process_state(thread->process);
-    return (thread->process->quarantined ||
+    return (__atomic_load_n(&thread->process->quarantined, __ATOMIC_ACQUIRE) != 0 ||
             state == PROS_PROCESS_BLOCKED)
         ? PROS_THREAD_BLOCKED : PROS_THREAD_DEAD;
 }
@@ -1504,8 +1504,7 @@ int thread_process_quarantine(struct pros_process *process, int enable) {
              thread = thread->registry_next) {
             if (thread->process == process &&
                 thread->state == PROS_THREAD_BLOCKED &&
-                thread->wait_channel != 0 &&
-                thread->blocked_syscall != 0) {
+                thread->wait_channel != 0) {
                 (void)ipc_channel_wake_one(
                     (struct pros_ipc_channel *)thread->wait_channel);
             }
