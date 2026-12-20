@@ -3936,6 +3936,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             for (;;) __asm__ volatile ("cli; hlt");
         }
 
+        /*
+         * This test calls the scheduler directly from the bootstrap stack.
+         * Model the assembly's incoming-stack release before the next switch.
+         */
+        thread_schedule_release_outgoing();
+
         switch_failure_root = switch_failure_process.address_space.root;
         switch_failure_process.address_space.root = 0;
         serial_write("ProsenjitOS: scheduler rollback diag 6 failed-root second schedule begin\n");
@@ -4007,6 +4013,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             serial_write("ProsenjitOS: ERROR scheduler switch-failure cleanup failed\\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
+        /* Retire the outgoing worker reference after this simulated handoff. */
+        thread_schedule_release_outgoing();
     }
     serial_write("ProsenjitOS: scheduler address-space failure rollback test passed\n");
     serial_write("ProsenjitOS: TSS RSP0 rollback after failed CR3 switch passed\n");
