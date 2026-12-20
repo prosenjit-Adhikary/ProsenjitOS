@@ -9,6 +9,7 @@ _Static_assert(sizeof(_Atomic uint32_t) == sizeof(uint32_t),
 #include "kernel_cpu.h"
 #include "cpu_local.h"
 #include "irq_state.h"
+#include "ticket_lock.h"
 
 extern int paging_switch_kernel(void);
 
@@ -17,6 +18,7 @@ static int process_is_active(const struct pros_process *process);
 static int process_release_resources(struct pros_process *process);
 static int process_has_children(const struct pros_process *process);
 static struct pros_process *process_list;
+static struct pros_ticket_lock process_registry_lock = PROS_TICKET_LOCK_INITIALIZER;
 static uint64_t next_pid = 1;
 
 /* Address-space ownership follows the executing CPU, not a global pointer. */
@@ -26,10 +28,10 @@ static struct pros_process *process_current_local(void) {
 }
 
 int process_manager_init(void) {
-    uint64_t irq_flags = pros_irq_save_disable();
+    uint64_t irq_flags = pros_ticket_lock_acquire(&process_registry_lock);
     struct pros_cpu_local *cpu = kernel_cpu_current_local();
     if (!cpu) {
-        pros_irq_restore(irq_flags);
+        pros_ticket_lock_release(&process_registry_lock, irq_flags);
         return -1;
     }
 
@@ -41,7 +43,7 @@ int process_manager_init(void) {
         struct pros_process *old =
             (struct pros_process *)(uintptr_t)cpu->current_process;
         if (paging_switch_kernel() != 0) {
-            pros_irq_restore(irq_flags);
+            pros_ticket_lock_release(&process_registry_lock, irq_flags);
             return -1;
         }
         if (old)
@@ -50,7 +52,7 @@ int process_manager_init(void) {
     }
     process_list = 0;
     next_pid = 1;
-    pros_irq_restore(irq_flags);
+    pros_ticket_lock_release(&process_registry_lock, irq_flags);
     return 0;
 }
 
@@ -61,16 +63,27 @@ static struct pros_process * process_lookup_impl(uint64_t pid) {
     return 0;
 }
 struct pros_process * process_lookup(uint64_t pid) {
-    uint64_t irq_flags = pros_irq_save_disable();
-    struct pros_process * rc = process_lookup_impl(pid);
-    pros_irq_restore(irq_flags);
+    uint64_t irq_flags = pros_ticket_lock_acquire(&process_registry_lock);
+    struct pros_process *rc = process_lookup_impl(pid);
+    pros_ticket_lock_release(&process_registry_lock, irq_flags);
     return rc;
+}
+struct pros_process *process_lookup_retain(uint64_t pid) {
+    uint64_t irq_flags = pros_ticket_lock_acquire(&process_registry_lock);
+    struct pros_process *process = process_lookup_impl(pid);
+    if (process && object_retain(&process->object) != 0)
+        process = 0;
+    pros_ticket_lock_release(&process_registry_lock, irq_flags);
+    return process;
 }
 
 
 static int process_register_impl(struct pros_process *process) {
-    if (!process_is_live(process) || process->pid == 0 ||
-        process_lookup(process->pid) != 0) return -1;
+    if (!process_is_live(process) || process->pid == 0)
+        return -1;
+    for (struct pros_process *it = process_list; it; it = it->next)
+        if (it->pid == process->pid && it->state != PROS_PROCESS_DEAD)
+            return -1;
     process->next = process_list;
     process_list = process;
     if (process->pid >= next_pid) {
@@ -82,9 +95,9 @@ static int process_register_impl(struct pros_process *process) {
     return 0;
 }
 int process_register(struct pros_process *process) {
-    uint64_t irq_flags = pros_irq_save_disable();
+    uint64_t irq_flags = pros_ticket_lock_acquire(&process_registry_lock);
     int rc = process_register_impl(process);
-    pros_irq_restore(irq_flags);
+    pros_ticket_lock_release(&process_registry_lock, irq_flags);
     return rc;
 }
 
@@ -95,10 +108,10 @@ int process_unregister(struct pros_process *process) {
      * Keep local scheduling out while validating, reaping, and unlinking so
      * another local thread cannot observe a partially removed lifetime.
      */
-    uint64_t irq_flags = pros_irq_save_disable();
+    uint64_t irq_flags = pros_ticket_lock_acquire(&process_registry_lock);
     struct pros_cpu_local *cpu = kernel_cpu_current_local();
     if (!process || !cpu) {
-        pros_irq_restore(irq_flags);
+        pros_ticket_lock_release(&process_registry_lock, irq_flags);
         return -1;
     }
     struct pros_process **link = &process_list;
@@ -106,7 +119,7 @@ int process_unregister(struct pros_process *process) {
     if (!*link || process->state != PROS_PROCESS_DEAD ||
         process->address_space.root != 0 || process->object.refcount != 1 ||
         thread_process_has_live(process) || thread_process_is_current(process)) {
-        pros_irq_restore(irq_flags);
+        pros_ticket_lock_release(&process_registry_lock, irq_flags);
         return -1;
     }
 
@@ -117,7 +130,7 @@ int process_unregister(struct pros_process *process) {
      */
     if ((struct pros_process *)(uintptr_t)cpu->current_process == process) {
         if (paging_switch_kernel() != 0) {
-            pros_irq_restore(irq_flags);
+            pros_ticket_lock_release(&process_registry_lock, irq_flags);
             return -1;
         }
         (void)address_space_cpu_leave(&process->address_space, cpu->logical_id);
@@ -125,12 +138,12 @@ int process_unregister(struct pros_process *process) {
     }
 
     if (thread_reap_process(process) != 0) {
-        pros_irq_restore(irq_flags);
+        pros_ticket_lock_release(&process_registry_lock, irq_flags);
         return -1;
     }
     *link = process->next;
     process->next = 0;
-    pros_irq_restore(irq_flags);
+    pros_ticket_lock_release(&process_registry_lock, irq_flags);
 
     /*
      * Security telemetry is lifetime-scoped. At final reap, discard
