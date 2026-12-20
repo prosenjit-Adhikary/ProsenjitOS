@@ -690,8 +690,15 @@ static int thread_reap_process_impl(struct pros_process *process) {
     for (struct pros_thread *thread = thread_registry; thread;
          thread = thread->registry_next) {
         if (thread->process == process && thread->kernel_stack_base &&
-            thread_kernel_stack_release(thread) != 0)
+            thread_kernel_stack_release(thread) != 0) {
+            /* Reopen every still-linked node; completed stack releases are
+             * idempotently represented by a NULL stack on the next retry. */
+            for (struct pros_thread *rollback = thread_registry; rollback;
+                 rollback = rollback->registry_next)
+                if (rollback->process == process)
+                    thread_lifetime_unseal(rollback);
             return -1;
+        }
     }
 
     struct pros_thread **link = &thread_registry;
