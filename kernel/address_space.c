@@ -653,6 +653,24 @@ int address_space_selftest(void) {
         return -4;
     }
 
+    /* Usercopy pins must prevent both unmap and address-space destruction. */
+    if (address_space_usercopy_pin(&space, PROSENJIT_USER_TEST_VA,
+                                   PROSENJIT_PAGE_SIZE, 0) != 0 ||
+        address_space_usercopy_pin(&space, PROSENJIT_USER_TEST_VA,
+                                   PROSENJIT_PAGE_SIZE, 1) != 0 ||
+        address_space_unmap_user_page(&space, PROSENJIT_USER_TEST_VA,
+                                      0) != -3 ||
+        address_space_destroy(&space) != -4 ||
+        address_space_usercopy_unpin(&space) != 0 ||
+        address_space_unmap_user_page(&space, PROSENJIT_USER_TEST_VA,
+                                      0) != -3 ||
+        address_space_usercopy_unpin(&space) != 0) {
+        while (space.usercopy_pins != 0u)
+            (void)address_space_usercopy_unpin(&space);
+        address_space_destroy(&space);
+        return -5;
+    }
+
     /* Every active CPU bit must prevent page-table reclamation. */
     if (address_space_cpu_enter(&space, 1u) != 0) {
         address_space_destroy(&space);
