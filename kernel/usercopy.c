@@ -1,6 +1,7 @@
 #include "usercopy.h"
 #include "address_space.h"
 #include "kernel_cpu.h"
+#include "cpu_local.h"
 
 /*
  * Fault-recovery state belongs to the executing CPU. Assembly receives
