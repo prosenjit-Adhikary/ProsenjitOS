@@ -86,6 +86,11 @@ int main(void)
             (uint64_t)(uintptr_t)&registry.cpus[2];
     }
     CHECK(registry.cpus[0].arch_state == 0u);
+    CHECK(registry.cpus[0].bootstrap_stack_top == 0u);
+    CHECK(registry.cpus[0].pending_thread_release == 0u);
+    registry.cpus[0].bootstrap_stack_top = 0x101000u;
+    CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_EFORMAT);
+    registry.cpus[0].bootstrap_stack_top = 0u;
     registry.cpus[0].gdt_base = 0x1000u;
     CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_EFORMAT);
     registry.cpus[0].gdt_base = 0u;
