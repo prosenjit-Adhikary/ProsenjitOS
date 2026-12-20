@@ -916,7 +916,11 @@ int thread_schedule(void) {
         }
         if (!thread_process_runnable(next))
             thread_mark_ineligible(next);
-        if (thread_claim_running(next))
+        uint64_t candidate_flags =
+            pros_ticket_lock_acquire(&scheduler_queue_lock);
+        int claimed = thread_claim_running(next);
+        pros_ticket_lock_release(&scheduler_queue_lock, candidate_flags);
+        if (claimed)
             break;
         (void)thread_reference_put(next);
     }
