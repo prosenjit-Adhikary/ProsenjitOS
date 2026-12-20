@@ -480,6 +480,7 @@ static void cpl3_bootstrap_user_thread_entry(void) {
         serial_write("\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    serial_write("ProsenjitOS: VFS path-spawn rejection/snapshot/read/close-retry matrix passed\n");
     serial_write("ProsenjitOS: DML smoke ELF admitted and staged through VFS PROCESS_SPAWN V2\n");
 
     /*
