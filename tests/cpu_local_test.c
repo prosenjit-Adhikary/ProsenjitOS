@@ -31,6 +31,25 @@ int main(void)
     CHECK(__atomic_load_n(&registry.cpus[1].online, __ATOMIC_ACQUIRE) == 1u);
     CHECK(__atomic_load_n(&registry.cpus[0].online, __ATOMIC_ACQUIRE) == 0u);
     CHECK(__atomic_load_n(&registry.cpus[2].online, __ATOMIC_ACQUIRE) == 0u);
+    /* Usercopy fault recovery storage is initialized and isolated per CPU. */
+    CHECK(__atomic_load_n(&registry.cpus[0].usercopy_fault_active,
+                          __ATOMIC_ACQUIRE) == 0u);
+    CHECK(__atomic_load_n(&registry.cpus[0].usercopy_fault_rip,
+                          __ATOMIC_ACQUIRE) == 0u);
+    CHECK(__atomic_load_n(&registry.cpus[1].usercopy_fault_active,
+                          __ATOMIC_ACQUIRE) == 0u);
+    __atomic_store_n(&registry.cpus[0].usercopy_fault_rip,
+                     0x12345678u, __ATOMIC_RELAXED);
+    __atomic_store_n(&registry.cpus[0].usercopy_fault_active,
+                     1u, __ATOMIC_RELEASE);
+    CHECK(__atomic_load_n(&registry.cpus[1].usercopy_fault_active,
+                          __ATOMIC_ACQUIRE) == 0u);
+    CHECK(__atomic_load_n(&registry.cpus[1].usercopy_fault_rip,
+                          __ATOMIC_ACQUIRE) == 0u);
+    __atomic_store_n(&registry.cpus[0].usercopy_fault_active,
+                     0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&registry.cpus[0].usercopy_fault_rip,
+                     0u, __ATOMIC_RELAXED);
     CHECK(registry.cpus[2].self == (uint64_t)(uintptr_t)&registry.cpus[2]);
     CHECK(registry.cpus[0].current_thread == 0u && registry.cpus[0].current_process == 0u);
     CHECK(registry.cpus[1].current_thread == 0u && registry.cpus[1].current_process == 0u);
