@@ -3671,11 +3671,16 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
 
     struct pros_interrupt_frame *early_wake_switch =
         thread_schedule_interrupt(&scheduler_init_frame, PROS_INTERRUPT_FRAME_USER);
-    if (!early_wake_switch ||
-        thread_current() != &worker_thread ||
-        thread_state(&init_thread) != PROS_THREAD_READY ||
-        init_thread.wait_channel != 0 ||
-        init_thread.blocked_syscall != 0 ||
+    if (!early_wake_switch) {
+        serial_write("ProsenjitOS: ERROR IPC early-wakeup returned null frame\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_current() != &worker_thread ||
+        thread_state(&init_thread) != PROS_THREAD_READY) {
+        serial_write("ProsenjitOS: ERROR IPC early-wakeup scheduler selection failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (init_thread.wait_channel != 0 || init_thread.blocked_syscall != 0 ||
         init_thread.interrupt_frame != &init_thread.user_interrupt_frame_storage ||
         init_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
         init_thread.interrupt_frame == &scheduler_init_frame ||
@@ -3686,11 +3691,17 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         init_thread.interrupt_frame->user_rsp != PROSENJIT_USER_STACK_TOP ||
         init_thread.interrupt_frame->user_ss != 0x23 ||
         ipc_wait_test.waiter_count != 0 ||
-        ipc_channel_count(&ipc_wait_test) != 1 ||
-        thread_schedule() != 0 ||
-        thread_current() != &init_thread ||
+        ipc_channel_count(&ipc_wait_test) != 1) {
+        serial_write("ProsenjitOS: ERROR IPC early-wakeup frame/queue validation failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_schedule() != 0) {
+        serial_write("ProsenjitOS: ERROR IPC early-wakeup retry schedule call failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_current() != &init_thread ||
         thread_state(&init_thread) != PROS_THREAD_RUNNING) {
-        serial_write("ProsenjitOS: ERROR IPC early-wakeup scheduler retry regression failed\n");
+        serial_write("ProsenjitOS: ERROR IPC early-wakeup retry did not restore receiver\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: IPC wait-queue block/wakeup test passed\n");
