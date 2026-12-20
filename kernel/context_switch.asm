@@ -48,10 +48,12 @@ thread_context_switch:
 extern thread_bootstrap
 thread_start_trampoline:
     ; r12 is intentionally reserved as the bootstrap thread pointer.
-    ; A first-run IRET frame leaves RSP%16=8; align the caller stack so
-    ; thread_bootstrap receives the System V ABI's required entry alignment.
+    ; The scheduler enters with IF=0 so no timer can interrupt before the
+    ; thread-owned stack is installed. context.rsp is at thread offset 88.
     mov rdi, r12
+    mov rsp, [r12 + 88]
     and rsp, -16
+    sti
     call thread_bootstrap
     ud2
 
