@@ -3858,7 +3858,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             waited_exit != 23 ||
             first_waiter.kernel_stack_base != 0 ||
             second_waiter.kernel_stack_base != 0 ||
-            multi_wait_channel.object.refcount != 1u) {
+            multi_wait_channel.object.refcount != 1u ||
+            multi_wait_channel.wake_outstanding != 0u) {
             serial_write("ProsenjitOS: ERROR multi-waiter IPC teardown failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
