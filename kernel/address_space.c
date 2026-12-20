@@ -2,6 +2,8 @@
 #include "memory.h"
 #include "paging.h"
 #include "heap.h"
+#include "kernel_cpu.h"
+#include "cpu_local.h"
 
 struct pros_owned_page {
     uint64_t virtual_address;
@@ -19,6 +21,22 @@ struct pros_owned_page {
 #define USER_MIN_VA PROSENJIT_USER_CODE_VA
 
 extern uint64_t *paging_kernel_root(void);
+
+/*
+ * Until remote TLB shootdown/acknowledgement is available, page-table
+ * mutation is allowed only when this address space is inactive or active on
+ * the calling CPU alone. This is a fail-closed SMP gate, not a shootdown.
+ */
+static int address_space_remote_mutation_allowed(
+    const struct pros_address_space *space) {
+    uint64_t active = __atomic_load_n(&space->active_cpu_mask, __ATOMIC_ACQUIRE);
+    if (active == 0u)
+        return 1;
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    if (!cpu || cpu->logical_id >= 64u)
+        return 0;
+    return (active & ~(1ULL << cpu->logical_id)) == 0u;
+}
 
 static void zero_page(uint64_t *page) {
     for (uint32_t i = 0; i < ENTRIES; ++i) page[i] = 0;
@@ -207,6 +225,7 @@ static int address_space_map_user_page_impl(struct pros_address_space *space,
         PROSENJIT_PAGE_PRESENT |
         PROSENJIT_PAGE_USER |
         (flags & (PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX));
+    __asm__ volatile ("invlpg (%0)" : : "r"(virtual_address) : "memory");
     return 0;
 }
 
@@ -216,8 +235,10 @@ int address_space_map_user_page(struct pros_address_space *space,
                                 uint64_t flags) {
     if (!space) return -1;
     uint64_t irq_flags = pros_ticket_lock_acquire(&space->lock);
-    int rc = address_space_map_user_page_impl(space, virtual_address,
-                                               physical_address, flags);
+    int rc = address_space_remote_mutation_allowed(space)
+        ? address_space_map_user_page_impl(space, virtual_address,
+                                            physical_address, flags)
+        : -2;
     pros_ticket_lock_release(&space->lock, irq_flags);
     return rc;
 }
@@ -238,7 +259,9 @@ int address_space_map_user_page_owned(struct pros_address_space *space,
     if (!owned)
         return -1;
     uint64_t irq_flags = pros_ticket_lock_acquire(&space->lock);
-    if (!space->root || physical_already_mapped(space, physical_address) ||
+    if (!space->root ||
+        !address_space_remote_mutation_allowed(space) ||
+        physical_already_mapped(space, physical_address) ||
         address_space_map_user_page_impl(space, virtual_address,
                                          physical_address, flags) != 0) {
         pros_ticket_lock_release(&space->lock, irq_flags);
@@ -336,9 +359,11 @@ int address_space_unmap_user_page(struct pros_address_space *space,
     if (!space) return -1;
     struct pros_owned_page *removed_owned = 0;
     uint64_t irq_flags = pros_ticket_lock_acquire(&space->lock);
-    int rc = address_space_unmap_user_page_impl(space, virtual_address,
-                                                 physical_address_out,
-                                                 &removed_owned);
+    int rc = address_space_remote_mutation_allowed(space)
+        ? address_space_unmap_user_page_impl(space, virtual_address,
+                                              physical_address_out,
+                                              &removed_owned)
+        : -2;
     pros_ticket_lock_release(&space->lock, irq_flags);
     if (removed_owned) kfree(removed_owned);
     return rc;
