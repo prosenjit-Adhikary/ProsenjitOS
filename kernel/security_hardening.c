@@ -91,7 +91,7 @@ int pros_security_hardening_check_process(const struct pros_process *process)
     if ((process->capability_policy & ~PROSENJIT_CAP_RIGHTS_ALL) != 0 ||
         (process->syscall_policy & ~PROSENJIT_SYSCALL_POLICY_ALL) != 0)
         return -3;
-    if (process->quarantined > 1u)
+    if (__atomic_load_n(&process->quarantined, __ATOMIC_ACQUIRE) > 1u)
         return -4;
     if (process->security_level == PROS_SECURITY_LIMITED &&
         (process->capability_policy & PROSENJIT_CAP_ADMIN) != 0)
