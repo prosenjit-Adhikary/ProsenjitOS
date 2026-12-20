@@ -41,6 +41,9 @@ isr128:
     ; invocation ABI-safe without changing the saved interrupt-frame address.
     mov rbx, rsp
     and rsp, -16
+    ; We are now on the interrupted thread's current stack. Release any
+    ; previous outgoing owner only after this incoming thread has resumed.
+    call thread_schedule_release_outgoing
     lea rdi, [rbx]
     lea rsi, [rbx + 120]
     call syscall_dispatch
@@ -87,12 +90,6 @@ isr128:
     jmp .syscall_check_exit
 
 .syscall_restore_switched:
-    ; RSP already points at the incoming thread's saved frame. Release the
-    ; outgoing CPU reference only after this stack switch has completed.
-    mov rbx, rsp
-    and rsp, -16
-    call thread_schedule_release_outgoing
-    mov rsp, rbx
     pop rax
     pop rbx
     pop rcx
@@ -148,6 +145,8 @@ isr_apic_timer:
     push qword 0x40
     mov rbx, rsp
     and rsp, -16
+    ; The incoming thread has run on this stack; retire the previous owner now.
+    call thread_schedule_release_outgoing
     lea rdi, [rbx]
     call apic_interrupt_dispatch
     mov rsp, rbx
@@ -193,12 +192,6 @@ isr_apic_timer:
     iretq
 
 .lapic_timer_restore_switched:
-    ; RSP already points at the incoming thread's saved frame. Release the
-    ; outgoing CPU reference only after this stack switch has completed.
-    mov rbx, rsp
-    and rsp, -16
-    call thread_schedule_release_outgoing
-    mov rsp, rbx
     pop rax
     pop rbx
     pop rcx
@@ -246,6 +239,8 @@ isr32:
     ; saved in the frame and the C ABI preserves RBX across every call.
     mov rbx, rsp
     and rsp, -16
+    ; This timer frame is on the currently executing (incoming) thread stack.
+    call thread_schedule_release_outgoing
     lea rdi, [rbx + 16]
     call timer_dispatch
     mov rsp, rbx
@@ -315,12 +310,6 @@ isr32:
     iretq
 
 .timer_restore_switched:
-    ; RSP already points at the incoming thread's saved frame. Release the
-    ; outgoing CPU reference only after this stack switch has completed.
-    mov rbx, rsp
-    and rsp, -16
-    call thread_schedule_release_outgoing
-    mov rsp, rbx
     pop rax
     pop rbx
     pop rcx
