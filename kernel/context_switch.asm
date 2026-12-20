@@ -5,6 +5,9 @@ section .text
 global thread_context_switch
 global thread_start_trampoline
 extern thread_schedule_release_outgoing
+extern thread_schedule_release_pending
+extern thread_reference_put
+extern kernel_cpu_get_kernel_stack
 
 ; RDI = previous thread, RSI = next thread.
 ; Save/restore the System V callee-saved register set on each thread's
@@ -46,5 +49,24 @@ thread_start_trampoline:
     mov rdi, r12
     call thread_bootstrap
     ud2
+
+; Switch away from a completed thread's stack before dropping its CPU owner.
+; The caller has set TSS.RSP0 to the per-CPU bootstrap stack and cleared
+; current_thread. The old stack may be reclaimed after the reference drops.
+global thread_exit_to_bootstrap_stack
+thread_exit_to_bootstrap_stack:
+    mov r12, rdi
+    call kernel_cpu_get_kernel_stack
+    test rax, rax
+    jz .exit_hang
+    mov rsp, rax
+    and rsp, -16
+    mov rdi, r12
+    call thread_reference_put
+    call thread_schedule_release_pending
+.exit_hang:
+    sti
+    hlt
+    jmp .exit_hang
 
 section .note.GNU-stack noalloc noexec nowrite progbits
