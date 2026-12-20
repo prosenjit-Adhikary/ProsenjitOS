@@ -19,6 +19,71 @@ static struct pros_thread *thread_registry;
 static struct pros_ticket_lock thread_registry_lock =
     PROS_TICKET_LOCK_INITIALIZER;
 
+#define PROS_THREAD_LIFETIME_RETIRING (1ULL << 63)
+#define PROS_THREAD_LIFETIME_COUNT_MASK 0xFFFFFFFFULL
+
+/*
+ * The initial reference is owned by the creator/process. A caller may only
+ * acquire an external reference while it already has a valid protected path
+ * to the object (registry lock, queue lock, or an existing owned reference).
+ */
+int thread_reference_get(struct pros_thread *thread) {
+    if (!thread) return -1;
+    uint64_t value = __atomic_load_n(&thread->lifetime, __ATOMIC_ACQUIRE);
+    for (;;) {
+        uint64_t count = value & PROS_THREAD_LIFETIME_COUNT_MASK;
+        if ((value & PROS_THREAD_LIFETIME_RETIRING) || count == 0u ||
+            count == PROS_THREAD_LIFETIME_COUNT_MASK)
+            return -1;
+        uint64_t desired = value + 1u;
+        if (__atomic_compare_exchange_n(&thread->lifetime, &value, desired,
+                                        0, __ATOMIC_ACQ_REL,
+                                        __ATOMIC_ACQUIRE))
+            return 0;
+    }
+}
+
+/* External references may never consume the creator's final owning reference. */
+int thread_reference_put(struct pros_thread *thread) {
+    if (!thread) return -1;
+    uint64_t value = __atomic_load_n(&thread->lifetime, __ATOMIC_ACQUIRE);
+    for (;;) {
+        uint64_t count = value & PROS_THREAD_LIFETIME_COUNT_MASK;
+        if (count <= 1u || (value & PROS_THREAD_LIFETIME_RETIRING))
+            return -1;
+        uint64_t desired = value - 1u;
+        if (__atomic_compare_exchange_n(&thread->lifetime, &value, desired,
+                                        0, __ATOMIC_RELEASE,
+                                        __ATOMIC_ACQUIRE))
+            return 0;
+    }
+}
+
+uint32_t thread_reference_count(const struct pros_thread *thread) {
+    if (!thread) return 0u;
+    return (uint32_t)(__atomic_load_n(&thread->lifetime, __ATOMIC_ACQUIRE) &
+                      PROS_THREAD_LIFETIME_COUNT_MASK);
+}
+
+static int thread_lifetime_seal(struct pros_thread *thread) {
+    uint64_t expected = 1u;
+    return thread && __atomic_compare_exchange_n(
+        &thread->lifetime, &expected,
+        PROS_THREAD_LIFETIME_RETIRING | 1u, 0,
+        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
+
+static void thread_lifetime_unseal(struct pros_thread *thread) {
+    uint64_t expected = PROS_THREAD_LIFETIME_RETIRING | 1u;
+    (void)__atomic_compare_exchange_n(&thread->lifetime, &expected, 1u, 0,
+                                      __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+}
+
+static int thread_lifetime_is_unreferenced(const struct pros_thread *thread) {
+    return thread &&
+        __atomic_load_n(&thread->lifetime, __ATOMIC_ACQUIRE) == 1u;
+}
+
 /*
  * Serializes run-queue links and READY/BLOCKED publication across CPUs.
  * Lock order is IPC channel lock -> scheduler queue lock. Scheduler code
@@ -368,6 +433,7 @@ static int thread_initialize(struct pros_thread *thread,
     uint64_t stack_top = (uint64_t)(uintptr_t)thread->kernel_stack_base +
                          thread->kernel_stack_size;
 
+    __atomic_store_n(&thread->lifetime, 1u, __ATOMIC_RELEASE);
     thread->tid = tid;
     thread->process = process;
     thread->owner_kind = owner_kind;
@@ -438,7 +504,9 @@ static int thread_process_has_live_locked(
     if (!process) return 0;
     for (struct pros_thread *thread = thread_registry; thread;
          thread = thread->registry_next)
-        if (thread->process == process && thread->state != PROS_THREAD_DEAD)
+        if (thread->process == process &&
+            (thread->state != PROS_THREAD_DEAD ||
+             !thread_lifetime_is_unreferenced(thread)))
             return 1;
     return 0;
 }
@@ -544,7 +612,8 @@ static int thread_reap_process_impl(struct pros_process *process) {
         if (thread->process != process) continue;
         uint64_t stack_base = (uint64_t)(uintptr_t)thread->kernel_stack_base;
         if (thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
-            thread_is_queued(thread))
+            thread_is_queued(thread) ||
+            !thread_lifetime_is_unreferenced(thread))
             return -1;
         if (thread->kernel_stack_base) {
             if (stack_base > UINT64_MAX - thread->kernel_stack_size)
@@ -554,6 +623,30 @@ static int thread_reap_process_impl(struct pros_process *process) {
                 (rsp >= stack_base && rsp < stack_top) ||
                 !thread_kernel_stack_valid(thread))
                 return -1;
+        }
+    }
+
+    /* Atomically close every object to new external references before unlink. */
+    for (struct pros_thread *thread = thread_registry; thread;
+         thread = thread->registry_next) {
+        if (thread->process == process && !thread_lifetime_seal(thread)) {
+            for (struct pros_thread *rollback = thread_registry; rollback;
+                 rollback = rollback->registry_next)
+                if (rollback->process == process)
+                    thread_lifetime_unseal(rollback);
+            return -1;
+        }
+    }
+
+    /* Atomically close every object to new external references before unlink. */
+    for (struct pros_thread *thread = thread_registry; thread;
+         thread = thread->registry_next) {
+        if (thread->process == process && !thread_lifetime_seal(thread)) {
+            for (struct pros_thread *rollback = thread_registry; rollback;
+                 rollback = rollback->registry_next)
+                if (rollback->process == process)
+                    thread_lifetime_unseal(rollback);
+            return -1;
         }
     }
 
@@ -593,7 +686,8 @@ static int thread_reap_kernel_impl(struct pros_thread *thread) {
     if (!thread || thread->owner_kind != PROS_THREAD_OWNER_KERNEL ||
         thread->process || thread == thread_current_local() ||
         thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
-        thread_is_queued(thread) || !thread_kernel_stack_valid(thread))
+        thread_is_queued(thread) || !thread_kernel_stack_valid(thread) ||
+        !thread_lifetime_is_unreferenced(thread))
         return -1;
 
     uint64_t rsp;
@@ -609,7 +703,11 @@ static int thread_reap_kernel_impl(struct pros_thread *thread) {
     struct pros_thread **link = &thread_registry;
     while (*link && *link != thread) link = &(*link)->registry_next;
     if (!*link) return -1;
-    if (thread_kernel_stack_release(thread) != 0) return -1;
+    if (!thread_lifetime_seal(thread)) return -1;
+    if (thread_kernel_stack_release(thread) != 0) {
+        thread_lifetime_unseal(thread);
+        return -1;
+    }
     *link = thread->registry_next;
     thread->registry_next = 0;
     thread->interrupt_frame = 0;
@@ -1208,10 +1306,18 @@ int thread_kernel_selftest(void) {
         (uint64_t)(uintptr_t)probe.kernel_stack_base + probe.kernel_stack_size)
         return -7;
 
+    /* An outstanding IPC-style reference must prevent final stack reclamation. */
+    if (thread_reference_get(&probe) != 0 ||
+        thread_reference_count(&probe) != 2u ||
+        thread_reap_kernel(&probe) == 0 ||
+        thread_reference_put(&probe) != 0 ||
+        thread_reference_count(&probe) != 1u)
+        return -8;
+
     if (thread_reap_kernel(&probe) != 0 ||
         probe.registry_next || probe.kernel_stack_base ||
         probe.kernel_stack_size)
-        return -8;
+        return -9;
 
     return 0;
 }
