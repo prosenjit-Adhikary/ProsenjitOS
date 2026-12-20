@@ -25,6 +25,8 @@ static struct pros_ticket_lock thread_registry_lock =
 _Static_assert(sizeof(_Atomic uint32_t) == sizeof(uint32_t),
                "atomic thread state must preserve the scheduler ABI");
 
+static uint32_t thread_ineligible_state(const struct pros_thread *thread);
+
 static int thread_claim_running(struct pros_thread *thread) {
     if (!thread) return 0;
     uint32_t expected = PROS_THREAD_READY;
