@@ -97,13 +97,19 @@ int ipc_channel_send(struct pros_ipc_channel *channel,
     if (channel->waiter_count != 0 &&
         channel->wake_outstanding < channel->count) {
         struct pros_thread *thread = channel->waiters[0];
-        if (!thread->ipc_wake_reserved && thread_wake(thread) == 0) {
-            for (uint32_t i = 1; i < channel->waiter_count; ++i)
-                channel->waiters[i - 1] = channel->waiters[i];
-            --channel->waiter_count;
-            channel->waiters[channel->waiter_count] = 0;
+        if (!thread->ipc_wake_reserved) {
+            /* Publish the reservation before READY becomes visible. */
             thread->ipc_wake_reserved = 1u;
             ++channel->wake_outstanding;
+            if (thread_wake(thread) == 0) {
+                for (uint32_t i = 1; i < channel->waiter_count; ++i)
+                    channel->waiters[i - 1] = channel->waiters[i];
+                --channel->waiter_count;
+                channel->waiters[channel->waiter_count] = 0;
+            } else {
+                --channel->wake_outstanding;
+                thread->ipc_wake_reserved = 0u;
+            }
         }
     }
     ipc_unlock(channel, irq_flags);
@@ -254,9 +260,9 @@ int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
     int owns_object =
         __atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE) ==
             &channel->object;
-    if (!registered && !owns_object) {
+    if (!owns_object) {
         ipc_unlock(channel, irq_flags);
-        return PROSENJIT_IPC_EEMPTY;
+        return registered ? PROSENJIT_IPC_EINVAL : PROSENJIT_IPC_EEMPTY;
     }
 
     if (registered) {
@@ -299,14 +305,17 @@ int ipc_channel_wake_thread(struct pros_ipc_channel *channel,
         return PROSENJIT_IPC_EEMPTY;
     }
 
+    thread->ipc_wake_reserved = 1u;
+    ++channel->wake_outstanding;
     int rc = thread_wake(thread);
     if (rc == 0) {
         for (uint32_t i = 1; i < channel->waiter_count; ++i)
             channel->waiters[i - 1] = channel->waiters[i];
         --channel->waiter_count;
         channel->waiters[channel->waiter_count] = 0;
-        thread->ipc_wake_reserved = 1u;
-        ++channel->wake_outstanding;
+    } else {
+        --channel->wake_outstanding;
+        thread->ipc_wake_reserved = 0u;
     }
     ipc_unlock(channel, irq_flags);
     return rc == 0 ? PROSENJIT_IPC_OK : PROSENJIT_IPC_EINVAL;
@@ -329,14 +338,17 @@ int ipc_channel_wake_one(struct pros_ipc_channel *channel) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
     }
+    thread->ipc_wake_reserved = 1u;
+    ++channel->wake_outstanding;
     int rc = thread_wake(thread);
     if (rc == 0) {
         for (uint32_t i = 1; i < channel->waiter_count; ++i)
             channel->waiters[i - 1] = channel->waiters[i];
         --channel->waiter_count;
         channel->waiters[channel->waiter_count] = 0;
-        thread->ipc_wake_reserved = 1u;
-        ++channel->wake_outstanding;
+    } else {
+        --channel->wake_outstanding;
+        thread->ipc_wake_reserved = 0u;
     }
     ipc_unlock(channel, irq_flags);
     return rc == 0 ? PROSENJIT_IPC_OK : PROSENJIT_IPC_EINVAL;
