@@ -624,7 +624,11 @@ int address_space_selftest(void) {
         address_space_destroy(&space);
         return -5;
     }
-    if (address_space_destroy(&space) != -3 ||
+    if (address_space_map_user_page(&space, PROSENJIT_USER_STACK_VA,
+                                     0u, 0u) != -2 ||
+        address_space_unmap_user_page(&space, PROSENJIT_USER_TEST_VA,
+                                      0) != -2 ||
+        address_space_destroy(&space) != -3 ||
         address_space_cpu_leave(&space, 1u) != 0 ||
         address_space_destroy(&space) != -3 ||
         address_space_cpu_leave(&space, 2u) != 0) {
