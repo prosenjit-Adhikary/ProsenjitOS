@@ -166,6 +166,16 @@ void thread_schedule_release_exit(struct pros_thread *thread) {
         (void)thread_reference_put(thread);
 }
 
+/* Called only after the current RSP has moved to a safe incoming/bootstrap stack. */
+void thread_schedule_release_pending(void) {
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    if (!cpu) return;
+    uint64_t pending = __atomic_exchange_n(&cpu->pending_thread_release, 0u,
+                                            __ATOMIC_ACQ_REL);
+    if (pending)
+        (void)thread_reference_put((struct pros_thread *)(uintptr_t)pending);
+}
+
 extern char stack_top[];
 
 #define PROS_THREAD_STACK_ARENA_BASE 0xFFFF800800000000ULL
