@@ -638,18 +638,6 @@ static int thread_reap_process_impl(struct pros_process *process) {
         }
     }
 
-    /* Atomically close every object to new external references before unlink. */
-    for (struct pros_thread *thread = thread_registry; thread;
-         thread = thread->registry_next) {
-        if (thread->process == process && !thread_lifetime_seal(thread)) {
-            for (struct pros_thread *rollback = thread_registry; rollback;
-                 rollback = rollback->registry_next)
-                if (rollback->process == process)
-                    thread_lifetime_unseal(rollback);
-            return -1;
-        }
-    }
-
     struct pros_thread **link = &thread_registry;
     while (*link) {
         struct pros_thread *thread = *link;
