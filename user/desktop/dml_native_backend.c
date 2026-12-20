@@ -228,7 +228,11 @@ static int native_start(const struct pros_dml_manifest *manifest,
     if ((manifest->required_features &
          PROS_DML_FEATURE_SESSION_CONTROL_V1) == 0u)
         return PROS_DML_EFEATURE;
-    /* Package authenticity is checked before allocating handles or spawning. */
+    /*
+     * This package-manager callback is only a userspace preflight. It cannot
+     * authorize the later VFS object or its bytes; PROCESS_SPAWN performs the
+     * authoritative exact-snapshot admission in the kernel.
+     */
     if (backend->verify_executable(path, manifest,
                                    backend->verify_context) != 1)
         return PROS_DML_EUNTRUSTED;
