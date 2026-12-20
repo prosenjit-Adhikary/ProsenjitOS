@@ -65,6 +65,8 @@ static uint64_t mock_invoke(uint64_t number, uint64_t arg1, uint64_t arg2,
             mock->control_receive_handle = 0u;
         else if (mock->ipc_create_mode == 2u)
             mock->control_receive_handle = mock->control_send_handle;
+        else if (mock->ipc_create_mode == 3u)
+            mock->control_send_handle = 0u;
         if (rdx_out)
             *rdx_out = mock->control_receive_handle;
         return mock->control_send_handle;
@@ -227,6 +229,15 @@ int main(void)
 
     /* Malformed IPC_CREATE output must close each distinct allocated handle. */
     mock.ipc_create_mode = 1u; /* send endpoint only */
+    CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 0u,
+                                       mock_verify_executable, &mock,
+                                       mock_invoke, &mock) == PROS_DML_OK, 0);
+    CHECK(ops.start(&xfce, &handle, &backend) == PROS_DML_EBACKEND, 0);
+    CHECK(handle == 0u && mock.close_count == 1u &&
+          pros_dml_native_backend_active_count(&backend) == 0u, 0);
+
+    mock = (struct mock_syscalls){0};
+    mock.ipc_create_mode = 3u; /* receive endpoint only */
     CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 0u,
                                        mock_verify_executable, &mock,
                                        mock_invoke, &mock) == PROS_DML_OK, 0);
