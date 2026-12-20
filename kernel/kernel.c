@@ -73,6 +73,7 @@ static struct pros_interrupt_frame scheduler_worker_frame;
 /* Real CPL3 IPC runtime-test sender; channel storage remains owned by kernel_main. */
 static struct pros_thread ipc_runtime_sender_thread;
 static struct pros_ipc_channel *ipc_runtime_sender_channel;
+static struct pros_thread *ipc_runtime_receiver_thread;
 static volatile uint32_t ipc_runtime_sender_sent;
 
 static volatile uint64_t scheduler_test_init_progress;
@@ -272,8 +273,11 @@ static void serial_write(const char *text) {
 static void ipc_runtime_sender_entry(void) {
     static const uint8_t payload[3] = { 'I', 'P', 'C' };
     struct pros_ipc_channel *channel = ipc_runtime_sender_channel;
-    if (!channel || ipc_channel_send(channel, payload, sizeof(payload)) !=
-                       PROSENJIT_IPC_OK)
+    if (!channel || !ipc_runtime_receiver_thread ||
+        ipc_channel_send(channel, payload, sizeof(payload)) != PROSENJIT_IPC_OK ||
+        /* A second wake for the same reservation must not enqueue the receiver again. */
+        ipc_channel_wake_thread(channel, ipc_runtime_receiver_thread) !=
+            PROSENJIT_IPC_EEMPTY)
         __atomic_store_n(&ipc_runtime_sender_sent, 2u, __ATOMIC_RELEASE);
     else
         __atomic_store_n(&ipc_runtime_sender_sent, 1u, __ATOMIC_RELEASE);
@@ -5191,6 +5195,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     /* Queue a distinct kernel sender. The CPL3 receiver must block on the empty channel. */
     ipc_runtime_sender_channel = &user_test_channel;
+    ipc_runtime_receiver_thread = &init_thread;
     __atomic_store_n(&ipc_runtime_sender_sent, 0u, __ATOMIC_RELEASE);
     if (thread_init_kernel(&ipc_runtime_sender_thread, 0x49504353u,
                            (uint64_t)(uintptr_t)ipc_runtime_sender_entry) != 0 ||
