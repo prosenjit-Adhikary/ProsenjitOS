@@ -45,11 +45,30 @@ static int ipc_channel_valid(const struct pros_ipc_channel *channel) {
 
 static int ipc_channel_state_valid_locked(
     const struct pros_ipc_channel *channel) {
-    return channel->head < PROSENJIT_IPC_CAPACITY &&
-           channel->tail < PROSENJIT_IPC_CAPACITY &&
-           channel->count <= PROSENJIT_IPC_CAPACITY &&
-           channel->waiter_count <= PROSENJIT_IPC_CAPACITY &&
-           channel->wake_outstanding <= PROSENJIT_IPC_CAPACITY;
+    if (channel->head >= PROSENJIT_IPC_CAPACITY ||
+        channel->tail >= PROSENJIT_IPC_CAPACITY ||
+        channel->count > PROSENJIT_IPC_CAPACITY ||
+        channel->waiter_count > PROSENJIT_IPC_CAPACITY ||
+        channel->wake_outstanding > PROSENJIT_IPC_CAPACITY)
+        return 0;
+
+    /* Every published waiter must still own this channel and be unique. */
+    for (uint32_t i = 0; i < channel->waiter_count; ++i) {
+        struct pros_thread *thread = channel->waiters[i];
+        if (!thread ||
+            __atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE) !=
+                &channel->object ||
+            thread->ipc_wake_reserved)
+            return 0;
+        for (uint32_t j = 0; j < i; ++j)
+            if (channel->waiters[j] == thread)
+                return 0;
+    }
+    for (uint32_t i = channel->waiter_count;
+         i < PROSENJIT_IPC_CAPACITY; ++i)
+        if (channel->waiters[i] != 0)
+            return 0;
+    return 1;
 }
 
 int ipc_channel_init(struct pros_ipc_channel *channel) {
