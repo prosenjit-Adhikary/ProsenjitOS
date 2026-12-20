@@ -629,6 +629,8 @@ static int thread_reap_state_safe(struct pros_thread *thread) {
         pros_ticket_lock_acquire(&scheduler_queue_lock);
     int safe = thread->state == PROS_THREAD_DEAD &&
                thread->wait_channel == 0 &&
+               __atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE) == 0 &&
+               thread->ipc_wake_reserved == 0u &&
                !thread_is_queued_locked(thread);
     pros_ticket_lock_release(&scheduler_queue_lock, queue_flags);
     return safe;
