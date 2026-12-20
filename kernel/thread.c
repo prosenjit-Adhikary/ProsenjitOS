@@ -112,6 +112,35 @@ static int thread_set_current_local(struct pros_thread *thread) {
     return 0;
 }
 
+/* The outgoing CPU reference is released only after assembly has switched RSP. */
+static int thread_defer_cpu_reference_release(
+    struct pros_cpu_local *cpu, struct pros_thread *thread) {
+    if (!cpu || !thread) return thread ? -1 : 0;
+    uint64_t expected = 0u;
+    return __atomic_compare_exchange_n(
+        &cpu->pending_thread_release, &expected,
+        (uint64_t)(uintptr_t)thread, 0,
+        __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+}
+
+static void thread_cancel_deferred_cpu_reference_release(
+    struct pros_cpu_local *cpu, struct pros_thread *thread) {
+    if (!cpu || !thread) return;
+    uint64_t expected = (uint64_t)(uintptr_t)thread;
+    (void)__atomic_compare_exchange_n(&cpu->pending_thread_release,
+        &expected, 0u, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+}
+
+/* Called by context-switch/interrupt assembly only after RSP is on the new stack. */
+void thread_schedule_release_outgoing(void) {
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    if (!cpu) return;
+    uint64_t value = __atomic_exchange_n(&cpu->pending_thread_release, 0u,
+                                         __ATOMIC_ACQ_REL);
+    if (value)
+        (void)thread_reference_put((struct pros_thread *)(uintptr_t)value);
+}
+
 extern char stack_top[];
 
 #define PROS_THREAD_STACK_ARENA_BASE 0xFFFF800800000000ULL
@@ -796,6 +825,18 @@ static int thread_enqueue_transferred(struct pros_thread *thread) {
     return rc;
 }
 
+/* If process state changed while dequeued, drop the transferred queue ref. */
+static int thread_requeue_transferred(struct pros_thread *thread) {
+    int rc = thread_enqueue_transferred(thread);
+    if (rc != 0) {
+        uint64_t flags = pros_ticket_lock_acquire(&scheduler_queue_lock);
+        thread->state = thread_ineligible_state(thread);
+        pros_ticket_lock_release(&scheduler_queue_lock, flags);
+        (void)thread_reference_put(thread);
+    }
+    return rc;
+}
+
 
 static struct pros_thread * thread_dequeue_impl(void) {
     struct pros_thread *thread = runq_head;
@@ -820,71 +861,82 @@ struct pros_thread *thread_current(void) {
 }
 
 int thread_schedule(void) {
-    /*
-     * This cooperative scheduler is still BSP-only, but local timer
-     * preemption must not observe a half-mutated global queue or a mixed
-     * current-thread/current-process publication.
-     */
     uint64_t irq_flags = pros_irq_save_disable();
     struct pros_cpu_local *cpu = kernel_cpu_current_local();
     if (!cpu) {
         pros_irq_restore(irq_flags);
         return -1;
     }
-    struct pros_thread *next;
     struct pros_thread *prev =
         (struct pros_thread *)(uintptr_t)cpu->current_thread;
+    struct pros_thread *next = 0;
 
-    do {
+    /* A dequeue transfers the queue reference to this scheduling attempt. */
+    for (;;) {
         next = thread_dequeue();
         if (!next) {
             pros_irq_restore(irq_flags);
             return -1;
         }
-        if (!thread_process_runnable(next)) {
-            /* A blocked kernel worker remains wakeable; invalid owners die. */
+        if (!thread_process_runnable(next))
             next->state = thread_ineligible_state(next);
-        }
-    } while (next->state == PROS_THREAD_DEAD ||
-             next->state == PROS_THREAD_BLOCKED);
+        if (next->state != PROS_THREAD_DEAD &&
+            next->state != PROS_THREAD_BLOCKED)
+            break;
+        (void)thread_reference_put(next);
+    }
 
-    /*
-     * Queue the previous runnable thread before changing address spaces.
-     * This keeps the old current thread/address space authoritative if either
-     * queueing or the subsequent CR3 switch fails.
-     */
-    if (prev && prev != next && prev->state == PROS_THREAD_RUNNING) {
-        if (thread_enqueue(prev) != 0) {
-            (void)thread_enqueue(next);
-            pros_irq_restore(irq_flags);
-            return -1;
-        }
+    if (next == prev) {
+        (void)thread_reference_put(next);
+        pros_irq_restore(irq_flags);
+        return -1;
+    }
+
+    /* Queue the old runnable thread before changing address spaces. */
+    if (prev && prev->state == PROS_THREAD_RUNNING &&
+        thread_enqueue(prev) != 0) {
+        (void)thread_requeue_transferred(next);
+        pros_irq_restore(irq_flags);
+        return -1;
     }
 
     if (thread_activate_kernel_stack(next) != 0) {
-        /* A malformed/unowned stack must never become the CPU's RSP0. */
-        if (prev && prev != next && prev->state == PROS_THREAD_READY &&
+        if (prev && prev->state == PROS_THREAD_READY &&
             thread_remove_queued(prev) == 0)
             prev->state = PROS_THREAD_RUNNING;
-        (void)thread_enqueue(next);
+        (void)thread_requeue_transferred(next);
+        pros_irq_restore(irq_flags);
+        return -1;
+    }
+
+    /*
+     * Keep the old CPU reference until the assembly switch has moved RSP to
+     * the selected thread's stack. The pending slot must be empty whenever a
+     * non-NULL current thread is being switched out.
+     */
+    if (prev && !thread_defer_cpu_reference_release(cpu, prev)) {
+        thread_restore_kernel_stack(prev);
+        if (prev->state == PROS_THREAD_READY &&
+            thread_remove_queued(prev) == 0)
+            prev->state = PROS_THREAD_RUNNING;
+        (void)thread_requeue_transferred(next);
         pros_irq_restore(irq_flags);
         return -1;
     }
 
     if (process_set_current(next->process) != 0 ||
         cpu->current_process != (uint64_t)(uintptr_t)next->process) {
-        /* The candidate address-space switch failed. Restore the old RSP0
-         * before rolling the outgoing thread back to RUNNING. */
+        thread_cancel_deferred_cpu_reference_release(cpu, prev);
         thread_restore_kernel_stack(prev);
-        if (prev && prev != next && prev->state == PROS_THREAD_READY &&
+        if (prev && prev->state == PROS_THREAD_READY &&
             thread_remove_queued(prev) == 0)
             prev->state = PROS_THREAD_RUNNING;
-        (void)thread_enqueue(next);
+        (void)thread_requeue_transferred(next);
         pros_irq_restore(irq_flags);
         return -1;
     }
 
-    /* Publish the two per-CPU owners before re-enabling local interrupts. */
+    /* The dequeued reference becomes the new CPU execution-owner reference. */
     cpu->current_thread = (uint64_t)(uintptr_t)next;
     next->state = PROS_THREAD_RUNNING;
     pros_irq_restore(irq_flags);
