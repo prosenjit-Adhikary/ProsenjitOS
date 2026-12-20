@@ -667,7 +667,8 @@ int thread_terminate_process(struct pros_process *process) {
         if (thread_is_queued_locked(thread))
             (void)thread_remove_queued_impl(thread);
         wait_channel = thread->wait_channel;
-        blocked_object = thread->blocked_object;
+        blocked_object = __atomic_load_n(&thread->blocked_object,
+                                          __ATOMIC_ACQUIRE);
         thread->wait_channel = 0;
         thread->blocked_syscall = 0;
         thread->quarantine_saved_valid = 0;
@@ -1105,7 +1106,8 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
             uint64_t queue_flags =
                 pros_ticket_lock_acquire(&scheduler_queue_lock);
             void *wait_channel = prev->wait_channel;
-            struct pros_object *blocked_object = prev->blocked_object;
+            struct pros_object *blocked_object =
+                __atomic_load_n(&prev->blocked_object, __ATOMIC_ACQUIRE);
             prev->wait_channel = 0;
             prev->blocked_syscall = 0;
             prev->interrupt_frame = 0;
@@ -1130,7 +1132,8 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         uint64_t queue_flags =
             pros_ticket_lock_acquire(&scheduler_queue_lock);
         int capture_ok = prev->state != PROS_THREAD_DEAD;
-        struct pros_object *blocked_object = prev->blocked_object;
+        struct pros_object *blocked_object =
+            __atomic_load_n(&prev->blocked_object, __ATOMIC_ACQUIRE);
         if (capture_ok) {
             prev->interrupt_frame = thread_capture_interrupt_frame(
                 prev, current_frame, frame_kind);
