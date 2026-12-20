@@ -3839,9 +3839,15 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         kernel_cpu_get_kernel_stack() !=
             (uint64_t)(uintptr_t)worker_thread.kernel_stack_base +
             worker_thread.kernel_stack_size) {
-        serial_write("ProsenjitOS: ERROR interrupt-frame first-switch regression failed\n");
+        serial_write("ProsenjitOS: ERROR interrupt-frame first-switch regression failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    /*
+     * Directly invoking the interrupt scheduler bypasses isr32's entry-side
+     * release on the incoming stack. Model that handoff before simulating
+     * the next interrupt on the selected worker.
+     */
+    thread_schedule_release_outgoing();
 
     scheduler_worker_frame.rax = 0x2222222222222222ULL;
     scheduler_worker_frame.rip = 0xBBBBBBBBBBBBBBBBULL;
@@ -3860,11 +3866,13 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         kernel_cpu_get_kernel_stack() !=
             (uint64_t)(uintptr_t)init_thread.kernel_stack_base +
             init_thread.kernel_stack_size) {
-        serial_write("ProsenjitOS: ERROR interrupt-frame save/restore regression failed\n");
+        serial_write("ProsenjitOS: ERROR interrupt-frame save/restore regression failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: interrupt-frame scheduler save/restore test passed\n");
-    serial_write("ProsenjitOS: TSS RSP0 follows interrupt-frame scheduler switches passed\n");
+    /* Retire the worker owner after the simulated second interrupt handoff. */
+    thread_schedule_release_outgoing();
+    serial_write("ProsenjitOS: interrupt-frame scheduler save/restore test passed\\n");
+    serial_write("ProsenjitOS: TSS RSP0 follows interrupt-frame scheduler switches passed\\n");
 
     /* A failed CR3/address-space switch must not leave the still-executing
      * thread marked READY and linked in the run queue. Keep each call
