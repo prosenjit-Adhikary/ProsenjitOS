@@ -3628,11 +3628,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             thread_init(&ipc_exit_thread, &ipc_exit_process, 12,
                         (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0 ||
             ipc_channel_init(&ipc_exit_channel) != PROSENJIT_IPC_OK ||
-            thread_set_state(&ipc_exit_thread, PROS_THREAD_BLOCKED) != 0) {
+            thread_set_state(&ipc_exit_thread, PROS_THREAD_BLOCKED) != 0 ||
+            thread_reference_get(&ipc_exit_thread) != 0 ||
+            object_retain(&ipc_exit_channel.object) != 0) {
             serial_write("ProsenjitOS: ERROR IPC waiter process-exit setup failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
         ipc_exit_thread.wait_channel = &ipc_exit_channel;
+        ipc_exit_thread.blocked_object = &ipc_exit_channel.object;
         ipc_exit_thread.blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
         ipc_exit_channel.waiters[0] = &ipc_exit_thread;
         ipc_exit_channel.waiter_count = 1u;
@@ -3642,6 +3645,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             ipc_exit_channel.waiter_count != 0u ||
             ipc_exit_channel.waiters[0] != 0 ||
             ipc_exit_thread.wait_channel != 0 ||
+            ipc_exit_thread.blocked_object != 0 ||
+            ipc_exit_channel.object.refcount != 1u ||
             ipc_exit_thread.blocked_syscall != 0) {
             serial_write("ProsenjitOS: ERROR process-exit IPC waiter cleanup failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
