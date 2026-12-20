@@ -2,6 +2,7 @@
 #define PROSENJIT_PROCESS_H
 
 #include <stdint.h>
+#include <stdatomic.h>
 #include "object.h"
 #include "address_space.h"
 
@@ -32,7 +33,7 @@ struct pros_process {
     uint32_t fs_gid;
     uint8_t fs_identity_valid;
     uint8_t fs_identity_reserved[3];
-    uint32_t state;
+    _Atomic uint32_t state;
     int32_t exit_code;
     uint64_t capability_policy;
     uint64_t syscall_policy;
