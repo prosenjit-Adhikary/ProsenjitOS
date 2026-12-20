@@ -3799,13 +3799,16 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     {
         uint8_t drained_message[PROSENJIT_IPC_MESSAGE_MAX];
         uint32_t drained_length = 0u;
-        uint32_t thread_refs_before = thread_reference_count(&init_thread);
-        uint32_t object_refs_before = ipc_wait_test.object.refcount;
         if (ipc_channel_receive(&ipc_wait_test, drained_message,
                                 sizeof(drained_message), &drained_length) !=
                 PROSENJIT_IPC_OK ||
-            drained_length != sizeof(wait_message) ||
-            init_thread.blocked_syscall != 0u ||
+            drained_length != sizeof(wait_message)) {
+            serial_write("ProsenjitOS: ERROR IPC continuation test could not drain queued message\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        uint32_t thread_refs_before = thread_reference_count(&init_thread);
+        uint32_t object_refs_before = ipc_wait_test.object.refcount;
+        if (init_thread.blocked_syscall != 0u ||
             ipc_channel_wait(&ipc_wait_test, &init_thread) !=
                 PROSENJIT_IPC_EINVAL ||
             thread_state(&init_thread) != PROS_THREAD_RUNNING ||
