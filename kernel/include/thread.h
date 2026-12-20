@@ -106,6 +106,8 @@ struct pros_thread *thread_dequeue(void);
 struct pros_thread *thread_current(void);
 int thread_schedule(void);
 int thread_schedule_preempt(void);
+/* Called by switch assembly after it has moved to the incoming thread stack. */
+void thread_schedule_release_outgoing(void);
 int thread_block(void *wait_channel);
 int thread_wake(struct pros_thread *thread);
 int thread_has_runnable(void);
