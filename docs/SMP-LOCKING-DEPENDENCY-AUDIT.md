@@ -246,6 +246,13 @@ another CPU is active in that address space; local mutations invalidate the
 calling CPU's translation. This prevents remote stale translations from being
 silently accepted, but does not provide concurrent multi-CPU page-table updates.
 
+Usercopy now takes a coarse address-space pin under the page-table lock after
+validating the full range. Unmap and destroy reject while any usercopy pin is
+held; both copy directions release the pin on success, fault recovery, and
+CPU-lookup failure. This protects every leaf mapping and owned physical page
+for the duration of the copy, though it serializes unmap for the whole address
+space rather than maintaining per-page pin counts.
+
 **This is not yet complete SMP lifetime safety.** Queue, CPU execution,
 and IPC waiter references are now present, but the implementation has not yet
 been compiled or runtime-tested after these changes. Thread state publication
