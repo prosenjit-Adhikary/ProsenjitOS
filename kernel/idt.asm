@@ -18,7 +18,6 @@ extern apic_interrupt_dispatch
 extern user_mode_exit_trampoline
 extern paging_switch_kernel
 extern kernel_cpu_get_kernel_stack
-extern stack_top
 
 isr128:
     cli
