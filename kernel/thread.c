@@ -160,7 +160,8 @@ static void thread_cancel_deferred_cpu_reference_release(
 /* Called by context-switch/interrupt assembly only after RSP is on the new stack. */
 void thread_schedule_release_outgoing(void) {
     struct pros_cpu_local *cpu = kernel_cpu_current_local();
-    if (!cpu) return;
+    if (!cpu || cpu->current_thread == 0u)
+        return; /* Still parked on the outgoing stack; wait for a real resume. */
     uint64_t value = __atomic_exchange_n(&cpu->pending_thread_release, 0u,
                                          __ATOMIC_ACQ_REL);
     if (value)
