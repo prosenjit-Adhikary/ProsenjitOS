@@ -907,7 +907,7 @@ int thread_schedule(void) {
         (struct pros_thread *)(uintptr_t)cpu->current_thread;
     struct pros_thread *next = 0;
 
-    /* A dequeue transfers the queue reference to this scheduling attempt. */
+    /* Dequeue transfers the queue reference; claim READY -> RUNNING atomically. */
     for (;;) {
         next = thread_dequeue();
         if (!next) {
@@ -915,21 +915,19 @@ int thread_schedule(void) {
             return -1;
         }
         if (!thread_process_runnable(next))
-            next->state = thread_ineligible_state(next);
-        if (next->state != PROS_THREAD_DEAD &&
-            next->state != PROS_THREAD_BLOCKED)
+            thread_mark_ineligible(next);
+        if (thread_claim_running(next))
             break;
         (void)thread_reference_put(next);
     }
 
     if (next == prev) {
-        next->state = PROS_THREAD_RUNNING;
+        /* The same thread was requeued by a wake; retain its CPU reference. */
         (void)thread_reference_put(next);
         pros_irq_restore(irq_flags);
         return -1;
     }
 
-    /* Queue the old runnable thread before changing address spaces. */
     if (prev && prev->state == PROS_THREAD_RUNNING &&
         thread_enqueue(prev) != 0) {
         (void)thread_requeue_transferred(next);
@@ -940,22 +938,17 @@ int thread_schedule(void) {
     if (thread_activate_kernel_stack(next) != 0) {
         if (prev && prev->state == PROS_THREAD_READY &&
             thread_remove_queued(prev) == 0)
-            prev->state = PROS_THREAD_RUNNING;
+            (void)thread_claim_running(prev);
         (void)thread_requeue_transferred(next);
         pros_irq_restore(irq_flags);
         return -1;
     }
 
-    /*
-     * Keep the old CPU reference until the assembly switch has moved RSP to
-     * the selected thread's stack. The pending slot must be empty whenever a
-     * non-NULL current thread is being switched out.
-     */
     if (prev && !thread_defer_cpu_reference_release(cpu, prev)) {
         thread_restore_kernel_stack(prev);
         if (prev->state == PROS_THREAD_READY &&
             thread_remove_queued(prev) == 0)
-            prev->state = PROS_THREAD_RUNNING;
+            (void)thread_claim_running(prev);
         (void)thread_requeue_transferred(next);
         pros_irq_restore(irq_flags);
         return -1;
@@ -967,15 +960,43 @@ int thread_schedule(void) {
         thread_restore_kernel_stack(prev);
         if (prev && prev->state == PROS_THREAD_READY &&
             thread_remove_queued(prev) == 0)
-            prev->state = PROS_THREAD_RUNNING;
+            (void)thread_claim_running(prev);
         (void)thread_requeue_transferred(next);
         pros_irq_restore(irq_flags);
         return -1;
     }
 
-    /* The dequeued reference becomes the new CPU execution-owner reference. */
+    /*
+     * Serialize the final publication with termination/wake. If termination
+     * won the race, do not publish a dead candidate as the CPU's current thread.
+     */
+    uint64_t queue_flags =
+        pros_ticket_lock_acquire(&scheduler_queue_lock);
+    if (next->state != PROS_THREAD_RUNNING) {
+        pros_ticket_lock_release(&scheduler_queue_lock, queue_flags);
+        if (prev && prev->state != PROS_THREAD_DEAD) {
+            thread_cancel_deferred_cpu_reference_release(cpu, prev);
+            (void)process_set_current(prev->process);
+            thread_restore_kernel_stack(prev);
+            if (prev->state == PROS_THREAD_READY &&
+                thread_remove_queued(prev) == 0)
+                (void)thread_claim_running(prev);
+            (void)thread_requeue_transferred(next);
+            pros_irq_restore(irq_flags);
+            return -1;
+        }
+
+        (void)process_set_current(0);
+        cpu->current_thread = 0u;
+        (void)thread_activate_bootstrap_stack();
+        (void)thread_requeue_transferred(next);
+        pros_irq_restore(irq_flags);
+        for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
+    }
     cpu->current_thread = (uint64_t)(uintptr_t)next;
-    next->state = PROS_THREAD_RUNNING;
+    pros_ticket_lock_release(&scheduler_queue_lock, queue_flags);
+
+    /* The dequeued reference is now the new CPU execution-owner reference. */
     pros_irq_restore(irq_flags);
     return 0;
 }
