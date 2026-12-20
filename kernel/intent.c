@@ -263,15 +263,41 @@ int security_quarantine_selftest(void) {
         thread_reap_process(&process) != 0)
         return -16;
 
+    /*
+     * A process already blocked before quarantine must not have previously
+     * runnable threads re-enqueued when quarantine is cleared.
+     */
+    process.state = PROS_PROCESS_READY;
+    if (thread_init(&ready_thread, &process, 0x5154u,
+                    (uint64_t)(uintptr_t)security_quarantine_thread_probe_entry) != 0 ||
+        thread_set_state(&ready_thread, PROS_THREAD_READY) != 0 ||
+        thread_enqueue(&ready_thread) != 0)
+        return -17;
+    if (thread_init(&blocked_thread, &process, 0x5155u,
+                    (uint64_t)(uintptr_t)security_quarantine_thread_probe_entry) != 0 ||
+        thread_set_state(&blocked_thread, PROS_THREAD_BLOCKED) != 0)
+        return -18;
+
     process.state = PROS_PROCESS_BLOCKED;
     if (security_quarantine(&process) != 0 ||
         process.state != PROS_PROCESS_BLOCKED ||
-        process.quarantine_previous_state != 0u)
+        process.quarantine_previous_state != 0u ||
+        thread_state(&ready_thread) != PROS_THREAD_BLOCKED ||
+        thread_reference_count(&ready_thread) != 1u ||
+        !ready_thread.quarantine_saved_valid)
         return -6;
     if (security_clear_quarantine(&process) != 0 ||
         process.state != PROS_PROCESS_BLOCKED ||
-        process.quarantine_previous_state != 0u)
+        process.quarantine_previous_state != 0u ||
+        thread_state(&ready_thread) != PROS_THREAD_BLOCKED ||
+        ready_thread.quarantine_saved_valid ||
+        thread_reference_count(&ready_thread) != 1u ||
+        thread_state(&blocked_thread) != PROS_THREAD_BLOCKED ||
+        blocked_thread.quarantine_saved_valid)
         return -7;
+    if (thread_terminate_process(&process) != 0 ||
+        thread_reap_process(&process) != 0)
+        return -19;
 
     process.state = PROS_PROCESS_NEW;
     if (security_quarantine(&process) == 0)
