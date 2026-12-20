@@ -897,6 +897,7 @@ int thread_schedule(void) {
     }
 
     if (next == prev) {
+        next->state = PROS_THREAD_RUNNING;
         (void)thread_reference_put(next);
         pros_irq_restore(irq_flags);
         return -1;
@@ -1077,6 +1078,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
     }
 
     if (next == prev) {
+        next->state = PROS_THREAD_RUNNING;
         (void)thread_reference_put(next);
         return current_frame;
     }
@@ -1458,7 +1460,7 @@ int thread_schedule_preempt(void) {
 
     struct pros_thread *next =
         (struct pros_thread *)(uintptr_t)cpu->current_thread;
-    if (prev && prev != next)
+    if (prev != next)
         thread_context_switch(prev, next);
 
     pros_irq_restore(irq_flags);
