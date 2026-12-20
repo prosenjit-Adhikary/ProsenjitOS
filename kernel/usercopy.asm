@@ -3,17 +3,19 @@ BITS 64
 section .text
 global copy_from_user_asm
 global copy_to_user_asm
-extern usercopy_fault_active_state
-extern usercopy_fault_rip_state
 
 copy_from_user_asm:
     test rdx, rdx
     jz .from_success
+    test rcx, rcx
+    jz .from_fail
+    test r8, r8
+    jz .from_fail
     pushfq
     cli
-    mov qword [rel usercopy_fault_active_state], 1
     lea rax, [rel .from_fault]
-    mov [rel usercopy_fault_rip_state], rax
+    mov [r8], rax
+    mov qword [rcx], 1
 .from_loop:
     mov al, [rsi]
     mov [rdi], al
@@ -21,8 +23,8 @@ copy_from_user_asm:
     inc rdi
     dec rdx
     jnz .from_loop
-    mov qword [rel usercopy_fault_active_state], 0
-    mov qword [rel usercopy_fault_rip_state], 0
+    mov qword [rcx], 0
+    mov qword [r8], 0
     popfq
     xor eax, eax
     ret
@@ -30,20 +32,27 @@ copy_from_user_asm:
     xor eax, eax
     ret
 .from_fault:
-    mov qword [rel usercopy_fault_active_state], 0
-    mov qword [rel usercopy_fault_rip_state], 0
+    mov qword [rcx], 0
+    mov qword [r8], 0
     popfq
+    mov rax, -1
+    ret
+.from_fail:
     mov rax, -1
     ret
 
 copy_to_user_asm:
     test rdx, rdx
     jz .to_success
+    test rcx, rcx
+    jz .to_fail
+    test r8, r8
+    jz .to_fail
     pushfq
     cli
-    mov qword [rel usercopy_fault_active_state], 1
     lea rax, [rel .to_fault]
-    mov [rel usercopy_fault_rip_state], rax
+    mov [r8], rax
+    mov qword [rcx], 1
 .to_loop:
     mov al, [rsi]
     mov [rdi], al
@@ -51,8 +60,8 @@ copy_to_user_asm:
     inc rdi
     dec rdx
     jnz .to_loop
-    mov qword [rel usercopy_fault_active_state], 0
-    mov qword [rel usercopy_fault_rip_state], 0
+    mov qword [rcx], 0
+    mov qword [r8], 0
     popfq
     xor eax, eax
     ret
@@ -60,9 +69,12 @@ copy_to_user_asm:
     xor eax, eax
     ret
 .to_fault:
-    mov qword [rel usercopy_fault_active_state], 0
-    mov qword [rel usercopy_fault_rip_state], 0
+    mov qword [rcx], 0
+    mov qword [r8], 0
     popfq
+    mov rax, -1
+    ret
+.to_fail:
     mov rax, -1
     ret
 
