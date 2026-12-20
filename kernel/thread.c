@@ -306,6 +306,8 @@ static int thread_remove_queued_impl(struct pros_thread *thread) {
     else runq_tail = it->prev;
     it->next = 0;
     it->prev = 0;
+    /* Drop the queue-owned reference after unlinking the node. */
+    (void)thread_reference_put(thread);
     return 0;
 }
 static int thread_remove_queued(struct pros_thread *thread) {
@@ -566,6 +568,7 @@ int thread_terminate_process(struct pros_process *process) {
             if (next) next->prev = prev; else runq_tail = prev;
             it->next = 0;
             it->prev = 0;
+            (void)thread_reference_put(it); /* queue-owned reference */
         } else {
             prev = it;
         }
@@ -749,7 +752,8 @@ uint32_t thread_state(const struct pros_thread *thread) {
     return thread ? thread->state : PROS_THREAD_DEAD;
 }
 
-static int thread_enqueue_impl(struct pros_thread *thread) {
+/* Caller holds scheduler_queue_lock; consumes no reference itself. */
+static int thread_enqueue_link_impl(struct pros_thread *thread) {
     if (!thread || thread->state == PROS_THREAD_DEAD ||
         thread->state == PROS_THREAD_BLOCKED ||
         !thread_process_runnable(thread))
@@ -765,9 +769,29 @@ static int thread_enqueue_impl(struct pros_thread *thread) {
     runq_tail = thread;
     return 0;
 }
+
+/* New queue admission takes its own lifetime reference. */
+static int thread_enqueue_impl(struct pros_thread *thread) {
+    if (thread_reference_get(thread) != 0)
+        return -1;
+    if (thread_enqueue_link_impl(thread) != 0) {
+        (void)thread_reference_put(thread);
+        return -1;
+    }
+    return 0;
+}
+
 int thread_enqueue(struct pros_thread *thread) {
     uint64_t flags = pros_ticket_lock_acquire(&scheduler_queue_lock);
     int rc = thread_enqueue_impl(thread);
+    pros_ticket_lock_release(&scheduler_queue_lock, flags);
+    return rc;
+}
+
+/* Requeue a dequeued candidate by transferring, not duplicating, its ref. */
+static int thread_enqueue_transferred(struct pros_thread *thread) {
+    uint64_t flags = pros_ticket_lock_acquire(&scheduler_queue_lock);
+    int rc = thread_enqueue_link_impl(thread);
     pros_ticket_lock_release(&scheduler_queue_lock, flags);
     return rc;
 }
