@@ -205,3 +205,35 @@ At exact code HEAD `36b41db9705a92e8c4adb7172550b8d1badcc892`, Security Architec
 - The reap wrappers currently hold the registry lock through stack validation/release; this is a conservative BSP-only serialization step and must be redesigned into a reference/retire/deferred-reclaim protocol before SMP. Do not infer SMP safety from this lock.
 - New source commit: `9e861a8318d242050437a8d5c5cad83e1a415823`; lock-order/style follow-up: `b2a1e33923f94cd49674d0e5ef9e557365add019`.
 - No Build/Boot or Security Architecture workflow run is currently associated with `b2a1e33923f94cd49674d0e5ef9e557365add019`. The GitHub connector available in this session exposes workflow reads and reruns of failed jobs, but no workflow-dispatch operation; rerunning a prior successful run would not test this source head. Exact-head CI is therefore pending, not passed.
+
+
+## Thread lifetime reference checkpoint
+
+The thread object now carries one atomic 64-bit lifetime word. The low 32 bits
+count references and bit 63 seals the object against new references. A newly
+initialized thread starts with one creator/process-owned reference. External
+users must call `thread_reference_get()` only while they already hold a valid
+protected path to the object, and must balance it with
+`thread_reference_put()`.
+
+IPC waiter slots now acquire a thread reference before publishing the blocked
+waiter. Successful wake and explicit waiter cancellation release that slot's
+reference after removing it under the channel lock. A failed wake leaves the
+waiter and its reference in place for a later retry. Final process/kernel
+reaping requires the sole creator reference, atomically seals the object, and
+then proceeds with reclamation. The kernel-thread self-test checks that an
+outstanding external reference prevents final reap.
+
+Process reaping also retains all registry links until every matching stack
+release has been attempted. If a later stack validation fails, already
+released stacks remain represented by dead, sealed registry nodes; a retry can
+finish unlinking without losing the remaining registry traversal.
+
+**This is not yet complete SMP lifetime safety.** The scheduler run queue does
+not yet own references, dequeue-to-CPU ownership is not transferred/released
+through both cooperative and interrupt context-switch paths, and remote CPU
+quiescence is not tracked. In particular, the current CPU-local current-thread
+pointer and stack checks still provide only the existing BSP-safe restriction.
+AP scheduling must remain disabled until queue/CPU ownership, IPC waiter
+arbitration, remote stack/TLB quiescence, and multi-vCPU stress validation are
+implemented.
