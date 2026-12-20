@@ -1179,8 +1179,10 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
     }
 
     if (next == prev) {
-        (void)thread_reference_put(next);
-        return current_frame;
+        struct pros_interrupt_frame *resume_frame =
+            next->interrupt_frame ? next->interrupt_frame : current_frame;
+        (void)thread_reference_put(next); /* discard duplicate queue ref */
+        return resume_frame;
     }
 
     if (prev && prev->state == PROS_THREAD_RUNNING) {
