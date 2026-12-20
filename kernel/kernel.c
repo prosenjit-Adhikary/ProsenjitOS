@@ -3897,7 +3897,29 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             __asm__ volatile ("push %0; popfq" :: "r"(saved_flags)
                               : "memory", "cc");
             if (!first_release_ok || !second_reservation_held) {
-                serial_write("ProsenjitOS: ERROR IPC receive reservation release regression failed\n");
+                serial_write("ProsenjitOS: ERROR IPC receive reservation release regression failed; first_rc=");
+                serial_hex64((uint64_t)(int64_t)first_receive);
+                serial_write(" first_len=");
+                serial_hex64(receive_length);
+                serial_write(" first_blocked=");
+                serial_hex64((uint64_t)(uintptr_t)first_waiter.blocked_object);
+                serial_write(" first_reserved=");
+                serial_hex64(first_waiter.ipc_wake_reserved);
+                serial_write(" wake_outstanding=");
+                serial_hex64(multi_wait_channel.wake_outstanding);
+                serial_write(" count=");
+                serial_hex64(multi_wait_channel.count);
+                serial_write(" object_refs=");
+                serial_hex64(multi_wait_channel.object.refcount);
+                serial_write(" first_thread_refs=");
+                serial_hex64(thread_reference_count(&first_waiter));
+                serial_write(" second_blocked=");
+                serial_hex64((uint64_t)(uintptr_t)second_waiter.blocked_object);
+                serial_write(" second_reserved=");
+                serial_hex64(second_waiter.ipc_wake_reserved);
+                serial_write(" second_thread_refs=");
+                serial_hex64(thread_reference_count(&second_waiter));
+                serial_write("\\n");
                 for (;;) __asm__ volatile ("cli; hlt");
             }
         }
