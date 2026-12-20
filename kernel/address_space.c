@@ -454,6 +454,30 @@ int address_space_cpu_leave(struct pros_address_space *space,
         return -1;
     uint64_t irq_flags = pros_ticket_lock_acquire(&space->lock);
     uint64_t mask = 1ULL << logical_cpu_id;
+    uint64_t active = __atomic_load_n(&space->active_cpu_mask,
+                                      __ATOMIC_ACQUIRE);
+    if (!(active & mask)) {
+        pros_ticket_lock_release(&space->lock, irq_flags);
+        return -2;
+    }
+
+    /*
+     * Residency is not retired until this CPU has loaded a different CR3.
+     * Otherwise a caller could clear the last active bit while still
+     * executing through this address space, allowing destroy() to reclaim
+     * the currently loaded page tables.
+     */
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    if (cpu && cpu->logical_id == logical_cpu_id) {
+        uint64_t current_cr3;
+        __asm__ volatile ("mov %%cr3, %0" : "=r"(current_cr3) : : "memory");
+        if ((current_cr3 & PAGE_MASK) ==
+            ((uint64_t)(uintptr_t)space->root & PAGE_MASK)) {
+            pros_ticket_lock_release(&space->lock, irq_flags);
+            return -3;
+        }
+    }
+
     __atomic_fetch_and(&space->active_cpu_mask, ~mask, __ATOMIC_RELEASE);
     pros_ticket_lock_release(&space->lock, irq_flags);
     return 0;
@@ -462,10 +486,19 @@ int address_space_cpu_leave(struct pros_address_space *space,
 int address_space_switch(struct pros_address_space *space) {
     if (!space) return -1;
     uint64_t irq_flags = pros_ticket_lock_acquire(&space->lock);
-    if (!space->root) {
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    if (!space->root || !cpu || cpu->logical_id >= 64u ||
+        !(__atomic_load_n(&space->active_cpu_mask, __ATOMIC_ACQUIRE) &
+          (1ULL << cpu->logical_id))) {
         pros_ticket_lock_release(&space->lock, irq_flags);
         return -1;
     }
+    /*
+     * Callers must publish CPU residency with address_space_cpu_enter()
+     * before loading CR3. This closes the unsafe public switch path that
+     * could otherwise load a root without participating in destroy's
+     * active-CPU exclusion protocol.
+     */
     __asm__ volatile ("mov %0, %%cr3" : : "r"((uint64_t)(uintptr_t)space->root) : "memory");
     pros_ticket_lock_release(&space->lock, irq_flags);
     return 0;
