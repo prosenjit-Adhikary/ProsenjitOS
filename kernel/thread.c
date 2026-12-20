@@ -1120,6 +1120,8 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         if (!thread_process_runnable(next))
             thread_mark_ineligible(next);
 
+        uint64_t candidate_flags =
+            pros_ticket_lock_acquire(&scheduler_queue_lock);
         if (next->state == PROS_THREAD_READY &&
             ((next->interrupt_frame &&
               !thread_interrupt_frame_valid(
@@ -1132,8 +1134,10 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
             next->blocked_syscall = 0;
             next->state = PROS_THREAD_DEAD;
         }
+        int claimed = thread_claim_running(next);
+        pros_ticket_lock_release(&scheduler_queue_lock, candidate_flags);
 
-        if (thread_claim_running(next))
+        if (claimed)
             break;
         (void)thread_reference_put(next); /* discard transferred queue ref */
     }
