@@ -8,6 +8,7 @@
 #include "cpu_local.h"
 #include "irq_state.h"
 #include "ticket_lock.h"
+#include "thread_lifetime.h"
 
 extern void thread_exit_to_bootstrap_stack(struct pros_thread *thread)
     __attribute__((noreturn));
@@ -21,9 +22,6 @@ static struct pros_thread *thread_registry;
  * is registry -> scheduler queue; IPC paths use channel -> scheduler queue. */
 static struct pros_ticket_lock thread_registry_lock =
     PROS_TICKET_LOCK_INITIALIZER;
-
-#define PROS_THREAD_LIFETIME_RETIRING (1ULL << 63)
-#define PROS_THREAD_LIFETIME_COUNT_MASK 0xFFFFFFFFULL
 
 _Static_assert(sizeof(_Atomic uint32_t) == sizeof(uint32_t),
                "atomic thread state must preserve the scheduler ABI");
@@ -55,60 +53,30 @@ static void thread_mark_ineligible(struct pros_thread *thread) {
  * to the object (registry lock, queue lock, or an existing owned reference).
  */
 int thread_reference_get(struct pros_thread *thread) {
-    if (!thread) return -1;
-    uint64_t value = __atomic_load_n(&thread->lifetime, __ATOMIC_ACQUIRE);
-    for (;;) {
-        uint64_t count = value & PROS_THREAD_LIFETIME_COUNT_MASK;
-        if ((value & PROS_THREAD_LIFETIME_RETIRING) || count == 0u ||
-            count == PROS_THREAD_LIFETIME_COUNT_MASK)
-            return -1;
-        uint64_t desired = value + 1u;
-        if (__atomic_compare_exchange_n(&thread->lifetime, &value, desired,
-                                        0, __ATOMIC_ACQ_REL,
-                                        __ATOMIC_ACQUIRE))
-            return 0;
-    }
+    return thread ? pros_thread_lifetime_get(&thread->lifetime) : -1;
 }
 
 /* External references may never consume the creator's final owning reference. */
 int thread_reference_put(struct pros_thread *thread) {
-    if (!thread) return -1;
-    uint64_t value = __atomic_load_n(&thread->lifetime, __ATOMIC_ACQUIRE);
-    for (;;) {
-        uint64_t count = value & PROS_THREAD_LIFETIME_COUNT_MASK;
-        if (count <= 1u || (value & PROS_THREAD_LIFETIME_RETIRING))
-            return -1;
-        uint64_t desired = value - 1u;
-        if (__atomic_compare_exchange_n(&thread->lifetime, &value, desired,
-                                        0, __ATOMIC_ACQ_REL,
-                                        __ATOMIC_ACQUIRE))
-            return 0;
-    }
+    return thread ? pros_thread_lifetime_put(&thread->lifetime) : -1;
 }
 
 uint32_t thread_reference_count(const struct pros_thread *thread) {
-    if (!thread) return 0u;
-    return (uint32_t)(__atomic_load_n(&thread->lifetime, __ATOMIC_ACQUIRE) &
-                      PROS_THREAD_LIFETIME_COUNT_MASK);
+    return thread ? pros_thread_lifetime_count(&thread->lifetime) : 0u;
 }
 
 static int thread_lifetime_seal(struct pros_thread *thread) {
-    uint64_t expected = 1u;
-    return thread && __atomic_compare_exchange_n(
-        &thread->lifetime, &expected,
-        PROS_THREAD_LIFETIME_RETIRING | 1u, 0,
-        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    return thread ? pros_thread_lifetime_seal(&thread->lifetime) : 0;
 }
 
 static void thread_lifetime_unseal(struct pros_thread *thread) {
-    uint64_t expected = PROS_THREAD_LIFETIME_RETIRING | 1u;
-    (void)__atomic_compare_exchange_n(&thread->lifetime, &expected, 1u, 0,
-                                      __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+    if (thread)
+        pros_thread_lifetime_unseal(&thread->lifetime);
 }
 
 static int thread_lifetime_is_unreferenced(const struct pros_thread *thread) {
     return thread &&
-        __atomic_load_n(&thread->lifetime, __ATOMIC_ACQUIRE) == 1u;
+        pros_thread_lifetime_is_unreferenced(&thread->lifetime);
 }
 
 /*
@@ -534,7 +502,7 @@ static int thread_initialize(struct pros_thread *thread,
     uint64_t stack_top = (uint64_t)(uintptr_t)thread->kernel_stack_base +
                          thread->kernel_stack_size;
 
-    __atomic_store_n(&thread->lifetime, 1u, __ATOMIC_RELEASE);
+    pros_thread_lifetime_init(&thread->lifetime);
     thread->tid = tid;
     thread->process = process;
     thread->owner_kind = owner_kind;
