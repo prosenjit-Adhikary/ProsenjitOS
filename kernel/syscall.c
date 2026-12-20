@@ -84,7 +84,7 @@ static int syscall_validate_entry_stack(const volatile uint64_t *cpu_frame) {
     return 0;
 }
 
-void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame) {
+static void syscall_dispatch_impl(volatile uint64_t *registers, volatile uint64_t *cpu_frame) {
     if (!registers || !cpu_frame) return;
 
     if (syscall_validate_entry_stack(cpu_frame) != 0) {
@@ -440,6 +440,24 @@ ipc_receive_retry: ;
             registers[0] = PROSENJIT_SYSCALL_ENOSYS;
             return;
     }
+}
+
+
+/*
+ * A security quarantine is a scheduling decision, not merely an EPERM result.
+ * Convert every ordinary syscall return from a quarantined current process
+ * into the scheduler's internal block request.  The interrupt entry then
+ * captures the live CPL3 frame and hands off; it must never IRETQ to this
+ * process.  Preserve INTERNAL_EXIT only for non-quarantined processes.
+ */
+void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame) {
+    syscall_dispatch_impl(registers, cpu_frame);
+    if (!registers)
+        return;
+
+    struct pros_process *process = process_current();
+    if (process && security_is_quarantined(process))
+        registers[0] = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
 }
 
 
