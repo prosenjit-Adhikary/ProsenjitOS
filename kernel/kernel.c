@@ -3767,21 +3767,58 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR IPC waiter cancellation registration regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    if (thread_wake(&init_thread) != 0 ||
+    int cancel_wake_rc = thread_wake(&init_thread);
+    if (cancel_wake_rc != 0 ||
         thread_state(&init_thread) != PROS_THREAD_READY ||
         init_thread.wait_channel != 0 ||
         init_thread.blocked_syscall != 0 ||
         init_thread.user_interrupt_frame_storage.rax != PROSENJIT_SYS_IPC_RECEIVE ||
-        init_thread.user_interrupt_frame_storage.rip != 0x2000 ||
-        thread_schedule() != 0 ||
-        thread_current() != &worker_thread ||
-        thread_schedule() != 0 ||
-        thread_current() != &init_thread ||
-        thread_state(&init_thread) != PROS_THREAD_RUNNING) {
-        serial_write("ProsenjitOS: ERROR IPC waiter cancellation wake recovery regression failed\n");
+        init_thread.user_interrupt_frame_storage.rip != 0x2000) {
+        serial_write("ProsenjitOS: ERROR IPC cancellation wake stage 1; rc=");
+        serial_hex64((uint64_t)(int64_t)cancel_wake_rc);
+        serial_write(" state=");
+        serial_hex64(thread_state(&init_thread));
+        serial_write(" refs=");
+        serial_hex64(thread_reference_count(&init_thread));
+        serial_write("\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: IPC waiter cancellation and wake recovery regression passed\n");
+
+    int cancel_schedule_first = thread_schedule();
+    if (cancel_schedule_first != 0 ||
+        thread_current() != &worker_thread) {
+        serial_write("ProsenjitOS: ERROR IPC cancellation wake stage 2; rc=");
+        serial_hex64((uint64_t)(int64_t)cancel_schedule_first);
+        serial_write(" current=");
+        serial_hex64((uint64_t)(uintptr_t)thread_current());
+        serial_write(" worker=");
+        serial_hex64((uint64_t)(uintptr_t)&worker_thread);
+        serial_write(" init-state=");
+        serial_hex64(thread_state(&init_thread));
+        serial_write(" init-refs=");
+        serial_hex64(thread_reference_count(&init_thread));
+        serial_write("\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    int cancel_schedule_second = thread_schedule();
+    if (cancel_schedule_second != 0 ||
+        thread_current() != &init_thread ||
+        thread_state(&init_thread) != PROS_THREAD_RUNNING) {
+        serial_write("ProsenjitOS: ERROR IPC cancellation wake stage 3; rc=");
+        serial_hex64((uint64_t)(int64_t)cancel_schedule_second);
+        serial_write(" current=");
+        serial_hex64((uint64_t)(uintptr_t)thread_current());
+        serial_write(" init=");
+        serial_hex64((uint64_t)(uintptr_t)&init_thread);
+        serial_write(" init-state=");
+        serial_hex64(thread_state(&init_thread));
+        serial_write(" init-refs=");
+        serial_hex64(thread_reference_count(&init_thread));
+        serial_write("\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: IPC waiter cancellation and wake recovery regression passed\\n");
 
     /* Regression guard for interrupt-driven scheduler frame save/restore. */
     scheduler_init_frame.rax = 0x1111111111111111ULL;
