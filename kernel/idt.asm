@@ -18,6 +18,7 @@ extern apic_interrupt_dispatch
 extern user_mode_exit_trampoline
 extern paging_switch_kernel
 extern kernel_cpu_get_kernel_stack
+extern thread_schedule_release_pending
 
 isr128:
     cli
@@ -122,6 +123,9 @@ isr128:
     jz .exit_to_kernel_hang
     mov rsp, rax
     and rsp, -16
+    ; The current thread's old stack is no longer active; release its deferred
+    ; CPU owner before entering the process-exit trampoline.
+    call thread_schedule_release_pending
     jmp user_mode_exit_trampoline
 .exit_to_kernel_hang:
     cli
