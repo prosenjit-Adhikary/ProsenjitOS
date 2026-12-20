@@ -120,4 +120,9 @@ for index, current in enumerate(loads):
 print("DML static CPL3 ELF artifact validation passed.")
 PY
 
-echo "DML runtime CPL3 smoke ELF linked and validated (not yet boot-launched)."
+if [[ -n "${DML_ELF_OUTPUT:-}" ]]; then
+  mkdir -p "$(dirname "$DML_ELF_OUTPUT")"
+  cp "$TMP_DIR/dml-runtime-smoke.elf" "$DML_ELF_OUTPUT"
+fi
+
+echo "DML runtime CPL3 smoke ELF linked and validated."
