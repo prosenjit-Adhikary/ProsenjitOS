@@ -174,6 +174,59 @@ int main(void)
         mock_invoke, &transport) == -2, 5);
     CHECK(shutdown.calls == 0u && transport.send_calls == 0u, 5);
 
+    /* A STOP with a zero nonce is never accepted or acknowledged. */
+    transport = (struct control_mock){0};
+    shutdown = (struct shutdown_mock){0};
+    state = (struct pros_dml_session_control_state){0};
+    mock_set_stop(&transport, 0u);
+    CHECK(pros_dml_session_control_poll_with_transport(
+        0x10001u, 0x10002u, &state, shutdown_callback, &shutdown,
+        mock_invoke, &transport) == -2, 6);
+    CHECK(shutdown.calls == 0u && transport.send_calls == 0u &&
+          state.pending_nonce == 0u, 6);
+
+    /* Version and command mismatches are rejected before shutdown begins. */
+    transport = (struct control_mock){0};
+    shutdown = (struct shutdown_mock){0};
+    state = (struct pros_dml_session_control_state){0};
+    mock_set_stop(&transport, 0x222u);
+    ++transport.message.version;
+    CHECK(pros_dml_session_control_poll_with_transport(
+        0x10001u, 0x10002u, &state, shutdown_callback, &shutdown,
+        mock_invoke, &transport) == -2, 7);
+    CHECK(shutdown.calls == 0u && transport.send_calls == 0u, 7);
+
+    transport = (struct control_mock){0};
+    shutdown = (struct shutdown_mock){0};
+    state = (struct pros_dml_session_control_state){0};
+    mock_set_stop(&transport, 0x333u);
+    transport.message.command = PROS_DML_SESSION_CONTROL_ACK;
+    CHECK(pros_dml_session_control_poll_with_transport(
+        0x10001u, 0x10002u, &state, shutdown_callback, &shutdown,
+        mock_invoke, &transport) == -2, 8);
+    CHECK(shutdown.calls == 0u && transport.send_calls == 0u, 8);
+
+    /* Corrupt local protocol state must fail closed without transport calls. */
+    transport = (struct control_mock){0};
+    shutdown = (struct shutdown_mock){0};
+    state = (struct pros_dml_session_control_state){0};
+    state.reserved[0] = 1u;
+    CHECK(pros_dml_session_control_poll_with_transport(
+        0x10001u, 0x10002u, &state, shutdown_callback, &shutdown,
+        mock_invoke, &transport) == -1, 9);
+    CHECK(transport.receive_calls == 0u && transport.send_calls == 0u &&
+          shutdown.calls == 0u, 9);
+
+    state = (struct pros_dml_session_control_state){0};
+    state.ack_sent = 1u;
+    state.shutdown_complete = 0u;
+    state.pending_nonce = 0x444u;
+    CHECK(pros_dml_session_control_poll_with_transport(
+        0x10001u, 0x10002u, &state, shutdown_callback, &shutdown,
+        mock_invoke, &transport) == -1, 10);
+    CHECK(transport.receive_calls == 0u && transport.send_calls == 0u &&
+          shutdown.calls == 0u, 10);
+
     (void)puts("DML session control protocol tests passed");
     return 0;
 }
