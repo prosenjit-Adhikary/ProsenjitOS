@@ -1405,8 +1405,19 @@ int thread_process_quarantine(struct pros_process *process, int enable) {
         return 0;
     }
     if (!enable && !quarantined) {
-        pros_ticket_lock_release(&thread_registry_lock, registry_flags);
-        return -1;
+        int restore_pending = 0;
+        for (struct pros_thread *thread = thread_registry; thread;
+             thread = thread->registry_next) {
+            if (thread->process == process &&
+                thread->quarantine_saved_valid) {
+                restore_pending = 1;
+                break;
+            }
+        }
+        if (!restore_pending) {
+            pros_ticket_lock_release(&thread_registry_lock, registry_flags);
+            return -1;
+        }
     }
 
     uint64_t queue_flags =
