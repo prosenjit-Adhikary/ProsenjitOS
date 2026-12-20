@@ -224,7 +224,14 @@ int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *threa
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EALREADY;
     }
-    if (channel->waiter_count >= PROSENJIT_IPC_CAPACITY) {
+    if (channel->waiter_count >= PROSENJIT_IPC_CAPACITY ||
+        __atomic_load_n(&thread->blocked_syscall, __ATOMIC_ACQUIRE) == 0) {
+        /*
+         * The caller must publish a nonzero syscall continuation identity
+         * before making itself visible as an IPC waiter. A sender may run as
+         * soon as this channel lock is released; without this publication the
+         * wake path could enqueue a thread whose saved frame cannot be repaired.
+         */
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
     }
