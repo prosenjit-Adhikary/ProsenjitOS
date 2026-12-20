@@ -1,4 +1,7 @@
 #include "process.h"
+
+_Static_assert(sizeof(_Atomic uint32_t) == sizeof(uint32_t),
+               "atomic process state must preserve the process ABI");
 #include "../../include/abi/syscall.h"
 #include "paging.h"
 #include "thread.h"
