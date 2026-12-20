@@ -20,6 +20,15 @@ static void ipc_unlock(struct pros_ipc_channel *channel, uint64_t irq_flags) {
     pros_irq_restore(irq_flags);
 }
 
+/* The waiter slot owns both a thread reference and a channel reference. */
+static void ipc_release_waiter(struct pros_thread *thread) {
+    if (!thread) return;
+    struct pros_object *object =
+        __atomic_exchange_n(&thread->blocked_object, 0, __ATOMIC_ACQ_REL);
+    if (object) (void)object_release(object);
+    (void)thread_reference_put(thread);
+}
+
 static int ipc_channel_valid(const struct pros_ipc_channel *channel) {
     return channel &&
            channel->object.type == PROS_OBJECT_IPC &&
@@ -82,7 +91,7 @@ int ipc_channel_send(struct pros_ipc_channel *channel,
     }
     ipc_unlock(channel, irq_flags);
     if (released_waiter)
-        (void)thread_reference_put(released_waiter);
+        ipc_release_waiter(released_waiter);
     return PROSENJIT_IPC_OK;
 }
 
@@ -154,11 +163,21 @@ int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *threa
      * Acquire before changing the thread to BLOCKED so teardown cannot free
      * the object between the scheduler transition and waiter publication.
      */
-    if (thread_reference_get(thread) != 0) {
+    if (__atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE) != 0 ||
+        object_retain(&channel->object) != 0) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
     }
+    if (thread_reference_get(thread) != 0) {
+        (void)object_release(&channel->object);
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EINVAL;
+    }
+    __atomic_store_n(&thread->blocked_object, &channel->object, __ATOMIC_RELEASE);
     if (thread_block(channel) != 0) {
+        struct pros_object *held =
+            __atomic_exchange_n(&thread->blocked_object, 0, __ATOMIC_ACQ_REL);
+        if (held) (void)object_release(held);
         (void)thread_reference_put(thread);
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
@@ -179,7 +198,7 @@ int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
         --channel->waiter_count;
         channel->waiters[channel->waiter_count] = 0;
         ipc_unlock(channel, irq_flags);
-        (void)thread_reference_put(thread);
+        ipc_release_waiter(thread);
         return PROSENJIT_IPC_OK;
     }
     ipc_unlock(channel, irq_flags);
@@ -208,6 +227,6 @@ int ipc_channel_wake_one(struct pros_ipc_channel *channel) {
     }
     ipc_unlock(channel, irq_flags);
     if (rc == 0)
-        (void)thread_reference_put(thread);
+        ipc_release_waiter(thread);
     return rc == 0 ? PROSENJIT_IPC_OK : PROSENJIT_IPC_EINVAL;
 }
