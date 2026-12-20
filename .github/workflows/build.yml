@@ -266,6 +266,9 @@ jobs:
           objdump -d -Mintel --start-address=0x100400 --stop-address=0x100470 build/prosenjit.elf
           echo "===== Fault-site symbol lookup ====="
           nm -n build/prosenjit.elf | awk '$1 >= "0000000000100400" && $1 <= "0000000000100470"'
+          echo "===== Scheduler handoff fault-site window (RIP 0x100e51) ====="
+          objdump -d -Mintel --start-address=0x100e30 --stop-address=0x100e70 build/prosenjit.elf
+          nm -n build/prosenjit.elf | awk '$1 >= "0000000000100e30" && $1 <= "0000000000100e70"'
 
       - name: Diagnose ProsenjitFS block-init call/return path
         if: steps.changes.outputs.fs_diag == 'true'
