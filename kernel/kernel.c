@@ -272,6 +272,8 @@ static void serial_write(const char *text) {
 
 static void ipc_runtime_sender_entry(void) {
     static const uint8_t payload[3] = { 'I', 'P', 'C' };
+    /* Keep the receiver parked until send and duplicate-wake assertions finish. */
+    __asm__ volatile ("cli" ::: "memory");
     struct pros_ipc_channel *channel = ipc_runtime_sender_channel;
     if (!channel || !ipc_runtime_receiver_thread ||
         ipc_channel_send(channel, payload, sizeof(payload)) != PROSENJIT_IPC_OK ||
@@ -281,6 +283,8 @@ static void ipc_runtime_sender_entry(void) {
         __atomic_store_n(&ipc_runtime_sender_sent, 2u, __ATOMIC_RELEASE);
     else
         __atomic_store_n(&ipc_runtime_sender_sent, 1u, __ATOMIC_RELEASE);
+    /* Only now allow a timer tick to switch to the fully-woken receiver. */
+    __asm__ volatile ("sti" ::: "memory");
     /* Stay schedulable so a timer interrupt can hand the CPU to the woken CPL3 receiver. */
     for (;;) __asm__ volatile ("pause" ::: "memory");
 }
