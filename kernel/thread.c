@@ -1452,10 +1452,19 @@ int thread_process_quarantine(struct pros_process *process, int enable) {
         }
     } else {
         uint8_t previous_process_state = process->quarantine_previous_state;
+        if ((previous_process_state != 0u &&
+             previous_process_state != (PROS_PROCESS_READY + 1u) &&
+             previous_process_state != (PROS_PROCESS_RUNNING + 1u)) ||
+            (previous_process_state != 0u &&
+             process_state_value != PROS_PROCESS_BLOCKED)) {
+            pros_ticket_lock_release(&scheduler_queue_lock, queue_flags);
+            pros_ticket_lock_release(&thread_registry_lock, registry_flags);
+            return -1;
+        }
+
         process->quarantine_previous_state = 0u;
         __atomic_store_n(&process->quarantined, 0u, __ATOMIC_RELEASE);
-        if (process_state_value == PROS_PROCESS_BLOCKED &&
-            previous_process_state != 0u)
+        if (previous_process_state != 0u)
             __atomic_store_n(&process->state,
                 (uint32_t)previous_process_state - 1u, __ATOMIC_RELEASE);
 
@@ -1467,11 +1476,11 @@ int thread_process_quarantine(struct pros_process *process, int enable) {
                 continue;
 
             uint32_t saved_state = thread->quarantine_saved_state;
-            thread->quarantine_saved_valid = 0u;
-            thread->quarantine_saved_state = PROS_THREAD_NEW;
-
-            if (thread->state == PROS_THREAD_DEAD)
+            if (thread->state == PROS_THREAD_DEAD) {
+                thread->quarantine_saved_valid = 0u;
+                thread->quarantine_saved_state = PROS_THREAD_NEW;
                 continue;
+            }
 
             if (saved_state == PROS_THREAD_READY ||
                 saved_state == PROS_THREAD_RUNNING) {
@@ -1486,9 +1495,13 @@ int thread_process_quarantine(struct pros_process *process, int enable) {
                         __atomic_store_n(&thread->state, PROS_THREAD_BLOCKED,
                                          __ATOMIC_RELEASE);
                         result = -1;
+                        continue; /* Preserve the saved state for safe retry. */
                     }
                 }
             }
+
+            thread->quarantine_saved_valid = 0u;
+            thread->quarantine_saved_state = PROS_THREAD_NEW;
         }
     }
 
