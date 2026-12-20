@@ -1236,28 +1236,29 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         (void)thread_requeue_transferred(next);
         for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
     }
+    struct pros_interrupt_frame *next_frame = next->interrupt_frame;
+    if (!next_frame) {
+        const size_t kernel_frame_size =
+            __builtin_offsetof(struct pros_interrupt_frame, user_rsp);
+        next_frame =
+            (struct pros_interrupt_frame *)(uintptr_t)(next->context.rsp -
+                                                       kernel_frame_size);
+        next_frame->rax = next_frame->rbx = next_frame->rcx =
+            next_frame->rdx = 0;
+        next_frame->rsi = next_frame->rdi = next_frame->rbp = 0;
+        next_frame->r8 = next_frame->r9 = next_frame->r10 =
+            next_frame->r11 = 0;
+        next_frame->r12 = (uint64_t)(uintptr_t)next;
+        next_frame->r13 = next_frame->r14 = next_frame->r15 = 0;
+        next_frame->rip = (uint64_t)(uintptr_t)thread_start_trampoline;
+        next_frame->cs = 0x08;
+        next_frame->rflags = 0x202;
+        next->interrupt_frame = next_frame;
+        next->interrupt_frame_kind = PROS_INTERRUPT_FRAME_KERNEL;
+    }
     cpu->current_thread = (uint64_t)(uintptr_t)next;
     pros_ticket_lock_release(&scheduler_queue_lock, publish_flags);
-
-    if (next->interrupt_frame)
-        return next->interrupt_frame;
-
-    const size_t kernel_frame_size =
-        __builtin_offsetof(struct pros_interrupt_frame, user_rsp);
-    struct pros_interrupt_frame *frame =
-        (struct pros_interrupt_frame *)(uintptr_t)(next->context.rsp -
-                                                   kernel_frame_size);
-    frame->rax = frame->rbx = frame->rcx = frame->rdx = 0;
-    frame->rsi = frame->rdi = frame->rbp = 0;
-    frame->r8 = frame->r9 = frame->r10 = frame->r11 = 0;
-    frame->r12 = (uint64_t)(uintptr_t)next;
-    frame->r13 = frame->r14 = frame->r15 = 0;
-    frame->rip = (uint64_t)(uintptr_t)thread_start_trampoline;
-    frame->cs = 0x08;
-    frame->rflags = 0x202;
-    next->interrupt_frame = frame;
-    next->interrupt_frame_kind = PROS_INTERRUPT_FRAME_KERNEL;
-    return frame;
+    return next_frame;
 }
 
 static int thread_block_impl(void *wait_channel) {
