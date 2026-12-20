@@ -4155,6 +4155,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     /* Retire the worker owner after the simulated second interrupt handoff. */
     thread_schedule_release_outgoing();
+    /* The fixture frame uses RIP=0xBBBB...; never let a later real scheduler
+     * handoff mistake that synthetic test frame for an executable continuation. */
+    if (thread_reset_unstarted_ready_frame(&worker_thread,
+                                           &scheduler_worker_frame) != 0) {
+        serial_write("ProsenjitOS: ERROR synthetic scheduler frame retirement failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: synthetic scheduler frame retired before runtime scheduling\\n");
     serial_write("ProsenjitOS: interrupt-frame scheduler save/restore test passed\\n");
     serial_write("ProsenjitOS: TSS RSP0 follows interrupt-frame scheduler switches passed\\n");
 
