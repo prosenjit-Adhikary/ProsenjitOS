@@ -307,7 +307,7 @@ enum pros_security_decision security_authorize(
         reason = PROS_REASON_POLICY_RESTRICTED;
         goto record;
     }
-    if (process->quarantined) {
+    if (security_is_quarantined(process)) {
         reason = PROS_REASON_PROCESS_QUARANTINED;
         decision = PROS_DECISION_QUARANTINE;
         goto record;
