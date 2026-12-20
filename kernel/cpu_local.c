@@ -64,6 +64,7 @@ int pros_cpu_local_init(struct pros_cpu_local_registry *registry,
         cpu->reserved3 = 0u;
         cpu->current_thread = 0u;
         cpu->current_process = 0u;
+        cpu->pending_thread_release = 0u;
         cpu->arch_state = 0u;
         __atomic_store_n(&cpu->usercopy_fault_active, 0u, __ATOMIC_RELAXED);
         __atomic_store_n(&cpu->usercopy_fault_rip, 0u, __ATOMIC_RELAXED);
