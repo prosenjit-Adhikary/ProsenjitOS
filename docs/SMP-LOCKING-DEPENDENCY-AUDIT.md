@@ -169,3 +169,13 @@ At exact code HEAD `36b41db9705a92e8c4adb7172550b8d1badcc892`, Security Architec
 - Fixed by making `thread_wake_impl()` call the lock-assuming `thread_enqueue_impl()` directly. Added a forward declaration so the internal helper is explicit. The public `thread_enqueue()` remains the lock-taking API for callers that do not already hold the queue lock.
 - Corrected the temporary scheduler diagnostic strings to emit real line breaks, preserving readable QEMU serial output.
 - This fix addresses the observed BSP boot-test deadlock only. It does not solve registry lifetime, dequeue-to-CPU ownership, concurrent terminate/wake arbitration, remote stack reclamation, page pinning, or TLB shootdown. Re-run QEMU on the new exact head before treating the regression as resolved.
+
+
+### Exact-head CI validation after scheduler wake deadlock fix (2026-12-20)
+
+- Exact source head: `e94bcbfe424e7f32227f9d8e275e6633b80e58c7`.
+- Build and Boot workflow run `50594659790`: PASS. The kernel build, exFAT formatter verification, QEMU ISO boot, reserved LINT0 PM timer scheduler handoff, and native BIOS boot all completed successfully.
+- Security Architecture workflow run `50594659361`: PASS for the same exact source head.
+- The QEMU ISO boot and LINT0 handoff regressions therefore pass after changing the wake path to use the lock-assuming enqueue helper. This validates the exercised BSP boot paths only; it is not multi-vCPU/AP scheduler validation.
+- Temporary per-stage COM1 markers in `thread_kernel_selftest` are being removed now that the failing stage has been isolated. The manager/self-test return-code diagnostics in `kernel/kernel.c` remain useful fail-closed diagnostics.
+- PR #790 remains Draft and unmerged. Thread registry synchronization/reference lifetime, CPU run ownership, safe stack reclamation, user-page pinning, remote TLB shootdown, and AP startup remain incomplete.
