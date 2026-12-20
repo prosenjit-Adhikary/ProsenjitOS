@@ -324,7 +324,6 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
             uint64_t length_out = registers[2];
             struct pros_thread *current = thread_current();
             uint64_t tid = current ? current->tid : 0;
-            uint16_t object_type = PROS_OBJECT_NONE;
             struct pros_intent intent;
             uint64_t reason = PROS_REASON_NONE;
 
@@ -334,8 +333,8 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
                                                   buffer, capacity, 1) != 0 ||
                 address_space_validate_user_range(&process->address_space,
                                                   length_out, sizeof(uint32_t), 1) != 0 ||
-                process_handle_type(process, handle, &object_type) != 0 ||
-                object_type != PROS_OBJECT_IPC ||
+                process_check_handle(process, handle, PROSENJIT_CAP_READ,
+                                     PROS_OBJECT_IPC) != 0 ||
                 security_make_intent(&intent, PROS_INTENT_READ,
                                      PROS_OBJECT_IPC, handle,
                                      PROSENJIT_CAP_READ) != 0 ||
@@ -344,12 +343,9 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
                 return;
             }
 
-            uint32_t slot = (uint32_t)(handle & 0xFFULL);
-            uint16_t generation = (uint16_t)(handle >> 8);
-            struct pros_handle_entry *entry = &process->handles.entries[slot];
-            if (slot == 0 || slot >= PROSENJIT_HANDLE_MAX ||
-                generation == 0 || !entry->object ||
-                entry->generation != generation) {
+            struct pros_object *object = handle_acquire(
+                &process->handles, handle, PROSENJIT_CAP_READ, PROS_OBJECT_IPC);
+            if (!object) {
                 registers[0] = PROSENJIT_SYSCALL_EBADF;
                 return;
             }
@@ -357,55 +353,37 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
             uint8_t message[PROSENJIT_IPC_MESSAGE_MAX];
             uint32_t received = 0;
 ipc_receive_retry: ;
-            int rc = ipc_channel_receive((struct pros_ipc_channel *)entry->object,
+            int rc = ipc_channel_receive((struct pros_ipc_channel *)object,
                                           message, (uint32_t)capacity, &received);
             if (rc == PROSENJIT_IPC_EEMPTY) {
-                /*
-                 * Do not block if there is no runnable successor. Until the
-                 * kernel has a dedicated idle thread, returning an error is
-                 * safer than suspending the only runnable execution context.
-                 */
                 if (!current || !thread_has_runnable()) {
+                    (void)object_release(object);
                     registers[0] = PROSENJIT_SYSCALL_EPERM;
                     return;
                 }
-                /*
-                 * Publish the resume identity before registering the waiter.
-                 * ipc_channel_wait() releases the channel lock before it
-                 * returns; a sender on another CPU may wake us immediately.
-                 * The wake path must therefore never observe a blocked
-                 * receiver with blocked_syscall still unset.
-                 */
-                /*
-                 * A thread may retain the frame from an earlier interrupt.
-                 * Invalidate it before publishing this wait so an early sender
-                 * cannot rewind RIP in a stale frame. The scheduler publishes
-                 * the fresh syscall frame before retrying any pending wakeup.
-                 */
+
                 current->interrupt_frame = 0;
                 current->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
                 current->blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
-                int wait_rc = ipc_channel_wait((struct pros_ipc_channel *)entry->object,
+                int wait_rc = ipc_channel_wait((struct pros_ipc_channel *)object,
                                                current);
                 if (wait_rc == PROSENJIT_IPC_EALREADY) {
                     current->blocked_syscall = 0;
-                    /*
-                     * A sender published a message after the empty receive
-                     * but before waiter registration. Retry receive instead
-                     * of returning an error and leaving the queued message
-                     * stranded for this syscall.
-                     */
                     goto ipc_receive_retry;
                 }
                 if (wait_rc != PROSENJIT_IPC_OK) {
                     current->blocked_syscall = 0;
+                    (void)object_release(object);
                     registers[0] = PROSENJIT_SYSCALL_EPERM;
                     return;
                 }
+                /* ipc_channel_wait now owns a separate channel reference. */
+                (void)object_release(object);
                 registers[0] = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
                 return;
             }
             if (rc != PROSENJIT_IPC_OK) {
+                (void)object_release(object);
                 registers[0] = (rc == PROSENJIT_IPC_EMSGSIZE)
                                ? PROSENJIT_SYSCALL_EPERM
                                : PROSENJIT_SYSCALL_EBADF;
@@ -413,14 +391,17 @@ ipc_receive_retry: ;
             }
             if (received != 0 && copy_to_user(&process->address_space,
                                                buffer, message, received) != 0) {
+                (void)object_release(object);
                 registers[0] = PROSENJIT_SYSCALL_EBADF;
                 return;
             }
             if (copy_to_user(&process->address_space, length_out,
                              &received, sizeof(received)) != 0) {
+                (void)object_release(object);
                 registers[0] = PROSENJIT_SYSCALL_EBADF;
                 return;
             }
+            (void)object_release(object);
             registers[0] = received;
             return;
         }
