@@ -41,12 +41,15 @@ struct pros_dml_native_process_slot {
  * child->parent send endpoint in RSI. It must acknowledge STOP before exit.
  * A timeout retains the owner slot for retry.
  *
- * package_root is a trusted absolute directory; each manifest resolves to
- * package_root/<manifest-id>/<entry_point>. Before any IPC/process syscall,
- * the mandatory verifier must attest that this exact executable path belongs
- * to an authenticated package and that its bytes/manifest are trusted. A
- * missing or rejecting verifier fails closed. The verifier is supplied by the
- * package manager; this adapter does not implement cryptographic signatures.
+ * package_root is a path-construction root, not a trust anchor; each manifest
+ * resolves to package_root/<manifest-id>/<entry_point>. The mandatory verifier
+ * is a userspace package-manager preflight that can reject a path/manifest
+ * before IPC or process creation, but it cannot bind its decision to the exact
+ * VFS object or bytes later opened by the kernel. A missing or rejecting
+ * verifier fails closed. Kernel PROCESS_SPAWN remains the sole authoritative
+ * executable-admission boundary and must admit its exact stable file snapshot.
+ * This adapter does not implement cryptographic signatures or grant kernel
+ * executable trust.
  */
 struct pros_dml_native_backend {
     uint32_t magic;
