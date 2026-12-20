@@ -235,6 +235,9 @@ dropping its own and any older deferred references. Final process/kernel reaping
 requires the sole creator reference, atomically seals the object, and then
 proceeds with reclamation. The kernel-thread self-test checks queue-reference
 transfer and that an outstanding external reference prevents final reap.
+A separate pthread host test stresses concurrent reference get/put against
+retirement sealing and verifies that sealed objects reject new references;
+the native build script runs this test before kernel compilation.
 
 Process reaping retains all registry links until every matching stack release
 has been attempted. If a later stack validation fails, already released stacks
