@@ -256,6 +256,7 @@ isr32:
     ; This timer frame is on the currently executing (incoming) thread stack.
     call thread_schedule_release_outgoing
     lea rdi, [rbx + 16]
+    and rsp, -16
     call timer_dispatch
     mov rsp, rbx
     and rsp, -16
