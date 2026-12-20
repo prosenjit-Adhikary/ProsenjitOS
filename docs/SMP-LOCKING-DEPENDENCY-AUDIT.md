@@ -240,9 +240,11 @@ retry can finish unlinking without losing registry traversal.
 
 Address spaces now carry a lock-protected 64-bit active-CPU mask. A CPU sets
 its bit before loading the address-space CR3 and clears its old-space bit only
-after switching away. Destruction rejects a nonzero active mask. This closes
-the switch-versus-destroy lifetime window, but does not itself invalidate
-remote TLB entries; remote shootdown and acknowledgement are still required.
+after switching away. Destruction rejects a nonzero active mask. Until remote
+TLB shootdown/acknowledgement exists, map/unmap mutations fail closed whenever
+another CPU is active in that address space; local mutations invalidate the
+calling CPU's translation. This prevents remote stale translations from being
+silently accepted, but does not provide concurrent multi-CPU page-table updates.
 
 **This is not yet complete SMP lifetime safety.** Queue, CPU execution,
 and IPC waiter references are now present, but the implementation has not yet
