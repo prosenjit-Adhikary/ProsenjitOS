@@ -586,56 +586,48 @@ int thread_terminate_process(struct pros_process *process) {
 
     uint64_t registry_flags =
         pros_ticket_lock_acquire(&thread_registry_lock);
-    int terminated_current = 0;
-    struct pros_thread *terminated_thread = 0;
+    struct pros_thread *current = thread_current_local();
+    struct pros_thread *terminated_current = 0;
 
-    /* Remove process-owned threads from the run queue before clearing their
-     * next/prev links. These fields are the run-queue links, so clearing them
-     * first can truncate traversal of unrelated runnable threads. */
-    uint64_t queue_flags =
-        pros_ticket_lock_acquire(&scheduler_queue_lock);
-    struct pros_thread *prev = 0;
-    struct pros_thread *it = runq_head;
-    while (it) {
-        struct pros_thread *next = it->next;
-        if (it->process == process) {
-            if (prev) prev->next = next; else runq_head = next;
-            if (next) next->prev = prev; else runq_tail = prev;
-            it->next = 0;
-            it->prev = 0;
-            (void)thread_reference_put(it); /* queue-owned reference */
-        } else {
-            prev = it;
-        }
-        it = next;
-    }
-    pros_ticket_lock_release(&scheduler_queue_lock, queue_flags);
+    /*
+     * Claim DEAD under the same queue lock used by wake/enqueue. Snapshot and
+     * clear the waiter channel while locked, then cancel it after releasing
+     * the queue lock to preserve channel -> scheduler lock ordering.
+     */
+    for (struct pros_thread *thread = thread_registry; thread;
+         thread = thread->registry_next) {
+        if (thread->process != process || thread->state == PROS_THREAD_DEAD)
+            continue;
 
-    for (struct pros_thread *thread = thread_registry; thread; thread = thread->registry_next) {
-        if (thread->process != process || thread->state == PROS_THREAD_DEAD) continue;
-        if (thread == thread_current_local()) {
-            terminated_current = 1;
-            terminated_thread = thread;
-        }
-        if (thread->wait_channel) {
-            (void)ipc_channel_cancel_waiter((struct pros_ipc_channel *)thread->wait_channel, thread);
-            thread->wait_channel = 0;
-        }
+        void *wait_channel = 0;
+        uint64_t queue_flags =
+            pros_ticket_lock_acquire(&scheduler_queue_lock);
+        if (thread_is_queued_locked(thread))
+            (void)thread_remove_queued_impl(thread);
+        wait_channel = thread->wait_channel;
+        thread->wait_channel = 0;
         thread->blocked_syscall = 0;
         thread->interrupt_frame = 0;
         thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
         thread->next = 0;
         thread->prev = 0;
         thread->state = PROS_THREAD_DEAD;
+        pros_ticket_lock_release(&scheduler_queue_lock, queue_flags);
+
+        if (wait_channel)
+            (void)ipc_channel_cancel_waiter(
+                (struct pros_ipc_channel *)wait_channel, thread);
+
+        if (thread == current)
+            terminated_current = thread;
     }
 
-    /* No dead process thread may remain visible as the current thread. */
+    /* Keep the current stack alive until a later switch has moved RSP away. */
     if (terminated_current) {
         struct pros_cpu_local *cpu = kernel_cpu_current_local();
-        if (cpu && terminated_thread)
-            (void)thread_defer_cpu_reference_release(cpu, terminated_thread);
+        if (cpu)
+            (void)thread_defer_cpu_reference_release(cpu, terminated_current);
         (void)thread_set_current_local(0);
-        /* The dead thread may be reaped after this transition. */
         (void)thread_activate_bootstrap_stack();
     }
 
