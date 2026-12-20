@@ -21,21 +21,38 @@ void object_init(struct pros_object *object, uint16_t type) {
     if (!object || type == PROS_OBJECT_NONE) return;
     object->type = type;
     object->reserved = 0;
-    object->refcount = 1;
+    __atomic_store_n(&object->refcount, 1u, __ATOMIC_RELEASE);
 }
 
 int object_retain(struct pros_object *object) {
-    if (!object || object->refcount == 0 || object->refcount == UINT32_MAX)
+    if (!object || object->type == PROS_OBJECT_NONE)
         return -1;
-    ++object->refcount;
-    return 0;
+    uint32_t refs = __atomic_load_n(&object->refcount, __ATOMIC_ACQUIRE);
+    for (;;) {
+        if (refs == 0u || refs == UINT32_MAX)
+            return -1;
+        if (__atomic_compare_exchange_n(&object->refcount, &refs, refs + 1u,
+                                        0, __ATOMIC_ACQ_REL,
+                                        __ATOMIC_ACQUIRE))
+            return 0;
+    }
 }
 
 int object_release(struct pros_object *object) {
-    if (!object || object->refcount == 0) return -1;
-    --object->refcount;
-    if (object->refcount == 0) object->type = PROS_OBJECT_NONE;
-    return 0;
+    if (!object) return -1;
+    uint32_t refs = __atomic_load_n(&object->refcount, __ATOMIC_ACQUIRE);
+    for (;;) {
+        if (refs == 0u)
+            return -1;
+        if (__atomic_compare_exchange_n(&object->refcount, &refs, refs - 1u,
+                                        0, __ATOMIC_ACQ_REL,
+                                        __ATOMIC_ACQUIRE)) {
+            if (refs == 1u)
+                __atomic_store_n(&object->type, PROS_OBJECT_NONE,
+                                 __ATOMIC_RELEASE);
+            return 0;
+        }
+    }
 }
 
 void handle_table_init(struct pros_handle_table *table) {
