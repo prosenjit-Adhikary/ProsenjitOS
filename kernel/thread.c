@@ -411,7 +411,8 @@ void thread_bootstrap(struct pros_thread *thread) {
         (void)thread_defer_cpu_reference_release(cpu, thread);
     (void)thread_set_current_local(0);
     (void)thread_activate_bootstrap_stack();
-    for (;;) __asm__ volatile ("cli; hlt");
+    /* Permit a timer interrupt to schedule away and release this CPU owner. */
+    for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
 }
 extern void thread_start_trampoline(void);
 
@@ -1262,7 +1263,17 @@ int thread_kernel_selftest(void) {
         thread_enqueue(&probe) != 0 ||
         !thread_is_queued(&probe) ||
         thread_remove_queued(&probe) != 0 ||
-        thread_state(&probe) != PROS_THREAD_READY)
+        thread_state(&probe) != PROS_THREAD_READY ||
+        thread_reference_count(&probe) != 1u)
+        return -4;
+
+    /* Dequeue transfers the queue reference to the scheduler candidate. */
+    if (thread_enqueue(&probe) != 0 ||
+        thread_reference_count(&probe) != 2u ||
+        thread_dequeue() != &probe ||
+        thread_reference_count(&probe) != 2u ||
+        thread_reference_put(&probe) != 0 ||
+        thread_reference_count(&probe) != 1u)
         return -4;
 
     /* Both scheduler rollback paths must preserve a blocked kernel owner. */
