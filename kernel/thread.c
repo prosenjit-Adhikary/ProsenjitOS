@@ -1028,17 +1028,31 @@ int thread_wake(struct pros_thread *thread) {
 
 static void thread_kernel_selftest_entry(void) { }
 
+static void thread_selftest_marker(char marker) {
+    uint8_t status;
+    do {
+        __asm__ volatile ("inb %1, %0" : "=a"(status) : "Nd"((uint16_t)0x3FD));
+        if (!(status & 0x20u)) __asm__ volatile ("pause");
+    } while (!(status & 0x20u));
+    __asm__ volatile ("outb %0, %1" : : "a"((uint8_t)marker), "Nd"((uint16_t)0x3F8));
+}
+
 int thread_kernel_selftest(void) {
+    thread_selftest_marker('A');
     static struct pros_thread probe;
     if (probe.registry_next || probe.kernel_stack_base) return -1;
+    thread_selftest_marker('B');
     if (thread_init_kernel(&probe, UINT64_MAX,
                            (uint64_t)(uintptr_t)thread_kernel_selftest_entry) != 0)
         return -2;
+    thread_selftest_marker('C');
     if (probe.process || probe.owner_kind != PROS_THREAD_OWNER_KERNEL ||
         probe.state != PROS_THREAD_NEW ||
         !thread_kernel_stack_valid(&probe))
         return -3;
+    thread_selftest_marker('E');
     /* Reject owner/process mismatches before they can enter the run queue. */
+    thread_selftest_marker('D');
     struct pros_process *saved_process = process_current();
     if (!saved_process) return -4;
     probe.process = saved_process;
@@ -1058,6 +1072,7 @@ int thread_kernel_selftest(void) {
         thread_state(&probe) != PROS_THREAD_READY)
         return -4;
 
+    thread_selftest_marker('F');
     /* Both scheduler rollback paths must preserve a blocked kernel owner. */
     probe.state = PROS_THREAD_BLOCKED;
     if (thread_ineligible_state(&probe) != PROS_THREAD_BLOCKED ||
@@ -1084,6 +1099,7 @@ int thread_kernel_selftest(void) {
         return -5;
     probe.owner_kind = PROS_THREAD_OWNER_KERNEL;
 
+    thread_selftest_marker('G');
     /* A blocked kernel worker must remain eligible for a later wake. */
     probe.state = PROS_THREAD_BLOCKED;
     if (thread_wake(&probe) != 0 ||
@@ -1092,6 +1108,7 @@ int thread_kernel_selftest(void) {
         thread_remove_queued(&probe) != 0)
         return -5;
 
+    thread_selftest_marker('H');
     /*
      * A blocked user syscall must be repaired before queue publication, and
      * an enqueue rejection must restore the original continuation exactly.
@@ -1141,8 +1158,10 @@ int thread_kernel_selftest(void) {
      * Kernel workers must execute with the kernel page tables, not retain the
      * outgoing user process context. Restore the original process afterwards.
      */
+    thread_selftest_marker('I');
     if (process_set_current(0) != 0 || process_current() != 0)
         return -6;
+    thread_selftest_marker('J');
     if (process_set_current(saved_process) != 0 ||
         process_current() != saved_process)
         return -6;
@@ -1151,10 +1170,12 @@ int thread_kernel_selftest(void) {
     if (kernel_cpu_get_kernel_stack() ==
         (uint64_t)(uintptr_t)probe.kernel_stack_base + probe.kernel_stack_size)
         return -7;
+    thread_selftest_marker('K');
     if (thread_reap_kernel(&probe) != 0 ||
         probe.registry_next || probe.kernel_stack_base ||
         probe.kernel_stack_size)
         return -8;
+    thread_selftest_marker('L');
     return 0;
 }
 
