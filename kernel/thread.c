@@ -53,7 +53,7 @@ int thread_reference_put(struct pros_thread *thread) {
             return -1;
         uint64_t desired = value - 1u;
         if (__atomic_compare_exchange_n(&thread->lifetime, &value, desired,
-                                        0, __ATOMIC_RELEASE,
+                                        0, __ATOMIC_ACQ_REL,
                                         __ATOMIC_ACQUIRE))
             return 0;
     }
@@ -638,6 +638,20 @@ static int thread_reap_process_impl(struct pros_process *process) {
         }
     }
 
+    /*
+     * Release stacks only after every object is sealed. Keep all registry
+     * links intact until every release has been attempted, so a rare mapping
+     * validation failure cannot leave a half-unlinked process registry.
+     * Successfully released stacks remain represented by dead, sealed nodes;
+     * a retry can safely finish unlinking them.
+     */
+    for (struct pros_thread *thread = thread_registry; thread;
+         thread = thread->registry_next) {
+        if (thread->process == process && thread->kernel_stack_base &&
+            thread_kernel_stack_release(thread) != 0)
+            return -1;
+    }
+
     struct pros_thread **link = &thread_registry;
     while (*link) {
         struct pros_thread *thread = *link;
@@ -646,9 +660,6 @@ static int thread_reap_process_impl(struct pros_process *process) {
             continue;
         }
         *link = thread->registry_next;
-        if (thread->kernel_stack_base &&
-            thread_kernel_stack_release(thread) != 0)
-            return -1;
         thread->registry_next = 0;
         thread->process = 0;
         thread->interrupt_frame = 0;
