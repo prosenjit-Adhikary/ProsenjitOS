@@ -977,6 +977,8 @@ int thread_block(void *wait_channel) {
 }
 
 
+static int thread_enqueue_impl(struct pros_thread *thread);
+
 static int thread_wake_impl(struct pros_thread *thread) {
     if (!thread || thread->state != PROS_THREAD_BLOCKED ||
         !thread_process_runnable(thread))
@@ -1005,7 +1007,7 @@ static int thread_wake_impl(struct pros_thread *thread) {
     }
 
     thread->state = PROS_THREAD_READY;
-    if (thread_enqueue(thread) != 0) {
+    if (thread_enqueue_impl(thread) != 0) {
         thread->state = PROS_THREAD_BLOCKED;
         if (blocked_syscall != 0) {
             thread->interrupt_frame->rax = original_rax;
