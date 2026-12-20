@@ -662,11 +662,12 @@ int thread_terminate_process(struct pros_process *process) {
         pros_ticket_lock_acquire(&thread_registry_lock);
     struct pros_thread *current = thread_current_local();
     struct pros_thread *terminated_current = 0;
+    int result = 0;
 
     /*
      * Claim DEAD under the same queue lock used by wake/enqueue. Snapshot and
-     * clear the waiter channel while locked, then cancel it after releasing
-     * the queue lock to preserve channel -> scheduler lock ordering.
+     * clear waiter metadata while locked, then cancel IPC ownership after
+     * releasing the queue lock to preserve channel -> scheduler lock ordering.
      */
     for (struct pros_thread *thread = thread_registry; thread;
          thread = thread->registry_next) {
@@ -677,8 +678,17 @@ int thread_terminate_process(struct pros_process *process) {
         struct pros_object *blocked_object = 0;
         uint64_t queue_flags =
             pros_ticket_lock_acquire(&scheduler_queue_lock);
-        if (thread_is_queued_locked(thread))
-            (void)thread_remove_queued_impl(thread);
+        int queued = thread_is_queued_locked(thread);
+        int unlinked = 1;
+        if (queued) {
+            unlinked = thread_remove_queued_impl(thread) == 0;
+            if (!unlinked)
+                result = -1;
+        } else if (thread->next || thread->prev) {
+            /* Preserve suspicious links for diagnosis/retry; do not fake unlink. */
+            unlinked = 0;
+            result = -1;
+        }
         wait_channel = thread->wait_channel;
         blocked_object = __atomic_load_n(&thread->blocked_object,
                                           __ATOMIC_ACQUIRE);
@@ -687,8 +697,10 @@ int thread_terminate_process(struct pros_process *process) {
         thread->quarantine_saved_valid = 0;
         thread->interrupt_frame = 0;
         thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
-        thread->next = 0;
-        thread->prev = 0;
+        if (unlinked) {
+            thread->next = 0;
+            thread->prev = 0;
+        }
         thread->state = PROS_THREAD_DEAD;
         pros_ticket_lock_release(&scheduler_queue_lock, queue_flags);
 
@@ -714,7 +726,7 @@ int thread_terminate_process(struct pros_process *process) {
     }
 
     pros_ticket_lock_release(&thread_registry_lock, registry_flags);
-    return 0;
+    return result;
 }
 
 static int thread_reap_process_impl(struct pros_process *process) {
