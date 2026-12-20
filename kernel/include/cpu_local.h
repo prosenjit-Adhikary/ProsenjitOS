@@ -44,6 +44,10 @@ struct pros_cpu_local {
     uint64_t current_process;
     /* Prepared private GDT/TSS storage; zero until architecture preparation. */
     uint64_t arch_state;
+    /* Fault-fixup state is private to this CPU; assembly receives these
+     * addresses explicitly and never shares recovery state across CPUs. */
+    volatile uint64_t usercopy_fault_active;
+    volatile uint64_t usercopy_fault_rip;
 } __attribute__((aligned(64)));
 
 struct pros_cpu_local_registry {
