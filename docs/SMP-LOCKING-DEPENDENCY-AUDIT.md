@@ -227,8 +227,11 @@ selection converts the transferred reference into the per-CPU execution-owner
 reference. The outgoing CPU reference is placed in a per-CPU deferred-release
 slot and is dropped by cooperative context-switch or interrupt-return assembly
 only after RSP has moved to the incoming stack. A thread that exits or is
-parked with no successor keeps its CPU reference until a later interrupt
-actually switches away from its old stack. Final process/kernel reaping
+parked with no successor keeps its CPU reference until the CPU has moved to
+its per-CPU bootstrap/incoming stack. Interrupt-return paths retire the prior
+owner at the next interrupt entry on the incoming thread's stack; an exiting
+kernel thread explicitly switches to its per-CPU bootstrap stack before
+dropping its own and any older deferred references. Final process/kernel reaping
 requires the sole creator reference, atomically seals the object, and then
 proceeds with reclamation. The kernel-thread self-test checks queue-reference
 transfer and that an outstanding external reference prevents final reap.
@@ -237,6 +240,11 @@ Process reaping retains all registry links until every matching stack release
 has been attempted. If a later stack validation fails, already released stacks
 remain represented by dead nodes; all still-linked nodes are unsealed so a
 retry can finish unlinking without losing registry traversal.
+
+Each CPU has a dedicated bootstrap stack top separate from its currently
+selected TSS RSP0. BSP and discovered AP stack metadata are prepared
+independently; the thread-exit path switches to the executing CPU's own
+bootstrap stack rather than a shared BSP stack.
 
 Address spaces now carry a lock-protected 64-bit active-CPU mask. A CPU sets
 its bit before loading the address-space CR3 and clears its old-space bit only
