@@ -5,7 +5,7 @@ section .text
 global thread_context_switch
 global thread_start_trampoline
 extern thread_schedule_release_outgoing
-extern thread_schedule_release_pending
+extern thread_schedule_release_exit
 extern thread_reference_put
 extern kernel_cpu_get_kernel_stack
 
@@ -64,8 +64,7 @@ thread_exit_to_bootstrap_stack:
     mov rsp, rax
     and rsp, -16
     mov rdi, r12
-    call thread_reference_put
-    call thread_schedule_release_pending
+    call thread_schedule_release_exit
 .exit_hang:
     sti
     hlt
