@@ -216,24 +216,33 @@ users must call `thread_reference_get()` only while they already hold a valid
 protected path to the object, and must balance it with
 `thread_reference_put()`.
 
-IPC waiter slots now acquire a thread reference before publishing the blocked
-waiter. Successful wake and explicit waiter cancellation release that slot's
-reference after removing it under the channel lock. A failed wake leaves the
-waiter and its reference in place for a later retry. Final process/kernel
-reaping requires the sole creator reference, atomically seals the object, and
-then proceeds with reclamation. The kernel-thread self-test checks that an
-outstanding external reference prevents final reap.
+IPC waiter slots now acquire a thread reference before publishing the
+blocked waiter. Successful wake and explicit waiter cancellation release that
+slot's reference after removing it under the channel lock. A failed wake leaves
+the waiter and its reference in place for a later retry.
+
+Run-queue admission acquires a queue reference. Dequeue transfers that same
+reference to the scheduler candidate rather than dropping it. A successful
+selection converts the transferred reference into the per-CPU execution-owner
+reference. The outgoing CPU reference is placed in a per-CPU deferred-release
+slot and is dropped by cooperative context-switch or interrupt-return assembly
+only after RSP has moved to the incoming stack. A thread that exits or is
+parked with no successor keeps its CPU reference until a later interrupt
+actually switches away from its old stack. Final process/kernel reaping
+requires the sole creator reference, atomically seals the object, and then
+proceeds with reclamation. The kernel-thread self-test checks queue-reference
+transfer and that an outstanding external reference prevents final reap.
 
 Process reaping also retains all registry links until every matching stack
 release has been attempted. If a later stack validation fails, already
 released stacks remain represented by dead, sealed registry nodes; a retry can
 finish unlinking without losing the remaining registry traversal.
 
-**This is not yet complete SMP lifetime safety.** The scheduler run queue does
-not yet own references, dequeue-to-CPU ownership is not transferred/released
-through both cooperative and interrupt context-switch paths, and remote CPU
-quiescence is not tracked. In particular, the current CPU-local current-thread
-pointer and stack checks still provide only the existing BSP-safe restriction.
-AP scheduling must remain disabled until queue/CPU ownership, IPC waiter
-arbitration, remote stack/TLB quiescence, and multi-vCPU stress validation are
-implemented.
+**This is not yet complete SMP lifetime safety.** Queue, CPU execution,
+and IPC waiter references are now present, but the implementation has not yet
+been compiled or runtime-tested after these changes. Thread state publication
+still has writers/readers outside one unified scheduler/registry protocol.
+Remote CPU reschedule/IPI acknowledgement, active-address-space CPU tracking,
+remote TLB shootdown, user-page pinning, AP startup/online handshake, and
+multi-vCPU stress validation remain incomplete. AP scheduling must remain
+disabled until those gates are implemented and validated.
