@@ -479,7 +479,13 @@ static int native_stop(const struct pros_dml_manifest *manifest,
             (uint64_t)(uintptr_t)&stop_message,
             (uint64_t)sizeof(stop_message), 0u, 0,
             backend->invoke_context);
-        if (syscall_is_error(result)) {
+        /*
+         * IPC_SEND returns a status, not a byte count or handle. Only the
+         * documented zero success value means the STOP request was accepted.
+         * Keep stop_sent clear on any unexpected positive result so retry is
+         * possible and the process is never assumed to have received STOP.
+         */
+        if (syscall_is_error(result) || result != PROSENJIT_SYSCALL_OK) {
             backend->last_syscall_error = (int64_t)result;
             return PROS_DML_EBACKEND;
         }
