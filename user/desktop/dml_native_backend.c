@@ -200,6 +200,10 @@ static struct pros_dml_native_process_slot *find_slot(
     return 0;
 }
 
+static int native_close_control_handle(
+    struct pros_dml_native_backend *backend,
+    struct pros_dml_native_process_slot *slot);
+
 static int native_start(const struct pros_dml_manifest *manifest,
                         uint64_t *runtime_handle, void *context)
 {
@@ -246,14 +250,32 @@ static int native_start(const struct pros_dml_manifest *manifest,
     uint64_t control_receive_handle = 0u;
     result = backend->invoke(PROS_DML_SYS_IPC_CREATE, 0u, 0u, 0u, 0u,
                              &control_receive_handle, backend->invoke_context);
-    if (syscall_is_error(result) || result == 0u ||
-        control_receive_handle == 0u || control_receive_handle == result) {
+    if (syscall_is_error(result)) {
         backend->last_syscall_error = (int64_t)result;
         clear_slot(slot);
         return PROS_DML_EBACKEND;
     }
     slot->control_send_handle = result;
     slot->control_receive_handle = control_receive_handle;
+    if (result == 0u || control_receive_handle == 0u ||
+        control_receive_handle == result) {
+        /*
+         * IPC_CREATE may have allocated one usable endpoint even when its
+         * returned pair violates the adapter contract. Close every distinct
+         * handle we can identify; if a close fails, retain the slot so the
+         * runtime can retry cleanup through native_stop().
+         */
+        if (control_receive_handle == result)
+            slot->control_receive_handle = 0u;
+        int close_rc = native_close_control_handle(backend, slot);
+        if (close_rc != PROS_DML_OK) {
+            slot->state = NATIVE_SLOT_ACTIVE;
+            *runtime_handle = slot->runtime_handle;
+            return close_rc;
+        }
+        clear_slot(slot);
+        return PROS_DML_EBACKEND;
+    }
 
     for (uint32_t i = 0u; i < sizeof(blob); ++i)
         blob[i] = 0u;
