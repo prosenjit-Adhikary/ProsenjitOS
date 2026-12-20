@@ -114,3 +114,13 @@ At exact code HEAD `36b41db9705a92e8c4adb7172550b8d1badcc892`, Security Architec
 - Current branch head: `b719c567f5dd2f8adb547e4345caf51325ece897`; the stack-slot implementation is in its parent source commit `3165ff8ec1d299a5869c33e35429b4e26ef95b7d`.
 - The first CI attempts for the source commit were cancelled when this audit follow-up was pushed. Re-run Build/Boot and Security on the updated branch head; do not treat the cancelled attempts as validation.
 - The implementation remains deliberately narrow: only stack-slot bitmap reservation is cross-CPU serialized. Global run queue, thread/process registry, thread object lifetime, AP startup, active-CPU tracking, and remote TLB shootdown remain incomplete and AP scheduling stays disabled.
+
+
+## Usercopy and page-lifetime audit (2026-12-20)
+
+- Audited exact source head: `5f8e1d93c425bd8a304f760340401911cbf3417b`.
+- `kernel/usercopy.c` still stores fault-recovery active/RIP state in two global variables. `kernel/cpu_local.c` deliberately does not install GS_BASE, and the current accessor resolves CPU identity through the LAPIC MMIO ID register. Therefore the current assembly usercopy path is not per-CPU and must not run concurrently on APs.
+- `kernel/usercopy.asm` executes `cli` before publishing the recovery state and restores RFLAGS only after the entire byte-copy loop. This prevents local interrupt reentrancy while the global recovery record is active, but leaves maskable interrupts disabled for the full caller-supplied copy length. It is not an acceptable SMP/per-CPU recovery design and must be replaced before AP scheduling.
+- `copy_from_user()` and `copy_to_user()` validate the page-table range through `address_space_validate_user_range()`, then release the address-space lock before the assembly dereference. A concurrent unmap/destroy can therefore invalidate the mapping between validation and access. The current usercopy fault fixup returns an error for a fault, but it does not pin pages or prevent the physical page from being reclaimed/reused during the copy.
+- The current owned-page list tracks ownership only; unowned mappings are also supported, so adding a pin count only to `pros_owned_page` would not cover every mapped user page. A correct pin design must cover every leaf mapping and make unmap/destroy reject or wait for active pins, with balanced release on every success/fault/rollback path. Physical reclamation must occur only after pin count reaches zero and, once APs are enabled, after remote TLB quiescence.
+- No partial pinning change is safe to publish until mapping metadata ownership, unmap semantics, process/address-space object lifetime, and fault recovery are designed together. Keep AP startup, process migration, and AP scheduling disabled.
