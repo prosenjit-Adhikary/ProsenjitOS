@@ -118,3 +118,16 @@
 - [ ] Obtain independent review of the Phase 2 dependency and Phase 3 integration before merge.
 
 **Status:** Phase 3 remains incomplete. Static ELF validation and mock-backed lifecycle tests are not substitutes for a kernel-launched DML process. No QEMU boot or DML runtime pass is claimed from the skipped steps above.
+
+
+### 2026-12-20 — Wire the DML CPL3 smoke ELF into the kernel VFS spawn harness
+
+- [x] Extended `scripts/test_dml_user_elf.sh` with an optional output path so the exact statically validated ET_EXEC can be retained for the kernel build.
+- [x] Updated `scripts/build.sh` to build that DML ELF, convert its immutable bytes into a read-only kernel object, and link it into the kernel image.
+- [x] Replaced the scheduler fixture's synthetic kernel-code child image with the embedded DML smoke ELF. The kernel copies the exact ELF bytes without rewriting its entry point.
+- [x] The existing VFS scheduler fixture serves those bytes through its test-only trusted provider and exact-snapshot admission path; the public CPL3 spawn request uses the fixture's `/spawn-test.elf` entry.
+- [x] Updated the scheduler reap assertion to require the DML smoke program's successful process-exit status (zero), then verify child registry, address-space, thread, and kernel-stack cleanup before releasing the VFS fixture.
+- [ ] Exact-head CI must confirm the new embedded-object symbols resolve, kernel links, and both ISO/native boot tests reach the DML CPL3 execution and reap markers.
+- [ ] The smoke program still uses mock runtime start/stop callbacks. Native backend child-control IPC, STOP/ACK, authenticated production package trust, multi-session isolation, suspend/resume, and service supervision remain separate gates.
+
+**Status:** This is a real kernel/VFS/CPL3 launch integration step, but it is not yet verified by an exact-head QEMU run. Phase 3 remains incomplete.
