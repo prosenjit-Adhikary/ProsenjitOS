@@ -1141,8 +1141,8 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         /* Retry a wake only after the fresh user continuation is published. */
         if (prev_state == PROS_THREAD_BLOCKED && blocked_syscall != 0 &&
             wait_channel != 0 && frame_kind == PROS_INTERRUPT_FRAME_USER) {
-            (void)ipc_channel_wake_one(
-                (struct pros_ipc_channel *)wait_channel);
+            (void)ipc_channel_wake_thread(
+                (struct pros_ipc_channel *)wait_channel, prev);
         }
     }
 
