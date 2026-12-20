@@ -989,92 +989,63 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         (struct pros_thread *)(uintptr_t)cpu->current_thread;
     if (!current_frame) return current_frame;
 
-    /* The selector privilege level must agree with the entry stub's tag. */
     if (!thread_interrupt_frame_valid(current_frame, frame_kind)) {
-        /*
-         * Never IRET through a frame whose kind/selectors disagree. Returning
-         * it unchanged would turn a failed validation into an unsafe resume.
-         * Detach the thread, cancel any IPC waiter, and park on the bootstrap
-         * privilege stack until another eligible thread can be scheduled.
-         */
         if (prev) {
-            if (prev->wait_channel) {
+            if (prev->wait_channel)
                 (void)ipc_channel_cancel_waiter(
                     (struct pros_ipc_channel *)prev->wait_channel, prev);
-            }
             prev->wait_channel = 0;
             prev->blocked_syscall = 0;
             prev->interrupt_frame = 0;
             prev->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
             prev->state = PROS_THREAD_DEAD;
+            (void)thread_defer_cpu_reference_release(cpu, prev);
         }
         cpu->current_thread = 0u;
         (void)thread_activate_bootstrap_stack();
         for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
     }
 
-    /*
-     * current_thread is NULL only while the scheduler is parked in its
-     * interruptible idle loop because no runnable thread existed. In that
-     * case this frame belongs to the idle loop, not to a blocked thread.
-     */
     if (prev) {
         prev->interrupt_frame = thread_capture_interrupt_frame(
             prev, current_frame, frame_kind);
         if (!prev->interrupt_frame) {
             prev->state = PROS_THREAD_DEAD;
+            (void)thread_defer_cpu_reference_release(cpu, prev);
             cpu->current_thread = 0u;
             (void)thread_activate_bootstrap_stack();
             for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
         }
         prev->interrupt_frame_kind = (uint32_t)frame_kind;
 
-        /*
-         * A sender may have queued a message while this thread's old frame
-         * was invalidated but before this syscall-entry frame was saved.
-         * Such an early wake cannot safely rewind RIP and leaves the waiter
-         * registered. Retry only after publishing the fresh USER frame.
-         */
+        /* Retry a wake only after the fresh user continuation is published. */
         if (prev->state == PROS_THREAD_BLOCKED &&
-            prev->blocked_syscall != 0 &&
-            prev->wait_channel != 0 &&
+            prev->blocked_syscall != 0 && prev->wait_channel != 0 &&
             frame_kind == PROS_INTERRUPT_FRAME_USER) {
             (void)ipc_channel_wake_one(
                 (struct pros_ipc_channel *)prev->wait_channel);
         }
     }
-    struct pros_thread *next;
-    do {
+
+    struct pros_thread *next = 0;
+    for (;;) {
         next = thread_dequeue();
         if (!next) {
-            /*
-             * There is not yet a dedicated idle thread. Returning the saved
-             * interrupt frame is safe only while the interrupted thread is
-             * still eligible to execute. A process may have been blocked or
-             * quarantined while its thread was running; resuming that frame
-             * would bypass the process policy. Park the CPU until an interrupt
-             * makes a runnable thread available instead of returning to it.
-             */
             if (thread_interrupt_should_park_without_successor(prev)) {
-                if (prev->state == PROS_THREAD_RUNNING) {
+                if (prev->state == PROS_THREAD_RUNNING)
                     prev->state = thread_ineligible_state(prev);
-                }
-                /*
-                 * A BLOCKED thread must never fall through to IRET merely
-                 * because its process remains runnable. Detach it before
-                 * enabling interrupts so an idle IRQ cannot overwrite its
-                 * saved syscall frame.
-                 */
+                if (prev)
+                    (void)thread_defer_cpu_reference_release(cpu, prev);
                 cpu->current_thread = 0u;
                 (void)thread_activate_bootstrap_stack();
                 for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
             }
             return current_frame;
         }
-        if (!thread_process_runnable(next)) {
-            /* Match the cooperative scheduler's owner-specific policy. */
+
+        if (!thread_process_runnable(next))
             next->state = thread_ineligible_state(next);
-        }
+
         if (next->state != PROS_THREAD_DEAD &&
             next->state != PROS_THREAD_BLOCKED &&
             ((next->interrupt_frame &&
@@ -1083,65 +1054,70 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
                   (enum pros_interrupt_frame_kind)next->interrupt_frame_kind)) ||
              (!next->interrupt_frame &&
               next->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE))) {
-            /* Never restore a stale/mistagged frame belonging to another ABI. */
             next->interrupt_frame = 0;
             next->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
             next->blocked_syscall = 0;
             next->state = PROS_THREAD_DEAD;
         }
-    } while (next->state == PROS_THREAD_DEAD ||
-             next->state == PROS_THREAD_BLOCKED);
 
-    /*
-     * Queue the interrupted thread before changing address spaces. If the
-     * queue operation fails, the interrupted frame and current address space
-     * remain authoritative. If the CR3 switch fails, the previous thread is
-     * already safely queued and the candidate is requeued.
-     */
-    /*
-     * BLOCKED predecessors are not queued. A predecessor that became READY
-     * through the post-publication IPC wake retry is already on the run queue;
-     * only the still-running interrupted predecessor needs enqueueing here.
-     */
+        if (next->state != PROS_THREAD_DEAD &&
+            next->state != PROS_THREAD_BLOCKED)
+            break;
+        (void)thread_reference_put(next); /* discard transferred queue ref */
+    }
+
+    if (next == prev) {
+        (void)thread_reference_put(next);
+        return current_frame;
+    }
+
     if (prev && prev->state == PROS_THREAD_RUNNING) {
         if (!thread_process_runnable(prev)) {
             prev->state = thread_ineligible_state(prev);
         } else if (thread_enqueue(prev) != 0) {
-            (void)thread_enqueue(next);
+            (void)thread_requeue_transferred(next);
             return current_frame;
         }
     }
 
     if (thread_activate_kernel_stack(next) != 0) {
-        /* Reject a candidate whose supervisor stack cannot safely own RSP0. */
         if (prev && prev->state == PROS_THREAD_READY &&
             thread_remove_queued(prev) == 0)
             prev->state = PROS_THREAD_RUNNING;
-        (void)thread_enqueue(next);
+        (void)thread_requeue_transferred(next);
         if (thread_interrupt_should_park_after_switch_failure(prev)) {
             prev->state = thread_ineligible_state(prev);
+            if (prev)
+                (void)thread_defer_cpu_reference_release(cpu, prev);
             cpu->current_thread = 0u;
             (void)thread_activate_bootstrap_stack();
             for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
         }
+        thread_restore_kernel_stack(prev);
+        return current_frame;
+    }
+
+    if (prev && !thread_defer_cpu_reference_release(cpu, prev)) {
+        if (prev->state == PROS_THREAD_READY &&
+            thread_remove_queued(prev) == 0)
+            prev->state = PROS_THREAD_RUNNING;
+        (void)thread_requeue_transferred(next);
         thread_restore_kernel_stack(prev);
         return current_frame;
     }
 
     if (process_set_current(next->process) != 0 ||
         cpu->current_process != (uint64_t)(uintptr_t)next->process) {
-        /* If the interrupted thread was requeued, undo that transition before
-         * returning its frame; otherwise it would be both executing and READY. */
+        thread_cancel_deferred_cpu_reference_release(cpu, prev);
         if (prev && prev->state == PROS_THREAD_READY &&
             thread_remove_queued(prev) == 0)
             prev->state = PROS_THREAD_RUNNING;
-        (void)thread_enqueue(next);
+        (void)thread_requeue_transferred(next);
 
-        /* Never iret back into a process that became blocked/quarantined while
-         * running, even if switching to its replacement failed. Keep the CPU
-         * in an interruptible idle loop; a later IRQ can retry scheduling. */
         if (thread_interrupt_should_park_after_switch_failure(prev)) {
             prev->state = thread_ineligible_state(prev);
+            if (prev)
+                (void)thread_defer_cpu_reference_release(cpu, prev);
             cpu->current_thread = 0u;
             (void)thread_activate_bootstrap_stack();
             for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
@@ -1150,18 +1126,13 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         return current_frame;
     }
 
+    /* The candidate's dequeued reference now protects its CPU execution. */
     cpu->current_thread = (uint64_t)(uintptr_t)next;
     next->state = PROS_THREAD_RUNNING;
 
     if (next->interrupt_frame)
         return next->interrupt_frame;
 
-    /* First interrupt-driven run: synthesize a CPL0 iret frame. */
-    /*
-     * A first-run kernel frame has only the 15-GPR prefix plus the
-     * three-qword CPL0 IRET tail. Do not reserve the CPL3-only RSP/SS words:
-     * IRETQ will not consume them for a ring-0 return.
-     */
     const size_t kernel_frame_size =
         __builtin_offsetof(struct pros_interrupt_frame, user_rsp);
     struct pros_interrupt_frame *frame =
