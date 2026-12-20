@@ -160,6 +160,15 @@ static void thread_cancel_deferred_cpu_reference_release(
         &expected, 0u, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
 }
 
+/* Reclaim the same thread's deferred CPU reference when an idle CPU resumes it. */
+static int thread_take_deferred_cpu_reference(
+    struct pros_cpu_local *cpu, struct pros_thread *thread) {
+    if (!cpu || !thread) return 0;
+    uint64_t expected = (uint64_t)(uintptr_t)thread;
+    return __atomic_compare_exchange_n(&cpu->pending_thread_release,
+        &expected, 0u, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
+
 /* Called by context-switch/interrupt assembly only after RSP is on the new stack. */
 void thread_schedule_release_outgoing(void) {
     struct pros_cpu_local *cpu = kernel_cpu_current_local();
@@ -1031,10 +1040,15 @@ int thread_schedule(void) {
         pros_irq_restore(irq_flags);
         for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
     }
+    int reused_pending_reference = prev == 0 &&
+        thread_take_deferred_cpu_reference(cpu, next);
     cpu->current_thread = (uint64_t)(uintptr_t)next;
     pros_ticket_lock_release(&scheduler_queue_lock, queue_flags);
 
-    /* The dequeued reference is now the new CPU execution-owner reference. */
+    /* Reuse the parked CPU reference when this is the same resumed thread;
+     * otherwise the dequeued queue reference becomes the CPU owner. */
+    if (reused_pending_reference)
+        (void)thread_reference_put(next);
     pros_irq_restore(irq_flags);
     return 0;
 }
@@ -1295,8 +1309,12 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         next->interrupt_frame = next_frame;
         next->interrupt_frame_kind = PROS_INTERRUPT_FRAME_KERNEL;
     }
+    int reused_pending_reference = prev == 0 &&
+        thread_take_deferred_cpu_reference(cpu, next);
     cpu->current_thread = (uint64_t)(uintptr_t)next;
     pros_ticket_lock_release(&scheduler_queue_lock, publish_flags);
+    if (reused_pending_reference)
+        (void)thread_reference_put(next); /* drop duplicate queue reference */
     return next_frame;
 }
 
