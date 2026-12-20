@@ -6,6 +6,16 @@ _Static_assert(sizeof(struct pros_cpu_local) % 64u == 0u,
 _Static_assert(__alignof__(struct pros_cpu_local) >= 64u,
                "CPU-local record alignment must be cache-line sized");
 
+static int pros_cpu_local_stack_address_valid(uint64_t address) {
+    uint64_t upper = address >> 48;
+    uint64_t sign = (address >> 47) & 1u;
+    if (address == 0u || (address & 0xFULL) != 0u ||
+        upper != (sign ? 0xFFFFu : 0u))
+        return 0;
+    return sign || (address >= 0x00100000ULL &&
+                    address < 0x40000000ULL);
+}
+
 static int pros_cpu_local_topology_valid(
     const struct pros_cpu_topology *topology)
 {
@@ -119,8 +129,11 @@ int pros_cpu_local_validate(const struct pros_cpu_local_registry *registry)
               cpu->gdt_base != 0u || cpu->gdt_limit != 0u ||
               cpu->tss_selector != 0u)) ||
             (cpu->arch_state != 0u &&
-             (cpu->kernel_stack_top == 0u || cpu->bootstrap_stack_top == 0u ||
-              (cpu->bootstrap_stack_top & 0xFULL) != 0u ||
+             (cpu->kernel_stack_top == 0u ||
+              !pros_cpu_local_stack_address_valid(cpu->bootstrap_stack_top) ||
+              cpu->bootstrap_stack_top == cpu->ist1_stack_top ||
+              cpu->bootstrap_stack_top == cpu->ist2_stack_top ||
+              cpu->bootstrap_stack_top == cpu->ist3_stack_top ||
               cpu->ist1_stack_top == 0u ||
               cpu->ist2_stack_top == 0u || cpu->ist3_stack_top == 0u ||
               cpu->gdt_base == 0u ||
