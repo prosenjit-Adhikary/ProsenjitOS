@@ -1204,6 +1204,9 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
 
         uint64_t candidate_flags =
             pros_ticket_lock_acquire(&scheduler_queue_lock);
+        int invalid_candidate = 0;
+        void *invalid_wait_channel = 0;
+        struct pros_object *invalid_blocked_object = 0;
         if (next->state == PROS_THREAD_READY &&
             ((next->interrupt_frame &&
               !thread_interrupt_frame_valid(
@@ -1211,6 +1214,11 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
                   (enum pros_interrupt_frame_kind)next->interrupt_frame_kind)) ||
              (!next->interrupt_frame &&
               next->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE))) {
+            invalid_candidate = 1;
+            invalid_wait_channel = next->wait_channel;
+            invalid_blocked_object =
+                __atomic_load_n(&next->blocked_object, __ATOMIC_ACQUIRE);
+            next->wait_channel = 0;
             next->interrupt_frame = 0;
             next->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
             next->blocked_syscall = 0;
@@ -1219,6 +1227,15 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         int claimed = thread_claim_running(next);
         pros_ticket_lock_release(&scheduler_queue_lock, candidate_flags);
 
+        if (invalid_candidate) {
+            if (invalid_blocked_object &&
+                invalid_blocked_object->type == PROS_OBJECT_IPC)
+                (void)ipc_channel_cancel_waiter(
+                    (struct pros_ipc_channel *)invalid_blocked_object, next);
+            else if (invalid_wait_channel)
+                (void)ipc_channel_cancel_waiter(
+                    (struct pros_ipc_channel *)invalid_wait_channel, next);
+        }
         if (claimed)
             break;
         (void)thread_reference_put(next); /* discard transferred queue ref */
