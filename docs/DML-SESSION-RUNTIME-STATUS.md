@@ -1,0 +1,205 @@
+# DML Session Runtime — Phase 3 Status
+
+Date: 2026-12-11  
+Scope: userspace Desktop Management Layer (DML) session orchestration and native process adapter.
+
+## Implemented on the DML branch
+
+- Bounded dependency-first startup with shared-dependency de-duplication and cycle/missing-dependency rejection.
+- One active root session per runtime; explicit profile lifecycle states; reverse-order shutdown.
+- Transactional startup rollback, retained ownership after stop failure, cleanup retry, and failure-event reporting.
+- Bounded lifecycle event queue with monotonically sequenced events and runtime/session generation tags.
+- Runtime-local session references bind root slot + generation + runtime cookie + runtime address. Stop/restart and runtime-lifetime changes invalidate stale references. These tokens are identity only, never authorization capabilities.
+- One global atomic nonblocking operation gate serializes init/start/stop/query/event/session-reference APIs. Concurrent operations and backend callback re-entry fail closed with ESTATE; a deterministic pthread regression covers this behavior.
+- Native DML backend adapter constructs the versioned PROCESS_SPAWN V2 request, creates per-child IPC control endpoints, sends STOP/ACK, polls process wait, supports an explicitly opted-in force-termination fallback, and retains ownership for retry after timeout or provider-cleanup failure.
+- Native backend initialization now requires a package-manager executable-verification callback. The callback receives the exact normalized executable path and manifest and must attest package authenticity/content trust; missing or rejecting callbacks fail closed before IPC handles or process creation. Cryptographic verification remains the package manager's responsibility, not an implementation claim of this adapter.
+- Session-control child helper validates STOP/ACK messages and makes ACK retry idempotent if shutdown has already completed.
+
+## Architecture and security boundaries
+
+- The DML session reference is not a kernel object, capability, or cross-process authorization token. Kernel process handles/capabilities and IPC authorization remain authoritative.
+- DML lifecycle events are userspace runtime notifications. They do not replace the kernel EVENT object subsystem or establish kernel session-scoped EVENT authorization.
+- The native backend's host tests use a mock syscall transport. They verify request construction, ownership, STOP/ACK sequencing, timeout retry, cleanup retry, and failure handling; they do not prove that a real CPL3 desktop process has launched or shut down under QEMU.
+- The integrated Phase 3 branch is stacked on the Phase 2 IPC operation-pinning/receive-transaction branch. Its ancestry contains the canonical PROCESS_SPAWN V2, PROCESS_WAIT, PROCESS_TERMINATE, IPC_CREATE, IPC_TRY_RECEIVE, and SCHED_YIELD kernel ABI implementation. `dml_native_abi.h` aliases `include/abi/process.h` and `include/abi/syscall.h` directly; the compatibility fallback and locally duplicated syscall-number values have been removed. Combined exact-head host/security CI passed; real CPL3 DML process launch/stop remains unverified.
+- The runtime supports one active root session per instance. Parallel multi-session orchestration is not implemented.
+- Suspend/resume is not implemented: the current native process ABI has no process suspend/resume contract, and the DML backend operations expose only start/stop.
+- Session-associated processes are dependency-ordered by DML. Full registration/ownership inside the kernel service manager, service restart policy, and service-health supervision are not implemented.
+- The native adapter's package root and manifest path are inputs, not proof of package authenticity. It must remain unavailable for filesystems/packages whose executable trust state is UNKNOWN.
+
+## Integrated Phase 3 branch checkpoint
+
+- Integration branch: `phase3/dml-kernel-integration-20261211`, stacked on Phase 2 IPC receive transaction PR #783.
+- The branch imports the DML catalog, dependency manager, runtime, native process adapter, STOP/ACK helper, host tests, and scripts into the same ancestry as the Phase 1 process ABI and Phase 2 IPC syscall implementation.
+- The DML native ABI now consumes the canonical shared ABI headers with no local syscall number table or fallback process request layout.
+- The mandatory executable verifier from PR #782 remains required; it is an injected package-manager trust decision, not in-adapter cryptographic verification.
+
+## Exact-head verification evidence
+
+The executable trust-gate implementation is at exact PR #782 head `e37cb8704850817c9c84f122b647d49239a4bee9`. Build and boot-test run `48696491345` completed successfully; its host DML test step ran `scripts/test_desktop_manager.sh` and reported `desktop manager tests passed`, `desktop runtime tests passed`, and `desktop native process backend tests passed`. Security architecture run `48696491349` completed successfully. The PR targets the DML adapter branch, so kernel build/ISO QEMU/native BIOS QEMU steps were skipped by the workflow's base-branch selection; these results are not a combined kernel+DML integration or real CPL3 launch.
+
+| Scope | Exact commit | Build/Boot | Security Architecture | What the evidence covers |
+|---|---|---|---|---|
+| DML runtime, event queue, native adapter, session refs, atomic gate | `90809abd55e5a1ec580d26cb4ea5cc168ebe1e2d` | Run `48692840244` PASS | Run `48692840192` PASS | DML host tests and security checks; not a real DML CPL3 launch |
+| Native executable trust verifier gate | `e37cb8704850817c9c84f122b647d49239a4bee9` | Run `48696491345` PASS | Run `48696491349` PASS | DML host tests include verifier-denial/no-syscall regression; kernel/QEMU jobs skipped for this feature-branch target |
+| Phase 1 process ABI positive request/reap regression | `4bffbb05858c67dbce0b386f4c494bcb04993492` | Run `48689633646` PASS | Run `48689633625` PASS | Kernel build/boot test and process request regression on that exact Phase 1 stack |
+| Phase 2 IPC object pinning/control syscalls and EVENT timeout regression | `939623848940ca1c716c672533102c5ff4267fc6` | Run `48689801617` PASS | Run `48689801410` PASS | Kernel build/ISO QEMU/native BIOS QEMU and security checks on that exact Phase 2 stack |
+
+PR #784 provides a combined source head and passed the DML host/security workflows against the canonical Phase 1/2 ABI ancestry. The kernel/IPC base head passed kernel build and ISO QEMU separately on PR #783. No combined commit yet proves the DML native adapter itself launching a CPL3 child, exchanging STOP/ACK, and reaping it.
+
+## Remaining Phase 3 gates
+
+1. Obtain independent review and merge approval for the stacked Phase 1/2 dependency PRs and the combined DML integration PR. Source ancestry and canonical ABI aliases are now integrated on PR #784, but the dependency stack remains Draft/unmerged.
+2. Add a real CPL3/QEMU DML smoke test that starts a trusted fixture process through PROCESS_SPAWN V2, exchanges STOP/ACK over IPC, waits for exit/reap, and checks process/handle/channel counts return to baseline.
+3. Add negative CPL3 cases for missing IPC feature support, unauthorized control handles, spawn trust denial, malformed child ACK, process crash, stop timeout, and cleanup retry.
+4. Define and implement suspend/resume only after a reviewed native process/scheduler contract exists; until then it remains unsupported and must fail closed.
+5. Session-associated services are DML-managed child processes, dependency-ordered and owned by the DML runtime; the kernel service manager remains authoritative for system/boot services. DML currently has no automatic restart policy: failed startup rolls back and callers may retry explicitly. Add service-crash/rollback/retry tests before claiming supervision complete.
+6. Add kernel EVENT integration only where a kernel consumer needs it; the DML event queue remains a separate userspace notification mechanism.
+7. Complete Windows waitability (wait-any/wait-all, timeout, guest syscall/result mapping, CPL3 tests) on its own Phase 2 branch before claiming cross-platform wait compatibility.
+
+**Status: Phase 3 IN PROGRESS / NOT COMPLETE.** DML source is integrated with the canonical Phase 1/2 ABI ancestry and combined-head DML host/security CI passes. The kernel/IPC base separately passes warnings-as-errors build and ISO QEMU. A real CPL3 DML launch/STOP/ACK/reap, negative trust/authorization/failure cases, suspend/resume, and service supervision tests remain unverified or unimplemented. Phase 1/2 PR review and merge gates are still open.
+
+
+### Combined DML + Phase 1/2 ABI source verification — 2026-12-11
+
+- Exact combined source head `f5abe6256934f8624c332e30eb373abba05b8257` (PR #784): Build/Boot workflow `48697652774` SUCCESS and Security Architecture workflow `48697652792` SUCCESS.
+- The combined-head build job ran the DML host suite and logs confirm: `desktop manager tests passed`, `desktop runtime tests passed`, `desktop native process backend tests passed`, `DML session control protocol tests passed`, and `desktop catalog tests passed`.
+- Kernel build/QEMU steps were skipped for this DML-only diff. The unchanged kernel/IPC base head `ed84a255983283b867ce0ffa7687f7327d89e89f` (PR #783) separately passed warnings-as-errors kernel build and ISO QEMU boot in Build/Boot run `48697198051`; Security Architecture run `48697198027` also succeeded. PR #783's Native BIOS QEMU step was skipped by path policy.
+- This proves source/ABI compilation and host tests across the stacked ancestry, not a real CPL3 DML start/STOP/ACK/reap. The kernel's existing CPL3 IPC/EVENT smoke test is not the same as exercising the DML native backend.
+
+
+## 2026-12-13 — refreshed Phase 2 base integration gate
+
+- The current base dependency PR #783 has advanced to exact head `86836dc0c10d776863ae5a84ff02e088506f0b24`; Build/Boot #49067604879 and Security Architecture #49067604859 both succeeded.
+- This DML integration branch must be validated again against that updated base ancestry. Earlier PR #784 runs #48698256797 (Build/Boot) and #48698256781 (Security) passed on the previous base snapshot and are historical evidence only for that exact merge ref.
+- The DML host tests continue to validate runtime lifecycle/rollback, generation-bound session references, mandatory executable trust callback, native spawn-v2 request construction, STOP/ACK protocol retry behavior, and cleanup retention through injected syscall transports.
+- No actual CPL3 DML application has yet been launched by QEMU through the integrated native backend to prove trusted spawn, STOP/ACK, exit, parent wait/reap, both endpoint closes, and return of process/handle/channel counts to baseline. Suspend/resume, session-associated service restart/supervision, and multi-session isolation remain unimplemented.
+
+
+## 2026-12-13 — freestanding CPL3 compilation gate
+
+- Added a second compilation mode to `scripts/test_desktop_manager.sh` for the native DML manager, runtime, process backend, and session-control implementation. It uses the project's x86-64 freestanding constraints: `-ffreestanding`, `-fno-builtin`, `-fno-pie`, `-fno-stack-protector`, `-mno-red-zone`, `-mno-sse`, `-mno-mmx`, and warnings-as-errors.
+- Exact source head: `4670f81c5e68e866316d3081d63920548f3e1f5e`.
+- Build/Boot workflow `49134494742` completed SUCCESS; its build job `151145028303` ran `scripts/test_desktop_manager.sh` and all existing DML host tests completed successfully. The freestanding object compilation is part of that script and the job's successful exit confirms all four translation units compiled with the additional flags.
+- Security Architecture workflow `49134494732` completed SUCCESS on the same exact PR head.
+- This closes the freestanding compile-compatibility gap only. It does not link or launch a DML executable in CPL3 and does not verify PROCESS_SPAWN V2, STOP/ACK, wait/reap, or handle/channel count restoration in QEMU. Phase 3 remains IN PROGRESS / NOT COMPLETE.
+
+
+## 2026-12-13 — freestanding object-set link gate
+
+- Extended `scripts/test_desktop_manager.sh` beyond per-translation-unit freestanding compilation: the four native DML objects are now combined with an x86-64 relocatable link (`ld -m elf_x86_64 -r`).
+- This verifies compatible ELF object formats, resolves cross-translation-unit references where possible, and detects duplicate symbol definitions before a future final userspace link.
+- The gate deliberately does not claim a final executable: unresolved platform/runtime symbols remain the responsibility of the future native userspace runtime/link contract. No user executable is embedded into the kernel and no production spawn path is changed.
+- Source commit: `59f7c715bd579faabdb01e02479cf308910939b6`. CI for this exact head must pass before this gate is considered verified.
+- Phase 3 remains IN PROGRESS / NOT COMPLETE. Real CPL3 DML launch, STOP/ACK, process wait/reap, handle/resource restoration, and kernel-enforced session isolation remain open requirements.
+
+
+## 2026-12-13 — real CPL3 launch-path audit
+
+A source-level audit of the current integration branch found that the remaining CPL3 smoke test cannot safely be added by merely linking the existing DML objects:
+
+- `scripts/build.sh` compiles kernel translation units only. It has no `user/desktop` executable target, user linker script, user entry/startup object, or packaging/install step.
+- `user/README.md` describes the intended user-mode path but explicitly records that a complete userspace exec/service-launch path is not yet present.
+- The kernel's current CPL3 fixture is not a standalone userspace program: `kernel/kernel.c` copies the kernel-linked `.user_text` section into a synthetic ELF image. Its process lifecycle test entry is likewise a kernel-linked test symbol.
+- `kernel/elf_loader.c` accepts static x86-64 ET_EXEC images and rejects PT_INTERP, PT_DYNAMIC, and PT_TLS. A first DML executable therefore needs a freestanding static link contract and must avoid unsupported dynamic-loader features.
+- The DML adapter's mandatory `verify_executable` callback is an injected package-manager trust decision. The repository audit did not identify a production package-manager verifier or a boot-time trusted package fixture that can admit the DML test executable. Host mocks cannot stand in for that authority.
+- The shared PROCESS_SPAWN V2 ABI and kernel path-spawn implementation exist in the branch ancestry, but the adapter cannot prove its complete runtime path until a real executable is installed in a trusted VFS provider and the verifier is connected to that provider's authenticated admission result.
+
+### Safe next implementation boundary
+
+Do not add a test that bypasses executable admission, marks a package trusted from a manifest field, embeds DML code into the kernel image, or substitutes a mock syscall transport in boot. Those would produce a false-positive integration result and weaken the trust boundary.
+
+The next prerequisite is a separately reviewed minimal freestanding userspace executable pipeline: user entry/stack contract, static ELF linker script, build artifact validation against the current ELF loader, trusted installation/admission fixture, and a verifier adapter that consumes the kernel/package manager's authenticated result. Once that exists, the CPL3 test can exercise the existing DML native backend through PROCESS_SPAWN V2, STOP/ACK, WAIT/reap, and resource-baseline checks without changing the kernel ABI.
+
+**Audit conclusion:** the blocker is not missing PROCESS_SPAWN V2 numbers or missing DML host tests. It is the absent trusted userspace executable/build/install path required to execute the existing DML adapter as a real CPL3 program. Phase 3 remains IN PROGRESS / NOT COMPLETE.
+
+
+## 2026-12-13 — first static CPL3 DML runtime artifact
+
+- Added `user/desktop/dml_user.ld` and `user/desktop/dml_user_smoke_entry.S` to define a freestanding x86-64 ET_EXEC entry/link contract. The entry exits through the existing PROCESS_EXIT syscall; it does not add a syscall or embed userspace code into the kernel.
+- Added `tests/dml_cpl3_runtime_smoke.c`, which links the actual DML manager/runtime/native-backend/session-control translation units and exercises DML registry registration, runtime initialization, start/active/stop transitions, and ordered lifecycle event delivery using a deterministic in-process backend.
+- Added `scripts/test_dml_user_elf.sh` and `make dml-user-elf-test`. The artifact gate requires a fully resolved static executable, validates ELF64/x86-64 ET_EXEC headers, PT_LOAD bounds and page congruence, executable entry coverage, non-overlapping load ranges, no W+X segment, and rejects PT_INTERP/PT_DYNAMIC/PT_TLS.
+- The desktop CI entry point now invokes the artifact gate. This is a real final static link and ELF-loader-contract check, stronger than the earlier relocatable object link.
+- Exact source head after these changes: `7cc856ac32f99417d5b51162f3bef64d31800f36`. Workflow runs were not yet visible when this note was written; treat the new artifact gate as pending until exact-head CI logs confirm it passed.
+- Explicit limitation: this artifact has not yet been admitted from a trusted package/VFS provider or launched by PROCESS_SPAWN V2 under QEMU. Its mock lifecycle callbacks exercise the DML runtime, not the native process adapter's real IPC STOP/ACK and WAIT/reap path. The trust-provider/install integration remains a hard prerequisite; Phase 3 remains IN PROGRESS / NOT COMPLETE.
+
+
+## 2026-12-13 — ELF magic validation regression and correction
+
+- Exact-head Build/Boot run `49135557042` for `7001262f06c972393b137dd8ec7b1806e9fc406f` failed in the new DML artifact gate after all four existing DML host tests passed. The failure was isolated to the Python ELF validator comparing the ELF magic against a double-escaped byte literal (`b"\\\\x7fELF"` in the generated script), not to compilation or linking.
+- Corrected the validator to compare against Python's actual ELF magic byte escape (`b"\\x7fELF"`) in commit `811dd6a0d18fb93bc99c2fdf8e2963159c6ae88e`.
+- The correction is not considered verified until the subsequent exact-head CI run completes successfully. No QEMU boot or real CPL3 DML launch was reached by the failed run; its QEMU and kernel-build steps were skipped by path classification.
+
+
+## 2026-12-13 — align DML ELF with the real kernel virtual-address contract
+
+- A deeper comparison with `kernel/elf_loader.c` found that the first static ELF layout used `0x400000`, while the kernel requires every loadable segment to start at or above `PROSENJIT_USER_CODE_VA` (`0x0000008000000000`). That earlier artifact could be linked but would be rejected by the real kernel loader. The initial artifact gate had not checked this minimum; the successful CI on `3a6a9ae95bdc7503dc622e2915cbaafe0c180710` therefore verified only its own incomplete structural checks, not kernel-loadability.
+- Corrected `user/desktop/dml_user.ld` to place the DML image at `0x0000008000004000`, above the kernel-reserved user stack interval (`0x0000008000002000`–`0x0000008000003000`).
+- Tightened `scripts/test_dml_user_elf.sh` to mirror the loader's minimum user VA, stack exclusion, supported PF bits, no-W+X rule, maximum `p_align` (`0x10000000`), page congruence, and `p_align` congruence. It still rejects PT_INTERP/PT_DYNAMIC/PT_TLS and overlapping PT_LOAD ranges.
+- Commits: `5ecba3dc10650f7ecdca4f0fd22b64e7370f76e8`, `25949c3d3074adbfb250c13150202476f54ea4fd`, `0f666b92fff37c91d2c18906189be625f08c355d`.
+- Exact-head CI for the updated loader-compatible artifact is pending. The earlier `3a6a...` Build/Boot and Security workflows passed, including the DML host/artifact test, but must not be treated as validation of the later address-contract correction. No actual CPL3 launch has been performed; Phase 3 remains IN PROGRESS / NOT COMPLETE.
+
+
+## 2026-12-13 — high-address ELF relocation correction
+
+- The exact-head Build/Boot run `49135982625` for `8a9ee6ca831d7584edf7ef46173464f36b2d231b` passed the four existing DML host suites but failed the new static ELF link: default x86-64 small-model relocations could not represent the kernel's high user VA (`0x8000004000`), producing `R_X86_64_32` / `R_X86_64_32S relocation truncated` diagnostics.
+- Updated the freestanding C and assembly compile commands in `scripts/test_dml_user_elf.sh` to use `-mcmodel=large`, matching the high userspace virtual-address layout. Commit: `9aad5ec8b759521cfd03078871835983e84a87fb`.
+- The corrected high-address final ELF link and the kernel-matched structural validator are pending exact-head CI. The failed run did not proceed to kernel build or QEMU; those steps were skipped after the DML artifact gate failed. Phase 3 remains IN PROGRESS / NOT COMPLETE.
+
+
+## 2026-12-13 — CPL3 entry fallback hardening
+
+- Review of `user/desktop/dml_user_smoke_entry.S` found a privileged `cli; hlt` fallback after the PROCESS_EXIT syscall. If that syscall unexpectedly returned to CPL3, either instruction would fault rather than provide a safe terminal loop.
+- Replaced that fallback with the unprivileged `pause; jmp` loop in commit `8862772b6f7c399d10643984f8d349ecc663d074`.
+- Added a source-level gate to `scripts/test_dml_user_elf.sh` that rejects `cli` or `hlt` instructions in the CPL3 entry source (commit `8790d1fddf612e3db04048b2d17f76c8671e44df`). Exact-head CI is pending.
+- The latest build workflow had progressed through dependency selection, architecture/docs contract validation, and all DML desktop tests successfully; kernel/boot artifact build was still running when the next hardening commits superseded that head. No exact-head build/QEMU pass is claimed.
+
+## Trusted executable admission remains a hard integration dependency
+
+- `pros_dml_native_backend_init()` requires a caller-supplied `verify_executable` callback and rejects startup if it is absent or returns anything other than trusted.
+- Repository searches and source inspection did not find a userspace file-open/read syscall or a completed package-signature/manifest trust service that could safely implement that callback. The package/security docs describe package hashes, publisher identity, signatures, revocation, and rollback as planned rather than implemented foundations.
+- Therefore the current smoke ELF is a static lifecycle fixture, not an installable DML desktop executable. Do not wire a permissive callback, trust a path/manifest string, or bypass the kernel's process-spawn admission checks to make the demo launch. The next legitimate integration step is a kernel-owned executable-admission contract (or a trusted package service with authenticated kernel handoff) that binds the exact VFS object/content identity to the spawn operation and enforces authorization at the kernel boundary.
+- Phase 3 remains IN PROGRESS / NOT COMPLETE; real DML CPL3 launch, cross-session authorization, suspend/resume, and end-to-end service recovery are not yet proven.
+
+
+## 2026-12-13 — exact-head CI evidence and remaining lifecycle dependencies
+
+- Exact current PR head `b45003f042c6cba341d4dbcab33d39a79cd07950`: Build/Boot workflow run `49136341944` completed **SUCCESS**; Security Architecture run `49136342028` completed **SUCCESS**.
+- On that head, the desktop validation step (including DML manager/runtime/native-backend/session-control host tests, relocatable link, static ELF build/validator, and the new CPL3 entry privileged-instruction source guard) completed **SUCCESS**. Kernel and required boot artifacts also built **SUCCESS**.
+- The workflow explicitly **SKIPPED** path-conditional QEMU ISO and native BIOS boot steps, plus unrelated CI path gates. Thus this is a compile/artifact/host-test pass, not a QEMU boot or CPL3 launch pass.
+- The process syscall ABI currently exposes EXIT, WAIT, SPAWN, SPAWN_CLEANUP_RETRY, TERMINATE and SCHED_YIELD; it has no process SUSPEND/RESUME operations. The DML runtime exposes start/stop only. A real suspend/resume feature therefore requires an explicit kernel scheduler/process state ABI with authorization, ownership, race handling and tests; user-space bookkeeping alone would not suspend a process.
+- The current DML lifecycle tests cover generation-tagged session refs, stale/cross-runtime rejection, rollback and callback re-entry/concurrency. They do not establish kernel-level multi-session isolation or process suspension. Those remain open requirements.
+
+## 2026-12-13 — refreshed PR #784 exact-head and dependency audit
+
+- Re-fetched GitHub REST state for PR #784. It remains Draft/Open and unmerged; head branch `phase3/dml-kernel-integration-20261211` is exactly `786d4f6b23e40161b23f712b2edc20f9b73dcb49`. Its base branch `phase2/ipc-receive-copyout-transaction-20261211` currently points to `86836dc0c10d776863ae5a84ff02e088506f0b24`, exactly matching PR #783's head.
+- PR #784 exact-head Build/Boot run `49136487501` and Security Architecture run `49136487449` both completed SUCCESS. The Build/Boot job ran the DML desktop validation step successfully, including the native DML host tests, freestanding object/link checks, static CPL3 ELF link/validator, and catalog checks. Kernel and required boot artifacts built successfully.
+- The same exact-head Build/Boot job explicitly SKIPPED both ISO QEMU and native BIOS QEMU boot steps. This is not evidence of a QEMU boot or an actual CPL3 DML process launch.
+- PR #784 has no submitted independent reviews and remains Draft/Open. PR #783 is also Draft/Open and unmerged; its exact head is `86836dc0c10d776863ae5a84ff02e088506f0b24`, with Build/Boot run `49067604879` and Security Architecture run `49067604859` both SUCCESS. Its head matches the current #784 base branch.
+- PR #782 remains Draft/Open and unmerged at exact head `c65753ba5467bba25eb3b87db66f64ef23cb2ab0`; Build/Boot run `48696628698` and Security Architecture run `48696628562` both SUCCESS. Its mandatory verifier callback is a fail-closed adapter gate, not kernel-authoritative cryptographic/package admission.
+- Review queries returned no submitted reviews for PRs #782, #783, or #784. No PR was merged or marked ready during this audit.
+- The real CPL3 DML launch/STOP/ACK/WAIT/reap and process/handle/channel baseline restoration remain unproven. Trusted executable admission, multi-session kernel isolation, suspend/resume, and service supervision remain open. **Phase 3 remains IN PROGRESS / NOT COMPLETE.**
+
+## 2026-12-13 — kernel executable-admission boundary audit
+
+- The DML userspace verifier callback is only a preflight decision. It receives a path and manifest, but it cannot bind that decision to the exact VFS object or byte snapshot later consumed by the kernel. It must not be treated as authoritative authorization.
+- The kernel already has a stronger path-spawn transaction in `process_spawn_path_owned_internal()`: it opens the executable with `PROS_VFS_O_READ | PROS_VFS_O_EXEC`, takes the provider snapshot lock, reads the complete bounded image, validates the ELF in kernel space, obtains provider security metadata, evaluates admission over the exact image bytes, closes the provider snapshot, and only then publishes the child. Providers without the required snapshot/metadata support fail closed.
+- `vfs_file_admit()` does not trust a bare metadata bit. A provider's `local_trusted` claim is accepted only when the mount is backed by a registered, non-userspace provider carrying `PROS_VFS_PROVIDER_EXEC_TRUST_AUTHORITY`; the kernel computes the image digest and creates a temporary exact-digest trust hold. The generic admission evaluator independently recomputes SHA-256 and ignores caller-supplied local-trust/signature claims.
+- The kernel trust table is kernel-private and volatile. Its header explicitly requires grants to be re-established from an authenticated boot/install source after each boot. The signed admission entry point also explicitly refuses to establish trusted-key provenance from a caller-supplied key. No completed package-manager or authenticated install/boot trust-anchor handoff was found in this branch.
+- User FD_OPEN/FD_READ syscall facilities exist, but they do not solve package authenticity or bind the DML callback's path decision to the kernel's later executable snapshot. DML's PROCESS_SPAWN V2 request still supplies a path; the kernel performs the authoritative file snapshot/admission itself.
+- Therefore, do not add a second userspace file-verification path, trust a manifest/path string, or bypass the mandatory callback. The remaining design task is a kernel-owned package provenance/trust-grant source (or authenticated installer handoff) that can establish digest grants from a trusted boot/install authority, with revocation and rollback semantics. The existing exact-byte VFS/ELF/admission transaction should remain the sole spawn enforcement point.
+- This source audit is not an implementation of package signatures or a completed package trust service. Real DML CPL3 spawn/STOP/ACK/reap and baseline-restoration gates remain open; Phase 3 remains IN PROGRESS / NOT COMPLETE.
+## 2026-12-13 — stacked-branch ancestry correction
+
+- A fresh GitHub comparison found that PR #784's head is **7 commits behind** the current #783 base-branch tip `86836dc0c10d776863ae5a84ff02e088506f0b24`. Comparing old base `ed84a255983283b867ce0ffa7687f7327d89e89f` to the current #783 head shows exactly seven Phase 2 commits touching `kernel/ipc.c`, `kernel/kernel.c`, and `scripts/test_timer_irq_assembly.sh`.
+- Comparing current #783 head `86836dc0c10d776863ae5a84ff02e088506f0b24` to current DML head `afa15ca90251c2993cf847992b5da9b2a1bbbf6c` reports a diverged history: 54 commits ahead and 7 behind. The PR API's recorded base SHA is still the old `ed84...` snapshot even though the named base branch ref currently points to `86836...`.
+- Consequently, the successful #784 exact-head workflows on `afa15ca...` validate the older Phase 2 base snapshot plus DML changes; they do **not** validate the latest #783 IPC commits combined with DML. Earlier statements implying the current #783 head was already in #784 ancestry were incorrect and are superseded by this comparison.
+- Before treating #784 as a combined integration candidate, its branch must be synchronized with the current #783 head and the resulting merge/rebase must pass fresh exact-head Build/Boot and Security Architecture workflows. Do not force-update the branch or manually overwrite shared kernel files. Preserve both histories and resolve the three-file base delta through a normal merge/rebase operation.
+- PR #783 remains Draft/Open and unreviewed; PR #784 remains Draft/Open and unreviewed. No merge was performed. Phase 3 remains IN PROGRESS / NOT COMPLETE.
+## 2026-12-20 — refreshed stacked-PR integration audit
+
+- Re-fetched PR metadata and branch refs. PR #783 is Draft/Open at `86836dc0c10d776863ae5a84ff02e088506f0b24`; PR #784 is Draft/Open at `af26ba1428f48df0bd56fa8963f84bc6dc697317`; PR #782 is Draft/Open at `c65753ba5467bba25eb3b87db66f64ef23cb2ab0`. No PR is merged.
+- Exact-head runs currently listed for #784 `af26ba...`: Build/Boot `49141772566` SUCCESS; Security Architecture `49141772620` SUCCESS. For #783 `86836d...`: Build/Boot `49067604879` SUCCESS; Security Architecture `49067604859` SUCCESS. The #784 result is for its own head and old base snapshot, not a combined build on the latest #783 base.
+- Git tree comparison against current #783 head confirms the DML branch has not incorporated the latest #783 base. The changed tree includes overlapping paths `kernel/ipc.c`, `kernel/kernel.c`, and `scripts/test_timer_irq_assembly.sh`, alongside independent DML files and shared build/docs files. The IPC implementation is a real source overlap, not merely a metadata discrepancy.
+- The PR #783 diff also changes `kernel/include/ipc.h`, `kernel/syscall.c`, and `docs/PROCESS-LIFECYCLE.md`; these are absent from the current #784 tree comparison as new Phase 2 changes. A safe integration requires applying the complete current #783 delta onto the DML line and resolving source-level conflicts, particularly the IPC wake/reservation logic and the timer-script source gate.
+- No GitHub API in the connected workflow provides a safe automatic merge/rebase operation for this divergent stacked branch. Do not manufacture a merge tree from file names or overwrite the IPC source. Integration is therefore intentionally held until a real merge/rebase can be performed and exact-head CI rerun.
+- PR #784 remains Draft/Open and unreviewed. Phase 3 remains IN PROGRESS / NOT COMPLETE.
