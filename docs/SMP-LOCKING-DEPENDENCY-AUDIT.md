@@ -133,3 +133,12 @@ At exact code HEAD `36b41db9705a92e8c4adb7172550b8d1badcc892`, Security Architec
 - The CPU-local host regression verifies the recovery fields start clear and that setting one CPU's active/RIP state does not change another CPU's record.
 - This change removes cross-CPU sharing of the recovery record but does not complete user-page pinning, address-space lifetime protection, or TLB quiescence. The assembly still disables local maskable interrupts for the duration of the copy, so interrupt-latency/preemption semantics need a separate bounded-copy or nested-recovery design before AP user threads are enabled.
 - Exact source head for this follow-up: `b100f0c938faefcef171659f11c8cb13b308059b`. CI has not yet been run on this exact head; do not mark the change validated until the complete build and security workflows pass.
+
+
+## Scheduler run-queue lock follow-up (2026-12-20)
+
+- Exact source head: `2fc3036f4aa9399be13534c52cfb2c503fbeac43`.
+- Added a dedicated ticket lock around global run-queue link mutations and the queue-visible READY/BLOCKED transitions in enqueue, dequeue, remove, state-change, block, and wake paths. `thread_wake()` now publishes the repaired syscall continuation and queue insertion under the same queue lock, preventing two CPUs from concurrently enqueueing the same blocked thread through that path.
+- `thread_terminate_process()` now holds the queue lock only while unlinking process-owned run-queue entries, and releases it before IPC waiter cancellation. This preserves the established lock order (IPC channel lock -> scheduler queue lock) and avoids taking a channel lock while holding the queue lock.
+- The lock is deliberately not held across address-space switching, context switching, IPC cancellation, page reclamation, or provider callbacks.
+- This is not a complete scheduler/registry/lifetime solution: the global thread registry remains unguarded; process termination still needs a two-phase waiter-detach protocol and object references; dequeue-to-run/current publication and thread stack reclamation still lack cross-CPU ownership guarantees. AP scheduling and thread migration remain disabled. Exact-head CI is required after the implementation phase is complete.
