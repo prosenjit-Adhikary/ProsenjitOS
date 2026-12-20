@@ -52,6 +52,12 @@ gcc -std=c11 -Wall -Wextra -Werror -DPROSENJIT_HOST_TEST -pthread \
     -o "$BUILD/ticket_lock_test"
 "$BUILD/ticket_lock_test"
 
+# Stress reference acquisition/release against atomic retirement sealing.
+gcc -std=c11 -Wall -Wextra -Werror -pthread \
+    -I"$ROOT/kernel/include" "$ROOT/tests/thread_lifetime_test.c" \
+    -o "$BUILD/thread_lifetime_test"
+"$BUILD/thread_lifetime_test"
+
 # Validate the bounded MADT CPU startup candidate list before AP bring-up is added.
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
     "$ROOT/kernel/cpu_topology.c" "$ROOT/tests/cpu_topology_test.c" \
