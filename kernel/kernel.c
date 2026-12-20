@@ -448,9 +448,9 @@ static void cpl3_bootstrap_user_thread_entry(void) {
      */
     __asm__ volatile ("cli" ::: "memory");
     static const char *const scheduler_argv[] = {
-        "/phase1-spawn", "scheduler-lifecycle"
+        "/dml-runtime-smoke", "session-lifecycle"
     };
-    static const char *const scheduler_envp[] = { "PROS_PHASE1=1" };
+    static const char *const scheduler_envp[] = { "PROS_DML_CPL3_SMOKE=1" };
     if (thread_init_kernel(&cpl3_spawn_reap_worker, 0xD102u,
             (uint64_t)(uintptr_t)cpl3_spawn_reap_worker_entry) != 0) {
         serial_write("ProsenjitOS: ERROR native CPL3 reap worker allocation failed\n");
@@ -480,7 +480,7 @@ static void cpl3_bootstrap_user_thread_entry(void) {
         serial_write("\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: VFS path-spawn rejection/snapshot/read/close-retry matrix passed\n");
+    serial_write("ProsenjitOS: DML smoke ELF admitted and staged through VFS PROCESS_SPAWN V2\n");
 
     /*
      * Queue a second finite CPL3 child while the parent bootstrap thread is
@@ -638,14 +638,14 @@ static void cpl3_spawn_reap_worker_entry(void) {
     serial_hex64((uint64_t)(int64_t)exit_code);
     serial_write("\n");
 
-    if (wait_rc != 0 || exit_code != 37 ||
+    if (wait_rc != 0 || exit_code != 0 ||
         process_lookup(cpl3_spawn_child_pid) != 0 ||
         cpl3_spawn_child->object.refcount != 0u ||
         cpl3_spawn_child->address_space.root != 0 ||
         cpl3_spawn_child_thread->state != PROS_THREAD_DEAD ||
         cpl3_spawn_child_thread->process != 0 ||
         cpl3_spawn_child_thread->kernel_stack_base != 0) {
-        serial_write("ProsenjitOS: ERROR scheduler-created CPL3 exit/wait/reap failed rc=");
+        serial_write("ProsenjitOS: ERROR DML CPL3 runtime exit/wait/reap failed rc=");
         serial_hex64((uint64_t)(int64_t)wait_rc);
         serial_write(" exit=");
         serial_hex64((uint64_t)(int64_t)exit_code);
@@ -653,6 +653,7 @@ static void cpl3_spawn_reap_worker_entry(void) {
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
+    serial_write("ProsenjitOS: DML CPL3 session runtime completed with exit status zero\n");
     if (vfs_spawn_path_scheduler_test_cleanup() != PROS_VFS_OK) {
         serial_write("ProsenjitOS: ERROR VFS path-spawn fixture mount/provider cleanup failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
