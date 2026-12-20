@@ -406,6 +406,9 @@ void thread_bootstrap(struct pros_thread *thread) {
     if (!thread || !thread->entry) for (;;) __asm__ volatile ("cli; hlt");
     ((void (*)(void))(uintptr_t)thread->entry)();
     thread->state = PROS_THREAD_DEAD;
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    if (cpu)
+        (void)thread_defer_cpu_reference_release(cpu, thread);
     (void)thread_set_current_local(0);
     (void)thread_activate_bootstrap_stack();
     for (;;) __asm__ volatile ("cli; hlt");
@@ -582,6 +585,7 @@ int thread_terminate_process(struct pros_process *process) {
     uint64_t registry_flags =
         pros_ticket_lock_acquire(&thread_registry_lock);
     int terminated_current = 0;
+    struct pros_thread *terminated_thread = 0;
 
     /* Remove process-owned threads from the run queue before clearing their
      * next/prev links. These fields are the run-queue links, so clearing them
@@ -607,8 +611,10 @@ int thread_terminate_process(struct pros_process *process) {
 
     for (struct pros_thread *thread = thread_registry; thread; thread = thread->registry_next) {
         if (thread->process != process || thread->state == PROS_THREAD_DEAD) continue;
-        if (thread == thread_current_local())
+        if (thread == thread_current_local()) {
             terminated_current = 1;
+            terminated_thread = thread;
+        }
         if (thread->wait_channel) {
             (void)ipc_channel_cancel_waiter((struct pros_ipc_channel *)thread->wait_channel, thread);
             thread->wait_channel = 0;
@@ -623,6 +629,9 @@ int thread_terminate_process(struct pros_process *process) {
 
     /* No dead process thread may remain visible as the current thread. */
     if (terminated_current) {
+        struct pros_cpu_local *cpu = kernel_cpu_current_local();
+        if (cpu && terminated_thread)
+            (void)thread_defer_cpu_reference_release(cpu, terminated_thread);
         (void)thread_set_current_local(0);
         /* The dead thread may be reaped after this transition. */
         (void)thread_activate_bootstrap_stack();
