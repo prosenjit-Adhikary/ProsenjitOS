@@ -475,9 +475,9 @@ uint64_t process_transfer_handle_move(struct pros_process *source,
 
 int process_set_current(struct pros_process *process) {
     /*
-     * CR3 and current_process form one local scheduler-visible state. Prevent
-     * a timer interrupt from observing the new CR3 with the old owner pointer.
-     * This is local IRQ exclusion, not an SMP lock.
+     * Publish residency before loading a new CR3, then retire the old
+     * residency only after the hardware switch succeeds. Destroy therefore
+     * cannot reclaim tables in the enter/switch or switch/leave windows.
      */
     uint64_t irq_flags = pros_irq_save_disable();
     struct pros_cpu_local *cpu = kernel_cpu_current_local();
@@ -486,13 +486,23 @@ int process_set_current(struct pros_process *process) {
         return -1;
     }
 
+    struct pros_process *old =
+        (struct pros_process *)(uintptr_t)cpu->current_process;
     struct pros_process *next = process_is_active(process) ? process : 0;
-    if (cpu->current_process == (uint64_t)(uintptr_t)next) {
+    if (old == next) {
         pros_irq_restore(irq_flags);
         return 0;
     }
+
     if (next) {
+        if (address_space_cpu_enter(&next->address_space,
+                                    cpu->logical_id) != 0) {
+            pros_irq_restore(irq_flags);
+            return -1;
+        }
         if (address_space_switch(&next->address_space) != 0) {
+            (void)address_space_cpu_leave(&next->address_space,
+                                          cpu->logical_id);
             pros_irq_restore(irq_flags);
             return -1;
         }
@@ -504,6 +514,10 @@ int process_set_current(struct pros_process *process) {
         }
         cpu->current_process = 0u;
     }
+
+    if (old)
+        (void)address_space_cpu_leave(&old->address_space, cpu->logical_id);
+
     pros_irq_restore(irq_flags);
     return 0;
 }
