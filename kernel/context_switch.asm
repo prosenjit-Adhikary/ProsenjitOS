@@ -6,7 +6,6 @@ global thread_context_switch
 global thread_start_trampoline
 extern thread_schedule_release_outgoing
 extern thread_schedule_release_exit
-extern thread_reference_put
 extern kernel_cpu_get_kernel_stack
 
 ; RDI = previous thread, RSI = next thread.
