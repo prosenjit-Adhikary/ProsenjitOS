@@ -526,6 +526,11 @@ static int thread_initialize(struct pros_thread *thread,
     thread->wait_channel = 0;
     thread->blocked_object = 0;
     thread->blocked_syscall = 0;
+    thread->quarantine_saved_state = PROS_THREAD_NEW;
+    thread->quarantine_saved_valid = 0;
+    thread->quarantine_reserved[0] = 0;
+    thread->quarantine_reserved[1] = 0;
+    thread->quarantine_reserved[2] = 0;
     thread->context.r15 = 0;
     thread->context.r14 = 0;
     thread->context.r13 = 0;
@@ -663,6 +668,7 @@ int thread_terminate_process(struct pros_process *process) {
         wait_channel = thread->wait_channel;
         thread->wait_channel = 0;
         thread->blocked_syscall = 0;
+        thread->quarantine_saved_valid = 0;
         thread->interrupt_frame = 0;
         thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
         thread->next = 0;
@@ -1370,6 +1376,144 @@ int thread_wake(struct pros_thread *thread) {
     int rc = thread_wake_impl(thread);
     pros_ticket_lock_release(&scheduler_queue_lock, flags);
     return rc;
+}
+
+/*
+ * Process quarantine and run-queue ownership are one scheduler transaction.
+ * Lock order: thread registry -> scheduler queue. IPC wake retry is performed
+ * after releasing scheduler_queue_lock, while registry membership still pins
+ * each thread; IPC itself follows channel -> scheduler queue.
+ */
+int thread_process_quarantine(struct pros_process *process, int enable) {
+    if (!process || (enable != 0 && enable != 1))
+        return -1;
+
+    uint64_t registry_flags =
+        pros_ticket_lock_acquire(&thread_registry_lock);
+    uint32_t process_state_value = process_state(process);
+    if (process_state_value != PROS_PROCESS_READY &&
+        process_state_value != PROS_PROCESS_RUNNING &&
+        process_state_value != PROS_PROCESS_BLOCKED) {
+        pros_ticket_lock_release(&thread_registry_lock, registry_flags);
+        return -1;
+    }
+
+    int quarantined = __atomic_load_n(&process->quarantined,
+                                      __ATOMIC_ACQUIRE) != 0;
+    if (enable && quarantined) {
+        pros_ticket_lock_release(&thread_registry_lock, registry_flags);
+        return 0;
+    }
+    if (!enable && !quarantined) {
+        pros_ticket_lock_release(&thread_registry_lock, registry_flags);
+        return -1;
+    }
+
+    uint64_t queue_flags =
+        pros_ticket_lock_acquire(&scheduler_queue_lock);
+    int result = 0;
+
+    if (enable) {
+        if (process_state_value == PROS_PROCESS_READY ||
+            process_state_value == PROS_PROCESS_RUNNING)
+            process->quarantine_previous_state =
+                (uint8_t)process_state_value + 1u;
+        else
+            process->quarantine_previous_state = 0u;
+
+        __atomic_store_n(&process->quarantined, 1u, __ATOMIC_RELEASE);
+        if (process_state_value == PROS_PROCESS_READY ||
+            process_state_value == PROS_PROCESS_RUNNING)
+            __atomic_store_n(&process->state, PROS_PROCESS_BLOCKED,
+                             __ATOMIC_RELEASE);
+
+        for (struct pros_thread *thread = thread_registry; thread;
+             thread = thread->registry_next) {
+            if (thread->process != process ||
+                thread->state == PROS_THREAD_DEAD ||
+                thread->quarantine_saved_valid)
+                continue;
+
+            uint32_t old_state = thread->state;
+            if (old_state != PROS_THREAD_READY &&
+                old_state != PROS_THREAD_RUNNING &&
+                old_state != PROS_THREAD_BLOCKED)
+                continue;
+
+            thread->quarantine_saved_state = old_state;
+            thread->quarantine_saved_valid = 1u;
+            if (old_state == PROS_THREAD_READY &&
+                thread_is_queued_locked(thread))
+                (void)thread_remove_queued_impl(thread);
+            if (old_state == PROS_THREAD_READY ||
+                old_state == PROS_THREAD_RUNNING)
+                __atomic_store_n(&thread->state, PROS_THREAD_BLOCKED,
+                                 __ATOMIC_RELEASE);
+        }
+    } else {
+        uint8_t previous_process_state = process->quarantine_previous_state;
+        process->quarantine_previous_state = 0u;
+        __atomic_store_n(&process->quarantined, 0u, __ATOMIC_RELEASE);
+        if (process_state_value == PROS_PROCESS_BLOCKED &&
+            previous_process_state != 0u)
+            __atomic_store_n(&process->state,
+                (uint32_t)previous_process_state - 1u, __ATOMIC_RELEASE);
+
+        struct pros_thread *current = thread_current_local();
+        for (struct pros_thread *thread = thread_registry; thread;
+             thread = thread->registry_next) {
+            if (thread->process != process ||
+                !thread->quarantine_saved_valid)
+                continue;
+
+            uint32_t saved_state = thread->quarantine_saved_state;
+            thread->quarantine_saved_valid = 0u;
+            thread->quarantine_saved_state = PROS_THREAD_NEW;
+
+            if (thread->state == PROS_THREAD_DEAD)
+                continue;
+
+            if (saved_state == PROS_THREAD_READY ||
+                saved_state == PROS_THREAD_RUNNING) {
+                if (thread == current && saved_state == PROS_THREAD_RUNNING) {
+                    __atomic_store_n(&thread->state, PROS_THREAD_RUNNING,
+                                     __ATOMIC_RELEASE);
+                } else if (thread->state == PROS_THREAD_BLOCKED &&
+                           thread->wait_channel == 0) {
+                    __atomic_store_n(&thread->state, PROS_THREAD_READY,
+                                     __ATOMIC_RELEASE);
+                    if (thread_enqueue_impl(thread) != 0) {
+                        __atomic_store_n(&thread->state, PROS_THREAD_BLOCKED,
+                                         __ATOMIC_RELEASE);
+                        result = -1;
+                    }
+                }
+            }
+        }
+    }
+
+    pros_ticket_lock_release(&scheduler_queue_lock, queue_flags);
+
+    /*
+     * A wake arriving during quarantine leaves the IPC waiter registered.
+     * Retry after clearing the process flag; channel->scheduler lock ordering
+     * is preserved and the registry lock pins each waiter during the retry.
+     */
+    if (!enable) {
+        for (struct pros_thread *thread = thread_registry; thread;
+             thread = thread->registry_next) {
+            if (thread->process == process &&
+                thread->state == PROS_THREAD_BLOCKED &&
+                thread->wait_channel != 0 &&
+                thread->blocked_syscall != 0) {
+                (void)ipc_channel_wake_one(
+                    (struct pros_ipc_channel *)thread->wait_channel);
+            }
+        }
+    }
+
+    pros_ticket_lock_release(&thread_registry_lock, registry_flags);
+    return result;
 }
 
 
