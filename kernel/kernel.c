@@ -905,6 +905,8 @@ static void apic_probe_boot_lapic(void)
                     (uint64_t)(uintptr_t)ist1_stack_top,
                     (uint64_t)(uintptr_t)ist2_stack_top,
                     (uint64_t)(uintptr_t)ist3_stack_top);
+                if (arch_rc == PROS_CPU_ARCH_OK)
+                    bsp->bootstrap_stack_top = bsp->kernel_stack_top;
             }
 
             /*
@@ -947,6 +949,8 @@ static void apic_probe_boot_lapic(void)
                     &boot_cpu_arch_states[cpu_index], cpu,
                     stack_tops[0], stack_tops[1],
                     stack_tops[2], stack_tops[3]);
+                if (arch_rc == PROS_CPU_ARCH_OK)
+                    cpu->bootstrap_stack_top = cpu->kernel_stack_top;
             }
 
             /*
