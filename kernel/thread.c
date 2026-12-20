@@ -168,6 +168,16 @@ void thread_schedule_release_outgoing(void) {
         (void)thread_reference_put((struct pros_thread *)(uintptr_t)value);
 }
 
+/* Used only after an explicit switch to the per-CPU bootstrap stack. */
+void thread_schedule_release_pending(void) {
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    if (!cpu) return;
+    uint64_t value = __atomic_exchange_n(&cpu->pending_thread_release, 0u,
+                                         __ATOMIC_ACQ_REL);
+    if (value)
+        (void)thread_reference_put((struct pros_thread *)(uintptr_t)value);
+}
+
 extern char stack_top[];
 
 #define PROS_THREAD_STACK_ARENA_BASE 0xFFFF800800000000ULL
