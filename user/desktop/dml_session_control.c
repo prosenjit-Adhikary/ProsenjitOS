@@ -79,7 +79,12 @@ int pros_dml_session_control_poll_with_transport(
     result = invoke(PROS_DML_SYS_IPC_SEND, control_send_handle,
         (uint64_t)(uintptr_t)&message, (uint64_t)sizeof(message), 0u,
         invoke_context);
-    if (syscall_error(result))
+    /*
+     * IPC_SEND is a status-returning syscall: only the documented zero
+     * success value confirms delivery. Do not treat an unexpected positive
+     * byte/count result as an ACK accepted by the kernel.
+     */
+    if (syscall_error(result) || result != PROSENJIT_SYSCALL_OK)
         return -4;
     state->ack_sent = 1u;
     return 1;
