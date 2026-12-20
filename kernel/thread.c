@@ -1106,13 +1106,18 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
             uint64_t queue_flags =
                 pros_ticket_lock_acquire(&scheduler_queue_lock);
             void *wait_channel = prev->wait_channel;
+            struct pros_object *blocked_object = prev->blocked_object;
             prev->wait_channel = 0;
             prev->blocked_syscall = 0;
             prev->interrupt_frame = 0;
             prev->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
             prev->state = PROS_THREAD_DEAD;
             pros_ticket_lock_release(&scheduler_queue_lock, queue_flags);
-            if (wait_channel)
+            if (blocked_object &&
+                blocked_object->type == PROS_OBJECT_IPC)
+                (void)ipc_channel_cancel_waiter(
+                    (struct pros_ipc_channel *)blocked_object, prev);
+            else if (wait_channel)
                 (void)ipc_channel_cancel_waiter(
                     (struct pros_ipc_channel *)wait_channel, prev);
             (void)thread_defer_cpu_reference_release(cpu, prev);
@@ -1126,6 +1131,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         uint64_t queue_flags =
             pros_ticket_lock_acquire(&scheduler_queue_lock);
         int capture_ok = prev->state != PROS_THREAD_DEAD;
+        struct pros_object *blocked_object = prev->blocked_object;
         if (capture_ok) {
             prev->interrupt_frame = thread_capture_interrupt_frame(
                 prev, current_frame, frame_kind);
@@ -1141,6 +1147,13 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         pros_ticket_lock_release(&scheduler_queue_lock, queue_flags);
 
         if (!capture_ok || prev_state == PROS_THREAD_DEAD) {
+            if (blocked_object &&
+                blocked_object->type == PROS_OBJECT_IPC)
+                (void)ipc_channel_cancel_waiter(
+                    (struct pros_ipc_channel *)blocked_object, prev);
+            else if (wait_channel)
+                (void)ipc_channel_cancel_waiter(
+                    (struct pros_ipc_channel *)wait_channel, prev);
             (void)thread_defer_cpu_reference_release(cpu, prev);
             cpu->current_thread = 0u;
             (void)thread_activate_bootstrap_stack();
