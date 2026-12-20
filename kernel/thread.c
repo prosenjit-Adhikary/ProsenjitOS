@@ -13,9 +13,9 @@ static struct pros_thread *runq_head;
 static struct pros_thread *runq_tail;
 static struct pros_thread *thread_registry;
 
-/* Protects registry links and registry membership transitions only. It does
- * not pin objects after a lookup; CPU ownership/reference reclamation remains
- * a separate prerequisite before AP scheduling can be enabled. */
+/* Protects registry links and membership transitions only. Lock order is
+ * registry -> scheduler queue; IPC paths use channel -> scheduler queue and
+ * must never acquire the registry lock. This does not pin looked-up objects. */
 static struct pros_ticket_lock thread_registry_lock =
     PROS_TICKET_LOCK_INITIALIZER;
 
@@ -326,7 +326,8 @@ static int thread_manager_init_impl(void) {
     pros_ticket_lock_release(&thread_registry_lock, registry_flags);
     for (uint32_t i = 0; i < (PROS_THREAD_STACK_SLOT_COUNT + 63u) / 64u; ++i)
         thread_stack_slots[i] = 0u;
-    return 0;}
+    return 0;
+}
 
 int thread_manager_init(void) {
     uint64_t irq_flags = pros_irq_save_disable();
@@ -585,7 +586,8 @@ int thread_reap_process(struct pros_process *process) {
     int rc = thread_reap_process_impl(process);
     pros_ticket_lock_release(&thread_registry_lock, registry_flags);
     pros_irq_restore(irq_flags);
-    return rc;}
+    return rc;
+}
 
 static int thread_reap_kernel_impl(struct pros_thread *thread) {
     if (!thread || thread->owner_kind != PROS_THREAD_OWNER_KERNEL ||
@@ -623,7 +625,8 @@ int thread_reap_kernel(struct pros_thread *thread) {
     int rc = thread_reap_kernel_impl(thread);
     pros_ticket_lock_release(&thread_registry_lock, registry_flags);
     pros_irq_restore(irq_flags);
-    return rc;}
+    return rc;
+}
 
 
 static int thread_set_state_impl(struct pros_thread *thread, uint32_t state) {
