@@ -21,6 +21,8 @@ struct pros_owned_page;
 struct pros_address_space {
     uint64_t *root;
     struct pros_owned_page *owned_pages;
+    /* One bit per logical CPU; protected by lock. */
+    uint64_t active_cpu_mask;
     struct pros_ticket_lock lock;
 };
 
@@ -37,6 +39,10 @@ int address_space_unmap_user_page(struct pros_address_space *space,
                                   uint64_t virtual_address,
                                   uint64_t *physical_address_out);
 int address_space_destroy(struct pros_address_space *space);
+int address_space_cpu_enter(struct pros_address_space *space,
+                             uint32_t logical_cpu_id);
+int address_space_cpu_leave(struct pros_address_space *space,
+                             uint32_t logical_cpu_id);
 int address_space_switch(struct pros_address_space *space);
 int address_space_translate_user(const struct pros_address_space *space,
                                  uint64_t virtual_address,
