@@ -99,6 +99,9 @@ struct boot_elf_phdr {
     uint64_t offset, vaddr, paddr, filesz, memsz, align;
 } __attribute__((packed));
 
+/* Build-time embedded, statically validated DML userspace ET_EXEC fixture. */
+extern const uint8_t _binary_dml_runtime_smoke_elf_start[];
+extern const uint8_t _binary_dml_runtime_smoke_elf_end[];
 static uint8_t cpl3_spawn_elf[BOOT_ELF_IMAGE_CAP] __attribute__((aligned(16)));
 static uint64_t cpl3_spawn_elf_size;
 static struct pros_process *cpl3_spawn_parent;
@@ -2884,22 +2887,39 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     for (uint64_t i = 0; i < user_text_size; ++i)
         boot_user_elf[boot_elf_offset + i] = ((const uint8_t *)(uintptr_t)user_text_start)[i];
 
-    /* Build a second ELF view whose entry is the finite process-exit test. */
-    uint64_t spawn_entry_address =
-        (uint64_t)(uintptr_t)user_spawn_lifecycle_test_entry;
-    if (spawn_entry_address < user_text_start ||
-        spawn_entry_address - user_text_start >= user_text_size ||
-        boot_elf_offset + user_text_size > sizeof(cpl3_spawn_elf)) {
-        serial_write("ProsenjitOS: ERROR native spawn ELF entry/layout invalid\n");
-        for (;;) __asm__ volatile ("cli; hlt");
+    /*
+     * Use the real DML userspace ET_EXEC artifact for the VFS-backed CPL3
+     * scheduler test. Its bytes are embedded by build.sh from the same
+     * artifact validated by test_dml_user_elf.sh; do not synthesize or patch
+     * an alternate entry point here.
+     */
+    {
+        uintptr_t dml_image_start =
+            (uintptr_t)_binary_dml_runtime_smoke_elf_start;
+        uintptr_t dml_image_end =
+            (uintptr_t)_binary_dml_runtime_smoke_elf_end;
+        if (dml_image_end <= dml_image_start ||
+            dml_image_end - dml_image_start > sizeof(cpl3_spawn_elf)) {
+            serial_write("ProsenjitOS: ERROR embedded DML smoke ELF size/layout invalid\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        cpl3_spawn_elf_size = (uint64_t)(dml_image_end - dml_image_start);
+        for (uint64_t i = 0u; i < cpl3_spawn_elf_size; ++i)
+            cpl3_spawn_elf[i] = _binary_dml_runtime_smoke_elf_start[i];
+        struct boot_elf_header *dml_header =
+            (struct boot_elf_header *)(uintptr_t)cpl3_spawn_elf;
+        if (dml_header->ident[0] != 0x7Fu ||
+            dml_header->ident[1] != 'E' ||
+            dml_header->ident[2] != 'L' ||
+            dml_header->ident[3] != 'F' ||
+            dml_header->ident[4] != 2u ||
+            dml_header->ident[5] != 1u ||
+            dml_header->type != 2u || dml_header->machine != 62u ||
+            dml_header->entry < PROSENJIT_USER_CODE_VA) {
+            serial_write("ProsenjitOS: ERROR embedded DML smoke ELF header/entry invalid\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
     }
-    cpl3_spawn_elf_size = boot_elf_offset + user_text_size;
-    for (uint64_t i = 0; i < cpl3_spawn_elf_size; ++i)
-        cpl3_spawn_elf[i] = boot_user_elf[i];
-    struct boot_elf_header *spawn_header =
-        (struct boot_elf_header *)(uintptr_t)cpl3_spawn_elf;
-    spawn_header->entry = PROSENJIT_USER_CODE_VA +
-                          (spawn_entry_address - user_text_start);
     cpl3_spawn_child_pid = 0u;
 
     struct pros_elf_load_result elf_result;
