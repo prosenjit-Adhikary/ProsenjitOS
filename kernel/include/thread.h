@@ -66,6 +66,10 @@ struct pros_thread {
     /* Retained IPC object owned while this thread is registered as a waiter. */
     struct pros_object *blocked_object;
     uint64_t blocked_syscall;
+    /* State held while the owning process is security-quarantined. */
+    uint32_t quarantine_saved_state;
+    uint8_t quarantine_saved_valid;
+    uint8_t quarantine_reserved[3];
     struct pros_thread *next;
     struct pros_thread *prev;
     struct pros_thread *registry_next;
@@ -113,6 +117,8 @@ int thread_schedule_preempt(void);
 void thread_schedule_release_outgoing(void);
 int thread_block(void *wait_channel);
 int thread_wake(struct pros_thread *thread);
+/* Atomically quarantine/restore process threads and their run-queue ownership. */
+int thread_process_quarantine(struct pros_process *process, int enable);
 int thread_has_runnable(void);
 
 /* Read-only scheduler population counters for observability. */
