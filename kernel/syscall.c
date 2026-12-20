@@ -445,14 +445,13 @@ ipc_receive_retry: ;
 
 /*
  * A security quarantine is a scheduling decision, not merely an EPERM result.
- * Convert every ordinary syscall return from a quarantined current process
- * into the scheduler's internal block request.  The interrupt entry then
- * captures the live CPL3 frame and hands off; it must never IRETQ to this
- * process.  Preserve INTERNAL_EXIT only for non-quarantined processes.
+ * Only a real CPL3-origin syscall may request the interrupt scheduler handoff.
+ * In-kernel callers use synthetic frames and must retain normal dispatcher
+ * semantics; a missing frame must never manufacture a scheduler sentinel.
  */
 void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame) {
     syscall_dispatch_impl(registers, cpu_frame);
-    if (!registers)
+    if (!registers || !cpu_frame || (cpu_frame[1] & 3u) != 3u)
         return;
 
     struct pros_process *process = process_current();
