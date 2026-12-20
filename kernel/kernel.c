@@ -3373,8 +3373,16 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         scheduler_failure_stage = 12u;
     else if (thread_schedule() != 0)
         scheduler_failure_stage = 13u;
-    else if (thread_current() != &worker_thread)
-        scheduler_failure_stage = 14u;
+    else {
+        /*
+         * This self-test invokes the scheduler directly rather than entering
+         * the assembly context-switch path. Model the assembly's post-stack-
+         * switch release hook while still executing on the bootstrap stack.
+         */
+        thread_schedule_release_outgoing();
+        if (thread_current() != &worker_thread)
+            scheduler_failure_stage = 14u;
+    }
     else if (thread_state(&worker_thread) != PROS_THREAD_RUNNING)
         scheduler_failure_stage = 15u;
     else if (kernel_cpu_get_kernel_stack() !=
@@ -3383,8 +3391,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         scheduler_failure_stage = 16u;
     else if (thread_schedule() != 0)
         scheduler_failure_stage = 17u;
-    else if (thread_current() != &init_thread)
-        scheduler_failure_stage = 18u;
+    else {
+        thread_schedule_release_outgoing();
+        if (thread_current() != &init_thread)
+            scheduler_failure_stage = 18u;
+    }
     else if (thread_state(&init_thread) != PROS_THREAD_RUNNING)
         scheduler_failure_stage = 19u;
     else if (kernel_cpu_get_kernel_stack() !=
