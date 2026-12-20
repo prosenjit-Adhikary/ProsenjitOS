@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stdatomic.h>
 #include "../../include/abi/capability.h"
+#include "ticket_lock.h"
 
 #define PROSENJIT_HANDLE_INVALID 0ULL
 #define PROSENJIT_HANDLE_MAX 256u
@@ -31,6 +32,7 @@ struct pros_handle_entry {
 };
 
 struct pros_handle_table {
+    struct pros_ticket_lock lock;
     struct pros_handle_entry entries[PROSENJIT_HANDLE_MAX];
 };
 
@@ -42,6 +44,11 @@ void handle_table_init(struct pros_handle_table *table);
 uint64_t handle_alloc(struct pros_handle_table *table,
                       struct pros_object *object,
                       uint64_t rights);
+/* Atomically validate, retain and return an object reference. */
+struct pros_object *handle_acquire(struct pros_handle_table *table,
+                                   uint64_t handle,
+                                   uint64_t required_rights,
+                                   uint16_t expected_type);
 int handle_check(const struct pros_handle_table *table,
                  uint64_t handle,
                  uint64_t required_rights,
