@@ -3734,6 +3734,69 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("ProsenjitOS: IPC queued-message waiter race regression passed\n");
 
     /*
+     * Exact-waiter regression: with two receivers registered on one channel,
+     * waking the second waiter must not consume the first waiter's slot or
+     * transition the first thread. Teardown then verifies the remaining
+     * waiter reference is cancelled and both thread objects can be reaped.
+     */
+    {
+        struct pros_process multi_wait_process;
+        struct pros_thread first_waiter;
+        struct pros_thread second_waiter;
+        struct pros_ipc_channel multi_wait_channel;
+        const uint8_t queued[] = { 'M', 'U', 'L', 'T', 'I' };
+        if (process_create(&init_process, &multi_wait_process, 0x4D574149u,
+                           PROS_SECURITY_LIMITED) != 0 ||
+            ipc_channel_init(&multi_wait_channel) != PROSENJIT_IPC_OK ||
+            ipc_channel_send(&multi_wait_channel, queued, sizeof(queued)) !=
+                PROSENJIT_IPC_OK ||
+            thread_init(&first_waiter, &multi_wait_process, 0x4D5701u,
+                        (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0 ||
+            thread_init(&second_waiter, &multi_wait_process, 0x4D5702u,
+                        (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0 ||
+            thread_set_state(&first_waiter, PROS_THREAD_BLOCKED) != 0 ||
+            thread_set_state(&second_waiter, PROS_THREAD_BLOCKED) != 0 ||
+            thread_reference_get(&first_waiter) != 0 ||
+            thread_reference_get(&second_waiter) != 0) {
+            serial_write("ProsenjitOS: ERROR multi-waiter IPC setup failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        first_waiter.wait_channel = &multi_wait_channel;
+        second_waiter.wait_channel = &multi_wait_channel;
+        multi_wait_channel.waiters[0] = &first_waiter;
+        multi_wait_channel.waiters[1] = &second_waiter;
+        multi_wait_channel.waiter_count = 2u;
+
+        if (ipc_channel_wake_thread(&multi_wait_channel, &second_waiter) !=
+                PROSENJIT_IPC_OK ||
+            thread_state(&first_waiter) != PROS_THREAD_BLOCKED ||
+            first_waiter.wait_channel != &multi_wait_channel ||
+            thread_state(&second_waiter) != PROS_THREAD_READY ||
+            second_waiter.wait_channel != 0 ||
+            multi_wait_channel.waiter_count != 1u ||
+            multi_wait_channel.waiters[0] != &first_waiter ||
+            multi_wait_channel.waiters[1] != 0 ||
+            thread_reference_count(&first_waiter) != 2u ||
+            thread_reference_count(&second_waiter) != 2u) {
+            serial_write("ProsenjitOS: ERROR exact IPC waiter wake isolation failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        if (process_exit(&multi_wait_process, 23) != 0 ||
+            multi_wait_channel.waiter_count != 0u ||
+            multi_wait_channel.waiters[0] != 0 ||
+            thread_state(&first_waiter) != PROS_THREAD_DEAD ||
+            thread_state(&second_waiter) != PROS_THREAD_DEAD ||
+            process_wait(&init_process, multi_wait_process.pid, &waited_exit) != 0 ||
+            waited_exit != 23 ||
+            first_waiter.kernel_stack_base != 0 ||
+            second_waiter.kernel_stack_base != 0) {
+            serial_write("ProsenjitOS: ERROR multi-waiter IPC teardown failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    serial_write("ProsenjitOS: exact multi-waiter IPC wake isolation regression passed\n");
+
+    /*
      * Cancellation removes only the channel registration. The scheduler still
      * owns the blocked thread transition, so an explicit wake must remain
      * possible and must clear the wait metadata exactly once.
