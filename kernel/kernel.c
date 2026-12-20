@@ -3695,6 +3695,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR IPC early-wakeup frame/queue validation failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    /*
+     * This test calls the interrupt scheduler directly on the bootstrap test
+     * stack. Model the assembly handoff to the selected worker stack before
+     * asking the scheduler to switch back to the receiver.
+     */
+    thread_schedule_release_outgoing();
     if (thread_schedule() != 0) {
         serial_write("ProsenjitOS: ERROR IPC early-wakeup retry schedule call failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
@@ -3704,6 +3710,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR IPC early-wakeup retry did not restore receiver\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    /* Model the second stack handoff as well; execution remains on test stack. */
+    thread_schedule_release_outgoing();
     serial_write("ProsenjitOS: IPC wait-queue block/wakeup test passed\n");
     serial_write("ProsenjitOS: IPC early-wakeup stale-frame retry regression passed\n");
 
