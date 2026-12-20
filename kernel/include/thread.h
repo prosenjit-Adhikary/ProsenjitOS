@@ -71,6 +71,13 @@ struct pros_thread {
     uint64_t kernel_stack_size;
     uint64_t kernel_stack_pages[4];
     uint32_t kernel_stack_slot;
+    /*
+     * Lifetime word: bit 63 seals the object against new references; the
+     * low 32 bits count references. One reference belongs to the creator/
+     * owning process until final reap. External users (for example IPC
+     * waiter slots) must acquire/release references through the API below.
+     */
+    volatile uint64_t lifetime;
 };
 
 #define PROS_THREAD_KERNEL_STACK_SIZE 16384u
@@ -83,6 +90,10 @@ int thread_init_kernel(struct pros_thread *thread, uint64_t tid, uint64_t entry)
 /* Validate kernel-thread ownership, queue admission, and stack cleanup. */
 int thread_kernel_selftest(void);
 int thread_set_state(struct pros_thread *thread, uint32_t state);
+/* External lifetime references; get fails once final reap seals the object. */
+int thread_reference_get(struct pros_thread *thread);
+int thread_reference_put(struct pros_thread *thread);
+uint32_t thread_reference_count(const struct pros_thread *thread);
 int thread_process_is_current(const struct pros_process *process);
 int thread_process_has_live(const struct pros_process *process);
 int thread_process_reapable(const struct pros_process *process);
