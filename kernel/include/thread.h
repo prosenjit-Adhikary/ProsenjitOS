@@ -63,6 +63,8 @@ struct pros_thread {
     struct pros_interrupt_frame user_interrupt_frame_storage;
     uint32_t interrupt_frame_kind;
     void *wait_channel;
+    /* Retained IPC object owned while this thread is registered as a waiter. */
+    struct pros_object *blocked_object;
     uint64_t blocked_syscall;
     struct pros_thread *next;
     struct pros_thread *prev;
