@@ -3525,6 +3525,59 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     thread_schedule_release_outgoing();
     serial_write("ProsenjitOS: blocked/quarantined process scheduler regression passed\n");
 
+    /*
+     * A quarantine-clear queue admission can fail transiently (for example,
+     * a stale linkage guard). The original process state and this thread's
+     * saved runnable state must survive so a later clear can finish restore.
+     */
+    {
+        struct pros_process retry_owner;
+        struct pros_thread retry_thread;
+        if (process_create(&init_process, &retry_owner, 0xB102u,
+                           PROS_SECURITY_LIMITED) != 0 ||
+            thread_init(&retry_thread, &retry_owner, 0xB102u,
+                        (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0 ||
+            thread_set_state(&retry_thread, PROS_THREAD_READY) != 0 ||
+            thread_enqueue(&retry_thread) != 0 ||
+            thread_process_quarantine(&retry_owner, 1) != 0 ||
+            retry_owner.quarantined == 0u ||
+            retry_thread.state != PROS_THREAD_BLOCKED ||
+            retry_thread.quarantine_saved_valid == 0u) {
+            serial_write("ProsenjitOS: ERROR quarantine restore-retry setup failed\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+
+        /* Force only the run-queue linkage precondition to fail once. */
+        retry_thread.next = &init_thread;
+        int first_clear = thread_process_quarantine(&retry_owner, 0);
+        if (first_clear == 0 || retry_owner.quarantined != 0u ||
+            retry_owner.state != PROS_PROCESS_READY ||
+            retry_owner.quarantine_previous_state !=
+                (PROS_PROCESS_READY + 1u) ||
+            retry_thread.state != PROS_THREAD_BLOCKED ||
+            retry_thread.quarantine_saved_valid == 0u) {
+            serial_write("ProsenjitOS: ERROR quarantine restore failure was not retained\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+
+        retry_thread.next = 0;
+        if (thread_process_quarantine(&retry_owner, 0) != 0 ||
+            retry_owner.quarantined != 0u ||
+            retry_owner.quarantine_previous_state != 0u ||
+            retry_thread.state != PROS_THREAD_READY ||
+            retry_thread.quarantine_saved_valid != 0u ||
+            process_exit(&retry_owner, 24) != 0 ||
+            process_wait(&init_process, retry_owner.pid, &waited_exit) != 0 ||
+            waited_exit != 24 ||
+            retry_thread.state != PROS_THREAD_DEAD ||
+            retry_thread.kernel_stack_base != 0) {
+            serial_write("ProsenjitOS: ERROR quarantine restore retry regression failed\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    serial_write("ProsenjitOS: quarantine partial-restore retry regression passed\\n");
+
+
     /* Process exit must terminate its threads and remove them from the run queue. */
     struct pros_process thread_lifecycle_process;
     struct pros_thread thread_lifecycle;
