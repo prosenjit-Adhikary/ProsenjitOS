@@ -14,6 +14,15 @@ static struct pros_thread *runq_tail;
 static struct pros_thread *thread_registry;
 
 /*
+ * Serializes run-queue links and READY/BLOCKED publication across CPUs.
+ * Lock order is IPC channel lock -> scheduler queue lock. Scheduler code
+ * must release this lock before calling IPC cancellation or switching CR3.
+ * This lock does not pin thread objects or protect the global registry.
+ */
+static struct pros_ticket_lock scheduler_queue_lock =
+    PROS_TICKET_LOCK_INITIALIZER;
+
+/*
  * The current execution owner is CPU-local. The global run queue and thread
  * registry remain BSP-only until separately guarded. Stack-slot reservation
  * is independently serialized because allocation/release may run concurrently
@@ -200,9 +209,16 @@ static void thread_restore_kernel_stack(const struct pros_thread *thread) {
     (void)thread_activate_bootstrap_stack();
 }
 
-/* Queue membership and thread state must change as one scheduler operation. */
-static int thread_is_queued(const struct pros_thread *thread) {
+/* Caller holds scheduler_queue_lock. */
+static int thread_is_queued_locked(const struct pros_thread *thread) {
     return thread && (thread == runq_head || thread->next || thread->prev);
+}
+
+static int thread_is_queued(const struct pros_thread *thread) {
+    uint64_t flags = pros_ticket_lock_acquire(&scheduler_queue_lock);
+    int queued = thread_is_queued_locked(thread);
+    pros_ticket_lock_release(&scheduler_queue_lock, flags);
+    return queued;
 }
 
 /* Unlink a specific queued thread without disturbing other runnable entries. */
@@ -221,9 +237,9 @@ static int thread_remove_queued_impl(struct pros_thread *thread) {
     return 0;
 }
 static int thread_remove_queued(struct pros_thread *thread) {
-    uint64_t irq_flags = pros_irq_save_disable();
+    uint64_t flags = pros_ticket_lock_acquire(&scheduler_queue_lock);
     int rc = thread_remove_queued_impl(thread);
-    pros_irq_restore(irq_flags);
+    pros_ticket_lock_release(&scheduler_queue_lock, flags);
     return rc;
 }
 
@@ -428,6 +444,8 @@ int thread_terminate_process(struct pros_process *process) {
     /* Remove process-owned threads from the run queue before clearing their
      * next/prev links. These fields are the run-queue links, so clearing them
      * first can truncate traversal of unrelated runnable threads. */
+    uint64_t queue_flags =
+        pros_ticket_lock_acquire(&scheduler_queue_lock);
     struct pros_thread *prev = 0;
     struct pros_thread *it = runq_head;
     while (it) {
@@ -442,6 +460,7 @@ int thread_terminate_process(struct pros_process *process) {
         }
         it = next;
     }
+    pros_ticket_lock_release(&scheduler_queue_lock, queue_flags);
 
     for (struct pros_thread *thread = thread_registry; thread; thread = thread->registry_next) {
         if (thread->process != process || thread->state == PROS_THREAD_DEAD) continue;
@@ -568,15 +587,15 @@ static int thread_set_state_impl(struct pros_thread *thread, uint32_t state) {
         return -1;
     /* A queued thread cannot become BLOCKED/DEAD behind the run queue's back.
      * Callers must use the scheduler/wait/termination paths to unlink it first. */
-    if (state != thread->state && thread_is_queued(thread))
+    if (state != thread->state && thread_is_queued_locked(thread))
         return -1;
     thread->state = state;
     return 0;
 }
 int thread_set_state(struct pros_thread *thread, uint32_t state) {
-    uint64_t irq_flags = pros_irq_save_disable();
+    uint64_t flags = pros_ticket_lock_acquire(&scheduler_queue_lock);
     int rc = thread_set_state_impl(thread, state);
-    pros_irq_restore(irq_flags);
+    pros_ticket_lock_release(&scheduler_queue_lock, flags);
     return rc;
 }
 
@@ -602,9 +621,9 @@ static int thread_enqueue_impl(struct pros_thread *thread) {
     return 0;
 }
 int thread_enqueue(struct pros_thread *thread) {
-    uint64_t irq_flags = pros_irq_save_disable();
+    uint64_t flags = pros_ticket_lock_acquire(&scheduler_queue_lock);
     int rc = thread_enqueue_impl(thread);
-    pros_irq_restore(irq_flags);
+    pros_ticket_lock_release(&scheduler_queue_lock, flags);
     return rc;
 }
 
@@ -620,9 +639,9 @@ static struct pros_thread * thread_dequeue_impl(void) {
     return thread;
 }
 struct pros_thread * thread_dequeue(void) {
-    uint64_t irq_flags = pros_irq_save_disable();
-    struct pros_thread * rc = thread_dequeue_impl();
-    pros_irq_restore(irq_flags);
+    uint64_t flags = pros_ticket_lock_acquire(&scheduler_queue_lock);
+    struct pros_thread *rc = thread_dequeue_impl();
+    pros_ticket_lock_release(&scheduler_queue_lock, flags);
     return rc;
 }
 
@@ -942,16 +961,17 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
 
 static int thread_block_impl(void *wait_channel) {
     struct pros_thread *current = thread_current_local();
-    if (!current || !wait_channel || current->state != PROS_THREAD_RUNNING)
+    if (!current || !wait_channel || current->state != PROS_THREAD_RUNNING ||
+        thread_is_queued_locked(current))
         return -1;
     current->wait_channel = wait_channel;
     current->state = PROS_THREAD_BLOCKED;
     return 0;
 }
 int thread_block(void *wait_channel) {
-    uint64_t irq_flags = pros_irq_save_disable();
+    uint64_t flags = pros_ticket_lock_acquire(&scheduler_queue_lock);
     int rc = thread_block_impl(wait_channel);
-    pros_irq_restore(irq_flags);
+    pros_ticket_lock_release(&scheduler_queue_lock, flags);
     return rc;
 }
 
@@ -998,9 +1018,9 @@ static int thread_wake_impl(struct pros_thread *thread) {
     return 0;
 }
 int thread_wake(struct pros_thread *thread) {
-    uint64_t irq_flags = pros_irq_save_disable();
+    uint64_t flags = pros_ticket_lock_acquire(&scheduler_queue_lock);
     int rc = thread_wake_impl(thread);
-    pros_irq_restore(irq_flags);
+    pros_ticket_lock_release(&scheduler_queue_lock, flags);
     return rc;
 }
 
