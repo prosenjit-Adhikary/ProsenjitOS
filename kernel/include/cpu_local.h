@@ -42,6 +42,8 @@ struct pros_cpu_local {
     uint32_t reserved3;
     uint64_t current_thread;
     uint64_t current_process;
+    /* Thread whose CPU execution reference is released after stack switch. */
+    uint64_t pending_thread_release;
     /* Prepared private GDT/TSS storage; zero until architecture preparation. */
     uint64_t arch_state;
     /* Fault-fixup state is private to this CPU; assembly receives these
