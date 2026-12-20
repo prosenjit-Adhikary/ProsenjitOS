@@ -231,7 +231,9 @@ parked with no successor keeps its CPU reference until the CPU has moved to
 its per-CPU bootstrap/incoming stack. Interrupt-return paths retire the prior
 owner at the next interrupt entry on the incoming thread's stack; an exiting
 kernel thread explicitly switches to its per-CPU bootstrap stack before
-dropping its own and any older deferred references. Final process/kernel reaping
+dropping its own and any older deferred references. The CPL3 process-exit
+trampoline also switches to the per-CPU bootstrap stack before releasing the
+terminated syscall thread's deferred CPU reference. Final process/kernel reaping
 requires the sole creator reference, atomically seals the object, and then
 proceeds with reclamation. The kernel-thread self-test checks queue-reference
 transfer and that an outstanding external reference prevents final reap.
