@@ -1518,8 +1518,8 @@ int thread_process_quarantine(struct pros_process *process, int enable) {
             if (thread->process == process &&
                 thread->state == PROS_THREAD_BLOCKED &&
                 thread->wait_channel != 0) {
-                (void)ipc_channel_wake_one(
-                    (struct pros_ipc_channel *)thread->wait_channel);
+                (void)ipc_channel_wake_thread(
+                    (struct pros_ipc_channel *)thread->wait_channel, thread);
             }
         }
     }
