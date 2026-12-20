@@ -2815,7 +2815,10 @@ void exception_dispatch(uint64_t *frame) {
 }
 
 void user_mode_test_complete(void) {
-    if (__atomic_load_n(&ipc_runtime_sender_sent, __ATOMIC_ACQUIRE) != 1u ||
+    if (!ipc_runtime_receiver_thread ||
+        thread_current() != ipc_runtime_receiver_thread ||
+        thread_state(ipc_runtime_receiver_thread) != PROS_THREAD_RUNNING ||
+        __atomic_load_n(&ipc_runtime_sender_sent, __ATOMIC_ACQUIRE) != 1u ||
         !ipc_runtime_sender_channel ||
         ipc_channel_count(ipc_runtime_sender_channel) != 0u ||
         ipc_runtime_sender_channel->waiter_count != 0u ||
