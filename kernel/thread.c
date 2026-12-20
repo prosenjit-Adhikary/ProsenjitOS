@@ -180,14 +180,22 @@ void thread_schedule_release_outgoing(void) {
         (void)thread_reference_put((struct pros_thread *)(uintptr_t)value);
 }
 
-/* Used only after an explicit switch to the per-CPU bootstrap stack. */
-void thread_schedule_release_pending(void) {
+/*
+ * Called only after switching to the per-CPU bootstrap stack. A process exit
+ * may already have placed this same current thread in the deferred slot, so
+ * release the pending marker and current CPU owner exactly once.
+ */
+void thread_schedule_release_exit(struct pros_thread *thread) {
     struct pros_cpu_local *cpu = kernel_cpu_current_local();
-    if (!cpu) return;
-    uint64_t value = __atomic_exchange_n(&cpu->pending_thread_release, 0u,
-                                         __ATOMIC_ACQ_REL);
-    if (value)
-        (void)thread_reference_put((struct pros_thread *)(uintptr_t)value);
+    uint64_t pending = cpu
+        ? __atomic_exchange_n(&cpu->pending_thread_release, 0u,
+                              __ATOMIC_ACQ_REL)
+        : 0u;
+    if (pending && pending != (uint64_t)(uintptr_t)thread)
+        (void)thread_reference_put(
+            (struct pros_thread *)(uintptr_t)pending);
+    if (thread)
+        (void)thread_reference_put(thread);
 }
 
 extern char stack_top[];
