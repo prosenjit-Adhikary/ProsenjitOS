@@ -70,6 +70,10 @@ static volatile uint16_t *const VGA = (uint16_t *)VGA_ADDRESS;
 
 static struct pros_interrupt_frame scheduler_init_frame;
 static struct pros_interrupt_frame scheduler_worker_frame;
+/* Real CPL3 IPC runtime-test sender; channel storage remains owned by kernel_main. */
+static struct pros_thread ipc_runtime_sender_thread;
+static struct pros_ipc_channel *ipc_runtime_sender_channel;
+static volatile uint32_t ipc_runtime_sender_sent;
 
 static volatile uint64_t scheduler_test_init_progress;
 static volatile uint64_t scheduler_test_worker_progress;
@@ -263,6 +267,18 @@ static void serial_write(const char *text) {
         if (text[i] == '\n') serial_putc('\r');
         serial_putc(text[i]);
     }
+}
+
+static void ipc_runtime_sender_entry(void) {
+    static const uint8_t payload[3] = { 'I', 'P', 'C' };
+    struct pros_ipc_channel *channel = ipc_runtime_sender_channel;
+    if (!channel || ipc_channel_send(channel, payload, sizeof(payload)) !=
+                       PROSENJIT_IPC_OK)
+        __atomic_store_n(&ipc_runtime_sender_sent, 2u, __ATOMIC_RELEASE);
+    else
+        __atomic_store_n(&ipc_runtime_sender_sent, 1u, __ATOMIC_RELEASE);
+    /* Stay schedulable so a timer interrupt can hand the CPU to the woken CPL3 receiver. */
+    for (;;) __asm__ volatile ("pause" ::: "memory");
 }
 static void serial_hex64(uint64_t value) {
     static const char hex[] = "0123456789ABCDEF";
@@ -2795,6 +2811,15 @@ void exception_dispatch(uint64_t *frame) {
 }
 
 void user_mode_test_complete(void) {
+    if (__atomic_load_n(&ipc_runtime_sender_sent, __ATOMIC_ACQUIRE) != 1u ||
+        !ipc_runtime_sender_channel ||
+        ipc_channel_count(ipc_runtime_sender_channel) != 0u ||
+        ipc_runtime_sender_channel->waiter_count != 0u ||
+        ipc_runtime_sender_channel->wake_outstanding != 0u) {
+        serial_write("ProsenjitOS: ERROR CPL3 blocked IPC sender/wake completion invariant failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: CPL3 blocked IPC receive/wake/IRET runtime test passed\n");
     serial_write("ProsenjitOS: CPL3 user-mode and IPC syscall test passed\n");
     vga_write("ProsenjitOS: CPL3 user mode online", 0x0F);
     for (;;) __asm__ volatile ("cli; hlt");
@@ -5164,6 +5189,16 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR final user process/address-space switch failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: entering CPL3 user-mode syscall test\n");
+    /* Queue a distinct kernel sender. The CPL3 receiver must block on the empty channel. */
+    ipc_runtime_sender_channel = &user_test_channel;
+    __atomic_store_n(&ipc_runtime_sender_sent, 0u, __ATOMIC_RELEASE);
+    if (thread_init_kernel(&ipc_runtime_sender_thread, 0x49504353u,
+                           (uint64_t)(uintptr_t)ipc_runtime_sender_entry) != 0 ||
+        thread_set_state(&ipc_runtime_sender_thread, PROS_THREAD_READY) != 0 ||
+        thread_enqueue(&ipc_runtime_sender_thread) != 0) {
+        serial_write("ProsenjitOS: ERROR CPL3 IPC sender worker setup failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: entering CPL3 blocked IPC receive runtime test\n");
     enter_user_mode(elf_result.entry, elf_result.stack_top, user_test_handle);
 }
