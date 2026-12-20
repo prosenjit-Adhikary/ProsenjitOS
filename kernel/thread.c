@@ -588,6 +588,17 @@ int thread_process_has_live(const struct pros_process *process) {
     return rc;
 }
 
+/* Caller holds thread_registry_lock; this helper snapshots queue state. */
+static int thread_reap_state_safe(struct pros_thread *thread) {
+    uint64_t queue_flags =
+        pros_ticket_lock_acquire(&scheduler_queue_lock);
+    int safe = thread->state == PROS_THREAD_DEAD &&
+               thread->wait_channel == 0 &&
+               !thread_is_queued_locked(thread);
+    pros_ticket_lock_release(&scheduler_queue_lock, queue_flags);
+    return safe;
+}
+
 static int thread_process_reapable_locked(
     const struct pros_process *process) {
     if (!process || thread_process_is_current_locked(process) ||
@@ -595,8 +606,9 @@ static int thread_process_reapable_locked(
     for (struct pros_thread *thread = thread_registry; thread;
          thread = thread->registry_next) {
         if (thread->process == process &&
-            (thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
-             thread_is_queued(thread))) return 0;
+            (!thread_reap_state_safe(thread) ||
+             !thread_lifetime_is_unreferenced(thread)))
+            return 0;
     }
     return 1;
 }
@@ -673,8 +685,7 @@ static int thread_reap_process_impl(struct pros_process *process) {
          thread = thread->registry_next) {
         if (thread->process != process) continue;
         uint64_t stack_base = (uint64_t)(uintptr_t)thread->kernel_stack_base;
-        if (thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
-            thread_is_queued(thread) ||
+        if (!thread_reap_state_safe(thread) ||
             !thread_lifetime_is_unreferenced(thread))
             return -1;
         if (thread->kernel_stack_base) {
@@ -754,8 +765,7 @@ int thread_reap_process(struct pros_process *process) {
 static int thread_reap_kernel_impl(struct pros_thread *thread) {
     if (!thread || thread->owner_kind != PROS_THREAD_OWNER_KERNEL ||
         thread->process || thread == thread_current_local() ||
-        thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
-        thread_is_queued(thread) || !thread_kernel_stack_valid(thread) ||
+        !thread_reap_state_safe(thread) || !thread_kernel_stack_valid(thread) ||
         !thread_lifetime_is_unreferenced(thread))
         return -1;
 
