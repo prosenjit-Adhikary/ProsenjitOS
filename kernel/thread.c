@@ -13,6 +13,12 @@ static struct pros_thread *runq_head;
 static struct pros_thread *runq_tail;
 static struct pros_thread *thread_registry;
 
+/* Protects registry links and registry membership transitions only. It does
+ * not pin objects after a lookup; CPU ownership/reference reclamation remains
+ * a separate prerequisite before AP scheduling can be enabled. */
+static struct pros_ticket_lock thread_registry_lock =
+    PROS_TICKET_LOCK_INITIALIZER;
+
 /*
  * Serializes run-queue links and READY/BLOCKED publication across CPUs.
  * Lock order is IPC channel lock -> scheduler queue lock. Scheduler code
@@ -314,11 +320,13 @@ static int thread_manager_init_impl(void) {
     if (thread_set_current_local(0) != 0) return -1;
     runq_head = 0;
     runq_tail = 0;
+    uint64_t registry_flags =
+        pros_ticket_lock_acquire(&thread_registry_lock);
     thread_registry = 0;
+    pros_ticket_lock_release(&thread_registry_lock, registry_flags);
     for (uint32_t i = 0; i < (PROS_THREAD_STACK_SLOT_COUNT + 63u) / 64u; ++i)
         thread_stack_slots[i] = 0u;
-    return 0;
-}
+    return 0;}
 
 int thread_manager_init(void) {
     uint64_t irq_flags = pros_irq_save_disable();
@@ -340,17 +348,22 @@ static int thread_initialize(struct pros_thread *thread,
     if (process && (process_state(process) == PROS_PROCESS_DEAD ||
                     process_state(process) == PROS_PROCESS_ZOMBIE))
         return -1;
-    for (struct pros_thread *existing = thread_registry; existing; existing = existing->registry_next) {
-        /* Registry nodes are embedded in caller-owned thread objects. Reusing
-         * an already-registered object would overwrite registry_next and can
-         * detach the remainder of the registry (or create a self-cycle). */
-        if (existing == thread)
+    uint64_t registry_flags =
+        pros_ticket_lock_acquire(&thread_registry_lock);
+    for (struct pros_thread *existing = thread_registry; existing;
+         existing = existing->registry_next) {
+        /* Registry nodes are embedded in caller-owned thread objects. */
+        if (existing == thread ||
+            (existing->tid == tid && existing->state != PROS_THREAD_DEAD)) {
+            pros_ticket_lock_release(&thread_registry_lock, registry_flags);
             return -1;
-        if (existing->tid == tid && existing->state != PROS_THREAD_DEAD)
-            return -1;
+        }
     }
 
-    if (thread_kernel_stack_allocate(thread) != 0) return -1;
+    if (thread_kernel_stack_allocate(thread) != 0) {
+        pros_ticket_lock_release(&thread_registry_lock, registry_flags);
+        return -1;
+    }
     uint64_t stack_top = (uint64_t)(uintptr_t)thread->kernel_stack_base +
                          thread->kernel_stack_size;
 
@@ -392,6 +405,7 @@ static int thread_initialize(struct pros_thread *thread,
     thread->prev = 0;
     thread->registry_next = thread_registry;
     thread_registry = thread;
+    pros_ticket_lock_release(&thread_registry_lock, registry_flags);
     return 0;
 }
 
@@ -412,22 +426,40 @@ int thread_init_kernel(struct pros_thread *thread, uint64_t tid,
     return rc;
 }
 
-int thread_process_is_current(const struct pros_process *process) {
+static int thread_process_is_current_locked(
+    const struct pros_process *process) {
     struct pros_thread *current = thread_current_local();
     return process && current && current->process == process;
 }
 
-int thread_process_has_live(const struct pros_process *process) {
+static int thread_process_has_live_locked(
+    const struct pros_process *process) {
     if (!process) return 0;
-    for (struct pros_thread *thread = thread_registry; thread; thread = thread->registry_next)
+    for (struct pros_thread *thread = thread_registry; thread;
+         thread = thread->registry_next)
         if (thread->process == process && thread->state != PROS_THREAD_DEAD)
             return 1;
     return 0;
 }
 
-int thread_process_reapable(const struct pros_process *process) {
-    if (!process || thread_process_is_current(process) ||
-        thread_process_has_live(process)) return 0;
+int thread_process_is_current(const struct pros_process *process) {
+    uint64_t flags = pros_ticket_lock_acquire(&thread_registry_lock);
+    int rc = thread_process_is_current_locked(process);
+    pros_ticket_lock_release(&thread_registry_lock, flags);
+    return rc;
+}
+
+int thread_process_has_live(const struct pros_process *process) {
+    uint64_t flags = pros_ticket_lock_acquire(&thread_registry_lock);
+    int rc = thread_process_has_live_locked(process);
+    pros_ticket_lock_release(&thread_registry_lock, flags);
+    return rc;
+}
+
+static int thread_process_reapable_locked(
+    const struct pros_process *process) {
+    if (!process || thread_process_is_current_locked(process) ||
+        thread_process_has_live_locked(process)) return 0;
     for (struct pros_thread *thread = thread_registry; thread;
          thread = thread->registry_next) {
         if (thread->process == process &&
@@ -437,9 +469,18 @@ int thread_process_reapable(const struct pros_process *process) {
     return 1;
 }
 
+int thread_process_reapable(const struct pros_process *process) {
+    uint64_t flags = pros_ticket_lock_acquire(&thread_registry_lock);
+    int rc = thread_process_reapable_locked(process);
+    pros_ticket_lock_release(&thread_registry_lock, flags);
+    return rc;
+}
+
 int thread_terminate_process(struct pros_process *process) {
     if (!process) return -1;
 
+    uint64_t registry_flags =
+        pros_ticket_lock_acquire(&thread_registry_lock);
     int terminated_current = 0;
 
     /* Remove process-owned threads from the run queue before clearing their
@@ -486,11 +527,12 @@ int thread_terminate_process(struct pros_process *process) {
         (void)thread_activate_bootstrap_stack();
     }
 
+    pros_ticket_lock_release(&thread_registry_lock, registry_flags);
     return 0;
 }
 
 static int thread_reap_process_impl(struct pros_process *process) {
-    if (!thread_process_reapable(process)) return -1;
+    if (!thread_process_reapable_locked(process)) return -1;
     uint64_t rsp;
     __asm__ volatile ("mov %%rsp, %0" : "=r"(rsp));
     uint64_t active_tss_stack = kernel_cpu_get_kernel_stack();
@@ -535,15 +577,15 @@ static int thread_reap_process_impl(struct pros_process *process) {
     return 0;
 }
 int thread_reap_process(struct pros_process *process) {
-    /* Registry traversal and stack-slot release are BSP-global mutations.
-     * Exclude local timer/scheduler reentrancy even for direct callers; the
-     * nested guard remains disabled when process_unregister already holds it.
-     */
+    /* Keep registry membership stable across preflight, unlink, and release.
+     * Object/CPU references are not yet tracked; this remains BSP-only. */
     uint64_t irq_flags = pros_irq_save_disable();
+    uint64_t registry_flags =
+        pros_ticket_lock_acquire(&thread_registry_lock);
     int rc = thread_reap_process_impl(process);
+    pros_ticket_lock_release(&thread_registry_lock, registry_flags);
     pros_irq_restore(irq_flags);
-    return rc;
-}
+    return rc;}
 
 static int thread_reap_kernel_impl(struct pros_thread *thread) {
     if (!thread || thread->owner_kind != PROS_THREAD_OWNER_KERNEL ||
@@ -576,10 +618,12 @@ static int thread_reap_kernel_impl(struct pros_thread *thread) {
 }
 int thread_reap_kernel(struct pros_thread *thread) {
     uint64_t irq_flags = pros_irq_save_disable();
+    uint64_t registry_flags =
+        pros_ticket_lock_acquire(&thread_registry_lock);
     int rc = thread_reap_kernel_impl(thread);
+    pros_ticket_lock_release(&thread_registry_lock, registry_flags);
     pros_irq_restore(irq_flags);
-    return rc;
-}
+    return rc;}
 
 
 static int thread_set_state_impl(struct pros_thread *thread, uint32_t state) {
@@ -1171,34 +1215,45 @@ int thread_kernel_selftest(void) {
 
 uint64_t thread_runnable_count(void) {
     uint64_t count = 0;
+    uint64_t flags = pros_ticket_lock_acquire(&thread_registry_lock);
     for (struct pros_thread *thread = thread_registry; thread; thread = thread->registry_next)
         if (thread_process_runnable(thread) &&
             (thread->state == PROS_THREAD_READY || thread->state == PROS_THREAD_RUNNING))
             ++count;
+    pros_ticket_lock_release(&thread_registry_lock, flags);
     return count;
 }
 
 uint64_t thread_blocked_count(void) {
     uint64_t count = 0;
+    uint64_t flags = pros_ticket_lock_acquire(&thread_registry_lock);
     for (struct pros_thread *thread = thread_registry; thread; thread = thread->registry_next)
         if (thread->state == PROS_THREAD_BLOCKED)
             ++count;
+    pros_ticket_lock_release(&thread_registry_lock, flags);
     return count;
 }
 
 uint64_t thread_dead_count(void) {
     uint64_t count = 0;
+    uint64_t flags = pros_ticket_lock_acquire(&thread_registry_lock);
     for (struct pros_thread *thread = thread_registry; thread; thread = thread->registry_next)
         if (thread->state == PROS_THREAD_DEAD)
             ++count;
+    pros_ticket_lock_release(&thread_registry_lock, flags);
     return count;
 }
 
 int thread_has_runnable(void) {
+    uint64_t flags = pros_ticket_lock_acquire(&scheduler_queue_lock);
+    int found = 0;
     for (struct pros_thread *thread = runq_head; thread; thread = thread->next)
-        if (thread_process_runnable(thread))
-            return 1;
-    return 0;
+        if (thread_process_runnable(thread)) {
+            found = 1;
+            break;
+        }
+    pros_ticket_lock_release(&scheduler_queue_lock, flags);
+    return found;
 }
 
 int thread_schedule_preempt(void) {
