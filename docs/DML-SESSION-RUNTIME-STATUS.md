@@ -214,3 +214,14 @@ The next prerequisite is a separately reviewed minimal freestanding userspace ex
 - The native DML backend now closes distinct endpoint handles returned by a malformed `IPC_CREATE` pair, avoids double-closing aliased handles, and retains the slot/runtime cleanup handle when closing an endpoint fails so `native_stop()` can retry. Regression cases cover a missing receive endpoint, aliased endpoints, and close-failure retry.
 - Exact-head CI for PR #796 must be read against the final PR head before claiming validation. Earlier PR #784 workflow results do not validate this transplanted tree. No actual QEMU-launched DML CPL3 process/STOP/ACK/WAIT/reap/resource-baseline cycle is claimed.
 - Phase 3 remains **IN PROGRESS / NOT COMPLETE**. Authenticated executable trust-grant provisioning, real CPL3 launch/teardown, kernel multi-session isolation, suspend/resume, and service supervision remain open gates.
+
+
+## 2026-12-20 — shutdown send-status hardening
+
+- The DML session-control helper previously treated any non-error return from IPC_SEND as successful ACK delivery. The native backend had the same assumption for STOP delivery. Both syscalls are status-returning operations; only PROSENJIT_SYSCALL_OK (zero) is a confirmed success.
+- Updated both paths to reject unexpected positive return values and retain retryable state: session control keeps shutdown_complete with ack_sent == 0, while the native backend keeps stop_sent == 0 and retains the process slot.
+- Added host regression tests that inject a positive byte-count-like return from IPC_SEND, verify the operation is not marked delivered, then retry and confirm successful ACK/STOP without losing the live process/session.
+- These tests are part of scripts/test_desktop_manager.sh and run through make desktop-unit-test. The changes are covered by the current PR head's queued Build/Boot and Security Architecture workflows; wait for exact-head completion before claiming a pass.
+- The previous successful exact-head run for 28e7b8d74b9c9921acc946f5a9cabf3c53f7582c passed the DML unit tests and kernel build, but its ISO QEMU and native BIOS QEMU steps were SKIPPED because this DML-only file set did not select boot testing. It is not evidence of a DML process boot/launch.
+- The DML ELF smoke target still produces and validates a static CPL3 ELF artifact only. It does not place that artifact into the boot filesystem or launch it from the kernel. Real CPL3 DML launch, STOP/ACK, WAIT/reap and resource-baseline restoration remain unproven.
+- Phase 3 remains IN PROGRESS / NOT COMPLETE.
