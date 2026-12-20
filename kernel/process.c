@@ -35,10 +35,14 @@ int process_manager_init(void) {
      * names that process. Leave its address space before clearing ownership.
      */
     if (cpu->current_process != 0u) {
+        struct pros_process *old =
+            (struct pros_process *)(uintptr_t)cpu->current_process;
         if (paging_switch_kernel() != 0) {
             pros_irq_restore(irq_flags);
             return -1;
         }
+        if (old)
+            (void)address_space_cpu_leave(&old->address_space, cpu->logical_id);
         cpu->current_process = 0u;
     }
     process_list = 0;
@@ -113,6 +117,7 @@ int process_unregister(struct pros_process *process) {
             pros_irq_restore(irq_flags);
             return -1;
         }
+        (void)address_space_cpu_leave(&process->address_space, cpu->logical_id);
         cpu->current_process = 0u;
     }
 
@@ -271,6 +276,7 @@ int process_exit(struct pros_process *process, int32_t exit_code) {
             pros_irq_restore(irq_flags);
             return -1;
         }
+        (void)address_space_cpu_leave(&process->address_space, cpu->logical_id);
         cpu->current_process = 0u;
     }
 
