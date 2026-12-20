@@ -1454,8 +1454,19 @@ int thread_process_quarantine(struct pros_process *process, int enable) {
             thread->quarantine_saved_state = old_state;
             thread->quarantine_saved_valid = 1u;
             if (old_state == PROS_THREAD_READY &&
-                thread_is_queued_locked(thread))
-                (void)thread_remove_queued_impl(thread);
+                thread_is_queued_locked(thread) &&
+                thread_remove_queued_impl(thread) != 0) {
+                /*
+                 * Queue membership was observed but could not be unlinked.
+                 * Fail closed: keep the process quarantined, make this thread
+                 * ineligible, and preserve saved state for a later restore
+                 * retry after any stale queue entry has been drained.
+                 */
+                __atomic_store_n(&thread->state, PROS_THREAD_BLOCKED,
+                                 __ATOMIC_RELEASE);
+                result = -1;
+                continue;
+            }
             if (old_state == PROS_THREAD_READY ||
                 old_state == PROS_THREAD_RUNNING)
                 __atomic_store_n(&thread->state, PROS_THREAD_BLOCKED,
