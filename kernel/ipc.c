@@ -30,12 +30,22 @@ static void ipc_release_waiter(struct pros_thread *thread) {
 }
 
 static int ipc_channel_valid(const struct pros_ipc_channel *channel) {
+    /*
+     * This is only a lifetime/type precheck. Ring and waiter fields are
+     * mutable and must never be inspected until ipc_lock() is held.
+     */
     return channel &&
-           channel->object.type == PROS_OBJECT_IPC &&
-           channel->object.refcount != 0 &&
-           channel->head < PROSENJIT_IPC_CAPACITY &&
+           __atomic_load_n(&channel->object.type, __ATOMIC_ACQUIRE) ==
+               PROS_OBJECT_IPC &&
+           __atomic_load_n(&channel->object.refcount, __ATOMIC_ACQUIRE) != 0;
+}
+
+static int ipc_channel_state_valid_locked(
+    const struct pros_ipc_channel *channel) {
+    return channel->head < PROSENJIT_IPC_CAPACITY &&
            channel->tail < PROSENJIT_IPC_CAPACITY &&
-           channel->count <= PROSENJIT_IPC_CAPACITY;
+           channel->count <= PROSENJIT_IPC_CAPACITY &&
+           channel->waiter_count <= PROSENJIT_IPC_CAPACITY;
 }
 
 int ipc_channel_init(struct pros_ipc_channel *channel) {
@@ -60,6 +70,10 @@ int ipc_channel_send(struct pros_ipc_channel *channel,
     if (length != 0 && !data) return PROSENJIT_IPC_EINVAL;
 
     uint64_t irq_flags = ipc_lock(channel);
+    if (!ipc_channel_state_valid_locked(channel)) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EINVAL;
+    }
     struct pros_thread *released_waiter = 0;
     if (channel->count == PROSENJIT_IPC_CAPACITY) {
         ipc_unlock(channel, irq_flags);
@@ -102,6 +116,10 @@ int ipc_channel_receive(struct pros_ipc_channel *channel,
         return PROSENJIT_IPC_EINVAL;
 
     uint64_t irq_flags = ipc_lock(channel);
+    if (!ipc_channel_state_valid_locked(channel)) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EINVAL;
+    }
     if (channel->count == 0) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EEMPTY;
@@ -129,7 +147,14 @@ int ipc_channel_receive(struct pros_ipc_channel *channel,
 }
 
 uint32_t ipc_channel_count(const struct pros_ipc_channel *channel) {
-    return ipc_channel_valid(channel) ? channel->count : 0;
+    if (!ipc_channel_valid(channel)) return 0;
+    struct pros_ipc_channel *mutable_channel =
+        (struct pros_ipc_channel *)channel;
+    uint64_t irq_flags = ipc_lock(mutable_channel);
+    uint32_t count = ipc_channel_state_valid_locked(channel)
+        ? channel->count : 0u;
+    ipc_unlock(mutable_channel, irq_flags);
+    return count;
 }
 
 uint32_t ipc_channel_capacity(const struct pros_ipc_channel *channel) {
@@ -140,6 +165,10 @@ int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *threa
     if (!ipc_channel_valid(channel) || !thread || thread_current() != thread)
         return PROSENJIT_IPC_EINVAL;
     uint64_t irq_flags = ipc_lock(channel);
+    if (!ipc_channel_state_valid_locked(channel)) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EINVAL;
+    }
     /*
      * A queued message takes precedence over waiter capacity: callers must
      * retry receive instead of blocking after a sender has already won.
@@ -191,6 +220,10 @@ int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
                                 struct pros_thread *thread) {
     if (!ipc_channel_valid(channel) || !thread) return PROSENJIT_IPC_EINVAL;
     uint64_t irq_flags = ipc_lock(channel);
+    if (!ipc_channel_state_valid_locked(channel)) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EINVAL;
+    }
     for (uint32_t i = 0; i < channel->waiter_count; ++i) {
         if (channel->waiters[i] != thread) continue;
         for (uint32_t j = i + 1; j < channel->waiter_count; ++j)
@@ -208,6 +241,10 @@ int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
 int ipc_channel_wake_one(struct pros_ipc_channel *channel) {
     if (!ipc_channel_valid(channel)) return PROSENJIT_IPC_EINVAL;
     uint64_t irq_flags = ipc_lock(channel);
+    if (!ipc_channel_state_valid_locked(channel)) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EINVAL;
+    }
     /*
      * A waiter is resumed only when a message is available. This also lets
      * the scheduler retry a wakeup that arrived before its fresh interrupt
