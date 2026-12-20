@@ -1638,6 +1638,33 @@ int thread_kernel_selftest(void) {
         return -5;
 
     /*
+     * CPL3 capture must copy the complete 20-qword IRET frame into storage
+     * owned by this thread, including the user RSP/SS tail.
+     */
+    struct pros_interrupt_frame capture_source = {0};
+    capture_source.rax = 0x11u;
+    capture_source.rip = 0x4002u;
+    capture_source.cs = 0x1Bu;
+    capture_source.rflags = 0x202u;
+    capture_source.user_rsp = 0x70001230u;
+    capture_source.user_ss = 0x23u;
+    struct pros_interrupt_frame *captured =
+        thread_capture_interrupt_frame(&probe, &capture_source,
+                                       PROS_INTERRUPT_FRAME_USER);
+    if (captured != &probe.user_interrupt_frame_storage ||
+        captured->rax != capture_source.rax ||
+        captured->rip != capture_source.rip ||
+        captured->cs != capture_source.cs ||
+        captured->rflags != capture_source.rflags ||
+        captured->user_rsp != capture_source.user_rsp ||
+        captured->user_ss != capture_source.user_ss ||
+        !thread_interrupt_frame_valid(captured, PROS_INTERRUPT_FRAME_USER))
+        return -6;
+    capture_source.user_rsp = 0x70005678u;
+    if (captured->user_rsp != 0x70001230u)
+        return -6;
+
+    /*
      * A blocked user syscall must be repaired before queue publication, and
      * an enqueue rejection must restore the original continuation exactly.
      */
