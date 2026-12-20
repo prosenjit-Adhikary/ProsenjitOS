@@ -124,3 +124,12 @@ At exact code HEAD `36b41db9705a92e8c4adb7172550b8d1badcc892`, Security Architec
 - `copy_from_user()` and `copy_to_user()` validate the page-table range through `address_space_validate_user_range()`, then release the address-space lock before the assembly dereference. A concurrent unmap/destroy can therefore invalidate the mapping between validation and access. The current usercopy fault fixup returns an error for a fault, but it does not pin pages or prevent the physical page from being reclaimed/reused during the copy.
 - The current owned-page list tracks ownership only; unowned mappings are also supported, so adding a pin count only to `pros_owned_page` would not cover every mapped user page. A correct pin design must cover every leaf mapping and make unmap/destroy reject or wait for active pins, with balanced release on every success/fault/rollback path. Physical reclamation must occur only after pin count reaches zero and, once APs are enabled, after remote TLB quiescence.
 - No partial pinning change is safe to publish until mapping metadata ownership, unmap semantics, process/address-space object lifetime, and fault recovery are designed together. Keep AP startup, process migration, and AP scheduling disabled.
+
+
+## Per-CPU usercopy fault-state implementation (2026-12-20)
+
+- Source change: CPU-local records now own separate `usercopy_fault_active` and `usercopy_fault_rip` fields. The fields are initialized for every registry slot before CPU publication.
+- The usercopy C wrappers resolve the current online CPU through the existing validated xAPIC identity path and pass the two field addresses to assembly. The assembly no longer references global fault-recovery variables; it publishes the fixup RIP before setting the active flag and clears only the executing CPU's fields.
+- The CPU-local host regression verifies the recovery fields start clear and that setting one CPU's active/RIP state does not change another CPU's record.
+- This change removes cross-CPU sharing of the recovery record but does not complete user-page pinning, address-space lifetime protection, or TLB quiescence. The assembly still disables local maskable interrupts for the duration of the copy, so interrupt-latency/preemption semantics need a separate bounded-copy or nested-recovery design before AP user threads are enabled.
+- Exact source head for this follow-up: `b100f0c938faefcef171659f11c8cb13b308059b`. CI has not yet been run on this exact head; do not mark the change validated until the complete build and security workflows pass.
