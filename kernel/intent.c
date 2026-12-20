@@ -297,7 +297,6 @@ enum pros_security_decision security_authorize(
     uint64_t *reason_out) {
     uint32_t reason = PROS_REASON_NONE;
     enum pros_security_decision decision = PROS_DECISION_DENY;
-    int quarantine_applied_here = 0;
 
     if (!process || process_state(process) == PROS_PROCESS_DEAD ||
         process_state(process) == PROS_PROCESS_ZOMBIE) {
@@ -360,17 +359,15 @@ enum pros_security_decision security_authorize(
 record:
     /*
      * A quarantine decision is an enforcement action, not merely an audit
-     * label. Apply it before committing the decision to the ledger, while
-     * remembering whether this authorization call changed the process state.
-     * Pre-existing quarantine must never be rolled back by an audit failure.
+     * label. Apply it before committing the decision to the ledger.
+     * Pre-existing and newly applied quarantine must remain enforced if
+     * audit recording fails; authorization never rolls enforcement back.
      */
     if (decision == PROS_DECISION_QUARANTINE &&
         !security_is_quarantined(process)) {
         if (security_quarantine(process) != 0) {
             decision = PROS_DECISION_DENY;
             reason = PROS_REASON_QUARANTINE_FAILED;
-        } else {
-            quarantine_applied_here = 1;
         }
     }
 
