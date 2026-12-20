@@ -25,8 +25,11 @@ static void ipc_release_waiter(struct pros_thread *thread) {
     if (!thread) return;
     struct pros_object *object =
         __atomic_exchange_n(&thread->blocked_object, 0, __ATOMIC_ACQ_REL);
-    if (object) (void)object_release(object);
-    (void)thread_reference_put(thread);
+    if (object) {
+        (void)object_release(object);
+        /* The object exchange claims the waiter reference exactly once. */
+        (void)thread_reference_put(thread);
+    }
 }
 
 static int ipc_channel_valid(const struct pros_ipc_channel *channel) {
