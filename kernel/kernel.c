@@ -2830,6 +2830,7 @@ void user_mode_test_complete(void) {
         serial_write("ProsenjitOS: ERROR CPL3 blocked IPC sender/wake completion invariant failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    serial_write("ProsenjitOS: IPC duplicate-wake suppression runtime test passed\n");
     serial_write("ProsenjitOS: CPL3 blocked IPC receive/wake/IRET runtime test passed\n");
     serial_write("ProsenjitOS: CPL3 user-mode and IPC syscall test passed\n");
     vga_write("ProsenjitOS: CPL3 user mode online", 0x0F);
@@ -5224,23 +5225,6 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR CPL3 IPC sender worker setup failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: runtime scheduler context diagnostics worker ptr=");
-    serial_hex64((uint64_t)(uintptr_t)&worker_thread);
-    serial_write(" rsp=");
-    serial_hex64(worker_thread.context.rsp);
-    serial_write(" stack=");
-    serial_hex64((uint64_t)(uintptr_t)worker_thread.kernel_stack_base);
-    serial_write(" sender ptr=");
-    serial_hex64((uint64_t)(uintptr_t)&ipc_runtime_sender_thread);
-    serial_write(" rsp=");
-    serial_hex64(ipc_runtime_sender_thread.context.rsp);
-    serial_write(" stack=");
-    serial_hex64((uint64_t)(uintptr_t)ipc_runtime_sender_thread.kernel_stack_base);
-    serial_write(" current=");
-    serial_hex64((uint64_t)(uintptr_t)thread_current());
-    serial_write(" RSP0=");
-    serial_hex64(kernel_cpu_get_kernel_stack());
-    serial_write("\\n");
     serial_write("ProsenjitOS: entering CPL3 blocked IPC receive runtime test\\n");
     enter_user_mode(elf_result.entry, elf_result.stack_top, user_test_handle);
 }
