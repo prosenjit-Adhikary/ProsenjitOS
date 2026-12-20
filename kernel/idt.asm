@@ -12,6 +12,7 @@ extern syscall_dispatch
 extern timer_dispatch
 extern timer_should_preempt
 extern thread_schedule_interrupt
+extern thread_schedule_release_outgoing
 extern kernel_timer_irq_eoi
 extern apic_interrupt_dispatch
 extern user_mode_exit_trampoline
@@ -81,6 +82,12 @@ isr128:
     jmp .syscall_check_exit
 
 .syscall_restore_switched:
+    ; RSP already points at the incoming thread's saved frame. Release the
+    ; outgoing CPU reference only after this stack switch has completed.
+    mov rbx, rsp
+    and rsp, -16
+    call thread_schedule_release_outgoing
+    mov rsp, rbx
     pop rax
     pop rbx
     pop rcx
@@ -181,6 +188,12 @@ isr_apic_timer:
     iretq
 
 .lapic_timer_restore_switched:
+    ; RSP already points at the incoming thread's saved frame. Release the
+    ; outgoing CPU reference only after this stack switch has completed.
+    mov rbx, rsp
+    and rsp, -16
+    call thread_schedule_release_outgoing
+    mov rsp, rbx
     pop rax
     pop rbx
     pop rcx
@@ -297,6 +310,12 @@ isr32:
     iretq
 
 .timer_restore_switched:
+    ; RSP already points at the incoming thread's saved frame. Release the
+    ; outgoing CPU reference only after this stack switch has completed.
+    mov rbx, rsp
+    and rsp, -16
+    call thread_schedule_release_outgoing
+    mov rsp, rbx
     pop rax
     pop rbx
     pop rcx
