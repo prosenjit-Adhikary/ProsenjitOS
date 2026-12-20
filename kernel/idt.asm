@@ -60,6 +60,11 @@ isr128:
     mov rsp, rbx
     test rax, rax
     jz .syscall_return
+    ; A parked idle frame may be returned unchanged. Do not release its
+    ; outgoing stack reference until a genuinely different stack is selected.
+    lea rdx, [rbx]
+    cmp rax, rdx
+    je .syscall_return
     mov rsp, rax
     jmp .syscall_restore_switched
 
