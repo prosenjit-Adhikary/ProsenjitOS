@@ -382,9 +382,9 @@ int address_space_destroy(struct pros_address_space *space) {
         return -3;
     }
     /*
-     * This serializes local switch-vs-destroy ordering. It is not a remote
-     * active-CPU check; APs must remain offline until residency tracking and
-     * cross-CPU TLB shootdown are implemented.
+     * The active-CPU mask closes the switch-vs-destroy race across CPUs.
+     * Remote TLB shootdown is still absent; active spaces reject remote
+     * mapping mutations and AP scheduling remains disabled.
      */
     uint64_t current_cr3;
     __asm__ volatile ("mov %%cr3, %0" : "=r"(current_cr3) : : "memory");
