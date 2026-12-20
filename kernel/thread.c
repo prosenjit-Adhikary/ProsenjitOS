@@ -1493,6 +1493,22 @@ int thread_process_quarantine(struct pros_process *process, int enable) {
                 continue;
             }
 
+            /*
+             * A process that was already BLOCKED before quarantine must stay
+             * blocked after quarantine is cleared. Its threads may have been
+             * transiently READY when the process-level block was published;
+             * never try to enqueue them while the process remains ineligible.
+             */
+            if (previous_process_state == 0u) {
+                if (saved_state == PROS_THREAD_READY ||
+                    saved_state == PROS_THREAD_RUNNING)
+                    __atomic_store_n(&thread->state, PROS_THREAD_BLOCKED,
+                                     __ATOMIC_RELEASE);
+                thread->quarantine_saved_valid = 0u;
+                thread->quarantine_saved_state = PROS_THREAD_NEW;
+                continue;
+            }
+
             if (saved_state == PROS_THREAD_READY ||
                 saved_state == PROS_THREAD_RUNNING) {
                 if (thread == current && saved_state == PROS_THREAD_RUNNING) {
