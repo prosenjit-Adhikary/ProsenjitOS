@@ -233,10 +233,16 @@ requires the sole creator reference, atomically seals the object, and then
 proceeds with reclamation. The kernel-thread self-test checks queue-reference
 transfer and that an outstanding external reference prevents final reap.
 
-Process reaping also retains all registry links until every matching stack
-release has been attempted. If a later stack validation fails, already
-released stacks remain represented by dead, sealed registry nodes; a retry can
-finish unlinking without losing the remaining registry traversal.
+Process reaping retains all registry links until every matching stack release
+has been attempted. If a later stack validation fails, already released stacks
+remain represented by dead nodes; all still-linked nodes are unsealed so a
+retry can finish unlinking without losing registry traversal.
+
+Address spaces now carry a lock-protected 64-bit active-CPU mask. A CPU sets
+its bit before loading the address-space CR3 and clears its old-space bit only
+after switching away. Destruction rejects a nonzero active mask. This closes
+the switch-versus-destroy lifetime window, but does not itself invalidate
+remote TLB entries; remote shootdown and acknowledgement are still required.
 
 **This is not yet complete SMP lifetime safety.** Queue, CPU execution,
 and IPC waiter references are now present, but the implementation has not yet
