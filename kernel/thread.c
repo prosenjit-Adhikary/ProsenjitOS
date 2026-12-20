@@ -436,15 +436,19 @@ void thread_bootstrap(struct pros_thread *thread) {
         pros_ticket_lock_acquire(&scheduler_queue_lock);
     thread->state = PROS_THREAD_DEAD;
     pros_ticket_lock_release(&scheduler_queue_lock, queue_flags);
-    struct pros_cpu_local *cpu = kernel_cpu_current_local();
-    if (cpu)
-        (void)thread_defer_cpu_reference_release(cpu, thread);
     (void)thread_set_current_local(0);
-    (void)thread_activate_bootstrap_stack();
-    /* Permit a timer interrupt to schedule away and release this CPU owner. */
-    for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
+    if (thread_activate_bootstrap_stack() != 0)
+        for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
+    /*
+     * The interrupt path may still have one older deferred owner. Switch to
+     * the per-CPU bootstrap stack first, then release both that owner and this
+     * exiting thread's CPU reference without ever freeing the active stack.
+     */
+    thread_exit_to_bootstrap_stack(thread);
 }
 extern void thread_start_trampoline(void);
+extern void thread_exit_to_bootstrap_stack(struct pros_thread *thread)
+    __attribute__((noreturn));
 
 static int thread_manager_init_impl(void) {
     if (thread_set_current_local(0) != 0) return -1;
