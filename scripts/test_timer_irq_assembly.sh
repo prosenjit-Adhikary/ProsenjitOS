@@ -56,8 +56,8 @@ restore_switched="$(line_of '.timer_restore_switched:')"
 }
 
 alignment_count="$(grep -Fc 'and rsp, -16' <<<"$isr")"
-[[ "$alignment_count" -eq 4 ]] || {
-    echo "expected four explicitly aligned C-call sites in ISR32; found $alignment_count" >&2
+[[ "$alignment_count" -eq 5 ]] || {
+    echo "expected five explicitly aligned C-call sites in ISR32; found $alignment_count" >&2
     exit 1
 }
 
