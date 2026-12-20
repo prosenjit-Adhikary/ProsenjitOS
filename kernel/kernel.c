@@ -3757,12 +3757,16 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             thread_set_state(&first_waiter, PROS_THREAD_BLOCKED) != 0 ||
             thread_set_state(&second_waiter, PROS_THREAD_BLOCKED) != 0 ||
             thread_reference_get(&first_waiter) != 0 ||
-            thread_reference_get(&second_waiter) != 0) {
+            thread_reference_get(&second_waiter) != 0 ||
+            object_retain(&multi_wait_channel.object) != 0 ||
+            object_retain(&multi_wait_channel.object) != 0) {
             serial_write("ProsenjitOS: ERROR multi-waiter IPC setup failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
         first_waiter.wait_channel = &multi_wait_channel;
         second_waiter.wait_channel = &multi_wait_channel;
+        first_waiter.blocked_object = &multi_wait_channel.object;
+        second_waiter.blocked_object = &multi_wait_channel.object;
         multi_wait_channel.waiters[0] = &first_waiter;
         multi_wait_channel.waiters[1] = &second_waiter;
         multi_wait_channel.waiter_count = 2u;
@@ -3789,7 +3793,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             process_wait(&init_process, multi_wait_process.pid, &waited_exit) != 0 ||
             waited_exit != 23 ||
             first_waiter.kernel_stack_base != 0 ||
-            second_waiter.kernel_stack_base != 0) {
+            second_waiter.kernel_stack_base != 0 ||
+            multi_wait_channel.object.refcount != 1u) {
             serial_write("ProsenjitOS: ERROR multi-waiter IPC teardown failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
