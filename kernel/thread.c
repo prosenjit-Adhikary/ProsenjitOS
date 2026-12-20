@@ -447,6 +447,8 @@ static int thread_interrupt_should_park_after_switch_failure(
 void thread_bootstrap(struct pros_thread *thread) {
     if (!thread || !thread->entry) for (;;) __asm__ volatile ("cli; hlt");
     ((void (*)(void))(uintptr_t)thread->entry)();
+    /* Keep the old stack private until the per-CPU bootstrap switch completes. */
+    (void)pros_irq_save_disable();
     uint64_t queue_flags =
         pros_ticket_lock_acquire(&scheduler_queue_lock);
     thread->state = PROS_THREAD_DEAD;
