@@ -319,6 +319,7 @@ int main(void)
 
     /* Unexpected positive IPC_SEND status must not mark STOP as delivered. */
     mock = (struct mock_syscalls){0};
+    mock.spawn_result = 46u;
     CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 0u,
                                        mock_verify_executable, &mock,
                                        mock_invoke, &mock) == PROS_DML_OK, 41);
