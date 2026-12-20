@@ -142,6 +142,12 @@ int main(void)
         mock_invoke, &transport) == -4, 31);
     CHECK(state.shutdown_complete == 1u && state.ack_sent == 0u &&
           state.pending_nonce == 0x778899u && shutdown.calls == 1u, 31);
+    transport.send_result_override_enabled = 0u;
+    CHECK(pros_dml_session_control_poll_with_transport(
+        0x10001u, 0x10002u, &state, shutdown_callback, &shutdown,
+        mock_invoke, &transport) == 1, 31);
+    CHECK(state.ack_sent == 1u && shutdown.calls == 1u &&
+          transport.send_calls == 2u, 31);
 
     transport = (struct control_mock){0};
     shutdown = (struct shutdown_mock){0};
