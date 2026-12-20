@@ -268,8 +268,16 @@ grep -Fq 'thread_schedule_interrupt(&scheduler_init_frame, PROS_INTERRUPT_FRAME_
     echo "runtime IPC regression does not exercise the interrupt scheduler handoff" >&2
     exit 1
 }
-grep -Fq 'channel->waiter_count == 0 || channel->count == 0' "$IPC_C" || {
-    echo "IPC wakeup can resume a receiver without a queued message" >&2
+grep -Fq 'channel->count <= channel->wake_outstanding' "$IPC_C" || {
+    echo "IPC wakeup can over-reserve receivers beyond queued messages" >&2
+    exit 1
+}
+grep -Fq 'thread->ipc_wake_reserved = 1u' "$IPC_C" || {
+    echo "IPC wake reservation is not published before scheduler enqueue" >&2
+    exit 1
+}
+grep -Fq 'ipc_release_waiter(current)' "$IPC_C" || {
+    echo "IPC wake ownership is not released when receive completes" >&2
     exit 1
 }
 grep -Fq 'ipc_channel_wake_thread(' "$THREAD_C" || {
