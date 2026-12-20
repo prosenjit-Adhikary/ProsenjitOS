@@ -5193,7 +5193,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR final user process/address-space switch failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    /* Queue a distinct kernel sender. The CPL3 receiver must block on the empty channel. */
+    /*
+     * Keep local interrupts disabled from worker publication through IRETQ:
+     * otherwise a timer tick could run the sender before CPL3 issues RECEIVE,
+     * turning this into an immediate queued-message test instead of a block/wake test.
+     */
+    __asm__ volatile ("cli" ::: "memory");
     ipc_runtime_sender_channel = &user_test_channel;
     ipc_runtime_receiver_thread = &init_thread;
     __atomic_store_n(&ipc_runtime_sender_sent, 0u, __ATOMIC_RELEASE);
