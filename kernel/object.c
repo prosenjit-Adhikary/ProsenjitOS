@@ -114,6 +114,26 @@ struct pros_object *handle_acquire(struct pros_handle_table *table, uint64_t han
     table_unlock(table, flags);
     return object;
 }
+int handle_table_validate(struct pros_handle_table *table, uint64_t allowed_rights) {
+    if (!table || (allowed_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0) return -1;
+    uint64_t flags = table_lock(table);
+    int rc = 0;
+    for (uint32_t i = 1; i < PROSENJIT_HANDLE_MAX; ++i) {
+        const struct pros_handle_entry *entry = &table->entries[i];
+        if (!entry->object) continue;
+        if (entry->generation == 0 ||
+            __atomic_load_n(&entry->object->refcount, __ATOMIC_ACQUIRE) == 0 ||
+            __atomic_load_n(&entry->object->type, __ATOMIC_ACQUIRE) == PROS_OBJECT_NONE ||
+            (entry->rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0 ||
+            (entry->rights & ~allowed_rights) != 0) {
+            rc = -1;
+            break;
+        }
+    }
+    table_unlock(table, flags);
+    return rc;
+}
+
 int handle_check(const struct pros_handle_table *table, uint64_t handle,
                  uint64_t required_rights, uint16_t expected_type) {
     struct pros_object *object = handle_acquire((struct pros_handle_table *)table,
