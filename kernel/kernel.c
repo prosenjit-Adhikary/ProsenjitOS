@@ -3825,16 +3825,27 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         multi_wait_channel.waiter_count = 2u;
 
         if (ipc_channel_wake_thread(&multi_wait_channel, &second_waiter) !=
-                PROSENJIT_IPC_OK ||
+                PROSENJIT_IPC_EEMPTY ||
             thread_state(&first_waiter) != PROS_THREAD_BLOCKED ||
-            first_waiter.wait_channel != &multi_wait_channel ||
+            thread_state(&second_waiter) != PROS_THREAD_BLOCKED ||
+            multi_wait_channel.waiter_count != 2u ||
+            multi_wait_channel.wake_outstanding != 0u ||
+            ipc_channel_wake_thread(&multi_wait_channel, &first_waiter) !=
+                PROSENJIT_IPC_OK ||
+            thread_state(&first_waiter) != PROS_THREAD_READY ||
+            first_waiter.wait_channel != 0 ||
+            thread_state(&second_waiter) != PROS_THREAD_BLOCKED ||
+            multi_wait_channel.waiter_count != 1u ||
+            multi_wait_channel.waiters[0] != &second_waiter ||
+            multi_wait_channel.wake_outstanding != 1u ||
+            ipc_channel_send(&multi_wait_channel, queued, sizeof(queued)) !=
+                PROSENJIT_IPC_OK ||
             thread_state(&second_waiter) != PROS_THREAD_READY ||
             second_waiter.wait_channel != 0 ||
-            multi_wait_channel.waiter_count != 1u ||
-            multi_wait_channel.waiters[0] != &first_waiter ||
-            multi_wait_channel.waiters[1] != 0 ||
-            thread_reference_count(&first_waiter) != 2u ||
-            thread_reference_count(&second_waiter) != 2u) {
+            multi_wait_channel.waiter_count != 0u ||
+            multi_wait_channel.wake_outstanding != 2u ||
+            thread_reference_count(&first_waiter) != 3u ||
+            thread_reference_count(&second_waiter) != 3u) {
             serial_write("ProsenjitOS: ERROR exact IPC waiter wake isolation failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
