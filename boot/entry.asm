@@ -360,19 +360,8 @@ user_test_entry:
     cmp rax, 0xFFFFFFFFFFFFFFF3 ; PROSENJIT_SYSCALL_EPERM
     jne .user_halt
 
-    ; Send a short message through the capability-mediated IPC syscall.
-    mov byte [r14 + 1], 'I'
-    mov byte [r14 + 2], 'P'
-    mov byte [r14 + 3], 'C'
-    mov rax, 5
-    mov rdi, r12
-    lea rsi, [r14 + 1]
-    mov rdx, 3
-    int 0x80
-    test rax, rax
-    jnz .user_halt
-
-    ; Receive it back and have the kernel write the message length to user memory.
+    ; Receive from an initially empty channel. A separate kernel worker sends
+    ; the message after this syscall has registered the CPL3 thread as blocked.
     mov rax, 6
     mov rdi, r12
     lea rsi, [r14 + 32]
