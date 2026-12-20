@@ -239,7 +239,9 @@ uint64_t handle_transfer_move(struct pros_handle_table *source_table,
         if (result != PROSENJIT_HANDLE_INVALID) {
             struct pros_object *released = 0;
             if (handle_close_locked(source_table, source_handle, &released) != 0) {
-                (void)handle_close_locked(target_table, result, &released);
+                struct pros_object *target_released = 0;
+                if (handle_close_locked(target_table, result, &target_released) == 0)
+                    (void)object_release(target_released);
                 result = PROSENJIT_HANDLE_INVALID;
             } else {
                 (void)object_release(released);
