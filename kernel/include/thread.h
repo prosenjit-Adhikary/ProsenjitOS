@@ -63,13 +63,17 @@ struct pros_thread {
     struct pros_interrupt_frame user_interrupt_frame_storage;
     uint32_t interrupt_frame_kind;
     void *wait_channel;
-    /* Retained IPC object owned while this thread is registered as a waiter. */
+    /*
+     * Retained IPC object while registered as a waiter or while a wake is
+     * outstanding and the resumed receive has not consumed its message.
+     */
     struct pros_object *blocked_object;
     uint64_t blocked_syscall;
     /* State held while the owning process is security-quarantined. */
     uint32_t quarantine_saved_state;
     uint8_t quarantine_saved_valid;
-    uint8_t quarantine_reserved[3];
+    uint8_t ipc_wake_reserved;
+    uint8_t quarantine_reserved[2];
     struct pros_thread *next;
     struct pros_thread *prev;
     struct pros_thread *registry_next;
