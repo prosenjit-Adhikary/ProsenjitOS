@@ -217,7 +217,7 @@ int process_init(struct pros_process *process,
     process->fs_identity_reserved[2] = 0u;
     process->state = PROS_PROCESS_NEW;
     process->exit_code = 0;
-    process->quarantined = 0;
+    __atomic_store_n(&process->quarantined, 0u, __ATOMIC_RELEASE);
     process->quarantine_previous_state = 0;
     process->user_entry = 0;
     process->user_stack_top = 0;
@@ -304,7 +304,7 @@ int process_exit(struct pros_process *process, int32_t exit_code) {
     /* Publish the exit result only after the irreversible thread transition
      * has succeeded, while local scheduling remains excluded. */
     process->exit_code = exit_code;
-    process->quarantined = 0u;
+    __atomic_store_n(&process->quarantined, 0u, __ATOMIC_RELEASE);
     process->quarantine_previous_state = 0u;
     process->state = PROS_PROCESS_ZOMBIE;
     pros_irq_restore(irq_flags);
