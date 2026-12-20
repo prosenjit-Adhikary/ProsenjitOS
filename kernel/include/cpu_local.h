@@ -29,6 +29,8 @@ struct pros_cpu_local {
     uint32_t reserved0;
     uint64_t self;
     uint64_t kernel_stack_top;
+    /* Per-CPU idle/bootstrap stack, distinct from the currently selected RSP0. */
+    uint64_t bootstrap_stack_top;
     uint64_t ist1_stack_top;
     uint64_t ist2_stack_top;
     uint64_t ist3_stack_top;
