@@ -1403,7 +1403,8 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         next_frame->r13 = next_frame->r14 = next_frame->r15 = 0;
         next_frame->rip = (uint64_t)(uintptr_t)thread_start_trampoline;
         next_frame->cs = 0x08;
-        next_frame->rflags = 0x202;
+        /* Keep IRQs masked until the first-run trampoline installs RSP. */
+        next_frame->rflags = 0x002;
         next->interrupt_frame = next_frame;
         next->interrupt_frame_kind = PROS_INTERRUPT_FRAME_KERNEL;
     }
