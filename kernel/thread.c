@@ -22,6 +22,28 @@ static struct pros_ticket_lock thread_registry_lock =
 #define PROS_THREAD_LIFETIME_RETIRING (1ULL << 63)
 #define PROS_THREAD_LIFETIME_COUNT_MASK 0xFFFFFFFFULL
 
+_Static_assert(sizeof(_Atomic uint32_t) == sizeof(uint32_t),
+               "atomic thread state must preserve the scheduler ABI");
+
+static int thread_claim_running(struct pros_thread *thread) {
+    if (!thread) return 0;
+    uint32_t expected = PROS_THREAD_READY;
+    return __atomic_compare_exchange_n(&thread->state, &expected,
+                                       PROS_THREAD_RUNNING, 0,
+                                       __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
+
+static void thread_mark_ineligible(struct pros_thread *thread) {
+    if (!thread) return;
+    uint32_t value = __atomic_load_n(&thread->state, __ATOMIC_ACQUIRE);
+    while (value != PROS_THREAD_DEAD) {
+        uint32_t desired = thread_ineligible_state(thread);
+        if (__atomic_compare_exchange_n(&thread->state, &value, desired, 0,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+            return;
+    }
+}
+
 /*
  * The initial reference is owned by the creator/process. A caller may only
  * acquire an external reference while it already has a valid protected path
@@ -841,7 +863,8 @@ static int thread_requeue_transferred(struct pros_thread *thread) {
     int rc = thread_enqueue_transferred(thread);
     if (rc != 0) {
         uint64_t flags = pros_ticket_lock_acquire(&scheduler_queue_lock);
-        thread->state = thread_ineligible_state(thread);
+        if (thread->state != PROS_THREAD_DEAD)
+            thread->state = thread_ineligible_state(thread);
         pros_ticket_lock_release(&scheduler_queue_lock, flags);
         (void)thread_reference_put(thread);
     }
