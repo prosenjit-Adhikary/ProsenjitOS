@@ -1102,10 +1102,9 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         }
 
         if (!thread_process_runnable(next))
-            next->state = thread_ineligible_state(next);
+            thread_mark_ineligible(next);
 
-        if (next->state != PROS_THREAD_DEAD &&
-            next->state != PROS_THREAD_BLOCKED &&
+        if (next->state == PROS_THREAD_READY &&
             ((next->interrupt_frame &&
               !thread_interrupt_frame_valid(
                   next->interrupt_frame,
@@ -1118,14 +1117,12 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
             next->state = PROS_THREAD_DEAD;
         }
 
-        if (next->state != PROS_THREAD_DEAD &&
-            next->state != PROS_THREAD_BLOCKED)
+        if (thread_claim_running(next))
             break;
         (void)thread_reference_put(next); /* discard transferred queue ref */
     }
 
     if (next == prev) {
-        next->state = PROS_THREAD_RUNNING;
         (void)thread_reference_put(next);
         return current_frame;
     }
@@ -1185,9 +1182,35 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         return current_frame;
     }
 
-    /* The candidate's dequeued reference now protects its CPU execution. */
+    /*
+     * Termination and final CPU publication share scheduler_queue_lock.
+     * If termination won, never return to the dead candidate's stack.
+     */
+    uint64_t publish_flags =
+        pros_ticket_lock_acquire(&scheduler_queue_lock);
+    if (next->state != PROS_THREAD_RUNNING) {
+        pros_ticket_lock_release(&scheduler_queue_lock, publish_flags);
+
+        if (prev && prev->state == PROS_THREAD_READY &&
+            thread_remove_queued(prev) == 0)
+            (void)thread_claim_running(prev);
+
+        if (prev && !thread_interrupt_should_park_after_switch_failure(prev)) {
+            thread_cancel_deferred_cpu_reference_release(cpu, prev);
+            (void)process_set_current(prev->process);
+            thread_restore_kernel_stack(prev);
+            (void)thread_requeue_transferred(next);
+            return current_frame;
+        }
+
+        (void)process_set_current(0);
+        cpu->current_thread = 0u;
+        (void)thread_activate_bootstrap_stack();
+        (void)thread_requeue_transferred(next);
+        for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
+    }
     cpu->current_thread = (uint64_t)(uintptr_t)next;
-    next->state = PROS_THREAD_RUNNING;
+    pros_ticket_lock_release(&scheduler_queue_lock, publish_flags);
 
     if (next->interrupt_frame)
         return next->interrupt_frame;
