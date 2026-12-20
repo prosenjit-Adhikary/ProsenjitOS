@@ -3824,14 +3824,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         multi_wait_channel.waiters[1] = &second_waiter;
         multi_wait_channel.waiter_count = 2u;
 
-        if (ipc_channel_wake_thread(&multi_wait_channel, &second_waiter) !=
-                PROSENJIT_IPC_EEMPTY ||
+        if (thread_process_quarantine(&multi_wait_process, 1) != 0 ||
+            ipc_channel_send(&multi_wait_channel, queued, sizeof(queued)) !=
+                PROSENJIT_IPC_OK ||
             thread_state(&first_waiter) != PROS_THREAD_BLOCKED ||
             thread_state(&second_waiter) != PROS_THREAD_BLOCKED ||
             multi_wait_channel.waiter_count != 2u ||
             multi_wait_channel.wake_outstanding != 0u ||
-            ipc_channel_wake_thread(&multi_wait_channel, &first_waiter) !=
-                PROSENJIT_IPC_OK ||
+            thread_process_quarantine(&multi_wait_process, 0) != 0 ||
             thread_state(&first_waiter) != PROS_THREAD_READY ||
             first_waiter.wait_channel != 0 ||
             thread_state(&second_waiter) != PROS_THREAD_BLOCKED ||
