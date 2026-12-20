@@ -814,6 +814,31 @@ int address_space_selftest(void) {
         return -7;
     }
 
+    /*
+     * Exercise the real local-CPU residency protocol: an unregistered CR3
+     * switch must fail, a registered switch must succeed, and the active CPU
+     * must not be allowed to clear its own residency before switching away.
+     */
+    struct pros_cpu_local *current_cpu = kernel_cpu_current_local();
+    if (!current_cpu || current_cpu->logical_id >= 64u ||
+        address_space_switch(&space) == 0 ||
+        address_space_cpu_enter(&space, current_cpu->logical_id) != 0 ||
+        address_space_switch(&space) != 0 ||
+        address_space_cpu_leave(&space, current_cpu->logical_id) != -3) {
+        if (current_cpu && current_cpu->logical_id < 64u)
+            (void)address_space_cpu_leave(&space, current_cpu->logical_id);
+        (void)paging_switch_kernel();
+        address_space_destroy(&space);
+        return -8;
+    }
+    if (paging_switch_kernel() != 0 ||
+        address_space_cpu_leave(&space, current_cpu->logical_id) != 0) {
+        (void)paging_switch_kernel();
+        (void)address_space_cpu_leave(&space, current_cpu->logical_id);
+        address_space_destroy(&space);
+        return -8;
+    }
+
     if (address_space_destroy(&space) != 0 || space.root != 0 ||
         space.owned_pages != 0)
         return -9;
