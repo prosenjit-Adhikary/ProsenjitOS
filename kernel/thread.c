@@ -9,6 +9,9 @@
 #include "irq_state.h"
 #include "ticket_lock.h"
 
+extern void thread_exit_to_bootstrap_stack(struct pros_thread *thread)
+    __attribute__((noreturn));
+
 static struct pros_thread *runq_head;
 static struct pros_thread *runq_tail;
 static struct pros_thread *thread_registry;
@@ -457,8 +460,6 @@ void thread_bootstrap(struct pros_thread *thread) {
     thread_exit_to_bootstrap_stack(thread);
 }
 extern void thread_start_trampoline(void);
-extern void thread_exit_to_bootstrap_stack(struct pros_thread *thread)
-    __attribute__((noreturn));
 
 static int thread_manager_init_impl(void) {
     if (thread_set_current_local(0) != 0) return -1;
