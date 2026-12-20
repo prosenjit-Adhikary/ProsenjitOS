@@ -13,9 +13,9 @@ static struct pros_thread *runq_head;
 static struct pros_thread *runq_tail;
 static struct pros_thread *thread_registry;
 
-/* Protects registry links and membership transitions only. Lock order is
- * registry -> scheduler queue; IPC paths use channel -> scheduler queue and
- * must never acquire the registry lock. This does not pin looked-up objects. */
+/* Protects registry links and membership transitions. A lookup that needs to
+ * retain a node beyond this lock must acquire a lifetime reference. Lock order
+ * is registry -> scheduler queue; IPC paths use channel -> scheduler queue. */
 static struct pros_ticket_lock thread_registry_lock =
     PROS_TICKET_LOCK_INITIALIZER;
 
@@ -88,17 +88,18 @@ static int thread_lifetime_is_unreferenced(const struct pros_thread *thread) {
  * Serializes run-queue links and READY/BLOCKED publication across CPUs.
  * Lock order is IPC channel lock -> scheduler queue lock. Scheduler code
  * must release this lock before calling IPC cancellation or switching CR3.
- * This lock does not pin thread objects or protect the global registry.
+ * Queue membership owns one lifetime reference; dequeue transfers it to the
+ * scheduler candidate. Registry membership is protected separately.
  */
 static struct pros_ticket_lock scheduler_queue_lock =
     PROS_TICKET_LOCK_INITIALIZER;
 
 /*
  * The current execution owner is CPU-local. Global run-queue link changes and
- * READY/BLOCKED queue publication use scheduler_queue_lock, but registry
- * traversal, thread-object lifetime, and dequeue-to-CPU ownership are not yet
- * SMP-safe. Stack-slot reservation is independently serialized; this does not
- * prove that a stack is no longer in use when its thread is reaped.
+ * READY/BLOCKED queue publication use scheduler_queue_lock. Queue and CPU
+ * execution ownership now hold explicit references; the outgoing CPU reference
+ * is dropped only after assembly has switched stacks. Registry state-field
+ * writers and remote address-space/TLB quiescence still need SMP hardening.
  */
 static struct pros_thread *thread_current_local(void) {
     struct pros_cpu_local *cpu = kernel_cpu_current_local();
@@ -719,8 +720,9 @@ static int thread_reap_process_impl(struct pros_process *process) {
     return 0;
 }
 int thread_reap_process(struct pros_process *process) {
-    /* Keep registry membership stable across preflight, unlink, and release.
-     * Object/CPU references are not yet tracked; this remains BSP-only. */
+    /* Keep registry membership stable across preflight, sealing, and release.
+     * Thread references protect queue, CPU execution, and IPC waiter ownership;
+     * remote address-space/TLB quiescence remains a separate SMP gate. */
     uint64_t irq_flags = pros_irq_save_disable();
     uint64_t registry_flags =
         pros_ticket_lock_acquire(&thread_registry_lock);
