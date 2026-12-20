@@ -203,3 +203,14 @@ The next prerequisite is a separately reviewed minimal freestanding userspace ex
 - The PR #783 diff also changes `kernel/include/ipc.h`, `kernel/syscall.c`, and `docs/PROCESS-LIFECYCLE.md`; these are absent from the current #784 tree comparison as new Phase 2 changes. A safe integration requires applying the complete current #783 delta onto the DML line and resolving source-level conflicts, particularly the IPC wake/reservation logic and the timer-script source gate.
 - No GitHub API in the connected workflow provides a safe automatic merge/rebase operation for this divergent stacked branch. Do not manufacture a merge tree from file names or overwrite the IPC source. Integration is therefore intentionally held until a real merge/rebase can be performed and exact-head CI rerun.
 - PR #784 remains Draft/Open and unreviewed. Phase 3 remains IN PROGRESS / NOT COMPLETE.
+
+
+## 2026-12-20 — clean DML transplant onto current Phase 2 base
+
+- The original DML branch and the current Phase 2 IPC branch had diverged from merge base `ed84a255983283b867ce0ffa7687f7327d89e89f`. A path-level comparison showed the Phase 2 side changed exactly `kernel/ipc.c`, `kernel/kernel.c`, and `scripts/test_timer_irq_assembly.sh`; the DML side changed 26 paths under the DML/build/test/docs scope. The changed-path intersection was empty.
+- Created `phase3/dml-kernel-integration-synced-20261220` directly from the current Phase 2 head `86836dc0c10d776863ae5a84ff02e088506f0b24`, then applied the 26 DML-side file blobs as one ordinary child commit. This produces a linear history: one commit ahead and zero behind the current Phase 2 base.
+- Verified that the resulting tree preserves the exact Phase 2 blob identities for `kernel/ipc.c`, `kernel/kernel.c`, and `scripts/test_timer_irq_assembly.sh`. No Phase 2 kernel or timer-gate file was replaced by the DML transplant.
+- The resulting integration commit is `b9611aced8d3494552a9176d69ad0b3f4bd37cec`; Draft PR #796 targets the current Phase 2 IPC branch. The older divergent PR #784 remains open/draft and is not the synchronized integration candidate.
+- The native DML backend now closes distinct endpoint handles returned by a malformed `IPC_CREATE` pair, avoids double-closing aliased handles, and retains the slot/runtime cleanup handle when closing an endpoint fails so `native_stop()` can retry. Regression cases cover a missing receive endpoint, aliased endpoints, and close-failure retry.
+- Exact-head CI for PR #796 must be read against the final PR head before claiming validation. Earlier PR #784 workflow results do not validate this transplanted tree. No actual QEMU-launched DML CPL3 process/STOP/ACK/WAIT/reap/resource-baseline cycle is claimed.
+- Phase 3 remains **IN PROGRESS / NOT COMPLETE**. Authenticated executable trust-grant provisioning, real CPL3 launch/teardown, kernel multi-session isolation, suspend/resume, and service supervision remain open gates.
