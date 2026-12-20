@@ -891,6 +891,30 @@ int thread_set_state(struct pros_thread *thread, uint32_t state) {
     return rc;
 }
 
+int thread_reset_unstarted_ready_frame(
+    struct pros_thread *thread,
+    struct pros_interrupt_frame *expected_frame) {
+    if (!thread || !expected_frame)
+        return -1;
+    uint64_t flags = pros_ticket_lock_acquire(&scheduler_queue_lock);
+    int rc = -1;
+    if (thread->state == PROS_THREAD_READY &&
+        thread_is_queued_locked(thread) &&
+        thread->interrupt_frame == expected_frame &&
+        thread->interrupt_frame_kind == PROS_INTERRUPT_FRAME_KERNEL &&
+        thread->blocked_syscall == 0u && thread->wait_channel == 0 &&
+        __atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE) == 0 &&
+        thread->ipc_wake_reserved == 0u) {
+        /* The synthetic fixture was never executed; let the scheduler rebuild
+         * the real first-run frame from the thread's untouched context stack. */
+        thread->interrupt_frame = 0;
+        thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+        rc = 0;
+    }
+    pros_ticket_lock_release(&scheduler_queue_lock, flags);
+    return rc;
+}
+
 
 uint32_t thread_state(const struct pros_thread *thread) {
     return thread ? thread->state : PROS_THREAD_DEAD;
