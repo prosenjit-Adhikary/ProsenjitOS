@@ -130,6 +130,8 @@ int address_space_create(struct pros_address_space *space) {
     space->root = root;
     space->owned_pages = 0;
     space->active_cpu_mask = 0u;
+    space->usercopy_pins = 0u;
+    space->reserved = 0u;
     space->lock = (struct pros_ticket_lock)PROS_TICKET_LOCK_INITIALIZER;
     return 0;
 }
@@ -359,11 +361,12 @@ int address_space_unmap_user_page(struct pros_address_space *space,
     if (!space) return -1;
     struct pros_owned_page *removed_owned = 0;
     uint64_t irq_flags = pros_ticket_lock_acquire(&space->lock);
-    int rc = address_space_remote_mutation_allowed(space)
-        ? address_space_unmap_user_page_impl(space, virtual_address,
-                                              physical_address_out,
-                                              &removed_owned)
-        : -2;
+    int rc = space->usercopy_pins != 0u ? -3 :
+        (address_space_remote_mutation_allowed(space)
+            ? address_space_unmap_user_page_impl(space, virtual_address,
+                                                  physical_address_out,
+                                                  &removed_owned)
+            : -2);
     pros_ticket_lock_release(&space->lock, irq_flags);
     if (removed_owned) kfree(removed_owned);
     return rc;
@@ -376,6 +379,10 @@ int address_space_destroy(struct pros_address_space *space) {
     if (!root) {
         pros_ticket_lock_release(&space->lock, irq_flags);
         return -1;
+    }
+    if (space->usercopy_pins != 0u) {
+        pros_ticket_lock_release(&space->lock, irq_flags);
+        return -4;
     }
     if (__atomic_load_n(&space->active_cpu_mask, __ATOMIC_ACQUIRE) != 0u) {
         pros_ticket_lock_release(&space->lock, irq_flags);
@@ -575,6 +582,38 @@ int address_space_validate_user_range(const struct pros_address_space *space,
     uint64_t irq_flags = pros_ticket_lock_acquire(&mutable_space->lock);
     int rc = address_space_validate_user_range_impl(space, virtual_address,
                                                      size, write_access);
+    pros_ticket_lock_release(&mutable_space->lock, irq_flags);
+    return rc;
+}
+
+int address_space_usercopy_pin(const struct pros_address_space *space,
+                               uint64_t virtual_address, uint64_t size,
+                               int write_access) {
+    if (!space) return -1;
+    struct pros_address_space *mutable_space =
+        (struct pros_address_space *)(uintptr_t)space;
+    uint64_t irq_flags = pros_ticket_lock_acquire(&mutable_space->lock);
+    int rc = -1;
+    if (space->root && mutable_space->usercopy_pins != UINT32_MAX &&
+        address_space_validate_user_range_impl(space, virtual_address,
+                                                size, write_access) == 0) {
+        ++mutable_space->usercopy_pins;
+        rc = 0;
+    }
+    pros_ticket_lock_release(&mutable_space->lock, irq_flags);
+    return rc;
+}
+
+int address_space_usercopy_unpin(const struct pros_address_space *space) {
+    if (!space) return -1;
+    struct pros_address_space *mutable_space =
+        (struct pros_address_space *)(uintptr_t)space;
+    uint64_t irq_flags = pros_ticket_lock_acquire(&mutable_space->lock);
+    int rc = -1;
+    if (mutable_space->usercopy_pins != 0u) {
+        --mutable_space->usercopy_pins;
+        rc = 0;
+    }
     pros_ticket_lock_release(&mutable_space->lock, irq_flags);
     return rc;
 }
