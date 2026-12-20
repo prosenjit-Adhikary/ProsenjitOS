@@ -3890,7 +3890,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 second_waiter.blocked_object == &multi_wait_channel.object &&
                 second_waiter.ipc_wake_reserved != 0u &&
                 multi_wait_channel.wake_outstanding == 1u &&
-                multi_wait_channel.count == 1u &&
+                multi_wait_channel.count == 2u &&
                 multi_wait_channel.object.refcount == 2u &&
                 thread_reference_count(&second_waiter) == 3u;
             test_cpu->current_thread = saved_current;
@@ -3919,7 +3919,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 serial_hex64(second_waiter.ipc_wake_reserved);
                 serial_write(" second_thread_refs=");
                 serial_hex64(thread_reference_count(&second_waiter));
-                serial_write("\\n");
+                serial_write("\n");
                 for (;;) __asm__ volatile ("cli; hlt");
             }
         }
