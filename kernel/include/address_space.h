@@ -14,15 +14,18 @@ struct pros_owned_page;
 /*
  * User page-table mutations and queries are serialized by lock. The owning
  * process/address-space object must remain alive for the duration of every
- * API call. Destroy rejects the locally active CR3 and publishes root=NULL
- * before reclaiming tables. Remote CPU residency is not tracked yet: APs
- * must remain offline until CPU masks and TLB shootdown are implemented.
+ * API call. active_cpu_mask tracks CPU residency, and usercopy_pins prevents
+ * unmap/destroy while a copy is in progress. Remote TLB shootdown is absent;
+ * remote mapping mutations fail closed and AP scheduling remains disabled.
  */
 struct pros_address_space {
     uint64_t *root;
     struct pros_owned_page *owned_pages;
     /* One bit per logical CPU; protected by lock. */
     uint64_t active_cpu_mask;
+    /* Coarse address-space pin count held across fault-recovering usercopy. */
+    uint32_t usercopy_pins;
+    uint32_t reserved;
     struct pros_ticket_lock lock;
 };
 
@@ -52,6 +55,11 @@ int address_space_validate_user_range(const struct pros_address_space *space,
                                       uint64_t virtual_address,
                                       uint64_t size,
                                       int write_access);
+/* Pins the address space against unmap/destroy until the matching unpin. */
+int address_space_usercopy_pin(const struct pros_address_space *space,
+                               uint64_t virtual_address, uint64_t size,
+                               int write_access);
+int address_space_usercopy_unpin(const struct pros_address_space *space);
 int address_space_selftest(void);
 
 #endif
