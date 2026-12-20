@@ -590,12 +590,21 @@ int address_space_selftest(void) {
     }
 
     /* Every active CPU bit must prevent page-table reclamation. */
-    if (address_space_cpu_enter(&space, 1u) != 0 ||
-        address_space_cpu_enter(&space, 2u) != 0 ||
-        address_space_destroy(&space) != -3 ||
+    if (address_space_cpu_enter(&space, 1u) != 0) {
+        address_space_destroy(&space);
+        return -5;
+    }
+    if (address_space_cpu_enter(&space, 2u) != 0) {
+        (void)address_space_cpu_leave(&space, 1u);
+        address_space_destroy(&space);
+        return -5;
+    }
+    if (address_space_destroy(&space) != -3 ||
         address_space_cpu_leave(&space, 1u) != 0 ||
         address_space_destroy(&space) != -3 ||
         address_space_cpu_leave(&space, 2u) != 0) {
+        (void)address_space_cpu_leave(&space, 1u);
+        (void)address_space_cpu_leave(&space, 2u);
         address_space_destroy(&space);
         return -5;
     }
