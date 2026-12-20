@@ -430,7 +430,10 @@ static int thread_interrupt_should_park_after_switch_failure(
 void thread_bootstrap(struct pros_thread *thread) {
     if (!thread || !thread->entry) for (;;) __asm__ volatile ("cli; hlt");
     ((void (*)(void))(uintptr_t)thread->entry)();
+    uint64_t queue_flags =
+        pros_ticket_lock_acquire(&scheduler_queue_lock);
     thread->state = PROS_THREAD_DEAD;
+    pros_ticket_lock_release(&scheduler_queue_lock, queue_flags);
     struct pros_cpu_local *cpu = kernel_cpu_current_local();
     if (cpu)
         (void)thread_defer_cpu_reference_release(cpu, thread);
@@ -1111,7 +1114,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         if (!next) {
             if (thread_interrupt_should_park_without_successor(prev)) {
                 if (prev->state == PROS_THREAD_RUNNING)
-                    prev->state = thread_ineligible_state(prev);
+                    thread_mark_ineligible(prev);
                 if (prev)
                     (void)thread_defer_cpu_reference_release(cpu, prev);
                 cpu->current_thread = 0u;
@@ -1153,7 +1156,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
 
     if (prev && prev->state == PROS_THREAD_RUNNING) {
         if (!thread_process_runnable(prev)) {
-            prev->state = thread_ineligible_state(prev);
+            thread_mark_ineligible(prev);
         } else if (thread_enqueue(prev) != 0) {
             (void)thread_requeue_transferred(next);
             return current_frame;
@@ -1166,7 +1169,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
             prev->state = PROS_THREAD_RUNNING;
         (void)thread_requeue_transferred(next);
         if (thread_interrupt_should_park_after_switch_failure(prev)) {
-            prev->state = thread_ineligible_state(prev);
+            thread_mark_ineligible(prev);
             if (prev)
                 (void)thread_defer_cpu_reference_release(cpu, prev);
             cpu->current_thread = 0u;
