@@ -56,6 +56,8 @@ thread_start_trampoline:
 global thread_exit_to_bootstrap_stack
 thread_exit_to_bootstrap_stack:
     mov r12, rdi
+    ; Entry from C has RSP%16=8; align before calling another C function.
+    and rsp, -16
     call kernel_cpu_get_kernel_stack
     test rax, rax
     jz .exit_hang
