@@ -41,6 +41,7 @@ struct mock_syscalls {
     uint32_t malformed_ack;
     uint32_t deny_executable;
     uint32_t ipc_create_mode;
+    uint32_t close_failures;
     char observed_path[PROS_DML_NATIVE_PATH_MAX];
     char observed_argv0[PROS_DML_NATIVE_PATH_MAX];
 };
@@ -162,6 +163,10 @@ static uint64_t mock_invoke(uint64_t number, uint64_t arg1, uint64_t arg2,
         if (arg1 != mock->control_send_handle &&
             arg1 != mock->control_receive_handle)
             return PROSENJIT_SYSCALL_EBADF;
+        if (mock->close_failures != 0u) {
+            --mock->close_failures;
+            return PROSENJIT_SYSCALL_EBUSY;
+        }
         ++mock->close_count;
         return PROSENJIT_SYSCALL_OK;
     default:
@@ -227,6 +232,19 @@ int main(void)
                                        mock_invoke, &mock) == PROS_DML_OK, 0);
     CHECK(ops.start(&xfce, &handle, &backend) == PROS_DML_EBACKEND, 0);
     CHECK(handle == 0u && mock.close_count == 1u &&
+          pros_dml_native_backend_active_count(&backend) == 0u, 0);
+
+    mock = (struct mock_syscalls){0};
+    mock.ipc_create_mode = 1u;
+    mock.close_failures = 1u;
+    CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 0u,
+                                       mock_verify_executable, &mock,
+                                       mock_invoke, &mock) == PROS_DML_OK, 0);
+    CHECK(ops.start(&xfce, &handle, &backend) == PROS_DML_EBACKEND, 0);
+    CHECK(handle != 0u && pros_dml_native_backend_active_count(&backend) == 1u,
+          0);
+    CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_OK, 0);
+    CHECK(mock.close_count == 1u &&
           pros_dml_native_backend_active_count(&backend) == 0u, 0);
 
     mock = (struct mock_syscalls){0};
