@@ -1478,13 +1478,19 @@ int thread_process_quarantine(struct pros_process *process, int enable) {
              previous_process_state != (PROS_PROCESS_READY + 1u) &&
              previous_process_state != (PROS_PROCESS_RUNNING + 1u)) ||
             (previous_process_state != 0u &&
-             process_state_value != PROS_PROCESS_BLOCKED)) {
+             process_state_value != PROS_PROCESS_BLOCKED &&
+             process_state_value !=
+                 ((uint32_t)previous_process_state - 1u))) {
             pros_ticket_lock_release(&scheduler_queue_lock, queue_flags);
             pros_ticket_lock_release(&thread_registry_lock, registry_flags);
             return -1;
         }
 
-        process->quarantine_previous_state = 0u;
+        /*
+         * Retain the original state until all saved threads are restored.
+         * A failed queue admission can then be retried without confusing this
+         * partially restored process with one that was originally BLOCKED.
+         */
         __atomic_store_n(&process->quarantined, 0u, __ATOMIC_RELEASE);
         if (previous_process_state != 0u)
             __atomic_store_n(&process->state,
@@ -1542,6 +1548,9 @@ int thread_process_quarantine(struct pros_process *process, int enable) {
             thread->quarantine_saved_state = PROS_THREAD_NEW;
         }
     }
+
+    if (!enable && result == 0)
+        process->quarantine_previous_state = 0u;
 
     pros_ticket_lock_release(&scheduler_queue_lock, queue_flags);
 
