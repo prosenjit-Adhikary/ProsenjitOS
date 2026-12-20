@@ -3543,7 +3543,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             retry_owner.quarantined == 0u ||
             retry_thread.state != PROS_THREAD_BLOCKED ||
             retry_thread.quarantine_saved_valid == 0u) {
-            serial_write("ProsenjitOS: ERROR quarantine restore-retry setup failed\\n");
+            serial_write("ProsenjitOS: ERROR quarantine restore-retry setup failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
 
@@ -3556,7 +3556,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 (PROS_PROCESS_READY + 1u) ||
             retry_thread.state != PROS_THREAD_BLOCKED ||
             retry_thread.quarantine_saved_valid == 0u) {
-            serial_write("ProsenjitOS: ERROR quarantine restore failure was not retained\\n");
+            serial_write("ProsenjitOS: ERROR quarantine restore failure was not retained\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
 
@@ -3571,7 +3571,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             waited_exit != 24 ||
             retry_thread.state != PROS_THREAD_DEAD ||
             retry_thread.kernel_stack_base != 0) {
-            serial_write("ProsenjitOS: ERROR quarantine restore retry regression failed\\n");
+            serial_write("ProsenjitOS: ERROR quarantine restore retry regression failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
     }
