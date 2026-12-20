@@ -3501,16 +3501,28 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     if (thread_enqueue(&worker_thread) != 0 ||
         thread_schedule() != 0 ||
         thread_current() != &worker_thread ||
-        thread_state(&worker_thread) != PROS_THREAD_RUNNING ||
-        address_space_destroy(&scheduler_blocked_owner.address_space) != 0 ||
-        /* Restore the scheduler's expected init-thread context for the IPC
-         * wait/wakeup regressions that follow this eligibility test. */
-        thread_schedule() != 0 ||
-        thread_current() != &init_thread ||
-        thread_state(&init_thread) != PROS_THREAD_RUNNING) {
-        serial_write("ProsenjitOS: ERROR scheduler eligibility recovery regression failed\n");
+        thread_state(&worker_thread) != PROS_THREAD_RUNNING) {
+        serial_write("ProsenjitOS: ERROR scheduler eligibility recovery switch-to-worker failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    /*
+     * This regression drives thread_schedule() directly from the bootstrap
+     * test stack. Mirror the assembly post-switch release before scheduling
+     * again, otherwise the outgoing CPU-owner reference remains published.
+     */
+    thread_schedule_release_outgoing();
+    if (address_space_destroy(&scheduler_blocked_owner.address_space) != 0) {
+        serial_write("ProsenjitOS: ERROR scheduler eligibility recovery address-space cleanup failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    /* Restore the scheduler's expected init-thread context for IPC tests. */
+    if (thread_schedule() != 0 ||
+        thread_current() != &init_thread ||
+        thread_state(&init_thread) != PROS_THREAD_RUNNING) {
+        serial_write("ProsenjitOS: ERROR scheduler eligibility recovery switch-to-init failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    thread_schedule_release_outgoing();
     serial_write("ProsenjitOS: blocked/quarantined process scheduler regression passed\n");
 
     /* Process exit must terminate its threads and remove them from the run queue. */
