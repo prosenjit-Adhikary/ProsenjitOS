@@ -3975,17 +3975,36 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             for (;;) __asm__ volatile ("cli; hlt");
         }
 
-        serial_write("ProsenjitOS: scheduler rollback diag 9 final thread_schedule begin\n");
+        serial_write("ProsenjitOS: scheduler rollback diag 9 state current=");
+        serial_hex64((uint64_t)(uintptr_t)thread_current());
+        serial_write(" init=");
+        serial_hex64((uint64_t)(uintptr_t)&init_thread);
+        serial_write(" init-state=");
+        serial_hex64(thread_state(&init_thread));
+        serial_write(" init-owner=");
+        serial_hex64(init_thread.owner_kind);
+        serial_write(" init-process=");
+        serial_hex64((uint64_t)(uintptr_t)init_thread.process);
+        serial_write(" init-refs=");
+        serial_hex64(thread_reference_count(&init_thread));
+        serial_write(" init-next=");
+        serial_hex64((uint64_t)(uintptr_t)init_thread.next);
+        serial_write(" init-prev=");
+        serial_hex64((uint64_t)(uintptr_t)init_thread.prev);
+        serial_write(" runnable=");
+        serial_hex64((uint64_t)thread_has_runnable());
+        serial_write("\\n");
+        serial_write("ProsenjitOS: scheduler rollback diag 9 final thread_schedule begin\\n");
         stage_rc = thread_schedule();
         serial_write("ProsenjitOS: scheduler rollback diag 9 final thread_schedule rc=");
         serial_hex64((uint64_t)(int64_t)stage_rc);
-        serial_write("\n");
+        serial_write("\\n");
         if (stage_rc != 0 || thread_current() != &init_thread ||
             thread_state(&init_thread) != PROS_THREAD_RUNNING ||
             kernel_cpu_get_kernel_stack() !=
                 (uint64_t)(uintptr_t)init_thread.kernel_stack_base +
                 init_thread.kernel_stack_size) {
-            serial_write("ProsenjitOS: ERROR scheduler switch-failure cleanup failed\n");
+            serial_write("ProsenjitOS: ERROR scheduler switch-failure cleanup failed\\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
     }
