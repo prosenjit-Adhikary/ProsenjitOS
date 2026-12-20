@@ -524,6 +524,7 @@ static int thread_initialize(struct pros_thread *thread,
     for (size_t i = 0; i < sizeof(thread->user_interrupt_frame_storage) / sizeof(uint64_t); ++i)
         ((uint64_t *)&thread->user_interrupt_frame_storage)[i] = 0;
     thread->wait_channel = 0;
+    thread->blocked_object = 0;
     thread->blocked_syscall = 0;
     thread->context.r15 = 0;
     thread->context.r14 = 0;
