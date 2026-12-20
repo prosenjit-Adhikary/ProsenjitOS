@@ -272,8 +272,8 @@ grep -Fq 'channel->waiter_count == 0 || channel->count == 0' "$IPC_C" || {
     echo "IPC wakeup can resume a receiver without a queued message" >&2
     exit 1
 }
-grep -Fq 'ipc_channel_wake_one(' "$THREAD_C" || {
-    echo "scheduler does not retry an early IPC wake after frame publication" >&2
+grep -Fq 'ipc_channel_wake_thread(' "$THREAD_C" || {
+    echo "scheduler does not retry the exact IPC waiter after frame publication" >&2
     exit 1
 }
 grep -Fq 'if (prev && prev->state == PROS_THREAD_RUNNING)' "$THREAD_C" || {
@@ -281,7 +281,7 @@ grep -Fq 'if (prev && prev->state == PROS_THREAD_RUNNING)' "$THREAD_C" || {
     exit 1
 }
 frame_store="$(grep -nF 'prev->interrupt_frame = thread_capture_interrupt_frame(' "$THREAD_C" | head -n1 | cut -d: -f1)"
-pending_wake="$(grep -nF 'ipc_channel_wake_one(' "$THREAD_C" | head -n1 | cut -d: -f1)"
+pending_wake="$(grep -nF 'ipc_channel_wake_thread(' "$THREAD_C" | head -n1 | cut -d: -f1)"
 [[ -n "$frame_store" && -n "$pending_wake" ]] && (( frame_store < pending_wake )) || {
     echo "scheduler retries IPC wake before publishing the fresh interrupt frame" >&2
     exit 1
