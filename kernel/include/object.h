@@ -2,6 +2,7 @@
 #define PROSENJIT_OBJECT_H
 
 #include <stdint.h>
+#include <stdatomic.h>
 #include "../../include/abi/capability.h"
 
 #define PROSENJIT_HANDLE_INVALID 0ULL
@@ -19,7 +20,7 @@
 struct pros_object {
     uint16_t type;
     uint16_t reserved;
-    uint32_t refcount;
+    _Atomic uint32_t refcount;
 };
 
 struct pros_handle_entry {
