@@ -111,6 +111,7 @@ int address_space_create(struct pros_address_space *space) {
 
     space->root = root;
     space->owned_pages = 0;
+    space->active_cpu_mask = 0u;
     space->lock = (struct pros_ticket_lock)PROS_TICKET_LOCK_INITIALIZER;
     return 0;
 }
@@ -351,6 +352,10 @@ int address_space_destroy(struct pros_address_space *space) {
         pros_ticket_lock_release(&space->lock, irq_flags);
         return -1;
     }
+    if (__atomic_load_n(&space->active_cpu_mask, __ATOMIC_ACQUIRE) != 0u) {
+        pros_ticket_lock_release(&space->lock, irq_flags);
+        return -3;
+    }
     /*
      * This serializes local switch-vs-destroy ordering. It is not a remote
      * active-CPU check; APs must remain offline until residency tracking and
@@ -393,6 +398,32 @@ int address_space_destroy(struct pros_address_space *space) {
         owned = next;
     }
     physical_page_free((uint64_t)(uintptr_t)root);
+    return 0;
+}
+
+int address_space_cpu_enter(struct pros_address_space *space,
+                             uint32_t logical_cpu_id) {
+    if (!space || logical_cpu_id >= 64u)
+        return -1;
+    uint64_t irq_flags = pros_ticket_lock_acquire(&space->lock);
+    if (!space->root) {
+        pros_ticket_lock_release(&space->lock, irq_flags);
+        return -1;
+    }
+    uint64_t mask = 1ULL << logical_cpu_id;
+    __atomic_fetch_or(&space->active_cpu_mask, mask, __ATOMIC_RELEASE);
+    pros_ticket_lock_release(&space->lock, irq_flags);
+    return 0;
+}
+
+int address_space_cpu_leave(struct pros_address_space *space,
+                             uint32_t logical_cpu_id) {
+    if (!space || logical_cpu_id >= 64u)
+        return -1;
+    uint64_t irq_flags = pros_ticket_lock_acquire(&space->lock);
+    uint64_t mask = 1ULL << logical_cpu_id;
+    __atomic_fetch_and(&space->active_cpu_mask, ~mask, __ATOMIC_RELEASE);
+    pros_ticket_lock_release(&space->lock, irq_flags);
     return 0;
 }
 
