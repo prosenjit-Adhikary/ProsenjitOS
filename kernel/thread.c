@@ -23,10 +23,11 @@ static struct pros_ticket_lock scheduler_queue_lock =
     PROS_TICKET_LOCK_INITIALIZER;
 
 /*
- * The current execution owner is CPU-local. The global run queue and thread
- * registry remain BSP-only until separately guarded. Stack-slot reservation
- * is independently serialized because allocation/release may run concurrently
- * once thread creation is exposed to more than one CPU.
+ * The current execution owner is CPU-local. Global run-queue link changes and
+ * READY/BLOCKED queue publication use scheduler_queue_lock, but registry
+ * traversal, thread-object lifetime, and dequeue-to-CPU ownership are not yet
+ * SMP-safe. Stack-slot reservation is independently serialized; this does not
+ * prove that a stack is no longer in use when its thread is reaped.
  */
 static struct pros_thread *thread_current_local(void) {
     struct pros_cpu_local *cpu = kernel_cpu_current_local();
