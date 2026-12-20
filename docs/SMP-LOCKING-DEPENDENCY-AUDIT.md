@@ -269,9 +269,10 @@ space rather than maintaining per-page pin counts.
 **This is not yet complete SMP lifetime safety.** Queue, CPU execution,
 and IPC waiter references, atomic thread state, active-address-space CPU
 tracking, and coarse usercopy pins are now present. The implementation has not
-yet been compiled or runtime-tested after these changes. Remote CPU
-reschedule/IPI acknowledgement, remote TLB shootdown, AP startup/online
-handshake, and multi-vCPU stress validation remain incomplete. Page-table
+yet been compiled or runtime-tested after these changes. Process state publication is atomic, but the process registry list and
+process-object retained-lookup protocol still need SMP-safe serialization.
+Remote CPU reschedule/IPI acknowledgement, remote TLB shootdown, AP
+startup/online handshake, and multi-vCPU stress validation remain incomplete. Page-table
 mutations fail closed when another CPU is active rather than attempting an
 unacknowledged remote invalidation. AP scheduling must remain disabled until
 the remaining gates are implemented and validated.
