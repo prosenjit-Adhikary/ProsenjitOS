@@ -101,6 +101,9 @@ int thread_init_kernel(struct pros_thread *thread, uint64_t tid, uint64_t entry)
 /* Validate kernel-thread ownership, queue admission, and stack cleanup. */
 int thread_kernel_selftest(void);
 int thread_set_state(struct pros_thread *thread, uint32_t state);
+/* Discard an explicitly identified synthetic first-run frame from a queued thread. */
+int thread_reset_unstarted_ready_frame(struct pros_thread *thread,
+                                       struct pros_interrupt_frame *expected_frame);
 /* External lifetime references; get fails once final reap seals the object. */
 int thread_reference_get(struct pros_thread *thread);
 int thread_reference_put(struct pros_thread *thread);
