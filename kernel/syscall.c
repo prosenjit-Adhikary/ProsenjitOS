@@ -293,12 +293,9 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
                 return;
             }
 
-            uint32_t slot = (uint32_t)(handle & 0xFFULL);
-            uint16_t generation = (uint16_t)(handle >> 8);
-            struct pros_handle_entry *entry = &process->handles.entries[slot];
-            if (slot == 0 || slot >= PROSENJIT_HANDLE_MAX ||
-                generation == 0 || !entry->object ||
-                entry->generation != generation) {
+            struct pros_object *object = handle_acquire(
+                &process->handles, handle, PROSENJIT_CAP_WRITE, PROS_OBJECT_IPC);
+            if (!object) {
                 registers[0] = PROSENJIT_SYSCALL_EBADF;
                 return;
             }
@@ -306,11 +303,13 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
             uint8_t message[PROSENJIT_IPC_MESSAGE_MAX];
             if (length != 0 && copy_from_user(&process->address_space, message,
                                               buffer, length) != 0) {
+                (void)object_release(object);
                 registers[0] = PROSENJIT_SYSCALL_EBADF;
                 return;
             }
-            int rc = ipc_channel_send((struct pros_ipc_channel *)entry->object,
+            int rc = ipc_channel_send((struct pros_ipc_channel *)object,
                                       message, (uint32_t)length);
+            (void)object_release(object);
             registers[0] = (rc == PROSENJIT_IPC_OK) ? PROSENJIT_SYSCALL_OK :
                            (rc == PROSENJIT_IPC_EFULL ? PROSENJIT_SYSCALL_EPERM :
                             PROSENJIT_SYSCALL_EBADF);
