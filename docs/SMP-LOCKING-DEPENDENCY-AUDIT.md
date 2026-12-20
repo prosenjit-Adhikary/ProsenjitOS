@@ -254,10 +254,11 @@ for the duration of the copy, though it serializes unmap for the whole address
 space rather than maintaining per-page pin counts.
 
 **This is not yet complete SMP lifetime safety.** Queue, CPU execution,
-and IPC waiter references are now present, but the implementation has not yet
-been compiled or runtime-tested after these changes. Thread state publication
-still has writers/readers outside one unified scheduler/registry protocol.
-Remote CPU reschedule/IPI acknowledgement, active-address-space CPU tracking,
-remote TLB shootdown, user-page pinning, AP startup/online handshake, and
-multi-vCPU stress validation remain incomplete. AP scheduling must remain
-disabled until those gates are implemented and validated.
+and IPC waiter references, atomic thread state, active-address-space CPU
+tracking, and coarse usercopy pins are now present. The implementation has not
+yet been compiled or runtime-tested after these changes. Remote CPU
+reschedule/IPI acknowledgement, remote TLB shootdown, AP startup/online
+handshake, and multi-vCPU stress validation remain incomplete. Page-table
+mutations fail closed when another CPU is active rather than attempting an
+unacknowledged remote invalidation. AP scheduling must remain disabled until
+the remaining gates are implemented and validated.
