@@ -102,3 +102,19 @@
 - [x] Assigned page fault (#PF) its own TSS IST3 stack, separate from the double-fault and syscall stacks, to avoid relying on a possibly damaged current stack for first-fault reporting.
 - [x] Added a re-entry guard to `exception_dispatch()`: if reporting triggers another exception that reaches the dispatcher, the kernel halts instead of recursively logging and corrupting the same context. The guard is cleared only on the existing recoverable-return paths.
 - [ ] CI must verify that these changes assemble, link, and produce a stable first-exception report. This is diagnostic hardening, not a confirmed root-cause fix. QEMU and native BIOS boot remain unverified/failed; desktop runtime is still incomplete.
+
+### 2026-12-20 — Phase 3 DML native-process integration gate audit
+
+- [x] Rechecked PR #796 exact head `d9e318168eb03e2b07c0de361230b4337b24f875`; PR remains Draft/Open and unmerged.
+- [x] Exact-head Build/Boot workflow run `50656043533`: architecture/documentation validation, DML desktop tests, and kernel build passed.
+- [x] Exact-head Security Architecture workflow run `50656043581`: security architecture contract validation passed.
+- [x] Confirmed the ISO QEMU and native BIOS QEMU steps were skipped by changed-path selection. These runs do not prove a kernel boot or DML process execution.
+- [x] Traced `tests/dml_cpl3_runtime_smoke.c`: it exercises the DML runtime with mock start/stop callbacks. `scripts/test_dml_user_elf.sh` builds and statically validates a CPL3 ELF, but does not launch it.
+- [x] Traced the existing kernel CPL3 bootstrap test: it uses a separate kernel-owned bootstrap entry and is not wired to the DML smoke ELF or native DML backend.
+- [x] Rechecked native backend and syscall contracts: `IPC_SEND` returns zero on success; STOP/ACK handling correctly requires that status and keeps cleanup ownership on retryable failures.
+- [ ] Add a secure boot fixture/registration path for the DML smoke ELF without bypassing kernel exact-snapshot executable admission or inventing a production trust grant.
+- [ ] Prove real `PROCESS_SPAWN V2` execution, child-side control-handle use, STOP/ACK, WAIT/reap, and resource-baseline restoration in QEMU.
+- [ ] Establish authenticated package trust-grant provisioning, multi-session isolation, safe suspend/resume, and bounded service supervision.
+- [ ] Obtain independent review of the Phase 2 dependency and Phase 3 integration before merge.
+
+**Status:** Phase 3 remains incomplete. Static ELF validation and mock-backed lifecycle tests are not substitutes for a kernel-launched DML process. No QEMU boot or DML runtime pass is claimed from the skipped steps above.
