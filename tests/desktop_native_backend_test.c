@@ -36,6 +36,8 @@ struct mock_syscalls {
     uint64_t terminate_error;
     int32_t wait_exit_code;
     uint32_t stop_send_count;
+    uint32_t stop_send_result_override_enabled;
+    uint64_t stop_send_result_override;
     uint32_t close_count;
     uint32_t request_valid;
     uint32_t malformed_ack;
@@ -140,6 +142,8 @@ static uint64_t mock_invoke(uint64_t number, uint64_t arg1, uint64_t arg2,
             message->command != MOCK_CONTROL_STOP || message->nonce == 0u)
             return PROSENJIT_SYSCALL_EINVAL;
         ++mock->stop_send_count;
+        if (mock->stop_send_result_override_enabled)
+            return mock->stop_send_result_override;
         return PROSENJIT_SYSCALL_OK;
     }
     case PROS_DML_SYS_IPC_TRY_RECEIVE: {
@@ -312,6 +316,23 @@ int main(void)
     CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_OK, 4);
     CHECK(mock.stop_send_count == 1u && mock.close_count == 2u, 4);
     CHECK(pros_dml_native_backend_active_count(&backend) == 0u, 4);
+
+    /* Unexpected positive IPC_SEND status must not mark STOP as delivered. */
+    mock = (struct mock_syscalls){0};
+    CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 0u,
+                                       mock_verify_executable, &mock,
+                                       mock_invoke, &mock) == PROS_DML_OK, 41);
+    ops = pros_dml_native_backend_runtime_ops();
+    CHECK(ops.start(&xfce, &handle, &backend) == PROS_DML_OK, 41);
+    mock.stop_send_result_override_enabled = 1u;
+    mock.stop_send_result_override = sizeof(struct mock_control_message);
+    CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_EBACKEND, 41);
+    CHECK(mock.stop_send_count == 1u &&
+          pros_dml_native_backend_active_count(&backend) == 1u, 41);
+    mock.stop_send_result_override_enabled = 0u;
+    CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_OK, 41);
+    CHECK(mock.stop_send_count == 2u &&
+          pros_dml_native_backend_active_count(&backend) == 0u, 41);
 
     /* Explicit force-stop is a fallback only after graceful ACK timeout. */
     mock = (struct mock_syscalls){0};
