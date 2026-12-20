@@ -2,6 +2,7 @@
 #define PROSENJIT_THREAD_H
 
 #include <stdint.h>
+#include <stdatomic.h>
 #include "process.h"
 
 enum pros_thread_owner_kind {
@@ -53,7 +54,7 @@ struct pros_thread {
     uint64_t tid;
     struct pros_process *process;
     uint32_t owner_kind;
-    uint32_t state;
+    _Atomic uint32_t state;
     uint32_t priority;
     uint64_t entry;
     struct pros_cpu_context context;
