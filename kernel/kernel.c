@@ -3886,25 +3886,17 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 multi_wait_channel.object.refcount == 2u &&
                 thread_reference_count(&first_waiter) == 2u;
 
-            test_cpu->current_thread = (uint64_t)(uintptr_t)&second_waiter;
-            receive_length = 0;
-            int second_receive = ipc_channel_receive(
-                &multi_wait_channel, receive_buffer,
-                sizeof(receive_buffer), &receive_length);
-            int second_release_ok =
-                second_receive == PROSENJIT_IPC_OK &&
-                receive_length == sizeof(queued) &&
-                receive_buffer[0] == queued[0] &&
-                second_waiter.blocked_object == 0 &&
-                second_waiter.ipc_wake_reserved == 0u &&
-                multi_wait_channel.wake_outstanding == 0u &&
-                multi_wait_channel.count == 0u &&
-                multi_wait_channel.object.refcount == 1u &&
-                thread_reference_count(&second_waiter) == 2u;
+            int second_reservation_held =
+                second_waiter.blocked_object == &multi_wait_channel.object &&
+                second_waiter.ipc_wake_reserved != 0u &&
+                multi_wait_channel.wake_outstanding == 1u &&
+                multi_wait_channel.count == 1u &&
+                multi_wait_channel.object.refcount == 2u &&
+                thread_reference_count(&second_waiter) == 3u;
             test_cpu->current_thread = saved_current;
             __asm__ volatile ("push %0; popfq" :: "r"(saved_flags)
                               : "memory", "cc");
-            if (!first_release_ok || !second_release_ok) {
+            if (!first_release_ok || !second_reservation_held) {
                 serial_write("ProsenjitOS: ERROR IPC receive reservation release regression failed\n");
                 for (;;) __asm__ volatile ("cli; hlt");
             }
@@ -3919,7 +3911,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             first_waiter.kernel_stack_base != 0 ||
             second_waiter.kernel_stack_base != 0 ||
             multi_wait_channel.object.refcount != 1u ||
-            multi_wait_channel.wake_outstanding != 0u) {
+            multi_wait_channel.wake_outstanding != 0u ||
+            first_waiter.blocked_object != 0 ||
+            first_waiter.ipc_wake_reserved != 0u ||
+            second_waiter.blocked_object != 0 ||
+            second_waiter.ipc_wake_reserved != 0u) {
             serial_write("ProsenjitOS: ERROR multi-waiter IPC teardown failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
