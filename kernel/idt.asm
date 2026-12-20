@@ -115,6 +115,7 @@ isr128:
 .exit_to_kernel:
     ; INT 0x80 already performed the CPL3 -> CPL0 transition. Restore the
     ; kernel address space and use this CPU's private bootstrap stack.
+    and rsp, -16
     call paging_switch_kernel
     and rsp, -16
     call kernel_cpu_get_kernel_stack
