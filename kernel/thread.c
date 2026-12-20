@@ -673,7 +673,7 @@ int thread_terminate_process(struct pros_process *process) {
      */
     for (struct pros_thread *thread = thread_registry; thread;
          thread = thread->registry_next) {
-        if (thread->process != process || thread->state == PROS_THREAD_DEAD)
+        if (thread->process != process)
             continue;
 
         void *wait_channel = 0;
@@ -707,12 +707,20 @@ int thread_terminate_process(struct pros_process *process) {
         pros_ticket_lock_release(&scheduler_queue_lock, queue_flags);
 
         if (blocked_object &&
-            blocked_object->type == PROS_OBJECT_IPC)
-            (void)ipc_channel_cancel_waiter(
+            blocked_object->type == PROS_OBJECT_IPC) {
+            int cancel_rc = ipc_channel_cancel_waiter(
                 (struct pros_ipc_channel *)blocked_object, thread);
-        else if (wait_channel)
-            (void)ipc_channel_cancel_waiter(
-                (struct pros_ipc_channel *)wait_channel, thread);
+            if (cancel_rc != PROSENJIT_IPC_OK &&
+                __atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE) != 0)
+                result = -1;
+        } else if (blocked_object) {
+            result = -1;
+        } else if (wait_channel &&
+                   ipc_channel_cancel_waiter(
+                       (struct pros_ipc_channel *)wait_channel, thread) !=
+                       PROSENJIT_IPC_OK) {
+            result = -1;
+        }
 
         if (thread == current)
             terminated_current = thread;
