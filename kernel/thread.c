@@ -446,8 +446,21 @@ void thread_bootstrap(struct pros_thread *thread) {
     (void)pros_irq_save_disable();
     uint64_t queue_flags =
         pros_ticket_lock_acquire(&scheduler_queue_lock);
+    void *wait_channel = thread->wait_channel;
+    struct pros_object *blocked_object =
+        __atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE);
+    thread->wait_channel = 0;
+    thread->blocked_syscall = 0;
     thread->state = PROS_THREAD_DEAD;
     pros_ticket_lock_release(&scheduler_queue_lock, queue_flags);
+
+    /* A returning worker may still own a blocked or not-yet-consumed IPC wake. */
+    if (blocked_object && blocked_object->type == PROS_OBJECT_IPC)
+        (void)ipc_channel_cancel_waiter(
+            (struct pros_ipc_channel *)blocked_object, thread);
+    else if (wait_channel)
+        (void)ipc_channel_cancel_waiter(
+            (struct pros_ipc_channel *)wait_channel, thread);
     (void)thread_set_current_local(0);
     if (thread_activate_bootstrap_stack() != 0)
         for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
