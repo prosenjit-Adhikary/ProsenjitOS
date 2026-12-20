@@ -122,8 +122,9 @@ static struct pros_ticket_lock scheduler_queue_lock =
  * The current execution owner is CPU-local. Global run-queue link changes and
  * READY/BLOCKED queue publication use scheduler_queue_lock. Queue and CPU
  * execution ownership now hold explicit references; the outgoing CPU reference
- * is dropped only after assembly has switched stacks. Registry state-field
- * writers and remote address-space/TLB quiescence still need SMP hardening.
+ * is dropped only after assembly has switched stacks. Thread state is atomic,
+ * and wake/termination/final scheduler publication serialize through this
+ * lock. Remote reschedule and address-space/TLB quiescence remain incomplete.
  */
 static struct pros_thread *thread_current_local(void) {
     struct pros_cpu_local *cpu = kernel_cpu_current_local();
