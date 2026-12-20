@@ -27,6 +27,8 @@ static struct pros_reason_record ledger[PROS_REASON_LEDGER_SIZE];
 
 static int security_monitor_authorization_selftest(void);
 
+static void security_quarantine_thread_probe_entry(void) { }
+
 static uint64_t intent_required_rights(uint32_t operation) {
     switch (operation) {
     case PROS_INTENT_READ: return PROSENJIT_CAP_READ;
@@ -187,6 +189,8 @@ int security_is_quarantined(const struct pros_process *process) {
 
 int security_quarantine_selftest(void) {
     struct pros_process process = {0};
+    static struct pros_thread ready_thread;
+    static struct pros_thread blocked_thread;
 
     /*
      * process_state() intentionally treats an uninitialized process object as
@@ -195,11 +199,31 @@ int security_quarantine_selftest(void) {
      */
     if (process_init(&process, 0x5151u, PROS_SECURITY_LIMITED) != 0)
         return -12;
+
+    /* A READY thread must leave the queue and regain exactly one queue ref. */
+    if (thread_init(&ready_thread, &process, 0x5152u,
+                    (uint64_t)(uintptr_t)security_quarantine_thread_probe_entry) != 0 ||
+        thread_set_state(&ready_thread, PROS_THREAD_READY) != 0 ||
+        thread_enqueue(&ready_thread) != 0)
+        return -14;
+    /* An already IPC/unrelated-blocked thread must not become runnable. */
+    if (thread_init(&blocked_thread, &process, 0x5153u,
+                    (uint64_t)(uintptr_t)security_quarantine_thread_probe_entry) != 0 ||
+        thread_set_state(&blocked_thread, PROS_THREAD_BLOCKED) != 0)
+        return -15;
+
     process.state = PROS_PROCESS_READY;
     if (security_quarantine(&process) != 0 ||
         !process.quarantined ||
         process.state != PROS_PROCESS_BLOCKED ||
-        process.quarantine_previous_state != (PROS_PROCESS_READY + 1u))
+        process.quarantine_previous_state != (PROS_PROCESS_READY + 1u) ||
+        thread_state(&ready_thread) != PROS_THREAD_BLOCKED ||
+        thread_reference_count(&ready_thread) != 1u ||
+        !ready_thread.quarantine_saved_valid ||
+        ready_thread.quarantine_saved_state != PROS_THREAD_READY ||
+        thread_state(&blocked_thread) != PROS_THREAD_BLOCKED ||
+        !blocked_thread.quarantine_saved_valid ||
+        blocked_thread.quarantine_saved_state != PROS_THREAD_BLOCKED)
         return -1;
     /* A repeated quarantine must preserve the saved READY state. */
     if (security_quarantine(&process) != 0 ||
@@ -209,7 +233,12 @@ int security_quarantine_selftest(void) {
     if (security_clear_quarantine(&process) != 0 ||
         process.quarantined ||
         process.state != PROS_PROCESS_READY ||
-        process.quarantine_previous_state != 0u)
+        process.quarantine_previous_state != 0u ||
+        thread_state(&ready_thread) != PROS_THREAD_READY ||
+        thread_reference_count(&ready_thread) != 2u ||
+        ready_thread.quarantine_saved_valid ||
+        thread_state(&blocked_thread) != PROS_THREAD_BLOCKED ||
+        blocked_thread.quarantine_saved_valid)
         return -2;
     if (security_clear_quarantine(&process) == 0)
         return -3;
@@ -221,8 +250,16 @@ int security_quarantine_selftest(void) {
         return -4;
     if (security_clear_quarantine(&process) != 0 ||
         process.state != PROS_PROCESS_RUNNING ||
-        process.quarantine_previous_state != 0u)
+        process.quarantine_previous_state != 0u ||
+        thread_state(&ready_thread) != PROS_THREAD_READY ||
+        thread_reference_count(&ready_thread) != 2u)
         return -5;
+
+    /* Tear down the test threads before exercising a process with no runnable
+     * thread ownership, so no test leaves queue or stack references behind. */
+    if (thread_terminate_process(&process) != 0 ||
+        thread_reap_process(&process) != 0)
+        return -16;
 
     process.state = PROS_PROCESS_BLOCKED;
     if (security_quarantine(&process) != 0 ||
