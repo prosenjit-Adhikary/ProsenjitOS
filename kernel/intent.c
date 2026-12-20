@@ -380,8 +380,7 @@ record:
      * audit infrastructure failure rather than misreporting it as policy.
      */
     if (ledger_record(process, intent, tid, decision, reason) != 0) {
-        if (quarantine_applied_here)
-            (void)security_clear_quarantine(process);
+        /* Keep quarantine enforced when audit recording fails. */
         if (reason_out) *reason_out = PROS_REASON_AUDIT_UNAVAILABLE;
         return PROS_DECISION_DENY;
     }
