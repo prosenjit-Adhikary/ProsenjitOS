@@ -992,13 +992,13 @@ int thread_schedule(void) {
         pros_ticket_lock_acquire(&scheduler_queue_lock);
     if (next->state != PROS_THREAD_RUNNING) {
         pros_ticket_lock_release(&scheduler_queue_lock, queue_flags);
-        if (prev && prev->state != PROS_THREAD_DEAD) {
+        if (prev && prev->state == PROS_THREAD_READY &&
+            thread_remove_queued(prev) == 0)
+            (void)thread_claim_running(prev);
+        if (prev && !thread_interrupt_should_park_after_switch_failure(prev)) {
             thread_cancel_deferred_cpu_reference_release(cpu, prev);
             (void)process_set_current(prev->process);
             thread_restore_kernel_stack(prev);
-            if (prev->state == PROS_THREAD_READY &&
-                thread_remove_queued(prev) == 0)
-                (void)thread_claim_running(prev);
             (void)thread_requeue_transferred(next);
             pros_irq_restore(irq_flags);
             return -1;
@@ -1196,6 +1196,12 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
             thread_remove_queued(prev) == 0)
             (void)thread_claim_running(prev);
         (void)thread_requeue_transferred(next);
+        if (thread_interrupt_should_park_after_switch_failure(prev)) {
+            cpu->current_thread = 0u;
+            (void)process_set_current(0);
+            (void)thread_activate_bootstrap_stack();
+            for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
+        }
         thread_restore_kernel_stack(prev);
         return current_frame;
     }
