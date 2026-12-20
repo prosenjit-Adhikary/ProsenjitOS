@@ -338,7 +338,9 @@ static int thread_activate_kernel_stack(const struct pros_thread *thread) {
 }
 
 static int thread_activate_bootstrap_stack(void) {
-    uint64_t top = (uint64_t)(uintptr_t)stack_top;
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    if (!cpu) return -1;
+    uint64_t top = cpu->bootstrap_stack_top;
     if (!top || (top & 0xFULL) != 0)
         return -1;
     return kernel_cpu_set_kernel_stack(top);
