@@ -3575,7 +3575,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             for (;;) __asm__ volatile ("cli; hlt");
         }
     }
-    serial_write("ProsenjitOS: quarantine partial-restore retry regression passed\\n");
+    serial_write("ProsenjitOS: quarantine partial-restore retry regression passed\n");
 
 
     /* Process exit must terminate its threads and remove them from the run queue. */
