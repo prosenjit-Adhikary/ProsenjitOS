@@ -51,6 +51,7 @@ int ipc_channel_send(struct pros_ipc_channel *channel,
     if (length != 0 && !data) return PROSENJIT_IPC_EINVAL;
 
     uint64_t irq_flags = ipc_lock(channel);
+    struct pros_thread *released_waiter = 0;
     if (channel->count == PROSENJIT_IPC_CAPACITY) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EFULL;
@@ -76,9 +77,12 @@ int ipc_channel_send(struct pros_ipc_channel *channel,
                 channel->waiters[i - 1] = channel->waiters[i];
             --channel->waiter_count;
             channel->waiters[channel->waiter_count] = 0;
+            released_waiter = thread;
         }
     }
     ipc_unlock(channel, irq_flags);
+    if (released_waiter)
+        (void)thread_reference_put(released_waiter);
     return PROSENJIT_IPC_OK;
 }
 
@@ -145,7 +149,17 @@ int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *threa
             return PROSENJIT_IPC_EINVAL;
         }
     }
+    /*
+     * The waiter slot owns a reference from publication until wake/cancel.
+     * Acquire before changing the thread to BLOCKED so teardown cannot free
+     * the object between the scheduler transition and waiter publication.
+     */
+    if (thread_reference_get(thread) != 0) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EINVAL;
+    }
     if (thread_block(channel) != 0) {
+        (void)thread_reference_put(thread);
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
     }
@@ -165,6 +179,7 @@ int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
         --channel->waiter_count;
         channel->waiters[channel->waiter_count] = 0;
         ipc_unlock(channel, irq_flags);
+        (void)thread_reference_put(thread);
         return PROSENJIT_IPC_OK;
     }
     ipc_unlock(channel, irq_flags);
@@ -192,5 +207,7 @@ int ipc_channel_wake_one(struct pros_ipc_channel *channel) {
         channel->waiters[channel->waiter_count] = 0;
     }
     ipc_unlock(channel, irq_flags);
+    if (rc == 0)
+        (void)thread_reference_put(thread);
     return rc == 0 ? PROSENJIT_IPC_OK : PROSENJIT_IPC_EINVAL;
 }
