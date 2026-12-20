@@ -3319,9 +3319,25 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
 
     struct pros_thread init_thread;
     struct pros_thread worker_thread;
-    if (thread_manager_init() != 0 ||
-        thread_kernel_selftest() != 0 ||
-        thread_init(&init_thread, &init_process, 1,
+    serial_write("ProsenjitOS: scheduler diagnostic manager-init begin\\n");
+    int scheduler_manager_rc = thread_manager_init();
+    serial_write("ProsenjitOS: scheduler diagnostic manager-init rc=");
+    serial_hex64((uint64_t)(int64_t)scheduler_manager_rc);
+    serial_write("\\n");
+    if (scheduler_manager_rc != 0) {
+        serial_write("ProsenjitOS: ERROR thread manager initialization failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: scheduler diagnostic kernel-selftest begin\\n");
+    int scheduler_selftest_rc = thread_kernel_selftest();
+    serial_write("ProsenjitOS: scheduler diagnostic kernel-selftest rc=");
+    serial_hex64((uint64_t)(int64_t)scheduler_selftest_rc);
+    serial_write("\\n");
+    if (scheduler_selftest_rc != 0) {
+        serial_write("ProsenjitOS: ERROR kernel thread self-test failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_init(&init_thread, &init_process, 1,
                     (uint64_t)(uintptr_t)scheduler_test_init_entry) != 0 ||
         thread_init(&worker_thread, &init_process, 2,
                     (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0 ||
