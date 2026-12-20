@@ -3822,6 +3822,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
     }
     serial_write("ProsenjitOS: IPC unpublished continuation registration guard passed\n");
+    if (ipc_channel_send(&ipc_wait_test, wait_message, sizeof(wait_message)) !=
+        PROSENJIT_IPC_OK || ipc_channel_count(&ipc_wait_test) != 1u) {
+        serial_write("ProsenjitOS: ERROR IPC cancellation fixture requeue failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
 
     /*
      * Exact-waiter regression: with two receivers registered on one channel,
