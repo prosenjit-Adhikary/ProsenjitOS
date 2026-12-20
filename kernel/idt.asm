@@ -17,6 +17,7 @@ extern kernel_timer_irq_eoi
 extern apic_interrupt_dispatch
 extern user_mode_exit_trampoline
 extern paging_switch_kernel
+extern kernel_cpu_get_kernel_stack
 extern stack_top
 
 isr128:
@@ -113,10 +114,19 @@ isr128:
 
 .exit_to_kernel:
     ; INT 0x80 already performed the CPL3 -> CPL0 transition. Restore the
-    ; kernel address space before entering supervisor-only kernel text.
+    ; kernel address space and use this CPU's private bootstrap stack.
     call paging_switch_kernel
-    mov rsp, stack_top
+    and rsp, -16
+    call kernel_cpu_get_kernel_stack
+    test rax, rax
+    jz .exit_to_kernel_hang
+    mov rsp, rax
+    and rsp, -16
     jmp user_mode_exit_trampoline
+.exit_to_kernel_hang:
+    cli
+    hlt
+    jmp .exit_to_kernel_hang
 
 ; Dedicated fixed-vector LAPIC timer entry. Its frame matches the
 ; scheduler's pros_interrupt_frame ABI (GPRs, RIP, CS, RFLAGS), with the
