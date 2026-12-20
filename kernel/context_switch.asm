@@ -23,10 +23,13 @@ thread_context_switch:
     push r13
     push r14
     push r15
-    mov [rdi + 80], rsp
+    ; pros_thread.context.rsp is at byte offset 88 (context starts at 40,
+    ; and pros_cpu_context.rsp is its seventh qword). Keep this in sync with
+    ; the compile-time ABI assertion in kernel/include/thread.h.
+    mov [rdi + 88], rsp
 
 .load_next:
-    mov rsp, [rsi + 80]
+    mov rsp, [rsi + 88]
     ; The incoming stack is now active; it is finally safe to release the
     ; outgoing CPU execution reference (which may protect its old stack).
     mov rbx, rsp
