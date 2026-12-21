@@ -15,6 +15,8 @@ BITS 16
 ORG 0
 
 %define MAILBOX_OFF          0x0C00
+%define AP_FAR_POINTER_OFFSET 0x3E8
+%define AP_TRANSITION_ENTRY_OFFSET 0x3F0
 %define MB_MAGIC_LO          0
 %define MB_MAGIC_HI          4
 %define MB_VERSION           8
@@ -205,9 +207,9 @@ ap_pm32_entry:
     or eax, 0x00000901
     wrmsr
 
-    ; Prepare the SysV C-entry arguments while low memory is still executable.
-    ; After PG is set, the SIPI page is NX: the far jump therefore targets the
-    ; kernel's RX text entry directly, never another instruction in this page.
+    ; Prepare the SysV C-entry arguments while paging is still disabled.
+    ; The SIPI page becomes NX after PG is set, so hand off to a 32-bit
+    ; transition stub in kernel RX text before enabling paging.
     mov ebp, ebx
     lea edi, [ebp + MAILBOX_OFF]
     mov eax, 1
@@ -219,12 +221,6 @@ ap_pm32_entry:
     jne near ap_halt32
 
     mov edx, [edi + MB_LOGICAL_ID]
-    mov eax, [edi + MB_ENTRY_LO]
-    test eax, eax
-    jz near ap_halt32
-    mov [ebp + ap_far_pointer], eax
-    mov word [ebp + ap_far_pointer + 4], 0x18
-
     mov esp, [edi + MB_STACK_LO]
     test esp, esp
     jz near ap_halt32
@@ -234,10 +230,14 @@ ap_pm32_entry:
     mov dword [esp], 0
     mov dword [esp + 4], 0
 
-    mov eax, cr0
-    or eax, 0x80010023
-    mov cr0, eax
-    jmp far [ebp + ap_far_pointer]
+    ; The BSP patches this RX kernel transition-stub address after copying
+    ; the image. It must be in the current identity-mapped kernel range.
+    mov eax, [ebp + AP_TRANSITION_ENTRY_OFFSET]
+    cmp eax, IDENTITY_BASE
+    jb near ap_halt32
+    cmp eax, IDENTITY_LIMIT
+    jae near ap_halt32
+    jmp eax
 
 ap_halt32:
     cli
@@ -258,8 +258,16 @@ ap_gdt_descriptor:
     dw ap_gdt_end - ap_gdt - 1
     dd 0
 
+%if ($-$) > AP_FAR_POINTER_OFFSET
+    %error "AP trampoline code overlaps the fixed far-pointer slot"
+%endif
+times AP_FAR_POINTER_OFFSET - ($-$) db 0
 ap_far_pointer:
     dd 0
     dw 0
+
+times AP_TRANSITION_ENTRY_OFFSET - ($-$) db 0
+ap_transition_entry:
+    dd 0
 
 ap_trampoline_end:
