@@ -4,6 +4,7 @@
 #include "heap.h"
 #include "kernel_cpu.h"
 #include "cpu_local.h"
+#include "cpu_local_alias_policy.h"
 
 struct pros_mapping {
     uint64_t virtual_address;
@@ -22,8 +23,6 @@ struct pros_mapping {
 #define PML4_INDEX(va) (((va) >> 39) & 0x1FFu)
 #define LARGE_PAGE_FLAG (1ULL << 7)
 #define USER_MIN_VA PROSENJIT_USER_CODE_VA
-/* PML4[448] is reserved for the supervisor-only CPU-local alias. */
-#define CPU_LOCAL_ALIAS_PML4_INDEX 448u
 
 extern uint64_t *paging_kernel_root(void);
 
@@ -139,7 +138,7 @@ int address_space_create(struct pros_address_space *space) {
     for (uint32_t i = 256; i < ENTRIES; ++i)
         root[i] = kernel_root[i] & ~PROSENJIT_PAGE_USER;
 
-    const uint64_t alias_entry = root[CPU_LOCAL_ALIAS_PML4_INDEX];
+    const uint64_t alias_entry = root[PROS_CPU_LOCAL_ALIAS_PML4_INDEX];
     if ((alias_entry & PROSENJIT_PAGE_PRESENT) &&
         ((alias_entry & PROSENJIT_PAGE_USER) ||
          (alias_entry & LARGE_PAGE_FLAG))) {
@@ -813,6 +812,46 @@ int address_space_usercopy_unpin(const struct pros_address_space *space,
     return rc;
 }
 
+
+static int address_space_cpu_local_alias_root_valid(
+    const struct pros_address_space *space)
+{
+    if (!space || !space->root)
+        return 0;
+
+    const uint64_t virtual_address = PROS_CPU_LOCAL_ALIAS_VIRTUAL_BASE;
+    uint64_t entry = space->root[PROS_CPU_LOCAL_ALIAS_PML4_INDEX];
+    if ((entry & (PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE)) !=
+            (PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE) ||
+        (entry & (PROSENJIT_PAGE_USER | LARGE_PAGE_FLAG)))
+        return 0;
+    uint64_t *pdpt = (uint64_t *)(entry & PAGE_MASK);
+
+    entry = pdpt[PDPT_INDEX(virtual_address)];
+    if ((entry & (PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE)) !=
+            (PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE) ||
+        (entry & (PROSENJIT_PAGE_USER | LARGE_PAGE_FLAG)))
+        return 0;
+    uint64_t *pd = (uint64_t *)(entry & PAGE_MASK);
+
+    entry = pd[PD_INDEX(virtual_address)];
+    if ((entry & (PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE)) !=
+            (PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE) ||
+        (entry & (PROSENJIT_PAGE_USER | LARGE_PAGE_FLAG)))
+        return 0;
+    uint64_t *pt = (uint64_t *)(entry & PAGE_MASK);
+
+    entry = pt[PT_INDEX(virtual_address)];
+    const uint64_t kernel_translation = paging_translate(virtual_address);
+    return (entry & (PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE |
+                     PROSENJIT_PAGE_NX)) ==
+               (PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE |
+                PROSENJIT_PAGE_NX) &&
+           (entry & PROSENJIT_PAGE_USER) == 0u &&
+           kernel_translation != 0u &&
+           (entry & PAGE_MASK) == (kernel_translation & PAGE_MASK);
+}
+
 int address_space_selftest(void) {
     struct pros_address_space space = { 0 };
     uint64_t physical = 0;
@@ -820,22 +859,25 @@ int address_space_selftest(void) {
     uint64_t flags = 0;
 
     /*
-     * Before the real alias is installed, exercise the process-root clone
-     * contract with a synthetic supervisor mapping at the reserved PML4 slot.
-     * The USER bit is deliberately set in the source entry: process roots
-     * must strip it, preserve the physical table address, and leave ownership
-     * of the shared table with the kernel root.
+     * Exercise the process-root clone contract with a synthetic entry while
+     * preserving the real CPU-local alias (when installed). The USER bit is
+     * deliberately set in the synthetic source: process roots must strip it,
+     * preserve the physical table address, and leave shared-table ownership
+     * with the kernel root.
      */
     uint64_t *kernel_root = paging_kernel_root();
-    if (!kernel_root ||
-        kernel_root[CPU_LOCAL_ALIAS_PML4_INDEX] != 0u)
+    if (!kernel_root)
+        return -1;
+    const uint64_t alias_saved_entry =
+        kernel_root[PROS_CPU_LOCAL_ALIAS_PML4_INDEX];
+    if ((alias_saved_entry & PROSENJIT_PAGE_PRESENT) &&
+        ((alias_saved_entry & PROSENJIT_PAGE_USER) ||
+         (alias_saved_entry & LARGE_PAGE_FLAG)))
         return -1;
     uint64_t *alias_probe_table = alloc_table();
     if (!alias_probe_table)
         return -1;
-    const uint64_t alias_saved_entry =
-        kernel_root[CPU_LOCAL_ALIAS_PML4_INDEX];
-    kernel_root[CPU_LOCAL_ALIAS_PML4_INDEX] =
+    kernel_root[PROS_CPU_LOCAL_ALIAS_PML4_INDEX] =
         ((uint64_t)(uintptr_t)alias_probe_table & PAGE_MASK) |
         PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE |
         PROSENJIT_PAGE_USER;
@@ -843,15 +885,15 @@ int address_space_selftest(void) {
     struct pros_address_space alias_probe_space = { 0 };
     int alias_create_rc = address_space_create(&alias_probe_space);
     uint64_t alias_copied_entry = alias_create_rc == 0 ?
-        alias_probe_space.root[CPU_LOCAL_ALIAS_PML4_INDEX] : 0u;
+        alias_probe_space.root[PROS_CPU_LOCAL_ALIAS_PML4_INDEX] : 0u;
 
-    kernel_root[CPU_LOCAL_ALIAS_PML4_INDEX] = alias_saved_entry;
+    kernel_root[PROS_CPU_LOCAL_ALIAS_PML4_INDEX] = alias_saved_entry;
     int alias_destroy_rc = alias_create_rc == 0 ?
         address_space_destroy(&alias_probe_space) : 0;
     physical_page_free((uint64_t)(uintptr_t)alias_probe_table);
 
     if (alias_create_rc != 0 || alias_destroy_rc != 0 ||
-        kernel_root[CPU_LOCAL_ALIAS_PML4_INDEX] != alias_saved_entry ||
+        kernel_root[PROS_CPU_LOCAL_ALIAS_PML4_INDEX] != alias_saved_entry ||
         (alias_copied_entry & PAGE_MASK) !=
             ((uint64_t)(uintptr_t)alias_probe_table & PAGE_MASK) ||
         (alias_copied_entry &
@@ -862,6 +904,12 @@ int address_space_selftest(void) {
 
     if (address_space_create(&space) != 0)
         return -1;
+    if (alias_saved_entry != 0u &&
+        (space.root[PROS_CPU_LOCAL_ALIAS_PML4_INDEX] != alias_saved_entry ||
+         !address_space_cpu_local_alias_root_valid(&space))) {
+        address_space_destroy(&space);
+        return -1;
+    }
     if (address_space_can_destroy(&space) != 0) {
         address_space_destroy(&space);
         return -1;

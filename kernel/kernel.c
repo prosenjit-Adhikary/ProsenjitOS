@@ -149,6 +149,8 @@ static struct pros_cpu_local_registry boot_cpu_local_registry;
 static uint64_t boot_cpu_local_alias_physical_base;
 static uint64_t boot_cpu_local_alias_page_count;
 static uint64_t boot_cpu_local_alias_object_offset;
+static uint8_t boot_cpu_local_alias_geometry_valid;
+static struct pros_cpu_local_registry *boot_cpu_local_registry_alias;
 /* Per-logical-CPU descriptor storage and private AP stacks. APs remain offline
  * until a later INIT/SIPI path installs this state on the target processor. */
 static struct pros_cpu_arch_state boot_cpu_arch_states[PROS_CPU_TOPOLOGY_MAX_CPUS]
@@ -1309,6 +1311,7 @@ static int kernel_cpu_local_alias_geometry_init(void)
     boot_cpu_local_alias_physical_base = physical_base;
     boot_cpu_local_alias_page_count = page_count;
     boot_cpu_local_alias_object_offset = object_offset;
+    boot_cpu_local_alias_geometry_valid = 1u;
     return PROS_CPU_LOCAL_ALIAS_OK;
 }
 
@@ -3616,6 +3619,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
     }
     acpi_discover_boot_topology();
+    apic_discover_boot_base(physical_bits);
     if (boot_cpu_local_registry.count != 0u) {
         const int alias_geometry_rc = kernel_cpu_local_alias_geometry_init();
         if (alias_geometry_rc == PROS_CPU_LOCAL_ALIAS_OK) {
@@ -3627,12 +3631,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             serial_hex64(boot_cpu_local_alias_object_offset);
             serial_write("; mapping remains disabled\n");
         } else {
+            boot_cpu_local_alias_geometry_valid = 0u;
             serial_write("ProsenjitOS: CPU-local alias geometry rejected rc=");
             serial_hex64((uint64_t)(int64_t)alias_geometry_rc);
             serial_write("; GS alias remains disabled\n");
         }
     }
-    apic_discover_boot_base(physical_bits);
     if (boot_lapic_mmio) {
         {
             const int install_rc = kernel_cpu_install_current_arch();
@@ -3685,6 +3689,43 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         vga_write("ProsenjitOS: heap initialization failed", 0x4F);
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    if (boot_cpu_local_registry.count != 0u) {
+        if (boot_cpu_local_alias_geometry_valid == 0u) {
+            serial_write("ProsenjitOS: ERROR CPU-local alias geometry was not validated\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        uint64_t alias_address = 0u;
+        const int alias_rc = paging_map_cpu_local_alias(
+            boot_cpu_local_alias_physical_base,
+            boot_cpu_local_alias_page_count,
+            boot_cpu_local_alias_object_offset,
+            (uint64_t)(uintptr_t)&boot_cpu_local_registry,
+            (uint64_t)sizeof(boot_cpu_local_registry),
+            (uint64_t)(uintptr_t)__kernel_bss_start,
+            (uint64_t)(uintptr_t)__kernel_bss_end,
+            &alias_address);
+        if (alias_rc != 0) {
+            serial_write("ProsenjitOS: ERROR supervisor CPU-local alias mapping failed rc=");
+            serial_hex64((uint64_t)(int64_t)alias_rc);
+            serial_write("\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        boot_cpu_local_registry_alias =
+            (struct pros_cpu_local_registry *)(uintptr_t)alias_address;
+        if (boot_cpu_local_registry_alias->count !=
+                boot_cpu_local_registry.count ||
+            boot_cpu_local_registry_alias->bsp_index !=
+                boot_cpu_local_registry.bsp_index ||
+            boot_cpu_local_registry_alias->cpus[0].apic_id !=
+                boot_cpu_local_registry.cpus[0].apic_id) {
+            serial_write("ProsenjitOS: ERROR CPU-local alias content verification failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        serial_write("ProsenjitOS: supervisor CPU-local alias installed; object VA=");
+        serial_hex64(alias_address);
+        serial_write("; GS_BASE remains untouched\n");
+    }
+
     void *heap_test = kmalloc(128);
     if (!heap_test) {
         serial_write("ProsenjitOS: ERROR kernel heap allocation failed\n");
@@ -4412,7 +4453,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_hex64(thread_reference_count(&init_thread));
         serial_write("; expected-refs=");
         serial_hex64(early_wake_refs);
-        serial_write("\\n");
+        serial_write("\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
@@ -4828,10 +4869,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR synthetic scheduler frame retirement failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: synthetic scheduler frame retired before runtime scheduling\\n");
-    serial_write("ProsenjitOS: interrupt scheduler consumes selected IRET metadata passed\\n");
-    serial_write("ProsenjitOS: interrupt-frame scheduler save/restore test passed\\n");
-    serial_write("ProsenjitOS: TSS RSP0 follows interrupt-frame scheduler switches passed\\n");
+    serial_write("ProsenjitOS: synthetic scheduler frame retired before runtime scheduling\n");
+    serial_write("ProsenjitOS: interrupt scheduler consumes selected IRET metadata passed\n");
+    serial_write("ProsenjitOS: interrupt-frame scheduler save/restore test passed\n");
+    serial_write("ProsenjitOS: TSS RSP0 follows interrupt-frame scheduler switches passed\n");
 
     /* A failed CR3/address-space switch must not leave the still-executing
      * thread marked READY and linked in the run queue. Keep each call
@@ -4958,12 +4999,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_hex64((uint64_t)(uintptr_t)init_thread.prev);
         serial_write(" runnable=");
         serial_hex64((uint64_t)thread_has_runnable());
-        serial_write("\\n");
-        serial_write("ProsenjitOS: scheduler rollback diag 9 final thread_schedule begin\\n");
+        serial_write("\n");
+        serial_write("ProsenjitOS: scheduler rollback diag 9 final thread_schedule begin\n");
         stage_rc = thread_schedule();
         serial_write("ProsenjitOS: scheduler rollback diag 9 final thread_schedule rc=");
         serial_hex64((uint64_t)(int64_t)stage_rc);
-        serial_write("\\n");
+        serial_write("\n");
         if (stage_rc != 0 || thread_current() != &init_thread ||
             thread_state(&init_thread) != PROS_THREAD_RUNNING ||
             kernel_cpu_get_kernel_stack() !=
@@ -5202,7 +5243,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             serial_hex64(__atomic_load_n(&native_fs.io_lock, __ATOMIC_ACQUIRE));
             serial_write(" ata_trace_count=");
             serial_hex64(native_ata.trace_count);
-            serial_write("\\n");
+            serial_write("\n");
             (void)vfs_file_close(&native_file);
             (void)prosenjitfs_unmount(&native_fs);
             native_storage_fail("native persistence file write", native_rc);
@@ -5891,6 +5932,6 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR CPL3 IPC sender worker setup failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: entering CPL3 blocked IPC receive runtime test\\n");
+    serial_write("ProsenjitOS: entering CPL3 blocked IPC receive runtime test\n");
     enter_user_mode(elf_result.entry, elf_result.stack_top, user_test_handle);
 }
