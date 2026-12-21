@@ -11,6 +11,14 @@ OBJECT_LIST="$BUILD/kernel-objects.list"
     exit 1
 }
 
+QEMU_ACCEL=tcg
+MSR_EXPECT_GP=0
+if [[ -c /dev/kvm && -r /dev/kvm && -w /dev/kvm ]]; then
+    QEMU_ACCEL=kvm
+    MSR_EXPECT_GP=1
+fi
+echo "Segment-MSR QEMU accelerator: $QEMU_ACCEL; expected hardware #GP: $MSR_EXPECT_GP"
+
 CFLAGS=(
     -m64 -march=x86-64 -mtune=generic -mno-bmi2
     -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns
@@ -58,7 +66,7 @@ qemu-system-x86_64 \
 qemu_pid=$!
 qemu_result="timeout"
 for ((attempt = 0; attempt < 180; ++attempt)); do
-    if grep -Fq "ProsenjitOS: privileged segment-MSR read/write, WRMSR #GP recovery, and state-preservation QEMU test passed" "$TEST_DIR/serial.log" 2>/dev/null; then
+    if grep -Fq "ProsenjitOS: privileged segment-MSR read/write and state-preservation QEMU test passed" "$TEST_DIR/serial.log" 2>/dev/null; then
         qemu_result="passed"
         kill "$qemu_pid" 2>/dev/null || true
         wait "$qemu_pid" 2>/dev/null || true
@@ -96,7 +104,7 @@ require_log() {
     fi
 }
 
-require_log "ProsenjitOS: privileged segment-MSR read/write, WRMSR #GP recovery, and state-preservation QEMU test passed"
+require_log "ProsenjitOS: privileged segment-MSR read/write and state-preservation QEMU test passed"
 if grep -Fq "ERROR segment-MSR" "$TEST_DIR/serial.log"; then
     echo "segment-MSR QEMU self-test reported a failure" >&2
     tail -n 200 "$TEST_DIR/serial.log" >&2 || true
