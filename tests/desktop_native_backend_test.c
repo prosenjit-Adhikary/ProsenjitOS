@@ -54,6 +54,8 @@ struct mock_syscalls {
     uint32_t reenter_init_once;
     int reentry_init_result;
     uint32_t ipc_create_mode;
+    uint32_t ipc_create_error;
+    uint64_t ipc_create_error_receive;
     uint32_t close_failures;
     char observed_path[PROS_DML_NATIVE_PATH_MAX];
     char observed_argv0[PROS_DML_NATIVE_PATH_MAX];
@@ -70,6 +72,11 @@ static uint64_t mock_invoke(uint64_t number, uint64_t arg1, uint64_t arg2,
 
     switch (number) {
     case PROS_DML_SYS_IPC_CREATE:
+        if (mock->ipc_create_error) {
+            if (rdx_out)
+                *rdx_out = mock->ipc_create_error_receive;
+            return PROSENJIT_SYSCALL_EBUSY;
+        }
         if (mock->control_send_handle == 0u) {
             mock->control_send_handle = 0x10001u;
             mock->control_receive_handle = 0x10002u;
@@ -614,6 +621,23 @@ int main(void)
     unsafe.dependency_count = PROS_DML_MAX_DEPENDENCIES + 1u;
     CHECK(ops.start(&unsafe, &handle, &backend) == PROS_DML_EINVAL, 10);
     CHECK(mock.count == 0u, 10);
+
+    /* A failed IPC_CREATE that unexpectedly publishes an RDX endpoint
+     * must retain it when close fails, then allow a later stop retry. */
+    mock = (struct mock_syscalls){0};
+    mock.ipc_create_error = 1u;
+    mock.ipc_create_error_receive = 0x10002u;
+    mock.close_failures = 1u;
+    CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 0u,
+                                       mock_verify_executable, &mock,
+                                       mock_invoke, &mock) == PROS_DML_OK, 55);
+    handle = 0u;
+    CHECK(ops.start(&xfce, &handle, &backend) == PROS_DML_EBACKEND, 55);
+    CHECK(handle != 0u &&
+          pros_dml_native_backend_active_count(&backend) == 1u, 55);
+    mock.close_failures = 0u;
+    CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_OK, 55);
+    CHECK(pros_dml_native_backend_active_count(&backend) == 0u, 55);
 
     /* A backend may never claim a zero PID as a successful process launch. */
     mock.spawn_result = 0u;
