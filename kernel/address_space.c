@@ -380,6 +380,37 @@ int address_space_unmap_user_page(struct pros_address_space *space,
     return rc;
 }
 
+/*
+ * Read-only teardown preflight. Callers use this before releasing resources
+ * that cannot be reconstructed (for example, process capability handles).
+ * The actual destroy path repeats every check while holding the same lock.
+ */
+int address_space_can_destroy(struct pros_address_space *space) {
+    if (!space) return -1;
+    uint64_t irq_flags = pros_ticket_lock_acquire(&space->lock);
+    if (!space->root) {
+        pros_ticket_lock_release(&space->lock, irq_flags);
+        return -1;
+    }
+    if (space->usercopy_pins != 0u) {
+        pros_ticket_lock_release(&space->lock, irq_flags);
+        return -4;
+    }
+    if (__atomic_load_n(&space->active_cpu_mask, __ATOMIC_ACQUIRE) != 0u) {
+        pros_ticket_lock_release(&space->lock, irq_flags);
+        return -3;
+    }
+    uint64_t current_cr3;
+    __asm__ volatile ("mov %%cr3, %0" : "=r"(current_cr3) : : "memory");
+    if ((current_cr3 & PAGE_MASK) ==
+        ((uint64_t)(uintptr_t)space->root & PAGE_MASK)) {
+        pros_ticket_lock_release(&space->lock, irq_flags);
+        return -2;
+    }
+    pros_ticket_lock_release(&space->lock, irq_flags);
+    return 0;
+}
+
 int address_space_destroy(struct pros_address_space *space) {
     if (!space) return -1;
     uint64_t irq_flags = pros_ticket_lock_acquire(&space->lock);
