@@ -32,6 +32,8 @@ struct mock_syscalls {
     uint32_t cleanup_failures;
     uint32_t wait_eagain_count;
     uint32_t ack_eagain_count;
+    uint32_t wait_error_once;
+    uint64_t wait_error;
     uint32_t terminate_failures;
     uint64_t terminate_error;
     int32_t wait_exit_code;
@@ -120,6 +122,10 @@ static uint64_t mock_invoke(uint64_t number, uint64_t arg1, uint64_t arg2,
         if (mock->wait_eagain_count != 0u) {
             --mock->wait_eagain_count;
             return PROS_DML_SYSCALL_EAGAIN;
+        }
+        if (mock->wait_error_once != 0u) {
+            --mock->wait_error_once;
+            return mock->wait_error;
         }
         *(int32_t *)(uintptr_t)arg2 = mock->wait_exit_code;
         return PROSENJIT_SYSCALL_OK;
@@ -367,6 +373,29 @@ int main(void)
                 terminate_seen = 1u;
         CHECK(terminate_seen == 1u, 5);
     }
+
+    /* An unexpected WAIT error is not a graceful-shutdown timeout and
+     * must never trigger the explicitly enabled force-stop policy. */
+    mock = (struct mock_syscalls){0};
+    mock.spawn_result = 441u;
+    mock.wait_eagain_count = 1u;
+    mock.wait_error_once = 1u;
+    mock.wait_error = PROSENJIT_SYSCALL_EBADF;
+    CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 1u,
+                                       mock_verify_executable, &mock,
+                                       mock_invoke, &mock) == PROS_DML_OK, 51);
+    handle = 0u;
+    CHECK(ops.start(&xfce, &handle, &backend) == PROS_DML_OK, 51);
+    CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_EBACKEND, 51);
+    {
+        uint32_t terminate_seen = 0u;
+        for (uint32_t i = 0u; i < mock.count; ++i)
+            if (mock.numbers[i] == PROS_DML_SYS_PROCESS_TERMINATE)
+                terminate_seen = 1u;
+        CHECK(terminate_seen == 0u &&
+              pros_dml_native_backend_active_count(&backend) == 1u, 51);
+    }
+    CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_OK, 51);
 
     /* A failed cleanup retry retains a rollback handle and its control channel. */
     mock = (struct mock_syscalls){0};
