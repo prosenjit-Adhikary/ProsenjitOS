@@ -25,6 +25,7 @@ struct startup_trace {
     uint32_t wait_count;
     uint8_t enter_on_first_sipi_wait;
     uint8_t fail_wait;
+    uint8_t fail_init_assert;
 };
 
 static int trace_send_init(void *opaque, uint32_t apic_id, uint8_t asserted)
@@ -34,6 +35,8 @@ static int trace_send_init(void *opaque, uint32_t apic_id, uint8_t asserted)
         trace->init_count >= 2u)
         return -1;
     trace->init_values[trace->init_count++] = asserted;
+    if (asserted && trace->fail_init_assert)
+        return -1;
     return 0;
 }
 
@@ -340,11 +343,24 @@ int main(void)
         memset(&trace, 0, sizeof(trace));
         mailbox_valid();
         trace.mailbox = &mailbox;
+        trace.fail_init_assert = 1u;
+        CHECK(pros_ap_startup_issue_ipis(&mailbox, page,
+                  trace_send_init, trace_send_sipi, trace_wait, &trace) ==
+              PROS_AP_STARTUP_ESTATE);
+        CHECK(trace.init_count == 2u &&
+              trace.init_values[0] == 1u && trace.init_values[1] == 0u);
+        CHECK(trace.wait_count == 0u && trace.sipi_count == 0u);
+
+        memset(&trace, 0, sizeof(trace));
+        mailbox_valid();
+        trace.mailbox = &mailbox;
         trace.fail_wait = 1u;
         CHECK(pros_ap_startup_issue_ipis(&mailbox, page,
                   trace_send_init, trace_send_sipi, trace_wait, &trace) ==
               PROS_AP_STARTUP_ESTATE);
-        CHECK(trace.init_count == 1u && trace.sipi_count == 0u);
+        CHECK(trace.init_count == 2u &&
+              trace.init_values[0] == 1u && trace.init_values[1] == 0u &&
+              trace.sipi_count == 0u);
 
         mailbox_valid();
         CHECK(pros_ap_startup_issue_ipis(&mailbox, page + 1u,
