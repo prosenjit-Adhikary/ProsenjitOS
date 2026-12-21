@@ -39,7 +39,7 @@ int pros_x86_segment_msr_write(uint8_t has_msr, uint32_t index,
     if (!segment_msr_index_valid(index) ||
         !segment_msr_value_canonical(value))
         return PROS_X86_SEGMENT_MSR_EINVAL;
-    if (!has_msr)
+    if (has_msr != 1u)
         return PROS_X86_SEGMENT_MSR_EUNSUPPORTED;
     return pros_x86_wrmsr_safe(index, value) == 0
         ? PROS_X86_SEGMENT_MSR_OK : PROS_X86_SEGMENT_MSR_EFAULT;
