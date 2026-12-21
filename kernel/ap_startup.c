@@ -4,22 +4,30 @@
 
 #define X86_PHYSICAL_ADDRESS_MASK 0x000FFFFFFFFFF000ULL
 
-static int ap_startup_canonical(uint64_t address)
+static int ap_startup_identity_address(uint64_t address)
 {
     const uint64_t upper = address >> 48;
     const uint64_t sign = (address >> 47) & 1u;
-    return address != 0u && upper == (sign ? 0xFFFFu : 0u);
+    return address >= PROS_AP_STARTUP_LOW_MEMORY_LIMIT &&
+           address < PROS_AP_STARTUP_IDENTITY_MAP_LIMIT &&
+           upper == (sign ? 0xFFFFu : 0u);
 }
 
 int pros_ap_startup_mailbox_validate(
     const struct pros_ap_startup_mailbox *mailbox,
-    uint64_t mailbox_physical, uint64_t trampoline_page)
+    uint64_t mailbox_physical, uint64_t trampoline_page,
+    const struct pros_cpu_topology *validated_topology)
 {
     uint64_t expected_mailbox;
     uint64_t page_end;
 
-    if (!mailbox)
+    if (!mailbox || !validated_topology)
         return PROS_AP_STARTUP_EINVAL;
+
+    if (validated_topology->count == 0u ||
+        validated_topology->count > PROS_CPU_TOPOLOGY_MAX_CPUS ||
+        validated_topology->bsp_index >= validated_topology->count)
+        return PROS_AP_STARTUP_EFORMAT;
 
     if ((uintptr_t)mailbox & 63u)
         return PROS_AP_STARTUP_EINVAL;
@@ -59,19 +67,24 @@ int pros_ap_startup_mailbox_validate(
         return PROS_AP_STARTUP_ESTATE;
 
     if (mailbox->target_apic_id >= PROS_AP_STARTUP_XAPIC_ID_LIMIT ||
-        mailbox->logical_id >= PROS_CPU_TOPOLOGY_MAX_CPUS ||
+        mailbox->logical_id >= validated_topology->count ||
+        mailbox->logical_id == validated_topology->bsp_index ||
+        validated_topology->cpus[mailbox->logical_id].is_bsp != 0u ||
+        validated_topology->cpus[mailbox->logical_id].x2apic != 0u ||
+        validated_topology->cpus[mailbox->logical_id].apic_id !=
+            mailbox->target_apic_id ||
         mailbox->generation == 0u)
         return PROS_AP_STARTUP_ERANGE;
 
     if (mailbox->cr3 == 0u ||
         (mailbox->cr3 & 0xFFFu) != 0u ||
         (mailbox->cr3 & ~X86_PHYSICAL_ADDRESS_MASK) != 0u ||
-        !ap_startup_canonical(mailbox->entry) ||
-        !ap_startup_canonical(mailbox->stack_top) ||
+        !ap_startup_identity_address(mailbox->entry) ||
+        !ap_startup_identity_address(mailbox->stack_top) ||
         (mailbox->stack_top & 0xFu) != 0u ||
-        !ap_startup_canonical(mailbox->gdt_base) ||
+        !ap_startup_identity_address(mailbox->gdt_base) ||
         (mailbox->gdt_base & 7u) != 0u ||
-        !ap_startup_canonical(mailbox->idt_base) ||
+        !ap_startup_identity_address(mailbox->idt_base) ||
         (mailbox->idt_base & 0xFFFu) != 0u)
         return PROS_AP_STARTUP_ERANGE;
 
