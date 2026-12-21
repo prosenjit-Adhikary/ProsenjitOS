@@ -14,6 +14,10 @@
 
 extern void thread_exit_to_bootstrap_stack(struct pros_thread *thread)
     __attribute__((noreturn));
+extern char __kernel_text_start[];
+extern char __kernel_text_end[];
+extern char stack_bottom[];
+extern char stack_top[];
 
 static struct pros_thread *runq_head;
 static struct pros_thread *runq_tail;
@@ -1159,7 +1163,9 @@ static int thread_interrupt_frame_valid(
     if (frame_kind == PROS_INTERRUPT_FRAME_KERNEL)
         return pros_kernel_iret_frame_valid(
             frame->rip, frame->cs, frame->rflags,
-            frame->user_rsp, frame->user_ss);
+            frame->user_rsp, frame->user_ss,
+            (uint64_t)(uintptr_t)__kernel_text_start,
+            (uint64_t)(uintptr_t)__kernel_text_end);
     if (frame_kind == PROS_INTERRUPT_FRAME_USER)
         return pros_user_iret_frame_valid(
             frame->rip, frame->cs, frame->rflags,
@@ -1176,6 +1182,24 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
     struct pros_thread *prev =
         (struct pros_thread *)(uintptr_t)cpu->current_thread;
     if (!current_frame) return current_frame;
+
+    /*
+     * Early boot and the kernel's in-place self-tests still execute on the
+     * dedicated identity-mapped BSP bootstrap stack, not on the current
+     * thread's guarded high-half stack. A timer tick there must advance the
+     * clock but must not save that unrelated continuation into a thread or
+     * attempt a context switch. The bootstrap stack is deliberately bounded
+     * by linker symbols rather than inferred from a guessed stack size.
+     */
+    if (frame_kind == PROS_INTERRUPT_FRAME_KERNEL) {
+        const uint64_t frame_start = (uint64_t)(uintptr_t)current_frame;
+        const uint64_t bootstrap_start = (uint64_t)(uintptr_t)stack_bottom;
+        const uint64_t bootstrap_end = (uint64_t)(uintptr_t)stack_top;
+        if (bootstrap_start < bootstrap_end &&
+            frame_start >= bootstrap_start &&
+            frame_start <= bootstrap_end - sizeof(*current_frame))
+            return current_frame;
+    }
 
     if (!thread_interrupt_frame_valid(current_frame, frame_kind)) {
         if (prev) {
