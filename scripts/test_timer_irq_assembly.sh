@@ -107,8 +107,8 @@ grep -Fq 'je .timer_no_switch' <<<"$isr" || {
 }
 
 # The switched-frame restore path must not skip the IRQ vector/error pair:
-# saved thread frames start at RAX and IRETQ consumes 3-word CPL0 or
-# 5-word CPL3 tails according to the saved CS privilege level.
+# saved thread frames start at RAX and IRETQ always consumes the complete
+# five-qword RIP/CS/RFLAGS/RSP/SS tail in 64-bit mode.
 switched_block="$(sed -n '/^\.timer_restore_switched:/,/^%macro ISR_NO_ERROR/p' <<<"$isr")"
 [[ -n "$switched_block" ]] || {
     echo "switched-frame restore block not found" >&2
@@ -185,9 +185,7 @@ done
 
 for invariant in \
     'return frame->cs == 0x08u' \
-    'frame->cs == 0x1Bu' \
-    'frame->user_ss == 0x23u' \
-    'frame->user_rsp < 0x0000800000000000ULL' \
+    'pros_user_iret_frame_valid(' \
     'thread_interrupt_frame_valid(current_frame, frame_kind)' \
     'thread_interrupt_frame_valid(' \
     'next->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE' \
@@ -204,6 +202,24 @@ for invariant in \
     'thread->state = PROS_THREAD_BLOCKED'; do
     grep -Fq "$invariant" "$THREAD_C" || {
         echo "missing scheduler frame validation/wakeup invariant: $invariant" >&2
+        exit 1
+    }
+done
+
+USER_FRAME_H="$ROOT/kernel/include/user_iret_frame.h"
+[[ -f "$USER_FRAME_H" ]] || {
+    echo "missing pure user IRET-frame validator" >&2
+    exit 1
+}
+for invariant in \
+    'rip != 0u && rip < user_address_limit' \
+    'cs == 0x1Bu' \
+    'user_rsp != 0u && user_rsp < user_address_limit' \
+    'user_ss == 0x23u' \
+    '(rflags & 0x2u) != 0u' \
+    '(rflags & forbidden_rflags) == 0u'; do
+    grep -Fq "$invariant" "$USER_FRAME_H" || {
+        echo "missing user IRET-frame validation rule: $invariant" >&2
         exit 1
     }
 done
