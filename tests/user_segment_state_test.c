@@ -44,6 +44,34 @@ int main(void) {
                        "reject null update target");
     pros_user_segment_state_init(0);
 
+    /* Two independently owned threads must never alias segment state. */
+    struct pros_user_segment_state thread_a;
+    struct pros_user_segment_state thread_b;
+    pros_user_segment_state_init(&thread_a);
+    pros_user_segment_state_init(&thread_b);
+    failures += expect(pros_user_segment_state_set(
+                           &thread_a, 0x11110000u, 0x22220000u) == 0,
+                       "initialize thread A segment bases");
+    failures += expect(pros_user_segment_state_set(
+                           &thread_b, 0x33330000u, 0x44440000u) == 0,
+                       "initialize thread B segment bases");
+    failures += expect(thread_a.fs_base == 0x11110000u &&
+                       thread_a.gs_base == 0x22220000u &&
+                       thread_b.fs_base == 0x33330000u &&
+                       thread_b.gs_base == 0x44440000u,
+                       "distinct threads retain independent FS/GS values");
+    failures += expect(pros_user_segment_state_set(
+                           &thread_a, 0x55550000u, 0x66660000u) == 0,
+                       "update only thread A segment bases");
+    failures += expect(thread_a.fs_base == 0x55550000u &&
+                       thread_a.gs_base == 0x66660000u &&
+                       thread_b.fs_base == 0x33330000u &&
+                       thread_b.gs_base == 0x44440000u,
+                       "updating one thread cannot mutate another thread");
+    failures += expect(pros_user_segment_state_validate(&thread_a) &&
+                       pros_user_segment_state_validate(&thread_b),
+                       "both independent thread states remain valid");
+
     if (failures) return 1;
     puts("per-thread user FS/GS state validation test passed");
     return 0;
