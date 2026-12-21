@@ -71,8 +71,7 @@ CFLAGS=(-m64 -march=x86-64 -mtune=generic -mno-bmi2 -ffreestanding -fno-builtin 
 # Build the exact DML CPL3 smoke executable and embed its immutable bytes in
 # the kernel image. The boot harness later serves these bytes through its
 # trusted VFS test provider and launches them via PROCESS_SPAWN V2.
-DML_ELF_OUTPUT="$BUILD/dml-runtime-smoke.elf" \\
-    bash "$ROOT/scripts/test_dml_user_elf.sh"
+DML_ELF_OUTPUT="$BUILD/dml-runtime-smoke.elf" bash "$ROOT/scripts/test_dml_user_elf.sh"
 (
     cd "$BUILD"
     objcopy -I binary -O elf64-x86-64 -B i386:x86-64 \\
