@@ -14,6 +14,7 @@
 #define PROS_AP_STARTUP_MAILBOX_MAGIC 0x315041534F5250ULL /* "PROSAP1" */
 #define PROS_AP_STARTUP_MAILBOX_VERSION 1u
 #define PROS_AP_STARTUP_MAILBOX_OFFSET 0xC00u
+#define PROS_AP_STARTUP_TRANSITION_ENTRY_OFFSET 0x3F0u
 #define PROS_AP_STARTUP_MAILBOX_BYTES 128u
 #define PROS_AP_STARTUP_PAGE_BYTES 4096u
 #define PROS_AP_STARTUP_LOW_MEMORY_LIMIT 0x100000u
@@ -85,7 +86,9 @@ _Static_assert(__builtin_offsetof(struct pros_ap_startup_mailbox, idt_base) == 8
  * and release-fences publication. It sends no hardware command. */
 int pros_ap_startup_trampoline_page_prepare(
     void *page, uint64_t page_physical,
-    const uint8_t *image, uint32_t image_bytes);
+    const uint8_t *image, uint32_t image_bytes,
+    uint64_t transition_entry,
+    uint64_t kernel_text_start, uint64_t kernel_text_end);
 
 /* Build and release-publish a fresh mailbox after moving one AP to STARTING.
  * The caller must own the selected low-memory page and provide a unique,
