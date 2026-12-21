@@ -317,7 +317,21 @@ static int process_wait_impl(struct pros_process *parent, uint64_t pid, int32_t 
     if (child->state != PROS_PROCESS_ZOMBIE) return -2;
     if (child->object.refcount != 1 || !thread_process_reapable(child)) return -3;
     int32_t child_exit_code = child->exit_code;
-    if (process_release_resources(child) != 0) return -4;
+
+    /*
+     * Perform the full thread reap before releasing process handles or its
+     * address space. thread_reap_process() repeats the read-only checks and
+     * additionally validates every owned kernel stack, stack-range arithmetic,
+     * active TSS RSP0, and the current RSP before it changes thread ownership.
+     * Running that operation first ensures a late stack/TSS preflight failure
+     * leaves the ZOMBIE process resources intact and the wait can be retried.
+     *
+     * If later resource teardown fails, the process remains ZOMBIE with its
+     * thread records already detached; a retry is safe because the reap is
+     * idempotent for a process with no remaining registered threads.
+     */
+    if (thread_reap_process(child) != 0) return -4;
+    if (process_release_resources(child) != 0) return -5;
     child->state = PROS_PROCESS_DEAD;
     if (process_unregister(child) != 0) {
         /* Keep a fully reaped process visible if final unlinking fails. */
