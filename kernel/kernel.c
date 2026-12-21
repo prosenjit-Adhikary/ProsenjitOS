@@ -43,6 +43,7 @@
 #include "acpi_fadt.h"
 #include "acpi_madt.h"
 #include "cpu_features.h"
+#include "x86_segment_msr.h"
 #include "cpu_topology.h"
 #include "cpu_runtime.h"
 #include "cpu_local.h"
@@ -336,6 +337,83 @@ static void serial_hex64(uint64_t value) {
     serial_write("0x");
     for (int shift = 60; shift >= 0; shift -= 4) serial_putc(hex[(value >> shift) & 0xFu]);
 }
+
+#if defined(PROS_X86_SEGMENT_MSR_QEMU_TEST)
+extern int pros_x86_rdmsr_safe(uint32_t index, uint64_t *value);
+extern int pros_x86_wrmsr_safe(uint32_t index, uint64_t value);
+
+/*
+ * BSP-only QEMU exercise for the fault-contained segment-MSR accessors.
+ * It writes back only the values it just read, so the test does not change
+ * the active architectural state. Invalid selectors are used only through
+ * the raw fault-contained assembly primitives to inject an expected #GP.
+ */
+static void segment_msr_qemu_selftest(void)
+{
+    static const uint32_t indices[3] = {
+        PROS_X86_MSR_FS_BASE,
+        PROS_X86_MSR_GS_BASE,
+        PROS_X86_MSR_KERNEL_GS_BASE
+    };
+    uint64_t saved[3];
+    uint64_t observed = 0u;
+    uint64_t sentinel = 0xA5A55A5AF00F1234ULL;
+
+    if (boot_cpu_features.has_msr != 1u) {
+        serial_write("ProsenjitOS: ERROR segment-MSR QEMU test requires CPUID.MSR\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    for (uint32_t i = 0u; i < 3u; ++i) {
+        if (pros_x86_segment_msr_read(boot_cpu_features.has_msr,
+                                      indices[i], &saved[i]) !=
+            PROS_X86_SEGMENT_MSR_OK) {
+            serial_write("ProsenjitOS: ERROR segment-MSR QEMU read failed\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+
+    /* Round-trip each architectural value without changing its meaning. */
+    for (uint32_t i = 0u; i < 3u; ++i) {
+        if (pros_x86_segment_msr_write(boot_cpu_features.has_msr,
+                                       indices[i], saved[i]) !=
+                PROS_X86_SEGMENT_MSR_OK ||
+            pros_x86_segment_msr_read(boot_cpu_features.has_msr,
+                                      indices[i], &observed) !=
+                PROS_X86_SEGMENT_MSR_OK ||
+            observed != saved[i]) {
+            serial_write("ProsenjitOS: ERROR segment-MSR round-trip/state preservation failed\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+
+    /* An architecturally unimplemented MSR must fault at the exact RDMSR site. */
+    if (pros_x86_rdmsr_safe(0xFFFFFFFFu, &sentinel) == 0 ||
+        sentinel != 0xA5A55A5AF00F1234ULL) {
+        serial_write("ProsenjitOS: ERROR segment-MSR RDMSR #GP recovery/output preservation failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    /* The matching WRMSR site must recover from the same controlled #GP. */
+    if (pros_x86_wrmsr_safe(0xFFFFFFFFu, 0u) == 0) {
+        serial_write("ProsenjitOS: ERROR segment-MSR WRMSR #GP recovery failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    for (uint32_t i = 0u; i < 3u; ++i) {
+        if (pros_x86_segment_msr_read(boot_cpu_features.has_msr,
+                                      indices[i], &observed) !=
+                PROS_X86_SEGMENT_MSR_OK ||
+            observed != saved[i]) {
+            serial_write("ProsenjitOS: ERROR segment-MSR state changed after injected #GP\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+
+    serial_write("ProsenjitOS: privileged segment-MSR read/write, #GP recovery, and state-preservation QEMU test passed\\n");
+}
+#endif
+
 
 /* One root header + full root, every bounded root candidate header, and
  * full MADT/FADT tables. Keep this in static storage: the maximum is larger
@@ -3499,6 +3577,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         acpi_capture_boot_rsdp(boot_magic, boot_info, 0);
     }
     idt_init();
+#if defined(PROS_X86_SEGMENT_MSR_QEMU_TEST)
+    segment_msr_qemu_selftest();
+#endif
     __asm__ volatile ("cli");
     serial_write("ProsenjitOS: IDT loaded; attempting LTR\n");
     debug_tss_descriptor();
