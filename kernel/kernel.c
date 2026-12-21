@@ -1859,17 +1859,40 @@ static int ap_startup_qemu_wait_us(void *context, uint32_t microseconds)
         serial_hex64(microseconds);
         serial_write("\n");
     }
-    if ((flags & (1ULL << 9)) != 0u || !boot_acpi_pm_timer_valid)
+    if ((flags & (1ULL << 9)) != 0u)
         return -1;
-    rc = acpi_pm_timer_wait_us(microseconds);
-    if (rc != 0) {
-        serial_write("ProsenjitOS: AP-QEMU PM wait failed us=");
-        serial_hex64(microseconds);
-        serial_write("\n");
-    } else if (call_number <= 4u) {
-        serial_write("ProsenjitOS: AP-QEMU PM wait complete\n");
+
+    /*
+     * The first two protocol delays occur before SIPI and use the validated
+     * hardware PM timer. During TCG AP execution the virtual PM timer can stop
+     * advancing while vCPUs are running, so the test-only post-SIPI poll uses
+     * a bounded PAUSE loop. Production startup continues to use its hardware
+     * timer callback.
+     */
+    if (call_number <= 2u) {
+        if (!boot_acpi_pm_timer_valid)
+            return -1;
+        rc = acpi_pm_timer_wait_us(microseconds);
+        if (rc != 0) {
+            serial_write("ProsenjitOS: AP-QEMU PM wait failed us=");
+            serial_hex64(microseconds);
+            serial_write("\n");
+        } else if (call_number <= 4u) {
+            serial_write("ProsenjitOS: AP-QEMU PM wait complete\n");
+        }
+        return rc;
     }
-    return rc;
+
+    if (microseconds > 10000u)
+        return -1;
+    {
+        const uint64_t iterations = (uint64_t)microseconds * 1000ULL;
+        for (uint64_t i = 0u; i < iterations; ++i)
+            __asm__ volatile ("pause" ::: "memory");
+    }
+    if (call_number <= 4u)
+        serial_write("ProsenjitOS: AP-QEMU bounded TCG delay complete\n");
+    return 0;
 }
 
 /*
