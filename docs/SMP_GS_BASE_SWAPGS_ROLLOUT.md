@@ -4,11 +4,11 @@ Status: design and audit contract only. This document does not enable GS-based C
 
 ## Current implementation boundary
 
-The CPU-local registry has a supervisor-only high-half alias and the address-space self-test validates the full inherited mapping. The kernel still resolves the current CPU through the local-APIC ID register and the validated registry. The alias is not yet a GS base.
+The CPU-local registry has a supervisor-only high-half alias and the address-space self-test validates the full inherited mapping. The kernel still resolves the current CPU through the local-APIC ID register and the validated registry. The alias is not yet a GS base. The existing one-register NMI policy helper cannot validate the inactive MSR and is not suitable for an architectural entry path.
 
 Per-thread `pros_user_segment_state` currently stores and validates user FS/GS base values only. It does not read or write the architectural MSRs. The current NMI callback is deliberately limited to an atomic counter; it does not use GS, locks, logging, allocation, or EOI. The NMI gate uses IST1.
 
-Do not infer architectural GS readiness from the existence of the alias or the stored per-thread fields.
+Do not infer architectural GS readiness from the existence of the alias or the stored per-thread fields. A new host-only paired-MSR policy oracle now requires exactly one of active/inactive GS to equal the expected kernel pointer and the other to be a valid user value; ambiguous pairs fail closed. It still does not access MSRs or execute SWAPGS.
 
 ## Architectural MSRs and ownership
 
