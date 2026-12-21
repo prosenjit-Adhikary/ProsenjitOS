@@ -616,10 +616,19 @@ int pros_elf_load(struct pros_process *process, const uint8_t *image,
         for (uint64_t off = 0; off < ELF_PAGE; ++off)
             ((uint8_t *)(uintptr_t)physical)[off] = 0;
 
-        if (address_space_map_user_page_owned(&process->address_space, va,
-                                              physical, (uint64_t)flags) != 0) {
+        int map_rc = address_space_map_user_page_owned(
+            &process->address_space, va, physical, (uint64_t)flags);
+        if (map_rc != 0) {
             physical_page_free(physical);
             rollback_user_pages(process, start, end);
+            if (map_rc == PROS_ADDRESS_SPACE_MAP_EPHYS)
+                return PROS_ELF_EMAP_PHYS;
+            if (map_rc == PROS_ADDRESS_SPACE_MAP_EALIAS)
+                return PROS_ELF_EMAP_ALIAS;
+            if (map_rc == PROS_ADDRESS_SPACE_MAP_ENOMEM)
+                return PROS_ELF_ENOMEM;
+            if (map_rc == PROS_ADDRESS_SPACE_MAP_EPT)
+                return PROS_ELF_EMAP_PT;
             return PROS_ELF_EMAP;
         }
         ++mapped;
