@@ -724,6 +724,22 @@ void user_mode_test_complete(void) {
     serial_write("ProsenjitOS: CPL3 PROCESS_TERMINATE + PROCESS_WAIT + REAP syscalls passed\n");
     vga_write("ProsenjitOS: CPL3 user mode online", 0x0F);
 
+    /*
+     * The DML runtime child is deliberately queued before this bootstrap
+     * thread enters CPL3. Timer preemption is disabled in this smoke path, so
+     * explicitly hand the CPU to queued work before asserting that the child
+     * has exited. The child may itself yield while its native backend waits
+     * for the STOP/ACK worker; the scheduler call returns here when this
+     * parent is selected again.
+     */
+    for (uint32_t attempt = 0u;
+         attempt < 64u && cpl3_spawn_child &&
+         process_state(cpl3_spawn_child) != PROS_PROCESS_ZOMBIE;
+         ++attempt) {
+        if (!thread_has_runnable() || thread_schedule_preempt() != 0)
+            break;
+    }
+
     if (!cpl3_spawn_parent || !cpl3_spawn_child_pid ||
         process_current() != cpl3_spawn_parent ||
         process_lookup(cpl3_spawn_child_pid) != cpl3_spawn_child ||
