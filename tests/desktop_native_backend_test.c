@@ -50,6 +50,9 @@ struct mock_syscalls {
     uint32_t request_valid;
     uint32_t malformed_ack;
     uint32_t deny_executable;
+    struct pros_dml_native_backend *reenter_backend;
+    uint32_t reenter_init_once;
+    int reentry_init_result;
     uint32_t ipc_create_mode;
     uint32_t close_failures;
     char observed_path[PROS_DML_NATIVE_PATH_MAX];
@@ -209,9 +212,15 @@ static int mock_verify_executable(
     const char *absolute_path, const struct pros_dml_manifest *manifest,
     void *opaque)
 {
-    const struct mock_syscalls *mock = opaque;
+    struct mock_syscalls *mock = opaque;
     if (!mock || !absolute_path || !manifest || mock->deny_executable)
         return 0;
+    if (mock->reenter_init_once && mock->reenter_backend) {
+        mock->reenter_init_once = 0u;
+        mock->reentry_init_result = pros_dml_native_backend_init(
+            mock->reenter_backend, "/system/desktops", 0u,
+            mock_verify_executable, mock, 0, mock);
+    }
     return strncmp(absolute_path, "/system/desktops/", 17u) == 0 &&
            manifest->abi_version == PROS_DML_ABI_VERSION;
 }
@@ -322,7 +331,12 @@ int main(void)
                                        mock_verify_executable, &mock,
 
                                        mock_invoke, &mock) == PROS_DML_OK, 1);
+    mock.reenter_backend = &backend;
+    mock.reenter_init_once = 1u;
     CHECK(ops.start(&xfce, &handle, &backend) == PROS_DML_OK, 2);
+    CHECK(mock.reentry_init_result == PROS_DML_EINVAL &&
+          mock.reenter_init_once == 0u, 2);
+    mock.reenter_backend = 0;
     CHECK(handle != 0u && pros_dml_native_backend_active_count(&backend) == 1u, 2);
     CHECK(mock.request_valid == 1u, 2);
     CHECK(strcmp(mock.observed_path,
