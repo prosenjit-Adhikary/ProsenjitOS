@@ -360,7 +360,7 @@ static void segment_msr_qemu_selftest(void)
     uint64_t sentinel = 0xA5A55A5AF00F1234ULL;
 
     if (boot_cpu_features.has_msr != 1u) {
-        serial_write("ProsenjitOS: ERROR segment-MSR QEMU test requires CPUID.MSR\\n");
+        serial_write("ProsenjitOS: ERROR segment-MSR QEMU test requires CPUID.MSR\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
@@ -368,7 +368,7 @@ static void segment_msr_qemu_selftest(void)
         if (pros_x86_segment_msr_read(boot_cpu_features.has_msr,
                                       indices[i], &saved[i]) !=
             PROS_X86_SEGMENT_MSR_OK) {
-            serial_write("ProsenjitOS: ERROR segment-MSR QEMU read failed\\n");
+            serial_write("ProsenjitOS: ERROR segment-MSR QEMU read failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
     }
@@ -382,7 +382,7 @@ static void segment_msr_qemu_selftest(void)
                                       indices[i], &observed) !=
                 PROS_X86_SEGMENT_MSR_OK ||
             observed != saved[i]) {
-            serial_write("ProsenjitOS: ERROR segment-MSR round-trip/state preservation failed\\n");
+            serial_write("ProsenjitOS: ERROR segment-MSR round-trip/state preservation failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
     }
@@ -390,13 +390,13 @@ static void segment_msr_qemu_selftest(void)
     /* An architecturally unimplemented MSR must fault at the exact RDMSR site. */
     if (pros_x86_rdmsr_safe(0xFFFFFFFFu, &sentinel) == 0 ||
         sentinel != 0xA5A55A5AF00F1234ULL) {
-        serial_write("ProsenjitOS: ERROR segment-MSR RDMSR #GP recovery/output preservation failed\\n");
+        serial_write("ProsenjitOS: ERROR segment-MSR RDMSR #GP recovery/output preservation failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
     /* The matching WRMSR site must recover from the same controlled #GP. */
     if (pros_x86_wrmsr_safe(0xFFFFFFFFu, 0u) == 0) {
-        serial_write("ProsenjitOS: ERROR segment-MSR WRMSR #GP recovery failed\\n");
+        serial_write("ProsenjitOS: ERROR segment-MSR WRMSR #GP recovery failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
@@ -405,12 +405,12 @@ static void segment_msr_qemu_selftest(void)
                                       indices[i], &observed) !=
                 PROS_X86_SEGMENT_MSR_OK ||
             observed != saved[i]) {
-            serial_write("ProsenjitOS: ERROR segment-MSR state changed after injected #GP\\n");
+            serial_write("ProsenjitOS: ERROR segment-MSR state changed after injected #GP\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
     }
 
-    serial_write("ProsenjitOS: privileged segment-MSR read/write, #GP recovery, and state-preservation QEMU test passed\\n");
+    serial_write("ProsenjitOS: privileged segment-MSR read/write, #GP recovery, and state-preservation QEMU test passed\n");
 }
 #endif
 
