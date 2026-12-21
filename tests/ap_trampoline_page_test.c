@@ -194,7 +194,8 @@ int main(void)
         *(uint32_t *)(void *)(tag + 4u) = 32u;
         *(uint64_t *)(void *)(tag + 8u) = 0x18000u;
         *(uint32_t *)(void *)(tag + 16u) = 256u;
-        *(uint32_t *)(void *)(tag + 20u) = 16u;
+        *(uint32_t *)(void *)(tag + 20u) = 64u;
+        *(uint32_t *)(void *)(tag + 24u) = 16u;
         offset += 32u;
 
         /* Module range consumes the next candidate page. */
