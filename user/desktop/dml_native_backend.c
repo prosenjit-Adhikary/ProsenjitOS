@@ -69,6 +69,22 @@ static int fixed_string_length(const char *value, uint32_t capacity,
     return 0;
 }
 
+static int fixed_string_padding_zero(const char *value,
+                                       uint32_t capacity)
+{
+    uint32_t length = 0u;
+    if (!value || capacity == 0u)
+        return 0;
+    while (length < capacity && value[length] != '\0')
+        ++length;
+    if (length == capacity)
+        return 0;
+    for (uint32_t i = length + 1u; i < capacity; ++i)
+        if (value[i] != '\0')
+            return 0;
+    return 1;
+}
+
 static int path_component_valid(const char *path, uint32_t length)
 {
     uint32_t component_start = 1u;
@@ -197,8 +213,25 @@ static int build_package_path(const struct pros_dml_native_backend *backend,
         !path_component_valid(backend->package_root, root_length) ||
         !fixed_string_length(manifest->id, sizeof(manifest->id), &id_length) ||
         !relative_path_valid(manifest->entry_point,
-                             sizeof(manifest->entry_point), &entry_length))
+                             sizeof(manifest->entry_point), &entry_length) ||
+        !fixed_string_padding_zero(manifest->id, sizeof(manifest->id)) ||
+        !fixed_string_padding_zero(manifest->entry_point,
+                                   sizeof(manifest->entry_point)))
         return 0;
+    for (uint32_t i = 0u; i < PROS_DML_MAX_DEPENDENCIES; ++i) {
+        const char *dependency = manifest->dependencies[i];
+        uint32_t dependency_length = 0u;
+        if (i < manifest->dependency_count) {
+            if (!fixed_string_length(dependency, PROS_DML_ID_MAX,
+                                     &dependency_length) ||
+                !fixed_string_padding_zero(dependency, PROS_DML_ID_MAX))
+                return 0;
+        } else {
+            for (uint32_t j = 0u; j < PROS_DML_ID_MAX; ++j)
+                if (dependency[j] != '\0')
+                    return 0;
+        }
+    }
     for (uint32_t i = 0u; i < id_length; ++i) {
         char c = manifest->id[i];
         if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
