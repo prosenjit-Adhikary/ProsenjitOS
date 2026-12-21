@@ -2,7 +2,7 @@
 
 **Status:** Source audit plus incremental SMP-lock implementation. No AP startup or multicore runtime correctness is claimed.
 **Audited branch:** `feat/smp-ticket-lock-foundation-20261214`
-**Audited code HEAD:** `c6997b7f85147b738eac18936b78bb8595fabb61`
+**Audited implementation source HEAD:** `fe1660b22bc2e0744d8058c3ffe7ccee2518e669` (the following commit is documentation-only; no kernel source changes)
 **Related PR:** [#790](https://github.com/prosenjit-Adhikary/ProsenjitOS/pull/790)
 
 ## Verified current baseline
@@ -276,3 +276,15 @@ startup/online handshake, and multi-vCPU stress validation remain incomplete. Pa
 mutations fail closed when another CPU is active rather than attempting an
 unacknowledged remote invalidation. AP scheduling must remain disabled until
 the remaining gates are implemented and validated.
+
+
+### Exact-head and dependency revalidation (2026-12-21)
+
+- Revalidated PR #790 implementation source at `fe1660b22bc2e0744d8058c3ffe7ccee2518e669`.
+- Exact-head Build/Boot workflow [50722989117](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/50722989117): PASS. The workflow's build job completed successfully, including its configured ISO QEMU, reserved-LINT0 PM-timer handoff, and native BIOS boot checks.
+- Exact-head Security Architecture workflow [50722989137](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/50722989137): PASS.
+- Dependency PR #789 head `a897883ba1d572de669b8fae650d0d746a621187`: Build/Boot [49245140299](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/49245140299) and Security [49245140295](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/49245140295) both PASS.
+- PR #789's base prerequisite PR #787 head `bf6ff07bde1add32e193408e7305a47dfeddb323`: Build/Boot [49244200235](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/49244200235) and Security [49244200208](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/49244200208) both PASS.
+- Function-level overlap preflight against open wait-coordinator PRs #785 and #788 found shared paths, but their hunks target different responsibilities: #785's wait-coordinator lifecycle/stress work and #788's wait-registration publication/claim paths; #790's overlapping thread/object changes concern scheduler ownership, thread lifetime, and handle-table lifetime. Treat these as coordinated dependencies, not duplicate patches; re-run the hunk/function audit before rebasing or merging.
+- The exact-head checks above are BSP/QEMU and security architecture checks only. They do not validate physical hardware, active AP scheduling, concurrent cross-CPU teardown, remote TLB invalidation, or multi-vCPU stress.
+- PR #790 remains Draft and unmerged. Preserve the explicit AP-startup, scheduler ownership, teardown lifetime, per-page user pinning, remote TLB shootdown/acknowledgement, and multi-vCPU acceptance gates. Do not enable AP scheduling or merge based solely on these passing workflows.
