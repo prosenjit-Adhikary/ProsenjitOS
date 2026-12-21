@@ -226,6 +226,14 @@ int main(void)
     CHECK(ops.start(&xfce, &handle, &backend) == PROS_DML_EUNTRUSTED, 0);
     CHECK(handle == 0u && mock.count == 0u &&
           pros_dml_native_backend_active_count(&backend) == 0u, 0);
+    backend.reserved[0] = 1u;
+    mock.deny_executable = 0u;
+    CHECK(ops.start(&xfce, &handle, &backend) == PROS_DML_EINVAL &&
+          mock.count == 0u, 0);
+    backend.reserved[0] = 0u;
+    backend.slots[0].state = 1u; /* transient RESERVED must not escape */
+    CHECK(ops.start(&xfce, &handle, &backend) == PROS_DML_EINVAL &&
+          mock.count == 0u, 0);
     CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 0u,
                                        0, &mock, mock_invoke, &mock) ==
           PROS_DML_EINVAL, 0);
@@ -290,6 +298,9 @@ int main(void)
     CHECK(strcmp(mock.observed_argv0, mock.observed_path) == 0, 2);
     CHECK(mock.numbers[0] == PROS_DML_SYS_IPC_CREATE &&
           mock.numbers[1] == PROS_DML_SYS_PROCESS_SPAWN, 2);
+    backend.slots[0].stop_acknowledged = 2u;
+    CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_EINVAL, 2);
+    backend.slots[0].stop_acknowledged = 0u;
     CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_OK, 3);
     CHECK(mock.stop_send_count == 1u && mock.close_count == 2u, 3);
     CHECK(pros_dml_native_backend_active_count(&backend) == 0u, 3);
