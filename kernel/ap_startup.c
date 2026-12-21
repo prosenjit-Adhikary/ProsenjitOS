@@ -2,7 +2,7 @@
 
 #include <stddef.h>
 
-#define X86_PHYSICAL_ADDRESS_MASK 0x000FFFFFFFFFF000ULL
+#define X86_AP_STARTUP_CR3_MASK 0x00000000FFFFF000ULL
 
 static int ap_startup_identity_address(uint64_t address)
 {
@@ -139,7 +139,7 @@ int pros_ap_startup_mailbox_validate(
 
     if (mailbox->cr3 == 0u ||
         (mailbox->cr3 & 0xFFFu) != 0u ||
-        (mailbox->cr3 & ~X86_PHYSICAL_ADDRESS_MASK) != 0u ||
+        (mailbox->cr3 & ~X86_AP_STARTUP_CR3_MASK) != 0u ||
         !ap_startup_identity_address(mailbox->entry) ||
         !ap_startup_identity_address(mailbox->stack_top) ||
         (mailbox->stack_top & 0xFu) != 0u ||
