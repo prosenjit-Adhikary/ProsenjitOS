@@ -1,6 +1,7 @@
 #include <stddef.h>
 #include "thread.h"
 #include "user_iret_frame.h"
+#include "kernel_iret_frame.h"
 #include "ipc.h"
 #include "heap.h"
 #include "memory.h"
@@ -1403,22 +1404,39 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
     }
     struct pros_interrupt_frame *next_frame = next->interrupt_frame;
     if (!next_frame) {
-        const size_t kernel_frame_size =
-            __builtin_offsetof(struct pros_interrupt_frame, user_rsp);
+        /*
+         * In 64-bit mode IRETQ always consumes five qwords: RIP, CS, RFLAGS,
+         * RSP and SS, even for a same-CPL return. The complete synthetic frame
+         * lives at the top of the validated, guarded kernel stack. After IRETQ
+         * restores that top, the trampoline installs context.rsp before STI.
+         */
+        const size_t kernel_frame_size = sizeof(*next_frame);
+        const uint64_t first_run_stack_top =
+            (uint64_t)(uintptr_t)next->kernel_stack_base +
+            next->kernel_stack_size;
         next_frame =
-            (struct pros_interrupt_frame *)(uintptr_t)(next->context.rsp -
+            (struct pros_interrupt_frame *)(uintptr_t)(first_run_stack_top -
                                                        kernel_frame_size);
-        next_frame->rax = next_frame->rbx = next_frame->rcx =
-            next_frame->rdx = 0;
-        next_frame->rsi = next_frame->rdi = next_frame->rbp = 0;
-        next_frame->r8 = next_frame->r9 = next_frame->r10 =
-            next_frame->r11 = 0;
-        next_frame->r12 = (uint64_t)(uintptr_t)next;
-        next_frame->r13 = next_frame->r14 = next_frame->r15 = 0;
-        next_frame->rip = (uint64_t)(uintptr_t)thread_start_trampoline;
-        next_frame->cs = 0x08;
-        /* Keep IRQs masked until the first-run trampoline installs RSP. */
-        next_frame->rflags = 0x002;
+        if (!pros_kernel_iret_frame_seed(
+                (uint64_t *)next_frame, (uint64_t)(uintptr_t)next,
+                (uint64_t)(uintptr_t)thread_start_trampoline,
+                first_run_stack_top)) {
+            /* Stack activation validated these inputs; fail closed if ABI drifts. */
+            thread_cancel_deferred_cpu_reference_release(cpu, prev);
+            (void)thread_requeue_transferred(next);
+            if (prev && prev->state == PROS_THREAD_READY &&
+                thread_remove_queued(prev) == 0)
+                (void)thread_claim_running(prev);
+            if (prev) {
+                (void)process_set_current(prev->process);
+                thread_restore_kernel_stack(prev);
+                return current_frame;
+            }
+            (void)process_set_current(0);
+            cpu->current_thread = 0u;
+            (void)thread_activate_bootstrap_stack();
+            for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
+        }
         next->interrupt_frame = next_frame;
         next->interrupt_frame_kind = PROS_INTERRUPT_FRAME_KERNEL;
     }
