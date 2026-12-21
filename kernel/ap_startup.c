@@ -135,10 +135,6 @@ int pros_ap_startup_mailbox_validate(
 
     if (pros_cpu_runtime_state(runtime, mailbox->logical_id) !=
         PROS_CPU_STARTING)
-        return PROS_AP_STARTUP_ERANGE;
-
-    if (pros_cpu_runtime_state(runtime, mailbox->logical_id) !=
-        PROS_CPU_STARTING)
         return PROS_AP_STARTUP_ESTATE;
 
     if (mailbox->cr3 == 0u ||
