@@ -11,6 +11,19 @@
 #define NATIVE_CONTROL_STOP 1u
 #define NATIVE_CONTROL_ACK 2u
 
+/*
+ * The initial CPL3 stack is currently one 4-KiB page. Do not reserve the
+ * kernel ABI's full 9-KiB maximum request on that stack: DML emits only one
+ * bounded path as argv[0], so its maximum serialized request is the v2
+ * header plus two copies of the bounded path (path and argv[0]).
+ */
+#define NATIVE_SPAWN_BLOB_MAX \
+    (sizeof(pros_dml_process_spawn_request_v2) + \
+     2u * PROS_DML_NATIVE_PATH_MAX)
+_Static_assert(NATIVE_SPAWN_BLOB_MAX <=
+               PROS_DML_PROCESS_SPAWN_MAX_REQUEST_BYTES,
+               "DML spawn request exceeds shared process ABI limit");
+
 struct native_control_message {
     uint32_t magic;
     uint16_t version;
@@ -209,8 +222,7 @@ static int native_start(const struct pros_dml_manifest *manifest,
 {
     struct pros_dml_native_backend *backend = context;
     struct pros_dml_native_process_slot *slot;
-    uint8_t blob[PROS_DML_PROCESS_SPAWN_MAX_REQUEST_BYTES]
-        __attribute__((aligned(8)));
+    uint8_t blob[NATIVE_SPAWN_BLOB_MAX] __attribute__((aligned(8)));
     pros_dml_process_spawn_request_v2 *request_v2 =
         (pros_dml_process_spawn_request_v2 *)(void *)blob;
     pros_dml_process_spawn_request_v1 *request = &request_v2->v1;
@@ -224,6 +236,10 @@ static int native_start(const struct pros_dml_manifest *manifest,
         *runtime_handle = 0u;
     if (!backend_valid(backend) || !manifest || !runtime_handle ||
         !build_package_path(backend, manifest, path, &path_length))
+        return PROS_DML_EINVAL;
+    if (cursor > sizeof(blob) || sizeof(blob) - cursor < 2u ||
+        (uint64_t)path_length + 1u >
+            (sizeof(blob) - cursor) / 2u)
         return PROS_DML_EINVAL;
     if ((manifest->required_features &
          PROS_DML_FEATURE_SESSION_CONTROL_V1) == 0u)
