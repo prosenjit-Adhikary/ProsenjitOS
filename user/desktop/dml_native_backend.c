@@ -23,6 +23,8 @@
 _Static_assert(NATIVE_SPAWN_BLOB_MAX <=
                PROS_DML_PROCESS_SPAWN_MAX_REQUEST_BYTES,
                "DML spawn request exceeds shared process ABI limit");
+_Static_assert(NATIVE_SPAWN_BLOB_MAX <= 2048u,
+               "DML spawn request exceeds the CPL3 stack-frame budget");
 
 struct native_control_message {
     uint32_t magic;
