@@ -694,11 +694,33 @@ int address_space_selftest(void) {
         return -4;
     }
 
-    /* Usercopy pins must prevent both unmap and address-space destruction. */
+    /* Usercopy pins must prevent both borrowed and owned mapping changes. */
     if (address_space_usercopy_pin(&space, PROSENJIT_USER_TEST_VA,
                                    PROSENJIT_PAGE_SIZE, 0) != 0 ||
         address_space_usercopy_pin(&space, PROSENJIT_USER_TEST_VA,
-                                   PROSENJIT_PAGE_SIZE, 1) != 0 ||
+                                   PROSENJIT_PAGE_SIZE, 1) != 0) {
+        while (space.usercopy_pins != 0u)
+            (void)address_space_usercopy_unpin(&space);
+        address_space_destroy(&space);
+        return -5;
+    }
+
+    uint64_t owned_probe = physical_page_alloc_user();
+    if (!owned_probe) {
+        while (space.usercopy_pins != 0u)
+            (void)address_space_usercopy_unpin(&space);
+        address_space_destroy(&space);
+        return -5;
+    }
+    int owned_map_rc = address_space_map_user_page_owned(
+        &space, PROSENJIT_USER_STACK_VA, owned_probe,
+        PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX);
+    /* If the guard regresses and maps it, detach before freeing the probe. */
+    if (owned_map_rc == 0)
+        (void)address_space_unmap_user_page(&space, PROSENJIT_USER_STACK_VA, 0);
+    physical_page_free(owned_probe);
+
+    if (owned_map_rc != -1 ||
         address_space_map_user_page(&space, PROSENJIT_USER_STACK_VA,
                                     physical, PROSENJIT_PAGE_WRITABLE |
                                     PROSENJIT_PAGE_NX) != -3 ||
