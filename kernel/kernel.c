@@ -1643,10 +1643,10 @@ out:
  * the AP online, enable interrupts, start its scheduler, or return to work.
  * The trampoline halts the AP after this function returns.
  */
+__attribute__((noreturn))
 void kernel_ap_entry(struct pros_ap_startup_mailbox *mailbox,
                      uint64_t observed_apic_id, uint64_t logical_id)
 {
-    uint64_t irq_flags;
     struct pros_cpu_local *cpu = 0;
     struct pros_cpu_arch_state *arch = 0;
     struct gdtr_snapshot gdtr;
@@ -1670,8 +1670,7 @@ void kernel_ap_entry(struct pros_ap_startup_mailbox *mailbox,
     uint32_t apic_id = (uint32_t)observed_apic_id;
     int rc = PROS_AP_STARTUP_EINVAL;
 
-    __asm__ volatile ("pushfq; popq %0; cli"
-                      : "=r"(irq_flags) : : "memory");
+    __asm__ volatile ("cli" ::: "memory");
     if (!mailbox || observed_apic_id > UINT32_MAX ||
         logical_id > UINT32_MAX || !boot_lapic_mmio ||
         !boot_cpu_local_registry.count ||
@@ -1751,11 +1750,9 @@ void kernel_ap_entry(struct pros_ap_startup_mailbox *mailbox,
             PROS_AP_STARTUP_STATE_READY) != PROS_AP_STARTUP_OK)
         goto failed;
 
-    /* AP remains offline and interrupts stay disabled pending later gates. */
+    /* AP remains offline and parked; no scheduler or interrupt path is live. */
     __asm__ volatile ("" : : : "memory");
-    __asm__ volatile ("pushq %0; popfq"
-                      : : "r"(irq_flags) : "memory", "cc");
-    return;
+    for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
 
 failed:
     if (mailbox) {
@@ -1773,8 +1770,7 @@ failed:
         logical_id < boot_cpu_runtime.topology.count)
         (void)pros_cpu_runtime_mark_failed(
             &boot_cpu_runtime, (uint32_t)logical_id);
-    __asm__ volatile ("pushq %0; popfq"
-                      : : "r"(irq_flags) : "memory", "cc");
+    for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
 }
 
 /* Scheduler-facing RSP0 setter; preserve IF and update the live TSS in place. */
