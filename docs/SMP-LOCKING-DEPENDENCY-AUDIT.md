@@ -611,3 +611,16 @@ The four scheduler/privilege-boundary files requiring function/hunk-level reconc
 No whole-file cherry-pick, blind merge, or guard removal is authorized by this audit. Reconcile the 24 shared paths by subsystem ownership and exact hunks; preserve both PRs' independent tests and re-run the combined host, ISO QEMU, native BIOS QEMU, and security workflows on the integrated head. Keep APs offline until the complete GS/FS entry ABI, two-live-CPL3-thread timer-preemption proof, NMI transition handling, and SMP reclamation/TLB safety gates pass.
 
 At this recheck, PR #790 Build/Boot run [50818993561](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/50818993561) remained in progress at the secondary-QEMU-vCPU AP hardware-startup test with no failed step; Security Architecture run [50818993538](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/50818993538) passed. These are exact-head workflow observations, not completion of the CPL3/SMP release gates.
+
+
+## Exact-head verification refresh — 2026-12-21 19:51 IST
+
+- Re-fetched PR #790 metadata: head `b81faad6e4bebce62a9d8b07037a327fd5456195`, base PR #789 head `a897883ba1d572de669b8fae650d0d746a621187`; PR remains Draft/Open and unmerged.
+- Exact-head Build/Boot workflow [50819794810](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/50819794810) completed **PASS**. Both runner-selection and build jobs completed successfully.
+- Exact-head Security Architecture workflow [50819795078](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/50819795078) completed **PASS**. Both runner-selection and security-design jobs completed successfully.
+- Re-fetched PR #794 at head `4e8b862077462f4f5b2c1988858c6e7580ce6b60`; it remains Draft/Open and unmerged. PR #790 and #794 still share 24 changed paths, including `thread.c`, `thread.h`, `context_switch.asm`, and `idt.asm`. Both PRs currently have zero inline review threads.
+- Source recheck confirms `user_segment_state.h` explicitly does not execute RDMSR, WRMSR, or SWAPGS. PR #790's IDT retains the CPL3-origin timer no-switch guards in both legacy and LAPIC timer paths. NMI remains a dedicated IST1 path.
+- The successful workflow includes the AP hardware-startup QEMU stage, but this is test-only C-entry/READY coverage: APs remain offline in normal production boot; no AP scheduler participation, migration, or remote TLB-quiescence proof is established.
+- Dependency PRs #690, #691, #787, and #789 were re-fetched and remain Draft/Open/unmerged. Mergeability metadata alone is not acceptance evidence; do not merge this chain until the documented dependency and runtime gates are satisfied.
+
+**Decision:** no production GS/SWAPGS, FS/GS restore, CPL3 timer-preemption, or AP-online enablement is safe to add as an isolated patch. Keep all guards. Next code integration requires a single reviewed entry/exit and per-CPU ownership design spanning every interrupt and return path, plus QEMU evidence for two independently executing CPL3 threads before enabling timer scheduling.
