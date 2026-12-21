@@ -680,7 +680,7 @@ int process_selftest(void)
     child.state = PROS_PROCESS_READY; /* Restore if a guard regresses. */
     int ap_terminate_rejected = thread_terminate_process(&child) != 0;
     int ap_reap_rejected = thread_reap_process(&child) != 0;
-    uint64_t child_root_before_ap_release = child.address_space.root;
+    uint64_t *child_root_before_ap_release = child.address_space.root;
     int ap_resource_release_rejected =
         process_release_resources(&child) != 0 &&
         child.address_space.root == child_root_before_ap_release;
