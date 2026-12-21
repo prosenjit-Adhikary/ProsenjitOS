@@ -157,6 +157,56 @@ int handle_close(struct pros_handle_table *table, uint64_t handle) {
     if (rc == 0) rc = object_release(object);
     return rc;
 }
+
+int object_handle_table_selftest(void) {
+    struct pros_object object;
+    struct pros_handle_table table;
+    const uint64_t rights = PROSENJIT_CAP_READ | PROSENJIT_CAP_DUPLICATE;
+    object_init(&object, PROS_OBJECT_FILE);
+    handle_table_init(&table);
+
+    uint64_t first = handle_alloc(&table, &object, rights);
+    if (first == PROSENJIT_HANDLE_INVALID)
+        return -1;
+    uint64_t second = handle_duplicate(&table, first, PROSENJIT_CAP_READ);
+    if (second == PROSENJIT_HANDLE_INVALID) {
+        (void)handle_table_close_all(&table);
+        (void)object_release(&object);
+        return -2;
+    }
+    if (__atomic_load_n(&object.refcount, __ATOMIC_ACQUIRE) != 3u ||
+        handle_table_validate(&table, PROSENJIT_CAP_RIGHTS_ALL) != 0) {
+        (void)handle_table_close_all(&table);
+        (void)object_release(&object);
+        return -3;
+    }
+
+    /*
+     * Simulate a corrupted table whose two slots claim references but the
+     * object only has one. Validation must reject it before close_all can
+     * partially release the first slot and underflow on the second.
+     */
+    __atomic_store_n(&object.refcount, 1u, __ATOMIC_RELEASE);
+    int corrupt_rc = handle_table_validate(&table, PROSENJIT_CAP_RIGHTS_ALL);
+    __atomic_store_n(&object.refcount, 3u, __ATOMIC_RELEASE);
+    if (corrupt_rc == 0) {
+        (void)handle_table_close_all(&table);
+        (void)object_release(&object);
+        return -4;
+    }
+
+    if (handle_table_close_all(&table) != 0 ||
+        __atomic_load_n(&object.refcount, __ATOMIC_ACQUIRE) != 1u ||
+        handle_table_validate(&table, PROSENJIT_CAP_RIGHTS_ALL) != 0 ||
+        handle_table_close_all(&table) != 0 ||
+        object_release(&object) != 0 ||
+        __atomic_load_n(&object.refcount, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&object.type, __ATOMIC_ACQUIRE) != PROS_OBJECT_NONE)
+        return -5;
+
+    return 0;
+}
+
 int handle_table_close_all(struct pros_handle_table *table) {
     if (!table) return -1;
     struct pros_object *released[PROSENJIT_HANDLE_MAX - 1u];
