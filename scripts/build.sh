@@ -97,6 +97,13 @@ gcc -std=c11 -Wall -Wextra -Werror -pthread \
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
     "$ROOT/tests/user_segment_state_test.c" \
     -o "$BUILD/user_segment_state_test"
+
+# Exercise the pure fail-closed paranoid-NMI GS ownership decision policy.
+# This is a host model only; no MSR access or SWAPGS instruction is executed.
+gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
+    "$ROOT/tests/gs_transition_policy_test.c" \
+    -o "$BUILD/gs_transition_policy_test"
+"$BUILD/gs_transition_policy_test"
 "$BUILD/user_segment_state_test"
 
 # Validate privilege selectors, canonical user RIP/RSP and safe user RFLAGS.
