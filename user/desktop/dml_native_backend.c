@@ -733,6 +733,20 @@ int pros_dml_native_backend_init(
         !path_component_valid(package_root, root_length))
         return PROS_DML_EINVAL;
 
+    /*
+     * Reinitializing a live adapter would discard process and capability
+     * ownership. Preserve the old state and require all children to be reaped
+     * before the adapter can be reset. An interrupted RESERVED slot also
+     * fails closed through backend_valid().
+     */
+    if (backend->magic == PROS_DML_NATIVE_BACKEND_MAGIC) {
+        if (!backend_valid(backend))
+            return PROS_DML_EINVAL;
+        for (uint32_t i = 0u; i < PROS_DML_NATIVE_MAX_PROCESSES; ++i)
+            if (backend->slots[i].state == NATIVE_SLOT_ACTIVE)
+                return PROS_DML_ESTATE;
+    }
+
     backend->magic = 0u;
     backend->force_stop_enabled = (uint8_t)force_stop_enabled;
     backend->reserved[0] = 0u;
