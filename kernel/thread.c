@@ -250,7 +250,14 @@ static int thread_kernel_stack_valid(const struct pros_thread *thread) {
         return 0;
 
     uint32_t slot = thread->kernel_stack_slot;
-    if (!(thread_stack_slots[slot >> 6] & (1ULL << (slot & 63u))))
+    /* Allocation, release, and ownership checks must observe the bitmap under
+     * the same lock; an unlocked read races with slot reuse on another CPU. */
+    uint64_t slot_irq_flags =
+        pros_ticket_lock_acquire(&thread_stack_slot_lock);
+    int slot_owned =
+        (thread_stack_slots[slot >> 6] & (1ULL << (slot & 63u))) != 0u;
+    pros_ticket_lock_release(&thread_stack_slot_lock, slot_irq_flags);
+    if (!slot_owned)
         return 0;
 
     uint64_t slot_base = PROS_THREAD_STACK_ARENA_BASE +
