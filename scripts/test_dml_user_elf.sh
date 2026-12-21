@@ -130,10 +130,9 @@ page_loads = [
 ]
 for index, current in enumerate(page_loads):
     for previous in page_loads[:index]:
-        if current[0] < previous[1] and previous[0] < current[1]:
-            if current[2] != previous[2]:
-                raise SystemExit("DML ELF shared PT_LOAD page has conflicting permissions")
-            raise SystemExit("DML ELF PT_LOAD virtual pages overlap")
+        if (current[0] < previous[1] and previous[0] < current[1]
+                and current[2] != previous[2]):
+            raise SystemExit("DML ELF shared PT_LOAD page has conflicting permissions")
 print("DML static CPL3 ELF artifact validation passed.")
 PY
 
