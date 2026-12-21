@@ -190,10 +190,14 @@ for invariant in \
     'thread_interrupt_frame_valid(' \
     'next->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE' \
     'thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER' \
-    'thread->interrupt_frame, PROS_INTERRUPT_FRAME_USER)' \
+    'thread_saved_interrupt_frame_valid(' \
+    'frame == &thread->user_interrupt_frame_storage' \
+    'frame == &thread->kernel_interrupt_frame_storage' \
+    'frame->user_rsp >= base && frame->user_rsp <= top' \
     'thread_capture_interrupt_frame(' \
-    'destination[i] = source[i]' \
+    'destination_words[i] = source[i]' \
     'return &thread->user_interrupt_frame_storage' \
+    'return &thread->kernel_interrupt_frame_storage' \
     'thread->interrupt_frame->rip = original_rip - 2u' \
     'thread->interrupt_frame->rax = blocked_syscall' \
     'thread->interrupt_frame->rip = original_rip' \
