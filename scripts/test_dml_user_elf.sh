@@ -78,6 +78,8 @@ if elf_type != 2 or machine != 62 or version != 1:
     raise SystemExit("DML artifact is not x86-64 ET_EXEC")
 if ehsize != 64 or phentsize != 56 or phnum == 0 or phnum > 128:
     raise SystemExit("DML ELF header/program-header layout is invalid")
+if phoff < ehsize or phoff % 8 != 0:
+    raise SystemExit("DML ELF program-header table overlaps the ELF header or is misaligned")
 if phoff > len(image) or phnum * phentsize > len(image) - phoff:
     raise SystemExit("DML ELF program-header table is out of bounds")
 
