@@ -842,11 +842,14 @@ static int address_space_cpu_local_alias_root_valid(
     uint64_t *pt = (uint64_t *)(entry & PAGE_MASK);
 
     entry = pt[PT_INDEX(virtual_address)];
+    const uint64_t kernel_translation = paging_translate(virtual_address);
     return (entry & (PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE |
                      PROSENJIT_PAGE_NX)) ==
                (PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE |
                 PROSENJIT_PAGE_NX) &&
-           (entry & PROSENJIT_PAGE_USER) == 0u;
+           (entry & PROSENJIT_PAGE_USER) == 0u &&
+           kernel_translation != 0u &&
+           (entry & PAGE_MASK) == (kernel_translation & PAGE_MASK);
 }
 
 int address_space_selftest(void) {
