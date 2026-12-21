@@ -825,9 +825,10 @@ echo "ProsenjitOS: APIC ISR, scheduler timer handoff, spurious/EOI, guarded GSI 
 # to CPL3 or make NMI/nested-entry handling unsafe. Keep this guard until the
 # shared syscall/PIC/LAPIC/exception/NMI entry-exit ABI and two-CPL3-thread
 # runtime tests are implemented together.
+BOOT_ENTRY_ASM="$ROOT/boot/entry.asm"
 ENTRY_ASM="$ROOT/kernel/idt.asm"
 CONTEXT_ASM="$ROOT/kernel/context_switch.asm"
-for source in "$ENTRY_ASM" "$CONTEXT_ASM"; do
+for source in "$BOOT_ENTRY_ASM" "$ENTRY_ASM" "$CONTEXT_ASM"; do
     if grep -Eiq '(^|[[:space:]])swapgs([[:space:]]|$)' "$source"; then
         echo "partial SWAPGS is forbidden before the complete per-CPU GS ABI is validated: $source" >&2
         exit 1
