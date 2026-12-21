@@ -9,15 +9,16 @@
 
 static struct pros_ap_startup_mailbox mailbox __attribute__((aligned(64)));
 static struct pros_cpu_topology topology;
+static struct pros_cpu_runtime runtime;
 
 static int validate_mailbox(const struct pros_ap_startup_mailbox *candidate,
                             uint64_t physical, uint64_t page)
 {
     return pros_ap_startup_mailbox_validate(candidate, physical, page,
-                                             &topology);
+                                             &runtime);
 }
 
-static void topology_valid(void)
+static int topology_valid(void)
 {
     memset(&topology, 0, sizeof(topology));
     topology.count = 2u;
@@ -27,6 +28,9 @@ static void topology_valid(void)
     topology.cpus[1].apic_id = 2u;
     topology.cpus[1].is_bsp = 0u;
     topology.cpus[1].x2apic = 0u;
+    if (pros_cpu_runtime_init(&runtime, &topology) != PROS_CPU_RUNTIME_OK)
+        return -1;
+    return pros_cpu_runtime_begin_start(&runtime, 1u);
 }
 
 static void mailbox_valid(void)
@@ -54,7 +58,7 @@ int main(void)
     const uint64_t page = 0x18000u;
     const uint64_t physical = page + PROS_AP_STARTUP_MAILBOX_OFFSET;
 
-    topology_valid();
+    CHECK(topology_valid() == PROS_CPU_RUNTIME_OK);
     mailbox_valid();
     CHECK(validate_mailbox(&mailbox, physical, page) ==
           PROS_AP_STARTUP_OK);
@@ -132,7 +136,7 @@ int main(void)
     topology.bsp_index = topology.count;
     CHECK(validate_mailbox(&mailbox, physical, page) ==
           PROS_AP_STARTUP_EFORMAT);
-    topology_valid();
+    CHECK(topology_valid() == PROS_CPU_RUNTIME_OK);
 
     mailbox_valid();
     mailbox.cr3 |= 1u;
