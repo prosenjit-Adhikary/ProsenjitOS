@@ -102,8 +102,13 @@ int pros_ap_startup_mailbox_prepare(
     uint32_t logical_id, uint64_t cr3, uint64_t entry,
     uint64_t generation);
 
-/* Atomic startup handshake edges only: PREPARED->ENTERED->READY,
- * with PREPARED/ENTERED also allowed to fail. No state may be reused. */
+/* Atomic startup handshake edges for one generation:
+ * PREPARED->ENTERED->READY, with PREPARED/ENTERED also allowed to fail.
+ * A mailbox must not be reset or reused while its AP may still read it.
+ * After READY, the AP C-entry is parked and no longer reads the mailbox;
+ * only then may the BSP clear this shared mailbox for a different AP and
+ * publish a fresh, unique generation. State transitions within one
+ * generation are never reset or replayed. */
 int pros_ap_startup_mailbox_transition(
     struct pros_ap_startup_mailbox *mailbox,
     uint32_t expected_state, uint32_t desired_state);
