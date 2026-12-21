@@ -541,8 +541,9 @@ int main(void)
      * Reject the corrupted public slot table before issuing another syscall. */
     mock = (struct mock_syscalls){0};
     mock.spawn_result = PROSENJIT_SYSCALL_EPERM;
+    /* Start rollback and the explicit retry must both fail initially. */
     mock.spawn_cleanup_token = 0xABC126u;
-    mock.cleanup_failures = 1u;
+    mock.cleanup_failures = 2u;
     CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 0u,
                                        mock_verify_executable, &mock,
                                        mock_invoke, &mock) == PROS_DML_OK, 81);
@@ -563,6 +564,7 @@ int main(void)
     CHECK(pros_dml_native_backend_active_count(&backend) == 0u, 81);
     backend.slots[1] = (struct pros_dml_native_process_slot){0};
     backend.next_runtime_handle = saved_next_runtime_handle;
+    mock.cleanup_failures = 0u;
     CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_OK, 81);
     CHECK(pros_dml_native_backend_active_count(&backend) == 0u, 81);
 
