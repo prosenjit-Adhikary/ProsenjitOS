@@ -1951,6 +1951,9 @@ static int ap_startup_qemu_selftest(void)
             return PROS_AP_STARTUP_ESTATE;
 
         /* The prior AP is parked after READY and no longer reads this ABI. */
+#if defined(PROS_AP_STARTUP_QEMU_TEST)
+        __atomic_store_n(&boot_ap_startup_debug_stage, 0u, __ATOMIC_RELEASE);
+#endif
         for (uint32_t byte = 0u; byte < sizeof(*mailbox); ++byte)
             ((volatile uint8_t *)mailbox)[byte] = 0u;
         __atomic_thread_fence(__ATOMIC_RELEASE);
