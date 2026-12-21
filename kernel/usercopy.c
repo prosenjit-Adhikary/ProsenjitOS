@@ -82,7 +82,8 @@ int copy_from_user(const struct pros_address_space *space,
                                 (const void *)(uintptr_t)user_source, size,
                                 &cpu->usercopy_fault_active,
                                 &cpu->usercopy_fault_rip);
-    (void)address_space_usercopy_unpin(space);
+    if (address_space_usercopy_unpin(space) != 0)
+        rc = -1;
     pros_irq_restore(irq_flags);
     return rc;
 }
@@ -111,7 +112,8 @@ int copy_to_user(const struct pros_address_space *space,
                               kernel_source, size,
                               &cpu->usercopy_fault_active,
                               &cpu->usercopy_fault_rip);
-    (void)address_space_usercopy_unpin(space);
+    if (address_space_usercopy_unpin(space) != 0)
+        rc = -1;
     pros_irq_restore(irq_flags);
     return rc;
 }
