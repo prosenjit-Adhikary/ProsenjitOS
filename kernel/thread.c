@@ -925,6 +925,7 @@ int thread_reset_unstarted_ready_frame(
     int rc = -1;
     if (thread->state == PROS_THREAD_READY &&
         thread_is_queued_locked(thread) &&
+        expected_frame == &thread->kernel_interrupt_frame_storage &&
         thread->interrupt_frame == expected_frame &&
         thread->interrupt_frame_kind == PROS_INTERRUPT_FRAME_KERNEL &&
         thread->blocked_syscall == 0u && thread->wait_channel == 0 &&
