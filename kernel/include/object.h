@@ -68,4 +68,6 @@ uint64_t handle_transfer_move(struct pros_handle_table *source_table,
                               uint64_t source_handle,
                               uint64_t requested_rights);
 
+int object_handle_table_selftest(void);
+
 #endif
