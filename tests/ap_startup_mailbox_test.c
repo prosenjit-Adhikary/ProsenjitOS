@@ -53,7 +53,7 @@ static int topology_valid(void)
     if (pros_cpu_local_validate(&local_registry) != PROS_CPU_LOCAL_OK)
         return -1;
 
-    return pros_cpu_runtime_begin_start(&runtime, 1u);
+    return PROS_CPU_RUNTIME_OK;
 }
 
 static void mailbox_valid(void)
@@ -82,6 +82,7 @@ int main(void)
     const uint64_t physical = page + PROS_AP_STARTUP_MAILBOX_OFFSET;
 
     CHECK(topology_valid() == PROS_CPU_RUNTIME_OK);
+    CHECK(pros_cpu_runtime_begin_start(&runtime, 1u) == PROS_CPU_RUNTIME_OK);
     mailbox_valid();
     CHECK(validate_mailbox(&mailbox, physical, page) ==
           PROS_AP_STARTUP_OK);
@@ -185,6 +186,7 @@ int main(void)
     CHECK(validate_mailbox(&mailbox, physical, page) ==
           PROS_AP_STARTUP_EFORMAT);
     CHECK(topology_valid() == PROS_CPU_RUNTIME_OK);
+    CHECK(pros_cpu_runtime_begin_start(&runtime, 1u) == PROS_CPU_RUNTIME_OK);
 
     mailbox_valid();
     mailbox.cr3 |= 1u;
@@ -251,6 +253,33 @@ int main(void)
     mailbox.reserved3[3] = 1u;
     CHECK(validate_mailbox(&mailbox, physical, page) ==
           PROS_AP_STARTUP_EFORMAT);
+
+    /* BSP-side preparation must validate before publishing PREPARED. */
+    CHECK(topology_valid() == PROS_CPU_RUNTIME_OK);
+    memset(&mailbox, 0, sizeof(mailbox));
+    CHECK(pros_ap_startup_mailbox_prepare(
+              &mailbox, physical, page, &runtime, &local_registry,
+              arch_storage, 1u, 0x600000u, expected_entry, 7u) ==
+          PROS_AP_STARTUP_OK);
+    CHECK(pros_cpu_runtime_state(&runtime, 1u) == PROS_CPU_STARTING);
+    CHECK(mailbox.state == PROS_AP_STARTUP_STATE_PREPARED);
+    CHECK(mailbox.target_apic_id == 2u && mailbox.logical_id == 1u);
+    CHECK(mailbox.generation == 7u);
+    CHECK(validate_mailbox(&mailbox, physical, page) == PROS_AP_STARTUP_OK);
+    CHECK(pros_ap_startup_mailbox_prepare(
+              &mailbox, physical, page, &runtime, &local_registry,
+              arch_storage, 1u, 0x600000u, expected_entry, 8u) ==
+          PROS_AP_STARTUP_ESTATE);
+
+    CHECK(topology_valid() == PROS_CPU_RUNTIME_OK);
+    memset(&mailbox, 0, sizeof(mailbox));
+    CHECK(pros_ap_startup_mailbox_prepare(
+              &mailbox, physical, page, &runtime, &local_registry,
+              arch_storage, 1u, 0x100000000ULL, expected_entry, 9u) ==
+          PROS_AP_STARTUP_ERANGE);
+    CHECK(pros_cpu_runtime_state(&runtime, 1u) == PROS_CPU_DISCOVERED);
+    CHECK(mailbox.magic == 0u &&
+          mailbox.state == PROS_AP_STARTUP_STATE_EMPTY);
 
     puts("ap_startup_mailbox_test: PASS");
     return 0;
