@@ -287,6 +287,50 @@ int pros_ap_startup_mailbox_validate(
  * AP to enter the trampoline before considering a second SIPI. The second
  * SIPI is suppressed as soon as the AP publishes ENTERED/READY.
  */
+/*
+ * Bound the interval between the second SIPI and the AP's first C-entry
+ * publication. This is only a trampoline-entry handshake; READY does not
+ * imply CPU-online publication, interrupt enablement, or scheduler safety.
+ */
+int pros_ap_startup_wait_for_entry(
+    struct pros_ap_startup_mailbox *mailbox,
+    pros_ap_startup_wait_us_fn wait_us, void *context,
+    uint32_t max_polls)
+{
+    uint32_t state;
+
+    if (!mailbox || !wait_us || ((uintptr_t)mailbox & 63u) != 0u)
+        return PROS_AP_STARTUP_EINVAL;
+    if (max_polls == 0u || max_polls > 1000u)
+        return PROS_AP_STARTUP_ERANGE;
+    if (mailbox->magic != PROS_AP_STARTUP_MAILBOX_MAGIC ||
+        mailbox->version != PROS_AP_STARTUP_MAILBOX_VERSION ||
+        mailbox->size != sizeof(*mailbox) || mailbox->flags != 0u ||
+        mailbox->reserved0 != 0u || mailbox->reserved1 != 0u ||
+        mailbox->reserved2 != 0u || mailbox->reserved3[0] != 0u ||
+        mailbox->reserved3[1] != 0u || mailbox->reserved3[2] != 0u ||
+        mailbox->reserved3[3] != 0u || mailbox->generation == 0u)
+        return PROS_AP_STARTUP_EFORMAT;
+
+    for (uint32_t poll = 0u; poll < max_polls; ++poll) {
+        state = __atomic_load_n(&mailbox->state, __ATOMIC_ACQUIRE);
+        if (state == PROS_AP_STARTUP_STATE_ENTERED ||
+            state == PROS_AP_STARTUP_STATE_READY)
+            return PROS_AP_STARTUP_OK;
+        if (state != PROS_AP_STARTUP_STATE_PREPARED)
+            return PROS_AP_STARTUP_ESTATE;
+        if (wait_us(context, 200u) != 0)
+            return PROS_AP_STARTUP_ESTATE;
+    }
+
+    state = __atomic_load_n(&mailbox->state, __ATOMIC_ACQUIRE);
+    if (state == PROS_AP_STARTUP_STATE_ENTERED ||
+        state == PROS_AP_STARTUP_STATE_READY)
+        return PROS_AP_STARTUP_OK;
+    return state == PROS_AP_STARTUP_STATE_PREPARED ?
+        PROS_AP_STARTUP_ESTATE : PROS_AP_STARTUP_ESTATE;
+}
+
 int pros_ap_startup_issue_ipis(
     struct pros_ap_startup_mailbox *mailbox, uint64_t trampoline_page,
     pros_ap_startup_send_init_fn send_init,
