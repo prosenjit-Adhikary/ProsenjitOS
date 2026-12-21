@@ -26,6 +26,10 @@ extern char ist2_stack_top[];
 #define MMIO_VIRTUAL_LIMIT 0xFFFFD00000000000ULL
 #define FIRMWARE_VIRTUAL_BASE  0xFFFFD00000000000ULL
 #define FIRMWARE_VIRTUAL_LIMIT 0xFFFFE00000000000ULL
+/* PML4[448] is reserved for a future supervisor-only CPU-local GS alias. */
+#define CPU_LOCAL_ALIAS_PML4_INDEX 448u
+#define CPU_LOCAL_ALIAS_VIRTUAL_BASE  0xFFFFE00000000000ULL
+#define CPU_LOCAL_ALIAS_VIRTUAL_LIMIT 0xFFFFE08000000000ULL
 
 static uint64_t mmio_next_virtual;
 static uint64_t firmware_next_virtual;
@@ -43,6 +47,11 @@ static int canonical_address(uint64_t address) {
     uint64_t upper = address >> 48;
     uint64_t sign = (address >> 47) & 1ULL;
     return sign ? upper == 0xFFFFULL : upper == 0;
+}
+
+/* Generic mappers must not allocate the CPU-local alias PML4 slot. */
+static int paging_cpu_local_alias_reserved(uint64_t virtual_address) {
+    return PML4_INDEX(virtual_address) == CPU_LOCAL_ALIAS_PML4_INDEX;
 }
 
 int paging_set_physical_limit(uint64_t exclusive_limit) {
@@ -104,6 +113,7 @@ static int paging_map_page_internal(uint64_t virtual_address,
         (physical_address & 0xFFFULL) != 0)
         return -1;
     if (!canonical_address(virtual_address) ||
+        paging_cpu_local_alias_reserved(virtual_address) ||
         (allow_mmio ? (physical_address & ~PAGE_MASK) != 0 :
                       physical_address >= PROSENJIT_PHYS_LIMIT) ||
         (flags & ~allowed) != 0)
@@ -333,7 +343,8 @@ static void paging_unmap_mmio_region_impl(uint64_t virtual_address, uint64_t len
 
 static void paging_unmap_page_impl(uint64_t virtual_address) {
     if (!kernel_pml4 || (virtual_address & 0xFFFULL) ||
-        !canonical_address(virtual_address)) return;
+        !canonical_address(virtual_address) ||
+        paging_cpu_local_alias_reserved(virtual_address)) return;
     uint64_t pml4e = kernel_pml4[PML4_INDEX(virtual_address)];
     if (!(pml4e & PROSENJIT_PAGE_PRESENT) || (pml4e & LARGE_PAGE_FLAG)) return;
     uint64_t *pdpt = (uint64_t *)(pml4e & PAGE_MASK);
@@ -651,6 +662,29 @@ int paging_selftest(void) {
     if (paging_map_page(PROSENJIT_KERNEL_TEST_VA, PROSENJIT_PHYS_LIMIT,
                         PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) == 0)
         return -7;
+
+    /* PML4[448] is exclusively reserved for the future CPU-local alias.
+     * Neither the first nor last page may be claimed by generic mappings,
+     * and rejected attempts must not allocate a top-level page-table entry. */
+    uint64_t *kernel_root = paging_kernel_root();
+    const uint64_t cpu_alias_first = CPU_LOCAL_ALIAS_VIRTUAL_BASE;
+    const uint64_t cpu_alias_last = CPU_LOCAL_ALIAS_VIRTUAL_LIMIT -
+                                    PROSENJIT_PAGE_SIZE;
+    if (!kernel_root || kernel_root[CPU_LOCAL_ALIAS_PML4_INDEX] != 0u ||
+        paging_map_page(cpu_alias_first, physical,
+                        PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) == 0 ||
+        paging_map_page(cpu_alias_last, physical,
+                        PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) == 0 ||
+        paging_translate(cpu_alias_first) != 0u ||
+        paging_translate(cpu_alias_last) != 0u ||
+        paging_query_page(cpu_alias_first, &flags) == 0 ||
+        paging_query_page(cpu_alias_last, &flags) == 0 ||
+        kernel_root[CPU_LOCAL_ALIAS_PML4_INDEX] != 0u)
+        return -19;
+    paging_unmap_page(cpu_alias_first);
+    paging_unmap_page(cpu_alias_last);
+    if (kernel_root[CPU_LOCAL_ALIAS_PML4_INDEX] != 0u)
+        return -20;
 
     return 0;
 }
