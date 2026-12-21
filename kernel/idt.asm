@@ -584,6 +584,49 @@ pros_apic_wrmsr_fault_fixup:
     ret
 
 
+
+; Generic fault-contained accessors for the x86-64 segment-base MSRs.
+; C validates CPUID.MSR and restricts indices before reaching these routines.
+; The exact RDMSR/WRMSR RIPs are recognized by exception_dispatch; only #GP
+; at these instructions is redirected to the matching fixup.
+global pros_x86_rdmsr_safe
+global pros_x86_rdmsr_fault_site
+global pros_x86_rdmsr_fault_fixup
+pros_x86_rdmsr_safe:
+    push rbx
+    mov rbx, rsi
+    mov ecx, edi
+pros_x86_rdmsr_fault_site:
+    rdmsr
+    shl rdx, 32
+    or rax, rdx
+    mov [rbx], rax
+    pop rbx
+    xor eax, eax
+    ret
+
+pros_x86_rdmsr_fault_fixup:
+    pop rbx
+    mov eax, -1
+    ret
+
+global pros_x86_wrmsr_safe
+global pros_x86_wrmsr_fault_site
+global pros_x86_wrmsr_fault_fixup
+pros_x86_wrmsr_safe:
+    mov ecx, edi
+    mov rax, rsi
+    mov rdx, rsi
+    shr rdx, 32
+pros_x86_wrmsr_fault_site:
+    wrmsr
+    xor eax, eax
+    ret
+
+pros_x86_wrmsr_fault_fixup:
+    mov eax, -1
+    ret
+
 ; Generic fixed-delivery APIC vectors. The C dispatcher owns handler lookup and
 ; performs exactly one LAPIC EOI; 0x80 remains the existing syscall gate.
 %assign apic_vector 0x40
