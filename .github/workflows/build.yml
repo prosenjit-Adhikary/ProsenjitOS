@@ -438,6 +438,12 @@ jobs:
           bash -n scripts/test_ap_startup_qemu.sh
           bash scripts/test_ap_startup_qemu.sh
 
+      - name: Exercise privileged segment-MSR accessors in QEMU
+        if: steps.changes.outputs.iso_boot == 'true'
+        run: |
+          bash -n scripts/test_segment_msr_qemu.sh
+          bash scripts/test_segment_msr_qemu.sh
+
       - name: Boot-test native BIOS image in QEMU
         if: steps.changes.outputs.native_boot == 'true'
         run: |
