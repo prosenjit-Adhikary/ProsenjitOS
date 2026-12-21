@@ -131,3 +131,17 @@
 - [ ] The smoke program still uses mock runtime start/stop callbacks. Native backend child-control IPC, STOP/ACK, authenticated production package trust, multi-session isolation, suspend/resume, and service supervision remain separate gates.
 
 **Status:** This is a real kernel/VFS/CPL3 launch integration step, but it is not yet verified by an exact-head QEMU run. Phase 3 remains incomplete.
+
+
+### 2026-12-21 — Exact-head DML CPL3 boot verification
+
+- [x] Rechecked PR #796 head `f700b9290a69f16060dd163cb5a5ca93c0a70096`; the PR remains Draft/Open and unmerged.
+- [x] Exact-head Build/Boot run [50737743351](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/50737743351) completed successfully. DML desktop tests, kernel build, and QEMU ISO boot test passed.
+- [x] Exact-head Security Architecture run [50737743379](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/50737743379) completed successfully.
+- [x] Inspected the QEMU serial output, not only the workflow conclusion: the DML smoke ELF was admitted and staged through the VFS `PROCESS_SPAWN V2` fixture; its child reached `process_wait`, exited with status zero, and was reaped with process lookup, address-space, thread, and kernel-stack cleanup checks satisfied.
+- [x] The same QEMU session also reported the existing CPL3 session-control STOP/ACK, child-exit, and endpoint-close test as passed. This is useful kernel/ABI evidence, but it must not be represented as proof that `dml_native_backend.c` itself drove the complete start/stop transaction.
+- [ ] The DML smoke runtime's start/stop callbacks are still mocks. The native backend's full real-kernel `IPC_CREATE -> PROCESS_SPAWN V2 -> STOP/ACK -> PROCESS_WAIT -> HANDLE_CLOSE` path still needs a dedicated CPL3 integration test using the backend API itself.
+- [ ] Native BIOS QEMU boot was skipped by the exact-head workflow selection; it remains unverified.
+- [ ] Authenticated package trust provisioning, multi-session isolation, safe suspend/resume, bounded service supervision, and independent review remain open.
+
+**Status:** The DML ELF's VFS-backed CPL3 launch and successful reap are now QEMU-verified at this exact head. This does not complete Phase 3 or close the native-backend integration and production trust gates.
