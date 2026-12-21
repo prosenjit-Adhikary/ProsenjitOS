@@ -214,23 +214,24 @@ int address_space_map_user_page_owned(struct pros_address_space *space,
                                       uint64_t physical_address,
                                       uint64_t flags) {
     if (!space || !space->root || !user_va_valid(virtual_address) ||
-        (physical_address & 0xFFFULL) ||
+        (flags & ~(PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX)) != 0 ||
+        ((flags & PROSENJIT_PAGE_WRITABLE) && !(flags & PROSENJIT_PAGE_NX)))
+        return PROS_ADDRESS_SPACE_MAP_EINVAL;
+    if ((physical_address & 0xFFFULL) ||
         (physical_address & ~PAGE_MASK) != 0 ||
         physical_address == 0 ||
         physical_address >= PROSENJIT_PHYS_LIMIT ||
         paging_translate(physical_address) != physical_address ||
-        !physical_page_is_user_mappable(physical_address) ||
-        (flags & ~(PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX)) != 0 ||
-        ((flags & PROSENJIT_PAGE_WRITABLE) && !(flags & PROSENJIT_PAGE_NX)))
-        return -1;
+        !physical_page_is_user_mappable(physical_address))
+        return PROS_ADDRESS_SPACE_MAP_EPHYS;
     if (physical_already_mapped(space, physical_address))
-        return -1;
+        return PROS_ADDRESS_SPACE_MAP_EALIAS;
     struct pros_owned_page *owned = (struct pros_owned_page *)kmalloc(sizeof(*owned));
     if (!owned)
-        return -1;
+        return PROS_ADDRESS_SPACE_MAP_ENOMEM;
     if (address_space_map_user_page(space, virtual_address, physical_address, flags) != 0) {
         kfree(owned);
-        return -1;
+        return PROS_ADDRESS_SPACE_MAP_EPT;
     }
     owned->virtual_address = virtual_address;
     owned->physical_address = physical_address;
