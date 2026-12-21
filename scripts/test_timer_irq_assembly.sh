@@ -818,3 +818,28 @@ nmi_line="$(grep -nF 'apic_enable_bsp_lint_nmis();' "$KERNEL_C" | tail -n1 | cut
 }
 
 echo "ProsenjitOS: APIC ISR, scheduler timer handoff, spurious/EOI, guarded GSI route, and IOAPIC serialization contracts passed"
+
+
+# FS/GS architectural switching is intentionally fail-closed at this stage.
+# A partial SWAPGS in only one entry path would expose kernel CPU-local state
+# to CPL3 or make NMI/nested-entry handling unsafe. Keep this guard until the
+# shared syscall/PIC/LAPIC/exception/NMI entry-exit ABI and two-CPL3-thread
+# runtime tests are implemented together.
+ENTRY_ASM="$ROOT/kernel/idt.asm"
+CONTEXT_ASM="$ROOT/kernel/context_switch.asm"
+for source in "$ENTRY_ASM" "$CONTEXT_ASM"; do
+    if grep -Eiq '(^|[[:space:]])swapgs([[:space:]]|$)' "$source"; then
+        echo "partial SWAPGS is forbidden before the complete per-CPU GS ABI is validated: $source" >&2
+        exit 1
+    fi
+done
+for invariant in \
+    'No GS-base MSR is touched' \
+    'does not execute RDMSR, WRMSR, or SWAPGS'; do
+    if ! grep -Fq "$invariant" "$ROOT/kernel/include/cpu_local.h" "$ROOT/kernel/include/user_segment_state.h"; then
+        echo "missing fail-closed FS/GS architecture boundary: $invariant" >&2
+        exit 1
+    fi
+done
+
+echo "ProsenjitOS: partial FS/GS architectural switching remains fail-closed"
