@@ -381,14 +381,10 @@ static int native_start(const struct pros_dml_manifest *manifest,
          PROS_DML_FEATURE_SESSION_CONTROL_V1) == 0u)
         return PROS_DML_EFEATURE;
     /*
-     * This package-manager callback is only a userspace preflight. It cannot
-     * authorize the later VFS object or its bytes; PROCESS_SPAWN performs the
-     * authoritative exact-snapshot admission in the kernel.
+     * Reserve the adapter before invoking caller code. A verifier callback
+     * that re-enters this backend (or tries to reinitialize it) must fail
+     * closed rather than racing the outer start operation.
      */
-    if (backend->verify_executable(path, manifest,
-                                   backend->verify_context) != 1)
-        return PROS_DML_EUNTRUSTED;
-
     slot = reserve_slot(backend);
     if (!slot)
         return PROS_DML_ENOSPC;
@@ -401,6 +397,17 @@ static int native_start(const struct pros_dml_manifest *manifest,
         slot->desktop_id[i] = manifest->id[i];
         if (manifest->id[i] == '\0')
             break;
+    }
+
+    /*
+     * This package-manager callback is only a userspace preflight. It cannot
+     * authorize the later VFS object or its bytes; PROCESS_SPAWN performs the
+     * authoritative exact-snapshot admission in the kernel.
+     */
+    if (backend->verify_executable(path, manifest,
+                                   backend->verify_context) != 1) {
+        clear_slot(slot);
+        return PROS_DML_EUNTRUSTED;
     }
 
     uint64_t control_receive_handle = 0u;
