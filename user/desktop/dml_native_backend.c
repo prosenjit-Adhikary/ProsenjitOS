@@ -570,10 +570,10 @@ static int native_stop(const struct pros_dml_manifest *manifest,
         return PROS_DML_EINVAL;
     {
         uint32_t expected_length = 0u, supplied_length = 0u;
-        if (!fixed_string_length(slot->desktop_id, sizeof(slot->desktop_id),
-                                 &expected_length) ||
-            !fixed_string_length(manifest->id, sizeof(manifest->id),
-                                 &supplied_length) ||
+        if (!identifier_valid(slot->desktop_id, sizeof(slot->desktop_id),
+                              &expected_length) ||
+            !identifier_valid(manifest->id, sizeof(manifest->id),
+                              &supplied_length) ||
             expected_length != supplied_length)
             return PROS_DML_EINVAL;
         for (uint32_t i = 0u; i < expected_length; ++i)
