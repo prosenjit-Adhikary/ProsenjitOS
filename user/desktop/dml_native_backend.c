@@ -23,13 +23,8 @@ _Static_assert(NATIVE_SPAWN_BLOB_MAX <=
 _Static_assert(NATIVE_SPAWN_BLOB_MAX <= 2048u,
                "DML spawn request exceeds the CPL3 stack-frame budget");
 
-struct native_control_message {
-    uint32_t magic;
-    uint16_t version;
-    uint16_t command;
-    uint64_t nonce;
-};
-_Static_assert(sizeof(struct native_control_message) == 16u,
+typedef struct pros_dml_session_control_message native_control_message;
+_Static_assert(sizeof(native_control_message) == 16u,
                "DML native STOP/ACK wire format must remain 16 bytes");
 
 static uint64_t native_int80(uint64_t number, uint64_t arg1,
@@ -626,7 +621,7 @@ static int native_stop(const struct pros_dml_manifest *manifest,
     }
 
     if (!slot->stop_sent) {
-        struct native_control_message stop_message = {
+        native_control_message stop_message = {
             PROS_DML_SESSION_CONTROL_MAGIC, PROS_DML_SESSION_CONTROL_VERSION,
             PROS_DML_SESSION_CONTROL_STOP, slot->runtime_handle
         };
@@ -650,7 +645,7 @@ static int native_stop(const struct pros_dml_manifest *manifest,
 
     if (!slot->stop_acknowledged) {
         for (uint32_t i = 0u; i < NATIVE_STOP_POLL_LIMIT; ++i) {
-            struct native_control_message reply = {0};
+            native_control_message reply = {0};
             uint32_t received = 0u;
             result = backend->invoke(PROS_DML_SYS_IPC_TRY_RECEIVE,
                 slot->control_receive_handle, (uint64_t)(uintptr_t)&reply,
