@@ -74,8 +74,8 @@ CFLAGS=(-m64 -march=x86-64 -mtune=generic -mno-bmi2 -ffreestanding -fno-builtin 
 DML_ELF_OUTPUT="$BUILD/dml-runtime-smoke.elf" bash "$ROOT/scripts/test_dml_user_elf.sh"
 (
     cd "$BUILD"
-    objcopy -I binary -O elf64-x86-64 -B i386:x86-64 \\
-        --rename-section .data=.rodata,alloc,load,readonly,data,contents \\
+    objcopy -I binary -O elf64-x86-64 -B i386:x86-64 \
+        --rename-section .data=.rodata,alloc,load,readonly,data,contents \
         dml-runtime-smoke.elf obj/dml_runtime_smoke.o
 )
 
