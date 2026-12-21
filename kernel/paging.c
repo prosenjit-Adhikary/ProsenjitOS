@@ -36,6 +36,7 @@ static uint64_t mmio_next_virtual;
 static uint64_t firmware_next_virtual;
 /* Zero until the boot CPU's CPUID-derived physical limit is installed. */
 static uint64_t paging_physical_limit;
+static uint64_t cpu_local_alias_mapped_pages;
 
 static uint64_t *kernel_pml4;
 /* Serializes every runtime reader/writer of the shared kernel page tables. */
@@ -491,7 +492,72 @@ int paging_map_cpu_local_alias(uint64_t physical_page_base,
     }
 
     *alias_address = object_alias;
+    __atomic_store_n(&cpu_local_alias_mapped_pages, page_count,
+                     __ATOMIC_RELEASE);
     pros_ticket_lock_release(&paging_lock, irq);
+    return 0;
+}
+
+/*
+ * Validate the complete inherited alias range in a process root. Compare
+ * every leaf frame against the kernel root and reject USER or executable
+ * permissions at every level, not merely at the first object page.
+ */
+int paging_cpu_local_alias_validate_root(const uint64_t *root)
+{
+    if (!kernel_pml4 || !root)
+        return -1;
+
+    const uint64_t page_count =
+        __atomic_load_n(&cpu_local_alias_mapped_pages, __ATOMIC_ACQUIRE);
+    if (page_count == 0u)
+        return -1;
+
+    const uint64_t expected_root_entry =
+        kernel_pml4[PROS_CPU_LOCAL_ALIAS_PML4_INDEX] &
+        ~PROSENJIT_PAGE_USER;
+    if (root[PROS_CPU_LOCAL_ALIAS_PML4_INDEX] != expected_root_entry)
+        return -2;
+
+    for (uint64_t page = 0u; page < page_count; ++page) {
+        const uint64_t virtual_address =
+            PROS_CPU_LOCAL_ALIAS_VIRTUAL_BASE +
+            page * PROSENJIT_PAGE_SIZE;
+        uint64_t entry = root[PROS_CPU_LOCAL_ALIAS_PML4_INDEX];
+        if ((entry & (PROSENJIT_PAGE_PRESENT |
+                      PROSENJIT_PAGE_WRITABLE)) !=
+                (PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE) ||
+            (entry & (PROSENJIT_PAGE_USER | LARGE_PAGE_FLAG)))
+            return -3;
+        uint64_t *pdpt = (uint64_t *)(entry & PAGE_MASK);
+
+        entry = pdpt[PDPT_INDEX(virtual_address)];
+        if ((entry & (PROSENJIT_PAGE_PRESENT |
+                      PROSENJIT_PAGE_WRITABLE)) !=
+                (PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE) ||
+            (entry & (PROSENJIT_PAGE_USER | LARGE_PAGE_FLAG)))
+            return -4;
+        uint64_t *pd = (uint64_t *)(entry & PAGE_MASK);
+
+        entry = pd[PD_INDEX(virtual_address)];
+        if ((entry & (PROSENJIT_PAGE_PRESENT |
+                      PROSENJIT_PAGE_WRITABLE)) !=
+                (PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE) ||
+            (entry & (PROSENJIT_PAGE_USER | LARGE_PAGE_FLAG)))
+            return -5;
+        uint64_t *pt = (uint64_t *)(entry & PAGE_MASK);
+
+        entry = pt[PT_INDEX(virtual_address)];
+        if ((entry & (PROSENJIT_PAGE_PRESENT |
+                      PROSENJIT_PAGE_WRITABLE |
+                      PROSENJIT_PAGE_NX)) !=
+                (PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE |
+                 PROSENJIT_PAGE_NX) ||
+            (entry & PROSENJIT_PAGE_USER) ||
+            (entry & PAGE_MASK) !=
+                (paging_translate_impl(virtual_address) & PAGE_MASK))
+            return -6;
+    }
     return 0;
 }
 
