@@ -27,6 +27,7 @@ struct startup_trace {
     uint8_t fail_wait;
     uint8_t fail_init_assert;
     uint32_t enter_on_wait_number;
+    uint32_t ready_on_wait_number;
 };
 
 static int trace_send_init(void *opaque, uint32_t apic_id, uint8_t asserted)
@@ -59,11 +60,17 @@ static int trace_wait(void *opaque, uint32_t microseconds)
     trace->waits[trace->wait_count++] = microseconds;
     if (trace->fail_wait)
         return -1;
-    if ((trace->enter_on_first_sipi_wait && trace->wait_count == 3u) ||
-        (trace->enter_on_wait_number != 0u &&
-         trace->wait_count == trace->enter_on_wait_number))
+    if (trace->ready_on_wait_number != 0u &&
+        trace->wait_count == trace->ready_on_wait_number) {
+        __atomic_store_n(&trace->mailbox->state,
+                         PROS_AP_STARTUP_STATE_READY, __ATOMIC_RELEASE);
+    } else if ((trace->enter_on_first_sipi_wait &&
+                trace->wait_count == 3u) ||
+               (trace->enter_on_wait_number != 0u &&
+                trace->wait_count == trace->enter_on_wait_number)) {
         __atomic_store_n(&trace->mailbox->state,
                          PROS_AP_STARTUP_STATE_ENTERED, __ATOMIC_RELEASE);
+    }
     return 0;
 }
 
@@ -407,6 +414,34 @@ int main(void)
         CHECK(pros_ap_startup_wait_for_entry(
                   &mailbox, trace_wait, &trace, 1001u) ==
               PROS_AP_STARTUP_ERANGE);
+
+        /* READY wait is stronger: it waits for descriptor/LAPIC setup. */
+        memset(&trace, 0, sizeof(trace));
+        mailbox_valid();
+        trace.mailbox = &mailbox;
+        trace.ready_on_wait_number = 2u;
+        CHECK(pros_ap_startup_wait_for_ready(
+                  &mailbox, trace_wait, &trace, 4u) == PROS_AP_STARTUP_OK);
+        CHECK(trace.wait_count == 2u &&
+              mailbox.state == PROS_AP_STARTUP_STATE_READY);
+
+        memset(&trace, 0, sizeof(trace));
+        mailbox_valid();
+        trace.mailbox = &mailbox;
+        CHECK(pros_ap_startup_wait_for_ready(
+                  &mailbox, trace_wait, &trace, 3u) ==
+              PROS_AP_STARTUP_ESTATE);
+        CHECK(trace.wait_count == 3u);
+
+        memset(&trace, 0, sizeof(trace));
+        mailbox_valid();
+        mailbox.state = PROS_AP_STARTUP_STATE_ENTERED;
+        trace.mailbox = &mailbox;
+        trace.fail_wait = 1u;
+        CHECK(pros_ap_startup_wait_for_ready(
+                  &mailbox, trace_wait, &trace, 2u) ==
+              PROS_AP_STARTUP_ESTATE);
+        CHECK(trace.wait_count == 1u);
 
         memset(&trace, 0, sizeof(trace));
         mailbox_valid();
