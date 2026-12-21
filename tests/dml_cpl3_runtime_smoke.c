@@ -113,6 +113,8 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
         } while (control_rc == 0);
         if (control_rc != 1)
             return 6;
+        /* The public V2 ABI smoke test pins this child's exit status to 38. */
+        return 38;
     }
     return 0;
 }
