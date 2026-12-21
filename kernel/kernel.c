@@ -46,6 +46,7 @@
 #include "cpu_topology.h"
 #include "cpu_runtime.h"
 #include "cpu_local.h"
+#include "cpu_local_alias_policy.h"
 #include "cpu_arch.h"
 #include "kernel_cpu.h"
 #include "apic.h"
@@ -56,6 +57,8 @@
 
 extern char __kernel_start[];
 extern char __kernel_end[];
+extern char __kernel_bss_start[];
+extern char __kernel_bss_end[];
 extern char __kernel_text_start[];
 extern char __kernel_text_end[];
 extern char pros_ap_long_mode_transition[];
@@ -139,6 +142,13 @@ static struct pros_cpu_features boot_cpu_features;
 static struct pros_cpu_topology boot_cpu_topology;
 static struct pros_cpu_runtime boot_cpu_runtime;
 static struct pros_cpu_local_registry boot_cpu_local_registry;
+/*
+ * Validated identity-backed BSS footprint for the future high-half alias.
+ * This is geometry metadata only; no alias page table or GS MSR is installed.
+ */
+static uint64_t boot_cpu_local_alias_physical_base;
+static uint64_t boot_cpu_local_alias_page_count;
+static uint64_t boot_cpu_local_alias_object_offset;
 /* Per-logical-CPU descriptor storage and private AP stacks. APs remain offline
  * until a later INIT/SIPI path installs this state on the target processor. */
 static struct pros_cpu_arch_state boot_cpu_arch_states[PROS_CPU_TOPOLOGY_MAX_CPUS]
@@ -1274,6 +1284,32 @@ static void apic_quiesce_boot_lapic(void)
     paging_unmap_mmio_region(mapped, 0x1000u);
     apic_disable_global_delivery();
     serial_write("ProsenjitOS: LAPIC software/global delivery disabled after IOAPIC mask failure; PIC/PIT retained\n");
+}
+
+static int kernel_cpu_local_alias_geometry_init(void)
+{
+    uint64_t physical_base = 0u;
+    uint64_t page_count = 0u;
+    uint64_t object_offset = 0u;
+
+    if (boot_cpu_local_registry.count == 0u ||
+        boot_cpu_local_registry.count > PROS_CPU_TOPOLOGY_MAX_CPUS)
+        return PROS_CPU_LOCAL_ALIAS_EINVAL;
+
+    int rc = pros_cpu_local_alias_describe_bss(
+        (uint64_t)(uintptr_t)&boot_cpu_local_registry,
+        (uint64_t)sizeof(boot_cpu_local_registry),
+        (uint64_t)(uintptr_t)__kernel_bss_start,
+        (uint64_t)(uintptr_t)__kernel_bss_end,
+        PROSENJIT_PHYS_LIMIT,
+        &physical_base, &page_count, &object_offset);
+    if (rc != PROS_CPU_LOCAL_ALIAS_OK)
+        return rc;
+
+    boot_cpu_local_alias_physical_base = physical_base;
+    boot_cpu_local_alias_page_count = page_count;
+    boot_cpu_local_alias_object_offset = object_offset;
+    return PROS_CPU_LOCAL_ALIAS_OK;
 }
 
 static void apic_discover_boot_base(uint8_t physical_bits)
@@ -3580,6 +3616,22 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
     }
     acpi_discover_boot_topology();
+    if (boot_cpu_local_registry.count != 0u) {
+        const int alias_geometry_rc = kernel_cpu_local_alias_geometry_init();
+        if (alias_geometry_rc == PROS_CPU_LOCAL_ALIAS_OK) {
+            serial_write("ProsenjitOS: CPU-local alias BSS geometry validated; physical base=");
+            serial_hex64(boot_cpu_local_alias_physical_base);
+            serial_write("; pages=");
+            serial_hex64(boot_cpu_local_alias_page_count);
+            serial_write("; object offset=");
+            serial_hex64(boot_cpu_local_alias_object_offset);
+            serial_write("; mapping remains disabled\n");
+        } else {
+            serial_write("ProsenjitOS: CPU-local alias geometry rejected rc=");
+            serial_hex64((uint64_t)(int64_t)alias_geometry_rc);
+            serial_write("; GS alias remains disabled\n");
+        }
+    }
     apic_discover_boot_base(physical_bits);
     if (boot_lapic_mmio) {
         {

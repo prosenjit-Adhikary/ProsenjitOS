@@ -78,4 +78,47 @@ static inline int pros_cpu_local_alias_describe(
     return PROS_CPU_LOCAL_ALIAS_OK;
 }
 
+/*
+ * Validate that the entire page-rounded object footprint is contained in the
+ * linker-defined, page-aligned BSS interval and in the allocator's identity
+ * mapped physical window. The kernel is currently low-linked, so its BSS
+ * virtual addresses are also the physical addresses used by the alias mapper.
+ */
+static inline int pros_cpu_local_alias_describe_bss(
+    uint64_t object_address, uint64_t object_size,
+    uint64_t bss_start, uint64_t bss_end, uint64_t physical_limit,
+    uint64_t *physical_page_base, uint64_t *page_count,
+    uint64_t *object_offset)
+{
+    if (!physical_page_base || !page_count || !object_offset ||
+        (bss_start & (PROS_CPU_LOCAL_ALIAS_PAGE_SIZE - 1u)) != 0u ||
+        (bss_end & (PROS_CPU_LOCAL_ALIAS_PAGE_SIZE - 1u)) != 0u ||
+        bss_end <= bss_start ||
+        physical_limit <= 0x00100000ULL ||
+        physical_limit > PROS_CPU_LOCAL_ALIAS_PHYSICAL_LIMIT ||
+        (physical_limit & (physical_limit - 1u)) != 0u)
+        return PROS_CPU_LOCAL_ALIAS_EINVAL;
+
+    if (object_address < bss_start || object_address >= bss_end ||
+        object_size == 0u || object_size > bss_end - object_address)
+        return PROS_CPU_LOCAL_ALIAS_EADDRESS;
+
+    uint64_t base = 0u, pages = 0u, offset = 0u;
+    int rc = pros_cpu_local_alias_describe(
+        object_address, object_size, &base, &pages, &offset);
+    if (rc != PROS_CPU_LOCAL_ALIAS_OK)
+        return rc;
+
+    const uint64_t bytes = pages * PROS_CPU_LOCAL_ALIAS_PAGE_SIZE;
+    if (base < bss_start || base > bss_end ||
+        bytes > bss_end - base || base > physical_limit ||
+        bytes > physical_limit - base)
+        return PROS_CPU_LOCAL_ALIAS_EADDRESS;
+
+    *physical_page_base = base;
+    *page_count = pages;
+    *object_offset = offset;
+    return PROS_CPU_LOCAL_ALIAS_OK;
+}
+
 #endif
