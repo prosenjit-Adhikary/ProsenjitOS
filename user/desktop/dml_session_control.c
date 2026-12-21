@@ -102,8 +102,22 @@ int pros_dml_session_control_poll(
     pros_dml_session_shutdown_fn shutdown_callback,
     void *shutdown_context)
 {
-    return pros_dml_session_control_poll_with_transport(
+    int rc = pros_dml_session_control_poll_with_transport(
         control_receive_handle, control_send_handle, state,
         shutdown_callback, shutdown_context,
         native_session_invoke, 0);
+    if (rc != 0)
+        return rc;
+
+    /*
+     * The native convenience wrapper is intended for cooperative event loops.
+     * Yield after an empty nonblocking poll so a parent can run and deliver
+     * STOP; the transport-injected host API remains strictly nonblocking.
+     */
+    uint64_t yield_result = native_session_invoke(
+        PROS_DML_SYS_SCHED_YIELD, 0u, 0u, 0u, 0u, 0);
+    if (yield_result != PROSENJIT_SYSCALL_OK &&
+        yield_result != PROS_DML_SYSCALL_INTERNAL_BLOCK)
+        return -5;
+    return 0;
 }
