@@ -275,3 +275,14 @@ The next prerequisite is a separately reviewed minimal freestanding userspace ex
 - Commit 13e5ae67016f2a99e32e44a3847d6710a86bac97 adds a bounded explicit scheduler handoff loop before that assertion, allowing queued work to run and return to the bootstrap continuation.
 - This correction is NOT yet QEMU-verified. No Actions workflow run was returned for commit 13e5ae6 at the time of this update. Do not claim the native backend CPL3 transaction passes until exact-head QEMU serial evidence confirms STOP/ACK, child exit, WAIT/reap, endpoint close, and resource cleanup.
 - Phase 3 remains incomplete. Native BIOS boot, authenticated production trust-grant provisioning, multi-session isolation, safe suspend/resume, bounded service supervision, and independent review remain open gates.
+
+
+### 2026-12-21 — Exact-head QEMU scheduler-handoff failure (b6fbe50)
+
+- Exact-head Build/Boot run 50865219523 completed with failure; Security Architecture run 50865219805 completed successfully.
+- Host DML tests, architecture/documentation contracts, timer IRQ checks, exFAT formatter verification, and kernel/boot artifact build passed.
+- QEMU ISO serial output confirms the embedded DML smoke ELF was admitted/staged through VFS PROCESS_SPAWN V2 and the existing CPL3 IPC/EVENT plus PROCESS_SPAWN validation and PROCESS_TERMINATE/PROCESS_WAIT/REAP tests passed.
+- The required milestone `bootstrap process threads retired; clean scheduler handoff ready` was absent. QEMU was terminated by timeout (124); native BIOS QEMU step was skipped as a consequence.
+- The new bounded scheduler handoff in `user_mode_test_complete()` did not establish the required continuation. The captured tail contains no successful DML native-backend STOP/ACK marker and no completed bootstrap-thread retirement marker. Do not claim the native DML backend transaction or cleanup passed.
+- Next diagnostic task: trace the DML smoke child's CPL3 syscall path and scheduling/yield behavior from `IPC_CREATE` onward, then inspect the bootstrap/reaper continuation ordering. Do not merely increase the retry bound or relax the required milestone.
+- PR #796 remains Draft/Open and unmerged; Phase 3 remains incomplete. Native BIOS boot, production trust provisioning, multi-session isolation, suspend/resume, bounded service supervision, and independent review remain open.
