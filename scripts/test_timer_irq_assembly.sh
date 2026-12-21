@@ -191,7 +191,7 @@ for invariant in \
     'next->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE' \
     'thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER' \
     'thread_saved_interrupt_frame_valid(' \
-    'frame == &thread->user_interrupt_frame_storage' \
+    'frame != &thread->user_interrupt_frame_storage' \
     'frame == &thread->kernel_interrupt_frame_storage' \
     'frame->user_rsp >= base && frame->user_rsp <= top' \
     'thread_capture_interrupt_frame(' \
