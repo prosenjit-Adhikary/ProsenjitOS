@@ -387,7 +387,7 @@ static void segment_msr_qemu_selftest(void)
         }
     }
 
-    /* An architecturally unimplemented MSR must fault at the exact RDMSR site. */
+    /* Probe a reserved MSR; KVM should fault, while TCG may silently ignore it. */
     const int rdmsr_probe_rc =
         pros_x86_rdmsr_safe(0x40000000u, &sentinel);
 #if PROS_X86_SEGMENT_MSR_EXPECT_GP
