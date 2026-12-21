@@ -33,6 +33,10 @@ _Static_assert(sizeof(_Atomic uint32_t) == sizeof(uint32_t),
                "atomic thread state must preserve the scheduler ABI");
 
 static uint32_t thread_ineligible_state(const struct pros_thread *thread);
+static int thread_saved_interrupt_frame_valid(
+    const struct pros_thread *thread,
+    const struct pros_interrupt_frame *frame,
+    enum pros_interrupt_frame_kind frame_kind);
 
 static int thread_claim_running(struct pros_thread *thread) {
     if (!thread) return 0;
@@ -1037,22 +1041,95 @@ int thread_schedule(void) {
         (struct pros_thread *)(uintptr_t)cpu->current_thread;
     struct pros_thread *next = 0;
 
-    /* Dequeue transfers the queue reference; claim READY -> RUNNING atomically. */
-    for (;;) {
-        next = thread_dequeue();
-        if (!next) {
+    /*
+     * Bound this cooperative scan to the queue population observed under the
+     * queue lock. Saved interrupt continuations must remain queued for the
+     * IRETQ scheduler; they cannot be resumed by thread_context_switch().
+     * A concurrent enqueue may wait until the next scheduling opportunity.
+     */
+    uint64_t scan_budget = 0u;
+    uint64_t scan_flags =
+        pros_ticket_lock_acquire(&scheduler_queue_lock);
+    for (struct pros_thread *queued = runq_head;
+         queued; queued = queued->next) {
+        if (scan_budget == UINT64_MAX) {
+            pros_ticket_lock_release(&scheduler_queue_lock, scan_flags);
             pros_irq_restore(irq_flags);
             return -1;
         }
+        ++scan_budget;
+    }
+    pros_ticket_lock_release(&scheduler_queue_lock, scan_flags);
+
+    int claimed_candidate = 0;
+    for (uint64_t scanned = 0u; scanned < scan_budget; ++scanned) {
+        next = thread_dequeue();
+        if (!next)
+            break;
+
         if (!thread_process_runnable(next))
             thread_mark_ineligible(next);
+
+        void *invalid_wait_channel = 0;
+        struct pros_object *invalid_blocked_object = 0;
+        int invalid_frame = 0;
+        int defer_to_iret = 0;
         uint64_t candidate_flags =
             pros_ticket_lock_acquire(&scheduler_queue_lock);
-        int claimed = thread_claim_running(next);
+
+        int frame_present = next->interrupt_frame != 0 ||
+            next->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE;
+        int frame_valid = !frame_present ||
+            thread_saved_interrupt_frame_valid(
+                next, next->interrupt_frame,
+                (enum pros_interrupt_frame_kind)next->interrupt_frame_kind);
+
+        if (next->state == PROS_THREAD_READY &&
+            frame_present && frame_valid) {
+            /* Preserve the transferred queue reference while rotating it. */
+            defer_to_iret = 1;
+        } else if (next->state == PROS_THREAD_READY &&
+                   frame_present && !frame_valid) {
+            /* A malformed continuation must never reach either restore path. */
+            invalid_frame = 1;
+            invalid_wait_channel = next->wait_channel;
+            invalid_blocked_object =
+                __atomic_load_n(&next->blocked_object, __ATOMIC_ACQUIRE);
+            next->wait_channel = 0;
+            next->interrupt_frame = 0;
+            next->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+            next->blocked_syscall = 0;
+            next->state = PROS_THREAD_DEAD;
+        }
+
+        int claimed = defer_to_iret ? 0 : thread_claim_running(next);
         pros_ticket_lock_release(&scheduler_queue_lock, candidate_flags);
-        if (claimed)
+
+        if (defer_to_iret) {
+            (void)thread_requeue_transferred(next);
+            continue;
+        }
+
+        if (invalid_frame) {
+            if (invalid_blocked_object &&
+                invalid_blocked_object->type == PROS_OBJECT_IPC)
+                (void)ipc_channel_cancel_waiter(
+                    (struct pros_ipc_channel *)invalid_blocked_object, next);
+            else if (invalid_wait_channel)
+                (void)ipc_channel_cancel_waiter(
+                    (struct pros_ipc_channel *)invalid_wait_channel, next);
+        }
+
+        if (claimed) {
+            claimed_candidate = 1;
             break;
+        }
         (void)thread_reference_put(next);
+    }
+
+    if (!claimed_candidate) {
+        pros_irq_restore(irq_flags);
+        return -1;
     }
 
     if (next == prev) {
@@ -1139,12 +1216,12 @@ int thread_schedule(void) {
     pros_irq_restore(irq_flags);
     return 0;
 }
-
 /*
- * A CPL3 IRET frame is copied into storage owned by the thread object.
- * Its user RSP/SS tail is consumed by IRETQ, so it need not remain on the
- * transient syscall-entry stack. CPL0 frames stay on the kernel stack because
- * ring-0 IRET does not switch RSP.
+ * In 64-bit mode every interrupt frame includes the five-qword IRETQ tail,
+ * including same-CPL kernel interrupts. Both USER and KERNEL continuations
+ * are copied into stable storage owned by the interrupted thread; IRETQ
+ * restores the saved RSP/SS from that frame. The transient entry stack can
+ * therefore be released only after the scheduler has switched away from it.
  */
 static int thread_interrupt_frame_valid(
     const struct pros_interrupt_frame *frame,
