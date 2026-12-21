@@ -2666,6 +2666,10 @@ int vfs_kernel_dir_open(struct pros_vfs_mount *mount, const char *path,
 }
 
 
+/* Forward declarations for the DML-only nested path alias in lookup. */
+static struct pros_vfs_vnode vfs_spawn_sched_root;
+static struct pros_vfs_vnode vfs_spawn_sched_system;
+
 struct vfs_selftest_node {
     const char *name;
     enum pros_vfs_node_type type;
