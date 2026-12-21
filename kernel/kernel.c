@@ -3308,9 +3308,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 _binary_ap_trampoline_bin_start,
                 (uint32_t)(image_end - image_start)) != PROS_AP_STARTUP_OK) {
             boot_sipi_page_candidate = 0u;
-            serial_write("ProsenjitOS: AP startup disabled; trampoline page preparation failed\\n");
+            serial_write("ProsenjitOS: AP startup disabled; trampoline page preparation failed\n");
         } else {
-            serial_write("ProsenjitOS: SIPI trampoline copied; mailbox area zeroed; AP startup remains disabled\\n");
+            serial_write("ProsenjitOS: SIPI trampoline copied; mailbox area zeroed; AP startup remains disabled\n");
         }
     }
     acpi_discover_boot_topology();
@@ -4365,7 +4365,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         kernel_cpu_get_kernel_stack() !=
             (uint64_t)(uintptr_t)worker_thread.kernel_stack_base +
             worker_thread.kernel_stack_size) {
-        serial_write("ProsenjitOS: ERROR interrupt-frame first-switch regression failed\\n");
+        serial_write("ProsenjitOS: ERROR interrupt-frame first-switch regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     /*
@@ -4392,7 +4392,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         kernel_cpu_get_kernel_stack() !=
             (uint64_t)(uintptr_t)init_thread.kernel_stack_base +
             init_thread.kernel_stack_size) {
-        serial_write("ProsenjitOS: ERROR interrupt-frame save/restore regression failed\\n");
+        serial_write("ProsenjitOS: ERROR interrupt-frame save/restore regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     /* Retire the worker owner after the simulated second interrupt handoff. */
@@ -4401,7 +4401,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
      * handoff mistake that synthetic test frame for an executable continuation. */
     if (thread_reset_unstarted_ready_frame(&worker_thread,
                                            &scheduler_worker_frame) != 0) {
-        serial_write("ProsenjitOS: ERROR synthetic scheduler frame retirement failed\\n");
+        serial_write("ProsenjitOS: ERROR synthetic scheduler frame retirement failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: synthetic scheduler frame retired before runtime scheduling\\n");
@@ -4544,7 +4544,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             kernel_cpu_get_kernel_stack() !=
                 (uint64_t)(uintptr_t)init_thread.kernel_stack_base +
                 init_thread.kernel_stack_size) {
-            serial_write("ProsenjitOS: ERROR scheduler switch-failure cleanup failed\\n");
+            serial_write("ProsenjitOS: ERROR scheduler switch-failure cleanup failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
         /* Retire the outgoing worker reference after this simulated handoff. */
