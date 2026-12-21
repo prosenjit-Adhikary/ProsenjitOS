@@ -1,21 +1,38 @@
 #include "desktop_manager.h"
 
+static int manifest_validate(const struct pros_dml_manager *manager,
+                             const struct pros_dml_manifest *manifest);
+
 static int manager_valid(const struct pros_dml_manager *manager)
 {
     if (!manager || manager->magic != PROS_DML_MANAGER_MAGIC ||
-        manager->count > PROS_DML_MAX_DESKTOPS)
+        manager->count > PROS_DML_MAX_DESKTOPS ||
+        (manager->selected_index != PROS_DML_NO_SELECTION &&
+         manager->selected_index >= manager->count))
         return 0;
 
     /*
-     * Registry slots are a contiguous prefix: registration writes exactly at
-     * count, then increments count. Public storage corruption must not create
-     * hidden entries or holes that can be overwritten by a later registration.
+     * Registry slots are a contiguous prefix. Because this is public storage,
+     * validate every live entry's manifest, reserved bytes and lifecycle state
+     * before any lookup or registration trusts the registry contents.
      */
     for (uint32_t i = 0; i < PROS_DML_MAX_DESKTOPS; ++i) {
+        const struct pros_dml_entry *entry = &manager->entries[i];
         if (i < manager->count) {
-            if (manager->entries[i].registered != 1u)
+            if (entry->registered != 1u ||
+                entry->reserved[0] != 0u ||
+                entry->reserved[1] != 0u ||
+                entry->reserved[2] != 0u ||
+                entry->session_state >
+                    (uint32_t)PROS_DML_SESSION_FAILED ||
+                manifest_validate(manager, &entry->manifest) != PROS_DML_OK)
                 return 0;
-        } else if (manager->entries[i].registered != 0u) {
+        } else if (entry->registered != 0u ||
+                   entry->reserved[0] != 0u ||
+                   entry->reserved[1] != 0u ||
+                   entry->reserved[2] != 0u ||
+                   entry->session_state !=
+                       (uint32_t)PROS_DML_SESSION_STOPPED) {
             return 0;
         }
     }
