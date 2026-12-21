@@ -420,3 +420,10 @@ This design deliberately avoids changing Boot Protocol v1 reserved bytes or crea
 - It validates sorted/non-overlapping firmware map entries, rejects zero-length and overflowing ranges, requires a complete 4-KiB candidate to fit inside one usable entry, skips caller-supplied boot/firmware reservations, enforces an exclusive conventional-memory upper bound, and leaves output unchanged on failure.
 - Added adversarial host tests for adjacent-but-not-covering entries, gaps, reserved overlays, EBDA-boundary clipping, malformed maps, integer overflow, and invalid bounds. The test is wired into `scripts/build.sh`; the kernel translation unit is also compiled and linked into the kernel build.
 - This is only the pure selector primitive. It does **not** read/validate the BDA EBDA pointer, construct either boot protocol's reservation list, reserve the chosen page in PMM, install a mailbox, or write trampoline bytes. AP startup remains disabled. Next step is to implement and test both boot-map adapters and their explicit exclusion lists before any trampoline assembly.
+
+
+### BDA/EBDA boundary decoder follow-up
+
+- Added `pros_ap_conventional_end_from_bda()` to validate the BDA conventional-memory size and EBDA segment, then select the lower exclusive boundary. Invalid/zero/out-of-range firmware values fail closed and preserve the output.
+- Host tests cover a normal 639-KiB/EBDA pair, a smaller conventional-memory limit, and malformed EBDA/conventional-memory values.
+- The kernel still does not read BDA memory or invoke this helper during boot. Boot adapters, reservation-list construction, and PMM reservation remain the next implementation gates; AP startup is not enabled.
