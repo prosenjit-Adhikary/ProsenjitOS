@@ -415,6 +415,61 @@ int main(void)
     }
     CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_OK, 51);
 
+    /* Status syscalls must return exactly zero: a positive close result
+     * cannot release the retained endpoint ownership record. */
+    mock = (struct mock_syscalls){0};
+    mock.spawn_result = 442u;
+    mock.wait_eagain_count = 1u;
+    mock.close_result_override_enabled = 1u;
+    mock.close_result_override = 1u;
+    CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 0u,
+                                       mock_verify_executable, &mock,
+                                       mock_invoke, &mock) == PROS_DML_OK, 52);
+    handle = 0u;
+    CHECK(ops.start(&xfce, &handle, &backend) == PROS_DML_OK, 52);
+    CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_EBACKEND, 52);
+    CHECK(pros_dml_native_backend_active_count(&backend) == 1u &&
+          mock.close_count == 0u, 52);
+    mock.close_result_override_enabled = 0u;
+    CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_OK, 52);
+    CHECK(mock.close_count == 2u &&
+          pros_dml_native_backend_active_count(&backend) == 0u, 52);
+
+    /* A positive cleanup-retry status must retain the provider token. */
+    mock = (struct mock_syscalls){0};
+    mock.spawn_result = 443u;
+    mock.spawn_cleanup_token = 0xABC125u;
+    mock.cleanup_result_override_enabled = 1u;
+    mock.cleanup_result_override = 1u;
+    CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 0u,
+                                       mock_verify_executable, &mock,
+                                       mock_invoke, &mock) == PROS_DML_OK, 53);
+    handle = 0u;
+    CHECK(ops.start(&xfce, &handle, &backend) == PROS_DML_EBACKEND, 53);
+    CHECK(handle != 0u &&
+          pros_dml_native_backend_active_count(&backend) == 1u, 53);
+    mock.cleanup_result_override_enabled = 0u;
+    CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_OK, 53);
+    CHECK(pros_dml_native_backend_active_count(&backend) == 0u, 53);
+
+    /* Positive PROCESS_TERMINATE status is not a confirmed termination. */
+    mock = (struct mock_syscalls){0};
+    mock.spawn_result = 444u;
+    mock.wait_eagain_count = 1u;
+    mock.ack_eagain_count = 128u;
+    mock.terminate_result_override_enabled = 1u;
+    mock.terminate_result_override = 1u;
+    CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 1u,
+                                       mock_verify_executable, &mock,
+                                       mock_invoke, &mock) == PROS_DML_OK, 54);
+    handle = 0u;
+    CHECK(ops.start(&xfce, &handle, &backend) == PROS_DML_OK, 54);
+    CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_EBACKEND, 54);
+    CHECK(pros_dml_native_backend_active_count(&backend) == 1u &&
+          mock.close_count == 0u, 54);
+    mock.terminate_result_override_enabled = 0u;
+    CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_OK, 54);
+
     /* A failed cleanup retry retains a rollback handle and its control channel. */
     mock = (struct mock_syscalls){0};
     mock.spawn_result = 45u;
