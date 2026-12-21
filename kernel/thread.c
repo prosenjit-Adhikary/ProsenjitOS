@@ -1157,7 +1157,9 @@ static int thread_interrupt_frame_valid(
     enum pros_interrupt_frame_kind frame_kind) {
     if (!frame) return 0;
     if (frame_kind == PROS_INTERRUPT_FRAME_KERNEL)
-        return frame->cs == 0x08u;
+        return pros_kernel_iret_frame_valid(
+            frame->rip, frame->cs, frame->rflags,
+            frame->user_rsp, frame->user_ss);
     if (frame_kind == PROS_INTERRUPT_FRAME_USER)
         return pros_user_iret_frame_valid(
             frame->rip, frame->cs, frame->rflags,
