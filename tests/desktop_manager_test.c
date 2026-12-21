@@ -28,6 +28,7 @@ int main(void)
     struct pros_dml_manager manager;
     struct pros_dml_manifest manifest;
     struct pros_dml_manifest output;
+    enum pros_dml_session_state state;
     int rc;
 
     memset(&manager, 0, sizeof(manager));
@@ -57,7 +58,7 @@ int main(void)
     manager.entries[0].reserved[0] = 1u;
     CHECK(pros_dml_count(&manager) == 0u &&
           pros_dml_get_state(&manager, "xfce",
-                             (enum pros_dml_session_state *)&rc) ==
+                             &state) ==
               PROS_DML_EINVAL, 61);
     manager.entries[0].reserved[0] = 0u;
     manager.selected_index = PROS_DML_MAX_DESKTOPS;
