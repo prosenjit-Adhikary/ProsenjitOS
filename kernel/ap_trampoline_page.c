@@ -355,8 +355,8 @@ int pros_ap_trampoline_page_select_multiboot2(
                 return -1;
             address = adapter_read_u64(tag + 8u);
             pitch = adapter_read_u32(tag + 16u);
-            height = adapter_read_u32(tag + 20u);
-            if (!pitch || !height || height > UINT64_MAX / pitch)
+            height = adapter_read_u32(tag + 24u);
+            if (!pitch || !height)
                 return -1;
             length = (uint64_t)pitch * height;
             if (!adapter_add_reserved(&reserved_count, address, length))
