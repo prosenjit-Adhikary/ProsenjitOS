@@ -391,3 +391,24 @@ Source audit at branch head `5726a44a13826ef3c55a7578df173cb2985eb162`:
 - `kernel_cpu_install_current_arch()` is explicitly BSP-only, while `idt_init()` already prepares the per-CPU IDT images. AP setup must use the existing prepared objects and add an AP-specific activation path only after the assembly ABI, CPU identity discovery, and failure rollback are specified.
 
 **Decision:** no trampoline bytes or mailbox have been added in this checkpoint. Before implementation, define a boot-protocol-compatible low-memory reservation contract that is validated against E820 and excludes all live boot/firmware ranges for both native BIOS and Multiboot2. Then add a host-testable range-selection/overlap validator and a QEMU test that proves the chosen page is reserved and not aliased by stage 1, stage 2, boot info, stack, EBDA, VGA/ROM, or the BIOS bounce buffer. Only after those pass should the real-mode trampoline be introduced. AP startup and AP online publication remain disabled.
+
+
+## Common SIPI-page selection design preflight (2026-12-21)
+
+The second boot-path audit confirms two distinct memory-map inputs but one useful invariant:
+
+- Native BIOS passes a validated Boot Protocol v1 map; the parser rejects nonzero reserved header bytes and the PMM marks only type-1 entries available.
+- Multiboot2 passes its mmap tag; the PMM likewise marks only type-1 entries available.
+- Both PMM initializers reserve the complete physical range below 1 MiB before exposing pages to allocation. Therefore, a selected low-memory page can remain allocator-reserved without introducing a new PMM reservation ABI field.
+- That allocator invariant does **not** authorize writing to arbitrary low memory. The selected page must independently be wholly covered by usable firmware memory and outside EBDA, VGA/ROM, and all live boot storage.
+
+Proposed fail-closed common selection contract (not implemented yet):
+
+1. Obtain the firmware memory map from the active boot protocol (native Boot v1 or Multiboot2 mmap tag) and validate the complete map before selection.
+2. Read the conventional-memory/EBDA boundary from the BIOS Data Area; reject malformed or implausible boundaries rather than guessing.
+3. Search page-aligned candidates only in the conventional-RAM window above the known stage-2/stack/handoff buffers and below both EBDA and the VGA aperture. Require a full 4 KiB page to be covered by a type-1 E820/Multiboot memory-map entry.
+4. Explicitly reject overlap with known boot ranges, the kernel image, handoff allocation, and any ACPI/firmware copy. Never treat a generic PMM low-memory reservation as proof of writability.
+5. Reserve the selected page in a boot-only result before any allocator user can acquire it; if no candidate passes every check, disable AP startup and continue BSP-only.
+6. Add host tests for malformed/overflowing maps, gaps, adjacent-but-not-covering entries, EBDA boundary edge cases, reserved overlays, and no-candidate behavior. Add QEMU tests for both native BIOS and Multiboot2 paths that verify the selected page is reserved and the AP trampoline bytes do not overlap boot/firmware data.
+
+This design deliberately avoids changing Boot Protocol v1 reserved bytes or creating a second handoff format. The first implementation step should be a pure host-testable candidate selector shared by both boot-map adapters; do not add trampoline assembly until that selector and both boot-path tests pass.
