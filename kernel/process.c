@@ -179,8 +179,26 @@ static int process_has_children(const struct pros_process *process) {
 
 static int process_release_resources(struct pros_process *process) {
     if (!process) return -1;
-    if (handle_table_close_all(&process->handles) != 0) return -1;
-    return address_space_destroy(&process->address_space);
+
+    /*
+     * Preflight every fallible resource boundary before dropping capability
+     * references. The current process lifecycle is BSP-only; local IRQ
+     * exclusion prevents a local scheduler transition between preflight and
+     * commit. AP scheduling remains disabled, so this is not an SMP claim.
+     */
+    uint64_t irq_flags = pros_irq_save_disable();
+    if (address_space_can_destroy(&process->address_space) != 0 ||
+        handle_table_validate(&process->handles,
+                              PROSENJIT_CAP_RIGHTS_ALL) != 0) {
+        pros_irq_restore(irq_flags);
+        return -1;
+    }
+
+    int rc = handle_table_close_all(&process->handles);
+    if (rc == 0)
+        rc = address_space_destroy(&process->address_space);
+    pros_irq_restore(irq_flags);
+    return rc;
 }
 
 int process_init(struct pros_process *process,
