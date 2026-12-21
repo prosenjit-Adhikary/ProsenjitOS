@@ -825,15 +825,25 @@ echo "ProsenjitOS: APIC ISR, scheduler timer handoff, spurious/EOI, guarded GSI 
 # to CPL3 or make NMI/nested-entry handling unsafe. Keep this guard until the
 # shared syscall/PIC/LAPIC/exception/NMI entry-exit ABI and two-CPL3-thread
 # runtime tests are implemented together.
-BOOT_ENTRY_ASM="$ROOT/boot/entry.asm"
-ENTRY_ASM="$ROOT/kernel/idt.asm"
-CONTEXT_ASM="$ROOT/kernel/context_switch.asm"
-for source in "$BOOT_ENTRY_ASM" "$ENTRY_ASM" "$CONTEXT_ASM"; do
+# Reject SWAPGS in every boot/kernel assembly source, not just the currently
+# known entry stubs. This prevents a new helper or trampoline from bypassing
+# the shared privilege-entry/exit ABI gate.
+while IFS= read -r source; do
     if grep -Eiq '(^|[[:space:]])swapgs([[:space:]]|$)' "$source"; then
         echo "partial SWAPGS is forbidden before the complete per-CPU GS ABI is validated: $source" >&2
         exit 1
     fi
-done
+done < <(find "$ROOT/boot" "$ROOT/kernel" -type f \\( -name '*.asm' -o -name '*.s' -o -name '*.S' \\) -print)
+
+# No direct FS/GS base MSR selector may be introduced before the coordinated
+# save/restore and entry/exit implementation is ready. Other MSRs (for example
+# IA32_APIC_BASE) remain permitted and are checked by their own contracts.
+if grep -ERiq 'IA32_(FS|GS|KERNEL_GS)_BASE|0x[cC]000010[012]' \\
+    --include='*.c' --include='*.h' --include='*.asm' --include='*.s' --include='*.S' \\
+    "$ROOT/boot" "$ROOT/kernel"; then
+    echo "direct FS/GS base MSR access is forbidden before the complete segment ABI is validated" >&2
+    exit 1
+fi
 if ! grep -Fq 'No GS-base MSR is touched' "$ROOT/kernel/include/cpu_local.h"; then
     echo "missing fail-closed FS/GS architecture boundary: cpu_local.h GS-base guard" >&2
     exit 1
