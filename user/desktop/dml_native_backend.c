@@ -174,9 +174,15 @@ static int relative_path_valid(const char *path, uint32_t capacity,
 
 static int backend_valid(const struct pros_dml_native_backend *backend)
 {
+    uint32_t root_length = 0u;
     if (!backend || backend->magic != PROS_DML_NATIVE_BACKEND_MAGIC ||
         backend->force_stop_enabled > 1u || !backend->invoke ||
-        !backend->verify_executable || backend->next_runtime_handle == 0u)
+        !backend->verify_executable || backend->next_runtime_handle == 0u ||
+        !fixed_string_length(backend->package_root,
+                             sizeof(backend->package_root), &root_length) ||
+        !fixed_string_padding_zero(backend->package_root,
+                                   sizeof(backend->package_root)) ||
+        !path_component_valid(backend->package_root, root_length))
         return 0;
     for (uint32_t i = 0u; i < sizeof(backend->reserved); ++i)
         if (backend->reserved[i] != 0u)
