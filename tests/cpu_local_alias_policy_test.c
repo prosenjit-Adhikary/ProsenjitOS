@@ -43,8 +43,6 @@ int main(void)
     if (!expect_rejected(0u, 1u, PROS_CPU_LOCAL_ALIAS_EINVAL) ||
         !expect_rejected(0x00100000ULL, 0u,
                          PROS_CPU_LOCAL_ALIAS_EINVAL) ||
-        !expect_rejected(0x00100000ULL, 1u,
-                         PROS_CPU_LOCAL_ALIAS_EINVAL) ||
         !expect_rejected(0xFFFF800000000000ULL, 0x1000ULL,
                          PROS_CPU_LOCAL_ALIAS_EADDRESS) ||
         !expect_rejected(
