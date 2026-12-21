@@ -55,6 +55,7 @@ FREESTANDING_CFLAGS=(
   -std=c11 -Wall -Wextra -Werror -pedantic -O2
   -m64 -march=x86-64 -mtune=generic
   -ffreestanding -fno-builtin -fno-pie -fno-stack-protector
+  -Wframe-larger-than=2048
   -mno-red-zone -mno-sse -mno-mmx
   -I"$ROOT/user/desktop" -I"$ROOT/include"
 )
