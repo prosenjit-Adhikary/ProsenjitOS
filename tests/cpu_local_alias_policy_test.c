@@ -114,8 +114,8 @@ int main(void)
             0x00200000ULL, 0x00204000ULL, 0x40000000ULL,
             PROS_CPU_LOCAL_ALIAS_EADDRESS) ||
         !expect_bss_rejected(
-            0x00201234ULL, 0x1800ULL,
-            0x00200000ULL, 0x00204000ULL, 0x00202000ULL,
+            0x001FF234ULL, 0x1800ULL,
+            0x001FE000ULL, 0x00202000ULL, 0x00200000ULL,
             PROS_CPU_LOCAL_ALIAS_EADDRESS) ||
         !expect_bss_rejected(
             0x00201234ULL, 0x1800ULL,
