@@ -1,4 +1,5 @@
 #include "dml_runtime.h"
+#include "dml_native_backend.h"
 #include "dml_session_control.h"
 
 static uint32_t started;
@@ -9,6 +10,9 @@ static uint32_t stopped;
  * stack frame before the smoke test has exercised any runtime behavior. */
 static struct pros_dml_manager smoke_manager;
 static struct pros_dml_runtime smoke_runtime;
+static struct pros_dml_native_backend native_backend;
+static struct pros_dml_manager native_manager;
+static struct pros_dml_runtime native_runtime;
 
 static int smoke_start(const struct pros_dml_manifest *manifest,
                        uint64_t *handle, void *context)
@@ -45,6 +49,23 @@ static int smoke_shutdown(void *context)
 {
     (void)context;
     return 0;
+}
+
+/*
+ * Test-only preflight for the immutable in-memory VFS fixture. This callback
+ * does not grant trust: PROCESS_SPAWN still performs authoritative admission
+ * against the exact VFS snapshot in the kernel.
+ */
+static int smoke_verify_executable(
+    const char *absolute_path, const struct pros_dml_manifest *manifest,
+    void *context)
+{
+    (void)context;
+    return absolute_path && manifest &&
+           same_text(absolute_path, "/system/desktops/smoke/bin/app") &&
+           same_text(manifest->id, "smoke") &&
+           (manifest->required_features &
+            PROS_DML_FEATURE_SESSION_CONTROL_V1) != 0u;
 }
 
 int dml_cpl3_smoke_main(uint64_t control_receive_handle,
@@ -113,8 +134,35 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
         } while (control_rc == 0);
         if (control_rc != 1)
             return 6;
-        /* The public V2 ABI smoke test pins this child's exit status to 38. */
+        /* Native backend integration pins the child exit status to 38. */
         return 38;
+    }
+
+    /*
+     * Exercise the real native backend from CPL3. It creates the control
+     * channel, spawns this same ELF through the nested trusted VFS fixture,
+     * performs STOP/ACK, waits for the child to exit, and closes both parent
+     * endpoint capabilities. The child path above services the real request.
+     */
+    manifest.required_features = PROS_DML_FEATURE_SESSION_CONTROL_V1;
+    if (pros_dml_native_backend_init(
+            &native_backend, "/system/desktops", 0u,
+            smoke_verify_executable, 0, 0, 0) != PROS_DML_OK)
+        return 7;
+    {
+        struct pros_dml_runtime_ops native_ops =
+            pros_dml_native_backend_runtime_ops();
+        if (pros_dml_init(&native_manager, 0u) != PROS_DML_OK ||
+            pros_dml_register(&native_manager, &manifest) != PROS_DML_OK ||
+            pros_dml_runtime_init(&native_runtime, &native_manager,
+                                  &native_ops, &native_backend) != PROS_DML_OK ||
+            pros_dml_runtime_start(&native_runtime, "smoke") != PROS_DML_OK ||
+            pros_dml_native_backend_active_count(&native_backend) != 1u ||
+            pros_dml_runtime_stop(&native_runtime) != PROS_DML_OK ||
+            pros_dml_native_backend_active_count(&native_backend) != 0u ||
+            pros_dml_runtime_active(&native_runtime, &active_id) !=
+                PROS_DML_ENOENT)
+            return 8;
     }
     return 0;
 }
