@@ -105,6 +105,8 @@ require_log() {
 }
 
 require_log "ProsenjitOS: privileged segment-MSR read/write and state-preservation QEMU test passed"
+echo "QEMU MSR fault-path report:"
+grep -E "QEMU TCG ignores reserved|reserved RDMSR #GP recovery/output preservation passed|reserved WRMSR #GP recovery passed" "$TEST_DIR/serial.log" || true
 if grep -Fq "ERROR segment-MSR" "$TEST_DIR/serial.log"; then
     echo "segment-MSR QEMU self-test reported a failure" >&2
     tail -n 200 "$TEST_DIR/serial.log" >&2 || true
