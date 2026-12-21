@@ -1451,14 +1451,11 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
                 (void)thread_activate_bootstrap_stack();
                 for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
             }
+
+            /* The transient frame is returned unchanged; the copied frame is stale. */
+            thread_clear_running_interrupt_frame(prev);
             return current_frame;
         }
-
-        /* The transient frame is returned unchanged; the copied frame is stale. */
-        thread_clear_running_interrupt_frame(prev);
-        return current_frame;
-    }
-
         if (!thread_process_runnable(next))
             thread_mark_ineligible(next);
 
