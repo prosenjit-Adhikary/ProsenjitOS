@@ -830,6 +830,20 @@ for source in "$ROOT/boot/entry.asm" "$ROOT/boot/ap_trampoline.asm"; do
     }
 done
 
+# Any future assembly CR4 writer must be explicitly audited and added to the
+# allowlist above with its own FSGSBASE-clear check. Reject silent new writers.
+while IFS= read -r source; do
+    if grep -Eiq '(^|[[:space:]])mov[[:space:]]+cr4[[:space:]]*,' "$source"; then
+        case "$source" in
+            "$ROOT/boot/entry.asm"|"$ROOT/boot/ap_trampoline.asm") ;;
+            *)
+                echo "unreviewed CR4 writer bypasses the FSGSBASE boot invariant: $source" >&2
+                exit 1
+                ;;
+        esac
+    fi
+done < <(find "$ROOT/boot" "$ROOT/kernel" -type f \( -name '*.asm' -o -name '*.s' -o -name '*.S' \) -print)
+
 # FS/GS architectural switching is intentionally fail-closed at this stage.
 # A partial SWAPGS in only one entry path would expose kernel CPU-local state
 # to CPL3 or make NMI/nested-entry handling unsafe. Keep this guard until the
