@@ -539,6 +539,7 @@ static int thread_initialize(struct pros_thread *thread,
     thread->state = PROS_THREAD_NEW;
     thread->priority = 0;
     thread->entry = entry;
+    pros_user_segment_state_init(&thread->user_segments);
     thread->interrupt_frame = 0;
     thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     for (size_t i = 0; i < sizeof(thread->user_interrupt_frame_storage) / sizeof(uint64_t); ++i)
@@ -817,6 +818,7 @@ static int thread_reap_process_impl(struct pros_process *process) {
         *link = thread->registry_next;
         thread->registry_next = 0;
         thread->process = 0;
+        pros_user_segment_state_init(&thread->user_segments);
         thread->interrupt_frame = 0;
         thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
         thread->wait_channel = 0;
@@ -870,6 +872,7 @@ static int thread_reap_kernel_impl(struct pros_thread *thread) {
     }
     *link = thread->registry_next;
     thread->registry_next = 0;
+    pros_user_segment_state_init(&thread->user_segments);
     thread->interrupt_frame = 0;
     thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     thread->wait_channel = 0;
