@@ -6,6 +6,7 @@ int main(void) {
     const uint64_t kernel_gs = 0xFFFF900000123000ULL;
 
     assert(pros_gs_base_is_kernel_pointer(kernel_gs));
+    assert(!pros_gs_base_is_kernel_pointer(kernel_gs + 8u));
     assert(!pros_gs_base_is_user_value(kernel_gs));
     assert(pros_gs_base_is_user_value(0));
     assert(pros_gs_base_is_user_value(PROS_GS_TRANSITION_USER_MAX));
