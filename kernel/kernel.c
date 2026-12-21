@@ -3136,6 +3136,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: kernel heap deep invariant self-test passed\n");
+    if (object_handle_table_selftest() != 0) {
+        serial_write("ProsenjitOS: ERROR object handle-table self-test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: object handle-table reference validation passed\n");
     if (address_space_selftest() != 0) {
         serial_write("ProsenjitOS: ERROR address-space deep self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
