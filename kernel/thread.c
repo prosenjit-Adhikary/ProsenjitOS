@@ -550,6 +550,8 @@ static int thread_initialize(struct pros_thread *thread,
     thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     for (size_t i = 0; i < sizeof(thread->user_interrupt_frame_storage) / sizeof(uint64_t); ++i)
         ((uint64_t *)&thread->user_interrupt_frame_storage)[i] = 0;
+    for (size_t i = 0; i < sizeof(thread->kernel_interrupt_frame_storage) / sizeof(uint64_t); ++i)
+        ((uint64_t *)&thread->kernel_interrupt_frame_storage)[i] = 0;
     thread->wait_channel = 0;
     thread->blocked_object = 0;
     thread->blocked_syscall = 0;
@@ -1143,17 +1145,80 @@ int thread_schedule(void) {
  * transient syscall-entry stack. CPL0 frames stay on the kernel stack because
  * ring-0 IRET does not switch RSP.
  */
+static int thread_kernel_stack_bounds(
+    const struct pros_thread *thread, uint64_t *base_out, uint64_t *top_out) {
+    if (!thread || !base_out || !top_out || !thread->kernel_stack_base ||
+        thread->kernel_stack_size != PROS_THREAD_KERNEL_STACK_SIZE)
+        return 0;
+    uint64_t base = (uint64_t)(uintptr_t)thread->kernel_stack_base;
+    if (base > UINT64_MAX - thread->kernel_stack_size)
+        return 0;
+    uint64_t top = base + thread->kernel_stack_size;
+    if (top <= base || base < 0xFFFF800000000000ULL || (top & 0xFULL) != 0u)
+        return 0;
+    *base_out = base;
+    *top_out = top;
+    return 1;
+}
+
+/*
+ * Validate pointer ownership before dereferencing a saved frame. Captured
+ * frames live in exact per-thread storage; first-run synthetic kernel frames
+ * are the only other accepted form and must fit wholly inside that thread's
+ * guarded stack. No allocator/stack-slot lock is taken under scheduler lock.
+ */
+static int thread_saved_interrupt_frame_valid(
+    const struct pros_thread *thread,
+    const struct pros_interrupt_frame *frame,
+    enum pros_interrupt_frame_kind frame_kind) {
+    if (!thread || !frame)
+        return 0;
+    if (frame_kind == PROS_INTERRUPT_FRAME_USER) {
+        if (frame != &thread->user_interrupt_frame_storage)
+            return 0;
+        return thread_interrupt_frame_valid(frame, frame_kind);
+    }
+    if (frame_kind != PROS_INTERRUPT_FRAME_KERNEL)
+        return 0;
+
+    uint64_t base = 0u, top = 0u;
+    if (!thread_kernel_stack_bounds(thread, &base, &top))
+        return 0;
+    uint64_t address = (uint64_t)(uintptr_t)frame;
+    int stable_storage = frame == &thread->kernel_interrupt_frame_storage;
+    int stack_storage = address >= base &&
+        address <= top - sizeof(*frame) && (address & 7u) == 0u;
+    if (!stable_storage && !stack_storage)
+        return 0;
+
+    /* Safe to inspect the frame only after its owner/range is established. */
+    return frame->user_rsp >= base && frame->user_rsp <= top &&
+           thread_interrupt_frame_valid(frame, frame_kind);
+}
+
 static struct pros_interrupt_frame *thread_capture_interrupt_frame(
     struct pros_thread *thread, struct pros_interrupt_frame *frame,
     enum pros_interrupt_frame_kind frame_kind) {
-    if (!thread || !frame) return 0;
-    if (frame_kind != PROS_INTERRUPT_FRAME_USER) return frame;
+    if (!thread || !frame)
+        return 0;
+    struct pros_interrupt_frame *destination = 0;
+    if (frame_kind == PROS_INTERRUPT_FRAME_USER) {
+        destination = &thread->user_interrupt_frame_storage;
+    } else if (frame_kind == PROS_INTERRUPT_FRAME_KERNEL) {
+        uint64_t base = 0u, top = 0u;
+        if (!thread_kernel_stack_bounds(thread, &base, &top) ||
+            frame->user_rsp < base || frame->user_rsp > top)
+            return 0;
+        destination = &thread->kernel_interrupt_frame_storage;
+    } else {
+        return 0;
+    }
 
-    uint64_t *destination = (uint64_t *)&thread->user_interrupt_frame_storage;
-    const uint64_t *source = (const uint64_t *)frame;
-    for (size_t i = 0; i < sizeof(thread->user_interrupt_frame_storage) / sizeof(uint64_t); ++i)
-        destination[i] = source[i];
-    return &thread->user_interrupt_frame_storage;
+    uint64_t *dst = (uint64_t *)destination;
+    const uint64_t *src = (const uint64_t *)frame;
+    for (size_t i = 0; i < sizeof(*destination) / sizeof(uint64_t); ++i)
+        dst[i] = src[i];
+    return destination;
 }
 
 static int thread_interrupt_frame_valid(
@@ -1502,8 +1567,8 @@ static int thread_wake_impl(struct pros_thread *thread) {
 
     if (thread->blocked_syscall != 0 &&
         (thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
-         !thread_interrupt_frame_valid(
-             thread->interrupt_frame, PROS_INTERRUPT_FRAME_USER) ||
+         !thread_saved_interrupt_frame_valid(
+             thread, thread->interrupt_frame, PROS_INTERRUPT_FRAME_USER) ||
          thread->interrupt_frame->rip < 2u))
         return -1;
 
