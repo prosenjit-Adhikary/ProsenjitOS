@@ -1661,6 +1661,9 @@ void kernel_ap_entry(struct pros_ap_startup_mailbox *mailbox,
     } __attribute__((packed)) loaded_idtr;
     struct gdtr_snapshot loaded_gdtr;
     uint16_t loaded_tr = 0u;
+    uint32_t apic_base_msr_low = 0u;
+    uint32_t apic_base_msr_high = 0u;
+    uint64_t apic_base_msr;
     uint64_t mailbox_address = (uint64_t)(uintptr_t)mailbox;
     uint64_t trampoline_page = mailbox_address &
         ~((uint64_t)PROS_AP_STARTUP_PAGE_BYTES - 1u);
@@ -1682,6 +1685,22 @@ void kernel_ap_entry(struct pros_ap_startup_mailbox *mailbox,
         &boot_cpu_local_registry, boot_cpu_arch_states,
         (uint64_t)(uintptr_t)kernel_ap_entry);
     if (rc != PROS_AP_STARTUP_OK)
+        goto failed;
+
+    /*
+     * IA32_APIC_BASE is per-CPU. The trampoline proved the AP advertises
+     * MSR/APIC support and enabled xAPIC mode; now prove its physical base is
+     * exactly the BSP-validated mapping before dereferencing the MMIO window.
+     */
+    __asm__ volatile ("rdmsr"
+                      : "=a"(apic_base_msr_low), "=d"(apic_base_msr_high)
+                      : "c"(0x1Bu));
+    apic_base_msr = ((uint64_t)apic_base_msr_high << 32) |
+                    apic_base_msr_low;
+    if (!boot_apic_base.globally_enabled || boot_apic_base.x2apic_enabled ||
+        (apic_base_msr & ~0xFFFULL) != boot_apic_base.physical_base ||
+        (apic_base_msr & (1ULL << 11)) == 0u ||
+        (apic_base_msr & ((1ULL << 10) | (1ULL << 8))) != 0u)
         goto failed;
 
     cpu = &boot_cpu_local_registry.cpus[(uint32_t)logical_id];
