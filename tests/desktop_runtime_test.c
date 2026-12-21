@@ -341,6 +341,15 @@ int main(void)
     }
     CHECK(pros_dml_runtime_init(&runtime, &manager, &ops, &mock) ==
           PROS_DML_OK, 5);
+    {
+        char unterminated_id[PROS_DML_ID_MAX];
+        uint32_t starts_before = mock.start_count;
+        memset(unterminated_id, 'x', sizeof(unterminated_id));
+        CHECK(pros_dml_runtime_start(&runtime, unterminated_id) ==
+              PROS_DML_EINVAL, 51);
+        CHECK(mock.start_count == starts_before &&
+              runtime.session_generation == 0u, 51);
+    }
 
     /* A failed middle dependency must roll back already-started prerequisites. */
     mock.fail_start_id = "graphics";
