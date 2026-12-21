@@ -4002,6 +4002,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                     (uint64_t)(uintptr_t)scheduler_test_init_entry) == 0 ||
         thread_current() != &init_thread ||
         thread_state(&init_thread) != PROS_THREAD_RUNNING ||
+        init_thread.interrupt_frame != 0 ||
+        init_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE ||
         thread_state(&worker_thread) != PROS_THREAD_READY) {
         serial_write("ProsenjitOS: ERROR registered-thread reinitialization regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
@@ -4290,7 +4292,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     if (thread_current() != &worker_thread ||
-        thread_state(&init_thread) != PROS_THREAD_READY) {
+        thread_state(&init_thread) != PROS_THREAD_READY ||
+        worker_thread.interrupt_frame != 0 ||
+        worker_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE) {
         serial_write("ProsenjitOS: ERROR IPC early-wakeup scheduler selection failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
@@ -4650,7 +4654,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                                   PROS_INTERRUPT_FRAME_KERNEL);
     if (cancel_resume != &init_thread.user_interrupt_frame_storage ||
         thread_current() != &init_thread ||
-        thread_state(&init_thread) != PROS_THREAD_RUNNING) {
+        thread_state(&init_thread) != PROS_THREAD_RUNNING ||
+        init_thread.interrupt_frame != 0 ||
+        init_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE) {
         serial_write("ProsenjitOS: ERROR IPC cancellation wake stage 3: IRET resume selection failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
@@ -4737,6 +4743,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: synthetic scheduler frame retired before runtime scheduling\\n");
+    serial_write("ProsenjitOS: interrupt scheduler consumes selected IRET metadata passed\\n");
     serial_write("ProsenjitOS: interrupt-frame scheduler save/restore test passed\\n");
     serial_write("ProsenjitOS: TSS RSP0 follows interrupt-frame scheduler switches passed\\n");
 
