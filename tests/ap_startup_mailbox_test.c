@@ -529,10 +529,31 @@ int main(void)
                   trace_send_sipi, trace_wait, &trace) == PROS_AP_STARTUP_EFORMAT);
         CHECK(trace.init_count == 0u && trace.sipi_count == 0u);
     }
+    CHECK(pros_ap_startup_fail(&mailbox, &runtime) == PROS_AP_STARTUP_OK);
+    CHECK(mailbox.state == PROS_AP_STARTUP_STATE_FAILED);
+    CHECK(pros_cpu_runtime_state(&runtime, 1u) == PROS_CPU_FAILED);
+    CHECK(pros_ap_startup_fail(&mailbox, &runtime) == PROS_AP_STARTUP_OK);
     CHECK(pros_ap_startup_mailbox_prepare(
               &mailbox, physical, page, &runtime, &local_registry,
               arch_storage, 1u, 0x600000u, expected_entry, 8u) ==
           PROS_AP_STARTUP_ESTATE);
+
+    CHECK(topology_valid() == PROS_CPU_RUNTIME_OK);
+    CHECK(pros_cpu_runtime_begin_start(&runtime, 1u) == PROS_CPU_RUNTIME_OK);
+    mailbox_valid();
+    CHECK(pros_ap_startup_mailbox_transition(
+              &mailbox, PROS_AP_STARTUP_STATE_PREPARED,
+              PROS_AP_STARTUP_STATE_ENTERED) == PROS_AP_STARTUP_OK);
+    CHECK(pros_ap_startup_fail(&mailbox, &runtime) == PROS_AP_STARTUP_OK);
+    CHECK(mailbox.state == PROS_AP_STARTUP_STATE_FAILED);
+    CHECK(pros_cpu_runtime_state(&runtime, 1u) == PROS_CPU_FAILED);
+
+    CHECK(topology_valid() == PROS_CPU_RUNTIME_OK);
+    CHECK(pros_cpu_runtime_begin_start(&runtime, 1u) == PROS_CPU_RUNTIME_OK);
+    mailbox_valid();
+    mailbox.state = PROS_AP_STARTUP_STATE_READY;
+    CHECK(pros_ap_startup_fail(&mailbox, &runtime) == PROS_AP_STARTUP_ESTATE);
+    CHECK(pros_cpu_runtime_state(&runtime, 1u) == PROS_CPU_STARTING);
 
     CHECK(topology_valid() == PROS_CPU_RUNTIME_OK);
     memset(&mailbox, 0, sizeof(mailbox));
