@@ -4,6 +4,46 @@
 
 #define X86_AP_STARTUP_CR3_MASK 0x00000000FFFFF000ULL
 
+int pros_ap_startup_trampoline_page_prepare(
+    void *page, uint64_t page_physical,
+    const uint8_t *image, uint32_t image_bytes)
+{
+    uintptr_t page_address = (uintptr_t)page;
+    uintptr_t image_address = (uintptr_t)image;
+    uintptr_t page_end;
+    uintptr_t image_end;
+
+    if (!page || !image || image_bytes == 0u ||
+        image_bytes > PROS_AP_STARTUP_MAILBOX_OFFSET)
+        return PROS_AP_STARTUP_EINVAL;
+
+    if ((page_address & (PROS_AP_STARTUP_PAGE_BYTES - 1u)) != 0u ||
+        (page_physical & (PROS_AP_STARTUP_PAGE_BYTES - 1u)) != 0u ||
+        page_physical < 0x18000u ||
+        page_physical >= PROS_AP_STARTUP_LOW_MEMORY_LIMIT ||
+        page_physical > UINT64_MAX - PROS_AP_STARTUP_PAGE_BYTES ||
+        page_physical + PROS_AP_STARTUP_PAGE_BYTES >
+            PROS_AP_STARTUP_LOW_MEMORY_LIMIT ||
+        page_address > UINTPTR_MAX - PROS_AP_STARTUP_PAGE_BYTES ||
+        image_address > UINTPTR_MAX - image_bytes)
+        return PROS_AP_STARTUP_ERANGE;
+
+    page_end = page_address + PROS_AP_STARTUP_PAGE_BYTES;
+    image_end = image_address + image_bytes;
+    if (image_address < page_end && page_address < image_end)
+        return PROS_AP_STARTUP_EINVAL;
+
+    /* All validation precedes writes: failures leave the selected page intact. */
+    for (uint32_t i = 0u; i < PROS_AP_STARTUP_PAGE_BYTES; ++i)
+        ((uint8_t *)page)[i] = 0u;
+    for (uint32_t i = 0u; i < image_bytes; ++i)
+        ((uint8_t *)page)[i] = image[i];
+
+    /* Publish the completed code and zero mailbox before any later IPI. */
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    return PROS_AP_STARTUP_OK;
+}
+
 static int ap_startup_identity_address(uint64_t address)
 {
     const uint64_t upper = address >> 48;
