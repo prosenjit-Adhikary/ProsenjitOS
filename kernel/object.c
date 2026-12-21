@@ -121,8 +121,15 @@ int handle_table_validate(struct pros_handle_table *table, uint64_t allowed_righ
     for (uint32_t i = 1; i < PROSENJIT_HANDLE_MAX; ++i) {
         const struct pros_handle_entry *entry = &table->entries[i];
         if (!entry->object) continue;
-        if (entry->generation == 0 ||
-            __atomic_load_n(&entry->object->refcount, __ATOMIC_ACQUIRE) == 0 ||
+        uint32_t table_references = 0;
+        for (uint32_t j = 1; j < PROSENJIT_HANDLE_MAX; ++j) {
+            if (table->entries[j].object == entry->object)
+                ++table_references;
+        }
+        uint32_t object_references =
+            __atomic_load_n(&entry->object->refcount, __ATOMIC_ACQUIRE);
+        if (entry->generation == 0 || table_references == 0 ||
+            object_references < table_references ||
             __atomic_load_n(&entry->object->type, __ATOMIC_ACQUIRE) == PROS_OBJECT_NONE ||
             (entry->rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0 ||
             (entry->rights & ~allowed_rights) != 0) {
