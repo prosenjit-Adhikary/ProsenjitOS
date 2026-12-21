@@ -56,6 +56,8 @@
 
 extern char __kernel_start[];
 extern char __kernel_end[];
+extern const uint8_t _binary_ap_trampoline_bin_start[];
+extern const uint8_t _binary_ap_trampoline_bin_end[];
 
 /* Bootstrap stack symbols are consumed by early LAPIC/CPU-local initialization. */
 extern char stack_top[];
@@ -143,6 +145,8 @@ static uint8_t boot_cpu_ap_stacks[PROS_CPU_TOPOLOGY_MAX_CPUS]
     [PROS_CPU_AP_STACK_COUNT][PROS_CPU_AP_STACK_BYTES]
     __attribute__((aligned(4096)));
 static struct pros_apic_base_info boot_apic_base;
+/* Firmware-selected SIPI page remains inert until its image is copied below. */
+static uint64_t boot_sipi_page_candidate;
 static volatile uint32_t *boot_lapic_mmio;
 static struct pros_apic_lapic_info boot_lapic_info;
 static struct pros_apic_ioapic_probe
@@ -3250,6 +3254,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
 
         if (sipi_status == 0 && sipi_page < 0x100000u) {
+            boot_sipi_page_candidate = sipi_page;
             serial_write("ProsenjitOS: SIPI candidate reserved by low-memory PMM policy = ");
             serial_hex64(sipi_page);
             serial_write("\n");
@@ -3283,6 +3288,30 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR virtual memory initialization failed\n");
         vga_write("ProsenjitOS: paging initialization failed", 0x4F);
         for (;;) __asm__ volatile ("cli; hlt");
+    }
+    /*
+     * paging_init() has installed a writable identity mapping for the low
+     * physical-memory window. The first MiB is permanently PMM-reserved, and
+     * the selector excluded firmware/boot-owned ranges; only now copy bytes.
+     * The mailbox remains zero and no INIT/SIPI command is issued here.
+     */
+    if (boot_sipi_page_candidate != 0u) {
+        const uintptr_t image_start =
+            (uintptr_t)_binary_ap_trampoline_bin_start;
+        const uintptr_t image_end =
+            (uintptr_t)_binary_ap_trampoline_bin_end;
+        if (image_end <= image_start ||
+            image_end - image_start > PROS_AP_STARTUP_MAILBOX_OFFSET ||
+            pros_ap_startup_trampoline_page_prepare(
+                (void *)(uintptr_t)boot_sipi_page_candidate,
+                boot_sipi_page_candidate,
+                _binary_ap_trampoline_bin_start,
+                (uint32_t)(image_end - image_start)) != PROS_AP_STARTUP_OK) {
+            boot_sipi_page_candidate = 0u;
+            serial_write("ProsenjitOS: AP startup disabled; trampoline page preparation failed\\n");
+        } else {
+            serial_write("ProsenjitOS: SIPI trampoline copied; mailbox area zeroed; AP startup remains disabled\\n");
+        }
     }
     acpi_discover_boot_topology();
     apic_discover_boot_base(physical_bits);
