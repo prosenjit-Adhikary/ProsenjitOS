@@ -432,6 +432,12 @@ jobs:
         if: steps.changes.outputs.iso_boot == 'true'
         run: bash scripts/test_lint0_nmi_pm_timer_qemu.sh
 
+      - name: Exercise AP hardware startup on a secondary QEMU vCPU
+        if: steps.changes.outputs.iso_boot == 'true'
+        run: |
+          bash -n scripts/test_ap_startup_qemu.sh
+          bash scripts/test_ap_startup_qemu.sh
+
       - name: Boot-test native BIOS image in QEMU
         if: steps.changes.outputs.native_boot == 'true'
         run: |
