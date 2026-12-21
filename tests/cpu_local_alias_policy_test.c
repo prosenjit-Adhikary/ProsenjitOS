@@ -127,5 +127,19 @@ int main(void)
             PROS_CPU_LOCAL_ALIAS_EINVAL))
         return 9;
 
+    if (pros_cpu_local_alias_describe_bss(
+            0x00201234ULL, 0x1800ULL,
+            0x00200000ULL, 0x00204000ULL, 0x40000000ULL,
+            0, &pages, &offset) != PROS_CPU_LOCAL_ALIAS_EINVAL ||
+        pros_cpu_local_alias_describe_bss(
+            0x00201234ULL, 0x1800ULL,
+            0x00200000ULL, 0x00204000ULL, 0x40000000ULL,
+            &base, 0, &offset) != PROS_CPU_LOCAL_ALIAS_EINVAL ||
+        pros_cpu_local_alias_describe_bss(
+            0x00201234ULL, 0x1800ULL,
+            0x00200000ULL, 0x00204000ULL, 0x40000000ULL,
+            &base, &pages, 0) != PROS_CPU_LOCAL_ALIAS_EINVAL)
+        return 10;
+
     return 0;
 }
