@@ -1,4 +1,5 @@
 #include "dml_runtime.h"
+#include "dml_session_control.h"
 
 static uint32_t started;
 static uint32_t stopped;
@@ -40,7 +41,14 @@ static int same_text(const char *left, const char *right)
     return left[i] == right[i];
 }
 
-int dml_cpl3_smoke_main(void)
+static int smoke_shutdown(void *context)
+{
+    (void)context;
+    return 0;
+}
+
+int dml_cpl3_smoke_main(uint64_t control_receive_handle,
+                        uint64_t control_send_handle)
 {
     struct pros_dml_runtime_ops ops = { smoke_start, smoke_stop };
     struct pros_dml_manifest manifest = {0};
@@ -87,5 +95,24 @@ int dml_cpl3_smoke_main(void)
     }
     if (pros_dml_runtime_event_next(&smoke_runtime, &event) != PROS_DML_ENOENT)
         return 4;
+
+    /* The kernel-only VFS smoke launch has no control handles. A real V2
+     * child receives both capabilities and must complete STOP/ACK before
+     * exiting, exercising the actual CPL3 helper rather than mock transport. */
+    if ((control_receive_handle == 0u) != (control_send_handle == 0u) ||
+        (control_receive_handle != 0u &&
+         control_receive_handle == control_send_handle))
+        return 5;
+    if (control_receive_handle != 0u) {
+        struct pros_dml_session_control_state control_state = {0};
+        int control_rc;
+        do {
+            control_rc = pros_dml_session_control_poll(
+                control_receive_handle, control_send_handle,
+                &control_state, smoke_shutdown, 0);
+        } while (control_rc == 0);
+        if (control_rc != 1)
+            return 6;
+    }
     return 0;
 }
