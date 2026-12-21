@@ -412,12 +412,12 @@ static int native_start(const struct pros_dml_manifest *manifest,
             uint64_t close_rc = backend->invoke(
                 PROS_DML_SYS_HANDLE_CLOSE, slot->control_send_handle,
                 0u, 0u, 0u, 0, backend->invoke_context);
-            if (!syscall_is_error(close_rc)) {
+            if (close_rc == PROSENJIT_SYSCALL_OK) {
                 slot->control_send_handle = 0u;
                 close_rc = backend->invoke(PROS_DML_SYS_HANDLE_CLOSE,
                     slot->control_receive_handle, 0u, 0u, 0u, 0,
                     backend->invoke_context);
-                if (!syscall_is_error(close_rc)) {
+                if (close_rc == PROSENJIT_SYSCALL_OK) {
                     clear_slot(slot);
                     return PROS_DML_EBACKEND;
                 }
@@ -439,7 +439,7 @@ static int native_start(const struct pros_dml_manifest *manifest,
             PROS_DML_SYS_PROCESS_SPAWN_CLEANUP_RETRY,
             slot->cleanup_token, 0u, 0u, 0u, 0,
             backend->invoke_context);
-        if (syscall_is_error(cleanup_rc)) {
+        if (cleanup_rc != PROSENJIT_SYSCALL_OK) {
             backend->last_syscall_error = (int64_t)cleanup_rc;
             return PROS_DML_EBACKEND;
         }
@@ -473,7 +473,7 @@ static uint64_t native_wait_until_exit(
         if (result != PROS_DML_SYSCALL_EAGAIN)
             return result;
         result = native_yield(backend);
-        if (syscall_is_error(result))
+        if (result != PROSENJIT_SYSCALL_OK)
             return result;
     }
     return PROS_DML_SYSCALL_EAGAIN;
@@ -487,7 +487,7 @@ static int native_close_control_handle(
         uint64_t result = backend->invoke(PROS_DML_SYS_HANDLE_CLOSE,
             slot->control_send_handle, 0u, 0u, 0u, 0,
             backend->invoke_context);
-        if (syscall_is_error(result)) {
+        if (result != PROSENJIT_SYSCALL_OK) {
             backend->last_syscall_error = (int64_t)result;
             return PROS_DML_EBACKEND;
         }
@@ -497,7 +497,7 @@ static int native_close_control_handle(
         uint64_t result = backend->invoke(PROS_DML_SYS_HANDLE_CLOSE,
             slot->control_receive_handle, 0u, 0u, 0u, 0,
             backend->invoke_context);
-        if (syscall_is_error(result)) {
+        if (result != PROSENJIT_SYSCALL_OK) {
             backend->last_syscall_error = (int64_t)result;
             return PROS_DML_EBACKEND;
         }
@@ -536,7 +536,7 @@ static int native_stop(const struct pros_dml_manifest *manifest,
         result = backend->invoke(
             PROS_DML_SYS_PROCESS_SPAWN_CLEANUP_RETRY,
             slot->cleanup_token, 0u, 0u, 0u, 0, backend->invoke_context);
-        if (syscall_is_error(result)) {
+        if (result != PROSENJIT_SYSCALL_OK) {
             backend->last_syscall_error = (int64_t)result;
             return PROS_DML_EBACKEND;
         }
@@ -606,7 +606,7 @@ static int native_stop(const struct pros_dml_manifest *manifest,
                 backend->invoke_context);
             if (result == PROS_DML_SYSCALL_EAGAIN) {
                 result = native_yield(backend);
-                if (syscall_is_error(result)) {
+                if (result != PROSENJIT_SYSCALL_OK) {
                     backend->last_syscall_error = (int64_t)result;
                     return PROS_DML_EBACKEND;
                 }
@@ -650,7 +650,7 @@ static int native_stop(const struct pros_dml_manifest *manifest,
         result = backend->invoke(PROS_DML_SYS_PROCESS_TERMINATE, slot->pid,
             (uint64_t)(int64_t)PROS_DML_NATIVE_EXIT_FORCED,
             0u, 0u, 0, backend->invoke_context);
-        if (syscall_is_error(result)) {
+        if (result != PROSENJIT_SYSCALL_OK) {
             backend->last_syscall_error = (int64_t)result;
             return PROS_DML_EBACKEND;
         }
