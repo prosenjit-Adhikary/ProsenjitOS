@@ -424,6 +424,12 @@ int main(void)
                   &mailbox, trace_wait, &trace, 4u) == PROS_AP_STARTUP_OK);
         CHECK(trace.wait_count == 2u &&
               mailbox.state == PROS_AP_STARTUP_STATE_READY);
+        CHECK(pros_ap_startup_wait_for_ready(
+                  &mailbox, trace_wait, &trace, 0u) ==
+              PROS_AP_STARTUP_ERANGE);
+        CHECK(pros_ap_startup_wait_for_ready(
+                  &mailbox, trace_wait, &trace, 1001u) ==
+              PROS_AP_STARTUP_ERANGE);
 
         memset(&trace, 0, sizeof(trace));
         mailbox_valid();
@@ -514,6 +520,21 @@ int main(void)
         CHECK(mailbox.state == PROS_AP_STARTUP_STATE_PREPARED);
 
         memset(&trace, 0, sizeof(trace));
+        mailbox_valid();
+        trace.mailbox = &mailbox;
+        trace.ready_on_wait_number = 4u;
+        CHECK(pros_ap_startup_start_validated(
+                  &mailbox, physical, page, &runtime, &local_registry,
+                  arch_storage, expected_entry, trace_send_init,
+                  trace_send_sipi, trace_wait, &trace, 4u) ==
+              PROS_AP_STARTUP_OK);
+        CHECK(trace.init_count == 2u && trace.sipi_count == 2u &&
+              trace.wait_count == 4u);
+        CHECK(mailbox.state == PROS_AP_STARTUP_STATE_READY);
+        CHECK(pros_cpu_runtime_state(&runtime, 1u) == PROS_CPU_STARTING);
+
+        memset(&trace, 0, sizeof(trace));
+        mailbox_valid();
         trace.mailbox = &mailbox;
         CHECK(pros_ap_startup_issue_ipis_validated(
                   &mailbox, physical + 64u, page, &runtime, &local_registry,
@@ -554,6 +575,41 @@ int main(void)
     mailbox.state = PROS_AP_STARTUP_STATE_READY;
     CHECK(pros_ap_startup_fail(&mailbox, &runtime) == PROS_AP_STARTUP_ESTATE);
     CHECK(pros_cpu_runtime_state(&runtime, 1u) == PROS_CPU_STARTING);
+
+    /* Combined transaction must fail both mailbox and lifecycle on timeout. */
+    CHECK(topology_valid() == PROS_CPU_RUNTIME_OK);
+    CHECK(pros_cpu_runtime_begin_start(&runtime, 1u) == PROS_CPU_RUNTIME_OK);
+    mailbox_valid();
+    {
+        struct startup_trace trace = {0};
+        trace.mailbox = &mailbox;
+        CHECK(pros_ap_startup_start_validated(
+                  &mailbox, physical, page, &runtime, &local_registry,
+                  arch_storage, expected_entry, trace_send_init,
+                  trace_send_sipi, trace_wait, &trace, 2u) ==
+              PROS_AP_STARTUP_ESTATE);
+        CHECK(mailbox.state == PROS_AP_STARTUP_STATE_FAILED);
+        CHECK(pros_cpu_runtime_state(&runtime, 1u) == PROS_CPU_FAILED);
+    }
+
+    /* IPI callback failure also deasserts INIT and marks the AP failed. */
+    CHECK(topology_valid() == PROS_CPU_RUNTIME_OK);
+    CHECK(pros_cpu_runtime_begin_start(&runtime, 1u) == PROS_CPU_RUNTIME_OK);
+    mailbox_valid();
+    {
+        struct startup_trace trace = {0};
+        trace.mailbox = &mailbox;
+        trace.fail_init_assert = 1u;
+        CHECK(pros_ap_startup_start_validated(
+                  &mailbox, physical, page, &runtime, &local_registry,
+                  arch_storage, expected_entry, trace_send_init,
+                  trace_send_sipi, trace_wait, &trace, 2u) ==
+              PROS_AP_STARTUP_ESTATE);
+        CHECK(trace.init_count == 2u &&
+              trace.init_values[0] == 1u && trace.init_values[1] == 0u);
+        CHECK(mailbox.state == PROS_AP_STARTUP_STATE_FAILED);
+        CHECK(pros_cpu_runtime_state(&runtime, 1u) == PROS_CPU_FAILED);
+    }
 
     CHECK(topology_valid() == PROS_CPU_RUNTIME_OK);
     memset(&mailbox, 0, sizeof(mailbox));
