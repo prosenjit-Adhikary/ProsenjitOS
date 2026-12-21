@@ -79,6 +79,13 @@ _Static_assert(__builtin_offsetof(struct pros_ap_startup_mailbox, gdt_base) == 6
 _Static_assert(__builtin_offsetof(struct pros_ap_startup_mailbox, idt_base) == 80u,
                "AP startup mailbox IDT offset changed");
 
+/* Populate an exclusively owned, identity-mapped SIPI page. This copies
+ * the flat trampoline image, zeroes the remaining page (including mailbox),
+ * and release-fences publication. It sends no hardware command. */
+int pros_ap_startup_trampoline_page_prepare(
+    void *page, uint64_t page_physical,
+    const uint8_t *image, uint32_t image_bytes);
+
 /* Build and release-publish a fresh mailbox after moving one AP to STARTING.
  * The caller must own the selected low-memory page and provide a unique,
  * nonzero generation. No hardware command is sent by this helper. */
