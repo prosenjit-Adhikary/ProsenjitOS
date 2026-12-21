@@ -79,6 +79,18 @@ _Static_assert(__builtin_offsetof(struct pros_ap_startup_mailbox, gdt_base) == 6
 _Static_assert(__builtin_offsetof(struct pros_ap_startup_mailbox, idt_base) == 80u,
                "AP startup mailbox IDT offset changed");
 
+/* Build and release-publish a fresh mailbox after moving one AP to STARTING.
+ * The caller must own the selected low-memory page and provide a unique,
+ * nonzero generation. No hardware command is sent by this helper. */
+int pros_ap_startup_mailbox_prepare(
+    struct pros_ap_startup_mailbox *mailbox,
+    uint64_t mailbox_physical, uint64_t trampoline_page,
+    struct pros_cpu_runtime *runtime,
+    struct pros_cpu_local_registry *local_registry,
+    struct pros_cpu_arch_state *arch_storage,
+    uint32_t logical_id, uint64_t cr3, uint64_t entry,
+    uint64_t generation);
+
 /* Atomic startup handshake edges only: PREPARED->ENTERED->READY,
  * with PREPARED/ENTERED also allowed to fail. No state may be reused. */
 int pros_ap_startup_mailbox_transition(
