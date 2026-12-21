@@ -820,6 +820,14 @@ nmi_line="$(grep -nF 'apic_enable_bsp_lint_nmis();' "$KERNEL_C" | tail -n1 | cut
 echo "ProsenjitOS: APIC ISR, scheduler timer handoff, spurious/EOI, guarded GSI route, and IOAPIC serialization contracts passed"
 
 
+# The BSP must not inherit CR4.FSGSBASE from its bootloader. Until the
+# complete FS/GS ABI exists, userspace must not be able to write live bases
+# through FSGSBASE instructions.
+grep -Fq 'and eax, 0xFFFEFFFF' "$ROOT/boot/entry.asm" || {
+    echo "boot entry must clear CR4.FSGSBASE before enabling long mode" >&2
+    exit 1
+}
+
 # FS/GS architectural switching is intentionally fail-closed at this stage.
 # A partial SWAPGS in only one entry path would expose kernel CPU-local state
 # to CPL3 or make NMI/nested-entry handling unsafe. Keep this guard until the
