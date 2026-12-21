@@ -536,6 +536,29 @@ int main(void)
     CHECK(mock.close_count == 2u &&
           pros_dml_native_backend_active_count(&backend) == 0u, 7);
 
+    /* Duplicate cleanup tokens would alias kernel rollback ownership.
+     * Reject the corrupted public slot table before issuing another syscall. */
+    mock = (struct mock_syscalls){0};
+    mock.spawn_result = PROSENJIT_SYSCALL_EPERM;
+    mock.spawn_cleanup_token = 0xABC126u;
+    mock.cleanup_failures = 1u;
+    CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 0u,
+                                       mock_verify_executable, &mock,
+                                       mock_invoke, &mock) == PROS_DML_OK, 81);
+    handle = 0u;
+    CHECK(ops.start(&xfce, &handle, &backend) == PROS_DML_EBACKEND, 81);
+    CHECK(handle != 0u && backend.slots[0].cleanup_token == 0xABC126u, 81);
+    backend.slots[1].state = 2u;
+    backend.slots[1].runtime_handle = handle + 1u;
+    backend.slots[1].cleanup_token = backend.slots[0].cleanup_token;
+    (void)snprintf(backend.slots[1].desktop_id,
+                   sizeof(backend.slots[1].desktop_id), "other");
+    backend.next_runtime_handle = handle + 2u;
+    CHECK(pros_dml_native_backend_active_count(&backend) == 0u, 81);
+    backend.slots[1] = (struct pros_dml_native_process_slot){0};
+    CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_OK, 81);
+    CHECK(pros_dml_native_backend_active_count(&backend) == 0u, 81);
+
     /* Invalid ACKs are rejected and never cause the owner slot to be dropped. */
     mock = (struct mock_syscalls){0};
     mock.spawn_result = 46u;
