@@ -151,6 +151,7 @@ int main(void)
         header.total_size = 152u;
         header.mmap_count = 1u;
         header.modules_count = 1u;
+        header.mmap_entry_size = sizeof(mmap_entry);
         mmap_entry.base = 0x10000u;
         mmap_entry.length = 0x8FC00u;
         mmap_entry.type = PROSENJIT_BOOT_MEMORY_USABLE;
@@ -219,6 +220,21 @@ int main(void)
                   info, sizeof(info), 0x200000u, 0x100000u,
                   0x9FC0u, 639u, &page) == 0);
         CHECK(page == 0x1A000u && page < 0x100000u);
+
+        /* Nonzero framebuffer reserved bits and unterminated module strings reject. */
+        page = 0xDEADBEEFu;
+        info[78u] = 1u;
+        CHECK(pros_ap_trampoline_page_select_multiboot2(
+                  info, sizeof(info), 0x200000u, 0x100000u,
+                  0x9FC0u, 639u, &page) == -1);
+        CHECK(page == 0xDEADBEEFu);
+        info[78u] = 0u;
+        info[96u] = 1u;
+        CHECK(pros_ap_trampoline_page_select_multiboot2(
+                  info, sizeof(info), 0x200000u, 0x100000u,
+                  0x9FC0u, 639u, &page) == -1);
+        CHECK(page == 0xDEADBEEFu);
+        info[96u] = 0u;
 
         /* Truncated info and missing map tag fail closed without output. */
         page = 0xDEADBEEFu;
