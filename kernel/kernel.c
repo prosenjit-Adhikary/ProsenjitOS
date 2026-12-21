@@ -149,6 +149,7 @@ static struct pros_cpu_local_registry boot_cpu_local_registry;
 static uint64_t boot_cpu_local_alias_physical_base;
 static uint64_t boot_cpu_local_alias_page_count;
 static uint64_t boot_cpu_local_alias_object_offset;
+static struct pros_cpu_local_registry *boot_cpu_local_registry_alias;
 /* Per-logical-CPU descriptor storage and private AP stacks. APs remain offline
  * until a later INIT/SIPI path installs this state on the target processor. */
 static struct pros_cpu_arch_state boot_cpu_arch_states[PROS_CPU_TOPOLOGY_MAX_CPUS]
@@ -3685,6 +3686,38 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         vga_write("ProsenjitOS: heap initialization failed", 0x4F);
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    if (boot_cpu_local_registry.count != 0u) {
+        uint64_t alias_address = 0u;
+        const int alias_rc = paging_map_cpu_local_alias(
+            boot_cpu_local_alias_physical_base,
+            boot_cpu_local_alias_page_count,
+            boot_cpu_local_alias_object_offset,
+            (uint64_t)sizeof(boot_cpu_local_registry),
+            (uint64_t)(uintptr_t)__kernel_bss_start,
+            (uint64_t)(uintptr_t)__kernel_bss_end,
+            &alias_address);
+        if (alias_rc != 0) {
+            serial_write("ProsenjitOS: ERROR supervisor CPU-local alias mapping failed rc=");
+            serial_hex64((uint64_t)(int64_t)alias_rc);
+            serial_write("\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        boot_cpu_local_registry_alias =
+            (struct pros_cpu_local_registry *)(uintptr_t)alias_address;
+        if (boot_cpu_local_registry_alias->count !=
+                boot_cpu_local_registry.count ||
+            boot_cpu_local_registry_alias->bsp_index !=
+                boot_cpu_local_registry.bsp_index ||
+            boot_cpu_local_registry_alias->cpus[0].apic_id !=
+                boot_cpu_local_registry.cpus[0].apic_id) {
+            serial_write("ProsenjitOS: ERROR CPU-local alias content verification failed\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        serial_write("ProsenjitOS: supervisor CPU-local alias installed; object VA=");
+        serial_hex64(alias_address);
+        serial_write("; GS_BASE remains untouched\\n");
+    }
+
     void *heap_test = kmalloc(128);
     if (!heap_test) {
         serial_write("ProsenjitOS: ERROR kernel heap allocation failed\n");
