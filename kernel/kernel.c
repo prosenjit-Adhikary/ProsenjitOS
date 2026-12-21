@@ -49,8 +49,12 @@
 #include "cpu_arch.h"
 #include "kernel_cpu.h"
 #include "apic.h"
+#include "ap_trampoline_page.h"
 #include "../include/abi/syscall.h"
 #include "../include/abi/boot.h"
+
+extern char __kernel_start[];
+extern char __kernel_end[];
 
 /* Bootstrap stack symbols are consumed by early LAPIC/CPU-local initialization. */
 extern char stack_top[];
@@ -3051,6 +3055,43 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
 
     serial_write("ProsenjitOS: physical memory manager online\n");
+    /*
+     * The PMM permanently excludes the first MiB on both boot paths. Select
+     * a candidate only from firmware-reported conventional RAM, with the
+     * BDA/EBDA boundary and all known boot-owned ranges excluded. This does
+     * not start an AP or write a trampoline; it only proves a safe page exists.
+     */
+    {
+        const uint16_t ebda_segment =
+            *(volatile const uint16_t *)(uintptr_t)0x40Eu;
+        const uint16_t conventional_kilobytes =
+            *(volatile const uint16_t *)(uintptr_t)0x413u;
+        const uint64_t kernel_base = (uint64_t)(uintptr_t)__kernel_start;
+        const uint64_t kernel_length =
+            (uint64_t)((uintptr_t)__kernel_end - (uintptr_t)__kernel_start);
+        uint64_t sipi_page = 0u;
+        int sipi_status;
+
+        if (boot_magic == PROSENJIT_BOOT_V1_MAGIC) {
+            sipi_status = pros_ap_trampoline_page_select_boot_v1(
+                &boot_v1_view, kernel_base, kernel_length,
+                ebda_segment, conventional_kilobytes, &sipi_page);
+        } else {
+            sipi_status = pros_ap_trampoline_page_select_multiboot2(
+                (const void *)(uintptr_t)boot_info, 16u * 1024u * 1024u,
+                kernel_base, kernel_length,
+                ebda_segment, conventional_kilobytes, &sipi_page);
+        }
+
+        if (sipi_status == 0 && sipi_page < 0x100000u) {
+            serial_write("ProsenjitOS: SIPI candidate reserved by low-memory PMM policy = ");
+            serial_hex64(sipi_page);
+            serial_write("\n");
+        } else {
+            serial_write("ProsenjitOS: AP startup disabled; no safe SIPI page was proven\n");
+        }
+    }
+
     serial_write("ProsenjitOS: free pages = ");
     serial_hex64(physical_memory_free_pages());
     serial_write("\n");
