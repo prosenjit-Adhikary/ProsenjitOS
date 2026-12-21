@@ -147,7 +147,11 @@ int pros_ap_startup_mailbox_transition(
         return PROS_AP_STARTUP_EFORMAT;
     if (mailbox->magic != PROS_AP_STARTUP_MAILBOX_MAGIC ||
         mailbox->version != PROS_AP_STARTUP_MAILBOX_VERSION ||
-        mailbox->size != sizeof(*mailbox))
+        mailbox->size != sizeof(*mailbox) || mailbox->flags != 0u ||
+        mailbox->reserved0 != 0u || mailbox->reserved1 != 0u ||
+        mailbox->reserved2 != 0u || mailbox->reserved3[0] != 0u ||
+        mailbox->reserved3[1] != 0u || mailbox->reserved3[2] != 0u ||
+        mailbox->reserved3[3] != 0u)
         return PROS_AP_STARTUP_EFORMAT;
 
     if (!__atomic_compare_exchange_n(&mailbox->state, &expected,
@@ -294,7 +298,8 @@ int pros_ap_startup_issue_ipis(
     uint8_t vector;
     int rc;
 
-    if (!mailbox || !send_init || !send_sipi || !wait_us)
+    if (!mailbox || !send_init || !send_sipi || !wait_us ||
+        ((uintptr_t)mailbox & 63u) != 0u)
         return PROS_AP_STARTUP_EINVAL;
     if ((trampoline_page & (PROS_AP_STARTUP_PAGE_BYTES - 1u)) != 0u ||
         trampoline_page < 0x18000u ||
