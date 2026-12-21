@@ -715,9 +715,15 @@ int address_space_selftest(void) {
     int owned_map_rc = address_space_map_user_page_owned(
         &space, PROSENJIT_USER_STACK_VA, owned_probe,
         PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX);
-    /* If the guard regresses and maps it, detach before freeing the probe. */
-    if (owned_map_rc == 0)
+    /* If the guard regresses and maps it, release pins before cleanup. */
+    if (owned_map_rc == 0) {
+        (void)address_space_usercopy_unpin(&space);
+        (void)address_space_usercopy_unpin(&space);
         (void)address_space_unmap_user_page(&space, PROSENJIT_USER_STACK_VA, 0);
+        physical_page_free(owned_probe);
+        address_space_destroy(&space);
+        return -5;
+    }
     physical_page_free(owned_probe);
 
     if (owned_map_rc != -1 ||
