@@ -41,6 +41,12 @@ fi
 rm -rf -- "$BUILD"
 mkdir -p "$BUILD/obj"
 
+# Validate the pure SIPI-page selector independently of either boot loader.
+gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/ap_trampoline_page.c" "$ROOT/tests/ap_trampoline_page_test.c" \
+    -o "$BUILD/ap_trampoline_page_test"
+"$BUILD/ap_trampoline_page_test"
+
 # The same freestanding parser is exercised by a native host-side adversarial test.
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" \
     "$ROOT/kernel/boot_protocol.c" "$ROOT/tests/boot_protocol_test.c" \
@@ -146,6 +152,7 @@ gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_topology.c" -o "$BUILD/obj/cpu_topology.
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_runtime.c" -o "$BUILD/obj/cpu_runtime.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_local.c" -o "$BUILD/obj/cpu_local.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_arch.c" -o "$BUILD/obj/cpu_arch.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/ap_trampoline_page.c" -o "$BUILD/obj/ap_trampoline_page.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/apic.c" -o "$BUILD/obj/apic.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/apic_hw.c" -o "$BUILD/obj/apic_hw.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/acpi_madt.c" -o "$BUILD/obj/acpi_madt.o"
@@ -224,6 +231,7 @@ KERNEL_OBJECTS=(
     "$BUILD/obj/cpu_runtime.o"
     "$BUILD/obj/cpu_local.o"
     "$BUILD/obj/cpu_arch.o"
+    "$BUILD/obj/ap_trampoline_page.o"
     "$BUILD/obj/apic.o"
     "$BUILD/obj/apic_hw.o"
     "$BUILD/obj/acpi_madt.o"
