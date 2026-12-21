@@ -2056,10 +2056,14 @@ int thread_kernel_selftest(void) {
         thread_reference_count(&probe) != 1u)
         return -8;
 
-    if (thread_reap_kernel(&probe) != 0 ||
-        probe.registry_next || probe.kernel_stack_base ||
-        probe.kernel_stack_size)
-        return -9;
+    if (thread_reap_kernel(&probe) != 0)
+        return -90;
+    if (probe.registry_next)
+        return -91;
+    if (probe.kernel_stack_base)
+        return -92;
+    if (probe.kernel_stack_size)
+        return -93;
 
     return 0;
 }
