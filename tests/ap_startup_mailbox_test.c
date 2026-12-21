@@ -23,8 +23,10 @@ static int topology_valid(void)
     memset(&topology, 0, sizeof(topology));
     topology.count = 2u;
     topology.bsp_index = 0u;
+    topology.cpus[0].processor_uid = 10u;
     topology.cpus[0].apic_id = 0u;
     topology.cpus[0].is_bsp = 1u;
+    topology.cpus[1].processor_uid = 11u;
     topology.cpus[1].apic_id = 2u;
     topology.cpus[1].is_bsp = 0u;
     runtime.topology.cpus[1].x2apic = 0u;
