@@ -495,6 +495,7 @@ int address_space_selftest(void) {
     uint64_t physical = 0;
     uint64_t translated = 0;
     uint64_t flags = 0;
+    int alias_map_rc;
 
     if (address_space_create(&space) != 0)
         return -1;
@@ -525,11 +526,12 @@ int address_space_selftest(void) {
         return -4;
     }
 
+    alias_map_rc = address_space_map_user_page_owned(
+        &space, PROSENJIT_USER_TEST_VA + 0x1000ULL, physical,
+        PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX);
     if (address_space_map_user_page(&space, PROSENJIT_USER_TEST_VA,
                                     physical, PROSENJIT_PAGE_NX) == 0 ||
-        address_space_map_user_page_owned(&space, PROSENJIT_USER_TEST_VA + 0x1000ULL,
-                                          physical, PROSENJIT_PAGE_WRITABLE |
-                                          PROSENJIT_PAGE_NX) == 0 ||
+        alias_map_rc != PROS_ADDRESS_SPACE_MAP_EALIAS ||
         address_space_validate_user_range(&space, PROSENJIT_USER_TEST_VA,
                                           PROSENJIT_PAGE_SIZE, 0) != 0) {
         address_space_destroy(&space);
@@ -550,14 +552,14 @@ int address_space_selftest(void) {
 
     /* Generic kernel pages must never be accepted by the user mapper. */
     uint64_t kernel_physical = physical_page_alloc();
+    int kernel_owned_rc = address_space_map_user_page_owned(
+        &space, PROSENJIT_USER_TEST_VA, kernel_physical,
+        PROSENJIT_PAGE_NX);
     if (!kernel_physical ||
         physical_page_is_user_mappable(kernel_physical) ||
         address_space_map_user_page(&space, PROSENJIT_USER_TEST_VA,
                                     kernel_physical, PROSENJIT_PAGE_NX) == 0 ||
-        address_space_map_user_page_owned(&space,
-                                          PROSENJIT_USER_TEST_VA,
-                                          kernel_physical,
-                                          PROSENJIT_PAGE_NX) == 0) {
+        kernel_owned_rc != PROS_ADDRESS_SPACE_MAP_EPHYS) {
         if (kernel_physical) physical_page_free(kernel_physical);
         address_space_destroy(&space);
         return -7;
