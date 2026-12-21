@@ -32,6 +32,23 @@ int pros_ap_conventional_end_from_bda(uint16_t ebda_segment,
                                           uint16_t conventional_kilobytes,
                                           uint64_t *end_out);
 
+
+struct pros_boot_v1_view;
+
+/* Boot-protocol adapters. Both fail closed and return a page only after
+ * translating the firmware map and all known boot-owned ranges. */
+int pros_ap_trampoline_page_select_boot_v1(
+    const struct pros_boot_v1_view *view,
+    uint64_t kernel_base, uint64_t kernel_length,
+    uint16_t ebda_segment, uint16_t conventional_kilobytes,
+    uint64_t *page_out);
+
+int pros_ap_trampoline_page_select_multiboot2(
+    const void *info, uint64_t available_bytes,
+    uint64_t kernel_base, uint64_t kernel_length,
+    uint16_t ebda_segment, uint16_t conventional_kilobytes,
+    uint64_t *page_out);
+
 int pros_ap_trampoline_page_select(
     const struct pros_ap_memory_range *map, uint32_t map_count,
     const struct pros_ap_reserved_range *reserved, uint32_t reserved_count,
