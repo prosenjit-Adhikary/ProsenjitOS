@@ -2,7 +2,7 @@
 #define PROSENJIT_AP_STARTUP_H
 
 #include <stdint.h>
-#include "cpu_topology.h"
+#include "cpu_runtime.h"
 
 #define PROS_AP_STARTUP_OK 0
 #define PROS_AP_STARTUP_EINVAL -1
@@ -80,6 +80,6 @@ _Static_assert(__builtin_offsetof(struct pros_ap_startup_mailbox, idt_base) == 8
 int pros_ap_startup_mailbox_validate(
     const struct pros_ap_startup_mailbox *mailbox,
     uint64_t mailbox_physical, uint64_t trampoline_page,
-    const struct pros_cpu_topology *validated_topology);
+    const struct pros_cpu_runtime *runtime);
 
 #endif
