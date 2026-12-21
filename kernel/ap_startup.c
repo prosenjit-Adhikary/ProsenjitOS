@@ -16,17 +16,17 @@ static int ap_startup_identity_address(uint64_t address)
 int pros_ap_startup_mailbox_validate(
     const struct pros_ap_startup_mailbox *mailbox,
     uint64_t mailbox_physical, uint64_t trampoline_page,
-    const struct pros_cpu_topology *validated_topology)
+    const struct pros_cpu_runtime *runtime)
 {
     uint64_t expected_mailbox;
     uint64_t page_end;
 
-    if (!mailbox || !validated_topology)
+    if (!mailbox || !runtime)
         return PROS_AP_STARTUP_EINVAL;
 
-    if (validated_topology->count == 0u ||
-        validated_topology->count > PROS_CPU_TOPOLOGY_MAX_CPUS ||
-        validated_topology->bsp_index >= validated_topology->count)
+    if (runtime->topology.count == 0u ||
+        runtime->topology.count > PROS_CPU_TOPOLOGY_MAX_CPUS ||
+        runtime->topology.bsp_index >= runtime->topology.count)
         return PROS_AP_STARTUP_EFORMAT;
 
     if ((uintptr_t)mailbox & 63u)
@@ -67,14 +67,18 @@ int pros_ap_startup_mailbox_validate(
         return PROS_AP_STARTUP_ESTATE;
 
     if (mailbox->target_apic_id >= PROS_AP_STARTUP_XAPIC_ID_LIMIT ||
-        mailbox->logical_id >= validated_topology->count ||
-        mailbox->logical_id == validated_topology->bsp_index ||
-        validated_topology->cpus[mailbox->logical_id].is_bsp != 0u ||
-        validated_topology->cpus[mailbox->logical_id].x2apic != 0u ||
-        validated_topology->cpus[mailbox->logical_id].apic_id !=
+        mailbox->logical_id >= runtime->topology.count ||
+        mailbox->logical_id == runtime->topology.bsp_index ||
+        runtime->topology.cpus[mailbox->logical_id].is_bsp != 0u ||
+        runtime->topology.cpus[mailbox->logical_id].x2apic != 0u ||
+        runtime->topology.cpus[mailbox->logical_id].apic_id !=
             mailbox->target_apic_id ||
         mailbox->generation == 0u)
         return PROS_AP_STARTUP_ERANGE;
+
+    if (pros_cpu_runtime_state(runtime, mailbox->logical_id) !=
+        PROS_CPU_STARTING)
+        return PROS_AP_STARTUP_ESTATE;
 
     if (mailbox->cr3 == 0u ||
         (mailbox->cr3 & 0xFFFu) != 0u ||
