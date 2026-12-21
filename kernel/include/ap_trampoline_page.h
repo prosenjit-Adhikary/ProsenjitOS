@@ -28,6 +28,10 @@ struct pros_ap_reserved_range {
  * Returns 0 on success, -1 for invalid input/map, or -2 when no safe page
  * exists. Output is unchanged on every failure.
  */
+int pros_ap_conventional_end_from_bda(uint16_t ebda_segment,
+                                          uint16_t conventional_kilobytes,
+                                          uint64_t *end_out);
+
 int pros_ap_trampoline_page_select(
     const struct pros_ap_memory_range *map, uint32_t map_count,
     const struct pros_ap_reserved_range *reserved, uint32_t reserved_count,
