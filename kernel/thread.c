@@ -1916,10 +1916,10 @@ int thread_kernel_selftest(void) {
         captured->user_rsp != capture_source.user_rsp ||
         captured->user_ss != capture_source.user_ss ||
         !thread_interrupt_frame_valid(captured, PROS_INTERRUPT_FRAME_USER))
-        return -6;
+        return -60;
     capture_source.user_rsp = 0x70005678u;
     if (captured->user_rsp != 0x70001230u)
-        return -6;
+        return -61;
 
     /*
      * Captured CPL0 frames must also be copied into stable thread-owned
@@ -1942,11 +1942,11 @@ int thread_kernel_selftest(void) {
             &probe, captured, PROS_INTERRUPT_FRAME_KERNEL) ||
         thread_saved_interrupt_frame_valid(
             &probe, &capture_source, PROS_INTERRUPT_FRAME_KERNEL))
-        return -6;
+        return -62;
     capture_source.user_rsp = probe_stack_base - 8u;
     if (thread_capture_interrupt_frame(
             &probe, &capture_source, PROS_INTERRUPT_FRAME_KERNEL) != 0)
-        return -6;
+        return -63;
 
     /*
      * A blocked user syscall must be repaired before queue publication, and
@@ -1971,7 +1971,7 @@ int thread_kernel_selftest(void) {
         probe.blocked_syscall != 0x55u ||
         probe.wait_channel != &probe ||
         thread_is_queued(&probe))
-        return -6;
+        return -64;
 
     probe.interrupt_frame = &wake_frame;
     probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
@@ -1990,7 +1990,7 @@ int thread_kernel_selftest(void) {
         probe.wait_channel != 0 ||
         !thread_is_queued(&probe) ||
         thread_remove_queued(&probe) != 0)
-        return -6;
+        return -65;
 
     /* Re-arm the probe to test rollback when queue insertion itself fails. */
     probe.state = PROS_THREAD_BLOCKED;
@@ -2012,7 +2012,7 @@ int thread_kernel_selftest(void) {
         wake_frame.rax != 0xDEADBEEFu ||
         wake_frame.rip != 0x1002u ||
         probe.wait_channel != &probe)
-        return -6;
+        return -66;
     probe.next = 0;
     if (thread_wake(&probe) != 0 ||
         probe.state != PROS_THREAD_READY ||
@@ -2022,7 +2022,7 @@ int thread_kernel_selftest(void) {
         probe.wait_channel != 0 ||
         !thread_is_queued(&probe) ||
         thread_remove_queued(&probe) != 0)
-        return -6;
+        return -67;
     probe.owner_kind = PROS_THREAD_OWNER_KERNEL;
     probe.process = 0;
     probe.state = PROS_THREAD_BLOCKED;
@@ -2037,11 +2037,11 @@ int thread_kernel_selftest(void) {
      */
 
     if (process_set_current(0) != 0 || process_current() != 0)
-        return -6;
+        return -68;
 
     if (process_set_current(saved_process) != 0 ||
         process_current() != saved_process)
-        return -6;
+        return -69;
 
     probe.state = PROS_THREAD_DEAD;
     if (kernel_cpu_get_kernel_stack() ==
