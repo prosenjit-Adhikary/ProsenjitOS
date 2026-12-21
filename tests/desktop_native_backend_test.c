@@ -322,6 +322,10 @@ int main(void)
     CHECK(strcmp(mock.observed_argv0, mock.observed_path) == 0, 2);
     CHECK(mock.numbers[0] == PROS_DML_SYS_IPC_CREATE &&
           mock.numbers[1] == PROS_DML_SYS_PROCESS_SPAWN, 2);
+    CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 0u,
+                                       mock_verify_executable, &mock,
+                                       mock_invoke, &mock) == PROS_DML_ESTATE, 2);
+    CHECK(pros_dml_native_backend_active_count(&backend) == 1u, 2);
     backend.slots[0].stop_acknowledged = 2u;
     CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_EINVAL, 2);
     backend.slots[0].stop_acknowledged = 0u;
