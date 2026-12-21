@@ -385,7 +385,7 @@ static int runtime_start_locked(struct pros_dml_runtime *runtime,
     ++runtime->session_generation;
     for (uint32_t i = 0u; i < PROS_DML_ID_MAX; ++i) {
         runtime->session_desktop_id[i] = requested_id[i];
-        if (desktop_id[i] == '\0')
+        if (requested_id[i] == '\0')
             break;
     }
     rc = runtime_event_push(runtime, PROS_DML_EVENT_SESSION_STARTING,
