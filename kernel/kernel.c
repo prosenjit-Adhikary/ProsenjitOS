@@ -1968,7 +1968,7 @@ static int ap_startup_qemu_selftest(void)
         &boot_cpu_local_registry, boot_cpu_arch_states,
         (uint64_t)(uintptr_t)kernel_ap_entry,
         ap_startup_qemu_send_init, ap_startup_qemu_send_sipi,
-        ap_startup_qemu_wait_us, 0, 1000u);
+        ap_startup_qemu_wait_us, 0, 100u);
     serial_write("ProsenjitOS: AP-QEMU transaction rc=");
     serial_hex64((uint64_t)(int64_t)rc);
     serial_write(" mailbox=");
