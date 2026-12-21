@@ -610,6 +610,10 @@ int pros_ap_startup_start_validated(
         local_registry, arch_storage, expected_entry,
         send_init, send_sipi, wait_us, context);
     if (rc != PROS_AP_STARTUP_OK) {
+        if (mailbox && ((uintptr_t)mailbox & 63u) == 0u &&
+            __atomic_load_n(&mailbox->state, __ATOMIC_ACQUIRE) ==
+                PROS_AP_STARTUP_STATE_READY)
+            return PROS_AP_STARTUP_OK;
         (void)pros_ap_startup_fail(mailbox, runtime);
         return rc;
     }
@@ -617,6 +621,10 @@ int pros_ap_startup_start_validated(
     rc = pros_ap_startup_wait_for_ready(
         mailbox, wait_us, context, max_ready_polls);
     if (rc != PROS_AP_STARTUP_OK) {
+        if (mailbox && ((uintptr_t)mailbox & 63u) == 0u &&
+            __atomic_load_n(&mailbox->state, __ATOMIC_ACQUIRE) ==
+                PROS_AP_STARTUP_STATE_READY)
+            return PROS_AP_STARTUP_OK;
         (void)pros_ap_startup_fail(mailbox, runtime);
         return rc;
     }
