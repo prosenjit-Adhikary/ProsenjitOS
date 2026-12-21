@@ -548,6 +548,14 @@ int pros_ap_startup_fail(
         return PROS_AP_STARTUP_ERANGE;
 
     runtime_state = pros_cpu_runtime_state(runtime, logical_id);
+    if (runtime_state == UINT32_MAX ||
+        runtime->topology.cpus[logical_id].is_bsp != 0u ||
+        runtime->topology.cpus[logical_id].x2apic != 0u ||
+        runtime->topology.cpus[logical_id].apic_id >=
+            PROS_AP_STARTUP_XAPIC_ID_LIMIT ||
+        runtime->topology.cpus[logical_id].apic_id !=
+            mailbox->target_apic_id)
+        return PROS_AP_STARTUP_EFORMAT;
     if (runtime_state != PROS_CPU_STARTING &&
         runtime_state != PROS_CPU_FAILED)
         return PROS_AP_STARTUP_ESTATE;
