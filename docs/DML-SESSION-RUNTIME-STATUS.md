@@ -255,3 +255,14 @@ The next prerequisite is a separately reviewed minimal freestanding userspace ex
 - The scheduler fixture keeps the terminate-probe child READY but removes its queued thread until the parent terminates it. The new process-scoped queue-removal helper preserves READY state and is checked by the boot harness.
 - These edits have been committed to the PR branch, but **have not yet been validated by the requested post-hardening CI run**. Do not treat host tests, static ELF validation, or source inspection as a pass until exact-head workflows complete.
 - This is an independent hardening checkpoint, not completion of Phase 3. Real native-backend CPL3 STOP/ACK, authenticated production trust-grant provisioning, multi-session isolation, suspend/resume, bounded service supervision, exact-head QEMU execution/reap/resource-baseline proof, and independent review remain open gates.
+
+
+### 2026-12-21 — independent DML hardening and exact-head QEMU checkpoint
+
+- Independently audited DML manager/catalog validation, runtime lifecycle/event/session-reference state, native backend ownership and syscall return contracts, session-control protocol, static CPL3 ELF validation, ELF loader permissions/rollback, and address-space page ownership/unmap behavior.
+- Exact tested PR #796 head: `367bd70dcb41c9163c76219031bd8cfed03bba8b`.
+- Build/Boot workflow run `50737376674`: SUCCESS. DML desktop scripts/unit tests, timer IRQ invariants, kernel build, ISO QEMU boot, and required CPL3 markers passed. Native BIOS QEMU was skipped by the workflow's selected-path policy; no native BIOS pass is claimed.
+- Security Architecture workflow run `50737376786`: SUCCESS.
+- QEMU confirmed the CPL3 IPC/EVENT test, public PROCESS_SPAWN V2 STOP/ACK exchange, PROCESS_WAIT/REAP path, and DML smoke child execution. The kernel reap worker observed child exit status zero and verified the child was absent from the process registry, object refcount was zero, address-space root was released, thread was DEAD/unowned, and kernel stack was released before cleaning up the VFS fixture.
+- The QEMU harness intentionally ends in its approved idle/halt continuation, so the runner reports QEMU timeout status 124 after all required milestones; the workflow validates those markers and succeeds.
+- Remaining Phase 3 gates: the real CPL3 DML application has not yet invoked the native DML backend itself as the parent-side session orchestrator (native backend remains mock-transport tested); authenticated production package trust-grant provisioning, multi-session isolation, suspend/resume, bounded service supervision, and independent review remain open. This checkpoint does not claim Phase 3 production completion or authorize merge.
