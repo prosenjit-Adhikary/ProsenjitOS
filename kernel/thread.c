@@ -1925,9 +1925,11 @@ int thread_kernel_selftest(void) {
      * Captured CPL0 frames must also be copied into stable thread-owned
      * storage. The saved RSP must remain inside the owning kernel stack.
      */
-    uint64_t probe_stack_base = 0xFFFF800000100000ULL;
-    probe.kernel_stack_base = (void *)(uintptr_t)probe_stack_base;
-    probe.kernel_stack_size = PROS_THREAD_KERNEL_STACK_SIZE;
+    uint64_t probe_stack_base =
+        (uint64_t)(uintptr_t)probe.kernel_stack_base;
+    if (!thread_kernel_stack_valid(&probe) ||
+        probe_stack_base > UINT64_MAX - probe.kernel_stack_size)
+        return -62;
     capture_source.rip = (uint64_t)(uintptr_t)thread_start_trampoline;
     capture_source.cs = 0x08u;
     capture_source.rflags = 0x202u;
