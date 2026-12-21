@@ -820,21 +820,24 @@ int address_space_selftest(void) {
     uint64_t flags = 0;
 
     /*
-     * Before the real alias is installed, exercise the process-root clone
-     * contract with a synthetic supervisor mapping at the reserved PML4 slot.
-     * The USER bit is deliberately set in the source entry: process roots
-     * must strip it, preserve the physical table address, and leave ownership
-     * of the shared table with the kernel root.
+     * Exercise the process-root clone contract with a synthetic entry while
+     * preserving the real CPU-local alias (when installed). The USER bit is
+     * deliberately set in the synthetic source: process roots must strip it,
+     * preserve the physical table address, and leave shared-table ownership
+     * with the kernel root.
      */
     uint64_t *kernel_root = paging_kernel_root();
-    if (!kernel_root ||
-        kernel_root[CPU_LOCAL_ALIAS_PML4_INDEX] != 0u)
+    if (!kernel_root)
+        return -1;
+    const uint64_t alias_saved_entry =
+        kernel_root[CPU_LOCAL_ALIAS_PML4_INDEX];
+    if ((alias_saved_entry & PROSENJIT_PAGE_PRESENT) &&
+        ((alias_saved_entry & PROSENJIT_PAGE_USER) ||
+         (alias_saved_entry & LARGE_PAGE_FLAG)))
         return -1;
     uint64_t *alias_probe_table = alloc_table();
     if (!alias_probe_table)
         return -1;
-    const uint64_t alias_saved_entry =
-        kernel_root[CPU_LOCAL_ALIAS_PML4_INDEX];
     kernel_root[CPU_LOCAL_ALIAS_PML4_INDEX] =
         ((uint64_t)(uintptr_t)alias_probe_table & PAGE_MASK) |
         PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE |
@@ -862,6 +865,11 @@ int address_space_selftest(void) {
 
     if (address_space_create(&space) != 0)
         return -1;
+    if (alias_saved_entry != 0u &&
+        space.root[CPU_LOCAL_ALIAS_PML4_INDEX] != alias_saved_entry) {
+        address_space_destroy(&space);
+        return -1;
+    }
     if (address_space_can_destroy(&space) != 0) {
         address_space_destroy(&space);
         return -1;
