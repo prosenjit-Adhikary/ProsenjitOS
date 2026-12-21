@@ -132,6 +132,41 @@ int main(void)
 {
     const uint64_t page = 0x18000u;
     const uint64_t physical = page + PROS_AP_STARTUP_MAILBOX_OFFSET;
+    static uint8_t page_bytes[PROS_AP_STARTUP_PAGE_BYTES]
+        __attribute__((aligned(4096)));
+    static const uint8_t trampoline_image[] = {
+        0xFAu, 0xFCu, 0x90u, 0xF4u, 0xEBu, 0xFDu
+    };
+
+    /* Page preparation is all-or-nothing and always clears the mailbox area. */
+    memset(page_bytes, 0xA5, sizeof(page_bytes));
+    CHECK(pros_ap_startup_trampoline_page_prepare(
+              page_bytes, page, trampoline_image,
+              sizeof(trampoline_image)) == PROS_AP_STARTUP_OK);
+    CHECK(memcmp(page_bytes, trampoline_image,
+                 sizeof(trampoline_image)) == 0);
+    for (uint32_t i = sizeof(trampoline_image);
+         i < sizeof(page_bytes); ++i)
+        CHECK(page_bytes[i] == 0u);
+    CHECK(page_bytes[PROS_AP_STARTUP_MAILBOX_OFFSET] == 0u);
+
+    memset(page_bytes, 0xA5, sizeof(page_bytes));
+    CHECK(pros_ap_startup_trampoline_page_prepare(
+              page_bytes, 0x100000u, trampoline_image,
+              sizeof(trampoline_image)) == PROS_AP_STARTUP_ERANGE);
+    CHECK(page_bytes[0] == 0xA5u &&
+          page_bytes[sizeof(page_bytes) - 1u] == 0xA5u);
+    CHECK(pros_ap_startup_trampoline_page_prepare(
+              page_bytes, page, page_bytes + 16u, 32u) ==
+          PROS_AP_STARTUP_EINVAL);
+    CHECK(page_bytes[0] == 0xA5u);
+    CHECK(pros_ap_startup_trampoline_page_prepare(
+              page_bytes, page, trampoline_image, 0u) ==
+          PROS_AP_STARTUP_EINVAL);
+    CHECK(pros_ap_startup_trampoline_page_prepare(
+              page_bytes, page, trampoline_image,
+              PROS_AP_STARTUP_MAILBOX_OFFSET + 1u) ==
+          PROS_AP_STARTUP_EINVAL);
 
     CHECK(topology_valid() == PROS_CPU_RUNTIME_OK);
     CHECK(pros_cpu_runtime_begin_start(&runtime, 1u) == PROS_CPU_RUNTIME_OK);
