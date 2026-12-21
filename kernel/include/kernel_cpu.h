@@ -5,6 +5,7 @@
 
 struct pros_cpu_local;
 struct pros_cpu_arch_state;
+struct pros_ap_startup_mailbox;
 
 /*
  * BSP/xAPIC bootstrap accessors. They return NULL until LAPIC identity,
@@ -16,6 +17,9 @@ struct pros_cpu_arch_state *kernel_cpu_current_arch_state(
     struct pros_cpu_local **cpu_out);
 /* Install the current BSP's prepared private GDT/TSS; AP startup stays gated. */
 int kernel_cpu_install_current_arch(void);
+/* First-stage AP GDT/TSS/IDT activation; leaves AP offline with IF clear. */
+void kernel_ap_entry(struct pros_ap_startup_mailbox *mailbox,
+                     uint64_t observed_apic_id, uint64_t logical_id);
 /* Scheduler-facing RSP0 accessors; preserve the caller's interrupt state. */
 int kernel_cpu_set_kernel_stack(uint64_t stack_top);
 uint64_t kernel_cpu_get_kernel_stack(void);
