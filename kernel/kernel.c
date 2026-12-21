@@ -1886,9 +1886,9 @@ static int ap_startup_qemu_wait_us(void *context, uint32_t microseconds)
     if (microseconds > 10000u)
         return -1;
     {
-        const uint64_t iterations = (uint64_t)microseconds * 1000ULL;
+        const uint64_t iterations = (uint64_t)microseconds * 3000ULL;
         for (uint64_t i = 0u; i < iterations; ++i)
-            __asm__ volatile ("pause" ::: "memory");
+            __asm__ volatile ("nop" ::: "memory");
     }
     if (call_number <= 4u)
         serial_write("ProsenjitOS: AP-QEMU bounded TCG delay complete\n");
