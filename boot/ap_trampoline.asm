@@ -9,7 +9,7 @@
 ;   RDI = mailbox linear address
 ;   RSI = observed xAPIC ID
 ;   RDX = logical CPU ID
-; The entry function must never return.
+; If the C entry returns, this trampoline immediately parks the AP in HLT.
 
 BITS 16
 ORG 0
@@ -130,8 +130,10 @@ ap_trampoline_start:
 
     mov eax, 1
     cpuid
-    test edx, (1 << 9)
-    jz ap_halt16
+    ; APIC and MSR support are both required before touching IA32_APIC_BASE.
+    and edx, ((1 << 9) | (1 << 5))
+    cmp edx, ((1 << 9) | (1 << 5))
+    jne ap_halt16
     mov ecx, ebx
     shr ecx, 24
     cmp ecx, [MAILBOX_OFF + MB_TARGET_APIC_ID]
@@ -186,6 +188,12 @@ ap_pm32_entry:
     jnz ap_halt32
     or eax, 0x00000800
     wrmsr
+    ; Verify APIC enable stuck, x2APIC stayed disabled, and this is not BSP.
+    rdmsr
+    test eax, 0x00000800
+    jz ap_halt32
+    test eax, 0x00000500
+    jnz ap_halt32
 
     ; Load the validated below-4-GiB page-table root.
     mov eax, [ebx + MAILBOX_OFF + MB_CR3_LO]
