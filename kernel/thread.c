@@ -665,7 +665,10 @@ int thread_process_reapable(const struct pros_process *process) {
 }
 
 int thread_terminate_process(struct pros_process *process) {
-    if (!process) return -1;
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    /* The process/thread teardown protocol is BSP-only until cross-CPU
+     * execution references and registry lifetime are fully synchronized. */
+    if (!process || !cpu || cpu->is_bsp != 1u) return -1;
 
     uint64_t registry_flags =
         pros_ticket_lock_acquire(&thread_registry_lock);
@@ -826,7 +829,11 @@ static int thread_reap_process_impl(struct pros_process *process) {
 int thread_reap_process(struct pros_process *process) {
     /* Keep registry membership stable across preflight, sealing, and release.
      * Thread references protect queue, CPU execution, and IPC waiter ownership;
-     * remote address-space/TLB quiescence remains a separate SMP gate. */
+     * remote address-space/TLB quiescence remains a separate SMP gate.
+     * Refuse AP callers: the current teardown protocol is BSP-owned. */
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    if (!process || !cpu || cpu->is_bsp != 1u)
+        return -1;
     uint64_t irq_flags = pros_irq_save_disable();
     uint64_t registry_flags =
         pros_ticket_lock_acquire(&thread_registry_lock);
