@@ -1196,6 +1196,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         const uint64_t bootstrap_start = (uint64_t)(uintptr_t)stack_bottom;
         const uint64_t bootstrap_end = (uint64_t)(uintptr_t)stack_top;
         if (bootstrap_start < bootstrap_end &&
+            bootstrap_end - bootstrap_start >= sizeof(*current_frame) &&
             frame_start >= bootstrap_start &&
             frame_start <= bootstrap_end - sizeof(*current_frame))
             return current_frame;
