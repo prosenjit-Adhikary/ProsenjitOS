@@ -823,10 +823,12 @@ echo "ProsenjitOS: APIC ISR, scheduler timer handoff, spurious/EOI, guarded GSI 
 # The BSP must not inherit CR4.FSGSBASE from its bootloader. Until the
 # complete FS/GS ABI exists, userspace must not be able to write live bases
 # through FSGSBASE instructions.
-grep -Fq 'and eax, 0xFFFEFFFF' "$ROOT/boot/entry.asm" || {
-    echo "boot entry must clear CR4.FSGSBASE before enabling long mode" >&2
-    exit 1
-}
+for source in "$ROOT/boot/entry.asm" "$ROOT/boot/ap_trampoline.asm"; do
+    grep -Fq 'and eax, 0xFFFEFFFF' "$source" || {
+        echo "boot entry must clear CR4.FSGSBASE before enabling kernel execution: $source" >&2
+        exit 1
+    }
+done
 
 # FS/GS architectural switching is intentionally fail-closed at this stage.
 # A partial SWAPGS in only one entry path would expose kernel CPU-local state
