@@ -698,6 +698,10 @@ int address_space_selftest(void) {
 
     if (address_space_create(&space) != 0)
         return -1;
+    if (address_space_can_destroy(&space) != 0) {
+        address_space_destroy(&space);
+        return -1;
+    }
 
     physical = physical_page_alloc_user();
     if (!physical) {
@@ -764,6 +768,7 @@ int address_space_selftest(void) {
         address_space_unmap_user_page(&space, PROSENJIT_USER_TEST_VA,
                                       0) != -3 ||
         address_space_destroy(&space) != -4 ||
+        address_space_can_destroy(&space) != -4 ||
         address_space_usercopy_unpin(&space) != 0 ||
         address_space_unmap_user_page(&space, PROSENJIT_USER_TEST_VA,
                                       0) != -3 ||
@@ -789,6 +794,7 @@ int address_space_selftest(void) {
         address_space_unmap_user_page(&space, PROSENJIT_USER_TEST_VA,
                                       0) != -2 ||
         address_space_destroy(&space) != -3 ||
+        address_space_can_destroy(&space) != -3 ||
         address_space_cpu_leave(&space, 1u) != 0 ||
         address_space_destroy(&space) != -3 ||
         address_space_cpu_leave(&space, 2u) != 0) {
@@ -894,7 +900,8 @@ int address_space_selftest(void) {
         address_space_switch(&space) == 0 ||
         address_space_cpu_enter(&space, current_cpu->logical_id) != 0 ||
         address_space_switch(&space) != 0 ||
-        address_space_cpu_leave(&space, current_cpu->logical_id) != -3) {
+        address_space_cpu_leave(&space, current_cpu->logical_id) != -3 ||
+        address_space_can_destroy(&space) != -2) {
         if (current_cpu && current_cpu->logical_id < 64u)
             (void)address_space_cpu_leave(&space, current_cpu->logical_id);
         (void)paging_switch_kernel();
@@ -902,7 +909,8 @@ int address_space_selftest(void) {
         return -8;
     }
     if (paging_switch_kernel() != 0 ||
-        address_space_cpu_leave(&space, current_cpu->logical_id) != 0) {
+        address_space_cpu_leave(&space, current_cpu->logical_id) != 0 ||
+        address_space_can_destroy(&space) != 0) {
         (void)paging_switch_kernel();
         (void)address_space_cpu_leave(&space, current_cpu->logical_id);
         address_space_destroy(&space);
