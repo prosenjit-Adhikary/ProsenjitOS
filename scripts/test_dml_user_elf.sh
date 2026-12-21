@@ -68,12 +68,12 @@ import struct
 import sys
 
 image = open(sys.argv[1], "rb").read()
-if len(image) < 64:
-    raise SystemExit("DML ELF is truncated")
+if len(image) < 64 or len(image) > 0x02000000:
+    raise SystemExit("DML ELF file size is outside the kernel loader limit")
 eh = struct.unpack_from("<16sHHIQQQIHHHHHH", image, 0)
 ident, elf_type, machine, version, entry, phoff, shoff, flags, ehsize, phentsize, phnum, shentsize, shnum, shstrndx = eh
-if ident[:4] != b"\x7fELF" or ident[4:7] != bytes((2, 1, 1)):
-    raise SystemExit("DML artifact is not little-endian ELF64")
+if ident[:4] != b"\x7fELF" or ident[4:7] != bytes((2, 1, 1)) or ident[7] not in (0, 3):
+    raise SystemExit("DML artifact is not supported little-endian ELF64")
 if elf_type != 2 or machine != 62 or version != 1:
     raise SystemExit("DML artifact is not x86-64 ET_EXEC")
 if ehsize != 64 or phentsize != 56 or phnum == 0 or phnum > 128:
