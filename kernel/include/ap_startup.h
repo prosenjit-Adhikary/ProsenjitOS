@@ -150,4 +150,19 @@ int pros_ap_startup_wait_for_entry(
     pros_ap_startup_wait_us_fn wait_us, void *context,
     uint32_t max_polls);
 
+/* Wait until the AP C-entry has completed descriptor/LAPIC setup. READY
+ * permits the BSP to reuse the single SIPI mailbox page for another AP; it
+ * still does not mean online or scheduler-enabled. */
+int pros_ap_startup_wait_for_ready(
+    struct pros_ap_startup_mailbox *mailbox,
+    pros_ap_startup_wait_us_fn wait_us, void *context,
+    uint32_t max_polls);
+
+/* Fail a PREPARED/ENTERED AP attempt and move its STARTING runtime record to
+ * FAILED. READY is intentionally not rolled back by this helper. Idempotent
+ * once both mailbox and runtime are FAILED. */
+int pros_ap_startup_fail(
+    struct pros_ap_startup_mailbox *mailbox,
+    struct pros_cpu_runtime *runtime);
+
 #endif
