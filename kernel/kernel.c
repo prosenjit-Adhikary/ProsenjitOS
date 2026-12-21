@@ -397,21 +397,21 @@ static void segment_msr_qemu_selftest(void)
          * RDMSR fixup's output-buffer preservation contract.
          */
         if (sentinel != 0u) {
-            serial_write("ProsenjitOS: ERROR unimplemented RDMSR result mismatch\\n");
+            serial_write("ProsenjitOS: ERROR unimplemented RDMSR result mismatch\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
-        serial_write("ProsenjitOS: QEMU TCG unimplemented RDMSR returns zero; hardware #GP read injection remains pending\\n");
+        serial_write("ProsenjitOS: QEMU TCG unimplemented RDMSR returns zero; hardware #GP read injection remains pending\n");
     } else if (rdmsr_fault_rc != -1 ||
                sentinel != 0xA5A55A5AF00F1234ULL) {
-        serial_write("ProsenjitOS: ERROR segment-MSR RDMSR fault result/output mismatch\\n");
+        serial_write("ProsenjitOS: ERROR segment-MSR RDMSR fault result/output mismatch\n");
         for (;;) __asm__ volatile ("cli; hlt");
     } else {
-        serial_write("ProsenjitOS: segment-MSR RDMSR #GP recovery/output preservation passed\\n");
+        serial_write("ProsenjitOS: segment-MSR RDMSR #GP recovery/output preservation passed\n");
     }
 
     /* Unknown WRMSR must raise #GP and return through its exact fixup site. */
     if (pros_x86_wrmsr_safe(0xFFFFFFFFu, 0u) == 0) {
-        serial_write("ProsenjitOS: ERROR segment-MSR WRMSR #GP recovery failed\\n");
+        serial_write("ProsenjitOS: ERROR segment-MSR WRMSR #GP recovery failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     for (uint32_t i = 0u; i < 3u; ++i) {
