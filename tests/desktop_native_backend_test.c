@@ -286,6 +286,7 @@ int main(void)
     CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 0u,
                                        0, &mock, mock_invoke, &mock) ==
           PROS_DML_EINVAL, 0);
+    backend.slots[0].state = 0u; /* Restore the deliberately corrupted FREE slot. */
     mock = (struct mock_syscalls){0};
 
     /* Malformed IPC_CREATE output must close each distinct allocated handle. */
