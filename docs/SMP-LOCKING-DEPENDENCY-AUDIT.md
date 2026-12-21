@@ -259,23 +259,31 @@ another CPU is active in that address space; local mutations invalidate the
 calling CPU's translation. This prevents remote stale translations from being
 silently accepted, but does not provide concurrent multi-CPU page-table updates.
 
-Usercopy now takes a coarse address-space pin under the page-table lock after
-validating the full range. Unmap and destroy reject while any usercopy pin is
-held; both copy directions release the pin on success, fault recovery, and
-CPU-lookup failure. This protects every leaf mapping and owned physical page
-for the duration of the copy, though it serializes unmap for the whole address
-space rather than maintaining per-page pin counts.
+Usercopy now pins each mapped user page independently under the
+address-space ticket lock. A mapping record is maintained for every user
+mapping, owned or borrowed, and records its physical page, ownership, and
+active pin count. Pin acquisition validates the complete range and every
+mapping record before incrementing any count, so a failed range pin cannot
+leave partial references. A one-shot range token identifies the exact pages
+to release; unpin validates the whole token range before decrementing. Unmap
+rejects only a page whose own pin count is nonzero, while unrelated mappings
+can still be changed. Destroy rejects while any mapping remains pinned.
+Both copy directions release their token on success, fault recovery, and
+CPU-lookup failure.
 
 **This is not yet complete SMP lifetime safety.** Queue, CPU execution,
 and IPC waiter references, atomic thread state, active-address-space CPU
-tracking, and coarse usercopy pins are now present. The implementation has not
-yet been compiled or runtime-tested after these changes. Process state publication is atomic, but the process registry list and
-process-object retained-lookup protocol still need SMP-safe serialization.
-Remote CPU reschedule/IPI acknowledgement, remote TLB shootdown, AP
-startup/online handshake, and multi-vCPU stress validation remain incomplete. Page-table
-mutations fail closed when another CPU is active rather than attempting an
-unacknowledged remote invalidation. AP scheduling must remain disabled until
-the remaining gates are implemented and validated.
+tracking, and per-page usercopy mapping pins are now present. The usercopy
+wrapper still keeps the executing CPU's process/CR3 stable with local IRQs
+disabled; AP usercopy execution and full multi-vCPU stress/teardown validation
+are not yet enabled. Process state publication is atomic, but the process
+registry list and process-object retained-lookup protocol still need
+SMP-safe serialization. Remote CPU reschedule/IPI acknowledgement, remote
+TLB shootdown, AP startup/online handshake, and multi-vCPU stress validation
+remain incomplete. Page-table mutations fail closed when another CPU is
+active rather than attempting an unacknowledged remote invalidation. AP
+scheduling must remain disabled until the remaining gates are implemented
+and validated.
 
 
 ### Exact-head and dependency revalidation (2026-12-21)
@@ -287,7 +295,7 @@ the remaining gates are implemented and validated.
 - PR #789's base prerequisite PR #787 head `bf6ff07bde1add32e193408e7305a47dfeddb323`: Build/Boot [49244200235](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/49244200235) and Security [49244200208](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/49244200208) both PASS.
 - Function-level overlap preflight against open wait-coordinator PRs #785 and #788 found shared paths, but their hunks target different responsibilities: #785's wait-coordinator lifecycle/stress work and #788's wait-registration publication/claim paths; #790's overlapping thread/object changes concern scheduler ownership, thread lifetime, and handle-table lifetime. Treat these as coordinated dependencies, not duplicate patches; re-run the hunk/function audit before rebasing or merging.
 - The exact-head checks above are BSP/QEMU and security architecture checks only. They do not validate physical hardware, active AP scheduling, concurrent cross-CPU teardown, remote TLB invalidation, or multi-vCPU stress.
-- PR #790 remains Draft and unmerged. Preserve the explicit AP-startup, scheduler ownership, teardown lifetime, per-page user pinning, remote TLB shootdown/acknowledgement, and multi-vCPU acceptance gates. Do not enable AP scheduling or merge based solely on these passing workflows.
+- PR #790 remains Draft and unmerged. Preserve the explicit AP-startup, scheduler ownership, teardown lifetime, multi-vCPU usercopy/teardown validation, remote TLB shootdown/acknowledgement, and AP-startup acceptance gates. Do not enable AP scheduling or merge based solely on these passing workflows.
 
 
 ## Latest source audit and exact-head validation (2026-12-21)
@@ -296,8 +304,22 @@ the remaining gates are implemented and validated.
 - Hardened address-space residency entry: public `address_space_cpu_enter()` now resolves the executing CPU through `kernel_cpu_current_local()` and rejects a requested logical CPU ID that does not match that caller. The self-test verifies a remote-ID attempt returns `-4` without changing `active_cpu_mask`, then exercises the internal identity-checked helper with simulated CPU records. The matching leave path already enforces the same caller-ID rule.
 - The current source now has a process-registry ticket lock covering process-list lookup/register/unregister and retained current/target-process lookup; a thread-registry ticket lock covering registry membership and reap traversal; and a scheduler-queue ticket lock covering queue links and state publication. Queue membership, CPU execution ownership, and IPC waiter registration each carry explicit thread references. These are real synchronization/lifetime boundaries, but they do not make all teardown operations SMP-safe.
 - Lock-order rules observed in source: process registry -> thread registry for final unregister checks; thread registry -> scheduler queue for registry/reap/quarantine transitions; IPC channel -> scheduler queue for waiter wake/cancel; paging -> PMM for page-table allocation/reclamation. Do not add reverse acquisition edges. Address-space locking remains a separate lock domain; no remote TLB protocol exists.
-- Final process/thread teardown remains BSP-only. The implementation still lacks AP startup/online publication, remote reschedule/IPI acknowledgement, remote TLB shootdown and deferred page reclamation, per-page concurrent user-memory pinning, and full multi-vCPU stress/physical-hardware validation. Local IRQ masking is not a cross-CPU lock. AP scheduling and migration must remain disabled.
+- Final process/thread teardown remains BSP-only. The implementation still lacks AP startup/online publication, remote reschedule/IPI acknowledgement, remote TLB shootdown and deferred page reclamation, multi-vCPU usercopy/teardown stress, and physical-hardware validation. Local IRQ masking is not a cross-CPU lock. AP scheduling and migration must remain disabled.
 - Exact-head Build/Boot workflow [50728822750](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/50728822750): **PASS** on this source head. The build job passed kernel/artifact build, ProsenjitFS block-init diagnosis, exFAT formatter verification, ISO QEMU boot, reserved-LINT0 PM-timer scheduler-handoff QEMU, and Native BIOS QEMU boot. QEMU logs include the address-space deep-isolation self-test, scheduler address-space rollback test, process/thread lifecycle/reap regressions, and CPL3 blocked IPC receive/wake test.
 - Exact-head Security Architecture workflow [50728822730](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/50728822730): **PASS** on this source head.
 - Duplicate-work preflight: PR #790 shares 9 changed paths with #785 and 5 with #788; their wait-coordinator lifecycle/stress and wait-registration publication work remains distinct from #790's scheduler ownership/lifetime changes. PR #794 shares 23 changed paths with #790, including address-space, process, thread, syscall, IPC, and object code. Its independent branch contains overlapping older process/thread teardown and address-space destruction implementations; these must be reconciled against #790's registry locks, reference protocol, active-CPU residency, and locked address-space APIs before either branch is integrated. Do not cherry-pick whole files or merge overlapping lifecycle code without a fresh hunk/function audit.
 - These CI results validate the configured host tests and BSP/QEMU boot paths only. They do not validate active AP scheduling, concurrent cross-CPU teardown, remote TLB invalidation, or physical hardware. PR #790 remains Draft and unmerged; its dependency #789 remains Draft and unmerged.
+
+
+## Per-page usercopy pinning and exact-head validation (2026-12-21)
+
+- Source head: `d2401ea8c438de91a94b7c358f6bd3933a27e210`.
+- Replaced the address-space-wide `usercopy_pins` counter with per-user-mapping metadata. Metadata is created for owned and borrowed mappings and records virtual address, physical address, ownership, and a bounded pin count.
+- `address_space_usercopy_pin()` now validates the entire user range, confirms every page has matching mapping metadata/PTE translation, checks pin-count overflow, then increments all page counts in a second pass. Failed range acquisition cannot partially pin earlier pages.
+- Each copy uses a one-shot `pros_usercopy_pin` token carrying the exact range. Unpin validates the token, all PTE translations, and every page reference before decrementing; successful unpin invalidates the token, so a repeated unpin fails.
+- Unmap rejects only the target mapping while its pin count is nonzero. Unrelated pages may be mapped/unmapped during another page's usercopy. Destroy and teardown preflight reject while any mapping remains pinned. Owned physical pages are still freed only when an owned mapping remains attached at destroy; explicit unmap transfers the physical page back to the caller as before.
+- Kernel address-space self-test now covers two overlapping tokens on one page, a two-page range, rejection of unmap on pinned pages, successful unmap of unrelated pages, failed multi-page range acquisition without partial pinning, owned mapping unmap/ownership transfer, and repeated-token unpin rejection.
+- Usercopy wrappers pass the exact token through both normal and CPU-lookup failure paths. Per-CPU fault-recovery state remains unchanged.
+- Exact-head Build/Boot workflow [50730148365](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/50730148365): **PASS**. Kernel/artifact build, ProsenjitFS block-init diagnosis, exFAT formatter, ISO QEMU boot, reserved-LINT0 PM-timer scheduler-handoff QEMU, and Native BIOS QEMU all passed. The QEMU serial logs include `address-space deep isolation self-test passed` on the booted kernel.
+- Exact-head Security Architecture workflow [50730148335](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/50730148335): **PASS**.
+- These tests validate the exercised BSP/QEMU paths. They do not enable AP execution or prove multi-vCPU usercopy/teardown stress, remote TLB shootdown, AP startup, or physical-hardware behavior. Keep AP scheduling disabled and PR #790 Draft/unmerged.
