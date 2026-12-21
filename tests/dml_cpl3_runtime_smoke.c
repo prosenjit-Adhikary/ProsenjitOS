@@ -76,7 +76,7 @@ int dml_cpl3_smoke_main(void)
         !same_text(active_id, "smoke") ||
         pros_dml_runtime_stop(&smoke_runtime) != PROS_DML_OK ||
         stopped != 1u ||
-        pros_dml_runtime_active(&runtime, &active_id) != PROS_DML_ENOENT)
+        pros_dml_runtime_active(&smoke_runtime, &active_id) != PROS_DML_ENOENT)
         return 2;
 
     for (uint32_t i = 0u; i < sizeof(expected) / sizeof(expected[0]); ++i) {
@@ -85,7 +85,7 @@ int dml_cpl3_smoke_main(void)
             !same_text(event.desktop_id, "smoke"))
             return 3;
     }
-    if (pros_dml_runtime_event_next(&runtime, &event) != PROS_DML_ENOENT)
+    if (pros_dml_runtime_event_next(&smoke_runtime, &event) != PROS_DML_ENOENT)
         return 4;
     return 0;
 }
