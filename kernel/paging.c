@@ -42,6 +42,8 @@ static struct pros_ticket_lock paging_lock = PROS_TICKET_LOCK_INITIALIZER;
 static void paging_unmap_page_impl(uint64_t virtual_address);
 static void paging_unmap_page_internal(uint64_t virtual_address,
                                        int allow_cpu_local_alias);
+static uint64_t paging_translate_impl(uint64_t virtual_address);
+static int paging_query_page_impl(uint64_t virtual_address, uint64_t *flags_out);
 
 static int canonical_address(uint64_t address) {
     uint64_t upper = address >> 48;
@@ -439,7 +441,8 @@ int paging_map_cpu_local_alias(uint64_t physical_page_base,
                       PROSENJIT_PAGE_NX)) !=
                 (PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE |
                  PROSENJIT_PAGE_NX) ||
-            (flags & PROSENJIT_PAGE_USER) != 0u) {
+            (flags & PROSENJIT_PAGE_USER) != 0u ||
+            !paging_cpu_local_alias_supervisor_page_valid(object_alias)) {
             rc = -3;
         }
     }
@@ -461,6 +464,42 @@ int paging_map_cpu_local_alias(uint64_t physical_page_base,
     *alias_address = object_alias;
     pros_ticket_lock_release(&paging_lock, irq);
     return 0;
+}
+
+static int paging_cpu_local_alias_supervisor_page_valid(
+    uint64_t virtual_address)
+{
+    if (!kernel_pml4 || virtual_address < PROS_CPU_LOCAL_ALIAS_VIRTUAL_BASE ||
+        virtual_address >= PROS_CPU_LOCAL_ALIAS_VIRTUAL_LIMIT)
+        return 0;
+
+    uint64_t entry = kernel_pml4[PROS_CPU_LOCAL_ALIAS_PML4_INDEX];
+    if (!(entry & PROSENJIT_PAGE_PRESENT) ||
+        !(entry & PROSENJIT_PAGE_WRITABLE) ||
+        (entry & (PROSENJIT_PAGE_USER | LARGE_PAGE_FLAG)))
+        return 0;
+    uint64_t *pdpt = (uint64_t *)(entry & PAGE_MASK);
+
+    entry = pdpt[PDPT_INDEX(virtual_address)];
+    if (!(entry & PROSENJIT_PAGE_PRESENT) ||
+        !(entry & PROSENJIT_PAGE_WRITABLE) ||
+        (entry & (PROSENJIT_PAGE_USER | LARGE_PAGE_FLAG)))
+        return 0;
+    uint64_t *pd = (uint64_t *)(entry & PAGE_MASK);
+
+    entry = pd[PD_INDEX(virtual_address)];
+    if (!(entry & PROSENJIT_PAGE_PRESENT) ||
+        !(entry & PROSENJIT_PAGE_WRITABLE) ||
+        (entry & (PROSENJIT_PAGE_USER | LARGE_PAGE_FLAG)))
+        return 0;
+    uint64_t *pt = (uint64_t *)(entry & PAGE_MASK);
+
+    entry = pt[PT_INDEX(virtual_address)];
+    return (entry & (PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE |
+                     PROSENJIT_PAGE_NX)) ==
+               (PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE |
+                PROSENJIT_PAGE_NX) &&
+           (entry & PROSENJIT_PAGE_USER) == 0u;
 }
 
 static uint64_t paging_translate_impl(uint64_t virtual_address) {
