@@ -327,8 +327,7 @@ int pros_ap_startup_wait_for_entry(
     if (state == PROS_AP_STARTUP_STATE_ENTERED ||
         state == PROS_AP_STARTUP_STATE_READY)
         return PROS_AP_STARTUP_OK;
-    return state == PROS_AP_STARTUP_STATE_PREPARED ?
-        PROS_AP_STARTUP_ESTATE : PROS_AP_STARTUP_ESTATE;
+    return PROS_AP_STARTUP_ESTATE;
 }
 
 int pros_ap_startup_issue_ipis(
