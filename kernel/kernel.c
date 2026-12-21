@@ -345,8 +345,8 @@ extern int pros_x86_wrmsr_safe(uint32_t index, uint64_t value);
 /*
  * BSP-only QEMU exercise for the fault-contained segment-MSR accessors.
  * It writes back only the values it just read, so the test does not change
- * the active architectural state. Invalid selectors are used only through
- * the raw fault-contained assembly primitives to inject an expected #GP.
+ * the active architectural state. An invalid WRMSR injects #GP through its
+ * exact fault site; QEMU TCG's unimplemented RDMSR behavior is recorded separately.
  */
 static void segment_msr_qemu_selftest(void)
 {
@@ -388,9 +388,9 @@ static void segment_msr_qemu_selftest(void)
     }
 
     /* An architecturally unimplemented MSR must fault at the exact RDMSR site. */
-    const int rdmsr_fault_rc =
+    const int rdmsr_probe_rc =
         pros_x86_rdmsr_safe(0xFFFFFFFFu, &sentinel);
-    if (rdmsr_fault_rc == 0) {
+    if (rdmsr_probe_rc == 0) {
         /*
          * QEMU TCG models an unimplemented RDMSR as a zero-valued read rather
          * than #GP. Record this limitation; host stubs separately verify the
@@ -401,7 +401,7 @@ static void segment_msr_qemu_selftest(void)
             for (;;) __asm__ volatile ("cli; hlt");
         }
         serial_write("ProsenjitOS: QEMU TCG unimplemented RDMSR returns zero; hardware #GP read injection remains pending\n");
-    } else if (rdmsr_fault_rc != -1 ||
+    } else if (rdmsr_probe_rc != -1 ||
                sentinel != 0xA5A55A5AF00F1234ULL) {
         serial_write("ProsenjitOS: ERROR segment-MSR RDMSR fault result/output mismatch\n");
         for (;;) __asm__ volatile ("cli; hlt");
