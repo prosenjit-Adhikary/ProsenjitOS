@@ -30,17 +30,23 @@ struct mock_syscalls {
     uint64_t control_send_handle;
     uint64_t control_receive_handle;
     uint32_t cleanup_failures;
+    uint32_t cleanup_result_override_enabled;
+    uint64_t cleanup_result_override;
     uint32_t wait_eagain_count;
     uint32_t ack_eagain_count;
     uint32_t wait_error_once;
     uint64_t wait_error;
     uint32_t terminate_failures;
     uint64_t terminate_error;
+    uint32_t terminate_result_override_enabled;
+    uint64_t terminate_result_override;
     int32_t wait_exit_code;
     uint32_t stop_send_count;
     uint32_t stop_send_result_override_enabled;
     uint64_t stop_send_result_override;
     uint32_t close_count;
+    uint32_t close_result_override_enabled;
+    uint64_t close_result_override;
     uint32_t request_valid;
     uint32_t malformed_ack;
     uint32_t deny_executable;
@@ -117,6 +123,8 @@ static uint64_t mock_invoke(uint64_t number, uint64_t arg1, uint64_t arg2,
     case PROS_DML_SYS_PROCESS_SPAWN_CLEANUP_RETRY:
         if (arg1 == 0u)
             return PROSENJIT_SYSCALL_EINVAL;
+        if (mock->cleanup_result_override_enabled)
+            return mock->cleanup_result_override;
         if (mock->cleanup_failures != 0u) {
             --mock->cleanup_failures;
             return PROSENJIT_SYSCALL_EBUSY;
@@ -138,6 +146,8 @@ static uint64_t mock_invoke(uint64_t number, uint64_t arg1, uint64_t arg2,
     case PROS_DML_SYS_PROCESS_TERMINATE:
         if (arg1 == 0u)
             return PROSENJIT_SYSCALL_EINVAL;
+        if (mock->terminate_result_override_enabled)
+            return mock->terminate_result_override;
         if (mock->terminate_failures != 0u) {
             --mock->terminate_failures;
             return mock->terminate_error;
@@ -181,6 +191,8 @@ static uint64_t mock_invoke(uint64_t number, uint64_t arg1, uint64_t arg2,
         if (arg1 != mock->control_send_handle &&
             arg1 != mock->control_receive_handle)
             return PROSENJIT_SYSCALL_EBADF;
+        if (mock->close_result_override_enabled)
+            return mock->close_result_override;
         if (mock->close_failures != 0u) {
             --mock->close_failures;
             return PROSENJIT_SYSCALL_EBUSY;
