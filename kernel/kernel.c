@@ -4318,15 +4318,42 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
      * context switch must leave it queued, preserve its queue reference, and
      * refuse to consume it through thread_context_switch().
      */
+    /*
+     * Keep the assertion window atomic with respect to the periodic timer:
+     * otherwise a timer-driven IRET switch can legitimately change the
+     * current thread between outgoing-reference release and this cooperative
+     * scheduler check, making the expected worker/current-thread comparison
+     * nondeterministic.
+     */
+    uint64_t cooperative_test_rflags;
+    __asm__ volatile ("pushfq; popq %0; cli"
+                      : "=r"(cooperative_test_rflags) :: "memory");
     uint32_t early_wake_refs = thread_reference_count(&init_thread);
     thread_schedule_release_outgoing();
-    if (thread_schedule() == 0 ||
-        thread_current() != &worker_thread ||
-        thread_state(&init_thread) != PROS_THREAD_READY ||
-        init_thread.interrupt_frame != &init_thread.user_interrupt_frame_storage ||
-        init_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
-        thread_reference_count(&init_thread) != early_wake_refs) {
-        serial_write("ProsenjitOS: ERROR cooperative scheduler consumed saved USER frame\n");
+    int cooperative_schedule_rc = thread_schedule();
+    int cooperative_user_frame_preserved =
+        cooperative_schedule_rc != 0 &&
+        thread_current() == &worker_thread &&
+        thread_state(&init_thread) == PROS_THREAD_READY &&
+        init_thread.interrupt_frame == &init_thread.user_interrupt_frame_storage &&
+        init_thread.interrupt_frame_kind == PROS_INTERRUPT_FRAME_USER &&
+        thread_reference_count(&init_thread) == early_wake_refs;
+    __asm__ volatile ("pushq %0; popfq"
+                      :: "r"(cooperative_test_rflags) : "memory", "cc");
+    if (!cooperative_user_frame_preserved) {
+        serial_write("ProsenjitOS: ERROR cooperative scheduler consumed saved USER frame; rc=");
+        serial_hex64((uint64_t)(int64_t)cooperative_schedule_rc);
+        serial_write("; current=");
+        serial_hex64((uint64_t)(uintptr_t)thread_current());
+        serial_write("; expected=");
+        serial_hex64((uint64_t)(uintptr_t)&worker_thread);
+        serial_write("; init-state=");
+        serial_hex64(thread_state(&init_thread));
+        serial_write("; refs=");
+        serial_hex64(thread_reference_count(&init_thread));
+        serial_write("; expected-refs=");
+        serial_hex64(early_wake_refs);
+        serial_write("\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
