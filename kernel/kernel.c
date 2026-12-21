@@ -50,6 +50,7 @@
 #include "kernel_cpu.h"
 #include "apic.h"
 #include "ap_trampoline_page.h"
+#include "ap_startup.h"
 #include "../include/abi/syscall.h"
 #include "../include/abi/boot.h"
 
@@ -1598,6 +1599,122 @@ int kernel_cpu_install_current_arch(void)
 out:
     __asm__ volatile ("pushq %0; popfq" : : "r"(flags) : "memory", "cc");
     return rc;
+}
+
+/*
+ * First-stage AP C entry. This installs only the target CPU's private GDT/TSS,
+ * IDT and local-APIC software-enable state. It deliberately does NOT publish
+ * the AP online, enable interrupts, start its scheduler, or return to work.
+ * The trampoline halts the AP after this function returns.
+ */
+void kernel_ap_entry(struct pros_ap_startup_mailbox *mailbox,
+                     uint64_t observed_apic_id, uint64_t logical_id)
+{
+    uint64_t irq_flags;
+    struct pros_cpu_local *cpu = 0;
+    struct pros_cpu_arch_state *arch = 0;
+    struct gdtr_snapshot gdtr;
+    struct {
+        uint16_t limit;
+        uint64_t base;
+    } __attribute__((packed)) idtr;
+    struct {
+        uint16_t limit;
+        uint64_t base;
+    } __attribute__((packed)) loaded_idtr;
+    struct gdtr_snapshot loaded_gdtr;
+    uint16_t loaded_tr = 0u;
+    uint64_t mailbox_address = (uint64_t)(uintptr_t)mailbox;
+    uint64_t trampoline_page = mailbox_address &
+        ~((uint64_t)PROS_AP_STARTUP_PAGE_BYTES - 1u);
+    uint32_t apic_id = (uint32_t)observed_apic_id;
+    int rc = PROS_AP_STARTUP_EINVAL;
+
+    __asm__ volatile ("pushfq; popq %0; cli"
+                      : "=r"(irq_flags) : : "memory");
+    if (!mailbox || observed_apic_id > UINT32_MAX ||
+        logical_id > UINT32_MAX || !boot_lapic_mmio ||
+        !boot_cpu_local_registry.count ||
+        logical_id >= boot_cpu_local_registry.count ||
+        mailbox->logical_id != (uint32_t)logical_id ||
+        mailbox->target_apic_id != apic_id)
+        goto failed;
+
+    rc = pros_ap_startup_mailbox_validate(
+        mailbox, mailbox_address, trampoline_page, &boot_cpu_runtime,
+        &boot_cpu_local_registry, boot_cpu_arch_states,
+        (uint64_t)(uintptr_t)kernel_ap_entry);
+    if (rc != PROS_AP_STARTUP_OK)
+        goto failed;
+
+    cpu = &boot_cpu_local_registry.cpus[(uint32_t)logical_id];
+    arch = pros_cpu_arch_state_for_cpu(
+        cpu, boot_cpu_arch_states, boot_cpu_local_registry.count);
+    if (!arch || cpu->is_bsp != 0u ||
+        __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u ||
+        (boot_lapic_mmio[0x20u / sizeof(uint32_t)] >> 24) != apic_id)
+        goto failed;
+
+    if (pros_ap_startup_mailbox_transition(
+            mailbox, PROS_AP_STARTUP_STATE_PREPARED,
+            PROS_AP_STARTUP_STATE_ENTERED) != PROS_AP_STARTUP_OK)
+        goto failed;
+
+    gdtr.limit = cpu->gdt_limit;
+    gdtr.base = cpu->gdt_base;
+    if (cpu_load_private_gdt_tss(&gdtr, cpu->tss_selector) != 0)
+        goto failed;
+
+    idtr.limit = cpu->idt_limit;
+    idtr.base = cpu->idt_base;
+    __asm__ volatile ("lidt %0" : : "m"(idtr) : "memory");
+
+    __asm__ volatile ("sgdt %0" : "=m"(loaded_gdtr));
+    __asm__ volatile ("sidt %0" : "=m"(loaded_idtr));
+    __asm__ volatile ("str %0" : "=r"(loaded_tr));
+    if (loaded_gdtr.limit != gdtr.limit ||
+        loaded_gdtr.base != gdtr.base ||
+        loaded_idtr.limit != idtr.limit ||
+        loaded_idtr.base != idtr.base ||
+        loaded_tr != cpu->tss_selector ||
+        pros_cpu_arch_validate(arch, cpu) != PROS_CPU_ARCH_OK)
+        goto failed;
+
+    if (pros_apic_lapic_initialize(
+            boot_lapic_mmio, boot_lapic_info.max_lvt_entry,
+            PROS_APIC_VECTOR_SPURIOUS, PROS_APIC_VECTOR_ERROR) !=
+        PROS_APIC_OK)
+        goto failed;
+
+    if (pros_ap_startup_mailbox_transition(
+            mailbox, PROS_AP_STARTUP_STATE_ENTERED,
+            PROS_AP_STARTUP_STATE_READY) != PROS_AP_STARTUP_OK)
+        goto failed;
+
+    /* AP remains offline and interrupts stay disabled pending later gates. */
+    __asm__ volatile ("" : : : "memory");
+    __asm__ volatile ("pushq %0; popfq"
+                      : : "r"(irq_flags) : "memory", "cc");
+    return;
+
+failed:
+    if (mailbox) {
+        uint32_t state = __atomic_load_n(&mailbox->state, __ATOMIC_ACQUIRE);
+        if (state == PROS_AP_STARTUP_STATE_PREPARED)
+            (void)pros_ap_startup_mailbox_transition(
+                mailbox, PROS_AP_STARTUP_STATE_PREPARED,
+                PROS_AP_STARTUP_STATE_FAILED);
+        else if (state == PROS_AP_STARTUP_STATE_ENTERED)
+            (void)pros_ap_startup_mailbox_transition(
+                mailbox, PROS_AP_STARTUP_STATE_ENTERED,
+                PROS_AP_STARTUP_STATE_FAILED);
+    }
+    if (boot_cpu_runtime.topology.count &&
+        logical_id < boot_cpu_runtime.topology.count)
+        (void)pros_cpu_runtime_mark_failed(
+            &boot_cpu_runtime, (uint32_t)logical_id);
+    __asm__ volatile ("pushq %0; popfq"
+                      : : "r"(irq_flags) : "memory", "cc");
 }
 
 /* Scheduler-facing RSP0 setter; preserve IF and update the live TSS in place. */
