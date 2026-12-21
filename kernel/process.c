@@ -330,10 +330,28 @@ int process_exit(struct pros_process *process, int32_t exit_code) {
 }
 static int process_wait_impl(struct pros_process *parent, uint64_t pid, int32_t *exit_code) {
     if (!process_is_active(parent) || !exit_code || pid == 0) return -1;
-    struct pros_process *child = process_lookup(pid);
-    if (!child || child->parent != parent) return -1;
-    if (child->state != PROS_PROCESS_ZOMBIE) return -2;
-    if (child->object.refcount != 1 || !thread_process_reapable(child)) return -3;
+
+    /*
+     * Keep the registry object alive for the complete wait/reap transaction.
+     * The registry owns one reference; this lookup owns the second. A third
+     * reference means another external owner still observes the child, so do
+     * not begin irreversible teardown.
+     */
+    struct pros_process *child = process_lookup_retain(pid);
+    if (!child) return -1;
+    if (child->parent != parent) {
+        (void)object_release(&child->object);
+        return -1;
+    }
+    if (child->state != PROS_PROCESS_ZOMBIE) {
+        (void)object_release(&child->object);
+        return -2;
+    }
+    if (__atomic_load_n(&child->object.refcount, __ATOMIC_ACQUIRE) != 2u ||
+        !thread_process_reapable(child)) {
+        (void)object_release(&child->object);
+        return -3;
+    }
     int32_t child_exit_code = child->exit_code;
 
     /*
@@ -348,9 +366,21 @@ static int process_wait_impl(struct pros_process *parent, uint64_t pid, int32_t 
      * thread records already detached; a retry is safe because the reap is
      * idempotent for a process with no remaining registered threads.
      */
-    if (thread_reap_process(child) != 0) return -4;
-    if (process_release_resources(child) != 0) return -5;
+    if (thread_reap_process(child) != 0) {
+        (void)object_release(&child->object);
+        return -4;
+    }
+    if (process_release_resources(child) != 0) {
+        (void)object_release(&child->object);
+        return -5;
+    }
+
     child->state = PROS_PROCESS_DEAD;
+    /* Drop the temporary wait reference; unregister consumes the registry ref. */
+    if (object_release(&child->object) != 0) {
+        child->state = PROS_PROCESS_ZOMBIE;
+        return -5;
+    }
     if (process_unregister(child) != 0) {
         /* Keep a fully reaped process visible if final unlinking fails. */
         child->state = PROS_PROCESS_ZOMBIE;
