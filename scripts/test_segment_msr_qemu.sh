@@ -29,7 +29,7 @@ CFLAGS=(
 )
 
 mkdir -p "$TEST_DIR/obj" "$TEST_DIR/isodir/boot/grub"
-gcc "${CFLAGS[@]}" -DPROS_X86_SEGMENT_MSR_QEMU_TEST \
+gcc "${CFLAGS[@]}" -DPROS_X86_SEGMENT_MSR_QEMU_TEST -DPROS_X86_SEGMENT_MSR_EXPECT_GP="$MSR_EXPECT_GP" \
     -c "$ROOT/kernel/kernel.c" -o "$TEST_DIR/obj/kernel-segment-msr-test.o"
 
 mapfile -t KERNEL_OBJECTS < "$OBJECT_LIST"
@@ -55,7 +55,7 @@ grub-mkrescue -o "$TEST_DIR/prosenjit-segment-msr.iso" \
     "$TEST_DIR/isodir" >/dev/null
 
 qemu-system-x86_64 \
-    -machine q35 -accel tcg -cpu qemu64 -m 512M -smp 1 \
+    -machine q35 -accel "$QEMU_ACCEL" -cpu qemu64 -m 512M -smp 1 \
     -boot order=d -cdrom "$TEST_DIR/prosenjit-segment-msr.iso" \
     -device qemu-xhci,id=usb \
     -drive if=none,id=usb_msc_test,file="$BUILD/usb-msc-test.img",format=raw \
