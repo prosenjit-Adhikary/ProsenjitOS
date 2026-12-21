@@ -66,7 +66,8 @@ static int phdr_table_ok(const struct elf64_ehdr *eh, uint64_t size)
 {
     uint64_t bytes;
     if (eh->phnum == 0 || eh->phnum > ELF_MAX_PHNUM ||
-        eh->phentsize != sizeof(struct elf64_phdr))
+        eh->phentsize != sizeof(struct elf64_phdr) ||
+        eh->phoff < eh->ehsize || (eh->phoff & 7ULL) != 0u)
         return 0;
     bytes = (uint64_t)eh->phnum * sizeof(struct elf64_phdr);
     return eh->phoff <= size && bytes <= size - eh->phoff;
