@@ -330,6 +330,35 @@ int pros_ap_startup_wait_for_entry(
     return PROS_AP_STARTUP_ESTATE;
 }
 
+/*
+ * Refuse to emit any startup IPI unless the complete runtime/topology and
+ * private descriptor contract still matches the published mailbox.
+ */
+int pros_ap_startup_issue_ipis_validated(
+    struct pros_ap_startup_mailbox *mailbox,
+    uint64_t mailbox_physical, uint64_t trampoline_page,
+    const struct pros_cpu_runtime *runtime,
+    struct pros_cpu_local_registry *local_registry,
+    struct pros_cpu_arch_state *arch_storage, uint64_t expected_entry,
+    pros_ap_startup_send_init_fn send_init,
+    pros_ap_startup_send_sipi_fn send_sipi,
+    pros_ap_startup_wait_us_fn wait_us, void *context)
+{
+    int rc;
+
+    if (!send_init || !send_sipi || !wait_us)
+        return PROS_AP_STARTUP_EINVAL;
+
+    rc = pros_ap_startup_mailbox_validate(
+        mailbox, mailbox_physical, trampoline_page, runtime,
+        local_registry, arch_storage, expected_entry);
+    if (rc != PROS_AP_STARTUP_OK)
+        return rc;
+
+    return pros_ap_startup_issue_ipis(
+        mailbox, trampoline_page, send_init, send_sipi, wait_us, context);
+}
+
 int pros_ap_startup_issue_ipis(
     struct pros_ap_startup_mailbox *mailbox, uint64_t trampoline_page,
     pros_ap_startup_send_init_fn send_init,
