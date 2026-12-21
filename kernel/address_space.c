@@ -472,10 +472,13 @@ int address_space_destroy(struct pros_address_space *space) {
     return 0;
 }
 
-int address_space_cpu_enter(struct pros_address_space *space,
-                             uint32_t logical_cpu_id) {
-    if (!space || logical_cpu_id >= 64u)
-        return -1;
+static int address_space_cpu_enter_for_cpu(
+    struct pros_address_space *space, uint32_t logical_cpu_id,
+    const struct pros_cpu_local *caller_cpu) {
+    if (!space || logical_cpu_id >= 64u || !caller_cpu ||
+        caller_cpu->logical_id != logical_cpu_id)
+        return -4;
+
     uint64_t irq_flags = pros_ticket_lock_acquire(&space->lock);
     if (!space->root) {
         pros_ticket_lock_release(&space->lock, irq_flags);
@@ -485,6 +488,12 @@ int address_space_cpu_enter(struct pros_address_space *space,
     __atomic_fetch_or(&space->active_cpu_mask, mask, __ATOMIC_RELEASE);
     pros_ticket_lock_release(&space->lock, irq_flags);
     return 0;
+}
+
+int address_space_cpu_enter(struct pros_address_space *space,
+                             uint32_t logical_cpu_id) {
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    return address_space_cpu_enter_for_cpu(space, logical_cpu_id, cpu);
 }
 
 static int address_space_cpu_leave_for_cpu(
@@ -784,15 +793,31 @@ int address_space_selftest(void) {
         return -5;
     }
 
-    /* Every active CPU bit must prevent page-table reclamation. */
-    struct pros_cpu_local simulated_cpu1 = { .logical_id = 1u };
-    struct pros_cpu_local simulated_cpu2 = { .logical_id = 2u };
-    if (address_space_cpu_enter(&space, 1u) != 0) {
+    /* Every active CPU bit must be published by that CPU's own identity. */
+    struct pros_cpu_local *residency_test_cpu = kernel_cpu_current_local();
+    if (!residency_test_cpu || residency_test_cpu->logical_id >= 64u) {
         address_space_destroy(&space);
         return -5;
     }
-    if (address_space_cpu_enter(&space, 2u) != 0) {
-        (void)address_space_cpu_leave_for_cpu(&space, 1u, &simulated_cpu1);
+    uint32_t simulated_cpu1_id = (residency_test_cpu->logical_id + 1u) % 64u;
+    uint32_t simulated_cpu2_id = (simulated_cpu1_id + 1u) % 64u;
+    struct pros_cpu_local simulated_cpu1 = {
+        .logical_id = simulated_cpu1_id
+    };
+    struct pros_cpu_local simulated_cpu2 = {
+        .logical_id = simulated_cpu2_id
+    };
+    if (address_space_cpu_enter(&space, simulated_cpu1_id) != -4 ||
+        __atomic_load_n(&space.active_cpu_mask, __ATOMIC_ACQUIRE) != 0u ||
+        address_space_cpu_enter_for_cpu(&space, simulated_cpu1_id,
+                                        &simulated_cpu1) != 0) {
+        address_space_destroy(&space);
+        return -5;
+    }
+    if (address_space_cpu_enter_for_cpu(&space, simulated_cpu2_id,
+                                        &simulated_cpu2) != 0) {
+        (void)address_space_cpu_leave_for_cpu(
+            &space, simulated_cpu1_id, &simulated_cpu1);
         address_space_destroy(&space);
         return -5;
     }
@@ -802,14 +827,18 @@ int address_space_selftest(void) {
                                       0) != -2 ||
         address_space_destroy(&space) != -3 ||
         address_space_can_destroy(&space) != -3 ||
-        address_space_cpu_leave(&space, 1u) != -4 ||
+        address_space_cpu_leave(&space, simulated_cpu1_id) != -4 ||
         (__atomic_load_n(&space.active_cpu_mask, __ATOMIC_ACQUIRE) &
-         (1ULL << 1)) == 0u ||
-        address_space_cpu_leave_for_cpu(&space, 1u, &simulated_cpu1) != 0 ||
+         (1ULL << simulated_cpu1_id)) == 0u ||
+        address_space_cpu_leave_for_cpu(
+            &space, simulated_cpu1_id, &simulated_cpu1) != 0 ||
         address_space_destroy(&space) != -3 ||
-        address_space_cpu_leave_for_cpu(&space, 2u, &simulated_cpu2) != 0) {
-        (void)address_space_cpu_leave_for_cpu(&space, 1u, &simulated_cpu1);
-        (void)address_space_cpu_leave_for_cpu(&space, 2u, &simulated_cpu2);
+        address_space_cpu_leave_for_cpu(
+            &space, simulated_cpu2_id, &simulated_cpu2) != 0) {
+        (void)address_space_cpu_leave_for_cpu(
+            &space, simulated_cpu1_id, &simulated_cpu1);
+        (void)address_space_cpu_leave_for_cpu(
+            &space, simulated_cpu2_id, &simulated_cpu2);
         address_space_destroy(&space);
         return -5;
     }
