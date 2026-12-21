@@ -9,7 +9,7 @@
 ;   RDI = mailbox linear address
 ;   RSI = observed xAPIC ID
 ;   RDX = logical CPU ID
-; If the C entry returns, this trampoline immediately parks the AP in HLT.
+; The non-returning C entry parks the AP after publishing READY or FAILED.
 
 BITS 16
 ORG 0
@@ -59,7 +59,6 @@ ap_trampoline_start:
 
     movzx ebx, ax
     shl ebx, 4
-    mov [trampoline_base], ebx
 
     ; Validate the small, assembly-consumed part of the handoff before
     ; dereferencing any target addresses.
@@ -261,8 +260,5 @@ ap_gdt_descriptor:
 ap_far_pointer:
     dd 0
     dw 0
-
-trampoline_base:
-    dd 0
 
 ap_trampoline_end:
