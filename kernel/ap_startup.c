@@ -44,17 +44,26 @@ int pros_ap_startup_mailbox_transition(
 int pros_ap_startup_mailbox_validate(
     const struct pros_ap_startup_mailbox *mailbox,
     uint64_t mailbox_physical, uint64_t trampoline_page,
-    const struct pros_cpu_runtime *runtime)
+    const struct pros_cpu_runtime *runtime,
+    struct pros_cpu_local_registry *local_registry,
+    struct pros_cpu_arch_state *arch_storage,
+    uint64_t expected_entry)
 {
     uint64_t expected_mailbox;
     uint64_t page_end;
+    struct pros_cpu_local *target_cpu;
+    struct pros_cpu_arch_state *target_arch;
 
-    if (!mailbox || !runtime)
+    if (!mailbox || !runtime || !local_registry || !arch_storage ||
+        expected_entry == 0u)
         return PROS_AP_STARTUP_EINVAL;
 
     if (runtime->topology.count == 0u ||
         runtime->topology.count > PROS_CPU_TOPOLOGY_MAX_CPUS ||
-        runtime->topology.bsp_index >= runtime->topology.count)
+        runtime->topology.bsp_index >= runtime->topology.count ||
+        local_registry->count != runtime->topology.count ||
+        local_registry->bsp_index != runtime->topology.bsp_index ||
+        pros_cpu_local_validate(local_registry) != PROS_CPU_LOCAL_OK)
         return PROS_AP_STARTUP_EFORMAT;
 
     if ((uintptr_t)mailbox & 63u)
@@ -102,6 +111,30 @@ int pros_ap_startup_mailbox_validate(
         runtime->topology.cpus[mailbox->logical_id].apic_id !=
             mailbox->target_apic_id ||
         mailbox->generation == 0u)
+        return PROS_AP_STARTUP_ERANGE;
+
+    target_cpu = pros_cpu_local_by_id(local_registry, mailbox->logical_id);
+    if (!target_cpu || target_cpu->is_bsp != 0u ||
+        __atomic_load_n(&target_cpu->online, __ATOMIC_ACQUIRE) != 0u ||
+        target_cpu->apic_id != mailbox->target_apic_id ||
+        target_cpu->bootstrap_stack_top != mailbox->stack_top ||
+        target_cpu->kernel_stack_top != mailbox->stack_top ||
+        target_cpu->gdt_base != mailbox->gdt_base ||
+        target_cpu->gdt_limit != mailbox->gdt_limit ||
+        target_cpu->tss_selector != mailbox->tss_selector ||
+        target_cpu->idt_base != mailbox->idt_base ||
+        target_cpu->idt_limit != mailbox->idt_limit ||
+        mailbox->entry != expected_entry)
+        return PROS_AP_STARTUP_EFORMAT;
+
+    target_arch = pros_cpu_arch_state_for_cpu(
+        target_cpu, arch_storage, local_registry->count);
+    if (!target_arch ||
+        pros_cpu_arch_validate(target_arch, target_cpu) != PROS_CPU_ARCH_OK)
+        return PROS_AP_STARTUP_EFORMAT;
+
+    if (pros_cpu_runtime_state(runtime, mailbox->logical_id) !=
+        PROS_CPU_STARTING)
         return PROS_AP_STARTUP_ERANGE;
 
     if (pros_cpu_runtime_state(runtime, mailbox->logical_id) !=
