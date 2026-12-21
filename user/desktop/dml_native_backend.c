@@ -1,4 +1,5 @@
 #include "dml_native_backend.h"
+#include "dml_session_control.h"
 
 #include <stddef.h>
 
@@ -6,10 +7,6 @@
 #define NATIVE_SLOT_RESERVED 1u
 #define NATIVE_SLOT_ACTIVE 2u
 #define NATIVE_STOP_POLL_LIMIT 128u
-#define NATIVE_CONTROL_MAGIC 0x444D4C43u
-#define NATIVE_CONTROL_VERSION 1u
-#define NATIVE_CONTROL_STOP 1u
-#define NATIVE_CONTROL_ACK 2u
 
 /*
  * The initial CPL3 stack is currently one 4-KiB page. Do not reserve the
@@ -630,8 +627,8 @@ static int native_stop(const struct pros_dml_manifest *manifest,
 
     if (!slot->stop_sent) {
         struct native_control_message stop_message = {
-            NATIVE_CONTROL_MAGIC, NATIVE_CONTROL_VERSION,
-            NATIVE_CONTROL_STOP, slot->runtime_handle
+            PROS_DML_SESSION_CONTROL_MAGIC, PROS_DML_SESSION_CONTROL_VERSION,
+            PROS_DML_SESSION_CONTROL_STOP, slot->runtime_handle
         };
         result = backend->invoke(PROS_DML_SYS_IPC_SEND,
             slot->control_send_handle,
@@ -670,9 +667,9 @@ static int native_stop(const struct pros_dml_manifest *manifest,
             }
             if (syscall_is_error(result) ||
                 result != sizeof(reply) || received != sizeof(reply) ||
-                reply.magic != NATIVE_CONTROL_MAGIC ||
-                reply.version != NATIVE_CONTROL_VERSION ||
-                reply.command != NATIVE_CONTROL_ACK ||
+                reply.magic != PROS_DML_SESSION_CONTROL_MAGIC ||
+                reply.version != PROS_DML_SESSION_CONTROL_VERSION ||
+                reply.command != PROS_DML_SESSION_CONTROL_ACK ||
                 reply.nonce != slot->runtime_handle) {
                 backend->last_syscall_error = (int64_t)result;
                 return PROS_DML_EBACKEND;
