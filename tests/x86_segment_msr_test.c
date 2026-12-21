@@ -35,6 +35,9 @@ int main(void)
     assert(pros_x86_segment_msr_read(0, PROS_X86_MSR_FS_BASE, &value) ==
            PROS_X86_SEGMENT_MSR_EUNSUPPORTED);
     assert(read_calls == 0u);
+    assert(pros_x86_segment_msr_read(2, PROS_X86_MSR_FS_BASE, &value) ==
+           PROS_X86_SEGMENT_MSR_EUNSUPPORTED);
+    assert(read_calls == 0u);
     assert(pros_x86_segment_msr_read(1, 0x10u, &value) ==
            PROS_X86_SEGMENT_MSR_EINVAL);
     assert(pros_x86_segment_msr_read(1, PROS_X86_MSR_FS_BASE, 0) ==
@@ -53,6 +56,9 @@ int main(void)
     assert(value == 0xA5A5A5A5A5A5A5A5ULL);
 
     assert(pros_x86_segment_msr_write(0, PROS_X86_MSR_GS_BASE, 0) ==
+           PROS_X86_SEGMENT_MSR_EUNSUPPORTED);
+    assert(write_calls == 0u);
+    assert(pros_x86_segment_msr_write(2, PROS_X86_MSR_GS_BASE, 0) ==
            PROS_X86_SEGMENT_MSR_EUNSUPPORTED);
     assert(write_calls == 0u);
     assert(pros_x86_segment_msr_write(1, 0x10u, 0) ==
