@@ -581,8 +581,12 @@ int address_space_selftest(void) {
     if (metadata_map_rc != PROS_ADDRESS_SPACE_MAP_ENOMEM ||
         !metadata_failure_injected ||
         !physical_page_is_user_mappable(metadata_probe)) {
-        physical_page_free(metadata_probe);
-        address_space_destroy(&space);
+        if (metadata_map_rc == 0) {
+            (void)address_space_destroy(&space);
+        } else {
+            physical_page_free(metadata_probe);
+            (void)address_space_destroy(&space);
+        }
         return -8;
     }
     physical_page_free(metadata_probe);
