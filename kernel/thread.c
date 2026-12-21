@@ -2138,6 +2138,38 @@ int thread_kernel_selftest(void) {
         !thread_is_queued(&probe) ||
         thread_remove_queued(&probe) != 0)
         return -67;
+
+    /*
+     * A saved CPL3 continuation is not a cooperative stack context. When the
+     * BSP scheduler is idle, a cooperative scheduling pass must rotate this
+     * candidate without claiming it or losing its queue-owned reference; the
+     * interrupt scheduler remains the only path allowed to restore its IRETQ
+     * frame. This exercises the real queue/dequeue/requeue path, not only a
+     * source-text contract.
+     */
+    struct pros_cpu_local *scheduler_cpu = kernel_cpu_current_local();
+    if (scheduler_cpu && scheduler_cpu->current_thread == 0u && !runq_head) {
+        if (probe.interrupt_frame != &probe.user_interrupt_frame_storage ||
+            probe.interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
+            probe.state != PROS_THREAD_READY ||
+            thread_enqueue(&probe) != 0)
+            return -70;
+        int cooperative_selected = thread_schedule();
+        int retained_for_iret = cooperative_selected != 0 &&
+            scheduler_cpu->current_thread == 0u &&
+            probe.state == PROS_THREAD_READY &&
+            probe.interrupt_frame == &probe.user_interrupt_frame_storage &&
+            probe.interrupt_frame_kind == PROS_INTERRUPT_FRAME_USER &&
+            thread_is_queued(&probe);
+        if (!retained_for_iret) {
+            if (thread_is_queued(&probe))
+                (void)thread_remove_queued(&probe);
+            return -71;
+        }
+        if (thread_remove_queued(&probe) != 0)
+            return -72;
+    }
+
     probe.owner_kind = PROS_THREAD_OWNER_KERNEL;
     probe.process = 0;
     probe.state = PROS_THREAD_BLOCKED;
