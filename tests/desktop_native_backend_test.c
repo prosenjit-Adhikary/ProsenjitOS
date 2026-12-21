@@ -551,6 +551,9 @@ int main(void)
                                        mock_verify_executable, &mock,
 
                                        mock_invoke, &mock) == PROS_DML_EINVAL, 10);
+    CHECK(pros_dml_native_backend_init(&backend, "/system/desk top", 0u,
+                                       mock_verify_executable, &mock,
+                                       mock_invoke, &mock) == PROS_DML_EINVAL, 10);
     CHECK(pros_dml_native_backend_init(&backend, "/..", 0u,
                                        mock_verify_executable, &mock,
 
