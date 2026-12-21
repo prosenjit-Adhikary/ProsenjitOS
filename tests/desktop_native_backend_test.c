@@ -596,6 +596,7 @@ int main(void)
     backend.package_root[17] = 'x'; /* Noncanonical bytes after the NUL. */
     CHECK(ops.start(&xfce, &handle, &backend) == PROS_DML_EINVAL &&
           mock.count == 0u, 10);
+    backend.package_root[17] = '\0'; /* Restore the deliberately corrupted padding. */
     CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 0u,
                                        mock_verify_executable, &mock,
                                        mock_invoke, &mock) == PROS_DML_OK, 10);
