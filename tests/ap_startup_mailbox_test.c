@@ -62,6 +62,26 @@ int main(void)
     mailbox_valid();
     CHECK(validate_mailbox(&mailbox, physical, page) ==
           PROS_AP_STARTUP_OK);
+    CHECK(pros_ap_startup_mailbox_transition(
+              &mailbox, PROS_AP_STARTUP_STATE_PREPARED,
+              PROS_AP_STARTUP_STATE_ENTERED) == PROS_AP_STARTUP_OK);
+    CHECK(pros_ap_startup_mailbox_transition(
+              &mailbox, PROS_AP_STARTUP_STATE_ENTERED,
+              PROS_AP_STARTUP_STATE_READY) == PROS_AP_STARTUP_OK);
+    CHECK(pros_ap_startup_mailbox_transition(
+              &mailbox, PROS_AP_STARTUP_STATE_ENTERED,
+              PROS_AP_STARTUP_STATE_READY) == PROS_AP_STARTUP_ESTATE);
+    CHECK(pros_ap_startup_mailbox_transition(
+              &mailbox, PROS_AP_STARTUP_STATE_READY,
+              PROS_AP_STARTUP_STATE_FAILED) == PROS_AP_STARTUP_EFORMAT);
+    mailbox_valid();
+    CHECK(pros_ap_startup_mailbox_transition(
+              &mailbox, PROS_AP_STARTUP_STATE_PREPARED,
+              PROS_AP_STARTUP_STATE_READY) == PROS_AP_STARTUP_EFORMAT);
+    CHECK(pros_ap_startup_mailbox_transition(
+              &mailbox, PROS_AP_STARTUP_STATE_PREPARED,
+              PROS_AP_STARTUP_STATE_FAILED) == PROS_AP_STARTUP_OK);
+    mailbox_valid();
 
     CHECK(validate_mailbox(0, physical, page) ==
           PROS_AP_STARTUP_EINVAL);
