@@ -266,3 +266,12 @@ The next prerequisite is a separately reviewed minimal freestanding userspace ex
 - QEMU confirmed the CPL3 IPC/EVENT test, public PROCESS_SPAWN V2 STOP/ACK exchange, PROCESS_WAIT/REAP path, and DML smoke child execution. The kernel reap worker observed child exit status zero and verified the child was absent from the process registry, object refcount was zero, address-space root was released, thread was DEAD/unowned, and kernel stack was released before cleaning up the VFS fixture.
 - The QEMU harness intentionally ends in its approved idle/halt continuation, so the runner reports QEMU timeout status 124 after all required milestones; the workflow validates those markers and succeeds.
 - Remaining Phase 3 gates: the real CPL3 DML application has not yet invoked the native DML backend itself as the parent-side session orchestrator (native backend remains mock-transport tested); authenticated production package trust-grant provisioning, multi-session isolation, suspend/resume, bounded service supervision, and independent review remain open. This checkpoint does not claim Phase 3 production completion or authorize merge.
+
+### 2026-12-21 — Native-backend QEMU failure and scheduler handoff follow-up
+
+- Exact tested predecessor 65b3545b9f9ee8bb2c3f5271288940bf116f47c5: Security Architecture run 50863706100 passed; Build/Boot run 50863706111 failed the QEMU ISO milestone.
+- QEMU serial output proved the embedded DML smoke ELF was admitted and staged through VFS PROCESS_SPAWN V2, but the bootstrap callback observed the queued DML child had not yet reached ZOMBIE/DEAD before the reaper handoff. QEMU timed out with exit status 124.
+- Root cause indicated by the trace: this smoke path has CPL3 timer preemption disabled, while the DML child was queued READY. The harness asserted child exit without explicitly scheduling the queued child.
+- Commit 13e5ae67016f2a99e32e44a3847d6710a86bac97 adds a bounded explicit scheduler handoff loop before that assertion, allowing queued work to run and return to the bootstrap continuation.
+- This correction is NOT yet QEMU-verified. No Actions workflow run was returned for commit 13e5ae6 at the time of this update. Do not claim the native backend CPL3 transaction passes until exact-head QEMU serial evidence confirms STOP/ACK, child exit, WAIT/reap, endpoint close, and resource cleanup.
+- Phase 3 remains incomplete. Native BIOS boot, authenticated production trust-grant provisioning, multi-session isolation, safe suspend/resume, bounded service supervision, and independent review remain open gates.
