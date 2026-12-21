@@ -573,6 +573,15 @@ int main(void)
     CHECK(topology_valid() == PROS_CPU_RUNTIME_OK);
     CHECK(pros_cpu_runtime_begin_start(&runtime, 1u) == PROS_CPU_RUNTIME_OK);
     mailbox_valid();
+    mailbox.target_apic_id = 3u;
+    CHECK(pros_ap_startup_fail(&mailbox, &runtime) ==
+          PROS_AP_STARTUP_EFORMAT);
+    CHECK(mailbox.state == PROS_AP_STARTUP_STATE_PREPARED);
+    CHECK(pros_cpu_runtime_state(&runtime, 1u) == PROS_CPU_STARTING);
+
+    CHECK(topology_valid() == PROS_CPU_RUNTIME_OK);
+    CHECK(pros_cpu_runtime_begin_start(&runtime, 1u) == PROS_CPU_RUNTIME_OK);
+    mailbox_valid();
     mailbox.state = PROS_AP_STARTUP_STATE_READY;
     CHECK(pros_ap_startup_fail(&mailbox, &runtime) == PROS_AP_STARTUP_ESTATE);
     CHECK(pros_cpu_runtime_state(&runtime, 1u) == PROS_CPU_STARTING);
