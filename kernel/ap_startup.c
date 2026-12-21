@@ -48,6 +48,15 @@ int pros_ap_startup_mailbox_prepare(
             PROS_AP_STARTUP_STATE_EMPTY)
         return PROS_AP_STARTUP_ESTATE;
 
+    /* Validate all bounded registry metadata before indexing either array. */
+    if (runtime->topology.count == 0u ||
+        runtime->topology.count > PROS_CPU_TOPOLOGY_MAX_CPUS ||
+        runtime->topology.bsp_index >= runtime->topology.count ||
+        local_registry->count != runtime->topology.count ||
+        local_registry->bsp_index != runtime->topology.bsp_index ||
+        pros_cpu_local_validate(local_registry) != PROS_CPU_LOCAL_OK)
+        return PROS_AP_STARTUP_EFORMAT;
+
     if (logical_id >= runtime->topology.count ||
         logical_id == runtime->topology.bsp_index ||
         runtime->topology.cpus[logical_id].is_bsp != 0u ||
