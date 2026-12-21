@@ -61,6 +61,13 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       native_build=true
       native_boot=true
       ;;
+    tests/ap_trampoline_page_test.c)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      ;;
     tests/cpu_features_test.c)
       kernel_build=true
       iso_build=true
