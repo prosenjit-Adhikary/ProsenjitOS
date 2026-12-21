@@ -512,6 +512,29 @@ int address_space_selftest(void) {
     if (address_space_create(&space) != 0)
         return -1;
 
+    /* Invalid mapper arguments must be distinguishable before allocation. */
+    uint64_t argument_probe = physical_page_alloc_user();
+    if (!argument_probe) {
+        address_space_destroy(&space);
+        return -10;
+    }
+    int null_space_rc = address_space_map_user_page_owned(
+        0, PROSENJIT_USER_TEST_VA, argument_probe, PROSENJIT_PAGE_NX);
+    int invalid_va_rc = address_space_map_user_page_owned(
+        &space, PROSENJIT_USER_TEST_VA + 1u, argument_probe,
+        PROSENJIT_PAGE_NX);
+    int invalid_flags_rc = address_space_map_user_page_owned(
+        &space, PROSENJIT_USER_TEST_VA + 0x5000ULL, argument_probe,
+        PROSENJIT_PAGE_WRITABLE);
+    if (null_space_rc != PROS_ADDRESS_SPACE_MAP_ESPACE ||
+        invalid_va_rc != PROS_ADDRESS_SPACE_MAP_EVA ||
+        invalid_flags_rc != PROS_ADDRESS_SPACE_MAP_EFLAGS) {
+        physical_page_free(argument_probe);
+        address_space_destroy(&space);
+        return -10;
+    }
+    physical_page_free(argument_probe);
+
     physical = physical_page_alloc_user();
     if (!physical) {
         address_space_destroy(&space);
