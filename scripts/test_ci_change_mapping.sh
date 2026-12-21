@@ -113,6 +113,9 @@ run_case scheduler-abi kernel/include/ipc.h \
 run_case qemu-timeout-policy scripts/test_qemu_boot_timeout.sh \
   qemu_policy_tests true kernel_build false iso_boot false
 
+run_case segment-msr-qemu-test scripts/test_segment_msr_qemu.sh \
+  kernel_build true iso_build true iso_boot true native_build false native_boot false
+
 run_case workflow-change .github/workflows/build.yml \
   ci_mapping_tests true qemu_policy_tests true kernel_build true desktop_tests true security_service_tests true timer_tests true fs_diag true iso_build true iso_boot true native_build true native_boot true
 

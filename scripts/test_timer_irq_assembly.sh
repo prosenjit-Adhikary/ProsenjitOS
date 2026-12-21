@@ -859,12 +859,38 @@ while IFS= read -r source; do
     fi
 done < <(find "$ROOT/boot" "$ROOT/kernel" -type f \( -name '*.asm' -o -name '*.s' -o -name '*.S' \) -print)
 
-# No direct FS/GS base MSR selector may be introduced before the coordinated
-# save/restore and entry/exit implementation is ready. Other MSRs (for example
-# IA32_APIC_BASE) remain permitted and are checked by their own contracts.
+# Segment-base MSR selectors are allowed only in the narrow audited C
+# accessor/constant header. No boot, scheduler, context-switch, or entry code
+# may access these registers until the complete segment ABI is implemented.
 if grep -ERiq --include='*.c' --include='*.h' --include='*.asm' --include='*.s' --include='*.S' \
+    --exclude='x86_segment_msr.c' --exclude='x86_segment_msr.h' \
     'IA32_(FS|GS|KERNEL_GS)_BASE|0x[cC]000010[012]' "$ROOT/boot" "$ROOT/kernel"; then
-    echo "direct FS/GS base MSR access is forbidden before the complete segment ABI is validated" >&2
+    echo "FS/GS base MSR selector escaped the audited segment accessor boundary" >&2
+    exit 1
+fi
+SEGMENT_MSR_C="$ROOT/kernel/x86_segment_msr.c"
+SEGMENT_MSR_H="$ROOT/kernel/include/x86_segment_msr.h"
+for invariant in \
+    'PROS_X86_MSR_FS_BASE' \
+    'PROS_X86_MSR_GS_BASE' \
+    'PROS_X86_MSR_KERNEL_GS_BASE'; do
+    grep -Fq "$invariant" "$SEGMENT_MSR_H" || {
+        echo "audited segment-MSR allowlist is incomplete: $invariant" >&2
+        exit 1
+    }
+done
+for invariant in \
+    'segment_msr_index_valid(index)' \
+    'segment_msr_value_canonical(value)' \
+    'pros_x86_rdmsr_safe(index, &result)' \
+    'pros_x86_wrmsr_safe(index, value)'; do
+    grep -Fq "$invariant" "$SEGMENT_MSR_C" || {
+        echo "audited segment-MSR accessor guard missing: $invariant" >&2
+        exit 1
+    }
+done
+if grep -Eiq '(^|[^[:alnum:]_])(asm|__asm__)([^[:alnum:]_]|$)' "$SEGMENT_MSR_C"; then
+    echo "segment-MSR policy wrapper must delegate privileged instructions to fault-contained assembly" >&2
     exit 1
 fi
 if ! grep -Fq 'No GS-base MSR is touched' "$ROOT/kernel/include/cpu_local.h"; then

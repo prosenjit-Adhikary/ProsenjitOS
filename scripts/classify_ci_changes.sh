@@ -220,6 +220,11 @@ while IFS= read -r path || [[ -n "$path" ]]; do
     scripts/test_qemu_boot_timeout.sh)
       qemu_policy_tests=true
       ;;
+    scripts/test_segment_msr_qemu.sh)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      ;;
   esac
 done < "$changed_paths_file"
 

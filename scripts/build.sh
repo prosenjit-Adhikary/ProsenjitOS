@@ -106,6 +106,13 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
 "$BUILD/gs_transition_policy_test"
 "$BUILD/user_segment_state_test"
 
+# Validate segment-MSR API guards, canonical-value checks, and fault results
+# using host stubs; this test never executes privileged RDMSR/WRMSR.
+gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/x86_segment_msr.c" "$ROOT/tests/x86_segment_msr_test.c" \
+    -o "$BUILD/x86_segment_msr_test"
+"$BUILD/x86_segment_msr_test"
+
 # Validate privilege selectors, canonical user RIP/RSP and safe user RFLAGS.
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
     "$ROOT/tests/user_iret_frame_test.c" \
@@ -208,6 +215,7 @@ gcc "${CFLAGS[@]}" -c "$ROOT/kernel/kernel.c" -o "$BUILD/obj/kernel.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/memory.c" -o "$BUILD/obj/memory.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/boot_protocol.c" -o "$BUILD/obj/boot_protocol.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_features.c" -o "$BUILD/obj/cpu_features.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/x86_segment_msr.c" -o "$BUILD/obj/x86_segment_msr.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_topology.c" -o "$BUILD/obj/cpu_topology.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_runtime.c" -o "$BUILD/obj/cpu_runtime.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_local.c" -o "$BUILD/obj/cpu_local.o"
@@ -290,6 +298,7 @@ KERNEL_OBJECTS=(
     "$BUILD/obj/memory.o"
     "$BUILD/obj/boot_protocol.o"
     "$BUILD/obj/cpu_features.o"
+    "$BUILD/obj/x86_segment_msr.o"
     "$BUILD/obj/cpu_topology.o"
     "$BUILD/obj/cpu_runtime.o"
     "$BUILD/obj/cpu_local.o"
