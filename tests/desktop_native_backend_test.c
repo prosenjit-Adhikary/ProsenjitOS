@@ -232,6 +232,7 @@ static struct pros_dml_manifest make_manifest(const char *id,
 int main(void)
 {
     struct pros_dml_native_backend backend = {0};
+    struct pros_dml_native_backend dirty_backend = {0};
     struct pros_dml_runtime_ops ops = pros_dml_native_backend_runtime_ops();
     struct pros_dml_manager manager;
     struct pros_dml_runtime runtime;
@@ -241,6 +242,13 @@ int main(void)
     struct pros_dml_manifest unsafe;
     const char *active = 0;
     uint64_t handle = 0u;
+
+    /* Nonzero, uninitialized ownership storage must never be overwritten. */
+    dirty_backend.slots[0].pid = 0xBADu;
+    CHECK(pros_dml_native_backend_init(&dirty_backend, "/system/desktops", 0u,
+                                       mock_verify_executable, &mock,
+                                       mock_invoke, &mock) == PROS_DML_EINVAL, 0);
+    CHECK(dirty_backend.slots[0].pid == 0xBADu, 0);
 
     /* Untrusted package metadata is rejected before any kernel syscall. */
     mock.deny_executable = 1u;
