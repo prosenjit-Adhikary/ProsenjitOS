@@ -833,14 +833,13 @@ while IFS= read -r source; do
         echo "partial SWAPGS is forbidden before the complete per-CPU GS ABI is validated: $source" >&2
         exit 1
     fi
-done < <(find "$ROOT/boot" "$ROOT/kernel" -type f \\( -name '*.asm' -o -name '*.s' -o -name '*.S' \\) -print)
+done < <(find "$ROOT/boot" "$ROOT/kernel" -type f \( -name '*.asm' -o -name '*.s' -o -name '*.S' \) -print)
 
 # No direct FS/GS base MSR selector may be introduced before the coordinated
 # save/restore and entry/exit implementation is ready. Other MSRs (for example
 # IA32_APIC_BASE) remain permitted and are checked by their own contracts.
-if grep -ERiq 'IA32_(FS|GS|KERNEL_GS)_BASE|0x[cC]000010[012]' \\
-    --include='*.c' --include='*.h' --include='*.asm' --include='*.s' --include='*.S' \\
-    "$ROOT/boot" "$ROOT/kernel"; then
+if grep -ERiq --include='*.c' --include='*.h' --include='*.asm' --include='*.s' --include='*.S' \
+    'IA32_(FS|GS|KERNEL_GS)_BASE|0x[cC]000010[012]' "$ROOT/boot" "$ROOT/kernel"; then
     echo "direct FS/GS base MSR access is forbidden before the complete segment ABI is validated" >&2
     exit 1
 fi
