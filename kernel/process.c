@@ -521,6 +521,20 @@ struct pros_process *process_current(void) {
     return process_current_local();
 }
 
+/*
+ * Retain the CPU's current process while holding the registry lock. The lock
+ * serializes this acquisition with process_unregister(), so the object cannot
+ * be reclaimed between reading current_process and incrementing its refcount.
+ */
+struct pros_process *process_current_retain(void) {
+    uint64_t irq_flags = pros_ticket_lock_acquire(&process_registry_lock);
+    struct pros_process *process = process_current_local();
+    if (process && object_retain(&process->object) != 0)
+        process = 0;
+    pros_ticket_lock_release(&process_registry_lock, irq_flags);
+    return process;
+}
+
 int process_selftest(void)
 {
     struct pros_process parent;
@@ -606,6 +620,14 @@ int process_selftest(void)
     if (process_set_current(&parent) != 0 ||
         process_current() != &parent)
         return -32;
+
+    /* Current-process retention must pin the object across concurrent reap. */
+    struct pros_process *retained_current = process_current_retain();
+    if (retained_current != &parent || parent.object.refcount != 2u ||
+        object_release(&retained_current->object) != 0 ||
+        parent.object.refcount != 1u)
+        return -36;
+
     if (process_set_current(0) != 0 || process_current() != 0)
         return -33;
 
