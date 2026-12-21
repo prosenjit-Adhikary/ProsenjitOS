@@ -49,7 +49,11 @@ int pros_dml_session_control_poll_with_transport(
     pros_dml_session_control_invoke_fn invoke,
     void *invoke_context);
 
-/* Native CPL3 wrapper using INT 0x80. */
+/*
+ * Native CPL3 wrapper using INT 0x80. When no STOP is queued it cooperatively
+ * invokes SCHED_YIELD before returning 0, so a polling event loop does not
+ * starve the parent that must deliver the control message.
+ */
 int pros_dml_session_control_poll(
     uint64_t control_receive_handle,
     uint64_t control_send_handle,
