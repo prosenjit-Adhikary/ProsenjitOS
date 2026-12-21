@@ -413,14 +413,16 @@ ipc_receive_retry: ;
                 return;
             }
 
+            uint8_t user_test_value = 0;
             if (!process ||
-                address_space_validate_user_range(&process->address_space,
-                                                  PROSENJIT_USER_TEST_VA, 1, 0) != 0) {
+                copy_from_user(&process->address_space, &user_test_value,
+                               PROSENJIT_USER_TEST_VA,
+                               sizeof(user_test_value)) != 0) {
                 registers[0] = PROSENJIT_SYSCALL_EBADF;
                 return;
             }
 
-            if (((volatile uint8_t *)(uintptr_t)PROSENJIT_USER_TEST_VA)[0] != 0x5A) {
+            if (user_test_value != 0x5A) {
                 registers[0] = PROSENJIT_SYSCALL_EPERM;
                 return;
             }
