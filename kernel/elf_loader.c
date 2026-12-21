@@ -247,6 +247,21 @@ int pros_elf_selftest(void)
 
     if (pros_elf_validate(image, data_off + 4) != PROS_ELF_OK) return -1;
 
+    /* NX is bit 63: permission computation must never narrow through int. */
+    if (segment_page_flags(&ph[0], ELF_TEST_CODE_VA) != 0u)
+        return -19;
+    ph[0].flags = PF_R;
+    if (segment_page_flags(&ph[0], ELF_TEST_CODE_VA) != PROSENJIT_PAGE_NX)
+        return -20;
+    ph[0].flags = PF_R | PF_W;
+    if (segment_page_flags(&ph[0], ELF_TEST_CODE_VA) !=
+        (PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX))
+        return -21;
+    if (segment_page_flags(&ph[0], ELF_TEST_CODE_VA + ELF_PAGE) !=
+        ELF_INVALID_PAGE_FLAGS)
+        return -22;
+    ph[0].flags = PF_R | PF_X;
+
     /* PT_LOAD page-congruence regression: p_align=1 does not waive the
      * mandatory p_vaddr/p_offset congruence modulo page size. */
     ph[0].align = 1;
