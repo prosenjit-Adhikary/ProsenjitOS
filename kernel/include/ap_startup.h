@@ -16,6 +16,7 @@
 #define PROS_AP_STARTUP_MAILBOX_BYTES 128u
 #define PROS_AP_STARTUP_PAGE_BYTES 4096u
 #define PROS_AP_STARTUP_LOW_MEMORY_LIMIT 0x100000u
+#define PROS_AP_STARTUP_IDENTITY_MAP_LIMIT 0x40000000u
 #define PROS_AP_STARTUP_XAPIC_ID_LIMIT 0xFFu
 #define PROS_AP_STARTUP_STATE_EMPTY 0u
 #define PROS_AP_STARTUP_STATE_PREPARED 1u
@@ -33,7 +34,8 @@
  *
  * All address fields are physical only where explicitly documented:
  *   cr3: physical page-table root; all other addresses are current long-mode
- *   linear addresses expected to be identity-mapped during AP transition.
+ *   linear addresses in the kernel's currently validated [1 MiB, 1 GiB)
+ *   identity map. A future higher-half transition requires a new ABI version.
  *
  * This is an ABI definition/validator only. It does not copy trampoline code,
  * send INIT/SIPI, execute the mailbox, or publish a CPU online.
@@ -77,6 +79,7 @@ _Static_assert(__builtin_offsetof(struct pros_ap_startup_mailbox, idt_base) == 8
 
 int pros_ap_startup_mailbox_validate(
     const struct pros_ap_startup_mailbox *mailbox,
-    uint64_t mailbox_physical, uint64_t trampoline_page);
+    uint64_t mailbox_physical, uint64_t trampoline_page,
+    const struct pros_cpu_topology *validated_topology);
 
 #endif
