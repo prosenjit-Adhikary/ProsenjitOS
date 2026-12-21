@@ -481,7 +481,7 @@ int main(void)
     unsafe.id[5] = 'x'; /* Hidden suffix after the NUL in the fixed-width ID. */
     CHECK(ops.start(&unsafe, &handle, &backend) == PROS_DML_EINVAL, 10);
     unsafe = xfce;
-    unsafe.entry_point[10] = 'x';
+    unsafe.entry_point[15] = 'x';
     CHECK(ops.start(&unsafe, &handle, &backend) == PROS_DML_EINVAL, 10);
     unsafe = xfce;
     unsafe.required_features = 0u;
