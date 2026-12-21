@@ -133,8 +133,8 @@ isr128:
     jmp .exit_to_kernel_hang
 
 ; Dedicated fixed-vector LAPIC timer entry. Its frame matches the
-; scheduler's pros_interrupt_frame ABI (GPRs, RIP, CS, RFLAGS), with the
-; synthetic vector/error pair preceding the GPR frame just like isr32.
+; scheduler's complete 64-bit IRETQ ABI (GPRs, RIP, CS, RFLAGS, RSP, SS),
+; with the synthetic vector/error pair preceding the GPR frame just like isr32.
 ; apic_interrupt_dispatch invokes the registered timer callback and sends
 ; the single LAPIC EOI before this path considers a context switch.
 isr_apic_timer:
