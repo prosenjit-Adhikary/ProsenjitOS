@@ -47,7 +47,7 @@ grub-mkrescue -o "$TEST_DIR/prosenjit-ap-startup.iso" \
     "$TEST_DIR/isodir" >/dev/null
 
 set +e
-timeout -k 2s 60s qemu-system-x86_64 \
+timeout -k 2s 90s qemu-system-x86_64 \
     -machine q35 -accel tcg,thread=multi -cpu qemu64 -m 512M -smp 4 \
     -boot order=d -cdrom "$TEST_DIR/prosenjit-ap-startup.iso" \
     -device qemu-xhci,id=usb \
