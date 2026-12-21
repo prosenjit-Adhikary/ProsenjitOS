@@ -853,4 +853,12 @@ if ! grep -Fq 'never executes RDMSR,' "$ROOT/kernel/include/user_segment_state.h
     exit 1
 fi
 
+# Keep the host-side paranoid GS policy oracle free of privileged operations.
+if grep -Eiq '\\b(rdmsr|wrmsr|swapgs)\\b' \
+    "$ROOT/kernel/include/gs_transition_policy.h" \
+    "$ROOT/tests/gs_transition_policy_test.c"; then
+    echo "GS transition policy host model must not execute privileged MSR/SWAPGS operations" >&2
+    exit 1
+fi
+
 echo "ProsenjitOS: partial FS/GS architectural switching remains fail-closed"
