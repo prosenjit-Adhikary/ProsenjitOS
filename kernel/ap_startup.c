@@ -311,7 +311,11 @@ int pros_ap_startup_issue_ipis(
 
     if (mailbox->magic != PROS_AP_STARTUP_MAILBOX_MAGIC ||
         mailbox->version != PROS_AP_STARTUP_MAILBOX_VERSION ||
-        mailbox->size != sizeof(*mailbox))
+        mailbox->size != sizeof(*mailbox) || mailbox->flags != 0u ||
+        mailbox->reserved0 != 0u || mailbox->reserved1 != 0u ||
+        mailbox->reserved2 != 0u || mailbox->reserved3[0] != 0u ||
+        mailbox->reserved3[1] != 0u || mailbox->reserved3[2] != 0u ||
+        mailbox->reserved3[3] != 0u)
         return PROS_AP_STARTUP_EFORMAT;
     state = __atomic_load_n(&mailbox->state, __ATOMIC_ACQUIRE);
     if (state != PROS_AP_STARTUP_STATE_PREPARED)
