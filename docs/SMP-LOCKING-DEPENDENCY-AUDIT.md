@@ -490,28 +490,34 @@ This design deliberately avoids changing Boot Protocol v1 reserved bytes or crea
 - The AP entry reads and decodes the executing AP's own LAPIC ID and version registers; it does not reuse the BSP's maximum-LVT value when configuring the AP-local controller.
 
 
-## Per-CPU GS-base and privilege-entry safety gate (2026-12-21)
+## Per-thread FS/GS state and privilege-entry safety gate (2026-12-21)
 
-A fresh audit of the current #790 head (5a32957edb8223f75d874ba0edfb090dd0e2b283) found that the kernel deliberately has no GS-base installation or SWAPGS path. This is an intentional safety boundary, not an incomplete pointer accessor that can be enabled by simply writing one MSR.
+A fresh audit of PR #790 head `e8a4fb1654d0ebbbfa93805e24be953c6be4e405` confirms that the first per-thread user segment-state storage layer is now present. It is deliberately not connected to architectural MSRs.
 
 ### Current implementation facts
 
-- struct pros_cpu_local contains a validated self pointer, but pros_cpu_arch_prepare() only prepares memory-resident GDT/TSS state. Its contract explicitly does not load GS_BASE.
-- BSP identity lookup currently reads the xAPIC ID register and validates it against the online CPU-local registry. It does not depend on GS.
-- The BSP boot entry installs the boot GDT/TSS and later activates TSS; the AP C-entry activates its private GDT/TSS/IDT. Neither path establishes a GS-base ABI.
-- kernel/idt.asm has distinct entry/return implementations for INT 0x80, legacy timer IRQ, LAPIC timer, NMI, generic exceptions, and generic LAPIC vectors. These paths have different stack-frame layouts; several call C before returning with IRETQ.
-- thread_context_switch saves the existing callee-saved CPU context only. struct pros_thread currently has no per-thread FS_BASE or user GS-base state. A GS implementation that ignores this would leak one thread's user segment state into another after a context switch.
-- NMI has a dedicated IST entry and currently does not rely on GS. Future NMI/MCE entry code must remain safe if it interrupts either side of a SWAPGS transition.
+- `struct pros_thread.user_segments` stores independent FS_BASE and user GS_BASE values immediately after `context`. Static assertions preserve the assembly-consumed saved-RSP offset (88) and pin the new field offset (112).
+- Thread initialization zeroes both bases. Process-thread and kernel-thread reap paths clear them before the object is released.
+- `pros_user_segment_state_set()` validates both values before mutation and rejects addresses above the lower-half canonical user maximum. Host regression tests cover boundaries, null input, and unchanged-on-failure behavior.
+- The assembly cooperative context switch still saves/restores only the callee-saved register set and RSP. The primary interrupt scheduler saves a separate `pros_interrupt_frame` and selects the next thread by returning a different IRETQ frame. Neither path currently saves or restores FS_BASE or GS_BASE.
+- `kernel/idt.asm` has distinct INT 0x80, legacy timer, LAPIC timer, NMI, exception, and generic LAPIC paths. The syscall and timer paths can return to CPL3; the generic exception path also returns with IRETQ. The dedicated NMI path uses IST1 and currently does not depend on GS.
+- The BSP boot path initializes GDT/TSS and enters CPL3 through `enter_user_mode`; neither BSP nor AP architecture setup writes IA32_GS_BASE or IA32_KERNEL_GS_BASE. Existing safe WRMSR helpers are scoped to IA32_APIC_BASE only.
+- CPU-local access currently uses the validated LAPIC identity path. `pros_cpu_arch_prepare()` explicitly does not load GS_BASE.
+- The user-segment validator is storage validation, not a complete architectural canonical-address check for arbitrary future LA57 systems; its current maximum is intentionally the lower 48-bit user range used by this kernel's present address-space contract.
 
-### Required ABI before any GS MSR write
+### PR #794 overlap reconciliation
 
-1. Define the kernel/user convention explicitly: while executing kernel code, GS_BASE identifies the current CPU-local record; while executing CPL3, GS_BASE is the user thread's GS base and KERNEL_GS_BASE holds the kernel CPU-local pointer. Preserve the user value; never expose a kernel CPU-local pointer through the user-visible GS base.
-2. Define per-thread FS_BASE and user GS-base save/restore semantics as part of scheduler context ownership. A context switch must not resume a different user thread with stale segment bases.
-3. Convert every CPL3-capable entry path to a reviewed common privilege-entry/exit contract. It must distinguish user-origin from kernel-origin frames using the correct frame layout, perform SWAPGS exactly once on each transition, and restore the user GS base before IRETQ. Cover INT 0x80, timer/APIC interrupts, exceptions, and every alternate return/trampoline path.
-4. Specify paranoid NMI/MCE handling for the SWAPGS window. A handler must not infer that GS is kernel-owned solely from CPL or from an ordinary entry stub's assumption; it must safely establish/restore the correct GS state even when the event lands immediately before or after SWAPGS.
-5. Keep the existing LAPIC-based CPU identity accessor as the fallback until the complete entry ABI is live and verified. Do not set GS_BASE or KERNEL_GS_BASE on BSP or AP as an isolated experiment while CPL3 execution remains available.
-6. Add host-testable state/ABI validation plus QEMU tests that exercise kernel-origin and user-origin entry/return, nested interrupts, NMI at both SWAPGS boundaries, context switches between threads with distinct user FS/GS bases, and AP-local identity. Assert that user mode never observes the kernel CPU-local base and that all failure paths leave the CPU offline.
+Fresh comparison against PR #794 head `4e8b862077462f4f5b2c1988858c6e7580ce6b60` confirms same-file overlap in `kernel/thread.c`, `kernel/include/thread.h`, `kernel/context_switch.asm`, and `kernel/idt.asm`. The inspected PR #794 hunks change the saved-RSP operand from 80 to 88, expand the IRETQ frame contract, add CPL3 thread launch and quarantine/IPC ownership logic, and adjust PIC EOI handling. They do not add FS_BASE/GS_BASE state, WRMSR, SWAPGS, or a GS entry convention. Therefore no whole-file cherry-pick or merge is safe; future integration must reconcile the exact current function/hunk versions, especially the changed IRETQ tail and thread layout.
+
+### Required coherent ABI before privileged segment switching
+
+1. Specify the kernel/user GS convention: kernel execution uses GS_BASE for the current CPU-local pointer; CPL3 execution uses the thread's user GS_BASE, while KERNEL_GS_BASE retains the kernel pointer. No user return may expose the kernel pointer.
+2. Define FS_BASE and user GS_BASE ownership across both cooperative stack switches and interrupt-frame scheduler switches. The selected thread's segment state must be installed before its first user instruction/IRETQ; outgoing user state must be captured before it is lost or modified.
+3. Define a common, frame-layout-aware privilege-entry/exit contract for INT 0x80, legacy IRQ, LAPIC IRQ, exceptions, and alternate exit/trampoline paths. Kernel-origin entries must not SWAPGS; user-origin entries must do so exactly once, with the inverse transition before IRETQ.
+4. Design paranoid NMI/MCE handling around the SWAPGS transition window. NMI cannot assume GS ownership solely from CPL or from an ordinary entry stub's state.
+5. Preserve LAPIC-based CPU identity until the entire GS contract and every entry/return path are active and tested. Do not add an isolated BSP/AP GS write or a standalone SWAPGS instruction.
+6. Add tests for two user threads with distinct FS/GS values, first CPL3 entry, syscall return, user-origin and kernel-origin timer/exception paths, nested interrupts, NMI immediately before/after each SWAPGS boundary, and proof that user mode never reads the kernel CPU-local pointer. Keep all APs offline on any failure.
 
 ### Decision
 
-No GS-base MSR writes, SWAPGS instructions, or AP-online changes are authorized by this audit checkpoint. The next implementation must begin with the per-thread FS/GS state and a unified entry/exit ABI design, then implement and test the assembly transition paths as one coherent change. A standalone GS_BASE setter or an AP-only GS installation would create a privilege-boundary and context-switch regression. Until these gates pass, retain LAPIC-based identity and keep AP interrupts, scheduling, and migration disabled.
+The storage layer is validated, but no architectural FS/GS switching is implemented. Do not add WRMSR/SWAPGS or enable AP interrupts, online publication, scheduling, or migration until the complete scheduler and privilege-entry ABI is implemented as one coherent, regression-tested change.
