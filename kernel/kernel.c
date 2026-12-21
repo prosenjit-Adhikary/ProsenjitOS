@@ -4670,14 +4670,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     struct pros_interrupt_frame *second_switch =
         thread_schedule_interrupt(&scheduler_worker_frame, PROS_INTERRUPT_FRAME_KERNEL);
     if (thread_current() != &init_thread ||
-        second_switch != &scheduler_init_frame ||
-        init_thread.interrupt_frame != &scheduler_init_frame ||
+        second_switch != &init_thread.kernel_interrupt_frame_storage ||
+        init_thread.interrupt_frame != &init_thread.kernel_interrupt_frame_storage ||
         init_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_KERNEL ||
         worker_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_KERNEL ||
         scheduler_init_frame.rax != 0x1111111111111111ULL ||
         scheduler_init_frame.rip !=
             (uint64_t)(uintptr_t)thread_start_trampoline ||
-        worker_thread.interrupt_frame != &scheduler_worker_frame ||
+        worker_thread.interrupt_frame != &worker_thread.kernel_interrupt_frame_storage ||
         kernel_cpu_get_kernel_stack() !=
             (uint64_t)(uintptr_t)init_thread.kernel_stack_base +
             init_thread.kernel_stack_size) {
@@ -4688,7 +4688,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     thread_schedule_release_outgoing();
     /* Retire the synthetic worker continuation before runtime scheduling. */
     if (thread_reset_unstarted_ready_frame(&worker_thread,
-                                           &scheduler_worker_frame) != 0) {
+                                           &worker_thread.kernel_interrupt_frame_storage) != 0) {
         serial_write("ProsenjitOS: ERROR synthetic scheduler frame retirement failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
