@@ -110,7 +110,7 @@ int process_unregister(struct pros_process *process) {
      */
     uint64_t irq_flags = pros_ticket_lock_acquire(&process_registry_lock);
     struct pros_cpu_local *cpu = kernel_cpu_current_local();
-    if (!process || !cpu) {
+    if (!process || !cpu || cpu->is_bsp != 1u) {
         pros_ticket_lock_release(&process_registry_lock, irq_flags);
         return -1;
     }
@@ -292,7 +292,7 @@ int process_exit(struct pros_process *process, int32_t exit_code) {
      */
     uint64_t irq_flags = pros_irq_save_disable();
     struct pros_cpu_local *cpu = kernel_cpu_current_local();
-    if (!cpu || !process_is_live(process) ||
+    if (!cpu || cpu->is_bsp != 1u || !process_is_live(process) ||
         process->state == PROS_PROCESS_DEAD ||
         process->state == PROS_PROCESS_ZOMBIE ||
         process_has_children(process)) {
@@ -390,6 +390,10 @@ static int process_wait_impl(struct pros_process *parent, uint64_t pid, int32_t 
     return 0;
 }
 int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) {
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    /* Process/thread registry teardown is still BSP-owned. */
+    if (!cpu || cpu->is_bsp != 1u)
+        return -1;
     uint64_t irq_flags = pros_irq_save_disable();
     int rc = process_wait_impl(parent, pid, exit_code);
     pros_irq_restore(irq_flags);
