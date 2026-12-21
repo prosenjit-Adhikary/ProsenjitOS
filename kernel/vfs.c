@@ -2689,6 +2689,21 @@ static int vfs_selftest_lookup(struct pros_vfs_vnode *parent, const char *name,
     *result = 0;
     if (!dir || !name)
         return PROS_VFS_EINVAL;
+    /*
+     * The DML backend integration fixture exposes a second trusted executable
+     * below /system without changing the existing root-level spawn/write
+     * fixtures used by the VFS regression matrix.
+     */
+    if (parent == &vfs_spawn_sched_root &&
+        name[0] == 's' && name[1] == 'y' && name[2] == 's' &&
+        name[3] == 't' && name[4] == 'e' && name[5] == 'm' &&
+        name[6] == '\0') {
+        if (!vfs_spawn_sched_system.initialized ||
+            vfs_vnode_get(&vfs_spawn_sched_system) != PROS_VFS_OK)
+            return PROS_VFS_EINVAL;
+        *result = &vfs_spawn_sched_system;
+        return PROS_VFS_OK;
+    }
     if (vfs_selftest_mount_probe_enabled &&
         parent->mount == vfs_selftest_mount_probe) {
         vfs_selftest_mount_probe_enabled = 0u;
@@ -3142,9 +3157,19 @@ static struct pros_vfs_mount vfs_spawn_sched_mount;
 static struct pros_vfs_vnode vfs_spawn_sched_root;
 static struct pros_vfs_vnode vfs_spawn_sched_file;
 static struct pros_vfs_vnode vfs_spawn_sched_write_file;
+static struct pros_vfs_vnode vfs_spawn_sched_system;
+static struct pros_vfs_vnode vfs_spawn_sched_desktops;
+static struct pros_vfs_vnode vfs_spawn_sched_smoke;
+static struct pros_vfs_vnode vfs_spawn_sched_bin;
+static struct pros_vfs_vnode vfs_spawn_sched_app;
 static struct vfs_selftest_node vfs_spawn_sched_root_data;
 static struct vfs_selftest_node vfs_spawn_sched_file_data;
 static struct vfs_selftest_node vfs_spawn_sched_write_file_data;
+static struct vfs_selftest_node vfs_spawn_sched_system_data;
+static struct vfs_selftest_node vfs_spawn_sched_desktops_data;
+static struct vfs_selftest_node vfs_spawn_sched_smoke_data;
+static struct vfs_selftest_node vfs_spawn_sched_bin_data;
+static struct vfs_selftest_node vfs_spawn_sched_app_data;
 static uint8_t vfs_spawn_sched_write_data[VFS_SPAWN_TEST_WRITE_CAPACITY];
 static struct pros_process *vfs_spawn_sched_parent;
 static struct pros_vfs_mount *vfs_spawn_sched_parent_old_mount;
@@ -3177,6 +3202,31 @@ int vfs_spawn_path_scheduler_test_cleanup(void)
             vfs_spawn_sched_thread_slots_before)
         return PROS_VFS_EBUSY;
 
+    if (vfs_spawn_sched_app.initialized) {
+        rc = vfs_vnode_put(&vfs_spawn_sched_app);
+        if (rc != PROS_VFS_OK)
+            return rc;
+    }
+    if (vfs_spawn_sched_bin.initialized) {
+        rc = vfs_vnode_put(&vfs_spawn_sched_bin);
+        if (rc != PROS_VFS_OK)
+            return rc;
+    }
+    if (vfs_spawn_sched_smoke.initialized) {
+        rc = vfs_vnode_put(&vfs_spawn_sched_smoke);
+        if (rc != PROS_VFS_OK)
+            return rc;
+    }
+    if (vfs_spawn_sched_desktops.initialized) {
+        rc = vfs_vnode_put(&vfs_spawn_sched_desktops);
+        if (rc != PROS_VFS_OK)
+            return rc;
+    }
+    if (vfs_spawn_sched_system.initialized) {
+        rc = vfs_vnode_put(&vfs_spawn_sched_system);
+        if (rc != PROS_VFS_OK)
+            return rc;
+    }
     if (vfs_spawn_sched_write_file.initialized) {
         rc = vfs_vnode_put(&vfs_spawn_sched_write_file);
         if (rc != PROS_VFS_OK)
@@ -3231,9 +3281,19 @@ int vfs_spawn_path_scheduler_test_cleanup(void)
     vfs_spawn_sched_root = (struct pros_vfs_vnode){0};
     vfs_spawn_sched_file = (struct pros_vfs_vnode){0};
     vfs_spawn_sched_write_file = (struct pros_vfs_vnode){0};
+    vfs_spawn_sched_system = (struct pros_vfs_vnode){0};
+    vfs_spawn_sched_desktops = (struct pros_vfs_vnode){0};
+    vfs_spawn_sched_smoke = (struct pros_vfs_vnode){0};
+    vfs_spawn_sched_bin = (struct pros_vfs_vnode){0};
+    vfs_spawn_sched_app = (struct pros_vfs_vnode){0};
     vfs_spawn_sched_root_data = (struct vfs_selftest_node){0};
     vfs_spawn_sched_file_data = (struct vfs_selftest_node){0};
     vfs_spawn_sched_write_file_data = (struct vfs_selftest_node){0};
+    vfs_spawn_sched_system_data = (struct vfs_selftest_node){0};
+    vfs_spawn_sched_desktops_data = (struct vfs_selftest_node){0};
+    vfs_spawn_sched_smoke_data = (struct vfs_selftest_node){0};
+    vfs_spawn_sched_bin_data = (struct vfs_selftest_node){0};
+    vfs_spawn_sched_app_data = (struct vfs_selftest_node){0};
     vfs_spawn_sched_parent = 0;
     vfs_spawn_sched_parent_old_mount = 0;
     vfs_spawn_sched_process_slots_before = 0u;
@@ -3274,9 +3334,19 @@ int vfs_spawn_path_scheduler_test_prepare(
     vfs_spawn_sched_root = (struct pros_vfs_vnode){0};
     vfs_spawn_sched_file = (struct pros_vfs_vnode){0};
     vfs_spawn_sched_write_file = (struct pros_vfs_vnode){0};
+    vfs_spawn_sched_system = (struct pros_vfs_vnode){0};
+    vfs_spawn_sched_desktops = (struct pros_vfs_vnode){0};
+    vfs_spawn_sched_smoke = (struct pros_vfs_vnode){0};
+    vfs_spawn_sched_bin = (struct pros_vfs_vnode){0};
+    vfs_spawn_sched_app = (struct pros_vfs_vnode){0};
     vfs_spawn_sched_root_data = (struct vfs_selftest_node){0};
     vfs_spawn_sched_file_data = (struct vfs_selftest_node){0};
     vfs_spawn_sched_write_file_data = (struct vfs_selftest_node){0};
+    vfs_spawn_sched_system_data = (struct vfs_selftest_node){0};
+    vfs_spawn_sched_desktops_data = (struct vfs_selftest_node){0};
+    vfs_spawn_sched_smoke_data = (struct vfs_selftest_node){0};
+    vfs_spawn_sched_bin_data = (struct vfs_selftest_node){0};
+    vfs_spawn_sched_app_data = (struct vfs_selftest_node){0};
     for (uint32_t i = 0u; i < VFS_SPAWN_TEST_WRITE_CAPACITY; ++i)
         vfs_spawn_sched_write_data[i] = 0u;
     vfs_spawn_test_write_failures = 1u;
@@ -3326,6 +3396,26 @@ int vfs_spawn_path_scheduler_test_prepare(
         "fd-write.bin", PROS_VFS_NODE_FILE, vfs_spawn_sched_write_data,
         0u, 0, 0, parent->fs_uid, parent->fs_gid, 0666u
     };
+    vfs_spawn_sched_system_data = (struct vfs_selftest_node){
+        "system", PROS_VFS_NODE_DIRECTORY, 0, 0,
+        &vfs_spawn_sched_desktops, 0, 0u, 0u, 0755u
+    };
+    vfs_spawn_sched_desktops_data = (struct vfs_selftest_node){
+        "desktops", PROS_VFS_NODE_DIRECTORY, 0, 0,
+        &vfs_spawn_sched_smoke, 0, 0u, 0u, 0755u
+    };
+    vfs_spawn_sched_smoke_data = (struct vfs_selftest_node){
+        "smoke", PROS_VFS_NODE_DIRECTORY, 0, 0,
+        &vfs_spawn_sched_bin, 0, 0u, 0u, 0755u
+    };
+    vfs_spawn_sched_bin_data = (struct vfs_selftest_node){
+        "bin", PROS_VFS_NODE_DIRECTORY, 0, 0,
+        &vfs_spawn_sched_app, 0, 0u, 0u, 0755u
+    };
+    vfs_spawn_sched_app_data = (struct vfs_selftest_node){
+        "app", PROS_VFS_NODE_FILE, image, (uint32_t)image_size,
+        0, 0, parent->fs_uid, parent->fs_gid, 0755u
+    };
 
     if (vfs_vnode_init(&vfs_spawn_sched_root, &vfs_spawn_sched_mount,
                        &vfs_spawn_sched_root, PROS_VFS_NODE_DIRECTORY,
@@ -3341,6 +3431,31 @@ int vfs_spawn_path_scheduler_test_prepare(
             &vfs_spawn_sched_root, PROS_VFS_NODE_FILE,
             &vfs_selftest_vnode_ops, &vfs_spawn_test_rw_file_ops,
             &vfs_spawn_sched_write_file_data, 0u) != PROS_VFS_OK ||
+        vfs_selftest_vnode_init_child(
+            &vfs_spawn_sched_system, &vfs_spawn_sched_mount,
+            &vfs_spawn_sched_root, PROS_VFS_NODE_DIRECTORY,
+            &vfs_selftest_vnode_ops, 0,
+            &vfs_spawn_sched_system_data, 0u) != PROS_VFS_OK ||
+        vfs_selftest_vnode_init_child(
+            &vfs_spawn_sched_desktops, &vfs_spawn_sched_mount,
+            &vfs_spawn_sched_system, PROS_VFS_NODE_DIRECTORY,
+            &vfs_selftest_vnode_ops, 0,
+            &vfs_spawn_sched_desktops_data, 0u) != PROS_VFS_OK ||
+        vfs_selftest_vnode_init_child(
+            &vfs_spawn_sched_smoke, &vfs_spawn_sched_mount,
+            &vfs_spawn_sched_desktops, PROS_VFS_NODE_DIRECTORY,
+            &vfs_selftest_vnode_ops, 0,
+            &vfs_spawn_sched_smoke_data, 0u) != PROS_VFS_OK ||
+        vfs_selftest_vnode_init_child(
+            &vfs_spawn_sched_bin, &vfs_spawn_sched_mount,
+            &vfs_spawn_sched_smoke, PROS_VFS_NODE_DIRECTORY,
+            &vfs_selftest_vnode_ops, 0,
+            &vfs_spawn_sched_bin_data, 0u) != PROS_VFS_OK ||
+        vfs_selftest_vnode_init_child(
+            &vfs_spawn_sched_app, &vfs_spawn_sched_mount,
+            &vfs_spawn_sched_bin, PROS_VFS_NODE_FILE,
+            &vfs_selftest_vnode_ops, &vfs_spawn_test_trusted_file_ops,
+            &vfs_spawn_sched_app_data, image_size) != PROS_VFS_OK ||
         vfs_mount_set_root(&vfs_spawn_sched_mount,
                            &vfs_spawn_sched_root) != PROS_VFS_OK) {
         rc = PROS_VFS_EIO;
