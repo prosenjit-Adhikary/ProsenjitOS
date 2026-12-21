@@ -10,6 +10,13 @@
 
 struct pros_owned_page;
 
+/* Detailed failures from the ownership-taking user-page mapper. */
+#define PROS_ADDRESS_SPACE_MAP_EINVAL   -1
+#define PROS_ADDRESS_SPACE_MAP_EPHYS    -2
+#define PROS_ADDRESS_SPACE_MAP_EALIAS   -3
+#define PROS_ADDRESS_SPACE_MAP_ENOMEM   -4
+#define PROS_ADDRESS_SPACE_MAP_EPT      -5
+
 struct pros_address_space {
     uint64_t *root;
     struct pros_owned_page *owned_pages;
