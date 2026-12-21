@@ -82,7 +82,8 @@ int main(void) {
         KERNEL_TEXT_START, KERNEL_TEXT_END),
         "user-half kernel RSP rejected");
     failures += expect(!pros_kernel_iret_frame_valid(
-        entry, 0x08u, 0x202u, stack_top, 0x23u),
+        entry, 0x08u, 0x202u, stack_top, 0x23u,
+        KERNEL_TEXT_START, KERNEL_TEXT_END),
         "user SS rejected for kernel frame");
 
     for (uint32_t i = 0; i < PROS_KERNEL_IRET_FRAME_QWORDS; ++i)
