@@ -206,7 +206,9 @@ int pros_ap_trampoline_page_select_boot_v1(
     uint32_t reserved_count = 0u;
     uint32_t map_count;
 
-    if (!view || !view->header || !view->mmap || !page_out)
+    if (!view || !view->header || !view->mmap || !page_out ||
+        view->header->modules_count > PROSENJIT_BOOT_V1_MAX_MODULES ||
+        (view->header->modules_count != 0u && !view->modules))
         return -1;
     map_count = view->header->mmap_count;
     if (map_count == 0u || map_count > PROS_AP_TRAMPOLINE_MAX_MAP_ENTRIES ||
