@@ -395,13 +395,13 @@ static void segment_msr_qemu_selftest(void)
         serial_hex64((uint64_t)(int64_t)rdmsr_fault_rc);
         serial_write("; output=");
         serial_hex64(sentinel);
-        serial_write("\\n");
+        serial_write("\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
     /* The matching WRMSR site must recover from the same reserved selector. */
     if (pros_x86_wrmsr_safe(0xC0000103u, 0u) == 0) {
-        serial_write("ProsenjitOS: ERROR segment-MSR WRMSR #GP recovery failed\\n");
+        serial_write("ProsenjitOS: ERROR segment-MSR WRMSR #GP recovery failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
