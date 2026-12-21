@@ -2,6 +2,7 @@
 
 static int manifest_validate(const struct pros_dml_manager *manager,
                              const struct pros_dml_manifest *manifest);
+static int bytes_zero(const uint8_t *value, uint32_t length);
 
 static int manager_valid(const struct pros_dml_manager *manager)
 {
@@ -32,7 +33,9 @@ static int manager_valid(const struct pros_dml_manager *manager)
                    entry->reserved[1] != 0u ||
                    entry->reserved[2] != 0u ||
                    entry->session_state !=
-                       (uint32_t)PROS_DML_SESSION_STOPPED) {
+                       (uint32_t)PROS_DML_SESSION_STOPPED ||
+                   !bytes_zero((const uint8_t *)&entry->manifest,
+                               (uint32_t)sizeof(entry->manifest))) {
             return 0;
         }
     }
