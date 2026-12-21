@@ -352,6 +352,37 @@ int thread_remove_queued(struct pros_thread *thread) {
     return 0;
 }
 
+uint32_t thread_process_remove_queued(struct pros_process *process)
+{
+    uint64_t irq_flags;
+    uint32_t removed = 0u;
+    struct pros_thread *thread;
+
+    if (!process)
+        return 0u;
+    irq_flags = thread_irq_save();
+    thread = runq_head;
+    while (thread) {
+        struct pros_thread *next = thread->next;
+        if (thread->process == process) {
+            if (thread->prev)
+                thread->prev->next = thread->next;
+            else
+                runq_head = thread->next;
+            if (thread->next)
+                thread->next->prev = thread->prev;
+            else
+                runq_tail = thread->prev;
+            thread->next = 0;
+            thread->prev = 0;
+            ++removed;
+        }
+        thread = next;
+    }
+    thread_irq_restore(irq_flags);
+    return removed;
+}
+
 static int thread_process_runnable(const struct pros_thread *thread) {
     if (!thread) return 0;
     if (thread->owner_kind == PROS_THREAD_OWNER_KERNEL)
