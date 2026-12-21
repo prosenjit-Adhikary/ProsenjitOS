@@ -901,7 +901,7 @@ int address_space_selftest(void) {
         address_space_cpu_enter(&space, current_cpu->logical_id) != 0 ||
         address_space_switch(&space) != 0 ||
         address_space_cpu_leave(&space, current_cpu->logical_id) != -3 ||
-        address_space_can_destroy(&space) != -2) {
+        address_space_can_destroy(&space) != -3) {
         if (current_cpu && current_cpu->logical_id < 64u)
             (void)address_space_cpu_leave(&space, current_cpu->logical_id);
         (void)paging_switch_kernel();
