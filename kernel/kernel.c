@@ -149,7 +149,6 @@ static struct pros_cpu_local_registry boot_cpu_local_registry;
 static uint64_t boot_cpu_local_alias_physical_base;
 static uint64_t boot_cpu_local_alias_page_count;
 static uint64_t boot_cpu_local_alias_object_offset;
-static uint8_t boot_cpu_local_alias_geometry_valid;
 /* Per-logical-CPU descriptor storage and private AP stacks. APs remain offline
  * until a later INIT/SIPI path installs this state on the target processor. */
 static struct pros_cpu_arch_state boot_cpu_arch_states[PROS_CPU_TOPOLOGY_MAX_CPUS]
@@ -1310,7 +1309,6 @@ static int kernel_cpu_local_alias_geometry_init(void)
     boot_cpu_local_alias_physical_base = physical_base;
     boot_cpu_local_alias_page_count = page_count;
     boot_cpu_local_alias_object_offset = object_offset;
-    boot_cpu_local_alias_geometry_valid = 1u;
     return PROS_CPU_LOCAL_ALIAS_OK;
 }
 
@@ -3629,7 +3627,6 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             serial_hex64(boot_cpu_local_alias_object_offset);
             serial_write("; mapping remains disabled\n");
         } else {
-            boot_cpu_local_alias_geometry_valid = 0u;
             serial_write("ProsenjitOS: CPU-local alias geometry rejected rc=");
             serial_hex64((uint64_t)(int64_t)alias_geometry_rc);
             serial_write("; GS alias remains disabled\n");
