@@ -39,6 +39,40 @@ int main(void) {
     failures += expect(PROS_KERNEL_IRET_FRAME_BYTES == 160u,
                        "complete five-qword IRETQ frame size");
 
+    failures += expect(pros_kernel_iret_frame_valid(
+        entry, 0x08u, 0x202u, stack_top, 0x10u),
+        "ordinary kernel interrupt frame");
+    failures += expect(pros_kernel_iret_frame_valid(
+        entry, 0x08u, 0x202u, stack_top, 0u),
+        "kernel frame with long-mode NULL SS");
+    failures += expect(!pros_kernel_iret_frame_valid(
+        0x1000u, 0x08u, 0x202u, stack_top, 0x10u),
+        "user-half kernel RIP rejected");
+    failures += expect(!pros_kernel_iret_frame_valid(
+        0x0000800000000000ULL, 0x08u, 0x202u, stack_top, 0x10u),
+        "noncanonical kernel RIP rejected");
+    failures += expect(!pros_kernel_iret_frame_valid(
+        entry, 0x1Bu, 0x202u, stack_top, 0x10u),
+        "user CS rejected for kernel frame");
+    failures += expect(!pros_kernel_iret_frame_valid(
+        entry, 0x08u, 0x200u, stack_top, 0x10u),
+        "kernel frame missing RFLAGS bit 1 rejected");
+    failures += expect(!pros_kernel_iret_frame_valid(
+        entry, 0x08u, 0x1202u, stack_top, 0x10u),
+        "kernel frame with IOPL rejected");
+    failures += expect(!pros_kernel_iret_frame_valid(
+        entry, 0x08u, 0x4202u, stack_top, 0x10u),
+        "kernel frame with NT rejected");
+    failures += expect(!pros_kernel_iret_frame_valid(
+        entry, 0x08u, 0x20202u, stack_top, 0x10u),
+        "kernel frame with VM rejected");
+    failures += expect(!pros_kernel_iret_frame_valid(
+        entry, 0x08u, 0x202u, 0x700000u, 0x10u),
+        "user-half kernel RSP rejected");
+    failures += expect(!pros_kernel_iret_frame_valid(
+        entry, 0x08u, 0x202u, stack_top, 0x23u),
+        "user SS rejected for kernel frame");
+
     for (uint32_t i = 0; i < PROS_KERNEL_IRET_FRAME_QWORDS; ++i)
         frame[i] = 0x5A5A5A5A5A5A5A5AULL;
     failures += expect(!pros_kernel_iret_frame_seed(
