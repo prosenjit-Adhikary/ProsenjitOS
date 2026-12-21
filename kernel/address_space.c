@@ -279,19 +279,28 @@ int address_space_unmap_user_page(struct pros_address_space *space,
     if (!(e & PROSENJIT_PAGE_PRESENT) || !(e & PROSENJIT_PAGE_USER))
         return -1;
     uint64_t physical = e & PAGE_MASK;
-    if (physical_address_out) *physical_address_out = physical;
+    int was_owned = 0;
     struct pros_owned_page **link = &space->owned_pages;
     while (*link) {
         if ((*link)->virtual_address == virtual_address) {
             struct pros_owned_page *owned = *link;
+            if (owned->physical_address != physical)
+                return -1;
             *link = owned->next;
             kfree(owned);
+            was_owned = 1;
             break;
         }
         link = &(*link)->next;
     }
+    if (physical_address_out)
+        *physical_address_out = physical;
     pt[PT_INDEX(virtual_address)] = 0;
     __asm__ volatile ("invlpg (%0)" : : "r"(virtual_address) : "memory");
+    /* If an owned mapping is discarded without returning its physical page,
+     * release it here rather than silently leaking the ownership transfer. */
+    if (was_owned && !physical_address_out)
+        physical_page_free(physical);
 
     /* Reclaim empty user page-table levels; otherwise repeated map/unmap
      * cycles would leak four KiB paging pages even though the leaf page
