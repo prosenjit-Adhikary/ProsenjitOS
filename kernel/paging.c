@@ -392,6 +392,7 @@ static void paging_unmap_page_impl(uint64_t virtual_address) {
 int paging_map_cpu_local_alias(uint64_t physical_page_base,
                                uint64_t page_count,
                                uint64_t object_offset,
+                               uint64_t object_address,
                                uint64_t object_size,
                                uint64_t bss_start,
                                uint64_t bss_end,
@@ -409,7 +410,11 @@ int paging_map_cpu_local_alias(uint64_t physical_page_base,
                          PROSENJIT_PAGE_SIZE ||
         page_count > (paging_physical_limit - physical_page_base) /
                          PROSENJIT_PAGE_SIZE ||
-        object_size == 0u ||
+        object_address < bss_start || object_address >= bss_end ||
+        object_size == 0u || object_size > bss_end - object_address ||
+        physical_page_base !=
+            (object_address & ~(PROSENJIT_PAGE_SIZE - 1u)) ||
+        object_offset != object_address - physical_page_base ||
         object_offset >= PROSENJIT_PAGE_SIZE ||
         page_count > UINT64_MAX / PROSENJIT_PAGE_SIZE)
         return -1;
