@@ -716,6 +716,35 @@ static int native_stop(const struct pros_dml_manifest *manifest,
     return PROS_DML_EBACKEND;
 }
 
+static int backend_storage_uninitialized(
+    const struct pros_dml_native_backend *backend)
+{
+    if (!backend || backend->magic != 0u ||
+        backend->force_stop_enabled != 0u ||
+        backend->reserved[0] != 0u || backend->reserved[1] != 0u ||
+        backend->reserved[2] != 0u || backend->next_runtime_handle != 0u ||
+        backend->last_syscall_error != 0 ||
+        backend->verify_executable || backend->verify_context ||
+        backend->invoke || backend->invoke_context)
+        return 0;
+    for (uint32_t i = 0u; i < sizeof(backend->package_root); ++i)
+        if (backend->package_root[i] != '\0')
+            return 0;
+    for (uint32_t i = 0u; i < PROS_DML_NATIVE_MAX_PROCESSES; ++i) {
+        const struct pros_dml_native_process_slot *slot = &backend->slots[i];
+        if (slot->runtime_handle != 0u || slot->pid != 0u ||
+            slot->cleanup_token != 0u || slot->control_send_handle != 0u ||
+            slot->control_receive_handle != 0u || slot->state != 0u ||
+            slot->stop_sent != 0u || slot->stop_acknowledged != 0u ||
+            slot->reserved != 0u)
+            return 0;
+        for (uint32_t j = 0u; j < sizeof(slot->desktop_id); ++j)
+            if (slot->desktop_id[j] != '\0')
+                return 0;
+    }
+    return 1;
+}
+
 int pros_dml_native_backend_init(
     struct pros_dml_native_backend *backend,
     const char *package_root,
@@ -744,6 +773,8 @@ int pros_dml_native_backend_init(
         for (uint32_t i = 0u; i < PROS_DML_NATIVE_MAX_PROCESSES; ++i)
             if (backend->slots[i].state == NATIVE_SLOT_ACTIVE)
                 return PROS_DML_ESTATE;
+    } else if (!backend_storage_uninitialized(backend)) {
+        return PROS_DML_EINVAL;
     }
 
     backend->magic = 0u;
