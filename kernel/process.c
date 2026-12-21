@@ -670,6 +670,21 @@ int process_selftest(void)
 
     if (process_create(&parent, &child, 1002u, PROS_SECURITY_LIMITED) != 0)
         return -4;
+
+    /* BSP-only lifecycle entry points must fail closed on an AP identity. */
+    uint32_t saved_is_bsp = cpu->is_bsp;
+    cpu->is_bsp = 0u;
+    int ap_exit_rejected = process_exit(&child, 99) != 0;
+    child.state = PROS_PROCESS_READY; /* Restore if a guard regresses. */
+    int ap_terminate_rejected = thread_terminate_process(&child) != 0;
+    int ap_reap_rejected = thread_reap_process(&child) != 0;
+    int ap_wait_rejected =
+        process_wait(&parent, child.pid, &exit_code) == -1;
+    cpu->is_bsp = saved_is_bsp;
+    if (!ap_exit_rejected || !ap_terminate_rejected ||
+        !ap_reap_rejected || !ap_wait_rejected ||
+        child.state != PROS_PROCESS_READY)
+        return -37;
     if (parent.uid != 0u || parent.gid != 0u ||
         child.uid != 1002u || child.gid != 1002u)
         return -30;
