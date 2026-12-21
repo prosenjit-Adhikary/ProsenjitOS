@@ -851,6 +851,7 @@ int address_space_selftest(void) {
     physical_page_free((uint64_t)(uintptr_t)alias_probe_table);
 
     if (alias_create_rc != 0 || alias_destroy_rc != 0 ||
+        kernel_root[CPU_LOCAL_ALIAS_PML4_INDEX] != alias_saved_entry ||
         (alias_copied_entry & PAGE_MASK) !=
             ((uint64_t)(uintptr_t)alias_probe_table & PAGE_MASK) ||
         (alias_copied_entry &
