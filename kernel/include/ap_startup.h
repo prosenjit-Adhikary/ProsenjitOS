@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include "cpu_runtime.h"
+#include "cpu_arch.h"
 
 #define PROS_AP_STARTUP_OK 0
 #define PROS_AP_STARTUP_EINVAL -1
@@ -86,6 +87,9 @@ int pros_ap_startup_mailbox_transition(
 int pros_ap_startup_mailbox_validate(
     const struct pros_ap_startup_mailbox *mailbox,
     uint64_t mailbox_physical, uint64_t trampoline_page,
-    const struct pros_cpu_runtime *runtime);
+    const struct pros_cpu_runtime *runtime,
+    struct pros_cpu_local_registry *local_registry,
+    struct pros_cpu_arch_state *arch_storage,
+    uint64_t expected_entry);
 
 #endif
