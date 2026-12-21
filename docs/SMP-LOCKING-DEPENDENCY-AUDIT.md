@@ -323,3 +323,14 @@ and validated.
 - Exact-head Build/Boot workflow [50730148365](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/50730148365): **PASS**. Kernel/artifact build, ProsenjitFS block-init diagnosis, exFAT formatter, ISO QEMU boot, reserved-LINT0 PM-timer scheduler-handoff QEMU, and Native BIOS QEMU all passed. The QEMU serial logs include `address-space deep isolation self-test passed` on the booted kernel.
 - Exact-head Security Architecture workflow [50730148335](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/50730148335): **PASS**.
 - These tests validate the exercised BSP/QEMU paths. They do not enable AP execution or prove multi-vCPU usercopy/teardown stress, remote TLB shootdown, AP startup, or physical-hardware behavior. Keep AP scheduling disabled and PR #790 Draft/unmerged.
+
+
+## AP online publication guard and exact-head validation (2026-12-21)
+
+- Source head: `a5d60a17e3587c6dc8c97487d56cb7ce66b08630`.
+- `pros_cpu_local_validate()` now rejects any non-BSP CPU record marked online unless private GDT/TSS architecture metadata and the page-aligned 4 KiB IDT metadata are present. BSP's existing early-boot exception is preserved because its current descriptor setup predates this registry validation path.
+- The regression test temporarily marks an unprepared AP online and verifies both full-registry validation and xAPIC current-CPU lookup fail closed without publishing an output pointer; it then restores the AP to offline and verifies the registry validates again.
+- Host test log confirms `cpu_topology_test: PASS`, `cpu_runtime_test: PASS`, and `cpu_local_test: PASS`.
+- Exact-head Build/Boot workflow [50730721030](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/50730721030): **PASS** — kernel build, ISO QEMU, reserved-LINT0 PM-timer scheduler handoff, and Native BIOS QEMU boot all passed.
+- Exact-head Security Architecture workflow [50730721039](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/50730721039): **PASS**.
+- This guard validates prepared metadata only; it does not prove LGDT/LIDT/LTR/GS-base hardware activation or a completed AP startup handshake. No AP startup, online publication, AP scheduling, or migration is enabled by this change. Keep AP scheduling disabled until the real AP entry/architecture activation path and multi-vCPU acceptance tests exist.
