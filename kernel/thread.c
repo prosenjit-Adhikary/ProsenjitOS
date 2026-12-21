@@ -1219,11 +1219,13 @@ static struct pros_interrupt_frame *thread_capture_interrupt_frame(
         return 0;
     }
 
-    uint64_t *dst = (uint64_t *)destination;
-    const uint64_t *src = (const uint64_t *)frame;
+    uint64_t *destination_words = (uint64_t *)destination;
+    const uint64_t *source = (const uint64_t *)frame;
     for (size_t i = 0; i < sizeof(*destination) / sizeof(uint64_t); ++i)
-        dst[i] = src[i];
-    return destination;
+        destination_words[i] = source[i];
+    if (frame_kind == PROS_INTERRUPT_FRAME_USER)
+        return &thread->user_interrupt_frame_storage;
+    return &thread->kernel_interrupt_frame_storage;
 }
 
 static int thread_interrupt_frame_valid(
