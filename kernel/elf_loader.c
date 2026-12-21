@@ -163,6 +163,11 @@ static int validate_load_segments(const uint8_t *image, uint64_t size,
         return PROS_ELF_EFORMAT;
     if (!canonical_user(eh->entry) || eh->entry < PROSENJIT_USER_CODE_VA)
         return PROS_ELF_EBOUNDS;
+    /* Bound attacker-controlled PT_LOAD BSS and sparse virtual spans. The
+     * loader walks every page in [start,end), so file-size checks alone do
+     * not prevent a tiny ELF from causing unbounded allocation/work. */
+    if (start == UINT64_MAX || end <= start || end - start > ELF_MAX_IMAGE)
+        return PROS_ELF_EBOUNDS;
     if (entry_out) *entry_out = eh->entry;
     if (image_start) *image_start = start;
     if (image_end) *image_end = end;
@@ -295,6 +300,16 @@ int pros_elf_selftest(void)
     }
     ph[0].filesz = 4;
     ph[0].memsz = 0x1000;
+
+    /* A tiny ELF cannot request an oversized BSS/virtual mapping span. */
+    ph[0].vaddr = PROSENJIT_USER_STACK_TOP + ELF_PAGE;
+    eh->entry = ph[0].vaddr;
+    ph[0].memsz = ELF_MAX_IMAGE + ELF_PAGE;
+    if (pros_elf_validate(image, data_off + 4) != PROS_ELF_EBOUNDS)
+        return -16;
+    ph[0].vaddr = ELF_TEST_CODE_VA;
+    eh->entry = ELF_TEST_CODE_VA;
+    ph[0].memsz = ELF_PAGE;
 
     /* Rollback isolation regression: an existing mapping must survive a
      * rejected load that targets the same PT_LOAD page. */
