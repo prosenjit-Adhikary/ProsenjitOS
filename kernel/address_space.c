@@ -141,6 +141,14 @@ static int address_space_map_user_page_impl(struct pros_address_space *space,
                                 uint64_t physical_address,
                                 uint64_t flags) {
     if (!space || !space->root || !user_va_valid(virtual_address)) return -1;
+    /*
+     * Usercopy pins currently protect the whole address space rather than
+     * individual pages. Keep that contract complete: while any copy is in
+     * flight, reject mapping mutations as well as unmap/destroy so page-table
+     * structure and the validated range remain stable for the copy window.
+     */
+    if (space->usercopy_pins != 0u)
+        return -3;
     if ((physical_address & 0xFFFULL) ||
         (physical_address & ~PAGE_MASK) != 0 ||
         physical_address == 0 ||
