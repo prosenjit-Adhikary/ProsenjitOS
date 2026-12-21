@@ -32,24 +32,24 @@ struct pros_cpu_context {
     uint64_t rflags;
 };
 
-/* Shared assembly prefix: 15 GPRs followed by the CPU IRET tail.
- * CPL0 tail: RIP, CS, RFLAGS (18 qwords total).
- * CPL3 tail: RIP, CS, RFLAGS, user RSP, user SS (20 qwords total).
- * Timer IRQ synthetic vector/error words are before this pointer, not in it.
+/* Shared assembly prefix: 15 GPRs followed by the complete 64-bit IRETQ
+ * tail. In 64-bit mode IRETQ always consumes RIP, CS, RFLAGS, RSP and SS,
+ * including same-CPL returns. Timer IRQ vector/error words precede this
+ * pointer and are not part of the saved thread frame.
  */
 struct pros_interrupt_frame {
     uint64_t rax, rbx, rcx, rdx, rsi, rdi, rbp;
     uint64_t r8, r9, r10, r11, r12, r13, r14, r15;
     uint64_t rip, cs, rflags;
-    uint64_t user_rsp, user_ss; /* valid only for PROS_INTERRUPT_FRAME_USER */
+    uint64_t user_rsp, user_ss; /* saved RSP/SS for both kernel and user returns */
 };
 
 _Static_assert(__builtin_offsetof(struct pros_interrupt_frame, rip) == 120,
                "interrupt GPR prefix ABI changed");
 _Static_assert(__builtin_offsetof(struct pros_interrupt_frame, user_rsp) == 144,
-               "CPL3 user RSP offset changed");
+               "64-bit IRETQ saved RSP offset changed");
 _Static_assert(sizeof(struct pros_interrupt_frame) == 160,
-               "maximum CPL3 interrupt frame must be 20 qwords");
+               "64-bit IRETQ frame must always be 20 qwords");
 
 struct pros_thread {
     uint64_t tid;
