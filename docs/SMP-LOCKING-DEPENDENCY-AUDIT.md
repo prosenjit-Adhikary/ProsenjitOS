@@ -486,3 +486,5 @@ This design deliberately avoids changing Boot Protocol v1 reserved bytes or crea
 - Only after those checks does it publish mailbox `ENTERED -> READY`. It does **not** publish the CPU online, mark runtime ONLINE, enable IF, start a scheduler, or return to normal work. The trampoline's post-call path halts the AP. Any failure attempts a fail-closed mailbox FAILED transition and STARTING->FAILED lifecycle transition.
 - The C entry is currently an uninvoked target: no BSP mailbox preparation/publication or INIT/SIPI send path calls it. It has not yet been executed on a secondary vCPU. Its privileged GDT/TSS/IDT and local-APIC operations therefore remain unvalidated on real AP hardware/QEMU.
 - This stage does not address cross-CPU scheduler/lifetime ownership, remote TLB shootdown, interrupt routing/affinity, AP stop/quiescence, or multi-vCPU stress. AP online publication, interrupts, scheduling and migration remain disabled.
+
+- The AP entry reads and decodes the executing AP's own LAPIC ID and version registers; it does not reuse the BSP's maximum-LVT value when configuring the AP-local controller.
