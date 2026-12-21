@@ -54,7 +54,7 @@ timeout -k 2s 40s qemu-system-x86_64 \
     -drive if=none,id=usb_msc_test,file="$BUILD/usb-msc-test.img",format=raw \
     -device usb-storage,bus=usb.0,drive=usb_msc_test \
     -display none -monitor none -serial "file:$TEST_DIR/serial.log" \
-    -no-reboot -no-shutdown -d guest_errors \
+    -no-reboot -no-shutdown -d int,guest_errors \
     -D "$TEST_DIR/qemu-debug.log"
 qemu_rc=$?
 set -e
