@@ -41,6 +41,7 @@ int address_space_map_user_page_owned(struct pros_address_space *space,
 int address_space_unmap_user_page(struct pros_address_space *space,
                                   uint64_t virtual_address,
                                   uint64_t *physical_address_out);
+int address_space_can_destroy(struct pros_address_space *space);
 int address_space_destroy(struct pros_address_space *space);
 int address_space_cpu_enter(struct pros_address_space *space,
                              uint32_t logical_cpu_id);
