@@ -184,7 +184,7 @@ for invariant in \
 done
 
 for invariant in \
-    'return frame->cs == 0x08u' \
+    'pros_kernel_iret_frame_valid(' \
     'pros_user_iret_frame_valid(' \
     'thread_interrupt_frame_valid(current_frame, frame_kind)' \
     'thread_interrupt_frame_valid(' \
