@@ -31,6 +31,11 @@ int address_space_map_user_page_owned(struct pros_address_space *space,
                                       uint64_t virtual_address,
                                       uint64_t physical_address,
                                       uint64_t flags);
+/*
+ * Unmapping an owned page transfers its physical page to physical_address_out.
+ * If physical_address_out is NULL, the owned physical page is freed here.
+ * Unowned mappings are never freed by this function.
+ */
 int address_space_unmap_user_page(struct pros_address_space *space,
                                   uint64_t virtual_address,
                                   uint64_t *physical_address_out);
