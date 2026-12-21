@@ -32,6 +32,8 @@ struct native_control_message {
     uint16_t command;
     uint64_t nonce;
 };
+_Static_assert(sizeof(struct native_control_message) == 16u,
+               "DML native STOP/ACK wire format must remain 16 bytes");
 
 static uint64_t native_int80(uint64_t number, uint64_t arg1,
                              uint64_t arg2, uint64_t arg3, uint64_t arg4,
