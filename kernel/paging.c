@@ -2,6 +2,9 @@
 #include "ticket_lock.h"
 #include "memory.h"
 #include "cpu_local_alias_policy.h"
+#define CPU_LOCAL_ALIAS_PML4_INDEX PROS_CPU_LOCAL_ALIAS_PML4_INDEX
+#define CPU_LOCAL_ALIAS_VIRTUAL_BASE PROS_CPU_LOCAL_ALIAS_VIRTUAL_BASE
+#define CPU_LOCAL_ALIAS_VIRTUAL_LIMIT PROS_CPU_LOCAL_ALIAS_VIRTUAL_LIMIT
 
 extern char __kernel_text_start[];
 extern char __kernel_text_end[];
