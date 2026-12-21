@@ -145,3 +145,15 @@
 - [ ] Authenticated package trust provisioning, multi-session isolation, safe suspend/resume, bounded service supervision, and independent review remain open.
 
 **Status:** The DML ELF's VFS-backed CPL3 launch and successful reap are now QEMU-verified at this exact head. This does not complete Phase 3 or close the native-backend integration and production trust gates.
+
+### 2026-12-21 — Native DML backend QEMU failure and scheduler correction
+
+- [x] Inspected exact-head Build/Boot run 50863706111 at predecessor 65b3545b9f9ee8bb2c3f5271288940bf116f47c5. Host DML tests and kernel build passed; QEMU ISO did not.
+- [x] QEMU serial log confirmed the embedded DML smoke ELF was admitted and staged through VFS PROCESS_SPAWN V2, then reported that the scheduler child had not exited before reaper handoff. QEMU ended with timeout status 124 and the required milestone was missing.
+- [x] Added a bounded explicit scheduler handoff before the child-exit assertion in commit 13e5ae67016f2a99e32e44a3847d6710a86bac97. This addresses the observed READY child not being scheduled while CPL3 timer preemption is disabled.
+- [x] Recorded the failure and unverified correction in DML-SESSION-RUNTIME-STATUS.md.
+- [ ] Exact-head CI/QEMU must verify this correction. No workflow run was returned for commit 13e5ae6 when checked; no native-backend runtime pass is claimed.
+- [ ] After QEMU passes, inspect serial markers for native backend IPC_CREATE, V2 spawn, STOP/ACK, wait/reap, endpoint close, and resource-baseline restoration.
+- [ ] Native BIOS boot, authenticated production package trust provisioning, multi-session isolation, safe suspend/resume, bounded service supervision, and independent review remain open.
+
+**Status:** Phase 3 remains incomplete. Keep PR #796 Draft/Open and unmerged.
