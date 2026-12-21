@@ -28,6 +28,8 @@ int paging_map_cpu_local_alias(uint64_t physical_page_base,
                                uint64_t bss_start,
                                uint64_t bss_end,
                                uint64_t *alias_address);
+/* Verify the complete alias mapping in an inherited process page-table root. */
+int paging_cpu_local_alias_validate_root(const uint64_t *root);
 /* Map device MMIO uncached in a reserved high-half virtual window. */
 int paging_map_mmio_region(uint64_t physical_address, uint64_t length,
                            uint64_t *virtual_address);
