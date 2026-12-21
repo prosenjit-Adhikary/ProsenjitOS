@@ -584,8 +584,12 @@ int pros_ap_startup_fail(
 
     if (runtime_state == PROS_CPU_FAILED)
         return PROS_AP_STARTUP_OK;
-    return pros_cpu_runtime_mark_failed(runtime, logical_id) ==
-        PROS_CPU_RUNTIME_OK ? PROS_AP_STARTUP_OK : PROS_AP_STARTUP_ESTATE;
+    if (pros_cpu_runtime_mark_failed(runtime, logical_id) ==
+        PROS_CPU_RUNTIME_OK)
+        return PROS_AP_STARTUP_OK;
+    /* Another fail path may have won the lifecycle CAS concurrently. */
+    return pros_cpu_runtime_state(runtime, logical_id) == PROS_CPU_FAILED ?
+        PROS_AP_STARTUP_OK : PROS_AP_STARTUP_ESTATE;
 }
 
 
@@ -604,6 +608,10 @@ int pros_ap_startup_start_validated(
 
     if (!runtime)
         return PROS_AP_STARTUP_EINVAL;
+    if (max_ready_polls == 0u || max_ready_polls > 1000u) {
+        (void)pros_ap_startup_fail(mailbox, runtime);
+        return PROS_AP_STARTUP_ERANGE;
+    }
 
     rc = pros_ap_startup_issue_ipis_validated(
         mailbox, mailbox_physical, trampoline_page, runtime,
