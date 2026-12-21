@@ -213,10 +213,13 @@ int address_space_map_user_page_owned(struct pros_address_space *space,
                                       uint64_t virtual_address,
                                       uint64_t physical_address,
                                       uint64_t flags) {
-    if (!space || !space->root || !user_va_valid(virtual_address) ||
-        (flags & ~(PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX)) != 0 ||
+    if (!space || !space->root)
+        return PROS_ADDRESS_SPACE_MAP_ESPACE;
+    if (!user_va_valid(virtual_address))
+        return PROS_ADDRESS_SPACE_MAP_EVA;
+    if ((flags & ~(PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX)) != 0 ||
         ((flags & PROSENJIT_PAGE_WRITABLE) && !(flags & PROSENJIT_PAGE_NX)))
-        return PROS_ADDRESS_SPACE_MAP_EINVAL;
+        return PROS_ADDRESS_SPACE_MAP_EFLAGS;
     if ((physical_address & 0xFFFULL) ||
         (physical_address & ~PAGE_MASK) != 0 ||
         physical_address == 0 ||
