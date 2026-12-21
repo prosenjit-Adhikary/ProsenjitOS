@@ -1,7 +1,7 @@
 ; ProsenjitOS xAPIC SIPI trampoline, version 1.
-; Flat binary copied to a firmware-validated 4 KiB SIPI page by a later step.
+; Flat binary embedded in the kernel and copied to a firmware-validated 4 KiB SIPI page.
 ; The 128-byte mailbox occupies page+0xC00; this image must remain <= 0xC00.
-; This artifact is deliberately NOT copied or executed by the current boot path.
+; Normal boot copies this artifact but does not send INIT/SIPI or execute it.
 ;
 ; Entry contract: AP starts in real mode with CS:IP = SIPI vector:0000.
 ; The BSP has already populated and release-published the v1 mailbox.
