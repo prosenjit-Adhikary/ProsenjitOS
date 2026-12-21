@@ -57,8 +57,12 @@ int pros_ap_startup_mailbox_prepare(
         pros_cpu_local_validate(local_registry) != PROS_CPU_LOCAL_OK)
         return PROS_AP_STARTUP_EFORMAT;
 
-    if (logical_id >= runtime->topology.count ||
-        logical_id == runtime->topology.bsp_index ||
+    if (logical_id >= runtime->topology.count)
+        return PROS_AP_STARTUP_ERANGE;
+    /* This also revalidates duplicate APIC IDs/UIDs and BSP identity. */
+    if (pros_cpu_runtime_state(runtime, logical_id) != PROS_CPU_DISCOVERED)
+        return PROS_AP_STARTUP_ESTATE;
+    if (logical_id == runtime->topology.bsp_index ||
         runtime->topology.cpus[logical_id].is_bsp != 0u ||
         runtime->topology.cpus[logical_id].x2apic != 0u ||
         runtime->topology.cpus[logical_id].apic_id >=
