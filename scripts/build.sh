@@ -49,7 +49,8 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" -I"$ROOT/kernel/include" \
 
 # Validate the versioned AP trampoline/mailbox handoff ABI without hardware.
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
-    "$ROOT/kernel/ap_startup.c" "$ROOT/tests/ap_startup_mailbox_test.c" \
+    "$ROOT/kernel/ap_startup.c" "$ROOT/kernel/cpu_topology.c" \
+    "$ROOT/kernel/cpu_runtime.c" "$ROOT/tests/ap_startup_mailbox_test.c" \
     -o "$BUILD/ap_startup_mailbox_test"
 "$BUILD/ap_startup_mailbox_test"
 
