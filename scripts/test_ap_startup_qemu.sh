@@ -48,7 +48,7 @@ grub-mkrescue -o "$TEST_DIR/prosenjit-ap-startup.iso" \
 
 set +e
 timeout -k 2s 40s qemu-system-x86_64 \
-    -machine q35,accel=tcg -cpu qemu64 -m 512M -smp 2 \
+    -machine q35 -accel tcg,thread=multi -cpu qemu64 -m 512M -smp 2 \
     -boot order=d -cdrom "$TEST_DIR/prosenjit-ap-startup.iso" \
     -device qemu-xhci,id=usb \
     -drive if=none,id=usb_msc_test,file="$BUILD/usb-msc-test.img",format=raw \
