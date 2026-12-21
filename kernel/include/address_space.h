@@ -22,7 +22,8 @@ struct pros_usercopy_pin {
  * User page-table mutations and queries are serialized by lock. The owning
  * process/address-space object must remain alive for the duration of every
  * API call. active_cpu_mask tracks CPU residency. Per-mapping pin counts
- * prevent unmap/destroy of pages participating in usercopy. Remote TLB shootdown is absent;
+ * prevent unmap/destroy of pages participating in usercopy. Remote TLB
+ * shootdown is absent;
  * remote mapping mutations fail closed and AP scheduling remains disabled.
  */
 struct pros_address_space {
@@ -61,7 +62,7 @@ int address_space_validate_user_range(const struct pros_address_space *space,
                                       uint64_t virtual_address,
                                       uint64_t size,
                                       int write_access);
-/* Pins the address space against unmap/destroy until the matching unpin. */
+/* Pins every mapped page in the range until the matching one-shot token unpin. */
 int address_space_usercopy_pin(const struct pros_address_space *space,
                                uint64_t virtual_address, uint64_t size,
                                int write_access,
