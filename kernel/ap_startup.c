@@ -276,3 +276,82 @@ int pros_ap_startup_mailbox_validate(
 
     return PROS_AP_STARTUP_OK;
 }
+
+/*
+ * xAPIC INIT/SIPI timing contract: hold INIT asserted for at least 10 ms,
+ * deassert it, wait 200 us before the first SIPI, then allow 200 us for the
+ * AP to enter the trampoline before considering a second SIPI. The second
+ * SIPI is suppressed as soon as the AP publishes ENTERED/READY.
+ */
+int pros_ap_startup_issue_ipis(
+    struct pros_ap_startup_mailbox *mailbox, uint64_t trampoline_page,
+    pros_ap_startup_send_init_fn send_init,
+    pros_ap_startup_send_sipi_fn send_sipi,
+    pros_ap_startup_wait_us_fn wait_us, void *context)
+{
+    uint32_t state;
+    uint32_t apic_id;
+    uint8_t vector;
+    int rc;
+
+    if (!mailbox || !send_init || !send_sipi || !wait_us)
+        return PROS_AP_STARTUP_EINVAL;
+    if ((trampoline_page & (PROS_AP_STARTUP_PAGE_BYTES - 1u)) != 0u ||
+        trampoline_page < 0x18000u ||
+        trampoline_page >= PROS_AP_STARTUP_LOW_MEMORY_LIMIT)
+        return PROS_AP_STARTUP_ERANGE;
+    vector = (uint8_t)(trampoline_page >> 12);
+    if (vector == 0u)
+        return PROS_AP_STARTUP_ERANGE;
+
+    if (mailbox->magic != PROS_AP_STARTUP_MAILBOX_MAGIC ||
+        mailbox->version != PROS_AP_STARTUP_MAILBOX_VERSION ||
+        mailbox->size != sizeof(*mailbox))
+        return PROS_AP_STARTUP_EFORMAT;
+    state = __atomic_load_n(&mailbox->state, __ATOMIC_ACQUIRE);
+    if (state != PROS_AP_STARTUP_STATE_PREPARED)
+        return PROS_AP_STARTUP_ESTATE;
+    apic_id = mailbox->target_apic_id;
+    if (apic_id >= PROS_AP_STARTUP_XAPIC_ID_LIMIT ||
+        mailbox->generation == 0u ||
+        mailbox->logical_id == 0u)
+        return PROS_AP_STARTUP_ERANGE;
+
+    rc = send_init(context, apic_id, 1u);
+    if (rc != 0)
+        return PROS_AP_STARTUP_ESTATE;
+    rc = wait_us(context, 10000u);
+    if (rc != 0)
+        return PROS_AP_STARTUP_ESTATE;
+    rc = send_init(context, apic_id, 0u);
+    if (rc != 0)
+        return PROS_AP_STARTUP_ESTATE;
+    rc = wait_us(context, 200u);
+    if (rc != 0)
+        return PROS_AP_STARTUP_ESTATE;
+
+    state = __atomic_load_n(&mailbox->state, __ATOMIC_ACQUIRE);
+    if (state != PROS_AP_STARTUP_STATE_PREPARED)
+        return state == PROS_AP_STARTUP_STATE_ENTERED ||
+               state == PROS_AP_STARTUP_STATE_READY ?
+               PROS_AP_STARTUP_OK : PROS_AP_STARTUP_ESTATE;
+
+    rc = send_sipi(context, apic_id, vector);
+    if (rc != 0)
+        return PROS_AP_STARTUP_ESTATE;
+    rc = wait_us(context, 200u);
+    if (rc != 0)
+        return PROS_AP_STARTUP_ESTATE;
+
+    state = __atomic_load_n(&mailbox->state, __ATOMIC_ACQUIRE);
+    if (state == PROS_AP_STARTUP_STATE_ENTERED ||
+        state == PROS_AP_STARTUP_STATE_READY)
+        return PROS_AP_STARTUP_OK;
+    if (state != PROS_AP_STARTUP_STATE_PREPARED)
+        return PROS_AP_STARTUP_ESTATE;
+
+    rc = send_sipi(context, apic_id, vector);
+    if (rc != 0)
+        return PROS_AP_STARTUP_ESTATE;
+    return PROS_AP_STARTUP_OK;
+}
