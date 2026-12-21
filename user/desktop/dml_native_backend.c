@@ -206,17 +206,15 @@ static int backend_valid(const struct pros_dml_native_backend *backend)
         }
         if (slot->state != NATIVE_SLOT_ACTIVE ||
             slot->runtime_handle == 0u ||
+            slot->runtime_handle >= backend->next_runtime_handle ||
             slot->stop_sent > 1u || slot->stop_acknowledged > 1u ||
             slot->reserved != 0u ||
             (slot->stop_acknowledged != 0u && slot->stop_sent == 0u) ||
             (slot->control_send_handle != 0u &&
              slot->control_send_handle == slot->control_receive_handle) ||
-            !fixed_string_length(slot->desktop_id, sizeof(slot->desktop_id),
-                                 &id_length))
+            !identifier_valid(slot->desktop_id, sizeof(slot->desktop_id),
+                              &id_length))
             return 0;
-        for (uint32_t j = id_length + 1u; j < sizeof(slot->desktop_id); ++j)
-            if (slot->desktop_id[j] != '\0')
-                return 0;
         if (slot->pid != 0u &&
             (slot->control_send_handle == 0u ||
              slot->control_receive_handle == 0u))
@@ -225,10 +223,21 @@ static int backend_valid(const struct pros_dml_native_backend *backend)
             slot->control_send_handle == 0u &&
             slot->control_receive_handle == 0u)
             return 0;
-        for (uint32_t j = 0u; j < i; ++j)
-            if (backend->slots[j].state == NATIVE_SLOT_ACTIVE &&
-                backend->slots[j].runtime_handle == slot->runtime_handle)
+        for (uint32_t j = 0u; j < i; ++j) {
+            const struct pros_dml_native_process_slot *previous =
+                &backend->slots[j];
+            if (previous->state != NATIVE_SLOT_ACTIVE)
+                continue;
+            if (previous->runtime_handle == slot->runtime_handle ||
+                (slot->pid != 0u && previous->pid == slot->pid) ||
+                (slot->control_send_handle != 0u &&
+                 (slot->control_send_handle == previous->control_send_handle ||
+                  slot->control_send_handle == previous->control_receive_handle)) ||
+                (slot->control_receive_handle != 0u &&
+                 (slot->control_receive_handle == previous->control_send_handle ||
+                  slot->control_receive_handle == previous->control_receive_handle)))
                 return 0;
+        }
     }
     return 1;
 }
