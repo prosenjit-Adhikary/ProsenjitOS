@@ -15,6 +15,52 @@ static struct pros_cpu_arch_state arch_storage[PROS_CPU_TOPOLOGY_MAX_CPUS]
     __attribute__((aligned(64)));
 static uint64_t expected_entry = 0x200000u;
 
+struct startup_trace {
+    struct pros_ap_startup_mailbox *mailbox;
+    uint32_t init_values[2];
+    uint32_t init_count;
+    uint32_t sipi_vectors[2];
+    uint32_t sipi_count;
+    uint32_t waits[3];
+    uint32_t wait_count;
+    uint8_t enter_on_first_sipi_wait;
+    uint8_t fail_wait;
+};
+
+static int trace_send_init(void *opaque, uint32_t apic_id, uint8_t asserted)
+{
+    struct startup_trace *trace = opaque;
+    if (!trace || apic_id != 2u || asserted > 1u ||
+        trace->init_count >= 2u)
+        return -1;
+    trace->init_values[trace->init_count++] = asserted;
+    return 0;
+}
+
+static int trace_send_sipi(void *opaque, uint32_t apic_id, uint8_t vector)
+{
+    struct startup_trace *trace = opaque;
+    if (!trace || apic_id != 2u || vector != 0x18u ||
+        trace->sipi_count >= 2u)
+        return -1;
+    trace->sipi_vectors[trace->sipi_count++] = vector;
+    return 0;
+}
+
+static int trace_wait(void *opaque, uint32_t microseconds)
+{
+    struct startup_trace *trace = opaque;
+    if (!trace || trace->wait_count >= 3u)
+        return -1;
+    trace->waits[trace->wait_count++] = microseconds;
+    if (trace->fail_wait)
+        return -1;
+    if (trace->enter_on_first_sipi_wait && trace->wait_count == 3u)
+        __atomic_store_n(&trace->mailbox->state,
+                         PROS_AP_STARTUP_STATE_ENTERED, __ATOMIC_RELEASE);
+    return 0;
+}
+
 static int validate_mailbox(const struct pros_ap_startup_mailbox *candidate,
                             uint64_t physical, uint64_t page)
 {
@@ -253,6 +299,51 @@ int main(void)
     mailbox.reserved3[3] = 1u;
     CHECK(validate_mailbox(&mailbox, physical, page) ==
           PROS_AP_STARTUP_EFORMAT);
+
+    /* The complete INIT/deassert/SIPI timing sequence is host-testable. */
+    {
+        struct startup_trace trace = {0};
+        mailbox_valid();
+        trace.mailbox = &mailbox;
+        CHECK(pros_ap_startup_issue_ipis(&mailbox, page,
+                  trace_send_init, trace_send_sipi, trace_wait, &trace) ==
+              PROS_AP_STARTUP_OK);
+        CHECK(trace.init_count == 2u &&
+              trace.init_values[0] == 1u && trace.init_values[1] == 0u);
+        CHECK(trace.wait_count == 3u &&
+              trace.waits[0] == 10000u &&
+              trace.waits[1] == 200u && trace.waits[2] == 200u);
+        CHECK(trace.sipi_count == 2u &&
+              trace.sipi_vectors[0] == 0x18u &&
+              trace.sipi_vectors[1] == 0x18u);
+
+        memset(&trace, 0, sizeof(trace));
+        mailbox_valid();
+        trace.mailbox = &mailbox;
+        trace.enter_on_first_sipi_wait = 1u;
+        CHECK(pros_ap_startup_issue_ipis(&mailbox, page,
+                  trace_send_init, trace_send_sipi, trace_wait, &trace) ==
+              PROS_AP_STARTUP_OK);
+        CHECK(trace.sipi_count == 1u &&
+              mailbox.state == PROS_AP_STARTUP_STATE_ENTERED);
+
+        memset(&trace, 0, sizeof(trace));
+        mailbox_valid();
+        trace.mailbox = &mailbox;
+        trace.fail_wait = 1u;
+        CHECK(pros_ap_startup_issue_ipis(&mailbox, page,
+                  trace_send_init, trace_send_sipi, trace_wait, &trace) ==
+              PROS_AP_STARTUP_ESTATE);
+        CHECK(trace.init_count == 1u && trace.sipi_count == 0u);
+
+        mailbox_valid();
+        CHECK(pros_ap_startup_issue_ipis(&mailbox, page + 1u,
+                  trace_send_init, trace_send_sipi, trace_wait, &trace) ==
+              PROS_AP_STARTUP_ERANGE);
+        CHECK(pros_ap_startup_issue_ipis(&mailbox, page,
+                  0, trace_send_sipi, trace_wait, &trace) ==
+              PROS_AP_STARTUP_EINVAL);
+    }
 
     /* BSP-side preparation must validate before publishing PREPARED. */
     CHECK(topology_valid() == PROS_CPU_RUNTIME_OK);
