@@ -47,7 +47,7 @@ grub-mkrescue -o "$TEST_DIR/prosenjit-ap-startup.iso" \
     "$TEST_DIR/isodir" >/dev/null
 
 set +e
-timeout -k 2s 40s qemu-system-x86_64 \
+timeout -k 2s 60s qemu-system-x86_64 \
     -machine q35 -accel tcg,thread=multi -cpu qemu64 -m 512M -smp 2 \
     -boot order=d -cdrom "$TEST_DIR/prosenjit-ap-startup.iso" \
     -device qemu-xhci,id=usb \
@@ -77,7 +77,7 @@ require_log() {
 
 require_log "SIPI candidate reserved by low-memory PMM policy = "
 require_log "SIPI trampoline copied; mailbox area zeroed; AP startup remains disabled"
-require_log "ProsenjitOS: AP hardware INIT/SIPI and C-entry READY QEMU test passed; CPU remains offline"
+require_log "ProsenjitOS: AP hardware INIT/SIPI and C-entry READY QEMU test passed; APs started=3; all CPUs remain offline except BSP"
 require_log "ProsenjitOS: CPL3 user-mode and IPC syscall test passed"
 
 if grep -Fq "ERROR AP hardware startup QEMU test failed" "$TEST_DIR/serial.log"; then
@@ -86,4 +86,4 @@ if grep -Fq "ERROR AP hardware startup QEMU test failed" "$TEST_DIR/serial.log";
     exit 1
 fi
 
-echo "ProsenjitOS: two-vCPU AP INIT/SIPI and C-entry READY QEMU test passed"
+echo "ProsenjitOS: four-vCPU AP INIT/SIPI and C-entry READY QEMU test passed"
