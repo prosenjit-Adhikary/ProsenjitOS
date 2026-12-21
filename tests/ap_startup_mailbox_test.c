@@ -281,6 +281,16 @@ int main(void)
     CHECK(mailbox.magic == 0u &&
           mailbox.state == PROS_AP_STARTUP_STATE_EMPTY);
 
+    CHECK(topology_valid() == PROS_CPU_RUNTIME_OK);
+    runtime.topology.count = PROS_CPU_TOPOLOGY_MAX_CPUS + 1u;
+    memset(&mailbox, 0, sizeof(mailbox));
+    CHECK(pros_ap_startup_mailbox_prepare(
+              &mailbox, physical, page, &runtime, &local_registry,
+              arch_storage, 1u, 0x600000u, expected_entry, 10u) ==
+          PROS_AP_STARTUP_EFORMAT);
+    CHECK(mailbox.magic == 0u &&
+          mailbox.state == PROS_AP_STARTUP_STATE_EMPTY);
+
     puts("ap_startup_mailbox_test: PASS");
     return 0;
 }
