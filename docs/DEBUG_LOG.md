@@ -2249,3 +2249,13 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Updated `docs/SMP_GS_BASE_SWAPGS_ROLLOUT.md` to distinguish the paired host policy oracle from real MSR/NMI implementation.
 - **Not implemented:** no RDMSR/WRMSR helper, no SWAPGS instruction, no CR4.FSGSBASE policy, no interrupt/exception entry changes, no live CPL3 switching, no NMI runtime test, and no AP-online change.
 - **Not tested in this environment:** no local checkout/toolchain was available through this GitHub-only edit path; exact-head Build/Boot, Security, ISO QEMU, and Native BIOS QEMU must run before this increment can be marked tested. No CI pass is claimed here.
+
+
+## 2026-12-21 — Fault-contained segment-MSR accessor foundation (PR #803)
+
+- Added `kernel/x86_segment_msr.c` and `kernel/include/x86_segment_msr.h` for the FS_BASE, GS_BASE, and KERNEL_GS_BASE MSRs only.
+- The C API requires the caller's validated per-CPU CPUID.MSR capability, rejects all non-segment MSR indices, validates canonical write values, preserves read output on failure, and reports unsupported/fault outcomes separately.
+- Added generic `pros_x86_rdmsr_safe` / `pros_x86_wrmsr_safe` assembly primitives. The exception dispatcher recovers #GP only when RIP exactly matches one of these instructions; unrelated #GP exceptions retain the existing fatal path.
+- Added host-stub tests for feature gating, index allowlisting, null output, canonical-address rejection, successful read/write forwarding, and simulated #GP error propagation. The build script compiles/runs the host test and includes the C accessor in the kernel link.
+- The accessors are not called by boot, scheduler, syscall, interrupt, exception, or NMI paths. They do not enable CR4.FSGSBASE, execute SWAPGS, or publish APs online.
+- **Not yet verified:** exact-head CI is required for C/assembly build, host test, Security Architecture, ISO QEMU, and Native BIOS QEMU. Privileged runtime MSR fault-injection and state-preservation tests remain a separate gate.
