@@ -16,6 +16,9 @@ struct pros_owned_page;
 #define PROS_ADDRESS_SPACE_MAP_EALIAS   -3
 #define PROS_ADDRESS_SPACE_MAP_ENOMEM   -4
 #define PROS_ADDRESS_SPACE_MAP_EPT      -5
+#define PROS_ADDRESS_SPACE_MAP_ESPACE   -6
+#define PROS_ADDRESS_SPACE_MAP_EVA      -7
+#define PROS_ADDRESS_SPACE_MAP_EFLAGS   -8
 
 struct pros_address_space {
     uint64_t *root;
