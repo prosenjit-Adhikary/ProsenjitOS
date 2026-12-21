@@ -505,6 +505,14 @@ A fresh audit of PR #790 head `e8a4fb1654d0ebbbfa93805e24be953c6be4e405` confirm
 - CPU-local access currently uses the validated LAPIC identity path. `pros_cpu_arch_prepare()` explicitly does not load GS_BASE.
 - The user-segment validator is storage validation, not a complete architectural canonical-address check for arbitrary future LA57 systems; its current maximum is intentionally the lower 48-bit user range used by this kernel's present address-space contract.
 
+### Additional runtime constraints confirmed by source
+
+- The current first CPL3 handoff in `boot/entry.asm:enter_user_mode` deliberately clears RFLAGS.IF. This is a single controlled user-mode test path, not a general preemptible userspace scheduler.
+- Both legacy timer and LAPIC timer assembly paths explicitly refuse to schedule when the interrupted CS has CPL3. The LAPIC timer comment still marks CPL3 preemption as gated; the legacy path has the same guard. Therefore a two-user-thread FS/GS context-switch test cannot honestly be claimed against the current runtime.
+- The current syscall path has an explicit RSP0/five-word IRET-tail validator, but `isr128` only saves GPRs and passes the hardware frame to C; it has no segment-base capture/restore contract.
+- The NMI vector is a dedicated IST1 entry and intentionally does not share the generic exception dispatcher. Any future GS-aware entry refactor must preserve this special NMI behavior and cannot assume ordinary interrupt nesting semantics.
+- Per-thread `user_segments` is initialized and cleared on reap, but no current scheduler publication point installs it. The storage API must remain inert until both cooperative and interrupt-frame switch paths have a single audited ownership protocol.
+
 ### PR #794 overlap reconciliation
 
 Fresh comparison against PR #794 head `4e8b862077462f4f5b2c1988858c6e7580ce6b60` confirms same-file overlap in `kernel/thread.c`, `kernel/include/thread.h`, `kernel/context_switch.asm`, and `kernel/idt.asm`. The inspected PR #794 hunks change the saved-RSP operand from 80 to 88, expand the IRETQ frame contract, add CPL3 thread launch and quarantine/IPC ownership logic, and adjust PIC EOI handling. They do not add FS_BASE/GS_BASE state, WRMSR, SWAPGS, or a GS entry convention. Therefore no whole-file cherry-pick or merge is safe; future integration must reconcile the exact current function/hunk versions, especially the changed IRETQ tail and thread layout.
