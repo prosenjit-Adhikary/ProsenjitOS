@@ -134,6 +134,12 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
     -o "$BUILD/cpu_local_test"
 "$BUILD/cpu_local_test"
 
+# Validate bounded page geometry for the reserved supervisor CPU-local alias.
+gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
+    "$ROOT/tests/cpu_local_alias_policy_test.c" \
+    -o "$BUILD/cpu_local_alias_policy_test"
+"$BUILD/cpu_local_alias_policy_test"
+
 # Validate per-core x86-64 GDT/TSS descriptor construction without privileged LGDT/LTR.
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
     "$ROOT/kernel/cpu_arch.c" "$ROOT/tests/cpu_arch_test.c" \
