@@ -113,10 +113,27 @@ if not loads:
     raise SystemExit("DML ELF has no loadable segments")
 if not any(start <= entry < end and (flags & 1) for start, end, flags in loads):
     raise SystemExit("DML ELF entry is not inside an executable PT_LOAD")
-for index, current in enumerate(loads):
-    for previous in loads[:index]:
+
+# The kernel loader iterates every page in the complete [min,max) image span.
+# Bound sparse segments and BSS here too, so static validation cannot approve
+# an artifact that would trigger unbounded mapping work at process launch.
+image_start = min(start & ~0xfff for start, _, _ in loads)
+image_end = max((end + 0xfff) & ~0xfff for _, end, _ in loads)
+if image_end <= image_start or image_end - image_start > 0x02000000:
+    raise SystemExit("DML ELF virtual image span exceeds the 32-MiB loader limit")
+
+# Distinct byte ranges may share a 4-KiB page; the kernel cannot assign two
+# different permission sets to that one leaf mapping.
+page_loads = [
+    (start & ~0xfff, (end + 0xfff) & ~0xfff, flags)
+    for start, end, flags in loads
+]
+for index, current in enumerate(page_loads):
+    for previous in page_loads[:index]:
         if current[0] < previous[1] and previous[0] < current[1]:
-            raise SystemExit("DML ELF PT_LOAD virtual ranges overlap")
+            if current[2] != previous[2]:
+                raise SystemExit("DML ELF shared PT_LOAD page has conflicting permissions")
+            raise SystemExit("DML ELF PT_LOAD virtual pages overlap")
 print("DML static CPL3 ELF artifact validation passed.")
 PY
 
