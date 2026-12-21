@@ -178,7 +178,9 @@ static int process_has_children(const struct pros_process *process) {
 }
 
 static int process_release_resources(struct pros_process *process) {
-    if (!process) return -1;
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    if (!process || !cpu || cpu->is_bsp != 1u)
+        return -1;
 
     /*
      * Preflight every fallible resource boundary before dropping capability
@@ -678,11 +680,16 @@ int process_selftest(void)
     child.state = PROS_PROCESS_READY; /* Restore if a guard regresses. */
     int ap_terminate_rejected = thread_terminate_process(&child) != 0;
     int ap_reap_rejected = thread_reap_process(&child) != 0;
+    uint64_t child_root_before_ap_release = child.address_space.root;
+    int ap_resource_release_rejected =
+        process_release_resources(&child) != 0 &&
+        child.address_space.root == child_root_before_ap_release;
     int ap_wait_rejected =
         process_wait(&parent, child.pid, &exit_code) == -1;
     cpu->is_bsp = saved_is_bsp;
     if (!ap_exit_rejected || !ap_terminate_rejected ||
-        !ap_reap_rejected || !ap_wait_rejected ||
+        !ap_reap_rejected || !ap_resource_release_rejected ||
+        !ap_wait_rejected ||
         child.state != PROS_PROCESS_READY)
         return -37;
     if (parent.uid != 0u || parent.gid != 0u ||
