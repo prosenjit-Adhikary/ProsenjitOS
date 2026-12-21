@@ -68,13 +68,14 @@ int copy_from_user(const struct pros_address_space *space,
      * the assembly helper disables interrupts.
      */
     uint64_t irq_flags = pros_irq_save_disable();
-    if (address_space_usercopy_pin(space, user_source, size, 0) != 0) {
+    struct pros_usercopy_pin pin;
+    if (address_space_usercopy_pin(space, user_source, size, 0, &pin) != 0) {
         pros_irq_restore(irq_flags);
         return -1;
     }
     struct pros_cpu_local *cpu = usercopy_current_cpu();
     if (!cpu) {
-        (void)address_space_usercopy_unpin(space);
+        (void)address_space_usercopy_unpin(space, &pin);
         pros_irq_restore(irq_flags);
         return -1;
     }
@@ -82,7 +83,7 @@ int copy_from_user(const struct pros_address_space *space,
                                 (const void *)(uintptr_t)user_source, size,
                                 &cpu->usercopy_fault_active,
                                 &cpu->usercopy_fault_rip);
-    if (address_space_usercopy_unpin(space) != 0)
+    if (address_space_usercopy_unpin(space, &pin) != 0)
         rc = -1;
     pros_irq_restore(irq_flags);
     return rc;
@@ -98,13 +99,14 @@ int copy_to_user(const struct pros_address_space *space,
     /* Match copy_from_user(): validation, copy and unpin are one
      * non-preemptible BSP transaction so the current CR3 cannot change. */
     uint64_t irq_flags = pros_irq_save_disable();
-    if (address_space_usercopy_pin(space, user_destination, size, 1) != 0) {
+    struct pros_usercopy_pin pin;
+    if (address_space_usercopy_pin(space, user_destination, size, 1, &pin) != 0) {
         pros_irq_restore(irq_flags);
         return -1;
     }
     struct pros_cpu_local *cpu = usercopy_current_cpu();
     if (!cpu) {
-        (void)address_space_usercopy_unpin(space);
+        (void)address_space_usercopy_unpin(space, &pin);
         pros_irq_restore(irq_flags);
         return -1;
     }
@@ -112,7 +114,7 @@ int copy_to_user(const struct pros_address_space *space,
                               kernel_source, size,
                               &cpu->usercopy_fault_active,
                               &cpu->usercopy_fault_rip);
-    if (address_space_usercopy_unpin(space) != 0)
+    if (address_space_usercopy_unpin(space, &pin) != 0)
         rc = -1;
     pros_irq_restore(irq_flags);
     return rc;
