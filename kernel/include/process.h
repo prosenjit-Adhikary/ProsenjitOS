@@ -99,6 +99,8 @@ uint64_t process_transfer_handle_move(struct pros_process *source,
 /* Switch this CPU's address space; returns -1 if CPU lookup/CR3 switch fails. */
 int process_set_current(struct pros_process *process);
 struct pros_process *process_current(void);
+/* Caller releases the retained current-process object after use. */
+struct pros_process *process_current_retain(void);
 
 int process_selftest(void);
 
