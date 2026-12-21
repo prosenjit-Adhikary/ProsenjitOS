@@ -111,6 +111,30 @@ int main(void)
                                              0x18000u, 0x90000u, 0) == -1);
     }
 
+    /* BDA fields must describe a plausible conventional-memory/EBDA pair. */
+    {
+        uint64_t conventional_end = 0xDEADBEEFu;
+        CHECK(pros_ap_conventional_end_from_bda(0x9FC0u, 639u,
+                                                 &conventional_end) == 0);
+        CHECK(conventional_end == 0x9FC00u);
+        CHECK(pros_ap_conventional_end_from_bda(0x9FC0u, 636u,
+                                                 &conventional_end) == 0);
+        CHECK(conventional_end == 0x9F000u);
+        conventional_end = 0xDEADBEEFu;
+        CHECK(pros_ap_conventional_end_from_bda(0u, 640u,
+                                                 &conventional_end) == -1);
+        CHECK(pros_ap_conventional_end_from_bda(0x7FFFu, 640u,
+                                                 &conventional_end) == -1);
+        CHECK(pros_ap_conventional_end_from_bda(0xA000u, 640u,
+                                                 &conventional_end) == -1);
+        CHECK(pros_ap_conventional_end_from_bda(0x9FC0u, 641u,
+                                                 &conventional_end) == -1);
+        CHECK(pros_ap_conventional_end_from_bda(0x9FC0u, 0u,
+                                                 &conventional_end) == -1);
+        CHECK(pros_ap_conventional_end_from_bda(0x9FC0u, 640u, 0) == -1);
+        CHECK(conventional_end == 0xDEADBEEFu);
+    }
+
     puts("AP trampoline page selector tests passed.");
     return 0;
 }
