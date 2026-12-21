@@ -313,8 +313,7 @@ int pros_ap_startup_issue_ipis(
         return PROS_AP_STARTUP_ESTATE;
     apic_id = mailbox->target_apic_id;
     if (apic_id >= PROS_AP_STARTUP_XAPIC_ID_LIMIT ||
-        mailbox->generation == 0u ||
-        mailbox->logical_id == 0u)
+        mailbox->generation == 0u)
         return PROS_AP_STARTUP_ERANGE;
 
     rc = send_init(context, apic_id, 1u);
