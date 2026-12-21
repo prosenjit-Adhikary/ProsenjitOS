@@ -142,6 +142,11 @@ int pros_cpu_local_validate(const struct pros_cpu_local_registry *registry)
             ((cpu->idt_base == 0u) != (cpu->idt_limit == 0u)) ||
             (cpu->idt_base != 0u &&
              ((cpu->idt_base & 0xFFFu) != 0u ||
+              cpu->idt_limit != 4095u)) ||
+            /* An AP must not be published online until private GDT/TSS
+             * and its immutable IDT image have both been prepared. */
+            (online != 0u && cpu->is_bsp == 0u &&
+             (cpu->arch_state == 0u || cpu->idt_base == 0u ||
               cpu->idt_limit != 4095u)))
             return PROS_CPU_LOCAL_EFORMAT;
         if ((i == registry->bsp_index) != (cpu->is_bsp != 0u))
