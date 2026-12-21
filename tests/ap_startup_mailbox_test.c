@@ -208,27 +208,27 @@ int main(void)
     mailbox_valid();
     mailbox.stack_top |= 8u;
     CHECK(validate_mailbox(&mailbox, physical, page) ==
-          PROS_AP_STARTUP_ERANGE);
+          PROS_AP_STARTUP_EFORMAT);
     mailbox_valid();
     mailbox.stack_top = 0x40000000ULL;
     CHECK(validate_mailbox(&mailbox, physical, page) ==
-          PROS_AP_STARTUP_ERANGE);
+          PROS_AP_STARTUP_EFORMAT);
     mailbox_valid();
     mailbox.gdt_base |= 1u;
     CHECK(validate_mailbox(&mailbox, physical, page) ==
-          PROS_AP_STARTUP_ERANGE);
+          PROS_AP_STARTUP_EFORMAT);
     mailbox_valid();
     mailbox.gdt_base = 0x40000000ULL;
     CHECK(validate_mailbox(&mailbox, physical, page) ==
-          PROS_AP_STARTUP_ERANGE);
+          PROS_AP_STARTUP_EFORMAT);
     mailbox_valid();
     mailbox.idt_base |= 1u;
     CHECK(validate_mailbox(&mailbox, physical, page) ==
-          PROS_AP_STARTUP_ERANGE);
+          PROS_AP_STARTUP_EFORMAT);
     mailbox_valid();
     mailbox.idt_base = 0x40000000ULL;
     CHECK(validate_mailbox(&mailbox, physical, page) ==
-          PROS_AP_STARTUP_ERANGE);
+          PROS_AP_STARTUP_EFORMAT);
 
     mailbox_valid();
     mailbox.gdt_limit--;
