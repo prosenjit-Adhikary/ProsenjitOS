@@ -1773,6 +1773,114 @@ failed:
     for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
 }
 
+#if defined(PROS_AP_STARTUP_QEMU_TEST)
+#define AP_STARTUP_QEMU_ICR_SPIN_BUDGET 100000u
+
+static int ap_startup_qemu_send_init(
+    void *context, uint32_t destination_apic_id, uint8_t asserted)
+{
+    (void)context;
+    if (!boot_lapic_mmio)
+        return -1;
+    return pros_apic_lapic_send_init(
+        boot_lapic_mmio, destination_apic_id, asserted,
+        AP_STARTUP_QEMU_ICR_SPIN_BUDGET) == PROS_APIC_OK ? 0 : -1;
+}
+
+static int ap_startup_qemu_send_sipi(
+    void *context, uint32_t destination_apic_id, uint8_t startup_vector)
+{
+    (void)context;
+    if (!boot_lapic_mmio)
+        return -1;
+    return pros_apic_lapic_send_startup(
+        boot_lapic_mmio, destination_apic_id, startup_vector,
+        AP_STARTUP_QEMU_ICR_SPIN_BUDGET) == PROS_APIC_OK ? 0 : -1;
+}
+
+static int ap_startup_qemu_wait_us(void *context, uint32_t microseconds)
+{
+    uint64_t flags;
+    (void)context;
+    __asm__ volatile ("pushfq; popq %0" : "=r"(flags));
+    if ((flags & (1ULL << 9)) != 0u || !boot_acpi_pm_timer_valid)
+        return -1;
+    return acpi_pm_timer_wait_us(microseconds);
+}
+
+/*
+ * Test-only hardware activation. It starts exactly one AP, waits for the
+ * C-entry READY handshake, and verifies that the AP remains offline. Normal
+ * production builds do not compile or call this path.
+ */
+static int ap_startup_qemu_selftest(void)
+{
+    struct pros_ap_startup_mailbox *mailbox;
+    struct pros_cpu_local *cpu;
+    uint64_t page = boot_sipi_page_candidate;
+    uint64_t mailbox_physical;
+    uint64_t cr3;
+    uint32_t target = UINT32_MAX;
+    uint32_t count = boot_cpu_runtime.topology.count;
+    int rc;
+
+    if (page == 0u || !boot_lapic_mmio || !boot_acpi_pm_timer_valid ||
+        __atomic_load_n(&boot_cpu_arch_live, __ATOMIC_ACQUIRE) == 0u ||
+        count < 2u || count > PROS_CPU_TOPOLOGY_MAX_CPUS ||
+        boot_cpu_runtime.topology.bsp_index >= count ||
+        boot_cpu_local_registry.count != count)
+        return PROS_AP_STARTUP_ESTATE;
+
+    for (uint32_t i = 0u; i < count; ++i) {
+        if (i == boot_cpu_runtime.topology.bsp_index)
+            continue;
+        if (pros_cpu_runtime_state(&boot_cpu_runtime, i) ==
+            PROS_CPU_DISCOVERED) {
+            target = i;
+            break;
+        }
+    }
+    if (target == UINT32_MAX)
+        return PROS_AP_STARTUP_ESTATE;
+
+    cpu = &boot_cpu_local_registry.cpus[target];
+    if (cpu->is_bsp != 0u ||
+        __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u)
+        return PROS_AP_STARTUP_ESTATE;
+
+    __asm__ volatile ("mov %%cr3, %0" : "=r"(cr3));
+    mailbox_physical = page + PROS_AP_STARTUP_MAILBOX_OFFSET;
+    mailbox = (struct pros_ap_startup_mailbox *)(uintptr_t)mailbox_physical;
+
+    rc = pros_ap_startup_mailbox_prepare(
+        mailbox, mailbox_physical, page, &boot_cpu_runtime,
+        &boot_cpu_local_registry, boot_cpu_arch_states, target, cr3,
+        (uint64_t)(uintptr_t)kernel_ap_entry,
+        0xA5000000ULL | (uint64_t)target);
+    if (rc != PROS_AP_STARTUP_OK)
+        return rc;
+
+    rc = pros_ap_startup_start_validated(
+        mailbox, mailbox_physical, page, &boot_cpu_runtime,
+        &boot_cpu_local_registry, boot_cpu_arch_states,
+        (uint64_t)(uintptr_t)kernel_ap_entry,
+        ap_startup_qemu_send_init, ap_startup_qemu_send_sipi,
+        ap_startup_qemu_wait_us, 0, 1000u);
+    if (rc != PROS_AP_STARTUP_OK)
+        return rc;
+
+    if (__atomic_load_n(&mailbox->state, __ATOMIC_ACQUIRE) !=
+            PROS_AP_STARTUP_STATE_READY ||
+        pros_cpu_runtime_state(&boot_cpu_runtime, target) !=
+            PROS_CPU_STARTING ||
+        __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u)
+        return PROS_AP_STARTUP_ESTATE;
+
+    serial_write("ProsenjitOS: AP hardware INIT/SIPI and C-entry READY QEMU test passed; CPU remains offline\\n");
+    return PROS_AP_STARTUP_OK;
+}
+#endif
+
 /* Scheduler-facing RSP0 setter; preserve IF and update the live TSS in place. */
 int kernel_cpu_set_kernel_stack(uint64_t stack_top)
 {
@@ -3342,6 +3450,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
         serial_write("ProsenjitOS: BSP private GDT/TSS installed and TR verified\n");
     }
+#if defined(PROS_AP_STARTUP_QEMU_TEST)
+    if (ap_startup_qemu_selftest() != PROS_AP_STARTUP_OK) {
+        serial_write("ProsenjitOS: ERROR AP hardware startup QEMU test failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
+    }
+#endif
     apic_enable_pic_extint_compat();
     apic_test_lapic_timer();
     apic_test_rtc_gsi_delivery();
