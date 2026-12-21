@@ -44,6 +44,14 @@ mkdir -p "$BUILD/obj"
 # Assemble the standalone real-mode SIPI image, but do not copy or execute it.
 # The mailbox is fixed at page+0xC00, leaving at most 3 KiB for trampoline code.
 nasm -f bin "$ROOT/boot/ap_trampoline.asm" -o "$BUILD/ap_trampoline.bin"
+# Embed the validated flat image in the kernel as read-only bytes. Run ld from
+# BUILD so the exported symbols are stable: _binary_ap_trampoline_bin_{start,end}.
+(
+    cd "$BUILD"
+    ld -r -b binary ap_trampoline.bin -o obj/ap_trampoline_blob.o
+)
+objcopy --rename-section .data=.rodata,alloc,load,readonly,data,contents \
+    "$BUILD/obj/ap_trampoline_blob.o"
 AP_TRAMPOLINE_BYTES="$(stat -c '%s' "$BUILD/ap_trampoline.bin")"
 if [[ "$AP_TRAMPOLINE_BYTES" -eq 0 || "$AP_TRAMPOLINE_BYTES" -gt 0xC00 ]]; then
     echo "AP trampoline image must be 1..3072 bytes; got $AP_TRAMPOLINE_BYTES" >&2
@@ -238,6 +246,7 @@ gcc "${CFLAGS[@]}" -c "$ROOT/kernel/ata_pio.c" -o "$BUILD/obj/ata_pio.o"
 
 KERNEL_OBJECTS=(
     "$BUILD/obj/multiboot2_header.o"
+    "$BUILD/obj/ap_trampoline_blob.o"
     "$BUILD/obj/entry.o"
     "$BUILD/obj/idt.o"
     "$BUILD/obj/context_switch.o"
