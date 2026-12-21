@@ -409,7 +409,7 @@ static int build_initial_stack(struct pros_process *process,
                                      PROSENJIT_USER_STACK_VA,
                                      &physical, &flags) != 0 ||
         !(flags & PROSENJIT_PAGE_WRITABLE))
-        return PROS_ELF_EINVAL;
+        return PROS_ELF_ESTACK;
 
     uint8_t *page = (uint8_t *)(uintptr_t)(physical & ~(ELF_PAGE - 1ULL));
     uint64_t argv_ptrs[64];
@@ -592,7 +592,7 @@ int pros_elf_load(struct pros_process *process, const uint8_t *image,
                                               physical, (uint64_t)flags) != 0) {
             physical_page_free(physical);
             rollback_user_pages(process, start, end);
-            return PROS_ELF_EINVAL;
+            return PROS_ELF_EMAP;
         }
         ++mapped;
         if (elf_test_fail_after_first_image_page) {
@@ -673,7 +673,7 @@ int pros_elf_load(struct pros_process *process, const uint8_t *image,
                                               PROSENJIT_PAGE_NX) != 0) {
             physical_page_free(stack_page);
             rollback_user_pages(process, start, end);
-            return PROS_ELF_EINVAL;
+            return PROS_ELF_ESTACKMAP;
         }
         ++mapped;
     }
