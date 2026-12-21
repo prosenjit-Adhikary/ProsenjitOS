@@ -552,7 +552,11 @@ int address_space_selftest(void) {
     if (!kernel_physical ||
         physical_page_is_user_mappable(kernel_physical) ||
         address_space_map_user_page(&space, PROSENJIT_USER_TEST_VA,
-                                    kernel_physical, PROSENJIT_PAGE_NX) == 0) {
+                                    kernel_physical, PROSENJIT_PAGE_NX) == 0 ||
+        address_space_map_user_page_owned(&space,
+                                          PROSENJIT_USER_TEST_VA,
+                                          kernel_physical,
+                                          PROSENJIT_PAGE_NX) == 0) {
         if (kernel_physical) physical_page_free(kernel_physical);
         address_space_destroy(&space);
         return -7;
