@@ -481,3 +481,101 @@ int pros_ap_startup_issue_ipis(
         return PROS_AP_STARTUP_ESTATE;
     return PROS_AP_STARTUP_OK;
 }
+
+
+int pros_ap_startup_wait_for_ready(
+    struct pros_ap_startup_mailbox *mailbox,
+    pros_ap_startup_wait_us_fn wait_us, void *context,
+    uint32_t max_polls)
+{
+    uint32_t state;
+
+    if (!mailbox || !wait_us || ((uintptr_t)mailbox & 63u) != 0u)
+        return PROS_AP_STARTUP_EINVAL;
+    if (max_polls == 0u || max_polls > 1000u)
+        return PROS_AP_STARTUP_ERANGE;
+    if (mailbox->magic != PROS_AP_STARTUP_MAILBOX_MAGIC ||
+        mailbox->version != PROS_AP_STARTUP_MAILBOX_VERSION ||
+        mailbox->size != sizeof(*mailbox) || mailbox->flags != 0u ||
+        mailbox->reserved0 != 0u || mailbox->reserved1 != 0u ||
+        mailbox->reserved2 != 0u || mailbox->reserved3[0] != 0u ||
+        mailbox->reserved3[1] != 0u || mailbox->reserved3[2] != 0u ||
+        mailbox->reserved3[3] != 0u || mailbox->generation == 0u)
+        return PROS_AP_STARTUP_EFORMAT;
+
+    for (uint32_t poll = 0u; poll < max_polls; ++poll) {
+        state = __atomic_load_n(&mailbox->state, __ATOMIC_ACQUIRE);
+        if (state == PROS_AP_STARTUP_STATE_READY)
+            return PROS_AP_STARTUP_OK;
+        if (state != PROS_AP_STARTUP_STATE_PREPARED &&
+            state != PROS_AP_STARTUP_STATE_ENTERED)
+            return PROS_AP_STARTUP_ESTATE;
+        if (wait_us(context, 200u) != 0)
+            return PROS_AP_STARTUP_ESTATE;
+    }
+
+    state = __atomic_load_n(&mailbox->state, __ATOMIC_ACQUIRE);
+    return state == PROS_AP_STARTUP_STATE_READY ?
+        PROS_AP_STARTUP_OK : PROS_AP_STARTUP_ESTATE;
+}
+
+int pros_ap_startup_fail(
+    struct pros_ap_startup_mailbox *mailbox,
+    struct pros_cpu_runtime *runtime)
+{
+    uint32_t logical_id;
+    uint32_t runtime_state;
+    uint32_t state;
+
+    if (!mailbox || !runtime || ((uintptr_t)mailbox & 63u) != 0u)
+        return PROS_AP_STARTUP_EINVAL;
+    if (mailbox->magic != PROS_AP_STARTUP_MAILBOX_MAGIC ||
+        mailbox->version != PROS_AP_STARTUP_MAILBOX_VERSION ||
+        mailbox->size != sizeof(*mailbox) || mailbox->flags != 0u ||
+        mailbox->reserved0 != 0u || mailbox->reserved1 != 0u ||
+        mailbox->reserved2 != 0u || mailbox->reserved3[0] != 0u ||
+        mailbox->reserved3[1] != 0u || mailbox->reserved3[2] != 0u ||
+        mailbox->reserved3[3] != 0u || mailbox->generation == 0u)
+        return PROS_AP_STARTUP_EFORMAT;
+
+    if (runtime->topology.count == 0u ||
+        runtime->topology.count > PROS_CPU_TOPOLOGY_MAX_CPUS ||
+        runtime->topology.bsp_index >= runtime->topology.count)
+        return PROS_AP_STARTUP_EFORMAT;
+    logical_id = mailbox->logical_id;
+    if (logical_id >= runtime->topology.count ||
+        logical_id == runtime->topology.bsp_index)
+        return PROS_AP_STARTUP_ERANGE;
+
+    runtime_state = pros_cpu_runtime_state(runtime, logical_id);
+    if (runtime_state != PROS_CPU_STARTING &&
+        runtime_state != PROS_CPU_FAILED)
+        return PROS_AP_STARTUP_ESTATE;
+
+    for (;;) {
+        state = __atomic_load_n(&mailbox->state, __ATOMIC_ACQUIRE);
+        if (state == PROS_AP_STARTUP_STATE_FAILED)
+            break;
+        if (state != PROS_AP_STARTUP_STATE_PREPARED &&
+            state != PROS_AP_STARTUP_STATE_ENTERED)
+            return PROS_AP_STARTUP_ESTATE;
+
+        {
+            uint32_t expected = state;
+            if (__atomic_compare_exchange_n(
+                    &mailbox->state, &expected,
+                    PROS_AP_STARTUP_STATE_FAILED, 0,
+                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+                break;
+            if (expected != PROS_AP_STARTUP_STATE_PREPARED &&
+                expected != PROS_AP_STARTUP_STATE_ENTERED &&
+                expected != PROS_AP_STARTUP_STATE_FAILED)
+                return PROS_AP_STARTUP_ESTATE;
+        }
+    }
+
+    if (runtime_state == PROS_CPU_FAILED)
+        return PROS_AP_STARTUP_OK;
+    return pros_cpu_runtime_mark_failed(runtime, logical_id) ==
+        PROS_CPU_RUNTIME_OK ? PROS_AP_STARTUP_OK : PROS_AP_STARTUP_ESTATE;
+}
