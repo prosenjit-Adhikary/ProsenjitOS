@@ -2,6 +2,7 @@
 #include "address_space.h"
 #include "kernel_cpu.h"
 #include "cpu_local.h"
+#include "irq_state.h"
 
 /*
  * Fault-recovery state belongs to the executing CPU. Assembly receives
@@ -59,11 +60,22 @@ int copy_from_user(const struct pros_address_space *space,
                    uint64_t size) {
     if (!space || !kernel_destination || size == 0)
         return -1;
-    if (address_space_usercopy_pin(space, user_source, size, 0) != 0)
+
+    /*
+     * Keep the current process/CR3 stable from range pinning through the
+     * fault-recovering copy and matching unpin. Otherwise a local timer
+     * interrupt could schedule another process after validation but before
+     * the assembly helper disables interrupts.
+     */
+    uint64_t irq_flags = pros_irq_save_disable();
+    if (address_space_usercopy_pin(space, user_source, size, 0) != 0) {
+        pros_irq_restore(irq_flags);
         return -1;
+    }
     struct pros_cpu_local *cpu = usercopy_current_cpu();
     if (!cpu) {
         (void)address_space_usercopy_unpin(space);
+        pros_irq_restore(irq_flags);
         return -1;
     }
     int rc = copy_from_user_asm(kernel_destination,
@@ -71,6 +83,7 @@ int copy_from_user(const struct pros_address_space *space,
                                 &cpu->usercopy_fault_active,
                                 &cpu->usercopy_fault_rip);
     (void)address_space_usercopy_unpin(space);
+    pros_irq_restore(irq_flags);
     return rc;
 }
 
@@ -80,11 +93,18 @@ int copy_to_user(const struct pros_address_space *space,
                  uint64_t size) {
     if (!space || !kernel_source || size == 0)
         return -1;
-    if (address_space_usercopy_pin(space, user_destination, size, 1) != 0)
+
+    /* Match copy_from_user(): validation, copy and unpin are one
+     * non-preemptible BSP transaction so the current CR3 cannot change. */
+    uint64_t irq_flags = pros_irq_save_disable();
+    if (address_space_usercopy_pin(space, user_destination, size, 1) != 0) {
+        pros_irq_restore(irq_flags);
         return -1;
+    }
     struct pros_cpu_local *cpu = usercopy_current_cpu();
     if (!cpu) {
         (void)address_space_usercopy_unpin(space);
+        pros_irq_restore(irq_flags);
         return -1;
     }
     int rc = copy_to_user_asm((void *)(uintptr_t)user_destination,
@@ -92,5 +112,6 @@ int copy_to_user(const struct pros_address_space *space,
                               &cpu->usercopy_fault_active,
                               &cpu->usercopy_fault_rip);
     (void)address_space_usercopy_unpin(space);
+    pros_irq_restore(irq_flags);
     return rc;
 }
