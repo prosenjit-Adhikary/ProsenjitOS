@@ -259,6 +259,7 @@ int main(void)
     struct pros_dml_manifest unsafe;
     const char *active = 0;
     uint64_t handle = 0u;
+    uint64_t saved_next_runtime_handle = 0u;
 
     /* Nonzero, uninitialized ownership storage must never be overwritten. */
     dirty_backend.slots[0].pid = 0xBADu;
@@ -548,6 +549,7 @@ int main(void)
     handle = 0u;
     CHECK(ops.start(&xfce, &handle, &backend) == PROS_DML_EBACKEND, 81);
     CHECK(handle != 0u && backend.slots[0].cleanup_token == 0xABC126u, 81);
+    saved_next_runtime_handle = backend.next_runtime_handle;
     backend.slots[1].state = 2u;
     backend.slots[1].runtime_handle = handle + 1u;
     backend.slots[1].cleanup_token = backend.slots[0].cleanup_token;
@@ -556,6 +558,7 @@ int main(void)
     backend.next_runtime_handle = handle + 2u;
     CHECK(pros_dml_native_backend_active_count(&backend) == 0u, 81);
     backend.slots[1] = (struct pros_dml_native_process_slot){0};
+    backend.next_runtime_handle = saved_next_runtime_handle;
     CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_OK, 81);
     CHECK(pros_dml_native_backend_active_count(&backend) == 0u, 81);
 
