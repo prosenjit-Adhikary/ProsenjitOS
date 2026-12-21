@@ -360,6 +360,20 @@ int main(void)
                   &mailbox, trace_wait, &trace, 3u) ==
               PROS_AP_STARTUP_ESTATE);
         CHECK(trace.wait_count == 3u);
+        CHECK(pros_ap_startup_wait_for_entry(
+                  &mailbox, trace_wait, &trace, 0u) ==
+              PROS_AP_STARTUP_ERANGE);
+        CHECK(pros_ap_startup_wait_for_entry(
+                  &mailbox, trace_wait, &trace, 1001u) ==
+              PROS_AP_STARTUP_ERANGE);
+
+        memset(&trace, 0, sizeof(trace));
+        mailbox_valid();
+        mailbox.state = PROS_AP_STARTUP_STATE_READY;
+        trace.mailbox = &mailbox;
+        CHECK(pros_ap_startup_wait_for_entry(
+                  &mailbox, trace_wait, &trace, 1u) == PROS_AP_STARTUP_OK);
+        CHECK(trace.wait_count == 0u);
 
         memset(&trace, 0, sizeof(trace));
         mailbox_valid();
