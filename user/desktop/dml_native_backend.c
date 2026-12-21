@@ -604,6 +604,13 @@ static int native_stop(const struct pros_dml_manifest *manifest,
         result = PROS_DML_SYSCALL_EAGAIN;
     }
 
+    /* Force termination is a timeout policy, not an error-recovery path.
+     * Preserve ownership and surface unexpected WAIT/transport failures. */
+    if (result != PROS_DML_SYSCALL_EAGAIN) {
+        backend->last_syscall_error = (int64_t)result;
+        return PROS_DML_EBACKEND;
+    }
+
     if (backend->force_stop_enabled == 1u) {
         result = backend->invoke(PROS_DML_SYS_PROCESS_TERMINATE, slot->pid,
             (uint64_t)(int64_t)PROS_DML_NATIVE_EXIT_FORCED,
