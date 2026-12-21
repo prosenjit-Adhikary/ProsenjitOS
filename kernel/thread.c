@@ -1278,6 +1278,19 @@ static int thread_saved_interrupt_frame_valid(
            thread_interrupt_frame_valid(frame, frame_kind);
 }
 
+/* Clear only after this thread is the live CPU continuation again, or after
+ * its saved IRET frame has been copied to the scheduler's return value. */
+static void thread_clear_running_interrupt_frame(struct pros_thread *thread) {
+    if (!thread)
+        return;
+    uint64_t flags = pros_ticket_lock_acquire(&scheduler_queue_lock);
+    if (thread->state == PROS_THREAD_RUNNING) {
+        thread->interrupt_frame = 0;
+        thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    }
+    pros_ticket_lock_release(&scheduler_queue_lock, flags);
+}
+
 static struct pros_interrupt_frame *thread_capture_interrupt_frame(
     struct pros_thread *thread, struct pros_interrupt_frame *frame,
     enum pros_interrupt_frame_kind frame_kind) {
@@ -1441,6 +1454,11 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
             return current_frame;
         }
 
+        /* The transient frame is returned unchanged; the copied frame is stale. */
+        thread_clear_running_interrupt_frame(prev);
+        return current_frame;
+    }
+
         if (!thread_process_runnable(next))
             thread_mark_ineligible(next);
 
@@ -1484,8 +1502,13 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
     }
 
     if (next == prev) {
+        uint64_t resume_flags =
+            pros_ticket_lock_acquire(&scheduler_queue_lock);
         struct pros_interrupt_frame *resume_frame =
             next->interrupt_frame ? next->interrupt_frame : current_frame;
+        next->interrupt_frame = 0;
+        next->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+        pros_ticket_lock_release(&scheduler_queue_lock, resume_flags);
         (void)thread_reference_put(next); /* discard duplicate queue ref */
         return resume_frame;
     }
@@ -1495,6 +1518,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
             thread_mark_ineligible(prev);
         } else if (thread_enqueue(prev) != 0) {
             (void)thread_requeue_transferred(next);
+            thread_clear_running_interrupt_frame(prev);
             return current_frame;
         }
     }
@@ -1513,6 +1537,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
             for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
         }
         thread_restore_kernel_stack(prev);
+        thread_clear_running_interrupt_frame(prev);
         return current_frame;
     }
 
@@ -1528,6 +1553,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
             for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
         }
         thread_restore_kernel_stack(prev);
+        thread_clear_running_interrupt_frame(prev);
         return current_frame;
     }
 
@@ -1548,6 +1574,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
             for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
         }
         thread_restore_kernel_stack(prev);
+        thread_clear_running_interrupt_frame(prev);
         return current_frame;
     }
 
@@ -1568,6 +1595,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
             thread_cancel_deferred_cpu_reference_release(cpu, prev);
             (void)process_set_current(prev->process);
             thread_restore_kernel_stack(prev);
+            thread_clear_running_interrupt_frame(prev);
             (void)thread_requeue_transferred(next);
             return current_frame;
         }
@@ -1597,7 +1625,8 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
                 (uint64_t *)next_frame, (uint64_t)(uintptr_t)next,
                 (uint64_t)(uintptr_t)thread_start_trampoline,
                 first_run_stack_top)) {
-            /* Stack activation validated these inputs; fail closed if ABI drifts. */
+            /* Drop the publication lock before rollback helpers reacquire it. */
+            pros_ticket_lock_release(&scheduler_queue_lock, publish_flags);
             thread_cancel_deferred_cpu_reference_release(cpu, prev);
             (void)thread_requeue_transferred(next);
             if (prev && prev->state == PROS_THREAD_READY &&
@@ -1606,6 +1635,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
             if (prev) {
                 (void)process_set_current(prev->process);
                 thread_restore_kernel_stack(prev);
+                thread_clear_running_interrupt_frame(prev);
                 return current_frame;
             }
             (void)process_set_current(0);
@@ -1616,6 +1646,15 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         next->interrupt_frame = next_frame;
         next->interrupt_frame_kind = PROS_INTERRUPT_FRAME_KERNEL;
     }
+
+    /*
+     * The frame pointer is now held in next_frame, which assembly will consume
+     * with IRETQ. Clear scheduler metadata before publishing the live CPU owner:
+     * the frame storage remains inside the referenced thread object.
+     */
+    next->interrupt_frame = 0;
+    next->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+
     int reused_pending_reference = prev == 0 &&
         thread_take_deferred_cpu_reference(cpu, next);
     cpu->current_thread = (uint64_t)(uintptr_t)next;
