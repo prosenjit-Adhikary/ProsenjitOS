@@ -205,56 +205,41 @@ ap_pm32_entry:
     or eax, 0x00000901
     wrmsr
 
+    ; Prepare the SysV C-entry arguments while low memory is still executable.
+    ; After PG is set, the SIPI page is NX: the far jump therefore targets the
+    ; kernel's RX text entry directly, never another instruction in this page.
+    mov ebp, ebx
+    lea edi, [ebp + MAILBOX_OFF]
+    mov eax, 1
+    cpuid
+    mov esi, ebx
+    shr esi, 24
+    and esi, 0xFF
+    cmp esi, [edi + MB_TARGET_APIC_ID]
+    jne ap_halt32
+
+    mov edx, [edi + MB_LOGICAL_ID]
+    mov eax, [edi + MB_ENTRY_LO]
+    test eax, eax
+    jz ap_halt32
+    mov [ebp + ap_far_pointer], eax
+    mov word [ebp + ap_far_pointer + 4], 0x18
+
+    mov esp, [edi + MB_STACK_LO]
+    test esp, esp
+    jz ap_halt32
+    test esp, 0x0F
+    jnz ap_halt32
+    sub esp, 8
+    mov dword [esp], 0
+    mov dword [esp + 4], 0
+
     mov eax, cr0
     or eax, 0x80010023
     mov cr0, eax
-
-    ; Far jump through the temporary GDT into 64-bit mode.
-    mov eax, ebx
-    add eax, ap_long_mode_entry
-    mov [ebx + ap_far_pointer], eax
-    mov word [ebx + ap_far_pointer + 4], 0x18
-    jmp far [ebx + ap_far_pointer]
+    jmp far [ebp + ap_far_pointer]
 
 ap_halt32:
-    cli
-.halt:
-    hlt
-    jmp .halt
-
-BITS 64
-default rel
-ap_long_mode_entry:
-    mov ax, 0x20
-    mov ds, ax
-    mov es, ax
-    mov fs, ax
-    mov gs, ax
-    mov ss, ax
-
-    ; Recreate the mailbox linear address from the page-local base.
-    mov ebx, [rel trampoline_base]
-    lea rdi, [rbx + MAILBOX_OFF]
-
-    ; Recheck the executing AP identity immediately before entering C.
-    mov eax, 1
-    cpuid
-    shr ebx, 24
-    and ebx, 0xFF
-    cmp ebx, [rdi + MB_TARGET_APIC_ID]
-    jne ap_halt64
-
-    mov esi, ebx
-    mov edx, [rdi + MB_LOGICAL_ID]
-    mov rsp, [rdi + MB_STACK_LO]
-    and rsp, -16
-
-    mov rax, [rdi + MB_ENTRY_LO]
-    test rax, rax
-    jz ap_halt64
-    call rax
-
-ap_halt64:
     cli
 .halt:
     hlt
