@@ -157,3 +157,16 @@
 - [ ] Native BIOS boot, authenticated production package trust provisioning, multi-session isolation, safe suspend/resume, bounded service supervision, and independent review remain open.
 
 **Status:** Phase 3 remains incomplete. Keep PR #796 Draft/Open and unmerged.
+
+
+### 2026-12-21 — Exact-head QEMU scheduler-handoff failure (b6fbe50)
+
+- [x] Rechecked exact-head Build/Boot run 50865219523: failed at QEMU ISO boot; Security Architecture run 50865219805 passed.
+- [x] Confirmed host DML tests, architecture/documentation checks, timer IRQ checks, exFAT formatter verification, and kernel build passed.
+- [x] Inspected QEMU serial output: VFS PROCESS_SPAWN V2 admitted/staged the embedded DML smoke ELF; existing CPL3 IPC/EVENT, PROCESS_SPAWN validation, and PROCESS_TERMINATE/PROCESS_WAIT/REAP tests passed.
+- [x] Recorded that the required `bootstrap process threads retired; clean scheduler handoff ready` milestone was missing and QEMU timed out (124). Native BIOS QEMU was skipped.
+- [ ] Diagnose why the bounded scheduler handoff in `user_mode_test_complete()` does not reach the required bootstrap continuation; trace the DML child IPC_CREATE/syscall/yield path and the bootstrap/reaper continuation ordering.
+- [ ] Do not claim DML native-backend STOP/ACK, child exit, or cleanup success until explicit serial milestones confirm them.
+- [ ] Native BIOS boot, authenticated production trust provisioning, multi-session isolation, safe suspend/resume, bounded service supervision, and independent review remain open.
+
+**Status:** Phase 3 remains incomplete. PR #796 remains Draft/Open and unmerged.
