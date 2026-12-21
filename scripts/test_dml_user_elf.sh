@@ -21,6 +21,7 @@ CFLAGS=(
   -m64 -march=x86-64 -mtune=generic -mcmodel=large
   -ffreestanding -fno-builtin -fno-pie -fno-stack-protector
   -fno-asynchronous-unwind-tables -fno-unwind-tables
+  -Wframe-larger-than=2048
   -mno-red-zone -mno-sse -mno-mmx
   -I"$ROOT/user/desktop" -I"$ROOT/include"
 )
