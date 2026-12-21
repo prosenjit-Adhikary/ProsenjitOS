@@ -147,6 +147,9 @@ static uint8_t boot_cpu_ap_stacks[PROS_CPU_TOPOLOGY_MAX_CPUS]
 static struct pros_apic_base_info boot_apic_base;
 /* Firmware-selected SIPI page remains inert until its image is copied below. */
 static uint64_t boot_sipi_page_candidate;
+#if defined(PROS_AP_STARTUP_QEMU_TEST)
+static volatile uint32_t boot_ap_startup_debug_stage;
+#endif
 static volatile uint32_t *boot_lapic_mmio;
 static struct pros_apic_lapic_info boot_lapic_info;
 static struct pros_apic_ioapic_probe
@@ -1672,6 +1675,9 @@ void kernel_ap_entry(struct pros_ap_startup_mailbox *mailbox,
     int rc = PROS_AP_STARTUP_EINVAL;
 
     __asm__ volatile ("cli" ::: "memory");
+#if defined(PROS_AP_STARTUP_QEMU_TEST)
+    __atomic_store_n(&boot_ap_startup_debug_stage, 1u, __ATOMIC_RELEASE);
+#endif
     if (!mailbox || observed_apic_id > UINT32_MAX ||
         logical_id > UINT32_MAX || !boot_lapic_mmio ||
         !boot_cpu_local_registry.count ||
@@ -1686,6 +1692,9 @@ void kernel_ap_entry(struct pros_ap_startup_mailbox *mailbox,
         (uint64_t)(uintptr_t)kernel_ap_entry);
     if (rc != PROS_AP_STARTUP_OK)
         goto failed;
+#if defined(PROS_AP_STARTUP_QEMU_TEST)
+    __atomic_store_n(&boot_ap_startup_debug_stage, 2u, __ATOMIC_RELEASE);
+#endif
 
     /*
      * IA32_APIC_BASE is per-CPU. The trampoline proved the AP advertises
@@ -1702,6 +1711,9 @@ void kernel_ap_entry(struct pros_ap_startup_mailbox *mailbox,
         (apic_base_msr & (1ULL << 11)) == 0u ||
         (apic_base_msr & ((1ULL << 10) | (1ULL << 8))) != 0u)
         goto failed;
+#if defined(PROS_AP_STARTUP_QEMU_TEST)
+    __atomic_store_n(&boot_ap_startup_debug_stage, 3u, __ATOMIC_RELEASE);
+#endif
 
     cpu = &boot_cpu_local_registry.cpus[(uint32_t)logical_id];
     arch = pros_cpu_arch_state_for_cpu(
@@ -1714,16 +1726,25 @@ void kernel_ap_entry(struct pros_ap_startup_mailbox *mailbox,
             &apic_info) != PROS_APIC_OK ||
         apic_info.apic_id != apic_id)
         goto failed;
+#if defined(PROS_AP_STARTUP_QEMU_TEST)
+    __atomic_store_n(&boot_ap_startup_debug_stage, 4u, __ATOMIC_RELEASE);
+#endif
 
     if (pros_ap_startup_mailbox_transition(
             mailbox, PROS_AP_STARTUP_STATE_PREPARED,
             PROS_AP_STARTUP_STATE_ENTERED) != PROS_AP_STARTUP_OK)
         goto failed;
+#if defined(PROS_AP_STARTUP_QEMU_TEST)
+    __atomic_store_n(&boot_ap_startup_debug_stage, 5u, __ATOMIC_RELEASE);
+#endif
 
     gdtr.limit = cpu->gdt_limit;
     gdtr.base = cpu->gdt_base;
     if (cpu_load_private_gdt_tss(&gdtr, cpu->tss_selector) != 0)
         goto failed;
+#if defined(PROS_AP_STARTUP_QEMU_TEST)
+    __atomic_store_n(&boot_ap_startup_debug_stage, 6u, __ATOMIC_RELEASE);
+#endif
 
     idtr.limit = cpu->idt_limit;
     idtr.base = cpu->idt_base;
@@ -1739,17 +1760,26 @@ void kernel_ap_entry(struct pros_ap_startup_mailbox *mailbox,
         loaded_tr != cpu->tss_selector ||
         pros_cpu_arch_validate(arch, cpu) != PROS_CPU_ARCH_OK)
         goto failed;
+#if defined(PROS_AP_STARTUP_QEMU_TEST)
+    __atomic_store_n(&boot_ap_startup_debug_stage, 7u, __ATOMIC_RELEASE);
+#endif
 
     if (pros_apic_lapic_initialize(
             boot_lapic_mmio, apic_info.max_lvt_entry,
             PROS_APIC_VECTOR_SPURIOUS, PROS_APIC_VECTOR_ERROR) !=
         PROS_APIC_OK)
         goto failed;
+#if defined(PROS_AP_STARTUP_QEMU_TEST)
+    __atomic_store_n(&boot_ap_startup_debug_stage, 8u, __ATOMIC_RELEASE);
+#endif
 
     if (pros_ap_startup_mailbox_transition(
             mailbox, PROS_AP_STARTUP_STATE_ENTERED,
             PROS_AP_STARTUP_STATE_READY) != PROS_AP_STARTUP_OK)
         goto failed;
+#if defined(PROS_AP_STARTUP_QEMU_TEST)
+    __atomic_store_n(&boot_ap_startup_debug_stage, 9u, __ATOMIC_RELEASE);
+#endif
 
     /* AP remains offline and parked; no scheduler or interrupt path is live. */
     __asm__ volatile ("" : : : "memory");
@@ -1922,6 +1952,9 @@ static int ap_startup_qemu_selftest(void)
     serial_hex64(__atomic_load_n(&mailbox->state, __ATOMIC_ACQUIRE));
     serial_write(" runtime=");
     serial_hex64(pros_cpu_runtime_state(&boot_cpu_runtime, target));
+    serial_write(" AP-C-stage=");
+    serial_hex64(__atomic_load_n(&boot_ap_startup_debug_stage,
+                                 __ATOMIC_ACQUIRE));
     serial_write("\n");
     if (rc != PROS_AP_STARTUP_OK)
         return rc;
