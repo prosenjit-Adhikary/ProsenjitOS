@@ -1,4 +1,5 @@
 #include "desktop_catalog.h"
+#include "desktop_manager.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -26,6 +27,13 @@ int main(void)
     CHECK(pros_dml_catalog_find(NULL) == NULL, 4);
     CHECK(pros_dml_catalog_find("") == NULL, 5);
     CHECK(pros_dml_catalog_find("not-a-desktop") == NULL, 6);
+    {
+        char unterminated[PROS_DML_ID_MAX];
+        memset(unterminated, 'x', sizeof(unterminated));
+        CHECK(pros_dml_catalog_find(unterminated) == NULL, 19);
+        CHECK(pros_dml_catalog_find("../xfce") == NULL, 19);
+        CHECK(pros_dml_catalog_find("bad/id") == NULL, 19);
+    }
 
     for (uint32_t i = 0; i < PROS_DML_CATALOG_DESKTOP_COUNT; ++i) {
         const struct pros_dml_desktop_profile *profile =
