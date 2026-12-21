@@ -1911,8 +1911,8 @@ static int ap_startup_qemu_selftest(void)
     uint64_t page = boot_sipi_page_candidate;
     uint64_t mailbox_physical;
     uint64_t cr3;
-    uint32_t target = UINT32_MAX;
     uint32_t count = boot_cpu_runtime.topology.count;
+    uint32_t started = 0u;
     int rc;
 
     if (page == 0u || !boot_lapic_mmio || !boot_acpi_pm_timer_valid ||
@@ -1925,74 +1925,95 @@ static int ap_startup_qemu_selftest(void)
     }
     serial_write("ProsenjitOS: AP-QEMU prerequisites passed\n");
 
-    for (uint32_t i = 0u; i < count; ++i) {
-        if (i == boot_cpu_runtime.topology.bsp_index)
-            continue;
-        if (pros_cpu_runtime_state(&boot_cpu_runtime, i) ==
-            PROS_CPU_DISCOVERED) {
-            target = i;
-            break;
-        }
-    }
-    if (target == UINT32_MAX) {
-        serial_write("ProsenjitOS: AP-QEMU no DISCOVERED AP target\n");
-        return PROS_AP_STARTUP_ESTATE;
-    }
-    serial_write("ProsenjitOS: AP-QEMU selected logical ID=");
-    serial_hex64(target);
-    serial_write("\n");
-
-    cpu = &boot_cpu_local_registry.cpus[target];
-    if (cpu->is_bsp != 0u ||
-        __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u)
-        return PROS_AP_STARTUP_ESTATE;
-
     __asm__ volatile ("mov %%cr3, %0" : "=r"(cr3));
     mailbox_physical = page + PROS_AP_STARTUP_MAILBOX_OFFSET;
     mailbox = (struct pros_ap_startup_mailbox *)(uintptr_t)mailbox_physical;
 
-    serial_write("ProsenjitOS: AP-QEMU mailbox preparation begin\n");
-    rc = pros_ap_startup_mailbox_prepare(
-        mailbox, mailbox_physical, page, &boot_cpu_runtime,
-        &boot_cpu_local_registry, boot_cpu_arch_states, target, cr3,
-        (uint64_t)(uintptr_t)kernel_ap_entry,
-        0xA5000000ULL | (uint64_t)target);
-    if (rc != PROS_AP_STARTUP_OK) {
-        serial_write("ProsenjitOS: AP-QEMU mailbox preparation failed rc=");
-        serial_hex64((uint64_t)(int64_t)rc);
+    /*
+     * Start every discovered AP serially. READY means the AP has left the
+     * shared SIPI page and is parked in kernel_ap_entry(), so only then may
+     * the BSP clear and reuse the single-page mailbox for the next AP.
+     */
+    for (uint32_t target = 0u; target < count; ++target) {
+        if (target == boot_cpu_runtime.topology.bsp_index)
+            continue;
+        if (pros_cpu_runtime_state(&boot_cpu_runtime, target) !=
+            PROS_CPU_DISCOVERED)
+            continue;
+
+        serial_write("ProsenjitOS: AP-QEMU selected logical ID=");
+        serial_hex64(target);
         serial_write("\n");
-        return rc;
+
+        cpu = &boot_cpu_local_registry.cpus[target];
+        if (cpu->is_bsp != 0u ||
+            __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u)
+            return PROS_AP_STARTUP_ESTATE;
+
+        /* The prior AP is parked after READY and no longer reads this ABI. */
+        for (uint32_t byte = 0u; byte < sizeof(*mailbox); ++byte)
+            ((volatile uint8_t *)mailbox)[byte] = 0u;
+        __atomic_thread_fence(__ATOMIC_RELEASE);
+
+        serial_write("ProsenjitOS: AP-QEMU mailbox preparation begin\n");
+        rc = pros_ap_startup_mailbox_prepare(
+            mailbox, mailbox_physical, page, &boot_cpu_runtime,
+            &boot_cpu_local_registry, boot_cpu_arch_states, target, cr3,
+            (uint64_t)(uintptr_t)kernel_ap_entry,
+            0xA5000000ULL | (uint64_t)(target + 1u));
+        if (rc != PROS_AP_STARTUP_OK) {
+            serial_write("ProsenjitOS: AP-QEMU mailbox preparation failed rc=");
+            serial_hex64((uint64_t)(int64_t)rc);
+            serial_write("\n");
+            return rc;
+        }
+        serial_write("ProsenjitOS: AP-QEMU mailbox preparation complete\n");
+        serial_write("ProsenjitOS: AP-QEMU validated INIT/SIPI transaction begin\n");
+
+        rc = pros_ap_startup_start_validated(
+            mailbox, mailbox_physical, page, &boot_cpu_runtime,
+            &boot_cpu_local_registry, boot_cpu_arch_states,
+            (uint64_t)(uintptr_t)kernel_ap_entry,
+            ap_startup_qemu_send_init, ap_startup_qemu_send_sipi,
+            ap_startup_qemu_wait_us, 0, 100u);
+        serial_write("ProsenjitOS: AP-QEMU transaction rc=");
+        serial_hex64((uint64_t)(int64_t)rc);
+        serial_write(" mailbox=");
+        serial_hex64(__atomic_load_n(&mailbox->state, __ATOMIC_ACQUIRE));
+        serial_write(" runtime=");
+        serial_hex64(pros_cpu_runtime_state(&boot_cpu_runtime, target));
+        serial_write(" AP-C-stage=");
+        serial_hex64(__atomic_load_n(&boot_ap_startup_debug_stage,
+                                     __ATOMIC_ACQUIRE));
+        serial_write("\n");
+        if (rc != PROS_AP_STARTUP_OK)
+            return rc;
+
+        if (__atomic_load_n(&mailbox->state, __ATOMIC_ACQUIRE) !=
+                PROS_AP_STARTUP_STATE_READY ||
+            pros_cpu_runtime_state(&boot_cpu_runtime, target) !=
+                PROS_CPU_STARTING ||
+            __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u)
+            return PROS_AP_STARTUP_ESTATE;
+
+        ++started;
+        serial_write("ProsenjitOS: AP-QEMU AP READY logical ID=");
+        serial_hex64(target);
+        serial_write("\n");
     }
-    serial_write("ProsenjitOS: AP-QEMU mailbox preparation complete\n");
-    serial_write("ProsenjitOS: AP-QEMU validated INIT/SIPI transaction begin\n");
 
-    rc = pros_ap_startup_start_validated(
-        mailbox, mailbox_physical, page, &boot_cpu_runtime,
-        &boot_cpu_local_registry, boot_cpu_arch_states,
-        (uint64_t)(uintptr_t)kernel_ap_entry,
-        ap_startup_qemu_send_init, ap_startup_qemu_send_sipi,
-        ap_startup_qemu_wait_us, 0, 100u);
-    serial_write("ProsenjitOS: AP-QEMU transaction rc=");
-    serial_hex64((uint64_t)(int64_t)rc);
-    serial_write(" mailbox=");
-    serial_hex64(__atomic_load_n(&mailbox->state, __ATOMIC_ACQUIRE));
-    serial_write(" runtime=");
-    serial_hex64(pros_cpu_runtime_state(&boot_cpu_runtime, target));
-    serial_write(" AP-C-stage=");
-    serial_hex64(__atomic_load_n(&boot_ap_startup_debug_stage,
-                                 __ATOMIC_ACQUIRE));
-    serial_write("\n");
-    if (rc != PROS_AP_STARTUP_OK)
-        return rc;
-
-    if (__atomic_load_n(&mailbox->state, __ATOMIC_ACQUIRE) !=
-            PROS_AP_STARTUP_STATE_READY ||
-        pros_cpu_runtime_state(&boot_cpu_runtime, target) !=
-            PROS_CPU_STARTING ||
-        __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u)
+    if (started == 0u || started != count - 1u) {
+        serial_write("ProsenjitOS: AP-QEMU discovered AP count mismatch started=");
+        serial_hex64(started);
+        serial_write(" expected=");
+        serial_hex64(count - 1u);
+        serial_write("\n");
         return PROS_AP_STARTUP_ESTATE;
+    }
 
-    serial_write("ProsenjitOS: AP hardware INIT/SIPI and C-entry READY QEMU test passed; CPU remains offline\n");
+    serial_write("ProsenjitOS: AP hardware INIT/SIPI and C-entry READY QEMU test passed; APs started=");
+    serial_hex64(started);
+    serial_write("; all CPUs remain offline except BSP\n");
     return PROS_AP_STARTUP_OK;
 }
 #endif
