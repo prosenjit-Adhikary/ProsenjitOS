@@ -62,8 +62,9 @@ struct pros_thread {
     /* Stored user FS/GS bases; not yet loaded into architectural MSRs. */
     struct pros_user_segment_state user_segments;
     struct pros_interrupt_frame *interrupt_frame;
-    /* Stable per-thread backing for a saved CPL3 IRET frame. */
+    /* Stable per-thread backing for saved CPL3 and captured CPL0 IRET frames. */
     struct pros_interrupt_frame user_interrupt_frame_storage;
+    struct pros_interrupt_frame kernel_interrupt_frame_storage;
     uint32_t interrupt_frame_kind;
     void *wait_channel;
     /*
