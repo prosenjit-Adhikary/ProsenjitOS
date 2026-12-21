@@ -56,6 +56,9 @@
 
 extern char __kernel_start[];
 extern char __kernel_end[];
+extern char __kernel_text_start[];
+extern char __kernel_text_end[];
+extern char pros_ap_long_mode_transition[];
 extern const uint8_t _binary_ap_trampoline_bin_start[];
 extern const uint8_t _binary_ap_trampoline_bin_end[];
 
@@ -3542,7 +3545,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 (void *)(uintptr_t)boot_sipi_page_candidate,
                 boot_sipi_page_candidate,
                 _binary_ap_trampoline_bin_start,
-                (uint32_t)(image_end - image_start)) != PROS_AP_STARTUP_OK) {
+                (uint32_t)(image_end - image_start),
+                (uint64_t)(uintptr_t)pros_ap_long_mode_transition,
+                (uint64_t)(uintptr_t)__kernel_text_start,
+                (uint64_t)(uintptr_t)__kernel_text_end) != PROS_AP_STARTUP_OK) {
             boot_sipi_page_candidate = 0u;
             serial_write("ProsenjitOS: AP startup disabled; trampoline page preparation failed\n");
         } else {
