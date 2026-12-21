@@ -487,10 +487,13 @@ int address_space_cpu_enter(struct pros_address_space *space,
     return 0;
 }
 
-int address_space_cpu_leave(struct pros_address_space *space,
-                             uint32_t logical_cpu_id) {
-    if (!space || logical_cpu_id >= 64u)
-        return -1;
+static int address_space_cpu_leave_for_cpu(
+    struct pros_address_space *space, uint32_t logical_cpu_id,
+    const struct pros_cpu_local *caller_cpu) {
+    if (!space || logical_cpu_id >= 64u || !caller_cpu ||
+        caller_cpu->logical_id != logical_cpu_id)
+        return -4;
+
     uint64_t irq_flags = pros_ticket_lock_acquire(&space->lock);
     uint64_t mask = 1ULL << logical_cpu_id;
     uint64_t active = __atomic_load_n(&space->active_cpu_mask,
@@ -501,25 +504,27 @@ int address_space_cpu_leave(struct pros_address_space *space,
     }
 
     /*
-     * Residency is not retired until this CPU has loaded a different CR3.
-     * Otherwise a caller could clear the last active bit while still
-     * executing through this address space, allowing destroy() to reclaim
-     * the currently loaded page tables.
+     * Only the CPU that owns this residency may retire it, and only after
+     * loading a different CR3. A remote caller must never clear another
+     * CPU's active bit: doing so could let destroy() reclaim live page tables.
      */
-    struct pros_cpu_local *cpu = kernel_cpu_current_local();
-    if (cpu && cpu->logical_id == logical_cpu_id) {
-        uint64_t current_cr3;
-        __asm__ volatile ("mov %%cr3, %0" : "=r"(current_cr3) : : "memory");
-        if ((current_cr3 & PAGE_MASK) ==
-            ((uint64_t)(uintptr_t)space->root & PAGE_MASK)) {
-            pros_ticket_lock_release(&space->lock, irq_flags);
-            return -3;
-        }
+    uint64_t current_cr3;
+    __asm__ volatile ("mov %%cr3, %0" : "=r"(current_cr3) : : "memory");
+    if ((current_cr3 & PAGE_MASK) ==
+        ((uint64_t)(uintptr_t)space->root & PAGE_MASK)) {
+        pros_ticket_lock_release(&space->lock, irq_flags);
+        return -3;
     }
 
     __atomic_fetch_and(&space->active_cpu_mask, ~mask, __ATOMIC_RELEASE);
     pros_ticket_lock_release(&space->lock, irq_flags);
     return 0;
+}
+
+int address_space_cpu_leave(struct pros_address_space *space,
+                             uint32_t logical_cpu_id) {
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    return address_space_cpu_leave_for_cpu(space, logical_cpu_id, cpu);
 }
 
 int address_space_switch(struct pros_address_space *space) {
@@ -780,12 +785,14 @@ int address_space_selftest(void) {
     }
 
     /* Every active CPU bit must prevent page-table reclamation. */
+    struct pros_cpu_local simulated_cpu1 = { .logical_id = 1u };
+    struct pros_cpu_local simulated_cpu2 = { .logical_id = 2u };
     if (address_space_cpu_enter(&space, 1u) != 0) {
         address_space_destroy(&space);
         return -5;
     }
     if (address_space_cpu_enter(&space, 2u) != 0) {
-        (void)address_space_cpu_leave(&space, 1u);
+        (void)address_space_cpu_leave_for_cpu(&space, 1u, &simulated_cpu1);
         address_space_destroy(&space);
         return -5;
     }
@@ -795,11 +802,14 @@ int address_space_selftest(void) {
                                       0) != -2 ||
         address_space_destroy(&space) != -3 ||
         address_space_can_destroy(&space) != -3 ||
-        address_space_cpu_leave(&space, 1u) != 0 ||
+        address_space_cpu_leave(&space, 1u) != -4 ||
+        (__atomic_load_n(&space.active_cpu_mask, __ATOMIC_ACQUIRE) &
+         (1ULL << 1)) == 0u ||
+        address_space_cpu_leave_for_cpu(&space, 1u, &simulated_cpu1) != 0 ||
         address_space_destroy(&space) != -3 ||
-        address_space_cpu_leave(&space, 2u) != 0) {
-        (void)address_space_cpu_leave(&space, 1u);
-        (void)address_space_cpu_leave(&space, 2u);
+        address_space_cpu_leave_for_cpu(&space, 2u, &simulated_cpu2) != 0) {
+        (void)address_space_cpu_leave_for_cpu(&space, 1u, &simulated_cpu1);
+        (void)address_space_cpu_leave_for_cpu(&space, 2u, &simulated_cpu2);
         address_space_destroy(&space);
         return -5;
     }
