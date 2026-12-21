@@ -20,6 +20,9 @@
 #define PROS_ELF_EMAP_PHYS -12
 #define PROS_ELF_EMAP_ALIAS -13
 #define PROS_ELF_EMAP_PT -14
+#define PROS_ELF_EMAP_SPACE -15
+#define PROS_ELF_EMAP_VA -16
+#define PROS_ELF_EMAP_FLAGS -17
 
 struct pros_elf_load_result {
     uint64_t entry;
