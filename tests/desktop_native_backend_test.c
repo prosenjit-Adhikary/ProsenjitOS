@@ -73,6 +73,7 @@ static uint64_t mock_invoke(uint64_t number, uint64_t arg1, uint64_t arg2,
     switch (number) {
     case PROS_DML_SYS_IPC_CREATE:
         if (mock->ipc_create_error) {
+            mock->control_receive_handle = mock->ipc_create_error_receive;
             if (rdx_out)
                 *rdx_out = mock->ipc_create_error_receive;
             return PROSENJIT_SYSCALL_EBUSY;
