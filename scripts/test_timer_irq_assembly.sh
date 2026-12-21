@@ -369,7 +369,7 @@ for invariant in \
 done
 
 # Cooperative context switching must never consume an interrupt-return frame.
-COOPERATIVE_SCHEDULER="$(sed -n '/^int thread_schedule(void)/,/^\\/\\*/p' "$THREAD_C")"
+COOPERATIVE_SCHEDULER="$(sed -n '/^int thread_schedule(void)/,/^static int thread_kernel_stack_bounds/p' "$THREAD_C")"
 [[ -n "$COOPERATIVE_SCHEDULER" ]] || {
     echo "cooperative scheduler function not found" >&2
     exit 1
