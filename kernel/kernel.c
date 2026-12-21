@@ -1876,7 +1876,7 @@ static int ap_startup_qemu_selftest(void)
         __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u)
         return PROS_AP_STARTUP_ESTATE;
 
-    serial_write("ProsenjitOS: AP hardware INIT/SIPI and C-entry READY QEMU test passed; CPU remains offline\\n");
+    serial_write("ProsenjitOS: AP hardware INIT/SIPI and C-entry READY QEMU test passed; CPU remains offline\n");
     return PROS_AP_STARTUP_OK;
 }
 #endif
@@ -3452,7 +3452,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
 #if defined(PROS_AP_STARTUP_QEMU_TEST)
     if (ap_startup_qemu_selftest() != PROS_AP_STARTUP_OK) {
-        serial_write("ProsenjitOS: ERROR AP hardware startup QEMU test failed\\n");
+        serial_write("ProsenjitOS: ERROR AP hardware startup QEMU test failed\n");
         for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
     }
 #endif
