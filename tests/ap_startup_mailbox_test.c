@@ -27,7 +27,7 @@ static int topology_valid(void)
     topology.cpus[0].is_bsp = 1u;
     topology.cpus[1].apic_id = 2u;
     topology.cpus[1].is_bsp = 0u;
-    topology.cpus[1].x2apic = 0u;
+    runtime.topology.cpus[1].x2apic = 0u;
     if (pros_cpu_runtime_init(&runtime, &topology) != PROS_CPU_RUNTIME_OK)
         return -1;
     return pros_cpu_runtime_begin_start(&runtime, 1u);
@@ -123,17 +123,17 @@ int main(void)
     CHECK(validate_mailbox(&mailbox, physical, page) ==
           PROS_AP_STARTUP_ERANGE);
     mailbox_valid();
-    topology.cpus[1].x2apic = 1u;
+    runtime.topology.cpus[1].x2apic = 1u;
     CHECK(validate_mailbox(&mailbox, physical, page) ==
           PROS_AP_STARTUP_ERANGE);
-    topology.cpus[1].x2apic = 0u;
+    runtime.topology.cpus[1].x2apic = 0u;
     mailbox_valid();
-    mailbox.logical_id = topology.bsp_index;
-    mailbox.target_apic_id = topology.cpus[0].apic_id;
+    mailbox.logical_id = runtime.topology.bsp_index;
+    mailbox.target_apic_id = runtime.topology.cpus[0].apic_id;
     CHECK(validate_mailbox(&mailbox, physical, page) ==
           PROS_AP_STARTUP_ERANGE);
     mailbox_valid();
-    topology.bsp_index = topology.count;
+    runtime.topology.bsp_index = runtime.topology.count;
     CHECK(validate_mailbox(&mailbox, physical, page) ==
           PROS_AP_STARTUP_EFORMAT);
     CHECK(topology_valid() == PROS_CPU_RUNTIME_OK);
