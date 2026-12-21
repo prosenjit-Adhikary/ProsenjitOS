@@ -44,6 +44,10 @@ mkdir -p "$BUILD/obj"
 # Assemble the standalone real-mode SIPI image, but do not copy or execute it.
 # The mailbox is fixed at page+0xC00, leaving at most 3 KiB for trampoline code.
 nasm -f bin "$ROOT/boot/ap_trampoline.asm" -o "$BUILD/ap_trampoline.bin"
+# This 32-bit stub executes from kernel RX text before enabling paging, then
+# far-jumps to the 64-bit AP C entry. It is not copied into the low SIPI page.
+nasm -f elf64 "$ROOT/boot/ap_long_mode_transition.asm" \
+    -o "$BUILD/obj/ap_long_mode_transition.o"
 # Embed the validated flat image in the kernel as read-only bytes. Run ld from
 # BUILD so the exported symbols are stable: _binary_ap_trampoline_bin_{start,end}.
 (
@@ -247,6 +251,7 @@ gcc "${CFLAGS[@]}" -c "$ROOT/kernel/ata_pio.c" -o "$BUILD/obj/ata_pio.o"
 KERNEL_OBJECTS=(
     "$BUILD/obj/multiboot2_header.o"
     "$BUILD/obj/ap_trampoline_blob.o"
+    "$BUILD/obj/ap_long_mode_transition.o"
     "$BUILD/obj/entry.o"
     "$BUILD/obj/idt.o"
     "$BUILD/obj/context_switch.o"
