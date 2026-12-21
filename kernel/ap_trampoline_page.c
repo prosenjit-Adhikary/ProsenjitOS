@@ -212,6 +212,8 @@ int pros_ap_trampoline_page_select_boot_v1(
         return -1;
     map_count = view->header->mmap_count;
     if (map_count == 0u || map_count > PROS_AP_TRAMPOLINE_MAX_MAP_ENTRIES ||
+        view->header->mmap_entry_size !=
+            sizeof(struct pros_boot_v1_mmap_entry) ||
         view->header->total_size < PROSENJIT_BOOT_V1_HEADER_SIZE ||
         !adapter_add_common_reserved(&reserved_count, kernel_base,
                                      kernel_length) ||
@@ -340,7 +342,7 @@ int pros_ap_trampoline_page_select_multiboot2(
             seen_map = 1u;
         } else if (type == ADAPTER_MB2_TAG_MODULE) {
             uint32_t start, end;
-            if (size < 16u)
+            if (size < 17u || tag[size - 1u] != 0u)
                 return -1;
             start = adapter_read_u32(tag + 8u);
             end = adapter_read_u32(tag + 12u);
@@ -351,7 +353,7 @@ int pros_ap_trampoline_page_select_multiboot2(
         } else if (type == ADAPTER_MB2_TAG_FRAMEBUFFER) {
             uint64_t address, length;
             uint32_t pitch, height;
-            if (size < 32u)
+            if (size != 32u || tag[30] != 0u || tag[31] != 0u)
                 return -1;
             address = adapter_read_u64(tag + 8u);
             pitch = adapter_read_u32(tag + 16u);
