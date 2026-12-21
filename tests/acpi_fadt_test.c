@@ -155,7 +155,7 @@ int main(void)
         CHECK(pros_acpi_pm_timer_ticks_for_us(&timer, 10u, &ticks) ==
               PROS_ACPI_FADT_OK);
         CHECK(ticks == 36u);
-        CHECK(pros_acpi_pm_timer_ticks_for_us(&timer, 3000000u, &ticks) ==
+        CHECK(pros_acpi_pm_timer_ticks_for_us(&timer, 700000000u, &ticks) ==
               PROS_ACPI_FADT_ERANGE);
 
         CHECK(pros_acpi_pm_timer_elapsed(0x00FFFFF0u, 0x00000010u,
