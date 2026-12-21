@@ -106,7 +106,8 @@ static int runtime_event_push(struct pros_dml_runtime *runtime,
 static int runtime_manager_valid(const struct pros_dml_manager *manager)
 {
     if (!manager || manager->magic != PROS_DML_MANAGER_MAGIC ||
-        manager->count > PROS_DML_MAX_DESKTOPS)
+        manager->count > PROS_DML_MAX_DESKTOPS ||
+        pros_dml_count(manager) != manager->count)
         return 0;
 
     for (uint32_t i = 0; i < PROS_DML_MAX_DESKTOPS; ++i) {
