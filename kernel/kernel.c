@@ -4322,7 +4322,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         init_thread.interrupt_frame != &init_thread.user_interrupt_frame_storage ||
         init_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
         thread_reference_count(&init_thread) != early_wake_refs) {
-        serial_write("ProsenjitOS: ERROR cooperative scheduler consumed saved USER frame\\n");
+        serial_write("ProsenjitOS: ERROR cooperative scheduler consumed saved USER frame\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
@@ -4343,7 +4343,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         thread_current() != &init_thread ||
         thread_state(&init_thread) != PROS_THREAD_RUNNING ||
         thread_state(&worker_thread) != PROS_THREAD_READY) {
-        serial_write("ProsenjitOS: ERROR IPC early-wakeup IRET resume selection failed\\n");
+        serial_write("ProsenjitOS: ERROR IPC early-wakeup IRET resume selection failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     thread_schedule_release_outgoing();
@@ -4351,12 +4351,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     /* This worker frame is a synthetic first-run fixture; no IRET executed. */
     if (thread_reset_unstarted_ready_frame(
             &worker_thread, &worker_thread.kernel_interrupt_frame_storage) != 0) {
-        serial_write("ProsenjitOS: ERROR early-wakeup synthetic worker frame retirement failed\\n");
+        serial_write("ProsenjitOS: ERROR early-wakeup synthetic worker frame retirement failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: IPC wait-queue block/wakeup test passed\\n");
-    serial_write("ProsenjitOS: IPC early-wakeup stale-frame retry regression passed\\n");
-    serial_write("ProsenjitOS: cooperative scheduler defers saved USER IRET frame passed\\n");
+    serial_write("ProsenjitOS: IPC wait-queue block/wakeup test passed\n");
+    serial_write("ProsenjitOS: IPC early-wakeup stale-frame retry regression passed\n");
+    serial_write("ProsenjitOS: cooperative scheduler defers saved USER IRET frame passed\n");
 
     /*
      * Regression: if a message is already queued when a receiver tries to
@@ -4388,7 +4388,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                                 sizeof(drained_message), &drained_length) !=
                 PROSENJIT_IPC_OK ||
             drained_length != sizeof(wait_message)) {
-            serial_write("ProsenjitOS: ERROR IPC continuation test could not drain queued message\\n");
+            serial_write("ProsenjitOS: ERROR IPC continuation test could not drain queued message\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
         uint32_t thread_refs_before = thread_reference_count(&init_thread);
@@ -4613,7 +4613,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_hex64(thread_state(&init_thread));
         serial_write(" refs=");
         serial_hex64(thread_reference_count(&init_thread));
-        serial_write("\\n");
+        serial_write("\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
@@ -4630,7 +4630,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_hex64(thread_state(&init_thread));
         serial_write(" init-refs=");
         serial_hex64(thread_reference_count(&init_thread));
-        serial_write("\\n");
+        serial_write("\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     /* Model the assembly stack handoff before the next cooperative switch. */
@@ -4651,7 +4651,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     if (cancel_resume != &init_thread.user_interrupt_frame_storage ||
         thread_current() != &init_thread ||
         thread_state(&init_thread) != PROS_THREAD_RUNNING) {
-        serial_write("ProsenjitOS: ERROR IPC cancellation wake stage 3: IRET resume selection failed\\n");
+        serial_write("ProsenjitOS: ERROR IPC cancellation wake stage 3: IRET resume selection failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     /* Release the outgoing worker CPU reference after the interrupt handoff. */
@@ -4666,11 +4666,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             &worker_thread.kernel_interrupt_frame_storage ||
         worker_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_KERNEL ||
         thread_reference_count(&worker_thread) != kernel_frame_refs) {
-        serial_write("ProsenjitOS: ERROR cooperative scheduler consumed saved KERNEL frame\\n");
+        serial_write("ProsenjitOS: ERROR cooperative scheduler consumed saved KERNEL frame\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: IPC waiter cancellation and wake recovery regression passed\\n");
-    serial_write("ProsenjitOS: cooperative scheduler defers saved KERNEL IRET frame passed\\n");
+    serial_write("ProsenjitOS: IPC waiter cancellation and wake recovery regression passed\n");
+    serial_write("ProsenjitOS: cooperative scheduler defers saved KERNEL IRET frame passed\n");
 
     /* Regression guard for interrupt-driven scheduler frame save/restore. */
     scheduler_init_frame.rax = 0x1111111111111111ULL;
