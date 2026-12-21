@@ -89,6 +89,38 @@ static int fixed_string_padding_zero(const char *value,
     return 1;
 }
 
+static int identifier_valid(const char *value, uint32_t capacity,
+                             uint32_t *length_out)
+{
+    uint32_t length = 0u;
+    if (!fixed_string_length(value, capacity, &length) ||
+        !fixed_string_padding_zero(value, capacity))
+        return 0;
+    for (uint32_t i = 0u; i < length; ++i) {
+        char c = value[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.'))
+            return 0;
+    }
+    if ((length == 1u && value[0] == '.') ||
+        (length == 2u && value[0] == '.' && value[1] == '.'))
+        return 0;
+    if (length_out)
+        *length_out = length;
+    return 1;
+}
+
+static int fixed_string_equal(const char *left, uint32_t left_length,
+                              const char *right, uint32_t right_length)
+{
+    if (left_length != right_length)
+        return 0;
+    for (uint32_t i = 0u; i < left_length; ++i)
+        if (left[i] != right[i])
+            return 0;
+    return 1;
+}
+
 static int path_component_valid(const char *path, uint32_t length)
 {
     uint32_t component_start = 1u;
@@ -215,10 +247,9 @@ static int build_package_path(const struct pros_dml_native_backend *backend,
         !fixed_string_length(backend->package_root,
                              sizeof(backend->package_root), &root_length) ||
         !path_component_valid(backend->package_root, root_length) ||
-        !fixed_string_length(manifest->id, sizeof(manifest->id), &id_length) ||
+        !identifier_valid(manifest->id, sizeof(manifest->id), &id_length) ||
         !relative_path_valid(manifest->entry_point,
                              sizeof(manifest->entry_point), &entry_length) ||
-        !fixed_string_padding_zero(manifest->id, sizeof(manifest->id)) ||
         !fixed_string_padding_zero(manifest->entry_point,
                                    sizeof(manifest->entry_point)))
         return 0;
@@ -226,26 +257,27 @@ static int build_package_path(const struct pros_dml_native_backend *backend,
         const char *dependency = manifest->dependencies[i];
         uint32_t dependency_length = 0u;
         if (i < manifest->dependency_count) {
-            if (!fixed_string_length(dependency, PROS_DML_ID_MAX,
-                                     &dependency_length) ||
-                !fixed_string_padding_zero(dependency, PROS_DML_ID_MAX))
+            if (!identifier_valid(dependency, PROS_DML_ID_MAX,
+                                  &dependency_length) ||
+                fixed_string_equal(dependency, dependency_length,
+                                   manifest->id, id_length))
                 return 0;
+            for (uint32_t previous = 0u; previous < i; ++previous) {
+                uint32_t previous_length = 0u;
+                if (!fixed_string_length(manifest->dependencies[previous],
+                                         PROS_DML_ID_MAX, &previous_length) ||
+                    fixed_string_equal(dependency, dependency_length,
+                                       manifest->dependencies[previous],
+                                       previous_length))
+                    return 0;
+            }
         } else {
             for (uint32_t j = 0u; j < PROS_DML_ID_MAX; ++j)
                 if (dependency[j] != '\0')
                     return 0;
         }
     }
-    for (uint32_t i = 0u; i < id_length; ++i) {
-        char c = manifest->id[i];
-        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-              (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.'))
-            return 0;
-    }
-    if ((id_length == 1u && manifest->id[0] == '.') ||
-        (id_length == 2u && manifest->id[0] == '.' &&
-         manifest->id[1] == '.') ||
-        (root_length == 1u ? 0u : root_length) + 1u + id_length +
+    if ((root_length == 1u ? 0u : root_length) + 1u + id_length +
         1u + entry_length + 1u > PROS_DML_NATIVE_PATH_MAX)
         return 0;
 
