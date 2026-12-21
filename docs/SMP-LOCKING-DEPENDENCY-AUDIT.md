@@ -476,3 +476,13 @@ This design deliberately avoids changing Boot Protocol v1 reserved bytes or crea
 - The long-mode handoff ABI is RDI=mailbox pointer, RSI=observed xAPIC ID, RDX=logical CPU ID. The trampoline leaves IF disabled and halts if its initial checks fail.
 - Exact source head `6fd7832457af98cf6f688fe82f9f66ab5ef43eb4`: Build/Boot [50740384853](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/50740384853) **PASS**; Security Architecture [50740384893](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/50740384893) **PASS**. The build assembled the binary and enforced its size budget; kernel build, host tests, ISO QEMU, reserved-LINT0 scheduler handoff, and Native BIOS QEMU all passed.
 - **Not yet integrated or executed:** the binary is not linked into the kernel, copied to the selected SIPI page, or invoked by BSP boot code. No mailbox is populated in live boot; no INIT/deassert/SIPI is sent; no AP enters this code; no AP GDT/TSS/IDT activation or online publication exists. The C long-mode entry target is still to be implemented and validated. Keep AP startup and AP scheduling disabled.
+
+
+## First-stage AP descriptor activation entry (2026-12-21)
+
+- Added `kernel_ap_entry()` as the C target consumed by the standalone trampoline ABI (RDI=mailbox, RSI=observed xAPIC ID, RDX=logical ID).
+- Entry validates the complete prepared mailbox against the immutable topology, offline CPU-local record, private per-CPU GDT/TSS/IDT metadata, expected entry address, STARTING lifecycle state, and the current AP's xAPIC ID register.
+- It performs the atomic `PREPARED -> ENTERED` handshake, loads only that AP's private GDT/TSS and IDT, verifies GDTR/IDTR/TR readback plus the software GDT/TSS image, then initializes that AP's local APIC with all LVT sources masked and the spurious/error vectors installed.
+- Only after those checks does it publish mailbox `ENTERED -> READY`. It does **not** publish the CPU online, mark runtime ONLINE, enable IF, start a scheduler, or return to normal work. The trampoline's post-call path halts the AP. Any failure attempts a fail-closed mailbox FAILED transition and STARTING->FAILED lifecycle transition.
+- The C entry is currently an uninvoked target: no BSP mailbox preparation/publication or INIT/SIPI send path calls it. It has not yet been executed on a secondary vCPU. Its privileged GDT/TSS/IDT and local-APIC operations therefore remain unvalidated on real AP hardware/QEMU.
+- This stage does not address cross-CPU scheduler/lifetime ownership, remote TLB shootdown, interrupt routing/affinity, AP stop/quiescence, or multi-vCPU stress. AP online publication, interrupts, scheduling and migration remain disabled.
