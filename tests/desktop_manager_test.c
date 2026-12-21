@@ -52,6 +52,20 @@ int main(void)
     manifest.required_features = 1u;
     CHECK(pros_dml_register(&manager, &manifest) == PROS_DML_OK, 5);
     CHECK(pros_dml_count(&manager) == 1u, 6);
+
+    /* Public registry corruption must invalidate every manager entry point. */
+    manager.entries[0].reserved[0] = 1u;
+    CHECK(pros_dml_count(&manager) == 0u &&
+          pros_dml_get_state(&manager, "xfce",
+                             (enum pros_dml_session_state *)&rc) ==
+              PROS_DML_EINVAL, 61);
+    manager.entries[0].reserved[0] = 0u;
+    manager.selected_index = PROS_DML_MAX_DESKTOPS;
+    CHECK(pros_dml_select(&manager, "xfce") == PROS_DML_EINVAL, 62);
+    manager.selected_index = PROS_DML_NO_SELECTION;
+    manager.entries[0].manifest.id[5] = 'x';
+    CHECK(pros_dml_preflight(&manager, "xfce") == PROS_DML_EINVAL, 63);
+    manager.entries[0].manifest.id[5] = '\0';
     CHECK(pros_dml_register(&manager, &manifest) == PROS_DML_EEXIST, 7);
     CHECK(pros_dml_preflight(&manager, "xfce") == PROS_DML_OK, 8);
     CHECK(pros_dml_select(&manager, "xfce") == PROS_DML_OK, 9);
