@@ -8,6 +8,26 @@
 } } while (0)
 
 static struct pros_ap_startup_mailbox mailbox __attribute__((aligned(64)));
+static struct pros_cpu_topology topology;
+
+static int validate_mailbox(const struct pros_ap_startup_mailbox *candidate,
+                            uint64_t physical, uint64_t page)
+{
+    return pros_ap_startup_mailbox_validate(candidate, physical, page,
+                                             &topology);
+}
+
+static void topology_valid(void)
+{
+    memset(&topology, 0, sizeof(topology));
+    topology.count = 2u;
+    topology.bsp_index = 0u;
+    topology.cpus[0].apic_id = 0u;
+    topology.cpus[0].is_bsp = 1u;
+    topology.cpus[1].apic_id = 2u;
+    topology.cpus[1].is_bsp = 0u;
+    topology.cpus[1].x2apic = 0u;
+}
 
 static void mailbox_valid(void)
 {
@@ -34,107 +54,135 @@ int main(void)
     const uint64_t page = 0x18000u;
     const uint64_t physical = page + PROS_AP_STARTUP_MAILBOX_OFFSET;
 
+    topology_valid();
     mailbox_valid();
-    CHECK(pros_ap_startup_mailbox_validate(&mailbox, physical, page) ==
+    CHECK(validate_mailbox(&mailbox, physical, page) ==
           PROS_AP_STARTUP_OK);
 
-    CHECK(pros_ap_startup_mailbox_validate(0, physical, page) ==
+    CHECK(validate_mailbox(0, physical, page) ==
           PROS_AP_STARTUP_EINVAL);
     {
         uint8_t unaligned_storage[sizeof(mailbox) + 64u]
             __attribute__((aligned(64)));
         const struct pros_ap_startup_mailbox *unaligned =
             (const struct pros_ap_startup_mailbox *)(unaligned_storage + 1u);
-        CHECK(pros_ap_startup_mailbox_validate(unaligned, physical, page) ==
+        CHECK(validate_mailbox(unaligned, physical, page) ==
               PROS_AP_STARTUP_EINVAL);
     }
-    CHECK(pros_ap_startup_mailbox_validate(&mailbox, physical, 0x17000u) ==
+    CHECK(validate_mailbox(&mailbox, physical, 0x17000u) ==
           PROS_AP_STARTUP_ERANGE);
-    CHECK(pros_ap_startup_mailbox_validate(&mailbox, physical, 0x100000u) ==
+    CHECK(validate_mailbox(&mailbox, physical, 0x100000u) ==
           PROS_AP_STARTUP_ERANGE);
-    CHECK(pros_ap_startup_mailbox_validate(&mailbox, physical + 64u, page) ==
+    CHECK(validate_mailbox(&mailbox, physical + 64u, page) ==
           PROS_AP_STARTUP_ERANGE);
-    CHECK(pros_ap_startup_mailbox_validate(&mailbox, physical, page + 1u) ==
+    CHECK(validate_mailbox(&mailbox, physical, page + 1u) ==
           PROS_AP_STARTUP_ERANGE);
 
     mailbox.state = PROS_AP_STARTUP_STATE_EMPTY;
-    CHECK(pros_ap_startup_mailbox_validate(&mailbox, physical, page) ==
+    CHECK(validate_mailbox(&mailbox, physical, page) ==
           PROS_AP_STARTUP_ESTATE);
     mailbox_valid();
     mailbox.version++;
-    CHECK(pros_ap_startup_mailbox_validate(&mailbox, physical, page) ==
+    CHECK(validate_mailbox(&mailbox, physical, page) ==
           PROS_AP_STARTUP_EFORMAT);
     mailbox_valid();
     mailbox.flags = 1u;
-    CHECK(pros_ap_startup_mailbox_validate(&mailbox, physical, page) ==
+    CHECK(validate_mailbox(&mailbox, physical, page) ==
           PROS_AP_STARTUP_EFORMAT);
     mailbox_valid();
     mailbox.reserved0 = 1u;
-    CHECK(pros_ap_startup_mailbox_validate(&mailbox, physical, page) ==
+    CHECK(validate_mailbox(&mailbox, physical, page) ==
           PROS_AP_STARTUP_EFORMAT);
     mailbox_valid();
     mailbox.reserved1 = 1u;
-    CHECK(pros_ap_startup_mailbox_validate(&mailbox, physical, page) ==
+    CHECK(validate_mailbox(&mailbox, physical, page) ==
           PROS_AP_STARTUP_EFORMAT);
     mailbox_valid();
     mailbox.reserved2 = 1u;
-    CHECK(pros_ap_startup_mailbox_validate(&mailbox, physical, page) ==
+    CHECK(validate_mailbox(&mailbox, physical, page) ==
           PROS_AP_STARTUP_EFORMAT);
 
     mailbox_valid();
     mailbox.target_apic_id = 0xFFu;
-    CHECK(pros_ap_startup_mailbox_validate(&mailbox, physical, page) ==
+    CHECK(validate_mailbox(&mailbox, physical, page) ==
           PROS_AP_STARTUP_ERANGE);
     mailbox_valid();
     mailbox.logical_id = PROS_CPU_TOPOLOGY_MAX_CPUS;
-    CHECK(pros_ap_startup_mailbox_validate(&mailbox, physical, page) ==
+    CHECK(validate_mailbox(&mailbox, physical, page) ==
           PROS_AP_STARTUP_ERANGE);
     mailbox_valid();
     mailbox.generation = 0u;
-    CHECK(pros_ap_startup_mailbox_validate(&mailbox, physical, page) ==
+    CHECK(validate_mailbox(&mailbox, physical, page) ==
           PROS_AP_STARTUP_ERANGE);
+    mailbox_valid();
+    mailbox.target_apic_id = 3u;
+    CHECK(validate_mailbox(&mailbox, physical, page) ==
+          PROS_AP_STARTUP_ERANGE);
+    mailbox_valid();
+    topology.cpus[1].x2apic = 1u;
+    CHECK(validate_mailbox(&mailbox, physical, page) ==
+          PROS_AP_STARTUP_ERANGE);
+    topology.cpus[1].x2apic = 0u;
+    mailbox_valid();
+    mailbox.logical_id = topology.bsp_index;
+    mailbox.target_apic_id = topology.cpus[0].apic_id;
+    CHECK(validate_mailbox(&mailbox, physical, page) ==
+          PROS_AP_STARTUP_ERANGE);
+    mailbox_valid();
+    topology.bsp_index = topology.count;
+    CHECK(validate_mailbox(&mailbox, physical, page) ==
+          PROS_AP_STARTUP_EFORMAT);
+    topology_valid();
 
     mailbox_valid();
     mailbox.cr3 |= 1u;
-    CHECK(pros_ap_startup_mailbox_validate(&mailbox, physical, page) ==
+    CHECK(validate_mailbox(&mailbox, physical, page) ==
           PROS_AP_STARTUP_ERANGE);
     mailbox_valid();
     mailbox.cr3 = 0x0010000000000000ULL;
-    CHECK(pros_ap_startup_mailbox_validate(&mailbox, physical, page) ==
+    CHECK(validate_mailbox(&mailbox, physical, page) ==
           PROS_AP_STARTUP_ERANGE);
     mailbox_valid();
     mailbox.entry = 0x0000800000000000ULL;
-    CHECK(pros_ap_startup_mailbox_validate(&mailbox, physical, page) ==
+    CHECK(validate_mailbox(&mailbox, physical, page) ==
+          PROS_AP_STARTUP_ERANGE);
+    mailbox_valid();
+    mailbox.entry = 0x40000000ULL;
+    CHECK(validate_mailbox(&mailbox, physical, page) ==
           PROS_AP_STARTUP_ERANGE);
     mailbox_valid();
     mailbox.stack_top |= 8u;
-    CHECK(pros_ap_startup_mailbox_validate(&mailbox, physical, page) ==
+    CHECK(validate_mailbox(&mailbox, physical, page) ==
+          PROS_AP_STARTUP_ERANGE);
+    mailbox_valid();
+    mailbox.stack_top = 0x40000000ULL;
+    CHECK(validate_mailbox(&mailbox, physical, page) ==
           PROS_AP_STARTUP_ERANGE);
     mailbox_valid();
     mailbox.gdt_base |= 1u;
-    CHECK(pros_ap_startup_mailbox_validate(&mailbox, physical, page) ==
+    CHECK(validate_mailbox(&mailbox, physical, page) ==
           PROS_AP_STARTUP_ERANGE);
     mailbox_valid();
     mailbox.idt_base |= 1u;
-    CHECK(pros_ap_startup_mailbox_validate(&mailbox, physical, page) ==
+    CHECK(validate_mailbox(&mailbox, physical, page) ==
           PROS_AP_STARTUP_ERANGE);
 
     mailbox_valid();
     mailbox.gdt_limit--;
-    CHECK(pros_ap_startup_mailbox_validate(&mailbox, physical, page) ==
+    CHECK(validate_mailbox(&mailbox, physical, page) ==
           PROS_AP_STARTUP_EFORMAT);
     mailbox_valid();
     mailbox.tss_selector = 0x30u;
-    CHECK(pros_ap_startup_mailbox_validate(&mailbox, physical, page) ==
+    CHECK(validate_mailbox(&mailbox, physical, page) ==
           PROS_AP_STARTUP_EFORMAT);
     mailbox_valid();
     mailbox.idt_limit--;
-    CHECK(pros_ap_startup_mailbox_validate(&mailbox, physical, page) ==
+    CHECK(validate_mailbox(&mailbox, physical, page) ==
           PROS_AP_STARTUP_EFORMAT);
 
     mailbox_valid();
     mailbox.reserved3[3] = 1u;
-    CHECK(pros_ap_startup_mailbox_validate(&mailbox, physical, page) ==
+    CHECK(validate_mailbox(&mailbox, physical, page) ==
           PROS_AP_STARTUP_EFORMAT);
 
     puts("ap_startup_mailbox_test: PASS");
