@@ -188,6 +188,35 @@ int main(void)
               page_bytes, page, trampoline_image,
               PROS_AP_STARTUP_MAILBOX_OFFSET + 1u, transition_entry, kernel_text_start, kernel_text_end) ==
           PROS_AP_STARTUP_EINVAL);
+    CHECK(pros_ap_startup_trampoline_page_prepare(
+              page_bytes, page, trampoline_image, 6u,
+              transition_entry, kernel_text_start, kernel_text_end) ==
+          PROS_AP_STARTUP_EINVAL);
+
+    /* A transition target must be aligned and contained in linked RX text. */
+    CHECK(pros_ap_startup_trampoline_page_prepare(
+              page_bytes, page, trampoline_image, sizeof(trampoline_image),
+              0x00123451u, kernel_text_start, kernel_text_end) ==
+          PROS_AP_STARTUP_ERANGE);
+    CHECK(pros_ap_startup_trampoline_page_prepare(
+              page_bytes, page, trampoline_image, sizeof(trampoline_image),
+              0x00190000u, kernel_text_start, kernel_text_end) ==
+          PROS_AP_STARTUP_ERANGE);
+    CHECK(pros_ap_startup_trampoline_page_prepare(
+              page_bytes, page, trampoline_image, sizeof(trampoline_image),
+              0x100123450ULL, kernel_text_start, kernel_text_end) ==
+          PROS_AP_STARTUP_ERANGE);
+    CHECK(pros_ap_startup_trampoline_page_prepare(
+              page_bytes, page, trampoline_image, sizeof(trampoline_image),
+              transition_entry, kernel_text_end, kernel_text_start) ==
+          PROS_AP_STARTUP_ERANGE);
+    CHECK(pros_ap_startup_trampoline_page_prepare(
+              page_bytes, page, trampoline_image, sizeof(trampoline_image),
+              transition_entry, kernel_text_start, 0x40001000u) ==
+          PROS_AP_STARTUP_ERANGE);
+    CHECK(page_bytes[0] == 0xA5u &&
+          page_bytes[PROS_AP_STARTUP_TRANSITION_ENTRY_OFFSET] == 0xA5u &&
+          page_bytes[sizeof(page_bytes) - 1u] == 0xA5u);
 
     CHECK(topology_valid() == PROS_CPU_RUNTIME_OK);
     CHECK(pros_cpu_runtime_begin_start(&runtime, 1u) == PROS_CPU_RUNTIME_OK);
