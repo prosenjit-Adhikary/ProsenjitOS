@@ -335,7 +335,7 @@ static int address_space_unmap_user_page_impl(struct pros_address_space *space,
     struct pros_mapping **link = &space->mappings;
     while (*link && (*link)->virtual_address != virtual_address)
         link = &(*link)->next;
-    if (!*link)
+    if (!*link || (*link)->physical_address != physical)
         return -1;
     if ((*link)->pin_count != 0u)
         return -3;
@@ -697,7 +697,8 @@ int address_space_usercopy_pin(const struct pros_address_space *space,
                                uint64_t virtual_address, uint64_t size,
                                int write_access,
                                struct pros_usercopy_pin *pin_out) {
-    if (!space || !pin_out) return -1;
+    if (!space || !pin_out || pin_out->active != 0u ||
+        pin_out->reserved != 0u) return -1;
     pin_out->virtual_address = 0u;
     pin_out->size = 0u;
     pin_out->active = 0u;
@@ -714,7 +715,11 @@ int address_space_usercopy_pin(const struct pros_address_space *space,
         for (;;) {
             struct pros_mapping *mapping =
                 address_space_find_mapping(mutable_space, page);
-            if (!mapping || mapping->pin_count == UINT32_MAX)
+            uint64_t mapped_physical = 0u;
+            if (!mapping || mapping->pin_count == UINT32_MAX ||
+                address_space_translate_user_impl(space, page,
+                    &mapped_physical, 0) != 0 ||
+                (mapped_physical & PAGE_MASK) != mapping->physical_address)
                 break;
             if (page >= (end & PAGE_MASK)) {
                 rc = 0;
@@ -761,7 +766,11 @@ int address_space_usercopy_unpin(const struct pros_address_space *space,
     for (;;) {
         struct pros_mapping *mapping =
             address_space_find_mapping(mutable_space, page);
-        if (!mapping || mapping->pin_count == 0u)
+        uint64_t mapped_physical = 0u;
+        if (!mapping || mapping->pin_count == 0u ||
+            address_space_translate_user_impl(space, page,
+                &mapped_physical, 0) != 0 ||
+            (mapped_physical & PAGE_MASK) != mapping->physical_address)
             break;
         if (page >= (end & PAGE_MASK)) {
             rc = 0;
@@ -780,6 +789,8 @@ int address_space_usercopy_unpin(const struct pros_address_space *space,
             page += 0x1000u;
         }
         pin->active = 0u;
+        pin->virtual_address = 0u;
+        pin->size = 0u;
     }
     pros_ticket_lock_release(&mutable_space->lock, irq_flags);
     return rc;
@@ -841,6 +852,10 @@ int address_space_selftest(void) {
     if (address_space_map_user_page(&space, PROSENJIT_USER_STACK_VA,
                                     physical, PROSENJIT_PAGE_WRITABLE |
                                     PROSENJIT_PAGE_NX) != 0 ||
+        address_space_unmap_user_page(&space, PROSENJIT_USER_STACK_VA, 0) != 0 ||
+        address_space_map_user_page(&space, PROSENJIT_USER_STACK_VA,
+                                    physical, PROSENJIT_PAGE_WRITABLE |
+                                    PROSENJIT_PAGE_NX) != 0 ||
         address_space_usercopy_pin(&space, PROSENJIT_USER_TEST_VA,
                                    2u * PROSENJIT_PAGE_SIZE, 0,
                                    &pin_two_pages) != 0 ||
@@ -852,7 +867,8 @@ int address_space_selftest(void) {
         address_space_can_destroy(&space) != -4 ||
         address_space_usercopy_unpin(&space, &pin_read) != 0 ||
         address_space_unmap_user_page(&space, PROSENJIT_USER_TEST_VA, 0) != -3 ||
-        address_space_usercopy_unpin(&space, &pin_write) != 0) {
+        address_space_usercopy_unpin(&space, &pin_write) != 0 ||
+        address_space_usercopy_unpin(&space, &pin_write) == 0) {
         if (pin_two_pages.active) (void)address_space_usercopy_unpin(&space, &pin_two_pages);
         if (pin_read.active) (void)address_space_usercopy_unpin(&space, &pin_read);
         if (pin_write.active) (void)address_space_usercopy_unpin(&space, &pin_write);
