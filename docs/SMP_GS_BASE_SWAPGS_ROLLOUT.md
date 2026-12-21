@@ -4,7 +4,7 @@ Status: design and audit contract only. This document does not enable GS-based C
 
 ## Current implementation boundary
 
-The CPU-local registry has a supervisor-only high-half alias and the address-space self-test validates the full inherited mapping. The kernel still resolves the current CPU through the local-APIC ID register and the validated registry. The alias is not yet a GS base. A narrow segment-MSR accessor foundation now exists: it checks the caller-supplied per-CPU CPUID.MSR capability, restricts indices to FS_BASE/GS_BASE/KERNEL_GS_BASE, validates canonical write values, and redirects #GP only from exact RDMSR/WRMSR fault sites. No boot or scheduler path calls these accessors yet. The existing one-register NMI policy helper cannot validate the inactive MSR and is not suitable for an architectural entry path.
+The CPU-local registry has a supervisor-only high-half alias and the address-space self-test validates the full inherited mapping. The kernel still resolves the current CPU through the local-APIC ID register and the validated registry. The alias is not yet a GS base. A narrow segment-MSR accessor foundation now exists: it checks the caller-supplied per-CPU CPUID.MSR capability, restricts indices to FS_BASE/GS_BASE/KERNEL_GS_BASE, validates canonical write values, and redirects #GP only from exact RDMSR/WRMSR fault sites. An isolated BSP-only QEMU test build now exercises read/write round-trips, injected invalid-MSR #GP recovery at both exact sites, read-output preservation, and post-fault FS/GS/KERNEL_GS state preservation. This test does not enable the accessors in production boot or scheduler paths. The existing one-register NMI policy helper cannot validate the inactive MSR and is not suitable for an architectural entry path.
 
 Per-thread `pros_user_segment_state` currently stores and validates user FS/GS base values only. It does not read or write the architectural MSRs. The current NMI callback is deliberately limited to an atomic counter; it does not use GS, locks, logging, allocation, or EOI. The NMI gate uses IST1.
 
@@ -33,7 +33,7 @@ The CPU-local pointer must be the exact validated high-half alias for the execut
 ## Required implementation and test gates
 
 - [x] Add audited segment-MSR accessors with caller-supplied CPUID.MSR gating, segment-index allowlisting, canonical write checks, and exact-site #GP fault containment. Host tests cover guard/fault outcomes; privileged hardware execution is not enabled.
-- [ ] Add runtime tests for the privileged MSR wrappers on supported QEMU CPUs, including #GP fault injection and output/state preservation.
+- [ ] Pass the isolated BSP QEMU runtime test for privileged segment-MSR read/write round-trips, invalid-MSR #GP recovery, and output/state preservation (`scripts/test_segment_msr_qemu.sh`).
 - [ ] Add per-CPU kernel-GS initialization and read-back verification on BSP, then separately on each AP.
 - [ ] Add a transition-state self-test covering kernel-origin and user-origin entry plus an NMI at each side of the SWAPGS boundary.
 - [ ] Add per-thread FS_BASE and user GS_BASE save/restore with rollback on every validation or MSR failure.
