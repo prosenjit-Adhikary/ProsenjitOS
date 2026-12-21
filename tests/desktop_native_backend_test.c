@@ -563,6 +563,16 @@ int main(void)
     unsafe.abi_version++;
     CHECK(ops.start(&unsafe, &handle, &backend) == PROS_DML_EINVAL, 10);
     unsafe = xfce;
+    unsafe.dependency_count = 1u;
+    (void)snprintf(unsafe.dependencies[0],
+                   sizeof(unsafe.dependencies[0]), "%s", "bad/id");
+    CHECK(ops.start(&unsafe, &handle, &backend) == PROS_DML_EINVAL, 10);
+    unsafe = xfce;
+    unsafe.dependency_count = 1u;
+    (void)snprintf(unsafe.dependencies[0],
+                   sizeof(unsafe.dependencies[0]), "%s", "xfce");
+    CHECK(ops.start(&unsafe, &handle, &backend) == PROS_DML_EINVAL, 10);
+    unsafe = xfce;
     unsafe.dependency_count = PROS_DML_MAX_DEPENDENCIES + 1u;
     CHECK(ops.start(&unsafe, &handle, &backend) == PROS_DML_EINVAL, 10);
     CHECK(mock.count == 0u, 10);
