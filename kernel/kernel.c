@@ -388,15 +388,20 @@ static void segment_msr_qemu_selftest(void)
     }
 
     /* An architecturally unimplemented MSR must fault at the exact RDMSR site. */
-    if (pros_x86_rdmsr_safe(0xFFFFFFFFu, &sentinel) == 0 ||
-        sentinel != 0xA5A55A5AF00F1234ULL) {
-        serial_write("ProsenjitOS: ERROR segment-MSR RDMSR #GP recovery/output preservation failed\n");
+    const int rdmsr_fault_rc =
+        pros_x86_rdmsr_safe(0xC0000103u, &sentinel);
+    if (rdmsr_fault_rc == 0 || sentinel != 0xA5A55A5AF00F1234ULL) {
+        serial_write("ProsenjitOS: ERROR segment-MSR RDMSR #GP recovery/output preservation failed; rc=");
+        serial_hex64((uint64_t)(int64_t)rdmsr_fault_rc);
+        serial_write("; output=");
+        serial_hex64(sentinel);
+        serial_write("\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
-    /* The matching WRMSR site must recover from the same controlled #GP. */
-    if (pros_x86_wrmsr_safe(0xFFFFFFFFu, 0u) == 0) {
-        serial_write("ProsenjitOS: ERROR segment-MSR WRMSR #GP recovery failed\n");
+    /* The matching WRMSR site must recover from the same reserved selector. */
+    if (pros_x86_wrmsr_safe(0xC0000103u, 0u) == 0) {
+        serial_write("ProsenjitOS: ERROR segment-MSR WRMSR #GP recovery failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
