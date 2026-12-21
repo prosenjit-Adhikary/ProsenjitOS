@@ -1,6 +1,7 @@
 #include "paging.h"
 #include "ticket_lock.h"
 #include "memory.h"
+#include "cpu_local_alias_policy.h"
 
 extern char __kernel_text_start[];
 extern char __kernel_text_end[];
@@ -27,9 +28,6 @@ extern char ist2_stack_top[];
 #define FIRMWARE_VIRTUAL_BASE  0xFFFFD00000000000ULL
 #define FIRMWARE_VIRTUAL_LIMIT 0xFFFFE00000000000ULL
 /* PML4[448] is reserved for a future supervisor-only CPU-local GS alias. */
-#define CPU_LOCAL_ALIAS_PML4_INDEX 448u
-#define CPU_LOCAL_ALIAS_VIRTUAL_BASE  0xFFFFE00000000000ULL
-#define CPU_LOCAL_ALIAS_VIRTUAL_LIMIT 0xFFFFE08000000000ULL
 
 static uint64_t mmio_next_virtual;
 static uint64_t firmware_next_virtual;
@@ -42,6 +40,8 @@ static struct pros_ticket_lock paging_lock = PROS_TICKET_LOCK_INITIALIZER;
 
 /* Region rollback paths call the locked implementation before its definition. */
 static void paging_unmap_page_impl(uint64_t virtual_address);
+static void paging_unmap_page_internal(uint64_t virtual_address,
+                                       int allow_cpu_local_alias);
 
 static int canonical_address(uint64_t address) {
     uint64_t upper = address >> 48;
@@ -102,7 +102,8 @@ static uint64_t *ensure_table(uint64_t *parent, uint32_t index, uint64_t flags) 
 
 static int paging_map_page_internal(uint64_t virtual_address,
                                       uint64_t physical_address,
-                                      uint64_t flags, int allow_mmio) {
+                                      uint64_t flags, int allow_mmio,
+                                      int allow_cpu_local_alias) {
     uint64_t allowed = PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_USER |
                        PROSENJIT_PAGE_NX;
     if (allow_mmio)
@@ -113,7 +114,12 @@ static int paging_map_page_internal(uint64_t virtual_address,
         (physical_address & 0xFFFULL) != 0)
         return -1;
     if (!canonical_address(virtual_address) ||
-        paging_cpu_local_alias_reserved(virtual_address) ||
+        (paging_cpu_local_alias_reserved(virtual_address) &&
+         (!allow_cpu_local_alias ||
+          virtual_address < PROS_CPU_LOCAL_ALIAS_VIRTUAL_BASE ||
+          virtual_address >= PROS_CPU_LOCAL_ALIAS_VIRTUAL_LIMIT)) ||
+        (!paging_cpu_local_alias_reserved(virtual_address) &&
+         allow_cpu_local_alias) ||
         (allow_mmio ? (physical_address & ~PAGE_MASK) != 0 :
                       physical_address >= PROSENJIT_PHYS_LIMIT) ||
         (flags & ~allowed) != 0)
@@ -185,7 +191,7 @@ static int paging_map_page_internal(uint64_t virtual_address,
 
 static int paging_map_page_impl(uint64_t virtual_address, uint64_t physical_address,
                     uint64_t flags) {
-    return paging_map_page_internal(virtual_address, physical_address, flags, 0);
+    return paging_map_page_internal(virtual_address, physical_address, flags, 0, 0);
 }
 
 static int paging_map_mmio_region_impl(uint64_t physical_address, uint64_t length,
@@ -227,7 +233,7 @@ static int paging_map_mmio_region_impl(uint64_t physical_address, uint64_t lengt
             PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX |
                 PROSENJIT_PAGE_WRITE_THROUGH |
                 PROSENJIT_PAGE_CACHE_DISABLE,
-            1);
+            1, 0);
         if (rc != 0) {
             while (mapped != 0u) {
                 --mapped;
@@ -281,7 +287,7 @@ static int paging_map_ram_region_impl(uint64_t physical_address, uint64_t length
         int rc = paging_map_page_internal(
             virtual_base + mapped * PROSENJIT_PAGE_SIZE,
             aligned_physical + mapped * PROSENJIT_PAGE_SIZE,
-            PROSENJIT_PAGE_NX, 1);
+            PROSENJIT_PAGE_NX, 1, 0);
         if (rc != 0) {
             while (mapped != 0u) {
                 --mapped;
@@ -341,10 +347,16 @@ static void paging_unmap_mmio_region_impl(uint64_t virtual_address, uint64_t len
         paging_unmap_page_impl(virtual_base + offset_pages);
 }
 
-static void paging_unmap_page_impl(uint64_t virtual_address) {
+static void paging_unmap_page_internal(uint64_t virtual_address,
+                                       int allow_cpu_local_alias) {
     if (!kernel_pml4 || (virtual_address & 0xFFFULL) ||
         !canonical_address(virtual_address) ||
-        paging_cpu_local_alias_reserved(virtual_address)) return;
+        (paging_cpu_local_alias_reserved(virtual_address) &&
+         (!allow_cpu_local_alias ||
+          virtual_address < PROS_CPU_LOCAL_ALIAS_VIRTUAL_BASE ||
+          virtual_address >= PROS_CPU_LOCAL_ALIAS_VIRTUAL_LIMIT)) ||
+        (!paging_cpu_local_alias_reserved(virtual_address) &&
+         allow_cpu_local_alias)) return;
     uint64_t pml4e = kernel_pml4[PML4_INDEX(virtual_address)];
     if (!(pml4e & PROSENJIT_PAGE_PRESENT) || (pml4e & LARGE_PAGE_FLAG)) return;
     uint64_t *pdpt = (uint64_t *)(pml4e & PAGE_MASK);
@@ -357,6 +369,98 @@ static void paging_unmap_page_impl(uint64_t virtual_address) {
     if (!(pt[PT_INDEX(virtual_address)] & PROSENJIT_PAGE_PRESENT)) return;
     pt[PT_INDEX(virtual_address)] = 0;
     __asm__ volatile ("invlpg (%0)" : : "r"(virtual_address) : "memory");
+}
+
+static void paging_unmap_page_impl(uint64_t virtual_address) {
+    paging_unmap_page_internal(virtual_address, 0);
+}
+
+
+/*
+ * Install one permanent, supervisor-only alias for a validated static BSS
+ * object. The alias is intentionally separate from the generic mapper:
+ * PML4[448] is reserved, and no caller may remove or repurpose this mapping.
+ * APs must remain offline until the mapping has been inherited by new roots.
+ */
+int paging_map_cpu_local_alias(uint64_t physical_page_base,
+                               uint64_t page_count,
+                               uint64_t object_offset,
+                               uint64_t object_size,
+                               uint64_t *alias_address)
+{
+    if (!kernel_pml4 || !alias_address || page_count == 0u ||
+        (physical_page_base & (PROSENJIT_PAGE_SIZE - 1u)) != 0u ||
+        physical_page_base < 0x00100000ULL ||
+        physical_page_base >= PROSENJIT_PHYS_LIMIT ||
+        physical_page_base >= paging_physical_limit ||
+        page_count > (PROSENJIT_PHYS_LIMIT - physical_page_base) /
+                         PROSENJIT_PAGE_SIZE ||
+        page_count > (paging_physical_limit - physical_page_base) /
+                         PROSENJIT_PAGE_SIZE ||
+        object_size == 0u ||
+        object_offset >= PROSENJIT_PAGE_SIZE ||
+        page_count > UINT64_MAX / PROSENJIT_PAGE_SIZE)
+        return -1;
+
+    const uint64_t mapped_bytes = page_count * PROSENJIT_PAGE_SIZE;
+    if (object_offset > mapped_bytes ||
+        object_size > mapped_bytes - object_offset ||
+        mapped_bytes > PROS_CPU_LOCAL_ALIAS_VIRTUAL_LIMIT -
+                           PROS_CPU_LOCAL_ALIAS_VIRTUAL_BASE)
+        return -1;
+
+    const uint64_t virtual_page_base = PROS_CPU_LOCAL_ALIAS_VIRTUAL_BASE;
+    const uint64_t object_alias = virtual_page_base + object_offset;
+    uint64_t irq = pros_ticket_lock_acquire(&paging_lock);
+
+    if (kernel_pml4[PROS_CPU_LOCAL_ALIAS_PML4_INDEX] != 0u) {
+        pros_ticket_lock_release(&paging_lock, irq);
+        return -2;
+    }
+
+    uint64_t mapped = 0u;
+    int rc = 0;
+    while (mapped < page_count) {
+        rc = paging_map_page_internal(
+            virtual_page_base + mapped * PROSENJIT_PAGE_SIZE,
+            physical_page_base + mapped * PROSENJIT_PAGE_SIZE,
+            PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX, 0, 1);
+        if (rc != 0)
+            break;
+        ++mapped;
+    }
+
+    if (rc == 0) {
+        uint64_t flags = 0u;
+        if (paging_translate_impl(object_alias) !=
+                physical_page_base + object_offset ||
+            paging_query_page_impl(object_alias, &flags) != 0 ||
+            (flags & (PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE |
+                      PROSENJIT_PAGE_NX)) !=
+                (PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE |
+                 PROSENJIT_PAGE_NX) ||
+            (flags & PROSENJIT_PAGE_USER) != 0u) {
+            rc = -3;
+        }
+    }
+
+    if (rc != 0) {
+        while (mapped != 0u) {
+            --mapped;
+            paging_unmap_page_internal(
+                virtual_page_base + mapped * PROSENJIT_PAGE_SIZE, 1);
+        }
+        /*
+         * Empty page-table pages may remain after rollback. They are safe
+         * supervisor-only reservations; never free shared tables here.
+         */
+        pros_ticket_lock_release(&paging_lock, irq);
+        return rc;
+    }
+
+    *alias_address = object_alias;
+    pros_ticket_lock_release(&paging_lock, irq);
+    return 0;
 }
 
 static uint64_t paging_translate_impl(uint64_t virtual_address) {
