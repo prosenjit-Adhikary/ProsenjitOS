@@ -3619,6 +3619,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
     }
     acpi_discover_boot_topology();
+    apic_discover_boot_base(physical_bits);
     if (boot_cpu_local_registry.count != 0u) {
         const int alias_geometry_rc = kernel_cpu_local_alias_geometry_init();
         if (alias_geometry_rc == PROS_CPU_LOCAL_ALIAS_OK) {
@@ -3636,7 +3637,6 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             serial_write("; GS alias remains disabled\n");
         }
     }
-    apic_discover_boot_base(physical_bits);
     if (boot_lapic_mmio) {
         {
             const int install_rc = kernel_cpu_install_current_arch();
