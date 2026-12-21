@@ -514,10 +514,12 @@ static void cpl3_bootstrap_user_thread_entry(void) {
             struct pros_process unrelated_parent = {0};
             unrelated_parent.pid = cpl3_spawn_parent->pid + 1u;
             struct pros_process *queued_child = process_lookup(pid);
-            if (process_terminate_child(&unrelated_parent, pid, 73) != PROS_VFS_EPERM ||
+            if (!queued_child ||
+                thread_process_remove_queued(queued_child) != 1u ||
+                process_terminate_child(&unrelated_parent, pid, 73) != PROS_VFS_EPERM ||
                 process_terminate_child(cpl3_spawn_parent,
                                         cpl3_spawn_parent->pid, 73) != PROS_VFS_EPERM ||
-                !queued_child || queued_child->state != PROS_PROCESS_READY) {
+                queued_child->state != PROS_PROCESS_READY) {
                 serial_write("ProsenjitOS: ERROR direct-child terminate authorization regression failed\n");
                 for (;;) __asm__ volatile ("cli; hlt");
             }
