@@ -105,7 +105,7 @@ int main(void)
     manifest.id[10] = 'x';
     CHECK(pros_dml_register(&manager, &manifest) == PROS_DML_EINVAL, 18);
     manifest = manifest_make("hidden-path", "bin/start");
-    manifest.entry_point[9] = 'x';
+    manifest.entry_point[10] = 'x';
     CHECK(pros_dml_register(&manager, &manifest) == PROS_DML_EINVAL, 18);
     manifest = manifest_make("hidden-dependency", "bin/start");
     manifest.dependency_count = 1u;
