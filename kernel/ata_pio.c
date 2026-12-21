@@ -30,6 +30,29 @@
 #define ATA_SR_BSY  0x80u
 
 #define ATA_TIMEOUT 1000000u
+/*
+ * ATA PIO is synchronous and owns a shared task-file register set. Prevent
+ * the single-CPU preemptive scheduler from switching to another thread while
+ * that register set is locked; otherwise the second thread fails the
+ * fail-fast lock and a filesystem write is spuriously reported as I/O error.
+ * The atomic lock still rejects concurrent access from another CPU. When AP
+ * scheduling is introduced, this path must be replaced by an SMP waitable
+ * device lock rather than treating local IRQ exclusion as an SMP lock.
+ */
+static uint64_t ata_irq_save(void)
+{
+    uint64_t flags;
+    __asm__ volatile ("pushfq; popq %0; cli"
+                      : "=r"(flags) : : "memory");
+    return flags;
+}
+
+static void ata_irq_restore(uint64_t flags)
+{
+    __asm__ volatile ("pushq %0; popfq"
+                      : : "r"(flags) : "memory", "cc");
+}
+
 static int ata_io_try_lock(struct pros_ata_pio *ata)
 {
     return __atomic_exchange_n(&ata->io_lock, 1u, __ATOMIC_ACQUIRE) == 0u;
@@ -296,11 +319,18 @@ static void ata_trace_record(struct pros_ata_pio *ata, uint64_t lba,
 
 void pros_ata_pio_trace_reset(struct pros_ata_pio *ata)
 {
-    if (!ata || !ata_io_try_lock(ata))
+    uint64_t irq_flags;
+    if (!ata)
         return;
+    irq_flags = ata_irq_save();
+    if (!ata_io_try_lock(ata)) {
+        ata_irq_restore(irq_flags);
+        return;
+    }
     ata->trace_count = 0u;
     ata->trace_head = 0u;
     ata_io_unlock(ata);
+    ata_irq_restore(irq_flags);
 }
 
 int pros_ata_pio_trace_find(const struct pros_ata_pio *ata, uint64_t lba,
@@ -309,11 +339,15 @@ int pros_ata_pio_trace_find(const struct pros_ata_pio *ata, uint64_t lba,
 {
     struct pros_ata_pio *mutable_ata = (struct pros_ata_pio *)(uintptr_t)ata;
     int found = PROS_ATA_ENOTSUP;
+    uint64_t irq_flags;
     if (!ata || !trace_lba || !trace_count)
         return PROS_ATA_EINVAL;
     /* Trace writers execute under io_lock; readers must share that lock. */
-    if (!ata_io_try_lock(mutable_ata))
+    irq_flags = ata_irq_save();
+    if (!ata_io_try_lock(mutable_ata)) {
+        ata_irq_restore(irq_flags);
         return PROS_ATA_EIO;
+    }
     for (uint32_t n = 0u; n < ata->trace_count; ++n) {
         uint32_t index = (ata->trace_head + PROS_ATA_TRACE_DEPTH - 1u - n) %
                          PROS_ATA_TRACE_DEPTH;
@@ -327,6 +361,7 @@ int pros_ata_pio_trace_find(const struct pros_ata_pio *ata, uint64_t lba,
         }
     }
     ata_io_unlock(mutable_ata);
+    ata_irq_restore(irq_flags);
     return found;
 }
 
@@ -441,10 +476,16 @@ static int ata_read(struct pros_block_device *device, uint64_t lba,
     if (!device || !device->private_data)
         return PROS_BLOCK_EINVAL;
     ata = (struct pros_ata_pio *)device->private_data;
-    if (!ata_io_try_lock(ata))
-        return PROS_BLOCK_EIO;
-    rc = ata_read_unlocked(device, lba, count, buffer);
-    ata_io_unlock(ata);
+    {
+        uint64_t irq_flags = ata_irq_save();
+        if (!ata_io_try_lock(ata)) {
+            ata_irq_restore(irq_flags);
+            return PROS_BLOCK_EIO;
+        }
+        rc = ata_read_unlocked(device, lba, count, buffer);
+        ata_io_unlock(ata);
+        ata_irq_restore(irq_flags);
+    }
     return rc;
 }
 
@@ -513,10 +554,16 @@ static int ata_write(struct pros_block_device *device, uint64_t lba,
     if (!device || !device->private_data)
         return PROS_BLOCK_EINVAL;
     ata = (struct pros_ata_pio *)device->private_data;
-    if (!ata_io_try_lock(ata))
-        return PROS_BLOCK_EIO;
-    rc = ata_write_unlocked(device, lba, count, buffer);
-    ata_io_unlock(ata);
+    {
+        uint64_t irq_flags = ata_irq_save();
+        if (!ata_io_try_lock(ata)) {
+            ata_irq_restore(irq_flags);
+            return PROS_BLOCK_EIO;
+        }
+        rc = ata_write_unlocked(device, lba, count, buffer);
+        ata_io_unlock(ata);
+        ata_irq_restore(irq_flags);
+    }
     return rc;
 }
 
@@ -559,10 +606,16 @@ static int ata_flush(struct pros_block_device *device)
     if (!device || !device->private_data)
         return PROS_BLOCK_EINVAL;
     ata = (struct pros_ata_pio *)device->private_data;
-    if (!ata_io_try_lock(ata))
-        return PROS_BLOCK_EIO;
-    rc = ata_flush_unlocked(device);
-    ata_io_unlock(ata);
+    {
+        uint64_t irq_flags = ata_irq_save();
+        if (!ata_io_try_lock(ata)) {
+            ata_irq_restore(irq_flags);
+            return PROS_BLOCK_EIO;
+        }
+        rc = ata_flush_unlocked(device);
+        ata_io_unlock(ata);
+        ata_irq_restore(irq_flags);
+    }
     return rc;
 }
 
