@@ -1,0 +1,275 @@
+; ProsenjitOS xAPIC SIPI trampoline, version 1.
+; Flat binary copied to a firmware-validated 4 KiB SIPI page by a later step.
+; The 128-byte mailbox occupies page+0xC00; this image must remain <= 0xC00.
+; This artifact is deliberately NOT copied or executed by the current boot path.
+;
+; Entry contract: AP starts in real mode with CS:IP = SIPI vector:0000.
+; The BSP has already populated and release-published the v1 mailbox.
+; Long-mode entry receives:
+;   RDI = mailbox linear address
+;   RSI = observed xAPIC ID
+;   RDX = logical CPU ID
+; The entry function must never return.
+
+BITS 16
+ORG 0
+
+%define MAILBOX_OFF          0x0C00
+%define MB_MAGIC_LO          0
+%define MB_MAGIC_HI          4
+%define MB_VERSION           8
+%define MB_SIZE              12
+%define MB_STATE             16
+%define MB_FLAGS             20
+%define MB_TARGET_APIC_ID    24
+%define MB_LOGICAL_ID        28
+%define MB_CR3_LO            40
+%define MB_CR3_HI            44
+%define MB_ENTRY_LO          48
+%define MB_ENTRY_HI          52
+%define MB_STACK_LO          56
+%define MB_STACK_HI          60
+%define MB_GDT_LO            64
+%define MB_GDT_HI            68
+%define MB_GDT_LIMIT         72
+%define MB_TSS_SELECTOR      74
+%define MB_IDT_LO            80
+%define MB_IDT_HI            84
+%define MB_IDT_LIMIT         88
+
+%define MAILBOX_MAGIC_LO     0x534F5250
+%define MAILBOX_MAGIC_HI     0x00315041
+%define MAILBOX_VERSION      1
+%define MAILBOX_BYTES        128
+%define MAILBOX_PREPARED     1
+%define XAPIC_ID_LIMIT       0xFF
+%define IDENTITY_BASE        0x00100000
+%define IDENTITY_LIMIT       0x40000000
+
+ap_trampoline_start:
+    cli
+    cld
+
+    ; The SIPI vector supplies the 4 KiB page in CS[15:8].
+    mov ax, cs
+    mov ds, ax
+    mov es, ax
+    mov ss, ax
+    mov sp, 0x0B00
+
+    movzx ebx, ax
+    shl ebx, 4
+    mov [trampoline_base], ebx
+
+    ; Validate the small, assembly-consumed part of the handoff before
+    ; dereferencing any target addresses.
+    cmp dword [MAILBOX_OFF + MB_MAGIC_LO], MAILBOX_MAGIC_LO
+    jne ap_halt16
+    cmp dword [MAILBOX_OFF + MB_MAGIC_HI], MAILBOX_MAGIC_HI
+    jne ap_halt16
+    cmp dword [MAILBOX_OFF + MB_VERSION], MAILBOX_VERSION
+    jne ap_halt16
+    cmp dword [MAILBOX_OFF + MB_SIZE], MAILBOX_BYTES
+    jne ap_halt16
+    cmp dword [MAILBOX_OFF + MB_STATE], MAILBOX_PREPARED
+    jne ap_halt16
+    cmp dword [MAILBOX_OFF + MB_FLAGS], 0
+    jne ap_halt16
+
+    ; This transition supports only the currently implemented xAPIC backend.
+    mov eax, [MAILBOX_OFF + MB_TARGET_APIC_ID]
+    cmp eax, XAPIC_ID_LIMIT
+    jae ap_halt16
+
+    ; The current protected-mode bridge loads CR3 through EAX, so the root
+    ; must be below 4 GiB. The C validator enforces the same restriction.
+    cmp dword [MAILBOX_OFF + MB_CR3_HI], 0
+    jne ap_halt16
+    mov eax, [MAILBOX_OFF + MB_CR3_LO]
+    test eax, 0xFFF
+    jnz ap_halt16
+    test eax, eax
+    jz ap_halt16
+
+    ; All transition addresses must be in the current 1 MiB..1 GiB identity
+    ; map. The full per-CPU metadata is checked again by the C entry routine.
+    cmp dword [MAILBOX_OFF + MB_ENTRY_HI], 0
+    jne ap_halt16
+    mov eax, [MAILBOX_OFF + MB_ENTRY_LO]
+    cmp eax, IDENTITY_BASE
+    jb ap_halt16
+    cmp eax, IDENTITY_LIMIT
+    jae ap_halt16
+
+    cmp dword [MAILBOX_OFF + MB_STACK_HI], 0
+    jne ap_halt16
+    mov eax, [MAILBOX_OFF + MB_STACK_LO]
+    cmp eax, IDENTITY_BASE
+    jb ap_halt16
+    cmp eax, IDENTITY_LIMIT
+    jae ap_halt16
+    test eax, 0x0F
+    jnz ap_halt16
+
+    cmp dword [MAILBOX_OFF + MB_GDT_HI], 0
+    jne ap_halt16
+    cmp dword [MAILBOX_OFF + MB_IDT_HI], 0
+    jne ap_halt16
+
+    ; Require APIC, long-mode and NX support before using the corresponding
+    ; architectural state. The BSP must have applied the same feature policy.
+    mov eax, 0x80000000
+    cpuid
+    cmp eax, 0x80000001
+    jb ap_halt16
+    mov eax, 0x80000001
+    cpuid
+    and edx, 0x20100000
+    cmp edx, 0x20100000
+    jne ap_halt16
+
+    mov eax, 1
+    cpuid
+    test edx, (1 << 9)
+    jz ap_halt16
+    mov ecx, ebx
+    shr ecx, 24
+    cmp ecx, [MAILBOX_OFF + MB_TARGET_APIC_ID]
+    jne ap_halt16
+
+    ; Install a temporary GDT whose descriptors use flat base-zero segments.
+    ; Patch only this private SIPI page; the mailbox remains read-only here.
+    mov ebx, [trampoline_base]
+    mov eax, ebx
+    add eax, ap_gdt
+    mov [ap_gdt_descriptor + 2], eax
+    lgdt [ap_gdt_descriptor]
+
+    mov eax, ebx
+    add eax, ap_pm32_entry
+    mov [ap_far_pointer], eax
+    mov word [ap_far_pointer + 4], 0x08
+
+    mov eax, cr0
+    or eax, 0x00000001
+    mov cr0, eax
+    jmp dword far [ap_far_pointer]
+
+ap_halt16:
+    cli
+.halt:
+    hlt
+    jmp .halt
+
+BITS 32
+ap_pm32_entry:
+    mov ax, 0x10
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+    mov ss, ax
+
+    ; EBX still contains the SIPI page's physical base.
+    mov esp, ebx
+    add esp, 0x0B00
+
+    ; Enable PAE and the standard SSE state expected by the kernel.
+    mov eax, cr4
+    or eax, 0x00000620
+    mov cr4, eax
+
+    ; APIC base is per-CPU MSR state. Reject x2APIC and enable xAPIC mode.
+    mov ecx, 0x1B
+    rdmsr
+    test eax, 0x00000400
+    jnz ap_halt32
+    or eax, 0x00000800
+    wrmsr
+
+    ; Load the validated below-4-GiB page-table root.
+    mov eax, [ebx + MAILBOX_OFF + MB_CR3_LO]
+    mov cr3, eax
+
+    ; Enable syscall, long mode and NX before paging is enabled.
+    mov ecx, 0xC0000080
+    rdmsr
+    or eax, 0x00000901
+    wrmsr
+
+    mov eax, cr0
+    or eax, 0x80010023
+    mov cr0, eax
+
+    ; Far jump through the temporary GDT into 64-bit mode.
+    mov eax, ebx
+    add eax, ap_long_mode_entry
+    mov [ebx + ap_far_pointer], eax
+    mov word [ebx + ap_far_pointer + 4], 0x18
+    jmp far [ebx + ap_far_pointer]
+
+ap_halt32:
+    cli
+.halt:
+    hlt
+    jmp .halt
+
+BITS 64
+default rel
+ap_long_mode_entry:
+    mov ax, 0x20
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+    mov ss, ax
+
+    ; Recreate the mailbox linear address from the page-local base.
+    mov ebx, [rel trampoline_base]
+    lea rdi, [rbx + MAILBOX_OFF]
+
+    ; Recheck the executing AP identity immediately before entering C.
+    mov eax, 1
+    cpuid
+    shr ebx, 24
+    and ebx, 0xFF
+    cmp ebx, [rdi + MB_TARGET_APIC_ID]
+    jne ap_halt64
+
+    mov esi, ebx
+    mov edx, [rdi + MB_LOGICAL_ID]
+    mov rsp, [rdi + MB_STACK_LO]
+    and rsp, -16
+
+    mov rax, [rdi + MB_ENTRY_LO]
+    test rax, rax
+    jz ap_halt64
+    call rax
+
+ap_halt64:
+    cli
+.halt:
+    hlt
+    jmp .halt
+
+align 8
+ap_gdt:
+    dq 0x0000000000000000
+    dq 0x00CF9A000000FFFF ; 0x08: 32-bit code
+    dq 0x00CF92000000FFFF ; 0x10: data
+    dq 0x00AF9A000000FFFF ; 0x18: 64-bit code
+    dq 0x00CF92000000FFFF ; 0x20: data
+ap_gdt_end:
+
+ap_gdt_descriptor:
+    dw ap_gdt_end - ap_gdt - 1
+    dd 0
+
+ap_far_pointer:
+    dd 0
+    dw 0
+
+trampoline_base:
+    dd 0
+
+ap_trampoline_end:
