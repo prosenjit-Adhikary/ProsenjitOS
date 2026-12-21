@@ -86,6 +86,11 @@ int main(void)
     CHECK(validate_mailbox(&mailbox, physical, page) ==
           PROS_AP_STARTUP_ESTATE);
     mailbox_valid();
+    CHECK(pros_cpu_runtime_mark_failed(&runtime, 1u) == PROS_CPU_RUNTIME_OK);
+    CHECK(validate_mailbox(&mailbox, physical, page) ==
+          PROS_AP_STARTUP_ESTATE);
+    CHECK(topology_valid() == PROS_CPU_RUNTIME_OK);
+    mailbox_valid();
     mailbox.version++;
     CHECK(validate_mailbox(&mailbox, physical, page) ==
           PROS_AP_STARTUP_EFORMAT);
@@ -167,7 +172,15 @@ int main(void)
     CHECK(validate_mailbox(&mailbox, physical, page) ==
           PROS_AP_STARTUP_ERANGE);
     mailbox_valid();
+    mailbox.gdt_base = 0x40000000ULL;
+    CHECK(validate_mailbox(&mailbox, physical, page) ==
+          PROS_AP_STARTUP_ERANGE);
+    mailbox_valid();
     mailbox.idt_base |= 1u;
+    CHECK(validate_mailbox(&mailbox, physical, page) ==
+          PROS_AP_STARTUP_ERANGE);
+    mailbox_valid();
+    mailbox.idt_base = 0x40000000ULL;
     CHECK(validate_mailbox(&mailbox, physical, page) ==
           PROS_AP_STARTUP_ERANGE);
 
