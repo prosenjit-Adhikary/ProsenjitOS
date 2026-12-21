@@ -206,6 +206,33 @@ for invariant in \
     }
 done
 
+KERNEL_FRAME_H="$ROOT/kernel/include/kernel_iret_frame.h"
+[[ -f "$KERNEL_FRAME_H" ]] || {
+    echo "missing complete kernel IRETQ frame seeder" >&2
+    exit 1
+}
+for invariant in \
+    'PROS_KERNEL_IRET_FRAME_QWORDS 20u' \
+    'words[11] = thread_pointer' \
+    'words[15] = entry' \
+    'words[16] = 0x08u' \
+    'words[17] = 0x002u' \
+    'words[18] = stack_top' \
+    'words[19] = 0x10u'; do
+    grep -Fq "$invariant" "$KERNEL_FRAME_H" || {
+        echo "missing complete kernel IRETQ frame field: $invariant" >&2
+        exit 1
+    }
+done
+for invariant in \
+    'const size_t kernel_frame_size = sizeof(*next_frame)' \
+    'pros_kernel_iret_frame_seed(' ; do
+    grep -Fq "$invariant" "$THREAD_C" || {
+        echo "missing complete first-run IRETQ frame construction: $invariant" >&2
+        exit 1
+    }
+done
+
 USER_FRAME_H="$ROOT/kernel/include/user_iret_frame.h"
 [[ -f "$USER_FRAME_H" ]] || {
     echo "missing pure user IRET-frame validator" >&2
