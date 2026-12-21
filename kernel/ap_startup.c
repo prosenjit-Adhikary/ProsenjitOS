@@ -587,3 +587,39 @@ int pros_ap_startup_fail(
     return pros_cpu_runtime_mark_failed(runtime, logical_id) ==
         PROS_CPU_RUNTIME_OK ? PROS_AP_STARTUP_OK : PROS_AP_STARTUP_ESTATE;
 }
+
+
+int pros_ap_startup_start_validated(
+    struct pros_ap_startup_mailbox *mailbox,
+    uint64_t mailbox_physical, uint64_t trampoline_page,
+    struct pros_cpu_runtime *runtime,
+    struct pros_cpu_local_registry *local_registry,
+    struct pros_cpu_arch_state *arch_storage, uint64_t expected_entry,
+    pros_ap_startup_send_init_fn send_init,
+    pros_ap_startup_send_sipi_fn send_sipi,
+    pros_ap_startup_wait_us_fn wait_us, void *context,
+    uint32_t max_ready_polls)
+{
+    int rc;
+
+    if (!runtime)
+        return PROS_AP_STARTUP_EINVAL;
+
+    rc = pros_ap_startup_issue_ipis_validated(
+        mailbox, mailbox_physical, trampoline_page, runtime,
+        local_registry, arch_storage, expected_entry,
+        send_init, send_sipi, wait_us, context);
+    if (rc != PROS_AP_STARTUP_OK) {
+        (void)pros_ap_startup_fail(mailbox, runtime);
+        return rc;
+    }
+
+    rc = pros_ap_startup_wait_for_ready(
+        mailbox, wait_us, context, max_ready_polls);
+    if (rc != PROS_AP_STARTUP_OK) {
+        (void)pros_ap_startup_fail(mailbox, runtime);
+        return rc;
+    }
+
+    return PROS_AP_STARTUP_OK;
+}
