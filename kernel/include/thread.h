@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stdatomic.h>
 #include "process.h"
+#include "user_segment_state.h"
 
 enum pros_thread_owner_kind {
     PROS_THREAD_OWNER_PROCESS = 0,
@@ -58,6 +59,8 @@ struct pros_thread {
     uint32_t priority;
     uint64_t entry;
     struct pros_cpu_context context;
+    /* Stored user FS/GS bases; not yet loaded into architectural MSRs. */
+    struct pros_user_segment_state user_segments;
     struct pros_interrupt_frame *interrupt_frame;
     /* Stable per-thread backing for a saved CPL3 IRET frame. */
     struct pros_interrupt_frame user_interrupt_frame_storage;
@@ -94,6 +97,8 @@ struct pros_thread {
 _Static_assert(__builtin_offsetof(struct pros_thread, context) +
                __builtin_offsetof(struct pros_cpu_context, rsp) == 88,
                "thread_context_switch assembly RSP offset changed");
+_Static_assert(__builtin_offsetof(struct pros_thread, user_segments) == 112,
+               "per-thread segment state placement changed");
 
 #define PROS_THREAD_KERNEL_STACK_SIZE 16384u
 
