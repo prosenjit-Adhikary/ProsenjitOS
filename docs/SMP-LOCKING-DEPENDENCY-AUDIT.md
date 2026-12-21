@@ -569,3 +569,45 @@ The storage layer is validated, but no architectural FS/GS switching is implemen
 - PR #794 `thread_schedule_interrupt()` and the five-qword IRETQ frame path do provide useful first-user-thread plus blocked-IPC continuation coverage. They do not establish two independently executing CPL3 threads, LAPIC timer preemption, or FS/GS architectural state switching. No `SWAPGS`, `IA32_GS_BASE`, or `IA32_KERNEL_GS_BASE` setup was found in its inspected entry/interrupt paths.
 - PR #790 exact head `3ea4195d8b637d06cf569b3d64552fe2bb7ed49f`: Build/Boot [50817781254](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/50817781254) **PASS** (including Native BIOS QEMU and the test-only AP startup step); Security Architecture [50817781305](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/50817781305) **PASS**. This validates PR #790's own exact head, not PR #794's timer-preemption claim.
 - Keep the CPL3 timer guards. Before any guard is removed, add a test whose evidence specifically demonstrates a timer IRQ interrupting a running CPL3 thread and selecting a different runnable CPL3 thread, then returning correctly. The test must cover both PIC/LAPIC backends actually enabled by the build, frame ownership/lifetime, TSS.RSP0, address-space state, and the agreed FS/GS entry/exit ABI. Do not rename or reuse the current INT 0x80 IPC marker as timer-preemption evidence.
+
+
+## PR #790 / PR #794 changed-path intersection recheck — 2026-12-21
+
+Exact heads checked:
+- PR #790: `5fbd923ba6d4861900086a461e0f8a24100aea18` (base PR #789 head `a897883ba1d572de669b8fae650d0d746a621187`).
+- PR #794: `4e8b862077462f4f5b2c1988858c6e7580ce6b60`.
+
+A fresh changed-filename comparison finds **24 shared paths**. This is a path-level intersection, not a claim that every line/function conflicts. The shared paths are:
+
+```text
+.github/workflows/build.yml
+boot/entry.asm
+kernel/address_space.c
+kernel/context_switch.asm
+kernel/idt.asm
+kernel/include/address_space.h
+kernel/include/ipc.h
+kernel/include/object.h
+kernel/include/process.h
+kernel/include/thread.h
+kernel/intent.c
+kernel/ipc.c
+kernel/kernel.c
+kernel/object.c
+kernel/paging.c
+kernel/process.c
+kernel/security_hardening.c
+kernel/syscall.c
+kernel/thread.c
+kernel/vfs.c
+scripts/build.sh
+scripts/classify_ci_changes.sh
+scripts/test_timer_irq_assembly.sh
+tests/acpi_root_test.c
+```
+
+The four scheduler/privilege-boundary files requiring function/hunk-level reconciliation before any integration remain `kernel/thread.c`, `kernel/include/thread.h`, `kernel/context_switch.asm`, and `kernel/idt.asm`. PR #794 contains `thread_init_user()` and `thread_prepare_user_handoff()`; PR #790 contains the newer ownership-aware `thread_saved_interrupt_frame_valid(thread, frame, frame_kind)` contract and stable kernel-frame storage. The helper signatures and surrounding frame ownership logic are not interchangeable. PR #794's legacy PIC timer path still has the CPL3-origin scheduling guard; its existing IPC/TSS marker is not proof of real timer-driven preemption. Neither inspected branch installs IA32_GS_BASE / IA32_KERNEL_GS_BASE or executes SWAPGS in the relevant context-switch/entry files.
+
+No whole-file cherry-pick, blind merge, or guard removal is authorized by this audit. Reconcile the 24 shared paths by subsystem ownership and exact hunks; preserve both PRs' independent tests and re-run the combined host, ISO QEMU, native BIOS QEMU, and security workflows on the integrated head. Keep APs offline until the complete GS/FS entry ABI, two-live-CPL3-thread timer-preemption proof, NMI transition handling, and SMP reclamation/TLB safety gates pass.
+
+At this recheck, PR #790 Build/Boot run [50818993561](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/50818993561) remained in progress at the secondary-QEMU-vCPU AP hardware-startup test with no failed step; Security Architecture run [50818993538](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/50818993538) passed. These are exact-head workflow observations, not completion of the CPL3/SMP release gates.
