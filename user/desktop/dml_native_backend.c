@@ -123,9 +123,61 @@ static int relative_path_valid(const char *path, uint32_t capacity,
 static int backend_valid(const struct pros_dml_native_backend *backend)
 {
     if (!backend || backend->magic != PROS_DML_NATIVE_BACKEND_MAGIC ||
-        backend->force_stop_enabled > 1u || !backend->invoke || !backend->verify_executable ||
-        backend->next_runtime_handle == 0u)
+        backend->force_stop_enabled > 1u || !backend->invoke ||
+        !backend->verify_executable || backend->next_runtime_handle == 0u)
         return 0;
+    for (uint32_t i = 0u; i < sizeof(backend->reserved); ++i)
+        if (backend->reserved[i] != 0u)
+            return 0;
+
+    /*
+     * Backend storage is caller-owned. Reject impossible slot states and
+     * malformed ownership records before issuing another syscall. RESERVED
+     * is transient inside native_start(); seeing it at a public entry point
+     * means re-entry or interrupted/corrupted state, so fail closed.
+     */
+    for (uint32_t i = 0u; i < PROS_DML_NATIVE_MAX_PROCESSES; ++i) {
+        const struct pros_dml_native_process_slot *slot = &backend->slots[i];
+        uint32_t id_length = 0u;
+        if (slot->state == NATIVE_SLOT_FREE) {
+            if (slot->runtime_handle != 0u || slot->pid != 0u ||
+                slot->cleanup_token != 0u ||
+                slot->control_send_handle != 0u ||
+                slot->control_receive_handle != 0u ||
+                slot->stop_sent != 0u || slot->stop_acknowledged != 0u ||
+                slot->reserved != 0u)
+                return 0;
+            for (uint32_t j = 0u; j < sizeof(slot->desktop_id); ++j)
+                if (slot->desktop_id[j] != '\0')
+                    return 0;
+            continue;
+        }
+        if (slot->state != NATIVE_SLOT_ACTIVE ||
+            slot->runtime_handle == 0u ||
+            slot->stop_sent > 1u || slot->stop_acknowledged > 1u ||
+            slot->reserved != 0u ||
+            (slot->stop_acknowledged != 0u && slot->stop_sent == 0u) ||
+            (slot->control_send_handle != 0u &&
+             slot->control_send_handle == slot->control_receive_handle) ||
+            !fixed_string_length(slot->desktop_id, sizeof(slot->desktop_id),
+                                 &id_length))
+            return 0;
+        for (uint32_t j = id_length + 1u; j < sizeof(slot->desktop_id); ++j)
+            if (slot->desktop_id[j] != '\0')
+                return 0;
+        if (slot->pid != 0u &&
+            (slot->control_send_handle == 0u ||
+             slot->control_receive_handle == 0u))
+            return 0;
+        if (slot->pid == 0u && slot->cleanup_token == 0u &&
+            slot->control_send_handle == 0u &&
+            slot->control_receive_handle == 0u)
+            return 0;
+        for (uint32_t j = 0u; j < i; ++j)
+            if (backend->slots[j].state == NATIVE_SLOT_ACTIVE &&
+                backend->slots[j].runtime_handle == slot->runtime_handle)
+                return 0;
+    }
     return 1;
 }
 
