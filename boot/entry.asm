@@ -51,9 +51,12 @@ _start:
     add edi, 8
     loop .fill_pd
 
-    ; Enable PAE.
+    ; Keep user FSGSBASE disabled until the kernel has a complete,
+    ; validated FS/GS save/restore and privilege-entry/exit ABI. Do not
+    ; inherit CR4.FSGSBASE from the bootloader.
     mov eax, cr4
-    or eax, (1 << 5)
+    and eax, 0xFFFEFFFF
+    or eax, (1 << 5)          ; PAE
     mov cr4, eax
 
     ; Load PML4.
