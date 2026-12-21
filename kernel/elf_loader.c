@@ -545,6 +545,8 @@ int pros_elf_load(struct pros_process *process, const uint8_t *image,
         process->state == PROS_PROCESS_DEAD ||
         process->state == PROS_PROCESS_ZOMBIE)
         return PROS_ELF_EINVAL;
+    /* A failed load must never leave stale success metadata in caller storage. */
+    *result = (struct pros_elf_load_result){0};
     {
         int validation_rc = pros_elf_validate(image, size);
         if (validation_rc != PROS_ELF_OK)
