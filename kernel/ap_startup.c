@@ -1,0 +1,88 @@
+#include "ap_startup.h"
+
+#include <stddef.h>
+
+#define X86_PHYSICAL_ADDRESS_MASK 0x000FFFFFFFFFF000ULL
+
+static int ap_startup_canonical(uint64_t address)
+{
+    const uint64_t upper = address >> 48;
+    const uint64_t sign = (address >> 47) & 1u;
+    return address != 0u && upper == (sign ? 0xFFFFu : 0u);
+}
+
+int pros_ap_startup_mailbox_validate(
+    const struct pros_ap_startup_mailbox *mailbox,
+    uint64_t mailbox_physical, uint64_t trampoline_page)
+{
+    uint64_t expected_mailbox;
+    uint64_t page_end;
+
+    if (!mailbox)
+        return PROS_AP_STARTUP_EINVAL;
+
+    if ((uintptr_t)mailbox & 63u)
+        return PROS_AP_STARTUP_EINVAL;
+
+    if ((trampoline_page & (PROS_AP_STARTUP_PAGE_BYTES - 1u)) != 0u ||
+        trampoline_page < 0x18000u ||
+        trampoline_page >= PROS_AP_STARTUP_LOW_MEMORY_LIMIT)
+        return PROS_AP_STARTUP_ERANGE;
+
+    if (trampoline_page > UINT64_MAX - PROS_AP_STARTUP_PAGE_BYTES)
+        return PROS_AP_STARTUP_ERANGE;
+    page_end = trampoline_page + PROS_AP_STARTUP_PAGE_BYTES;
+
+    if (trampoline_page > UINT64_MAX - PROS_AP_STARTUP_MAILBOX_OFFSET)
+        return PROS_AP_STARTUP_ERANGE;
+    expected_mailbox = trampoline_page + PROS_AP_STARTUP_MAILBOX_OFFSET;
+    if (mailbox_physical != expected_mailbox ||
+        mailbox_physical > page_end ||
+        PROS_AP_STARTUP_MAILBOX_BYTES > page_end - mailbox_physical)
+        return PROS_AP_STARTUP_ERANGE;
+
+    if (mailbox->magic != PROS_AP_STARTUP_MAILBOX_MAGIC ||
+        mailbox->version != PROS_AP_STARTUP_MAILBOX_VERSION ||
+        mailbox->size != sizeof(*mailbox) ||
+        mailbox->flags != 0u ||
+        mailbox->reserved0 != 0u ||
+        mailbox->reserved1 != 0u ||
+        mailbox->reserved2 != 0u ||
+        mailbox->reserved3[0] != 0u ||
+        mailbox->reserved3[1] != 0u ||
+        mailbox->reserved3[2] != 0u ||
+        mailbox->reserved3[3] != 0u)
+        return PROS_AP_STARTUP_EFORMAT;
+
+    if (__atomic_load_n(&mailbox->state, __ATOMIC_ACQUIRE) !=
+        PROS_AP_STARTUP_STATE_PREPARED)
+        return PROS_AP_STARTUP_ESTATE;
+
+    if (mailbox->target_apic_id >= PROS_AP_STARTUP_XAPIC_ID_LIMIT ||
+        mailbox->logical_id >= PROS_CPU_TOPOLOGY_MAX_CPUS ||
+        mailbox->generation == 0u)
+        return PROS_AP_STARTUP_ERANGE;
+
+    if (mailbox->cr3 == 0u ||
+        (mailbox->cr3 & 0xFFFu) != 0u ||
+        (mailbox->cr3 & ~X86_PHYSICAL_ADDRESS_MASK) != 0u ||
+        !ap_startup_canonical(mailbox->entry) ||
+        !ap_startup_canonical(mailbox->stack_top) ||
+        (mailbox->stack_top & 0xFu) != 0u ||
+        !ap_startup_canonical(mailbox->gdt_base) ||
+        (mailbox->gdt_base & 7u) != 0u ||
+        !ap_startup_canonical(mailbox->idt_base) ||
+        (mailbox->idt_base & 0xFFFu) != 0u)
+        return PROS_AP_STARTUP_ERANGE;
+
+    if (mailbox->gdt_limit != PROS_AP_STARTUP_GDT_LIMIT ||
+        mailbox->tss_selector != PROS_AP_STARTUP_TSS_SELECTOR ||
+        mailbox->idt_limit != PROS_AP_STARTUP_IDT_LIMIT)
+        return PROS_AP_STARTUP_EFORMAT;
+
+    if (mailbox->gdt_base > UINT64_MAX - mailbox->gdt_limit ||
+        mailbox->idt_base > UINT64_MAX - mailbox->idt_limit)
+        return PROS_AP_STARTUP_ERANGE;
+
+    return PROS_AP_STARTUP_OK;
+}
