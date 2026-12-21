@@ -105,4 +105,21 @@ int pros_ap_startup_mailbox_validate(
     struct pros_cpu_arch_state *arch_storage,
     uint64_t expected_entry);
 
+/* Testable xAPIC startup protocol orchestration. Hardware callbacks must
+ * enforce their own bounded ICR delivery polling; wait_us must be bounded.
+ * This helper does not copy/execute the trampoline or publish the AP online. */
+typedef int (*pros_ap_startup_send_init_fn)(void *context,
+                                            uint32_t destination_apic_id,
+                                            uint8_t asserted);
+typedef int (*pros_ap_startup_send_sipi_fn)(void *context,
+                                            uint32_t destination_apic_id,
+                                            uint8_t startup_vector);
+typedef int (*pros_ap_startup_wait_us_fn)(void *context,
+                                          uint32_t microseconds);
+int pros_ap_startup_issue_ipis(
+    struct pros_ap_startup_mailbox *mailbox, uint64_t trampoline_page,
+    pros_ap_startup_send_init_fn send_init,
+    pros_ap_startup_send_sipi_fn send_sipi,
+    pros_ap_startup_wait_us_fn wait_us, void *context);
+
 #endif
