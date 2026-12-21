@@ -231,7 +231,7 @@ static struct pros_dml_manifest make_manifest(const char *id,
 
 int main(void)
 {
-    struct pros_dml_native_backend backend;
+    struct pros_dml_native_backend backend = {0};
     struct pros_dml_runtime_ops ops = pros_dml_native_backend_runtime_ops();
     struct pros_dml_manager manager;
     struct pros_dml_runtime runtime;
