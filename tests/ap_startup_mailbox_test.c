@@ -28,6 +28,7 @@ struct startup_trace {
     uint8_t fail_init_assert;
     uint32_t enter_on_wait_number;
     uint32_t ready_on_wait_number;
+    uint32_t fail_wait_on_number;
 };
 
 static int trace_send_init(void *opaque, uint32_t apic_id, uint8_t asserted)
@@ -58,19 +59,19 @@ static int trace_wait(void *opaque, uint32_t microseconds)
     if (!trace || trace->wait_count >= 1024u)
         return -1;
     trace->waits[trace->wait_count++] = microseconds;
-    if (trace->fail_wait)
-        return -1;
     if (trace->ready_on_wait_number != 0u &&
-        trace->wait_count == trace->ready_on_wait_number) {
+        trace->wait_count == trace->ready_on_wait_number)
         __atomic_store_n(&trace->mailbox->state,
                          PROS_AP_STARTUP_STATE_READY, __ATOMIC_RELEASE);
-    } else if ((trace->enter_on_first_sipi_wait &&
-                trace->wait_count == 3u) ||
-               (trace->enter_on_wait_number != 0u &&
-                trace->wait_count == trace->enter_on_wait_number)) {
+    if (trace->fail_wait ||
+        (trace->fail_wait_on_number != 0u &&
+         trace->wait_count == trace->fail_wait_on_number))
+        return -1;
+    if ((trace->enter_on_first_sipi_wait && trace->wait_count == 3u) ||
+        (trace->enter_on_wait_number != 0u &&
+         trace->wait_count == trace->enter_on_wait_number))
         __atomic_store_n(&trace->mailbox->state,
                          PROS_AP_STARTUP_STATE_ENTERED, __ATOMIC_RELEASE);
-    }
     return 0;
 }
 
@@ -590,6 +591,24 @@ int main(void)
               PROS_AP_STARTUP_ESTATE);
         CHECK(mailbox.state == PROS_AP_STARTUP_STATE_FAILED);
         CHECK(pros_cpu_runtime_state(&runtime, 1u) == PROS_CPU_FAILED);
+    }
+
+    /* READY wins a race with a final timer callback reporting failure. */
+    CHECK(topology_valid() == PROS_CPU_RUNTIME_OK);
+    CHECK(pros_cpu_runtime_begin_start(&runtime, 1u) == PROS_CPU_RUNTIME_OK);
+    mailbox_valid();
+    {
+        struct startup_trace trace = {0};
+        trace.mailbox = &mailbox;
+        trace.ready_on_wait_number = 4u;
+        trace.fail_wait_on_number = 4u;
+        CHECK(pros_ap_startup_start_validated(
+                  &mailbox, physical, page, &runtime, &local_registry,
+                  arch_storage, expected_entry, trace_send_init,
+                  trace_send_sipi, trace_wait, &trace, 2u) ==
+              PROS_AP_STARTUP_OK);
+        CHECK(mailbox.state == PROS_AP_STARTUP_STATE_READY);
+        CHECK(pros_cpu_runtime_state(&runtime, 1u) == PROS_CPU_STARTING);
     }
 
     /* IPI callback failure also deasserts INIT and marks the AP failed. */
