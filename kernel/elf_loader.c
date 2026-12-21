@@ -251,6 +251,13 @@ int pros_elf_selftest(void)
     if (pros_elf_validate(image, data_off + 4) != PROS_ELF_EFORMAT) return -2;
     eh->type = ET_EXEC;
     if (pros_elf_validate(image, sizeof(*eh) - 1) != PROS_ELF_EBOUNDS) return -2;
+    eh->phoff = sizeof(*eh) - 8u;
+    if (pros_elf_validate(image, data_off + 4) != PROS_ELF_EBOUNDS)
+        return -17;
+    eh->phoff = sizeof(*eh) + 1u;
+    if (pros_elf_validate(image, data_off + 4) != PROS_ELF_EBOUNDS)
+        return -18;
+    eh->phoff = sizeof(*eh);
 
     image[0] = 0;
     if (pros_elf_validate(image, data_off + 4) == PROS_ELF_OK) return -3;
