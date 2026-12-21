@@ -619,7 +619,13 @@ int pros_elf_load(struct pros_process *process, const uint8_t *image,
         int map_rc = address_space_map_user_page_owned(
             &process->address_space, va, physical, (uint64_t)flags);
         if (map_rc != 0) {
-            physical_page_free(physical);
+            /*
+             * An alias result means this physical page is already mapped in
+             * the address space. Do not free it here: doing so could invalidate
+             * the pre-existing mapping that triggered the alias rejection.
+             */
+            if (map_rc != PROS_ADDRESS_SPACE_MAP_EALIAS)
+                physical_page_free(physical);
             rollback_user_pages(process, start, end);
             if (map_rc == PROS_ADDRESS_SPACE_MAP_EPHYS)
                 return PROS_ELF_EMAP_PHYS;
