@@ -699,6 +699,9 @@ int address_space_selftest(void) {
                                    PROSENJIT_PAGE_SIZE, 0) != 0 ||
         address_space_usercopy_pin(&space, PROSENJIT_USER_TEST_VA,
                                    PROSENJIT_PAGE_SIZE, 1) != 0 ||
+        address_space_map_user_page(&space, PROSENJIT_USER_STACK_VA,
+                                    physical, PROSENJIT_PAGE_WRITABLE |
+                                    PROSENJIT_PAGE_NX) != -3 ||
         address_space_unmap_user_page(&space, PROSENJIT_USER_TEST_VA,
                                       0) != -3 ||
         address_space_destroy(&space) != -4 ||
