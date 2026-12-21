@@ -368,6 +368,32 @@ for invariant in \
     }
 done
 
+# Cooperative context switching must never consume an interrupt-return frame.
+COOPERATIVE_SCHEDULER="$(sed -n '/^int thread_schedule(void)/,/^\\/\\*/p' "$THREAD_C")"
+[[ -n "$COOPERATIVE_SCHEDULER" ]] || {
+    echo "cooperative scheduler function not found" >&2
+    exit 1
+}
+for invariant in \
+    'uint64_t scan_budget = 0u' \
+    'thread_saved_interrupt_frame_valid(' \
+    'defer_to_iret = 1' \
+    'thread_requeue_transferred(next)' \
+    'if (!claimed_candidate)'; do
+    grep -Fq "$invariant" <<<"$COOPERATIVE_SCHEDULER" || {
+        echo "cooperative scheduler IRET isolation invariant missing: $invariant" >&2
+        exit 1
+    }
+done
+grep -Fq 'cooperative scheduler defers saved USER IRET frame passed' "$KERNEL_C" || {
+    echo "runtime USER-frame cooperative-scheduler regression is missing" >&2
+    exit 1
+}
+grep -Fq 'cooperative scheduler defers saved KERNEL IRET frame passed' "$KERNEL_C" || {
+    echo "runtime KERNEL-frame cooperative-scheduler regression is missing" >&2
+    exit 1
+}
+
 echo "ProsenjitOS: typed CPL0/CPL3 frame ABI and IPC wakeup source invariants passed"
 echo "ProsenjitOS: NMI/double-fault/page-fault IST assignments passed"
 
