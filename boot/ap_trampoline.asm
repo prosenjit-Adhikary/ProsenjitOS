@@ -178,9 +178,12 @@ ap_pm32_entry:
     mov esp, ebx
     add esp, 0x0B00
 
-    ; Enable PAE and the standard SSE state expected by the kernel.
+    ; Do not inherit/enable FSGSBASE on an AP before the kernel has a
+    ; complete FS/GS ABI. Keep this explicit even though an INIT/SIPI AP
+    ; starts from reset state; it makes the entry contract self-contained.
     mov eax, cr4
-    or eax, 0x00000620
+    and eax, 0xFFFEFFFF
+    or eax, 0x00000620       ; PAE + OSFXSR + OSXMMEXCPT
     mov cr4, eax
 
     ; APIC base is per-CPU MSR state. Reject x2APIC and enable xAPIC mode.
