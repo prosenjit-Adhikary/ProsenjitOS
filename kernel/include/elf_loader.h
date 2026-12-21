@@ -13,6 +13,10 @@
 #define PROS_ELF_EOVERFLOW -6
 #define PROS_ELF_ECONFLICT -7
 #define PROS_ELF_ENOTSUP -8
+/* Internal loader-stage diagnostics surfaced by the spawn failure code. */
+#define PROS_ELF_EMAP -9
+#define PROS_ELF_ESTACKMAP -10
+#define PROS_ELF_ESTACK -11
 
 struct pros_elf_load_result {
     uint64_t entry;
