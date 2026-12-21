@@ -44,6 +44,34 @@ static int id_valid(const char *id)
            !(length == 2u && id[0] == '.' && id[1] == '.');
 }
 
+/* Fixed-width manifest strings have one canonical representation:
+ * every byte after the first NUL must also be zero. This prevents hidden
+ * suffix data from differing across package hashing, logging and path use. */
+static int fixed_string_padding_zero(const char *value, uint32_t capacity)
+{
+    uint32_t end = 0u;
+    if (!value || capacity == 0u)
+        return 0;
+    while (end < capacity && value[end] != '\0')
+        ++end;
+    if (end == capacity)
+        return 0;
+    for (uint32_t i = end + 1u; i < capacity; ++i)
+        if (value[i] != '\0')
+            return 0;
+    return 1;
+}
+
+static int bytes_zero(const uint8_t *value, uint32_t length)
+{
+    if (!value)
+        return 0;
+    for (uint32_t i = 0u; i < length; ++i)
+        if (value[i] != 0u)
+            return 0;
+    return 1;
+}
+
 static int path_component_is_dot(const char *path, uint32_t start,
                                  uint32_t end)
 {
@@ -111,6 +139,9 @@ static int manifest_validate(const struct pros_dml_manager *manager,
         return PROS_DML_EABI;
     if (!id_valid(manifest->id) ||
         !relative_entry_path_valid(manifest->entry_point) ||
+        !fixed_string_padding_zero(manifest->id, sizeof(manifest->id)) ||
+        !fixed_string_padding_zero(manifest->entry_point,
+                                   sizeof(manifest->entry_point)) ||
         manifest->dependency_count > PROS_DML_MAX_DEPENDENCIES)
         return PROS_DML_EINVAL;
     if ((manifest->required_features & ~manager->supported_features) != 0u)
@@ -118,6 +149,8 @@ static int manifest_validate(const struct pros_dml_manager *manager,
 
     for (uint32_t d = 0; d < manifest->dependency_count; ++d) {
         if (!id_valid(manifest->dependencies[d]) ||
+            !fixed_string_padding_zero(manifest->dependencies[d],
+                                       sizeof(manifest->dependencies[d])) ||
             id_equal(manifest->id, manifest->dependencies[d]))
             return PROS_DML_EINVAL;
         for (uint32_t previous = 0; previous < d; ++previous) {
@@ -125,6 +158,12 @@ static int manifest_validate(const struct pros_dml_manager *manager,
                          manifest->dependencies[previous]))
                 return PROS_DML_EINVAL;
         }
+    }
+    for (uint32_t d = manifest->dependency_count;
+         d < PROS_DML_MAX_DEPENDENCIES; ++d) {
+        if (!bytes_zero((const uint8_t *)manifest->dependencies[d],
+                        sizeof(manifest->dependencies[d])))
+            return PROS_DML_EINVAL;
     }
     return PROS_DML_OK;
 }
