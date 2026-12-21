@@ -93,7 +93,7 @@ static inline int pros_cpu_local_alias_describe_bss(
     if ((bss_start & (PROS_CPU_LOCAL_ALIAS_PAGE_SIZE - 1u)) != 0u ||
         (bss_end & (PROS_CPU_LOCAL_ALIAS_PAGE_SIZE - 1u)) != 0u ||
         bss_end <= bss_start ||
-        physical_limit < (1ULL << 30) ||
+        physical_limit <= 0x00100000ULL ||
         physical_limit > PROS_CPU_LOCAL_ALIAS_PHYSICAL_LIMIT ||
         (physical_limit & (physical_limit - 1u)) != 0u)
         return PROS_CPU_LOCAL_ALIAS_EINVAL;
