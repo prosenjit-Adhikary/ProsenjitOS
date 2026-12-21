@@ -427,6 +427,32 @@ int main(void)
     CHECK(mailbox.target_apic_id == 2u && mailbox.logical_id == 1u);
     CHECK(mailbox.generation == 7u);
     CHECK(validate_mailbox(&mailbox, physical, page) == PROS_AP_STARTUP_OK);
+    {
+        struct startup_trace trace = {0};
+        trace.mailbox = &mailbox;
+        CHECK(pros_ap_startup_issue_ipis_validated(
+                  &mailbox, physical, page, &runtime, &local_registry,
+                  arch_storage, expected_entry, trace_send_init,
+                  trace_send_sipi, trace_wait, &trace) == PROS_AP_STARTUP_OK);
+        CHECK(trace.init_count == 2u && trace.sipi_count == 2u);
+        CHECK(mailbox.state == PROS_AP_STARTUP_STATE_PREPARED);
+
+        memset(&trace, 0, sizeof(trace));
+        trace.mailbox = &mailbox;
+        CHECK(pros_ap_startup_issue_ipis_validated(
+                  &mailbox, physical + 64u, page, &runtime, &local_registry,
+                  arch_storage, expected_entry, trace_send_init,
+                  trace_send_sipi, trace_wait, &trace) == PROS_AP_STARTUP_ERANGE);
+        CHECK(trace.init_count == 0u && trace.sipi_count == 0u);
+
+        memset(&trace, 0, sizeof(trace));
+        trace.mailbox = &mailbox;
+        CHECK(pros_ap_startup_issue_ipis_validated(
+                  &mailbox, physical, page, &runtime, &local_registry,
+                  arch_storage, expected_entry + 0x1000u, trace_send_init,
+                  trace_send_sipi, trace_wait, &trace) == PROS_AP_STARTUP_EFORMAT);
+        CHECK(trace.init_count == 0u && trace.sipi_count == 0u);
+    }
     CHECK(pros_ap_startup_mailbox_prepare(
               &mailbox, physical, page, &runtime, &local_registry,
               arch_storage, 1u, 0x600000u, expected_entry, 8u) ==
