@@ -164,7 +164,7 @@ int pros_ap_startup_wait_for_ready(
 int pros_ap_startup_start_validated(
     struct pros_ap_startup_mailbox *mailbox,
     uint64_t mailbox_physical, uint64_t trampoline_page,
-    const struct pros_cpu_runtime *runtime,
+    struct pros_cpu_runtime *runtime,
     struct pros_cpu_local_registry *local_registry,
     struct pros_cpu_arch_state *arch_storage, uint64_t expected_entry,
     pros_ap_startup_send_init_fn send_init,
