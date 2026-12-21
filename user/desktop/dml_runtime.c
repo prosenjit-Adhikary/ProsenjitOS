@@ -107,15 +107,30 @@ static int runtime_manager_valid(const struct pros_dml_manager *manager)
 {
     if (!manager || manager->magic != PROS_DML_MANAGER_MAGIC ||
         manager->count > PROS_DML_MAX_DESKTOPS ||
-        pros_dml_count(manager) != manager->count)
+        (manager->selected_index != PROS_DML_NO_SELECTION &&
+         manager->selected_index >= manager->count) ||
+        (manager->count != 0u &&
+         pros_dml_count(manager) != manager->count))
         return 0;
 
     for (uint32_t i = 0; i < PROS_DML_MAX_DESKTOPS; ++i) {
+        const struct pros_dml_entry *entry = &manager->entries[i];
         if (i < manager->count) {
-            if (manager->entries[i].registered != 1u)
+            if (entry->registered != 1u)
                 return 0;
-        } else if (manager->entries[i].registered != 0u) {
-            return 0;
+        } else {
+            if (entry->registered != 0u ||
+                entry->reserved[0] != 0u ||
+                entry->reserved[1] != 0u ||
+                entry->reserved[2] != 0u ||
+                entry->session_state !=
+                    (uint32_t)PROS_DML_SESSION_STOPPED)
+                return 0;
+            const uint8_t *manifest_bytes =
+                (const uint8_t *)&entry->manifest;
+            for (uint32_t j = 0u; j < sizeof(entry->manifest); ++j)
+                if (manifest_bytes[j] != 0u)
+                    return 0;
         }
     }
     return 1;
