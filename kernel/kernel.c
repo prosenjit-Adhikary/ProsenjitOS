@@ -72,6 +72,18 @@ extern char ist3_stack_top[];
 
 static volatile uint16_t *const VGA = (uint16_t *)VGA_ADDRESS;
 
+/* Read BIOS Data Area fields without forming a C pointer to low address zero. */
+static uint16_t kernel_read_bda_u16(uint16_t physical_address)
+{
+    uint16_t value;
+    const uintptr_t address = (uintptr_t)physical_address;
+    __asm__ volatile ("movw (%1), %0"
+                      : "=r"(value)
+                      : "r"(address)
+                      : "memory");
+    return value;
+}
+
 static struct pros_interrupt_frame scheduler_init_frame;
 static struct pros_interrupt_frame scheduler_worker_frame;
 /* Real CPL3 IPC runtime-test sender; channel storage remains owned by kernel_main. */
@@ -3063,9 +3075,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
      */
     {
         const uint16_t ebda_segment =
-            *(volatile const uint16_t *)(uintptr_t)0x40Eu;
+            kernel_read_bda_u16(0x40Eu);
         const uint16_t conventional_kilobytes =
-            *(volatile const uint16_t *)(uintptr_t)0x413u;
+            kernel_read_bda_u16(0x413u);
         const uint64_t kernel_base = (uint64_t)(uintptr_t)__kernel_start;
         const uint64_t kernel_length =
             (uint64_t)((uintptr_t)__kernel_end - (uintptr_t)__kernel_start);
