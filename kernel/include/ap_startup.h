@@ -122,4 +122,11 @@ int pros_ap_startup_issue_ipis(
     pros_ap_startup_send_sipi_fn send_sipi,
     pros_ap_startup_wait_us_fn wait_us, void *context);
 
+/* Wait for the AP trampoline/C-entry handshake using bounded 200-us polls.
+ * max_polls must be in [1, 1000]; success means ENTERED or READY, not online. */
+int pros_ap_startup_wait_for_entry(
+    struct pros_ap_startup_mailbox *mailbox,
+    pros_ap_startup_wait_us_fn wait_us, void *context,
+    uint32_t max_polls);
+
 #endif
