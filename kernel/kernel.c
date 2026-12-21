@@ -1848,6 +1848,7 @@ static int ap_startup_qemu_wait_us(void *context, uint32_t microseconds)
  */
 static int ap_startup_qemu_selftest(void)
 {
+    serial_write("ProsenjitOS: AP-QEMU self-test entered\n");
     struct pros_ap_startup_mailbox *mailbox;
     struct pros_cpu_local *cpu;
     uint64_t page = boot_sipi_page_candidate;
@@ -1861,8 +1862,11 @@ static int ap_startup_qemu_selftest(void)
         __atomic_load_n(&boot_cpu_arch_live, __ATOMIC_ACQUIRE) == 0u ||
         count < 2u || count > PROS_CPU_TOPOLOGY_MAX_CPUS ||
         boot_cpu_runtime.topology.bsp_index >= count ||
-        boot_cpu_local_registry.count != count)
+        boot_cpu_local_registry.count != count) {
+        serial_write("ProsenjitOS: AP-QEMU prerequisite check failed\n");
         return PROS_AP_STARTUP_ESTATE;
+    }
+    serial_write("ProsenjitOS: AP-QEMU prerequisites passed\n");
 
     for (uint32_t i = 0u; i < count; ++i) {
         if (i == boot_cpu_runtime.topology.bsp_index)
@@ -1873,8 +1877,13 @@ static int ap_startup_qemu_selftest(void)
             break;
         }
     }
-    if (target == UINT32_MAX)
+    if (target == UINT32_MAX) {
+        serial_write("ProsenjitOS: AP-QEMU no DISCOVERED AP target\n");
         return PROS_AP_STARTUP_ESTATE;
+    }
+    serial_write("ProsenjitOS: AP-QEMU selected logical ID=");
+    serial_hex64(target);
+    serial_write("\n");
 
     cpu = &boot_cpu_local_registry.cpus[target];
     if (cpu->is_bsp != 0u ||
@@ -1891,8 +1900,12 @@ static int ap_startup_qemu_selftest(void)
         &boot_cpu_local_registry, boot_cpu_arch_states, target, cr3,
         (uint64_t)(uintptr_t)kernel_ap_entry,
         0xA5000000ULL | (uint64_t)target);
-    if (rc != PROS_AP_STARTUP_OK)
+    if (rc != PROS_AP_STARTUP_OK) {
+        serial_write("ProsenjitOS: AP-QEMU mailbox preparation failed rc=");
+        serial_hex64((uint64_t)(int64_t)rc);
+        serial_write("\n");
         return rc;
+    }
     serial_write("ProsenjitOS: AP-QEMU mailbox preparation complete\n");
     serial_write("ProsenjitOS: AP-QEMU validated INIT/SIPI transaction begin\n");
 
@@ -1902,9 +1915,13 @@ static int ap_startup_qemu_selftest(void)
         (uint64_t)(uintptr_t)kernel_ap_entry,
         ap_startup_qemu_send_init, ap_startup_qemu_send_sipi,
         ap_startup_qemu_wait_us, 0, 1000u);
-    serial_write(rc == PROS_AP_STARTUP_OK ?
-        "ProsenjitOS: AP-QEMU validated INIT/SIPI transaction complete\n" :
-        "ProsenjitOS: AP-QEMU validated INIT/SIPI transaction failed\n");
+    serial_write("ProsenjitOS: AP-QEMU transaction rc=");
+    serial_hex64((uint64_t)(int64_t)rc);
+    serial_write(" mailbox=");
+    serial_hex64(__atomic_load_n(&mailbox->state, __ATOMIC_ACQUIRE));
+    serial_write(" runtime=");
+    serial_hex64(pros_cpu_runtime_state(&boot_cpu_runtime, target));
+    serial_write("\n");
     if (rc != PROS_AP_STARTUP_OK)
         return rc;
 
@@ -3490,9 +3507,15 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: BSP private GDT/TSS installed and TR verified\n");
     }
 #if defined(PROS_AP_STARTUP_QEMU_TEST)
-    if (ap_startup_qemu_selftest() != PROS_AP_STARTUP_OK) {
-        serial_write("ProsenjitOS: ERROR AP hardware startup QEMU test failed\n");
-        for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
+    {
+        const int ap_test_rc = ap_startup_qemu_selftest();
+        serial_write("ProsenjitOS: AP-QEMU self-test return rc=");
+        serial_hex64((uint64_t)(int64_t)ap_test_rc);
+        serial_write("\n");
+        if (ap_test_rc != PROS_AP_STARTUP_OK) {
+            serial_write("ProsenjitOS: ERROR AP hardware startup QEMU test failed\n");
+            for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
+        }
     }
 #endif
     apic_enable_pic_extint_compat();
