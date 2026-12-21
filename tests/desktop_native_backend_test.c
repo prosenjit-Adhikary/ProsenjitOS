@@ -527,6 +527,9 @@ int main(void)
     handle = 0u;
     CHECK(ops.start(&xfce, &handle, &backend) == PROS_DML_OK, 9);
     CHECK(ops.stop(&wrong, handle, &backend) == PROS_DML_EINVAL, 9);
+    wrong = xfce;
+    wrong.id[5] = 'x';
+    CHECK(ops.stop(&wrong, handle, &backend) == PROS_DML_EINVAL, 9);
     CHECK(mock.count == 2u, 9);
     CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_OK, 9);
 
