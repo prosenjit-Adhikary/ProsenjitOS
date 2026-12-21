@@ -359,14 +359,20 @@ static int runtime_start_locked(struct pros_dml_runtime *runtime,
     uint32_t root_index = PROS_DML_NO_SELECTION;
     uint32_t started_this_call[PROS_DML_MAX_DESKTOPS];
     uint32_t started_count = 0u;
+    char requested_id[PROS_DML_ID_MAX] = {0};
     int rc;
 
-    if (!runtime_valid(runtime) || !desktop_id)
+    if (!runtime_valid(runtime) || !runtime_event_id_valid(desktop_id))
         return PROS_DML_EINVAL;
+    for (uint32_t i = 0u; i < PROS_DML_ID_MAX; ++i) {
+        requested_id[i] = desktop_id[i];
+        if (desktop_id[i] == '\0')
+            break;
+    }
     if (runtime->active_count != 0u)
         return PROS_DML_ESTATE;
 
-    rc = pros_dml_resolve_order(runtime->manager, desktop_id, order,
+    rc = pros_dml_resolve_order(runtime->manager, requested_id, order,
                                 PROS_DML_MAX_DESKTOPS, &order_count);
     if (rc != PROS_DML_OK)
         return rc;
@@ -378,12 +384,12 @@ static int runtime_start_locked(struct pros_dml_runtime *runtime,
         return PROS_DML_ENOSPC;
     ++runtime->session_generation;
     for (uint32_t i = 0u; i < PROS_DML_ID_MAX; ++i) {
-        runtime->session_desktop_id[i] = desktop_id[i];
+        runtime->session_desktop_id[i] = requested_id[i];
         if (desktop_id[i] == '\0')
             break;
     }
     rc = runtime_event_push(runtime, PROS_DML_EVENT_SESSION_STARTING,
-                            PROS_DML_OK, desktop_id);
+                            PROS_DML_OK, requested_id);
     if (rc != PROS_DML_OK)
         return rc;
 
@@ -464,14 +470,14 @@ static int runtime_start_locked(struct pros_dml_runtime *runtime,
                                       ? root_index : PROS_DML_NO_SELECTION;
             (void)runtime_event_push(runtime,
                 PROS_DML_EVENT_SESSION_START_FAILED,
-                PROS_DML_EROLLBACK, desktop_id);
+                PROS_DML_EROLLBACK, requested_id);
             return PROS_DML_EROLLBACK;
         }
     }
 
     runtime->active_root = root_index;
     (void)runtime_event_push(runtime, PROS_DML_EVENT_SESSION_STARTED,
-                             PROS_DML_OK, desktop_id);
+                             PROS_DML_OK, requested_id);
     return PROS_DML_OK;
 
 rollback:
@@ -483,7 +489,7 @@ rollback:
                                        ? root_index : PROS_DML_NO_SELECTION;
             (void)runtime_event_push(runtime,
                 PROS_DML_EVENT_SESSION_START_FAILED,
-                PROS_DML_EROLLBACK, desktop_id);
+                PROS_DML_EROLLBACK, requested_id);
             return PROS_DML_EROLLBACK;
         }
     }
@@ -491,7 +497,7 @@ rollback:
     for (uint32_t i = 0u; i < PROS_DML_ID_MAX; ++i)
         runtime->session_desktop_id[i] = '\0';
     (void)runtime_event_push(runtime, PROS_DML_EVENT_SESSION_START_FAILED,
-                             rc, desktop_id);
+                             rc, requested_id);
     return rc;
 }
 
