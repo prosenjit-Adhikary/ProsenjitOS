@@ -1,4 +1,6 @@
 #include "ap_trampoline_page.h"
+#include "abi/boot.h"
+#include <string.h>
 
 #include <stdint.h>
 #include <stdio.h>
@@ -133,6 +135,101 @@ int main(void)
                                                  &conventional_end) == -1);
         CHECK(pros_ap_conventional_end_from_bda(0x9FC0u, 640u, 0) == -1);
         CHECK(conventional_end == 0xDEADBEEFu);
+    }
+
+
+    /* Boot Protocol v1 adapter excludes the handoff, kernel, and modules. */
+    {
+        struct pros_boot_v1_header header;
+        struct pros_boot_v1_mmap_entry mmap_entry;
+        struct pros_boot_v1_module_entry module;
+        struct pros_boot_v1_view view;
+        memset(&header, 0, sizeof(header));
+        memset(&mmap_entry, 0, sizeof(mmap_entry));
+        memset(&module, 0, sizeof(module));
+        header.self_phys = 0x6000u;
+        header.total_size = 152u;
+        header.mmap_count = 1u;
+        header.modules_count = 1u;
+        mmap_entry.base = 0x10000u;
+        mmap_entry.length = 0x8FC00u;
+        mmap_entry.type = PROSENJIT_BOOT_MEMORY_USABLE;
+        module.start = 0x18000u;
+        module.length = 0x1000u;
+        view.header = &header;
+        view.mmap = &mmap_entry;
+        view.modules = &module;
+        view.boot_device = 0;
+        page = 0xDEADBEEFu;
+        CHECK(pros_ap_trampoline_page_select_boot_v1(
+                  &view, 0x200000u, 0x100000u, 0x9FC0u, 639u, &page) == 0);
+        CHECK(page == 0x19000u && page < 0x100000u);
+        view.modules = 0;
+        CHECK(pros_ap_trampoline_page_select_boot_v1(
+                  &view, 0x200000u, 0x100000u, 0x9FC0u, 639u, &page) == -1);
+    }
+
+    /* Multiboot2 adapter parses map/module/framebuffer tags and reserves them. */
+    {
+        uint8_t info[128];
+        uint32_t offset = 8u;
+        uint8_t *tag;
+        memset(info, 0, sizeof(info));
+
+        /* Memory-map tag: one usable conventional-memory record. */
+        tag = info + offset;
+        *(uint32_t *)(void *)(tag + 0u) = 6u;
+        *(uint32_t *)(void *)(tag + 4u) = 40u;
+        *(uint32_t *)(void *)(tag + 8u) = 24u;
+        *(uint32_t *)(void *)(tag + 12u) = 0u;
+        *(uint64_t *)(void *)(tag + 16u) = 0x10000u;
+        *(uint64_t *)(void *)(tag + 24u) = 0x8FC00u;
+        *(uint32_t *)(void *)(tag + 32u) = 1u;
+        *(uint32_t *)(void *)(tag + 36u) = 0u;
+        offset += 40u;
+
+        /* Framebuffer range consumes the first candidate page. */
+        tag = info + offset;
+        *(uint32_t *)(void *)(tag + 0u) = 8u;
+        *(uint32_t *)(void *)(tag + 4u) = 32u;
+        *(uint64_t *)(void *)(tag + 8u) = 0x18000u;
+        *(uint32_t *)(void *)(tag + 16u) = 256u;
+        *(uint32_t *)(void *)(tag + 20u) = 16u;
+        offset += 32u;
+
+        /* Module range consumes the next candidate page. */
+        tag = info + offset;
+        *(uint32_t *)(void *)(tag + 0u) = 3u;
+        *(uint32_t *)(void *)(tag + 4u) = 17u;
+        *(uint32_t *)(void *)(tag + 8u) = 0x19000u;
+        *(uint32_t *)(void *)(tag + 12u) = 0x1A000u;
+        tag[16] = 0u;
+        offset += 24u;
+
+        tag = info + offset;
+        *(uint32_t *)(void *)(tag + 0u) = 0u;
+        *(uint32_t *)(void *)(tag + 4u) = 8u;
+        offset += 8u;
+        *(uint32_t *)(void *)(info + 0u) = offset;
+        *(uint32_t *)(void *)(info + 4u) = 0u;
+
+        page = 0xDEADBEEFu;
+        CHECK(pros_ap_trampoline_page_select_multiboot2(
+                  info, sizeof(info), 0x200000u, 0x100000u,
+                  0x9FC0u, 639u, &page) == 0);
+        CHECK(page == 0x1A000u && page < 0x100000u);
+
+        /* Truncated info and missing map tag fail closed without output. */
+        page = 0xDEADBEEFu;
+        CHECK(pros_ap_trampoline_page_select_multiboot2(
+                  info, 15u, 0x200000u, 0x100000u,
+                  0x9FC0u, 639u, &page) == -1);
+        CHECK(page == 0xDEADBEEFu);
+        *(uint32_t *)(void *)(info + 8u) = 0u;
+        CHECK(pros_ap_trampoline_page_select_multiboot2(
+                  info, sizeof(info), 0x200000u, 0x100000u,
+                  0x9FC0u, 639u, &page) == -1);
+        CHECK(page == 0xDEADBEEFu);
     }
 
     puts("AP trampoline page selector tests passed.");
