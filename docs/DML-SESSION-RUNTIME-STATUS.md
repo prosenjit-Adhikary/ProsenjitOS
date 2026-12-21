@@ -286,3 +286,13 @@ The next prerequisite is a separately reviewed minimal freestanding userspace ex
 - The new bounded scheduler handoff in `user_mode_test_complete()` did not establish the required continuation. The captured tail contains no successful DML native-backend STOP/ACK marker and no completed bootstrap-thread retirement marker. Do not claim the native DML backend transaction or cleanup passed.
 - Next diagnostic task: trace the DML smoke child's CPL3 syscall path and scheduling/yield behavior from `IPC_CREATE` onward, then inspect the bootstrap/reaper continuation ordering. Do not merely increase the retry bound or relax the required milestone.
 - PR #796 remains Draft/Open and unmerged; Phase 3 remains incomplete. Native BIOS boot, production trust provisioning, multi-session isolation, suspend/resume, bounded service supervision, and independent review remain open.
+
+
+### 2026-12-21 — Native backend ownership-table hardening
+
+- [x] Hardened `backend_valid()` to reject duplicate nonzero PROCESS_SPAWN cleanup tokens across active slots. A duplicated token would alias a kernel rollback capability and could cause one slot to retry or release another slot's cleanup ownership.
+- [x] Added a regression case that constructs two otherwise distinct active slot records sharing one cleanup token, verifies public backend validation fails closed before further syscall activity, restores the deliberately corrupted slot, and confirms the original cleanup owner can still stop and release its resources.
+- [ ] Exact-head CI must compile and run the new regression. No test pass is claimed until the run for the commit containing both source and test changes completes.
+- [ ] The earlier QEMU bootstrap/scheduler milestone failure remains unresolved; this local ownership invariant does not claim to fix the DML CPL3 integration hang.
+
+**Status:** Hardening increment committed; Phase 3 remains incomplete and PR #796 must remain Draft/Open pending exact-head CI and architecture gates.
