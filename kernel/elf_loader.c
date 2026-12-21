@@ -175,16 +175,23 @@ static int validate_load_segments(const uint8_t *image, uint64_t size,
     return PROS_ELF_OK;
 }
 
-static int segment_page_flags(const struct elf64_phdr *ph, uint64_t va)
+#define ELF_INVALID_PAGE_FLAGS UINT64_MAX
+
+/*
+ * Page permissions include the architectural NX bit at bit 63. Keep this
+ * helper and every caller 64-bit; an int return silently drops NX and turns
+ * writable data mappings into invalid W+X requests.
+ */
+static uint64_t segment_page_flags(const struct elf64_phdr *ph, uint64_t va)
 {
     uint64_t end;
     if (!range_ok(ph->vaddr, ph->memsz, ELF_USER_MAX, &end))
-        return -1;
+        return ELF_INVALID_PAGE_FLAGS;
     if (va < (ph->vaddr & ~(ELF_PAGE - 1)) ||
         va >= ((end + ELF_PAGE - 1) & ~(ELF_PAGE - 1)))
-        return -1;
-    return (ph->flags & PF_W ? PROSENJIT_PAGE_WRITABLE : 0) |
-           ((ph->flags & PF_X) ? 0 : PROSENJIT_PAGE_NX);
+        return ELF_INVALID_PAGE_FLAGS;
+    return (ph->flags & PF_W ? PROSENJIT_PAGE_WRITABLE : 0ULL) |
+           ((ph->flags & PF_X) ? 0ULL : PROSENJIT_PAGE_NX);
 }
 
 int pros_elf_validate(const uint8_t *image, uint64_t size)
@@ -576,38 +583,39 @@ int pros_elf_load(struct pros_process *process, const uint8_t *image,
      * rollback ownership-safe: after this point, every conflicting page has
      * already been rejected and every mapped page belongs to this load. */
     for (uint64_t va = start; va < end; va += ELF_PAGE) {
-        int flags = -1;
+        uint64_t flags = ELF_INVALID_PAGE_FLAGS;
         for (uint16_t i = 0; i < eh->phnum; ++i) {
             const struct elf64_phdr *ph =
                 (const struct elf64_phdr *)(image + eh->phoff +
                                             (uint64_t)i * sizeof(*ph));
             if (ph->type != PT_LOAD) continue;
-            int f = segment_page_flags(ph, va);
-            if (f < 0) continue;
-            if (flags < 0) flags = f;
+            uint64_t f = segment_page_flags(ph, va);
+            if (f == ELF_INVALID_PAGE_FLAGS) continue;
+            if (flags == ELF_INVALID_PAGE_FLAGS) flags = f;
             else if (flags != f)
                 return PROS_ELF_ECONFLICT;
         }
-        if (flags >= 0 && page_mapped(&process->address_space, va))
+        if (flags != ELF_INVALID_PAGE_FLAGS &&
+            page_mapped(&process->address_space, va))
             return PROS_ELF_ECONFLICT;
     }
 
     for (uint64_t va = start; va < end; va += ELF_PAGE) {
-        int flags = -1;
+        uint64_t flags = ELF_INVALID_PAGE_FLAGS;
         for (uint16_t i = 0; i < eh->phnum; ++i) {
             const struct elf64_phdr *ph =
                 (const struct elf64_phdr *)(image + eh->phoff +
                                             (uint64_t)i * sizeof(*ph));
             if (ph->type != PT_LOAD) continue;
-            int f = segment_page_flags(ph, va);
-            if (f < 0) continue;
-            if (flags < 0) flags = f;
+            uint64_t f = segment_page_flags(ph, va);
+            if (f == ELF_INVALID_PAGE_FLAGS) continue;
+            if (flags == ELF_INVALID_PAGE_FLAGS) flags = f;
             else if (flags != f) {
                 rollback_user_pages(process, start, end);
                 return PROS_ELF_ECONFLICT;
             }
         }
-        if (flags < 0) continue;
+        if (flags == ELF_INVALID_PAGE_FLAGS) continue;
         uint64_t physical = physical_page_alloc_user();
         if (!physical) {
             rollback_user_pages(process, start, end);
@@ -617,7 +625,7 @@ int pros_elf_load(struct pros_process *process, const uint8_t *image,
             ((uint8_t *)(uintptr_t)physical)[off] = 0;
 
         int map_rc = address_space_map_user_page_owned(
-            &process->address_space, va, physical, (uint64_t)flags);
+            &process->address_space, va, physical, flags);
         if (map_rc != 0) {
             /*
              * An alias result means this physical page is already mapped in
