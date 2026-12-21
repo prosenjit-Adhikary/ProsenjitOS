@@ -1,0 +1,82 @@
+#ifndef PROSENJIT_AP_STARTUP_H
+#define PROSENJIT_AP_STARTUP_H
+
+#include <stdint.h>
+#include "cpu_topology.h"
+
+#define PROS_AP_STARTUP_OK 0
+#define PROS_AP_STARTUP_EINVAL -1
+#define PROS_AP_STARTUP_EFORMAT -2
+#define PROS_AP_STARTUP_ERANGE -3
+#define PROS_AP_STARTUP_ESTATE -4
+
+#define PROS_AP_STARTUP_MAILBOX_MAGIC 0x315041534F5250ULL /* "PROSAP1" */
+#define PROS_AP_STARTUP_MAILBOX_VERSION 1u
+#define PROS_AP_STARTUP_MAILBOX_OFFSET 0xC00u
+#define PROS_AP_STARTUP_MAILBOX_BYTES 128u
+#define PROS_AP_STARTUP_PAGE_BYTES 4096u
+#define PROS_AP_STARTUP_LOW_MEMORY_LIMIT 0x100000u
+#define PROS_AP_STARTUP_XAPIC_ID_LIMIT 0xFFu
+#define PROS_AP_STARTUP_STATE_EMPTY 0u
+#define PROS_AP_STARTUP_STATE_PREPARED 1u
+#define PROS_AP_STARTUP_STATE_ENTERED 2u
+#define PROS_AP_STARTUP_STATE_READY 3u
+#define PROS_AP_STARTUP_STATE_FAILED 4u
+#define PROS_AP_STARTUP_TSS_SELECTOR 0x28u
+#define PROS_AP_STARTUP_GDT_LIMIT 55u
+#define PROS_AP_STARTUP_IDT_LIMIT 4095u
+
+/*
+ * Versioned, fixed-offset handoff shared by the BSP and the future real-mode
+ * SIPI trampoline. The mailbox is placed at offset 0xC00 in the selected
+ * 4-KiB SIPI page; the trampoline image must therefore remain <= 0xC00 bytes.
+ *
+ * All address fields are physical only where explicitly documented:
+ *   cr3: physical page-table root; all other addresses are current long-mode
+ *   linear addresses expected to be identity-mapped during AP transition.
+ *
+ * This is an ABI definition/validator only. It does not copy trampoline code,
+ * send INIT/SIPI, execute the mailbox, or publish a CPU online.
+ */
+struct pros_ap_startup_mailbox {
+    uint64_t magic;
+    uint32_t version;
+    uint32_t size;
+    volatile uint32_t state;
+    uint32_t flags;
+    uint32_t target_apic_id;
+    uint32_t logical_id;
+    uint64_t generation;
+    uint64_t cr3;
+    uint64_t entry;
+    uint64_t stack_top;
+    uint64_t gdt_base;
+    uint16_t gdt_limit;
+    uint16_t tss_selector;
+    uint32_t reserved0;
+    uint64_t idt_base;
+    uint16_t idt_limit;
+    uint16_t reserved1;
+    uint32_t reserved2;
+    uint64_t reserved3[4];
+} __attribute__((aligned(64)));
+
+_Static_assert(sizeof(struct pros_ap_startup_mailbox) ==
+               PROS_AP_STARTUP_MAILBOX_BYTES,
+               "AP startup mailbox ABI size changed");
+_Static_assert(__alignof__(struct pros_ap_startup_mailbox) >= 64u,
+               "AP startup mailbox must be cache-line aligned");
+_Static_assert(__builtin_offsetof(struct pros_ap_startup_mailbox, state) == 16u,
+               "AP startup mailbox state offset changed");
+_Static_assert(__builtin_offsetof(struct pros_ap_startup_mailbox, cr3) == 40u,
+               "AP startup mailbox CR3 offset changed");
+_Static_assert(__builtin_offsetof(struct pros_ap_startup_mailbox, gdt_base) == 64u,
+               "AP startup mailbox GDT offset changed");
+_Static_assert(__builtin_offsetof(struct pros_ap_startup_mailbox, idt_base) == 80u,
+               "AP startup mailbox IDT offset changed");
+
+int pros_ap_startup_mailbox_validate(
+    const struct pros_ap_startup_mailbox *mailbox,
+    uint64_t mailbox_physical, uint64_t trampoline_page);
+
+#endif
