@@ -306,6 +306,12 @@ int main(void)
         malformed_manager.entries[PROS_DML_MAX_DESKTOPS - 1u].registered = 1u;
         CHECK(pros_dml_runtime_init(&malformed_runtime, &malformed_manager,
                                     &ops, &mock) == PROS_DML_EINVAL, 1);
+
+        /* Count zero must not hide garbage in an unregistered manifest slot. */
+        malformed_manager = manager;
+        malformed_manager.entries[0].manifest.id[0] = 'x';
+        CHECK(pros_dml_runtime_init(&malformed_runtime, &malformed_manager,
+                                    &ops, &mock) == PROS_DML_EINVAL, 1);
     }
     manifest = make_manifest("session", "graphics");
     CHECK(pros_dml_register(&manager, &manifest) == PROS_DML_OK, 2);
