@@ -59,88 +59,89 @@ ap_trampoline_start:
 
     movzx ebx, ax
     shl ebx, 4
+    mov ebp, ebx ; CPUID clobbers EBX; preserve the SIPI page base.
 
     ; Validate the small, assembly-consumed part of the handoff before
     ; dereferencing any target addresses.
     cmp dword [MAILBOX_OFF + MB_MAGIC_LO], MAILBOX_MAGIC_LO
-    jne ap_halt16
+    jne near ap_halt16
     cmp dword [MAILBOX_OFF + MB_MAGIC_HI], MAILBOX_MAGIC_HI
-    jne ap_halt16
+    jne near ap_halt16
     cmp dword [MAILBOX_OFF + MB_VERSION], MAILBOX_VERSION
-    jne ap_halt16
+    jne near ap_halt16
     cmp dword [MAILBOX_OFF + MB_SIZE], MAILBOX_BYTES
-    jne ap_halt16
+    jne near ap_halt16
     cmp dword [MAILBOX_OFF + MB_STATE], MAILBOX_PREPARED
-    jne ap_halt16
+    jne near ap_halt16
     cmp dword [MAILBOX_OFF + MB_FLAGS], 0
-    jne ap_halt16
+    jne near ap_halt16
 
     ; This transition supports only the currently implemented xAPIC backend.
     mov eax, [MAILBOX_OFF + MB_TARGET_APIC_ID]
     cmp eax, XAPIC_ID_LIMIT
-    jae ap_halt16
+    jae near ap_halt16
 
     ; The current protected-mode bridge loads CR3 through EAX, so the root
     ; must be below 4 GiB. The C validator enforces the same restriction.
     cmp dword [MAILBOX_OFF + MB_CR3_HI], 0
-    jne ap_halt16
+    jne near ap_halt16
     mov eax, [MAILBOX_OFF + MB_CR3_LO]
     test eax, 0xFFF
-    jnz ap_halt16
+    jnz near ap_halt16
     test eax, eax
-    jz ap_halt16
+    jz near ap_halt16
 
     ; All transition addresses must be in the current 1 MiB..1 GiB identity
     ; map. The full per-CPU metadata is checked again by the C entry routine.
     cmp dword [MAILBOX_OFF + MB_ENTRY_HI], 0
-    jne ap_halt16
+    jne near ap_halt16
     mov eax, [MAILBOX_OFF + MB_ENTRY_LO]
     cmp eax, IDENTITY_BASE
-    jb ap_halt16
+    jb near ap_halt16
     cmp eax, IDENTITY_LIMIT
-    jae ap_halt16
+    jae near ap_halt16
 
     cmp dword [MAILBOX_OFF + MB_STACK_HI], 0
-    jne ap_halt16
+    jne near ap_halt16
     mov eax, [MAILBOX_OFF + MB_STACK_LO]
     cmp eax, IDENTITY_BASE
-    jb ap_halt16
+    jb near ap_halt16
     cmp eax, IDENTITY_LIMIT
-    jae ap_halt16
+    jae near ap_halt16
     test eax, 0x0F
-    jnz ap_halt16
+    jnz near ap_halt16
 
     cmp dword [MAILBOX_OFF + MB_GDT_HI], 0
-    jne ap_halt16
+    jne near ap_halt16
     cmp dword [MAILBOX_OFF + MB_IDT_HI], 0
-    jne ap_halt16
+    jne near ap_halt16
 
     ; Require APIC, long-mode and NX support before using the corresponding
     ; architectural state. The BSP must have applied the same feature policy.
     mov eax, 0x80000000
     cpuid
     cmp eax, 0x80000001
-    jb ap_halt16
+    jb near ap_halt16
     mov eax, 0x80000001
     cpuid
     and edx, 0x20100000
     cmp edx, 0x20100000
-    jne ap_halt16
+    jne near ap_halt16
 
     mov eax, 1
     cpuid
     ; APIC and MSR support are both required before touching IA32_APIC_BASE.
     and edx, ((1 << 9) | (1 << 5))
     cmp edx, ((1 << 9) | (1 << 5))
-    jne ap_halt16
+    jne near ap_halt16
     mov ecx, ebx
     shr ecx, 24
     cmp ecx, [MAILBOX_OFF + MB_TARGET_APIC_ID]
-    jne ap_halt16
+    jne near ap_halt16
 
     ; Install a temporary GDT whose descriptors use flat base-zero segments.
     ; Patch only this private SIPI page; the mailbox remains read-only here.
-    mov ebx, [trampoline_base]
+    mov ebx, ebp
     mov eax, ebx
     add eax, ap_gdt
     mov [ap_gdt_descriptor + 2], eax
@@ -184,15 +185,15 @@ ap_pm32_entry:
     mov ecx, 0x1B
     rdmsr
     test eax, 0x00000400
-    jnz ap_halt32
+    jnz near ap_halt32
     or eax, 0x00000800
     wrmsr
     ; Verify APIC enable stuck, x2APIC stayed disabled, and this is not BSP.
     rdmsr
     test eax, 0x00000800
-    jz ap_halt32
+    jz near ap_halt32
     test eax, 0x00000500
-    jnz ap_halt32
+    jnz near ap_halt32
 
     ; Load the validated below-4-GiB page-table root.
     mov eax, [ebx + MAILBOX_OFF + MB_CR3_LO]
@@ -215,20 +216,20 @@ ap_pm32_entry:
     shr esi, 24
     and esi, 0xFF
     cmp esi, [edi + MB_TARGET_APIC_ID]
-    jne ap_halt32
+    jne near ap_halt32
 
     mov edx, [edi + MB_LOGICAL_ID]
     mov eax, [edi + MB_ENTRY_LO]
     test eax, eax
-    jz ap_halt32
+    jz near ap_halt32
     mov [ebp + ap_far_pointer], eax
     mov word [ebp + ap_far_pointer + 4], 0x18
 
     mov esp, [edi + MB_STACK_LO]
     test esp, esp
-    jz ap_halt32
+    jz near ap_halt32
     test esp, 0x0F
-    jnz ap_halt32
+    jnz near ap_halt32
     sub esp, 8
     mov dword [esp], 0
     mov dword [esp + 4], 0
