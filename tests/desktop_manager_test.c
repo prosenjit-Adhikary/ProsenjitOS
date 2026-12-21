@@ -61,6 +61,9 @@ int main(void)
                              &state) ==
               PROS_DML_EINVAL, 61);
     manager.entries[0].reserved[0] = 0u;
+    manager.entries[1].manifest.id[0] = 'x';
+    CHECK(pros_dml_count(&manager) == 0u, 64);
+    manager.entries[1].manifest.id[0] = '\0';
     manager.selected_index = PROS_DML_MAX_DESKTOPS;
     CHECK(pros_dml_select(&manager, "xfce") == PROS_DML_EINVAL, 62);
     manager.selected_index = PROS_DML_NO_SELECTION;
