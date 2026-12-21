@@ -158,6 +158,20 @@ int pros_ap_startup_wait_for_ready(
     pros_ap_startup_wait_us_fn wait_us, void *context,
     uint32_t max_polls);
 
+/* Complete validated BSP transaction: full metadata validation, bounded
+ * INIT/SIPI sequencing, then wait for C-entry READY. Any failure marks the
+ * attempt/mailbox FAILED; READY never publishes the CPU online. */
+int pros_ap_startup_start_validated(
+    struct pros_ap_startup_mailbox *mailbox,
+    uint64_t mailbox_physical, uint64_t trampoline_page,
+    const struct pros_cpu_runtime *runtime,
+    struct pros_cpu_local_registry *local_registry,
+    struct pros_cpu_arch_state *arch_storage, uint64_t expected_entry,
+    pros_ap_startup_send_init_fn send_init,
+    pros_ap_startup_send_sipi_fn send_sipi,
+    pros_ap_startup_wait_us_fn wait_us, void *context,
+    uint32_t max_ready_polls);
+
 /* Fail a PREPARED/ENTERED AP attempt and move its STARTING runtime record to
  * FAILED. READY is intentionally not rolled back by this helper. Idempotent
  * once both mailbox and runtime are FAILED. */
