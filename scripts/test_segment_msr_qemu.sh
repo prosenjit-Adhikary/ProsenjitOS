@@ -46,8 +46,7 @@ grub-script-check "$TEST_DIR/isodir/boot/grub/grub.cfg"
 grub-mkrescue -o "$TEST_DIR/prosenjit-segment-msr.iso" \
     "$TEST_DIR/isodir" >/dev/null
 
-set +e
-timeout -k 2s 90s qemu-system-x86_64 \
+qemu-system-x86_64 \
     -machine q35 -accel tcg -cpu qemu64 -m 512M -smp 1 \
     -boot order=d -cdrom "$TEST_DIR/prosenjit-segment-msr.iso" \
     -device qemu-xhci,id=usb \
@@ -55,16 +54,38 @@ timeout -k 2s 90s qemu-system-x86_64 \
     -device usb-storage,bus=usb.0,drive=usb_msc_test \
     -display none -monitor none -serial "file:$TEST_DIR/serial.log" \
     -no-reboot -no-shutdown -d int,guest_errors \
-    -D "$TEST_DIR/qemu-debug.log"
-qemu_rc=$?
-set -e
-
-if [[ "$qemu_rc" != "124" && "$qemu_rc" != "0" ]]; then
-    echo "segment-MSR QEMU exited unexpectedly: $qemu_rc" >&2
-    tail -n 160 "$TEST_DIR/serial.log" >&2 || true
+    -D "$TEST_DIR/qemu-debug.log" &
+qemu_pid=$!
+qemu_result="timeout"
+for ((attempt = 0; attempt < 180; ++attempt)); do
+    if grep -Fq "ProsenjitOS: privileged segment-MSR read/write, WRMSR #GP recovery, and state-preservation QEMU test passed" "$TEST_DIR/serial.log" 2>/dev/null; then
+        qemu_result="passed"
+        kill "$qemu_pid" 2>/dev/null || true
+        wait "$qemu_pid" 2>/dev/null || true
+        break
+    fi
+    if grep -Fq "ERROR segment-MSR" "$TEST_DIR/serial.log" 2>/dev/null; then
+        qemu_result="failed"
+        kill "$qemu_pid" 2>/dev/null || true
+        wait "$qemu_pid" 2>/dev/null || true
+        break
+    fi
+    if ! kill -0 "$qemu_pid" 2>/dev/null; then
+        wait "$qemu_pid" || qemu_result="exited"
+        break
+    fi
+    sleep 0.5
+done
+if kill -0 "$qemu_pid" 2>/dev/null; then
+    kill "$qemu_pid" 2>/dev/null || true
+    wait "$qemu_pid" 2>/dev/null || true
+fi
+[[ "$qemu_result" == "passed" ]] || {
+    echo "segment-MSR QEMU runtime test did not pass (result=$qemu_result)" >&2
+    tail -n 200 "$TEST_DIR/serial.log" >&2 || true
     tail -n 160 "$TEST_DIR/qemu-debug.log" >&2 || true
     exit 1
-fi
+}
 
 require_log() {
     if ! grep -Fq "$1" "$TEST_DIR/serial.log"; then
@@ -75,7 +96,7 @@ require_log() {
     fi
 }
 
-require_log "ProsenjitOS: privileged segment-MSR read/write, #GP recovery, and state-preservation QEMU test passed"
+require_log "ProsenjitOS: privileged segment-MSR read/write, WRMSR #GP recovery, and state-preservation QEMU test passed"
 if grep -Fq "ERROR segment-MSR" "$TEST_DIR/serial.log"; then
     echo "segment-MSR QEMU self-test reported a failure" >&2
     tail -n 200 "$TEST_DIR/serial.log" >&2 || true
