@@ -99,6 +99,12 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
     -o "$BUILD/user_segment_state_test"
 "$BUILD/user_segment_state_test"
 
+# Validate privilege selectors, canonical user RIP/RSP and safe user RFLAGS.
+gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
+    "$ROOT/tests/user_iret_frame_test.c" \
+    -o "$BUILD/user_iret_frame_test"
+"$BUILD/user_iret_frame_test"
+
 # Validate the bounded MADT CPU startup candidate list before AP bring-up is added.
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
     "$ROOT/kernel/cpu_topology.c" "$ROOT/tests/cpu_topology_test.c" \
