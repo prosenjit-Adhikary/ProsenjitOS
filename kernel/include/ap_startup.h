@@ -34,7 +34,8 @@
  * 4-KiB SIPI page; the trampoline image must therefore remain <= 0xC00 bytes.
  *
  * All address fields are physical only where explicitly documented:
- *   cr3: physical page-table root; all other addresses are current long-mode
+ *   cr3: below-4-GiB physical page-table root (the current 32-bit bridge loads
+ *   CR3 through EAX); all other addresses are current long-mode
  *   linear addresses in the kernel's currently validated [1 MiB, 1 GiB)
  *   identity map. A future higher-half transition requires a new ABI version.
  *
