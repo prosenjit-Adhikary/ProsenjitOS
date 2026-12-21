@@ -44,6 +44,8 @@ static void paging_unmap_page_internal(uint64_t virtual_address,
                                        int allow_cpu_local_alias);
 static uint64_t paging_translate_impl(uint64_t virtual_address);
 static int paging_query_page_impl(uint64_t virtual_address, uint64_t *flags_out);
+static int paging_cpu_local_alias_supervisor_page_valid(
+    uint64_t virtual_address);
 
 static int canonical_address(uint64_t address) {
     uint64_t upper = address >> 48;
@@ -441,18 +443,29 @@ int paging_map_cpu_local_alias(uint64_t physical_page_base,
     }
 
     if (rc == 0) {
-        uint64_t flags = 0u;
-        if (paging_translate_impl(object_alias) !=
-                physical_page_base + object_offset ||
-            paging_query_page_impl(object_alias, &flags) != 0 ||
-            (flags & (PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE |
-                      PROSENJIT_PAGE_NX)) !=
-                (PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE |
-                 PROSENJIT_PAGE_NX) ||
-            (flags & PROSENJIT_PAGE_USER) != 0u ||
-            !paging_cpu_local_alias_supervisor_page_valid(object_alias)) {
-            rc = -3;
+        for (uint64_t page = 0u; page < page_count; ++page) {
+            const uint64_t virtual_page =
+                virtual_page_base + page * PROSENJIT_PAGE_SIZE;
+            const uint64_t physical_page =
+                physical_page_base + page * PROSENJIT_PAGE_SIZE;
+            uint64_t flags = 0u;
+            if (paging_translate_impl(virtual_page) != physical_page ||
+                paging_query_page_impl(virtual_page, &flags) != 0 ||
+                (flags & (PROSENJIT_PAGE_PRESENT |
+                          PROSENJIT_PAGE_WRITABLE |
+                          PROSENJIT_PAGE_NX)) !=
+                    (PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE |
+                     PROSENJIT_PAGE_NX) ||
+                (flags & PROSENJIT_PAGE_USER) != 0u ||
+                !paging_cpu_local_alias_supervisor_page_valid(virtual_page)) {
+                rc = -3;
+                break;
+            }
         }
+        if (rc == 0 &&
+            paging_translate_impl(object_alias) !=
+                physical_page_base + object_offset)
+            rc = -3;
     }
 
     if (rc != 0) {
