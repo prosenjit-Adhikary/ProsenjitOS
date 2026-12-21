@@ -42,7 +42,7 @@ rm -rf -- "$BUILD"
 mkdir -p "$BUILD/obj"
 
 # Validate the pure SIPI-page selector independently of either boot loader.
-gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
+gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" -I"$ROOT/kernel/include" \
     "$ROOT/kernel/ap_trampoline_page.c" "$ROOT/tests/ap_trampoline_page_test.c" \
     -o "$BUILD/ap_trampoline_page_test"
 "$BUILD/ap_trampoline_page_test"
