@@ -7,11 +7,14 @@
  * Pure policy for a future paranoid NMI entry. This header performs no MSR
  * access and does not execute SWAPGS.
  *
- * The kernel GS base must be one exact, high-half canonical per-CPU pointer.
- * User GS bases are restricted to the lower canonical half by
- * user_segment_state.h. An NMI may therefore distinguish the expected
- * kernel pointer from a user GS value even when it interrupted the narrow
- * SWAPGS transition window.
+ * FUTURE CONTRACT ONLY: the kernel GS base must be one exact, high-half
+ * canonical per-CPU pointer, and the architectural user GS base must be
+ * restricted to the lower canonical half on every path. user_segment_state.h
+ * validates stored values only; it does not currently program or constrain
+ * the live GS register. The kernel must also disable/unconditionally control
+ * user FSGSBASE writes before this classifier can be trusted. Until those
+ * hardware and entry-path invariants are implemented and tested, this helper
+ * is only a host-side policy oracle, not a safe NMI ownership detector.
  */
 #define PROS_GS_TRANSITION_KERNEL_MIN 0xFFFF800000000000ULL
 #define PROS_GS_TRANSITION_USER_MAX  0x00007FFFFFFFFFFFULL
