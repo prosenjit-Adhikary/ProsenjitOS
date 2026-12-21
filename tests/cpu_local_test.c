@@ -31,6 +31,18 @@ int main(void)
     CHECK(__atomic_load_n(&registry.cpus[1].online, __ATOMIC_ACQUIRE) == 1u);
     CHECK(__atomic_load_n(&registry.cpus[0].online, __ATOMIC_ACQUIRE) == 0u);
     CHECK(__atomic_load_n(&registry.cpus[2].online, __ATOMIC_ACQUIRE) == 0u);
+    /* An AP without prepared private GDT/TSS and IDT metadata must never
+     * validate as online or become a usable current-CPU record. */
+    {
+        struct pros_cpu_local *current = NULL;
+        __atomic_store_n(&registry.cpus[0].online, 1u, __ATOMIC_RELEASE);
+        CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_EFORMAT);
+        CHECK(pros_cpu_local_current_xapic(
+                  &registry, 2u << 24, &current) == PROS_CPU_LOCAL_EFORMAT);
+        CHECK(current == NULL);
+        __atomic_store_n(&registry.cpus[0].online, 0u, __ATOMIC_RELEASE);
+        CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_OK);
+    }
     /* Usercopy fault recovery storage is initialized and isolated per CPU. */
     CHECK(__atomic_load_n(&registry.cpus[0].usercopy_fault_active,
                           __ATOMIC_ACQUIRE) == 0u);
