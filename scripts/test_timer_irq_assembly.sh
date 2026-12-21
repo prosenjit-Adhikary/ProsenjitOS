@@ -833,13 +833,14 @@ for source in "$ENTRY_ASM" "$CONTEXT_ASM"; do
         exit 1
     fi
 done
-for invariant in \
-    'No GS-base MSR is touched' \
-    'does not execute RDMSR, WRMSR, or SWAPGS'; do
-    if ! grep -Fq "$invariant" "$ROOT/kernel/include/cpu_local.h" "$ROOT/kernel/include/user_segment_state.h"; then
-        echo "missing fail-closed FS/GS architecture boundary: $invariant" >&2
-        exit 1
-    fi
-done
+if ! grep -Fq 'No GS-base MSR is touched' "$ROOT/kernel/include/cpu_local.h"; then
+    echo "missing fail-closed FS/GS architecture boundary: cpu_local.h GS-base guard" >&2
+    exit 1
+fi
+if ! grep -Fq 'never executes RDMSR,' "$ROOT/kernel/include/user_segment_state.h" ||
+   ! grep -Fq 'WRMSR, or SWAPGS.' "$ROOT/kernel/include/user_segment_state.h"; then
+    echo "missing fail-closed FS/GS architecture boundary: user_segment_state.h MSR/SWAPGS guard" >&2
+    exit 1
+fi
 
 echo "ProsenjitOS: partial FS/GS architectural switching remains fail-closed"
