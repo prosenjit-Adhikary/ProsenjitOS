@@ -236,6 +236,10 @@ extern char pros_apic_rdmsr_fault_site[];
 extern char pros_apic_rdmsr_fault_fixup[];
 extern char pros_apic_wrmsr_fault_site[];
 extern char pros_apic_wrmsr_fault_fixup[];
+extern char pros_x86_rdmsr_fault_site[];
+extern char pros_x86_rdmsr_fault_fixup[];
+extern char pros_x86_wrmsr_fault_site[];
+extern char pros_x86_wrmsr_fault_fixup[];
 
 
 
@@ -3207,6 +3211,14 @@ void exception_dispatch(uint64_t *frame) {
         }
         if (frame[2] == (uint64_t)(uintptr_t)pros_apic_wrmsr_fault_site) {
             frame[2] = (uint64_t)(uintptr_t)pros_apic_wrmsr_fault_fixup;
+            return;
+        }
+        if (frame[2] == (uint64_t)(uintptr_t)pros_x86_rdmsr_fault_site) {
+            frame[2] = (uint64_t)(uintptr_t)pros_x86_rdmsr_fault_fixup;
+            return;
+        }
+        if (frame[2] == (uint64_t)(uintptr_t)pros_x86_wrmsr_fault_site) {
+            frame[2] = (uint64_t)(uintptr_t)pros_x86_wrmsr_fault_fixup;
             return;
         }
     }
