@@ -326,11 +326,17 @@ int pros_ap_startup_issue_ipis(
         return PROS_AP_STARTUP_ERANGE;
 
     rc = send_init(context, apic_id, 1u);
-    if (rc != 0)
+    if (rc != 0) {
+        /* The callback may have failed after the ICR write; deassert safely. */
+        (void)send_init(context, apic_id, 0u);
         return PROS_AP_STARTUP_ESTATE;
+    }
     rc = wait_us(context, 10000u);
-    if (rc != 0)
+    if (rc != 0) {
+        /* Never leave a possibly accepted INIT assertion active on timeout. */
+        (void)send_init(context, apic_id, 0u);
         return PROS_AP_STARTUP_ESTATE;
+    }
     rc = send_init(context, apic_id, 0u);
     if (rc != 0)
         return PROS_AP_STARTUP_ESTATE;
