@@ -388,9 +388,14 @@ int paging_map_cpu_local_alias(uint64_t physical_page_base,
                                uint64_t page_count,
                                uint64_t object_offset,
                                uint64_t object_size,
+                               uint64_t bss_start,
+                               uint64_t bss_end,
                                uint64_t *alias_address)
 {
     if (!kernel_pml4 || !alias_address || page_count == 0u ||
+        (bss_start & (PROSENJIT_PAGE_SIZE - 1u)) != 0u ||
+        (bss_end & (PROSENJIT_PAGE_SIZE - 1u)) != 0u ||
+        bss_end <= bss_start ||
         (physical_page_base & (PROSENJIT_PAGE_SIZE - 1u)) != 0u ||
         physical_page_base < 0x00100000ULL ||
         physical_page_base >= PROSENJIT_PHYS_LIMIT ||
@@ -405,7 +410,10 @@ int paging_map_cpu_local_alias(uint64_t physical_page_base,
         return -1;
 
     const uint64_t mapped_bytes = page_count * PROSENJIT_PAGE_SIZE;
-    if (object_offset > mapped_bytes ||
+    if (physical_page_base < bss_start ||
+        physical_page_base > bss_end ||
+        mapped_bytes > bss_end - physical_page_base ||
+        object_offset > mapped_bytes ||
         object_size > mapped_bytes - object_offset ||
         mapped_bytes > PROS_CPU_LOCAL_ALIAS_VIRTUAL_LIMIT -
                            PROS_CPU_LOCAL_ALIAS_VIRTUAL_BASE)
