@@ -90,7 +90,8 @@ static inline int pros_cpu_local_alias_describe_bss(
     uint64_t *physical_page_base, uint64_t *page_count,
     uint64_t *object_offset)
 {
-    if ((bss_start & (PROS_CPU_LOCAL_ALIAS_PAGE_SIZE - 1u)) != 0u ||
+    if (!physical_page_base || !page_count || !object_offset ||
+        (bss_start & (PROS_CPU_LOCAL_ALIAS_PAGE_SIZE - 1u)) != 0u ||
         (bss_end & (PROS_CPU_LOCAL_ALIAS_PAGE_SIZE - 1u)) != 0u ||
         bss_end <= bss_start ||
         physical_limit <= 0x00100000ULL ||
