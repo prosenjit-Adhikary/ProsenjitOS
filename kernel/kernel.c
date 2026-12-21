@@ -438,7 +438,7 @@ static void segment_msr_qemu_selftest(void)
         }
     }
 
-    serial_write("ProsenjitOS: privileged segment-MSR read/write, WRMSR #GP recovery, and state-preservation QEMU test passed\n");
+    serial_write("ProsenjitOS: privileged segment-MSR read/write and state-preservation QEMU test passed\n");
 }
 #endif
 
