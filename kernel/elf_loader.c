@@ -635,6 +635,12 @@ int pros_elf_load(struct pros_process *process, const uint8_t *image,
                 return PROS_ELF_ENOMEM;
             if (map_rc == PROS_ADDRESS_SPACE_MAP_EPT)
                 return PROS_ELF_EMAP_PT;
+            if (map_rc == PROS_ADDRESS_SPACE_MAP_ESPACE)
+                return PROS_ELF_EMAP_SPACE;
+            if (map_rc == PROS_ADDRESS_SPACE_MAP_EVA)
+                return PROS_ELF_EMAP_VA;
+            if (map_rc == PROS_ADDRESS_SPACE_MAP_EFLAGS)
+                return PROS_ELF_EMAP_FLAGS;
             return PROS_ELF_EMAP;
         }
         ++mapped;
