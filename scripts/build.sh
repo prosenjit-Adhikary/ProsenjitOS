@@ -93,6 +93,12 @@ gcc -std=c11 -Wall -Wextra -Werror -pthread \
     -o "$BUILD/thread_lifetime_test"
 "$BUILD/thread_lifetime_test"
 
+# Validate per-thread user FS/GS base state without touching privileged MSRs.
+gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
+    "$ROOT/tests/user_segment_state_test.c" \
+    -o "$BUILD/user_segment_state_test"
+"$BUILD/user_segment_state_test"
+
 # Validate the bounded MADT CPU startup candidate list before AP bring-up is added.
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
     "$ROOT/kernel/cpu_topology.c" "$ROOT/tests/cpu_topology_test.c" \
