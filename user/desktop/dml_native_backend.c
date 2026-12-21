@@ -231,6 +231,8 @@ static int backend_valid(const struct pros_dml_native_backend *backend)
                 continue;
             if (previous->runtime_handle == slot->runtime_handle ||
                 (slot->pid != 0u && previous->pid == slot->pid) ||
+                (slot->cleanup_token != 0u &&
+                 previous->cleanup_token == slot->cleanup_token) ||
                 (slot->control_send_handle != 0u &&
                  (slot->control_send_handle == previous->control_send_handle ||
                   slot->control_send_handle == previous->control_receive_handle)) ||
