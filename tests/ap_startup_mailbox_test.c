@@ -195,6 +195,10 @@ int main(void)
     CHECK(validate_mailbox(&mailbox, physical, page) ==
           PROS_AP_STARTUP_ERANGE);
     mailbox_valid();
+    mailbox.cr3 = 0x100000000ULL;
+    CHECK(validate_mailbox(&mailbox, physical, page) ==
+          PROS_AP_STARTUP_ERANGE);
+    mailbox_valid();
     mailbox.entry = 0x0000800000000000ULL;
     expected_entry = mailbox.entry;
     CHECK(validate_mailbox(&mailbox, physical, page) ==
