@@ -154,6 +154,12 @@ int main(void)
     CHECK(pros_ap_startup_trampoline_page_prepare(
               page_bytes, 0x100000u, trampoline_image,
               sizeof(trampoline_image)) == PROS_AP_STARTUP_ERANGE);
+    CHECK(pros_ap_startup_trampoline_page_prepare(
+              page_bytes, page + 1u, trampoline_image,
+              sizeof(trampoline_image)) == PROS_AP_STARTUP_ERANGE);
+    CHECK(pros_ap_startup_trampoline_page_prepare(
+              page_bytes + 1u, page, trampoline_image,
+              sizeof(trampoline_image)) == PROS_AP_STARTUP_ERANGE);
     CHECK(page_bytes[0] == 0xA5u &&
           page_bytes[sizeof(page_bytes) - 1u] == 0xA5u);
     CHECK(pros_ap_startup_trampoline_page_prepare(
