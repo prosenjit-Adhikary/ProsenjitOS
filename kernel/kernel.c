@@ -1776,36 +1776,69 @@ failed:
 #if defined(PROS_AP_STARTUP_QEMU_TEST)
 #define AP_STARTUP_QEMU_ICR_SPIN_BUDGET 100000u
 
+static volatile uint32_t ap_startup_qemu_wait_calls;
+
 static int ap_startup_qemu_send_init(
     void *context, uint32_t destination_apic_id, uint8_t asserted)
 {
+    int rc;
     (void)context;
+    serial_write(asserted ?
+        "ProsenjitOS: AP-QEMU INIT assert callback begin\n" :
+        "ProsenjitOS: AP-QEMU INIT deassert callback begin\n");
     if (!boot_lapic_mmio)
         return -1;
-    return pros_apic_lapic_send_init(
+    rc = pros_apic_lapic_send_init(
         boot_lapic_mmio, destination_apic_id, asserted,
         AP_STARTUP_QEMU_ICR_SPIN_BUDGET) == PROS_APIC_OK ? 0 : -1;
+    serial_write(rc == 0 ?
+        "ProsenjitOS: AP-QEMU INIT callback complete\n" :
+        "ProsenjitOS: AP-QEMU INIT callback failed\n");
+    return rc;
 }
 
 static int ap_startup_qemu_send_sipi(
     void *context, uint32_t destination_apic_id, uint8_t startup_vector)
 {
+    int rc;
     (void)context;
+    serial_write("ProsenjitOS: AP-QEMU SIPI callback begin\n");
     if (!boot_lapic_mmio)
         return -1;
-    return pros_apic_lapic_send_startup(
+    rc = pros_apic_lapic_send_startup(
         boot_lapic_mmio, destination_apic_id, startup_vector,
         AP_STARTUP_QEMU_ICR_SPIN_BUDGET) == PROS_APIC_OK ? 0 : -1;
+    serial_write(rc == 0 ?
+        "ProsenjitOS: AP-QEMU SIPI callback complete\n" :
+        "ProsenjitOS: AP-QEMU SIPI callback failed\n");
+    return rc;
 }
 
 static int ap_startup_qemu_wait_us(void *context, uint32_t microseconds)
 {
     uint64_t flags;
+    int rc;
+    uint32_t call_number;
     (void)context;
     __asm__ volatile ("pushfq; popq %0" : "=r"(flags));
+    call_number = __atomic_add_fetch(&ap_startup_qemu_wait_calls, 1u,
+                                     __ATOMIC_RELAXED);
+    if (call_number <= 4u) {
+        serial_write("ProsenjitOS: AP-QEMU PM wait begin us=");
+        serial_hex64(microseconds);
+        serial_write("\n");
+    }
     if ((flags & (1ULL << 9)) != 0u || !boot_acpi_pm_timer_valid)
         return -1;
-    return acpi_pm_timer_wait_us(microseconds);
+    rc = acpi_pm_timer_wait_us(microseconds);
+    if (rc != 0) {
+        serial_write("ProsenjitOS: AP-QEMU PM wait failed us=");
+        serial_hex64(microseconds);
+        serial_write("\n");
+    } else if (call_number <= 4u) {
+        serial_write("ProsenjitOS: AP-QEMU PM wait complete\n");
+    }
+    return rc;
 }
 
 /*
@@ -1852,6 +1885,7 @@ static int ap_startup_qemu_selftest(void)
     mailbox_physical = page + PROS_AP_STARTUP_MAILBOX_OFFSET;
     mailbox = (struct pros_ap_startup_mailbox *)(uintptr_t)mailbox_physical;
 
+    serial_write("ProsenjitOS: AP-QEMU mailbox preparation begin\n");
     rc = pros_ap_startup_mailbox_prepare(
         mailbox, mailbox_physical, page, &boot_cpu_runtime,
         &boot_cpu_local_registry, boot_cpu_arch_states, target, cr3,
@@ -1859,6 +1893,8 @@ static int ap_startup_qemu_selftest(void)
         0xA5000000ULL | (uint64_t)target);
     if (rc != PROS_AP_STARTUP_OK)
         return rc;
+    serial_write("ProsenjitOS: AP-QEMU mailbox preparation complete\n");
+    serial_write("ProsenjitOS: AP-QEMU validated INIT/SIPI transaction begin\n");
 
     rc = pros_ap_startup_start_validated(
         mailbox, mailbox_physical, page, &boot_cpu_runtime,
@@ -1866,6 +1902,9 @@ static int ap_startup_qemu_selftest(void)
         (uint64_t)(uintptr_t)kernel_ap_entry,
         ap_startup_qemu_send_init, ap_startup_qemu_send_sipi,
         ap_startup_qemu_wait_us, 0, 1000u);
+    serial_write(rc == PROS_AP_STARTUP_OK ?
+        "ProsenjitOS: AP-QEMU validated INIT/SIPI transaction complete\n" :
+        "ProsenjitOS: AP-QEMU validated INIT/SIPI transaction failed\n");
     if (rc != PROS_AP_STARTUP_OK)
         return rc;
 
