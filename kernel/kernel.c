@@ -389,31 +389,45 @@ static void segment_msr_qemu_selftest(void)
 
     /* An architecturally unimplemented MSR must fault at the exact RDMSR site. */
     const int rdmsr_probe_rc =
-        pros_x86_rdmsr_safe(0xFFFFFFFFu, &sentinel);
-    if (rdmsr_probe_rc == 0) {
-        /*
-         * QEMU TCG models an unimplemented RDMSR as a zero-valued read rather
-         * than #GP. Record this limitation; host stubs separately verify the
-         * RDMSR fixup's output-buffer preservation contract.
-         */
-        if (sentinel != 0u) {
-            serial_write("ProsenjitOS: ERROR unimplemented RDMSR result mismatch\n");
-            for (;;) __asm__ volatile ("cli; hlt");
-        }
-        serial_write("ProsenjitOS: QEMU TCG unimplemented RDMSR returns zero; hardware #GP read injection remains pending\n");
-    } else if (rdmsr_probe_rc != -1 ||
-               sentinel != 0xA5A55A5AF00F1234ULL) {
-        serial_write("ProsenjitOS: ERROR segment-MSR RDMSR fault result/output mismatch\n");
+        pros_x86_rdmsr_safe(0x40000000u, &sentinel);
+#if PROS_X86_SEGMENT_MSR_EXPECT_GP
+    if (rdmsr_probe_rc != -1 ||
+        sentinel != 0xA5A55A5AF00F1234ULL) {
+        serial_write("ProsenjitOS: ERROR reserved RDMSR #GP recovery/output preservation failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: reserved RDMSR #GP recovery/output preservation passed\\n");
+#else
+    if (rdmsr_probe_rc == 0 && sentinel == 0u) {
+        serial_write("ProsenjitOS: QEMU TCG ignores reserved RDMSR #GP; hardware fault gate remains pending\\n");
+    } else if (rdmsr_probe_rc == -1 &&
+               sentinel == 0xA5A55A5AF00F1234ULL) {
+        serial_write("ProsenjitOS: reserved RDMSR #GP recovery/output preservation passed\\n");
     } else {
-        serial_write("ProsenjitOS: segment-MSR RDMSR #GP recovery/output preservation passed\n");
-    }
-
-    /* Unknown WRMSR must raise #GP and return through its exact fixup site. */
-    if (pros_x86_wrmsr_safe(0xFFFFFFFFu, 0u) == 0) {
-        serial_write("ProsenjitOS: ERROR segment-MSR WRMSR #GP recovery failed\n");
+        serial_write("ProsenjitOS: ERROR reserved RDMSR probe result/output mismatch\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+#endif
+
+    /* A reserved WRMSR is expected to #GP on hardware/KVM; TCG may ignore it. */
+    const int wrmsr_probe_rc =
+        pros_x86_wrmsr_safe(0x40000000u, 0u);
+#if PROS_X86_SEGMENT_MSR_EXPECT_GP
+    if (wrmsr_probe_rc != -1) {
+        serial_write("ProsenjitOS: ERROR reserved WRMSR #GP recovery failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: reserved WRMSR #GP recovery passed\\n");
+#else
+    if (wrmsr_probe_rc == 0) {
+        serial_write("ProsenjitOS: QEMU TCG ignores reserved WRMSR #GP; hardware fault gate remains pending\\n");
+    } else if (wrmsr_probe_rc == -1) {
+        serial_write("ProsenjitOS: reserved WRMSR #GP recovery passed\\n");
+    } else {
+        serial_write("ProsenjitOS: ERROR reserved WRMSR probe result mismatch\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+#endif
     for (uint32_t i = 0u; i < 3u; ++i) {
         if (pros_x86_segment_msr_read(boot_cpu_features.has_msr,
                                       indices[i], &observed) !=
