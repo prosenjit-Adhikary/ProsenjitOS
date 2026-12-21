@@ -515,7 +515,8 @@ static uint64_t native_yield(struct pros_dml_native_backend *backend)
 {
     uint64_t result = backend->invoke(PROS_DML_SYS_SCHED_YIELD,
         0u, 0u, 0u, 0u, 0, backend->invoke_context);
-    if (result == 0u || result == 0xFFFFFFFFFFFFFF01ULL)
+    if (result == PROSENJIT_SYSCALL_OK ||
+        result == PROS_DML_SYSCALL_INTERNAL_BLOCK)
         return PROSENJIT_SYSCALL_OK;
     return result;
 }
