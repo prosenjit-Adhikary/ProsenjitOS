@@ -39,7 +39,9 @@ struct pros_dml_native_process_slot {
  * for process exit. Force termination is a separately opted-in fallback only.
  * The child receives the parent->child receive endpoint in RDI and the
  * child->parent send endpoint in RSI. It must acknowledge STOP before exit.
- * A timeout retains the owner slot for retry.
+ * A timeout retains the owner slot for retry. The backend object must be
+ * zero-initialized before first initialization; reinitialization is rejected
+ * while any child, cleanup token or control capability remains owned.
  *
  * package_root is a path-construction root, not a trust anchor; each manifest
  * resolves to package_root/<manifest-id>/<entry_point>. The mandatory verifier
