@@ -566,6 +566,27 @@ int address_space_selftest(void) {
     }
     physical_page_free(kernel_physical);
 
+    /* Ownership metadata allocation failure must leave the page available. */
+    uint64_t metadata_probe = physical_page_alloc_user();
+    if (!metadata_probe) {
+        address_space_destroy(&space);
+        return -8;
+    }
+    heap_test_fail_after(0u);
+    int metadata_map_rc = address_space_map_user_page_owned(
+        &space, PROSENJIT_USER_TEST_VA + 0x3000ULL, metadata_probe,
+        PROSENJIT_PAGE_NX);
+    int metadata_failure_injected = heap_test_fail_was_triggered();
+    heap_test_fail_clear();
+    if (metadata_map_rc != PROS_ADDRESS_SPACE_MAP_ENOMEM ||
+        !metadata_failure_injected ||
+        !physical_page_is_user_mappable(metadata_probe)) {
+        physical_page_free(metadata_probe);
+        address_space_destroy(&space);
+        return -8;
+    }
+    physical_page_free(metadata_probe);
+
     /* A read-only ancestor must not permit or report a writable leaf. */
     uint64_t second_physical = physical_page_alloc_user();
     if (!second_physical)
