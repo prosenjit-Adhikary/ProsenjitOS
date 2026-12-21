@@ -22,6 +22,8 @@ struct pros_mapping {
 #define PML4_INDEX(va) (((va) >> 39) & 0x1FFu)
 #define LARGE_PAGE_FLAG (1ULL << 7)
 #define USER_MIN_VA PROSENJIT_USER_CODE_VA
+/* PML4[448] is reserved for the supervisor-only CPU-local alias. */
+#define CPU_LOCAL_ALIAS_PML4_INDEX 448u
 
 extern uint64_t *paging_kernel_root(void);
 
@@ -127,8 +129,23 @@ int address_space_create(struct pros_address_space *space) {
      * PML4[1] (0x0000008000000000), so they do not need USER on PML4[0].
      */ 
     root[0] = kernel_root[0] & ~PROSENJIT_PAGE_USER;
+    /*
+     * Every high-half top-level entry is a shared supervisor mapping.
+     * Strip USER defensively when cloning it into a process root: in
+     * particular, the future CPU-local GS alias at PML4[448] must never
+     * become ring-3 accessible through an accidentally permissive ancestor.
+     * Lower-level U/S bits are still checked by the page-table walkers.
+     */
     for (uint32_t i = 256; i < ENTRIES; ++i)
-        root[i] = kernel_root[i];
+        root[i] = kernel_root[i] & ~PROSENJIT_PAGE_USER;
+
+    const uint64_t alias_entry = root[CPU_LOCAL_ALIAS_PML4_INDEX];
+    if ((alias_entry & PROSENJIT_PAGE_PRESENT) &&
+        ((alias_entry & PROSENJIT_PAGE_USER) ||
+         (alias_entry & LARGE_PAGE_FLAG))) {
+        physical_page_free((uint64_t)(uintptr_t)root);
+        return -1;
+    }
 
     space->root = root;
     space->mappings = 0;
@@ -801,6 +818,46 @@ int address_space_selftest(void) {
     uint64_t physical = 0;
     uint64_t translated = 0;
     uint64_t flags = 0;
+
+    /*
+     * Before the real alias is installed, exercise the process-root clone
+     * contract with a synthetic supervisor mapping at the reserved PML4 slot.
+     * The USER bit is deliberately set in the source entry: process roots
+     * must strip it, preserve the physical table address, and leave ownership
+     * of the shared table with the kernel root.
+     */
+    uint64_t *kernel_root = paging_kernel_root();
+    if (!kernel_root ||
+        kernel_root[CPU_LOCAL_ALIAS_PML4_INDEX] != 0u)
+        return -1;
+    uint64_t *alias_probe_table = alloc_table();
+    if (!alias_probe_table)
+        return -1;
+    const uint64_t alias_saved_entry =
+        kernel_root[CPU_LOCAL_ALIAS_PML4_INDEX];
+    kernel_root[CPU_LOCAL_ALIAS_PML4_INDEX] =
+        ((uint64_t)(uintptr_t)alias_probe_table & PAGE_MASK) |
+        PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE |
+        PROSENJIT_PAGE_USER;
+
+    struct pros_address_space alias_probe_space = { 0 };
+    int alias_create_rc = address_space_create(&alias_probe_space);
+    uint64_t alias_copied_entry = alias_create_rc == 0 ?
+        alias_probe_space.root[CPU_LOCAL_ALIAS_PML4_INDEX] : 0u;
+
+    kernel_root[CPU_LOCAL_ALIAS_PML4_INDEX] = alias_saved_entry;
+    int alias_destroy_rc = alias_create_rc == 0 ?
+        address_space_destroy(&alias_probe_space) : 0;
+    physical_page_free((uint64_t)(uintptr_t)alias_probe_table);
+
+    if (alias_create_rc != 0 || alias_destroy_rc != 0 ||
+        (alias_copied_entry & PAGE_MASK) !=
+            ((uint64_t)(uintptr_t)alias_probe_table & PAGE_MASK) ||
+        (alias_copied_entry &
+            (PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE)) !=
+            (PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE) ||
+        (alias_copied_entry & PROSENJIT_PAGE_USER) != 0u)
+        return -1;
 
     if (address_space_create(&space) != 0)
         return -1;
