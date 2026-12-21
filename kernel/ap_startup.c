@@ -13,6 +13,34 @@ static int ap_startup_identity_address(uint64_t address)
            upper == (sign ? 0xFFFFu : 0u);
 }
 
+int pros_ap_startup_mailbox_transition(
+    struct pros_ap_startup_mailbox *mailbox,
+    uint32_t expected_state, uint32_t desired_state)
+{
+    uint32_t expected = expected_state;
+    int allowed = (expected_state == PROS_AP_STARTUP_STATE_PREPARED &&
+                   (desired_state == PROS_AP_STARTUP_STATE_ENTERED ||
+                    desired_state == PROS_AP_STARTUP_STATE_FAILED)) ||
+                  (expected_state == PROS_AP_STARTUP_STATE_ENTERED &&
+                   (desired_state == PROS_AP_STARTUP_STATE_READY ||
+                    desired_state == PROS_AP_STARTUP_STATE_FAILED));
+
+    if (!mailbox || ((uintptr_t)mailbox & 63u) != 0u)
+        return PROS_AP_STARTUP_EINVAL;
+    if (!allowed)
+        return PROS_AP_STARTUP_EFORMAT;
+    if (mailbox->magic != PROS_AP_STARTUP_MAILBOX_MAGIC ||
+        mailbox->version != PROS_AP_STARTUP_MAILBOX_VERSION ||
+        mailbox->size != sizeof(*mailbox))
+        return PROS_AP_STARTUP_EFORMAT;
+
+    if (!__atomic_compare_exchange_n(&mailbox->state, &expected,
+                                     desired_state, 0,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        return PROS_AP_STARTUP_ESTATE;
+    return PROS_AP_STARTUP_OK;
+}
+
 int pros_ap_startup_mailbox_validate(
     const struct pros_ap_startup_mailbox *mailbox,
     uint64_t mailbox_physical, uint64_t trampoline_page,
