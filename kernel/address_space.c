@@ -813,6 +813,43 @@ int address_space_usercopy_unpin(const struct pros_address_space *space,
     return rc;
 }
 
+
+static int address_space_cpu_local_alias_root_valid(
+    const struct pros_address_space *space)
+{
+    if (!space || !space->root)
+        return 0;
+
+    const uint64_t virtual_address = 0xFFFFE00000000000ULL;
+    uint64_t entry = space->root[CPU_LOCAL_ALIAS_PML4_INDEX];
+    if ((entry & (PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE)) !=
+            (PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE) ||
+        (entry & (PROSENJIT_PAGE_USER | LARGE_PAGE_FLAG)))
+        return 0;
+    uint64_t *pdpt = (uint64_t *)(entry & PAGE_MASK);
+
+    entry = pdpt[PDPT_INDEX(virtual_address)];
+    if ((entry & (PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE)) !=
+            (PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE) ||
+        (entry & (PROSENJIT_PAGE_USER | LARGE_PAGE_FLAG)))
+        return 0;
+    uint64_t *pd = (uint64_t *)(entry & PAGE_MASK);
+
+    entry = pd[PD_INDEX(virtual_address)];
+    if ((entry & (PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE)) !=
+            (PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE) ||
+        (entry & (PROSENJIT_PAGE_USER | LARGE_PAGE_FLAG)))
+        return 0;
+    uint64_t *pt = (uint64_t *)(entry & PAGE_MASK);
+
+    entry = pt[PT_INDEX(virtual_address)];
+    return (entry & (PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE |
+                     PROSENJIT_PAGE_NX)) ==
+               (PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE |
+                PROSENJIT_PAGE_NX) &&
+           (entry & PROSENJIT_PAGE_USER) == 0u;
+}
+
 int address_space_selftest(void) {
     struct pros_address_space space = { 0 };
     uint64_t physical = 0;
@@ -866,7 +903,8 @@ int address_space_selftest(void) {
     if (address_space_create(&space) != 0)
         return -1;
     if (alias_saved_entry != 0u &&
-        space.root[CPU_LOCAL_ALIAS_PML4_INDEX] != alias_saved_entry) {
+        (space.root[CPU_LOCAL_ALIAS_PML4_INDEX] != alias_saved_entry ||
+         !address_space_cpu_local_alias_root_valid(&space))) {
         address_space_destroy(&space);
         return -1;
     }
