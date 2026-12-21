@@ -122,6 +122,20 @@ int pros_ap_startup_issue_ipis(
     pros_ap_startup_send_sipi_fn send_sipi,
     pros_ap_startup_wait_us_fn wait_us, void *context);
 
+/* Validate the complete mailbox/topology/descriptor contract immediately
+ * before any INIT/SIPI callback. The caller must also guarantee that the
+ * virtual mailbox pointer maps mailbox_physical and that the trampoline page
+ * has already been populated and made visible to the target AP. */
+int pros_ap_startup_issue_ipis_validated(
+    struct pros_ap_startup_mailbox *mailbox,
+    uint64_t mailbox_physical, uint64_t trampoline_page,
+    const struct pros_cpu_runtime *runtime,
+    struct pros_cpu_local_registry *local_registry,
+    struct pros_cpu_arch_state *arch_storage, uint64_t expected_entry,
+    pros_ap_startup_send_init_fn send_init,
+    pros_ap_startup_send_sipi_fn send_sipi,
+    pros_ap_startup_wait_us_fn wait_us, void *context);
+
 /* Wait for the AP trampoline/C-entry handshake using bounded 200-us polls.
  * max_polls must be in [1, 1000]; success means ENTERED or READY, not online. */
 int pros_ap_startup_wait_for_entry(
