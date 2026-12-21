@@ -77,6 +77,12 @@ _Static_assert(__builtin_offsetof(struct pros_ap_startup_mailbox, gdt_base) == 6
 _Static_assert(__builtin_offsetof(struct pros_ap_startup_mailbox, idt_base) == 80u,
                "AP startup mailbox IDT offset changed");
 
+/* Atomic startup handshake edges only: PREPARED->ENTERED->READY,
+ * with PREPARED/ENTERED also allowed to fail. No state may be reused. */
+int pros_ap_startup_mailbox_transition(
+    struct pros_ap_startup_mailbox *mailbox,
+    uint32_t expected_state, uint32_t desired_state);
+
 int pros_ap_startup_mailbox_validate(
     const struct pros_ap_startup_mailbox *mailbox,
     uint64_t mailbox_physical, uint64_t trampoline_page,
