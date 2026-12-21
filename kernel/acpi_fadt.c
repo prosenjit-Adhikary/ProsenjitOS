@@ -113,3 +113,44 @@ int pros_acpi_fadt_decode_pm_timer(const void *table, size_t available_bytes,
     *out = result;
     return PROS_ACPI_FADT_OK;
 }
+
+int pros_acpi_pm_timer_ticks_for_us(const struct pros_acpi_pm_timer *timer,
+                                    uint32_t microseconds,
+                                    uint32_t *ticks_out)
+{
+    uint64_t scaled;
+    uint64_t ticks;
+    uint64_t half_range;
+
+    if (!timer || !ticks_out || microseconds == 0u)
+        return PROS_ACPI_FADT_EINVAL;
+    if ((timer->width_bits == PROS_ACPI_PM_TIMER_WIDTH_24 &&
+         timer->counter_mask != 0x00FFFFFFu) ||
+        (timer->width_bits == PROS_ACPI_PM_TIMER_WIDTH_32 &&
+         timer->counter_mask != UINT32_MAX) ||
+        (timer->width_bits != PROS_ACPI_PM_TIMER_WIDTH_24 &&
+         timer->width_bits != PROS_ACPI_PM_TIMER_WIDTH_32))
+        return PROS_ACPI_FADT_EFORMAT;
+
+    scaled = (uint64_t)PROS_ACPI_PM_TIMER_HZ * microseconds;
+    ticks = (scaled + 999999u) / 1000000u;
+    half_range = timer->width_bits == PROS_ACPI_PM_TIMER_WIDTH_24 ?
+        0x00800000u : 0x80000000ULL;
+    if (ticks == 0u || ticks >= half_range)
+        return PROS_ACPI_FADT_ERANGE;
+    *ticks_out = (uint32_t)ticks;
+    return PROS_ACPI_FADT_OK;
+}
+
+int pros_acpi_pm_timer_elapsed(uint32_t start, uint32_t end, uint32_t mask,
+                               uint32_t *elapsed_out)
+{
+    if (!elapsed_out)
+        return PROS_ACPI_FADT_EINVAL;
+    if (mask != 0x00FFFFFFu && mask != UINT32_MAX)
+        return PROS_ACPI_FADT_EFORMAT;
+    if ((start & ~mask) != 0u || (end & ~mask) != 0u)
+        return PROS_ACPI_FADT_ERANGE;
+    *elapsed_out = (end - start) & mask;
+    return PROS_ACPI_FADT_OK;
+}
