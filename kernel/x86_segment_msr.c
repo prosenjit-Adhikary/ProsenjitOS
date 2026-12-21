@@ -24,7 +24,7 @@ int pros_x86_segment_msr_read(uint8_t has_msr, uint32_t index,
 
     if (!value || !segment_msr_index_valid(index))
         return PROS_X86_SEGMENT_MSR_EINVAL;
-    if (!has_msr)
+    if (has_msr != 1u)
         return PROS_X86_SEGMENT_MSR_EUNSUPPORTED;
     if (pros_x86_rdmsr_safe(index, &result) != 0)
         return PROS_X86_SEGMENT_MSR_EFAULT;
