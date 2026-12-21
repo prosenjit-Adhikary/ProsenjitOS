@@ -23,6 +23,7 @@ int paging_map_page(uint64_t virtual_address, uint64_t physical_address, uint64_
 int paging_map_cpu_local_alias(uint64_t physical_page_base,
                                uint64_t page_count,
                                uint64_t object_offset,
+                               uint64_t object_address,
                                uint64_t object_size,
                                uint64_t bss_start,
                                uint64_t bss_end,
