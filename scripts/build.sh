@@ -105,6 +105,12 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
     -o "$BUILD/user_iret_frame_test"
 "$BUILD/user_iret_frame_test"
 
+# Verify first-run kernel threads receive a complete five-qword IRETQ frame.
+gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
+    "$ROOT/tests/kernel_iret_frame_test.c" \
+    -o "$BUILD/kernel_iret_frame_test"
+"$BUILD/kernel_iret_frame_test"
+
 # Validate the bounded MADT CPU startup candidate list before AP bring-up is added.
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
     "$ROOT/kernel/cpu_topology.c" "$ROOT/tests/cpu_topology_test.c" \
