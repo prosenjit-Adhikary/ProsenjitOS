@@ -1614,6 +1614,7 @@ void kernel_ap_entry(struct pros_ap_startup_mailbox *mailbox,
     struct pros_cpu_local *cpu = 0;
     struct pros_cpu_arch_state *arch = 0;
     struct gdtr_snapshot gdtr;
+    struct pros_apic_lapic_info apic_info;
     struct {
         uint16_t limit;
         uint64_t base;
@@ -1652,7 +1653,11 @@ void kernel_ap_entry(struct pros_ap_startup_mailbox *mailbox,
         cpu, boot_cpu_arch_states, boot_cpu_local_registry.count);
     if (!arch || cpu->is_bsp != 0u ||
         __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u ||
-        (boot_lapic_mmio[0x20u / sizeof(uint32_t)] >> 24) != apic_id)
+        pros_apic_decode_lapic_registers(
+            boot_lapic_mmio[0x20u / sizeof(uint32_t)],
+            boot_lapic_mmio[0x30u / sizeof(uint32_t)],
+            &apic_info) != PROS_APIC_OK ||
+        apic_info.apic_id != apic_id)
         goto failed;
 
     if (pros_ap_startup_mailbox_transition(
@@ -1681,7 +1686,7 @@ void kernel_ap_entry(struct pros_ap_startup_mailbox *mailbox,
         goto failed;
 
     if (pros_apic_lapic_initialize(
-            boot_lapic_mmio, boot_lapic_info.max_lvt_entry,
+            boot_lapic_mmio, apic_info.max_lvt_entry,
             PROS_APIC_VECTOR_SPURIOUS, PROS_APIC_VECTOR_ERROR) !=
         PROS_APIC_OK)
         goto failed;
