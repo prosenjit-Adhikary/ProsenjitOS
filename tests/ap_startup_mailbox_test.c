@@ -10,12 +10,16 @@
 static struct pros_ap_startup_mailbox mailbox __attribute__((aligned(64)));
 static struct pros_cpu_topology topology;
 static struct pros_cpu_runtime runtime;
+static struct pros_cpu_local_registry local_registry __attribute__((aligned(64)));
+static struct pros_cpu_arch_state arch_storage[PROS_CPU_TOPOLOGY_MAX_CPUS]
+    __attribute__((aligned(64)));
+static uint64_t expected_entry = 0x200000u;
 
 static int validate_mailbox(const struct pros_ap_startup_mailbox *candidate,
                             uint64_t physical, uint64_t page)
 {
     return pros_ap_startup_mailbox_validate(candidate, physical, page,
-                                             &runtime);
+        &runtime, &local_registry, arch_storage, expected_entry);
 }
 
 static int topology_valid(void)
@@ -30,8 +34,25 @@ static int topology_valid(void)
     topology.cpus[1].apic_id = 2u;
     topology.cpus[1].is_bsp = 0u;
     runtime.topology.cpus[1].x2apic = 0u;
-    if (pros_cpu_runtime_init(&runtime, &topology) != PROS_CPU_RUNTIME_OK)
+    if (pros_cpu_runtime_init(&runtime, &topology) != PROS_CPU_RUNTIME_OK ||
+        pros_cpu_local_init(&local_registry, &topology) != PROS_CPU_LOCAL_OK)
         return -1;
+
+    if (pros_cpu_arch_prepare(&arch_storage[0], &local_registry.cpus[0],
+            0x310000u, 0x320000u, 0x330000u, 0x340000u) != PROS_CPU_ARCH_OK ||
+        pros_cpu_arch_prepare(&arch_storage[1], &local_registry.cpus[1],
+            0x410000u, 0x420000u, 0x430000u, 0x440000u) != PROS_CPU_ARCH_OK)
+        return -1;
+
+    for (uint32_t i = 0u; i < topology.count; ++i) {
+        local_registry.cpus[i].bootstrap_stack_top =
+            local_registry.cpus[i].kernel_stack_top;
+        local_registry.cpus[i].idt_base = 0x800000u + (uint64_t)i * 0x1000u;
+        local_registry.cpus[i].idt_limit = 4095u;
+    }
+    if (pros_cpu_local_validate(&local_registry) != PROS_CPU_LOCAL_OK)
+        return -1;
+
     return pros_cpu_runtime_begin_start(&runtime, 1u);
 }
 
@@ -47,12 +68,12 @@ static void mailbox_valid(void)
     mailbox.generation = 1u;
     mailbox.cr3 = 0x600000u;
     mailbox.entry = 0x200000u;
-    mailbox.stack_top = 0x300000u;
-    mailbox.gdt_base = 0x400000u;
-    mailbox.gdt_limit = PROS_AP_STARTUP_GDT_LIMIT;
-    mailbox.tss_selector = PROS_AP_STARTUP_TSS_SELECTOR;
-    mailbox.idt_base = 0x500000u;
-    mailbox.idt_limit = PROS_AP_STARTUP_IDT_LIMIT;
+    mailbox.stack_top = local_registry.cpus[1].bootstrap_stack_top;
+    mailbox.gdt_base = local_registry.cpus[1].gdt_base;
+    mailbox.gdt_limit = local_registry.cpus[1].gdt_limit;
+    mailbox.tss_selector = local_registry.cpus[1].tss_selector;
+    mailbox.idt_base = local_registry.cpus[1].idt_base;
+    mailbox.idt_limit = local_registry.cpus[1].idt_limit;
 }
 
 int main(void)
@@ -175,12 +196,15 @@ int main(void)
           PROS_AP_STARTUP_ERANGE);
     mailbox_valid();
     mailbox.entry = 0x0000800000000000ULL;
+    expected_entry = mailbox.entry;
     CHECK(validate_mailbox(&mailbox, physical, page) ==
           PROS_AP_STARTUP_ERANGE);
     mailbox_valid();
     mailbox.entry = 0x40000000ULL;
+    expected_entry = mailbox.entry;
     CHECK(validate_mailbox(&mailbox, physical, page) ==
           PROS_AP_STARTUP_ERANGE);
+    expected_entry = 0x200000u;
     mailbox_valid();
     mailbox.stack_top |= 8u;
     CHECK(validate_mailbox(&mailbox, physical, page) ==
