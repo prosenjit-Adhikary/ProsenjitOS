@@ -6,7 +6,9 @@
 
 int pros_ap_startup_trampoline_page_prepare(
     void *page, uint64_t page_physical,
-    const uint8_t *image, uint32_t image_bytes)
+    const uint8_t *image, uint32_t image_bytes,
+    uint64_t transition_entry,
+    uint64_t kernel_text_start, uint64_t kernel_text_end)
 {
     uintptr_t page_address = (uintptr_t)page;
     uintptr_t image_address = (uintptr_t)image;
@@ -14,8 +16,20 @@ int pros_ap_startup_trampoline_page_prepare(
     uintptr_t image_end;
 
     if (!page || !image || image_bytes == 0u ||
+        image_bytes < PROS_AP_STARTUP_TRANSITION_ENTRY_OFFSET + sizeof(uint32_t) ||
         image_bytes > PROS_AP_STARTUP_MAILBOX_OFFSET)
         return PROS_AP_STARTUP_EINVAL;
+
+    /* The 32-bit bridge may jump only to an aligned address inside linked RX
+     * kernel text. Validate the complete contract before touching low memory. */
+    if (transition_entry > UINT32_MAX ||
+        kernel_text_start < PROS_AP_STARTUP_LOW_MEMORY_LIMIT ||
+        kernel_text_start >= kernel_text_end ||
+        kernel_text_end > PROS_AP_STARTUP_IDENTITY_MAP_LIMIT ||
+        transition_entry < kernel_text_start ||
+        transition_entry >= kernel_text_end ||
+        (transition_entry & 0xFu) != 0u)
+        return PROS_AP_STARTUP_ERANGE;
 
     if ((page_address & (PROS_AP_STARTUP_PAGE_BYTES - 1u)) != 0u ||
         (page_physical & (PROS_AP_STARTUP_PAGE_BYTES - 1u)) != 0u ||
@@ -39,7 +53,18 @@ int pros_ap_startup_trampoline_page_prepare(
     for (uint32_t i = 0u; i < image_bytes; ++i)
         ((uint8_t *)page)[i] = image[i];
 
-    /* Publish the completed code and zero mailbox before any later IPI. */
+    /* The real-mode bridge reads this 32-bit RX-stub pointer after the
+     * protected-mode handoff. Store it little-endian at the fixed ABI slot. */
+    ((uint8_t *)page)[PROS_AP_STARTUP_TRANSITION_ENTRY_OFFSET + 0u] =
+        (uint8_t)(transition_entry & 0xFFu);
+    ((uint8_t *)page)[PROS_AP_STARTUP_TRANSITION_ENTRY_OFFSET + 1u] =
+        (uint8_t)((transition_entry >> 8) & 0xFFu);
+    ((uint8_t *)page)[PROS_AP_STARTUP_TRANSITION_ENTRY_OFFSET + 2u] =
+        (uint8_t)((transition_entry >> 16) & 0xFFu);
+    ((uint8_t *)page)[PROS_AP_STARTUP_TRANSITION_ENTRY_OFFSET + 3u] =
+        (uint8_t)((transition_entry >> 24) & 0xFFu);
+
+    /* Publish the completed code, RX target and zero mailbox before any IPI. */
     __atomic_thread_fence(__ATOMIC_RELEASE);
     return PROS_AP_STARTUP_OK;
 }
