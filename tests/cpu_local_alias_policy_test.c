@@ -14,6 +14,23 @@ static int expect_rejected(uint64_t address, uint64_t size, int expected)
            offset == 0x3333333333333333ULL;
 }
 
+
+static int expect_bss_rejected(uint64_t address, uint64_t size,
+                               uint64_t bss_start, uint64_t bss_end,
+                               uint64_t physical_limit, int expected)
+{
+    uint64_t base = 0x1111111111111111ULL;
+    uint64_t pages = 0x2222222222222222ULL;
+    uint64_t offset = 0x3333333333333333ULL;
+    int rc = pros_cpu_local_alias_describe_bss(
+        address, size, bss_start, bss_end, physical_limit,
+        &base, &pages, &offset);
+    return rc == expected &&
+           base == 0x1111111111111111ULL &&
+           pages == 0x2222222222222222ULL &&
+           offset == 0x3333333333333333ULL;
+}
+
 int main(void)
 {
     uint64_t base = 0u, pages = 0u, offset = 0u;
@@ -69,6 +86,46 @@ int main(void)
             0x00100000ULL, 1u, &base, &pages, 0) !=
             PROS_CPU_LOCAL_ALIAS_EINVAL)
         return 6;
+
+    if (pros_cpu_local_alias_describe_bss(
+            0x00201234ULL, 0x1800ULL,
+            0x00200000ULL, 0x00204000ULL, 0x40000000ULL,
+            &base, &pages, &offset) != PROS_CPU_LOCAL_ALIAS_OK ||
+        base != 0x00201000ULL || pages != 2u || offset != 0x234ULL)
+        return 7;
+
+    if (pros_cpu_local_alias_describe_bss(
+            0x3FFFE123ULL, 0x1000ULL,
+            0x3FFFE000ULL, 0x40000000ULL, 0x40000000ULL,
+            &base, &pages, &offset) != PROS_CPU_LOCAL_ALIAS_OK ||
+        base != 0x3FFFE000ULL || pages != 2u || offset != 0x123ULL)
+        return 8;
+
+    if (!expect_bss_rejected(
+            0x00201234ULL, 0x1800ULL,
+            0x00200001ULL, 0x00204000ULL, 0x40000000ULL,
+            PROS_CPU_LOCAL_ALIAS_EINVAL) ||
+        !expect_bss_rejected(
+            0x001FF000ULL, 0x1000ULL,
+            0x00200000ULL, 0x00204000ULL, 0x40000000ULL,
+            PROS_CPU_LOCAL_ALIAS_EADDRESS) ||
+        !expect_bss_rejected(
+            0x00203000ULL, 0x2000ULL,
+            0x00200000ULL, 0x00204000ULL, 0x40000000ULL,
+            PROS_CPU_LOCAL_ALIAS_EADDRESS) ||
+        !expect_bss_rejected(
+            0x00201234ULL, 0x1800ULL,
+            0x00200000ULL, 0x00204000ULL, 0x00202000ULL,
+            PROS_CPU_LOCAL_ALIAS_EADDRESS) ||
+        !expect_bss_rejected(
+            0x00201234ULL, 0x1800ULL,
+            0x00200000ULL, 0x00204000ULL, 0x40000001ULL,
+            PROS_CPU_LOCAL_ALIAS_EINVAL) ||
+        !expect_bss_rejected(
+            0x00201234ULL, 0x1800ULL,
+            0x00200000ULL, 0x00200000ULL, 0x40000000ULL,
+            PROS_CPU_LOCAL_ALIAS_EINVAL))
+        return 9;
 
     return 0;
 }
