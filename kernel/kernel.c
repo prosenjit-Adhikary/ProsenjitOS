@@ -4310,24 +4310,53 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     /*
-     * This test calls the interrupt scheduler directly on the bootstrap test
-     * stack. Model the assembly handoff to the selected worker stack before
-     * asking the scheduler to switch back to the receiver.
+     * The receiver now owns a valid saved USER IRET frame. A cooperative
+     * context switch must leave it queued, preserve its queue reference, and
+     * refuse to consume it through thread_context_switch().
      */
+    uint32_t early_wake_refs = thread_reference_count(&init_thread);
     thread_schedule_release_outgoing();
-    if (thread_schedule() != 0) {
-        serial_write("ProsenjitOS: ERROR IPC early-wakeup retry schedule call failed\n");
+    if (thread_schedule() == 0 ||
+        thread_current() != &worker_thread ||
+        thread_state(&init_thread) != PROS_THREAD_READY ||
+        init_thread.interrupt_frame != &init_thread.user_interrupt_frame_storage ||
+        init_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
+        thread_reference_count(&init_thread) != early_wake_refs) {
+        serial_write("ProsenjitOS: ERROR cooperative scheduler consumed saved USER frame\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    if (thread_current() != &init_thread ||
-        thread_state(&init_thread) != PROS_THREAD_RUNNING) {
-        serial_write("ProsenjitOS: ERROR IPC early-wakeup retry did not restore receiver\n");
+
+    /* The interrupt scheduler is the only valid path to resume that frame. */
+    scheduler_worker_frame.rax = 0x3333333333333333ULL;
+    scheduler_worker_frame.rip =
+        (uint64_t)(uintptr_t)thread_start_trampoline;
+    scheduler_worker_frame.cs = 0x08u;
+    scheduler_worker_frame.rflags = 0x202u;
+    scheduler_worker_frame.user_rsp =
+        (uint64_t)(uintptr_t)worker_thread.kernel_stack_base +
+        worker_thread.kernel_stack_size;
+    scheduler_worker_frame.user_ss = 0x10u;
+    struct pros_interrupt_frame *early_wake_resume =
+        thread_schedule_interrupt(&scheduler_worker_frame,
+                                  PROS_INTERRUPT_FRAME_KERNEL);
+    if (early_wake_resume != &init_thread.user_interrupt_frame_storage ||
+        thread_current() != &init_thread ||
+        thread_state(&init_thread) != PROS_THREAD_RUNNING ||
+        thread_state(&worker_thread) != PROS_THREAD_READY) {
+        serial_write("ProsenjitOS: ERROR IPC early-wakeup IRET resume selection failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    /* Model the second stack handoff as well; execution remains on test stack. */
     thread_schedule_release_outgoing();
-    serial_write("ProsenjitOS: IPC wait-queue block/wakeup test passed\n");
-    serial_write("ProsenjitOS: IPC early-wakeup stale-frame retry regression passed\n");
+
+    /* This worker frame is a synthetic first-run fixture; no IRET executed. */
+    if (thread_reset_unstarted_ready_frame(
+            &worker_thread, &worker_thread.kernel_interrupt_frame_storage) != 0) {
+        serial_write("ProsenjitOS: ERROR early-wakeup synthetic worker frame retirement failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: IPC wait-queue block/wakeup test passed\\n");
+    serial_write("ProsenjitOS: IPC early-wakeup stale-frame retry regression passed\\n");
+    serial_write("ProsenjitOS: cooperative scheduler defers saved USER IRET frame passed\\n");
 
     /*
      * Regression: if a message is already queued when a receiver tries to
@@ -4607,26 +4636,41 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     /* Model the assembly stack handoff before the next cooperative switch. */
     thread_schedule_release_outgoing();
 
-    int cancel_schedule_second = thread_schedule();
-    if (cancel_schedule_second != 0 ||
+    scheduler_worker_frame.rax = 0x4444444444444444ULL;
+    scheduler_worker_frame.rip =
+        (uint64_t)(uintptr_t)thread_start_trampoline;
+    scheduler_worker_frame.cs = 0x08u;
+    scheduler_worker_frame.rflags = 0x202u;
+    scheduler_worker_frame.user_rsp =
+        (uint64_t)(uintptr_t)worker_thread.kernel_stack_base +
+        worker_thread.kernel_stack_size;
+    scheduler_worker_frame.user_ss = 0x10u;
+    struct pros_interrupt_frame *cancel_resume =
+        thread_schedule_interrupt(&scheduler_worker_frame,
+                                  PROS_INTERRUPT_FRAME_KERNEL);
+    if (cancel_resume != &init_thread.user_interrupt_frame_storage ||
         thread_current() != &init_thread ||
         thread_state(&init_thread) != PROS_THREAD_RUNNING) {
-        serial_write("ProsenjitOS: ERROR IPC cancellation wake stage 3; rc=");
-        serial_hex64((uint64_t)(int64_t)cancel_schedule_second);
-        serial_write(" current=");
-        serial_hex64((uint64_t)(uintptr_t)thread_current());
-        serial_write(" init=");
-        serial_hex64((uint64_t)(uintptr_t)&init_thread);
-        serial_write(" init-state=");
-        serial_hex64(thread_state(&init_thread));
-        serial_write(" init-refs=");
-        serial_hex64(thread_reference_count(&init_thread));
-        serial_write("\\n");
+        serial_write("ProsenjitOS: ERROR IPC cancellation wake stage 3: IRET resume selection failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    /* Release the outgoing worker CPU reference after the second handoff too. */
+    /* Release the outgoing worker CPU reference after the interrupt handoff. */
     thread_schedule_release_outgoing();
+
+    /* A saved KERNEL continuation must also stay out of cooperative switching. */
+    uint32_t kernel_frame_refs = thread_reference_count(&worker_thread);
+    if (thread_schedule() == 0 ||
+        thread_current() != &init_thread ||
+        thread_state(&worker_thread) != PROS_THREAD_READY ||
+        worker_thread.interrupt_frame !=
+            &worker_thread.kernel_interrupt_frame_storage ||
+        worker_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_KERNEL ||
+        thread_reference_count(&worker_thread) != kernel_frame_refs) {
+        serial_write("ProsenjitOS: ERROR cooperative scheduler consumed saved KERNEL frame\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
     serial_write("ProsenjitOS: IPC waiter cancellation and wake recovery regression passed\\n");
+    serial_write("ProsenjitOS: cooperative scheduler defers saved KERNEL IRET frame passed\\n");
 
     /* Regression guard for interrupt-driven scheduler frame save/restore. */
     scheduler_init_frame.rax = 0x1111111111111111ULL;
