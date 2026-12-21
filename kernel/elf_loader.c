@@ -340,6 +340,9 @@ int pros_elf_selftest(void)
         image[data_off + 1] = 0xC3;
         rc = pros_elf_load(&process, image, data_off + 2, &loaded);
         if (rc != PROS_ELF_ECONFLICT ||
+            loaded.entry != 0u || loaded.image_start != 0u ||
+            loaded.image_end != 0u || loaded.stack_top != 0u ||
+            loaded.mapped_pages != 0u ||
             address_space_translate_user(&process.address_space,
                                          ELF_TEST_CODE_VA, &translated,
                                          &flags) != 0 ||
