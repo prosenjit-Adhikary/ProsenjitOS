@@ -13,6 +13,109 @@ static int ap_startup_identity_address(uint64_t address)
            upper == (sign ? 0xFFFFu : 0u);
 }
 
+int pros_ap_startup_mailbox_prepare(
+    struct pros_ap_startup_mailbox *mailbox,
+    uint64_t mailbox_physical, uint64_t trampoline_page,
+    struct pros_cpu_runtime *runtime,
+    struct pros_cpu_local_registry *local_registry,
+    struct pros_cpu_arch_state *arch_storage,
+    uint32_t logical_id, uint64_t cr3, uint64_t entry,
+    uint64_t generation)
+{
+    struct pros_cpu_local *cpu;
+    struct pros_cpu_arch_state *arch;
+    struct pros_ap_startup_mailbox next = {0};
+    uint64_t expected_mailbox;
+
+    if (!mailbox || !runtime || !local_registry || !arch_storage ||
+        ((uintptr_t)mailbox & 63u) != 0u || generation == 0u)
+        return PROS_AP_STARTUP_EINVAL;
+
+    if (trampoline_page > UINT64_MAX - PROS_AP_STARTUP_MAILBOX_OFFSET)
+        return PROS_AP_STARTUP_ERANGE;
+    expected_mailbox = trampoline_page + PROS_AP_STARTUP_MAILBOX_OFFSET;
+    if (mailbox_physical != expected_mailbox ||
+        (trampoline_page & (PROS_AP_STARTUP_PAGE_BYTES - 1u)) != 0u ||
+        trampoline_page < 0x18000u ||
+        trampoline_page >= PROS_AP_STARTUP_LOW_MEMORY_LIMIT ||
+        mailbox_physical > UINT64_MAX - PROS_AP_STARTUP_MAILBOX_BYTES ||
+        mailbox_physical + PROS_AP_STARTUP_MAILBOX_BYTES >
+            trampoline_page + PROS_AP_STARTUP_PAGE_BYTES)
+        return PROS_AP_STARTUP_ERANGE;
+
+    if (mailbox->magic != 0u ||
+        __atomic_load_n(&mailbox->state, __ATOMIC_ACQUIRE) !=
+            PROS_AP_STARTUP_STATE_EMPTY)
+        return PROS_AP_STARTUP_ESTATE;
+
+    if (logical_id >= runtime->topology.count ||
+        logical_id == runtime->topology.bsp_index ||
+        runtime->topology.cpus[logical_id].is_bsp != 0u ||
+        runtime->topology.cpus[logical_id].x2apic != 0u ||
+        runtime->topology.cpus[logical_id].apic_id >=
+            PROS_AP_STARTUP_XAPIC_ID_LIMIT)
+        return PROS_AP_STARTUP_ERANGE;
+
+    cpu = pros_cpu_local_by_id(local_registry, logical_id);
+    if (!cpu || cpu->is_bsp != 0u ||
+        __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u ||
+        pros_cpu_runtime_state(runtime, logical_id) != PROS_CPU_DISCOVERED)
+        return PROS_AP_STARTUP_ESTATE;
+    arch = pros_cpu_arch_state_for_cpu(cpu, arch_storage,
+                                       local_registry->count);
+    if (!arch || pros_cpu_arch_validate(arch, cpu) != PROS_CPU_ARCH_OK)
+        return PROS_AP_STARTUP_EFORMAT;
+
+    if (cr3 == 0u || (cr3 & 0xFFFu) != 0u ||
+        (cr3 & ~X86_AP_STARTUP_CR3_MASK) != 0u ||
+        !ap_startup_identity_address(entry) ||
+        !ap_startup_identity_address(cpu->bootstrap_stack_top) ||
+        (cpu->bootstrap_stack_top & 0xFu) != 0u ||
+        !ap_startup_identity_address(cpu->gdt_base) ||
+        (cpu->gdt_base & 7u) != 0u ||
+        !ap_startup_identity_address(cpu->idt_base) ||
+        (cpu->idt_base & 0xFFFu) != 0u)
+        return PROS_AP_STARTUP_ERANGE;
+
+    next.magic = PROS_AP_STARTUP_MAILBOX_MAGIC;
+    next.version = PROS_AP_STARTUP_MAILBOX_VERSION;
+    next.size = sizeof(next);
+    next.flags = 0u;
+    next.target_apic_id = runtime->topology.cpus[logical_id].apic_id;
+    next.logical_id = logical_id;
+    next.generation = generation;
+    next.cr3 = cr3;
+    next.entry = entry;
+    next.stack_top = cpu->bootstrap_stack_top;
+    next.gdt_base = cpu->gdt_base;
+    next.gdt_limit = cpu->gdt_limit;
+    next.tss_selector = cpu->tss_selector;
+    next.idt_base = cpu->idt_base;
+    next.idt_limit = cpu->idt_limit;
+
+    if (pros_cpu_runtime_begin_start(runtime, logical_id) !=
+        PROS_CPU_RUNTIME_OK)
+        return PROS_AP_STARTUP_ESTATE;
+
+    /* Publish all immutable fields first; state is the release marker. */
+    *mailbox = next;
+    __atomic_store_n(&mailbox->state, PROS_AP_STARTUP_STATE_PREPARED,
+                     __ATOMIC_RELEASE);
+
+    if (pros_ap_startup_mailbox_validate(
+            mailbox, mailbox_physical, trampoline_page, runtime,
+            local_registry, arch_storage, entry) != PROS_AP_STARTUP_OK) {
+        uint32_t expected = PROS_AP_STARTUP_STATE_PREPARED;
+        (void)__atomic_compare_exchange_n(
+            &mailbox->state, &expected, PROS_AP_STARTUP_STATE_FAILED, 0,
+            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+        (void)pros_cpu_runtime_mark_failed(runtime, logical_id);
+        return PROS_AP_STARTUP_EFORMAT;
+    }
+
+    return PROS_AP_STARTUP_OK;
+}
+
 int pros_ap_startup_mailbox_transition(
     struct pros_ap_startup_mailbox *mailbox,
     uint32_t expected_state, uint32_t desired_state)
