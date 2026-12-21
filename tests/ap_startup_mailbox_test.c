@@ -630,6 +630,23 @@ int main(void)
         CHECK(pros_cpu_runtime_state(&runtime, 1u) == PROS_CPU_FAILED);
     }
 
+    /* Invalid ready-poll bounds are rejected before any IPI is sent. */
+    CHECK(topology_valid() == PROS_CPU_RUNTIME_OK);
+    CHECK(pros_cpu_runtime_begin_start(&runtime, 1u) == PROS_CPU_RUNTIME_OK);
+    mailbox_valid();
+    {
+        struct startup_trace trace = {0};
+        trace.mailbox = &mailbox;
+        CHECK(pros_ap_startup_start_validated(
+                  &mailbox, physical, page, &runtime, &local_registry,
+                  arch_storage, expected_entry, trace_send_init,
+                  trace_send_sipi, trace_wait, &trace, 0u) ==
+              PROS_AP_STARTUP_ERANGE);
+        CHECK(trace.init_count == 0u && trace.sipi_count == 0u);
+        CHECK(mailbox.state == PROS_AP_STARTUP_STATE_FAILED);
+        CHECK(pros_cpu_runtime_state(&runtime, 1u) == PROS_CPU_FAILED);
+    }
+
     CHECK(topology_valid() == PROS_CPU_RUNTIME_OK);
     memset(&mailbox, 0, sizeof(mailbox));
     CHECK(pros_ap_startup_mailbox_prepare(
