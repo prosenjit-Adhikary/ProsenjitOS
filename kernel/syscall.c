@@ -452,13 +452,21 @@ ipc_receive_retry: ;
  * semantics; a missing frame must never manufacture a scheduler sentinel.
  */
 void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame) {
-    syscall_dispatch_impl(registers, cpu_frame);
-    if (!registers || !cpu_frame || (cpu_frame[1] & 3u) != 3u)
-        return;
+    /*
+     * Pin the executing process for the entire dispatcher. Individual syscall
+     * cases use process_current() for convenience; this outer reference keeps
+     * that CPU-local owner alive until every early-return path has completed.
+     */
+    struct pros_process *process =
+        (registers && cpu_frame) ? process_current_retain() : 0;
 
-    struct pros_process *process = process_current();
-    if (process && security_is_quarantined(process))
+    syscall_dispatch_impl(registers, cpu_frame);
+    if (registers && cpu_frame && (cpu_frame[1] & 3u) == 3u &&
+        process && security_is_quarantined(process))
         registers[0] = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
+
+    if (process)
+        (void)object_release(&process->object);
 }
 
 
