@@ -100,6 +100,23 @@ int main(void)
     memset(manifest.entry_point, 'p', sizeof(manifest.entry_point));
     CHECK(pros_dml_register(&manager, &manifest) == PROS_DML_EINVAL, 18);
 
+    /* Reject hidden nonzero suffix bytes after fixed-width string terminators. */
+    manifest = manifest_make("hidden-id", "bin/start");
+    manifest.id[10] = 'x';
+    CHECK(pros_dml_register(&manager, &manifest) == PROS_DML_EINVAL, 18);
+    manifest = manifest_make("hidden-path", "bin/start");
+    manifest.entry_point[9] = 'x';
+    CHECK(pros_dml_register(&manager, &manifest) == PROS_DML_EINVAL, 18);
+    manifest = manifest_make("hidden-dependency", "bin/start");
+    manifest.dependency_count = 1u;
+    (void)snprintf(manifest.dependencies[0],
+                   sizeof(manifest.dependencies[0]), "%s", "base");
+    manifest.dependencies[0][5] = 'x';
+    CHECK(pros_dml_register(&manager, &manifest) == PROS_DML_EINVAL, 18);
+    manifest = manifest_make("unused-dependency-data", "bin/start");
+    manifest.dependencies[0][0] = 'x';
+    CHECK(pros_dml_register(&manager, &manifest) == PROS_DML_EINVAL, 18);
+
     manifest = manifest_make("too-many-dependencies", "bin/start");
     manifest.dependency_count = PROS_DML_MAX_DEPENDENCIES + 1u;
     CHECK(pros_dml_register(&manager, &manifest) == PROS_DML_EINVAL, 18);
