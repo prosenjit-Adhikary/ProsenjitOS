@@ -2238,3 +2238,14 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - The first linker correction was inserted into the boot_protocol.c compile invocation instead of the final ld command. CI correctly rejected the malformed invocation (unused linker input and missing object).
 - Corrected scripts/build.sh: compile boot_protocol.c independently, compile cpu_features.c independently, and include cpu_features.o exactly once in the final kernel ld input list.
 - Re-run exact-head Build and Security. Kernel/ISO/native BIOS tests remain unverified until the new run completes.
+
+
+## 2026-12-21 — Paired GS MSR paranoid-NMI policy oracle (PR #803)
+
+- Audited the existing `gs_transition_policy.h` and `gs_transition_policy_test.c`. The previous helper classified only the active GS base and could not validate whether the inactive `IA32_KERNEL_GS_BASE` held the expected per-CPU kernel pointer.
+- Added `pros_gs_paranoid_nmi_pair_action()`: it accepts only (active=expected kernel pointer, inactive=user value) as KEEP, or (inactive=expected kernel pointer, active=user value) as SWAP. Both-user, both-kernel-looking, mismatched high-half, noncanonical, and invalid expected-pointer pairs fail closed.
+- Retained the old one-register helper solely for source compatibility with the existing host test; its header comment explicitly prohibits use in an architectural entry path.
+- Expanded the existing host policy test to cover both transition sides, zero and upper user boundary values, duplicate kernel-looking values, two-user ambiguity, mismatched high-half pointers, noncanonical values, and invalid expected pointers. Existing `scripts/build.sh` already compiles and executes this test; no build-script change was needed.
+- Updated `docs/SMP_GS_BASE_SWAPGS_ROLLOUT.md` to distinguish the paired host policy oracle from real MSR/NMI implementation.
+- **Not implemented:** no RDMSR/WRMSR helper, no SWAPGS instruction, no CR4.FSGSBASE policy, no interrupt/exception entry changes, no live CPL3 switching, no NMI runtime test, and no AP-online change.
+- **Not tested in this environment:** no local checkout/toolchain was available through this GitHub-only edit path; exact-head Build/Boot, Security, ISO QEMU, and Native BIOS QEMU must run before this increment can be marked tested. No CI pass is claimed here.
