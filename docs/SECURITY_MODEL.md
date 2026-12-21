@@ -187,3 +187,22 @@ The platform should eventually provide transactional updates, rollback, protecte
 ## Design rule
 
 **No compatibility feature may silently weaken the native security boundary.**
+
+
+## Network object lifetime and stale socket handles
+
+The current native networking foundation uses a fixed-size, kernel-static socket
+table. Socket identifiers are opaque generation-tagged slot handles; they are
+not pointers and must never be treated as object addresses. Closing a socket
+retires its generation before the slot can be reused. Generation exhaustion
+retires the slot permanently rather than wrapping and making an old identifier
+valid again. Reinitializing the socket subsystem also invalidates previously
+issued identifiers.
+
+This protects against stale-ID/slot-reuse (ABA-style) confusion within the
+serialized current socket API. It does **not** establish arbitrary concurrent
+close-versus-operation safety, dynamic-object reclamation safety, or SMP
+correctness. Those require a separately reviewed synchronization and lifetime
+protocol before networking operations may be concurrently entered on multiple
+CPUs. Do not claim Linux TCP/IP CVE equivalence or complete UAF immunity from
+generation tagging alone.

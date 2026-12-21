@@ -2184,3 +2184,13 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - QEMU was terminated by the workflow's configured timeout after the expected kernel regression markers had completed; the native BIOS boot-test step and overall workflow job concluded **success**. This is a bounded boot/regression test, not a claim that the OS ran indefinitely.
 - Conditional tests excluded by the changed-path policy remain skipped, not passed. The passing native BIOS test specifically covers the v1 handoff and persistent ProsenjitFS mount path described above.
 - This supersedes earlier entries that said no native BIOS v1 producer or v1 QEMU handoff test existed. Those entries describe earlier branch states only.
+
+
+## 2026-12-12 — Network socket stale-handle hardening
+
+- Source audit found the native network foundation uses a fixed-size static socket table and monotonically assigned 32-bit IDs; the public socket API returns IDs, not socket pointers.
+- Added generation-tagged opaque slot IDs, generation validation in socket lookup, and non-wrapping slot retirement. Close/terminal teardown and socket subsystem reinitialization invalidate old IDs before a slot can be reused.
+- Added boot self-test regressions for close/reuse stale-ID rejection and subsystem-reinitialization invalidation.
+- Updated the canonical security model to state both the protection and its boundary: this is stale-handle/ABA protection for the serialized API, not arbitrary close-vs-operation or SMP safety.
+- Architecture, object/IPC/process code, scheduler, syscall ABI, and existing socket API signatures are unchanged.
+- Validation status at commit time: source changes prepared; Build/Boot and Security Architecture exact-head CI still required. No QEMU, SMP, physical-hardware, or full TCP/IP UAF immunity claim is made.
