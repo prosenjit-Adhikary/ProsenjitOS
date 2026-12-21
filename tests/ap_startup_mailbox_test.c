@@ -304,6 +304,16 @@ int main(void)
     {
         struct startup_trace trace = {0};
         mailbox_valid();
+        mailbox.flags = 1u;
+        CHECK(pros_ap_startup_issue_ipis(&mailbox, page,
+                  trace_send_init, trace_send_sipi, trace_wait, &trace) ==
+              PROS_AP_STARTUP_EFORMAT);
+        mailbox_valid();
+        mailbox.reserved3[2] = 1u;
+        CHECK(pros_ap_startup_issue_ipis(&mailbox, page,
+                  trace_send_init, trace_send_sipi, trace_wait, &trace) ==
+              PROS_AP_STARTUP_EFORMAT);
+        mailbox_valid();
         trace.mailbox = &mailbox;
         CHECK(pros_ap_startup_issue_ipis(&mailbox, page,
                   trace_send_init, trace_send_sipi, trace_wait, &trace) ==
