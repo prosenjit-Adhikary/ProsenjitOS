@@ -3,6 +3,12 @@
 static uint32_t started;
 static uint32_t stopped;
 
+/* The CPL3 initial stack is one page. These fixed-size registries are process
+ * lifetime state, not automatic locals; keeping them in BSS avoids a multi-KB
+ * stack frame before the smoke test has exercised any runtime behavior. */
+static struct pros_dml_manager smoke_manager;
+static struct pros_dml_runtime smoke_runtime;
+
 static int smoke_start(const struct pros_dml_manifest *manifest,
                        uint64_t *handle, void *context)
 {
@@ -36,8 +42,6 @@ static int same_text(const char *left, const char *right)
 
 int dml_cpl3_smoke_main(void)
 {
-    struct pros_dml_manager manager = {0};
-    struct pros_dml_runtime runtime = {0};
     struct pros_dml_runtime_ops ops = { smoke_start, smoke_stop };
     struct pros_dml_manifest manifest = {0};
     struct pros_dml_runtime_event event;
@@ -49,7 +53,7 @@ int dml_cpl3_smoke_main(void)
         PROS_DML_EVENT_SESSION_STOPPED
     };
 
-    if (pros_dml_init(&manager, 0u) != PROS_DML_OK)
+    if (pros_dml_init(&smoke_manager, 0u) != PROS_DML_OK)
         return 1;
     manifest.struct_size = sizeof(manifest);
     manifest.abi_version = PROS_DML_ABI_VERSION;
@@ -64,19 +68,19 @@ int dml_cpl3_smoke_main(void)
     manifest.entry_point[4] = 'a'; manifest.entry_point[5] = 'p';
     manifest.entry_point[6] = 'p'; manifest.entry_point[7] = '\0';
 
-    if (pros_dml_register(&manager, &manifest) != PROS_DML_OK ||
-        pros_dml_runtime_init(&runtime, &manager, &ops, 0) != PROS_DML_OK ||
-        pros_dml_runtime_start(&runtime, "smoke") != PROS_DML_OK ||
+    if (pros_dml_register(&smoke_manager, &manifest) != PROS_DML_OK ||
+        pros_dml_runtime_init(&smoke_runtime, &smoke_manager, &ops, 0) != PROS_DML_OK ||
+        pros_dml_runtime_start(&smoke_runtime, "smoke") != PROS_DML_OK ||
         started != 1u ||
-        pros_dml_runtime_active(&runtime, &active_id) != PROS_DML_OK ||
+        pros_dml_runtime_active(&smoke_runtime, &active_id) != PROS_DML_OK ||
         !same_text(active_id, "smoke") ||
-        pros_dml_runtime_stop(&runtime) != PROS_DML_OK ||
+        pros_dml_runtime_stop(&smoke_runtime) != PROS_DML_OK ||
         stopped != 1u ||
         pros_dml_runtime_active(&runtime, &active_id) != PROS_DML_ENOENT)
         return 2;
 
     for (uint32_t i = 0u; i < sizeof(expected) / sizeof(expected[0]); ++i) {
-        if (pros_dml_runtime_event_next(&runtime, &event) != PROS_DML_OK ||
+        if (pros_dml_runtime_event_next(&smoke_runtime, &event) != PROS_DML_OK ||
             event.type != expected[i] || event.sequence != (uint64_t)i + 1u ||
             !same_text(event.desktop_id, "smoke"))
             return 3;
