@@ -142,6 +142,33 @@ int main(void)
     CHECK(pros_acpi_fadt_decode_pm_timer(
         fadt, FADT_MIN_LENGTH, 0) == PROS_ACPI_FADT_EINVAL);
 
-    puts("ProsenjitOS: ACPI FADT PM timer descriptor tests passed");
+
+    /* Delay conversion rounds up and rejects intervals spanning half a wrap. */
+    {
+        uint32_t ticks = 0xA5A5A5A5u;
+        CHECK(pros_acpi_pm_timer_ticks_for_us(&timer, 0u, &ticks) ==
+              PROS_ACPI_FADT_EINVAL);
+        CHECK(ticks == 0xA5A5A5A5u);
+        CHECK(pros_acpi_pm_timer_ticks_for_us(&timer, 1u, &ticks) ==
+              PROS_ACPI_FADT_OK);
+        CHECK(ticks == 4u);
+        CHECK(pros_acpi_pm_timer_ticks_for_us(&timer, 10u, &ticks) ==
+              PROS_ACPI_FADT_OK);
+        CHECK(ticks == 36u);
+        CHECK(pros_acpi_pm_timer_ticks_for_us(&timer, 3000000u, &ticks) ==
+              PROS_ACPI_FADT_ERANGE);
+
+        CHECK(pros_acpi_pm_timer_elapsed(0x00FFFFF0u, 0x00000010u,
+              0x00FFFFFFu, &ticks) == PROS_ACPI_FADT_OK);
+        CHECK(ticks == 32u);
+        CHECK(pros_acpi_pm_timer_elapsed(5u, 9u, UINT32_MAX, &ticks) ==
+              PROS_ACPI_FADT_OK && ticks == 4u);
+        CHECK(pros_acpi_pm_timer_elapsed(0x01000000u, 0u,
+              0x00FFFFFFu, &ticks) == PROS_ACPI_FADT_ERANGE);
+        CHECK(pros_acpi_pm_timer_elapsed(0u, 1u, 0x7FFFFFFFu,
+              &ticks) == PROS_ACPI_FADT_EFORMAT);
+    }
+
+    puts("ProsenjitOS: ACPI FADT PM timer descriptor/timing tests passed");
     return 0;
 }
