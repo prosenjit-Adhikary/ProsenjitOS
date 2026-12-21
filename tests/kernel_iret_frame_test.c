@@ -3,6 +3,8 @@
 #include "kernel_iret_frame.h"
 
 #define KERNEL_BASE 0xFFFF800000000000ULL
+#define KERNEL_TEXT_START 0x00100000ULL
+#define KERNEL_TEXT_END 0x00200000ULL
 
 static int expect(int condition, const char *name) {
     if (!condition) {
@@ -40,34 +42,44 @@ int main(void) {
                        "complete five-qword IRETQ frame size");
 
     failures += expect(pros_kernel_iret_frame_valid(
-        entry, 0x08u, 0x202u, stack_top, 0x10u),
+        entry, 0x08u, 0x202u, stack_top, 0x10u, KERNEL_TEXT_START, KERNEL_TEXT_END),
         "ordinary kernel interrupt frame");
     failures += expect(pros_kernel_iret_frame_valid(
-        entry, 0x08u, 0x202u, stack_top, 0u),
+        entry, 0x08u, 0x202u, stack_top, 0u, KERNEL_TEXT_START, KERNEL_TEXT_END),
         "kernel frame with long-mode NULL SS");
+    failures += expect(pros_kernel_iret_frame_valid(
+        0x00121E52u, 0x08u, 0x202u, stack_top, 0x10u,
+        KERNEL_TEXT_START, KERNEL_TEXT_END),
+        "identity-mapped kernel text RIP accepted");
     failures += expect(!pros_kernel_iret_frame_valid(
-        0x1000u, 0x08u, 0x202u, stack_top, 0x10u),
+        0x1000u, 0x08u, 0x202u, stack_top, 0x10u,
+        KERNEL_TEXT_START, KERNEL_TEXT_END),
         "user-half kernel RIP rejected");
     failures += expect(!pros_kernel_iret_frame_valid(
-        0x0000800000000000ULL, 0x08u, 0x202u, stack_top, 0x10u),
+        0x00400000u, 0x08u, 0x202u, stack_top, 0x10u,
+        KERNEL_TEXT_START, KERNEL_TEXT_END),
+        "low address outside kernel text rejected");
+    failures += expect(!pros_kernel_iret_frame_valid(
+        0x0000800000000000ULL, 0x08u, 0x202u, stack_top, 0x10u, KERNEL_TEXT_START, KERNEL_TEXT_END),
         "noncanonical kernel RIP rejected");
     failures += expect(!pros_kernel_iret_frame_valid(
-        entry, 0x1Bu, 0x202u, stack_top, 0x10u),
+        entry, 0x1Bu, 0x202u, stack_top, 0x10u, KERNEL_TEXT_START, KERNEL_TEXT_END),
         "user CS rejected for kernel frame");
     failures += expect(!pros_kernel_iret_frame_valid(
-        entry, 0x08u, 0x200u, stack_top, 0x10u),
+        entry, 0x08u, 0x200u, stack_top, 0x10u, KERNEL_TEXT_START, KERNEL_TEXT_END),
         "kernel frame missing RFLAGS bit 1 rejected");
     failures += expect(!pros_kernel_iret_frame_valid(
-        entry, 0x08u, 0x1202u, stack_top, 0x10u),
+        entry, 0x08u, 0x1202u, stack_top, 0x10u, KERNEL_TEXT_START, KERNEL_TEXT_END),
         "kernel frame with IOPL rejected");
     failures += expect(!pros_kernel_iret_frame_valid(
-        entry, 0x08u, 0x4202u, stack_top, 0x10u),
+        entry, 0x08u, 0x4202u, stack_top, 0x10u, KERNEL_TEXT_START, KERNEL_TEXT_END),
         "kernel frame with NT rejected");
     failures += expect(!pros_kernel_iret_frame_valid(
-        entry, 0x08u, 0x20202u, stack_top, 0x10u),
+        entry, 0x08u, 0x20202u, stack_top, 0x10u, KERNEL_TEXT_START, KERNEL_TEXT_END),
         "kernel frame with VM rejected");
     failures += expect(!pros_kernel_iret_frame_valid(
-        entry, 0x08u, 0x202u, 0x700000u, 0x10u),
+        entry, 0x08u, 0x202u, 0x700000u, 0x10u,
+        KERNEL_TEXT_START, KERNEL_TEXT_END),
         "user-half kernel RSP rejected");
     failures += expect(!pros_kernel_iret_frame_valid(
         entry, 0x08u, 0x202u, stack_top, 0x23u),
