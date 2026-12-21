@@ -152,7 +152,8 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
     {
         struct pros_dml_runtime_ops native_ops =
             pros_dml_native_backend_runtime_ops();
-        if (pros_dml_init(&native_manager, 0u) != PROS_DML_OK ||
+        if (pros_dml_init(&native_manager,
+                           PROS_DML_FEATURE_SESSION_CONTROL_V1) != PROS_DML_OK ||
             pros_dml_register(&native_manager, &manifest) != PROS_DML_OK ||
             pros_dml_runtime_init(&native_runtime, &native_manager,
                                   &native_ops, &native_backend) != PROS_DML_OK ||
