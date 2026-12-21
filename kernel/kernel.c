@@ -565,26 +565,58 @@ static uint32_t acpi_pm_timer_delta(uint32_t start, uint32_t end)
     return (end - start) & boot_acpi_pm_timer.counter_mask;
 }
 
+/* Busy-wait against the validated ACPI PM timer, never against an assumed
+ * CPU-frequency spin count. The finite poll budget is only a failure bound;
+ * elapsed time is determined exclusively by the hardware counter. */
+static int acpi_pm_timer_wait_us(uint32_t microseconds)
+{
+    uint32_t start;
+    uint32_t current;
+    uint32_t target_ticks;
+    uint64_t poll_budget = 10000000ULL;
+
+    if (!boot_acpi_pm_timer_valid ||
+        pros_acpi_pm_timer_ticks_for_us(&boot_acpi_pm_timer,
+                                        microseconds,
+                                        &target_ticks) !=
+            PROS_ACPI_FADT_OK)
+        return -1;
+    if (acpi_pm_timer_read(&start) != 0)
+        return -1;
+
+    while (poll_budget-- != 0u) {
+        uint32_t elapsed;
+        if (acpi_pm_timer_read(&current) != 0)
+            return -1;
+        if (pros_acpi_pm_timer_elapsed(start, current,
+                                       boot_acpi_pm_timer.counter_mask,
+                                       &elapsed) != PROS_ACPI_FADT_OK)
+            return -1;
+        if (elapsed >= target_ticks)
+            return 0;
+        __asm__ volatile ("pause" ::: "memory");
+    }
+    return -1;
+}
+
 static int acpi_pm_timer_selftest(void)
 {
     uint32_t start;
     uint32_t current;
-    uint64_t spin_budget = 1000000ULL;
+    uint32_t elapsed;
 
     if (acpi_pm_timer_read(&start) != 0)
         return -1;
-    while (spin_budget-- != 0u) {
-        if (acpi_pm_timer_read(&current) != 0)
-            return -1;
-        {
-            uint32_t delta = acpi_pm_timer_delta(start, current);
-            if (delta != 0u &&
-                delta < (boot_acpi_pm_timer.counter_mask >> 1))
-                return 0;
-        }
-        __asm__ volatile ("pause" ::: "memory");
-    }
-    return -1;
+    if (acpi_pm_timer_wait_us(10u) != 0)
+        return -1;
+    if (acpi_pm_timer_read(&current) != 0)
+        return -1;
+    if (pros_acpi_pm_timer_elapsed(start, current,
+                                   boot_acpi_pm_timer.counter_mask,
+                                   &elapsed) != PROS_ACPI_FADT_OK ||
+        elapsed == 0u)
+        return -1;
+    return 0;
 }
 
 static void acpi_discover_fadt_pm_timer(
