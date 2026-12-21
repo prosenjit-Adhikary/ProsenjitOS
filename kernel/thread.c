@@ -1,5 +1,6 @@
 #include <stddef.h>
 #include "thread.h"
+#include "user_iret_frame.h"
 #include "ipc.h"
 #include "heap.h"
 #include "memory.h"
@@ -1157,13 +1158,9 @@ static int thread_interrupt_frame_valid(
     if (frame_kind == PROS_INTERRUPT_FRAME_KERNEL)
         return frame->cs == 0x08u;
     if (frame_kind == PROS_INTERRUPT_FRAME_USER)
-        return frame->cs == 0x1Bu &&
-               frame->user_ss == 0x23u &&
-               frame->user_rsp != 0u &&
-               frame->user_rsp < 0x0000800000000000ULL &&
-               (frame->rflags & 0x2u) != 0u &&
-               (frame->rflags & ((3ULL << 12) | (1ULL << 14) |
-                                 (1ULL << 17))) == 0u;
+        return pros_user_iret_frame_valid(
+            frame->rip, frame->cs, frame->rflags,
+            frame->user_rsp, frame->user_ss);
     return 0;
 }
 
