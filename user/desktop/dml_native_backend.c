@@ -410,6 +410,18 @@ static int native_start(const struct pros_dml_manifest *manifest,
                              &control_receive_handle, backend->invoke_context);
     if (syscall_is_error(result)) {
         backend->last_syscall_error = (int64_t)result;
+        /* A failing IPC_CREATE must not leak an unexpectedly published RDX
+         * endpoint. The kernel contract is transactional, but retain/retry
+         * cleanup if a malformed implementation violates that contract. */
+        slot->control_receive_handle = control_receive_handle;
+        if (control_receive_handle != 0u) {
+            int close_rc = native_close_control_handle(backend, slot);
+            if (close_rc != PROS_DML_OK) {
+                slot->state = NATIVE_SLOT_ACTIVE;
+                *runtime_handle = slot->runtime_handle;
+                return close_rc;
+            }
+        }
         clear_slot(slot);
         return PROS_DML_EBACKEND;
     }
