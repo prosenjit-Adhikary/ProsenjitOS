@@ -550,6 +550,10 @@ int main(void)
     CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_EBACKEND, 8);
     CHECK(pros_dml_native_backend_active_count(&backend) == 1u &&
           mock.close_count == 0u, 8);
+    /* Repair the mock transport and complete the retained stop before reuse. */
+    mock.malformed_ack = 0u;
+    CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_OK, 8);
+    CHECK(pros_dml_native_backend_active_count(&backend) == 0u, 8);
 
     /* Runtime handles remain bound to their desktop ID. */
     mock = (struct mock_syscalls){0};
