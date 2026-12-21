@@ -1,5 +1,10 @@
 #include "dml_session_control.h"
 
+_Static_assert(sizeof(struct pros_dml_session_control_message) == 16u,
+               "DML session-control wire format must remain 16 bytes");
+_Static_assert(sizeof(struct pros_dml_session_control_state) == 16u,
+               "DML session-control retry state ABI changed");
+
 static int syscall_error(uint64_t value)
 {
     return (value & (1ULL << 63)) != 0u;
