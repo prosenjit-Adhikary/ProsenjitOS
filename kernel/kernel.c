@@ -4630,9 +4630,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
 
     /* Regression guard for interrupt-driven scheduler frame save/restore. */
     scheduler_init_frame.rax = 0x1111111111111111ULL;
-    scheduler_init_frame.rip = 0xAAAAAAAAAAAAAAAAULL;
+    scheduler_init_frame.rip =
+        (uint64_t)(uintptr_t)thread_start_trampoline;
     scheduler_init_frame.cs = 0x08;
     scheduler_init_frame.rflags = 0x202;
+    scheduler_init_frame.user_rsp =
+        (uint64_t)(uintptr_t)init_thread.kernel_stack_base +
+        init_thread.kernel_stack_size;
+    scheduler_init_frame.user_ss = 0x10u;
     struct pros_interrupt_frame *first_switch =
         thread_schedule_interrupt(&scheduler_init_frame, PROS_INTERRUPT_FRAME_KERNEL);
     if (thread_current() != &worker_thread ||
@@ -4654,9 +4659,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     thread_schedule_release_outgoing();
 
     scheduler_worker_frame.rax = 0x2222222222222222ULL;
-    scheduler_worker_frame.rip = 0xBBBBBBBBBBBBBBBBULL;
+    scheduler_worker_frame.rip =
+        (uint64_t)(uintptr_t)thread_start_trampoline;
     scheduler_worker_frame.cs = 0x08;
     scheduler_worker_frame.rflags = 0x202;
+    scheduler_worker_frame.user_rsp =
+        (uint64_t)(uintptr_t)worker_thread.kernel_stack_base +
+        worker_thread.kernel_stack_size;
+    scheduler_worker_frame.user_ss = 0x10u;
     struct pros_interrupt_frame *second_switch =
         thread_schedule_interrupt(&scheduler_worker_frame, PROS_INTERRUPT_FRAME_KERNEL);
     if (thread_current() != &init_thread ||
@@ -4665,7 +4675,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         init_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_KERNEL ||
         worker_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_KERNEL ||
         scheduler_init_frame.rax != 0x1111111111111111ULL ||
-        scheduler_init_frame.rip != 0xAAAAAAAAAAAAAAAAULL ||
+        scheduler_init_frame.rip !=
+            (uint64_t)(uintptr_t)thread_start_trampoline ||
         worker_thread.interrupt_frame != &scheduler_worker_frame ||
         kernel_cpu_get_kernel_stack() !=
             (uint64_t)(uintptr_t)init_thread.kernel_stack_base +
@@ -4675,8 +4686,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     /* Retire the worker owner after the simulated second interrupt handoff. */
     thread_schedule_release_outgoing();
-    /* The fixture frame uses RIP=0xBBBB...; never let a later real scheduler
-     * handoff mistake that synthetic test frame for an executable continuation. */
+    /* Retire the synthetic worker continuation before runtime scheduling. */
     if (thread_reset_unstarted_ready_frame(&worker_thread,
                                            &scheduler_worker_frame) != 0) {
         serial_write("ProsenjitOS: ERROR synthetic scheduler frame retirement failed\n");
