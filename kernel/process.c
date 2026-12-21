@@ -623,9 +623,12 @@ int process_selftest(void)
 
     /* Current-process retention must pin the object across concurrent reap. */
     struct pros_process *retained_current = process_current_retain();
-    if (retained_current != &parent || parent.object.refcount != 2u ||
-        object_release(&retained_current->object) != 0 ||
-        parent.object.refcount != 1u)
+    int current_retain_valid =
+        retained_current == &parent && parent.object.refcount == 2u;
+    if (retained_current &&
+        object_release(&retained_current->object) != 0)
+        return -36;
+    if (!current_retain_valid || parent.object.refcount != 1u)
         return -36;
 
     if (process_set_current(0) != 0 || process_current() != 0)
