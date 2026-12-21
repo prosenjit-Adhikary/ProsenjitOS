@@ -39,8 +39,9 @@
  *   linear addresses in the kernel's currently validated [1 MiB, 1 GiB)
  *   identity map. A future higher-half transition requires a new ABI version.
  *
- * This is an ABI definition/validator only. It does not copy trampoline code,
- * send INIT/SIPI, execute the mailbox, or publish a CPU online.
+ * The BSP page-copy and mailbox-preparation helpers are separate from this
+ * ABI layout. Defining or validating the mailbox does not send INIT/SIPI,
+ * execute the AP, or publish a CPU online.
  */
 struct pros_ap_startup_mailbox {
     uint64_t magic;
