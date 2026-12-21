@@ -23,7 +23,7 @@ enum pros_gs_nmi_action {
 };
 
 static inline int pros_gs_base_is_kernel_pointer(uint64_t base) {
-    return base >= PROS_GS_TRANSITION_KERNEL_MIN;
+    return base >= PROS_GS_TRANSITION_KERNEL_MIN && (base & 63u) == 0u;
 }
 
 static inline int pros_gs_base_is_user_value(uint64_t base) {
