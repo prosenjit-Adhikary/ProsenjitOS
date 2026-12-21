@@ -33,4 +33,13 @@ struct pros_acpi_pm_timer {
 int pros_acpi_fadt_decode_pm_timer(const void *table, size_t available_bytes,
                                    struct pros_acpi_pm_timer *out);
 
+/* Convert a bounded delay to PM-timer ticks (rounded up). Reject intervals
+ * that cannot be measured unambiguously across one counter wrap. */
+int pros_acpi_pm_timer_ticks_for_us(const struct pros_acpi_pm_timer *timer,
+                                    uint32_t microseconds,
+                                    uint32_t *ticks_out);
+/* Return wrap-safe elapsed ticks; inputs must fit the supplied valid mask. */
+int pros_acpi_pm_timer_elapsed(uint32_t start, uint32_t end, uint32_t mask,
+                               uint32_t *elapsed_out);
+
 #endif
