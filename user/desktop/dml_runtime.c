@@ -366,7 +366,7 @@ static int runtime_start_locked(struct pros_dml_runtime *runtime,
         return PROS_DML_EINVAL;
     for (uint32_t i = 0u; i < PROS_DML_ID_MAX; ++i) {
         requested_id[i] = desktop_id[i];
-        if (desktop_id[i] == '\0')
+        if (requested_id[i] == '\0')
             break;
     }
     if (runtime->active_count != 0u)
