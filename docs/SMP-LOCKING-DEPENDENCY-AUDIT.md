@@ -427,3 +427,12 @@ This design deliberately avoids changing Boot Protocol v1 reserved bytes or crea
 - Added `pros_ap_conventional_end_from_bda()` to validate the BDA conventional-memory size and EBDA segment, then select the lower exclusive boundary. Invalid/zero/out-of-range firmware values fail closed and preserve the output.
 - Host tests cover a normal 639-KiB/EBDA pair, a smaller conventional-memory limit, and malformed EBDA/conventional-memory values.
 - The kernel still does not read BDA memory or invoke this helper during boot. Boot adapters, reservation-list construction, and PMM reservation remain the next implementation gates; AP startup is not enabled.
+
+
+### Boot-protocol SIPI page adapters and early selection (2026-12-21)
+
+- Added separate fail-closed adapters for validated Boot Protocol v1 views and raw Multiboot2 information blocks. Both translate only firmware-usable memory records and reject malformed ordering, overlaps, truncated tags, unsupported mmap entry versions, malformed modules, and malformed framebuffer ranges.
+- Both adapters exclude the shared low-memory boot scratch regions, kernel image, handoff/info block, modules, copied ACPI data (Boot v1), and framebuffer allocations. The selector begins after the native BIOS bounce buffer and stops at the lower of the validated BDA conventional-memory limit and EBDA segment.
+- Kernel early boot now attempts selection on the active boot path after PMM initialization. The existing PMM policy already reserves the complete first MiB on both Boot v1 and Multiboot2 paths; the kernel verifies the selected address remains below 1 MiB and reports the candidate. If firmware metadata is absent or malformed, AP startup remains disabled without failing BSP boot.
+- Added host fixtures covering Boot v1 module exclusion, Multiboot2 mmap/module/framebuffer parsing, malformed/truncated Multiboot2 input, and output preservation on failure.
+- **Still not implemented:** copying/writing trampoline bytes, a mailbox/parameter ABI, AP INIT/SIPI startup, AP architectural-state activation, or online publication. A selected page is only a validated reserved candidate; it is not evidence that AP startup works. Multi-vCPU scheduling, migration, shootdown/acknowledgement, and concurrent teardown gates remain closed.
