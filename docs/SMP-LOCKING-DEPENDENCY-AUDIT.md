@@ -368,3 +368,11 @@ This section records a source-level audit before introducing any AP trampoline o
 ### Audit outcome
 
 The existing code provides reusable ICR send routines, CPU lifecycle state, per-CPU stack/GDT/TSS metadata preparation, a private GDT/TSS activation primitive, and an IDT load primitive. It does **not** provide the low-memory reservation contract, AP trampoline, protected/long-mode AP entry, AP mailbox/handshake, AP-local activation sequence, or multi-vCPU acceptance tests. The next code change must begin with the boot-protocol/E820 reservation contract and a tested trampoline ABI; it must not duplicate the existing lifecycle or architecture-preparation modules. AP startup remains disabled.
+
+
+### Additional activation and identity detail
+
+- `kernel/kernel.c::idt_init()` already allocates a separate 4 KiB, page-aligned IDT image for every logical CPU slot, copies the validated BSP gate template into each image, and verifies the images are identical. `pros_cpu_idt_get_pointer()` returns a bounded per-slot LIDT operand. This is an existing private-IDT image implementation and must be reused rather than replaced.
+- `kernel_cpu_install_current_arch()` deliberately accepts only the online BSP and currently performs the GDT/TSS activation for that CPU only. Its BSP-only check must not be weakened to enable APs; a separate AP entry/activation routine must validate the AP's own registry slot and private state.
+- `pros_cpu_local_current_xapic()` requires the matched registry record to have `online == 1`. Therefore an AP still in STARTING cannot use the normal current-CPU accessor to discover itself. The trampoline/early AP path must use a separate bounded offline lookup by observed APIC ID, then switch to its assigned private stack before any path that requires an online CPU record. Only after all local setup and BSP acknowledgement may online publication make the normal accessor succeed.
+- The existing AP private IDT images contain the same handler addresses and selector layout as the BSP image; their IST stack selection becomes CPU-private only after the AP has loaded its own TSS and IDT. Loading the IDT before the matching private TSS/IST setup is not an acceptable publication sequence.
