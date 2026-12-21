@@ -5,6 +5,30 @@
 
 #define PROS_AP_CONVENTIONAL_LIMIT 0xA0000ULL
 
+int pros_ap_conventional_end_from_bda(uint16_t ebda_segment,
+                                          uint16_t conventional_kilobytes,
+                                          uint64_t *end_out)
+{
+    uint64_t ebda_base;
+    uint64_t conventional_end;
+
+    if (!end_out || ebda_segment < 0x8000u || ebda_segment >= 0xA000u ||
+        conventional_kilobytes < 128u || conventional_kilobytes > 640u)
+        return -1;
+
+    ebda_base = (uint64_t)ebda_segment << 4;
+    conventional_end = (uint64_t)conventional_kilobytes * 1024u;
+    if (ebda_base < 0x80000ULL || ebda_base >= PROS_AP_CONVENTIONAL_LIMIT ||
+        conventional_end < 0x20000ULL ||
+        conventional_end > PROS_AP_CONVENTIONAL_LIMIT)
+        return -1;
+
+    if (ebda_base < conventional_end)
+        conventional_end = ebda_base;
+    *end_out = conventional_end;
+    return 0;
+}
+
 static int range_end(uint64_t base, uint64_t length, uint64_t *end)
 {
     if (length == 0u || length > UINT64_MAX - base)
