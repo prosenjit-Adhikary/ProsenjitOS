@@ -7,6 +7,27 @@
 #define PROS_KERNEL_IRET_FRAME_BYTES (PROS_KERNEL_IRET_FRAME_QWORDS * 8u)
 
 /*
+ * Validate a saved kernel-mode 64-bit IRETQ frame. The interrupted RIP/RSP
+ * must be supervisor high-half canonical addresses. SS may be the ordinary
+ * kernel data selector or NULL: long-mode privilege stack switches force a
+ * NULL SS for the new inner-level stack.
+ */
+static inline int pros_kernel_iret_frame_valid(
+    uint64_t rip, uint64_t cs, uint64_t rflags,
+    uint64_t kernel_rsp, uint64_t kernel_ss) {
+    const uint64_t kernel_address_base = 0xFFFF800000000000ULL;
+    const uint64_t forbidden_rflags =
+        (3ULL << 12) | (1ULL << 14) | (1ULL << 17);
+
+    return rip >= kernel_address_base &&
+           cs == 0x08u &&
+           kernel_rsp >= kernel_address_base &&
+           (kernel_ss == 0u || kernel_ss == 0x10u) &&
+           (rflags & 0x2u) != 0u &&
+           (rflags & forbidden_rflags) == 0u;
+}
+
+/*
  * Seed the complete 64-bit-mode IRETQ frame for a first-run kernel thread.
  * IRETQ always consumes RIP, CS, RFLAGS, RSP and SS, including a same-CPL
  * return. The caller must place this 160-byte frame at stack_top - 160.
