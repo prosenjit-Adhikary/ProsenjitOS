@@ -4328,8 +4328,15 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     uint64_t cooperative_test_rflags;
     __asm__ volatile ("pushfq; popq %0; cli"
                       : "=r"(cooperative_test_rflags) :: "memory");
-    uint32_t early_wake_refs = thread_reference_count(&init_thread);
+    /*
+     * The outgoing CPU-owner reference is expected to be released here:
+     * the interrupt scheduler already selected worker_thread, and the real
+     * assembly path performs this release only after moving to its stack.
+     * This self-test remains on the bootstrap stack, so record the retained
+     * READY/queue ownership baseline after modeling that release.
+     */
     thread_schedule_release_outgoing();
+    uint32_t early_wake_refs = thread_reference_count(&init_thread);
     int cooperative_schedule_rc = thread_schedule();
     int cooperative_user_frame_preserved =
         cooperative_schedule_rc != 0 &&
