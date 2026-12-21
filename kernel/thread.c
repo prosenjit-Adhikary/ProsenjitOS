@@ -1372,8 +1372,8 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         struct pros_object *invalid_blocked_object = 0;
         if (next->state == PROS_THREAD_READY &&
             ((next->interrupt_frame &&
-              !thread_interrupt_frame_valid(
-                  next->interrupt_frame,
+              !thread_saved_interrupt_frame_valid(
+                  next, next->interrupt_frame,
                   (enum pros_interrupt_frame_kind)next->interrupt_frame_kind)) ||
              (!next->interrupt_frame &&
               next->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE))) {
