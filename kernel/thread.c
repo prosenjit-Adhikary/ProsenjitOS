@@ -1145,6 +1145,10 @@ int thread_schedule(void) {
  * transient syscall-entry stack. CPL0 frames stay on the kernel stack because
  * ring-0 IRET does not switch RSP.
  */
+static int thread_interrupt_frame_valid(
+    const struct pros_interrupt_frame *frame,
+    enum pros_interrupt_frame_kind frame_kind);
+
 static int thread_kernel_stack_bounds(
     const struct pros_thread *thread, uint64_t *base_out, uint64_t *top_out) {
     if (!thread || !base_out || !top_out || !thread->kernel_stack_base ||
@@ -1912,6 +1916,33 @@ int thread_kernel_selftest(void) {
         return -6;
     capture_source.user_rsp = 0x70005678u;
     if (captured->user_rsp != 0x70001230u)
+        return -6;
+
+    /*
+     * Captured CPL0 frames must also be copied into stable thread-owned
+     * storage. The saved RSP must remain inside the owning kernel stack.
+     */
+    uint64_t probe_stack_base = 0xFFFF800000100000ULL;
+    probe.kernel_stack_base = (void *)(uintptr_t)probe_stack_base;
+    probe.kernel_stack_size = PROS_THREAD_KERNEL_STACK_SIZE;
+    capture_source.rip = (uint64_t)(uintptr_t)thread_start_trampoline;
+    capture_source.cs = 0x08u;
+    capture_source.rflags = 0x202u;
+    capture_source.user_rsp = probe_stack_base + PROS_THREAD_KERNEL_STACK_SIZE;
+    capture_source.user_ss = 0x10u;
+    captured = thread_capture_interrupt_frame(
+        &probe, &capture_source, PROS_INTERRUPT_FRAME_KERNEL);
+    if (captured != &probe.kernel_interrupt_frame_storage ||
+        captured->rip != capture_source.rip ||
+        captured->user_rsp != capture_source.user_rsp ||
+        !thread_saved_interrupt_frame_valid(
+            &probe, captured, PROS_INTERRUPT_FRAME_KERNEL) ||
+        thread_saved_interrupt_frame_valid(
+            &probe, &capture_source, PROS_INTERRUPT_FRAME_KERNEL))
+        return -6;
+    capture_source.user_rsp = probe_stack_base - 8u;
+    if (thread_capture_interrupt_frame(
+            &probe, &capture_source, PROS_INTERRUPT_FRAME_KERNEL) != 0)
         return -6;
 
     /*
