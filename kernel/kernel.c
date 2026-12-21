@@ -577,7 +577,8 @@ static int acpi_pm_timer_wait_us(uint32_t microseconds)
     uint32_t start;
     uint32_t current;
     uint32_t target_ticks;
-    uint64_t poll_budget = 10000000ULL;
+    /* Bound a stalled firmware timer without letting 10M port reads hang a CPU. */
+    uint64_t poll_budget = 1000000ULL;
 
     if (!boot_acpi_pm_timer_valid ||
         pros_acpi_pm_timer_ticks_for_us(&boot_acpi_pm_timer,
