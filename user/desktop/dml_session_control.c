@@ -36,7 +36,7 @@ int pros_dml_session_control_poll_with_transport(
     pros_dml_session_control_invoke_fn invoke,
     void *invoke_context)
 {
-    struct pros_dml_session_control_message message;
+    struct pros_dml_session_control_message message = {0};
     uint64_t result;
 
     if (control_receive_handle == 0u || control_send_handle == 0u ||
