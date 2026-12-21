@@ -334,3 +334,37 @@ and validated.
 - Exact-head Build/Boot workflow [50730721030](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/50730721030): **PASS** — kernel build, ISO QEMU, reserved-LINT0 PM-timer scheduler handoff, and Native BIOS QEMU boot all passed.
 - Exact-head Security Architecture workflow [50730721039](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/50730721039): **PASS**.
 - This guard validates prepared metadata only; it does not prove LGDT/LIDT/LTR/GS-base hardware activation or a completed AP startup handshake. No AP startup, online publication, AP scheduling, or migration is enabled by this change. Keep AP scheduling disabled until the real AP entry/architecture activation path and multi-vCPU acceptance tests exist.
+
+
+## AP startup implementation preflight (2026-12-21)
+
+This section records a source-level audit before introducing any AP trampoline or startup code. It is deliberately an implementation boundary, not a claim that AP startup is implemented.
+
+### Existing reusable implementation — do not duplicate
+
+- `kernel/apic_hw.c` already implements bounded physical-destination xAPIC ICR delivery in `lapic_send_physical_icr()`, plus `pros_apic_lapic_send_init()` and `pros_apic_lapic_send_startup()`. It waits for ICR delivery-status to clear, checks ICR readback, rejects destination APIC IDs at or above 255, and requires IF=0. The public contract explicitly leaves architectural INIT delay and the second SIPI timing to the caller.
+- `kernel/cpu_runtime.c` already owns the lifecycle transitions `DISCOVERED -> STARTING -> ONLINE/FAILED` and `ONLINE -> STOPPING -> OFFLINE`. Reuse these APIs; do not add a second AP lifecycle state machine.
+- `kernel/cpu_arch.c` already prepares and validates private per-CPU GDT/TSS images and stack metadata. `kernel/kernel.c` prepares separate AP kernel/IST/bootstrap stack sets and immutable IDT metadata while APs remain offline.
+- `boot/entry.asm` already exports `cpu_load_private_gdt_tss()`, which loads a caller-provided GDTR, reloads CS/data selectors, executes LTR, and verifies TR. `kernel/idt.asm` already exports `idt_load()`. These are activation primitives, not an AP startup entry.
+- The current BSP identity accessor uses the mapped xAPIC ID register plus the validated CPU-local registry. There is no current GS_BASE/SWAPGS per-CPU identity path, and no AP code may assume one exists.
+
+### Boot and low-memory facts
+
+- Native stage 2 is assembled with `ORG 0x8000` and padded to exactly 12 KiB, occupying `0x8000..0xAFFF`. It uses a real-mode stack at `0x7C00` and later sets its protected-mode stack to `0x9C00` after disk loading is complete.
+- The boot handoff occupies `0x6000` for 944 bytes; the E820 collection buffer begins at `0x5000`; the disk bounce buffer is `0x10000..0x17FFF`; the kernel is loaded at 1 MiB. These ranges must remain disjoint from any SIPI page and startup mailbox.
+- Native stage 2 currently emits the firmware E820 map and reserves the boot handoff range in that map. The kernel PMM separately reserves all physical memory below 1 MiB, but that allocator reservation is **not** a proof that an arbitrary low page is safe for a trampoline: firmware/boot ownership and the boot-protocol map still need an explicit, validated reservation.
+- The native kernel linker starts at 1 MiB. The BSP entry creates an identity map for the first 1 GiB using 2 MiB pages and loads CR3 before entering long mode. Any AP long-mode transition must use a validated shared CR3 and must not assume that an arbitrary higher-half address is mapped.
+- No AP trampoline section, low-memory copy/relocation contract, AP mailbox, AP assembly entry, or INIT/SIPI caller currently exists in the audited boot/assembly files.
+
+### Required implementation order and fail-closed rules
+
+1. Define a single page-aligned SIPI trampoline physical page and mailbox ABI. Validate the full page against the E820 map and every boot-owned range; explicitly reserve it in the handoff map before PMM initialization. Do not hardcode a candidate address merely because it lies below 1 MiB.
+2. Build the trampoline as position-independent real-mode code with explicit 16-bit, 32-bit and 64-bit transition stages. The 64-bit transition must validate CPU long-mode/PAE/NX feature requirements and consume a BSP-published CR3/entry/mailbox snapshot with bounded, aligned, nonzero values.
+3. Start one AP at a time initially. Use the existing bounded ICR helpers, a documented architectural INIT/deassert/SIPI timing implementation, a second SIPI only when required by the selected startup protocol, and a bounded AP acknowledgement timeout. A timeout must leave the CPU offline/failed and must not reuse its stack or mailbox until the AP is known not to be executing it.
+4. The AP must read its hardware APIC ID and match exactly one discovered offline registry entry before using that CPU's private stack or descriptor state. It must then switch to its private bootstrap stack, activate the already prepared GDT/TSS and IDT, initialize and verify its local APIC state, and validate all local metadata while still unpublished.
+5. Publish `PROS_CPU_ONLINE` and the CPU-local `online` flag only after the AP has completed architecture activation and the BSP has observed an explicit ready acknowledgement. Keep AP scheduling, migration, process/thread teardown, and shared address-space mutation disabled until remote reschedule/IPI acknowledgement, remote TLB shootdown/deferred reclamation, cross-CPU object lifetime, and multi-vCPU stress gates are complete.
+6. Add host tests for trampoline/mailbox encoding and malformed inputs, plus QEMU tests with 2+ vCPUs that assert per-AP identity, distinct stack/TSS/IDT state, successful and timed-out startup, duplicate/unknown APIC-ID rejection, and no online publication on any partial failure. Run both ISO and Native BIOS paths on the exact final head.
+
+### Audit outcome
+
+The existing code provides reusable ICR send routines, CPU lifecycle state, per-CPU stack/GDT/TSS metadata preparation, a private GDT/TSS activation primitive, and an IDT load primitive. It does **not** provide the low-memory reservation contract, AP trampoline, protected/long-mode AP entry, AP mailbox/handshake, AP-local activation sequence, or multi-vCPU acceptance tests. The next code change must begin with the boot-protocol/E820 reservation contract and a tested trampoline ABI; it must not duplicate the existing lifecycle or architecture-preparation modules. AP startup remains disabled.
