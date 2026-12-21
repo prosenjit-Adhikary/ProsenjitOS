@@ -600,6 +600,26 @@ int address_space_selftest(void) {
     }
     physical_page_free(metadata_probe);
 
+    /* Discarding an owned mapping without an output pointer frees its page. */
+    uint64_t discard_probe = physical_page_alloc_user();
+    if (!discard_probe) {
+        address_space_destroy(&space);
+        return -9;
+    }
+    if (address_space_map_user_page_owned(
+            &space, PROSENJIT_USER_TEST_VA + 0x4000ULL,
+            discard_probe, PROSENJIT_PAGE_NX) != 0) {
+        physical_page_free(discard_probe);
+        address_space_destroy(&space);
+        return -9;
+    }
+    if (address_space_unmap_user_page(
+            &space, PROSENJIT_USER_TEST_VA + 0x4000ULL, 0) != 0 ||
+        physical_page_is_user_mappable(discard_probe)) {
+        address_space_destroy(&space);
+        return -9;
+    }
+
     /* A read-only ancestor must not permit or report a writable leaf. */
     uint64_t second_physical = physical_page_alloc_user();
     if (!second_physical)
