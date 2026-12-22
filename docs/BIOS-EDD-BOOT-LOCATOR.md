@@ -62,7 +62,7 @@ The EDD 3.0 record is a distinct Boot Protocol device kind (`PROSENJIT_BOOT_DEVI
 
 The kernel validator checks the complete 36-byte path checksum, fixed-string termination/padding, supported host/interface labels, PCI slot/function bounds and reserved bytes, ISA path reserved bytes, and ATA/ATAPI/SCSI device-path reserved fields. EDD 3.0 defines the USB device-path encoding as undetermined; the parser preserves those bytes but they cannot be used as identity. Unknown host/interface encodings fail closed.
 
-The Phoenix EDD 3.0 AH=48h parameter buffer is 0x42 bytes when the full path block is requested. The path-information length is 0x24 bytes, not 0x42; 0x42 is the full parameter-buffer size. The current Stage-2 producer still requests only 0x1E bytes and publishes only BED1. It does not yet emit EDP3.
+The Phoenix EDD 3.0 AH=48h parameter buffer is 0x42 bytes when the full path block is requested. The path-information length is 0x24 bytes, not 0x42; 0x42 is the full parameter-buffer size. Stage-2 requests 0x42 only when AH=41h reports EDD 3.0 or later and feature bit 2; otherwise it requests the bounded 0x1E-byte BED1 prefix. It publishes EDP3 only for a fully validated PCI host path with an ATA, ATAPI, or SCSI interface. Other path variants, short responses, checksum failures, and unsupported labels fall back to BED1 when the base prefix is valid.
 
 ## Native BIOS producer sequence (implemented)
 
@@ -73,11 +73,11 @@ The Phoenix EDD 3.0 AH=48h parameter buffer is 0x42 bytes when the full path blo
 5. Publish the record in the existing bounded Boot Protocol allocation and set the three header presence fields atomically.
 6. If EDD is unavailable or the returned structure is malformed, leave all three fields zero. The boot path may continue without a locator; native root discovery must then remain unavailable rather than guessing a disk.
 
-The producer currently copies only the bounded 0x1A-byte EDD 1.1 parameter prefix it needs, after requesting a 0x1E-byte buffer and validating the returned length. It consumes total sectors and logical sector size only; optional interface/device path bytes are not copied or trusted. If future matching requires path information, it needs a separately versioned record extension and tests.
+The producer validates the returned parameter length before reading the base prefix, then validates the complete 36-byte EDD 3.0 path block (signature, exact length, reserved bytes, checksum, fixed-width labels, PCI B/D/F bounds, and supported ATA/ATAPI/SCSI path fields) before copying it into EDP3. If the EDD 3.0 path is absent, malformed, unsupported, or incomplete, the producer emits BED1 instead. The kernel independently revalidates EDP3; producer validation is not a trust grant.
 
 ## Required follow-up before root integration
 
-- Native BIOS QEMU currently exercises the valid EDD producer/consumer path and requires the kernel validation marker. The unsupported/carry/bad-signature/short-parameter fallback branches are fail-open-to-boot in assembly but do not yet have dedicated firmware-emulation runtime fixtures; add those before treating firmware diversity as fully verified.
+- Native BIOS QEMU exercises the firmware path supplied by its BIOS implementation and requires the corresponding kernel validation marker. EDP3 is conditional: firmware that does not expose a supported PCI + ATA/ATAPI/SCSI path safely publishes BED1. Unsupported/carry/bad-signature/short-parameter and malformed-path fallback branches remain without dedicated firmware-emulation runtime fixtures; add those before treating firmware diversity as fully verified.
 - Parser tests for every field, reserved bytes, exact payload size, and malformed header presence sentinels.
 - Independently enumerate operational storage transports and retain immutable transport identity (e.g. PCI BDF plus controller/port/LUN where applicable); registry indices are not identities.
 - Match the BIOS locator to exactly one enumerated device; reject absent, unsupported, zero-match, and ambiguous-match cases.
@@ -86,4 +86,4 @@ The producer currently copies only the bounded 0x1A-byte EDD 1.1 parameter prefi
 
 ## Current implementation boundary
 
-The shared ABI defines the 32-byte BED1 record and a separate 60-byte EDP3 path-bearing record validator. Native BIOS Stage-2 currently probes AH=41h/AH=48h and publishes BED1 only after validating EDD support, returned parameter length, nonzero capacity, and a supported power-of-two sector size. The kernel handoff path dispatches EDP3 to its strict validator, and host adversarial tests cover that validator. The Stage-2 producer has not yet been extended to request or publish the 0x42-byte EDD 3.0 result. Unsupported/malformed firmware fallback is not yet separately emulated, and no firmware locator-to-kernel-device match or root-selection authorization is implemented.
+The shared ABI defines the 32-byte BED1 record and a separate 60-byte EDP3 path-bearing record. Native BIOS Stage-2 probes AH=41h/AH=48h, requests the 0x42-byte result only for advertised EDD 3.0 path capability, and publishes EDP3 only after producer-side validation of the supported PCI + ATA/ATAPI/SCSI subset. It falls back to BED1 when the base EDD prefix is valid but the path is unavailable or unsupported; if even the base prefix is invalid, it publishes no locator and continues boot. The kernel independently validates either record. Firmware-emulation tests for all fallback branches remain outstanding. No firmware locator-to-kernel-device match or root-selection authorization is implemented.
