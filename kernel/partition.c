@@ -64,6 +64,13 @@ static void partition_test_gpt_update_crcs(uint8_t *media,
     put_le32(backup + 16u, partition_crc32(backup, le32(backup + 12u)));
 }
 
+static void partition_test_gpt_update_backup_header_crc(uint8_t *media)
+{
+    uint8_t *backup = media + 15u * 512u;
+    put_le32(backup + 16u, 0u);
+    put_le32(backup + 16u, partition_crc32(backup, le32(backup + 12u)));
+}
+
 int partition_probe(struct pros_block_device *device,
                     enum pros_partition_type *table_type)
 {
@@ -985,6 +992,52 @@ int partition_selftest(void)
         partitions[0].table_type != PROS_PARTITION_NONE)
         return -49;
     partition_test_media[13u * 512u + 304u + 16u] ^= 0x01u;
+
+    /* Valid-CRC backup metadata that conflicts with primary must fail closed. */
+    partition_test_media[15u * 512u + 32u] = 2u;
+    partition_test_gpt_update_backup_header_crc(partition_test_media);
+    if (partition_read_gpt(&gpt_parent, partitions, 4u, &count) !=
+            PROS_PARTITION_EINVAL || count != 0u)
+        return -51;
+    partition_test_media[15u * 512u + 32u] = 1u;
+    partition_test_gpt_update_backup_header_crc(partition_test_media);
+
+    partition_test_media[15u * 512u + 56u] ^= 0x01u;
+    partition_test_gpt_update_backup_header_crc(partition_test_media);
+    if (partition_read_gpt(&gpt_parent, partitions, 4u, &count) !=
+            PROS_PARTITION_EINVAL || count != 0u)
+        return -52;
+    partition_test_media[15u * 512u + 56u] ^= 0x01u;
+    partition_test_gpt_update_backup_header_crc(partition_test_media);
+
+    partition_test_media[15u * 512u + 48u] = 9u;
+    partition_test_gpt_update_backup_header_crc(partition_test_media);
+    if (partition_read_gpt(&gpt_parent, partitions, 4u, &count) !=
+            PROS_PARTITION_EINVAL || count != 0u)
+        return -53;
+    partition_test_media[15u * 512u + 48u] = 10u;
+    partition_test_gpt_update_backup_header_crc(partition_test_media);
+
+    put_le32(partition_test_media + 15u * 512u + 84u, 128u);
+    partition_test_gpt_update_backup_header_crc(partition_test_media);
+    if (partition_read_gpt(&gpt_parent, partitions, 4u, &count) !=
+            PROS_PARTITION_EINVAL || count != 0u)
+        return -54;
+    put_le32(partition_test_media + 15u * 512u + 84u, 304u);
+    partition_test_gpt_update_backup_header_crc(partition_test_media);
+
+    /* Both arrays have valid CRCs but differ in contents: reject the pair. */
+    partition_test_media[13u * 512u + 304u + 20u] ^= 0x01u;
+    put_le32(partition_test_media + 15u * 512u + 88u,
+             partition_crc32(partition_test_media + 13u * 512u, 608u));
+    partition_test_gpt_update_backup_header_crc(partition_test_media);
+    if (partition_read_gpt(&gpt_parent, partitions, 4u, &count) !=
+            PROS_PARTITION_EINVAL || count != 0u)
+        return -55;
+    partition_test_media[13u * 512u + 304u + 20u] ^= 0x01u;
+    put_le32(partition_test_media + 15u * 512u + 88u,
+             partition_crc32(partition_test_media + 13u * 512u, 608u));
+    partition_test_gpt_update_backup_header_crc(partition_test_media);
 
     partition_test_fail_lba = 15u;
     count = 0xA5A5A5A5u;
