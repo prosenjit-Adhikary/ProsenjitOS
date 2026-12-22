@@ -3546,3 +3546,47 @@ Keep these validations pending until real hardware and recorded evidence are ava
 
 
 **UEFI bootloader boundary:** UEFI firmware may read the FAT-formatted EFI System Partition (ESP) before the kernel is loaded. That firmware/bootloader read is not a kernel root mount and does not register or require the kernel FAT32/exFAT provider. The native-only rule applies to the kernel's root filesystem after handoff; the ESP remains a boot transport only.
+
+
+
+## Native root discovery and publication contract — 2026-12-22 (Issue #806)
+
+This section records the implementation boundary and acceptance contract before production root-selection code is introduced.
+
+### Confirmed source boundary
+
+- `pros_storage_discover()` is a general partition/provider discovery helper. It may probe provider-backed filesystems and currently serves external USB MSC persistence testing; it is not a root-volume selector.
+- The current native ATA diagnostic targets the primary ATA channel/master and searches a fixed MBR tuple (`0xDA`, first LBA 2048, 512 sectors). It mounts that partition temporarily for persistence tests and unmounts it. This fixed test fixture is not a production boot-device or root-selection policy.
+- `vfs_mount_set_root()` assigns a root vnode to one mount object. It does not publish a global kernel root or establish process mount namespaces.
+- The Boot Protocol v1 parser validates module records, but the current kernel has no consumer that selects/mounts a `PROSENJIT_BOOT_MODULE_INITRAMFS` payload.
+- `struct pros_process` currently has no root/cwd/mount-namespace reference. `pros_init_load()` accepts a caller-supplied mount; it is not currently wired to a published boot root or an initial `/init` launch path.
+
+### Required architecture
+
+1. **Boot-device eligibility:** obtain a validated boot-device identity from the boot protocol/loader or another explicit trusted mechanism. Do not assume the primary ATA master is the boot device. Until a device identity and driver path are proven, do not silently scan arbitrary removable/external devices as root candidates.
+2. **Bounded partition enumeration:** use the existing MBR/GPT parser with explicit capacity and checked partition-relative ranges. Reject malformed, out-of-device, overlapping, duplicate, or arithmetic-overflow candidates. Keep partition-table parsing separate from filesystem identity.
+3. **Native identity validation:** probe ProsenjitFS superblock identity and geometry on the partition-relative block view. A partition type byte, filesystem/provider name, or compatibility-driver probe is not proof of native identity. Preserve the distinction between unsupported media, I/O failure, and corrupt/conflicting ProsenjitFS metadata.
+4. **Unique selection / fail closed:** require exactly one eligible native root candidate under the selected boot policy. No candidate, multiple candidates, corrupt identity, or I/O failure must stop root publication with a precise error. Never choose FAT32/exFAT/another provider as fallback.
+5. **Mount construction and lifetime:** initialize the ProsenjitFS mount and root vnode fully before publication. Publication must transfer/retain explicit ownership and provide a pinned lookup handle; unmount/reclamation must be impossible while the root is published or referenced by processes/files. Do not expose an unpinned raw global mount pointer.
+6. **Process/service binding:** define how the initial process obtains a restricted root view and how later processes inherit or receive an explicit namespace reference. A process root/cwd reference must be retained/released with process lifetime. The kernel service callback registry is not itself a user-space init process.
+7. **Initial executable:** only after root publication, resolve `/init` from that root, apply the existing file admission/quarantine and ELF validation path, then create/start the initial user process. Missing or rejected `/init` fails closed.
+8. **External storage isolation:** keep external provider registration/discovery separate. External USB insertion, unsupported media, provider failure, mount/unmount, and I/O errors must not replace, deactivate, or invalidate the published root. FAT32/exFAT remain external-only. UEFI ESP access before kernel handoff remains a bootloader responsibility.
+
+### Mandatory verification before root support is called complete
+
+- A valid unique native ProsenjitFS candidate is selected and published; root path lookup resolves expected entries.
+- No candidate, multiple candidates, malformed MBR/GPT, duplicate/overlapping partitions, out-of-range arithmetic, read I/O error, invalid superblock, and conflicting valid primary/backup superblocks all fail closed.
+- A single valid/degraded ProsenjitFS superblock follows the documented mount read-only policy; root admission must not silently upgrade it to writable.
+- FAT32/exFAT-only media cannot become root, even when an external provider is registered for a separate external device.
+- External USB/FAT discovery, provider init failure, mount/unmount, and injected I/O failures cannot change the published root identity or invalidate root references.
+- Root mount publication pins lifetime; attempted unmount while referenced is rejected, and final release permits orderly teardown only under the documented policy.
+- Initial `/init` is read from the published root and must pass existing execution admission plus ELF validation; missing/invalid/rejected image prevents user-mode startup.
+- Exact-head Build/Boot, Security Architecture, native BIOS/UEFI paths where supported, native ProsenjitFS persistence/recovery, and the relevant fault-injection/QEMU runtime tests pass.
+
+### Non-goals and release boundary
+
+- This design does not implement a new initramfs consumer, process mount namespace, hotplug worker, or root-selection algorithm by documentation alone.
+- No Windows/Linux compatibility filesystem or namespace is part of this task.
+- No root support may be claimed from the current ATA persistence test or from the existence of `vfs_mount_set_root()`.
+- Do not weaken any independent GS/FS/SWAPGS, NMI, CPL3, timer-preemption, AP-online, or SMP scheduler acceptance gate to land root support.
+- Implementation is tracked separately in [Issue #806](https://github.com/prosenjit-Adhikary/ProsenjitOS/issues/806). This contract is a source-audit/design checkpoint, not runtime verification.
