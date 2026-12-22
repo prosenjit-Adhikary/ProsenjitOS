@@ -835,6 +835,17 @@ int pros_ata_pio_selftest(void)
     uint8_t sector[512];
     struct pros_ata_pio lock_probe = {0};
     uint64_t trace_lba = 0u;
+    if (pros_ata_pio_probe_at(0, 0x1F0u, 0x3F6u, 0u) !=
+            PROS_ATA_EINVAL ||
+        pros_ata_pio_probe_at(&ata, 0x1F0u, 0x3F6u, 2u) !=
+            PROS_ATA_EINVAL ||
+        pros_ata_pio_probe_at(&ata, 0x1F1u, 0x3F6u, 0u) !=
+            PROS_ATA_EINVAL ||
+        pros_ata_pio_probe_at(&ata, 0u, 0x3F6u, 0u) !=
+            PROS_ATA_EINVAL ||
+        pros_ata_pio_probe_at(&ata, 0x1F0u, 0u, 0u) !=
+            PROS_ATA_EINVAL)
+        return PROS_ATA_EINVAL;
     uint32_t trace_count = 0u;
 
     if (!ata_io_try_lock(&lock_probe) || ata_io_try_lock(&lock_probe))
