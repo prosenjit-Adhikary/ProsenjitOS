@@ -1,4 +1,5 @@
 #include "ata_pio.h"
+#include "pci.h"
 
 #define ATA_PRIMARY_BASE 0x1F0u
 #define ATA_PRIMARY_CTRL 0x3F6u
@@ -806,6 +807,13 @@ int pros_ata_pio_probe_at(struct pros_ata_pio *ata, uint16_t io_base,
     ata->io_base = io_base;
     ata->ctrl_base = ctrl_base;
     ata->drive = drive;
+    ata->identity.valid = 0u;
+    ata->identity.host_bus = PROS_ATA_IDENTITY_NONE;
+    ata->identity.pci_bus = 0u;
+    ata->identity.pci_slot = 0u;
+    ata->identity.pci_function = 0u;
+    ata->identity.channel = 0u;
+    ata->identity.device = 0u;
     ata->lba48 = 0u;
     ata->flush_command = 0u;
     __atomic_store_n(&ata->io_lock, 0u, __ATOMIC_RELAXED);
@@ -827,6 +835,104 @@ int pros_ata_pio_probe_at(struct pros_ata_pio *ata, uint16_t io_base,
 int pros_ata_pio_probe(struct pros_ata_pio *ata)
 {
     return pros_ata_pio_probe_at(ata, ATA_PRIMARY_BASE, ATA_PRIMARY_CTRL, 0u);
+}
+
+int pros_ata_pio_set_pci_identity(struct pros_ata_pio *ata, uint8_t bus,
+                                  uint8_t slot, uint8_t function,
+                                  uint8_t channel)
+{
+    if (!ata || slot >= 32u || function >= 8u || channel > 1u ||
+        ata->drive > 1u || !ata->block.read || ata->block.sector_count == 0u)
+        return PROS_ATA_EINVAL;
+
+    ata->identity.valid = 1u;
+    ata->identity.host_bus = PROS_ATA_IDENTITY_PCI;
+    ata->identity.pci_bus = bus;
+    ata->identity.pci_slot = slot;
+    ata->identity.pci_function = function;
+    ata->identity.channel = channel;
+    ata->identity.device = ata->drive;
+    return PROS_ATA_OK;
+}
+
+int pros_ata_pio_discover_pci(const struct pros_pci_device *pci_devices,
+                              uint32_t pci_count,
+                              struct pros_ata_pio *ata_devices,
+                              uint32_t capacity, uint32_t *found)
+{
+    uint32_t discovered = 0u;
+
+    if (!found || (!pci_devices && pci_count != 0u) ||
+        (!ata_devices && capacity != 0u) || capacity == 0u ||
+        capacity > PROS_ATA_MAX_DISCOVERED_DEVICES)
+        return PROS_ATA_EINVAL;
+    *found = 0u;
+
+    for (uint32_t i = 0u; i < pci_count; ++i) {
+        const struct pros_pci_device *device = &pci_devices[i];
+        struct pros_pci_ide_interface ide;
+        int rc;
+
+        if (device->class_code != PROS_PCI_IDE_CLASS ||
+            device->subclass != PROS_PCI_IDE_SUBCLASS)
+            continue;
+        if (pci_ide_interface_decode(device, &ide) != PROS_PCI_OK)
+            continue;
+        if (pci_enable_io_space(device) != PROS_PCI_OK)
+            continue;
+
+        for (uint8_t channel = 0u; channel < 2u; ++channel) {
+            struct pros_pci_bar command_bar = {0};
+            struct pros_pci_bar control_bar = {0};
+            struct pros_pci_ide_channel_resources resources;
+            uint8_t primary = channel == 0u;
+            uint8_t native_mode = primary ? ide.primary_native_mode
+                                          : ide.secondary_native_mode;
+            const struct pros_pci_bar *command = 0;
+            const struct pros_pci_bar *control = 0;
+
+            if (native_mode) {
+                uint8_t bar_index = primary ? 0u : 2u;
+                rc = pci_get_bar(device, bar_index, &command_bar);
+                if (rc != PROS_PCI_OK)
+                    continue;
+                rc = pci_get_bar(device, (uint8_t)(bar_index + 1u),
+                                 &control_bar);
+                if (rc != PROS_PCI_OK)
+                    continue;
+                command = &command_bar;
+                control = &control_bar;
+            }
+
+            rc = pci_ide_channel_resources_decode(&ide, primary, command,
+                                                   control, &resources);
+            if (rc != PROS_PCI_OK)
+                continue;
+
+            for (uint8_t drive = 0u; drive < 2u; ++drive) {
+                struct pros_ata_pio *ata;
+                if (discovered >= capacity)
+                    return PROS_ATA_ENOSPC;
+                ata = &ata_devices[discovered];
+                rc = pros_ata_pio_probe_at(ata, resources.command_port,
+                                           resources.control_port, drive);
+                if (rc != PROS_ATA_OK)
+                    continue;
+                rc = pros_ata_pio_set_pci_identity(
+                    ata, device->bus, device->slot, device->function, channel);
+                if (rc != PROS_ATA_OK)
+                    return rc;
+                rc = block_device_register(&ata->block);
+                if (rc != PROS_BLOCK_OK)
+                    return rc == PROS_BLOCK_ENOSPC ? PROS_ATA_ENOSPC
+                                                    : PROS_ATA_EIO;
+                ++discovered;
+            }
+        }
+    }
+
+    *found = discovered;
+    return PROS_ATA_OK;
 }
 
 int pros_ata_pio_selftest(void)
