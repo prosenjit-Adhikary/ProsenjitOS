@@ -47,6 +47,15 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" \
     -o "$BUILD/boot_protocol_test"
 "$BUILD/boot_protocol_test"
 
+# Exercise fail-closed native-root candidate selection with an isolated host probe.
+gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
+    -I"$ROOT/include" -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/block.c" "$ROOT/kernel/partition.c" \
+    "$ROOT/kernel/storage.c" "$ROOT/tests/storage_root_selector_test.c" \
+    -Wl,--gc-sections -o "$BUILD/storage_root_selector_test"
+"$BUILD/storage_root_selector_test"
+echo "Native root candidate selector host tests passed."
+
 # Exercise the real PMM initializer against a parsed v1 handoff. The host
 # fixture verifies that only usable pages are exposed and all firmware-owned
 # ranges stay unavailable; unused kernel code is discarded at link time.
