@@ -172,7 +172,7 @@ int main(void)
     if (pros_storage_select_native_root(&device, &selected) !=
             PROS_STORAGE_OK ||
         selected.first_lba != 1u || selected.sector_count != 512u)
-        return 3;
+        return 5;
 
     disk.fail_read_lba = 513u;
     if (pros_storage_select_native_root(&device, &selected) !=
