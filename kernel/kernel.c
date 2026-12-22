@@ -5209,7 +5209,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
         if (!native_partition)
             native_storage_fail(
-                "UNSUPPORTED_BOOT_FILESYSTEM: native ProsenjitFS MBR partition missing",
+                "UNSUPPORTED_NATIVE_STORAGE_FILESYSTEM: ProsenjitFS partition missing",
                 PROS_STORAGE_ENOTSUP);
         native_rc = partition_device_init(&native_partition_view,
                                           &native_ata.block,
