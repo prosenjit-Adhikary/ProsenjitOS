@@ -3,6 +3,7 @@
 #include "ata_pio.h"
 #include "abi/boot.h"
 #include "boot_protocol.h"
+#include <stddef.h>
 
 
 static int storage_fixed_ascii_eq(const uint8_t *field, uint32_t width,
@@ -232,6 +233,109 @@ int pros_storage_unmount_volume(struct pros_vfs_mount *mount)
                ? PROS_STORAGE_OK : PROS_STORAGE_EIO;
 }
 
+
+static void storage_test_edd_path_checksum(
+    struct pros_boot_v1_bios_edd_path_locator *locator)
+{
+    uint8_t *path = (uint8_t *)locator +
+        offsetof(struct pros_boot_v1_bios_edd_path_locator, path_signature);
+    uint8_t sum = 0u;
+
+    locator->path_checksum = 0u;
+    for (uint32_t i = 0u; i + 1u < PROSENJIT_BOOT_BIOS_EDD_PATH_LENGTH; ++i)
+        sum = (uint8_t)(sum + path[i]);
+    locator->path_checksum = (uint8_t)(0u - sum);
+}
+
+static int storage_edd_resolver_selftest(struct storage_test_disk *disk)
+{
+    struct pros_ata_pio ata_devices[2] = {{0}};
+    struct pros_boot_v1_bios_edd_path_locator locator = {0};
+    struct pros_block_device *selected = 0;
+
+    if (!disk)
+        return PROS_STORAGE_EINVAL;
+    locator.magic = PROSENJIT_BOOT_BIOS_EDD_PATH_MAGIC;
+    locator.size = (uint16_t)sizeof(locator);
+    locator.version = 1u;
+    locator.source = PROSENJIT_BOOT_DEVICE_SOURCE_BIOS_EDD;
+    locator.bios_drive = 0x80u;
+    locator.edd_version = 0x30u;
+    locator.bytes_per_sector = 512u;
+    locator.edd_features = 0x0005u;
+    locator.total_sectors = STORAGE_TEST_SECTORS;
+    locator.path_signature = PROSENJIT_BOOT_BIOS_EDD_PATH_SIGNATURE;
+    locator.path_length = PROSENJIT_BOOT_BIOS_EDD_PATH_LENGTH;
+    locator.host_bus[0] = 'P';
+    locator.host_bus[1] = 'C';
+    locator.host_bus[2] = 'I';
+    locator.interface_type[0] = 'A';
+    locator.interface_type[1] = 'T';
+    locator.interface_type[2] = 'A';
+    locator.interface_path[0] = 0u;
+    locator.interface_path[1] = 1u;
+    locator.interface_path[2] = 1u;
+    locator.device_path[0] = 0u;
+    storage_test_edd_path_checksum(&locator);
+
+    for (uint32_t i = 0u; i < 2u; ++i) {
+        if (block_device_init(&ata_devices[i].block, 512u,
+                              STORAGE_TEST_SECTORS, storage_test_read, 0,
+                              disk) != PROS_BLOCK_OK)
+            return PROS_STORAGE_EIO;
+        ata_devices[i].drive = 0u;
+        ata_devices[i].identity.valid = 1u;
+        ata_devices[i].identity.host_bus = PROS_ATA_IDENTITY_PCI;
+        ata_devices[i].identity.pci_bus = 0u;
+        ata_devices[i].identity.pci_slot = 1u;
+        ata_devices[i].identity.pci_function = 1u;
+        ata_devices[i].identity.channel = (uint8_t)i;
+        ata_devices[i].identity.device = 0u;
+    }
+
+    /* Channel is absent from the Phoenix path: same BDF+device is ambiguous. */
+    ata_devices[1].block.sector_count = STORAGE_TEST_SECTORS + 1u;
+    if (pros_storage_resolve_edd_path(&locator, ata_devices, 2u,
+                                      &selected) != PROS_STORAGE_EAMBIGUOUS ||
+        selected != 0)
+        return PROS_STORAGE_EIO;
+
+    if (pros_storage_resolve_edd_path(&locator, ata_devices, 1u,
+                                      &selected) != PROS_STORAGE_OK ||
+        selected != &ata_devices[0].block)
+        return PROS_STORAGE_EIO;
+
+    ata_devices[0].block.sector_count = STORAGE_TEST_SECTORS - 1u;
+    if (pros_storage_resolve_edd_path(&locator, ata_devices, 1u,
+                                      &selected) != PROS_STORAGE_EIDENTITY ||
+        selected != 0)
+        return PROS_STORAGE_EIO;
+    ata_devices[0].block.sector_count = STORAGE_TEST_SECTORS;
+
+    locator.interface_path[1] = 2u;
+    storage_test_edd_path_checksum(&locator);
+    if (pros_storage_resolve_edd_path(&locator, ata_devices, 1u,
+                                      &selected) != PROS_STORAGE_ENODEV)
+        return PROS_STORAGE_EIO;
+
+    locator.interface_path[1] = 1u;
+    locator.interface_type[0] = 'S';
+    locator.interface_type[1] = 'C';
+    locator.interface_type[2] = 'S';
+    locator.interface_type[3] = 'I';
+    storage_test_edd_path_checksum(&locator);
+    if (pros_storage_resolve_edd_path(&locator, ata_devices, 1u,
+                                      &selected) != PROS_STORAGE_ENOTSUP)
+        return PROS_STORAGE_EIO;
+
+    locator.path_checksum ^= 1u;
+    if (pros_storage_resolve_edd_path(&locator, ata_devices, 1u,
+                                      &selected) != PROS_STORAGE_EINVAL)
+        return PROS_STORAGE_EIO;
+
+    return PROS_STORAGE_OK;
+}
+
 int pros_storage_selftest(void)
 {
     static struct storage_test_disk disk;
@@ -266,6 +370,9 @@ int pros_storage_selftest(void)
     if (pros_storage_discover(&device, volumes, 2u, &count) !=
             PROS_STORAGE_OK || count != 0u)
         return -2;
+
+    if (storage_edd_resolver_selftest(&disk) != PROS_STORAGE_OK)
+        return -3;
 
     return PROS_STORAGE_OK;
 }
