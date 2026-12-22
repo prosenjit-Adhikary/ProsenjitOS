@@ -146,6 +146,7 @@ collect_bios_edd:
     push es
     mov byte [edd_valid], 0
     mov byte [edd_path_valid], 0
+    DEBUG_CHAR 'e'
     xor ax, ax
     mov es, ax
     mov di, edd_params
@@ -161,6 +162,7 @@ collect_bios_edd:
     jne .done
     test cx, 0x0001
     jz .done
+    DEBUG_CHAR 'a'
     push ax
     push cx
     xor ax, ax
@@ -169,14 +171,22 @@ collect_bios_edd:
     pop ax
     cmp ah, 0x21
     jb .done
+    DEBUG_CHAR 'r'
     mov [edd_version], ah
     mov [edd_features], cx
     mov word [edd_params], 0x001E
     cmp byte [edd_version], 0x30
-    jb .request_params
+    jb .old_edd
     test word [edd_features], 0x0004
-    jz .request_params
+    jz .no_path_feature
+    DEBUG_CHAR 'f'
     mov word [edd_params], 0x0042
+    jmp .request_params
+.old_edd:
+    DEBUG_CHAR 'o'
+    jmp .request_params
+.no_path_feature:
+    DEBUG_CHAR 'm'
 .request_params:
     mov dl, [boot_drive]
     mov si, edd_params
@@ -189,6 +199,7 @@ collect_bios_edd:
     pop ax
     cmp word [edd_params], 0x001A
     jb .done
+    DEBUG_CHAR 'h'
     mov ax, [edd_params + 24]
     cmp ax, 512
     jb .done
