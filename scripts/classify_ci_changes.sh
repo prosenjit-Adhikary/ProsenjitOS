@@ -47,14 +47,18 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
-  # Every kernel translation unit, kernel-private header, shared ABI header,
-  # and vendored FatFs source/header is compiled into or consumed by the kernel.
-  # The ISO QEMU integration boot exercises the broad kernel self-test suite.
+  # Every kernel translation unit and kernel-private header is compiled
+  # into or consumed by the kernel. Exercise both boot paths for every kernel
+  # change: ISO QEMU covers the broad runtime suite, while native BIOS QEMU
+  # additionally verifies the native handoff and real-disk ProsenjitFS path.
+  # Shared ABI and vendored FatFs changes also affect both boot contracts.
   case "$path" in
     kernel/*|kernel/include/*|include/*|third_party/fatfs/*)
       kernel_build=true
       iso_build=true
       iso_boot=true
+      native_build=true
+      native_boot=true
       ;;
   esac
 
