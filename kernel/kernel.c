@@ -668,12 +668,14 @@ static void cpl3_spawn_reap_worker_entry(void) {
             if (parent_exit_rc == 0)
                 break;
             /*
-             * The parent callback first returns to the approved idle RIP.
-             * Yielding lets it reach that exact saved kernel continuation;
-             * termination preflight must reject every other CPL0 frame.
+             * The parent is an interrupt-scheduled thread and its safe idle
+             * continuation is represented by the saved interrupt frame.
+             * Never use the cooperative context.rsp path to switch to it:
+             * that path would restart its initial trampoline. Sleep with
+             * interrupts enabled so the timer scheduler can resume the parent
+             * and capture the exact approved idle RIP before retrying exit.
              */
-            if (thread_schedule_preempt() != 0)
-                __asm__ volatile ("sti; hlt");
+            __asm__ volatile ("sti; hlt" ::: "memory");
         }
         if (parent_exit_rc != 0) {
             serial_write("ProsenjitOS: ERROR bootstrap parent process_exit rc=");
