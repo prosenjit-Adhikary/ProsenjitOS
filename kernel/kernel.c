@@ -3705,7 +3705,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         if (rollback_test_rc != 0) {
             serial_write("ProsenjitOS: ERROR CPU-local alias rollback self-test failed rc=");
             serial_hex64((uint64_t)(int64_t)rollback_test_rc);
-            serial_write("\\n");
+            serial_write("\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
         serial_write("ProsenjitOS: CPU-local alias partial-install rollback self-test passed\\n");
