@@ -208,7 +208,14 @@ collect_bios_edd:
     jz .done
     cmp word [edd_params], 0x0042
     jb .done
+    DEBUG_CHAR 'c'
     call validate_edd30_path
+    cmp byte [edd_path_valid], 1
+    jne .path_rejected
+    DEBUG_CHAR 'p'
+    jmp .done
+.path_rejected:
+    DEBUG_CHAR 'x'
 .done:
     pop es
     pop ds
@@ -561,6 +568,7 @@ build_boot_v1_info:
     mov [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 20], eax
     cmp byte [edd_path_valid], 1
     jne .publish_bed1
+    DEBUG_CHAR '3'
     mov dword [BOOT_V1_BUFFER + 96], 60
     mov dword [BOOT_V1_BUFFER + 100], 3
     mov dword [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 0], 0x33504445
@@ -572,6 +580,7 @@ build_boot_v1_info:
     rep movsb
     jmp .no_edd
 .publish_bed1:
+    DEBUG_CHAR '1'
     mov dword [BOOT_V1_BUFFER + 96], 32
     mov dword [BOOT_V1_BUFFER + 100], 2
     mov dword [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 0], 0x31444542
