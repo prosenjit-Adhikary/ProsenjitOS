@@ -24,6 +24,46 @@ static int storage_fixed_ascii_eq(const uint8_t *field, uint32_t width,
     return 1;
 }
 
+
+int pros_storage_resolve_edd_locator(
+    const struct pros_boot_v1_bios_edd_locator *locator,
+    struct pros_ata_pio *ata_devices, uint32_t ata_count,
+    struct pros_block_device **selected)
+{
+    const struct pros_boot_v1_bios_edd_locator *validated = 0;
+    struct pros_ata_pio *candidate = 0;
+    uint32_t matches = 0u;
+
+    if (!locator || !selected || (!ata_devices && ata_count != 0u))
+        return PROS_STORAGE_EINVAL;
+    *selected = 0;
+    if (pros_boot_v1_decode_bios_edd_locator(
+            locator, sizeof(*locator), &validated) != 0)
+        return PROS_STORAGE_EINVAL;
+
+    for (uint32_t i = 0u; i < ata_count; ++i) {
+        const struct pros_ata_device_identity *identity =
+            &ata_devices[i].identity;
+        if (identity->valid != 1u ||
+            (identity->host_bus != PROS_ATA_IDENTITY_PCI &&
+             identity->host_bus != PROS_ATA_IDENTITY_ISA) ||
+            !ata_devices[i].block.read ||
+            ata_devices[i].block.sector_size != validated->bytes_per_sector ||
+            ata_devices[i].block.sector_count != validated->total_sectors)
+            continue;
+        candidate = &ata_devices[i];
+        ++matches;
+    }
+
+    if (matches == 0u)
+        return PROS_STORAGE_ENODEV;
+    if (matches != 1u)
+        return PROS_STORAGE_EAMBIGUOUS;
+
+    *selected = &candidate->block;
+    return PROS_STORAGE_OK;
+}
+
 int pros_storage_resolve_edd_path(
     const struct pros_boot_v1_bios_edd_path_locator *locator,
     struct pros_ata_pio *ata_devices, uint32_t ata_count,
