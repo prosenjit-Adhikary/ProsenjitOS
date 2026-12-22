@@ -47,6 +47,10 @@ int pros_ata_pio_trace_find(const struct pros_ata_pio *ata, uint64_t lba,
                             uint8_t write, uint64_t *trace_lba,
                             uint32_t *trace_count);
 
+/* Probe one explicitly selected legacy/native IDE channel and device. */
+int pros_ata_pio_probe_at(struct pros_ata_pio *ata, uint16_t io_base,
+                          uint16_t ctrl_base, uint8_t drive);
+/* Compatibility wrapper: primary channel, master device. */
 int pros_ata_pio_probe(struct pros_ata_pio *ata);
 int pros_ata_pio_selftest(void);
 
