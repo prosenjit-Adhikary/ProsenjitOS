@@ -518,6 +518,18 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             (void)edd_locator;
             serial_write("ProsenjitOS: BIOS EDD boot-device hint validated (firmware-local only; not a block-device identity)\n");
         } else if (boot_v1_view.header->boot_device_kind ==
+                   PROSENJIT_BOOT_DEVICE_BIOS_EDD_PATH_V1) {
+            const struct pros_boot_v1_bios_edd_path_locator *edd_path = 0;
+            if (pros_boot_v1_decode_bios_edd_path_locator(
+                    boot_v1_view.boot_device,
+                    boot_v1_view.header->boot_device_size,
+                    &edd_path) != 0) {
+                serial_write("ProsenjitOS: ERROR invalid BIOS EDD 3.0 path payload\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+            (void)edd_path;
+            serial_write("ProsenjitOS: BIOS EDD 3.0 path hint validated (firmware-local only; not a block-device identity)\n");
+        } else if (boot_v1_view.header->boot_device_kind ==
                    PROSENJIT_BOOT_DEVICE_NONE) {
             serial_write("ProsenjitOS: BIOS EDD boot-device hint unavailable; continuing without it\n");
         }
