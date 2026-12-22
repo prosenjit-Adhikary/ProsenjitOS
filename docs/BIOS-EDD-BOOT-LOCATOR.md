@@ -101,3 +101,10 @@ At PR #819 exact head `5e4b0f9071b1931c9c81333fbbdd9b232c1f16d1`, the native BIO
 - PCI IDE discovery enables I/O-port decoding and disables bus mastering before ATA PIO probing. It does not enable DMA.
 - This implementation currently resolves PCI IDE/ATA PIO devices only. AHCI, NVMe, ATAPI, SCSI, and non-PCI ISA device resolution are not implemented here.
 - A resolved block device is not yet the native root. Bounded partition discovery, unique ProsenjitFS root selection, mount activation, VFS/process root publication, and trusted `/init` admission remain separate v1.0 gates.
+
+
+## Native ProsenjitFS candidate discovery boundary
+
+- After a unique EDD-to-PCI/ATA match, the kernel runs the fail-closed native-root candidate selector against that one matched block device.
+- The selector parses MBR/GPT and accepts exactly one usable ProsenjitFS partition; no candidate, multiple candidates, or I/O failure do not fall back to another disk or compatibility filesystem.
+- This is diagnostic candidate discovery only. The EDD locator remains an untrusted device hint, not an authorization token. This change does not mount ProsenjitFS, publish a global VFS root, attach a process root, or launch /init.

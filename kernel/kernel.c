@@ -169,6 +169,25 @@ static void native_storage_fail(const char *stage, int rc)
     for (;;) __asm__ volatile ("cli; hlt");
 }
 
+static void native_storage_report_root_candidate(struct pros_block_device *boot_device)
+{
+    struct pros_partition selected = {0};
+    int rc;
+    if (!boot_device) return;
+    rc = pros_storage_select_native_root(boot_device, &selected);
+    if (rc == PROS_STORAGE_OK) {
+        serial_write("ProsenjitOS: native ProsenjitFS boot-disk candidate found; first LBA = ");
+        serial_hex64(selected.first_lba);
+        serial_write("; sectors = ");
+        serial_hex64(selected.sector_count);
+        serial_write(" (candidate only; root not mounted or published)\\n");
+        return;
+    }
+    serial_write("ProsenjitOS: native ProsenjitFS root candidate selection failed; rc = ");
+    serial_hex64((uint64_t)(int64_t)rc);
+    serial_write("\\n");
+}
+
 struct idt_gate {
     uint16_t offset_low;
     uint16_t selector;
@@ -1841,6 +1860,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                     &boot_device);
                 if (match_rc == PROS_STORAGE_OK && boot_device) {
                     serial_write("ProsenjitOS: BIOS EDD boot-device hint uniquely matched ATA candidate (untrusted hint)\n");
+                    native_storage_report_root_candidate(boot_device);
                 } else {
                     serial_write("ProsenjitOS: BIOS EDD 3.0 path did not resolve uniquely; rc = ");
                     serial_hex64((uint64_t)(int64_t)match_rc);
@@ -1853,6 +1873,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                     &boot_device);
                 if (match_rc == PROS_STORAGE_OK && boot_device) {
                     serial_write("ProsenjitOS: BIOS EDD boot-device hint uniquely matched ATA candidate (untrusted hint)\n");
+                    native_storage_report_root_candidate(boot_device);
                 } else {
                     serial_write("ProsenjitOS: BIOS EDD capacity did not resolve uniquely; rc = ");
                     serial_hex64((uint64_t)(int64_t)match_rc);

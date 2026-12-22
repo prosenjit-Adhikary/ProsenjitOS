@@ -14,6 +14,7 @@
 #define PROS_STORAGE_ENODEV -5
 #define PROS_STORAGE_EAMBIGUOUS -6
 #define PROS_STORAGE_EIDENTITY -7
+#define PROS_STORAGE_ECORRUPT -8
 
 #define PROS_STORAGE_MAX_VOLUMES 8u
 
@@ -48,6 +49,10 @@ int pros_storage_resolve_edd_path(
     const struct pros_boot_v1_bios_edd_path_locator *locator,
     struct pros_ata_pio *ata_devices, uint32_t ata_count,
     struct pros_block_device **selected);
+
+/* Candidate selector only; caller owns boot-device identity/authenticity. */
+int pros_storage_select_native_root(struct pros_block_device *boot_device,
+                                    struct pros_partition *selected);
 
 int pros_storage_mount_volume(struct pros_storage_volume *,
                               struct pros_vfs_mount *, uint8_t read_only);

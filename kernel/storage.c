@@ -1,6 +1,7 @@
 #include "storage.h"
 #include "vfs_provider.h"
 #include "ata_pio.h"
+#include "prosenjitfs.h"
 #include "abi/boot.h"
 #include <stddef.h>
 
@@ -245,6 +246,75 @@ static int storage_test_read(struct pros_block_device *device,
 }
 
 
+int pros_storage_select_native_root(struct pros_block_device *boot_device,
+                                    struct pros_partition *selected)
+{
+    struct pros_partition partitions[PROS_STORAGE_MAX_VOLUMES];
+    struct pros_partition candidate;
+    enum pros_partition_type table_type;
+    uint32_t partition_count = 0u;
+    uint32_t native_count = 0u;
+    int rc;
+
+    if (!boot_device || !selected)
+        return PROS_STORAGE_EINVAL;
+
+    rc = storage_partition_table(boot_device, &table_type);
+    if (rc != PROS_PARTITION_OK)
+        return rc == PROS_PARTITION_EIO ? PROS_STORAGE_EIO :
+               rc == PROS_PARTITION_ENOTSUP ? PROS_STORAGE_ENOTSUP :
+               PROS_STORAGE_EINVAL;
+
+    rc = storage_read_partitions(boot_device, table_type, partitions,
+                                 PROS_STORAGE_MAX_VOLUMES,
+                                 &partition_count);
+    if (rc != PROS_PARTITION_OK)
+        return rc == PROS_PARTITION_EIO ? PROS_STORAGE_EIO :
+               rc == PROS_PARTITION_ENOTSUP ? PROS_STORAGE_ENOTSUP :
+               PROS_STORAGE_EINVAL;
+
+    for (uint32_t i = 0u; i < partition_count; ++i) {
+        struct pros_partition_device view;
+        enum pros_filesystem_type filesystem = PROS_FS_UNKNOWN;
+
+        rc = partition_device_init(&view, boot_device, &partitions[i]);
+        if (rc != PROS_PARTITION_OK)
+            return rc == PROS_PARTITION_EIO ? PROS_STORAGE_EIO :
+                   PROS_STORAGE_EINVAL;
+
+        /* Partitions smaller than the native v1 minimum cannot be root. */
+        if (view.device.sector_count < PROSENJITFS_MIN_BLOCKS)
+            continue;
+
+        rc = vfs_probe_filesystem(&view.device, &filesystem);
+        if (rc == PROS_VFS_ENOSYS || rc == PROS_VFS_ENOENT)
+            continue;
+        if (rc == PROS_VFS_ECORRUPT)
+            return PROS_STORAGE_ECORRUPT;
+        if (rc == PROS_VFS_EIO)
+            return PROS_STORAGE_EIO;
+        if (rc == PROS_VFS_EOVERFLOW)
+            return PROS_STORAGE_EOVERFLOW;
+        if (rc != PROS_VFS_OK)
+            return PROS_STORAGE_EINVAL;
+
+        if (filesystem != PROS_FS_PROSENJIT)
+            return PROS_STORAGE_ENOTSUP;
+
+        candidate = partitions[i];
+        ++native_count;
+        if (native_count > 1u)
+            return PROS_STORAGE_EAMBIGUOUS;
+    }
+
+    if (native_count == 0u)
+        return PROS_STORAGE_ENOTSUP;
+
+    *selected = candidate;
+    return PROS_STORAGE_OK;
+}
+
+
 int pros_storage_mount_volume(struct pros_storage_volume *volume,
                               struct pros_vfs_mount *mount,
                               uint8_t read_only)
@@ -406,6 +476,46 @@ static int storage_edd_resolver_selftest(struct storage_test_disk *disk)
     return PROS_STORAGE_OK;
 }
 
+
+#define STORAGE_ROOT_TEST_SECTORS 1025u
+struct storage_root_test_disk { uint8_t sectors[STORAGE_ROOT_TEST_SECTORS * 512u]; uint64_t fail_read_lba; };
+static int storage_root_test_read(struct pros_block_device *device,uint64_t lba,uint32_t count,void *buffer){
+ struct storage_root_test_disk *disk=(struct storage_root_test_disk *)device->private_data;
+ if(!disk||!buffer||lba>=STORAGE_ROOT_TEST_SECTORS||count>STORAGE_ROOT_TEST_SECTORS-lba)return PROS_BLOCK_EINVAL;
+ if(disk->fail_read_lba>=lba&&disk->fail_read_lba-lba<count)return PROS_BLOCK_EIO;
+ for(uint32_t i=0;i<count*512u;++i)((uint8_t*)buffer)[i]=disk->sectors[lba*512u+i];return PROS_BLOCK_OK;
+}
+static int storage_root_test_write(struct pros_block_device *device,uint64_t lba,uint32_t count,const void *buffer){
+ struct storage_root_test_disk *disk=(struct storage_root_test_disk *)device->private_data;
+ if(!disk||!buffer||lba>=STORAGE_ROOT_TEST_SECTORS||count>STORAGE_ROOT_TEST_SECTORS-lba)return PROS_BLOCK_EINVAL;
+ for(uint32_t i=0;i<count*512u;++i)disk->sectors[lba*512u+i]=((const uint8_t*)buffer)[i];return PROS_BLOCK_OK;
+}
+static int storage_root_test_flush(struct pros_block_device *device){return device&&device->private_data?PROS_BLOCK_OK:PROS_BLOCK_EINVAL;}
+static void storage_root_test_set_partition(struct storage_root_test_disk *disk,uint32_t index,uint32_t first,uint32_t sectors){
+ uint8_t *e=disk->sectors+446u+index*16u;e[4]=0xDAu;
+ e[8]=(uint8_t)first;e[9]=(uint8_t)(first>>8);e[10]=(uint8_t)(first>>16);e[11]=(uint8_t)(first>>24);
+ e[12]=(uint8_t)sectors;e[13]=(uint8_t)(sectors>>8);e[14]=(uint8_t)(sectors>>16);e[15]=(uint8_t)(sectors>>24);
+}
+static int storage_native_root_selftest(void){
+ static struct storage_root_test_disk disk;struct pros_block_device device;
+ struct pros_partition parts[2]={{.first_lba=1u,.sector_count=512u,.mbr_type=0xDAu,.table_type=PROS_PARTITION_MBR},{.first_lba=513u,.sector_count=512u,.mbr_type=0xDAu,.table_type=PROS_PARTITION_MBR}};
+ struct pros_partition selected={.first_lba=0xA5A5u,.sector_count=0x5A5Au};struct pros_partition_device view;
+ for(uint32_t i=0;i<sizeof(disk.sectors);++i)disk.sectors[i]=0u;
+ disk.fail_read_lba=UINT64_MAX;disk.sectors[510]=0x55u;disk.sectors[511]=0xAAu;
+ storage_root_test_set_partition(&disk,0u,1u,512u);storage_root_test_set_partition(&disk,1u,513u,512u);
+ if(block_device_init(&device,512u,STORAGE_ROOT_TEST_SECTORS,storage_root_test_read,storage_root_test_write,&disk)!=PROS_BLOCK_OK||
+    block_device_set_flush(&device,storage_root_test_flush)!=PROS_BLOCK_OK)return -1;
+ if(pros_storage_select_native_root(&device,&selected)!=PROS_STORAGE_ENOTSUP||selected.first_lba!=0xA5A5u||selected.sector_count!=0x5A5Au)return -2;
+ if(partition_device_init(&view,&device,&parts[0])!=PROS_PARTITION_OK||prosenjitfs_format(&view.device)!=PROSENJITFS_OK)return -3;
+ if(pros_storage_select_native_root(&device,&selected)!=PROS_STORAGE_OK||selected.first_lba!=1u||selected.sector_count!=512u)return -4;
+ disk.fail_read_lba=513u;
+ if(pros_storage_select_native_root(&device,&selected)!=PROS_STORAGE_EIO||selected.first_lba!=1u||selected.sector_count!=512u)return -5;
+ disk.fail_read_lba=UINT64_MAX;
+ if(partition_device_init(&view,&device,&parts[1])!=PROS_PARTITION_OK||prosenjitfs_format(&view.device)!=PROSENJITFS_OK)return -6;
+ if(pros_storage_select_native_root(&device,&selected)!=PROS_STORAGE_EAMBIGUOUS||selected.first_lba!=1u||selected.sector_count!=512u)return -7;
+ return PROS_STORAGE_OK;
+}
+
 int pros_storage_selftest(void)
 {
     static struct storage_test_disk disk;
@@ -443,6 +553,9 @@ int pros_storage_selftest(void)
 
     if (storage_edd_resolver_selftest(&disk) != PROS_STORAGE_OK)
         return -3;
+
+    if (storage_native_root_selftest() != PROS_STORAGE_OK)
+        return -4;
 
     return PROS_STORAGE_OK;
 }

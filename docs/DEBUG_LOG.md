@@ -2230,3 +2230,11 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - QEMU was terminated by the workflow's configured timeout after the expected kernel regression markers had completed; the native BIOS boot-test step and overall workflow job concluded **success**. This is a bounded boot/regression test, not a claim that the OS ran indefinitely.
 - Conditional tests excluded by the changed-path policy remain skipped, not passed. The passing native BIOS test specifically covers the v1 handoff and persistent ProsenjitFS mount path described above.
 - This supersedes earlier entries that said no native BIOS v1 producer or v1 QEMU handoff test existed. Those entries describe earlier branch states only.
+
+
+## EDD → PCI/ATA → ProsenjitFS candidate integration — 2026-12-22
+
+- The unique EDD-matched ATA block device is passed to the bounded native ProsenjitFS partition selector.
+- Selection is fail-closed: exactly one valid native partition is reported; unsupported media, ambiguous candidates, and I/O failures remain explicit failures.
+- Candidate discovery is diagnostic only. Firmware EDD metadata remains an untrusted locator, not root authorization. No mount, global VFS-root publication, process-root attachment, or trusted /init launch occurs here.
+- Storage self-tests cover empty media, unique native candidate, later-partition I/O failure, and multiple native candidates.
