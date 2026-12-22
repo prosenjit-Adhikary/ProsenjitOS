@@ -483,7 +483,7 @@ int main(void)
         locator.version = 1u;
         locator.source = 1u;
         locator.bios_drive = 0x80u;
-        locator.edd_version = 0x30u;
+        locator.edd_version = 0x11u;
         locator.bytes_per_sector = 512u;
         locator.edd_features = 1u;
         locator.total_sectors = 1024u;
@@ -500,6 +500,10 @@ int main(void)
         CHECK(pros_boot_v1_decode_bios_edd_locator(&locator, sizeof(locator),
                                                    &decoded) != 0);
         locator.edd_features = 1u;
+        locator.edd_version = 0x10u;
+        CHECK(pros_boot_v1_decode_bios_edd_locator(&locator, sizeof(locator),
+                                                   &decoded) != 0);
+        locator.edd_version = 0x30u;
         locator.bytes_per_sector = 768u;
         CHECK(pros_boot_v1_decode_bios_edd_locator(&locator, sizeof(locator),
                                                    &decoded) != 0);
