@@ -101,6 +101,8 @@ int pci_get_bar(const struct pros_pci_device *device, uint8_t bar_index,
                 struct pros_pci_bar *bar);
 /* Enable memory decoding without granting bus-master DMA permission. */
 int pci_enable_memory_space(const struct pros_pci_device *device);
+/* Enable I/O-port decoding without granting bus-master DMA permission. */
+int pci_enable_io_space(const struct pros_pci_device *device);
 /*
  * Map an already validated memory-BAR snapshot without re-reading/re-sizing
  * the BAR. This does not enable bus mastering or DMA.
