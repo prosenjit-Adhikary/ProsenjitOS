@@ -13,7 +13,7 @@
 #define PROS_DRIVER_EPERM        -6
 #define PROS_DRIVER_EIO          -7
 
-#define PROS_DRIVER_ABI_VERSION   1u
+#define PROS_DRIVER_ABI_VERSION   2u
 #define PROS_DRIVER_MAX           32u
 #define PROS_DEVICE_MAX           64u
 #define PROS_DRIVER_MAX_IDS        8u
