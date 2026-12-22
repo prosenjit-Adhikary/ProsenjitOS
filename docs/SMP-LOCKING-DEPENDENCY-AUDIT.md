@@ -742,7 +742,7 @@ At this recheck, PR #790 Build/Boot run [50818993561](https://github.com/prosenj
 - The alias installer holds the paging lock and requires PML4[448] to be empty before it begins. Therefore every page-table page beneath that root entry is exclusively owned by that installation attempt until success.
 - If a page mapping or post-map permission/translation check fails, the installer first removes every leaf it successfully installed. It then performs a full validation pass over the reserved subtree: large-page entries or any remaining present leaf prevent reclamation.
 - Only an entirely empty, structurally valid subtree is reclaimed, bottom-up (PT, PD, PDPT), and the PML4[448] root entry is cleared last. A non-empty or unexpected hierarchy is preserved rather than freed.
-- This is failure-path cleanup only. It does not change successful alias permissions, mapping lifetime, process-root propagation, or any GS_BASE/SWAPGS/FS/GS behavior. No fault-injection runtime test is claimed yet; exact-head Build/Boot and Security Architecture results are required before treating this change as validated.
+- This is failure-path cleanup only. It does not change successful alias permissions, mapping lifetime, process-root propagation, or any GS_BASE/SWAPGS/FS/GS behavior. The runtime fault-injection coverage is documented in the following section.
 
 
 ## CPU-local alias rollback runtime fault-injection — 2026-12-22
