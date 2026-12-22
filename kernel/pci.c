@@ -630,11 +630,21 @@ static int pci_test_quarantine_blocks_access(
     uint32_t ignored = 0u;
     uint32_t operations = model->operation_count;
 
+    /* A failed BAR query must clear stale caller state before it validates BDF. */
+    bar.base = 0x12345000u;
+    bar.size = 0x1000u;
+    bar.is_io = 1u;
+    bar.is_64bit = 1u;
+    bar.prefetchable = 1u;
+    if (pci_get_bar(device, 0u, &bar) != PROS_PCI_EQUARANTINED ||
+        bar.base != 0u || bar.size != 0u || bar.is_io != 0u ||
+        bar.is_64bit != 0u || bar.prefetchable != 0u)
+        return 0;
+
     if (pci_config_read32(device->bus, device->slot, device->function,
                           0x00u, &ignored) != PROS_PCI_EQUARANTINED ||
         pci_config_write32(device->bus, device->slot, device->function,
                            0x00u, 0u) != PROS_PCI_EQUARANTINED ||
-        pci_get_bar(device, 0u, &bar) != PROS_PCI_EQUARANTINED ||
         pci_enable_memory_space(device) != PROS_PCI_EQUARANTINED ||
         pci_map_mmio_bar_resource(device, &bar, &mapped) !=
             PROS_PCI_EQUARANTINED ||
@@ -921,6 +931,12 @@ int pci_get_bar(const struct pros_pci_device *device, uint8_t bar_index,
 
     if (!bar || bar_index >= 6u)
         return PROS_PCI_EINVAL;
+    /* Never leave a stale caller-visible BAR resource on any failed probe. */
+    bar->base = 0u;
+    bar->size = 0u;
+    bar->is_io = 0u;
+    bar->is_64bit = 0u;
+    bar->prefetchable = 0u;
     rc = pci_validate_device(device);
     if (rc != PROS_PCI_OK)
         return rc;
