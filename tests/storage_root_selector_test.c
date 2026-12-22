@@ -3,6 +3,7 @@
 #include "health.h"
 
 #include <stdint.h>
+#include <stdio.h>
 
 #define ROOT_TEST_SECTORS 1025u
 
@@ -194,10 +195,20 @@ int main(void)
     disk.fail_read_lba = UINT64_MAX;
 
     root_test_mark_native(&disk, 513u);
-    if (pros_storage_select_native_root(&device, &selected) !=
-            PROS_STORAGE_EAMBIGUOUS ||
-        selected.first_lba != 1u || selected.sector_count != 512u)
-        return 7;
+    {
+        int ambiguity_rc = pros_storage_select_native_root(&device, &selected);
+        if (ambiguity_rc != PROS_STORAGE_EAMBIGUOUS ||
+            selected.first_lba != 1u || selected.sector_count != 512u) {
+            fprintf(stderr,
+                    "native-root ambiguity regression: rc=%d expected=%d selected=%llu/%llu stage=%u probe=%d\\n",
+                    ambiguity_rc, PROS_STORAGE_EAMBIGUOUS,
+                    (unsigned long long)selected.first_lba,
+                    (unsigned long long)selected.sector_count,
+                    pros_storage_root_last_stage(),
+                    pros_storage_root_last_error());
+            return 7;
+        }
+    }
 
     root_test_mark_corrupt(&disk, 513u);
     if (pros_storage_select_native_root(&device, &selected) !=
