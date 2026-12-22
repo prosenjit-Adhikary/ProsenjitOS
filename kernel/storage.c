@@ -1,5 +1,6 @@
 #include "storage.h"
 #include "vfs_provider.h"
+#include "prosenjitfs.h"
 
 static int storage_partition_table(struct pros_block_device *device,
                                    enum pros_partition_type *type)
@@ -106,7 +107,82 @@ int pros_storage_discover(struct pros_block_device *device,
     return PROS_STORAGE_OK;
 }
 
-#define STORAGE_TEST_SECTORS 257u
+
+/*
+ * Select a unique native root candidate from one caller-designated boot
+ * device. The caller is responsible for proving that device is the trusted
+ * boot device; this routine never enumerates the global device registry and
+ * never probes compatibility providers.
+ *
+ * The output is written only when exactly one valid ProsenjitFS partition
+ * has been identified. A corrupt candidate or media I/O error aborts the
+ * scan rather than allowing another partition to mask the failure.
+ */
+int pros_storage_select_native_root(struct pros_block_device *boot_device,
+                                    struct pros_partition *selected)
+{
+    struct pros_partition partitions[PROS_STORAGE_MAX_VOLUMES];
+    struct pros_partition candidate;
+    enum pros_partition_type table_type;
+    uint32_t partition_count = 0u;
+    uint32_t native_count = 0u;
+    int rc;
+
+    if (!boot_device || !selected)
+        return PROS_STORAGE_EINVAL;
+
+    rc = storage_partition_table(boot_device, &table_type);
+    if (rc != PROS_PARTITION_OK)
+        return rc == PROS_PARTITION_EIO ? PROS_STORAGE_EIO :
+               rc == PROS_PARTITION_ENOTSUP ? PROS_STORAGE_ENOTSUP :
+               PROS_STORAGE_EINVAL;
+
+    rc = storage_read_partitions(boot_device, table_type, partitions,
+                                 PROS_STORAGE_MAX_VOLUMES,
+                                 &partition_count);
+    if (rc != PROS_PARTITION_OK)
+        return rc == PROS_PARTITION_EIO ? PROS_STORAGE_EIO :
+               rc == PROS_PARTITION_ENOTSUP ? PROS_STORAGE_ENOTSUP :
+               PROS_STORAGE_EINVAL;
+
+    for (uint32_t i = 0u; i < partition_count; ++i) {
+        struct pros_partition_device view;
+        enum pros_filesystem_type filesystem = PROS_FS_UNKNOWN;
+
+        rc = partition_device_init(&view, boot_device, &partitions[i]);
+        if (rc != PROS_PARTITION_OK)
+            return rc == PROS_PARTITION_EIO ? PROS_STORAGE_EIO :
+                   PROS_STORAGE_EINVAL;
+
+        rc = vfs_probe_filesystem(&view.device, &filesystem);
+        if (rc == PROS_VFS_ENOSYS || rc == PROS_VFS_ENOENT)
+            continue;
+        if (rc == PROS_VFS_ECORRUPT)
+            return PROS_STORAGE_ECORRUPT;
+        if (rc == PROS_VFS_EIO)
+            return PROS_STORAGE_EIO;
+        if (rc == PROS_VFS_EOVERFLOW)
+            return PROS_STORAGE_EOVERFLOW;
+        if (rc != PROS_VFS_OK)
+            return PROS_STORAGE_EINVAL;
+
+        if (filesystem != PROS_FS_PROSENJIT)
+            return PROS_STORAGE_ENOTSUP;
+
+        candidate = partitions[i];
+        ++native_count;
+        if (native_count > 1u)
+            return PROS_STORAGE_EAMBIGUOUS;
+    }
+
+    if (native_count == 0u)
+        return PROS_STORAGE_ENOTSUP;
+
+    *selected = candidate;
+    return PROS_STORAGE_OK;
+}
+
+#define STORAGE_TEST_SECTORS 1025u
 
 struct storage_test_disk {
     uint8_t sectors[STORAGE_TEST_SECTORS * 512u];
@@ -128,6 +204,46 @@ static int storage_test_read(struct pros_block_device *device,
     return PROS_BLOCK_OK;
 }
 
+
+
+static int storage_test_write(struct pros_block_device *device,
+                              uint64_t lba, uint32_t count,
+                              const void *buffer)
+{
+    struct storage_test_disk *disk =
+        (struct storage_test_disk *)device->private_data;
+
+    if (!disk || !buffer || lba >= STORAGE_TEST_SECTORS ||
+        count > STORAGE_TEST_SECTORS - lba)
+        return PROS_BLOCK_EINVAL;
+
+    for (uint32_t i = 0u; i < count * 512u; ++i)
+        disk->sectors[lba * 512u + i] = ((const uint8_t *)buffer)[i];
+
+    return PROS_BLOCK_OK;
+}
+
+static int storage_test_flush(struct pros_block_device *device)
+{
+    return device && device->private_data ? PROS_BLOCK_OK : PROS_BLOCK_EINVAL;
+}
+
+static void storage_test_set_mbr_partition(struct storage_test_disk *disk,
+                                           uint32_t index,
+                                           uint32_t first_lba,
+                                           uint32_t sectors)
+{
+    uint8_t *entry = disk->sectors + 446u + index * 16u;
+    entry[4] = 0x0Bu;
+    entry[8] = (uint8_t)first_lba;
+    entry[9] = (uint8_t)(first_lba >> 8);
+    entry[10] = (uint8_t)(first_lba >> 16);
+    entry[11] = (uint8_t)(first_lba >> 24);
+    entry[12] = (uint8_t)sectors;
+    entry[13] = (uint8_t)(sectors >> 8);
+    entry[14] = (uint8_t)(sectors >> 16);
+    entry[15] = (uint8_t)(sectors >> 24);
+}
 
 int pros_storage_mount_volume(struct pros_storage_volume *volume,
                               struct pros_vfs_mount *mount,
@@ -160,36 +276,64 @@ int pros_storage_selftest(void)
 {
     static struct storage_test_disk disk;
     struct pros_block_device device;
+    struct pros_partition_device view;
+    struct pros_partition selected;
+    struct pros_partition expected;
     struct pros_storage_volume volumes[2];
     uint32_t count = 0u;
 
     for (uint32_t i = 0u; i < sizeof(disk.sectors); ++i)
         disk.sectors[i] = 0u;
 
-    /* Valid MBR signature. */
     disk.sectors[510] = 0x55u;
     disk.sectors[511] = 0xAAu;
-
-    /* One partition: type 0x0B, start LBA 1, length 256 sectors. */
-    disk.sectors[446 + 4] = 0x0Bu;
-    disk.sectors[446 + 8] = 1u;
-    disk.sectors[446 + 12] = 0u;
-    disk.sectors[446 + 13] = 1u;
-    disk.sectors[446 + 14] = 0u;
-    disk.sectors[446 + 15] = 0u;
+    storage_test_set_mbr_partition(&disk, 0u, 1u, 512u);
+    storage_test_set_mbr_partition(&disk, 1u, 513u, 512u);
 
     if (block_device_init(&device, 512u, STORAGE_TEST_SECTORS,
-                           storage_test_read, 0, &disk) != PROS_BLOCK_OK)
+                           storage_test_read, storage_test_write,
+                           &disk) != PROS_BLOCK_OK ||
+        block_device_set_flush(&device, storage_test_flush) != PROS_BLOCK_OK)
         return -1;
 
-    /*
-     * Compatibility filesystem probes are intentionally absent from the
-     * kernel. A partition with enough sectors but no ProsenjitFS superblock
-     * must therefore produce no supported storage volume.
-     */
+    /* Blank/FAT-like media is not admitted as a native root. */
     if (pros_storage_discover(&device, volumes, 2u, &count) !=
             PROS_STORAGE_OK || count != 0u)
         return -2;
+    selected.first_lba = 0xA5A5u;
+    selected.sector_count = 0x5A5Au;
+    if (pros_storage_select_native_root(&device, &selected) !=
+            PROS_STORAGE_ENOTSUP ||
+        selected.first_lba != 0xA5A5u ||
+        selected.sector_count != 0x5A5Au)
+        return -3;
+
+    /* A single valid native candidate is selected regardless of MBR type. */
+    expected.first_lba = 1u;
+    expected.sector_count = 512u;
+    expected.mbr_type = 0x0Bu;
+    expected.table_type = PROS_PARTITION_MBR;
+    for (uint32_t i = 0u; i < sizeof(expected.type_guid); ++i)
+        expected.type_guid[i] = 0u;
+    if (partition_device_init(&view, &device, &expected) != PROS_PARTITION_OK ||
+        prosenjitfs_format(&view.device) != PROSENJITFS_OK)
+        return -4;
+    if (pros_storage_select_native_root(&device, &selected) !=
+            PROS_STORAGE_OK ||
+        selected.first_lba != expected.first_lba ||
+        selected.sector_count != expected.sector_count)
+        return -5;
+
+    /* Two valid native candidates are ambiguous; output remains unchanged. */
+    expected.first_lba = 513u;
+    if (partition_device_init(&view, &device, &expected) != PROS_PARTITION_OK ||
+        prosenjitfs_format(&view.device) != PROSENJITFS_OK)
+        return -6;
+    if (pros_storage_select_native_root(&device, &selected) !=
+            PROS_STORAGE_EAMBIGUOUS ||
+        selected.first_lba != 1u ||
+        selected.sector_count != 512u)
+        return -7;
 
     return PROS_STORAGE_OK;
 }
