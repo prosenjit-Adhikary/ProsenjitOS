@@ -194,9 +194,9 @@ mock_int13:
     mov cx, 0x0005
 %endif
 %if EDD_TEST_CASE = 5
-    mov ah, 0x10
+    mov ah, 0x20
 %elif EDD_TEST_CASE = 14
-    mov ah, 0x11
+    mov ah, 0x21
 %else
     mov ah, 0x30
 %endif
