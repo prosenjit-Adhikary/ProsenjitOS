@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <string.h>
 
-#define PFS_MIN_BLOCKS 256u
+#define PFS_MIN_BLOCKS PROSENJITFS_MIN_BLOCKS
 #define PFS_MIN_JOURNAL 16u
 #define PFS_MAX_JOURNAL 64u
 #define PFS_MAX_INODES 1024u
@@ -568,6 +568,20 @@ static int pfs_bitmap_region_build(uint8_t *bitmap, uint32_t bytes,
     return PROSENJITFS_OK;
 }
 
+static int pfs_superblock_magic_present(const uint8_t *block)
+{
+    static const uint8_t magic[8] = {
+        'P', 'J', 'S', 'F', 'S', '0', '1', 0u
+    };
+
+    if (!block)
+        return 0;
+    for (uint32_t i = 0u; i < sizeof(magic); ++i)
+        if (block[i] != magic[i])
+            return 0;
+    return 1;
+}
+
 int prosenjitfs_probe(struct pros_block_device *device)
 {
     uint8_t *block;
@@ -575,6 +589,8 @@ int prosenjitfs_probe(struct pros_block_device *device)
     struct pros_prosenjitfs_superblock backup;
     int primary_ok;
     int backup_ok;
+    int primary_magic;
+    int backup_magic;
 
     if (!device || device->sector_size < 512u ||
         device->sector_size > 4096u ||
@@ -592,6 +608,7 @@ int prosenjitfs_probe(struct pros_block_device *device)
             return rc;
         }
     }
+    primary_magic = pfs_superblock_magic_present(block);
     primary_ok =
         pfs_superblock_valid(block, device->sector_size, &primary) ==
         PROSENJITFS_OK;
@@ -603,13 +620,15 @@ int prosenjitfs_probe(struct pros_block_device *device)
             return rc;
         }
     }
+    backup_magic = pfs_superblock_magic_present(block);
     backup_ok =
         pfs_superblock_valid(block, device->sector_size, &backup) ==
         PROSENJITFS_OK;
 
     kfree(block);
     if (!primary_ok && !backup_ok)
-        return PROSENJITFS_ENOTSUP;
+        return (primary_magic || backup_magic)
+             ? PROSENJITFS_ECORRUPT : PROSENJITFS_ENOTSUP;
 
     /*
      * Probe and mount must agree on whether a volume is usable. Two individually
