@@ -259,10 +259,20 @@ int pros_driver_register_pci_device(uint8_t bus, uint8_t slot, uint8_t function,
                                     const char *name, uint32_t *device_id_out)
 {
     struct pros_driver_device *device = 0;
-    (void)bus;
 
-    if (!manager_ready)
+    if (!manager_ready || slot > 31u || function > 7u)
         return PROS_DRIVER_EINVAL;
+
+    /* A live BDF may be published only once. BDF is the PCI function locator. */
+    for (uint32_t i = 0u; i < PROS_DEVICE_MAX; ++i) {
+        const struct pros_driver_device *current = &pci_bridge_devices[i];
+        if (current->state == PROS_DEVICE_REMOVED)
+            continue;
+        if (current->pci_identity_valid &&
+            current->pci_bus == bus && current->pci_slot == slot &&
+            current->pci_function == function)
+            return PROS_DRIVER_EBUSY;
+    }
 
     for (uint32_t i = 0u; i < PROS_DEVICE_MAX; ++i) {
         if (pci_bridge_devices[i].state == PROS_DEVICE_REMOVED) {
@@ -290,6 +300,10 @@ int pros_driver_register_pci_device(uint8_t bus, uint8_t slot, uint8_t function,
     device->driver = 0;
     device->driver_data = 0;
     device->bus_data = bus_data;
+    device->pci_bus = bus;
+    device->pci_slot = slot;
+    device->pci_function = function;
+    device->pci_identity_valid = 1u;
 
     /*
      * PCI base-class mapping is deliberately conservative.  A class is
@@ -632,6 +646,37 @@ int pros_driver_selftest(void)
 
     if (pros_driver_manager_init() != PROS_DRIVER_OK)
         return -1;
+
+    /* The PCI bridge must preserve the full BDF and reject duplicate locators. */
+    {
+        uint32_t pci_id = 0u;
+        const struct pros_driver_device *pci_device;
+        if (pros_driver_register_pci_device(2u, 3u, 1u,
+                0x8086u, 0x2922u, 0x01u, 0x06u, 0x01u,
+                0, "selftest-ide", &pci_id) != PROS_DRIVER_OK ||
+            pci_id == 0u)
+            return -15;
+        pci_device = pros_device_get(pci_id);
+        if (!pci_device || !pci_device->pci_identity_valid ||
+            pci_device->pci_bus != 2u || pci_device->pci_slot != 3u ||
+            pci_device->pci_function != 1u ||
+            pci_device->hwid.vendor_id != 0x8086u ||
+            pci_device->hwid.device_id != 0x2922u)
+            return -16;
+        if (pros_driver_register_pci_device(2u, 3u, 1u,
+                0x8086u, 0x2922u, 0x01u, 0x06u, 0x01u,
+                0, "duplicate-bdf", 0) != PROS_DRIVER_EBUSY ||
+            pros_driver_register_pci_device(2u, 32u, 0u,
+                0x8086u, 0x2922u, 0x01u, 0x06u, 0x01u,
+                0, "invalid-slot", 0) != PROS_DRIVER_EINVAL ||
+            pros_driver_register_pci_device(2u, 3u, 8u,
+                0x8086u, 0x2922u, 0x01u, 0x06u, 0x01u,
+                0, "invalid-function", 0) != PROS_DRIVER_EINVAL)
+            return -17;
+        if (pros_device_unregister(pci_id) != PROS_DRIVER_OK)
+            return -18;
+    }
+
     if (pros_driver_register(0) != PROS_DRIVER_EINVAL)
         return -2;
     if (pros_driver_register(&driver) != PROS_DRIVER_OK)
