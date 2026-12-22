@@ -1,3 +1,12 @@
+## 2026-12-22 — Exact-head PCI BAR fault-injection verification
+
+- Exact code head `bd8670200822ae56199844461b374fd7432cffe6` passed Build/Boot run [#16703](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51067437116) and Security Architecture run [#16189](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51067437101).
+- Build/Boot completed kernel build, ProsenjitFS block-init diagnostics, exFAT formatter verification, ISO QEMU and native BIOS QEMU. All jobs/steps completed successfully.
+- Both ISO and native BIOS boot logs were required to contain `PCI configuration/BAR fault-injection self-test passed`; native BIOS log contains 4 runtime occurrences of this marker. No PCI self-test failure marker appeared.
+- Native BIOS regression markers: ProsenjitFS format/mount/allocation/journal/recovery = 4 runtime occurrences; ATA PIO real-disk block path = 2; ATA PIO -> MBR -> ProsenjitFS persistent mount = 2.
+- The same Build/Boot run passed the selected desktop/DML, Security Control Center, timer IRQ invariant, CI path mapping and QEMU timeout policy checks. No ProsenjitFS, ATA PIO, MBR, partition, journal, or recovery source was changed by this PR.
+- PR #828 remains Draft and unmerged. The exact code head above is verified; this log-only follow-up will receive a new exact-head workflow run. No physical xHCI hardware validation is claimed.
+
 ## 2026-12-22 — PCI BAR fault-injection coverage and explicit boot marker
 
 - Continued the single existing `pci_get_bar()` implementation; no parallel BAR sizing implementation was added. The test-only config backend remains private to `pci_selftest()`, and production keeps Configuration Mechanism #1.
