@@ -223,10 +223,11 @@ int pros_storage_discover(struct pros_block_device *device,
     return PROS_STORAGE_OK;
 }
 
-#define STORAGE_TEST_SECTORS 257u
+#define STORAGE_TEST_SECTORS 1025u
 
 struct storage_test_disk {
     uint8_t sectors[STORAGE_TEST_SECTORS * 512u];
+    uint64_t fail_read_lba;
 };
 
 static int storage_test_read(struct pros_block_device *device,
@@ -238,6 +239,9 @@ static int storage_test_read(struct pros_block_device *device,
     if (!disk || !buffer || lba >= STORAGE_TEST_SECTORS ||
         count > STORAGE_TEST_SECTORS - lba)
         return PROS_BLOCK_EINVAL;
+    if (disk->fail_read_lba >= lba &&
+        disk->fail_read_lba - lba < count)
+        return PROS_BLOCK_EIO;
 
     for (uint32_t i = 0u; i < count * 512u; ++i)
         ((uint8_t *)buffer)[i] = disk->sectors[lba * 512u + i];
@@ -245,6 +249,42 @@ static int storage_test_read(struct pros_block_device *device,
     return PROS_BLOCK_OK;
 }
 
+static int storage_test_write(struct pros_block_device *device,
+                              uint64_t lba, uint32_t count,
+                              const void *buffer)
+{
+    struct storage_test_disk *disk =
+        (struct storage_test_disk *)device->private_data;
+
+    if (!disk || !buffer || lba >= STORAGE_TEST_SECTORS ||
+        count > STORAGE_TEST_SECTORS - lba)
+        return PROS_BLOCK_EINVAL;
+    for (uint32_t i = 0u; i < count * 512u; ++i)
+        disk->sectors[lba * 512u + i] = ((const uint8_t *)buffer)[i];
+    return PROS_BLOCK_OK;
+}
+
+static int storage_test_flush(struct pros_block_device *device)
+{
+    return device && device->private_data ? PROS_BLOCK_OK : PROS_BLOCK_EINVAL;
+}
+
+static void storage_test_set_mbr_partition(struct storage_test_disk *disk,
+                                           uint32_t index,
+                                           uint32_t first_lba,
+                                           uint32_t sectors)
+{
+    uint8_t *entry = disk->sectors + 446u + index * 16u;
+    entry[4] = 0x0Bu;
+    entry[8] = (uint8_t)first_lba;
+    entry[9] = (uint8_t)(first_lba >> 8);
+    entry[10] = (uint8_t)(first_lba >> 16);
+    entry[11] = (uint8_t)(first_lba >> 24);
+    entry[12] = (uint8_t)sectors;
+    entry[13] = (uint8_t)(sectors >> 8);
+    entry[14] = (uint8_t)(sectors >> 16);
+    entry[15] = (uint8_t)(sectors >> 24);
+}
 
 static uint32_t storage_root_last_stage;
 static int storage_root_last_error;
@@ -517,40 +557,108 @@ int pros_storage_selftest(void)
 {
     static struct storage_test_disk disk;
     struct pros_block_device device;
+    struct pros_partition_device view;
+    struct pros_partition selected;
+    struct pros_partition expected;
     struct pros_storage_volume volumes[2];
     uint32_t count = 0u;
 
     for (uint32_t i = 0u; i < sizeof(disk.sectors); ++i)
         disk.sectors[i] = 0u;
 
-    /* Valid MBR signature. */
+    disk.fail_read_lba = UINT64_MAX;
     disk.sectors[510] = 0x55u;
     disk.sectors[511] = 0xAAu;
-
-    /* One partition: type 0x0B, start LBA 1, length 256 sectors. */
-    disk.sectors[446 + 4] = 0x0Bu;
-    disk.sectors[446 + 8] = 1u;
-    disk.sectors[446 + 12] = 0u;
-    disk.sectors[446 + 13] = 1u;
-    disk.sectors[446 + 14] = 0u;
-    disk.sectors[446 + 15] = 0u;
+    storage_test_set_mbr_partition(&disk, 0u, 1u, 512u);
+    storage_test_set_mbr_partition(&disk, 1u, 513u, 512u);
 
     if (block_device_init(&device, 512u, STORAGE_TEST_SECTORS,
-                           storage_test_read, 0, &disk) != PROS_BLOCK_OK)
+                          storage_test_read, storage_test_write,
+                          &disk) != PROS_BLOCK_OK ||
+        block_device_set_flush(&device, storage_test_flush) != PROS_BLOCK_OK)
         return -1;
 
-    /*
-     * Compatibility filesystem probes are intentionally absent from the
-     * kernel. A partition with enough sectors but no ProsenjitFS superblock
-     * must therefore produce no supported storage volume.
-     */
+    /* FAT32-signature-only media is not admitted as a native root. */
+    {
+        uint8_t fat_boot_sector[512] = {0};
+        fat_boot_sector[82] = 'F';
+        fat_boot_sector[83] = 'A';
+        fat_boot_sector[84] = 'T';
+        fat_boot_sector[85] = '3';
+        fat_boot_sector[86] = '2';
+        fat_boot_sector[510] = 0x55u;
+        fat_boot_sector[511] = 0xAAu;
+        if (block_device_write(&device, 1u, 1u, fat_boot_sector) !=
+            PROS_BLOCK_OK)
+            return -2;
+    }
     if (pros_storage_discover(&device, volumes, 2u, &count) !=
             PROS_STORAGE_OK || count != 0u)
-        return -2;
-
-    if (storage_edd_resolver_selftest(&disk) != PROS_STORAGE_OK)
         return -3;
 
+    selected.first_lba = 0xA5A5u;
+    selected.sector_count = 0x5A5Au;
+    if (pros_storage_select_native_root(&device, &selected) !=
+            PROS_STORAGE_ENOTSUP ||
+        selected.first_lba != 0xA5A5u ||
+        selected.sector_count != 0x5A5Au)
+        return -4;
+
+    /* Exercise the production ProsenjitFS formatter/probe, not a stub. */
+    expected.first_lba = 1u;
+    expected.sector_count = 512u;
+    expected.mbr_type = 0x0Bu;
+    expected.table_type = PROS_PARTITION_MBR;
+    for (uint32_t i = 0u; i < sizeof(expected.type_guid); ++i)
+        expected.type_guid[i] = 0u;
+    if (partition_device_init(&view, &device, &expected) != PROS_PARTITION_OK ||
+        prosenjitfs_format(&view.device) != PROSENJITFS_OK)
+        return -5;
+    if (pros_storage_select_native_root(&device, &selected) !=
+            PROS_STORAGE_OK ||
+        selected.first_lba != expected.first_lba ||
+        selected.sector_count != expected.sector_count)
+        return -6;
+
+    /* A later-partition I/O error cannot be hidden by an earlier match. */
+    disk.fail_read_lba = 513u;
+    if (pros_storage_select_native_root(&device, &selected) !=
+            PROS_STORAGE_EIO ||
+        selected.first_lba != 1u ||
+        selected.sector_count != 512u)
+        return -7;
+    disk.fail_read_lba = UINT64_MAX;
+
+    /*
+     * A damaged native signature must not be downgraded to "unsupported"
+     * and hidden by another valid candidate on the same boot device.
+     */
+    {
+        uint8_t damaged[512] = { 'P', 'J', 'S', 'F', 'S', '0', '1', 0u };
+        if (block_device_write(&device, 513u, 1u, damaged) != PROS_BLOCK_OK ||
+            block_device_write(&device, 514u, 1u, damaged) != PROS_BLOCK_OK)
+            return -8;
+    }
+    if (pros_storage_select_native_root(&device, &selected) !=
+            PROS_STORAGE_ECORRUPT ||
+        selected.first_lba != 1u ||
+        selected.sector_count != 512u)
+        return -9;
+
+    /* Two production-formatted native candidates must be rejected. */
+    expected.first_lba = 513u;
+    if (partition_device_init(&view, &device, &expected) != PROS_PARTITION_OK ||
+        prosenjitfs_format(&view.device) != PROSENJITFS_OK)
+        return -10;
+    if (pros_storage_select_native_root(&device, &selected) !=
+            PROS_STORAGE_EAMBIGUOUS ||
+        selected.first_lba != 1u ||
+        selected.sector_count != 512u)
+        return -11;
+
+    /* Preserve the EDD -> PCI/ATA resolver's isolated identity tests. */
+    if (storage_edd_resolver_selftest(&disk) != PROS_STORAGE_OK)
+        return -12;
 
     return PROS_STORAGE_OK;
 }
