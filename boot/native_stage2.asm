@@ -11,6 +11,38 @@ ORG 0x8000
     pop ax
 %endmacro
 
+%macro DEBUG_HEX 1
+    push ax
+    push bx
+    push dx
+    mov al, %1
+    mov bl, al
+    shr al, 4
+    and al, 0x0F
+    cmp al, 9
+    jbe %%hi_digit
+    add al, 'A' - 10
+    jmp %%hi_out
+%%hi_digit:
+    add al, '0'
+%%hi_out:
+    mov dx, 0x00E9
+    out dx, al
+    mov al, bl
+    and al, 0x0F
+    cmp al, 9
+    jbe %%lo_digit
+    add al, 'A' - 10
+    jmp %%lo_out
+%%lo_digit:
+    add al, '0'
+%%lo_out:
+    out dx, al
+    pop dx
+    pop bx
+    pop ax
+%endmacro
+
 %ifndef KERNEL_LBA
 %define KERNEL_LBA 15
 %endif
@@ -200,6 +232,8 @@ collect_bios_edd:
     cmp word [edd_params], 0x001A
     jb .done
     DEBUG_CHAR 'h'
+    mov al, [edd_params]
+    DEBUG_HEX al
     mov ax, [edd_params + 24]
     cmp ax, 512
     jb .done
@@ -209,9 +243,11 @@ collect_bios_edd:
     dec dx
     test ax, dx
     jnz .done
+    DEBUG_CHAR 'v'
     mov eax, [edd_params + 16]
     or eax, [edd_params + 20]
     jz .done
+    DEBUG_CHAR 'n'
     mov byte [edd_valid], 1
     cmp byte [edd_version], 0x30
     jb .done
@@ -219,6 +255,7 @@ collect_bios_edd:
     jz .done
     cmp word [edd_params], 0x0042
     jb .done
+    DEBUG_CHAR 's'
     DEBUG_CHAR 'c'
     call validate_edd30_path
     cmp byte [edd_path_valid], 1
