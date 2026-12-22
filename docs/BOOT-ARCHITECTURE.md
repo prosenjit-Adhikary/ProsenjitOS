@@ -1441,3 +1441,12 @@ Still outside this PR's implemented scope: a GRUB Multiboot2-to-v1 adapter, a na
 - Native BIOS Stage-2 probes INT 13h AH=41h and AH=48h and publishes a typed locator only after bounded length/capacity/sector-size checks. The kernel validates a present payload with `pros_boot_v1_decode_bios_edd_locator()` and emits an explicit diagnostic. Absence is accepted. The BIOS drive number, EDD version/features, sector size, and capacity remain untrusted firmware-local hints only.
 - **Not implemented:** matching this hint to an independently enumerated kernel block-device instance, ATA/AHCI/NVMe controller discovery, USB topology/serial identity, UEFI device-path production, native root selection, or root publication. No boot-device or root authorization decision may be based on this payload.
 - Exact-head Native BIOS QEMU must prove the real Stage-2 producer and kernel consumer path. The native ProsenjitFS persistence markers remain independently mandatory; this EDD record is not filesystem/root proof.
+
+
+### BIOS EDD 3.0 path-hint producer — implementation slice (2026-12-22)
+
+- Native BIOS Stage-2 requests the full 0x42-byte INT 13h AH=48h result only when AH=41h reports EDD 3.0 or later and advertises path-information capability bit 2.
+- The 36-byte EDD path block is copied into the separate 60-byte EDP3 Boot Protocol record only after Stage-2 validates the signature, exact path length, reserved bytes, checksum, canonical fixed-width labels, PCI B/D/F bounds, and supported ATA/ATAPI/SCSI path fields.
+- Other host/interface variants, malformed path data, checksum failures, or short AH=48h responses fall back to the 32-byte BED1 prefix when its capacity and sector-size fields remain valid. If the base prefix is invalid, no locator is published; boot continues.
+- The kernel independently validates a present EDP3 payload. EDP3 and BED1 are firmware-local hints only; neither is a block-device identity or root authorization.
+- **Not implemented:** firmware-emulation coverage for every unsupported/carry/malformed fallback branch, PCI IDE/AHCI/NVMe transport enumeration, unique firmware-locator-to-block-device matching, UEFI device-path production, native-root selection, or root publication. Native BIOS QEMU validation is required on the exact producer head, and the native ProsenjitFS persistence markers remain mandatory.
