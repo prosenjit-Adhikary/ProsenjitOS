@@ -1,3 +1,13 @@
+## 2026-12-22 — PR #828 exact-head verification and PR #827 overlap consolidation
+
+- Exact code head `6dc226dcf8de42629322150659d976c405aa6816` passed Build/Boot [run #16705](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51068909515) and Security Architecture [run #16191](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51068909558).
+- Build/Boot passed exact-head checkout verification, dependency/toolchain checks, architecture/docs checks, CI path mapping, QEMU timeout policy, desktop/DML tests, Security Control Center service, timer IRQ invariants, kernel build, ProsenjitFS block-init diagnostics, exFAT formatter verification, ISO QEMU and native BIOS QEMU.
+- Both ISO and native BIOS serial gates require `PCI configuration/BAR fault-injection self-test passed`. Native BIOS log has 4 runtime PCI success markers, 4 ProsenjitFS format/mount/allocation/journal/recovery markers, 2 ATA PIO real-disk block-path markers, and 2 ATA PIO -> MBR -> ProsenjitFS persistent-mount markers. No PCI self-test failure marker appeared.
+- PR #827 overlap audit: PR #827 changes only `kernel/pci.c::pci_get_bar()`, adding attempted-write rollback and zeroing the caller-visible BAR output on failed queries. PR #828's single existing `pci_get_bar()` implementation now carries both behaviors. Its self-test seeds stale BAR output and proves a quarantined failed query clears every field. PR #828 adds quarantine, deterministic 32/64-bit fault injection, readback-mismatch coverage, post-quarantine access denial and xHCI one-snapshot mapping. Do not merge PR #827 and PR #828 independently; both remain Draft/open pending an explicit consolidation/review decision.
+- No ProsenjitFS, ATA PIO, MBR, partition, journal or recovery implementation/test source was changed.
+- The current code still uses one explicit destructive BAR sizing transaction in `pci_get_bar()`. Rollback is independently readback-verified and uncertain restoration quarantines the BDF, but trusted non-destructive firmware/boot resource sizing or an explicit device-quiescence contract remains unresolved. No physical xHCI hardware validation is claimed.
+- PR #828 remains Draft and unmerged. The only subsequent commit will be this documentation-only record; exact-head CI for the documentation head remains required.
+
 ## 2026-12-22 — Exact-head PCI BAR fault-injection verification
 
 - Exact code head `bd8670200822ae56199844461b374fd7432cffe6` passed Build/Boot run [#16703](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51067437116) and Security Architecture run [#16189](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51067437101).
