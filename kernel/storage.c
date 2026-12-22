@@ -2,6 +2,7 @@
 #include "vfs_provider.h"
 #include "ata_pio.h"
 #include "abi/boot.h"
+#include "boot_protocol.h"
 
 
 static int storage_fixed_ascii_eq(const uint8_t *field, uint32_t width,
@@ -24,11 +25,11 @@ static int storage_fixed_ascii_eq(const uint8_t *field, uint32_t width,
 
 int pros_storage_resolve_edd_path(
     const struct pros_boot_v1_bios_edd_path_locator *locator,
-    const struct pros_ata_pio *ata_devices, uint32_t ata_count,
+    struct pros_ata_pio *ata_devices, uint32_t ata_count,
     struct pros_block_device **selected)
 {
     const struct pros_boot_v1_bios_edd_path_locator *validated = 0;
-    const struct pros_ata_pio *candidate = 0;
+    struct pros_ata_pio *candidate = 0;
     uint32_t matches = 0u;
 
     if (!locator || !selected || (!ata_devices && ata_count != 0u))
@@ -72,7 +73,7 @@ int pros_storage_resolve_edd_path(
         !candidate->block.read)
         return PROS_STORAGE_EIDENTITY;
 
-    *selected = (struct pros_block_device *)&candidate->block;
+    *selected = &candidate->block;
     return PROS_STORAGE_OK;
 }
 
