@@ -389,6 +389,66 @@ static void paging_unmap_page_impl(uint64_t virtual_address) {
  * PML4[448] is reserved, and no caller may remove or repurpose this mapping.
  * APs must remain offline until the mapping has been inherited by new roots.
  */
+/*
+ * PML4[448] is empty before the alias installer starts, so every table below
+ * this entry belongs exclusively to that installation attempt. After leaf
+ * rollback, verify the complete subtree is empty before returning its table
+ * pages to the PMM. Never free a partially populated or unexpected hierarchy.
+ */
+static int paging_cpu_local_alias_reclaim_empty_hierarchy(void)
+{
+    uint64_t pml4e =
+        kernel_pml4[PROS_CPU_LOCAL_ALIAS_PML4_INDEX];
+    if (!(pml4e & PROSENJIT_PAGE_PRESENT))
+        return 0;
+    if (pml4e & LARGE_PAGE_FLAG)
+        return -1;
+
+    uint64_t *pdpt = (uint64_t *)(pml4e & PAGE_MASK);
+    for (uint32_t i = 0u; i < ENTRIES; ++i) {
+        uint64_t pdpte = pdpt[i];
+        if (!(pdpte & PROSENJIT_PAGE_PRESENT))
+            continue;
+        if (pdpte & LARGE_PAGE_FLAG)
+            return -1;
+        uint64_t *pd = (uint64_t *)(pdpte & PAGE_MASK);
+        for (uint32_t j = 0u; j < ENTRIES; ++j) {
+            uint64_t pde = pd[j];
+            if (!(pde & PROSENJIT_PAGE_PRESENT))
+                continue;
+            if (pde & LARGE_PAGE_FLAG)
+                return -1;
+            uint64_t *pt = (uint64_t *)(pde & PAGE_MASK);
+            for (uint32_t k = 0u; k < ENTRIES; ++k) {
+                if (pt[k] & PROSENJIT_PAGE_PRESENT)
+                    return -1;
+            }
+        }
+    }
+
+    /* The validation pass proved that no live leaf remains in this subtree. */
+    for (uint32_t i = 0u; i < ENTRIES; ++i) {
+        uint64_t pdpte = pdpt[i];
+        if (!(pdpte & PROSENJIT_PAGE_PRESENT))
+            continue;
+        uint64_t *pd = (uint64_t *)(pdpte & PAGE_MASK);
+        for (uint32_t j = 0u; j < ENTRIES; ++j) {
+            uint64_t pde = pd[j];
+            if (!(pde & PROSENJIT_PAGE_PRESENT))
+                continue;
+            uint64_t *pt = (uint64_t *)(pde & PAGE_MASK);
+            physical_page_free((uint64_t)(uintptr_t)pt);
+            pd[j] = 0u;
+        }
+        physical_page_free((uint64_t)(uintptr_t)pd);
+        pdpt[i] = 0u;
+    }
+
+    physical_page_free((uint64_t)(uintptr_t)pdpt);
+    kernel_pml4[PROS_CPU_LOCAL_ALIAS_PML4_INDEX] = 0u;
+    return 0;
+}
+
 int paging_map_cpu_local_alias(uint64_t physical_page_base,
                                uint64_t page_count,
                                uint64_t object_offset,
@@ -483,9 +543,12 @@ int paging_map_cpu_local_alias(uint64_t physical_page_base,
                 virtual_page_base + mapped * PROSENJIT_PAGE_SIZE, 1);
         }
         /*
-         * Empty page-table pages may remain after rollback. They are safe
-         * supervisor-only reservations; never free shared tables here.
+         * PML4[448] was empty before this locked installation attempt, so its
+         * subtree is exclusively owned here. Reclaim it only after proving
+         * that every leaf is absent; otherwise preserve the hierarchy.
          */
+        if (paging_cpu_local_alias_reclaim_empty_hierarchy() != 0)
+            rc = -4;
         pros_ticket_lock_release(&paging_lock, irq);
         return rc;
     }
