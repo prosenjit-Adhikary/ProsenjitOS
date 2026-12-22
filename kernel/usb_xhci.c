@@ -317,13 +317,14 @@ int pros_xhci_probe(const struct pros_pci_device *device,
     if (rc != PROS_PCI_OK)
         return PROS_USB_XHCI_EIO;
 
+    /* Size BAR0 once; mapping must consume this same validated snapshot. */
     rc = pci_get_bar(device, 0u, &bar);
     if (rc != PROS_PCI_OK || bar.is_io || bar.base == 0u ||
         bar.size < 0x20u || bar.size > (16u * 1024u * 1024u) ||
         bar.base > UINT64_MAX - bar.size)
         return PROS_USB_XHCI_EBOUNDS;
 
-    rc = pci_map_mmio_bar(device, 0u, &controller->bar);
+    rc = pci_map_mmio_bar_resource(device, &bar, &controller->bar);
     if (rc != PROS_PCI_OK)
         return PROS_USB_XHCI_EIO;
     rc = pros_xhci_parse_capabilities(
