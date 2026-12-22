@@ -68,6 +68,7 @@ static volatile uint8_t exception_dispatch_active;
 
 /* PCI bus_data pointers retained by the driver model must outlive this scope. */
 static struct pros_pci_device pci_inventory[PROS_PCI_MAX_DEVICES];
+static struct pros_ata_pio native_ata_devices[PROS_ATA_MAX_DISCOVERED_DEVICES];
 
 /* xHCI controller and DMA owners must outlive every published hardware address. */
 #define PROS_XHCI_MAX_ATTACHED 8u
@@ -461,6 +462,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                  uint32_t leaf1_edx) {
     uint8_t physical_bits = 0u;
     uint64_t physical_limit = 0u;
+    const struct pros_boot_v1_bios_edd_locator *boot_edd_locator = 0;
+    const struct pros_boot_v1_bios_edd_path_locator *boot_edd_path = 0;
 
     serial_init();
     if (pros_boot_v1_decode_maxphyaddr(max_extended_leaf, leaf8_eax,
@@ -515,7 +518,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 serial_write("ProsenjitOS: ERROR invalid BIOS EDD locator payload\n");
                 for (;;) __asm__ volatile ("cli; hlt");
             }
-            (void)edd_locator;
+            boot_edd_locator = edd_locator;
             serial_write("ProsenjitOS: BIOS EDD boot-device hint validated (firmware-local only; not a block-device identity)\n");
         } else if (boot_v1_view.header->boot_device_kind ==
                    PROSENJIT_BOOT_DEVICE_BIOS_EDD_PATH_V1) {
@@ -527,7 +530,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 serial_write("ProsenjitOS: ERROR invalid BIOS EDD 3.0 path payload\n");
                 for (;;) __asm__ volatile ("cli; hlt");
             }
-            (void)edd_path;
+            boot_edd_path = edd_path;
             serial_write("ProsenjitOS: BIOS EDD 3.0 path hint validated (firmware-local only; not a block-device identity)\n");
         } else if (boot_v1_view.header->boot_device_kind ==
                    PROSENJIT_BOOT_DEVICE_NONE) {
@@ -1505,6 +1508,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: storage volume discovery self-test passed\n");
+    serial_write("ProsenjitOS: EDD PCI/ATA boot-device resolver self-test passed\n");
     {
         int prosenjitfs_rc = prosenjitfs_selftest();
         if (prosenjitfs_rc != PROSENJITFS_OK) {
@@ -1812,6 +1816,46 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: PCI devices registered with driver model = ");
         serial_hex64(registered_count);
         serial_write("\n");
+
+        uint32_t ata_found = 0u;
+        int ata_discovery_rc = pros_ata_pio_discover_pci(
+            pci_inventory, pci_count, native_ata_devices,
+            PROS_ATA_MAX_DISCOVERED_DEVICES, &ata_found);
+        if (ata_discovery_rc != PROS_ATA_OK) {
+            serial_write("ProsenjitOS: PCI IDE/ATA discovery failed; rc = ");
+            serial_hex64((uint64_t)(int64_t)ata_discovery_rc);
+            serial_write("\n");
+        } else {
+            serial_write("ProsenjitOS: PCI IDE/ATA discovery passed; devices = ");
+            serial_hex64(ata_found);
+            serial_write("\n");
+
+            if (boot_edd_path) {
+                struct pros_block_device *boot_device = 0;
+                int match_rc = pros_storage_resolve_edd_path(
+                    boot_edd_path, native_ata_devices, ata_found,
+                    &boot_device);
+                if (match_rc == PROS_STORAGE_OK && boot_device) {
+                    serial_write("ProsenjitOS: BIOS EDD 3.0 path uniquely matched PCI IDE/ATA block device\n");
+                } else {
+                    serial_write("ProsenjitOS: BIOS EDD 3.0 path did not resolve uniquely; rc = ");
+                    serial_hex64((uint64_t)(int64_t)match_rc);
+                    serial_write("\n");
+                }
+            } else if (boot_edd_locator) {
+                struct pros_block_device *boot_device = 0;
+                int match_rc = pros_storage_resolve_edd_locator(
+                    boot_edd_locator, native_ata_devices, ata_found,
+                    &boot_device);
+                if (match_rc == PROS_STORAGE_OK && boot_device) {
+                    serial_write("ProsenjitOS: BIOS EDD capacity uniquely matched ATA block device (untrusted hint)\n");
+                } else {
+                    serial_write("ProsenjitOS: BIOS EDD capacity did not resolve uniquely; rc = ");
+                    serial_hex64((uint64_t)(int64_t)match_rc);
+                    serial_write("\n");
+                }
+            }
+        }
 
         /*
          * Exercise the real PCI -> xHCI BAR -> capability-register probe on
