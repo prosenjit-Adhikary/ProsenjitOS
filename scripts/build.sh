@@ -203,8 +203,6 @@ if blob[44:48] != bytes(4):
 acpi = struct.unpack_from("<HHIII", blob, 48)
 if acpi != (1, 1, 16, 14, 15):
     raise SystemExit("Multiboot2 header must optionally request ACPI RSDP tags 14 and 15")
-if blob[68:72] != bytes(4):
-    raise SystemExit("Multiboot2 ACPI-request alignment padding must be zero")
 end_type, end_flags, end_size = struct.unpack_from("<HHI", blob, 64)
 if (end_type, end_flags, end_size) != (0, 0, 8):
     raise SystemExit("Multiboot2 end tag is missing or malformed")
