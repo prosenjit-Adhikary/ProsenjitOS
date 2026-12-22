@@ -43,6 +43,17 @@ ORG 0x8000
     pop ax
 %endmacro
 
+%ifndef EDD_TEST_CASE
+%define EDD_TEST_CASE 0
+%endif
+%macro BIOS_INT13 0
+%ifdef EDD_TEST_HARNESS
+    call mock_int13
+%else
+    int 0x13
+%endif
+%endmacro
+
 %ifndef KERNEL_LBA
 %define KERNEL_LBA 15
 %endif
@@ -74,6 +85,184 @@ ORG 0x8000
 %define KERNEL_LOAD 0x100000
 %define STAGE2_MAX_SECTORS 24
 
+%ifdef EDD_TEST_HARNESS
+start:
+    cli
+    xor ax, ax
+    mov ds, ax
+    mov es, ax
+    mov ss, ax
+    mov sp, 0x7C00
+    mov byte [boot_drive], 0x80
+    call collect_bios_edd
+    mov word [E820_BUFFER], 1
+    mov dword [E820_BUFFER + 4], 0
+    mov dword [E820_BUFFER + 8], 0
+    mov dword [E820_BUFFER + 12], 0x00200000
+    mov dword [E820_BUFFER + 16], 0
+    mov dword [E820_BUFFER + 20], 1
+    mov dword [E820_BUFFER + 24], 1
+    call build_boot_v1_info
+    jc test_fail
+%if EDD_TEST_CASE = 0
+    cmp dword [BOOT_V1_BUFFER + 92], BOOT_V1_DEVICE_OFFSET
+    jne test_fail
+    cmp dword [BOOT_V1_BUFFER + 96], 60
+    jne test_fail
+    cmp dword [BOOT_V1_BUFFER + 100], 3
+    jne test_fail
+    cmp dword [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET], 0x33504445
+    jne test_fail
+    cld
+    mov si, edd_params + 30
+    mov di, BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 24
+    mov cx, 36
+    repe cmpsb
+    jne test_fail
+%elif EDD_TEST_CASE = 4 || EDD_TEST_CASE = 5 || EDD_TEST_CASE = 8 || EDD_TEST_CASE = 9 || EDD_TEST_CASE = 10 || EDD_TEST_CASE = 11 || EDD_TEST_CASE = 12 || EDD_TEST_CASE = 13
+    cmp dword [BOOT_V1_BUFFER + 92], 0
+    jne test_fail
+    cmp dword [BOOT_V1_BUFFER + 96], 0
+    jne test_fail
+    cmp dword [BOOT_V1_BUFFER + 100], 0
+    jne test_fail
+%else
+    cmp dword [BOOT_V1_BUFFER + 92], BOOT_V1_DEVICE_OFFSET
+    jne test_fail
+    cmp dword [BOOT_V1_BUFFER + 96], 32
+    jne test_fail
+    cmp dword [BOOT_V1_BUFFER + 100], 2
+    jne test_fail
+    cmp dword [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET], 0x31444542
+    jne test_fail
+%if EDD_TEST_CASE = 14
+    cmp byte [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 9], 0x21
+    jne test_fail
+%endif
+%endif
+    mov si, test_pass_message
+    call test_print
+    jmp test_halt
+test_fail:
+    mov si, test_fail_message
+    call test_print
+    jmp test_halt
+test_print:
+    lodsb
+    test al, al
+    jz .done
+    mov dx, 0x00E9
+    out dx, al
+    jmp test_print
+.done:
+    ret
+test_halt:
+    ; QEMU isa-debug-exit ends each successful fixture immediately. The
+    ; fallback HLT loop keeps the harness safe on machines without the device.
+    mov dx, 0x00F4
+    mov al, 0x10
+    out dx, al
+    cli
+    hlt
+    jmp test_halt
+test_pass_message db 'EDD_FIXTURE_PASS', 0
+test_fail_message db 'EDD_FIXTURE_FAIL', 0
+
+; Deterministic firmware INT 13h model; production EDD parser/validator and
+; Boot Protocol publisher above remain the actual Stage-2 assembly routines.
+mock_int13:
+    cmp ah, 0x41
+    je .edd_check
+    cmp ah, 0x48
+    je .edd_params
+    stc
+    ret
+.edd_check:
+%if EDD_TEST_CASE = 8
+    stc
+    ret
+%else
+    mov bx, 0xAA55
+%if EDD_TEST_CASE = 9
+    mov bx, 0x1234
+%endif
+%if EDD_TEST_CASE = 6
+    mov cx, 0x0001
+%elif EDD_TEST_CASE = 10
+    mov cx, 0x0000
+%else
+    mov cx, 0x0005
+%endif
+%if EDD_TEST_CASE = 5
+    mov ah, 0x20
+%elif EDD_TEST_CASE = 14
+    mov ah, 0x21
+%else
+    mov ah, 0x30
+%endif
+    clc
+    ret
+%endif
+.edd_params:
+%if EDD_TEST_CASE = 4
+    stc
+    ret
+%else
+%if EDD_TEST_CASE = 1 || EDD_TEST_CASE = 6 || EDD_TEST_CASE = 14
+    mov word [si], 0x001E
+%elif EDD_TEST_CASE = 11
+    mov word [si], 0x0019
+%else
+    mov word [si], 0x0042
+%endif
+    mov dword [si + 16], 0x00010000
+    mov dword [si + 20], 0
+    mov word [si + 24], 512
+%if EDD_TEST_CASE = 12
+    mov dword [si + 16], 0
+%endif
+%if EDD_TEST_CASE = 13
+    mov word [si + 24], 768
+%endif
+    mov word [si + 30], 0xBEDD
+    mov byte [si + 32], 0x24
+    mov word [si + 33], 0
+    mov byte [si + 35], 0
+    mov dword [si + 36], 0x00494350
+    mov dword [si + 40], 0x00415441
+    mov dword [si + 44], 0
+    mov byte [si + 48], 0
+    mov byte [si + 49], 2
+    mov byte [si + 50], 1
+    mov dword [si + 51], 0
+    mov dword [si + 55], 0
+    mov byte [si + 59], 0
+    mov dword [si + 60], 0
+    mov byte [si + 64], 0
+%if EDD_TEST_CASE = 3
+    mov byte [si + 49], 32
+%endif
+%if EDD_TEST_CASE = 7
+    mov word [si + 30], 0x1234
+%endif
+    push si
+    add si, 30
+    mov cx, 35
+    xor al, al
+.checksum:
+    add al, [si]
+    inc si
+    loop .checksum
+    neg al
+    mov [si], al
+    pop si
+%if EDD_TEST_CASE = 2
+    inc byte [si + 65]
+%endif
+    clc
+    ret
+%endif
+%else
 start:
     DEBUG_CHAR 'A'
     cli
@@ -120,6 +309,8 @@ start:
     or eax, 1
     mov cr0, eax
     jmp gdt32.code:protected_entry
+
+%endif
 
 collect_e820:
     xor ebx, ebx
@@ -188,7 +379,7 @@ collect_bios_edd:
     mov dl, [boot_drive]
     mov bx, 0x55AA
     mov ah, 0x41
-    int 0x13
+    BIOS_INT13
     jc .done
     cmp bx, 0xAA55
     jne .done
@@ -223,7 +414,7 @@ collect_bios_edd:
     mov dl, [boot_drive]
     mov si, edd_params
     mov ah, 0x48
-    int 0x13
+    BIOS_INT13
     jc .done
     push ax
     xor ax, ax
