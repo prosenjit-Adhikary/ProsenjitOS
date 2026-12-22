@@ -156,14 +156,14 @@ collect_bios_edd:
     jz .done
 
     ; Preserve the returned EDD revision/features while normalizing DS after
-    ; the firmware call. EDD 1.1 (0x11) is the minimum supported contract.
+    ; the firmware call. EDD 1.1 (0x21) is the minimum supported contract.
     push ax
     push cx
     xor ax, ax
     mov ds, ax
     pop cx
     pop ax
-    cmp ah, 0x11
+    cmp ah, 0x21
     jb .done
     mov [edd_version], ah
     mov [edd_features], cx
