@@ -738,7 +738,7 @@ void user_mode_test_complete(void) {
     serial_hex64((uint64_t)(uintptr_t)cpl3_spawn_child_thread);
     serial_write(" parent=");
     serial_hex64((uint64_t)(uintptr_t)cpl3_spawn_parent);
-    serial_write("\\n");
+    serial_write("\n");
 
     for (uint32_t attempt = 0u; attempt < 64u; ++attempt) {
         uint32_t observed_child_state;
@@ -749,7 +749,7 @@ void user_mode_test_complete(void) {
         observed_child_state = process_state(cpl3_spawn_child);
         serial_write("ProsenjitOS: DML handoff observed child state=");
         serial_hex64((uint64_t)observed_child_state);
-        serial_write("\\n");
+        serial_write("\n");
         if (observed_child_state == PROS_PROCESS_ZOMBIE)
             break;
         before_thread = thread_current();
