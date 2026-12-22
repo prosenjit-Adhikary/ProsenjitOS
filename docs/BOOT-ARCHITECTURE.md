@@ -1435,7 +1435,7 @@ Still outside this PR's implemented scope: a GRUB Multiboot2-to-v1 adapter, a na
 
 ### Native BIOS EDD locator producer — implementation slice (2026-12-22)
 
-- Native BIOS Stage-2 now probes INT 13h AH=41h and, only when the EDD extension signature/capability is valid and the reported revision is at least EDD 1.1, requests the bounded AH=48h drive-parameter prefix.
+- Native BIOS Stage-2 now probes INT 13h AH=41h and, only when the EDD extension signature/capability is valid and the reported revision is at least EDD 1.1 (version code 0x21), requests the bounded AH=48h drive-parameter prefix.
 - The producer consumes only the documented 64-bit total-sector count and bytes-per-sector fields, requiring a nonzero capacity and a power-of-two sector size in the supported 512–4096-byte range. Unsupported, failed, short, or malformed responses leave the optional locator absent and do not prevent boot.
 - The Boot Protocol v1 fixed allocation is now 976 bytes. The 32-byte BIOS EDD record is placed at offset 944, after the maximum 34-entry memory-map reservation, so it cannot overlap the map. The complete 976-byte handoff remains reserved in the producer's E820-derived map whether or not EDD data is available.
 - Native BIOS Stage-2 probes INT 13h AH=41h and AH=48h and publishes a typed locator only after bounded length/capacity/sector-size checks. The kernel validates a present payload with `pros_boot_v1_decode_bios_edd_locator()` and emits an explicit diagnostic. Absence is accepted. The BIOS drive number, EDD version/features, sector size, and capacity remain untrusted firmware-local hints only.
