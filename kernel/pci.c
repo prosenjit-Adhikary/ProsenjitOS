@@ -396,13 +396,18 @@ int pci_get_bar(const struct pros_pci_device *device, uint8_t bar_index,
     uint32_t verify_word = 0u;
     uint16_t command = 0u;
     uint8_t offset, is_64bit = 0u, command_disabled = 0u;
-    uint8_t low_written = 0u, high_written = 0u;
+    uint8_t low_write_attempted = 0u, high_write_attempted = 0u;
     uint8_t low_saved = 0u, high_saved = 0u;
     uint64_t flags;
     int rc, restore_rc = PROS_PCI_OK;
 
     if (!bar || bar_index >= 6u)
         return PROS_PCI_EINVAL;
+    bar->base = 0u;
+    bar->size = 0u;
+    bar->is_io = 0u;
+    bar->is_64bit = 0u;
+    bar->prefetchable = 0u;
     rc = pci_validate_device(device);
     if (rc != PROS_PCI_OK)
         return rc;
@@ -464,13 +469,17 @@ int pci_get_bar(const struct pros_pci_device *device, uint8_t bar_index,
         goto out;
     }
     command = (uint16_t)command_word;
+    /*
+     * A failed config write may still have reached the device. Treat every
+     * attempted destructive write as requiring restoration and readback.
+     */
+    command_disabled = 1u;
     if (pci_config_write32_raw(device->bus, device->slot, device->function,
             0x04u, (uint32_t)(command & (uint16_t)~(PCI_COMMAND_IO |
                          PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER))) != PROS_PCI_OK) {
         rc = PROS_PCI_EIO;
-        goto out;
+        goto restore;
     }
-    command_disabled = 1u;
     if (pci_config_read32_raw(device->bus, device->slot, device->function,
                               0x04u, &verify_word) != PROS_PCI_OK ||
         ((uint16_t)verify_word & (PCI_COMMAND_IO | PCI_COMMAND_MEMORY |
@@ -479,19 +488,19 @@ int pci_get_bar(const struct pros_pci_device *device, uint8_t bar_index,
         goto restore;
     }
 
+    low_write_attempted = 1u;
     if (pci_config_write32_raw(device->bus, device->slot, device->function,
                                offset, 0xFFFFFFFFu) != PROS_PCI_OK) {
         rc = PROS_PCI_EIO;
         goto restore;
     }
-    low_written = 1u;
     if (is_64bit) {
+        high_write_attempted = 1u;
         if (pci_config_write32_raw(device->bus, device->slot, device->function,
                 (uint8_t)(offset + 4u), 0xFFFFFFFFu) != PROS_PCI_OK) {
             rc = PROS_PCI_EIO;
             goto restore;
         }
-        high_written = 1u;
     }
     if (pci_config_read32_raw(device->bus, device->slot, device->function,
                               offset, &mask_low) != PROS_PCI_OK) {
@@ -507,14 +516,14 @@ int pci_get_bar(const struct pros_pci_device *device, uint8_t bar_index,
 
 restore:
     /* Restore upper before lower for a 64-bit BAR, then restore command. */
-    if (high_written) {
+    if (high_write_attempted) {
         if (pci_config_write32_raw(device->bus, device->slot, device->function,
                 (uint8_t)(offset + 4u), original_high) != PROS_PCI_OK)
             restore_rc = PROS_PCI_EIO;
         else
             high_saved = 1u;
     }
-    if (low_written) {
+    if (low_write_attempted) {
         if (pci_config_write32_raw(device->bus, device->slot, device->function,
                 offset, original_low) != PROS_PCI_OK)
             restore_rc = PROS_PCI_EIO;
@@ -531,12 +540,12 @@ restore:
             restore_rc = PROS_PCI_EIO;
         }
     }
-    if (low_written &&
+    if (low_write_attempted &&
         (pci_config_read32_raw(device->bus, device->slot, device->function,
                                offset, &verify_word) != PROS_PCI_OK ||
          verify_word != original_low))
         restore_rc = PROS_PCI_EIO;
-    if (high_written &&
+    if (high_write_attempted &&
         (pci_config_read32_raw(device->bus, device->slot, device->function,
                 (uint8_t)(offset + 4u), &verify_word) != PROS_PCI_OK ||
          verify_word != original_high))
