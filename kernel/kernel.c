@@ -749,7 +749,7 @@ void user_mode_test_complete(void) {
         serial_hex64((uint64_t)(uintptr_t)before_thread);
         serial_write(" runnable=");
         serial_hex64((uint64_t)thread_has_runnable());
-        serial_write("\\n");
+        serial_write("\n");
         if (!thread_has_runnable()) {
             serial_write("ProsenjitOS: DML handoff stopped: run queue empty\\n");
             break;
@@ -765,7 +765,7 @@ void user_mode_test_complete(void) {
         serial_hex64(process_current() ? process_current()->pid : 0u);
         serial_write(" current_thread=");
         serial_hex64((uint64_t)(uintptr_t)thread_current());
-        serial_write("\\n");
+        serial_write("\n");
         if (schedule_rc != 0)
             break;
     }
@@ -2167,7 +2167,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         if (ipc_test_rc != 0) {
             serial_write("ProsenjitOS: ERROR IPC channel owner-lifecycle self-test failed rc=");
             serial_hex64((uint64_t)(int64_t)ipc_test_rc);
-            serial_write("\\n");
+            serial_write("\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
     }
