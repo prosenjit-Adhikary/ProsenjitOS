@@ -1457,3 +1457,30 @@ Still outside this PR's implemented scope: a GRUB Multiboot2-to-v1 adapter, a na
 
 
 **UEFI bootloader boundary:** UEFI firmware may read the FAT-formatted EFI System Partition (ESP) before the kernel is loaded. That firmware/bootloader read is not a kernel root mount and does not register or require the kernel FAT32/exFAT provider. The native-only rule applies to the kernel's root filesystem after handoff; the ESP remains a boot transport only.
+
+
+## Boot-device identity and native root handoff contract — 2026-12-22 (Issue #806)
+
+The kernel root policy is ProsenjitFS-only, but the current kernel does not yet implement generic root discovery/publication. The boot protocol's module-array validation is not an initramfs mount implementation, and the current fixed ATA persistence-test partition is not a boot-device selector.
+
+### Handoff responsibilities
+
+- The loader must identify the device from which the kernel was booted using an explicit, versioned boot-protocol field or another audited trusted handoff. Do not infer the boot device from the first enumerated ATA device.
+- If the loader supplies an initramfs/module, the kernel must validate the module type, payload range, integrity/authenticity metadata as defined by the protocol, lifetime/reservation, and supported filesystem/archive format before consuming it. Until that consumer exists, the module descriptor is informational only and cannot be treated as the mounted root.
+- The loader may read the FAT EFI System Partition to load the EFI application/kernel. This pre-handoff boot transport is not the kernel root filesystem and does not authorize kernel FAT provider registration.
+
+### Kernel root selection
+
+- Root discovery must be a distinct path from removable/external storage discovery.
+- Only the validated boot device and explicitly policy-authorized native candidates may be considered. Arbitrary USB/removable devices must not become root merely because they enumerate first or contain a recognizable filesystem.
+- Enumerate MBR/GPT partitions with bounded capacity and checked, partition-relative ranges. Reject malformed, duplicate, overlapping, out-of-device, or overflowed entries.
+- Require exactly one valid ProsenjitFS candidate under the boot policy. A partition type or provider name alone is insufficient; validate the native superblock identity, geometry, and primary/backup consistency.
+- No candidate, ambiguous candidates, corrupt native metadata, or media I/O failure prevents root publication. Never fall back to FAT32, exFAT, NTFS, or another provider.
+- Initialize and validate the complete mount/root vnode before publishing it. Root publication must have explicit reference/lifetime rules and a pinned API; do not publish an unowned global pointer.
+- The initial process and services receive a controlled root view only after publication. Resolve `/init` from that view and use the existing execution admission and ELF validation path before user-mode entry.
+
+### Acceptance boundary
+
+Root support is complete only after negative and positive QEMU tests prove unique native selection, root lookup, lifetime pinning, and fail-closed behavior for missing/ambiguous/corrupt/I/O-failed candidates; tests also prove external USB/FAT activity cannot replace or destabilize the root. Build/Boot and Security Architecture checks must pass on the exact integrated head.
+
+This is a design contract, not a statement that these facilities are already implemented. See [Issue #806](https://github.com/prosenjit-Adhikary/ProsenjitOS/issues/806) and the canonical [Filesystem document](FILESYSTEM.md) for implementation and test requirements.
