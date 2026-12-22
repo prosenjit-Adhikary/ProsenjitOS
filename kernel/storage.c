@@ -326,8 +326,10 @@ int pros_storage_select_native_root(struct pros_block_device *boot_device,
         if (rc != PROS_VFS_OK)
             return PROS_STORAGE_EINVAL;
 
+        /* A valid non-native partition is not a root candidate; keep scanning
+         * because a later partition may contain the unique native filesystem. */
         if (filesystem != PROS_FS_PROSENJIT)
-            return PROS_STORAGE_ENOTSUP;
+            continue;
 
         candidate = partitions[i];
         ++native_count;
