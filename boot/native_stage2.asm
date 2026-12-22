@@ -576,7 +576,7 @@ build_boot_v1_info:
     mov dword [BOOT_V1_BUFFER + 100], 2
     mov dword [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 0], 0x31444542
     mov word [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 4], 32
-.no_edd::
+.no_edd:
     clc
     ret
 .fail:
