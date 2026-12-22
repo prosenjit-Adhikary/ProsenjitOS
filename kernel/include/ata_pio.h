@@ -29,6 +29,8 @@ struct pros_ata_device_identity {
 
 #define PROS_ATA_TRACE_DEPTH 64u
 
+struct pros_pci_device;
+
 struct pros_ata_trace_event {
     uint64_t lba;
     uint32_t count;
