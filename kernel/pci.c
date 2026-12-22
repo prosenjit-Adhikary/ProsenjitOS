@@ -524,9 +524,10 @@ static int pci_test_config_read32(void *context, uint8_t bus, uint8_t slot,
         (offset & 3u) != 0u || offset > 0xFCu)
         return PROS_PCI_EINVAL;
     fail = pci_test_should_fail(model);
-    pci_test_record_operation(model, offset, 0u, 0u);
-    if (fail)
+    if (fail) {
+        pci_test_record_operation(model, offset, 0u, 0u);
         return PROS_PCI_EIO;
+    }
     index = (uint32_t)offset >> 2;
     if (index >= 4u && index < 10u && model->bar_probe[index - 4u])
         *value = model->bar_masks[index - 4u];
