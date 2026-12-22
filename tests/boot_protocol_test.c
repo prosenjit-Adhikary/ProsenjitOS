@@ -441,6 +441,38 @@ int main(void)
         CHECK(pros_boot_v1_validate_rsdp(0, 36u) != 0);
     }
 
+    /* Boot Protocol parser accepts the typed locator only at its exact size. */
+    {
+        struct pros_boot_v1_header *h;
+        struct pros_boot_v1_bios_edd_locator *locator;
+        const struct pros_boot_v1_bios_edd_locator *decoded = 0;
+        make_valid();
+        h = (struct pros_boot_v1_header *)block;
+        h->total_size = 208u;
+        h->boot_device_offset = 176u;
+        h->boot_device_size = sizeof(*locator);
+        h->boot_device_kind = PROSENJIT_BOOT_DEVICE_BIOS_EDD_V1;
+        locator = (struct pros_boot_v1_bios_edd_locator *)(block + 176u);
+        memset(locator, 0, sizeof(*locator));
+        locator->magic = PROSENJIT_BOOT_BIOS_EDD_MAGIC;
+        locator->size = sizeof(*locator);
+        locator->version = 1u;
+        locator->source = PROSENJIT_BOOT_DEVICE_SOURCE_BIOS_EDD;
+        locator->bios_drive = 0x80u;
+        locator->edd_version = 0x30u;
+        locator->bytes_per_sector = 512u;
+        locator->edd_features = 1u;
+        locator->total_sectors = 1024u;
+        CHECK(pros_boot_v1_parse(block, sizeof(block), 0x200000u, &view) == 0);
+        CHECK(view.boot_device != 0);
+        CHECK(pros_boot_v1_decode_bios_edd_locator(view.boot_device,
+                                                   h->boot_device_size,
+                                                   &decoded) == 0);
+        CHECK(decoded->bios_drive == 0x80u);
+        h->boot_device_size--;
+        CHECK(pros_boot_v1_parse(block, sizeof(block), 0x200000u, &view) != 0);
+    }
+
     /* Typed BIOS EDD locator is validated as a firmware-local hint only. */
     {
         struct pros_boot_v1_bios_edd_locator locator;
