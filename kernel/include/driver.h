@@ -86,6 +86,11 @@ struct pros_driver_device {
     const struct pros_driver *driver;
     void *driver_data;
     void *bus_data;
+    /* Exact PCI BDF retained by the bridge; never infer from registry order. */
+    uint8_t pci_bus;
+    uint8_t pci_slot;
+    uint8_t pci_function;
+    uint8_t pci_identity_valid;
 };
 
 enum pros_driver_capability {
