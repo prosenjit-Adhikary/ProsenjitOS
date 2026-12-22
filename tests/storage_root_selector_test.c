@@ -177,9 +177,9 @@ int main(void)
     disk.sectors[516u] = '2';
     if (pros_storage_select_native_root(&device, &selected) !=
             PROS_STORAGE_ENOTSUP ||
-        selected.first_lba != 0xA5A5u ||
-        selected.sector_count != 0x5A5Au)
-        return 7;
+        selected.first_lba != 513u ||
+        selected.sector_count != 512u)
+        return 70;
 
     root_test_mark_native(&disk, 1u);
     if (pros_storage_select_native_root(&device, &selected) !=
