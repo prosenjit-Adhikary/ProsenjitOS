@@ -4419,7 +4419,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_hex64(thread_reference_count(&init_thread));
         serial_write("; expected-refs=");
         serial_hex64(early_wake_refs);
-        serial_write("\\\\n");
+        serial_write("\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
