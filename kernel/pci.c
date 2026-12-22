@@ -1094,6 +1094,11 @@ out:
     pci_config_unlock(flags);
     return rc;
 }
+int pci_enable_io_space(const struct pros_pci_device *device)
+{
+    return pci_update_command_bits(device, PCI_COMMAND_IO, 0u);
+}
+
 int pci_enable_memory_space(const struct pros_pci_device *device)
 {
     return pci_update_command_bits(device, PCI_COMMAND_MEMORY, 0u);
