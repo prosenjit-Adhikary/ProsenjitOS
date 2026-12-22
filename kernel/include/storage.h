@@ -11,6 +11,8 @@
 #define PROS_STORAGE_EIO      -2
 #define PROS_STORAGE_EOVERFLOW -3
 #define PROS_STORAGE_ENOTSUP -4
+#define PROS_STORAGE_EAMBIGUOUS -5
+#define PROS_STORAGE_ECORRUPT -6
 
 #define PROS_STORAGE_MAX_VOLUMES 8u
 
@@ -32,6 +34,15 @@ int pros_storage_discover(struct pros_block_device *device,
                           struct pros_storage_volume *volumes,
                           uint32_t capacity,
                           uint32_t *count);
+
+/*
+ * Select exactly one ProsenjitFS partition on an already authenticated boot
+ * device. The caller must establish device identity; this function does not
+ * enumerate devices or inspect compatibility providers. Output is unchanged
+ * unless exactly one native candidate is found.
+ */
+int pros_storage_select_native_root(struct pros_block_device *boot_device,
+                                    struct pros_partition *selected);
 
 int pros_storage_mount_volume(struct pros_storage_volume *,
                               struct pros_vfs_mount *, uint8_t read_only);

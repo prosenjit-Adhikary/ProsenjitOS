@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <string.h>
 
-#define PFS_MIN_BLOCKS 256u
+#define PFS_MIN_BLOCKS PROSENJITFS_MIN_BLOCKS
 #define PFS_MIN_JOURNAL 16u
 #define PFS_MAX_JOURNAL 64u
 #define PFS_MAX_INODES 1024u
@@ -568,6 +568,20 @@ static int pfs_bitmap_region_build(uint8_t *bitmap, uint32_t bytes,
     return PROSENJITFS_OK;
 }
 
+static int pfs_superblock_magic_present(const uint8_t *block)
+{
+    static const uint8_t magic[8] = {
+        'P', 'J', 'S', 'F', 'S', '0', '1', 0u
+    };
+
+    if (!block)
+        return 0;
+    for (uint32_t i = 0u; i < sizeof(magic); ++i)
+        if (block[i] != magic[i])
+            return 0;
+    return 1;
+}
+
 int prosenjitfs_probe(struct pros_block_device *device)
 {
     uint8_t *block;
@@ -575,6 +589,8 @@ int prosenjitfs_probe(struct pros_block_device *device)
     struct pros_prosenjitfs_superblock backup;
     int primary_ok;
     int backup_ok;
+    int primary_magic;
+    int backup_magic;
 
     if (!device || device->sector_size < 512u ||
         device->sector_size > 4096u ||
@@ -592,6 +608,7 @@ int prosenjitfs_probe(struct pros_block_device *device)
             return rc;
         }
     }
+    primary_magic = pfs_superblock_magic_present(block);
     primary_ok =
         pfs_superblock_valid(block, device->sector_size, &primary) ==
         PROSENJITFS_OK;
@@ -603,13 +620,15 @@ int prosenjitfs_probe(struct pros_block_device *device)
             return rc;
         }
     }
+    backup_magic = pfs_superblock_magic_present(block);
     backup_ok =
         pfs_superblock_valid(block, device->sector_size, &backup) ==
         PROSENJITFS_OK;
 
     kfree(block);
     if (!primary_ok && !backup_ok)
-        return PROSENJITFS_ENOTSUP;
+        return (primary_magic || backup_magic)
+             ? PROSENJITFS_ECORRUPT : PROSENJITFS_ENOTSUP;
 
     /*
      * Probe and mount must agree on whether a volume is usable. Two individually
@@ -6956,7 +6975,7 @@ static int pfs_selftest_superblock_journal_bounds(
                 device, disk, invalid_journal_sizes[i]) != PROSENJITFS_OK)
             return PROSENJITFS_ECORRUPT;
         pfs_test_power_loss(disk);
-        if (prosenjitfs_probe(device) != PROSENJITFS_ENOTSUP)
+        if (prosenjitfs_probe(device) != PROSENJITFS_ECORRUPT)
             return PROSENJITFS_ECORRUPT;
         pfs_zero(fs, sizeof(*fs));
         if (prosenjitfs_mount(fs, device, 0u) != PROSENJITFS_ECORRUPT)
@@ -6976,6 +6995,19 @@ static int pfs_selftest_superblock_journal_bounds(
     return PROSENJITFS_OK;
 }
 
+static int pfs_test_probe_rejects_volume(struct pros_block_device *device)
+{
+    int rc = prosenjitfs_probe(device);
+    return rc == PROSENJITFS_ENOTSUP || rc == PROSENJITFS_ECORRUPT;
+}
+
+extern volatile uint32_t pfs_selftest_diag_stage;
+
+#define PFS_FORMAT_SWEEP_FAIL(rc) do { \
+    pfs_selftest_diag_stage = __LINE__; \
+    return (rc); \
+} while (0)
+
 static int pfs_selftest_format_failure_sweeps(
     struct pros_block_device *device,
     struct pros_prosenjitfs *fs,
@@ -6985,7 +7017,7 @@ static int pfs_selftest_format_failure_sweeps(
     uint8_t saw_write_success = 0u;
 
     if (!device || !fs || !disk)
-        return PROSENJITFS_EINVAL;
+        PFS_FORMAT_SWEEP_FAIL(PROSENJITFS_EINVAL);
 
     for (uint32_t position = 1u; position <= 128u; ++position) {
         int rc;
@@ -6995,36 +7027,36 @@ static int pfs_selftest_format_failure_sweeps(
         pfs_zero(fs, sizeof(*fs));
         if (prosenjitfs_format(device) != PROSENJITFS_OK ||
             prosenjitfs_probe(device) != PROSENJITFS_OK)
-            return PROSENJITFS_EIO;
+            PFS_FORMAT_SWEEP_FAIL(PROSENJITFS_EIO);
 
         disk->fail_write_countdown = position;
         rc = prosenjitfs_format(device);
         if (disk->fail_write_countdown != 0u) {
             disk->fail_write_countdown = 0u;
             if (rc != PROSENJITFS_OK)
-                return PROSENJITFS_EIO;
+                PFS_FORMAT_SWEEP_FAIL(PROSENJITFS_EIO);
             pfs_test_power_loss(disk);
             probe_rc = prosenjitfs_probe(device);
             if (probe_rc != PROSENJITFS_OK)
-                return PROSENJITFS_ECORRUPT;
+                PFS_FORMAT_SWEEP_FAIL(PROSENJITFS_ECORRUPT);
             saw_write_success = 1u;
             break;
         }
         if (rc != PROSENJITFS_EIO)
-            return PROSENJITFS_ECORRUPT;
+            PFS_FORMAT_SWEEP_FAIL(PROSENJITFS_ECORRUPT);
 
         pfs_test_power_loss(disk);
         probe_rc = prosenjitfs_probe(device);
         if (position <= 2u) {
             if (probe_rc != PROSENJITFS_OK)
-                return PROSENJITFS_ECORRUPT;
-        } else if (probe_rc != PROSENJITFS_ENOTSUP) {
-            return PROSENJITFS_ECORRUPT;
+                PFS_FORMAT_SWEEP_FAIL(PROSENJITFS_ECORRUPT);
+        } else if ((probe_rc != PROSENJITFS_ENOTSUP && probe_rc != PROSENJITFS_ECORRUPT)) {
+            PFS_FORMAT_SWEEP_FAIL(PROSENJITFS_ECORRUPT);
         }
         ++failed_writes;
     }
     if (!saw_write_success || failed_writes < 8u)
-        return PROSENJITFS_ECORRUPT;
+        PFS_FORMAT_SWEEP_FAIL(PROSENJITFS_ECORRUPT);
 
     /*
      * FS-11: accepted-then-EIO format-write sweep. A block write may land in
@@ -7047,7 +7079,7 @@ static int pfs_selftest_format_failure_sweeps(
                 prosenjitfs_mount(fs, device, 0u) != PROSENJITFS_OK ||
                 prosenjitfs_check_integrity(fs) != PROSENJITFS_OK ||
                 prosenjitfs_unmount(fs) != PROSENJITFS_OK)
-                return PROSENJITFS_EIO;
+                PFS_FORMAT_SWEEP_FAIL(PROSENJITFS_EIO);
 
             disk->fail_write_after_accept_countdown = position;
             rc = prosenjitfs_format(device);
@@ -7055,19 +7087,19 @@ static int pfs_selftest_format_failure_sweeps(
                 /* The selected write was beyond the complete format path. */
                 disk->fail_write_after_accept_countdown = 0u;
                 if (rc != PROSENJITFS_OK)
-                    return PROSENJITFS_ECORRUPT;
+                    PFS_FORMAT_SWEEP_FAIL(PROSENJITFS_ECORRUPT);
                 pfs_test_power_loss(disk);
                 if (prosenjitfs_probe(device) != PROSENJITFS_OK ||
                     prosenjitfs_mount(fs, device, 0u) != PROSENJITFS_OK ||
                     prosenjitfs_check_integrity(fs) != PROSENJITFS_OK ||
                     prosenjitfs_unmount(fs) != PROSENJITFS_OK)
-                    return PROSENJITFS_ECORRUPT;
+                    PFS_FORMAT_SWEEP_FAIL(PROSENJITFS_ECORRUPT);
                 saw_success_control = 1u;
                 break;
             }
 
             if (rc != PROSENJITFS_EIO)
-                return PROSENJITFS_ECORRUPT;
+                PFS_FORMAT_SWEEP_FAIL(PROSENJITFS_ECORRUPT);
 
             /* Discard only unflushed accepted writes, preserving durable ones. */
             pfs_test_power_loss(disk);
@@ -7077,29 +7109,29 @@ static int pfs_selftest_format_failure_sweeps(
                     prosenjitfs_mount(fs, device, 0u) != PROSENJITFS_OK ||
                     prosenjitfs_check_integrity(fs) != PROSENJITFS_OK ||
                     prosenjitfs_unmount(fs) != PROSENJITFS_OK)
-                    return PROSENJITFS_ECORRUPT;
-            } else if (probe_rc != PROSENJITFS_ENOTSUP) {
-                return PROSENJITFS_ECORRUPT;
+                    PFS_FORMAT_SWEEP_FAIL(PROSENJITFS_ECORRUPT);
+            } else if ((probe_rc != PROSENJITFS_ENOTSUP && probe_rc != PROSENJITFS_ECORRUPT)) {
+                PFS_FORMAT_SWEEP_FAIL(PROSENJITFS_ECORRUPT);
             }
             ++accepted_failures;
         }
 
         if (!saw_success_control || accepted_failures < 8u)
-            return PROSENJITFS_ECORRUPT;
+            PFS_FORMAT_SWEEP_FAIL(PROSENJITFS_ECORRUPT);
     }
 
     /* The first invalidation flush failing must preserve the old volume. */
     pfs_zero(disk, sizeof(*disk));
     pfs_zero(fs, sizeof(*fs));
     if (prosenjitfs_format(device) != PROSENJITFS_OK)
-        return PROSENJITFS_EIO;
+        PFS_FORMAT_SWEEP_FAIL(PROSENJITFS_EIO);
     disk->fail_flush_countdown = 1u;
     if (prosenjitfs_format(device) != PROSENJITFS_EIO ||
         disk->fail_flush_countdown != 0u)
-        return PROSENJITFS_ECORRUPT;
+        PFS_FORMAT_SWEEP_FAIL(PROSENJITFS_ECORRUPT);
     pfs_test_power_loss(disk);
     if (prosenjitfs_probe(device) != PROSENJITFS_OK)
-        return PROSENJITFS_ECORRUPT;
+        PFS_FORMAT_SWEEP_FAIL(PROSENJITFS_ECORRUPT);
 
     /*
      * The first invalidation barrier can persist both zeroed superblocks and
@@ -7110,14 +7142,14 @@ static int pfs_selftest_format_failure_sweeps(
     pfs_zero(disk, sizeof(*disk));
     pfs_zero(fs, sizeof(*fs));
     if (prosenjitfs_format(device) != PROSENJITFS_OK)
-        return PROSENJITFS_EIO;
+        PFS_FORMAT_SWEEP_FAIL(PROSENJITFS_EIO);
     disk->fail_flush_after_persist_countdown = 1u;
     if (prosenjitfs_format(device) != PROSENJITFS_EIO ||
         disk->fail_flush_after_persist_countdown != 0u)
-        return PROSENJITFS_ECORRUPT;
+        PFS_FORMAT_SWEEP_FAIL(PROSENJITFS_ECORRUPT);
     pfs_test_power_loss(disk);
-    if (prosenjitfs_probe(device) != PROSENJITFS_ENOTSUP)
-        return PROSENJITFS_ECORRUPT;
+    if (!pfs_test_probe_rejects_volume(device))
+        PFS_FORMAT_SWEEP_FAIL(PROSENJITFS_ECORRUPT);
 
     /*
      * If the metadata durability barrier fails before persistence, no
@@ -7126,14 +7158,14 @@ static int pfs_selftest_format_failure_sweeps(
     pfs_zero(disk, sizeof(*disk));
     pfs_zero(fs, sizeof(*fs));
     if (prosenjitfs_format(device) != PROSENJITFS_OK)
-        return PROSENJITFS_EIO;
+        PFS_FORMAT_SWEEP_FAIL(PROSENJITFS_EIO);
     disk->fail_flush_countdown = 2u;
     if (prosenjitfs_format(device) != PROSENJITFS_EIO ||
         disk->fail_flush_countdown != 0u)
-        return PROSENJITFS_ECORRUPT;
+        PFS_FORMAT_SWEEP_FAIL(PROSENJITFS_ECORRUPT);
     pfs_test_power_loss(disk);
-    if (prosenjitfs_probe(device) != PROSENJITFS_ENOTSUP)
-        return PROSENJITFS_ECORRUPT;
+    if (!pfs_test_probe_rejects_volume(device))
+        PFS_FORMAT_SWEEP_FAIL(PROSENJITFS_ECORRUPT);
 
     /*
      * A metadata barrier that persists and then reports EIO is still before
@@ -7142,27 +7174,27 @@ static int pfs_selftest_format_failure_sweeps(
     pfs_zero(disk, sizeof(*disk));
     pfs_zero(fs, sizeof(*fs));
     if (prosenjitfs_format(device) != PROSENJITFS_OK)
-        return PROSENJITFS_EIO;
+        PFS_FORMAT_SWEEP_FAIL(PROSENJITFS_EIO);
     disk->fail_flush_after_persist_countdown = 2u;
     if (prosenjitfs_format(device) != PROSENJITFS_EIO ||
         disk->fail_flush_after_persist_countdown != 0u)
-        return PROSENJITFS_ECORRUPT;
+        PFS_FORMAT_SWEEP_FAIL(PROSENJITFS_ECORRUPT);
     pfs_test_power_loss(disk);
-    if (prosenjitfs_probe(device) != PROSENJITFS_ENOTSUP)
-        return PROSENJITFS_ECORRUPT;
+    if (!pfs_test_probe_rejects_volume(device))
+        PFS_FORMAT_SWEEP_FAIL(PROSENJITFS_ECORRUPT);
 
     /* The final publication barrier must also fail closed before persistence. */
     pfs_zero(disk, sizeof(*disk));
     pfs_zero(fs, sizeof(*fs));
     if (prosenjitfs_format(device) != PROSENJITFS_OK)
-        return PROSENJITFS_EIO;
+        PFS_FORMAT_SWEEP_FAIL(PROSENJITFS_EIO);
     disk->fail_flush_countdown = 3u;
     if (prosenjitfs_format(device) != PROSENJITFS_EIO ||
         disk->fail_flush_countdown != 0u)
-        return PROSENJITFS_ECORRUPT;
+        PFS_FORMAT_SWEEP_FAIL(PROSENJITFS_ECORRUPT);
     pfs_test_power_loss(disk);
-    if (prosenjitfs_probe(device) != PROSENJITFS_ENOTSUP)
-        return PROSENJITFS_ECORRUPT;
+    if (!pfs_test_probe_rejects_volume(device))
+        PFS_FORMAT_SWEEP_FAIL(PROSENJITFS_ECORRUPT);
 
     /*
      * Persist-then-EIO at the final publication barrier is ambiguous to the
@@ -7172,22 +7204,22 @@ static int pfs_selftest_format_failure_sweeps(
     pfs_zero(disk, sizeof(*disk));
     pfs_zero(fs, sizeof(*fs));
     if (prosenjitfs_format(device) != PROSENJITFS_OK)
-        return PROSENJITFS_EIO;
+        PFS_FORMAT_SWEEP_FAIL(PROSENJITFS_EIO);
     disk->fail_flush_after_persist_countdown = 3u;
     if (prosenjitfs_format(device) != PROSENJITFS_EIO ||
         disk->fail_flush_after_persist_countdown != 0u)
-        return PROSENJITFS_ECORRUPT;
+        PFS_FORMAT_SWEEP_FAIL(PROSENJITFS_ECORRUPT);
     pfs_test_power_loss(disk);
     if (prosenjitfs_probe(device) != PROSENJITFS_OK ||
         prosenjitfs_mount(fs, device, 0u) != PROSENJITFS_OK ||
         prosenjitfs_check_integrity(fs) != PROSENJITFS_OK ||
         prosenjitfs_unmount(fs) != PROSENJITFS_OK) {
         pfs_test_crash_reset(fs, disk);
-        return PROSENJITFS_ECORRUPT;
+        PFS_FORMAT_SWEEP_FAIL(PROSENJITFS_ECORRUPT);
     }
     if (pfs_selftest_superblock_journal_bounds(device, fs, disk) !=
         PROSENJITFS_OK)
-        return PROSENJITFS_ECORRUPT;
+        PFS_FORMAT_SWEEP_FAIL(PROSENJITFS_ECORRUPT);
     return PROSENJITFS_OK;
 }
 
@@ -8977,9 +9009,13 @@ int prosenjitfs_selftest(void)
     if (block_device_set_flush(&device, pfs_test_flush) != PROS_BLOCK_OK)
         return pfs_selftest_fail(__LINE__, -2);
     PFS_SELFTEST_CHECKPOINT(0xF006u); /* flush callback installed */
-    if (pfs_selftest_format_failure_sweeps(&device, &fs, &disk) !=
-        PROSENJITFS_OK)
-        return pfs_selftest_fail(__LINE__, -266);
+    {
+        int format_sweep_rc =
+            pfs_selftest_format_failure_sweeps(&device, &fs, &disk);
+        if (format_sweep_rc != PROSENJITFS_OK)
+            return pfs_selftest_fail(pfs_selftest_diag_stage,
+                                     format_sweep_rc);
+    }
     if (pfs_selftest_heap_allocation_failures(&device, &disk) !=
         PROSENJITFS_OK)
         return pfs_selftest_fail(__LINE__, -397);
