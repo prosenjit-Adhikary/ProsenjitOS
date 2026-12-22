@@ -464,7 +464,7 @@ int pros_boot_v1_decode_bios_edd_path_locator(
         locator->path_reserved1 != 0u)
         return -5;
 
-    path = (const uint8_t *)&locator->path_signature;
+    path = (const uint8_t *)locator + offsetof(struct pros_boot_v1_bios_edd_path_locator, path_signature);
     for (uint32_t i = 0u; i < PROSENJIT_BOOT_BIOS_EDD_PATH_LENGTH; ++i)
         sum = (uint8_t)(sum + path[i]);
     if (sum != 0u) return -6;
