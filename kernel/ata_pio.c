@@ -855,6 +855,16 @@ int pros_ata_pio_set_pci_identity(struct pros_ata_pio *ata, uint8_t bus,
     return PROS_ATA_OK;
 }
 
+static void ata_pci_discovery_rollback(struct pros_ata_pio *ata_devices,
+                                       uint32_t count)
+{
+    while (count != 0u) {
+        --count;
+        (void)block_device_unregister(&ata_devices[count].block);
+        ata_devices[count].identity.valid = 0u;
+    }
+}
+
 int pros_ata_pio_discover_pci(const struct pros_pci_device *pci_devices,
                               uint32_t pci_count,
                               struct pros_ata_pio *ata_devices,
@@ -913,8 +923,10 @@ int pros_ata_pio_discover_pci(const struct pros_pci_device *pci_devices,
 
             for (uint8_t drive = 0u; drive < 2u; ++drive) {
                 struct pros_ata_pio *ata;
-                if (discovered >= capacity)
+                if (discovered >= capacity) {
+                    ata_pci_discovery_rollback(ata_devices, discovered);
                     return PROS_ATA_ENOSPC;
+                }
                 ata = &ata_devices[discovered];
                 rc = pros_ata_pio_probe_at(ata, resources.command_port,
                                            resources.control_port, drive);
@@ -922,12 +934,16 @@ int pros_ata_pio_discover_pci(const struct pros_pci_device *pci_devices,
                     continue;
                 rc = pros_ata_pio_set_pci_identity(
                     ata, device->bus, device->slot, device->function, channel);
-                if (rc != PROS_ATA_OK)
+                if (rc != PROS_ATA_OK) {
+                    ata_pci_discovery_rollback(ata_devices, discovered);
                     return rc;
+                }
                 rc = block_device_register(&ata->block);
-                if (rc != PROS_BLOCK_OK)
+                if (rc != PROS_BLOCK_OK) {
+                    ata_pci_discovery_rollback(ata_devices, discovered);
                     return rc == PROS_BLOCK_ENOSPC ? PROS_ATA_ENOSPC
                                                     : PROS_ATA_EIO;
+                }
                 ++discovered;
             }
         }
