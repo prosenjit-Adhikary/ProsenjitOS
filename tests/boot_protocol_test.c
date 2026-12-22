@@ -500,6 +500,9 @@ int main(void)
         CHECK(pros_boot_v1_decode_bios_edd_locator(&locator, sizeof(locator),
                                                    &decoded) != 0);
         locator.edd_features = 1u;
+        locator.edd_version = 0x11u;
+        CHECK(pros_boot_v1_decode_bios_edd_locator(&locator, sizeof(locator),
+                                                   &decoded) != 0);
         locator.edd_version = 0x20u;
         CHECK(pros_boot_v1_decode_bios_edd_locator(&locator, sizeof(locator),
                                                    &decoded) != 0);
