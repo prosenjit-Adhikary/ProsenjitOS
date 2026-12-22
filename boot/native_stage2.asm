@@ -136,7 +136,7 @@ start:
     cmp dword [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET], 0x31444542
     jne test_fail
 %if EDD_TEST_CASE = 14
-    cmp byte [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 9], 0x11
+    cmp byte [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 9], 0x21
     jne test_fail
 %endif
 %endif
