@@ -976,14 +976,46 @@ int partition_selftest(void)
         return -21;
     partition_test_media[2u * 512u + 304u + 16u] ^= 0x01u;
 
-    /* Backup header CRC, backup array CRC, and backup I/O are mandatory. */
+    /*
+     * A valid primary copy cannot hide a corrupt backup; conversely, a valid
+     * backup cannot be used as an implicit recovery source when primary CRC
+     * validation fails. Both cases must leave the complete output cleared.
+     */
+    partitions[3].first_lba = UINT64_MAX;
+    partitions[3].sector_count = UINT64_MAX;
+    partitions[3].table_type = PROS_PARTITION_GPT;
     partition_test_media[15u * 512u + 16u] ^= 0x01u;
     count = 0xA5A5A5A5u;
     if (partition_read_gpt(&gpt_parent, partitions, 4u, &count) !=
             PROS_PARTITION_EINVAL || count != 0u ||
-        partitions[0].table_type != PROS_PARTITION_NONE)
+        partitions[0].table_type != PROS_PARTITION_NONE ||
+        partitions[3].first_lba != 0u ||
+        partitions[3].sector_count != 0u ||
+        partitions[3].table_type != PROS_PARTITION_NONE)
         return -48;
     partition_test_media[15u * 512u + 16u] ^= 0x01u;
+
+    /* Backup-only validity is not accepted: corrupt the primary header CRC. */
+    partition_test_media[512u + 16u] ^= 0x01u;
+    count = 0xA5A5A5A5u;
+    if (partition_read_gpt(&gpt_parent, partitions, 4u, &count) !=
+            PROS_PARTITION_EINVAL || count != 0u ||
+        partitions[0].table_type != PROS_PARTITION_NONE ||
+        partitions[3].table_type != PROS_PARTITION_NONE)
+        return -60;
+    partition_test_media[512u + 16u] ^= 0x01u;
+
+    /* Backup entry array may not intrude into the usable-LBA region. */
+    partition_test_media[15u * 512u + 72u] = 10u;
+    partition_test_gpt_update_backup_header_crc(partition_test_media);
+    count = 0xA5A5A5A5u;
+    if (partition_read_gpt(&gpt_parent, partitions, 4u, &count) !=
+            PROS_PARTITION_EINVAL || count != 0u ||
+        partitions[0].table_type != PROS_PARTITION_NONE ||
+        partitions[3].table_type != PROS_PARTITION_NONE)
+        return -61;
+    partition_test_media[15u * 512u + 72u] = 13u;
+    partition_test_gpt_update_backup_header_crc(partition_test_media);
 
     partition_test_media[13u * 512u + 304u + 16u] ^= 0x01u;
     count = 0xA5A5A5A5u;
