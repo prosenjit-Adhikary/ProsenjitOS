@@ -107,7 +107,7 @@ for case_id in 0 1 2 3 4 5 6 7 8 9 10 11 12 13; do
         -machine pc -m 64M -device isa-debug-exit,iobase=0xf4,iosize=0x04 -drive "file=$image,format=raw,if=floppy" \
         -boot order=a -display none -serial none -monitor none \
         -debugcon "file:$log" -global isa-debugcon.iobase=0xE9 \
-        -no-reboot >/dev/null 2>&1
+        -no-reboot -no-shutdown >/dev/null 2>&1
     qemu_status=$?
     set -e
     if [[ "$qemu_status" -ne 33 ]]; then
