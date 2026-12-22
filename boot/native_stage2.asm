@@ -29,7 +29,8 @@ ORG 0x8000
 
 %define E820_BUFFER 0x5000
 %define BOOT_V1_BUFFER 0x6000
-%define BOOT_V1_SIZE   944
+%define BOOT_V1_SIZE   976
+%define BOOT_V1_DEVICE_OFFSET 944
 %define BOOT_V1_END    (BOOT_V1_BUFFER + BOOT_V1_SIZE)
 %define BOOT_V1_MAGIC  0x31534F50
 ; BIOS reads use a bounded 32 KiB bounce buffer. Each chunk is copied to
@@ -55,6 +56,9 @@ start:
     call collect_e820
     jc fatal
     DEBUG_CHAR 'B'
+    ; EDD data is an optional firmware-local locator hint. Failure or lack
+    ; of EDD support never prevents boot and never becomes device authority.
+    call collect_bios_edd
     call validate_load_ranges
     jc fatal
 
@@ -126,6 +130,84 @@ collect_e820:
 ; Refuse to read or copy kernel bytes outside firmware-reported usable RAM.
 ; The low-memory BIOS staging buffer and the complete linked kernel memory
 ; image (file payload plus BSS) must be covered by enabled E820 type-1 ranges.
+; Collect the BIOS Enhanced Disk Drive locator without assuming that DL maps
+; to any particular kernel block-device instance. AH=41h advertises EDD
+; extensions; AH=48h returns the bounded drive-parameter table. Unsupported,
+; malformed, or too-old firmware simply leaves the optional payload absent.
+collect_bios_edd:
+    push ax
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    push bp
+    push ds
+    mov byte [edd_valid], 0
+
+    mov dl, [boot_drive]
+    mov bx, 0x55AA
+    mov ah, 0x41
+    int 0x13
+    jc .done
+    cmp bx, 0xAA55
+    jne .done
+    test cx, 0x0001
+    jz .done
+
+    ; Preserve the returned EDD revision/features while normalizing DS after
+    ; the firmware call. EDD 1.1 (0x11) is the minimum supported contract.
+    push ax
+    push cx
+    xor ax, ax
+    mov ds, ax
+    pop cx
+    pop ax
+    cmp ah, 0x11
+    jb .done
+    mov [edd_version], ah
+    mov [edd_features], cx
+
+    ; EDD 1.1's defined parameter prefix is 0x1A bytes. Request 0x1E bytes,
+    ; but consume only the capacity and sector-size fields in that prefix.
+    mov word [edd_params], 0x001E
+    mov dl, [boot_drive]
+    mov si, edd_params
+    mov ah, 0x48
+    int 0x13
+    jc .done
+    push ax
+    xor ax, ax
+    mov ds, ax
+    pop ax
+    cmp word [edd_params], 0x001A
+    jb .done
+
+    mov ax, [edd_params + 24]
+    cmp ax, 512
+    jb .done
+    cmp ax, 4096
+    ja .done
+    mov dx, ax
+    dec dx
+    test ax, dx
+    jnz .done
+
+    mov eax, [edd_params + 16]
+    or eax, [edd_params + 20]
+    jz .done
+    mov byte [edd_valid], 1
+.done:
+    pop ds
+    pop bp
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    ret
+
 validate_load_ranges:
     mov eax, LOAD_BUFFER
     mov edx, LOAD_LIMIT
@@ -366,6 +448,32 @@ build_boot_v1_info:
     jz .fail
     movzx eax, bp
     mov [BOOT_V1_BUFFER + 28], eax
+
+    ; The locator is placed after the maximum-sized mmap reservation, so it
+    ; cannot overlap any emitted memory-map record. The complete fixed block
+    ; remains reserved even when firmware does not support EDD.
+    cmp byte [edd_valid], 1
+    jne .no_edd
+    mov dword [BOOT_V1_BUFFER + 92], BOOT_V1_DEVICE_OFFSET
+    mov dword [BOOT_V1_BUFFER + 96], 32
+    mov dword [BOOT_V1_BUFFER + 100], 2
+    mov dword [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 0], 0x31444542
+    mov word  [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 4], 32
+    mov byte  [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 6], 1
+    mov byte  [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 7], 1
+    mov al, [boot_drive]
+    mov [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 8], al
+    mov al, [edd_version]
+    mov [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 9], al
+    mov ax, [edd_params + 24]
+    mov [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 10], ax
+    mov ax, [edd_features]
+    mov [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 12], ax
+    mov eax, [edd_params + 16]
+    mov [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 16], eax
+    mov eax, [edd_params + 20]
+    mov [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 20], eax
+.no_edd:
     clc
     ret
 .fail:
@@ -600,6 +708,10 @@ gdt32:
 
 BITS 16
 boot_drive db 0
+edd_valid db 0
+edd_version db 0
+edd_features dw 0
+edd_params times 30 db 0
 remaining dw 0
 chunk_sectors dw 0
 load_segment dw 0
