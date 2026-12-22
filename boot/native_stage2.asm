@@ -286,7 +286,7 @@ build_boot_v1_info:
     mov dword [BOOT_V1_BUFFER + 20], 0
     mov dword [BOOT_V1_BUFFER + 24], 128
     mov dword [BOOT_V1_BUFFER + 32], 24
-    ; No modules, framebuffer, ACPI copy, or boot-device blob are advertised.
+    ; No modules, framebuffer, or ACPI copy are advertised. The optional BIOS EDD blob is filled below only when the firmware probe succeeds.
 
     mov si, E820_BUFFER + 4
     mov cx, [E820_BUFFER]
