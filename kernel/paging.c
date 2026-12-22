@@ -47,6 +47,15 @@ static void paging_unmap_page_internal(uint64_t virtual_address,
                                        int allow_cpu_local_alias);
 static uint64_t paging_translate_impl(uint64_t virtual_address);
 static int paging_query_page_impl(uint64_t virtual_address, uint64_t *flags_out);
+static int paging_map_cpu_local_alias_impl(uint64_t physical_page_base,
+                                    uint64_t page_count,
+                                    uint64_t object_offset,
+                                    uint64_t object_address,
+                                    uint64_t object_size,
+                                    uint64_t bss_start,
+                                    uint64_t bss_end,
+                                    uint64_t *alias_address,
+                                    uint64_t inject_failure_after_pages);
 int paging_map_cpu_local_alias(uint64_t physical_page_base,
                                uint64_t page_count,
                                uint64_t object_offset,
@@ -76,7 +85,7 @@ int paging_cpu_local_alias_rollback_selftest(uint64_t physical_page_base,
                                               uint64_t bss_start,
                                               uint64_t bss_end)
 {
-    if (page_count < 2u ||
+    if (!kernel_pml4 || page_count < 2u ||
         kernel_pml4[PROS_CPU_LOCAL_ALIAS_PML4_INDEX] != 0u)
         return -1;
 
