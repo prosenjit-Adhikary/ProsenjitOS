@@ -135,6 +135,10 @@ start:
     jne test_fail
     cmp dword [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET], 0x31444542
     jne test_fail
+%if EDD_TEST_CASE = 14
+    cmp byte [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 9], 0x11
+    jne test_fail
+%endif
 %endif
     mov si, test_pass_message
     call test_print
@@ -190,7 +194,9 @@ mock_int13:
     mov cx, 0x0005
 %endif
 %if EDD_TEST_CASE = 5
-    mov ah, 0x20
+    mov ah, 0x10
+%elif EDD_TEST_CASE = 14
+    mov ah, 0x11
 %else
     mov ah, 0x30
 %endif
@@ -386,7 +392,7 @@ collect_bios_edd:
     mov ds, ax
     pop cx
     pop ax
-    cmp ah, 0x21
+    cmp ah, 0x11
     jb .done
     DEBUG_CHAR 'r'
     mov [edd_version], ah
