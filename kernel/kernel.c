@@ -1705,6 +1705,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR PCI configuration self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    serial_write("ProsenjitOS: PCI configuration/BAR fault-injection self-test passed\n");
     if (pros_xhci_selftest() != PROS_USB_XHCI_OK) {
         serial_write("ProsenjitOS: ERROR xHCI capability self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
