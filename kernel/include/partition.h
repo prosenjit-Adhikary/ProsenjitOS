@@ -9,6 +9,9 @@
 #define PROS_PARTITION_ENOTSUP -2
 #define PROS_PARTITION_EIO     -3
 
+/* Bound GPT parser work; larger tables fail closed as unsupported geometry. */
+#define PROS_PARTITION_MAX_GPT_ENTRIES 256u
+
 enum pros_partition_type {
     PROS_PARTITION_NONE = 0,
     PROS_PARTITION_MBR,
