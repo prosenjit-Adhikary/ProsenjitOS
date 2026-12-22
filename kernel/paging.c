@@ -47,6 +47,60 @@ static void paging_unmap_page_internal(uint64_t virtual_address,
                                        int allow_cpu_local_alias);
 static uint64_t paging_translate_impl(uint64_t virtual_address);
 static int paging_query_page_impl(uint64_t virtual_address, uint64_t *flags_out);
+int paging_map_cpu_local_alias(uint64_t physical_page_base,
+                               uint64_t page_count,
+                               uint64_t object_offset,
+                               uint64_t object_address,
+                               uint64_t object_size,
+                               uint64_t bss_start,
+                               uint64_t bss_end,
+                               uint64_t *alias_address)
+{
+    return paging_map_cpu_local_alias_impl(
+        physical_page_base, page_count, object_offset, object_address,
+        object_size, bss_start, bss_end, alias_address, UINT64_MAX);
+}
+
+/*
+ * Exercise the real alias mapper's partial-install rollback before the
+ * permanent boot mapping. Inject failure after the first leaf, then require
+ * the reserved root and translations to be empty and PMM free-page accounting
+ * to return to its exact pre-attempt value. The caller performs the normal
+ * successful installation immediately afterward.
+ */
+int paging_cpu_local_alias_rollback_selftest(uint64_t physical_page_base,
+                                              uint64_t page_count,
+                                              uint64_t object_offset,
+                                              uint64_t object_address,
+                                              uint64_t object_size,
+                                              uint64_t bss_start,
+                                              uint64_t bss_end)
+{
+    if (page_count < 2u ||
+        kernel_pml4[PROS_CPU_LOCAL_ALIAS_PML4_INDEX] != 0u)
+        return -1;
+
+    const uint64_t free_before = physical_memory_free_pages();
+    uint64_t unused_alias = 0xA55AA55AA55AA55AULL;
+    const int rc = paging_map_cpu_local_alias_impl(
+        physical_page_base, page_count, object_offset, object_address,
+        object_size, bss_start, bss_end, &unused_alias, 1u);
+    const uint64_t free_after = physical_memory_free_pages();
+
+    if (rc != -5 || unused_alias != 0xA55AA55AA55AA55AULL ||
+        kernel_pml4[PROS_CPU_LOCAL_ALIAS_PML4_INDEX] != 0u ||
+        free_after != free_before)
+        return -2;
+
+    for (uint64_t page = 0u; page < page_count; ++page) {
+        const uint64_t va = PROS_CPU_LOCAL_ALIAS_VIRTUAL_BASE +
+                            page * PROSENJIT_PAGE_SIZE;
+        if (paging_translate_impl(va) != 0u)
+            return -3;
+    }
+    return 0;
+}
+
 static int paging_cpu_local_alias_supervisor_page_valid(
     uint64_t virtual_address);
 
@@ -449,14 +503,15 @@ static int paging_cpu_local_alias_reclaim_empty_hierarchy(void)
     return 0;
 }
 
-int paging_map_cpu_local_alias(uint64_t physical_page_base,
-                               uint64_t page_count,
-                               uint64_t object_offset,
-                               uint64_t object_address,
-                               uint64_t object_size,
-                               uint64_t bss_start,
-                               uint64_t bss_end,
-                               uint64_t *alias_address)
+static int paging_map_cpu_local_alias_impl(uint64_t physical_page_base,
+                                    uint64_t page_count,
+                                    uint64_t object_offset,
+                                    uint64_t object_address,
+                                    uint64_t object_size,
+                                    uint64_t bss_start,
+                                    uint64_t bss_end,
+                                    uint64_t *alias_address,
+                                    uint64_t inject_failure_after_pages)
 {
     if (!kernel_pml4 || !alias_address || page_count == 0u ||
         (bss_start & (PROSENJIT_PAGE_SIZE - 1u)) != 0u ||
@@ -508,6 +563,11 @@ int paging_map_cpu_local_alias(uint64_t physical_page_base,
         if (rc != 0)
             break;
         ++mapped;
+        if (inject_failure_after_pages != UINT64_MAX &&
+            mapped == inject_failure_after_pages) {
+            rc = -5; /* Deterministic runtime self-test fault injection. */
+            break;
+        }
     }
 
     if (rc == 0) {
