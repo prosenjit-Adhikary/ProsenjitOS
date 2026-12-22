@@ -180,12 +180,12 @@ static void native_storage_report_root_candidate(struct pros_block_device *boot_
         serial_hex64(selected.first_lba);
         serial_write("; sectors = ");
         serial_hex64(selected.sector_count);
-        serial_write(" (candidate only; root not mounted or published)\\n");
+        serial_write(" (candidate only; root not mounted or published)\n");
         return;
     }
     serial_write("ProsenjitOS: native ProsenjitFS root candidate selection failed; rc = ");
     serial_hex64((uint64_t)(int64_t)rc);
-    serial_write("\\n");
+    serial_write("\n");
 }
 
 struct idt_gate {
