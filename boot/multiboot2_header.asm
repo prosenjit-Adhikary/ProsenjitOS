@@ -27,6 +27,14 @@ mb2_header:
     dd 3                       ; Multiboot2 module information tag
     align 8, db 0
 
+    ; Optional ACPI RSDP information request (old/new tags 14/15).
+    dw 1
+    dw 1
+    dd 16
+    dd 14
+    dd 15
+    align 8, db 0
+
     ; End tag
     dw 0
     dw 0
