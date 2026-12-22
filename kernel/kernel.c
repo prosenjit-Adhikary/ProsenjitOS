@@ -4220,6 +4220,65 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("ProsenjitOS: process-exit IPC waiter cleanup regression passed\n");
 
     /*
+     * Corrupt-channel teardown must quarantine ownership, not free it. Once
+     * the channel metadata is repaired, the same DEAD thread must be safely
+     * cancellable and the process reapable exactly once.
+     */
+    {
+        struct pros_process corrupt_ipc_process;
+        struct pros_thread corrupt_ipc_thread;
+        struct pros_ipc_channel corrupt_ipc_channel;
+        if (process_create(&init_process, &corrupt_ipc_process, 13,
+                           PROS_SECURITY_LIMITED) != 0 ||
+            thread_init(&corrupt_ipc_thread, &corrupt_ipc_process, 13,
+                        (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0 ||
+            ipc_channel_init(&corrupt_ipc_channel) != PROSENJIT_IPC_OK ||
+            thread_set_state(&corrupt_ipc_thread, PROS_THREAD_BLOCKED) != 0 ||
+            thread_reference_get(&corrupt_ipc_thread) != 0 ||
+            object_retain(&corrupt_ipc_channel.object) != 0) {
+            serial_write("ProsenjitOS: ERROR corrupt IPC recovery setup failed\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        corrupt_ipc_thread.wait_channel = &corrupt_ipc_channel;
+        corrupt_ipc_thread.blocked_object = &corrupt_ipc_channel.object;
+        corrupt_ipc_thread.blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
+        corrupt_ipc_channel.waiters[0] = &corrupt_ipc_thread;
+        corrupt_ipc_channel.waiter_count = PROSENJIT_IPC_CAPACITY + 1u;
+
+        if (process_exit(&corrupt_ipc_process, 25) == 0 ||
+            process_state(&corrupt_ipc_process) != PROS_PROCESS_READY ||
+            thread_state(&corrupt_ipc_thread) != PROS_THREAD_DEAD ||
+            corrupt_ipc_thread.blocked_object != &corrupt_ipc_channel.object ||
+            corrupt_ipc_channel.waiter_count != PROSENJIT_IPC_CAPACITY + 1u ||
+            corrupt_ipc_channel.object.refcount != 2u ||
+            thread_reference_count(&corrupt_ipc_thread) != 2u ||
+            thread_process_reapable(&corrupt_ipc_process) != 0) {
+            serial_write("ProsenjitOS: ERROR corrupt IPC ownership was not retained\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+
+        /* Repair only the injected invariant violation; retry normal teardown. */
+        corrupt_ipc_channel.waiter_count = 1u;
+        if (process_exit(&corrupt_ipc_process, 25) != 0 ||
+            process_state(&corrupt_ipc_process) != PROS_PROCESS_ZOMBIE ||
+            corrupt_ipc_channel.waiter_count != 0u ||
+            corrupt_ipc_channel.waiters[0] != 0 ||
+            corrupt_ipc_thread.blocked_object != 0 ||
+            corrupt_ipc_channel.object.refcount != 1u ||
+            thread_reference_count(&corrupt_ipc_thread) != 1u ||
+            thread_process_reapable(&corrupt_ipc_process) == 0 ||
+            process_wait(&init_process, corrupt_ipc_process.pid,
+                         &waited_exit) != 0 ||
+            waited_exit != 25 ||
+            corrupt_ipc_thread.kernel_stack_base != 0 ||
+            corrupt_ipc_thread.registry_next != 0) {
+            serial_write("ProsenjitOS: ERROR corrupt IPC recovery/reap retry failed\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    serial_write("ProsenjitOS: corrupt IPC fail-closed recovery and reap regression passed\\n");
+
+    /*
      * IPC wait-queue regression: invalidate a stale frame, force an early
      * message arrival, then verify the interrupt scheduler retries the wake
      * only after publishing the fresh CPL3 syscall frame.
