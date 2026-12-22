@@ -37,6 +37,15 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # ACPI parser/boot-tag host tests also exercise the kernel firmware contract.
+  case "$path" in
+    tests/acpi_madt_test.c|tests/acpi_root_test.c|tests/acpi_boot_test.c)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      ;;
+  esac
+
   # Changing the selector or any workflow can invalidate the test-selection
   # policy itself. Fail safe: run every implemented gate and test the selector.
   case "$path" in

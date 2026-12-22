@@ -2184,3 +2184,24 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - QEMU was terminated by the workflow's configured timeout after the expected kernel regression markers had completed; the native BIOS boot-test step and overall workflow job concluded **success**. This is a bounded boot/regression test, not a claim that the OS ran indefinitely.
 - Conditional tests excluded by the changed-path policy remain skipped, not passed. The passing native BIOS test specifically covers the v1 handoff and persistent ProsenjitFS mount path described above.
 - This supersedes earlier entries that said no native BIOS v1 producer or v1 QEMU handoff test existed. Those entries describe earlier branch states only.
+
+
+## 2026-12-15 — Native PS/2 keyboard input foundation checkpoint
+
+- Added a kernel-internal bounded SPSC input-event queue and PS/2 Set-1 decoder. The host regression covers make/break events, E0 extended keys, Pause suppression, PrintScreen fake-shift filtering, queue-full/drop accounting, and public ABI coexistence with the driver-private input sample type.
+- Added bounded 8042/keyboard initialization, optional IRQ1 delivery, IDT vector 0x21, and a register-preserving/aligned ISR33 stub.
+- PIC initialization now begins from a safe mask (only PIT IRQ0 unmasked); IRQ1 is enabled only after the keyboard acknowledges scanning enable.
+- Resolved the duplicate `struct pros_input_event` definition by separating the driver-private `pros_driver_input_event` from the versioned userspace ABI event.
+- Added source invariants for ISR33 register save/restore, call alignment, IDT registration, PIC EOI, and safe initial PIC masking.
+- Exact tested head: `3e8f47109975599bf9da5d608d190d6e76551280`.
+- Build/Boot run `49600244740` and Security Architecture run `49600244875` both completed **success**. Host decoder/queue tests and the PS/2 ISR/PIC source invariants passed. ISO QEMU reached the `PS/2 keyboard input IRQ1 online` serial milestone; QEMU's configured timeout after required boot milestones is expected by this workflow.
+- Native BIOS QEMU was skipped by the changed-path policy; this is not a native BIOS pass. QEMU boot confirms controller/keyboard initialization, not injected key delivery.
+- Scope remains a kernel-internal keyboard foundation. A userspace input event interface, USB HID keyboard/pointer, pointer events, keymap/layout translation, and end-to-end desktop input delivery are not implemented.
+
+
+## 2026-12-22 — ACPI RSDP/MADT discovery layered onto native GRUB handoff
+
+- Combined the required Multiboot2 memory-map request with optional module and ACPI RSDP v1/v2 requests. The linked-header regression checks the exact tag sequence, alignment, length and checksum.
+- Added bounded RSDP capture from the original Multiboot2 information block and Boot Protocol v1 handoff. The GRUB adapter rewrites the generic handoff arguments, so the original magic/info pointer is retained and the RSDP is copied into kernel-owned aligned storage before the original block can be reclaimed.
+- Added bounded RSDT/XSDT and MADT parsing with checksum, length, physical-range, duplicate-entry and record validation. Discovery records firmware topology only; it does not itself enable APIC delivery or start APs.
+- Combined ACPI host regressions and kernel objects with the GRUB handoff, CPIO parser and PS/2 input foundation. Exact-head combined Build/Boot and Security validation is required before merging this dependency stack.
