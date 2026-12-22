@@ -1484,3 +1484,10 @@ The kernel root policy is ProsenjitFS-only, but the current kernel does not yet 
 Root support is complete only after negative and positive QEMU tests prove unique native selection, root lookup, lifetime pinning, and fail-closed behavior for missing/ambiguous/corrupt/I/O-failed candidates; tests also prove external USB/FAT activity cannot replace or destabilize the root. Build/Boot and Security Architecture checks must pass on the exact integrated head.
 
 This is a design contract, not a statement that these facilities are already implemented. See [Issue #806](https://github.com/prosenjit-Adhikary/ProsenjitOS/issues/806) and the canonical [Filesystem document](FILESYSTEM.md) for implementation and test requirements.
+
+
+### Boot-device identity payload implementation gap — 2026-12-22
+
+Boot Protocol v1 validates the bounds of an optional opaque boot-device byte region and exposes it through `pros_boot_v1_view.boot_device`. The only defined kind is `PROSENJIT_BOOT_DEVICE_OPAQUE_V1`; no typed payload schema, loader producer, or kernel decoder currently turns those bytes into the identity of an initialized block device. The legacy BIOS/Multiboot2 paths also do not currently provide an equivalent trusted device identity.
+
+Consequently, the kernel must not treat a non-NULL `boot_v1_view.boot_device` as proof of device identity, nor select the first ATA device. A future implementation must define a versioned payload, implement supported loader producers, decode and validate the payload, and match it to an initialized device through trusted kernel-owned enumeration. Unsupported or ambiguous identities must fail root admission; arbitrary external/removable-device scanning is not a fallback. See the canonical [Filesystem document](FILESYSTEM.md) and [Issue #806](https://github.com/prosenjit-Adhikary/ProsenjitOS/issues/806).
