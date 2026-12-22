@@ -29,7 +29,7 @@ ORG 0x8000
 
 %define E820_BUFFER 0x5000
 %define BOOT_V1_BUFFER 0x6000
-%define BOOT_V1_SIZE   976
+%define BOOT_V1_SIZE   1008
 %define BOOT_V1_DEVICE_OFFSET 944
 %define BOOT_V1_END    (BOOT_V1_BUFFER + BOOT_V1_SIZE)
 %define BOOT_V1_MAGIC  0x31534F50
@@ -143,8 +143,15 @@ collect_bios_edd:
     push di
     push bp
     push ds
+    push es
     mov byte [edd_valid], 0
-
+    mov byte [edd_path_valid], 0
+    xor ax, ax
+    mov es, ax
+    mov di, edd_params
+    mov cx, 0x42
+    cld
+    rep stosb
     mov dl, [boot_drive]
     mov bx, 0x55AA
     mov ah, 0x41
@@ -154,9 +161,6 @@ collect_bios_edd:
     jne .done
     test cx, 0x0001
     jz .done
-
-    ; Preserve the returned EDD revision/features while normalizing DS after
-    ; the firmware call. EDD 1.1 (0x21) is the minimum supported contract.
     push ax
     push cx
     xor ax, ax
@@ -167,10 +171,13 @@ collect_bios_edd:
     jb .done
     mov [edd_version], ah
     mov [edd_features], cx
-
-    ; EDD 1.1's defined parameter prefix is 0x1A bytes. Request 0x1E bytes,
-    ; but consume only the capacity and sector-size fields in that prefix.
     mov word [edd_params], 0x001E
+    cmp byte [edd_version], 0x30
+    jb .request_params
+    test word [edd_features], 0x0004
+    jz .request_params
+    mov word [edd_params], 0x0042
+.request_params:
     mov dl, [boot_drive]
     mov si, edd_params
     mov ah, 0x48
@@ -182,7 +189,6 @@ collect_bios_edd:
     pop ax
     cmp word [edd_params], 0x001A
     jb .done
-
     mov ax, [edd_params + 24]
     cmp ax, 512
     jb .done
@@ -192,12 +198,19 @@ collect_bios_edd:
     dec dx
     test ax, dx
     jnz .done
-
     mov eax, [edd_params + 16]
     or eax, [edd_params + 20]
     jz .done
     mov byte [edd_valid], 1
+    cmp byte [edd_version], 0x30
+    jb .done
+    test word [edd_features], 0x0004
+    jz .done
+    cmp word [edd_params], 0x0042
+    jb .done
+    call validate_edd30_path
 .done:
+    pop es
     pop ds
     pop bp
     pop di
@@ -208,6 +221,84 @@ collect_bios_edd:
     pop ax
     ret
 
+; Restrict EDP3 publication to PCI + ATA/ATAPI/SCSI, whose fields are fully
+; validated here and again by the kernel. Other paths safely fall back BED1.
+validate_edd30_path:
+    cmp word [edd_params + 30], 0xBEDD
+    jne .invalid
+    cmp byte [edd_params + 32], 0x24
+    jne .invalid
+    cmp word [edd_params + 33], 0
+    jne .invalid
+    cmp byte [edd_params + 35], 0
+    jne .invalid
+    cmp byte [edd_params + 64], 0
+    jne .invalid
+    mov si, edd_params + 30
+    mov cx, 36
+    xor al, al
+.checksum:
+    add al, [si]
+    inc si
+    loop .checksum
+    test al, al
+    jnz .invalid
+    cmp dword [edd_params + 36], 0x00494350
+    jne .invalid
+    cmp byte [edd_params + 51], 0
+    jne .invalid
+    cmp dword [edd_params + 52], 0
+    jne .invalid
+    cmp byte [edd_params + 55], 0
+    jne .invalid
+    cmp byte [edd_params + 49], 31
+    ja .invalid
+    cmp byte [edd_params + 50], 7
+    ja .invalid
+    cmp dword [edd_params + 40], 0x00415441
+    je .ata
+    cmp dword [edd_params + 40], 0x50415441
+    je .maybe_atapi
+    cmp dword [edd_params + 40], 0x49534353
+    je .scsi
+    jmp .invalid
+.maybe_atapi:
+    cmp dword [edd_params + 44], 0x00000049
+    jne .invalid
+    cmp byte [edd_params + 56], 1
+    ja .invalid
+    cmp dword [edd_params + 58], 0
+    jne .invalid
+    cmp word [edd_params + 62], 0
+    jne .invalid
+    jmp .valid
+.ata:
+    cmp dword [edd_params + 44], 0
+    jne .invalid
+    cmp byte [edd_params + 56], 1
+    ja .invalid
+    cmp dword [edd_params + 57], 0
+    jne .invalid
+    cmp word [edd_params + 61], 0
+    jne .invalid
+    cmp byte [edd_params + 63], 0
+    jne .invalid
+    jmp .valid
+.scsi:
+    cmp dword [edd_params + 44], 0
+    jne .invalid
+    cmp dword [edd_params + 57], 0
+    jne .invalid
+    cmp word [edd_params + 61], 0
+    jne .invalid
+    cmp byte [edd_params + 63], 0
+    jne .invalid
+.valid:
+    mov byte [edd_path_valid], 1
+    ret
+.invalid:
+    mov byte [edd_path_valid], 0
+    ret
 validate_load_ranges:
     mov eax, LOAD_BUFFER
     mov edx, LOAD_LIMIT
@@ -709,9 +800,10 @@ gdt32:
 BITS 16
 boot_drive db 0
 edd_valid db 0
+edd_path_valid db 0
 edd_version db 0
 edd_features dw 0
-edd_params times 30 db 0
+edd_params times 66 db 0
 remaining dw 0
 chunk_sectors dw 0
 load_segment dw 0
