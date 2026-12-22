@@ -1,5 +1,80 @@
 #include "storage.h"
 #include "vfs_provider.h"
+#include "ata_pio.h"
+#include "abi/boot.h"
+
+
+static int storage_fixed_ascii_eq(const uint8_t *field, uint32_t width,
+                                  const char *value)
+{
+    uint32_t i = 0u;
+    while (value[i] != '\0') {
+        if (i >= width || field[i] != (uint8_t)value[i])
+            return 0;
+        ++i;
+    }
+    if (i >= width || field[i] != 0u)
+        return 0;
+    for (++i; i < width; ++i) {
+        if (field[i] != 0u)
+            return 0;
+    }
+    return 1;
+}
+
+int pros_storage_resolve_edd_path(
+    const struct pros_boot_v1_bios_edd_path_locator *locator,
+    const struct pros_ata_pio *ata_devices, uint32_t ata_count,
+    struct pros_block_device **selected)
+{
+    const struct pros_boot_v1_bios_edd_path_locator *validated = 0;
+    const struct pros_ata_pio *candidate = 0;
+    uint32_t matches = 0u;
+
+    if (!locator || !selected || (!ata_devices && ata_count != 0u))
+        return PROS_STORAGE_EINVAL;
+    *selected = 0;
+
+    if (pros_boot_v1_decode_bios_edd_path_locator(
+            locator, sizeof(*locator), &validated) != 0)
+        return PROS_STORAGE_EINVAL;
+
+    if (!storage_fixed_ascii_eq(validated->host_bus,
+                                sizeof(validated->host_bus), "PCI") ||
+        !storage_fixed_ascii_eq(validated->interface_type,
+                                sizeof(validated->interface_type), "ATA"))
+        return PROS_STORAGE_ENOTSUP;
+
+    for (uint32_t i = 0u; i < ata_count; ++i) {
+        const struct pros_ata_device_identity *identity =
+            &ata_devices[i].identity;
+
+        if (identity->valid != 1u ||
+            identity->host_bus != PROS_ATA_IDENTITY_PCI ||
+            identity->pci_bus != validated->interface_path[0] ||
+            identity->pci_slot != validated->interface_path[1] ||
+            identity->pci_function != validated->interface_path[2] ||
+            identity->device != validated->device_path[0])
+            continue;
+
+        candidate = &ata_devices[i];
+        ++matches;
+    }
+
+    if (matches == 0u)
+        return PROS_STORAGE_ENODEV;
+    /* Phoenix EDD 3.0 does not encode the IDE channel; never guess it. */
+    if (matches != 1u)
+        return PROS_STORAGE_EAMBIGUOUS;
+
+    if (candidate->block.sector_size != validated->bytes_per_sector ||
+        candidate->block.sector_count != validated->total_sectors ||
+        !candidate->block.read)
+        return PROS_STORAGE_EIDENTITY;
+
+    *selected = (struct pros_block_device *)&candidate->block;
+    return PROS_STORAGE_OK;
+}
 
 static int storage_partition_table(struct pros_block_device *device,
                                    enum pros_partition_type *type)
