@@ -12,7 +12,8 @@
 #define PROS_ATA_ENOTSUP  -5
 #define PROS_ATA_ENOSPC   -6
 
-#define PROS_ATA_MAX_DISCOVERED_DEVICES 16u
+/* Reserve half of the 16-entry block registry for non-ATA transports. */
+#define PROS_ATA_MAX_DISCOVERED_DEVICES 8u
 #define PROS_ATA_IDENTITY_NONE 0u
 #define PROS_ATA_IDENTITY_PCI  1u
 #define PROS_ATA_IDENTITY_ISA  2u
