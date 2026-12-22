@@ -36,7 +36,7 @@ static void root_test_set_partition(struct root_test_disk *disk,
 {
     uint8_t *entry = disk->sectors + 446u + index * 16u;
 
-    entry[4] = 0xDAu;
+    entry[4] = 0x83u;
     entry[8] = (uint8_t)first_lba;
     entry[9] = (uint8_t)(first_lba >> 8);
     entry[10] = (uint8_t)(first_lba >> 16);
@@ -168,6 +168,18 @@ int main(void)
         return 4;
     for (uint32_t i = 0u; i < 8u; ++i)
         disk.sectors[(uint64_t)513u * 512u + i] = 0u;
+    /* A compatibility-filesystem signature alone is never a native root. */
+    disk.sectors[512u] = 'F';
+    disk.sectors[513u] = 'A';
+    disk.sectors[514u] = 'T';
+    disk.sectors[515u] = '3';
+    disk.sectors[516u] = '2';
+    if (pros_storage_select_native_root(&device, &selected) !=
+            PROS_STORAGE_ENOTSUP ||
+        selected.first_lba != 0xA5A5u ||
+        selected.sector_count != 0x5A5Au)
+        return 7;
+
     root_test_mark_native(&disk, 1u);
     if (pros_storage_select_native_root(&device, &selected) !=
             PROS_STORAGE_OK ||
