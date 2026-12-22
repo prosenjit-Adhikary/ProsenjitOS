@@ -4835,10 +4835,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR synthetic scheduler frame retirement failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: synthetic scheduler frame retired before runtime scheduling\\\\n");
-    serial_write("ProsenjitOS: interrupt scheduler consumes selected IRET metadata passed\\\\n");
-    serial_write("ProsenjitOS: interrupt-frame scheduler save/restore test passed\\\\n");
-    serial_write("ProsenjitOS: TSS RSP0 follows interrupt-frame scheduler switches passed\\\\n");
+    serial_write("ProsenjitOS: synthetic scheduler frame retired before runtime scheduling\\n");
+    serial_write("ProsenjitOS: interrupt scheduler consumes selected IRET metadata passed\\n");
+    serial_write("ProsenjitOS: interrupt-frame scheduler save/restore test passed\\n");
+    serial_write("ProsenjitOS: TSS RSP0 follows interrupt-frame scheduler switches passed\\n");
 
     /* A failed CR3/address-space switch must not leave the still-executing
      * thread marked READY and linked in the run queue. Keep each call
@@ -4966,7 +4966,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write(" runnable=");
         serial_hex64((uint64_t)thread_has_runnable());
         serial_write("\\n");
-        serial_write("ProsenjitOS: scheduler rollback diag 9 final thread_schedule begin\\\\n");
+        serial_write("ProsenjitOS: scheduler rollback diag 9 final thread_schedule begin\\n");
         stage_rc = thread_schedule();
         serial_write("ProsenjitOS: scheduler rollback diag 9 final thread_schedule rc=");
         serial_hex64((uint64_t)(int64_t)stage_rc);
