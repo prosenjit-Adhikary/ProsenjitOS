@@ -732,11 +732,27 @@ void user_mode_test_complete(void) {
      * for the STOP/ACK worker; the scheduler call returns here when this
      * parent is selected again.
      */
-    for (uint32_t attempt = 0u;
-         attempt < 64u && cpl3_spawn_child &&
-         process_state(cpl3_spawn_child) != PROS_PROCESS_ZOMBIE;
-         ++attempt) {
-        struct pros_thread *before_thread = thread_current();
+    serial_write("ProsenjitOS: DML handoff loop entry child=");
+    serial_hex64((uint64_t)(uintptr_t)cpl3_spawn_child);
+    serial_write(" child_thread=");
+    serial_hex64((uint64_t)(uintptr_t)cpl3_spawn_child_thread);
+    serial_write(" parent=");
+    serial_hex64((uint64_t)(uintptr_t)cpl3_spawn_parent);
+    serial_write("\\n");
+
+    for (uint32_t attempt = 0u; attempt < 64u; ++attempt) {
+        uint32_t observed_child_state;
+        struct pros_thread *before_thread;
+        if (!cpl3_spawn_child)
+            break;
+        serial_write("ProsenjitOS: DML handoff checking child state\\n");
+        observed_child_state = process_state(cpl3_spawn_child);
+        serial_write("ProsenjitOS: DML handoff observed child state=");
+        serial_hex64((uint64_t)observed_child_state);
+        serial_write("\\n");
+        if (observed_child_state == PROS_PROCESS_ZOMBIE)
+            break;
+        before_thread = thread_current();
         serial_write("ProsenjitOS: DML handoff before attempt=");
         serial_hex64(attempt);
         serial_write(" child_state=");
