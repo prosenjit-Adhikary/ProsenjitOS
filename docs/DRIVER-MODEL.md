@@ -26,6 +26,12 @@ The device-record layout change increments PROS_DRIVER_ABI_VERSION. Drivers
 must be built against the matching header/ABI; older binary layouts are rejected
 rather than interpreted as the expanded record.
 
+The current PCI inventory registration path is boot-time serialized. The BDF
+check-and-publish sequence is not an SMP-safe concurrent registration guarantee.
+Runtime hotplug or parallel discovery must remain disabled until duplicate
+checking, slot reservation, device publication, and rollback are protected as
+one transaction and covered by concurrency regression tests.
+
 A pros_driver declares a stable name/version, driver ABI version, native or
 compatibility origin, policy flags, a bounded hardware-ID match table, and
 probe/remove/suspend/resume callbacks.
