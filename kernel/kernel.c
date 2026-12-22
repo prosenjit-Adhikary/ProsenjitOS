@@ -189,6 +189,10 @@ static void native_storage_report_root_candidate(struct pros_block_device *boot_
     }
     serial_write("ProsenjitOS: native ProsenjitFS root candidate selection failed; rc = ");
     serial_hex64((uint64_t)(int64_t)rc);
+    serial_write("; stage = ");
+    serial_hex64(pros_storage_root_last_stage());
+    serial_write("; probe rc = ");
+    serial_hex64((uint64_t)(int64_t)pros_storage_root_last_error());
     serial_write("\n");
 }
 
