@@ -226,19 +226,51 @@ int object_handle_table_selftest(void) {
         return -5;
 
     struct pros_object destroy_probe;
+    struct pros_object direct_probe;
+    struct pros_handle_table destroy_table;
+    const uint64_t destroy_rights =
+        PROSENJIT_CAP_READ | PROSENJIT_CAP_DUPLICATE;
+    __atomic_store_n(&object_destroy_selftest_calls, 0u, __ATOMIC_RELEASE);
+
+    /* A non-final release must not run the destructor. */
+    object_init_with_destructor(&direct_probe, PROS_OBJECT_FILE,
+                                object_destroy_selftest_callback);
+    if (object_retain(&direct_probe) != 0 ||
+        object_release(&direct_probe) != 0 ||
+        __atomic_load_n(&object_destroy_selftest_calls, __ATOMIC_ACQUIRE) != 0u ||
+        object_release(&direct_probe) != 0 ||
+        __atomic_load_n(&object_destroy_selftest_calls, __ATOMIC_ACQUIRE) != 1u ||
+        __atomic_load_n(&direct_probe.refcount, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&direct_probe.type, __ATOMIC_ACQUIRE) != PROS_OBJECT_NONE ||
+        object_release(&direct_probe) == 0 ||
+        __atomic_load_n(&object_destroy_selftest_calls, __ATOMIC_ACQUIRE) != 1u)
+        return -6;
+
+    /* Duplicate handles each own a reference; close_all drops them outside the lock. */
     __atomic_store_n(&object_destroy_selftest_calls, 0u, __ATOMIC_RELEASE);
     object_init_with_destructor(&destroy_probe, PROS_OBJECT_FILE,
                                 object_destroy_selftest_callback);
-    if (object_retain(&destroy_probe) != 0 ||
-        object_release(&destroy_probe) != 0 ||
-        __atomic_load_n(&object_destroy_selftest_calls, __ATOMIC_ACQUIRE) != 0u ||
-        object_release(&destroy_probe) != 0 ||
-        __atomic_load_n(&object_destroy_selftest_calls, __ATOMIC_ACQUIRE) != 1u ||
+    handle_table_init(&destroy_table);
+    uint64_t destroy_first =
+        handle_alloc(&destroy_table, &destroy_probe, destroy_rights);
+    uint64_t destroy_second =
+        handle_duplicate(&destroy_table, destroy_first, PROSENJIT_CAP_READ);
+    if (destroy_first == PROSENJIT_HANDLE_INVALID ||
+        destroy_second == PROSENJIT_HANDLE_INVALID) {
+        (void)handle_table_close_all(&destroy_table);
+        (void)object_release(&destroy_probe);
+        return -7;
+    }
+    if (object_release(&destroy_probe) != 0 ||
+        __atomic_load_n(&destroy_probe.refcount, __ATOMIC_ACQUIRE) != 2u ||
+        handle_table_close_all(&destroy_table) != 0 ||
         __atomic_load_n(&destroy_probe.refcount, __ATOMIC_ACQUIRE) != 0u ||
         __atomic_load_n(&destroy_probe.type, __ATOMIC_ACQUIRE) != PROS_OBJECT_NONE ||
-        object_release(&destroy_probe) == 0 ||
+        __atomic_load_n(&object_destroy_selftest_calls, __ATOMIC_ACQUIRE) != 1u ||
+        handle_table_close_all(&destroy_table) != 0 ||
+        handle_close(&destroy_table, destroy_first) == 0 ||
         __atomic_load_n(&object_destroy_selftest_calls, __ATOMIC_ACQUIRE) != 1u)
-        return -6;
+        return -8;
 
     return 0;
 }
