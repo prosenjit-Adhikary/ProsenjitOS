@@ -2,7 +2,6 @@
 #include "vfs_provider.h"
 #include "ata_pio.h"
 #include "abi/boot.h"
-#include "boot_protocol.h"
 #include <stddef.h>
 
 
