@@ -145,7 +145,8 @@ int pros_boot_v1_parse_with_limit(const void *allocation, size_t available_bytes
             return -14;
     } else {
         if (h->boot_device_offset == 0u ||
-            h->boot_device_kind != PROSENJIT_BOOT_DEVICE_OPAQUE_V1 ||
+            (h->boot_device_kind != PROSENJIT_BOOT_DEVICE_OPAQUE_V1 &&
+             h->boot_device_kind != PROSENJIT_BOOT_DEVICE_BIOS_EDD_V1) ||
             !region_valid(device_region, h->total_size))
             return -14;
         if (regions_overlap(header_region, device_region) ||
@@ -373,5 +374,39 @@ int pros_boot_v1_decode_maxphyaddr(uint32_t max_extended_leaf,
     if (width < 32u || width > 52u) return -3;
     *physical_bits = (uint8_t)width;
     *physical_limit = 1ULL << width;
+    return 0;
+}
+
+
+/* Validate the typed BIOS EDD locator without treating firmware coordinates
+ * as a stable device identity. The returned record remains borrowed from the
+ * caller-owned Boot Protocol allocation. */
+int pros_boot_v1_decode_bios_edd_locator(
+    const void *payload, size_t payload_size,
+    const struct pros_boot_v1_bios_edd_locator **out)
+{
+    const struct pros_boot_v1_bios_edd_locator *locator =
+        (const struct pros_boot_v1_bios_edd_locator *)payload;
+    uint16_t sector_size;
+
+    if (!payload || !out || payload_size != sizeof(*locator))
+        return -1;
+    if (locator->magic != PROSENJIT_BOOT_BIOS_EDD_MAGIC ||
+        locator->size != sizeof(*locator) ||
+        locator->version != 1u || locator->source != 1u)
+        return -2;
+    if (locator->edd_version < 0x20u ||
+        (locator->edd_features & 1u) == 0u)
+        return -3;
+    sector_size = locator->bytes_per_sector;
+    if (sector_size < 512u || sector_size > 4096u ||
+        (sector_size & (sector_size - 1u)) != 0u ||
+        locator->total_sectors == 0u)
+        return -4;
+    if (locator->reserved0 != 0u ||
+        !all_zero(locator->reserved, sizeof(locator->reserved)))
+        return -5;
+
+    *out = locator;
     return 0;
 }
