@@ -735,3 +735,11 @@ At this recheck, PR #790 Build/Boot run [50818993561](https://github.com/prosenj
 - The mapping is installed after paging self-tests and heap initialization but before `address_space_selftest()` and process-manager/process creation. The process-root test now verifies that a new root inherits the real alias entry and that the alias page remains supervisor-only RW+NX; the synthetic USER-bit sanitization test still runs and restores the real entry exactly.
 - The boot test reads the registry through the alias and compares key topology fields with the identity-mapped registry. No GS_BASE/KERNEL_GS_BASE writes, SWAPGS, FS/GS switching, FSGSBASE enablement, timer guard relaxation, NMI transition protocol, or AP online/scheduling is introduced. The alias is not yet used as a live GS base.
 - The alias maps the page-rounded BSS footprint of the registry; first/last pages may contain neighboring BSS objects, which remain supervisor-only and NX. This is not a dedicated isolated allocation. A future live GS contract still requires per-thread user GS ownership, all entry/exit paths, NMI/MCE paranoid handling, and two-live-CPL3 timer-preemption tests.
+
+
+## CPU-local alias failed-installation rollback hardening — 2026-12-22
+
+- The alias installer holds the paging lock and requires PML4[448] to be empty before it begins. Therefore every page-table page beneath that root entry is exclusively owned by that installation attempt until success.
+- If a page mapping or post-map permission/translation check fails, the installer first removes every leaf it successfully installed. It then performs a full validation pass over the reserved subtree: large-page entries or any remaining present leaf prevent reclamation.
+- Only an entirely empty, structurally valid subtree is reclaimed, bottom-up (PT, PD, PDPT), and the PML4[448] root entry is cleared last. A non-empty or unexpected hierarchy is preserved rather than freed.
+- This is failure-path cleanup only. It does not change successful alias permissions, mapping lifetime, process-root propagation, or any GS_BASE/SWAPGS/FS/GS behavior. No fault-injection runtime test is claimed yet; exact-head Build/Boot and Security Architecture results are required before treating this change as validated.
