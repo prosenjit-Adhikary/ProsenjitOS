@@ -3590,3 +3590,13 @@ This section records the implementation boundary and acceptance contract before 
 - No root support may be claimed from the current ATA persistence test or from the existence of `vfs_mount_set_root()`.
 - Do not weaken any independent GS/FS/SWAPGS, NMI, CPL3, timer-preemption, AP-online, or SMP scheduler acceptance gate to land root support.
 - Implementation is tracked separately in [Issue #806](https://github.com/prosenjit-Adhikary/ProsenjitOS/issues/806). This contract is a source-audit/design checkpoint, not runtime verification.
+
+
+### Boot-device payload producer/consumer gap — 2026-12-22 source audit
+
+- Boot Protocol v1 already reserves `boot_device_offset`, `boot_device_size`, and `boot_device_kind`; the parser validates the in-allocation range and exposes borrowed bytes as `pros_boot_v1_view.boot_device`.
+- The only current kind is `PROSENJIT_BOOT_DEVICE_OPAQUE_V1`. The payload has no typed field schema in the kernel ABI, and the current kernel has no consumer that decodes it into a registered block-device identity.
+- Repository-wide code search found the kind/offset/size only in the ABI declaration, parser validation, and documentation. No BIOS/UEFI/GRUB producer currently populates a typed payload. Legacy BIOS/Multiboot2 paths also have no equivalent validated boot-device identity handoff.
+- Therefore, **do not use `boot_v1_view.boot_device` to select a device yet** and do not infer identity from ATA enumeration order. The v1 parser's opaque-range validation proves only that the bytes are in-bounds; it does not prove their meaning, authenticity, or correspondence to a kernel block-device object.
+- Before production root selection, define a versioned payload schema (bus/controller/firmware device path and stable device locator as appropriate), specify producer guarantees and unsupported/ambiguous cases, implement each supported loader producer, then add a kernel decoder that matches the identity to a successfully initialized block device without trusting a caller-supplied pointer. Legacy boot paths must either gain an equivalent trusted adapter or fail root admission explicitly.
+- This gap is a prerequisite for end-to-end boot-root discovery, not a reason to fall back to scanning arbitrary USB/removable media. Tracked by Issue #806.
