@@ -84,6 +84,24 @@ static int syscall_validate_entry_stack(const volatile uint64_t *cpu_frame) {
     return 0;
 }
 
+/*
+ * After IPC wake, the waiter edge is gone but blocked_object still owns the
+ * channel pin until receive retry consumes it. If the capability or user
+ * arguments fail validation before ipc_channel_receive(), retire that
+ * continuation through the same channel-locked cancellation path.
+ */
+static int syscall_release_ipc_resume_pin(struct pros_thread *thread,
+                                          struct pros_object *pin) {
+    if (!thread || !pin ||
+        __atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE) != pin ||
+        thread->wait_channel || thread->blocked_syscall != 0u ||
+        !thread->ipc_wake_reserved ||
+        __atomic_load_n(&pin->type, __ATOMIC_ACQUIRE) != PROS_OBJECT_IPC)
+        return -1;
+    return ipc_channel_cancel_waiter((struct pros_ipc_channel *)pin, thread) ==
+                   PROSENJIT_IPC_OK ? 0 : -1;
+}
+
 static void syscall_dispatch_impl(volatile uint64_t *registers, volatile uint64_t *cpu_frame) {
     if (!registers || !cpu_frame) return;
 
@@ -324,8 +342,20 @@ static void syscall_dispatch_impl(volatile uint64_t *registers, volatile uint64_
             uint64_t length_out = registers[2];
             struct pros_thread *current = thread_current();
             uint64_t tid = current ? current->tid : 0;
+            struct pros_object *resume_pin = current
+                ? __atomic_load_n(&current->blocked_object, __ATOMIC_ACQUIRE)
+                : 0;
             struct pros_intent intent;
             uint64_t reason = PROS_REASON_NONE;
+
+            if (resume_pin &&
+                (current->wait_channel || current->blocked_syscall != 0u ||
+                 !current->ipc_wake_reserved ||
+                 __atomic_load_n(&resume_pin->type, __ATOMIC_ACQUIRE) !=
+                     PROS_OBJECT_IPC)) {
+                registers[0] = PROSENJIT_SYSCALL_EBADF;
+                return;
+            }
 
             if (!process || capacity > PROSENJIT_IPC_MESSAGE_MAX ||
                 capacity == 0 ||
@@ -339,6 +369,8 @@ static void syscall_dispatch_impl(volatile uint64_t *registers, volatile uint64_
                                      PROS_OBJECT_IPC, handle,
                                      PROSENJIT_CAP_READ) != 0 ||
                 security_authorize(process, &intent, tid, &reason) != PROS_DECISION_ALLOW) {
+                if (resume_pin)
+                    (void)syscall_release_ipc_resume_pin(current, resume_pin);
                 registers[0] = PROSENJIT_SYSCALL_EPERM;
                 return;
             }
@@ -346,6 +378,14 @@ static void syscall_dispatch_impl(volatile uint64_t *registers, volatile uint64_
             struct pros_object *object = handle_acquire(
                 &process->handles, handle, PROSENJIT_CAP_READ, PROS_OBJECT_IPC);
             if (!object) {
+                if (resume_pin)
+                    (void)syscall_release_ipc_resume_pin(current, resume_pin);
+                registers[0] = PROSENJIT_SYSCALL_EBADF;
+                return;
+            }
+            if (resume_pin && object != resume_pin) {
+                (void)syscall_release_ipc_resume_pin(current, resume_pin);
+                (void)object_release(object);
                 registers[0] = PROSENJIT_SYSCALL_EBADF;
                 return;
             }
