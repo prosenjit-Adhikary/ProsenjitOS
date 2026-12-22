@@ -6,7 +6,8 @@
 - PR #827 overlap audit: PR #827 changes only `kernel/pci.c::pci_get_bar()`, adding attempted-write rollback and zeroing the caller-visible BAR output on failed queries. PR #828's single existing `pci_get_bar()` implementation now carries both behaviors. Its self-test seeds stale BAR output and proves a quarantined failed query clears every field. PR #828 adds quarantine, deterministic 32/64-bit fault injection, readback-mismatch coverage, post-quarantine access denial and xHCI one-snapshot mapping. Do not merge PR #827 and PR #828 independently; both remain Draft/open pending an explicit consolidation/review decision.
 - No ProsenjitFS, ATA PIO, MBR, partition, journal or recovery implementation/test source was changed.
 - The current code still uses one explicit destructive BAR sizing transaction in `pci_get_bar()`. Rollback is independently readback-verified and uncertain restoration quarantines the BDF, but trusted non-destructive firmware/boot resource sizing or an explicit device-quiescence contract remains unresolved. No physical xHCI hardware validation is claimed.
-- PR #828 remains Draft and unmerged. The only subsequent commit will be this documentation-only record; exact-head CI for the documentation head remains required.
+- Documentation-only PR head `ac7ee029e94c299025f9fc6609345424ae2efa3a` also passed Build/Boot [run #16706](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51069527208) and Security Architecture [run #16192](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51069527065). Its native BIOS log again contained the same four required marker families and both QEMU boot paths passed.
+- PR #828 remains Draft and unmerged. The code-head result above is the verification for the PCI implementation; `ac7ee029…` changes only this debug-log record.
 
 ## 2026-12-22 — Exact-head PCI BAR fault-injection verification
 
