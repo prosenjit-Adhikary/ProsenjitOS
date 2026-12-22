@@ -19,6 +19,7 @@
 
 struct pros_vfs_provider;
 struct pros_ata_pio;
+struct pros_boot_v1_bios_edd_locator;
 struct pros_boot_v1_bios_edd_path_locator;
 
 /*
@@ -38,6 +39,11 @@ int pros_storage_discover(struct pros_block_device *device,
                           uint32_t capacity,
                           uint32_t *count);
 /* Resolve an untrusted Phoenix EDD 3.0 PCI/ATA path to one probed device. */
+/* BED1 has no path: accept only one capacity/sector-size match. */
+int pros_storage_resolve_edd_locator(
+    const struct pros_boot_v1_bios_edd_locator *locator,
+    struct pros_ata_pio *ata_devices, uint32_t ata_count,
+    struct pros_block_device **selected);
 int pros_storage_resolve_edd_path(
     const struct pros_boot_v1_bios_edd_path_locator *locator,
     struct pros_ata_pio *ata_devices, uint32_t ata_count,
