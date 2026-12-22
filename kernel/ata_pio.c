@@ -341,9 +341,20 @@ static int ata_prepare(struct pros_ata_pio *ata, uint64_t lba,
     if (!ata->lba48 && lba > 0x0FFFFFFFu)
         return PROS_ATA_ENOTSUP;
 
-    /* A prior command may still own the task file. Preserve the
-     * distinction between an absent device and a device that never became
-     * ready; the block API will map either failure to its I/O error. */
+    /*
+     * PCI discovery probes both master and slave devices. The last probe may
+     * have left the channel selected to an absent slave, so reselect this
+     * device before reading Status or the master can be mistaken for absent.
+     */
+    if (ata->lba48) {
+        ata_out8(ata, ata->io_base + ATA_REG_HDDEVSEL,
+                 (uint8_t)(0xE0u | (ata->drive ? 0x10u : 0u)));
+        ata_delay400ns(ata);
+    } else {
+        ata_select(ata, (uint32_t)lba);
+    }
+
+    /* A prior command may still own the task file; wait after selecting us. */
     {
         int rc = ata_wait_not_busy(ata);
         if (rc != PROS_ATA_OK)
@@ -357,10 +368,6 @@ static int ata_prepare(struct pros_ata_pio *ata, uint64_t lba,
     }
 
     if (ata->lba48) {
-        ata_out8(ata, ata->io_base + ATA_REG_HDDEVSEL,
-                 (uint8_t)(0x40u | (ata->drive ? 0x10u : 0u)));
-        ata_delay400ns(ata);
-
         ata_out8(ata, ata->io_base + ATA_REG_SECCOUNT0, (uint8_t)(count >> 8));
         ata_out8(ata, ata->io_base + ATA_REG_LBA0, (uint8_t)(lba >> 24));
         ata_out8(ata, ata->io_base + ATA_REG_LBA1, (uint8_t)(lba >> 32));
@@ -371,7 +378,6 @@ static int ata_prepare(struct pros_ata_pio *ata, uint64_t lba,
         ata_out8(ata, ata->io_base + ATA_REG_LBA1, (uint8_t)(lba >> 8));
         ata_out8(ata, ata->io_base + ATA_REG_LBA2, (uint8_t)(lba >> 16));
     } else {
-        ata_select(ata, (uint32_t)lba);
         ata_out8(ata, ata->io_base + ATA_REG_SECCOUNT0,
                  (uint8_t)(count == 256u ? 0u : count));
         ata_out8(ata, ata->io_base + ATA_REG_LBA0, (uint8_t)lba);
@@ -393,40 +399,64 @@ static int ata_read_unlocked(struct pros_block_device *device, uint64_t lba,
     if (!ata || !buffer || device->sector_size != 512u)
         return PROS_BLOCK_EINVAL;
 
+    ata->last_io_stage = 0u;
+    ata->last_io_error = PROS_ATA_OK;
+    ata->last_io_status = 0u;
+
     while (remaining != 0u) {
         uint32_t chunk = remaining > 256u ? 256u : remaining;
         ata_trace_record(ata, lba, chunk, 0u);
         int rc = ata_prepare(ata, lba, chunk,
                              ata->lba48 ? ATA_CMD_READ_PIO_EXT :
                                           ATA_CMD_READ_PIO);
-        if (rc != PROS_ATA_OK)
+        if (rc != PROS_ATA_OK) {
+            ata->last_io_stage = 1u;
+            ata->last_io_error = rc;
+            ata->last_io_status = ata_in8(ata, ata->io_base + ATA_REG_STATUS);
             return PROS_BLOCK_EIO;
+        }
 
         for (uint32_t s = 0u; s < chunk; ++s) {
             rc = ata_wait_drq(ata);
-            if (rc != PROS_ATA_OK)
+            if (rc != PROS_ATA_OK) {
+                ata->last_io_stage = 2u;
+                ata->last_io_error = rc;
+                ata->last_io_status = ata_in8(ata, ata->io_base + ATA_REG_STATUS);
                 return PROS_BLOCK_EIO;
+            }
             for (uint32_t w = 0u; w < 256u; ++w)
                 ((uint16_t *)(void *)dst)[w] =
                     ata_in16(ata, ata->io_base + ATA_REG_DATA);
             dst += 512u;
         }
         /* Each PIO command must finish before the next task-file command. */
-        if (ata_wait_not_busy(ata) != PROS_ATA_OK)
+        rc = ata_wait_not_busy(ata);
+        if (rc != PROS_ATA_OK) {
+            ata->last_io_stage = 3u;
+            ata->last_io_error = rc;
+            ata->last_io_status = ata_in8(ata, ata->io_base + ATA_REG_STATUS);
             return PROS_BLOCK_EIO;
+        }
         {
             uint8_t status = ata_in8(ata, ata->io_base + ATA_REG_STATUS);
             if (ata_drq_terminal_status(status) != PROS_ATA_OK ||
-                (status & ATA_SR_DRQ))
+                (status & ATA_SR_DRQ)) {
+                ata->last_io_stage = 4u;
+                ata->last_io_error = ata_drq_terminal_status(status);
+                ata->last_io_status = status;
                 return PROS_BLOCK_EIO;
+            }
         }
         /* Only advance when another chunk remains. A request ending at
          * sector_count is valid, but sector_count itself is not a valid LBA. */
         if (remaining > chunk) {
             uint64_t next_lba;
             if (block_device_lba_add(device, lba, chunk, &next_lba) !=
-                    PROS_BLOCK_OK)
+                    PROS_BLOCK_OK) {
+                ata->last_io_stage = 5u;
+                ata->last_io_error = PROS_ATA_EINVAL;
                 return PROS_BLOCK_EIO;
+            }
             lba = next_lba;
         }
         remaining -= chunk;
@@ -580,12 +610,24 @@ struct ata_fake_io {
     uint32_t command_count;
     uint8_t dynamic_status;
     uint8_t injected_error;
+    uint8_t device_selected;
+    uint8_t selected_device;
+    uint8_t status_before_select;
+    uint8_t last_command;
 };
 
 static void ata_fake_out8(void *context, uint16_t port, uint8_t value)
 {
     struct ata_fake_io *fake = (struct ata_fake_io *)context;
-    if (!fake || !fake->dynamic_status)
+    if (!fake)
+        return;
+    if (port == ATA_PRIMARY_BASE + ATA_REG_HDDEVSEL) {
+        fake->device_selected = 1u;
+        fake->selected_device = value;
+    }
+    if (port == ATA_PRIMARY_BASE + ATA_REG_COMMAND)
+        fake->last_command = value;
+    if (!fake->dynamic_status)
         return;
     if (port == ATA_PRIMARY_BASE + ATA_REG_SECCOUNT0) {
         fake->sector_count = value;
@@ -603,6 +645,10 @@ static uint8_t ata_fake_in8(void *context, uint16_t port)
     if (port != ATA_PRIMARY_BASE + ATA_REG_STATUS)
         return ATA_SR_RDY;
     ++fake->status_reads;
+    if (!fake->device_selected) {
+        fake->status_before_select = 1u;
+        return 0u;
+    }
     if (fake->fail_status_at != 0u &&
         fake->status_reads >= fake->fail_status_at)
         fake->injected_error = 1u;
@@ -953,6 +999,40 @@ int pros_ata_pio_discover_pci(const struct pros_pci_device *pci_devices,
     return PROS_ATA_OK;
 }
 
+
+static int ata_device_select_before_status_selftest(void)
+{
+    struct pros_ata_pio ata = {0};
+    struct ata_fake_io fake = { .dynamic_status = 1u };
+
+    ata.io_base = ATA_PRIMARY_BASE;
+    ata.ctrl_base = ATA_PRIMARY_CTRL;
+    ata.drive = 0u;
+    ata.lba48 = 1u;
+    ata.io_ops = &ata_fake_ops;
+    ata.io_context = &fake;
+    if (block_device_init(&ata.block, 512u, 32u, ata_read, ata_write,
+                          &ata) != PROS_BLOCK_OK)
+        return PROS_ATA_EIO;
+
+    if (ata_prepare(&ata, 4u, 1u, ATA_CMD_READ_PIO_EXT) != PROS_ATA_OK ||
+        !fake.device_selected || fake.status_before_select ||
+        fake.selected_device != 0xE0u ||
+        fake.last_command != ATA_CMD_READ_PIO_EXT ||
+        fake.status_reads == 0u)
+        return PROS_ATA_EIO;
+
+    fake = (struct ata_fake_io){ .dynamic_status = 1u };
+    ata.drive = 1u;
+    ata.io_context = &fake;
+    if (ata_prepare(&ata, 4u, 1u, ATA_CMD_READ_PIO_EXT) != PROS_ATA_OK ||
+        !fake.device_selected || fake.status_before_select ||
+        fake.selected_device != 0xF0u)
+        return PROS_ATA_EIO;
+
+    return PROS_ATA_OK;
+}
+
 int pros_ata_pio_selftest(void)
 {
     struct pros_ata_pio ata;
@@ -988,6 +1068,7 @@ int pros_ata_pio_selftest(void)
         return PROS_ATA_EIO;
 
     if (ata_flush_policy_selftest() != PROS_ATA_OK ||
+        ata_device_select_before_status_selftest() != PROS_ATA_OK ||
         ata_multi_sector_fault_selftest() != PROS_ATA_OK ||
         ata_final_completion_fault_selftest() != PROS_ATA_OK ||
         ata_chunk_boundary_selftest() != PROS_ATA_OK ||
