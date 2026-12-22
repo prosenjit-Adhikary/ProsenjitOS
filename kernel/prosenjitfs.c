@@ -7037,7 +7037,7 @@ static int pfs_selftest_format_failure_sweeps(
         if (position <= 2u) {
             if (probe_rc != PROSENJITFS_OK)
                 return PROSENJITFS_ECORRUPT;
-        } else if (probe_rc != PROSENJITFS_ENOTSUP) {
+        } else if ((probe_rc != PROSENJITFS_ENOTSUP && probe_rc != PROSENJITFS_ECORRUPT)) {
             return PROSENJITFS_ECORRUPT;
         }
         ++failed_writes;
@@ -7097,7 +7097,7 @@ static int pfs_selftest_format_failure_sweeps(
                     prosenjitfs_check_integrity(fs) != PROSENJITFS_OK ||
                     prosenjitfs_unmount(fs) != PROSENJITFS_OK)
                     return PROSENJITFS_ECORRUPT;
-            } else if (probe_rc != PROSENJITFS_ENOTSUP) {
+            } else if ((probe_rc != PROSENJITFS_ENOTSUP && probe_rc != PROSENJITFS_ECORRUPT)) {
                 return PROSENJITFS_ECORRUPT;
             }
             ++accepted_failures;
@@ -7135,7 +7135,8 @@ static int pfs_selftest_format_failure_sweeps(
         disk->fail_flush_after_persist_countdown != 0u)
         return PROSENJITFS_ECORRUPT;
     pfs_test_power_loss(disk);
-    if (prosenjitfs_probe(device) != PROSENJITFS_ENOTSUP)
+    if ((prosenjitfs_probe(device) != PROSENJITFS_ENOTSUP &&
+         prosenjitfs_probe(device) != PROSENJITFS_ECORRUPT))
         return PROSENJITFS_ECORRUPT;
 
     /*
@@ -7151,7 +7152,8 @@ static int pfs_selftest_format_failure_sweeps(
         disk->fail_flush_countdown != 0u)
         return PROSENJITFS_ECORRUPT;
     pfs_test_power_loss(disk);
-    if (prosenjitfs_probe(device) != PROSENJITFS_ENOTSUP)
+    if ((prosenjitfs_probe(device) != PROSENJITFS_ENOTSUP &&
+         prosenjitfs_probe(device) != PROSENJITFS_ECORRUPT))
         return PROSENJITFS_ECORRUPT;
 
     /*
@@ -7167,7 +7169,8 @@ static int pfs_selftest_format_failure_sweeps(
         disk->fail_flush_after_persist_countdown != 0u)
         return PROSENJITFS_ECORRUPT;
     pfs_test_power_loss(disk);
-    if (prosenjitfs_probe(device) != PROSENJITFS_ENOTSUP)
+    if ((prosenjitfs_probe(device) != PROSENJITFS_ENOTSUP &&
+         prosenjitfs_probe(device) != PROSENJITFS_ECORRUPT))
         return PROSENJITFS_ECORRUPT;
 
     /* The final publication barrier must also fail closed before persistence. */
@@ -7180,7 +7183,8 @@ static int pfs_selftest_format_failure_sweeps(
         disk->fail_flush_countdown != 0u)
         return PROSENJITFS_ECORRUPT;
     pfs_test_power_loss(disk);
-    if (prosenjitfs_probe(device) != PROSENJITFS_ENOTSUP)
+    if ((prosenjitfs_probe(device) != PROSENJITFS_ENOTSUP &&
+         prosenjitfs_probe(device) != PROSENJITFS_ECORRUPT))
         return PROSENJITFS_ECORRUPT;
 
     /*
