@@ -262,7 +262,7 @@ To remove ambiguity before writing the shared header, v1 uses one contiguous, lo
 | 76 | framebuffer_format | u32 | 0 absent; 1 RGBX8888; 2 BGRX8888 |
 | 80 | acpi_rsdp_phys | u64 | Physical RSDP address; zero when absent |
 | 88 | acpi_rsdp_size | u32 | Exact validated RSDP copy length (20 bytes for revision 0; declared structure length for revision 2+); zero when absent |
-| 92 | boot_device_offset | u32 | Offset of opaque boot-device bytes; zero iff size is zero |
+| 92 | boot_device_offset | u32 | Offset of the boot-device payload; zero iff size is zero |
 | 96 | boot_device_size | u32 | Byte length of opaque boot-device identity |
 | 100 | boot_device_kind | u32 | 0 absent; 1 opaque payload v1; 2 typed BIOS EDD locator v1; other values reject |
 | 104 | reserved | 24 bytes | Must be zero in v1 |
