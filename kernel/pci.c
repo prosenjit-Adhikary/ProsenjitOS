@@ -866,6 +866,67 @@ int pci_selftest(void)
             pci_ide_interface_decode(&ide_device, 0) != PROS_PCI_EINVAL)
             return -27;
     }
+    {
+        struct pros_pci_ide_interface ide = {0};
+        struct pros_pci_bar command = {0};
+        struct pros_pci_bar control = {0};
+        struct pros_pci_ide_channel_resources ports = {0};
+        ide.primary_native_mode = 0u;
+        ide.secondary_native_mode = 0u;
+        if (pci_ide_channel_resources_decode(&ide, 1u, 0, 0, &ports) !=
+                PROS_PCI_OK || ports.command_port != 0x1F0u ||
+            ports.control_port != 0x3F6u || ports.native_mode)
+            return -28;
+        if (pci_ide_channel_resources_decode(&ide, 0u, 0, 0, &ports) !=
+                PROS_PCI_OK || ports.command_port != 0x170u ||
+            ports.control_port != 0x376u || ports.native_mode)
+            return -29;
+
+        ide.primary_native_mode = 1u;
+        command.base = 0xC000u;
+        command.size = 8u;
+        command.is_io = 1u;
+        control.base = 0xC008u;
+        control.size = 4u;
+        control.is_io = 1u;
+        if (pci_ide_channel_resources_decode(&ide, 1u, &command, &control,
+                                              &ports) != PROS_PCI_OK ||
+            ports.command_port != 0xC000u ||
+            ports.control_port != 0xC00Au || !ports.native_mode)
+            return -30;
+
+        /* Native-mode BARs must be I/O, large enough, bounded and disjoint. */
+        command.is_io = 0u;
+        if (pci_ide_channel_resources_decode(&ide, 1u, &command, &control,
+                                              &ports) !=
+            PROS_PCI_EUNSUPPORTED)
+            return -31;
+        command.is_io = 1u;
+        command.size = 7u;
+        if (pci_ide_channel_resources_decode(&ide, 1u, &command, &control,
+                                              &ports) !=
+            PROS_PCI_EUNSUPPORTED)
+            return -32;
+        command.size = 8u;
+        control.base = 0xC004u;
+        if (pci_ide_channel_resources_decode(&ide, 1u, &command, &control,
+                                              &ports) !=
+            PROS_PCI_EUNSUPPORTED)
+            return -33;
+        control.base = 0xFFF0u;
+        control.size = 0x20u;
+        if (pci_ide_channel_resources_decode(&ide, 1u, &command, &control,
+                                              &ports) !=
+            PROS_PCI_EUNSUPPORTED)
+            return -34;
+        if (pci_ide_channel_resources_decode(&ide, 2u, &command, &control,
+                                              &ports) != PROS_PCI_EINVAL ||
+            pci_ide_channel_resources_decode(&ide, 1u, &command, 0, &ports) !=
+                PROS_PCI_EUNSUPPORTED ||
+            pci_ide_channel_resources_decode(&ide, 1u, &command, &control, 0) !=
+                PROS_PCI_EINVAL)
+            return -35;
+    }
     if (pci_map_mmio_bar(0, 0u, &mapped) != PROS_PCI_EINVAL ||
         pci_map_mmio_bar(&usb, 6u, &mapped) != PROS_PCI_EINVAL)
         return -13;
