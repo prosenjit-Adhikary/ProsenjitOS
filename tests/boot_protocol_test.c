@@ -441,6 +441,50 @@ int main(void)
         CHECK(pros_boot_v1_validate_rsdp(0, 36u) != 0);
     }
 
+    /* Typed BIOS EDD locator is validated as a firmware-local hint only. */
+    {
+        struct pros_boot_v1_bios_edd_locator locator;
+        const struct pros_boot_v1_bios_edd_locator *decoded = 0;
+        memset(&locator, 0, sizeof(locator));
+        locator.magic = PROSENJIT_BOOT_BIOS_EDD_MAGIC;
+        locator.size = sizeof(locator);
+        locator.version = 1u;
+        locator.source = 1u;
+        locator.bios_drive = 0x80u;
+        locator.edd_version = 0x30u;
+        locator.bytes_per_sector = 512u;
+        locator.edd_features = 1u;
+        locator.total_sectors = 1024u;
+        CHECK(pros_boot_v1_decode_bios_edd_locator(&locator, sizeof(locator),
+                                                   &decoded) == 0);
+        CHECK(decoded == &locator && decoded->bios_drive == 0x80u);
+        CHECK(pros_boot_v1_decode_bios_edd_locator(&locator, sizeof(locator) - 1u,
+                                                   &decoded) != 0);
+        locator.magic = 0u;
+        CHECK(pros_boot_v1_decode_bios_edd_locator(&locator, sizeof(locator),
+                                                   &decoded) != 0);
+        locator.magic = PROSENJIT_BOOT_BIOS_EDD_MAGIC;
+        locator.edd_features = 0u;
+        CHECK(pros_boot_v1_decode_bios_edd_locator(&locator, sizeof(locator),
+                                                   &decoded) != 0);
+        locator.edd_features = 1u;
+        locator.bytes_per_sector = 768u;
+        CHECK(pros_boot_v1_decode_bios_edd_locator(&locator, sizeof(locator),
+                                                   &decoded) != 0);
+        locator.bytes_per_sector = 512u;
+        locator.total_sectors = 0u;
+        CHECK(pros_boot_v1_decode_bios_edd_locator(&locator, sizeof(locator),
+                                                   &decoded) != 0);
+        locator.total_sectors = 1024u;
+        locator.reserved[3] = 1u;
+        CHECK(pros_boot_v1_decode_bios_edd_locator(&locator, sizeof(locator),
+                                                   &decoded) != 0);
+        CHECK(pros_boot_v1_decode_bios_edd_locator(0, sizeof(locator),
+                                                   &decoded) != 0);
+        CHECK(pros_boot_v1_decode_bios_edd_locator(&locator, sizeof(locator),
+                                                   0) != 0);
+    }
+
     puts("Boot Protocol v1 structural parser tests passed.");
     return 0;
 }
