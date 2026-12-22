@@ -288,7 +288,7 @@ static void storage_test_edd_path_checksum(
 
 static int storage_edd_resolver_selftest(struct storage_test_disk *disk)
 {
-    struct pros_ata_pio ata_devices[2] = {{0}};
+    struct pros_ata_pio ata_devices[2] = {0};
     struct pros_boot_v1_bios_edd_locator bed1 = {0};
     struct pros_boot_v1_bios_edd_path_locator locator = {0};
     struct pros_block_device *selected = 0;
