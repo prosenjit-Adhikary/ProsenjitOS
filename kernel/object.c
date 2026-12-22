@@ -56,10 +56,17 @@ static int handle_close_locked(struct pros_handle_table *table, uint64_t handle,
     return 0;
 }
 
-void object_init(struct pros_object *object, uint16_t type) {
+void object_init_with_destructor(struct pros_object *object, uint16_t type,
+                                 pros_object_destroy_fn destroy) {
     if (!object || type == PROS_OBJECT_NONE) return;
-    object->type = type; object->reserved = 0;
+    object->type = type;
+    object->reserved = 0;
+    object->destroy = destroy;
     __atomic_store_n(&object->refcount, 1u, __ATOMIC_RELEASE);
+}
+
+void object_init(struct pros_object *object, uint16_t type) {
+    object_init_with_destructor(object, type, 0);
 }
 int object_retain(struct pros_object *object) {
     if (!object || __atomic_load_n(&object->type, __ATOMIC_ACQUIRE) == PROS_OBJECT_NONE) return -1;
@@ -77,7 +84,14 @@ int object_release(struct pros_object *object) {
         if (refs == 0u) return -1;
         if (__atomic_compare_exchange_n(&object->refcount, &refs, refs - 1u, 0,
                                         __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-            if (refs == 1u) __atomic_store_n(&object->type, PROS_OBJECT_NONE, __ATOMIC_RELEASE);
+            if (refs == 1u) {
+                /* The 1->0 transition has one winner; detach before callback. */
+                pros_object_destroy_fn destroy =
+                    __atomic_exchange_n(&object->destroy, 0, __ATOMIC_ACQ_REL);
+                __atomic_store_n(&object->type, PROS_OBJECT_NONE, __ATOMIC_RELEASE);
+                if (destroy)
+                    destroy(object);
+            }
             return 0;
         }
     }
@@ -158,6 +172,13 @@ int handle_close(struct pros_handle_table *table, uint64_t handle) {
     return rc;
 }
 
+static uint32_t object_destroy_selftest_calls;
+
+static void object_destroy_selftest_callback(struct pros_object *object) {
+    (void)object;
+    __atomic_add_fetch(&object_destroy_selftest_calls, 1u, __ATOMIC_ACQ_REL);
+}
+
 int object_handle_table_selftest(void) {
     struct pros_object object;
     struct pros_handle_table table;
@@ -203,6 +224,21 @@ int object_handle_table_selftest(void) {
         __atomic_load_n(&object.refcount, __ATOMIC_ACQUIRE) != 0u ||
         __atomic_load_n(&object.type, __ATOMIC_ACQUIRE) != PROS_OBJECT_NONE)
         return -5;
+
+    struct pros_object destroy_probe;
+    __atomic_store_n(&object_destroy_selftest_calls, 0u, __ATOMIC_RELEASE);
+    object_init_with_destructor(&destroy_probe, PROS_OBJECT_FILE,
+                                object_destroy_selftest_callback);
+    if (object_retain(&destroy_probe) != 0 ||
+        object_release(&destroy_probe) != 0 ||
+        __atomic_load_n(&object_destroy_selftest_calls, __ATOMIC_ACQUIRE) != 0u ||
+        object_release(&destroy_probe) != 0 ||
+        __atomic_load_n(&object_destroy_selftest_calls, __ATOMIC_ACQUIRE) != 1u ||
+        __atomic_load_n(&destroy_probe.refcount, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&destroy_probe.type, __ATOMIC_ACQUIRE) != PROS_OBJECT_NONE ||
+        object_release(&destroy_probe) == 0 ||
+        __atomic_load_n(&object_destroy_selftest_calls, __ATOMIC_ACQUIRE) != 1u)
+        return -6;
 
     return 0;
 }
