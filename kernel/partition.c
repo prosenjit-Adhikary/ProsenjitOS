@@ -293,7 +293,8 @@ int partition_read_gpt(struct pros_block_device *device,
     }
     if ((crc_state ^ 0xFFFFFFFFu) != expected_entries_crc)
         return PROS_PARTITION_EINVAL;
-    for (uint32_t i = 0; i < entry_count && found < capacity; ++i) {
+    /* Scan the complete bounded entry array; never hide partitions past capacity. */
+    for (uint32_t i = 0; i < entry_count; ++i) {
         uint64_t byte_offset = (uint64_t)i * entry_size;
         uint64_t lba;
         uint32_t offset = (uint32_t)(byte_offset % device->sector_size);
@@ -765,6 +766,32 @@ int partition_selftest(void)
         partitions[0].sector_count != 2u ||
         partitions[0].type_guid[0] != 0x11u)
         return -41;
+
+    /*
+     * A caller capacity smaller than the number of non-empty GPT entries
+     * must fail closed. The previous loop stopped as soon as capacity was
+     * reached and silently hid later partitions, which could conceal a
+     * second native-root candidate from the root selector.
+     */
+    put_le32(partition_test_media + 512u + 80u, 3u);
+    partition_test_media[3u * 512u + 96u] = 0x22u;
+    partition_test_media[3u * 512u + 96u + 32u] = 6u;
+    partition_test_media[3u * 512u + 96u + 40u] = 6u;
+    partition_test_gpt_update_crcs(partition_test_media, 3u, 304u);
+    count = 0xA5A5A5A5u;
+    if (partition_read_gpt(&gpt_parent, partitions, 1u, &count) !=
+            PROS_PARTITION_EINVAL || count != 0u ||
+        partitions[0].first_lba != 0u ||
+        partitions[0].sector_count != 0u ||
+        partitions[0].table_type != PROS_PARTITION_NONE)
+        return -46;
+
+    /* Restore the two-entry fixture for the remaining validation tests. */
+    partition_test_media[3u * 512u + 96u] = 0u;
+    partition_test_media[3u * 512u + 96u + 32u] = 0u;
+    partition_test_media[3u * 512u + 96u + 40u] = 0u;
+    put_le32(partition_test_media + 512u + 80u, 2u);
+    partition_test_gpt_update_crcs(partition_test_media, 2u, 304u);
 
     /* A checksum-valid GPT header with a nil disk GUID is invalid. */
     partition_test_media[512u + 56u] = 0u;
