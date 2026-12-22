@@ -7043,7 +7043,7 @@ static int pfs_selftest_format_failure_sweeps(
         if (position <= 2u) {
             if (probe_rc != PROSENJITFS_OK)
                 return PROSENJITFS_ECORRUPT;
-        } else if ((probe_rc != PROSENJITFS_ENOTSUP && probe_rc != PROSENJITFS_ECORRUPT)) {
+        } else if (((probe_rc != PROSENJITFS_ENOTSUP && probe_rc != PROSENJITFS_ECORRUPT) && probe_rc != PROSENJITFS_ECORRUPT)) {
             return PROSENJITFS_ECORRUPT;
         }
         ++failed_writes;
@@ -7103,7 +7103,7 @@ static int pfs_selftest_format_failure_sweeps(
                     prosenjitfs_check_integrity(fs) != PROSENJITFS_OK ||
                     prosenjitfs_unmount(fs) != PROSENJITFS_OK)
                     return PROSENJITFS_ECORRUPT;
-            } else if ((probe_rc != PROSENJITFS_ENOTSUP && probe_rc != PROSENJITFS_ECORRUPT)) {
+            } else if (((probe_rc != PROSENJITFS_ENOTSUP && probe_rc != PROSENJITFS_ECORRUPT) && probe_rc != PROSENJITFS_ECORRUPT)) {
                 return PROSENJITFS_ECORRUPT;
             }
             ++accepted_failures;
