@@ -990,6 +990,19 @@ int pros_ata_pio_selftest(void)
     if (rc != PROS_ATA_OK)
         return rc;
 
+    if (pros_ata_pio_set_pci_identity(&ata, 0u, 1u, 1u, 0u) !=
+            PROS_ATA_OK ||
+        ata.identity.valid != 1u ||
+        ata.identity.host_bus != PROS_ATA_IDENTITY_PCI ||
+        ata.identity.pci_bus != 0u || ata.identity.pci_slot != 1u ||
+        ata.identity.pci_function != 1u || ata.identity.channel != 0u ||
+        ata.identity.device != 0u ||
+        pros_ata_pio_set_pci_identity(&ata, 0u, 32u, 1u, 0u) !=
+            PROS_ATA_EINVAL ||
+        pros_ata_pio_set_pci_identity(&ata, 0u, 1u, 1u, 2u) !=
+            PROS_ATA_EINVAL)
+        return PROS_ATA_EIO;
+
     if (block_device_read(&ata.block, 0u, 1u, sector) != PROS_BLOCK_OK)
         return PROS_ATA_EIO;
 
