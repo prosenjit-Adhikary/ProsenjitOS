@@ -738,6 +738,62 @@ int pci_ide_interface_decode(
     return PROS_PCI_OK;
 }
 
+int pci_ide_channel_resources_decode(
+    const struct pros_pci_ide_interface *interface_info, uint8_t primary,
+    const struct pros_pci_bar *command_bar,
+    const struct pros_pci_bar *control_bar,
+    struct pros_pci_ide_channel_resources *resources)
+{
+    struct pros_pci_ide_channel_resources decoded;
+    uint8_t native_mode;
+
+    if (!interface_info || !resources || primary > 1u)
+        return PROS_PCI_EINVAL;
+
+    native_mode = primary ? interface_info->primary_native_mode
+                          : interface_info->secondary_native_mode;
+    if (native_mode > 1u)
+        return PROS_PCI_EINVAL;
+
+    if (!native_mode) {
+        /* PCI IDE compatibility-mode legacy task-file ports. */
+        decoded.command_port = primary ? 0x1F0u : 0x170u;
+        decoded.control_port = primary ? 0x3F6u : 0x376u;
+        decoded.native_mode = 0u;
+        *resources = decoded;
+        return PROS_PCI_OK;
+    }
+
+    /*
+     * Native-mode BARs describe I/O register windows. The control BAR's
+     * alternate-status/device-control register is at offset +2.
+     * Never accept MMIO, 64-bit, zero, undersized, overflowing, or overlapping
+     * windows. This decoder does not enable PCI I/O space or touch hardware.
+     */
+    if (!command_bar || !control_bar ||
+        command_bar->is_io != 1u || control_bar->is_io != 1u ||
+        command_bar->is_64bit || control_bar->is_64bit ||
+        command_bar->base == 0u || control_bar->base == 0u ||
+        command_bar->size < 8u || control_bar->size < 4u ||
+        command_bar->base > 0xFFFFu || control_bar->base > 0xFFFFu ||
+        command_bar->size > 0x10000u - command_bar->base ||
+        control_bar->size > 0x10000u - control_bar->base)
+        return PROS_PCI_EUNSUPPORTED;
+
+    if (command_bar->base < control_bar->base + control_bar->size &&
+        control_bar->base < command_bar->base + command_bar->size)
+        return PROS_PCI_EUNSUPPORTED;
+
+    if (control_bar->base + 2u > 0xFFFFu)
+        return PROS_PCI_EUNSUPPORTED;
+
+    decoded.command_port = (uint16_t)command_bar->base;
+    decoded.control_port = (uint16_t)(control_bar->base + 2u);
+    decoded.native_mode = 1u;
+    *resources = decoded;
+    return PROS_PCI_OK;
+}
+
 int pci_selftest(void)
 {
     struct pros_pci_bar bar;
