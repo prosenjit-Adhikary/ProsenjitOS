@@ -6975,7 +6975,7 @@ static int pfs_selftest_superblock_journal_bounds(
                 device, disk, invalid_journal_sizes[i]) != PROSENJITFS_OK)
             return PROSENJITFS_ECORRUPT;
         pfs_test_power_loss(disk);
-        if (prosenjitfs_probe(device) != PROSENJITFS_ENOTSUP)
+        if (prosenjitfs_probe(device) != PROSENJITFS_ECORRUPT)
             return PROSENJITFS_ECORRUPT;
         pfs_zero(fs, sizeof(*fs));
         if (prosenjitfs_mount(fs, device, 0u) != PROSENJITFS_ECORRUPT)
