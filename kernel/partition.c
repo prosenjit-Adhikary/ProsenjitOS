@@ -970,13 +970,13 @@ int partition_selftest(void)
     partition_test_media[2u * 512u + 304u + 16u] ^= 0x01u;
 
     /* Backup header CRC, backup array CRC, and backup I/O are mandatory. */
-    partition_test_media[15u * 512u + 20u] ^= 0x01u;
+    partition_test_media[15u * 512u + 16u] ^= 0x01u;
     count = 0xA5A5A5A5u;
     if (partition_read_gpt(&gpt_parent, partitions, 4u, &count) !=
             PROS_PARTITION_EINVAL || count != 0u ||
         partitions[0].table_type != PROS_PARTITION_NONE)
         return -48;
-    partition_test_media[15u * 512u + 20u] ^= 0x01u;
+    partition_test_media[15u * 512u + 16u] ^= 0x01u;
 
     partition_test_media[13u * 512u + 304u + 16u] ^= 0x01u;
     count = 0xA5A5A5A5u;
