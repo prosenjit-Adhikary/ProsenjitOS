@@ -399,7 +399,7 @@ int pros_boot_v1_decode_bios_edd_locator(
         locator->version != 1u ||
         locator->source != PROSENJIT_BOOT_DEVICE_SOURCE_BIOS_EDD)
         return -2;
-    if (locator->edd_version < 0x11u ||
+    if (locator->edd_version < 0x21u ||
         (locator->edd_features & 1u) == 0u)
         return -3;
     sector_size = locator->bytes_per_sector;
