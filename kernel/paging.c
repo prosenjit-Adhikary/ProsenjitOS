@@ -518,7 +518,6 @@ static int paging_cpu_local_alias_reclaim_empty_hierarchy(void)
             if (pde == 0u)
                 continue;
 
-            uint64_t *pt = (uint64_t *)(pde & PAGE_MASK);
             pd[j] = 0u;
             physical_page_free(pde & PAGE_MASK);
         }
