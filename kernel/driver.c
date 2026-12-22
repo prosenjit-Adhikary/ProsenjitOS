@@ -325,11 +325,14 @@ int pros_driver_register_pci_device(uint8_t bus, uint8_t slot, uint8_t function,
     else if (class_code == 0x0Cu && subclass == 0x03u)
         device->class_id = PROS_DEVICE_CLASS_USB;
 
-    (void)slot;
-    (void)function;
-
     int rc = pros_device_register(device);
     if (rc != PROS_DRIVER_OK) {
+        /* Failed publication must not reserve a phantom BDF or bridge slot. */
+        device->state = PROS_DEVICE_REMOVED;
+        device->pci_identity_valid = 0u;
+        device->pci_bus = 0u;
+        device->pci_slot = 0u;
+        device->pci_function = 0u;
         (void)pros_health_record(PROS_HEALTH_ERROR, PROS_HEALTH_DRIVER,
                                  device->id, PROS_DRIVER_HEALTH_DEVICE_REGISTER_FAILURE,
                                  (uint64_t)(uint32_t)(-rc));
