@@ -208,7 +208,7 @@ mock_int13:
     stc
     ret
 %else
-%if EDD_TEST_CASE = 1 || EDD_TEST_CASE = 6
+%if EDD_TEST_CASE = 1 || EDD_TEST_CASE = 6 || EDD_TEST_CASE = 14
     mov word [si], 0x001E
 %elif EDD_TEST_CASE = 11
     mov word [si], 0x0019
