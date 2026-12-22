@@ -352,6 +352,11 @@ static int storage_edd_resolver_selftest(struct storage_test_disk *disk)
                                          &selected) != PROS_STORAGE_OK ||
         selected != &ata_devices[0].block)
         return PROS_STORAGE_EIO;
+    ata_devices[0].block.sector_count = STORAGE_TEST_SECTORS - 1u;
+    if (pros_storage_resolve_edd_locator(&bed1, ata_devices, 1u,
+                                         &selected) != PROS_STORAGE_ENODEV)
+        return PROS_STORAGE_EIO;
+    ata_devices[0].block.sector_count = STORAGE_TEST_SECTORS;
     bed1.edd_version = 0x20u;
     if (pros_storage_resolve_edd_locator(&bed1, ata_devices, 1u,
                                          &selected) != PROS_STORAGE_EINVAL)
