@@ -28,6 +28,14 @@ int paging_map_cpu_local_alias(uint64_t physical_page_base,
                                uint64_t bss_start,
                                uint64_t bss_end,
                                uint64_t *alias_address);
+/* Exercise real partial-install rollback and verify exact PMM free-page balance. */
+int paging_cpu_local_alias_rollback_selftest(uint64_t physical_page_base,
+                                              uint64_t page_count,
+                                              uint64_t object_offset,
+                                              uint64_t object_address,
+                                              uint64_t object_size,
+                                              uint64_t bss_start,
+                                              uint64_t bss_end);
 /* Map device MMIO uncached in a reserved high-half virtual window. */
 int paging_map_mmio_region(uint64_t physical_address, uint64_t length,
                            uint64_t *virtual_address);
