@@ -725,77 +725,23 @@ void user_mode_test_complete(void) {
     vga_write("ProsenjitOS: CPL3 user mode online", 0x0F);
 
     /*
-     * The DML runtime child is deliberately queued before this bootstrap
-     * thread enters CPL3. Timer preemption is disabled in this smoke path, so
-     * explicitly hand the CPU to queued work before asserting that the child
-     * has exited. The child may itself yield while its native backend waits
-     * for the STOP/ACK worker; the scheduler call returns here when this
-     * parent is selected again.
+     * Do not cooperatively context-switch away from this trampoline. The
+     * bootstrap callback is executing on the canonical bootstrap stack, not
+     * on a resumable per-thread context. If a CPL3 child later yields through
+     * INT 0x80, the interrupt scheduler can restore only an interrupt frame;
+     * it cannot resume this cooperative context.rsp. Return to the approved
+     * STI/HLT continuation instead. Kernel-mode timer preemption then captures
+     * a real interrupt frame for this parent before scheduling the queued DML
+     * child and reap worker.
      */
-    serial_write("ProsenjitOS: DML handoff loop entry child=");
-    serial_hex64((uint64_t)(uintptr_t)cpl3_spawn_child);
-    serial_write(" child_thread=");
-    serial_hex64((uint64_t)(uintptr_t)cpl3_spawn_child_thread);
-    serial_write(" parent=");
-    serial_hex64((uint64_t)(uintptr_t)cpl3_spawn_parent);
-    serial_write("\n");
-
-    for (uint32_t attempt = 0u; attempt < 64u; ++attempt) {
-        uint32_t observed_child_state;
-        struct pros_thread *before_thread;
-        if (!cpl3_spawn_child)
-            break;
-        serial_write("ProsenjitOS: DML handoff checking child state\\n");
-        observed_child_state = process_state(cpl3_spawn_child);
-        serial_write("ProsenjitOS: DML handoff observed child state=");
-        serial_hex64((uint64_t)observed_child_state);
-        serial_write("\n");
-        if (observed_child_state == PROS_PROCESS_ZOMBIE)
-            break;
-        before_thread = thread_current();
-        serial_write("ProsenjitOS: DML handoff before attempt=");
-        serial_hex64(attempt);
-        serial_write(" child_state=");
-        serial_hex64((uint64_t)process_state(cpl3_spawn_child));
-        serial_write(" child_thread_state=");
-        serial_hex64((uint64_t)thread_state(cpl3_spawn_child_thread));
-        serial_write(" current_pid=");
-        serial_hex64(process_current() ? process_current()->pid : 0u);
-        serial_write(" current_thread=");
-        serial_hex64((uint64_t)(uintptr_t)before_thread);
-        serial_write(" runnable=");
-        serial_hex64((uint64_t)thread_has_runnable());
-        serial_write("\n");
-        if (!thread_has_runnable()) {
-            serial_write("ProsenjitOS: DML handoff stopped: run queue empty\\n");
-            break;
-        }
-        int schedule_rc = thread_schedule_preempt();
-        serial_write("ProsenjitOS: DML handoff returned attempt=");
-        serial_hex64(attempt);
-        serial_write(" rc=");
-        serial_hex64((uint64_t)(int64_t)schedule_rc);
-        serial_write(" child_state=");
-        serial_hex64((uint64_t)process_state(cpl3_spawn_child));
-        serial_write(" current_pid=");
-        serial_hex64(process_current() ? process_current()->pid : 0u);
-        serial_write(" current_thread=");
-        serial_hex64((uint64_t)(uintptr_t)thread_current());
-        serial_write("\n");
-        if (schedule_rc != 0)
-            break;
-    }
-
     if (!cpl3_spawn_parent || !cpl3_spawn_child_pid ||
-        process_current() != cpl3_spawn_parent ||
+        !cpl3_spawn_child ||
         process_lookup(cpl3_spawn_child_pid) != cpl3_spawn_child ||
-        !cpl3_spawn_child_thread ||
-        process_state(cpl3_spawn_child) != PROS_PROCESS_ZOMBIE ||
-        cpl3_spawn_child_thread->state != PROS_THREAD_DEAD) {
-        serial_write("ProsenjitOS: ERROR scheduler child did not exit before reaper handoff\n");
+        !cpl3_spawn_child_thread) {
+        serial_write("ProsenjitOS: ERROR DML child handoff ownership is incomplete\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: CPL3 session control STOP/ACK, child exit and both endpoint closes passed\n");
+    serial_write("ProsenjitOS: DML child queued; kernel timer will hand off from approved idle continuation\\n");
 
     if (thread_mark_current_termination_safe(
             (uint64_t)(uintptr_t)user_mode_exit_idle_safe) != 0) {
@@ -833,7 +779,7 @@ void user_mode_test_complete(void) {
     }
 
     serial_write("ProsenjitOS: native CPL3 child and kernel reap worker queued; CPL3 timer preemption remains disabled\\n");
-    serial_write("ProsenjitOS: native CPL3 children and kernel reap worker queued; parent will remain at the approved idle continuation until reaped\n");
+    serial_write("ProsenjitOS: native CPL3 child and kernel reap worker queued; parent returning to approved interruptible idle continuation\n");
 }
 
 
