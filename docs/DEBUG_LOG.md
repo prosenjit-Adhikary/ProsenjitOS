@@ -1,3 +1,16 @@
+## 2026-12-22 — PCI BAR fault-injection coverage and explicit boot marker
+
+- Continued the single existing `pci_get_bar()` implementation; no parallel BAR sizing implementation was added. The test-only config backend remains private to `pci_selftest()`, and production keeps Configuration Mechanism #1.
+- Expanded the existing `pci_bar_transaction_selftest()` with exhaustive one-shot failure injection over the 12 config operations in a 32-bit BAR transaction and the 17 operations in a 64-bit BAR-pair transaction.
+- Write-failure coverage now models both ambiguous completion (the device accepted the write but the backend returned EIO) and pre-commit failure (the device did not receive the write). It covers command-disable, BAR probe, upper/lower BAR restore, and command restore positions.
+- Readback mismatch coverage returns success with an intentionally wrong value for the command, low BAR, and high BAR verification reads. A mismatch or failed restore readback must quarantine the BDF.
+- After quarantine, the self-test attempts config read/write, BAR sizing, command update, and snapshot mapping; each must return `PROS_PCI_EQUARANTINED` without increasing the mock config-operation count.
+- xHCI retains exactly one `pci_get_bar()` call and passes that same validated snapshot to `pci_map_mmio_bar_resource()`. The snapshot mapper test traces its config operations and rejects any BAR-register read/write; it checks a single test mapping call. No second BAR sizing path was introduced.
+- Added a PCI fault-injection self-test success serial marker after `pci_selftest()`; Build/Boot now requires that marker in both ISO QEMU and native BIOS QEMU logs.
+- No ProsenjitFS, ATA PIO, MBR, partition, journal, or recovery implementation was changed.
+- Code head before this log update: `f3f540c74c91911154b8594f5c8b9cf15153a7b0`. Exact-head Build/Boot and Security Architecture runs for the expanded test matrix and required PCI marker are pending.
+- Remaining hardware/resource limitation: `pci_get_bar()` still performs one explicit destructive sizing transaction. This patch verifies rollback and quarantines uncertain restoration, but does not yet provide trusted non-destructive firmware/boot resource sizing or a device-quiescence contract. Keep PCI IDE discovery (Issue #824) blocked until that boundary is resolved. No physical xHCI hardware result is claimed.
+
 ## 2026-12-22 — PCI BAR transaction hardening and exact-head verification
 
 - Added a private injectable PCI config-space backend used only by `pci_selftest()`; the production path remains PCI Configuration Mechanism #1.
