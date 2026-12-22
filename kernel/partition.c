@@ -582,7 +582,7 @@ static int partition_test_read(struct pros_block_device *device,
                                uint64_t lba, uint32_t count, void *buffer)
 {
     (void)device;
-    if (!buffer || lba > 8u || count > 8u - lba)
+    if (!buffer || lba >= 16u || count > 16u - lba)
         return PROS_BLOCK_EINVAL;
     if (partition_test_fail_lba >= lba &&
         partition_test_fail_lba - lba < count)
@@ -597,7 +597,7 @@ static int partition_test_write(struct pros_block_device *device,
                                 const void *buffer)
 {
     (void)device;
-    if (!buffer || lba > 8u || count > 8u - lba)
+    if (!buffer || lba >= 16u || count > 16u - lba)
         return PROS_BLOCK_EINVAL;
     for (uint32_t i = 0; i < count * 512u; ++i)
         partition_test_media[lba * 512u + i] = ((const uint8_t *)buffer)[i];
