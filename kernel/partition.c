@@ -1041,10 +1041,15 @@ int partition_selftest(void)
 
     partition_test_fail_lba = 15u;
     count = 0xA5A5A5A5u;
-    if (partition_read_gpt(&gpt_parent, partitions, 4u, &count) !=
-            PROS_PARTITION_EIO || count != 0u ||
-        partitions[0].table_type != PROS_PARTITION_NONE)
-        return -50;
+    {
+        int injected_rc = partition_read_gpt(&gpt_parent, partitions, 4u, &count);
+        if (injected_rc != PROS_PARTITION_EIO)
+            return -56;
+        if (count != 0u)
+            return -57;
+        if (partitions[0].table_type != PROS_PARTITION_NONE)
+            return -58;
+    }
     partition_test_fail_lba = UINT64_MAX;
 
     /* Failure while reading a later GPT entry clears earlier output slots. */
