@@ -1,10 +1,15 @@
-## 2026-12-22 — PCI BAR transaction hardening (source change; exact-head CI pending)
+## 2026-12-22 — PCI BAR transaction hardening and exact-head verification
 
 - Added a private injectable PCI config-space backend used only by `pci_selftest()`; the production path remains PCI Configuration Mechanism #1.
-- BAR sizing now marks config registers touched before writes, attempts rollback even after ambiguous write errors, verifies command/BAR readback, and permanently quarantines a BDF when final restoration cannot be proven. Public config reads/writes and command updates reject quarantined functions; PCI enumeration skips them.
-- Added deterministic fault injection at every read/write operation in both 32-bit and 64-bit BAR sizing transactions, including partial writes and failed lower/upper/command restore paths. Synthetic tests require either verified restoration or a quarantine result that prevents further config-space I/O.
-- Added `pci_map_mmio_bar_resource()`; xHCI maps the same BAR snapshot it validated instead of invoking a second destructive sizing transaction through the mapper.
-- No ProsenjitFS, ATA PIO, MBR, or journal/recovery implementation was changed. Exact-head Build/Boot, native BIOS QEMU, required filesystem/persistent-mount markers, and Security Architecture CI are pending.
+- BAR sizing marks command/BAR registers touched before writes, attempts rollback after ambiguous write errors, verifies command/BAR readback, and quarantines a BDF when final restoration cannot be proven. Public config reads/writes and command updates reject quarantined functions; PCI enumeration skips quarantined functions.
+- Added deterministic fault injection at every read/write operation in both 32-bit and 64-bit BAR sizing transactions, including ambiguous partial writes and failed lower/upper/command restore paths. Synthetic tests require verified restoration or quarantine that blocks subsequent config-space I/O.
+- Added `pci_map_mmio_bar_resource()`; xHCI maps the same BAR snapshot it validated instead of invoking a second destructive sizing transaction.
+- Exact code head `f33d6af8bebce181b9d7e4521aa4f63a15525b63` verified:
+  - Build/Boot run [#16697](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51063160744): PASS, including kernel build, ISO QEMU and native BIOS QEMU.
+  - Security Architecture run [#16183](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51063160835): PASS.
+  - Native BIOS log contains the required ProsenjitFS format/mount/allocation/journal/recovery, ATA PIO real-disk block-path, and ATA PIO -> MBR -> ProsenjitFS persistent-mount markers.
+- No ProsenjitFS, ATA PIO, MBR, or journal/recovery implementation was changed by this PCI patch. The verified storage markers are regression evidence, not a new change to those subsystems.
+- Scope remains intentionally limited: `pci_get_bar()` still performs one destructive sizing transaction. This patch hardens rollback/quarantine and removes xHCI's duplicate transaction; trusted non-destructive firmware/boot resource acquisition or an explicit device-quiescence contract remains required before generic PCI IDE discovery is enabled. No physical xHCI hardware validation is claimed.
 
 ## 2026-11-14 — Unified OS architecture guide added to documentation handoff
 
