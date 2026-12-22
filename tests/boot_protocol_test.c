@@ -18,7 +18,7 @@ static void set_checksum(uint8_t *bytes, size_t length, size_t checksum_offset)
 
 static void set_edd3_path_checksum(struct pros_boot_v1_bios_edd_path_locator *locator)
 {
-    uint8_t *path = (uint8_t *)&locator->path_signature;
+    uint8_t *path = (uint8_t *)locator + offsetof(struct pros_boot_v1_bios_edd_path_locator, path_signature);
     uint8_t sum = 0u;
     locator->path_checksum = 0u;
     for (size_t i = 0u; i < PROSENJIT_BOOT_BIOS_EDD_PATH_LENGTH; ++i)
