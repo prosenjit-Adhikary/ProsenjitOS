@@ -99,8 +99,9 @@ start:
     mov dword [E820_BUFFER + 4], 0
     mov dword [E820_BUFFER + 8], 0
     mov dword [E820_BUFFER + 12], 0x00200000
-    mov dword [E820_BUFFER + 16], 1
+    mov dword [E820_BUFFER + 16], 0
     mov dword [E820_BUFFER + 20], 1
+    mov dword [E820_BUFFER + 24], 1
     call build_boot_v1_info
     jc test_fail
 %if EDD_TEST_CASE = 0
