@@ -878,7 +878,9 @@ int pros_ata_pio_discover_pci(const struct pros_pci_device *pci_devices,
             continue;
         if (pci_ide_interface_decode(device, &ide) != PROS_PCI_OK)
             continue;
-        if (pci_enable_io_space(device) != PROS_PCI_OK)
+        /* PIO discovery must not inherit firmware-enabled DMA authority. */
+        if (pci_disable_bus_master(device) != PROS_PCI_OK ||
+            pci_enable_io_space(device) != PROS_PCI_OK)
             continue;
 
         for (uint8_t channel = 0u; channel < 2u; ++channel) {
