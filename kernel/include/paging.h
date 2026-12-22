@@ -40,7 +40,13 @@ int paging_cpu_local_alias_rollback_selftest(uint64_t physical_page_base,
 int paging_map_mmio_region(uint64_t physical_address, uint64_t length,
                            uint64_t *virtual_address);
 void paging_unmap_mmio_region(uint64_t virtual_address, uint64_t length);
-/* Map firmware-owned ACPI RAM as read-only, NX, write-back memory. */
+/*
+ * Map firmware-owned ACPI RAM as supervisor read-only, NX, write-back memory.
+ * Trusted kernel callers only: unmap validates the firmware VA window and
+ * range arithmetic, but does not authenticate mapping provenance/ownership.
+ * Keep callers restricted to the firmware mapping lifecycle; unmap is BSP-only
+ * until a remote TLB shootdown/acknowledgement protocol exists.
+ */
 int paging_map_ram_region(uint64_t physical_address, uint64_t length,
                           uint64_t *virtual_address);
 void paging_unmap_ram_region(uint64_t virtual_address, uint64_t length);
