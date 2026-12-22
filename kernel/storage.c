@@ -246,6 +246,19 @@ static int storage_test_read(struct pros_block_device *device,
 }
 
 
+static uint32_t storage_root_last_stage;
+static int storage_root_last_error;
+
+uint32_t pros_storage_root_last_stage(void)
+{
+    return storage_root_last_stage;
+}
+
+int pros_storage_root_last_error(void)
+{
+    return storage_root_last_error;
+}
+
 int pros_storage_select_native_root(struct pros_block_device *boot_device,
                                     struct pros_partition *selected)
 {
@@ -256,37 +269,52 @@ int pros_storage_select_native_root(struct pros_block_device *boot_device,
     uint32_t native_count = 0u;
     int rc;
 
+    storage_root_last_stage = 0u;
+    storage_root_last_error = PROS_STORAGE_EINVAL;
     if (!boot_device || !selected)
         return PROS_STORAGE_EINVAL;
 
+    storage_root_last_stage = 1u;
     rc = storage_partition_table(boot_device, &table_type);
-    if (rc != PROS_PARTITION_OK)
+    if (rc != PROS_PARTITION_OK) {
+        storage_root_last_error = rc;
         return rc == PROS_PARTITION_EIO ? PROS_STORAGE_EIO :
                rc == PROS_PARTITION_ENOTSUP ? PROS_STORAGE_ENOTSUP :
                PROS_STORAGE_EINVAL;
+    }
+    storage_root_last_stage = 2u;
 
     rc = storage_read_partitions(boot_device, table_type, partitions,
                                  PROS_STORAGE_MAX_VOLUMES,
                                  &partition_count);
-    if (rc != PROS_PARTITION_OK)
+    if (rc != PROS_PARTITION_OK) {
+        storage_root_last_error = rc;
+        storage_root_last_stage = 3u;
         return rc == PROS_PARTITION_EIO ? PROS_STORAGE_EIO :
                rc == PROS_PARTITION_ENOTSUP ? PROS_STORAGE_ENOTSUP :
                PROS_STORAGE_EINVAL;
+    }
+    storage_root_last_stage = 4u;
 
     for (uint32_t i = 0u; i < partition_count; ++i) {
         struct pros_partition_device view;
         enum pros_filesystem_type filesystem = PROS_FS_UNKNOWN;
 
+        storage_root_last_stage = 10u + i;
         rc = partition_device_init(&view, boot_device, &partitions[i]);
-        if (rc != PROS_PARTITION_OK)
+        if (rc != PROS_PARTITION_OK) {
+            storage_root_last_error = rc;
             return rc == PROS_PARTITION_EIO ? PROS_STORAGE_EIO :
                    PROS_STORAGE_EINVAL;
+        }
 
         /* Partitions smaller than the native v1 minimum cannot be root. */
         if (view.device.sector_count < PROSENJITFS_MIN_BLOCKS)
             continue;
 
+        storage_root_last_stage = 20u + i;
         rc = vfs_probe_filesystem(&view.device, &filesystem);
+        storage_root_last_error = rc;
         if (rc == PROS_VFS_ENOSYS || rc == PROS_VFS_ENOENT)
             continue;
         if (rc == PROS_VFS_ECORRUPT)
@@ -307,10 +335,15 @@ int pros_storage_select_native_root(struct pros_block_device *boot_device,
             return PROS_STORAGE_EAMBIGUOUS;
     }
 
-    if (native_count == 0u)
+    if (native_count == 0u) {
+        storage_root_last_stage = 30u;
+        storage_root_last_error = PROS_STORAGE_ENOTSUP;
         return PROS_STORAGE_ENOTSUP;
+    }
 
     *selected = candidate;
+    storage_root_last_stage = 31u;
+    storage_root_last_error = PROS_STORAGE_OK;
     return PROS_STORAGE_OK;
 }
 

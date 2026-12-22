@@ -53,6 +53,8 @@ int pros_storage_resolve_edd_path(
 /* Candidate selector only; caller owns boot-device identity/authenticity. */
 int pros_storage_select_native_root(struct pros_block_device *boot_device,
                                     struct pros_partition *selected);
+uint32_t pros_storage_root_last_stage(void);
+int pros_storage_root_last_error(void);
 
 int pros_storage_mount_volume(struct pros_storage_volume *,
                               struct pros_vfs_mount *, uint8_t read_only);
