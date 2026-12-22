@@ -305,10 +305,23 @@ int pros_storage_selftest(void)
         block_device_set_flush(&device, storage_test_flush) != PROS_BLOCK_OK)
         return -1;
 
-    /* Blank/FAT-like media is not admitted as a native root. */
+    /* FAT32-signature-only media is not admitted as a native root. */
+    {
+        uint8_t fat_boot_sector[512] = {0};
+        fat_boot_sector[82] = 'F';
+        fat_boot_sector[83] = 'A';
+        fat_boot_sector[84] = 'T';
+        fat_boot_sector[85] = '3';
+        fat_boot_sector[86] = '2';
+        fat_boot_sector[510] = 0x55u;
+        fat_boot_sector[511] = 0xAAu;
+        if (block_device_write(&device, 1u, 1u, fat_boot_sector) !=
+            PROS_BLOCK_OK)
+            return -2;
+    }
     if (pros_storage_discover(&device, volumes, 2u, &count) !=
             PROS_STORAGE_OK || count != 0u)
-        return -2;
+        return -3;
     selected.first_lba = 0xA5A5u;
     selected.sector_count = 0x5A5Au;
     if (pros_storage_select_native_root(&device, &selected) !=
@@ -326,12 +339,12 @@ int pros_storage_selftest(void)
         expected.type_guid[i] = 0u;
     if (partition_device_init(&view, &device, &expected) != PROS_PARTITION_OK ||
         prosenjitfs_format(&view.device) != PROSENJITFS_OK)
-        return -4;
+        return -5;
     if (pros_storage_select_native_root(&device, &selected) !=
             PROS_STORAGE_OK ||
         selected.first_lba != expected.first_lba ||
         selected.sector_count != expected.sector_count)
-        return -5;
+        return -6;
 
     /* A later-partition I/O error cannot be hidden by an earlier match. */
     disk.fail_read_lba = 513u;
@@ -339,7 +352,7 @@ int pros_storage_selftest(void)
             PROS_STORAGE_EIO ||
         selected.first_lba != 1u ||
         selected.sector_count != 512u)
-        return -6;
+        return -7;
     disk.fail_read_lba = UINT64_MAX;
 
     /*
@@ -350,24 +363,24 @@ int pros_storage_selftest(void)
         uint8_t damaged[512] = { 'P', 'J', 'S', 'F', 'S', '0', '1', 0u };
         if (block_device_write(&device, 513u, 1u, damaged) != PROS_BLOCK_OK ||
             block_device_write(&device, 514u, 1u, damaged) != PROS_BLOCK_OK)
-            return -7;
+            return -8;
     }
     if (pros_storage_select_native_root(&device, &selected) !=
             PROS_STORAGE_ECORRUPT ||
         selected.first_lba != 1u ||
         selected.sector_count != 512u)
-        return -8;
+        return -9;
 
     /* Two valid native candidates are ambiguous; output remains unchanged. */
     expected.first_lba = 513u;
     if (partition_device_init(&view, &device, &expected) != PROS_PARTITION_OK ||
         prosenjitfs_format(&view.device) != PROSENJITFS_OK)
-        return -9;
+        return -10;
     if (pros_storage_select_native_root(&device, &selected) !=
             PROS_STORAGE_EAMBIGUOUS ||
         selected.first_lba != 1u ||
         selected.sector_count != 512u)
-        return -10;
+        return -11;
 
     return PROS_STORAGE_OK;
 }
