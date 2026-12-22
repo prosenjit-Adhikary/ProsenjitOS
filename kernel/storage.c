@@ -154,6 +154,10 @@ int pros_storage_select_native_root(struct pros_block_device *boot_device,
             return rc == PROS_PARTITION_EIO ? PROS_STORAGE_EIO :
                    PROS_STORAGE_EINVAL;
 
+        /* Partitions smaller than the native v1 minimum cannot be root. */
+        if (view.device.sector_count < PROSENJITFS_MIN_BLOCKS)
+            continue;
+
         rc = vfs_probe_filesystem(&view.device, &filesystem);
         if (rc == PROS_VFS_ENOSYS || rc == PROS_VFS_ENOENT)
             continue;
@@ -324,16 +328,32 @@ int pros_storage_selftest(void)
         selected.sector_count != expected.sector_count)
         return -5;
 
+    /*
+     * A damaged native signature must not be downgraded to "unsupported"
+     * and hidden by another valid candidate on the same boot device.
+     */
+    {
+        uint8_t damaged[512] = { 'P', 'J', 'S', 'F', 'S', '0', '1', 0u };
+        if (block_device_write(&device, 513u, 1u, damaged) != PROS_BLOCK_OK ||
+            block_device_write(&device, 514u, 1u, damaged) != PROS_BLOCK_OK)
+            return -6;
+    }
+    if (pros_storage_select_native_root(&device, &selected) !=
+            PROS_STORAGE_ECORRUPT ||
+        selected.first_lba != 1u ||
+        selected.sector_count != 512u)
+        return -7;
+
     /* Two valid native candidates are ambiguous; output remains unchanged. */
     expected.first_lba = 513u;
     if (partition_device_init(&view, &device, &expected) != PROS_PARTITION_OK ||
         prosenjitfs_format(&view.device) != PROSENJITFS_OK)
-        return -6;
+        return -8;
     if (pros_storage_select_native_root(&device, &selected) !=
             PROS_STORAGE_EAMBIGUOUS ||
         selected.first_lba != 1u ||
         selected.sector_count != 512u)
-        return -7;
+        return -9;
 
     return PROS_STORAGE_OK;
 }
