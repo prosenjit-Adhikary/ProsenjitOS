@@ -1445,3 +1445,12 @@ The native storage diagnostic is compatible with both legacy native magic and th
 Earlier statements in this document that native BIOS v1 production or QEMU v1 handoff execution were absent are historical and superseded by this implementation/validation entry.
 
 Still outside this PR's implemented scope: a GRUB Multiboot2-to-v1 adapter, a native UEFI loader, and a safe high-physical mapping/copy API for module and ACPI RSDP payload consumers. The current PMM remains bounded to its established 1-GiB managed/identity-mapped window; describing high RAM in the ABI does not make it allocatable. Firmware E820 inputs that are unsorted or overlapping are rejected by the current producer rather than sorted/normalized across arbitrary firmware layouts.
+
+
+## Native root filesystem admission policy — 2026-12-22
+
+- The kernel's boot/root filesystem is ProsenjitFS only. FAT32, exFAT, NTFS, and other non-native filesystem providers are external-storage drivers; they must not be selected as root or used as boot fallback.
+- Native-root admission must validate the ProsenjitFS on-disk identity and geometry before root publication. Provider registration/probing is not root admission.
+- If a boot/root candidate is non-native, fail closed with `UNSUPPORTED_BOOT_FILESYSTEM`. If ProsenjitFS itself is corrupt or unreadable, report that native-filesystem failure; never fall back to a compatibility filesystem.
+- Compatibility filesystem providers are registered only after an external storage device is attached/selected for external-volume discovery. They are not a prerequisite for the core boot sequence.
+- **Implementation status:** the current kernel does not yet implement a general early-boot root-volume publication path. The native BIOS storage verification path enforces the native partition requirement and emits the unsupported-filesystem diagnostic when its native ProsenjitFS partition is absent. Do not interpret this as completion of generic root selection.
