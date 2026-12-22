@@ -483,7 +483,7 @@ int main(void)
         locator.version = 1u;
         locator.source = 1u;
         locator.bios_drive = 0x80u;
-        locator.edd_version = 0x11u;
+        locator.edd_version = 0x21u;
         locator.bytes_per_sector = 512u;
         locator.edd_features = 1u;
         locator.total_sectors = 1024u;
