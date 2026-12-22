@@ -453,62 +453,81 @@ static void paging_unmap_page_impl(uint64_t virtual_address) {
  * APs must remain offline until the mapping has been inherited by new roots.
  */
 /*
- * PML4[448] is empty before the alias installer starts, so every table below
- * this entry belongs exclusively to that installation attempt. After leaf
- * rollback, verify the complete subtree is empty before returning its table
- * pages to the PMM. Never free a partially populated or unexpected hierarchy.
+ * The alias subtree is exclusively owned by the current installation attempt.
+ * Validate every table frame against the PMM before dereferencing it, reject
+ * nonzero non-present entries and large pages, then reclaim bottom-up.
  */
+static int paging_cpu_local_alias_table_entry_valid(uint64_t entry)
+{
+    if (!(entry & PROSENJIT_PAGE_PRESENT) || (entry & LARGE_PAGE_FLAG))
+        return 0;
+
+    const uint64_t physical = entry & PAGE_MASK;
+    return physical >= 0x00100000ULL &&
+           physical < PROSENJIT_PHYS_LIMIT &&
+           physical < paging_physical_limit &&
+           physical_page_is_allocated(physical);
+}
+
 static int paging_cpu_local_alias_reclaim_empty_hierarchy(void)
 {
-    uint64_t pml4e =
+    const uint64_t pml4e =
         kernel_pml4[PROS_CPU_LOCAL_ALIAS_PML4_INDEX];
-    if (!(pml4e & PROSENJIT_PAGE_PRESENT))
+    if (pml4e == 0u)
         return 0;
-    if (pml4e & LARGE_PAGE_FLAG)
+    if (!paging_cpu_local_alias_table_entry_valid(pml4e))
         return -1;
 
     uint64_t *pdpt = (uint64_t *)(pml4e & PAGE_MASK);
     for (uint32_t i = 0u; i < ENTRIES; ++i) {
-        uint64_t pdpte = pdpt[i];
-        if (!(pdpte & PROSENJIT_PAGE_PRESENT))
+        const uint64_t pdpte = pdpt[i];
+        if (pdpte == 0u)
             continue;
-        if (pdpte & LARGE_PAGE_FLAG)
+        if (!paging_cpu_local_alias_table_entry_valid(pdpte))
             return -1;
+
         uint64_t *pd = (uint64_t *)(pdpte & PAGE_MASK);
         for (uint32_t j = 0u; j < ENTRIES; ++j) {
-            uint64_t pde = pd[j];
-            if (!(pde & PROSENJIT_PAGE_PRESENT))
+            const uint64_t pde = pd[j];
+            if (pde == 0u)
                 continue;
-            if (pde & LARGE_PAGE_FLAG)
+            if (!paging_cpu_local_alias_table_entry_valid(pde))
                 return -1;
+
             uint64_t *pt = (uint64_t *)(pde & PAGE_MASK);
             for (uint32_t k = 0u; k < ENTRIES; ++k) {
-                if (pt[k] & PROSENJIT_PAGE_PRESENT)
+                if (pt[k] != 0u)
                     return -1;
             }
         }
     }
 
-    /* The validation pass proved that no live leaf remains in this subtree. */
+    /*
+     * The validation pass proved all child tables are PMM-owned and every
+     * leaf is exactly zero. Clear each parent pointer before returning the
+     * child frame to the allocator, so no live hierarchy points at freed RAM.
+     */
     for (uint32_t i = 0u; i < ENTRIES; ++i) {
-        uint64_t pdpte = pdpt[i];
-        if (!(pdpte & PROSENJIT_PAGE_PRESENT))
+        const uint64_t pdpte = pdpt[i];
+        if (pdpte == 0u)
             continue;
+
         uint64_t *pd = (uint64_t *)(pdpte & PAGE_MASK);
         for (uint32_t j = 0u; j < ENTRIES; ++j) {
-            uint64_t pde = pd[j];
-            if (!(pde & PROSENJIT_PAGE_PRESENT))
+            const uint64_t pde = pd[j];
+            if (pde == 0u)
                 continue;
+
             uint64_t *pt = (uint64_t *)(pde & PAGE_MASK);
-            physical_page_free((uint64_t)(uintptr_t)pt);
             pd[j] = 0u;
+            physical_page_free(pde & PAGE_MASK);
         }
-        physical_page_free((uint64_t)(uintptr_t)pd);
         pdpt[i] = 0u;
+        physical_page_free(pdpte & PAGE_MASK);
     }
 
-    physical_page_free((uint64_t)(uintptr_t)pdpt);
     kernel_pml4[PROS_CPU_LOCAL_ALIAS_PML4_INDEX] = 0u;
+    physical_page_free(pml4e & PAGE_MASK);
     return 0;
 }
 
