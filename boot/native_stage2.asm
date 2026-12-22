@@ -540,18 +540,13 @@ build_boot_v1_info:
     movzx eax, bp
     mov [BOOT_V1_BUFFER + 28], eax
 
-    ; The locator is placed after the maximum-sized mmap reservation, so it
-    ; cannot overlap any emitted memory-map record. The complete fixed block
-    ; remains reserved even when firmware does not support EDD.
+    ; Prefer EDP3 only after full producer-side validation; otherwise retain
+    ; the compatible BED1 locator. Both remain untrusted firmware hints.
     cmp byte [edd_valid], 1
     jne .no_edd
     mov dword [BOOT_V1_BUFFER + 92], BOOT_V1_DEVICE_OFFSET
-    mov dword [BOOT_V1_BUFFER + 96], 32
-    mov dword [BOOT_V1_BUFFER + 100], 2
-    mov dword [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 0], 0x31444542
-    mov word  [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 4], 32
-    mov byte  [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 6], 1
-    mov byte  [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 7], 1
+    mov byte [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 6], 1
+    mov byte [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 7], 1
     mov al, [boot_drive]
     mov [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 8], al
     mov al, [edd_version]
@@ -564,7 +559,24 @@ build_boot_v1_info:
     mov [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 16], eax
     mov eax, [edd_params + 20]
     mov [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 20], eax
-.no_edd:
+    cmp byte [edd_path_valid], 1
+    jne .publish_bed1
+    mov dword [BOOT_V1_BUFFER + 96], 60
+    mov dword [BOOT_V1_BUFFER + 100], 3
+    mov dword [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 0], 0x33504445
+    mov word [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 4], 60
+    mov si, edd_params + 30
+    mov di, BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 24
+    mov cx, 36
+    cld
+    rep movsb
+    jmp .no_edd
+.publish_bed1:
+    mov dword [BOOT_V1_BUFFER + 96], 32
+    mov dword [BOOT_V1_BUFFER + 100], 2
+    mov dword [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 0], 0x31444542
+    mov word [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 4], 32
+.no_edd::
     clc
     ret
 .fail:
