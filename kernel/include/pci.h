@@ -10,6 +10,7 @@
 #define PROS_PCI_EIO -4
 #define PROS_PCI_ENODEV -5
 #define PROS_PCI_ENOCAP -6
+#define PROS_PCI_EQUARANTINED -7
 #define PROS_PCI_MAX_DEVICES 256u
 
 #define PROS_PCI_USB_UHCI 1u
@@ -92,12 +93,22 @@ int pci_find_capability(const struct pros_pci_device *device,
 int pci_get_interrupt_capabilities(
     const struct pros_pci_device *device,
     struct pros_pci_interrupt_caps *caps);
-/* Probe and restore a type-0/type-1 header BAR; disables decode while probing. */
+/*
+ * Destructively size a type-0/type-1 BAR with decode disabled during probing.
+ * Any unverified restoration quarantines the PCI function until reboot.
+ */
 int pci_get_bar(const struct pros_pci_device *device, uint8_t bar_index,
                 struct pros_pci_bar *bar);
 /* Enable memory decoding without granting bus-master DMA permission. */
 int pci_enable_memory_space(const struct pros_pci_device *device);
-/* Map a memory BAR uncached; this does not enable bus mastering or DMA. */
+/*
+ * Map an already validated memory-BAR snapshot without re-reading/re-sizing
+ * the BAR. This does not enable bus mastering or DMA.
+ */
+int pci_map_mmio_bar_resource(const struct pros_pci_device *device,
+                              const struct pros_pci_bar *bar,
+                              struct pros_pci_mmio_bar *mapped);
+/* Compatibility helper: size once, then map the resulting BAR snapshot. */
 int pci_map_mmio_bar(const struct pros_pci_device *device, uint8_t bar_index,
                      struct pros_pci_mmio_bar *mapped);
 void pci_unmap_mmio_bar(struct pros_pci_mmio_bar *mapped);
