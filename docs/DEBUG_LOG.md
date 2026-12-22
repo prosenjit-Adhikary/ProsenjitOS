@@ -1,3 +1,11 @@
+## 2026-12-22 — PCI BAR transaction hardening (source change; exact-head CI pending)
+
+- Added a private injectable PCI config-space backend used only by `pci_selftest()`; the production path remains PCI Configuration Mechanism #1.
+- BAR sizing now marks config registers touched before writes, attempts rollback even after ambiguous write errors, verifies command/BAR readback, and permanently quarantines a BDF when final restoration cannot be proven. Public config reads/writes and command updates reject quarantined functions; PCI enumeration skips them.
+- Added deterministic fault injection at every read/write operation in both 32-bit and 64-bit BAR sizing transactions, including partial writes and failed lower/upper/command restore paths. Synthetic tests require either verified restoration or a quarantine result that prevents further config-space I/O.
+- Added `pci_map_mmio_bar_resource()`; xHCI maps the same BAR snapshot it validated instead of invoking a second destructive sizing transaction through the mapper.
+- No ProsenjitFS, ATA PIO, MBR, or journal/recovery implementation was changed. Exact-head Build/Boot, native BIOS QEMU, required filesystem/persistent-mount markers, and Security Architecture CI are pending.
+
 ## 2026-11-14 — Unified OS architecture guide added to documentation handoff
 
 - Added `docs/UNIFIED-OS-ARCHITECTURE.md` as a visual guide to the approved target architecture, with a Mermaid diagram and separate Native, Linux/POSIX, Windows, native-service, microkernel, driver/device, platform, and hardware layers.
