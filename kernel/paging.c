@@ -75,9 +75,9 @@ int paging_map_cpu_local_alias(uint64_t physical_page_base,
 /*
  * Exercise the real alias mapper's partial-install rollback before the
  * permanent boot mapping. Inject failure after the first leaf, then require
- * the reserved root and translations to be empty and PMM free-page accounting
- * to return to its exact pre-attempt value. The caller performs the normal
- * successful installation immediately afterward.
+ * every leaf translation to be absent while the mapper-owned empty hierarchy
+ * remains reserved for safe reuse. The caller performs normal installation
+ * immediately afterward; intermediate tables are intentionally not freed.
  */
 int paging_cpu_local_alias_rollback_selftest(uint64_t physical_page_base,
                                               uint64_t page_count,
@@ -456,9 +456,9 @@ static void paging_unmap_page_impl(uint64_t virtual_address) {
  * APs must remain offline until the mapping has been inherited by new roots.
  */
 /*
- * The alias subtree is exclusively owned by the current installation attempt.
- * Validate every table frame against the PMM before dereferencing it, reject
- * nonzero non-present entries and large pages, then reclaim bottom-up.
+ * Map the static CPU-local object through the reserved supervisor-only alias.
+ * The mapper may reuse only an empty hierarchy it previously created and
+ * retained after a verified rollback; it never frees page-table frames here.
  */
 static int paging_map_cpu_local_alias_impl(uint64_t physical_page_base,
                                     uint64_t page_count,
