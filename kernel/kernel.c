@@ -1836,7 +1836,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                     boot_edd_path, native_ata_devices, ata_found,
                     &boot_device);
                 if (match_rc == PROS_STORAGE_OK && boot_device) {
-                    serial_write("ProsenjitOS: BIOS EDD 3.0 path uniquely matched PCI IDE/ATA block device\n");
+                    serial_write("ProsenjitOS: BIOS EDD boot-device hint uniquely matched ATA candidate (untrusted hint)\n");
                 } else {
                     serial_write("ProsenjitOS: BIOS EDD 3.0 path did not resolve uniquely; rc = ");
                     serial_hex64((uint64_t)(int64_t)match_rc);
@@ -1848,7 +1848,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                     boot_edd_locator, native_ata_devices, ata_found,
                     &boot_device);
                 if (match_rc == PROS_STORAGE_OK && boot_device) {
-                    serial_write("ProsenjitOS: BIOS EDD capacity uniquely matched ATA block device (untrusted hint)\n");
+                    serial_write("ProsenjitOS: BIOS EDD boot-device hint uniquely matched ATA candidate (untrusted hint)\n");
                 } else {
                     serial_write("ProsenjitOS: BIOS EDD capacity did not resolve uniquely; rc = ");
                     serial_hex64((uint64_t)(int64_t)match_rc);
