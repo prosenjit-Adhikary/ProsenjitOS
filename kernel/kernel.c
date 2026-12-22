@@ -165,10 +165,6 @@ static void native_storage_fail(const char *stage, int rc)
     serial_write(stage);
     serial_write(" rc=");
     serial_hex64((uint64_t)(int64_t)rc);
-    serial_write("; stage = ");
-    serial_hex64(pros_storage_root_last_stage());
-    serial_write("; probe rc = ");
-    serial_hex64((uint64_t)(int64_t)pros_storage_root_last_error());
     serial_write("\n");
     for (;;) __asm__ volatile ("cli; hlt");
 }
@@ -193,6 +189,24 @@ static void native_storage_report_root_candidate(struct pros_block_device *boot_
     serial_hex64(pros_storage_root_last_stage());
     serial_write("; probe rc = ");
     serial_hex64((uint64_t)(int64_t)pros_storage_root_last_error());
+    {
+        struct pros_ata_pio *ata =
+            (struct pros_ata_pio *)boot_device->private_data;
+        serial_write("; ATA io = ");
+        serial_hex64(ata->io_base);
+        serial_write("; ctrl = ");
+        serial_hex64(ata->ctrl_base);
+        serial_write("; drive = ");
+        serial_hex64(ata->drive);
+        serial_write("; LBA48 = ");
+        serial_hex64(ata->lba48);
+        serial_write("; ATA read stage = ");
+        serial_hex64(ata->last_io_stage);
+        serial_write("; ATA rc = ");
+        serial_hex64((uint64_t)(int64_t)ata->last_io_error);
+        serial_write("; ATA status = ");
+        serial_hex64(ata->last_io_status);
+    }
     serial_write("\n");
 }
 

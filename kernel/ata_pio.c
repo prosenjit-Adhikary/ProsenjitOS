@@ -393,40 +393,64 @@ static int ata_read_unlocked(struct pros_block_device *device, uint64_t lba,
     if (!ata || !buffer || device->sector_size != 512u)
         return PROS_BLOCK_EINVAL;
 
+    ata->last_io_stage = 0u;
+    ata->last_io_error = PROS_ATA_OK;
+    ata->last_io_status = 0u;
+
     while (remaining != 0u) {
         uint32_t chunk = remaining > 256u ? 256u : remaining;
         ata_trace_record(ata, lba, chunk, 0u);
         int rc = ata_prepare(ata, lba, chunk,
                              ata->lba48 ? ATA_CMD_READ_PIO_EXT :
                                           ATA_CMD_READ_PIO);
-        if (rc != PROS_ATA_OK)
+        if (rc != PROS_ATA_OK) {
+            ata->last_io_stage = 1u;
+            ata->last_io_error = rc;
+            ata->last_io_status = ata_in8(ata, ata->io_base + ATA_REG_STATUS);
             return PROS_BLOCK_EIO;
+        }
 
         for (uint32_t s = 0u; s < chunk; ++s) {
             rc = ata_wait_drq(ata);
-            if (rc != PROS_ATA_OK)
+            if (rc != PROS_ATA_OK) {
+                ata->last_io_stage = 2u;
+                ata->last_io_error = rc;
+                ata->last_io_status = ata_in8(ata, ata->io_base + ATA_REG_STATUS);
                 return PROS_BLOCK_EIO;
+            }
             for (uint32_t w = 0u; w < 256u; ++w)
                 ((uint16_t *)(void *)dst)[w] =
                     ata_in16(ata, ata->io_base + ATA_REG_DATA);
             dst += 512u;
         }
         /* Each PIO command must finish before the next task-file command. */
-        if (ata_wait_not_busy(ata) != PROS_ATA_OK)
+        rc = ata_wait_not_busy(ata);
+        if (rc != PROS_ATA_OK) {
+            ata->last_io_stage = 3u;
+            ata->last_io_error = rc;
+            ata->last_io_status = ata_in8(ata, ata->io_base + ATA_REG_STATUS);
             return PROS_BLOCK_EIO;
+        }
         {
             uint8_t status = ata_in8(ata, ata->io_base + ATA_REG_STATUS);
             if (ata_drq_terminal_status(status) != PROS_ATA_OK ||
-                (status & ATA_SR_DRQ))
+                (status & ATA_SR_DRQ)) {
+                ata->last_io_stage = 4u;
+                ata->last_io_error = ata_drq_terminal_status(status);
+                ata->last_io_status = status;
                 return PROS_BLOCK_EIO;
+            }
         }
         /* Only advance when another chunk remains. A request ending at
          * sector_count is valid, but sector_count itself is not a valid LBA. */
         if (remaining > chunk) {
             uint64_t next_lba;
             if (block_device_lba_add(device, lba, chunk, &next_lba) !=
-                    PROS_BLOCK_OK)
+                    PROS_BLOCK_OK) {
+                ata->last_io_stage = 5u;
+                ata->last_io_error = PROS_ATA_EINVAL;
                 return PROS_BLOCK_EIO;
+            }
             lba = next_lba;
         }
         remaining -= chunk;

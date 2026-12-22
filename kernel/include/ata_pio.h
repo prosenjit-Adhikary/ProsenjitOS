@@ -54,6 +54,9 @@ struct pros_ata_pio {
     uint8_t lba48;
     uint8_t flush_command;
     volatile uint32_t io_lock; /* Fail-fast serialization for ATA task-file I/O. */
+    uint32_t last_io_stage;
+    int32_t last_io_error;
+    uint8_t last_io_status;
     struct pros_ata_trace_event trace[PROS_ATA_TRACE_DEPTH];
     uint32_t trace_count;
     uint32_t trace_head;
