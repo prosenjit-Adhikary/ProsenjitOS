@@ -4236,7 +4236,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             thread_set_state(&corrupt_ipc_thread, PROS_THREAD_BLOCKED) != 0 ||
             thread_reference_get(&corrupt_ipc_thread) != 0 ||
             object_retain(&corrupt_ipc_channel.object) != 0) {
-            serial_write("ProsenjitOS: ERROR corrupt IPC recovery setup failed\\n");
+            serial_write("ProsenjitOS: ERROR corrupt IPC recovery setup failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
         corrupt_ipc_thread.wait_channel = &corrupt_ipc_channel;
@@ -4253,7 +4253,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             corrupt_ipc_channel.object.refcount != 2u ||
             thread_reference_count(&corrupt_ipc_thread) != 2u ||
             thread_process_reapable(&corrupt_ipc_process) != 0) {
-            serial_write("ProsenjitOS: ERROR corrupt IPC ownership was not retained\\n");
+            serial_write("ProsenjitOS: ERROR corrupt IPC ownership was not retained\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
 
@@ -4272,11 +4272,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             waited_exit != 25 ||
             corrupt_ipc_thread.kernel_stack_base != 0 ||
             corrupt_ipc_thread.registry_next != 0) {
-            serial_write("ProsenjitOS: ERROR corrupt IPC recovery/reap retry failed\\n");
+            serial_write("ProsenjitOS: ERROR corrupt IPC recovery/reap retry failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
     }
-    serial_write("ProsenjitOS: corrupt IPC fail-closed recovery and reap regression passed\\n");
+    serial_write("ProsenjitOS: corrupt IPC fail-closed recovery and reap regression passed\n");
 
     /*
      * IPC wait-queue regression: invalidate a stale frame, force an early
@@ -4419,7 +4419,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_hex64(thread_reference_count(&init_thread));
         serial_write("; expected-refs=");
         serial_hex64(early_wake_refs);
-        serial_write("\\n");
+        serial_write("\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
@@ -4835,10 +4835,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR synthetic scheduler frame retirement failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: synthetic scheduler frame retired before runtime scheduling\\n");
-    serial_write("ProsenjitOS: interrupt scheduler consumes selected IRET metadata passed\\n");
-    serial_write("ProsenjitOS: interrupt-frame scheduler save/restore test passed\\n");
-    serial_write("ProsenjitOS: TSS RSP0 follows interrupt-frame scheduler switches passed\\n");
+    serial_write("ProsenjitOS: synthetic scheduler frame retired before runtime scheduling\n");
+    serial_write("ProsenjitOS: interrupt scheduler consumes selected IRET metadata passed\n");
+    serial_write("ProsenjitOS: interrupt-frame scheduler save/restore test passed\n");
+    serial_write("ProsenjitOS: TSS RSP0 follows interrupt-frame scheduler switches passed\n");
 
     /* A failed CR3/address-space switch must not leave the still-executing
      * thread marked READY and linked in the run queue. Keep each call
@@ -4965,12 +4965,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_hex64((uint64_t)(uintptr_t)init_thread.prev);
         serial_write(" runnable=");
         serial_hex64((uint64_t)thread_has_runnable());
-        serial_write("\\n");
-        serial_write("ProsenjitOS: scheduler rollback diag 9 final thread_schedule begin\\n");
+        serial_write("\n");
+        serial_write("ProsenjitOS: scheduler rollback diag 9 final thread_schedule begin\n");
         stage_rc = thread_schedule();
         serial_write("ProsenjitOS: scheduler rollback diag 9 final thread_schedule rc=");
         serial_hex64((uint64_t)(int64_t)stage_rc);
-        serial_write("\\n");
+        serial_write("\n");
         if (stage_rc != 0 || thread_current() != &init_thread ||
             thread_state(&init_thread) != PROS_THREAD_RUNNING ||
             kernel_cpu_get_kernel_stack() !=
@@ -5209,7 +5209,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             serial_hex64(__atomic_load_n(&native_fs.io_lock, __ATOMIC_ACQUIRE));
             serial_write(" ata_trace_count=");
             serial_hex64(native_ata.trace_count);
-            serial_write("\\n");
+            serial_write("\n");
             (void)vfs_file_close(&native_file);
             (void)prosenjitfs_unmount(&native_fs);
             native_storage_fail("native persistence file write", native_rc);
@@ -5898,6 +5898,6 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR CPL3 IPC sender worker setup failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: entering CPL3 blocked IPC receive runtime test\\n");
+    serial_write("ProsenjitOS: entering CPL3 blocked IPC receive runtime test\n");
     enter_user_mode(elf_result.entry, elf_result.stack_top, user_test_handle);
 }
