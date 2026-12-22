@@ -1453,4 +1453,7 @@ Still outside this PR's implemented scope: a GRUB Multiboot2-to-v1 adapter, a na
 - Native-root admission must validate the ProsenjitFS on-disk identity and geometry before root publication. Provider registration/probing is not root admission.
 - If a boot/root candidate is non-native, fail closed with `UNSUPPORTED_BOOT_FILESYSTEM`. If ProsenjitFS itself is corrupt or unreadable, report that native-filesystem failure; never fall back to a compatibility filesystem.
 - Compatibility filesystem providers are registered only after an external storage device is attached/selected for external-volume discovery. They are not a prerequisite for the core boot sequence.
-- **Implementation status:** the current kernel does not yet implement a general early-boot root-volume publication path. The native BIOS storage verification path enforces the native partition requirement and emits the unsupported-filesystem diagnostic when its native ProsenjitFS partition is absent. Do not interpret this as completion of generic root selection.
+- **Implementation status:** the current kernel does not yet implement a general early-boot root-volume publication path. The native BIOS storage verification path enforces the native partition requirement and emits `UNSUPPORTED_NATIVE_STORAGE_FILESYSTEM` when its native ProsenjitFS partition is absent. Do not interpret this as completion of generic root selection.
+
+
+**UEFI bootloader boundary:** UEFI firmware may read the FAT-formatted EFI System Partition (ESP) before the kernel is loaded. That firmware/bootloader read is not a kernel root mount and does not register or require the kernel FAT32/exFAT provider. The native-only rule applies to the kernel's root filesystem after handoff; the ESP remains a boot transport only.
