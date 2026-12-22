@@ -88,7 +88,7 @@ if [[ "$(stat -c%s "$BUILD_DIR/boot.bin")" -ne 512 ]]; then
     exit 1
 fi
 
-for case_id in 0 1 2 3 4 5 6 7 8; do
+for case_id in 0 1 2 3 4 5 6 7 8 9 10 11 12 13; do
     nasm -O0 -f bin -DEDD_TEST_HARNESS=1 -DEDD_TEST_CASE="$case_id" \
         -dKERNEL_ENTRY_OFFSET=0 -dKERNEL_MEMORY_BYTES=0 \
         "$ROOT/boot/native_stage2.asm" -o "$BUILD_DIR/stage2-$case_id.bin"
@@ -104,19 +104,19 @@ for case_id in 0 1 2 3 4 5 6 7 8; do
 
     set +e
     timeout 4s qemu-system-x86_64 \
-        -machine pc -m 64M -drive "file=$image,format=raw,if=floppy" \
+        -machine pc -m 64M -device isa-debug-exit,iobase=0xf4,iosize=0x04 -drive "file=$image,format=raw,if=floppy" \
         -boot order=a -display none -serial none -monitor none \
         -debugcon "file:$log" -global isa-debugcon.iobase=0xE9 \
         -no-reboot -no-shutdown >/dev/null 2>&1
     qemu_status=$?
     set -e
-    if [[ "$qemu_status" -ne 124 && "$qemu_status" -ne 0 ]]; then
+    if [[ "$qemu_status" -ne 33 ]]; then
         echo "QEMU exited unexpectedly for EDD fixture case $case_id: $qemu_status" >&2
         cat "$log" >&2 || true
         exit 1
     fi
     if ! grep -q "EDD_FIXTURE_PASS" "$log"; then
-        echo "Stage-2 EDD fixture case $case_id failed or timed out before assertion" >&2
+        echo "Stage-2 EDD fixture case $case_id failed before its success exit" >&2
         cat "$log" >&2 || true
         exit 1
     fi
@@ -128,4 +128,4 @@ for case_id in 0 1 2 3 4 5 6 7 8; do
     echo "Stage-2 EDD firmware fixture case $case_id passed."
 done
 
-echo "Native Stage-2 EDD INT 13h firmware fixture suite passed (9 cases)."
+echo "Native Stage-2 EDD INT 13h firmware fixture suite passed (14 cases)."
