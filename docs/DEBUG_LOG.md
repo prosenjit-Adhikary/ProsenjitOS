@@ -2238,3 +2238,10 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Selection is fail-closed: exactly one valid native partition is reported; unsupported media, ambiguous candidates, and I/O failures remain explicit failures.
 - Candidate discovery is diagnostic only. Firmware EDD metadata remains an untrusted locator, not root authorization. No mount, global VFS-root publication, process-root attachment, or trusted /init launch occurs here.
 - Storage self-tests cover empty media, unique native candidate, later-partition I/O failure, and multiple native candidates.
+
+
+## ATA PIO device-selection ordering — 2026-12-22
+
+- PCI IDE discovery probes both master and slave devices on a channel. Probing an absent slave can leave that channel's Device/Head register selected to the absent device.
+- ATA PIO read/write task-file preparation now reselects the intended device before polling the Status register; otherwise a valid master may be misclassified as absent and the first MBR read fails with ENODEV.
+- Host-side ATA self-test checks selection-before-status for LBA48 master and slave commands. Native BIOS QEMU remains the runtime acceptance gate for EDD-matched partition probing.

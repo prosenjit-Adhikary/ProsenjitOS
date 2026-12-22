@@ -108,3 +108,10 @@ At PR #819 exact head `5e4b0f9071b1931c9c81333fbbdd9b232c1f16d1`, the native BIO
 - After a unique EDD-to-PCI/ATA match, the kernel runs the fail-closed native-root candidate selector against that one matched block device.
 - The selector parses MBR/GPT and accepts exactly one usable ProsenjitFS partition; no candidate, multiple candidates, or I/O failure do not fall back to another disk or compatibility filesystem.
 - This is diagnostic candidate discovery only. The EDD locator remains an untrusted device hint, not an authorization token. This change does not mount ProsenjitFS, publish a global VFS root, attach a process root, or launch /init.
+
+
+## ATA PIO device-selection ordering — 2026-12-22
+
+- PCI IDE discovery probes both master and slave devices on a channel. Probing an absent slave can leave that channel's Device/Head register selected to the absent device.
+- ATA PIO read/write task-file preparation now reselects the intended device before polling the Status register; otherwise a valid master may be misclassified as absent and the first MBR read fails with ENODEV.
+- Host-side ATA self-test checks selection-before-status for LBA48 master and slave commands. Native BIOS QEMU remains the runtime acceptance gate for EDD-matched partition probing.
