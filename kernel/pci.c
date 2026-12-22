@@ -738,6 +738,62 @@ int pci_ide_interface_decode(
     return PROS_PCI_OK;
 }
 
+int pci_ide_channel_resources_decode(
+    const struct pros_pci_ide_interface *interface_info, uint8_t primary,
+    const struct pros_pci_bar *command_bar,
+    const struct pros_pci_bar *control_bar,
+    struct pros_pci_ide_channel_resources *resources)
+{
+    struct pros_pci_ide_channel_resources decoded;
+    uint8_t native_mode;
+
+    if (!interface_info || !resources || primary > 1u)
+        return PROS_PCI_EINVAL;
+
+    native_mode = primary ? interface_info->primary_native_mode
+                          : interface_info->secondary_native_mode;
+    if (native_mode > 1u)
+        return PROS_PCI_EINVAL;
+
+    if (!native_mode) {
+        /* PCI IDE compatibility-mode legacy task-file ports. */
+        decoded.command_port = primary ? 0x1F0u : 0x170u;
+        decoded.control_port = primary ? 0x3F6u : 0x376u;
+        decoded.native_mode = 0u;
+        *resources = decoded;
+        return PROS_PCI_OK;
+    }
+
+    /*
+     * Native-mode BARs describe I/O register windows. The control BAR's
+     * alternate-status/device-control register is at offset +2.
+     * Never accept MMIO, 64-bit, zero, undersized, overflowing, or overlapping
+     * windows. This decoder does not enable PCI I/O space or touch hardware.
+     */
+    if (!command_bar || !control_bar ||
+        command_bar->is_io != 1u || control_bar->is_io != 1u ||
+        command_bar->is_64bit || control_bar->is_64bit ||
+        command_bar->base == 0u || control_bar->base == 0u ||
+        command_bar->size < 8u || control_bar->size < 4u ||
+        command_bar->base > 0xFFFFu || control_bar->base > 0xFFFFu ||
+        command_bar->size > 0x10000u - command_bar->base ||
+        control_bar->size > 0x10000u - control_bar->base)
+        return PROS_PCI_EUNSUPPORTED;
+
+    if (command_bar->base < control_bar->base + control_bar->size &&
+        control_bar->base < command_bar->base + command_bar->size)
+        return PROS_PCI_EUNSUPPORTED;
+
+    if (control_bar->base + 2u > 0xFFFFu)
+        return PROS_PCI_EUNSUPPORTED;
+
+    decoded.command_port = (uint16_t)command_bar->base;
+    decoded.control_port = (uint16_t)(control_bar->base + 2u);
+    decoded.native_mode = 1u;
+    *resources = decoded;
+    return PROS_PCI_OK;
+}
+
 int pci_selftest(void)
 {
     struct pros_pci_bar bar;
@@ -809,6 +865,67 @@ int pci_selftest(void)
         if (pci_ide_interface_decode(0, &ide) != PROS_PCI_EINVAL ||
             pci_ide_interface_decode(&ide_device, 0) != PROS_PCI_EINVAL)
             return -27;
+    }
+    {
+        struct pros_pci_ide_interface ide = {0};
+        struct pros_pci_bar command = {0};
+        struct pros_pci_bar control = {0};
+        struct pros_pci_ide_channel_resources ports = {0};
+        ide.primary_native_mode = 0u;
+        ide.secondary_native_mode = 0u;
+        if (pci_ide_channel_resources_decode(&ide, 1u, 0, 0, &ports) !=
+                PROS_PCI_OK || ports.command_port != 0x1F0u ||
+            ports.control_port != 0x3F6u || ports.native_mode)
+            return -28;
+        if (pci_ide_channel_resources_decode(&ide, 0u, 0, 0, &ports) !=
+                PROS_PCI_OK || ports.command_port != 0x170u ||
+            ports.control_port != 0x376u || ports.native_mode)
+            return -29;
+
+        ide.primary_native_mode = 1u;
+        command.base = 0xC000u;
+        command.size = 8u;
+        command.is_io = 1u;
+        control.base = 0xC008u;
+        control.size = 4u;
+        control.is_io = 1u;
+        if (pci_ide_channel_resources_decode(&ide, 1u, &command, &control,
+                                              &ports) != PROS_PCI_OK ||
+            ports.command_port != 0xC000u ||
+            ports.control_port != 0xC00Au || !ports.native_mode)
+            return -30;
+
+        /* Native-mode BARs must be I/O, large enough, bounded and disjoint. */
+        command.is_io = 0u;
+        if (pci_ide_channel_resources_decode(&ide, 1u, &command, &control,
+                                              &ports) !=
+            PROS_PCI_EUNSUPPORTED)
+            return -31;
+        command.is_io = 1u;
+        command.size = 7u;
+        if (pci_ide_channel_resources_decode(&ide, 1u, &command, &control,
+                                              &ports) !=
+            PROS_PCI_EUNSUPPORTED)
+            return -32;
+        command.size = 8u;
+        control.base = 0xC004u;
+        if (pci_ide_channel_resources_decode(&ide, 1u, &command, &control,
+                                              &ports) !=
+            PROS_PCI_EUNSUPPORTED)
+            return -33;
+        control.base = 0xFFF0u;
+        control.size = 0x20u;
+        if (pci_ide_channel_resources_decode(&ide, 1u, &command, &control,
+                                              &ports) !=
+            PROS_PCI_EUNSUPPORTED)
+            return -34;
+        if (pci_ide_channel_resources_decode(&ide, 2u, &command, &control,
+                                              &ports) != PROS_PCI_EINVAL ||
+            pci_ide_channel_resources_decode(&ide, 1u, &command, 0, &ports) !=
+                PROS_PCI_EUNSUPPORTED ||
+            pci_ide_channel_resources_decode(&ide, 1u, &command, &control, 0) !=
+                PROS_PCI_EINVAL)
+            return -35;
     }
     if (pci_map_mmio_bar(0, 0u, &mapped) != PROS_PCI_EINVAL ||
         pci_map_mmio_bar(&usb, 6u, &mapped) != PROS_PCI_EINVAL)

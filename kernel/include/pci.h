@@ -41,6 +41,13 @@ struct pros_pci_ide_interface {
     uint8_t bus_master_capable;
 };
 
+/* Decoded legacy/native IDE task-file ports; PCI I/O decode remains untouched. */
+struct pros_pci_ide_channel_resources {
+    uint16_t command_port;
+    uint16_t control_port;
+    uint8_t native_mode;
+};
+
 struct pros_pci_bar {
     uint64_t base;
     uint64_t size;
@@ -105,6 +112,12 @@ int pci_usb_controller_type(const struct pros_pci_device *device,
 /* Decode PCI IDE class 01h/subclass 01h programming-interface bits only. */
 int pci_ide_interface_decode(const struct pros_pci_device *device,
                              struct pros_pci_ide_interface *interface_info);
+/* Pass BAR0/1 for primary or BAR2/3 for secondary native channels. */
+int pci_ide_channel_resources_decode(
+    const struct pros_pci_ide_interface *interface_info, uint8_t primary,
+    const struct pros_pci_bar *command_bar,
+    const struct pros_pci_bar *control_bar,
+    struct pros_pci_ide_channel_resources *resources);
 int pci_selftest(void);
 
 #endif
