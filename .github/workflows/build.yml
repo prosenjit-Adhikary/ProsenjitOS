@@ -594,9 +594,9 @@ jobs:
           if [[ "$CHECK_ISO" == "true" ]]; then
             verify_external_fat_log build/qemu-serial.log
           fi
-          if [[ "$CHECK_NATIVE" == "true" ]]; then
-            verify_external_fat_log build/native-qemu-serial.log
-          fi
+          # The ISO QEMU fixture owns the synthetic external USB mass-storage
+          # device. Native BIOS QEMU is reserved for the ProsenjitFS boot/root
+          # gate and must not be coupled to this external-device fixture.
 
       # QEMU serial/debug output is already printed in the job log. Skip artifact upload
       # because the GitHub Actions artifact quota is exhausted on this repository.
