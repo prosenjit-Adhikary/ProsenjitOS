@@ -86,9 +86,18 @@ The producer validates the returned parameter length before reading the base pre
 
 ## Current implementation boundary
 
-The shared ABI defines the 32-byte BED1 record and a separate 60-byte EDP3 path-bearing record. Native BIOS Stage-2 probes AH=41h/AH=48h, requests the 0x42-byte result only for advertised EDD 3.0 path capability, and publishes EDP3 only after producer-side validation of the supported PCI + ATA/ATAPI/SCSI subset. It falls back to BED1 when the base EDD prefix is valid but the path is unavailable or unsupported; if even the base prefix is invalid, it publishes no locator and continues boot. The kernel independently validates either record. Firmware-emulation tests for all fallback branches remain outstanding. No firmware locator-to-kernel-device match or root-selection authorization is implemented.
+The shared ABI defines the 32-byte BED1 record and a separate 60-byte EDP3 path-bearing record. Native BIOS Stage-2 probes AH=41h/AH=48h, requests the 0x42-byte result only for advertised EDD 3.0 path capability, and publishes EDP3 only after producer-side validation of the supported PCI + ATA/ATAPI/SCSI subset. It falls back to BED1 when the base EDD prefix is valid but the path is unavailable or unsupported; if even the base prefix is invalid, it publishes no locator and continues boot. The kernel independently validates either record. PR #820 adds a 15-case Stage-2 firmware-response fixture covering valid EDP3, BED1 fallback, EDD 1.0 rejection, EDD 1.1 acceptance, and malformed AH=41h/AH=48h responses. PR #829 adds PCI IDE PIO discovery and a fail-closed locator-to-ATA candidate resolver; root-selection authorization and mounting remain separate work.
 
 
 ## Native QEMU EDD 3.0 path observation (2026-12-22)
 
 At PR #819 exact head `5e4b0f9071b1931c9c81333fbbdd9b232c1f16d1`, the native BIOS QEMU debugcon trace showed the EDD 3.0 capability path being selected (`f`), the AH=48h minimum response accepted (`h`), and the returned structure-length byte `0x1E`. Sector-size and nonzero-capacity checks then passed (`v`, `n`), but the 0x42-byte full-table threshold did not (`1` denotes BED1 publication). The producer therefore correctly emitted BED1 and did not attempt to read or validate a path block that the firmware did not return. This observation is specific to the tested QEMU BIOS configuration; it does not establish that all SeaBIOS versions behave identically or that EDP3 is unsupported generally. EDP3 runtime publication still needs a controlled firmware/emulation fixture that supplies a valid 0x42-byte AH=48h table and exercises malformed/short fallback cases.
+
+
+## Kernel-side matching policy
+
+- **EDP3:** The kernel matches the validated PCI bus/device/function tuple and ATA master/slave number against probed PCI IDE devices. The supported Phoenix 36-byte path does not encode the IDE channel. If the same controller has multiple matching devices across channels, resolution returns an ambiguity error; capacity is not used to guess the channel.
+- **BED1:** The record has no PCI/device path. The kernel may identify one ATA candidate only when sector size and total-sector count match exactly one discovered device. Zero or multiple matches fail closed. This is an untrusted boot hint, not proof of device identity and not authorization to mount a root filesystem.
+- PCI IDE discovery enables I/O-port decoding and disables bus mastering before ATA PIO probing. It does not enable DMA.
+- This implementation currently resolves PCI IDE/ATA PIO devices only. AHCI, NVMe, ATAPI, SCSI, and non-PCI ISA device resolution are not implemented here.
+- A resolved block device is not yet the native root. Bounded partition discovery, unique ProsenjitFS root selection, mount activation, VFS/process root publication, and trusted `/init` admission remain separate v1.0 gates.
