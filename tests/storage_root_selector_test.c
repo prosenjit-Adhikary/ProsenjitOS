@@ -57,6 +57,16 @@ static void root_test_mark_native(struct root_test_disk *disk,
         disk->sectors[(uint64_t)partition_lba * 512u + i] = magic[i];
 }
 
+static void root_test_mark_provider(struct root_test_disk *disk,
+                                    uint32_t partition_lba)
+{
+    static const uint8_t marker[8] = {
+        'P', 'R', 'O', 'V', 'I', 'D', 'E', 'R'
+    };
+    for (uint32_t i = 0u; i < sizeof(marker); ++i)
+        disk->sectors[(uint64_t)partition_lba * 512u + i] = marker[i];
+}
+
 static void root_test_mark_corrupt(struct root_test_disk *disk,
                                    uint32_t partition_lba)
 {
@@ -89,6 +99,13 @@ int vfs_probe_filesystem(struct pros_block_device *device,
             ++matching;
     if (matching == sizeof(magic)) {
         *type = PROS_FS_PROSENJIT;
+        return PROS_VFS_OK;
+    }
+    if (sector[0] == 'P' && sector[1] == 'R' &&
+        sector[2] == 'O' && sector[3] == 'V' &&
+        sector[4] == 'I' && sector[5] == 'D' &&
+        sector[6] == 'E' && sector[7] == 'R') {
+        *type = PROS_FS_PROVIDER;
         return PROS_VFS_OK;
     }
     if (sector[0] == 'P' && sector[1] == 'J' && sector[2] == 'S' &&
@@ -136,6 +153,21 @@ int main(void)
         selected.sector_count != 0x5A5Au)
         return 2;
 
+    /* A provider filesystem before the native partition must be skipped. */
+    root_test_mark_provider(&disk, 1u);
+    root_test_mark_native(&disk, 513u);
+    if (pros_storage_select_native_root(&device, &selected) !=
+            PROS_STORAGE_OK ||
+        selected.first_lba != 513u || selected.sector_count != 512u)
+        return 3;
+
+    /* Two native candidates remain ambiguous, never first-match wins. */
+    root_test_mark_native(&disk, 1u);
+    if (pros_storage_select_native_root(&device, &selected) !=
+            PROS_STORAGE_EAMBIGUOUS)
+        return 4;
+    for (uint32_t i = 0u; i < 8u; ++i)
+        disk.sectors[(uint64_t)513u * 512u + i] = 0u;
     root_test_mark_native(&disk, 1u);
     if (pros_storage_select_native_root(&device, &selected) !=
             PROS_STORAGE_OK ||
@@ -146,20 +178,20 @@ int main(void)
     if (pros_storage_select_native_root(&device, &selected) !=
             PROS_STORAGE_EIO ||
         selected.first_lba != 1u || selected.sector_count != 512u)
-        return 4;
+        return 6;
     disk.fail_read_lba = UINT64_MAX;
 
     root_test_mark_native(&disk, 513u);
     if (pros_storage_select_native_root(&device, &selected) !=
             PROS_STORAGE_EAMBIGUOUS ||
         selected.first_lba != 1u || selected.sector_count != 512u)
-        return 5;
+        return 7;
 
     root_test_mark_corrupt(&disk, 513u);
     if (pros_storage_select_native_root(&device, &selected) !=
             PROS_STORAGE_ECORRUPT ||
         selected.first_lba != 1u || selected.sector_count != 512u)
-        return 6;
+        return 8;
 
     return 0;
 }
