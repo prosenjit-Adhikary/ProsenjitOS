@@ -45,25 +45,25 @@ mkdir -p "$BUILD/obj"
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" \
     "$ROOT/kernel/boot_protocol.c" "$ROOT/tests/boot_protocol_test.c" \
     -o "$BUILD/boot_protocol_test"
+"$BUILD/boot_protocol_test"
 
 # Parse firmware ACPI MADT data using the same bounded decoder linked by the kernel.
-gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \\
-    "$ROOT/kernel/acpi_madt.c" "$ROOT/tests/acpi_madt_test.c" \\
+gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/acpi_madt.c" "$ROOT/tests/acpi_madt_test.c" \
     -o "$BUILD/acpi_madt_test"
 "$BUILD/acpi_madt_test"
 
 # Discover MADT from a validated copied RSDP through a bounded physical reader.
-gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" -I"$ROOT/kernel/include" \\
-    "$ROOT/kernel/boot_protocol.c" "$ROOT/kernel/acpi_root.c" \\
+gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/boot_protocol.c" "$ROOT/kernel/acpi_root.c" \
     "$ROOT/tests/acpi_root_test.c" -o "$BUILD/acpi_root_test"
 "$BUILD/acpi_root_test"
 
 # Extract and validate the optional Multiboot2 ACPI RSDP information tags.
-gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" -I"$ROOT/kernel/include" \\
-    "$ROOT/kernel/boot_protocol.c" "$ROOT/kernel/acpi_boot.c" \\
+gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/boot_protocol.c" "$ROOT/kernel/acpi_boot.c" \
     "$ROOT/tests/acpi_boot_test.c" -o "$BUILD/acpi_boot_test"
 "$BUILD/acpi_boot_test"
-"$BUILD/boot_protocol_test"
 
 # Translate hostile Multiboot2 memory/module tags into the common Boot v1 ABI.
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" -I"$ROOT/kernel/include" \
