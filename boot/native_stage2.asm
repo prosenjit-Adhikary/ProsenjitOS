@@ -392,7 +392,7 @@ collect_bios_edd:
     mov ds, ax
     pop cx
     pop ax
-    cmp ah, 0x11
+    cmp ah, 0x21
     jb .done
     DEBUG_CHAR 'r'
     mov [edd_version], ah
