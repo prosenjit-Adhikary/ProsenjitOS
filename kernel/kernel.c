@@ -3333,12 +3333,12 @@ static int xhci_usb_fatfs_persistence_test(struct pros_usb_msc *msc)
     rc = pros_fatfs_disk_selftest();
     if (rc != PROS_BLOCK_OK)
         return PROS_STORAGE_EIO;
-    serial_write("ProsenjitOS: external FatFs block adapter self-test passed\\n");
+    serial_write("ProsenjitOS: external FatFs block adapter self-test passed\n");
 
     rc = pros_fatfs_provider_selftest();
     if (rc != PROS_VFS_OK)
         return PROS_STORAGE_EIO;
-    serial_write("ProsenjitOS: external FAT32/exFAT provider mount/I/O/remount self-test passed\\n");
+    serial_write("ProsenjitOS: external FAT32/exFAT provider mount/I/O/remount self-test passed\n");
 
     rc = pros_storage_discover(&msc->block, xhci_storage_volumes,
                                PROS_STORAGE_MAX_VOLUMES, &count);
