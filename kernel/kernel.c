@@ -505,6 +505,22 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             for (;;) __asm__ volatile ("cli; hlt");
         }
         serial_write("ProsenjitOS: ProsenjitOS Boot Protocol v1 validated\n");
+        if (boot_v1_view.header->boot_device_kind ==
+            PROSENJIT_BOOT_DEVICE_BIOS_EDD_V1) {
+            const struct pros_boot_v1_bios_edd_locator *edd_locator = 0;
+            if (pros_boot_v1_decode_bios_edd_locator(
+                    boot_v1_view.boot_device,
+                    boot_v1_view.header->boot_device_size,
+                    &edd_locator) != 0) {
+                serial_write("ProsenjitOS: ERROR invalid BIOS EDD locator payload\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+            (void)edd_locator;
+            serial_write("ProsenjitOS: BIOS EDD boot-device hint validated (firmware-local only; not a block-device identity)\n");
+        } else if (boot_v1_view.header->boot_device_kind ==
+                   PROSENJIT_BOOT_DEVICE_NONE) {
+            serial_write("ProsenjitOS: BIOS EDD boot-device hint unavailable; continuing without it\n");
+        }
     } else if (boot_magic == PROSENJIT_NATIVE_BOOT_MAGIC) {
         serial_write("ProsenjitOS: native bootloader handoff accepted\n");
     } else {
