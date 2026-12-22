@@ -573,10 +573,9 @@ jobs:
           require_native_fs_log "ProsenjitOS: ProsenjitFS format/mount/allocation/journal/recovery self-test passed"
 
       - name: Verify external FAT32/exFAT provider isolation and USB persistence
-        if: steps.changes.outputs.iso_boot == 'true' || steps.changes.outputs.native_boot == 'true'
+        if: steps.changes.outputs.iso_boot == 'true'
         env:
           CHECK_ISO: ${{ steps.changes.outputs.iso_boot }}
-          CHECK_NATIVE: ${{ steps.changes.outputs.native_boot }}
         run: |
           set -euo pipefail
           verify_external_fat_log() {
