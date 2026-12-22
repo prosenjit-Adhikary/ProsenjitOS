@@ -67,6 +67,18 @@ static int all_zero(const uint8_t *p, uint32_t n)
     return 1;
 }
 
+static int fixed_ascii_eq(const uint8_t *field, uint32_t width,
+                          const char *value)
+{
+    uint32_t i = 0u;
+    while (value[i] != '\0') {
+        if (i >= width || field[i] != (uint8_t)value[i]) return 0;
+        ++i;
+    }
+    if (i >= width || field[i] != 0u) return 0;
+    return all_zero(field + i + 1u, width - i - 1u);
+}
+
 int pros_boot_v1_parse_with_limit(const void *allocation, size_t available_bytes,
                                   uint64_t expected_phys, uint64_t physical_limit,
                                   struct pros_boot_v1_view *out)
@@ -146,11 +158,14 @@ int pros_boot_v1_parse_with_limit(const void *allocation, size_t available_bytes
     } else {
         if (h->boot_device_offset == 0u ||
             (h->boot_device_kind != PROSENJIT_BOOT_DEVICE_OPAQUE_V1 &&
-             h->boot_device_kind != PROSENJIT_BOOT_DEVICE_BIOS_EDD_V1) ||
+             h->boot_device_kind != PROSENJIT_BOOT_DEVICE_BIOS_EDD_V1 &&
+             h->boot_device_kind != PROSENJIT_BOOT_DEVICE_BIOS_EDD_PATH_V1) ||
             !region_valid(device_region, h->total_size))
             return -14;
-        if (h->boot_device_kind == PROSENJIT_BOOT_DEVICE_BIOS_EDD_V1 &&
-            h->boot_device_size != sizeof(struct pros_boot_v1_bios_edd_locator))
+        if ((h->boot_device_kind == PROSENJIT_BOOT_DEVICE_BIOS_EDD_V1 &&
+             h->boot_device_size != sizeof(struct pros_boot_v1_bios_edd_locator)) ||
+            (h->boot_device_kind == PROSENJIT_BOOT_DEVICE_BIOS_EDD_PATH_V1 &&
+             h->boot_device_size != sizeof(struct pros_boot_v1_bios_edd_path_locator)))
             return -14;
         if (regions_overlap(header_region, device_region) ||
             regions_overlap(mmap_region, device_region) ||
@@ -410,6 +425,93 @@ int pros_boot_v1_decode_bios_edd_locator(
     if (locator->reserved0 != 0u ||
         !all_zero(locator->reserved, sizeof(locator->reserved)))
         return -5;
+
+    *out = locator;
+    return 0;
+}
+
+/* Decode EDD 3.0 path information without assigning it device authority.
+ * The checksum covers the complete 36-byte EDD path block beginning at BEDDh. */
+int pros_boot_v1_decode_bios_edd_path_locator(
+    const void *payload, size_t payload_size,
+    const struct pros_boot_v1_bios_edd_path_locator **out)
+{
+    const struct pros_boot_v1_bios_edd_path_locator *locator =
+        (const struct pros_boot_v1_bios_edd_path_locator *)payload;
+    const uint8_t *path;
+    uint8_t sum = 0u;
+    int host_pci, host_isa;
+    int type_ata, type_atapi, type_scsi, type_usb, type_1394, type_fibre;
+
+    if (!payload || !out || payload_size != sizeof(*locator))
+        return -1;
+    if (locator->magic != PROSENJIT_BOOT_BIOS_EDD_PATH_MAGIC ||
+        locator->size != sizeof(*locator) ||
+        locator->version != 1u ||
+        locator->source != PROSENJIT_BOOT_DEVICE_SOURCE_BIOS_EDD)
+        return -2;
+    if (locator->edd_version < 0x30u ||
+        (locator->edd_features & 0x0005u) != 0x0005u)
+        return -3;
+    if (locator->bytes_per_sector < 512u ||
+        locator->bytes_per_sector > 4096u ||
+        (locator->bytes_per_sector & (locator->bytes_per_sector - 1u)) != 0u ||
+        locator->total_sectors == 0u || locator->reserved0 != 0u)
+        return -4;
+    if (locator->path_signature != PROSENJIT_BOOT_BIOS_EDD_PATH_SIGNATURE ||
+        locator->path_length != PROSENJIT_BOOT_BIOS_EDD_PATH_LENGTH ||
+        !all_zero(locator->path_reserved, sizeof(locator->path_reserved)) ||
+        locator->path_reserved1 != 0u)
+        return -5;
+
+    path = (const uint8_t *)locator + offsetof(struct pros_boot_v1_bios_edd_path_locator, path_signature);
+    for (uint32_t i = 0u; i < PROSENJIT_BOOT_BIOS_EDD_PATH_LENGTH; ++i)
+        sum = (uint8_t)(sum + path[i]);
+    if (sum != 0u) return -6;
+
+    host_pci = fixed_ascii_eq(locator->host_bus, sizeof(locator->host_bus), "PCI");
+    host_isa = fixed_ascii_eq(locator->host_bus, sizeof(locator->host_bus), "ISA");
+    type_ata = fixed_ascii_eq(locator->interface_type, sizeof(locator->interface_type), "ATA");
+    type_atapi = fixed_ascii_eq(locator->interface_type, sizeof(locator->interface_type), "ATAPI");
+    type_scsi = fixed_ascii_eq(locator->interface_type, sizeof(locator->interface_type), "SCSI");
+    type_usb = fixed_ascii_eq(locator->interface_type, sizeof(locator->interface_type), "USB");
+    type_1394 = fixed_ascii_eq(locator->interface_type, sizeof(locator->interface_type), "1394");
+    type_fibre = fixed_ascii_eq(locator->interface_type, sizeof(locator->interface_type), "FIBRE");
+    if ((!host_pci && !host_isa) ||
+        !(type_ata || type_atapi || type_scsi || type_usb || type_1394 || type_fibre))
+        return -7;
+
+    if (host_pci) {
+        if (locator->interface_path[1] > 31u ||
+            locator->interface_path[2] > 7u ||
+            !all_zero(locator->interface_path + 3u, 5u))
+            return -8;
+    } else {
+        if (locator->interface_path[0] == 0u &&
+            locator->interface_path[1] == 0u)
+            return -8;
+        if (!all_zero(locator->interface_path + 2u, 6u))
+            return -8;
+    }
+
+    if (type_ata) {
+        if (locator->device_path[0] > 1u ||
+            !all_zero(locator->device_path + 1u, 7u))
+            return -9;
+    } else if (type_atapi) {
+        if (locator->device_path[0] > 1u ||
+            !all_zero(locator->device_path + 2u, 6u))
+            return -9;
+    } else if (type_scsi) {
+        if (!all_zero(locator->device_path + 1u, 7u))
+            return -9;
+    } else if (type_usb) {
+        /* EDD 3.0 leaves the USB device-path encoding "to be determined".
+         * Preserve it as opaque bytes; it is not usable for identity matching. */
+    } else if (type_1394 || type_fibre) {
+        if (all_zero(locator->device_path, 8u))
+            return -9;
+    }
 
     *out = locator;
     return 0;

@@ -15,6 +15,40 @@ static void set_checksum(uint8_t *bytes, size_t length, size_t checksum_offset)
     bytes[checksum_offset] = (uint8_t)(0u - sum);
 }
 
+
+static void set_edd3_path_checksum(struct pros_boot_v1_bios_edd_path_locator *locator)
+{
+    uint8_t *path = (uint8_t *)locator + offsetof(struct pros_boot_v1_bios_edd_path_locator, path_signature);
+    uint8_t sum = 0u;
+    locator->path_checksum = 0u;
+    for (size_t i = 0u; i < PROSENJIT_BOOT_BIOS_EDD_PATH_LENGTH; ++i)
+        sum = (uint8_t)(sum + path[i]);
+    locator->path_checksum = (uint8_t)(0u - sum);
+}
+
+static void make_valid_edd3_path(struct pros_boot_v1_bios_edd_path_locator *locator)
+{
+    memset(locator, 0, sizeof(*locator));
+    locator->magic = PROSENJIT_BOOT_BIOS_EDD_PATH_MAGIC;
+    locator->size = sizeof(*locator);
+    locator->version = 1u;
+    locator->source = PROSENJIT_BOOT_DEVICE_SOURCE_BIOS_EDD;
+    locator->bios_drive = 0x80u;
+    locator->edd_version = 0x30u;
+    locator->bytes_per_sector = 512u;
+    locator->edd_features = 0x0005u;
+    locator->total_sectors = 1024u;
+    locator->path_signature = PROSENJIT_BOOT_BIOS_EDD_PATH_SIGNATURE;
+    locator->path_length = PROSENJIT_BOOT_BIOS_EDD_PATH_LENGTH;
+    memcpy(locator->host_bus, "PCI", 4u);
+    memcpy(locator->interface_type, "ATA", 4u);
+    locator->interface_path[0] = 0u;
+    locator->interface_path[1] = 31u;
+    locator->interface_path[2] = 7u;
+    locator->device_path[0] = 1u; /* ATA slave */
+    set_edd3_path_checksum(locator);
+}
+
 static void make_rsdp_v0(uint8_t rsdp[20])
 {
     memset(rsdp, 0, 20u);
@@ -522,6 +556,97 @@ int main(void)
                                                    &decoded) != 0);
         CHECK(pros_boot_v1_decode_bios_edd_locator(&locator, sizeof(locator),
                                                    0) != 0);
+    }
+
+
+    /* EDD 3.0 path-bearing locator is a distinct ABI kind and is validated
+     * structurally; it remains only an untrusted transport hint. */
+    {
+        struct pros_boot_v1_bios_edd_path_locator locator;
+        const struct pros_boot_v1_bios_edd_path_locator *decoded = 0;
+        struct pros_boot_v1_header *h;
+        make_valid_edd3_path(&locator);
+        CHECK(sizeof(locator) == 60u);
+        CHECK(pros_boot_v1_decode_bios_edd_path_locator(
+                  &locator, sizeof(locator), &decoded) == 0);
+        CHECK(decoded == &locator && decoded->interface_path[1] == 31u);
+
+        make_valid_edd3_path(&locator);
+        locator.edd_version = 0x21u;
+        set_edd3_path_checksum(&locator);
+        CHECK(pros_boot_v1_decode_bios_edd_path_locator(
+                  &locator, sizeof(locator), &decoded) != 0);
+        make_valid_edd3_path(&locator);
+        locator.edd_features = 0x0001u; /* EDD 3.0 subset absent */
+        set_edd3_path_checksum(&locator);
+        CHECK(pros_boot_v1_decode_bios_edd_path_locator(
+                  &locator, sizeof(locator), &decoded) != 0);
+        make_valid_edd3_path(&locator);
+        locator.path_signature ^= 1u;
+        set_edd3_path_checksum(&locator);
+        CHECK(pros_boot_v1_decode_bios_edd_path_locator(
+                  &locator, sizeof(locator), &decoded) != 0);
+        make_valid_edd3_path(&locator);
+        locator.path_length--;
+        set_edd3_path_checksum(&locator);
+        CHECK(pros_boot_v1_decode_bios_edd_path_locator(
+                  &locator, sizeof(locator), &decoded) != 0);
+        make_valid_edd3_path(&locator);
+        locator.path_reserved[1] = 1u;
+        set_edd3_path_checksum(&locator);
+        CHECK(pros_boot_v1_decode_bios_edd_path_locator(
+                  &locator, sizeof(locator), &decoded) != 0);
+        make_valid_edd3_path(&locator);
+        locator.host_bus[0] = 'X';
+        set_edd3_path_checksum(&locator);
+        CHECK(pros_boot_v1_decode_bios_edd_path_locator(
+                  &locator, sizeof(locator), &decoded) != 0);
+        make_valid_edd3_path(&locator);
+        locator.interface_path[1] = 32u;
+        set_edd3_path_checksum(&locator);
+        CHECK(pros_boot_v1_decode_bios_edd_path_locator(
+                  &locator, sizeof(locator), &decoded) != 0);
+        make_valid_edd3_path(&locator);
+        locator.interface_path[2] = 8u;
+        set_edd3_path_checksum(&locator);
+        CHECK(pros_boot_v1_decode_bios_edd_path_locator(
+                  &locator, sizeof(locator), &decoded) != 0);
+        make_valid_edd3_path(&locator);
+        locator.device_path[0] = 2u;
+        set_edd3_path_checksum(&locator);
+        CHECK(pros_boot_v1_decode_bios_edd_path_locator(
+                  &locator, sizeof(locator), &decoded) != 0);
+        make_valid_edd3_path(&locator);
+        locator.interface_type[0] = 'Z';
+        set_edd3_path_checksum(&locator);
+        CHECK(pros_boot_v1_decode_bios_edd_path_locator(
+                  &locator, sizeof(locator), &decoded) != 0);
+        make_valid_edd3_path(&locator);
+        locator.path_checksum ^= 1u;
+        CHECK(pros_boot_v1_decode_bios_edd_path_locator(
+                  &locator, sizeof(locator), &decoded) != 0);
+        CHECK(pros_boot_v1_decode_bios_edd_path_locator(
+                  &locator, sizeof(locator) - 1u, &decoded) != 0);
+        CHECK(pros_boot_v1_decode_bios_edd_path_locator(
+                  0, sizeof(locator), &decoded) != 0);
+        CHECK(pros_boot_v1_decode_bios_edd_path_locator(
+                  &locator, sizeof(locator), 0) != 0);
+
+        /* The enclosing parser accepts this payload only under the new kind
+         * and exact 60-byte size; the legacy BED1 record remains unchanged. */
+        make_valid();
+        h = (struct pros_boot_v1_header *)block;
+        h->total_size = 240u;
+        h->boot_device_offset = 176u;
+        h->boot_device_size = sizeof(locator);
+        h->boot_device_kind = PROSENJIT_BOOT_DEVICE_BIOS_EDD_PATH_V1;
+        make_valid_edd3_path((struct pros_boot_v1_bios_edd_path_locator *)(block + 176u));
+        CHECK(pros_boot_v1_parse(block, sizeof(block), 0x200000u, &view) == 0);
+        CHECK(view.boot_device != 0);
+        CHECK(pros_boot_v1_decode_bios_edd_path_locator(
+                  view.boot_device, h->boot_device_size, &decoded) == 0);
+        h->boot_device_size--;
+        CHECK(pros_boot_v1_parse(block, sizeof(block), 0x200000u, &view) != 0);
     }
 
     puts("Boot Protocol v1 structural parser tests passed.");
