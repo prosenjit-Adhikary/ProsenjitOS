@@ -190,6 +190,7 @@ int pros_storage_select_native_root(struct pros_block_device *boot_device,
 
 struct storage_test_disk {
     uint8_t sectors[STORAGE_TEST_SECTORS * 512u];
+    uint64_t fail_read_lba;
 };
 
 static int storage_test_read(struct pros_block_device *device,
@@ -201,6 +202,9 @@ static int storage_test_read(struct pros_block_device *device,
     if (!disk || !buffer || lba >= STORAGE_TEST_SECTORS ||
         count > STORAGE_TEST_SECTORS - lba)
         return PROS_BLOCK_EINVAL;
+    if (disk->fail_read_lba >= lba &&
+        disk->fail_read_lba - lba < count)
+        return PROS_BLOCK_EIO;
 
     for (uint32_t i = 0u; i < count * 512u; ++i)
         ((uint8_t *)buffer)[i] = disk->sectors[lba * 512u + i];
@@ -289,6 +293,7 @@ int pros_storage_selftest(void)
     for (uint32_t i = 0u; i < sizeof(disk.sectors); ++i)
         disk.sectors[i] = 0u;
 
+    disk.fail_read_lba = UINT64_MAX;
     disk.sectors[510] = 0x55u;
     disk.sectors[511] = 0xAAu;
     storage_test_set_mbr_partition(&disk, 0u, 1u, 512u);
@@ -328,6 +333,15 @@ int pros_storage_selftest(void)
         selected.sector_count != expected.sector_count)
         return -5;
 
+    /* A later-partition I/O error cannot be hidden by an earlier match. */
+    disk.fail_read_lba = 513u;
+    if (pros_storage_select_native_root(&device, &selected) !=
+            PROS_STORAGE_EIO ||
+        selected.first_lba != 1u ||
+        selected.sector_count != 512u)
+        return -6;
+    disk.fail_read_lba = UINT64_MAX;
+
     /*
      * A damaged native signature must not be downgraded to "unsupported"
      * and hidden by another valid candidate on the same boot device.
@@ -336,24 +350,24 @@ int pros_storage_selftest(void)
         uint8_t damaged[512] = { 'P', 'J', 'S', 'F', 'S', '0', '1', 0u };
         if (block_device_write(&device, 513u, 1u, damaged) != PROS_BLOCK_OK ||
             block_device_write(&device, 514u, 1u, damaged) != PROS_BLOCK_OK)
-            return -6;
+            return -7;
     }
     if (pros_storage_select_native_root(&device, &selected) !=
             PROS_STORAGE_ECORRUPT ||
         selected.first_lba != 1u ||
         selected.sector_count != 512u)
-        return -7;
+        return -8;
 
     /* Two valid native candidates are ambiguous; output remains unchanged. */
     expected.first_lba = 513u;
     if (partition_device_init(&view, &device, &expected) != PROS_PARTITION_OK ||
         prosenjitfs_format(&view.device) != PROSENJITFS_OK)
-        return -8;
+        return -9;
     if (pros_storage_select_native_root(&device, &selected) !=
             PROS_STORAGE_EAMBIGUOUS ||
         selected.first_lba != 1u ||
         selected.sector_count != 512u)
-        return -9;
+        return -10;
 
     return PROS_STORAGE_OK;
 }
