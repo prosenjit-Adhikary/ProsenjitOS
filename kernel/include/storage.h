@@ -40,7 +40,7 @@ int pros_storage_discover(struct pros_block_device *device,
 /* Resolve an untrusted Phoenix EDD 3.0 PCI/ATA path to one probed device. */
 int pros_storage_resolve_edd_path(
     const struct pros_boot_v1_bios_edd_path_locator *locator,
-    const struct pros_ata_pio *ata_devices, uint32_t ata_count,
+    struct pros_ata_pio *ata_devices, uint32_t ata_count,
     struct pros_block_device **selected);
 
 int pros_storage_mount_volume(struct pros_storage_volume *,
