@@ -119,7 +119,7 @@ start:
     mov cx, 36
     repe cmpsb
     jne test_fail
-%elif EDD_TEST_CASE = 4 || EDD_TEST_CASE = 5 || EDD_TEST_CASE = 8
+%elif EDD_TEST_CASE = 4 || EDD_TEST_CASE = 5 || EDD_TEST_CASE = 8 || EDD_TEST_CASE = 9 || EDD_TEST_CASE = 10 || EDD_TEST_CASE = 11 || EDD_TEST_CASE = 12 || EDD_TEST_CASE = 13
     cmp dword [BOOT_V1_BUFFER + 92], 0
     jne test_fail
     cmp dword [BOOT_V1_BUFFER + 96], 0
