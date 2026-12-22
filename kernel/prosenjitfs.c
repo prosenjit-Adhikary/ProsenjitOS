@@ -6995,6 +6995,12 @@ static int pfs_selftest_superblock_journal_bounds(
     return PROSENJITFS_OK;
 }
 
+static int pfs_test_probe_rejects_volume(struct pros_block_device *device)
+{
+    int rc = prosenjitfs_probe(device);
+    return rc == PROSENJITFS_ENOTSUP || rc == PROSENJITFS_ECORRUPT;
+}
+
 static int pfs_selftest_format_failure_sweeps(
     struct pros_block_device *device,
     struct pros_prosenjitfs *fs,
@@ -7135,8 +7141,7 @@ static int pfs_selftest_format_failure_sweeps(
         disk->fail_flush_after_persist_countdown != 0u)
         return PROSENJITFS_ECORRUPT;
     pfs_test_power_loss(disk);
-    if ((prosenjitfs_probe(device) != PROSENJITFS_ENOTSUP &&
-         prosenjitfs_probe(device) != PROSENJITFS_ECORRUPT))
+    if (!pfs_test_probe_rejects_volume(device))
         return PROSENJITFS_ECORRUPT;
 
     /*
@@ -7152,8 +7157,7 @@ static int pfs_selftest_format_failure_sweeps(
         disk->fail_flush_countdown != 0u)
         return PROSENJITFS_ECORRUPT;
     pfs_test_power_loss(disk);
-    if ((prosenjitfs_probe(device) != PROSENJITFS_ENOTSUP &&
-         prosenjitfs_probe(device) != PROSENJITFS_ECORRUPT))
+    if (!pfs_test_probe_rejects_volume(device))
         return PROSENJITFS_ECORRUPT;
 
     /*
@@ -7169,8 +7173,7 @@ static int pfs_selftest_format_failure_sweeps(
         disk->fail_flush_after_persist_countdown != 0u)
         return PROSENJITFS_ECORRUPT;
     pfs_test_power_loss(disk);
-    if ((prosenjitfs_probe(device) != PROSENJITFS_ENOTSUP &&
-         prosenjitfs_probe(device) != PROSENJITFS_ECORRUPT))
+    if (!pfs_test_probe_rejects_volume(device))
         return PROSENJITFS_ECORRUPT;
 
     /* The final publication barrier must also fail closed before persistence. */
@@ -7183,8 +7186,7 @@ static int pfs_selftest_format_failure_sweeps(
         disk->fail_flush_countdown != 0u)
         return PROSENJITFS_ECORRUPT;
     pfs_test_power_loss(disk);
-    if ((prosenjitfs_probe(device) != PROSENJITFS_ENOTSUP &&
-         prosenjitfs_probe(device) != PROSENJITFS_ECORRUPT))
+    if (!pfs_test_probe_rejects_volume(device))
         return PROSENJITFS_ECORRUPT;
 
     /*
