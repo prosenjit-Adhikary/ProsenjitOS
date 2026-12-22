@@ -808,7 +808,7 @@ int partition_selftest(void)
     gpt_media[512u + 80u] = 2u;
     put_le32(gpt_media + 512u + 84u, 304u);
     gpt_media[2u * 512u + 304u] = 0x11u;
-    /* Device has 8 sectors: usable LBAs 4..6, partition spans 4..5. */
+    /* Device has 16 sectors: usable LBAs 4..10, partition spans 4..5. */
     gpt_media[2u * 512u + 336u] = 4u;
     gpt_media[2u * 512u + 344u] = 5u;
     partition_test_gpt_update_crcs(gpt_media, 2u, 304u);
@@ -838,7 +838,7 @@ int partition_selftest(void)
     put_le32(partition_test_media + 446u + 12u, 6u);
     if (partition_probe(&gpt_parent, &gpt_type) != PROS_PARTITION_EINVAL)
         return -43;
-    put_le32(partition_test_media + 446u + 12u, 7u);
+    put_le32(partition_test_media + 446u + 12u, 15u);
     partition_test_media[446u + 16u + 4u] = 0x83u;
     put_le32(partition_test_media + 446u + 16u + 8u, 4u);
     put_le32(partition_test_media + 446u + 16u + 12u, 2u);
@@ -968,6 +968,31 @@ int partition_selftest(void)
             PROS_PARTITION_EINVAL || count != 0u)
         return -21;
     partition_test_media[2u * 512u + 304u + 16u] ^= 0x01u;
+
+    /* Backup header CRC, backup array CRC, and backup I/O are mandatory. */
+    partition_test_media[15u * 512u + 20u] ^= 0x01u;
+    count = 0xA5A5A5A5u;
+    if (partition_read_gpt(&gpt_parent, partitions, 4u, &count) !=
+            PROS_PARTITION_EINVAL || count != 0u ||
+        partitions[0].table_type != PROS_PARTITION_NONE)
+        return -48;
+    partition_test_media[15u * 512u + 20u] ^= 0x01u;
+
+    partition_test_media[13u * 512u + 304u + 16u] ^= 0x01u;
+    count = 0xA5A5A5A5u;
+    if (partition_read_gpt(&gpt_parent, partitions, 4u, &count) !=
+            PROS_PARTITION_EINVAL || count != 0u ||
+        partitions[0].table_type != PROS_PARTITION_NONE)
+        return -49;
+    partition_test_media[13u * 512u + 304u + 16u] ^= 0x01u;
+
+    partition_test_fail_lba = 15u;
+    count = 0xA5A5A5A5u;
+    if (partition_read_gpt(&gpt_parent, partitions, 4u, &count) !=
+            PROS_PARTITION_EIO || count != 0u ||
+        partitions[0].table_type != PROS_PARTITION_NONE)
+        return -50;
+    partition_test_fail_lba = UINT64_MAX;
 
     /* Failure while reading a later GPT entry clears earlier output slots. */
     partition_test_fail_lba = 3u;
