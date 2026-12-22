@@ -290,6 +290,7 @@ static void storage_test_edd_path_checksum(
 static int storage_edd_resolver_selftest(struct storage_test_disk *disk)
 {
     struct pros_ata_pio ata_devices[2] = {{0}};
+    struct pros_boot_v1_bios_edd_locator bed1 = {0};
     struct pros_boot_v1_bios_edd_path_locator locator = {0};
     struct pros_block_device *selected = 0;
 
@@ -332,6 +333,31 @@ static int storage_edd_resolver_selftest(struct storage_test_disk *disk)
         ata_devices[i].identity.channel = (uint8_t)i;
         ata_devices[i].identity.device = 0u;
     }
+
+    bed1.magic = PROSENJIT_BOOT_BIOS_EDD_MAGIC;
+    bed1.size = (uint16_t)sizeof(bed1);
+    bed1.version = 1u;
+    bed1.source = PROSENJIT_BOOT_DEVICE_SOURCE_BIOS_EDD;
+    bed1.bios_drive = 0x80u;
+    bed1.edd_version = 0x21u;
+    bed1.bytes_per_sector = 512u;
+    bed1.edd_features = 1u;
+    bed1.total_sectors = STORAGE_TEST_SECTORS;
+
+    /* BED1 has no PCI path; identical capacities must remain ambiguous. */
+    if (pros_storage_resolve_edd_locator(&bed1, ata_devices, 2u,
+                                         &selected) != PROS_STORAGE_EAMBIGUOUS ||
+        selected != 0)
+        return PROS_STORAGE_EIO;
+    if (pros_storage_resolve_edd_locator(&bed1, ata_devices, 1u,
+                                         &selected) != PROS_STORAGE_OK ||
+        selected != &ata_devices[0].block)
+        return PROS_STORAGE_EIO;
+    bed1.edd_version = 0x20u;
+    if (pros_storage_resolve_edd_locator(&bed1, ata_devices, 1u,
+                                         &selected) != PROS_STORAGE_EINVAL)
+        return PROS_STORAGE_EIO;
+    bed1.edd_version = 0x21u;
 
     /* Channel is absent from the Phoenix path: same BDF+device is ambiguous. */
     ata_devices[1].block.sector_count = STORAGE_TEST_SECTORS + 1u;
