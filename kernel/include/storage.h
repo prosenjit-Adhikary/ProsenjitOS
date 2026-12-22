@@ -11,10 +11,15 @@
 #define PROS_STORAGE_EIO      -2
 #define PROS_STORAGE_EOVERFLOW -3
 #define PROS_STORAGE_ENOTSUP -4
+#define PROS_STORAGE_ENODEV -5
+#define PROS_STORAGE_EAMBIGUOUS -6
+#define PROS_STORAGE_EIDENTITY -7
 
 #define PROS_STORAGE_MAX_VOLUMES 8u
 
 struct pros_vfs_provider;
+struct pros_ata_pio;
+struct pros_boot_v1_bios_edd_path_locator;
 
 /*
  * Keep discovered volume entries at a stable address: the embedded partition
@@ -32,6 +37,11 @@ int pros_storage_discover(struct pros_block_device *device,
                           struct pros_storage_volume *volumes,
                           uint32_t capacity,
                           uint32_t *count);
+/* Resolve an untrusted Phoenix EDD 3.0 PCI/ATA path to one probed device. */
+int pros_storage_resolve_edd_path(
+    const struct pros_boot_v1_bios_edd_path_locator *locator,
+    const struct pros_ata_pio *ata_devices, uint32_t ata_count,
+    struct pros_block_device **selected);
 
 int pros_storage_mount_volume(struct pros_storage_volume *,
                               struct pros_vfs_mount *, uint8_t read_only);
