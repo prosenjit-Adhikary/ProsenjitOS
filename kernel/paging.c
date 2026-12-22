@@ -36,6 +36,8 @@ static uint64_t mmio_next_virtual;
 static uint64_t firmware_next_virtual;
 /* Zero until the boot CPU's CPUID-derived physical limit is installed. */
 static uint64_t paging_physical_limit;
+/* True only when this mapper left its own empty alias tables after rollback. */
+static uint8_t cpu_local_alias_empty_hierarchy_owned;
 
 static uint64_t *kernel_pml4;
 /* Serializes every runtime reader/writer of the shared kernel page tables. */
@@ -47,6 +49,70 @@ static void paging_unmap_page_internal(uint64_t virtual_address,
                                        int allow_cpu_local_alias);
 static uint64_t paging_translate_impl(uint64_t virtual_address);
 static int paging_query_page_impl(uint64_t virtual_address, uint64_t *flags_out);
+static int paging_map_cpu_local_alias_impl(uint64_t physical_page_base,
+                                    uint64_t page_count,
+                                    uint64_t object_offset,
+                                    uint64_t object_address,
+                                    uint64_t object_size,
+                                    uint64_t bss_start,
+                                    uint64_t bss_end,
+                                    uint64_t *alias_address,
+                                    uint64_t inject_failure_after_pages);
+int paging_map_cpu_local_alias(uint64_t physical_page_base,
+                               uint64_t page_count,
+                               uint64_t object_offset,
+                               uint64_t object_address,
+                               uint64_t object_size,
+                               uint64_t bss_start,
+                               uint64_t bss_end,
+                               uint64_t *alias_address)
+{
+    return paging_map_cpu_local_alias_impl(
+        physical_page_base, page_count, object_offset, object_address,
+        object_size, bss_start, bss_end, alias_address, UINT64_MAX);
+}
+
+/*
+ * Exercise the real alias mapper's partial-install rollback before the
+ * permanent boot mapping. Inject failure after the first leaf, then require
+ * every leaf translation to be absent while the mapper-owned empty hierarchy
+ * remains reserved for safe reuse. The caller performs normal installation
+ * immediately afterward; intermediate tables are intentionally not freed.
+ */
+int paging_cpu_local_alias_rollback_selftest(uint64_t physical_page_base,
+                                              uint64_t page_count,
+                                              uint64_t object_offset,
+                                              uint64_t object_address,
+                                              uint64_t object_size,
+                                              uint64_t bss_start,
+                                              uint64_t bss_end)
+{
+    if (!kernel_pml4 || page_count < 2u ||
+        kernel_pml4[PROS_CPU_LOCAL_ALIAS_PML4_INDEX] != 0u)
+        return -1;
+
+    const uint64_t free_before = physical_memory_free_pages();
+    uint64_t unused_alias = 0xA55AA55AA55AA55AULL;
+    const int rc = paging_map_cpu_local_alias_impl(
+        physical_page_base, page_count, object_offset, object_address,
+        object_size, bss_start, bss_end, &unused_alias, 1u);
+    const uint64_t free_after = physical_memory_free_pages();
+
+    if (rc != -5 || unused_alias != 0xA55AA55AA55AA55AULL ||
+        kernel_pml4[PROS_CPU_LOCAL_ALIAS_PML4_INDEX] == 0u ||
+        !cpu_local_alias_empty_hierarchy_owned ||
+        free_after >= free_before)
+        return -2;
+
+    for (uint64_t page = 0u; page < page_count; ++page) {
+        const uint64_t va = PROS_CPU_LOCAL_ALIAS_VIRTUAL_BASE +
+                            page * PROSENJIT_PAGE_SIZE;
+        if (paging_translate_impl(va) != 0u)
+            return -3;
+    }
+    return 0;
+}
+
 static int paging_cpu_local_alias_supervisor_page_valid(
     uint64_t virtual_address);
 
@@ -389,14 +455,20 @@ static void paging_unmap_page_impl(uint64_t virtual_address) {
  * PML4[448] is reserved, and no caller may remove or repurpose this mapping.
  * APs must remain offline until the mapping has been inherited by new roots.
  */
-int paging_map_cpu_local_alias(uint64_t physical_page_base,
-                               uint64_t page_count,
-                               uint64_t object_offset,
-                               uint64_t object_address,
-                               uint64_t object_size,
-                               uint64_t bss_start,
-                               uint64_t bss_end,
-                               uint64_t *alias_address)
+/*
+ * Map the static CPU-local object through the reserved supervisor-only alias.
+ * The mapper may reuse only an empty hierarchy it previously created and
+ * retained after a verified rollback; it never frees page-table frames here.
+ */
+static int paging_map_cpu_local_alias_impl(uint64_t physical_page_base,
+                                    uint64_t page_count,
+                                    uint64_t object_offset,
+                                    uint64_t object_address,
+                                    uint64_t object_size,
+                                    uint64_t bss_start,
+                                    uint64_t bss_end,
+                                    uint64_t *alias_address,
+                                    uint64_t inject_failure_after_pages)
 {
     if (!kernel_pml4 || !alias_address || page_count == 0u ||
         (bss_start & (PROSENJIT_PAGE_SIZE - 1u)) != 0u ||
@@ -433,7 +505,8 @@ int paging_map_cpu_local_alias(uint64_t physical_page_base,
     const uint64_t object_alias = virtual_page_base + object_offset;
     uint64_t irq = pros_ticket_lock_acquire(&paging_lock);
 
-    if (kernel_pml4[PROS_CPU_LOCAL_ALIAS_PML4_INDEX] != 0u) {
+    if (kernel_pml4[PROS_CPU_LOCAL_ALIAS_PML4_INDEX] != 0u &&
+        !cpu_local_alias_empty_hierarchy_owned) {
         pros_ticket_lock_release(&paging_lock, irq);
         return -2;
     }
@@ -448,6 +521,11 @@ int paging_map_cpu_local_alias(uint64_t physical_page_base,
         if (rc != 0)
             break;
         ++mapped;
+        if (inject_failure_after_pages != UINT64_MAX &&
+            mapped == inject_failure_after_pages) {
+            rc = -5; /* Deterministic runtime self-test fault injection. */
+            break;
+        }
     }
 
     if (rc == 0) {
@@ -483,14 +561,30 @@ int paging_map_cpu_local_alias(uint64_t physical_page_base,
                 virtual_page_base + mapped * PROSENJIT_PAGE_SIZE, 1);
         }
         /*
-         * Empty page-table pages may remain after rollback. They are safe
-         * supervisor-only reservations; never free shared tables here.
+         * Remove every leaf mapping, but retain the intermediate tables.
+         * Their unique ownership cannot be proven by scanning PMM allocation
+         * bits; freeing them here could double-free aliased table frames.
+         * Reuse is permitted only for a hierarchy this mapper created and
+         * successfully emptied during this rollback.
          */
+        int empty = 1;
+        for (uint64_t page = 0u; page < page_count; ++page) {
+            if (paging_translate_impl(
+                    virtual_page_base + page * PROSENJIT_PAGE_SIZE) != 0u) {
+                empty = 0;
+                break;
+            }
+        }
+        cpu_local_alias_empty_hierarchy_owned =
+            empty && kernel_pml4[PROS_CPU_LOCAL_ALIAS_PML4_INDEX] != 0u;
+        if (!empty)
+            rc = -4;
         pros_ticket_lock_release(&paging_lock, irq);
         return rc;
     }
 
     *alias_address = object_alias;
+    cpu_local_alias_empty_hierarchy_owned = 0u;
     pros_ticket_lock_release(&paging_lock, irq);
     return 0;
 }

@@ -3694,6 +3694,21 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             serial_write("ProsenjitOS: ERROR CPU-local alias geometry was not validated\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
+        const int rollback_test_rc = paging_cpu_local_alias_rollback_selftest(
+            boot_cpu_local_alias_physical_base,
+            boot_cpu_local_alias_page_count,
+            boot_cpu_local_alias_object_offset,
+            (uint64_t)(uintptr_t)&boot_cpu_local_registry,
+            (uint64_t)sizeof(boot_cpu_local_registry),
+            (uint64_t)(uintptr_t)__kernel_bss_start,
+            (uint64_t)(uintptr_t)__kernel_bss_end);
+        if (rollback_test_rc != 0) {
+            serial_write("ProsenjitOS: ERROR CPU-local alias rollback self-test failed rc=");
+            serial_hex64((uint64_t)(int64_t)rollback_test_rc);
+            serial_write("\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        serial_write("ProsenjitOS: CPU-local alias partial-install rollback self-test passed\n");
         uint64_t alias_address = 0u;
         const int alias_rc = paging_map_cpu_local_alias(
             boot_cpu_local_alias_physical_base,
