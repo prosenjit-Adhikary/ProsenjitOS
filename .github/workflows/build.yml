@@ -379,9 +379,7 @@ jobs:
           require_log "ProsenjitOS: ELF validation negative self-test passed"
           require_log "ProsenjitOS: /init filesystem-boundary negative self-test passed"
           require_log "ProsenjitOS: block storage and registry self-tests passed"
-          require_log "ProsenjitOS: FatFs block adapter self-test passed"
           require_log "ProsenjitOS: VFS 64-bit file I/O self-test passed"
-          require_log "ProsenjitOS: FAT32/exFAT provider mount/I/O/remount self-test passed"
           require_log "ProsenjitOS: syscall dispatcher ABI/policy self-test passed"
           require_log "ProsenjitOS: CPL3 syscall per-thread RSP0 and five-word frame validation passed"
           require_log "ProsenjitOS: security runtime verification passed (process policy + kernel W^X/NX)"
@@ -400,6 +398,7 @@ jobs:
           require_log "ProsenjitOS: TSS RSP0 rollback after failed CR3 switch passed"
           require_log "ProsenjitOS: partition discovery self-test passed"
           require_log "ProsenjitOS: VFS provider registry boundary self-test passed"
+          require_log "ProsenjitOS: non-native filesystem providers absent from core boot path passed"
           require_log "ProsenjitOS: process lifecycle self-test passed"
           require_log "ProsenjitOS: VFS permission/security self-tests passed"
           require_log "ProsenjitOS: storage volume discovery self-test passed"
@@ -517,9 +516,7 @@ jobs:
           require_native_log "ProsenjitOS: ELF validation negative self-test passed"
           require_native_log "ProsenjitOS: /init filesystem-boundary negative self-test passed"
           require_native_log "ProsenjitOS: block storage and registry self-tests passed"
-          require_native_log "ProsenjitOS: FatFs block adapter self-test passed"
           require_native_log "ProsenjitOS: VFS 64-bit file I/O self-test passed"
-          require_native_log "ProsenjitOS: FAT32/exFAT provider mount/I/O/remount self-test passed"
           require_native_log "ProsenjitOS: syscall dispatcher ABI/policy self-test passed"
           require_native_log "ProsenjitOS: CPL3 syscall per-thread RSP0 and five-word frame validation passed"
           require_native_log "ProsenjitOS: security runtime verification passed (process policy + kernel W^X/NX)"
@@ -537,6 +534,7 @@ jobs:
           require_native_log "ProsenjitOS: TSS RSP0 rollback after failed CR3 switch passed"
           require_native_log "ProsenjitOS: partition discovery self-test passed"
           require_native_log "ProsenjitOS: VFS provider registry boundary self-test passed"
+          require_native_log "ProsenjitOS: non-native filesystem providers absent from core boot path passed"
           require_native_log "ProsenjitOS: process lifecycle self-test passed"
           require_native_log "ProsenjitOS: VFS permission/security self-tests passed"
           require_native_log "ProsenjitOS: storage volume discovery self-test passed"
@@ -573,6 +571,31 @@ jobs:
           require_native_fs_log "ProsenjitOS: native filesystem LBA boundary diagnostic passed"
           require_native_fs_log "ProsenjitOS: ATA PIO -> MBR -> ProsenjitFS persistent mount test passed"
           require_native_fs_log "ProsenjitOS: ProsenjitFS format/mount/allocation/journal/recovery self-test passed"
+
+      - name: Verify external FAT32/exFAT provider isolation and USB persistence
+        if: steps.changes.outputs.iso_boot == 'true'
+        env:
+          CHECK_ISO: ${{ steps.changes.outputs.iso_boot }}
+        run: |
+          set -euo pipefail
+          verify_external_fat_log() {
+            local log="$1"
+            if [[ ! -s "$log" ]]; then
+              echo "::error::External filesystem test log is missing: $log"
+              exit 1
+            fi
+            grep -Fq "ProsenjitOS: external FatFs block adapter self-test passed" "$log"
+            grep -Fq "ProsenjitOS: external FAT32/exFAT provider mount/I/O/remount self-test passed" "$log"
+            grep -Fq "ProsenjitOS: USB filesystem write/flush/unmount/remount/readback passed" "$log"
+            grep -Fq "ProsenjitOS: USB FAT32/exFAT partitions tested = 0x0000000000000002" "$log"
+            echo "PASS: external FAT32/exFAT provider isolation and persistence ($log)"
+          }
+          if [[ "$CHECK_ISO" == "true" ]]; then
+            verify_external_fat_log build/qemu-serial.log
+          fi
+          # The ISO QEMU fixture owns the synthetic external USB mass-storage
+          # device. Native BIOS QEMU is reserved for the ProsenjitFS boot/root
+          # gate and must not be coupled to this external-device fixture.
 
       # QEMU serial/debug output is already printed in the job log. Skip artifact upload
       # because the GitHub Actions artifact quota is exhausted on this repository.

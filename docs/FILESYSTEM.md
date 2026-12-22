@@ -3533,3 +3533,16 @@ This is the latest status snapshot for the current `main` revision. It clarifies
 Keep these validations pending until real hardware and recorded evidence are available. Never infer physical durability or hardware safety from QEMU, mocks, or software fault injection. The FS-14 campaign remains tracked separately in [PR #602](https://github.com/prosenjit-Adhikary/ProsenjitOS/pull/602).
 
 **Conclusion:** no additional non-physical ProsenjitFS v1 completion gate is currently identified as pending. Future code changes must still pass the one-PR-at-a-time source review and exact-head Build/boot-test plus Security checks before merge.
+
+
+## Native boot filesystem policy — 2026-12-22
+
+- **The kernel root filesystem is ProsenjitFS only.** A non-native filesystem (including FAT32, exFAT, NTFS, or another provider-backed format) must never be selected as the boot/root filesystem or used as an automatic fallback when ProsenjitFS is missing, corrupt, or unsupported.
+- Boot/root selection must validate the native ProsenjitFS signature and its on-disk geometry before publishing the root mount. A provider name, partition type, or successful compatibility-driver probe is not proof that a volume is an acceptable native root.
+- A boot/root candidate that is not ProsenjitFS must fail closed with the explicit diagnostic `UNSUPPORTED_BOOT_FILESYSTEM`; native-root corruption or I/O failure must retain its own error and must not trigger a compatibility fallback.
+- FAT32/exFAT compatibility providers are external-storage capabilities only. They are initialized only after an external USB mass-storage device is present, then used for provider-backed external partitions. Their absence, initialization failure, or unsupported filesystem must not block kernel initialization or ProsenjitFS root availability.
+- FAT adapter/provider self-tests belong to the external-storage validation path, not the core boot dependency chain. CI verifies them separately from the mandatory native ProsenjitFS format/mount/persistence/recovery gate.
+- **Current implementation boundary:** the current kernel does not yet publish a general-purpose mounted root filesystem during early boot. The native BIOS storage verification path explicitly requires the native ProsenjitFS MBR partition (type `0xDA`) and now reports `UNSUPPORTED_NATIVE_STORAGE_FILESYSTEM` when it is absent. Full root-volume selection/publication remains a separate implementation gate; do not claim it is complete based only on this diagnostic.
+
+
+**UEFI bootloader boundary:** UEFI firmware may read the FAT-formatted EFI System Partition (ESP) before the kernel is loaded. That firmware/bootloader read is not a kernel root mount and does not register or require the kernel FAT32/exFAT provider. The native-only rule applies to the kernel's root filesystem after handoff; the ESP remains a boot transport only.

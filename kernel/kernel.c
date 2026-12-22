@@ -3325,6 +3325,21 @@ static int xhci_usb_fatfs_persistence_test(struct pros_usb_msc *msc)
     if (!msc || !msc->initialized)
         return PROS_STORAGE_EINVAL;
 
+    /*
+     * Compatibility filesystems are initialized only after an external USB
+     * mass-storage device is present. They are never registered by the core
+     * boot path and cannot become a boot/root filesystem fallback.
+     */
+    rc = pros_fatfs_disk_selftest();
+    if (rc != PROS_BLOCK_OK)
+        return PROS_STORAGE_EIO;
+    serial_write("ProsenjitOS: external FatFs block adapter self-test passed\n");
+
+    rc = pros_fatfs_provider_selftest();
+    if (rc != PROS_VFS_OK)
+        return PROS_STORAGE_EIO;
+    serial_write("ProsenjitOS: external FAT32/exFAT provider mount/I/O/remount self-test passed\n");
+
     rc = pros_storage_discover(&msc->block, xhci_storage_volumes,
                                PROS_STORAGE_MAX_VOLUMES, &count);
     if (rc != PROS_STORAGE_OK || count == 0u)
@@ -3804,11 +3819,6 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: block storage and registry self-tests passed\n");
-    if (pros_fatfs_disk_selftest() != PROS_BLOCK_OK) {
-        serial_write("ProsenjitOS: ERROR FatFs block adapter self-test failed\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
-    serial_write("ProsenjitOS: FatFs block adapter self-test passed\n");
     serial_write("ProsenjitOS: system health monitor initialized\n");
     (void)pros_log_emit(PROS_HEALTH_INFO, PROS_HEALTH_RECOVERY,
                         0x52454356u, PROS_HEALTH_RECOVERY_BOOT_BEGIN, timer_ticks());
@@ -5093,16 +5103,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: VFS provider registry boundary self-test passed\n");
-    {
-        int fatfs_test_rc = pros_fatfs_provider_selftest();
-        if (fatfs_test_rc != PROS_VFS_OK) {
-            serial_write("ProsenjitOS: ERROR FAT32/exFAT provider mount/I/O self-test failed rc=");
-            serial_hex64((uint64_t)(int64_t)fatfs_test_rc);
-            serial_write("\n");
-            for (;;) __asm__ volatile ("cli; hlt");
-        }
+    if (pros_vfs_provider_find("fat32-exfat") != 0) {
+        serial_write("ProsenjitOS: ERROR external FAT provider registered during core boot\n");
+        for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: FAT32/exFAT provider mount/I/O/remount self-test passed\n");
+    serial_write("ProsenjitOS: non-native filesystem providers absent from core boot path passed\n");
     if (process_selftest() != 0) {
         serial_write("ProsenjitOS: ERROR process lifecycle self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
@@ -5203,7 +5208,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             }
         }
         if (!native_partition)
-            native_storage_fail("ProsenjitFS MBR partition missing", -1);
+            native_storage_fail(
+                "UNSUPPORTED_NATIVE_STORAGE_FILESYSTEM: ProsenjitFS partition missing",
+                PROS_STORAGE_ENOTSUP);
         native_rc = partition_device_init(&native_partition_view,
                                           &native_ata.block,
                                           native_partition);
