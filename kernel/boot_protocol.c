@@ -149,6 +149,9 @@ int pros_boot_v1_parse_with_limit(const void *allocation, size_t available_bytes
              h->boot_device_kind != PROSENJIT_BOOT_DEVICE_BIOS_EDD_V1) ||
             !region_valid(device_region, h->total_size))
             return -14;
+        if (h->boot_device_kind == PROSENJIT_BOOT_DEVICE_BIOS_EDD_V1 &&
+            h->boot_device_size != sizeof(struct pros_boot_v1_bios_edd_locator))
+            return -14;
         if (regions_overlap(header_region, device_region) ||
             regions_overlap(mmap_region, device_region) ||
             (module_region.size && regions_overlap(module_region, device_region)))
@@ -393,7 +396,8 @@ int pros_boot_v1_decode_bios_edd_locator(
         return -1;
     if (locator->magic != PROSENJIT_BOOT_BIOS_EDD_MAGIC ||
         locator->size != sizeof(*locator) ||
-        locator->version != 1u || locator->source != 1u)
+        locator->version != 1u ||
+        locator->source != PROSENJIT_BOOT_DEVICE_SOURCE_BIOS_EDD)
         return -2;
     if (locator->edd_version < 0x20u ||
         (locator->edd_features & 1u) == 0u)
