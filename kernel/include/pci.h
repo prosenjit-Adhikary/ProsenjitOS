@@ -17,6 +17,9 @@
 #define PROS_PCI_USB_EHCI 3u
 #define PROS_PCI_USB_XHCI 4u
 
+#define PROS_PCI_IDE_CLASS 0x01u
+#define PROS_PCI_IDE_SUBCLASS 0x01u
+
 struct pros_pci_device {
     uint8_t bus;
     uint8_t slot;
@@ -27,6 +30,15 @@ struct pros_pci_device {
     uint8_t subclass;
     uint8_t prog_if;
     uint8_t header_type;
+};
+
+/* PCI IDE programming-interface bits; these describe mode capability only. */
+struct pros_pci_ide_interface {
+    uint8_t primary_native_mode;
+    uint8_t primary_switchable;
+    uint8_t secondary_native_mode;
+    uint8_t secondary_switchable;
+    uint8_t bus_master_capable;
 };
 
 struct pros_pci_bar {
@@ -90,6 +102,9 @@ int pci_enable_memory_and_bus_master(const struct pros_pci_device *device);
 /* Classify a PCI USB host controller by class/subclass/programming interface. */
 int pci_usb_controller_type(const struct pros_pci_device *device,
                             uint8_t *controller_type);
+/* Decode PCI IDE class 01h/subclass 01h programming-interface bits only. */
+int pci_ide_interface_decode(const struct pros_pci_device *device,
+                             struct pros_pci_ide_interface *interface_info);
 int pci_selftest(void);
 
 #endif
