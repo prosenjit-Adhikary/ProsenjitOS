@@ -153,6 +153,11 @@ test_print:
 .done:
     ret
 test_halt:
+    ; QEMU isa-debug-exit ends each successful fixture immediately. The
+    ; fallback HLT loop keeps the harness safe on machines without the device.
+    mov dx, 0x00F4
+    mov al, 0x10
+    out dx, al
     cli
     hlt
     jmp test_halt
@@ -174,8 +179,13 @@ mock_int13:
     ret
 %else
     mov bx, 0xAA55
+%if EDD_TEST_CASE = 9
+    mov bx, 0x1234
+%endif
 %if EDD_TEST_CASE = 6
     mov cx, 0x0001
+%elif EDD_TEST_CASE = 10
+    mov cx, 0x0000
 %else
     mov cx, 0x0005
 %endif
@@ -194,12 +204,20 @@ mock_int13:
 %else
 %if EDD_TEST_CASE = 1 || EDD_TEST_CASE = 6
     mov word [si], 0x001E
+%elif EDD_TEST_CASE = 11
+    mov word [si], 0x0019
 %else
     mov word [si], 0x0042
 %endif
     mov dword [si + 16], 0x00010000
     mov dword [si + 20], 0
     mov word [si + 24], 512
+%if EDD_TEST_CASE = 12
+    mov dword [si + 16], 0
+%endif
+%if EDD_TEST_CASE = 13
+    mov word [si + 24], 768
+%endif
     mov word [si + 30], 0xBEDD
     mov byte [si + 32], 0x24
     mov word [si + 33], 0
