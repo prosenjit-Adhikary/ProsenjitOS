@@ -25,7 +25,7 @@ When `boot_device_kind = PROSENJIT_BOOT_DEVICE_BIOS_EDD_V1`, the payload is exac
 | 6 | 1 | version | exactly 1 |
 | 7 | 1 | source | `PROSENJIT_BOOT_DEVICE_SOURCE_BIOS_EDD` |
 | 8 | 1 | BIOS drive | raw firmware-local drive number |
-| 9 | 1 | EDD version | at least 0x11 (EDD 1.1) |
+| 9 | 1 | EDD version | at least 0x21 (EDD 1.1; AH=41h returns 0x21 for EDD 1.1) |
 | 10 | 2 | bytes per sector | power of two, 512..4096 |
 | 12 | 2 | EDD features | extended disk access bit 0 must be set |
 | 14 | 2 | reserved0 | zero |
