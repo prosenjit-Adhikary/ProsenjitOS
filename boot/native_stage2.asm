@@ -113,6 +113,12 @@ start:
     jne test_fail
     cmp dword [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET], 0x33504445
     jne test_fail
+    cld
+    mov si, edd_params + 30
+    mov di, BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 24
+    mov cx, 36
+    repe cmpsb
+    jne test_fail
 %elif EDD_TEST_CASE = 4 || EDD_TEST_CASE = 5 || EDD_TEST_CASE = 8
     cmp dword [BOOT_V1_BUFFER + 92], 0
     jne test_fail
