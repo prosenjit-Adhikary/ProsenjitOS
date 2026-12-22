@@ -4248,8 +4248,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         if (process_exit(&corrupt_ipc_process, 25) == 0 ||
             process_state(&corrupt_ipc_process) != PROS_PROCESS_READY ||
             thread_state(&corrupt_ipc_thread) != PROS_THREAD_DEAD ||
+            corrupt_ipc_thread.wait_channel != 0 ||
+            corrupt_ipc_thread.blocked_syscall != 0 ||
             corrupt_ipc_thread.blocked_object != &corrupt_ipc_channel.object ||
+            corrupt_ipc_channel.waiters[0] != &corrupt_ipc_thread ||
             corrupt_ipc_channel.waiter_count != PROSENJIT_IPC_CAPACITY + 1u ||
+            corrupt_ipc_channel.wake_outstanding != 0u ||
             corrupt_ipc_channel.object.refcount != 2u ||
             thread_reference_count(&corrupt_ipc_thread) != 2u ||
             thread_process_reapable(&corrupt_ipc_process) != 0) {
@@ -4264,6 +4268,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             corrupt_ipc_channel.waiter_count != 0u ||
             corrupt_ipc_channel.waiters[0] != 0 ||
             corrupt_ipc_thread.blocked_object != 0 ||
+            corrupt_ipc_thread.ipc_wake_reserved != 0u ||
+            corrupt_ipc_channel.wake_outstanding != 0u ||
             corrupt_ipc_channel.object.refcount != 1u ||
             thread_reference_count(&corrupt_ipc_thread) != 1u ||
             thread_process_reapable(&corrupt_ipc_process) == 0 ||
