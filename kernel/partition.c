@@ -242,7 +242,9 @@ int partition_read_gpt(struct pros_block_device *device,
         backup_lba != device->sector_count - 1u ||
         first_usable_lba < 2u || first_usable_lba > last_usable_lba ||
         last_usable_lba >= backup_lba ||
-        entry_count == 0u || entry_size < 128u ||
+        entry_count == 0u ||
+        entry_count > PROS_PARTITION_MAX_GPT_ENTRIES ||
+        entry_size < 128u ||
         entry_size > device->sector_size || entry_size > 1024u ||
         (entry_size & 7u) != 0u || entries_lba < 2u ||
         entries_lba >= device->sector_count)
@@ -792,6 +794,24 @@ int partition_selftest(void)
     partition_test_media[3u * 512u + 96u + 40u] = 0u;
     put_le32(partition_test_media + 512u + 80u, 2u);
     partition_test_gpt_update_crcs(partition_test_media, 2u, 304u);
+
+    /*
+     * GPT entry arrays are attacker-controlled input. Reject counts above
+     * the explicit parser work budget before computing/reading the array.
+     */
+    put_le32(partition_test_media + 512u + 80u,
+             PROS_PARTITION_MAX_GPT_ENTRIES + 1u);
+    put_le32(partition_test_media + 512u + 16u, 0u);
+    put_le32(partition_test_media + 512u + 16u,
+             partition_crc32(partition_test_media + 512u, 92u));
+    count = 0xA5A5A5A5u;
+    if (partition_read_gpt(&gpt_parent, partitions, 4u, &count) !=
+            PROS_PARTITION_EINVAL || count != 0u)
+        return -47;
+    put_le32(partition_test_media + 512u + 80u, 2u);
+    put_le32(partition_test_media + 512u + 16u, 0u);
+    put_le32(partition_test_media + 512u + 16u,
+             partition_crc32(partition_test_media + 512u, 92u));
 
     /* A checksum-valid GPT header with a nil disk GUID is invalid. */
     partition_test_media[512u + 56u] = 0u;
