@@ -738,10 +738,10 @@ void user_mode_test_complete(void) {
         !cpl3_spawn_child ||
         process_lookup(cpl3_spawn_child_pid) != cpl3_spawn_child ||
         !cpl3_spawn_child_thread) {
-        serial_write("ProsenjitOS: ERROR DML child handoff ownership is incomplete\\n");
+        serial_write("ProsenjitOS: ERROR DML child handoff ownership is incomplete\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: DML child queued; kernel timer will hand off from approved idle continuation\\n");
+    serial_write("ProsenjitOS: DML child queued; kernel timer will hand off from approved idle continuation\n");
 
     if (thread_mark_current_termination_safe(
             (uint64_t)(uintptr_t)user_mode_exit_idle_safe) != 0) {
@@ -778,7 +778,7 @@ void user_mode_test_complete(void) {
         }
     }
 
-    serial_write("ProsenjitOS: native CPL3 child and kernel reap worker queued; CPL3 timer preemption remains disabled\\n");
+    serial_write("ProsenjitOS: native CPL3 child and kernel reap worker queued; kernel-mode timer preemption will hand off execution\\n");
     serial_write("ProsenjitOS: native CPL3 child and kernel reap worker queued; parent returning to approved interruptible idle continuation\n");
 }
 
