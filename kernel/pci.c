@@ -706,11 +706,44 @@ int pci_usb_controller_type(const struct pros_pci_device *device,
     }
 }
 
+
+int pci_ide_interface_decode(
+    const struct pros_pci_device *device,
+    struct pros_pci_ide_interface *interface_info)
+{
+    struct pros_pci_ide_interface decoded;
+
+    if (!device || !interface_info)
+        return PROS_PCI_EINVAL;
+    if (device->class_code != PROS_PCI_IDE_CLASS ||
+        device->subclass != PROS_PCI_IDE_SUBCLASS)
+        return PROS_PCI_EUNSUPPORTED;
+
+    /* Bits 4..6 are reserved by the PCI IDE programming interface. */
+    if ((device->prog_if & 0x70u) != 0u)
+        return PROS_PCI_EUNSUPPORTED;
+
+    decoded.primary_native_mode =
+        (uint8_t)((device->prog_if >> 0) & 1u);
+    decoded.primary_switchable =
+        (uint8_t)((device->prog_if >> 1) & 1u);
+    decoded.secondary_native_mode =
+        (uint8_t)((device->prog_if >> 2) & 1u);
+    decoded.secondary_switchable =
+        (uint8_t)((device->prog_if >> 3) & 1u);
+    decoded.bus_master_capable =
+        (uint8_t)((device->prog_if >> 7) & 1u);
+
+    *interface_info = decoded;
+    return PROS_PCI_OK;
+}
+
 int pci_selftest(void)
 {
     struct pros_pci_bar bar;
     struct pros_pci_device usb;
     struct pros_pci_mmio_bar mapped;
+    struct pros_pci_ide_interface ide;
     uint8_t controller_type = 0u;
 
     usb.class_code = 0x0Cu;
@@ -742,6 +775,41 @@ int pci_selftest(void)
     if (pci_usb_controller_type(0, &controller_type) != PROS_PCI_EINVAL ||
         pci_usb_controller_type(&usb, 0) != PROS_PCI_EINVAL)
         return -12;
+    {
+        struct pros_pci_device ide_device = {0};
+        ide_device.class_code = PROS_PCI_IDE_CLASS;
+        ide_device.subclass = PROS_PCI_IDE_SUBCLASS;
+        ide_device.prog_if = 0x8Fu;
+        if (pci_ide_interface_decode(&ide_device, &ide) != PROS_PCI_OK ||
+            !ide.primary_native_mode || !ide.primary_switchable ||
+            !ide.secondary_native_mode || !ide.secondary_switchable ||
+            !ide.bus_master_capable)
+            return -22;
+        ide_device.prog_if = 0x00u;
+        if (pci_ide_interface_decode(&ide_device, &ide) != PROS_PCI_OK ||
+            ide.primary_native_mode || ide.primary_switchable ||
+            ide.secondary_native_mode || ide.secondary_switchable ||
+            ide.bus_master_capable)
+            return -23;
+        ide_device.prog_if = 0x80u;
+        if (pci_ide_interface_decode(&ide_device, &ide) != PROS_PCI_OK ||
+            ide.primary_native_mode || ide.secondary_native_mode ||
+            !ide.bus_master_capable)
+            return -24;
+        ide_device.prog_if = 0x10u;
+        if (pci_ide_interface_decode(&ide_device, &ide) !=
+                PROS_PCI_EUNSUPPORTED)
+            return -25;
+        ide_device.prog_if = 0x00u;
+        ide_device.class_code = 0x01u;
+        ide_device.subclass = 0x06u;
+        if (pci_ide_interface_decode(&ide_device, &ide) !=
+                PROS_PCI_EUNSUPPORTED)
+            return -26;
+        if (pci_ide_interface_decode(0, &ide) != PROS_PCI_EINVAL ||
+            pci_ide_interface_decode(&ide_device, 0) != PROS_PCI_EINVAL)
+            return -27;
+    }
     if (pci_map_mmio_bar(0, 0u, &mapped) != PROS_PCI_EINVAL ||
         pci_map_mmio_bar(&usb, 6u, &mapped) != PROS_PCI_EINVAL)
         return -13;
