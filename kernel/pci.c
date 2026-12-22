@@ -7,6 +7,46 @@
 #define PCI_COMMAND_MEMORY 0x0002u
 #define PCI_COMMAND_MASTER 0x0004u
 
+/*
+ * The test backend is private to pci_selftest(). Production always uses
+ * Configuration Mechanism #1; all backend calls occur while pci_config_lock
+ * is held so address/data pairs and multi-register transactions stay atomic.
+ */
+struct pci_config_io_backend {
+    int (*read32)(void *context, uint8_t bus, uint8_t slot,
+                  uint8_t function, uint8_t offset, uint32_t *value);
+    int (*write32)(void *context, uint8_t bus, uint8_t slot,
+                   uint8_t function, uint8_t offset, uint32_t value);
+    void *context;
+};
+static const struct pci_config_io_backend *pci_config_test_backend;
+
+/* One byte per bus/slot, one bit per function: restoration uncertainty is sticky. */
+static uint8_t pci_config_quarantined[256u][32u];
+
+static int pci_config_function_is_quarantined(uint8_t bus, uint8_t slot,
+                                               uint8_t function)
+{
+    uint8_t mask = __atomic_load_n(&pci_config_quarantined[bus][slot],
+                                   __ATOMIC_ACQUIRE);
+    return (mask & (uint8_t)(1u << function)) != 0u;
+}
+
+static void pci_config_quarantine_function(uint8_t bus, uint8_t slot,
+                                            uint8_t function)
+{
+    __atomic_fetch_or(&pci_config_quarantined[bus][slot],
+                      (uint8_t)(1u << function), __ATOMIC_RELEASE);
+}
+
+/* Only the in-kernel self-test may clear a synthetic BDF's quarantine bit. */
+static void pci_config_clear_quarantine_for_test(uint8_t bus, uint8_t slot,
+                                                  uint8_t function)
+{
+    __atomic_fetch_and(&pci_config_quarantined[bus][slot],
+                       (uint8_t)~(1u << function), __ATOMIC_RELEASE);
+}
+
 static inline void pci_out32(uint16_t port, uint32_t value)
 {
     __asm__ volatile ("outl %0, %1" : : "a"(value), "Nd"(port));
@@ -54,7 +94,12 @@ static int pci_config_read32_raw(uint8_t bus, uint8_t slot, uint8_t function,
 {
     if (!value || slot >= 32u || function >= 8u || (offset & 3u) != 0u)
         return PROS_PCI_EINVAL;
-    pci_out32(PCI_CONFIG_ADDRESS, pci_config_address(bus, slot, function, offset));
+    if (pci_config_test_backend)
+        return pci_config_test_backend->read32(
+            pci_config_test_backend->context, bus, slot, function, offset,
+            value);
+    pci_out32(PCI_CONFIG_ADDRESS,
+              pci_config_address(bus, slot, function, offset));
     *value = pci_in32(PCI_CONFIG_DATA);
     return PROS_PCI_OK;
 }
@@ -63,7 +108,12 @@ static int pci_config_write32_raw(uint8_t bus, uint8_t slot, uint8_t function,
 {
     if (slot >= 32u || function >= 8u || (offset & 3u) != 0u)
         return PROS_PCI_EINVAL;
-    pci_out32(PCI_CONFIG_ADDRESS, pci_config_address(bus, slot, function, offset));
+    if (pci_config_test_backend)
+        return pci_config_test_backend->write32(
+            pci_config_test_backend->context, bus, slot, function, offset,
+            value);
+    pci_out32(PCI_CONFIG_ADDRESS,
+              pci_config_address(bus, slot, function, offset));
     pci_out32(PCI_CONFIG_DATA, value);
     return PROS_PCI_OK;
 }
@@ -75,7 +125,10 @@ int pci_config_read32(uint8_t bus, uint8_t slot, uint8_t function,
     if (!value || slot >= 32u || function >= 8u || (offset & 3u) != 0u)
         return PROS_PCI_EINVAL;
     flags = pci_config_lock();
-    rc = pci_config_read32_raw(bus, slot, function, offset, value);
+    if (pci_config_function_is_quarantined(bus, slot, function))
+        rc = PROS_PCI_EQUARANTINED;
+    else
+        rc = pci_config_read32_raw(bus, slot, function, offset, value);
     pci_config_unlock(flags);
     return rc;
 }
@@ -87,7 +140,10 @@ int pci_config_write32(uint8_t bus, uint8_t slot, uint8_t function,
     if (slot >= 32u || function >= 8u || (offset & 3u) != 0u)
         return PROS_PCI_EINVAL;
     flags = pci_config_lock();
-    rc = pci_config_write32_raw(bus, slot, function, offset, value);
+    if (pci_config_function_is_quarantined(bus, slot, function))
+        rc = PROS_PCI_EQUARANTINED;
+    else
+        rc = pci_config_write32_raw(bus, slot, function, offset, value);
     pci_config_unlock(flags);
     return rc;
 }
@@ -306,6 +362,11 @@ static int pci_update_command_bits(const struct pros_pci_device *device,
      * only the low halfword also writes zero to the W1C status halfword.
      */
     flags = pci_config_lock();
+    if (pci_config_function_is_quarantined(device->bus, device->slot,
+                                            device->function)) {
+        rc = PROS_PCI_EQUARANTINED;
+        goto out;
+    }
     rc = pci_config_read32_raw(device->bus, device->slot, device->function,
                                0x04u, &command_word);
     if (rc != PROS_PCI_OK) {
@@ -334,11 +395,13 @@ out:
 static int pci_validate_device(const struct pros_pci_device *device)
 {
     uint32_t id;
+    int rc;
     if (!device || device->slot >= 32u || device->function >= 8u)
         return PROS_PCI_EINVAL;
-    if (pci_config_read32(device->bus, device->slot, device->function,
-                          0x00u, &id) != PROS_PCI_OK)
-        return PROS_PCI_EIO;
+    rc = pci_config_read32(device->bus, device->slot, device->function,
+                           0x00u, &id);
+    if (rc != PROS_PCI_OK)
+        return rc;
     if ((uint16_t)id == 0xFFFFu ||
         (uint16_t)id != device->vendor_id ||
         (uint16_t)(id >> 16) != device->device_id)
@@ -388,6 +451,255 @@ static int pci_bar_decode(uint32_t original_low, uint32_t original_high,
     return PROS_PCI_OK;
 }
 
+
+struct pci_test_config {
+    uint32_t registers[64];
+    uint32_t bar_masks[6];
+    uint32_t operation_count;
+    uint32_t fail_operation;
+    uint8_t bar_probe[6];
+    uint8_t fail_before_write;
+    uint8_t failure_fired;
+};
+
+static int pci_test_should_fail(struct pci_test_config *model)
+{
+    ++model->operation_count;
+    if (!model->failure_fired && model->fail_operation != 0u &&
+        model->operation_count == model->fail_operation) {
+        model->failure_fired = 1u;
+        return 1;
+    }
+    return 0;
+}
+
+static int pci_test_config_read32(void *context, uint8_t bus, uint8_t slot,
+                                  uint8_t function, uint8_t offset,
+                                  uint32_t *value)
+{
+    struct pci_test_config *model = (struct pci_test_config *)context;
+    uint32_t index;
+    int fail;
+    if (!model || !value || bus != 0xFEu || slot != 31u || function != 7u ||
+        (offset & 3u) != 0u || offset > 0xFCu)
+        return PROS_PCI_EINVAL;
+    fail = pci_test_should_fail(model);
+    if (fail)
+        return PROS_PCI_EIO;
+    index = (uint32_t)offset >> 2;
+    if (index >= 4u && index < 10u && model->bar_probe[index - 4u])
+        *value = model->bar_masks[index - 4u];
+    else
+        *value = model->registers[index];
+    return PROS_PCI_OK;
+}
+
+static int pci_test_config_write32(void *context, uint8_t bus, uint8_t slot,
+                                   uint8_t function, uint8_t offset,
+                                   uint32_t value)
+{
+    struct pci_test_config *model = (struct pci_test_config *)context;
+    uint32_t index;
+    int fail;
+    if (!model || bus != 0xFEu || slot != 31u || function != 7u ||
+        (offset & 3u) != 0u || offset > 0xFCu)
+        return PROS_PCI_EINVAL;
+    fail = pci_test_should_fail(model);
+    if (fail && model->fail_before_write)
+        return PROS_PCI_EIO;
+    index = (uint32_t)offset >> 2;
+    if (index >= 4u && index < 10u) {
+        uint32_t bar_index = index - 4u;
+        if (value == 0xFFFFFFFFu)
+            model->bar_probe[bar_index] = 1u;
+        else {
+            model->registers[index] = value;
+            model->bar_probe[bar_index] = 0u;
+        }
+    } else if (offset == 0x04u) {
+        /* PCI status is write-one-to-clear; a command-only write preserves it. */
+        model->registers[index] =
+            (model->registers[index] & 0xFFFF0000u) | (value & 0xFFFFu);
+    } else {
+        model->registers[index] = value;
+    }
+    /* Model a write that may have reached hardware despite returning EIO. */
+    return fail ? PROS_PCI_EIO : PROS_PCI_OK;
+}
+
+static void pci_test_config_init(struct pci_test_config *model, uint8_t is_64bit,
+                                 uint32_t fail_operation,
+                                 uint8_t fail_before_write)
+{
+    for (uint32_t i = 0u; i < 64u; ++i)
+        model->registers[i] = 0u;
+    for (uint32_t i = 0u; i < 6u; ++i) {
+        model->bar_masks[i] = 0u;
+        model->bar_probe[i] = 0u;
+    }
+    model->registers[0] = 0x56781234u;
+    model->registers[1] = 0xF900A5A7u;
+    model->registers[3] = 0u; /* Type-0 header. */
+    model->registers[4] = is_64bit ? 0x0000000Cu : 0xFEBF0008u;
+    model->bar_masks[0] = is_64bit ? 0xFFFFE00Cu : 0xFFFFF008u;
+    if (is_64bit) {
+        model->registers[5] = 0x00000012u;
+        model->bar_masks[1] = 0xFFFFFFFFu;
+    }
+    model->operation_count = 0u;
+    model->fail_operation = fail_operation;
+    model->fail_before_write = fail_before_write;
+    model->failure_fired = 0u;
+}
+
+static int pci_test_config_is_restored(const struct pci_test_config *model,
+                                       uint8_t is_64bit)
+{
+    if (model->registers[1] != 0xF900A5A7u ||
+        model->registers[4] != (is_64bit ? 0x0000000Cu : 0xFEBF0008u) ||
+        model->bar_probe[0] != 0u)
+        return 0;
+    if (is_64bit &&
+        (model->registers[5] != 0x00000012u || model->bar_probe[1] != 0u))
+        return 0;
+    return 1;
+}
+
+static int pci_bar_transaction_selftest(void)
+{
+    struct pci_test_config model;
+    struct pci_config_io_backend backend;
+    struct pros_pci_device device = {0};
+    struct pros_pci_bar bar;
+    uint32_t baseline_operations, ignored;
+    int rc, result = PROS_PCI_OK;
+
+    device.bus = 0xFEu;
+    device.slot = 31u;
+    device.function = 7u;
+    device.vendor_id = 0x1234u;
+    device.device_id = 0x5678u;
+    backend.read32 = pci_test_config_read32;
+    backend.write32 = pci_test_config_write32;
+    backend.context = &model;
+    pci_config_clear_quarantine_for_test(device.bus, device.slot,
+                                          device.function);
+    /* Install only in this early boot self-test; production remains Mechanism #1. */
+    {
+        uint64_t flags = pci_config_lock();
+        pci_config_test_backend = &backend;
+        pci_config_unlock(flags);
+    }
+
+    pci_test_config_init(&model, 0u, 0u, 0u);
+    rc = pci_get_bar(&device, 0u, &bar);
+    if (rc != PROS_PCI_OK || bar.base != 0xFEBF0000u ||
+        bar.size != 0x1000u || bar.is_io || bar.is_64bit ||
+        !bar.prefetchable || !pci_test_config_is_restored(&model, 0u) ||
+        model.operation_count != 12u) {
+        result = -1;
+        goto out;
+    }
+    baseline_operations = model.operation_count;
+
+    /* Inject a one-shot failure at every read/write in the 32-bit transaction. */
+    for (uint32_t fail = 1u; fail <= baseline_operations; ++fail) {
+        pci_config_clear_quarantine_for_test(device.bus, device.slot,
+                                              device.function);
+        pci_test_config_init(&model, 0u, fail, 0u);
+        rc = pci_get_bar(&device, 0u, &bar);
+        if ((fail == 9u || fail == 10u) ? rc != PROS_PCI_OK
+                                        : rc != PROS_PCI_EIO) {
+            result = -2;
+            goto out;
+        }
+        if (!pci_test_config_is_restored(&model, 0u) &&
+            !pci_config_function_is_quarantined(device.bus, device.slot,
+                                                 device.function)) {
+            result = -3;
+            goto out;
+        }
+        if (pci_config_function_is_quarantined(device.bus, device.slot,
+                                                device.function)) {
+            uint32_t operations = model.operation_count;
+            if (pci_config_read32(device.bus, device.slot, device.function,
+                                  0x00u, &ignored) != PROS_PCI_EQUARANTINED ||
+                pci_config_write32(device.bus, device.slot, device.function,
+                                   0x00u, 0u) != PROS_PCI_EQUARANTINED ||
+                model.operation_count != operations) {
+                result = -4;
+                goto out;
+            }
+        }
+    }
+
+    /* A failed restore write that did not reach the device must quarantine it. */
+    for (uint32_t fail = 9u; fail <= 10u; ++fail) {
+        pci_config_clear_quarantine_for_test(device.bus, device.slot,
+                                              device.function);
+        pci_test_config_init(&model, 0u, fail, 1u);
+        if (pci_get_bar(&device, 0u, &bar) != PROS_PCI_EIO ||
+            !pci_config_function_is_quarantined(device.bus, device.slot,
+                                                  device.function)) {
+            result = -5;
+            goto out;
+        }
+    }
+
+    /* Exercise the complete 64-bit BAR pair transaction and upper/lower restore. */
+    pci_config_clear_quarantine_for_test(device.bus, device.slot,
+                                          device.function);
+    pci_test_config_init(&model, 1u, 0u, 0u);
+    rc = pci_get_bar(&device, 0u, &bar);
+    if (rc != PROS_PCI_OK || bar.base != 0x1200000000ULL ||
+        bar.size != 0x2000u || bar.is_io || !bar.is_64bit ||
+        !bar.prefetchable || !pci_test_config_is_restored(&model, 1u) ||
+        model.operation_count != 17u) {
+        result = -6;
+        goto out;
+    }
+    baseline_operations = model.operation_count;
+
+    for (uint32_t fail = 1u; fail <= baseline_operations; ++fail) {
+        pci_config_clear_quarantine_for_test(device.bus, device.slot,
+                                              device.function);
+        pci_test_config_init(&model, 1u, fail, 0u);
+        rc = pci_get_bar(&device, 0u, &bar);
+        if ((fail == 12u || fail == 13u || fail == 14u)
+                ? rc != PROS_PCI_OK : rc != PROS_PCI_EIO) {
+            result = -7;
+            goto out;
+        }
+        if (!pci_test_config_is_restored(&model, 1u) &&
+            !pci_config_function_is_quarantined(device.bus, device.slot,
+                                                 device.function)) {
+            result = -8;
+            goto out;
+        }
+    }
+
+    /* High-DWORD restore failure is independently fail-closed. */
+    pci_config_clear_quarantine_for_test(device.bus, device.slot,
+                                          device.function);
+    pci_test_config_init(&model, 1u, 12u, 1u);
+    if (pci_get_bar(&device, 0u, &bar) != PROS_PCI_EIO ||
+        !pci_config_function_is_quarantined(device.bus, device.slot,
+                                             device.function)) {
+        result = -9;
+        goto out;
+    }
+
+out:
+    pci_config_clear_quarantine_for_test(device.bus, device.slot,
+                                          device.function);
+    {
+        uint64_t flags = pci_config_lock();
+        pci_config_test_backend = 0;
+        pci_config_unlock(flags);
+    }
+    return result;
+}
+
 int pci_get_bar(const struct pros_pci_device *device, uint8_t bar_index,
                 struct pros_pci_bar *bar)
 {
@@ -395,9 +707,8 @@ int pci_get_bar(const struct pros_pci_device *device, uint8_t bar_index,
     uint32_t mask_low = 0u, mask_high = 0u, command_word = 0u;
     uint32_t verify_word = 0u;
     uint16_t command = 0u;
-    uint8_t offset, is_64bit = 0u, command_disabled = 0u;
-    uint8_t low_written = 0u, high_written = 0u;
-    uint8_t low_saved = 0u, high_saved = 0u;
+    uint8_t offset, is_64bit = 0u, command_touched = 0u;
+    uint8_t low_touched = 0u, high_touched = 0u;
     uint64_t flags;
     int rc, restore_rc = PROS_PCI_OK;
 
@@ -409,6 +720,11 @@ int pci_get_bar(const struct pros_pci_device *device, uint8_t bar_index,
 
     /* BAR sizing is one indivisible config-space transaction. */
     flags = pci_config_lock();
+    if (pci_config_function_is_quarantined(device->bus, device->slot,
+                                            device->function)) {
+        rc = PROS_PCI_EQUARANTINED;
+        goto out;
+    }
     if (pci_config_read32_raw(device->bus, device->slot, device->function,
                               0x0Cu, &header_word) != PROS_PCI_OK) {
         rc = PROS_PCI_EIO;
@@ -464,13 +780,19 @@ int pci_get_bar(const struct pros_pci_device *device, uint8_t bar_index,
         goto out;
     }
     command = (uint16_t)command_word;
+
+    /*
+     * A config write may reach the device even when the backend reports an
+     * error. Mark the register touched before issuing it so rollback always
+     * attempts restoration after an ambiguous completion.
+     */
+    command_touched = 1u;
     if (pci_config_write32_raw(device->bus, device->slot, device->function,
             0x04u, (uint32_t)(command & (uint16_t)~(PCI_COMMAND_IO |
                          PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER))) != PROS_PCI_OK) {
         rc = PROS_PCI_EIO;
-        goto out;
+        goto restore;
     }
-    command_disabled = 1u;
     if (pci_config_read32_raw(device->bus, device->slot, device->function,
                               0x04u, &verify_word) != PROS_PCI_OK ||
         ((uint16_t)verify_word & (PCI_COMMAND_IO | PCI_COMMAND_MEMORY |
@@ -479,19 +801,19 @@ int pci_get_bar(const struct pros_pci_device *device, uint8_t bar_index,
         goto restore;
     }
 
+    low_touched = 1u;
     if (pci_config_write32_raw(device->bus, device->slot, device->function,
                                offset, 0xFFFFFFFFu) != PROS_PCI_OK) {
         rc = PROS_PCI_EIO;
         goto restore;
     }
-    low_written = 1u;
     if (is_64bit) {
+        high_touched = 1u;
         if (pci_config_write32_raw(device->bus, device->slot, device->function,
                 (uint8_t)(offset + 4u), 0xFFFFFFFFu) != PROS_PCI_OK) {
             rc = PROS_PCI_EIO;
             goto restore;
         }
-        high_written = 1u;
     }
     if (pci_config_read32_raw(device->bus, device->slot, device->function,
                               offset, &mask_low) != PROS_PCI_OK) {
@@ -506,52 +828,49 @@ int pci_get_bar(const struct pros_pci_device *device, uint8_t bar_index,
     rc = PROS_PCI_OK;
 
 restore:
-    /* Restore upper before lower for a 64-bit BAR, then restore command. */
-    if (high_written) {
-        if (pci_config_write32_raw(device->bus, device->slot, device->function,
-                (uint8_t)(offset + 4u), original_high) != PROS_PCI_OK)
-            restore_rc = PROS_PCI_EIO;
-        else
-            high_saved = 1u;
-    }
-    if (low_written) {
-        if (pci_config_write32_raw(device->bus, device->slot, device->function,
-                offset, original_low) != PROS_PCI_OK)
-            restore_rc = PROS_PCI_EIO;
-        else
-            low_saved = 1u;
-    }
-    if (command_disabled) {
-        if (pci_config_write32_raw(device->bus, device->slot, device->function,
-                0x04u, (uint32_t)command) != PROS_PCI_OK) {
-            restore_rc = PROS_PCI_EIO;
-        } else if (pci_config_read32_raw(device->bus, device->slot,
-                       device->function, 0x04u, &verify_word) != PROS_PCI_OK ||
-                   (uint16_t)verify_word != command) {
-            restore_rc = PROS_PCI_EIO;
-        }
-    }
-    if (low_written &&
+    /*
+     * Restore upper before lower for a 64-bit BAR, then the command word.
+     * A failed write is not by itself proof that restoration failed: an
+     * independent readback decides whether the original value is present.
+     */
+    if (high_touched)
+        (void)pci_config_write32_raw(device->bus, device->slot, device->function,
+                (uint8_t)(offset + 4u), original_high);
+    if (low_touched)
+        (void)pci_config_write32_raw(device->bus, device->slot, device->function,
+                                     offset, original_low);
+    if (command_touched)
+        (void)pci_config_write32_raw(device->bus, device->slot, device->function,
+                                     0x04u, (uint32_t)command);
+
+    if (command_touched &&
+        (pci_config_read32_raw(device->bus, device->slot, device->function,
+                               0x04u, &verify_word) != PROS_PCI_OK ||
+         (uint16_t)verify_word != command))
+        restore_rc = PROS_PCI_EIO;
+    if (low_touched &&
         (pci_config_read32_raw(device->bus, device->slot, device->function,
                                offset, &verify_word) != PROS_PCI_OK ||
          verify_word != original_low))
         restore_rc = PROS_PCI_EIO;
-    if (high_written &&
+    if (high_touched &&
         (pci_config_read32_raw(device->bus, device->slot, device->function,
                 (uint8_t)(offset + 4u), &verify_word) != PROS_PCI_OK ||
          verify_word != original_high))
         restore_rc = PROS_PCI_EIO;
-    if (restore_rc != PROS_PCI_OK)
+
+    if (restore_rc != PROS_PCI_OK) {
+        pci_config_quarantine_function(device->bus, device->slot,
+                                       device->function);
         rc = PROS_PCI_EIO;
-    if (rc == PROS_PCI_OK && (!low_saved || (is_64bit && !high_saved)))
-        rc = PROS_PCI_EIO;
-    if (rc == PROS_PCI_OK)
-        rc = pci_bar_decode(original_low, original_high, mask_low, mask_high, bar);
+    } else if (rc == PROS_PCI_OK) {
+        rc = pci_bar_decode(original_low, original_high, mask_low, mask_high,
+                            bar);
+    }
 out:
     pci_config_unlock(flags);
     return rc;
 }
-
 int pci_enable_memory_space(const struct pros_pci_device *device)
 {
     return pci_update_command_bits(device, PCI_COMMAND_MEMORY, 0u);
@@ -576,11 +895,50 @@ int pci_disable_bus_master(const struct pros_pci_device *device)
            PROS_PCI_OK : PROS_PCI_EIO;
 }
 
+int pci_map_mmio_bar_resource(const struct pros_pci_device *device,
+                              const struct pros_pci_bar *bar,
+                              struct pros_pci_mmio_bar *mapped)
+{
+    uint64_t virtual_address = 0u;
+    int rc;
+
+    if (!mapped)
+        return PROS_PCI_EINVAL;
+    mapped->physical_address = 0u;
+    mapped->virtual_address = 0u;
+    mapped->size = 0u;
+    if (!device || !bar)
+        return PROS_PCI_EINVAL;
+
+    rc = pci_validate_device(device);
+    if (rc != PROS_PCI_OK)
+        return rc;
+    if (bar->is_io || bar->is_64bit > 1u || bar->prefetchable > 1u ||
+        bar->base == 0u || bar->size == 0u ||
+        (bar->size & (bar->size - 1u)) != 0u ||
+        (bar->base & (bar->size - 1u)) != 0u ||
+        bar->base > UINT64_MAX - bar->size)
+        return PROS_PCI_EUNSUPPORTED;
+
+    /* Map exactly the already validated snapshot; never re-size the BAR here. */
+    if (paging_map_mmio_region(bar->base, bar->size, &virtual_address) != 0)
+        return PROS_PCI_EIO;
+    rc = pci_enable_memory_space(device);
+    if (rc != PROS_PCI_OK) {
+        paging_unmap_mmio_region(virtual_address, bar->size);
+        return rc;
+    }
+
+    mapped->physical_address = bar->base;
+    mapped->virtual_address = virtual_address;
+    mapped->size = bar->size;
+    return PROS_PCI_OK;
+}
+
 int pci_map_mmio_bar(const struct pros_pci_device *device, uint8_t bar_index,
                      struct pros_pci_mmio_bar *mapped)
 {
     struct pros_pci_bar bar;
-    uint64_t virtual_address = 0u;
     int rc;
 
     if (!mapped)
@@ -594,22 +952,7 @@ int pci_map_mmio_bar(const struct pros_pci_device *device, uint8_t bar_index,
     rc = pci_get_bar(device, bar_index, &bar);
     if (rc != PROS_PCI_OK)
         return rc;
-    if (bar.is_io || bar.base == 0u || bar.size == 0u)
-        return PROS_PCI_EUNSUPPORTED;
-
-    /* Map the complete BAR uncached before enabling device memory decode. */
-    if (paging_map_mmio_region(bar.base, bar.size, &virtual_address) != 0)
-        return PROS_PCI_EIO;
-    rc = pci_enable_memory_space(device);
-    if (rc != PROS_PCI_OK) {
-        paging_unmap_mmio_region(virtual_address, bar.size);
-        return rc;
-    }
-
-    mapped->physical_address = bar.base;
-    mapped->virtual_address = virtual_address;
-    mapped->size = bar.size;
-    return PROS_PCI_OK;
+    return pci_map_mmio_bar_resource(device, &bar, mapped);
 }
 
 void pci_unmap_mmio_bar(struct pros_pci_mmio_bar *mapped)
@@ -640,6 +983,9 @@ int pci_scan(struct pros_pci_device *devices, uint32_t capacity,
     for (uint32_t bus = 0u; bus < 256u; ++bus) {
         for (uint32_t slot = 0u; slot < 32u; ++slot) {
             uint16_t vendor;
+            if (pci_config_function_is_quarantined((uint8_t)bus,
+                                                     (uint8_t)slot, 0u))
+                continue;
             if (pci_read16((uint8_t)bus, (uint8_t)slot, 0u, 0u, &vendor) !=
                     PROS_PCI_OK)
                 return PROS_PCI_EINVAL;
@@ -655,6 +1001,9 @@ int pci_scan(struct pros_pci_device *devices, uint32_t capacity,
 
             for (uint32_t function = 0u; function < functions; ++function) {
                 uint32_t id;
+                if (pci_config_function_is_quarantined((uint8_t)bus,
+                        (uint8_t)slot, (uint8_t)function))
+                    continue;
                 if (pci_config_read32((uint8_t)bus, (uint8_t)slot,
                                       (uint8_t)function, 0u, &id) !=
                         PROS_PCI_OK)
@@ -992,6 +1341,8 @@ int pci_selftest(void)
                 PROS_PCI_EIO)
             return -21;
     }
+    if (pci_bar_transaction_selftest() != PROS_PCI_OK)
+        return -36;
     if (pci_config_address(2u, 3u, 1u, 0x14u) != 0x80021914u)
         return -1;
     if (pci_config_address(255u, 31u, 7u, 0xFCu) != 0x80FFFFFCu)
