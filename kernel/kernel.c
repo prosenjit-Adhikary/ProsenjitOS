@@ -415,7 +415,8 @@ void user_mode_test_complete(void) {
         for (;;) __asm__ volatile ("cli; hlt");
     }
     if (peer_progress < 64u || timer_preemptions == 0u ||
-        thread_state(&user_preempt_thread) != PROS_THREAD_READY) {
+        thread_state(&user_preempt_thread) != PROS_THREAD_READY ||
+        thread_runnable_count() != 1u) {
         serial_write("ProsenjitOS: ERROR two-thread CPL3 timer preemption acceptance failed; peer progress = ");
         serial_hex64(peer_progress);
         serial_write("; timer preemptions = ");
@@ -2533,22 +2534,23 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     peer_frame.user_rsp = USER_PREEMPT_STACK_VA + PROSENJIT_PAGE_SIZE;
     peer_frame.user_ss = 0x23u;
     /*
-     * Earlier scheduler tests used a synthetic kernel frame for worker_thread.
-     * Replace that diagnostic frame with a clean first-run kernel context so
-     * a timer tick can safely schedule it before the CPL3 peer.
+     * Earlier scheduler tests left a diagnostic kernel worker READY. Park it
+     * before this focused CPL3 test so the timer run queue contains only the
+     * init thread and the second CPL3 thread, never a synthetic kernel frame.
      */
     if (thread_current() != &init_thread ||
-        thread_state(&worker_thread) != PROS_THREAD_READY) {
-        serial_write("ProsenjitOS: ERROR final BSP scheduler ownership is not init/ready-worker\n");
+        thread_state(&worker_thread) != PROS_THREAD_READY ||
+        thread_park_ready(&worker_thread) != 0 ||
+        thread_runnable_count() != 0u) {
+        serial_write("ProsenjitOS: ERROR could not isolate the CPL3 timer run queue\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    worker_thread.interrupt_frame = 0;
-    worker_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
 
     if (thread_init(&user_preempt_thread, &init_process,
                     0x43504C3350524545ULL,
                     (uint64_t)(uintptr_t)user_preempt_test_entry) != 0 ||
-        thread_install_user_frame(&user_preempt_thread, &peer_frame) != 0) {
+        thread_install_user_frame(&user_preempt_thread, &peer_frame) != 0 ||
+        thread_runnable_count() != 1u) {
         serial_write("ProsenjitOS: ERROR second CPL3 thread/frame publication failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
