@@ -102,9 +102,8 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
     if ((cpu_frame[1] & 3u) == 3u) {
         if (pros_segment_state_validate_current_thread(thread_current()) !=
             PROS_SEGMENT_STATE_OK) {
-            syscall_serial_write("ProsenjitOS: ERROR CPL3 syscall FS/GS ownership validation failed\n");
-            registers[0] = PROSENJIT_SYSCALL_EPERM;
-            return;
+            syscall_serial_write("ProsenjitOS: FATAL CPL3 syscall FS/GS ownership validation failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
         }
         pros_segment_state_note_user_entry();
     }
