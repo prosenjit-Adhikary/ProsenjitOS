@@ -133,23 +133,15 @@ out:
 
 int pros_init_selftest(void)
 {
-    struct pros_rootfs_snapshot snapshot = {0};
     struct pros_file_security_metadata metadata = {0};
     struct pros_elf_load_result result = {0};
 
+    /*
+     * This self-test runs before native storage discovery publishes the root.
+     * Exercise argument rejection only; root snapshot lifecycle is tested by
+     * the dedicated rootfs host test and the later native-BIOS boot milestone.
+     */
     if (pros_init_load(0, &metadata, &result) != PROS_INIT_EINVAL)
         return -1;
-
-    if (pros_rootfs_snapshot_acquire(&snapshot) != PROS_ROOTFS_OK)
-        return -2;
-    if (!snapshot.mount || !snapshot.root || snapshot.active != 1u ||
-        snapshot.generation == 0u || snapshot.mount->root != snapshot.root ||
-        snapshot.root->type != PROS_VFS_NODE_DIRECTORY ||
-        snapshot.root->mount != snapshot.mount) {
-        (void)pros_rootfs_snapshot_release(&snapshot);
-        return -3;
-    }
-    if (pros_rootfs_snapshot_release(&snapshot) != PROS_ROOTFS_OK)
-        return -4;
     return PROS_INIT_OK;
 }
