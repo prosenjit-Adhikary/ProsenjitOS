@@ -225,12 +225,16 @@ grep -Fq 'thread_enqueue(thread)' "$THREAD_C" || {
     echo "first-run CPL3 frame installer does not publish the thread on the run queue" >&2
     exit 1
 }
-grep -Fq 'int thread_park_ready' "$THREAD_C" || {
-    echo "scheduler does not provide the boot-time READY-thread parking operation" >&2
+grep -Fq 'uint64_t thread_park_all_ready(void)' "$THREAD_C" || {
+    echo "scheduler does not provide the BSP diagnostic-runqueue parking operation" >&2
     exit 1
 }
-grep -Fq 'thread_park_ready(&worker_thread) != 0' "$KERNEL_C" || {
-    echo "CPL3 acceptance setup does not park the legacy synthetic-frame worker" >&2
+grep -Fq 'thread_park_all_ready()' "$KERNEL_C" || {
+    echo "CPL3 acceptance setup does not isolate all diagnostic READY threads" >&2
+    exit 1
+}
+grep -Fq 'parked_threads != ready_threads_before' "$KERNEL_C" || {
+    echo "CPL3 acceptance does not verify all diagnostic run-queue entries were parked" >&2
     exit 1
 }
 grep -Fq 'thread_runnable_count() != 1u' "$KERNEL_C" || {
