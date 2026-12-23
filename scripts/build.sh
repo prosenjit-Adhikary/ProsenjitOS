@@ -58,6 +58,14 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
     "$ROOT/tests/apic_base_test.c" -o "$BUILD/apic_base_test"
 "$BUILD/apic_base_test"
 bash "$ROOT/scripts/test_apic_msr_fault_containment.sh"
+
+# Execute the IF=0 guard in ring 3; the MSR stubs prove no privileged helper
+# is reached when a normal userspace caller has interrupts enabled.
+gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
+    -I"$ROOT/kernel/include" "$ROOT/kernel/apic.c" "$ROOT/kernel/apic_hw.c" \
+    "$ROOT/tests/apic_msr_guard_test.c" -Wl,--gc-sections \
+    -o "$BUILD/apic_msr_guard_test"
+"$BUILD/apic_msr_guard_test"
 "$BUILD/boot_protocol_test"
 
 # Translate hostile Multiboot2 memory/module tags into the common Boot v1 ABI.
