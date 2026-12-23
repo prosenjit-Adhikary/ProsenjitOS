@@ -2506,6 +2506,26 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     uint64_t peer_entry_va = PROSENJIT_USER_CODE_VA +
                              (uint64_t)(peer_entry_image - user_text_start);
+    uint64_t peer_entry_physical = 0u, peer_entry_flags = 0u;
+    uint64_t peer_stack_physical = 0u, peer_stack_flags = 0u;
+    if (address_space_translate_user(&init_process.address_space,
+                                     peer_entry_va, &peer_entry_physical,
+                                     &peer_entry_flags) != 0 ||
+        !(peer_entry_flags & PROSENJIT_PAGE_USER) ||
+        (peer_entry_flags & (PROSENJIT_PAGE_NX | PROSENJIT_PAGE_WRITABLE)) != 0u ||
+        ((uint8_t *)(uintptr_t)peer_entry_physical)[0] !=
+            ((const uint8_t *)user_preempt_test_entry)[0] ||
+        address_space_translate_user(&init_process.address_space,
+                                     USER_PREEMPT_STACK_VA,
+                                     &peer_stack_physical,
+                                     &peer_stack_flags) != 0 ||
+        peer_stack_physical != peer_stack_page ||
+        !(peer_stack_flags & PROSENJIT_PAGE_USER) ||
+        !(peer_stack_flags & PROSENJIT_PAGE_WRITABLE) ||
+        !(peer_stack_flags & PROSENJIT_PAGE_NX)) {
+        serial_write("ProsenjitOS: ERROR second CPL3 entry/stack mapping verification failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
     struct pros_interrupt_frame peer_frame = {0};
     peer_frame.rip = peer_entry_va;
     peer_frame.cs = 0x1Bu;
