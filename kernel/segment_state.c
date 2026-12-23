@@ -103,6 +103,28 @@ static void segment_write_cr4(uint64_t value)
 #endif
 }
 
+static uint64_t segment_irq_save(void)
+{
+#ifdef PROS_SEGMENT_STATE_HOST_TEST
+    return 0u;
+#else
+    uint64_t flags;
+    __asm__ volatile ("pushfq; popq %0; cli"
+                      : "=r"(flags) : : "memory");
+    return flags;
+#endif
+}
+
+static void segment_irq_restore(uint64_t flags)
+{
+#ifndef PROS_SEGMENT_STATE_HOST_TEST
+    if (flags & RFLAGS_IF)
+        __asm__ volatile ("sti" : : : "memory");
+#else
+    (void)flags;
+#endif
+}
+
 static int segment_thread_kind_valid(const struct pros_thread *thread)
 {
     if (!thread) return 0;
@@ -148,28 +170,41 @@ int pros_segment_state_switch(struct pros_thread *prev,
                               struct pros_thread *next)
 {
     uint64_t current_fs, current_user_gs, next_fs, next_user_gs;
+    uint64_t flags = segment_irq_save();
+    int result = PROS_SEGMENT_STATE_OK;
 
-    if (!next || !segment_thread_kind_valid(next))
-        return PROS_SEGMENT_STATE_EINVAL;
-    if (prev == next)
-        return pros_segment_state_validate_current_thread(prev);
-    if (prev && !segment_thread_kind_valid(prev))
-        return PROS_SEGMENT_STATE_EINVAL;
+    if (!next || !segment_thread_kind_valid(next)) {
+        result = PROS_SEGMENT_STATE_EINVAL;
+        goto out;
+    }
+    if (prev == next) {
+        result = pros_segment_state_validate_current_thread(prev);
+        goto out;
+    }
+    if (prev && !segment_thread_kind_valid(prev)) {
+        result = PROS_SEGMENT_STATE_EINVAL;
+        goto out;
+    }
 
     if (!pros_kernel_segment_base_valid(
-            segment_read_msr(PROS_MSR_IA32_GS_BASE)))
-        return PROS_SEGMENT_STATE_ECPU;
+            segment_read_msr(PROS_MSR_IA32_GS_BASE))) {
+        result = PROS_SEGMENT_STATE_ECPU;
+        goto out;
+    }
 
     current_fs = segment_read_msr(PROS_MSR_IA32_FS_BASE);
     current_user_gs = segment_read_msr(PROS_MSR_IA32_KERNEL_GS_BASE);
 
     if (prev && prev->owner_kind == PROS_THREAD_OWNER_PROCESS) {
-        if (pros_user_segment_state_set(&prev->user_segments,
-                                        current_fs, current_user_gs) != 0)
-            return PROS_SEGMENT_STATE_EBASE;
+        if (!pros_user_segment_base_valid(current_fs) ||
+            !pros_user_segment_base_valid(current_user_gs)) {
+            result = PROS_SEGMENT_STATE_EBASE;
+            goto out;
+        }
     } else if (current_fs != 0u || current_user_gs != 0u) {
         /* Kernel threads and the bootstrap context own no user segment bases. */
-        return PROS_SEGMENT_STATE_EBASE;
+        result = PROS_SEGMENT_STATE_EBASE;
+        goto out;
     }
 
     if (next->owner_kind == PROS_THREAD_OWNER_PROCESS) {
@@ -181,38 +216,63 @@ int pros_segment_state_switch(struct pros_thread *prev,
     }
 
     /* All inputs are validated before either privileged MSR is changed. */
+    if (prev && prev->owner_kind == PROS_THREAD_OWNER_PROCESS) {
+        if (pros_user_segment_state_set(&prev->user_segments,
+                                        current_fs, current_user_gs) != 0) {
+            result = PROS_SEGMENT_STATE_EBASE;
+            goto out;
+        }
+    }
     segment_write_msr(PROS_MSR_IA32_FS_BASE, next_fs);
     segment_write_msr(PROS_MSR_IA32_KERNEL_GS_BASE, next_user_gs);
-    return PROS_SEGMENT_STATE_OK;
+
+out:
+    segment_irq_restore(flags);
+    return result;
 }
 
 int pros_segment_state_detach_current(struct pros_thread *prev)
 {
     uint64_t current_fs, current_user_gs;
+    uint64_t flags = segment_irq_save();
+    int result = PROS_SEGMENT_STATE_OK;
 
     if (!pros_kernel_segment_base_valid(
-            segment_read_msr(PROS_MSR_IA32_GS_BASE)))
-        return PROS_SEGMENT_STATE_ECPU;
+            segment_read_msr(PROS_MSR_IA32_GS_BASE))) {
+        result = PROS_SEGMENT_STATE_ECPU;
+        goto out;
+    }
 
     current_fs = segment_read_msr(PROS_MSR_IA32_FS_BASE);
     current_user_gs = segment_read_msr(PROS_MSR_IA32_KERNEL_GS_BASE);
     if (prev) {
-        if (!segment_thread_kind_valid(prev))
-            return PROS_SEGMENT_STATE_EINVAL;
+        if (!segment_thread_kind_valid(prev)) {
+            result = PROS_SEGMENT_STATE_EINVAL;
+            goto out;
+        }
         if (prev->owner_kind == PROS_THREAD_OWNER_PROCESS) {
-            if (pros_user_segment_state_set(&prev->user_segments,
-                                            current_fs, current_user_gs) != 0)
-                return PROS_SEGMENT_STATE_EBASE;
+            if (!pros_user_segment_base_valid(current_fs) ||
+                !pros_user_segment_base_valid(current_user_gs) ||
+                pros_user_segment_state_set(&prev->user_segments,
+                                            current_fs, current_user_gs) != 0) {
+                result = PROS_SEGMENT_STATE_EBASE;
+                goto out;
+            }
         } else if (current_fs != 0u || current_user_gs != 0u) {
-            return PROS_SEGMENT_STATE_EBASE;
+            result = PROS_SEGMENT_STATE_EBASE;
+            goto out;
         }
     } else if (current_fs != 0u || current_user_gs != 0u) {
-        return PROS_SEGMENT_STATE_EBASE;
+        result = PROS_SEGMENT_STATE_EBASE;
+        goto out;
     }
 
     segment_write_msr(PROS_MSR_IA32_FS_BASE, 0u);
     segment_write_msr(PROS_MSR_IA32_KERNEL_GS_BASE, 0u);
-    return PROS_SEGMENT_STATE_OK;
+
+out:
+    segment_irq_restore(flags);
+    return result;
 }
 
 int pros_segment_state_validate_current_thread(const struct pros_thread *thread)
