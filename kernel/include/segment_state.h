@@ -22,6 +22,7 @@ int pros_segment_state_init_cpu(struct pros_cpu_local *cpu);
 
 /* Real privileged SWAPGS + vector-2 paranoid-entry round-trip test. */
 int pros_segment_state_selftest(struct pros_cpu_local *cpu);
+int pros_segment_state_thread_switch_selftest(void);
 
 /* Save outgoing process FS/GS and load the incoming thread's segment state. */
 int pros_segment_state_switch(struct pros_thread *prev,
