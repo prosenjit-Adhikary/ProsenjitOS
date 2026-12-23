@@ -8,6 +8,7 @@
 #define PROSENJIT_BOOT_V1_VERSION     1u
 #define PROSENJIT_BOOT_V1_HEADER_SIZE 128u
 #define PROSENJIT_BOOT_V1_MAX_SIZE    (16u * 1024u * 1024u)
+#define PROSENJIT_BOOT_ACPI_RSDP_MAX_SIZE 4096u
 /* Parser work-budget limits; reject attacker-controlled counts before loops. */
 #define PROSENJIT_BOOT_V1_MAX_MMAP_ENTRIES 4096u
 #define PROSENJIT_BOOT_V1_MAX_MODULES       256u
