@@ -25,4 +25,4 @@ The build runs the same parser sources in host-side tests:
 - MADT entry bounds, CPU/x2APIC identity, IOAPIC, ISO, local APIC/x2APIC NMI routing, duplicate, and invalid-record coverage.
 - Duplicate MADT discovery through an XSDT is rejected without modifying the caller's output.
 
-The ACPI source files are also compiled and linked into the kernel image. Both ISO QEMU and Native BIOS QEMU remain required because the parser is part of the shared kernel build, even though this PR does not yet activate it at runtime.
+The ACPI source files are compiled and linked into the kernel image. ISO QEMU and Native BIOS QEMU both require the `ACPI MADT discovery validated` marker, proving that each boot ABI reaches the same bounded discovery path.
