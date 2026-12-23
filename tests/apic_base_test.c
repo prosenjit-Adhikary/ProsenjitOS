@@ -54,7 +54,7 @@ int main(void)
                                     &info) == PROS_APIC_OK);
     CHECK(info.physical_base == 0x0000001000000000ULL);
     CHECK(pros_apic_decode_base_msr(0x0000001000000800ULL, 1u, 1u, 36u,
-                                    &info) == PROS_APIC_ERANGE);
+                                    &info) == PROS_APIC_EFORMAT);
     CHECK(pros_apic_decode_base_msr(0xFEE00D00ULL, 1u, 1u, 36u, &info) == PROS_APIC_OK);
     CHECK(info.x2apic_enabled == 1u);
     CHECK(pros_apic_decode_base_msr(0xFEE00800ULL, 0u, 1u, 36u, &info) == PROS_APIC_EUNSUPPORTED);
