@@ -48,7 +48,7 @@ run_case acpi-multiboot2-rsdp-test tests/acpi_boot_test.c \
   kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
 
 run_case linker-layout kernel/linker.ld \
-  kernel_build true iso_build true iso_boot true native_build true native_boot true
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
 
 run_case shared-storage-header kernel/include/block.h \
   kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
@@ -66,10 +66,10 @@ run_case build-orchestration scripts/build.sh \
   kernel_build true iso_build true native_build true iso_boot false native_boot false
 
 run_case shared-entry boot/entry.asm \
-  kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true
+  kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
 
 run_case native-loader boot/native_stage2.asm \
-  kernel_build true native_build true native_boot true iso_build false iso_boot false
+  kernel_build true native_build true native_boot true iso_build false iso_boot false fs_diag true
 
 run_case desktop-unit user/desktop/desktop_manager.c \
   desktop_tests true kernel_build false iso_boot false
