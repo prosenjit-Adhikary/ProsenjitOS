@@ -195,8 +195,15 @@ static void test_multiboot2_reserved_ranges(void)
     CHECK(pros_acpi_multiboot2_range_reserved(info, size, 0x1F00u, 0x200u) == 0);
     CHECK(pros_acpi_multiboot2_range_reserved(info, size, 0x3F00u, 0x200u) == 0);
     CHECK(pros_acpi_multiboot2_range_reserved(info, size - 1u, 0x1100u, 0x100u) == 0);
-    put32(info + 8u + 8u + 16u + 72u, 6u); /* second memory-map tag */
-    CHECK(pros_acpi_multiboot2_range_reserved(info, size, 0x1100u, 0x100u) == 0);
+    /* A second memory-map tag is ambiguous and rejected. */
+    put32(info, 120u);
+    put32(info + 96u, 6u);
+    put32(info + 100u, 16u);
+    put32(info + 104u, 24u);
+    put32(info + 108u, 0u);
+    put32(info + 112u, 0u);
+    put32(info + 116u, 8u);
+    CHECK(pros_acpi_multiboot2_range_reserved(info, 120u, 0x1100u, 0x100u) == 0);
 }
 
 int main(void)
