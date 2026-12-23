@@ -160,6 +160,13 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   esac
 done < "$changed_paths_file"
 
+# Every kernel boot integration run must exercise the ProsenjitFS block-init
+# call/return diagnostic. The old narrow path list silently skipped this
+# native-filesystem boundary for unrelated kernel/runtime changes.
+if [[ "$iso_boot" == true || "$native_boot" == true ]]; then
+  fs_diag=true
+fi
+
 if [[ "$full_matrix" == true ]]; then
   kernel_build=true
   desktop_tests=true
