@@ -159,7 +159,7 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       native_build=true
       native_boot=true
       ;;
-    tests/acpi_boot_test.c|tests/acpi_root_test.c|tests/acpi_madt_test.c)
+    tests/acpi_boot_test.c|tests/acpi_root_test.c|tests/acpi_madt_test.c|tests/acpi_runtime_test.c)
       kernel_build=true
       iso_build=true
       iso_boot=true
