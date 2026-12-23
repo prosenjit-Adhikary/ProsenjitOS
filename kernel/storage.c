@@ -366,8 +366,14 @@ int pros_storage_mount_native_root(struct pros_block_device *boot_device)
 
     /* Prove that an owned global snapshot can perform a real root lookup. */
     rc = pros_rootfs_snapshot_acquire(&snapshot);
-    if (rc == PROS_ROOTFS_OK)
+    if (rc == PROS_ROOTFS_OK) {
         rc = vfs_kernel_path_lookup(snapshot.mount, "/", &root_check);
+        if (rc == PROS_VFS_OK &&
+            (!root_check || root_check != snapshot.root ||
+             root_check->mount != snapshot.mount ||
+             root_check->type != PROS_VFS_NODE_DIRECTORY))
+            rc = PROS_VFS_ECORRUPT;
+    }
     if (root_check && vfs_vnode_put(root_check) != PROS_VFS_OK)
         rc = PROS_VFS_EIO;
     if (snapshot.active &&
