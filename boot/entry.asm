@@ -184,6 +184,8 @@ enter_user_mode:
     mov ax, gdt64.user_data + 3
     mov ds, ax
     mov es, ax
+    ; FS/GS selectors are intentionally untouched: their MSR bases are owned
+    ; by the segment-state layer and GS_BASE must survive until SWAPGS below.
     mov rax, rdi
     mov r8, rdx
     mov rdx, rsi
