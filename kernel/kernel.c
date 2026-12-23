@@ -2542,7 +2542,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         thread_state(&worker_thread) != PROS_THREAD_READY ||
         thread_park_ready(&worker_thread) != 0 ||
         thread_runnable_count() != 0u) {
-        serial_write("ProsenjitOS: ERROR could not isolate the CPL3 timer run queue\\n");
+        serial_write("ProsenjitOS: ERROR could not isolate the CPL3 timer run queue\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
