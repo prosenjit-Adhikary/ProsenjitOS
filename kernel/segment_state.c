@@ -1,0 +1,336 @@
+#include "segment_state.h"
+#include "cpu_local.h"
+#include "thread.h"
+#include "user_segment_state.h"
+
+#include <stddef.h>
+
+#define CR4_FSGSBASE (1ULL << 16)
+#define RFLAGS_IF    (1ULL << 9)
+
+static volatile uint64_t segment_user_entries;
+static volatile uint64_t nmi_count;
+static volatile uint32_t nmi_selftest_armed;
+static volatile uint32_t nmi_selftest_seen;
+static volatile uint64_t nmi_expected_kernel_gs;
+static volatile uint64_t nmi_expected_user_gs;
+
+#ifdef PROS_SEGMENT_STATE_HOST_TEST
+static uint64_t test_msr_fs;
+static uint64_t test_msr_gs;
+static uint64_t test_msr_kernel_gs;
+static uint64_t test_cr4;
+
+void pros_segment_state_test_reset(void)
+{
+    test_msr_fs = 0u;
+    test_msr_gs = 0u;
+    test_msr_kernel_gs = 0u;
+    test_cr4 = 0u;
+    segment_user_entries = 0u;
+    nmi_count = 0u;
+    nmi_selftest_armed = 0u;
+    nmi_selftest_seen = 0u;
+    nmi_expected_kernel_gs = 0u;
+    nmi_expected_user_gs = 0u;
+}
+
+int pros_segment_state_test_set_msr(uint32_t msr, uint64_t value)
+{
+    if (msr == PROS_MSR_IA32_FS_BASE) test_msr_fs = value;
+    else if (msr == PROS_MSR_IA32_GS_BASE) test_msr_gs = value;
+    else if (msr == PROS_MSR_IA32_KERNEL_GS_BASE) test_msr_kernel_gs = value;
+    else return PROS_SEGMENT_STATE_EINVAL;
+    return PROS_SEGMENT_STATE_OK;
+}
+
+uint64_t pros_segment_state_test_get_msr(uint32_t msr)
+{
+    if (msr == PROS_MSR_IA32_FS_BASE) return test_msr_fs;
+    if (msr == PROS_MSR_IA32_GS_BASE) return test_msr_gs;
+    if (msr == PROS_MSR_IA32_KERNEL_GS_BASE) return test_msr_kernel_gs;
+    return UINT64_MAX;
+}
+
+void pros_segment_state_test_set_cr4(uint64_t value) { test_cr4 = value; }
+uint64_t pros_segment_state_test_get_cr4(void) { return test_cr4; }
+#endif
+
+static uint64_t segment_read_msr(uint32_t msr)
+{
+#ifdef PROS_SEGMENT_STATE_HOST_TEST
+    return pros_segment_state_test_get_msr(msr);
+#else
+    uint32_t low, high;
+    __asm__ volatile ("rdmsr"
+                      : "=a"(low), "=d"(high)
+                      : "c"(msr)
+                      : "memory");
+    return ((uint64_t)high << 32) | low;
+#endif
+}
+
+static void segment_write_msr(uint32_t msr, uint64_t value)
+{
+#ifdef PROS_SEGMENT_STATE_HOST_TEST
+    (void)pros_segment_state_test_set_msr(msr, value);
+#else
+    __asm__ volatile ("wrmsr"
+                      :
+                      : "c"(msr), "a"((uint32_t)value),
+                        "d"((uint32_t)(value >> 32))
+                      : "memory");
+#endif
+}
+
+static uint64_t segment_read_cr4(void)
+{
+#ifdef PROS_SEGMENT_STATE_HOST_TEST
+    return pros_segment_state_test_get_cr4();
+#else
+    uint64_t value;
+    __asm__ volatile ("mov %%cr4, %0" : "=r"(value) : : "memory");
+    return value;
+#endif
+}
+
+static void segment_write_cr4(uint64_t value)
+{
+#ifdef PROS_SEGMENT_STATE_HOST_TEST
+    pros_segment_state_test_set_cr4(value);
+#else
+    __asm__ volatile ("mov %0, %%cr4" : : "r"(value) : "memory");
+#endif
+}
+
+static int segment_thread_kind_valid(const struct pros_thread *thread)
+{
+    if (!thread) return 0;
+    if (thread->owner_kind == PROS_THREAD_OWNER_PROCESS)
+        return thread->process != 0 &&
+               pros_user_segment_state_validate(&thread->user_segments);
+    if (thread->owner_kind == PROS_THREAD_OWNER_KERNEL)
+        return thread->process == 0;
+    return 0;
+}
+
+int pros_segment_state_init_cpu(struct pros_cpu_local *cpu)
+{
+    uint64_t kernel_gs;
+
+    if (!cpu || !cpu->self)
+        return PROS_SEGMENT_STATE_EINVAL;
+    kernel_gs = (uint64_t)(uintptr_t)cpu->self;
+    if (!pros_kernel_segment_base_valid(kernel_gs))
+        return PROS_SEGMENT_STATE_ECPU;
+#ifndef PROS_SEGMENT_STATE_HOST_TEST
+    if (cpu->self != cpu)
+        return PROS_SEGMENT_STATE_EINVAL;
+#endif
+
+    /* FSGSBASE must stay disabled: userspace may not bypass kernel validation. */
+    segment_write_cr4(segment_read_cr4() & ~CR4_FSGSBASE);
+    if (segment_read_cr4() & CR4_FSGSBASE)
+        return PROS_SEGMENT_STATE_EIO;
+
+    segment_write_msr(PROS_MSR_IA32_FS_BASE, 0u);
+    segment_write_msr(PROS_MSR_IA32_KERNEL_GS_BASE, 0u);
+    segment_write_msr(PROS_MSR_IA32_GS_BASE, kernel_gs);
+
+    if (segment_read_msr(PROS_MSR_IA32_GS_BASE) != kernel_gs ||
+        segment_read_msr(PROS_MSR_IA32_KERNEL_GS_BASE) != 0u ||
+        segment_read_msr(PROS_MSR_IA32_FS_BASE) != 0u)
+        return PROS_SEGMENT_STATE_EIO;
+    return PROS_SEGMENT_STATE_OK;
+}
+
+int pros_segment_state_switch(struct pros_thread *prev,
+                              struct pros_thread *next)
+{
+    uint64_t current_fs, current_user_gs, next_fs, next_user_gs;
+
+    if (!next || !segment_thread_kind_valid(next))
+        return PROS_SEGMENT_STATE_EINVAL;
+    if (prev == next)
+        return PROS_SEGMENT_STATE_OK;
+    if (prev && !segment_thread_kind_valid(prev))
+        return PROS_SEGMENT_STATE_EINVAL;
+
+    if (!pros_kernel_segment_base_valid(
+            segment_read_msr(PROS_MSR_IA32_GS_BASE)))
+        return PROS_SEGMENT_STATE_ECPU;
+
+    current_fs = segment_read_msr(PROS_MSR_IA32_FS_BASE);
+    current_user_gs = segment_read_msr(PROS_MSR_IA32_KERNEL_GS_BASE);
+
+    if (prev && prev->owner_kind == PROS_THREAD_OWNER_PROCESS) {
+        if (pros_user_segment_state_set(&prev->user_segments,
+                                        current_fs, current_user_gs) != 0)
+            return PROS_SEGMENT_STATE_EBASE;
+    } else if (current_fs != 0u || current_user_gs != 0u) {
+        /* Kernel threads and the bootstrap context own no user segment bases. */
+        return PROS_SEGMENT_STATE_EBASE;
+    }
+
+    if (next->owner_kind == PROS_THREAD_OWNER_PROCESS) {
+        next_fs = next->user_segments.fs_base;
+        next_user_gs = next->user_segments.gs_base;
+    } else {
+        next_fs = 0u;
+        next_user_gs = 0u;
+    }
+
+    /* All inputs are validated before either privileged MSR is changed. */
+    segment_write_msr(PROS_MSR_IA32_FS_BASE, next_fs);
+    segment_write_msr(PROS_MSR_IA32_KERNEL_GS_BASE, next_user_gs);
+    return PROS_SEGMENT_STATE_OK;
+}
+
+int pros_segment_state_detach_current(struct pros_thread *prev)
+{
+    uint64_t current_fs, current_user_gs;
+
+    if (!pros_kernel_segment_base_valid(
+            segment_read_msr(PROS_MSR_IA32_GS_BASE)))
+        return PROS_SEGMENT_STATE_ECPU;
+
+    current_fs = segment_read_msr(PROS_MSR_IA32_FS_BASE);
+    current_user_gs = segment_read_msr(PROS_MSR_IA32_KERNEL_GS_BASE);
+    if (prev) {
+        if (!segment_thread_kind_valid(prev))
+            return PROS_SEGMENT_STATE_EINVAL;
+        if (prev->owner_kind == PROS_THREAD_OWNER_PROCESS) {
+            if (pros_user_segment_state_set(&prev->user_segments,
+                                            current_fs, current_user_gs) != 0)
+                return PROS_SEGMENT_STATE_EBASE;
+        } else if (current_fs != 0u || current_user_gs != 0u) {
+            return PROS_SEGMENT_STATE_EBASE;
+        }
+    } else if (current_fs != 0u || current_user_gs != 0u) {
+        return PROS_SEGMENT_STATE_EBASE;
+    }
+
+    segment_write_msr(PROS_MSR_IA32_FS_BASE, 0u);
+    segment_write_msr(PROS_MSR_IA32_KERNEL_GS_BASE, 0u);
+    return PROS_SEGMENT_STATE_OK;
+}
+
+int pros_segment_state_validate_current_thread(const struct pros_thread *thread)
+{
+    uint64_t kernel_gs, fs_base, user_gs;
+
+    if (!segment_thread_kind_valid(thread))
+        return PROS_SEGMENT_STATE_EINVAL;
+    kernel_gs = segment_read_msr(PROS_MSR_IA32_GS_BASE);
+    if (!pros_kernel_segment_base_valid(kernel_gs))
+        return PROS_SEGMENT_STATE_ECPU;
+
+    fs_base = segment_read_msr(PROS_MSR_IA32_FS_BASE);
+    user_gs = segment_read_msr(PROS_MSR_IA32_KERNEL_GS_BASE);
+    if (thread->owner_kind == PROS_THREAD_OWNER_PROCESS) {
+        if (fs_base != thread->user_segments.fs_base ||
+            user_gs != thread->user_segments.gs_base)
+            return PROS_SEGMENT_STATE_EBASE;
+    } else if (fs_base != 0u || user_gs != 0u) {
+        return PROS_SEGMENT_STATE_EBASE;
+    }
+
+    __atomic_fetch_add(&segment_user_entries, 1u, __ATOMIC_RELAXED);
+    return PROS_SEGMENT_STATE_OK;
+}
+
+uint64_t pros_segment_state_user_entry_count(void)
+{
+    return __atomic_load_n(&segment_user_entries, __ATOMIC_ACQUIRE);
+}
+
+int pros_segment_state_paranoid_needs_swapgs(void)
+{
+    return pros_user_segment_base_valid(
+        segment_read_msr(PROS_MSR_IA32_GS_BASE)) ? 1 : 0;
+}
+
+void nmi_dispatch(void)
+{
+    __atomic_fetch_add(&nmi_count, 1u, __ATOMIC_RELAXED);
+    if (__atomic_load_n(&nmi_selftest_armed, __ATOMIC_ACQUIRE)) {
+        uint64_t gs = segment_read_msr(PROS_MSR_IA32_GS_BASE);
+        uint64_t kernel_gs = segment_read_msr(PROS_MSR_IA32_KERNEL_GS_BASE);
+        uint32_t seen = (gs == nmi_expected_kernel_gs &&
+                         kernel_gs == nmi_expected_user_gs) ? 1u : 2u;
+        __atomic_store_n(&nmi_selftest_seen, seen, __ATOMIC_RELEASE);
+    }
+}
+
+#ifdef PROS_SEGMENT_STATE_HOST_TEST
+int pros_segment_state_selftest(struct pros_cpu_local *cpu)
+{
+    (void)cpu;
+    return PROS_SEGMENT_STATE_ENOTSUP;
+}
+#else
+int pros_segment_state_selftest(struct pros_cpu_local *cpu)
+{
+    uint64_t flags, saved_fs, saved_gs, saved_kernel_gs;
+    const uint64_t test_fs = PROS_USER_SEGMENT_BASE_MIN + 0x1000u;
+    const uint64_t test_user_gs = PROS_USER_SEGMENT_BASE_MIN + 0x2000u;
+    uint64_t observed_gs, observed_kernel_gs;
+    int result = PROS_SEGMENT_STATE_OK;
+
+    if (!cpu || cpu->self != cpu)
+        return PROS_SEGMENT_STATE_EINVAL;
+
+    __asm__ volatile ("pushfq; popq %0; cli"
+                      : "=r"(flags) : : "memory");
+    saved_fs = segment_read_msr(PROS_MSR_IA32_FS_BASE);
+    saved_gs = segment_read_msr(PROS_MSR_IA32_GS_BASE);
+    saved_kernel_gs = segment_read_msr(PROS_MSR_IA32_KERNEL_GS_BASE);
+    if (saved_gs != (uint64_t)(uintptr_t)cpu ||
+        saved_kernel_gs != 0u || saved_fs != 0u) {
+        result = PROS_SEGMENT_STATE_ECPU;
+        goto restore;
+    }
+
+    segment_write_msr(PROS_MSR_IA32_FS_BASE, test_fs);
+    segment_write_msr(PROS_MSR_IA32_KERNEL_GS_BASE, test_user_gs);
+    __asm__ volatile ("swapgs" : : : "memory");
+    observed_gs = segment_read_msr(PROS_MSR_IA32_GS_BASE);
+    observed_kernel_gs = segment_read_msr(PROS_MSR_IA32_KERNEL_GS_BASE);
+    __asm__ volatile ("swapgs" : : : "memory");
+    if (observed_gs != test_user_gs ||
+        observed_kernel_gs != (uint64_t)(uintptr_t)cpu ||
+        segment_read_msr(PROS_MSR_IA32_GS_BASE) !=
+            (uint64_t)(uintptr_t)cpu ||
+        segment_read_msr(PROS_MSR_IA32_KERNEL_GS_BASE) != test_user_gs ||
+        segment_read_msr(PROS_MSR_IA32_FS_BASE) != test_fs) {
+        result = PROS_SEGMENT_STATE_EIO;
+        goto restore;
+    }
+
+    /* Exercise the same paranoid vector-2 entry used by hardware NMI. */
+    nmi_expected_kernel_gs = (uint64_t)(uintptr_t)cpu;
+    nmi_expected_user_gs = test_user_gs;
+    nmi_selftest_seen = 0u;
+    __atomic_store_n(&nmi_selftest_armed, 1u, __ATOMIC_RELEASE);
+    segment_write_msr(PROS_MSR_IA32_GS_BASE, test_user_gs);
+    segment_write_msr(PROS_MSR_IA32_KERNEL_GS_BASE,
+                      (uint64_t)(uintptr_t)cpu);
+    __asm__ volatile ("int $2" : : : "memory");
+    __atomic_store_n(&nmi_selftest_armed, 0u, __ATOMIC_RELEASE);
+
+    if (__atomic_load_n(&nmi_selftest_seen, __ATOMIC_ACQUIRE) != 1u ||
+        segment_read_msr(PROS_MSR_IA32_GS_BASE) != test_user_gs ||
+        segment_read_msr(PROS_MSR_IA32_KERNEL_GS_BASE) !=
+            (uint64_t)(uintptr_t)cpu)
+        result = PROS_SEGMENT_STATE_EIO;
+
+restore:
+    __atomic_store_n(&nmi_selftest_armed, 0u, __ATOMIC_RELEASE);
+    segment_write_msr(PROS_MSR_IA32_FS_BASE, saved_fs);
+    segment_write_msr(PROS_MSR_IA32_KERNEL_GS_BASE, saved_kernel_gs);
+    segment_write_msr(PROS_MSR_IA32_GS_BASE, saved_gs);
+    if (flags & RFLAGS_IF)
+        __asm__ volatile ("sti" : : : "memory");
+    return result;
+}
+#endif
