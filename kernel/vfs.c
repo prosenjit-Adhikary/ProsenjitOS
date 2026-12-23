@@ -304,6 +304,17 @@ static void vfs_mount_operation_leave(struct pros_vfs_mount *mount)
     (void)__atomic_fetch_sub(&mount->lifecycle_state, 1u, __ATOMIC_RELEASE);
 }
 
+int vfs_mount_pin(struct pros_vfs_mount *mount)
+{
+    return vfs_mount_operation_enter(mount);
+}
+
+void vfs_mount_unpin(struct pros_vfs_mount *mount)
+{
+    if (mount)
+        vfs_mount_operation_leave(mount);
+}
+
 static int vfs_namespace_operation_enter(struct pros_vfs_mount *mount)
 {
     int rc;
