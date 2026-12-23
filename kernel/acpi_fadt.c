@@ -85,6 +85,16 @@ int pros_acpi_fadt_decode_pm_timer(const void *table, size_t available_bytes,
         if (gas_address != 0u &&
             (gas_space == PROS_ACPI_GAS_SYSTEM_IO ||
              gas_space == PROS_ACPI_GAS_SYSTEM_MEMORY)) {
+            /*
+             * PM_TMR is a 32-bit register. Runtime access is a single 32-bit
+             * IN/MMIO read, so reject subfields and incompatible access widths.
+             * AccessSize 0 is ACPI's undefined/default encoding; 3 is DWORD.
+             * A malformed nonzero extended GAS fails closed instead of
+             * silently falling back to the legacy block.
+             */
+            if (gas[1] != 32u || gas[2] != 0u ||
+                (gas[3] != 0u && gas[3] != 3u))
+                return PROS_ACPI_FADT_EFORMAT;
             address = gas_address;
             address_space = gas_space;
             use_extended = 1u;

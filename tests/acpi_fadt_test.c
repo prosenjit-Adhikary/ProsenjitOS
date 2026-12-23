@@ -108,6 +108,51 @@ int main(void)
         fadt, FADT_EXT_LENGTH, &timer) == PROS_ACPI_FADT_EUNSUPPORTED);
     CHECK(memcmp(&timer, &sentinel, sizeof(timer)) == 0);
 
+    /* Reject malformed extended PM timer GAS even with valid legacy fallback. */
+    init_fadt(fadt, FADT_EXT_LENGTH);
+    fadt[FADT_X_PM_TMR_BLK] = PROS_ACPI_GAS_SYSTEM_IO;
+    fadt[FADT_X_PM_TMR_BLK + 1u] = 24u;
+    fadt[FADT_X_PM_TMR_BLK + 3u] = 3u;
+    put64(fadt + FADT_X_PM_TMR_BLK + 4u, 0x420u);
+    checksum(fadt, FADT_EXT_LENGTH);
+    sentinel = timer;
+    CHECK(pros_acpi_fadt_decode_pm_timer(
+        fadt, FADT_EXT_LENGTH, &timer) == PROS_ACPI_FADT_EFORMAT);
+    CHECK(memcmp(&timer, &sentinel, sizeof(timer)) == 0);
+
+    init_fadt(fadt, FADT_EXT_LENGTH);
+    fadt[FADT_X_PM_TMR_BLK] = PROS_ACPI_GAS_SYSTEM_IO;
+    fadt[FADT_X_PM_TMR_BLK + 1u] = 32u;
+    fadt[FADT_X_PM_TMR_BLK + 2u] = 1u;
+    fadt[FADT_X_PM_TMR_BLK + 3u] = 3u;
+    put64(fadt + FADT_X_PM_TMR_BLK + 4u, 0x420u);
+    checksum(fadt, FADT_EXT_LENGTH);
+    CHECK(pros_acpi_fadt_decode_pm_timer(
+        fadt, FADT_EXT_LENGTH, &timer) == PROS_ACPI_FADT_EFORMAT);
+
+    for (uint8_t access_size = 1u; access_size <= 4u; ++access_size) {
+        if (access_size == 3u) continue;
+        init_fadt(fadt, FADT_EXT_LENGTH);
+        fadt[FADT_X_PM_TMR_BLK] = PROS_ACPI_GAS_SYSTEM_IO;
+        fadt[FADT_X_PM_TMR_BLK + 1u] = 32u;
+        fadt[FADT_X_PM_TMR_BLK + 3u] = access_size;
+        put64(fadt + FADT_X_PM_TMR_BLK + 4u, 0x420u);
+        checksum(fadt, FADT_EXT_LENGTH);
+        CHECK(pros_acpi_fadt_decode_pm_timer(
+            fadt, FADT_EXT_LENGTH, &timer) == PROS_ACPI_FADT_EFORMAT);
+    }
+
+    /* Undefined AccessSize remains supported as the default 32-bit access. */
+    init_fadt(fadt, FADT_EXT_LENGTH);
+    fadt[FADT_X_PM_TMR_BLK] = PROS_ACPI_GAS_SYSTEM_IO;
+    fadt[FADT_X_PM_TMR_BLK + 1u] = 32u;
+    fadt[FADT_X_PM_TMR_BLK + 3u] = 0u;
+    put64(fadt + FADT_X_PM_TMR_BLK + 4u, 0x420u);
+    checksum(fadt, FADT_EXT_LENGTH);
+    CHECK(pros_acpi_fadt_decode_pm_timer(
+        fadt, FADT_EXT_LENGTH, &timer) == PROS_ACPI_FADT_OK);
+    CHECK(timer.address == 0x420u && timer.extended_gas == 1u);
+
     /* Address-space range and register-block length are validated. */
     init_fadt(fadt, FADT_MIN_LENGTH);
     put32(fadt + FADT_PM_TMR_BLK, 0xFFFDu);
