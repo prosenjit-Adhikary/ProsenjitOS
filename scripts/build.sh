@@ -53,8 +53,8 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
 "$BUILD/cpu_features_test"
 
 # Exercise pure APIC topology/vector decoders without privileged instructions.
-gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \\
-    "$ROOT/kernel/acpi_madt.c" "$ROOT/kernel/apic.c" \\
+gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/acpi_madt.c" "$ROOT/kernel/apic.c" \
     "$ROOT/tests/apic_base_test.c" -o "$BUILD/apic_base_test"
 "$BUILD/apic_base_test"
 "$BUILD/boot_protocol_test"
