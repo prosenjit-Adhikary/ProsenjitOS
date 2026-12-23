@@ -167,6 +167,8 @@ int main(void)
     ((struct pros_boot_v1_header *)block)->acpi_rsdp_size = 36u;
     ((struct pros_boot_v1_header *)block)->acpi_rsdp_phys = 0x100000u;
     CHECK(pros_boot_v1_parse(block, sizeof(block), 0x200000u, &view) != 0);
+    ((struct pros_boot_v1_header *)block)->acpi_rsdp_phys = 0xF0001u;
+    CHECK(pros_boot_v1_parse(block, sizeof(block), 0x200000u, &view) != 0);
     ((struct pros_boot_v1_header *)block)->acpi_rsdp_phys = 0x200000u;
     CHECK(pros_boot_v1_parse(block, sizeof(block), 0x200000u, &view) != 0);
 
