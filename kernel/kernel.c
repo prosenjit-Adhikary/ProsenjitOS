@@ -837,6 +837,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             serial_write("; LAPIC = ");
             serial_hex64(kernel_acpi_runtime.madt.local_apic_address);
             serial_write("\n");
+            if (kernel_acpi_runtime_valid)
+                serial_write("ProsenjitOS: validated ACPI topology retained for AP startup\n");
         } else {
             serial_write("ProsenjitOS: ACPI MADT discovery unavailable or rejected; APIC remains disabled\n");
         }
