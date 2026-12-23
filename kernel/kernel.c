@@ -645,7 +645,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             const uint32_t rsdp_size = boot_v1_view.header->acpi_rsdp_size;
             /* Stage-2 scans only the EBDA/BIOS window; retain the same early
              * identity-map bound before dereferencing this untrusted pointer. */
-            if (rsdp_phys >= early_limit || rsdp_size > 4096u ||
+            if (rsdp_phys >= early_limit || rsdp_size > PROSENJIT_BOOT_ACPI_RSDP_MAX_SIZE ||
                 pros_boot_v1_validate_rsdp(
                     (const void *)(uintptr_t)rsdp_phys, rsdp_size) != 0) {
                 serial_write("ProsenjitOS: ERROR native BIOS ACPI RSDP validation failed\n");
