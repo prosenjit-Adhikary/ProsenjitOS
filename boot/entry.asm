@@ -192,9 +192,9 @@ enter_user_mode:
     push qword 0x23
     push rdx
     pushfq
-    ; User-mode timer preemption is not yet scheduler-safe. Keep IF clear
-    ; until user interrupt-frame/address-space switching is implemented.
-    and qword [rsp], ~0x200
+    ; Enable the PIT IRQ so the typed interrupt scheduler can preempt
+    ; between the two live CPL3 threads. The entry stub masks IF in CPL0.
+    or qword [rsp], 0x200
     push qword 0x1B
     push rax
     mov rdi, r8
@@ -444,12 +444,28 @@ user_test_entry:
     cmp rax, rbx
     jne .user_halt
 
-    ; Ask the kernel to finish the CPL3 test. The kernel validates the
-    ; caller privilege and user mapping before returning to its trampoline.
+    ; Wait until the peer CPL3 thread has demonstrably run. PIT-driven
+    ; preemption must switch away and back before this completion syscall.
+.wait_for_preempt_peer:
+    cmp qword [r14 + 8], 64
+    jb .wait_for_preempt_peer
+
+    ; Ask the kernel to finish the CPL3 test. The kernel validates both live
+    ; user threads and the real timer-preemption counter before accepting it.
     mov rax, 2
     int 0x80
 .user_halt:
     jmp .user_halt
+
+global user_preempt_test_entry
+user_preempt_test_entry:
+    ; Shared counter at USER_TEST_VA+8. This second user thread intentionally
+    ; never makes a syscall; only a real timer IRQ can return execution to init.
+    mov rbx, 0x0000008000001008
+.user_preempt_peer_loop:
+    inc qword [rbx]
+    pause
+    jmp .user_preempt_peer_loop
 
 section .data
 align 8
