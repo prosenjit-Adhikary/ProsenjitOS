@@ -5,8 +5,8 @@ This change adds a bounded, side-effect-free ACPI discovery layer for the later 
 ## Data path
 
 1. `pros_acpi_rsdp_from_multiboot2()` scans a bounded Multiboot2 information block for the ACPI old/new RSDP tags. It validates tag sizes, alignment, checksums, duplicates, and output capacity before committing the copied RSDP.
-2. `pros_acpi_find_madt()` accepts only a kernel-owned RSDP copy and a platform-supplied physical-memory reader. It validates the RSDP, chooses RSDT/XSDT, checks table bounds/checksums, and locates one unambiguous MADT. Firmware physical addresses are never cast directly to virtual pointers.
-3. `pros_acpi_madt_parse()` parses a copied MADT with strict entry bounds and count limits. It records LAPIC address/flags, enabled or online-capable local APIC/x2APIC processors, IOAPICs, interrupt-source overrides, and local NMI records. Duplicate processor IDs/UIDs and malformed entries fail closed; unknown entry types are skipped.
+2. `pros_acpi_find_madt()` accepts only a kernel-owned RSDP copy and a platform-supplied physical-memory reader. It validates the RSDP, chooses RSDT/XSDT, checks table bounds/checksums, and locates exactly one MADT and rejects duplicate MADT root entries. Firmware physical addresses are never cast directly to virtual pointers.
+3. `pros_acpi_madt_parse()` parses a copied MADT with strict entry bounds and count limits. It records LAPIC address/flags, enabled or online-capable local APIC/x2APIC processors, IOAPICs, interrupt-source overrides, and processor-scoped or all-processor Local APIC/x2APIC NMI records. Duplicate processor IDs/UIDs, overlapping NMI routes, and malformed entries fail closed; unknown entry types are skipped.
 
 ## Limits and ownership
 
@@ -21,6 +21,7 @@ This change adds a bounded, side-effect-free ACPI discovery layer for the later 
 The build runs the same parser sources in host-side tests:
 - Multiboot2 ACPI RSDP tag extraction and malformed/duplicate tag rejection.
 - RSDP/RSDT/XSDT checksum, range, length, and duplicate-MADT rejection using a bounded synthetic physical reader.
-- MADT entry bounds, CPU/x2APIC identity, IOAPIC, ISO, local-NMI, duplicate, and invalid-record coverage.
+- MADT entry bounds, CPU/x2APIC identity, IOAPIC, ISO, local APIC/x2APIC NMI routing, duplicate, and invalid-record coverage.
+- Duplicate MADT discovery through an XSDT is rejected without modifying the caller's output.
 
 The ACPI source files are also compiled and linked into the kernel image. Both ISO QEMU and Native BIOS QEMU remain required because the parser is part of the shared kernel build, even though this PR does not yet activate it at runtime.
