@@ -2378,3 +2378,5 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - This matches physical_memory_init_from_boot_v1(), which admits only PROSENJIT_BOOT_MEMORY_USABLE entries. A positive result proves only that the PMM excludes the range; it does not authorize MMIO mapping, prove firmware ownership, or select cache attributes.
 - Host coverage includes reserved/usable ranges, a usable-to-reserved boundary, unaligned/overflowing inputs, adjacent reserved descriptors, gaps and over-limit forged map counts.
 - MCFG parser/locator remains isolated and unwired. No production physical ACPI reader, ECAM mapping, cache-attribute alias audit or xHCI BAR migration is enabled.
+
+- Follow-up hardening: the PMM-exclusion helper now verifies that the borrowed mmap pointer exactly matches header + mmap_offset, that its complete byte range lies inside total_size, and that fixed-header flags/reserved bytes remain valid. Negative tests reject forged pointers, altered offsets, nonzero flags and reserved bytes before reading the map entries.
