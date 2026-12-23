@@ -624,11 +624,18 @@ static int apic_msr_fault_containment_selftest(void)
     if ((flags & (1ULL << 9)) != 0u)
         return -2;
 
-    /* A reserved MSR index must #GP; both exact-site fixups must return -1. */
-    rdmsr_rc = pros_apic_rdmsr_safe(UINT32_MAX, &value);
-    wrmsr_rc = pros_apic_wrmsr_safe(UINT32_MAX, 0u);
-    if (rdmsr_rc == 0)
+    /* IA32_APIC_BASE is readable when APIC exists. With CPUID.APIC clear,
+     * the same RDMSR must #GP and return through the exact fault fixup. */
+    rdmsr_rc = pros_apic_rdmsr_safe(0x1Bu, &value);
+    if (boot_cpu_features.has_apic) {
+        if (rdmsr_rc != 0)
+            return -3;
+    } else if (rdmsr_rc == 0) {
         return -3;
+    }
+
+    /* A reserved WRMSR index must #GP on both CPU configurations. */
+    wrmsr_rc = pros_apic_wrmsr_safe(UINT32_MAX, 0u);
     if (wrmsr_rc == 0)
         return -4;
     return 0;
@@ -829,7 +836,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             for (;;) __asm__ volatile ("cli; hlt");
         }
     }
-    serial_write("ProsenjitOS: APIC RDMSR/WRMSR #GP fault-containment self-test passed\n");
+    serial_write("ProsenjitOS: APIC MSR access/fault-containment self-test passed\n");
     if (timer_init(100) != 0) {
         serial_write("ProsenjitOS: ERROR PIT timer initialization failed\n");
         for (;;) __asm__ volatile ("cli; hlt");

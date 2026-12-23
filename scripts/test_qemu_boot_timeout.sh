@@ -12,8 +12,8 @@ mapfile -t timeout_values < <(
     sed -E 's/timeout (-k [0-9]+s )?([0-9]+)s.*/\2/'
 )
 
-if [[ "${#timeout_values[@]}" -ne 2 ]]; then
-  echo "::error::Expected exactly two QEMU boot-test commands (ISO and native BIOS); found ${#timeout_values[@]}"
+if [[ "${#timeout_values[@]}" -ne 3 ]]; then
+  echo "::error::Expected exactly three QEMU boot-test commands (ISO, ISO without APIC, and native BIOS); found ${#timeout_values[@]}"
   exit 1
 fi
 
@@ -24,4 +24,4 @@ for seconds in "${timeout_values[@]}"; do
   fi
 done
 
-echo "QEMU boot timeout policy test passed (ISO and native BIOS each have at least 30 seconds)."
+echo "QEMU boot timeout policy test passed (ISO, no-APIC ISO, and native BIOS each have at least 30 seconds)."
