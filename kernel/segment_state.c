@@ -438,3 +438,85 @@ restore:
     return result;
 }
 #endif
+
+
+/*
+ * Exercise the real FS_BASE/KERNEL_GS_BASE scheduler path with two synthetic
+ * process threads. This is a hardware MSR test, not a live CPL3 scheduling
+ * test; the latter remains a separate acceptance gate.
+ */
+int pros_segment_state_thread_switch_selftest(void)
+{
+    static struct pros_process process_a;
+    static struct pros_process process_b;
+    static struct pros_thread thread_a;
+    static struct pros_thread thread_b;
+    const uint64_t a_fs = PROS_USER_SEGMENT_BASE_MIN + 0x1000u;
+    const uint64_t a_gs = PROS_USER_SEGMENT_BASE_MIN + 0x2000u;
+    const uint64_t b_fs = PROS_USER_SEGMENT_BASE_MIN + 0x3000u;
+    const uint64_t b_gs = PROS_USER_SEGMENT_BASE_MIN + 0x4000u;
+    struct pros_thread *active = 0;
+    uint64_t expected_kernel_gs, kernel_gs, fs_base, user_gs;
+
+    if (pros_segment_state_validate_kernel_context() != PROS_SEGMENT_STATE_OK)
+        return PROS_SEGMENT_STATE_ECPU;
+
+    thread_a.owner_kind = PROS_THREAD_OWNER_PROCESS;
+    thread_a.process = &process_a;
+    pros_user_segment_state_init(&thread_a.user_segments);
+    thread_b.owner_kind = PROS_THREAD_OWNER_PROCESS;
+    thread_b.process = &process_b;
+    pros_user_segment_state_init(&thread_b.user_segments);
+
+    if (pros_user_segment_state_set(&thread_a.user_segments, a_fs, a_gs) != 0 ||
+        pros_user_segment_state_set(&thread_b.user_segments, b_fs, b_gs) != 0)
+        return PROS_SEGMENT_STATE_EBASE;
+
+    pros_segment_state_read_bases(&expected_kernel_gs, &fs_base, &user_gs);
+    if (fs_base != 0u || user_gs != 0u)
+        return PROS_SEGMENT_STATE_EBASE;
+
+    if (pros_segment_state_switch(0, &thread_a) != PROS_SEGMENT_STATE_OK)
+        return PROS_SEGMENT_STATE_EIO;
+    active = &thread_a;
+    if (pros_segment_state_validate_current_thread(active) !=
+        PROS_SEGMENT_STATE_OK)
+        goto fail;
+
+    if (pros_segment_state_switch(&thread_a, &thread_b) !=
+        PROS_SEGMENT_STATE_OK)
+        goto fail;
+    active = &thread_b;
+    if (pros_segment_state_validate_current_thread(active) !=
+        PROS_SEGMENT_STATE_OK)
+        goto fail;
+    pros_segment_state_read_bases(&kernel_gs, &fs_base, &user_gs);
+    if (kernel_gs != expected_kernel_gs || fs_base != b_fs ||
+        user_gs != b_gs || thread_a.user_segments.fs_base != a_fs ||
+        thread_a.user_segments.gs_base != a_gs)
+        goto fail;
+
+    if (pros_segment_state_switch(&thread_b, &thread_a) !=
+        PROS_SEGMENT_STATE_OK)
+        goto fail;
+    active = &thread_a;
+    if (pros_segment_state_validate_current_thread(active) !=
+        PROS_SEGMENT_STATE_OK ||
+        thread_b.user_segments.fs_base != b_fs ||
+        thread_b.user_segments.gs_base != b_gs ||
+        segment_read_msr(PROS_MSR_IA32_FS_BASE) != a_fs ||
+        segment_read_msr(PROS_MSR_IA32_KERNEL_GS_BASE) != a_gs)
+        goto fail;
+
+    if (pros_segment_state_detach_current(active) != PROS_SEGMENT_STATE_OK)
+        goto fail;
+    active = 0;
+    if (pros_segment_state_validate_kernel_context() != PROS_SEGMENT_STATE_OK)
+        return PROS_SEGMENT_STATE_EIO;
+    return PROS_SEGMENT_STATE_OK;
+
+fail:
+    if (active)
+        (void)pros_segment_state_detach_current(active);
+    return PROS_SEGMENT_STATE_EIO;
+}
