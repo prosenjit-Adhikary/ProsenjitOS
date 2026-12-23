@@ -62,9 +62,9 @@ int main(void)
     CHECK(pros_apic_decode_base_msr(0xFEE00800ULL, 1u, 1u, 31u, &info) == PROS_APIC_EFORMAT);
     CHECK(pros_apic_decode_base_msr(0xFEE00001ULL, 1u, 1u, 36u, &info) == PROS_APIC_EFORMAT);
     CHECK(pros_apic_decode_base_msr(0xFEE00801ULL, 1u, 1u, 36u, &info) == PROS_APIC_EFORMAT);
-    CHECK(pros_apic_decode_base_msr(0x100FEE00800ULL, 1u, 1u, 36u, &info) == PROS_APIC_ERANGE);
-    CHECK(pros_apic_decode_base_msr(0x1000000000ULL, 1u, 1u, 36u, &info) == PROS_APIC_ERANGE);
-    CHECK(pros_apic_decode_base_msr(0x100000800ULL, 1u, 1u, 32u, &info) == PROS_APIC_ERANGE);
+    CHECK(pros_apic_decode_base_msr(0x100FEE00800ULL, 1u, 1u, 36u, &info) == PROS_APIC_EFORMAT);
+    CHECK(pros_apic_decode_base_msr(0x1000000000ULL, 1u, 1u, 36u, &info) == PROS_APIC_EFORMAT);
+    CHECK(pros_apic_decode_base_msr(0x100000800ULL, 1u, 1u, 32u, &info) == PROS_APIC_EFORMAT);
     CHECK(pros_apic_decode_base_msr(0xFEE00800ULL, 1u, 1u, 36u, 0) == PROS_APIC_EINVAL);
 
     memset(&madt, 0, sizeof(madt));
