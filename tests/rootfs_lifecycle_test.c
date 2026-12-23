@@ -133,6 +133,7 @@ int main(void)
     pthread_t workers[4];
 
     init_mount(&mount, &root);
+    init_mount(&other_mount, &other_root);
     if (pros_rootfs_publish(&mount) != PROS_ROOTFS_OK ||
         root.refcount != 2u || mount.lifecycle_state != 0x80000000u)
         return 1;
