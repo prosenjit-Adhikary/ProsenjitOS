@@ -44,6 +44,15 @@ run_case kernel-runtime kernel/heap.c \
 run_case rootfs-lifecycle tests/rootfs_lifecycle_test.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true
 
+run_case acpi-boot-tags tests/acpi_boot_test.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case acpi-root-tables tests/acpi_root_test.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case acpi-madt tests/acpi_madt_test.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
 run_case smp-ticket-lock tests/ticket_lock_test.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true
 
