@@ -14,7 +14,8 @@ This change adds a bounded, side-effect-free ACPI discovery layer for the later 
 - The physical reader owns the mapping policy and must prove the entire requested range is accessible. These parsers do not map MMIO or dereference firmware physical addresses themselves.
 - Output structures are committed only after full validation; malformed or ambiguous firmware data does not leave partially updated results.
 - No APIC MSR/MMIO access, interrupt routing, AP startup, CPU-online publication, or scheduler operation is performed by this change.
-- Native BIOS boot does not yet publish an ACPI RSDP through Boot Protocol v1; runtime ACPI discovery on that path remains a separate integration gate.
+- Native BIOS Stage-2 now scans the EBDA/BIOS window, validates the RSDP checksums, proves the complete range is reserved in E820, and publishes the physical range through Boot Protocol v1. The kernel revalidates the RSDP while it is still inside the early identity map.
+- Full RSDT/XSDT/MADT runtime discovery and APIC initialization are still separate integration gates; the parser is not yet called during boot.
 
 ## Validation
 
