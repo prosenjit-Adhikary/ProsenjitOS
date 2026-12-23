@@ -120,11 +120,11 @@ int pros_segment_state_init_cpu(struct pros_cpu_local *cpu)
 
     if (!cpu || !cpu->self)
         return PROS_SEGMENT_STATE_EINVAL;
-    kernel_gs = (uint64_t)(uintptr_t)cpu->self;
+    kernel_gs = cpu->self;
     if (!pros_kernel_segment_base_valid(kernel_gs))
         return PROS_SEGMENT_STATE_ECPU;
 #ifndef PROS_SEGMENT_STATE_HOST_TEST
-    if (cpu->self != cpu)
+    if (cpu->self != (uint64_t)(uintptr_t)cpu)
         return PROS_SEGMENT_STATE_EINVAL;
 #endif
 
@@ -277,7 +277,7 @@ int pros_segment_state_selftest(struct pros_cpu_local *cpu)
     uint64_t observed_gs, observed_kernel_gs;
     int result = PROS_SEGMENT_STATE_OK;
 
-    if (!cpu || cpu->self != cpu)
+    if (!cpu || cpu->self != (uint64_t)(uintptr_t)cpu)
         return PROS_SEGMENT_STATE_EINVAL;
 
     __asm__ volatile ("pushfq; popq %0; cli"
@@ -285,7 +285,7 @@ int pros_segment_state_selftest(struct pros_cpu_local *cpu)
     saved_fs = segment_read_msr(PROS_MSR_IA32_FS_BASE);
     saved_gs = segment_read_msr(PROS_MSR_IA32_GS_BASE);
     saved_kernel_gs = segment_read_msr(PROS_MSR_IA32_KERNEL_GS_BASE);
-    if (saved_gs != (uint64_t)(uintptr_t)cpu ||
+    if (saved_gs != cpu->self ||
         saved_kernel_gs != 0u || saved_fs != 0u) {
         result = PROS_SEGMENT_STATE_ECPU;
         goto restore;
@@ -298,9 +298,9 @@ int pros_segment_state_selftest(struct pros_cpu_local *cpu)
     observed_kernel_gs = segment_read_msr(PROS_MSR_IA32_KERNEL_GS_BASE);
     __asm__ volatile ("swapgs" : : : "memory");
     if (observed_gs != test_user_gs ||
-        observed_kernel_gs != (uint64_t)(uintptr_t)cpu ||
+        observed_kernel_gs != cpu->self ||
         segment_read_msr(PROS_MSR_IA32_GS_BASE) !=
-            (uint64_t)(uintptr_t)cpu ||
+            cpu->self ||
         segment_read_msr(PROS_MSR_IA32_KERNEL_GS_BASE) != test_user_gs ||
         segment_read_msr(PROS_MSR_IA32_FS_BASE) != test_fs) {
         result = PROS_SEGMENT_STATE_EIO;
@@ -308,20 +308,20 @@ int pros_segment_state_selftest(struct pros_cpu_local *cpu)
     }
 
     /* Exercise the same paranoid vector-2 entry used by hardware NMI. */
-    nmi_expected_kernel_gs = (uint64_t)(uintptr_t)cpu;
+    nmi_expected_kernel_gs = cpu->self;
     nmi_expected_user_gs = test_user_gs;
     nmi_selftest_seen = 0u;
     __atomic_store_n(&nmi_selftest_armed, 1u, __ATOMIC_RELEASE);
     segment_write_msr(PROS_MSR_IA32_GS_BASE, test_user_gs);
     segment_write_msr(PROS_MSR_IA32_KERNEL_GS_BASE,
-                      (uint64_t)(uintptr_t)cpu);
+                      cpu->self);
     __asm__ volatile ("int $2" : : : "memory");
     __atomic_store_n(&nmi_selftest_armed, 0u, __ATOMIC_RELEASE);
 
     if (__atomic_load_n(&nmi_selftest_seen, __ATOMIC_ACQUIRE) != 1u ||
         segment_read_msr(PROS_MSR_IA32_GS_BASE) != test_user_gs ||
         segment_read_msr(PROS_MSR_IA32_KERNEL_GS_BASE) !=
-            (uint64_t)(uintptr_t)cpu)
+            cpu->self)
         result = PROS_SEGMENT_STATE_EIO;
 
 restore:
