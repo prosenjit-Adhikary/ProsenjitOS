@@ -49,11 +49,14 @@
 #define VGA_ROWS 25u
 #define IDT_ENTRIES 256u
 #define USER_DATA_VA PROSENJIT_USER_TEST_VA
+#define USER_PREEMPT_STACK_VA 0x0000008000010000ULL
 
 static volatile uint16_t *const VGA = (uint16_t *)VGA_ADDRESS;
 
 static struct pros_interrupt_frame scheduler_init_frame;
 static struct pros_interrupt_frame scheduler_worker_frame;
+static struct pros_thread user_preempt_thread;
+static volatile uint64_t *user_preempt_counter;
 
 static volatile uint64_t scheduler_test_init_progress;
 static volatile uint64_t scheduler_test_worker_progress;
@@ -234,6 +237,7 @@ extern void idt_load(const struct idt_pointer *ptr);
 extern void isr128(void);
 extern void isr32(void);
 extern void enter_user_mode(uint64_t entry, uint64_t stack_top, uint64_t initial_handle);
+extern void user_preempt_test_entry(void);
 extern void cpu_load_tss(void);
 extern int cpu_set_kernel_stack(uint64_t stack_top);
 extern uint64_t cpu_get_kernel_stack(void);
@@ -402,13 +406,33 @@ void exception_dispatch(uint64_t *frame) {
 
 void user_mode_test_complete(void) {
     uint64_t validated_entries = pros_segment_state_user_entry_count();
+    uint64_t peer_progress = user_preempt_counter
+        ? __atomic_load_n(user_preempt_counter, __ATOMIC_ACQUIRE) : 0u;
+    uint64_t timer_preemptions = timer_preempt_count();
     if (validated_entries == 0u ||
         pros_segment_state_validate_kernel_context() != PROS_SEGMENT_STATE_OK) {
         serial_write("ProsenjitOS: ERROR CPL3 SWAPGS/FS/GS return-state validation failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    if (peer_progress < 64u || timer_preemptions == 0u ||
+        thread_state(&user_preempt_thread) != PROS_THREAD_READY ||
+        thread_runnable_count() != 2u) {
+        serial_write("ProsenjitOS: ERROR two-thread CPL3 timer preemption acceptance failed; peer progress = ");
+        serial_hex64(peer_progress);
+        serial_write("; timer preemptions = ");
+        serial_hex64(timer_preemptions);
+        serial_write("; peer state = ");
+        serial_hex64(thread_state(&user_preempt_thread));
+        serial_write("\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
     serial_write("ProsenjitOS: CPL3 syscall SWAPGS and per-thread FS/GS validation passed; entries = ");
     serial_hex64(validated_entries);
+    serial_write("\n");
+    serial_write("ProsenjitOS: two live CPL3 threads and timer-driven preemption passed; peer progress = ");
+    serial_hex64(peer_progress);
+    serial_write("; timer preemptions = ");
+    serial_hex64(timer_preemptions);
     serial_write("\n");
     serial_write("ProsenjitOS: CPL3 user-mode and IPC syscall test passed\n");
     vga_write("ProsenjitOS: CPL3 user mode online", 0x0F);
@@ -2451,6 +2475,108 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR CPL3 user stack/data mapping failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+
+    user_preempt_counter =
+        (volatile uint64_t *)(uintptr_t)(user_data_page + sizeof(uint64_t));
+
+    /*
+     * Create a second user stack in a disjoint lower-half range. Both CPL3
+     * threads share the init address space and the data page above, but own
+     * independent user stacks and kernel RSP0 stacks.
+     */
+    uint64_t peer_stack_page = physical_page_alloc_user();
+    if (!peer_stack_page) {
+        serial_write("ProsenjitOS: ERROR second CPL3 user stack allocation failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    for (uint64_t i = 0u; i < PROSENJIT_PAGE_SIZE; ++i)
+        ((uint8_t *)(uintptr_t)peer_stack_page)[i] = 0u;
+    if (address_space_map_user_page_owned(
+            &init_process.address_space, USER_PREEMPT_STACK_VA,
+            peer_stack_page,
+            PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0) {
+        serial_write("ProsenjitOS: ERROR second CPL3 user stack mapping failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    uintptr_t peer_entry_image = (uintptr_t)user_preempt_test_entry;
+    if (peer_entry_image < user_text_start ||
+        peer_entry_image >= user_text_end) {
+        serial_write("ProsenjitOS: ERROR second CPL3 entry is outside the mapped user image\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    uint64_t peer_entry_va = PROSENJIT_USER_CODE_VA +
+                             (uint64_t)(peer_entry_image - user_text_start);
+    uint64_t peer_entry_physical = 0u, peer_entry_flags = 0u;
+    uint64_t peer_stack_physical = 0u, peer_stack_flags = 0u;
+    if (address_space_translate_user(&init_process.address_space,
+                                     peer_entry_va, &peer_entry_physical,
+                                     &peer_entry_flags) != 0 ||
+        !(peer_entry_flags & PROSENJIT_PAGE_USER) ||
+        (peer_entry_flags & (PROSENJIT_PAGE_NX | PROSENJIT_PAGE_WRITABLE)) != 0u ||
+        ((uint8_t *)(uintptr_t)peer_entry_physical)[0] !=
+            ((const uint8_t *)(uintptr_t)peer_entry_image)[0] ||
+        address_space_translate_user(&init_process.address_space,
+                                     USER_PREEMPT_STACK_VA,
+                                     &peer_stack_physical,
+                                     &peer_stack_flags) != 0 ||
+        peer_stack_physical != peer_stack_page ||
+        !(peer_stack_flags & PROSENJIT_PAGE_USER) ||
+        !(peer_stack_flags & PROSENJIT_PAGE_WRITABLE) ||
+        !(peer_stack_flags & PROSENJIT_PAGE_NX)) {
+        serial_write("ProsenjitOS: ERROR second CPL3 entry/stack mapping verification failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    struct pros_interrupt_frame peer_frame = {0};
+    peer_frame.rip = peer_entry_va;
+    peer_frame.cs = 0x1Bu;
+    peer_frame.rflags = 0x202u;
+    peer_frame.user_rsp = USER_PREEMPT_STACK_VA + PROSENJIT_PAGE_SIZE;
+    peer_frame.user_ss = 0x23u;
+    /*
+     * Earlier scheduler tests left a diagnostic kernel worker READY. Park it
+     * before this focused CPL3 test so the timer run queue contains only the
+     * init thread and the second CPL3 thread, never a synthetic kernel frame.
+     */
+    uint64_t ready_threads_before = thread_runnable_count();
+    uint64_t parked_threads = thread_park_all_ready();
+    if (thread_current() != &init_thread ||
+        parked_threads == UINT64_MAX ||
+        parked_threads + 1u != ready_threads_before ||
+        thread_runnable_count() != 1u) {
+        serial_write("ProsenjitOS: ERROR could not isolate the CPL3 timer run queue\n");
+        serial_write("ProsenjitOS: ready before = ");
+        serial_hex64(ready_threads_before);
+        serial_write("; parked = ");
+        serial_hex64(parked_threads);
+        serial_write("; remaining = ");
+        serial_hex64(thread_runnable_count());
+        serial_write("\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_state(&worker_thread) == PROS_THREAD_READY &&
+        thread_set_state(&worker_thread, PROS_THREAD_BLOCKED) != 0) {
+        serial_write("ProsenjitOS: ERROR could not block the legacy diagnostic worker\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_state(&worker_thread) != PROS_THREAD_BLOCKED &&
+        thread_state(&worker_thread) != PROS_THREAD_DEAD) {
+        serial_write("ProsenjitOS: ERROR legacy diagnostic worker remained runnable\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: isolated CPL3 timer run queue; parked diagnostic threads = ");
+    serial_hex64(parked_threads);
+    serial_write("\n");
+
+    if (thread_init(&user_preempt_thread, &init_process,
+                    0x43504C3350524545ULL,
+                    (uint64_t)(uintptr_t)user_preempt_test_entry) != 0 ||
+        thread_install_user_frame(&user_preempt_thread, &peer_frame) != 0 ||
+        thread_runnable_count() != 2u) {
+        serial_write("ProsenjitOS: ERROR second CPL3 thread/frame publication failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: second CPL3 thread queued with independent user/kernel stacks\n");
 
     serial_write("ProsenjitOS: switching to CPL3 user address space\n");
     /*

@@ -636,6 +636,109 @@ static int thread_interrupt_frame_valid(
     return 0;
 }
 
+/* 
+ * Install a first-run CPL3 frame before entering user mode. This is a BSP
+ * boot-time operation: the caller must not have started AP scheduling. Local
+ * interrupts are masked while queue membership and the frame pointer change.
+ */
+int thread_install_user_frame(struct pros_thread *thread,
+                              const struct pros_interrupt_frame *frame) {
+    uint64_t flags;
+    int result = -1;
+    int was_queued;
+    struct pros_interrupt_frame previous_storage;
+    struct pros_interrupt_frame *previous_frame;
+    uint32_t previous_kind, previous_state;
+    struct pros_interrupt_frame next_frame;
+
+    if (!thread || !frame)
+        return -1;
+    next_frame = *frame;
+    __asm__ volatile ("pushfq; popq %0; cli"
+                      : "=r"(flags) : : "memory");
+
+    if (thread == current_thread ||
+        thread->owner_kind != PROS_THREAD_OWNER_PROCESS ||
+        !thread->process || !thread_process_runnable(thread) ||
+        (thread->state != PROS_THREAD_NEW &&
+         thread->state != PROS_THREAD_READY) ||
+        !thread_interrupt_frame_valid(&next_frame,
+                                      PROS_INTERRUPT_FRAME_USER))
+        goto out;
+
+    was_queued = thread_is_queued(thread);
+    if (was_queued && thread_remove_queued(thread) != 0)
+        goto out;
+
+    previous_storage = thread->user_interrupt_frame_storage;
+    previous_frame = thread->interrupt_frame;
+    previous_kind = thread->interrupt_frame_kind;
+    previous_state = thread->state;
+
+    thread->user_interrupt_frame_storage = next_frame;
+    thread->interrupt_frame = &thread->user_interrupt_frame_storage;
+    thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
+    thread->state = PROS_THREAD_READY;
+
+    if (thread_enqueue(thread) != 0) {
+        thread->user_interrupt_frame_storage = previous_storage;
+        thread->interrupt_frame = previous_frame;
+        thread->interrupt_frame_kind = previous_kind;
+        thread->state = previous_state;
+        if (was_queued) {
+            thread->state = PROS_THREAD_READY;
+            if (thread_enqueue(thread) != 0)
+                result = -2;
+        }
+        goto out;
+    }
+
+    result = 0;
+out:
+    if (flags & (1ULL << 9))
+        __asm__ volatile ("sti" : : : "memory");
+    return result;
+}
+
+/*
+ * Boot-test isolation helper: atomically detach every READY run-queue entry
+ * and mark it BLOCKED. This is a single-BSP setup operation before AP
+ * scheduling; it is not a cross-CPU scheduler primitive.
+ */
+uint64_t thread_park_all_ready(void) {
+    uint64_t flags;
+    uint64_t count = 0u;
+    uint64_t invalid = 0u;
+    __asm__ volatile ("pushfq; popq %0; cli"
+                      : "=r"(flags) : : "memory");
+
+    /* Preflight before mutating links: the current thread may never be queued. */
+    for (struct pros_thread *it = runq_head; it; it = it->next) {
+        if (it == current_thread || it->state != PROS_THREAD_READY)
+            invalid = 1u;
+        ++count;
+    }
+    if (invalid) {
+        count = UINT64_MAX;
+        goto out;
+    }
+
+    struct pros_thread *it = runq_head;
+    runq_head = 0;
+    runq_tail = 0;
+    while (it) {
+        struct pros_thread *next = it->next;
+        it->next = 0;
+        it->prev = 0;
+        it->state = PROS_THREAD_BLOCKED;
+        it = next;
+    }
+
+out:
+    if (flags & (1ULL << 9))
+        __asm__ volatile ("sti" : : : "memory");
+    return count;
+}
 struct pros_interrupt_frame *thread_schedule_interrupt(
     struct pros_interrupt_frame *current_frame,
     enum pros_interrupt_frame_kind frame_kind) {

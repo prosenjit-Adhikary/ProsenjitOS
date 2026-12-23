@@ -168,10 +168,7 @@ isr32:
     mov rsp, rbx
     test r12d, r12d
     jz .timer_no_switch
-    ; CPL3 timer preemption remains gated off until two live user threads and
-    ; real timer-driven preemption acceptance tests pass.
-    test qword [rbx + 144], 3
-    jnz .timer_no_switch
+    ; Both CPL0 and CPL3 frames use the same typed scheduler handoff.
     lea rdi, [rbx + 16]
     ; Frame pointer skips vector/error; CS is 128 bytes into the GPR prefix.
     ; Timer IRQs can therefore preserve either CPL0 or CPL3 return state.
