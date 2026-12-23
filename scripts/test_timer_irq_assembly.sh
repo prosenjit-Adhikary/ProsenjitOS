@@ -950,6 +950,12 @@ grep -Fq 'pros_segment_state_detach_current(prev)' "$THREAD_C" || {
     echo "scheduler idle/park path does not clear user FS/GS bases" >&2
     exit 1
 }
+reset_count="$(grep -Fc 'cpu->current_thread = 0u;' "$THREAD_C")"
+detach_count="$(grep -Fc 'pros_segment_state_detach_current(prev)' "$THREAD_C")"
+[[ "$reset_count" == "$detach_count" ]] || {
+    echo "every scheduler current-thread idle/park reset must detach FS/GS first (resets=$reset_count detaches=$detach_count)" >&2
+    exit 1
+}
 grep -Fq 'pros_segment_state_init_cpu(bsp)' "$KERNEL_C" || {
     echo "BSP does not install its per-CPU kernel GS base" >&2
     exit 1
