@@ -39,4 +39,17 @@ guard_line="$(awk 'index($0, "!interrupts_disabled()") { print NR; exit }' <<<"$
 rdmsr_line="$(awk 'index($0, "pros_apic_rdmsr_safe") { print NR; exit }' <<<"$WRITE_BLOCK")"
 [[ -n "$guard_line" && -n "$rdmsr_line" && "$guard_line" -lt "$rdmsr_line" ]] || fail "IF=0 guard must precede MSR access"
 
-echo "ProsenjitOS: APIC IA32_APIC_BASE exact-site #GP recovery and IF=0 write guard passed"
+LAPIC_INIT_BLOCK="$(awk '/^int pros_apic_lapic_initialize/ { active=1 } active { print } active && /^}/ { exit }' "$APIC_HW")"
+grep -Fq 'registers[LAPIC_SVR / 4u] = svr & ~(1u << 8)' <<<"$LAPIC_INIT_BLOCK" || fail "LAPIC initialization must keep software delivery disabled"
+if grep -Fq 'registers[LAPIC_SVR / 4u] = (1u << 8)' <<<"$LAPIC_INIT_BLOCK"; then
+    fail "LAPIC initialization must not enable SVR before APIC IDT handlers exist"
+fi
+
+IOAPIC_MASK_BLOCK="$(awk '/^int pros_apic_ioapic_set_mask/ { active=1 } active { print } active && /^}/ { exit }' "$APIC_HW")"
+grep -Fq 'if (!masked)' <<<"$IOAPIC_MASK_BLOCK" || fail "IOAPIC unmask path must fail closed until route admission exists"
+grep -Fq 'return PROS_APIC_EUNSUPPORTED' <<<"$IOAPIC_MASK_BLOCK" || fail "IOAPIC unmask path lacks unsupported return"
+if grep -Fq 'low &= ~IOAPIC_REDIR_MASK' <<<"$IOAPIC_MASK_BLOCK"; then
+    fail "IOAPIC public mask helper still exposes an unmask path"
+fi
+
+echo "ProsenjitOS: APIC IA32_APIC_BASE exact-site #GP recovery, IF=0 guard, and fail-closed delivery gates passed"

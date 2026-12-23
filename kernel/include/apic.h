@@ -118,7 +118,10 @@ void pros_apic_unmap_ioapic(struct pros_apic_ioapic_probe *probe);
 int pros_apic_read_base_msr(uint8_t has_msr, uint8_t has_apic,
                             uint64_t *value);
 
-/* Early-boot hardware operations require IF=0 and a single active CPU. */
+/* Early-boot hardware operations require IF=0 and a single active CPU.
+ * LAPIC initialization deliberately leaves SVR software delivery disabled
+ * until dedicated APIC IDT handlers and route admission are installed. */
+
 int pros_apic_validate_base_msr_write(uint64_t current, uint64_t value);
 int pros_apic_write_base_msr(uint64_t value);
 void pros_apic_lapic_disable_delivery(volatile uint32_t *registers,
@@ -133,6 +136,8 @@ int pros_apic_ioapic_mask_all(struct pros_apic_ioapic_probe *probe);
 int pros_apic_ioapic_program_masked(
     struct pros_apic_ioapic_probe *probe, uint32_t pin, uint8_t vector,
     uint8_t destination_apic_id, uint8_t active_low, uint8_t level_triggered);
+/* This stage is fail-closed: only masking is supported. Unmasking requires
+ * a future API that proves the vector handler and route owner are installed. */
 int pros_apic_ioapic_set_mask(struct pros_apic_ioapic_probe *probe,
                               uint32_t pin, uint8_t masked);
 

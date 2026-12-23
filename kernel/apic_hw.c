@@ -176,17 +176,20 @@ int pros_apic_lapic_initialize(volatile uint32_t *registers,
          (registers[LAPIC_LVT_CMCI / 4u] & LAPIC_LVT_MASK) == 0u))
         return PROS_APIC_EBUSY;
 
-    /* Clear stale error status before software delivery is re-enabled. */
+    /* Clear stale error status while software delivery remains disabled.
+     * The kernel has not installed IDT handlers for the APIC spurious/error
+     * vectors yet, so this stage must never set SVR.SW_ENABLE. */
     (void)registers[LAPIC_ESR / 4u];
     registers[LAPIC_ESR / 4u] = 0u;
     (void)registers[LAPIC_ESR / 4u];
 
-    __asm__ volatile ("mfence" ::: "memory");
-    registers[LAPIC_SVR / 4u] = (1u << 8) | (uint32_t)spurious_vector;
+    /* Program the future spurious vector but explicitly preserve SW_ENABLE=0. */
+    svr = (svr & ~0x1FFu) | (uint32_t)spurious_vector;
+    registers[LAPIC_SVR / 4u] = svr & ~(1u << 8);
     __asm__ volatile ("mfence" ::: "memory");
     svr = registers[LAPIC_SVR / 4u];
-    if ((svr & ((1u << 8) | 0xFFu)) !=
-        ((1u << 8) | (uint32_t)spurious_vector)) {
+    if ((svr & (1u << 8)) != 0u ||
+        (svr & 0xFFu) != (uint32_t)spurious_vector) {
         registers[LAPIC_SVR / 4u] = svr & ~(1u << 8);
         __asm__ volatile ("mfence" ::: "memory");
         return PROS_APIC_EBUSY;
@@ -375,20 +378,23 @@ int pros_apic_ioapic_set_mask(struct pros_apic_ioapic_probe *probe,
     uint32_t low;
     uint32_t readback;
 
+    if (masked > 1u)
+        return PROS_APIC_EINVAL;
+    /* No IDT-handler/route-owner admission token exists yet. Keep this
+     * hardware API mask-only until route activation is tied to that registry. */
+    if (!masked)
+        return PROS_APIC_EUNSUPPORTED;
     if (!probe || !probe->virtual_address ||
         pin >= probe->redirection_count ||
         probe->redirection_count > PROS_APIC_IOAPIC_MAX_REDIRECTIONS ||
-        masked > 1u || !interrupts_disabled())
+        !interrupts_disabled())
         return PROS_APIC_EINVAL;
 
     low_index = (uint8_t)(IOAPIC_REDIR_BASE + pin * 2u);
     registers = (volatile uint32_t *)(uintptr_t)probe->virtual_address;
     ioapic_register_lock_acquire();
     low = ioapic_read_register(registers, low_index);
-    if (masked)
-        low |= IOAPIC_REDIR_MASK;
-    else
-        low &= ~IOAPIC_REDIR_MASK;
+    low |= IOAPIC_REDIR_MASK;
     ioapic_write_register(registers, low_index, low);
     readback = ioapic_read_register(registers, low_index);
     ioapic_register_lock_release();
