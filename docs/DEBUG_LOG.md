@@ -1,5 +1,6 @@
 ## 2026-12-23 — Local APIC / IOAPIC staged implementation design
 
+- Corrected the APIC design's dependency references: PR #831 is the canonical integrated ACPI discovery/parser foundation superseding closed PR #684; PR #687 is the incremental kernel-path MADT parse connection. This avoids treating the superseded standalone PR as the active foundation.
 - Added `docs/APIC-IOAPIC-IMPLEMENTATION-DESIGN.md` as a design-only gate, refreshed against synchronized PR #689 head `6a0541acda6a94baf3ffe8544c0f6804bff7ac3c`.
 - Design reuses the ACPI MADT parser, uncached MMIO mapping, IDT/PIT/PIC timer path, and read-only PCI MSI/MSI-X capability discovery; it prohibits duplicate implementations.
 - First APIC milestone is xAPIC discovery only; x2APIC, SMP, PIC/PIT migration, MSI/MSI-X enablement, and xHCI IRQ enablement are deferred.
