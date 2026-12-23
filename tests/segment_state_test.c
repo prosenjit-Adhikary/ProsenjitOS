@@ -161,6 +161,7 @@ int main(void)
     pros_segment_state_test_set_msr(PROS_MSR_IA32_GS_BASE, 0x2000u);
     failures += expect(pros_segment_state_paranoid_needs_swapgs() == -1,
                        "reject a GS base in the unmapped supervisor guard range");
+    pros_segment_state_test_set_msr(PROS_MSR_IA32_GS_BASE, cpu.self);
     failures += expect(pros_segment_state_thread_switch_selftest() ==
                        PROS_SEGMENT_STATE_OK,
                        "hardware-compatible FS/GS thread-switch sequence");
