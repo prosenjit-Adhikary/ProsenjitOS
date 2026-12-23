@@ -2,6 +2,7 @@
 #include "vfs_provider.h"
 #include "ata_pio.h"
 #include "prosenjitfs.h"
+#include "rootfs.h"
 #include "abi/boot.h"
 #include <stddef.h>
 
@@ -297,6 +298,129 @@ uint32_t pros_storage_root_last_stage(void)
 int pros_storage_root_last_error(void)
 {
     return storage_root_last_error;
+}
+
+
+static struct pros_prosenjitfs storage_native_root_fs;
+static struct pros_partition_device storage_native_root_partition;
+/* 0=idle, 1=mounting, 2=published, 3=draining, 4=rollback required. */
+static volatile uint32_t storage_native_root_state;
+
+static int storage_prosenjitfs_error(int rc)
+{
+    if (rc == PROSENJITFS_EINVAL) return PROS_STORAGE_EINVAL;
+    if (rc == PROSENJITFS_EBUSY) return PROS_STORAGE_EBUSY;
+    if (rc == PROSENJITFS_ECORRUPT) return PROS_STORAGE_ECORRUPT;
+    if (rc == PROSENJITFS_EOVERFLOW) return PROS_STORAGE_EOVERFLOW;
+    if (rc == PROSENJITFS_ENOTSUP) return PROS_STORAGE_ENOTSUP;
+    return PROS_STORAGE_EIO;
+}
+
+int pros_storage_mount_native_root(struct pros_block_device *boot_device)
+{
+    struct pros_partition selected;
+    struct pros_rootfs_snapshot snapshot = {0};
+    struct pros_vfs_vnode *root_check = 0;
+    uint32_t expected = 0u;
+    int rc;
+
+    if (!boot_device)
+        return PROS_STORAGE_EINVAL;
+    if (!__atomic_compare_exchange_n(&storage_native_root_state, &expected,
+                                     1u, 0, __ATOMIC_ACQ_REL,
+                                     __ATOMIC_ACQUIRE))
+        return PROS_STORAGE_EBUSY;
+
+    rc = pros_storage_select_native_root(boot_device, &selected);
+    if (rc != PROS_STORAGE_OK) {
+        __atomic_store_n(&storage_native_root_state, 0u, __ATOMIC_RELEASE);
+        return rc;
+    }
+
+    rc = partition_device_init(&storage_native_root_partition, boot_device,
+                               &selected);
+    if (rc != PROS_PARTITION_OK) {
+        __atomic_store_n(&storage_native_root_state, 0u, __ATOMIC_RELEASE);
+        return rc == PROS_PARTITION_EIO ? PROS_STORAGE_EIO :
+               PROS_STORAGE_EINVAL;
+    }
+
+    rc = prosenjitfs_mount(&storage_native_root_fs,
+                           &storage_native_root_partition.device, 0u);
+    if (rc != PROSENJITFS_OK) {
+        __atomic_store_n(&storage_native_root_state, 0u, __ATOMIC_RELEASE);
+        return storage_prosenjitfs_error(rc);
+    }
+
+    rc = pros_rootfs_publish(&storage_native_root_fs.mount);
+    if (rc != PROS_ROOTFS_OK) {
+        int unmount_rc = prosenjitfs_unmount(&storage_native_root_fs);
+        __atomic_store_n(&storage_native_root_state,
+                         unmount_rc == PROSENJITFS_OK ? 0u : 4u,
+                         __ATOMIC_RELEASE);
+        return unmount_rc == PROSENJITFS_OK
+             ? PROS_STORAGE_EIO : storage_prosenjitfs_error(unmount_rc);
+    }
+
+    __atomic_store_n(&storage_native_root_state, 2u, __ATOMIC_RELEASE);
+
+    /* Prove that an owned global snapshot can perform a real root lookup. */
+    rc = pros_rootfs_snapshot_acquire(&snapshot);
+    if (rc == PROS_ROOTFS_OK)
+        rc = vfs_kernel_path_lookup(snapshot.mount, "/", &root_check);
+    if (root_check)
+        (void)vfs_vnode_put(root_check);
+    if (snapshot.active)
+        (void)pros_rootfs_snapshot_release(&snapshot);
+    if (rc != PROS_VFS_OK) {
+        (void)pros_storage_unmount_native_root();
+        return PROS_STORAGE_EIO;
+    }
+
+    return PROS_STORAGE_OK;
+}
+
+int pros_storage_unmount_native_root(void)
+{
+    uint32_t state = __atomic_load_n(&storage_native_root_state,
+                                     __ATOMIC_ACQUIRE);
+    if (state == 0u || state == 1u)
+        return state == 1u ? PROS_STORAGE_EBUSY : PROS_STORAGE_ENODEV;
+
+    if (state == 4u) {
+        int rc = prosenjitfs_unmount(&storage_native_root_fs);
+        if (rc != PROSENJITFS_OK)
+            return storage_prosenjitfs_error(rc);
+        __atomic_store_n(&storage_native_root_state, 0u, __ATOMIC_RELEASE);
+        return PROS_STORAGE_OK;
+    }
+
+    if (state == 2u) {
+        uint32_t expected = 2u;
+        if (!__atomic_compare_exchange_n(&storage_native_root_state,
+                                         &expected, 3u, 0,
+                                         __ATOMIC_ACQ_REL,
+                                         __ATOMIC_ACQUIRE))
+            return PROS_STORAGE_EBUSY;
+    } else if (state != 3u) {
+        return PROS_STORAGE_EINVAL;
+    }
+
+    if (pros_rootfs_unpublish(&storage_native_root_fs.mount) !=
+        PROS_ROOTFS_OK)
+        return PROS_STORAGE_EIO;
+
+    {
+        int rc = prosenjitfs_unmount(&storage_native_root_fs);
+        if (rc != PROSENJITFS_OK)
+            return storage_prosenjitfs_error(rc);
+    }
+    if (pros_rootfs_complete_unmount(&storage_native_root_fs.mount) !=
+        PROS_ROOTFS_OK)
+        return PROS_STORAGE_EIO;
+
+    __atomic_store_n(&storage_native_root_state, 0u, __ATOMIC_RELEASE);
+    return PROS_STORAGE_OK;
 }
 
 int pros_storage_select_native_root(struct pros_block_device *boot_device,
