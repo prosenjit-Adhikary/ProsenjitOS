@@ -51,6 +51,12 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
     "$ROOT/kernel/cpu_features.c" "$ROOT/tests/cpu_features_test.c" \
     -o "$BUILD/cpu_features_test"
 "$BUILD/cpu_features_test"
+
+# Exercise pure APIC topology/vector decoders without privileged instructions.
+gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \\
+    "$ROOT/kernel/acpi_madt.c" "$ROOT/kernel/apic.c" \\
+    "$ROOT/tests/apic_base_test.c" -o "$BUILD/apic_base_test"
+"$BUILD/apic_base_test"
 "$BUILD/boot_protocol_test"
 
 # Translate hostile Multiboot2 memory/module tags into the common Boot v1 ABI.
@@ -112,7 +118,8 @@ CFLAGS=(-m64 -march=x86-64 -mtune=generic -mno-bmi2 -ffreestanding -fno-builtin 
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/kernel.c" -o "$BUILD/obj/kernel.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/memory.c" -o "$BUILD/obj/memory.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/boot_protocol.c" -o "$BUILD/obj/boot_protocol.o"
-gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_features.c" -o "$BUILD/obj/cpu_features.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_features.c" -o "$BUILD/obj/cpu_features.o" "$BUILD/obj/apic.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/apic.c" -o "$BUILD/obj/apic.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/grub_boot_adapter.c" -o "$BUILD/obj/grub_boot_adapter.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/initramfs.c" -o "$BUILD/obj/initramfs.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/acpi_madt.c" -o "$BUILD/obj/acpi_madt.o"
