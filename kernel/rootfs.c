@@ -133,13 +133,29 @@ int pros_rootfs_unpublish(struct pros_vfs_mount *mount)
 
     if (!mount)
         return PROS_ROOTFS_EINVAL;
+
+    /*
+     * Pin the active mount while dropping the publication reference. This
+     * prevents a concurrent unmount from observing the decremented vnode
+     * count before the global pointer has been removed.
+     */
+    if (vfs_mount_pin(mount) != PROS_VFS_OK) {
+        irq_flags = rootfs_lock();
+        int already_draining =
+            !published_mount && !published_root && draining_mount == mount;
+        rootfs_unlock(irq_flags);
+        return already_draining ? PROS_ROOTFS_OK : PROS_ROOTFS_EBUSY;
+    }
+
     irq_flags = rootfs_lock();
     if (!published_mount && !published_root && draining_mount == mount) {
         rootfs_unlock(irq_flags);
+        vfs_mount_unpin(mount);
         return PROS_ROOTFS_OK;
     }
     if (published_mount != mount || !published_root || draining_mount) {
         rootfs_unlock(irq_flags);
+        vfs_mount_unpin(mount);
         return PROS_ROOTFS_EINVAL;
     }
 
@@ -148,12 +164,14 @@ int pros_rootfs_unpublish(struct pros_vfs_mount *mount)
     if (__atomic_load_n(&root->refcount, __ATOMIC_ACQUIRE) < 2u ||
         vfs_vnode_put(root) != PROS_VFS_OK) {
         rootfs_unlock(irq_flags);
+        vfs_mount_unpin(mount);
         return PROS_ROOTFS_EBUSY;
     }
     published_mount = 0;
     published_root = 0;
     draining_mount = mount;
     rootfs_unlock(irq_flags);
+    vfs_mount_unpin(mount);
     return PROS_ROOTFS_OK;
 }
 
