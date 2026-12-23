@@ -494,10 +494,12 @@ int pci_read_bar_assignment(
     uint64_t flags;
     int rc = PROS_PCI_EIO;
 
-    if (!assignment || !device || device->slot >= 32u ||
-        device->function >= 8u || bar_index >= 6u)
+    if (!assignment)
         return PROS_PCI_EINVAL;
     *assignment = (struct pros_pci_bar_assignment){0};
+    if (!device || device->slot >= 32u ||
+        device->function >= 8u || bar_index >= 6u)
+        return PROS_PCI_EINVAL;
 
     flags = pci_config_lock();
     if (pci_config_function_is_quarantined(device->bus, device->slot,
@@ -866,6 +868,17 @@ static int pci_bar_transaction_selftest(void)
                     goto out;
                 }
             }
+        }
+
+        /* Invalid API arguments also clear caller-visible stale state. */
+        pci_test_config_init(&model, 0u, 0u, 0u);
+        assignment.base = 0x12345000u;
+        assignment.command = 0x0007u;
+        if (pci_read_bar_assignment(&device, 6u, &assignment) !=
+                PROS_PCI_EINVAL || assignment.base != 0u ||
+            assignment.command != 0u || model.operation_count != 0u) {
+            result = -33;
+            goto out;
         }
 
         /* Unassigned and reserved-type BARs fail closed without writes. */
