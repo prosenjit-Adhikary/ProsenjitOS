@@ -901,102 +901,27 @@ int pros_ata_pio_set_pci_identity(struct pros_ata_pio *ata, uint8_t bus,
     return PROS_ATA_OK;
 }
 
-static void ata_pci_discovery_rollback(struct pros_ata_pio *ata_devices,
-                                       uint32_t count)
-{
-    while (count != 0u) {
-        --count;
-        (void)block_device_unregister(&ata_devices[count].block);
-        ata_devices[count].identity.valid = 0u;
-    }
-}
-
+/*
+ * PCI IDE channel discovery is intentionally fail-closed for now.
+ *
+ * The available pci_get_bar() API actively sizes BARs by writing all ones and
+ * temporarily changing PCI command decode bits. Until a read-only assigned-
+ * resource API can validate native-mode I/O BARs and existing I/O decode
+ * without changing device state, storage discovery must not touch PCI config
+ * space or probe task-file ports through generic PCI enumeration.
+ */
 int pros_ata_pio_discover_pci(const struct pros_pci_device *pci_devices,
                               uint32_t pci_count,
                               struct pros_ata_pio *ata_devices,
                               uint32_t capacity, uint32_t *found)
 {
-    uint32_t discovered = 0u;
-
     if (!found || (!pci_devices && pci_count != 0u) ||
         (!ata_devices && capacity != 0u) || capacity == 0u ||
         capacity > PROS_ATA_MAX_DISCOVERED_DEVICES)
         return PROS_ATA_EINVAL;
+
     *found = 0u;
-
-    for (uint32_t i = 0u; i < pci_count; ++i) {
-        const struct pros_pci_device *device = &pci_devices[i];
-        struct pros_pci_ide_interface ide;
-        int rc;
-
-        if (device->class_code != PROS_PCI_IDE_CLASS ||
-            device->subclass != PROS_PCI_IDE_SUBCLASS)
-            continue;
-        if (pci_ide_interface_decode(device, &ide) != PROS_PCI_OK)
-            continue;
-        /* PIO discovery must not inherit firmware-enabled DMA authority. */
-        if (pci_disable_bus_master(device) != PROS_PCI_OK ||
-            pci_enable_io_space(device) != PROS_PCI_OK)
-            continue;
-
-        for (uint8_t channel = 0u; channel < 2u; ++channel) {
-            struct pros_pci_bar command_bar = {0};
-            struct pros_pci_bar control_bar = {0};
-            struct pros_pci_ide_channel_resources resources;
-            uint8_t primary = channel == 0u;
-            uint8_t native_mode = primary ? ide.primary_native_mode
-                                          : ide.secondary_native_mode;
-            const struct pros_pci_bar *command = 0;
-            const struct pros_pci_bar *control = 0;
-
-            if (native_mode) {
-                uint8_t bar_index = primary ? 0u : 2u;
-                rc = pci_get_bar(device, bar_index, &command_bar);
-                if (rc != PROS_PCI_OK)
-                    continue;
-                rc = pci_get_bar(device, (uint8_t)(bar_index + 1u),
-                                 &control_bar);
-                if (rc != PROS_PCI_OK)
-                    continue;
-                command = &command_bar;
-                control = &control_bar;
-            }
-
-            rc = pci_ide_channel_resources_decode(&ide, primary, command,
-                                                   control, &resources);
-            if (rc != PROS_PCI_OK)
-                continue;
-
-            for (uint8_t drive = 0u; drive < 2u; ++drive) {
-                struct pros_ata_pio *ata;
-                if (discovered >= capacity) {
-                    ata_pci_discovery_rollback(ata_devices, discovered);
-                    return PROS_ATA_ENOSPC;
-                }
-                ata = &ata_devices[discovered];
-                rc = pros_ata_pio_probe_at(ata, resources.command_port,
-                                           resources.control_port, drive);
-                if (rc != PROS_ATA_OK)
-                    continue;
-                rc = pros_ata_pio_set_pci_identity(
-                    ata, device->bus, device->slot, device->function, channel);
-                if (rc != PROS_ATA_OK) {
-                    ata_pci_discovery_rollback(ata_devices, discovered);
-                    return rc;
-                }
-                rc = block_device_register(&ata->block);
-                if (rc != PROS_BLOCK_OK) {
-                    ata_pci_discovery_rollback(ata_devices, discovered);
-                    return rc == PROS_BLOCK_ENOSPC ? PROS_ATA_ENOSPC
-                                                    : PROS_ATA_EIO;
-                }
-                ++discovered;
-            }
-        }
-    }
-
-    *found = discovered;
-    return PROS_ATA_OK;
+    return PROS_ATA_ENOTSUP;
 }
 
 
@@ -1084,6 +1009,21 @@ int pros_ata_pio_selftest(void)
         ata_drq_terminal_status(ATA_SR_RDY) != PROS_ATA_OK ||
         ata_drq_terminal_status(ATA_SR_DRQ | ATA_SR_RDY) != PROS_ATA_OK)
         return PROS_ATA_EIO;
+
+    {
+        struct pros_pci_device ide_device = {0};
+        struct pros_ata_pio untouched = {0};
+        uint32_t discovered = 0xFFFFFFFFu;
+
+        ide_device.class_code = PROS_PCI_IDE_CLASS;
+        ide_device.subclass = PROS_PCI_IDE_SUBCLASS;
+        ide_device.prog_if = 0x8Fu;
+        if (pros_ata_pio_discover_pci(&ide_device, 1u, &untouched, 1u,
+                                      &discovered) != PROS_ATA_ENOTSUP ||
+            discovered != 0u || untouched.identity.valid != 0u ||
+            untouched.block.read != 0 || untouched.block.write != 0)
+            return PROS_ATA_EIO;
+    }
 
     int rc = pros_ata_pio_probe(&ata);
     if (rc != PROS_ATA_OK)

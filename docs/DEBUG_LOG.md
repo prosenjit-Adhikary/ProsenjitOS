@@ -2245,3 +2245,13 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - PCI IDE discovery probes both master and slave devices on a channel. Probing an absent slave can leave that channel's Device/Head register selected to the absent device.
 - ATA PIO read/write task-file preparation now reselects the intended device before polling the Status register; otherwise a valid master may be misclassified as absent and the first MBR read fails with ENODEV.
 - Host-side ATA self-test checks selection-before-status for LBA48 master and slave commands. Native BIOS QEMU remains the runtime acceptance gate for EDD-matched partition probing.
+
+
+## PCI IDE discovery fail-closed boundary — 2026-12-23
+
+- Disabled the active generic PCI IDE/ATA discovery transaction while the PCI layer still lacks a read-only assigned-resource API.
+- `pros_ata_pio_discover_pci()` now validates its arguments, clears the output count, and returns `PROS_ATA_ENOTSUP` without reading/writing PCI configuration space, enabling PCI I/O decode, sizing BARs, or probing ATA task-file ports.
+- The boot path reports PCI IDE discovery as deferred instead of reporting a zero-device discovery as a completed scan. The ATA self-test asserts the disabled API publishes no device and leaves its output device untouched.
+- The legacy ATA PIO -> MBR -> ProsenjitFS persistence test remains separate and unchanged; it does not establish PCI IDE discovery.
+- This does **not** resolve the separate live xHCI `pci_get_bar()` caller. That path still performs one destructive BAR-sizing transaction and remains an Issue #825 blocker pending a trusted resource/quiescence contract.
+- No SMP/AP scheduling, remote TLB shootdown, or multi-vCPU PASS is claimed by this change. Exact-head Build/Boot, Security, native BIOS runtime markers, and filesystem persistence must be checked on the new commit before treating this slice as validated.

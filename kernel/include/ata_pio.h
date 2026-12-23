@@ -78,6 +78,7 @@ int pros_ata_pio_probe(struct pros_ata_pio *ata);
 int pros_ata_pio_set_pci_identity(struct pros_ata_pio *ata, uint8_t bus,
                                   uint8_t slot, uint8_t function,
                                   uint8_t channel);
+/* Fails closed with PROS_ATA_ENOTSUP until read-only PCI resources exist. */
 int pros_ata_pio_discover_pci(const struct pros_pci_device *pci_devices,
                               uint32_t pci_count,
                               struct pros_ata_pio *ata_devices,
