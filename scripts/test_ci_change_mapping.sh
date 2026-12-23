@@ -53,6 +53,9 @@ run_case acpi-root-tables tests/acpi_root_test.c \
 run_case acpi-madt tests/acpi_madt_test.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true
 
+run_case acpi-runtime tests/acpi_runtime_test.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
 run_case smp-ticket-lock tests/ticket_lock_test.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true
 
