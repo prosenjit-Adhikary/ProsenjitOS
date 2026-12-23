@@ -24,15 +24,16 @@ save_decision="$(line_of 'mov r12d, eax')"
 eoi="$(line_of 'call pic_eoi_master')"
 schedule="$(line_of 'call thread_schedule_interrupt')"
 frame_kind="$(line_of 'mov esi, 1')"
-user_cpl="$(line_of 'test qword [rbx + 144], 3')"
-user_preempt_gate="$(line_of 'jnz .timer_no_switch')"
 frame_kind_test="$(grep -nF 'test qword [rbx + 144], 3' <<<"$isr" | tail -n1 | cut -d: -f1)"
 compare="$(line_of 'cmp rax, rdx')"
-(( user_cpl < user_preempt_gate && user_preempt_gate < frame_kind &&
-   frame_kind < frame_kind_test && frame_kind_test < schedule )) || {
-    echo "timer entry does not gate CPL3 preemption before scheduler handoff" >&2
+(( frame_kind < frame_kind_test && frame_kind_test < schedule )) || {
+    echo "timer entry does not pass the saved CPL3/CPL0 frame kind to the scheduler" >&2
     exit 1
 }
+if grep -Fq 'jnz .timer_no_switch' <<<"$isr"; then
+    echo "timer entry still suppresses CPL3 scheduling before the scheduler handoff" >&2
+    exit 1
+fi
 
 syscall_isr="$(sed -n '/^isr128:/,/^isr32:/p' "$ASM")"
 grep -Fq 'test qword [rbx + 128], 3' <<<"$syscall_isr" || {
@@ -139,6 +140,8 @@ echo "ProsenjitOS: timer IRQ assembly source invariants passed"
 # Cross-check the C/assembly frame-kind ABI, not just the timer stub.
 HEADER="$ROOT/kernel/include/thread.h"
 THREAD_C="$ROOT/kernel/thread.c"
+USER_ENTRY_ASM="$ROOT/boot/entry.asm"
+KERNEL_C="$ROOT/kernel/kernel.c"
 [[ -f "$HEADER" && -f "$THREAD_C" ]] || {
     echo "missing scheduler frame ABI source" >&2
     exit 1
@@ -182,6 +185,38 @@ for invariant in \
         exit 1
     }
 done
+
+# Real CPL3 preemption requires an IF-enabled initial IRET frame and a second
+# independently stacked user thread whose progress is visible only after the
+# timer scheduler switches away from and back to the init thread.
+grep -Fq 'or qword [rsp], 0x200' "$USER_ENTRY_ASM" || {
+    echo "initial CPL3 IRET frame does not enable the PIT interrupt" >&2
+    exit 1
+}
+if grep -Fq 'and qword [rsp], ~0x200' "$USER_ENTRY_ASM"; then
+    echo "initial CPL3 IRET frame still disables timer interrupts" >&2
+    exit 1
+fi
+grep -Fq 'global user_preempt_test_entry' "$USER_ENTRY_ASM" || {
+    echo "second CPL3 preemption entry is missing" >&2
+    exit 1
+}
+grep -Fq 'cmp qword [r14 + 8], 64' "$USER_ENTRY_ASM" || {
+    echo "init CPL3 thread does not wait for peer execution evidence" >&2
+    exit 1
+}
+grep -Fq 'inc qword [rbx]' "$USER_ENTRY_ASM" || {
+    echo "second CPL3 thread does not publish progress" >&2
+    exit 1
+}
+grep -Fq 'thread_install_user_frame(&user_preempt_thread, &peer_frame)' "$KERNEL_C" || {
+    echo "kernel does not install and queue the second CPL3 user frame" >&2
+    exit 1
+}
+grep -Fq 'peer_progress < 64u || timer_preemptions == 0u' "$KERNEL_C" || {
+    echo "kernel completion does not require peer progress and real timer preemption" >&2
+    exit 1
+}
 
 # The syscall stub's frame starts at saved RAX: RIP is +120 and CS is +128.
 syscall_entry_cs_test="$(grep -nF 'test qword [rbx + 128], 3' <<<"$syscall_isr" | head -n1 | cut -d: -f1)"
