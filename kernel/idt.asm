@@ -6,6 +6,7 @@ global isr_common
 global isr128
 global isr32
 extern exception_dispatch
+extern nmi_dispatch
 extern syscall_dispatch
 extern timer_dispatch
 extern timer_should_preempt
