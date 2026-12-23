@@ -2514,7 +2514,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         !(peer_entry_flags & PROSENJIT_PAGE_USER) ||
         (peer_entry_flags & (PROSENJIT_PAGE_NX | PROSENJIT_PAGE_WRITABLE)) != 0u ||
         ((uint8_t *)(uintptr_t)peer_entry_physical)[0] !=
-            ((const uint8_t *)user_preempt_test_entry)[0] ||
+            ((const uint8_t *)(uintptr_t)peer_entry_image)[0] ||
         address_space_translate_user(&init_process.address_space,
                                      USER_PREEMPT_STACK_VA,
                                      &peer_stack_physical,
@@ -2523,7 +2523,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         !(peer_stack_flags & PROSENJIT_PAGE_USER) ||
         !(peer_stack_flags & PROSENJIT_PAGE_WRITABLE) ||
         !(peer_stack_flags & PROSENJIT_PAGE_NX)) {
-        serial_write("ProsenjitOS: ERROR second CPL3 entry/stack mapping verification failed\\n");
+        serial_write("ProsenjitOS: ERROR second CPL3 entry/stack mapping verification failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     struct pros_interrupt_frame peer_frame = {0};
