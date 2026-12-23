@@ -87,23 +87,16 @@ int pros_apic_read_base_msr(uint8_t has_msr, uint8_t has_apic,
 
 int pros_apic_write_base_msr(uint64_t value)
 {
-    uint64_t current = 0u;
-    int rc;
+    (void)value;
 
-    /* Changing IA32_APIC_BASE is an early-BSP operation; never do it with
-     * maskable interrupts enabled or after AP execution has begun. */
+    /* IF=0 is necessary but not sufficient: this branch has no authoritative
+     * AP-online/early-boot phase gate yet. BSP remains set after AP startup,
+     * so checking IA32_APIC_BASE.BSP cannot prove that no AP is executing.
+     * Keep hardware writes disabled until the SMP lifecycle publishes a
+     * trustworthy pre-AP admission token. */
     if (!interrupts_disabled())
         return PROS_APIC_EBUSY;
-    if (pros_apic_rdmsr_safe(0x1Bu, &current) != 0)
-        return PROS_APIC_EUNSUPPORTED;
-    /* IA32_APIC_BASE.BSP is read-only; reject writes from non-BSP CPUs. */
-    if ((current & PROS_APIC_BASE_BSP) == 0u)
-        return PROS_APIC_EUNSUPPORTED;
-    rc = pros_apic_validate_base_msr_write(current, value);
-    if (rc != PROS_APIC_OK)
-        return rc;
-    return pros_apic_wrmsr_safe(0x1Bu, value) == 0 ?
-           PROS_APIC_OK : PROS_APIC_EUNSUPPORTED;
+    return PROS_APIC_EUNSUPPORTED;
 }
 
 void pros_apic_lapic_disable_delivery(volatile uint32_t *registers,

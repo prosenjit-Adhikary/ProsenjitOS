@@ -34,10 +34,10 @@ fi
 
 WRITE_BLOCK="$(awk '/^int pros_apic_write_base_msr/ { active=1 } active { print } active && /^}/ { exit }' "$APIC_HW")"
 grep -Fq '!interrupts_disabled()' <<<"$WRITE_BLOCK" || fail "IA32_APIC_BASE write lacks IF=0 guard"
-grep -Fq '(current & PROS_APIC_BASE_BSP) == 0u' <<<"$WRITE_BLOCK" || fail "IA32_APIC_BASE write lacks BSP-only guard"
-guard_line="$(awk 'index($0, "!interrupts_disabled()") { print NR; exit }' <<<"$WRITE_BLOCK")"
-rdmsr_line="$(awk 'index($0, "pros_apic_rdmsr_safe") { print NR; exit }' <<<"$WRITE_BLOCK")"
-[[ -n "$guard_line" && -n "$rdmsr_line" && "$guard_line" -lt "$rdmsr_line" ]] || fail "IF=0 guard must precede MSR access"
+grep -Fq 'return PROS_APIC_EUNSUPPORTED' <<<"$WRITE_BLOCK" || fail "IA32_APIC_BASE write must remain disabled until the AP-online gate exists"
+if grep -Eq 'pros_apic_(rdmsr|wrmsr)_safe' <<<"$WRITE_BLOCK"; then
+    fail "IA32_APIC_BASE write reached privileged MSR access without an AP-online gate"
+fi
 
 LAPIC_INIT_BLOCK="$(awk '/^int pros_apic_lapic_initialize/ { active=1 } active { print } active && /^}/ { exit }' "$APIC_HW")"
 grep -Fq 'registers[LAPIC_SVR / 4u] = svr & ~(1u << 8)' <<<"$LAPIC_INIT_BLOCK" || fail "LAPIC initialization must keep software delivery disabled"
