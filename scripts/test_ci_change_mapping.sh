@@ -27,6 +27,12 @@ run_case() {
     expected["$1"]="$2"
     shift 2
   done
+  # The policy couples the ProsenjitFS call/return diagnostic to every
+  # selected ISO or native BIOS boot, regardless of which kernel file changed.
+  if [[ "${expected[iso_boot]:-false}" == true ||
+        "${expected[native_boot]:-false}" == true ]]; then
+    expected[fs_diag]=true
+  fi
   for key in "${keys[@]}"; do
     assert_value "$output" "$key" "${expected[$key]:-false}"
   done
@@ -40,6 +46,9 @@ run_case pci-driver-model kernel/driver.c \
 
 run_case kernel-runtime kernel/heap.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case shared-boot-protocol include/abi/boot.h \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
 
 run_case rootfs-lifecycle tests/rootfs_lifecycle_test.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true
@@ -81,10 +90,10 @@ run_case shared-storage-header kernel/include/block.h \
   kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
 
 run_case fatfs-vendor third_party/fatfs/option/ffunicode.c \
-  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag false
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
 
 run_case native-image-formatter tools/mkprosenjitfs.c \
-  kernel_build true iso_build false iso_boot false native_build true native_boot true fs_diag false
+  kernel_build true iso_build false iso_boot false native_build true native_boot true fs_diag true
 
 run_case usb-fixture-builder scripts/create_usb_dual_fs_image.py \
   kernel_build true iso_build true iso_boot true native_build false native_boot false
