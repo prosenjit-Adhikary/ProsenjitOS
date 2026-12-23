@@ -1991,7 +1991,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             pci_inventory, pci_count, native_ata_devices,
             PROS_ATA_MAX_DISCOVERED_DEVICES, &ata_found);
         if (ata_discovery_rc == PROS_ATA_ENOTSUP) {
-            serial_write("ProsenjitOS: PCI IDE/ATA discovery deferred; read-only assigned BAR resources are not available\\n");
+            serial_write("ProsenjitOS: PCI IDE/ATA discovery deferred; read-only assigned BAR resources are not available\n");
         } else if (ata_discovery_rc != PROS_ATA_OK) {
             serial_write("ProsenjitOS: PCI IDE/ATA discovery failed; rc = ");
             serial_hex64((uint64_t)(int64_t)ata_discovery_rc);
