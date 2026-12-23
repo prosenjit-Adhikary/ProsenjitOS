@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include "elf_loader.h"
 #include "security_admission.h"
-#include "vfs.h"
+#include "rootfs.h"
 
 #define PROS_INIT_OK 0
 #define PROS_INIT_EINVAL -1
@@ -17,8 +17,10 @@
 
 #define PROS_INIT_IMAGE_MAX (16ULL * 1024ULL * 1024ULL)
 
-int pros_init_load(struct pros_vfs_mount *mount,
-                   struct pros_process *process,
+/* Kernel-only loader. It acquires an owned snapshot of the published root
+ * for the complete file-read/admission window. Production boot must remain
+ * fail-closed until an immutable signing-key trust store is provisioned. */
+int pros_init_load(struct pros_process *process,
                    const struct pros_file_security_metadata *metadata,
                    struct pros_elf_load_result *result);
 int pros_init_selftest(void);
