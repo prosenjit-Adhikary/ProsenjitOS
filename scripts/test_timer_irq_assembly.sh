@@ -225,6 +225,18 @@ grep -Fq 'thread_enqueue(thread)' "$THREAD_C" || {
     echo "first-run CPL3 frame installer does not publish the thread on the run queue" >&2
     exit 1
 }
+grep -Fq 'int thread_park_ready' "$THREAD_C" || {
+    echo "scheduler does not provide the boot-time READY-thread parking operation" >&2
+    exit 1
+}
+grep -Fq 'thread_park_ready(&worker_thread) != 0' "$KERNEL_C" || {
+    echo "CPL3 acceptance setup does not park the legacy synthetic-frame worker" >&2
+    exit 1
+}
+grep -Fq 'thread_runnable_count() != 1u' "$KERNEL_C" || {
+    echo "CPL3 acceptance does not enforce a single peer in the timer run queue" >&2
+    exit 1
+}
 grep -Fq 'peer_progress < 64u || timer_preemptions == 0u' "$KERNEL_C" || {
     echo "kernel completion does not require peer progress and real timer preemption" >&2
     exit 1
