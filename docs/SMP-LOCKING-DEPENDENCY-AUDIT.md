@@ -715,3 +715,58 @@ At this recheck, PR #790 Build/Boot run [50818993561](https://github.com/prosenj
 - Boot-order cross-check: in the current `kernel_main` sequence, `paging_init()` runs first, then `acpi_discover_boot_topology()` initializes the CPU-local registry, while the explicit `address_space_selftest()` and `process_manager_init()/process_create()` calls occur later. This identifies a plausible one-time alias-installation window after registry initialization and before the first explicit address-space creation. It is not yet a proof that no indirect/early path creates an address space in that interval; audit all call paths and add an ordering assertion before relying on it.
 
 - **Decision:** this audit found a plausible alternative to relocating the entire low-linked kernel, but it did not prove the alias design safe and did not change runtime code. Keep the GS/SWAPGS source guard, CPL3 timer no-switch guards, and production AP-offline policy. No FS/GS architectural switching, two-live-CPL3-thread timer preemption, NMI paranoid entry, AP-online scheduling, or SMP reclamation proof is claimed by these CI passes.
+
+
+## Exact PR-stack reconciliation audit — 2026-12-23
+
+This entry supersedes earlier pre-SWAPGS statements in this file for PR #790's current head. It records source overlap only; the PR stacks below have **not** been merged together.
+
+### Exact branch and CI state
+
+- PR #787: `bf6ff07bde1add32e193408e7305a47dfeddb323`, Draft, based on `feat/x86-cpu-apic-capability-discovery-20261201`; its exact-head Build/Boot and Security runs are PASS.
+- PR #789: `a897883ba1d572de669b8fae650d0d746a621187`, Draft, based on PR #787 head; its exact-head Build/Boot and Security runs are PASS.
+- PR #790: `c6a420f5cb9ab68e31bea5776e9aa1a57db7eb34`, Draft, based on PR #789 head. Exact-head Build/Boot #16890 [run 51343160179](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51343160179) and Security #16376 [run 51343160227](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51343160227) both PASS.
+- PR #830: `d96fbe03875c3177109cad9e62fb0191e9b02cfa`, Ready for review, based directly on main `6ed9d1c09525933c4b558e04045ebda9caf3d60d); exact-head Build/Boot and Security runs PASS.
+- PR #831: `2f802cffc8ec41e541310570c79090f60c75d435`, Ready for review, based on PR #830 head; exact-head Build/Boot #16877 [run 51331937147](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51331937147) and Security #16375 [run 51331936695](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51331936695) both PASS.
+- PR #794: `4e8b862077462f4f5b2c1988858c6e7580ce6b60`, Draft, separately based on PR #830 head; its own exact-head Build/Boot and Security runs PASS.
+- The #787 → #789 → #790 dependency chain is not yet rebased or reconciled onto #830/#831. Separate green workflows do not establish a combined integration pass. PR #790 currently has no approving reviews; zero unresolved inline review threads were returned. No PR was merged.
+
+### #790 ↔ #831 ACPI/boot overlap
+
+The direct changed-file intersection is exactly:
+
+- `kernel/kernel.c`
+- `scripts/build.sh`
+- `scripts/classify_ci_changes.sh`
+- `tests/acpi_root_test.c`
+
+The ancestry matters too: PR #789, already contained in #790's base, overlaps PR #831 in `kernel/acpi_madt.c`, `kernel/acpi_root.c`, `kernel/include/acpi_madt.h`, `kernel/include/acpi_root.h`, `kernel/kernel.c`, both build/CI selector scripts, `tests/acpi_madt_test.c`, and `tests/acpi_root_test.c). PR #787 and #831 also overlap in the ACPI root/kernel/build/test files.
+
+Function-level reconciliation required before stacking #790 on #831:
+
+1. PR #831 adds Multiboot2 and native Boot Protocol v1 RSDP capture/validation (`acpi_capture_boot_rsdp`) and an early identity-map reader capped below 1 GiB (`acpi_identity_reader`). The #790/#789 path already has a bounded firmware-table reader which creates read-only/NX firmware aliases with `paging_map_ram_region()`, a mapping cache sized from `PROS_ACPI_ROOT_MAX_ENTRIES + 4`, and explicit mapping release before repeated discovery. Preserve #831's boot-handoff RSDP extraction, but route root/MADT/FADT table reads through the validated #790 firmware mapper; do not retain two competing `acpi_discover_boot_topology()` implementations or bypass the high-physical mapping policy.
+2. #831 adds the `acpi_boot.c` RSDP extraction helper and its host test/build objects. #790 adds AP trampoline/long-mode, mailbox, CPU-local, GS/FS and concurrency tests/build objects. Reconcile the final object manifest so every ACPI/AP object is linked exactly once and every selected test's changed-path rule remains covered.
+3. #831's initial `acpi_root_test.c` uses a three-region fixture. #790 expands the same test to 130 regions and a 129-entry XSDT whose only MADT is the last candidate, specifically guarding against the former 128-entry reader budget. Keep this larger adversarial fixture when combining the ACPI test changes.
+4. `scripts/classify_ci_changes.sh` has separate ACPI boot/parser paths in #831 and AP/SMP paths in #790. Combine the cases additively and keep the fail-safe full-matrix behavior; do not replace one selector with the other.
+
+### #790 ↔ #794 process/scheduler overlap
+
+The direct changed-file intersection contains 25 paths:
+
+`.github/workflows/build.yml`, `boot/entry.asm`, `docs/DEBUG_LOG.md`, `kernel/address_space.c`, `kernel/context_switch.asm`, `kernel/idt.asm`, `kernel/include/address_space.h`, `kernel/include/ipc.h`, `kernel/include/object.h`, `kernel/include/process.h`, `kernel/include/thread.h`, `kernel/intent.c`, `kernel/ipc.c`, `kernel/kernel.c`, `kernel/object.c`, `kernel/paging.c`, `kernel/process.c`, `kernel/security_hardening.c`, `kernel/syscall.c`, `kernel/thread.c`, `kernel/vfs.c`, `scripts/build.sh`, `scripts/classify_ci_changes.sh`, `scripts/test_timer_irq_assembly.sh`, and `tests/acpi_root_test.c`.
+
+High-risk function/ABI overlaps confirmed by patch inspection:
+
+- `thread.c`: #794 adds distinct-physical-stack-page validation and a two-phase stack-release preflight/commit. #790 adds thread lifetime reference/seal rules, scheduler owner transitions, FS/GS detach/restore ordering and ticket-lock primitives. Both cleanup protocols must remain atomic with respect to current-thread, TSS RSP0, stack and registry ownership.
+- `process.c` / `object.c`: #794 adds a process-list/reap lifetime lock, retained process lookup, `reaping` state, atomic object references/destructors and handle-table serialization. #790 adds thread-lifetime sealing/refcounts and SMP ownership rules. Reconcile to one documented lock order and one final-reference/reap protocol; do not layer two independent process/object lifetime locks without a deadlock and failure-boundary proof.
+- `ipc.c` / `syscall.c`: #794 adds locked waiter/ring integrity validation and a retained IPC continuation pin while a receiver blocks/wakes. #790 changes waiter reservation/wake suppression and the scheduler continuation lifecycle. Preserve the pin across every retry, wake, quarantine and exit path; validate no double enqueue/release and a single channel-lock/IRQ-state contract.
+- `address_space.c` / `paging.c`: #794 adds `address_space_can_destroy()` preflight and root/stack teardown ordering. #790 changes address-space residency, current-CPU ownership and mapping/GS lifetime. A local CR3-not-current check is not remote TLB invalidation: no user page, stack or root can be reclaimed until active-CPU tracking and remote shootdown acknowledgements are implemented and tested.
+- `context_switch.asm` / `thread.h` / `idt.asm` / `boot/entry.asm`: #794 changes the saved RSP offset and complete IRETQ tail, and changes timer restore/EOI logic. #790 adds GS ownership and paranoid SWAPGS entry/exit across syscall, timer, exception and vector-2 NMI paths. Reconcile exact offsets, all saved-frame shapes and every return edge together; never cherry-pick one assembly file or update a struct without its static offset assertions and real boot tests.
+- `syscall.c`: #794 adds retained IPC resume and process-rooted VFS syscall paths; #790 adds current process/capability authorization and the FS/GS syscall entry contract. Combine rights/policy checks with the continuation-reference and process-root lifetime rules; preserve fail-closed behavior on every error edge.
+
+### Integration decision and remaining gates
+
+- Do not change PR #790's base directly from #789 to #831 yet. The boot/ACPI duplicate discovery path and #794's process/thread/IPC/IRET changes need a single source-of-truth design and ordered migration plan first.
+- Do not copy whole files or rebase/cherry-pick the 25 shared #790/#794 paths as a unit. Reconcile by function and ABI, then construct a combined branch from the canonical #830→#831 boot base and replay only proven incremental changes in dependency order.
+- Keep PR #790 Draft/unmerged. Its exact-head PASS validates that branch only; it does not prove #790+#831 or #790+#794 integration.
+- v1.0 remains gated on asynchronous hardware NMI injection during SWAPGS transition windows; two independently live CPL3 threads with genuine timer-driven preemption; AP online publication and multi-CPU run-queue scheduling; cross-CPU IPC wake/block; active-CPU-safe thread/process/stack/page lifetime; remote TLB shootdown acknowledgements/reclamation; and integrated multi-vCPU scheduler stress. Current AP test leaves APs offline, and current FS/GS self-test uses synthetic thread records rather than live CPL3 scheduling.
