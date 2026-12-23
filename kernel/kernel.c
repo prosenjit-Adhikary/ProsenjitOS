@@ -41,6 +41,8 @@
 #include "security_hardening.h"
 #include "../include/abi/syscall.h"
 #include "../include/abi/boot.h"
+#include "acpi_boot.h"
+#include "acpi_runtime.h"
 
 #define MULTIBOOT2_BOOT_MAGIC 0x36D76289u
 #define PROSENJIT_NATIVE_BOOT_MAGIC 0x534F5250u
@@ -81,6 +83,39 @@ static struct pros_boot_v1_bios_edd_locator kernel_boot_edd_locator;
 static uint8_t kernel_boot_edd_locator_valid;
 static struct pros_boot_v1_bios_edd_path_locator kernel_boot_edd_path;
 static uint8_t kernel_boot_edd_path_valid;
+
+static uint8_t kernel_acpi_rsdp_copy[PROSENJIT_BOOT_ACPI_RSDP_MAX_SIZE]
+    __attribute__((aligned(16)));
+
+struct kernel_acpi_reader_context {
+    const struct pros_boot_v1_view *boot_v1;
+    const void *multiboot2_info;
+    size_t multiboot2_size;
+    uint64_t early_limit;
+};
+
+static int kernel_acpi_phys_read(void *context, uint64_t physical,
+                                 size_t length, const uint8_t **mapped)
+{
+    const struct kernel_acpi_reader_context *reader =
+        (const struct kernel_acpi_reader_context *)context;
+    if (!reader || !mapped || length == 0u ||
+        physical >= reader->early_limit ||
+        length > reader->early_limit - physical)
+        return -1;
+    if (reader->boot_v1) {
+        if (!pros_acpi_boot_v1_range_reserved(reader->boot_v1,
+                                               physical, length))
+            return -1;
+    } else if (!reader->multiboot2_info ||
+               !pros_acpi_multiboot2_range_reserved(
+                   reader->multiboot2_info, reader->multiboot2_size,
+                   physical, length)) {
+        return -1;
+    }
+    *mapped = (const uint8_t *)(uintptr_t)physical;
+    return 0;
+}
 
 /* xHCI controller and DMA owners must outlive every published hardware address. */
 #define PROS_XHCI_MAX_ATTACHED 8u
@@ -594,6 +629,7 @@ static int kernel_cpu_local_bootstrap_init(void)
 void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                  uint32_t max_extended_leaf, uint32_t leaf8_eax,
                  uint32_t leaf1_edx) {
+    const uint64_t early_identity_limit = 0x40000000ULL;
     uint8_t physical_bits = 0u;
     uint64_t physical_limit = 0u;
 
@@ -629,7 +665,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
          * fixed header is readable before inspecting its untrusted total_size;
          * the parser then validates the complete allocation before any view
          * pointer is published. */
-        const uint64_t early_limit = 0x40000000ULL;
+        const uint64_t early_limit = early_identity_limit;
         if (boot_info == 0u ||
             (uint64_t)boot_info > early_limit - PROSENJIT_BOOT_V1_HEADER_SIZE ||
             pros_boot_v1_parse_with_limit(
@@ -751,6 +787,57 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
 
     serial_write("ProsenjitOS: physical memory manager online\n");
+    {
+        struct kernel_acpi_reader_context reader_context;
+        struct pros_acpi_runtime_result acpi_result;
+        const uint8_t *rsdp_bytes = 0;
+        size_t rsdp_size = 0u;
+        memset(&reader_context, 0, sizeof(reader_context));
+        reader_context.early_limit = early_identity_limit;
+
+        if (boot_magic == PROSENJIT_BOOT_V1_MAGIC) {
+            if (boot_v1_view.header->acpi_rsdp_phys != 0u) {
+                rsdp_bytes = (const uint8_t *)(uintptr_t)
+                    boot_v1_view.header->acpi_rsdp_phys;
+                rsdp_size = boot_v1_view.header->acpi_rsdp_size;
+                reader_context.boot_v1 = &boot_v1_view;
+            }
+        } else if (boot_magic == MULTIBOOT2_BOOT_MAGIC) {
+            if (boot_info != 0u &&
+                (uint64_t)boot_info <= early_identity_limit - 8u) {
+                const uint8_t *mb2 =
+                    (const uint8_t *)(uintptr_t)boot_info;
+                uint32_t mb2_size = *(const uint32_t *)mb2;
+                if (mb2_size >= 16u &&
+                    mb2_size <= PROS_ACPI_MB2_MAX_INFO_SIZE &&
+                    (uint64_t)mb2_size <=
+                        early_identity_limit - (uint64_t)boot_info &&
+                    pros_acpi_rsdp_from_multiboot2(
+                        mb2, mb2_size, kernel_acpi_rsdp_copy,
+                        sizeof(kernel_acpi_rsdp_copy), &rsdp_size) ==
+                        PROS_ACPI_BOOT_OK) {
+                    rsdp_bytes = kernel_acpi_rsdp_copy;
+                    reader_context.multiboot2_info = mb2;
+                    reader_context.multiboot2_size = mb2_size;
+                }
+            }
+        }
+
+        if (rsdp_bytes &&
+            pros_acpi_discover_from_rsdp(
+                rsdp_bytes, rsdp_size, kernel_acpi_phys_read,
+                &reader_context, &acpi_result) == PROS_ACPI_RUNTIME_OK) {
+            serial_write("ProsenjitOS: ACPI MADT discovery validated; CPUs = ");
+            serial_hex64(acpi_result.madt.cpu_count);
+            serial_write("; IOAPICs = ");
+            serial_hex64(acpi_result.madt.ioapic_count);
+            serial_write("; LAPIC = ");
+            serial_hex64(acpi_result.madt.local_apic_address);
+            serial_write("\n");
+        } else {
+            serial_write("ProsenjitOS: ACPI MADT discovery unavailable or rejected; APIC remains disabled\n");
+        }
+    }
     serial_write("ProsenjitOS: free pages = ");
     serial_hex64(physical_memory_free_pages());
     serial_write("\n");
