@@ -152,7 +152,7 @@ int pros_segment_state_switch(struct pros_thread *prev,
     if (!next || !segment_thread_kind_valid(next))
         return PROS_SEGMENT_STATE_EINVAL;
     if (prev == next)
-        return PROS_SEGMENT_STATE_OK;
+        return pros_segment_state_validate_current_thread(prev);
     if (prev && !segment_thread_kind_valid(prev))
         return PROS_SEGMENT_STATE_EINVAL;
 
