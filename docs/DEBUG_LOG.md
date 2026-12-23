@@ -2370,3 +2370,11 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Build/Boot [run #16868](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51319732477): **PASS**. Security Architecture [run #16354](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51319732582): **PASS**.
 - Exact-head log explicitly contains both `ProsenjitOS: ACPI root-table discovery tests passed` and `ProsenjitOS: ACPI MCFG parsing tests passed`. It also confirms PCI BAR fault-injection, ProsenjitFS format/mount/allocation/journal/recovery, ATA PIO real-disk, ATA PIO -> MBR -> ProsenjitFS persistence, xHCI probe and USB MSC FAT32/exFAT write/flush/unmount/remount/readback. ISO QEMU, native BIOS QEMU and Stage-2 EDD fixtures all completed successfully.
 - Production boundary unchanged: `pros_acpi_find_mcfg()` is a pure host-testable locator API and is **not called by active kernel boot**. No production ACPI physical reader, MCFG mapping, ECAM access, EA parser or PCI/xHCI resource consumer is added. PCI IDE discovery remains fail-closed; xHCI still has its unresolved destructive BAR-sizing call before quiescence.
+
+
+## ACPI/PCI physical-range PMM-exclusion precondition — 2026-12-23
+
+- Added pros_boot_v1_range_is_pmm_excluded() to validate page-aligned physical ranges against a parser-produced Boot Protocol v1 memory-map view. It revalidates map header/count, entry size, attributes, overflow and sorted/non-overlapping descriptors before proving full coverage by non-usable entries.
+- This matches physical_memory_init_from_boot_v1(), which admits only PROSENJIT_BOOT_MEMORY_USABLE entries. A positive result proves only that the PMM excludes the range; it does not authorize MMIO mapping, prove firmware ownership, or select cache attributes.
+- Host coverage includes reserved/usable ranges, a usable-to-reserved boundary, unaligned/overflowing inputs, adjacent reserved descriptors, gaps and over-limit forged map counts.
+- MCFG parser/locator remains isolated and unwired. No production physical ACPI reader, ECAM mapping, cache-attribute alias audit or xHCI BAR migration is enabled.
