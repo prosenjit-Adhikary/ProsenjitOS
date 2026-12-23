@@ -44,6 +44,18 @@ run_case kernel-runtime kernel/heap.c \
 run_case rootfs-lifecycle tests/rootfs_lifecycle_test.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true
 
+run_case smp-ticket-lock tests/ticket_lock_test.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case smp-cpu-local tests/cpu_local_test.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case kernel-iret-frame tests/kernel_iret_frame_test.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case user-iret-frame tests/user_iret_frame_test.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
 run_case linker-layout kernel/linker.ld \
   kernel_build true iso_build true iso_boot true native_build true native_boot true
 
