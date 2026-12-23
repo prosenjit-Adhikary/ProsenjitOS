@@ -475,6 +475,143 @@ static int pci_bar_decode(uint32_t original_low, uint32_t original_high,
 }
 
 
+
+/*
+ * Read a currently programmed BAR assignment without sizing or changing any
+ * configuration register. This reports only the base/type programmed by
+ * firmware; it intentionally cannot establish the BAR aperture or mapping
+ * length. A separate trusted resource source must provide that extent.
+ */
+int pci_read_bar_assignment(
+    const struct pros_pci_device *device, uint8_t bar_index,
+    struct pros_pci_bar_assignment *assignment)
+{
+    struct pros_pci_bar_assignment result = {0};
+    uint32_t id_word = 0u, header_word = 0u;
+    uint32_t low = 0u, high = 0u, command_word = 0u;
+    uint8_t header_type;
+    uint8_t offset;
+    uint64_t flags;
+    int rc = PROS_PCI_EIO;
+
+    if (!assignment || !device || device->slot >= 32u ||
+        device->function >= 8u || bar_index >= 6u)
+        return PROS_PCI_EINVAL;
+    *assignment = (struct pros_pci_bar_assignment){0};
+
+    flags = pci_config_lock();
+    if (pci_config_function_is_quarantined(device->bus, device->slot,
+                                            device->function)) {
+        rc = PROS_PCI_EQUARANTINED;
+        goto out;
+    }
+
+    if (pci_config_read32_raw(device->bus, device->slot, device->function,
+                              0x00u, &id_word) != PROS_PCI_OK) {
+        rc = PROS_PCI_EIO;
+        goto out;
+    }
+    if ((uint16_t)id_word == 0xFFFFu ||
+        (uint16_t)id_word != device->vendor_id ||
+        (uint16_t)(id_word >> 16) != device->device_id) {
+        rc = PROS_PCI_ENODEV;
+        goto out;
+    }
+
+    if (pci_config_read32_raw(device->bus, device->slot, device->function,
+                              0x0Cu, &header_word) != PROS_PCI_OK) {
+        rc = PROS_PCI_EIO;
+        goto out;
+    }
+    header_type = (uint8_t)((header_word >> 16) & 0x7Fu);
+    if (header_type > 1u) {
+        rc = PROS_PCI_EUNSUPPORTED;
+        goto out;
+    }
+    if (header_type == 1u && bar_index >= 2u) {
+        rc = PROS_PCI_EINVAL;
+        goto out;
+    }
+
+    offset = (uint8_t)(0x10u + bar_index * 4u);
+    if (bar_index != 0u) {
+        uint32_t previous_low = 0u;
+        if (pci_config_read32_raw(device->bus, device->slot,
+                device->function, (uint8_t)(offset - 4u),
+                &previous_low) != PROS_PCI_OK) {
+            rc = PROS_PCI_EIO;
+            goto out;
+        }
+        if ((previous_low & 1u) == 0u &&
+            ((previous_low >> 1) & 3u) == 2u) {
+            rc = PROS_PCI_EINVAL;
+            goto out;
+        }
+    }
+
+    if (pci_config_read32_raw(device->bus, device->slot, device->function,
+                              offset, &low) != PROS_PCI_OK) {
+        rc = PROS_PCI_EIO;
+        goto out;
+    }
+    if (low == 0u || low == 0xFFFFFFFFu) {
+        rc = PROS_PCI_ENOSPC;
+        goto out;
+    }
+
+    result.bus = device->bus;
+    result.slot = device->slot;
+    result.function = device->function;
+    result.vendor_id = device->vendor_id;
+    result.device_id = device->device_id;
+    result.bar_index = bar_index;
+
+    if ((low & 1u) != 0u) {
+        result.is_io = 1u;
+        result.base = (uint64_t)(low & ~3u);
+    } else {
+        uint32_t type = (low >> 1) & 3u;
+        result.prefetchable = (uint8_t)((low >> 3) & 1u);
+        if (type == 0u) {
+            result.base = (uint64_t)(low & ~0xFu);
+        } else if (type == 2u) {
+            if (bar_index >= 5u) {
+                rc = PROS_PCI_EINVAL;
+                goto out;
+            }
+            if (pci_config_read32_raw(device->bus, device->slot,
+                    device->function, (uint8_t)(offset + 4u),
+                    &high) != PROS_PCI_OK) {
+                rc = PROS_PCI_EIO;
+                goto out;
+            }
+            result.is_64bit = 1u;
+            result.base = ((uint64_t)high << 32) |
+                          (uint64_t)(low & ~0xFu);
+        } else {
+            rc = PROS_PCI_EUNSUPPORTED;
+            goto out;
+        }
+    }
+
+    if (result.base == 0u) {
+        rc = PROS_PCI_ENOSPC;
+        goto out;
+    }
+    if (pci_config_read32_raw(device->bus, device->slot, device->function,
+                              0x04u, &command_word) != PROS_PCI_OK) {
+        rc = PROS_PCI_EIO;
+        goto out;
+    }
+    result.command = (uint16_t)command_word;
+    *assignment = result;
+    rc = PROS_PCI_OK;
+
+out:
+    pci_config_unlock(flags);
+    return rc;
+}
+
 struct pci_test_config {
     uint32_t registers[64];
     uint32_t bar_masks[6];
@@ -626,6 +763,7 @@ static int pci_test_quarantine_blocks_access(
     const struct pros_pci_device *device, struct pci_test_config *model)
 {
     struct pros_pci_bar bar = {0};
+    struct pros_pci_bar_assignment assignment = {0};
     struct pros_pci_mmio_bar mapped = {0};
     uint32_t ignored = 0u;
     uint32_t operations = model->operation_count;
@@ -639,6 +777,14 @@ static int pci_test_quarantine_blocks_access(
     if (pci_get_bar(device, 0u, &bar) != PROS_PCI_EQUARANTINED ||
         bar.base != 0u || bar.size != 0u || bar.is_io != 0u ||
         bar.is_64bit != 0u || bar.prefetchable != 0u)
+        return 0;
+
+    assignment.base = 0x12345000u;
+    assignment.command = 0x0007u;
+    if (pci_read_bar_assignment(device, 0u, &assignment) !=
+            PROS_PCI_EQUARANTINED ||
+        assignment.base != 0u || assignment.command != 0u ||
+        assignment.vendor_id != 0u || assignment.device_id != 0u)
         return 0;
 
     if (pci_config_read32(device->bus, device->slot, device->function,
@@ -678,6 +824,88 @@ static int pci_bar_transaction_selftest(void)
         uint64_t flags = pci_config_lock();
         pci_config_test_backend = &backend;
         pci_config_unlock(flags);
+    }
+
+    /* Read-only 32-bit assignment lookup: identity, header, BAR and command. */
+    {
+        struct pros_pci_bar_assignment assignment = {0};
+        pci_test_config_init(&model, 0u, 0u, 0u);
+        rc = pci_read_bar_assignment(&device, 0u, &assignment);
+        if (rc != PROS_PCI_OK || assignment.base != 0xFEBF0000u ||
+            assignment.command != 0xA5A7u ||
+            assignment.vendor_id != device.vendor_id ||
+            assignment.device_id != device.device_id ||
+            assignment.bus != device.bus || assignment.slot != device.slot ||
+            assignment.function != device.function || assignment.bar_index != 0u ||
+            assignment.is_io || assignment.is_64bit ||
+            !assignment.prefetchable || model.operation_count != 4u) {
+            result = -18;
+            goto out;
+        }
+        for (uint32_t i = 0u; i < model.operation_count; ++i) {
+            if (model.operation_write[i] != 0u) {
+                result = -19;
+                goto out;
+            }
+        }
+
+        /* Every failed read aborts and leaves no partial assignment visible. */
+        for (uint32_t fail = 1u; fail <= 4u; ++fail) {
+            pci_test_config_init(&model, 0u, fail, 0u);
+            assignment.base = 0x12345000u;
+            assignment.command = 0x0007u;
+            rc = pci_read_bar_assignment(&device, 0u, &assignment);
+            if (rc != PROS_PCI_EIO || assignment.base != 0u ||
+                assignment.command != 0u || model.operation_count != fail) {
+                result = -20;
+                goto out;
+            }
+            for (uint32_t i = 0u; i < model.operation_count; ++i) {
+                if (model.operation_write[i] != 0u) {
+                    result = -21;
+                    goto out;
+                }
+            }
+        }
+
+        /* Unassigned and reserved-type BARs fail closed without writes. */
+        pci_test_config_init(&model, 0u, 0u, 0u);
+        model.registers[4] = 0u;
+        if (pci_read_bar_assignment(&device, 0u, &assignment) !=
+                PROS_PCI_ENOSPC || model.operation_write[0] != 0u ||
+            model.operation_write[1] != 0u || model.operation_write[2] != 0u) {
+            result = -22;
+            goto out;
+        }
+        pci_test_config_init(&model, 0u, 0u, 0u);
+        model.registers[4] = 0xFEBF000Au; /* Reserved 32-bit memory type. */
+        if (pci_read_bar_assignment(&device, 0u, &assignment) !=
+                PROS_PCI_EUNSUPPORTED) {
+            result = -23;
+            goto out;
+        }
+        for (uint32_t i = 0u; i < model.operation_count; ++i) {
+            if (model.operation_write[i] != 0u) {
+                result = -24;
+                goto out;
+            }
+        }
+        /* I/O assignments are decoded as ports, never presented as MMIO. */
+        pci_test_config_init(&model, 0u, 0u, 0u);
+        model.registers[4] = 0x0000C001u;
+        if (pci_read_bar_assignment(&device, 0u, &assignment) !=
+                PROS_PCI_OK || !assignment.is_io ||
+            assignment.base != 0xC000u || assignment.is_64bit ||
+            assignment.prefetchable) {
+            result = -25;
+            goto out;
+        }
+        for (uint32_t i = 0u; i < model.operation_count; ++i) {
+            if (model.operation_write[i] != 0u) {
+                result = -26;
+                goto out;
+            }
+        }
     }
 
     /* Baseline 32-bit BAR transaction: 12 serialized config-space operations. */
@@ -765,6 +993,60 @@ static int pci_bar_transaction_selftest(void)
                                                      device.function) ||
                 !pci_test_quarantine_blocks_access(&device, &model)) {
                 result = -7;
+                goto out;
+            }
+        }
+    }
+
+    /* Read-only 64-bit assignment includes the upper address dword. */
+    {
+        struct pros_pci_bar_assignment assignment = {0};
+        pci_config_clear_quarantine_for_test(device.bus, device.slot,
+                                              device.function);
+        pci_test_config_init(&model, 1u, 0u, 0u);
+        rc = pci_read_bar_assignment(&device, 0u, &assignment);
+        if (rc != PROS_PCI_OK || assignment.base != 0x1200000000ULL ||
+            assignment.command != 0xA5A7u || !assignment.is_64bit ||
+            assignment.is_io || !assignment.prefetchable ||
+            model.operation_count != 5u) {
+            result = -27;
+            goto out;
+        }
+        for (uint32_t i = 0u; i < model.operation_count; ++i) {
+            if (model.operation_write[i] != 0u) {
+                result = -28;
+                goto out;
+            }
+        }
+
+        for (uint32_t fail = 1u; fail <= 5u; ++fail) {
+            pci_test_config_init(&model, 1u, fail, 0u);
+            assignment.base = 0x12345000u;
+            assignment.command = 0x0007u;
+            rc = pci_read_bar_assignment(&device, 0u, &assignment);
+            if (rc != PROS_PCI_EIO || assignment.base != 0u ||
+                assignment.command != 0u || model.operation_count != fail) {
+                result = -29;
+                goto out;
+            }
+            for (uint32_t i = 0u; i < model.operation_count; ++i) {
+                if (model.operation_write[i] != 0u) {
+                    result = -30;
+                    goto out;
+                }
+            }
+        }
+
+        /* BAR1 is the upper half of BAR0 and cannot be queried independently. */
+        pci_test_config_init(&model, 1u, 0u, 0u);
+        if (pci_read_bar_assignment(&device, 1u, &assignment) !=
+                PROS_PCI_EINVAL) {
+            result = -31;
+            goto out;
+        }
+        for (uint32_t i = 0u; i < model.operation_count; ++i) {
+            if (model.operation_write[i] != 0u) {
+                result = -32;
                 goto out;
             }
         }
