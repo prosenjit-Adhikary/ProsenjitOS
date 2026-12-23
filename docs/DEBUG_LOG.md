@@ -2226,3 +2226,33 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Native BIOS QEMU was skipped by the changed-path policy; this is not a native BIOS pass. QEMU boot confirms controller/keyboard initialization, not injected key delivery.
 - Scope remains a kernel-internal keyboard foundation. A userspace input event interface, USB HID keyboard/pointer, pointer events, keymap/layout translation, and end-to-end desktop input delivery are not implemented.
 
+## 2026-12-01 — Boot-captured CPU feature snapshot (PR #691)
+
+- Repository audit found that boot/entry.asm already captures CPUID.01H:EDX and passes it to kernel_main for MAXPHYADDR/PAE validation. No kernel CPU feature helper or IA32_APIC_BASE read path existed.
+- Reused that exact captured value; did not add another CPUID instruction or duplicate boot-time feature capture.
+- Added a freestanding pure decoder for MSR (EDX bit 5), PAE (bit 6), and APIC (bit 9), plus host tests for independent bits, combined bits, zero bits, and null output.
+- Kernel boot now logs the three capability flags. Lack of APIC support does not halt boot and does not alter PIC/PIT configuration.
+- This is CPU capability reporting only. No RDMSR/WRMSR, APIC MMIO, LAPIC/IOAPIC initialization, vector allocation, EOI, routing, or interrupt enablement was added.
+- Changed-path CI now selects native BIOS build/boot for the new shared CPU feature source/header; host test selection is separately covered.
+- The original unsynchronized branch had two CI-caught linker mistakes; both were corrected before its previous exact-head checks passed. This branch is now synchronized on the corrected #690 dependency head, so all checks must rerun on the new exact head.
+
+
+### PR #691 first CI correction
+
+- The first exact-head Build run passed the CPU feature decoder host test, all ACPI host tests, changed-path mapping, desktop/security-service checks, and timer/stack invariants.
+- Kernel link then exposed that cpu_features.o was compiled but missing from the final kernel link input list (undefined reference from kernel_main).
+- Added the object to the kernel link command. This is a real build integration fix; rerun exact-head Build, both QEMU boot paths, and Security before marking Stage A1 complete.
+
+
+### PR #691 second CI correction
+
+- The first linker correction was inserted into the boot_protocol.c compile invocation instead of the final ld command. CI correctly rejected the malformed invocation (unused linker input and missing object).
+- Corrected scripts/build.sh: compile boot_protocol.c independently, compile cpu_features.c independently, and include cpu_features.o exactly once in the final kernel ld input list.
+- Re-run exact-head Build and Security. Kernel/ISO/native BIOS tests remain unverified until the new run completes.
+
+
+### PR #691 dependency synchronization — 2026-12-23
+
+- Rebuilt this feature branch on corrected PR #690 head `aa9120d32ffec713619f7673e658c5a453163c90`, retaining the CPU feature implementation and CI coverage while preserving the #689 native-BIOS and ProsenjitFS diagnostic selection rules.
+- Refreshed the APIC design documentation against the synchronized #689 candidate; no privileged MSR access or APIC hardware operation is introduced by this feature slice.
+- Exact-head Build/Boot and Security Architecture must be rerun after this synchronization; earlier run IDs are historical evidence only.

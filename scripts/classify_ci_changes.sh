@@ -45,6 +45,23 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # CPU feature discovery reuses the boot-captured CPUID snapshot and is
+  # shared by native BIOS and Multiboot2 kernel boots.
+  case "$path" in
+    kernel/cpu_features.c|kernel/include/cpu_features.h)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      ;;
+    tests/cpu_features_test.c)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      ;;
+  esac
+
   # Changing the selector or any workflow can invalidate the test-selection
   # policy itself. Fail safe: run every implemented gate and test the selector.
   case "$path" in
