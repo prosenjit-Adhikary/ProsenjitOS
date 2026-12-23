@@ -165,6 +165,13 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   esac
 done < "$changed_paths_file"
 
+# The ProsenjitFS block-init call/return diagnostic is part of every kernel
+# boot integration run. Limiting it to a small set of changed paths caused
+# unrelated kernel changes to silently skip this native-filesystem boundary.
+if [[ "$iso_boot" == true || "$native_boot" == true ]]; then
+  fs_diag=true
+fi
+
 if [[ "$full_matrix" == true ]]; then
   kernel_build=true
   desktop_tests=true
