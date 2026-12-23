@@ -55,7 +55,7 @@ Important #790 findings:
 - `user_segment_state.h` only stores and validates FS/GS values. It does not execute RDMSR/WRMSR/SWAPGS or restore segment bases on context switch.
 - Consequently, the mandatory GS_BASE/KERNEL_GS_BASE ownership, SWAPGS entry/exit, FS/GS context restore, syscall/timer/exception/NMI integration, two live CPL3 threads, and timer-driven QEMU preemption gates remain **not implemented**, despite the presence of policy headers and host tests in #790.
 
-The current follow-on work ports only independently auditable primitives first: ticket lock + IRQ-state contracts, a validated CPU-local registry, and pure kernel/user IRETQ frame validation. It does not claim to complete AP startup, scheduler SMP safety, or segment-base switching. The 14 overlapping paths remain subject to explicit source reconciliation before those larger components are integrated.
+The current follow-on work ports only independently auditable primitives first: ticket lock + IRQ-state contracts, a validated CPU-local registry, bounded per-CPU GDT/TSS descriptor preparation, and pure kernel/user IRETQ frame validation. The GDT/TSS code prepares memory-resident descriptors only; it does not execute LGDT/LTR, install per-CPU GS_BASE, or publish APs online. This work does not claim to complete AP startup, scheduler SMP safety, or segment-base switching. The 14 overlapping paths remain subject to explicit source reconciliation before those larger components are integrated.
 
 ## Required unified design
 
