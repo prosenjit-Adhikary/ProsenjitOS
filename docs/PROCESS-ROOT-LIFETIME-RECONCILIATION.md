@@ -98,3 +98,37 @@ This audit is not an implementation or runtime PASS. Keep PR #790 and #794 Draft
 - Host tests cover base-range validation, independent thread state, MSR save/restore, invalid-switch rollback, kernel-thread clearing, and paranoid SWAPGS policy. QEMU also runs a real privileged-MSR switch sequence across two synthetic process-thread records and verifies both FS/GS pairs plus kernel-context restoration. This is not two live CPL3 threads. QEMU boot gates require BSP GS initialization, SWAPGS/vector-2 self-test, the real MSR switch self-test, and successful CPL3 syscall FS/GS validation.
 
 This is a BSP transition slice, not complete SMP. AP startup and per-AP GS/GDT/TSS activation, scheduler run-queue/registry locking, two simultaneously live CPL3 threads, timer-driven CPL3 preemption, hardware NMI injection, remote TLB shootdown/acknowledgement, and safe deferred reclamation remain release gates.
+
+
+## Exact-head status refresh — 2026-12-23
+
+This section supersedes earlier status snapshots in this document. The canonical integration branch is PR #814, current head `40992c6fbbc4ec14d30f5b86bdc42d4a03bb8195`.
+
+### Verified on the current native-root integration head
+
+- Build/Boot [run 51251555708](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51251555708): **PASS**.
+- Security Architecture [run 51251555747](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51251555747): **PASS**.
+- Native BIOS QEMU emitted `native ProsenjitFS root mounted and globally published; snapshot lookup passed`.
+- ISO and Native BIOS QEMU both emitted the SWAPGS/vector-2 paranoid-entry, hardware FS/GS thread-switch, CPL3 syscall SWAPGS/FS/GS, and two-live-CPL3-thread timer-preemption markers. The timer test recorded two preemptions and nonzero peer progress.
+- The CPL3 result is a single-BSP acceptance test. It does not validate AP scheduling, cross-CPU run-queue ownership, or multi-vCPU preemption.
+
+### Current process/SMP branch reconciliation
+
+- PR #790 remains Draft/Open at head `e8f695c792ab716be5346b7ae399214bda1dce37`, based on PR #789 head `a897883ba1d572de669b8fae650d0d746a621187`. Its exact-head Build/Boot [run 50970398534](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/50970398534) and Security Architecture [run 50970398509](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/50970398509) passed, but those results do not validate a merge with PR #814.
+- PR #790 provides ticket locks for process/thread registries and scheduler queues, thread/process reference ownership, per-address-space active CPU tracking, user-mapping pin counts, and an IPC waiter/channel reference protocol. Process/thread teardown remains BSP-only.
+- PR #790's address-space code rejects remote mutation while another CPU is active. It does not implement acknowledged remote TLB shootdown or deferred reclamation. AP startup remains a test foundation; production AP scheduling is not enabled.
+- PR #794 remains Draft/Open at head `4e8b862077462f4f5b2c1988858c6e7580ce6b60`, based on PR #830 head `d96fbe03875c3177109cad9e62fb0191e9b02cfa`. Its exact-head Build/Boot [run 50517197582](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/50517197582) and Security Architecture [run 50517197587](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/50517197587) passed on that separate branch.
+- PR #794's process-root implementation still uses a separate `process_lifetime_lock`, publishes a raw borrowed mount pointer, and does not implement the unified owned root-snapshot contract. Do not merge or cherry-pick it independently.
+- Compared with PR #814 head, #790 is diverged (1054 commits ahead, 20 behind; 98 changed paths) and #794 is diverged (474 ahead, 15 behind; 104 changed paths). Their changed-file sets overlap in 32 paths. The old 14-path overlap count above was measured against an earlier baseline and is superseded.
+
+### Required integration order
+
+1. Rebase/reconstruct the #790 lifetime primitives onto the current native-root chain by subsystem and function, not by whole-file replacement. Preserve the already-validated GS/SWAPGS, FS/GS, interrupt-frame, and two-thread timer behavior.
+2. Make the process registry/lifetime guard the sole authority for root attach, root snapshots, and final reap. Port #794's useful CPIO/ELF/one-shot-init mechanisms only after replacing its separate lock and raw borrowed mount API with owned tokens.
+3. Keep global native-root publication independent from process-root ownership until process attach/detach and teardown rollback are proven.
+4. Do not launch /init while the production trust store is empty. No private signing key is to be committed or invented; production key provisioning requires an owner-controlled public key/key ID and matching signed image.
+5. Implement acknowledged remote TLB shootdown, deferred page/stack reclamation, AP-online lifecycle, scheduler/IPC cross-CPU synchronization, and multi-vCPU acceptance before enabling AP scheduling.
+
+### Main-branch gate
+
+PR #814 is open and its current exact-head Build/Boot and Security checks pass. The active Protect main ruleset requires one approving review; no approval is recorded. Keep it unmerged until that independent approval exists.
