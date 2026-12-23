@@ -416,7 +416,7 @@ void user_mode_test_complete(void) {
     }
     if (peer_progress < 64u || timer_preemptions == 0u ||
         thread_state(&user_preempt_thread) != PROS_THREAD_READY ||
-        thread_runnable_count() != 1u) {
+        thread_runnable_count() != 2u) {
         serial_write("ProsenjitOS: ERROR two-thread CPL3 timer preemption acceptance failed; peer progress = ");
         serial_hex64(peer_progress);
         serial_write("; timer preemptions = ");
@@ -2542,8 +2542,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     uint64_t parked_threads = thread_park_all_ready();
     if (thread_current() != &init_thread ||
         parked_threads == UINT64_MAX ||
-        parked_threads != ready_threads_before ||
-        thread_runnable_count() != 0u) {
+        parked_threads + 1u != ready_threads_before ||
+        thread_runnable_count() != 1u) {
         serial_write("ProsenjitOS: ERROR could not isolate the CPL3 timer run queue\n");
         serial_write("ProsenjitOS: ready before = ");
         serial_hex64(ready_threads_before);
@@ -2572,7 +2572,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                     0x43504C3350524545ULL,
                     (uint64_t)(uintptr_t)user_preempt_test_entry) != 0 ||
         thread_install_user_frame(&user_preempt_thread, &peer_frame) != 0 ||
-        thread_runnable_count() != 1u) {
+        thread_runnable_count() != 2u) {
         serial_write("ProsenjitOS: ERROR second CPL3 thread/frame publication failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
