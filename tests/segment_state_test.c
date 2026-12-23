@@ -157,6 +157,9 @@ int main(void)
     pros_segment_state_test_set_msr(PROS_MSR_IA32_GS_BASE, cpu.self);
     failures += expect(pros_segment_state_paranoid_needs_swapgs() == 0,
                        "paranoid entry does not swap from kernel CPU-local GS");
+    pros_segment_state_test_set_msr(PROS_MSR_IA32_GS_BASE, 0x2000u);
+    failures += expect(pros_segment_state_paranoid_needs_swapgs() == -1,
+                       "reject a GS base in the unmapped supervisor guard range");
     failures += expect(pros_segment_state_selftest(&cpu) ==
                        PROS_SEGMENT_STATE_ENOTSUP,
                        "privileged SWAPGS test is not run in host mode");
