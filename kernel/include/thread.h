@@ -96,6 +96,8 @@ int thread_enqueue(struct pros_thread *thread);
 /* Install and queue a validated first-run CPL3 IRETQ frame during BSP boot. */
 int thread_install_user_frame(struct pros_thread *thread,
                               const struct pros_interrupt_frame *frame);
+/* Park a non-current READY thread during single-BSP boot-test setup. */
+int thread_park_ready(struct pros_thread *thread);
 struct pros_thread *thread_dequeue(void);
 struct pros_thread *thread_current(void);
 int thread_schedule(void);
