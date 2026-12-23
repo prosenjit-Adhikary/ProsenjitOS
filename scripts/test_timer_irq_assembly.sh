@@ -174,19 +174,27 @@ for invariant in \
 done
 
 # The syscall stub's frame starts at saved RAX: RIP is +120 and CS is +128.
-syscall_cs_test="$(grep -nF 'test qword [rbx + 128], 3' <<<"$syscall_isr" | cut -d: -f1)"
+syscall_entry_cs_test="$(grep -nF 'test qword [rbx + 128], 3' <<<"$syscall_isr" | head -n1 | cut -d: -f1)"
+syscall_entry_swapgs="$(grep -nF 'swapgs' <<<"$syscall_isr" | head -n1 | cut -d: -f1)"
+syscall_dispatch="$(grep -nF 'call syscall_dispatch' <<<"$syscall_isr" | cut -d: -f1)"
 syscall_kernel_kind="$(grep -nF 'mov esi, 1' <<<"$syscall_isr" | cut -d: -f1)"
+syscall_frame_kind_test="$(grep -nF 'test qword [rbx + 128], 3' <<<"$syscall_isr" | tail -n1 | cut -d: -f1)"
 syscall_user_kind="$(grep -nF 'mov esi, 2' <<<"$syscall_isr" | cut -d: -f1)"
 syscall_schedule="$(grep -nF 'call thread_schedule_interrupt' <<<"$syscall_isr" | cut -d: -f1)"
-[[ -n "$syscall_cs_test" && -n "$syscall_kernel_kind" && \
-   -n "$syscall_user_kind" && -n "$syscall_schedule" ]] || {
-    echo "syscall frame-kind dispatch is incomplete" >&2
+[[ -n "$syscall_entry_cs_test" && -n "$syscall_entry_swapgs" && \
+   -n "$syscall_dispatch" && -n "$syscall_kernel_kind" && \
+   -n "$syscall_frame_kind_test" && -n "$syscall_user_kind" && \
+   -n "$syscall_schedule" ]] || {
+    echo "syscall SWAPGS/frame-kind dispatch is incomplete" >&2
     exit 1
 }
-(( syscall_kernel_kind < syscall_cs_test &&
-   syscall_cs_test < syscall_user_kind &&
+(( syscall_entry_cs_test < syscall_entry_swapgs &&
+   syscall_entry_swapgs < syscall_dispatch &&
+   syscall_dispatch < syscall_kernel_kind &&
+   syscall_kernel_kind < syscall_frame_kind_test &&
+   syscall_frame_kind_test < syscall_user_kind &&
    syscall_user_kind < syscall_schedule )) || {
-    echo "syscall frame-kind tag is not derived from saved CS before scheduler handoff" >&2
+    echo "syscall SWAPGS/frame-kind tags are not derived from saved CS before dispatch/scheduler handoff" >&2
     exit 1
 }
 
