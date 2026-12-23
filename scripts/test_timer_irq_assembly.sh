@@ -213,6 +213,18 @@ grep -Fq 'thread_install_user_frame(&user_preempt_thread, &peer_frame)' "$KERNEL
     echo "kernel does not install and queue the second CPL3 user frame" >&2
     exit 1
 }
+grep -Fq 'int thread_install_user_frame' "$THREAD_C" || {
+    echo "scheduler does not expose the validated first-run CPL3 frame installer" >&2
+    exit 1
+}
+grep -Fq 'thread_interrupt_frame_valid(&next_frame' "$THREAD_C" || {
+    echo "first-run CPL3 frame installer bypasses the scheduler frame validator" >&2
+    exit 1
+}
+grep -Fq 'thread_enqueue(thread)' "$THREAD_C" || {
+    echo "first-run CPL3 frame installer does not publish the thread on the run queue" >&2
+    exit 1
+}
 grep -Fq 'peer_progress < 64u || timer_preemptions == 0u' "$KERNEL_C" || {
     echo "kernel completion does not require peer progress and real timer preemption" >&2
     exit 1
