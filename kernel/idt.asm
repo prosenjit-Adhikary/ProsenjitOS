@@ -167,8 +167,8 @@ isr32:
     mov rsp, rbx
     test r12d, r12d
     jz .timer_no_switch
-    ; CPL3 timer preemption remains explicitly gated off until user-thread
-    ; launch and full user-frame scheduling tests are implemented.
+    ; CPL3 timer preemption remains gated off until two live user threads and
+    ; real timer-driven preemption acceptance tests pass.
     test qword [rbx + 144], 3
     jnz .timer_no_switch
     lea rdi, [rbx + 16]
