@@ -4,14 +4,13 @@
 #include "heap.h"
 #include "memory.h"
 #include "paging.h"
+#include "kernel_cpu.h"
 
 static struct pros_thread *runq_head;
 static struct pros_thread *runq_tail;
 static struct pros_thread *current_thread;
 static struct pros_thread *thread_registry;
 
-extern int cpu_set_kernel_stack(uint64_t stack_top);
-extern uint64_t cpu_get_kernel_stack(void);
 extern char stack_top[];
 
 #define PROS_THREAD_STACK_ARENA_BASE 0xFFFF800800000000ULL
@@ -83,16 +82,29 @@ static int thread_kernel_stack_valid(const struct pros_thread *thread) {
                          (uint64_t)slot * PROS_THREAD_STACK_SLOT_PAGES *
                          PROSENJIT_PAGE_SIZE;
     uint64_t expected_base = slot_base + PROSENJIT_PAGE_SIZE;
+    uint64_t lower_guard_flags = 0u;
+    uint64_t upper_guard_flags = 0u;
     if ((uint64_t)(uintptr_t)thread->kernel_stack_base != expected_base ||
         paging_translate(slot_base) != 0u ||
-        paging_translate(slot_base + 5u * PROSENJIT_PAGE_SIZE) != 0u)
+        paging_translate(slot_base + 5u * PROSENJIT_PAGE_SIZE) != 0u ||
+        paging_query_page(slot_base, &lower_guard_flags) == 0 ||
+        paging_query_page(slot_base + 5u * PROSENJIT_PAGE_SIZE,
+                          &upper_guard_flags) == 0)
         return 0;
 
     for (uint32_t i = 0; i < PROS_THREAD_STACK_PAGE_COUNT; ++i) {
         uint64_t va = expected_base + (uint64_t)i * PROSENJIT_PAGE_SIZE;
+        uint64_t flags = 0u;
         if (!thread->kernel_stack_pages[i] ||
             paging_translate(va) != thread->kernel_stack_pages[i] ||
-            !physical_page_is_allocated(thread->kernel_stack_pages[i]))
+            !physical_page_is_allocated(thread->kernel_stack_pages[i]) ||
+            paging_query_page(va, &flags) != 0 ||
+            (flags & (PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE |
+                      PROSENJIT_PAGE_NX)) !=
+                (PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE |
+                 PROSENJIT_PAGE_NX) ||
+            (flags & (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITE_THROUGH |
+                      PROSENJIT_PAGE_CACHE_DISABLE)) != 0u)
             return 0;
     }
     return 1;
@@ -122,8 +134,12 @@ static int thread_kernel_stack_release(struct pros_thread *thread) {
  * the timer IRQ remains on its current interrupt-entry path.
  */
 static int thread_activate_kernel_stack(const struct pros_thread *thread) {
-    if (!thread || !thread->kernel_stack_base ||
-        thread->kernel_stack_size < PROS_THREAD_KERNEL_STACK_SIZE)
+    /*
+     * Revalidate allocator ownership, both unmapped guard pages, every
+     * backing physical page, and the complete stack mapping immediately
+     * before publishing its top as the privilege-transition RSP0.
+     */
+    if (!thread_kernel_stack_valid(thread))
         return -1;
 
     uint64_t base = (uint64_t)(uintptr_t)thread->kernel_stack_base;
@@ -135,14 +151,14 @@ static int thread_activate_kernel_stack(const struct pros_thread *thread) {
         top < 0xFFFF800000000000ULL)
         return -1;
 
-    return cpu_set_kernel_stack(top);
+    return kernel_cpu_set_kernel_stack(top);
 }
 
 static int thread_activate_bootstrap_stack(void) {
     uint64_t top = (uint64_t)(uintptr_t)stack_top;
     if (!top || (top & 0xFULL) != 0)
         return -1;
-    return cpu_set_kernel_stack(top);
+    return kernel_cpu_set_kernel_stack(top);
 }
 
 static void thread_restore_kernel_stack(const struct pros_thread *thread) {
@@ -403,7 +419,7 @@ int thread_reap_process(struct pros_process *process) {
     if (!thread_process_reapable(process)) return -1;
     uint64_t rsp;
     __asm__ volatile ("mov %%rsp, %0" : "=r"(rsp));
-    uint64_t active_tss_stack = cpu_get_kernel_stack();
+    uint64_t active_tss_stack = kernel_cpu_get_kernel_stack();
 
     /* Preflight every matching record before changing the registry. */
     for (struct pros_thread *thread = thread_registry; thread;
@@ -457,7 +473,7 @@ int thread_reap_kernel(struct pros_thread *thread) {
     if (stack_base > UINT64_MAX - thread->kernel_stack_size)
         return -1;
     uint64_t stack_top = stack_base + thread->kernel_stack_size;
-    if (cpu_get_kernel_stack() == stack_top ||
+    if (kernel_cpu_get_kernel_stack() == stack_top ||
         (rsp >= stack_base && rsp < stack_top))
         return -1;
 
@@ -979,7 +995,7 @@ int thread_kernel_selftest(void) {
     if (process_current() != saved_process) return -6;
 
     probe.state = PROS_THREAD_DEAD;
-    if (cpu_get_kernel_stack() ==
+    if (kernel_cpu_get_kernel_stack() ==
         (uint64_t)(uintptr_t)probe.kernel_stack_base + probe.kernel_stack_size)
         return -7;
     if (thread_reap_kernel(&probe) != 0 ||

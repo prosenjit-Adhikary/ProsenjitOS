@@ -45,10 +45,10 @@ run_case cpu-feature-runtime kernel/cpu_features.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true
 
 run_case apic-runtime kernel/apic.c \
-  kernel_build true iso_build true iso_boot true native_build true native_boot true
+  kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true
 
 run_case apic-hardware-runtime kernel/apic_hw.c \
-  kernel_build true iso_build true iso_boot true native_build true native_boot true
+  kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true
 
 run_case apic-idt-runtime kernel/idt.asm \
   kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true
@@ -60,25 +60,25 @@ run_case apic-firmware-ram-header kernel/include/paging.h \
   kernel_build true iso_build true iso_boot true native_build true native_boot true
 
 run_case apic-pic-handoff kernel/pic.c \
-  kernel_build true iso_build true iso_boot true native_build true native_boot true
+  kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true
 
 run_case apic-pic-header kernel/include/pic.h \
-  kernel_build true iso_build true iso_boot true native_build true native_boot true
+  kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true
 
 run_case madt-runtime kernel/acpi_madt.c \
-  kernel_build true iso_build true iso_boot true native_build true native_boot true
+  kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true
 
 run_case cpu-feature-host-test tests/cpu_features_test.c \
   kernel_build true iso_build true iso_boot true native_build false native_boot false
 
 run_case acpi-madt-host-test tests/acpi_madt_test.c \
-  kernel_build true iso_build true iso_boot true native_build false native_boot false
+  kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true
 
 run_case acpi-root-host-test tests/acpi_root_test.c \
-  kernel_build true iso_build true iso_boot true native_build false native_boot false
+  kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true
 
 run_case acpi-multiboot2-rsdp-test tests/acpi_boot_test.c \
-  kernel_build true iso_build true iso_boot true native_build false native_boot false
+  kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true
 
 run_case linker-layout kernel/linker.ld \
   kernel_build true iso_build true iso_boot true native_build true native_boot true
@@ -115,5 +115,9 @@ run_case qemu-timeout-policy scripts/test_qemu_boot_timeout.sh \
 
 run_case workflow-change .github/workflows/build.yml \
   ci_mapping_tests true qemu_policy_tests true kernel_build true desktop_tests true security_service_tests true timer_tests true fs_diag true iso_build true iso_boot true native_build true native_boot true
+
+
+run_case apic-audit-doc docs/MADT-APIC-SMP-BASELINE-AUDIT.md \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true
 
 echo "ProsenjitOS CI changed-path dependency mapping tests passed."

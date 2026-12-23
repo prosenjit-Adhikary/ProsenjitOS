@@ -1,0 +1,69 @@
+#ifndef PROSENJIT_CPU_LOCAL_H
+#define PROSENJIT_CPU_LOCAL_H
+
+#include <stdint.h>
+#include "cpu_topology.h"
+
+#define PROS_CPU_LOCAL_OK 0
+#define PROS_CPU_LOCAL_EINVAL -1
+#define PROS_CPU_LOCAL_EFORMAT -2
+#define PROS_CPU_LOCAL_EDUPLICATE -3
+
+/*
+ * Cache-line-aligned CPU-local storage.
+ *
+ * The registry is initialized on the BSP before any AP can be started.
+ * AP records remain offline until a later startup path has installed that
+ * processor's private descriptor tables and stacks. No GS-base MSR is touched
+ * by this module; publishing a CPU-local pointer is a separate privileged step.
+ */
+struct pros_cpu_arch_state;
+
+struct pros_cpu_local {
+    uint32_t logical_id;
+    uint32_t apic_id;
+    uint32_t processor_uid;
+    uint32_t topology_index;
+    uint32_t is_bsp;
+    volatile uint32_t online;
+    uint32_t reserved0;
+    uint64_t self;
+    uint64_t kernel_stack_top;
+    uint64_t ist1_stack_top;
+    uint64_t ist2_stack_top;
+    uint64_t ist3_stack_top;
+    uint64_t gdt_base;
+    uint16_t gdt_limit;
+    uint16_t tss_selector;
+    uint32_t reserved1;
+    uint64_t idt_base;
+    uint16_t idt_limit;
+    uint16_t reserved2;
+    uint32_t reserved3;
+    uint64_t current_thread;
+    /* Prepared private GDT/TSS storage; zero until architecture preparation. */
+    uint64_t arch_state;
+} __attribute__((aligned(64)));
+
+struct pros_cpu_local_registry {
+    uint32_t count;
+    uint32_t bsp_index;
+    struct pros_cpu_local cpus[PROS_CPU_TOPOLOGY_MAX_CPUS];
+};
+
+int pros_cpu_local_init(struct pros_cpu_local_registry *registry,
+                        const struct pros_cpu_topology *topology);
+int pros_cpu_local_validate(const struct pros_cpu_local_registry *registry);
+int pros_cpu_local_find_apic_id(
+    const struct pros_cpu_local_registry *registry,
+    uint32_t apic_id, uint32_t *logical_id);
+/* Resolve the executing CPU from an xAPIC ID-register snapshot. */
+int pros_cpu_local_current_xapic(
+    struct pros_cpu_local_registry *registry,
+    uint32_t id_register, struct pros_cpu_local **cpu_out);
+struct pros_cpu_local *pros_cpu_local_by_id(
+    struct pros_cpu_local_registry *registry, uint32_t logical_id);
+const struct pros_cpu_local *pros_cpu_local_by_id_const(
+    const struct pros_cpu_local_registry *registry, uint32_t logical_id);
+
+#endif

@@ -4,6 +4,7 @@
 #include "prosenjit.h"
 #include "process.h"
 #include "thread.h"
+#include "kernel_cpu.h"
 #include "intent.h"
 #include "ipc.h"
 #include "usercopy.h"
@@ -50,7 +51,6 @@ static int syscall_rights_valid(uint64_t rights) {
 }
 
 extern void user_mode_exit_trampoline(void);
-extern uint64_t cpu_get_kernel_stack(void);
 
 static int syscall_entry_stack_verified;
 
@@ -74,7 +74,7 @@ static int syscall_validate_entry_stack(const volatile uint64_t *cpu_frame) {
     if (base > UINT64_MAX - thread->kernel_stack_size)
         return -1;
     uint64_t top = base + thread->kernel_stack_size;
-    if (rsp < base || rsp >= top || cpu_get_kernel_stack() != top)
+    if (rsp < base || rsp >= top || kernel_cpu_get_kernel_stack() != top)
         return -1;
 
     /* CPL3 -> CPL0 entry must provide the complete hardware IRET tail. */

@@ -21,7 +21,7 @@ frame_arg="$(line_of 'lea rdi, [rbx + 16]')"
 dispatch="$(line_of 'call timer_dispatch')"
 preempt="$(line_of 'call timer_should_preempt')"
 save_decision="$(line_of 'mov r12d, eax')"
-eoi="$(line_of 'call pic_eoi_master')"
+eoi="$(line_of 'call kernel_timer_irq_eoi')"
 schedule="$(line_of 'call thread_schedule_interrupt')"
 frame_kind="$(line_of 'mov esi, 1')"
 user_cpl="$(line_of 'test qword [rbx + 144], 3')"
@@ -34,7 +34,7 @@ compare="$(line_of 'cmp rax, rdx')"
     exit 1
 }
 
-syscall_isr="$(sed -n '/^isr128:/,/^isr32:/p' "$ASM")"
+syscall_isr="$(sed -n '/^isr128:/,/^; Dedicated fixed-vector LAPIC timer entry/p' "$ASM")"
 grep -Fq 'test qword [rbx + 128], 3' <<<"$syscall_isr" || {
     echo "syscall entry does not derive frame kind from saved CS" >&2
     exit 1
@@ -44,12 +44,16 @@ grep -Fq 'call thread_schedule_interrupt' <<<"$syscall_isr" || {
     exit 1
 }
 no_switch="$(line_of '.timer_no_switch:')"
-skip_words="$(line_of 'add rsp, 24')"
+skip_words="$(line_of 'add rsp, 16')"
 restore_switched="$(line_of '.timer_restore_switched:')"
 
 (( saved_stack < frame_arg && frame_arg < dispatch && dispatch < preempt ))
 (( preempt < save_decision && save_decision < eoi && eoi < schedule ))
 (( schedule < compare && compare < no_switch && no_switch < skip_words && skip_words < restore_switched ))
+[[ "$(grep -Fc 'add rsp, 16' <<<"$isr")" -eq 1 ]] || {
+    echo "timer no-switch path must skip exactly vector/error (16 bytes)" >&2
+    exit 1
+}
 
 alignment_count="$(grep -Fc 'and rsp, -16' <<<"$isr")"
 [[ "$alignment_count" -eq 4 ]] || {
@@ -84,12 +88,12 @@ assert_aligned_call_and_restore() {
 
 assert_aligned_call_and_restore timer_dispatch
 assert_aligned_call_and_restore timer_should_preempt
-assert_aligned_call_and_restore pic_eoi_master
+assert_aligned_call_and_restore kernel_timer_irq_eoi
 assert_aligned_call_and_restore thread_schedule_interrupt
 
-eoi_count="$(grep -Fc 'call pic_eoi_master' <<<"$isr")"
+eoi_count="$(grep -Fc 'call kernel_timer_irq_eoi' <<<"$isr")"
 [[ "$eoi_count" -eq 1 ]] || {
-    echo "expected exactly one early master-PIC EOI in ISR32; found $eoi_count" >&2
+    echo "expected exactly one PIC/LAPIC ExtINT EOI dispatcher call in ISR32; found $eoi_count" >&2
     exit 1
 }
 
@@ -124,6 +128,37 @@ grep -Fq 'iretq' <<<"$switched_block" || {
 }
 
 echo "ProsenjitOS: timer IRQ assembly source invariants passed"
+
+# The dedicated LAPIC timer vector uses the same compact scheduler frame ABI,
+# but delegates exactly one LAPIC EOI to apic_interrupt_dispatch.
+lapic_isr="$(sed -n '/^isr_apic_timer:/,/^isr32:/p' "$ASM")"
+[[ -n "$lapic_isr" ]] || {
+    echo "dedicated LAPIC timer ISR block not found" >&2
+    exit 1
+}
+for invariant in \
+    'push qword 0x40' \
+    'call apic_interrupt_dispatch' \
+    'call timer_should_preempt' \
+    'test qword [rbx + 144], 3' \
+    'lea rdi, [rbx + 16]' \
+    'call thread_schedule_interrupt' \
+    'add rsp, 16' \
+    '.lapic_timer_restore_switched:' \
+    'iretq'; do
+    grep -Fq "$invariant" <<<"$lapic_isr" || {
+        echo "missing LAPIC timer ISR invariant: $invariant" >&2
+        exit 1
+    }
+done
+[[ "$(grep -Fc 'call apic_interrupt_dispatch' <<<"$lapic_isr")" -eq 1 ]]
+[[ "$(grep -Fc 'call thread_schedule_interrupt' <<<"$lapic_isr")" -eq 1 ]]
+[[ "$(grep -Fc 'add rsp, 16' <<<"$lapic_isr")" -eq 1 ]]
+grep -Fq 'dq isr_apic_timer' "$ASM" || {
+    echo "fixed LAPIC timer vector is not wired to its scheduler-aware entry" >&2
+    exit 1
+}
+echo "ProsenjitOS: LAPIC timer scheduler-entry source invariants passed"
 
 
 # Cross-check the C/assembly frame-kind ABI, not just the timer stub.
@@ -410,10 +445,11 @@ for invariant in \
     'kernel_apic_mask_vector(vector, owner)' \
     'apic_wait_vector_quiescent(vector)' \
     'route_quiescent' \
-    'apic_disable_global_delivery()' \
+    'apic_fallback_to_legacy_pic_pit(' \
     'apic_rtc_cmos_write(0x0Bu, old_register_b)' \
     'apic_rtc_cmos_write(0x0Au, old_register_a)' \
-    'apic_eoi_dispatch_count - eoi_count_before' \
+    'apic_lapic_timer_eoi_count - timer_eoi_count_before' \
+    'eoi_count_delta - timer_eoi_delta' \
     'boot_apic_rtc_handler_entries'; do
     grep -Fq "$invariant" <<<"$RTC_TEST" || {
         echo "RTC GSI rollback/EOI invariant missing: $invariant" >&2
@@ -452,4 +488,252 @@ for block in "$IOAPIC_MASK_ALL" "$IOAPIC_PROBE" "$IOAPIC_PROGRAM" "$IOAPIC_SET_M
     }
 done
 
-echo "ProsenjitOS: APIC ISR, spurious/EOI, guarded GSI route, and IOAPIC serialization contracts passed"
+
+# LAPIC timer programming must be masked-first, bounded, and readback checked.
+APIC_TIMER_CONFIGURE="$(sed -n '/^int pros_apic_lapic_timer_configure(/,/^int pros_apic_lapic_timer_set_mask/p' "$APIC_HW")"
+APIC_TIMER_UNMASK="$(sed -n '/^int pros_apic_lapic_timer_set_mask(/,/^int pros_apic_lapic_timer_stop/p' "$APIC_HW")"
+APIC_TIMER_STOP="$(sed -n '/^int pros_apic_lapic_timer_stop(/,/^uint32_t pros_apic_lapic_timer_current_count/p' "$APIC_HW")"
+for invariant in \
+    '!interrupts_disabled()' \
+    'initial_count == 0u' \
+    'divide_encoding > 7u' \
+    'pros_apic_encode_lapic_timer_lvt' \
+    'LAPIC_LVT_TIMER_MASK' \
+    'LAPIC_TIMER_DIVIDE_CONFIG' \
+    'LAPIC_TIMER_INITIAL_COUNT' \
+    'return PROS_APIC_EBUSY'; do
+    grep -Fq "$invariant" <<<"$APIC_TIMER_CONFIGURE" || {
+        echo "LAPIC timer masked-first/readback invariant missing: $invariant" >&2
+        exit 1
+    }
+done
+for invariant in \
+    '!interrupts_disabled()' \
+    'masked > 1u' \
+    'initial count' \
+    'readback'; do
+    if [[ "$invariant" == "initial count" ]]; then
+        grep -Fq 'LAPIC_TIMER_INITIAL_COUNT' <<<"$APIC_TIMER_UNMASK" || {
+            echo "LAPIC timer cannot reject unmask with zero initial count" >&2
+            exit 1
+        }
+    elif [[ "$invariant" == "readback" ]]; then
+        grep -Fq 'registers[LAPIC_LVT_TIMER / 4u]' <<<"$APIC_TIMER_UNMASK" || {
+            echo "LAPIC timer unmask does not verify LVT readback" >&2
+            exit 1
+        }
+    else
+        grep -Fq "$invariant" <<<"$APIC_TIMER_UNMASK" || {
+            echo "LAPIC timer unmask contract missing: $invariant" >&2
+            exit 1
+        }
+    fi
+done
+for invariant in \
+    '!interrupts_disabled()' \
+    'LAPIC_LVT_TIMER_MASK' \
+    'LAPIC_TIMER_INITIAL_COUNT' \
+    'return PROS_APIC_EBUSY'; do
+    grep -Fq "$invariant" <<<"$APIC_TIMER_STOP" || {
+        echo "LAPIC timer stop/fail-closed invariant missing: $invariant" >&2
+        exit 1
+    }
+done
+
+APIC_QUIESCENT_WAIT="$(sed -n '/^static int apic_wait_vector_quiescent(/,/^\/\*/p' "$KERNEL_C")"
+for invariant in \
+    'spin_budget' \
+    'sti; pause' \
+    'cli' \
+    'return !apic_vector_pending(vector)'; do
+    grep -Fq "$invariant" <<<"$APIC_QUIESCENT_WAIT" || {
+        echo "APIC vector teardown must have a bounded, IF-safe quiescence wait: $invariant" >&2
+        exit 1
+    }
+done
+
+APIC_TIMER_TEST="$(sed -n '/^static void apic_test_lapic_timer(/,/^void exception_dispatch/p' "$KERNEL_C")"
+[[ -n "$APIC_TIMER_TEST" ]] || {
+    echo "LAPIC timer QEMU integration test not found" >&2
+    exit 1
+}
+for invariant in \
+    'timer_frequency_hz()' \
+    'pros_apic_lapic_timer_configure' \
+    'pros_apic_lapic_timer_current_count' \
+    'pros_apic_calculate_lapic_timer_count' \
+    'reference_ticks' \
+    'sti; pause' \
+    'spin_budget' \
+    'pros_apic_lapic_timer_stop' \
+    'apic_wait_vector_quiescent' \
+    'kernel_apic_vector_release' \
+    'apic_fallback_to_legacy_pic_pit' \
+    'apic_eoi_dispatch_count - eoi_count_before' \
+    'diagnostic periodic interrupt/EOI test passed'; do
+    grep -Fq "$invariant" <<<"$APIC_TIMER_TEST" || {
+        echo "LAPIC timer calibration/delivery regression invariant missing: $invariant" >&2
+        exit 1
+    }
+done
+
+
+# LINT0 may carry the legacy PIC as ExtINT only when firmware did not reserve
+# that pin for an NMI on the bootstrap processor.
+LINT0_EXTINT="$(sed -n '/^int pros_apic_lapic_lint0_set_extint(/,$p' "$APIC_HW")"
+for invariant in \
+    '!interrupts_disabled()' \
+    'LAPIC_LVT_DELIVERY_EXTINT' \
+    'LAPIC_LVT_LINT0' \
+    'LAPIC_LVT_MASK' \
+    'return PROS_APIC_EBUSY'; do
+    grep -Fq "$invariant" <<<"$LINT0_EXTINT" || {
+        echo "LINT0 ExtINT fail-closed/readback invariant missing: $invariant" >&2
+        exit 1
+    }
+done
+BSP_NMI_SETUP="$(sed -n '/^static void apic_enable_bsp_lint_nmis(/,/^static void apic_enable_pic_extint_compat/p' "$KERNEL_C")"
+nmi_preflight="$(grep -nF 'pros_acpi_madt_has_lint_nmi(&boot_acpi_madt, bsp_uid, 0u)' <<<"$BSP_NMI_SETUP" | head -n1 | cut -d: -f1)"
+nmi_delivery="$(grep -nF 'pros_apic_lapic_send_nmi_self' <<<"$BSP_NMI_SETUP" | head -n1 | cut -d: -f1)"
+[[ -n "$nmi_preflight" && -n "$nmi_delivery" ]] && (( nmi_preflight < nmi_delivery )) || {
+    echo "BSP LINT0 NMI reservation must be checked before enabling any BSP NMI route" >&2
+    exit 1
+}
+grep -Fq 'BSP LINT0 NMI route deferred' <<<"$BSP_NMI_SETUP" || {
+    echo "BSP LINT0 NMI/PIT interlock deferral is missing" >&2
+    exit 1
+}
+PIC_EXTINT_COMPAT="$(sed -n '/^static void apic_enable_pic_extint_compat(/,/^static void native_storage_fail/p' "$KERNEL_C")"
+for invariant in \
+    'pros_acpi_madt_has_lint_nmi' \
+    'pros_apic_lapic_lint0_set_extint' \
+    'boot_lapic_lint0_extint_enabled' \
+    'BSP LINT0 reserved for NMI'; do
+    grep -Fq "$invariant" <<<"$PIC_EXTINT_COMPAT" || {
+        echo "MADT-guarded PIC ExtINT compatibility invariant missing: $invariant" >&2
+        exit 1
+    }
+done
+# LINT0 compatibility must not steal a firmware NMI route. A validated
+# PM timer permits APIC retention; otherwise the shared fail-safe helper
+# quiesces local delivery, verifies global disable, and restores PIC/PIT.
+for invariant in \
+    'boot_acpi_pm_timer_valid' \
+    'apic_fallback_to_legacy_pic_pit(' \
+    'FADT PM timer selected as independent LAPIC calibration reference'; do
+    grep -Fq "$invariant" <<<"$PIC_EXTINT_COMPAT" || {
+        echo "reserved-LINT0 routing policy missing: $invariant" >&2
+        exit 1
+    }
+done
+APIC_FALLBACK="$(sed -n '/^static void apic_fallback_to_legacy_pic_pit(/,/^static void apic_quiesce_boot_lapic/p' "$KERNEL_C")"
+for invariant in \
+    'pros_apic_lapic_disable_delivery(' \
+    'rc = apic_disable_global_delivery();' \
+    'if (rc != PROS_APIC_OK)' \
+    'pic_set_irq_mask(0u, 0u)' \
+    'boot_lapic_mmio = 0;' \
+    'boot_apic_lapic_timer_scheduler_active = 0u;'; do
+    grep -Fq "$invariant" <<<"$APIC_FALLBACK" || {
+        echo "APIC-to-PIC/PIT fail-safe invariant missing: $invariant" >&2
+        exit 1
+    }
+done
+fallback_disable="$(grep -nF 'pros_apic_lapic_disable_delivery(' <<<"$APIC_FALLBACK" | head -n1 | cut -d: -f1)"
+fallback_global="$(grep -nF 'rc = apic_disable_global_delivery();' <<<"$APIC_FALLBACK" | head -n1 | cut -d: -f1)"
+fallback_pointer="$(grep -nF 'boot_lapic_mmio = 0;' <<<"$APIC_FALLBACK" | head -n1 | cut -d: -f1)"
+fallback_restore="$(grep -nF 'popfq' <<<"$APIC_FALLBACK" | head -n1 | cut -d: -f1)"
+[[ -n "$fallback_disable" && -n "$fallback_global" && -n "$fallback_pointer" && -n "$fallback_restore" ]] && \
+    (( fallback_disable < fallback_global && fallback_global < fallback_pointer && fallback_pointer < fallback_restore )) || {
+    echo "legacy fallback must quiesce LAPIC, verify global disable, clear pointer, then restore IF" >&2
+    exit 1
+}
+TIMER_EOI="$(sed -n '/^void kernel_timer_irq_eoi(/,/^static uint64_t apic_local_irq_save/p' "$KERNEL_C")"
+for invariant in \
+    'pic_eoi_master();' \
+    'boot_lapic_lint0_extint_enabled' \
+    'pros_apic_lapic_eoi(boot_lapic_mmio)' \
+    'boot_pic_extint_lapic_eoi_count'; do
+    grep -Fq "$invariant" <<<"$TIMER_EOI" || {
+        echo "PIC/LAPIC dual-EOI ExtINT contract missing: $invariant" >&2
+        exit 1
+    }
+done
+
+
+# The calibrated diagnostic vector must hand off to the pre-registered fixed
+# scheduler vector. The PIT source is masked and verified before LAPIC unmask;
+# rollback stops the LAPIC source before restoring PIT IRQ0.
+SCHEDULER_HANDOFF="$(sed -n '/^static int apic_activate_lapic_scheduler_clock(/,/^static void apic_test_lapic_timer/p' "$KERNEL_C")"
+for invariant in \
+    'const uint8_t vector = PROS_APIC_VECTOR_LAPIC_TIMER;' \
+    'pic_set_irq_mask(0u, 1u)' \
+    'pic_get_irq_mask(0u, &verify_masked)' \
+    'pros_apic_lapic_timer_set_mask(boot_lapic_mmio, 0u)' \
+    'timer_irq_count() - irq_before' \
+    'apic_lapic_timer_eoi_count - timer_eoi_before' \
+    'pros_apic_lapic_timer_stop(boot_lapic_mmio)' \
+    'pic_set_irq_mask(0u, 0u)' \
+    'monotonic tick counter preserved'; do
+    grep -Fq "$invariant" <<<"$SCHEDULER_HANDOFF" || {
+        echo "LAPIC scheduler-clock handoff invariant missing: $invariant" >&2
+        exit 1
+    }
+done
+pit_mask_line="$(grep -nF 'pic_set_irq_mask(0u, 1u)' <<<"$SCHEDULER_HANDOFF" | head -n1 | cut -d: -f1)"
+lapic_unmask_line="$(grep -nF 'pros_apic_lapic_timer_set_mask(boot_lapic_mmio, 0u)' <<<"$SCHEDULER_HANDOFF" | head -n1 | cut -d: -f1)"
+stop_line="$(grep -nF 'pros_apic_lapic_timer_stop(boot_lapic_mmio)' <<<"$SCHEDULER_HANDOFF" | head -n1 | cut -d: -f1)"
+restore_pit_line="$(grep -nF 'pic_set_irq_mask(0u, 0u)' <<<"$SCHEDULER_HANDOFF" | head -n1 | cut -d: -f1)"
+[[ -n "$pit_mask_line" && -n "$lapic_unmask_line" && -n "$stop_line" && -n "$restore_pit_line" ]] && \
+    (( pit_mask_line < lapic_unmask_line && stop_line < restore_pit_line )) || {
+    echo "scheduler-clock handoff must be break-before-make and rollback stop-before-restore" >&2
+    exit 1
+}
+grep -Fq 'boot_apic_handlers[PROS_APIC_VECTOR_LAPIC_TIMER] = timer_dispatch;' "$KERNEL_C" || {
+    echo "fixed LAPIC scheduler vector is not connected to the monotonic timer dispatcher" >&2
+    exit 1
+}
+
+
+# Reserved BSP LINT0 may carry firmware NMI only after the independent PM
+# reference has calibrated and activated the fixed LAPIC scheduler clock.
+LINT0_COMPAT="$(sed -n '/^static void apic_enable_pic_extint_compat(/,/^static void native_storage_fail/p' "$KERNEL_C")"
+BSP_NMI_SETUP="$(sed -n '/^static void apic_enable_bsp_lint_nmis(/,/^static void apic_enable_pic_extint_compat/p' "$KERNEL_C")"
+LAPIC_TIMER_TEST="$(sed -n '/^static void apic_test_lapic_timer(/,/^\/\* Dedicated NMI callback/p' "$KERNEL_C")"
+for invariant in \
+    'boot_acpi_pm_timer_valid' \
+    'FADT PM timer selected as independent LAPIC calibration reference' \
+    'apic_fallback_to_legacy_pic_pit'; do
+    grep -Fq "$invariant" <<<"$LINT0_COMPAT" || {
+        echo "reserved-LINT0 compatibility invariant missing: $invariant" >&2
+        exit 1
+    }
+done
+for invariant in \
+    'acpi_pm_timer_read(&pm_start)' \
+    'acpi_pm_timer_delta(pm_start, pm_now)' \
+    'PROS_ACPI_PM_TIMER_HZ'; do
+    grep -Fq "$invariant" <<<"$LAPIC_TIMER_TEST" || {
+        echo "PM-timer LAPIC calibration invariant missing: $invariant" >&2
+        exit 1
+    }
+done
+grep -Fq 'boot_apic_lapic_timer_scheduler_active = 1u;' <<<"$SCHEDULER_HANDOFF" || {
+    echo "scheduler clock activation does not publish the verified active state" >&2
+    exit 1
+}
+grep -Fq '!boot_apic_lapic_timer_scheduler_active' <<<"$BSP_NMI_SETUP" || {
+    echo "BSP LINT0 NMI activation is not gated on verified scheduler clock" >&2
+    exit 1
+}
+compat_line="$(grep -nF 'apic_enable_pic_extint_compat();' "$KERNEL_C" | tail -n1 | cut -d: -f1)"
+timer_line="$(grep -nF 'apic_test_lapic_timer();' "$KERNEL_C" | tail -n1 | cut -d: -f1)"
+rtc_line="$(grep -nF 'apic_test_rtc_gsi_delivery();' "$KERNEL_C" | tail -n1 | cut -d: -f1)"
+nmi_line="$(grep -nF 'apic_enable_bsp_lint_nmis();' "$KERNEL_C" | tail -n1 | cut -d: -f1)"
+[[ -n "$compat_line" && -n "$timer_line" && -n "$rtc_line" && -n "$nmi_line" ]] && \
+    (( compat_line < timer_line && timer_line < rtc_line && rtc_line < nmi_line )) || {
+    echo "APIC boot order must establish scheduler clock and RTC route before enabling BSP LINT NMIs" >&2
+    exit 1
+}
+
+echo "ProsenjitOS: APIC ISR, scheduler timer handoff, spurious/EOI, guarded GSI route, and IOAPIC serialization contracts passed"

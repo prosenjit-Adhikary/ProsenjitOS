@@ -61,6 +61,28 @@ int main(void)
     CHECK(pros_apic_decode_base_msr(0x100000800ULL, 1u, 1u, 32u, &info) == PROS_APIC_ERANGE);
     CHECK(pros_apic_decode_base_msr(0xFEE00800ULL, 1u, 1u, 36u, 0) == PROS_APIC_EINVAL);
 
+    /* Global APIC disable/enable may change only IA32_APIC_BASE[11]. */
+    {
+        const uint64_t enabled = 0xFEE00900ULL;
+        const uint64_t disabled = 0xFEE00100ULL;
+        CHECK(pros_apic_validate_base_msr_write(enabled, disabled) == PROS_APIC_OK);
+        CHECK(pros_apic_validate_base_msr_write(disabled, enabled) == PROS_APIC_OK);
+        CHECK(pros_apic_validate_base_msr_write(enabled, enabled) == PROS_APIC_OK);
+        CHECK(pros_apic_validate_base_msr_write(enabled,
+              disabled ^ 0x1000ULL) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_validate_base_msr_write(enabled,
+              disabled ^ PROS_APIC_BASE_BSP) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_validate_base_msr_write(
+              enabled | PROS_APIC_BASE_X2APIC, disabled) == PROS_APIC_EUNSUPPORTED);
+        CHECK(pros_apic_validate_base_msr_write(enabled,
+              disabled | PROS_APIC_BASE_X2APIC) == PROS_APIC_EUNSUPPORTED);
+        CHECK(pros_apic_validate_base_msr_write(enabled | (1ULL << 7),
+              disabled) == PROS_APIC_EFORMAT);
+        CHECK(pros_apic_validate_base_msr_write(enabled,
+              disabled | (1ULL << 7)) == PROS_APIC_EFORMAT);
+        CHECK(pros_apic_validate_base_msr_write(0u, disabled) == PROS_APIC_EINVAL);
+    }
+
     memset(&madt, 0, sizeof(madt));
     madt.local_apic_address = 0xFEE00000ULL;
     madt.ioapic_count = 2u;
@@ -186,12 +208,26 @@ int main(void)
         CHECK(registry.slots[0x28u].owner == PROS_APIC_VECTOR_OWNER_RESERVED);
         CHECK(registry.slots[PROS_APIC_VECTOR_SYSCALL].owner ==
               PROS_APIC_VECTOR_OWNER_RESERVED);
+        CHECK(registry.slots[PROS_APIC_VECTOR_LAPIC_TIMER].owner ==
+              PROS_APIC_VECTOR_OWNER_LAPIC_TIMER);
+        CHECK(pros_apic_vector_register_handler(
+              &registry, PROS_APIC_VECTOR_LAPIC_TIMER,
+              PROS_APIC_VECTOR_OWNER_LAPIC_TIMER) == PROS_APIC_OK);
+        CHECK(pros_apic_vector_can_route(
+              &registry, PROS_APIC_VECTOR_LAPIC_TIMER,
+              PROS_APIC_VECTOR_OWNER_LAPIC_TIMER) == PROS_APIC_EBUSY);
+        CHECK(pros_apic_vector_activate(
+              &registry, PROS_APIC_VECTOR_LAPIC_TIMER,
+              PROS_APIC_VECTOR_OWNER_LAPIC_TIMER) == PROS_APIC_EBUSY);
+        CHECK(pros_apic_vector_release(
+              &registry, PROS_APIC_VECTOR_LAPIC_TIMER,
+              PROS_APIC_VECTOR_OWNER_LAPIC_TIMER) == PROS_APIC_EBUSY);
         CHECK(registry.slots[PROS_APIC_VECTOR_ERROR].owner ==
               PROS_APIC_VECTOR_OWNER_RESERVED);
         CHECK(registry.slots[PROS_APIC_VECTOR_SPURIOUS].owner ==
               PROS_APIC_VECTOR_OWNER_RESERVED);
         CHECK(pros_apic_vector_allocate(&registry, 1u, &vector) == PROS_APIC_OK);
-        CHECK(vector == PROS_APIC_VECTOR_FIRST_EXTERNAL);
+        CHECK(vector == (PROS_APIC_VECTOR_FIRST_EXTERNAL + 1u));
         CHECK(pros_apic_vector_can_route(&registry, vector, 1u) == PROS_APIC_EBUSY);
         CHECK(pros_apic_vector_activate(&registry, vector, 1u) == PROS_APIC_EBUSY);
         CHECK(pros_apic_vector_register_handler(&registry, vector, 2u) == PROS_APIC_EINVAL);
@@ -202,12 +238,93 @@ int main(void)
         CHECK(pros_apic_vector_deactivate(&registry, vector, 1u) == PROS_APIC_OK);
         CHECK(pros_apic_vector_release(&registry, vector, 1u) == PROS_APIC_OK);
         CHECK(pros_apic_vector_allocate(&registry, 2u, &vector) == PROS_APIC_OK);
-        CHECK(vector == PROS_APIC_VECTOR_FIRST_EXTERNAL);
+        CHECK(vector == (PROS_APIC_VECTOR_FIRST_EXTERNAL + 1u));
         CHECK(pros_apic_vector_register_handler(&registry,
               PROS_APIC_VECTOR_SYSCALL, 2u) == PROS_APIC_EINVAL);
         CHECK(pros_apic_vector_allocate(&registry, 0u, &vector) == PROS_APIC_EINVAL);
         CHECK(pros_apic_vector_allocate(&registry, 0xFFu, &vector) == PROS_APIC_EINVAL);
     }
-    puts("APIC base/topology validation tests passed.");
+
+    {
+        uint32_t lvt = 0xFFFFFFFFu;
+        uint32_t count = 0xA5A5A5A5u;
+        CHECK(pros_apic_encode_lapic_timer_lvt(0x40u, 0u, 1u, &lvt) == PROS_APIC_OK);
+        CHECK(lvt == (0x40u | (1u << 16)));
+        CHECK(pros_apic_encode_lapic_timer_lvt(0x41u, 1u, 0u, &lvt) == PROS_APIC_OK);
+        CHECK(lvt == (0x41u | (1u << 17)));
+        CHECK(pros_apic_encode_lapic_timer_lvt(0x80u, 1u, 1u, &lvt) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_encode_lapic_timer_lvt(0x20u, 0u, 0u, &lvt) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_encode_lapic_timer_lvt(0x40u, 2u, 0u, &lvt) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_encode_lapic_timer_lvt(0x40u, 0u, 2u, &lvt) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_encode_lapic_timer_lvt(0x40u, 0u, 0u, 0) == PROS_APIC_EINVAL);
+
+        uint32_t icr_high = 0xAAAAAAAAu;
+        uint32_t icr_low = 0xBBBBBBBBu;
+        CHECK(pros_apic_encode_icr_init(0x2Au, 1u,
+              &icr_high, &icr_low) == PROS_APIC_OK);
+        CHECK(icr_high == 0x2A000000u);
+        CHECK(icr_low == ((5u << 8) | (1u << 14) | (1u << 15)));
+        CHECK(pros_apic_encode_icr_init(0x2Au, 0u,
+              &icr_high, &icr_low) == PROS_APIC_OK);
+        CHECK(icr_low == ((5u << 8) | (1u << 15)));
+        CHECK(pros_apic_encode_icr_startup(0x2Au, 0x08u,
+              &icr_high, &icr_low) == PROS_APIC_OK);
+        CHECK(icr_high == 0x2A000000u && icr_low == ((6u << 8) | 0x08u));
+        CHECK(pros_apic_encode_icr_init(0xFFu, 1u,
+              &icr_high, &icr_low) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_encode_icr_init(0x2Au, 2u,
+              &icr_high, &icr_low) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_encode_icr_startup(0x2Au, 0u,
+              &icr_high, &icr_low) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_encode_icr_startup(0xFFu, 0x08u,
+              &icr_high, &icr_low) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_encode_icr_startup(0x2Au, 0x08u,
+              NULL, &icr_low) == PROS_APIC_EINVAL);
+
+        uint32_t nmi_lvt = 0xFFFFFFFFu;
+        CHECK(pros_apic_encode_lapic_nmi_lvt(0u, 1u, &nmi_lvt) == PROS_APIC_OK);
+        CHECK(nmi_lvt == ((4u << 8) | (1u << 16)));
+        CHECK(pros_apic_encode_lapic_nmi_lvt(0x000Fu, 0u, &nmi_lvt) == PROS_APIC_OK);
+        CHECK(nmi_lvt == ((4u << 8) | (1u << 13) | (1u << 15)));
+        CHECK(pros_apic_encode_lapic_nmi_lvt(0x0005u, 1u, &nmi_lvt) == PROS_APIC_OK);
+        CHECK(nmi_lvt == ((4u << 8) | (1u << 16)));
+        CHECK(pros_apic_encode_lapic_nmi_lvt(0x0002u, 1u, &nmi_lvt) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_encode_lapic_nmi_lvt(0x0008u, 1u, &nmi_lvt) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_encode_lapic_nmi_lvt(0x0010u, 1u, &nmi_lvt) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_encode_lapic_nmi_lvt(0u, 2u, &nmi_lvt) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_encode_lapic_nmi_lvt(0u, 1u, NULL) == PROS_APIC_EINVAL);
+
+        /* 1.6M LAPIC decrements over 50ms -> 3.2M counts at 100Hz. */
+        CHECK(pros_apic_calculate_lapic_timer_count(1600000u, 5u, 100u,
+                                                     100u, &count) == PROS_APIC_OK);
+        CHECK(count == 320000u);
+        /* 3.579545M reference ticks/s over 100ms calibrate a 100Hz LAPIC period. */
+        CHECK(pros_apic_calculate_lapic_timer_count(3579545u, 357954u,
+                                                     3579545u, 100u,
+                                                     &count) == PROS_APIC_OK);
+        CHECK(count == 357955u);
+        /* Unequal source/target frequencies must not be accidentally inverted. */
+        CHECK(pros_apic_calculate_lapic_timer_count(1000000u, 10u,
+                                                     1000u, 100u,
+                                                     &count) == PROS_APIC_OK);
+        CHECK(count == 1000000u);
+        CHECK(pros_apic_calculate_lapic_timer_count(1u, 100u, 100u,
+                                                     100u, &count) == PROS_APIC_ERANGE);
+        CHECK(pros_apic_calculate_lapic_timer_count(UINT32_MAX, 1u, 10000000u,
+                                                     1u, &count) == PROS_APIC_ERANGE);
+        CHECK(pros_apic_calculate_lapic_timer_count(0u, 1u, 100u,
+                                                     100u, &count) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_calculate_lapic_timer_count(100u, 0u, 100u,
+                                                     100u, &count) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_calculate_lapic_timer_count(100u, 1u, 0u,
+                                                     100u, &count) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_calculate_lapic_timer_count(100u, 1u, 100u,
+                                                     0u, &count) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_calculate_lapic_timer_count(100u, 1u, 10000001u,
+                                                     100u, &count) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_calculate_lapic_timer_count(100u, 1u, 100u,
+                                                     100u, 0) == PROS_APIC_EINVAL);
+    }
+    puts("APIC base/topology/timer arithmetic validation tests passed.");
     return 0;
 }

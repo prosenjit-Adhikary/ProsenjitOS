@@ -262,6 +262,10 @@ jobs:
           bash -n scripts/build.sh
           chmod +x scripts/build.sh
           ./scripts/build.sh
+          echo "===== Fault-site disassembly window (RIP 0x100437) ====="
+          objdump -d -Mintel --start-address=0x100400 --stop-address=0x100470 build/prosenjit.elf
+          echo "===== Fault-site symbol lookup ====="
+          nm -n build/prosenjit.elf | awk '$1 >= "0000000000100400" && $1 <= "0000000000100470"'
 
       - name: Diagnose ProsenjitFS block-init call/return path
         if: steps.changes.outputs.fs_diag == 'true'
@@ -422,6 +426,10 @@ jobs:
           require_log "ProsenjitOS: xHCI lifecycle summary; reset = 0x0000000000000001; failures = 0x0000000000000000"
           require_log "ProsenjitOS: ELF64 userspace image loaded, mapped, and stack-validated"
           require_log "ProsenjitOS: CPL3 user-mode and IPC syscall test passed"
+
+      - name: Exercise reserved LINT0 PM timer scheduler handoff in QEMU
+        if: steps.changes.outputs.iso_boot == 'true'
+        run: bash scripts/test_lint0_nmi_pm_timer_qemu.sh
 
       - name: Boot-test native BIOS image in QEMU
         if: steps.changes.outputs.native_boot == 'true'
