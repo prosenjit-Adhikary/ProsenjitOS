@@ -700,6 +700,30 @@ out:
     return result;
 }
 
+/*
+ * Boot-test isolation helper: remove a non-current READY thread from the
+ * uniprocessor run queue and leave it BLOCKED. This is not an SMP run-queue
+ * primitive; it is used before AP scheduling is enabled.
+ */
+int thread_park_ready(struct pros_thread *thread) {
+    uint64_t flags;
+    int result = -1;
+    if (!thread)
+        return -1;
+    __asm__ volatile ("pushfq; popq %0; cli"
+                      : "=r"(flags) : : "memory");
+    if (thread == current_thread || thread->state != PROS_THREAD_READY)
+        goto out;
+    if (thread_is_queued(thread) && thread_remove_queued(thread) != 0)
+        goto out;
+    thread->state = PROS_THREAD_BLOCKED;
+    result = 0;
+out:
+    if (flags & (1ULL << 9))
+        __asm__ volatile ("sti" : : : "memory");
+    return result;
+}
+
 struct pros_interrupt_frame *thread_schedule_interrupt(
     struct pros_interrupt_frame *current_frame,
     enum pros_interrupt_frame_kind frame_kind) {
