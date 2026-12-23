@@ -132,3 +132,14 @@ This section supersedes earlier status snapshots in this document. The canonical
 ### Main-branch gate
 
 PR #814 is open and its current exact-head Build/Boot and Security checks pass. The active Protect main ruleset requires one approving review; no approval is recorded. Keep it unmerged until that independent approval exists.
+
+## Init loader snapshot-binding slice — 2026-12-23
+
+The native-root branch now refactors the dormant kernel init-image loader:
+
+- `pros_init_load()` no longer accepts a caller-supplied raw mount pointer. It acquires an owned `pros_rootfs_snapshot` from the published native root.
+- Before opening `/init`, it verifies the snapshot is active, the mount is active, and the published root vnode is still exactly `mount->root`, belongs to that mount, and is a directory.
+- The snapshot remains held through file open/read and security admission. The file is closed before snapshot release; the snapshot is released before ELF loading mutates the process address space.
+- If snapshot release fails, ELF loading is not started. The loader is not called from the normal boot path; the early `pros_init_selftest()` only validates invalid-argument rejection because it runs before native storage discovery publishes the root.
+- Exact-head Build/Boot and Security Architecture checks passed on head `10c275c8808086ed80e08804f2086cff2c60ab26` (Build/Boot run [51258023244](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51258023244), Security run [51258023247](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51258023247)). ISO and Native BIOS QEMU both passed the /init boundary self-test; native BIOS also passed root publication, SWAPGS/FS/GS, and two-live-CPL3 timer-preemption gates.
+- This is a lifetime-safe loader foundation, **not** production init authorization or launch. No immutable signing-key trust store is provisioned, the process root is not yet attached through the unified process lifetime protocol, and the boot path must not execute /init. A kernel-owned trust authority and signed-image admission are still required.
