@@ -489,8 +489,16 @@ jobs:
           require_native_log "ProsenjitOS: ProsenjitOS Boot Protocol v1 validated"
           require_native_log "ProsenjitOS: native BIOS ACPI RSDP handoff and checksum validation passed; physical ="
           require_native_log "ProsenjitOS: BIOS EDD boot-device hint validated (firmware-local only; not a block-device identity)"
-          require_native_log "ProsenjitOS: BIOS EDD boot-device hint uniquely matched ATA candidate (untrusted hint)"
-          require_native_log "ProsenjitOS: native ProsenjitFS root mounted and globally published; snapshot lookup passed"
+          require_native_log "ProsenjitOS: BIOS EDD boot-device hint unresolved; PCI IDE discovery is deferred"
+          require_native_log "ProsenjitOS: native ProsenjitFS root publication deferred; PCI IDE discovery is disabled"
+          if grep -Fq "ProsenjitOS: BIOS EDD boot-device hint uniquely matched ATA candidate (untrusted hint)" build/native-qemu-serial.log; then
+            echo "::error::Native BIOS reported an EDD-to-PCI-ATA match while PCI IDE discovery was deferred"
+            exit 1
+          fi
+          if grep -Fq "ProsenjitOS: native ProsenjitFS root mounted and globally published; snapshot lookup passed" build/native-qemu-serial.log; then
+            echo "::error::Native ProsenjitFS root was published while PCI IDE discovery was disabled"
+            exit 1
+          fi
           require_native_log "ProsenjitOS: ATA PIO real-disk block path self-test passed"
           require_native_log "ProsenjitOS: native filesystem LBA boundary diagnostic passed"
           require_native_log "ProsenjitOS: ATA PIO -> MBR -> ProsenjitFS persistent mount test passed"

@@ -2262,3 +2262,13 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Updated the ISO and Native BIOS QEMU acceptance scripts to require the explicit PCI IDE/ATA discovery-deferred marker introduced by the fail-closed storage change.
 - The old marker incorrectly asserted that a PCI IDE scan completed successfully with a device count, even though the storage scanner is now intentionally disabled until non-destructive assigned-resource reads are implemented.
 - ProsenjitFS and legacy ATA persistence markers remain required and unchanged. The CI gate was corrected to describe the current safety behavior; no runtime test was removed.
+
+
+## EDD/root acceptance markers for PCI IDE discovery deferral — 2026-12-23
+
+- The exact-head Native BIOS QEMU log on the preceding head reached the legacy ATA PIO real-disk path and the ATA → MBR → ProsenjitFS persistence test, but the workflow still required an EDD-to-PCI-ATA unique-match marker and global native-root publication.
+- Those two success states are not valid while `pros_ata_pio_discover_pci()` deliberately returns `PROS_ATA_ENOTSUP`. The boot path now emits explicit EDD-hint-unresolved and native-root-publication-deferred markers in that case.
+- Native BIOS CI now requires those deferred markers and explicitly rejects either an EDD-to-PCI-ATA unique-match marker or a global native-root-publication success marker while PCI IDE discovery remains disabled.
+- ProsenjitFS format/mount/allocation/journal/recovery, ATA PIO real-disk, native filesystem bounds, and ATA PIO → MBR → ProsenjitFS persistence assertions remain required and unchanged.
+- This does not declare native global root publication complete. That gate remains blocked until safe PCI IDE assigned-resource discovery is implemented and validated.
+- The subsequent exact-head Build/Boot and Security results must be read from the new commit; the preceding native BIOS workflow failed at the obsolete unique-match assertion after the other listed runtime markers had been reached.
