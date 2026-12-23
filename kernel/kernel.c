@@ -47,6 +47,7 @@
 #include "cpu_runtime.h"
 #include "cpu_local.h"
 #include "cpu_arch.h"
+#include "segment_state.h"
 #include "kernel_cpu.h"
 #include "apic.h"
 #include "ap_trampoline_page.h"
@@ -980,7 +981,8 @@ static void apic_probe_boot_lapic(void)
              * The shared accessor is the scheduler/architecture boundary;
              * it does not infer identity from GS_BASE.
              */
-            if (!current_cpu || current_cpu != bsp) {
+            if (!current_cpu || current_cpu != bsp ||
+                pros_segment_state_init_cpu(bsp) != PROS_SEGMENT_STATE_OK) {
                 arch_rc = PROS_CPU_ARCH_EFORMAT;
             } else {
                 arch_rc = pros_cpu_arch_prepare(
@@ -1085,12 +1087,26 @@ static void apic_probe_boot_lapic(void)
                 pros_cpu_local_validate(&boot_cpu_local_registry) !=
                     PROS_CPU_LOCAL_OK)
                 arch_rc = PROS_CPU_ARCH_EFORMAT;
+
+            /* Exercise the actual privileged SWAPGS/NMI path and per-thread
+             * FS/GS save/restore only after IDT, TSS and BSP CPU-local state
+             * have all been installed. */
+            if (arch_rc == PROS_CPU_ARCH_OK &&
+                (pros_segment_state_selftest(bsp) != PROS_SEGMENT_STATE_OK ||
+                 pros_segment_state_thread_switch_selftest() !=
+                    PROS_SEGMENT_STATE_OK ||
+                 pros_segment_state_validate_kernel_context() !=
+                    PROS_SEGMENT_STATE_OK))
+                arch_rc = PROS_CPU_ARCH_EFORMAT;
         }
 
         if (topology_rc == PROS_CPU_TOPOLOGY_OK &&
             runtime_rc == PROS_CPU_RUNTIME_OK &&
             local_rc == PROS_CPU_LOCAL_OK &&
             arch_rc == PROS_CPU_ARCH_OK) {
+            serial_write("ProsenjitOS: BSP kernel GS_BASE initialized and FSGSBASE disabled\n");
+            serial_write("ProsenjitOS: SWAPGS round-trip and vector-2 paranoid NMI selftest passed\n");
+            serial_write("ProsenjitOS: per-thread FS_BASE/KERNEL_GS_BASE scheduler transition selftest passed\n");
             serial_write("ProsenjitOS: CPU lifecycle/local registries and private GDT/TSS/IDT metadata prepared; candidates=");
             serial_hex64(boot_cpu_topology.count);
             serial_write("; online=");
@@ -1763,7 +1779,21 @@ void kernel_ap_entry(struct pros_ap_startup_mailbox *mailbox,
         loaded_tr != cpu->tss_selector ||
         pros_cpu_arch_validate(arch, cpu) != PROS_CPU_ARCH_OK)
         goto failed;
+
+    /* Every AP must install its own kernel GS record before it can report
+     * READY. The AP remains offline and interrupts/scheduling stay disabled. */
+    if (pros_segment_state_init_cpu(cpu) != PROS_SEGMENT_STATE_OK)
+        goto failed;
+    {
+        uint64_t ap_gs, ap_fs, ap_user_gs;
+        pros_segment_state_read_bases(&ap_gs, &ap_fs, &ap_user_gs);
+        if (ap_gs != cpu->self || ap_fs != 0u || ap_user_gs != 0u)
+            goto failed;
+    }
 #if defined(PROS_AP_STARTUP_QEMU_TEST)
+    serial_write("ProsenjitOS: AP-local kernel GS_BASE initialized; logical CPU = ");
+    serial_hex64(logical_id);
+    serial_write("\n");
     __atomic_store_n(&boot_ap_startup_debug_stage, 7u, __ATOMIC_RELEASE);
 #endif
 

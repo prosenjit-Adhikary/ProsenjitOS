@@ -8,6 +8,7 @@
 #include "paging.h"
 #include "kernel_cpu.h"
 #include "cpu_local.h"
+#include "segment_state.h"
 #include "irq_state.h"
 #include "ticket_lock.h"
 #include "thread_lifetime.h"
@@ -1204,6 +1205,11 @@ int thread_schedule(void) {
         pros_irq_restore(irq_flags);
         for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
     }
+    /* FS_BASE/KERNEL_GS_BASE are per-CPU architectural state. Switch them
+     * under the same scheduler publication lock as current_thread so a
+     * concurrent terminate/wake cannot win between MSR restore and publish. */
+    if (pros_segment_state_switch(prev, next) != PROS_SEGMENT_STATE_OK)
+        for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
     int reused_pending_reference = prev == 0 &&
         thread_take_deferred_cpu_reference(cpu, next);
     cpu->current_thread = (uint64_t)(uintptr_t)next;
@@ -1425,6 +1431,9 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
                 (void)ipc_channel_cancel_waiter(
                     (struct pros_ipc_channel *)wait_channel, prev);
             (void)thread_defer_cpu_reference_release(cpu, prev);
+            if (pros_segment_state_detach_current(prev) !=
+                PROS_SEGMENT_STATE_OK)
+                for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
             cpu->current_thread = 0u;
             (void)thread_activate_bootstrap_stack();
             for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
@@ -1447,7 +1456,10 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
                     thread_mark_ineligible(prev);
                 if (prev)
                     (void)thread_defer_cpu_reference_release(cpu, prev);
-                cpu->current_thread = 0u;
+                if (pros_segment_state_detach_current(prev) !=
+                PROS_SEGMENT_STATE_OK)
+                for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
+            cpu->current_thread = 0u;
                 (void)thread_activate_bootstrap_stack();
                 for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
             }
@@ -1529,6 +1541,9 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
             thread_mark_ineligible(prev);
             if (prev)
                 (void)thread_defer_cpu_reference_release(cpu, prev);
+            if (pros_segment_state_detach_current(prev) !=
+                PROS_SEGMENT_STATE_OK)
+                for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
             cpu->current_thread = 0u;
             (void)thread_activate_bootstrap_stack();
             for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
@@ -1544,6 +1559,9 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
             (void)thread_claim_running(prev);
         (void)thread_requeue_transferred(next);
         if (thread_interrupt_should_park_after_switch_failure(prev)) {
+            if (pros_segment_state_detach_current(prev) !=
+                PROS_SEGMENT_STATE_OK)
+                for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
             cpu->current_thread = 0u;
             (void)process_set_current(0);
             (void)thread_activate_bootstrap_stack();
@@ -1566,6 +1584,9 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
             thread_mark_ineligible(prev);
             if (prev)
                 (void)thread_defer_cpu_reference_release(cpu, prev);
+            if (pros_segment_state_detach_current(prev) !=
+                PROS_SEGMENT_STATE_OK)
+                for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
             cpu->current_thread = 0u;
             (void)thread_activate_bootstrap_stack();
             for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
@@ -1636,6 +1657,9 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
                 return current_frame;
             }
             (void)process_set_current(0);
+            if (pros_segment_state_detach_current(prev) !=
+                PROS_SEGMENT_STATE_OK)
+                for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
             cpu->current_thread = 0u;
             (void)thread_activate_bootstrap_stack();
             for (;;) __asm__ volatile ("sti; hlt" ::: "memory");

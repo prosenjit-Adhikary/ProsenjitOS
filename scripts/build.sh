@@ -98,6 +98,14 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
     "$ROOT/tests/user_segment_state_test.c" \
     -o "$BUILD/user_segment_state_test"
 
+# Exercise per-thread FS/GS MSR ownership with a fake host backend.
+# This test uses no privileged opcode and does not claim runtime SWAPGS.
+gcc -std=c11 -Wall -Wextra -Werror -DPROS_SEGMENT_STATE_HOST_TEST=1 \
+    -I"$ROOT/include" -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/segment_state.c" "$ROOT/tests/segment_state_test.c" \
+    -o "$BUILD/segment_state_test"
+"$BUILD/segment_state_test"
+
 # Exercise the pure fail-closed paranoid-NMI GS ownership decision policy.
 # This is a host model only; no MSR access or SWAPGS instruction is executed.
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
@@ -206,6 +214,7 @@ gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_topology.c" -o "$BUILD/obj/cpu_topology.
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_runtime.c" -o "$BUILD/obj/cpu_runtime.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_local.c" -o "$BUILD/obj/cpu_local.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_arch.c" -o "$BUILD/obj/cpu_arch.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/segment_state.c" -o "$BUILD/obj/segment_state.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/ap_trampoline_page.c" -o "$BUILD/obj/ap_trampoline_page.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/ap_startup.c" -o "$BUILD/obj/ap_startup.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/apic.c" -o "$BUILD/obj/apic.o"
