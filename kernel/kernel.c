@@ -622,12 +622,16 @@ static int apic_msr_fault_containment_selftest(void)
 
     __asm__ volatile ("pushfq; popq %0" : "=r"(flags));
     if ((flags & (1ULL << 9)) != 0u)
-        return -1;
+        return -2;
 
     /* A reserved MSR index must #GP; both exact-site fixups must return -1. */
     rdmsr_rc = pros_apic_rdmsr_safe(UINT32_MAX, &value);
     wrmsr_rc = pros_apic_wrmsr_safe(UINT32_MAX, 0u);
-    return (rdmsr_rc != 0 && wrmsr_rc != 0) ? 0 : -1;
+    if (rdmsr_rc == 0)
+        return -3;
+    if (wrmsr_rc == 0)
+        return -4;
+    return 0;
 }
 
 void kernel_main(uint32_t boot_magic, uint32_t boot_info,
@@ -816,9 +820,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
     }
     serial_write("ProsenjitOS: TSS RSP0 setter validation passed\n");
-    if (apic_msr_fault_containment_selftest() != 0) {
-        serial_write("ProsenjitOS: ERROR APIC MSR #GP fault-containment self-test failed\n");
-        for (;;) __asm__ volatile ("cli; hlt");
+    {
+        int msr_test_rc = apic_msr_fault_containment_selftest();
+        if (msr_test_rc != 0) {
+            serial_write("ProsenjitOS: ERROR APIC MSR #GP fault-containment self-test failed rc=");
+            serial_hex64((uint64_t)(int64_t)msr_test_rc);
+            serial_write("\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
     }
     serial_write("ProsenjitOS: APIC RDMSR/WRMSR #GP fault-containment self-test passed\n");
     if (timer_init(100) != 0) {
