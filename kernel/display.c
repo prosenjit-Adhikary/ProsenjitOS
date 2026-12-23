@@ -88,7 +88,8 @@ int pros_display_selftest(void)
     };
     static struct pros_driver_device dev={
         0,PROS_DRIVER_BUS_VIRTUAL,PROS_DEVICE_CLASS_DISPLAY,PROS_DEVICE_DISCOVERED,
-        {PROS_DRIVER_BUS_VIRTUAL,0xD15Au,1u,3u,0u,0u},"display-selftest",0,0,0
+        {PROS_DRIVER_BUS_VIRTUAL,0xD15Au,1u,3u,0u,0u},"display-selftest",0,0,0,
+        0u,0u,0u,0u
     };
     uint8_t px[4]={1,2,3,4}; struct pros_display_info i;
     if(pros_display_init()!=0)return -1;

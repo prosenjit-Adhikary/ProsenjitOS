@@ -16,7 +16,21 @@ contract -> unbind/remove.
 
 A pros_driver_device is a discovered device record containing a bus-neutral
 hardware identity, device class, lifecycle state, optional bus data, and
-the currently bound driver.
+the currently bound driver. PCI-discovered records additionally retain the
+PCI bus/device/function (BDF) tuple with an explicit validity flag. The BDF is
+a locator for one PCI function only; it is not a stable disk identity and does
+not identify a SATA/SAS/NVMe unit behind a controller. Non-PCI records must
+leave the PCI identity validity flag clear.
+
+The device-record layout change increments PROS_DRIVER_ABI_VERSION. Drivers
+must be built against the matching header/ABI; older binary layouts are rejected
+rather than interpreted as the expanded record.
+
+The current PCI inventory registration path is boot-time serialized. The BDF
+check-and-publish sequence is not an SMP-safe concurrent registration guarantee.
+Runtime hotplug or parallel discovery must remain disabled until duplicate
+checking, slot reservation, device publication, and rollback are protected as
+one transaction and covered by concurrency regression tests.
 
 A pros_driver declares a stable name/version, driver ABI version, native or
 compatibility origin, policy flags, a bounded hardware-ID match table, and
