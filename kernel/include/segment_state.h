@@ -42,8 +42,9 @@ uint64_t pros_segment_state_user_entry_count(void);
 /* Shared decision policy used by tests; 1 means paranoid entry must SWAPGS. */
 int pros_segment_state_paranoid_needs_swapgs(void);
 
-/* Vector-2 handler target: no locks, allocation, logging, or blocking. */
-void nmi_dispatch(void);
+/* Called by the single kernel NMI dispatcher; only reads GS MSRs while the
+ * controlled segment self-test is armed. Never locks, allocates or blocks. */
+void pros_segment_state_nmi_observe(void);
 
 #ifdef PROS_SEGMENT_STATE_HOST_TEST
 void pros_segment_state_test_reset(void);

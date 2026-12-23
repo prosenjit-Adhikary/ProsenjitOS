@@ -376,7 +376,7 @@ int pros_segment_state_paranoid_needs_swapgs(void)
     return -1;
 }
 
-void nmi_dispatch(void)
+void pros_segment_state_nmi_observe(void)
 {
     __atomic_fetch_add(&nmi_count, 1u, __ATOMIC_RELAXED);
     if (__atomic_load_n(&nmi_selftest_armed, __ATOMIC_ACQUIRE)) {

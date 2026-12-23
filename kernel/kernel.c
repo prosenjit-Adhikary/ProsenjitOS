@@ -3205,10 +3205,11 @@ cleanup:
             "FADT PM timer calibrated LAPIC scheduler clock failed; legacy timer fallback selected");
 }
 
-/* Dedicated NMI callback: no logging, locks, allocation, GS access, or EOI. */
+/* Single NMI callback: no logging, locks, allocation, blocking or EOI. */
 void nmi_dispatch(void)
 {
     __atomic_fetch_add(&health_nmi_count, 1u, __ATOMIC_RELAXED);
+    pros_segment_state_nmi_observe();
 }
 
 static uint64_t kernel_nmi_count(void)
