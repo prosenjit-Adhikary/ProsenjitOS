@@ -1,0 +1,58 @@
+# Process-root and SMP lifetime reconciliation
+
+**Status:** source-level integration audit; implementation intentionally blocked pending a unified ownership protocol.
+**Baseline:** `feat/edd-pci-ata-device-match-20261222` at `7c9f9cd0c2d8bac69691f71d27e575fd2dcf4116`.
+**Compared work:** PR #790 head `e8f695c792ab716be5346b7ae399214bda1dce37`; PR #794 head `4e8b862077462f4f5b2c1988858c6e7580ce6b60`.
+
+## Findings
+
+### PR #790 is the stronger SMP lifetime foundation, not a ready-to-merge root implementation
+
+Its process registry uses `process_registry_lock`, retained lookup/current-process APIs, and CPU-local current-process ownership. Thread/process lifecycle and address-space state are being moved toward ticket-lock and reference ownership. The address-space implementation tracks active CPU residency and fails remote mutation closed because remote TLB shootdown/acknowledgement is not implemented. AP startup artifacts and QEMU startup exercise exist, but ordinary boot explicitly does not start APs or enable AP scheduling.
+
+Important remaining constraints recorded by the source:
+- Global scheduler run queue and thread registry need a single cross-CPU synchronization/ownership protocol.
+- IPC waiter registration, block, wake, cancellation, and continuation pins must be one atomic lifetime protocol.
+- Address-space active CPU tracking is not a substitute for remote TLB shootdown/acknowledgement and deferred reclamation.
+- No AP scheduling until scheduler, process ownership, PMM/VMM, and remote TLB rules are complete.
+
+### PR #794 adds a process root pointer but uses a second lifetime protocol
+
+PR #794 adds `root_vnode`, `process_set_root()`, `process_root_mount()`, and a process-root lifetime self-test. It also adds a standalone `process_lifetime_lock` and `reaping` claim.
+
+The root API's pointer publication/read and process resource release are not consistently serialized by the PR #790 process-registry/lifetime protocol. In particular:
+- Root replacement can race with exit/reap unless both participate in the same process lifetime guard.
+- A raw `process_root_mount()` return does not itself pin the vnode, mount, provider, filesystem-private state, or block-device/partition view for the caller's entire operation.
+- Teardown preflight and subsequent vnode put must be protected against concurrent root replacement; a preliminary refcount read is not an ownership pin.
+- A process root must remain stable while path lookup/file operations are admitted, and mount deactivation must drain all process and lookup pins before provider/device reclamation.
+
+Therefore PR #794's process-root code must not be cherry-picked or merged independently into #790. Conversely, #790's current process structure must not be modified with a bare root pointer.
+
+## Required unified design
+
+Use the #790 process registry/lifetime ownership as the only process-level serialization authority. Do not introduce a second process lifetime lock.
+
+1. **Process object lifetime:** every operation that accesses process-owned root state holds a retained process reference obtained through the registry/current-owner protocol. Exit/reap first claims the process under the same lifetime guard and prevents new root operations.
+2. **Root attach:** acquire a live vnode reference from a mount that is still active; validate that vnode belongs to that mount and is a directory; then, under the process lifetime guard, recheck process is live/not reaping and atomically swap the root pointer. Release the displaced vnode reference only after the pointer swap is complete and no snapshot can still be using it.
+3. **Root snapshot:** under the same guard, retain the current root vnode and its mount lifetime; return an owned snapshot token. Callers must release the token. Never return an unpinned raw mount pointer.
+4. **Root detach/reap:** under the guard, claim reaping and detach the root pointer exactly once. Release vnode and mount references outside the guard after the detached ownership is exclusive. If any release fails, preserve a retryable, explicit teardown state rather than clearing ownership.
+5. **Mount lifetime:** mount ACTIVE admission and in-flight lookup pins must be extended to root/process pins. Unmount atomically closes new admissions, waits for all lookup/root/process pins to drain, then releases provider, filesystem-private storage, partition view, and block device in reverse construction order.
+6. **Root publication:** only after native ProsenjitFS mount succeeds, its root vnode is validated and retained, and mount activation succeeds may the global VFS root be published. Publication needs acquire/snapshot and unpublish APIs with refcounted ownership and rollback.
+7. **Boot failure rollback:** unwind in strict reverse order: unpublish global root; detach any process roots; deactivate mount/drain pins; destroy filesystem state; release partition view; release stable boot-device reference. No partial root remains visible.
+8. **Trusted init:** resolve `/init` through a pinned snapshot of the published native root; require a regular file, enforce executable metadata and security-admission policy, verify signed/authorized image manifest, load into a new address space, then consume a one-shot exec authorization token to create the initial CPL3 thread. Never trust the BIOS EDD hint as authorization.
+9. **SMP safety:** no process root pointer access outside the shared lifetime guard; no provider/device reclamation before pins drain; no remote address-space page reclamation before TLB shootdown acknowledgements exist.
+
+## Required deterministic tests
+
+- Root attach versus process exit/reap, with forced interleaving before and after vnode retain.
+- Repeated root replacement while a concurrent snapshot holds the old root.
+- Snapshot release versus unmount admission closure.
+- Failed vnode retain, failed mount activation, failed global publication, and failed process attachment; verify reverse rollback and unchanged prior root.
+- Exit/reap retry after injected vnode-put or provider-deactivation failure; verify no double put and no leaked ownership.
+- Concurrent lookup and unmount; prove unmount waits or returns busy while a snapshot is pinned.
+- Corrupt/missing/non-directory/non-executable `/init`, failed manifest verification, failed admission, failed ELF load, and successful authorized launch.
+- Multi-vCPU stress only after remote TLB shootdown and scheduler/lifetime prerequisites are implemented; until then AP scheduling remains disabled.
+
+## Merge/release gate
+
+This audit is not an implementation or runtime PASS. Keep PR #790 and #794 Draft/unmerged until the unified protocol is implemented on one dependency chain, tests exercise the races above, and exact-head Build/Boot + Security + QEMU tests pass. PR #829 remains a candidate-discovery milestone only; it does not publish a production root or launch trusted init.

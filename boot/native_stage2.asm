@@ -11,6 +11,49 @@ ORG 0x8000
     pop ax
 %endmacro
 
+%macro DEBUG_HEX 1
+    push ax
+    push bx
+    push dx
+    mov al, %1
+    mov bl, al
+    shr al, 4
+    and al, 0x0F
+    cmp al, 9
+    jbe %%hi_digit
+    add al, 'A' - 10
+    jmp %%hi_out
+%%hi_digit:
+    add al, '0'
+%%hi_out:
+    mov dx, 0x00E9
+    out dx, al
+    mov al, bl
+    and al, 0x0F
+    cmp al, 9
+    jbe %%lo_digit
+    add al, 'A' - 10
+    jmp %%lo_out
+%%lo_digit:
+    add al, '0'
+%%lo_out:
+    out dx, al
+    pop dx
+    pop bx
+    pop ax
+%endmacro
+
+%ifndef EDD_TEST_CASE
+%define EDD_TEST_CASE 0
+%endif
+%macro BIOS_INT13 0
+%ifdef EDD_TEST_HARNESS
+    call mock_int13
+%else
+    int 0x13
+%endif
+%endmacro
+
 %ifndef KERNEL_LBA
 %define KERNEL_LBA 15
 %endif
@@ -29,7 +72,7 @@ ORG 0x8000
 
 %define E820_BUFFER 0x5000
 %define BOOT_V1_BUFFER 0x6000
-%define BOOT_V1_SIZE   976
+%define BOOT_V1_SIZE   1008
 %define BOOT_V1_DEVICE_OFFSET 944
 %define BOOT_V1_END    (BOOT_V1_BUFFER + BOOT_V1_SIZE)
 %define BOOT_V1_MAGIC  0x31534F50
@@ -42,6 +85,184 @@ ORG 0x8000
 %define KERNEL_LOAD 0x100000
 %define STAGE2_MAX_SECTORS 24
 
+%ifdef EDD_TEST_HARNESS
+start:
+    cli
+    xor ax, ax
+    mov ds, ax
+    mov es, ax
+    mov ss, ax
+    mov sp, 0x7C00
+    mov byte [boot_drive], 0x80
+    call collect_bios_edd
+    mov word [E820_BUFFER], 1
+    mov dword [E820_BUFFER + 4], 0
+    mov dword [E820_BUFFER + 8], 0
+    mov dword [E820_BUFFER + 12], 0x00200000
+    mov dword [E820_BUFFER + 16], 0
+    mov dword [E820_BUFFER + 20], 1
+    mov dword [E820_BUFFER + 24], 1
+    call build_boot_v1_info
+    jc test_fail
+%if EDD_TEST_CASE = 0
+    cmp dword [BOOT_V1_BUFFER + 92], BOOT_V1_DEVICE_OFFSET
+    jne test_fail
+    cmp dword [BOOT_V1_BUFFER + 96], 60
+    jne test_fail
+    cmp dword [BOOT_V1_BUFFER + 100], 3
+    jne test_fail
+    cmp dword [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET], 0x33504445
+    jne test_fail
+    cld
+    mov si, edd_params + 30
+    mov di, BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 24
+    mov cx, 36
+    repe cmpsb
+    jne test_fail
+%elif EDD_TEST_CASE = 4 || EDD_TEST_CASE = 5 || EDD_TEST_CASE = 8 || EDD_TEST_CASE = 9 || EDD_TEST_CASE = 10 || EDD_TEST_CASE = 11 || EDD_TEST_CASE = 12 || EDD_TEST_CASE = 13
+    cmp dword [BOOT_V1_BUFFER + 92], 0
+    jne test_fail
+    cmp dword [BOOT_V1_BUFFER + 96], 0
+    jne test_fail
+    cmp dword [BOOT_V1_BUFFER + 100], 0
+    jne test_fail
+%else
+    cmp dword [BOOT_V1_BUFFER + 92], BOOT_V1_DEVICE_OFFSET
+    jne test_fail
+    cmp dword [BOOT_V1_BUFFER + 96], 32
+    jne test_fail
+    cmp dword [BOOT_V1_BUFFER + 100], 2
+    jne test_fail
+    cmp dword [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET], 0x31444542
+    jne test_fail
+%if EDD_TEST_CASE = 14
+    cmp byte [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 9], 0x21
+    jne test_fail
+%endif
+%endif
+    mov si, test_pass_message
+    call test_print
+    jmp test_halt
+test_fail:
+    mov si, test_fail_message
+    call test_print
+    jmp test_halt
+test_print:
+    lodsb
+    test al, al
+    jz .done
+    mov dx, 0x00E9
+    out dx, al
+    jmp test_print
+.done:
+    ret
+test_halt:
+    ; QEMU isa-debug-exit ends each successful fixture immediately. The
+    ; fallback HLT loop keeps the harness safe on machines without the device.
+    mov dx, 0x00F4
+    mov al, 0x10
+    out dx, al
+    cli
+    hlt
+    jmp test_halt
+test_pass_message db 'EDD_FIXTURE_PASS', 0
+test_fail_message db 'EDD_FIXTURE_FAIL', 0
+
+; Deterministic firmware INT 13h model; production EDD parser/validator and
+; Boot Protocol publisher above remain the actual Stage-2 assembly routines.
+mock_int13:
+    cmp ah, 0x41
+    je .edd_check
+    cmp ah, 0x48
+    je .edd_params
+    stc
+    ret
+.edd_check:
+%if EDD_TEST_CASE = 8
+    stc
+    ret
+%else
+    mov bx, 0xAA55
+%if EDD_TEST_CASE = 9
+    mov bx, 0x1234
+%endif
+%if EDD_TEST_CASE = 6
+    mov cx, 0x0001
+%elif EDD_TEST_CASE = 10
+    mov cx, 0x0000
+%else
+    mov cx, 0x0005
+%endif
+%if EDD_TEST_CASE = 5
+    mov ah, 0x20
+%elif EDD_TEST_CASE = 14
+    mov ah, 0x21
+%else
+    mov ah, 0x30
+%endif
+    clc
+    ret
+%endif
+.edd_params:
+%if EDD_TEST_CASE = 4
+    stc
+    ret
+%else
+%if EDD_TEST_CASE = 1 || EDD_TEST_CASE = 6 || EDD_TEST_CASE = 14
+    mov word [si], 0x001E
+%elif EDD_TEST_CASE = 11
+    mov word [si], 0x0019
+%else
+    mov word [si], 0x0042
+%endif
+    mov dword [si + 16], 0x00010000
+    mov dword [si + 20], 0
+    mov word [si + 24], 512
+%if EDD_TEST_CASE = 12
+    mov dword [si + 16], 0
+%endif
+%if EDD_TEST_CASE = 13
+    mov word [si + 24], 768
+%endif
+    mov word [si + 30], 0xBEDD
+    mov byte [si + 32], 0x24
+    mov word [si + 33], 0
+    mov byte [si + 35], 0
+    mov dword [si + 36], 0x00494350
+    mov dword [si + 40], 0x00415441
+    mov dword [si + 44], 0
+    mov byte [si + 48], 0
+    mov byte [si + 49], 2
+    mov byte [si + 50], 1
+    mov dword [si + 51], 0
+    mov dword [si + 55], 0
+    mov byte [si + 59], 0
+    mov dword [si + 60], 0
+    mov byte [si + 64], 0
+%if EDD_TEST_CASE = 3
+    mov byte [si + 49], 32
+%endif
+%if EDD_TEST_CASE = 7
+    mov word [si + 30], 0x1234
+%endif
+    push si
+    add si, 30
+    mov cx, 35
+    xor al, al
+.checksum:
+    add al, [si]
+    inc si
+    loop .checksum
+    neg al
+    mov [si], al
+    pop si
+%if EDD_TEST_CASE = 2
+    inc byte [si + 65]
+%endif
+    clc
+    ret
+%endif
+%else
 start:
     DEBUG_CHAR 'A'
     cli
@@ -88,6 +309,8 @@ start:
     or eax, 1
     mov cr0, eax
     jmp gdt32.code:protected_entry
+
+%endif
 
 collect_e820:
     xor ebx, ebx
@@ -143,20 +366,26 @@ collect_bios_edd:
     push di
     push bp
     push ds
+    push es
     mov byte [edd_valid], 0
-
+    mov byte [edd_path_valid], 0
+    DEBUG_CHAR 'e'
+    xor ax, ax
+    mov es, ax
+    mov di, edd_params
+    mov cx, 0x42
+    cld
+    rep stosb
     mov dl, [boot_drive]
     mov bx, 0x55AA
     mov ah, 0x41
-    int 0x13
+    BIOS_INT13
     jc .done
     cmp bx, 0xAA55
     jne .done
     test cx, 0x0001
     jz .done
-
-    ; Preserve the returned EDD revision/features while normalizing DS after
-    ; the firmware call. EDD 1.1 (0x21) is the minimum supported contract.
+    DEBUG_CHAR 'a'
     push ax
     push cx
     xor ax, ax
@@ -165,16 +394,27 @@ collect_bios_edd:
     pop ax
     cmp ah, 0x21
     jb .done
+    DEBUG_CHAR 'r'
     mov [edd_version], ah
     mov [edd_features], cx
-
-    ; EDD 1.1's defined parameter prefix is 0x1A bytes. Request 0x1E bytes,
-    ; but consume only the capacity and sector-size fields in that prefix.
     mov word [edd_params], 0x001E
+    cmp byte [edd_version], 0x30
+    jb .old_edd
+    test word [edd_features], 0x0004
+    jz .no_path_feature
+    DEBUG_CHAR 'f'
+    mov word [edd_params], 0x0042
+    jmp .request_params
+.old_edd:
+    DEBUG_CHAR 'o'
+    jmp .request_params
+.no_path_feature:
+    DEBUG_CHAR 'm'
+.request_params:
     mov dl, [boot_drive]
     mov si, edd_params
     mov ah, 0x48
-    int 0x13
+    BIOS_INT13
     jc .done
     push ax
     xor ax, ax
@@ -182,7 +422,9 @@ collect_bios_edd:
     pop ax
     cmp word [edd_params], 0x001A
     jb .done
-
+    DEBUG_CHAR 'h'
+    mov al, [edd_params]
+    DEBUG_HEX al
     mov ax, [edd_params + 24]
     cmp ax, 512
     jb .done
@@ -192,12 +434,29 @@ collect_bios_edd:
     dec dx
     test ax, dx
     jnz .done
-
+    DEBUG_CHAR 'v'
     mov eax, [edd_params + 16]
     or eax, [edd_params + 20]
     jz .done
+    DEBUG_CHAR 'n'
     mov byte [edd_valid], 1
+    cmp byte [edd_version], 0x30
+    jb .done
+    test word [edd_features], 0x0004
+    jz .done
+    cmp word [edd_params], 0x0042
+    jb .done
+    DEBUG_CHAR 's'
+    DEBUG_CHAR 'c'
+    call validate_edd30_path
+    cmp byte [edd_path_valid], 1
+    jne .path_rejected
+    DEBUG_CHAR 'p'
+    jmp .done
+.path_rejected:
+    DEBUG_CHAR 'x'
 .done:
+    pop es
     pop ds
     pop bp
     pop di
@@ -208,6 +467,84 @@ collect_bios_edd:
     pop ax
     ret
 
+; Restrict EDP3 publication to PCI + ATA/ATAPI/SCSI, whose fields are fully
+; validated here and again by the kernel. Other paths safely fall back BED1.
+validate_edd30_path:
+    cmp word [edd_params + 30], 0xBEDD
+    jne .invalid
+    cmp byte [edd_params + 32], 0x24
+    jne .invalid
+    cmp word [edd_params + 33], 0
+    jne .invalid
+    cmp byte [edd_params + 35], 0
+    jne .invalid
+    cmp byte [edd_params + 64], 0
+    jne .invalid
+    mov si, edd_params + 30
+    mov cx, 36
+    xor al, al
+.checksum:
+    add al, [si]
+    inc si
+    loop .checksum
+    test al, al
+    jnz .invalid
+    cmp dword [edd_params + 36], 0x00494350
+    jne .invalid
+    cmp byte [edd_params + 51], 0
+    jne .invalid
+    cmp dword [edd_params + 52], 0
+    jne .invalid
+    cmp byte [edd_params + 55], 0
+    jne .invalid
+    cmp byte [edd_params + 49], 31
+    ja .invalid
+    cmp byte [edd_params + 50], 7
+    ja .invalid
+    cmp dword [edd_params + 40], 0x00415441
+    je .ata
+    cmp dword [edd_params + 40], 0x50415441
+    je .maybe_atapi
+    cmp dword [edd_params + 40], 0x49534353
+    je .scsi
+    jmp .invalid
+.maybe_atapi:
+    cmp dword [edd_params + 44], 0x00000049
+    jne .invalid
+    cmp byte [edd_params + 56], 1
+    ja .invalid
+    cmp dword [edd_params + 58], 0
+    jne .invalid
+    cmp word [edd_params + 62], 0
+    jne .invalid
+    jmp .valid
+.ata:
+    cmp dword [edd_params + 44], 0
+    jne .invalid
+    cmp byte [edd_params + 56], 1
+    ja .invalid
+    cmp dword [edd_params + 57], 0
+    jne .invalid
+    cmp word [edd_params + 61], 0
+    jne .invalid
+    cmp byte [edd_params + 63], 0
+    jne .invalid
+    jmp .valid
+.scsi:
+    cmp dword [edd_params + 44], 0
+    jne .invalid
+    cmp dword [edd_params + 57], 0
+    jne .invalid
+    cmp word [edd_params + 61], 0
+    jne .invalid
+    cmp byte [edd_params + 63], 0
+    jne .invalid
+.valid:
+    mov byte [edd_path_valid], 1
+    ret
+.invalid:
+    mov byte [edd_path_valid], 0
+    ret
 validate_load_ranges:
     mov eax, LOAD_BUFFER
     mov edx, LOAD_LIMIT
@@ -449,18 +786,13 @@ build_boot_v1_info:
     movzx eax, bp
     mov [BOOT_V1_BUFFER + 28], eax
 
-    ; The locator is placed after the maximum-sized mmap reservation, so it
-    ; cannot overlap any emitted memory-map record. The complete fixed block
-    ; remains reserved even when firmware does not support EDD.
+    ; Prefer EDP3 only after full producer-side validation; otherwise retain
+    ; the compatible BED1 locator. Both remain untrusted firmware hints.
     cmp byte [edd_valid], 1
     jne .no_edd
     mov dword [BOOT_V1_BUFFER + 92], BOOT_V1_DEVICE_OFFSET
-    mov dword [BOOT_V1_BUFFER + 96], 32
-    mov dword [BOOT_V1_BUFFER + 100], 2
-    mov dword [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 0], 0x31444542
-    mov word  [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 4], 32
-    mov byte  [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 6], 1
-    mov byte  [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 7], 1
+    mov byte [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 6], 1
+    mov byte [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 7], 1
     mov al, [boot_drive]
     mov [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 8], al
     mov al, [edd_version]
@@ -473,6 +805,25 @@ build_boot_v1_info:
     mov [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 16], eax
     mov eax, [edd_params + 20]
     mov [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 20], eax
+    cmp byte [edd_path_valid], 1
+    jne .publish_bed1
+    DEBUG_CHAR '3'
+    mov dword [BOOT_V1_BUFFER + 96], 60
+    mov dword [BOOT_V1_BUFFER + 100], 3
+    mov dword [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 0], 0x33504445
+    mov word [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 4], 60
+    mov si, edd_params + 30
+    mov di, BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 24
+    mov cx, 36
+    cld
+    rep movsb
+    jmp .no_edd
+.publish_bed1:
+    DEBUG_CHAR '1'
+    mov dword [BOOT_V1_BUFFER + 96], 32
+    mov dword [BOOT_V1_BUFFER + 100], 2
+    mov dword [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 0], 0x31444542
+    mov word [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 4], 32
 .no_edd:
     clc
     ret
@@ -709,9 +1060,10 @@ gdt32:
 BITS 16
 boot_drive db 0
 edd_valid db 0
+edd_path_valid db 0
 edd_version db 0
 edd_features dw 0
-edd_params times 30 db 0
+edd_params times 66 db 0
 remaining dw 0
 chunk_sectors dw 0
 load_segment dw 0

@@ -47,11 +47,10 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
-  # Every kernel translation unit and kernel-private header is compiled
-  # into or consumed by the kernel. Exercise both boot paths for every kernel
-  # change: ISO QEMU covers the broad runtime suite, while native BIOS QEMU
-  # additionally verifies the native handoff and real-disk ProsenjitFS path.
-  # Shared ABI and vendored FatFs changes also affect both boot contracts.
+  # Every kernel translation unit, kernel-private/shared ABI header, and
+  # vendored FatFs source/header is consumed by the native BIOS kernel too.
+  # Both boot paths must run: native BIOS validates the active Boot Protocol v1
+  # producer/consumer handoff and native storage persistence, not just ISO boot.
   case "$path" in
     kernel/*|kernel/include/*|include/*|third_party/fatfs/*)
       kernel_build=true
@@ -140,6 +139,16 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   # Host-side tests are selected only for the code and fixtures they compile
   # or inspect. The timer/stack scripts also inspect scheduler, IPC, syscall,
   # interrupt-frame and boot-entry source contracts.
+  case "$path" in
+    tests/storage_root_selector_test.c)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      ;;
+  esac
+
   case "$path" in
     user/desktop/*|tests/desktop_manager_test.c|scripts/desktop_complete.sh|scripts/test_desktop_manager.sh)
       desktop_tests=true

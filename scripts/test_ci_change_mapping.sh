@@ -35,10 +35,10 @@ run_case() {
 run_case docs-only docs/UNIFIED-OS-ARCHITECTURE.md \
   doc_check true kernel_build false iso_build false iso_boot false native_build false native_boot false
 
-run_case kernel-runtime kernel/heap.c \
+run_case pci-driver-model kernel/driver.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true
 
-run_case pci-driver-model kernel/driver.c \
+run_case kernel-runtime kernel/heap.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true
 
 run_case linker-layout kernel/linker.ld \
@@ -70,6 +70,10 @@ run_case desktop-unit user/desktop/desktop_manager.c \
 
 run_case scheduler-abi kernel/include/ipc.h \
   timer_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case pci-controller kernel/pci.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
 
 run_case qemu-timeout-policy scripts/test_qemu_boot_timeout.sh \
   qemu_policy_tests true kernel_build false iso_boot false
