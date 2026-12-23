@@ -19,8 +19,8 @@ grep -Fq 'frame[2] = (uint64_t)(uintptr_t)pros_apic_wrmsr_fault_fixup' "$KERNEL"
 
 WRITE_BLOCK="$(sed -n '/^int pros_apic_write_base_msr(/,/^}/p' "$APIC_HW")"
 grep -Fq '!interrupts_disabled()' <<<"$WRITE_BLOCK" || fail "IA32_APIC_BASE write lacks IF=0 guard"
-guard_line="$(grep -nF '!interrupts_disabled()' <<<"$WRITE_BLOCK" | head -n1 | cut -d: -f1)"
-rdmsr_line="$(grep -nF 'pros_apic_rdmsr_safe' <<<"$WRITE_BLOCK" | head -n1 | cut -d: -f1)"
+guard_line="$(awk '/!interrupts_disabled\\(\\)/ { print NR; exit }' <<<"$WRITE_BLOCK")"
+rdmsr_line="$(awk '/pros_apic_rdmsr_safe/ { print NR; exit }' <<<"$WRITE_BLOCK")"
 [[ -n "$guard_line" && -n "$rdmsr_line" && "$guard_line" -lt "$rdmsr_line" ]] || fail "IF=0 guard must precede MSR access"
 
 echo "ProsenjitOS: APIC IA32_APIC_BASE exact-site #GP recovery and IF=0 write guard passed"
