@@ -4,7 +4,7 @@ Status: **design only — not implemented**. This document is based on the sourc
 
 ## 1. Existing foundations to reuse
 
-- ACPI MADT parser and bounded root-table discovery are introduced by PR #684; PR #687 connects the parser to the kernel boot path. The dependency PRs are not yet merged to main; this design is audited against the synchronized dependency candidate.
+- The canonical bounded ACPI RSDP/root-table/MADT discovery and parser foundation is integrated in PR #831 (which supersedes the standalone, closed PR #684); PR #687 adds the incremental kernel-path MADT parse connection. The dependency chain is not yet merged to main; this design is audited against the synchronized candidate heads, not treated as proof that APIC hardware setup exists.
 - `struct pros_acpi_madt_info` already carries LAPIC physical address, CPU/APIC IDs, IOAPIC physical addresses/GSI bases, and interrupt-source overrides.
 - `paging_map_mmio_region()` / `paging_unmap_mmio_region()` already provide uncached high-half MMIO mapping. Do not create a second MMIO mapper.
 - IDT setup, PIT timer ISR, PIC remap/mask policy, and master PIC EOI already exist. Keep the PIC/PIT path operational during APIC bring-up.
