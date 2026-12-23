@@ -193,6 +193,9 @@ struct boot_acpi_reader_mapping {
 
 struct boot_acpi_reader_context {
     uint32_t mapping_count;
+    uint32_t request_count;
+    uint64_t last_physical;
+    uint64_t last_length;
     struct boot_acpi_reader_mapping mappings[BOOT_ACPI_READER_MAX_MAPPINGS];
 };
 
@@ -204,6 +207,9 @@ static int acpi_phys_reader(void *context, uint64_t physical,
 
     if (!reader || !mapped || length == 0u)
         return -1;
+    ++reader->request_count;
+    reader->last_physical = physical;
+    reader->last_length = (uint64_t)length;
     if (!pros_acpi_memory_range_allowed(&boot_acpi_memory_map,
                                         physical, (uint64_t)length)) {
         serial_write("ProsenjitOS: ACPI table range is outside usable/ACPI RAM; phys=");
@@ -327,6 +333,20 @@ static void acpi_capture_boot_rsdp(uint32_t boot_magic, uint32_t boot_info,
     }
 }
 
+static uint64_t boot_acpi_rsdp_root_phys(void)
+{
+    uint64_t root = 0u;
+    if (boot_acpi_rsdp_size >= 36u && boot_acpi_rsdp[15] >= 2u) {
+        for (uint32_t i = 0u; i < 8u; ++i)
+            root |= (uint64_t)boot_acpi_rsdp[24u + i] << (i * 8u);
+    }
+    if (root == 0u && boot_acpi_rsdp_size >= 20u) {
+        for (uint32_t i = 0u; i < 4u; ++i)
+            root |= (uint64_t)boot_acpi_rsdp[16u + i] << (i * 8u);
+    }
+    return root;
+}
+
 static void acpi_discover_boot_topology(
     const struct pros_boot_v1_view *boot_view)
 {
@@ -334,6 +354,9 @@ static void acpi_discover_boot_topology(
     int rc;
 
     acpi_release_reader_mappings(&reader);
+    reader.request_count = 0u;
+    reader.last_physical = 0u;
+    reader.last_length = 0u;
     rc = pros_acpi_memory_map_from_boot_v1(boot_view,
                                             &boot_acpi_memory_map);
     if (rc != PROS_ACPI_MEMORY_OK) {
@@ -350,9 +373,20 @@ static void acpi_discover_boot_topology(
                              acpi_phys_reader, &reader,
                              &boot_acpi_topology);
     if (rc != PROS_ACPI_ROOT_OK) {
+        uint64_t root_phys = boot_acpi_rsdp_root_phys();
         acpi_release_reader_mappings(&reader);
         serial_write("ProsenjitOS: ACPI RSDT/XSDT MADT discovery failed rc=");
         serial_hex64((uint64_t)(int64_t)rc);
+        serial_write("; root phys=");
+        serial_hex64(root_phys);
+        serial_write("; RSDP revision=");
+        serial_hex64(boot_acpi_rsdp_size > 15u ? boot_acpi_rsdp[15] : 0u);
+        serial_write("; reader requests=");
+        serial_hex64(reader.request_count);
+        serial_write("; last phys=");
+        serial_hex64(reader.last_physical);
+        serial_write("; last length=");
+        serial_hex64(reader.last_length);
         serial_write("\n");
         return;
     }
