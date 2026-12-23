@@ -278,36 +278,50 @@ out:
 int pros_segment_state_validate_current_thread(const struct pros_thread *thread)
 {
     uint64_t kernel_gs, fs_base, user_gs;
+    uint64_t flags = segment_irq_save();
+    int result = PROS_SEGMENT_STATE_OK;
 
-    if (!segment_thread_kind_valid(thread))
-        return PROS_SEGMENT_STATE_EINVAL;
+    if (!segment_thread_kind_valid(thread)) {
+        result = PROS_SEGMENT_STATE_EINVAL;
+        goto out;
+    }
     kernel_gs = segment_read_msr(PROS_MSR_IA32_GS_BASE);
-    if (!pros_kernel_segment_base_valid(kernel_gs))
-        return PROS_SEGMENT_STATE_ECPU;
+    if (!pros_kernel_segment_base_valid(kernel_gs)) {
+        result = PROS_SEGMENT_STATE_ECPU;
+        goto out;
+    }
 
     fs_base = segment_read_msr(PROS_MSR_IA32_FS_BASE);
     user_gs = segment_read_msr(PROS_MSR_IA32_KERNEL_GS_BASE);
     if (thread->owner_kind == PROS_THREAD_OWNER_PROCESS) {
         if (fs_base != thread->user_segments.fs_base ||
             user_gs != thread->user_segments.gs_base)
-            return PROS_SEGMENT_STATE_EBASE;
+            result = PROS_SEGMENT_STATE_EBASE;
     } else if (fs_base != 0u || user_gs != 0u) {
-        return PROS_SEGMENT_STATE_EBASE;
+        result = PROS_SEGMENT_STATE_EBASE;
     }
 
-    return PROS_SEGMENT_STATE_OK;
+out:
+    segment_irq_restore(flags);
+    return result;
 }
 
 int pros_segment_state_validate_kernel_context(void)
 {
-    uint64_t kernel_gs = segment_read_msr(PROS_MSR_IA32_GS_BASE);
-    uint64_t fs_base = segment_read_msr(PROS_MSR_IA32_FS_BASE);
-    uint64_t user_gs = segment_read_msr(PROS_MSR_IA32_KERNEL_GS_BASE);
+    uint64_t kernel_gs, fs_base, user_gs;
+    uint64_t flags = segment_irq_save();
+    int result = PROS_SEGMENT_STATE_OK;
+
+    kernel_gs = segment_read_msr(PROS_MSR_IA32_GS_BASE);
+    fs_base = segment_read_msr(PROS_MSR_IA32_FS_BASE);
+    user_gs = segment_read_msr(PROS_MSR_IA32_KERNEL_GS_BASE);
     if (!pros_kernel_segment_base_valid(kernel_gs))
-        return PROS_SEGMENT_STATE_ECPU;
-    if (fs_base != 0u || user_gs != 0u)
-        return PROS_SEGMENT_STATE_EBASE;
-    return PROS_SEGMENT_STATE_OK;
+        result = PROS_SEGMENT_STATE_ECPU;
+    else if (fs_base != 0u || user_gs != 0u)
+        result = PROS_SEGMENT_STATE_EBASE;
+
+    segment_irq_restore(flags);
+    return result;
 }
 
 void pros_segment_state_note_user_entry(void)
