@@ -13,6 +13,8 @@
 #include "object.h"
 #include "process.h"
 #include "thread.h"
+#include "cpu_local.h"
+#include "segment_state.h"
 #include "timer.h"
 #include "intent.h"
 #include "ipc.h"
@@ -65,6 +67,9 @@ static volatile uint64_t health_previous_crash_rip;
 static volatile uint8_t health_previous_crash_pending;
 /* Prevent a fault in exception reporting from recursively re-entering it. */
 static volatile uint8_t exception_dispatch_active;
+static struct pros_cpu_local_registry kernel_cpu_local_registry
+    __attribute__((aligned(64)));
+static struct pros_cpu_topology kernel_cpu_topology;
 
 /* PCI bus_data pointers retained by the driver model must outlive this scope. */
 static struct pros_pci_device pci_inventory[PROS_PCI_MAX_DEVICES];
@@ -506,6 +511,51 @@ failed:
     return tested != 0u ? PROS_STORAGE_OK : PROS_STORAGE_ENOTSUP;
 }
 
+static int kernel_cpu_local_bootstrap_init(void)
+{
+    uint32_t eax, ebx, ecx, edx;
+    uint32_t max_basic, apic_id;
+    uint8_t x2apic = 0u;
+
+    __asm__ volatile ("cpuid"
+                      : "=a"(max_basic), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                      : "a"(0u), "c"(0u));
+    if (max_basic >= 0x0Bu) {
+        __asm__ volatile ("cpuid"
+                          : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                          : "a"(0x0Bu), "c"(0u));
+        if (ebx != 0u) {
+            apic_id = edx;
+            x2apic = 1u;
+        } else {
+            __asm__ volatile ("cpuid"
+                              : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                              : "a"(1u), "c"(0u));
+            apic_id = (ebx >> 24) & 0xFFu;
+        }
+    } else {
+        __asm__ volatile ("cpuid"
+                          : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                          : "a"(1u), "c"(0u));
+        apic_id = (ebx >> 24) & 0xFFu;
+    }
+
+    kernel_cpu_topology.count = 1u;
+    kernel_cpu_topology.bsp_index = 0u;
+    kernel_cpu_topology.cpus[0].processor_uid = 0u;
+    kernel_cpu_topology.cpus[0].apic_id = apic_id;
+    kernel_cpu_topology.cpus[0].x2apic = x2apic;
+    kernel_cpu_topology.cpus[0].is_bsp = 1u;
+
+    if (pros_cpu_local_init(&kernel_cpu_local_registry,
+                            &kernel_cpu_topology) != PROS_CPU_LOCAL_OK)
+        return -1;
+    if (pros_segment_state_init_cpu(&kernel_cpu_local_registry.cpus[0]) !=
+        PROS_SEGMENT_STATE_OK)
+        return -2;
+    return 0;
+}
+
 void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                  uint32_t max_extended_leaf, uint32_t leaf8_eax,
                  uint32_t leaf1_edx) {
@@ -609,6 +659,17 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
     }
     serial_write("ProsenjitOS: TSS RSP0 setter validation passed\n");
+    if (kernel_cpu_local_bootstrap_init() != 0) {
+        serial_write("ProsenjitOS: ERROR BSP CPU-local/GS_BASE initialization failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: BSP CPU-local registry and kernel GS_BASE initialized; FSGSBASE disabled\n");
+    if (pros_segment_state_selftest(&kernel_cpu_local_registry.cpus[0]) !=
+        PROS_SEGMENT_STATE_OK) {
+        serial_write("ProsenjitOS: ERROR SWAPGS/FS_BASE/vector-2 paranoid entry selftest failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: SWAPGS round-trip and vector-2 paranoid entry selftest passed\n");
     if (timer_init(100) != 0) {
         serial_write("ProsenjitOS: ERROR PIT timer initialization failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
