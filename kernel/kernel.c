@@ -617,32 +617,25 @@ static int apic_msr_fault_containment_selftest(void)
 {
     uint64_t flags;
     uint64_t value = 0u;
-    int rdmsr_rc;
-    int wrmsr_rc;
 
     __asm__ volatile ("pushfq; popq %0" : "=r"(flags));
     if ((flags & (1ULL << 9)) != 0u)
         return -2;
 
-    /* IA32_APIC_BASE is readable when APIC exists. With CPUID.APIC clear,
-     * the same RDMSR must #GP and return through the exact fault fixup. */
-    rdmsr_rc = pros_apic_rdmsr_safe(0x1Bu, &value);
-    if (boot_cpu_features.has_apic) {
-        if (rdmsr_rc != 0)
-            return -3;
-    } else if (rdmsr_rc == 0) {
+    /* Read IA32_APIC_BASE only when CPUID advertises the local APIC. Some
+     * virtual CPUs expose the MSR even when CPUID.APIC is masked, so that
+     * feature bit is not a reliable way to manufacture a #GP. */
+    if (boot_cpu_features.has_apic &&
+        pros_apic_rdmsr_safe(0x1Bu, &value) != 0)
         return -3;
-    }
 
-    /* If APIC is absent, both IA32_APIC_BASE instructions must #GP and
-     * return through their exact-site fixups. The APIC-enabled boot exercises
-     * the successful RDMSR path; the no-APIC QEMU variant exercises faults. */
-    if (boot_cpu_features.has_apic)
-        return 0;
-
-    wrmsr_rc = pros_apic_wrmsr_safe(0x1Bu, 0u);
-    if (wrmsr_rc == 0)
+    /* Use an architecturally reserved MSR index to exercise exact-site #GP
+     * recovery on both APIC and no-APIC CPUs. Never write IA32_APIC_BASE as
+     * a fault probe: that could disable or reconfigure the local APIC. */
+    if (pros_apic_rdmsr_safe(0xFFFFFFFFu, &value) == 0)
         return -4;
+    if (pros_apic_wrmsr_safe(0xFFFFFFFFu, 0u) == 0)
+        return -5;
     return 0;
 }
 
