@@ -23,6 +23,11 @@ int main(void)
     view.header = &header;
     view.mmap = entries;
 
+    map.count = 3u;
+    CHECK(pros_acpi_memory_map_from_boot_v1(0, &map) ==
+          PROS_ACPI_MEMORY_EINVAL);
+    CHECK(map.count == 0u);
+
     CHECK(pros_acpi_memory_map_from_boot_v1(&view, &map) ==
           PROS_ACPI_MEMORY_OK);
     CHECK(map.count == 2u);

@@ -48,12 +48,13 @@ int pros_acpi_memory_map_from_boot_v1(
     uint32_t count = 0u;
     uint64_t previous_end = 0u;
 
-    if (!view || !view->header || !view->mmap || !out ||
+    if (!out)
+        return PROS_ACPI_MEMORY_EINVAL;
+    out->count = 0u;
+    if (!view || !view->header || !view->mmap ||
         view->header->mmap_count == 0u ||
         view->header->mmap_count > PROSENJIT_BOOT_V1_MAX_MMAP_ENTRIES)
         return PROS_ACPI_MEMORY_EINVAL;
-
-    out->count = 0u;
     for (uint32_t i = 0u; i < view->header->mmap_count; ++i) {
         const struct pros_boot_v1_mmap_entry *entry = &view->mmap[i];
         uint64_t end;
