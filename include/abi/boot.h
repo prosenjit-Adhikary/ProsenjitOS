@@ -128,6 +128,12 @@ struct pros_boot_v1_view {
     const struct pros_boot_v1_mmap_entry *mmap;
     const struct pros_boot_v1_module_entry *modules;
     const uint8_t *boot_device;
+    /* Immutable shape snapshot from the successful parse. Borrowed bytes may
+     * be rechecked later, but a mutated header cannot enlarge the view. */
+    uint32_t validated_total_size;
+    uint32_t validated_mmap_offset;
+    uint32_t validated_mmap_count;
+    uint32_t validated_mmap_entry_size;
 };
 
 /* Returns 1 only when a page-aligned range is fully covered by validated
