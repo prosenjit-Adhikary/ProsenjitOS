@@ -258,8 +258,10 @@ uint64_t pros_segment_state_user_entry_count(void)
 
 int pros_segment_state_paranoid_needs_swapgs(void)
 {
-    return pros_user_segment_base_valid(
-        segment_read_msr(PROS_MSR_IA32_GS_BASE)) ? 1 : 0;
+    uint64_t gs_base = segment_read_msr(PROS_MSR_IA32_GS_BASE);
+    if (pros_user_segment_base_valid(gs_base)) return 1;
+    if (pros_kernel_segment_base_valid(gs_base)) return 0;
+    return -1;
 }
 
 void nmi_dispatch(void)
