@@ -9,6 +9,8 @@
  * kernel GS base from an untrusted user GS base without dereferencing GS.
  * Zero remains the disabled/default user base.
  */
+#define PROS_KERNEL_SEGMENT_BASE_MIN  0x0000000000100000ULL
+#define PROS_KERNEL_SEGMENT_BASE_HIGH 0xFFFF800000000000ULL
 #define PROS_USER_SEGMENT_BASE_MIN   0x0000000040000000ULL
 #define PROS_USER_SEGMENT_BASE_MAX   0x00007FFFFFFFFFFFULL
 #define PROS_USER_SEGMENT_BASE_LIMIT 0x0000800000000000ULL
@@ -25,7 +27,9 @@ static inline int pros_user_segment_base_valid(uint64_t base) {
 }
 
 static inline int pros_kernel_segment_base_valid(uint64_t base) {
-    return base != 0u && !pros_user_segment_base_valid(base);
+    return (base >= PROS_KERNEL_SEGMENT_BASE_MIN &&
+            base < PROS_USER_SEGMENT_BASE_MIN) ||
+           base >= PROS_KERNEL_SEGMENT_BASE_HIGH;
 }
 
 static inline void pros_user_segment_state_init(
