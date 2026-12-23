@@ -1,6 +1,6 @@
 # USB Hotplug Runtime — Implementation Gates
 
-Status: **not implemented**. Source audit updated 2026-12-22 against canonical GRUB/ACPI integration PR #831 head `9270a020b461827fe7d1e57e5e9504d9ac470e9a` and bounded MADT parser PR #687 head `0abdd4aa303d88ba38ecec0caf1415f2e0804636`. Both remain open/unmerged and ready for review; this document does not claim `main` contains their changes. It is a design and verification boundary, not a completion claim.
+Status: **not implemented**. Source audit updated 2026-12-22 against canonical GRUB/ACPI integration PR #831 head `2f802cffc8ec41e541310570c79090f60c75d435` and bounded MADT parser PR #687 synchronized head `dbf95d04ed397323a117cb4ea569195c732b9212`. Both remain open/unmerged; technical review comments are recorded, and merge is dependency/approval gated; this document does not claim `main` contains their changes. It is a design and verification boundary, not a completion claim.
 
 ## Verified current state
 
