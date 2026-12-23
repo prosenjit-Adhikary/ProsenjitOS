@@ -161,6 +161,10 @@ int main(void)
     CHECK(pros_boot_v1_parse(block, sizeof(block), 0x200000u, &view) == 0);
     CHECK(view.header->acpi_rsdp_phys == 0xF0000u);
     CHECK(view.header->acpi_rsdp_size == 36u);
+    ((struct pros_boot_v1_header *)block)->acpi_rsdp_size =
+        PROSENJIT_BOOT_ACPI_RSDP_MAX_SIZE + 1u;
+    CHECK(pros_boot_v1_parse(block, sizeof(block), 0x200000u, &view) != 0);
+    ((struct pros_boot_v1_header *)block)->acpi_rsdp_size = 36u;
     ((struct pros_boot_v1_header *)block)->acpi_rsdp_phys = 0x100000u;
     CHECK(pros_boot_v1_parse(block, sizeof(block), 0x200000u, &view) != 0);
     ((struct pros_boot_v1_header *)block)->acpi_rsdp_phys = 0x200000u;
