@@ -237,8 +237,16 @@ grep -Fq 'parked_threads != ready_threads_before' "$KERNEL_C" || {
     echo "CPL3 acceptance does not verify all diagnostic run-queue entries were parked" >&2
     exit 1
 }
+grep -Fq 'parked_threads + 1u != ready_threads_before' "$KERNEL_C" || {
+    echo "CPL3 acceptance does not account for the one current RUNNING thread" >&2
+    exit 1
+}
 grep -Fq 'thread_runnable_count() != 1u' "$KERNEL_C" || {
-    echo "CPL3 acceptance does not enforce a single peer in the timer run queue" >&2
+    echo "CPL3 setup does not reduce the runnable set to the current thread" >&2
+    exit 1
+}
+grep -Fq 'thread_runnable_count() != 2u' "$KERNEL_C" || {
+    echo "CPL3 acceptance does not require exactly two live runnable threads" >&2
     exit 1
 }
 grep -Fq 'peer_progress < 64u || timer_preemptions == 0u' "$KERNEL_C" || {
