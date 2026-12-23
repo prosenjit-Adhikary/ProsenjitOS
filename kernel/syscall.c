@@ -100,9 +100,32 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
      * user values until the return stub swaps back to userspace.
      */
     if ((cpu_frame[1] & 3u) == 3u) {
-        if (pros_segment_state_validate_current_thread(thread_current()) !=
-            PROS_SEGMENT_STATE_OK) {
-            syscall_serial_write("ProsenjitOS: FATAL CPL3 syscall FS/GS ownership validation failed\n");
+        struct pros_thread *current = thread_current();
+        int segment_rc = pros_segment_state_validate_current_thread(current);
+        if (segment_rc != PROS_SEGMENT_STATE_OK) {
+            uint64_t gs_base, fs_base, kernel_gs_base;
+            syscall_serial_write("ProsenjitOS: FATAL CPL3 syscall FS/GS ownership validation failed; rc = ");
+            syscall_serial_hex64((uint64_t)(int64_t)segment_rc);
+            syscall_serial_write("; thread = ");
+            syscall_serial_hex64((uint64_t)(uintptr_t)current);
+            if (current) {
+                syscall_serial_write("; owner = ");
+                syscall_serial_hex64(current->owner_kind);
+                syscall_serial_write("; process = ");
+                syscall_serial_hex64((uint64_t)(uintptr_t)current->process);
+                syscall_serial_write("; saved FS = ");
+                syscall_serial_hex64(current->user_segments.fs_base);
+                syscall_serial_write("; saved GS = ");
+                syscall_serial_hex64(current->user_segments.gs_base);
+            }
+            pros_segment_state_read_bases(&gs_base, &fs_base, &kernel_gs_base);
+            syscall_serial_write("; GS_BASE = ");
+            syscall_serial_hex64(gs_base);
+            syscall_serial_write("; FS_BASE = ");
+            syscall_serial_hex64(fs_base);
+            syscall_serial_write("; KERNEL_GS_BASE = ");
+            syscall_serial_hex64(kernel_gs_base);
+            syscall_serial_write("\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
         pros_segment_state_note_user_entry();
