@@ -231,6 +231,7 @@ static int thread_interrupt_should_park_after_switch_failure(
 void thread_bootstrap(struct pros_thread *thread) {
     if (!thread || !thread->entry) for (;;) __asm__ volatile ("cli; hlt");
     ((void (*)(void))(uintptr_t)thread->entry)();
+    __asm__ volatile ("cli" : : : "memory");
     thread->state = PROS_THREAD_DEAD;
     if (pros_segment_state_detach_current(thread) != PROS_SEGMENT_STATE_OK)
         for (;;) __asm__ volatile ("cli; hlt");
