@@ -16,6 +16,11 @@ grep -Fq 'frame[2] == (uint64_t)(uintptr_t)pros_apic_rdmsr_fault_site' "$KERNEL"
 grep -Fq 'frame[2] == (uint64_t)(uintptr_t)pros_apic_wrmsr_fault_site' "$KERNEL" || fail "WRMSR recovery is not RIP-exact"
 grep -Fq 'frame[2] = (uint64_t)(uintptr_t)pros_apic_rdmsr_fault_fixup' "$KERNEL" || fail "RDMSR fixup target missing"
 grep -Fq 'frame[2] = (uint64_t)(uintptr_t)pros_apic_wrmsr_fault_fixup' "$KERNEL" || fail "WRMSR fixup target missing"
+grep -Fq 'pros_apic_rdmsr_safe(UINT32_MAX' "$KERNEL" || fail "kernel does not runtime-test RDMSR #GP recovery"
+grep -Fq 'pros_apic_wrmsr_safe(UINT32_MAX' "$KERNEL" || fail "kernel does not runtime-test WRMSR #GP recovery"
+grep -Fq 'mov rbx, rsi' "$ASM" || fail "RDMSR output pointer is not preserved in RBX"
+grep -Fq 'mov ecx, edi' "$ASM" || fail "MSR index is not passed to RDMSR/WRMSR"
+
 EXCEPTION_ENTRY="$(awk '/^isr_common:/ { active=1 } active { print } active && /iretq/ { exit }' "$ASM")"
 for invariant in 'cld' 'push rbx' 'mov rbx, rsp' 'lea rdi, [rbx + 8]' 'and rsp, -16' 'call exception_dispatch' 'mov rsp, rbx' 'pop rbx'; do
     grep -Fq "$invariant" <<<"$EXCEPTION_ENTRY" || fail "exception entry stack-alignment invariant missing: $invariant"

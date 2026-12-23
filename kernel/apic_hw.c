@@ -3,8 +3,8 @@
 
 /* Implemented in the x86-64 IDT assembly module. It returns nonzero only
  * when the exact RDMSR instruction raised a recoverable #GP. */
-extern int pros_apic_rdmsr_safe(uint64_t *value);
-extern int pros_apic_wrmsr_safe(uint64_t value);
+extern int pros_apic_rdmsr_safe(uint32_t msr, uint64_t *value);
+extern int pros_apic_wrmsr_safe(uint32_t msr, uint64_t value);
 
 #define APIC_IF_FLAG (1ULL << 9)
 #define LAPIC_TPR 0x080u
@@ -77,7 +77,7 @@ int pros_apic_read_base_msr(uint8_t has_msr, uint8_t has_apic,
         return PROS_APIC_EINVAL;
     if (!has_msr || !has_apic)
         return PROS_APIC_EUNSUPPORTED;
-    if (pros_apic_rdmsr_safe(&raw) != 0)
+    if (pros_apic_rdmsr_safe(0x1Bu, &raw) != 0)
         return PROS_APIC_EUNSUPPORTED;
 
     *value = raw;
@@ -94,7 +94,7 @@ int pros_apic_write_base_msr(uint64_t value)
      * maskable interrupts enabled or after AP execution has begun. */
     if (!interrupts_disabled())
         return PROS_APIC_EBUSY;
-    if (pros_apic_rdmsr_safe(&current) != 0)
+    if (pros_apic_rdmsr_safe(0x1Bu, &current) != 0)
         return PROS_APIC_EUNSUPPORTED;
     /* IA32_APIC_BASE.BSP is read-only; reject writes from non-BSP CPUs. */
     if ((current & PROS_APIC_BASE_BSP) == 0u)
@@ -102,7 +102,7 @@ int pros_apic_write_base_msr(uint64_t value)
     rc = pros_apic_validate_base_msr_write(current, value);
     if (rc != PROS_APIC_OK)
         return rc;
-    return pros_apic_wrmsr_safe(value) == 0 ?
+    return pros_apic_wrmsr_safe(0x1Bu, value) == 0 ?
            PROS_APIC_OK : PROS_APIC_EUNSUPPORTED;
 }
 

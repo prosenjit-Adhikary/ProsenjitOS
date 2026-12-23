@@ -78,6 +78,8 @@ extern char pros_apic_rdmsr_fault_site[];
 extern char pros_apic_rdmsr_fault_fixup[];
 extern char pros_apic_wrmsr_fault_site[];
 extern char pros_apic_wrmsr_fault_fixup[];
+extern int pros_apic_rdmsr_safe(uint32_t msr, uint64_t *value);
+extern int pros_apic_wrmsr_safe(uint32_t msr, uint64_t value);
 
 /* PCI bus_data pointers retained by the driver model must outlive this scope. */
 static struct pros_pci_device pci_inventory[PROS_PCI_MAX_DEVICES];
@@ -611,6 +613,23 @@ failed:
     return tested != 0u ? PROS_STORAGE_OK : PROS_STORAGE_ENOTSUP;
 }
 
+static int apic_msr_fault_containment_selftest(void)
+{
+    uint64_t flags;
+    uint64_t value = 0u;
+    int rdmsr_rc;
+    int wrmsr_rc;
+
+    __asm__ volatile ("pushfq; popq %0" : "=r"(flags));
+    if ((flags & (1ULL << 9)) != 0u)
+        return -1;
+
+    /* A reserved MSR index must #GP; both exact-site fixups must return -1. */
+    rdmsr_rc = pros_apic_rdmsr_safe(UINT32_MAX, &value);
+    wrmsr_rc = pros_apic_wrmsr_safe(UINT32_MAX, 0u);
+    return (rdmsr_rc != 0 && wrmsr_rc != 0) ? 0 : -1;
+}
+
 void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                  uint32_t max_extended_leaf, uint32_t leaf8_eax,
                  uint32_t leaf1_edx) {
@@ -797,6 +816,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
     }
     serial_write("ProsenjitOS: TSS RSP0 setter validation passed\n");
+    if (apic_msr_fault_containment_selftest() != 0) {
+        serial_write("ProsenjitOS: ERROR APIC MSR #GP fault-containment self-test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: APIC RDMSR/WRMSR #GP fault-containment self-test passed\n");
     if (timer_init(100) != 0) {
         serial_write("ProsenjitOS: ERROR PIT timer initialization failed\n");
         for (;;) __asm__ volatile ("cli; hlt");

@@ -5,15 +5,17 @@
 static unsigned rdmsr_calls;
 static unsigned wrmsr_calls;
 
-int pros_apic_rdmsr_safe(uint64_t *value)
+int pros_apic_rdmsr_safe(uint32_t msr, uint64_t *value)
 {
+    (void)msr;
     (void)value;
     ++rdmsr_calls;
     return -1;
 }
 
-int pros_apic_wrmsr_safe(uint64_t value)
+int pros_apic_wrmsr_safe(uint32_t msr, uint64_t value)
 {
+    (void)msr;
     (void)value;
     ++wrmsr_calls;
     return -1;

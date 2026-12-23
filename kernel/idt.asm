@@ -333,16 +333,16 @@ isr_common:
     add rsp, 16
     iretq
 
-; Narrowly-scoped IA32_APIC_BASE MSR helpers. The C exception dispatcher
-; rewrites RIP only when #GP came from the exact labelled instruction below.
+; Fault-contained MSR helpers. Production APIC callers use index 0x1B;
+; the boot self-test uses a reserved index to exercise both exact #GP fixups.
 ; RDMSR preserves callee-saved RBX across both success and fault paths.
 global pros_apic_rdmsr_safe
 global pros_apic_rdmsr_fault_site
 global pros_apic_rdmsr_fault_fixup
 pros_apic_rdmsr_safe:
     push rbx
-    mov rbx, rdi
-    mov ecx, 0x1B
+    mov rbx, rsi
+    mov ecx, edi
 pros_apic_rdmsr_fault_site:
     rdmsr
     shl rdx, 32
@@ -361,9 +361,9 @@ global pros_apic_wrmsr_safe
 global pros_apic_wrmsr_fault_site
 global pros_apic_wrmsr_fault_fixup
 pros_apic_wrmsr_safe:
-    mov ecx, 0x1B
-    mov rax, rdi
-    mov rdx, rdi
+    mov ecx, edi
+    mov rax, rsi
+    mov rdx, rsi
     shr rdx, 32
 pros_apic_wrmsr_fault_site:
     wrmsr
