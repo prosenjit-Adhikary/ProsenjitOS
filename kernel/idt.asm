@@ -325,11 +325,21 @@ isr_common:
     or rax, rdx
     test rax, rax
     jz .isr_swapgs
+    cmp rax, 0x00100000
+    jb .isr_invalid_gs
     cmp rax, 0x40000000
     jb .isr_kernel_gs
     mov rdx, 0x0000800000000000
     cmp rax, rdx
     jb .isr_swapgs
+    mov rdx, 0xFFFF800000000000
+    cmp rax, rdx
+    jae .isr_kernel_gs
+.isr_invalid_gs:
+    cli
+.isr_invalid_gs_halt:
+    hlt
+    jmp .isr_invalid_gs_halt
 .isr_kernel_gs:
     xor r12d, r12d
     jmp .isr_dispatch
