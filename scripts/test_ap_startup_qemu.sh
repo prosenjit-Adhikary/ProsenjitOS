@@ -78,6 +78,12 @@ require_log() {
 require_log "SIPI candidate reserved by low-memory PMM policy = "
 require_log "SIPI trampoline copied; mailbox area zeroed; AP startup remains disabled"
 require_log "ProsenjitOS: AP hardware INIT/SIPI and C-entry READY QEMU test passed; APs started=0x0000000000000003; all CPUs remain offline except BSP"
+ap_gs_init_count="$(grep -Fc 'ProsenjitOS: AP-local kernel GS_BASE initialized; logical CPU =' "$TEST_DIR/serial.log" || true)"
+[[ "$ap_gs_init_count" == "3" ]] || {
+    echo "expected exactly three AP-local GS_BASE initialization confirmations; found $ap_gs_init_count" >&2
+    tail -n 200 "$TEST_DIR/serial.log" >&2 || true
+    exit 1
+}
 require_log "ProsenjitOS: CPL3 user-mode and IPC syscall test passed"
 
 if grep -Fq "ERROR AP hardware startup QEMU test failed" "$TEST_DIR/serial.log"; then

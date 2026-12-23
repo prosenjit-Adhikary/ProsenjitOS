@@ -907,6 +907,18 @@ grep -Fq 'test qword [rsp + 8], 3' <<<"$LAPIC_TIMER_ISR" || {
     exit 1
 }
 PARANOID_ISR="$(sed -n '/^isr_common:/,/^; Read IA32_APIC_BASE/p' "$ASM")"
+grep -Fq 'ISR_NO_ERROR 2' "$ASM" || {
+    echo "NMI vector 2 must use the shared paranoid SWAPGS entry" >&2
+    exit 1
+}
+if grep -Fq 'global isr2' "$ASM" || grep -Eq '^isr2:' "$ASM"; then
+    echo "private vector-2 stub bypasses the shared paranoid SWAPGS entry" >&2
+    exit 1
+fi
+grep -Fq 'cmp qword [rbx + 120], 2' <<<"$PARANOID_ISR" || {
+    echo "shared paranoid entry lacks the dedicated lock-free vector-2 dispatch" >&2
+    exit 1
+}
 for invariant in 'mov ecx, 0xC0000101' 'rdmsr' 'call nmi_dispatch' 'swapgs' '.isr_invalid_gs_halt'; do
     grep -Fq "$invariant" <<<"$PARANOID_ISR" || {
         echo "paranoid exception/NMI SWAPGS invariant missing: $invariant" >&2

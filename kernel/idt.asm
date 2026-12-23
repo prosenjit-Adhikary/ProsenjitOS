@@ -8,7 +8,6 @@ global isr32
 global isr_apic_timer
 extern exception_dispatch
 extern nmi_dispatch
-extern nmi_dispatch
 extern syscall_dispatch
 extern timer_dispatch
 extern timer_should_preempt
@@ -396,47 +395,8 @@ isr%1:
 
 ISR_NO_ERROR 0
 ISR_NO_ERROR 1
-; Dedicated NMI entry: no diagnostic exception reporter, no locks, no I/O.
-; IDT vector 2 selects IST1; the processor blocks NMI nesting until IRET.
-global isr2
-isr2:
-    cli
-    cld
-    push r15
-    push r14
-    push r13
-    push r12
-    push r11
-    push r10
-    push r9
-    push r8
-    push rbp
-    push rdi
-    push rsi
-    push rdx
-    push rcx
-    push rbx
-    push rax
-    mov rbx, rsp
-    and rsp, -16
-    call nmi_dispatch
-    mov rsp, rbx
-    pop rax
-    pop rbx
-    pop rcx
-    pop rdx
-    pop rsi
-    pop rdi
-    pop rbp
-    pop r8
-    pop r9
-    pop r10
-    pop r11
-    pop r12
-    pop r13
-    pop r14
-    pop r15
-    iretq
+; NMI uses the common paranoid GS/SWAPGS entry and lock-free vector-2 dispatch.
+ISR_NO_ERROR 2
 ISR_NO_ERROR 3
 ISR_NO_ERROR 4
 ISR_NO_ERROR 5
