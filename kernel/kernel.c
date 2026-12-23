@@ -555,6 +555,8 @@ static int kernel_cpu_local_bootstrap_init(void)
     kernel_cpu_topology.cpus[0].apic_id = apic_id;
     kernel_cpu_topology.cpus[0].x2apic = x2apic;
     kernel_cpu_topology.cpus[0].is_bsp = 1u;
+    (void)eax;
+    (void)ecx;
 
     if (pros_cpu_local_init(&kernel_cpu_local_registry,
                             &kernel_cpu_topology) != PROS_CPU_LOCAL_OK)
