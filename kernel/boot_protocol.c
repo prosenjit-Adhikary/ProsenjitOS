@@ -60,6 +60,38 @@ static int range_reserved_by_map(
     return cursor == end;
 }
 
+int pros_boot_v1_range_is_pmm_excluded(
+    const struct pros_boot_v1_view *view, uint64_t base, uint64_t length)
+{
+    uint64_t end, previous_end = 0u;
+
+    if (!view || !view->header || !view->mmap || length == 0u ||
+        (base & 0xFFFu) != 0u || (length & 0xFFFu) != 0u ||
+        !add_u64(base, length, &end) || end <= base ||
+        view->header->magic != PROSENJIT_BOOT_V1_MAGIC ||
+        view->header->version != PROSENJIT_BOOT_V1_VERSION ||
+        view->header->header_size != PROSENJIT_BOOT_V1_HEADER_SIZE ||
+        view->header->mmap_count == 0u ||
+        view->header->mmap_count > PROSENJIT_BOOT_V1_MAX_MMAP_ENTRIES ||
+        view->header->mmap_entry_size != sizeof(struct pros_boot_v1_mmap_entry))
+        return -1;
+
+    /* Do not let a forged or stale borrowed view weaken the map proof. */
+    for (uint32_t i = 0u; i < view->header->mmap_count; ++i) {
+        const struct pros_boot_v1_mmap_entry *entry = &view->mmap[i];
+        uint64_t entry_end;
+        if (entry->length == 0u || entry->attributes != 0u ||
+            !add_u64(entry->base, entry->length, &entry_end) ||
+            (i != 0u && entry->base < previous_end))
+            return -1;
+        previous_end = entry_end;
+    }
+
+    /* PMM initialization admits only PROSENJIT_BOOT_MEMORY_USABLE entries. */
+    return range_reserved_by_map(view->mmap, view->header->mmap_count,
+                                 base, length) ? 1 : 0;
+}
+
 static int all_zero(const uint8_t *p, uint32_t n)
 {
     for (uint32_t i = 0; i < n; ++i)
