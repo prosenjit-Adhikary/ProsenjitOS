@@ -169,6 +169,11 @@ isr_apic_timer:
     push qword 0
     push qword 0x40
     mov rbx, rsp
+    ; The dedicated LAPIC timer vector can interrupt CPL3 as well as CPL0.
+    test qword [rbx + 144], 3
+    jz .lapic_timer_gs_ready
+    swapgs
+.lapic_timer_gs_ready:
     and rsp, -16
     ; The incoming thread has run on this stack; retire the previous owner now.
     call thread_schedule_release_outgoing
@@ -214,6 +219,10 @@ isr_apic_timer:
     pop r13
     pop r14
     pop r15
+    test qword [rsp + 8], 3
+    jz .lapic_timer_no_switch_iret
+    swapgs
+.lapic_timer_no_switch_iret:
     iretq
 
 .lapic_timer_restore_switched:
@@ -232,6 +241,10 @@ isr_apic_timer:
     pop r13
     pop r14
     pop r15
+    test qword [rsp + 8], 3
+    jz .lapic_timer_switched_iret
+    swapgs
+.lapic_timer_switched_iret:
     iretq
 
 isr32:

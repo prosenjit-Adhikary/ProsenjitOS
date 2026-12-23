@@ -888,6 +888,24 @@ entry_iret="$(grep -nF 'iretq' <<<"$USER_ENTRY" | head -n1 | cut -d: -f1)"
     echo "APIC ISR lacks SWAPGS entry/return handling" >&2
     exit 1
 }
+
+LAPIC_TIMER_ISR="$(sed -n '/^isr_apic_timer:/,/^isr32:/p' "$ASM")"
+[[ -n "$LAPIC_TIMER_ISR" ]] || {
+    echo "dedicated LAPIC scheduler timer ISR is missing" >&2
+    exit 1
+}
+[[ "$(grep -Fc 'swapgs' <<<"$LAPIC_TIMER_ISR")" -ge 3 ]] || {
+    echo "dedicated LAPIC timer must SWAPGS on CPL3 entry and both return paths" >&2
+    exit 1
+}
+grep -Fq 'test qword [rbx + 144], 3' <<<"$LAPIC_TIMER_ISR" || {
+    echo "dedicated LAPIC timer does not derive entry privilege from saved CS" >&2
+    exit 1
+}
+grep -Fq 'test qword [rsp + 8], 3' <<<"$LAPIC_TIMER_ISR" || {
+    echo "dedicated LAPIC timer does not derive return privilege from selected frame" >&2
+    exit 1
+}
 PARANOID_ISR="$(sed -n '/^isr_common:/,/^; Read IA32_APIC_BASE/p' "$ASM")"
 for invariant in 'mov ecx, 0xC0000101' 'rdmsr' 'call nmi_dispatch' 'swapgs' '.isr_invalid_gs_halt'; do
     grep -Fq "$invariant" <<<"$PARANOID_ISR" || {

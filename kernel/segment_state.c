@@ -157,7 +157,10 @@ int pros_segment_state_init_cpu(struct pros_cpu_local *cpu)
     if (!cpu || !cpu->self)
         return PROS_SEGMENT_STATE_EINVAL;
     kernel_gs = cpu->self;
-    if (!segment_kernel_gs_matches_current_cpu(kernel_gs))
+    /* The AP is deliberately offline until its READY/online handshake.
+     * Validate it against the LAPIC ID and full candidate registry instead
+     * of the normal online-only scheduler accessor. */
+    if (kernel_cpu_current_local_candidate() != cpu)
         return PROS_SEGMENT_STATE_ECPU;
 #ifndef PROS_SEGMENT_STATE_HOST_TEST
     if (cpu->self != (uint64_t)(uintptr_t)cpu)

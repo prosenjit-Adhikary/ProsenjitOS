@@ -1199,6 +1199,8 @@ int thread_schedule(void) {
         }
 
         (void)process_set_current(0);
+        if (pros_segment_state_detach_current(prev) != PROS_SEGMENT_STATE_OK)
+            for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
         cpu->current_thread = 0u;
         (void)thread_activate_bootstrap_stack();
         (void)thread_requeue_transferred(next);
@@ -1392,6 +1394,8 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
                     (struct pros_ipc_channel *)wait_channel, prev);
             (void)thread_defer_cpu_reference_release(cpu, prev);
         }
+        if (pros_segment_state_detach_current(prev) != PROS_SEGMENT_STATE_OK)
+            for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
         cpu->current_thread = 0u;
         (void)thread_activate_bootstrap_stack();
         for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
@@ -1675,6 +1679,13 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
      */
     next->interrupt_frame = 0;
     next->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+
+    /* The interrupt-driven path publishes the same per-CPU segment pair as
+     * the cooperative path, while the final thread state is still locked. */
+    if (pros_segment_state_switch(prev, next) != PROS_SEGMENT_STATE_OK) {
+        pros_ticket_lock_release(&scheduler_queue_lock, publish_flags);
+        for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
+    }
 
     int reused_pending_reference = prev == 0 &&
         thread_take_deferred_cpu_reference(cpu, next);

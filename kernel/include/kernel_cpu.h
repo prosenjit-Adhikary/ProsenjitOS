@@ -13,6 +13,8 @@ struct pros_ap_startup_mailbox;
  * They do not install GS_BASE or enable AP startup.
  */
 struct pros_cpu_local *kernel_cpu_current_local(void);
+/* Early AP C-entry identity check before the AP is published online. */
+struct pros_cpu_local *kernel_cpu_current_local_candidate(void);
 struct pros_cpu_arch_state *kernel_cpu_current_arch_state(
     struct pros_cpu_local **cpu_out);
 /* Install the current BSP's prepared private GDT/TSS; AP startup stays gated. */

@@ -198,6 +198,34 @@ struct pros_cpu_local *kernel_cpu_current_local(void)
     return cpu;
 }
 
+/* Resolve the executing CPU during its early AP C-entry, before the AP is
+ * published online. Registry validation still checks every CPU record and
+ * rejects duplicate APIC IDs, bad self pointers and malformed topology. */
+struct pros_cpu_local *kernel_cpu_current_local_candidate(void)
+{
+    uint32_t logical_id = UINT32_MAX;
+    if (!boot_lapic_mmio || boot_cpu_local_registry.count == 0u ||
+        boot_cpu_local_registry.count != boot_cpu_topology.count)
+        return 0;
+
+    const uint32_t id_register =
+        boot_lapic_mmio[0x20u / sizeof(uint32_t)];
+    if ((id_register & 0x00FFFFFFu) != 0u ||
+        pros_cpu_local_find_apic_id(
+            &boot_cpu_local_registry, id_register >> 24, &logical_id) !=
+            PROS_CPU_LOCAL_OK ||
+        logical_id >= boot_cpu_local_registry.count)
+        return 0;
+
+    struct pros_cpu_local *cpu =
+        &boot_cpu_local_registry.cpus[logical_id];
+    if (cpu->logical_id != logical_id ||
+        cpu->topology_index != logical_id ||
+        cpu->self != (uint64_t)(uintptr_t)cpu)
+        return 0;
+    return cpu;
+}
+
 struct pros_cpu_arch_state *kernel_cpu_current_arch_state(
     struct pros_cpu_local **cpu_out)
 {
