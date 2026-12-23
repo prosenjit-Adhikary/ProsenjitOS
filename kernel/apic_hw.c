@@ -96,6 +96,9 @@ int pros_apic_write_base_msr(uint64_t value)
         return PROS_APIC_EBUSY;
     if (pros_apic_rdmsr_safe(&current) != 0)
         return PROS_APIC_EUNSUPPORTED;
+    /* IA32_APIC_BASE.BSP is read-only; reject writes from non-BSP CPUs. */
+    if ((current & PROS_APIC_BASE_BSP) == 0u)
+        return PROS_APIC_EUNSUPPORTED;
     rc = pros_apic_validate_base_msr_write(current, value);
     if (rc != PROS_APIC_OK)
         return rc;
