@@ -24,7 +24,8 @@ int pros_init_load(struct pros_process *process,
 
     mount = snapshot.mount;
     if (snapshot.active != 1u || !mount || !snapshot.root ||
-        mount->active != 1u || snapshot.root->mount != mount ||
+        mount->active != 1u || mount->root != snapshot.root ||
+        snapshot.root->mount != mount ||
         snapshot.root->type != PROS_VFS_NODE_DIRECTORY ||
         !snapshot.root->initialized) {
         rc = PROS_INIT_EIO;
@@ -142,6 +143,7 @@ int pros_init_selftest(void)
     if (pros_rootfs_snapshot_acquire(&snapshot) != PROS_ROOTFS_OK)
         return -2;
     if (!snapshot.mount || !snapshot.root || snapshot.active != 1u ||
+        snapshot.generation == 0u || snapshot.mount->root != snapshot.root ||
         snapshot.root->type != PROS_VFS_NODE_DIRECTORY ||
         snapshot.root->mount != snapshot.mount) {
         (void)pros_rootfs_snapshot_release(&snapshot);
