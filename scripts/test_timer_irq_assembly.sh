@@ -956,6 +956,13 @@ detach_count="$(grep -Fc 'pros_segment_state_detach_current(prev)' "$THREAD_C")"
     echo "every scheduler current-thread idle/park reset must detach FS/GS first (resets=$reset_count detaches=$detach_count)" >&2
     exit 1
 }
+THREAD_EXIT_BLOCK="$(sed -n '/^void thread_bootstrap(/,/^extern void thread_start_trampoline/p' "$THREAD_C")"
+exit_detach_line="$(grep -nF 'pros_segment_state_detach_current(thread)' <<<"$THREAD_EXIT_BLOCK" | head -n1 | cut -d: -f1)"
+exit_clear_line="$(grep -nF 'thread_set_current_local(0)' <<<"$THREAD_EXIT_BLOCK" | head -n1 | cut -d: -f1)"
+[[ -n "$exit_detach_line" && -n "$exit_clear_line" ]] && (( exit_detach_line < exit_clear_line )) || {
+    echo "thread exit must detach per-thread FS/GS before clearing the CPU owner" >&2
+    exit 1
+}
 grep -Fq 'pros_segment_state_init_cpu(bsp)' "$KERNEL_C" || {
     echo "BSP does not install its per-CPU kernel GS base" >&2
     exit 1

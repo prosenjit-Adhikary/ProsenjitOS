@@ -479,7 +479,12 @@ void thread_bootstrap(struct pros_thread *thread) {
     else if (wait_channel)
         (void)ipc_channel_cancel_waiter(
             (struct pros_ipc_channel *)wait_channel, thread);
-    (void)thread_set_current_local(0);
+    /* Save the departing process thread's FS/GS and return the CPU to the
+     * kernel/bootstrap segment pair before clearing its execution owner. */
+    if (pros_segment_state_detach_current(thread) != PROS_SEGMENT_STATE_OK)
+        for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
+    if (thread_set_current_local(0) != 0)
+        for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
     if (thread_activate_bootstrap_stack() != 0)
         for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
     /*
