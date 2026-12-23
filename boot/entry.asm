@@ -186,6 +186,8 @@ enter_user_mode:
     mov ax, gdt64.user_data + 3
     mov ds, ax
     mov es, ax
+    mov fs, ax
+    mov gs, ax
     mov rax, rdi
     mov r8, rdx
     mov rdx, rsi
@@ -198,6 +200,8 @@ enter_user_mode:
     push qword 0x1B
     push rax
     mov rdi, r8
+    ; GS_BASE is the per-CPU kernel pointer; expose the thread's user base.
+    swapgs
     iretq
 
 user_mode_exit_trampoline:
@@ -217,6 +221,11 @@ cpu_security_init:
     mov rax, cr0
     or rax, (1 << 16)
     mov cr0, rax
+
+    ; FSGSBASE is kernel-owned; userspace cannot bypass segment-base checks.
+    mov rax, cr4
+    btr rax, 16
+    mov cr4, rax
 
     ; Enable EFER.NXE when the CPU advertises NX support.
     mov eax, 0x80000000
