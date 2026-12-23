@@ -184,8 +184,6 @@ enter_user_mode:
     mov ax, gdt64.user_data + 3
     mov ds, ax
     mov es, ax
-    mov fs, ax
-    mov gs, ax
     mov rax, rdi
     mov r8, rdx
     mov rdx, rsi
