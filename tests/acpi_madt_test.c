@@ -64,6 +64,20 @@ int main(void)
     CHECK(info.iso_count == 1u && info.isos[0].source == 0u);
     CHECK(info.isos[0].gsi == 2u);
 
+    /* Local APIC NMI records are retained and resolved by UID/LINT. */
+    table[74] = 4u; table[75] = 6u; table[76] = 2u;
+    put16(table + 77u, 0u); table[79] = 1u;
+    finish_table(80u);
+    CHECK(pros_acpi_madt_parse(table, 80u, &info) == PROS_ACPI_MADT_OK);
+    CHECK(info.nmi_count == 1u);
+    uint16_t nmi_flags = 0xFFFFu;
+    CHECK(pros_acpi_madt_find_lint_nmi(&info, 2u, 1u, &nmi_flags) == 1);
+    CHECK(nmi_flags == 0u);
+    CHECK(pros_acpi_madt_has_lint_nmi(&info, 2u, 1u) != 0);
+    CHECK(pros_acpi_madt_find_lint_nmi(&info, 3u, 1u, &nmi_flags) == 0);
+    CHECK(nmi_flags == 0u);
+    length = make_valid();
+
     /* Output is unchanged on every rejected table. */
     struct pros_acpi_madt_info sentinel;
     memset(&sentinel, 0x5A, sizeof(sentinel));
@@ -116,11 +130,29 @@ int main(void)
     put32(table + 56u, 42u);
     table[60] = 1u; table[61] = 12u; table[62] = 1u;
     put32(table + 64u, 0xFEC01000u); put32(table + 68u, 0u);
-    finish_table(72u);
-    CHECK(pros_acpi_madt_parse(table, 72u, &info) == PROS_ACPI_MADT_OK);
+    table[72] = 10u; table[73] = 12u;
+    put16(table + 74u, 0u); put32(table + 76u, 42u);
+    table[80] = 0u;
+    finish_table(84u);
+    CHECK(pros_acpi_madt_parse(table, 84u, &info) == PROS_ACPI_MADT_OK);
     CHECK(info.cpu_count == 1u && info.cpus[0].x2apic);
     CHECK(info.cpus[0].apic_id == 0x12345678u);
     CHECK(info.cpus[0].processor_uid == 42u);
+    CHECK(info.nmi_count == 1u);
+    CHECK(pros_acpi_madt_find_lint_nmi(&info, 42u, 0u, &nmi_flags) == 1);
+
+    /* Duplicate local NMI routes for the same processor/LINT fail closed. */
+    memset(table, 0, sizeof(table));
+    memcpy(table, "APIC", 4u);
+    put32(table + 36u, 0xFEE00000u);
+    table[44] = 0u; table[45] = 8u; table[46] = 0u; table[47] = 1u;
+    put32(table + 48u, PROS_ACPI_MADT_CPU_ENABLED);
+    table[52] = 4u; table[53] = 6u; table[54] = 0u;
+    put16(table + 55u, 0u); table[57] = 1u;
+    table[58] = 4u; table[59] = 6u; table[60] = 0u;
+    put16(table + 61u, 0u); table[63] = 1u;
+    finish_table(64u);
+    CHECK(pros_acpi_madt_parse(table, 64u, &info) == PROS_ACPI_MADT_EDUPLICATE);
 
     /* A 64-bit Local APIC address override is accepted exactly once. */
     memset(table, 0, sizeof(table));
