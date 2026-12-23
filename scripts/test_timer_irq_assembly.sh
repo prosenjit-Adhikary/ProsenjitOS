@@ -233,10 +233,6 @@ grep -Fq 'thread_park_all_ready()' "$KERNEL_C" || {
     echo "CPL3 acceptance setup does not isolate all diagnostic READY threads" >&2
     exit 1
 }
-grep -Fq 'parked_threads != ready_threads_before' "$KERNEL_C" || {
-    echo "CPL3 acceptance does not verify all diagnostic run-queue entries were parked" >&2
-    exit 1
-}
 grep -Fq 'parked_threads + 1u != ready_threads_before' "$KERNEL_C" || {
     echo "CPL3 acceptance does not account for the one current RUNNING thread" >&2
     exit 1
