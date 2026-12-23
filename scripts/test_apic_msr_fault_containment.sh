@@ -17,10 +17,9 @@ grep -Fq 'frame[2] == (uint64_t)(uintptr_t)pros_apic_wrmsr_fault_site' "$KERNEL"
 grep -Fq 'frame[2] = (uint64_t)(uintptr_t)pros_apic_rdmsr_fault_fixup' "$KERNEL" || fail "RDMSR fixup target missing"
 grep -Fq 'frame[2] = (uint64_t)(uintptr_t)pros_apic_wrmsr_fault_fixup' "$KERNEL" || fail "WRMSR fixup target missing"
 grep -Fq 'pros_apic_rdmsr_safe(0x1Bu' "$KERNEL" || fail "kernel does not test IA32_APIC_BASE when CPUID advertises APIC"
-grep -Fq 'pros_apic_rdmsr_safe(0xFFFFFFFFu' "$KERNEL" || fail "kernel does not runtime-test reserved-MSR RDMSR #GP recovery"
+grep -Fq 'pros_apic_wrmsr_safe(0x1Bu, 1ULL << 63)' "$KERNEL" || fail "kernel does not runtime-test reserved IA32_APIC_BASE bit rejection"
 grep -Fq 'boot_cpu_features.has_apic' "$KERNEL" || fail "kernel does not distinguish APIC-enabled and APIC-disabled RDMSR expectations"
-grep -Fq 'pros_apic_wrmsr_safe(0xFFFFFFFFu' "$KERNEL" || fail "kernel does not runtime-test reserved-MSR WRMSR #GP recovery"
-if grep -Fq 'pros_apic_wrmsr_safe(0x1Bu' "$KERNEL"; then fail "fault test must never write IA32_APIC_BASE"; fi
+grep -Fq 'pros_apic_wrmsr_safe(0x1Bu, 1ULL << 63)' "$KERNEL" || fail "kernel does not runtime-test reserved IA32_APIC_BASE bit rejection"
 grep -Fq 'mov rbx, rsi' "$ASM" || fail "RDMSR output pointer is not preserved in RBX"
 grep -Fq 'mov ecx, edi' "$ASM" || fail "MSR index is not passed to RDMSR/WRMSR"
 

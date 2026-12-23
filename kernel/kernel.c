@@ -616,26 +616,24 @@ failed:
 static int apic_msr_fault_containment_selftest(void)
 {
     uint64_t flags;
-    uint64_t value = 0u;
+    uint64_t apic_base = 0u;
 
     __asm__ volatile ("pushfq; popq %0" : "=r"(flags));
     if ((flags & (1ULL << 9)) != 0u)
         return -2;
 
     /* Read IA32_APIC_BASE only when CPUID advertises the local APIC. Some
-     * virtual CPUs expose the MSR even when CPUID.APIC is masked, so that
-     * feature bit is not a reliable way to manufacture a #GP. */
+     * virtual CPUs expose the MSR even when CPUID.APIC is masked. */
     if (boot_cpu_features.has_apic &&
-        pros_apic_rdmsr_safe(0x1Bu, &value) != 0)
+        pros_apic_rdmsr_safe(0x1Bu, &apic_base) != 0)
         return -3;
 
-    /* Use an architecturally reserved MSR index to exercise exact-site #GP
-     * recovery on both APIC and no-APIC CPUs. Never write IA32_APIC_BASE as
-     * a fault probe: that could disable or reconfigure the local APIC. */
-    if (pros_apic_rdmsr_safe(0xFFFFFFFFu, &value) == 0)
+    /* QEMU TCG currently treats many unimplemented MSR accesses as no-ops,
+     * so an unknown index is not a portable #GP probe. Use a defined MSR and
+     * set a bit reserved above MAXAPICADDR instead. The architectural write
+     * must #GP and leave IA32_APIC_BASE unchanged. */
+    if (pros_apic_wrmsr_safe(0x1Bu, 1ULL << 63) == 0)
         return -4;
-    if (pros_apic_wrmsr_safe(0xFFFFFFFFu, 0u) == 0)
-        return -5;
     return 0;
 }
 
