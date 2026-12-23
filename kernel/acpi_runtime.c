@@ -39,6 +39,7 @@ int pros_acpi_boot_v1_range_reserved(const struct pros_boot_v1_view *view,
     uint64_t end;
     uint64_t cursor;
     uint64_t previous_end = 0u;
+    uint8_t covered = 0u;
     if (!view || !view->header || !view->mmap ||
         view->header->mmap_count == 0u || length == 0u ||
         !add_u64(base, length, &end))
@@ -58,11 +59,13 @@ int pros_acpi_boot_v1_range_reserved(const struct pros_boot_v1_view *view,
         if (entry->base > cursor ||
             entry->type == PROSENJIT_BOOT_MEMORY_USABLE)
             return 0;
-        cursor = entry_end < end ? entry_end : end;
-        if (cursor == end)
-            return 1;
+        if (!covered) {
+            cursor = entry_end < end ? entry_end : end;
+            if (cursor == end)
+                covered = 1u;
+        }
     }
-    return 0;
+    return covered != 0u;
 }
 
 int pros_acpi_multiboot2_range_reserved(const void *info,
@@ -80,6 +83,7 @@ int pros_acpi_multiboot2_range_reserved(const void *info,
     uint64_t cursor;
     uint64_t previous_end = 0u;
     uint8_t end_seen = 0u;
+    uint8_t covered = 0u;
 
     if (!bytes || available_bytes < 8u || length == 0u ||
         !add_u64(base, length, &end))
@@ -121,7 +125,8 @@ int pros_acpi_multiboot2_range_reserved(const void *info,
             return 0;
         offset = (next + 7u) & ~7u;
     }
-    if (!end_seen || !mmap_entries || mmap_count == 0u)
+    if (!end_seen || !mmap_entries || mmap_count == 0u ||
+        mmap_count > PROS_ACPI_ROOT_MAX_ENTRIES)
         return 0;
 
     cursor = base;
@@ -140,11 +145,13 @@ int pros_acpi_multiboot2_range_reserved(const void *info,
             continue;
         if (entry_base > cursor || type == MB2_MEMORY_AVAILABLE)
             return 0;
-        cursor = entry_end < end ? entry_end : end;
-        if (cursor == end)
-            return 1;
+        if (!covered) {
+            cursor = entry_end < end ? entry_end : end;
+            if (cursor == end)
+                covered = 1u;
+        }
     }
-    return 0;
+    return covered != 0u;
 }
 
 int pros_acpi_discover_from_rsdp(const void *rsdp, size_t rsdp_size,
