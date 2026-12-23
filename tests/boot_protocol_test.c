@@ -165,6 +165,19 @@ int main(void)
         CHECK(pros_boot_v1_range_is_pmm_excluded(
                   &view, 0x200000u, 0x1000u) == -1);
         ((struct pros_boot_v1_header *)block)->reserved[0] = 0u;
+
+        /* A parsed borrowed view cannot be enlarged by mutating its header.
+         * This must fail before the helper dereferences the forged 4096-entry
+         * map, which extends far beyond this small allocation. */
+        ((struct pros_boot_v1_header *)block)->total_size =
+            PROSENJIT_BOOT_V1_MAX_SIZE;
+        ((struct pros_boot_v1_header *)block)->mmap_count =
+            PROSENJIT_BOOT_V1_MAX_MMAP_ENTRIES;
+        CHECK(pros_boot_v1_range_is_pmm_excluded(
+                  &view, 0x200000u, 0x1000u) == -1);
+        make_valid();
+        CHECK(pros_boot_v1_parse(
+                  block, sizeof(block), 0x200000u, &view) == 0);
     }
 
     /* Adjacent reserved descriptors may jointly cover an aperture; a gap
