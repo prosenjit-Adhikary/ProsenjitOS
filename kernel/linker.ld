@@ -42,6 +42,14 @@ SECTIONS
         __kernel_bss_end = ALIGN(4K);
     }
 
+    /* A reserved, non-BSS guard page lets the native BIOS regression
+       place and verify a canary immediately after the exact BSS interval. */
+    .bss_guard (NOLOAD) : ALIGN(4K)
+    {
+        __kernel_bss_after_guard = .;
+        . += 4K;
+    }
+
     . = ALIGN(4K);
     __kernel_end = .;
 

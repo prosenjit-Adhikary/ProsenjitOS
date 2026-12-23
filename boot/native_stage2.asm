@@ -17,6 +17,15 @@ ORG 0x8000
 %ifndef KERNEL_SECTORS
 %define KERNEL_SECTORS 1
 %endif
+%ifndef KERNEL_MEMORY_BYTES
+%define KERNEL_MEMORY_BYTES (KERNEL_SECTORS * 512)
+%endif
+%ifndef KERNEL_BSS_START
+%define KERNEL_BSS_START 0
+%endif
+%ifndef KERNEL_BSS_END
+%define KERNEL_BSS_END 0
+%endif
 
 %define E820_BUFFER 0x5000
 %define BOOT_V1_BUFFER 0x6000
@@ -115,15 +124,15 @@ collect_e820:
     ret
 
 ; Refuse to read or copy kernel bytes outside firmware-reported usable RAM.
-; Both the low-memory BIOS staging buffer and the 1 MiB destination must be
-; covered by an enabled E820 type-1 range before any disk read is attempted.
+; The low-memory BIOS staging buffer and the complete linked kernel memory
+; image (file payload plus BSS) must be covered by enabled E820 type-1 ranges.
 validate_load_ranges:
     mov eax, LOAD_BUFFER
     mov edx, LOAD_LIMIT
     call validate_usable_range
     jc .fail
     mov eax, KERNEL_LOAD
-    mov edx, KERNEL_LOAD + KERNEL_SECTORS * 512
+    mov edx, KERNEL_LOAD + KERNEL_MEMORY_BYTES
     call validate_usable_range
     ret
 .fail:
@@ -558,6 +567,17 @@ protected_entry:
     mov es, ax
     mov ss, ax
     mov esp, 0x9C00
+
+    ; Adversarial BSS initialization test: poison the complete linker
+    ; BSS interval and place canaries immediately outside both boundaries.
+    ; _start must clear every BSS byte without touching either canary.
+    cld
+    mov edi, KERNEL_BSS_START
+    mov ecx, KERNEL_BSS_END - KERNEL_BSS_START
+    mov al, 0xA5
+    rep stosb
+    mov byte [KERNEL_BSS_START - 1], 0x5A
+    mov byte [KERNEL_BSS_END], 0xC3
 
     mov eax, BOOT_V1_MAGIC
     mov ebx, BOOT_V1_BUFFER

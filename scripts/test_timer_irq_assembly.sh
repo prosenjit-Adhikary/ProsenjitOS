@@ -123,6 +123,71 @@ grep -Fq 'iretq' <<<"$switched_block" || {
     exit 1
 }
 
+# The optional PS/2 keyboard vector must preserve every GPR and use a
+# separately aligned C-call stack before returning through IRETQ.
+keyboard_isr="$(sed -n '/^isr33:/,/^idt_load:/p' "$ASM")"
+[[ -n "$keyboard_isr" ]] || {
+    echo "PS/2 keyboard ISR33 block not found" >&2
+    exit 1
+}
+keyboard_line() {
+    local pattern="$1"
+    local line
+    line="$(grep -nFm1 "$pattern" <<<"$keyboard_isr" | cut -d: -f1)"
+    [[ -n "$line" ]] || {
+        echo "missing ISR33 invariant: $pattern" >&2
+        exit 1
+    }
+    printf '%s\n' "$line"
+}
+keyboard_cli="$(keyboard_line 'cli')"
+keyboard_save="$(keyboard_line 'mov rbx, rsp')"
+keyboard_align="$(keyboard_line 'and rsp, -16')"
+keyboard_call="$(keyboard_line 'call pros_ps2_keyboard_irq')"
+keyboard_restore="$(keyboard_line 'mov rsp, rbx')"
+keyboard_iret="$(keyboard_line 'iretq')"
+(( keyboard_cli < keyboard_save && keyboard_save < keyboard_align &&
+   keyboard_align < keyboard_call && keyboard_call < keyboard_restore &&
+   keyboard_restore < keyboard_iret )) || {
+    echo "PS/2 ISR33 call/restore ordering is invalid" >&2
+    exit 1
+}
+for reg in r15 r14 r13 r12 r11 r10 r9 r8 rbp rdi rsi rdx rcx rbx rax; do
+    grep -Fq "push $reg" <<<"$keyboard_isr" || {
+        echo "PS/2 ISR33 does not preserve $reg" >&2
+        exit 1
+    }
+    grep -Fq "pop $reg" <<<"$keyboard_isr" || {
+        echo "PS/2 ISR33 does not restore $reg" >&2
+        exit 1
+    }
+done
+[[ "$(grep -Ec '^[[:space:]]*call[[:space:]]' <<<"$keyboard_isr")" -eq 1 ]] || {
+    echo "PS/2 ISR33 must make exactly one C call" >&2
+    exit 1
+}
+! grep -Eq '^[[:space:]]*sti([[:space:]]|$)' <<<"$keyboard_isr" || {
+    echo "PS/2 ISR33 must restore interrupt state only through IRETQ" >&2
+    exit 1
+}
+grep -Fq 'idt_set_gate(33, isr33, 0)' "$ROOT/kernel/kernel.c" || {
+    echo "PS/2 IRQ1 vector is not installed in the IDT" >&2
+    exit 1
+}
+grep -Fq 'pic_enable_irq(1u)' "$ROOT/kernel/input.c" || {
+    echo "PS/2 keyboard initialization does not enable IRQ1 after ACK" >&2
+    exit 1
+}
+grep -Fq 'pic_eoi_master();' "$ROOT/kernel/input.c" || {
+    echo "PS/2 IRQ handler does not acknowledge the master PIC" >&2
+    exit 1
+}
+grep -Fq 'pic_out8(0x21, 0xFEu)' "$ROOT/kernel/pic.c" || {
+    echo "PIC initialization must mask every master IRQ except PIT IRQ0" >&2
+    exit 1
+}
+echo "ProsenjitOS: PS/2 keyboard IRQ assembly and PIC routing invariants passed"
+
 echo "ProsenjitOS: timer IRQ assembly source invariants passed"
 
 

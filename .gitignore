@@ -1,12 +1,45 @@
 # Build output
-build/
+/build/
+/build-*/
 *.o
 *.bin
 *.elf
 *.img
 *.iso
 
-# Editor/OS files
+# Local credentials and private material (never commit secrets)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.kdbx
+id_rsa
+id_rsa.*
+id_ed25519
+id_ed25519.*
+.aws/
+.ssh/
+.gnupg/
+
+# Local infrastructure state
+.terraform/
+*.tfstate
+*.tfstate.*
+
+# Logs, caches, editor and operating-system files
+*.log
+*.tmp
+*.swp
+*.swo
+*.bak
+*.orig
+.cache/
 .vscode/
 .idea/
 .DS_Store
+Thumbs.db

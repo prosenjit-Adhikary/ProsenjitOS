@@ -14,6 +14,12 @@
 #include "process.h"
 #include "thread.h"
 #include "timer.h"
+#include "input.h"
+#include "grub_boot_adapter.h"
+#include "initramfs.h"
+#include "acpi_boot.h"
+#include "acpi_root.h"
+#include "acpi_madt.h"
 #include "intent.h"
 #include "ipc.h"
 #include "usercopy.h"
@@ -37,9 +43,6 @@
 #include "vfs_provider.h"
 #include "syscall.h"
 #include "security_hardening.h"
-#include "acpi_boot.h"
-#include "acpi_root.h"
-#include "acpi_madt.h"
 #include "../include/abi/syscall.h"
 #include "../include/abi/boot.h"
 
@@ -80,17 +83,21 @@ static uint32_t xhci_attached_count;
 static struct pros_storage_volume xhci_storage_volumes[PROS_STORAGE_MAX_VOLUMES];
 static struct pros_vfs_mount xhci_storage_mounts[PROS_STORAGE_MAX_VOLUMES];
 
+
+
 #define BOOT_ACPI_EARLY_PHYS_LIMIT (1ULL << 30)
-static uint8_t boot_acpi_rsdp[PROS_ACPI_MB2_MAX_RSDP_SIZE]
-    __attribute__((aligned(16)));
+static uint8_t boot_acpi_rsdp[PROS_ACPI_MB2_MAX_RSDP_SIZE] __attribute__((aligned(16)));
 static size_t boot_acpi_rsdp_size;
 static struct pros_acpi_root_result boot_acpi_topology;
 static struct pros_acpi_madt_info boot_acpi_madt;
 
-
-
 #define BOOT_ELF_IMAGE_CAP 65536u
 static uint8_t boot_user_elf[BOOT_ELF_IMAGE_CAP] __attribute__((aligned(16)));
+static uint8_t grub_boot_v1_storage[PROS_GRUB_BOOT_V1_STORAGE_SIZE]
+    __attribute__((aligned(8)));
+static struct pros_initramfs boot_initramfs;
+extern char __kernel_start[];
+extern char __kernel_end[];
 
 struct boot_elf_header {
     uint8_t ident[16];
@@ -251,11 +258,9 @@ static void acpi_discover_boot_topology(void)
     serial_write(boot_acpi_topology.used_xsdt ? "XSDT" : "RSDT");
     serial_write("\n");
 
-    /*
-     * Root-table discovery only identifies a physical MADT. Decode it through
+    /* Root-table discovery only identifies a physical MADT. Decode it through
      * the same bounded early identity reader before any APIC/MMIO operation.
-     * This deliberately does not enable LAPIC/IOAPIC or unmask interrupts.
-     */
+     * This deliberately does not enable LAPIC/IOAPIC or unmask interrupts. */
     {
         const uint8_t *madt_bytes = 0;
         rc = acpi_identity_reader(0, boot_acpi_topology.madt_phys,
@@ -305,6 +310,7 @@ static struct idt_gate idt[IDT_ENTRIES];
 extern void idt_load(const struct idt_pointer *ptr);
 extern void isr128(void);
 extern void isr32(void);
+extern void isr33(void);
 extern void enter_user_mode(uint64_t entry, uint64_t stack_top, uint64_t initial_handle);
 extern void cpu_load_tss(void);
 extern int cpu_set_kernel_stack(uint64_t stack_top);
@@ -374,6 +380,7 @@ void idt_init(void) {
      * cannot recursively destroy the first fault report. */
     idt_set_gate(14, handlers[14], 3);
     idt_set_gate(32, isr32, 0);
+    idt_set_gate(33, isr33, 0);
     /* CPL3 syscall entry uses the scheduler-published per-thread RSP0.
      * Keep IST=0 so each syscall frame lives on its owning thread's kernel
      * stack rather than the shared IST1 stack. */
@@ -588,6 +595,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                  uint32_t leaf1_edx) {
     uint8_t physical_bits = 0u;
     uint64_t physical_limit = 0u;
+    uint32_t original_boot_magic = boot_magic;
+    uint32_t original_boot_info = boot_info;
+    uint8_t native_storage_boot =
+        (boot_magic == PROSENJIT_NATIVE_BOOT_MAGIC ||
+         boot_magic == PROSENJIT_BOOT_V1_MAGIC) ? 1u : 0u;
 
     serial_init();
     if (pros_boot_v1_decode_maxphyaddr(max_extended_leaf, leaf8_eax,
@@ -609,8 +621,42 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("ProsenjitOS: boot magic = "); serial_hex64(boot_magic); serial_write("\n");
     vga_clear();
     struct pros_boot_v1_view boot_v1_view;
-    if (boot_magic != MULTIBOOT2_BOOT_MAGIC &&
-        boot_magic != PROSENJIT_NATIVE_BOOT_MAGIC &&
+    if (boot_magic == MULTIBOOT2_BOOT_MAGIC) {
+        uintptr_t adapter_storage = (uintptr_t)grub_boot_v1_storage;
+        serial_write("ProsenjitOS: GRUB info phys = ");
+        serial_hex64((uint64_t)boot_info);
+        serial_write(" kernel start = ");
+        serial_hex64((uint64_t)(uintptr_t)__kernel_start);
+        serial_write(" kernel end = ");
+        serial_hex64((uint64_t)(uintptr_t)__kernel_end);
+        serial_write(" handoff storage = ");
+        serial_hex64((uint64_t)adapter_storage);
+        serial_write("\n");
+        int grub_adapter_rc = -100;
+        if (boot_info != 0u && adapter_storage <= UINT32_MAX) {
+            grub_adapter_rc = pros_grub_boot_v1_build(
+                (const void *)(uintptr_t)boot_info,
+                PROSENJIT_BOOT_V1_MAX_SIZE,
+                (uint64_t)boot_info,
+                (uint64_t)(uintptr_t)__kernel_start,
+                (uint64_t)(uintptr_t)__kernel_end,
+                (uint64_t)adapter_storage,
+                grub_boot_v1_storage, sizeof(grub_boot_v1_storage),
+                physical_limit, &boot_v1_view);
+        }
+        if (grub_adapter_rc != 0) {
+            serial_write("ProsenjitOS: ERROR GRUB Multiboot2 to Boot Protocol v1 translation rc=");
+            serial_hex64((uint64_t)(int64_t)grub_adapter_rc);
+            serial_write("\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        boot_info = (uint32_t)adapter_storage;
+        boot_magic = PROSENJIT_BOOT_V1_MAGIC;
+        serial_write("ProsenjitOS: GRUB Multiboot2 translated to Boot Protocol v1; modules = ");
+        serial_hex64(boot_v1_view.header->modules_count);
+        serial_write("\n");
+    }
+    if (boot_magic != PROSENJIT_NATIVE_BOOT_MAGIC &&
         boot_magic != PROSENJIT_BOOT_V1_MAGIC) {
         vga_write("ProsenjitOS: invalid boot handoff", 0x4F);
         serial_write("ProsenjitOS: ERROR invalid boot handoff\n");
@@ -632,12 +678,72 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             for (;;) __asm__ volatile ("cli; hlt");
         }
         serial_write("ProsenjitOS: ProsenjitOS Boot Protocol v1 validated\n");
-        acpi_capture_boot_rsdp(boot_magic, boot_info, &boot_v1_view);
+        acpi_capture_boot_rsdp(original_boot_magic, original_boot_info,
+                               &boot_v1_view);
+        if (!native_storage_boot) {
+            const struct pros_boot_v1_module_entry *initramfs_module = 0;
+            uint32_t initramfs_count = 0u;
+            for (uint32_t i = 0u; i < boot_v1_view.header->modules_count; ++i) {
+                const struct pros_boot_v1_module_entry *module =
+                    &boot_v1_view.modules[i];
+                if (module->type == PROSENJIT_BOOT_MODULE_INITRAMFS &&
+                    module->flags == 0u) {
+                    ++initramfs_count;
+                    initramfs_module = module;
+                }
+            }
+            if (initramfs_count != 1u || !initramfs_module) {
+                serial_write("ProsenjitOS: ERROR GRUB handoff requires exactly one required initramfs module\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+            serial_write("ProsenjitOS: GRUB initramfs module metadata accepted\n");
+
+            /*
+             * The bootstrap address space currently identity-maps only the
+             * first GiB. Do not dereference a module outside that proven
+             * window; a future high-memory mapper can lift this restriction.
+             */
+            if (!initramfs_module->start ||
+                initramfs_module->start >= early_limit ||
+                initramfs_module->length > early_limit - initramfs_module->start ||
+                pros_initramfs_open(
+                    (const void *)(uintptr_t)initramfs_module->start,
+                    (size_t)initramfs_module->length,
+                    &boot_initramfs) != PROS_INITRAMFS_OK) {
+                serial_write("ProsenjitOS: ERROR GRUB initramfs newc archive validation failed\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+
+            {
+                static const char marker_text[] =
+                    "ProsenjitOS GRUB initramfs module handoff test.\n";
+                struct pros_initramfs_entry marker;
+                uint8_t marker_valid = 1u;
+                if (pros_initramfs_lookup(
+                        &boot_initramfs,
+                        "etc/prosenjitos-boot-handoff.txt",
+                        &marker) != PROS_INITRAMFS_OK ||
+                    marker.type != PROS_INITRAMFS_FILE ||
+                    marker.size != sizeof(marker_text) - 1u) {
+                    marker_valid = 0u;
+                } else {
+                    for (uint32_t i = 0u; i < sizeof(marker_text) - 1u; ++i)
+                        if (marker.data[i] != (uint8_t)marker_text[i])
+                            marker_valid = 0u;
+                }
+                if (!marker_valid) {
+                    serial_write("ProsenjitOS: ERROR GRUB initramfs marker lookup failed\n");
+                    for (;;) __asm__ volatile ("cli; hlt");
+                }
+            }
+            serial_write("ProsenjitOS: GRUB initramfs CPIO newc archive validated; entries = ");
+            serial_hex64(boot_initramfs.entry_count);
+            serial_write("\n");
+        }
     } else if (boot_magic == PROSENJIT_NATIVE_BOOT_MAGIC) {
         serial_write("ProsenjitOS: native bootloader handoff accepted\n");
     } else {
         serial_write("ProsenjitOS: Multiboot2/GRUB handoff accepted\n");
-        acpi_capture_boot_rsdp(boot_magic, boot_info, 0);
     }
     idt_init();
     __asm__ volatile ("cli");
@@ -663,7 +769,22 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: PIT timer initialized at 100 Hz\n");
-    serial_write("ProsenjitOS: IDT loaded; exceptions armed; hardware IRQs masked\n");
+    if (pros_input_selftest() != PROS_INPUT_OK) {
+        serial_write("ProsenjitOS: ERROR native input queue/decoder self-test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    pros_input_init();
+    {
+        int keyboard_rc = pros_ps2_keyboard_init();
+        if (keyboard_rc == PROS_INPUT_OK) {
+            serial_write("ProsenjitOS: PS/2 keyboard input IRQ1 online\n");
+        } else {
+            serial_write("ProsenjitOS: PS/2 keyboard unavailable rc=");
+            serial_hex64((uint64_t)(int64_t)keyboard_rc);
+            serial_write("\n");
+        }
+    }
+    serial_write("ProsenjitOS: IDT loaded; exception and configured device IRQ routes armed\n");
     serial_write("ProsenjitOS: boot handoff address = "); serial_hex64(boot_info); serial_write("\n");
     serial_write("ProsenjitOS: x86-64 long mode active\n");
     int memory_init_status;
@@ -679,6 +800,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
+    acpi_discover_boot_topology();
     serial_write("ProsenjitOS: physical memory manager online\n");
     serial_write("ProsenjitOS: free pages = ");
     serial_hex64(physical_memory_free_pages());
@@ -706,7 +828,6 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         vga_write("ProsenjitOS: paging initialization failed", 0x4F);
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    acpi_discover_boot_topology();
     if (percpu_init() != 0) {
         serial_write("ProsenjitOS: ERROR per-CPU usercopy fault state initialization failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
@@ -896,6 +1017,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     uint64_t lifecycle_handle = PROSENJIT_HANDLE_INVALID;
     uint64_t lifecycle_free_before = physical_memory_free_pages();
     uint64_t lifecycle_user_page = physical_page_alloc_user();
+    uint64_t lifecycle_mapped_physical = 0u;
+    uint64_t lifecycle_mapped_flags = 0u;
     object_init(&lifecycle_object, PROS_OBJECT_FILE);
     if (!lifecycle_user_page ||
         process_create(&init_process, &lifecycle_parent, 6,
@@ -904,6 +1027,13 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                                           PROSENJIT_USER_TEST_VA,
                                           lifecycle_user_page,
                                           PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0 ||
+        address_space_translate_user(&lifecycle_parent.address_space,
+                                     PROSENJIT_USER_TEST_VA,
+                                     &lifecycle_mapped_physical,
+                                     &lifecycle_mapped_flags) != 0 ||
+        lifecycle_mapped_physical != lifecycle_user_page ||
+        (lifecycle_user_page >= (1ULL << 30) &&
+         paging_translate(lifecycle_user_page) != lifecycle_user_page) ||
         address_space_map_user_page_owned(&lifecycle_parent.address_space,
                                           PROSENJIT_USER_TEST_VA + PROSENJIT_PAGE_SIZE,
                                           lifecycle_user_page,
@@ -923,6 +1053,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR address-space page-table cleanup regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    if (lifecycle_user_page >= (1ULL << 30))
+        serial_write("ProsenjitOS: high-memory user-page allocation/mapping passed\n");
     serial_write("ProsenjitOS: process resource cleanup regression passed\n");
 
     /* Address-space switch/reap regression. */
@@ -1637,8 +1769,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
     }
     serial_write("ProsenjitOS: ProsenjitFS format/mount/allocation/journal/recovery self-test passed\n");
-    if (boot_magic == PROSENJIT_NATIVE_BOOT_MAGIC ||
-        boot_magic == PROSENJIT_BOOT_V1_MAGIC) {
+    if (native_storage_boot) {
         struct pros_ata_pio native_ata;
         struct pros_partition partitions[4];
         struct pros_partition_device native_partition_view;
