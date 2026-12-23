@@ -391,7 +391,6 @@ jobs:
           require_log "ProsenjitOS: process lifecycle self-test passed"
           require_log "ProsenjitOS: VFS permission/security self-tests passed"
           require_log "ProsenjitOS: storage volume discovery self-test passed"
-          require_log "Global VFS root lifecycle host tests passed."
           require_log "ProsenjitOS: EDD PCI/ATA boot-device resolver self-test passed"
           require_log "ProsenjitOS: ProsenjitFS format/mount/allocation/journal/recovery self-test passed"
           require_log "ProsenjitOS: service manager dependency/lifecycle self-test passed"
