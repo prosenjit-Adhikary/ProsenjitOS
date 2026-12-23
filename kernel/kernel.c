@@ -1997,4 +1997,626 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 serial_write("ProsenjitOS: BIOS EDD boot-device hint unresolved; PCI IDE discovery is deferred\n");
             }
             serial_write("ProsenjitOS: native ProsenjitFS root publication deferred; PCI IDE discovery is disabled\n");
+        } else if (ata_discovery_rc != PROS_ATA_OK) {
+            serial_write("ProsenjitOS: PCI IDE/ATA discovery failed; rc = ");
+            serial_hex64((uint64_t)(int64_t)ata_discovery_rc);
+            serial_write("\n");
+        } else {
+            serial_write("ProsenjitOS: PCI IDE/ATA discovery passed; devices = ");
+            serial_hex64(ata_found);
+            serial_write("\n");
+
+            if (kernel_boot_edd_path_valid != 0u) {
+                struct pros_block_device *boot_device = 0;
+                int match_rc = pros_storage_resolve_edd_path(
+                    &kernel_boot_edd_path, native_ata_devices, ata_found,
+                    &boot_device);
+                if (match_rc == PROS_STORAGE_OK && boot_device) {
+                    serial_write("ProsenjitOS: BIOS EDD boot-device hint uniquely matched ATA candidate (untrusted hint)\n");
+                    native_storage_report_root_candidate(boot_device);
+                } else {
+                    serial_write("ProsenjitOS: BIOS EDD 3.0 path did not resolve uniquely; rc = ");
+                    serial_hex64((uint64_t)(int64_t)match_rc);
+                    serial_write("\n");
+                }
+            } else if (kernel_boot_edd_locator_valid != 0u) {
+                struct pros_block_device *boot_device = 0;
+                int match_rc = pros_storage_resolve_edd_locator(
+                    &kernel_boot_edd_locator, native_ata_devices, ata_found,
+                    &boot_device);
+                if (match_rc == PROS_STORAGE_OK && boot_device) {
+                    serial_write("ProsenjitOS: BIOS EDD boot-device hint uniquely matched ATA candidate (untrusted hint)\n");
+                    native_storage_report_root_candidate(boot_device);
+                } else {
+                    serial_write("ProsenjitOS: BIOS EDD capacity did not resolve uniquely; rc = ");
+                    serial_hex64((uint64_t)(int64_t)match_rc);
+                    serial_write("\n");
+                }
+            }
         }
+
+        /*
+         * Exercise the real PCI -> xHCI BAR -> capability-register probe on
+         * discovered xHCI controllers. This stage is deliberately read-only
+         * with respect to controller ownership and DMA: pros_xhci_probe()
+         * does not set PCI bus mastering, reset the controller, or start it.
+         */
+        uint32_t xhci_probe_count = 0u;
+        uint32_t xhci_probe_failures = 0u;
+        uint32_t xhci_reset_count = 0u;
+        uint32_t xhci_lifecycle_failures = 0u;
+        uint32_t xhci_dma_programmed = 0u;
+        uint32_t xhci_dma_failures = 0u;
+        for (uint32_t i = 0u; i < pci_count; ++i) {
+            uint8_t controller_type = 0u;
+            struct pros_xhci_controller controller = {0};
+            int rc = pci_usb_controller_type(&pci_inventory[i],
+                                             &controller_type);
+            if (rc != PROS_PCI_OK || controller_type != PROS_PCI_USB_XHCI)
+                continue;
+
+            rc = pros_xhci_probe(&pci_inventory[i], &controller);
+            if (rc != PROS_USB_XHCI_OK) {
+                ++xhci_probe_failures;
+                serial_write("ProsenjitOS: xHCI PCI controller probe failed; rc = ");
+                serial_hex64((uint64_t)(int64_t)rc);
+                serial_write("\n");
+                continue;
+            }
+
+            ++xhci_probe_count;
+            serial_write("ProsenjitOS: xHCI PCI controller probe passed; BDF = ");
+            serial_hex64(((uint64_t)pci_inventory[i].bus << 16) |
+                         ((uint64_t)pci_inventory[i].slot << 8) |
+                         pci_inventory[i].function);
+            serial_write("; version = ");
+            serial_hex64(controller.capabilities.version);
+            serial_write("; ports = ");
+            serial_hex64(controller.capabilities.max_ports);
+            serial_write("\n");
+
+            /*
+             * Advance through ownership -> SMI shutdown -> halt/reset, then
+             * allocate and publish the complete DMA set while halted. The
+             * persistent arrays above own both the BAR mapping and every DMA
+             * allocation for the remainder of kernel lifetime.
+             *
+             * Bus mastering and USBCMD.RUN intentionally remain disabled:
+             * this stage establishes a real controller-bound DMA lifetime,
+             * but does not yet permit command execution or port enumeration.
+             */
+            rc = pros_xhci_claim_ownership(&controller, 1000000u);
+            if (rc == PROS_USB_XHCI_OK)
+                rc = pros_xhci_disable_legacy_smi(&controller);
+            if (rc == PROS_USB_XHCI_OK)
+                rc = pros_xhci_halt_reset(&controller, 1000000u);
+            if (rc == PROS_USB_XHCI_OK) {
+                ++xhci_reset_count;
+                serial_write("ProsenjitOS: xHCI ownership/SMI/halt-reset passed; BDF = ");
+                serial_hex64(((uint64_t)pci_inventory[i].bus << 16) |
+                             ((uint64_t)pci_inventory[i].slot << 8) |
+                             pci_inventory[i].function);
+                serial_write("\n");
+            } else {
+                ++xhci_lifecycle_failures;
+                serial_write("ProsenjitOS: xHCI ownership/SMI/halt-reset failed; rc = ");
+                serial_hex64((uint64_t)(int64_t)rc);
+                serial_write("\n");
+                pros_xhci_detach(&controller);
+                continue;
+            }
+
+            if (xhci_attached_count >= PROS_XHCI_MAX_ATTACHED) {
+                ++xhci_dma_failures;
+                serial_write("ProsenjitOS: xHCI persistent controller capacity reached\n");
+                pros_xhci_detach(&controller);
+                continue;
+            }
+
+            {
+                uint32_t owner_index = xhci_attached_count;
+                struct pros_xhci_dma_resources *resources =
+                    &xhci_attached_dma[owner_index];
+                rc = pros_xhci_dma_resources_alloc(&controller, resources);
+                if (rc == PROS_USB_XHCI_OK)
+                    rc = pros_xhci_program_dma_resources_disabled(
+                        &controller, resources, 0u);
+                if (rc == PROS_USB_XHCI_OK) {
+                    rc = pros_xhci_noop_command(&controller, resources, 0u,
+                                                1000000u, 10000000u);
+                    if (rc == PROS_USB_XHCI_OK) {
+                        serial_write("ProsenjitOS: xHCI polling No-op command completion passed\n");
+                    uint8_t reset_connected_port = 0u;
+                    uint8_t reset_port_id = 0u;
+                    uint8_t reset_port_speed = 0u;
+                    for (uint32_t port = 1u;
+                         port <= controller.capabilities.max_ports; ++port) {
+                        uint32_t port_status = 0u;
+                        int port_rc = pros_xhci_port_reset(&controller,
+                            (uint8_t)port, 1000000u, &port_status);
+                        if (port_rc == PROS_USB_XHCI_OK) {
+                            reset_connected_port = 1u;
+                            reset_port_id = (uint8_t)port;
+                            reset_port_speed = (uint8_t)((port_status >> 10) & 0x0Fu);
+                            serial_write("ProsenjitOS: xHCI port reset passed; port = ");
+                            serial_hex64(port);
+                            serial_write("; PORTSC = ");
+                            serial_hex64(port_status);
+                            serial_write("\n");
+                        } else if (port_rc != PROS_USB_XHCI_ENODEV &&
+                                   port_rc != PROS_USB_XHCI_EUNSUPPORTED) {
+                            serial_write("ProsenjitOS: xHCI port reset failed; port = ");
+                            serial_hex64(port);
+                            serial_write("; rc = ");
+                            serial_hex64((uint64_t)(int64_t)port_rc);
+                            serial_write("\n");
+                        }
+                    }
+                    if (reset_connected_port) {
+                        uint8_t slot_id = 0u;
+                        int slot_rc = pros_xhci_enable_slot(&controller,
+                            resources, 0u, 1000000u, &slot_id);
+                        if (slot_rc == PROS_USB_XHCI_OK) {
+                            serial_write("ProsenjitOS: xHCI Enable Slot command passed; slot = ");
+                            serial_hex64(slot_id);
+                            serial_write("\n");
+                            int address_rc = pros_xhci_address_device(
+                                &controller, resources, 0u, slot_id,
+                                reset_port_id, reset_port_speed, 1000000u);
+                            if (address_rc == PROS_USB_XHCI_OK) {
+                                serial_write("ProsenjitOS: xHCI Address Device command passed; slot = ");
+                                serial_hex64(slot_id);
+                                serial_write("\n");
+                                int descriptor_rc =
+                                    pros_xhci_get_device_descriptor(
+                                        &controller, resources, 0u, 1000000u);
+                                if (descriptor_rc == PROS_USB_XHCI_OK) {
+                                    serial_write("ProsenjitOS: xHCI full device descriptor passed; VID = ");
+                                    serial_hex64(resources->device_slot.vendor_id);
+                                    serial_write("; PID = ");
+                                    serial_hex64(resources->device_slot.product_id);
+                                    serial_write("; configurations = ");
+                                    serial_hex64(resources->device_slot.num_configurations);
+                                    serial_write("\n");
+                                    int msc_config_rc =
+                                        pros_xhci_configure_msc_interface(
+                                            &controller, resources, 0u, 1000000u);
+                                    if (msc_config_rc == PROS_USB_XHCI_OK) {
+                                        serial_write("ProsenjitOS: xHCI MSC interface configured; interface = ");
+                                        serial_hex64(resources->device_slot.msc_interface_number);
+                                        serial_write("; bulk IN = ");
+                                        serial_hex64(resources->device_slot.msc_endpoint_in);
+                                        serial_write("; bulk OUT = ");
+                                        serial_hex64(resources->device_slot.msc_endpoint_out);
+                                        serial_write("\n");
+                                        int bulk_config_rc =
+                                            pros_xhci_configure_bulk_endpoints(
+                                                &controller, resources, 0u, 1000000u);
+                                        if (bulk_config_rc == PROS_USB_XHCI_OK) {
+                                            serial_write("ProsenjitOS: xHCI bulk endpoint contexts configured; IN DCI = ");
+                                            serial_hex64(resources->device_slot.bulk_in_dci);
+                                            serial_write("; OUT DCI = ");
+                                            serial_hex64(resources->device_slot.bulk_out_dci);
+                                            serial_write("\n");
+                                            int msc_init_rc = pros_xhci_init_mass_storage(
+                                                &controller, resources, 0u, 1000000u);
+                                            if (msc_init_rc == PROS_USB_XHCI_OK) {
+                                                struct pros_block_device *usb_block =
+                                                    pros_usb_msc_block_device(&resources->device_slot.msc);
+                                                int registry_rc = block_device_register(usb_block);
+                                                uint32_t registry_found = 0u;
+                                                for (uint32_t registry_index = 0u;
+                                                     registry_index < block_device_registry_count();
+                                                     ++registry_index) {
+                                                    if (block_device_registry_get(registry_index) == usb_block) {
+                                                        registry_found = 1u; break;
+                                                    }
+                                                }
+                                                if (registry_rc != PROS_BLOCK_OK || !registry_found) {
+                                                    serial_write("ProsenjitOS: ERROR USB MSC block-device registration failed; rc = ");
+                                                    serial_hex64((uint64_t)(int64_t)registry_rc);
+                                                    serial_write("\n");
+                                                } else {
+                                                    serial_write("ProsenjitOS: USB MSC block-device registered in kernel registry; count = ");
+                                                    serial_hex64(block_device_registry_count());
+                                                    serial_write("\n");
+                                                }
+                                                serial_write("ProsenjitOS: xHCI USB MSC BOT/SCSI INQUIRY and READ CAPACITY passed; sectors = ");
+                                                serial_hex64(resources->device_slot.msc.sector_count);
+                                                serial_write("; sector size = ");
+                                                serial_hex64(resources->device_slot.msc.sector_size);
+                                                serial_write("\n");
+                                                int persistence_rc =
+                                                    xhci_usb_fatfs_persistence_test(
+                                                        &resources->device_slot.msc);
+                                                if (persistence_rc != PROS_STORAGE_OK) {
+                                                    serial_write("ProsenjitOS: USB FAT32 persistence test failed; rc = ");
+                                                    serial_hex64((uint64_t)(int64_t)persistence_rc);
+                                                    serial_write("\n");
+                                                }
+                                            } else {
+                                                serial_write("ProsenjitOS: xHCI USB MSC BOT/SCSI initialization failed; rc = ");
+                                                serial_hex64((uint64_t)(int64_t)msc_init_rc);
+                                                serial_write("\n");
+                                            }
+                                        } else {
+                                            serial_write("ProsenjitOS: xHCI bulk endpoint configuration failed; rc = ");
+                                            serial_hex64((uint64_t)(int64_t)bulk_config_rc);
+                                            serial_write("\n");
+                                        }
+                                    } else {
+                                        serial_write("ProsenjitOS: xHCI MSC interface configuration failed; rc = ");
+                                        serial_hex64((uint64_t)(int64_t)msc_config_rc);
+                                        serial_write("\n");
+                                    }
+                                } else {
+                                    serial_write("ProsenjitOS: xHCI EP0 descriptor request failed; rc = ");
+                                    serial_hex64((uint64_t)(int64_t)descriptor_rc);
+                                    serial_write("\n");
+                                }
+                            } else {
+                                serial_write("ProsenjitOS: xHCI Address Device command failed; rc = ");
+                                serial_hex64((uint64_t)(int64_t)address_rc);
+                                serial_write("\n");
+                            }
+                        } else {
+                            serial_write("ProsenjitOS: xHCI Enable Slot command failed; rc = ");
+                            serial_hex64((uint64_t)(int64_t)slot_rc);
+                            serial_write("\n");
+                        }
+                    }
+                    }
+                    else {
+                        serial_write("ProsenjitOS: xHCI polling No-op command failed; rc = ");
+                        serial_hex64((uint64_t)(int64_t)rc);
+                        serial_write("\n");
+                        {
+                            serial_write("ProsenjitOS: xHCI pre-recovery snapshot; USBCMD = ");
+                            serial_hex64(resources->diagnostic_usbcmd);
+                            serial_write("; USBSTS = ");
+                            serial_hex64(resources->diagnostic_usbsts);
+                            serial_write("; IMAN = ");
+                            serial_hex64(resources->diagnostic_iman);
+                            serial_write("; Doorbell = ");
+                            serial_hex64(resources->diagnostic_doorbell);
+                            serial_write("; CRCR = ");
+                            serial_hex64(resources->diagnostic_crcr);
+                            serial_write("; ERDP = ");
+                            serial_hex64(resources->diagnostic_erdp);
+                            serial_write("; command TRB control = ");
+                            serial_hex64(resources->diagnostic_command_control);
+                            serial_write("; event TRB control = ");
+                            serial_hex64(resources->diagnostic_event_control);
+                            serial_write("; DMA DCBAA/CRCR/Event/ERST = ");
+                            serial_hex64(resources->dcbaa.physical_address);
+                            serial_write("/");
+                            serial_hex64(resources->command_ring_dma.physical_address);
+                            serial_write("/");
+                            serial_hex64(resources->event_ring_dma.physical_address);
+                            serial_write("/");
+                            serial_hex64(resources->erst_dma.physical_address);
+                            serial_write("; ERST segment base/size = ");
+                            serial_hex64(resources->erst.entries[0].segment_base);
+                            serial_write("/");
+                            serial_hex64(resources->erst.entries[0].segment_size);
+                            serial_write("; scratchpad array/pool/count = ");
+                            serial_hex64(resources->scratchpads.pointer_array.physical_address);
+                            serial_write("/");
+                            serial_hex64(resources->scratchpads.buffer_pool.physical_address);
+                            serial_write("/");
+                            serial_hex64(resources->scratchpads.count);
+                            serial_write("; event dequeue/cycle = ");
+                            serial_hex64(((uint64_t)resources->diagnostic_event_dequeue_index << 8) |
+                                         resources->diagnostic_event_cycle);
+                            serial_write("; command enqueue/outstanding/cycle = ");
+                            serial_hex64(((uint64_t)resources->diagnostic_command_enqueue_index << 16) |
+                                         ((uint64_t)resources->diagnostic_command_outstanding << 8) |
+                                         resources->diagnostic_command_cycle);
+                            serial_write("\n");
+                        }
+                    }
+                }
+
+                if (rc == PROS_USB_XHCI_OK || resources->hardware_referenced) {
+                    /* A published DMA address permanently pins this owner. */
+                    xhci_attached_controllers[owner_index] = controller;
+                    /*
+                     * The controller discovered in this loop is stack-local.
+                     * Any published MSC transport must instead retain the
+                     * persistent controller copy for subsequent block I/O.
+                     */
+                    if (pros_xhci_pin_controller_owner(resources,
+                            &controller,
+                            &xhci_attached_controllers[owner_index]) !=
+                            PROS_USB_XHCI_OK) {
+                        int detach_rc = pros_usb_msc_detach(
+                            &resources->device_slot.msc);
+                        serial_write("ProsenjitOS: ERROR xHCI MSC controller owner rebinding failed; block publication revoked; detach rc = ");
+                        serial_hex64((uint64_t)(int64_t)detach_rc);
+                        serial_write("; DMA owner retained\\n");
+                    }
+                    ++xhci_attached_count;
+                    if (rc == PROS_USB_XHCI_OK) {
+                        ++xhci_dma_programmed;
+                        serial_write("ProsenjitOS: xHCI persistent DMA resources programmed; BDF = ");
+                    } else {
+                        ++xhci_dma_failures;
+                        serial_write("ProsenjitOS: xHCI DMA programming failed; resources retained safely; rc = ");
+                        serial_hex64((uint64_t)(int64_t)rc);
+                        serial_write("; BDF = ");
+                    }
+                    serial_hex64(((uint64_t)pci_inventory[i].bus << 16) |
+                                 ((uint64_t)pci_inventory[i].slot << 8) |
+                                 pci_inventory[i].function);
+                    serial_write("\n");
+                } else {
+                    /* No address was published: rollback is safe to attempt. */
+                    int release_rc = pros_xhci_dma_resources_release(resources);
+                    if (release_rc == PROS_USB_XHCI_OK) {
+                        pros_xhci_detach(&controller);
+                    } else {
+                        /* Preserve partial allocator ownership for retry/lifetime safety. */
+                        xhci_attached_controllers[owner_index] = controller;
+                        ++xhci_attached_count;
+                    }
+                    ++xhci_dma_failures;
+                    serial_write("ProsenjitOS: xHCI DMA resource setup failed; rc = ");
+                    serial_hex64((uint64_t)(int64_t)rc);
+                    serial_write("; release rc = ");
+                    serial_hex64((uint64_t)(int64_t)release_rc);
+                    serial_write("\n");
+                }
+            }
+        }
+        serial_write("ProsenjitOS: xHCI PCI probe summary; detected = ");
+        serial_hex64(xhci_probe_count);
+        serial_write("; failures = ");
+        serial_hex64(xhci_probe_failures);
+        serial_write("\n");
+        serial_write("ProsenjitOS: xHCI lifecycle summary; reset = ");
+        serial_hex64(xhci_reset_count);
+        serial_write("; failures = ");
+        serial_hex64(xhci_lifecycle_failures);
+        serial_write("\n");
+        serial_write("ProsenjitOS: xHCI persistent DMA summary; programmed = ");
+        serial_hex64(xhci_dma_programmed);
+        serial_write("; failures = ");
+        serial_hex64(xhci_dma_failures);
+        serial_write("; retained controllers = ");
+        serial_hex64(xhci_attached_count);
+        serial_write("\n");
+    }
+
+    /*
+     * Build the real CPL3 test address space from the already initialized
+     * init process. The user entry point lives in .user_text in the kernel
+     * image, so map each image page into the fixed user code VA range.
+     * User stack and test-data pages are private physical pages.
+     */
+    uint64_t user_data_page = physical_page_alloc_user();
+    uint64_t user_text_start = (uint64_t)(uintptr_t)__user_text_start;
+    uint64_t user_text_end = (uint64_t)(uintptr_t)__user_text_end;
+
+    if (!user_data_page ||
+        user_text_end <= user_text_start) {
+        serial_write("ProsenjitOS: ERROR CPL3 user-page allocation/layout failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    uint64_t user_text_size = user_text_end - user_text_start;
+    const uint64_t boot_elf_offset = 0x1000ULL;
+    const uint64_t boot_elf_header_size =
+        sizeof(struct boot_elf_header) + sizeof(struct boot_elf_phdr);
+    if (user_text_size > BOOT_ELF_IMAGE_CAP - boot_elf_offset ||
+        boot_elf_header_size > boot_elf_offset) {
+        serial_write("ProsenjitOS: ERROR boot ELF image capacity exceeded\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    for (uint32_t i = 0; i < BOOT_ELF_IMAGE_CAP; ++i)
+        boot_user_elf[i] = 0;
+
+    struct boot_elf_header *eh =
+        (struct boot_elf_header *)(uintptr_t)boot_user_elf;
+    struct boot_elf_phdr *ph =
+        (struct boot_elf_phdr *)(uintptr_t)(boot_user_elf + sizeof(*eh));
+    eh->ident[0] = 0x7F; eh->ident[1] = 'E'; eh->ident[2] = 'L'; eh->ident[3] = 'F';
+    eh->ident[4] = 2; eh->ident[5] = 1; eh->ident[6] = 1; eh->ident[7] = 0;
+    eh->type = 2; eh->machine = 62; eh->version = 1;
+    eh->entry = PROSENJIT_USER_CODE_VA;
+    eh->phoff = sizeof(*eh);
+    eh->ehsize = sizeof(*eh);
+    eh->phentsize = sizeof(*ph);
+    eh->phnum = 1;
+
+    ph->type = 1;
+    ph->flags = 1 | 4; /* PF_X | PF_R: executable and non-writable. */
+    ph->offset = boot_elf_offset;
+    ph->vaddr = PROSENJIT_USER_CODE_VA;
+    ph->paddr = 0;
+    ph->filesz = user_text_size;
+    ph->memsz = user_text_size;
+    ph->align = PROSENJIT_PAGE_SIZE;
+
+    for (uint64_t i = 0; i < user_text_size; ++i)
+        boot_user_elf[boot_elf_offset + i] = ((const uint8_t *)(uintptr_t)user_text_start)[i];
+
+    struct pros_elf_load_result elf_result;
+    const char *elf_argv[] = { "/init", "elf-runtime" };
+    const char *elf_envp[] = { "PROS_ELF_RUNTIME=1" };
+    int elf_load_rc = pros_elf_load_with_args(&init_process, boot_user_elf,
+                                              boot_elf_offset + user_text_size,
+                                              elf_argv, 2u, elf_envp, 1u,
+                                              &elf_result);
+    if (elf_load_rc != PROS_ELF_OK ||
+        elf_result.entry != PROSENJIT_USER_CODE_VA ||
+        elf_result.mapped_pages < 2u ||
+        elf_result.stack_top < PROSENJIT_USER_STACK_VA ||
+        elf_result.stack_top > PROSENJIT_USER_STACK_TOP ||
+        (elf_result.stack_top & 0xFULL) != 0) {
+        serial_write("ProsenjitOS: ERROR ELF userspace load/stack construction failed rc=");
+        serial_hex64((uint64_t)(int64_t)elf_load_rc);
+        serial_write("\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    /* Runtime loader contract: inspect the actual mapped PT_LOAD page and
+     * initial user stack through the process address space before CPL3 entry. */
+    {
+        uint64_t entry_physical = 0, entry_flags = 0;
+        uint64_t stack_physical = 0, stack_flags = 0;
+        uint64_t stack_word = 0;
+        if (address_space_translate_user(&init_process.address_space,
+                                         elf_result.entry,
+                                         &entry_physical, &entry_flags) != 0 ||
+            !(entry_flags & PROSENJIT_PAGE_USER) ||
+            (entry_flags & PROSENJIT_PAGE_NX) != 0 ||
+            (entry_flags & PROSENJIT_PAGE_WRITABLE) != 0 ||
+            ((uint8_t *)(uintptr_t)entry_physical)[0] !=
+                ((uint8_t *)(uintptr_t)user_text_start)[0] ||
+            address_space_translate_user(&init_process.address_space,
+                                         elf_result.stack_top,
+                                         &stack_physical, &stack_flags) != 0 ||
+            !(stack_flags & PROSENJIT_PAGE_USER) ||
+            !(stack_flags & PROSENJIT_PAGE_WRITABLE) ||
+            !(stack_flags & PROSENJIT_PAGE_NX) ||
+            (((uint64_t *)(uintptr_t)stack_physical)[0] != 2u)) {
+            serial_write("ProsenjitOS: ERROR ELF runtime mapping/stack verification failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        stack_word = ((uint64_t *)(uintptr_t)stack_physical)[0];
+        serial_write("ProsenjitOS: ELF runtime mapping/stack verification passed argc=");
+        serial_hex64(stack_word);
+        serial_write("\n");
+    }
+    serial_write("ProsenjitOS: ELF64 userspace image loaded, mapped, and stack-validated\n");
+
+    for (uint64_t i = 0; i < PROSENJIT_PAGE_SIZE; ++i)
+        ((uint8_t *)(uintptr_t)user_data_page)[i] = 0;
+
+    if (address_space_map_user_page_owned(&init_process.address_space,
+                                          PROSENJIT_USER_TEST_VA,
+                                          user_data_page,
+                                          PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0) {
+        serial_write("ProsenjitOS: ERROR CPL3 user stack/data mapping failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    user_preempt_counter =
+        (volatile uint64_t *)(uintptr_t)(user_data_page + sizeof(uint64_t));
+
+    /*
+     * Create a second user stack in a disjoint lower-half range. Both CPL3
+     * threads share the init address space and the data page above, but own
+     * independent user stacks and kernel RSP0 stacks.
+     */
+    uint64_t peer_stack_page = physical_page_alloc_user();
+    if (!peer_stack_page) {
+        serial_write("ProsenjitOS: ERROR second CPL3 user stack allocation failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    for (uint64_t i = 0u; i < PROSENJIT_PAGE_SIZE; ++i)
+        ((uint8_t *)(uintptr_t)peer_stack_page)[i] = 0u;
+    if (address_space_map_user_page_owned(
+            &init_process.address_space, USER_PREEMPT_STACK_VA,
+            peer_stack_page,
+            PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0) {
+        serial_write("ProsenjitOS: ERROR second CPL3 user stack mapping failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    uintptr_t peer_entry_image = (uintptr_t)user_preempt_test_entry;
+    if (peer_entry_image < user_text_start ||
+        peer_entry_image >= user_text_end) {
+        serial_write("ProsenjitOS: ERROR second CPL3 entry is outside the mapped user image\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    uint64_t peer_entry_va = PROSENJIT_USER_CODE_VA +
+                             (uint64_t)(peer_entry_image - user_text_start);
+    uint64_t peer_entry_physical = 0u, peer_entry_flags = 0u;
+    uint64_t peer_stack_physical = 0u, peer_stack_flags = 0u;
+    if (address_space_translate_user(&init_process.address_space,
+                                     peer_entry_va, &peer_entry_physical,
+                                     &peer_entry_flags) != 0 ||
+        !(peer_entry_flags & PROSENJIT_PAGE_USER) ||
+        (peer_entry_flags & (PROSENJIT_PAGE_NX | PROSENJIT_PAGE_WRITABLE)) != 0u ||
+        ((uint8_t *)(uintptr_t)peer_entry_physical)[0] !=
+            ((const uint8_t *)(uintptr_t)peer_entry_image)[0] ||
+        address_space_translate_user(&init_process.address_space,
+                                     USER_PREEMPT_STACK_VA,
+                                     &peer_stack_physical,
+                                     &peer_stack_flags) != 0 ||
+        peer_stack_physical != peer_stack_page ||
+        !(peer_stack_flags & PROSENJIT_PAGE_USER) ||
+        !(peer_stack_flags & PROSENJIT_PAGE_WRITABLE) ||
+        !(peer_stack_flags & PROSENJIT_PAGE_NX)) {
+        serial_write("ProsenjitOS: ERROR second CPL3 entry/stack mapping verification failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    struct pros_interrupt_frame peer_frame = {0};
+    peer_frame.rip = peer_entry_va;
+    peer_frame.cs = 0x1Bu;
+    peer_frame.rflags = 0x202u;
+    peer_frame.user_rsp = USER_PREEMPT_STACK_VA + PROSENJIT_PAGE_SIZE;
+    peer_frame.user_ss = 0x23u;
+    /*
+     * Earlier scheduler tests left a diagnostic kernel worker READY. Park it
+     * before this focused CPL3 test so the timer run queue contains only the
+     * init thread and the second CPL3 thread, never a synthetic kernel frame.
+     */
+    uint64_t ready_threads_before = thread_runnable_count();
+    uint64_t parked_threads = thread_park_all_ready();
+    if (thread_current() != &init_thread ||
+        parked_threads == UINT64_MAX ||
+        parked_threads + 1u != ready_threads_before ||
+        thread_runnable_count() != 1u) {
+        serial_write("ProsenjitOS: ERROR could not isolate the CPL3 timer run queue\n");
+        serial_write("ProsenjitOS: ready before = ");
+        serial_hex64(ready_threads_before);
+        serial_write("; parked = ");
+        serial_hex64(parked_threads);
+        serial_write("; remaining = ");
+        serial_hex64(thread_runnable_count());
+        serial_write("\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_state(&worker_thread) == PROS_THREAD_READY &&
+        thread_set_state(&worker_thread, PROS_THREAD_BLOCKED) != 0) {
+        serial_write("ProsenjitOS: ERROR could not block the legacy diagnostic worker\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_state(&worker_thread) != PROS_THREAD_BLOCKED &&
+        thread_state(&worker_thread) != PROS_THREAD_DEAD) {
+        serial_write("ProsenjitOS: ERROR legacy diagnostic worker remained runnable\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: isolated CPL3 timer run queue; parked diagnostic threads = ");
+    serial_hex64(parked_threads);
+    serial_write("\n");
+
+    if (thread_init(&user_preempt_thread, &init_process,
+                    0x43504C3350524545ULL,
+                    (uint64_t)(uintptr_t)user_preempt_test_entry) != 0 ||
+        thread_install_user_frame(&user_preempt_thread, &peer_frame) != 0 ||
+        thread_runnable_count() != 2u) {
+        serial_write("ProsenjitOS: ERROR second CPL3 thread/frame publication failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: second CPL3 thread queued with independent user/kernel stacks\n");
+
+    serial_write("ProsenjitOS: switching to CPL3 user address space\n");
+    /*
+     * Keep the process-context identity synchronized with CR3. The syscall
+     * dispatcher resolves capabilities through process_current(); switching
+     * only the page tables here can leave a valid user address space paired
+     * with a NULL process context after earlier lifecycle self-tests.
+     */
+    process_set_current(&init_process);
+    if (process_current() != &init_process ||
+        address_space_switch(&init_process.address_space) != 0) {
+        serial_write("ProsenjitOS: ERROR final user process/address-space switch failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: entering CPL3 user-mode syscall test\n");
+    enter_user_mode(elf_result.entry, elf_result.stack_top, user_test_handle);
+}
