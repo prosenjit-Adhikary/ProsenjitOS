@@ -456,7 +456,7 @@ int pros_segment_state_thread_switch_selftest(void)
     const uint64_t b_fs = PROS_USER_SEGMENT_BASE_MIN + 0x3000u;
     const uint64_t b_gs = PROS_USER_SEGMENT_BASE_MIN + 0x4000u;
     struct pros_thread *active = 0;
-    uint64_t kernel_gs, fs_base, user_gs;
+    uint64_t expected_kernel_gs, kernel_gs, fs_base, user_gs;
 
     if (pros_segment_state_validate_kernel_context() != PROS_SEGMENT_STATE_OK)
         return PROS_SEGMENT_STATE_ECPU;
@@ -472,7 +472,7 @@ int pros_segment_state_thread_switch_selftest(void)
         pros_user_segment_state_set(&thread_b.user_segments, b_fs, b_gs) != 0)
         return PROS_SEGMENT_STATE_EBASE;
 
-    pros_segment_state_read_bases(&kernel_gs, &fs_base, &user_gs);
+    pros_segment_state_read_bases(&expected_kernel_gs, &fs_base, &user_gs);
     if (fs_base != 0u || user_gs != 0u)
         return PROS_SEGMENT_STATE_EBASE;
 
@@ -490,11 +490,10 @@ int pros_segment_state_thread_switch_selftest(void)
     if (pros_segment_state_validate_current_thread(active) !=
         PROS_SEGMENT_STATE_OK)
         goto fail;
-    pros_segment_state_read_bases(&fs_base, &fs_base, &user_gs);
-    if (fs_base != kernel_gs || thread_a.user_segments.fs_base != a_fs ||
-        thread_a.user_segments.gs_base != a_gs ||
-        segment_read_msr(PROS_MSR_IA32_FS_BASE) != b_fs ||
-        segment_read_msr(PROS_MSR_IA32_KERNEL_GS_BASE) != b_gs)
+    pros_segment_state_read_bases(&kernel_gs, &fs_base, &user_gs);
+    if (kernel_gs != expected_kernel_gs || fs_base != b_fs ||
+        user_gs != b_gs || thread_a.user_segments.fs_base != a_fs ||
+        thread_a.user_segments.gs_base != a_gs)
         goto fail;
 
     if (pros_segment_state_switch(&thread_b, &thread_a) !=
