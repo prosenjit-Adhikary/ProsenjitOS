@@ -19,6 +19,7 @@
 #include "initramfs.h"
 #include "acpi_boot.h"
 #include "acpi_root.h"
+#include "acpi_memory.h"
 #include "acpi_madt.h"
 #include "cpu_features.h"
 #include "intent.h"
@@ -98,6 +99,7 @@ static struct pros_vfs_mount xhci_storage_mounts[PROS_STORAGE_MAX_VOLUMES];
 static uint8_t boot_acpi_rsdp[PROS_ACPI_MB2_MAX_RSDP_SIZE] __attribute__((aligned(16)));
 static size_t boot_acpi_rsdp_size;
 static struct pros_acpi_root_result boot_acpi_topology;
+static struct pros_acpi_memory_map boot_acpi_memory_map;
 static struct pros_acpi_madt_info boot_acpi_madt;
 static struct pros_cpu_features boot_cpu_features;
 
@@ -202,6 +204,15 @@ static int acpi_phys_reader(void *context, uint64_t physical,
 
     if (!reader || !mapped || length == 0u)
         return -1;
+    if (!pros_acpi_memory_range_allowed(&boot_acpi_memory_map,
+                                        physical, (uint64_t)length)) {
+        serial_write("ProsenjitOS: ACPI table range is outside usable/ACPI RAM; phys=");
+        serial_hex64(physical);
+        serial_write("; length=");
+        serial_hex64((uint64_t)length);
+        serial_write("\n");
+        return -1;
+    }
 
     for (uint32_t i = 0u; i < reader->mapping_count; ++i) {
         const struct boot_acpi_reader_mapping *entry = &reader->mappings[i];
@@ -316,12 +327,21 @@ static void acpi_capture_boot_rsdp(uint32_t boot_magic, uint32_t boot_info,
     }
 }
 
-static void acpi_discover_boot_topology(void)
+static void acpi_discover_boot_topology(
+    const struct pros_boot_v1_view *boot_view)
 {
     static struct boot_acpi_reader_context reader;
     int rc;
 
     acpi_release_reader_mappings(&reader);
+    rc = pros_acpi_memory_map_from_boot_v1(boot_view,
+                                            &boot_acpi_memory_map);
+    if (rc != PROS_ACPI_MEMORY_OK) {
+        serial_write("ProsenjitOS: ACPI memory-map admission failed rc=");
+        serial_hex64((uint64_t)(int64_t)rc);
+        serial_write("\n");
+        return;
+    }
     if (boot_acpi_rsdp_size == 0u) {
         serial_write("ProsenjitOS: ACPI topology discovery skipped: no boot RSDP\n");
         return;
@@ -944,7 +964,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
-    acpi_discover_boot_topology();
+    acpi_discover_boot_topology(&boot_v1_view);
     serial_write("ProsenjitOS: physical memory manager online\n");
     serial_write("ProsenjitOS: free pages = ");
     serial_hex64(physical_memory_free_pages());
