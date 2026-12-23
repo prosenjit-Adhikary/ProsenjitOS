@@ -303,7 +303,7 @@ int pros_storage_root_last_error(void)
 
 static struct pros_prosenjitfs storage_native_root_fs;
 static struct pros_partition_device storage_native_root_partition;
-/* 0=idle, 1=mounting, 2=published, 3=draining, 4=rollback required. */
+/* 0=idle, 1=mounting, 2=published, 3=draining, 4=rollback, 5/6/8=teardown owner, 7=finalize retry. */
 static volatile uint32_t storage_native_root_state;
 
 static int storage_prosenjitfs_error(int rc)
