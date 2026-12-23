@@ -57,6 +57,25 @@ struct pros_pci_bar {
     uint8_t prefetchable;
 };
 
+/*
+ * Read-only snapshot of a BAR's currently programmed address and attributes.
+ * This deliberately contains no size: a BAR assignment alone is not a safe
+ * MMIO/I/O mapping extent and must not be treated as one.
+ */
+struct pros_pci_bar_assignment {
+    uint64_t base;
+    uint16_t command;
+    uint16_t vendor_id;
+    uint16_t device_id;
+    uint8_t bus;
+    uint8_t slot;
+    uint8_t function;
+    uint8_t bar_index;
+    uint8_t is_io;
+    uint8_t is_64bit;
+    uint8_t prefetchable;
+};
+
 /* Read-only PCI MSI/MSI-X capability metadata; no interrupt state is changed. */
 struct pros_pci_interrupt_caps {
     uint8_t msi_present;
@@ -97,6 +116,14 @@ int pci_get_interrupt_capabilities(
  * Destructively size a type-0/type-1 BAR with decode disabled during probing.
  * Any unverified restoration quarantines the PCI function until reboot.
  */
+/*
+ * Read the assigned BAR base/type and current PCI command bits without writing
+ * configuration space. The returned snapshot has no size and is not mappable
+ * until a separately trusted resource source supplies a validated extent.
+ */
+int pci_read_bar_assignment(
+    const struct pros_pci_device *device, uint8_t bar_index,
+    struct pros_pci_bar_assignment *assignment);
 int pci_get_bar(const struct pros_pci_device *device, uint8_t bar_index,
                 struct pros_pci_bar *bar);
 /* Enable memory decoding without granting bus-master DMA permission. */
