@@ -297,6 +297,7 @@ KERNEL_OBJECTS=(
     "$BUILD/obj/cpu_runtime.o"
     "$BUILD/obj/cpu_local.o"
     "$BUILD/obj/cpu_arch.o"
+    "$BUILD/obj/segment_state.o"
     "$BUILD/obj/ap_trampoline_page.o"
     "$BUILD/obj/ap_startup.o"
     "$BUILD/obj/apic.o"
