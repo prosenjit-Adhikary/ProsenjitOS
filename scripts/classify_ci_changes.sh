@@ -147,6 +147,13 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       native_build=true
       native_boot=true
       ;;
+    tests/rootfs_lifecycle_test.c)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      ;;
   esac
 
   case "$path" in
