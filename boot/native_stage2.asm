@@ -90,19 +90,32 @@ collect_e820:
     mov di, E820_BUFFER + 4
     xor bp, bp
 .next:
-    ; E820 BIOSes may return either the legacy 20-byte record or the
-    ; extended 24-byte record. Default the extension to enabled so a
-    ; 20-byte response remains usable; a 24-byte response may override it.
+    ; E820 returns either a legacy 20-byte record or a complete 24-byte
+    ; record. The ACPI 6.6 extension requires bit 0 set and bits 2:1 clear;
+    ; partial 21-23 byte extensions are treated as legacy 20-byte records.
     mov dword [di + 20], 1
     mov eax, 0xE820
     mov edx, 0x534D4150
     mov ecx, 24
     int 0x15
-    ; Carry means the firmware failed this E820 request. If this happens
-    ; after earlier records, the map is incomplete; never accept it as final.
     jc .fail
     cmp eax, 0x534D4150
     jne .fail
+    cmp ecx, 20
+    jb .fail
+    cmp ecx, 24
+    ja .fail
+    cmp ecx, 24
+    jne .legacy20
+    mov eax, [di + 20]
+    test eax, 1
+    jz .fail
+    test eax, 6
+    jnz .fail
+    jmp .record_valid
+.legacy20:
+    mov dword [di + 20], 1
+.record_valid:
     inc bp
     add di, 24
     ; The fixed E820 buffer holds at most 32 records. Never silently
@@ -140,7 +153,7 @@ validate_load_ranges:
     ret
 
 ; Input: EAX=start, EDX=end (exclusive), both below 4 GiB.
-; Success only when one enabled E820 type-1 entry covers the full range.
+; Success only when one E820 type-1 entry covers the full range.
 validate_usable_range:
     mov [range_start], eax
     mov [range_end], edx
@@ -151,9 +164,6 @@ validate_usable_range:
     jz .fail
     cmp dword [si + 16], 1
     jne .advance
-    ; E820 extended attribute bit 0 marks an entry as enabled.
-    test dword [si + 20], 1
-    jz .advance
     ; This boot path uses 32-bit physical addresses; a nonzero base high
     ; dword cannot cover the requested low-memory range.
     cmp dword [si + 4], 0
@@ -250,8 +260,8 @@ build_boot_v1_info:
     mov [previous_end_low], eax
     mov [previous_end_high], edx
 
-    ; Preserve enabled usable, ACPI reclaim, and ACPI NVS classifications.
-    ; All other/disabled E820 records remain reserved (type 2).
+    ; E820 extension attributes were validated during collection. Preserve
+    ; usable, ACPI reclaim, and ACPI NVS types; all other types remain reserved.
     mov dword [map_type], 2
     cmp dword [si + 16], 1
     je .type_usable
@@ -261,18 +271,12 @@ build_boot_v1_info:
     je .type_acpi_nvs
     jmp .class_ready
 .type_usable:
-    test dword [si + 20], 1
-    jz .class_ready
     mov dword [map_type], 1
     jmp .class_ready
 .type_acpi_reclaim:
-    test dword [si + 20], 1
-    jz .class_ready
     mov dword [map_type], 3
     jmp .class_ready
 .type_acpi_nvs:
-    test dword [si + 20], 1
-    jz .class_ready
     mov dword [map_type], 4
 .class_ready:
 
