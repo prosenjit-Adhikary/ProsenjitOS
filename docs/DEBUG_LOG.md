@@ -1,8 +1,8 @@
 ## 2026-12-01 — ACPI MADT boot integration and interrupt-delivery source audit
 
-- PR #687 (kernel: parse discovered ACPI MADT during boot) is Draft/Open/unmerged, stacked on canonical PR #831. Refreshed exact head: 0abdd4aa303d88ba38ecec0caf1415f2e0804636.
+- PR #687 (kernel: parse discovered ACPI MADT during boot) is Draft/Open/unmerged, stacked on canonical PR #831. Current synchronized exact head: dbf95d04ed397323a117cb4ea569195c732b9212.
 - PR #687 calls the existing bounded MADT parser after root-table discovery and stores the decoded CPU, IOAPIC, and interrupt-source-override topology in kernel-owned storage. It does not enable LAPIC/IOAPIC MMIO, allocate vectors, program routes, or unmask hardware IRQs.
-- Refreshed exact-head Build/Boot run 51111680159 and Security Architecture run 51111680041 both passed. Kernel build, host tests, ISO QEMU and native BIOS QEMU all passed.
+- Synchronized-head Build/Boot run 51357571294 and Security Architecture run 51357571242 both passed. The changed-path policy ran kernel build, ProsenjitFS block-init diagnostic, exFAT formatter and ISO QEMU; native BIOS QEMU and unrelated path-specific suites were skipped on this head. Earlier native BIOS QEMU evidence belongs to the previous head and is not exact-head evidence.
 - Audited existing interrupt foundations before proposing APIC work: IDT setup, the PIT timer ISR, typed scheduler frame handoff, PIC remap/IRQ0 mask policy, and master-PIC EOI already exist. Do not rebuild these.
 - Audited PCI source: pci_find_capability() already validates conventional capability-chain bounds/loops, and pci_get_interrupt_capabilities() already decodes read-only MSI/MSI-X metadata. It does not configure message address/data, MSI-X table/PBA, vector masks, or enable interrupt delivery. Do not duplicate capability parsing.
 - Confirmed remaining interrupt-delivery gap: no local-APIC enable/initialization, IOAPIC register access/GSI routing, APIC vector allocator/ownership, APIC EOI path, safe MSI/MSI-X programming, or xHCI IRQ notification/worker path.
