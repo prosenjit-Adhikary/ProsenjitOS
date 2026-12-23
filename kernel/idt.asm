@@ -319,10 +319,16 @@ idt_load:
 
 isr_common:
     cli
-    mov rdi, rsp
-    sub rsp, 8
+    ; Preserve the original exception-frame pointer and callee-saved RBX.
+    ; The faulting instruction can have a different stack alignment depending
+    ; on helper-local saves, so align dynamically before entering C.
+    push rbx
+    mov rbx, rsp
+    lea rdi, [rbx + 8]
+    and rsp, -16
     call exception_dispatch
-    add rsp, 8
+    mov rsp, rbx
+    pop rbx
     add rsp, 16
     iretq
 
