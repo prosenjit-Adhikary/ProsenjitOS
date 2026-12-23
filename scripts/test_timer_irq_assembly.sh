@@ -24,15 +24,16 @@ save_decision="$(line_of 'mov r12d, eax')"
 eoi="$(line_of 'call pic_eoi_master')"
 schedule="$(line_of 'call thread_schedule_interrupt')"
 frame_kind="$(line_of 'mov esi, 1')"
-user_cpl="$(line_of 'test qword [rbx + 144], 3')"
-user_preempt_gate="$(line_of 'jnz .timer_no_switch')"
 frame_kind_test="$(grep -nF 'test qword [rbx + 144], 3' <<<"$isr" | tail -n1 | cut -d: -f1)"
 compare="$(line_of 'cmp rax, rdx')"
-(( user_cpl < user_preempt_gate && user_preempt_gate < frame_kind &&
-   frame_kind < frame_kind_test && frame_kind_test < schedule )) || {
-    echo "timer entry does not gate CPL3 preemption before scheduler handoff" >&2
+(( frame_kind < frame_kind_test && frame_kind_test < schedule )) || {
+    echo "timer entry does not pass the saved CPL3/CPL0 frame kind to the scheduler" >&2
     exit 1
 }
+if grep -Fq 'jnz .timer_no_switch' <<<"$isr"; then
+    echo "timer entry still suppresses CPL3 scheduling before the scheduler handoff" >&2
+    exit 1
+fi
 
 syscall_isr="$(sed -n '/^isr128:/,/^isr32:/p' "$ASM")"
 grep -Fq 'test qword [rbx + 128], 3' <<<"$syscall_isr" || {
@@ -44,12 +45,22 @@ grep -Fq 'call thread_schedule_interrupt' <<<"$syscall_isr" || {
     exit 1
 }
 no_switch="$(line_of '.timer_no_switch:')"
-skip_words="$(line_of 'add rsp, 24')"
+skip_words="$(line_of 'add rsp, 16')"
 restore_switched="$(line_of '.timer_restore_switched:')"
 
 (( saved_stack < frame_arg && frame_arg < dispatch && dispatch < preempt ))
 (( preempt < save_decision && save_decision < eoi && eoi < schedule ))
 (( schedule < compare && compare < no_switch && no_switch < skip_words && skip_words < restore_switched ))
+
+no_switch_block="$(sed -n '/^\.timer_no_switch:/,/^\.timer_restore_switched:/p' <<<"$isr")"
+grep -Fq 'add rsp, 16' <<<"$no_switch_block" || {
+    echo "non-preempting IRQ return must discard exactly vector/error, preserving saved RAX" >&2
+    exit 1
+}
+if grep -Fq 'add rsp, 24' <<<"$no_switch_block"; then
+    echo "non-preempting IRQ return incorrectly discards saved RAX" >&2
+    exit 1
+fi
 
 alignment_count="$(grep -Fc 'and rsp, -16' <<<"$isr")"
 [[ "$alignment_count" -eq 4 ]] || {
@@ -129,6 +140,8 @@ echo "ProsenjitOS: timer IRQ assembly source invariants passed"
 # Cross-check the C/assembly frame-kind ABI, not just the timer stub.
 HEADER="$ROOT/kernel/include/thread.h"
 THREAD_C="$ROOT/kernel/thread.c"
+USER_ENTRY_ASM="$ROOT/boot/entry.asm"
+KERNEL_C="$ROOT/kernel/kernel.c"
 [[ -f "$HEADER" && -f "$THREAD_C" ]] || {
     echo "missing scheduler frame ABI source" >&2
     exit 1
@@ -173,20 +186,92 @@ for invariant in \
     }
 done
 
-# The syscall stub's frame starts at saved RAX: RIP is +120 and CS is +128.
-syscall_cs_test="$(grep -nF 'test qword [rbx + 128], 3' <<<"$syscall_isr" | cut -d: -f1)"
-syscall_kernel_kind="$(grep -nF 'mov esi, 1' <<<"$syscall_isr" | cut -d: -f1)"
-syscall_user_kind="$(grep -nF 'mov esi, 2' <<<"$syscall_isr" | cut -d: -f1)"
-syscall_schedule="$(grep -nF 'call thread_schedule_interrupt' <<<"$syscall_isr" | cut -d: -f1)"
-[[ -n "$syscall_cs_test" && -n "$syscall_kernel_kind" && \
-   -n "$syscall_user_kind" && -n "$syscall_schedule" ]] || {
-    echo "syscall frame-kind dispatch is incomplete" >&2
+# Real CPL3 preemption requires an IF-enabled initial IRET frame and a second
+# independently stacked user thread whose progress is visible only after the
+# timer scheduler switches away from and back to the init thread.
+grep -Fq 'or qword [rsp], 0x200' "$USER_ENTRY_ASM" || {
+    echo "initial CPL3 IRET frame does not enable the PIT interrupt" >&2
     exit 1
 }
-(( syscall_kernel_kind < syscall_cs_test &&
-   syscall_cs_test < syscall_user_kind &&
+if grep -Fq 'and qword [rsp], ~0x200' "$USER_ENTRY_ASM"; then
+    echo "initial CPL3 IRET frame still disables timer interrupts" >&2
+    exit 1
+fi
+grep -Fq 'global user_preempt_test_entry' "$USER_ENTRY_ASM" || {
+    echo "second CPL3 preemption entry is missing" >&2
+    exit 1
+}
+grep -Fq 'cmp qword [r14 + 8], 64' "$USER_ENTRY_ASM" || {
+    echo "init CPL3 thread does not wait for peer execution evidence" >&2
+    exit 1
+}
+grep -Fq 'inc qword [rbx]' "$USER_ENTRY_ASM" || {
+    echo "second CPL3 thread does not publish progress" >&2
+    exit 1
+}
+grep -Fq 'thread_install_user_frame(&user_preempt_thread, &peer_frame)' "$KERNEL_C" || {
+    echo "kernel does not install and queue the second CPL3 user frame" >&2
+    exit 1
+}
+grep -Fq 'int thread_install_user_frame' "$THREAD_C" || {
+    echo "scheduler does not expose the validated first-run CPL3 frame installer" >&2
+    exit 1
+}
+grep -Fq 'thread_interrupt_frame_valid(&next_frame' "$THREAD_C" || {
+    echo "first-run CPL3 frame installer bypasses the scheduler frame validator" >&2
+    exit 1
+}
+grep -Fq 'thread_enqueue(thread)' "$THREAD_C" || {
+    echo "first-run CPL3 frame installer does not publish the thread on the run queue" >&2
+    exit 1
+}
+grep -Fq 'uint64_t thread_park_all_ready(void)' "$THREAD_C" || {
+    echo "scheduler does not provide the BSP diagnostic-runqueue parking operation" >&2
+    exit 1
+}
+grep -Fq 'thread_park_all_ready()' "$KERNEL_C" || {
+    echo "CPL3 acceptance setup does not isolate all diagnostic READY threads" >&2
+    exit 1
+}
+grep -Fq 'parked_threads + 1u != ready_threads_before' "$KERNEL_C" || {
+    echo "CPL3 acceptance does not account for the one current RUNNING thread" >&2
+    exit 1
+}
+grep -Fq 'thread_runnable_count() != 1u' "$KERNEL_C" || {
+    echo "CPL3 setup does not reduce the runnable set to the current thread" >&2
+    exit 1
+}
+grep -Fq 'thread_runnable_count() != 2u' "$KERNEL_C" || {
+    echo "CPL3 acceptance does not require exactly two live runnable threads" >&2
+    exit 1
+}
+grep -Fq 'peer_progress < 64u || timer_preemptions == 0u' "$KERNEL_C" || {
+    echo "kernel completion does not require peer progress and real timer preemption" >&2
+    exit 1
+}
+
+# The syscall stub's frame starts at saved RAX: RIP is +120 and CS is +128.
+syscall_entry_cs_test="$(grep -nF 'test qword [rbx + 128], 3' <<<"$syscall_isr" | head -n1 | cut -d: -f1)"
+syscall_entry_swapgs="$(grep -nF 'swapgs' <<<"$syscall_isr" | head -n1 | cut -d: -f1)"
+syscall_dispatch="$(grep -nF 'call syscall_dispatch' <<<"$syscall_isr" | cut -d: -f1)"
+syscall_kernel_kind="$(grep -nF 'mov esi, 1' <<<"$syscall_isr" | cut -d: -f1)"
+syscall_frame_kind_test="$(grep -nF 'test qword [rbx + 128], 3' <<<"$syscall_isr" | tail -n1 | cut -d: -f1)"
+syscall_user_kind="$(grep -nF 'mov esi, 2' <<<"$syscall_isr" | cut -d: -f1)"
+syscall_schedule="$(grep -nF 'call thread_schedule_interrupt' <<<"$syscall_isr" | cut -d: -f1)"
+[[ -n "$syscall_entry_cs_test" && -n "$syscall_entry_swapgs" && \
+   -n "$syscall_dispatch" && -n "$syscall_kernel_kind" && \
+   -n "$syscall_frame_kind_test" && -n "$syscall_user_kind" && \
+   -n "$syscall_schedule" ]] || {
+    echo "syscall SWAPGS/frame-kind dispatch is incomplete" >&2
+    exit 1
+}
+(( syscall_entry_cs_test < syscall_entry_swapgs &&
+   syscall_entry_swapgs < syscall_dispatch &&
+   syscall_dispatch < syscall_kernel_kind &&
+   syscall_kernel_kind < syscall_frame_kind_test &&
+   syscall_frame_kind_test < syscall_user_kind &&
    syscall_user_kind < syscall_schedule )) || {
-    echo "syscall frame-kind tag is not derived from saved CS before scheduler handoff" >&2
+    echo "syscall SWAPGS/frame-kind tags are not derived from saved CS before dispatch/scheduler handoff" >&2
     exit 1
 }
 

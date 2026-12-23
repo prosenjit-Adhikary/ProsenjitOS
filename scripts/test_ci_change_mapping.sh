@@ -35,8 +35,44 @@ run_case() {
 run_case docs-only docs/UNIFIED-OS-ARCHITECTURE.md \
   doc_check true kernel_build false iso_build false iso_boot false native_build false native_boot false
 
+run_case pci-driver-model kernel/driver.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
 run_case kernel-runtime kernel/heap.c \
-  kernel_build true iso_build true iso_boot true native_build false native_boot false
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case rootfs-lifecycle tests/rootfs_lifecycle_test.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case acpi-boot-tags tests/acpi_boot_test.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case acpi-root-tables tests/acpi_root_test.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case acpi-madt tests/acpi_madt_test.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case smp-ticket-lock tests/ticket_lock_test.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case smp-cpu-local tests/cpu_local_test.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case smp-cpu-arch tests/cpu_arch_test.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case kernel-iret-frame tests/kernel_iret_frame_test.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case user-iret-frame tests/user_iret_frame_test.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case user-segment-state tests/user_segment_state_test.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case segment-state-msr tests/segment_state_test.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
 
 run_case linker-layout kernel/linker.ld \
   kernel_build true iso_build true iso_boot true native_build true native_boot true
@@ -56,6 +92,9 @@ run_case usb-fixture-builder scripts/create_usb_dual_fs_image.py \
 run_case build-orchestration scripts/build.sh \
   kernel_build true iso_build true native_build true iso_boot false native_boot false
 
+run_case native-stage2-acpi-rsdp scripts/test_native_stage2_acpi_rsdp.sh \
+  kernel_build true iso_build false iso_boot false native_build true native_boot true
+
 run_case shared-entry boot/entry.asm \
   kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true
 
@@ -66,7 +105,11 @@ run_case desktop-unit user/desktop/desktop_manager.c \
   desktop_tests true kernel_build false iso_boot false
 
 run_case scheduler-abi kernel/include/ipc.h \
-  timer_tests true kernel_build true iso_build true iso_boot true
+  timer_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case pci-controller kernel/pci.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
 
 run_case qemu-timeout-policy scripts/test_qemu_boot_timeout.sh \
   qemu_policy_tests true kernel_build false iso_boot false

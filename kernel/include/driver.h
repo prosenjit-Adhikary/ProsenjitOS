@@ -13,7 +13,7 @@
 #define PROS_DRIVER_EPERM        -6
 #define PROS_DRIVER_EIO          -7
 
-#define PROS_DRIVER_ABI_VERSION   1u
+#define PROS_DRIVER_ABI_VERSION   2u
 #define PROS_DRIVER_MAX           32u
 #define PROS_DEVICE_MAX           64u
 #define PROS_DRIVER_MAX_IDS        8u
@@ -86,6 +86,11 @@ struct pros_driver_device {
     const struct pros_driver *driver;
     void *driver_data;
     void *bus_data;
+    /* Exact PCI BDF retained by the bridge; never infer from registry order. */
+    uint8_t pci_bus;
+    uint8_t pci_slot;
+    uint8_t pci_function;
+    uint8_t pci_identity_valid;
 };
 
 enum pros_driver_capability {

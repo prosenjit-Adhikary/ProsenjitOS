@@ -10,12 +10,16 @@
 #define PROS_PCI_EIO -4
 #define PROS_PCI_ENODEV -5
 #define PROS_PCI_ENOCAP -6
+#define PROS_PCI_EQUARANTINED -7
 #define PROS_PCI_MAX_DEVICES 256u
 
 #define PROS_PCI_USB_UHCI 1u
 #define PROS_PCI_USB_OHCI 2u
 #define PROS_PCI_USB_EHCI 3u
 #define PROS_PCI_USB_XHCI 4u
+
+#define PROS_PCI_IDE_CLASS 0x01u
+#define PROS_PCI_IDE_SUBCLASS 0x01u
 
 struct pros_pci_device {
     uint8_t bus;
@@ -29,9 +33,44 @@ struct pros_pci_device {
     uint8_t header_type;
 };
 
+/* PCI IDE programming-interface bits; these describe mode capability only. */
+struct pros_pci_ide_interface {
+    uint8_t primary_native_mode;
+    uint8_t primary_switchable;
+    uint8_t secondary_native_mode;
+    uint8_t secondary_switchable;
+    uint8_t bus_master_capable;
+};
+
+/* Decoded legacy/native IDE task-file ports; PCI I/O decode remains untouched. */
+struct pros_pci_ide_channel_resources {
+    uint16_t command_port;
+    uint16_t control_port;
+    uint8_t native_mode;
+};
+
 struct pros_pci_bar {
     uint64_t base;
     uint64_t size;
+    uint8_t is_io;
+    uint8_t is_64bit;
+    uint8_t prefetchable;
+};
+
+/*
+ * Read-only snapshot of a BAR's currently programmed address and attributes.
+ * This deliberately contains no size: a BAR assignment alone is not a safe
+ * MMIO/I/O mapping extent and must not be treated as one.
+ */
+struct pros_pci_bar_assignment {
+    uint64_t base;
+    uint16_t command;
+    uint16_t vendor_id;
+    uint16_t device_id;
+    uint8_t bus;
+    uint8_t slot;
+    uint8_t function;
+    uint8_t bar_index;
     uint8_t is_io;
     uint8_t is_64bit;
     uint8_t prefetchable;
@@ -73,12 +112,32 @@ int pci_find_capability(const struct pros_pci_device *device,
 int pci_get_interrupt_capabilities(
     const struct pros_pci_device *device,
     struct pros_pci_interrupt_caps *caps);
-/* Probe and restore a type-0/type-1 header BAR; disables decode while probing. */
+/*
+ * Destructively size a type-0/type-1 BAR with decode disabled during probing.
+ * Any unverified restoration quarantines the PCI function until reboot.
+ */
+/*
+ * Read the assigned BAR base/type and current PCI command bits without writing
+ * configuration space. The returned snapshot has no size and is not mappable
+ * until a separately trusted resource source supplies a validated extent.
+ */
+int pci_read_bar_assignment(
+    const struct pros_pci_device *device, uint8_t bar_index,
+    struct pros_pci_bar_assignment *assignment);
 int pci_get_bar(const struct pros_pci_device *device, uint8_t bar_index,
                 struct pros_pci_bar *bar);
 /* Enable memory decoding without granting bus-master DMA permission. */
 int pci_enable_memory_space(const struct pros_pci_device *device);
-/* Map a memory BAR uncached; this does not enable bus mastering or DMA. */
+/* Enable I/O-port decoding without granting bus-master DMA permission. */
+int pci_enable_io_space(const struct pros_pci_device *device);
+/*
+ * Map an already validated memory-BAR snapshot without re-reading/re-sizing
+ * the BAR. This does not enable bus mastering or DMA.
+ */
+int pci_map_mmio_bar_resource(const struct pros_pci_device *device,
+                              const struct pros_pci_bar *bar,
+                              struct pros_pci_mmio_bar *mapped);
+/* Compatibility helper: size once, then map the resulting BAR snapshot. */
 int pci_map_mmio_bar(const struct pros_pci_device *device, uint8_t bar_index,
                      struct pros_pci_mmio_bar *mapped);
 void pci_unmap_mmio_bar(struct pros_pci_mmio_bar *mapped);
@@ -90,6 +149,15 @@ int pci_enable_memory_and_bus_master(const struct pros_pci_device *device);
 /* Classify a PCI USB host controller by class/subclass/programming interface. */
 int pci_usb_controller_type(const struct pros_pci_device *device,
                             uint8_t *controller_type);
+/* Decode PCI IDE class 01h/subclass 01h programming-interface bits only. */
+int pci_ide_interface_decode(const struct pros_pci_device *device,
+                             struct pros_pci_ide_interface *interface_info);
+/* Pass BAR0/1 for primary or BAR2/3 for secondary native channels. */
+int pci_ide_channel_resources_decode(
+    const struct pros_pci_ide_interface *interface_info, uint8_t primary,
+    const struct pros_pci_bar *command_bar,
+    const struct pros_pci_bar *control_bar,
+    struct pros_pci_ide_channel_resources *resources);
 int pci_selftest(void);
 
 #endif

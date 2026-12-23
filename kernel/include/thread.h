@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include "process.h"
+#include "user_segment_state.h"
 
 enum pros_thread_owner_kind {
     PROS_THREAD_OWNER_PROCESS = 0,
@@ -53,6 +54,7 @@ struct pros_thread {
     uint64_t tid;
     struct pros_process *process;
     uint32_t owner_kind;
+    struct pros_user_segment_state user_segments;
     uint32_t state;
     uint32_t priority;
     uint64_t entry;
@@ -91,6 +93,11 @@ int thread_reap_process(struct pros_process *process);
 int thread_reap_kernel(struct pros_thread *thread);
 uint32_t thread_state(const struct pros_thread *thread);
 int thread_enqueue(struct pros_thread *thread);
+/* Install and queue a validated first-run CPL3 IRETQ frame during BSP boot. */
+int thread_install_user_frame(struct pros_thread *thread,
+                              const struct pros_interrupt_frame *frame);
+/* Park all non-current READY threads during single-BSP boot-test setup. */
+uint64_t thread_park_all_ready(void);
 struct pros_thread *thread_dequeue(void);
 struct pros_thread *thread_current(void);
 int thread_schedule(void);

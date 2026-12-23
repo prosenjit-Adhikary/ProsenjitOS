@@ -1,3 +1,49 @@
+## 2026-12-22 — PR #828 exact-head verification and PR #827 overlap consolidation
+
+- Exact code head `6dc226dcf8de42629322150659d976c405aa6816` passed Build/Boot [run #16705](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51068909515) and Security Architecture [run #16191](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51068909558).
+- Build/Boot passed exact-head checkout verification, dependency/toolchain checks, architecture/docs checks, CI path mapping, QEMU timeout policy, desktop/DML tests, Security Control Center service, timer IRQ invariants, kernel build, ProsenjitFS block-init diagnostics, exFAT formatter verification, ISO QEMU and native BIOS QEMU.
+- Both ISO and native BIOS serial gates require `PCI configuration/BAR fault-injection self-test passed`. Native BIOS log has 4 runtime PCI success markers, 4 ProsenjitFS format/mount/allocation/journal/recovery markers, 2 ATA PIO real-disk block-path markers, and 2 ATA PIO -> MBR -> ProsenjitFS persistent-mount markers. No PCI self-test failure marker appeared.
+- PR #827 overlap audit: PR #827 changes only `kernel/pci.c::pci_get_bar()`, adding attempted-write rollback and zeroing the caller-visible BAR output on failed queries. PR #828's single existing `pci_get_bar()` implementation now carries both behaviors. Its self-test seeds stale BAR output and proves a quarantined failed query clears every field. PR #828 adds quarantine, deterministic 32/64-bit fault injection, readback-mismatch coverage, post-quarantine access denial and xHCI one-snapshot mapping. Do not merge PR #827 and PR #828 independently; both remain Draft/open pending an explicit consolidation/review decision.
+- No ProsenjitFS, ATA PIO, MBR, partition, journal or recovery implementation/test source was changed.
+- The current code still uses one explicit destructive BAR sizing transaction in `pci_get_bar()`. Rollback is independently readback-verified and uncertain restoration quarantines the BDF, but trusted non-destructive firmware/boot resource sizing or an explicit device-quiescence contract remains unresolved. No physical xHCI hardware validation is claimed.
+- Documentation-only PR head `ac7ee029e94c299025f9fc6609345424ae2efa3a` also passed Build/Boot [run #16706](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51069527208) and Security Architecture [run #16192](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51069527065). Its native BIOS log again contained the same four required marker families and both QEMU boot paths passed.
+- PR #828 remains Draft and unmerged. The code-head result above is the verification for the PCI implementation; `ac7ee029…` changes only this debug-log record.
+
+## 2026-12-22 — Exact-head PCI BAR fault-injection verification
+
+- Exact code head `bd8670200822ae56199844461b374fd7432cffe6` passed Build/Boot run [#16703](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51067437116) and Security Architecture run [#16189](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51067437101).
+- Build/Boot completed kernel build, ProsenjitFS block-init diagnostics, exFAT formatter verification, ISO QEMU and native BIOS QEMU. All jobs/steps completed successfully.
+- Both ISO and native BIOS boot logs were required to contain `PCI configuration/BAR fault-injection self-test passed`; native BIOS log contains 4 runtime occurrences of this marker. No PCI self-test failure marker appeared.
+- Native BIOS regression markers: ProsenjitFS format/mount/allocation/journal/recovery = 4 runtime occurrences; ATA PIO real-disk block path = 2; ATA PIO -> MBR -> ProsenjitFS persistent mount = 2.
+- The same Build/Boot run passed the selected desktop/DML, Security Control Center, timer IRQ invariant, CI path mapping and QEMU timeout policy checks. No ProsenjitFS, ATA PIO, MBR, partition, journal, or recovery source was changed by this PR.
+- PR #828 remains Draft and unmerged. The exact code head above is verified; this log-only follow-up will receive a new exact-head workflow run. No physical xHCI hardware validation is claimed.
+
+## 2026-12-22 — PCI BAR fault-injection coverage and explicit boot marker
+
+- Continued the single existing `pci_get_bar()` implementation; no parallel BAR sizing implementation was added. The test-only config backend remains private to `pci_selftest()`, and production keeps Configuration Mechanism #1.
+- Expanded the existing `pci_bar_transaction_selftest()` with exhaustive one-shot failure injection over the 12 config operations in a 32-bit BAR transaction and the 17 operations in a 64-bit BAR-pair transaction.
+- Write-failure coverage now models both ambiguous completion (the device accepted the write but the backend returned EIO) and pre-commit failure (the device did not receive the write). It covers command-disable, BAR probe, upper/lower BAR restore, and command restore positions.
+- Readback mismatch coverage returns success with an intentionally wrong value for the command, low BAR, and high BAR verification reads. A mismatch or failed restore readback must quarantine the BDF.
+- After quarantine, the self-test attempts config read/write, BAR sizing, command update, and snapshot mapping; each must return `PROS_PCI_EQUARANTINED` without increasing the mock config-operation count.
+- xHCI retains exactly one `pci_get_bar()` call and passes that same validated snapshot to `pci_map_mmio_bar_resource()`. The snapshot mapper test traces its config operations and rejects any BAR-register read/write; it checks a single test mapping call. No second BAR sizing path was introduced.
+- Added a PCI fault-injection self-test success serial marker after `pci_selftest()`; Build/Boot now requires that marker in both ISO QEMU and native BIOS QEMU logs.
+- No ProsenjitFS, ATA PIO, MBR, partition, journal, or recovery implementation was changed.
+- Code head before this log update: `f3f540c74c91911154b8594f5c8b9cf15153a7b0`. Exact-head Build/Boot and Security Architecture runs for the expanded test matrix and required PCI marker are pending.
+- Remaining hardware/resource limitation: `pci_get_bar()` still performs one explicit destructive sizing transaction. This patch verifies rollback and quarantines uncertain restoration, but does not yet provide trusted non-destructive firmware/boot resource sizing or a device-quiescence contract. Keep PCI IDE discovery (Issue #824) blocked until that boundary is resolved. No physical xHCI hardware result is claimed.
+
+## 2026-12-22 — PCI BAR transaction hardening and exact-head verification
+
+- Added a private injectable PCI config-space backend used only by `pci_selftest()`; the production path remains PCI Configuration Mechanism #1.
+- BAR sizing marks command/BAR registers touched before writes, attempts rollback after ambiguous write errors, verifies command/BAR readback, and quarantines a BDF when final restoration cannot be proven. Public config reads/writes and command updates reject quarantined functions; PCI enumeration skips quarantined functions.
+- Added deterministic fault injection at every read/write operation in both 32-bit and 64-bit BAR sizing transactions, including ambiguous partial writes and failed lower/upper/command restore paths. Synthetic tests require verified restoration or quarantine that blocks subsequent config-space I/O.
+- Added `pci_map_mmio_bar_resource()`; xHCI maps the same BAR snapshot it validated instead of invoking a second destructive sizing transaction.
+- Exact code head `f33d6af8bebce181b9d7e4521aa4f63a15525b63` verified:
+  - Build/Boot run [#16697](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51063160744): PASS, including kernel build, ISO QEMU and native BIOS QEMU.
+  - Security Architecture run [#16183](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51063160835): PASS.
+  - Native BIOS log contains the required ProsenjitFS format/mount/allocation/journal/recovery, ATA PIO real-disk block-path, and ATA PIO -> MBR -> ProsenjitFS persistent-mount markers.
+- No ProsenjitFS, ATA PIO, MBR, or journal/recovery implementation was changed by this PCI patch. The verified storage markers are regression evidence, not a new change to those subsystems.
+- Scope remains intentionally limited: `pci_get_bar()` still performs one destructive sizing transaction. This patch hardens rollback/quarantine and removes xHCI's duplicate transaction; trusted non-destructive firmware/boot resource acquisition or an explicit device-quiescence contract remains required before generic PCI IDE discovery is enabled. No physical xHCI hardware validation is claimed.
+
 ## 2026-11-14 — Unified OS architecture guide added to documentation handoff
 
 - Added `docs/UNIFIED-OS-ARCHITECTURE.md` as a visual guide to the approved target architecture, with a Mermaid diagram and separate Native, Linux/POSIX, Windows, native-service, microkernel, driver/device, platform, and hardware layers.
@@ -2184,3 +2230,100 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - QEMU was terminated by the workflow's configured timeout after the expected kernel regression markers had completed; the native BIOS boot-test step and overall workflow job concluded **success**. This is a bounded boot/regression test, not a claim that the OS ran indefinitely.
 - Conditional tests excluded by the changed-path policy remain skipped, not passed. The passing native BIOS test specifically covers the v1 handoff and persistent ProsenjitFS mount path described above.
 - This supersedes earlier entries that said no native BIOS v1 producer or v1 QEMU handoff test existed. Those entries describe earlier branch states only.
+
+
+## EDD → PCI/ATA → ProsenjitFS candidate integration — 2026-12-22
+
+- The unique EDD-matched ATA block device is passed to the bounded native ProsenjitFS partition selector.
+- Selection is fail-closed: exactly one valid native partition is reported; unsupported media, ambiguous candidates, and I/O failures remain explicit failures.
+- Candidate discovery is diagnostic only. Firmware EDD metadata remains an untrusted locator, not root authorization. No mount, global VFS-root publication, process-root attachment, or trusted /init launch occurs here.
+- Storage self-tests cover empty media, unique native candidate, later-partition I/O failure, and multiple native candidates.
+
+
+## ATA PIO device-selection ordering — 2026-12-22
+
+- PCI IDE discovery probes both master and slave devices on a channel. Probing an absent slave can leave that channel's Device/Head register selected to the absent device.
+- ATA PIO read/write task-file preparation now reselects the intended device before polling the Status register; otherwise a valid master may be misclassified as absent and the first MBR read fails with ENODEV.
+- Host-side ATA self-test checks selection-before-status for LBA48 master and slave commands. Native BIOS QEMU remains the runtime acceptance gate for EDD-matched partition probing.
+
+
+## PCI IDE discovery fail-closed boundary — 2026-12-23
+
+- Disabled the active generic PCI IDE/ATA discovery transaction while the PCI layer still lacks a read-only assigned-resource API.
+- `pros_ata_pio_discover_pci()` now validates its arguments, clears the output count, and returns `PROS_ATA_ENOTSUP` without reading/writing PCI configuration space, enabling PCI I/O decode, sizing BARs, or probing ATA task-file ports.
+- The boot path reports PCI IDE discovery as deferred instead of reporting a zero-device discovery as a completed scan. The ATA self-test asserts the disabled API publishes no device and leaves its output device untouched.
+- The legacy ATA PIO -> MBR -> ProsenjitFS persistence test remains separate and unchanged; it does not establish PCI IDE discovery.
+- This does **not** resolve the separate live xHCI `pci_get_bar()` caller. That path still performs one destructive BAR-sizing transaction and remains an Issue #825 blocker pending a trusted resource/quiescence contract.
+- No SMP/AP scheduling, remote TLB shootdown, or multi-vCPU PASS is claimed by this change. Exact-head Build/Boot, Security, native BIOS runtime markers, and filesystem persistence must be checked on the new commit before treating this slice as validated.
+
+
+## PCI IDE discovery CI marker reconciliation — 2026-12-23
+
+- Updated the ISO and Native BIOS QEMU acceptance scripts to require the explicit PCI IDE/ATA discovery-deferred marker introduced by the fail-closed storage change.
+- The old marker incorrectly asserted that a PCI IDE scan completed successfully with a device count, even though the storage scanner is now intentionally disabled until non-destructive assigned-resource reads are implemented.
+- ProsenjitFS and legacy ATA persistence markers remain required and unchanged. The CI gate was corrected to describe the current safety behavior; no runtime test was removed.
+
+
+## EDD/root acceptance markers for PCI IDE discovery deferral — 2026-12-23
+
+- The exact-head Native BIOS QEMU log on the preceding head reached the legacy ATA PIO real-disk path and the ATA → MBR → ProsenjitFS persistence test, but the workflow still required an EDD-to-PCI-ATA unique-match marker and global native-root publication.
+- Those two success states are not valid while `pros_ata_pio_discover_pci()` deliberately returns `PROS_ATA_ENOTSUP`. The boot path now emits explicit EDD-hint-unresolved and native-root-publication-deferred markers in that case.
+- Native BIOS CI now requires those deferred markers and explicitly rejects either an EDD-to-PCI-ATA unique-match marker or a global native-root-publication success marker while PCI IDE discovery remains disabled.
+- ProsenjitFS format/mount/allocation/journal/recovery, ATA PIO real-disk, native filesystem bounds, and ATA PIO → MBR → ProsenjitFS persistence assertions remain required and unchanged.
+- This does not declare native global root publication complete. That gate remains blocked until safe PCI IDE assigned-resource discovery is implemented and validated.
+- The subsequent exact-head Build/Boot and Security results must be read from the new commit; the preceding native BIOS workflow failed at the obsolete unique-match assertion after the other listed runtime markers had been reached.
+
+
+## Final PCI IDE discovery deferral verification — 2026-12-23
+
+- Exact code-validation head: `aa799daec1d3ab89891fbe64ed33b4b94ebab9a7`.
+- Build and boot-test [run #16854](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51298824964): **PASS** on that exact head. Kernel/artifact build, architecture/docs checks, changed-path mapping, desktop/DML, Security Control Center, timer IRQ, ProsenjitFS block-init diagnostics, exFAT formatter, ISO QEMU, Native BIOS QEMU and the 15-case native Stage-2 EDD firmware fixture suite all passed.
+- Security Architecture [run #16340](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51298824954): **PASS** on the same exact head.
+- Native BIOS acceptance verifies PCI IDE/ATA discovery deferred, EDD boot hint unresolved, and native ProsenjitFS root publication deferred. It also rejects an EDD-to-PCI-ATA unique-match marker or a global-root-publication success marker while PCI IDE discovery is disabled.
+- Required ProsenjitFS format/mount/allocation/journal/recovery, ATA PIO real-disk path, native filesystem LBA-boundary, and ATA PIO -> MBR -> ProsenjitFS persistent-mount assertions remain in place and passed. These establish the legacy ATA persistence test path, not PCI IDE discovery or global native root publication.
+- A corrective fast-forward commit restored the complete `kernel/kernel.c` from the previously verified full tree and reapplied only the intended deferred EDD/root diagnostics. The current exact-head kernel file is 130,349 bytes (357 bytes beyond the verified preceding source file); no branch history was rewritten.
+- Issue #824 remains incomplete: safe read-only assigned-resource discovery, controller/channel ownership and deterministic discovery failure fixtures are still required before PCI IDE probing can be re-enabled.
+- Issue #825 remains open: xHCI still uses one destructive `pci_get_bar()` sizing transaction. Trusted non-destructive resource discovery or a reviewed quiescence contract is still needed. No physical xHCI hardware validation is claimed.
+- PR #814 remains Open/Ready for review/unmerged with zero approvals. Protect main requires one independent approving review.
+- AP online publication/scheduling, SMP-safe scheduler/run-queue/thread/IPC, remote TLB shootdown and acknowledgement, safe cross-CPU reclamation, and multi-vCPU QEMU validation remain mandatory v1.0 gates. These QEMU passes are **not** SMP passes.
+
+
+
+## xHCI BAR resource/quiescence audit — 2026-12-23 (current #814 head)
+
+- Audited exact #814 PR head `bc2b066c0f6e8ebf81dbe28f6cef3ccf40a23d3d` directly from GitHub; no xHCI, PCI, boot, filesystem, ATA, or workflow source change was made in this audit.
+- Exact current call order: `kernel/usb_xhci.c:292-321` identifies the controller, calls `pci_disable_bus_master()`, then calls `pci_get_bar(device, 0, &bar)`. Only after this probe returns does `kernel/kernel.c:2088-2092` request OS ownership, disable legacy SMI, and invoke the bounded halt/reset path. Thus the sole live xHCI BAR sizing transaction still occurs before the controller-specific ownership/SMI/halt proof.
+- `kernel/pci.c:920` confirms `pci_get_bar()` is not read-only: it clears PCI I/O, memory, and bus-master command bits, writes all ones to the BAR (and high dword for a 64-bit BAR), reads the mask, then attempts BAR/command restoration and readback verification. Its rollback/quarantine protections do not eliminate the temporary device-state change. `pci_disable_bus_master()` only clears and reads back the command MASTER bit; it is not proof that the controller has halted or completed in-flight activity.
+- The current `pros_pci_device`/`pros_pci_bar` data model has no trusted-resource provenance field or assigned BAR extent source. The audited active boot/firmware path publishes ACPI RSDP and BIOS EDD metadata; current ACPI root integration validates RSDT/XSDT and locates MADT. No wired PCI `_CRS` resource parser or EFI PCI-I/O assigned-resource handoff was found in this active path. Do not infer a BAR aperture size from the current xHCI capability header or guess a bootstrap window.
+- Do not simply disable the xHCI path as a “fix”: exact-head Build/Boot QEMU runtime logs also exercise xHCI controller probe/ownership/halt-reset, USB MSC BOT/SCSI, and FAT32/exFAT two-partition write/flush/unmount/remount/readback. Those are existing storage regressions that must remain covered while replacing resource acquisition safely.
+- Exact current-head CI for `bc2b066c0f6e8ebf81dbe28f6cef3ccf40a23d3d`: Build/Boot [run #16855](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51299943926) **PASS**; Security Architecture [run #16341](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51299944020) **PASS**. All Build/Boot steps passed, including kernel build, ProsenjitFS block-init diagnostics, ISO QEMU, native BIOS QEMU and native Stage-2 EDD fixtures. Runtime serial output includes ProsenjitFS format/mount/allocation/journal/recovery, ATA PIO real-disk path, ATA PIO -> MBR -> ProsenjitFS persistent mount, xHCI USB MSC and FAT32/exFAT readback markers. These QEMU results do not establish physical-controller quiescence.
+- Safe next design requirement: introduce a validated, non-destructive assigned-resource source that carries BDF, BAR index, base, extent, address/type flags, and provenance; validate bounds/overlap and current command-decode state before mapping. Where firmware cannot supply a trustworthy extent, require a documented, device-specific bootstrap mapping proof before reading controller registers. Only after a BDF/controller-instance-bound quiescence proof (OS ownership, legacy SMI disabled, bus mastering read back clear, USBCMD.RUN clear and USBSTS.HCHalted set) may any remaining sizing transaction be authorized. Add negative tests proving absent/false proof causes zero BAR writes and a positive transaction test proving exactly one authorized sizing pass with full restoration verification.
+- Preserve the fail-closed `pros_ata_pio_discover_pci() == PROS_ATA_ENOTSUP` boundary and all existing ProsenjitFS/ATA/MBR and USB MSC FAT32/exFAT persistence tests. Issue #824 and #825 remain open; no safe PCI IDE discovery, physical xHCI hardware validation, or native root publication is claimed.
+- PR #814 remains Open/Ready for review/unmerged. No branch history rewrite, force push, or merge was performed. AP online scheduling, SMP-safe runqueue/thread/IPC, remote TLB shootdown/acknowledgement, safe cross-CPU reclamation and multi-vCPU stress remain mandatory v1.0 gates; these QEMU runs are not SMP PASS results.
+
+
+## Read-only PCI BAR assignment snapshot API — exact-head validation (2026-12-23)
+
+- Added `struct pros_pci_bar_assignment` and `pci_read_bar_assignment()` in `kernel/include/pci.h` and `kernel/pci.c`.
+- The helper serializes config reads and returns only BDF, vendor/device identity, BAR index, currently programmed base, IO/memory/64-bit/prefetchable attributes, and current PCI Command bits. It performs no configuration-space writes and clears the caller output on invalid input or any error.
+- The snapshot intentionally has **no size/extent or resource provenance**. It is not a `pros_pci_bar`, is not accepted by the MMIO mapping helper, and must not be used to infer a BAR aperture or authorize mapping. A trusted resource source and extent validation remain outstanding.
+- `pci_bar_transaction_selftest()` now checks 32-bit and 64-bit assignment decoding, the 64-bit upper-half continuation rejection, unassigned and reserved-type BARs, I/O BAR classification, every read failure point, quarantine rejection, invalid-argument output clearing, and verifies zero config writes for the new read-only API. This self-test is reached by the existing boot-time `pci_selftest()` call before PCI enumeration.
+- Live production behavior is unchanged: `pros_ata_pio_discover_pci()` remains fail-closed with `PROS_ATA_ENOTSUP`; `pros_xhci_probe()` still calls destructive `pci_get_bar()` before OS ownership/SMI shutdown/halt-reset. The new helper does not resolve Issue #825 and is not wired into xHCI or ATA discovery.
+- Exact code head: `1f5f75ea93b13e9c5eef04de89508af4cd48bea1`.
+- Security Architecture [run #16344](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51310823050): **PASS** on this exact head.
+- Build/Boot [run #16858](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51310823053): final **PASS** on this exact head after re-running the failed build job. The initial attempt failed at the native BIOS persistence create milestone (`native_storage_fail(..., -4)`); the diagnostic did not print the underlying `vfs_kernel_file_open()` error code. The same-SHA rerun passed native BIOS QEMU, including ATA PIO -> MBR -> ProsenjitFS persistent mount, and completed the Stage-2 EDD fixture suite. Treat the first-attempt failure as a transient/unresolved observation, not as a proven root cause or a source fix.
+- The successful rerun runtime logs contain PCI BAR fault-injection self-test (4 markers across ISO/native boot), ProsenjitFS format/mount/allocation/journal/recovery (4), ATA PIO real-disk path (2), native filesystem LBA-boundary (2), ATA PIO -> MBR -> ProsenjitFS persistent mount (2), and USB MSC FAT32/exFAT two-partition write/flush/unmount/remount/readback markers (4); PCI IDE discovery is still reported deferred. These are QEMU regression results, not physical xHCI validation.
+- Issues #824 and #825 remain open. No PCI IDE discovery or native global root publication success is claimed. No xHCI BAR-sizing removal or quiescence proof is claimed.
+- PR #814 remains Open/Ready for review/unmerged. No merge, force push, or history rewrite was performed. AP online scheduling, SMP-safe run-queue/thread/IPC, remote TLB shootdown/acknowledgement, safe cross-CPU reclamation, and multi-vCPU stress remain mandatory v1.0 gates; these results are not SMP PASS.
+
+
+## PCIe Enhanced Allocation / ECAM read-only resource-source audit — 2026-12-23
+
+- A standards-based read-only BAR extent source was identified for functions that implement the PCIe Enhanced Allocation (EA) extended capability, ID `0x14`. PCIe Base Specification Rev. 4.0 §7.8.5 defines EA entries with an Enable bit, BAR Equivalent Indicator (BEI), resource properties, Base and MaxOffset. The end of the resource is Base + MaxOffset (MaxOffset low bits are interpreted as `11b`). The [PCIe Base Specification §7.8.5](https://www.pedestrian.com.cn/_downloads/d2f2495e73c44b8c3a8dfd4c399f50f0/PCIE_V4.0.pdf#page=875) and [Linux's EA reader](https://linux.googlesource.com/linux/kernel/git/torvalds/linux/%2B/6f32aa91612ae7e6a59f7ed228ce6274231a9332/drivers/pci/pci.c#3247) were cross-checked.
+- This is only an optional capability: absence of EA does not permit guessed extents or a fallback destructive probe. A future reader must validate entry-size chaining, enable, BEI-to-BAR match, IO/MMIO properties, 32/64-bit field-size combinations, overflow, duplicates and unavailable/reserved properties. Initial policy may reject writable EA entries until their ownership/update contract is explicitly implemented.
+- Current ProsenjitOS cannot read EA yet. `pci_config_read32()` and `pci_config_read32_raw()` accept an 8-bit offset and access the legacy CF8/CFC mechanism-1 address/data ports, which do not address extended config offsets `0x100..0xFFF`. The source tree has no active MCFG parser or ECAM mapping path. The current ACPI root parser locates MADT only; the active BIOS boot path validates and reports the RSDP but does not initialize ECAM.
+- The required dependency is therefore **MCFG/ECAM first, EA second**. Add a bounded/checksummed MCFG table parser using the existing ACPI physical-reader contract; validate segment, bus-range, base alignment, physical-limit, mapping-size and overlap constraints. Then add serialized read-only ECAM config access with checked BDF/offset arithmetic and synthetic no-write/read-fault tests. The [ACPI 6.6 specification](https://uefi.org/sites/default/files/resources/ACPI_Spec_6.6.pdf) defines `_CBA` as the ECAM configuration base address for a PCIe/CXL host bus; using `_CBA` would additionally require an AML evaluation path, which is not presently integrated.
+- Only after ECAM exists should an EA parser be added. It must return a mapping candidate only when an enabled, supported entry unambiguously matches the same BAR assignment and its Base/extent/type validate. If EA is absent, malformed, disabled or incomplete, keep the device resource path fail-closed until a reviewed device-specific bootstrap/quiescence contract exists.
+- Do not treat ordinary BAR base/type as an extent. Do not substitute Resizable BAR supported-size capabilities for the currently assigned resource extent. Do not parse ACPI `_CRS` byte templates without actually evaluating the AML object that returns them.
+- Issue #825 received a follow-up audit comment (comment ID `7989717465`) recording this EA/ECAM dependency. Issue #825 remains open; xHCI still uses one destructive `pci_get_bar()` transaction before ownership/SMI/halt-reset, and PCI IDE discovery remains disabled.
+- This audit is design/source research only; no MCFG, ECAM, EA or xHCI production code was changed. No physical hardware validation, safe PCI IDE discovery, or xHCI BAR-quiescence completion is claimed.

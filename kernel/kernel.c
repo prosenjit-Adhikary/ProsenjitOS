@@ -13,6 +13,8 @@
 #include "object.h"
 #include "process.h"
 #include "thread.h"
+#include "cpu_local.h"
+#include "segment_state.h"
 #include "timer.h"
 #include "intent.h"
 #include "ipc.h"
@@ -47,11 +49,14 @@
 #define VGA_ROWS 25u
 #define IDT_ENTRIES 256u
 #define USER_DATA_VA PROSENJIT_USER_TEST_VA
+#define USER_PREEMPT_STACK_VA 0x0000008000010000ULL
 
 static volatile uint16_t *const VGA = (uint16_t *)VGA_ADDRESS;
 
 static struct pros_interrupt_frame scheduler_init_frame;
 static struct pros_interrupt_frame scheduler_worker_frame;
+static struct pros_thread user_preempt_thread;
+static volatile uint64_t *user_preempt_counter;
 
 static volatile uint64_t scheduler_test_init_progress;
 static volatile uint64_t scheduler_test_worker_progress;
@@ -65,9 +70,17 @@ static volatile uint64_t health_previous_crash_rip;
 static volatile uint8_t health_previous_crash_pending;
 /* Prevent a fault in exception reporting from recursively re-entering it. */
 static volatile uint8_t exception_dispatch_active;
+static struct pros_cpu_local_registry kernel_cpu_local_registry
+    __attribute__((aligned(64)));
+static struct pros_cpu_topology kernel_cpu_topology;
 
 /* PCI bus_data pointers retained by the driver model must outlive this scope. */
 static struct pros_pci_device pci_inventory[PROS_PCI_MAX_DEVICES];
+static struct pros_ata_pio native_ata_devices[PROS_ATA_MAX_DISCOVERED_DEVICES];
+static struct pros_boot_v1_bios_edd_locator kernel_boot_edd_locator;
+static uint8_t kernel_boot_edd_locator_valid;
+static struct pros_boot_v1_bios_edd_path_locator kernel_boot_edd_path;
+static uint8_t kernel_boot_edd_path_valid;
 
 /* xHCI controller and DMA owners must outlive every published hardware address. */
 #define PROS_XHCI_MAX_ATTACHED 8u
@@ -164,6 +177,51 @@ static void native_storage_fail(const char *stage, int rc)
     for (;;) __asm__ volatile ("cli; hlt");
 }
 
+static void native_storage_report_root_candidate(struct pros_block_device *boot_device)
+{
+    struct pros_partition selected = {0};
+    int rc;
+    if (!boot_device) return;
+    rc = pros_storage_select_native_root(boot_device, &selected);
+    if (rc == PROS_STORAGE_OK) {
+        serial_write("ProsenjitOS: native ProsenjitFS boot-disk candidate found; first LBA = ");
+        serial_hex64(selected.first_lba);
+        serial_write("; sectors = ");
+        serial_hex64(selected.sector_count);
+        serial_write(" (unique native root candidate)\n");
+        rc = pros_storage_mount_native_root(boot_device);
+        if (rc != PROS_STORAGE_OK)
+            native_storage_fail("root mount/publication", rc);
+        serial_write("ProsenjitOS: native ProsenjitFS root mounted and globally published; snapshot lookup passed\n");
+        return;
+    }
+    serial_write("ProsenjitOS: native ProsenjitFS root candidate selection failed; rc = ");
+    serial_hex64((uint64_t)(int64_t)rc);
+    serial_write("; stage = ");
+    serial_hex64(pros_storage_root_last_stage());
+    serial_write("; probe rc = ");
+    serial_hex64((uint64_t)(int64_t)pros_storage_root_last_error());
+    {
+        struct pros_ata_pio *ata =
+            (struct pros_ata_pio *)boot_device->private_data;
+        serial_write("; ATA io = ");
+        serial_hex64(ata->io_base);
+        serial_write("; ctrl = ");
+        serial_hex64(ata->ctrl_base);
+        serial_write("; drive = ");
+        serial_hex64(ata->drive);
+        serial_write("; LBA48 = ");
+        serial_hex64(ata->lba48);
+        serial_write("; ATA read stage = ");
+        serial_hex64(ata->last_io_stage);
+        serial_write("; ATA rc = ");
+        serial_hex64((uint64_t)(int64_t)ata->last_io_error);
+        serial_write("; ATA status = ");
+        serial_hex64(ata->last_io_status);
+    }
+    serial_write("\n");
+}
+
 struct idt_gate {
     uint16_t offset_low;
     uint16_t selector;
@@ -179,6 +237,7 @@ extern void idt_load(const struct idt_pointer *ptr);
 extern void isr128(void);
 extern void isr32(void);
 extern void enter_user_mode(uint64_t entry, uint64_t stack_top, uint64_t initial_handle);
+extern void user_preempt_test_entry(void);
 extern void cpu_load_tss(void);
 extern int cpu_set_kernel_stack(uint64_t stack_top);
 extern uint64_t cpu_get_kernel_stack(void);
@@ -346,6 +405,35 @@ void exception_dispatch(uint64_t *frame) {
 }
 
 void user_mode_test_complete(void) {
+    uint64_t validated_entries = pros_segment_state_user_entry_count();
+    uint64_t peer_progress = user_preempt_counter
+        ? __atomic_load_n(user_preempt_counter, __ATOMIC_ACQUIRE) : 0u;
+    uint64_t timer_preemptions = timer_preempt_count();
+    if (validated_entries == 0u ||
+        pros_segment_state_validate_kernel_context() != PROS_SEGMENT_STATE_OK) {
+        serial_write("ProsenjitOS: ERROR CPL3 SWAPGS/FS/GS return-state validation failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (peer_progress < 64u || timer_preemptions == 0u ||
+        thread_state(&user_preempt_thread) != PROS_THREAD_READY ||
+        thread_runnable_count() != 2u) {
+        serial_write("ProsenjitOS: ERROR two-thread CPL3 timer preemption acceptance failed; peer progress = ");
+        serial_hex64(peer_progress);
+        serial_write("; timer preemptions = ");
+        serial_hex64(timer_preemptions);
+        serial_write("; peer state = ");
+        serial_hex64(thread_state(&user_preempt_thread));
+        serial_write("\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: CPL3 syscall SWAPGS and per-thread FS/GS validation passed; entries = ");
+    serial_hex64(validated_entries);
+    serial_write("\n");
+    serial_write("ProsenjitOS: two live CPL3 threads and timer-driven preemption passed; peer progress = ");
+    serial_hex64(peer_progress);
+    serial_write("; timer preemptions = ");
+    serial_hex64(timer_preemptions);
+    serial_write("\n");
     serial_write("ProsenjitOS: CPL3 user-mode and IPC syscall test passed\n");
     vga_write("ProsenjitOS: CPL3 user mode online", 0x0F);
     for (;;) __asm__ volatile ("cli; hlt");
@@ -456,6 +544,53 @@ failed:
     return tested != 0u ? PROS_STORAGE_OK : PROS_STORAGE_ENOTSUP;
 }
 
+static int kernel_cpu_local_bootstrap_init(void)
+{
+    uint32_t eax, ebx, ecx, edx;
+    uint32_t max_basic, apic_id;
+    uint8_t x2apic = 0u;
+
+    __asm__ volatile ("cpuid"
+                      : "=a"(max_basic), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                      : "a"(0u), "c"(0u));
+    if (max_basic >= 0x0Bu) {
+        __asm__ volatile ("cpuid"
+                          : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                          : "a"(0x0Bu), "c"(0u));
+        if (ebx != 0u) {
+            apic_id = edx;
+            x2apic = 1u;
+        } else {
+            __asm__ volatile ("cpuid"
+                              : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                              : "a"(1u), "c"(0u));
+            apic_id = (ebx >> 24) & 0xFFu;
+        }
+    } else {
+        __asm__ volatile ("cpuid"
+                          : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                          : "a"(1u), "c"(0u));
+        apic_id = (ebx >> 24) & 0xFFu;
+    }
+
+    kernel_cpu_topology.count = 1u;
+    kernel_cpu_topology.bsp_index = 0u;
+    kernel_cpu_topology.cpus[0].processor_uid = 0u;
+    kernel_cpu_topology.cpus[0].apic_id = apic_id;
+    kernel_cpu_topology.cpus[0].x2apic = x2apic;
+    kernel_cpu_topology.cpus[0].is_bsp = 1u;
+    (void)eax;
+    (void)ecx;
+
+    if (pros_cpu_local_init(&kernel_cpu_local_registry,
+                            &kernel_cpu_topology) != PROS_CPU_LOCAL_OK)
+        return -1;
+    if (pros_segment_state_init_cpu(&kernel_cpu_local_registry.cpus[0]) !=
+        PROS_SEGMENT_STATE_OK)
+        return -2;
+    return 0;
+}
+
 void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                  uint32_t max_extended_leaf, uint32_t leaf8_eax,
                  uint32_t leaf1_edx) {
@@ -505,6 +640,55 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             for (;;) __asm__ volatile ("cli; hlt");
         }
         serial_write("ProsenjitOS: ProsenjitOS Boot Protocol v1 validated\n");
+        if (boot_v1_view.header->acpi_rsdp_phys != 0u) {
+            const uint64_t rsdp_phys = boot_v1_view.header->acpi_rsdp_phys;
+            const uint32_t rsdp_size = boot_v1_view.header->acpi_rsdp_size;
+            /* Stage-2 scans only the EBDA/BIOS window; retain the same early
+             * identity-map bound before dereferencing this untrusted pointer. */
+            if (rsdp_phys >= early_limit || rsdp_size > PROSENJIT_BOOT_ACPI_RSDP_MAX_SIZE ||
+                pros_boot_v1_validate_rsdp(
+                    (const void *)(uintptr_t)rsdp_phys, rsdp_size) != 0) {
+                serial_write("ProsenjitOS: ERROR native BIOS ACPI RSDP validation failed\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+            serial_write("ProsenjitOS: native BIOS ACPI RSDP handoff and checksum validation passed; physical = ");
+            serial_hex64(rsdp_phys);
+            serial_write("; size = ");
+            serial_hex64(rsdp_size);
+            serial_write("\n");
+        } else {
+            serial_write("ProsenjitOS: native BIOS ACPI RSDP unavailable; continuing without APIC discovery\n");
+        }
+        if (boot_v1_view.header->boot_device_kind ==
+            PROSENJIT_BOOT_DEVICE_BIOS_EDD_V1) {
+            const struct pros_boot_v1_bios_edd_locator *edd_locator = 0;
+            if (pros_boot_v1_decode_bios_edd_locator(
+                    boot_v1_view.boot_device,
+                    boot_v1_view.header->boot_device_size,
+                    &edd_locator) != 0) {
+                serial_write("ProsenjitOS: ERROR invalid BIOS EDD locator payload\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+            kernel_boot_edd_locator = *edd_locator;
+            kernel_boot_edd_locator_valid = 1u;
+            serial_write("ProsenjitOS: BIOS EDD boot-device hint validated (firmware-local only; not a block-device identity)\n");
+        } else if (boot_v1_view.header->boot_device_kind ==
+                   PROSENJIT_BOOT_DEVICE_BIOS_EDD_PATH_V1) {
+            const struct pros_boot_v1_bios_edd_path_locator *edd_path = 0;
+            if (pros_boot_v1_decode_bios_edd_path_locator(
+                    boot_v1_view.boot_device,
+                    boot_v1_view.header->boot_device_size,
+                    &edd_path) != 0) {
+                serial_write("ProsenjitOS: ERROR invalid BIOS EDD 3.0 path payload\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+            kernel_boot_edd_path = *edd_path;
+            kernel_boot_edd_path_valid = 1u;
+            serial_write("ProsenjitOS: BIOS EDD 3.0 path hint validated (firmware-local only; not a block-device identity)\n");
+        } else if (boot_v1_view.header->boot_device_kind ==
+                   PROSENJIT_BOOT_DEVICE_NONE) {
+            serial_write("ProsenjitOS: BIOS EDD boot-device hint unavailable; continuing without it\n");
+        }
     } else if (boot_magic == PROSENJIT_NATIVE_BOOT_MAGIC) {
         serial_write("ProsenjitOS: native bootloader handoff accepted\n");
     } else {
@@ -529,6 +713,22 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
     }
     serial_write("ProsenjitOS: TSS RSP0 setter validation passed\n");
+    if (kernel_cpu_local_bootstrap_init() != 0) {
+        serial_write("ProsenjitOS: ERROR BSP CPU-local/GS_BASE initialization failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: BSP CPU-local registry and kernel GS_BASE initialized; FSGSBASE disabled\n");
+    if (pros_segment_state_selftest(&kernel_cpu_local_registry.cpus[0]) !=
+        PROS_SEGMENT_STATE_OK) {
+        serial_write("ProsenjitOS: ERROR SWAPGS/FS_BASE/vector-2 paranoid entry selftest failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: SWAPGS round-trip and vector-2 paranoid entry selftest passed\n");
+    if (pros_segment_state_thread_switch_selftest() != PROS_SEGMENT_STATE_OK) {
+        serial_write("ProsenjitOS: ERROR hardware FS/GS thread-switch MSR selftest failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: hardware FS/GS thread-switch MSR selftest passed\n");
     if (timer_init(100) != 0) {
         serial_write("ProsenjitOS: ERROR PIT timer initialization failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
@@ -1477,6 +1677,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: storage volume discovery self-test passed\n");
+    serial_write("ProsenjitOS: EDD PCI/ATA boot-device resolver self-test passed\n");
     {
         int prosenjitfs_rc = prosenjitfs_selftest();
         if (prosenjitfs_rc != PROSENJITFS_OK) {
@@ -1705,6 +1906,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR PCI configuration self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    serial_write("ProsenjitOS: PCI configuration/BAR fault-injection self-test passed\n");
     if (pros_xhci_selftest() != PROS_USB_XHCI_OK) {
         serial_write("ProsenjitOS: ERROR xHCI capability self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
@@ -1783,6 +1985,55 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: PCI devices registered with driver model = ");
         serial_hex64(registered_count);
         serial_write("\n");
+
+        uint32_t ata_found = 0u;
+        int ata_discovery_rc = pros_ata_pio_discover_pci(
+            pci_inventory, pci_count, native_ata_devices,
+            PROS_ATA_MAX_DISCOVERED_DEVICES, &ata_found);
+        if (ata_discovery_rc == PROS_ATA_ENOTSUP) {
+            serial_write("ProsenjitOS: PCI IDE/ATA discovery deferred; read-only assigned BAR resources are not available\n");
+            if (kernel_boot_edd_path_valid != 0u ||
+                kernel_boot_edd_locator_valid != 0u) {
+                serial_write("ProsenjitOS: BIOS EDD boot-device hint unresolved; PCI IDE discovery is deferred\n");
+            }
+            serial_write("ProsenjitOS: native ProsenjitFS root publication deferred; PCI IDE discovery is disabled\n");
+        } else if (ata_discovery_rc != PROS_ATA_OK) {
+            serial_write("ProsenjitOS: PCI IDE/ATA discovery failed; rc = ");
+            serial_hex64((uint64_t)(int64_t)ata_discovery_rc);
+            serial_write("\n");
+        } else {
+            serial_write("ProsenjitOS: PCI IDE/ATA discovery passed; devices = ");
+            serial_hex64(ata_found);
+            serial_write("\n");
+
+            if (kernel_boot_edd_path_valid != 0u) {
+                struct pros_block_device *boot_device = 0;
+                int match_rc = pros_storage_resolve_edd_path(
+                    &kernel_boot_edd_path, native_ata_devices, ata_found,
+                    &boot_device);
+                if (match_rc == PROS_STORAGE_OK && boot_device) {
+                    serial_write("ProsenjitOS: BIOS EDD boot-device hint uniquely matched ATA candidate (untrusted hint)\n");
+                    native_storage_report_root_candidate(boot_device);
+                } else {
+                    serial_write("ProsenjitOS: BIOS EDD 3.0 path did not resolve uniquely; rc = ");
+                    serial_hex64((uint64_t)(int64_t)match_rc);
+                    serial_write("\n");
+                }
+            } else if (kernel_boot_edd_locator_valid != 0u) {
+                struct pros_block_device *boot_device = 0;
+                int match_rc = pros_storage_resolve_edd_locator(
+                    &kernel_boot_edd_locator, native_ata_devices, ata_found,
+                    &boot_device);
+                if (match_rc == PROS_STORAGE_OK && boot_device) {
+                    serial_write("ProsenjitOS: BIOS EDD boot-device hint uniquely matched ATA candidate (untrusted hint)\n");
+                    native_storage_report_root_candidate(boot_device);
+                } else {
+                    serial_write("ProsenjitOS: BIOS EDD capacity did not resolve uniquely; rc = ");
+                    serial_hex64((uint64_t)(int64_t)match_rc);
+                    serial_write("\n");
+                }
+            }
+        }
 
         /*
          * Exercise the real PCI -> xHCI BAR -> capability-register probe on
@@ -2250,6 +2501,108 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR CPL3 user stack/data mapping failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+
+    user_preempt_counter =
+        (volatile uint64_t *)(uintptr_t)(user_data_page + sizeof(uint64_t));
+
+    /*
+     * Create a second user stack in a disjoint lower-half range. Both CPL3
+     * threads share the init address space and the data page above, but own
+     * independent user stacks and kernel RSP0 stacks.
+     */
+    uint64_t peer_stack_page = physical_page_alloc_user();
+    if (!peer_stack_page) {
+        serial_write("ProsenjitOS: ERROR second CPL3 user stack allocation failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    for (uint64_t i = 0u; i < PROSENJIT_PAGE_SIZE; ++i)
+        ((uint8_t *)(uintptr_t)peer_stack_page)[i] = 0u;
+    if (address_space_map_user_page_owned(
+            &init_process.address_space, USER_PREEMPT_STACK_VA,
+            peer_stack_page,
+            PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0) {
+        serial_write("ProsenjitOS: ERROR second CPL3 user stack mapping failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    uintptr_t peer_entry_image = (uintptr_t)user_preempt_test_entry;
+    if (peer_entry_image < user_text_start ||
+        peer_entry_image >= user_text_end) {
+        serial_write("ProsenjitOS: ERROR second CPL3 entry is outside the mapped user image\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    uint64_t peer_entry_va = PROSENJIT_USER_CODE_VA +
+                             (uint64_t)(peer_entry_image - user_text_start);
+    uint64_t peer_entry_physical = 0u, peer_entry_flags = 0u;
+    uint64_t peer_stack_physical = 0u, peer_stack_flags = 0u;
+    if (address_space_translate_user(&init_process.address_space,
+                                     peer_entry_va, &peer_entry_physical,
+                                     &peer_entry_flags) != 0 ||
+        !(peer_entry_flags & PROSENJIT_PAGE_USER) ||
+        (peer_entry_flags & (PROSENJIT_PAGE_NX | PROSENJIT_PAGE_WRITABLE)) != 0u ||
+        ((uint8_t *)(uintptr_t)peer_entry_physical)[0] !=
+            ((const uint8_t *)(uintptr_t)peer_entry_image)[0] ||
+        address_space_translate_user(&init_process.address_space,
+                                     USER_PREEMPT_STACK_VA,
+                                     &peer_stack_physical,
+                                     &peer_stack_flags) != 0 ||
+        peer_stack_physical != peer_stack_page ||
+        !(peer_stack_flags & PROSENJIT_PAGE_USER) ||
+        !(peer_stack_flags & PROSENJIT_PAGE_WRITABLE) ||
+        !(peer_stack_flags & PROSENJIT_PAGE_NX)) {
+        serial_write("ProsenjitOS: ERROR second CPL3 entry/stack mapping verification failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    struct pros_interrupt_frame peer_frame = {0};
+    peer_frame.rip = peer_entry_va;
+    peer_frame.cs = 0x1Bu;
+    peer_frame.rflags = 0x202u;
+    peer_frame.user_rsp = USER_PREEMPT_STACK_VA + PROSENJIT_PAGE_SIZE;
+    peer_frame.user_ss = 0x23u;
+    /*
+     * Earlier scheduler tests left a diagnostic kernel worker READY. Park it
+     * before this focused CPL3 test so the timer run queue contains only the
+     * init thread and the second CPL3 thread, never a synthetic kernel frame.
+     */
+    uint64_t ready_threads_before = thread_runnable_count();
+    uint64_t parked_threads = thread_park_all_ready();
+    if (thread_current() != &init_thread ||
+        parked_threads == UINT64_MAX ||
+        parked_threads + 1u != ready_threads_before ||
+        thread_runnable_count() != 1u) {
+        serial_write("ProsenjitOS: ERROR could not isolate the CPL3 timer run queue\n");
+        serial_write("ProsenjitOS: ready before = ");
+        serial_hex64(ready_threads_before);
+        serial_write("; parked = ");
+        serial_hex64(parked_threads);
+        serial_write("; remaining = ");
+        serial_hex64(thread_runnable_count());
+        serial_write("\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_state(&worker_thread) == PROS_THREAD_READY &&
+        thread_set_state(&worker_thread, PROS_THREAD_BLOCKED) != 0) {
+        serial_write("ProsenjitOS: ERROR could not block the legacy diagnostic worker\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_state(&worker_thread) != PROS_THREAD_BLOCKED &&
+        thread_state(&worker_thread) != PROS_THREAD_DEAD) {
+        serial_write("ProsenjitOS: ERROR legacy diagnostic worker remained runnable\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: isolated CPL3 timer run queue; parked diagnostic threads = ");
+    serial_hex64(parked_threads);
+    serial_write("\n");
+
+    if (thread_init(&user_preempt_thread, &init_process,
+                    0x43504C3350524545ULL,
+                    (uint64_t)(uintptr_t)user_preempt_test_entry) != 0 ||
+        thread_install_user_frame(&user_preempt_thread, &peer_frame) != 0 ||
+        thread_runnable_count() != 2u) {
+        serial_write("ProsenjitOS: ERROR second CPL3 thread/frame publication failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: second CPL3 thread queued with independent user/kernel stacks\n");
 
     serial_write("ProsenjitOS: switching to CPL3 user address space\n");
     /*

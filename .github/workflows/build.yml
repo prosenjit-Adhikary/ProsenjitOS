@@ -9,7 +9,7 @@ on:
 # build is allowed to finish so its diagnostics are not discarded.
 concurrency:
   group: prosenjitos-build-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   actions: read
@@ -373,6 +373,10 @@ jobs:
           require_log "ProsenjitOS: FAT32/exFAT provider mount/I/O/remount self-test passed"
           require_log "ProsenjitOS: syscall dispatcher ABI/policy self-test passed"
           require_log "ProsenjitOS: CPL3 syscall per-thread RSP0 and five-word frame validation passed"
+          require_log "ProsenjitOS: BSP CPU-local registry and kernel GS_BASE initialized; FSGSBASE disabled"
+          require_log "ProsenjitOS: SWAPGS round-trip and vector-2 paranoid entry selftest passed"
+          require_log "ProsenjitOS: hardware FS/GS thread-switch MSR selftest passed"
+          require_log "ProsenjitOS: CPL3 syscall SWAPGS and per-thread FS/GS validation passed; entries ="
           require_log "ProsenjitOS: security runtime verification passed (process policy + kernel W^X/NX)"
           require_log "ProsenjitOS: process lifecycle/parent/exit-wait test passed"
           require_log "ProsenjitOS: process state validation regression passed"
@@ -391,6 +395,7 @@ jobs:
           require_log "ProsenjitOS: process lifecycle self-test passed"
           require_log "ProsenjitOS: VFS permission/security self-tests passed"
           require_log "ProsenjitOS: storage volume discovery self-test passed"
+          require_log "ProsenjitOS: EDD PCI/ATA boot-device resolver self-test passed"
           require_log "ProsenjitOS: ProsenjitFS format/mount/allocation/journal/recovery self-test passed"
           require_log "ProsenjitOS: service manager dependency/lifecycle self-test passed"
           require_log "ProsenjitOS: driver model registry/lifecycle self-test passed"
@@ -398,6 +403,8 @@ jobs:
           require_log "ProsenjitOS: display-device binding self-test passed"
           require_log "ProsenjitOS: network protocol/socket self-test passed"
           require_log "ProsenjitOS: PCI enumeration passed; devices ="
+          require_log "ProsenjitOS: PCI IDE/ATA discovery deferred; read-only assigned BAR resources are not available"
+          require_log "ProsenjitOS: PCI configuration/BAR fault-injection self-test passed"
           require_log "ProsenjitOS: xHCI capability/register bounds self-test passed"
           require_log "ProsenjitOS: xHCI PCI controller probe passed"
           require_log "ProsenjitOS: xHCI ownership/SMI/halt-reset passed"
@@ -415,6 +422,7 @@ jobs:
           require_log "ProsenjitOS: xHCI lifecycle summary; reset = 0x0000000000000001; failures = 0x0000000000000000"
           require_log "ProsenjitOS: ELF64 userspace image loaded, mapped, and stack-validated"
           require_log "ProsenjitOS: CPL3 user-mode and IPC syscall test passed"
+          require_log "ProsenjitOS: two live CPL3 threads and timer-driven preemption passed; peer progress ="
           require_log "ProsenjitOS: high-memory user-page allocation/mapping passed"
 
       - name: Boot-test native BIOS image in QEMU
@@ -479,6 +487,18 @@ jobs:
           fi
 
           require_native_log "ProsenjitOS: ProsenjitOS Boot Protocol v1 validated"
+          require_native_log "ProsenjitOS: native BIOS ACPI RSDP handoff and checksum validation passed; physical ="
+          require_native_log "ProsenjitOS: BIOS EDD boot-device hint validated (firmware-local only; not a block-device identity)"
+          require_native_log "ProsenjitOS: BIOS EDD boot-device hint unresolved; PCI IDE discovery is deferred"
+          require_native_log "ProsenjitOS: native ProsenjitFS root publication deferred; PCI IDE discovery is disabled"
+          if grep -Fq "ProsenjitOS: BIOS EDD boot-device hint uniquely matched ATA candidate (untrusted hint)" build/native-qemu-serial.log; then
+            echo "::error::Native BIOS reported an EDD-to-PCI-ATA match while PCI IDE discovery was deferred"
+            exit 1
+          fi
+          if grep -Fq "ProsenjitOS: native ProsenjitFS root mounted and globally published; snapshot lookup passed" build/native-qemu-serial.log; then
+            echo "::error::Native ProsenjitFS root was published while PCI IDE discovery was disabled"
+            exit 1
+          fi
           require_native_log "ProsenjitOS: ATA PIO real-disk block path self-test passed"
           require_native_log "ProsenjitOS: native filesystem LBA boundary diagnostic passed"
           require_native_log "ProsenjitOS: ATA PIO -> MBR -> ProsenjitFS persistent mount test passed"
@@ -502,6 +522,10 @@ jobs:
           require_native_log "ProsenjitOS: FAT32/exFAT provider mount/I/O/remount self-test passed"
           require_native_log "ProsenjitOS: syscall dispatcher ABI/policy self-test passed"
           require_native_log "ProsenjitOS: CPL3 syscall per-thread RSP0 and five-word frame validation passed"
+          require_native_log "ProsenjitOS: BSP CPU-local registry and kernel GS_BASE initialized; FSGSBASE disabled"
+          require_native_log "ProsenjitOS: SWAPGS round-trip and vector-2 paranoid entry selftest passed"
+          require_native_log "ProsenjitOS: hardware FS/GS thread-switch MSR selftest passed"
+          require_native_log "ProsenjitOS: CPL3 syscall SWAPGS and per-thread FS/GS validation passed; entries ="
           require_native_log "ProsenjitOS: security runtime verification passed (process policy + kernel W^X/NX)"
           require_native_log "ProsenjitOS: process lifecycle/parent/exit-wait test passed"
           require_native_log "ProsenjitOS: process state validation regression passed"
@@ -521,6 +545,7 @@ jobs:
           require_native_log "ProsenjitOS: process lifecycle self-test passed"
           require_native_log "ProsenjitOS: VFS permission/security self-tests passed"
           require_native_log "ProsenjitOS: storage volume discovery self-test passed"
+          require_native_log "ProsenjitOS: EDD PCI/ATA boot-device resolver self-test passed"
           require_native_log "ProsenjitOS: ProsenjitFS format/mount/allocation/journal/recovery self-test passed"
           require_native_log "ProsenjitOS: service manager dependency/lifecycle self-test passed"
           require_native_log "ProsenjitOS: driver model registry/lifecycle self-test passed"
@@ -528,12 +553,21 @@ jobs:
           require_native_log "ProsenjitOS: display-device binding self-test passed"
           require_native_log "ProsenjitOS: network protocol/socket self-test passed"
           require_native_log "ProsenjitOS: PCI enumeration passed; devices ="
+          require_native_log "ProsenjitOS: PCI IDE/ATA discovery deferred; read-only assigned BAR resources are not available"
+          require_native_log "ProsenjitOS: PCI configuration/BAR fault-injection self-test passed"
           require_native_log "ProsenjitOS: xHCI capability/register bounds self-test passed"
           require_native_log "ProsenjitOS: xHCI PCI controller probe passed"
           require_native_log "ProsenjitOS: xHCI ownership/SMI/halt-reset passed"
           require_native_log "ProsenjitOS: xHCI lifecycle summary; reset = 0x0000000000000001; failures = 0x0000000000000000"
           require_native_log "ProsenjitOS: ELF64 userspace image loaded, mapped, and stack-validated"
           require_native_log "ProsenjitOS: CPL3 user-mode and IPC syscall test passed"
+          require_native_log "ProsenjitOS: two live CPL3 threads and timer-driven preemption passed; peer progress ="
+
+      - name: Test native Stage-2 EDD firmware responses
+        if: steps.changes.outputs.native_boot == 'true'
+        run: |
+          bash -n scripts/test_bios_edd_stage2_fixture.sh
+          bash scripts/test_bios_edd_stage2_fixture.sh
 
       # QEMU serial/debug output is already printed in the job log. Skip artifact upload
       # because the GitHub Actions artifact quota is exhausted on this repository.

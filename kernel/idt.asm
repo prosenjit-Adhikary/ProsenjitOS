@@ -6,6 +6,7 @@ global isr_common
 global isr128
 global isr32
 extern exception_dispatch
+extern nmi_dispatch
 extern syscall_dispatch
 extern timer_dispatch
 extern timer_should_preempt
@@ -36,6 +37,11 @@ isr128:
     ; CPL3 RSP0 is 16-byte aligned, but this also makes an accidental CPL0
     ; invocation ABI-safe without changing the saved interrupt-frame address.
     mov rbx, rsp
+    ; INT 0x80 may arrive from CPL3 or from a kernel selftest.
+    test qword [rbx + 128], 3
+    jz .syscall_gs_ready
+    swapgs
+.syscall_gs_ready:
     and rsp, -16
     lea rdi, [rbx]
     lea rsi, [rbx + 120]
@@ -97,6 +103,11 @@ isr128:
 .syscall_check_exit:
     cmp rax, 0xFFFFFFFFFFFFFF00
     je .exit_to_kernel
+    ; The selected return frame, not the interrupted frame, decides SWAPGS.
+    test qword [rsp + 8], 3
+    jz .syscall_iret
+    swapgs
+.syscall_iret:
     iretq
 
 .exit_to_kernel:
@@ -135,6 +146,11 @@ isr32:
     ; RBX is safe as a temporary because its interrupted value is already
     ; saved in the frame and the C ABI preserves RBX across every call.
     mov rbx, rsp
+    ; A timer IRQ from CPL3 must enter with the per-CPU GS base active.
+    test qword [rbx + 144], 3
+    jz .timer_gs_ready
+    swapgs
+.timer_gs_ready:
     and rsp, -16
     lea rdi, [rbx + 16]
     call timer_dispatch
@@ -152,10 +168,7 @@ isr32:
     mov rsp, rbx
     test r12d, r12d
     jz .timer_no_switch
-    ; CPL3 timer preemption remains explicitly gated off until user-thread
-    ; launch and full user-frame scheduling tests are implemented.
-    test qword [rbx + 144], 3
-    jnz .timer_no_switch
+    ; Both CPL0 and CPL3 frames use the same typed scheduler handoff.
     lea rdi, [rbx + 16]
     ; Frame pointer skips vector/error; CS is 128 bytes into the GPR prefix.
     ; Timer IRQs can therefore preserve either CPL0 or CPL3 return state.
@@ -183,9 +196,9 @@ isr32:
     jmp .timer_restore_switched
 
 .timer_no_switch:
-    ; The current IRQ frame still contains vector/error below RAX..R15.
-    ; Restore the GPRs first, then skip those two words before IRET.
-    add rsp, 24
+    ; The current IRQ frame starts with vector/error, followed by saved RAX.
+    ; Skip exactly the two synthetic words; preserve every interrupted GPR.
+    add rsp, 16
     pop rax
     pop rbx
     pop rcx
@@ -201,6 +214,10 @@ isr32:
     pop r13
     pop r14
     pop r15
+    test qword [rsp + 8], 3
+    jz .timer_no_switch_iret
+    swapgs
+.timer_no_switch_iret:
     iretq
 
 .timer_restore_switched:
@@ -219,6 +236,10 @@ isr32:
     pop r13
     pop r14
     pop r15
+    test qword [rsp + 8], 3
+    jz .timer_switched_iret
+    swapgs
+.timer_switched_iret:
     iretq
 
 %macro ISR_NO_ERROR 1
@@ -275,10 +296,105 @@ idt_load:
 
 isr_common:
     cli
-    mov rdi, rsp
-    sub rsp, 8
+    ; Preserve every GPR: exception and NMI entry may interrupt arbitrary
+    ; kernel/user instructions and must return with the exact register state.
+    push rax
+    push rbx
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push rbp
+    push r8
+    push r9
+    push r10
+    push r11
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rbx, rsp
+    mov r13d, dword [rbx + 144] ; preserve interrupted CPL across handler changes
+    mov r14, qword [rbx + 136] ; preserve interrupted RIP for transition-window recovery
+
+    ; Paranoid SWAPGS: an exception/NMI can arrive in either half of the
+    ; privilege-transition window, where saved CS alone is insufficient.
+    mov ecx, 0xC0000101
+    rdmsr
+    shl rdx, 32
+    or rax, rdx
+    test rax, rax
+    jz .isr_swapgs
+    cmp rax, 0x00100000
+    jb .isr_invalid_gs
+    cmp rax, 0x40000000
+    jb .isr_kernel_gs
+    mov rdx, 0x0000800000000000
+    cmp rax, rdx
+    jb .isr_swapgs
+    mov rdx, 0xFFFF800000000000
+    cmp rax, rdx
+    jae .isr_kernel_gs
+.isr_invalid_gs:
+    cli
+.isr_invalid_gs_halt:
+    hlt
+    jmp .isr_invalid_gs_halt
+.isr_kernel_gs:
+    xor r12d, r12d
+    jmp .isr_dispatch
+.isr_swapgs:
+    swapgs
+    mov r12d, 1
+
+.isr_dispatch:
+    lea rdi, [rbx + 120]
+    cmp qword [rbx + 120], 2
+    jne .isr_exception_dispatch
+    ; NMI dispatch is intentionally lock-free and non-blocking.
+    and rsp, -16
+    call nmi_dispatch
+    jmp .isr_restore
+
+.isr_exception_dispatch:
+    and rsp, -16
     call exception_dispatch
-    add rsp, 8
+
+.isr_restore:
+    mov rsp, rbx
+    ; Return to user always needs the kernel->user swap. If entry swapped
+    ; from a CPL0 transition window, restore that interrupted intermediate
+    ; state only when the handler returns to the same CPL0 frame. A user fault
+    ; redirected to a kernel trampoline must keep kernel GS active.
+    test qword [rbx + 144], 3
+    jnz .isr_swapgs_return
+    test r12d, r12d
+    jz .isr_no_swapgs
+    test r13d, 3
+    jnz .isr_no_swapgs
+    ; Restore a CPL0->CPL0 transition only if the handler kept the original
+    ; instruction. If it redirected to a kernel trampoline, retain kernel GS.
+    mov rax, qword [rbx + 136]
+    cmp rax, r14
+    jne .isr_no_swapgs
+.isr_swapgs_return:
+    swapgs
+.isr_no_swapgs:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rbp
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rbx
+    pop rax
     add rsp, 16
     iretq
 

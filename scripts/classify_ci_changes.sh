@@ -47,14 +47,17 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
-  # Every kernel translation unit, kernel-private header, shared ABI header,
-  # and vendored FatFs source/header is compiled into or consumed by the kernel.
-  # The ISO QEMU integration boot exercises the broad kernel self-test suite.
+  # Every kernel translation unit, kernel-private/shared ABI header, and
+  # vendored FatFs source/header is consumed by the native BIOS kernel too.
+  # Both boot paths must run: native BIOS validates the active Boot Protocol v1
+  # producer/consumer handoff and native storage persistence, not just ISO boot.
   case "$path" in
     kernel/*|kernel/include/*|include/*|third_party/fatfs/*)
       kernel_build=true
       iso_build=true
       iso_boot=true
+      native_build=true
+      native_boot=true
       ;;
   esac
 
@@ -93,6 +96,11 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       kernel_build=true
       iso_build=true
       native_build=true
+      ;;
+    scripts/test_native_stage2_acpi_rsdp.sh)
+      kernel_build=true
+      native_build=true
+      native_boot=true
       ;;
   esac
 
@@ -136,6 +144,37 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   # Host-side tests are selected only for the code and fixtures they compile
   # or inspect. The timer/stack scripts also inspect scheduler, IPC, syscall,
   # interrupt-frame and boot-entry source contracts.
+  case "$path" in
+    tests/storage_root_selector_test.c)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      ;;
+    tests/rootfs_lifecycle_test.c)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      ;;
+    tests/acpi_boot_test.c|tests/acpi_root_test.c|tests/acpi_madt_test.c)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      ;;
+    tests/ticket_lock_test.c|tests/cpu_local_test.c|tests/cpu_arch_test.c|tests/kernel_iret_frame_test.c|tests/user_iret_frame_test.c|tests/user_segment_state_test.c|tests/segment_state_test.c)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      ;;
+  esac
+
   case "$path" in
     user/desktop/*|tests/desktop_manager_test.c|scripts/desktop_complete.sh|scripts/test_desktop_manager.sh)
       desktop_tests=true

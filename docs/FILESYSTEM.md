@@ -3533,3 +3533,14 @@ This is the latest status snapshot for the current `main` revision. It clarifies
 Keep these validations pending until real hardware and recorded evidence are available. Never infer physical durability or hardware safety from QEMU, mocks, or software fault injection. The FS-14 campaign remains tracked separately in [PR #602](https://github.com/prosenjit-Adhikary/ProsenjitOS/pull/602).
 
 **Conclusion:** no additional non-physical ProsenjitFS v1 completion gate is currently identified as pending. Future code changes must still pass the one-PR-at-a-time source review and exact-head Build/boot-test plus Security checks before merge.
+
+
+### Native root candidate selector — 2026-12-22 (PR #832 implementation slice)
+
+- Added `pros_storage_select_native_root()`. It accepts exactly one caller-designated block device, parses its bounded MBR/GPT partition table, and probes partitions only through the native ProsenjitFS VFS probe. It does not enumerate the block-device registry, initialize compatibility providers, or inspect arbitrary external devices.
+- The caller remains responsible for proving that the supplied block device is the trusted boot device. The BIOS EDD locator is only an untrusted device hint; the current candidate-only call site does not authorize root publication.
+- Selection succeeds only for exactly one valid native candidate. No candidate returns unsupported; multiple candidates return ambiguous; a ProsenjitFS signature with invalid redundant-superblock metadata returns corruption; read I/O errors remain fatal. The output partition is unchanged on every failure.
+- ProsenjitFS probing distinguishes an absent signature (unsupported media) from a present native signature whose redundant superblocks are both invalid (corruption). One valid redundant copy remains discoverable and is mounted read-only by the existing mount path; two valid but conflicting copies remain corruption.
+- Partitions below the public ProsenjitFS v1 minimum geometry are skipped as ineligible, rather than making an otherwise valid boot disk fail due to an unrelated undersized partition.
+- Host selector tests cover blank/FAT32-only media rejection, unique selection independent of MBR type, damaged native metadata, I/O failure, and multiple-native-candidate ambiguity. ProsenjitFS self-tests cover redundant-superblock corruption and degraded recovery behavior.
+- **Boundary:** this is a tested candidate-selection primitive only. It does not authenticate the boot device, mount/publish a global root, pin root lifetime, bind a process namespace, or launch `/init`. Those remain separate implementation gates.
