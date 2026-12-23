@@ -701,29 +701,44 @@ out:
 }
 
 /*
- * Boot-test isolation helper: remove a non-current READY thread from the
- * uniprocessor run queue and leave it BLOCKED. This is not an SMP run-queue
- * primitive; it is used before AP scheduling is enabled.
+ * Boot-test isolation helper: atomically detach every READY run-queue entry
+ * and mark it BLOCKED. This is a single-BSP setup operation before AP
+ * scheduling; it is not a cross-CPU scheduler primitive.
  */
-int thread_park_ready(struct pros_thread *thread) {
+uint64_t thread_park_all_ready(void) {
     uint64_t flags;
-    int result = -1;
-    if (!thread)
-        return -1;
+    uint64_t count = 0u;
+    uint64_t invalid = 0u;
     __asm__ volatile ("pushfq; popq %0; cli"
                       : "=r"(flags) : : "memory");
-    if (thread == current_thread || thread->state != PROS_THREAD_READY)
+
+    /* Preflight before mutating links: the current thread may never be queued. */
+    for (struct pros_thread *it = runq_head; it; it = it->next) {
+        if (it == current_thread || it->state != PROS_THREAD_READY)
+            invalid = 1u;
+        ++count;
+    }
+    if (invalid) {
+        count = UINT64_MAX;
         goto out;
-    if (thread_is_queued(thread) && thread_remove_queued(thread) != 0)
-        goto out;
-    thread->state = PROS_THREAD_BLOCKED;
-    result = 0;
+    }
+
+    struct pros_thread *it = runq_head;
+    runq_head = 0;
+    runq_tail = 0;
+    while (it) {
+        struct pros_thread *next = it->next;
+        it->next = 0;
+        it->prev = 0;
+        it->state = PROS_THREAD_BLOCKED;
+        it = next;
+    }
+
 out:
     if (flags & (1ULL << 9))
         __asm__ volatile ("sti" : : : "memory");
-    return result;
+    return count;
 }
-
 struct pros_interrupt_frame *thread_schedule_interrupt(
     struct pros_interrupt_frame *current_frame,
     enum pros_interrupt_frame_kind frame_kind) {
