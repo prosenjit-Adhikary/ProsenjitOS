@@ -326,4 +326,44 @@ isr_common:
     add rsp, 16
     iretq
 
+; Narrowly-scoped IA32_APIC_BASE MSR helpers. The C exception dispatcher
+; rewrites RIP only when #GP came from the exact labelled instruction below.
+; RDMSR preserves callee-saved RBX across both success and fault paths.
+global pros_apic_rdmsr_safe
+global pros_apic_rdmsr_fault_site
+global pros_apic_rdmsr_fault_fixup
+pros_apic_rdmsr_safe:
+    push rbx
+    mov rbx, rdi
+    mov ecx, 0x1B
+pros_apic_rdmsr_fault_site:
+    rdmsr
+    shl rdx, 32
+    or rax, rdx
+    mov [rbx], rax
+    pop rbx
+    xor eax, eax
+    ret
+pros_apic_rdmsr_fault_fixup:
+    pop rbx
+    mov eax, -1
+    ret
+
+; WRMSR uses only caller-saved registers and has its own exact #GP fixup.
+global pros_apic_wrmsr_safe
+global pros_apic_wrmsr_fault_site
+global pros_apic_wrmsr_fault_fixup
+pros_apic_wrmsr_safe:
+    mov ecx, 0x1B
+    mov rax, rdi
+    mov rdx, rdi
+    shr rdx, 32
+pros_apic_wrmsr_fault_site:
+    wrmsr
+    xor eax, eax
+    ret
+pros_apic_wrmsr_fault_fixup:
+    mov eax, -1
+    ret
+
 section .note.GNU-stack noalloc noexec nowrite progbits

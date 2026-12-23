@@ -73,6 +73,12 @@ static volatile uint8_t health_previous_crash_pending;
 /* Prevent a fault in exception reporting from recursively re-entering it. */
 static volatile uint8_t exception_dispatch_active;
 
+/* Exact fault sites for the narrowly-scoped IA32_APIC_BASE helpers. */
+extern char pros_apic_rdmsr_fault_site[];
+extern char pros_apic_rdmsr_fault_fixup[];
+extern char pros_apic_wrmsr_fault_site[];
+extern char pros_apic_wrmsr_fault_fixup[];
+
 /* PCI bus_data pointers retained by the driver model must outlive this scope. */
 static struct pros_pci_device pci_inventory[PROS_PCI_MAX_DEVICES];
 
@@ -398,6 +404,19 @@ uint64_t kernel_last_exception_vector(void) { return health_last_exception_vecto
 uint64_t kernel_last_exception_rip(void) { return health_last_exception_rip; }
 
 void exception_dispatch(uint64_t *frame) {
+    /* Recover only #GP at the exact RDMSR/WRMSR instructions used by the
+     * optional APIC-base helpers. All other general-protection faults retain
+     * the normal fatal exception path. */
+    if (frame && frame[0] == 13u) {
+        if (frame[2] == (uint64_t)(uintptr_t)pros_apic_rdmsr_fault_site) {
+            frame[2] = (uint64_t)(uintptr_t)pros_apic_rdmsr_fault_fixup;
+            return;
+        }
+        if (frame[2] == (uint64_t)(uintptr_t)pros_apic_wrmsr_fault_site) {
+            frame[2] = (uint64_t)(uintptr_t)pros_apic_wrmsr_fault_fixup;
+            return;
+        }
+    }
     /* A nested exception means this handler or its reporting path faulted. Stop
      * immediately rather than recursively corrupting the same exception frame. */
     if (exception_dispatch_active) {
