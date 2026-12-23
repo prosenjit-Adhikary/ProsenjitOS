@@ -137,6 +137,35 @@ int main(void)
     CHECK(pros_boot_v1_parse(block, sizeof(block), 0x200000u, &view) == 0);
     CHECK(view.header->mmap_count == 2u && view.modules == 0 && view.boot_device == 0);
 
+    /* Native BIOS may publish an RSDP only when its complete physical range
+     * is covered by reserved E820 memory and does not alias the handoff. */
+    make_valid();
+    {
+        struct pros_boot_v1_header *h = (struct pros_boot_v1_header *)block;
+        struct pros_boot_v1_mmap_entry *entries =
+            (struct pros_boot_v1_mmap_entry *)(block + 128u);
+        h->total_size = 200u;
+        h->mmap_count = 3u;
+        entries[0].base = 0xF0000u;
+        entries[0].length = 0x10000u;
+        entries[0].type = 2u;
+        entries[1].base = 0x100000u;
+        entries[1].length = 0x100000u;
+        entries[1].type = PROSENJIT_BOOT_MEMORY_USABLE;
+        entries[2].base = 0x200000u;
+        entries[2].length = 0x1000u;
+        entries[2].type = 2u;
+        h->acpi_rsdp_phys = 0xF0000u;
+        h->acpi_rsdp_size = 36u;
+    }
+    CHECK(pros_boot_v1_parse(block, sizeof(block), 0x200000u, &view) == 0);
+    CHECK(view.header->acpi_rsdp_phys == 0xF0000u);
+    CHECK(view.header->acpi_rsdp_size == 36u);
+    ((struct pros_boot_v1_header *)block)->acpi_rsdp_phys = 0x100000u;
+    CHECK(pros_boot_v1_parse(block, sizeof(block), 0x200000u, &view) != 0);
+    ((struct pros_boot_v1_header *)block)->acpi_rsdp_phys = 0x200000u;
+    CHECK(pros_boot_v1_parse(block, sizeof(block), 0x200000u, &view) != 0);
+
     /* The handoff block is early-dereferenced below 1 GiB, but a framebuffer
      * may live above that window when it remains within CPU MAXPHYADDR. */
     make_valid();
