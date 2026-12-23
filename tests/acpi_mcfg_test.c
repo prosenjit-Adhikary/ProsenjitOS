@@ -160,7 +160,9 @@ int main(void)
         0x100000000ULL, allocations, 3u, &count) ==
         PROS_ACPI_MCFG_EFORMAT);
     table[36] = 0u;
-    table[9] ^= 1u;
+    checksum(table, PROS_ACPI_MCFG_FIXED_SIZE +
+                    PROS_ACPI_MCFG_ALLOCATION_SIZE);
+    table[9] ^= 0x80u;
     CHECK(pros_acpi_mcfg_parse_table(table,
         PROS_ACPI_MCFG_FIXED_SIZE + PROS_ACPI_MCFG_ALLOCATION_SIZE,
         0x100000000ULL, allocations, 3u, &count) ==
