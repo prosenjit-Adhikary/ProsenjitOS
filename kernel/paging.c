@@ -676,10 +676,10 @@ int paging_selftest(void) {
     /* Firmware ACPI tables may live above the 1-GiB bootstrap identity map.
      * Their temporary alias must be WB, read-only, and NX (not device-UC). */
     uint64_t firmware_va = 0u;
-    if (paging_map_ram_region(0x100000080ULL, 0x800u, &firmware_va) != 0)
+    if (paging_map_ram_region(0x40000080ULL, 0x800u, &firmware_va) != 0)
         return -16;
     if ((firmware_va & 0xFFFu) != 0x80u ||
-        paging_translate(firmware_va) != 0x100000080ULL ||
+        paging_translate(firmware_va) != 0x40000080ULL ||
         paging_query_page(firmware_va, &flags) != 0 ||
         !(flags & PROSENJIT_PAGE_NX) ||
         (flags & (PROSENJIT_PAGE_WRITABLE |
@@ -693,9 +693,9 @@ int paging_selftest(void) {
         return -18;
 
     /* PCI MMIO BARs commonly live above the allocator's 1-GiB RAM window. */
-    if (paging_map_mmio_region(0x100000080ULL, 0x800u, &mmio_va) != 0)
+    if (paging_map_mmio_region(0x40000080ULL, 0x800u, &mmio_va) != 0)
         return -11;
-    if (paging_translate(mmio_va) != 0x100000080ULL) {
+    if (paging_translate(mmio_va) != 0x40000080ULL) {
         paging_unmap_mmio_region(mmio_va, 0x800u);
         return -11;
     }
