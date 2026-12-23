@@ -80,6 +80,7 @@ int main(void)
     failures += expect(pros_segment_state_validate_current_thread(&thread_b) ==
                        PROS_SEGMENT_STATE_OK,
                        "validate the active process thread's MSR state");
+    pros_segment_state_note_user_entry();
     failures += expect(pros_segment_state_user_entry_count() == 1u,
                        "count validated CPL3 syscall entries");
 
