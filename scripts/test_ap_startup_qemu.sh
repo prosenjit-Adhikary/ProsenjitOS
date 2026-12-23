@@ -78,15 +78,18 @@ require_log() {
 require_log "SIPI candidate reserved by low-memory PMM policy = "
 require_log "SIPI trampoline copied; mailbox area zeroed; AP startup remains disabled"
 require_log "ProsenjitOS: AP hardware INIT/SIPI and C-entry READY QEMU test passed; APs started=0x0000000000000003; all CPUs remain offline except BSP"
-ap_gs_init_count="$(grep -Fc 'ProsenjitOS: AP-local kernel GS_BASE initialized; logical CPU =' "$TEST_DIR/serial.log" || true)"
-[[ "$ap_gs_init_count" == "3" ]] || {
-    echo "expected exactly three AP-local GS_BASE initialization confirmations; found $ap_gs_init_count" >&2
-    tail -n 200 "$TEST_DIR/serial.log" >&2 || true
-    exit 1
-}
+# AP C-entry sets debug stage 7 only after GS_BASE write/readback succeeds.
+# The BSP emits one stage-9 transaction record and READY logical-ID record
+# after each AP completes C-entry; these are the authoritative per-AP checks.
 ap_ready_stage_count="$(grep -Fc 'AP-C-stage=0x0000000000000009' "$TEST_DIR/serial.log" || true)"
 [[ "$ap_ready_stage_count" == "3" ]] || {
     echo "expected all three APs to reach C-entry READY after local GS initialization; found $ap_ready_stage_count" >&2
+    tail -n 200 "$TEST_DIR/serial.log" >&2 || true
+    exit 1
+}
+ap_ready_count="$(grep -Fc 'ProsenjitOS: AP-QEMU AP READY logical ID=' "$TEST_DIR/serial.log" || true)"
+[[ "$ap_ready_count" == "3" ]] || {
+    echo "expected BSP READY reports for all three AP logical IDs; found $ap_ready_count" >&2
     tail -n 200 "$TEST_DIR/serial.log" >&2 || true
     exit 1
 }
