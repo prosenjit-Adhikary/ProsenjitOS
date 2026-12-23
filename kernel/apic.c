@@ -24,10 +24,17 @@ int pros_apic_decode_base_msr(uint64_t value, uint8_t has_msr,
         return PROS_APIC_EFORMAT;
 
     physical_limit = 1ULL << physical_address_bits;
-    if ((value & ~(PROS_APIC_BASE_ADDRESS_MASK | PROS_APIC_BASE_ENABLE |
-                   PROS_APIC_BASE_X2APIC | PROS_APIC_BASE_BSP)) != 0u)
+    /* IA32_APIC_BASE exposes bits 12..MAXAPICADDR-1. The compile-time mask
+     * covers the architectural maximum; trim it to this CPU's reported width
+     * so bits above MAXPHYADDR are rejected as reserved, not as an address
+     * range overflow. */
+    uint64_t address_mask =
+        PROS_APIC_BASE_ADDRESS_MASK & (physical_limit - APIC_PAGE_SIZE);
+    uint64_t valid_mask = address_mask | PROS_APIC_BASE_ENABLE |
+                          PROS_APIC_BASE_X2APIC | PROS_APIC_BASE_BSP;
+    if ((value & ~valid_mask) != 0u)
         return PROS_APIC_EFORMAT;
-    decoded.physical_base = value & PROS_APIC_BASE_ADDRESS_MASK;
+    decoded.physical_base = value & address_mask;
     decoded.globally_enabled =
         (value & PROS_APIC_BASE_ENABLE) != 0u;
     decoded.x2apic_enabled =
