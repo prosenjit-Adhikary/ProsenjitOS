@@ -99,12 +99,14 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
      * per-CPU kernel pointer; KERNEL_GS_BASE and FS_BASE retain this thread's
      * user values until the return stub swaps back to userspace.
      */
-    if ((cpu_frame[1] & 3u) == 3u &&
-        pros_segment_state_validate_current_thread(thread_current()) !=
+    if ((cpu_frame[1] & 3u) == 3u) {
+        if (pros_segment_state_validate_current_thread(thread_current()) !=
             PROS_SEGMENT_STATE_OK) {
-        syscall_serial_write("ProsenjitOS: ERROR CPL3 syscall FS/GS ownership validation failed\n");
-        registers[0] = PROSENJIT_SYSCALL_EPERM;
-        return;
+            syscall_serial_write("ProsenjitOS: ERROR CPL3 syscall FS/GS ownership validation failed\n");
+            registers[0] = PROSENJIT_SYSCALL_EPERM;
+            return;
+        }
+        pros_segment_state_note_user_entry();
     }
     if (!syscall_entry_stack_verified) {
         syscall_entry_stack_verified = 1;
