@@ -59,6 +59,12 @@ run_case kernel-iret-frame tests/kernel_iret_frame_test.c \
 run_case user-iret-frame tests/user_iret_frame_test.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true
 
+run_case user-segment-state tests/user_segment_state_test.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case segment-state-msr tests/segment_state_test.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
 run_case linker-layout kernel/linker.ld \
   kernel_build true iso_build true iso_boot true native_build true native_boot true
 

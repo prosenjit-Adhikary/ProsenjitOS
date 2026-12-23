@@ -55,7 +55,7 @@ Important #790 findings:
 - `user_segment_state.h` only stores and validates FS/GS values. It does not execute RDMSR/WRMSR/SWAPGS or restore segment bases on context switch.
 - Consequently, the mandatory GS_BASE/KERNEL_GS_BASE ownership, SWAPGS entry/exit, FS/GS context restore, syscall/timer/exception/NMI integration, two live CPL3 threads, and timer-driven QEMU preemption gates remain **not implemented**, despite the presence of policy headers and host tests in #790.
 
-The current follow-on work ports only independently auditable primitives first: ticket lock + IRQ-state contracts, a validated CPU-local registry, bounded per-CPU GDT/TSS descriptor preparation, and pure kernel/user IRETQ frame validation. The GDT/TSS code prepares memory-resident descriptors only; it does not execute LGDT/LTR, install per-CPU GS_BASE, or publish APs online. This work does not claim to complete AP startup, scheduler SMP safety, or segment-base switching. The 14 overlapping paths remain subject to explicit source reconciliation before those larger components are integrated.
+The follow-on implementation is staged. PR #836 ports independently auditable primitives: ticket lock + IRQ-state contracts, a validated CPU-local registry, bounded per-CPU GDT/TSS descriptor preparation, and pure kernel/user IRETQ frame validation. PR #837 then wires the BSP's CPU-local GS base, kernel-owned FSGSBASE policy, SWAPGS entry/exit, paranoid exception/NMI entry, and per-thread FS/GS MSR save/restore. The GDT/TSS code still prepares memory-resident descriptors only; it does not execute LGDT/LTR or publish APs online. The 14 overlapping paths remain subject to explicit source reconciliation before those larger components are integrated.
 
 ## Required unified design
 
@@ -85,3 +85,16 @@ Use the #790 process registry/lifetime ownership as the only process-level seria
 ## Merge/release gate
 
 This audit is not an implementation or runtime PASS. Keep PR #790 and #794 Draft/unmerged until the unified protocol is implemented on one dependency chain, tests exercise the races above, and exact-head Build/Boot + Security + QEMU tests pass. PR #829 remains a candidate-discovery milestone only; it does not publish a production root or launch trusted init.
+
+
+## BSP GS/FS transition implementation slice (PR #837)
+
+- The bootstrap CPU-local registry is initialized from the BSP APIC identity. `IA32_GS_BASE` points at the BSP's CPU-local record; `IA32_KERNEL_GS_BASE` initially holds the default user GS base (zero).
+- CR4.FSGSBASE is cleared and verified. Userspace cannot use FSGSBASE instructions to bypass kernel validation.
+- User FS/GS bases are restricted to zero or the lower canonical user interval beginning at 1 GiB. The kernel image and CPU-local records remain in the supervisor-reserved lower 1 GiB; the paranoid entry path can therefore distinguish kernel GS from user GS without dereferencing an untrusted base.
+- Initial CPL3 entry, syscall entry/return, and timer IRQ entry/return use SWAPGS based on the actual target frame. Exception entry uses a paranoid IA32_GS_BASE check so an exception/NMI during either side of the SWAPGS transition is handled safely. Invalid GS-base ranges fail closed.
+- Vector 2 dispatch is lock-free and non-blocking. The runtime self-test invokes the same vector-2 entry stub with a software `int 2` while the GS bases are deliberately in the user/kernel transition arrangement. This exercises the paranoid SWAPGS stub; it is **not** evidence of an asynchronously injected hardware NMI.
+- The scheduler saves outgoing `FS_BASE` and user `GS_BASE` (held in `KERNEL_GS_BASE` while in the kernel) into the thread object, restores the incoming thread's bases, and clears both bases when detaching to a kernel/bootstrap context. CPL3 syscall entry validates the active thread's bases before dispatch. The paired MSR transition and validation snapshots run under an IRQ-save/restore section; a failed scheduler transition never returns to an unverified frame. Exception return selects SWAPGS from the final IRET target and preserves an interrupted CPL0 transition only when the handler returns to the same instruction.
+- Host tests cover base-range validation, independent thread state, MSR save/restore, invalid-switch rollback, kernel-thread clearing, and paranoid SWAPGS policy. QEMU boot gates require BSP GS initialization, SWAPGS/vector-2 self-test, and successful CPL3 syscall FS/GS validation.
+
+This is a BSP transition slice, not complete SMP. AP startup and per-AP GS/GDT/TSS activation, scheduler run-queue/registry locking, two simultaneously live CPL3 threads, timer-driven CPL3 preemption, hardware NMI injection, remote TLB shootdown/acknowledgement, and safe deferred reclamation remain release gates.
