@@ -42,6 +42,21 @@ The native boot path now has a global root publication layer, without adding an 
 
 This milestone does **not** attach the root to a process, make process exit/reap root-aware, authorize or launch `/init`, or claim full SMP safety. The process-root design below still requires the #790 lifetime foundation to be reconciled onto the active EDD branch.
 
+## SMP foundation audit and integration boundary
+
+A fresh source audit compared the active native-root branch at `87a17cfe4cf3dd11caf256a33e74dd89299e9f44` with PR #790 head `e8f695c792ab716be5346b7ae399214bda1dce37`. Their common merge base is `495291ecf1f2eda34d507e1c8ed09af641e9bb86`. The active branch changes 53 paths from that base; the SMP branch changes 98, with 14 overlapping paths. A wholesale merge would therefore overwrite or conflict with native EDD, storage, root-publication, VFS, and CI changes; integrate by subsystem and reconcile each overlap.
+
+Important #790 findings:
+
+- It supplies fair ticket locks and local interrupt-state helpers, a bounded CPU-local registry, and per-CPU current-thread/current-process ownership foundations.
+- AP CPU-local records are intentionally offline until private GDT/TSS/IDT state is prepared. This is not proof that AP scheduling or cross-CPU run-queue ownership is safe.
+- Address-space active-CPU residency is tracked, but remote mutation fails closed; an acknowledged IPI/TLB-shootdown protocol and deferred reclamation are still required.
+- `gs_transition_policy.h` is explicitly a pure host-side policy oracle. It performs no MSR access and no SWAPGS. Its own contract says FSGSBASE writes are not yet controlled.
+- `user_segment_state.h` only stores and validates FS/GS values. It does not execute RDMSR/WRMSR/SWAPGS or restore segment bases on context switch.
+- Consequently, the mandatory GS_BASE/KERNEL_GS_BASE ownership, SWAPGS entry/exit, FS/GS context restore, syscall/timer/exception/NMI integration, two live CPL3 threads, and timer-driven QEMU preemption gates remain **not implemented**, despite the presence of policy headers and host tests in #790.
+
+The current follow-on work ports only independently auditable primitives first: ticket lock + IRQ-state contracts, a validated CPU-local registry, bounded per-CPU GDT/TSS descriptor preparation, and pure kernel/user IRETQ frame validation. The GDT/TSS code prepares memory-resident descriptors only; it does not execute LGDT/LTR, install per-CPU GS_BASE, or publish APs online. This work does not claim to complete AP startup, scheduler SMP safety, or segment-base switching. The 14 overlapping paths remain subject to explicit source reconciliation before those larger components are integrated.
+
 ## Required unified design
 
 Use the #790 process registry/lifetime ownership as the only process-level serialization authority. Do not introduce a second process lifetime lock.

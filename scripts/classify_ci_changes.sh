@@ -154,6 +154,13 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       native_build=true
       native_boot=true
       ;;
+    tests/ticket_lock_test.c|tests/cpu_local_test.c|tests/cpu_arch_test.c|tests/kernel_iret_frame_test.c|tests/user_iret_frame_test.c)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      ;;
   esac
 
   case "$path" in
