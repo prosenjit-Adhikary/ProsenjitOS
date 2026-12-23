@@ -1,6 +1,6 @@
 # USB Hotplug Runtime — Implementation Gates
 
-Status: **not implemented**. Source audit updated 2026-12-01 against the ACPI MADT integration candidate (PR #687 head bdde55a38ca2483d2f9d6fd7487410ac8b29fe1c) and its dependency foundation (PR #684). These PRs remain Draft/Open/unmerged; this audit does not describe main as containing their changes. It is a design and verification boundary, not a completion claim.
+Status: **not implemented**. Source audit updated 2026-12-22 against canonical GRUB/ACPI integration PR #831 head `2f802cffc8ec41e541310570c79090f60c75d435` and bounded MADT parser PR #687 synchronized head `dbf95d04ed397323a117cb4ea569195c732b9212`. Both remain open/unmerged; technical review comments are recorded, and merge is dependency/approval gated; this document does not claim `main` contains their changes. It is a design and verification boundary, not a completion claim.
 
 ## Verified current state
 
@@ -14,6 +14,7 @@ Status: **not implemented**. Source audit updated 2026-12-01 against the ACPI MA
   `IMAN.IE` clear. The No-op command bootstrap explicitly uses polling mode
   and leaves `USBCMD.INTE` clear.
 - The existing timer path is PIC/PIT based: pic_init_for_timer() unmasks IRQ0 only, isr32 dispatches the timer and acknowledges the master PIC with pic_eoi_master(), and IDT vector 32 is the PIT gate. The syscall gate remains vector 128.
+- The PS/2 keyboard path is a separate legacy IRQ1/vector 33 route: `isr33` calls `pros_ps2_keyboard_irq()`, the handler drains the controller byte into the bounded input queue and sends master-PIC EOI, and initialization unmasks IRQ1. This is not xHCI MSI/MSI-X or IOAPIC delivery.
 - The PCI layer already implements bounded conventional capability-chain traversal and read-only MSI/MSI-X capability discovery through pci_find_capability() and pci_get_interrupt_capabilities(). This only reports capability metadata; it does not program MSI message address/data, MSI-X table entries, masks, or enable device interrupts. Do not reimplement capability discovery.
 - ACPI MADT parsing now exists in PR #684, and PR #687 wires the existing parser into the boot path to retain validated CPU, IOAPIC, and interrupt-source-override topology. These stacked PRs remain unmerged. No local-APIC enablement, IOAPIC register access/routing, APIC vector allocation, or APIC EOI path is implemented.
 - The boot-time xHCI path enumerates a connected device and publishes a

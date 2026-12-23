@@ -6,11 +6,12 @@
 - Changing the classifier intentionally selects the full validation matrix, including CI mapping tests and native BIOS QEMU boot. Completion is pending exact-head workflow results; no test pass is claimed by this log entry.
 - PR #687 itself remains unchanged; its prior native BIOS QEMU step was skipped. This follow-up closes the selection gap for future kernel entry-point changes.
 
+
 ## 2026-12-01 — ACPI MADT boot integration and interrupt-delivery source audit
 
-- PR #687 (kernel: parse discovered ACPI MADT during boot) is Draft/Open/unmerged, stacked on PR #684. Exact head: bdde55a38ca2483d2f9d6fd7487410ac8b29fe1c.
+- PR #687 (kernel: parse discovered ACPI MADT during boot) is Open/unmerged, stacked on canonical PR #831. Current synchronized exact head: dbf95d04ed397323a117cb4ea569195c732b9212.
 - PR #687 calls the existing bounded MADT parser after root-table discovery and stores the decoded CPU, IOAPIC, and interrupt-source-override topology in kernel-owned storage. It does not enable LAPIC/IOAPIC MMIO, allocate vectors, program routes, or unmask hardware IRQs.
-- Exact-head Build workflow run 46682829473 passed kernel build, timer IRQ assembly invariants, exFAT formatter verification, and ISO QEMU boot. Native BIOS QEMU boot was skipped by change classification in this run; no native BIOS pass is claimed. Security architecture run 46682828995 passed.
+- Synchronized-head Build/Boot run 51357571294 and Security Architecture run 51357571242 both passed. The changed-path policy ran kernel build, ProsenjitFS block-init diagnostic, exFAT formatter and ISO QEMU; native BIOS QEMU and unrelated path-specific suites were skipped on this head. Earlier native BIOS QEMU evidence belongs to the previous head and is not exact-head evidence.
 - Audited existing interrupt foundations before proposing APIC work: IDT setup, the PIT timer ISR, typed scheduler frame handoff, PIC remap/IRQ0 mask policy, and master-PIC EOI already exist. Do not rebuild these.
 - Audited PCI source: pci_find_capability() already validates conventional capability-chain bounds/loops, and pci_get_interrupt_capabilities() already decodes read-only MSI/MSI-X metadata. It does not configure message address/data, MSI-X table/PBA, vector masks, or enable interrupt delivery. Do not duplicate capability parsing.
 - Confirmed remaining interrupt-delivery gap: no local-APIC enable/initialization, IOAPIC register access/GSI routing, APIC vector allocator/ownership, APIC EOI path, safe MSI/MSI-X programming, or xHCI IRQ notification/worker path.
@@ -2205,11 +2206,15 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - This supersedes earlier entries that said no native BIOS v1 producer or v1 QEMU handoff test existed. Those entries describe earlier branch states only.
 
 
-## 2026-12-01 — ACPI MADT parser foundation
+## 2026-12-15 — Native PS/2 keyboard input foundation checkpoint
 
-- Added a freestanding bounded ACPI MADT decoder for legacy Local APIC CPU, x2APIC CPU, I/O APIC, ISA interrupt-source override, and 64-bit Local APIC address override entries.
-- Added strict signature/length/checksum/reserved-field/entry-length/duplicate/capacity validation. Parser commits output only after the complete table validates.
-- Added host-side adversarial tests for valid topology, checksum and truncation failures, malformed lengths/flags, duplicate CPU identity, x2APIC IDs, LAPIC address override and unknown entry skipping.
-- Wired the host test into `scripts/build.sh`, compiled and linked the parser into the freestanding kernel, and added CI path-selection coverage.
-- This is only a parser foundation. It does not yet locate RSDP/RSDT/XSDT, map firmware tables, initialize LAPIC/IOAPIC, configure vectors, program PCI MSI/MSI-X, or enable xHCI interrupts.
-- No third-party source was copied in this increment; later TinyUSB class reuse remains subject to per-file MIT/provenance audit and a ProsenjitOS HCD adapter.
+- Added a kernel-internal bounded SPSC input-event queue and PS/2 Set-1 decoder. The host regression covers make/break events, E0 extended keys, Pause suppression, PrintScreen fake-shift filtering, queue-full/drop accounting, and public ABI coexistence with the driver-private input sample type.
+- Added bounded 8042/keyboard initialization, optional IRQ1 delivery, IDT vector 0x21, and a register-preserving/aligned ISR33 stub.
+- PIC initialization now begins from a safe mask (only PIT IRQ0 unmasked); IRQ1 is enabled only after the keyboard acknowledges scanning enable.
+- Resolved the duplicate `struct pros_input_event` definition by separating the driver-private `pros_driver_input_event` from the versioned userspace ABI event.
+- Added source invariants for ISR33 register save/restore, call alignment, IDT registration, PIC EOI, and safe initial PIC masking.
+- Exact tested head: `3e8f47109975599bf9da5d608d190d6e76551280`.
+- Build/Boot run `49600244740` and Security Architecture run `49600244875` both completed **success**. Host decoder/queue tests and the PS/2 ISR/PIC source invariants passed. ISO QEMU reached the `PS/2 keyboard input IRQ1 online` serial milestone; QEMU's configured timeout after required boot milestones is expected by this workflow.
+- Native BIOS QEMU was skipped by the changed-path policy; this is not a native BIOS pass. QEMU boot confirms controller/keyboard initialization, not injected key delivery.
+- Scope remains a kernel-internal keyboard foundation. A userspace input event interface, USB HID keyboard/pointer, pointer events, keymap/layout translation, and end-to-end desktop input delivery are not implemented.
+
