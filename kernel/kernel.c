@@ -681,6 +681,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: SWAPGS round-trip and vector-2 paranoid entry selftest passed\n");
+    if (pros_segment_state_thread_switch_selftest() != PROS_SEGMENT_STATE_OK) {
+        serial_write("ProsenjitOS: ERROR hardware FS/GS thread-switch MSR selftest failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: hardware FS/GS thread-switch MSR selftest passed\n");
     if (timer_init(100) != 0) {
         serial_write("ProsenjitOS: ERROR PIT timer initialization failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
