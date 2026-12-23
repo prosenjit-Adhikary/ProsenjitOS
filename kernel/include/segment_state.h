@@ -33,6 +33,8 @@ int pros_segment_state_detach_current(struct pros_thread *prev);
 /* Validate that a CPL3 syscall entered with kernel GS and the right thread bases. */
 int pros_segment_state_validate_current_thread(const struct pros_thread *thread);
 int pros_segment_state_validate_kernel_context(void);
+void pros_segment_state_read_bases(uint64_t *gs_base, uint64_t *fs_base,
+                                   uint64_t *kernel_gs_base);
 void pros_segment_state_note_user_entry(void);
 uint64_t pros_segment_state_user_entry_count(void);
 
