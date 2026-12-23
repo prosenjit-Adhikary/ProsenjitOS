@@ -1,7 +1,7 @@
 # Process-root and SMP lifetime reconciliation
 
-**Status:** source-level integration audit; implementation intentionally blocked pending a unified ownership protocol.
-**Baseline:** `feat/edd-pci-ata-device-match-20261222` at `7c9f9cd0c2d8bac69691f71d27e575fd2dcf4116`.
+**Status:** global VFS root publication is implemented for the native BIOS root; process-root attachment and SMP lifetime integration remain blocked pending the unified ownership protocol.
+**Baseline:** native EDD/PCI/ATA integration at `e8b9a745ac4d4f5383a86e1ba6af7bb7f8372f68`.
 **Compared work:** PR #790 head `e8f695c792ab716be5346b7ae399214bda1dce37`; PR #794 head `4e8b862077462f4f5b2c1988858c6e7580ce6b60`.
 
 ## Findings
@@ -27,6 +27,20 @@ The root API's pointer publication/read and process resource release are not con
 - A process root must remain stable while path lookup/file operations are admitted, and mount deactivation must drain all process and lookup pins before provider/device reclamation.
 
 Therefore PR #794's process-root code must not be cherry-picked or merged independently into #790. Conversely, #790's current process structure must not be modified with a bare root pointer.
+
+## Implemented global VFS root publication (partial milestone)
+
+The native boot path now has a global root publication layer, without adding an unsafe raw root pointer to `struct pros_process`:
+
+- `kernel/rootfs.c` publishes only an active mount with a live directory root. Publication takes its own vnode reference while holding a VFS mount-operation pin.
+- `pros_rootfs_snapshot_acquire()` returns an owned token containing the mount and retained root vnode. `pros_rootfs_snapshot_release()` releases that exact reference.
+- `pros_rootfs_unpublish()` blocks new snapshots, drops the publication reference, and leaves a draining-mount barrier. `pros_rootfs_complete_unmount()` clears that barrier only after the filesystem has deactivated and removed its mount root.
+- `vfs_mount_pin()/vfs_mount_unpin()` expose the existing ACTIVE-bit/in-flight-operation protocol to external lifetime owners; unmount cannot pass while publication is acquiring its initial reference.
+- `pros_storage_mount_native_root()` uses stable static ProsenjitFS and partition-view storage, mounts the uniquely selected native partition, publishes it, then proves an owned snapshot can resolve `/`. Boot halts on failure rather than continuing with a partially published root.
+- `pros_storage_unmount_native_root()` serializes teardown and preserves retryable draining/rollback states when outstanding snapshots or I/O failures prevent completion.
+- `tests/rootfs_lifecycle_test.c` exercises publication ownership, concurrent snapshot acquisition versus unpublish, no-republish during drain, and successful completion after references are released.
+
+This milestone does **not** attach the root to a process, make process exit/reap root-aware, authorize or launch `/init`, or claim full SMP safety. The process-root design below still requires the #790 lifetime foundation to be reconciled onto the active EDD branch.
 
 ## Required unified design
 

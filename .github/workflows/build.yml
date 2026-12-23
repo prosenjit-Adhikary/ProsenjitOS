@@ -484,6 +484,7 @@ jobs:
           require_native_log "ProsenjitOS: ProsenjitOS Boot Protocol v1 validated"
           require_native_log "ProsenjitOS: BIOS EDD boot-device hint validated (firmware-local only; not a block-device identity)"
           require_native_log "ProsenjitOS: BIOS EDD boot-device hint uniquely matched ATA candidate (untrusted hint)"
+          require_native_log "ProsenjitOS: native ProsenjitFS root mounted and globally published; snapshot lookup passed"
           require_native_log "ProsenjitOS: ATA PIO real-disk block path self-test passed"
           require_native_log "ProsenjitOS: native filesystem LBA boundary diagnostic passed"
           require_native_log "ProsenjitOS: ATA PIO -> MBR -> ProsenjitFS persistent mount test passed"

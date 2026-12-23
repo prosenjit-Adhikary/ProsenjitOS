@@ -185,6 +185,9 @@ int vfs_mount_partition(struct pros_vfs_mount *, enum pros_filesystem_type,
 int vfs_probe_filesystem(struct pros_block_device *, enum pros_filesystem_type *);
 int vfs_mount_set_root(struct pros_vfs_mount *, struct pros_vfs_vnode *);
 int vfs_mount_activate(struct pros_vfs_mount *);
+/* Explicit lifetime pin for owners that retain a mount outside one VFS call. */
+int vfs_mount_pin(struct pros_vfs_mount *);
+void vfs_mount_unpin(struct pros_vfs_mount *);
 int vfs_mount_deactivate(struct pros_vfs_mount *);
 int vfs_mount_deactivate_provider(struct pros_vfs_mount *,
                                   struct pros_vfs_provider *);

@@ -180,7 +180,11 @@ static void native_storage_report_root_candidate(struct pros_block_device *boot_
         serial_hex64(selected.first_lba);
         serial_write("; sectors = ");
         serial_hex64(selected.sector_count);
-        serial_write(" (candidate only; root not mounted or published)\n");
+        serial_write(" (unique native root candidate)\n");
+        rc = pros_storage_mount_native_root(boot_device);
+        if (rc != PROS_STORAGE_OK)
+            native_storage_fail("root mount/publication", rc);
+        serial_write("ProsenjitOS: native ProsenjitFS root mounted and globally published; snapshot lookup passed\n");
         return;
     }
     serial_write("ProsenjitOS: native ProsenjitFS root candidate selection failed; rc = ");

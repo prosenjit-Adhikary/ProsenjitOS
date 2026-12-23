@@ -41,6 +41,9 @@ run_case pci-driver-model kernel/driver.c \
 run_case kernel-runtime kernel/heap.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true
 
+run_case rootfs-lifecycle tests/rootfs_lifecycle_test.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
 run_case linker-layout kernel/linker.ld \
   kernel_build true iso_build true iso_boot true native_build true native_boot true
 
