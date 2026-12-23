@@ -50,6 +50,9 @@ run_case smp-ticket-lock tests/ticket_lock_test.c \
 run_case smp-cpu-local tests/cpu_local_test.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true
 
+run_case smp-cpu-arch tests/cpu_arch_test.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
 run_case kernel-iret-frame tests/kernel_iret_frame_test.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true
 
