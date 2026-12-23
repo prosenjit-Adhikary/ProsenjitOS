@@ -235,7 +235,6 @@ int pros_segment_state_validate_current_thread(const struct pros_thread *thread)
         return PROS_SEGMENT_STATE_EBASE;
     }
 
-    __atomic_fetch_add(&segment_user_entries, 1u, __ATOMIC_RELAXED);
     return PROS_SEGMENT_STATE_OK;
 }
 
@@ -249,6 +248,11 @@ int pros_segment_state_validate_kernel_context(void)
     if (fs_base != 0u || user_gs != 0u)
         return PROS_SEGMENT_STATE_EBASE;
     return PROS_SEGMENT_STATE_OK;
+}
+
+void pros_segment_state_note_user_entry(void)
+{
+    __atomic_fetch_add(&segment_user_entries, 1u, __ATOMIC_RELAXED);
 }
 
 uint64_t pros_segment_state_user_entry_count(void)
