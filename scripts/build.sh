@@ -46,6 +46,8 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" \
     "$ROOT/kernel/boot_protocol.c" "$ROOT/tests/boot_protocol_test.c" \
     -o "$BUILD/boot_protocol_test"
 
+bash "$ROOT/scripts/test_native_stage2_acpi_rsdp.sh"
+
 # Exercise the bounded ACPI RSDP tag extractor.
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" -I"$ROOT/kernel/include" \
     "$ROOT/kernel/boot_protocol.c" "$ROOT/kernel/acpi_boot.c" \
