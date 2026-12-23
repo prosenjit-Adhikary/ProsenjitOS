@@ -2255,3 +2255,10 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - The legacy ATA PIO -> MBR -> ProsenjitFS persistence test remains separate and unchanged; it does not establish PCI IDE discovery.
 - This does **not** resolve the separate live xHCI `pci_get_bar()` caller. That path still performs one destructive BAR-sizing transaction and remains an Issue #825 blocker pending a trusted resource/quiescence contract.
 - No SMP/AP scheduling, remote TLB shootdown, or multi-vCPU PASS is claimed by this change. Exact-head Build/Boot, Security, native BIOS runtime markers, and filesystem persistence must be checked on the new commit before treating this slice as validated.
+
+
+## PCI IDE discovery CI marker reconciliation — 2026-12-23
+
+- Updated the ISO and Native BIOS QEMU acceptance scripts to require the explicit PCI IDE/ATA discovery-deferred marker introduced by the fail-closed storage change.
+- The old marker incorrectly asserted that a PCI IDE scan completed successfully with a device count, even though the storage scanner is now intentionally disabled until non-destructive assigned-resource reads are implemented.
+- ProsenjitFS and legacy ATA persistence markers remain required and unchanged. The CI gate was corrected to describe the current safety behavior; no runtime test was removed.
