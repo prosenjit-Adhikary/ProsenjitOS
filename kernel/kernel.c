@@ -648,16 +648,16 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             if (rsdp_phys >= early_limit || rsdp_size > 4096u ||
                 pros_boot_v1_validate_rsdp(
                     (const void *)(uintptr_t)rsdp_phys, rsdp_size) != 0) {
-                serial_write("ProsenjitOS: ERROR native BIOS ACPI RSDP validation failed\\n");
+                serial_write("ProsenjitOS: ERROR native BIOS ACPI RSDP validation failed\n");
                 for (;;) __asm__ volatile ("cli; hlt");
             }
             serial_write("ProsenjitOS: native BIOS ACPI RSDP handoff and checksum validation passed; physical = ");
             serial_hex64(rsdp_phys);
             serial_write("; size = ");
             serial_hex64(rsdp_size);
-            serial_write("\\n");
+            serial_write("\n");
         } else {
-            serial_write("ProsenjitOS: native BIOS ACPI RSDP unavailable; continuing without APIC discovery\\n");
+            serial_write("ProsenjitOS: native BIOS ACPI RSDP unavailable; continuing without APIC discovery\n");
         }
         if (boot_v1_view.header->boot_device_kind ==
             PROSENJIT_BOOT_DEVICE_BIOS_EDD_V1) {
