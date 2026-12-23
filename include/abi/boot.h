@@ -130,6 +130,12 @@ struct pros_boot_v1_view {
     const uint8_t *boot_device;
 };
 
+/* Returns 1 only when a page-aligned range is fully covered by validated
+ * non-usable map entries. 0 means usable RAM/a gap; -1 means invalid input.
+ * This proves PMM exclusion only; it is not an MMIO-mapping authorization. */
+int pros_boot_v1_range_is_pmm_excluded(
+    const struct pros_boot_v1_view *view, uint64_t base, uint64_t length);
+
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 _Static_assert(sizeof(struct pros_boot_v1_header) == 128, "boot v1 header size");
 _Static_assert(offsetof(struct pros_boot_v1_header, self_phys) == 16, "boot v1 self_phys offset");
