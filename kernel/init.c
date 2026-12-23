@@ -8,6 +8,7 @@ int pros_init_load(struct pros_process *process,
 {
     struct pros_rootfs_snapshot snapshot = {0};
     struct pros_vfs_file file = {0};
+    struct pros_file_admission_record admission;
     struct pros_vfs_mount *mount;
     uint8_t *image = 0;
     uint64_t length;
@@ -69,7 +70,6 @@ int pros_init_load(struct pros_process *process,
     }
 
     if (vfs_file_close(&file) != PROS_VFS_OK) {
-        file_open = 0;
         rc = PROS_INIT_EIO;
         goto out;
     }
@@ -133,7 +133,6 @@ out:
 int pros_init_selftest(void)
 {
     struct pros_rootfs_snapshot snapshot = {0};
-    struct pros_process dummy_process = {0};
     struct pros_file_security_metadata metadata = {0};
     struct pros_elf_load_result result = {0};
 
@@ -150,7 +149,5 @@ int pros_init_selftest(void)
     }
     if (pros_rootfs_snapshot_release(&snapshot) != PROS_ROOTFS_OK)
         return -4;
-
-    (void)dummy_process;
     return PROS_INIT_OK;
 }
