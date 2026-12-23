@@ -2272,3 +2272,17 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - ProsenjitFS format/mount/allocation/journal/recovery, ATA PIO real-disk, native filesystem bounds, and ATA PIO → MBR → ProsenjitFS persistence assertions remain required and unchanged.
 - This does not declare native global root publication complete. That gate remains blocked until safe PCI IDE assigned-resource discovery is implemented and validated.
 - The subsequent exact-head Build/Boot and Security results must be read from the new commit; the preceding native BIOS workflow failed at the obsolete unique-match assertion after the other listed runtime markers had been reached.
+
+
+## Final PCI IDE discovery deferral verification — 2026-12-23
+
+- Exact code-validation head: `aa799daec1d3ab89891fbe64ed33b4b94ebab9a7`.
+- Build and boot-test [run #16854](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51298824964): **PASS** on that exact head. Kernel/artifact build, architecture/docs checks, changed-path mapping, desktop/DML, Security Control Center, timer IRQ, ProsenjitFS block-init diagnostics, exFAT formatter, ISO QEMU, Native BIOS QEMU and the 15-case native Stage-2 EDD firmware fixture suite all passed.
+- Security Architecture [run #16340](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51298824954): **PASS** on the same exact head.
+- Native BIOS acceptance verifies PCI IDE/ATA discovery deferred, EDD boot hint unresolved, and native ProsenjitFS root publication deferred. It also rejects an EDD-to-PCI-ATA unique-match marker or a global-root-publication success marker while PCI IDE discovery is disabled.
+- Required ProsenjitFS format/mount/allocation/journal/recovery, ATA PIO real-disk path, native filesystem LBA-boundary, and ATA PIO -> MBR -> ProsenjitFS persistent-mount assertions remain in place and passed. These establish the legacy ATA persistence test path, not PCI IDE discovery or global native root publication.
+- A corrective fast-forward commit restored the complete `kernel/kernel.c` from the previously verified full tree and reapplied only the intended deferred EDD/root diagnostics. The current exact-head kernel file is 130,349 bytes (357 bytes beyond the verified preceding source file); no branch history was rewritten.
+- Issue #824 remains incomplete: safe read-only assigned-resource discovery, controller/channel ownership and deterministic discovery failure fixtures are still required before PCI IDE probing can be re-enabled.
+- Issue #825 remains open: xHCI still uses one destructive `pci_get_bar()` sizing transaction. Trusted non-destructive resource discovery or a reviewed quiescence contract is still needed. No physical xHCI hardware validation is claimed.
+- PR #814 remains Open/Ready for review/unmerged with zero approvals. Protect main requires one independent approving review.
+- AP online publication/scheduling, SMP-safe scheduler/run-queue/thread/IPC, remote TLB shootdown and acknowledgement, safe cross-CPU reclamation, and multi-vCPU QEMU validation remain mandatory v1.0 gates. These QEMU passes are **not** SMP passes.
