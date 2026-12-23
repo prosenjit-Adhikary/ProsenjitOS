@@ -368,10 +368,11 @@ int pros_storage_mount_native_root(struct pros_block_device *boot_device)
     rc = pros_rootfs_snapshot_acquire(&snapshot);
     if (rc == PROS_ROOTFS_OK)
         rc = vfs_kernel_path_lookup(snapshot.mount, "/", &root_check);
-    if (root_check)
-        (void)vfs_vnode_put(root_check);
-    if (snapshot.active)
-        (void)pros_rootfs_snapshot_release(&snapshot);
+    if (root_check && vfs_vnode_put(root_check) != PROS_VFS_OK)
+        rc = PROS_VFS_EIO;
+    if (snapshot.active &&
+        pros_rootfs_snapshot_release(&snapshot) != PROS_ROOTFS_OK)
+        rc = PROS_VFS_EIO;
     if (rc != PROS_VFS_OK) {
         (void)pros_storage_unmount_native_root();
         return PROS_STORAGE_EIO;
@@ -382,42 +383,74 @@ int pros_storage_mount_native_root(struct pros_block_device *boot_device)
 
 int pros_storage_unmount_native_root(void)
 {
-    uint32_t state = __atomic_load_n(&storage_native_root_state,
-                                     __ATOMIC_ACQUIRE);
-    if (state == 0u || state == 1u)
-        return state == 1u ? PROS_STORAGE_EBUSY : PROS_STORAGE_ENODEV;
+    uint32_t state;
+    uint32_t expected;
+    uint32_t operation_state;
 
-    if (state == 4u) {
+    for (;;) {
+        state = __atomic_load_n(&storage_native_root_state, __ATOMIC_ACQUIRE);
+        if (state == 0u)
+            return PROS_STORAGE_ENODEV;
+        if (state == 1u || state == 5u || state == 6u || state == 8u)
+            return PROS_STORAGE_EBUSY;
+
+        if (state == 2u || state == 3u)
+            operation_state = 5u; /* Serialize unpublish + filesystem drain. */
+        else if (state == 4u)
+            operation_state = 6u; /* Retry rollback after publish failure. */
+        else if (state == 7u)
+            operation_state = 8u; /* Retry rootfs drain finalization only. */
+        else
+            return PROS_STORAGE_EINVAL;
+
+        expected = state;
+        if (__atomic_compare_exchange_n(&storage_native_root_state, &expected,
+                                        operation_state, 0,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+            break;
+    }
+
+    if (operation_state == 6u) {
         int rc = prosenjitfs_unmount(&storage_native_root_fs);
-        if (rc != PROSENJITFS_OK)
+        if (rc != PROSENJITFS_OK) {
+            __atomic_store_n(&storage_native_root_state, 4u,
+                             __ATOMIC_RELEASE);
             return storage_prosenjitfs_error(rc);
+        }
         __atomic_store_n(&storage_native_root_state, 0u, __ATOMIC_RELEASE);
         return PROS_STORAGE_OK;
     }
 
-    if (state == 2u) {
-        uint32_t expected = 2u;
-        if (!__atomic_compare_exchange_n(&storage_native_root_state,
-                                         &expected, 3u, 0,
-                                         __ATOMIC_ACQ_REL,
-                                         __ATOMIC_ACQUIRE))
-            return PROS_STORAGE_EBUSY;
-    } else if (state != 3u) {
-        return PROS_STORAGE_EINVAL;
+    if (operation_state == 8u) {
+        if (pros_rootfs_complete_unmount(&storage_native_root_fs.mount) !=
+            PROS_ROOTFS_OK) {
+            __atomic_store_n(&storage_native_root_state, 7u,
+                             __ATOMIC_RELEASE);
+            return PROS_STORAGE_EIO;
+        }
+        __atomic_store_n(&storage_native_root_state, 0u, __ATOMIC_RELEASE);
+        return PROS_STORAGE_OK;
     }
 
     if (pros_rootfs_unpublish(&storage_native_root_fs.mount) !=
-        PROS_ROOTFS_OK)
+        PROS_ROOTFS_OK) {
+        __atomic_store_n(&storage_native_root_state, 3u, __ATOMIC_RELEASE);
         return PROS_STORAGE_EIO;
+    }
 
     {
         int rc = prosenjitfs_unmount(&storage_native_root_fs);
-        if (rc != PROSENJITFS_OK)
+        if (rc != PROSENJITFS_OK) {
+            __atomic_store_n(&storage_native_root_state, 3u,
+                             __ATOMIC_RELEASE);
             return storage_prosenjitfs_error(rc);
+        }
     }
     if (pros_rootfs_complete_unmount(&storage_native_root_fs.mount) !=
-        PROS_ROOTFS_OK)
+        PROS_ROOTFS_OK) {
+        __atomic_store_n(&storage_native_root_state, 7u, __ATOMIC_RELEASE);
         return PROS_STORAGE_EIO;
+    }
 
     __atomic_store_n(&storage_native_root_state, 0u, __ATOMIC_RELEASE);
     return PROS_STORAGE_OK;
