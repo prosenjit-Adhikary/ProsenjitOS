@@ -2512,6 +2512,19 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     peer_frame.rflags = 0x202u;
     peer_frame.user_rsp = USER_PREEMPT_STACK_VA + PROSENJIT_PAGE_SIZE;
     peer_frame.user_ss = 0x23u;
+    /*
+     * Earlier scheduler tests used a synthetic kernel frame for worker_thread.
+     * Replace that diagnostic frame with a clean first-run kernel context so
+     * a timer tick can safely schedule it before the CPL3 peer.
+     */
+    if (thread_current() != &init_thread ||
+        thread_state(&worker_thread) != PROS_THREAD_READY) {
+        serial_write("ProsenjitOS: ERROR final BSP scheduler ownership is not init/ready-worker\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    worker_thread.interrupt_frame = 0;
+    worker_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+
     if (thread_init(&user_preempt_thread, &init_process,
                     0x43504C3350524545ULL,
                     (uint64_t)(uintptr_t)user_preempt_test_entry) != 0 ||
