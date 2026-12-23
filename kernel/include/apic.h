@@ -16,7 +16,7 @@
 #define PROS_APIC_BASE_ENABLE (1ULL << 11)
 #define PROS_APIC_BASE_X2APIC (1ULL << 10)
 #define PROS_APIC_BASE_BSP (1ULL << 8)
-#define PROS_APIC_BASE_ADDRESS_MASK 0x0000000FFFFFF000ULL
+#define PROS_APIC_BASE_ADDRESS_MASK 0x000FFFFFFFFFF000ULL
 
 struct pros_apic_base_info {
     uint64_t physical_base;
