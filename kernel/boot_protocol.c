@@ -205,6 +205,7 @@ int pros_boot_v1_parse_with_limit(const void *allocation, size_t available_bytes
     } else {
         uint64_t rsdp_end;
         if (h->acpi_rsdp_size < 20u ||
+            h->acpi_rsdp_size > PROSENJIT_BOOT_ACPI_RSDP_MAX_SIZE ||
             !add_u64(h->acpi_rsdp_phys, h->acpi_rsdp_size, &rsdp_end) ||
             h->acpi_rsdp_phys >= physical_limit ||
             rsdp_end > physical_limit ||
