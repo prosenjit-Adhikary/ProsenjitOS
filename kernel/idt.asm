@@ -316,6 +316,7 @@ isr_common:
     push r14
     push r15
     mov rbx, rsp
+    mov r13d, dword [rbx + 144] ; preserve interrupted CPL across handler changes
 
     ; Paranoid SWAPGS: an exception/NMI can arrive in either half of the
     ; privilege-transition window, where saved CS alone is insufficient.
@@ -362,8 +363,17 @@ isr_common:
 
 .isr_restore:
     mov rsp, rbx
+    ; Return to user always needs the kernel->user swap. If entry swapped
+    ; from a CPL0 transition window, restore that interrupted intermediate
+    ; state only when the handler returns to the same CPL0 frame. A user fault
+    ; redirected to a kernel trampoline must keep kernel GS active.
+    test qword [rbx + 144], 3
+    jnz .isr_swapgs_return
     test r12d, r12d
     jz .isr_no_swapgs
+    test r13d, 3
+    jnz .isr_no_swapgs
+.isr_swapgs_return:
     swapgs
 .isr_no_swapgs:
     pop r15
