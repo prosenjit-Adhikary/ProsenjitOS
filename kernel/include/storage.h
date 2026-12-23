@@ -15,6 +15,7 @@
 #define PROS_STORAGE_EAMBIGUOUS -6
 #define PROS_STORAGE_EIDENTITY -7
 #define PROS_STORAGE_ECORRUPT -8
+#define PROS_STORAGE_EBUSY -9
 
 #define PROS_STORAGE_MAX_VOLUMES 8u
 
@@ -53,6 +54,9 @@ int pros_storage_resolve_edd_path(
 /* Candidate selector only; caller owns boot-device identity/authenticity. */
 int pros_storage_select_native_root(struct pros_block_device *boot_device,
                                     struct pros_partition *selected);
+/* Mount and publish the selected native root; snapshots pin its vnode lifetime. */
+int pros_storage_mount_native_root(struct pros_block_device *boot_device);
+int pros_storage_unmount_native_root(void);
 uint32_t pros_storage_root_last_stage(void);
 int pros_storage_root_last_error(void);
 
