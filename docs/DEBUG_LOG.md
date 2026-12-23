@@ -1,6 +1,6 @@
 ## 2026-12-01 — ACPI MADT boot integration and interrupt-delivery source audit
 
-- PR #687 (kernel: parse discovered ACPI MADT during boot) is Draft/Open/unmerged, stacked on canonical PR #831. Current synchronized exact head: dbf95d04ed397323a117cb4ea569195c732b9212.
+- PR #687 (kernel: parse discovered ACPI MADT during boot) is Open/unmerged, stacked on canonical PR #831. Current synchronized exact head: dbf95d04ed397323a117cb4ea569195c732b9212.
 - PR #687 calls the existing bounded MADT parser after root-table discovery and stores the decoded CPU, IOAPIC, and interrupt-source-override topology in kernel-owned storage. It does not enable LAPIC/IOAPIC MMIO, allocate vectors, program routes, or unmask hardware IRQs.
 - Synchronized-head Build/Boot run 51357571294 and Security Architecture run 51357571242 both passed. The changed-path policy ran kernel build, ProsenjitFS block-init diagnostic, exFAT formatter and ISO QEMU; native BIOS QEMU and unrelated path-specific suites were skipped on this head. Earlier native BIOS QEMU evidence belongs to the previous head and is not exact-head evidence.
 - Audited existing interrupt foundations before proposing APIC work: IDT setup, the PIT timer ISR, typed scheduler frame handoff, PIC remap/IRQ0 mask policy, and master-PIC EOI already exist. Do not rebuild these.
