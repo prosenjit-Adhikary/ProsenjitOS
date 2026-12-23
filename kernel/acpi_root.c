@@ -66,6 +66,7 @@ int pros_acpi_find_madt(const void *rsdp, size_t rsdp_bytes,
     uint32_t entry_width;
     uint32_t entry_count;
     uint8_t use_xsdt = 0u;
+    uint32_t madt_count = 0u;
     int rc;
 
     if (!rsdp_bytes_ptr || !reader || !out)
@@ -139,14 +140,17 @@ int pros_acpi_find_madt(const void *rsdp, size_t rsdp_bytes,
         if (candidate_length < 44u)
             return PROS_ACPI_ROOT_EFORMAT;
 
+        if (++madt_count > 1u)
+            return PROS_ACPI_ROOT_EDUPLICATE;
         result.root_table_phys = root_phys;
         result.madt_phys = candidate_phys;
         result.root_table_length = root_length;
         result.madt_length = candidate_length;
         result.used_xsdt = use_xsdt;
-        *out = result;
-        return PROS_ACPI_ROOT_OK;
     }
 
-    return PROS_ACPI_ROOT_ENOTFOUND;
+    if (madt_count == 0u)
+        return PROS_ACPI_ROOT_ENOTFOUND;
+    *out = result;
+    return PROS_ACPI_ROOT_OK;
 }
