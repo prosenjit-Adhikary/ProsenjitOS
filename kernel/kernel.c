@@ -634,8 +634,13 @@ static int apic_msr_fault_containment_selftest(void)
         return -3;
     }
 
-    /* A reserved WRMSR index must #GP on both CPU configurations. */
-    wrmsr_rc = pros_apic_wrmsr_safe(UINT32_MAX, 0u);
+    /* If APIC is absent, both IA32_APIC_BASE instructions must #GP and
+     * return through their exact-site fixups. The APIC-enabled boot exercises
+     * the successful RDMSR path; the no-APIC QEMU variant exercises faults. */
+    if (boot_cpu_features.has_apic)
+        return 0;
+
+    wrmsr_rc = pros_apic_wrmsr_safe(0x1Bu, 0u);
     if (wrmsr_rc == 0)
         return -4;
     return 0;

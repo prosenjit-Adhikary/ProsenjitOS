@@ -457,7 +457,7 @@ jobs:
             exit 1
           fi
           if ! grep -Fq "ProsenjitOS: APIC MSR access/fault-containment self-test passed" build/qemu-noapic-serial.log; then
-            echo "::error::No-APIC QEMU did not recover the IA32_APIC_BASE RDMSR #GP"
+            echo "::error::No-APIC QEMU did not recover IA32_APIC_BASE RDMSR/WRMSR #GP"
             cat build/qemu-noapic-serial.log
             grep -E "v=0[0-9a-f]|exception|check_exception" build/qemu-noapic-debug.log | tail -n 80 || true
             exit 1

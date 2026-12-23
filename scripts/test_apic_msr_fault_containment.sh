@@ -18,7 +18,7 @@ grep -Fq 'frame[2] = (uint64_t)(uintptr_t)pros_apic_rdmsr_fault_fixup' "$KERNEL"
 grep -Fq 'frame[2] = (uint64_t)(uintptr_t)pros_apic_wrmsr_fault_fixup' "$KERNEL" || fail "WRMSR fixup target missing"
 grep -Fq 'pros_apic_rdmsr_safe(0x1Bu' "$KERNEL" || fail "kernel does not runtime-test IA32_APIC_BASE RDMSR"
 grep -Fq 'boot_cpu_features.has_apic' "$KERNEL" || fail "kernel does not distinguish APIC-enabled and APIC-disabled RDMSR expectations"
-grep -Fq 'pros_apic_wrmsr_safe(UINT32_MAX' "$KERNEL" || fail "kernel does not runtime-test WRMSR #GP recovery"
+grep -Fq 'pros_apic_wrmsr_safe(0x1Bu' "$KERNEL" || fail "kernel does not runtime-test IA32_APIC_BASE WRMSR #GP recovery"
 grep -Fq 'mov rbx, rsi' "$ASM" || fail "RDMSR output pointer is not preserved in RBX"
 grep -Fq 'mov ecx, edi' "$ASM" || fail "MSR index is not passed to RDMSR/WRMSR"
 
