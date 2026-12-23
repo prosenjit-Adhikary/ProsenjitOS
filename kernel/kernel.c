@@ -606,7 +606,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_init();
     if (pros_cpu_features_decode_leaf1_edx(leaf1_edx,
                                            &boot_cpu_features) != 0) {
-        serial_write("ProsenjitOS: ERROR boot CPU feature snapshot failed\\n");
+        serial_write("ProsenjitOS: ERROR boot CPU feature snapshot failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: boot CPU features MSR/PAE/APIC = ");
@@ -615,7 +615,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_hex64(boot_cpu_features.has_pae);
     serial_write("/");
     serial_hex64(boot_cpu_features.has_apic);
-    serial_write("\\n");
+    serial_write("\n");
     if (pros_boot_v1_decode_maxphyaddr(max_extended_leaf, leaf8_eax,
                                        leaf1_edx, &physical_bits,
                                        &physical_limit) != 0) {
