@@ -87,6 +87,9 @@ static uint8_t kernel_boot_edd_path_valid;
 static uint8_t kernel_acpi_rsdp_copy[PROSENJIT_BOOT_ACPI_RSDP_MAX_SIZE]
     __attribute__((aligned(16)));
 
+static struct pros_acpi_runtime_result kernel_acpi_runtime;
+static uint8_t kernel_acpi_runtime_valid;
+
 struct kernel_acpi_reader_context {
     const struct pros_boot_v1_view *boot_v1;
     const void *multiboot2_info;
@@ -789,7 +792,6 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("ProsenjitOS: physical memory manager online\n");
     {
         struct kernel_acpi_reader_context reader_context;
-        struct pros_acpi_runtime_result acpi_result;
         const uint8_t *rsdp_bytes = 0;
         size_t rsdp_size = 0u;
         memset(&reader_context, 0, sizeof(reader_context));
@@ -803,7 +805,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 reader_context.boot_v1 = &boot_v1_view;
             }
         } else if (boot_magic == MULTIBOOT2_BOOT_MAGIC) {
-            if (boot_info != 0u &&
+            if (boot_info >= 8u && (boot_info & 7u) == 0u &&
                 (uint64_t)boot_info <= early_identity_limit - 8u) {
                 const uint8_t *mb2 =
                     (const uint8_t *)(uintptr_t)boot_info;
@@ -826,13 +828,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         if (rsdp_bytes &&
             pros_acpi_discover_from_rsdp(
                 rsdp_bytes, rsdp_size, kernel_acpi_phys_read,
-                &reader_context, &acpi_result) == PROS_ACPI_RUNTIME_OK) {
+                &reader_context, &kernel_acpi_runtime) == PROS_ACPI_RUNTIME_OK) {
+            kernel_acpi_runtime_valid = 1u;
             serial_write("ProsenjitOS: ACPI MADT discovery validated; CPUs = ");
-            serial_hex64(acpi_result.madt.cpu_count);
+            serial_hex64(kernel_acpi_runtime.madt.cpu_count);
             serial_write("; IOAPICs = ");
-            serial_hex64(acpi_result.madt.ioapic_count);
+            serial_hex64(kernel_acpi_runtime.madt.ioapic_count);
             serial_write("; LAPIC = ");
-            serial_hex64(acpi_result.madt.local_apic_address);
+            serial_hex64(kernel_acpi_runtime.madt.local_apic_address);
             serial_write("\n");
         } else {
             serial_write("ProsenjitOS: ACPI MADT discovery unavailable or rejected; APIC remains disabled\n");
