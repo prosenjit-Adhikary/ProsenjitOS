@@ -43,7 +43,7 @@ isr128:
     ; invocation ABI-safe without changing the saved interrupt-frame address.
     mov rbx, rsp
     ; A CPL3 syscall must enter C with the per-CPU kernel GS base active.
-    test qword [rbx + 128], 3
+    test word [rbx + 128], 3
     jz .syscall_gs_ready
     swapgs
 .syscall_gs_ready:
