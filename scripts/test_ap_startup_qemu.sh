@@ -84,6 +84,12 @@ ap_gs_init_count="$(grep -Fc 'ProsenjitOS: AP-local kernel GS_BASE initialized; 
     tail -n 200 "$TEST_DIR/serial.log" >&2 || true
     exit 1
 }
+ap_ready_stage_count="$(grep -Fc 'AP-C-stage=0x0000000000000009' "$TEST_DIR/serial.log" || true)"
+[[ "$ap_ready_stage_count" == "3" ]] || {
+    echo "expected all three APs to reach C-entry READY after local GS initialization; found $ap_ready_stage_count" >&2
+    tail -n 200 "$TEST_DIR/serial.log" >&2 || true
+    exit 1
+}
 require_log "ProsenjitOS: CPL3 user-mode and IPC syscall test passed"
 
 if grep -Fq "ERROR AP hardware startup QEMU test failed" "$TEST_DIR/serial.log"; then

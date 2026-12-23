@@ -911,7 +911,7 @@ grep -Fq 'ISR_NO_ERROR 2' "$ASM" || {
     echo "NMI vector 2 must use the shared paranoid SWAPGS entry" >&2
     exit 1
 }
-if grep -Eq '^(global[[:space:]]+isr2|isr2):?
+if grep -Eq '^(global[[:space:]]+isr2|isr2):?$' "$ASM"; then
     echo "private vector-2 stub bypasses the shared paranoid SWAPGS entry" >&2
     exit 1
 fi
