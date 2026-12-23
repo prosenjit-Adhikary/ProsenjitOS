@@ -155,9 +155,10 @@ int pros_segment_state_init_cpu(struct pros_cpu_local *cpu)
     if (segment_read_cr4() & CR4_FSGSBASE)
         return PROS_SEGMENT_STATE_EIO;
 
-    segment_write_msr(PROS_MSR_IA32_FS_BASE, 0u);
-    segment_write_msr(PROS_MSR_IA32_KERNEL_GS_BASE, 0u);
+    /* Publish kernel GS first so an intervening NMI never sees a half-pair. */
     segment_write_msr(PROS_MSR_IA32_GS_BASE, kernel_gs);
+    segment_write_msr(PROS_MSR_IA32_KERNEL_GS_BASE, 0u);
+    segment_write_msr(PROS_MSR_IA32_FS_BASE, 0u);
 
     if (segment_read_msr(PROS_MSR_IA32_GS_BASE) != kernel_gs ||
         segment_read_msr(PROS_MSR_IA32_KERNEL_GS_BASE) != 0u ||
