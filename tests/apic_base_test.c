@@ -48,13 +48,13 @@ int main(void)
     memset(&info, 0xA5, sizeof(info));
     CHECK(pros_apic_decode_base_msr(0xFEE00900ULL, 1u, 1u, 36u, &info) == PROS_APIC_OK);
     CHECK(info.physical_base == 0xFEE00000ULL);
+    CHECK(info.globally_enabled == 1u && info.x2apic_enabled == 0u && info.is_bsp == 1u);
     /* IA32_APIC_BASE carries the full architectural physical-address field. */
     CHECK(pros_apic_decode_base_msr(0x0000001000000800ULL, 1u, 1u, 40u,
                                     &info) == PROS_APIC_OK);
     CHECK(info.physical_base == 0x0000001000000000ULL);
     CHECK(pros_apic_decode_base_msr(0x0000001000000800ULL, 1u, 1u, 36u,
                                     &info) == PROS_APIC_ERANGE);
-    CHECK(info.globally_enabled == 1u && info.x2apic_enabled == 0u && info.is_bsp == 1u);
     CHECK(pros_apic_decode_base_msr(0xFEE00D00ULL, 1u, 1u, 36u, &info) == PROS_APIC_OK);
     CHECK(info.x2apic_enabled == 1u);
     CHECK(pros_apic_decode_base_msr(0xFEE00800ULL, 0u, 1u, 36u, &info) == PROS_APIC_EUNSUPPORTED);
