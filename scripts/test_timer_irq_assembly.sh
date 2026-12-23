@@ -44,12 +44,22 @@ grep -Fq 'call thread_schedule_interrupt' <<<"$syscall_isr" || {
     exit 1
 }
 no_switch="$(line_of '.timer_no_switch:')"
-skip_words="$(line_of 'add rsp, 24')"
+skip_words="$(line_of 'add rsp, 16')"
 restore_switched="$(line_of '.timer_restore_switched:')"
 
 (( saved_stack < frame_arg && frame_arg < dispatch && dispatch < preempt ))
 (( preempt < save_decision && save_decision < eoi && eoi < schedule ))
 (( schedule < compare && compare < no_switch && no_switch < skip_words && skip_words < restore_switched ))
+
+no_switch_block="$(sed -n '/^\.timer_no_switch:/,/^\.timer_restore_switched:/p' <<<"$isr")"
+grep -Fq 'add rsp, 16' <<<"$no_switch_block" || {
+    echo "non-preempting IRQ return must discard exactly vector/error, preserving saved RAX" >&2
+    exit 1
+}
+if grep -Fq 'add rsp, 24' <<<"$no_switch_block"; then
+    echo "non-preempting IRQ return incorrectly discards saved RAX" >&2
+    exit 1
+fi
 
 alignment_count="$(grep -Fc 'and rsp, -16' <<<"$isr")"
 [[ "$alignment_count" -eq 4 ]] || {
