@@ -250,13 +250,30 @@ build_boot_v1_info:
     mov [previous_end_low], eax
     mov [previous_end_high], edx
 
-    ; Treat every non-type-1 or disabled E820 entry as reserved.
+    ; Preserve enabled usable, ACPI reclaim, and ACPI NVS classifications.
+    ; All other/disabled E820 records remain reserved (type 2).
     mov dword [map_type], 2
     cmp dword [si + 16], 1
-    jne .class_ready
+    je .type_usable
+    cmp dword [si + 16], 3
+    je .type_acpi_reclaim
+    cmp dword [si + 16], 4
+    je .type_acpi_nvs
+    jmp .class_ready
+.type_usable:
     test dword [si + 20], 1
     jz .class_ready
     mov dword [map_type], 1
+    jmp .class_ready
+.type_acpi_reclaim:
+    test dword [si + 20], 1
+    jz .class_ready
+    mov dword [map_type], 3
+    jmp .class_ready
+.type_acpi_nvs:
+    test dword [si + 20], 1
+    jz .class_ready
+    mov dword [map_type], 4
 .class_ready:
 
     ; Determine whether this record intersects the handoff allocation.

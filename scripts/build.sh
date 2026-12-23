@@ -58,6 +58,7 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
     "$ROOT/tests/apic_base_test.c" -o "$BUILD/apic_base_test"
 "$BUILD/apic_base_test"
 bash "$ROOT/scripts/test_apic_msr_fault_containment.sh"
+bash "$ROOT/scripts/test_native_stage2_memory_map.sh"
 
 # Execute the IF=0 guard in ring 3; the MSR stubs prove no privileged helper
 # is reached when a normal userspace caller has interrupts enabled.
