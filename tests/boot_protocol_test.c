@@ -137,6 +137,35 @@ int main(void)
     CHECK(pros_boot_v1_parse(block, sizeof(block), 0x200000u, &view) == 0);
     CHECK(view.header->mmap_count == 2u && view.modules == 0 && view.boot_device == 0);
 
+    /* A device aperture must be excluded from PMM before any MMIO mapping.
+     * This proof does not authorize mapping or select cache attributes. */
+    CHECK(pros_boot_v1_range_is_pmm_excluded(&view, 0x200000u, 0x1000u) == 1);
+    CHECK(pros_boot_v1_range_is_pmm_excluded(&view, 0x100000u, 0x1000u) == 0);
+    CHECK(pros_boot_v1_range_is_pmm_excluded(&view, 0x1FF000u, 0x2000u) == 0);
+    CHECK(pros_boot_v1_range_is_pmm_excluded(&view, 0x200001u, 0x1000u) == -1);
+    CHECK(pros_boot_v1_range_is_pmm_excluded(
+              &view, UINT64_MAX - 0xFFFu, 0x2000u) == -1);
+
+    /* Adjacent reserved descriptors may jointly cover an aperture; a gap
+     * between reserved descriptors must fail closed. */
+    {
+        struct pros_boot_v1_header *h = (struct pros_boot_v1_header *)block;
+        struct pros_boot_v1_mmap_entry *entries =
+            (struct pros_boot_v1_mmap_entry *)(block + 128u);
+        h->total_size = 200u;
+        h->mmap_count = 3u;
+        entries[2].base = 0x201000u;
+        entries[2].length = 0x1000u;
+        entries[2].type = 2u;
+        CHECK(pros_boot_v1_parse(block, sizeof(block), 0x200000u, &view) == 0);
+        CHECK(pros_boot_v1_range_is_pmm_excluded(&view, 0x200000u, 0x2000u) == 1);
+        entries[2].base = 0x202000u;
+        CHECK(pros_boot_v1_parse(block, sizeof(block), 0x200000u, &view) == 0);
+        CHECK(pros_boot_v1_range_is_pmm_excluded(&view, 0x200000u, 0x3000u) == 0);
+        h->mmap_count = PROSENJIT_BOOT_V1_MAX_MMAP_ENTRIES + 1u;
+        CHECK(pros_boot_v1_range_is_pmm_excluded(&view, 0x200000u, 0x1000u) == -1);
+    }
+
     /* Native BIOS may publish an RSDP only when its complete physical range
      * is covered by reserved E820 memory and does not alias the handoff. */
     make_valid();
