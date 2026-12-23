@@ -46,23 +46,31 @@ int pros_rootfs_publish(struct pros_vfs_mount *mount)
     struct pros_vfs_vnode *root;
     uint64_t irq_flags;
 
-    if (!mount || mount->active != 1u || !mount->root)
+    if (!mount || vfs_mount_pin(mount) != PROS_VFS_OK)
         return PROS_ROOTFS_EINVAL;
+    if (mount->active != 1u || !mount->root) {
+        vfs_mount_unpin(mount);
+        return PROS_ROOTFS_EINVAL;
+    }
     root = mount->root;
     if (!root->initialized || root->mount != mount ||
         root->type != PROS_VFS_NODE_DIRECTORY ||
         (__atomic_load_n(&mount->lifecycle_state, __ATOMIC_ACQUIRE) &
-         PROS_ROOTFS_MOUNT_ACTIVE_BIT) == 0u)
+         PROS_ROOTFS_MOUNT_ACTIVE_BIT) == 0u) {
+        vfs_mount_unpin(mount);
         return PROS_ROOTFS_EINVAL;
+    }
+    if (vfs_vnode_get(root) != PROS_VFS_OK) {
+        vfs_mount_unpin(mount);
+        return PROS_ROOTFS_EINVAL;
+    }
 
     irq_flags = rootfs_lock();
     if (published_mount || published_root || draining_mount) {
         rootfs_unlock(irq_flags);
+        (void)vfs_vnode_put(root);
+        vfs_mount_unpin(mount);
         return PROS_ROOTFS_EBUSY;
-    }
-    if (vfs_vnode_get(root) != PROS_VFS_OK) {
-        rootfs_unlock(irq_flags);
-        return PROS_ROOTFS_EINVAL;
     }
     published_mount = mount;
     published_root = root;
@@ -70,6 +78,7 @@ int pros_rootfs_publish(struct pros_vfs_mount *mount)
     if (root_generation == 0u)
         ++root_generation;
     rootfs_unlock(irq_flags);
+    vfs_mount_unpin(mount);
     return PROS_ROOTFS_OK;
 }
 
