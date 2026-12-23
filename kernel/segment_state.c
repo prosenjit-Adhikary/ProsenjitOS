@@ -307,6 +307,17 @@ out:
     return result;
 }
 
+void pros_segment_state_read_bases(uint64_t *gs_base, uint64_t *fs_base,
+                                   uint64_t *kernel_gs_base)
+{
+    uint64_t flags = segment_irq_save();
+    if (gs_base) *gs_base = segment_read_msr(PROS_MSR_IA32_GS_BASE);
+    if (fs_base) *fs_base = segment_read_msr(PROS_MSR_IA32_FS_BASE);
+    if (kernel_gs_base)
+        *kernel_gs_base = segment_read_msr(PROS_MSR_IA32_KERNEL_GS_BASE);
+    segment_irq_restore(flags);
+}
+
 int pros_segment_state_validate_kernel_context(void)
 {
     uint64_t kernel_gs, fs_base, user_gs;
