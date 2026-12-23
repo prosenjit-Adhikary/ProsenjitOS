@@ -146,6 +146,27 @@ int main(void)
     CHECK(pros_boot_v1_range_is_pmm_excluded(
               &view, UINT64_MAX - 0xFFFu, 0x2000u) == -1);
 
+    /* The borrowed map pointer must remain bound to its exact location in
+     * the validated handoff allocation. */
+    {
+        struct pros_boot_v1_view forged = view;
+        forged.mmap = (const struct pros_boot_v1_mmap_entry *)(block + 136u);
+        CHECK(pros_boot_v1_range_is_pmm_excluded(
+                  &forged, 0x200000u, 0x1000u) == -1);
+        ((struct pros_boot_v1_header *)block)->mmap_offset = 136u;
+        CHECK(pros_boot_v1_range_is_pmm_excluded(
+                  &view, 0x200000u, 0x1000u) == -1);
+        ((struct pros_boot_v1_header *)block)->mmap_offset = 128u;
+        ((struct pros_boot_v1_header *)block)->flags = 1u;
+        CHECK(pros_boot_v1_range_is_pmm_excluded(
+                  &view, 0x200000u, 0x1000u) == -1);
+        ((struct pros_boot_v1_header *)block)->flags = 0u;
+        ((struct pros_boot_v1_header *)block)->reserved[0] = 1u;
+        CHECK(pros_boot_v1_range_is_pmm_excluded(
+                  &view, 0x200000u, 0x1000u) == -1);
+        ((struct pros_boot_v1_header *)block)->reserved[0] = 0u;
+    }
+
     /* Adjacent reserved descriptors may jointly cover an aperture; a gap
      * between reserved descriptors must fail closed. */
     {
