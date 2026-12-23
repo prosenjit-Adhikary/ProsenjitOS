@@ -1,3 +1,11 @@
+## 2026-12-23 — Local APIC / IOAPIC staged implementation design
+
+- Added `docs/APIC-IOAPIC-IMPLEMENTATION-DESIGN.md` as a design-only gate, refreshed against synchronized PR #689 head `6a0541acda6a94baf3ffe8544c0f6804bff7ac3c`.
+- Design reuses the ACPI MADT parser, uncached MMIO mapping, IDT/PIT/PIC timer path, and read-only PCI MSI/MSI-X capability discovery; it prohibits duplicate implementations.
+- First APIC milestone is xAPIC discovery only; x2APIC, SMP, PIC/PIT migration, MSI/MSI-X enablement, and xHCI IRQ enablement are deferred.
+- Requires staged CPU capability checks, IA32_APIC_BASE validation, LAPIC/IOAPIC mapping, GSI range/ISO validation, masked route readback, vector ownership, APIC EOI, and rollback before any route is unmasked.
+- No APIC implementation or hardware interrupt success is claimed. Implementation remains blocked until the dependency chain is integrated and each stage passes its tests.
+
 ## 2026-12-01 — Native BIOS CI gate for shared kernel entry-point changes
 
 - Audit of PR #687 showed that kernel/kernel.c changes selected kernel build, ISO QEMU boot, and timer/IRQ checks, but did not select native BIOS build/boot. The kernel entry point contains both Multiboot2 and native Boot Protocol dispatch, so this left the native loader's shared kernel entry path without an exact-head boot regression.
