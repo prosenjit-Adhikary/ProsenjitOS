@@ -276,6 +276,9 @@ start:
     ; Gather the firmware E820 memory map before entering protected mode.
     call collect_e820
     jc fatal
+    ; ACPI RSDP is an optional firmware table locator. Publish it only after
+    ; signature/checksum validation and proof that E820 marks the full range reserved.
+    call collect_acpi_rsdp
     DEBUG_CHAR 'B'
     ; EDD data is an optional firmware-local locator hint. Failure or lack
     ; of EDD support never prevents boot and never becomes device authority.
@@ -348,6 +351,194 @@ collect_e820:
     ret
 .fail:
     stc
+    ret
+
+; Search the EBDA (first 1 KiB) and then the BIOS ROM window for an ACPI RSDP.
+; Only a checksum-valid structure wholly covered by a reserved E820 entry is
+; published. All physical addresses remain below 1 MiB in this real-mode scan.
+collect_acpi_rsdp:
+    pushad
+    push ds
+    push es
+    xor ax, ax
+    mov ds, ax
+    mov dword [acpi_rsdp_phys], 0
+    mov dword [acpi_rsdp_size], 0
+
+    mov ax, [0x040E]
+    test ax, ax
+    jz .bios_scan
+    cmp ax, 0x8000
+    jb .bios_scan
+    cmp ax, 0xA000
+    jae .bios_scan
+    mov es, ax
+    cmp byte [es:0], 1
+    jb .bios_scan
+    mov ax, es
+    movzx eax, ax
+    shl eax, 4
+    add eax, 1024
+    mov [rsdp_scan_end], eax
+    xor di, di
+    mov cx, 64
+.ebda_loop:
+    call check_rsdp_candidate
+    jc .found
+    add di, 16
+    loop .ebda_loop
+
+.bios_scan:
+    mov dword [rsdp_scan_end], 0x00100000
+    mov ax, 0xE000
+    mov es, ax
+    xor di, di
+    mov bp, 2
+.bios_segment:
+    mov cx, 4096
+.bios_loop:
+    call check_rsdp_candidate
+    jc .found
+    add di, 16
+    loop .bios_loop
+    mov ax, es
+    add ax, 0x1000
+    mov es, ax
+    xor di, di
+    dec bp
+    jnz .bios_segment
+    jmp .done
+.found:
+    ; The candidate has already been copied into the handoff fields.
+.done:
+    pop es
+    pop ds
+    popad
+    ret
+
+; Check ES:DI for an RSDP, its legacy/extended checksums, scan-range bounds,
+; and a single reserved E820 record covering the complete structure.
+check_rsdp_candidate:
+    pushad
+    push es
+    cmp dword [es:di], 0x20445352 ; "RSD "
+    jne .not_found
+    cmp dword [es:di + 4], 0x20525450 ; "PTR "
+    jne .not_found
+
+    xor ax, ax
+    mov si, di
+    mov cx, 20
+.legacy_checksum:
+    add al, [es:si]
+    inc si
+    loop .legacy_checksum
+    test al, al
+    jnz .not_found
+
+    mov al, [es:di + 15]
+    test al, al
+    jz .legacy_size
+    cmp al, 2
+    jb .not_found
+    mov eax, [es:di + 20]
+    cmp eax, 36
+    jb .not_found
+    cmp eax, 4096
+    ja .not_found
+    cmp byte [es:di + 33], 0
+    jne .not_found
+    cmp byte [es:di + 34], 0
+    jne .not_found
+    cmp byte [es:di + 35], 0
+    jne .not_found
+    mov [rsdp_candidate_size], eax
+    mov cx, ax
+    xor ax, ax
+    mov si, di
+.extended_checksum:
+    add al, [es:si]
+    inc si
+    loop .extended_checksum
+    test al, al
+    jnz .not_found
+    jmp .range_check
+
+.legacy_size:
+    mov dword [rsdp_candidate_size], 20
+
+.range_check:
+    mov ax, es
+    movzx eax, ax
+    shl eax, 4
+    movzx edx, di
+    add eax, edx
+    mov [rsdp_candidate_phys], eax
+    mov edx, eax
+    add edx, [rsdp_candidate_size]
+    jc .not_found
+    cmp edx, [rsdp_scan_end]
+    ja .not_found
+    call rsdp_range_reserved
+    jnc .not_found
+
+    mov eax, [rsdp_candidate_phys]
+    mov [acpi_rsdp_phys], eax
+    mov eax, [rsdp_candidate_size]
+    mov [acpi_rsdp_size], eax
+    pop es
+    popad
+    stc
+    ret
+.not_found:
+    pop es
+    popad
+    clc
+    ret
+
+; CF=1 only if one enabled/reserved E820 record wholly covers the candidate.
+rsdp_range_reserved:
+    pushad
+    mov eax, [rsdp_candidate_phys]
+    mov edx, eax
+    add edx, [rsdp_candidate_size]
+    jc .not_reserved
+    mov si, E820_BUFFER + 4
+    mov cx, [E820_BUFFER]
+.scan:
+    test cx, cx
+    jz .not_reserved
+    cmp dword [si + 4], 0
+    jne .next
+    mov eax, [si + 0]
+    cmp eax, [rsdp_candidate_phys]
+    ja .next
+    mov edx, [si + 0]
+    add edx, [si + 8]
+    mov ebp, [si + 4]
+    adc ebp, [si + 12]
+    test ebp, ebp
+    jnz .end_covers
+    mov eax, [rsdp_candidate_phys]
+    add eax, [rsdp_candidate_size]
+    cmp edx, eax
+    jb .next
+.end_covers:
+    cmp dword [si + 16], 1
+    jne .reserved
+    test dword [si + 20], 1
+    jz .reserved
+.next:
+    add si, 24
+    dec cx
+    jmp .scan
+.reserved:
+    popad
+    stc
+    ret
+.not_reserved:
+    popad
+    clc
     ret
 
 ; Refuse to read or copy kernel bytes outside firmware-reported usable RAM.
@@ -623,7 +814,13 @@ build_boot_v1_info:
     mov dword [BOOT_V1_BUFFER + 20], 0
     mov dword [BOOT_V1_BUFFER + 24], 128
     mov dword [BOOT_V1_BUFFER + 32], 24
-    ; No modules, framebuffer, or ACPI copy are advertised. The optional BIOS EDD blob is filled below only when the firmware probe succeeds.
+    ; ACPI RSDP is a validated firmware-physical range, not a kernel virtual pointer.
+    mov eax, [acpi_rsdp_phys]
+    mov [BOOT_V1_BUFFER + 80], eax
+    mov dword [BOOT_V1_BUFFER + 84], 0
+    mov eax, [acpi_rsdp_size]
+    mov [BOOT_V1_BUFFER + 88], eax
+    ; No modules or framebuffer are advertised. The optional BIOS EDD blob is filled below only when the firmware probe succeeds.
 
     mov si, E820_BUFFER + 4
     mov cx, [E820_BUFFER]
@@ -1059,6 +1256,11 @@ gdt32:
 
 BITS 16
 boot_drive db 0
+acpi_rsdp_phys dd 0
+acpi_rsdp_size dd 0
+rsdp_scan_end dd 0
+rsdp_candidate_phys dd 0
+rsdp_candidate_size dd 0
 edd_valid db 0
 edd_path_valid db 0
 edd_version db 0
