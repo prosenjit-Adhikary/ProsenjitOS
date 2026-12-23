@@ -147,6 +147,9 @@ enter_user_mode:
     push qword 0x1B
     push rax
     mov rdi, r8
+    ; The first CPL3 entry is outside the syscall/timer return wrappers.
+    ; Move from the kernel per-CPU GS base to the thread's initial user GS.
+    swapgs
     iretq
 
 user_mode_exit_trampoline:

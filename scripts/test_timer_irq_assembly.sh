@@ -844,45 +844,109 @@ while IFS= read -r source; do
     fi
 done < <(find "$ROOT/boot" "$ROOT/kernel" -type f \( -name '*.asm' -o -name '*.s' -o -name '*.S' \) -print)
 
-# FS/GS architectural switching is intentionally fail-closed at this stage.
-# A partial SWAPGS in only one entry path would expose kernel CPU-local state
-# to CPL3 or make NMI/nested-entry handling unsafe. Keep this guard until the
-# shared syscall/PIC/LAPIC/exception/NMI entry-exit ABI and two-CPL3-thread
-# runtime tests are implemented together.
-# Reject SWAPGS in every boot/kernel assembly source, not just the currently
-# known entry stubs. This prevents a new helper or trampoline from bypassing
-# the shared privilege-entry/exit ABI gate.
-while IFS= read -r source; do
-    if grep -Eiq '(^|[[:space:]])swapgs([[:space:]]|$)' "$source"; then
-        echo "partial SWAPGS is forbidden before the complete per-CPU GS ABI is validated: $source" >&2
+# FSGSBASE remains disabled on both BSP and AP entry paths. The kernel
+# owns FS_BASE/GS_BASE via the centralized segment-state implementation.
+for source in "$ROOT/boot/entry.asm" "$ROOT/boot/ap_trampoline.asm"; do
+    grep -Fq 'and eax, 0xFFFEFFFF' "$source" || {
+        echo "boot entry must clear CR4.FSGSBASE before kernel execution: $source" >&2
         exit 1
+    }
+done
+while IFS= read -r source; do
+    if grep -Eiq '(^|[[:space:]])mov[[:space:]]+cr4[[:space:]]*,' "$source"; then
+        case "$source" in
+            "$ROOT/boot/entry.asm"|"$ROOT/boot/ap_trampoline.asm") ;;
+            *)
+                echo "unreviewed CR4 writer bypasses the FSGSBASE boot invariant: $source" >&2
+                exit 1
+                ;;
+        esac
     fi
 done < <(find "$ROOT/boot" "$ROOT/kernel" -type f \( -name '*.asm' -o -name '*.s' -o -name '*.S' \) -print)
 
-# No direct FS/GS base MSR selector may be introduced before the coordinated
-# save/restore and entry/exit implementation is ready. Other MSRs (for example
-# IA32_APIC_BASE) remain permitted and are checked by their own contracts.
-if grep -ERiq --include='*.c' --include='*.h' --include='*.asm' --include='*.s' --include='*.S' \
-    'IA32_(FS|GS|KERNEL_GS)_BASE|0x[cC]000010[012]' "$ROOT/boot" "$ROOT/kernel"; then
-    echo "direct FS/GS base MSR access is forbidden before the complete segment ABI is validated" >&2
+# First CPL3 launch uses a direct IRETQ path and must SWAPGS before leaving CPL0.
+ENTRY_ASM="$ROOT/boot/entry.asm"
+USER_ENTRY="$(sed -n '/^enter_user_mode:/,/^user_mode_exit_trampoline:/p' "$ENTRY_ASM")"
+entry_swap="$(grep -nF 'swapgs' <<<"$USER_ENTRY" | head -n1 | cut -d: -f1)"
+entry_iret="$(grep -nF 'iretq' <<<"$USER_ENTRY" | head -n1 | cut -d: -f1)"
+[[ -n "$entry_swap" && -n "$entry_iret" ]] && (( entry_swap < entry_iret )) || {
+    echo "initial user IRETQ must activate the user's GS base with SWAPGS" >&2
     exit 1
-fi
-if ! grep -Fq 'No GS-base MSR is touched' "$ROOT/kernel/include/cpu_local.h"; then
-    echo "missing fail-closed FS/GS architecture boundary: cpu_local.h GS-base guard" >&2
-    exit 1
-fi
-if ! grep -Fq 'never executes RDMSR,' "$ROOT/kernel/include/user_segment_state.h" ||
-   ! grep -Fq 'WRMSR, or SWAPGS.' "$ROOT/kernel/include/user_segment_state.h"; then
-    echo "missing fail-closed FS/GS architecture boundary: user_segment_state.h MSR/SWAPGS guard" >&2
-    exit 1
-fi
+}
 
-# Keep the host-side paranoid GS policy oracle free of privileged operations.
+# Syscall entry/return, PIC timer entry/return and APIC vector entry/return
+# all use the same kernel-GS ownership convention.
+[[ "$(grep -Fc 'swapgs' <<<"$syscall_isr")" -ge 2 ]] || {
+    echo "syscall CPL3 entry and selected-frame return must both SWAPGS" >&2
+    exit 1
+}
+[[ "$(grep -Fc 'swapgs' <<<"$isr")" -ge 3 ]] || {
+    echo "PIC timer ISR lacks SWAPGS at entry and both IRETQ return paths" >&2
+    exit 1
+}
+[[ "$(grep -Fc 'swapgs' <<<"$APIC_ISR")" -ge 2 ]] || {
+    echo "APIC ISR lacks SWAPGS entry/return handling" >&2
+    exit 1
+}
+PARANOID_ISR="$(sed -n '/^isr_common:/,/^; Read IA32_APIC_BASE/p' "$ASM")"
+for invariant in 'mov ecx, 0xC0000101' 'rdmsr' 'call nmi_dispatch' 'swapgs' '.isr_invalid_gs_halt'; do
+    grep -Fq "$invariant" <<<"$PARANOID_ISR" || {
+        echo "paranoid exception/NMI SWAPGS invariant missing: $invariant" >&2
+        exit 1
+    }
+done
+
+# FS/GS MSR access stays centralized in segment_state.c; assembly reads only
+# IA32_GS_BASE for the paranoid transition-window decision.
+while IFS= read -r source; do
+    case "$source" in
+        "$ROOT/kernel/segment_state.c"|"$ROOT/kernel/idt.asm"|"$ROOT/kernel/include/segment_state.h") ;;
+        *)
+            echo "unreviewed FS/GS MSR access outside segment-state/entry ABI: $source" >&2
+            exit 1
+            ;;
+    esac
+done < <(grep -ERil --include='*.c' --include='*.h' --include='*.asm' --include='*.s' --include='*.S' \
+    'IA32_(FS|GS|KERNEL_GS)_BASE|0x[cC]000010[012]' "$ROOT/boot" "$ROOT/kernel")
+
+# All scheduler publication sites switch the thread-owned FS/GS pair while
+# holding scheduler_queue_lock; idle/park handoffs detach it before clearing
+# the CPU's current-thread owner.
+grep -Fq 'pros_segment_state_switch(prev, next)' "$THREAD_C" || {
+    echo "scheduler does not save/restore per-thread FS/GS state" >&2
+    exit 1
+}
+grep -Fq 'pros_segment_state_detach_current(prev)' "$THREAD_C" || {
+    echo "scheduler idle/park path does not clear user FS/GS bases" >&2
+    exit 1
+}
+grep -Fq 'pros_segment_state_init_cpu(bsp)' "$KERNEL_C" || {
+    echo "BSP does not install its per-CPU kernel GS base" >&2
+    exit 1
+}
+grep -Fq 'pros_segment_state_init_cpu(cpu)' "$KERNEL_C" || {
+    echo "AP C-entry does not install the executing AP's per-CPU kernel GS base" >&2
+    exit 1
+}
+grep -Fq 'pros_segment_state_selftest(bsp)' "$KERNEL_C" || {
+    echo "BSP runtime SWAPGS/NMI self-test is missing" >&2
+    exit 1
+}
+grep -Fq 'pros_segment_state_thread_switch_selftest()' "$KERNEL_C" || {
+    echo "hardware FS/GS thread-switch self-test is missing" >&2
+    exit 1
+}
+grep -Fq 'pros_segment_state_test_reset' "$ROOT/tests/segment_state_test.c" || {
+    echo "host FS/GS MSR backend tests are missing" >&2
+    exit 1
+}
+
+# The host-side paranoid GS policy oracle must remain free of privileged ops.
 if grep -Eiq '(^|[^[:alnum:]_])(asm|__asm__)([^[:alnum:]_]|$)' \
     "$ROOT/kernel/include/gs_transition_policy.h" \
     "$ROOT/tests/gs_transition_policy_test.c"; then
-    echo "GS transition policy host model must not execute privileged MSR/SWAPGS operations" >&2
+    echo "GS transition policy host model must not execute privileged instructions" >&2
     exit 1
 fi
 
-echo "ProsenjitOS: partial FS/GS architectural switching remains fail-closed"
+echo "ProsenjitOS: per-CPU GS ownership, SWAPGS syscall/timer/APIC/NMI entry/exit, and FS/GS scheduler contracts passed"

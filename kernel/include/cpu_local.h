@@ -13,9 +13,9 @@
  * Cache-line-aligned CPU-local storage.
  *
  * The registry is initialized on the BSP before any AP can be started.
- * AP records remain offline until a later startup path has installed that
- * processor's private descriptor tables and stacks. No GS-base MSR is touched
- * by this module; publishing a CPU-local pointer is a separate privileged step.
+ * Each executing CPU installs its own GS_BASE from this validated record:
+ * BSP during boot and AP during the private GDT/TSS/IDT C-entry handshake.
+ * AP records remain offline and unschedulable until the separate SMP gates pass.
  */
 struct pros_cpu_arch_state;
 
