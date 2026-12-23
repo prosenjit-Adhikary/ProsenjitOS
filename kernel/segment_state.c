@@ -239,6 +239,18 @@ int pros_segment_state_validate_current_thread(const struct pros_thread *thread)
     return PROS_SEGMENT_STATE_OK;
 }
 
+int pros_segment_state_validate_kernel_context(void)
+{
+    uint64_t kernel_gs = segment_read_msr(PROS_MSR_IA32_GS_BASE);
+    uint64_t fs_base = segment_read_msr(PROS_MSR_IA32_FS_BASE);
+    uint64_t user_gs = segment_read_msr(PROS_MSR_IA32_KERNEL_GS_BASE);
+    if (!pros_kernel_segment_base_valid(kernel_gs))
+        return PROS_SEGMENT_STATE_ECPU;
+    if (fs_base != 0u || user_gs != 0u)
+        return PROS_SEGMENT_STATE_EBASE;
+    return PROS_SEGMENT_STATE_OK;
+}
+
 uint64_t pros_segment_state_user_entry_count(void)
 {
     return __atomic_load_n(&segment_user_entries, __ATOMIC_ACQUIRE);
