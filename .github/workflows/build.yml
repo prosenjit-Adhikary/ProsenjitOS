@@ -354,6 +354,7 @@ jobs:
           }
 
           require_log "ProsenjitOS: x86-64 long mode active"
+          require_log "ProsenjitOS: ACPI MADT discovery validated; CPUs ="
           require_log "ProsenjitOS: TSS RSP0 setter validation passed"
           require_log "ProsenjitOS: TSS RSP0 follows cooperative scheduler switches passed"
           require_log "ProsenjitOS: TSS RSP0 follows interrupt-frame scheduler switches passed"
@@ -488,6 +489,7 @@ jobs:
 
           require_native_log "ProsenjitOS: ProsenjitOS Boot Protocol v1 validated"
           require_native_log "ProsenjitOS: native BIOS ACPI RSDP handoff and checksum validation passed; physical ="
+          require_native_log "ProsenjitOS: ACPI MADT discovery validated; CPUs ="
           require_native_log "ProsenjitOS: BIOS EDD boot-device hint validated (firmware-local only; not a block-device identity)"
           require_native_log "ProsenjitOS: BIOS EDD boot-device hint uniquely matched ATA candidate (untrusted hint)"
           require_native_log "ProsenjitOS: native ProsenjitFS root mounted and globally published; snapshot lookup passed"
