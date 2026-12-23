@@ -1,6 +1,6 @@
 # Local APIC and IOAPIC Implementation Design
 
-Status: **Stage A1 implemented in PR #691; APIC MSR discovery and all hardware initialization remain unimplemented**. This document is based on the source audit at PR #689 head `6a0541acda6a94baf3ffe8544c0f6804bff7ac3c`, stacked on PR #688, #687 and #684. It must be re-audited after the dependency chain lands on main and before hardware implementation.
+Status: **Stage A1 implemented in PR #691; APIC MSR discovery and all hardware initialization remain unimplemented**. This document retains the original APIC design audit at PR #689 head `6a0541acda6a94baf3ffe8544c0f6804bff7ac3c`; its ACPI dependency references are updated to PR #831 (bounded discovery/parser) and PR #687 (kernel-path MADT parse). PR #691 adds only the Stage A1 CPU-feature snapshot decoder; APIC MSR access and hardware initialization remain future stages.
 
 ## 1. Existing foundations to reuse
 
