@@ -17,7 +17,7 @@ grep -Fq 'frame[2] == (uint64_t)(uintptr_t)pros_apic_wrmsr_fault_site' "$KERNEL"
 grep -Fq 'frame[2] = (uint64_t)(uintptr_t)pros_apic_rdmsr_fault_fixup' "$KERNEL" || fail "RDMSR fixup target missing"
 grep -Fq 'frame[2] = (uint64_t)(uintptr_t)pros_apic_wrmsr_fault_fixup' "$KERNEL" || fail "WRMSR fixup target missing"
 EXCEPTION_ENTRY="$(awk '/^isr_common:/ { active=1 } active { print } active && /iretq/ { exit }' "$ASM")"
-for invariant in 'push rbx' 'mov rbx, rsp' 'lea rdi, [rbx + 8]' 'and rsp, -16' 'call exception_dispatch' 'mov rsp, rbx' 'pop rbx'; do
+for invariant in 'cld' 'push rbx' 'mov rbx, rsp' 'lea rdi, [rbx + 8]' 'and rsp, -16' 'call exception_dispatch' 'mov rsp, rbx' 'pop rbx'; do
     grep -Fq "$invariant" <<<"$EXCEPTION_ENTRY" || fail "exception entry stack-alignment invariant missing: $invariant"
 done
 if grep -Fq 'sub rsp, 8' <<<"$EXCEPTION_ENTRY"; then

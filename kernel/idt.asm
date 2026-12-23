@@ -319,6 +319,7 @@ idt_load:
 
 isr_common:
     cli
+    cld
     ; Preserve the original exception-frame pointer and callee-saved RBX.
     ; The faulting instruction can have a different stack alignment depending
     ; on helper-local saves, so align dynamically before entering C.
