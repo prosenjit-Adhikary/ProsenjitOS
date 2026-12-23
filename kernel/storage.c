@@ -1,7 +1,7 @@
 #include "storage.h"
 #include "vfs_provider.h"
 #include "ata_pio.h"
-#include "prosenjitfs.h"
+#include "include/prosenjitfs.h"
 #include "rootfs.h"
 #include "abi/boot.h"
 #include <stddef.h>
