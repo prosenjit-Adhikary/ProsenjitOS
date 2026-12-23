@@ -103,6 +103,25 @@ int main(void)
     CHECK(result.used_xsdt == 1u);
 
     sentinel = result;
+    /* A second MADT signature in the root table is ambiguous and rejected. */
+    memory.count = 3u;
+    memory.regions[0].size = 52u;
+    init_sdt(memory.regions[0].bytes, "XSDT", 52u);
+    put64(memory.regions[0].bytes + 36u, 0x2000u);
+    put64(memory.regions[0].bytes + 44u, 0x3000u);
+    checksum(memory.regions[0].bytes, 52u, 9u);
+    memory.regions[2].base = 0x3000u;
+    memory.regions[2].size = 44u;
+    init_sdt(memory.regions[2].bytes, "APIC", 44u);
+    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_phys,
+                              &memory, &result) == PROS_ACPI_ROOT_EDUPLICATE);
+    CHECK(memcmp(&result, &sentinel, sizeof(result)) == 0);
+
+    memory.count = 2u;
+    memory.regions[0].size = 44u;
+    init_sdt(memory.regions[0].bytes, "XSDT", 44u);
+    put64(memory.regions[0].bytes + 36u, 0x2000u);
+    checksum(memory.regions[0].bytes, 44u, 9u);
     rsdp[8] ^= 1u;
     CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_phys,
                               &memory, &result) == PROS_ACPI_ROOT_EFORMAT);
