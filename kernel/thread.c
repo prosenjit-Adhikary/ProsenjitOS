@@ -589,7 +589,9 @@ int thread_schedule(void) {
             thread_remove_queued(prev) == 0)
             prev->state = PROS_THREAD_RUNNING;
         (void)thread_enqueue(next);
-        return -1;
+        /* Segment-base ownership is a kernel invariant; never resume with
+         * an unverified FS/GS pair. */
+        for (;;) __asm__ volatile ("cli; hlt");
     }
 
     current_thread = next;
@@ -831,7 +833,9 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
             for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
         }
         thread_restore_kernel_stack(prev);
-        return current_frame;
+        /* A failed FS/GS transition must never IRET into an unverified
+         * user context. */
+        for (;;) __asm__ volatile ("cli; hlt");
     }
 
     current_thread = next;
