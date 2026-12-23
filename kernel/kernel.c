@@ -401,6 +401,15 @@ void exception_dispatch(uint64_t *frame) {
 }
 
 void user_mode_test_complete(void) {
+    uint64_t validated_entries = pros_segment_state_user_entry_count();
+    if (validated_entries == 0u ||
+        pros_segment_state_validate_kernel_context() != PROS_SEGMENT_STATE_OK) {
+        serial_write("ProsenjitOS: ERROR CPL3 SWAPGS/FS/GS return-state validation failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: CPL3 syscall SWAPGS and per-thread FS/GS validation passed; entries = ");
+    serial_hex64(validated_entries);
+    serial_write("\n");
     serial_write("ProsenjitOS: CPL3 user-mode and IPC syscall test passed\n");
     vga_write("ProsenjitOS: CPL3 user mode online", 0x0F);
     for (;;) __asm__ volatile ("cli; hlt");
