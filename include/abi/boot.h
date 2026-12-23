@@ -23,6 +23,13 @@
 
 #define PROSENJIT_BOOT_DEVICE_NONE 0u
 #define PROSENJIT_BOOT_DEVICE_OPAQUE_V1 1u
+#define PROSENJIT_BOOT_DEVICE_BIOS_EDD_V1 2u
+#define PROSENJIT_BOOT_DEVICE_SOURCE_BIOS_EDD 1u
+#define PROSENJIT_BOOT_DEVICE_BIOS_EDD_PATH_V1 3u
+#define PROSENJIT_BOOT_BIOS_EDD_MAGIC 0x31444542u /* BED1 */
+#define PROSENJIT_BOOT_BIOS_EDD_PATH_MAGIC 0x33504445u /* EDP3 */
+#define PROSENJIT_BOOT_BIOS_EDD_PATH_SIGNATURE 0xBEDDu
+#define PROSENJIT_BOOT_BIOS_EDD_PATH_LENGTH 0x24u
 
 #if defined(__GNUC__) || defined(__clang__)
 #define PROSENJIT_BOOT_PACKED __attribute__((packed))
@@ -72,6 +79,48 @@ struct pros_boot_v1_module_entry {
     uint32_t flags;
 } PROSENJIT_BOOT_PACKED;
 
+/* Firmware-local BIOS EDD locator. This is an untrusted hint, never a
+ * block-device ID or root authorization token. */
+struct pros_boot_v1_bios_edd_locator {
+    uint32_t magic;
+    uint16_t size;
+    uint8_t version;
+    uint8_t source;
+    uint8_t bios_drive;
+    uint8_t edd_version;
+    uint16_t bytes_per_sector;
+    uint16_t edd_features;
+    uint16_t reserved0;
+    uint64_t total_sectors;
+    uint8_t reserved[8];
+} PROSENJIT_BOOT_PACKED;
+
+/* EDD 3.0 path-bearing locator. This is a new kind and never changes the
+ * layout or interpretation of the original 32-byte BED1 record. The final
+ * 36 bytes are the EDD 3.0 device-path information from AH=48h (offset 0x1E).
+ * It remains untrusted firmware data, not an authorization token. */
+struct pros_boot_v1_bios_edd_path_locator {
+    uint32_t magic;
+    uint16_t size;
+    uint8_t version;
+    uint8_t source;
+    uint8_t bios_drive;
+    uint8_t edd_version;
+    uint16_t bytes_per_sector;
+    uint16_t edd_features;
+    uint16_t reserved0;
+    uint64_t total_sectors;
+    uint16_t path_signature;
+    uint8_t path_length;
+    uint8_t path_reserved[3];
+    uint8_t host_bus[4];
+    uint8_t interface_type[8];
+    uint8_t interface_path[8];
+    uint8_t device_path[8];
+    uint8_t path_reserved1;
+    uint8_t path_checksum;
+} PROSENJIT_BOOT_PACKED;
+
 /* Parsed views borrow bytes from the caller; they never own or copy the block. */
 struct pros_boot_v1_view {
     const struct pros_boot_v1_header *header;
@@ -89,6 +138,11 @@ _Static_assert(offsetof(struct pros_boot_v1_header, acpi_rsdp_phys) == 80, "boot
 _Static_assert(offsetof(struct pros_boot_v1_header, reserved) == 104, "boot v1 reserved offset");
 _Static_assert(sizeof(struct pros_boot_v1_mmap_entry) == 24, "boot v1 mmap entry size");
 _Static_assert(sizeof(struct pros_boot_v1_module_entry) == 24, "boot v1 module entry size");
+_Static_assert(sizeof(struct pros_boot_v1_bios_edd_locator) == 32, "BIOS EDD locator size");
+_Static_assert(offsetof(struct pros_boot_v1_bios_edd_locator, total_sectors) == 16, "BIOS EDD sector-count offset");
+_Static_assert(sizeof(struct pros_boot_v1_bios_edd_path_locator) == 60, "BIOS EDD path locator size");
+_Static_assert(offsetof(struct pros_boot_v1_bios_edd_path_locator, host_bus) == 30, "BIOS EDD host-bus offset");
+_Static_assert(offsetof(struct pros_boot_v1_bios_edd_path_locator, path_checksum) == 59, "BIOS EDD path checksum offset");
 #endif
 
 /* Returns zero only after the complete in-allocation structure is validated.
@@ -104,6 +158,13 @@ int pros_boot_v1_parse_with_limit(const void *allocation, size_t available_bytes
 /* Decode the boot CPU's effective MAXPHYADDR from captured CPUID values.
  * If leaf 0x80000008 is unavailable, require PAE and use the 36-bit
  * architectural fallback. Outputs are written only on success. */
+int pros_boot_v1_decode_bios_edd_locator(
+    const void *payload, size_t payload_size,
+    const struct pros_boot_v1_bios_edd_locator **out);
+int pros_boot_v1_decode_bios_edd_path_locator(
+    const void *payload, size_t payload_size,
+    const struct pros_boot_v1_bios_edd_path_locator **out);
+
 int pros_boot_v1_decode_maxphyaddr(uint32_t max_extended_leaf,
                                    uint32_t extended_leaf_8_eax,
                                    uint32_t leaf_1_edx,
