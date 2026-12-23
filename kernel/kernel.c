@@ -2540,17 +2540,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
      */
     uint64_t ready_threads_before = thread_runnable_count();
     uint64_t parked_threads = thread_park_all_ready();
-    if (thread_state(&worker_thread) == PROS_THREAD_READY &&
-        thread_set_state(&worker_thread, PROS_THREAD_BLOCKED) != 0) {
-        serial_write("ProsenjitOS: ERROR could not block the legacy diagnostic worker\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
     if (thread_current() != &init_thread ||
         parked_threads == UINT64_MAX ||
         parked_threads != ready_threads_before ||
-        thread_runnable_count() != 0u ||
-        (thread_state(&worker_thread) != PROS_THREAD_BLOCKED &&
-         thread_state(&worker_thread) != PROS_THREAD_DEAD)) {
+        thread_runnable_count() != 0u) {
         serial_write("ProsenjitOS: ERROR could not isolate the CPL3 timer run queue\n");
         serial_write("ProsenjitOS: ready before = ");
         serial_hex64(ready_threads_before);
@@ -2559,6 +2552,16 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("; remaining = ");
         serial_hex64(thread_runnable_count());
         serial_write("\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_state(&worker_thread) == PROS_THREAD_READY &&
+        thread_set_state(&worker_thread, PROS_THREAD_BLOCKED) != 0) {
+        serial_write("ProsenjitOS: ERROR could not block the legacy diagnostic worker\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_state(&worker_thread) != PROS_THREAD_BLOCKED &&
+        thread_state(&worker_thread) != PROS_THREAD_DEAD) {
+        serial_write("ProsenjitOS: ERROR legacy diagnostic worker remained runnable\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: isolated CPL3 timer run queue; parked diagnostic threads = ");
