@@ -2207,3 +2207,9 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Added queue peek/commit regression coverage, invalid-handle CPL3 rejection, and empty-queue EAGAIN handling. Existing IRQ1/PS/2 driver and GRUB/input initialization from current main are preserved.
 - Current runtime scope is one authorized init-process consumer on the single-BSP path. Before multi-thread concurrent readers or SMP input delivery are enabled, consumer serialization/reservation and a multi-reader test are required. Current CPL3 smoke test does not inject a physical/virtual keypress through IRQ1; no end-to-end key-delivery or interrupt-driven compositor claim is made.
 - Exact final PR-head Build/Boot and Security Architecture workflows are required. Existing historical PR #792 runs are not reused as validation for this clean-main branch.
+
+## 2026-12-24 — Explicit NASM addressing mode
+
+- The exact-head #874 Build/Boot log emitted NASM's deprecation warning for implicit `DEFAULT ABS` at `boot/entry.asm:154`.
+- Added an explicit `DEFAULT ABS` directive immediately after `BITS 32`; this preserves existing absolute-address semantics and does not alter boot flow or user-mode behavior.
+- Fresh exact-head Build/Boot and Security Architecture workflows are required after this warning-only source update.
