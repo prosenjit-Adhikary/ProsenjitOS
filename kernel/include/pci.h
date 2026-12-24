@@ -94,10 +94,6 @@ int pci_get_interrupt_capabilities(
     const struct pros_pci_device *device,
     struct pros_pci_interrupt_caps *caps);
 /*
- * Destructively size a type-0/type-1 BAR with decode disabled during probing.
- * Any unverified restoration quarantines the PCI function until reboot.
- */
-/*
  * Read the assigned BAR base/type and current PCI command bits without writing
  * configuration space. The returned snapshot has no size and is not mappable
  * until a separately trusted resource source supplies a validated extent.
@@ -105,6 +101,10 @@ int pci_get_interrupt_capabilities(
 int pci_read_bar_assignment(
     const struct pros_pci_device *device, uint8_t bar_index,
     struct pros_pci_bar_assignment *assignment);
+/*
+ * Destructively size a type-0/type-1 BAR with decode disabled during probing.
+ * Any unverified restoration quarantines the PCI function until reboot.
+ */
 int pci_get_bar(const struct pros_pci_device *device, uint8_t bar_index,
                 struct pros_pci_bar *bar);
 /* Enable memory decoding without granting bus-master DMA permission. */
