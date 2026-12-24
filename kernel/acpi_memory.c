@@ -41,129 +41,6 @@ static int append_allowed_range(struct pros_acpi_memory_map *map,
     return PROS_ACPI_MEMORY_OK;
 }
 
-static int boot_objects_overlap_reserved_tail(
-    const struct pros_boot_v1_view *view,
-    uint64_t base, uint64_t length)
-{
-    uint64_t end;
-    if (!length || length > UINT64_MAX - base)
-        return 1;
-    end = base + length;
-
-    /* The parsed Boot v1 allocation, including its opaque device bytes,
-     * is bootloader-owned and must never be admitted as firmware table RAM. */
-    if (!view->header->total_size ||
-        view->header->total_size > UINT64_MAX - view->header->self_phys)
-        return 1;
-    {
-        uint64_t boot_end = view->header->self_phys +
-                            view->header->total_size;
-        if (base < boot_end && view->header->self_phys < end)
-            return 1;
-    }
-
-    if (view->header->modules_count != 0u) {
-        if (!view->modules)
-            return 1;
-        for (uint32_t i = 0u; i < view->header->modules_count; ++i) {
-            const struct pros_boot_v1_module_entry *module =
-                &view->modules[i];
-            uint64_t module_end;
-            if (!module->length ||
-                module->length > UINT64_MAX - module->start)
-                return 1;
-            module_end = module->start + module->length;
-            if (base < module_end && module->start < end)
-                return 1;
-        }
-    }
-
-    if (view->header->framebuffer_size != 0u) {
-        uint64_t framebuffer_end;
-        if (view->header->framebuffer_size >
-            UINT64_MAX - view->header->framebuffer_phys)
-            return 1;
-        framebuffer_end = view->header->framebuffer_phys +
-                          view->header->framebuffer_size;
-        if (base < framebuffer_end &&
-            view->header->framebuffer_phys < end)
-            return 1;
-    }
-    return 0;
-}
-
-/*
- * SeaBIOS malloc_high can carve a small firmware table pool from the highest
- * usable low-4-GiB E820 RAM extent and publish that tail as E820_RESERVED.
- * Do not treat reserved memory generally as RAM. Derive one special candidate
- * only when a small page-aligned type-2 range starts exactly at the end of
- * the largest usable range below 4 GiB, that preceding range is large, and
- * no boot module/framebuffer owns any part of the candidate. The caller must
- * still reach it through the validated RSDP/root-table chain and map it
- * read-only, NX, and uncached. The candidate is never admitted to the PMM.
- */
-static void derive_firmware_table_tail(
-    const struct pros_boot_v1_view *view,
-    struct pros_acpi_memory_map *out)
-{
-    uint64_t highest_usable_end = 0u;
-    uint64_t highest_usable_length = 0u;
-    uint32_t highest_usable_index = UINT32_MAX;
-
-    out->firmware_table_tail_valid = 0u;
-    out->firmware_table_tail.base = 0u;
-    out->firmware_table_tail.length = 0u;
-
-    for (uint32_t i = 0u; i < view->header->mmap_count; ++i) {
-        const struct pros_boot_v1_mmap_entry *entry = &view->mmap[i];
-        uint64_t end;
-        if (entry->type != PROSENJIT_BOOT_MEMORY_USABLE ||
-            !entry->length || entry->length > UINT64_MAX - entry->base)
-            continue;
-        end = entry->base + entry->length;
-        if (end > PROS_ACPI_MEMORY_FIRMWARE_TAIL_LIMIT)
-            continue;
-        if (end > highest_usable_end) {
-            highest_usable_end = end;
-            highest_usable_length = entry->length;
-            highest_usable_index = i;
-        }
-    }
-
-    if (highest_usable_index == UINT32_MAX ||
-        highest_usable_index + 1u >= view->header->mmap_count ||
-        highest_usable_length <
-            PROS_ACPI_MEMORY_FIRMWARE_TAIL_MIN_USABLE)
-        return;
-
-    {
-        const struct pros_boot_v1_mmap_entry *usable =
-            &view->mmap[highest_usable_index];
-        const struct pros_boot_v1_mmap_entry *tail =
-            &view->mmap[highest_usable_index + 1u];
-        uint64_t tail_end;
-        if (tail->type != PROSENJIT_BOOT_MEMORY_RESERVED ||
-            tail->base != highest_usable_end ||
-            !tail->length ||
-            tail->length > PROS_ACPI_MEMORY_FIRMWARE_TAIL_MAX_BYTES ||
-            (tail->base & (PROSENJIT_PAGE_SIZE - 1u)) != 0u ||
-            (tail->length & (PROSENJIT_PAGE_SIZE - 1u)) != 0u ||
-            tail->length > UINT64_MAX - tail->base)
-            return;
-        tail_end = tail->base + tail->length;
-        if (tail_end > PROS_ACPI_MEMORY_FIRMWARE_TAIL_LIMIT ||
-            usable->base > UINT64_MAX - usable->length ||
-            usable->base + usable->length != tail->base ||
-            boot_objects_overlap_reserved_tail(view, tail->base,
-                                               tail->length))
-            return;
-
-        out->firmware_table_tail.base = tail->base;
-        out->firmware_table_tail.length = tail->length;
-        out->firmware_table_tail_valid = 1u;
-    }
-}
-
 int pros_acpi_memory_map_from_boot_v1(
     const struct pros_boot_v1_view *view,
     struct pros_acpi_memory_map *out)
@@ -179,9 +56,6 @@ int pros_acpi_memory_map_from_boot_v1(
         return PROS_ACPI_MEMORY_EINVAL;
 
     out->count = 0u;
-    out->firmware_table_tail_valid = 0u;
-    out->firmware_table_tail.base = 0u;
-    out->firmware_table_tail.length = 0u;
     for (uint32_t i = 0u; i < view->header->mmap_count; ++i) {
         const struct pros_boot_v1_mmap_entry *entry = &view->mmap[i];
         uint64_t end;
@@ -204,7 +78,6 @@ int pros_acpi_memory_map_from_boot_v1(
     if (count == 0u)
         return PROS_ACPI_MEMORY_ENOTFOUND;
     out->count = count;
-    derive_firmware_table_tail(view, out);
     return PROS_ACPI_MEMORY_OK;
 }
 
