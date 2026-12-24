@@ -4321,7 +4321,7 @@ static int xhci_bootstrap_capability_selftest(void)
 
     /* CAPLENGTH moves the operational page-size read beyond the mapping. */
     registers[4] = (0x0100u << 16) | (1u << 0) | (1u << 2);
-    registers[0] = (0x0100u << 16) | 0xFF0u;
+    registers[0] = (0x0100u << 16) | 0xFF8u;
     if (xhci_parse_bootstrap_capabilities(registers, 0x1000u,
                                           &capabilities) !=
         PROS_USB_XHCI_EBOUNDS)
