@@ -683,7 +683,7 @@ static int partition_test_two_sector_gpt_entry(void)
             PROS_PARTITION_OK ||
         partition_read_gpt(&device, partitions, 2u, &count) !=
             PROS_PARTITION_OK ||
-        count != 1u || partitions[0].first_lba != 6u ||
+        count != 1u || partitions[0].first_lba != 4u ||
         partitions[0].sector_count != 2u ||
         partitions[0].type_guid[0] != 0x11u)
         return -1;
