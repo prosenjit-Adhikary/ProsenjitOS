@@ -2257,3 +2257,10 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Rebuilt this feature branch on corrected PR #690 head `aa9120d32ffec713619f7673e658c5a453163c90`, retaining the CPU feature implementation and CI coverage while preserving the #689 native-BIOS and ProsenjitFS diagnostic selection rules.
 - Refreshed the APIC design documentation against the synchronized #689 candidate; no privileged MSR access or APIC hardware operation is introduced by this feature slice.
 - Exact-head Build/Boot and Security Architecture must be rerun after this synchronization; earlier run IDs are historical evidence only.
+
+## 2026-12-24 — ACPI Boot v1 module metadata bounds follow-up
+
+- AI maintainer review of PR #872 found that the kernel snapshot caller already bounds `modules_count` and checks the modules pointer, but `pros_acpi_memory_map_from_boot_v1()` did not enforce the same precondition itself before the reserved-tail helper iterated module entries.
+- Added the same `PROSENJIT_BOOT_V1_MAX_MODULES` and non-null modules-array checks at the public admission helper boundary. Invalid metadata now returns `PROS_ACPI_MEMORY_EINVAL` before changing the output map.
+- Added regression coverage for oversized module counts and nonzero module counts with a null module array; the tests also assert that the output remains untouched on these invalid-argument paths.
+- Scope is limited to defensive API validation and its host test; the valid Boot v1 path and reserved-tail admission policy are unchanged. Exact-head Build/Boot and Security Architecture workflows must pass on the updated PR #872 head.
