@@ -56,7 +56,8 @@ static uint32_t partition_gpt_entry_sector_count(uint32_t offset,
     uint64_t span;
     uint64_t sectors;
     if (sector_size != PROS_PARTITION_SUPPORTED_SECTOR_SIZE ||
-        offset >= sector_size || entry_size == 0u)
+        offset >= sector_size || entry_size == 0u ||
+        entry_size > PROS_PARTITION_MAX_GPT_ENTRY_SIZE)
         return 0u;
     span = (uint64_t)offset + entry_size;
     sectors = (span + sector_size - 1u) / sector_size;
@@ -237,7 +238,8 @@ int partition_read_gpt(struct pros_block_device *device,
 {
     uint8_t header[PROS_PARTITION_SUPPORTED_SECTOR_SIZE];
     uint8_t backup_header[PROS_PARTITION_SUPPORTED_SECTOR_SIZE];
-    uint8_t entry[3u * PROS_PARTITION_SUPPORTED_SECTOR_SIZE];
+    uint8_t entry[PROS_PARTITION_MAX_GPT_ENTRY_READ_SECTORS *
+                 PROS_PARTITION_SUPPORTED_SECTOR_SIZE];
     uint64_t entries_lba;
     uint64_t backup_entries_lba;
     uint32_t revision;
@@ -286,7 +288,7 @@ int partition_read_gpt(struct pros_block_device *device,
         entry_count == 0u ||
         entry_count > PROS_PARTITION_MAX_GPT_ENTRIES ||
         entry_size < 128u ||
-        entry_size > 1024u ||
+        entry_size > PROS_PARTITION_MAX_GPT_ENTRY_SIZE ||
         (entry_size & 7u) != 0u || entries_lba < 2u ||
         entries_lba >= device->sector_count)
         return PROS_PARTITION_EINVAL;
@@ -741,6 +743,7 @@ int partition_selftest(void)
         partition_gpt_entry_sector_count(304u, 304u, 512u) != 2u ||
         partition_gpt_entry_sector_count(504u, 1016u, 512u) != 3u ||
         partition_gpt_entry_sector_count(511u, 1024u, 512u) != 3u ||
+        partition_gpt_entry_sector_count(504u, 1025u, 512u) != 0u ||
         partition_gpt_entry_sector_count(512u, 128u, 512u) != 0u ||
         partition_gpt_entry_sector_count(0u, 128u, 4096u) != 0u)
         return -48;
