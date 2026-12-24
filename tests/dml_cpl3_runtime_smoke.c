@@ -1,4 +1,5 @@
 #include "dml_runtime.h"
+#include "dml_session_group.h"
 #include "dml_native_backend.h"
 #include "dml_session_control.h"
 
@@ -12,7 +13,7 @@ static struct pros_dml_manager smoke_manager;
 static struct pros_dml_runtime smoke_runtime;
 static struct pros_dml_native_backend native_backend;
 static struct pros_dml_manager native_manager;
-static struct pros_dml_runtime native_runtime;
+static struct pros_dml_session_group native_group;
 static uint32_t smoke_native_syscall_count;
 static uint32_t smoke_deny_calls;
 
@@ -228,18 +229,83 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
             return 9;
         manifest.required_features = PROS_DML_FEATURE_SESSION_CONTROL_V1;
 
+        uint64_t first_session = 0u;
+        uint64_t second_session = 0u;
+        uint32_t active_sessions = 0u;
+        enum pros_dml_group_session_state first_state;
+        enum pros_dml_group_session_state second_state;
+        const uint32_t expected_events[] = {
+            PROS_DML_EVENT_SESSION_STARTING,
+            PROS_DML_EVENT_SESSION_STARTED,
+            PROS_DML_EVENT_SESSION_STOPPING,
+            PROS_DML_EVENT_SESSION_STOPPED
+        };
+
         if (pros_dml_init(&native_manager,
                            PROS_DML_FEATURE_SESSION_CONTROL_V1) != PROS_DML_OK ||
             pros_dml_register(&native_manager, &manifest) != PROS_DML_OK ||
-            pros_dml_runtime_init(&native_runtime, &native_manager,
-                                  &native_ops, &native_backend) != PROS_DML_OK ||
-            pros_dml_runtime_start(&native_runtime, "smoke") != PROS_DML_OK ||
-            pros_dml_native_backend_active_count(&native_backend) != 1u ||
-            pros_dml_runtime_stop(&native_runtime) != PROS_DML_OK ||
-            pros_dml_native_backend_active_count(&native_backend) != 0u ||
-            pros_dml_runtime_active(&native_runtime, &active_id) !=
-                PROS_DML_ENOENT)
+            pros_dml_session_group_init(&native_group, &native_manager,
+                                        &native_ops, &native_backend) !=
+                PROS_DML_OK ||
+            pros_dml_session_group_start(&native_group, "smoke",
+                                         &first_session) != PROS_DML_OK ||
+            pros_dml_session_group_start(&native_group, "smoke",
+                                         &second_session) != PROS_DML_OK ||
+            first_session == 0u || second_session == 0u ||
+            first_session == second_session ||
+            pros_dml_session_group_active_count(&native_group,
+                                                &active_sessions) !=
+                PROS_DML_OK || active_sessions != 2u ||
+            pros_dml_native_backend_active_count(&native_backend) != 2u)
             return 10;
+
+        if (pros_dml_session_group_stop(&native_group, first_session) !=
+                PROS_DML_OK ||
+            pros_dml_session_group_active_count(&native_group,
+                                                &active_sessions) !=
+                PROS_DML_OK || active_sessions != 1u ||
+            pros_dml_native_backend_active_count(&native_backend) != 1u ||
+            pros_dml_session_group_get_state(&native_group, first_session,
+                                             &first_state) != PROS_DML_OK ||
+            first_state != PROS_DML_GROUP_SESSION_STOPPED ||
+            pros_dml_session_group_get_state(&native_group, second_session,
+                                             &second_state) != PROS_DML_OK ||
+            second_state != PROS_DML_GROUP_SESSION_RUNNING)
+            return 11;
+
+        if (pros_dml_session_group_stop(&native_group, second_session) !=
+                PROS_DML_OK ||
+            pros_dml_session_group_active_count(&native_group,
+                                                &active_sessions) !=
+                PROS_DML_OK || active_sessions != 0u ||
+            pros_dml_native_backend_active_count(&native_backend) != 0u ||
+            pros_dml_session_group_get_state(&native_group, second_session,
+                                             &second_state) != PROS_DML_OK ||
+            second_state != PROS_DML_GROUP_SESSION_STOPPED)
+            return 12;
+
+        for (uint32_t i = 0u;
+             i < sizeof(expected_events) / sizeof(expected_events[0]); ++i) {
+            if (pros_dml_session_group_event_next(&native_group,
+                                                  first_session, &event) !=
+                    PROS_DML_OK ||
+                event.type != expected_events[i] ||
+                event.sequence != (uint64_t)i + 1u ||
+                !same_text(event.desktop_id, "smoke"))
+                return 13;
+            if (pros_dml_session_group_event_next(&native_group,
+                                                  second_session, &event) !=
+                    PROS_DML_OK ||
+                event.type != expected_events[i] ||
+                event.sequence != (uint64_t)i + 1u ||
+                !same_text(event.desktop_id, "smoke"))
+                return 14;
+        }
+        if (pros_dml_session_group_event_next(&native_group, first_session,
+                                              &event) != PROS_DML_ENOENT ||
+            pros_dml_session_group_event_next(&native_group, second_session,
+                                              &event) != PROS_DML_ENOENT)
+            return 15;
     }
     return 0;
 }
