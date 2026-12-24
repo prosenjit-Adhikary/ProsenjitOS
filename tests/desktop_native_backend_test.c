@@ -502,7 +502,7 @@ int main(void)
     mock = (struct mock_syscalls){0};
     mock.spawn_result = 444u;
     /* Initial WAIT plus all 32 receive-poll WAITs remain EAGAIN. */
-    mock.wait_eagain_count = 129u;
+    mock.wait_eagain_count = 33u;
     mock.ack_eagain_count = 32u;
     mock.terminate_result_override_enabled = 1u;
     mock.terminate_result_override = 1u;
