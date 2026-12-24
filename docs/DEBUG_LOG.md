@@ -2291,5 +2291,9 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 ## 2026-12-24 — E820 AddressRangeErrorLog memory reservation (PR #872)
 
 - ACPI 6.6 defines bit 3 of the 24-byte E820 extended-attribute dword as AddressRangeErrorLog. The collector accepts this defined bit while still rejecting bits 31:4, requiring bit 0 set and bits 2:1 clear.
-- The native Stage-2 map builder now keeps any AddressRangeErrorLog range reserved (type 2), even if its source E820 type is 1; it cannot be published as PMM-usable RAM.
-- The source regression gate verifies the bit-3 reservation check occurs before the type-1 usable classification.
+- The native Stage-2 map builder keeps any AddressRangeErrorLog range reserved (type 2), even if its source E820 type is 1; it cannot be published as PMM-usable RAM. The source regression gate verifies this reservation occurs before type-1 usable classification.
+- Final exact source head `db6ce5e0b81b676aadeb66a1b279df8afea08d8e`: Build/Boot run `51596961319` and Security Architecture run `51596961323` both completed **success**.
+- Build/Boot passed the E820 source gate, ACPI handoff ordering, ACPI root/MADT host tests, ISO QEMU reserved-RSDT fail-closed assertion, Native BIOS QEMU safe no-RSDP path, ProsenjitFS format/mount/allocation/journal/recovery, ATA PIO real-disk path, and ATA PIO -> MBR -> ProsenjitFS persistent mount.
+- On the SeaBIOS ISO fixture, RSDP is copied and validated, but its RSDT physical range `0x5FFE233B` is generic E820 reserved. The kernel rejects it and continues boot; live MADT discovery is intentionally not claimed for this fixture. Host parser tests pass.
+- The only observed assembler warning is the pre-existing `implicit DEFAULT ABS is deprecated` warning at `boot/entry.asm:154`; no new warning is attributed to these changes.
+- The RO/NX/UC reserved-region mapping primitive remains self-tested but has no ACPI reader caller and does not authorize any range. No physical firmware qualification is claimed.
