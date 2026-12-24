@@ -577,12 +577,14 @@ int partition_device_init(struct pros_partition_device *view,
 
 static uint8_t partition_test_media[16 * 512];
 static uint64_t partition_test_fail_lba = UINT64_MAX;
+static uint32_t partition_test_read_calls;
 
 static int partition_test_read(struct pros_block_device *device,
                                uint64_t lba, uint32_t count, void *buffer)
 {
-    (void)device;
-    if (!buffer || lba >= 16u || count > 16u - lba)
+    ++partition_test_read_calls;
+    if (!buffer || !device || device->sector_size != 512u ||
+        lba >= 16u || count > 16u - lba)
         return PROS_BLOCK_EINVAL;
     if (partition_test_fail_lba >= lba &&
         partition_test_fail_lba - lba < count)
@@ -610,6 +612,7 @@ int partition_selftest(void)
     struct pros_partition_device view;
     struct pros_partition part;
     uint8_t buffer[512];
+    struct pros_partition partitions[4];
 
     for (uint32_t i = 0; i < sizeof(partition_test_media); ++i)
         partition_test_media[i] = 0;
@@ -622,6 +625,30 @@ int partition_selftest(void)
     if (block_device_init(&parent, 512, 4, partition_test_read,
                           partition_test_write, 0) != PROS_BLOCK_OK)
         return -1;
+
+    /*
+     * The block layer accepts non-zero logical sector sizes generally, but
+     * this parser has fixed 512-byte wire buffers. A 4Kn device must be
+     * rejected before any callback can write 4096 bytes into those buffers.
+     */
+    {
+        struct pros_block_device four_kn = parent;
+        enum pros_partition_type unchanged_type = PROS_PARTITION_GPT;
+        uint32_t unchanged_count = 0xA5A5A5A5u;
+        uint32_t reads_before = partition_test_read_calls;
+        four_kn.sector_size = 4096u;
+        if (partition_probe(&four_kn, &unchanged_type) !=
+                PROS_PARTITION_EINVAL ||
+            unchanged_type != PROS_PARTITION_GPT ||
+            partition_read_mbr(&four_kn, partitions, 1u,
+                               &unchanged_count) != PROS_PARTITION_EINVAL ||
+            unchanged_count != 0xA5A5A5A5u ||
+            partition_read_gpt(&four_kn, partitions, 1u,
+                               &unchanged_count) != PROS_PARTITION_EINVAL ||
+            unchanged_count != 0xA5A5A5A5u ||
+            partition_test_read_calls != reads_before)
+            return -47;
+    }
 
     /* Failed reads must not leave stale partition counts or probe results. */
     {
@@ -702,7 +729,6 @@ int partition_selftest(void)
             rejected_view.device.private_data != &rejected_view)
             return -9;
     }
-    struct pros_partition partitions[4];
     uint32_t count = 0;
     if (partition_read_mbr(&parent, partitions, 4, &count) !=
             PROS_PARTITION_OK ||
