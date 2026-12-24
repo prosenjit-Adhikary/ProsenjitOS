@@ -50,3 +50,19 @@ No local build or QEMU execution is claimed here. Workflow conclusions are GitHu
 - The retained-lookup follow-up found and fixed a regression in its own QEMU selftest: duplicate `process_create()` reinitialized an already-registered output object before PID registration rejected the duplicate, replacing its address-space root. A lock-protected preflight now rejects a live duplicate PID or an output pointer still linked in the registry; the authoritative duplicate check remains in `process_register_impl()` under the registry lock.
 - Exact-head validation of the corrected iteration is pending in PR #857. Earlier PR #853/#855/#856 results are not passing evidence for the corrected head.
 
+
+## Process lifetime follow-up — corrected exact-head validation (2026-12-24)
+
+- Canonical follow-up PR: #857, exact head `41f56cff43a7a921552230f37b01522adffcc21b`, stacked on #849 head `6d169b9ee95de3cca465596f34a907fa3ecdec17`.
+- Security Architecture run `51516226033`: PASS.
+- Build/Boot run `51516225949`: PASS. Exact-head workflow completed kernel build, timer IRQ assembly invariants, exFAT formatter, ISO QEMU, reserved LINT0 PM timer scheduler handoff, four-vCPU AP INIT/SIPI + per-AP C-entry READY, Native BIOS QEMU, and post-checkout integrity.
+- ISO and Native BIOS serial logs both contain `process lifecycle self-test passed`, process exit/wait, state validation, resource cleanup, and IPC duplicate-wake suppression markers.
+- Failure diagnosis: prior diagnostic head returned `process_selftest() = -9`. A duplicate `process_create()` attempt reused the already registered child output storage; `process_init()` allocated a new address-space root and overwrote the existing root before PID registration rejected the duplicate. Corrected by lock-protected preflight rejecting existing live PID or candidate pointer still linked in process registry, while retaining authoritative duplicate-PID validation inside `process_register_impl()`. Added assertions that root pointer, refcount, PID, parent and READY state remain unchanged after the rejected duplicate attempt.
+- This does not establish multi-CPU process registry operation, AP scheduler online state, remote TLB shootdown, or full SMP lifetime safety. The four-vCPU AP test explicitly leaves all APs offline except BSP.
+
+## IPC corrupt-waiter regression current-stack port
+
+- PR #858 ports only the 64-line corrupt-waiter recovery test hunk from stale PR #809 onto #857's corrected exact head. Head `07110c98125262e51f2921e3c4b3544bfb71d138`; Security Architecture run `51516987421`: PASS; Build/Boot run `51516987422`: in progress at the time of this update.
+- PR #854's predecessor port reached the IPC corrupt-waiter recovery marker but later failed the then-unfixed process lifecycle selftest. #858 is the authoritative combined validation attempt; it must complete Build/Boot and runtime marker checks before #809's test is considered integrated.
+- Superseded process PRs #853, #855 and duplicate #856 were closed with comments; #857 remains the canonical process-lifetime follow-up. PR #854 remains open pending #858 validation.
+
