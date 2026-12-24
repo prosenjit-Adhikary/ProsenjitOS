@@ -633,3 +633,14 @@ This section supersedes the earlier unchecked deferred-release implementation it
 - **Still open:** authenticated package trust provisioning, active-session crash monitoring/restart, suspend/resume, kernel-enforced cross-session capability policy, SMP process/thread/IPC lifetime safety, and dependency integration #781 → #783 → #796. PR #796 remains Draft/Open/unmerged.
 
 **Status at exact head `c133b1a6d709339640ec1903cf6e841abd062fd7`: Build/Boot + Security Architecture PASS; real CPL3 exit-before-valid-ACK detection/reap/cleanup-retry, concurrent-session isolation, malformed-ACK retry, and resource-baseline restoration PASS in ISO QEMU and Native BIOS QEMU. Phase 3 remains IN PROGRESS / NOT COMPLETE.**
+
+
+### 2026-12-24 — bounded CPL3 STOP-timeout experiment rejected
+
+- [x] Added a third real CPL3 child that deliberately withheld ACK and yielded while the parent exercised bounded STOP polling and supervisor termination.
+- [ ] The exact-head Build/Boot workflow did **not** pass: host tests, static CPL3 ELF validation, kernel build, filesystem diagnostics, and exFAT formatter passed, but ISO QEMU reached its 30-second acceptance timeout before the DML completion marker. Native BIOS QEMU was skipped as a dependent step. The timeout test is therefore **not accepted**.
+- [x] Reverted the unverified third-session fixture to the previously passing two-session CPL3 test in commit `4f9f838f985d7261826d96d0bf0426be660660b6`. The three-session timeout experiment is not part of the current source head.
+- [x] Host-side bounded timeout/force-stop behavior remains covered in `tests/desktop_native_backend_test.c`, including EAGAIN polling, explicit PROCESS_TERMINATE, rejection of unexpected WAIT errors, and retained ownership after unconfirmed termination. This host coverage does not substitute for the missing real CPL3 timeout test.
+- **Next:** re-run exact-head Build/Boot and Security Architecture after the revert; then investigate the CPL3 scheduling/IPC interaction in an isolated fixture before attempting timeout coverage again.
+
+**Status at source head `4f9f838f985d7261826d96d0bf0426be660660b6`: timeout experiment reverted; exact-head workflows pending. Phase 3 remains IN PROGRESS / NOT COMPLETE.**
