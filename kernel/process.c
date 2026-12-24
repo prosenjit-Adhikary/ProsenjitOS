@@ -777,7 +777,7 @@ int process_selftest(void)
         return -5;
     /* Reusing registered storage must be rejected before process_init() can
      * overwrite the live address-space root or handle table. */
-    uint64_t child_root_before_duplicate = child.address_space.root;
+    uint64_t *child_root_before_duplicate = child.address_space.root;
     if (process_create(&parent, &child, 1002u, PROS_SECURITY_LIMITED) == 0 ||
         child.address_space.root != child_root_before_duplicate)
         return -6;
