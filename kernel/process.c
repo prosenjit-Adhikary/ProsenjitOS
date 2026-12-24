@@ -63,12 +63,6 @@ static struct pros_process * process_lookup_impl(uint64_t pid) {
             return p;
     return 0;
 }
-struct pros_process * process_lookup(uint64_t pid) {
-    uint64_t irq_flags = pros_ticket_lock_acquire(&process_registry_lock);
-    struct pros_process *rc = process_lookup_impl(pid);
-    pros_ticket_lock_release(&process_registry_lock, irq_flags);
-    return rc;
-}
 struct pros_process *process_lookup_retain(uint64_t pid) {
     uint64_t irq_flags = pros_ticket_lock_acquire(&process_registry_lock);
     struct pros_process *process = process_lookup_impl(pid);
@@ -253,13 +247,39 @@ int process_init(struct pros_process *process,
     return 0;
 }
 
+static int process_create_conflict(struct pros_process *candidate,
+                                      uint64_t pid) {
+    int conflict = 0;
+    uint64_t irq_flags = pros_ticket_lock_acquire(&process_registry_lock);
+    for (struct pros_process *it = process_list; it; it = it->next) {
+        /*
+         * Never reinitialize storage that is still linked in the registry,
+         * even if its PID is already DEAD and being unlinked.
+         */
+        if (it == candidate ||
+            (it->pid == pid && it->state != PROS_PROCESS_DEAD)) {
+            conflict = 1;
+            break;
+        }
+    }
+    pros_ticket_lock_release(&process_registry_lock, irq_flags);
+    return conflict ? -1 : 0;
+}
+
 int process_create(struct pros_process *parent,
                    struct pros_process *child,
                    uint64_t pid,
                    uint32_t security_level) {
     if (!child || pid == 0) return -1;
     if (parent && !process_is_active(parent)) return -1;
-    if (process_lookup(pid) != 0) return -1;
+    /*
+     * This locked preflight protects an already-registered output object from
+     * being reinitialized (which would replace its address-space root). It
+     * is only an early rejection: process_register_impl() repeats PID
+     * uniqueness admission atomically after initialization to close races.
+     */
+    if (process_create_conflict(child, pid) != 0)
+        return -1;
     if (process_init(child, pid, security_level) != 0) return -1;
 
     uint64_t irq_flags = pros_irq_save_disable();
@@ -378,7 +398,7 @@ static int process_wait_impl(struct pros_process *parent, uint64_t pid, int32_t 
     pros_ticket_lock_release(&process_registry_lock, registry_flags);
 
     /*
-     * The claim excludes new process_lookup()/process_lookup_retain() calls
+     * The claim excludes new retained process lookups
      * while expensive teardown runs without the registry lock. On a
      * recoverable failure restore ZOMBIE and release the claim atomically
      * under that lock so a later wait can retry.
@@ -449,9 +469,13 @@ static int process_set_state_impl(struct pros_process *process, uint32_t state) 
     return 0;
 }
 int process_set_state(struct pros_process *process, uint32_t state) {
-    uint64_t irq_flags = pros_irq_save_disable();
+    /*
+     * Serialize state transitions with reap-claim publication and lookup
+     * exclusion. The registry lock also supplies local IRQ exclusion.
+     */
+    uint64_t irq_flags = pros_ticket_lock_acquire(&process_registry_lock);
     int rc = process_set_state_impl(process, state);
-    pros_irq_restore(irq_flags);
+    pros_ticket_lock_release(&process_registry_lock, irq_flags);
     return rc;
 }
 
@@ -642,14 +666,19 @@ int process_selftest(void)
     struct pros_process parent;
     struct pros_process child;
     struct pros_process *saved_current = process_current();
-    struct pros_process *registered_init = process_lookup(1u);
+    struct pros_process *registered_init = process_lookup_retain(1u);
     int32_t exit_code = 0;
 
     /*
      * This is an in-place lifecycle self-test, not a manager reset. Preserve
      * the boot process registry and current address-space owner.
      */
-    if (!registered_init || saved_current != registered_init)
+    if (!registered_init || saved_current != registered_init) {
+        if (registered_init)
+            (void)object_release(&registered_init->object);
+        return -1;
+    }
+    if (object_release(&registered_init->object) != 0)
         return -1;
 
     /*
@@ -689,12 +718,27 @@ int process_selftest(void)
     }
     pros_irq_restore(irq_flags);
 
-    if (process_lookup(registered_init->pid) != registered_init)
+    struct pros_process *registered_init_after_reset =
+        process_lookup_retain(saved_current->pid);
+    if (registered_init_after_reset != saved_current) {
+        if (registered_init_after_reset)
+            (void)object_release(&registered_init_after_reset->object);
+        return -21;
+    }
+    if (object_release(&registered_init_after_reset->object) != 0)
         return -21;
     if (process_create(0, &parent, 1001u, PROS_SECURITY_SUPER) != 0)
         return -2;
-    if (parent.state != PROS_PROCESS_READY ||
-        process_lookup(1001u) != &parent)
+    if (parent.state != PROS_PROCESS_READY)
+        return -3;
+    struct pros_process *registered_parent =
+        process_lookup_retain(parent.pid);
+    if (registered_parent != &parent) {
+        if (registered_parent)
+            (void)object_release(&registered_parent->object);
+        return -3;
+    }
+    if (object_release(&registered_parent->object) != 0)
         return -3;
 
     /* Retained lookup must pin the object until the caller releases it. */
@@ -735,7 +779,16 @@ int process_selftest(void)
         return -31;
     if (child.parent != &parent || child.parent_pid != parent.pid)
         return -5;
-    if (process_create(&parent, &child, 1002u, PROS_SECURITY_LIMITED) == 0)
+    uint64_t *child_root_before_duplicate = child.address_space.root;
+    uint32_t child_refs_before_duplicate = child.object.refcount;
+    uint64_t child_pid_before_duplicate = child.pid;
+    struct pros_process *child_parent_before_duplicate = child.parent;
+    if (process_create(&parent, &child, 1002u, PROS_SECURITY_LIMITED) == 0 ||
+        child.address_space.root != child_root_before_duplicate ||
+        child.object.refcount != child_refs_before_duplicate ||
+        child.pid != child_pid_before_duplicate ||
+        child.parent != child_parent_before_duplicate ||
+        process_state(&child) != PROS_PROCESS_READY)
         return -6;
 
     /* Current-process publication must follow a successful CR3 transition. */
@@ -781,9 +834,13 @@ int process_selftest(void)
         child.quarantine_previous_state != 0u)
         return -8;
     if (process_wait(&parent, child.pid, &exit_code) != 0 ||
-        exit_code != 42 ||
-        process_lookup(child.pid) != 0)
+        exit_code != 42)
         return -9;
+    struct pros_process *reaped_child = process_lookup_retain(child.pid);
+    if (reaped_child) {
+        (void)object_release(&reaped_child->object);
+        return -9;
+    }
 
     /* A zombie process must never become the current address-space owner. */
     if (process_set_current(&child) != 0 || process_current() != 0)
@@ -806,7 +863,14 @@ int process_selftest(void)
     parent.state = PROS_PROCESS_DEAD;
     if (process_unregister(&parent) != 0)
         return -14;
-    if (process_lookup(registered_init->pid) != registered_init)
+    struct pros_process *registered_init_after_child_reap =
+        process_lookup_retain(saved_current->pid);
+    if (registered_init_after_child_reap != saved_current) {
+        if (registered_init_after_child_reap)
+            (void)object_release(&registered_init_after_child_reap->object);
+        return -15;
+    }
+    if (object_release(&registered_init_after_child_reap->object) != 0)
         return -15;
     if (process_set_current(saved_current) != 0 ||
         process_current() != saved_current)

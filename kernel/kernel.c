@@ -3772,9 +3772,17 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     struct pros_process init_process;
     if (process_manager_init() != 0 ||
         process_init(&init_process, 1, PROS_SECURITY_LIMITED) != 0 ||
-        process_register(&init_process) != 0 ||
-        process_lookup(1) != &init_process) {
+        process_register(&init_process) != 0) {
         serial_write("ProsenjitOS: ERROR process manager initialization failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    struct pros_process *init_lookup = process_lookup_retain(1);
+    int init_lookup_valid = init_lookup == &init_process;
+    if (init_lookup &&
+        object_release(&init_lookup->object) != 0)
+        init_lookup_valid = 0;
+    if (!init_lookup_valid) {
+        serial_write("ProsenjitOS: ERROR process registry retained lookup failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     struct pros_ipc_channel user_test_channel;
@@ -3823,16 +3831,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     int32_t waited_exit = 0;
     /*
-     * Model the in-progress REAPING claim and prove both raw and retained
-     * lookups fail closed while the registry entry is claimed. The fixture
-     * runs before AP scheduling is enabled; production claim publication and
-     * lookup exclusion are serialized by process_registry_lock.
+     * Model an in-progress REAPING claim and prove retained lookup and state
+     * mutation fail closed. This boot fixture runs before AP scheduling;
+     * production claim publication and state mutation share the registry lock.
      */
     child_process.reap_claimed = 1u;
     struct pros_process *claimed_lookup =
         process_lookup_retain(child_process.pid);
-    if (process_lookup(child_process.pid) != 0 ||
-        claimed_lookup != 0 ||
+    if (claimed_lookup != 0 ||
         child_process.object.refcount != 1u ||
         process_set_state(&child_process, PROS_PROCESS_READY) == 0 ||
         process_state(&child_process) != PROS_PROCESS_ZOMBIE) {
@@ -3841,9 +3847,15 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     child_process.reap_claimed = 0u;
     if (process_wait(&init_process, child_process.pid, &waited_exit) != 0 ||
-        waited_exit != 42 ||
-        process_lookup(child_process.pid) != 0) {
+        waited_exit != 42) {
         serial_write("ProsenjitOS: ERROR process wait/reap test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    struct pros_process *reaped_lookup =
+        process_lookup_retain(child_process.pid);
+    if (reaped_lookup) {
+        (void)object_release(&reaped_lookup->object);
+        serial_write("ProsenjitOS: ERROR reaped process remained discoverable\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: process lifecycle/parent/exit-wait test passed\n");
@@ -3864,9 +3876,15 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     if (process_wait(&init_process, lifecycle_parent.pid, &waited_exit) != 0 ||
         waited_exit != 7 ||
-        lifecycle_parent.address_space.root != 0 ||
-        process_lookup(lifecycle_parent.pid) != 0) {
+        lifecycle_parent.address_space.root != 0) {
         serial_write("ProsenjitOS: ERROR zombie process reap validation failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    struct pros_process *lifecycle_reaped_lookup =
+        process_lookup_retain(lifecycle_parent.pid);
+    if (lifecycle_reaped_lookup) {
+        (void)object_release(&lifecycle_reaped_lookup->object);
+        serial_write("ProsenjitOS: ERROR zombie process remained discoverable\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     if (process_unregister(&lifecycle_parent) != -1) {
@@ -5074,9 +5092,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
     }
     serial_write("ProsenjitOS: FAT32/exFAT provider mount/I/O/remount self-test passed\n");
-    if (process_selftest() != 0) {
-        serial_write("ProsenjitOS: ERROR process lifecycle self-test failed\n");
-        for (;;) __asm__ volatile ("cli; hlt");
+    {
+        const int process_test_rc = process_selftest();
+        if (process_test_rc != 0) {
+            serial_write("ProsenjitOS: ERROR process lifecycle self-test failed rc=");
+            serial_hex64((uint64_t)(int64_t)process_test_rc);
+            serial_write("\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
     }
     serial_write("ProsenjitOS: process lifecycle self-test passed\n");
     if (vfs_security_selftest() != 0) {

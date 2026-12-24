@@ -1,3 +1,20 @@
+## 2026-12-24 — Process selftest failure diagnostic
+
+- The first exact-head CI attempt on the retained-process-lookup follow-up compiled successfully but its ISO QEMU run stopped at `process_selftest()` before later VFS milestones.
+- Added a serial return-code diagnostic at the kernel call site so the next exact-head QEMU log identifies the failing lifecycle assertion. This diagnostic does not relax or bypass any check.
+- A new PR-opened exact-head CI run is required; the previous failing run applies to its original source SHA only.
+
+## 2026-12-24 — Process reap lookup lifetime and state-lock follow-up
+
+- Based on the exact #849 head `6d169b9ee95de3cca465596f34a907fa3ecdec17`, removed the public borrowed `process_lookup()` API. The remaining lookup path returns an explicit retained process reference; syscall target lookup already used this retained form.
+- Replaced the borrowed pre-registration PID lookup with a lock-protected boolean conflict scan. It rejects both an existing live PID and reuse of an object pointer still linked in the registry before `process_init()` can overwrite its address-space root. `process_register_impl()` still repeats PID uniqueness admission under the same registry lock after initialization, so the early scan is not the authoritative race boundary.
+- Changed `process_set_state()` to acquire `process_registry_lock`, so its `reap_claimed` admission check and state mutation are serialized with reap-claim publication. Lock acquisition retains the ticket-lock's local IRQ exclusion semantics.
+- Migrated kernel boot and process-manager lifecycle assertions to retained lookups, with successful temporary references explicitly released. The claimed-process test now checks the retained lookup API only.
+- Exact-head diagnostic on validation PR #855 returned `process_selftest() = -9`. Source review localized this to the child reap/wait portion: the duplicate-PID test reused the already registered child storage. Without an early locked rejection, `process_init()` called `address_space_create()` and overwrote the existing root before registration rejected the duplicate PID. Added a regression that checks the existing child root, refcount, PID, parent and READY state remain unchanged after the duplicate attempt.
+- The corrective code commit is `b489580cd018c98a9d88b38a9f69b47de634e82a`; Build/Boot and Security exact-head validation for this correction are pending.
+- This is an SMP-safety prerequisite improvement, not evidence of AP process scheduling, in-flight retained-reference stress, remote TLB shootdown, or production SMP lifetime safety.
+- Validation for the new follow-up head is pending; no test result is claimed until exact-head CI completes.
+
 ## 2026-12-01 — Local APIC / IOAPIC staged implementation design\n\n- Added docs/APIC-IOAPIC-IMPLEMENTATION-DESIGN.md as a design-only gate, based on the PR #689 integration candidate and the existing source audit.\n- Design explicitly reuses the ACPI MADT parser, existing uncached MMIO mapping, IDT/PIT/PIC timer path, and read-only PCI MSI/MSI-X capability discovery. It prohibits duplicate implementations.\n- First APIC milestone is xAPIC discovery only; x2APIC, SMP, PIC/PIT migration, MSI/MSI-X enablement, and xHCI IRQ enablement are deferred.\n- Requires staged CPU capability checks, IA32_APIC_BASE validation, LAPIC/IOAPIC mapping, GSI range/ISO validation, masked route readback, vector ownership, APIC EOI, and rollback before any route is unmasked.\n- This document does not claim APIC code exists or that hardware interrupts are working. Implementation is blocked until the exact integration base is re-audited and each stage passes its tests.\n\n## 2026-12-01 — Native BIOS CI gate for shared kernel entry-point changes
 
 - Audit of PR #687 showed that kernel/kernel.c changes selected kernel build, ISO QEMU boot, and timer/IRQ checks, but did not select native BIOS build/boot. The kernel entry point contains both Multiboot2 and native Boot Protocol dispatch, so this left the native loader's shared kernel entry path without an exact-head boot regression.
