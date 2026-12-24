@@ -158,3 +158,50 @@ This list identifies the dependency-free candidates from the current non-Draft/r
 
 ---
 
+
+## Continuation audit — live GitHub heads and dependency recheck (2026-12-24)
+
+This section supersedes any older head/status statements above where they differ. All SHAs and workflow IDs below were re-queried from GitHub. The source-of-truth base observed for direct-main comparisons is `main` at `e4037b9aa4d0e5100256e7f3222ed590411c4d27`.
+
+### ACPI memory admission — current blocker
+
+- #847 current head `318dd7a5c87e86d718f6b62011d0b7e5417f61da`: Build/Boot `51536968415` PASS; Security Architecture `51536968598` PASS.
+- #848 current head `5b0ab8187fcd4be6157ef850dc3601a548c70ee6`: Security Architecture `51539247706` PASS; Build/Boot `51539247612` FAIL during ISO QEMU.
+- The live QEMU log shows the validated 20-byte Multiboot2 RSDP, then an RSDT header request at physical `0x5FFE233B`, length `0x24`. Its page-rounded interval overlaps Boot v1 mmap descriptor `base=0x5FFDF000`, `length=0x21000`, `type=2` (generic reserved). The current allowlist admits only usable RAM, ACPI reclaim, and ACPI NVS, so it rejects the RSDT before dereference. The required MADT-discovery milestone is consequently absent.
+- This fail-closed result is correct under the current contract. ACPI 6.6 defines ACPI Reclaim Memory as the firmware-identified region containing ACPI tables; E820 reserved ranges can also denote platform firmware or memory-mapped I/O. See [ACPI Specification 6.6, System Address Map Interfaces](https://uefi.org/sites/default/files/resources/ACPI_Spec_6.6.pdf#page=906). Do not broadly admit type 2 or map it WB merely to make this QEMU marker pass.
+- Next safe action: determine why the tested SeaBIOS/GRUB fixture reports this RSDT range as generic reserved, then either correct the firmware/machine fixture so the ACPI table region is properly classified, or design and test a narrowly-authorized read-only firmware-table access contract that cannot admit arbitrary MMIO/ROM. The current branch has no proven solution. #848 remains Draft and unmerged.
+
+### PCI BAR / IDE — consolidation required
+
+- #814 current head `a202796d566d5c09e1c70f660ab43b523b336980`: Build/Boot `51314028098` PASS; Security Architecture `51314028042` PASS. It is nevertheless Draft, GitHub reports `mergeable=false`, and its branch is diverged from main (33 ahead / 22 behind; 72 changed files).
+- #828 and #827 both touch the PCI BAR-sizing implementation. The current #814 candidate already contains the evolved #828 BAR transaction, rollback/readback and fault-injection implementation; #814's transaction self-test is a superset of #828's. Do not merge or replay #827/#828 independently.
+- #814's xHCI path now uses one BAR-sizing transaction, but sizing is still destructive and occurs before controller-specific halt/quiescence. Issue #825 remains unresolved. The fail-closed ATA PCI discovery boundary must remain in place until a non-destructive assigned-resource source or explicit, verified device-quiescence contract exists.
+- #823's old explicit-channel/PCI-IDE branch is not a current integration base; #814 has an evolved explicit probe API and deliberately disables unsafe generic PCI IDE discovery. Preserve the ProsenjitFS and ATA PIO → MBR → ProsenjitFS persistence regressions while reconciling this line.
+
+### APIC / SMP current branch relationships
+
+- #850 current head `7d3ae493c02e884c456e45de62195484b5a0798e`: Build/Boot `51489546123` PASS; Security `51489546069` PASS. It is based on the #790 ticket-lock/SMP branch, not main, and remains gated by the #787/#789/#790 dependency line.
+- #851 current head `c3d666288c0baad215a991d828e9b81441d7d14c`: Build/Boot `51510545508` PASS; Security `51510545537` PASS. It remains stacked on #848 and deliberately does not activate APIC delivery or claim cross-CPU ISR/IRR quiescence.
+- #864 current head `32cba11699ccf6d2be7bc7afbfb83aef027475a5`: Build/Boot `51536427839` PASS; Security `51536427893` PASS. Its QEMU acceptance is two preempting CPL3 threads in one BSP process/address space; it is not AP-online scheduling, multi-process SMP, or remote TLB/interrupt quiescence.
+- #865 current head `336016f204b7e73a8139fb101537338804ba8493`: its isolated Build/Boot `51533299221` and Security `51533299228` passed. However, exact comparison against current #864 head `32cba11699ccf6d2be7bc7afbfb83aef027475a5` reports divergence: #865 is 25 commits ahead and 2 behind, with merge base `893a58c83ce136564803dd8381783ba7b6b8c330`. The two missing #864 commits change `boot/entry.asm` and `scripts/test_timer_irq_assembly.sh`; #865 also modifies the latter. The current #865 checks therefore do not validate the combined current-parent tree. A fresh selective reconciliation and exact-head rerun are required. This finding was posted to [PR #865](https://github.com/prosenjit-Adhikary/ProsenjitOS/pull/865) (comment `8027231956`).
+- #787 remains Draft and non-mergeable. The #789/#790/#849/#857/#858/#864/#865 stack must not be merged out of order. APs remaining offline from production scheduling and the PIC/PIT fallback are intentional safety gates, not bugs to bypass.
+
+### DML Phase 3 current validation
+
+- #796 current head `4d0fe71eb9bbb573ccb8575f0571f482d17f9be9`: current-head Build/Boot run `51544506084` PASS; Security Architecture `51544506142` PASS.
+- The successful QEMU path validates the native DML session parent/child STOP/ACK/wait/reap path and resource-baseline restoration. It does not close the documented production trust-anchor, negative real-CPL3, multi-session isolation, service-crash supervision, or suspend/resume gates.
+- #796 remains Draft and stacked on Phase 2 receive-transaction work (#783/#781). #782 is overlapping earlier trust-gate work and must not be merged/cherry-picked over #796.
+
+### Direct-main documentation candidates and review gate
+
+- #729 current head `da21b3166f31a08466c6a313fb07e33156f533ee`: Build/Boot `51541536636` PASS; Security `51541536613` PASS; exact compare to main: 5 ahead / 0 behind.
+- #812 current head `63a183f7242d1ee7d55496494c026d5919a8eb33`: Build/Boot `51541287612` PASS; Security `51541287701` PASS; exact compare to main: 2 ahead / 0 behind.
+- #852 pre-update head `b0d7a8f84be266f6a992664c34b842e3d4540618`: Build/Boot `51542653766` PASS; Security `51542653773` PASS; exact compare to main: 10 ahead / 0 behind. This audit refresh adds one documentation commit; fresh exact-head workflows must validate the new head.
+- Review submissions were rechecked: #729 has none; #812 has only a COMMENTED review (not APPROVED); #852 has none. These are dependency-free and review-ready, but **not merge-authorized** until an independent approving review satisfies branch protection.
+
+### Current disposition
+
+- No kernel/PCI/APIC/ACPI code was changed by this audit refresh, and no PR was merged.
+- No local build or QEMU execution is claimed. Every PASS above is tied to the named GitHub workflow run and exact commit SHA; skipped checks are not counted as passes.
+- Keep #848, #814, #827/#828, #787/#789/#790 and all stacked descendants Draft/unmerged until their stated dependency, runtime and review gates are satisfied.
+- The only currently clean direct-main candidates identified here are documentation PRs #729, #812 and this #852 audit PR; all still require independent approval before merge.
