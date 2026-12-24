@@ -526,9 +526,18 @@ static int thread_initialize(struct pros_thread *thread,
         (owner_kind == PROS_THREAD_OWNER_PROCESS && !process) ||
         (owner_kind == PROS_THREAD_OWNER_KERNEL && process))
         return -1;
-    if (process && (process_state(process) == PROS_PROCESS_DEAD ||
-                    process_state(process) == PROS_PROCESS_ZOMBIE))
-        return -1;
+    /*
+     * Retain the registered process before publishing a process-owned thread.
+     * The reference closes the process-registry unregister window while this
+     * function waits for and acquires thread_registry_lock. The reservation is
+     * released only after the thread is visible to process teardown.
+     */
+    int process_ref_held = 0;
+    if (process) {
+        if (process_thread_attach_retain(process) != 0)
+            return -1;
+        process_ref_held = 1;
+    }
     uint64_t registry_flags =
         pros_ticket_lock_acquire(&thread_registry_lock);
     for (struct pros_thread *existing = thread_registry; existing;
@@ -537,12 +546,16 @@ static int thread_initialize(struct pros_thread *thread,
         if (existing == thread ||
             (existing->tid == tid && existing->state != PROS_THREAD_DEAD)) {
             pros_ticket_lock_release(&thread_registry_lock, registry_flags);
+            if (process_ref_held)
+                process_thread_attach_release(process);
             return -1;
         }
     }
 
     if (thread_kernel_stack_allocate(thread) != 0) {
         pros_ticket_lock_release(&thread_registry_lock, registry_flags);
+        if (process_ref_held)
+            process_thread_attach_release(process);
         return -1;
     }
     uint64_t stack_top = (uint64_t)(uintptr_t)thread->kernel_stack_base +
@@ -597,6 +610,8 @@ static int thread_initialize(struct pros_thread *thread,
     thread->registry_next = thread_registry;
     thread_registry = thread;
     pros_ticket_lock_release(&thread_registry_lock, registry_flags);
+    if (process_ref_held)
+        process_thread_attach_release(process);
     return 0;
 }
 
