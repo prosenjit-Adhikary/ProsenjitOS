@@ -231,6 +231,24 @@ int main(void)
 
     CHECK(test_madt_at_last_root_entry() == 0);
 
+    /* ACPI root/candidate physical pointers are byte-addressed. Verify
+     * unaligned firmware table locations are accepted by the bounded reader,
+     * then still subjected to signature, length, and checksum validation. */
+    memory.regions[0].base = 0x1001u;
+    memory.regions[0].size = 44u;
+    memory.regions[1].base = 0x2003u;
+    memory.regions[1].size = 44u;
+    init_sdt(memory.regions[0].bytes, "XSDT", 44u);
+    put64(memory.regions[0].bytes + 36u, 0x2003u);
+    checksum(memory.regions[0].bytes, 44u, 9u);
+    init_sdt(memory.regions[1].bytes, "APIC", 44u);
+    init_rsdp2(rsdp, 0x1001u);
+    memset(&result, 0, sizeof(result));
+    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_phys,
+                              &memory, &result) == PROS_ACPI_ROOT_OK);
+    CHECK(result.root_table_phys == 0x1001u &&
+          result.madt_phys == 0x2003u && result.used_xsdt == 1u);
+
     puts("ProsenjitOS: ACPI root-table discovery tests passed");
     return 0;
 }
