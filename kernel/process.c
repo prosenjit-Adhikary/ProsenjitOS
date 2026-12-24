@@ -232,18 +232,26 @@ static int process_release_resources(struct pros_process *process) {
      * commit. AP scheduling remains disabled, so this is not an SMP claim.
      */
     uint64_t irq_flags = pros_irq_save_disable();
-    if (address_space_can_destroy(&process->address_space) != 0 ||
-        handle_table_validate(&process->handles,
+    if (address_space_can_destroy(&process->address_space) != 0) {
+        pros_irq_restore(irq_flags);
+        return -11;
+    }
+    if (handle_table_validate(&process->handles,
                               PROSENJIT_CAP_RIGHTS_ALL) != 0) {
         pros_irq_restore(irq_flags);
-        return -1;
+        return -12;
     }
 
-    int rc = handle_table_close_all(&process->handles);
-    if (rc == 0)
-        rc = address_space_destroy(&process->address_space);
+    if (handle_table_close_all(&process->handles) != 0) {
+        pros_irq_restore(irq_flags);
+        return -13;
+    }
+    if (address_space_destroy(&process->address_space) != 0) {
+        pros_irq_restore(irq_flags);
+        return -14;
+    }
     pros_irq_restore(irq_flags);
-    return rc;
+    return 0;
 }
 
 int process_init(struct pros_process *process,
@@ -417,10 +425,11 @@ static int process_wait_impl(struct pros_process *parent, uint64_t pid, int32_t 
         (void)object_release(&child->object);
         return -4;
     }
-    if (process_release_resources(child) != 0) {
+    int resource_release_rc = process_release_resources(child);
+    if (resource_release_rc != 0) {
         process_reap_unclaim(child);
         (void)object_release(&child->object);
-        return -51;
+        return -100 + resource_release_rc;
     }
 
     child->state = PROS_PROCESS_DEAD;
