@@ -376,7 +376,7 @@ static int process_wait_impl(struct pros_process *parent, uint64_t pid, int32_t 
     pros_ticket_lock_release(&process_registry_lock, registry_flags);
 
     /*
-     * The claim excludes new process_lookup()/process_lookup_retain() calls
+     * The claim excludes new retained process lookups
      * while expensive teardown runs without the registry lock. On a
      * recoverable failure restore ZOMBIE and release the claim atomically
      * under that lock so a later wait can retry.
@@ -644,14 +644,19 @@ int process_selftest(void)
     struct pros_process parent;
     struct pros_process child;
     struct pros_process *saved_current = process_current();
-    struct pros_process *registered_init = process_lookup(1u);
+    struct pros_process *registered_init = process_lookup_retain(1u);
     int32_t exit_code = 0;
 
     /*
      * This is an in-place lifecycle self-test, not a manager reset. Preserve
      * the boot process registry and current address-space owner.
      */
-    if (!registered_init || saved_current != registered_init)
+    if (!registered_init || saved_current != registered_init) {
+        if (registered_init)
+            (void)object_release(&registered_init->object);
+        return -1;
+    }
+    if (object_release(&registered_init->object) != 0)
         return -1;
 
     /*
@@ -691,12 +696,27 @@ int process_selftest(void)
     }
     pros_irq_restore(irq_flags);
 
-    if (process_lookup(registered_init->pid) != registered_init)
+    struct pros_process *registered_init_after_reset =
+        process_lookup_retain(saved_current->pid);
+    if (registered_init_after_reset != saved_current) {
+        if (registered_init_after_reset)
+            (void)object_release(&registered_init_after_reset->object);
+        return -21;
+    }
+    if (object_release(&registered_init_after_reset->object) != 0)
         return -21;
     if (process_create(0, &parent, 1001u, PROS_SECURITY_SUPER) != 0)
         return -2;
-    if (parent.state != PROS_PROCESS_READY ||
-        process_lookup(1001u) != &parent)
+    if (parent.state != PROS_PROCESS_READY)
+        return -3;
+    struct pros_process *registered_parent =
+        process_lookup_retain(parent.pid);
+    if (registered_parent != &parent) {
+        if (registered_parent)
+            (void)object_release(&registered_parent->object);
+        return -3;
+    }
+    if (object_release(&registered_parent->object) != 0)
         return -3;
 
     /* Retained lookup must pin the object until the caller releases it. */
@@ -783,9 +803,13 @@ int process_selftest(void)
         child.quarantine_previous_state != 0u)
         return -8;
     if (process_wait(&parent, child.pid, &exit_code) != 0 ||
-        exit_code != 42 ||
-        process_lookup(child.pid) != 0)
+        exit_code != 42)
         return -9;
+    struct pros_process *reaped_child = process_lookup_retain(child.pid);
+    if (reaped_child) {
+        (void)object_release(&reaped_child->object);
+        return -9;
+    }
 
     /* A zombie process must never become the current address-space owner. */
     if (process_set_current(&child) != 0 || process_current() != 0)
@@ -808,7 +832,14 @@ int process_selftest(void)
     parent.state = PROS_PROCESS_DEAD;
     if (process_unregister(&parent) != 0)
         return -14;
-    if (process_lookup(registered_init->pid) != registered_init)
+    struct pros_process *registered_init_after_child_reap =
+        process_lookup_retain(saved_current->pid);
+    if (registered_init_after_child_reap != saved_current) {
+        if (registered_init_after_child_reap)
+            (void)object_release(&registered_init_after_child_reap->object);
+        return -15;
+    }
+    if (object_release(&registered_init_after_child_reap->object) != 0)
         return -15;
     if (process_set_current(saved_current) != 0 ||
         process_current() != saved_current)
