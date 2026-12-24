@@ -3836,7 +3836,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         child_process.object.refcount != 1u ||
         process_set_state(&child_process, PROS_PROCESS_READY) == 0 ||
         process_state(&child_process) != PROS_PROCESS_ZOMBIE) {
-        serial_write("ProsenjitOS: ERROR reaping process remained discoverable\\n");
+        serial_write("ProsenjitOS: ERROR reaping process remained discoverable\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     child_process.reap_claimed = 0u;
