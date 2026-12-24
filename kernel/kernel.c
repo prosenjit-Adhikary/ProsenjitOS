@@ -435,13 +435,13 @@ void exception_dispatch(uint64_t *frame) {
         if (!faulted_process || !faulted_thread ||
             faulted_thread->process != faulted_process ||
             process_exit(faulted_process, exit_code) != 0) {
-            serial_write("ProsenjitOS: ERROR CPL3 exception process termination failed\\n");
+            serial_write("ProsenjitOS: ERROR CPL3 exception process termination failed\n");
             vga_write("ProsenjitOS: CPL3 exception teardown failed", 0x4F);
             for (;;) __asm__ volatile ("cli; hlt");
         }
         serial_write("ProsenjitOS: CPL3 process terminated after CPU exception vector ");
         serial_hex64(vector);
-        serial_write("\\n");
+        serial_write("\n");
         frame[2] = (uint64_t)(uintptr_t)user_process_fault_exit_trampoline;
         frame[3] = 0x08;
         /* Return through a known kernel stack after process_exit switched CR3. */
@@ -657,7 +657,7 @@ static void cpl3_bootstrap_user_thread_entry(void) {
 static void cpl3_spawn_reap_worker_entry(void) {
     int32_t exit_code = -1;
     struct pros_process_test_resource_snapshot resources_after;
-    serial_write("ProsenjitOS: DML prerequisite reap worker entered\\n");
+    serial_write("ProsenjitOS: DML prerequisite reap worker entered\n");
     if (!cpl3_spawn_parent || !cpl3_spawn_child_pid ||
         process_current() != 0) {
         serial_write("ProsenjitOS: ERROR native spawn reap worker context/resource baseline invalid\n");
@@ -878,7 +878,7 @@ void user_mode_test_complete(void) {
         }
     }
 
-    serial_write("ProsenjitOS: native CPL3 child and kernel reap worker queued; kernel-mode timer preemption will hand off execution\\n");
+    serial_write("ProsenjitOS: native CPL3 child and kernel reap worker queued; kernel-mode timer preemption will hand off execution\n");
     serial_write("ProsenjitOS: native CPL3 child and kernel reap worker queued; parent returning to approved interruptible idle continuation\n");
 }
 
@@ -1439,10 +1439,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     if (event_selftest(&init_process) != 0) {
-        serial_write("ProsenjitOS: ERROR typed EVENT object self-test failed\\n");
+        serial_write("ProsenjitOS: ERROR typed EVENT object self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: typed EVENT object create/set/reset/close self-test passed\\n");
+    serial_write("ProsenjitOS: typed EVENT object create/set/reset/close self-test passed\n");
     if (process_wait(&init_process, as_switch_child.pid, &waited_exit) != 0 ||
         waited_exit != 17 || as_switch_child.address_space.root != 0) {
         serial_write("ProsenjitOS: ERROR address-space switch/reap regression failed\n");
@@ -1531,10 +1531,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     if (thread_schedule() != 0 || thread_current() != &init_thread) {
-        serial_write("ProsenjitOS: ERROR timeout regression scheduler restore failed\\n");
+        serial_write("ProsenjitOS: ERROR timeout regression scheduler restore failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: registered IPC/EVENT timeout worker regression passed\\n");
+    serial_write("ProsenjitOS: registered IPC/EVENT timeout worker regression passed\n");
     for (struct pros_thread *guard_thread = &init_thread;
          guard_thread; guard_thread = (guard_thread == &init_thread ? &worker_thread : 0)) {
         uint64_t stack_base = (uint64_t)(uintptr_t)guard_thread->kernel_stack_base;
@@ -2249,10 +2249,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("ProsenjitOS: process lifecycle and VFS provider-close retry self-test passed\n");
     serial_write("ProsenjitOS: process capability revocation self-test passed\n");
     if (process_spawn_path_contract_selftest() != 0) {
-        serial_write("ProsenjitOS: ERROR VFS path-spawn contract self-test failed\\n");
+        serial_write("ProsenjitOS: ERROR VFS path-spawn contract self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: VFS path-spawn contract self-test passed\\n");
+    serial_write("ProsenjitOS: VFS path-spawn contract self-test passed\n");
     serial_write("ProsenjitOS: process root-mount inheritance/reap self-test passed\n");
     if (process_lookup(init_process.pid) != &init_process ||
         process_current() != &init_process ||
