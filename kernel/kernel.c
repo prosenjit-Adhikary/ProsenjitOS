@@ -6072,8 +6072,6 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     user_preempt_worker_thread.interrupt_frame = worker_user_frame;
     user_preempt_worker_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
 
-    serial_write("ProsenjitOS: two CPL3 threads prepared with independent user stacks\n");
-    serial_write("ProsenjitOS: switching to CPL3 user address space\n");
     /*
      * Keep the process-context identity synchronized with CR3. The syscall
      * dispatcher resolves capabilities through process_current(); switching
@@ -6105,6 +6103,5 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR CPL3 sender/user-worker queue setup failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: entering two-thread CPL3 timer-preemption runtime test\\n");
     enter_user_mode(elf_result.entry, elf_result.stack_top, user_test_handle);
 }
