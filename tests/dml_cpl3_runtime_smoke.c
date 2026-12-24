@@ -193,6 +193,10 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
             pros_dml_native_backend_runtime_ops();
         uint64_t rejected_handle = 0u;
 
+        /* The native backend requires session-control capability before
+         * it reaches the verifier. Set it here so this case tests the
+         * rejecting verifier (not the earlier feature gate). */
+        manifest.required_features = PROS_DML_FEATURE_SESSION_CONTROL_V1;
         /* A rejecting package preflight must fail before any kernel syscall. */
         smoke_native_syscall_count = 0u;
         if (pros_dml_native_backend_init(
