@@ -620,3 +620,16 @@ This section supersedes the earlier unchecked deferred-release implementation it
 - **Still open:** authenticated package trust provisioning, active-session crash monitoring/restart, suspend/resume, kernel-enforced cross-session capability policy, SMP process/thread/IPC lifetime safety, and dependency integration #781 → #783 → #796. PR #796 remains Draft/Open/unmerged.
 
 **Status at exact head `46e69afec8d0137535613cd36c9047b85ff538a5`: Build/Boot + Security Architecture PASS; malformed-ACK retry, concurrent CPL3 session isolation, STOP/ACK, wait/reap, and resource-baseline restoration PASS. Phase 3 remains IN PROGRESS / NOT COMPLETE.**
+
+
+### 2026-12-24 — real CPL3 child-exit-before-valid-ACK regression
+
+- [x] Added a second real CPL3 native-backend session scenario. The child blocks in kernel IPC_RECEIVE, receives STOP, sends a deliberately malformed ACK, and exits with status 38 without sending a valid ACK.
+- [x] The parent verifies the first stop attempt rejects the malformed response with EBACKEND; the next stop attempt detects/reaps the already-exited child and returns ECHILD_EXITED while retaining the retryable owner slot; the final cleanup retry releases that slot.
+- [x] A separate concurrent session still covers malformed ACK followed by a valid ACK, then PROCESS_WAIT and endpoint close. Both sessions are checked for independent state/events and final process/handle/IPC resource-baseline restoration.
+- [x] Exact source head `c133b1a6d709339640ec1903cf6e841abd062fd7`: Build/Boot run [51627831050](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51627831050) **PASS**; Security Architecture run [51627831126](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51627831126) **PASS**.
+- [x] Inspected the exact Build/Boot job steps and serial logs: kernel build, ISO QEMU and Native BIOS QEMU steps all completed successfully. Both boot modes emitted the DML completion, independent STOP/ACK, and nested resource-baseline-restored markers. The kernel emits these markers only after the CPL3 DML session-group scenario and resource-baseline assertions return successfully.
+- [ ] Scope clarification: this is a real CPL3 child-exit-before-valid-ACK regression, not a CPU exception/page-fault injection. The child exits through its process-exit syscall with nonzero status 38 after sending a malformed ACK. A true fault-induced process crash and bounded STOP-timeout/cleanup-retry remain separate gates.
+- **Still open:** authenticated package trust provisioning, active-session crash monitoring/restart, suspend/resume, kernel-enforced cross-session capability policy, SMP process/thread/IPC lifetime safety, and dependency integration #781 → #783 → #796. PR #796 remains Draft/Open/unmerged.
+
+**Status at exact head `c133b1a6d709339640ec1903cf6e841abd062fd7`: Build/Boot + Security Architecture PASS; real CPL3 exit-before-valid-ACK detection/reap/cleanup-retry, concurrent-session isolation, malformed-ACK retry, and resource-baseline restoration PASS in ISO QEMU and Native BIOS QEMU. Phase 3 remains IN PROGRESS / NOT COMPLETE.**
