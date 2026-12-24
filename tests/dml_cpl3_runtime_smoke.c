@@ -93,6 +93,59 @@ static uint64_t smoke_counting_invoke(
  * does not grant trust: PROCESS_SPAWN still performs authoritative admission
  * against the exact VFS snapshot in the kernel.
  */
+/*
+ * CPL3 negative-path fixture: answer each STOP with a malformed ACK followed
+ * by the correct ACK. The backend must reject the first response, retain its
+ * process/endpoint ownership, then accept the queued valid response on retry.
+ * Yield before exit so the parent can observe the retry while the child lives.
+ */
+static int smoke_send_malformed_then_valid_ack(
+    uint64_t control_receive_handle,
+    uint64_t control_send_handle)
+{
+    struct pros_dml_session_control_message stop = {0};
+    struct pros_dml_session_control_message ack = {0};
+    uint32_t received = 0u;
+    uint64_t rdx_out = 0u;
+    uint64_t result = smoke_counting_invoke(
+        PROS_DML_SYS_IPC_TRY_RECEIVE, control_receive_handle,
+        (uint64_t)(uintptr_t)&stop, (uint64_t)sizeof(stop),
+        (uint64_t)(uintptr_t)&received, &rdx_out, 0);
+    if (result != sizeof(stop) || received != sizeof(stop) ||
+        stop.magic != PROS_DML_SESSION_CONTROL_MAGIC ||
+        stop.version != PROS_DML_SESSION_CONTROL_VERSION ||
+        stop.command != PROS_DML_SESSION_CONTROL_STOP || stop.nonce == 0u)
+        return -1;
+
+    ack.magic = PROS_DML_SESSION_CONTROL_MAGIC ^ 1u;
+    ack.version = PROS_DML_SESSION_CONTROL_VERSION;
+    ack.command = PROS_DML_SESSION_CONTROL_ACK;
+    ack.nonce = stop.nonce;
+    result = smoke_counting_invoke(
+        PROS_DML_SYS_IPC_SEND, control_send_handle,
+        (uint64_t)(uintptr_t)&ack, (uint64_t)sizeof(ack), 0u,
+        &rdx_out, 0);
+    if (result != PROSENJIT_SYSCALL_OK)
+        return -2;
+
+    ack.magic = PROS_DML_SESSION_CONTROL_MAGIC;
+    result = smoke_counting_invoke(
+        PROS_DML_SYS_IPC_SEND, control_send_handle,
+        (uint64_t)(uintptr_t)&ack, (uint64_t)sizeof(ack), 0u,
+        &rdx_out, 0);
+    if (result != PROSENJIT_SYSCALL_OK)
+        return -3;
+
+    for (uint32_t i = 0u; i < 32u; ++i) {
+        result = smoke_counting_invoke(
+            PROS_DML_SYS_SCHED_YIELD, 0u, 0u, 0u, 0u, &rdx_out, 0);
+        if (result != PROSENJIT_SYSCALL_OK &&
+            result != PROS_DML_SYSCALL_INTERNAL_BLOCK)
+            return -4;
+    }
+    return 0;
+}
+
 static int smoke_verify_executable(
     const char *absolute_path, const struct pros_dml_manifest *manifest,
     void *context)
@@ -175,12 +228,14 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
             forged_state.shutdown_complete != 0u ||
             forged_state.ack_sent != 0u)
             return 39;
-        do {
-            control_rc = pros_dml_session_control_poll(
-                control_receive_handle, control_send_handle,
-                &control_state, smoke_shutdown, 0);
-        } while (control_rc == 0);
-        if (control_rc != 1)
+        /*
+         * Both live children exercise the real kernel IPC path with a malformed
+         * ACK followed by a valid retry. This is deliberately not a host mock:
+         * the native backend must preserve ownership after rejecting the first
+         * response and complete STOP/WAIT/close only after the second.
+         */
+        if (smoke_send_malformed_then_valid_ack(
+                control_receive_handle, control_send_handle) != 0)
             return 6;
         /* Native backend integration pins the child exit status to 38. */
         return 38;
@@ -238,6 +293,8 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
             PROS_DML_EVENT_SESSION_STARTING,
             PROS_DML_EVENT_SESSION_STARTED,
             PROS_DML_EVENT_SESSION_STOPPING,
+            PROS_DML_EVENT_SESSION_STOP_FAILED,
+            PROS_DML_EVENT_SESSION_STOPPING,
             PROS_DML_EVENT_SESSION_STOPPED
         };
 
@@ -260,6 +317,12 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
             return 10;
 
         if (pros_dml_session_group_stop(&native_group, first_session) !=
+                PROS_DML_EBACKEND ||
+            pros_dml_session_group_get_state(&native_group, first_session,
+                                             &first_state) != PROS_DML_OK ||
+            first_state != PROS_DML_GROUP_SESSION_FAILED ||
+            pros_dml_native_backend_active_count(&native_backend) != 2u ||
+            pros_dml_session_group_stop(&native_group, first_session) !=
                 PROS_DML_OK ||
             pros_dml_session_group_active_count(&native_group,
                                                 &active_sessions) !=
@@ -274,6 +337,12 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
             return 11;
 
         if (pros_dml_session_group_stop(&native_group, second_session) !=
+                PROS_DML_EBACKEND ||
+            pros_dml_session_group_get_state(&native_group, second_session,
+                                             &second_state) != PROS_DML_OK ||
+            second_state != PROS_DML_GROUP_SESSION_FAILED ||
+            pros_dml_native_backend_active_count(&native_backend) != 1u ||
+            pros_dml_session_group_stop(&native_group, second_session) !=
                 PROS_DML_OK ||
             pros_dml_session_group_active_count(&native_group,
                                                 &active_sessions) !=
