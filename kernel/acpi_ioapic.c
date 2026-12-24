@@ -91,7 +91,8 @@ int pros_acpi_ioapic_decode_version(uint32_t version_register,
     if (!max_redirection_entry)
         return PROS_ACPI_IOAPIC_EINVAL;
     *max_redirection_entry = 0u;
-    if ((version_register & PROS_ACPI_IOAPIC_VERSION_RESERVED_MASK) != 0u)
+    if ((version_register & PROS_ACPI_IOAPIC_VERSION_RESERVED_MASK) != 0u ||
+        (version_register & 0xFFu) == 0u)
         return PROS_ACPI_IOAPIC_EFORMAT;
     *max_redirection_entry = (uint8_t)((version_register >> 16) & 0xFFu);
     return PROS_ACPI_IOAPIC_OK;
@@ -109,7 +110,8 @@ int pros_acpi_ioapic_read_version(
         return PROS_ACPI_IOAPIC_EINVAL;
     *version_register = 0u;
     if (!ioapic || !ops || !ops->is_reserved || !ops->map_uncached ||
-        !ops->unmap || ioapic->address == 0u ||
+        !ops->unmap || !ops->lock || !ops->unlock ||
+        ioapic->address == 0u ||
         (ioapic->address & 0xFFFu) != 0u)
         return PROS_ACPI_IOAPIC_EINVAL;
     if (!ops->is_reserved(ops->context, ioapic->address,
@@ -122,10 +124,14 @@ int pros_acpi_ioapic_read_version(
     if (rc != 0 || !registers)
         return PROS_ACPI_IOAPIC_EMAP;
 
+    /* IOREGSEL/IOWIN is one shared transaction: serialize the selector and
+     * data read with every other accessor using this controller. */
+    uint64_t lock_state = ops->lock(ops->context);
     registers[0] = PROS_ACPI_IOAPIC_REG_VERSION;
     __asm__ volatile ("" : : : "memory");
     *version_register = registers[4];
     __asm__ volatile ("" : : : "memory");
+    ops->unlock(ops->context, lock_state);
     ops->unmap(ops->context, registers,
                PROS_ACPI_IOAPIC_REGISTER_WINDOW_SIZE);
     return PROS_ACPI_IOAPIC_OK;
@@ -174,6 +180,8 @@ int pros_acpi_lapic_read_metadata(
     if ((id_register & 0x00FFFFFFu) != 0u ||
         (version_register & 0xFF00FF00u) != 0u)
         return PROS_ACPI_LAPIC_ERESERVED;
+    if ((version_register & 0xFFu) == 0u)
+        return PROS_ACPI_LAPIC_EFORMAT;
 
     if (((version_register >> 16) & 0xFFu) > PROS_ACPI_LAPIC_MAX_LVT)
         return PROS_ACPI_LAPIC_EFORMAT;
@@ -238,6 +246,11 @@ int pros_acpi_ioapic_program_redirection(
         route->ioapic_index >= madt->ioapic_count ||
         route->pin > PROS_IOAPIC_MAX_REDIR_PIN || masked > 1u)
         return PROS_ACPI_IOAPIC_EINVAL;
+    /* No APIC vector-handler/owner admission protocol exists in this stage.
+     * Keep every IOAPIC source masked; a later SVR enable must not expose an
+     * entry that was unmasked before a valid IDT handler was installed. */
+    if (masked == 0u)
+        return PROS_ACPI_IOAPIC_EUNSUPPORTED;
 
     /* Resolve the controller from the validated route index, not a second
      * caller-supplied pointer that could refer to a different GSI domain. */
