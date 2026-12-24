@@ -391,12 +391,12 @@ static int process_wait_impl(struct pros_process *parent, uint64_t pid, int32_t 
     }
     if (process_reap_claim(parent, child) != 0) {
         (void)object_release(&child->object);
-        return -3;
+        return -31;
     }
     if (!thread_process_reapable(child)) {
         process_reap_unclaim(child);
         (void)object_release(&child->object);
-        return -3;
+        return -32;
     }
     int32_t child_exit_code = child->exit_code;
 
@@ -824,9 +824,9 @@ int process_selftest(void)
     if (!process_lookup_matches(child.pid, &child))
         return -41;
 
-    if (process_wait(&parent, child.pid, &exit_code) != 0 ||
-        exit_code != 42 ||
-        !process_lookup_matches(child.pid, 0))
+    int reap_wait_rc = process_wait(&parent, child.pid, &exit_code);
+    if (reap_wait_rc != 0) return -100 + reap_wait_rc;
+    if (exit_code != 42 || !process_lookup_matches(child.pid, 0))
         return -9;
 
     /* A zombie process must never become the current address-space owner. */
