@@ -63,12 +63,6 @@ static struct pros_process * process_lookup_impl(uint64_t pid) {
             return p;
     return 0;
 }
-struct pros_process * process_lookup(uint64_t pid) {
-    uint64_t irq_flags = pros_ticket_lock_acquire(&process_registry_lock);
-    struct pros_process *rc = process_lookup_impl(pid);
-    pros_ticket_lock_release(&process_registry_lock, irq_flags);
-    return rc;
-}
 struct pros_process *process_lookup_retain(uint64_t pid) {
     uint64_t irq_flags = pros_ticket_lock_acquire(&process_registry_lock);
     struct pros_process *process = process_lookup_impl(pid);
@@ -259,7 +253,11 @@ int process_create(struct pros_process *parent,
                    uint32_t security_level) {
     if (!child || pid == 0) return -1;
     if (parent && !process_is_active(parent)) return -1;
-    if (process_lookup(pid) != 0) return -1;
+    /*
+     * process_register_impl() checks PID uniqueness while holding the
+     * registry lock. A borrowed lookup here would be both racy and
+     * unnecessary: registration is the authoritative admission point.
+     */
     if (process_init(child, pid, security_level) != 0) return -1;
 
     uint64_t irq_flags = pros_irq_save_disable();
@@ -449,9 +447,13 @@ static int process_set_state_impl(struct pros_process *process, uint32_t state) 
     return 0;
 }
 int process_set_state(struct pros_process *process, uint32_t state) {
-    uint64_t irq_flags = pros_irq_save_disable();
+    /*
+     * Serialize state transitions with reap-claim publication and lookup
+     * exclusion. The registry lock also supplies local IRQ exclusion.
+     */
+    uint64_t irq_flags = pros_ticket_lock_acquire(&process_registry_lock);
     int rc = process_set_state_impl(process, state);
-    pros_irq_restore(irq_flags);
+    pros_ticket_lock_release(&process_registry_lock, irq_flags);
     return rc;
 }
 
