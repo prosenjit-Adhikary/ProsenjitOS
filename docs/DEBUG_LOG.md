@@ -1,3 +1,10 @@
+## 2026-12-24 — IPC corrupt-waiter regression ported to corrected process lifetime head
+
+- Ported only the 64-line corrupt-waiter regression hunk from stale PR #809 onto corrected process-lifetime head `41f56cff43a7a921552230f37b01522adffcc21b` (#857). No whole-file overlay or old scheduler implementation was used.
+- The test injects malformed waiter ownership/count metadata, expects fail-closed teardown while references and non-reapability are preserved, repairs the injected fixture, and verifies retry cleanup and exactly-once reap.
+- The predecessor port in PR #854 reached its `corrupt IPC fail-closed recovery and reap regression passed` runtime marker, then failed later at the old process lifecycle selftest (-9). That process regression is fixed and now passes in #857, so this new exact-head run tests both together.
+- Exact-head Build/Boot, Security Architecture, ISO QEMU, and Native BIOS QEMU for this port are pending. No pass is claimed yet.
+
 ## 2026-12-24 — Process selftest failure diagnostic
 
 - The first exact-head CI attempt on the retained-process-lookup follow-up compiled successfully but its ISO QEMU run stopped at `process_selftest()` before later VFS milestones.
