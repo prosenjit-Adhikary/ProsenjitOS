@@ -93,7 +93,7 @@ bootstrap_test="$(sed -n '/^static int xhci_bootstrap_capability_selftest/,/^}/p
 for invariant in \
     '0x1000u' \
     'registers[4] = (0x0400u << 16)' \
-    'registers[0] = (0x0100u << 16) | 0xFF0u' \
+    'registers[0] = (0x0100u << 16) | 0xFF8u' \
     'PROS_USB_XHCI_EBOUNDS' \
     'PROS_USB_XHCI_EINVAL'; do
     grep -Fq "$invariant" <<<"$bootstrap_test" || {
