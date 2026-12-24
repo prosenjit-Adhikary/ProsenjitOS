@@ -535,6 +535,19 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
             }
             int rc = ipc_channel_send((struct pros_ipc_channel *)object,
                                       message, (uint32_t)length);
+            if (rc != PROSENJIT_IPC_OK) {
+                syscall_serial_write("ProsenjitOS: IPC SEND channel failure rc=");
+                syscall_serial_hex64((uint64_t)(int64_t)rc);
+                syscall_serial_write(" handle=");
+                syscall_serial_hex64(handle);
+                syscall_serial_write(" object=");
+                syscall_serial_hex64((uint64_t)(uintptr_t)object);
+                syscall_serial_write(" refcount=");
+                syscall_serial_hex64(object->refcount);
+                syscall_serial_write(" flags=");
+                syscall_serial_hex64(object->flags);
+                syscall_serial_write("\\n");
+            }
             (void)object_release(object);
             registers[0] = (rc == PROSENJIT_IPC_OK) ? PROSENJIT_SYSCALL_OK :
                            (rc == PROSENJIT_IPC_EFULL ? PROSENJIT_SYSCALL_EPERM :
