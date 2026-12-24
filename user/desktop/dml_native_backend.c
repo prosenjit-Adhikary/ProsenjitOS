@@ -579,6 +579,7 @@ static int native_stop(const struct pros_dml_manifest *manifest,
     struct pros_dml_native_process_slot *slot;
     int32_t exit_code = 0;
     uint64_t result;
+    uint32_t start_rollback = 0u;
 
     if (!backend_valid(backend) || !manifest)
         return PROS_DML_EINVAL;
@@ -598,6 +599,9 @@ static int native_stop(const struct pros_dml_manifest *manifest,
                 return PROS_DML_EINVAL;
     }
 
+    /* A pending provider token means this slot belongs to a failed
+     * start transaction, not a session that was successfully published. */
+    start_rollback = slot->cleanup_token != 0u;
     if (slot->cleanup_token != 0u) {
         result = backend->invoke(
             PROS_DML_SYS_PROCESS_SPAWN_CLEANUP_RETRY,
@@ -631,16 +635,17 @@ static int native_stop(const struct pros_dml_manifest *manifest,
         int close_rc = native_close_control_handle(backend, slot);
         if (close_rc != PROS_DML_OK)
             return close_rc;
-        if (graceful_ack == 0u) {
+        if (graceful_ack == 0u && start_rollback == 0u) {
             /*
-             * The child disappeared before completing STOP/ACK. Reap it and
-             * close its control capabilities, but do not report a graceful
-             * session stop. Keep the owner slot in a retryable pid==0 state:
-             * the runtime records FAILED, and a later stop retry releases it.
+             * A published session disappeared before completing STOP/ACK.
+             * Reap it and close its control capabilities, but do not report a
+             * graceful stop. Keep a retryable pid==0 owner slot so the runtime
+             * records FAILED and a later stop retry releases it.
              */
             backend->last_syscall_error = (int64_t)exit_code;
             return PROS_DML_ECHILD_EXITED;
         }
+        /* A failed-start rollback is cleanup, not a live-session crash. */
         clear_slot(slot);
         return PROS_DML_OK;
     }
