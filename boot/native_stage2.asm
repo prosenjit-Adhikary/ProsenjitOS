@@ -262,9 +262,13 @@ build_boot_v1_info:
     mov [previous_end_low], eax
     mov [previous_end_high], edx
 
-    ; E820 extension attributes were validated during collection. Preserve
-    ; usable, ACPI reclaim, and ACPI NVS types; all other types remain reserved.
+    ; E820 extension attributes were validated during collection.
+    ; AddressRangeErrorLog (bit 3) describes firmware-owned error-log memory;
+    ; keep it reserved even when the source E820 type is 1.
     mov dword [map_type], 2
+    test dword [si + 20], 8
+    jnz .class_ready
+    ; Preserve usable, ACPI reclaim, and ACPI NVS types; all others stay reserved.
     cmp dword [si + 16], 1
     je .type_usable
     cmp dword [si + 16], 3
