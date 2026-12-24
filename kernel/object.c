@@ -29,12 +29,6 @@ static void object_irq_restore(uint64_t flags) {
  * Keeping nested operations inside one critical section avoids recursive
  * spin-lock acquisition during duplicate, transfer, close-all and teardown.
  */
-struct pros_object_finalize_event {
-    struct pros_object *object;
-    pros_object_finalizer_fn callback;
-    void *context;
-};
-
 /*
  * Finalizers may release backing storage or acquire unrelated subsystem
  * locks. Never invoke them while object_handle_lock is held: each caller
