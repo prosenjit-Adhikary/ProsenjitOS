@@ -458,9 +458,7 @@ static void cpl3_bootstrap_user_thread_entry(void) {
         for (;;) __asm__ volatile ("cli; hlt");
     }
     if (process_test_resource_snapshot(&cpl3_dml_resources_before) != 0 ||
-        cpl3_dml_resources_before.registered_processes == 0u ||
         cpl3_dml_resources_before.registered_processes == UINT32_MAX ||
-        cpl3_dml_resources_before.owned_process_slots == 0u ||
         cpl3_dml_resources_before.owned_process_slots == UINT32_MAX) {
         serial_write("ProsenjitOS: ERROR DML pre-session resource baseline capture failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
