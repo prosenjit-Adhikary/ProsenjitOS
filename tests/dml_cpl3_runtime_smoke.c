@@ -630,7 +630,8 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
             return 29;
 
         int monitor_rc = PROS_DML_OK;
-        for (uint32_t i = 0u; i < 16u; ++i) {
+        /* The child is already runnable after IPC_SEND; bound handoff retries. */
+        for (uint32_t i = 0u; i < 4u; ++i) {
             uint64_t yield_rc = smoke_counting_invoke(
                 PROS_DML_SYS_SCHED_YIELD, 0u, 0u, 0u, 0u, 0, 0);
             if (yield_rc != PROSENJIT_SYSCALL_OK &&
