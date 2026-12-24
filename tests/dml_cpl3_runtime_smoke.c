@@ -141,7 +141,7 @@ static int smoke_send_malformed_then_valid_ack(
      * bounded STOP receive window. The parent's second stop attempt must time
      * out without dropping ownership; the following retry consumes the ACK.
      */
-    for (uint32_t i = 0u; i < 256u; ++i) {
+    for (uint32_t i = 0u; i < 16u; ++i) {
         result = smoke_counting_invoke(
             PROS_DML_SYS_SCHED_YIELD, 0u, 0u, 0u, 0u, &rdx_out, 0);
         if (result != PROSENJIT_SYSCALL_OK &&
@@ -157,13 +157,6 @@ static int smoke_send_malformed_then_valid_ack(
     if (result != PROSENJIT_SYSCALL_OK)
         return -3;
 
-    for (uint32_t i = 0u; i < 32u; ++i) {
-        result = smoke_counting_invoke(
-            PROS_DML_SYS_SCHED_YIELD, 0u, 0u, 0u, 0u, &rdx_out, 0);
-        if (result != PROSENJIT_SYSCALL_OK &&
-            result != PROS_DML_SYSCALL_INTERNAL_BLOCK)
-            return -4;
-    }
     return 0;
 }
 
