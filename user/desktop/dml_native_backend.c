@@ -213,8 +213,6 @@ static int backend_valid(const struct pros_dml_native_backend *backend)
             (slot->stop_acknowledged != 0u && slot->stop_sent == 0u) ||
             (slot->child_exit_pending != 0u &&
              (slot->pid != 0u || slot->cleanup_token != 0u ||
-              slot->control_send_handle != 0u ||
-              slot->control_receive_handle != 0u ||
               slot->stop_acknowledged != 0u)) ||
             (slot->control_send_handle != 0u &&
              slot->control_send_handle == slot->control_receive_handle) ||

@@ -291,6 +291,11 @@ int pros_dml_session_group_set_restart_policy(
     }
     group->restart_limit = max_restarts;
     group->restart_cooldown_ticks = cooldown_ticks;
+    for (uint32_t i = 0u; i < PROS_DML_MAX_SESSIONS; ++i) {
+        group->slots[i].restart_attempts = 0u;
+        group->slots[i].last_failure_tick = 0u;
+        group->slots[i].last_restart_tick = 0u;
+    }
     group_leave(group);
     return PROS_DML_OK;
 }
@@ -384,7 +389,7 @@ int pros_dml_session_group_restart_failed(
     }
     for (uint32_t i = 0u; i < PROS_DML_ID_MAX; ++i) {
         desktop_id[i] = slot->runtime.session_desktop_id[i];
-        if (desktop_id[i] == '\\0')
+        if (desktop_id[i] == '\0')
             break;
     }
 
