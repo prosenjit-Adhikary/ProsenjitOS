@@ -1103,7 +1103,6 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
-    acpi_discover_boot_topology(&boot_v1_view);
     serial_write("ProsenjitOS: physical memory manager online\n");
     serial_write("ProsenjitOS: free pages = ");
     serial_hex64(physical_memory_free_pages());
@@ -1149,6 +1148,16 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: paging deep invariant self-test passed\n");
+
+    /*
+     * ACPI root/MADT tables may live in firmware-reserved memory. Their
+     * validated RO/NX mappings use the final kernel page-table root, so
+     * discovery must not run before paging_init() has published that root.
+     * Physical-memory admission is already complete; the reserved SeaBIOS
+     * tail remains excluded from PMM and is mapped only through its narrow
+     * provenance-checked uncached reader path.
+     */
+    acpi_discover_boot_topology(&boot_v1_view);
 
     if (heap_init() != 0) {
         serial_write("ProsenjitOS: ERROR kernel heap initialization failed\n");
