@@ -119,7 +119,6 @@ int pros_dml_session_control_poll_with_transport_ex(
         } else {
             return -2;
         }
-        state->ack_sent = 1u;
     }
 
     message.magic = PROS_DML_SESSION_CONTROL_MAGIC;
@@ -133,8 +132,10 @@ int pros_dml_session_control_poll_with_transport_ex(
     if (syscall_error(result) || result != PROSENJIT_SYSCALL_OK)
         return -4;
 
-    if (state->pending_command == PROS_DML_SESSION_CONTROL_STOP)
+    if (state->pending_command == PROS_DML_SESSION_CONTROL_STOP) {
+        state->ack_sent = 1u;
         return 1;
+    }
 
     state->pending_nonce = 0u;
     state->pending_command = 0u;
