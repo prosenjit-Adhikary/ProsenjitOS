@@ -51,8 +51,8 @@ Status: **Stage A1 implemented in PR #691; APIC MSR discovery and all hardware i
 
 ## 6. Stage D — interrupt vector ownership and EOI
 
-1. Audit all IDT vectors and exception/syscall reservations before selecting an APIC vector range. Do not hard-code a range until the complete IDT layout and future ABI reservations are documented.
-2. Introduce one allocator/registry for external interrupt vectors. Allocation must reject reserved vectors and duplicate ownership.
+1. The current xAPIC vector contract reserves legacy PIC vectors 0x20..0x2F, LAPIC timer 0x40, keyboard 0x41, LAPIC error 0x4F, syscall 0x80, and spurious 0xFF. Dynamic device vectors are limited to 0x42..0x7E excluding 0x4F; 0x7F..0xDF remain reserved until a later IDT/ABI audit explicitly expands the range.
+2. Use one allocator/registry for external interrupt vectors. Allocation must reject all fixed/reserved vectors and duplicate ownership.
 3. Require handler registration before route activation. The dispatcher must validate the vector and use the established interrupt-frame ABI.
 4. Implement LAPIC EOI in the common APIC interrupt exit path. Ensure exactly one EOI for each accepted APIC interrupt; do not send PIC EOI for APIC-delivered interrupts.
 5. Spurious interrupts must follow the APIC-defined no-EOI rule. Error and spurious vectors need dedicated handlers and tests.
