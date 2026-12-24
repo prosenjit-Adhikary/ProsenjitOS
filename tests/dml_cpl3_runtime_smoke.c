@@ -89,6 +89,29 @@ static uint64_t smoke_counting_invoke(
     return rax;
 }
 
+static uint64_t smoke_counting_invoke_timeout(
+    uint64_t number, uint64_t arg1, uint64_t arg2,
+    uint64_t arg3, uint64_t arg4, uint64_t timeout_ms,
+    uint64_t *rdx_out, void *context)
+{
+    register uint64_t rax __asm__("rax") = number;
+    register uint64_t rdi __asm__("rdi") = arg1;
+    register uint64_t rsi __asm__("rsi") = arg2;
+    register uint64_t rdx __asm__("rdx") = arg3;
+    register uint64_t rcx __asm__("rcx") = arg4;
+    register uint64_t r8 __asm__("r8") = timeout_ms;
+    (void)context;
+    if (smoke_native_syscall_count != UINT32_MAX)
+        ++smoke_native_syscall_count;
+    __asm__ volatile ("int $0x80"
+                      : "+a"(rax), "+d"(rdx), "+c"(rcx), "+r"(r8)
+                      : "D"(rdi), "S"(rsi)
+                      : "r9", "r10", "r11", "memory", "cc");
+    if (rdx_out)
+        *rdx_out = rdx;
+    return rax;
+}
+
 /*
  * Test-only preflight for the immutable in-memory VFS fixture. This callback
  * does not grant trust: PROCESS_SPAWN still performs authoritative admission
@@ -629,18 +652,21 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
             PROSENJIT_SYSCALL_OK)
             return 29;
 
+        struct pros_dml_session_control_message unexpected_ack = {0};
+        uint32_t unexpected_length = 0u;
+        uint64_t wait_rc = smoke_counting_invoke_timeout(
+            PROS_DML_SYS_IPC_RECEIVE_TIMEOUT,
+            native_backend.slots[0].control_receive_handle,
+            (uint64_t)(uintptr_t)&unexpected_ack,
+            (uint64_t)sizeof(unexpected_ack),
+            (uint64_t)(uintptr_t)&unexpected_length,
+            500u, &rdx_out, 0);
+        if (wait_rc != PROSENJIT_SYSCALL_ETIMEDOUT &&
+            wait_rc != PROSENJIT_SYSCALL_EBADF &&
+            wait_rc != PROSENJIT_SYSCALL_EPERM)
+            return 30;
         int monitor_rc = pros_dml_session_group_monitor(
             &native_group, 100u, &crashed_sessions);
-        if (monitor_rc == PROS_DML_OK && crashed_sessions == 0u) {
-            /* One bounded handoff lets the already-woken child run its fault path. */
-            uint64_t yield_rc = smoke_counting_invoke(
-                PROS_DML_SYS_SCHED_YIELD, 0u, 0u, 0u, 0u, 0, 0);
-            if (yield_rc != PROSENJIT_SYSCALL_OK &&
-                yield_rc != PROS_DML_SYSCALL_INTERNAL_BLOCK)
-                return 30;
-            monitor_rc = pros_dml_session_group_monitor(
-                &native_group, 100u, &crashed_sessions);
-        }
         if (monitor_rc != PROS_DML_ECHILD_EXITED || crashed_sessions != 1u ||
             pros_dml_session_group_get_state(&native_group, monitor_session,
                 &fault_state) != PROS_DML_OK ||
