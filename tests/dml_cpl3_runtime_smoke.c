@@ -219,7 +219,7 @@ static int smoke_verify_executable(
 int dml_cpl3_smoke_main(uint64_t control_receive_handle,
                         uint64_t control_send_handle)
 {
-    struct pros_dml_runtime_ops ops = { smoke_start, smoke_stop };
+    struct pros_dml_runtime_ops ops = { smoke_start, smoke_stop, 0 };
     struct pros_dml_manifest manifest = {0};
     struct pros_dml_runtime_event event;
     const char *active_id = 0;
