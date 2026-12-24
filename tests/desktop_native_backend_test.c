@@ -196,8 +196,14 @@ static uint64_t mock_invoke(uint64_t number, uint64_t arg1, uint64_t arg2,
             mock->ack_fault_mode == 1u ? 0u : 1u
         };
         *(uint32_t *)(uintptr_t)arg4 =
-            (uint32_t)sizeof(*reply) - (mock->ack_fault_mode == 6u ? 1u : 0u);
-        return sizeof(*reply) - (mock->ack_fault_mode == 5u ? 1u : 0u);
+            (uint32_t)sizeof(*reply) +
+            (mock->ack_fault_mode == 8u ? 1u : 0u) -
+            (mock->ack_fault_mode == 6u ? 1u : 0u);
+        if (mock->ack_fault_mode == 9u)
+            return PROSENJIT_SYSCALL_EBADF;
+        return sizeof(*reply) +
+            (mock->ack_fault_mode == 7u ? 1u : 0u) -
+            (mock->ack_fault_mode == 5u ? 1u : 0u);
     }
     case PROS_DML_SYS_SCHED_YIELD:
         return 0xFFFFFFFFFFFFFF01ULL;
@@ -576,7 +582,7 @@ int main(void)
      * Reject each malformed response without releasing the owned child/IPC
      * capabilities; after the mock transport is repaired, retry must succeed.
      */
-    for (uint32_t fault = 1u; fault <= 6u; ++fault) {
+    for (uint32_t fault = 1u; fault <= 9u; ++fault) {
         mock = (struct mock_syscalls){0};
         mock.spawn_result = 46u;
         mock.wait_eagain_count = 1u;
