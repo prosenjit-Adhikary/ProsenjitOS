@@ -78,9 +78,34 @@ checksum failures, missing end tag, and output preservation on failure.
 The parser is compiled and linked into the kernel and its test selects the
 kernel/ISO QEMU CI path.
 
-**Remaining integration boundary:** kernel entry does not yet call this
-extractor or pass the copied RSDP into `pros_acpi_find_madt()`. Native BIOS
-stage-2 still does not scan/copy an RSDP or reserve that copied range in its
-E820-derived handoff map. The firmware physical-reader callback is not yet
-wired to an approved mapped window. Therefore neither boot path is yet
-claiming operational ACPI discovery.
+## Kernel boot integration delivered by PR #831
+
+Kernel entry preserves the original Multiboot2 magic and information pointer
+across the GRUB-to-Boot-Protocol-v1 adapter. After the translated boot block
+has passed validation, the kernel calls
+`pros_acpi_rsdp_from_multiboot2()` on the original Multiboot2 information
+structure and copies the validated RSDP into kernel-owned storage. If the
+optional ACPI tag is absent or malformed, capture fails closed and startup
+continues without ACPI topology discovery.
+
+For a native Boot Protocol v1 handoff, kernel entry consumes the RSDP fields
+only when they are present, within the existing first-GiB early identity
+window, within the destination capacity, and accepted by the RSDP validator.
+The current native BIOS stage-2 path does **not** independently scan firmware
+memory for an RSDP, populate these fields, or reserve a copied RSDP range in
+its E820-derived handoff map. Therefore this native path is not yet a complete
+firmware RSDP handoff.
+
+After paging establishes the existing 0..1-GiB identity window, kernel startup
+calls `pros_acpi_find_madt()` through the bounded early physical reader. The
+reader rejects physical ranges outside that window. A successful discovery
+logs the RSDT/XSDT and MADT physical address/length. This is informational
+root-table/MADT discovery only.
+
+**Remaining integration boundary:** the discovered MADT bytes are not yet
+passed from kernel startup into `pros_acpi_madt_parse()` to publish parsed
+CPU, Local APIC, I/O APIC, or interrupt-override topology. There is no LAPIC
+or IOAPIC MMIO activation, interrupt routing/EOI, AP startup, or SMP scheduler
+enablement in this integration. ACPI tables above 1 GiB are not supported by
+the current early reader. Host parser tests and a successful GRUB QEMU boot
+do not establish native BIOS RSDP discovery or operational APIC/SMP support.
