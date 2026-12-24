@@ -84,3 +84,16 @@ No local build or QEMU execution is claimed here. Workflow conclusions are GitHu
 - #857's current exact-head logs include `DUP denied` for handle `0x101` requested with EXECUTE rights on an IPC channel (expected `CAPABILITY_MISSING`), then stale-handle DUP and CLOSE attempts after both valid handles are closed (expected EPERM/EBADF). `boot/entry.asm` asserts those error returns; the CPL3 IPC runtime marker follows. These messages are intentional negative tests, not a successful stale-handle use.
 - The prior `0xFFFFFFFFFFFFF312` security-manager initialization failure did not appear in the #857 ISO or Native BIOS QEMU logs; startup and process lifecycle milestones passed on that exact head.
 
+
+## IPC regression exact-head validation — PR #858 completed
+
+- Exact head `07110c98125262e51f2921e3c4b3544bfb71d138`.
+- Security Architecture `51516987421`: PASS.
+- Build/Boot `51516987422`: PASS, including ISO QEMU and Native BIOS QEMU.
+- Both serial captures contain `corrupt IPC fail-closed recovery and reap regression passed`, `process lifecycle self-test passed`, process resource cleanup/state checks, and `CPL3 user-mode and IPC syscall test passed`.
+- The prior test-only PR #809 and intermediate port PR #854 are now closed as superseded by #858; #853/#855/#856 were closed as superseded by #857. No code PRs were merged.
+
+## Audit document CI
+
+- PR #852 current audit head `1024b653b3ffe1ddeaadc63864f27d9eee15d852`: Security Architecture `51517758226` PASS; Build/Boot `51517758241` PASS. This validates the documentation branch and its dependency-aware path selection, not the system integration claims themselves.
+
