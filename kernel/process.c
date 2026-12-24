@@ -787,6 +787,26 @@ int process_selftest(void)
         child.quarantined ||
         child.quarantine_previous_state != 0u)
         return -8;
+
+    /*
+     * Deterministic lookup-vs-reap admission checks. A lookup reference that
+     * wins first prevents the exclusive claim; a claim that wins first makes
+     * both raw and retained registry lookup reject the zombie until unclaimed.
+     */
+    struct pros_process *racing_lookup = process_lookup_retain(child.pid);
+    if (racing_lookup != &child || process_reap_claim(&parent, &child) == 0 ||
+        object_release(&racing_lookup->object) != 0)
+        return -38;
+    if (process_reap_claim(&parent, &child) != 0 ||
+        process_lookup(child.pid) != 0 ||
+        process_lookup_retain(child.pid) != 0) {
+        process_reap_unclaim(&child);
+        return -39;
+    }
+    process_reap_unclaim(&child);
+    if (process_lookup(child.pid) != &child)
+        return -40;
+
     if (process_wait(&parent, child.pid, &exit_code) != 0 ||
         exit_code != 42 ||
         process_lookup(child.pid) != 0)
