@@ -502,7 +502,13 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
                 return (int)(180u + i);
             if (event.type != expected_timeout_events[i])
                 return (int)(190u + i);
-            if (event.sequence != (uint64_t)i + 1u)
+            /*
+             * The group reuses the first runtime slot after the initial
+             * crash/reap scenario. Runtime event sequences are monotonic for
+             * the lifetime of that runtime object, so its second session
+             * starts after the first session's eight drained events.
+             */
+            if (event.sequence != (uint64_t)i + 9u)
                 return (int)(200u + i);
             if (!same_text(event.desktop_id, "smoke"))
                 return (int)(210u + i);
