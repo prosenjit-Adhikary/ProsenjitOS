@@ -248,6 +248,53 @@ int main(void)
         CHECK(pros_apic_vector_allocate(&registry, 0u, &vector) == PROS_APIC_EINVAL);
         CHECK(pros_apic_vector_allocate(&registry, 0xFFu, &vector) == PROS_APIC_EINVAL);
     }
+    /* Exhaustively verify that the registry and IOAPIC route builder share
+     * the same allocatable-vector contract across the complete byte namespace. */
+    {
+        struct pros_apic_vector_registry exhaustive;
+        uint32_t allocatable_count = 0u;
+        pros_apic_vector_registry_init(&exhaustive);
+        for (uint32_t value = 0u; value < 256u; ++value) {
+            const uint8_t candidate = (uint8_t)value;
+            const int expected_allocatable =
+                candidate >= PROS_APIC_VECTOR_DEVICE_FIRST &&
+                candidate <= PROS_APIC_VECTOR_DEVICE_LAST &&
+                candidate != PROS_APIC_VECTOR_ERROR;
+            uint64_t entry = UINT64_MAX;
+            const int route_rc = pros_apic_build_masked_redirection(
+                candidate, 0u, 0u, 0u, &entry);
+            CHECK(exhaustive.slots[value].owner ==
+                  (expected_allocatable ? 0u :
+                   PROS_APIC_VECTOR_OWNER_RESERVED));
+            if (expected_allocatable) {
+                ++allocatable_count;
+                CHECK(route_rc == PROS_APIC_OK);
+                CHECK((entry & 0xFFu) == candidate);
+                CHECK((entry & PROS_APIC_IOAPIC_REDIR_MASK) != 0u);
+            } else {
+                CHECK(route_rc == PROS_APIC_EINVAL);
+                CHECK(entry == 0u);
+            }
+        }
+        CHECK(allocatable_count == 60u);
+
+        /* Allocation must visit exactly the allocatable set, then exhaust. */
+        for (uint32_t expected = PROS_APIC_VECTOR_DEVICE_FIRST;
+             expected <= PROS_APIC_VECTOR_DEVICE_LAST; ++expected) {
+            uint8_t allocated = 0u;
+            if (expected == PROS_APIC_VECTOR_ERROR)
+                continue;
+            CHECK(pros_apic_vector_allocate(&exhaustive, 1u, &allocated) ==
+                  PROS_APIC_OK);
+            CHECK(allocated == (uint8_t)expected);
+        }
+        {
+            uint8_t unchanged = 0xA5u;
+            CHECK(pros_apic_vector_allocate(&exhaustive, 2u, &unchanged) ==
+                  PROS_APIC_ENOTFOUND);
+            CHECK(unchanged == 0xA5u);
+        }
+    }
     puts("APIC base/topology validation tests passed.");
     return 0;
 }
