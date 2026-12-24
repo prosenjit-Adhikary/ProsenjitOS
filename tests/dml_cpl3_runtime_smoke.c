@@ -130,9 +130,6 @@ static int smoke_send_malformed_then_valid_ack(
      * exit without ACK. The parent must time out, observe/reap the unexpected
      * exit on retry, and retain the owner slot until a final cleanup retry.
      */
-    if (stop.nonce == 1u)
-        return 38;
-
     ack.magic = PROS_DML_SESSION_CONTROL_MAGIC ^ 1u;
     ack.version = PROS_DML_SESSION_CONTROL_VERSION;
     ack.command = PROS_DML_SESSION_CONTROL_ACK;
@@ -143,6 +140,16 @@ static int smoke_send_malformed_then_valid_ack(
         &rdx_out, 0);
     if (result != PROSENJIT_SYSCALL_OK)
         return -2;
+
+    /*
+     * Runtime handle 1 is the child-exit-before-valid-ACK case. Send only the
+     * malformed frame above, then exit with a failure status. This wakes the
+     * parent's bounded receive loop before the child exits, so the parent can
+     * report the malformed response and its next PROCESS_WAIT retry can reap
+     * the already-exited child without relying on an unbounded yield wakeup.
+     */
+    if (stop.nonce == 1u)
+        return 38;
 
     /*
      * Delay the valid ACK beyond one complete bounded STOP receive window.
