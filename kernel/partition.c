@@ -74,9 +74,9 @@ static void partition_test_gpt_update_backup_header_crc(uint8_t *media)
 int partition_probe(struct pros_block_device *device,
                     enum pros_partition_type *table_type)
 {
-    uint8_t sector[512];
+    uint8_t sector[PROS_PARTITION_SUPPORTED_SECTOR_SIZE];
     enum pros_partition_type detected = PROS_PARTITION_MBR;
-    if (!device || !table_type || device->sector_size != sizeof(sector))
+    if (!device || !table_type || device->sector_size != PROS_PARTITION_SUPPORTED_SECTOR_SIZE)
         return PROS_PARTITION_EINVAL;
     if (block_device_read(device, 0, 1, sector) != PROS_BLOCK_OK)
         return PROS_PARTITION_EIO;
@@ -90,7 +90,7 @@ int partition_probe(struct pros_block_device *device,
         uint32_t sector_count = le32(entry + 12u);
         if (type == 0xEEu) {
             uint64_t expected_count;
-            uint8_t header[512];
+            uint8_t header[PROS_PARTITION_SUPPORTED_SECTOR_SIZE];
             ++protective_entries;
             if (device->sector_count < 2u)
                 return PROS_PARTITION_EINVAL;
@@ -146,9 +146,9 @@ int partition_read_mbr(struct pros_block_device *device,
                        struct pros_partition *partitions,
                        uint32_t capacity, uint32_t *count)
 {
-    uint8_t sector[512];
+    uint8_t sector[PROS_PARTITION_SUPPORTED_SECTOR_SIZE];
     uint32_t found = 0;
-    if (!device || !partitions || !count || capacity == 0 || device->sector_size != 512u)
+    if (!device || !partitions || !count || capacity == 0 || device->sector_size != PROS_PARTITION_SUPPORTED_SECTOR_SIZE)
         return PROS_PARTITION_EINVAL;
     *count = 0u;
     /* Keep every failed scan from exposing stale entries from an older scan. */
@@ -214,8 +214,8 @@ int partition_read_gpt(struct pros_block_device *device,
                        struct pros_partition *partitions,
                        uint32_t capacity, uint32_t *count)
 {
-    uint8_t header[512];
-    uint8_t backup_header[512];
+    uint8_t header[PROS_PARTITION_SUPPORTED_SECTOR_SIZE];
+    uint8_t backup_header[PROS_PARTITION_SUPPORTED_SECTOR_SIZE];
     uint8_t entry[1024];
     uint64_t entries_lba;
     uint64_t backup_entries_lba;
@@ -232,8 +232,8 @@ int partition_read_gpt(struct pros_block_device *device,
     uint32_t expected_entries_crc;
     uint8_t disk_guid_nonzero = 0u;
     uint32_t crc_state;
-    uint8_t crc_sector[512];
-    if (!device || !partitions || !count || capacity == 0 || device->sector_size != 512u)
+    uint8_t crc_sector[PROS_PARTITION_SUPPORTED_SECTOR_SIZE];
+    if (!device || !partitions || !count || capacity == 0 || device->sector_size != PROS_PARTITION_SUPPORTED_SECTOR_SIZE)
         return PROS_PARTITION_EINVAL;
     *count = 0u;
     /*
@@ -347,7 +347,8 @@ int partition_read_gpt(struct pros_block_device *device,
     if ((crc_state ^ 0xFFFFFFFFu) != le32(backup_header + 88u))
         return PROS_PARTITION_EINVAL;
     for (uint64_t offset = 0u; offset < entry_bytes;) {
-        uint8_t primary_sector[512], backup_sector[512];
+        uint8_t primary_sector[PROS_PARTITION_SUPPORTED_SECTOR_SIZE];
+        uint8_t backup_sector[PROS_PARTITION_SUPPORTED_SECTOR_SIZE];
         uint64_t primary_lba, backup_lba_entry;
         uint32_t bytes = (uint32_t)(entry_bytes - offset);
         if (bytes > device->sector_size)
@@ -583,7 +584,7 @@ static int partition_test_read(struct pros_block_device *device,
                                uint64_t lba, uint32_t count, void *buffer)
 {
     ++partition_test_read_calls;
-    if (!buffer || !device || device->sector_size != 512u ||
+    if (!buffer || !device || device->sector_size != PROS_PARTITION_SUPPORTED_SECTOR_SIZE ||
         lba >= 16u || count > 16u - lba)
         return PROS_BLOCK_EINVAL;
     if (partition_test_fail_lba >= lba &&
