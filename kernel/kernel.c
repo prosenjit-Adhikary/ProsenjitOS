@@ -2083,14 +2083,17 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             serial_write("\n");
 
             /*
-             * Advance through ownership -> SMI shutdown -> halt/reset, then
-             * allocate and publish the complete DMA set while halted. The
-             * persistent arrays above own both the BAR mapping and every DMA
-             * allocation for the remainder of kernel lifetime.
+             * Transition from halted setup to polling-mode host operation.
+             * DMA buffers are allocated and pinned before PCI bus mastering is
+             * enabled. The polling No-op command sets USBCMD.RUN; port reset,
+             * Enable Slot, Address Device and descriptor requests also require
+             * a running controller. xHCI interrupt notification remains
+             * disabled and commands are driven by bounded polling; this is not
+             * an interrupt-driven hotplug path.
              *
-             * Bus mastering and USBCMD.RUN intentionally remain disabled:
-             * this stage establishes a real controller-bound DMA lifetime,
-             * but does not yet permit command execution or port enumeration.
+             * The full BAR is finalized only after ownership, legacy-SMI
+             * shutdown and HCHalted/reset. Bus mastering is enabled only after
+             * all DMA memory has been allocated, validated and pinned.
              */
             rc = pros_xhci_claim_ownership(&controller, 1000000u);
             if (rc == PROS_USB_XHCI_OK)
