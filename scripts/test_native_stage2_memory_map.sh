@@ -5,15 +5,15 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SOURCE="$ROOT/boot/native_stage2.asm"
 [[ -f "$SOURCE" ]] || { echo "missing native Stage-2 source" >&2; exit 1; }
 
-COLLECT_BLOCK="$(awk '/; E820 response sizes are exact wire-format choices/ { active=1 } active { print } active && /^\\.record_valid:/ { exit }' "$SOURCE")"
-for expected in \\
-    'cmp ecx, 20' \\
-    'je .legacy20' \\
-    'cmp ecx, 24' \\
-    'jne .fail' \\
-    'test eax, 1' \\
-    'test eax, 6' \\
-    '.legacy20:' \\
+COLLECT_BLOCK="$(awk '/; E820 response sizes are exact wire-format choices/ { active=1 } active { print } active && /^\.record_valid:/ { exit }' "$SOURCE")"
+for expected in \
+    'cmp ecx, 20' \
+    'je .legacy20' \
+    'cmp ecx, 24' \
+    'jne .fail' \
+    'test eax, 1' \
+    'test eax, 6' \
+    '.legacy20:' \
     'mov dword [di + 20], 1'; do
     grep -Fq "$expected" <<<"$COLLECT_BLOCK" || {
         echo "native E820 response-size/attribute validation missing: $expected" >&2
@@ -23,19 +23,19 @@ done
 
 # Only exact ECX values 20 and 24 reach a valid record. In particular,
 # 21, 22, and 23 take the explicit jne .fail branch.
-grep -Fq $'cmp ecx, 20\\n    je .legacy20\\n    cmp ecx, 24\\n    jne .fail' <<<"$COLLECT_BLOCK" || {
+grep -Fq $'cmp ecx, 20\n    je .legacy20\n    cmp ecx, 24\n    jne .fail' <<<"$COLLECT_BLOCK" || {
     echo "native E820 parser must accept only exact 20-byte or 24-byte responses" >&2
     exit 1
 }
 
-TYPE_BLOCK="$(awk '/; E820 extension attributes were validated during collection/ { active=1 } active { print } active && /^\\.class_ready:/ { exit }' "$SOURCE")"
-for expected in \\
-    'cmp dword [si + 16], 1' \\
-    'cmp dword [si + 16], 3' \\
-    'cmp dword [si + 16], 4' \\
-    'mov dword [map_type], 1' \\
-    'mov dword [map_type], 3' \\
-    'mov dword [map_type], 4' \\
+TYPE_BLOCK="$(awk '/; E820 extension attributes were validated during collection/ { active=1 } active { print } active && /^\.class_ready:/ { exit }' "$SOURCE")"
+for expected in \
+    'cmp dword [si + 16], 1' \
+    'cmp dword [si + 16], 3' \
+    'cmp dword [si + 16], 4' \
+    'mov dword [map_type], 1' \
+    'mov dword [map_type], 3' \
+    'mov dword [map_type], 4' \
     'mov dword [map_type], 2'; do
     grep -Fq "$expected" <<<"$TYPE_BLOCK" || {
         echo "native E820 memory-type preservation missing: $expected" >&2
