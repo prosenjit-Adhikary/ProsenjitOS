@@ -27,7 +27,8 @@ enum pros_dml_status {
     PROS_DML_EROLLBACK = -11,
     PROS_DML_ESTALE = -12,
     PROS_DML_EUNTRUSTED = -13,
-    PROS_DML_ECHILD_EXITED = -14
+    PROS_DML_ECHILD_EXITED = -14,
+    PROS_DML_EAGAIN = -15
 };
 
 enum pros_dml_session_state {
