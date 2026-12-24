@@ -3110,7 +3110,7 @@ static void apic_test_lapic_timer(void)
     if (rc != PROS_APIC_OK)
         goto cleanup;
 
-    /* Validate periodic delivery/EOI on the temporary vector before handoff. */
+    /* Validate periodic delivery/EOI on the fixed LAPIC timer vector before handoff. */
     flags = apic_local_irq_save();
     rc = pros_apic_lapic_timer_configure(
         boot_lapic_mmio, vector, 1u, 3u, periodic_count);
