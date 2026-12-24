@@ -92,6 +92,64 @@ int main(void)
     CHECK(timer.address == 0xFED00000u);
     CHECK(timer.address_space == PROS_ACPI_GAS_SYSTEM_MEMORY);
 
+    /* Extended System-Memory GAS is retained for the mapped-MMIO reader. */
+    init_fadt(fadt, FADT_EXT_LENGTH);
+    fadt[FADT_X_PM_TMR_BLK] = PROS_ACPI_GAS_SYSTEM_MEMORY;
+    fadt[FADT_X_PM_TMR_BLK + 1u] = 32u;
+    fadt[FADT_X_PM_TMR_BLK + 3u] = 3u;
+    put64(fadt + FADT_X_PM_TMR_BLK + 4u, 0xFED00000u);
+    checksum(fadt, FADT_EXT_LENGTH);
+    CHECK(pros_acpi_fadt_decode_pm_timer(
+        fadt, FADT_EXT_LENGTH, &timer) == PROS_ACPI_FADT_OK);
+    CHECK(timer.address == 0xFED00000u &&
+          timer.address_space == PROS_ACPI_GAS_SYSTEM_MEMORY &&
+          timer.extended_gas == 1u);
+
+    /* Extended GAS must describe the complete 32-bit register, no subfield. */
+    init_fadt(fadt, FADT_EXT_LENGTH);
+    fadt[FADT_X_PM_TMR_BLK] = PROS_ACPI_GAS_SYSTEM_IO;
+    fadt[FADT_X_PM_TMR_BLK + 1u] = 24u;
+    fadt[FADT_X_PM_TMR_BLK + 3u] = 3u;
+    put64(fadt + FADT_X_PM_TMR_BLK + 4u, 0x420u);
+    checksum(fadt, FADT_EXT_LENGTH);
+    sentinel = timer;
+    CHECK(pros_acpi_fadt_decode_pm_timer(
+        fadt, FADT_EXT_LENGTH, &timer) == PROS_ACPI_FADT_EFORMAT);
+    CHECK(memcmp(&timer, &sentinel, sizeof(timer)) == 0);
+
+    init_fadt(fadt, FADT_EXT_LENGTH);
+    fadt[FADT_X_PM_TMR_BLK] = PROS_ACPI_GAS_SYSTEM_IO;
+    fadt[FADT_X_PM_TMR_BLK + 1u] = 32u;
+    fadt[FADT_X_PM_TMR_BLK + 2u] = 1u;
+    fadt[FADT_X_PM_TMR_BLK + 3u] = 3u;
+    put64(fadt + FADT_X_PM_TMR_BLK + 4u, 0x420u);
+    checksum(fadt, FADT_EXT_LENGTH);
+    CHECK(pros_acpi_fadt_decode_pm_timer(
+        fadt, FADT_EXT_LENGTH, &timer) == PROS_ACPI_FADT_EFORMAT);
+
+    for (uint8_t access_size = 1u; access_size <= 4u; ++access_size) {
+        if (access_size == 3u) continue;
+        init_fadt(fadt, FADT_EXT_LENGTH);
+        fadt[FADT_X_PM_TMR_BLK] = PROS_ACPI_GAS_SYSTEM_IO;
+        fadt[FADT_X_PM_TMR_BLK + 1u] = 32u;
+        fadt[FADT_X_PM_TMR_BLK + 3u] = access_size;
+        put64(fadt + FADT_X_PM_TMR_BLK + 4u, 0x420u);
+        checksum(fadt, FADT_EXT_LENGTH);
+        CHECK(pros_acpi_fadt_decode_pm_timer(
+            fadt, FADT_EXT_LENGTH, &timer) == PROS_ACPI_FADT_EFORMAT);
+    }
+
+    /* Undefined AccessSize remains the architecture default for 32-bit I/O. */
+    init_fadt(fadt, FADT_EXT_LENGTH);
+    fadt[FADT_X_PM_TMR_BLK] = PROS_ACPI_GAS_SYSTEM_IO;
+    fadt[FADT_X_PM_TMR_BLK + 1u] = 32u;
+    fadt[FADT_X_PM_TMR_BLK + 3u] = 0u;
+    put64(fadt + FADT_X_PM_TMR_BLK + 4u, 0x420u);
+    checksum(fadt, FADT_EXT_LENGTH);
+    CHECK(pros_acpi_fadt_decode_pm_timer(
+        fadt, FADT_EXT_LENGTH, &timer) == PROS_ACPI_FADT_OK);
+    CHECK(timer.address == 0x420u && timer.extended_gas == 1u);
+
     /* An unsupported extended GAS may fall back to a valid legacy block. */
     fadt[FADT_X_PM_TMR_BLK] = 2u;
     put64(fadt + FADT_X_PM_TMR_BLK + 4u, 0x1234u);
