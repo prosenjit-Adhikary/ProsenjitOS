@@ -95,6 +95,9 @@ run_case build-orchestration scripts/build.sh \
 run_case native-stage2-acpi-rsdp scripts/test_native_stage2_acpi_rsdp.sh \
   kernel_build true iso_build false iso_boot false native_build true native_boot true
 
+run_case xhci-probe-order scripts/test_xhci_probe_order.sh \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
 run_case shared-entry boot/entry.asm \
   kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true
 
