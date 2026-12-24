@@ -247,6 +247,25 @@ int process_init(struct pros_process *process,
     return 0;
 }
 
+static int process_create_conflict(struct pros_process *candidate,
+                                      uint64_t pid) {
+    int conflict = 0;
+    uint64_t irq_flags = pros_ticket_lock_acquire(&process_registry_lock);
+    for (struct pros_process *it = process_list; it; it = it->next) {
+        /*
+         * Never reinitialize storage that is still linked in the registry,
+         * even if its PID is already DEAD and being unlinked.
+         */
+        if (it == candidate ||
+            (it->pid == pid && it->state != PROS_PROCESS_DEAD)) {
+            conflict = 1;
+            break;
+        }
+    }
+    pros_ticket_lock_release(&process_registry_lock, irq_flags);
+    return conflict ? -1 : 0;
+}
+
 int process_create(struct pros_process *parent,
                    struct pros_process *child,
                    uint64_t pid,
@@ -254,10 +273,13 @@ int process_create(struct pros_process *parent,
     if (!child || pid == 0) return -1;
     if (parent && !process_is_active(parent)) return -1;
     /*
-     * process_register_impl() checks PID uniqueness while holding the
-     * registry lock. A borrowed lookup here would be both racy and
-     * unnecessary: registration is the authoritative admission point.
+     * This locked preflight protects an already-registered output object from
+     * being reinitialized (which would replace its address-space root). It
+     * is only an early rejection: process_register_impl() repeats PID
+     * uniqueness admission atomically after initialization to close races.
      */
+    if (process_create_conflict(child, pid) != 0)
+        return -1;
     if (process_init(child, pid, security_level) != 0) return -1;
 
     uint64_t irq_flags = pros_irq_save_disable();
@@ -757,7 +779,16 @@ int process_selftest(void)
         return -31;
     if (child.parent != &parent || child.parent_pid != parent.pid)
         return -5;
-    if (process_create(&parent, &child, 1002u, PROS_SECURITY_LIMITED) == 0)
+    uint64_t child_root_before_duplicate = child.address_space.root;
+    uint32_t child_refs_before_duplicate = child.object.refcount;
+    uint64_t child_pid_before_duplicate = child.pid;
+    struct pros_process *child_parent_before_duplicate = child.parent;
+    if (process_create(&parent, &child, 1002u, PROS_SECURITY_LIMITED) == 0 ||
+        child.address_space.root != child_root_before_duplicate ||
+        child.object.refcount != child_refs_before_duplicate ||
+        child.pid != child_pid_before_duplicate ||
+        child.parent != child_parent_before_duplicate ||
+        process_state(&child) != PROS_PROCESS_READY)
         return -6;
 
     /* Current-process publication must follow a successful CR3 transition. */
