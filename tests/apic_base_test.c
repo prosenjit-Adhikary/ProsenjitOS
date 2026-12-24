@@ -27,6 +27,10 @@ int main(void)
                                               &redirection) == PROS_APIC_EINVAL);
     CHECK(pros_apic_build_masked_redirection(PROS_APIC_VECTOR_ERROR, 0u, 0u, 0u,
                                               &redirection) == PROS_APIC_EINVAL);
+    CHECK(pros_apic_build_masked_redirection(0x7Fu, 0u, 0u, 0u,
+                                              &redirection) == PROS_APIC_EINVAL);
+    CHECK(pros_apic_build_masked_redirection(0xDFu, 0u, 0u, 0u,
+                                              &redirection) == PROS_APIC_EINVAL);
     CHECK(pros_apic_build_masked_redirection(0x42u, 0u, 2u, 0u,
                                               &redirection) == PROS_APIC_EINVAL);
     CHECK(pros_apic_build_masked_redirection(0x42u, 0u, 0u, 2u,
@@ -204,6 +208,8 @@ int main(void)
               PROS_APIC_VECTOR_OWNER_RESERVED);
         CHECK(registry.slots[PROS_APIC_VECTOR_SPURIOUS].owner ==
               PROS_APIC_VECTOR_OWNER_RESERVED);
+        CHECK(registry.slots[0x7Fu].owner == PROS_APIC_VECTOR_OWNER_RESERVED);
+        CHECK(registry.slots[0xDFu].owner == PROS_APIC_VECTOR_OWNER_RESERVED);
         CHECK(pros_apic_vector_allocate(&registry, 1u, &vector) == PROS_APIC_OK);
         CHECK(vector == PROS_APIC_VECTOR_FIRST_EXTERNAL + 2u);
         CHECK(pros_apic_vector_can_route(&registry, vector, 1u) == PROS_APIC_EBUSY);
