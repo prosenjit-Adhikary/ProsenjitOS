@@ -362,3 +362,19 @@ The next prerequisite is a separately reviewed minimal freestanding userspace ex
 - [ ] Add SMP stress tests for concurrent process lookup/register/unregister and IPC channel create/close/finalizer races, plus forced teardown/retry cases, before claiming registry SMP safety.
 
 **Implementation decision:** no lock conversion was made in this pass. The existing spinlock primitive is not enough to make raw process pointers lifetime-safe, and the current unregister/factory critical sections perform nested subsystem work. A piecemeal lock substitution would risk deadlock or use-after-free; complete the lifetime and lock-order contract first.
+
+
+### 2026-12-24 — exact-head process-reference and call-site audit
+
+- [x] Re-read `kernel/process.c`, `kernel/include/process.h`, `kernel/object.c`, `kernel/syscall.c`, and `kernel/kernel.c` at the current PR head.
+- [x] Confirmed `struct pros_process` embeds `struct pros_object`, and the object subsystem already has a global atomic lock plus `object_retain()`/`object_release()`. The current object implementation accepts generic-subtype process objects, so a strong process lifetime pin may be built on this reference count rather than inventing an unrelated counter.
+- [x] Important constraint: `process_unregister()` currently requires the process object refcount to equal exactly one before owner release. Any new lookup pin must be dropped before unregister can complete; the unregister path must prevent new pins before it checks for the final owner reference.
+- [x] Exact-head non-test lookup use includes the `PROSENJIT_SYS_HANDLE_TRANSFER` syscall in `kernel/syscall.c`, where a target process is looked up and then used for handle transfer. A lookup pin must cover the entire transfer operation and be released on every return path.
+- [x] Exact-head kernel self-test call sites also retain raw lookup pointers for CPL3 spawn/reap checks, child termination checks, PID-reuse tests, native spawn rollback tests, and process-manager invariants. These are single-CPU boot tests today, but must be converted or explicitly remain under a test-only UP contract if they run after AP bring-up.
+- [ ] Add a registry-level synchronization primitive and `process_lookup_retain(pid)` that acquires the registry lock, validates the published/live state, acquires an object reference before releasing the registry lock, and returns a pinned process pointer. Add a matching `process_put()` with strict ownership documentation.
+- [ ] Keep a legacy raw lookup only for provably boot-serialized/test-only callers, or convert all callers; do not silently change the lifetime contract of the existing `process_lookup()` API.
+- [ ] Convert HANDLE_TRANSFER to a single cleanup path that releases the target pin after copy/move success or failure. Audit parent-child pointers and current-process/thread references separately; a lookup pin does not automatically make those other references safe.
+- [ ] Make unregister atomically transition the process to a non-pinnable teardown state under registry synchronization, then release the registry lock before potentially blocking/destructive subsystem work. Revalidate owner-only refcount and all teardown invariants at the commit boundary; restore a retryable published/zombie state on pre-commit failure.
+- [ ] Add tests for lookup-vs-unregister races, refcount overflow/rejection, transfer-vs-target-reap, parent-child reference retention, and failure/retry at every teardown stage. Only after these pass may process registry resource snapshots be called SMP-safe.
+
+**Design note:** existing `object_retain()` is a promising lifetime-reference primitive, but it is not by itself a process registry lock or a complete process lifetime contract. The process object is also referenced through `parent`, `current_process`, thread records, and kernel-owned slot storage; each relationship needs an explicit ownership rule before AP concurrency is enabled.
