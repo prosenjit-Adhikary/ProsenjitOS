@@ -677,8 +677,11 @@ static void cpl3_spawn_reap_worker_entry(void) {
      * its complete session and reap, all process, owned-slot, handle and IPC
      * counts must exactly match that pre-session baseline.
      */
-    if (process_test_resource_snapshot(&resources_after) != 0 ||
-        resources_after.registered_processes !=
+    if (process_test_resource_snapshot(&resources_after) != 0) {
+        serial_write("ProsenjitOS: ERROR DML post-session resource snapshot failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (resources_after.registered_processes !=
             cpl3_dml_resources_before.registered_processes ||
         resources_after.owned_process_slots !=
             cpl3_dml_resources_before.owned_process_slots ||
@@ -686,6 +689,23 @@ static void cpl3_spawn_reap_worker_entry(void) {
             cpl3_dml_resources_before.native_handles ||
         resources_after.owned_ipc_channels !=
             cpl3_dml_resources_before.owned_ipc_channels) {
+        serial_write("ProsenjitOS: DML resource baseline before/after (processes, PID slots, handles, IPC): ");
+        serial_hex64(cpl3_dml_resources_before.registered_processes);
+        serial_write("/");
+        serial_hex64(resources_after.registered_processes);
+        serial_write(" ");
+        serial_hex64(cpl3_dml_resources_before.owned_process_slots);
+        serial_write("/");
+        serial_hex64(resources_after.owned_process_slots);
+        serial_write(" ");
+        serial_hex64(cpl3_dml_resources_before.native_handles);
+        serial_write("/");
+        serial_hex64(resources_after.native_handles);
+        serial_write(" ");
+        serial_hex64(cpl3_dml_resources_before.owned_ipc_channels);
+        serial_write("/");
+        serial_hex64(resources_after.owned_ipc_channels);
+        serial_write("\n");
         serial_write("ProsenjitOS: ERROR DML nested process/handle/IPC resource baseline mismatch\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
