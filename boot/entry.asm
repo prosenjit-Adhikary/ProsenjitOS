@@ -1,4 +1,5 @@
 BITS 32
+DEFAULT ABS
 
 section .text
 global _start
