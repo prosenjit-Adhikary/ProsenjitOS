@@ -42,6 +42,21 @@ static uint32_t partition_crc32(const uint8_t *data, uint32_t length)
     return partition_crc32_update(0xFFFFFFFFu, data, length) ^ 0xFFFFFFFFu;
 }
 
+/* Number of logical sectors needed to cover an entry starting at offset. */
+static uint32_t partition_gpt_entry_sector_count(uint32_t offset,
+                                                  uint32_t entry_size,
+                                                  uint32_t sector_size)
+{
+    uint64_t span;
+    uint64_t sectors;
+    if (sector_size != PROS_PARTITION_SUPPORTED_SECTOR_SIZE ||
+        offset >= sector_size || entry_size == 0u)
+        return 0u;
+    span = (uint64_t)offset + entry_size;
+    sectors = (span + sector_size - 1u) / sector_size;
+    return sectors <= UINT32_MAX ? (uint32_t)sectors : 0u;
+}
+
 static void partition_test_gpt_update_crcs(uint8_t *media,
                                             uint32_t entry_count,
                                             uint32_t entry_size)
@@ -216,7 +231,7 @@ int partition_read_gpt(struct pros_block_device *device,
 {
     uint8_t header[PROS_PARTITION_SUPPORTED_SECTOR_SIZE];
     uint8_t backup_header[PROS_PARTITION_SUPPORTED_SECTOR_SIZE];
-    uint8_t entry[1024];
+    uint8_t entry[3u * PROS_PARTITION_SUPPORTED_SECTOR_SIZE];
     uint64_t entries_lba;
     uint64_t backup_entries_lba;
     uint32_t revision;
@@ -399,9 +414,11 @@ int partition_read_gpt(struct pros_block_device *device,
             partition_clear_results(partitions, found);
             return PROS_PARTITION_EINVAL;
         }
-        uint32_t sectors_to_read =
-            (offset + entry_size > device->sector_size) ? 2u : 1u;
-        if (!block_device_lba_range_valid(device, lba, sectors_to_read)) {
+        uint32_t sectors_to_read = partition_gpt_entry_sector_count(
+            offset, entry_size, device->sector_size);
+        if (sectors_to_read == 0u ||
+            sectors_to_read > sizeof(entry) / device->sector_size ||
+            !block_device_lba_range_valid(device, lba, sectors_to_read)) {
             partition_clear_results(partitions, found);
             return PROS_PARTITION_EINVAL;
         }
@@ -626,6 +643,16 @@ int partition_selftest(void)
     if (block_device_init(&parent, 512, 4, partition_test_read,
                           partition_test_write, 0) != PROS_BLOCK_OK)
         return -1;
+
+    /* A maximum-sized GPT entry may begin near a sector's end and span
+       three sectors; reject arithmetic/geometry outside the parser contract. */
+    if (partition_gpt_entry_sector_count(0u, 128u, 512u) != 1u ||
+        partition_gpt_entry_sector_count(304u, 304u, 512u) != 2u ||
+        partition_gpt_entry_sector_count(504u, 1016u, 512u) != 3u ||
+        partition_gpt_entry_sector_count(511u, 1024u, 512u) != 3u ||
+        partition_gpt_entry_sector_count(512u, 128u, 512u) != 0u ||
+        partition_gpt_entry_sector_count(0u, 128u, 4096u) != 0u)
+        return -48;
 
     /*
      * The block layer accepts non-zero logical sector sizes generally, but
