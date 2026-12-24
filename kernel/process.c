@@ -798,8 +798,11 @@ int process_selftest(void)
      * wins first prevents the exclusive claim; a claim that wins first makes
      * both raw and retained registry lookup reject the zombie until unclaimed.
      */
+    struct pros_process *waiter_ref = process_lookup_retain(child.pid);
     struct pros_process *racing_lookup = process_lookup_retain(child.pid);
-    if (racing_lookup != &child || process_reap_claim(&parent, &child) == 0 ||
+    if (waiter_ref != &child || racing_lookup != &child ||
+        __atomic_load_n(&child.object.refcount, __ATOMIC_ACQUIRE) != 3u ||
+        process_reap_claim(&parent, &child) == 0 ||
         object_release(&racing_lookup->object) != 0)
         return -38;
     if (process_reap_claim(&parent, &child) != 0 ||
@@ -807,11 +810,16 @@ int process_selftest(void)
         process_lookup(child.pid) != 0 ||
         process_lookup_retain(child.pid) != 0) {
         process_reap_unclaim(&child);
+        (void)object_release(&waiter_ref->object);
         return -39;
+    }
+    if (object_release(&waiter_ref->object) != 0) {
+        process_reap_unclaim(&child);
+        return -40;
     }
     process_reap_unclaim(&child);
     if (process_lookup(child.pid) != &child)
-        return -40;
+        return -41;
 
     if (process_wait(&parent, child.pid, &exit_code) != 0 ||
         exit_code != 42 ||
