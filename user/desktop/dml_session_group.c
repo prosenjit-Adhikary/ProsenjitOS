@@ -89,8 +89,8 @@ static int group_valid_locked(const struct pros_dml_session_group *group)
             slot->runtime.magic != PROS_DML_RUNTIME_MAGIC)
             return 0;
         if (slot->state == PROS_DML_GROUP_SESSION_STOPPED) {
-            if (slot->session_handle != 0u)
-                return 0;
+            /* A stopped slot may retain its last token until reuse so the
+             * caller can drain the final STOPPED event and query state. */
         } else {
             if (slot->session_handle == 0u)
                 return 0;
@@ -106,8 +106,7 @@ static int group_find_slot(const struct pros_dml_session_group *group,
     if (session_handle == PROS_DML_INVALID_SESSION_HANDLE)
         return -1;
     for (uint32_t i = 0u; i < PROS_DML_MAX_SESSIONS; ++i)
-        if (group->slots[i].session_handle == session_handle &&
-            group->slots[i].state != PROS_DML_GROUP_SESSION_STOPPED)
+        if (group->slots[i].session_handle == session_handle)
             return (int)i;
     return -1;
 }
@@ -244,7 +243,6 @@ int pros_dml_session_group_stop(
     int rc = pros_dml_runtime_stop(&slot->runtime);
     if (rc == PROS_DML_OK) {
         slot->state = PROS_DML_GROUP_SESSION_STOPPED;
-        slot->session_handle = 0u;
         --group->active_count;
     } else {
         slot->state = PROS_DML_GROUP_SESSION_FAILED;
