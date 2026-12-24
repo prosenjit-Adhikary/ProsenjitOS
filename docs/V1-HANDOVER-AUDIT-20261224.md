@@ -141,3 +141,20 @@ No local build or QEMU execution is claimed here. Workflow conclusions are GitHu
 - Four-vCPU AP fixture is only INIT/SIPI + C-entry READY; APs remain offline from production scheduling. No full AP-online scheduler, SMP-wide run queue/process lifetime, remote TLB shootdown or cross-CPU interrupt-source quiescence claim.
 - The separate earlier validation PR #861 was closed as superseded by #864; no kernel PR was merged.
 
+
+## Final dependency-free documentation PR candidates — 2026-12-24
+
+The following three open PRs are now based directly on current `main`, compare ahead-only (behind 0), have `mergeable=true`, no unresolved review threads, and fresh exact-head Build/Boot + Security checks:
+
+- #812 `63a183f7242d1ee7d55496494c026d5919a8eb33`: Build/Boot `51541287612` PASS; Security `51541287701` PASS; compare main ahead 2/behind 0. Documentation-only native BIOS Boot Protocol handoff status.
+- #729 `da21b3166f31a08466c6a313fb07e33156f533ee`: Build/Boot `51541536636` PASS; Security `51541536613` PASS; compare main ahead 5/behind 0. Removes four consolidated documentation stubs; current-main reference search found no remaining references to those four paths.
+- #852 `96a675ad76086b2441343da1b12317453c9dbc38`: Build/Boot docs-only policy run `51539992865` PASS (kernel/QEMU steps intentionally skipped); Security `51539992836` PASS; compare main ahead 9/behind 0. Audit document only.
+
+All three are Ready for review, not independently approved. Under the repository's documented branch-protection gate, they are not merge-authorized until a separate reviewer with write access submits an approving review.
+
+PR #793 is closed as already integrated: its exact head `d96fbe03875c3177109cad9e62fb0191e9b02cfa` is a parent of current main through #830. PR #792 remains open and distinct; its read-only userspace input capability/syscall is not present on current main, and requires an integration rebase plus exact-head validation.
+
+This list identifies the dependency-free candidates from the current non-Draft/reviewable set; it does not imply every historical/open Draft PR has been fully audited or cleared.
+
+---
+
