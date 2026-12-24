@@ -3480,6 +3480,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     uint64_t physical_limit = 0u;
 
     serial_init();
+    qemu_boot_stage('K');
     if (pros_cpu_features_decode_leaf1_edx(leaf1_edx,
                                            &boot_cpu_features) != 0) {
         serial_write("ProsenjitOS: ERROR boot CPU feature snapshot failed\n");
@@ -6005,6 +6006,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     for (uint64_t i = 0; i < PROSENJIT_PAGE_SIZE; ++i)
         ((uint8_t *)(uintptr_t)user_data_page)[i] = 0;
 
+    qemu_boot_stage('0');
     if (address_space_map_user_page_owned(&init_process.address_space,
                                           PROSENJIT_USER_TEST_VA,
                                           user_data_page,
@@ -6012,6 +6014,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR CPL3 user stack/data mapping failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    qemu_boot_stage('1');
     user_runtime_data_page = user_data_page;
     qemu_boot_stage('A');
 
