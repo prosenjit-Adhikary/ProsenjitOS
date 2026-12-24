@@ -2198,3 +2198,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Native BIOS QEMU was skipped by the changed-path policy; this is not a native BIOS pass. QEMU boot confirms controller/keyboard initialization, not injected key delivery.
 - Scope remains a kernel-internal keyboard foundation. A userspace input event interface, USB HID keyboard/pointer, pointer events, keymap/layout translation, and end-to-end desktop input delivery are not implemented.
 
+
+## 2026-12-24 — User-mode input capability clean current-main port
+
+- Created `feat/input-capability-current-main-20261224` directly from current `main` `e4037b9aa4d0e5100256e7f3222ed590411c4d27`; the historical Draft PR #792 branch remains untouched.
+- Added ABI object type `PROSENJIT_OBJECT_INPUT`, syscall `PROSENJIT_SYS_INPUT_READ=8`, and `EAGAIN` return code. The init process receives a separate READ-only input capability; the CPL3 test obtains it from the kernel-owned test data page.
+- The input syscall validates capacity and writable user range, verifies the handle type, authorizes READ through the security intent path, peeks a bounded event batch, copies the complete batch to userspace, and only then commits queue consumption. Failed copyout leaves queued input available.
+- Added queue peek/commit regression coverage, invalid-handle CPL3 rejection, and empty-queue EAGAIN handling. Existing IRQ1/PS/2 driver and GRUB/input initialization from current main are preserved.
+- Current runtime scope is one authorized init-process consumer on the single-BSP path. Before multi-thread concurrent readers or SMP input delivery are enabled, consumer serialization/reservation and a multi-reader test are required. Current CPL3 smoke test does not inject a physical/virtual keypress through IRQ1; no end-to-end key-delivery or interrupt-driven compositor claim is made.
+- Exact final PR-head Build/Boot and Security Architecture workflows are required. Existing historical PR #792 runs are not reused as validation for this clean-main branch.
