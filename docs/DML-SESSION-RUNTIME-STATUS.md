@@ -321,3 +321,17 @@ The next prerequisite is a separately reviewed minimal freestanding userspace ex
 7. Complete independent review and dependency-stack merge gates. PR #796 remains Draft/Open; this successful exact-head validation does not authorize merge or mark Phase 3 production-complete.
 
 **Updated status: real CPL3 native-backend integration and exact-head boot validation PASS; Phase 3 production completion remains IN PROGRESS.**
+
+
+### 2026-12-24 — kernel resource-baseline instrumentation audit
+
+- [x] Inspected the exact Phase 3 head's process, object/handle, IPC, and thread ownership implementations before adding counters.
+- [x] Confirmed `kernel/thread.c` already exposes read-only runnable/blocked/dead population counters and a test-only allocated kernel-stack-slot count. These are thread/scheduler metrics, not process/handle/channel totals.
+- [x] Confirmed `kernel/process.c` maintains a private process registry and per-process handle tables, but `kernel/include/process.h` exposes no read-only process-registry or aggregate native-handle snapshot API.
+- [x] Confirmed `kernel/ipc.c` owns a fixed 16-slot static channel registry. `pros_ipc_channel.count` is queued-message count, not the number of allocated channels; it must not be misused as a channel-leak metric.
+- [x] Confirmed native handle tables are per-process (`struct pros_handle_table`) and contain generation-tagged entries. A global sum cannot safely be inferred from the DML adapter's local active-slot count.
+- [ ] Add a kernel-private, test-only resource snapshot interface that reports process registry population, allocated IPC-owned channel slots, and aggregate live native handle entries under their respective ownership/interrupt-safety rules. Do not expose raw pointers, handle values, or a production userspace syscall for this test instrumentation.
+- [ ] Capture a baseline immediately before the nested DML native-backend start/stop transaction and compare after parent/child reap and endpoint closure. Assert equality and emit explicit serial markers in both ISO and native BIOS QEMU.
+- [ ] Include failure-path baselines (spawn rejection, malformed ACK, child exit failure, STOP timeout, close retry) only where the kernel fixture can deterministically inject the fault without weakening the production admission path.
+
+**Audit result:** resource-count verification is not currently implemented. Existing thread counters and adapter slot counts are insufficient substitutes. The next implementation must add narrowly scoped kernel test instrumentation first; no resource-baseline pass is claimed.
