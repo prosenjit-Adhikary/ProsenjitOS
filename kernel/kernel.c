@@ -6009,7 +6009,6 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                                           PROSENJIT_USER_TEST_VA,
                                           user_data_page,
                                           PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0) {
-    qemu_boot_stage('c');
         serial_write("ProsenjitOS: ERROR CPL3 user stack/data mapping failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
