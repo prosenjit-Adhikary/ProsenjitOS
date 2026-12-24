@@ -317,6 +317,8 @@ jobs:
             -device usb-storage,bus=usb.0,drive=usb_msc_test \
             -display none \
             -serial stdio \
+            -debugcon file:build/qemu-debugcon.log \
+            -global isa-debugcon.iobase=0xe9 \
             -no-reboot \
             -no-shutdown \
             -d int,guest_errors \
@@ -347,6 +349,14 @@ jobs:
           grep -E "v=0[0-9a-f]|exception|check_exception" build/qemu-debug.log | tail -n 80 || true
           echo "===== QEMU exception diagnostics (tail) ====="
           tail -n 200 build/qemu-debug.log || true
+
+          echo "===== QEMU boot-stage debugcon ====="
+          if [[ -f build/qemu-debugcon.log ]]; then
+            xxd -g 1 build/qemu-debugcon.log || cat build/qemu-debugcon.log
+          else
+            echo "::error::QEMU boot-stage debugcon log missing"
+            exit 1
+          fi
 
           require_log() {
             local marker="$1"
