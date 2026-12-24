@@ -101,6 +101,20 @@ static size_t boot_acpi_rsdp_size;
 static struct pros_acpi_root_result boot_acpi_topology;
 static struct pros_acpi_memory_map boot_acpi_memory_map;
 static struct pros_acpi_madt_info boot_acpi_madt;
+
+/*
+ * Native Boot Protocol v1 lives in a reserved low-memory allocation (0x6000
+ * in the current stage-2 handoff). paging_init() intentionally removes that
+ * identity mapping. Keep only the bounded metadata needed by later ACPI
+ * discovery in kernel-owned BSS before the final page tables are installed.
+ */
+static struct pros_boot_v1_header boot_acpi_snapshot_header;
+static struct pros_boot_v1_mmap_entry
+    boot_acpi_snapshot_mmap[PROSENJIT_BOOT_V1_MAX_MMAP_ENTRIES];
+static struct pros_boot_v1_module_entry
+    boot_acpi_snapshot_modules[PROSENJIT_BOOT_V1_MAX_MODULES];
+static struct pros_boot_v1_view boot_acpi_snapshot_view;
+static uint8_t boot_acpi_snapshot_valid;
 static struct pros_cpu_features boot_cpu_features;
 
 #define BOOT_ELF_IMAGE_CAP 65536u
@@ -199,6 +213,34 @@ struct boot_acpi_reader_context {
     const struct pros_boot_v1_view *boot_view;
     struct boot_acpi_reader_mapping mappings[BOOT_ACPI_READER_MAX_MAPPINGS];
 };
+
+static int acpi_snapshot_boot_view(
+    const struct pros_boot_v1_view *source)
+{
+    boot_acpi_snapshot_valid = 0u;
+    if (!source || !source->header || !source->mmap ||
+        source->header->mmap_count == 0u ||
+        source->header->mmap_count > PROSENJIT_BOOT_V1_MAX_MMAP_ENTRIES ||
+        source->header->modules_count > PROSENJIT_BOOT_V1_MAX_MODULES ||
+        (source->header->modules_count != 0u && !source->modules))
+        return -1;
+
+    boot_acpi_snapshot_header = *source->header;
+    for (uint32_t i = 0u; i < source->header->mmap_count; ++i)
+        boot_acpi_snapshot_mmap[i] = source->mmap[i];
+    for (uint32_t i = 0u; i < source->header->modules_count; ++i)
+        boot_acpi_snapshot_modules[i] = source->modules[i];
+
+    boot_acpi_snapshot_view.header = &boot_acpi_snapshot_header;
+    boot_acpi_snapshot_view.mmap = boot_acpi_snapshot_mmap;
+    boot_acpi_snapshot_view.modules =
+        source->header->modules_count != 0u
+            ? boot_acpi_snapshot_modules : 0;
+    /* ACPI admission never consumes the opaque boot-device payload. */
+    boot_acpi_snapshot_view.boot_device = 0;
+    boot_acpi_snapshot_valid = 1u;
+    return 0;
+}
 
 static int acpi_phys_reader(void *context, uint64_t physical,
                             size_t length, const uint8_t **mapped)
@@ -1103,6 +1145,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
+    if (acpi_snapshot_boot_view(&boot_v1_view) != 0) {
+        serial_write("ProsenjitOS: ACPI Boot v1 metadata snapshot unavailable; discovery will be skipped\n");
+    } else {
+        serial_write("ProsenjitOS: ACPI Boot v1 mmap/module metadata copied to kernel-owned storage\n");
+    }
+
     serial_write("ProsenjitOS: physical memory manager online\n");
     serial_write("ProsenjitOS: free pages = ");
     serial_hex64(physical_memory_free_pages());
@@ -1157,7 +1205,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
      * tail remains excluded from PMM and is mapped only through its narrow
      * provenance-checked uncached reader path.
      */
-    acpi_discover_boot_topology(&boot_v1_view);
+    if (boot_acpi_snapshot_valid) {
+        acpi_discover_boot_topology(&boot_acpi_snapshot_view);
+    } else {
+        serial_write("ProsenjitOS: ACPI topology discovery skipped: no stable Boot v1 metadata snapshot\n");
+    }
 
     if (heap_init() != 0) {
         serial_write("ProsenjitOS: ERROR kernel heap initialization failed\n");
