@@ -1,5 +1,36 @@
 # Native v1 handover snapshot — 2026-12-24
 
+## Current merge-readiness audit — 2026-12-24 (fresh GitHub state)
+
+This section supersedes earlier status rows in this historical audit. No PR is authorized to merge solely because its isolated workflow is green; the intended target is `main`, and a dependency PR's checks do not validate the integrated descendant tree.
+
+### ACPI / APIC dependency line
+
+- PRs #831, #845, and #846 are reported by GitHub as merged into the feature branch `feat/acpi-memory-range-validation-20261223`; they are **not recorded as merged into main**. Their merge commits are present in that feature-line ancestry.
+- #847: exact head `318dd7a5c87e86d718f6b62011d0b7e5417f61da`; Build/Boot `51536968415` PASS; Security Architecture `51536968598` PASS. It removes an undocumented 4-byte alignment rejection on ACPI physical table pointers and adds an unaligned root/MADT regression. It remains a prerequisite of #848.
+- #848: exact head `5b0ab8187fcd4be6157ef850dc3601a548c70ee6`; Security Architecture `51539247706` PASS; Build/Boot `51539247612` FAIL. QEMU validated/copied the 20-byte Multiboot2 RSDP, but RSDT physical address `0x5FFE233B` (length `0x24`) lies in Boot v1 mmap entry base `0x5FFDF000`, length `0x21000`, type `2` (reserved). The ACPI allowlist correctly rejects this region. Do not weaken the allowlist or create a WB mapping of this reserved range merely to satisfy the boot marker. A separately justified, safe read-only firmware-table access contract or a firmware/machine fixture with ACPI memory properly classified is required.
+- #787 is still open/Draft and GitHub reports `mergeable=false` against the current ACPI/APIC feature base. #789 and #790 are stacked on it. Do not mark the SMP/CPL3 chain ready until this conflict and the later APIC implementation overlap are reconciled.
+- #851 still overlaps the evolving APIC vector contract in #865 and earlier vector decoder code in #794. Its isolated old-head CI is not proof of final integration.
+- #864: exact head `32cba11699ccf6d2be7bc7afbfb83aef027475a5`; Build/Boot `51536427839` PASS; Security `51536427893` PASS. The main CPL3 thread now records progress on entry while a separate worker-progress wait and timer-preempted USER-to-USER assertion remain. This is two CPL3 threads in one BSP process/address space, not multi-process or AP-online SMP.
+- #865: exact head `336016f204b7e73a8139fb101537338804ba8493`; Build/Boot `51533299221` PASS; Security `51533299228` PASS. It is still stacked on #864 and does not prove AP-online scheduling or remote interrupt quiescence.
+- Consequently #847–#848 and the #787→#789→#790→#849→#857→#858→#864→#865 chain are **not dependency-free merge candidates** yet.
+
+### PCI / IDE dependency line
+
+- #828 is based on #822's IDE BAR-resource decode branch. It has historical passing exact-head CI (`51070321301` Build/Boot, `51070321330` Security), but still carries the destructive BAR-sizing/resource-provenance and xHCI quiescence integration boundary documented in Issue #825.
+- #827 and #828 both modify `pci_get_bar()`; #828 has the stronger rollback readback, quarantine, and fault-injection implementation. Do not merge #827 independently or stack both implementations.
+- #822→#823 remain stacked API work. Their older branch-level green runs do not make them independently mergeable into main; reconcile with the evolved #814 storage/PCI line before final integration.
+
+### Documentation PR #852
+
+- #852 changes only this audit document and has historical exact-head Build/Boot `51530184604` PASS and Security `51530184818` PASS on its previous head. This update requires fresh exact-head checks. The document itself cannot be described as final until those checks and an independent review complete.
+
+### Current conclusion
+
+At this audit point, **no open PR in the above dependency lines is verified dependency-free and ready to merge into main**. Isolated exact-head CI successes for #847, #864, and #865 are useful evidence but do not eliminate their parent, overlap, runtime, or review gates. Keep those PRs Draft and do not merge out of order.
+
+---
+
 Source: GitHub metadata and exact-head workflow runs. This is a snapshot, not a merge authorization. Main at inspection: e4037b9aa4d0e5100256e7f3222ed590411c4d27. Recheck all heads before integration.
 
 | PR | Head | Status / exact-head evidence |
