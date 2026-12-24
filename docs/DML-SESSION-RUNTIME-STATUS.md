@@ -552,3 +552,13 @@ This section supersedes the earlier unchecked deferred-release implementation it
 - [x] Added an explicit verifier-call counter assertion requiring exactly one verifier invocation and zero CPL3 syscalls for the rejected package.
 - [ ] Exact-head Build/Boot and Security Architecture must be rerun on the fix commits. No pass is claimed for the new head until those runs and the QEMU completion/resource-baseline markers are observed.
 - [ ] Preserve the full native backend transaction acceptance: real CPL3 `IPC_CREATE -> PROCESS_SPAWN V2 -> STOP/ACK -> PROCESS_WAIT -> HANDLE_CLOSE`, child exit, nested resource baseline restoration, parent cleanup and bootstrap thread retirement. Do not relax the missing milestone or merely extend the timeout.
+
+
+### 2026-12-24 — Exact-head DML verifier-preflight correction validated
+
+- Exact source head before this evidence entry: `10956807f378f6c143cb4b2bdf437b4cdd546a1a`.
+- Build/Boot run [51594032531](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51594032531): **PASS**. The workflow completed the desktop/DML host suite, static CPL3 ELF validation, kernel and boot-artifact build, ProsenjitFS diagnostics, exFAT formatter, ISO QEMU and Native BIOS QEMU steps.
+- Security Architecture run [51594032525](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51594032525): **PASS**.
+- QEMU logs contain three successful `DML CPL3 session runtime completed with exit status zero` markers and three `DML nested process/handle/IPC resource baseline restored` markers. The reap worker reports `wait rc=0`, child state ZOMBIE before final reap, and exit status zero. The bootstrap-thread-retirement marker is present for the DML lifecycle path.
+- No `ERROR DML` marker was emitted. Both ISO and native BIOS boot steps completed successfully; the configured timeout is accepted only after the required serial milestones are observed.
+- This closes the verifier-preflight test-fixture failure and validates the current real CPL3 native-backend STOP/ACK/WAIT/reap path on both boot paths. It does **not** close production authenticated package trust, negative real-CPL3 child-crash/timeout/malformed-ACK coverage, multi-session isolation, suspend/resume, bounded crash supervision/restart, or Phase 2 dependency integration.
