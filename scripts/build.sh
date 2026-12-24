@@ -79,6 +79,9 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \
     -o "$BUILD/input_test"
 "$BUILD/input_test"
 
+# Static source-order gate for one-shot xHCI BAR sizing after halt/reset.
+bash "$ROOT/scripts/test_xhci_probe_order.sh"
+
 nasm -f elf64 "$ROOT/boot/multiboot2_header.asm" -o "$BUILD/obj/multiboot2_header.o"
 nasm -f elf64 "$ROOT/boot/entry.asm" -o "$BUILD/obj/entry.o"
 nasm -f elf64 "$ROOT/kernel/usercopy.asm" -o "$BUILD/obj/usercopy_asm.o"
