@@ -53,9 +53,10 @@ Status: **Stage A1 implemented in PR #691; APIC MSR discovery and all hardware i
 
 1. The current xAPIC vector contract reserves legacy PIC vectors 0x20..0x2F, LAPIC timer 0x40, keyboard 0x41, LAPIC error 0x4F, syscall 0x80, and spurious 0xFF. Dynamic device vectors are limited to 0x42..0x7E excluding 0x4F; 0x7F..0xDF remain reserved until a later IDT/ABI audit explicitly expands the range.
 2. Use one allocator/registry for external interrupt vectors. Allocation must reject all fixed/reserved vectors and duplicate ownership.
-3. Require handler registration before route activation. The dispatcher must validate the vector and use the established interrupt-frame ABI.
-4. Implement LAPIC EOI in the common APIC interrupt exit path. Ensure exactly one EOI for each accepted APIC interrupt; do not send PIC EOI for APIC-delivered interrupts.
-5. Spurious interrupts must follow the APIC-defined no-EOI rule. Error and spurious vectors need dedicated handlers and tests.
+3. **Current delivery status:** `kernel/kernel.c::idt_init()` currently installs exception gates 0..31, legacy PIC IRQ0/IRQ1 gates 0x20/0x21, and syscall gate 0x80; it does not install APIC timer 0x40, APIC keyboard 0x41, or LAPIC error 0x4F gates. Their constants are reserved namespace assignments only. Keep all IOAPIC routes masked and LAPIC delivery disabled until the matching IDT stubs, dispatch/EOI handling, and handler-registration admission are implemented and tested.
+4. Require handler registration before route activation. The dispatcher must validate the vector and use the established interrupt-frame ABI.
+5. Implement LAPIC EOI in the common APIC interrupt exit path. Ensure exactly one EOI for each accepted APIC interrupt; do not send PIC EOI for APIC-delivered interrupts.
+6. Spurious interrupts must follow the APIC-defined no-EOI rule. Error and spurious vectors need dedicated handlers and tests.
 6. Keep PIC IRQ EOI behavior unchanged for the existing PIT path.
 
 ## 7. Stage E — controlled GSI routing
