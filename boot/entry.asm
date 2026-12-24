@@ -141,9 +141,9 @@ enter_user_mode:
     push qword 0x23
     push rdx
     pushfq
-    ; User-mode timer preemption is not yet scheduler-safe. Keep IF clear
-    ; until user interrupt-frame/address-space switching is implemented.
-    and qword [rsp], ~0x200
+    ; Kernel setup remains under CLI. Set IF in the first CPL3 IRET frame
+    ; only now that timer entry saves and schedules validated USER frames.
+    or qword [rsp], 0x200
     push qword 0x1B
     push rax
     mov rdi, r8
