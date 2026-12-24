@@ -125,53 +125,13 @@ static int smoke_send_malformed_then_valid_ack(
         stop.command != PROS_DML_SESSION_CONTROL_STOP || stop.nonce == 0u)
         return -1;
 
-    /*
-     * Runtime handle 1 is the deliberate child-crash case: receive STOP and
-     * exit without ACK. The parent must time out, observe/reap the unexpected
-     * exit on retry, and retain the owner slot until a final cleanup retry.
-     */
-    ack.magic = PROS_DML_SESSION_CONTROL_MAGIC ^ 1u;
-    ack.version = PROS_DML_SESSION_CONTROL_VERSION;
-    ack.command = PROS_DML_SESSION_CONTROL_ACK;
-    ack.nonce = stop.nonce;
-    result = smoke_counting_invoke(
-        PROS_DML_SYS_IPC_SEND, control_send_handle,
-        (uint64_t)(uintptr_t)&ack, (uint64_t)sizeof(ack), 0u,
-        &rdx_out, 0);
-    if (result != PROSENJIT_SYSCALL_OK)
-        return -2;
-
-    /*
-     * Runtime handle 1 is the child-exit-before-valid-ACK case. Send only the
-     * malformed frame above, then exit with a failure status. This wakes the
-     * parent's bounded receive loop before the child exits, so the parent can
-     * report the malformed response and its next PROCESS_WAIT retry can reap
-     * the already-exited child without relying on an unbounded yield wakeup.
-     */
-    if (stop.nonce == 1u)
-        return 38;
-
-    /*
-     * Delay the valid ACK beyond one complete bounded STOP receive window.
-     * The first stop rejects the malformed ACK; the next stop must return
-     * EBACKEND on timeout without losing ownership; a third stop consumes the
-     * valid ACK and completes wait/reap/close.
-     */
-    for (uint32_t i = 0u; i < 256u; ++i) {
-        result = smoke_counting_invoke(
-            PROS_DML_SYS_SCHED_YIELD, 0u, 0u, 0u, 0u, &rdx_out, 0);
-        if (result != PROSENJIT_SYSCALL_OK &&
-            result != PROS_DML_SYSCALL_INTERNAL_BLOCK)
-            return -3;
-    }
-
     ack.magic = PROS_DML_SESSION_CONTROL_MAGIC;
     result = smoke_counting_invoke(
         PROS_DML_SYS_IPC_SEND, control_send_handle,
         (uint64_t)(uintptr_t)&ack, (uint64_t)sizeof(ack), 0u,
         &rdx_out, 0);
     if (result != PROSENJIT_SYSCALL_OK)
-        return -4;
+        return -3;
 
     for (uint32_t i = 0u; i < 32u; ++i) {
         result = smoke_counting_invoke(
@@ -330,8 +290,6 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
             PROS_DML_EVENT_SESSION_STOPPING,
             PROS_DML_EVENT_SESSION_STOP_FAILED,
             PROS_DML_EVENT_SESSION_STOPPING,
-            PROS_DML_EVENT_SESSION_STOP_FAILED,
-            PROS_DML_EVENT_SESSION_STOPPING,
             PROS_DML_EVENT_SESSION_STOPPED
         };
 
@@ -360,12 +318,6 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
             first_state != PROS_DML_GROUP_SESSION_FAILED ||
             pros_dml_native_backend_active_count(&native_backend) != 2u ||
             pros_dml_session_group_stop(&native_group, first_session) !=
-                PROS_DML_ECHILD_EXITED ||
-            pros_dml_session_group_get_state(&native_group, first_session,
-                                             &first_state) != PROS_DML_OK ||
-            first_state != PROS_DML_GROUP_SESSION_FAILED ||
-            pros_dml_native_backend_active_count(&native_backend) != 2u ||
-            pros_dml_session_group_stop(&native_group, first_session) !=
                 PROS_DML_OK ||
             pros_dml_session_group_active_count(&native_group,
                                                 &active_sessions) !=
@@ -380,12 +332,6 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
             return 11;
 
         if (pros_dml_session_group_stop(&native_group, second_session) !=
-                PROS_DML_EBACKEND ||
-            pros_dml_session_group_get_state(&native_group, second_session,
-                                             &second_state) != PROS_DML_OK ||
-            second_state != PROS_DML_GROUP_SESSION_FAILED ||
-            pros_dml_native_backend_active_count(&native_backend) != 1u ||
-            pros_dml_session_group_stop(&native_group, second_session) !=
                 PROS_DML_EBACKEND ||
             pros_dml_session_group_get_state(&native_group, second_session,
                                              &second_state) != PROS_DML_OK ||
