@@ -197,10 +197,11 @@ int security_quarantine_selftest(void) {
      * DEAD. Use a real initialized process so this test exercises quarantine
      * transitions rather than failing the live-object guard.
      */
-    if (process_init(&process, 0x5151u, PROS_SECURITY_LIMITED) != 0)
+    if (process_init(&process, 0x5151u, PROS_SECURITY_LIMITED) != 0 ||
+        process_register(&process) != 0)
         return -12;
 
-    /* Queue admission requires a scheduler-eligible process state. */
+    /* Queue admission requires a scheduler-eligible registered process. */
     process.state = PROS_PROCESS_READY;
 
     /* A READY thread must leave the queue and regain exactly one queue ref. */
@@ -310,7 +311,7 @@ int security_quarantine_selftest(void) {
         return -10;
 
     if (address_space_destroy(&process.address_space) != 0 ||
-        object_release(&process.object) != 0)
+        process_unregister(&process) != 0)
         return -13;
     return 0;
 }
