@@ -1907,9 +1907,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: PCI configuration/BAR fault-injection self-test passed\n");
-    if (pros_xhci_selftest() != PROS_USB_XHCI_OK) {
-        serial_write("ProsenjitOS: ERROR xHCI capability self-test failed\n");
-        for (;;) __asm__ volatile ("cli; hlt");
+    {
+        int xhci_selftest_rc = pros_xhci_selftest();
+        if (xhci_selftest_rc != PROS_USB_XHCI_OK) {
+            serial_write("ProsenjitOS: ERROR xHCI capability self-test rc=");
+            serial_hex64((uint64_t)(int64_t)xhci_selftest_rc);
+            serial_write("\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
     }
     serial_write("ProsenjitOS: xHCI capability/register bounds self-test passed\n");
     {
