@@ -2228,3 +2228,11 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Found and fixed a separate GPT entry boundary issue: a 1016-byte entry beginning at byte offset 504 spans three 512-byte sectors. The previous two-sector read and 1024-byte scratch buffer were insufficient. The parser now computes the exact sector count with 64-bit span arithmetic, bounds it by a three-sector scratch buffer and LBA range, and reads all three sectors.
 - Added arithmetic regression cases for one- and two-sector entries, rejection of entry sizes above the supported sector size, and an end-to-end mirrored GPT fixture with a non-empty 504-byte entry at offset 504. Primary/backup CRC, reciprocal-header, equality and fail-closed checks remain enabled.
 - Exact-head Build/Boot and Security checks are being rerun; no pass is claimed until both workflows complete on the final PR head.
+
+### PR #873 exact-head verification — 2026-12-24
+
+- Exact head `ed9df41699dfca13e60af69f6413437da70f1250`: Build/Boot run `51594783760` and Security Architecture run `51594783819` both completed **success**.
+- Partition discovery self-test passed, including 4Kn rejection before any read callback, unchanged output parameters, exact 1/2-sector span arithmetic, and the mirrored GPT fixture with a 504-byte entry starting at offset 504.
+- ISO QEMU and Native BIOS QEMU reached the required boot milestones. ProsenjitFS format/mount/allocation/journal/recovery and ATA PIO -> MBR -> ProsenjitFS persistent mount passed.
+- Changed-path policy skipped unrelated DML, Security Control Center, timer IRQ and path-mapping suites; these are not claimed as passes.
+- The only observed compiler warning is the pre-existing NASM `implicit DEFAULT ABS is deprecated` warning in `boot/entry.asm:154`, outside this PR's changed files.
