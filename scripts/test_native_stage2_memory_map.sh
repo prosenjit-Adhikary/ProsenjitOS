@@ -45,6 +45,13 @@ for expected in \
         exit 1
     }
 done
+error_log_test_line="$(grep -nF 'test dword [si + 20], 8' <<<"$TYPE_BLOCK" | cut -d: -f1)"
+type_one_line="$(grep -nF 'cmp dword [si + 16], 1' <<<"$TYPE_BLOCK" | cut -d: -f1)"
+[[ -n "$error_log_test_line" && -n "$type_one_line" ]] &&
+    (( error_log_test_line < type_one_line )) || {
+    echo "E820 AddressRangeErrorLog memory must be classified reserved before type-1 admission" >&2
+    exit 1
+}
 if grep -Fq 'test dword [si + 20], 1' <<<"$TYPE_BLOCK"; then
     echo "native E820 classifier must not treat ACPI 6.6 reserved bit 0 as enabled" >&2
     exit 1
