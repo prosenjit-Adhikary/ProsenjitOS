@@ -235,3 +235,47 @@ This section supersedes any older head/status statements above where they differ
 ## Continuation audit exact-head validation after #865 results
 
 - Audit document head immediately before this update: `9f23772be6f6bbd272ec21307fb232c8215b9769`; Build/Boot `51550100212` PASS; Security Architecture `51550100276` PASS. Those checks covered that preceding docs-only head only; this new entry requires fresh exact-head CI.
+
+
+## xHCI BAR ownership and post-halt sizing — exact-head completion (2026-12-24)
+
+### Integrated feature branch
+
+- Canonical feature PR: [#814](https://github.com/prosenjit-Adhikary/ProsenjitOS/pull/814), branch `fix/ci-native-bios-kernel-change-coverage-20261222`, current feature head after child integration: `501ad864707d3628a262f0f1f590bacb38fab6dd`.
+- Validation-only child PR [#867](https://github.com/prosenjit-Adhikary/ProsenjitOS/pull/867) was merged **into #814's feature branch only**. It was not merged into main. All six child-changed file blobs were checked and found byte-identical between the tested child head and resulting #814 merge tree.
+- Exact child head `22e1ecf4c05b05c07d2344c86db45f63355c2502`: Build/Boot run `51560315721` PASS; Security Architecture run `51560315719` PASS.
+- The #814 branch remains Draft and is not merge-ready for main: current comparison is 57 ahead / 22 behind; GitHub reports mergeable=false. This large diverged firmware/ACPI/PCI feature stack still needs selective synchronization and independent review.
+
+### xHCI lifecycle implementation
+
+- `pros_xhci_probe()` now disables PCI bus mastering and verifies the command state before reading BAR0 via read-only `pci_read_bar_assignment()`. It no longer invokes destructive BAR sizing during probe.
+- Added `pci_map_mmio_bar_bootstrap_page()`: accepts only xHCI BAR0 MMIO snapshots with matching BDF/vendor/device, page alignment and non-overflowing base; verifies BM-off before and after enabling memory-space decode; maps only the first 4 KiB and never enables bus mastering.
+- Added a bootstrap capability parser restricted to that first page. It verifies CAPLENGTH/operational fields and rejects an xECP pointer outside the bootstrap aperture. Host selftest covers the normal layout, out-of-page xECP rejection, maximum valid aligned 8-bit CAPLENGTH 0xFC, invalid window size, and null output. (0xFF8 is not representable by the 8-bit CAPLENGTH field and was removed as an invalid negative test.)
+- Lifecycle order in `kernel/kernel.c`: bootstrap probe → BIOS ownership claim → legacy SMI disable → controller halt/reset and HCHalted readback → `pros_xhci_finalize_bar()` → DMA resource allocation.
+- `pros_xhci_finalize_bar()` is the single destructive sizing site: only after bootstrap active, ownership, SMI disable and reset-complete guards, it unmaps the bootstrap page, calls `pci_get_bar()` exactly once, checks same BAR0 base/type and bounded full extent, maps that same validated snapshot with `pci_map_mmio_bar_resource()`, and performs full capability parsing.
+- Added `scripts/test_xhci_probe_order.sh` and path-selection regression. They assert no full BAR sizing in probe, one sizing call only in the guarded finalizer, and kernel lifecycle ordering. CI changed-path policy selects the kernel, ISO and Native BIOS gates plus the path-mapping regression for this contract.
+
+### Exact-head QEMU/runtime acceptance
+
+- Build/Boot run `51560315721`: PASS. Security Architecture run `51560315719`: PASS.
+- The final workflow requires `ProsenjitOS: xHCI BAR sizing after halt and full resource mapping passed` in both ISO and Native BIOS serial logs; both were present.
+- Other required markers verified in the same Native BIOS run:
+  - PCI configuration/BAR fault-injection self-test passed.
+  - xHCI capability/register bounds self-test passed.
+  - xHCI PCI controller probe, ownership/SMI/halt-reset, polling No-op completion, port reset, Enable Slot, Address Device, descriptor, and MSC endpoint configuration passed.
+  - USB MSC BOT/SCSI INQUIRY and READ CAPACITY passed; USB FAT32/exFAT write/flush/unmount/remount/readback passed for two partitions.
+  - xHCI lifecycle summary reported reset=1 and failures=0.
+  - Native Boot Protocol v1, ATA PIO real-disk block path, native filesystem LBA boundary, and `ATA PIO -> MBR -> ProsenjitFS persistent mount` passed.
+  - ProsenjitFS format/mount/allocation/journal/recovery self-test passed.
+- This is exact-head QEMU integration evidence for the selected QEMU xHCI controller and boot fixtures; it is not physical-controller certification or proof for every firmware ownership/SMM implementation. Keep PCI IDE discovery fail-closed; preserve the BAR rollback/quarantine fault-injection tests and do not merge #827/#828 as overlapping implementations.
+
+### Remaining PCI integration gates
+
+- #814 is still diverged against main (57 ahead / 22 behind) and not mergeable. Do not retarget or whole-file rebase its broad BIOS/ACPI/storage/APIC stack without selective review.
+- Issue #825's device-ownership boundary is materially improved: no destructive sizing until BM-off, BIOS ownership claim, SMI disabled, and HCHalted/reset are verified. Remaining gates include exact hardware-spec review of the supported xHCI bootstrap-register layout, mapping/rollback behavior across physical controller families, and eventual hardware validation. No claim of full PCI/SMP production readiness is made.
+- #827/#828 remain overlapping historical PCI BAR PRs. Keep them unmerged and do not overlay either implementation independently on #814.
+
+## Exact-head audit provenance for this xHCI update
+
+- The tested child tree head was `22e1ecf4c05b05c07d2344c86db45f63355c2502`; after merge into the feature branch, the six changed file blobs were verified identical at `501ad864707d3628a262f0f1f590bacb38fab6dd`.
+- This audit append is documentation-only and requires its own fresh documentation-contract Build/Boot + Security checks. It does not re-run or supersede the exact-head kernel/QEMU evidence above.
