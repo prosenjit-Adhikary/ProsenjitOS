@@ -619,10 +619,15 @@ static void cpl3_bootstrap_user_thread_entry(void) {
 
 static void cpl3_spawn_reap_worker_entry(void) {
     int32_t exit_code = -1;
+    struct pros_process_test_resource_snapshot resources_before;
+    struct pros_process_test_resource_snapshot resources_after;
     serial_write("ProsenjitOS: DML prerequisite reap worker entered\\n");
     if (!cpl3_spawn_parent || !cpl3_spawn_child_pid ||
-        process_current() != 0) {
-        serial_write("ProsenjitOS: ERROR native spawn reap worker context invalid\n");
+        process_current() != 0 ||
+        process_test_resource_snapshot(&resources_before) != 0 ||
+        resources_before.registered_processes == 0u ||
+        resources_before.owned_process_slots == 0u) {
+        serial_write("ProsenjitOS: ERROR native spawn reap worker context/resource baseline invalid\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
@@ -663,6 +668,24 @@ static void cpl3_spawn_reap_worker_entry(void) {
         serial_write("\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+
+    /*
+     * Snapshot was taken after the outer DML process was published but before
+     * it ran. Reaping must remove exactly that process/owned slot; nested
+     * handles and IPC channels must return to their pre-session counts.
+     */
+    if (process_test_resource_snapshot(&resources_after) != 0 ||
+        resources_after.registered_processes + 1u !=
+            resources_before.registered_processes ||
+        resources_after.owned_process_slots + 1u !=
+            resources_before.owned_process_slots ||
+        resources_after.native_handles != resources_before.native_handles ||
+        resources_after.owned_ipc_channels !=
+            resources_before.owned_ipc_channels) {
+        serial_write("ProsenjitOS: ERROR DML nested process/handle/IPC resource baseline mismatch\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: DML nested process/handle/IPC resource baseline restored\n");
 
     serial_write("ProsenjitOS: DML CPL3 session runtime completed with exit status zero\n");
     if (vfs_spawn_path_scheduler_test_cleanup() != PROS_VFS_OK) {
