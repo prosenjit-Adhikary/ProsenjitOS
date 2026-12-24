@@ -31,11 +31,29 @@ struct pros_acpi_root_result {
     uint8_t used_xsdt;
 };
 
+struct pros_acpi_mcfg_root_result {
+    uint64_t root_table_phys;
+    uint64_t mcfg_phys;
+    uint32_t root_table_length;
+    uint32_t mcfg_length;
+    uint8_t used_xsdt;
+};
+
 /* RSDP bytes must already have been copied into trusted kernel memory.
  * The selected RSDT/XSDT and MADT are validated through the reader callback.
  * Output is unchanged unless the complete discovery succeeds. */
 int pros_acpi_find_madt(const void *rsdp, size_t rsdp_bytes,
                         pros_acpi_phys_reader reader, void *reader_context,
                         struct pros_acpi_root_result *out);
+
+/*
+ * Locate exactly one MCFG table through a validated RSDT/XSDT using the
+ * platform's bounded physical reader. This returns physical metadata only;
+ * it does not map the table or authorize ECAM access. Output is unchanged
+ * unless discovery and checksum validation fully succeed.
+ */
+int pros_acpi_find_mcfg(const void *rsdp, size_t rsdp_bytes,
+                        pros_acpi_phys_reader reader, void *reader_context,
+                        struct pros_acpi_mcfg_root_result *out);
 
 #endif

@@ -14,7 +14,7 @@ struct region {
 };
 
 struct memory {
-    struct region regions[3];
+    struct region regions[4];
     size_t count;
 };
 
@@ -178,6 +178,120 @@ int main(void)
                               &memory, &result) == PROS_ACPI_ROOT_EINVAL);
     CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_phys,
                               &memory, 0) == PROS_ACPI_ROOT_EINVAL);
+
+    /*
+     * MCFG discovery uses the same validated physical-reader contract and
+     * returns metadata only; it does not map the table or ECAM aperture.
+     */
+    {
+        struct pros_acpi_mcfg_root_result mcfg_result;
+        struct pros_acpi_mcfg_root_result mcfg_sentinel;
+
+        memory.count = 3u;
+        memory.regions[0].base = 0x1000u;
+        memory.regions[0].size = 52u;
+        init_sdt(memory.regions[0].bytes, "XSDT", 52u);
+        put64(memory.regions[0].bytes + 36u, 0x2000u);
+        put64(memory.regions[0].bytes + 44u, 0x3000u);
+        checksum(memory.regions[0].bytes, 52u, 9u);
+
+        memory.regions[1].base = 0x2000u;
+        memory.regions[1].size = 44u;
+        init_sdt(memory.regions[1].bytes, "APIC", 44u);
+        memory.regions[2].base = 0x3000u;
+        memory.regions[2].size = 44u;
+        init_sdt(memory.regions[2].bytes, "MCFG", 44u);
+        init_rsdp2(rsdp, 0x1000u);
+
+        memset(&mcfg_result, 0xA5, sizeof(mcfg_result));
+        CHECK(pros_acpi_find_mcfg(rsdp, sizeof(rsdp), read_phys,
+                                  &memory, &mcfg_result) == PROS_ACPI_ROOT_OK);
+        CHECK(mcfg_result.root_table_phys == 0x1000u);
+        CHECK(mcfg_result.mcfg_phys == 0x3000u);
+        CHECK(mcfg_result.root_table_length == 52u);
+        CHECK(mcfg_result.mcfg_length == 44u);
+        CHECK(mcfg_result.used_xsdt == 1u);
+        mcfg_sentinel = mcfg_result;
+
+        /* An absent MCFG returns NOTFOUND and preserves caller output. */
+        memory.regions[0].size = 44u;
+        init_sdt(memory.regions[0].bytes, "XSDT", 44u);
+        put64(memory.regions[0].bytes + 36u, 0x2000u);
+        checksum(memory.regions[0].bytes, 44u, 9u);
+        CHECK(pros_acpi_find_mcfg(rsdp, sizeof(rsdp), read_phys,
+                                  &memory, &mcfg_result) ==
+              PROS_ACPI_ROOT_ENOTFOUND);
+        CHECK(memcmp(&mcfg_result, &mcfg_sentinel,
+                     sizeof(mcfg_result)) == 0);
+
+        /* Two MCFG entries are ambiguous even when both tables are valid. */
+        memory.count = 4u;
+        memory.regions[0].size = 60u;
+        init_sdt(memory.regions[0].bytes, "XSDT", 60u);
+        put64(memory.regions[0].bytes + 36u, 0x2000u);
+        put64(memory.regions[0].bytes + 44u, 0x3000u);
+        put64(memory.regions[0].bytes + 52u, 0x4000u);
+        checksum(memory.regions[0].bytes, 60u, 9u);
+        memory.regions[3].base = 0x4000u;
+        memory.regions[3].size = 44u;
+        init_sdt(memory.regions[3].bytes, "MCFG", 44u);
+        CHECK(pros_acpi_find_mcfg(rsdp, sizeof(rsdp), read_phys,
+                                  &memory, &mcfg_result) ==
+              PROS_ACPI_ROOT_EDUPLICATE);
+        CHECK(memcmp(&mcfg_result, &mcfg_sentinel,
+                     sizeof(mcfg_result)) == 0);
+
+        /* A checksum failure in the selected MCFG is propagated unchanged. */
+        memory.count = 3u;
+        memory.regions[0].size = 52u;
+        init_sdt(memory.regions[0].bytes, "XSDT", 52u);
+        put64(memory.regions[0].bytes + 36u, 0x2000u);
+        put64(memory.regions[0].bytes + 44u, 0x3000u);
+        checksum(memory.regions[0].bytes, 52u, 9u);
+        memory.regions[2].bytes[10] ^= 1u;
+        CHECK(pros_acpi_find_mcfg(rsdp, sizeof(rsdp), read_phys,
+                                  &memory, &mcfg_result) ==
+              PROS_ACPI_ROOT_ECHECKSUM);
+        CHECK(memcmp(&mcfg_result, &mcfg_sentinel,
+                     sizeof(mcfg_result)) == 0);
+
+        /* A checksummed ACPI table shorter than the MCFG fixed body is invalid. */
+        memory.regions[2].size = 43u;
+        init_sdt(memory.regions[2].bytes, "MCFG", 43u);
+        CHECK(pros_acpi_find_mcfg(rsdp, sizeof(rsdp), read_phys,
+                                  &memory, &mcfg_result) ==
+              PROS_ACPI_ROOT_EFORMAT);
+        CHECK(memcmp(&mcfg_result, &mcfg_sentinel,
+                     sizeof(mcfg_result)) == 0);
+
+        /* ACPI revision zero resolves the MCFG through a 32-bit RSDT entry. */
+        memory.regions[0].size = 40u;
+        init_sdt(memory.regions[0].bytes, "RSDT", 40u);
+        put32(memory.regions[0].bytes + 36u, 0x3000u);
+        checksum(memory.regions[0].bytes, 40u, 9u);
+        memory.regions[2].size = 44u;
+        init_sdt(memory.regions[2].bytes, "MCFG", 44u);
+        uint8_t rsdp0[20] = {0};
+        memcpy(rsdp0, "RSD PTR ", 8u);
+        memcpy(rsdp0 + 9u, "PROSEN", 6u);
+        put32(rsdp0 + 16u, 0x1000u);
+        checksum(rsdp0, sizeof(rsdp0), 8u);
+        CHECK(pros_acpi_find_mcfg(rsdp0, sizeof(rsdp0), read_phys,
+                                  &memory, &mcfg_result) == PROS_ACPI_ROOT_OK);
+        CHECK(mcfg_result.root_table_phys == 0x1000u);
+        CHECK(mcfg_result.mcfg_phys == 0x3000u);
+        CHECK(mcfg_result.used_xsdt == 0u);
+
+        CHECK(pros_acpi_find_mcfg(rsdp0, sizeof(rsdp0), 0,
+                                  &memory, &mcfg_result) ==
+              PROS_ACPI_ROOT_EINVAL);
+        CHECK(pros_acpi_find_mcfg(rsdp0, sizeof(rsdp0), read_phys,
+                                  &memory, 0) == PROS_ACPI_ROOT_EINVAL);
+        rsdp0[8] ^= 1u;
+        CHECK(pros_acpi_find_mcfg(rsdp0, sizeof(rsdp0), read_phys,
+                                  &memory, &mcfg_result) ==
+              PROS_ACPI_ROOT_EFORMAT);
+    }
 
     puts("ProsenjitOS: ACPI root-table discovery tests passed");
     return 0;

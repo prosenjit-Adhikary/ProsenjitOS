@@ -60,6 +60,70 @@ static int range_reserved_by_map(
     return cursor == end;
 }
 
+int pros_boot_v1_range_is_pmm_excluded(
+    const struct pros_boot_v1_view *view, uint64_t base, uint64_t length)
+{
+    const struct pros_boot_v1_header *header;
+    uint64_t end, mmap_bytes, mmap_address, previous_end = 0u;
+
+    if (!view || !view->header || !view->mmap || length == 0u ||
+        (base & 0xFFFu) != 0u || (length & 0xFFFu) != 0u ||
+        !add_u64(base, length, &end) || end <= base)
+        return -1;
+
+    header = view->header;
+    /* The borrowed map view is valid only for the exact allocation/map shape
+     * that the parser validated. Reject stale or modified headers before
+     * computing lengths or dereferencing any borrowed map entry. */
+    if (header->total_size != view->validated_total_size ||
+        header->mmap_offset != view->validated_mmap_offset ||
+        header->mmap_count != view->validated_mmap_count ||
+        header->mmap_entry_size != view->validated_mmap_entry_size)
+        return -1;
+    if (header->magic != PROSENJIT_BOOT_V1_MAGIC ||
+        header->version != PROSENJIT_BOOT_V1_VERSION ||
+        header->header_size != PROSENJIT_BOOT_V1_HEADER_SIZE ||
+        header->flags != 0u ||
+        header->total_size < PROSENJIT_BOOT_V1_HEADER_SIZE ||
+        header->total_size > PROSENJIT_BOOT_V1_MAX_SIZE ||
+        (header->total_size & 7u) != 0u ||
+        header->mmap_count == 0u ||
+        header->mmap_count > PROSENJIT_BOOT_V1_MAX_MMAP_ENTRIES ||
+        header->mmap_entry_size != sizeof(struct pros_boot_v1_mmap_entry) ||
+        header->mmap_offset < PROSENJIT_BOOT_V1_HEADER_SIZE ||
+        (header->mmap_offset & 7u) != 0u ||
+        header->mmap_offset > header->total_size)
+        return -1;
+
+    mmap_bytes = (uint64_t)header->mmap_count * header->mmap_entry_size;
+    if (mmap_bytes > (uint64_t)header->total_size - header->mmap_offset ||
+        mmap_bytes > UINT32_MAX ||
+        !add_u64((uint64_t)(uintptr_t)header, header->mmap_offset,
+                 &mmap_address) ||
+        (uint64_t)(uintptr_t)view->mmap != mmap_address)
+        return -1;
+
+    /* Recheck the fixed header's reserved bytes before trusting the view. */
+    for (uint32_t i = 0u; i < sizeof(header->reserved); ++i)
+        if (header->reserved[i] != 0u)
+            return -1;
+
+    /* Do not let a forged or stale borrowed view weaken the map proof. */
+    for (uint32_t i = 0u; i < header->mmap_count; ++i) {
+        const struct pros_boot_v1_mmap_entry *entry = &view->mmap[i];
+        uint64_t entry_end;
+        if (entry->length == 0u || entry->attributes != 0u ||
+            !add_u64(entry->base, entry->length, &entry_end) ||
+            (i != 0u && entry->base < previous_end))
+            return -1;
+        previous_end = entry_end;
+    }
+
+    /* PMM initialization admits only PROSENJIT_BOOT_MEMORY_USABLE entries. */
+    return range_reserved_by_map(view->mmap, header->mmap_count,
+                                 base, length) ? 1 : 0;
+}
+
 static int all_zero(const uint8_t *p, uint32_t n)
 {
     for (uint32_t i = 0; i < n; ++i)
@@ -310,6 +374,10 @@ int pros_boot_v1_parse_with_limit(const void *allocation, size_t available_bytes
         ? (const struct pros_boot_v1_module_entry *)(bytes + module_region.offset)
         : (const struct pros_boot_v1_module_entry *)0;
     out->boot_device = h->boot_device_size ? bytes + device_region.offset : (const uint8_t *)0;
+    out->validated_total_size = h->total_size;
+    out->validated_mmap_offset = h->mmap_offset;
+    out->validated_mmap_count = h->mmap_count;
+    out->validated_mmap_entry_size = h->mmap_entry_size;
     return 0;
 }
 

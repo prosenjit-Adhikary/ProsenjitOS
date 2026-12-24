@@ -2327,3 +2327,56 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Do not treat ordinary BAR base/type as an extent. Do not substitute Resizable BAR supported-size capabilities for the currently assigned resource extent. Do not parse ACPI `_CRS` byte templates without actually evaluating the AML object that returns them.
 - Issue #825 received a follow-up audit comment (comment ID `7989717465`) recording this EA/ECAM dependency. Issue #825 remains open; xHCI still uses one destructive `pci_get_bar()` transaction before ownership/SMI/halt-reset, and PCI IDE discovery remains disabled.
 - This audit is design/source research only; no MCFG, ECAM, EA or xHCI production code was changed. No physical hardware validation, safe PCI IDE discovery, or xHCI BAR-quiescence completion is claimed.
+
+
+## Bounded ACPI MCFG table parser — isolated ECAM prerequisite
+
+- Created an isolated, not-yet-merged Draft workstream based on PR #814's validated head `a202796d566d5c09e1c70f660ab43b523b336980`. It adds only a pure parser for an already mapped MCFG table, host-side adversarial fixtures, and build/link integration. It does not read the RSDP/root table, map ECAM, access PCI extended configuration space, or change PCI enumeration.
+- `pros_acpi_mcfg_parse_table()` validates the MCFG signature, ACPI revision 1, declared length, exact 16-byte allocation stride, full-table checksum, fixed reserved bytes and per-allocation reserved dword. It bounds allocation count to 4096.
+- For every allocation it validates nonzero 1-MiB-aligned ECAM base, start/end bus ordering, overflow-safe 1-MiB-per-bus aperture calculation, and the exclusive physical limit. It treats the MCFG base as the bus-zero base and derives the range start as `base + start_bus * 1 MiB`. The output contains both the raw ECAM base and derived aperture start/size/end.
+- Pairwise checks reject overlapping bus ranges in the same segment group and overlapping physical ECAM apertures across any entries. The parser validates the complete table before publishing outputs; on failure the count is zero and the output array remains unchanged.
+- Host fixture coverage includes valid full/partial bus ranges, split bus allocations in one segment, multiple segments, same-segment bus overlap, cross-segment physical overlap, bad signature/revision/checksum, truncated table, nonzero reserved fields, invalid bus order, zero/misaligned base, physical limit and address overflow, insufficient output capacity, bounded excessive allocation count and valid empty table.
+- Critical boundary: successful parsing means only that the firmware-described ECAM geometry is structurally consistent and fits the supplied CPU physical-width limit. It does **not** prove that the range is reserved from RAM, establish host-bridge ownership, map any page, or authorize ECAM reads. A future consumer must reconcile the aperture with the platform memory map and map it with device cache attributes before use.
+- The parser is not wired to active ACPI root discovery or PCI configuration access. MCFG discovery through RSDT/XSDT, an active bounded ACPI physical reader, a safe ECAM-window mapping/cache policy, extended-config serialization, and PCIe EA parsing are separate future steps. No xHCI BAR sizing or PCI IDE behavior changes.
+- First candidate head `6c9ea584f074a365d7f9ae88e62c75eb7c5aafd4` failed at `tests/acpi_mcfg_test.c:164`: the checksum-negative fixture changed a reserved byte back to zero without first recomputing a valid checksum, then flipped the checksum byte. The parser correctly rejected the malformed table before reaching the checksum assertion. The fixture was corrected to recompute a valid checksum and then flip bit `0x80`; no parser production logic was changed for this failure.
+- Corrected exact head `050db4ce89b6e99f98c8e88523bfc5e7b45199e0`: Build/Boot [run #16862](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51316221862) **PASS**; Security Architecture [run #16348](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51316221764) **PASS**. The build log reports `ProsenjitOS: ACPI MCFG parsing tests passed` once; kernel compile/link, exFAT, ISO QEMU, native BIOS QEMU and the native Stage-2 EDD fixtures all completed successfully.
+- Existing runtime regressions remain exercised by the same exact-head workflow: PCI BAR fault-injection, ProsenjitFS format/mount/allocation/journal/recovery, ATA PIO real-disk path, ATA PIO -> MBR -> ProsenjitFS persistence, xHCI controller probe and USB MSC FAT32/exFAT write/flush/unmount/remount/readback. PCI IDE/ATA discovery remains deferred. This is a parser prerequisite only; no ECAM read, mapping, or physical hardware validation is claimed.
+
+
+### Documentation follow-up verification — exact current MCFG Draft head
+
+- Documentation-only head: `426a1b01233d392977a29011b3d65891a365adf7`.
+- Build/Boot [run #16863](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51317066777): **PASS**.
+- Security Architecture [run #16349](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51317066993): **PASS**.
+- The exact-head Build/Boot log reports the new `ACPI MCFG parsing tests passed` host marker once, followed by the required existing PCI BAR fault-injection, ProsenjitFS format/mount/allocation/journal/recovery, ATA PIO real-disk, ATA PIO -> MBR -> ProsenjitFS persistent mount, and xHCI USB MSC FAT32/exFAT persistence markers. ISO QEMU, Native BIOS QEMU and Stage-2 EDD fixture steps all completed successfully.
+- PCI IDE discovery and native ProsenjitFS root publication remain explicitly deferred. The parser remains disconnected from active ACPI root discovery and PCI configuration access; no ECAM mapping, extended config read, physical xHCI validation or BAR-quiescence completion is claimed.
+
+
+### Bounded MCFG lookup through existing ACPI root reader
+
+- Added `pros_acpi_find_mcfg()` to the existing ACPI root-table discovery module. It consumes an already copied/validated RSDP and the caller-supplied bounded `pros_acpi_phys_reader`; it selects the RSDT/XSDT, validates the root table checksum/entry layout, and locates exactly one `MCFG` signature.
+- The function maps the candidate only through the supplied reader, validates the candidate SDT checksum and minimum MCFG fixed-body length, rejects duplicate MCFG entries, and commits the result only on complete success. Output remains unchanged on errors.
+- Return data is physical metadata only: root-table physical address/length, MCFG physical address/length and whether XSDT was used. It does not copy or parse allocation records, map the MCFG/ECAM, reserve the aperture, read extended PCI config space or authorize hardware access.
+- Host `acpi_root_test` fixtures now cover XSDT MCFG lookup alongside a non-MCFG table, absent MCFG, duplicate MCFG, selected-MCFG checksum failure, too-short MCFG, RSDT/revision-0 lookup, invalid arguments and corrupt RSDP. Existing MADT root-discovery fixtures remain unchanged and run in the same strict C11 test.
+- This is still not wired into active `kernel_main` boot flow: the branch has a pure root-table API and a bounded-reader contract, but no active, platform-reviewed physical reader that safely maps/copies ACPI tables in the current boot path. Do not call this from production boot until that physical reader, physical-memory reservation checks and safe mapping/cache policy are implemented.
+- This extends Draft PR #843's MCFG parser prerequisite only. No ECAM mapping, extended PCI config read, EA parsing, xHCI BAR sizing change or PCI IDE re-enablement is included. Exact-head CI is required before this locator slice is considered validated.
+
+
+### Bounded MCFG root-table locator — exact-head validation
+
+- Exact source head with the new locator and tests: `89775ba701413d3171ee778597552b28aa3e275d`.
+- Added `pros_acpi_find_mcfg()` beside the MADT locator. Through the caller-supplied bounded `pros_acpi_phys_reader`, it validates the RSDP and RSDT/XSDT, checks root-table entry layout, locates exactly one MCFG signature, validates the MCFG SDT checksum and minimum fixed-body length, and returns physical address/length metadata only.
+- Host tests exercise XSDT and RSDT/revision-0 lookup, a non-MCFG entry preceding MCFG, absent MCFG, duplicate MCFG, corrupt MCFG checksum, too-short MCFG, invalid arguments and corrupt RSDP. Failed discovery preserves caller output. Existing MADT root-discovery tests remain in the same test binary.
+- Build/Boot [run #16868](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51319732477): **PASS**. Security Architecture [run #16354](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51319732582): **PASS**.
+- Exact-head log explicitly contains both `ProsenjitOS: ACPI root-table discovery tests passed` and `ProsenjitOS: ACPI MCFG parsing tests passed`. It also confirms PCI BAR fault-injection, ProsenjitFS format/mount/allocation/journal/recovery, ATA PIO real-disk, ATA PIO -> MBR -> ProsenjitFS persistence, xHCI probe and USB MSC FAT32/exFAT write/flush/unmount/remount/readback. ISO QEMU, native BIOS QEMU and Stage-2 EDD fixtures all completed successfully.
+- Production boundary unchanged: `pros_acpi_find_mcfg()` is a pure host-testable locator API and is **not called by active kernel boot**. No production ACPI physical reader, MCFG mapping, ECAM access, EA parser or PCI/xHCI resource consumer is added. PCI IDE discovery remains fail-closed; xHCI still has its unresolved destructive BAR-sizing call before quiescence.
+
+
+## ACPI/PCI physical-range PMM-exclusion precondition — 2026-12-23
+
+- Added pros_boot_v1_range_is_pmm_excluded() to validate page-aligned physical ranges against a parser-produced Boot Protocol v1 memory-map view. It revalidates map header/count, entry size, attributes, overflow and sorted/non-overlapping descriptors before proving full coverage by non-usable entries.
+- This matches physical_memory_init_from_boot_v1(), which admits only PROSENJIT_BOOT_MEMORY_USABLE entries. A positive result proves only that the PMM excludes the range; it does not authorize MMIO mapping, prove firmware ownership, or select cache attributes.
+- Host coverage includes reserved/usable ranges, a usable-to-reserved boundary, unaligned/overflowing inputs, adjacent reserved descriptors, gaps and over-limit forged map counts.
+- MCFG parser/locator remains isolated and unwired. No production physical ACPI reader, ECAM mapping, cache-attribute alias audit or xHCI BAR migration is enabled.
+
+- Follow-up hardening: the PMM-exclusion helper now verifies that the borrowed mmap pointer exactly matches header + mmap_offset, that its complete byte range lies inside total_size, and that fixed-header flags/reserved bytes remain valid. Negative tests reject forged pointers, altered offsets, nonzero flags and reserved bytes before reading the map entries.

@@ -199,6 +199,13 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   esac
 done < "$changed_paths_file"
 
+# Every ISO/native kernel boot integration run must also exercise the
+# ProsenjitFS block-init call/return diagnostic; do not let unrelated kernel
+# or shared-ABI changes silently bypass this boot-critical boundary.
+if [[ "$iso_boot" == true || "$native_boot" == true ]]; then
+  fs_diag=true
+fi
+
 if [[ "$full_matrix" == true ]]; then
   kernel_build=true
   desktop_tests=true
