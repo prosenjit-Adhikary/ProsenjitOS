@@ -162,12 +162,25 @@ int object_set_finalizer(struct pros_object *object,
     return 0;
 }
 
+int object_release_deferred(
+    struct pros_object *object,
+    struct pros_object_finalize_event *event) {
+    if (!event)
+        return -1;
+    event->object = 0;
+    event->callback = 0;
+    event->context = 0;
+    uint64_t irq_flags = object_irq_save();
+    int rc = object_release_unlocked(object, event);
+    object_irq_restore(irq_flags);
+    return rc;
+}
+
 int object_release(struct pros_object *object) {
     struct pros_object_finalize_event event = {0, 0, 0};
-    uint64_t irq_flags = object_irq_save();
-    int rc = object_release_unlocked(object, &event);
-    object_irq_restore(irq_flags);
-    object_finalize_dispatch(&event);
+    int rc = object_release_deferred(object, &event);
+    if (rc == 0)
+        object_finalize_dispatch(&event);
     return rc;
 }
 
