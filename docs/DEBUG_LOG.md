@@ -2297,3 +2297,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - On the SeaBIOS ISO fixture, RSDP is copied and validated, but its RSDT physical range `0x5FFE233B` is generic E820 reserved. The kernel rejects it and continues boot; live MADT discovery is intentionally not claimed for this fixture. Host parser tests pass.
 - The only observed assembler warning is the pre-existing `implicit DEFAULT ABS is deprecated` warning at `boot/entry.asm:154`; no new warning is attributed to these changes.
 - The RO/NX/UC reserved-region mapping primitive remains self-tested but has no ACPI reader caller and does not authorize any range. No physical firmware qualification is claimed.
+
+## 2026-12-24 — PR #872 final E820/ACPI exact-head verification
+
+- Code head `db6ce5e0b81b676aadeb66a1b279df8afea08d8e`: Build/Boot run `51596961319` (attempt 2) **PASS**; Security Architecture run `51596961323` **PASS**.
+- Build/Boot passed the native E820 exact-size/attribute source gate, ACPI handoff snapshot/order gate, ACPI adversarial memory-map tests, kernel build, ISO QEMU, and Native BIOS QEMU.
+- QEMU logged `ACPI table range is outside usable/ACPI RAM` for the generic type-2 firmware fixture and rejected the RSDT/MADT read. This is the expected fail-closed behavior after removing the SeaBIOS reserved-tail heuristic; no generic reserved range was promoted to safe RAM.
+- Native QEMU reached the normal kernel runtime markers. ProsenjitFS format/mount/allocation/journal/recovery and ATA PIO → MBR → ProsenjitFS persistent-mount tests passed.
+- An earlier attempt of the same Build/Boot run was cancelled during the ISO QEMU timeout; the completed attempt 2 passed both ISO and Native BIOS QEMU. No test was removed or weakened.
+- The two inline review findings (exact E820 response length and unproven type-2 reserved-memory admission) were resolved only after these exact-head checks passed. No independent GitHub approval is implied.
