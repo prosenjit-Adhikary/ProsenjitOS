@@ -22,7 +22,6 @@ CFLAGS=(
   -ffreestanding -fno-builtin -fno-pie -fno-stack-protector
   -fno-asynchronous-unwind-tables -fno-unwind-tables
   -Wframe-larger-than=2048
-  -DPROS_DML_NATIVE_STOP_POLL_LIMIT=8
   -mno-red-zone -mno-sse -mno-mmx
   -I"$ROOT/user/desktop" -I"$ROOT/include"
 )
