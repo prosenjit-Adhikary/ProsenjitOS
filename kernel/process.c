@@ -420,7 +420,7 @@ static int process_wait_impl(struct pros_process *parent, uint64_t pid, int32_t 
     if (process_release_resources(child) != 0) {
         process_reap_unclaim(child);
         (void)object_release(&child->object);
-        return -5;
+        return -51;
     }
 
     child->state = PROS_PROCESS_DEAD;
@@ -434,7 +434,7 @@ static int process_wait_impl(struct pros_process *parent, uint64_t pid, int32_t 
         /* Keep a fully reaped process visible if final unlinking fails. */
         child->state = PROS_PROCESS_ZOMBIE;
         process_reap_unclaim(child);
-        return -5;
+        return -52;
     }
     *exit_code = child_exit_code;
     return 0;
