@@ -501,7 +501,8 @@ int main(void)
     /* Positive PROCESS_TERMINATE status is not a confirmed termination. */
     mock = (struct mock_syscalls){0};
     mock.spawn_result = 444u;
-    mock.wait_eagain_count = 1u;
+    /* Initial WAIT plus all 128 receive-poll WAITs remain EAGAIN. */
+    mock.wait_eagain_count = 129u;
     mock.ack_eagain_count = 128u;
     mock.terminate_result_override_enabled = 1u;
     mock.terminate_result_override = 1u;
