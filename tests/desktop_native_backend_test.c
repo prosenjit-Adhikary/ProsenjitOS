@@ -516,7 +516,8 @@ int main(void)
     /* The next WAIT observes exit without an ACK/confirmed terminate. */
     CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_ECHILD_EXITED, 54);
     CHECK(pros_dml_native_backend_active_count(&backend) == 1u &&
-          mock.close_count == 2u, 54);
+          mock.close_count == 2u &&
+          backend.slots[0].child_exit_pending == 1u, 54);
     CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_OK, 54);
 
     /* A failed cleanup retry retains a rollback handle and its control channel. */
@@ -617,7 +618,9 @@ int main(void)
     CHECK(ops.start(&xfce, &handle, &backend) == PROS_DML_OK, 56);
     CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_ECHILD_EXITED, 56);
     CHECK(pros_dml_native_backend_active_count(&backend) == 1u &&
-          backend.slots[0].pid == 0u && mock.close_count == 2u, 56);
+          backend.slots[0].pid == 0u &&
+          backend.slots[0].child_exit_pending == 1u &&
+          mock.close_count == 2u, 56);
     CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_OK, 56);
     CHECK(pros_dml_native_backend_active_count(&backend) == 0u, 56);
 
