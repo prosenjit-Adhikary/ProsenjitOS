@@ -210,6 +210,16 @@ int main(void)
               PROS_APIC_VECTOR_OWNER_RESERVED);
         CHECK(registry.slots[0x7Fu].owner == PROS_APIC_VECTOR_OWNER_RESERVED);
         CHECK(registry.slots[0xDFu].owner == PROS_APIC_VECTOR_OWNER_RESERVED);
+        CHECK(pros_apic_vector_release(&registry, PROS_APIC_VECTOR_TIMER,
+                                       PROS_APIC_VECTOR_OWNER_RESERVED) ==
+              PROS_APIC_EINVAL);
+        CHECK(registry.slots[PROS_APIC_VECTOR_TIMER].owner ==
+              PROS_APIC_VECTOR_OWNER_RESERVED);
+        CHECK(pros_apic_vector_release(&registry, PROS_APIC_VECTOR_ERROR,
+                                       PROS_APIC_VECTOR_OWNER_RESERVED) ==
+              PROS_APIC_EINVAL);
+        CHECK(registry.slots[PROS_APIC_VECTOR_ERROR].owner ==
+              PROS_APIC_VECTOR_OWNER_RESERVED);
         CHECK(pros_apic_vector_allocate(&registry, 1u, &vector) == PROS_APIC_OK);
         CHECK(vector == PROS_APIC_VECTOR_FIRST_EXTERNAL + 2u);
         CHECK(pros_apic_vector_can_route(&registry, vector, 1u) == PROS_APIC_EBUSY);
