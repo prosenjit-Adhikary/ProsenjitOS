@@ -124,7 +124,7 @@ struct pros_acpi_ioapic_mmio_ops {
 };
 
 /* The APIC IRQ contract owns 0x40..0x7E; the decoder further rejects
- * PIC, syscall, spurious, and otherwise unassigned vectors. */
+ * PIC, syscall, LAPIC timer/error, spurious, and unassigned vectors. */
 #define PROS_ACPI_IOAPIC_REDIR_VECTOR_MIN 0x40u
 #define PROS_ACPI_IOAPIC_REDIR_VECTOR_MAX 0x7Eu
 #define PROS_ACPI_IOAPIC_REDIR_POLARITY_LOW (1u << 13)
