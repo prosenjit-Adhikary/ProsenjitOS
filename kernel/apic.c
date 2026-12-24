@@ -254,16 +254,22 @@ static int apic_vector_is_external(uint8_t vector)
            vector != PROS_APIC_VECTOR_SYSCALL;
 }
 
+static int apic_vector_is_allocatable(uint8_t vector)
+{
+    return apic_vector_is_external(vector) &&
+           vector != PROS_APIC_VECTOR_TIMER &&
+           vector != PROS_APIC_VECTOR_KEYBOARD &&
+           vector != PROS_APIC_VECTOR_ERROR;
+}
+
 void pros_apic_vector_registry_init(struct pros_apic_vector_registry *registry)
 {
     if (!registry)
         return;
     for (uint32_t i = 0u; i < 256u; ++i) {
         struct pros_apic_vector_slot *slot = &registry->slots[i];
-        slot->owner = (uint8_t)((i < PROS_APIC_VECTOR_FIRST_EXTERNAL ||
-                                i == PROS_APIC_VECTOR_SYSCALL ||
-                                i > PROS_APIC_VECTOR_LAST_EXTERNAL) ?
-                                PROS_APIC_VECTOR_OWNER_RESERVED : 0u);
+        slot->owner = apic_vector_is_allocatable((uint8_t)i) ? 0u :
+                      PROS_APIC_VECTOR_OWNER_RESERVED;
         slot->handler_registered = 0u;
         slot->route_active = 0u;
     }
@@ -279,7 +285,7 @@ int pros_apic_vector_allocate(struct pros_apic_vector_registry *registry,
     for (uint32_t vector = PROS_APIC_VECTOR_FIRST_EXTERNAL;
          vector <= PROS_APIC_VECTOR_LAST_EXTERNAL; ++vector) {
         struct pros_apic_vector_slot *slot = &registry->slots[vector];
-        if (apic_vector_is_external((uint8_t)vector) && slot->owner == 0u) {
+        if (apic_vector_is_allocatable((uint8_t)vector) && slot->owner == 0u) {
             slot->owner = owner;
             slot->handler_registered = 0u;
             slot->route_active = 0u;
@@ -361,9 +367,10 @@ int pros_apic_build_masked_redirection(uint8_t vector,
     uint64_t entry;
 
     if (!entry_out || active_low > 1u || level_triggered > 1u ||
-        vector < PROS_APIC_VECTOR_FIRST_EXTERNAL ||
-        vector > PROS_APIC_VECTOR_LAST_EXTERNAL ||
-        vector == PROS_APIC_VECTOR_SYSCALL)
+        !apic_vector_is_external(vector) ||
+        vector == PROS_APIC_VECTOR_TIMER ||
+        vector == PROS_APIC_VECTOR_ERROR ||
+        vector == PROS_APIC_VECTOR_SPURIOUS)
         return PROS_APIC_EINVAL;
 
     entry = (uint64_t)vector | PROS_APIC_IOAPIC_REDIR_MASK |
