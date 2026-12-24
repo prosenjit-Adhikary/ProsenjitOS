@@ -36,6 +36,8 @@ struct pros_apic_vector_registry {
 };
 
 #define PROS_APIC_VECTOR_FIRST_EXTERNAL 0x40u
+#define PROS_APIC_VECTOR_LAPIC_TIMER 0x40u
+#define PROS_APIC_VECTOR_KEYBOARD 0x41u
 #define PROS_APIC_VECTOR_LAST_EXTERNAL  0xDFu
 #define PROS_APIC_VECTOR_SYSCALL        0x80u
 #define PROS_APIC_VECTOR_ERROR          0xFEu
