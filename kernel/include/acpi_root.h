@@ -15,6 +15,8 @@
 #define PROS_ACPI_ROOT_HEADER_SIZE 36u
 #define PROS_ACPI_ROOT_MAX_LENGTH (1024u * 1024u)
 #define PROS_ACPI_ROOT_MAX_ENTRIES 4096u
+/* Root header + full root table + candidate header/full mapping budget. */
+#define PROS_ACPI_ROOT_MAX_READER_MAPPINGS (PROS_ACPI_ROOT_MAX_ENTRIES + 3u)
 
 /* The platform supplies a bounded physical-memory reader. It must not return
  * a pointer unless the entire requested physical range is safely accessible.
