@@ -1,3 +1,10 @@
+## 2026-12-24 — CPL3 runtime recheck: avoid pre-IRET UART stall
+
+- First #859 Build/Boot head `537f8f347c62d1a2200fd00c2b30bd9c9076aa27` compiled and passed source invariants, but ISO QEMU did not reach the new runtime marker.
+- Its final QEMU trace showed no page fault or scheduler assertion; the BSP remained in the serial transmit-ready polling path immediately after the extra second-user-thread setup message. The sampled COM1 LSR value was `0x82` with THRE clear while timer IRQs continued.
+- Removed the three nonessential serial writes between second-thread preparation and initial CPL3 IRET. This does not bypass any test; the kernel must still print the required two-user-thread marker from `user_mode_test_complete()` after both progress counters and a real USER-to-USER timer handoff are observed.
+- Exact-head Build/Boot and Security validation are pending on this retry branch.
+
 ## 2026-12-24 — Two-live-CPL3-thread timer preemption acceptance work
 
 - Based on the exact passing #858 source head `07110c98125262e51f2921e3c4b3544bfb71d138`; implementation is isolated in Draft PR #859 and does not alter the #858 branch.
