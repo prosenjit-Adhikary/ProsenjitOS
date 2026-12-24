@@ -799,7 +799,7 @@ int process_selftest(void)
     /*
      * Deterministic lookup-vs-reap admission checks. A lookup reference that
      * wins first prevents the exclusive claim; a claim that wins first makes
-     * both raw and retained registry lookup reject the zombie until unclaimed.
+     * retained registry lookup rejects the zombie until the claim is released.
      */
     struct pros_process *waiter_ref = process_lookup_retain(child.pid);
     struct pros_process *racing_lookup = process_lookup_retain(child.pid);
