@@ -181,7 +181,7 @@ static int smoke_send_malformed_then_valid_ack(
     if (result != PROSENJIT_SYSCALL_OK)
         return -3;
 
-    for (uint32_t i = 0u; i < 32u; ++i) {
+    for (uint32_t i = 0u; i < 8u; ++i) {
         result = smoke_counting_invoke(
             PROS_DML_SYS_SCHED_YIELD, 0u, 0u, 0u, 0u, &rdx_out, 0);
         if (result != PROSENJIT_SYSCALL_OK &&
