@@ -540,3 +540,15 @@ This section supersedes the earlier unchecked deferred-release implementation it
 - No fake key, development private key, caller-controlled root, or implicit “Secure Boot enabled” assumption is introduced by this audit.
 
 **Updated status at `fcc9035fd21e1402abf68820c5eee5a1c2ccd38d`: combined exact-head Build/Boot + Security Architecture PASS; real CPL3 DML parent/child STOP/ACK/wait/reap and global resource-baseline restoration PASS in the QEMU boot job. Production authenticated package trust and the remaining negative-CPL3, multi-session/SMP, supervision and dependency-stack gates remain IN PROGRESS. PR #796 remains Draft/Open and unmerged.**
+
+
+### 2026-12-24 — DML exact-head QEMU failure: verifier preflight feature ordering
+
+- Exact-head Build/Boot run `51591586087` failed at ISO QEMU; Security Architecture run `51591586131` passed.
+- Host DML unit tests, static CPL3 ELF validation, kernel build, filesystem diagnostics and exFAT formatter passed. QEMU reached the embedded DML smoke process through VFS `PROCESS_SPAWN V2`.
+- The DML reap worker observed the outer smoke process as ZOMBIE with exit status `7`; it correctly rejected the session because the required bootstrap-thread-retirement milestone was never reached.
+- Root cause: the CPL3 smoke's first negative native-backend case expected the rejecting executable verifier to return `PROS_DML_EUNTRUSTED`, but the test manifest still had `required_features == 0`. The native backend correctly checks the mandatory session-control feature before invoking the verifier, so it returned `PROS_DML_EFEATURE` and the smoke program exited at case 7. This was a test-fixture ordering bug, not a failed kernel wait/reap operation.
+- [x] Set `PROS_DML_FEATURE_SESSION_CONTROL_V1` before the rejecting-verifier case so execution reaches the verifier.
+- [x] Added an explicit verifier-call counter assertion requiring exactly one verifier invocation and zero CPL3 syscalls for the rejected package.
+- [ ] Exact-head Build/Boot and Security Architecture must be rerun on the fix commits. No pass is claimed for the new head until those runs and the QEMU completion/resource-baseline markers are observed.
+- [ ] Preserve the full native backend transaction acceptance: real CPL3 `IPC_CREATE -> PROCESS_SPAWN V2 -> STOP/ACK -> PROCESS_WAIT -> HANDLE_CLOSE`, child exit, nested resource baseline restoration, parent cleanup and bootstrap thread retirement. Do not relax the missing milestone or merely extend the timeout.
