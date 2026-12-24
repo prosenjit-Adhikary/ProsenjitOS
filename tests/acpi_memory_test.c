@@ -7,121 +7,60 @@
     fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #x); return 1; \
 } } while (0)
 
-static int test_seabios_firmware_tail_candidate(void)
+static int test_reserved_memory_is_never_admitted(void)
 {
     struct pros_acpi_memory_map map = {0};
     struct pros_boot_v1_header header = {0};
-    struct pros_boot_v1_mmap_entry entries[4] = {
+    struct pros_boot_v1_mmap_entry entries[2] = {
         {0x0A2813Cu, 0x5F5B6EC4u, PROSENJIT_BOOT_MEMORY_USABLE, 0u},
-        {0x5FFDF000u, 0x21000u, PROSENJIT_BOOT_MEMORY_RESERVED, 0u},
-        {0xFFFC0000u, 0x40000u, PROSENJIT_BOOT_MEMORY_RESERVED, 0u},
-        {0u, 0u, 0u, 0u}
+        {0x5FFDF000u, 0x21000u, PROSENJIT_BOOT_MEMORY_RESERVED, 0u}
     };
-    struct pros_boot_v1_module_entry module = {0};
     struct pros_boot_v1_view view = {0};
 
     header.self_phys = 0x6000u;
     header.total_size = 128u;
-    header.mmap_count = 3u;
+    header.mmap_count = 2u;
     view.header = &header;
     view.mmap = entries;
 
+    /* Adjacency, large preceding RAM, page alignment, and small size do not
+       establish the provenance of a type-2 range. It must remain denied. */
     CHECK(pros_acpi_memory_map_from_boot_v1(&view, &map) ==
           PROS_ACPI_MEMORY_OK);
     CHECK(map.count == 1u);
-    CHECK(map.firmware_table_tail_valid == 1u);
-    CHECK(map.firmware_table_tail.base == 0x5FFDF000u);
-    CHECK(map.firmware_table_tail.length == 0x21000u);
+    CHECK(pros_acpi_memory_range_allowed(&map, 0x5FFE233Bu, 0x24u) == 0);
+    CHECK(pros_acpi_memory_range_allowed(&map, 0x5FFDF000u, 0x100u) == 0);
 
-    /* The ordinary allowlist still rejects E820 Reserved. Only the separately
-     * derived, tightly bounded candidate can authorize the RSDT page. */
-    CHECK(!pros_acpi_memory_range_allowed(&map, 0x5FFE233Bu, 0x24u));
-    CHECK(pros_acpi_memory_firmware_tail_range_allowed(
-        &map, 0x5FFE233Bu, 0x24u));
-    CHECK(!pros_acpi_memory_firmware_tail_range_allowed(
-        &map, 0xFFFC0000u, 0x100u));
-    CHECK(!pros_acpi_memory_firmware_tail_range_allowed(
-        &map, 0x5FFFFF80u, 0x100u));
-    CHECK(!pros_acpi_memory_firmware_tail_range_allowed(
-        &map, 0x5FFDEFFFu, 1u));
-
-    /* A reserved hole that is not contiguous with the highest usable extent
-     * cannot become a firmware-table candidate. */
+    /* Vary geometry adversarially: none of these reserved ranges becomes RAM. */
     entries[1].base += PROSENJIT_PAGE_SIZE;
     CHECK(pros_acpi_memory_map_from_boot_v1(&view, &map) ==
           PROS_ACPI_MEMORY_OK);
-    CHECK(map.firmware_table_tail_valid == 0u);
-    entries[1].base -= PROSENJIT_PAGE_SIZE;
+    CHECK(pros_acpi_memory_range_allowed(&map, entries[1].base, 0x100u) == 0);
 
-    /* The reserved tail must remain small and page-granular. */
-    entries[1].length = PROS_ACPI_MEMORY_FIRMWARE_TAIL_MAX_BYTES +
-                        PROSENJIT_PAGE_SIZE;
+    entries[1].base = 0x5FFDF000u;
+    entries[1].length = 0x1000u;
     CHECK(pros_acpi_memory_map_from_boot_v1(&view, &map) ==
           PROS_ACPI_MEMORY_OK);
-    CHECK(map.firmware_table_tail_valid == 0u);
+    CHECK(pros_acpi_memory_range_allowed(&map, entries[1].base, 0x100u) == 0);
+
+    entries[1].length = PROSENJIT_PAGE_SIZE + 1u;
+    CHECK(pros_acpi_memory_map_from_boot_v1(&view, &map) ==
+          PROS_ACPI_MEMORY_OK);
+    CHECK(pros_acpi_memory_range_allowed(&map, entries[1].base, 0x100u) == 0);
+
+    /* Even a fully aligned reserved range directly after large usable RAM
+       cannot be admitted without an explicit trusted producer designation. */
+    entries[1].base = entries[0].base + entries[0].length;
     entries[1].length = 0x21000u;
-
-    entries[1].length = 0x21001u;
     CHECK(pros_acpi_memory_map_from_boot_v1(&view, &map) ==
           PROS_ACPI_MEMORY_OK);
-    CHECK(map.firmware_table_tail_valid == 0u);
-    entries[1].length = 0x21000u;
-
-    /* A small preceding usable descriptor cannot donate a large apparent tail. */
-    entries[0].base = 0x5DFDF000u;
-    entries[0].length = 0x02000000u;
-    CHECK(pros_acpi_memory_map_from_boot_v1(&view, &map) ==
-          PROS_ACPI_MEMORY_OK);
-    CHECK(map.firmware_table_tail_valid == 0u);
-    entries[0].base = 0x0A2813Cu;
-    entries[0].length = 0x5F5B6EC4u;
-
-    /* Any overlap with the v1 handoff allocation, module or framebuffer
-     * disables the exception even when the E820 geometry otherwise matches. */
-    header.self_phys = 0x5FFDF000u + 0x1000u;
-    header.total_size = 0x1000u;
-    CHECK(pros_acpi_memory_map_from_boot_v1(&view, &map) ==
-          PROS_ACPI_MEMORY_OK);
-    CHECK(map.firmware_table_tail_valid == 0u);
-    header.self_phys = 0x6000u;
-    header.total_size = 128u;
-
-    header.modules_count = 1u;
-    module.start = 0x5FFDF000u + 0x2000u;
-    module.length = 0x1000u;
-    view.modules = &module;
-    CHECK(pros_acpi_memory_map_from_boot_v1(&view, &map) ==
-          PROS_ACPI_MEMORY_OK);
-    CHECK(map.firmware_table_tail_valid == 0u);
-    header.modules_count = 0u;
-    view.modules = 0;
-
-    header.framebuffer_phys = 0x5FFDF000u + 0x3000u;
-    header.framebuffer_size = 0x1000u;
-    CHECK(pros_acpi_memory_map_from_boot_v1(&view, &map) ==
-          PROS_ACPI_MEMORY_OK);
-    CHECK(map.firmware_table_tail_valid == 0u);
-    header.framebuffer_phys = 0u;
-    header.framebuffer_size = 0u;
-
-    /* A later usable extent supersedes the previous high-water mark. */
-    entries[2] = (struct pros_boot_v1_mmap_entry) {
-        0x70000000u, 0x100000u, PROSENJIT_BOOT_MEMORY_USABLE, 0u
-    };
-    entries[3] = (struct pros_boot_v1_mmap_entry) {
-        0xFFFC0000u, 0x40000u, PROSENJIT_BOOT_MEMORY_RESERVED, 0u
-    };
-    header.mmap_count = 4u;
-    CHECK(pros_acpi_memory_map_from_boot_v1(&view, &map) ==
-          PROS_ACPI_MEMORY_OK);
-    CHECK(map.firmware_table_tail_valid == 0u);
-
+    CHECK(pros_acpi_memory_range_allowed(&map, entries[1].base, 0x100u) == 0);
     return 0;
 }
 
 int main(void)
 {
-    CHECK(test_seabios_firmware_tail_candidate() == 0);
+    CHECK(test_reserved_memory_is_never_admitted() == 0);
 
     /* The public admission helper must enforce the borrowed module-array
      * bounds itself, not rely only on the kernel snapshot caller. */
