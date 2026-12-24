@@ -1,3 +1,9 @@
+## 2026-12-24 — Process selftest failure diagnostic
+
+- The first exact-head CI attempt on the retained-process-lookup follow-up compiled successfully but its ISO QEMU run stopped at `process_selftest()` before later VFS milestones.
+- Added a serial return-code diagnostic at the kernel call site so the next exact-head QEMU log identifies the failing lifecycle assertion. This diagnostic does not relax or bypass any check.
+- A new PR-opened exact-head CI run is required; the previous failing run applies to its original source SHA only.
+
 ## 2026-12-24 — Process reap lookup lifetime and state-lock follow-up
 
 - Based on the exact #849 head `6d169b9ee95de3cca465596f34a907fa3ecdec17`, removed the public borrowed `process_lookup()` API. The remaining lookup path returns an explicit retained process reference; syscall target lookup already used this retained form.
