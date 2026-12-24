@@ -110,6 +110,10 @@ collect_e820:
     jz .fail
     test eax, 6
     jnz .fail
+    ; Bit 3 is the defined AddressRangeErrorLog attribute. Bits 31:4
+    ; are reserved and must be zero for a valid 24-byte descriptor.
+    test eax, 0xFFFFFFF0
+    jnz .fail
     jmp .record_valid
 .legacy20:
     mov dword [di + 20], 1
