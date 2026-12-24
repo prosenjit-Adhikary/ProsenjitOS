@@ -32,6 +32,17 @@ static void ipc_owned_slot_unlock(uint64_t irq_flags)
         __asm__ volatile ("sti" ::: "memory");
 }
 
+uint32_t ipc_owned_channel_slots_in_use(void)
+{
+    uint64_t irq_flags = ipc_owned_slot_lock();
+    uint32_t count = 0u;
+    for (uint32_t i = 0u; i < PROS_IPC_OWNED_CHANNEL_SLOTS; ++i)
+        if (ipc_owned_channel_slots[i].used == 1u)
+            ++count;
+    ipc_owned_slot_unlock(irq_flags);
+    return count;
+}
+
 static void ipc_owned_slot_release(struct pros_ipc_owned_channel_slot *slot)
 {
     if (!slot)
