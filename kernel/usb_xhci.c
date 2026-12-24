@@ -4319,12 +4319,17 @@ static int xhci_bootstrap_capability_selftest(void)
         PROS_USB_XHCI_EBOUNDS)
         return -2;
 
-    /* CAPLENGTH moves the operational page-size read beyond the mapping. */
+    /*
+     * CAPLENGTH is an 8-bit byte offset. Its largest aligned value (0xFC)
+     * keeps the fixed operational page-size read inside the first 4 KiB.
+     */
     registers[4] = (0x0100u << 16) | (1u << 0) | (1u << 2);
-    registers[0] = (0x0100u << 16) | 0xFF8u;
+    registers[0] = (0x0100u << 16) | 0xFCu;
+    registers[0x104u / 4u] = 1u;
     if (xhci_parse_bootstrap_capabilities(registers, 0x1000u,
-                                          &capabilities) !=
-        PROS_USB_XHCI_EBOUNDS)
+                                          &capabilities) != PROS_USB_XHCI_OK ||
+        capabilities.operational_offset != 0xFCu ||
+        capabilities.capability_length != 0xFCu)
         return -3;
 
     /* The parser must reject an invalid window size and a null output. */
