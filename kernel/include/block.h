@@ -42,6 +42,11 @@ int block_device_registry_selftest(void);
 
 int block_device_init(struct pros_block_device *, uint32_t, uint64_t,
                       pros_block_read_fn, pros_block_write_fn, void *);
+/*
+ * The generic block API accepts any non-zero logical sector size. For count
+ * sectors, callbacks read/write count * sector_size bytes; callers must size
+ * buffers accordingly. Subsystems may impose a narrower geometry contract.
+ */
 int block_device_read(struct pros_block_device *, uint64_t, uint32_t, void *);
 int block_device_write(struct pros_block_device *, uint64_t, uint32_t, const void *);
 int block_device_set_flush(struct pros_block_device *, pros_block_flush_fn);

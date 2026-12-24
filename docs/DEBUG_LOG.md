@@ -2257,3 +2257,41 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Rebuilt this feature branch on corrected PR #690 head `aa9120d32ffec713619f7673e658c5a453163c90`, retaining the CPU feature implementation and CI coverage while preserving the #689 native-BIOS and ProsenjitFS diagnostic selection rules.
 - Refreshed the APIC design documentation against the synchronized #689 candidate; no privileged MSR access or APIC hardware operation is introduced by this feature slice.
 - Exact-head Build/Boot and Security Architecture must be rerun after this synchronization; earlier run IDs are historical evidence only.
+
+
+
+## GPT mirrored-metadata validation — clean current-main port (2026-12-24)
+
+- Created clean branch `fix/gpt-mirror-validation-current-main-20261224` from current `main` `e4037b9aa4d0e5100256e7f3222ed590411c4d27`.
+- Ported only the partition-parser work from historical Draft PRs #810 and #811. Their earlier candidate-base `kernel/partition.c` at #808 was byte-identical to current main, so the parser changes were isolated from the unrelated APIC/SMP ancestry. Original #808/#810/#811 branches remain untouched.
+- `kernel/include/partition.h`: added `PROS_PARTITION_MAX_GPT_ENTRIES=256` to bound parser work.
+- `kernel/partition.c`: scan the complete bounded GPT entry array and reject capacity truncation instead of silently returning a partial set; require the backup GPT header to point back to the primary and match revision, header geometry, usable range, disk GUID and entry geometry; verify backup header/entry-array CRCs; validate backup-array placement; compare primary/backup entry arrays byte-for-byte.
+- Expanded the in-file `partition_selftest()` fixture to cover excess GPT entries, primary/backup CRC failures, backup I/O failures, inconsistent reciprocal pointers/geometry, backup-array placement, differing entry arrays, and transactional output clearing.
+- Historical source PR #810/#811 runs passed on their old stacked head, but they do not validate this clean current-main branch. Fresh Build/Boot and Security Architecture workflows are required before this port can be considered complete. Preserve existing ATA -> MBR -> ProsenjitFS persistence and native BIOS runtime gates.
+
+
+### Review and exact-head validation update (2026-12-24)
+
+- Maintainer code review completed for the parser changes at `8ab1bbc913e4fd930dbf4e1833af24a251f05f5a`. No blocking correctness issue was found in the reviewed diff.
+- Review checked the 512-byte sector precondition against the fixed-size sector buffers; bounded entry-count/entry-size arithmetic; primary/backup header reciprocity and CRCs; backup-array bounds/CRC and byte-for-byte comparison; complete-entry scanning with capacity failure; and clearing of all caller output on failure.
+- Exact-head Build/Boot run `51578012209` and Security Architecture run `51578012396` completed **success** for `8ab1bbc913e4fd930dbf4e1833af24a251f05f5a`.
+- Build/Boot log markers confirm `partition discovery self-test passed`, ProsenjitFS format/mount/allocation/journal/recovery passed, and native `ATA PIO -> MBR -> ProsenjitFS persistent mount test passed`. ISO QEMU and Native BIOS QEMU both reached their required boot milestones.
+- The workflow intentionally skipped unrelated DML, Security Control Center, timer IRQ, and path-policy unit suites because this change only touches partition parsing, its public header, and documentation. Those skipped suites are not claimed as passes.
+- Scope limitations remain explicit: GPT tables above 256 entries are rejected; one-copy/degraded GPT recovery is not supported; this CI run is virtualized QEMU coverage, not a physical-disk qualification.
+- This validation note records the reviewed code head. The subsequent log-only commit will receive a fresh exact-head workflow run before the PR is marked ready.
+
+## 2026-12-24 — GPT logical-sector contract and entry-buffer bounds (PR #873)
+
+- Audited the generic block API: devices may advertise any non-zero logical sector size; read/write callbacks transfer `count * sector_size` bytes. USB MSC supports 512–4096-byte sectors with a bounded dynamic staging buffer; ATA PIO is fixed at 512 bytes; crash-record attachment rejects non-512 devices; native partition self-tests use the ATA 512-byte device.
+- GPT/MBR parsing uses fixed 512-byte sector buffers and therefore explicitly supports only 512-byte logical sectors. The parser rejects 4Kn before any block read. Regression tests verify probe/MBR/GPT rejection, no read callback invocation, and unchanged output parameters for a 4096-byte device.
+- Found and fixed a separate GPT entry boundary issue: a 1016-byte entry beginning at byte offset 504 spans three 512-byte sectors. The previous two-sector read and 1024-byte scratch buffer were insufficient. GPT entry sizes up to 1024 bytes remain supported. The parser now computes the exact sector count with 64-bit span arithmetic, bounds it by a three-sector (1536-byte) scratch buffer and LBA range, and reads all three sectors.
+- Added arithmetic regression cases for one-, two-, and three-sector entries, including the 1024-byte maximum at offset 511, and an end-to-end mirrored GPT fixture with a non-empty 1016-byte entry at offset 504. Primary/backup CRC, reciprocal-header, equality and fail-closed checks remain enabled.
+- The 4Kn contract remains fail-closed: partition parsing is 512-byte-only and rejects 4096-byte logical sectors before I/O. Exact-head final implementation validation: Build/Boot run 51595639388 and Security Architecture run 51595639576 both passed on head `4b3945631ebb47e8bc3923dd74e3f08f9b07f73c`.
+
+### PR #873 exact-head verification — 2026-12-24
+
+- Final exact source head `ebc9b1b9d224e28ae4c3f9b88ce60e800b8f1d92`: Build/Boot run `51596281745` and Security Architecture run `51596281812` both completed **success**.
+- Partition discovery self-test passed, including 4Kn rejection before any read callback, unchanged output parameters, exact 1/2/3-sector span arithmetic, entry-size-above-1024 rejection, and the mirrored GPT fixture with a 1016-byte entry starting at offset 504.
+- ISO QEMU and Native BIOS QEMU reached the required boot milestones. ProsenjitFS format/mount/allocation/journal/recovery and ATA PIO -> MBR -> ProsenjitFS persistent mount passed.
+- Changed-path policy skipped unrelated DML, Security Control Center, timer IRQ and path-mapping suites; these are not claimed as passes.
+- The only observed compiler warning is the pre-existing NASM `implicit DEFAULT ABS is deprecated` warning in `boot/entry.asm:154`, outside this PR's changed files.
