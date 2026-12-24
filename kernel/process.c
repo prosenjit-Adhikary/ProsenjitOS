@@ -58,7 +58,8 @@ int process_manager_init(void) {
 
 static struct pros_process * process_lookup_impl(uint64_t pid) {
     for (struct pros_process *p = process_list; p; p = p->next)
-        if (p->pid == pid && p->state != PROS_PROCESS_DEAD)
+        if (p->pid == pid && p->state != PROS_PROCESS_DEAD &&
+            !__atomic_load_n(&p->reaping, __ATOMIC_ACQUIRE))
             return p;
     return 0;
 }
@@ -75,6 +76,41 @@ struct pros_process *process_lookup_retain(uint64_t pid) {
         process = 0;
     pros_ticket_lock_release(&process_registry_lock, irq_flags);
     return process;
+}
+
+/*
+ * Claim exclusive process reaping while the registry lock still serializes
+ * every retained lookup. The registry and this wait operation must be the
+ * only references at claim time. A lookup that wins first raises refcount
+ * and makes the claim fail; a claim that wins first closes future lookups.
+ */
+static int process_reap_claim(struct pros_process *parent,
+                              struct pros_process *child) {
+    if (!parent || !child) return -1;
+    uint64_t irq_flags = pros_ticket_lock_acquire(&process_registry_lock);
+    struct pros_process *it = process_list;
+    while (it && it != child) it = it->next;
+    int rc = -1;
+    if (it == child && child->parent == parent &&
+        child->state == PROS_PROCESS_ZOMBIE &&
+        !__atomic_load_n(&child->reaping, __ATOMIC_ACQUIRE) &&
+        __atomic_load_n(&child->object.refcount, __ATOMIC_ACQUIRE) == 2u) {
+        __atomic_store_n(&child->reaping, 1u, __ATOMIC_RELEASE);
+        rc = 0;
+    }
+    pros_ticket_lock_release(&process_registry_lock, irq_flags);
+    return rc;
+}
+
+/* Release a claim after a retryable failure; partial cleanup is idempotent. */
+static void process_reap_unclaim(struct pros_process *child) {
+    if (!child) return;
+    uint64_t irq_flags = pros_ticket_lock_acquire(&process_registry_lock);
+    struct pros_process *it = process_list;
+    while (it && it != child) it = it->next;
+    if (it == child)
+        __atomic_store_n(&child->reaping, 0u, __ATOMIC_RELEASE);
+    pros_ticket_lock_release(&process_registry_lock, irq_flags);
 }
 
 
@@ -236,6 +272,7 @@ int process_init(struct pros_process *process,
     process->fs_identity_reserved[1] = 0u;
     process->fs_identity_reserved[2] = 0u;
     process->state = PROS_PROCESS_NEW;
+    __atomic_store_n(&process->reaping, 0u, __ATOMIC_RELEASE);
     process->exit_code = 0;
     __atomic_store_n(&process->quarantined, 0u, __ATOMIC_RELEASE);
     process->quarantine_previous_state = 0;
@@ -345,12 +382,12 @@ static int process_wait_impl(struct pros_process *parent, uint64_t pid, int32_t 
         (void)object_release(&child->object);
         return -1;
     }
-    if (child->state != PROS_PROCESS_ZOMBIE) {
+    if (process_reap_claim(parent, child) != 0) {
         (void)object_release(&child->object);
-        return -2;
+        return -3;
     }
-    if (__atomic_load_n(&child->object.refcount, __ATOMIC_ACQUIRE) != 2u ||
-        !thread_process_reapable(child)) {
+    if (!thread_process_reapable(child)) {
+        process_reap_unclaim(child);
         (void)object_release(&child->object);
         return -3;
     }
@@ -369,10 +406,12 @@ static int process_wait_impl(struct pros_process *parent, uint64_t pid, int32_t 
      * idempotent for a process with no remaining registered threads.
      */
     if (thread_reap_process(child) != 0) {
+        process_reap_unclaim(child);
         (void)object_release(&child->object);
         return -4;
     }
     if (process_release_resources(child) != 0) {
+        process_reap_unclaim(child);
         (void)object_release(&child->object);
         return -5;
     }
@@ -381,11 +420,13 @@ static int process_wait_impl(struct pros_process *parent, uint64_t pid, int32_t 
     /* Drop the temporary wait reference; unregister consumes the registry ref. */
     if (object_release(&child->object) != 0) {
         child->state = PROS_PROCESS_ZOMBIE;
+        process_reap_unclaim(child);
         return -5;
     }
     if (process_unregister(child) != 0) {
         /* Keep a fully reaped process visible if final unlinking fails. */
         child->state = PROS_PROCESS_ZOMBIE;
+        process_reap_unclaim(child);
         return -5;
     }
     *exit_code = child_exit_code;
