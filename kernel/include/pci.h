@@ -137,6 +137,15 @@ int pci_enable_io_space(const struct pros_pci_device *device);
 int pci_map_mmio_bar_resource(const struct pros_pci_device *device,
                               const struct pros_pci_bar *bar,
                               struct pros_pci_mmio_bar *mapped);
+/*
+ * Map exactly the first xHCI BAR0 bootstrap page using a read-only BAR
+ * assignment snapshot. Requires bus mastering already disabled. This does
+ * not establish the complete BAR extent and must not be used for runtime I/O.
+ */
+int pci_map_mmio_bar_bootstrap_page(
+    const struct pros_pci_device *device,
+    const struct pros_pci_bar_assignment *assignment,
+    struct pros_pci_mmio_bar *mapped);
 /* Compatibility helper: size once, then map the resulting BAR snapshot. */
 int pci_map_mmio_bar(const struct pros_pci_device *device, uint8_t bar_index,
                      struct pros_pci_mmio_bar *mapped);
