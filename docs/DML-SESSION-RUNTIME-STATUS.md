@@ -644,3 +644,17 @@ This section supersedes the earlier unchecked deferred-release implementation it
 - **Next:** re-run exact-head Build/Boot and Security Architecture after the revert; then investigate the CPL3 scheduling/IPC interaction in an isolated fixture before attempting timeout coverage again.
 
 **Status at source head `4f9f838f985d7261826d96d0bf0426be660660b6`: timeout experiment reverted; exact-head workflows pending. Phase 3 remains IN PROGRESS / NOT COMPLETE.**
+
+
+### 2026-12-25 — real CPL3 bounded STOP-timeout / termination / cleanup-retry PASS
+
+- [x] Added a sequential isolated timeout scenario after the existing two-session concurrent isolation test. The third CPL3 child receives STOP but withholds ACK and blocks on a second IPC receive, remaining alive but non-runnable while the parent exhausts the bounded native STOP receive/poll budget (32 cooperative yields).
+- [x] First stop returns `PROS_DML_EBACKEND`, marks the session FAILED, and retains the native owner slot. The supervisor terminates the still-owned child through the CPL3 `PROCESS_TERMINATE` syscall. The next stop detects/reaps the child and returns `PROS_DML_ECHILD_EXITED` while retaining the retryable slot; the final stop retry releases the slot and reaches STOPPED.
+- [x] The test verifies the complete event sequence and active-session/backend counts. The first group runtime slot is reused, so its monotonic event sequence continues at 9–16 after the prior eight events; the test now asserts that correctly.
+- [x] Exact source/test head `f84aa9a775395f2f4599c9b2be4daeb82259a4e2`: Build/Boot run [51647201940](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51647201940) **PASS**; Security Architecture run [51647201978](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51647201978) **PASS**.
+- [x] Inspected exact Build/Boot job steps and serial logs. Kernel build, ProsenjitFS diagnostics, exFAT formatter, ISO QEMU and Native BIOS QEMU all passed. Both QEMU logs contain `DML CPL3 session runtime completed with exit status zero`, `DML concurrent session isolation and independent STOP/ACK passed`, and `DML nested process/handle/IPC resource baseline restored`. The completion marker is emitted only after the timeout/reap/cleanup assertions and the full session test return successfully.
+- [x] The QEMU harness reports exit status 124 after its expected observation window; this is the configured timeout behavior, not a failed boot. Required milestones were present and the Build/Boot workflow completed successfully.
+- **Still open:** a CPU exception/page-fault-injected CPL3 child crash before ACK. Current exception dispatch halts on unhandled user CPU exceptions; process-local fault termination must be implemented and tested before claiming this gate.
+- **Still open:** authenticated production package trust provisioning, active-session crash monitoring/restart, suspend/resume fail-closed behavior, kernel-enforced cross-session capability policy, SMP process/thread/IPC lifetime safety, and dependency integration #781 → #783 → #796. PR #796 remains Draft/Open/unmerged.
+
+**Status at exact source/test head `f84aa9a775395f2f4599c9b2be4daeb82259a4e2`: Build/Boot + Security Architecture PASS; malformed-ACK retry, child-exit-before-valid-ACK detection/reap/cleanup-retry, concurrent-session isolation, and real CPL3 STOP-timeout/forced-termination/reap/cleanup-retry all pass in ISO QEMU and Native BIOS QEMU. Phase 3 remains IN PROGRESS / NOT COMPLETE.**
