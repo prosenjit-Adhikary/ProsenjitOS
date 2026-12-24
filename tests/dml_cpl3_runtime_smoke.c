@@ -216,8 +216,6 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
         return 5;
     if (control_receive_handle != 0u) {
         struct pros_dml_session_control_state forged_state = {0};
-        struct pros_dml_session_control_state control_state = {0};
-        int control_rc;
         /*
          * A forged generation/slot must be rejected by the kernel without
          * running shutdown or consuming the child's real control endpoint.
