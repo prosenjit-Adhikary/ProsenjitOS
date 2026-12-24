@@ -31,6 +31,18 @@ int main(void){
  io.address=0xFEC00000u;
  req(pros_acpi_ioapic_read_version(&io,NULL,&v)==PROS_ACPI_IOAPIC_EINVAL,"null ops");
  req(pros_acpi_ioapic_read_version(&io,&o,NULL)==PROS_ACPI_IOAPIC_EINVAL,"null output");
+ {
+  struct pros_acpi_ioapic_mmio_ops unlocked=o;
+  memset(&m,0,sizeof(m));m.reserved=1;unlocked.context=&m;
+  unlocked.lock=NULL;
+  req(pros_acpi_ioapic_read_version(&io,&unlocked,&v)==
+      PROS_ACPI_IOAPIC_EINVAL&&m.map_calls==0u,
+      "IOAPIC version read accepted missing transaction lock");
+  unlocked=o;unlocked.context=&m;unlocked.unlock=NULL;
+  req(pros_acpi_ioapic_read_version(&io,&unlocked,&v)==
+      PROS_ACPI_IOAPIC_EINVAL&&m.map_calls==0u,
+      "IOAPIC version read accepted missing unlock callback");
+ }
 
  {
   struct pros_acpi_lapic_metadata meta;
