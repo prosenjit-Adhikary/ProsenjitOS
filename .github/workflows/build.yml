@@ -352,6 +352,10 @@ jobs:
 
           echo "===== QEMU boot-stage debugcon ====="
           if [[ -f build/qemu-debugcon.log ]]; then
+            echo "QEMU debugcon byte count:"
+            wc -c build/qemu-debugcon.log
+            echo "QEMU debugcon bytes (hex):"
+            od -An -tx1 -v build/qemu-debugcon.log
             xxd -g 1 build/qemu-debugcon.log || cat build/qemu-debugcon.log
           else
             echo "::error::QEMU boot-stage debugcon log missing"
