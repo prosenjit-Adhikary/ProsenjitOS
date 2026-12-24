@@ -58,17 +58,44 @@ line_of() {
 }
 
 physical_init="$(line_of 'memory_init_status = physical_memory_init_from_boot_v1(')"
+snapshot="$(line_of 'acpi_snapshot_boot_view(&boot_v1_view)')"
 paging_init="$(line_of 'if (paging_init() != 0) {')"
 paging_selftest="$(line_of 'if (paging_selftest() != 0) {')"
-acpi_discover="$(line_of 'acpi_discover_boot_topology(&boot_v1_view);')"
+acpi_discover="$(line_of 'acpi_discover_boot_topology(&boot_acpi_snapshot_view);')"
 heap_init="$(line_of 'if (heap_init() != 0) {')"
 
-(( physical_init < paging_init &&
+(( physical_init < snapshot &&
+   snapshot < paging_init &&
    paging_init < paging_selftest &&
    paging_selftest < acpi_discover &&
    acpi_discover < heap_init )) || {
-    echo "ACPI firmware mapping must run after PMM + paging_init/selftest and before heap use" >&2
+    echo "ACPI metadata must be snapshotted before paging, then discovery must use final paging root before heap use" >&2
     exit 1
 }
 
-echo "ProsenjitOS: ACPI discovery executes after final paging root initialization"
+grep -Fq 'boot_acpi_snapshot_mmap[PROSENJIT_BOOT_V1_MAX_MMAP_ENTRIES]' "$KERNEL" || {
+    echo "bounded kernel-owned ACPI mmap snapshot is missing" >&2
+    exit 1
+}
+grep -Fq 'boot_acpi_snapshot_modules[PROSENJIT_BOOT_V1_MAX_MODULES]' "$KERNEL" || {
+    echo "bounded kernel-owned ACPI module snapshot is missing" >&2
+    exit 1
+}
+grep -Fq 'boot_acpi_snapshot_header = *source->header;' "$KERNEL" || {
+    echo "ACPI header snapshot copy is missing" >&2
+    exit 1
+}
+grep -Fq 'boot_acpi_snapshot_mmap[i] = source->mmap[i];' "$KERNEL" || {
+    echo "ACPI mmap snapshot copy is missing" >&2
+    exit 1
+}
+grep -Fq 'boot_acpi_snapshot_modules[i] = source->modules[i];' "$KERNEL" || {
+    echo "ACPI module snapshot copy is missing" >&2
+    exit 1
+}
+if grep -Fq 'acpi_discover_boot_topology(&boot_v1_view);' "$KERNEL"; then
+    echo "late ACPI discovery must never dereference the original Boot v1 handoff view" >&2
+    exit 1
+fi
+
+echo "ProsenjitOS: ACPI handoff metadata snapshot and post-paging discovery order passed"
