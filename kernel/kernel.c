@@ -3822,6 +3822,22 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     int32_t waited_exit = 0;
+    /*
+     * Model the in-progress REAPING claim and prove both raw and retained
+     * lookups fail closed while the registry entry is claimed. The fixture
+     * runs before AP scheduling is enabled; production claim publication and
+     * lookup exclusion are serialized by process_registry_lock.
+     */
+    child_process.reap_claimed = 1u;
+    struct pros_process *claimed_lookup =
+        process_lookup_retain(child_process.pid);
+    if (process_lookup(child_process.pid) != 0 ||
+        claimed_lookup != 0 ||
+        child_process.object.refcount != 1u) {
+        serial_write("ProsenjitOS: ERROR reaping process remained discoverable\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    child_process.reap_claimed = 0u;
     if (process_wait(&init_process, child_process.pid, &waited_exit) != 0 ||
         waited_exit != 42 ||
         process_lookup(child_process.pid) != 0) {
