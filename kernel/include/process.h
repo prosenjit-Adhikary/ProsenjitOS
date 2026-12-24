@@ -56,6 +56,13 @@ int process_init(struct pros_process *process,
 int process_manager_init(void);
 /* Caller releases the retained object after use. */
 struct pros_process *process_lookup_retain(uint64_t pid);
+/*
+ * Reserve a registered BSP-owned process while a new process thread is being
+ * published. The returned pin must be released after thread-registry publish
+ * or on every failure path; it prevents final unregister during attachment.
+ */
+int process_thread_attach_retain(struct pros_process *process);
+void process_thread_attach_release(struct pros_process *process);
 int process_register(struct pros_process *process);
 int process_unregister(struct pros_process *process);
 int process_exit(struct pros_process *process, int32_t exit_code);
