@@ -887,9 +887,9 @@ for invariant in \
 done
 
 
-# The calibrated diagnostic vector must hand off to the pre-registered fixed
-# scheduler vector. The PIT source is masked and verified before LAPIC unmask;
-# rollback stops the LAPIC source before restoring PIT IRQ0.
+# The calibrated fixed LAPIC timer vector must hand off from diagnostic
+# delivery to the scheduler clock without moving the PIT source. The PIT is
+# masked and verified before LAPIC unmask; rollback stops LAPIC before restore.
 SCHEDULER_HANDOFF="$(sed -n '/^static int apic_activate_lapic_scheduler_clock(/,/^static void apic_test_lapic_timer/p' "$KERNEL_C")"
 for invariant in \
     'const uint8_t vector = PROS_APIC_VECTOR_TIMER;' \
