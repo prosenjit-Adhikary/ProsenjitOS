@@ -303,12 +303,28 @@ int process_init(struct pros_process *process,
     return 0;
 }
 
+static int process_storage_is_registered(const struct pros_process *process) {
+    if (!process) return 0;
+    uint64_t irq_flags = pros_ticket_lock_acquire(&process_registry_lock);
+    int registered = 0;
+    for (struct pros_process *it = process_list; it; it = it->next) {
+        if (it == process) {
+            registered = 1;
+            break;
+        }
+    }
+    pros_ticket_lock_release(&process_registry_lock, irq_flags);
+    return registered;
+}
+
 int process_create(struct pros_process *parent,
                    struct pros_process *child,
                    uint64_t pid,
                    uint32_t security_level) {
     if (!child || pid == 0) return -1;
     if (parent && !process_is_active(parent)) return -1;
+    /* Never reinitialize caller storage that is already registry-owned. */
+    if (process_storage_is_registered(child)) return -1;
     /* process_register() performs the authoritative duplicate-PID check. */
     if (process_init(child, pid, security_level) != 0) return -1;
 
@@ -664,7 +680,6 @@ int process_selftest(void)
 {
     struct pros_process parent;
     struct pros_process child;
-    struct pros_process duplicate_child;
     struct pros_process *saved_current = process_current();
     struct pros_process *registered_init = saved_current;
     int32_t exit_code = 0;
@@ -760,10 +775,11 @@ int process_selftest(void)
         return -31;
     if (child.parent != &parent || child.parent_pid != parent.pid)
         return -5;
-    /* Duplicate-PID rejection must use fresh storage. Reinitializing the
-     * already registered child would overwrite its live address-space root. */
-    if (process_create(&parent, &duplicate_child, 1002u,
-                       PROS_SECURITY_LIMITED) == 0)
+    /* Reusing registered storage must be rejected before process_init() can
+     * overwrite the live address-space root or handle table. */
+    uint64_t child_root_before_duplicate = child.address_space.root;
+    if (process_create(&parent, &child, 1002u, PROS_SECURITY_LIMITED) == 0 ||
+        child.address_space.root != child_root_before_duplicate)
         return -6;
 
     /* Current-process publication must follow a successful CR3 transition. */
