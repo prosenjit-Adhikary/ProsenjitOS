@@ -13,6 +13,7 @@ static struct pros_dml_runtime smoke_runtime;
 static struct pros_dml_native_backend native_backend;
 static struct pros_dml_manager native_manager;
 static struct pros_dml_runtime native_runtime;
+static uint32_t smoke_native_syscall_count;
 
 static int smoke_start(const struct pros_dml_manifest *manifest,
                        uint64_t *handle, void *context)
@@ -49,6 +50,38 @@ static int smoke_shutdown(void *context)
 {
     (void)context;
     return 0;
+}
+
+static int smoke_deny_executable(
+    const char *absolute_path, const struct pros_dml_manifest *manifest,
+    void *context)
+{
+    (void)absolute_path;
+    (void)manifest;
+    (void)context;
+    return 0;
+}
+
+/* Count every real CPL3 syscall issued by the native adapter. */
+static uint64_t smoke_counting_invoke(
+    uint64_t number, uint64_t arg1, uint64_t arg2,
+    uint64_t arg3, uint64_t arg4, uint64_t *rdx_out, void *context)
+{
+    register uint64_t rax __asm__("rax") = number;
+    register uint64_t rdi __asm__("rdi") = arg1;
+    register uint64_t rsi __asm__("rsi") = arg2;
+    register uint64_t rdx __asm__("rdx") = arg3;
+    register uint64_t rcx __asm__("rcx") = arg4;
+    (void)context;
+    if (smoke_native_syscall_count != UINT32_MAX)
+        ++smoke_native_syscall_count;
+    __asm__ volatile ("int $0x80"
+                      : "+a"(rax), "+d"(rdx), "+c"(rcx)
+                      : "D"(rdi), "S"(rsi)
+                      : "r8", "r9", "r10", "r11", "memory", "cc");
+    if (rdx_out)
+        *rdx_out = rdx;
+    return rax;
 }
 
 /*
@@ -125,8 +158,19 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
          control_receive_handle == control_send_handle))
         return 5;
     if (control_receive_handle != 0u) {
+        struct pros_dml_session_control_state forged_state = {0};
         struct pros_dml_session_control_state control_state = {0};
         int control_rc;
+        /*
+         * A forged generation/slot must be rejected by the kernel without
+         * running shutdown or consuming the child's real control endpoint.
+         */
+        if (pros_dml_session_control_poll(
+                ~(uint64_t)0u, control_send_handle, &forged_state,
+                smoke_shutdown, 0) != -2 ||
+            forged_state.shutdown_complete != 0u ||
+            forged_state.ack_sent != 0u)
+            return 39;
         do {
             control_rc = pros_dml_session_control_poll(
                 control_receive_handle, control_send_handle,
@@ -144,14 +188,37 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
      * performs STOP/ACK, waits for the child to exit, and closes both parent
      * endpoint capabilities. The child path above services the real request.
      */
-    manifest.required_features = PROS_DML_FEATURE_SESSION_CONTROL_V1;
-    if (pros_dml_native_backend_init(
-            &native_backend, "/system/desktops", 0u,
-            smoke_verify_executable, 0, 0, 0) != PROS_DML_OK)
-        return 7;
     {
         struct pros_dml_runtime_ops native_ops =
             pros_dml_native_backend_runtime_ops();
+        uint64_t rejected_handle = 0u;
+
+        /* A rejecting package preflight must fail before any kernel syscall. */
+        smoke_native_syscall_count = 0u;
+        if (pros_dml_native_backend_init(
+                &native_backend, "/system/desktops", 0u,
+                smoke_deny_executable, 0, smoke_counting_invoke, 0) !=
+                PROS_DML_OK ||
+            native_ops.start(&manifest, &rejected_handle,
+                             &native_backend) != PROS_DML_EUNTRUSTED ||
+            rejected_handle != 0u || smoke_native_syscall_count != 0u ||
+            pros_dml_native_backend_active_count(&native_backend) != 0u)
+            return 7;
+
+        /* Missing SESSION_CONTROL must also fail before issuing syscalls. */
+        if (pros_dml_native_backend_init(
+                &native_backend, "/system/desktops", 0u,
+                smoke_verify_executable, 0, smoke_counting_invoke, 0) !=
+                PROS_DML_OK)
+            return 8;
+        manifest.required_features = 0u;
+        if (native_ops.start(&manifest, &rejected_handle,
+                             &native_backend) != PROS_DML_EFEATURE ||
+            rejected_handle != 0u || smoke_native_syscall_count != 0u ||
+            pros_dml_native_backend_active_count(&native_backend) != 0u)
+            return 9;
+        manifest.required_features = PROS_DML_FEATURE_SESSION_CONTROL_V1;
+
         if (pros_dml_init(&native_manager,
                            PROS_DML_FEATURE_SESSION_CONTROL_V1) != PROS_DML_OK ||
             pros_dml_register(&native_manager, &manifest) != PROS_DML_OK ||
@@ -163,7 +230,7 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
             pros_dml_native_backend_active_count(&native_backend) != 0u ||
             pros_dml_runtime_active(&native_runtime, &active_id) !=
                 PROS_DML_ENOENT)
-            return 8;
+            return 10;
     }
     return 0;
 }
