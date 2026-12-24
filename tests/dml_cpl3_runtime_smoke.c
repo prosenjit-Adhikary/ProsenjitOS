@@ -146,6 +146,22 @@ static int smoke_send_malformed_then_valid_ack(
         return 38;
     }
 
+    if (stop.nonce == 3u) {
+        /*
+         * Deliberately withhold ACK, then block on a second receive. This
+         * leaves the child alive but non-runnable while the parent exhausts
+         * its bounded STOP poll budget; the supervisor must then terminate
+         * the blocked child and retry reap/handle cleanup.
+         */
+        struct pros_dml_session_control_message unexpected = {0};
+        uint32_t unexpected_received = 0u;
+        result = smoke_counting_invoke(
+            PROS_DML_SYS_IPC_RECEIVE, control_receive_handle,
+            (uint64_t)(uintptr_t)&unexpected, (uint64_t)sizeof(unexpected),
+            (uint64_t)(uintptr_t)&unexpected_received, &rdx_out, 0);
+        return result == sizeof(unexpected) ? -6 : -7;
+    }
+
     ack.magic = PROS_DML_SESSION_CONTROL_MAGIC ^ 1u;
     ack.version = PROS_DML_SESSION_CONTROL_VERSION;
     ack.command = PROS_DML_SESSION_CONTROL_ACK;
@@ -313,9 +329,11 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
 
         uint64_t first_session = 0u;
         uint64_t second_session = 0u;
+        uint64_t timeout_session = 0u;
         uint32_t active_sessions = 0u;
         enum pros_dml_group_session_state first_state;
         enum pros_dml_group_session_state second_state;
+        enum pros_dml_group_session_state timeout_state;
         const uint32_t expected_crash_events[] = {
             PROS_DML_EVENT_SESSION_STARTING,
             PROS_DML_EVENT_SESSION_STARTED,
@@ -329,6 +347,16 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
         const uint32_t expected_retry_events[] = {
             PROS_DML_EVENT_SESSION_STARTING,
             PROS_DML_EVENT_SESSION_STARTED,
+            PROS_DML_EVENT_SESSION_STOPPING,
+            PROS_DML_EVENT_SESSION_STOP_FAILED,
+            PROS_DML_EVENT_SESSION_STOPPING,
+            PROS_DML_EVENT_SESSION_STOPPED
+        };
+        const uint32_t expected_timeout_events[] = {
+            PROS_DML_EVENT_SESSION_STARTING,
+            PROS_DML_EVENT_SESSION_STARTED,
+            PROS_DML_EVENT_SESSION_STOPPING,
+            PROS_DML_EVENT_SESSION_STOP_FAILED,
             PROS_DML_EVENT_SESSION_STOPPING,
             PROS_DML_EVENT_SESSION_STOP_FAILED,
             PROS_DML_EVENT_SESSION_STOPPING,
@@ -423,6 +451,62 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
             pros_dml_session_group_event_next(&native_group, second_session,
                                               &event) != PROS_DML_ENOENT)
             return 15;
+
+        /*
+         * Run the real CPL3 timeout case only after both concurrent sessions
+         * have been fully reaped. This isolates the blocked-child timeout
+         * from multi-child scheduler contention while retaining the separate
+         * two-session isolation coverage above.
+         */
+        if (pros_dml_session_group_start(&native_group, "smoke",
+                                         &timeout_session) != PROS_DML_OK ||
+            timeout_session == 0u ||
+            pros_dml_session_group_active_count(&native_group,
+                                                &active_sessions) !=
+                PROS_DML_OK || active_sessions != 1u ||
+            pros_dml_native_backend_active_count(&native_backend) != 1u ||
+            native_backend.slots[0].pid == 0u)
+            return 16;
+
+        if (pros_dml_session_group_stop(&native_group, timeout_session) !=
+                PROS_DML_EBACKEND ||
+            pros_dml_session_group_get_state(&native_group, timeout_session,
+                                             &timeout_state) != PROS_DML_OK ||
+            timeout_state != PROS_DML_GROUP_SESSION_FAILED ||
+            pros_dml_native_backend_active_count(&native_backend) != 1u ||
+            native_backend.slots[0].pid == 0u ||
+            smoke_counting_invoke(PROS_DML_SYS_PROCESS_TERMINATE,
+                native_backend.slots[0].pid,
+                (uint64_t)(int64_t)PROS_DML_NATIVE_EXIT_FORCED,
+                0u, 0u, 0, 0) != PROSENJIT_SYSCALL_OK ||
+            pros_dml_session_group_stop(&native_group, timeout_session) !=
+                PROS_DML_ECHILD_EXITED ||
+            pros_dml_native_backend_active_count(&native_backend) != 1u ||
+            pros_dml_session_group_stop(&native_group, timeout_session) !=
+                PROS_DML_OK ||
+            pros_dml_session_group_active_count(&native_group,
+                                                &active_sessions) !=
+                PROS_DML_OK || active_sessions != 0u ||
+            pros_dml_native_backend_active_count(&native_backend) != 0u ||
+            pros_dml_session_group_get_state(&native_group, timeout_session,
+                                             &timeout_state) != PROS_DML_OK ||
+            timeout_state != PROS_DML_GROUP_SESSION_STOPPED)
+            return 17;
+
+        for (uint32_t i = 0u;
+             i < sizeof(expected_timeout_events) /
+                    sizeof(expected_timeout_events[0]); ++i) {
+            if (pros_dml_session_group_event_next(&native_group,
+                                                  timeout_session, &event) !=
+                    PROS_DML_OK ||
+                event.type != expected_timeout_events[i] ||
+                event.sequence != (uint64_t)i + 1u ||
+                !same_text(event.desktop_id, "smoke"))
+                return 18;
+        }
+        if (pros_dml_session_group_event_next(&native_group, timeout_session,
+                                              &event) != PROS_DML_ENOENT)
+            return 19;
     }
     return 0;
 }
