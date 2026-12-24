@@ -1638,6 +1638,7 @@ static uint8_t idt_cpu_images_ready;
 extern void idt_load(const struct idt_pointer *ptr);
 extern void isr128(void);
 extern void isr32(void);
+extern void isr_apic_keyboard(void);
 extern void isr_apic_error(void);
 extern void isr255(void);
 extern void (*apic_vector_stub_table[])(void);
@@ -2199,6 +2200,7 @@ void idt_init(void) {
         idt_set_gate(vector, apic_vector_stub_table[
                      vector - PROS_APIC_VECTOR_FIRST_EXTERNAL], 0);
     }
+    idt_set_gate(PROS_APIC_VECTOR_KEYBOARD, isr_apic_keyboard, 0);
     idt_set_gate(PROS_APIC_VECTOR_ERROR, isr_apic_error, 0);
     idt_set_gate(PROS_APIC_VECTOR_SPURIOUS, isr255, 0);
     pros_apic_vector_registry_init(&boot_apic_vectors);
@@ -2832,7 +2834,7 @@ static void apic_test_rtc_gsi_delivery(void)
              * Keep both owner and handler published; do not recycle the slot.
              */
             allocated = 0u;
-            serial_write("ProsenjitOS: APIC RTC vector retained after local drain; cross-CPU handler retirement is not available\\n");
+            serial_write("ProsenjitOS: APIC RTC vector retained after local drain; cross-CPU handler retirement is not available\n");
         } else if (release_rc != PROS_APIC_OK) {
             rc = release_rc;
         }
