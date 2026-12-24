@@ -12,7 +12,7 @@ Scope: userspace Desktop Management Layer (DML) session orchestration and native
 - Runtime-local session references bind root slot + generation + runtime cookie + runtime address. Stop/restart and runtime-lifetime changes invalidate stale references. These tokens are identity only, never authorization capabilities.
 - One global atomic nonblocking operation gate serializes init/start/stop/query/event/session-reference APIs. Concurrent operations and backend callback re-entry fail closed with ESTATE; a deterministic pthread regression covers this behavior.
 - Native DML backend adapter constructs the versioned PROCESS_SPAWN V2 request, creates per-child IPC control endpoints, sends STOP/ACK, polls process wait, supports an explicitly opted-in force-termination fallback, and retains ownership for retry after timeout or provider-cleanup failure.
-- Native backend initialization now requires a package-manager executable-verification callback. The callback receives the exact normalized executable path and manifest and must attest package authenticity/content trust; missing or rejecting callbacks fail closed before IPC handles or process creation. Cryptographic verification remains the package manager's responsibility, not an implementation claim of this adapter.
+- Native backend initialization requires a package-manager preflight callback. It can reject a normalized path/manifest before IPC or process creation, but it is not an authenticity proof and cannot bind a decision to the later VFS object or bytes. Kernel PROCESS_SPAWN must independently enforce executable admission against the exact stable file snapshot; production authenticated trust-grant provisioning remains incomplete.
 - Session-control child helper validates STOP/ACK messages and makes ACK retry idempotent if shutdown has already completed.
 
 ## Architecture and security boundaries
@@ -31,7 +31,7 @@ Scope: userspace Desktop Management Layer (DML) session orchestration and native
 - Integration branch: `phase3/dml-kernel-integration-20261211`, stacked on Phase 2 IPC receive transaction PR #783.
 - The branch imports the DML catalog, dependency manager, runtime, native process adapter, STOP/ACK helper, host tests, and scripts into the same ancestry as the Phase 1 process ABI and Phase 2 IPC syscall implementation.
 - The DML native ABI now consumes the canonical shared ABI headers with no local syscall number table or fallback process request layout.
-- The mandatory executable verifier from PR #782 remains required; it is an injected package-manager trust decision, not in-adapter cryptographic verification.
+- The mandatory preflight callback pattern from PR #782 remains required, but it is not an authenticity proof; kernel PROCESS_SPAWN must admit the exact executable object/snapshot. Production authenticated trust-grant provisioning remains an open gate.
 
 ## Exact-head verification evidence
 
@@ -72,7 +72,7 @@ The PR #784 results below are historical checkpoints and do not validate the cur
 
 - The current base dependency PR #783 has advanced to exact head `86836dc0c10d776863ae5a84ff02e088506f0b24`; Build/Boot #49067604879 and Security Architecture #49067604859 both succeeded.
 - This DML integration branch must be validated again against that updated base ancestry. Earlier PR #784 runs #48698256797 (Build/Boot) and #48698256781 (Security) passed on the previous base snapshot and are historical evidence only for that exact merge ref.
-- The DML host tests continue to validate runtime lifecycle/rollback, generation-bound session references, mandatory executable trust callback, native spawn-v2 request construction, STOP/ACK protocol retry behavior, and cleanup retention through injected syscall transports.
+- The DML host tests validate runtime lifecycle/rollback, generation-bound session references, mandatory executable preflight rejection, native spawn-v2 request construction, STOP/ACK protocol retry behavior, and cleanup retention through injected syscall transports. They do not validate production package authenticity.
 - No actual CPL3 DML application has yet been launched by QEMU through the integrated native backend to prove trusted spawn, STOP/ACK, exit, parent wait/reap, both endpoint closes, and return of process/handle/channel counts to baseline. Suspend/resume, session-associated service restart/supervision, and multi-session isolation remain unimplemented.
 
 
@@ -102,7 +102,7 @@ A source-level audit of the current integration branch found that the remaining 
 - `user/README.md` describes the intended user-mode path but explicitly records that a complete userspace exec/service-launch path is not yet present.
 - The kernel's current CPL3 fixture is not a standalone userspace program: `kernel/kernel.c` copies the kernel-linked `.user_text` section into a synthetic ELF image. Its process lifecycle test entry is likewise a kernel-linked test symbol.
 - `kernel/elf_loader.c` accepts static x86-64 ET_EXEC images and rejects PT_INTERP, PT_DYNAMIC, and PT_TLS. A first DML executable therefore needs a freestanding static link contract and must avoid unsupported dynamic-loader features.
-- The DML adapter's mandatory `verify_executable` callback is an injected package-manager trust decision. The repository audit did not identify a production package-manager verifier or a boot-time trusted package fixture that can admit the DML test executable. Host mocks cannot stand in for that authority.
+- The DML adapter's mandatory `verify_executable` callback is a userspace path/manifest preflight only. It cannot bind its decision to the exact VFS object or bytes later opened by the kernel. The repository audit did not identify production authenticated trust-grant provisioning or a boot-time trusted package fixture that can admit the DML test executable. Host mocks cannot stand in for that authority.
 - The shared PROCESS_SPAWN V2 ABI and kernel path-spawn implementation exist in the branch ancestry, but the adapter cannot prove its complete runtime path until a real executable is installed in a trusted VFS provider and the verifier is connected to that provider's authenticated admission result.
 
 ### Safe next implementation boundary
