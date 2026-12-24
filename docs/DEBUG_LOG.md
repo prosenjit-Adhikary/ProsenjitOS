@@ -1,7 +1,7 @@
 ## 2026-12-24 — CPL3 preparation debugcon instrumentation
 
 - Removing the pre-IRET informational writes did not remove the COM1 transmit-ready stall. The latest QEMU serial output ends after ELF image/stack verification; the CPU remains in the same serial polling instruction, so serial messages cannot identify the failing setup branch.
-- Added one-byte QEMU ISA debugcon markers on I/O port `0xE9`: A=data page published; B=worker stack allocation requested; C=worker stack mapping complete; D=worker mapping checks begin; E=worker thread/frame initialized; F=process-context publication; G=address-space switch entered; H=IRQs disabled; I=immediately before CPL3 IRET. Lowercase a/b/c/d/e/f/h identify corresponding failure branches.
+- Added one-byte QEMU ISA debugcon markers on I/O port `0xE9`: A=data page published; B=worker stack allocation requested; C=worker stack mapping complete; D=worker mapping checks begin; E=worker thread/frame initialized; F=process-context publication; G=address-space switch returned successfully; H=IRQs disabled; I=immediately before CPL3 IRET. Lowercase a/b/c identify worker resource/stack/map validation failures; d marks worker thread-init failure; e marks process/address-space switch failure; f marks queue-publication failure.
 - ISO QEMU captures and prints `build/qemu-debugcon.log`; no test condition or acceptance marker has been weakened. Exact-head Build/Boot and Security recheck pending.
 
 ## 2026-12-24 — CPL3 runtime recheck: avoid pre-IRET UART stall
