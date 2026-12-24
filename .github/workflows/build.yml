@@ -361,6 +361,7 @@ jobs:
           # Prove the live GRUB/Multiboot2 handoff reaches bounded MADT discovery
           # using the copied, validated RSDP, in that order (not only host parsers).
           require_log "ProsenjitOS: Multiboot2 ACPI RSDP copied and validated; bytes="
+          require_log "ProsenjitOS: ACPI denied-span previous mmap entry; base="
           require_log "ProsenjitOS: ACPI MADT discovered; physical address="
           acpi_capture_line="$(grep -nF "ProsenjitOS: Multiboot2 ACPI RSDP copied and validated; bytes=" build/qemu-serial.log | head -n1 | cut -d: -f1)"
           acpi_discovery_line="$(grep -nF "ProsenjitOS: ACPI MADT discovered; physical address=" build/qemu-serial.log | head -n1 | cut -d: -f1)"
