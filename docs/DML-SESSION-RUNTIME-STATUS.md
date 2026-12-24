@@ -562,3 +562,11 @@ This section supersedes the earlier unchecked deferred-release implementation it
 - QEMU logs contain three successful `DML CPL3 session runtime completed with exit status zero` markers and three `DML nested process/handle/IPC resource baseline restored` markers. The reap worker reports `wait rc=0`, child state ZOMBIE before final reap, and exit status zero. The bootstrap-thread-retirement marker is present for the DML lifecycle path.
 - No `ERROR DML` marker was emitted. Both ISO and native BIOS boot steps completed successfully; the configured timeout is accepted only after the required serial milestones are observed.
 - This closes the verifier-preflight test-fixture failure and validates the current real CPL3 native-backend STOP/ACK/WAIT/reap path on both boot paths. It does **not** close production authenticated package trust, negative real-CPL3 child-crash/timeout/malformed-ACK coverage, multi-session isolation, suspend/resume, bounded crash supervision/restart, or Phase 2 dependency integration.
+
+
+### 2026-12-24 — DML unexpected child-exit reporting
+
+- [x] Audited the native backend's initial nonblocking PROCESS_WAIT in `native_stop()`. It previously treated a child that had already exited before STOP/ACK as a successful graceful stop, which could hide a service crash or independent process exit.
+- [x] Added `PROS_DML_ECHILD_EXITED`: an unacknowledged child exit is reaped and its control handles are closed, but the native backend retains a retryable owner slot and reports failure rather than emitting a successful stop.
+- [x] Added host regressions for both direct backend cleanup retry and runtime lifecycle behavior: the first stop reports `ECHILD_EXITED` and transitions the session to FAILED; the second stop releases the empty backend slot and reaches STOPPED.
+- [ ] This detects an early exit when stop is attempted; it is not continuous monitoring or automatic restart. Bounded active-session crash polling/restart remains a separate supervision feature and must not be claimed as implemented.
