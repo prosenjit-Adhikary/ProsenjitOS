@@ -421,7 +421,7 @@ int main(void)
     mock.spawn_result = 44u;
     /* Initial WAIT plus all 32 receive-poll WAITs remain EAGAIN. */
     mock.wait_eagain_count = 33u;
-    mock.ack_eagain_count = 128u;
+    mock.ack_eagain_count = 32u;
     CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 1u,
                                        mock_verify_executable, &mock,
 
@@ -501,9 +501,9 @@ int main(void)
     /* Positive PROCESS_TERMINATE status is not a confirmed termination. */
     mock = (struct mock_syscalls){0};
     mock.spawn_result = 444u;
-    /* Initial WAIT plus all 128 receive-poll WAITs remain EAGAIN. */
+    /* Initial WAIT plus all 32 receive-poll WAITs remain EAGAIN. */
     mock.wait_eagain_count = 129u;
-    mock.ack_eagain_count = 128u;
+    mock.ack_eagain_count = 32u;
     mock.terminate_result_override_enabled = 1u;
     mock.terminate_result_override = 1u;
     CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 1u,
