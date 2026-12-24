@@ -334,6 +334,7 @@ static void clear_slot(struct pros_dml_native_process_slot *slot)
     slot->control_receive_handle = 0u;
     slot->stop_sent = 0u;
     slot->stop_acknowledged = 0u;
+    slot->child_exit_pending = 0u;
     slot->state = NATIVE_SLOT_FREE;
     for (uint32_t i = 0u; i < sizeof(slot->desktop_id); ++i)
         slot->desktop_id[i] = '\0';
@@ -781,7 +782,7 @@ static int backend_storage_uninitialized(
             slot->cleanup_token != 0u || slot->control_send_handle != 0u ||
             slot->control_receive_handle != 0u || slot->state != 0u ||
             slot->stop_sent != 0u || slot->stop_acknowledged != 0u ||
-            slot->reserved != 0u)
+            slot->child_exit_pending != 0u || slot->reserved != 0u)
             return 0;
         for (uint32_t j = 0u; j < sizeof(slot->desktop_id); ++j)
             if (slot->desktop_id[j] != '\0')
