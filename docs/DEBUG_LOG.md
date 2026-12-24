@@ -2220,3 +2220,11 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - The workflow intentionally skipped unrelated DML, Security Control Center, timer IRQ, and path-policy unit suites because this change only touches partition parsing, its public header, and documentation. Those skipped suites are not claimed as passes.
 - Scope limitations remain explicit: GPT tables above 256 entries are rejected; one-copy/degraded GPT recovery is not supported; this CI run is virtualized QEMU coverage, not a physical-disk qualification.
 - This validation note records the reviewed code head. The subsequent log-only commit will receive a fresh exact-head workflow run before the PR is marked ready.
+
+## 2026-12-24 — GPT logical-sector contract and entry-buffer bounds (PR #873)
+
+- Audited the generic block API: devices may advertise any non-zero logical sector size; read/write callbacks transfer `count * sector_size` bytes. USB MSC supports 512–4096-byte sectors with a bounded dynamic staging buffer; ATA PIO is fixed at 512 bytes; crash-record attachment rejects non-512 devices; native partition self-tests use the ATA 512-byte device.
+- GPT/MBR parsing uses fixed 512-byte sector buffers and therefore explicitly supports only 512-byte logical sectors. The parser rejects 4Kn before any block read. Regression tests verify probe/MBR/GPT rejection, no read callback invocation, and unchanged output parameters for a 4096-byte device.
+- Found and fixed a separate GPT entry boundary issue: a 1016-byte entry beginning at byte offset 504 spans three 512-byte sectors. The previous two-sector read and 1024-byte scratch buffer were insufficient. The parser now computes the exact sector count with 64-bit span arithmetic, bounds it by a three-sector scratch buffer and LBA range, and reads all three sectors.
+- Added arithmetic regression cases for one-, two-, and three-sector entries and an end-to-end mirrored GPT fixture with a non-empty entry at offset 504. Primary/backup CRC, reciprocal-header, equality and fail-closed checks remain enabled.
+- Exact-head Build/Boot and Security checks are being rerun; no pass is claimed until both workflows complete on the final PR head.
