@@ -470,12 +470,28 @@ for invariant in \
         exit 1
     }
 done
-grep -Fq 'global isr254' "$ASM" || {
+grep -Fq 'global isr_apic_error' "$ASM" || {
     echo "LAPIC error-vector ISR is missing" >&2
     exit 1
 }
 grep -Fq 'global isr255' "$ASM" || {
     echo "LAPIC spurious-vector ISR is missing" >&2
+    exit 1
+}
+grep -Fq 'push qword 0x4F' "$ASM" || {
+    echo "LAPIC error ISR must report canonical vector 0x4F" >&2
+    exit 1
+}
+grep -Fq 'push qword 0xFF' "$ASM" || {
+    echo "LAPIC spurious ISR must report canonical vector 0xFF" >&2
+    exit 1
+}
+grep -Fq '%rep 0x3F' "$ASM" || {
+    echo "APIC generic stub table must be bounded to vectors 0x40..0x7E" >&2
+    exit 1
+}
+grep -Fq 'dq isr_apic_error' "$ASM" || {
+    echo "APIC vector table must use the dedicated 0x4F error stub" >&2
     exit 1
 }
 grep -Fq 'global apic_vector_stub_table' "$ASM" || {
@@ -535,6 +551,45 @@ for invariant in \
         exit 1
     }
 done
+
+APIC_H="$ROOT/kernel/include/apic.h"
+VECTORS_H="$ROOT/kernel/include/apic_vectors.h"
+grep -Fq '#include "apic_vectors.h"' "$APIC_H" || {
+    echo "APIC public header must consume the canonical vector namespace" >&2
+    exit 1
+}
+for invariant in \
+    '#define PROS_APIC_VECTOR_TIMER          0x40u' \
+    '#define PROS_APIC_VECTOR_KEYBOARD       0x41u' \
+    '#define PROS_APIC_VECTOR_ERROR          0x4Fu' \
+    '#define PROS_APIC_VECTOR_DEVICE_FIRST   0x42u' \
+    '#define PROS_APIC_VECTOR_DEVICE_LAST    0x7Eu' \
+    '#define PROS_APIC_VECTOR_SPURIOUS       0xFFu'; do
+    grep -Fq "$invariant" "$VECTORS_H" || {
+        echo "canonical APIC vector contract missing: $invariant" >&2
+        exit 1
+    }
+done
+if grep -Eq '^#define PROS_APIC_VECTOR_(FIRST_EXTERNAL|LAST_EXTERNAL|ERROR|SYSCALL|SPURIOUS)' "$APIC_H"; then
+    echo "duplicate APIC vector numeric definitions remain in apic.h" >&2
+    exit 1
+fi
+grep -Fq 'apic_vector_is_allocatable' "$ROOT/kernel/apic.c" || {
+    echo "APIC allocator and IOAPIC route builder must share the allocatable predicate" >&2
+    exit 1
+}
+grep -Fq 'slot->route_active || slot->handler_registered' "$ROOT/kernel/apic.c" || {
+    echo "handler-registered APIC vectors must not be recycled without hardware quiescence" >&2
+    exit 1
+}
+grep -Fq 'idt_set_gate(PROS_APIC_VECTOR_ERROR, isr_apic_error, 0)' "$ROOT/kernel/kernel.c" || {
+    echo "IDT must install the canonical dedicated LAPIC error handler" >&2
+    exit 1
+}
+grep -Fq 'PROS_APIC_VECTOR_TIMER' "$ROOT/kernel/kernel.c" || {
+    echo "kernel LAPIC timer path must use the fixed 0x40 vector" >&2
+    exit 1
+}
 
 APIC_HW="$ROOT/kernel/apic_hw.c"
 for invariant in \
