@@ -13,6 +13,7 @@ for expected in \
     'jne .fail' \
     'test eax, 1' \
     'test eax, 6' \
+    'test eax, 0xFFFFFFF0' \
     '.legacy20:' \
     'mov dword [di + 20], 1'; do
     grep -Fq "$expected" <<<"$COLLECT_BLOCK" || {
