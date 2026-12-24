@@ -34,6 +34,8 @@ struct pros_process {
     uint8_t fs_identity_valid;
     uint8_t fs_identity_reserved[3];
     _Atomic uint32_t state;
+    /* Protected by process_registry_lock; blocks new lookup references during reap. */
+    uint8_t reap_claimed;
     int32_t exit_code;
     uint64_t capability_policy;
     uint64_t syscall_policy;
