@@ -39,3 +39,36 @@ if grep -Fq 'test dword [si + 20], 1' <<<"$TYPE_BLOCK"; then
 fi
 
 echo "ProsenjitOS: native E820 attribute validation and ACPI memory-type classification checks passed"
+
+
+# ACPI firmware-table readers create temporary aliases through paging_map_*().
+# Those helpers require kernel_pml4, which paging_init() publishes. Ensure the
+# live RSDP -> RSDT/XSDT -> MADT discovery path runs only after PMM admission,
+# final page-table construction and its smoke test have all succeeded.
+KERNEL="$ROOT/kernel/kernel.c"
+line_of() {
+    local needle="$1"
+    local matches
+    matches="$(grep -nF "$needle" "$KERNEL" | cut -d: -f1 || true)"
+    [[ -n "$matches" && "$matches" != *$'\n'* ]] || {
+        echo "expected exactly one kernel source anchor: $needle" >&2
+        exit 1
+    }
+    printf '%s\n' "$matches"
+}
+
+physical_init="$(line_of 'memory_init_status = physical_memory_init_from_boot_v1(')"
+paging_init="$(line_of 'if (paging_init() != 0) {')"
+paging_selftest="$(line_of 'if (paging_selftest() != 0) {')"
+acpi_discover="$(line_of 'acpi_discover_boot_topology(&boot_v1_view);')"
+heap_init="$(line_of 'if (heap_init() != 0) {')"
+
+(( physical_init < paging_init &&
+   paging_init < paging_selftest &&
+   paging_selftest < acpi_discover &&
+   acpi_discover < heap_init )) || {
+    echo "ACPI firmware mapping must run after PMM + paging_init/selftest and before heap use" >&2
+    exit 1
+}
+
+echo "ProsenjitOS: ACPI discovery executes after final paging root initialization"
