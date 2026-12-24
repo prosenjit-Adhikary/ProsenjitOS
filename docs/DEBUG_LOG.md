@@ -2327,3 +2327,11 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Do not treat ordinary BAR base/type as an extent. Do not substitute Resizable BAR supported-size capabilities for the currently assigned resource extent. Do not parse ACPI `_CRS` byte templates without actually evaluating the AML object that returns them.
 - Issue #825 received a follow-up audit comment (comment ID `7989717465`) recording this EA/ECAM dependency. Issue #825 remains open; xHCI still uses one destructive `pci_get_bar()` transaction before ownership/SMI/halt-reset, and PCI IDE discovery remains disabled.
 - This audit is design/source research only; no MCFG, ECAM, EA or xHCI production code was changed. No physical hardware validation, safe PCI IDE discovery, or xHCI BAR-quiescence completion is claimed.
+
+## 2026-12-24 — xHCI polling-mode lifecycle comment correction
+
+- Source review of the latest #814 tree confirmed the PCI BAR sequence is now staged correctly: bus-master-off and read-only BAR assignment; bounded 4 KiB bootstrap mapping; ownership handoff; legacy SMI disable; verified HCHalted/reset; then exactly one destructive full-BAR sizing transaction and mapping of that same snapshot.
+- The adjacent `kernel/kernel.c` comment was stale: after halted DMA setup, `pros_xhci_program_dma_resources_disabled()` intentionally enables PCI bus mastering only after DMA buffers are allocated/validated/pinned; `pros_xhci_noop_command()` starts USBCMD.RUN for a polling command, and subsequent port reset/slot/address/descriptor operations require the controller running.
+- Corrected the comment to state the real polling-mode behavior and that xHCI interrupt notification remains disabled. No runtime behavior or DMA ordering changed.
+- `scripts/test_xhci_probe_order.sh` already checks the required probe order, full-BAR single-sizing finalizer, and kernel ownership -> SMI-off -> halt/reset -> finalization -> DMA allocation ordering. This documentation-only correction still requires fresh exact-head Build/Boot and Security workflows.
+- PCI IDE/ATA discovery remains fail-closed. This feature branch remains divergent from current main and does not qualify physical xHCI hardware; Issue #825 remains open pending clean-main integration and exact-head validation.
