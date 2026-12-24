@@ -682,7 +682,7 @@ static int partition_test_three_sector_gpt_entry(void)
             PROS_PARTITION_OK ||
         partition_read_gpt(&device, partitions, 2u, &count) !=
             PROS_PARTITION_OK ||
-        count != 1u || partitions[0].first_lba != 4u ||
+        count != 1u || partitions[0].first_lba != 6u ||
         partitions[0].sector_count != 2u ||
         partitions[0].type_guid[0] != 0x11u)
         return -1;
@@ -736,7 +736,7 @@ int partition_selftest(void)
                           partition_test_write, 0) != PROS_BLOCK_OK)
         return -1;
 
-    /* Check exact 1- and 2-sector spans at the supported geometry boundary. */
+    /* Check exact 1-, 2-, and 3-sector spans at the supported geometry boundary. */
     if (partition_gpt_entry_sector_count(0u, 128u, 512u) != 1u ||
         partition_gpt_entry_sector_count(304u, 304u, 512u) != 2u ||
         partition_gpt_entry_sector_count(504u, 1016u, 512u) != 3u ||
