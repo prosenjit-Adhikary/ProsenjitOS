@@ -2822,8 +2822,20 @@ static void apic_test_rtc_gsi_delivery(void)
     if (allocated && !route_active &&
         (!route_was_prepared || route_quiescent)) {
         int release_rc = kernel_apic_vector_release(vector, owner);
-        if (release_rc != PROS_APIC_OK)
+        if (release_rc == PROS_APIC_EBUSY &&
+            boot_apic_vectors.slots[vector].owner == owner &&
+            boot_apic_vectors.slots[vector].route_active == 0u &&
+            boot_apic_vectors.slots[vector].handler_registered == 1u) {
+            /*
+             * The current BSP-local ISR/IRR check does not prove that every
+             * CPU has drained this vector or that no remote handler is live.
+             * Keep both owner and handler published; do not recycle the slot.
+             */
+            allocated = 0u;
+            serial_write("ProsenjitOS: APIC RTC vector retained after local drain; cross-CPU handler retirement is not available\\n");
+        } else if (release_rc != PROS_APIC_OK) {
             rc = release_rc;
+        }
     }
 
     irq_flags = apic_local_irq_save();
