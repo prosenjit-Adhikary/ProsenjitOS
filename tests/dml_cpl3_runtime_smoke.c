@@ -630,19 +630,21 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
             return 29;
 
         int monitor_rc = PROS_DML_OK;
-        /* The child is already runnable after IPC_SEND; bound handoff retries. */
-        for (uint32_t i = 0u; i < 4u; ++i) {
-            uint64_t yield_rc = smoke_counting_invoke(
-                PROS_DML_SYS_SCHED_YIELD, 0u, 0u, 0u, 0u, 0, 0);
-            if (yield_rc != PROSENJIT_SYSCALL_OK &&
-                yield_rc != PROS_DML_SYSCALL_INTERNAL_BLOCK)
-                return 30;
+        /*
+         * Monitor periodically while the timer preempts this CPL3 supervisor.
+         * Avoid explicit SCHED_YIELD here: the monitor API is designed for a
+         * periodic event loop and must not depend on cooperative scheduling.
+         */
+        for (uint64_t spin = 0u; spin < 10000000ULL; ++spin) {
+            __asm__ volatile ("pause");
+            if ((spin & 0xFFFFu) != 0u)
+                continue;
             monitor_rc = pros_dml_session_group_monitor(
                 &native_group, 100u, &crashed_sessions);
             if (monitor_rc == PROS_DML_ECHILD_EXITED)
                 break;
             if (monitor_rc != PROS_DML_OK || crashed_sessions != 0u)
-                return 31;
+                return 30;
         }
         if (monitor_rc != PROS_DML_ECHILD_EXITED || crashed_sessions != 1u ||
             pros_dml_session_group_get_state(&native_group, monitor_session,
