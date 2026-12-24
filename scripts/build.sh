@@ -138,11 +138,11 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic \
 # ACPI IOAPIC GSI range validation using version-register metadata.
 gcc -std=c11 -Wall -Wextra -Werror -pedantic \
     -I"$ROOT/kernel/include" \
-    "$ROOT/kernel/acpi_ioapic.c" "$ROOT/tests/acpi_ioapic_test.c" \
+    "$ROOT/kernel/acpi_ioapic.c" "$ROOT/kernel/apic_irq.c" "$ROOT/tests/acpi_ioapic_test.c" \
     -o "$BUILD/acpi_ioapic_test"
 "$BUILD/acpi_ioapic_test"
 gcc -std=c11 -Wall -Wextra -Werror -pedantic -I"$ROOT/kernel/include" \
-    "$ROOT/kernel/acpi_ioapic.c" "$ROOT/tests/acpi_ioapic_mmio_test.c" \
+    "$ROOT/kernel/acpi_ioapic.c" "$ROOT/kernel/apic_irq.c" "$ROOT/tests/acpi_ioapic_mmio_test.c" \
     -o "$BUILD/acpi_ioapic_mmio_test"
 "$BUILD/acpi_ioapic_mmio_test"
 
