@@ -205,3 +205,12 @@ This section supersedes any older head/status statements above where they differ
 - No local build or QEMU execution is claimed. Every PASS above is tied to the named GitHub workflow run and exact commit SHA; skipped checks are not counted as passes.
 - Keep #848, #814, #827/#828, #787/#789/#790 and all stacked descendants Draft/unmerged until their stated dependency, runtime and review gates are satisfied.
 - The only currently clean direct-main candidates identified here are documentation PRs #729, #812 and this #852 audit PR; all still require independent approval before merge.
+
+
+### Audit refresh exact-head validation — 2026-12-24
+
+- Audit refresh commit `20038e5e21d8076edc9fb5532c5c4af84e160539` passed Build/Boot run `51549887160` and Security Architecture run `51549887172`.
+- Build/Boot verified the exact PR merge checkout, dependency-aware path selection and architecture/documentation contracts. Kernel build and QEMU were correctly not selected for this documentation-only change; they are not counted as runtime passes.
+- Security Architecture contract validation passed.
+- Exact comparison of that audit head to main: 11 ahead / 0 behind.
+- This note records the validation result. The resulting documentation-only commit will receive its own exact-head CI run before this PR is considered fully validated.
