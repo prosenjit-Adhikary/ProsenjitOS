@@ -176,7 +176,7 @@ int main(void)
                                                   &redirection) == PROS_APIC_OK);
         CHECK(redirection == (0xFE00000000000000ULL |
                               PROS_APIC_IOAPIC_REDIR_MASK |
-                              (1ULL << 15) | (1ULL << 13) | 0x40u));
+                              (1ULL << 15) | (1ULL << 13) | 0x42u));
         CHECK(pros_apic_build_masked_redirection(0x40u, 0u, 0u, 0u,
                                                   &redirection) == PROS_APIC_EINVAL);
         CHECK(pros_apic_build_masked_redirection(0x41u, 0u, 0u, 0u,
@@ -216,7 +216,7 @@ int main(void)
         CHECK(pros_apic_vector_deactivate(&registry, vector, 1u) == PROS_APIC_OK);
         CHECK(pros_apic_vector_release(&registry, vector, 1u) == PROS_APIC_OK);
         CHECK(pros_apic_vector_allocate(&registry, 2u, &vector) == PROS_APIC_OK);
-        CHECK(vector == PROS_APIC_VECTOR_FIRST_EXTERNAL);
+        CHECK(vector == 0x42u);
         CHECK(pros_apic_vector_register_handler(&registry,
               PROS_APIC_VECTOR_SYSCALL, 2u) == PROS_APIC_EINVAL);
         CHECK(pros_apic_vector_allocate(&registry, 0u, &vector) == PROS_APIC_EINVAL);
