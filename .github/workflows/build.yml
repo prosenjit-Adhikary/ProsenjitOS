@@ -544,10 +544,11 @@ jobs:
           require_native_log "ProsenjitOS: ATA PIO real-disk block path self-test passed"
           require_native_log "ProsenjitOS: native filesystem LBA boundary diagnostic passed"
           require_native_log "ProsenjitOS: ATA PIO -> MBR -> ProsenjitFS persistent mount test passed"
-          require_native_log "ProsenjitOS: bounded SeaBIOS firmware-tail candidate derived; base="
-          require_native_log "ProsenjitOS: ACPI bounded SeaBIOS firmware-tail table mapping RO/NX/UC; phys="
-          require_native_log "ProsenjitOS: ACPI MADT discovered; physical address="
-          require_native_log "ProsenjitOS: ACPI MADT parsed; CPUs="
+          # Native stage-2 currently supplies no RSDP in Boot Protocol v1;
+          # the kernel must safely skip optional ACPI discovery on this path.
+          # GRUB/Multiboot2 separately requires the full firmware-tail -> MADT
+          # chain above, so this does not weaken ISO ACPI integration coverage.
+          require_native_log "ProsenjitOS: ACPI topology discovery skipped: no boot RSDP"
           require_native_log "ProsenjitOS: x86-64 long mode active"
           require_native_log "ProsenjitOS: TSS RSP0 setter validation passed"
           require_native_log "ProsenjitOS: TSS RSP0 follows cooperative scheduler switches passed"
