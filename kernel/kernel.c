@@ -260,7 +260,7 @@ static int acpi_phys_reader(void *context, uint64_t physical,
         serial_hex64(physical);
         serial_write("; length=");
         serial_hex64((uint64_t)length);
-        serial_write("\\n");
+        serial_write("\n");
         return -1;
     }
 
@@ -293,7 +293,7 @@ static int acpi_phys_reader(void *context, uint64_t physical,
         serial_hex64(physical);
         serial_write("; length=");
         serial_hex64((uint64_t)length);
-        serial_write("\\n");
+        serial_write("\n");
         return -1;
     }
 
