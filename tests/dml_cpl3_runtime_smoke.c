@@ -14,6 +14,7 @@ static struct pros_dml_native_backend native_backend;
 static struct pros_dml_manager native_manager;
 static struct pros_dml_runtime native_runtime;
 static uint32_t smoke_native_syscall_count;
+static uint32_t smoke_deny_calls;
 
 static int smoke_start(const struct pros_dml_manifest *manifest,
                        uint64_t *handle, void *context)
@@ -59,6 +60,8 @@ static int smoke_deny_executable(
     (void)absolute_path;
     (void)manifest;
     (void)context;
+    if (smoke_deny_calls != UINT32_MAX)
+        ++smoke_deny_calls;
     return 0;
 }
 
@@ -199,6 +202,7 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
         manifest.required_features = PROS_DML_FEATURE_SESSION_CONTROL_V1;
         /* A rejecting package preflight must fail before any kernel syscall. */
         smoke_native_syscall_count = 0u;
+        smoke_deny_calls = 0u;
         if (pros_dml_native_backend_init(
                 &native_backend, "/system/desktops", 0u,
                 smoke_deny_executable, 0, smoke_counting_invoke, 0) !=
@@ -206,6 +210,7 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
             native_ops.start(&manifest, &rejected_handle,
                              &native_backend) != PROS_DML_EUNTRUSTED ||
             rejected_handle != 0u || smoke_native_syscall_count != 0u ||
+            smoke_deny_calls != 1u ||
             pros_dml_native_backend_active_count(&native_backend) != 0u)
             return 7;
 
