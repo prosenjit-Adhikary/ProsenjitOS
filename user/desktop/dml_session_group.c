@@ -1,13 +1,19 @@
 #include "dml_session_group.h"
 
-static int group_bytes_zero(const void *memory, uint64_t length)
+static int group_storage_uninitialized(
+    const struct pros_dml_session_group *group)
 {
-    const uint8_t *bytes = memory;
-    if (!memory)
+    if (!group || group->magic != 0u || group->operation_active != 0u ||
+        group->supported_features != 0u || group->active_count != 0u ||
+        group->next_session_handle != 0u || group->ops.start ||
+        group->ops.stop || group->context)
         return 0;
-    for (uint64_t i = 0u; i < length; ++i)
-        if (bytes[i] != 0u)
+    for (uint32_t i = 0u; i < PROS_DML_MAX_SESSIONS; ++i) {
+        const struct pros_dml_session_group_slot *slot = &group->slots[i];
+        if (slot->manager.magic != 0u || slot->runtime.magic != 0u ||
+            slot->session_handle != 0u || slot->state != 0u)
             return 0;
+    }
     return 1;
 }
 
@@ -70,7 +76,6 @@ static int group_valid_locked(const struct pros_dml_session_group *group)
     uint32_t active = 0u;
     if (!group || group->magic != PROS_DML_SESSION_GROUP_MAGIC ||
         group->operation_active != 1u ||
-        group->supported_features == UINT32_MAX ||
         group->next_session_handle == 0u ||
         group->active_count > PROS_DML_MAX_SESSIONS ||
         !group->ops.start || !group->ops.stop)
@@ -115,7 +120,7 @@ int pros_dml_session_group_init(
 {
     if (!group || !catalog || !ops || !ops->start || !ops->stop)
         return PROS_DML_EINVAL;
-    if (!group_bytes_zero(group, sizeof(*group)))
+    if (!group_storage_uninitialized(group))
         return PROS_DML_ESTATE;
     if (!group_catalog_valid(catalog))
         return PROS_DML_EINVAL;
@@ -199,9 +204,7 @@ int pros_dml_session_group_start(
         return PROS_DML_OK;
     }
 
-    const char *active_id = 0;
-    int active_rc = pros_dml_runtime_active(&slot->runtime, &active_id);
-    if (active_rc == PROS_DML_OK) {
+    if (slot->runtime.active_count != 0u) {
         slot->state = PROS_DML_GROUP_SESSION_FAILED;
         ++group->active_count;
         *session_handle_out = handle;
