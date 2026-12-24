@@ -56,7 +56,7 @@ static uint32_t partition_gpt_entry_sector_count(uint32_t offset,
     uint64_t span;
     uint64_t sectors;
     if (sector_size != PROS_PARTITION_SUPPORTED_SECTOR_SIZE ||
-        offset >= sector_size || entry_size == 0u)
+        offset >= sector_size || entry_size == 0u || entry_size > sector_size)
         return 0u;
     span = (uint64_t)offset + entry_size;
     sectors = (span + sector_size - 1u) / sector_size;
@@ -237,7 +237,7 @@ int partition_read_gpt(struct pros_block_device *device,
 {
     uint8_t header[PROS_PARTITION_SUPPORTED_SECTOR_SIZE];
     uint8_t backup_header[PROS_PARTITION_SUPPORTED_SECTOR_SIZE];
-    uint8_t entry[3u * PROS_PARTITION_SUPPORTED_SECTOR_SIZE];
+    uint8_t entry[2u * PROS_PARTITION_SUPPORTED_SECTOR_SIZE];
     uint64_t entries_lba;
     uint64_t backup_entries_lba;
     uint32_t revision;
@@ -618,11 +618,11 @@ static int partition_test_large_read(struct pros_block_device *device,
 }
 
 /*
- * Exercise a GPT entry that starts at offset 504 and is 1016 bytes long.
- * Its extent spans three 512-byte sectors; the old two-sector/1024-byte
- * scratch buffer could not contain the full entry.
+ * Exercise a maximum-supported GPT entry that starts at offset 504 and is
+ * 504 bytes long. It spans two 512-byte sectors and reaches the last byte of
+ * the 1024-byte scratch buffer without crossing its bound.
  */
-static int partition_test_three_sector_gpt_entry(void)
+static int partition_test_two_sector_gpt_entry(void)
 {
     struct pros_block_device device;
     struct pros_partition partitions[2];
@@ -631,9 +631,9 @@ static int partition_test_three_sector_gpt_entry(void)
     uint8_t *header = media + 512u;
     uint8_t *backup = media + 63u * 512u;
     uint8_t *entries = media + 2u * 512u;
-    uint8_t *backup_entries = media + 59u * 512u;
+    uint8_t *backup_entries = media + 61u * 512u;
     const uint32_t entry_count = 2u;
-    const uint32_t entry_size = 1016u;
+    const uint32_t entry_size = 504u;
     const uint32_t entry_bytes = entry_count * entry_size;
 
     for (uint32_t i = 0u; i < sizeof(partition_test_large_media); ++i)
@@ -651,17 +651,17 @@ static int partition_test_three_sector_gpt_entry(void)
     put_le32(header + 12u, 92u);
     put_le64(header + 24u, 1u);
     put_le64(header + 32u, 63u);
-    put_le64(header + 40u, 6u);
-    put_le64(header + 48u, 57u);
+    put_le64(header + 40u, 4u);
+    put_le64(header + 48u, 59u);
     header[56u] = 0xA5u;
     put_le64(header + 72u, 2u);
     put_le32(header + 80u, entry_count);
     put_le32(header + 84u, entry_size);
 
-    /* Entry zero is empty. Entry one starts at byte offset 504 in LBA 3. */
+    /* Entry zero is empty. Entry one starts at byte offset 504 in LBA 2. */
     entries[entry_size] = 0x11u;
-    put_le64(entries + entry_size + 32u, 6u);
-    put_le64(entries + entry_size + 40u, 7u);
+    put_le64(entries + entry_size + 32u, 4u);
+    put_le64(entries + entry_size + 40u, 5u);
     put_le32(header + 88u, partition_crc32(entries, entry_bytes));
     put_le32(header + 16u, 0u);
     put_le32(header + 16u, partition_crc32(header, 92u));
@@ -672,7 +672,7 @@ static int partition_test_three_sector_gpt_entry(void)
         backup[i] = header[i];
     put_le64(backup + 24u, 63u);
     put_le64(backup + 32u, 1u);
-    put_le64(backup + 72u, 59u);
+    put_le64(backup + 72u, 61u);
     put_le32(backup + 88u, partition_crc32(backup_entries, entry_bytes));
     put_le32(backup + 16u, 0u);
     put_le32(backup + 16u, partition_crc32(backup, 92u));
@@ -737,12 +737,12 @@ int partition_selftest(void)
                           partition_test_write, 0) != PROS_BLOCK_OK)
         return -1;
 
-    /* A maximum-sized GPT entry may begin near a sector's end and span
-       three sectors; reject arithmetic/geometry outside the parser contract. */
+    /* Check exact 1- and 2-sector spans at the supported geometry boundary. */
     if (partition_gpt_entry_sector_count(0u, 128u, 512u) != 1u ||
         partition_gpt_entry_sector_count(304u, 304u, 512u) != 2u ||
-        partition_gpt_entry_sector_count(504u, 1016u, 512u) != 3u ||
-        partition_gpt_entry_sector_count(511u, 1024u, 512u) != 3u ||
+        partition_gpt_entry_sector_count(504u, 504u, 512u) != 2u ||
+        partition_gpt_entry_sector_count(504u, 512u, 512u) != 2u ||
+        partition_gpt_entry_sector_count(504u, 513u, 512u) != 0u ||
         partition_gpt_entry_sector_count(512u, 128u, 512u) != 0u ||
         partition_gpt_entry_sector_count(0u, 128u, 4096u) != 0u)
         return -48;
@@ -1288,7 +1288,7 @@ int partition_selftest(void)
             PROS_PARTITION_EINVAL || count != 0u)
         return -7;
 
-    if (partition_test_three_sector_gpt_entry() != 0)
+    if (partition_test_two_sector_gpt_entry() != 0)
         return -62;
 
     return PROS_PARTITION_OK;
