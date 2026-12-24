@@ -28,7 +28,7 @@ struct pros_dml_native_process_slot {
     uint8_t state;
     uint8_t stop_sent;
     uint8_t stop_acknowledged;
-    uint8_t reserved;
+    uint8_t child_exit_pending;
     char desktop_id[PROS_DML_ID_MAX];
 };
 
@@ -41,7 +41,7 @@ struct pros_dml_native_process_slot {
  * child->parent send endpoint in RSI. It must acknowledge STOP before exit.
  * A timeout retains the owner slot for retry. The backend object must be
  * zero-initialized before first initialization; reinitialization is rejected
- * while any child, cleanup token or control capability remains owned.
+ * while any child, cleanup token, control capability, or retryable child-exit record remains owned.
  *
  * package_root is a path-construction root, not a trust anchor; each manifest
  * resolves to package_root/<manifest-id>/<entry_point>. The mandatory verifier
