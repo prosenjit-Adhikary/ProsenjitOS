@@ -125,6 +125,15 @@ static int smoke_send_malformed_then_valid_ack(
         stop.command != PROS_DML_SESSION_CONTROL_STOP || stop.nonce == 0u)
         return -1;
 
+    /*
+     * The native backend allocates monotonically increasing runtime handles.
+     * Handle 1 is the crash-before-ACK fixture: exit immediately after STOP.
+     * The parent must detect/reap this independent child exit, report failure,
+     * retain the slot for one explicit cleanup retry, then release ownership.
+     */
+    if (stop.nonce == 1u)
+        return 38;
+
     ack.magic = PROS_DML_SESSION_CONTROL_MAGIC ^ 1u;
     ack.version = PROS_DML_SESSION_CONTROL_VERSION;
     ack.command = PROS_DML_SESSION_CONTROL_ACK;
@@ -323,7 +332,7 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
             return 10;
 
         if (pros_dml_session_group_stop(&native_group, first_session) !=
-                PROS_DML_EBACKEND ||
+                PROS_DML_ECHILD_EXITED ||
             pros_dml_session_group_get_state(&native_group, first_session,
                                              &first_state) != PROS_DML_OK ||
             first_state != PROS_DML_GROUP_SESSION_FAILED ||
