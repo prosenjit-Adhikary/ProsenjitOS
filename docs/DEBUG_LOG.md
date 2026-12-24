@@ -2280,3 +2280,10 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - The Build/Boot job then failed only because its old QEMU assertion still required the removed SeaBIOS-tail candidate/mapping and MADT parse. Updated the workflow to require the RSDP copy followed by explicit reserved-range denial, and to fail if the reserved MADT is unexpectedly discovered. The native BIOS path still requires the safe no-RSDP skip.
 - ACPI RSDP/root/MADT parser host tests remain required and are unchanged. The reserved-region RO/NX/UC mapping primitive remains self-tested but has no caller.
 - Rerun exact-head Build/Boot and Security after the workflow assertion update; the earlier run is evidence of the expected runtime denial but is not a passing workflow.
+
+## 2026-12-24 — E820 extended-attribute reserved-bit validation (PR #872)
+
+- The exact 24-byte E820 path now requires bit 0 set, bits 2:1 clear, and bits 31:4 zero. Bit 3 remains the defined AddressRangeErrorLog attribute and is not masked as reserved.
+- The native Stage-2 source regression gate requires the high-reserved-bit mask check `test eax, 0xFFFFFFF0` in addition to the existing bit-0 and bits-2:1 checks.
+- Exact 20-byte legacy responses still synthesize the deterministic extension default; 21–23 and all other malformed response sizes reject before the record is retained.
+- The ACPI 6.6 E820 extended-attribute definition is authoritative for this mask; no RAM safety inference is made from the attribute or cache flags.
