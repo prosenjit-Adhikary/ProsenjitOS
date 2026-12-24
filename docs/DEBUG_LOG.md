@@ -1,3 +1,14 @@
+## 2026-12-24 — Two-live-CPL3-thread timer preemption acceptance work
+
+- Based on the exact passing #858 source head `07110c98125262e51f2921e3c4b3544bfb71d138`; implementation is isolated in Draft PR #859 and does not alter the #858 branch.
+- Adds a second process-owned user thread with a separate user virtual stack page (`PROSENJIT_USER_WORKER_STACK_VA`) and separate guarded kernel stack. The thread receives a stable `PROS_INTERRUPT_FRAME_USER` IRET frame; its executable entry is derived from the validated `.user_text` image and mapping permissions are checked before enqueue.
+- The initial user stream waits for a worker-owned shared-page counter. The worker writes to its own mapped stack and increments a distinct counter in the shared user data page. This requires the worker to be run before the initial stream proceeds.
+- PIC and LAPIC timer ISRs no longer unconditionally reject saved CPL3 frames. Both derive `PROS_INTERRUPT_FRAME_USER` versus `KERNEL` from saved CS before calling `thread_schedule_interrupt()`.
+- Each timer ISR increments `timer_user_to_user_preemptions` only after a real frame switch where both outgoing and selected IRET frames have RPL3. Completion requires main progress, worker progress, and at least one such counted timer handoff.
+- The CPL3 IPC sender waits with interrupts enabled until the receiver is actually BLOCKED on the exact IPC channel before sending. This preserves the existing block/wake regression while the new user streams receive earlier timer quanta.
+- Updated source invariants and Build/Boot workflow so both ISO and Native BIOS QEMU must emit `two independent CPL3 threads made progress under timer preemption passed`. Validation on the new head is pending; do not call the scheduler acceptance passed until both QEMU variants emit the marker.
+- Threads correctly share one process address space, while retaining independent user stacks and kernel stacks. This is not a separate-process address-space isolation test. It does not enable AP scheduling, multi-CPU scheduler operation, remote TLB shootdown, or APIC interrupt-source retirement/quiescence.
+
 ## 2026-12-24 — IPC corrupt-waiter regression ported to corrected process lifetime head
 
 - Ported only the 64-line corrupt-waiter regression hunk from stale PR #809 onto corrected process-lifetime head `41f56cff43a7a921552230f37b01522adffcc21b` (#857). No whole-file overlay or old scheduler implementation was used.
