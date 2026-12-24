@@ -44,19 +44,20 @@ The executable trust-gate implementation is at exact PR #782 head `e37cb87048508
 | Phase 1 process ABI positive request/reap regression | `4bffbb05858c67dbce0b386f4c494bcb04993492` | Run `48689633646` PASS | Run `48689633625` PASS | Kernel build/boot test and process request regression on that exact Phase 1 stack |
 | Phase 2 IPC object pinning/control syscalls and EVENT timeout regression | `939623848940ca1c716c672533102c5ff4267fc6` | Run `48689801617` PASS | Run `48689801410` PASS | Kernel build/ISO QEMU/native BIOS QEMU and security checks on that exact Phase 2 stack |
 
-PR #784 provides a combined source head and passed the DML host/security workflows against the canonical Phase 1/2 ABI ancestry. The kernel/IPC base head passed kernel build and ISO QEMU separately on PR #783. No combined commit yet proves the DML native adapter itself launching a CPL3 child, exchanging STOP/ACK, and reaping it.
+The PR #784 results below are historical checkpoints and do not validate the current integration tree. The current synchronized PR #796 head `60368be3e12bb5b33626a98fbb6f7fe0af58ecc7` now has combined exact-head Build/Boot and Security Architecture success, including ISO and native BIOS QEMU evidence for the real CPL3 DML native-backend parent/child transaction (see the 2026-12-24 checkpoint below).
 
 ## Remaining Phase 3 gates
 
-1. Obtain independent review and merge approval for the stacked Phase 1/2 dependency PRs and the combined DML integration PR. Source ancestry and canonical ABI aliases are now integrated on PR #784, but the dependency stack remains Draft/unmerged.
-2. Add a real CPL3/QEMU DML smoke test that starts a trusted fixture process through PROCESS_SPAWN V2, exchanges STOP/ACK over IPC, waits for exit/reap, and checks process/handle/channel counts return to baseline.
-3. Add negative CPL3 cases for missing IPC feature support, unauthorized control handles, spawn trust denial, malformed child ACK, process crash, stop timeout, and cleanup retry.
-4. Define and implement suspend/resume only after a reviewed native process/scheduler contract exists; until then it remains unsupported and must fail closed.
-5. Session-associated services are DML-managed child processes, dependency-ordered and owned by the DML runtime; the kernel service manager remains authoritative for system/boot services. DML currently has no automatic restart policy: failed startup rolls back and callers may retry explicitly. Add service-crash/rollback/retry tests before claiming supervision complete.
-6. Add kernel EVENT integration only where a kernel consumer needs it; the DML event queue remains a separate userspace notification mechanism.
-7. Complete Windows waitability (wait-any/wait-all, timeout, guest syscall/result mapping, CPL3 tests) on its own Phase 2 branch before claiming cross-platform wait compatibility.
+1. Production authenticated package trust-grant provisioning bound to the exact executable object/snapshot. The current QEMU fixture uses a test-only verifier callback; it is not production package trust.
+2. Explicit before/after kernel process, handle, and IPC-channel count assertions for the nested native-backend transaction. Current QEMU evidence proves the DML adapter slot is cleared, both endpoint-close operations succeed (required for native_stop success), and the DML parent is fully reaped, but does not yet report a complete global resource-count baseline.
+3. Negative CPL3/QEMU cases for missing session-control feature support, unauthorized/forged control handles, trust denial, malformed ACK, child crash, STOP timeout, and retryable cleanup.
+4. Kernel-enforced multi-session isolation and concurrent session ownership, after the process/IPC/SMP synchronization contract is reviewed and tested.
+5. Suspend/resume remains unsupported until a reviewed native process/scheduler contract exists; it must fail closed.
+6. Bounded service-crash supervision/restart policy and failure/retry tests. The current runtime provides dependency ordering, rollback, and explicit retry, not production supervision.
+7. Independent review and dependency-stack merge gates. PR #796 remains Draft/Open and unmerged; successful exact-head CI does not authorize merge.
+8. Complete Windows waitability (wait-any/wait-all, timeout, guest syscall/result mapping, CPL3 tests) on its own Phase 2 branch before claiming cross-platform wait compatibility.
 
-**Status: Phase 3 IN PROGRESS / NOT COMPLETE.** DML source is integrated with the canonical Phase 1/2 ABI ancestry and combined-head DML host/security CI passes. The kernel/IPC base separately passes warnings-as-errors build and ISO QEMU. A real CPL3 DML launch/STOP/ACK/reap, negative trust/authorization/failure cases, suspend/resume, and service supervision tests remain unverified or unimplemented. Phase 1/2 PR review and merge gates are still open.
+**Status: real CPL3 native-backend parent/child STOP/ACK/wait/endpoint-close/reap integration PASS on exact-head ISO and native BIOS QEMU; Phase 3 production completion remains IN PROGRESS / NOT COMPLETE.**
 
 
 ### Combined DML + Phase 1/2 ABI source verification — 2026-12-11
