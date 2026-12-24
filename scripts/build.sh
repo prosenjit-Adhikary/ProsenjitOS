@@ -48,6 +48,9 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" \
 
 bash "$ROOT/scripts/test_native_stage2_acpi_rsdp.sh"
 
+# Keep the destructive PCI BAR sizing path behind verified xHCI halt/reset.
+bash "$ROOT/scripts/test_xhci_probe_order.sh"
+
 # Exercise the bounded ACPI RSDP tag extractor.
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" -I"$ROOT/kernel/include" \
     "$ROOT/kernel/boot_protocol.c" "$ROOT/kernel/acpi_boot.c" \
