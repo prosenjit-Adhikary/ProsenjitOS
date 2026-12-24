@@ -107,10 +107,26 @@ static int smoke_send_malformed_then_valid_ack(
     struct pros_dml_session_control_message ack = {0};
     uint32_t received = 0u;
     uint64_t rdx_out = 0u;
-    uint64_t result = smoke_counting_invoke(
-        PROS_DML_SYS_IPC_TRY_RECEIVE, control_receive_handle,
-        (uint64_t)(uintptr_t)&stop, (uint64_t)sizeof(stop),
-        (uint64_t)(uintptr_t)&received, &rdx_out, 0);
+    uint64_t result = PROS_DML_SYSCALL_EAGAIN;
+    /*
+     * A newly published CPL3 child may run before its parent has sent STOP.
+     * Match the production control loop: bounded nonblocking receive plus
+     * cooperative yield, rather than treating an early EAGAIN as child failure.
+     */
+    for (uint32_t poll = 0u; poll < 128u; ++poll) {
+        result = smoke_counting_invoke(
+            PROS_DML_SYS_IPC_TRY_RECEIVE, control_receive_handle,
+            (uint64_t)(uintptr_t)&stop, (uint64_t)sizeof(stop),
+            (uint64_t)(uintptr_t)&received, &rdx_out, 0);
+        if (result != PROS_DML_SYSCALL_EAGAIN)
+            break;
+        result = smoke_counting_invoke(
+            PROS_DML_SYS_SCHED_YIELD, 0u, 0u, 0u, 0u, &rdx_out, 0);
+        if (result != PROSENJIT_SYSCALL_OK &&
+            result != PROS_DML_SYSCALL_INTERNAL_BLOCK)
+            return -5;
+        result = PROS_DML_SYSCALL_EAGAIN;
+    }
     if (result != sizeof(stop) || received != sizeof(stop) ||
         stop.magic != PROS_DML_SESSION_CONTROL_MAGIC ||
         stop.version != PROS_DML_SESSION_CONTROL_VERSION ||
