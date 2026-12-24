@@ -2198,3 +2198,32 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Native BIOS QEMU was skipped by the changed-path policy; this is not a native BIOS pass. QEMU boot confirms controller/keyboard initialization, not injected key delivery.
 - Scope remains a kernel-internal keyboard foundation. A userspace input event interface, USB HID keyboard/pointer, pointer events, keymap/layout translation, and end-to-end desktop input delivery are not implemented.
 
+
+## 2026-12-24 — Clean-main PCI BAR transaction and xHCI bootstrap integration
+
+- Created `fix/pci-bar-transaction-current-main-20261224` directly from current main `e4037b9aa4d0e5100256e7f3222ed590411c4d27`. Historical PCI work in PR #814 and overlapping branches #827/#828 were left untouched.
+- Ported the PCI configuration test backend, bounded BAR transaction rollback, command/BAR readback verification, sticky per-BDF quarantine, quarantine-aware public config access, read-only BAR assignment snapshots, validated-resource mapping, and 4 KiB xHCI bootstrap mapping. Optional PCI IDE mode/port decoding from the source branch was intentionally excluded.
+- Replaced only the xHCI PCI lifecycle block in `kernel/kernel.c`; unrelated APIC, SMP/GS, BIOS EDD, boot protocol, rootfs and process-lifecycle changes from the historical branch were not imported.
+- xHCI now clears and verifies bus mastering, snapshots BAR0 without destructive sizing, maps the bounded bootstrap page, then performs ownership handoff, legacy-SMI disable and verified halt/reset. `pros_xhci_finalize_bar()` is the single destructive BAR0 sizing site and maps the same validated BAR snapshot; kernel lifecycle calls it before DMA allocation/programming.
+- Added `scripts/test_xhci_probe_order.sh` and wired it into `scripts/build.sh`. The source-order gate rejects destructive/full BAR mapping from `pros_xhci_probe()` and requires exactly one `pci_get_bar()` in the post-halt finalizer.
+- Updated `scripts/classify_ci_changes.sh` so PCI/xHCI source/header changes select Native BIOS build/boot as well as the existing ISO path. Changes to the xHCI order-test script force the full validation matrix. Added matching cases to `scripts/test_ci_change_mapping.sh`.
+- Corrected the PCI header comments so the read-only BAR snapshot and destructive-sizing/quarantine contracts are attached to the respective declarations.
+- This branch is a selective integration, not a merge/rebase of #814. It intentionally does not port #814's unrelated IDE discovery, APIC/SMP, EDD/native-loader, or rootfs/desktop changes.
+- Validation state at log entry creation: source files and static invariants were reviewed via GitHub. Fresh exact-head host/build, source-order, PCI fault-injection selftests, ISO QEMU, Native BIOS QEMU, and Security Architecture runs are still required; do not treat prior #814 workflow runs as evidence for this branch.
+- No PR has been opened and no merge has been attempted yet.
+
+### Exact-head CI completion — 2026-12-24
+
+- Tested source head: `ca11cb647eaa5378dea44dab66819debf39c3b23` (11 commits ahead / 0 behind current main).
+- Build/Boot workflow `51588013750` completed **success**; job `159446216031` completed success.
+- Security Architecture workflow `51588013822` completed **success**; its `security-design` job completed success.
+- Full changed-path matrix completed successfully: CI path mapping and QEMU timeout policy, DML, Security Control Center, timer/IRQ invariants, kernel build, ProsenjitFS block-init diagnostic, exFAT formatter, ISO QEMU, and Native BIOS QEMU.
+- Static source-order gate printed `ProsenjitOS: xHCI bootstrap mapping, post-halt single BAR sizing, and lifecycle order passed`.
+- Runtime reached PCI enumeration and all in-kernel PCI selftests; the kernel would stop at the `pci_selftest()` failure gate before enumeration if the private BAR transaction/fault-injection/quarantine selftest failed.
+- Both QEMU profiles confirmed xHCI capability selftest, controller probe, BAR sizing after halt/full mapping, ownership/SMI/halt-reset, with zero xHCI probe/lifecycle failures. QEMU also completed polling No-op, port reset, Enable Slot, Address Device and USB descriptor discovery.
+- USB MSC BOT/SCSI INQUIRY and READ CAPACITY passed; both FAT32/exFAT provider partitions passed write/flush/unmount/remount/readback.
+- Native BIOS QEMU passed partition discovery, ProsenjitFS format/mount/allocation/journal/recovery, ATA PIO real-disk path, and `ATA PIO -> MBR -> ProsenjitFS persistent mount`.
+- Both QEMU processes returned the configured timeout code 124 only after all required serial milestones; the workflow validated all markers and completed success.
+- One pre-existing NASM warning remains at `boot/entry.asm:154`: implicit `DEFAULT ABS` is deprecated. This PR did not change the boot entry file; keep this warning separate from the PCI scope.
+- Hardware-layout limits: xHCI xECP must be within the first 4 KiB bootstrap page; BAR apertures larger than 16 MiB fail closed. QEMU is not physical-controller qualification.
+- This entry is documentation-only. No PCI/kernel/runtime code changed after the tested source head above.

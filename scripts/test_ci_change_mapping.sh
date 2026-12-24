@@ -38,6 +38,22 @@ run_case docs-only docs/UNIFIED-OS-ARCHITECTURE.md \
 run_case kernel-runtime kernel/heap.c \
   kernel_build true iso_build true iso_boot true native_build false native_boot false
 
+run_case pci-controller kernel/pci.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case pci-header kernel/include/pci.h \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case xhci-controller kernel/usb_xhci.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case xhci-header kernel/include/usb_xhci.h \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case xhci-probe-order scripts/test_xhci_probe_order.sh \
+  kernel_build true desktop_tests true security_service_tests true timer_tests true fs_diag true \
+  iso_build true iso_boot true native_build true native_boot true ci_mapping_tests true qemu_policy_tests true
+
 run_case linker-layout kernel/linker.ld \
   kernel_build true iso_build true iso_boot true native_build true native_boot true
 

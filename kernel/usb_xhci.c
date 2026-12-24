@@ -289,10 +289,63 @@ int pros_xhci_parse_capabilities(const volatile void *mmio,
     return PROS_USB_XHCI_OK;
 }
 
+/*
+ * Bootstrap parser: only the capability registers and the fixed operational
+ * fields required to claim firmware ownership and halt/reset are consumed
+ * from the first BAR0 page. DBOFF/RTSOFF extents are validated only after the
+ * complete BAR has been sized and mapped. xECP must remain in this page;
+ * controllers outside this supported bootstrap layout fail closed.
+ */
+static int xhci_parse_bootstrap_capabilities(
+    const volatile void *mmio, uint64_t window_size,
+    struct pros_xhci_capabilities *capabilities)
+{
+    const volatile uint8_t *base = (const volatile uint8_t *)mmio;
+    uint32_t cap0, cap_length, hcc1, ext_caps;
+    int rc;
+
+    if (!mmio || !capabilities || window_size != 0x1000u ||
+        (((uintptr_t)mmio) & (sizeof(uint32_t) - 1u)) != 0u)
+        return PROS_USB_XHCI_EINVAL;
+
+    cap0 = xhci_read32(base, 0u);
+    cap_length = cap0 & 0xFFu;
+    if (cap_length < XHCI_CAPABILITY_MIN_LENGTH ||
+        (cap_length & 3u) != 0u ||
+        !xhci_range_valid(cap_length, 0x0Cu, window_size))
+        return PROS_USB_XHCI_EBOUNDS;
+
+    hcc1 = xhci_read32(base, 0x10u);
+    ext_caps = ((hcc1 >> 16) & 0xFFFFu) * 4u;
+    if (ext_caps != 0u &&
+        (ext_caps < XHCI_CAPABILITY_MIN_LENGTH ||
+         (ext_caps & 3u) != 0u ||
+         !xhci_range_valid(ext_caps, 4u, window_size)))
+        return PROS_USB_XHCI_EBOUNDS;
+
+    /*
+     * The regular parser reads CAPLENGTH, HCSPARAMS, DBOFF, RTSOFF, and
+     * PAGESIZE at OP+8. The preflight above proves every byte it dereferences
+     * is inside the mapped bootstrap page; UINT64_MAX only suppresses the
+     * full-BAR extent checks, which are repeated after final BAR mapping.
+     */
+    rc = pros_xhci_parse_capabilities(mmio, UINT64_MAX, capabilities);
+    if (rc != PROS_USB_XHCI_OK)
+        return rc;
+    if (capabilities->operational_offset != cap_length ||
+        capabilities->extended_capabilities_offset != ext_caps ||
+        !xhci_range_valid(capabilities->operational_offset, 0x0Cu,
+                          window_size))
+        return PROS_USB_XHCI_EBOUNDS;
+    return PROS_USB_XHCI_OK;
+}
+
 int pros_xhci_probe(const struct pros_pci_device *device,
                     struct pros_xhci_controller *controller) {
     uint8_t controller_type = 0u;
-    struct pros_pci_bar bar;
+    struct pros_pci_bar_assignment assignment = {0};
+    struct pros_pci_mmio_bar bootstrap = {0};
+    struct pros_xhci_capabilities capabilities = {0};
     int rc;
 
     if (!device || !controller)
@@ -301,44 +354,51 @@ int pros_xhci_probe(const struct pros_pci_device *device,
     controller->ownership_claimed = 0u;
     controller->legacy_smi_disabled = 0u;
     controller->reset_complete = 0u;
+    controller->bootstrap_active = 0u;
+    controller->bootstrap_bar_base = 0u;
     controller->bar.physical_address = 0u;
     controller->bar.virtual_address = 0u;
     controller->bar.size = 0u;
+
     rc = pci_usb_controller_type(device, &controller_type);
     if (rc != PROS_PCI_OK || controller_type != PROS_PCI_USB_XHCI)
         return PROS_USB_XHCI_EUNSUPPORTED;
 
     /*
-     * Firmware may leave PCI bus mastering enabled. Clear and read back the
-     * command bit before mapping or touching the controller; "not enabled by
-     * this driver" is not a sufficient DMA-safety guarantee.
+     * First prevent DMA, then take a read-only BAR assignment snapshot. The
+     * first page contains only the bounded capability/operational bootstrap
+     * fields needed for ownership handoff and halt/reset. Do not destructively
+     * size BAR0 while firmware may still own a running controller.
      */
     rc = pci_disable_bus_master(device);
     if (rc != PROS_PCI_OK)
         return PROS_USB_XHCI_EIO;
-
-    rc = pci_get_bar(device, 0u, &bar);
-    if (rc != PROS_PCI_OK || bar.is_io || bar.base == 0u ||
-        bar.size < 0x20u || bar.size > (16u * 1024u * 1024u) ||
-        bar.base > UINT64_MAX - bar.size)
+    rc = pci_read_bar_assignment(device, 0u, &assignment);
+    if (rc != PROS_PCI_OK || assignment.is_io || assignment.base == 0u ||
+        (assignment.base & 0xFFFu) != 0u ||
+        assignment.base > UINT64_MAX - 0x1000u)
         return PROS_USB_XHCI_EBOUNDS;
 
-    rc = pci_map_mmio_bar(device, 0u, &controller->bar);
+    rc = pci_map_mmio_bar_bootstrap_page(device, &assignment, &bootstrap);
     if (rc != PROS_PCI_OK)
         return PROS_USB_XHCI_EIO;
-    rc = pros_xhci_parse_capabilities(
-        (const volatile void *)(uintptr_t)controller->bar.virtual_address,
-        controller->bar.size, &controller->capabilities);
+    rc = xhci_parse_bootstrap_capabilities(
+        (const volatile void *)(uintptr_t)bootstrap.virtual_address,
+        bootstrap.size, &capabilities);
     if (rc != PROS_USB_XHCI_OK) {
-        pci_unmap_mmio_bar(&controller->bar);
+        pci_unmap_mmio_bar(&bootstrap);
         return rc;
     }
 
     controller->pci = *device;
-    controller->initialized = 1u;
-    /* Deliberately do not set PCI bus-master, USBCMD.RUN, or DMA ring pointers. */
+    controller->bar = bootstrap;
+    controller->capabilities = capabilities;
+    controller->bootstrap_bar_base = assignment.base;
+    controller->bootstrap_active = 1u;
+    /* The full BAR is deliberately not sized or exposed until after halt/reset. */
     return PROS_USB_XHCI_OK;
 }
+
 
 /*
  * xHCI extended capability headers encode the next pointer as a positive
@@ -428,7 +488,8 @@ int pros_xhci_claim_ownership(struct pros_xhci_controller *controller,
     uint32_t first_offset;
     int rc;
 
-    if (!controller || !controller->initialized ||
+    if (!controller ||
+        (!controller->initialized && !controller->bootstrap_active) ||
         controller->bar.virtual_address == 0u || controller->bar.size == 0u)
         return PROS_USB_XHCI_EINVAL;
     if (controller->ownership_claimed)
@@ -473,7 +534,8 @@ int pros_xhci_disable_legacy_smi(struct pros_xhci_controller *controller) {
     uint32_t verify;
     int rc;
 
-    if (!controller || !controller->initialized ||
+    if (!controller ||
+        (!controller->initialized && !controller->bootstrap_active) ||
         !controller->ownership_claimed ||
         controller->bar.virtual_address == 0u || controller->bar.size == 0u)
         return PROS_USB_XHCI_EINVAL;
@@ -521,7 +583,8 @@ int pros_xhci_halt_reset(struct pros_xhci_controller *controller,
     uint32_t operational_offset;
     int rc;
 
-    if (!controller || !controller->initialized ||
+    if (!controller ||
+        (!controller->initialized && !controller->bootstrap_active) ||
         !controller->ownership_claimed ||
         !controller->legacy_smi_disabled ||
         controller->bar.virtual_address == 0u || controller->bar.size == 0u)
@@ -548,6 +611,63 @@ int pros_xhci_halt_reset(struct pros_xhci_controller *controller,
 }
 
 /*
+ * This is the only destructive BAR-sizing site in the xHCI lifecycle. It is
+ * callable only after firmware ownership, legacy-SMI shutdown, and a verified
+ * HCHalted/reset state. The final mapping then consumes that single snapshot.
+ */
+int pros_xhci_finalize_bar(struct pros_xhci_controller *controller)
+{
+    struct pros_pci_bar bar = {0};
+    struct pros_pci_mmio_bar mapped = {0};
+    struct pros_xhci_capabilities capabilities = {0};
+    uint64_t expected_base;
+    int rc;
+
+    if (!controller)
+        return PROS_USB_XHCI_EINVAL;
+    if (controller->initialized)
+        return PROS_USB_XHCI_OK;
+    if (!controller->bootstrap_active ||
+        !controller->ownership_claimed ||
+        !controller->legacy_smi_disabled ||
+        !controller->reset_complete ||
+        controller->bar.virtual_address == 0u ||
+        controller->bar.size != 0x1000u ||
+        controller->bootstrap_bar_base == 0u)
+        return PROS_USB_XHCI_EINVAL;
+
+    expected_base = controller->bootstrap_bar_base;
+    /* HCHalted + bus-master-off makes it safe to remove the bootstrap alias. */
+    pci_unmap_mmio_bar(&controller->bar);
+    controller->bootstrap_active = 0u;
+    controller->bootstrap_bar_base = 0u;
+
+    rc = pci_get_bar(&controller->pci, 0u, &bar);
+    if (rc != PROS_PCI_OK)
+        return PROS_USB_XHCI_EIO;
+    if (bar.is_io || bar.base != expected_base ||
+        bar.size < 0x1000u || bar.size > (16u * 1024u * 1024u) ||
+        bar.base > UINT64_MAX - bar.size)
+        return PROS_USB_XHCI_EBOUNDS;
+
+    rc = pci_map_mmio_bar_resource(&controller->pci, &bar, &mapped);
+    if (rc != PROS_PCI_OK)
+        return PROS_USB_XHCI_EIO;
+    rc = pros_xhci_parse_capabilities(
+        (const volatile void *)(uintptr_t)mapped.virtual_address,
+        mapped.size, &capabilities);
+    if (rc != PROS_USB_XHCI_OK) {
+        pci_unmap_mmio_bar(&mapped);
+        return rc;
+    }
+
+    controller->bar = mapped;
+    controller->capabilities = capabilities;
+    controller->initialized = 1u;
+    return PROS_USB_XHCI_OK;
+}
+
+/*
  * Unmapping a live controller BAR is unsafe: a controller may still be
  * issuing DMA or another path may still be polling its operational registers.
  * Detach is permitted only after PCI bus mastering is off and xHCI reports
@@ -569,7 +689,8 @@ void pros_xhci_detach(struct pros_xhci_controller *controller) {
     if (!controller)
         return;
     if (controller->bar.virtual_address != 0u) {
-        if (!controller->initialized || controller->bar.size == 0u)
+        if ((!controller->initialized && !controller->bootstrap_active) ||
+            controller->bar.size == 0u)
             return;
         op = controller->capabilities.operational_offset;
         if ((op & 3u) != 0u ||
@@ -588,6 +709,8 @@ void pros_xhci_detach(struct pros_xhci_controller *controller) {
     controller->ownership_claimed = 0u;
     controller->legacy_smi_disabled = 0u;
     controller->reset_complete = 0u;
+    controller->bootstrap_active = 0u;
+    controller->bootstrap_bar_base = 0u;
     controller->capabilities.version = 0u;
     controller->capabilities.capability_length = 0u;
     controller->capabilities.max_slots = 0u;
@@ -4168,7 +4291,63 @@ static int xhci_slot_bulk_allocation_exhaustion_selftest(void)
     return PROS_USB_XHCI_OK;
 }
 
+static int xhci_bootstrap_capability_selftest(void)
+{
+    uint32_t registers[1024] = {0};
+    struct pros_xhci_capabilities capabilities = {0};
+
+    registers[0] = (0x0100u << 16) | 0x40u;
+    registers[1] = 4u | (4u << 8) | (2u << 24);
+    registers[4] = (0x0100u << 16) | (1u << 0) | (1u << 2);
+    registers[5] = 0x100u;
+    registers[6] = 0x200u;
+    registers[0x48u / 4u] = 1u;
+
+    if (xhci_parse_bootstrap_capabilities(registers, 0x1000u,
+                                          &capabilities) != PROS_USB_XHCI_OK ||
+        capabilities.version != 0x0100u ||
+        capabilities.operational_offset != 0x40u ||
+        capabilities.extended_capabilities_offset != 0x400u ||
+        capabilities.doorbell_offset != 0x100u ||
+        capabilities.runtime_offset != 0x200u)
+        return -1;
+
+    /* xECP points beyond the bootstrap page: fail before following it. */
+    registers[4] = (0x0400u << 16) | (1u << 0) | (1u << 2);
+    if (xhci_parse_bootstrap_capabilities(registers, 0x1000u,
+                                          &capabilities) !=
+        PROS_USB_XHCI_EBOUNDS)
+        return -2;
+
+    /*
+     * CAPLENGTH is an 8-bit byte offset. Its largest aligned value (0xFC)
+     * keeps the fixed operational page-size read inside the first 4 KiB.
+     */
+    registers[4] = (0x0100u << 16) | (1u << 0) | (1u << 2);
+    registers[0] = (0x0100u << 16) | 0xFCu;
+    registers[0x104u / 4u] = 1u;
+    if (xhci_parse_bootstrap_capabilities(registers, 0x1000u,
+                                          &capabilities) != PROS_USB_XHCI_OK ||
+        capabilities.operational_offset != 0xFCu ||
+        capabilities.capability_length != 0xFCu)
+        return -3;
+
+    /* The parser must reject an invalid window size and a null output. */
+    registers[0] = (0x0100u << 16) | 0x40u;
+    if (xhci_parse_bootstrap_capabilities(registers, 0x0FF0u,
+                                          &capabilities) !=
+        PROS_USB_XHCI_EINVAL ||
+        xhci_parse_bootstrap_capabilities(registers, 0x1000u, 0) !=
+        PROS_USB_XHCI_EINVAL)
+        return -4;
+
+    return PROS_USB_XHCI_OK;
+}
+
 int pros_xhci_selftest(void) {
+    int bootstrap_rc = xhci_bootstrap_capability_selftest();
+    if (bootstrap_rc != PROS_USB_XHCI_OK)
+        return -120 + bootstrap_rc;
     if (!xhci_detach_state_is_quiescent(0u, 0u, XHCI_USBSTS_HCHALTED) ||
         xhci_detach_state_is_quiescent(1u << 2, 0u, XHCI_USBSTS_HCHALTED) ||
         xhci_detach_state_is_quiescent(0u, XHCI_USBCMD_RUN,

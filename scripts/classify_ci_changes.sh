@@ -40,7 +40,7 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   # Changing the selector or any workflow can invalidate the test-selection
   # policy itself. Fail safe: run every implemented gate and test the selector.
   case "$path" in
-    .github/workflows/*|.github/actions/*|scripts/classify_ci_changes.sh|scripts/test_ci_change_mapping.sh)
+    .github/workflows/*|.github/actions/*|scripts/classify_ci_changes.sh|scripts/test_ci_change_mapping.sh|scripts/test_xhci_probe_order.sh)
       full_matrix=true
       ci_mapping_tests=true
       qemu_policy_tests=true
@@ -55,6 +55,15 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       kernel_build=true
       iso_build=true
       iso_boot=true
+      ;;
+  esac
+
+  # PCI configuration/BAR and xHCI resource code is shared by GRUB and the
+  # Native BIOS path; always exercise both profiles for these changes.
+  case "$path" in
+    kernel/pci.c|kernel/include/pci.h|kernel/usb_xhci.c|kernel/include/usb_xhci.h)
+      native_build=true
+      native_boot=true
       ;;
   esac
 
