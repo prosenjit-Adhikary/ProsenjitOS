@@ -63,11 +63,13 @@ static struct pros_process * process_lookup_impl(uint64_t pid) {
             return p;
     return 0;
 }
-struct pros_process * process_lookup(uint64_t pid) {
-    uint64_t irq_flags = pros_ticket_lock_acquire(&process_registry_lock);
-    struct pros_process *rc = process_lookup_impl(pid);
-    pros_ticket_lock_release(&process_registry_lock, irq_flags);
-    return rc;
+static int process_lookup_matches(uint64_t pid,
+                                  const struct pros_process *expected) {
+    struct pros_process *process = process_lookup_retain(pid);
+    int matches = process == expected;
+    if (process && object_release(&process->object) != 0)
+        return 0;
+    return matches;
 }
 struct pros_process *process_lookup_retain(uint64_t pid) {
     uint64_t irq_flags = pros_ticket_lock_acquire(&process_registry_lock);
@@ -299,7 +301,7 @@ int process_create(struct pros_process *parent,
                    uint32_t security_level) {
     if (!child || pid == 0) return -1;
     if (parent && !process_is_active(parent)) return -1;
-    if (process_lookup(pid) != 0) return -1;
+    /* process_register() performs the authoritative duplicate-PID check. */
     if (process_init(child, pid, security_level) != 0) return -1;
 
     uint64_t irq_flags = pros_irq_save_disable();
@@ -654,14 +656,15 @@ int process_selftest(void)
     struct pros_process parent;
     struct pros_process child;
     struct pros_process *saved_current = process_current();
-    struct pros_process *registered_init = process_lookup(1u);
+    struct pros_process *registered_init = saved_current;
     int32_t exit_code = 0;
 
     /*
      * This is an in-place lifecycle self-test, not a manager reset. Preserve
      * the boot process registry and current address-space owner.
      */
-    if (!registered_init || saved_current != registered_init)
+    if (!registered_init || saved_current != registered_init ||
+        !process_lookup_matches(1u, registered_init))
         return -1;
 
     /*
@@ -701,12 +704,12 @@ int process_selftest(void)
     }
     pros_irq_restore(irq_flags);
 
-    if (process_lookup(registered_init->pid) != registered_init)
+    if (!process_lookup_matches(registered_init->pid, registered_init))
         return -21;
     if (process_create(0, &parent, 1001u, PROS_SECURITY_SUPER) != 0)
         return -2;
     if (parent.state != PROS_PROCESS_READY ||
-        process_lookup(1001u) != &parent)
+        !process_lookup_matches(1001u, &parent))
         return -3;
 
     /* Retained lookup must pin the object until the caller releases it. */
@@ -807,7 +810,7 @@ int process_selftest(void)
         return -38;
     if (process_reap_claim(&parent, &child) != 0 ||
         process_reap_claim(&parent, &child) == 0 ||
-        process_lookup(child.pid) != 0 ||
+        !process_lookup_matches(child.pid, 0) ||
         process_lookup_retain(child.pid) != 0) {
         process_reap_unclaim(&child);
         (void)object_release(&waiter_ref->object);
@@ -818,12 +821,12 @@ int process_selftest(void)
         return -40;
     }
     process_reap_unclaim(&child);
-    if (process_lookup(child.pid) != &child)
+    if (!process_lookup_matches(child.pid, &child))
         return -41;
 
     if (process_wait(&parent, child.pid, &exit_code) != 0 ||
         exit_code != 42 ||
-        process_lookup(child.pid) != 0)
+        !process_lookup_matches(child.pid, 0))
         return -9;
 
     /* A zombie process must never become the current address-space owner. */
@@ -847,7 +850,7 @@ int process_selftest(void)
     parent.state = PROS_PROCESS_DEAD;
     if (process_unregister(&parent) != 0)
         return -14;
-    if (process_lookup(registered_init->pid) != registered_init)
+    if (!process_lookup_matches(registered_init->pid, registered_init))
         return -15;
     if (process_set_current(saved_current) != 0 ||
         process_current() != saved_current)
