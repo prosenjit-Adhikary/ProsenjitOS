@@ -376,7 +376,10 @@ int pros_apic_build_masked_redirection(uint8_t vector,
     /* Only dynamically allocatable device vectors may be routed through
      * the IOAPIC. Fixed LAPIC timer/keyboard/error and system vectors are
      * excluded by the same predicate used by the vector registry. */
-    if (!entry_out || active_low > 1u || level_triggered > 1u ||
+    if (!entry_out)
+        return PROS_APIC_EINVAL;
+    *entry_out = 0u;
+    if (active_low > 1u || level_triggered > 1u ||
         !apic_vector_is_allocatable(vector))
         return PROS_APIC_EINVAL;
 

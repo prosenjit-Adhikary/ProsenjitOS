@@ -25,8 +25,10 @@ int main(void)
                                               &redirection) == PROS_APIC_EINVAL);
     CHECK(pros_apic_build_masked_redirection(PROS_APIC_VECTOR_TIMER, 0u, 0u, 0u,
                                               &redirection) == PROS_APIC_EINVAL);
+    redirection = UINT64_MAX;
     CHECK(pros_apic_build_masked_redirection(PROS_APIC_VECTOR_KEYBOARD, 0u, 0u, 0u,
                                               &redirection) == PROS_APIC_EINVAL);
+    CHECK(redirection == 0u);
     CHECK(pros_apic_build_masked_redirection(PROS_APIC_VECTOR_ERROR, 0u, 0u, 0u,
                                               &redirection) == PROS_APIC_EINVAL);
     CHECK(pros_apic_build_masked_redirection(0x7Fu, 0u, 0u, 0u,
