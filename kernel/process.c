@@ -1146,7 +1146,8 @@ uint32_t process_owned_slots_in_use(void)
  * registry and per-process handle tables are traversed; the IPC slot counter
  * takes its own short IRQ-save lock. Do not treat this as an SMP-safe API.
  */
-int process_test_resource_snapshot(
+static int process_test_resource_snapshot_internal(
+    const struct pros_process *excluded_handles_process,
     struct pros_process_test_resource_snapshot *snapshot)
 {
     if (!snapshot)
@@ -1158,6 +1159,8 @@ int process_test_resource_snapshot(
          process = process->next) {
         if (value.registered_processes != UINT32_MAX)
             ++value.registered_processes;
+        if (process == excluded_handles_process)
+            continue;
         for (uint32_t i = 0u; i < PROSENJIT_HANDLE_MAX; ++i) {
             if (process->handles.entries[i].object &&
                 value.native_handles != UINT32_MAX)
@@ -1172,6 +1175,21 @@ int process_test_resource_snapshot(
     process_irq_restore(irq_flags);
     *snapshot = value;
     return 0;
+}
+
+int process_test_resource_snapshot(
+    struct pros_process_test_resource_snapshot *snapshot)
+{
+    return process_test_resource_snapshot_internal(0, snapshot);
+}
+
+int process_test_resource_snapshot_excluding_handles(
+    const struct pros_process *excluded_process,
+    struct pros_process_test_resource_snapshot *snapshot)
+{
+    if (!excluded_process)
+        return -1;
+    return process_test_resource_snapshot_internal(excluded_process, snapshot);
 }
 
 /*
