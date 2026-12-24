@@ -11,6 +11,7 @@ extern nmi_dispatch
 extern syscall_dispatch
 extern timer_dispatch
 extern timer_should_preempt
+extern timer_user_to_user_preemptions
 extern thread_schedule_interrupt
 extern thread_schedule_release_outgoing
 extern kernel_timer_irq_eoi
@@ -185,11 +186,13 @@ isr_apic_timer:
     mov r12d, eax
     test r12d, r12d
     jz .lapic_timer_no_switch
-    ; CPL3 scheduling remains gated until user-frame preemption is validated.
-    test qword [rbx + 144], 3
-    jnz .lapic_timer_no_switch
     lea rdi, [rbx + 16]
+    ; Pass the actual saved privilege level to the typed scheduler ABI.
     mov esi, 1
+    test qword [rbx + 144], 3
+    jz .lapic_timer_frame_kind_ready
+    mov esi, 2
+.lapic_timer_frame_kind_ready:
     and rsp, -16
     call thread_schedule_interrupt
     mov rsp, rbx
@@ -198,6 +201,13 @@ isr_apic_timer:
     lea rdx, [rbx + 16]
     cmp rax, rdx
     je .lapic_timer_no_switch
+    ; Count only a genuine switch between two CPL3 IRET frames.
+    test qword [rbx + 144], 3
+    jz .lapic_timer_switch_count_done
+    test qword [rax + 128], 3
+    jz .lapic_timer_switch_count_done
+    lock inc qword [rel timer_user_to_user_preemptions]
+.lapic_timer_switch_count_done:
     mov rsp, rax
     jmp .lapic_timer_restore_switched
 
@@ -300,13 +310,9 @@ isr32:
     mov rsp, rbx
     test r12d, r12d
     jz .timer_no_switch
-    ; CPL3 timer preemption remains explicitly gated off until user-thread
-    ; launch and full user-frame scheduling tests are implemented.
-    test qword [rbx + 144], 3
-    jnz .timer_no_switch
     lea rdi, [rbx + 16]
     ; Frame pointer skips vector/error; CS is 128 bytes into the GPR prefix.
-    ; Timer IRQs can therefore preserve either CPL0 or CPL3 return state.
+    ; Timer IRQs preserve either CPL0 or CPL3 return state.
     mov esi, 1
     test qword [rbx + 144], 3
     jz .timer_frame_kind_ready
@@ -325,8 +331,14 @@ isr32:
     cmp rax, rdx
     je .timer_no_switch
 
-    ; A switched thread supplies a saved pros_interrupt_frame whose layout
-    ; is RAX..R15, RIP, CS, RFLAGS. It has no synthetic vector/error pair.
+    ; Count only a genuine switch between two CPL3 IRET frames.
+    test qword [rbx + 144], 3
+    jz .timer_switch_count_done
+    test qword [rax + 128], 3
+    jz .timer_switch_count_done
+    lock inc qword [rel timer_user_to_user_preemptions]
+.timer_switch_count_done:
+    ; A switched frame has no synthetic vector/error pair.
     mov rsp, rax
     jmp .timer_restore_switched
 
