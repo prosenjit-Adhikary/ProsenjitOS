@@ -550,8 +550,8 @@ jobs:
           require_native_log "ProsenjitOS: ATA PIO -> MBR -> ProsenjitFS persistent mount test passed"
           # Native stage-2 currently supplies no RSDP in Boot Protocol v1;
           # the kernel must safely skip optional ACPI discovery on this path.
-          # GRUB/Multiboot2 separately requires the full firmware-tail -> MADT
-          # chain above, so this does not weaken ISO ACPI integration coverage.
+          # GRUB/Multiboot2 separately verifies that a reserved RSDT is denied
+          # without preventing the rest of the ISO boot from reaching milestones.
           require_native_log "ProsenjitOS: ACPI topology discovery skipped: no boot RSDP"
           require_native_log "ProsenjitOS: x86-64 long mode active"
           require_native_log "ProsenjitOS: TSS RSP0 setter validation passed"
