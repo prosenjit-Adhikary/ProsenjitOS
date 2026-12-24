@@ -259,7 +259,7 @@ int event_wait_timeout(struct pros_event *event, struct pros_thread *thread,
     struct pros_object_finalize_event finalize_events[
         PROSENJIT_EVENT_WAITERS_MAX] = {{0, 0, 0}};
     uint32_t finalize_count = 0u;
-retry_event_wait:
+retry_event_wait: ;
     uint64_t flags = event_lock(event);
     if (!event_valid_locked(event)) {
         event_unlock(event, flags);
@@ -273,10 +273,16 @@ retry_event_wait:
     if (event->signaled && event->waiter_count != 0u) {
         (void)event_wake_waiters_locked(event, finalize_events, &finalize_count);
         if (finalize_count != 0u) {
+            int event_finalized = 0;
+            for (uint32_t i = 0u; i < finalize_count; ++i)
+                if (finalize_events[i].object == &event->object)
+                    event_finalized = 1;
             event_unlock(event, flags);
             for (uint32_t i = 0u; i < finalize_count; ++i)
                 object_finalize_dispatch(&finalize_events[i]);
             finalize_count = 0u;
+            if (event_finalized)
+                return PROSENJIT_EVENT_EINVAL;
             goto retry_event_wait;
         }
     }
