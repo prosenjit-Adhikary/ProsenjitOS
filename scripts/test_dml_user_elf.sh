@@ -29,6 +29,7 @@ CFLAGS=(
 for source in \
   "$ROOT/user/desktop/desktop_manager.c" \
   "$ROOT/user/desktop/dml_runtime.c" \
+  "$ROOT/user/desktop/dml_session_group.c" \
   "$ROOT/user/desktop/dml_native_backend.c" \
   "$ROOT/user/desktop/dml_session_control.c" \
   "$ROOT/tests/dml_cpl3_runtime_smoke.c"; do
@@ -46,6 +47,7 @@ done
   "$TMP_DIR/dml_user_smoke_entry.o" \
   "$TMP_DIR/desktop_manager.o" \
   "$TMP_DIR/dml_runtime.o" \
+  "$TMP_DIR/dml_session_group.o" \
   "$TMP_DIR/dml_native_backend.o" \
   "$TMP_DIR/dml_session_control.o" \
   "$TMP_DIR/dml_cpl3_runtime_smoke.o" \
