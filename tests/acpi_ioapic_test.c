@@ -77,6 +77,9 @@ int main(void)
         require(pros_acpi_ioapic_build_redirection(0x40u, 0u, 0u, 0u,
                     1u, &entry) == PROS_ACPI_IOAPIC_EFORMAT && entry == 0u,
                 "local APIC timer vector accepted for an IOAPIC route");
+        require(pros_acpi_ioapic_build_redirection(0x41u, 0u, 0u, 0u,
+                    1u, &entry) == PROS_ACPI_IOAPIC_EFORMAT && entry == 0u,
+                "local APIC keyboard vector accepted for an IOAPIC route");
         require(pros_acpi_ioapic_build_redirection(0x4Fu, 0u, 0u, 0u,
                     1u, &entry) == PROS_ACPI_IOAPIC_EFORMAT && entry == 0u,
                 "local APIC error vector accepted for an IOAPIC route");

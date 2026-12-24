@@ -77,6 +77,7 @@ int pros_acpi_ioapic_build_redirection(uint8_t vector,
         pros_apic_vector_decode(vector, &vector_kind, &eoi_required) !=
             PROS_APIC_IRQ_OK ||
         vector_kind == PROS_APIC_VECTOR_TIMER_KIND ||
+        vector_kind == PROS_APIC_VECTOR_KEYBOARD_KIND ||
         vector_kind == PROS_APIC_VECTOR_ERROR_KIND ||
         vector_kind == PROS_APIC_VECTOR_SPURIOUS_KIND)
         return PROS_ACPI_IOAPIC_EFORMAT;
