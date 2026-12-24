@@ -740,9 +740,12 @@ int main(void)
 
     /* Runtime preserves FAILED state after an unacknowledged child exit,
      * then permits a bounded cleanup retry that releases the backend slot. */
+    runtime = (struct pros_dml_runtime){0};
+    manager = (struct pros_dml_manager){0};
+    backend = (struct pros_dml_native_backend){0};
     mock = (struct mock_syscalls){0};
     mock.spawn_result = 449u;
-    mock.wait_exit_code = 23;
+    mock.wait_exit_code = 23u;
     CHECK(pros_dml_init(&manager, PROS_DML_FEATURE_SESSION_CONTROL_V1) == PROS_DML_OK, 57);
     CHECK(pros_dml_register(&manager, &xfce) == PROS_DML_OK, 57);
     CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 0u,
