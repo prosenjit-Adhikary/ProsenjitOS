@@ -46,7 +46,12 @@ static void ipc_owned_channel_finalizer(struct pros_object *object,
 {
     struct pros_ipc_owned_channel_slot *slot = context;
     if (!slot || object != &slot->channel.object ||
-        object->type != PROS_OBJECT_NONE || slot->used != 1u)
+        object->type != PROS_OBJECT_NONE)
+        return;
+    uint64_t slot_irq_flags = ipc_owned_slot_lock();
+    int slot_owned = slot->used == 1u;
+    ipc_owned_slot_unlock(slot_irq_flags);
+    if (!slot_owned)
         return;
 
     /*
@@ -93,9 +98,12 @@ int ipc_channel_create_handle(struct pros_process *owner,
         return PROSENJIT_IPC_EBUSY;
 
     int rc = ipc_channel_init(&slot->channel);
-    if (rc == PROSENJIT_IPC_OK)
+    int finalizer_installed = 0;
+    if (rc == PROSENJIT_IPC_OK) {
         rc = object_set_finalizer(&slot->channel.object,
                                   ipc_owned_channel_finalizer, slot);
+        finalizer_installed = rc == 0;
+    }
     uint64_t handle = PROSENJIT_HANDLE_INVALID;
     if (rc == PROSENJIT_IPC_OK &&
         process_grant_handle(owner, &slot->channel.object,
@@ -103,12 +111,12 @@ int ipc_channel_create_handle(struct pros_process *owner,
             PROSENJIT_CAP_TRANSFER, &handle) != 0)
         handle = PROSENJIT_HANDLE_INVALID;
     if (handle == PROSENJIT_HANDLE_INVALID) {
-        if (slot->channel.object.type != PROS_OBJECT_NONE) {
-            if (object_release(&slot->channel.object) != 0)
-                return PROSENJIT_IPC_EBUSY;
-        } else {
+        if (slot->channel.object.type != PROS_OBJECT_NONE &&
+            object_release(&slot->channel.object) != 0)
+            return PROSENJIT_IPC_EBUSY;
+        /* Without a registered callback, the factory owns slot release. */
+        if (!finalizer_installed)
             ipc_owned_slot_release(slot);
-        }
         return PROSENJIT_IPC_EBUSY;
     }
 
