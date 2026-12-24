@@ -1142,6 +1142,39 @@ uint32_t process_owned_slots_in_use(void)
 }
 
 /*
+ * Test-only UP fixture snapshot. Interrupts stay masked while the process
+ * registry and per-process handle tables are traversed; the IPC slot counter
+ * takes its own short IRQ-save lock. Do not treat this as an SMP-safe API.
+ */
+int process_test_resource_snapshot(
+    struct pros_process_test_resource_snapshot *snapshot)
+{
+    if (!snapshot)
+        return -1;
+
+    struct pros_process_test_resource_snapshot value = {0};
+    uint64_t irq_flags = process_irq_save();
+    for (struct pros_process *process = process_list; process;
+         process = process->next) {
+        if (value.registered_processes != UINT32_MAX)
+            ++value.registered_processes;
+        for (uint32_t i = 0u; i < PROSENJIT_HANDLE_MAX; ++i) {
+            if (process->handles.entries[i].object &&
+                value.native_handles != UINT32_MAX)
+                ++value.native_handles;
+        }
+    }
+    for (uint32_t i = 0u; i < PROS_PROCESS_OWNED_SLOT_COUNT; ++i)
+        if (process_owned_slot_used[i] &&
+            value.owned_process_slots != UINT32_MAX)
+            ++value.owned_process_slots;
+    value.owned_ipc_channels = ipc_owned_channel_slots_in_use();
+    process_irq_restore(irq_flags);
+    *snapshot = value;
+    return 0;
+}
+
+/*
  * Return the stable thread descriptor paired with a published owned PID.
  * IRQ exclusion keeps slot publication/reap atomic on the current UP kernel.
  * The pointer is borrowed: callers must not retain it past process teardown.
