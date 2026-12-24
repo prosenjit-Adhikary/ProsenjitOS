@@ -1906,10 +1906,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("\n");
 
         /*
-         * Exercise the real PCI -> xHCI BAR -> capability-register probe on
-         * discovered xHCI controllers. This stage is deliberately read-only
-         * with respect to controller ownership and DMA: pros_xhci_probe()
-         * does not set PCI bus mastering, reset the controller, or start it.
+         * Exercise the real PCI -> xHCI bootstrap-page probe on discovered
+         * controllers. Probe disables bus mastering, reads the assigned BAR0
+         * without sizing it, and maps only the first 4 KiB needed for the
+         * bounded firmware-ownership/halt bootstrap. The full BAR is not sized
+         * or mapped until after BIOS ownership, SMI shutdown, and HCHalted
+         * have been verified.
          */
         uint32_t xhci_probe_count = 0u;
         uint32_t xhci_probe_failures = 0u;
@@ -1946,14 +1948,17 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             serial_write("\n");
 
             /*
-             * Advance through ownership -> SMI shutdown -> halt/reset, then
-             * allocate and publish the complete DMA set while halted. The
-             * persistent arrays above own both the BAR mapping and every DMA
-             * allocation for the remainder of kernel lifetime.
+             * Transition from halted setup to polling-mode host operation.
+             * DMA buffers are allocated and pinned before PCI bus mastering is
+             * enabled. The polling No-op command sets USBCMD.RUN; port reset,
+             * Enable Slot, Address Device and descriptor requests also require
+             * a running controller. xHCI interrupt notification remains
+             * disabled and commands are driven by bounded polling; this is not
+             * an interrupt-driven hotplug path.
              *
-             * Bus mastering and USBCMD.RUN intentionally remain disabled:
-             * this stage establishes a real controller-bound DMA lifetime,
-             * but does not yet permit command execution or port enumeration.
+             * The full BAR is finalized only after ownership, legacy-SMI
+             * shutdown and HCHalted/reset. Bus mastering is enabled only after
+             * all DMA memory has been allocated, validated and pinned.
              */
             rc = pros_xhci_claim_ownership(&controller, 1000000u);
             if (rc == PROS_USB_XHCI_OK)
@@ -1961,6 +1966,22 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             if (rc == PROS_USB_XHCI_OK)
                 rc = pros_xhci_halt_reset(&controller, 1000000u);
             if (rc == PROS_USB_XHCI_OK) {
+                /*
+                 * Destructive BAR sizing is now safe: the controller has
+                 * relinquished BIOS ownership, legacy SMI is disabled, RUN
+                 * is cleared and HCHalted/reset have been read back. The
+                 * finalizer sizes BAR0 once and maps that same snapshot.
+                 */
+                rc = pros_xhci_finalize_bar(&controller);
+                if (rc != PROS_USB_XHCI_OK) {
+                    ++xhci_lifecycle_failures;
+                    serial_write("ProsenjitOS: xHCI post-halt BAR finalization failed; rc = ");
+                    serial_hex64((uint64_t)(int64_t)rc);
+                    serial_write("\n");
+                    pros_xhci_detach(&controller);
+                    continue;
+                }
+                serial_write("ProsenjitOS: xHCI BAR sizing after halt and full resource mapping passed\n");
                 ++xhci_reset_count;
                 serial_write("ProsenjitOS: xHCI ownership/SMI/halt-reset passed; BDF = ");
                 serial_hex64(((uint64_t)pci_inventory[i].bus << 16) |
