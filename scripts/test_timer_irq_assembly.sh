@@ -478,12 +478,40 @@ for invariant in \
         exit 1
     }
 done
-grep -Fq 'global isr254' "$ASM" || {
+grep -Fq 'global isr_apic_error' "$ASM" || {
     echo "LAPIC error-vector ISR is missing" >&2
+    exit 1
+}
+grep -Fq 'global isr_apic_keyboard' "$ASM" || {
+    echo "fixed APIC keyboard-vector ISR is missing" >&2
+    exit 1
+}
+grep -Fq 'push qword 0x41' "$ASM" || {
+    echo "APIC keyboard ISR must report canonical vector 0x41" >&2
+    exit 1
+}
+grep -Fq 'dq isr_apic_keyboard' "$ASM" || {
+    echo "APIC vector table must use the fixed keyboard-vector stub" >&2
     exit 1
 }
 grep -Fq 'global isr255' "$ASM" || {
     echo "LAPIC spurious-vector ISR is missing" >&2
+    exit 1
+}
+grep -Fq 'push qword 0x4F' "$ASM" || {
+    echo "LAPIC error ISR must report canonical vector 0x4F" >&2
+    exit 1
+}
+grep -Fq 'push qword 0xFF' "$ASM" || {
+    echo "LAPIC spurious ISR must report canonical vector 0xFF" >&2
+    exit 1
+}
+grep -Fq '%rep 0x3F' "$ASM" || {
+    echo "APIC generic stub table must be bounded to vectors 0x40..0x7E" >&2
+    exit 1
+}
+grep -Fq 'dq isr_apic_error' "$ASM" || {
+    echo "APIC vector table must use the dedicated 0x4F error stub" >&2
     exit 1
 }
 grep -Fq 'global apic_vector_stub_table' "$ASM" || {
@@ -504,8 +532,17 @@ grep -Fq 'pros_apic_wrmsr_fault_site' "$KERNEL_C" || {
     echo "kernel does not recover only the exact APIC WRMSR fault site" >&2
     exit 1
 }
-grep -Fq 'dq 0' "$ASM" || {
-    echo "APIC vector stub table does not reserve syscall slot" >&2
+APIC_STUB_TABLE="$(sed -n '/^apic_vector_stub_table:/,/^section .note.GNU-stack/p' "$ASM")"
+grep -Fq '%rep 0x3F' "$ASM" || {
+    echo "APIC stub table must contain only the 63 vectors 0x40..0x7E" >&2
+    exit 1
+}
+if grep -Eq 'dq (isr_apic_128|0x80|128)' <<<"$APIC_STUB_TABLE"; then
+    echo "syscall vector 0x80 must remain outside the APIC external stub table" >&2
+    exit 1
+fi
+grep -Fq '#define PROS_APIC_VECTOR_SYSCALL        0x80u' "$ROOT/kernel/include/apic_vectors.h" || {
+    echo "canonical syscall vector must remain fixed at 0x80" >&2
     exit 1
 }
 
@@ -544,9 +581,54 @@ for invariant in \
     }
 done
 
+APIC_H="$ROOT/kernel/include/apic.h"
+VECTORS_H="$ROOT/kernel/include/apic_vectors.h"
+grep -Fq '#include "apic_vectors.h"' "$APIC_H" || {
+    echo "APIC public header must consume the canonical vector namespace" >&2
+    exit 1
+}
+for invariant in \
+    '#define PROS_APIC_VECTOR_TIMER          0x40u' \
+    '#define PROS_APIC_VECTOR_KEYBOARD       0x41u' \
+    '#define PROS_APIC_VECTOR_ERROR          0x4Fu' \
+    '#define PROS_APIC_VECTOR_DEVICE_FIRST   0x42u' \
+    '#define PROS_APIC_VECTOR_DEVICE_LAST    0x7Eu' \
+    '#define PROS_APIC_VECTOR_SPURIOUS       0xFFu'; do
+    grep -Fq "$invariant" "$VECTORS_H" || {
+        echo "canonical APIC vector contract missing: $invariant" >&2
+        exit 1
+    }
+done
+if grep -Eq '^#define PROS_APIC_VECTOR_(FIRST_EXTERNAL|LAST_EXTERNAL|ERROR|SYSCALL|SPURIOUS)' "$APIC_H"; then
+    echo "duplicate APIC vector numeric definitions remain in apic.h" >&2
+    exit 1
+fi
+grep -Fq 'apic_vector_is_allocatable' "$ROOT/kernel/apic.c" || {
+    echo "APIC allocator and IOAPIC route builder must share the allocatable predicate" >&2
+    exit 1
+}
+grep -Fq 'slot->route_active || slot->handler_registered' "$ROOT/kernel/apic.c" || {
+    echo "handler-registered APIC vectors must not be recycled without hardware quiescence" >&2
+    exit 1
+}
+grep -Fq 'idt_set_gate(PROS_APIC_VECTOR_KEYBOARD, isr_apic_keyboard, 0)' "$ROOT/kernel/kernel.c" || {
+    echo "IDT must install the fixed keyboard-vector entry stub" >&2
+    exit 1
+}
+grep -Fq 'idt_set_gate(PROS_APIC_VECTOR_ERROR, isr_apic_error, 0)' "$ROOT/kernel/kernel.c" || {
+    echo "IDT must install the canonical dedicated LAPIC error handler" >&2
+    exit 1
+}
+grep -Fq 'PROS_APIC_VECTOR_TIMER' "$ROOT/kernel/kernel.c" || {
+    echo "kernel LAPIC timer path must use the fixed 0x40 vector" >&2
+    exit 1
+}
+
 APIC_HW="$ROOT/kernel/apic_hw.c"
 for invariant in \
     'pros_apic_lapic_initialize' \
+    'error_vector != PROS_APIC_VECTOR_ERROR' \
+    'PROS_APIC_VECTOR_ERROR' \
     'LAPIC_LVT_MASK' \
     'registers[LAPIC_SVR / 4u]' \
     'pros_apic_ioapic_mask_all' \
@@ -690,6 +772,7 @@ APIC_TIMER_TEST="$(sed -n '/^static void apic_test_lapic_timer(/,/^void exceptio
     exit 1
 }
 for invariant in \
+    'const uint8_t vector = PROS_APIC_VECTOR_TIMER' \
     'timer_frequency_hz()' \
     'pros_apic_lapic_timer_configure' \
     'pros_apic_lapic_timer_current_count' \
@@ -699,15 +782,34 @@ for invariant in \
     'spin_budget' \
     'pros_apic_lapic_timer_stop' \
     'apic_wait_vector_quiescent' \
-    'kernel_apic_vector_release' \
+    'boot_apic_lapic_timer_interrupts' \
     'apic_fallback_to_legacy_pic_pit' \
     'apic_eoi_dispatch_count - eoi_count_before' \
     'diagnostic periodic interrupt/EOI test passed'; do
     grep -Fq "$invariant" <<<"$APIC_TIMER_TEST" || {
-        echo "LAPIC timer calibration/delivery regression invariant missing: $invariant" >&2
+        echo "fixed LAPIC timer calibration/delivery invariant missing: $invariant" >&2
         exit 1
     }
 done
+if grep -Fq 'kernel_apic_vector_allocate' <<<"$APIC_TIMER_TEST" ||
+   grep -Fq 'kernel_apic_vector_release' <<<"$APIC_TIMER_TEST"; then
+    echo "fixed LAPIC timer diagnostic must not borrow or release a dynamic device vector" >&2
+    exit 1
+fi
+
+APIC_RTC_TEST="$(sed -n '/^static void apic_test_rtc_gsi_delivery(/,/^static int apic_activate_lapic_scheduler_clock(/p' "$KERNEL_C")"
+grep -Fq 'release_rc == PROS_APIC_EBUSY' <<<"$APIC_RTC_TEST" || {
+    echo "RTC test must retain handler ownership when vector release is not hardware-quiescent" >&2
+    exit 1
+}
+grep -Fq 'handler_registered == 1u' <<<"$APIC_RTC_TEST" || {
+    echo "RTC test must prove handler remains published on retained vector" >&2
+    exit 1
+}
+grep -Fq 'cross-CPU handler retirement is not available' <<<"$APIC_RTC_TEST" || {
+    echo "RTC test must document the BSP-only quiescence boundary" >&2
+    exit 1
+}
 
 
 # LINT0 may carry the legacy PIC as ExtINT only when firmware did not reserve
@@ -793,12 +895,12 @@ for invariant in \
 done
 
 
-# The calibrated diagnostic vector must hand off to the pre-registered fixed
-# scheduler vector. The PIT source is masked and verified before LAPIC unmask;
-# rollback stops the LAPIC source before restoring PIT IRQ0.
+# The calibrated fixed LAPIC timer vector must hand off from diagnostic
+# delivery to the scheduler clock without moving the PIT source. The PIT is
+# masked and verified before LAPIC unmask; rollback stops LAPIC before restore.
 SCHEDULER_HANDOFF="$(sed -n '/^static int apic_activate_lapic_scheduler_clock(/,/^static void apic_test_lapic_timer/p' "$KERNEL_C")"
 for invariant in \
-    'const uint8_t vector = PROS_APIC_VECTOR_LAPIC_TIMER;' \
+    'const uint8_t vector = PROS_APIC_VECTOR_TIMER;' \
     'pic_set_irq_mask(0u, 1u)' \
     'pic_get_irq_mask(0u, &verify_masked)' \
     'pros_apic_lapic_timer_set_mask(boot_lapic_mmio, 0u)' \
@@ -821,7 +923,7 @@ restore_pit_line="$(grep -nF 'pic_set_irq_mask(0u, 0u)' <<<"$SCHEDULER_HANDOFF" 
     echo "scheduler-clock handoff must be break-before-make and rollback stop-before-restore" >&2
     exit 1
 }
-grep -Fq 'boot_apic_handlers[PROS_APIC_VECTOR_LAPIC_TIMER] = timer_dispatch;' "$KERNEL_C" || {
+grep -Fq 'boot_apic_handlers[PROS_APIC_VECTOR_TIMER] = timer_dispatch;' "$KERNEL_C" || {
     echo "fixed LAPIC scheduler vector is not connected to the monotonic timer dispatcher" >&2
     exit 1
 }
