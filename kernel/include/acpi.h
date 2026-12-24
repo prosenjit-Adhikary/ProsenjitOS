@@ -123,8 +123,10 @@ struct pros_acpi_ioapic_mmio_ops {
     void (*unlock)(void *context, uint64_t state);
 };
 
-#define PROS_ACPI_IOAPIC_REDIR_VECTOR_MIN 32u
-#define PROS_ACPI_IOAPIC_REDIR_VECTOR_MAX 254u
+/* The APIC IRQ contract owns 0x40..0x7E; the decoder further rejects
+ * PIC, syscall, spurious, and otherwise unassigned vectors. */
+#define PROS_ACPI_IOAPIC_REDIR_VECTOR_MIN 0x40u
+#define PROS_ACPI_IOAPIC_REDIR_VECTOR_MAX 0x7Eu
 #define PROS_ACPI_IOAPIC_REDIR_POLARITY_LOW (1u << 13)
 #define PROS_ACPI_IOAPIC_REDIR_TRIGGER_LEVEL (1u << 15)
 #define PROS_ACPI_IOAPIC_REDIR_MASKED (1u << 16)
