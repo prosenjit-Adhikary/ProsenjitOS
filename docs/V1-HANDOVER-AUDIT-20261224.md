@@ -4,7 +4,7 @@ Source: GitHub metadata and exact-head workflow runs. This is a snapshot, not a 
 
 | PR | Head | Status / exact-head evidence |
 | --- | --- | --- |
-| #831 | e1b952e2a7eb1c2059f956438e8bc699d31e904a | Open, not draft; build 51513360359 in progress; security 51513360348 success |
+| #831 | e1b952e2a7eb1c2059f956438e8bc699d31e904a | Open, not draft; build 51513360359 success (completed on recheck); security 51513360348 success |
 | #828 | 18585cd0d3784edc3b68eb10ddf6bea066c17abe | Draft; build 51070321301 and security 51070321330 success |
 | #827 | 7ed2e822fb9ef32d6e2f81344b941a9f18d796c3 | Draft; overlaps #828; do not merge independently |
 | #843 | 7263dadd8a833b2b1f67a352e3a23348c76f51f2 | Draft; runs 51375314330, 51375314362 success |
