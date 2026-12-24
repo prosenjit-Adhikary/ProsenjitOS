@@ -327,6 +327,8 @@ int ipc_channel_destroy(struct pros_ipc_channel *channel) {
      */
     if (object_release_owner_deferred(&channel->object, &finalize) != 0) {
         ipc_unlock(channel, irq_flags);
+        for (uint32_t i = 0u; i < waiter_event_count; ++i)
+            object_finalize_dispatch(&waiter_events[i]);
         return PROSENJIT_IPC_EBUSY;
     }
 
