@@ -4291,7 +4291,57 @@ static int xhci_slot_bulk_allocation_exhaustion_selftest(void)
     return PROS_USB_XHCI_OK;
 }
 
+static int xhci_bootstrap_capability_selftest(void)
+{
+    uint32_t registers[1024] = {0};
+    struct pros_xhci_capabilities capabilities = {0};
+
+    registers[0] = (0x0100u << 16) | 0x40u;
+    registers[1] = 4u | (4u << 8) | (2u << 24);
+    registers[4] = (0x0100u << 16) | (1u << 0) | (1u << 2);
+    registers[5] = 0x100u;
+    registers[6] = 0x200u;
+    registers[0x48u / 4u] = 1u;
+
+    if (xhci_parse_bootstrap_capabilities(registers, 0x1000u,
+                                          &capabilities) != PROS_USB_XHCI_OK ||
+        capabilities.version != 0x0100u ||
+        capabilities.operational_offset != 0x40u ||
+        capabilities.extended_capabilities_offset != 0x400u ||
+        capabilities.doorbell_offset != 0x100u ||
+        capabilities.runtime_offset != 0x200u)
+        return -1;
+
+    /* xECP points beyond the bootstrap page: fail before following it. */
+    registers[4] = (0x0400u << 16) | (1u << 0) | (1u << 2);
+    if (xhci_parse_bootstrap_capabilities(registers, 0x1000u,
+                                          &capabilities) !=
+        PROS_USB_XHCI_EBOUNDS)
+        return -2;
+
+    /* CAPLENGTH moves the operational page-size read beyond the mapping. */
+    registers[4] = (0x0100u << 16) | (1u << 0) | (1u << 2);
+    registers[0] = (0x0100u << 16) | 0xFF0u;
+    if (xhci_parse_bootstrap_capabilities(registers, 0x1000u,
+                                          &capabilities) !=
+        PROS_USB_XHCI_EBOUNDS)
+        return -3;
+
+    /* The parser must reject an invalid window size and a null output. */
+    registers[0] = (0x0100u << 16) | 0x40u;
+    if (xhci_parse_bootstrap_capabilities(registers, 0x0FF0u,
+                                          &capabilities) !=
+        PROS_USB_XHCI_EINVAL ||
+        xhci_parse_bootstrap_capabilities(registers, 0x1000u, 0) !=
+        PROS_USB_XHCI_EINVAL)
+        return -4;
+
+    return PROS_USB_XHCI_OK;
+}
+
 int pros_xhci_selftest(void) {
+    if (xhci_bootstrap_capability_selftest() != PROS_USB_XHCI_OK)
+        return -113;
     if (!xhci_detach_state_is_quiescent(0u, 0u, XHCI_USBSTS_HCHALTED) ||
         xhci_detach_state_is_quiescent(1u << 2, 0u, XHCI_USBSTS_HCHALTED) ||
         xhci_detach_state_is_quiescent(0u, XHCI_USBCMD_RUN,
