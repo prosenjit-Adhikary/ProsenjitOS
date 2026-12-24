@@ -2198,3 +2198,69 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Native BIOS QEMU was skipped by the changed-path policy; this is not a native BIOS pass. QEMU boot confirms controller/keyboard initialization, not injected key delivery.
 - Scope remains a kernel-internal keyboard foundation. A userspace input event interface, USB HID keyboard/pointer, pointer events, keymap/layout translation, and end-to-end desktop input delivery are not implemented.
 
+
+## 2026-12-24 — ProsenjitOS continuation checkpoint
+
+- Repository state rechecked directly from GitHub. No PR was merged, no branch was force-pushed, and no local build/QEMU result is claimed.
+- PR #865 exact head `d69fc0a97c206c578610f89579be04deae015d50`: selectively ported only the missing #864 early CPL3 main-progress increment and the two matching source assertions. Build/Boot `51550993744` PASS; Security Architecture `51550993730` PASS. ISO QEMU, reserved-LINT0 PM timer handoff, four-vCPU AP INIT/SIPI + C-entry READY, and Native BIOS QEMU all passed. Native BIOS logs verified Boot Protocol v1, ATA PIO, native filesystem LBA boundary, ATA PIO → MBR → ProsenjitFS persistent mount, ACPI MADT, xAPIC/LAPIC/IOAPIC and RTC GSI exactly-once EOI markers. APs remain offline from production scheduling. #865 remains Draft and stacked on #864 and its parent chain.
+- PR #848 remains blocked: exact-head Build/Boot `51539247612` fails ACPI MADT discovery because the RSDT address `0x5FFE233B` lies in E820 type-2 reserved region `[0x5FFDF000, 0x60000000)`; Security Architecture `51539247706` passes. SeaBIOS source audit indicates this is strongly consistent with the top-of-RAM `malloc_high` firmware table pool, which SeaBIOS reserves in E820 while allocating ACPI tables there. Exact runner BIOS build/allocation identity is not proven. Do not broadly admit type-2 memory; a narrow provenance-bound, read-only firmware-table contract and adversarial tests remain required.
+- PCI consolidation remains blocked: #814 is Draft, diverged from main (33 ahead / 22 behind), and GitHub reports mergeable=false. #827/#828 are overlapping BAR transaction work; evolved #828 transaction/fault-injection code is already represented in #814. Issue #825 xHCI quiescence before destructive BAR sizing remains open; keep ATA PCI discovery fail-closed.
+- Direct-main documentation candidates: #729 Build/Boot `51541536636` PASS + Security `51541536613` PASS (5 ahead / 0 behind); #812 Build/Boot `51541287612` PASS + Security `51541287701` PASS (2 ahead / 0 behind); #852 audit head `2a1f54f212fc63c614480519293dbb51205cbcba` was validated by Build/Boot `51552032248` PASS + Security `51552031850` PASS (13 ahead / 0 behind). All remain without an independent approving review; review-ready does not mean merge-authorized.
+- Other stale non-draft PRs rechecked: #792 is 1 ahead / 15 behind and overlaps kernel/input/boot/timer paths; #741 is 9 ahead / 26 behind and non-mergeable (preserve `FS_FATFS_WINDOW_ALIGNMENT=16` when reconciling); #728 is 15 ahead / 26 behind and non-mergeable; #726 is 391 ahead / 28 behind with a broad stale kernel stack. Their older isolated CI runs do not validate current-main integration.
+- Exact-head build runs cover only their selected changed-path policy. Skipped runtime tests are not counted as passes. Preserve the existing ProsenjitFS/ATA persistence requirements during every future integration.
+
+
+## 2026-12-24 — xHCI bootstrap and post-halt BAR sizing integration checkpoint
+
+- #814 feature branch received a staged xHCI BAR lifecycle change. Probe disables PCI bus mastering, takes a read-only BAR0 assignment snapshot, maps only a 4 KiB bootstrap page and validates the bounded capability registers. It does not size/map the full BAR.
+- After BIOS ownership claim, legacy SMI disable, and verified HCHalted/reset, `pros_xhci_finalize_bar()` unmaps the bootstrap alias, sizes BAR0 exactly once, validates the same programmed base and bounded extent, maps that snapshot, and only then permits DMA resource allocation.
+- Added PCI negative cases for bus-master-still-set, altered BAR snapshot, and proof that bootstrap mapping never writes BAR registers. Added xHCI bootstrap parser cases for out-of-page xECP, maximum valid aligned 8-bit CAPLENGTH (0xFC), invalid window and null output.
+- Added `scripts/test_xhci_probe_order.sh` and CI path-mapping coverage; the workflow now requires the post-halt BAR finalization milestone on both ISO and Native BIOS QEMU.
+- Validation child PR #867 was merged into #814's feature branch only (not main), merge commit `501ad864707d3628a262f0f1f590bacb38fab6dd`. All six changed file blobs were verified identical to tested child head `22e1ecf4c05b05c07d2344c86db45f63355c2502`.
+- Exact tested child head: `22e1ecf4c05b05c07d2344c86db45f63355c2502`.
+
+- Exact child-head Build/Boot run `51560315721` PASS; Security Architecture run `51560315719` PASS. Both ISO and Native BIOS QEMU passed, and the required post-halt BAR marker was found in both serial logs.
+- Native BIOS required markers also confirmed ATA PIO → MBR → ProsenjitFS persistent mount, ProsenjitFS journal/recovery self-test, xHCI USB MSC INQUIRY/READ CAPACITY, two FAT32/exFAT partitions and write/flush/unmount/remount/readback. xHCI lifecycle reported reset=1, failures=0.
+- #814 remains Draft/unmerged from main; after child integration it is 57 ahead / 22 behind and GitHub reports mergeable=false. Do not merge #827/#828 independently; they overlap the consolidated BAR transaction/quarantine implementation.
+
+
+## 2026-12-24 — ACPI firmware-tail and Boot v1 snapshot lifetime checkpoint
+
+- PR #848 exact tested head: `99ea11edb9098a632a8fc7775b091b37853f0dba`; Build/Boot run `51568739297` PASS; Security Architecture run `51568739317` PASS.
+- ACPI table admission keeps E820 Reserved denied by default. A special candidate is derived only for a small page-aligned reserved tail contiguous with the highest large usable low-4-GiB extent, and only when Boot v1 allocation/modules/framebuffer/kernel do not overlap. It remains excluded from PMM/direct-map and is mapped through the dedicated RO/NX/UC firmware alias.
+- Root cause 1: firmware ACPI table aliases require `kernel_pml4`, so discovery must happen after `paging_init()` and `paging_selftest()`, not immediately after PMM initialization.
+- Root cause 2: the native Boot Protocol v1 handoff lives at physical `0x6000`; paging_init intentionally removes that reserved low identity mapping. Delayed ACPI discovery therefore cannot retain the borrowed parser view.
+- Fix: after `physical_memory_init_from_boot_v1()`, copy the validated Boot v1 header, bounded mmap array and bounded module array into static kernel-owned BSS. After final paging initialization/selftest, ACPI discovery uses only `boot_acpi_snapshot_view`. The opaque boot-device bytes are not copied because ACPI admission does not consume them.
+- Regression guard in the existing `scripts/test_native_stage2_memory_map.sh` verifies bounded metadata copies, snapshot-before-paging ordering, discovery-after-paging/selftest ordering, and forbids late use of the original `boot_v1_view`. Existing CI path mapping runs this contract with both ISO and Native BIOS gates.
+- ISO QEMU: GRUB/Multiboot2 RSDP validated; SeaBIOS firmware-tail candidate `0x5FFDF000 + 0x21000` derived; RSDT/MADT tables mapped RO/NX/UC; RSDT discovered MADT at `0x5FFE2263`; MADT parsed with one CPU, one IOAPIC and five interrupt-source overrides.
+- Native BIOS QEMU: Boot v1 metadata snapshot marker present; native stage-2 currently advertises no RSDP, so the required and observed result is `ACPI topology discovery skipped: no boot RSDP`. No early low-memory handoff dereference remains.
+- Native persistent storage regressions all passed in the same exact-head Build/Boot run: ATA PIO real-disk path, native filesystem LBA boundary, `ATA PIO -> MBR -> ProsenjitFS persistent mount`, and ProsenjitFS format/mount/allocation/journal/recovery.
+- Earlier failure trace was Native BIOS page fault `CR2=0x601C` after paging_init. After the owned snapshot fix, the latest native trace reaches storage init and every required ATA/MBR/ProsenjitFS marker passes.
+
+- Current PR state at test time: #848 remains Draft and is 38 commits ahead / 2 behind its pinned #847 base lineage. No mainline merge was performed. Preserve the narrow reserved-tail boundary and do not blanket-allow E820 type 2.
+
+
+## 2026-12-24 — Clean-base ACPI stack and current-main input validation checkpoint
+
+### Clean-base ACPI/APIC dependency stack
+
+- Reconciled the old APIC parent branch's 2-commit mainline drift without rebasing or force-pushing. Compared `main` to the original APIC parent: the only mainline-only file was `docs/DEVELOPMENT_WORK_OWNERSHIP.md`, disjoint from the 30-file APIC/ACPI patch.
+- Created clean-base parent PR #870 on current main: head `8577bbf869b88432d79f0f4db5203caf09f9dbfd`; exactly 30 changed paths, 30 commits ahead / 0 behind. Build/Boot `51572247497` PASS; Security Architecture `51572247574` PASS. ISO and Native BIOS QEMU both passed.
+- Created clean-base root-reader child PR #871 on #870: head `d7ccb1bd211e43601fe408c870a0dab4ff1443e9`; exactly 6 incremental files. Build/Boot `51573253103` PASS; Security Architecture `51573253034` PASS.
+- Created clean-base firmware-memory/Boot v1 child PR #872 on #871: head `2d50a072a9d1e3a5a28083361a4cd486d5dc3aea`; exactly 18 incremental files (the 2 root-reader files are inherited from #871, not duplicated). Build/Boot `51573820103` PASS; Security Architecture `51573820006` PASS. ISO and Native BIOS QEMU both passed.
+- #872 runtime evidence: ISO RSDT -> MADT discovery/parse through reserved-tail RO/NX/UC alias; Native BIOS stable Boot v1 metadata snapshot and explicit no-RSDP skip; ATA PIO real-disk, native LBA boundary, ATA -> MBR -> ProsenjitFS persistent mount, ProsenjitFS journal/recovery; xHCI reset=1/failures=0.
+- Clean stack #870 -> #871 -> #872 is non-draft/Ready for Review and GitHub reports each PR mergeable in dependency order. No PR has an independent approval yet, so these are review-ready, not approved-to-merge.
+- Superseded wrappers #869, #847 and #848 were closed without merge; #868 diagnostic child was also closed. Their source branches and commit histories remain intact for audit/rollback.
+
+### Current-main input capability follow-up
+
+- Refreshed PR #792 base metadata to current main `e4037b9aa4d0e5100256e7f3222ed590411c4d27` without rebasing/force-pushing.
+- Added `tests/input_test.c` regression for empty read, repeated non-destructive peek, oversized consume rejection without event loss, explicit consume, and convenience read/consume release semantics.
+- Exact head `a244317ee37294c1b012062b6fda08025c6989af`: Build/Boot `51575419888` PASS; Security Architecture `51575419894` PASS. New log marker `native input decoder/queue/peek-commit tests passed` present. GitHub reports mergeable=true; PR remains non-draft pending independent review.
+
+### Remaining blocked stacks
+
+- #814 EDD3/native-root branch remains Draft and mergeable=false: 57 ahead / 22 behind main. Mainline-only changes touch overlapping boot, IDT, kernel, build and test files; no blind rebase/port performed.
+- #843 MCFG parser remains Draft on the older #814 base snapshot and overlaps ACPI root/boot protocol/build paths. Do not retarget until #814 is reconciled and exact-head checks rerun.
+- PCI BAR PR #828 remains Draft and unmerged per safety requirements; #827 remains separate and must be reviewed for duplicate BAR transaction logic. Preserve xHCI single destructive sizing and no-access-before-quarantine requirements.
+- Main-based docs PRs #852/#812/#729 have green exact-head Build/Boot and Security runs and are non-draft/mergeable, but have no independent approving review yet.
