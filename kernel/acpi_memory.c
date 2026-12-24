@@ -173,7 +173,9 @@ int pros_acpi_memory_map_from_boot_v1(
 
     if (!view || !view->header || !view->mmap || !out ||
         view->header->mmap_count == 0u ||
-        view->header->mmap_count > PROSENJIT_BOOT_V1_MAX_MMAP_ENTRIES)
+        view->header->mmap_count > PROSENJIT_BOOT_V1_MAX_MMAP_ENTRIES ||
+        view->header->modules_count > PROSENJIT_BOOT_V1_MAX_MODULES ||
+        (view->header->modules_count != 0u && !view->modules))
         return PROS_ACPI_MEMORY_EINVAL;
 
     out->count = 0u;
