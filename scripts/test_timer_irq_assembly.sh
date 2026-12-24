@@ -4,6 +4,18 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ASM="$ROOT/kernel/idt.asm"
 [[ -f "$ASM" ]] || { echo "missing $ASM" >&2; exit 1; }
+BOOT_ASM="$ROOT/boot/entry.asm"
+[[ -f "$BOOT_ASM" ]] || { echo "missing $BOOT_ASM" >&2; exit 1; }
+
+user_entry="$(sed -n '/^enter_user_mode:/,/^user_mode_exit_trampoline:/p' "$BOOT_ASM")"
+grep -Fq 'or qword [rsp], 0x200' <<<"$user_entry" || {
+    echo "initial CPL3 IRET frame must enable IF after kernel setup completes" >&2
+    exit 1
+}
+if grep -Eq 'and qword \[rsp\], *~0x200' <<<"$user_entry"; then
+    echo "initial CPL3 entry must not suppress maskable timer interrupts" >&2
+    exit 1
+fi
 
 isr="$(sed -n '/^isr32:/,/^%macro ISR_NO_ERROR/p' "$ASM")"
 [[ -n "$isr" ]] || { echo "isr32 block not found" >&2; exit 1; }
