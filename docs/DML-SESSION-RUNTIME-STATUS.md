@@ -348,3 +348,17 @@ The next prerequisite is a separately reviewed minimal freestanding userspace ex
 - [ ] Capture/compare the snapshot around nested DML start/STOP/ACK/reap/endpoint-close in ISO and native BIOS QEMU, plus deterministic failure paths.
 
 **Safety decision:** the resource-baseline gate remains OPEN. Current process-registry and IPC-slot ownership are UP-only, so the instrumentation is blocked on the relevant SMP synchronization contract; do not work around this by merely disabling local interrupts or by reusing unrelated thread/adapter counters.
+
+
+### 2026-12-24 — deeper process/IPC lock-contract review
+
+- [x] Confirmed the kernel already has `kernel/include/spinlock.h`: an IRQ-save atomic spinlock with inter-CPU exclusion, but its documented lock-order contract currently covers only the allocator stack (`heap -> paging -> PMM`). It does not define process-registry, object/handle, IPC-slot, or channel lock ordering.
+- [x] Confirmed `process_lookup()` traverses `process_list` without synchronization and returns a raw process pointer without acquiring a lifetime reference. A registry spinlock alone would not make that pointer safe after the lock is released.
+- [x] Confirmed `process_unregister()` currently holds the process-local IRQ critical section across validation and teardown operations including handle-table checks, thread-reap checks, paging switch, security-monitor cleanup, guest-table frees, and object-owner release. Blindly replacing that section with a spinlock would create long lock hold times and potential lock-order/re-entrancy deadlocks.
+- [x] Confirmed IPC slot allocation currently holds local interrupts disabled while it initializes the channel, installs an object finalizer, grants a process handle, and releases object references. Replacing this with a spinlock around the entire path would nest the IPC-slot lock with object/handle and channel synchronization without a defined global order.
+- [ ] Required design before code changes: introduce process lifetime pin/get-put semantics (or equivalent stable registry references), make lookup acquire a reference while under a registry lock, and make unregister transition to a teardown state before unlink/reclamation. Revalidate teardown eligibility after dropping registry lock; do not free process storage while references remain.
+- [ ] Define and document a global lock order across process registry, IPC-owned-slot registry, object/handle lock, per-channel lock, scheduler/thread registry, paging, and heap. Keep finalizer/provider callbacks and potentially blocking work outside registry/slot locks.
+- [ ] Convert IPC slot allocation/finalization to short IRQ-save spinlock critical sections around only slot reservation/publication/release; do not hold the slot lock across channel initialization, object APIs, or process handle operations. Use an explicit RESERVED/ACTIVE/RELEASING state if rollback needs to preserve ownership.
+- [ ] Add SMP stress tests for concurrent process lookup/register/unregister and IPC channel create/close/finalizer races, plus forced teardown/retry cases, before claiming registry SMP safety.
+
+**Implementation decision:** no lock conversion was made in this pass. The existing spinlock primitive is not enough to make raw process pointers lifetime-safe, and the current unregister/factory critical sections perform nested subsystem work. A piecemeal lock substitution would risk deadlock or use-after-free; complete the lifetime and lock-order contract first.
