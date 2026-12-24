@@ -1021,8 +1021,10 @@ ipc_receive_retry: ;
             }
             uint64_t receive_handle = PROSENJIT_HANDLE_INVALID;
             int create_rc = ipc_channel_create_handle(process, &handle);
+            syscall_serial_write("ProsenjitOS: CPL3 IPC_CREATE send endpoint returned\\n");
             if (create_rc == PROSENJIT_IPC_OK)
                 create_rc = ipc_channel_create_handle(process, &receive_handle);
+            syscall_serial_write("ProsenjitOS: CPL3 IPC_CREATE receive endpoint returned\\n");
             if (create_rc != PROSENJIT_IPC_OK ||
                 receive_handle == PROSENJIT_HANDLE_INVALID) {
                 if (handle != PROSENJIT_HANDLE_INVALID)
@@ -1034,6 +1036,7 @@ ipc_receive_retry: ;
              * child->parent receive endpoint. Each is a distinct queue. */
             registers[0] = handle;
             registers[3] = receive_handle;
+            syscall_serial_write("ProsenjitOS: CPL3 IPC_CREATE completed\\n");
             return;
         }
 
