@@ -146,8 +146,9 @@ int pros_acpi_ioapic_read_version(
     uint32_t *version_register);
 
 #define PROS_ACPI_IOAPIC_EIO -5
-/* Program one resolved GSI. The entry is installed masked and verified first;
- * it is unmasked only after all fields have passed readback validation. */
+#define PROS_ACPI_IOAPIC_EUNSUPPORTED -6
+/* Program one resolved GSI. This milestone is mask-only: unmasking is rejected
+ * until vector-handler, owner, and source-quiescence admission are integrated. */
 int pros_acpi_ioapic_program_redirection(
     const struct pros_acpi_madt *madt,
     const struct pros_acpi_gsi_route *route,
