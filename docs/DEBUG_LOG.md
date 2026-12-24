@@ -2287,3 +2287,9 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - The native Stage-2 source regression gate requires the high-reserved-bit mask check `test eax, 0xFFFFFFF0` in addition to the existing bit-0 and bits-2:1 checks.
 - Exact 20-byte legacy responses still synthesize the deterministic extension default; 21–23 and all other malformed response sizes reject before the record is retained.
 - The ACPI 6.6 E820 extended-attribute definition is authoritative for this mask; no RAM safety inference is made from the attribute or cache flags.
+
+## 2026-12-24 — E820 AddressRangeErrorLog memory reservation (PR #872)
+
+- ACPI 6.6 defines bit 3 of the 24-byte E820 extended-attribute dword as AddressRangeErrorLog. The collector accepts this defined bit while still rejecting bits 31:4, requiring bit 0 set and bits 2:1 clear.
+- The native Stage-2 map builder now keeps any AddressRangeErrorLog range reserved (type 2), even if its source E820 type is 1; it cannot be published as PMM-usable RAM.
+- The source regression gate verifies the bit-3 reservation check occurs before the type-1 usable classification.
