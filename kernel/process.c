@@ -138,7 +138,8 @@ int process_register(struct pros_process *process) {
 }
 
 
-int process_unregister(struct pros_process *process) {
+static int process_unregister_internal(struct pros_process *process,
+                                       int reap_owner) {
     /*
      * The process list and thread registry are still BSP-owned globals.
      * Keep local scheduling out while validating, reaping, and unlinking so
@@ -154,6 +155,7 @@ int process_unregister(struct pros_process *process) {
     while (*link && *link != process) link = &(*link)->next;
     if (!*link || process->state != PROS_PROCESS_DEAD ||
         process->address_space.root != 0 || process->object.refcount != 1 ||
+        (!reap_owner && __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE)) ||
         thread_process_has_live(process) || thread_process_is_current(process)) {
         pros_ticket_lock_release(&process_registry_lock, irq_flags);
         return -1;
@@ -193,6 +195,9 @@ int process_unregister(struct pros_process *process) {
     return 0;
 }
 
+int process_unregister(struct pros_process *process) {
+    return process_unregister_internal(process, 0);
+}
 
 static int process_is_live(const struct pros_process *process) {
     return process && process->object.type == PROS_OBJECT_PROCESS &&
@@ -423,7 +428,7 @@ static int process_wait_impl(struct pros_process *parent, uint64_t pid, int32_t 
         process_reap_unclaim(child);
         return -5;
     }
-    if (process_unregister(child) != 0) {
+    if (process_unregister_internal(child, 1) != 0) {
         /* Keep a fully reaped process visible if final unlinking fails. */
         child->state = PROS_PROCESS_ZOMBIE;
         process_reap_unclaim(child);
