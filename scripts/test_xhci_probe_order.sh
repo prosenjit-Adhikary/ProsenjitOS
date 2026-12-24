@@ -153,6 +153,7 @@ for invariant in \
     'pros_xhci_disable_legacy_smi(' \
     'pros_xhci_halt_reset(' \
     'pros_xhci_finalize_bar(&controller)' \
+    'xHCI BAR sizing after halt and full resource mapping passed' \
     'pros_xhci_dma_resources_alloc(&controller, resources)'; do
     grep -Fq "$invariant" <<<"$kernel_lifecycle" || {
         echo "kernel xHCI lifecycle is missing: $invariant" >&2
