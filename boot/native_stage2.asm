@@ -90,9 +90,9 @@ collect_e820:
     mov di, E820_BUFFER + 4
     xor bp, bp
 .next:
-    ; E820 returns either a legacy 20-byte record or a complete 24-byte
-    ; record. The ACPI 6.6 extension requires bit 0 set and bits 2:1 clear;
-    ; partial 21-23 byte extensions are treated as legacy 20-byte records.
+    ; E820 response sizes are exact wire-format choices: legacy 20 bytes or
+    ; extended 24 bytes. Reject every partial/oversized response, including
+    ; 21-23 bytes, rather than silently discarding an ambiguous extension.
     mov dword [di + 20], 1
     mov eax, 0xE820
     mov edx, 0x534D4150
@@ -102,11 +102,9 @@ collect_e820:
     cmp eax, 0x534D4150
     jne .fail
     cmp ecx, 20
-    jb .fail
+    je .legacy20
     cmp ecx, 24
-    ja .fail
-    cmp ecx, 24
-    jne .legacy20
+    jne .fail
     mov eax, [di + 20]
     test eax, 1
     jz .fail
