@@ -104,6 +104,7 @@ int pros_acpi_ioapic_read_version(
     uint32_t *version_register)
 {
     volatile uint32_t *registers = 0;
+    uint64_t lock_state;
     int rc;
 
     if (!version_register)
@@ -126,7 +127,7 @@ int pros_acpi_ioapic_read_version(
 
     /* IOREGSEL/IOWIN is one shared transaction: serialize the selector and
      * data read with every other accessor using this controller. */
-    uint64_t lock_state = ops->lock(ops->context);
+    lock_state = ops->lock(ops->context);
     registers[0] = PROS_ACPI_IOAPIC_REG_VERSION;
     __asm__ volatile ("" : : : "memory");
     *version_register = registers[4];
