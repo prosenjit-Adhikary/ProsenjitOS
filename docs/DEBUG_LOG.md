@@ -1,3 +1,10 @@
+## 2026-12-24 — Initial CPL3 IF gate restored on early-debugcon branch
+
+- Rechecked the actual #864 branch after the new K/0/1 debugcon markers were added. Its `enter_user_mode` still had `and qword [rsp], ~0x200`; therefore the user timer preemption implementation could not receive maskable timer IRQs on this branch.
+- This was the same missing carry-forward already found in the closed #863 iteration. The separately validated #861 source head `acb21a3e0d2b9566045ba772fa89f588d938292a` and its full ISO+Native BIOS Build/Boot PASS use `or qword [rsp], 0x200`.
+- Restored IF only in the final CPL3 IRET RFLAGS (kernel setup remains under CLI) and added a source invariant to require the OR and reject the old AND.
+- Fix commits: `e154ebc838c761f43dff6811cf6a22e928c6788e`, `c1acf4e28ae60313b2c25a192febe2477928c400`. New exact-head CI is required; any run on old head `7cbb2565921a75f55bcbbc94274e04b85d61a619` remains invalid for this fix.
+
 ## 2026-12-24 — Debugcon early-stage validation follow-up
 
 - The prior #863 ISO run created `build/qemu-debugcon.log`, but the Actions log showed no hex output lines from the file. Thus the A-I launch stages could not yet distinguish a missing debugcon byte path from a blocked initial data-page map.
