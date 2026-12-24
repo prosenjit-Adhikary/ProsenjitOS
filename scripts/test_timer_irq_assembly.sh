@@ -881,7 +881,7 @@ done
 # rollback stops the LAPIC source before restoring PIT IRQ0.
 SCHEDULER_HANDOFF="$(sed -n '/^static int apic_activate_lapic_scheduler_clock(/,/^static void apic_test_lapic_timer/p' "$KERNEL_C")"
 for invariant in \
-    'const uint8_t vector = PROS_APIC_VECTOR_LAPIC_TIMER;' \
+    'const uint8_t vector = PROS_APIC_VECTOR_TIMER;' \
     'pic_set_irq_mask(0u, 1u)' \
     'pic_get_irq_mask(0u, &verify_masked)' \
     'pros_apic_lapic_timer_set_mask(boot_lapic_mmio, 0u)' \
@@ -904,7 +904,7 @@ restore_pit_line="$(grep -nF 'pic_set_irq_mask(0u, 0u)' <<<"$SCHEDULER_HANDOFF" 
     echo "scheduler-clock handoff must be break-before-make and rollback stop-before-restore" >&2
     exit 1
 }
-grep -Fq 'boot_apic_handlers[PROS_APIC_VECTOR_LAPIC_TIMER] = timer_dispatch;' "$KERNEL_C" || {
+grep -Fq 'boot_apic_handlers[PROS_APIC_VECTOR_TIMER] = timer_dispatch;' "$KERNEL_C" || {
     echo "fixed LAPIC scheduler vector is not connected to the monotonic timer dispatcher" >&2
     exit 1
 }
