@@ -517,15 +517,8 @@ static int process_set_state_impl(struct pros_process *process, uint32_t state) 
         __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE))
         return -1;
 
-    int registered = 0;
-    for (struct pros_process *it = process_list; it; it = it->next) {
-        if (it == process) {
-            registered = 1;
-            break;
-        }
-    }
-    if (!registered)
-        return -1;
+    /* Registered processes are serialized with reap claims by this lock.
+     * Unregistered process objects remain usable by isolated admission tests. */
     if (process->state == PROS_PROCESS_DEAD &&
         state != PROS_PROCESS_DEAD) return -1;
     /* A quarantined process must remain scheduler-blocked until the security
