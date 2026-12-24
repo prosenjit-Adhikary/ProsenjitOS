@@ -102,6 +102,13 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       native_build=true
       native_boot=true
       ;;
+    scripts/test_xhci_probe_order.sh)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      ;;
   esac
 
   # Native BIOS QEMU also verifies the real-disk, partition, VFS and filesystem
