@@ -7,9 +7,9 @@
 int main(void)
 {
     uint64_t redirection = 0u;
-    CHECK(pros_apic_build_masked_redirection(0x40u, 2u, 0u, 0u,
+    CHECK(pros_apic_build_masked_redirection(0x42u, 2u, 0u, 0u,
                                               &redirection) == PROS_APIC_OK);
-    CHECK((redirection & 0xFFu) == 0x40u);
+    CHECK((redirection & 0xFFu) == 0x42u);
     CHECK((redirection & (1ULL << 16)) != 0u);
     CHECK((redirection >> 56) == 2u);
     CHECK((redirection & ((1ULL << 13) | (1ULL << 15))) == 0u);
@@ -23,11 +23,15 @@ int main(void)
                                               &redirection) == PROS_APIC_EINVAL);
     CHECK(pros_apic_build_masked_redirection(0x80u, 0u, 0u, 0u,
                                               &redirection) == PROS_APIC_EINVAL);
-    CHECK(pros_apic_build_masked_redirection(0x40u, 0u, 2u, 0u,
+    CHECK(pros_apic_build_masked_redirection(PROS_APIC_VECTOR_TIMER, 0u, 0u, 0u,
                                               &redirection) == PROS_APIC_EINVAL);
-    CHECK(pros_apic_build_masked_redirection(0x40u, 0u, 0u, 2u,
+    CHECK(pros_apic_build_masked_redirection(PROS_APIC_VECTOR_ERROR, 0u, 0u, 0u,
                                               &redirection) == PROS_APIC_EINVAL);
-    CHECK(pros_apic_build_masked_redirection(0x40u, 0u, 0u, 0u, 0) ==
+    CHECK(pros_apic_build_masked_redirection(0x42u, 0u, 2u, 0u,
+                                              &redirection) == PROS_APIC_EINVAL);
+    CHECK(pros_apic_build_masked_redirection(0x42u, 0u, 0u, 2u,
+                                              &redirection) == PROS_APIC_EINVAL);
+    CHECK(pros_apic_build_masked_redirection(0x42u, 0u, 0u, 0u, 0) ==
           PROS_APIC_EINVAL);
 
     struct pros_apic_lapic_info lapic;
@@ -172,16 +176,16 @@ int main(void)
     }
     {
         uint64_t redirection = 0u;
-        CHECK(pros_apic_build_masked_redirection(0x40u, 0xFEu, 1u, 1u,
+        CHECK(pros_apic_build_masked_redirection(0x42u, 0xFEu, 1u, 1u,
                                                   &redirection) == PROS_APIC_OK);
         CHECK(redirection == (0xFE00000000000000ULL |
                               PROS_APIC_IOAPIC_REDIR_MASK |
-                              (1ULL << 15) | (1ULL << 13) | 0x40u));
+                              (1ULL << 15) | (1ULL << 13) | 0x42u));
         CHECK(pros_apic_build_masked_redirection(0x80u, 0u, 0u, 0u,
                                                   &redirection) == PROS_APIC_EINVAL);
-        CHECK(pros_apic_build_masked_redirection(0x40u, 0u, 2u, 0u,
+        CHECK(pros_apic_build_masked_redirection(0x42u, 0u, 2u, 0u,
                                                   &redirection) == PROS_APIC_EINVAL);
-        CHECK(pros_apic_build_masked_redirection(0x40u, 0u, 0u, 2u,
+        CHECK(pros_apic_build_masked_redirection(0x42u, 0u, 0u, 2u,
                                                   &redirection) == PROS_APIC_EINVAL);
     }
     {
@@ -192,12 +196,16 @@ int main(void)
         CHECK(registry.slots[0x28u].owner == PROS_APIC_VECTOR_OWNER_RESERVED);
         CHECK(registry.slots[PROS_APIC_VECTOR_SYSCALL].owner ==
               PROS_APIC_VECTOR_OWNER_RESERVED);
+        CHECK(registry.slots[PROS_APIC_VECTOR_TIMER].owner ==
+              PROS_APIC_VECTOR_OWNER_RESERVED);
+        CHECK(registry.slots[PROS_APIC_VECTOR_KEYBOARD].owner ==
+              PROS_APIC_VECTOR_OWNER_RESERVED);
         CHECK(registry.slots[PROS_APIC_VECTOR_ERROR].owner ==
               PROS_APIC_VECTOR_OWNER_RESERVED);
         CHECK(registry.slots[PROS_APIC_VECTOR_SPURIOUS].owner ==
               PROS_APIC_VECTOR_OWNER_RESERVED);
         CHECK(pros_apic_vector_allocate(&registry, 1u, &vector) == PROS_APIC_OK);
-        CHECK(vector == PROS_APIC_VECTOR_FIRST_EXTERNAL);
+        CHECK(vector == PROS_APIC_VECTOR_FIRST_EXTERNAL + 2u);
         CHECK(pros_apic_vector_can_route(&registry, vector, 1u) == PROS_APIC_EBUSY);
         CHECK(pros_apic_vector_activate(&registry, vector, 1u) == PROS_APIC_EBUSY);
         CHECK(pros_apic_vector_register_handler(&registry, vector, 2u) == PROS_APIC_EINVAL);
