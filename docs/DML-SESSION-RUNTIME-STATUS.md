@@ -399,3 +399,15 @@ A deeper source pass found a second SMP blocker beyond raw lookup lifetime:
 6. Add multi-vCPU QEMU stress tests for concurrent lookup/register/unregister, spawn-vs-parent-exit, transfer-vs-target-reap, scheduler publication-vs-abort, and retry after injected failures. Until then the process manager remains UP-only.
 
 No code-level lock conversion was attempted in this pass: the broad critical sections are architectural and need a transactional lifecycle redesign, not a blind replacement of `cli` with a spinlock.
+
+
+### 2026-12-24 — parent/child and wait/reap ownership audit
+
+- [x] Confirmed `process_has_children(parent)` scans the published process list and blocks parent exit/unregister while any registered child still stores `child->parent == parent`, including DEAD children awaiting final reap. This is an implicit registry-backed lifetime rule, not an explicit parent reference count.
+- [x] Confirmed `process_wait_internal()` claims a zombie with `teardown_busy` under UP IRQ exclusion, releases interrupts for fallible Windows/Linux provider closes, then reacquires exclusion and revalidates parent identity, child registry identity, parent pointer, zombie state, and teardown ownership before final reap. This is a useful transactional pattern to preserve.
+- [ ] For SMP, the wait claim, lookup pin, and parent-child relation must be coordinated under the same registry/lifecycle synchronization. Otherwise a concurrent parent teardown, child PID reuse, or second reaper can invalidate a pointer during the provider-close window. A boolean `teardown_busy` is only safe if all claim/read/write operations are serialized and the descriptor itself remains pinned.
+- [ ] Decide whether parent-child ownership becomes an explicit strong process reference (acquired before child publication and released only after child unlink) or remains a registry relationship protected by a parent teardown state plus registry lock. Do not mix the two models or double-count ownership.
+- [ ] `process_current()` currently returns one global `current_process` pointer. This must become per-CPU scheduler-owned state before SMP; each CPU's active thread/process relationship must remain pinned across context switches and interrupt/syscall entry/exit. A registry lookup pin does not cover this implicit scheduler reference.
+- [ ] Process exit/terminate paths use UP IRQ exclusion and teardown reservations. Convert their state transitions together with wait/reap and scheduler ownership; do not independently change one path and leave the others with incompatible lifetime semantics.
+
+**Ownership conclusion:** current code has several safety rules that must be preserved (parent blocked by registered children; zombie reaper claim; thread/process association; current-process scheduler ownership). The SMP design must formalize these rules as references/state transitions and tests, rather than replacing them with one generic refcount.
