@@ -198,7 +198,7 @@ static int backend_valid(const struct pros_dml_native_backend *backend)
                 slot->control_send_handle != 0u ||
                 slot->control_receive_handle != 0u ||
                 slot->stop_sent != 0u || slot->stop_acknowledged != 0u ||
-                slot->reserved != 0u)
+                slot->child_exit_pending != 0u || slot->reserved != 0u)
                 return 0;
             for (uint32_t j = 0u; j < sizeof(slot->desktop_id); ++j)
                 if (slot->desktop_id[j] != '\0')
@@ -209,8 +209,13 @@ static int backend_valid(const struct pros_dml_native_backend *backend)
             slot->runtime_handle == 0u ||
             slot->runtime_handle >= backend->next_runtime_handle ||
             slot->stop_sent > 1u || slot->stop_acknowledged > 1u ||
-            slot->reserved != 0u ||
+            slot->child_exit_pending > 1u || slot->reserved != 0u ||
             (slot->stop_acknowledged != 0u && slot->stop_sent == 0u) ||
+            (slot->child_exit_pending != 0u &&
+             (slot->pid != 0u || slot->cleanup_token != 0u ||
+              slot->control_send_handle != 0u ||
+              slot->control_receive_handle != 0u ||
+              slot->stop_acknowledged != 0u)) ||
             (slot->control_send_handle != 0u &&
              slot->control_send_handle == slot->control_receive_handle) ||
             !identifier_valid(slot->desktop_id, sizeof(slot->desktop_id),
@@ -222,7 +227,8 @@ static int backend_valid(const struct pros_dml_native_backend *backend)
             return 0;
         if (slot->pid == 0u && slot->cleanup_token == 0u &&
             slot->control_send_handle == 0u &&
-            slot->control_receive_handle == 0u)
+            slot->control_receive_handle == 0u &&
+            slot->child_exit_pending == 0u)
             return 0;
         for (uint32_t j = 0u; j < i; ++j) {
             const struct pros_dml_native_process_slot *previous =
@@ -613,6 +619,10 @@ static int native_stop(const struct pros_dml_manifest *manifest,
         slot->cleanup_token = 0u;
     }
 
+    if (slot->child_exit_pending != 0u) {
+        clear_slot(slot);
+        return PROS_DML_OK;
+    }
     if (slot->pid == 0u) {
         int close_rc = native_close_control_handle(backend, slot);
         if (close_rc != PROS_DML_OK)
@@ -643,6 +653,7 @@ static int native_stop(const struct pros_dml_manifest *manifest,
              * records FAILED and a later stop retry releases it.
              */
             backend->last_syscall_error = (int64_t)exit_code;
+            slot->child_exit_pending = 1u;
             return PROS_DML_ECHILD_EXITED;
         }
         /* A failed-start rollback is cleanup, not a live-session crash. */
