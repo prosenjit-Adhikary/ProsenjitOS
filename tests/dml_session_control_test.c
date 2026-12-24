@@ -246,6 +246,44 @@ int main(void)
     CHECK(shutdown.calls == 0u && transport.send_calls == 0u &&
           state.pending_nonce == 0u, 12);
 
+    transport = (struct control_mock){0};
+    shutdown = (struct shutdown_mock){0};
+    state = (struct pros_dml_session_control_state){0};
+    mock_set_stop(&transport, 0x5353u);
+    transport.receive_result_override_enabled = 1u;
+    transport.receive_result_override =
+        sizeof(struct pros_dml_session_control_message) + 1u;
+    CHECK(pros_dml_session_control_poll_with_transport(
+        0x10001u, 0x10002u, &state, shutdown_callback, &shutdown,
+        mock_invoke, &transport) == -2, 14);
+    CHECK(shutdown.calls == 0u && transport.send_calls == 0u &&
+          state.pending_nonce == 0u, 14);
+
+    transport = (struct control_mock){0};
+    shutdown = (struct shutdown_mock){0};
+    state = (struct pros_dml_session_control_state){0};
+    mock_set_stop(&transport, 0x5454u);
+    transport.received_size_override_enabled = 1u;
+    transport.received_size_override =
+        (uint32_t)sizeof(struct pros_dml_session_control_message) + 1u;
+    CHECK(pros_dml_session_control_poll_with_transport(
+        0x10001u, 0x10002u, &state, shutdown_callback, &shutdown,
+        mock_invoke, &transport) == -2, 15);
+    CHECK(shutdown.calls == 0u && transport.send_calls == 0u &&
+          state.pending_nonce == 0u, 15);
+
+    transport = (struct control_mock){0};
+    shutdown = (struct shutdown_mock){0};
+    state = (struct pros_dml_session_control_state){0};
+    mock_set_stop(&transport, 0x5555u);
+    transport.receive_result_override_enabled = 1u;
+    transport.receive_result_override = PROSENJIT_SYSCALL_EBADF;
+    CHECK(pros_dml_session_control_poll_with_transport(
+        0x10001u, 0x10002u, &state, shutdown_callback, &shutdown,
+        mock_invoke, &transport) == -2, 16);
+    CHECK(shutdown.calls == 0u && transport.send_calls == 0u &&
+          state.pending_nonce == 0u, 16);
+
     /* Invalid or aliased endpoint capabilities are rejected before IPC. */
     transport = (struct control_mock){0};
     shutdown = (struct shutdown_mock){0};
