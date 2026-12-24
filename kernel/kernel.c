@@ -205,82 +205,89 @@ static int acpi_phys_reader(void *context, uint64_t physical,
 {
     struct boot_acpi_reader_context *reader =
         (struct boot_acpi_reader_context *)context;
+    int firmware_tail = 0;
 
     if (!reader || !mapped || length == 0u)
         return -1;
     ++reader->request_count;
     reader->last_physical = physical;
     reader->last_length = (uint64_t)length;
+
     if (!pros_acpi_memory_range_allowed(&boot_acpi_memory_map,
                                         physical, (uint64_t)length)) {
-        serial_write("ProsenjitOS: ACPI table range is outside usable/ACPI RAM; phys=");
-        serial_hex64(physical);
-        serial_write("; length=");
-        serial_hex64((uint64_t)length);
-        serial_write("\n");
-        /*
-         * Report only memory-map entries overlapping the page-rounded span
-         * that was denied. This identifies firmware/E820 classification
-         * errors without weakening the ACPI RAM admission rule.
-         */
-        if (reader->boot_view && reader->boot_view->header &&
-            reader->boot_view->mmap &&
-            (uint64_t)length <= UINT64_MAX - physical &&
-            physical + (uint64_t)length <=
-                UINT64_MAX - (PROSENJIT_PAGE_SIZE - 1u)) {
-            uint64_t page_start = physical &
-                ~(PROSENJIT_PAGE_SIZE - 1u);
-            uint64_t page_end = (physical + (uint64_t)length +
-                PROSENJIT_PAGE_SIZE - 1u) &
-                ~(PROSENJIT_PAGE_SIZE - 1u);
-            uint32_t reported = 0u;
-            for (uint32_t i = 0u;
-                 i < reader->boot_view->header->mmap_count && reported < 4u;
-                 ++i) {
-                const struct pros_boot_v1_mmap_entry *range =
-                    &reader->boot_view->mmap[i];
-                if (!range->length || range->length > UINT64_MAX - range->base)
-                    continue;
-                uint64_t range_end = range->base + range->length;
-                if (range_end <= page_start || range->base >= page_end)
-                    continue;
-                serial_write("ProsenjitOS: ACPI denied-span mmap entry; base=");
-                serial_hex64(range->base);
-                serial_write("; length=");
-                serial_hex64(range->length);
-                serial_write("; type=");
-                serial_hex64(range->type);
-                serial_write("; mmap index=");
-                serial_hex64(i);
-                serial_write("\n");
-                if (i != 0u) {
-                    const struct pros_boot_v1_mmap_entry *previous =
-                        &reader->boot_view->mmap[i - 1u];
-                    serial_write("ProsenjitOS: ACPI denied-span previous mmap entry; base=");
-                    serial_hex64(previous->base);
+        if (pros_acpi_memory_firmware_tail_range_allowed(
+                &boot_acpi_memory_map, physical, (uint64_t)length)) {
+            firmware_tail = 1;
+        } else {
+            serial_write("ProsenjitOS: ACPI table range is outside usable/ACPI RAM and the bounded firmware-tail candidate; phys=");
+            serial_hex64(physical);
+            serial_write("; length=");
+            serial_hex64((uint64_t)length);
+            serial_write("\n");
+            /*
+             * Report only memory-map entries overlapping the page-rounded span
+             * that was denied. Generic E820 type-2 ranges remain fail-closed.
+             */
+            if (reader->boot_view && reader->boot_view->header &&
+                reader->boot_view->mmap &&
+                (uint64_t)length <= UINT64_MAX - physical &&
+                physical + (uint64_t)length <=
+                    UINT64_MAX - (PROSENJIT_PAGE_SIZE - 1u)) {
+                uint64_t page_start = physical &
+                    ~(PROSENJIT_PAGE_SIZE - 1u);
+                uint64_t page_end = (physical + (uint64_t)length +
+                    PROSENJIT_PAGE_SIZE - 1u) &
+                    ~(PROSENJIT_PAGE_SIZE - 1u);
+                uint32_t reported = 0u;
+                for (uint32_t i = 0u;
+                     i < reader->boot_view->header->mmap_count && reported < 4u;
+                     ++i) {
+                    const struct pros_boot_v1_mmap_entry *range =
+                        &reader->boot_view->mmap[i];
+                    if (!range->length ||
+                        range->length > UINT64_MAX - range->base)
+                        continue;
+                    uint64_t range_end = range->base + range->length;
+                    if (range_end <= page_start || range->base >= page_end)
+                        continue;
+                    serial_write("ProsenjitOS: ACPI denied-span mmap entry; base=");
+                    serial_hex64(range->base);
                     serial_write("; length=");
-                    serial_hex64(previous->length);
+                    serial_hex64(range->length);
                     serial_write("; type=");
-                    serial_hex64(previous->type);
+                    serial_hex64(range->type);
+                    serial_write("; mmap index=");
+                    serial_hex64(i);
                     serial_write("\n");
+                    if (i != 0u) {
+                        const struct pros_boot_v1_mmap_entry *previous =
+                            &reader->boot_view->mmap[i - 1u];
+                        serial_write("ProsenjitOS: ACPI denied-span previous mmap entry; base=");
+                        serial_hex64(previous->base);
+                        serial_write("; length=");
+                        serial_hex64(previous->length);
+                        serial_write("; type=");
+                        serial_hex64(previous->type);
+                        serial_write("\n");
+                    }
+                    if (i + 1u < reader->boot_view->header->mmap_count) {
+                        const struct pros_boot_v1_mmap_entry *next =
+                            &reader->boot_view->mmap[i + 1u];
+                        serial_write("ProsenjitOS: ACPI denied-span next mmap entry; base=");
+                        serial_hex64(next->base);
+                        serial_write("; length=");
+                        serial_hex64(next->length);
+                        serial_write("; type=");
+                        serial_hex64(next->type);
+                        serial_write("\n");
+                    }
+                    ++reported;
                 }
-                if (i + 1u < reader->boot_view->header->mmap_count) {
-                    const struct pros_boot_v1_mmap_entry *next =
-                        &reader->boot_view->mmap[i + 1u];
-                    serial_write("ProsenjitOS: ACPI denied-span next mmap entry; base=");
-                    serial_hex64(next->base);
-                    serial_write("; length=");
-                    serial_hex64(next->length);
-                    serial_write("; type=");
-                    serial_hex64(next->type);
-                    serial_write("\n");
-                }
-                ++reported;
+                if (reported == 0u)
+                    serial_write("ProsenjitOS: ACPI denied-span has no Boot v1 mmap entry\n");
             }
-            if (reported == 0u)
-                serial_write("ProsenjitOS: ACPI denied-span has no Boot v1 mmap entry\n");
+            return -1;
         }
-        return -1;
     }
 
     for (uint32_t i = 0u; i < reader->mapping_count; ++i) {
@@ -307,10 +314,16 @@ static int acpi_phys_reader(void *context, uint64_t physical,
 
     uint64_t virtual_address = 0u;
     {
-        int map_rc = paging_map_ram_region(physical, (uint64_t)length,
-                                           &virtual_address);
+        int map_rc = firmware_tail
+            ? paging_map_firmware_reserved_region(physical,
+                                                   (uint64_t)length,
+                                                   &virtual_address)
+            : paging_map_ram_region(physical, (uint64_t)length,
+                                    &virtual_address);
         if (map_rc != 0) {
-            serial_write("ProsenjitOS: ACPI firmware RAM mapping failed; phys=");
+            serial_write(firmware_tail
+                ? "ProsenjitOS: bounded firmware-tail mapping failed; phys="
+                : "ProsenjitOS: ACPI firmware RAM mapping failed; phys=");
             serial_hex64(physical);
             serial_write("; length=");
             serial_hex64((uint64_t)length);
@@ -318,6 +331,13 @@ static int acpi_phys_reader(void *context, uint64_t physical,
             serial_hex64((uint64_t)(int64_t)map_rc);
             serial_write("\n");
             return -1;
+        }
+        if (firmware_tail) {
+            serial_write("ProsenjitOS: ACPI bounded SeaBIOS firmware-tail table mapping RO/NX/UC; phys=");
+            serial_hex64(physical);
+            serial_write("; length=");
+            serial_hex64((uint64_t)length);
+            serial_write("\n");
         }
     }
 
