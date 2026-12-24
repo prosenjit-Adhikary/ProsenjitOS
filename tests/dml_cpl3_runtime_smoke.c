@@ -496,17 +496,20 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
         for (uint32_t i = 0u;
              i < sizeof(expected_timeout_events) /
                     sizeof(expected_timeout_events[0]); ++i) {
-            if (pros_dml_session_group_event_next(&native_group,
-                                                  timeout_session, &event) !=
-                    PROS_DML_OK ||
-                event.type != expected_timeout_events[i] ||
-                event.sequence != (uint64_t)i + 1u ||
-                !same_text(event.desktop_id, "smoke"))
-                return 18;
+            int event_rc = pros_dml_session_group_event_next(
+                &native_group, timeout_session, &event);
+            if (event_rc != PROS_DML_OK)
+                return (int)(180u + i);
+            if (event.type != expected_timeout_events[i])
+                return (int)(190u + i);
+            if (event.sequence != (uint64_t)i + 1u)
+                return (int)(200u + i);
+            if (!same_text(event.desktop_id, "smoke"))
+                return (int)(210u + i);
         }
         if (pros_dml_session_group_event_next(&native_group, timeout_session,
                                               &event) != PROS_DML_ENOENT)
-            return 19;
+            return 220;
     }
     return 0;
 }
