@@ -50,6 +50,18 @@ static int boot_objects_overlap_reserved_tail(
         return 1;
     end = base + length;
 
+    /* The parsed Boot v1 allocation, including its opaque device bytes,
+     * is bootloader-owned and must never be admitted as firmware table RAM. */
+    if (!view->header->total_size ||
+        view->header->total_size > UINT64_MAX - view->header->self_phys)
+        return 1;
+    {
+        uint64_t boot_end = view->header->self_phys +
+                            view->header->total_size;
+        if (base < boot_end && view->header->self_phys < end)
+            return 1;
+    }
+
     if (view->header->modules_count != 0u) {
         if (!view->modules)
             return 1;
