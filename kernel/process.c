@@ -664,6 +664,7 @@ int process_selftest(void)
 {
     struct pros_process parent;
     struct pros_process child;
+    struct pros_process duplicate_child;
     struct pros_process *saved_current = process_current();
     struct pros_process *registered_init = saved_current;
     int32_t exit_code = 0;
@@ -759,7 +760,10 @@ int process_selftest(void)
         return -31;
     if (child.parent != &parent || child.parent_pid != parent.pid)
         return -5;
-    if (process_create(&parent, &child, 1002u, PROS_SECURITY_LIMITED) == 0)
+    /* Duplicate-PID rejection must use fresh storage. Reinitializing the
+     * already registered child would overwrite its live address-space root. */
+    if (process_create(&parent, &duplicate_child, 1002u,
+                       PROS_SECURITY_LIMITED) == 0)
         return -6;
 
     /* Current-process publication must follow a successful CR3 transition. */
