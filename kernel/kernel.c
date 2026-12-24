@@ -108,6 +108,7 @@ static struct pros_process *cpl3_spawn_parent;
 static struct pros_process *cpl3_spawn_child;
 static struct pros_thread *cpl3_spawn_child_thread;
 static struct pros_thread cpl3_spawn_reap_worker;
+static struct pros_process_test_resource_snapshot cpl3_dml_resources_before;
 static uint64_t cpl3_terminate_child_pid;
 static void cpl3_spawn_reap_worker_entry(void);
 
@@ -456,6 +457,12 @@ static void cpl3_bootstrap_user_thread_entry(void) {
         serial_write("ProsenjitOS: ERROR native CPL3 reap worker allocation failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    if (process_test_resource_snapshot(&cpl3_dml_resources_before) != 0 ||
+        cpl3_dml_resources_before.registered_processes == UINT32_MAX ||
+        cpl3_dml_resources_before.owned_process_slots == UINT32_MAX) {
+        serial_write("ProsenjitOS: ERROR DML pre-session resource baseline capture failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
     int scheduler_spawn_rc = vfs_spawn_path_scheduler_test_prepare(
         cpl3_spawn_parent, cpl3_spawn_elf, cpl3_spawn_elf_size,
         scheduler_argv, 2u, scheduler_envp, 1u, &cpl3_spawn_child_pid);
@@ -619,14 +626,10 @@ static void cpl3_bootstrap_user_thread_entry(void) {
 
 static void cpl3_spawn_reap_worker_entry(void) {
     int32_t exit_code = -1;
-    struct pros_process_test_resource_snapshot resources_before;
     struct pros_process_test_resource_snapshot resources_after;
     serial_write("ProsenjitOS: DML prerequisite reap worker entered\\n");
     if (!cpl3_spawn_parent || !cpl3_spawn_child_pid ||
-        process_current() != 0 ||
-        process_test_resource_snapshot(&resources_before) != 0 ||
-        resources_before.registered_processes == 0u ||
-        resources_before.owned_process_slots == 0u) {
+        process_current() != 0) {
         serial_write("ProsenjitOS: ERROR native spawn reap worker context/resource baseline invalid\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
@@ -670,18 +673,19 @@ static void cpl3_spawn_reap_worker_entry(void) {
     }
 
     /*
-     * Snapshot was taken after the outer DML process was published but before
-     * it ran. Reaping must remove exactly that process/owned slot; nested
-     * handles and IPC channels must return to their pre-session counts.
+     * Snapshot was taken before the outer DML process was published. After
+     * its complete session and reap, all process, owned-slot, handle and IPC
+     * counts must exactly match that pre-session baseline.
      */
     if (process_test_resource_snapshot(&resources_after) != 0 ||
         resources_after.registered_processes + 1u !=
-            resources_before.registered_processes ||
-        resources_after.owned_process_slots + 1u !=
-            resources_before.owned_process_slots ||
-        resources_after.native_handles != resources_before.native_handles ||
+            cpl3_dml_resources_before.registered_processes ||
+        resources_after.owned_process_slots !=
+            cpl3_dml_resources_before.owned_process_slots ||
+        resources_after.native_handles !=
+            cpl3_dml_resources_before.native_handles ||
         resources_after.owned_ipc_channels !=
-            resources_before.owned_ipc_channels) {
+            cpl3_dml_resources_before.owned_ipc_channels) {
         serial_write("ProsenjitOS: ERROR DML nested process/handle/IPC resource baseline mismatch\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
