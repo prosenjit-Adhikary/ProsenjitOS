@@ -2238,3 +2238,29 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Earlier failure trace was Native BIOS page fault `CR2=0x601C` after paging_init. After the owned snapshot fix, the latest native trace reaches storage init and every required ATA/MBR/ProsenjitFS marker passes.
 
 - Current PR state at test time: #848 remains Draft and is 38 commits ahead / 2 behind its pinned #847 base lineage. No mainline merge was performed. Preserve the narrow reserved-tail boundary and do not blanket-allow E820 type 2.
+
+
+## 2026-12-24 — Clean-base ACPI stack and current-main input validation checkpoint
+
+### Clean-base ACPI/APIC dependency stack
+
+- Reconciled the old APIC parent branch's 2-commit mainline drift without rebasing or force-pushing. Compared `main` to the original APIC parent: the only mainline-only file was `docs/DEVELOPMENT_WORK_OWNERSHIP.md`, disjoint from the 30-file APIC/ACPI patch.
+- Created clean-base parent PR #870 on current main: head `8577bbf869b88432d79f0f4db5203caf09f9dbfd`; exactly 30 changed paths, 30 commits ahead / 0 behind. Build/Boot `51572247497` PASS; Security Architecture `51572247574` PASS. ISO and Native BIOS QEMU both passed.
+- Created clean-base root-reader child PR #871 on #870: head `d7ccb1bd211e43601fe408c870a0dab4ff1443e9`; exactly 6 incremental files. Build/Boot `51573253103` PASS; Security Architecture `51573253034` PASS.
+- Created clean-base firmware-memory/Boot v1 child PR #872 on #871: head `2d50a072a9d1e3a5a28083361a4cd486d5dc3aea`; exactly 18 incremental files (the 2 root-reader files are inherited from #871, not duplicated). Build/Boot `51573820103` PASS; Security Architecture `51573820006` PASS. ISO and Native BIOS QEMU both passed.
+- #872 runtime evidence: ISO RSDT -> MADT discovery/parse through reserved-tail RO/NX/UC alias; Native BIOS stable Boot v1 metadata snapshot and explicit no-RSDP skip; ATA PIO real-disk, native LBA boundary, ATA -> MBR -> ProsenjitFS persistent mount, ProsenjitFS journal/recovery; xHCI reset=1/failures=0.
+- Clean stack #870 -> #871 -> #872 is non-draft/Ready for Review and GitHub reports each PR mergeable in dependency order. No PR has an independent approval yet, so these are review-ready, not approved-to-merge.
+- Superseded wrappers #869, #847 and #848 were closed without merge; #868 diagnostic child was also closed. Their source branches and commit histories remain intact for audit/rollback.
+
+### Current-main input capability follow-up
+
+- Refreshed PR #792 base metadata to current main `e4037b9aa4d0e5100256e7f3222ed590411c4d27` without rebasing/force-pushing.
+- Added `tests/input_test.c` regression for empty read, repeated non-destructive peek, oversized consume rejection without event loss, explicit consume, and convenience read/consume release semantics.
+- Exact head `a244317ee37294c1b012062b6fda08025c6989af`: Build/Boot `51575419888` PASS; Security Architecture `51575419894` PASS. New log marker `native input decoder/queue/peek-commit tests passed` present. GitHub reports mergeable=true; PR remains non-draft pending independent review.
+
+### Remaining blocked stacks
+
+- #814 EDD3/native-root branch remains Draft and mergeable=false: 57 ahead / 22 behind main. Mainline-only changes touch overlapping boot, IDT, kernel, build and test files; no blind rebase/port performed.
+- #843 MCFG parser remains Draft on the older #814 base snapshot and overlaps ACPI root/boot protocol/build paths. Do not retarget until #814 is reconciled and exact-head checks rerun.
+- PCI BAR PR #828 remains Draft and unmerged per safety requirements; #827 remains separate and must be reviewed for duplicate BAR transaction logic. Preserve xHCI single destructive sizing and no-access-before-quarantine requirements.
+- Main-based docs PRs #852/#812/#729 have green exact-head Build/Boot and Security runs and are non-draft/mergeable, but have no independent approving review yet.
