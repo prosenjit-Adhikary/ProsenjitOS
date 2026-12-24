@@ -247,6 +247,10 @@ struct pros_process_test_resource_snapshot {
 };
 int process_test_resource_snapshot(
     struct pros_process_test_resource_snapshot *snapshot);
+/* Excludes one process's handles while retaining it in process totals. */
+int process_test_resource_snapshot_excluding_handles(
+    const struct pros_process *excluded_process,
+    struct pros_process_test_resource_snapshot *snapshot);
 
 int process_selftest(void);
 
