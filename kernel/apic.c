@@ -351,7 +351,13 @@ int pros_apic_vector_release(struct pros_apic_vector_registry *registry,
     struct pros_apic_vector_slot *slot = &registry->slots[vector];
     if (slot->owner != owner)
         return PROS_APIC_EINVAL;
-    if (slot->route_active)
+    /* Software deactivation is not proof that the hardware source is masked
+     * or that this vector has drained from LAPIC ISR/IRR on every CPU.
+     * Until a hardware-backed quiescence token/API exists, fail closed for
+     * every vector that has ever admitted a handler. This intentionally
+     * prevents vector reuse; leaking a slot is safer than misdispatching a
+     * late interrupt to a different owner. */
+    if (slot->route_active || slot->handler_registered)
         return PROS_APIC_EBUSY;
     slot->owner = 0u;
     slot->handler_registered = 0u;

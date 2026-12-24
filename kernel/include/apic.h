@@ -88,6 +88,8 @@ int pros_apic_vector_activate(struct pros_apic_vector_registry *registry,
                               uint8_t vector, uint8_t owner);
 int pros_apic_vector_deactivate(struct pros_apic_vector_registry *registry,
                                 uint8_t vector, uint8_t owner);
+/* Release is fail-closed for handler-registered vectors until a hardware
+ * source-mask + per-CPU ISR/IRR drain + handler-quiescence protocol exists. */
 int pros_apic_vector_release(struct pros_apic_vector_registry *registry,
                              uint8_t vector, uint8_t owner);
 int pros_apic_vector_can_route(const struct pros_apic_vector_registry *registry,
