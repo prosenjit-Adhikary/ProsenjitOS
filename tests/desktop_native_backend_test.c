@@ -343,7 +343,7 @@ int main(void)
 
     /* Graceful STOP/ACK, cooperative yield and process reap. */
     mock.spawn_result = 42u;
-    mock.wait_eagain_count = 1u;
+    mock.wait_eagain_count = 2u; /* Initial WAIT plus one receive-poll WAIT. */
     mock.ack_eagain_count = 1u;
     mock.wait_exit_code = 0;
     CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 0u,
@@ -419,7 +419,8 @@ int main(void)
     /* Explicit force-stop is a fallback only after graceful ACK timeout. */
     mock = (struct mock_syscalls){0};
     mock.spawn_result = 44u;
-    mock.wait_eagain_count = 1u;
+    /* Initial WAIT plus all 128 receive-poll WAITs remain EAGAIN. */
+    mock.wait_eagain_count = 129u;
     mock.ack_eagain_count = 128u;
     CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 1u,
                                        mock_verify_executable, &mock,
@@ -625,6 +626,28 @@ int main(void)
           mock.close_count == 2u, 56);
     CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_OK, 56);
     CHECK(pros_dml_native_backend_active_count(&backend) == 0u, 56);
+
+    /*
+     * A child that exits during the bounded ACK receive loop is detected by
+     * the in-loop PROCESS_WAIT poll, even when no valid ACK is available.
+     */
+    mock = (struct mock_syscalls){0};
+    mock.spawn_result = 449u;
+    mock.wait_eagain_count = 1u; /* Start live; exit on the receive-poll WAIT. */
+    mock.ack_eagain_count = 1u;
+    mock.wait_exit_code = 23;
+    CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 0u,
+                                       mock_verify_executable, &mock,
+                                       mock_invoke, &mock) == PROS_DML_OK, 57);
+    handle = 0u;
+    CHECK(ops.start(&xfce, &handle, &backend) == PROS_DML_OK, 57);
+    CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_ECHILD_EXITED, 57);
+    CHECK(pros_dml_native_backend_active_count(&backend) == 1u &&
+          backend.slots[0].pid == 0u &&
+          backend.slots[0].child_exit_pending == 1u &&
+          mock.close_count == 2u, 57);
+    CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_OK, 57);
+    CHECK(pros_dml_native_backend_active_count(&backend) == 0u, 57);
 
     /* Runtime handles remain bound to their desktop ID. */
     mock = (struct mock_syscalls){0};
