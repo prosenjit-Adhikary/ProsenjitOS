@@ -66,3 +66,11 @@ No local build or QEMU execution is claimed here. Workflow conclusions are GitHu
 - PR #854's predecessor port reached the IPC corrupt-waiter recovery marker but later failed the then-unfixed process lifecycle selftest. #858 is the authoritative combined validation attempt; it must complete Build/Boot and runtime marker checks before #809's test is considered integrated.
 - Superseded process PRs #853, #855 and duplicate #856 were closed with comments; #857 remains the canonical process-lifetime follow-up. PR #854 remains open pending #858 validation.
 
+
+## CPU-local alias rollback dependency — PR #804
+
+- PR #804 exact head `d59cb9250210b33f934dfdd0609cf84ae3377f51`; Build/Boot `50961412928` PASS; Security Architecture `50961412900` PASS.
+- It is stacked after the CPU-local alias installation/root propagation branches (#798–#803). Comparing its base family with current #790 shows a diverged history (53 ahead / 22 behind against the current #790 branch at audit time); these branch-local passes do not validate its current integration into #790/#849.
+- The rollback implementation intentionally removes/verifies installed leaves but retains the mapper-created empty intermediate page-table hierarchy under a private ownership marker. It does not free those empty tables or claim remote TLB quiescence. Its rollback test expects PMM free-page count to decrease accordingly; this follows the later correction in its own dependency audit and supersedes older comments about bottom-up table reclamation.
+- This increment still does not implement GS_BASE/KERNEL_GS_BASE transition, SWAPGS/FS/GS per-thread context, NMI paranoid entry, remote TLB shootdown, or AP online scheduling. Preserve it selectively after a fresh current-base audit; do not merge over the newer #790/#849 process/boot tree as a whole.
+
