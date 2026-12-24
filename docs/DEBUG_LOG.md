@@ -7,9 +7,11 @@
 ## 2026-12-24 — Process reap lookup lifetime and state-lock follow-up
 
 - Based on the exact #849 head `6d169b9ee95de3cca465596f34a907fa3ecdec17`, removed the public borrowed `process_lookup()` API. The remaining lookup path returns an explicit retained process reference; syscall target lookup already used this retained form.
-- Removed the redundant pre-registration PID lookup in `process_create()`. PID uniqueness is enforced atomically by `process_register_impl()` while holding `process_registry_lock`, avoiding a check-then-register race and avoiding a borrowed pointer.
+- Replaced the borrowed pre-registration PID lookup with a lock-protected boolean conflict scan. It rejects both an existing live PID and reuse of an object pointer still linked in the registry before `process_init()` can overwrite its address-space root. `process_register_impl()` still repeats PID uniqueness admission under the same registry lock after initialization, so the early scan is not the authoritative race boundary.
 - Changed `process_set_state()` to acquire `process_registry_lock`, so its `reap_claimed` admission check and state mutation are serialized with reap-claim publication. Lock acquisition retains the ticket-lock's local IRQ exclusion semantics.
 - Migrated kernel boot and process-manager lifecycle assertions to retained lookups, with successful temporary references explicitly released. The claimed-process test now checks the retained lookup API only.
+- Exact-head diagnostic on validation PR #855 returned `process_selftest() = -9`. Source review localized this to the child reap/wait portion: the duplicate-PID test reused the already registered child storage. Without an early locked rejection, `process_init()` called `address_space_create()` and overwrote the existing root before registration rejected the duplicate PID. Added a regression that checks the existing child root, refcount, PID, parent and READY state remain unchanged after the duplicate attempt.
+- The corrective code commit is `b489580cd018c98a9d88b38a9f69b47de634e82a`; Build/Boot and Security exact-head validation for this correction are pending.
 - This is an SMP-safety prerequisite improvement, not evidence of AP process scheduling, in-flight retained-reference stress, remote TLB shootdown, or production SMP lifetime safety.
 - Validation for the new follow-up head is pending; no test result is claimed until exact-head CI completes.
 
