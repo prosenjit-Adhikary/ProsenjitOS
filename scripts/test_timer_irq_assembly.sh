@@ -346,6 +346,14 @@ grep -Fq 'two independent CPL3 threads made progress under timer preemption pass
     echo "runtime proof for two timer-preempted CPL3 threads is missing" >&2
     exit 1
 }
+grep -Fq 'inc qword [r14 + 8]' "$ROOT/boot/entry.asm" || {
+    echo "main CPL3 thread must record progress before waiting for the worker" >&2
+    exit 1
+}
+grep -Fq 'cmp qword [r14 + 16], 0' "$ROOT/boot/entry.asm" || {
+    echo "main CPL3 thread must still wait for worker-owned progress" >&2
+    exit 1
+}
 grep -Fq 'user_preempt_worker_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER' "$KERNEL_C" || {
     echo "second CPL3 thread is not initialized with a validated USER IRET frame" >&2
     exit 1
