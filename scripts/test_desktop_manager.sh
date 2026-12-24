@@ -20,6 +20,7 @@ trap 'rm -rf "$TMP_DIR"' EXIT
   -I"$ROOT/user/desktop" \
   "$ROOT/user/desktop/desktop_manager.c" \
   "$ROOT/user/desktop/dml_runtime.c" \
+  "$ROOT/user/desktop/dml_session_group.c" \
   "$ROOT/tests/desktop_runtime_test.c" \
   -pthread \
   -o "$TMP_DIR/desktop_runtime_test"
@@ -63,6 +64,7 @@ mkdir -p "$TMP_DIR/freestanding"
 for source in \
   desktop_manager.c \
   dml_runtime.c \
+  dml_session_group.c \
   dml_native_backend.c \
   dml_session_control.c
 do
@@ -79,6 +81,7 @@ LD_BIN="${LD:-ld}"
 "$LD_BIN" -m elf_x86_64 -r \
   "$TMP_DIR/freestanding/desktop_manager.o" \
   "$TMP_DIR/freestanding/dml_runtime.o" \
+  "$TMP_DIR/freestanding/dml_session_group.o" \
   "$TMP_DIR/freestanding/dml_native_backend.o" \
   "$TMP_DIR/freestanding/dml_session_control.o" \
   -o "$TMP_DIR/freestanding/dml-session-runtime.o"
