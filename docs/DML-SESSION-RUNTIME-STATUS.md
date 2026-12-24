@@ -335,3 +335,16 @@ The next prerequisite is a separately reviewed minimal freestanding userspace ex
 - [ ] Include failure-path baselines (spawn rejection, malformed ACK, child exit failure, STOP timeout, close retry) only where the kernel fixture can deterministically inject the fault without weakening the production admission path.
 
 **Audit result:** resource-count verification is not currently implemented. Existing thread counters and adapter slot counts are insufficient substitutes. The next implementation must add narrowly scoped kernel test instrumentation first; no resource-baseline pass is claimed.
+
+
+### 2026-12-24 — resource snapshot synchronization safety gate
+
+- [x] Followed the process-registry and IPC-owned-slot mutation paths rather than assuming local interrupt masking provides SMP exclusion.
+- [x] Confirmed the process registry uses `process_irq_save()`, a local-CPU `cli` critical section with a non-atomic per-CPU-style depth variable; it is explicitly documented in source as UP-only. It does not serialize registry traversal/mutation across CPUs.
+- [x] Confirmed IPC-owned channel-slot allocation and finalizer release also use local `cli` only; the 16-slot registry has no registry-wide SMP spinlock. Per-channel locking and the object/handle subsystem's global atomic lock do not protect this separate slot registry.
+- [x] Therefore, adding a supposedly global process/handle/channel snapshot now would either race on SMP or falsely label a single-CPU observation as globally safe. No such counter API or misleading baseline assertion has been added.
+- [ ] Before global resource-baseline instrumentation, establish and test SMP-safe synchronization for the process registry/lifecycle and IPC-owned-slot registry, with a documented lock order relative to the object/handle lock and channel locks. Preserve callback/finalizer dispatch outside locks where required.
+- [ ] Then implement a read-only kernel-test snapshot that counts registered processes, live native handle entries, and allocated owned-channel slots while holding the appropriate synchronization; never expose raw pointers, handle values, or a userspace syscall.
+- [ ] Capture/compare the snapshot around nested DML start/STOP/ACK/reap/endpoint-close in ISO and native BIOS QEMU, plus deterministic failure paths.
+
+**Safety decision:** the resource-baseline gate remains OPEN. Current process-registry and IPC-slot ownership are UP-only, so the instrumentation is blocked on the relevant SMP synchronization contract; do not work around this by merely disabling local interrupts or by reusing unrelated thread/adapter counters.
