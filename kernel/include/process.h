@@ -235,6 +235,19 @@ uint64_t process_transfer_handle_move(struct pros_process *source,
 void process_set_current(struct pros_process *process);
 struct pros_process *process_current(void);
 
+/*
+ * UP kernel-fixture resource accounting. This snapshot is deliberately not a
+ * userspace ABI and must not be used as an SMP synchronization primitive.
+ */
+struct pros_process_test_resource_snapshot {
+    uint32_t registered_processes;
+    uint32_t native_handles;
+    uint32_t owned_process_slots;
+    uint32_t owned_ipc_channels;
+};
+int process_test_resource_snapshot(
+    struct pros_process_test_resource_snapshot *snapshot);
+
 int process_selftest(void);
 
 #endif
