@@ -1,3 +1,12 @@
+## 2026-12-24 — Initial CPL3 IF gate found and corrected after QEMU timeout
+
+- First #859 exact-head Build/Boot run `51519404304` compiled successfully and passed source/timer assembly invariants, but ISO QEMU failed the new two-CPL3 progress marker. LINT0/AP/Native BIOS downstream jobs were skipped.
+- Serial output showed both CPL3 threads and their separate user stacks prepared; QEMU then timed out before any user progress marker. The QEMU interrupt trace showed timer vector `0x40` delivery only at CPL0; it did not show CPL3-origin timer delivery.
+- Root cause: `boot/entry.asm:enter_user_mode` still cleared IF in the initial IRET RFLAGS (`and qword [rsp], ~0x200`), leaving the first CPL3 stream unable to receive timer IRQs even though the PIC/LAPIC timer handlers now accept validated USER frames.
+- Corrected the initial user IRET flags by setting IF (`or qword [rsp], 0x200`) only in the final entry trampoline. Kernel setup remains under CLI until the user IRET. Added source regression checks requiring IF in the initial CPL3 frame and rejecting the old IF-clear instruction.
+- Corrected the runtime-test entry serial marker newline at the same time. New code/test commits: `4b856f23944efe2fb6cdcd785dcf2d9707e2e849`, `042e53cf0f92c2bdf6c31f77fa7c12435af646e4`, plus the diagnostic marker correction `eb97cdd3f9114be263621d4f9145d914e9448601`.
+- New exact-head Build/Boot and Security Architecture validation is pending. The prior QEMU timeout remains a FAIL for its original SHA and is not superseded until the corrected head produces both ISO and Native BIOS CPL3 timer-progress markers.
+
 ## 2026-12-24 — Two-live-CPL3-thread timer preemption acceptance work
 
 - Based on the exact passing #858 source head `07110c98125262e51f2921e3c4b3544bfb71d138`; implementation is isolated in Draft PR #859 and does not alter the #858 branch.
