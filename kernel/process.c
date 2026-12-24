@@ -257,7 +257,7 @@ static int process_release_resources(struct pros_process *process) {
 int process_init(struct pros_process *process,
                  uint64_t pid,
                  uint32_t security_level) {
-    if (!process) return -1;
+    if (!process || process_storage_is_registered(process)) return -1;
     if (security_level != PROS_SECURITY_LIMITED &&
         security_level != PROS_SECURITY_SUPER) return -1;
     if (address_space_create(&process->address_space) != 0) return -1;
@@ -323,9 +323,7 @@ int process_create(struct pros_process *parent,
                    uint32_t security_level) {
     if (!child || pid == 0) return -1;
     if (parent && !process_is_active(parent)) return -1;
-    /* Never reinitialize caller storage that is already registry-owned. */
-    if (process_storage_is_registered(child)) return -1;
-    /* process_register() performs the authoritative duplicate-PID check. */
+    /* process_init() rejects storage already owned by the process registry. */
     if (process_init(child, pid, security_level) != 0) return -1;
 
     uint64_t irq_flags = pros_irq_save_disable();
