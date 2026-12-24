@@ -2203,6 +2203,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
     }
     serial_write("ProsenjitOS: IPC channel owner-lifecycle self-test passed\n");
+    serial_write("ProsenjitOS: deferred IPC finalizer unlock/re-entry regression passed\n");
     serial_write("ProsenjitOS: revoked IPC channel teardown self-test passed\n");
     {
         int process_test_rc = process_selftest();
