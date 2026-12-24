@@ -118,38 +118,18 @@ cmp ecx, 20\n    je .legacy20\n    cmp ecx, 24\n    jne .fail' <<<"$COLLECT_BLOC
     exit 1
 }
 
-# Exercise adversarial response lengths against the accepted wire contract.
-for size in 19 20 21 22 23 24 25 65535; do
-    expected=reject
-    [[ "$size" == 20 || "$size" == 24 ]] && expected=accept
-    actual=reject
-    [[ "$size" == 20 || "$size" == 24 ]] && actual=accept
-    [[ "$actual" == "$expected" ]] || {
-        echo "unexpected E820 returned-size policy for ECX=$size" >&2
-        exit 1
-    }
-done
-
-valid_e820_attributes() {
-    local value="$1"
-    (( (value & 1) != 0 && (value & 6) == 0 &&
-       (value & 0xFFFFFFF0) == 0 ))
-}
-expect_e820_attributes() {
-    local value="$1" expected="$2" actual=reject
-    if valid_e820_attributes "$value"; then actual=accept; fi
-    [[ "$actual" == "$expected" ]] || {
-        echo "unexpected E820 extended-attribute policy for $value" >&2
-        exit 1
-    }
-}
-expect_e820_attributes 0x1 accept
-expect_e820_attributes 0x9 accept
-expect_e820_attributes 0x0 reject
-expect_e820_attributes 0x3 reject
-expect_e820_attributes 0x5 reject
-expect_e820_attributes 0x11 reject
-expect_e820_attributes 0x80000001 reject
+# Require exactly two ECX comparisons in the collector: the explicit
+# 20-byte legacy branch and the exact 24-byte extended branch.
+if [[ "$(grep -Ec '^[[:space:]]*cmp ecx,' <<<"$COLLECT_BLOCK")" -ne 2 ]]; then
+    echo "native E820 collector must not accept intermediate response sizes" >&2
+    exit 1
+fi
+# Bit 3 is defined (AddressRangeErrorLog), so the reserved mask must begin at
+# bit 4 rather than rejecting the complete upper nibble.
+if grep -Fq 'test eax, 0xFFFFFFF8' <<<"$COLLECT_BLOCK"; then
+    echo "native E820 collector must preserve the defined bit-3 attribute" >&2
+    exit 1
+fi
 
 TYPE_BLOCK="$(awk '/; E820 extension attributes were validated during collection/ { active=1 } active { print } active && /^\.class_ready:/ { exit }' "$SOURCE")"
 for expected in \
