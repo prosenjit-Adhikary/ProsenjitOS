@@ -140,13 +140,25 @@ static int event_valid_locked(struct pros_event *event)
     return 1;
 }
 
-static void event_remove_waiter_locked(struct pros_event *event, uint32_t index)
+static int event_remove_waiter_locked(
+    struct pros_event *event, uint32_t index,
+    struct pros_object_finalize_event *finalize_events,
+    uint32_t *finalize_count)
 {
+    if (!event || !finalize_events || !finalize_count ||
+        index >= event->waiter_count ||
+        *finalize_count >= PROSENJIT_EVENT_WAITERS_MAX)
+        return -1;
+    struct pros_object_finalize_event finalize = {0, 0, 0};
+    if (object_release_deferred(&event->object, &finalize) != 0)
+        return -1;
     for (uint32_t i = index + 1u; i < event->waiter_count; ++i)
         event->waiters[i - 1u] = event->waiters[i];
     --event->waiter_count;
     event->waiters[event->waiter_count] = 0;
-    (void)object_release(&event->object);
+    if (finalize.object)
+        finalize_events[(*finalize_count)++] = finalize;
+    return 0;
 }
 
 int event_waiter_valid(struct pros_event *event, struct pros_thread *thread)
@@ -174,17 +186,25 @@ int event_cancel_waiter(struct pros_event *event, struct pros_thread *thread)
         event_unlock(event, flags);
         return PROSENJIT_EVENT_EINVAL;
     }
+    struct pros_object_finalize_event finalize_events[1] = {{0, 0, 0}};
+    uint32_t finalize_count = 0u;
     for (uint32_t i = 0u; i < event->waiter_count; ++i) {
         if (event->waiters[i] != thread) continue;
-        event_remove_waiter_locked(event, i);
+        int release_rc = event_remove_waiter_locked(
+            event, i, finalize_events, &finalize_count);
         event_unlock(event, flags);
-        return PROSENJIT_EVENT_OK;
+        for (uint32_t j = 0u; j < finalize_count; ++j)
+            object_finalize_dispatch(&finalize_events[j]);
+        return release_rc == 0 ? PROSENJIT_EVENT_OK : PROSENJIT_EVENT_EBUSY;
     }
     event_unlock(event, flags);
     return PROSENJIT_EVENT_EBUSY;
 }
 
-static int event_wake_waiters_locked(struct pros_event *event)
+static int event_wake_waiters_locked(
+    struct pros_event *event,
+    struct pros_object_finalize_event *finalize_events,
+    uint32_t *finalize_count)
 {
     if (!event->signaled || event->waiter_count == 0u)
         return PROSENJIT_EVENT_EBUSY;
@@ -196,7 +216,9 @@ static int event_wake_waiters_locked(struct pros_event *event)
             ? thread_wake_complete(thread, 0u)
             : thread_wake(thread);
         if (wake_rc == 0) {
-            event_remove_waiter_locked(event, index);
+            if (event_remove_waiter_locked(
+                    event, index, finalize_events, finalize_count) != 0)
+                return PROSENJIT_EVENT_EBUSY;
             ++woke;
             if (!event->manual_reset) {
                 event->signaled = 0u;
@@ -219,8 +241,13 @@ int event_wake_waiters(struct pros_event *event)
         event_unlock(event, flags);
         return PROSENJIT_EVENT_EINVAL;
     }
-    int rc = event_wake_waiters_locked(event);
+    struct pros_object_finalize_event finalize_events[
+        PROSENJIT_EVENT_WAITERS_MAX] = {{0, 0, 0}};
+    uint32_t finalize_count = 0u;
+    int rc = event_wake_waiters_locked(event, finalize_events, &finalize_count);
     event_unlock(event, flags);
+    for (uint32_t i = 0u; i < finalize_count; ++i)
+        object_finalize_dispatch(&finalize_events[i]);
     return rc;
 }
 
@@ -229,6 +256,10 @@ int event_wait_timeout(struct pros_event *event, struct pros_thread *thread,
 {
     if (!event || !thread || thread_current() != thread)
         return PROSENJIT_EVENT_EINVAL;
+    struct pros_object_finalize_event finalize_events[
+        PROSENJIT_EVENT_WAITERS_MAX] = {{0, 0, 0}};
+    uint32_t finalize_count = 0u;
+retry_event_wait:
     uint64_t flags = event_lock(event);
     if (!event_valid_locked(event)) {
         event_unlock(event, flags);
@@ -237,9 +268,18 @@ int event_wait_timeout(struct pros_event *event, struct pros_thread *thread,
     /*
      * Never let a new caller steal an auto-reset signal from an older waiter
      * whose wake is pending frame publication or run-queue admission.
+     * Any finalizer callback is dispatched only after dropping event->lock.
      */
-    if (event->signaled && event->waiter_count != 0u)
-        (void)event_wake_waiters_locked(event);
+    if (event->signaled && event->waiter_count != 0u) {
+        (void)event_wake_waiters_locked(event, finalize_events, &finalize_count);
+        if (finalize_count != 0u) {
+            event_unlock(event, flags);
+            for (uint32_t i = 0u; i < finalize_count; ++i)
+                object_finalize_dispatch(&finalize_events[i]);
+            finalize_count = 0u;
+            goto retry_event_wait;
+        }
+    }
     if (event->signaled &&
         (event->manual_reset || event->waiter_count == 0u)) {
         if (!event->manual_reset) event->signaled = 0u;
@@ -274,8 +314,10 @@ int event_wait_timeout(struct pros_event *event, struct pros_thread *thread,
         return PROSENJIT_EVENT_EINVAL;
     }
     if (thread_block_kind(event, PROS_THREAD_WAIT_EVENT) != 0) {
-        (void)object_release(&event->object);
+        struct pros_object_finalize_event finalize = {0, 0, 0};
+        (void)object_release_deferred(&event->object, &finalize);
         event_unlock(event, flags);
+        object_finalize_dispatch(&finalize);
         return PROSENJIT_EVENT_EINVAL;
     }
     thread->wait_deadline_tick = deadline_tick;
@@ -310,9 +352,14 @@ int event_timeout_waiter(struct pros_thread *waiter, uint64_t now)
             event_unlock(event, flags);
             return -1; /* retry after frame publication or enqueue recovery */
         }
-        event_remove_waiter_locked(event, index);
+        struct pros_object_finalize_event finalize_events[1] = {{0, 0, 0}};
+        uint32_t finalize_count = 0u;
+        int release_rc = event_remove_waiter_locked(
+            event, index, finalize_events, &finalize_count);
         event_unlock(event, flags);
-        return 1;
+        for (uint32_t i = 0u; i < finalize_count; ++i)
+            object_finalize_dispatch(&finalize_events[i]);
+        return release_rc == 0 ? 1 : -1;
     }
     event_unlock(event, flags);
     return 0;
@@ -331,9 +378,14 @@ int event_set(struct pros_event *event)
         return PROSENJIT_EVENT_EINVAL;
     }
     event->signaled = 1u;
+    struct pros_object_finalize_event finalize_events[
+        PROSENJIT_EVENT_WAITERS_MAX] = {{0, 0, 0}};
+    uint32_t finalize_count = 0u;
     if (event->waiter_count != 0u)
-        (void)event_wake_waiters_locked(event);
+        (void)event_wake_waiters_locked(event, finalize_events, &finalize_count);
     event_unlock(event, flags);
+    for (uint32_t i = 0u; i < finalize_count; ++i)
+        object_finalize_dispatch(&finalize_events[i]);
     return PROSENJIT_EVENT_OK;
 }
 
