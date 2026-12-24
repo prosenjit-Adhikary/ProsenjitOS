@@ -2264,3 +2264,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Added the same `PROSENJIT_BOOT_V1_MAX_MODULES` and non-null modules-array checks at the public admission helper boundary. Invalid metadata now returns `PROS_ACPI_MEMORY_EINVAL` before changing the output map.
 - Added regression coverage for oversized module counts and nonzero module counts with a null module array; the tests also assert that the output remains untouched on these invalid-argument paths.
 - Scope is limited to defensive API validation and its host test; the valid Boot v1 path and reserved-tail admission policy are unchanged. Exact-head Build/Boot and Security Architecture workflows must pass on the updated PR #872 head.
+
+## 2026-12-24 — ACPI E820 response and reserved-memory admission hardening (PR #872)
+
+- Native Stage-2 E820 collection now accepts only exact 20-byte legacy records or exact 24-byte extended records. Every other ECX value, including 21, 22, and 23, fails closed. The source regression gate checks the exact branch sequence.
+- Removed the SeaBIOS malloc_high/type-2 reserved-tail inference. Adjacency, size, alignment, and cache attributes are not provenance. The ACPI reader admits only firmware-map usable, ACPI reclaim, or ACPI NVS ranges; generic reserved entries remain denied.
+- Added adversarial ACPI memory-map fixtures showing that contiguous, aligned, small and displaced reserved ranges cannot become readable ACPI memory.
+- Retained the low-level RO/NX/UC reserved-region mapping primitive and its paging self-test, but it has no ACPI caller and does not authorize any physical range. A future caller must independently prove safe-RAM provenance first.
+- Removed the tail-candidate data fields, derivation helper, ACPI reader exception, and associated kernel call path. Boot v1 snapshot lifetime and post-paging discovery ordering remain intact.
+- Exact-head Build/Boot and Security checks are being rerun after these changes; no pass is claimed until both workflows complete on the final PR head.
