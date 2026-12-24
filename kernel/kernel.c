@@ -250,7 +250,31 @@ static int acpi_phys_reader(void *context, uint64_t physical,
                 serial_hex64(range->length);
                 serial_write("; type=");
                 serial_hex64(range->type);
+                serial_write("; mmap index=");
+                serial_hex64(i);
                 serial_write("\n");
+                if (i != 0u) {
+                    const struct pros_boot_v1_mmap_entry *previous =
+                        &reader->boot_view->mmap[i - 1u];
+                    serial_write("ProsenjitOS: ACPI denied-span previous mmap entry; base=");
+                    serial_hex64(previous->base);
+                    serial_write("; length=");
+                    serial_hex64(previous->length);
+                    serial_write("; type=");
+                    serial_hex64(previous->type);
+                    serial_write("\n");
+                }
+                if (i + 1u < reader->boot_view->header->mmap_count) {
+                    const struct pros_boot_v1_mmap_entry *next =
+                        &reader->boot_view->mmap[i + 1u];
+                    serial_write("ProsenjitOS: ACPI denied-span next mmap entry; base=");
+                    serial_hex64(next->base);
+                    serial_write("; length=");
+                    serial_hex64(next->length);
+                    serial_write("; type=");
+                    serial_hex64(next->type);
+                    serial_write("\n");
+                }
                 ++reported;
             }
             if (reported == 0u)
