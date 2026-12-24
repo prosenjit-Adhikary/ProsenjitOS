@@ -122,6 +122,32 @@ static int test_seabios_firmware_tail_candidate(void)
 int main(void)
 {
     CHECK(test_seabios_firmware_tail_candidate() == 0);
+
+    /* The public admission helper must enforce the borrowed module-array
+     * bounds itself, not rely only on the kernel snapshot caller. */
+    {
+        struct pros_acpi_memory_map invalid_map = {0};
+        struct pros_boot_v1_header invalid_header = {0};
+        struct pros_boot_v1_mmap_entry invalid_mmap[1] = {
+            {0x1000u, 0x1000u, PROSENJIT_BOOT_MEMORY_USABLE, 0u}
+        };
+        struct pros_boot_v1_view invalid_view = {0};
+        invalid_header.mmap_count = 1u;
+        invalid_header.modules_count =
+            PROSENJIT_BOOT_V1_MAX_MODULES + 1u;
+        invalid_view.header = &invalid_header;
+        invalid_view.mmap = invalid_mmap;
+        invalid_map.count = 7u;
+        CHECK(pros_acpi_memory_map_from_boot_v1(&invalid_view, &invalid_map) ==
+              PROS_ACPI_MEMORY_EINVAL);
+        CHECK(invalid_map.count == 7u);
+
+        invalid_header.modules_count = 1u;
+        CHECK(pros_acpi_memory_map_from_boot_v1(&invalid_view, &invalid_map) ==
+              PROS_ACPI_MEMORY_EINVAL);
+        CHECK(invalid_map.count == 7u);
+    }
+
     static struct pros_acpi_memory_map map;
     struct pros_boot_v1_header header = {0};
     struct pros_boot_v1_mmap_entry entries[5] = {
