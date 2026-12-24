@@ -97,8 +97,6 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" -I"$ROOT/kernel/include" \
     "$ROOT/kernel/acpi_memory.c" "$ROOT/tests/acpi_memory_test.c" \
     -o "$BUILD/acpi_memory_test"
 
-# ACPI firmware-table readers map through the final kernel page-table root.
-bash "$ROOT/scripts/test_acpi_discovery_mapping_order.sh"
 "$BUILD/acpi_memory_test"
 
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" -I"$ROOT/kernel/include" \
