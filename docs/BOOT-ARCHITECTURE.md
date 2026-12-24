@@ -1436,6 +1436,6 @@ Still outside this PR's implemented scope: a GRUB Multiboot2-to-v1 adapter, a na
 
 - The current Stage-2 collector requests a 24-byte descriptor and accepts only a returned ECX of exactly 20 or exactly 24. ECX 20 consumes the legacy base descriptor and uses the preinitialized deterministic attribute default; ECX 24 validates the complete extended-attribute dword.
 - All other returned sizes reject before the record is retained, including 19, 21, 22, 23, and values above 24. Partial 21–23-byte extension data is never normalized into a legacy record.
-- ACPI 6.6 extended-attribute bit 0 is required to be set as a reserved bit; bits 2:1 must be clear; bits 31:4 must be zero; bit 3 is the defined AddressRangeErrorLog attribute. Disabled memory is classified by E820 type 6, not by bit 0.
-- `scripts/test_native_stage2_memory_map.sh` checks the exact compare/branch sequence and the valid 24-byte attribute checks. QEMU/build CI runs on PR #872 verify the assembled native Stage-2 path.
+- ACPI 6.6 extended-attribute bit 0 is required to be set as a reserved bit; bits 2:1 must be clear; bits 31:4 must be zero; bit 3 is the defined AddressRangeErrorLog attribute and causes the range to remain reserved even when the source type is 1. Disabled memory is classified by E820 type 6, not by bit 0.
+- `scripts/test_native_stage2_memory_map.sh` checks the exact compare/branch sequence, the full 24-byte reserved-bit mask, and that AddressRangeErrorLog ranges are kept reserved before type-1 admission. Exact-head Build/Boot and Security CI verify the assembled native Stage-2 path.
 - This entry supersedes all earlier test-plan statements in this document that accepted ECX 21–23 as legacy responses.
