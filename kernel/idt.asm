@@ -569,10 +569,15 @@ pros_apic_rdmsr_fault_fixup:
 
 
 ; LAPIC error (0x4F) and spurious (0xFF) vectors use dedicated stubs.
+global isr_apic_keyboard
 global isr_apic_error
 global isr255
 global apic_isr_common
 extern apic_interrupt_dispatch
+isr_apic_keyboard:
+    push qword 0
+    push qword 0x41
+    jmp apic_isr_common
 isr_apic_error:
     push qword 0
     push qword 0x4F
@@ -655,7 +660,7 @@ pros_apic_wrmsr_fault_fixup:
 ; 0x40 has a scheduler-aware timer frame; 0x4F has a dedicated error path.
 %assign apic_vector 0x40
 %rep 0x3F
-%if apic_vector != 0x40 && apic_vector != 0x4F
+%if apic_vector != 0x40 && apic_vector != 0x41 && apic_vector != 0x4F
 global isr_apic_%+apic_vector
 isr_apic_%+apic_vector:
     push qword 0
@@ -673,6 +678,8 @@ apic_vector_stub_table:
 %rep 0x3F
 %if apic_vector == 0x40
     dq isr_apic_timer
+%elif apic_vector == 0x41
+    dq isr_apic_keyboard
 %elif apic_vector == 0x4F
     dq isr_apic_error
 %else
