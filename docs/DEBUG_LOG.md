@@ -2198,3 +2198,16 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Native BIOS QEMU was skipped by the changed-path policy; this is not a native BIOS pass. QEMU boot confirms controller/keyboard initialization, not injected key delivery.
 - Scope remains a kernel-internal keyboard foundation. A userspace input event interface, USB HID keyboard/pointer, pointer events, keymap/layout translation, and end-to-end desktop input delivery are not implemented.
 
+
+## 2026-12-24 — Clean-main PCI BAR transaction and xHCI bootstrap integration
+
+- Created `fix/pci-bar-transaction-current-main-20261224` directly from current main `e4037b9aa4d0e5100256e7f3222ed590411c4d27`. Historical PCI work in PR #814 and overlapping branches #827/#828 were left untouched.
+- Ported the PCI configuration test backend, bounded BAR transaction rollback, command/BAR readback verification, sticky per-BDF quarantine, quarantine-aware public config access, read-only BAR assignment snapshots, validated-resource mapping, and 4 KiB xHCI bootstrap mapping. Optional PCI IDE mode/port decoding from the source branch was intentionally excluded.
+- Replaced only the xHCI PCI lifecycle block in `kernel/kernel.c`; unrelated APIC, SMP/GS, BIOS EDD, boot protocol, rootfs and process-lifecycle changes from the historical branch were not imported.
+- xHCI now clears and verifies bus mastering, snapshots BAR0 without destructive sizing, maps the bounded bootstrap page, then performs ownership handoff, legacy-SMI disable and verified halt/reset. `pros_xhci_finalize_bar()` is the single destructive BAR0 sizing site and maps the same validated BAR snapshot; kernel lifecycle calls it before DMA allocation/programming.
+- Added `scripts/test_xhci_probe_order.sh` and wired it into `scripts/build.sh`. The source-order gate rejects destructive/full BAR mapping from `pros_xhci_probe()` and requires exactly one `pci_get_bar()` in the post-halt finalizer.
+- Updated `scripts/classify_ci_changes.sh` so PCI/xHCI source/header changes select Native BIOS build/boot as well as the existing ISO path. Changes to the xHCI order-test script force the full validation matrix. Added matching cases to `scripts/test_ci_change_mapping.sh`.
+- Corrected the PCI header comments so the read-only BAR snapshot and destructive-sizing/quarantine contracts are attached to the respective declarations.
+- This branch is a selective integration, not a merge/rebase of #814. It intentionally does not port #814's unrelated IDE discovery, APIC/SMP, EDD/native-loader, or rootfs/desktop changes.
+- Validation state at log entry creation: source files and static invariants were reviewed via GitHub. Fresh exact-head host/build, source-order, PCI fault-injection selftests, ISO QEMU, Native BIOS QEMU, and Security Architecture runs are still required; do not treat prior #814 workflow runs as evidence for this branch.
+- No PR has been opened and no merge has been attempted yet.
