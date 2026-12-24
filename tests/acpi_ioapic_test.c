@@ -65,6 +65,15 @@ int main(void)
         require(pros_acpi_ioapic_build_redirection(31u, 0u, 0u, 0u,
                     1u, &entry) == PROS_ACPI_IOAPIC_EFORMAT && entry == 0u,
                 "exception vector accepted or output not cleared");
+        require(pros_acpi_ioapic_build_redirection(0x20u, 0u, 0u, 0u,
+                    1u, &entry) == PROS_ACPI_IOAPIC_EFORMAT && entry == 0u,
+                "legacy PIC vector accepted");
+        require(pros_acpi_ioapic_build_redirection(0x2Fu, 0u, 0u, 0u,
+                    1u, &entry) == PROS_ACPI_IOAPIC_EFORMAT && entry == 0u,
+                "legacy PIC slave vector accepted");
+        require(pros_acpi_ioapic_build_redirection(0x80u, 0u, 0u, 0u,
+                    1u, &entry) == PROS_ACPI_IOAPIC_EFORMAT && entry == 0u,
+                "CPL3 syscall vector accepted for an external interrupt");
         require(pros_acpi_ioapic_build_redirection(255u, 0u, 0u, 0u,
                     1u, &entry) == PROS_ACPI_IOAPIC_EFORMAT,
                 "reserved vector 255 accepted");
