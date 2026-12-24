@@ -102,7 +102,7 @@ collect_e820:
     cmp eax, 0x534D4150
     jne .fail
     cmp ecx, 20
-    je .legacy20
+    je .record_valid
     cmp ecx, 24
     jne .fail
     mov eax, [di + 20]
@@ -110,9 +110,6 @@ collect_e820:
     jz .fail
     test eax, 6
     jnz .fail
-    jmp .record_valid
-.legacy20:
-    mov dword [di + 20], 1
 .record_valid:
     inc bp
     add di, 24
