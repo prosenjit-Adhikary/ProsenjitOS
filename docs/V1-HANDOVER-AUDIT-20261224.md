@@ -335,3 +335,14 @@ This section supersedes any older head/status statements above where they differ
 - #843 MCFG parser remains Draft on a stale #814 base snapshot and changes ACPI root/Boot Protocol/build files. Do not retarget until #814 is reconciled and exact-head checks run.
 - PCI BAR #828 stays Draft/unmerged. Preserve the no-overlapping BAR implementation rule, destructive-sizing rollback/fault-injection evidence, BDF quarantine and xHCI single-sizing-after-halt invariant.
 - Main-based docs PRs #812 and #729 (and this handover #852) have non-draft/mergeable clean bases and green recorded exact-head workflows, but none has an independent approving review.
+
+
+
+## GitHub state correction — exact-head and ancestry recheck (2026-12-24)
+
+- Handover audit PR #852 exact head before this note: `9a2d6456d1f3a616e28ced27bbba05adbabc226e`. Build/Boot run `51576142508` and Security Architecture run `51576142470` both completed **PASS**. This is a documentation-only audit update; only the jobs selected by the documentation path policy are counted.
+- PR #792 exact head: `a244317ee37294c1b012062b6fda08025c6989af`. Build/Boot `51575419888` and Security Architecture `51575419894` both **PASS** on that exact head.
+- **Correction to the previous “current-main input capability” wording:** #792's base metadata points to current main `e4037b9aa4d0e5100256e7f3222ed590411c4d27`, but commit-graph comparison still reports **2 commits ahead / 15 behind** (diverged). The feature and mainline deltas overlap in `kernel/kernel.c`; the other changed paths are disjoint. A base-field refresh is not proof that those 15 mainline commits are in the feature branch. Do not describe #792 as fully synchronized or merge-ready until that ancestry/code integration is completed and exact-head CI is rerun.
+- Main-based documentation PRs #729 and #812 remain ahead-only (5/0 and 2/0 respectively) with exact-head Build/Boot and Security checks passing. #852 is 21/0 ahead-only, with the exact-head checks above. All three still have no independent approving review.
+- Clean-base APIC/ACPI stack remains #870 → #871 → #872. Its parent/child comparisons are ahead-only (30/0, 6/0, 20/0) and all six exact-head Build/Boot + Security workflows pass. No independent approving review is recorded on those three PRs.
+- No PR was merged and no branch was force-pushed during this recheck. Older isolated runs and a green workflow do not replace current-base integration or an independent review.
