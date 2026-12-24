@@ -317,6 +317,8 @@ jobs:
             -device usb-storage,bus=usb.0,drive=usb_msc_test \
             -display none \
             -serial stdio \
+            -debugcon file:build/qemu-debugcon.log \
+            -global isa-debugcon.iobase=0xe9 \
             -no-reboot \
             -no-shutdown \
             -d int,guest_errors \
@@ -347,6 +349,18 @@ jobs:
           grep -E "v=0[0-9a-f]|exception|check_exception" build/qemu-debug.log | tail -n 80 || true
           echo "===== QEMU exception diagnostics (tail) ====="
           tail -n 200 build/qemu-debug.log || true
+
+          echo "===== QEMU boot-stage debugcon ====="
+          if [[ -f build/qemu-debugcon.log ]]; then
+            echo "QEMU debugcon byte count:"
+            wc -c build/qemu-debugcon.log
+            echo "QEMU debugcon bytes (hex):"
+            od -An -tx1 -v build/qemu-debugcon.log
+            xxd -g 1 build/qemu-debugcon.log || cat build/qemu-debugcon.log
+          else
+            echo "::error::QEMU boot-stage debugcon log missing"
+            exit 1
+          fi
 
           require_log() {
             local marker="$1"
@@ -429,6 +443,7 @@ jobs:
           require_log "ProsenjitOS: USB FAT32/exFAT partitions tested = 0x0000000000000002"
           require_log "ProsenjitOS: xHCI lifecycle summary; reset = 0x0000000000000001; failures = 0x0000000000000000"
           require_log "ProsenjitOS: ELF64 userspace image loaded, mapped, and stack-validated"
+          require_log "ProsenjitOS: two independent CPL3 threads made progress under timer preemption passed"
           require_log "ProsenjitOS: CPL3 user-mode and IPC syscall test passed"
 
       - name: Exercise reserved LINT0 PM timer scheduler handoff in QEMU
@@ -560,6 +575,7 @@ jobs:
           require_native_log "ProsenjitOS: xHCI ownership/SMI/halt-reset passed"
           require_native_log "ProsenjitOS: xHCI lifecycle summary; reset = 0x0000000000000001; failures = 0x0000000000000000"
           require_native_log "ProsenjitOS: ELF64 userspace image loaded, mapped, and stack-validated"
+          require_native_log "ProsenjitOS: two independent CPL3 threads made progress under timer preemption passed"
           require_native_log "ProsenjitOS: CPL3 user-mode and IPC syscall test passed"
 
       # QEMU serial/debug output is already printed in the job log. Skip artifact upload

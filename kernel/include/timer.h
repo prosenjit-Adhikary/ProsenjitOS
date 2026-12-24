@@ -15,4 +15,7 @@ void timer_dispatch(uint64_t *frame);
 int timer_should_preempt(void);
 uint64_t timer_irq_count(void);
 uint64_t timer_preempt_count(void);
+/* Number of timer-IRQ handoffs whose outgoing and incoming frames were CPL3. */
+extern volatile uint64_t timer_user_to_user_preemptions;
+uint64_t timer_user_to_user_preemption_count(void);
 #endif

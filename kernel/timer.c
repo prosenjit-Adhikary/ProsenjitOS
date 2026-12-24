@@ -7,6 +7,8 @@ static volatile uint64_t ticks;
 static uint64_t last_preempt_tick;
 static volatile uint64_t irq_count;
 static volatile uint64_t preempt_count;
+/* Updated from the timer ISR only after a real USER-to-USER frame switch. */
+volatile uint64_t timer_user_to_user_preemptions;
 static uint32_t timer_hz;
 static uint32_t timer_divisor;
 static inline void timer_out8(uint16_t port, uint8_t value) {
@@ -23,6 +25,7 @@ int timer_init(uint32_t hz) {
     last_preempt_tick = 0;
     irq_count = 0;
     preempt_count = 0;
+    timer_user_to_user_preemptions = 0;
     timer_out8(0x43, 0x36);
     timer_out8(0x40, (uint8_t)(divisor & 0xFFu));
     timer_out8(0x40, (uint8_t)((divisor >> 8) & 0xFFu));
@@ -83,3 +86,6 @@ int timer_should_preempt(void) {
 
 uint64_t timer_irq_count(void) { return irq_count; }
 uint64_t timer_preempt_count(void) { return preempt_count; }
+uint64_t timer_user_to_user_preemption_count(void) {
+    return __atomic_load_n(&timer_user_to_user_preemptions, __ATOMIC_RELAXED);
+}

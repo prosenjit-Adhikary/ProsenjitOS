@@ -1,3 +1,51 @@
+## 2026-12-24 — Two live CPL3 timer-preemption exact-head validation
+
+- PR #864 exact source head `ddf4c868a4c8fefe621004bec29d67700371555f`.
+- Build/Boot `51521899241`: PASS. Security Architecture `51521899248`: PASS.
+- ISO QEMU and Native BIOS QEMU both emitted the required marker `two independent CPL3 threads made progress under timer preemption passed`, as well as process lifecycle, corrupt IPC waiter recovery, and CPL3 IPC completion markers.
+- The source invariant suite passed for PIC/LAPIC typed frame-kind dispatch, outgoing/incoming CPL3 handoff accounting, initial CPL3 IF enablement, and GS/SWAPGS/NMI/IST contracts.
+- LINT0 PM timer scheduler-clock handoff and four-vCPU AP INIT/SIPI + C-entry READY smoke test passed. The AP fixture explicitly leaves all APs offline from the production scheduler.
+- Debugcon bytes `4b 30 31 41 42 43 44 45 46 47 48 49` (`K01ABCDEFGHI`) confirm the debugcon device, first CPL3 data mapping, worker stack mapping, worker IRET frame, process/CR3 switch, queue publication, and pre-IRET checkpoint.
+- Acceptance is BSP-only two-thread scheduling in one process address space. It does not claim separate-process address-space scheduling, AP online scheduling, SMP scheduler/registry safety, remote TLB shootdown, or interrupt-source quiescence/vector retirement. PR #864 remains Draft and stacked on #858/#857/#849/#790.
+
+## 2026-12-24 — Initial CPL3 IF gate restored on early-debugcon branch
+
+- Rechecked the actual #864 branch after the new K/0/1 debugcon markers were added. Its `enter_user_mode` still had `and qword [rsp], ~0x200`; therefore the user timer preemption implementation could not receive maskable timer IRQs on this branch.
+- This was the same missing carry-forward already found in the closed #863 iteration. The separately validated #861 source head `acb21a3e0d2b9566045ba772fa89f588d938292a` and its full ISO+Native BIOS Build/Boot PASS use `or qword [rsp], 0x200`.
+- Restored IF only in the final CPL3 IRET RFLAGS (kernel setup remains under CLI) and added a source invariant to require the OR and reject the old AND.
+- Fix commits: `e154ebc838c761f43dff6811cf6a22e928c6788e`, `c1acf4e28ae60313b2c25a192febe2477928c400`. New exact-head CI is required; any run on old head `7cbb2565921a75f55bcbbc94274e04b85d61a619` remains invalid for this fix.
+
+## 2026-12-24 — Debugcon early-stage validation follow-up
+
+- The prior #863 ISO run created `build/qemu-debugcon.log`, but the Actions log showed no hex output lines from the file. Thus the A-I launch stages could not yet distinguish a missing debugcon byte path from a blocked initial data-page map.
+- Added an unconditional `K` byte immediately after `serial_init()`, then `0` immediately before mapping the first CPL3 data page and `1` only after that mapping succeeds. Existing A-I worker/CR3/queue stages and lower-case failure markers remain.
+- Workflow now prints file byte count and raw `od -tx1` bytes as well as xxd output. This will establish whether the debugcon device is connected and whether the first CPL3 data mapping returns.
+- No runtime acceptance condition was relaxed; ISO and Native BIOS still require the real two-CPL3 timer-preemption marker.
+
+## 2026-12-24 — CPL3 preparation debugcon instrumentation
+
+- Removing the pre-IRET informational writes did not remove the COM1 transmit-ready stall. The latest QEMU serial output ends after ELF image/stack verification; the CPU remains in the same serial polling instruction, so serial messages cannot identify the failing setup branch.
+- Added one-byte QEMU ISA debugcon markers on I/O port `0xE9`: A=data page published; B=worker stack allocation requested; C=worker stack mapping complete; D=worker mapping checks begin; E=worker thread/frame initialized; F=process-context publication; G=address-space switch returned successfully; H=IRQs disabled; I=immediately before CPL3 IRET. Lowercase a/b/c identify worker resource/stack/map validation failures; d marks worker thread-init failure; e marks process/address-space switch failure; f marks queue-publication failure.
+- ISO QEMU captures and prints `build/qemu-debugcon.log`; no test condition or acceptance marker has been weakened. Exact-head Build/Boot and Security recheck pending.
+
+## 2026-12-24 — CPL3 runtime recheck: avoid pre-IRET UART stall
+
+- First #859 Build/Boot head `537f8f347c62d1a2200fd00c2b30bd9c9076aa27` compiled and passed source invariants, but ISO QEMU did not reach the new runtime marker.
+- Its final QEMU trace showed no page fault or scheduler assertion; the BSP remained in the serial transmit-ready polling path immediately after the extra second-user-thread setup message. The sampled COM1 LSR value was `0x82` with THRE clear while timer IRQs continued.
+- Removed the three nonessential serial writes between second-thread preparation and initial CPL3 IRET. This does not bypass any test; the kernel must still print the required two-user-thread marker from `user_mode_test_complete()` after both progress counters and a real USER-to-USER timer handoff are observed.
+- Exact-head Build/Boot and Security validation are pending on this retry branch.
+
+## 2026-12-24 — Two-live-CPL3-thread timer preemption acceptance work
+
+- Based on the exact passing #858 source head `07110c98125262e51f2921e3c4b3544bfb71d138`; implementation is isolated in Draft PR #859 and does not alter the #858 branch.
+- Adds a second process-owned user thread with a separate user virtual stack page (`PROSENJIT_USER_WORKER_STACK_VA`) and separate guarded kernel stack. The thread receives a stable `PROS_INTERRUPT_FRAME_USER` IRET frame; its executable entry is derived from the validated `.user_text` image and mapping permissions are checked before enqueue.
+- The initial user stream waits for a worker-owned shared-page counter. The worker writes to its own mapped stack and increments a distinct counter in the shared user data page. This requires the worker to be run before the initial stream proceeds.
+- PIC and LAPIC timer ISRs no longer unconditionally reject saved CPL3 frames. Both derive `PROS_INTERRUPT_FRAME_USER` versus `KERNEL` from saved CS before calling `thread_schedule_interrupt()`.
+- Each timer ISR increments `timer_user_to_user_preemptions` only after a real frame switch where both outgoing and selected IRET frames have RPL3. Completion requires main progress, worker progress, and at least one such counted timer handoff.
+- The CPL3 IPC sender waits with interrupts enabled until the receiver is actually BLOCKED on the exact IPC channel before sending. This preserves the existing block/wake regression while the new user streams receive earlier timer quanta.
+- Updated source invariants and Build/Boot workflow so both ISO and Native BIOS QEMU must emit `two independent CPL3 threads made progress under timer preemption passed`. Validation on the new head is pending; do not call the scheduler acceptance passed until both QEMU variants emit the marker.
+- Threads correctly share one process address space, while retaining independent user stacks and kernel stacks. This is not a separate-process address-space isolation test. It does not enable AP scheduling, multi-CPU scheduler operation, remote TLB shootdown, or APIC interrupt-source retirement/quiescence.
+
 ## 2026-12-24 — IPC corrupt-waiter regression ported to corrected process lifetime head
 
 - Ported only the 64-line corrupt-waiter regression hunk from stale PR #809 onto corrected process-lifetime head `41f56cff43a7a921552230f37b01522adffcc21b` (#857). No whole-file overlay or old scheduler implementation was used.

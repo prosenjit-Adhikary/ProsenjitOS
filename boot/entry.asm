@@ -141,9 +141,9 @@ enter_user_mode:
     push qword 0x23
     push rdx
     pushfq
-    ; User-mode timer preemption is not yet scheduler-safe. Keep IF clear
-    ; until user interrupt-frame/address-space switching is implemented.
-    and qword [rsp], ~0x200
+    ; Kernel setup remains under CLI. Enable maskable interrupts only
+    ; in the final CPL3 IRET frame so user timer preemption can make progress.
+    or qword [rsp], 0x200
     push qword 0x1B
     push rax
     mov rdi, r8
@@ -301,6 +301,25 @@ user_test_entry:
     mov rdx, 0x0000008000001000
     mov r14, rdx
     mov byte [rdx], 0x5A
+    ; Record real main-thread execution before the worker can be selected.
+    ; The first timer may run the queued worker before this thread's wait loop;
+    ; do not make main progress depend on winning that first scheduling race.
+    inc qword [r14 + 8]
+
+    ; Do not proceed until the separate CPL3 worker has run. It is admitted
+    ; before this thread in the run queue only after a kernel sender which
+    ; waits for this receiver's IPC block, so this progress requires timer IRQ
+    ; preemption rather than a cooperative syscall or an already-queued send.
+    mov ecx, 0x10000000
+.user_preempt_wait:
+    cmp qword [r14 + 16], 0
+    jne .user_preempt_wait_done
+    inc qword [r14 + 8]
+    pause
+    dec ecx
+    jnz .user_preempt_wait
+    jmp .user_halt
+.user_preempt_wait_done:
 
     ; Exercise the shared user/kernel ABI and verify the return value.
     mov rax, 1
@@ -421,6 +440,18 @@ user_test_entry:
     int 0x80
 .user_halt:
     jmp .user_halt
+
+align 16
+global user_preempt_worker_entry
+user_preempt_worker_entry:
+    ; RDI points at the worker's dedicated progress counter. Touch its private
+    ; user stack as well, proving this is a separately mapped CPL3 stack.
+    mov [rsp - 8], rdi
+    mov r15, rdi
+.user_preempt_worker_loop:
+    inc qword [r15]
+    pause
+    jmp .user_preempt_worker_loop
 
 section .data
 align 8
