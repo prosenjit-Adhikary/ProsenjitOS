@@ -15,6 +15,8 @@
  * them before issuing I/O; 4Kn parsing is not currently supported.
  */
 #define PROS_PARTITION_SUPPORTED_SECTOR_SIZE 512u
+#define PROS_PARTITION_MAX_GPT_ENTRY_SIZE 1024u
+#define PROS_PARTITION_MAX_GPT_ENTRY_READ_SECTORS 3u
 
 /* Bound GPT parser work; larger tables fail closed as unsupported geometry. */
 #define PROS_PARTITION_MAX_GPT_ENTRIES 256u
