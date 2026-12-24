@@ -779,7 +779,7 @@ int process_selftest(void)
         return -31;
     if (child.parent != &parent || child.parent_pid != parent.pid)
         return -5;
-    uint64_t child_root_before_duplicate = child.address_space.root;
+    uint64_t *child_root_before_duplicate = child.address_space.root;
     uint32_t child_refs_before_duplicate = child.object.refcount;
     uint64_t child_pid_before_duplicate = child.pid;
     struct pros_process *child_parent_before_duplicate = child.parent;
