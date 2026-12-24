@@ -608,3 +608,15 @@ This section supersedes the earlier unchecked deferred-release implementation it
 - **Remaining production gates:** authenticated package trust provisioning, active-session crash monitoring/restart, suspend/resume, kernel-enforced cross-session capability policy, SMP process/thread/IPC lifetime safety, and the #781 → #783 → #796 dependency integration remain open. PR #796 remains Draft/Open/unmerged.
 
 **Status at exact head `3f05f6252aff85687452f8b8bdf975341819da7f`: Build/Boot + Security Architecture PASS; real CPL3 concurrent-session STOP/ACK/wait/reap and resource-baseline restoration PASS. Phase 3 remains IN PROGRESS / NOT COMPLETE.**
+
+
+### 2026-12-24 — verified CPL3 fixture restored after timeout experiment
+
+- [x] Reverted the experimental long-delay CPL3 fixture and test-only poll-budget override to the previously verified malformed-ACK-then-valid-ACK sequence. The experiment exceeded the configured QEMU acceptance window before producing the DML marker; it is not counted as a pass.
+- [x] Kept the production `native_stop()` hardening and host regression: after IPC receive EAGAIN during STOP polling, `PROCESS_WAIT` is polled as well; a child exit is reported as `ECHILD_EXITED`, the backend owner slot remains retryable, and cleanup retry releases it.
+- [x] Exact source head `46e69afec8d0137535613cd36c9047b85ff538a5`: Build/Boot run [51625342095](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51625342095) **PASS**; Security Architecture run [51625342010](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51625342010) **PASS**.
+- [x] Exact-head Build/Boot completed DML host tests, static CPL3 ELF validation, kernel/boot artifact build, ProsenjitFS diagnostics, exFAT formatter, ISO QEMU, and Native BIOS QEMU. Both QEMU modes emitted `CPL3 user-mode IPC/EVENT syscall test passed`, `DML CPL3 session runtime completed with exit status zero`, `DML concurrent session isolation and independent STOP/ACK passed`, and `DML nested process/handle/IPC resource baseline restored`.
+- **Still open:** real CPL3 silent child-crash-before-ACK and real CPL3 bounded STOP-timeout/cleanup-retry acceptance. The host child-exit regression does not replace these real CPL3 cases.
+- **Still open:** authenticated package trust provisioning, active-session crash monitoring/restart, suspend/resume, kernel-enforced cross-session capability policy, SMP process/thread/IPC lifetime safety, and dependency integration #781 → #783 → #796. PR #796 remains Draft/Open/unmerged.
+
+**Status at exact head `46e69afec8d0137535613cd36c9047b85ff538a5`: Build/Boot + Security Architecture PASS; malformed-ACK retry, concurrent CPL3 session isolation, STOP/ACK, wait/reap, and resource-baseline restoration PASS. Phase 3 remains IN PROGRESS / NOT COMPLETE.**
