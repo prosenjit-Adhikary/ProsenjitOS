@@ -798,6 +798,7 @@ int process_selftest(void)
         object_release(&racing_lookup->object) != 0)
         return -38;
     if (process_reap_claim(&parent, &child) != 0 ||
+        process_reap_claim(&parent, &child) == 0 ||
         process_lookup(child.pid) != 0 ||
         process_lookup_retain(child.pid) != 0) {
         process_reap_unclaim(&child);
