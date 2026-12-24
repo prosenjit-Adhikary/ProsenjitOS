@@ -1,4 +1,5 @@
 #include "acpi_memory.h"
+#include "memory.h"
 
 #include <stdio.h>
 
