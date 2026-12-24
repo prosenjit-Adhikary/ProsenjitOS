@@ -16,6 +16,9 @@ static int group_storage_uninitialized(
             slot->restart_attempts != 0u || slot->last_failure_tick != 0u ||
             slot->last_restart_tick != 0u)
             return 0;
+        for (uint32_t j = 0u; j < PROS_DML_ID_MAX; ++j)
+            if (slot->desktop_id[j] != '\0')
+                return 0;
     }
     return 1;
 }
@@ -35,6 +38,29 @@ static int group_id_valid(const char *id)
         if (id[i] == '\0')
             return 1;
     return 0;
+}
+
+static int group_bytes_zero(const uint8_t *bytes, uint64_t length)
+{
+    if (!bytes)
+        return 0;
+    for (uint64_t i = 0u; i < length; ++i)
+        if (bytes[i] != 0u)
+            return 0;
+    return 1;
+}
+
+static int group_id_storage_valid(const char *id)
+{
+    if (!group_id_valid(id))
+        return 0;
+    uint32_t end = 0u;
+    while (end < PROS_DML_ID_MAX && id[end] != '\0')
+        ++end;
+    for (uint32_t i = end + 1u; i < PROS_DML_ID_MAX; ++i)
+        if (id[i] != '\0')
+            return 0;
+    return 1;
 }
 
 static int group_catalog_valid(const struct pros_dml_manager *catalog)
@@ -91,6 +117,10 @@ static int group_valid_locked(const struct pros_dml_session_group *group)
         const struct pros_dml_session_group_slot *slot = &group->slots[i];
         if (slot->state > PROS_DML_GROUP_SESSION_FAILED ||
             slot->restart_attempts > group->restart_limit ||
+            (slot->session_handle == 0u
+                ? !group_bytes_zero((const uint8_t *)slot->desktop_id,
+                                  sizeof(slot->desktop_id))
+                : !group_id_storage_valid(slot->desktop_id)) ||
             slot->manager.magic != PROS_DML_MANAGER_MAGIC ||
             slot->manager.count > PROS_DML_MAX_DESKTOPS ||
             slot->runtime.magic != PROS_DML_RUNTIME_MAGIC)
@@ -198,6 +228,14 @@ int pros_dml_session_group_start(
 
     struct pros_dml_session_group_slot *slot = &group->slots[index];
     uint64_t handle = group->next_session_handle++;
+    for (uint32_t i = 0u; i < PROS_DML_ID_MAX; ++i) {
+        slot->desktop_id[i] = desktop_id[i];
+        if (desktop_id[i] == '\0') {
+            for (++i; i < PROS_DML_ID_MAX; ++i)
+                slot->desktop_id[i] = '\0';
+            break;
+        }
+    }
     slot->session_handle = handle;
     slot->state = PROS_DML_GROUP_SESSION_STARTING;
     slot->restart_attempts = 0u;
@@ -220,6 +258,8 @@ int pros_dml_session_group_start(
     } else {
         slot->state = PROS_DML_GROUP_SESSION_STOPPED;
         slot->session_handle = 0u;
+        for (uint32_t i = 0u; i < PROS_DML_ID_MAX; ++i)
+            slot->desktop_id[i] = '\0';
     }
     group_leave(group);
     return rc;
@@ -383,12 +423,12 @@ int pros_dml_session_group_restart_failed(
         group_leave(group);
         return PROS_DML_EAGAIN;
     }
-    if (!group_id_valid(slot->runtime.session_desktop_id)) {
+    if (!group_id_storage_valid(slot->desktop_id)) {
         group_leave(group);
         return PROS_DML_EINVAL;
     }
     for (uint32_t i = 0u; i < PROS_DML_ID_MAX; ++i) {
-        desktop_id[i] = slot->runtime.session_desktop_id[i];
+        desktop_id[i] = slot->desktop_id[i];
         if (desktop_id[i] == '\0')
             break;
     }

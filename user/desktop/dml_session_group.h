@@ -23,6 +23,7 @@ struct pros_dml_session_group_slot {
     uint32_t restart_attempts;
     uint64_t last_failure_tick;
     uint64_t last_restart_tick;
+    char desktop_id[PROS_DML_ID_MAX];
 };
 
 struct pros_dml_session_group {
