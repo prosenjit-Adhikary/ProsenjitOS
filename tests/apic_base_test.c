@@ -13,8 +13,9 @@ int main(void)
     CHECK((redirection & (1ULL << 16)) != 0u);
     CHECK((redirection >> 56) == 2u);
     CHECK((redirection & ((1ULL << 13) | (1ULL << 15))) == 0u);
-    CHECK(pros_apic_build_masked_redirection(0x41u, 0xFEu, 1u, 1u,
+    CHECK(pros_apic_build_masked_redirection(0x42u, 0xFEu, 1u, 1u,
                                               &redirection) == PROS_APIC_OK);
+    CHECK((redirection & 0xFFu) == 0x42u);
     CHECK((redirection & ((1ULL << 13) | (1ULL << 15) |
                           (1ULL << 16))) ==
           ((1ULL << 13) | (1ULL << 15) | (1ULL << 16)));
