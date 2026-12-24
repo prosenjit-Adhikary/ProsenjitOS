@@ -319,11 +319,58 @@ idt_load:
 
 isr_common:
     cli
-    mov rdi, rsp
-    sub rsp, 8
+    cld
+    ; Preserve the original exception-frame pointer and callee-saved RBX.
+    ; The faulting instruction can have a different stack alignment depending
+    ; on helper-local saves, so align dynamically before entering C.
+    push rbx
+    mov rbx, rsp
+    lea rdi, [rbx + 8]
+    and rsp, -16
     call exception_dispatch
-    add rsp, 8
+    mov rsp, rbx
+    pop rbx
     add rsp, 16
     iretq
+
+; Fault-contained MSR helpers. Production APIC callers use index 0x1B;
+; the boot self-test uses a reserved index to exercise both exact #GP fixups.
+; RDMSR preserves callee-saved RBX across both success and fault paths.
+global pros_apic_rdmsr_safe
+global pros_apic_rdmsr_fault_site
+global pros_apic_rdmsr_fault_fixup
+pros_apic_rdmsr_safe:
+    push rbx
+    mov rbx, rsi
+    mov ecx, edi
+pros_apic_rdmsr_fault_site:
+    rdmsr
+    shl rdx, 32
+    or rax, rdx
+    mov [rbx], rax
+    pop rbx
+    xor eax, eax
+    ret
+pros_apic_rdmsr_fault_fixup:
+    pop rbx
+    mov eax, -1
+    ret
+
+; WRMSR uses only caller-saved registers and has its own exact #GP fixup.
+global pros_apic_wrmsr_safe
+global pros_apic_wrmsr_fault_site
+global pros_apic_wrmsr_fault_fixup
+pros_apic_wrmsr_safe:
+    mov ecx, edi
+    mov rax, rsi
+    mov rdx, rsi
+    shr rdx, 32
+pros_apic_wrmsr_fault_site:
+    wrmsr
+    xor eax, eax
+    ret
+pros_apic_wrmsr_fault_fixup:
+    mov eax, -1
+    ret
 
 section .note.GNU-stack noalloc noexec nowrite progbits
