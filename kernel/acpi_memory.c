@@ -247,6 +247,11 @@ int pros_acpi_memory_firmware_tail_range_allowed(
         map->firmware_table_tail.length == 0u ||
         map->firmware_table_tail.length >
             PROS_ACPI_MEMORY_FIRMWARE_TAIL_MAX_BYTES ||
+        map->firmware_table_tail.base >=
+            PROS_ACPI_MEMORY_FIRMWARE_TAIL_LIMIT ||
+        map->firmware_table_tail.length >
+            PROS_ACPI_MEMORY_FIRMWARE_TAIL_LIMIT -
+                map->firmware_table_tail.base ||
         (map->firmware_table_tail.base &
          (PROSENJIT_PAGE_SIZE - 1u)) != 0u ||
         (map->firmware_table_tail.length &
