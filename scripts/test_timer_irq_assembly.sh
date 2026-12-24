@@ -524,8 +524,17 @@ grep -Fq 'pros_apic_wrmsr_fault_site' "$KERNEL_C" || {
     echo "kernel does not recover only the exact APIC WRMSR fault site" >&2
     exit 1
 }
-grep -Fq 'dq 0' "$ASM" || {
-    echo "APIC vector stub table does not reserve syscall slot" >&2
+APIC_STUB_TABLE="$(sed -n '/^apic_vector_stub_table:/,/^section .note.GNU-stack/p' "$ASM")"
+grep -Fq '%rep 0x3F' "$ASM" || {
+    echo "APIC stub table must contain only the 63 vectors 0x40..0x7E" >&2
+    exit 1
+}
+if grep -Eq 'dq (isr_apic_128|0x80|128)' <<<"$APIC_STUB_TABLE"; then
+    echo "syscall vector 0x80 must remain outside the APIC external stub table" >&2
+    exit 1
+fi
+grep -Fq '#define PROS_APIC_VECTOR_SYSCALL        0x80u' "$ROOT/kernel/include/apic_vectors.h" || {
+    echo "canonical syscall vector must remain fixed at 0x80" >&2
     exit 1
 }
 
@@ -610,6 +619,8 @@ grep -Fq 'PROS_APIC_VECTOR_TIMER' "$ROOT/kernel/kernel.c" || {
 APIC_HW="$ROOT/kernel/apic_hw.c"
 for invariant in \
     'pros_apic_lapic_initialize' \
+    'error_vector != PROS_APIC_VECTOR_ERROR' \
+    'PROS_APIC_VECTOR_ERROR' \
     'LAPIC_LVT_MASK' \
     'registers[LAPIC_SVR / 4u]' \
     'pros_apic_ioapic_mask_all' \
