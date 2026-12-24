@@ -48,7 +48,7 @@ struct mock_syscalls {
     uint32_t close_result_override_enabled;
     uint64_t close_result_override;
     uint32_t request_valid;
-    uint32_t malformed_ack;
+    uint32_t ack_fault_mode;
     uint32_t deny_executable;
     struct pros_dml_native_backend *reenter_backend;
     uint32_t reenter_init_once;
@@ -190,11 +190,14 @@ static uint64_t mock_invoke(uint64_t number, uint64_t arg1, uint64_t arg2,
         struct mock_control_message *reply =
             (struct mock_control_message *)(uintptr_t)arg2;
         *reply = (struct mock_control_message){
-            MOCK_CONTROL_MAGIC, MOCK_CONTROL_VERSION, MOCK_CONTROL_ACK,
-            mock->malformed_ack ? 0u : 1u
+            mock->ack_fault_mode == 2u ? 0u : MOCK_CONTROL_MAGIC,
+            mock->ack_fault_mode == 3u ? 0u : MOCK_CONTROL_VERSION,
+            mock->ack_fault_mode == 4u ? 0u : MOCK_CONTROL_ACK,
+            mock->ack_fault_mode == 1u ? 0u : 1u
         };
-        *(uint32_t *)(uintptr_t)arg4 = (uint32_t)sizeof(*reply);
-        return sizeof(*reply);
+        *(uint32_t *)(uintptr_t)arg4 =
+            (uint32_t)sizeof(*reply) - (mock->ack_fault_mode == 6u ? 1u : 0u);
+        return sizeof(*reply) - (mock->ack_fault_mode == 5u ? 1u : 0u);
     }
     case PROS_DML_SYS_SCHED_YIELD:
         return 0xFFFFFFFFFFFFFF01ULL;
@@ -568,24 +571,29 @@ int main(void)
     CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_OK, 81);
     CHECK(pros_dml_native_backend_active_count(&backend) == 0u, 81);
 
-    /* Invalid ACKs are rejected and never cause the owner slot to be dropped. */
-    mock = (struct mock_syscalls){0};
-    mock.spawn_result = 46u;
-    mock.wait_eagain_count = 1u;
-    mock.malformed_ack = 1u;
-    CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 0u,
-                                       mock_verify_executable, &mock,
-
-                                       mock_invoke, &mock) == PROS_DML_OK, 8);
-    handle = 0u;
-    CHECK(ops.start(&xfce, &handle, &backend) == PROS_DML_OK, 8);
-    CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_EBACKEND, 8);
-    CHECK(pros_dml_native_backend_active_count(&backend) == 1u &&
-          mock.close_count == 0u, 8);
-    /* Repair the mock transport and complete the retained stop before reuse. */
-    mock.malformed_ack = 0u;
-    CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_OK, 8);
-    CHECK(pros_dml_native_backend_active_count(&backend) == 0u, 8);
+    /*
+     * Every ACK field and both independent byte counts are security-sensitive.
+     * Reject each malformed response without releasing the owned child/IPC
+     * capabilities; after the mock transport is repaired, retry must succeed.
+     */
+    for (uint32_t fault = 1u; fault <= 6u; ++fault) {
+        mock = (struct mock_syscalls){0};
+        mock.spawn_result = 46u;
+        mock.wait_eagain_count = 1u;
+        mock.ack_fault_mode = fault;
+        CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 0u,
+                                           mock_verify_executable, &mock,
+                                           mock_invoke, &mock) == PROS_DML_OK, 8);
+        handle = 0u;
+        CHECK(ops.start(&xfce, &handle, &backend) == PROS_DML_OK, 8);
+        CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_EBACKEND, 8);
+        CHECK(pros_dml_native_backend_active_count(&backend) == 1u &&
+              mock.close_count == 0u, 8);
+        mock.ack_fault_mode = 0u;
+        CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_OK, 8);
+        CHECK(pros_dml_native_backend_active_count(&backend) == 0u &&
+              mock.close_count == 2u, 8);
+    }
 
     /* Runtime handles remain bound to their desktop ID. */
     mock = (struct mock_syscalls){0};
