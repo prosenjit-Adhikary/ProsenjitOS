@@ -1124,7 +1124,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                         version, &max_entries[i]);
                     if (ioapic_rc != PROS_ACPI_IOAPIC_OK) {
                         ioapic_metadata_valid = 0u;
-                        serial_write("ProsenjitOS: IOAPIC version reserved bits rejected; rc = ");
+                        serial_write("ProsenjitOS: IOAPIC version register rejected; rc = ");
                         serial_hex64((uint64_t)(int64_t)ioapic_rc);
                         serial_write("\n");
                         break;
