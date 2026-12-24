@@ -6,10 +6,7 @@
 #define NATIVE_SLOT_FREE 0u
 #define NATIVE_SLOT_RESERVED 1u
 #define NATIVE_SLOT_ACTIVE 2u
-#ifndef PROS_DML_NATIVE_STOP_POLL_LIMIT
-#define PROS_DML_NATIVE_STOP_POLL_LIMIT 128u
-#endif
-#define NATIVE_STOP_POLL_LIMIT PROS_DML_NATIVE_STOP_POLL_LIMIT
+#define NATIVE_STOP_POLL_LIMIT 128u
 
 /*
  * The initial CPL3 stack is currently one 4-KiB page. Do not reserve the
