@@ -677,7 +677,7 @@ static void cpl3_spawn_reap_worker_entry(void) {
      * its complete session and reap, all process, owned-slot, handle and IPC
      * counts must exactly match that pre-session baseline.
      */
-    if (process_test_resource_snapshot_excluding_handles(cpl3_spawn_parent, &resources_after) != 0) {
+    if (process_test_resource_snapshot(&resources_after) != 0) {
         serial_write("ProsenjitOS: ERROR DML post-session resource snapshot failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
