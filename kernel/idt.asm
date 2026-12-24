@@ -568,18 +568,23 @@ pros_apic_rdmsr_fault_fixup:
     ret
 
 
-; LAPIC error and spurious vectors use a dedicated ABI-preserving path.
-global isr254
+; LAPIC error (0x4F) and spurious (0xFF) vectors use dedicated stubs.
+global isr_apic_keyboard
+global isr_apic_error
 global isr255
 global apic_isr_common
 extern apic_interrupt_dispatch
-isr254:
+isr_apic_keyboard:
     push qword 0
-    push qword 254
+    push qword 0x41
+    jmp apic_isr_common
+isr_apic_error:
+    push qword 0
+    push qword 0x4F
     jmp apic_isr_common
 isr255:
     push qword 0
-    push qword 255
+    push qword 0xFF
     jmp apic_isr_common
 
 apic_isr_common:
@@ -651,11 +656,11 @@ pros_apic_wrmsr_fault_fixup:
     ret
 
 
-; Generic fixed-delivery APIC vectors. The C dispatcher owns handler lookup and
-; performs exactly one LAPIC EOI; 0x80 remains the existing syscall gate.
+; Fixed and dynamic xAPIC vectors occupy 0x40..0x7E only.
+; 0x40 has a scheduler-aware timer frame; 0x4F has a dedicated error path.
 %assign apic_vector 0x40
-%rep 0xA0
-%if apic_vector != 0x80
+%rep 0x3F
+%if apic_vector != 0x40 && apic_vector != 0x41 && apic_vector != 0x4F
 global isr_apic_%+apic_vector
 isr_apic_%+apic_vector:
     push qword 0
@@ -670,11 +675,13 @@ align 8
 global apic_vector_stub_table
 apic_vector_stub_table:
 %assign apic_vector 0x40
-%rep 0xA0
-%if apic_vector == 0x80
-    dq 0
-%elif apic_vector == 0x40
+%rep 0x3F
+%if apic_vector == 0x40
     dq isr_apic_timer
+%elif apic_vector == 0x41
+    dq isr_apic_keyboard
+%elif apic_vector == 0x4F
+    dq isr_apic_error
 %else
     dq isr_apic_%+apic_vector
 %endif
