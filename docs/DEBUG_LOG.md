@@ -2213,3 +2213,11 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - The exact-head #874 Build/Boot log emitted NASM's deprecation warning for implicit `DEFAULT ABS` at `boot/entry.asm:154`.
 - Added an explicit `DEFAULT ABS` directive immediately after `BITS 32`; this preserves existing absolute-address semantics and does not alter boot flow or user-mode behavior.
 - Fresh exact-head Build/Boot and Security Architecture workflows are required after this warning-only source update.
+
+### Final warning-clean exact-head validation (2026-12-24)
+
+- Exact source head `d7db75a71b580d3a7616b59447ebc8a5e78423ae`: Build/Boot run `51585220361` and Security Architecture run `51585220325` both completed **success**.
+- Build/Boot confirmed native input decoder/queue/peek-commit host tests; ISO and Native BIOS QEMU boot; PS/2 IRQ1 online; CPL3 user-mode syscall test completion; ProsenjitFS format/mount/allocation/journal/recovery; and native ATA PIO -> MBR -> ProsenjitFS persistent mount.
+- The build log no longer contains NASM's `implicit DEFAULT ABS is deprecated` warning after the explicit `DEFAULT ABS` directive. Existing absolute-address semantics were preserved.
+- ProsenjitFS block-init diagnostics and unrelated DML/Security Control Center/CI mapping suites were skipped by the changed-path policy and are not claimed as passes.
+- A documentation-only result update follows this tested source head; fresh exact-head checks are required for the resulting PR head.
