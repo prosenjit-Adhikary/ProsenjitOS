@@ -2198,3 +2198,14 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Native BIOS QEMU was skipped by the changed-path policy; this is not a native BIOS pass. QEMU boot confirms controller/keyboard initialization, not injected key delivery.
 - Scope remains a kernel-internal keyboard foundation. A userspace input event interface, USB HID keyboard/pointer, pointer events, keymap/layout translation, and end-to-end desktop input delivery are not implemented.
 
+
+
+
+## GPT mirrored-metadata validation — clean current-main port (2026-12-24)
+
+- Created clean branch `fix/gpt-mirror-validation-current-main-20261224` from current `main` `e4037b9aa4d0e5100256e7f3222ed590411c4d27`.
+- Ported only the partition-parser work from historical Draft PRs #810 and #811. Their earlier candidate-base `kernel/partition.c` at #808 was byte-identical to current main, so the parser changes were isolated from the unrelated APIC/SMP ancestry. Original #808/#810/#811 branches remain untouched.
+- `kernel/include/partition.h`: added `PROS_PARTITION_MAX_GPT_ENTRIES=256` to bound parser work.
+- `kernel/partition.c`: scan the complete bounded GPT entry array and reject capacity truncation instead of silently returning a partial set; require the backup GPT header to point back to the primary and match revision, header geometry, usable range, disk GUID and entry geometry; verify backup header/entry-array CRCs; validate backup-array placement; compare primary/backup entry arrays byte-for-byte.
+- Expanded the in-file `partition_selftest()` fixture to cover excess GPT entries, primary/backup CRC failures, backup I/O failures, inconsistent reciprocal pointers/geometry, backup-array placement, differing entry arrays, and transactional output clearing.
+- Historical source PR #810/#811 runs passed on their old stacked head, but they do not validate this clean current-main branch. Fresh Build/Boot and Security Architecture workflows are required before this port can be considered complete. Preserve existing ATA -> MBR -> ProsenjitFS persistence and native BIOS runtime gates.
