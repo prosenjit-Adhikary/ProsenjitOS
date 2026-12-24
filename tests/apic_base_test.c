@@ -13,12 +13,12 @@ int main(void)
     CHECK((redirection & (1ULL << 16)) != 0u);
     CHECK((redirection >> 56) == 2u);
     CHECK((redirection & ((1ULL << 13) | (1ULL << 15))) == 0u);
-    CHECK(pros_apic_build_masked_redirection(0x50u, 0xFEu, 1u, 1u,
+    CHECK(pros_apic_build_masked_redirection(0x50u, 0x7Du, 1u, 1u,
                                               &redirection) == PROS_APIC_OK);
     CHECK((redirection & ((1ULL << 13) | (1ULL << 15) |
                           (1ULL << 16))) ==
           ((1ULL << 13) | (1ULL << 15) | (1ULL << 16)));
-    CHECK((redirection >> 56) == 0xFEu);
+    CHECK((redirection >> 56) == 0x7Du);
     CHECK(pros_apic_build_masked_redirection(0x20u, 0u, 0u, 0u,
                                               &redirection) == PROS_APIC_EINVAL);
     CHECK(pros_apic_build_masked_redirection(0x80u, 0u, 0u, 0u,
@@ -202,16 +202,16 @@ int main(void)
     }
     {
         uint64_t redirection = 0u;
-        CHECK(pros_apic_build_masked_redirection(0x42u, 0xFEu, 1u, 1u,
+        CHECK(pros_apic_build_masked_redirection(0x42u, 0x7Du, 1u, 1u,
                                                   &redirection) == PROS_APIC_OK);
-        CHECK(redirection == (0xFE00000000000000ULL |
+        CHECK(redirection == (0x7D00000000000000ULL |
                               PROS_APIC_IOAPIC_REDIR_MASK |
                               (1ULL << 15) | (1ULL << 13) | 0x42u));
         CHECK(pros_apic_build_masked_redirection(0x80u, 0u, 0u, 0u,
                                                   &redirection) == PROS_APIC_EINVAL);
-        CHECK(pros_apic_build_masked_redirection(0x40u, 0u, 2u, 0u,
+        CHECK(pros_apic_build_masked_redirection(0x42u, 0u, 2u, 0u,
                                                   &redirection) == PROS_APIC_EINVAL);
-        CHECK(pros_apic_build_masked_redirection(0x40u, 0u, 0u, 2u,
+        CHECK(pros_apic_build_masked_redirection(0x42u, 0u, 0u, 2u,
                                                   &redirection) == PROS_APIC_EINVAL);
     }
     {
