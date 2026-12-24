@@ -35,9 +35,9 @@ grep -Fq 'object_release_deferred(&channel->object, &finalize)' <<<"$ipc_expire"
 grep -Fq 'ipc_unlock(channel, irq_flags);' <<<"$ipc_expire"
 grep -Fq 'object_finalize_dispatch(&finalize);' <<<"$ipc_expire"
 awk '
-    /object_release_deferred\(&channel->object, &finalize\)/ { release = NR }
-    /ipc_unlock\(channel, irq_flags\);/ { unlock = NR }
-    /object_finalize_dispatch\(&finalize\);/ { dispatch = NR }
+    /object_release_deferred\(&channel->object, &finalize\)/ { release = NR; next }
+    release && !unlock && /ipc_unlock\(channel, irq_flags\);/ { unlock = NR; next }
+    unlock && /object_finalize_dispatch\(&finalize\);/ { dispatch = NR; exit }
     END { if (!release || !unlock || !dispatch || !(release < unlock && unlock < dispatch)) exit 1 }
 ' <<<"$ipc_expire" || {
     echo "IPC timeout dispatches a waiter finalizer before channel unlock" >&2
