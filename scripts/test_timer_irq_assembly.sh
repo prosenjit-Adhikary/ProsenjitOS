@@ -753,6 +753,7 @@ APIC_TIMER_TEST="$(sed -n '/^static void apic_test_lapic_timer(/,/^void exceptio
     exit 1
 }
 for invariant in \
+    'const uint8_t vector = PROS_APIC_VECTOR_TIMER' \
     'timer_frequency_hz()' \
     'pros_apic_lapic_timer_configure' \
     'pros_apic_lapic_timer_current_count' \
@@ -762,15 +763,34 @@ for invariant in \
     'spin_budget' \
     'pros_apic_lapic_timer_stop' \
     'apic_wait_vector_quiescent' \
-    'kernel_apic_vector_release' \
+    'boot_apic_lapic_timer_interrupts' \
     'apic_fallback_to_legacy_pic_pit' \
     'apic_eoi_dispatch_count - eoi_count_before' \
     'diagnostic periodic interrupt/EOI test passed'; do
     grep -Fq "$invariant" <<<"$APIC_TIMER_TEST" || {
-        echo "LAPIC timer calibration/delivery regression invariant missing: $invariant" >&2
+        echo "fixed LAPIC timer calibration/delivery invariant missing: $invariant" >&2
         exit 1
     }
 done
+if grep -Fq 'kernel_apic_vector_allocate' <<<"$APIC_TIMER_TEST" ||
+   grep -Fq 'kernel_apic_vector_release' <<<"$APIC_TIMER_TEST"; then
+    echo "fixed LAPIC timer diagnostic must not borrow or release a dynamic device vector" >&2
+    exit 1
+fi
+
+APIC_RTC_TEST="$(sed -n '/^static void apic_test_rtc_gsi_delivery(/,/^static int apic_activate_lapic_scheduler_clock(/p' "$KERNEL_C")"
+grep -Fq 'release_rc == PROS_APIC_EBUSY' <<<"$APIC_RTC_TEST" || {
+    echo "RTC test must retain handler ownership when vector release is not hardware-quiescent" >&2
+    exit 1
+}
+grep -Fq 'handler_registered == 1u' <<<"$APIC_RTC_TEST" || {
+    echo "RTC test must prove handler remains published on retained vector" >&2
+    exit 1
+}
+grep -Fq 'cross-CPU handler retirement is not available' <<<"$APIC_RTC_TEST" || {
+    echo "RTC test must document the BSP-only quiescence boundary" >&2
+    exit 1
+}
 
 
 # LINT0 may carry the legacy PIC as ExtINT only when firmware did not reserve
