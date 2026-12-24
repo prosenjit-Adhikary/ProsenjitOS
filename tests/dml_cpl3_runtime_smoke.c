@@ -125,6 +125,17 @@ static int smoke_send_malformed_then_valid_ack(
         stop.command != PROS_DML_SESSION_CONTROL_STOP || stop.nonce == 0u)
         return -1;
 
+    ack.magic = PROS_DML_SESSION_CONTROL_MAGIC ^ 1u;
+    ack.version = PROS_DML_SESSION_CONTROL_VERSION;
+    ack.command = PROS_DML_SESSION_CONTROL_ACK;
+    ack.nonce = stop.nonce;
+    result = smoke_counting_invoke(
+        PROS_DML_SYS_IPC_SEND, control_send_handle,
+        (uint64_t)(uintptr_t)&ack, (uint64_t)sizeof(ack), 0u,
+        &rdx_out, 0);
+    if (result != PROSENJIT_SYSCALL_OK)
+        return -2;
+
     ack.magic = PROS_DML_SESSION_CONTROL_MAGIC;
     result = smoke_counting_invoke(
         PROS_DML_SYS_IPC_SEND, control_send_handle,
