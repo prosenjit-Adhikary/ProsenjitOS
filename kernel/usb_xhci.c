@@ -4340,8 +4340,9 @@ static int xhci_bootstrap_capability_selftest(void)
 }
 
 int pros_xhci_selftest(void) {
-    if (xhci_bootstrap_capability_selftest() != PROS_USB_XHCI_OK)
-        return -113;
+    int bootstrap_rc = xhci_bootstrap_capability_selftest();
+    if (bootstrap_rc != PROS_USB_XHCI_OK)
+        return -120 + bootstrap_rc;
     if (!xhci_detach_state_is_quiescent(0u, 0u, XHCI_USBSTS_HCHALTED) ||
         xhci_detach_state_is_quiescent(1u << 2, 0u, XHCI_USBSTS_HCHALTED) ||
         xhci_detach_state_is_quiescent(0u, XHCI_USBCMD_RUN,
