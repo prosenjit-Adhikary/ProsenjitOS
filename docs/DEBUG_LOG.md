@@ -3,7 +3,7 @@
 - Based on the exact #849 head `6d169b9ee95de3cca465596f34a907fa3ecdec17`, removed the public borrowed `process_lookup()` API. The remaining lookup path returns an explicit retained process reference; syscall target lookup already used this retained form.
 - Removed the redundant pre-registration PID lookup in `process_create()`. PID uniqueness is enforced atomically by `process_register_impl()` while holding `process_registry_lock`, avoiding a check-then-register race and avoiding a borrowed pointer.
 - Changed `process_set_state()` to acquire `process_registry_lock`, so its `reap_claimed` admission check and state mutation are serialized with reap-claim publication. Lock acquisition retains the ticket-lock's local IRQ exclusion semantics.
-- Migrated boot lifecycle assertions to retained lookups and explicitly release successful temporary references. The claimed-process test now checks the retained lookup API only.
+- Migrated kernel boot and process-manager lifecycle assertions to retained lookups, with successful temporary references explicitly released. The claimed-process test now checks the retained lookup API only.
 - This is an SMP-safety prerequisite improvement, not evidence of AP process scheduling, in-flight retained-reference stress, remote TLB shootdown, or production SMP lifetime safety.
 - Validation for the new follow-up head is pending; no test result is claimed until exact-head CI completes.
 
