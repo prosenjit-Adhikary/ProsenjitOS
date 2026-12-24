@@ -233,6 +233,14 @@ int main(void)
         CHECK(registry.slots[0x7Fu].owner == PROS_APIC_VECTOR_OWNER_RESERVED);
         CHECK(registry.slots[0xDFu].owner == PROS_APIC_VECTOR_OWNER_RESERVED);
         CHECK(pros_apic_vector_register_handler(
+              &registry, PROS_APIC_VECTOR_KEYBOARD, 2u) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_vector_can_route(
+              &registry, PROS_APIC_VECTOR_KEYBOARD, 2u) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_vector_register_handler(
+              &registry, PROS_APIC_VECTOR_ERROR, 2u) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_vector_can_route(
+              &registry, PROS_APIC_VECTOR_ERROR, 2u) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_vector_register_handler(
               &registry, PROS_APIC_VECTOR_TIMER,
               PROS_APIC_VECTOR_OWNER_LAPIC_TIMER) == PROS_APIC_OK);
         CHECK(pros_apic_vector_can_route(
