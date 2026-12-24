@@ -37,6 +37,36 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  case "$path" in
+    tests/acpi_madt_test.c|tests/acpi_root_test.c|tests/acpi_boot_test.c)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      ;;
+  esac
+
+  # CPU feature discovery reuses the boot-captured CPUID snapshot and is
+  # shared by native BIOS and Multiboot2 kernel boots.
+  case "$path" in
+    kernel/cpu_features.c|kernel/include/cpu_features.h)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      ;;
+    tests/cpu_features_test.c)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      ;;
+    tests/apic_base_test.c)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      ;;
+  esac
+
   # Changing the selector or any workflow can invalidate the test-selection
   # policy itself. Fail safe: run every implemented gate and test the selector.
   case "$path" in
@@ -96,6 +126,16 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # kernel_main() contains both Multiboot2 and native Boot Protocol dispatch.
+  # Any edit to this shared entry point must boot both loaders, even when the
+  # changed code is not a storage-specific path.
+  case "$path" in
+    kernel/kernel.c)
+      native_build=true
+      native_boot=true
+      ;;
+  esac
+
   # Native BIOS QEMU also verifies the real-disk, partition, VFS and filesystem
   # contracts. These are dependencies of the native persistent-mount path.
   case "$path" in
@@ -151,6 +191,13 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 done < "$changed_paths_file"
+
+# Every kernel boot integration run must exercise the ProsenjitFS block-init
+# call/return diagnostic. The old narrow path list silently skipped this
+# native-filesystem boundary for unrelated kernel/runtime changes.
+if [[ "$iso_boot" == true || "$native_boot" == true ]]; then
+  fs_diag=true
+fi
 
 if [[ "$full_matrix" == true ]]; then
   kernel_build=true
