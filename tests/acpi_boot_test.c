@@ -97,6 +97,14 @@ int main(void)
 
     CHECK(pros_acpi_rsdp_from_multiboot2(info,112u,output,sizeof(output),0)
           ==PROS_ACPI_MB2_EINVAL);
+    /* A well-formed handoff with no ACPI tag is explicitly optional. */
+    memset(info,0,sizeof(info)); put32(info,16u);
+    put32(info+8u,0u); put32(info+12u,8u);
+    memset(output,0x3Cu,sizeof(output)); output_size=333u;
+    CHECK(pros_acpi_rsdp_from_multiboot2(info,16u,output,sizeof(output),
+                                         &output_size)==PROS_ACPI_MB2_ENOTFOUND);
+    CHECK(output[0]==0x3Cu && output_size==333u);
+
     puts("ProsenjitOS: Multiboot2 ACPI RSDP tests passed");
     return 0;
 }
