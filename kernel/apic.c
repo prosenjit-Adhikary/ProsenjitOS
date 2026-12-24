@@ -251,6 +251,8 @@ static int apic_vector_is_external(uint8_t vector)
 {
     return vector >= PROS_APIC_VECTOR_FIRST_EXTERNAL &&
            vector <= PROS_APIC_VECTOR_LAST_EXTERNAL &&
+           vector != PROS_APIC_VECTOR_LAPIC_TIMER &&
+           vector != PROS_APIC_VECTOR_KEYBOARD &&
            vector != PROS_APIC_VECTOR_SYSCALL;
 }
 
@@ -261,6 +263,8 @@ void pros_apic_vector_registry_init(struct pros_apic_vector_registry *registry)
     for (uint32_t i = 0u; i < 256u; ++i) {
         struct pros_apic_vector_slot *slot = &registry->slots[i];
         slot->owner = (uint8_t)((i < PROS_APIC_VECTOR_FIRST_EXTERNAL ||
+                                i == PROS_APIC_VECTOR_LAPIC_TIMER ||
+                                i == PROS_APIC_VECTOR_KEYBOARD ||
                                 i == PROS_APIC_VECTOR_SYSCALL ||
                                 i > PROS_APIC_VECTOR_LAST_EXTERNAL) ?
                                 PROS_APIC_VECTOR_OWNER_RESERVED : 0u);
@@ -363,6 +367,8 @@ int pros_apic_build_masked_redirection(uint8_t vector,
     if (!entry_out || active_low > 1u || level_triggered > 1u ||
         vector < PROS_APIC_VECTOR_FIRST_EXTERNAL ||
         vector > PROS_APIC_VECTOR_LAST_EXTERNAL ||
+        vector == PROS_APIC_VECTOR_LAPIC_TIMER ||
+        vector == PROS_APIC_VECTOR_KEYBOARD ||
         vector == PROS_APIC_VECTOR_SYSCALL)
         return PROS_APIC_EINVAL;
 
