@@ -18,6 +18,10 @@ struct control_mock {
     uint64_t send_result_override;
     uint32_t receive_calls;
     uint32_t send_calls;
+    uint32_t received_size_override_enabled;
+    uint32_t received_size_override;
+    uint32_t receive_result_override_enabled;
+    uint64_t receive_result_override;
     struct pros_dml_session_control_message message;
     struct pros_dml_session_control_message ack;
 };
@@ -43,8 +47,13 @@ static uint64_t mock_invoke(uint64_t number, uint64_t arg1, uint64_t arg2,
             return PROSENJIT_SYSCALL_EINVAL;
         *(struct pros_dml_session_control_message *)(uintptr_t)arg2 =
             mock->message;
-        *(uint32_t *)(uintptr_t)arg4 = (uint32_t)sizeof(mock->message);
+        *(uint32_t *)(uintptr_t)arg4 =
+            mock->received_size_override_enabled ?
+                mock->received_size_override :
+                (uint32_t)sizeof(mock->message);
         mock->message_available = 0u;
+        if (mock->receive_result_override_enabled)
+            return mock->receive_result_override;
         return sizeof(mock->message);
     }
     if (number == PROS_DML_SYS_IPC_SEND) {
@@ -205,6 +214,50 @@ int main(void)
         0x10001u, 0x10002u, &state, shutdown_callback, &shutdown,
         mock_invoke, &transport) == -2, 8);
     CHECK(shutdown.calls == 0u && transport.send_calls == 0u, 8);
+
+    /*
+     * The syscall return value and the independently copied-out byte count
+     * are both authoritative. A short/long receive must not run shutdown or
+     * emit an ACK, even when the mock has copied a syntactically valid STOP.
+     */
+    transport = (struct control_mock){0};
+    shutdown = (struct shutdown_mock){0};
+    state = (struct pros_dml_session_control_state){0};
+    mock_set_stop(&transport, 0x5151u);
+    transport.receive_result_override_enabled = 1u;
+    transport.receive_result_override =
+        sizeof(struct pros_dml_session_control_message) - 1u;
+    CHECK(pros_dml_session_control_poll_with_transport(
+        0x10001u, 0x10002u, &state, shutdown_callback, &shutdown,
+        mock_invoke, &transport) == -2, 11);
+    CHECK(shutdown.calls == 0u && transport.send_calls == 0u &&
+          state.pending_nonce == 0u, 11);
+
+    transport = (struct control_mock){0};
+    shutdown = (struct shutdown_mock){0};
+    state = (struct pros_dml_session_control_state){0};
+    mock_set_stop(&transport, 0x5252u);
+    transport.received_size_override_enabled = 1u;
+    transport.received_size_override =
+        (uint32_t)sizeof(struct pros_dml_session_control_message) - 1u;
+    CHECK(pros_dml_session_control_poll_with_transport(
+        0x10001u, 0x10002u, &state, shutdown_callback, &shutdown,
+        mock_invoke, &transport) == -2, 12);
+    CHECK(shutdown.calls == 0u && transport.send_calls == 0u &&
+          state.pending_nonce == 0u, 12);
+
+    /* Invalid or aliased endpoint capabilities are rejected before IPC. */
+    transport = (struct control_mock){0};
+    shutdown = (struct shutdown_mock){0};
+    state = (struct pros_dml_session_control_state){0};
+    CHECK(pros_dml_session_control_poll_with_transport(
+        0u, 0x10002u, &state, shutdown_callback, &shutdown,
+        mock_invoke, &transport) == -1, 13);
+    CHECK(pros_dml_session_control_poll_with_transport(
+        0x10001u, 0x10001u, &state, shutdown_callback, &shutdown,
+        mock_invoke, &transport) == -1, 13);
+    CHECK(transport.receive_calls == 0u && transport.send_calls == 0u &&
+          shutdown.calls == 0u, 13);
 
     /* Corrupt local protocol state must fail closed without transport calls. */
     transport = (struct control_mock){0};
