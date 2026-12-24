@@ -97,3 +97,16 @@ No local build or QEMU execution is claimed here. Workflow conclusions are GitHu
 
 - PR #852 current audit head `1024b653b3ffe1ddeaadc63864f27d9eee15d852`: Security Architecture `51517758226` PASS; Build/Boot `51517758241` PASS. This validates the documentation branch and its dependency-aware path selection, not the system integration claims themselves.
 
+
+## Two-CPL3 timer-preemption validation — PR #864 completed
+
+- Canonical PR: #864, title `feat(scheduler): validate two CPL3 threads under timer IRQ preemption`, exact head `ddf4c868a4c8fefe621004bec29d67700371555f`, stacked on #858 -> #857 -> #849 -> #790.
+- Security Architecture run `51521899248`: PASS.
+- Build/Boot run `51521899241`: PASS. Kernel build, timer IRQ assembly, typed CPL0/CPL3 frame, GS/SWAPGS, NMI/IST invariants, ISO QEMU, reserved LINT0 PM timer handoff, AP startup smoke fixture, Native BIOS QEMU and post-checkout integrity all completed.
+- Both ISO and Native BIOS serial logs contain `two independent CPL3 threads made progress under timer preemption passed`, `process lifecycle self-test passed`, `corrupt IPC fail-closed recovery and reap regression passed` and CPL3 IPC completion markers.
+- Debugcon `K01ABCDEFGHI` proves entry setup progressed through the first data page map, worker stack map, worker USER frame preparation, process/CR3 switch, queue publication and immediately-before-IRET checkpoint.
+- The boot assembly's final `enter_user_mode` IRET frame sets IF (`or qword [rsp], 0x200`) after kernel setup under CLI. The source invariant rejects the old IF-clear gate.
+- Scope: two distinct CPL3 threads in one process address space, with separate user stacks and guarded kernel stacks. A real timer IRQ frame switch between CPL3 streams is counted; final runtime gate requires that count and both streams' progress counters.
+- Four-vCPU AP fixture is only INIT/SIPI + C-entry READY; APs remain offline from production scheduling. No full AP-online scheduler, SMP-wide run queue/process lifetime, remote TLB shootdown or cross-CPU interrupt-source quiescence claim.
+- The separate earlier validation PR #861 was closed as superseded by #864; no kernel PR was merged.
+
