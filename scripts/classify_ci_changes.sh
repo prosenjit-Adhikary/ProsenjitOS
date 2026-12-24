@@ -60,7 +60,7 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       iso_build=true
       iso_boot=true
       ;;
-    tests/apic_base_test.c)
+    tests/apic_base_test.c|kernel/apic.c|kernel/include/apic.h|kernel/include/apic_vectors.h)
       kernel_build=true
       iso_build=true
       iso_boot=true
