@@ -681,11 +681,23 @@ static void cpl3_spawn_reap_worker_entry(void) {
         serial_write("ProsenjitOS: ERROR DML post-session resource snapshot failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    if (resources_after.registered_processes !=
+    /*
+     * The pre-session baseline is captured before the original CPL3 ABI
+     * smoke program closes its deliberately supplied IPC capability. That
+     * close is an expected part of the bootstrap test (stage 5); verify the
+     * exact capability is now stale and account for exactly that one handle.
+     * All resources created by the DML session must still return to baseline.
+     */
+    int bootstrap_handle_closed =
+        process_check_handle(cpl3_spawn_parent, cpl3_bootstrap_user_handle,
+            PROSENJIT_CAP_READ, PROS_OBJECT_IPC) != 0;
+    if (cpl3_dml_resources_before.native_handles == 0u ||
+        !bootstrap_handle_closed ||
+        resources_after.registered_processes !=
             cpl3_dml_resources_before.registered_processes ||
         resources_after.owned_process_slots !=
             cpl3_dml_resources_before.owned_process_slots ||
-        resources_after.native_handles !=
+        resources_after.native_handles + 1u !=
             cpl3_dml_resources_before.native_handles ||
         resources_after.owned_ipc_channels !=
             cpl3_dml_resources_before.owned_ipc_channels) {
