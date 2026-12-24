@@ -626,10 +626,21 @@ static int native_stop(const struct pros_dml_manifest *manifest,
     result = backend->invoke(PROS_DML_SYS_PROCESS_WAIT, slot->pid,
         (uint64_t)(uintptr_t)&exit_code, 0u, 0u, 0, backend->invoke_context);
     if (result == PROSENJIT_SYSCALL_OK) {
+        uint32_t graceful_ack = slot->stop_acknowledged;
         slot->pid = 0u;
         int close_rc = native_close_control_handle(backend, slot);
         if (close_rc != PROS_DML_OK)
             return close_rc;
+        if (graceful_ack == 0u) {
+            /*
+             * The child disappeared before completing STOP/ACK. Reap it and
+             * close its control capabilities, but do not report a graceful
+             * session stop. Keep the owner slot in a retryable pid==0 state:
+             * the runtime records FAILED, and a later stop retry releases it.
+             */
+            backend->last_syscall_error = (int64_t)exit_code;
+            return PROS_DML_ECHILD_EXITED;
+        }
         clear_slot(slot);
         return PROS_DML_OK;
     }
