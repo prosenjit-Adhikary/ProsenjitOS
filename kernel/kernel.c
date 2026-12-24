@@ -95,6 +95,8 @@ static struct pros_interrupt_frame scheduler_init_frame;
 static struct pros_interrupt_frame scheduler_worker_frame;
 /* Real CPL3 IPC runtime-test sender; channel storage remains owned by kernel_main. */
 static struct pros_thread ipc_runtime_sender_thread;
+static struct pros_thread user_preempt_worker_thread;
+static uint64_t user_runtime_data_page;
 static struct pros_ipc_channel *ipc_runtime_sender_channel;
 static struct pros_thread *ipc_runtime_receiver_thread;
 static volatile uint32_t ipc_runtime_sender_sent;
@@ -328,20 +330,33 @@ static void serial_write(const char *text) {
 
 static void ipc_runtime_sender_entry(void) {
     static const uint8_t payload[3] = { 'I', 'P', 'C' };
-    /* Keep the receiver parked until send and duplicate-wake assertions finish. */
-    __asm__ volatile ("cli" ::: "memory");
     struct pros_ipc_channel *channel = ipc_runtime_sender_channel;
-    if (!channel || !ipc_runtime_receiver_thread ||
-        ipc_channel_send(channel, payload, sizeof(payload)) != PROSENJIT_IPC_OK ||
-        /* A second wake for the same reservation must not enqueue the receiver again. */
-        ipc_channel_wake_thread(channel, ipc_runtime_receiver_thread) !=
-            PROSENJIT_IPC_EEMPTY)
+    struct pros_thread *receiver = ipc_runtime_receiver_thread;
+    if (!channel || !receiver) {
+        __atomic_store_n(&ipc_runtime_sender_sent, 2u, __ATOMIC_RELEASE);
+        for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
+    }
+
+    /*
+     * The scheduler test intentionally queues this kernel sender before the
+     * second CPL3 thread. Do not send merely because a timer selected us:
+     * wait until IPC_RECEIVE has atomically published the intended receiver
+     * as BLOCKED on this exact channel. Interrupts stay enabled while waiting,
+     * allowing the user threads to receive their timer-driven quanta.
+     */
+    while (thread_state(receiver) != PROS_THREAD_BLOCKED ||
+           __atomic_load_n(&receiver->wait_channel, __ATOMIC_ACQUIRE) != channel)
+        __asm__ volatile ("pause" ::: "memory");
+
+    __asm__ volatile ("cli" ::: "memory");
+    if (ipc_channel_send(channel, payload, sizeof(payload)) != PROSENJIT_IPC_OK ||
+        /* A second wake for the same reservation must not enqueue twice. */
+        ipc_channel_wake_thread(channel, receiver) != PROSENJIT_IPC_EEMPTY)
         __atomic_store_n(&ipc_runtime_sender_sent, 2u, __ATOMIC_RELEASE);
     else
         __atomic_store_n(&ipc_runtime_sender_sent, 1u, __ATOMIC_RELEASE);
-    /* Only now allow a timer tick to switch to the fully-woken receiver. */
     __asm__ volatile ("sti" ::: "memory");
-    /* Stay schedulable so a timer interrupt can hand the CPU to the woken CPL3 receiver. */
+    /* Stay schedulable so a timer interrupt can return to the woken CPL3 receiver. */
     for (;;) __asm__ volatile ("pause" ::: "memory");
 }
 static void serial_hex64(uint64_t value) {
@@ -1630,6 +1645,7 @@ extern char ist2_stack_top[];
 extern char ist3_stack_top[];
 extern void thread_start_trampoline(void);
 extern void user_test_entry(void);
+extern void user_preempt_worker_entry(void);
 
 struct gdtr_snapshot {
     uint16_t limit;
@@ -3315,6 +3331,9 @@ void exception_dispatch(uint64_t *frame) {
 }
 
 void user_mode_test_complete(void) {
+    const volatile uint64_t *user_progress =
+        (const volatile uint64_t *)(uintptr_t)user_runtime_data_page;
+    const uint64_t user_switches = timer_user_to_user_preemption_count();
     if (!ipc_runtime_receiver_thread ||
         thread_current() != ipc_runtime_receiver_thread ||
         thread_state(ipc_runtime_receiver_thread) != PROS_THREAD_RUNNING ||
@@ -3322,10 +3341,21 @@ void user_mode_test_complete(void) {
         !ipc_runtime_sender_channel ||
         ipc_channel_count(ipc_runtime_sender_channel) != 0u ||
         ipc_runtime_sender_channel->waiter_count != 0u ||
-        ipc_runtime_sender_channel->wake_outstanding != 0u) {
-        serial_write("ProsenjitOS: ERROR CPL3 blocked IPC sender/wake completion invariant failed\n");
+        ipc_runtime_sender_channel->wake_outstanding != 0u ||
+        !user_progress ||
+        user_progress[1] == 0u ||
+        user_progress[2] == 0u ||
+        user_switches == 0u) {
+        serial_write("ProsenjitOS: ERROR CPL3 progress/IPC completion invariant failed main=");
+        serial_hex64(user_progress ? user_progress[1] : 0u);
+        serial_write(" worker=");
+        serial_hex64(user_progress ? user_progress[2] : 0u);
+        serial_write(" user-switches=");
+        serial_hex64(user_switches);
+        serial_write("\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    serial_write("ProsenjitOS: two independent CPL3 threads made progress under timer preemption passed\n");
     serial_write("ProsenjitOS: IPC duplicate-wake suppression runtime test passed\n");
     serial_write("ProsenjitOS: CPL3 blocked IPC receive/wake/IRET runtime test passed\n");
     serial_write("ProsenjitOS: CPL3 user-mode and IPC syscall test passed\n");
@@ -5977,7 +6007,72 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR CPL3 user stack/data mapping failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    user_runtime_data_page = user_data_page;
 
+    /*
+     * Prepare a second process-owned CPL3 thread with its own user stack page
+     * and stable IRET frame. Threads share the process page tables, but never
+     * share the initial user stack. The worker's entry point must resolve into
+     * the already validated executable .user_text mapping.
+     */
+    uint64_t worker_stack_page = physical_page_alloc_user();
+    uint64_t worker_entry_physical =
+        (uint64_t)(uintptr_t)user_preempt_worker_entry;
+    if (!worker_stack_page ||
+        worker_entry_physical < user_text_start ||
+        worker_entry_physical >= user_text_end) {
+        serial_write("ProsenjitOS: ERROR second CPL3 thread resource/layout failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    for (uint64_t i = 0; i < PROSENJIT_PAGE_SIZE; ++i)
+        ((uint8_t *)(uintptr_t)worker_stack_page)[i] = 0;
+    if (address_space_map_user_page_owned(
+            &init_process.address_space, PROSENJIT_USER_WORKER_STACK_VA,
+            worker_stack_page,
+            PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0) {
+        serial_write("ProsenjitOS: ERROR second CPL3 user stack mapping failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    uint64_t worker_entry_va = PROSENJIT_USER_CODE_VA +
+                               (worker_entry_physical - user_text_start);
+    uint64_t worker_entry_mapped = 0u, worker_entry_flags = 0u;
+    uint64_t worker_stack_mapped = 0u, worker_stack_flags = 0u;
+    if (address_space_translate_user(&init_process.address_space,
+                                     worker_entry_va,
+                                     &worker_entry_mapped,
+                                     &worker_entry_flags) != 0 ||
+        !(worker_entry_flags & PROSENJIT_PAGE_USER) ||
+        (worker_entry_flags & PROSENJIT_PAGE_NX) != 0 ||
+        (worker_entry_flags & PROSENJIT_PAGE_WRITABLE) != 0 ||
+        address_space_translate_user(&init_process.address_space,
+                                     PROSENJIT_USER_WORKER_STACK_TOP - 8u,
+                                     &worker_stack_mapped,
+                                     &worker_stack_flags) != 0 ||
+        !(worker_stack_flags & PROSENJIT_PAGE_USER) ||
+        !(worker_stack_flags & PROSENJIT_PAGE_WRITABLE) ||
+        !(worker_stack_flags & PROSENJIT_PAGE_NX)) {
+        serial_write("ProsenjitOS: ERROR second CPL3 code/stack mapping validation failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    if (thread_init(&user_preempt_worker_thread, &init_process,
+                    0x43504C33574F524BULL, worker_entry_va) != 0) {
+        serial_write("ProsenjitOS: ERROR second CPL3 thread initialization failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    struct pros_interrupt_frame *worker_user_frame =
+        &user_preempt_worker_thread.user_interrupt_frame_storage;
+    worker_user_frame->rdi = PROSENJIT_USER_TEST_VA + 16u;
+    worker_user_frame->rip = worker_entry_va;
+    worker_user_frame->cs = 0x1Bu;
+    worker_user_frame->rflags = 0x202u;
+    worker_user_frame->user_rsp = PROSENJIT_USER_WORKER_STACK_TOP;
+    worker_user_frame->user_ss = 0x23u;
+    user_preempt_worker_thread.interrupt_frame = worker_user_frame;
+    user_preempt_worker_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
+
+    serial_write("ProsenjitOS: two CPL3 threads prepared with independent user stacks\n");
     serial_write("ProsenjitOS: switching to CPL3 user address space\n");
     /*
      * Keep the process-context identity synchronized with CR3. The syscall
@@ -6003,10 +6098,13 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     if (thread_init_kernel(&ipc_runtime_sender_thread, 0x49504353u,
                            (uint64_t)(uintptr_t)ipc_runtime_sender_entry) != 0 ||
         thread_set_state(&ipc_runtime_sender_thread, PROS_THREAD_READY) != 0 ||
-        thread_enqueue(&ipc_runtime_sender_thread) != 0) {
-        serial_write("ProsenjitOS: ERROR CPL3 IPC sender worker setup failed\n");
+        thread_enqueue(&ipc_runtime_sender_thread) != 0 ||
+        /* Queue the second CPL3 stream after the guarded IPC sender. */
+        thread_set_state(&user_preempt_worker_thread, PROS_THREAD_READY) != 0 ||
+        thread_enqueue(&user_preempt_worker_thread) != 0) {
+        serial_write("ProsenjitOS: ERROR CPL3 sender/user-worker queue setup failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: entering CPL3 blocked IPC receive runtime test\\n");
+    serial_write("ProsenjitOS: entering two-thread CPL3 timer-preemption runtime test\\n");
     enter_user_mode(elf_result.entry, elf_result.stack_top, user_test_handle);
 }
