@@ -279,3 +279,34 @@ This section supersedes any older head/status statements above where they differ
 
 - The tested child tree head was `22e1ecf4c05b05c07d2344c86db45f63355c2502`; after merge into the feature branch, the six changed file blobs were verified identical at `501ad864707d3628a262f0f1f590bacb38fab6dd`.
 - This audit append is documentation-only and requires its own fresh documentation-contract Build/Boot + Security checks. It does not re-run or supersede the exact-head kernel/QEMU evidence above.
+
+
+## ACPI firmware-tail + Boot Protocol v1 snapshot lifetime — validated exact head (2026-12-24)
+
+### Exact-head validation
+
+- PR #848 head `99ea11edb9098a632a8fc7775b091b37853f0dba`
+- Build/Boot run `51568739297`: **PASS** (kernel/boot build, host checks, ISO QEMU, Native BIOS QEMU)
+- Security Architecture run `51568739317`: **PASS**
+- #848 remains Draft. Its pinned base branch lineage is still diverged; do not treat the tested feature branch as mainline merge-ready.
+
+### Correctness and security changes
+
+- E820 Reserved remains denied by the ordinary ACPI RAM allowlist. A separate firmware-tail candidate is derived only from a narrowly bounded, page-aligned reserved extent contiguous with the highest large low-4-GiB usable range; overlap with the Boot v1 allocation, modules, framebuffer or kernel image invalidates the candidate.
+- The reserved tail remains excluded from PMM and the RAM direct map. Firmware table bytes are mapped only through a distinct read-only, NX, uncached alias, after normal final page tables exist.
+- ACPI discovery is moved after `paging_init()` and `paging_selftest()` because the table reader's aliases require `kernel_pml4`.
+- The original Boot Protocol v1 handoff at physical `0x6000` is intentionally unmapped by the RAM-only paging transition. Therefore, after Boot v1 PMM initialization and before paging, the kernel snapshots the validated fixed header, bounded mmap records and bounded module records into static kernel-owned BSS. The late ACPI reader uses this owned snapshot and never dereferences the original handoff view after paging.
+- No opaque boot-device payload is copied for ACPI because the ACPI memory-map admission path does not consume it.
+- `scripts/test_native_stage2_memory_map.sh` now asserts bounded copy arrays/loops, snapshot ordering before paging, ACPI discovery ordering after paging/selftest and before heap, and rejects any late call with the original borrowed view. Existing CI path mapping executes this test with both ISO and Native BIOS build/boot gates.
+
+### Runtime evidence
+
+- ISO/GRUB: validated Multiboot2 RSDP; derived SeaBIOS reserved-tail candidate `0x5FFDF000 + 0x21000`; mapped root and table spans RO/NX/UC; discovered RSDT at `0x5FFE233B`; discovered and parsed MADT at `0x5FFE2263` (one CPU, one IOAPIC, five interrupt overrides).
+- Native BIOS: kernel copied Boot v1 mmap/module metadata into owned storage, then explicitly logged `ACPI topology discovery skipped: no boot RSDP`. This is the correct optional-ACPI result for current native stage-2, which does not supply an RSDP; the original `CR2=0x601C` handoff-lifetime page fault is gone.
+- Native storage: ATA PIO real-disk block-path self-test, native filesystem LBA boundary, `ATA PIO -> MBR -> ProsenjitFS persistent mount`, and ProsenjitFS format/mount/allocation/journal/recovery all passed in the same exact-head run.
+
+### Dependency and merge posture
+
+- Do not broaden the E820 reserved-memory exception.
+- #848 is still Draft and behind/ahead its pinned #847 dependency history; synchronize only by a reviewed no-data-loss merge/rebase/port after the parent stack is reconciled. No mainline merge was performed.
+- #847 current head has its own exact Build/Boot and Security PASS, but remains Draft on the APIC hardware-layer base. The broader APIC/SMP dependency graph remains separate from this ACPI mapping fix.
