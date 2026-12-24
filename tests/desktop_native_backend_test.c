@@ -513,6 +513,10 @@ int main(void)
     CHECK(pros_dml_native_backend_active_count(&backend) == 1u &&
           mock.close_count == 0u, 54);
     mock.terminate_result_override_enabled = 0u;
+    /* The next WAIT observes exit without an ACK/confirmed terminate. */
+    CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_ECHILD_EXITED, 54);
+    CHECK(pros_dml_native_backend_active_count(&backend) == 1u &&
+          mock.close_count == 2u, 54);
     CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_OK, 54);
 
     /* A failed cleanup retry retains a rollback handle and its control channel. */
