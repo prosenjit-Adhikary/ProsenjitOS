@@ -83,7 +83,7 @@ int pros_security_hardening_init(void)
 int pros_security_hardening_check_process(const struct pros_process *process)
 {
     if (!process || process->object.type != PROS_OBJECT_PROCESS ||
-        process->object.refcount == 0 || process->pid == 0)
+        __atomic_load_n(&process->object.refcount, __ATOMIC_ACQUIRE) == 0u || process->pid == 0)
         return -1;
     if (process->security_level != PROS_SECURITY_LIMITED &&
         process->security_level != PROS_SECURITY_SUPER)
@@ -97,24 +97,10 @@ int pros_security_hardening_check_process(const struct pros_process *process)
         (process->capability_policy & PROSENJIT_CAP_ADMIN) != 0)
         return -5;
 
-    /*
-     * The process capability table is part of the trusted security state.
-     * A corrupted handle entry must never become usable merely because the
-     * process-level policy is otherwise valid. Validate every live entry:
-     * rights stay within the ABI, generation 0 is never valid, and the
-     * referenced object must still be live and typed.
-     */
-    for (uint32_t i = 1u; i < PROSENJIT_HANDLE_MAX; ++i) {
-        const struct pros_handle_entry *entry = &process->handles.entries[i];
-        if (!entry->object)
-            continue;
-        if (entry->generation == 0u ||
-            entry->object->refcount == 0u ||
-            entry->object->type == PROS_OBJECT_NONE ||
-            (entry->rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
-            (entry->rights & ~process->capability_policy) != 0u)
-            return -6;
-    }
+    /* Validate the capability table under its own synchronization gate. */
+    if (handle_table_validate((struct pros_handle_table *)&process->handles,
+                              process->capability_policy) != 0)
+        return -6;
     return 0;
 }
 
@@ -149,6 +135,7 @@ int pros_security_hardening_selftest(void)
     process.capability_policy =
         PROSENJIT_CAP_RIGHTS_ALL & ~PROSENJIT_CAP_ADMIN;
     process.syscall_policy = PROSENJIT_SYSCALL_POLICY_ALL;
+    handle_table_init(&process.handles);
 
     if (pros_security_hardening_check_process(&process) != 0)
         return -2;

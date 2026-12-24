@@ -60,6 +60,48 @@ static int range_reserved_by_map(
     return cursor == end;
 }
 
+int pros_boot_v1_range_is_reserved(const struct pros_boot_v1_view *view,
+                                   uint64_t base, uint64_t length)
+{
+    uint64_t previous_end = 0u;
+    const struct pros_boot_v1_header *header;
+
+    if (!view || !view->header || !view->mmap || !length)
+        return 0;
+    header = view->header;
+    if (header->magic != PROSENJIT_BOOT_V1_MAGIC ||
+        header->version != PROSENJIT_BOOT_V1_VERSION ||
+        header->header_size != PROSENJIT_BOOT_V1_HEADER_SIZE ||
+        header->total_size < PROSENJIT_BOOT_V1_HEADER_SIZE ||
+        header->total_size > PROSENJIT_BOOT_V1_MAX_SIZE ||
+        header->mmap_count == 0u ||
+        header->mmap_count > PROSENJIT_BOOT_V1_MAX_MMAP_ENTRIES ||
+        header->mmap_entry_size != sizeof(struct pros_boot_v1_mmap_entry) ||
+        header->mmap_offset < PROSENJIT_BOOT_V1_HEADER_SIZE ||
+        (header->mmap_offset & 7u) != 0u ||
+        header->mmap_offset > header->total_size ||
+        (uint64_t)header->mmap_count * header->mmap_entry_size >
+            (uint64_t)header->total_size - header->mmap_offset ||
+        view->mmap != (const struct pros_boot_v1_mmap_entry *)
+            ((const uint8_t *)header + header->mmap_offset))
+        return 0;
+
+    /* Recheck the borrowed descriptors before using them outside parse().
+     * This also fails closed if a caller accidentally mutates the handoff. */
+    for (uint32_t i = 0u; i < header->mmap_count; ++i) {
+        uint64_t end;
+        const struct pros_boot_v1_mmap_entry *entry = &view->mmap[i];
+        if (!entry->length || entry->attributes != 0u ||
+            !add_u64(entry->base, entry->length, &end) ||
+            (i != 0u && entry->base < previous_end))
+            return 0;
+        previous_end = end;
+    }
+
+    return range_reserved_by_map(view->mmap, header->mmap_count,
+                                 base, length);
+}
+
 static int all_zero(const uint8_t *p, uint32_t n)
 {
     for (uint32_t i = 0; i < n; ++i)

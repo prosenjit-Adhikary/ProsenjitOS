@@ -7,9 +7,12 @@
 #define MB2_TAG_END 0u
 #define MB2_TAG_MODULE 3u
 #define MB2_TAG_MMAP 6u
+#define MB2_TAG_ACPI_OLD 14u
+#define MB2_TAG_ACPI_NEW 15u
 
 static uint8_t info[INFO_CAPACITY] __attribute__((aligned(8)));
 static uint8_t storage[PROS_GRUB_BOOT_V1_STORAGE_SIZE] __attribute__((aligned(8)));
+static uint8_t rsdp_storage[4096u] __attribute__((aligned(8)));
 
 static void put32(uint8_t *p, uint32_t value)
 {
@@ -45,6 +48,34 @@ static uint32_t append_module(uint32_t cursor, uint32_t start,
         info[cursor + 16u + i] = (uint8_t)command[i];
     info[cursor + 16u + length] = 0u;
     return align8(cursor + size);
+}
+
+static uint32_t append_rsdp(uint32_t cursor, uint32_t tag_type,
+                            uint32_t revision)
+{
+    uint32_t payload_size = revision == 0u ? 20u : 36u;
+    uint32_t tag_size = 8u + payload_size;
+    uint8_t *rsdp = info + cursor + 8u;
+    put32(info + cursor, tag_type);
+    put32(info + cursor + 4u, tag_size);
+    for (uint32_t i = 0u; i < payload_size; ++i)
+        rsdp[i] = 0u;
+    rsdp[0] = 'R'; rsdp[1] = 'S'; rsdp[2] = 'D'; rsdp[3] = ' ';
+    rsdp[4] = 'P'; rsdp[5] = 'T'; rsdp[6] = 'R'; rsdp[7] = ' ';
+    rsdp[15] = (uint8_t)revision;
+    if (revision != 0u)
+        put32(rsdp + 20u, payload_size);
+    uint8_t sum = 0u;
+    for (uint32_t i = 0u; i < 20u; ++i)
+        sum = (uint8_t)(sum + rsdp[i]);
+    rsdp[8] = (uint8_t)(0u - sum);
+    if (revision != 0u) {
+        sum = 0u;
+        for (uint32_t i = 0u; i < payload_size; ++i)
+            sum = (uint8_t)(sum + rsdp[i]);
+        rsdp[32] = (uint8_t)(0u - sum);
+    }
+    return align8(cursor + tag_size);
 }
 
 static uint32_t make_info(uint32_t module_count, const char *first_command,
@@ -93,7 +124,8 @@ static int build(uint32_t info_size, struct pros_boot_v1_view *view)
     return pros_grub_boot_v1_build(info, info_size, 0x900000u,
                                    0x100000u, 0x200000u,
                                    0x180000u, storage, sizeof(storage),
-                                   1ULL << 30, view);
+                                    rsdp_storage, sizeof(rsdp_storage),
+                                    1ULL << 30, view);
 }
 
 int main(void)
@@ -128,6 +160,131 @@ int main(void)
         CHECK(kernel_reserved && module_reserved);
     }
 
+    /*
+     * Firmware maps may label low legacy memory as available. It must still
+     * be reserved, and the RSDP copy must be placed above the kernel/lowmem.
+     */
+    size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
+    {
+        put32(info + 40u, 1u); /* incorrectly advertised low 1 MiB as usable */
+        uint32_t cursor = size - 8u;
+        uint32_t tag_end = append_rsdp(cursor, MB2_TAG_ACPI_OLD, 0u);
+        put32(info + tag_end, MB2_TAG_END);
+        put32(info + tag_end + 4u, 8u);
+        tag_end += 8u;
+        put32(info, tag_end);
+        CHECK(build(tag_end, &view) == 0);
+        CHECK(view.header->acpi_rsdp_phys >= 0x200000u);
+        CHECK(rsdp_storage[0] == 'R' && rsdp_storage[1] == 'S' &&
+              rsdp_storage[2] == 'D' && rsdp_storage[19] == 0u);
+        uint32_t lowmem_reserved = 0u;
+        for (uint32_t i = 0u; i < view.header->mmap_count; ++i) {
+            uint64_t start = view.mmap[i].base;
+            uint64_t end = start + view.mmap[i].length;
+            if (start == 0u && end >= 0x100000u &&
+                view.mmap[i].type != PROSENJIT_BOOT_MEMORY_USABLE)
+                lowmem_reserved = 1u;
+        }
+        CHECK(lowmem_reserved);
+    }
+
+    /* Multiboot2 ACPI old/new tags are validated and reserved in the map. */
+    size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
+    {
+        uint32_t cursor = size - 8u;
+        uint32_t tag_end = append_rsdp(cursor, MB2_TAG_ACPI_OLD, 0u);
+        put32(info + tag_end, MB2_TAG_END);
+        put32(info + tag_end + 4u, 8u);
+        tag_end += 8u;
+        put32(info, tag_end);
+        CHECK(build(tag_end, &view) == 0);
+        CHECK(view.header->acpi_rsdp_size == 20u);
+        CHECK(view.header->acpi_rsdp_phys == 0x200000u);
+        CHECK(rsdp_storage[0] == 'R' && rsdp_storage[1] == 'S' &&
+              rsdp_storage[2] == 'D' && rsdp_storage[19] == 0u);
+        uint32_t rsdp_reserved = 0u;
+        for (uint32_t i = 0u; i < view.header->mmap_count; ++i) {
+            uint64_t start = view.mmap[i].base;
+            uint64_t end = start + view.mmap[i].length;
+            if (start <= view.header->acpi_rsdp_phys &&
+                end >= view.header->acpi_rsdp_phys + 20u &&
+                view.mmap[i].type != PROSENJIT_BOOT_MEMORY_USABLE)
+                rsdp_reserved = 1u;
+        }
+        CHECK(rsdp_reserved);
+    }
+
+    /*
+     * Real GRUB layouts can place the Multiboot2 information block inside
+     * the kernel's broad reserved span. The RSDP remains readable there and
+     * is protected from PMM reuse by the existing kernel reservation.
+     */
+    size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
+    {
+        uint32_t cursor = size - 8u;
+        uint32_t tag_end = append_rsdp(cursor, MB2_TAG_ACPI_OLD, 0u);
+        put32(info + tag_end, MB2_TAG_END);
+        put32(info + tag_end + 4u, 8u);
+        tag_end += 8u;
+        put32(info, tag_end);
+        CHECK(pros_grub_boot_v1_build(info, tag_end, 0x150000u,
+                                      0x100000u, 0x200000u,
+                                      0x180000u, storage, sizeof(storage),
+                                   rsdp_storage, sizeof(rsdp_storage),
+                                   1ULL << 30, &view) == 0);
+        CHECK(view.header->acpi_rsdp_phys == 0x200000u);
+        CHECK(rsdp_storage[0] == 'R' && rsdp_storage[1] == 'S' &&
+              rsdp_storage[2] == 'D' && rsdp_storage[19] == 0u);
+        uint32_t covered_by_kernel_reservation = 0u;
+        for (uint32_t i = 0u; i < view.header->mmap_count; ++i) {
+            uint64_t start = view.mmap[i].base;
+            uint64_t end = start + view.mmap[i].length;
+            if (start <= view.header->acpi_rsdp_phys &&
+                end >= view.header->acpi_rsdp_phys + 20u &&
+                view.mmap[i].type != PROSENJIT_BOOT_MEMORY_USABLE)
+                covered_by_kernel_reservation = 1u;
+        }
+        CHECK(covered_by_kernel_reservation);
+    }
+
+    size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
+    {
+        uint32_t cursor = size - 8u;
+        uint32_t tag_end = append_rsdp(cursor, MB2_TAG_ACPI_NEW, 2u);
+        put32(info + tag_end, MB2_TAG_END);
+        put32(info + tag_end + 4u, 8u);
+        tag_end += 8u;
+        put32(info, tag_end);
+        CHECK(build(tag_end, &view) == 0);
+        CHECK(view.header->acpi_rsdp_size == 36u);
+        CHECK(view.header->acpi_rsdp_phys == 0x200000u);
+        CHECK(rsdp_storage[0] == 'R' && rsdp_storage[1] == 'S' &&
+              rsdp_storage[2] == 'D' && rsdp_storage[19] == 0u);
+    }
+
+    size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
+    {
+        uint32_t cursor = size - 8u;
+        uint32_t tag_end = append_rsdp(cursor, MB2_TAG_ACPI_OLD, 0u);
+        info[cursor + 8u + 10u] ^= 1u;
+        put32(info + tag_end, MB2_TAG_END);
+        put32(info + tag_end + 4u, 8u);
+        tag_end += 8u;
+        put32(info, tag_end);
+        CHECK(build(tag_end, &view) != 0);
+    }
+    size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
+    {
+        uint32_t cursor = size - 8u;
+        uint32_t tag_end = append_rsdp(cursor, MB2_TAG_ACPI_OLD, 0u);
+        tag_end = append_rsdp(tag_end, MB2_TAG_ACPI_NEW, 2u);
+        put32(info + tag_end, MB2_TAG_END);
+        put32(info + tag_end + 4u, 8u);
+        tag_end += 8u;
+        put32(info, tag_end);
+        CHECK(build(tag_end, &view) != 0);
+    }
+
     /* No module is a valid handoff and preserves the zeroed module fields. */
     size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
     CHECK(build(size, &view) == 0);
@@ -153,11 +310,13 @@ int main(void)
     CHECK(pros_grub_boot_v1_build(info, size, 0x150000u,
                                   0x100000u, 0x200000u,
                                   0x180000u, storage, sizeof(storage),
-                                  1ULL << 30, &view) == 0);
+                                   rsdp_storage, sizeof(rsdp_storage),
+                                   1ULL << 30, &view) == 0);
     CHECK(pros_grub_boot_v1_build(info, size, 0x180000u,
                                   0x100000u, 0x200000u,
                                   0x180000u, storage, sizeof(storage),
-                                  1ULL << 30, &view) != 0);
+                                   rsdp_storage, sizeof(rsdp_storage),
+                                   1ULL << 30, &view) != 0);
 
     /* A module may not alias the kernel image or the handoff storage. */
     size = make_info(1u, "initramfs", 0x180000u, 0x181000u, "", 0u, 0u);
@@ -182,11 +341,13 @@ int main(void)
     CHECK(pros_grub_boot_v1_build(info, sizeof(info), 0x900000u,
                                   0x100000u, 0x200000u,
                                   0x180000u, storage, sizeof(storage) - 8u,
-                                  1ULL << 30, &view) != 0);
+                                   rsdp_storage, sizeof(rsdp_storage),
+                                   1ULL << 30, &view) != 0);
     CHECK(pros_grub_boot_v1_build(info, sizeof(info), 0x900000u,
                                   0x100000u, 0x200000u,
                                   0x180000u, storage, sizeof(storage),
-                                  (1ULL << 30) - 1u, &view) != 0);
+                                   rsdp_storage, sizeof(rsdp_storage),
+                                   (1ULL << 30) - 1u, &view) != 0);
 
     puts("GRUB Multiboot2 to Boot Protocol v1 adapter tests passed");
     return 0;

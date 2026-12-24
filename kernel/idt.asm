@@ -11,7 +11,7 @@ extern syscall_dispatch
 extern timer_dispatch
 extern timer_should_preempt
 extern thread_schedule_interrupt
-extern pic_eoi_master
+extern pic_eoi_irq
 extern pros_ps2_keyboard_irq
 extern user_mode_exit_trampoline
 extern paging_switch_kernel
@@ -150,7 +150,8 @@ isr32:
     ; Complete the PIC IRQ before the scheduler can enter its interruptible
     ; idle loop. IF is still clear, so acknowledging early cannot nest an IRQ.
     and rsp, -16
-    call pic_eoi_master
+    xor edi, edi
+    call pic_eoi_irq
     mov rsp, rbx
     test r12d, r12d
     jz .timer_no_switch
@@ -180,14 +181,14 @@ isr32:
     je .timer_no_switch
 
     ; A switched thread supplies a saved pros_interrupt_frame whose layout
-    ; is RAX..R15, RIP, CS, RFLAGS. It has no synthetic vector/error pair.
+    ; is RAX..R15, RIP, CS, RFLAGS, RSP, SS. It has no vector/error pair.
     mov rsp, rax
     jmp .timer_restore_switched
 
 .timer_no_switch:
     ; The current IRQ frame still contains vector/error below RAX..R15.
     ; Restore the GPRs first, then skip those two words before IRET.
-    add rsp, 24
+    add rsp, 16
     pop rax
     pop rbx
     pop rcx

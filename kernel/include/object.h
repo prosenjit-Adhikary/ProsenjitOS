@@ -16,10 +16,14 @@
 #define PROS_OBJECT_SOCKET PROSENJIT_OBJECT_SOCKET
 #define PROS_OBJECT_IPC PROSENJIT_OBJECT_IPC
 
+struct pros_object;
+typedef void (*pros_object_destroy_fn)(struct pros_object *object);
+
 struct pros_object {
     uint16_t type;
     uint16_t reserved;
     uint32_t refcount;
+    pros_object_destroy_fn destroy;
 };
 
 struct pros_handle_entry {
@@ -30,10 +34,15 @@ struct pros_handle_entry {
 };
 
 struct pros_handle_table {
+    volatile uint32_t lock;
     struct pros_handle_entry entries[PROSENJIT_HANDLE_MAX];
 };
 
 void object_init(struct pros_object *object, uint16_t type);
+/* Install once, before publishing the object through any handle table. */
+int object_set_destructor(struct pros_object *object,
+                          pros_object_destroy_fn destroy);
+int object_lifetime_selftest(void);
 int object_retain(struct pros_object *object);
 int object_release(struct pros_object *object);
 
@@ -41,6 +50,12 @@ void handle_table_init(struct pros_handle_table *table);
 uint64_t handle_alloc(struct pros_handle_table *table,
                       struct pros_object *object,
                       uint64_t rights);
+/* Acquire pins the object until the caller releases it with object_release(). */
+int handle_acquire(struct pros_handle_table *table,
+                   uint64_t handle, uint64_t required_rights,
+                   uint16_t expected_type, struct pros_object **object_out,
+                   uint64_t *rights_out);
+int handle_table_validate(struct pros_handle_table *table, uint64_t allowed_rights);
 int handle_check(const struct pros_handle_table *table,
                  uint64_t handle,
                  uint64_t required_rights,

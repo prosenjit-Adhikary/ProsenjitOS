@@ -2198,3 +2198,128 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Native BIOS QEMU was skipped by the changed-path policy; this is not a native BIOS pass. QEMU boot confirms controller/keyboard initialization, not injected key delivery.
 - Scope remains a kernel-internal keyboard foundation. A userspace input event interface, USB HID keyboard/pointer, pointer events, keymap/layout translation, and end-to-end desktop input delivery are not implemented.
 
+
+
+## 2026-12-17 — Distinguish IPC waiter ownership from post-wake continuation pins
+
+- Audited exact PR #794 head 3478d0e88e045e10ed31043b007a152f901ece0b after both exact-head workflows passed.
+- Found a lifecycle gap: thread_wake() removes the waiter edge and clears wait_channel/blocked_syscall, but intentionally retains blocked_object until the retried IPC receive syscall reacquires the channel. The old fatal-frame cleanup rejected this valid continuation-pin state, and the scheduler invalid-candidate-frame path cleared the retry marker without releasing the retained object reference.
+- Updated thread ownership validation to distinguish an active waiter (matching channel, IPC_RECEIVE marker, exactly one waiter entry) from a woken continuation pin (IPC object, no waiter edge, zero retry marker).
+- Fatal-frame cleanup now releases a validated continuation pin. Invalid saved-frame candidates use the same checked cleanup helper before being marked DEAD; cleanup failure preserves ownership metadata so process teardown fails closed.
+- Added boot-time kernel self-tests for continuation-pin release, process-preflight acceptance of a live continuation pin, rejection of a DEAD thread retaining it, and acceptance after cleanup.
+- Updated docs/IPC.md and docs/PROCESS-LIFECYCLE.md with the two-state ownership contract.
+- Exact-head CI for this change is pending; no new build/QEMU result is claimed yet.
+
+
+## 2026-12-17 — Constrain post-wake IPC continuation state
+
+- Tightened process-termination preflight: a continuation pin without a waiter edge is accepted only for READY/RUNNING threads. NEW, BLOCKED, and DEAD states are inconsistent with a successful wake and fail closed.
+- Added boot-time regression coverage for NEW and BLOCKED continuation-pin rejection alongside the existing READY acceptance, DEAD rejection, and cleanup checks.
+- Documented the state transition contract in docs/IPC.md.
+- Exact-head CI is pending for this commit; no new verification is claimed.
+
+
+## 2026-12-17 — Preserve IPC continuation ownership on syscall retry failures
+
+- Audited the IPC_RECEIVE retry path and found it cleared blocked_object before calling object_release(), ignoring release failure. This could erase the only record of a retained channel pin and allow later teardown to miss the ownership inconsistency.
+- Added a checked release helper: it validates the post-wake state, clears the thread field only for the release attempt, and restores the pointer if object_release fails.
+- Updated malformed-resume, argument/authorization failure, channel-handle mismatch, and successful reacquisition paths to use the checked helper. A type/state mismatch is now rejected without discarding the pin.
+- Added syscall self-tests for successful one-reference release, zero-refcount release failure with pointer preservation, and rejection of a stale blocked-syscall marker.
+- Exact-head CI is pending; no new verification is claimed.
+
+
+- Refined the failed-release syscall fixture to keep the IPC object type intact while setting only its reference count to zero, ensuring the test reaches object_release() and verifies pointer restoration on that exact failure.
+
+
+### IPC continuation-pin source-check alignment — 2026-12-17
+
+- Exact-head Build/Boot run `49960715837` reached the timer/IRQ source-invariant script and failed because the script still required a direct `object_release(resume_pin)` call inside the IPC_RECEIVE switch case.
+- The implementation intentionally centralizes this operation in `syscall_release_ipc_resume_pin()`, which validates ownership, clears the thread slot only for the release attempt, and restores the pin if release fails.
+- Updated the source invariant to require the checked helper at IPC retry call sites and independently inspect the helper body for clear, release, and failure restoration. The check is strengthened rather than bypassed.
+- This is a CI source-contract correction; a fresh exact-head Build/Boot run is required. No kernel/QEMU PASS is claimed for this change.
+
+
+### Preserve IPC pin when waiter registration fails — 2026-12-17
+
+- Continued auditing IPC_RECEIVE after the checked resume-pin helper was introduced. The waiter-registration error branch still detached `blocked_object` before calling `object_release()`, and ignored a release failure; this could lose the only ownership record on a corrupted reference count.
+- The error branch now clears the retry marker and delegates release to `syscall_release_ipc_resume_pin()`. The helper retains the pointer if release fails, allowing teardown preflight to detect the outstanding ownership instead of silently losing it.
+- Extended the IPC source invariant to require this checked release path. Also updated the legacy clear-count assertion to account for the clear now centralized in the helper; direct transfer clears remain independently counted.
+- Fresh exact-head Build/Boot and Security Architecture validation is required; no kernel/QEMU PASS is claimed for this change.
+
+
+### IPC source-check count aligned with pin transfer — 2026-12-17
+
+- Exact-head Build/Boot run `49961154891` passed architecture/docs, CI mapping, desktop and security-service checks, then failed in the IPC source invariant's legacy AWK count: it expected two textual `object=current->blocked_object` and direct-clear occurrences inside the receive switch.
+- The current implementation has one explicit early-message transfer back to the local reference. Retry/error/resume release is centralized in `syscall_release_ipc_resume_pin()`, already checked separately for clear/release/restore and waiter-registration failure use.
+- Updated the source check to require the single explicit transfer and clear, retain the publish-before-wait ordering, and explicitly verify the EALREADY transfer branch. This aligns the test with the current ownership design without weakening the helper's release-failure checks.
+- Fresh exact-head CI is required; the prior Build/Boot run skipped kernel build and QEMU after this source-check failure.
+
+
+### IPC waiter-registration source check formatting correction — 2026-12-17
+
+- Exact-head Build/Boot run `49961412338` passed the timer IRQ assembly checks, then failed because the source invariant searched for the checked IPC pin-release call as one literal line.
+- The implementation intentionally formats the helper call across multiple lines. Replaced the brittle literal-line assertion with a whitespace-tolerant regular expression that still requires the exact helper and both arguments.
+- No kernel behavior changed. The follow-up exact-head Build/Boot run must pass the IPC ownership source checks before kernel build and QEMU results can be claimed.
+
+
+### IPC waiter-registration failure-path audit — 2026-12-17
+
+- Rechecked `ipc_channel_wait()` and `thread_block()` on exact PR head `7391de773683e186e43749ebc72e201248400454`.
+- `thread_block()` validates current-thread, channel, and RUNNING state before mutating anything. Once validation passes, it sets `wait_channel` and BLOCKED state and returns success; there is no later failure point inside that function.
+- `ipc_channel_wait()` appends the waiter immediately after successful `thread_block()` while still holding the channel lock. Every error return occurs before `thread_block()` or when its precondition check fails, so the caller's wait-error cleanup does not inherit a partially published waiter edge from this implementation.
+- The previous exact-head CI failure was the source test trying to match a helper call split across multiple source lines. The whitespace regex still failed because grep does not span newlines. Replaced it with a bounded AWK check that requires the helper invocation and its exact `current, current->blocked_object` arguments in the next three source lines.
+- This is test-only; no IPC runtime behavior changed. Fresh exact-head CI is required.
+
+
+### ACPI ISA interrupt-source resolution — 2026-12-17
+
+- Rechecked exact PR head `50676ce41d41a0e8e89c0040bb8269b969dc2a4f`, existing MADT parser/tests, PIC/IDT setup, PCI MSI/MSI-X discovery, build integration, and the canonical USB interrupt-delivery gates before adding code. No APIC hardware driver or ISA IRQ-to-GSI resolver existed.
+- Added `pros_acpi_resolve_isa_irq()` as a pure, fail-closed metadata resolver. ISA defaults are active-high and edge-triggered; MADT override flags decode explicit active-low/level settings. It does not perform MMIO or enable interrupts.
+- Hardened MADT parsing to reject non-ISA override buses and source IRQs outside 0–15, matching ACPI 6.5/6.6's ISA-only Interrupt Source Override contract.
+- Added focused host regressions for identity mapping, IRQ0-to-GSI2, conforming defaults, explicit polarity/trigger, reserved encodings/bits, duplicate entries, invalid source/bus, invalid counts, and output clearing.
+- Added the new source to the kernel build and focused host-test stage. Updated the USB interrupt-delivery gate document to state exactly what this metadata layer does and does not implement.
+- Standards reference: ACPI Specification 6.6, section 5.2.12.5, Tables 5.25–5.26; https://uefi.org/sites/default/files/resources/ACPI_6.6.pdf .
+- Validation is pending on the new exact commit. No APIC, MSI/MSI-X, xHCI interrupt, physical hardware, or QEMU interrupt-delivery support is claimed.
+
+
+### IOAPIC GSI range validation — 2026-12-18
+
+- Rechecked exact PR #794 head `6f647addb172c37598c86678353cbf10aea547d4`, MADT parser, ISA IRQ resolver, build/link integration, and USB interrupt-delivery gates before implementation; no GSI range resolver existed.
+- Added `pros_acpi_resolve_gsi()`. It consumes the maximum-redirection-entry byte from each IOAPIC version register (ordered like MADT IOAPIC entries), derives inclusive ranges, rejects overflow/overlap/duplicate controller identities, and resolves a GSI to a controller index and pin.
+- Added boundary, adjacency, uncovered-GSI, overlap, overflow, one-pin, duplicate-ID/address, alignment, and invalid-argument host regressions. Integrated the source and test into the build.
+- No MMIO mapping, APIC enablement, redirection programming, PIC transition, or physical interrupt delivery was added. Hardware-derived metadata and a safe MMIO mapping remain prerequisites.
+- Validation pending on the new exact commit.
+
+
+### USB HID boot-keyboard descriptor ordering — 2026-12-18
+
+- Rechecked PR #794 exact head `287a9508d3ce5ed6930cf55a96f09c7018928232`, AGENTS.md, README.md, docs/ARCHITECTURE.md, docs/ROADMAP.md, the USB runtime gates, HID parser/header, common input path, existing HID/input tests, and build workflow before editing. No endpoint-before-HID descriptor ordering check existed.
+- Tightened `pros_usb_hid_select_boot_keyboard()`: a selected boot-keyboard interface now rejects endpoint descriptors until its single valid HID class descriptor has been parsed.
+- Added a malformed configuration regression with an interrupt-IN endpoint before the HID class descriptor; it must return EFORMAT and leave endpoint/report selection empty.
+- Updated docs/USB-HOTPLUG-RUNTIME-GATES.md. This is parser hardening only; no xHCI transfer, interrupt delivery, device configuration, or physical USB keyboard support is claimed.
+- The focused assertion is part of the existing `pros_usb_hid_selftest()` boot-time path. Exact-head Build/Boot and Security Architecture validation are pending; no new test result is claimed yet.
+
+
+### USB HID boot-report reserved-field validation — 2026-12-18
+
+- Rechecked exact PR #794 head `cfa4a87beec5e0a863f78bd321a3898dd077d18e`, current HID decoder, public header, existing self-test call path, USB runtime gates, and CI results before extending the parser.
+- The 8-byte boot keyboard decoder now rejects nonzero reserved modifier bits and a nonzero reserved byte. It clears the output structure before validating the report, preventing stale key state from surviving a rejected report.
+- Added two negative self-tests that verify EFORMAT and cleared output for each reserved-field violation. Updated the public contract and USB runtime gate documentation.
+- Prior exact-head evidence for `cfa4a87beec5e0a863f78bd321a3898dd077d18e`: Build/Boot run 50210076437 PASS (including ISO QEMU, initramfs trust-chain QEMU variants, and native BIOS QEMU); Security Architecture run 50210076372 PASS. The new commit requires its own exact-head CI before validation can be claimed.
+- No physical USB keyboard, xHCI interrupt-IN transfer, APIC delivery, or hotplug support is claimed.
+
+
+## 2026-12-18 — Per-consumer US keyboard translation foundation
+
+- Added a stateful US-QWERTY translator for the canonical Set-1 physical key identifiers already emitted by PS/2 and USB HID input paths.
+- Modifier/caps state is explicitly owned by the consumer rather than shared globally. Left/right Shift and Ctrl are tracked independently; Caps Lock toggles only on the make edge; Alt suppresses character output.
+- Added ASCII letters, number-row and punctuation shift pairs, Space, Enter, Tab, Backspace, and Ctrl+A–Z control codes. Non-character/navigation keys produce no character; this is not a Unicode/IME or configurable-layout implementation.
+- Added host regression cases for modifier overlap, Caps Lock typematic behavior, Caps+Shift, punctuation, control keys, Alt suppression, and invalid arguments.
+- Exact-head validation pending. No physical USB HID interrupt-IN path or userspace input service is claimed by this change.
+
+
+## 2026-12-18 — US keymap CI correction
+
+- Exact-head Build/Boot run 50283855316 reached the host input regression suite and exposed a test-fixture mistake: the shifted number-row expectation for `!` had not pressed Shift.
+- Corrected the fixture to explicitly press/release left Shift around the number-row key. The translator behavior was consistent with US-QWERTY (unshifted `1` without Shift).
+- Security architecture check 50283855104 passed on the prior exact head. Build/Boot rerun required for the corrected exact head; no QEMU result is claimed for the failed run because it stopped before image/boot stages.

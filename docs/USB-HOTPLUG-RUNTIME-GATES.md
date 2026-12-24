@@ -87,3 +87,49 @@ Implement and test the platform interrupt-controller and PCI MSI/MSI-X
 foundation independently before enabling xHCI interrupts. Do not set
 `USBCMD.INTE` or `IMAN.IE` until the complete vector, handler, EOI, and
 worker-notification path is live and verified.
+
+
+## Progress — ACPI ISA interrupt-source resolution
+
+- Added a pure resolver for the MADT ISA Interrupt Source Override records. Identity-mapped ISA IRQs default to active-high, edge-triggered; explicit MPS INTI polarity/trigger flags are decoded and reserved encodings fail closed.
+- MADT parsing now rejects non-ISA override buses and ISA source IRQ values outside 0–15, as required by ACPI.
+- This is routing-metadata preparation only. It does not prove GSI coverage by an I/O APIC, map/program APIC registers, enable local APIC delivery, configure MSI/MSI-X, or enable xHCI interrupts.
+- Focused host tests cover identity mapping, IRQ0-to-GSI2, conforming defaults, explicit flags, reserved bits, duplicate records, malformed source/bus, and output clearing.
+
+
+## Progress — IOAPIC GSI range validation
+
+- Added a pure GSI resolver that accepts the maximum-redirection-entry value read from each IOAPIC version register, in MADT order. It derives inclusive GSI ranges and validates the complete set before resolving a GSI to an IOAPIC index and pin.
+- Rejects overlapping ranges, 32-bit GSI range overflow, duplicate IOAPIC IDs/MMIO addresses, unaligned/zero MMIO addresses, mismatched hardware metadata, and uncovered GSIs.
+- A maximum-redirection-entry value of zero is correctly treated as one pin; 255 is 256 pins.
+- This helper does not read the version register, map MMIO, program redirection entries, enable the local APIC, or switch away from PIC mode. Callers must obtain the metadata from a safely mapped IOAPIC.
+- Host tests cover first/last boundaries, adjacent ranges, gaps, overlaps, overflow, one-entry controllers, duplicate identities, invalid addresses, and fail-closed arguments.
+
+
+## Progress — local xAPIC metadata inspection
+
+- Added a bounded read-only xAPIC MMIO metadata helper for local APIC ID,
+  version, and maximum-LVT fields. It proves the complete 4-KiB physical page
+  is reserved, maps the register window uncached, and unmaps every successful
+  mapping.
+- Boot integration is gated by IA32_APIC_BASE: global APIC enable must already
+  be set, x2APIC mode must be clear, and the MSR base must match the MADT
+  address. No APIC enable, mode transition, EOI, vector routing, or interrupt
+  redirection is performed.
+- Host regressions cover metadata decoding, reservation, mapping lifetime,
+  map failure, and unaligned addresses. This is metadata inspection only,
+  not APIC interrupt-controller bring-up or SMP support.
+
+
+## Progress — HID descriptor ordering hardening (2026-12-18)
+
+- The boot-keyboard configuration parser now rejects an interrupt endpoint that appears before its required HID class descriptor.
+- Added a malformed configuration regression with endpoint-before-HID ordering; the parser must fail closed and leave endpoint/report selection empty.
+- This is descriptor validation only. It does not configure a USB device, fetch its report descriptor, create an xHCI interrupt-IN transfer, deliver physical keyboard input, or change the USB hotplug/interrupt-delivery status.
+
+
+## Progress — boot-keyboard report reserved-field validation (2026-12-18)
+
+- The 8-byte boot-report decoder now rejects nonzero reserved modifier bits (6–7) and a nonzero reserved byte.
+- The output structure is cleared before report validation, so malformed reports cannot leave stale key/modifier state in the caller.
+- Self-tests cover both reserved-field violations and verify cleared output. This is report decoding hardening only; it does not establish physical USB input delivery.

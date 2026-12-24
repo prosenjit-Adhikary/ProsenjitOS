@@ -30,6 +30,21 @@ void pros_device_broker_drop_device(uint32_t device_id)
     }
 }
 
+void pros_device_broker_drop_process(uint32_t process_id)
+{
+    if (!broker_ready || process_id == 0u)
+        return;
+
+    for (uint32_t i = 0u; i < PROS_DEVICE_BROKER_MAX_GRANTS; ++i) {
+        if (grants[i].active && grants[i].process_id == process_id) {
+            grants[i].device_id = 0u;
+            grants[i].process_id = 0u;
+            grants[i].permissions = 0u;
+            grants[i].active = 0u;
+        }
+    }
+}
+
 static int valid_permission(uint32_t permissions)
 {
     return permissions != 0u &&
@@ -175,9 +190,15 @@ int pros_device_broker_selftest(void)
     if (pros_device_check(device.id, 42u, PROS_DEVICE_PERMISSION_MAP) !=
         PROS_DRIVER_EPERM)
         return -8;
-    if (pros_device_revoke(device.id, 42u) != PROS_DRIVER_OK ||
-        pros_device_check(device.id, 42u, PROS_DEVICE_PERMISSION_READ) !=
-        PROS_DRIVER_EPERM ||
+    if (pros_device_grant(device.id, 43u, PROS_DEVICE_PERMISSION_READ) !=
+        PROS_DRIVER_OK)
+        return -9;
+    pros_device_broker_drop_process(42u);
+    if (pros_device_check(device.id, 42u, PROS_DEVICE_PERMISSION_READ) !=
+            PROS_DRIVER_EPERM ||
+        pros_device_check(device.id, 43u, PROS_DEVICE_PERMISSION_READ) !=
+            PROS_DRIVER_OK ||
+        pros_device_revoke(device.id, 43u) != PROS_DRIVER_OK ||
         pros_device_revoke(device.id, 42u) != PROS_DRIVER_EPERM ||
         pros_device_check(device.id, 42u,
                           PROS_DEVICE_PERMISSION_READ |

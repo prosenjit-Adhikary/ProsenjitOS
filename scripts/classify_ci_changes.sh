@@ -84,10 +84,29 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   # Build orchestration changes validate both artifact builders, but do not
   # boot unchanged runtime/loader code.
   case "$path" in
-    scripts/create_usb_dual_fs_image.py)
+    scripts/create_usb_dual_fs_image.py|scripts/create_boot_test_initramfs.py)
       kernel_build=true
       iso_build=true
       iso_boot=true
+      ;;
+    scripts/test_boot_initramfs_fixtures.py)
+      # The fixture regression runs from build.sh; compile/run that host test
+      # whenever its assertions change, without requiring a QEMU boot.
+      kernel_build=true
+      ;;
+    scripts/test_boot_initramfs_qemu_variants.py)
+      # Each trust-chain fixture is rebuilt into a separate ISO and booted.
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      ;;
+    scripts/create_init_manifest.py|tests/test_create_init_manifest.py)
+      # Offline manifest signing format and Ed25519 interoperability are host-tested.
+      kernel_build=true
+      ;;
+    kernel/acpi_ioapic.c|kernel/include/acpi.h|tests/acpi_ioapic_mmio_test.c|scripts/test_acpi_ioapic_mmio.sh)
+      # IOAPIC register programming is exercised through mocked indirect-MMIO callbacks.
+      kernel_build=true
       ;;
     scripts/build.sh|Makefile)
       kernel_build=true

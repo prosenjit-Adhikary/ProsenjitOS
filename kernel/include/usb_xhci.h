@@ -71,6 +71,9 @@ struct pros_xhci_device_slot {
     struct pros_usb_dma_buffer bulk_in_ring_dma;
     struct pros_usb_dma_buffer bulk_out_ring_dma;
     struct pros_usb_dma_buffer bulk_bounce;
+    struct pros_usb_dma_buffer hid_in_ring_dma;
+    struct pros_usb_dma_buffer hid_report_dma;
+    struct pros_xhci_transfer_ring hid_in_ring;
     struct pros_xhci_transfer_ring bulk_in_ring;
     struct pros_xhci_transfer_ring bulk_out_ring;
     uint8_t slot_id;
@@ -81,6 +84,23 @@ struct pros_xhci_device_slot {
     uint16_t product_id;
     uint8_t num_configurations;
     uint8_t device_descriptor_valid;
+    uint8_t hid_interface_number;
+    uint8_t hid_endpoint_in;
+    uint8_t hid_configuration_value;
+    uint16_t hid_max_packet_in;
+    uint16_t hid_report_descriptor_length;
+    uint8_t hid_report_descriptor_fetched;
+    uint8_t hid_interval;
+    uint8_t hid_interface_valid;
+    uint8_t hid_protocol_set;
+    uint8_t hid_idle_set;
+    uint8_t hid_dci;
+    uint8_t hid_ring_allocated;
+    uint8_t hid_endpoint_configured;
+    uint8_t hid_transfer_pending;
+    uint8_t hid_report_delivery_pending;
+    uint8_t hid_dma_cleanup_pending;
+    uint8_t hid_endpoint_poisoned;
     uint8_t msc_interface_number;
     uint8_t msc_endpoint_in;
     uint8_t msc_endpoint_out;
@@ -239,14 +259,45 @@ int pros_xhci_poll_port_events(
     struct pros_xhci_controller *, struct pros_xhci_dma_resources *,
     uint16_t, uint32_t, uint32_t *);
 int pros_xhci_port_event_poll_selftest(void);
+/* Consume bounded command-independent transfer events for one endpoint ring. */
+int pros_xhci_poll_transfer_events(
+    struct pros_xhci_controller *, struct pros_xhci_dma_resources *,
+    struct pros_xhci_transfer_ring *, uint16_t, uint8_t, uint8_t,
+    uint32_t, uint32_t *, uint8_t *);
 int pros_xhci_port_event_selftest(void);
 /* Build and submit Address Device for the single supported bootstrap slot. */
 int pros_xhci_address_device(struct pros_xhci_controller *,
                              struct pros_xhci_dma_resources *, uint16_t,
                              uint8_t, uint8_t, uint8_t, uint32_t);
+/* Submit a bounded EP0 control request for the addressed bootstrap device.
+ * setup[6:7] must match data_length; data_in must match bmRequestType.Dir.
+ * For IN requests, returned bytes are in device_slot.control_data; for OUT,
+ * callers populate that buffer before submission. */
+int pros_xhci_control_request(
+    struct pros_xhci_controller *, struct pros_xhci_dma_resources *,
+    uint16_t, const uint8_t setup[8], uint32_t data_length,
+    uint8_t data_in, uint32_t completion_polls);
 int pros_xhci_get_device_descriptor(
     struct pros_xhci_controller *, struct pros_xhci_dma_resources *,
     uint16_t, uint32_t);
+int pros_xhci_configure_hid_keyboard_interface(
+    struct pros_xhci_controller *, struct pros_xhci_dma_resources *,
+    uint16_t, uint32_t);
+/* Configure the selected HID Interrupt-IN endpoint; does not submit a report TD. */
+int pros_xhci_configure_hid_interrupt_endpoint(
+    struct pros_xhci_controller *, struct pros_xhci_dma_resources *,
+    uint16_t, uint32_t);
+/* Submit one 8-byte Boot Protocol report request on the configured endpoint. */
+int pros_xhci_submit_hid_keyboard_report(
+    struct pros_xhci_controller *, struct pros_xhci_dma_resources *);
+/* Poll completion; processed=0 means still pending, 1 returns an 8-byte report. */
+int pros_xhci_poll_hid_keyboard_report(
+    struct pros_xhci_controller *, struct pros_xhci_dma_resources *,
+    uint16_t, uint32_t, uint32_t *, uint8_t[8]);
+/* Poll, publish one report to the canonical input queue, and re-arm the TD. */
+int pros_xhci_service_hid_keyboard(
+    struct pros_xhci_controller *, struct pros_xhci_dma_resources *,
+    uint16_t, uint32_t, uint64_t, uint32_t *);
 int pros_xhci_configure_msc_interface(
     struct pros_xhci_controller *, struct pros_xhci_dma_resources *,
     uint16_t, uint32_t);

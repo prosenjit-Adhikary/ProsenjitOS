@@ -1,0 +1,333 @@
+#include "init_manifest.h"
+#include "security_file.h"
+#include "init_trust_store.h"
+#include "security_signature.h"
+#include "process.h"
+
+static const uint8_t manifest_magic[8] = {
+    'P', 'R', 'O', 'S', 'I', 'N', 'I', 'T'
+};
+
+static uint16_t read_le16(const uint8_t *p)
+{
+    return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+}
+
+static uint32_t read_le32(const uint8_t *p)
+{
+    return (uint32_t)p[0] |
+           ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) |
+           ((uint32_t)p[3] << 24);
+}
+
+static uint64_t read_le64(const uint8_t *p)
+{
+    return (uint64_t)read_le32(p) |
+           ((uint64_t)read_le32(p + 4) << 32);
+}
+
+static int bytes_are_zero(const uint8_t *p, uint32_t length)
+{
+    uint8_t value = 0u;
+    for (uint32_t i = 0u; i < length; ++i)
+        value |= p[i];
+    return value == 0u;
+}
+
+static int bytes_equal(const uint8_t *a, const uint8_t *b,
+                       uint32_t length)
+{
+    uint8_t difference = 0u;
+    for (uint32_t i = 0u; i < length; ++i)
+        difference |= (uint8_t)(a[i] ^ b[i]);
+    return difference == 0u;
+}
+
+int pros_init_manifest_parse(const uint8_t *bytes, uint64_t length,
+                             struct pros_init_manifest *manifest)
+{
+    if (!bytes || !manifest)
+        return PROS_INIT_MANIFEST_EINVAL;
+
+    if (length < PROS_INIT_MANIFEST_BYTES)
+        return PROS_INIT_MANIFEST_ETRUNCATED;
+    if (length > PROS_INIT_MANIFEST_BYTES)
+        return PROS_INIT_MANIFEST_ETRAILING;
+
+    if (!bytes_equal(bytes, manifest_magic, sizeof(manifest_magic)))
+        return PROS_INIT_MANIFEST_EMAGIC;
+    if (read_le16(bytes + 8u) != PROS_INIT_MANIFEST_VERSION)
+        return PROS_INIT_MANIFEST_EVERSION;
+    if (read_le16(bytes + 10u) != PROS_INIT_MANIFEST_BYTES ||
+        read_le32(bytes + 12u) != PROS_INIT_MANIFEST_BYTES)
+        return PROS_INIT_MANIFEST_ELENGTH;
+    if (read_le16(bytes + 16u) != PROS_INIT_MANIFEST_ALGORITHM_ED25519)
+        return PROS_INIT_MANIFEST_EALGORITHM;
+    if (read_le16(bytes + 18u) != 0u ||
+        !bytes_are_zero(bytes + 92u, 4u))
+        return PROS_INIT_MANIFEST_ERESERVED;
+
+    uint64_t image_bytes = read_le64(bytes + 20u);
+    uint32_t abi_major = read_le32(bytes + 28u);
+    uint32_t abi_minor = read_le32(bytes + 32u);
+    uint64_t release_sequence = read_le64(bytes + 36u);
+
+    if (image_bytes == 0u ||
+        image_bytes > PROS_INIT_MANIFEST_MAX_IMAGE_BYTES)
+        return PROS_INIT_MANIFEST_EIMAGE_SIZE;
+    if (abi_major == 0u || release_sequence == 0u)
+        return PROS_INIT_MANIFEST_EIDENTITY;
+    if (bytes_are_zero(bytes + 44u, PROS_INIT_MANIFEST_KEY_ID_BYTES))
+        return PROS_INIT_MANIFEST_EKEY_ID;
+
+    manifest->version = PROS_INIT_MANIFEST_VERSION;
+    manifest->algorithm = PROS_INIT_MANIFEST_ALGORITHM_ED25519;
+    manifest->image_bytes = image_bytes;
+    manifest->abi_major = abi_major;
+    manifest->abi_minor = abi_minor;
+    manifest->release_sequence = release_sequence;
+    manifest->key_id = bytes + 44u;
+    manifest->image_sha256 = bytes + 60u;
+    manifest->signature = bytes + PROS_INIT_MANIFEST_SIGNATURE_OFFSET;
+    manifest->canonical_bytes = bytes;
+    manifest->canonical_length = PROS_INIT_MANIFEST_SIGNATURE_OFFSET;
+    return PROS_INIT_MANIFEST_OK;
+}
+
+int pros_init_manifest_matches_image(
+    const struct pros_init_manifest *manifest,
+    const uint8_t *image, uint64_t image_length)
+{
+    uint8_t digest[PROS_FILE_SHA256_BYTES];
+
+    if (!manifest || !manifest->image_sha256 || !image ||
+        image_length == 0u || image_length != manifest->image_bytes ||
+        image_length > PROS_INIT_MANIFEST_MAX_IMAGE_BYTES)
+        return 0;
+
+    pros_sha256(image, image_length, digest);
+    return bytes_equal(digest, manifest->image_sha256,
+                       PROS_FILE_SHA256_BYTES);
+}
+
+int pros_init_manifest_signature_message(
+    const struct pros_init_manifest *manifest,
+    uint8_t *output, uint32_t output_capacity,
+    uint32_t *output_length)
+{
+    static const uint8_t domain[] = "ProsenjitOS:init-manifest:v1";
+
+    if (!manifest || !manifest->canonical_bytes ||
+        manifest->canonical_length != PROS_INIT_MANIFEST_SIGNATURE_OFFSET ||
+        manifest->signature !=
+            manifest->canonical_bytes + PROS_INIT_MANIFEST_SIGNATURE_OFFSET ||
+        !output || !output_length)
+        return PROS_INIT_MANIFEST_EINVAL;
+
+    const uint32_t required =
+        (uint32_t)sizeof(domain) + PROS_INIT_MANIFEST_SIGNATURE_OFFSET;
+    uint8_t message[PROS_INIT_MANIFEST_SIGNATURE_MESSAGE_MAX];
+
+    if (manifest->version != PROS_INIT_MANIFEST_VERSION ||
+        manifest->algorithm != PROS_INIT_MANIFEST_ALGORITHM_ED25519)
+        return PROS_INIT_MANIFEST_EINVAL;
+    if (output_capacity < required)
+        return PROS_INIT_MANIFEST_EOUTPUT;
+
+    for (uint32_t i = 0u; i < (uint32_t)sizeof(domain); ++i)
+        message[i] = domain[i];
+    for (uint32_t i = 0u; i < PROS_INIT_MANIFEST_SIGNATURE_OFFSET; ++i)
+        message[(uint32_t)sizeof(domain) + i] =
+            manifest->canonical_bytes[i];
+    for (uint32_t i = 0u; i < required; ++i)
+        output[i] = message[i];
+
+    *output_length = required;
+    return PROS_INIT_MANIFEST_OK;
+}
+
+int pros_init_manifest_verify(const struct pros_init_manifest *manifest,
+                              const uint8_t *image, uint64_t image_length)
+{
+    struct pros_init_manifest verified;
+    const uint8_t *public_key = 0;
+    uint8_t message[PROS_INIT_MANIFEST_SIGNATURE_MESSAGE_MAX];
+    uint32_t message_length = 0u;
+    enum pros_signature_result signature_result = PROS_SIGNATURE_RESULT_UNSUPPORTED;
+    if (!manifest || !manifest->canonical_bytes ||
+        manifest->canonical_length != PROS_INIT_MANIFEST_SIGNATURE_OFFSET ||
+        manifest->signature != manifest->canonical_bytes + PROS_INIT_MANIFEST_SIGNATURE_OFFSET ||
+        !image || image_length == 0u)
+        return PROS_INIT_MANIFEST_EINVAL;
+    if (pros_init_manifest_parse(manifest->canonical_bytes, PROS_INIT_MANIFEST_BYTES,
+                                 &verified) != PROS_INIT_MANIFEST_OK)
+        return PROS_INIT_MANIFEST_EINVAL;
+    if (!pros_init_manifest_matches_image(&verified, image, image_length))
+        return PROS_INIT_MANIFEST_EIMAGE_MISMATCH;
+    int trust_rc = pros_init_trust_key_lookup(verified.key_id,
+        PROS_INIT_KEY_PURPOSE_INIT_IMAGE, &public_key);
+    if (trust_rc == PROS_INIT_TRUST_KEY_UNKNOWN)
+        return PROS_INIT_MANIFEST_EKEY_UNKNOWN;
+    if (trust_rc != PROS_INIT_TRUST_KEY_OK || !public_key)
+        return PROS_INIT_MANIFEST_EKEY_POLICY;
+    if (pros_init_manifest_signature_message(&verified, message, sizeof(message),
+                                             &message_length) != PROS_INIT_MANIFEST_OK)
+        return PROS_INIT_MANIFEST_EINVAL;
+    if (pros_security_signature_verify(PROS_SIGNATURE_ALGORITHM_ED25519,
+            message, message_length, verified.signature,
+            PROS_INIT_MANIFEST_SIGNATURE_BYTES, public_key, 32u,
+            &signature_result) != 0)
+        return PROS_INIT_MANIFEST_ECRYPTO;
+    if (signature_result != PROS_SIGNATURE_RESULT_VALID)
+        return PROS_INIT_MANIFEST_ESIGNATURE;
+    return PROS_INIT_MANIFEST_OK;
+}
+
+#define PROS_INIT_AUTH_SLOTS 8u
+struct init_auth_record {
+    uint64_t id;
+    const struct pros_process *target_process;
+    const uint8_t *image;
+    uint64_t image_length;
+    uint8_t digest[PROS_FILE_SHA256_BYTES];
+    uint64_t release_sequence;
+    uint32_t abi_major;
+    uint32_t abi_minor;
+    uint32_t active;
+};
+static struct init_auth_record init_auth_records[PROS_INIT_AUTH_SLOTS];
+static volatile uint32_t init_auth_lock;
+static uint64_t init_auth_next_id = 1u;
+
+static void init_auth_lock_acquire(void)
+{
+    while (__atomic_exchange_n(&init_auth_lock, 1u, __ATOMIC_ACQUIRE) != 0u) {
+        while (__atomic_load_n(&init_auth_lock, __ATOMIC_RELAXED) != 0u) { }
+    }
+}
+static void init_auth_lock_release(void)
+{
+    __atomic_store_n(&init_auth_lock, 0u, __ATOMIC_RELEASE);
+}
+static int init_auth_equal(const uint8_t *a, const uint8_t *b, uint32_t n)
+{
+    uint8_t diff = 0u;
+    for (uint32_t i = 0u; i < n; ++i) diff |= (uint8_t)(a[i] ^ b[i]);
+    return diff == 0u;
+}
+static void init_auth_record_clear(struct init_auth_record *r)
+{
+    r->id = 0u; r->target_process = 0; r->image = 0; r->image_length = 0u;
+    for (uint32_t i = 0u; i < PROS_FILE_SHA256_BYTES; ++i) r->digest[i] = 0u;
+    r->release_sequence = 0u; r->abi_major = 0u; r->abi_minor = 0u;
+    r->active = 0u;
+}
+static void init_auth_handle_clear(struct pros_init_authorization *a)
+{
+    const struct pros_process *retained_process = 0;
+    if (!a) return;
+    uint64_t id = a->id;
+    a->id = 0u;
+    if (!id) return;
+    init_auth_lock_acquire();
+    for (uint32_t i = 0u; i < PROS_INIT_AUTH_SLOTS; ++i) {
+        if (init_auth_records[i].active && init_auth_records[i].id == id) {
+            retained_process = init_auth_records[i].target_process;
+            init_auth_record_clear(&init_auth_records[i]);
+            break;
+        }
+    }
+    init_auth_lock_release();
+    /* Object destruction must never run while the authorization spinlock is held. */
+    if (retained_process)
+        (void)object_release((struct pros_object *)&retained_process->object);
+}
+static int init_auth_issue(struct pros_init_authorization *a,
+    const struct pros_process *target_process, const uint8_t *image,
+    uint64_t length, const uint8_t digest[32], uint64_t sequence,
+    uint32_t abi_major, uint32_t abi_minor)
+{
+    if (!a || !target_process || !image || !length || !digest ||
+        !sequence || !abi_major)
+        return -1;
+    init_auth_handle_clear(a);
+    /* Pin the process object until this one-shot authorization is consumed or cleared. */
+    if (process_authorization_retain((struct pros_process *)target_process) != 0)
+        return -3;
+    init_auth_lock_acquire();
+    uint32_t slot = PROS_INIT_AUTH_SLOTS;
+    for (uint32_t i = 0u; i < PROS_INIT_AUTH_SLOTS; ++i)
+        if (!init_auth_records[i].active) { slot = i; break; }
+    if (slot == PROS_INIT_AUTH_SLOTS ||
+        init_auth_next_id == 0u || init_auth_next_id == UINT64_MAX) {
+        init_auth_lock_release();
+        (void)object_release((struct pros_object *)&target_process->object);
+        return -2;
+    }
+    uint64_t id = init_auth_next_id++;
+    struct init_auth_record *r = &init_auth_records[slot];
+    r->id = id; r->target_process = target_process;
+    r->image = image; r->image_length = length;
+    for (uint32_t i = 0u; i < PROS_FILE_SHA256_BYTES; ++i) r->digest[i] = digest[i];
+    r->release_sequence = sequence; r->abi_major = abi_major;
+    r->abi_minor = abi_minor; r->active = 1u; a->id = id;
+    init_auth_lock_release();
+    return 0;
+}
+
+int pros_init_authorization_consume(struct pros_init_authorization *a,
+                                    const struct pros_process *target_process,
+                                    const uint8_t *image, uint64_t length)
+{
+    struct init_auth_record copy = {0};
+    if (!a) return 0;
+    uint64_t id = a->id; a->id = 0u;
+    if (!id) return 0;
+    int found = 0;
+    init_auth_lock_acquire();
+    for (uint32_t i = 0u; i < PROS_INIT_AUTH_SLOTS; ++i) {
+        if (init_auth_records[i].active && init_auth_records[i].id == id) {
+            copy = init_auth_records[i];
+            init_auth_record_clear(&init_auth_records[i]);
+            found = 1; break;
+        }
+    }
+    init_auth_lock_release();
+    if (!found)
+        return 0;
+    int valid = target_process && copy.target_process == target_process &&
+        image && copy.image == image && copy.image_length == length && length;
+    if (valid) {
+        uint8_t digest[PROS_FILE_SHA256_BYTES];
+        pros_sha256(image, length, digest);
+        valid = init_auth_equal(digest, copy.digest, PROS_FILE_SHA256_BYTES);
+    }
+    /*
+     * On success, transfer the registry-held process reference to the
+     * authorized ELF-loader caller. It must release the reference only after
+     * the loader has finished touching the process object.
+     */
+    if (copy.target_process && !valid)
+        (void)object_release((struct pros_object *)&copy.target_process->object);
+    return valid;
+}
+
+int pros_init_manifest_authorize(const struct pros_init_manifest *manifest,
+    struct pros_process *target_process, const uint8_t *image,
+    uint64_t image_length, struct pros_init_authorization *authorization)
+{
+    struct pros_init_manifest verified;
+    if (!authorization || !target_process) return PROS_INIT_MANIFEST_EINVAL;
+    init_auth_handle_clear(authorization);
+    int rc = pros_init_manifest_verify(manifest, image, image_length);
+    if (rc != PROS_INIT_MANIFEST_OK) return rc;
+    if (!manifest || !manifest->canonical_bytes ||
+        pros_init_manifest_parse(manifest->canonical_bytes,
+            PROS_INIT_MANIFEST_BYTES, &verified) != PROS_INIT_MANIFEST_OK)
+        return PROS_INIT_MANIFEST_EINVAL;
+    return init_auth_issue(authorization, target_process, image, image_length,
+        verified.image_sha256, verified.release_sequence,
+        verified.abi_major, verified.abi_minor) == 0
+        ? PROS_INIT_MANIFEST_OK : PROS_INIT_MANIFEST_ECRYPTO;
+}

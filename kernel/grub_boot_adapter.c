@@ -7,6 +7,8 @@
 #define MB2_TAG_END            0u
 #define MB2_TAG_MODULE         3u
 #define MB2_TAG_MMAP           6u
+#define MB2_TAG_ACPI_OLD       14u
+#define MB2_TAG_ACPI_NEW       15u
 #define MB2_MEMORY_AVAILABLE   1u
 
 struct reserved_range {
@@ -169,6 +171,59 @@ static int append_map_entry(struct pros_boot_v1_mmap_entry *entries,
     return 0;
 }
 
+
+static int find_rsdp_storage(const uint8_t *entries, uint32_t count,
+                            uint32_t stride,
+                            const struct reserved_range *reserved,
+                            uint32_t reserved_count,
+                            uint64_t info_start, uint64_t info_end,
+                            uint32_t copy_size, uint64_t physical_limit,
+                            uint64_t *physical_out)
+{
+    uint64_t previous_end = 0u;
+    for (uint32_t i = 0u; i < count; ++i) {
+        const uint8_t *e = entries + (uint64_t)i * stride;
+        uint64_t base = read_le64(e), length = read_le64(e + 8u), end;
+        uint32_t type = read_le32(e + 16u);
+        if (read_le32(e + 20u) != 0u || !length ||
+            !add_u64(base, length, &end) || end > physical_limit ||
+            (i && base < previous_end))
+            return -1;
+        previous_end = end;
+        if (type != MB2_MEMORY_AVAILABLE) continue;
+        uint64_t pos = base;
+        while (pos < end && pos < MB2_EARLY_PHYS_LIMIT) {
+            uint64_t gap = end;
+            uint8_t skip = 0u;
+            for (uint32_t r = 0u; r < reserved_count; ++r) {
+                if (reserved[r].end <= pos || reserved[r].start >= end) continue;
+                if (reserved[r].start <= pos) {
+                    pos = reserved[r].end;
+                    skip = 1u;
+                    break;
+                }
+                if (reserved[r].start < gap) gap = reserved[r].start;
+            }
+            if (skip) continue;
+            uint64_t candidate = (pos + 7u) & ~7ULL;
+            if (candidate < pos || candidate >= MB2_EARLY_PHYS_LIMIT) break;
+            if (candidate <= gap && copy_size <= gap - candidate &&
+                copy_size <= MB2_EARLY_PHYS_LIMIT - candidate) {
+                uint64_t candidate_end = candidate + copy_size;
+                if (candidate < info_end && info_start < candidate_end) {
+                    pos = info_end;
+                    continue;
+                }
+                *physical_out = candidate;
+                return 0;
+            }
+            if (gap <= pos) break;
+            pos = gap;
+        }
+    }
+    return -1;
+}
+
 int pros_grub_boot_v1_build(const void *multiboot_info,
                             size_t available_bytes,
                             uint64_t multiboot_info_phys,
@@ -177,16 +232,21 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
                             uint64_t storage_phys,
                             void *storage,
                             size_t storage_capacity,
+                            void *rsdp_storage,
+                            size_t rsdp_storage_capacity,
                             uint64_t physical_limit,
                             struct pros_boot_v1_view *out)
 {
     const uint8_t *info = (const uint8_t *)multiboot_info;
     const uint8_t *mmap_entries = 0;
+    const uint8_t *rsdp_bytes = 0;
+    uint32_t rsdp_size = 0u;
+    uint64_t rsdp_phys = 0u;
     uint32_t mmap_tag_size = 0u;
     uint32_t mmap_entry_size = 0u;
     uint32_t mmap_count = 0u;
     struct pros_boot_v1_module_entry modules[PROSENJIT_BOOT_V1_MAX_MODULES];
-    struct reserved_range reserved[PROSENJIT_BOOT_V1_MAX_MODULES + 2u];
+    struct reserved_range reserved[PROSENJIT_BOOT_V1_MAX_MODULES + 4u];
     uint32_t module_count = 0u;
     uint32_t reserved_count = 0u;
     uint32_t initramfs_count = 0u;
@@ -206,7 +266,11 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
         physical_limit < MB2_EARLY_PHYS_LIMIT ||
         physical_limit > (1ULL << 52) ||
         (physical_limit & (physical_limit - 1u)) != 0u ||
-        storage_capacity < PROS_GRUB_BOOT_V1_STORAGE_SIZE)
+        storage_capacity < PROS_GRUB_BOOT_V1_STORAGE_SIZE ||
+        (!rsdp_storage && rsdp_storage_capacity) ||
+        (rsdp_storage &&
+         (((uintptr_t)rsdp_storage & 7u) != 0u ||
+          rsdp_storage_capacity == 0u || rsdp_storage_capacity > 4096u)))
         return -1;
 
     info_size = read_le32(info);
@@ -247,6 +311,33 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
                 return -4;
             mmap_entries = tag + 16u;
             mmap_tag_size = size;
+        } else if (type == MB2_TAG_ACPI_OLD || type == MB2_TAG_ACPI_NEW) {
+            uint32_t payload_size = size - 8u;
+            uint64_t payload_phys;
+            if (rsdp_bytes || !add_u64(multiboot_info_phys,
+                                       (uint64_t)cursor + 8u,
+                                       &payload_phys) ||
+                payload_phys > MB2_EARLY_PHYS_LIMIT - payload_size)
+                return -5;
+            if (type == MB2_TAG_ACPI_OLD) {
+                if (payload_size != 20u ||
+                    pros_boot_v1_validate_rsdp(tag + 8u, 20u) != 0)
+                    return -5;
+                rsdp_size = 20u;
+            } else {
+                uint32_t declared_size;
+                if (payload_size < 36u || payload_size > 4096u)
+                    return -5;
+                declared_size = read_le32(tag + 8u + 20u);
+                if (declared_size < 36u || declared_size > payload_size ||
+                    declared_size > 4096u ||
+                    pros_boot_v1_validate_rsdp(tag + 8u, declared_size) != 0)
+                    return -5;
+                rsdp_size = declared_size;
+            }
+            rsdp_bytes = tag + 8u;
+            if (rsdp_storage && rsdp_storage_capacity < rsdp_size)
+                return -5;
         } else if (type == MB2_TAG_MODULE) {
             uint32_t module_type, module_flags;
             uint32_t start, end;
@@ -290,12 +381,20 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
         if (multiboot_info_phys < module_end && modules[i].start < info_end)
             return -7;
     }
-
+    /*
+     * The legacy x86 low-memory area contains the IVT, BDA, EBDA, VGA
+     * aperture and firmware ROM. Some GRUB/E820 maps report portions of
+     * 0..1 MiB as available; never expose that region to PMM or use it for
+     * copied firmware data such as the RSDP.
+     */
     if (range_append(reserved, &reserved_count,
-                     PROSENJIT_BOOT_V1_MAX_MODULES + 2u,
+                     PROSENJIT_BOOT_V1_MAX_MODULES + 4u,
+                     0u, 0x100000u, 0u) != 0 ||
+        range_append(reserved, &reserved_count,
+                     PROSENJIT_BOOT_V1_MAX_MODULES + 4u,
                      kernel_start, kernel_end, 0u) != 0 ||
         range_append(reserved, &reserved_count,
-                     PROSENJIT_BOOT_V1_MAX_MODULES + 2u,
+                     PROSENJIT_BOOT_V1_MAX_MODULES + 4u,
                      storage_phys, storage_phys + storage_capacity, 0u) != 0)
         return -7;
 
@@ -303,8 +402,30 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
         uint64_t end;
         if (!add_u64(modules[i].start, modules[i].length, &end) ||
             range_append(reserved, &reserved_count,
-                         PROSENJIT_BOOT_V1_MAX_MODULES + 2u,
+                         PROSENJIT_BOOT_V1_MAX_MODULES + 4u,
                          modules[i].start, end, 1u) != 0)
+            return -7;
+    }
+    if (rsdp_size) {
+        uint64_t rsdp_end;
+        if (rsdp_storage && rsdp_storage_capacity < rsdp_size)
+            return -7;
+        if (range_normalize(reserved, &reserved_count) != 0 ||
+            find_rsdp_storage(mmap_entries, mmap_count, mmap_entry_size,
+                              reserved, reserved_count,
+                              multiboot_info_phys, info_end, rsdp_size,
+                              physical_limit, &rsdp_phys) != 0 ||
+            !add_u64(rsdp_phys, rsdp_size, &rsdp_end))
+            return -7;
+        (void)rsdp_end;
+    }
+
+    if (rsdp_size) {
+        uint64_t rsdp_end;
+        if (!add_u64(rsdp_phys, rsdp_size, &rsdp_end) ||
+            range_append(reserved, &reserved_count,
+                         PROSENJIT_BOOT_V1_MAX_MODULES + 4u,
+                         rsdp_phys, rsdp_end, 0u) != 0)
             return -7;
     }
     if (range_normalize(reserved, &reserved_count) != 0)
@@ -396,6 +517,10 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
     header->mmap_offset = PROSENJIT_BOOT_V1_HEADER_SIZE;
     header->mmap_count = output_count;
     header->mmap_entry_size = sizeof(struct pros_boot_v1_mmap_entry);
+    if (rsdp_size != 0u) {
+        header->acpi_rsdp_phys = rsdp_phys;
+        header->acpi_rsdp_size = rsdp_size;
+    }
     if (module_count != 0u) {
         header->modules_offset = (uint32_t)module_offset;
         header->modules_count = module_count;
@@ -407,10 +532,17 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
             output_modules[i] = modules[i];
     }
 
-    if (pros_boot_v1_parse_with_limit(storage, (size_t)total_size,
-                                      storage_phys, physical_limit,
-                                      &parsed) != 0)
-        return -13;
+    int parse_rc = pros_boot_v1_parse_with_limit(
+        storage, (size_t)total_size, storage_phys, physical_limit, &parsed);
+    if (parse_rc != 0)
+        return -100 + parse_rc;
+    /* Publish an owned exact-length copy, never a pointer into the GRUB MBI. */
+    if (rsdp_size) {
+        uint8_t *copy = rsdp_storage
+            ? (uint8_t *)rsdp_storage : (uint8_t *)(uintptr_t)rsdp_phys;
+        for (uint32_t i = 0u; i < rsdp_size; ++i)
+            copy[i] = rsdp_bytes[i];
+    }
     *out = parsed;
     return 0;
 }

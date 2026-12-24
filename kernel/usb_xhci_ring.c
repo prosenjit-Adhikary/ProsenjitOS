@@ -967,8 +967,133 @@ int pros_xhci_transfer_ring_handle_event(
     return PROS_XHCI_RING_OK;
 }
 
+
+/*
+ * Build a single-transaction xHCI Interrupt-IN Endpoint Context.
+ * speed uses xHCI PORTSC IDs: 1=Full, 2=Low, 3=High, 4=SuperSpeed.
+ * High-bandwidth/multi-burst endpoints are deliberately rejected.
+ */
+int pros_xhci_build_interrupt_in_endpoint_context(
+    uint32_t context[5], uint8_t endpoint_address,
+    uint16_t max_packet_size, uint8_t interval,
+    uint8_t speed, uint64_t dequeue_pointer, uint8_t *endpoint_id)
+{
+    uint32_t words[5] = {0u, 0u, 0u, 0u, 0u};
+    uint32_t interval_field, interval_microframes, dci;
+    uint16_t packet_limit;
+
+    if (!context || !endpoint_id || (endpoint_address & 0x80u) == 0u ||
+        (endpoint_address & 0x70u) != 0u ||
+        (endpoint_address & 0x0Fu) == 0u ||
+        max_packet_size == 0u || max_packet_size > 1024u ||
+        interval == 0u || dequeue_pointer == 0u ||
+        (dequeue_pointer & 0x3Fu) != 0u)
+        return PROS_XHCI_RING_EINVAL;
+
+    switch (speed) {
+    case 1u:
+        packet_limit = 64u;
+        interval_microframes = (uint32_t)interval * 8u;
+        interval_field = 0u;
+        while ((1u << interval_field) < interval_microframes)
+            ++interval_field;
+        break;
+    case 2u:
+        packet_limit = 8u;
+        if (interval < 10u)
+            return PROS_XHCI_RING_EINVAL;
+        interval_microframes = (uint32_t)interval * 8u;
+        interval_field = 0u;
+        while ((1u << interval_field) < interval_microframes)
+            ++interval_field;
+        break;
+    case 3u:
+    case 4u:
+        packet_limit = 1024u;
+        if (interval > 16u)
+            return PROS_XHCI_RING_EINVAL;
+        interval_field = (uint32_t)interval - 1u;
+        break;
+    default:
+        return PROS_XHCI_RING_EINVAL;
+    }
+    if (max_packet_size > packet_limit || interval_field > 15u)
+        return PROS_XHCI_RING_EINVAL;
+
+    dci = (uint32_t)(endpoint_address & 0x0Fu) * 2u + 1u;
+    words[0] = interval_field << 16;
+    words[1] = (3u << 1) | (7u << 3) |
+               ((uint32_t)max_packet_size << 16);
+    words[2] = (uint32_t)dequeue_pointer | 1u;
+    words[3] = (uint32_t)(dequeue_pointer >> 32);
+    /* DW4: Average TRB Length and Max ESIT Payload Lo. */
+    words[4] = (uint32_t)max_packet_size |
+               ((uint32_t)max_packet_size << 16);
+
+    for (uint32_t i = 0u; i < 5u; ++i)
+        context[i] = words[i];
+    *endpoint_id = (uint8_t)dci;
+    return PROS_XHCI_RING_OK;
+}
+
 int pros_xhci_transfer_ring_selftest(void)
 {
+
+    {
+        uint32_t context[5] = {0u, 0u, 0u, 0u, 0u};
+        uint8_t dci = 0u;
+        if (pros_xhci_build_interrupt_in_endpoint_context(
+                context, 0x81u, 8u, 10u, 1u, 0x12340000u, &dci) !=
+                PROS_XHCI_RING_OK ||
+            dci != 3u || context[0] != (7u << 16) ||
+            context[1] != ((3u << 1) | (7u << 3) | (8u << 16)) ||
+            context[2] != 0x12340001u || context[3] != 0u ||
+            context[4] != ((8u << 16) | 8u))
+            return -50;
+        if (pros_xhci_build_interrupt_in_endpoint_context(
+                context, 0x82u, 8u, 10u, 2u, 0x12340000u, &dci) !=
+                PROS_XHCI_RING_OK ||
+            dci != 5u || context[0] != (7u << 16))
+            return -51;
+        if (pros_xhci_build_interrupt_in_endpoint_context(
+                context, 0x83u, 64u, 4u, 3u, 0x12340000u, &dci) !=
+                PROS_XHCI_RING_OK ||
+            dci != 7u || context[0] != (3u << 16))
+            return -52;
+        if (pros_xhci_build_interrupt_in_endpoint_context(
+                context, 0x84u, 8u, 1u, 4u, 0x12340000u, &dci) !=
+                PROS_XHCI_RING_OK ||
+            dci != 9u || context[0] != 0u)
+            return -53;
+        for (uint32_t i = 0u; i < 5u; ++i)
+            context[i] = 0xA5A5A5A5u;
+        dci = 0xAAu;
+        if (pros_xhci_build_interrupt_in_endpoint_context(
+                context, 0x01u, 8u, 10u, 1u, 0x12340000u, &dci) !=
+                PROS_XHCI_RING_EINVAL ||
+            dci != 0xAAu || context[0] != 0xA5A5A5A5u ||
+            pros_xhci_build_interrupt_in_endpoint_context(
+                context, 0x81u, 65u, 10u, 1u, 0x12340000u, &dci) !=
+                PROS_XHCI_RING_EINVAL ||
+            pros_xhci_build_interrupt_in_endpoint_context(
+                context, 0x81u, 8u, 0u, 1u, 0x12340000u, &dci) !=
+                PROS_XHCI_RING_EINVAL ||
+            pros_xhci_build_interrupt_in_endpoint_context(
+                context, 0x81u, 8u, 10u, 5u, 0x12340000u, &dci) !=
+                PROS_XHCI_RING_EINVAL ||
+            pros_xhci_build_interrupt_in_endpoint_context(
+                context, 0x81u, 8u, 10u, 1u, 0x12340010u, &dci) !=
+                PROS_XHCI_RING_EINVAL ||
+            pros_xhci_build_interrupt_in_endpoint_context(
+                context, 0x82u, 8u, 9u, 2u, 0x12340000u, &dci) !=
+                PROS_XHCI_RING_EINVAL ||
+            pros_xhci_build_interrupt_in_endpoint_context(
+                context, 0x81u, 8u, 17u, 3u, 0x12340000u, &dci) !=
+                PROS_XHCI_RING_EINVAL)
+            return -54;
+    }
+
+
     {
         static struct pros_xhci_trb control_trbs[8] __attribute__((aligned(64)));
         static uint8_t control_data[64] __attribute__((aligned(16)));

@@ -2,6 +2,8 @@
 #include "address_space.h"
 #include "memory.h"
 #include "paging.h"
+#include "init_manifest.h"
+#include "thread.h"
 
 #define ELFCLASS64 2u
 #define ELFDATA2LSB 1u
@@ -223,6 +225,13 @@ int pros_elf_selftest(void)
 
     if (pros_elf_validate(image, data_off + 4) != PROS_ELF_OK) return -1;
 
+    {
+        struct pros_init_authorization unissued = {0};
+        if (pros_elf_load_init_authorized(0, image, data_off + 4,
+                                          &unissued, 0) != PROS_ELF_EPERM)
+            return -16;
+    }
+
     /* PT_LOAD page-congruence regression: p_align=1 does not waive the
      * mandatory p_vaddr/p_offset congruence modulo page size. */
     ph[0].align = 1;
@@ -290,7 +299,7 @@ int pros_elf_selftest(void)
     {
         struct pros_process process;
         struct pros_elf_load_result loaded;
-        uint64_t existing = 0, translated = 0, flags = 0;
+        uint64_t existing = 0, translated = 0, physical = 0, flags = 0;
         int rc = process_init(&process, 0xE1F2u, PROS_SECURITY_LIMITED);
         if (rc != 0) return -14;
         existing = physical_page_alloc_user();
@@ -322,9 +331,18 @@ int pros_elf_selftest(void)
             (void)object_release(&process.object);
             return -12;
         }
-        if (address_space_destroy(&process.address_space) != 0 ||
+        /* A rejected load does not produce a valid unload descriptor.
+         * Preserve and verify the pre-existing mapping, then destroy the
+         * address space through its normal ownership path. */
+        if (process.user_entry != 0u || process.user_stack_top != 0u ||
+            address_space_translate_user(&process.address_space,
+                ELF_TEST_CODE_VA, &physical, &flags) != 0 ||
+            physical != existing ||
+            address_space_translate_user(&process.address_space,
+                PROSENJIT_USER_STACK_VA, &physical, &flags) == 0 ||
+            address_space_destroy(&process.address_space) != 0 ||
             object_release(&process.object) != 0)
-            return -13;
+            return -14;
     }
 
     /* Positive mapping test: verify PT_LOAD bytes, zero-filled BSS, stack
@@ -378,7 +396,21 @@ int pros_elf_selftest(void)
             (void)object_release(&process.object);
             return -12;
         }
-        if (address_space_destroy(&process.address_space) != 0 ||
+        {
+            struct pros_elf_load_result invalid = loaded;
+            invalid.mapped_pages++;
+            if (pros_elf_unload(&process, &invalid) != PROS_ELF_EINVAL ||
+                process.user_entry != ELF_TEST_CODE_VA ||
+                process.user_stack_top != loaded.stack_top)
+                return -13;
+        }
+        if (pros_elf_unload(&process, &loaded) != PROS_ELF_OK ||
+            process.user_entry != 0u || process.user_stack_top != 0u ||
+            address_space_translate_user(&process.address_space,
+                ELF_TEST_CODE_VA, &physical, &flags) == 0 ||
+            address_space_translate_user(&process.address_space,
+                PROSENJIT_USER_STACK_VA, &physical, &flags) == 0 ||
+            address_space_destroy(&process.address_space) != 0 ||
             object_release(&process.object) != 0)
             return -13;
     }
@@ -665,4 +697,106 @@ int pros_elf_load(struct pros_process *process, const uint8_t *image,
     result->stack_top = PROSENJIT_USER_STACK_TOP;
     result->mapped_pages = mapped;
     return PROS_ELF_OK;
+}
+
+/*
+ * Undo a successfully loaded but not yet launched image. This is restricted
+ * to an inactive process and the exact load result so callers cannot use it
+ * as a general address-space unmapper. Preflight every expected mapping
+ * before the first destructive unmap.
+ */
+int pros_elf_unload(struct pros_process *process,
+                    struct pros_elf_load_result *result)
+{
+    uint64_t image_pages = 0u;
+    uint64_t physical = 0u;
+    uint64_t flags = 0u;
+
+    if (!process || !result || !process->address_space.root ||
+        (process->state != PROS_PROCESS_NEW &&
+         process->state != PROS_PROCESS_READY) ||
+        process->reaping || thread_process_has_live(process) ||
+        result->image_start < ELF_PAGE ||
+        result->image_start >= result->image_end ||
+        (result->image_start & (ELF_PAGE - 1u)) != 0u ||
+        (result->image_end & (ELF_PAGE - 1u)) != 0u ||
+        result->image_end > ELF_USER_MAX ||
+        result->stack_top < PROSENJIT_USER_STACK_VA ||
+        result->stack_top > PROSENJIT_USER_STACK_TOP ||
+        (result->stack_top & 0xFULL) != 0u ||
+        result->entry == 0u || process->user_entry != result->entry ||
+        process->user_stack_top != result->stack_top ||
+        result->mapped_pages < 2u ||
+        address_space_can_destroy(&process->address_space) != 0)
+        return PROS_ELF_EINVAL;
+
+    for (uint64_t va = result->image_start; va < result->image_end;
+         va += ELF_PAGE) {
+        if (address_space_translate_user(&process->address_space, va,
+                                         &physical, &flags) == 0) {
+            if (!(flags & PROSENJIT_PAGE_USER) ||
+                (physical & (ELF_PAGE - 1u)) != 0u)
+                return PROS_ELF_EINVAL;
+            ++image_pages;
+        }
+    }
+    if (image_pages == 0u ||
+        image_pages + 1u != result->mapped_pages ||
+        address_space_translate_user(&process->address_space,
+            PROSENJIT_USER_STACK_VA, &physical, &flags) != 0 ||
+        !(flags & PROSENJIT_PAGE_USER) ||
+        !(flags & PROSENJIT_PAGE_WRITABLE) ||
+        !(flags & PROSENJIT_PAGE_NX) ||
+        (physical & (ELF_PAGE - 1u)) != 0u)
+        return PROS_ELF_EINVAL;
+
+    /* The preflight above proves the full expected set before mutation. */
+    for (uint64_t va = result->image_start; va < result->image_end;
+         va += ELF_PAGE) {
+        if (address_space_translate_user(&process->address_space, va,
+                                         &physical, &flags) == 0) {
+            if (address_space_unmap_user_page(&process->address_space, va,
+                                              &physical) != 0)
+                return PROS_ELF_EINVAL;
+            physical_page_free(physical);
+        }
+    }
+    if (address_space_unmap_user_page(&process->address_space,
+                                      PROSENJIT_USER_STACK_VA,
+                                      &physical) != 0)
+        return PROS_ELF_EINVAL;
+    physical_page_free(physical);
+
+    process->user_entry = 0u;
+    process->user_stack_top = 0u;
+    process->exec_authorized = 0u;
+    *result = (struct pros_elf_load_result){0};
+    return PROS_ELF_OK;
+}
+
+/* Init images require a single-use kernel authorization bound to exact bytes. */
+int pros_elf_load_init_authorized(
+    struct pros_process *process, const uint8_t *image, uint64_t size,
+    struct pros_init_authorization *authorization,
+    struct pros_elf_load_result *result)
+{
+    if (!process ||
+        !pros_init_authorization_consume(authorization, process, image, size))
+        return PROS_ELF_EPERM;
+
+    /*
+     * Consume transfers the authorization registry's process reference here.
+     * Keep the object pinned across every process access in pros_elf_load(),
+     * then release it on both success and failure.
+     */
+    int rc = pros_elf_load(process, image, size, result);
+    /*
+     * Publish one-shot CPL3 launch authority only after the authorized image
+     * load succeeds, while the authorization-held process reference still
+     * pins the target against final reap.
+     */
+    if (rc == PROS_ELF_OK)
+        process->exec_authorized = 1u;
+    (void)object_release(&process->object);
+    return rc;
 }

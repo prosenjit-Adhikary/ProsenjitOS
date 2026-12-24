@@ -134,8 +134,19 @@ int pros_security_monitor_enforce(
         return security_quarantine(process) == 0 ? action : -2;
 
     if (action == PROS_SECURITY_MONITOR_BLOCK) {
-        if (process_exit(process, -0x5344) != 0)
-            return -3;
+        /*
+         * Termination remains the preferred BLOCK policy. A process with a
+         * live child (or another teardown preflight failure) must not cause
+         * the monitor to abandon enforcement: quarantine the target itself
+         * without touching its children or parent/child wait relationship.
+         * The return value reports the action actually enforced; the optional
+         * state output continues to describe the monitor's scored decision.
+         */
+        if (process_exit(process, -0x5344) != 0) {
+            if (security_quarantine(process) != 0)
+                return -3;
+            return PROS_SECURITY_MONITOR_QUARANTINE;
+        }
         return action;
     }
 
