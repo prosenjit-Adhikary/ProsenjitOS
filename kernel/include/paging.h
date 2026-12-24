@@ -24,6 +24,14 @@ void paging_unmap_mmio_region(uint64_t virtual_address, uint64_t length);
 int paging_map_ram_region(uint64_t physical_address, uint64_t length,
                           uint64_t *virtual_address);
 void paging_unmap_ram_region(uint64_t virtual_address, uint64_t length);
+/*
+ * Map a bounded, separately-admitted firmware-reserved RAM span read-only,
+ * NX, and uncached. Callers must validate its provenance before mapping.
+ */
+#define PROSENJIT_FIRMWARE_RESERVED_REGION_MAX (256u * 1024u)
+int paging_map_firmware_reserved_region(uint64_t physical_address,
+                                         uint64_t length,
+                                         uint64_t *virtual_address);
 void paging_unmap_page(uint64_t virtual_address);
 uint64_t paging_translate(uint64_t virtual_address);
 int paging_query_page(uint64_t virtual_address, uint64_t *flags_out);
