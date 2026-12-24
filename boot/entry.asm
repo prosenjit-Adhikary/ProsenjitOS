@@ -301,6 +301,10 @@ user_test_entry:
     mov rdx, 0x0000008000001000
     mov r14, rdx
     mov byte [rdx], 0x5A
+    ; Record real main-thread execution before the worker can be selected.
+    ; The first timer may run the queued worker before this thread's wait loop;
+    ; do not make main progress depend on winning that first scheduling race.
+    inc qword [r14 + 8]
 
     ; Do not proceed until the separate CPL3 worker has run. It is admitted
     ; before this thread in the run queue only after a kernel sender which
