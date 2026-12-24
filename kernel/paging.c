@@ -306,6 +306,68 @@ void paging_unmap_ram_region(uint64_t virtual_address, uint64_t length)
         paging_unmap_page(virtual_base + offset_pages);
 }
 
+/*
+ * This mapper deliberately does not authorize a physical range. A caller
+ * must independently establish that the complete span is safe RAM before
+ * using this read-only, NX, uncached alias. No E820 type-2 exception calls it.
+ */
+int paging_map_firmware_reserved_region(uint64_t physical_address,
+                                        uint64_t length,
+                                        uint64_t *virtual_address)
+{
+    uint64_t offset, aligned_physical, span, rounded_span;
+    uint64_t virtual_base, pages, mapped = 0u;
+    const uint64_t pte_physical_limit = PAGE_MASK + PROSENJIT_PAGE_SIZE;
+
+    if (!kernel_pml4 || !virtual_address || length == 0u ||
+        length > PROSENJIT_FIRMWARE_RESERVED_REGION_MAX ||
+        paging_physical_limit == 0u ||
+        physical_address >= paging_physical_limit ||
+        length - 1u > (paging_physical_limit - 1u) - physical_address ||
+        physical_address >= pte_physical_limit ||
+        length - 1u > (pte_physical_limit - 1u) - physical_address)
+        return -1;
+
+    offset = physical_address & 0xFFFu;
+    aligned_physical = physical_address & ~0xFFFULL;
+    if (length > UINT64_MAX - offset)
+        return -1;
+    span = offset + length;
+    if (span > UINT64_MAX - 0xFFFu)
+        return -1;
+    rounded_span = (span + 0xFFFu) & ~0xFFFULL;
+    pages = rounded_span / PROSENJIT_PAGE_SIZE;
+
+    if (firmware_next_virtual == 0u)
+        firmware_next_virtual = FIRMWARE_VIRTUAL_BASE;
+    virtual_base = (firmware_next_virtual + 0xFFFu) & ~0xFFFULL;
+    if (virtual_base >= FIRMWARE_VIRTUAL_LIMIT ||
+        rounded_span > FIRMWARE_VIRTUAL_LIMIT - virtual_base)
+        return -1;
+
+    while (mapped < pages) {
+        int rc = paging_map_page_internal(
+            virtual_base + mapped * PROSENJIT_PAGE_SIZE,
+            aligned_physical + mapped * PROSENJIT_PAGE_SIZE,
+            PROSENJIT_PAGE_NX | PROSENJIT_PAGE_WRITE_THROUGH |
+                PROSENJIT_PAGE_CACHE_DISABLE,
+            1);
+        if (rc != 0) {
+            while (mapped != 0u) {
+                --mapped;
+                paging_unmap_page(virtual_base +
+                                  mapped * PROSENJIT_PAGE_SIZE);
+            }
+            return rc;
+        }
+        ++mapped;
+    }
+
+    firmware_next_virtual = virtual_base + rounded_span;
+    *virtual_address = virtual_base + offset;
+    return 0;
+}
+
 void paging_unmap_mmio_region(uint64_t virtual_address, uint64_t length) {
     uint64_t offset, span, rounded_span, virtual_base;
     if (length == 0u || virtual_address < MMIO_VIRTUAL_BASE ||
@@ -691,6 +753,33 @@ int paging_selftest(void) {
     paging_unmap_ram_region(firmware_va, 0x800u);
     if (paging_translate(firmware_va) != 0u)
         return -18;
+
+    /*
+     * Verify the dormant, provenance-gated firmware-reserved mapping
+     * primitive retains RO/NX/UC attributes. This self-test does not authorize
+     * any firmware range or add a caller to the ACPI reader path.
+     */
+    uint64_t reserved_firmware_va = 0u;
+    if (paging_map_firmware_reserved_region(
+            0x40000080ULL, 0x800u, &reserved_firmware_va) != 0)
+        return -19;
+    if ((reserved_firmware_va & 0xFFFu) != 0x80u ||
+        paging_translate(reserved_firmware_va) != 0x40000080ULL ||
+        paging_query_page(reserved_firmware_va, &flags) != 0 ||
+        !(flags & PROSENJIT_PAGE_NX) ||
+        !(flags & PROSENJIT_PAGE_CACHE_DISABLE) ||
+        !(flags & PROSENJIT_PAGE_WRITE_THROUGH) ||
+        (flags & PROSENJIT_PAGE_WRITABLE) != 0u) {
+        paging_unmap_ram_region(reserved_firmware_va, 0x800u);
+        return -20;
+    }
+    paging_unmap_ram_region(reserved_firmware_va, 0x800u);
+    if (paging_translate(reserved_firmware_va) != 0u)
+        return -21;
+    if (paging_map_firmware_reserved_region(
+            0x40000000ULL, PROSENJIT_FIRMWARE_RESERVED_REGION_MAX + 1u,
+            &reserved_firmware_va) == 0)
+        return -22;
 
     /* PCI MMIO BARs commonly live above the allocator's 1-GiB RAM window. */
     if (paging_map_mmio_region(0x40000080ULL, 0x800u, &mmio_va) != 0)
