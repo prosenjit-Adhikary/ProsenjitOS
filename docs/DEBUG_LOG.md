@@ -1,3 +1,13 @@
+## 2026-12-24 — Two live CPL3 timer-preemption exact-head validation
+
+- PR #864 exact source head `ddf4c868a4c8fefe621004bec29d67700371555f`.
+- Build/Boot `51521899241`: PASS. Security Architecture `51521899248`: PASS.
+- ISO QEMU and Native BIOS QEMU both emitted the required marker `two independent CPL3 threads made progress under timer preemption passed`, as well as process lifecycle, corrupt IPC waiter recovery, and CPL3 IPC completion markers.
+- The source invariant suite passed for PIC/LAPIC typed frame-kind dispatch, outgoing/incoming CPL3 handoff accounting, initial CPL3 IF enablement, and GS/SWAPGS/NMI/IST contracts.
+- LINT0 PM timer scheduler-clock handoff and four-vCPU AP INIT/SIPI + C-entry READY smoke test passed. The AP fixture explicitly leaves all APs offline from the production scheduler.
+- Debugcon bytes `4b 30 31 41 42 43 44 45 46 47 48 49` (`K01ABCDEFGHI`) confirm the debugcon device, first CPL3 data mapping, worker stack mapping, worker IRET frame, process/CR3 switch, queue publication, and pre-IRET checkpoint.
+- Acceptance is BSP-only two-thread scheduling in one process address space. It does not claim separate-process address-space scheduling, AP online scheduling, SMP scheduler/registry safety, remote TLB shootdown, or interrupt-source quiescence/vector retirement. PR #864 remains Draft and stacked on #858/#857/#849/#790.
+
 ## 2026-12-24 — Initial CPL3 IF gate restored on early-debugcon branch
 
 - Rechecked the actual #864 branch after the new K/0/1 debugcon markers were added. Its `enter_user_mode` still had `and qword [rsp], ~0x200`; therefore the user timer preemption implementation could not receive maskable timer IRQs on this branch.
