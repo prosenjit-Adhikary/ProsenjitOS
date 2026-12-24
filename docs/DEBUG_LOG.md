@@ -2273,3 +2273,10 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Retained the low-level RO/NX/UC reserved-region mapping primitive and its paging self-test, but it has no ACPI caller and does not authorize any physical range. A future caller must independently prove safe-RAM provenance first.
 - Removed the tail-candidate data fields, derivation helper, ACPI reader exception, and associated kernel call path. Boot v1 snapshot lifetime and post-paging discovery ordering remain intact.
 - Exact-head Build/Boot and Security checks are being rerun after these changes; no pass is claimed until both workflows complete on the final PR head.
+
+### PR #872 — GRUB/SeaBIOS reserved RSDT fail-closed runtime correction (2026-12-24)
+
+- The first post-fix ISO QEMU run confirmed the new policy: GRUB copied and validated the RSDP, then the physical RSDT at `0x5FFE233B` was rejected because its page belongs to generic E820 reserved memory, not usable/ACPI reclaim/NVS. MADT discovery failed closed and the rest of the kernel continued through partition, VFS, ProsenjitFS, USB, PCI and scheduler self-tests.
+- The Build/Boot job then failed only because its old QEMU assertion still required the removed SeaBIOS-tail candidate/mapping and MADT parse. Updated the workflow to require the RSDP copy followed by explicit reserved-range denial, and to fail if the reserved MADT is unexpectedly discovered. The native BIOS path still requires the safe no-RSDP skip.
+- ACPI RSDP/root/MADT parser host tests remain required and are unchanged. The reserved-region RO/NX/UC mapping primitive remains self-tested but has no caller.
+- Rerun exact-head Build/Boot and Security after the workflow assertion update; the earlier run is evidence of the expected runtime denial but is not a passing workflow.
