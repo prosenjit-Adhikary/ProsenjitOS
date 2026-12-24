@@ -17,14 +17,15 @@ int main(void){
  struct pros_acpi_ioapic io={.id=1,.address=0xFEC00000u,.gsi_base=0};
  struct mock m; struct pros_acpi_ioapic_mmio_ops o; uint32_t v;
  memset(&m,0,sizeof(m));memset(&o,0,sizeof(o));m.reserved=1;m.expected_map=0x20;m.expected_unmap=0x20;m.regs[4]=0x00170011u;
- o.context=&m;o.is_reserved=reserve;o.map_uncached=map;o.unmap=unmap;
+ o.context=&m;o.is_reserved=reserve;o.map_uncached=map;o.unmap=unmap;o.lock=lock_reg;o.unlock=unlock_reg;
  req(pros_acpi_ioapic_read_version(&io,&o,&v)==0&&v==0x00170011u,"valid read");
  req(m.regs[0]==1&&m.reserved_calls==1&&m.map_calls==1&&m.unmap_calls==1,"selector/lifetime");
+ req(m.lock_calls==1&&m.unlock_calls==1,"IOAPIC version selector/data read was not serialized");
  memset(&m,0,sizeof(m));o.context=&m;v=99;
  req(pros_acpi_ioapic_read_version(&io,&o,&v)==PROS_ACPI_IOAPIC_ERESERVED&&v==0,"unreserved rejected");
  req(!m.map_calls&&!m.unmap_calls,"unreserved mapped");
  memset(&m,0,sizeof(m));m.reserved=1;m.fail_map=1;o.context=&m;
- req(pros_acpi_ioapic_read_version(&io,&o,&v)==PROS_ACPI_IOAPIC_EMAP&&!m.unmap_calls,"map failure");
+ req(pros_acpi_ioapic_read_version(&io,&o,&v)==PROS_ACPI_IOAPIC_EMAP&&!m.unmap_calls&&!m.lock_calls,"map failure");
  io.address|=1u;memset(&m,0,sizeof(m));o.context=&m;
  req(pros_acpi_ioapic_read_version(&io,&o,&v)==PROS_ACPI_IOAPIC_EINVAL&&!m.reserved_calls,"unaligned address");
  io.address=0xFEC00000u;
@@ -59,6 +60,14 @@ int main(void){
       PROS_ACPI_LAPIC_ERESERVED,"reserved LAPIC version bits accepted");
   req(meta.apic_id==0u&&meta.version==0u&&meta.max_lvt==0u&&
       m.unmap_calls==1u,"reserved LAPIC version result/lifetime");
+
+  /* A zero LAPIC version byte is not valid hardware metadata. */
+  memset(&m,0,sizeof(m));m.reserved=1;m.regs[8]=0x01000000u;
+  m.regs[12]=0x00050000u;o.context=&m;
+  req(pros_acpi_lapic_read_metadata(0xFEE00000u,&o,&meta)==
+      PROS_ACPI_LAPIC_EFORMAT,"zero LAPIC version accepted");
+  req(meta.apic_id==0u&&meta.version==0u&&meta.max_lvt==0u&&
+      m.unmap_calls==1u,"zero LAPIC version result/lifetime");
 
   /* Max-LVT is a separate field; reject values outside the supported xAPIC map. */
   memset(&m,0,sizeof(m));m.reserved=1;m.regs[8]=0x01000000u;
@@ -99,15 +108,13 @@ int main(void){
   memset(&m,0,sizeof(m));m.reserved=1;m.regs[1]=0x00170011u;
   o.context=&m;
   req(pros_acpi_ioapic_program_redirection(&route_madt,&route,&o,0x51u,0xA5u,1u,1u,0u)==
-      PROS_ACPI_IOAPIC_OK,"verified IOAPIC unmask failed");
-  req(m.regs[0x1Au]==0x0000A051u&&m.regs[0x1Bu]==0xA5000000u&&
-      m.write_calls==4u&&m.write_value[2]==0x0001A051u&&
-      m.write_value[3]==0x0000A051u,
-      "route was unmasked before masked readback verification");
+      PROS_ACPI_IOAPIC_EUNSUPPORTED,"unmask without handler admission was not rejected");
+  req(m.map_calls==0u&&m.write_calls==0u&&m.lock_calls==0u,
+      "rejected unmask touched IOAPIC hardware");
 
   memset(&m,0,sizeof(m));m.reserved=1;m.regs[1]=0x00170011u;
   m.fail_write=2;o.context=&m;
-  req(pros_acpi_ioapic_program_redirection(&route_madt,&route,&o,0x40u,2u,0u,0u,0u)==
+  req(pros_acpi_ioapic_program_redirection(&route_madt,&route,&o,0x40u,2u,0u,0u,1u)==
       PROS_ACPI_IOAPIC_EIO,"destination write failure not reported");
   req((m.regs[0x1Au]&PROS_ACPI_IOAPIC_REDIR_MASKED)!=0u&&
       m.unmap_calls==1u&&m.lock_calls==1u&&m.unlock_calls==1u,"failed route was not left masked/unmapped");
@@ -128,6 +135,13 @@ int main(void){
       PROS_ACPI_IOAPIC_EFORMAT,"reserved IOAPIC version bits accepted");
   req(m.write_calls==0u&&m.unmap_calls==1u,
       "malformed IOAPIC version changed routing state");
+
+  memset(&m,0,sizeof(m));m.reserved=1;m.regs[1]=0x00170000u;
+  o.context=&m;
+  req(pros_acpi_ioapic_program_redirection(&route_madt,&route,&o,0x40u,2u,0u,0u,1u)==
+      PROS_ACPI_IOAPIC_EFORMAT,"zero IOAPIC version accepted");
+  req(m.write_calls==0u&&m.unmap_calls==1u,
+      "zero-version IOAPIC changed routing state");
  }
 
  {
