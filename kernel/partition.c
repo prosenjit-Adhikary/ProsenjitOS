@@ -286,7 +286,7 @@ int partition_read_gpt(struct pros_block_device *device,
         entry_count == 0u ||
         entry_count > PROS_PARTITION_MAX_GPT_ENTRIES ||
         entry_size < 128u ||
-        entry_size > device->sector_size || entry_size > 1024u ||
+        entry_size > 1024u ||
         (entry_size & 7u) != 0u || entries_lba < 2u ||
         entries_lba >= device->sector_count)
         return PROS_PARTITION_EINVAL;
