@@ -601,6 +601,8 @@ int main(void)
         CHECK(pros_dml_native_backend_active_count(&backend) == 1u &&
               mock.close_count == 0u, 8);
         mock.ack_fault_mode = 0u;
+        /* The child is still alive while the repaired ACK is retried. */
+        mock.wait_eagain_count = 1u;
         CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_OK, 8);
         CHECK(pros_dml_native_backend_active_count(&backend) == 0u &&
               mock.close_count == 2u, 8);
