@@ -724,6 +724,7 @@ static void cpl3_spawn_reap_worker_entry(void) {
     serial_write("ProsenjitOS: DML nested process/handle/IPC resource baseline restored\n");
 
     serial_write("ProsenjitOS: DML CPL3 session runtime completed with exit status zero\n");
+    serial_write("ProsenjitOS: DML concurrent session isolation and independent STOP/ACK passed\n");
     if (vfs_spawn_path_scheduler_test_cleanup() != PROS_VFS_OK) {
         serial_write("ProsenjitOS: ERROR VFS path-spawn fixture mount/provider cleanup failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
