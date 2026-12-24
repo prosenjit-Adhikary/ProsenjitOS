@@ -57,12 +57,27 @@ Status: **The first x86-64 xAPIC milestone is implemented and exact-head QEMU/CI
 
 ## 6. Stage D — interrupt vector ownership and EOI
 
-1. Implemented on this branch: audit the current IDT layout (exceptions 0–31, PIC vectors 0x20–0x2F, syscall 0x80) and reserve those plus 0xE0–0xFF for kernel/APIC system vectors. External allocation is limited to 0x40–0xDF excluding 0x80.
-2. Implemented on this branch: add a single vector owner registry with allocate, handler-registration, activate, deactivate, and release transitions. Duplicate ownership and reserved vectors are rejected; release is blocked while a route is active.
-3. Implemented on this branch: install default IDT stubs for the external APIC vector range (excluding syscall 0x80), wire the owner registry to live handlers, and reject route setup until a handler is registered.
-4. Implemented on this branch: BSP-only route APIs configure masked GSI/ISA routes, unmask only registered/active routes, mask before deactivation, and prevent vector release while a route is active.
-5. Implemented on this branch: common APIC dispatch invokes the registered callback and performs exactly one LAPIC EOI; callbacks must not EOI. Spurious vector follows the no-EOI rule; error vector clears ESR and EOIs.
-6. Keep PIC IRQ EOI behavior unchanged for the existing PIT path.
+The canonical xAPIC namespace is defined once in `kernel/include/apic_vectors.h` and consumed by the kernel APIC API, allocator, hardware helpers, IDT setup, and host tests:
+
+| Vector | Owner / purpose | Dynamic allocation |
+|---|---|---|
+| `0x40` | BSP LAPIC timer and scheduler-aware entry | Never |
+| `0x41` | Fixed keyboard entry stub; no APIC keyboard route is enabled by this change | Never |
+| `0x42–0x7E` except `0x4F` | Device/IOAPIC vectors | Yes, exactly 60 slots |
+| `0x4F` | LAPIC error; dedicated stub, ESR clear, exactly one EOI | Never |
+| `0x80` | Syscall | Never |
+| `0xFF` | LAPIC spurious; dedicated stub and no EOI | Never |
+
+Exceptions `0x00–0x1F`, legacy PIC vectors `0x20–0x2F`, and all vectors outside the explicitly listed ranges remain reserved. The former `0x40–0xDF` dynamic namespace and `0xFE` error vector are removed.
+
+1. One allocator/registry owns the dynamic range. The same `apic_vector_is_allocatable()` predicate controls allocation, IOAPIC masked-redirection construction, and route admission; invalid redirection requests clear the caller's output.
+2. The IDT table has exactly the `0x40–0x7E` entries. Timer `0x40`, keyboard `0x41`, and error `0x4F` use explicit fixed stubs; the generic entry table does not extend through syscall `0x80` or the old `0xDF` boundary.
+3. The BSP timer callback remains bound to fixed vector `0x40`. Timer calibration uses this local-LVT vector and cannot allocate a temporary device vector. The LAPIC timer LVT encoder accepts only `0x40`.
+4. Common APIC dispatch handles error `0x4F` by reading/clearing ESR and issuing one EOI; spurious `0xFF` is counted and never EOIed. Other accepted vectors invoke their registered callback and receive exactly one EOI; unexpected vectors are counted and still acknowledged.
+5. Fixed keyboard vector `0x41` has an IDT entry but remains reserved from device allocator/IOAPIC route admission until a keyboard-specific source/handler lifecycle is integrated. No keyboard or additional IOAPIC route is unmasked by this change.
+6. Vector retirement is deliberately fail-closed. After a handler is registered, software route deactivation or a BSP-local ISR/IRR poll is not proof that all CPUs have drained the vector or that a remote handler is no longer executing. `pros_apic_vector_release()` therefore returns `EBUSY` and preserves owner + handler state. A retained slot is safer than recycling it to a different device. A hardware-backed source-mask plus cross-CPU ISR/IRR drain and handler-quiescence token remains a prerequisite for safe reuse.
+7. Existing PIC IRQ EOI behavior remains unchanged for the PIT/ExtINT path.
+
 
 ## 7. Stage E — controlled GSI routing (implemented and QEMU validated)
 
@@ -70,7 +85,7 @@ Status: **The first x86-64 xAPIC milestone is implemented and exact-head QEMU/CI
 2. Implemented: resolve ISA IRQ-to-GSI mappings using MADT ISO entries and their decoded electrical attributes; validate the complete ISO table before selecting a route.
 3. Implemented: route to the validated BSP APIC ID using the xAPIC physical destination field.
 4. Implemented: register the handler and vector first, program masked, verify readback, then unmask.
-5. Implemented: disable the RTC source, mask the route, wait for the vector to drain, restore RTC/PIC state, then release ownership. If masking or quiescence fails, fail closed and retain vector ownership / disable LAPIC delivery rather than freeing a potentially live handler.
+5. Implemented: disable the RTC source, mask the route, and poll the BSP's local ISR/IRR state with a bounded wait before restoring RTC/PIC state. This local poll is not cross-CPU quiescence. Because the handler remains registered, vector release intentionally returns `EBUSY`; the test retains the vector owner and handler rather than recycling it. Cross-CPU source quiescence is still required before future handler/vector retirement.
 
 ## 8. Stage F — later MSI/MSI-X and xHCI work
 
