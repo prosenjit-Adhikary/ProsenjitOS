@@ -73,6 +73,42 @@ grep -Fq 'pci_map_mmio_bar_bootstrap_page(' "$PCI_H" || {
     echo "PCI header does not publish the bootstrap mapping contract" >&2
     exit 1
 }
+grep -Fq 'pci_disable_bus_master(&device)' "$PCI" || {
+    echo "PCI selftest does not exercise the mandatory pre-map bus-master clear" >&2
+    exit 1
+}
+pci_test="$(sed -n '/^static int pci_bar_transaction_selftest/,/^int pci_get_bar/p' "$PCI")"
+for result in -34 -35 -36 -37 -38 -39 -40 -41 -42; do
+    grep -Fq "result = $result;" <<<"$pci_test" || {
+        echo "PCI bootstrap-page selftest case $result is missing" >&2
+        exit 1
+    }
+done
+
+bootstrap_test="$(sed -n '/^static int xhci_bootstrap_capability_selftest/,/^}/p' "$XHCI")"
+[[ -n "$bootstrap_test" ]] || {
+    echo "xHCI bootstrap capability adversarial selftest is missing" >&2
+    exit 1
+}
+for invariant in \
+    '0x1000u' \
+    'registers[4] = (0x0400u << 16)' \
+    'registers[0] = (0x0100u << 16) | 0xFCu' \
+    'PROS_USB_XHCI_EBOUNDS' \
+    'PROS_USB_XHCI_EINVAL'; do
+    grep -Fq "$invariant" <<<"$bootstrap_test" || {
+        echo "xHCI bootstrap capability boundary case is missing: $invariant" >&2
+        exit 1
+    }
+done
+grep -Fq 'int bootstrap_rc = xhci_bootstrap_capability_selftest();' "$XHCI" || {
+    echo "xHCI bootstrap adversarial selftest is not invoked" >&2
+    exit 1
+}
+grep -Fq 'if (bootstrap_rc != PROS_USB_XHCI_OK)' "$XHCI" || {
+    echo "xHCI bootstrap selftest failure code is not propagated" >&2
+    exit 1
+}
 
 finalize="$(extract_function "$XHCI" pros_xhci_finalize_bar)"
 [[ -n "$finalize" ]] || {
@@ -117,6 +153,7 @@ for invariant in \
     'pros_xhci_disable_legacy_smi(' \
     'pros_xhci_halt_reset(' \
     'pros_xhci_finalize_bar(&controller)' \
+    'xHCI BAR sizing after halt and full resource mapping passed' \
     'pros_xhci_dma_resources_alloc(&controller, resources)'; do
     grep -Fq "$invariant" <<<"$kernel_lifecycle" || {
         echo "kernel xHCI lifecycle is missing: $invariant" >&2

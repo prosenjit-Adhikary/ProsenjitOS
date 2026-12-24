@@ -108,6 +108,7 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       iso_boot=true
       native_build=true
       native_boot=true
+      ci_mapping_tests=true
       ;;
   esac
 
