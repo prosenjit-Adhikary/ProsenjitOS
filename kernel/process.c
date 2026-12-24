@@ -1886,6 +1886,8 @@ int process_owned_spawn_control_channel_selftest(
     uint64_t failed_pid = 0u;
     uint64_t child_pid = 0u;
     uint32_t slots_before;
+    struct pros_process_test_resource_snapshot resources_before;
+    struct pros_process_test_resource_snapshot resources_after;
     struct pros_object *parent_to_child = 0;
     struct pros_object *parent_from_child = 0;
     struct pros_object *child_to_child = 0;
@@ -1897,6 +1899,8 @@ int process_owned_spawn_control_channel_selftest(
         return -1;
 
     slots_before = process_owned_slots_in_use();
+    if (process_test_resource_snapshot(&resources_before) != 0)
+        return -2;
     if (ipc_channel_create_handle(parent, &to_child) != PROSENJIT_IPC_OK ||
         ipc_channel_create_handle(parent, &from_child) != PROSENJIT_IPC_OK ||
         to_child == PROSENJIT_HANDLE_INVALID ||
@@ -1996,6 +2000,12 @@ cleanup:
         return -5;
     if (process_owned_slots_in_use() != slots_before)
         return -6;
+    if (process_test_resource_snapshot(&resources_after) != 0 ||
+        resources_after.registered_processes != resources_before.registered_processes ||
+        resources_after.native_handles != resources_before.native_handles ||
+        resources_after.owned_process_slots != resources_before.owned_process_slots ||
+        resources_after.owned_ipc_channels != resources_before.owned_ipc_channels)
+        return -7;
     return result;
 }
 
