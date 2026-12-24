@@ -1,4 +1,5 @@
 #include "acpi.h"
+#include "apic_irq.h"
 
 static void clear_route(struct pros_acpi_gsi_route *route)
 {
@@ -64,13 +65,18 @@ int pros_acpi_ioapic_build_redirection(uint8_t vector,
                                        uint64_t *entry)
 {
     uint32_t low;
+    enum pros_apic_vector_kind vector_kind;
+    uint8_t eoi_required;
 
     if (!entry)
         return PROS_ACPI_IOAPIC_EINVAL;
     *entry = 0u;
     if (vector < PROS_ACPI_IOAPIC_REDIR_VECTOR_MIN ||
         vector > PROS_ACPI_IOAPIC_REDIR_VECTOR_MAX ||
-        active_low > 1u || level_triggered > 1u || masked > 1u)
+        active_low > 1u || level_triggered > 1u || masked > 1u ||
+        pros_apic_vector_decode(vector, &vector_kind, &eoi_required) !=
+            PROS_APIC_IRQ_OK ||
+        vector_kind == PROS_APIC_VECTOR_SPURIOUS_KIND)
         return PROS_ACPI_IOAPIC_EFORMAT;
 
     low = vector;
