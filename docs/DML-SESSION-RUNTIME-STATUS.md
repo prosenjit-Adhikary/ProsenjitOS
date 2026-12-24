@@ -476,3 +476,14 @@ This section supersedes the earlier unchecked deferred-release implementation it
 - [ ] Add deterministic race tests: retained lookup vs unregister; lookup rejected after teardown claim; HANDLE_TRANSFER vs target reap; concurrent PID reuse; parent exit vs child publication; AP current-process isolation; reference overflow and failed pin rollback. Run under multi-vCPU QEMU.
 
 **Lock order proposal to review before implementation:** process registry lock -> object reference lock only for short pin/unpin metadata operations. Never acquire process registry lock while holding object lock. Never hold either lock while calling scheduler, paging, heap, VFS or security callbacks. Handle transfer may need a separate two-process operation protocol; global object lock currently serializes handle-table entries but is not a substitute for process lifetime pins.
+
+
+### 2026-12-24 — CI failure diagnosis and regression-policy correction
+
+- [x] Inspected failed Build/Boot run [51519875061](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51519875061) at head `d53712d0f64bb4cc1361ef24f2b683f023fa8c83`. Checkout, documentation validation, CI path mapping, QEMU timeout policy, desktop/DML tests, and Security Control Center service tests passed. The job failed in the combined timer/IRQ/wait invariant step before kernel build and QEMU stages; these later stages were skipped, not passed.
+- [x] Isolated the stale assertion in `scripts/test_timer_wait_worker.sh`: it required `object_release(&channel->object)` inside `ipc_timeout_waiter()`, although the implementation correctly changed this to `object_release_deferred()` and dispatches after `ipc_unlock()`.
+- [x] Updated the test to require deferred release and verify source order: detach reference -> unlock channel -> dispatch finalizer. This preserves the lock-boundary safety property rather than weakening/removing the assertion.
+- [ ] Re-run the timer/wait scripts and exact-head full Build/Boot CI; do not mark fixed until the new run passes.
+- [ ] Exact head `d53712d` Security Architecture passed; this does not compensate for the failed Build/Boot workflow.
+
+**Failure classification:** stale test expectation, not a compiler/runtime failure. Kernel build, filesystem diagnostics and QEMU boots were skipped because the invariant gate failed first. No claim of boot validation is made for this head.
