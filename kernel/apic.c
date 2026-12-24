@@ -345,7 +345,8 @@ int pros_apic_vector_deactivate(struct pros_apic_vector_registry *registry,
 int pros_apic_vector_release(struct pros_apic_vector_registry *registry,
                              uint8_t vector, uint8_t owner)
 {
-    if (!registry || !apic_vector_is_external(vector) || owner == 0u)
+    if (!registry || !apic_vector_is_external(vector) || owner == 0u ||
+        owner == PROS_APIC_VECTOR_OWNER_RESERVED)
         return PROS_APIC_EINVAL;
     struct pros_apic_vector_slot *slot = &registry->slots[vector];
     if (slot->owner != owner)
