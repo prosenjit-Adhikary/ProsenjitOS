@@ -2211,3 +2211,19 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - This branch is a selective integration, not a merge/rebase of #814. It intentionally does not port #814's unrelated IDE discovery, APIC/SMP, EDD/native-loader, or rootfs/desktop changes.
 - Validation state at log entry creation: source files and static invariants were reviewed via GitHub. Fresh exact-head host/build, source-order, PCI fault-injection selftests, ISO QEMU, Native BIOS QEMU, and Security Architecture runs are still required; do not treat prior #814 workflow runs as evidence for this branch.
 - No PR has been opened and no merge has been attempted yet.
+
+### Exact-head CI completion — 2026-12-24
+
+- Tested source head: `ca11cb647eaa5378dea44dab66819debf39c3b23` (11 commits ahead / 0 behind current main).
+- Build/Boot workflow `51588013750` completed **success**; job `159446216031` completed success.
+- Security Architecture workflow `51588013822` completed **success**; its `security-design` job completed success.
+- Full changed-path matrix completed successfully: CI path mapping and QEMU timeout policy, DML, Security Control Center, timer/IRQ invariants, kernel build, ProsenjitFS block-init diagnostic, exFAT formatter, ISO QEMU, and Native BIOS QEMU.
+- Static source-order gate printed `ProsenjitOS: xHCI bootstrap mapping, post-halt single BAR sizing, and lifecycle order passed`.
+- Runtime reached PCI enumeration and all in-kernel PCI selftests; the kernel would stop at the `pci_selftest()` failure gate before enumeration if the private BAR transaction/fault-injection/quarantine selftest failed.
+- Both QEMU profiles confirmed xHCI capability selftest, controller probe, BAR sizing after halt/full mapping, ownership/SMI/halt-reset, with zero xHCI probe/lifecycle failures. QEMU also completed polling No-op, port reset, Enable Slot, Address Device and USB descriptor discovery.
+- USB MSC BOT/SCSI INQUIRY and READ CAPACITY passed; both FAT32/exFAT provider partitions passed write/flush/unmount/remount/readback.
+- Native BIOS QEMU passed partition discovery, ProsenjitFS format/mount/allocation/journal/recovery, ATA PIO real-disk path, and `ATA PIO -> MBR -> ProsenjitFS persistent mount`.
+- Both QEMU processes returned the configured timeout code 124 only after all required serial milestones; the workflow validated all markers and completed success.
+- One pre-existing NASM warning remains at `boot/entry.asm:154`: implicit `DEFAULT ABS` is deprecated. This PR did not change the boot entry file; keep this warning separate from the PCI scope.
+- Hardware-layout limits: xHCI xECP must be within the first 4 KiB bootstrap page; BAR apertures larger than 16 MiB fail closed. QEMU is not physical-controller qualification.
+- This entry is documentation-only. No PCI/kernel/runtime code changed after the tested source head above.
