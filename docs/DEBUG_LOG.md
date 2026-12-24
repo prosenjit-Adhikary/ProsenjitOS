@@ -2209,3 +2209,14 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - `kernel/partition.c`: scan the complete bounded GPT entry array and reject capacity truncation instead of silently returning a partial set; require the backup GPT header to point back to the primary and match revision, header geometry, usable range, disk GUID and entry geometry; verify backup header/entry-array CRCs; validate backup-array placement; compare primary/backup entry arrays byte-for-byte.
 - Expanded the in-file `partition_selftest()` fixture to cover excess GPT entries, primary/backup CRC failures, backup I/O failures, inconsistent reciprocal pointers/geometry, backup-array placement, differing entry arrays, and transactional output clearing.
 - Historical source PR #810/#811 runs passed on their old stacked head, but they do not validate this clean current-main branch. Fresh Build/Boot and Security Architecture workflows are required before this port can be considered complete. Preserve existing ATA -> MBR -> ProsenjitFS persistence and native BIOS runtime gates.
+
+
+### Review and exact-head validation update (2026-12-24)
+
+- Maintainer code review completed for the parser changes at `8ab1bbc913e4fd930dbf4e1833af24a251f05f5a`. No blocking correctness issue was found in the reviewed diff.
+- Review checked the 512-byte sector precondition against the fixed-size sector buffers; bounded entry-count/entry-size arithmetic; primary/backup header reciprocity and CRCs; backup-array bounds/CRC and byte-for-byte comparison; complete-entry scanning with capacity failure; and clearing of all caller output on failure.
+- Exact-head Build/Boot run `51578012209` and Security Architecture run `51578012396` completed **success** for `8ab1bbc913e4fd930dbf4e1833af24a251f05f5a`.
+- Build/Boot log markers confirm `partition discovery self-test passed`, ProsenjitFS format/mount/allocation/journal/recovery passed, and native `ATA PIO -> MBR -> ProsenjitFS persistent mount test passed`. ISO QEMU and Native BIOS QEMU both reached their required boot milestones.
+- The workflow intentionally skipped unrelated DML, Security Control Center, timer IRQ, and path-policy unit suites because this change only touches partition parsing, its public header, and documentation. Those skipped suites are not claimed as passes.
+- Scope limitations remain explicit: GPT tables above 256 entries are rejected; one-copy/degraded GPT recovery is not supported; this CI run is virtualized QEMU coverage, not a physical-disk qualification.
+- This validation note records the reviewed code head. The subsequent log-only commit will receive a fresh exact-head workflow run before the PR is marked ready.
