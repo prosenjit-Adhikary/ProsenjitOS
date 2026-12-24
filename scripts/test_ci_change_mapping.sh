@@ -89,11 +89,8 @@ run_case shared-entry boot/entry.asm \
 run_case native-loader boot/native_stage2.asm \
   kernel_build true native_build true native_boot true iso_build false iso_boot false fs_diag true
 
-run_case native-stage2-memory-map-test scripts/test_native_stage2_memory_map.sh \
-  kernel_build true native_build true native_boot true iso_build false iso_boot false fs_diag true
-
-run_case acpi-discovery-mapping-order scripts/test_acpi_discovery_mapping_order.sh \
-  kernel_build true iso_build true iso_boot true native_build true native_boot true
+run_case native-stage2-acpi-memory-map-test scripts/test_native_stage2_memory_map.sh \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
 
 run_case desktop-unit user/desktop/desktop_manager.c \
   desktop_tests true kernel_build false iso_boot false
