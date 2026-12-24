@@ -439,3 +439,20 @@ A follow-up traced waiter ownership beyond comments and found both a positive in
 - [ ] Add a deterministic regression where the channel's final object reference is the waiter pin, the waiter is removed while channel lock is held, and its finalizer attempts to reacquire the channel lock. The test must complete without deadlock and assert one finalizer invocation, zero waiters, and no leaked references.
 
 This does not invalidate the existing waiter pin itself; it identifies that reference-release *callback dispatch context* is not consistently deferred across the channel lock boundary.
+
+
+### 2026-12-24 — Deferred IPC waiter release implementation (code added; CI pending)
+
+This section supersedes the earlier unchecked deferred-release implementation item and the earlier statement that owned-slot metadata was protected only by local interrupt masking.
+
+- [x] Added `object_release_deferred(object, event)`: it decrements the reference and detaches a last-reference finalizer under `object_handle_lock`, but leaves callback dispatch to the caller. Existing `object_release()` now delegates to it and immediately dispatches for callers that hold no enclosing subsystem lock.
+- [x] Changed IPC wake-one (send, receive commit/cancel, explicit wake), waiter cancellation, timeout removal, wait-registration rollback, and revoked waiter draining to detach finalizer events while holding the channel lock and dispatch only after `ipc_unlock()`.
+- [x] Revoked draining accumulates up to the bounded IPC waiter capacity of events and dispatches them after unlocking. Destroy dispatches already-detached waiter events on both success and retryable owner-release failure paths.
+- [x] Added a deterministic boot self-test: a final reference is released while the channel lock is held; the finalizer deliberately re-enters the channel lock. The test asserts no callback before unlock and exactly one successful callback after unlock.
+- [x] Added an SMP atomic slot-metadata lock for the 16 owned-channel slots. Slot reservation and release now use the lock; initialization, object finalizer registration, handle grant/close and object release run outside it. The finalizer leaves the slot marked used while clearing channel state, then publishes FREE under the slot lock, preventing premature reuse during reset.
+- [x] Added explicit tracking for whether finalizer registration succeeded so factory rollback releases a slot directly only when no finalizer owns that responsibility.
+- [ ] Exact-head Build/Boot and Security Architecture CI must pass; inspect boot output for the new IPC finalizer regression. A previous-head CI result is not sufficient.
+- [ ] Run/extend SMP stress for concurrent slot creation/close, finalizer-vs-allocation, handle publication-vs-close, and waiter wake/cancel/timeout/revoke races. The new slot lock protects slot metadata only; it does not solve the still-open process handle-table publication/lifetime contract.
+- [ ] Audit all remaining object release call sites in IPC and prove that any call made while an enclosing subsystem lock is held uses deferred dispatch. Current host/self-test cleanup releases outside channel lock; factory reference drops also run outside the channel lock.
+
+**Current limitation:** the waiter-finalizer callback-context issue is now addressed in the changed IPC paths, but the full SMP IPC/process lifetime protocol is not complete. The object lock and channel lock are individually SMP-atomic; global lock ordering, per-process handle-table synchronization, process pinning, and cross-CPU waiter/thread lifetime still need independent tests and integration.
