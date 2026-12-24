@@ -31,6 +31,8 @@ grep -Fq $'cmp ecx, 20\n    je .legacy20\n    cmp ecx, 24\n    jne .fail' <<<"$C
 
 TYPE_BLOCK="$(awk '/; E820 extension attributes were validated during collection/ { active=1 } active { print } active && /^\.class_ready:/ { exit }' "$SOURCE")"
 for expected in \
+    'test dword [si + 20], 8' \
+    'jnz .class_ready' \
     'cmp dword [si + 16], 1' \
     'cmp dword [si + 16], 3' \
     'cmp dword [si + 16], 4' \
