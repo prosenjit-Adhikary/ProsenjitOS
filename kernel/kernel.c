@@ -4232,7 +4232,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             thread_lifecycle.kernel_stack_size;
         if (!thread_lifecycle.kernel_stack_base ||
             kernel_cpu_set_kernel_stack(dead_stack_top) != 0 ||
-            thread_reap_process(&thread_lifecycle_process) == 0 ||
+            process_wait(&init_process, thread_lifecycle_process.pid,
+                         &waited_exit) == 0 ||
+            thread_lifecycle_process.reap_claimed != 0u ||
             kernel_cpu_set_kernel_stack(saved_rsp0) != 0) {
             serial_write("ProsenjitOS: ERROR active TSS stack was not protected from reap\n");
             for (;;) __asm__ volatile ("cli; hlt");
