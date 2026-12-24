@@ -39,7 +39,7 @@ Status: **The first x86-64 xAPIC milestone is implemented and exact-head QEMU/CI
 2. Implemented on this branch: map the page-aligned LAPIC physical region with the existing uncached MMIO mapper after xAPIC global enable and MADT/MSR address agreement are proven. Mapping failure retains PIC/PIT.
 3. Implemented on this branch: read LAPIC ID and version registers only; reject reserved register bits, unsupported zero version, and a BSP APIC ID not present as an enabled xAPIC processor in the MADT. The mapping is retained for the next stage. No LAPIC register is written.
 4. Implemented on this branch: require the error LVT to exist before initialization; touch CMCI only when the reported max-LVT index includes it.
-5. Implemented on this branch: register dedicated 0xFE error and 0xFF spurious IDT gates before APIC enable; mask timer, thermal, performance, LINT0/LINT1, error, and optional CMCI LVTs; clear ESR; set TPR=0; enable the spurious vector in SVR last.
+5. Implemented on this branch: register dedicated 0x4F error and 0xFF spurious IDT gates before APIC enable; mask timer, thermal, performance, LINT0/LINT1, error, and optional CMCI LVTs; clear ESR; set TPR=0; enable the spurious vector in SVR last.
 6. Implemented on this branch: provide bounded LAPIC EOI/ESR helpers with explicit register offsets and memory ordering. Spurious dispatch does not EOI; error and external vectors EOI exactly once.
 7. Keep the PIC/PIT timer running. No IOAPIC route is automatically unmasked at boot.
 
