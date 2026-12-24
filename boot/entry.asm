@@ -6,6 +6,7 @@ global enter_user_mode
 global user_mode_exit_trampoline
 global user_mode_exit_idle_safe
 global user_mode_exit_idle_wait
+global user_process_fault_exit_trampoline
 global cpu_load_tss
 global stack_top
 extern kernel_main
@@ -215,6 +216,14 @@ user_mode_exit_idle_wait:
     hlt
 user_mode_exit_idle_safe:
     jmp user_mode_exit_idle_wait
+
+; Entered only after exception_dispatch has switched to kernel CR3 and
+; process_exit has retired the faulting CPL3 process and its owned resources.
+user_process_fault_exit_trampoline:
+    mov rsp, stack_top
+    xor ebp, ebp
+    sti
+    jmp user_mode_exit_idle_safe
 
 cpu_security_init:
     xor eax, eax

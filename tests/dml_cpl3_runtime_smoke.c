@@ -2,6 +2,7 @@
 #include "dml_session_group.h"
 #include "dml_native_backend.h"
 #include "dml_session_control.h"
+#include "abi/process.h"
 
 static uint32_t started;
 static uint32_t stopped;
@@ -160,6 +161,18 @@ static int smoke_send_malformed_then_valid_ack(
             (uint64_t)(uintptr_t)&unexpected, (uint64_t)sizeof(unexpected),
             (uint64_t)(uintptr_t)&unexpected_received, &rdx_out, 0);
         return result == sizeof(unexpected) ? -6 : -7;
+    }
+
+    if (stop.nonce == 4u) {
+        /*
+         * Do not ACK. Touch a canonical user address that is deliberately
+         * outside this process's mappings; the kernel must reap this process
+         * locally from the CPL3 page-fault path instead of halting the OS.
+         */
+        volatile uint64_t *unmapped =
+            (volatile uint64_t *)(uintptr_t)0x0000700000000000ULL;
+        uint64_t unexpected_value = *unmapped;
+        return (int)(unexpected_value & 0x7Fu);
     }
 
     ack.magic = PROS_DML_SESSION_CONTROL_MAGIC ^ 1u;
@@ -330,10 +343,12 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
         uint64_t first_session = 0u;
         uint64_t second_session = 0u;
         uint64_t timeout_session = 0u;
+        uint64_t fault_session = 0u;
         uint32_t active_sessions = 0u;
         enum pros_dml_group_session_state first_state;
         enum pros_dml_group_session_state second_state;
         enum pros_dml_group_session_state timeout_state;
+        enum pros_dml_group_session_state fault_state;
         const uint32_t expected_crash_events[] = {
             PROS_DML_EVENT_SESSION_STARTING,
             PROS_DML_EVENT_SESSION_STARTED,
@@ -357,6 +372,14 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
             PROS_DML_EVENT_SESSION_STARTED,
             PROS_DML_EVENT_SESSION_STOPPING,
             PROS_DML_EVENT_SESSION_STOP_FAILED,
+            PROS_DML_EVENT_SESSION_STOPPING,
+            PROS_DML_EVENT_SESSION_STOP_FAILED,
+            PROS_DML_EVENT_SESSION_STOPPING,
+            PROS_DML_EVENT_SESSION_STOPPED
+        };
+        const uint32_t expected_fault_events[] = {
+            PROS_DML_EVENT_SESSION_STARTING,
+            PROS_DML_EVENT_SESSION_STARTED,
             PROS_DML_EVENT_SESSION_STOPPING,
             PROS_DML_EVENT_SESSION_STOP_FAILED,
             PROS_DML_EVENT_SESSION_STOPPING,
@@ -516,6 +539,59 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
         if (pros_dml_session_group_event_next(&native_group, timeout_session,
                                               &event) != PROS_DML_ENOENT)
             return 220;
+
+        /*
+         * The fourth runtime handle deliberately faults after STOP and before
+         * ACK. The kernel must turn the CPL3 page fault into a normal process
+         * exit; native_stop then detects/reaps it and preserves one cleanup
+         * retry, without bringing down the kernel.
+         */
+        if (pros_dml_session_group_start(&native_group, "smoke",
+                                         &fault_session) != PROS_DML_OK ||
+            fault_session == 0u ||
+            pros_dml_session_group_active_count(&native_group,
+                                                &active_sessions) !=
+                PROS_DML_OK || active_sessions != 1u ||
+            pros_dml_native_backend_active_count(&native_backend) != 1u ||
+            native_backend.slots[0].pid == 0u)
+            return 23;
+
+        if (pros_dml_session_group_stop(&native_group, fault_session) !=
+                PROS_DML_ECHILD_EXITED ||
+            pros_dml_session_group_get_state(&native_group, fault_session,
+                                             &fault_state) != PROS_DML_OK ||
+            fault_state != PROS_DML_GROUP_SESSION_FAILED ||
+            pros_dml_native_backend_active_count(&native_backend) != 1u ||
+            native_backend.last_syscall_error !=
+                PROSENJIT_PROCESS_EXIT_CPU_EXCEPTION(14u) ||
+            pros_dml_session_group_stop(&native_group, fault_session) !=
+                PROS_DML_OK ||
+            pros_dml_session_group_active_count(&native_group,
+                                                &active_sessions) !=
+                PROS_DML_OK || active_sessions != 0u ||
+            pros_dml_native_backend_active_count(&native_backend) != 0u ||
+            pros_dml_session_group_get_state(&native_group, fault_session,
+                                             &fault_state) != PROS_DML_OK ||
+            fault_state != PROS_DML_GROUP_SESSION_STOPPED)
+            return 24;
+
+        for (uint32_t i = 0u;
+             i < sizeof(expected_fault_events) /
+                    sizeof(expected_fault_events[0]); ++i) {
+            int event_rc = pros_dml_session_group_event_next(
+                &native_group, fault_session, &event);
+            if (event_rc != PROS_DML_OK)
+                return (int)(230u + i);
+            if (event.type != expected_fault_events[i])
+                return (int)(240u + i);
+            if (event.sequence != (uint64_t)i + 17u)
+                return (int)(250u + i);
+            if (!same_text(event.desktop_id, "smoke"))
+                return (int)(260u + i);
+        }
+        if (pros_dml_session_group_event_next(&native_group, fault_session,
+                                              &event) != PROS_DML_ENOENT)
+            return 270;
     }
     return 0;
 }

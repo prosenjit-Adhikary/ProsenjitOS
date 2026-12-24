@@ -287,6 +287,7 @@ void debug_tss_descriptor(void) {
     serial_write("\n");
 }
 extern void user_mode_exit_trampoline(void);
+extern void user_process_fault_exit_trampoline(void);
 extern void user_mode_exit_idle_safe(void);
 extern char __user_text_start[];
 extern char __user_text_end[];
@@ -415,6 +416,35 @@ void exception_dispatch(uint64_t *frame) {
         frame[2] = (uint64_t)(uintptr_t)user_mode_exit_trampoline;
         frame[3] = 0x08;
         /* exception_dispatch's frame is: vector,error,RIP,CS,RFLAGS,RSP,SS */
+        frame[5] = (uint64_t)(uintptr_t)(frame + 7);
+        frame[6] = 0x10;
+        exception_dispatch_active = 0u;
+        return;
+    }
+    if ((frame[3] & 3u) == 3u) {
+        struct pros_process *faulted_process = process_current();
+        struct pros_thread *faulted_thread = thread_current();
+        int32_t exit_code = PROSENJIT_PROCESS_EXIT_CPU_EXCEPTION(vector);
+        /*
+         * A CPL3 exception belongs to the current process. Reuse the ordinary
+         * process teardown transaction so waiters, capabilities, handles and
+         * address-space ownership are retired through the same validated path.
+         * If identity or teardown validation fails, fail closed rather than
+         * returning to the faulting instruction or leaving a half-dead process.
+         */
+        if (!faulted_process || !faulted_thread ||
+            faulted_thread->process != faulted_process ||
+            process_exit(faulted_process, exit_code) != 0) {
+            serial_write("ProsenjitOS: ERROR CPL3 exception process termination failed\\n");
+            vga_write("ProsenjitOS: CPL3 exception teardown failed", 0x4F);
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        serial_write("ProsenjitOS: CPL3 process terminated after CPU exception vector ");
+        serial_hex64(vector);
+        serial_write("\\n");
+        frame[2] = (uint64_t)(uintptr_t)user_process_fault_exit_trampoline;
+        frame[3] = 0x08;
+        /* Return through a known kernel stack after process_exit switched CR3. */
         frame[5] = (uint64_t)(uintptr_t)(frame + 7);
         frame[6] = 0x10;
         exception_dispatch_active = 0u;
