@@ -34,6 +34,8 @@ struct pros_process {
     uint8_t fs_identity_valid;
     uint8_t fs_identity_reserved[3];
     _Atomic uint32_t state;
+    /* Registry-serialized admission gate for exclusive zombie reaping. */
+    _Atomic uint32_t reaping;
     int32_t exit_code;
     uint64_t capability_policy;
     uint64_t syscall_policy;
