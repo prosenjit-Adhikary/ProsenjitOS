@@ -27,3 +27,26 @@ Source: GitHub metadata and exact-head workflow runs. This is a snapshot, not a 
 - No PR is declared merge-ready by this snapshot. Exact-head CI alone is insufficient; integrated runtime acceptance and review remain required.
 
 No local build or QEMU execution is claimed here. Workflow conclusions are GitHub-reported results, not independent runtime verification. No PR was merged.
+
+## Source-level ownership and dependency map (follow-up audit)
+
+### APIC vector / IDT integration
+
+- PR #794's `kernel/include/apic_irq.h` already declares timer `0x40`, keyboard `0x41`, error `0x4F`, dynamic range `0x42..0x7E` excluding `0x4F`, and spurious `0xFF`. Its `apic_irq.c` is a pure vector decoder; its `idt.asm` still contains the PIC timer/keyboard and exception paths, not the full APIC dispatcher.
+- The #790/#789 integration line has a competing older namespace in `kernel/include/apic.h`: external vectors `0x40..0xDF`, LAPIC error `0xFE`, spurious `0xFF`. Its `kernel/idt.asm` generates generic stubs for `0x40..0xDF`, with dedicated `isr254`/`isr255`; `kernel/kernel.c` installs those gates, special-cases error/spurious in `apic_interrupt_dispatch()`, and sends EOI. `kernel/apic_hw.c` validates/programs the old error vector.
+- PR #851 (based on #848, not #790) extracts the canonical vector constants into `kernel/include/apic_vectors.h`, narrows the external window to `0x40..0x7E`, reserves keyboard `0x41` and error `0x4F`, and only admits dynamically allocatable device vectors `0x42..0x7E` except `0x4F`. Its `apic_hw.c` deliberately leaves SVR software-enable clear until APIC IDT handlers exist; its `idt.asm` is not the #790 APIC-dispatch version.
+- Required reconciliation is a single selective integration across the shared header, allocator/route-builder predicates, `apic_hw.c` error-vector validation, `kernel.c` IDT gate installation and dispatch/EOI accounting, and `idt.asm` stub table. Do not just copy the new header. The fixed vectors need their dedicated entry semantics and the dynamic stub range must match exactly the allocatable namespace. Preserve #851's fail-closed delivery gate until the handlers, dispatch, EOI and source-quiescence lifecycle are proven together.
+
+### PCI BAR / IDE dependency
+
+- Compared #828's exact `pci_get_bar()` body with #814's current tree: the implementations are identical. Every non-empty line of #828's BAR transaction selftest is present in #814's longer selftest, which includes additional read-only BAR-assignment coverage. The stronger #828 rollback/fault-injection work is therefore already represented in #814's evolved PCI source; do not merge #827 or #828 independently over it.
+- #814 adds `pci_read_bar_assignment()`, which performs read-only configuration reads and validates the programmed address/type, but intentionally supplies no extent/size or resource provenance. It cannot authorize MMIO mapping by itself.
+- #814's generic ATA PCI discovery is fail-closed and returns `PROS_ATA_ENOTSUP` without PCI configuration writes, BAR sizing, or ATA port probes. PRs #822/#823 are older IDE API branches; their evolved resource-decoding work is already represented in the #814 line and should not be overlaid as whole files.
+- The remaining xHCI path still uses one destructive `pci_get_bar()` transaction before controller-specific ownership/halt/reset. Clearing PCI bus mastering alone does not prove the controller is halted or quiescent. Issue #825 remains an integration blocker; a read-only base/type snapshot without an extent is not a safe mapping source.
+
+### Process-lifetime current validation boundary
+
+- #849 exact-head CI passed on its own head, but describes a BSP-owned process registry and does not establish concurrent multi-CPU lifetime safety.
+- The retained-lookup follow-up found and fixed a regression in its own QEMU selftest: duplicate `process_create()` reinitialized an already-registered output object before PID registration rejected the duplicate, replacing its address-space root. A lock-protected preflight now rejects a live duplicate PID or an output pointer still linked in the registry; the authoritative duplicate check remains in `process_register_impl()` under the registry lock.
+- Exact-head validation of the corrected iteration is pending in PR #857. Earlier PR #853/#855/#856 results are not passing evidence for the corrected head.
+
