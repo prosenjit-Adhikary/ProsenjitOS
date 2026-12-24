@@ -449,6 +449,27 @@ static void acpi_discover_boot_topology(
         serial_write("\n");
         return;
     }
+    if (boot_acpi_memory_map.firmware_table_tail_valid == 1u) {
+        uint64_t kernel_start = (uint64_t)(uintptr_t)__kernel_start;
+        uint64_t kernel_end = (uint64_t)(uintptr_t)__kernel_end;
+        uint64_t tail_start = boot_acpi_memory_map.firmware_table_tail.base;
+        uint64_t tail_length =
+            boot_acpi_memory_map.firmware_table_tail.length;
+        if (kernel_end <= kernel_start ||
+            tail_length > UINT64_MAX - tail_start ||
+            (tail_start < kernel_end && kernel_start < tail_start + tail_length)) {
+            boot_acpi_memory_map.firmware_table_tail_valid = 0u;
+            boot_acpi_memory_map.firmware_table_tail.base = 0u;
+            boot_acpi_memory_map.firmware_table_tail.length = 0u;
+            serial_write("ProsenjitOS: ACPI firmware-tail candidate overlaps kernel image; denied\n");
+        } else {
+            serial_write("ProsenjitOS: bounded SeaBIOS firmware-tail candidate derived; base=");
+            serial_hex64(tail_start);
+            serial_write("; length=");
+            serial_hex64(tail_length);
+            serial_write("; excluded from PMM/direct-map\n");
+        }
+    }
     if (boot_acpi_rsdp_size == 0u) {
         serial_write("ProsenjitOS: ACPI topology discovery skipped: no boot RSDP\n");
         return;
