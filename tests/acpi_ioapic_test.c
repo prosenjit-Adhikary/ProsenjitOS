@@ -53,9 +53,9 @@ int main(void)
 
     {
         uint64_t entry = UINT64_MAX;
-        require(pros_acpi_ioapic_build_redirection(0x40u, 2u, 0u, 0u,
+        require(pros_acpi_ioapic_build_redirection(0x42u, 2u, 0u, 0u,
                     1u, &entry) == PROS_ACPI_IOAPIC_OK &&
-                entry == 0x0200000000010040ULL,
+                entry == 0x0200000000010042ULL,
                 "masked edge/high redirection encoding is incorrect");
         require(pros_acpi_ioapic_build_redirection(0x51u, 0xA5u, 1u, 1u,
                     0u, &entry) == PROS_ACPI_IOAPIC_OK &&
@@ -74,6 +74,12 @@ int main(void)
         require(pros_acpi_ioapic_build_redirection(0x80u, 0u, 0u, 0u,
                     1u, &entry) == PROS_ACPI_IOAPIC_EFORMAT && entry == 0u,
                 "CPL3 syscall vector accepted for an external interrupt");
+        require(pros_acpi_ioapic_build_redirection(0x40u, 0u, 0u, 0u,
+                    1u, &entry) == PROS_ACPI_IOAPIC_EFORMAT && entry == 0u,
+                "local APIC timer vector accepted for an IOAPIC route");
+        require(pros_acpi_ioapic_build_redirection(0x4Fu, 0u, 0u, 0u,
+                    1u, &entry) == PROS_ACPI_IOAPIC_EFORMAT && entry == 0u,
+                "local APIC error vector accepted for an IOAPIC route");
         require(pros_acpi_ioapic_build_redirection(255u, 0u, 0u, 0u,
                     1u, &entry) == PROS_ACPI_IOAPIC_EFORMAT,
                 "reserved vector 255 accepted");
