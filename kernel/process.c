@@ -58,7 +58,8 @@ int process_manager_init(void) {
 
 static struct pros_process * process_lookup_impl(uint64_t pid) {
     for (struct pros_process *p = process_list; p; p = p->next)
-        if (p->pid == pid && p->state != PROS_PROCESS_DEAD)
+        if (p->pid == pid && p->state != PROS_PROCESS_DEAD &&
+            p->reap_claimed == 0u)
             return p;
     return 0;
 }
@@ -236,6 +237,7 @@ int process_init(struct pros_process *process,
     process->fs_identity_reserved[1] = 0u;
     process->fs_identity_reserved[2] = 0u;
     process->state = PROS_PROCESS_NEW;
+    process->reap_claimed = 0u;
     process->exit_code = 0;
     __atomic_store_n(&process->quarantined, 0u, __ATOMIC_RELEASE);
     process->quarantine_previous_state = 0;
@@ -330,62 +332,92 @@ int process_exit(struct pros_process *process, int32_t exit_code) {
     pros_irq_restore(irq_flags);
     return 0;
 }
+static void process_reap_release_claim(struct pros_process *child) {
+    uint64_t irq_flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (child && child->state == PROS_PROCESS_ZOMBIE)
+        child->reap_claimed = 0u;
+    pros_ticket_lock_release(&process_registry_lock, irq_flags);
+}
+
 static int process_wait_impl(struct pros_process *parent, uint64_t pid, int32_t *exit_code) {
     if (!process_is_active(parent) || !exit_code || pid == 0) return -1;
 
     /*
-     * Keep the registry object alive for the complete wait/reap transaction.
-     * The registry owns one reference; this lookup owns the second. A third
-     * reference means another external owner still observes the child, so do
-     * not begin irreversible teardown.
+     * Claim the zombie while holding the same registry lock used by every
+     * lookup/retain operation. This makes the refcount admission check stable:
+     * no new retained lookup can pass process_lookup_impl() after the claim.
+     * Keep lock order process_registry -> thread registry, matching the
+     * existing process_unregister() teardown path.
      */
-    struct pros_process *child = process_lookup_retain(pid);
-    if (!child) return -1;
+    uint64_t registry_flags = pros_ticket_lock_acquire(&process_registry_lock);
+    struct pros_process *child = process_lookup_impl(pid);
+    if (!child) {
+        pros_ticket_lock_release(&process_registry_lock, registry_flags);
+        return -1;
+    }
     if (child->parent != parent) {
-        (void)object_release(&child->object);
+        pros_ticket_lock_release(&process_registry_lock, registry_flags);
         return -1;
     }
     if (child->state != PROS_PROCESS_ZOMBIE) {
-        (void)object_release(&child->object);
+        pros_ticket_lock_release(&process_registry_lock, registry_flags);
         return -2;
+    }
+    if (object_retain(&child->object) != 0) {
+        pros_ticket_lock_release(&process_registry_lock, registry_flags);
+        return -3;
     }
     if (__atomic_load_n(&child->object.refcount, __ATOMIC_ACQUIRE) != 2u ||
         !thread_process_reapable(child)) {
         (void)object_release(&child->object);
+        pros_ticket_lock_release(&process_registry_lock, registry_flags);
         return -3;
     }
+    child->reap_claimed = 1u;
     int32_t child_exit_code = child->exit_code;
+    pros_ticket_lock_release(&process_registry_lock, registry_flags);
 
     /*
-     * Perform the full thread reap before releasing process handles or its
-     * address space. thread_reap_process() repeats the read-only checks and
-     * additionally validates every owned kernel stack, stack-range arithmetic,
-     * active TSS RSP0, and the current RSP before it changes thread ownership.
-     * Running that operation first ensures a late stack/TSS preflight failure
-     * leaves the ZOMBIE process resources intact and the wait can be retried.
-     *
-     * If later resource teardown fails, the process remains ZOMBIE with its
-     * thread records already detached; a retry is safe because the reap is
-     * idempotent for a process with no remaining registered threads.
+     * The claim excludes new process_lookup()/process_lookup_retain() calls
+     * while expensive teardown runs without the registry lock. On a
+     * recoverable failure restore ZOMBIE and release the claim atomically
+     * under that lock so a later wait can retry.
      */
     if (thread_reap_process(child) != 0) {
+        process_reap_release_claim(child);
         (void)object_release(&child->object);
         return -4;
     }
     if (process_release_resources(child) != 0) {
+        process_reap_release_claim(child);
         (void)object_release(&child->object);
         return -5;
     }
 
+    registry_flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (child->state != PROS_PROCESS_ZOMBIE || child->reap_claimed != 1u) {
+        child->reap_claimed = 0u;
+        pros_ticket_lock_release(&process_registry_lock, registry_flags);
+        (void)object_release(&child->object);
+        return -5;
+    }
     child->state = PROS_PROCESS_DEAD;
+    pros_ticket_lock_release(&process_registry_lock, registry_flags);
+
     /* Drop the temporary wait reference; unregister consumes the registry ref. */
     if (object_release(&child->object) != 0) {
+        registry_flags = pros_ticket_lock_acquire(&process_registry_lock);
         child->state = PROS_PROCESS_ZOMBIE;
+        child->reap_claimed = 0u;
+        pros_ticket_lock_release(&process_registry_lock, registry_flags);
         return -5;
     }
     if (process_unregister(child) != 0) {
         /* Keep a fully reaped process visible if final unlinking fails. */
+        registry_flags = pros_ticket_lock_acquire(&process_registry_lock);
         child->state = PROS_PROCESS_ZOMBIE;
+        child->reap_claimed = 0u;
+        pros_ticket_lock_release(&process_registry_lock, registry_flags);
         return -5;
     }
     *exit_code = child_exit_code;
