@@ -101,8 +101,12 @@ for invariant in \
         exit 1
     }
 done
-grep -Fq 'xhci_bootstrap_capability_selftest() != PROS_USB_XHCI_OK' "$XHCI" || {
-    echo "xHCI bootstrap adversarial selftest is not included in pros_xhci_selftest()" >&2
+grep -Fq 'int bootstrap_rc = xhci_bootstrap_capability_selftest();' "$XHCI" || {
+    echo "xHCI bootstrap adversarial selftest is not invoked" >&2
+    exit 1
+}
+grep -Fq 'if (bootstrap_rc != PROS_USB_XHCI_OK)' "$XHCI" || {
+    echo "xHCI bootstrap selftest failure code is not propagated" >&2
     exit 1
 }
 
