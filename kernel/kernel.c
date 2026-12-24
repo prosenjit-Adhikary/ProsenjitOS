@@ -79,6 +79,16 @@ extern char ist3_stack_top[];
 
 static volatile uint16_t *const VGA = (uint16_t *)VGA_ADDRESS;
 
+static int kernel_process_lookup_matches(uint64_t pid,
+                                            const struct pros_process *expected)
+{
+    struct pros_process *process = process_lookup_retain(pid);
+    int matches = process == expected;
+    if (process && object_release(&process->object) != 0)
+        return 0;
+    return matches;
+}
+
 /* Read BIOS Data Area fields without forming a C pointer to low address zero. */
 static uint16_t kernel_read_bda_u16(uint16_t physical_address)
 {
@@ -3773,7 +3783,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     if (process_manager_init() != 0 ||
         process_init(&init_process, 1, PROS_SECURITY_LIMITED) != 0 ||
         process_register(&init_process) != 0 ||
-        process_lookup(1) != &init_process) {
+        !kernel_process_lookup_matches(1, &init_process)) {
         serial_write("ProsenjitOS: ERROR process manager initialization failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
@@ -3824,7 +3834,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     int32_t waited_exit = 0;
     if (process_wait(&init_process, child_process.pid, &waited_exit) != 0 ||
         waited_exit != 42 ||
-        process_lookup(child_process.pid) != 0) {
+        !kernel_process_lookup_matches(child_process.pid, 0)) {
         serial_write("ProsenjitOS: ERROR process wait/reap test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
@@ -3847,7 +3857,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     if (process_wait(&init_process, lifecycle_parent.pid, &waited_exit) != 0 ||
         waited_exit != 7 ||
         lifecycle_parent.address_space.root != 0 ||
-        process_lookup(lifecycle_parent.pid) != 0) {
+        !kernel_process_lookup_matches(lifecycle_parent.pid, 0)) {
         serial_write("ProsenjitOS: ERROR zombie process reap validation failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
