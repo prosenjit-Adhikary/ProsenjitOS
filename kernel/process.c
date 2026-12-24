@@ -82,6 +82,43 @@ struct pros_process *process_lookup_retain(uint64_t pid) {
 }
 
 /*
+ * Process-owned thread publication must pin the exact registered process
+ * before taking thread_registry_lock. Final unregister uses the same process
+ * registry lock and requires the registry's sole object reference, so it
+ * either wins first (and this admission is rejected) or observes this pin
+ * and cannot reclaim the process until thread publication has completed.
+ *
+ * Process/thread lifecycle is BSP-owned until AP-side process execution and
+ * cross-CPU exit serialization are implemented. Kernel-only AP threads use
+ * thread_init_kernel() and do not need a process reference.
+ */
+int process_thread_attach_retain(struct pros_process *process) {
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    if (!process || !cpu || cpu->is_bsp != 1u)
+        return -1;
+
+    uint64_t irq_flags = pros_ticket_lock_acquire(&process_registry_lock);
+    struct pros_process *it = process_list;
+    while (it && it != process)
+        it = it->next;
+
+    int rc = -1;
+    if (it == process && process_is_active(process) &&
+        !process->quarantined &&
+        !__atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) &&
+        object_retain(&process->object) == 0)
+        rc = 0;
+
+    pros_ticket_lock_release(&process_registry_lock, irq_flags);
+    return rc;
+}
+
+void process_thread_attach_release(struct pros_process *process) {
+    if (process)
+        (void)object_release(&process->object);
+}
+
+/*
  * Claim exclusive process reaping while the registry lock still serializes
  * every retained lookup. The registry and this wait operation must be the
  * only references at claim time. A lookup that wins first raises refcount
@@ -476,7 +513,19 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
 
 
 static int process_set_state_impl(struct pros_process *process, uint32_t state) {
-    if (!process_is_live(process) || state > PROS_PROCESS_DEAD) return -1;
+    if (!process_is_live(process) || state > PROS_PROCESS_DEAD ||
+        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE))
+        return -1;
+
+    int registered = 0;
+    for (struct pros_process *it = process_list; it; it = it->next) {
+        if (it == process) {
+            registered = 1;
+            break;
+        }
+    }
+    if (!registered)
+        return -1;
     if (process->state == PROS_PROCESS_DEAD &&
         state != PROS_PROCESS_DEAD) return -1;
     /* A quarantined process must remain scheduler-blocked until the security
@@ -487,9 +536,14 @@ static int process_set_state_impl(struct pros_process *process, uint32_t state) 
     return 0;
 }
 int process_set_state(struct pros_process *process, uint32_t state) {
-    uint64_t irq_flags = pros_irq_save_disable();
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    /* Process state transitions remain BSP-owned until AP lifecycle locking
+     * and remote execution references are implemented. */
+    if (!cpu || cpu->is_bsp != 1u)
+        return -1;
+    uint64_t irq_flags = pros_ticket_lock_acquire(&process_registry_lock);
     int rc = process_set_state_impl(process, state);
-    pros_irq_restore(irq_flags);
+    pros_ticket_lock_release(&process_registry_lock, irq_flags);
     return rc;
 }
 
