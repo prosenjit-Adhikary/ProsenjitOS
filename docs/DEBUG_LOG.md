@@ -1,3 +1,32 @@
+## 2026-12-23 — Local APIC / IOAPIC staged implementation design
+
+- Corrected the APIC design's dependency references: PR #831 is the canonical integrated ACPI discovery/parser foundation superseding closed PR #684; PR #687 is the incremental kernel-path MADT parse connection. This avoids treating the superseded standalone PR as the active foundation.
+- Added `docs/APIC-IOAPIC-IMPLEMENTATION-DESIGN.md` as a design-only gate, refreshed against synchronized PR #689 head `6a0541acda6a94baf3ffe8544c0f6804bff7ac3c`.
+- Design reuses the ACPI MADT parser, uncached MMIO mapping, IDT/PIT/PIC timer path, and read-only PCI MSI/MSI-X capability discovery; it prohibits duplicate implementations.
+- First APIC milestone is xAPIC discovery only; x2APIC, SMP, PIC/PIT migration, MSI/MSI-X enablement, and xHCI IRQ enablement are deferred.
+- Requires staged CPU capability checks, IA32_APIC_BASE validation, LAPIC/IOAPIC mapping, GSI range/ISO validation, masked route readback, vector ownership, APIC EOI, and rollback before any route is unmasked.
+- No APIC implementation or hardware interrupt success is claimed. Implementation remains blocked until the dependency chain is integrated and each stage passes its tests.
+
+## 2026-12-01 — Native BIOS CI gate for shared kernel entry-point changes
+
+- Audit of PR #687 showed that kernel/kernel.c changes selected kernel build, ISO QEMU boot, and timer/IRQ checks, but did not select native BIOS build/boot. The kernel entry point contains both Multiboot2 and native Boot Protocol dispatch, so this left the native loader's shared kernel entry path without an exact-head boot regression.
+- Added a narrow classifier rule: changes to kernel/kernel.c now select native BIOS build and QEMU boot in addition to the existing kernel/ISO/timer checks. Other kernel translation units retain their existing selection policy; this does not turn every kernel edit into a native boot run.
+- Added a dedicated changed-path mapping regression for kernel/kernel.c while preserving the generic kernel-runtime expectation that kernel/heap.c does not select native BIOS.
+- Changing the classifier intentionally selects the full validation matrix, including CI mapping tests and native BIOS QEMU boot. Completion is pending exact-head workflow results; no test pass is claimed by this log entry.
+- PR #687 itself remains unchanged; its prior native BIOS QEMU step was skipped. This follow-up closes the selection gap for future kernel entry-point changes.
+
+
+## 2026-12-01 — ACPI MADT boot integration and interrupt-delivery source audit
+
+- PR #687 (kernel: parse discovered ACPI MADT during boot) is Open/unmerged, stacked on canonical PR #831. Current synchronized exact head: dbf95d04ed397323a117cb4ea569195c732b9212.
+- PR #687 calls the existing bounded MADT parser after root-table discovery and stores the decoded CPU, IOAPIC, and interrupt-source-override topology in kernel-owned storage. It does not enable LAPIC/IOAPIC MMIO, allocate vectors, program routes, or unmask hardware IRQs.
+- Synchronized-head Build/Boot run 51357571294 and Security Architecture run 51357571242 both passed. The changed-path policy ran kernel build, ProsenjitFS block-init diagnostic, exFAT formatter and ISO QEMU; native BIOS QEMU and unrelated path-specific suites were skipped on this head. Earlier native BIOS QEMU evidence belongs to the previous head and is not exact-head evidence.
+- Audited existing interrupt foundations before proposing APIC work: IDT setup, the PIT timer ISR, typed scheduler frame handoff, PIC remap/IRQ0 mask policy, and master-PIC EOI already exist. Do not rebuild these.
+- Audited PCI source: pci_find_capability() already validates conventional capability-chain bounds/loops, and pci_get_interrupt_capabilities() already decodes read-only MSI/MSI-X metadata. It does not configure message address/data, MSI-X table/PBA, vector masks, or enable interrupt delivery. Do not duplicate capability parsing.
+- Confirmed remaining interrupt-delivery gap: no local-APIC enable/initialization, IOAPIC register access/GSI routing, APIC vector allocator/ownership, APIC EOI path, safe MSI/MSI-X programming, or xHCI IRQ notification/worker path.
+- Updated docs/USB-HOTPLUG-RUNTIME-GATES.md to distinguish existing read-only PCI capability discovery from missing interrupt programming and to record the exact dependency boundary. USB hotplug remains unimplemented; QEMU results do not prove physical USB interrupt/hotplug behavior.
+- No PR was merged. PR #642 remains pending as previously directed.
+
 ## 2026-11-14 — Unified OS architecture guide added to documentation handoff
 
 - Added `docs/UNIFIED-OS-ARCHITECTURE.md` as a visual guide to the approved target architecture, with a Mermaid diagram and separate Native, Linux/POSIX, Windows, native-service, microkernel, driver/device, platform, and hardware layers.
@@ -2198,3 +2227,33 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Native BIOS QEMU was skipped by the changed-path policy; this is not a native BIOS pass. QEMU boot confirms controller/keyboard initialization, not injected key delivery.
 - Scope remains a kernel-internal keyboard foundation. A userspace input event interface, USB HID keyboard/pointer, pointer events, keymap/layout translation, and end-to-end desktop input delivery are not implemented.
 
+## 2026-12-01 — Boot-captured CPU feature snapshot (PR #691)
+
+- Repository audit found that boot/entry.asm already captures CPUID.01H:EDX and passes it to kernel_main for MAXPHYADDR/PAE validation. No kernel CPU feature helper or IA32_APIC_BASE read path existed.
+- Reused that exact captured value; did not add another CPUID instruction or duplicate boot-time feature capture.
+- Added a freestanding pure decoder for MSR (EDX bit 5), PAE (bit 6), and APIC (bit 9), plus host tests for independent bits, combined bits, zero bits, and null output.
+- Kernel boot now logs the three capability flags. Lack of APIC support does not halt boot and does not alter PIC/PIT configuration.
+- This is CPU capability reporting only. No RDMSR/WRMSR, APIC MMIO, LAPIC/IOAPIC initialization, vector allocation, EOI, routing, or interrupt enablement was added.
+- Changed-path CI now selects native BIOS build/boot for the new shared CPU feature source/header; host test selection is separately covered.
+- The original unsynchronized branch had two CI-caught linker mistakes; both were corrected before its previous exact-head checks passed. This branch is now synchronized on the corrected #690 dependency head, so all checks must rerun on the new exact head.
+
+
+### PR #691 first CI correction
+
+- The first exact-head Build run passed the CPU feature decoder host test, all ACPI host tests, changed-path mapping, desktop/security-service checks, and timer/stack invariants.
+- Kernel link then exposed that cpu_features.o was compiled but missing from the final kernel link input list (undefined reference from kernel_main).
+- Added the object to the kernel link command. This is a real build integration fix; rerun exact-head Build, both QEMU boot paths, and Security before marking Stage A1 complete.
+
+
+### PR #691 second CI correction
+
+- The first linker correction was inserted into the boot_protocol.c compile invocation instead of the final ld command. CI correctly rejected the malformed invocation (unused linker input and missing object).
+- Corrected scripts/build.sh: compile boot_protocol.c independently, compile cpu_features.c independently, and include cpu_features.o exactly once in the final kernel ld input list.
+- Re-run exact-head Build and Security. Kernel/ISO/native BIOS tests remain unverified until the new run completes.
+
+
+### PR #691 dependency synchronization — 2026-12-23
+
+- Rebuilt this feature branch on corrected PR #690 head `aa9120d32ffec713619f7673e658c5a453163c90`, retaining the CPU feature implementation and CI coverage while preserving the #689 native-BIOS and ProsenjitFS diagnostic selection rules.
+- Refreshed the APIC design documentation against the synchronized #689 candidate; no privileged MSR access or APIC hardware operation is introduced by this feature slice.
+- Exact-head Build/Boot and Security Architecture must be rerun after this synchronization; earlier run IDs are historical evidence only.
