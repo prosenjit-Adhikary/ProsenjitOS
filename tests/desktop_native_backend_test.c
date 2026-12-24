@@ -381,7 +381,7 @@ int main(void)
     mock = (struct mock_syscalls){0};
     mock.spawn_result = 43u;
     mock.wait_eagain_count = 1000u;
-    mock.ack_eagain_count = 128u;
+    mock.ack_eagain_count = 32u;
     CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 0u,
                                        mock_verify_executable, &mock,
 
@@ -419,8 +419,8 @@ int main(void)
     /* Explicit force-stop is a fallback only after graceful ACK timeout. */
     mock = (struct mock_syscalls){0};
     mock.spawn_result = 44u;
-    /* Initial WAIT plus all 128 receive-poll WAITs remain EAGAIN. */
-    mock.wait_eagain_count = 129u;
+    /* Initial WAIT plus all 32 receive-poll WAITs remain EAGAIN. */
+    mock.wait_eagain_count = 33u;
     mock.ack_eagain_count = 128u;
     CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 1u,
                                        mock_verify_executable, &mock,
