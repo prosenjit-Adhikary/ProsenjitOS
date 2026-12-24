@@ -2257,3 +2257,52 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Rebuilt this feature branch on corrected PR #690 head `aa9120d32ffec713619f7673e658c5a453163c90`, retaining the CPU feature implementation and CI coverage while preserving the #689 native-BIOS and ProsenjitFS diagnostic selection rules.
 - Refreshed the APIC design documentation against the synchronized #689 candidate; no privileged MSR access or APIC hardware operation is introduced by this feature slice.
 - Exact-head Build/Boot and Security Architecture must be rerun after this synchronization; earlier run IDs are historical evidence only.
+
+## 2026-12-24 — ACPI Boot v1 module metadata bounds follow-up
+
+- AI maintainer review of PR #872 found that the kernel snapshot caller already bounds `modules_count` and checks the modules pointer, but `pros_acpi_memory_map_from_boot_v1()` did not enforce the same precondition itself before the reserved-tail helper iterated module entries.
+- Added the same `PROSENJIT_BOOT_V1_MAX_MODULES` and non-null modules-array checks at the public admission helper boundary. Invalid metadata now returns `PROS_ACPI_MEMORY_EINVAL` before changing the output map.
+- Added regression coverage for oversized module counts and nonzero module counts with a null module array; the tests also assert that the output remains untouched on these invalid-argument paths.
+- Scope is limited to defensive API validation and its host test; the valid Boot v1 path and reserved-tail admission policy are unchanged. Exact-head Build/Boot and Security Architecture workflows must pass on the updated PR #872 head.
+
+## 2026-12-24 — ACPI E820 response and reserved-memory admission hardening (PR #872)
+
+- Native Stage-2 E820 collection now accepts only exact 20-byte legacy records or exact 24-byte extended records. Every other ECX value, including 21, 22, and 23, fails closed. The source regression gate checks the exact branch sequence.
+- Removed the SeaBIOS malloc_high/type-2 reserved-tail inference. Adjacency, size, alignment, and cache attributes are not provenance. The ACPI reader admits only firmware-map usable, ACPI reclaim, or ACPI NVS ranges; generic reserved entries remain denied.
+- Added adversarial ACPI memory-map fixtures showing that contiguous, aligned, small and displaced reserved ranges cannot become readable ACPI memory.
+- Retained the low-level RO/NX/UC reserved-region mapping primitive and its paging self-test, but it has no ACPI caller and does not authorize any physical range. A future caller must independently prove safe-RAM provenance first.
+- Removed the tail-candidate data fields, derivation helper, ACPI reader exception, and associated kernel call path. Boot v1 snapshot lifetime and post-paging discovery ordering remain intact.
+- Exact-head Build/Boot and Security checks are being rerun after these changes; no pass is claimed until both workflows complete on the final PR head.
+
+### PR #872 — GRUB/SeaBIOS reserved RSDT fail-closed runtime correction (2026-12-24)
+
+- The first post-fix ISO QEMU run confirmed the new policy: GRUB copied and validated the RSDP, then the physical RSDT at `0x5FFE233B` was rejected because its page belongs to generic E820 reserved memory, not usable/ACPI reclaim/NVS. MADT discovery failed closed and the rest of the kernel continued through partition, VFS, ProsenjitFS, USB, PCI and scheduler self-tests.
+- The Build/Boot job then failed only because its old QEMU assertion still required the removed SeaBIOS-tail candidate/mapping and MADT parse. Updated the workflow to require the RSDP copy followed by explicit reserved-range denial, and to fail if the reserved MADT is unexpectedly discovered. The native BIOS path still requires the safe no-RSDP skip.
+- ACPI RSDP/root/MADT parser host tests remain required and are unchanged. The reserved-region RO/NX/UC mapping primitive remains self-tested but has no caller.
+- Rerun exact-head Build/Boot and Security after the workflow assertion update; the earlier run is evidence of the expected runtime denial but is not a passing workflow.
+
+## 2026-12-24 — E820 extended-attribute reserved-bit validation (PR #872)
+
+- The exact 24-byte E820 path now requires bit 0 set, bits 2:1 clear, and bits 31:4 zero. Bit 3 remains the defined AddressRangeErrorLog attribute and is not masked as reserved.
+- The native Stage-2 source regression gate requires the high-reserved-bit mask check `test eax, 0xFFFFFFF0` in addition to the existing bit-0 and bits-2:1 checks.
+- Exact 20-byte legacy responses still synthesize the deterministic extension default; 21–23 and all other malformed response sizes reject before the record is retained.
+- The ACPI 6.6 E820 extended-attribute definition is authoritative for this mask; no RAM safety inference is made from the attribute or cache flags.
+
+## 2026-12-24 — E820 AddressRangeErrorLog memory reservation (PR #872)
+
+- ACPI 6.6 defines bit 3 of the 24-byte E820 extended-attribute dword as AddressRangeErrorLog. The collector accepts this defined bit while still rejecting bits 31:4, requiring bit 0 set and bits 2:1 clear.
+- The native Stage-2 map builder keeps any AddressRangeErrorLog range reserved (type 2), even if its source E820 type is 1; it cannot be published as PMM-usable RAM. The source regression gate verifies this reservation occurs before type-1 usable classification.
+- Final exact source head `db6ce5e0b81b676aadeb66a1b279df8afea08d8e`: Build/Boot run `51596961319` and Security Architecture run `51596961323` both completed **success**.
+- Build/Boot passed the E820 source gate, ACPI handoff ordering, ACPI root/MADT host tests, ISO QEMU reserved-RSDT fail-closed assertion, Native BIOS QEMU safe no-RSDP path, ProsenjitFS format/mount/allocation/journal/recovery, ATA PIO real-disk path, and ATA PIO -> MBR -> ProsenjitFS persistent mount.
+- On the SeaBIOS ISO fixture, RSDP is copied and validated, but its RSDT physical range `0x5FFE233B` is generic E820 reserved. The kernel rejects it and continues boot; live MADT discovery is intentionally not claimed for this fixture. Host parser tests pass.
+- The only observed assembler warning is the pre-existing `implicit DEFAULT ABS is deprecated` warning at `boot/entry.asm:154`; no new warning is attributed to these changes.
+- The RO/NX/UC reserved-region mapping primitive remains self-tested but has no ACPI reader caller and does not authorize any range. No physical firmware qualification is claimed.
+
+## 2026-12-24 — PR #872 final E820/ACPI exact-head verification
+
+- Code head `db6ce5e0b81b676aadeb66a1b279df8afea08d8e`: Build/Boot run `51596961319` (attempt 2) **PASS**; Security Architecture run `51596961323` **PASS**.
+- Build/Boot passed the native E820 exact-size/attribute source gate, ACPI handoff snapshot/order gate, ACPI adversarial memory-map tests, kernel build, ISO QEMU, and Native BIOS QEMU.
+- QEMU logged `ACPI table range is outside usable/ACPI RAM` for the generic type-2 firmware fixture and rejected the RSDT/MADT read. This is the expected fail-closed behavior after removing the SeaBIOS reserved-tail heuristic; no generic reserved range was promoted to safe RAM.
+- Native QEMU reached the normal kernel runtime markers. ProsenjitFS format/mount/allocation/journal/recovery and ATA PIO → MBR → ProsenjitFS persistent-mount tests passed.
+- An earlier attempt of the same Build/Boot run was cancelled during the ISO QEMU timeout; the completed attempt 2 passed both ISO and Native BIOS QEMU. No test was removed or weakened.
+- The two inline review findings (exact E820 response length and unproven type-2 reserved-memory admission) were resolved only after these exact-head checks passed. No independent GitHub approval is implied.

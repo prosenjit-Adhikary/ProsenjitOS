@@ -38,7 +38,7 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   esac
 
   case "$path" in
-    tests/acpi_madt_test.c|tests/acpi_root_test.c|tests/acpi_boot_test.c)
+    tests/acpi_madt_test.c|tests/acpi_root_test.c|tests/acpi_boot_test.c|tests/acpi_memory_test.c|tests/grub_boot_adapter_test.c)
       kernel_build=true
       iso_build=true
       iso_boot=true
@@ -185,6 +185,14 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
     kernel/idt.asm|kernel/context_switch.asm|kernel/syscall.c|kernel/thread.c|kernel/ipc.c|kernel/kernel.c|kernel/paging.c|kernel/timer.c|kernel/include/thread.h|kernel/include/ipc.h|kernel/include/timer.h|boot/entry.asm|scripts/test_timer_irq_assembly.sh|scripts/test_kernel_stack_guard.sh)
       timer_tests=true
+      ;;
+    scripts/test_native_stage2_memory_map.sh)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      fs_diag=true
       ;;
     scripts/test_qemu_boot_timeout.sh)
       qemu_policy_tests=true
