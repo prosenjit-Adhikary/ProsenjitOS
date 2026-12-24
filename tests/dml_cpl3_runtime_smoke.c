@@ -131,8 +131,20 @@ static int smoke_send_malformed_then_valid_ack(
      * The parent must detect/reap this independent child exit, report failure,
      * retain the slot for one explicit cleanup retry, then release ownership.
      */
-    if (stop.nonce == 1u)
+    if (stop.nonce == 1u) {
+        /* Publish a malformed response, never a valid ACK, then crash. */
+        ack.magic = PROS_DML_SESSION_CONTROL_MAGIC ^ 1u;
+        ack.version = PROS_DML_SESSION_CONTROL_VERSION;
+        ack.command = PROS_DML_SESSION_CONTROL_ACK;
+        ack.nonce = stop.nonce;
+        result = smoke_counting_invoke(
+            PROS_DML_SYS_IPC_SEND, control_send_handle,
+            (uint64_t)(uintptr_t)&ack, (uint64_t)sizeof(ack), 0u,
+            &rdx_out, 0);
+        if (result != PROSENJIT_SYSCALL_OK)
+            return -5;
         return 38;
+    }
 
     ack.magic = PROS_DML_SESSION_CONTROL_MAGIC ^ 1u;
     ack.version = PROS_DML_SESSION_CONTROL_VERSION;
@@ -304,7 +316,17 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
         uint32_t active_sessions = 0u;
         enum pros_dml_group_session_state first_state;
         enum pros_dml_group_session_state second_state;
-        const uint32_t expected_events[] = {
+        const uint32_t expected_crash_events[] = {
+            PROS_DML_EVENT_SESSION_STARTING,
+            PROS_DML_EVENT_SESSION_STARTED,
+            PROS_DML_EVENT_SESSION_STOPPING,
+            PROS_DML_EVENT_SESSION_STOP_FAILED,
+            PROS_DML_EVENT_SESSION_STOPPING,
+            PROS_DML_EVENT_SESSION_STOP_FAILED,
+            PROS_DML_EVENT_SESSION_STOPPING,
+            PROS_DML_EVENT_SESSION_STOPPED
+        };
+        const uint32_t expected_retry_events[] = {
             PROS_DML_EVENT_SESSION_STARTING,
             PROS_DML_EVENT_SESSION_STARTED,
             PROS_DML_EVENT_SESSION_STOPPING,
@@ -332,6 +354,12 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
             return 10;
 
         if (pros_dml_session_group_stop(&native_group, first_session) !=
+                PROS_DML_EBACKEND ||
+            pros_dml_session_group_get_state(&native_group, first_session,
+                                             &first_state) != PROS_DML_OK ||
+            first_state != PROS_DML_GROUP_SESSION_FAILED ||
+            pros_dml_native_backend_active_count(&native_backend) != 2u ||
+            pros_dml_session_group_stop(&native_group, first_session) !=
                 PROS_DML_ECHILD_EXITED ||
             pros_dml_session_group_get_state(&native_group, first_session,
                                              &first_state) != PROS_DML_OK ||
@@ -369,18 +397,23 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
             return 12;
 
         for (uint32_t i = 0u;
-             i < sizeof(expected_events) / sizeof(expected_events[0]); ++i) {
+             i < sizeof(expected_crash_events) /
+                    sizeof(expected_crash_events[0]); ++i) {
             if (pros_dml_session_group_event_next(&native_group,
                                                   first_session, &event) !=
                     PROS_DML_OK ||
-                event.type != expected_events[i] ||
+                event.type != expected_crash_events[i] ||
                 event.sequence != (uint64_t)i + 1u ||
                 !same_text(event.desktop_id, "smoke"))
                 return 13;
+        }
+        for (uint32_t i = 0u;
+             i < sizeof(expected_retry_events) /
+                    sizeof(expected_retry_events[0]); ++i) {
             if (pros_dml_session_group_event_next(&native_group,
                                                   second_session, &event) !=
                     PROS_DML_OK ||
-                event.type != expected_events[i] ||
+                event.type != expected_retry_events[i] ||
                 event.sequence != (uint64_t)i + 1u ||
                 !same_text(event.desktop_id, "smoke"))
                 return 14;
