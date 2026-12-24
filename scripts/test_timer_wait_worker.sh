@@ -68,8 +68,8 @@ for fn in event_cancel_waiter event_timeout_waiter event_wake_waiters event_set;
         exit 1
     }
     awk '
-        /object_finalize_dispatch\\(/ { dispatch = NR }
-        /event_unlock\\(event, flags\\);/ && !unlock { unlock = NR }
+        index($0, "object_finalize_dispatch(") { dispatch = NR }
+        index($0, "event_unlock(event, flags);") && !unlock { unlock = NR }
         END { if (!unlock || !dispatch || unlock >= dispatch) exit 1 }
     ' <<<"$body" || {
         echo "$fn dispatches an EVENT finalizer before dropping event lock" >&2
