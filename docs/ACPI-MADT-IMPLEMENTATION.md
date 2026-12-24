@@ -1,6 +1,6 @@
 # ACPI MADT Discovery Foundation
 
-**Status:** bounded MADT table decoder implemented and host-test wired; firmware discovery and APIC activation are not implemented by this change.
+**Status:** the bounded MADT decoder, Multiboot2 RSDP capture, and bounded RSDT/XSDT-to-MADT discovery are implemented and tested. Native BIOS RSDP discovery, publishing parsed MADT entries as live CPU/APIC topology, and APIC activation remain out of scope.
 
 ## Scope delivered
 
@@ -96,9 +96,11 @@ memory for an RSDP, populate these fields, or reserve a copied RSDP range in
 its E820-derived handoff map. Therefore this native path is not yet a complete
 firmware RSDP handoff.
 
-After paging establishes the existing 0..1-GiB identity window, kernel startup
-calls `pros_acpi_find_madt()` through the bounded early physical reader. The
-reader rejects physical ranges outside that window. A successful discovery
+The bootstrap page tables already provide the existing 0..1-GiB identity
+window at this point. Kernel startup calls `pros_acpi_find_madt()` through the
+bounded early physical reader after boot-memory initialization and before the
+later full `paging_init()` call. The reader rejects physical ranges outside
+that window. A successful discovery
 logs the RSDT/XSDT and MADT physical address/length. This is informational
 root-table/MADT discovery only.
 
