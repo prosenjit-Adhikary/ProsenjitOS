@@ -37,8 +37,10 @@ struct pros_apic_vector_registry {
 
 #define PROS_APIC_VECTOR_FIRST_EXTERNAL 0x40u
 #define PROS_APIC_VECTOR_LAST_EXTERNAL  0xDFu
+#define PROS_APIC_VECTOR_TIMER          0x40u
+#define PROS_APIC_VECTOR_KEYBOARD       0x41u
 #define PROS_APIC_VECTOR_SYSCALL        0x80u
-#define PROS_APIC_VECTOR_ERROR          0xFEu
+#define PROS_APIC_VECTOR_ERROR          0x4Fu
 #define PROS_APIC_VECTOR_SPURIOUS       0xFFu
 #define PROS_APIC_VECTOR_OWNER_RESERVED 0xFFu
 #define PROS_APIC_IOAPIC_MAX_REDIRECTIONS 120u
@@ -74,7 +76,8 @@ int pros_apic_gsi_to_ioapic_pin(const struct pros_acpi_madt_ioapic *ioapic,
                                 uint32_t redirection_count, uint32_t gsi,
                                 uint32_t *pin_out);
 
-/* Vector allocator contract: exceptions/PIC/system vectors are reserved.
+/* Vector allocator contract: exceptions/PIC/system vectors and the fixed
+ * LAPIC timer, keyboard, and error vectors are reserved from dynamic owners.
  * A route cannot become active until its owner has installed an IDT handler. */
 void pros_apic_vector_registry_init(struct pros_apic_vector_registry *registry);
 int pros_apic_vector_allocate(struct pros_apic_vector_registry *registry,
