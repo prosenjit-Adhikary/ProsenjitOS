@@ -601,6 +601,22 @@ int main(void)
               mock.close_count == 2u, 8);
     }
 
+    /* An independently exited child is surfaced as failure, not a
+     * successful graceful STOP. Its endpoint ownership is retryable. */
+    mock = (struct mock_syscalls){0};
+    mock.spawn_result = 448u;
+    mock.wait_exit_code = 19;
+    CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 0u,
+                                       mock_verify_executable, &mock,
+                                       mock_invoke, &mock) == PROS_DML_OK, 56);
+    handle = 0u;
+    CHECK(ops.start(&xfce, &handle, &backend) == PROS_DML_OK, 56);
+    CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_ECHILD_EXITED, 56);
+    CHECK(pros_dml_native_backend_active_count(&backend) == 1u &&
+          backend.slots[0].pid == 0u && mock.close_count == 2u, 56);
+    CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_OK, 56);
+    CHECK(pros_dml_native_backend_active_count(&backend) == 0u, 56);
+
     /* Runtime handles remain bound to their desktop ID. */
     mock = (struct mock_syscalls){0};
     mock.spawn_result = 47u;
@@ -721,6 +737,28 @@ int main(void)
     CHECK(pros_dml_runtime_stop(&runtime) == PROS_DML_OK, 12);
     CHECK(pros_dml_runtime_active(&runtime, &active) == PROS_DML_ENOENT, 12);
     CHECK(pros_dml_native_backend_active_count(&backend) == 0u, 12);
+
+    /* Runtime preserves FAILED state after an unacknowledged child exit,
+     * then permits a bounded cleanup retry that releases the backend slot. */
+    mock = (struct mock_syscalls){0};
+    mock.spawn_result = 449u;
+    mock.wait_exit_code = 23;
+    CHECK(pros_dml_init(&manager, PROS_DML_FEATURE_SESSION_CONTROL_V1) == PROS_DML_OK, 57);
+    CHECK(pros_dml_register(&manager, &xfce) == PROS_DML_OK, 57);
+    CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 0u,
+                                       mock_verify_executable, &mock,
+                                       mock_invoke, &mock) == PROS_DML_OK, 57);
+    CHECK(pros_dml_runtime_init(&runtime, &manager, &ops, &backend) == PROS_DML_OK, 57);
+    CHECK(pros_dml_runtime_start(&runtime, "xfce") == PROS_DML_OK, 57);
+    CHECK(pros_dml_runtime_stop(&runtime) == PROS_DML_ECHILD_EXITED, 57);
+    enum pros_dml_session_state failed_state = PROS_DML_SESSION_STOPPED;
+    CHECK(pros_dml_get_state(&manager, "xfce", &failed_state) == PROS_DML_OK &&
+          failed_state == PROS_DML_SESSION_FAILED &&
+          pros_dml_native_backend_active_count(&backend) == 1u, 57);
+    CHECK(pros_dml_runtime_stop(&runtime) == PROS_DML_OK, 57);
+    CHECK(pros_dml_get_state(&manager, "xfce", &failed_state) == PROS_DML_OK &&
+          failed_state == PROS_DML_SESSION_STOPPED &&
+          pros_dml_native_backend_active_count(&backend) == 0u, 57);
 
     (void)puts("desktop native process backend tests passed");
     return 0;
