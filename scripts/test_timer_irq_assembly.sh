@@ -474,6 +474,18 @@ grep -Fq 'global isr_apic_error' "$ASM" || {
     echo "LAPIC error-vector ISR is missing" >&2
     exit 1
 }
+grep -Fq 'global isr_apic_keyboard' "$ASM" || {
+    echo "fixed APIC keyboard-vector ISR is missing" >&2
+    exit 1
+}
+grep -Fq 'push qword 0x41' "$ASM" || {
+    echo "APIC keyboard ISR must report canonical vector 0x41" >&2
+    exit 1
+}
+grep -Fq 'dq isr_apic_keyboard' "$ASM" || {
+    echo "APIC vector table must use the fixed keyboard-vector stub" >&2
+    exit 1
+}
 grep -Fq 'global isr255' "$ASM" || {
     echo "LAPIC spurious-vector ISR is missing" >&2
     exit 1
@@ -580,6 +592,10 @@ grep -Fq 'apic_vector_is_allocatable' "$ROOT/kernel/apic.c" || {
 }
 grep -Fq 'slot->route_active || slot->handler_registered' "$ROOT/kernel/apic.c" || {
     echo "handler-registered APIC vectors must not be recycled without hardware quiescence" >&2
+    exit 1
+}
+grep -Fq 'idt_set_gate(PROS_APIC_VECTOR_KEYBOARD, isr_apic_keyboard, 0)' "$ROOT/kernel/kernel.c" || {
+    echo "IDT must install the fixed keyboard-vector entry stub" >&2
     exit 1
 }
 grep -Fq 'idt_set_gate(PROS_APIC_VECTOR_ERROR, isr_apic_error, 0)' "$ROOT/kernel/kernel.c" || {
