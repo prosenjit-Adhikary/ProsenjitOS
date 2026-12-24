@@ -254,16 +254,22 @@ static int apic_vector_is_external(uint8_t vector)
            vector != PROS_APIC_VECTOR_SYSCALL;
 }
 
+static int apic_vector_is_allocatable(uint8_t vector)
+{
+    return apic_vector_is_external(vector) &&
+           vector != PROS_APIC_VECTOR_TIMER &&
+           vector != PROS_APIC_VECTOR_KEYBOARD &&
+           vector != PROS_APIC_VECTOR_ERROR;
+}
+
 void pros_apic_vector_registry_init(struct pros_apic_vector_registry *registry)
 {
     if (!registry)
         return;
     for (uint32_t i = 0u; i < 256u; ++i) {
         struct pros_apic_vector_slot *slot = &registry->slots[i];
-        slot->owner = (uint8_t)((i < PROS_APIC_VECTOR_FIRST_EXTERNAL ||
-                                i == PROS_APIC_VECTOR_SYSCALL ||
-                                i > PROS_APIC_VECTOR_LAST_EXTERNAL) ?
-                                PROS_APIC_VECTOR_OWNER_RESERVED : 0u);
+        slot->owner = apic_vector_is_allocatable((uint8_t)i) ? 0u :
+                      PROS_APIC_VECTOR_OWNER_RESERVED;
         slot->handler_registered = 0u;
         slot->route_active = 0u;
     }
@@ -279,7 +285,7 @@ int pros_apic_vector_allocate(struct pros_apic_vector_registry *registry,
     for (uint32_t vector = PROS_APIC_VECTOR_FIRST_EXTERNAL;
          vector <= PROS_APIC_VECTOR_LAST_EXTERNAL; ++vector) {
         struct pros_apic_vector_slot *slot = &registry->slots[vector];
-        if (apic_vector_is_external((uint8_t)vector) && slot->owner == 0u) {
+        if (apic_vector_is_allocatable((uint8_t)vector) && slot->owner == 0u) {
             slot->owner = owner;
             slot->handler_registered = 0u;
             slot->route_active = 0u;
@@ -339,12 +345,19 @@ int pros_apic_vector_deactivate(struct pros_apic_vector_registry *registry,
 int pros_apic_vector_release(struct pros_apic_vector_registry *registry,
                              uint8_t vector, uint8_t owner)
 {
-    if (!registry || !apic_vector_is_external(vector) || owner == 0u)
+    if (!registry || !apic_vector_is_external(vector) || owner == 0u ||
+        owner == PROS_APIC_VECTOR_OWNER_RESERVED)
         return PROS_APIC_EINVAL;
     struct pros_apic_vector_slot *slot = &registry->slots[vector];
     if (slot->owner != owner)
         return PROS_APIC_EINVAL;
-    if (slot->route_active)
+    /* Software deactivation is not proof that the hardware source is masked
+     * or that this vector has drained from LAPIC ISR/IRR on every CPU.
+     * Until a hardware-backed quiescence token/API exists, fail closed for
+     * every vector that has ever admitted a handler. This intentionally
+     * prevents vector reuse; leaking a slot is safer than misdispatching a
+     * late interrupt to a different owner. */
+    if (slot->route_active || slot->handler_registered)
         return PROS_APIC_EBUSY;
     slot->owner = 0u;
     slot->handler_registered = 0u;
@@ -360,10 +373,14 @@ int pros_apic_build_masked_redirection(uint8_t vector,
 {
     uint64_t entry;
 
-    if (!entry_out || active_low > 1u || level_triggered > 1u ||
-        vector < PROS_APIC_VECTOR_FIRST_EXTERNAL ||
-        vector > PROS_APIC_VECTOR_LAST_EXTERNAL ||
-        vector == PROS_APIC_VECTOR_SYSCALL)
+    /* Only dynamically allocatable device vectors may be routed through
+     * the IOAPIC. Fixed LAPIC timer/keyboard/error and system vectors are
+     * excluded by the same predicate used by the vector registry. */
+    if (!entry_out)
+        return PROS_APIC_EINVAL;
+    *entry_out = 0u;
+    if (active_low > 1u || level_triggered > 1u ||
+        !apic_vector_is_allocatable(vector))
         return PROS_APIC_EINVAL;
 
     entry = (uint64_t)vector | PROS_APIC_IOAPIC_REDIR_MASK |
