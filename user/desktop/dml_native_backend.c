@@ -699,6 +699,34 @@ static int native_stop(const struct pros_dml_manifest *manifest,
                 (uint64_t)(uintptr_t)&received, 0,
                 backend->invoke_context);
             if (result == PROS_DML_SYSCALL_EAGAIN) {
+                /*
+                 * A child may exit without publishing an ACK. Do not rely on
+                 * an IPC wake to discover that crash: process exit is a
+                 * separate completion signal. Poll WAIT inside the bounded
+                 * receive window so an exited child cannot leave the manager
+                 * yielding forever with a stale live PID.
+                 */
+                result = backend->invoke(PROS_DML_SYS_PROCESS_WAIT,
+                    slot->pid, (uint64_t)(uintptr_t)&exit_code,
+                    0u, 0u, 0, backend->invoke_context);
+                if (result == PROSENJIT_SYSCALL_OK) {
+                    uint32_t graceful_ack = slot->stop_acknowledged;
+                    slot->pid = 0u;
+                    int close_rc = native_close_control_handle(backend, slot);
+                    if (close_rc != PROS_DML_OK)
+                        return close_rc;
+                    if (graceful_ack == 0u && start_rollback == 0u) {
+                        backend->last_syscall_error = (int64_t)exit_code;
+                        slot->child_exit_pending = 1u;
+                        return PROS_DML_ECHILD_EXITED;
+                    }
+                    clear_slot(slot);
+                    return PROS_DML_OK;
+                }
+                if (result != PROS_DML_SYSCALL_EAGAIN) {
+                    backend->last_syscall_error = (int64_t)result;
+                    return PROS_DML_EBACKEND;
+                }
                 result = native_yield(backend);
                 if (result != PROSENJIT_SYSCALL_OK) {
                     backend->last_syscall_error = (int64_t)result;
