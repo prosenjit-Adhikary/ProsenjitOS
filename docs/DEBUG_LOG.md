@@ -1,3 +1,10 @@
+## 2026-12-24 — Debug-marker branch missing validated first-entry IF fix
+
+- PR #863 exact head `7cbb2565921a75f55bcbbc94274e04b85d61a619` had the old `and qword [rsp], ~0x200` in `enter_user_mode`, even though PR #861's validated source head `acb21a3e0d2b9566045ba772fa89f588d938292a` enables IF in the initial CPL3 IRET frame.
+- Its debugcon trace `ABCDEFGHI` proved the setup reached the pre-IRET boundary, while QEMU's timer interrupts remained CPL0 and no two-CPL3 progress marker appeared. The missing commit was the already-validated IF enable from the #859/#861 implementation line.
+- Restored `or qword [rsp], 0x200` at the final IRET boundary, leaving kernel setup under CLI, and added a source invariant requiring that instruction and rejecting the old IF-clear instruction.
+- Fix commits: `bcccd4d3b887c3b2c1e8ee91fb7c089bf77b2b6a` and `f870898d689d3a259cead9d8e70bce048f3c6957`. Exact-head CI is pending. Prior #863 QEMU failures remain failures for their original SHA.
+
 ## 2026-12-24 — Debugcon early-stage validation follow-up
 
 - The prior #863 ISO run created `build/qemu-debugcon.log`, but the Actions log showed no hex output lines from the file. Thus the A-I launch stages could not yet distinguish a missing debugcon byte path from a blocked initial data-page map.
