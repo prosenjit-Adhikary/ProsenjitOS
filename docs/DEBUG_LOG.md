@@ -1,3 +1,10 @@
+## 2026-12-24 — IPC corrupt-waiter regression ported to current reap-lifetime stack
+
+- Rebased only the test hunk from stale PR #809 onto the current #853/#849 process-lifetime dependency head `a78d3b6f5797b5ed75e8967a1086bbd60eae7103`; no whole-file overlay was used.
+- Retained the fail-closed corruption assertions for waiter count, waiter link, blocked-object ownership, wake reservation, channel/thread reference counts, recovery retry, and exactly-once process reap.
+- PR #809's prior head `01874834507df602a13e2b4ff43efc1f60bd7d33` had passing exact-head CI, but its base was 7 commits ahead and 18 commits behind the current #790 base at the last compare. Those old results do not validate this port.
+- New-head Build/Boot, Security Architecture, and the QEMU runtime marker are pending. No pass is claimed for this port.
+
 ## 2026-12-24 — Process reap lookup lifetime and state-lock follow-up
 
 - Based on the exact #849 head `6d169b9ee95de3cca465596f34a907fa3ecdec17`, removed the public borrowed `process_lookup()` API. The remaining lookup path returns an explicit retained process reference; syscall target lookup already used this retained form.
