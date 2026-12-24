@@ -496,106 +496,12 @@ user_test_entry:
     jne .user_halt
     mov r15, 7
 
-    ; Create a session-scoped IPC capability, then place it in the v2
-    ; spawn request. The kernel transfers a child-local READ|WRITE handle
-    ; before publishing the child's initial user frame.
-    mov rax, 20                 ; PROSENJIT_SYS_IPC_CREATE
-    int 0x80
-    test rax, rax
-    jz .user_halt
-    test rdx, rdx
-    jz .user_halt
-    cmp rdx, rax
-    je .user_halt
-    mov [r14 + 200], rax       ; parent->child send endpoint
-    mov [r14 + 208], rdx       ; child->parent receive endpoint
-    mov [r14 + 1024 + 552], rax
-    mov [r14 + 1024 + 560], rdx
-    mov r15, 9
-
-    ; Spawn a trusted VFS-backed child through PROCESS_SPAWN ABI v2.
-    lea rdi, [r14 + 1024]
-    mov rax, 17                 ; PROSENJIT_SYS_PROCESS_SPAWN
-    int 0x80
-    test rax, rax
-    jz .user_halt
-    test rdx, rdx               ; successful stage cleanup must be complete
-    jnz .user_halt
-    mov [r14 + 144], rax
-    mov r15, 10
-
-    ; Send a STOP message on this session's private control channel.
-    mov dword [r14 + 224], 0x444D4C43
-    mov word [r14 + 228], 1
-    mov word [r14 + 230], 1
-    mov qword [r14 + 232], 0x1234
-    mov rax, 5                  ; PROSENJIT_SYS_IPC_SEND
-    mov rdi, [r14 + 200]
-    lea rsi, [r14 + 224]
-    mov rdx, 16
-    int 0x80
-    test rax, rax
-    jnz .user_halt
-
-    ; Poll for ACK. Cooperative yield lets the child consume STOP, reply,
-    ; and exit; the scheduler then resumes this parent.
-.session_wait_ack:
-    mov rax, 21                 ; PROSENJIT_SYS_IPC_TRY_RECEIVE
-    mov rdi, [r14 + 208]
-    lea rsi, [r14 + 240]
-    mov rdx, 16
-    lea rcx, [r14 + 256]
-    int 0x80
-    cmp rax, 16
-    je .session_ack_received
-    mov rbx, 0xFFFFFFFFFFFFFFF5 ; PROSENJIT_SYSCALL_EAGAIN
-    cmp rax, rbx
-    jne .user_halt
-    mov rax, 22                 ; PROSENJIT_SYS_SCHED_YIELD
-    int 0x80
-    jmp .session_wait_ack
-
-.session_ack_received:
-    cmp dword [r14 + 240], 0x444D4C43
-    jne .user_halt
-    cmp word [r14 + 244], 1
-    jne .user_halt
-    cmp word [r14 + 246], 2
-    jne .user_halt
-    cmp qword [r14 + 248], 0x1234
-    jne .user_halt
-    cmp dword [r14 + 256], 16
-    jne .user_halt
-    mov r15, 11
-
-    ; Reap the cooperative child after its ACK and verify its exit status.
-.session_wait_exit:
-    mov rax, 16                 ; PROSENJIT_SYS_PROCESS_WAIT
-    mov rdi, [r14 + 144]
-    lea rsi, [r14 + 264]
-    int 0x80
-    test rax, rax
-    jz .session_child_reaped
-    mov rbx, 0xFFFFFFFFFFFFFFF5 ; PROSENJIT_SYSCALL_EAGAIN
-    cmp rax, rbx
-    jne .user_halt
-    mov rax, 22                 ; PROSENJIT_SYS_SCHED_YIELD
-    int 0x80
-    jmp .session_wait_exit
-
-.session_child_reaped:
-    cmp dword [r14 + 264], 38
-    jne .user_halt
-    mov rdi, [r14 + 200]
-    mov rax, 3                  ; PROSENJIT_SYS_HANDLE_CLOSE
-    int 0x80
-    test rax, rax
-    jnz .user_halt
-    mov rdi, [r14 + 208]
-    mov rax, 3                  ; PROSENJIT_SYS_HANDLE_CLOSE
-    int 0x80
-    test rax, rax
-    jnz .user_halt
+    ; The real PROCESS_SPAWN V2 control-channel path, concurrent sessions,
+    ; STOP/ACK validation, retry behavior and child reaping are exercised by
+    ; the embedded DML native-backend CPL3 smoke process. Avoid launching a
+    ; second independent session group from this bootstrap test: that duplicated
+    ; group competes with the DML acceptance fixture while CPL3 timer preemption
+    ; remains intentionally disabled.
     mov r15, 12
 
     ; Manual-reset EVENT: initially signaled poll succeeds, RESET makes a
