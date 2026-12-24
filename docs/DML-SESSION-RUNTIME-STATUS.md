@@ -521,3 +521,22 @@ This section supersedes the earlier unchecked deferred-release implementation it
 
 **Audit status:** exact-snapshot enforcement path exists; production authenticated trust provisioning is confirmed absent. Phase 3 remains IN PROGRESS / NOT COMPLETE.
 
+
+
+## 2026-12-24 — exact-head CI refresh and boot trust-anchor boundary
+
+- Exact PR #796 head: `fcc9035fd21e1402abf68820c5eee5a1c2ccd38d`.
+- Build/Boot run [51541294914](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51541294914) and Security Architecture run [51541294966](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51541294966) both completed successfully on this exact head.
+- The Build/Boot job executed the kernel build, ISO QEMU boot and native BIOS QEMU boot steps. Its logs contain three successful occurrences each of `DML nested process/handle/IPC resource baseline restored` and `DML CPL3 session runtime completed with exit status zero`; the CPL3 child wait/reap path returned zero and the resource-baseline assertion passed. The configured QEMU timeout occurs after the expected completion markers and the workflow boot steps completed successfully.
+- The previous resource-baseline gate is therefore closed for this exact head; it is no longer an outstanding Phase 3 gate. This does not close the separate negative-CPL3 fault-injection matrix.
+
+### Production trust-anchor audit conclusion
+
+- The current native boot path is BIOS stage-1/stage-2. The boot documentation explicitly identifies Secure Boot, signed-kernel verification, measured boot and rollback protection as future milestones. The UEFI loader is also planned, not implemented.
+- The versioned boot handoff and current BIOS/Multiboot2 boot adapters validate structure and memory ownership; they do not authenticate the loader, kernel, initramfs or package signer. A boot module descriptor is not a signature or provenance statement.
+- The security model likewise places secure/verified boot in a later milestone. No kernel-owned immutable root-key provisioning or authenticated trust database was found in the current boot path.
+- Consequently, production executable-trust grants cannot safely be enabled yet. A caller-supplied public key, mutable package metadata, a module type, or the DML userspace preflight callback must never be promoted to a trust anchor. Keep production grants unavailable and unknown executable digests fail-closed until a verified boot/install root and authenticated package-manifest pipeline exist.
+- Required prerequisite chain: (1) define a platform-root trust source and its threat model (firmware Secure Boot/UEFI key enrollment or an explicitly provisioned immutable OS root); (2) authenticate the loader/kernel and establish a kernel-visible verified-boot state; (3) define a signed package manifest binding signer identity, package ID/version, exact executable digest and policy/revocation epoch; (4) verify that manifest in kernel-owned code against the established root; (5) bind a scoped grant to the exact VFS snapshot/object and make revoke/update/recovery atomic; (6) add negative tests for unknown key, invalid signature, stale epoch, digest/object substitution, revoked signer and malformed manifest.
+- No fake key, development private key, caller-controlled root, or implicit “Secure Boot enabled” assumption is introduced by this audit.
+
+**Updated status at `fcc9035fd21e1402abf68820c5eee5a1c2ccd38d`: combined exact-head Build/Boot + Security Architecture PASS; real CPL3 DML parent/child STOP/ACK/wait/reap and global resource-baseline restoration PASS in the QEMU boot job. Production authenticated package trust and the remaining negative-CPL3, multi-session/SMP, supervision and dependency-stack gates remain IN PROGRESS. PR #796 remains Draft/Open and unmerged.**
