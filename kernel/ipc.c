@@ -14,6 +14,33 @@ struct pros_ipc_owned_channel_slot {
 static struct pros_ipc_owned_channel_slot
     ipc_owned_channel_slots[PROS_IPC_OWNED_CHANNEL_SLOTS];
 
+static volatile uint8_t ipc_owned_channel_slot_lock;
+
+static uint64_t ipc_owned_slot_lock(void)
+{
+    uint64_t irq_flags;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(irq_flags) :: "memory");
+    while (__atomic_test_and_set(&ipc_owned_channel_slot_lock, __ATOMIC_ACQUIRE))
+        __asm__ volatile ("pause");
+    return irq_flags;
+}
+
+static void ipc_owned_slot_unlock(uint64_t irq_flags)
+{
+    __atomic_clear(&ipc_owned_channel_slot_lock, __ATOMIC_RELEASE);
+    if (irq_flags & (1ULL << 9))
+        __asm__ volatile ("sti" ::: "memory");
+}
+
+static void ipc_owned_slot_release(struct pros_ipc_owned_channel_slot *slot)
+{
+    if (!slot)
+        return;
+    uint64_t irq_flags = ipc_owned_slot_lock();
+    slot->used = 0u;
+    ipc_owned_slot_unlock(irq_flags);
+}
+
 static void ipc_owned_channel_finalizer(struct pros_object *object,
                                         void *context)
 {
@@ -27,9 +54,6 @@ static void ipc_owned_channel_finalizer(struct pros_object *object,
      * references. The finalizer runs after the object and channel locks have
      * been released, so the static slot can now be reused safely.
      */
-    uint64_t irq_flags;
-    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(irq_flags) :: "memory");
-    slot->used = 0u;
     slot->channel.head = 0u;
     slot->channel.tail = 0u;
     slot->channel.count = 0u;
@@ -42,8 +66,7 @@ static void ipc_owned_channel_finalizer(struct pros_object *object,
         slot->channel.messages[i].length = 0u;
         slot->channel.waiters[i] = 0;
     }
-    if (irq_flags & (1ULL << 9))
-        __asm__ volatile ("sti" ::: "memory");
+    ipc_owned_slot_release(slot);
 }
 
 int ipc_channel_create_handle(struct pros_process *owner,
@@ -54,8 +77,9 @@ int ipc_channel_create_handle(struct pros_process *owner,
     if (!owner || !handle_out || process_current() != owner)
         return PROSENJIT_IPC_EINVAL;
 
-    uint64_t irq_flags;
-    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(irq_flags) :: "memory");
+    /* Reserve only the slot metadata under the SMP-safe slot lock. All object,
+     * handle-table and process operations run after releasing this lock. */
+    uint64_t irq_flags = ipc_owned_slot_lock();
     struct pros_ipc_owned_channel_slot *slot = 0;
     for (uint32_t i = 0u; i < PROS_IPC_OWNED_CHANNEL_SLOTS; ++i) {
         if (ipc_owned_channel_slots[i].used == 0u) {
@@ -64,11 +88,9 @@ int ipc_channel_create_handle(struct pros_process *owner,
             break;
         }
     }
-    if (!slot) {
-        if (irq_flags & (1ULL << 9))
-            __asm__ volatile ("sti" ::: "memory");
+    ipc_owned_slot_unlock(irq_flags);
+    if (!slot)
         return PROSENJIT_IPC_EBUSY;
-    }
 
     int rc = ipc_channel_init(&slot->channel);
     if (rc == PROSENJIT_IPC_OK)
@@ -81,30 +103,21 @@ int ipc_channel_create_handle(struct pros_process *owner,
             PROSENJIT_CAP_TRANSFER, &handle) != 0)
         handle = PROSENJIT_HANDLE_INVALID;
     if (handle == PROSENJIT_HANDLE_INVALID) {
-        if (slot->channel.object.type != PROS_OBJECT_NONE)
-            (void)object_release(&slot->channel.object);
-        /* A failed finalizer registration has no callback to release the slot. */
-        if (slot->channel.object.type == PROS_OBJECT_NONE && slot->used != 0u)
-            slot->used = 0u;
-        if (irq_flags & (1ULL << 9))
-            __asm__ volatile ("sti" ::: "memory");
+        if (slot->channel.object.type != PROS_OBJECT_NONE) {
+            if (object_release(&slot->channel.object) != 0)
+                return PROSENJIT_IPC_EBUSY;
+        } else {
+            ipc_owned_slot_release(slot);
+        }
         return PROSENJIT_IPC_EBUSY;
     }
 
-    /*
-     * Drop the factory's initial reference while retaining the process
-     * handle reference(s). object_release_owner intentionally requires a
-     * sole reference; this factory transfers ownership to a live handle.
-     */
+    /* Transfer the factory reference to the successfully published handle. */
     if (object_release(&slot->channel.object) != 0) {
         (void)process_close_handle(owner, handle);
-        if (irq_flags & (1ULL << 9))
-            __asm__ volatile ("sti" ::: "memory");
         return PROSENJIT_IPC_EBUSY;
     }
     *handle_out = handle;
-    if (irq_flags & (1ULL << 9))
-        __asm__ volatile ("sti" ::: "memory");
     return PROSENJIT_IPC_OK;
 }
 
@@ -481,8 +494,10 @@ int ipc_channel_receive_cancel(struct pros_ipc_channel *channel,
     channel->receive_reservation_token = 0u;
     /* Copy-out failure leaves the message queued; wake a waiter that may
      * have already consumed an earlier wake while the reservation was held. */
-    (void)ipc_channel_wake_one_locked(channel);
+    struct pros_object_finalize_event finalize = {0, 0, 0};
+    (void)ipc_channel_wake_one_locked(channel, &finalize);
     ipc_unlock(channel, irq_flags);
+    object_finalize_dispatch(&finalize);
     return PROSENJIT_IPC_OK;
 }
 
@@ -816,6 +831,31 @@ int ipc_channel_wake_one(struct pros_ipc_channel *channel) {
  * static because the channel is a refcounted object with an explicit owner.
  */
 int ipc_channel_selftest(void) {
+    /* A waiter-like final reference must dispatch its callback only after the
+     * channel lock is released; the callback deliberately re-enters it. */
+    struct pros_ipc_channel deferred_probe_channel = {0};
+    struct pros_object_finalize_event deferred_probe_event = {0, 0, 0};
+    if (ipc_channel_init(&deferred_probe_channel) != PROSENJIT_IPC_OK ||
+        object_set_finalizer(&deferred_probe_channel.object,
+                             ipc_channel_finalizer_probe,
+                             &deferred_probe_channel) != 0 ||
+        object_retain(&deferred_probe_channel.object) != 0 ||
+        object_release(&deferred_probe_channel.object) != 0)
+        return -30;
+    ipc_channel_finalizer_probe_result = 0;
+    uint64_t deferred_probe_irq = ipc_lock(&deferred_probe_channel);
+    if (object_release_deferred(&deferred_probe_channel.object,
+                                &deferred_probe_event) != 0 ||
+        deferred_probe_channel.object.type != PROS_OBJECT_NONE ||
+        ipc_channel_finalizer_probe_result != 0) {
+        ipc_unlock(&deferred_probe_channel, deferred_probe_irq);
+        return -31;
+    }
+    ipc_unlock(&deferred_probe_channel, deferred_probe_irq);
+    object_finalize_dispatch(&deferred_probe_event);
+    if (ipc_channel_finalizer_probe_result != 1)
+        return -32;
+
     static struct pros_ipc_channel channel;
     static struct pros_handle_table handles;
     static struct pros_thread fake_waiter;
