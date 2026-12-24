@@ -1,3 +1,10 @@
+## 2026-12-24 — Debugcon early-stage validation follow-up
+
+- The prior #863 ISO run created `build/qemu-debugcon.log`, but the Actions log showed no hex output lines from the file. Thus the A-I launch stages could not yet distinguish a missing debugcon byte path from a blocked initial data-page map.
+- Added an unconditional `K` byte immediately after `serial_init()`, then `0` immediately before mapping the first CPL3 data page and `1` only after that mapping succeeds. Existing A-I worker/CR3/queue stages and lower-case failure markers remain.
+- Workflow now prints file byte count and raw `od -tx1` bytes as well as xxd output. This will establish whether the debugcon device is connected and whether the first CPL3 data mapping returns.
+- No runtime acceptance condition was relaxed; ISO and Native BIOS still require the real two-CPL3 timer-preemption marker.
+
 ## 2026-12-24 — CPL3 preparation debugcon instrumentation
 
 - Removing the pre-IRET informational writes did not remove the COM1 transmit-ready stall. The latest QEMU serial output ends after ELF image/stack verification; the CPU remains in the same serial polling instruction, so serial messages cannot identify the failing setup branch.
