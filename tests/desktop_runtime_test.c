@@ -1,4 +1,5 @@
 #include "dml_runtime.h"
+#include "dml_session_group.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -808,6 +809,76 @@ int main(void)
               PROS_DML_OK, 27);
         CHECK(pros_dml_runtime_stop(&runtime) == PROS_DML_OK, 27);
     }
+    /*
+     * Two independent roots may run the same desktop concurrently. Each has
+     * a cloned manager/runtime and distinct control handle; stopping one must
+     * not mutate the other's state or backend ownership.
+     */
+    {
+        struct pros_dml_session_group group = {0};
+        struct mock_backend group_mock = {0};
+        uint64_t first_handle = 0u, second_handle = 0u, third_handle = 0u;
+        uint32_t active = 0u;
+        enum pros_dml_group_session_state first_state;
+        enum pros_dml_group_session_state second_state;
+        struct pros_dml_runtime_event event;
+
+        CHECK(pros_dml_session_group_init(&group, &manager, &ops,
+                                          &group_mock) == PROS_DML_OK, 29);
+        CHECK(pros_dml_session_group_start(&group, "session",
+                                           &first_handle) == PROS_DML_OK, 29);
+        CHECK(pros_dml_session_group_start(&group, "session",
+                                           &second_handle) == PROS_DML_OK, 29);
+        CHECK(first_handle != 0u && second_handle != 0u &&
+              first_handle != second_handle, 29);
+        CHECK(pros_dml_session_group_active_count(&group, &active) ==
+              PROS_DML_OK && active == 2u, 29);
+        CHECK(pros_dml_session_group_get_state(&group, first_handle,
+                                               &first_state) == PROS_DML_OK &&
+              first_state == PROS_DML_GROUP_SESSION_RUNNING, 29);
+        CHECK(pros_dml_session_group_get_state(&group, second_handle,
+                                               &second_state) == PROS_DML_OK &&
+              second_state == PROS_DML_GROUP_SESSION_RUNNING, 29);
+        CHECK(group.slots[0].manager.entries[
+                  group.slots[0].runtime.active_root].session_state ==
+                  PROS_DML_SESSION_RUNNING &&
+              group.slots[1].manager.entries[
+                  group.slots[1].runtime.active_root].session_state ==
+                  PROS_DML_SESSION_RUNNING &&
+              &group.slots[0].manager != &group.slots[1].manager, 29);
+
+        CHECK(pros_dml_session_group_stop(&group, first_handle) ==
+              PROS_DML_OK, 29);
+        CHECK(pros_dml_session_group_active_count(&group, &active) ==
+              PROS_DML_OK && active == 1u, 29);
+        CHECK(pros_dml_session_group_get_state(&group, first_handle,
+                                               &first_state) == PROS_DML_OK &&
+              first_state == PROS_DML_GROUP_SESSION_STOPPED, 29);
+        CHECK(pros_dml_session_group_get_state(&group, second_handle,
+                                               &second_state) == PROS_DML_OK &&
+              second_state == PROS_DML_GROUP_SESSION_RUNNING, 29);
+        CHECK(pros_dml_session_group_event_next(&group, first_handle,
+                                                &event) == PROS_DML_OK &&
+              event.type == PROS_DML_EVENT_SESSION_STARTING, 29);
+        CHECK(pros_dml_session_group_stop(&group, first_handle) ==
+              PROS_DML_ESTATE, 29);
+
+        CHECK(pros_dml_session_group_stop(&group, second_handle) ==
+              PROS_DML_OK, 29);
+        CHECK(pros_dml_session_group_active_count(&group, &active) ==
+              PROS_DML_OK && active == 0u, 29);
+        CHECK(pros_dml_session_group_start(&group, "session",
+                                           &third_handle) == PROS_DML_OK, 29);
+        CHECK(third_handle > second_handle, 29);
+        CHECK(pros_dml_session_group_stop(&group, third_handle) ==
+              PROS_DML_OK, 29);
+        CHECK(pros_dml_session_group_get_state(&group, first_handle,
+                                               &first_state) ==
+              PROS_DML_ESTALE, 29);
+        CHECK(pros_dml_session_group_active_count(&group, &active) ==
+              PROS_DML_OK && active == 0u, 29);
+    }
+
     CHECK(run_runtime_concurrency_regression() == 0, 28);
 
     (void)puts("desktop runtime tests passed");
