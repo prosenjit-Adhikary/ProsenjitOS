@@ -96,9 +96,9 @@ int main(void){
   memset(&m,0,sizeof(m));m.reserved=1;m.expected_map=0x20u;m.expected_unmap=0x20u;
   m.regs[1]=0x00170011u;m.regs[0x1Au]=0x55u;
   o.context=&m;o.read_register=read_reg;o.write_register=write_reg;o.lock=lock_reg;o.unlock=unlock_reg;
-  req(pros_acpi_ioapic_program_redirection(&route_madt,&route,&o,0x40u,2u,1u,0u,1u)==
+  req(pros_acpi_ioapic_program_redirection(&route_madt,&route,&o,0x42u,2u,1u,0u,1u)==
       PROS_ACPI_IOAPIC_OK,"masked-first IOAPIC route programming failed");
-  req(m.regs[0x1Au]==0x00012040u&&m.regs[0x1Bu]==0x02000000u,
+  req(m.regs[0x1Au]==0x00012042u&&m.regs[0x1Bu]==0x02000000u,
       "masked route low/high dwords incorrect");
   req(m.write_calls==3u&&m.write_index[0]==0x1Au&&
       m.write_index[1]==0x1Bu&&m.write_index[2]==0x1Au,
@@ -114,31 +114,31 @@ int main(void){
 
   memset(&m,0,sizeof(m));m.reserved=1;m.regs[1]=0x00170011u;
   m.fail_write=2;o.context=&m;
-  req(pros_acpi_ioapic_program_redirection(&route_madt,&route,&o,0x40u,2u,0u,0u,1u)==
+  req(pros_acpi_ioapic_program_redirection(&route_madt,&route,&o,0x42u,2u,0u,0u,1u)==
       PROS_ACPI_IOAPIC_EIO,"destination write failure not reported");
   req((m.regs[0x1Au]&PROS_ACPI_IOAPIC_REDIR_MASKED)!=0u&&
       m.unmap_calls==1u&&m.lock_calls==1u&&m.unlock_calls==1u,"failed route was not left masked/unmapped");
 
   memset(&m,0,sizeof(m));m.reserved=1;m.regs[1]=0x00170011u;
   o.context=&m;route.pin=24u;route.gsi=24u;
-  req(pros_acpi_ioapic_program_redirection(&route_madt,&route,&o,0x40u,2u,0u,0u,1u)==
+  req(pros_acpi_ioapic_program_redirection(&route_madt,&route,&o,0x42u,2u,0u,0u,1u)==
       PROS_ACPI_IOAPIC_EFORMAT,"out-of-range IOAPIC pin accepted");
   req(m.map_calls==1u&&m.unmap_calls==1u,"out-of-range route mapping lifetime");
   route.pin=5u;route.gsi=6u;
-  req(pros_acpi_ioapic_program_redirection(&route_madt,&route,&o,0x40u,2u,0u,0u,1u)==
+  req(pros_acpi_ioapic_program_redirection(&route_madt,&route,&o,0x42u,2u,0u,0u,1u)==
       PROS_ACPI_IOAPIC_EINVAL,"mismatched GSI/pin accepted");
   req(m.map_calls==1u,"invalid route mapped hardware");
 
   memset(&m,0,sizeof(m));m.reserved=1;m.regs[1]=0x01000011u;
   o.context=&m;route.gsi=5u;
-  req(pros_acpi_ioapic_program_redirection(&route_madt,&route,&o,0x40u,2u,0u,0u,1u)==
+  req(pros_acpi_ioapic_program_redirection(&route_madt,&route,&o,0x42u,2u,0u,0u,1u)==
       PROS_ACPI_IOAPIC_EFORMAT,"reserved IOAPIC version bits accepted");
   req(m.write_calls==0u&&m.unmap_calls==1u,
       "malformed IOAPIC version changed routing state");
 
   memset(&m,0,sizeof(m));m.reserved=1;m.regs[1]=0x00170000u;
   o.context=&m;
-  req(pros_acpi_ioapic_program_redirection(&route_madt,&route,&o,0x40u,2u,0u,0u,1u)==
+  req(pros_acpi_ioapic_program_redirection(&route_madt,&route,&o,0x42u,2u,0u,0u,1u)==
       PROS_ACPI_IOAPIC_EFORMAT,"zero IOAPIC version accepted");
   req(m.write_calls==0u&&m.unmap_calls==1u,
       "zero-version IOAPIC changed routing state");
@@ -152,7 +152,7 @@ int main(void){
   m.expected_unmap=PROS_ACPI_LAPIC_MMIO_WINDOW_SIZE;
   m.regs[0xF0u/4u]=0x00000123u;
   m.regs[0x80u/4u]=0x55u;
-  for(unsigned i=0u;i<6u;i++)m.regs[lvt_offsets[i]/4u]=0x40u+i;
+  for(unsigned i=0u;i<6u;i++)m.regs[lvt_offsets[i]/4u]=0x42u+i;
   o.context=&m;
   req(pros_acpi_lapic_prepare_disabled(0xFEE00000u,&o,&meta)==
       PROS_ACPI_LAPIC_OK,"LAPIC disabled preparation failed");
