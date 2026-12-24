@@ -17,6 +17,7 @@ static int process_is_live(const struct pros_process *process);
 static int process_is_active(const struct pros_process *process);
 static int process_release_resources(struct pros_process *process);
 static int process_has_children(const struct pros_process *process);
+static int process_storage_is_registered(const struct pros_process *process);
 static struct pros_process *process_list;
 static struct pros_ticket_lock process_registry_lock = PROS_TICKET_LOCK_INITIALIZER;
 static uint64_t next_pid = 1;
