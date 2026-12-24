@@ -214,3 +214,24 @@ This section supersedes any older head/status statements above where they differ
 - Security Architecture contract validation passed.
 - Exact comparison of that audit head to main: 11 ahead / 0 behind.
 - This note records the validation result. The resulting documentation-only commit will receive its own exact-head CI run before this PR is considered fully validated.
+
+
+## Current exact-head follow-up — PR #865 selective parent fix (2026-12-24)
+
+- PR #865 selective reconciliation commit sequence: `e96d759888cd18b4f21acab704db8e3213feb20f` ports the CPL3 main-thread progress checkpoint in `boot/entry.asm`; `d69fc0a97c206c578610f89579be04deae015d50` ports the two matching source assertions in `scripts/test_timer_irq_assembly.sh`.
+- This is the minimal functional/test fix from #864's two commits; the APIC/IDT implementation was not overlaid or rewritten. The child branch was not rebased or force-pushed.
+- Exact current #865 head `d69fc0a97c206c578610f89579be04deae015d50`: Build/Boot run `51550993744` PASS; Security Architecture run `51550993730` PASS.
+- Build/Boot completed architecture/docs contracts, CI mapping, desktop/DML/service checks, timer IRQ frame/EOI invariants, kernel and boot-artifact build, ProsenjitFS block-init diagnostic, exFAT formatter, ISO QEMU, reserved-LINT0 PM timer handoff, four-vCPU AP INIT/SIPI + per-AP C-entry READY fixture, and Native BIOS QEMU.
+- The Native BIOS gate verified Boot Protocol v1, ATA PIO block-path and LBA-boundary diagnostics, `ATA PIO -> MBR -> ProsenjitFS persistent mount`, ACPI MADT discovery/parse, xAPIC/LAPIC/IOAPIC configuration, and APIC RTC GSI exactly-once EOI round-trip markers. The AP startup fixture explicitly leaves APs offline from production scheduling; no AP-online scheduler/SMP/TLB claim is made.
+- The two #864 changes are now present in the #865 branch tree, but #865 remains Draft and stacked on #864 → #858 → #857 → #849 → #790/#789/#787. It is not dependency-free or merge-ready for main.
+
+## SeaBIOS high-table-pool explanation for #848 (source audit, not yet a code fix)
+
+- The #848 exact-head ISO failure remains Build/Boot `51539247612` FAIL / Security `51539247706` PASS. RSDT `0x5FFE233B` falls inside E820 `[0x5FFDF000, 0x60000000)`, type 2 (reserved); the existing ACPI page-range gate correctly rejects it.
+- SeaBIOS `Memory_Model.md` documents `malloc_high` as a permanent high-memory pool chosen from top-of-RAM and used for runtime ACPI/SMBIOS/MP tables and DMA buffers; SeaBIOS reserves that pool in E820. Its `malloc_preinit()` source selects the upper range from an E820 RAM descriptor and adds it back as `E820_RESERVED`; the ACPI builder allocates MADT/RSDT objects with `malloc_high()`. References: [SeaBIOS memory model](https://github.com/qemu/seabios/blob/master/docs/Memory_Model.md), [SeaBIOS allocator](https://github.com/coreboot/seabios/blob/master/src/malloc.c), [SeaBIOS ACPI builder](https://github.com/roboard/seabios/blob/master/src/fw/acpi.c).
+- The QEMU address/type pattern is therefore strongly consistent with a SeaBIOS high-table pool, but the exact BIOS build/config and the specific allocation identity have not been proven for every CI runner. This is a source-backed root-cause hypothesis, not permission to trust arbitrary reserved memory.
+- Safe implementation remains open: add a narrow RAM/provenance descriptor or explicit firmware-table contract; authorize only bounded ACPI spans reachable via the validated RSDP/root chain; keep page-rounded bounds, read-only/NX mapping, checksum/signature/length checks, mapping budgets and PMM exclusion. A generic E820 type-2 allowlist change is explicitly forbidden. Add negative tests for MMIO/ROM, reserved holes, overflow, page boundaries, false pointers and tables crossing the authorized pool. Until then #848 stays Draft/unmerged.
+
+## Continuation audit exact-head validation after #865 results
+
+- Audit document head immediately before this update: `9f23772be6f6bbd272ec21307fb232c8215b9769`; Build/Boot `51550100212` PASS; Security Architecture `51550100276` PASS. Those checks covered that preceding docs-only head only; this new entry requires fresh exact-head CI.
