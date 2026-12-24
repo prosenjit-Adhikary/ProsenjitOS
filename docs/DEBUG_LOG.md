@@ -1,3 +1,15 @@
+## 2026-12-24 — Canonical APIC vector/IDT reconciliation on current CPL3 stack
+
+- New Draft integration branch `fix/apic-canonical-vectors-on-cpl3-stack-20261224`, based on the validated #864 code head `893a58c83ce136564803dd8381783ba7b6b8c330`.
+- Added the single shared `kernel/include/apic_vectors.h`: timer `0x40`, keyboard `0x41`, device range `0x42..0x7E` excluding error `0x4F`, syscall `0x80`, spurious `0xFF`. Removed the conflicting `0xDF` external boundary and `0xFE` error definition from `kernel/include/apic.h`.
+- `kernel/apic.c` now uses one allocatable predicate for registry initialization, device allocation, and IOAPIC route construction. It reserves fixed timer/keyboard/error/system vectors, accepts only the 60 canonical device vectors, clears route outputs before invalid-input returns, and refuses to recycle any handler-registered vector even after software deactivation.
+- Updated `tests/apic_base_test.c` for 0..255 exhaustive namespace/route admission, exactly 60 device slots, allocation exhaustion/order, reserved fixed vectors, fixed timer LVT-only encoding, and handler-retention semantics.
+- Reconciled `kernel/idt.asm` stub generation to exactly `0x40..0x7E`; added dedicated keyboard `0x41` and error `0x4F` entries; error and spurious stubs push the canonical vector values. `kernel/kernel.c` installs the dedicated gates and dispatches error `0x4F` with ESR-clear/EOI and spurious `0xFF` without EOI.
+- Removed the LAPIC calibration test's temporary dynamic vector. It now uses fixed local timer `0x40` and the already registered scheduler timer callback; dispatch accounting increments the diagnostic counter for each fixed timer delivery.
+- The RTC GSI self-test masks its source and checks BSP-local ISR/IRR, then treats release `EBUSY` as an intentional retained owner+handler state. It does not recycle a handler-registered vector because local drain does not prove cross-CPU quiescence.
+- Updated the APIC source invariants and CI path mapping so changes to `kernel/include/apic_vectors.h` require kernel build, timer/APIC source tests, ISO QEMU and Native BIOS QEMU. Exact-head Build/Boot and Security runs have not yet been executed; no PASS is claimed.
+- Device APIC routing remains limited to the existing bounded RTC self-test. No keyboard route, xHCI interrupt route, AP startup, or AP scheduler enablement is introduced.
+
 ## 2026-12-24 — Two live CPL3 timer-preemption exact-head validation
 
 - PR #864 exact source head `ddf4c868a4c8fefe621004bec29d67700371555f`.
