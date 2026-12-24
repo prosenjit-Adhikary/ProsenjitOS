@@ -2222,3 +2222,19 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Exact child-head Build/Boot run `51560315721` PASS; Security Architecture run `51560315719` PASS. Both ISO and Native BIOS QEMU passed, and the required post-halt BAR marker was found in both serial logs.
 - Native BIOS required markers also confirmed ATA PIO → MBR → ProsenjitFS persistent mount, ProsenjitFS journal/recovery self-test, xHCI USB MSC INQUIRY/READ CAPACITY, two FAT32/exFAT partitions and write/flush/unmount/remount/readback. xHCI lifecycle reported reset=1, failures=0.
 - #814 remains Draft/unmerged from main; after child integration it is 57 ahead / 22 behind and GitHub reports mergeable=false. Do not merge #827/#828 independently; they overlap the consolidated BAR transaction/quarantine implementation.
+
+
+## 2026-12-24 — ACPI firmware-tail and Boot v1 snapshot lifetime checkpoint
+
+- PR #848 exact tested head: `99ea11edb9098a632a8fc7775b091b37853f0dba`; Build/Boot run `51568739297` PASS; Security Architecture run `51568739317` PASS.
+- ACPI table admission keeps E820 Reserved denied by default. A special candidate is derived only for a small page-aligned reserved tail contiguous with the highest large usable low-4-GiB extent, and only when Boot v1 allocation/modules/framebuffer/kernel do not overlap. It remains excluded from PMM/direct-map and is mapped through the dedicated RO/NX/UC firmware alias.
+- Root cause 1: firmware ACPI table aliases require `kernel_pml4`, so discovery must happen after `paging_init()` and `paging_selftest()`, not immediately after PMM initialization.
+- Root cause 2: the native Boot Protocol v1 handoff lives at physical `0x6000`; paging_init intentionally removes that reserved low identity mapping. Delayed ACPI discovery therefore cannot retain the borrowed parser view.
+- Fix: after `physical_memory_init_from_boot_v1()`, copy the validated Boot v1 header, bounded mmap array and bounded module array into static kernel-owned BSS. After final paging initialization/selftest, ACPI discovery uses only `boot_acpi_snapshot_view`. The opaque boot-device bytes are not copied because ACPI admission does not consume them.
+- Regression guard in the existing `scripts/test_native_stage2_memory_map.sh` verifies bounded metadata copies, snapshot-before-paging ordering, discovery-after-paging/selftest ordering, and forbids late use of the original `boot_v1_view`. Existing CI path mapping runs this contract with both ISO and Native BIOS gates.
+- ISO QEMU: GRUB/Multiboot2 RSDP validated; SeaBIOS firmware-tail candidate `0x5FFDF000 + 0x21000` derived; RSDT/MADT tables mapped RO/NX/UC; RSDT discovered MADT at `0x5FFE2263`; MADT parsed with one CPU, one IOAPIC and five interrupt-source overrides.
+- Native BIOS QEMU: Boot v1 metadata snapshot marker present; native stage-2 currently advertises no RSDP, so the required and observed result is `ACPI topology discovery skipped: no boot RSDP`. No early low-memory handoff dereference remains.
+- Native persistent storage regressions all passed in the same exact-head Build/Boot run: ATA PIO real-disk path, native filesystem LBA boundary, `ATA PIO -> MBR -> ProsenjitFS persistent mount`, and ProsenjitFS format/mount/allocation/journal/recovery.
+- Earlier failure trace was Native BIOS page fault `CR2=0x601C` after paging_init. After the owned snapshot fix, the latest native trace reaches storage init and every required ATA/MBR/ProsenjitFS marker passes.
+
+- Current PR state at test time: #848 remains Draft and is 38 commits ahead / 2 behind its pinned #847 base lineage. No mainline merge was performed. Preserve the narrow reserved-tail boundary and do not blanket-allow E820 type 2.
