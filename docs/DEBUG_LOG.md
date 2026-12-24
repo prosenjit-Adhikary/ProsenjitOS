@@ -2231,8 +2231,8 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 
 ### PR #873 exact-head verification — 2026-12-24
 
-- Exact head `ed9df41699dfca13e60af69f6413437da70f1250`: Build/Boot run `51594783760` and Security Architecture run `51594783819` both completed **success**.
-- Partition discovery self-test passed, including 4Kn rejection before any read callback, unchanged output parameters, exact 1/2/3-sector span arithmetic, and the mirrored GPT fixture with a 1016-byte entry starting at offset 504. This run predates the final three-sector implementation and does not validate it; the final three-sector code was validated by Build/Boot run 51595639388.
+- Final exact source head `ebc9b1b9d224e28ae4c3f9b88ce60e800b8f1d92`: Build/Boot run `51596281745` and Security Architecture run `51596281812` both completed **success**.
+- Partition discovery self-test passed, including 4Kn rejection before any read callback, unchanged output parameters, exact 1/2/3-sector span arithmetic, entry-size-above-1024 rejection, and the mirrored GPT fixture with a 1016-byte entry starting at offset 504.
 - ISO QEMU and Native BIOS QEMU reached the required boot milestones. ProsenjitFS format/mount/allocation/journal/recovery and ATA PIO -> MBR -> ProsenjitFS persistent mount passed.
 - Changed-path policy skipped unrelated DML, Security Control Center, timer IRQ and path-mapping suites; these are not claimed as passes.
 - The only observed compiler warning is the pre-existing NASM `implicit DEFAULT ABS is deprecated` warning in `boot/entry.asm:154`, outside this PR's changed files.
