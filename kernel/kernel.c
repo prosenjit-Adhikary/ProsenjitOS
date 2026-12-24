@@ -321,6 +321,11 @@ static void serial_putc(char c) {
     while (!serial_ready()) __asm__ volatile ("pause");
     io_out8(COM1_PORT, (uint8_t)c);
 }
+static inline void qemu_boot_stage(uint8_t value) {
+    /* QEMU ISA debugcon (I/O port 0xE9); ignored by ordinary hardware. */
+    io_out8(0xE9u, value);
+}
+
 static void serial_write(const char *text) {
     for (uint32_t i = 0; text[i] != '\0'; ++i) {
         if (text[i] == '\n') serial_putc('\r');
@@ -3826,6 +3831,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     process_set_current(&init_process);
+    qemu_boot_stage('F');
     if (syscall_selftest(&init_process) != 0) {
         serial_write("ProsenjitOS: ERROR syscall dispatcher runtime self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
@@ -6004,10 +6010,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                                           PROSENJIT_USER_TEST_VA,
                                           user_data_page,
                                           PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0) {
+    qemu_boot_stage('c');
         serial_write("ProsenjitOS: ERROR CPL3 user stack/data mapping failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     user_runtime_data_page = user_data_page;
+    qemu_boot_stage('A');
 
     /*
      * Prepare a second process-owned CPL3 thread with its own user stack page
@@ -6018,9 +6026,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     uint64_t worker_stack_page = physical_page_alloc_user();
     uint64_t worker_entry_physical =
         (uint64_t)(uintptr_t)user_preempt_worker_entry;
+    qemu_boot_stage('B');
     if (!worker_stack_page ||
         worker_entry_physical < user_text_start ||
         worker_entry_physical >= user_text_end) {
+        qemu_boot_stage('a');
         serial_write("ProsenjitOS: ERROR second CPL3 thread resource/layout failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
@@ -6030,11 +6040,13 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             &init_process.address_space, PROSENJIT_USER_WORKER_STACK_VA,
             worker_stack_page,
             PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0) {
+        qemu_boot_stage('b');
         serial_write("ProsenjitOS: ERROR second CPL3 user stack mapping failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
     uint64_t worker_entry_va = PROSENJIT_USER_CODE_VA +
+    qemu_boot_stage('C');
                                (worker_entry_physical - user_text_start);
     uint64_t worker_entry_mapped = 0u, worker_entry_flags = 0u;
     uint64_t worker_stack_mapped = 0u, worker_stack_flags = 0u;
@@ -6052,12 +6064,15 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         !(worker_stack_flags & PROSENJIT_PAGE_USER) ||
         !(worker_stack_flags & PROSENJIT_PAGE_WRITABLE) ||
         !(worker_stack_flags & PROSENJIT_PAGE_NX)) {
+        qemu_boot_stage('d');
         serial_write("ProsenjitOS: ERROR second CPL3 code/stack mapping validation failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
-    if (thread_init(&user_preempt_worker_thread, &init_process,
+qemu_boot_stage('D');
+            if (thread_init(&user_preempt_worker_thread, &init_process,
                     0x43504C33574F524BULL, worker_entry_va) != 0) {
+        qemu_boot_stage('e');
         serial_write("ProsenjitOS: ERROR second CPL3 thread initialization failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
@@ -6071,6 +6086,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     worker_user_frame->user_ss = 0x23u;
     user_preempt_worker_thread.interrupt_frame = worker_user_frame;
     user_preempt_worker_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
+    qemu_boot_stage('E');
 
     /*
      * Keep the process-context identity synchronized with CR3. The syscall
@@ -6081,10 +6097,13 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     process_set_current(&init_process);
     if (process_current() != &init_process ||
         address_space_switch(&init_process.address_space) != 0) {
+    qemu_boot_stage('G');
+        qemu_boot_stage('f');
         serial_write("ProsenjitOS: ERROR final user process/address-space switch failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    /*
+qemu_boot_stage('H');
+            /*
      * Keep local interrupts disabled from worker publication through IRETQ:
      * otherwise a timer tick could run the sender before CPL3 issues RECEIVE,
      * turning this into an immediate queued-message test instead of a block/wake test.
@@ -6100,8 +6119,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         /* Queue the second CPL3 stream after the guarded IPC sender. */
         thread_set_state(&user_preempt_worker_thread, PROS_THREAD_READY) != 0 ||
         thread_enqueue(&user_preempt_worker_thread) != 0) {
+        qemu_boot_stage('h');
         serial_write("ProsenjitOS: ERROR CPL3 sender/user-worker queue setup failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    enter_user_mode(elf_result.entry, elf_result.stack_top, user_test_handle);
+qemu_boot_stage('I');
+            enter_user_mode(elf_result.entry, elf_result.stack_top, user_test_handle);
 }
