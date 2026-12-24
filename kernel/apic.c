@@ -248,22 +248,28 @@ static int apic_vector_is_external(uint8_t vector)
            vector != PROS_APIC_VECTOR_SYSCALL;
 }
 
+/* Only this subset may be dynamically owned or routed through the IOAPIC. */
+static int apic_vector_is_allocatable(uint8_t vector)
+{
+    return apic_vector_is_external(vector) &&
+           vector >= PROS_APIC_VECTOR_DEVICE_FIRST &&
+           vector <= PROS_APIC_VECTOR_DEVICE_LAST &&
+           vector != PROS_APIC_VECTOR_ERROR;
+}
+
 void pros_apic_vector_registry_init(struct pros_apic_vector_registry *registry)
 {
     if (!registry)
         return;
     for (uint32_t i = 0u; i < 256u; ++i) {
         struct pros_apic_vector_slot *slot = &registry->slots[i];
-        slot->owner = (uint8_t)((i < PROS_APIC_VECTOR_FIRST_EXTERNAL ||
-                                i == PROS_APIC_VECTOR_SYSCALL ||
-                                i > PROS_APIC_VECTOR_LAST_EXTERNAL) ?
-                                PROS_APIC_VECTOR_OWNER_RESERVED : 0u);
+        slot->owner = apic_vector_is_allocatable((uint8_t)i) ? 0u :
+                      PROS_APIC_VECTOR_OWNER_RESERVED;
         slot->handler_registered = 0u;
         slot->route_active = 0u;
     }
-    /* The dedicated LAPIC timer entry has a scheduler-aware assembly ABI.
-     * Keep it out of the general allocator even before its handler is live. */
-    registry->slots[PROS_APIC_VECTOR_LAPIC_TIMER].owner =
+    /* The fixed LAPIC timer entry has its own scheduler-aware assembly ABI. */
+    registry->slots[PROS_APIC_VECTOR_TIMER].owner =
         PROS_APIC_VECTOR_OWNER_LAPIC_TIMER;
 }
 
@@ -277,7 +283,7 @@ int pros_apic_vector_allocate(struct pros_apic_vector_registry *registry,
     for (uint32_t vector = PROS_APIC_VECTOR_FIRST_EXTERNAL;
          vector <= PROS_APIC_VECTOR_LAST_EXTERNAL; ++vector) {
         struct pros_apic_vector_slot *slot = &registry->slots[vector];
-        if (apic_vector_is_external((uint8_t)vector) && slot->owner == 0u) {
+        if (apic_vector_is_allocatable((uint8_t)vector) && slot->owner == 0u) {
             slot->owner = owner;
             slot->handler_registered = 0u;
             slot->route_active = 0u;
@@ -304,14 +310,17 @@ int pros_apic_vector_register_handler(struct pros_apic_vector_registry *registry
 int pros_apic_vector_can_route(const struct pros_apic_vector_registry *registry,
                                uint8_t vector, uint8_t owner)
 {
-    if (!registry || !apic_vector_is_external(vector) || owner == 0u)
+    if (!registry || !apic_vector_is_external(vector) || owner == 0u ||
+        owner == PROS_APIC_VECTOR_OWNER_RESERVED)
+        return PROS_APIC_EINVAL;
+    /* Fixed timer has a valid owner but is never an IOAPIC/GSI route. */
+    if (vector == PROS_APIC_VECTOR_TIMER)
+        return PROS_APIC_EBUSY;
+    if (!apic_vector_is_allocatable(vector))
         return PROS_APIC_EINVAL;
     const struct pros_apic_vector_slot *slot = &registry->slots[vector];
     if (slot->owner != owner)
         return PROS_APIC_EINVAL;
-    /* The LAPIC timer is a local-LVT vector, never an IOAPIC/GSI route. */
-    if (vector == PROS_APIC_VECTOR_LAPIC_TIMER)
-        return PROS_APIC_EBUSY;
     return slot->handler_registered ? PROS_APIC_OK : PROS_APIC_EBUSY;
 }
 
@@ -328,7 +337,8 @@ int pros_apic_vector_activate(struct pros_apic_vector_registry *registry,
 int pros_apic_vector_deactivate(struct pros_apic_vector_registry *registry,
                                 uint8_t vector, uint8_t owner)
 {
-    if (!registry || !apic_vector_is_external(vector) || owner == 0u)
+    if (!registry || !apic_vector_is_external(vector) || owner == 0u ||
+        owner == PROS_APIC_VECTOR_OWNER_RESERVED)
         return PROS_APIC_EINVAL;
     struct pros_apic_vector_slot *slot = &registry->slots[vector];
     if (slot->owner != owner || !slot->route_active)
@@ -340,15 +350,22 @@ int pros_apic_vector_deactivate(struct pros_apic_vector_registry *registry,
 int pros_apic_vector_release(struct pros_apic_vector_registry *registry,
                              uint8_t vector, uint8_t owner)
 {
-    if (!registry || !apic_vector_is_external(vector) || owner == 0u)
+    if (!registry || !apic_vector_is_external(vector) || owner == 0u ||
+        owner == PROS_APIC_VECTOR_OWNER_RESERVED)
         return PROS_APIC_EINVAL;
     /* A fixed local timer vector cannot be returned to the GSI allocator. */
-    if (vector == PROS_APIC_VECTOR_LAPIC_TIMER)
+    if (vector == PROS_APIC_VECTOR_TIMER)
         return PROS_APIC_EBUSY;
     struct pros_apic_vector_slot *slot = &registry->slots[vector];
     if (slot->owner != owner)
         return PROS_APIC_EINVAL;
-    if (slot->route_active)
+    /*
+     * Software deactivation is not proof that the physical source is masked,
+     * all CPUs have drained this vector from ISR/IRR, or the old handler is
+     * quiescent. Without a hardware-backed retirement token, never recycle a
+     * vector once a handler has been registered.
+     */
+    if (slot->route_active || slot->handler_registered)
         return PROS_APIC_EBUSY;
     slot->owner = 0u;
     slot->handler_registered = 0u;
@@ -364,10 +381,11 @@ int pros_apic_build_masked_redirection(uint8_t vector,
 {
     uint64_t entry;
 
-    if (!entry_out || active_low > 1u || level_triggered > 1u ||
-        vector < PROS_APIC_VECTOR_FIRST_EXTERNAL ||
-        vector > PROS_APIC_VECTOR_LAST_EXTERNAL ||
-        vector == PROS_APIC_VECTOR_SYSCALL)
+    if (!entry_out)
+        return PROS_APIC_EINVAL;
+    *entry_out = 0u;
+    if (active_low > 1u || level_triggered > 1u ||
+        !apic_vector_is_allocatable(vector))
         return PROS_APIC_EINVAL;
 
     entry = (uint64_t)vector | PROS_APIC_IOAPIC_REDIR_MASK |
@@ -412,9 +430,7 @@ int pros_apic_encode_lapic_timer_lvt(uint8_t vector, uint8_t periodic,
     uint32_t value;
 
     if (!value_out || periodic > 1u || masked > 1u ||
-        vector < PROS_APIC_VECTOR_FIRST_EXTERNAL ||
-        vector > PROS_APIC_VECTOR_LAST_EXTERNAL ||
-        vector == PROS_APIC_VECTOR_SYSCALL)
+        vector != PROS_APIC_VECTOR_TIMER)
         return PROS_APIC_EINVAL;
 
     value = (uint32_t)vector;
