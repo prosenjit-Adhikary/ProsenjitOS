@@ -23,14 +23,30 @@ preempt="$(line_of 'call timer_should_preempt')"
 save_decision="$(line_of 'mov r12d, eax')"
 eoi="$(line_of 'call kernel_timer_irq_eoi')"
 schedule="$(line_of 'call thread_schedule_interrupt')"
-frame_kind="$(line_of 'mov esi, 1')"
-user_cpl="$(line_of 'test qword [rbx + 144], 3')"
-user_preempt_gate="$(line_of 'jnz .timer_no_switch')"
-frame_kind_test="$(grep -nF 'test qword [rbx + 144], 3' <<<"$isr" | tail -n1 | cut -d: -f1)"
+frame_kind_kernel="$(line_of 'mov esi, 1')"
+frame_kind_test="$(grep -nF 'test qword [rbx + 144], 3' <<<"$isr" | sed -n '2p' | cut -d: -f1)"
+frame_kind_user="$(line_of 'mov esi, 2')"
+frame_kind_ready="$(line_of '.timer_frame_kind_ready:')"
 compare="$(line_of 'cmp rax, rdx')"
-(( user_cpl < user_preempt_gate && user_preempt_gate < frame_kind &&
-   frame_kind < frame_kind_test && frame_kind_test < schedule )) || {
-    echo "timer entry does not gate CPL3 preemption before scheduler handoff" >&2
+user_switch_test="$(grep -nF 'test qword [rbx + 144], 3' <<<"$isr" | sed -n '3p' | cut -d: -f1)"
+user_switch_count="$(line_of 'lock inc qword [rel timer_user_to_user_preemptions]')"
+[[ -n "$frame_kind_test" && -n "$user_switch_test" ]] || {
+    echo "timer entry must distinguish frame-kind and actual outgoing/incoming CPL3 frames" >&2
+    exit 1
+}
+if grep -Fq 'jnz .timer_no_switch' <<<"$isr"; then
+    echo "PIC timer still rejects CPL3 frames before scheduler handoff" >&2
+    exit 1
+fi
+(( preempt < eoi && eoi < frame_kind_kernel &&
+   frame_kind_kernel < frame_kind_test &&
+   frame_kind_test < frame_kind_user &&
+   frame_kind_user < frame_kind_ready &&
+   frame_kind_ready < schedule &&
+   schedule < compare &&
+   compare < user_switch_test &&
+   user_switch_test < user_switch_count )) || {
+    echo "PIC timer does not preserve typed CPL3 frame scheduling and count only real user-to-user switches" >&2
     exit 1
 }
 
@@ -313,6 +329,22 @@ grep -Fq 'IPC early-wakeup stale-frame retry regression passed' "$KERNEL_C" || {
 }
 grep -Fq 'thread_schedule_interrupt(&scheduler_init_frame, PROS_INTERRUPT_FRAME_USER)' "$KERNEL_C" || {
     echo "runtime IPC regression does not exercise the interrupt scheduler handoff" >&2
+    exit 1
+}
+grep -Fq 'two independent CPL3 threads made progress under timer preemption passed' "$KERNEL_C" || {
+    echo "runtime proof for two timer-preempted CPL3 threads is missing" >&2
+    exit 1
+}
+grep -Fq 'user_preempt_worker_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER' "$KERNEL_C" || {
+    echo "second CPL3 thread is not initialized with a validated USER IRET frame" >&2
+    exit 1
+}
+grep -Fq 'PROSENJIT_USER_WORKER_STACK_VA' "$KERNEL_C" || {
+    echo "second CPL3 thread does not receive a distinct mapped user stack" >&2
+    exit 1
+}
+[[ "$(grep -Fc 'lock inc qword [rel timer_user_to_user_preemptions]' "$ASM")" -eq 2 ]] || {
+    echo "PIC and LAPIC timer paths must each count real CPL3-to-CPL3 switches" >&2
     exit 1
 }
 grep -Fq 'channel->count <= channel->wake_outstanding' "$IPC_C" || {
@@ -906,6 +938,22 @@ grep -Fq 'test qword [rsp + 8], 3' <<<"$LAPIC_TIMER_ISR" || {
     echo "dedicated LAPIC timer does not derive return privilege from selected frame" >&2
     exit 1
 }
+grep -Fq 'mov esi, 2' <<<"$LAPIC_TIMER_ISR" || {
+    echo "dedicated LAPIC timer does not pass USER frame kind to the scheduler" >&2
+    exit 1
+}
+grep -Fq '.lapic_timer_frame_kind_ready:' <<<"$LAPIC_TIMER_ISR" || {
+    echo "dedicated LAPIC timer USER frame-kind selection label is missing" >&2
+    exit 1
+}
+grep -Fq 'lock inc qword [rel timer_user_to_user_preemptions]' <<<"$LAPIC_TIMER_ISR" || {
+    echo "dedicated LAPIC timer does not count real CPL3-to-CPL3 handoffs" >&2
+    exit 1
+}
+if grep -Fq 'jnz .lapic_timer_no_switch' <<<"$LAPIC_TIMER_ISR"; then
+    echo "dedicated LAPIC timer still gates CPL3 frames off from scheduling" >&2
+    exit 1
+fi
 PARANOID_ISR="$(sed -n '/^isr_common:/,/^; Read IA32_APIC_BASE/p' "$ASM")"
 grep -Fq 'ISR_NO_ERROR 2' "$ASM" || {
     echo "NMI vector 2 must use the shared paranoid SWAPGS entry" >&2
