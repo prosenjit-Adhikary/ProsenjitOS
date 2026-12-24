@@ -13,7 +13,8 @@ enum pros_dml_runtime_event_type {
     PROS_DML_EVENT_SESSION_START_FAILED = 3,
     PROS_DML_EVENT_SESSION_STOPPING = 4,
     PROS_DML_EVENT_SESSION_STOPPED = 5,
-    PROS_DML_EVENT_SESSION_STOP_FAILED = 6
+    PROS_DML_EVENT_SESSION_STOP_FAILED = 6,
+    PROS_DML_EVENT_SESSION_CRASHED = 7
 };
 
 struct pros_dml_runtime_event {
@@ -35,6 +36,9 @@ struct pros_dml_runtime_ops {
     int (*start)(const struct pros_dml_manifest *manifest,
                  uint64_t *process_handle, void *context);
     int (*stop)(const struct pros_dml_manifest *manifest,
+                uint64_t process_handle, void *context);
+    /* Nonblocking: OK if alive, ECHILD_EXITED if already reaped/exited. */
+    int (*poll)(const struct pros_dml_manifest *manifest,
                 uint64_t process_handle, void *context);
 };
 
@@ -89,6 +93,7 @@ int pros_dml_runtime_init(struct pros_dml_runtime *runtime,
 int pros_dml_runtime_start(struct pros_dml_runtime *runtime,
                            const char *desktop_id);
 int pros_dml_runtime_stop(struct pros_dml_runtime *runtime);
+int pros_dml_runtime_poll(struct pros_dml_runtime *runtime);
 int pros_dml_runtime_active(const struct pros_dml_runtime *runtime,
                             const char **desktop_id);
 int pros_dml_runtime_event_next(

@@ -20,6 +20,9 @@ struct pros_dml_session_group_slot {
     struct pros_dml_runtime runtime;
     uint64_t session_handle;
     uint32_t state;
+    uint32_t restart_attempts;
+    uint64_t last_failure_tick;
+    uint64_t last_restart_tick;
 };
 
 struct pros_dml_session_group {
@@ -27,6 +30,8 @@ struct pros_dml_session_group {
     uint32_t operation_active;
     uint32_t supported_features;
     uint32_t active_count;
+    uint32_t restart_limit;
+    uint64_t restart_cooldown_ticks;
     uint64_t next_session_handle;
     struct pros_dml_runtime_ops ops;
     void *context;
@@ -60,6 +65,25 @@ int pros_dml_session_group_start(
 int pros_dml_session_group_stop(
     struct pros_dml_session_group *group,
     uint64_t session_handle);
+
+/* Poll active child processes; returns ECHILD_EXITED when one or more crashed. */
+int pros_dml_session_group_monitor(
+    struct pros_dml_session_group *group,
+    uint64_t now_ticks,
+    uint32_t *crashed_count_out);
+
+/* Configure an explicit bounded restart policy while the group is idle. */
+int pros_dml_session_group_set_restart_policy(
+    struct pros_dml_session_group *group,
+    uint32_t max_restarts,
+    uint64_t cooldown_ticks);
+
+/* Clean a failed session and restart it after the caller-supplied cooldown. */
+int pros_dml_session_group_restart_failed(
+    struct pros_dml_session_group *group,
+    uint64_t failed_session_handle,
+    uint64_t now_ticks,
+    uint64_t *new_session_handle_out);
 
 int pros_dml_session_group_get_state(
     struct pros_dml_session_group *group,

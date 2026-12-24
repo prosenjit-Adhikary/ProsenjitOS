@@ -5,13 +5,16 @@ static int group_storage_uninitialized(
 {
     if (!group || group->magic != 0u || group->operation_active != 0u ||
         group->supported_features != 0u || group->active_count != 0u ||
+        group->restart_limit != 0u || group->restart_cooldown_ticks != 0u ||
         group->next_session_handle != 0u || group->ops.start ||
         group->ops.stop || group->context)
         return 0;
     for (uint32_t i = 0u; i < PROS_DML_MAX_SESSIONS; ++i) {
         const struct pros_dml_session_group_slot *slot = &group->slots[i];
         if (slot->manager.magic != 0u || slot->runtime.magic != 0u ||
-            slot->session_handle != 0u || slot->state != 0u)
+            slot->session_handle != 0u || slot->state != 0u ||
+            slot->restart_attempts != 0u || slot->last_failure_tick != 0u ||
+            slot->last_restart_tick != 0u)
             return 0;
     }
     return 1;
@@ -78,12 +81,16 @@ static int group_valid_locked(const struct pros_dml_session_group *group)
         group->operation_active != 1u ||
         group->next_session_handle == 0u ||
         group->active_count > PROS_DML_MAX_SESSIONS ||
+        group->restart_limit > 3u ||
+        (group->restart_limit == 0u && group->restart_cooldown_ticks != 0u) ||
+        (group->restart_limit != 0u && group->restart_cooldown_ticks == 0u) ||
         !group->ops.start || !group->ops.stop)
         return 0;
 
     for (uint32_t i = 0u; i < PROS_DML_MAX_SESSIONS; ++i) {
         const struct pros_dml_session_group_slot *slot = &group->slots[i];
         if (slot->state > PROS_DML_GROUP_SESSION_FAILED ||
+            slot->restart_attempts > group->restart_limit ||
             slot->manager.magic != PROS_DML_MANAGER_MAGIC ||
             slot->manager.count > PROS_DML_MAX_DESKTOPS ||
             slot->runtime.magic != PROS_DML_RUNTIME_MAGIC)
@@ -193,6 +200,9 @@ int pros_dml_session_group_start(
     uint64_t handle = group->next_session_handle++;
     slot->session_handle = handle;
     slot->state = PROS_DML_GROUP_SESSION_STARTING;
+    slot->restart_attempts = 0u;
+    slot->last_failure_tick = 0u;
+    slot->last_restart_tick = 0u;
 
     int rc = pros_dml_runtime_start(&slot->runtime, desktop_id);
     if (rc == PROS_DML_OK) {
@@ -239,6 +249,13 @@ int pros_dml_session_group_stop(
         group_leave(group);
         return PROS_DML_ESTATE;
     }
+    if (slot->state == PROS_DML_GROUP_SESSION_FAILED &&
+        slot->runtime.active_count == 0u) {
+        slot->state = PROS_DML_GROUP_SESSION_STOPPED;
+        --group->active_count;
+        group_leave(group);
+        return PROS_DML_OK;
+    }
     slot->state = PROS_DML_GROUP_SESSION_STOPPING;
     int rc = pros_dml_runtime_stop(&slot->runtime);
     if (rc == PROS_DML_OK) {
@@ -247,6 +264,164 @@ int pros_dml_session_group_stop(
     } else {
         slot->state = PROS_DML_GROUP_SESSION_FAILED;
     }
+    group_leave(group);
+    return rc;
+}
+
+int pros_dml_session_group_set_restart_policy(
+    struct pros_dml_session_group *group,
+    uint32_t max_restarts,
+    uint64_t cooldown_ticks)
+{
+    if (!group || max_restarts > 3u ||
+        (max_restarts == 0u && cooldown_ticks != 0u) ||
+        (max_restarts != 0u && cooldown_ticks == 0u))
+        return PROS_DML_EINVAL;
+    if (!group_enter(group))
+        return PROS_DML_ESTATE;
+    if (!group_valid_locked(group) || group->active_count != 0u) {
+        group_leave(group);
+        return PROS_DML_ESTATE;
+    }
+    for (uint32_t i = 0u; i < PROS_DML_MAX_SESSIONS; ++i) {
+        if (group->slots[i].state != PROS_DML_GROUP_SESSION_STOPPED) {
+            group_leave(group);
+            return PROS_DML_ESTATE;
+        }
+    }
+    group->restart_limit = max_restarts;
+    group->restart_cooldown_ticks = cooldown_ticks;
+    group_leave(group);
+    return PROS_DML_OK;
+}
+
+int pros_dml_session_group_monitor(
+    struct pros_dml_session_group *group,
+    uint64_t now_ticks,
+    uint32_t *crashed_count_out)
+{
+    uint32_t crashed = 0u;
+    int failure = PROS_DML_OK;
+    if (crashed_count_out)
+        *crashed_count_out = 0u;
+    if (!group || !crashed_count_out)
+        return PROS_DML_EINVAL;
+    if (!group_enter(group))
+        return PROS_DML_ESTATE;
+    if (!group_valid_locked(group)) {
+        group_leave(group);
+        return PROS_DML_EINVAL;
+    }
+
+    for (uint32_t i = 0u; i < PROS_DML_MAX_SESSIONS; ++i) {
+        struct pros_dml_session_group_slot *slot = &group->slots[i];
+        if (slot->state != PROS_DML_GROUP_SESSION_RUNNING)
+            continue;
+        int rc = pros_dml_runtime_poll(&slot->runtime);
+        if (rc == PROS_DML_ECHILD_EXITED) {
+            slot->state = PROS_DML_GROUP_SESSION_FAILED;
+            slot->last_failure_tick = now_ticks;
+            ++crashed;
+        } else if (rc != PROS_DML_OK && failure == PROS_DML_OK) {
+            failure = rc;
+        }
+    }
+    *crashed_count_out = crashed;
+    group_leave(group);
+    if (failure != PROS_DML_OK)
+        return failure;
+    return crashed != 0u ? PROS_DML_ECHILD_EXITED : PROS_DML_OK;
+}
+
+int pros_dml_session_group_restart_failed(
+    struct pros_dml_session_group *group,
+    uint64_t failed_session_handle,
+    uint64_t now_ticks,
+    uint64_t *new_session_handle_out)
+{
+    char desktop_id[PROS_DML_ID_MAX] = {0};
+    if (new_session_handle_out)
+        *new_session_handle_out = 0u;
+    if (!group || !new_session_handle_out || failed_session_handle == 0u)
+        return PROS_DML_EINVAL;
+    if (!group_enter(group))
+        return PROS_DML_ESTATE;
+    if (!group_valid_locked(group)) {
+        group_leave(group);
+        return PROS_DML_EINVAL;
+    }
+    int index = group_find_slot(group, failed_session_handle);
+    if (index < 0) {
+        group_leave(group);
+        return PROS_DML_ESTALE;
+    }
+    struct pros_dml_session_group_slot *slot =
+        &group->slots[(uint32_t)index];
+    if (slot->state != PROS_DML_GROUP_SESSION_FAILED) {
+        group_leave(group);
+        return PROS_DML_ESTATE;
+    }
+    if (group->restart_limit == 0u) {
+        group_leave(group);
+        return PROS_DML_EFEATURE;
+    }
+    if (slot->restart_attempts >= group->restart_limit) {
+        group_leave(group);
+        return PROS_DML_ENOSPC;
+    }
+    if (now_ticks < slot->last_failure_tick ||
+        now_ticks - slot->last_failure_tick < group->restart_cooldown_ticks ||
+        now_ticks < slot->last_restart_tick ||
+        (slot->last_restart_tick != 0u &&
+         now_ticks - slot->last_restart_tick <
+             group->restart_cooldown_ticks)) {
+        group_leave(group);
+        return PROS_DML_EAGAIN;
+    }
+    if (!group_id_valid(slot->runtime.session_desktop_id)) {
+        group_leave(group);
+        return PROS_DML_EINVAL;
+    }
+    for (uint32_t i = 0u; i < PROS_DML_ID_MAX; ++i) {
+        desktop_id[i] = slot->runtime.session_desktop_id[i];
+        if (desktop_id[i] == '\\0')
+            break;
+    }
+
+    /* Reap/close every dependency in reverse order before publishing a retry. */
+    int rc = pros_dml_runtime_stop(&slot->runtime);
+    if (rc != PROS_DML_OK) {
+        group_leave(group);
+        return rc;
+    }
+    slot->state = PROS_DML_GROUP_SESSION_STOPPED;
+    --group->active_count;
+    if (group->next_session_handle == UINT64_MAX) {
+        group_leave(group);
+        return PROS_DML_ENOSPC;
+    }
+
+    uint64_t new_handle = group->next_session_handle++;
+    slot->session_handle = new_handle;
+    slot->state = PROS_DML_GROUP_SESSION_STARTING;
+    ++slot->restart_attempts;
+    slot->last_restart_tick = now_ticks;
+    slot->last_failure_tick = 0u;
+
+    rc = pros_dml_runtime_start(&slot->runtime, desktop_id);
+    if (rc == PROS_DML_OK) {
+        slot->state = PROS_DML_GROUP_SESSION_RUNNING;
+        ++group->active_count;
+        *new_session_handle_out = new_handle;
+        group_leave(group);
+        return PROS_DML_OK;
+    }
+
+    /* Keep a failed-attempt record addressable so stop can release the slot. */
+    slot->state = PROS_DML_GROUP_SESSION_FAILED;
+    slot->last_failure_tick = now_ticks;
+    ++group->active_count;
+    *new_session_handle_out = new_handle;
     group_leave(group);
     return rc;
 }

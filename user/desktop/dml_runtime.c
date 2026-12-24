@@ -53,7 +53,8 @@ static int runtime_event_id_storage_valid(const char *id)
 static int runtime_event_status_valid(uint32_t type, int32_t status)
 {
     if (type == PROS_DML_EVENT_SESSION_START_FAILED ||
-        type == PROS_DML_EVENT_SESSION_STOP_FAILED)
+        type == PROS_DML_EVENT_SESSION_STOP_FAILED ||
+        type == PROS_DML_EVENT_SESSION_CRASHED)
         return status < 0;
     return status == PROS_DML_OK;
 }
@@ -74,7 +75,7 @@ static int runtime_event_push(struct pros_dml_runtime *runtime,
     struct pros_dml_runtime_event *event;
     if (!runtime_event_reserve(runtime, 1u) ||
         type < PROS_DML_EVENT_SESSION_STARTING ||
-        type > PROS_DML_EVENT_SESSION_STOP_FAILED ||
+        type > PROS_DML_EVENT_SESSION_CRASHED ||
         !runtime_event_id_valid(desktop_id) ||
         runtime->instance_cookie == 0u ||
         runtime->session_generation == 0u)
@@ -166,7 +167,7 @@ static int runtime_valid(const struct pros_dml_runtime *runtime)
                 event->session_generation == 0u ||
                 event->session_generation > runtime->session_generation ||
                 event->type < PROS_DML_EVENT_SESSION_STARTING ||
-                event->type > PROS_DML_EVENT_SESSION_STOP_FAILED ||
+                event->type > PROS_DML_EVENT_SESSION_CRASHED ||
                 !runtime_event_status_valid(event->type, event->status) ||
                 !runtime_event_id_storage_valid(event->desktop_id))
                 return 0;
@@ -697,6 +698,49 @@ int pros_dml_runtime_start(struct pros_dml_runtime *runtime,
     int rc = runtime_start_locked(runtime, desktop_id);
     runtime_leave();
     return rc;
+}
+
+int pros_dml_runtime_poll(struct pros_dml_runtime *runtime)
+{
+    if (!runtime)
+        return PROS_DML_EINVAL;
+    if (!runtime_enter())
+        return PROS_DML_ESTATE;
+    if (!runtime_valid(runtime) || runtime->active_count == 0u) {
+        runtime_leave();
+        return PROS_DML_ESTATE;
+    }
+    if (!runtime->ops.poll) {
+        runtime_leave();
+        return PROS_DML_EFEATURE;
+    }
+    /* Reserve the crash event before polling can reap a child. */
+    if (!runtime_event_reserve(runtime, 1u)) {
+        runtime_leave();
+        return PROS_DML_ENOSPC;
+    }
+
+    for (uint32_t i = 0u; i < runtime->active_count; ++i) {
+        uint32_t index = runtime->active_order[i];
+        const struct pros_dml_manifest *manifest =
+            &runtime->manager->entries[index].manifest;
+        int rc = runtime->ops.poll(manifest,
+            runtime->process_handles[index], runtime->context);
+        if (rc == PROS_DML_ECHILD_EXITED) {
+            int event_rc = runtime_event_push(
+                runtime, PROS_DML_EVENT_SESSION_CRASHED, rc,
+                runtime->session_desktop_id);
+            runtime_leave();
+            return event_rc == PROS_DML_OK ? PROS_DML_ECHILD_EXITED
+                                           : event_rc;
+        }
+        if (rc != PROS_DML_OK) {
+            runtime_leave();
+            return rc;
+        }
+    }
+    runtime_leave();
+    return PROS_DML_OK;
 }
 
 int pros_dml_runtime_stop(struct pros_dml_runtime *runtime)

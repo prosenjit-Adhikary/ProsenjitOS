@@ -232,7 +232,7 @@ static int run_runtime_concurrency_regression(void)
     struct pros_dml_runtime runtime = {0};
     struct pros_dml_manifest manifest = make_manifest("session", 0);
     struct pros_dml_runtime_ops ops = {
-        concurrency_blocking_start, concurrency_blocking_stop
+        concurrency_blocking_start, concurrency_blocking_stop, 0
     };
     struct runtime_concurrency_probe probe = {
         PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER,
@@ -286,7 +286,7 @@ int main(void)
     struct pros_dml_manager manager;
     struct pros_dml_runtime runtime = {0};
     struct pros_dml_runtime other_runtime = {0};
-    struct pros_dml_runtime_ops ops = { mock_start, mock_stop };
+    struct pros_dml_runtime_ops ops = { mock_start, mock_stop, 0 };
     struct mock_backend mock = {0};
     struct pros_dml_manifest manifest;
     const char *active = 0;
@@ -751,7 +751,7 @@ int main(void)
         struct pros_dml_manager foreign_manager = manager;
         struct pros_dml_runtime foreign_runtime = {0};
         struct mock_backend foreign_mock = {0};
-        struct pros_dml_runtime_ops foreign_ops = { mock_start, mock_stop };
+        struct pros_dml_runtime_ops foreign_ops = { mock_start, mock_stop, 0 };
         struct pros_dml_session_ref local_ref, foreign_ref;
 
         CHECK(pros_dml_runtime_init(&foreign_runtime, &foreign_manager,

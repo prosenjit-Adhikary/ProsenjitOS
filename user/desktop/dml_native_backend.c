@@ -579,6 +579,47 @@ static int native_close_control_handle(
     return PROS_DML_OK;
 }
 
+static int native_poll(const struct pros_dml_manifest *manifest,
+                       uint64_t runtime_handle, void *context)
+{
+    struct pros_dml_native_backend *backend = context;
+    struct pros_dml_native_process_slot *slot;
+    int32_t exit_code = 0;
+    uint64_t result;
+    uint32_t expected_length = 0u, supplied_length = 0u;
+
+    if (!backend_valid(backend) || !manifest)
+        return PROS_DML_EINVAL;
+    slot = find_slot(backend, runtime_handle);
+    if (!slot ||
+        !identifier_valid(slot->desktop_id, sizeof(slot->desktop_id),
+                          &expected_length) ||
+        !identifier_valid(manifest->id, sizeof(manifest->id),
+                          &supplied_length) ||
+        expected_length != supplied_length)
+        return PROS_DML_EINVAL;
+    for (uint32_t i = 0u; i < expected_length; ++i)
+        if (slot->desktop_id[i] != manifest->id[i])
+            return PROS_DML_EINVAL;
+
+    if (slot->child_exit_pending != 0u || slot->pid == 0u)
+        return PROS_DML_ECHILD_EXITED;
+    result = backend->invoke(PROS_DML_SYS_PROCESS_WAIT, slot->pid,
+        (uint64_t)(uintptr_t)&exit_code, 0u, 0u, 0, backend->invoke_context);
+    if (result == PROSENJIT_SYSCALL_EAGAIN)
+        return PROS_DML_OK;
+    if (result != PROSENJIT_SYSCALL_OK) {
+        backend->last_syscall_error = (int64_t)result;
+        return PROS_DML_EBACKEND;
+    }
+
+    /* PROCESS_WAIT reaps the exited child; retain its slot until stop cleanup. */
+    slot->pid = 0u;
+    slot->child_exit_pending = 1u;
+    backend->last_syscall_error = (int64_t)exit_code;
+    return PROS_DML_ECHILD_EXITED;
+}
+
 static int native_stop(const struct pros_dml_manifest *manifest,
                        uint64_t runtime_handle, void *context)
 {
@@ -621,6 +662,9 @@ static int native_stop(const struct pros_dml_manifest *manifest,
     }
 
     if (slot->child_exit_pending != 0u) {
+        int close_rc = native_close_control_handle(backend, slot);
+        if (close_rc != PROS_DML_OK)
+            return close_rc;
         clear_slot(slot);
         return PROS_DML_OK;
     }
@@ -874,7 +918,11 @@ int pros_dml_native_backend_init(
 
 struct pros_dml_runtime_ops pros_dml_native_backend_runtime_ops(void)
 {
-    struct pros_dml_runtime_ops ops = { native_start, native_stop };
+    struct pros_dml_runtime_ops ops = {
+        .start = native_start,
+        .stop = native_stop,
+        .poll = native_poll
+    };
     return ops;
 }
 

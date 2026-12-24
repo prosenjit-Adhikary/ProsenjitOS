@@ -163,7 +163,7 @@ static int smoke_send_malformed_then_valid_ack(
         return result == sizeof(unexpected) ? -6 : -7;
     }
 
-    if (stop.nonce == 4u) {
+    if (stop.nonce == 4u || stop.nonce == 5u) {
         /*
          * Do not ACK. Touch a canonical user address that is deliberately
          * outside this process's mappings; the kernel must reap this process
@@ -344,6 +344,9 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
         uint64_t second_session = 0u;
         uint64_t timeout_session = 0u;
         uint64_t fault_session = 0u;
+        uint64_t monitor_session = 0u;
+        uint64_t restarted_session = 0u;
+        uint32_t crashed_sessions = 0u;
         uint32_t active_sessions = 0u;
         enum pros_dml_group_session_state first_state;
         enum pros_dml_group_session_state second_state;
@@ -382,6 +385,17 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
             PROS_DML_EVENT_SESSION_STARTED,
             PROS_DML_EVENT_SESSION_STOPPING,
             PROS_DML_EVENT_SESSION_STOP_FAILED,
+            PROS_DML_EVENT_SESSION_STOPPING,
+            PROS_DML_EVENT_SESSION_STOPPED
+        };
+        const uint32_t expected_monitor_restart_events[] = {
+            PROS_DML_EVENT_SESSION_STARTING,
+            PROS_DML_EVENT_SESSION_STARTED,
+            PROS_DML_EVENT_SESSION_CRASHED,
+            PROS_DML_EVENT_SESSION_STOPPING,
+            PROS_DML_EVENT_SESSION_STOPPED,
+            PROS_DML_EVENT_SESSION_STARTING,
+            PROS_DML_EVENT_SESSION_STARTED,
             PROS_DML_EVENT_SESSION_STOPPING,
             PROS_DML_EVENT_SESSION_STOPPED
         };
@@ -592,6 +606,90 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
         if (pros_dml_session_group_event_next(&native_group, fault_session,
                                               &event) != PROS_DML_ENOENT)
             return 270;
+
+        if (pros_dml_session_group_set_restart_policy(&native_group, 1u,
+                                                       5u) != PROS_DML_OK ||
+            pros_dml_session_group_start(&native_group, "smoke",
+                                         &monitor_session) != PROS_DML_OK ||
+            monitor_session == 0u ||
+            native_backend.slots[0].pid == 0u ||
+            native_backend.slots[0].control_send_handle == 0u)
+            return 28;
+
+        struct pros_dml_session_control_message monitor_stop = {
+            PROS_DML_SESSION_CONTROL_MAGIC,
+            PROS_DML_SESSION_CONTROL_VERSION,
+            PROS_DML_SESSION_CONTROL_STOP,
+            native_backend.slots[0].runtime_handle
+        };
+        if (smoke_counting_invoke(PROS_DML_SYS_IPC_SEND,
+                native_backend.slots[0].control_send_handle,
+                (uint64_t)(uintptr_t)&monitor_stop,
+                (uint64_t)sizeof(monitor_stop), 0u, 0, 0) !=
+            PROSENJIT_SYSCALL_OK)
+            return 29;
+
+        int monitor_rc = PROS_DML_OK;
+        for (uint32_t i = 0u; i < 16u; ++i) {
+            uint64_t yield_rc = smoke_counting_invoke(
+                PROS_DML_SYS_SCHED_YIELD, 0u, 0u, 0u, 0u, 0, 0);
+            if (yield_rc != PROSENJIT_SYSCALL_OK &&
+                yield_rc != PROS_DML_SYSCALL_INTERNAL_BLOCK)
+                return 30;
+            monitor_rc = pros_dml_session_group_monitor(
+                &native_group, 100u, &crashed_sessions);
+            if (monitor_rc == PROS_DML_ECHILD_EXITED)
+                break;
+            if (monitor_rc != PROS_DML_OK || crashed_sessions != 0u)
+                return 31;
+        }
+        if (monitor_rc != PROS_DML_ECHILD_EXITED || crashed_sessions != 1u ||
+            pros_dml_session_group_get_state(&native_group, monitor_session,
+                &fault_state) != PROS_DML_OK ||
+            fault_state != PROS_DML_GROUP_SESSION_FAILED ||
+            native_backend.last_syscall_error !=
+                PROSENJIT_PROCESS_EXIT_CPU_EXCEPTION(14u) ||
+            pros_dml_native_backend_active_count(&native_backend) != 1u ||
+            pros_dml_session_group_active_count(&native_group,
+                &active_sessions) != PROS_DML_OK || active_sessions != 1u)
+            return 32;
+
+        if (pros_dml_session_group_restart_failed(&native_group,
+                monitor_session, 104u, &restarted_session) != PROS_DML_EAGAIN ||
+            restarted_session != 0u ||
+            pros_dml_session_group_restart_failed(&native_group,
+                monitor_session, 105u, &restarted_session) != PROS_DML_OK ||
+            restarted_session == 0u || restarted_session == monitor_session ||
+            pros_dml_session_group_get_state(&native_group, monitor_session,
+                &fault_state) != PROS_DML_ESTALE ||
+            pros_dml_session_group_get_state(&native_group, restarted_session,
+                &fault_state) != PROS_DML_OK ||
+            fault_state != PROS_DML_GROUP_SESSION_RUNNING ||
+            pros_dml_native_backend_active_count(&native_backend) != 1u ||
+            pros_dml_session_group_stop(&native_group, restarted_session) !=
+                PROS_DML_OK ||
+            pros_dml_session_group_active_count(&native_group,
+                &active_sessions) != PROS_DML_OK || active_sessions != 0u ||
+            pros_dml_native_backend_active_count(&native_backend) != 0u)
+            return 33;
+
+        for (uint32_t i = 0u;
+             i < sizeof(expected_monitor_restart_events) /
+                    sizeof(expected_monitor_restart_events[0]); ++i) {
+            int event_rc = pros_dml_session_group_event_next(
+                &native_group, restarted_session, &event);
+            if (event_rc != PROS_DML_OK)
+                return (int)(280u + i);
+            if (event.type != expected_monitor_restart_events[i])
+                return (int)(290u + i);
+            if (event.sequence != (uint64_t)i + 23u)
+                return (int)(300u + i);
+            if (!same_text(event.desktop_id, "smoke"))
+                return (int)(310u + i);
+        }
+        if (pros_dml_session_group_event_next(&native_group, restarted_session,
+                                              &event) != PROS_DML_ENOENT)
+            return 320;
     }
     return 0;
 }
