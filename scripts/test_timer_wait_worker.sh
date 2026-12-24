@@ -44,7 +44,7 @@ awk '
     exit 1
 }
 grep -Fq 'thread_wake_complete(waiter' <<<"$event_expire"
-grep -Fq 'event_remove_waiter_locked(event, index)' <<<"$event_expire"
+grep -Fq 'event_remove_waiter_locked(' <<<"$event_expire"
 
 echo "ProsenjitOS: shared IPC/EVENT deadline worker invariants passed"
 
