@@ -310,3 +310,28 @@ This section supersedes any older head/status statements above where they differ
 - Do not broaden the E820 reserved-memory exception.
 - #848 is still Draft and behind/ahead its pinned #847 dependency history; synchronize only by a reviewed no-data-loss merge/rebase/port after the parent stack is reconciled. No mainline merge was performed.
 - #847 current head has its own exact Build/Boot and Security PASS, but remains Draft on the APIC hardware-layer base. The broader APIC/SMP dependency graph remains separate from this ACPI mapping fix.
+
+
+## Clean-base dependency stack and current-main input validation — 2026-12-24
+
+### Current-main ACPI/APIC stack
+
+- [PR #870](https://github.com/prosenjit-Adhikary/ProsenjitOS/pull/870) is the clean-base APIC/MSR/ACPI foundation on current main `e4037b9aa4d0e5100256e7f3222ed590411c4d27`. Head `8577bbf869b88432d79f0f4db5203caf09f9dbfd`, 30 paths ahead / 0 behind. Build/Boot `51572247497` PASS; Security `51572247574` PASS.
+- [PR #871](https://github.com/prosenjit-Adhikary/ProsenjitOS/pull/871) is the six-path bounded ACPI root-reader child on #870. Head `d7ccb1bd211e43601fe408c870a0dab4ff1443e9`. Build/Boot `51573253103` PASS; Security `51573253034` PASS.
+- [PR #872](https://github.com/prosenjit-Adhikary/ProsenjitOS/pull/872) is the 18-path bounded firmware-memory/Boot v1 snapshot grandchild on #871. Head `2d50a072a9d1e3a5a28083361a4cd486d5dc3aea`. Build/Boot `51573820103` PASS; Security `51573820006` PASS.
+- Both ISO and Native BIOS QEMU passed on #872. ISO confirms bounded SeaBIOS firmware-reserved tail mapping via RO/NX/UC, RSDT/MADT discovery and parse. Native confirms Boot v1 mmap/module metadata copied to kernel-owned BSS before paging, explicit no-RSDP skip for current native stage-2, then ATA PIO real-disk, LBA boundary, ATA -> MBR -> ProsenjitFS persistent mount, ProsenjitFS journal/recovery and xHCI lifecycle reset=1/failures=0.
+- The three PRs are non-draft/Ready for Review and GitHub reports mergeable in dependency order. None has independent approval yet. Merge order must remain #870, then #871, then #872.
+- Original source wrappers #869, #847 and #848 are closed as superseded; #868 diagnostic-only child is also closed. All original branches remain in GitHub without deletion or history rewriting.
+
+### Native PS/2 input capability follow-up
+
+- PR #792 base refreshed to current main `e4037b9aa4d0e5100256e7f3222ed590411c4d27`, no rebase/force-push.
+- Exact head `a244317ee37294c1b012062b6fda08025c6989af` adds a host test for non-destructive peek, invalid consume rejection, explicit consume and convenience read/consume.
+- Build/Boot `51575419888` PASS, Security Architecture `51575419894` PASS. New regression marker `native input decoder/queue/peek-commit tests passed` confirmed.
+
+### Outstanding integration risks
+
+- #814 EDD3/native-root branch remains Draft and mergeable=false, 57 ahead / 22 behind current main; the mainline-only delta overlaps boot, IDT, kernel and build paths. Do not auto-port or rebase without a path-by-path conflict review.
+- #843 MCFG parser remains Draft on a stale #814 base snapshot and changes ACPI root/Boot Protocol/build files. Do not retarget until #814 is reconciled and exact-head checks run.
+- PCI BAR #828 stays Draft/unmerged. Preserve the no-overlapping BAR implementation rule, destructive-sizing rollback/fault-injection evidence, BDF quarantine and xHCI single-sizing-after-halt invariant.
+- Main-based docs PRs #812 and #729 (and this handover #852) have non-draft/mergeable clean bases and green recorded exact-head workflows, but none has an independent approving review.
