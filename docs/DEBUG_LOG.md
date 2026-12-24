@@ -2225,14 +2225,14 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 
 - Audited the generic block API: devices may advertise any non-zero logical sector size; read/write callbacks transfer `count * sector_size` bytes. USB MSC supports 512–4096-byte sectors with a bounded dynamic staging buffer; ATA PIO is fixed at 512 bytes; crash-record attachment rejects non-512 devices; native partition self-tests use the ATA 512-byte device.
 - GPT/MBR parsing uses fixed 512-byte sector buffers and therefore explicitly supports only 512-byte logical sectors. The parser rejects 4Kn before any block read. Regression tests verify probe/MBR/GPT rejection, no read callback invocation, and unchanged output parameters for a 4096-byte device.
-- Found and fixed a separate GPT entry boundary issue: a 1016-byte entry beginning at byte offset 504 spans three 512-byte sectors. The previous two-sector read and 1024-byte scratch buffer were insufficient. The parser now computes the exact sector count with 64-bit span arithmetic, bounds it by a three-sector scratch buffer and LBA range, and reads all three sectors.
-- Added arithmetic regression cases for one-, two-, and three-sector entries, rejection of entry sizes above 1024, and an end-to-end mirrored GPT fixture with a non-empty 1016-byte entry at offset 504. Primary/backup CRC, reciprocal-header, equality and fail-closed checks remain enabled.
-- Exact-head Build/Boot and Security checks are being rerun; no pass is claimed until both workflows complete on the final PR head.
+- Found and fixed a separate GPT entry boundary issue: a 1016-byte entry beginning at byte offset 504 spans three 512-byte sectors. The previous two-sector read and 1024-byte scratch buffer were insufficient. GPT entry sizes up to 1024 bytes remain supported. The parser now computes the exact sector count with 64-bit span arithmetic, bounds it by a three-sector (1536-byte) scratch buffer and LBA range, and reads all three sectors.
+- Added arithmetic regression cases for one-, two-, and three-sector entries, including the 1024-byte maximum at offset 511, and an end-to-end mirrored GPT fixture with a non-empty 1016-byte entry at offset 504. Primary/backup CRC, reciprocal-header, equality and fail-closed checks remain enabled.
+- The 4Kn contract remains fail-closed: partition parsing is 512-byte-only and rejects 4096-byte logical sectors before I/O. Exact-head Build/Boot and Security checks are pending for the final three-sector implementation.
 
 ### PR #873 exact-head verification — 2026-12-24
 
 - Exact head `ed9df41699dfca13e60af69f6413437da70f1250`: Build/Boot run `51594783760` and Security Architecture run `51594783819` both completed **success**.
-- Partition discovery self-test passed, including 4Kn rejection before any read callback, unchanged output parameters, exact 1/2-sector span arithmetic, and the mirrored GPT fixture with a 504-byte entry starting at offset 504.
+- Partition discovery self-test passed, including 4Kn rejection before any read callback, unchanged output parameters, exact 1/2/3-sector span arithmetic, and the mirrored GPT fixture with a 1016-byte entry starting at offset 504. This run predates the final three-sector implementation and does not validate it.
 - ISO QEMU and Native BIOS QEMU reached the required boot milestones. ProsenjitFS format/mount/allocation/journal/recovery and ATA PIO -> MBR -> ProsenjitFS persistent mount passed.
 - Changed-path policy skipped unrelated DML, Security Control Center, timer IRQ and path-mapping suites; these are not claimed as passes.
 - The only observed compiler warning is the pre-existing NASM `implicit DEFAULT ABS is deprecated` warning in `boot/entry.asm:154`, outside this PR's changed files.
