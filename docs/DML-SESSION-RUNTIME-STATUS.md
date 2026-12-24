@@ -19,8 +19,8 @@ Scope: userspace Desktop Management Layer (DML) session orchestration and native
 
 - The DML session reference is not a kernel object, capability, or cross-process authorization token. Kernel process handles/capabilities and IPC authorization remain authoritative.
 - DML lifecycle events are userspace runtime notifications. They do not replace the kernel EVENT object subsystem or establish kernel session-scoped EVENT authorization.
-- The native backend's host tests use a mock syscall transport. They verify request construction, ownership, STOP/ACK sequencing, timeout retry, cleanup retry, and failure handling; they do not prove that a real CPL3 desktop process has launched or shut down under QEMU.
-- The integrated Phase 3 branch is stacked on the Phase 2 IPC operation-pinning/receive-transaction branch. Its ancestry contains the canonical PROCESS_SPAWN V2, PROCESS_WAIT, PROCESS_TERMINATE, IPC_CREATE, IPC_TRY_RECEIVE, and SCHED_YIELD kernel ABI implementation. `dml_native_abi.h` aliases `include/abi/process.h` and `include/abi/syscall.h` directly; the compatibility fallback and locally duplicated syscall-number values have been removed. Combined exact-head host/security CI passed; real CPL3 DML process launch/stop remains unverified.
+- The native backend has both mock-transport host coverage and a real CPL3/QEMU smoke path. In parent mode, the smoke ELF uses the default `int 0x80` transport, starts a nested VFS-backed child through PROCESS_SPAWN V2, sends STOP, validates ACK, waits for child exit, closes both endpoint handles, and verifies the backend slot/runtime session are inactive. The child receives the two control capabilities, services STOP/ACK, and exits with the fixture's expected status. Exact-head QEMU evidence is recorded below.
+- The integrated Phase 3 branch is stacked on the Phase 2 IPC operation-pinning/receive-transaction branch. Its ancestry contains the canonical PROCESS_SPAWN V2, PROCESS_WAIT, PROCESS_TERMINATE, IPC_CREATE, IPC_TRY_RECEIVE, and SCHED_YIELD kernel ABI implementation. `dml_native_abi.h` aliases `include/abi/process.h` and `include/abi/syscall.h` directly; the compatibility fallback and locally duplicated syscall-number values have been removed. Exact-head host/security CI and ISO + native BIOS QEMU now exercise the real CPL3 native-backend parent/child STOP/ACK/wait/handle-close path.
 - The runtime supports one active root session per instance. Parallel multi-session orchestration is not implemented.
 - Suspend/resume is not implemented: the current native process ABI has no process suspend/resume contract, and the DML backend operations expose only start/stop.
 - Session-associated processes are dependency-ordered by DML. Full registration/ownership inside the kernel service manager, service restart policy, and service-health supervision are not implemented.
@@ -296,3 +296,27 @@ The next prerequisite is a separately reviewed minimal freestanding userspace ex
 - [ ] The earlier QEMU bootstrap/scheduler milestone failure remains unresolved; this local ownership invariant does not claim to fix the DML CPL3 integration hang.
 
 **Status:** Hardening increment committed; Phase 3 remains incomplete and PR #796 must remain Draft/Open pending exact-head CI and architecture gates.
+
+
+## 2026-12-24 — real CPL3 native DML backend integration verified
+
+- The current `tests/dml_cpl3_runtime_smoke.c` is not mock-only: when launched as the parent with no control handles, it initializes `pros_dml_native_backend` with its default `native_int80` transport, wires the backend into `pros_dml_runtime`, starts the `smoke` manifest, and verifies an active native backend slot/session.
+- The parent-side backend creates an IPC control pair, issues PROCESS_SPAWN V2 for the same VFS-backed ELF, sends STOP, validates the child's ACK and nonce, waits for child exit, and closes both endpoint capabilities. It then verifies the backend active count is zero and the runtime reports no active session before returning success.
+- The nested child receives the two V2 control handles in its initial arguments, runs the real session-control poll helper, sends ACK after STOP, and exits with fixture status 38. This is a deterministic trusted VFS fixture, not production package trust provisioning.
+- The kernel-level reap worker waits for the DML parent process to exit with status zero and checks that its process registry entry is gone, object refcount is zero, address-space root is released, thread is DEAD/unowned, and kernel stack is released before VFS fixture cleanup.
+- A prior QEMU failure was caused by a stale CI assertion expecting the old “CPL3 timer preemption remains disabled” text. The kernel now emits the accurate kernel-mode timer handoff milestone; both ISO and native BIOS CI assertions were updated to match that message. No runtime milestone was weakened.
+- Exact PR #796 head: `60368be3e12bb5b33626a98fbb6f7fe0af58ecc7`.
+- Build/Boot run `51516553490`: SUCCESS. DML desktop tests, architecture/docs contract, timer/IRQ checks, kernel build, ProsenjitFS diagnostics, exFAT, ISO QEMU, and native BIOS QEMU all passed.
+- Security Architecture run `51516553493`: SUCCESS.
+
+### Remaining Phase 3 production gates
+
+1. Replace the smoke fixture's test-only verifier callback with authenticated production package trust-grant provisioning bound to the exact executable object/snapshot; manifest/path preflight alone is not a trust anchor.
+2. Add negative real-CPL3/QEMU cases for trust denial, missing session-control feature, unauthorized/forged handles, malformed ACK, child crash, STOP timeout, and retryable endpoint cleanup.
+3. Add explicit before/after kernel process, handle, and IPC-channel count assertions for the nested native-backend transaction; current evidence proves the adapter slot is cleared and the parent process is fully reaped, but does not yet report a complete global resource-count baseline.
+4. Implement kernel-enforced multi-session isolation and concurrent session ownership only after the process/IPC/SMP synchronization contract is reviewed and tested.
+5. Define suspend/resume only after a reviewed native process/scheduler contract exists; until then it remains unsupported and must fail closed.
+6. Add bounded service-crash supervision/restart policy and failure/retry tests; the current runtime handles ordered start/stop and rollback, not production supervision.
+7. Complete independent review and dependency-stack merge gates. PR #796 remains Draft/Open; this successful exact-head validation does not authorize merge or mark Phase 3 production-complete.
+
+**Updated status: real CPL3 native-backend integration and exact-head boot validation PASS; Phase 3 production completion remains IN PROGRESS.**
