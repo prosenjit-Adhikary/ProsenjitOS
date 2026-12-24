@@ -188,16 +188,11 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
     scripts/test_native_stage2_memory_map.sh)
       kernel_build=true
-      native_build=true
-      native_boot=true
-      fs_diag=true
-      ;;
-    scripts/test_acpi_discovery_mapping_order.sh)
-      kernel_build=true
       iso_build=true
       iso_boot=true
       native_build=true
       native_boot=true
+      fs_diag=true
       ;;
     scripts/test_qemu_boot_timeout.sh)
       qemu_policy_tests=true
