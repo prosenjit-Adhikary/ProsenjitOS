@@ -630,8 +630,16 @@ static void cpl3_spawn_reap_worker_entry(void) {
     do {
         wait_rc = process_wait(cpl3_spawn_parent, cpl3_spawn_child_pid,
                                &exit_code);
-        if (wait_rc == -2)
-            __asm__ volatile ("pause");
+        if (wait_rc == -2) {
+            /*
+             * process_wait() is currently a nonblocking poll. A pause loop
+             * monopolizes this kernel worker whenever it is selected ahead
+             * of the live CPL3 child. Sleep with IF enabled so the timer IRQ
+             * scheduler can dispatch the child and let it complete its
+             * session-control/exit path; the worker will retry on wakeup.
+             */
+            __asm__ volatile ("sti; hlt" ::: "memory");
+        }
     } while (wait_rc == -2);
     serial_write("ProsenjitOS: DML prerequisite child wait rc=");
     serial_hex64((uint64_t)(int64_t)wait_rc);
