@@ -2121,6 +2121,7 @@ int thread_kernel_selftest(void) {
         receive_termination_thread.kernel_stack_base)
         return -90;
     receive_termination_process = (struct pros_process){0};
+    object_init(&receive_termination_process.object, PROS_OBJECT_PROCESS);
     receive_termination_process.state = PROS_PROCESS_NEW;
     if (address_space_create(&receive_termination_process.address_space) != 0)
         return -91;
