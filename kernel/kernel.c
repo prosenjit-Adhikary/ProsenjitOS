@@ -2702,6 +2702,15 @@ static void apic_smp_ipi_service_tlb(struct pros_cpu_local *cpu)
  * unacknowledged request. The caller holds the owning address-space lock so
  * residency cannot be added while the snapshot is being invalidated.
  */
+static int kernel_tlb_virtual_address_valid(uint64_t virtual_address)
+{
+    uint64_t upper = virtual_address >> 48;
+    uint64_t sign = (virtual_address >> 47) & 1u;
+    return virtual_address != 0u &&
+           (virtual_address & 0xFFFu) == 0u &&
+           upper == (sign ? 0xFFFFu : 0u);
+}
+
 static int kernel_tlb_shootdown_mask_internal(uint64_t target_mask,
                                                uint64_t virtual_address,
                                                int allow_starting_test_cpus)
@@ -2711,12 +2720,15 @@ static int kernel_tlb_shootdown_mask_internal(uint64_t target_mask,
     uint32_t count;
 
     if (!boot_lapic_mmio || !current ||
-        current->logical_id >= 64u || virtual_address == 0u ||
-        (virtual_address & 0xFFFu) != 0u)
+        current->logical_id >= 64u ||
+        !kernel_tlb_virtual_address_valid(virtual_address) ||
+        __atomic_load_n(&current->ipi_ready, __ATOMIC_ACQUIRE) == 0u ||
+        __atomic_load_n(&current->online, __ATOMIC_ACQUIRE) == 0u)
         return PROS_TLB_SHOOTDOWN_EINVAL;
 
     count = boot_cpu_local_registry.count;
-    if (count == 0u || count > PROS_CPU_TOPOLOGY_MAX_CPUS || count > 64u)
+    if (count == 0u || count > PROS_CPU_TOPOLOGY_MAX_CPUS || count > 64u ||
+        current->logical_id >= count)
         return PROS_TLB_SHOOTDOWN_EINVAL;
     valid_mask = count == 64u ? UINT64_MAX : ((1ULL << count) - 1u);
     if ((target_mask & ~valid_mask) != 0u)
@@ -2728,6 +2740,8 @@ static int kernel_tlb_shootdown_mask_internal(uint64_t target_mask,
         struct pros_cpu_local *target;
         uint32_t expected_busy = 0u;
         uint64_t generation;
+        uint64_t prior_request;
+        uint64_t prior_ack;
         uint32_t spin_budget = 50000000u;
         int send_rc;
 
@@ -2748,14 +2762,18 @@ static int kernel_tlb_shootdown_mask_internal(uint64_t target_mask,
                 return PROS_TLB_SHOOTDOWN_EBUSY;
         }
 
-        if (!__atomic_compare_exchange_n(&target->tlb_ipi_busy,
+        prior_request = __atomic_load_n(
+            &target->tlb_ipi_request_generation, __ATOMIC_ACQUIRE);
+        prior_ack = __atomic_load_n(
+            &target->tlb_ipi_ack_generation, __ATOMIC_ACQUIRE);
+        if (prior_request != prior_ack ||
+            !__atomic_compare_exchange_n(&target->tlb_ipi_busy,
                                          &expected_busy, 1u, 0,
                                          __ATOMIC_ACQ_REL,
                                          __ATOMIC_ACQUIRE))
             return PROS_TLB_SHOOTDOWN_EBUSY;
 
-        generation = __atomic_load_n(&target->tlb_ipi_request_generation,
-                                     __ATOMIC_RELAXED) + 1u;
+        generation = prior_request + 1u;
         if (generation == 0u)
             generation = 1u;
         __atomic_store_n(&target->tlb_ipi_virtual_address, virtual_address,
