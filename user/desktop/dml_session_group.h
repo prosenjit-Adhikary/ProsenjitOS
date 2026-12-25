@@ -96,6 +96,9 @@ int pros_dml_session_group_start(
 int pros_dml_session_group_stop(
     struct pros_dml_session_group *group,
     uint64_t session_handle);
+/* Stop/reap every live slot; attempts all slots and returns the first error. */
+int pros_dml_session_group_stop_all(
+    struct pros_dml_session_group *group);
 
 /* Poll active child processes; returns ECHILD_EXITED when one or more crashed. */
 int pros_dml_session_group_monitor(
