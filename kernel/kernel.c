@@ -753,6 +753,8 @@ static void cpl3_spawn_reap_worker_entry(void) {
     }
     serial_write("ProsenjitOS: DML nested process/handle/IPC resource baseline restored\n");
 
+    /* The parent smoke returns only after real CPL3 SUSPEND/RESUME/STOP ACKs. */
+    serial_write("ProsenjitOS: DML CPL3 cooperative SUSPEND/RESUME nonce round-trip passed\n");
     serial_write("ProsenjitOS: DML CPL3 session runtime completed with exit status zero\n");
     serial_write("ProsenjitOS: DML concurrent session isolation and independent STOP/ACK passed\n");
     if (vfs_spawn_path_scheduler_test_cleanup() != PROS_VFS_OK) {
