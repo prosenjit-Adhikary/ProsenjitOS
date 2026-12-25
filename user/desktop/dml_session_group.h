@@ -18,7 +18,8 @@ enum pros_dml_group_session_state {
 enum pros_dml_group_power_state {
     PROS_DML_GROUP_POWER_ACTIVE = 0,
     PROS_DML_GROUP_POWER_SUSPENDING = 1,
-    PROS_DML_GROUP_POWER_SUSPENDED = 2
+    PROS_DML_GROUP_POWER_SUSPENDED = 2,
+    PROS_DML_GROUP_POWER_RESUMING = 3
 };
 
 struct pros_dml_session_group_slot {
