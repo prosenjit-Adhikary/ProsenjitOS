@@ -46,11 +46,22 @@ struct pros_dml_session_group {
     struct pros_dml_session_group_slot slots[PROS_DML_MAX_SESSIONS];
 };
 
+struct pros_dml_session_group_restart_result {
+    uint64_t previous_session_handle;
+    uint64_t current_session_handle;
+    int32_t status;
+    uint32_t reserved;
+};
+
 struct pros_dml_session_group_report {
     uint32_t crashed_count;
     uint32_t restarted_count;
     uint32_t cooldown_pending_count;
     uint32_t restart_budget_exhausted_count;
+    uint32_t restart_result_count;
+    uint32_t reserved;
+    struct pros_dml_session_group_restart_result
+        restart_results[PROS_DML_MAX_SESSIONS];
 };
 
 
