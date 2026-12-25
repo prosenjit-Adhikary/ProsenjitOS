@@ -624,12 +624,16 @@ int ipc_channel_receive_reservation_valid_for_thread(
         thread->ipc_receive_buffer_pin.reserved == 0u &&
         thread->ipc_receive_length_pin.active <= 1u &&
         thread->ipc_receive_length_pin.reserved == 0u &&
-        (!thread->ipc_receive_buffer_pin.active ||
-         (thread->process &&
-          thread->ipc_receive_buffer_pin.size != 0u)) &&
-        (!thread->ipc_receive_length_pin.active ||
-         (thread->process &&
-          thread->ipc_receive_length_pin.size != 0u));
+        (thread->ipc_receive_buffer_pin.active
+            ? (thread->process &&
+               thread->ipc_receive_buffer_pin.size != 0u)
+            : (thread->ipc_receive_buffer_pin.virtual_address == 0u &&
+               thread->ipc_receive_buffer_pin.size == 0u)) &&
+        (thread->ipc_receive_length_pin.active
+            ? (thread->process &&
+               thread->ipc_receive_length_pin.size != 0u)
+            : (thread->ipc_receive_length_pin.virtual_address == 0u &&
+               thread->ipc_receive_length_pin.size == 0u));
     ipc_unlock(channel, irq_flags);
     return valid;
 }
