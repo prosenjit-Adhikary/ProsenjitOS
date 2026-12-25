@@ -1035,6 +1035,9 @@ int main(void)
               first_handle != 0u, 30);
         CHECK(pros_dml_session_group_monitor(&group, 100u, &crashed) ==
               PROS_DML_OK && crashed == 0u, 30);
+        CHECK(pros_dml_session_group_monitor(&group, 99u, &crashed) ==
+              PROS_DML_EBACKEND && crashed == 0u &&
+              mock.poll_count == 3u, 30);
         mock.poll_crash_once = 1;
         CHECK(pros_dml_session_group_monitor(&group, 100u, &crashed) ==
               PROS_DML_ECHILD_EXITED && crashed == 1u, 30);
@@ -1042,6 +1045,9 @@ int main(void)
               PROS_DML_OK && state == PROS_DML_GROUP_SESSION_FAILED, 30);
         CHECK(pros_dml_session_group_active_count(&group, &active) ==
               PROS_DML_OK && active == 1u, 30);
+        CHECK(pros_dml_session_group_restart_failed(
+                  &group, first_handle, 99u, &restarted_handle) ==
+                  PROS_DML_EBACKEND && restarted_handle == 0u, 30);
         CHECK(pros_dml_session_group_restart_failed(
                   &group, first_handle, 109u, &restarted_handle) ==
                   PROS_DML_EAGAIN && restarted_handle == 0u, 30);
@@ -1108,6 +1114,11 @@ int main(void)
               report.restarted_count == 0u &&
               report.cooldown_pending_count == 1u &&
               report.restart_budget_exhausted_count == 0u, 33);
+        CHECK(pros_dml_session_group_supervise(&group, 99u, &report) ==
+              PROS_DML_EBACKEND && report.crashed_count == 0u &&
+              report.restarted_count == 0u &&
+              report.cooldown_pending_count == 0u &&
+              report.restart_result_count == 0u, 33);
         CHECK(pros_dml_session_group_supervise(&group, 109u, &report) ==
               PROS_DML_OK && report.crashed_count == 0u &&
               report.restarted_count == 0u &&
