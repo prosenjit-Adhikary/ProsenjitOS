@@ -1873,6 +1873,51 @@ void kernel_ap_entry(struct pros_ap_startup_mailbox *mailbox,
         goto failed;
 #if defined(PROS_AP_STARTUP_QEMU_TEST)
     __atomic_store_n(&boot_ap_startup_debug_stage, 9u, __ATOMIC_RELEASE);
+
+    /*
+     * Exercise this AP's private LAPIC timer gate with one real one-shot
+     * interrupt. The callback updates only this CPU's timer clock; one tick
+     * must not trigger scheduler preemption (the policy is every tenth tick).
+     * This test-only path never publishes AP online state or a current thread.
+     */
+    {
+        uint64_t tick_before = __atomic_load_n(
+            &cpu->timer_local_tick_count, __ATOMIC_ACQUIRE);
+        uint64_t eoi_before = __atomic_load_n(
+            &cpu->lapic_timer_eoi_count, __ATOMIC_ACQUIRE);
+        uint32_t timer_budget = 500000000u;
+        int timer_rc = pros_apic_lapic_timer_configure(
+            boot_lapic_mmio, PROS_APIC_VECTOR_TIMER, 0u, 3u, 200000u);
+        if (timer_rc == PROS_APIC_OK)
+            timer_rc = pros_apic_lapic_timer_set_mask(boot_lapic_mmio, 0u);
+        if (timer_rc == PROS_APIC_OK) {
+            __asm__ volatile ("sti" ::: "memory");
+            while (timer_budget-- != 0u &&
+                   __atomic_load_n(&cpu->timer_local_tick_count,
+                                   __ATOMIC_ACQUIRE) == tick_before)
+                __asm__ volatile ("pause" ::: "memory");
+            __asm__ volatile ("cli" ::: "memory");
+        }
+        {
+            int stop_rc = pros_apic_lapic_timer_stop(boot_lapic_mmio);
+            if (timer_rc == PROS_APIC_OK && stop_rc != PROS_APIC_OK)
+                timer_rc = stop_rc;
+        }
+        if (timer_rc == PROS_APIC_OK &&
+            __atomic_load_n(&cpu->timer_local_tick_count,
+                            __ATOMIC_ACQUIRE) == tick_before + 1u &&
+            __atomic_load_n(&cpu->lapic_timer_eoi_count,
+                            __ATOMIC_ACQUIRE) == eoi_before + 1u &&
+            timer_should_preempt() == 0 &&
+            __atomic_load_n(&cpu->timer_last_preempt_tick,
+                            __ATOMIC_ACQUIRE) == tick_before + 1u &&
+            __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) == 0u &&
+            cpu->current_thread == 0u && cpu->current_process == 0u) {
+            __atomic_store_n(&cpu->ap_timer_test_state, 1u, __ATOMIC_RELEASE);
+        } else {
+            __atomic_store_n(&cpu->ap_timer_test_state, 2u, __ATOMIC_RELEASE);
+        }
+    }
 #endif
 
     /*
@@ -2364,6 +2409,43 @@ static int ap_startup_qemu_selftest(void)
         serial_write("\n");
 
     }
+
+    /*
+     * The AP one-shot tests run independently while the BSP starts the rest
+     * of the APs. Require one timer entry, one local EOI and no preemption on
+     * each AP, while all APs remain offline with no current thread/process.
+     */
+    for (uint32_t target = 0u; target < count; ++target) {
+        struct pros_cpu_local *target_cpu =
+            &boot_cpu_local_registry.cpus[target];
+        uint32_t timer_budget = 500000000u;
+        if (target == boot_cpu_runtime.topology.bsp_index)
+            continue;
+        while (timer_budget-- != 0u &&
+               __atomic_load_n(&target_cpu->ap_timer_test_state,
+                               __ATOMIC_ACQUIRE) == 0u)
+            __asm__ volatile ("pause" ::: "memory");
+        if (__atomic_load_n(&target_cpu->ap_timer_test_state,
+                            __ATOMIC_ACQUIRE) != 1u ||
+            __atomic_load_n(&target_cpu->timer_local_tick_count,
+                            __ATOMIC_ACQUIRE) != 1u ||
+            __atomic_load_n(&target_cpu->timer_last_preempt_tick,
+                            __ATOMIC_ACQUIRE) != 1u ||
+            __atomic_load_n(&target_cpu->lapic_timer_eoi_count,
+                            __ATOMIC_ACQUIRE) != 1u ||
+            __atomic_load_n(&target_cpu->online, __ATOMIC_ACQUIRE) != 0u ||
+            target_cpu->current_thread != 0u ||
+            target_cpu->current_process != 0u) {
+            serial_write("ProsenjitOS: ERROR AP-QEMU local LAPIC timer test failed logical ID=");
+            serial_hex64(target);
+            serial_write("\n");
+            return PROS_AP_STARTUP_EFORMAT;
+        }
+        serial_write("ProsenjitOS: AP-QEMU local LAPIC timer one-shot and exactly-once EOI verified logical ID=");
+        serial_hex64(target);
+        serial_write("\n");
+    }
+    serial_write("ProsenjitOS: AP-QEMU private LAPIC timer delivery passed; APs remain offline and unscheduled\n");
 
     if (started == 0u || started != count - 1u) {
         serial_write("ProsenjitOS: AP-QEMU discovered AP count mismatch started=");
