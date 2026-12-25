@@ -395,8 +395,12 @@ jobs:
           require_log "ProsenjitOS: process-thread stack reap regression passed"
           require_log "ProsenjitOS: TSS active-stack reap guard passed"
           require_log "ProsenjitOS: IPC wait-queue block/wakeup test passed"
+          require_log "ProsenjitOS: IPC unpublished continuation registration guard passed"
           require_log "ProsenjitOS: interrupt-frame scheduler save/restore test passed"
           require_log "ProsenjitOS: TSS RSP0 rollback after failed CR3 switch passed"
+          require_log "ProsenjitOS: BSP kernel GS_BASE initialized and FSGSBASE disabled"
+          require_log "ProsenjitOS: SWAPGS round-trip and vector-2 paranoid NMI selftest passed"
+          require_log "ProsenjitOS: per-thread FS_BASE/KERNEL_GS_BASE scheduler transition selftest passed"
           require_log "ProsenjitOS: partition discovery self-test passed"
           require_log "ProsenjitOS: VFS provider registry boundary self-test passed"
           require_log "ProsenjitOS: process lifecycle self-test passed"
@@ -430,6 +434,12 @@ jobs:
       - name: Exercise reserved LINT0 PM timer scheduler handoff in QEMU
         if: steps.changes.outputs.iso_boot == 'true'
         run: bash scripts/test_lint0_nmi_pm_timer_qemu.sh
+
+      - name: Exercise AP hardware startup on a secondary QEMU vCPU
+        if: steps.changes.outputs.iso_boot == 'true'
+        run: |
+          bash -n scripts/test_ap_startup_qemu.sh
+          bash scripts/test_ap_startup_qemu.sh
 
       - name: Boot-test native BIOS image in QEMU
         if: steps.changes.outputs.native_boot == 'true'
@@ -530,6 +540,9 @@ jobs:
           require_native_log "ProsenjitOS: IPC wait-queue block/wakeup test passed"
           require_native_log "ProsenjitOS: interrupt-frame scheduler save/restore test passed"
           require_native_log "ProsenjitOS: TSS RSP0 rollback after failed CR3 switch passed"
+          require_native_log "ProsenjitOS: BSP kernel GS_BASE initialized and FSGSBASE disabled"
+          require_native_log "ProsenjitOS: SWAPGS round-trip and vector-2 paranoid NMI selftest passed"
+          require_native_log "ProsenjitOS: per-thread FS_BASE/KERNEL_GS_BASE scheduler transition selftest passed"
           require_native_log "ProsenjitOS: partition discovery self-test passed"
           require_native_log "ProsenjitOS: VFS provider registry boundary self-test passed"
           require_native_log "ProsenjitOS: process lifecycle self-test passed"

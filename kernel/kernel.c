@@ -47,10 +47,21 @@
 #include "cpu_runtime.h"
 #include "cpu_local.h"
 #include "cpu_arch.h"
+#include "segment_state.h"
 #include "kernel_cpu.h"
 #include "apic.h"
+#include "ap_trampoline_page.h"
+#include "ap_startup.h"
 #include "../include/abi/syscall.h"
 #include "../include/abi/boot.h"
+
+extern char __kernel_start[];
+extern char __kernel_end[];
+extern char __kernel_text_start[];
+extern char __kernel_text_end[];
+extern char pros_ap_long_mode_transition[];
+extern const uint8_t _binary_ap_trampoline_bin_start[];
+extern const uint8_t _binary_ap_trampoline_bin_end[];
 
 /* Bootstrap stack symbols are consumed by early LAPIC/CPU-local initialization. */
 extern char stack_top[];
@@ -68,8 +79,35 @@ extern char ist3_stack_top[];
 
 static volatile uint16_t *const VGA = (uint16_t *)VGA_ADDRESS;
 
+static int kernel_process_lookup_matches(uint64_t pid,
+                                            const struct pros_process *expected)
+{
+    struct pros_process *process = process_lookup_retain(pid);
+    int matches = process == expected;
+    if (process && object_release(&process->object) != 0)
+        return 0;
+    return matches;
+}
+
+/* Read BIOS Data Area fields without forming a C pointer to low address zero. */
+static uint16_t kernel_read_bda_u16(uint16_t physical_address)
+{
+    uint16_t value;
+    const uintptr_t address = (uintptr_t)physical_address;
+    __asm__ volatile ("movw (%1), %0"
+                      : "=r"(value)
+                      : "r"(address)
+                      : "memory");
+    return value;
+}
+
 static struct pros_interrupt_frame scheduler_init_frame;
 static struct pros_interrupt_frame scheduler_worker_frame;
+/* Real CPL3 IPC runtime-test sender; channel storage remains owned by kernel_main. */
+static struct pros_thread ipc_runtime_sender_thread;
+static struct pros_ipc_channel *ipc_runtime_sender_channel;
+static struct pros_thread *ipc_runtime_receiver_thread;
+static volatile uint32_t ipc_runtime_sender_sent;
 
 static volatile uint64_t scheduler_test_init_progress;
 static volatile uint64_t scheduler_test_worker_progress;
@@ -121,6 +159,21 @@ static uint8_t boot_cpu_ap_stacks[PROS_CPU_TOPOLOGY_MAX_CPUS]
     [PROS_CPU_AP_STACK_COUNT][PROS_CPU_AP_STACK_BYTES]
     __attribute__((aligned(4096)));
 static struct pros_apic_base_info boot_apic_base;
+/* Firmware-selected SIPI page remains inert until its image is copied below. */
+static uint64_t boot_sipi_page_candidate;
+#if defined(PROS_AP_STARTUP_QEMU_TEST)
+static volatile uint32_t boot_ap_startup_debug_stage;
+/* Test-only rendezvous holds each AP in its NMI handler until all arrived. */
+static volatile uint32_t boot_ap_nmi_rendezvous_active;
+static volatile uint32_t boot_ap_nmi_rendezvous_release;
+static volatile uint64_t boot_ap_nmi_rendezvous_arrived;
+static volatile uint64_t boot_ap_nmi_rendezvous_completed;
+/* Maskable fixed-IPI rendezvous is isolated to the AP-startup test image. */
+static volatile uint32_t boot_ap_ipi_rendezvous_active;
+static volatile uint32_t boot_ap_ipi_rendezvous_release;
+static volatile uint64_t boot_ap_ipi_rendezvous_arrived;
+static volatile uint64_t boot_ap_ipi_rendezvous_completed;
+#endif
 static volatile uint32_t *boot_lapic_mmio;
 static struct pros_apic_lapic_info boot_lapic_info;
 static struct pros_apic_ioapic_probe
@@ -161,6 +214,34 @@ struct pros_cpu_local *kernel_cpu_current_local(void)
     if (pros_cpu_local_current_xapic(
             &boot_cpu_local_registry, id_register, &cpu) !=
         PROS_CPU_LOCAL_OK)
+        return 0;
+    return cpu;
+}
+
+/* Resolve the executing CPU during its early AP C-entry, before the AP is
+ * published online. Registry validation still checks every CPU record and
+ * rejects duplicate APIC IDs, bad self pointers and malformed topology. */
+struct pros_cpu_local *kernel_cpu_current_local_candidate(void)
+{
+    uint32_t logical_id = UINT32_MAX;
+    if (!boot_lapic_mmio || boot_cpu_local_registry.count == 0u ||
+        boot_cpu_local_registry.count != boot_cpu_topology.count)
+        return 0;
+
+    const uint32_t id_register =
+        boot_lapic_mmio[0x20u / sizeof(uint32_t)];
+    if ((id_register & 0x00FFFFFFu) != 0u ||
+        pros_cpu_local_find_apic_id(
+            &boot_cpu_local_registry, id_register >> 24, &logical_id) !=
+            PROS_CPU_LOCAL_OK ||
+        logical_id >= boot_cpu_local_registry.count)
+        return 0;
+
+    struct pros_cpu_local *cpu =
+        &boot_cpu_local_registry.cpus[logical_id];
+    if (cpu->logical_id != logical_id ||
+        cpu->topology_index != logical_id ||
+        cpu->self != (uint64_t)(uintptr_t)cpu)
         return 0;
     return cpu;
 }
@@ -264,13 +345,35 @@ static void serial_write(const char *text) {
         serial_putc(text[i]);
     }
 }
+
+static void ipc_runtime_sender_entry(void) {
+    static const uint8_t payload[3] = { 'I', 'P', 'C' };
+    /* Keep the receiver parked until send and duplicate-wake assertions finish. */
+    __asm__ volatile ("cli" ::: "memory");
+    struct pros_ipc_channel *channel = ipc_runtime_sender_channel;
+    if (!channel || !ipc_runtime_receiver_thread ||
+        ipc_channel_send(channel, payload, sizeof(payload)) != PROSENJIT_IPC_OK ||
+        /* A second wake for the same reservation must not enqueue the receiver again. */
+        ipc_channel_wake_thread(channel, ipc_runtime_receiver_thread) !=
+            PROSENJIT_IPC_EEMPTY)
+        __atomic_store_n(&ipc_runtime_sender_sent, 2u, __ATOMIC_RELEASE);
+    else
+        __atomic_store_n(&ipc_runtime_sender_sent, 1u, __ATOMIC_RELEASE);
+    /* Only now allow a timer tick to switch to the fully-woken receiver. */
+    __asm__ volatile ("sti" ::: "memory");
+    /* Stay schedulable so a timer interrupt can hand the CPU to the woken CPL3 receiver. */
+    for (;;) __asm__ volatile ("pause" ::: "memory");
+}
 static void serial_hex64(uint64_t value) {
     static const char hex[] = "0123456789ABCDEF";
     serial_write("0x");
     for (int shift = 60; shift >= 0; shift -= 4) serial_putc(hex[(value >> shift) & 0xFu]);
 }
 
-#define BOOT_ACPI_READER_MAX_MAPPINGS 128u
+/* One root header + full root, every bounded root candidate header, and
+ * full MADT/FADT tables. Keep this in static storage: the maximum is larger
+ * than a safe bootstrap kernel-stack allocation. */
+#define BOOT_ACPI_READER_MAX_MAPPINGS (PROS_ACPI_ROOT_MAX_ENTRIES + 4u)
 
 struct boot_acpi_reader_mapping {
     uint64_t physical;
@@ -293,9 +396,10 @@ static int acpi_phys_reader(void *context, uint64_t physical,
         return -1;
 
     /*
-     * Do not infer accessibility from the early identity-map limit. The
-     * active page-table root may not preserve every firmware page mapping.
-     * Route ACPI table reads through the dedicated firmware virtual window.
+     * Always use a dedicated read-only, NX firmware alias instead of the
+     * broad writable bootstrap identity map. This gives ACPI-reclaim/NVS
+     * tables one consistent access policy and also supports tables above
+     * the 1-GiB bootstrap identity-map window.
      */
 
     for (uint32_t i = 0u; i < reader->mapping_count; ++i) {
@@ -326,7 +430,7 @@ static int acpi_phys_reader(void *context, uint64_t physical,
         int map_rc = paging_map_ram_region(physical, (uint64_t)length,
                                            &virtual_address);
         if (map_rc != 0) {
-            serial_write("ProsenjitOS: ACPI high-physical RAM map failed; phys=");
+            serial_write("ProsenjitOS: ACPI firmware RAM map failed; phys=");
             serial_hex64(physical);
             serial_write("; length=");
             serial_hex64((uint64_t)length);
@@ -520,26 +624,59 @@ static uint32_t acpi_pm_timer_delta(uint32_t start, uint32_t end)
     return (end - start) & boot_acpi_pm_timer.counter_mask;
 }
 
+/* Busy-wait against the validated ACPI PM timer, never against an assumed
+ * CPU-frequency spin count. The finite poll budget is only a failure bound;
+ * elapsed time is determined exclusively by the hardware counter. */
+static int acpi_pm_timer_wait_us(uint32_t microseconds)
+{
+    uint32_t start;
+    uint32_t current;
+    uint32_t target_ticks;
+    /* Bound a stalled firmware timer without letting 10M port reads hang a CPU. */
+    uint64_t poll_budget = 1000000ULL;
+
+    if (!boot_acpi_pm_timer_valid ||
+        pros_acpi_pm_timer_ticks_for_us(&boot_acpi_pm_timer,
+                                        microseconds,
+                                        &target_ticks) !=
+            PROS_ACPI_FADT_OK)
+        return -1;
+    if (acpi_pm_timer_read(&start) != 0)
+        return -1;
+
+    while (poll_budget-- != 0u) {
+        uint32_t elapsed;
+        if (acpi_pm_timer_read(&current) != 0)
+            return -1;
+        if (pros_acpi_pm_timer_elapsed(start, current,
+                                       boot_acpi_pm_timer.counter_mask,
+                                       &elapsed) != PROS_ACPI_FADT_OK)
+            return -1;
+        if (elapsed >= target_ticks)
+            return 0;
+        __asm__ volatile ("pause" ::: "memory");
+    }
+    return -1;
+}
+
 static int acpi_pm_timer_selftest(void)
 {
     uint32_t start;
     uint32_t current;
-    uint64_t spin_budget = 1000000ULL;
+    uint32_t elapsed;
 
     if (acpi_pm_timer_read(&start) != 0)
         return -1;
-    while (spin_budget-- != 0u) {
-        if (acpi_pm_timer_read(&current) != 0)
-            return -1;
-        {
-            uint32_t delta = acpi_pm_timer_delta(start, current);
-            if (delta != 0u &&
-                delta < (boot_acpi_pm_timer.counter_mask >> 1))
-                return 0;
-        }
-        __asm__ volatile ("pause" ::: "memory");
-    }
-    return -1;
+    if (acpi_pm_timer_wait_us(10u) != 0)
+        return -1;
+    if (acpi_pm_timer_read(&current) != 0)
+        return -1;
+    if (pros_acpi_pm_timer_elapsed(start, current,
+                                   boot_acpi_pm_timer.counter_mask,
+                                   &elapsed) != PROS_ACPI_FADT_OK ||
+        elapsed == 0u)
+        return -1;
+    return 0;
 }
 
 static void acpi_discover_fadt_pm_timer(
@@ -616,8 +753,10 @@ static void acpi_discover_fadt_pm_timer(
 
 static void acpi_discover_boot_topology(void)
 {
-    struct boot_acpi_reader_context reader = {0};
+    static struct boot_acpi_reader_context reader;
     int rc;
+    /* Repeated discovery must not inherit stale aliases or consume budget. */
+    acpi_release_reader_mappings(&reader);
     if (boot_acpi_rsdp_size == 0u) {
         serial_write("ProsenjitOS: ACPI topology discovery skipped: no boot RSDP\n");
         return;
@@ -635,7 +774,7 @@ static void acpi_discover_boot_topology(void)
         serial_write("; RSDP bytes=");
         for (uint32_t i = 0u; i < 20u; ++i)
             serial_hex64(boot_acpi_rsdp[i]);
-        serial_write("; root signature read deferred to bounded ACPI reader\n");
+        serial_write("; root signature read deferred to the checked firmware mapping path\n");
     }
     rc = pros_acpi_find_madt(boot_acpi_rsdp, boot_acpi_rsdp_size,
                              acpi_phys_reader, &reader,
@@ -890,7 +1029,8 @@ static void apic_probe_boot_lapic(void)
              * The shared accessor is the scheduler/architecture boundary;
              * it does not infer identity from GS_BASE.
              */
-            if (!current_cpu || current_cpu != bsp) {
+            if (!current_cpu || current_cpu != bsp ||
+                pros_segment_state_init_cpu(bsp) != PROS_SEGMENT_STATE_OK) {
                 arch_rc = PROS_CPU_ARCH_EFORMAT;
             } else {
                 arch_rc = pros_cpu_arch_prepare(
@@ -899,6 +1039,8 @@ static void apic_probe_boot_lapic(void)
                     (uint64_t)(uintptr_t)ist1_stack_top,
                     (uint64_t)(uintptr_t)ist2_stack_top,
                     (uint64_t)(uintptr_t)ist3_stack_top);
+                if (arch_rc == PROS_CPU_ARCH_OK)
+                    bsp->bootstrap_stack_top = bsp->kernel_stack_top;
             }
 
             /*
@@ -941,6 +1083,8 @@ static void apic_probe_boot_lapic(void)
                     &boot_cpu_arch_states[cpu_index], cpu,
                     stack_tops[0], stack_tops[1],
                     stack_tops[2], stack_tops[3]);
+                if (arch_rc == PROS_CPU_ARCH_OK)
+                    cpu->bootstrap_stack_top = cpu->kernel_stack_top;
             }
 
             /*
@@ -991,12 +1135,26 @@ static void apic_probe_boot_lapic(void)
                 pros_cpu_local_validate(&boot_cpu_local_registry) !=
                     PROS_CPU_LOCAL_OK)
                 arch_rc = PROS_CPU_ARCH_EFORMAT;
+
+            /* Exercise the actual privileged SWAPGS/NMI path and per-thread
+             * FS/GS save/restore only after IDT, TSS and BSP CPU-local state
+             * have all been installed. */
+            if (arch_rc == PROS_CPU_ARCH_OK &&
+                (pros_segment_state_selftest(bsp) != PROS_SEGMENT_STATE_OK ||
+                 pros_segment_state_thread_switch_selftest() !=
+                    PROS_SEGMENT_STATE_OK ||
+                 pros_segment_state_validate_kernel_context() !=
+                    PROS_SEGMENT_STATE_OK))
+                arch_rc = PROS_CPU_ARCH_EFORMAT;
         }
 
         if (topology_rc == PROS_CPU_TOPOLOGY_OK &&
             runtime_rc == PROS_CPU_RUNTIME_OK &&
             local_rc == PROS_CPU_LOCAL_OK &&
             arch_rc == PROS_CPU_ARCH_OK) {
+            serial_write("ProsenjitOS: BSP kernel GS_BASE initialized and FSGSBASE disabled\n");
+            serial_write("ProsenjitOS: SWAPGS round-trip and vector-2 paranoid NMI selftest passed\n");
+            serial_write("ProsenjitOS: per-thread FS_BASE/KERNEL_GS_BASE scheduler transition selftest passed\n");
             serial_write("ProsenjitOS: CPU lifecycle/local registries and private GDT/TSS/IDT metadata prepared; candidates=");
             serial_hex64(boot_cpu_topology.count);
             serial_write("; online=");
@@ -1550,6 +1708,686 @@ out:
     return rc;
 }
 
+/*
+ * First-stage AP C entry. This installs only the target CPU's private GDT/TSS,
+ * IDT and local-APIC software-enable state. It deliberately does NOT publish
+ * the AP online, enable interrupts, start its scheduler, or return to work.
+ * The trampoline halts the AP after this function returns.
+ */
+__attribute__((noreturn))
+void kernel_ap_entry(struct pros_ap_startup_mailbox *mailbox,
+                     uint64_t observed_apic_id, uint64_t logical_id)
+{
+    struct pros_cpu_local *cpu = 0;
+    struct pros_cpu_arch_state *arch = 0;
+    struct gdtr_snapshot gdtr;
+    struct pros_apic_lapic_info apic_info;
+    struct {
+        uint16_t limit;
+        uint64_t base;
+    } __attribute__((packed)) idtr;
+    struct {
+        uint16_t limit;
+        uint64_t base;
+    } __attribute__((packed)) loaded_idtr;
+    struct gdtr_snapshot loaded_gdtr;
+    uint16_t loaded_tr = 0u;
+    uint32_t apic_base_msr_low = 0u;
+    uint32_t apic_base_msr_high = 0u;
+    uint64_t apic_base_msr;
+    uint64_t mailbox_address = (uint64_t)(uintptr_t)mailbox;
+    uint64_t trampoline_page = mailbox_address &
+        ~((uint64_t)PROS_AP_STARTUP_PAGE_BYTES - 1u);
+    uint32_t apic_id = (uint32_t)observed_apic_id;
+    int rc = PROS_AP_STARTUP_EINVAL;
+
+    __asm__ volatile ("cli" ::: "memory");
+#if defined(PROS_AP_STARTUP_QEMU_TEST)
+    __atomic_store_n(&boot_ap_startup_debug_stage, 1u, __ATOMIC_RELEASE);
+#endif
+    if (!mailbox || observed_apic_id > UINT32_MAX ||
+        logical_id > UINT32_MAX || !boot_lapic_mmio ||
+        !boot_cpu_local_registry.count ||
+        logical_id >= boot_cpu_local_registry.count ||
+        mailbox->logical_id != (uint32_t)logical_id ||
+        mailbox->target_apic_id != apic_id)
+        goto failed;
+
+    rc = pros_ap_startup_mailbox_validate(
+        mailbox, mailbox_address, trampoline_page, &boot_cpu_runtime,
+        &boot_cpu_local_registry, boot_cpu_arch_states,
+        (uint64_t)(uintptr_t)kernel_ap_entry);
+    if (rc != PROS_AP_STARTUP_OK)
+        goto failed;
+#if defined(PROS_AP_STARTUP_QEMU_TEST)
+    __atomic_store_n(&boot_ap_startup_debug_stage, 2u, __ATOMIC_RELEASE);
+#endif
+
+    /*
+     * IA32_APIC_BASE is per-CPU. The trampoline proved the AP advertises
+     * MSR/APIC support and enabled xAPIC mode; now prove its physical base is
+     * exactly the BSP-validated mapping before dereferencing the MMIO window.
+     */
+    __asm__ volatile ("rdmsr"
+                      : "=a"(apic_base_msr_low), "=d"(apic_base_msr_high)
+                      : "c"(0x1Bu));
+    apic_base_msr = ((uint64_t)apic_base_msr_high << 32) |
+                    apic_base_msr_low;
+    if (!boot_apic_base.globally_enabled || boot_apic_base.x2apic_enabled ||
+        (apic_base_msr & ~0xFFFULL) != boot_apic_base.physical_base ||
+        (apic_base_msr & (1ULL << 11)) == 0u ||
+        (apic_base_msr & ((1ULL << 10) | (1ULL << 8))) != 0u)
+        goto failed;
+#if defined(PROS_AP_STARTUP_QEMU_TEST)
+    __atomic_store_n(&boot_ap_startup_debug_stage, 3u, __ATOMIC_RELEASE);
+#endif
+
+    cpu = &boot_cpu_local_registry.cpus[(uint32_t)logical_id];
+    arch = pros_cpu_arch_state_for_cpu(
+        cpu, boot_cpu_arch_states, boot_cpu_local_registry.count);
+    if (!arch || cpu->is_bsp != 0u ||
+        __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u ||
+        pros_apic_decode_lapic_registers(
+            boot_lapic_mmio[0x20u / sizeof(uint32_t)],
+            boot_lapic_mmio[0x30u / sizeof(uint32_t)],
+            &apic_info) != PROS_APIC_OK ||
+        apic_info.apic_id != apic_id)
+        goto failed;
+#if defined(PROS_AP_STARTUP_QEMU_TEST)
+    __atomic_store_n(&boot_ap_startup_debug_stage, 4u, __ATOMIC_RELEASE);
+#endif
+
+    if (pros_ap_startup_mailbox_transition(
+            mailbox, PROS_AP_STARTUP_STATE_PREPARED,
+            PROS_AP_STARTUP_STATE_ENTERED) != PROS_AP_STARTUP_OK)
+        goto failed;
+#if defined(PROS_AP_STARTUP_QEMU_TEST)
+    __atomic_store_n(&boot_ap_startup_debug_stage, 5u, __ATOMIC_RELEASE);
+#endif
+
+    gdtr.limit = cpu->gdt_limit;
+    gdtr.base = cpu->gdt_base;
+    if (cpu_load_private_gdt_tss(&gdtr, cpu->tss_selector) != 0)
+        goto failed;
+#if defined(PROS_AP_STARTUP_QEMU_TEST)
+    __atomic_store_n(&boot_ap_startup_debug_stage, 6u, __ATOMIC_RELEASE);
+#endif
+
+    idtr.limit = cpu->idt_limit;
+    idtr.base = cpu->idt_base;
+    __asm__ volatile ("lidt %0" : : "m"(idtr) : "memory");
+
+    __asm__ volatile ("sgdt %0" : "=m"(loaded_gdtr));
+    __asm__ volatile ("sidt %0" : "=m"(loaded_idtr));
+    __asm__ volatile ("str %0" : "=r"(loaded_tr));
+    if (loaded_gdtr.limit != gdtr.limit ||
+        loaded_gdtr.base != gdtr.base ||
+        loaded_idtr.limit != idtr.limit ||
+        loaded_idtr.base != idtr.base ||
+        loaded_tr != cpu->tss_selector ||
+        pros_cpu_arch_validate(arch, cpu) != PROS_CPU_ARCH_OK)
+        goto failed;
+
+    /* Every AP must install its own kernel GS record before it can report
+     * READY. The AP remains offline and interrupts/scheduling stay disabled. */
+    if (pros_segment_state_init_cpu(cpu) != PROS_SEGMENT_STATE_OK)
+        goto failed;
+    {
+        uint64_t ap_gs, ap_fs, ap_user_gs;
+        pros_segment_state_read_bases(&ap_gs, &ap_fs, &ap_user_gs);
+        if (ap_gs != cpu->self || ap_fs != 0u || ap_user_gs != 0u)
+            goto failed;
+    }
+#if defined(PROS_AP_STARTUP_QEMU_TEST)
+    serial_write("ProsenjitOS: AP-local kernel GS_BASE initialized; logical CPU = ");
+    serial_hex64(logical_id);
+    serial_write("\n");
+    __atomic_store_n(&boot_ap_startup_debug_stage, 7u, __ATOMIC_RELEASE);
+#endif
+
+    if (pros_apic_lapic_initialize(
+            boot_lapic_mmio, apic_info.max_lvt_entry,
+            PROS_APIC_VECTOR_SPURIOUS, PROS_APIC_VECTOR_ERROR) !=
+        PROS_APIC_OK)
+        goto failed;
+#if defined(PROS_AP_STARTUP_QEMU_TEST)
+    __atomic_store_n(&boot_ap_startup_debug_stage, 8u, __ATOMIC_RELEASE);
+#endif
+
+    if (pros_ap_startup_mailbox_transition(
+            mailbox, PROS_AP_STARTUP_STATE_ENTERED,
+            PROS_AP_STARTUP_STATE_READY) != PROS_AP_STARTUP_OK)
+        goto failed;
+#if defined(PROS_AP_STARTUP_QEMU_TEST)
+    __atomic_store_n(&boot_ap_startup_debug_stage, 9u, __ATOMIC_RELEASE);
+#endif
+
+    /*
+     * Production APs remain interrupt-disabled and unschedulable here.
+     * Only the dedicated QEMU test image enables maskable fixed IPIs, so it
+     * can prove this AP's private IDT/GS/LAPIC entry and EOI path.
+     */
+    __asm__ volatile ("" : : : "memory");
+#if defined(PROS_AP_STARTUP_QEMU_TEST)
+    for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
+#else
+    for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
+#endif
+
+failed:
+    if (mailbox) {
+        uint32_t state = __atomic_load_n(&mailbox->state, __ATOMIC_ACQUIRE);
+        if (state == PROS_AP_STARTUP_STATE_PREPARED)
+            (void)pros_ap_startup_mailbox_transition(
+                mailbox, PROS_AP_STARTUP_STATE_PREPARED,
+                PROS_AP_STARTUP_STATE_FAILED);
+        else if (state == PROS_AP_STARTUP_STATE_ENTERED)
+            (void)pros_ap_startup_mailbox_transition(
+                mailbox, PROS_AP_STARTUP_STATE_ENTERED,
+                PROS_AP_STARTUP_STATE_FAILED);
+    }
+    if (boot_cpu_runtime.topology.count &&
+        logical_id < boot_cpu_runtime.topology.count)
+        (void)pros_cpu_runtime_mark_failed(
+            &boot_cpu_runtime, (uint32_t)logical_id);
+    for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
+}
+
+#if defined(PROS_AP_STARTUP_QEMU_TEST)
+#define AP_STARTUP_QEMU_ICR_SPIN_BUDGET 100000u
+
+static volatile uint32_t ap_startup_qemu_wait_calls;
+
+static int ap_startup_qemu_send_init(
+    void *context, uint32_t destination_apic_id, uint8_t asserted)
+{
+    int rc;
+    (void)context;
+    serial_write(asserted ?
+        "ProsenjitOS: AP-QEMU INIT assert callback begin\n" :
+        "ProsenjitOS: AP-QEMU INIT deassert callback begin\n");
+    if (!boot_lapic_mmio)
+        return -1;
+    rc = pros_apic_lapic_send_init(
+        boot_lapic_mmio, destination_apic_id, asserted,
+        AP_STARTUP_QEMU_ICR_SPIN_BUDGET) == PROS_APIC_OK ? 0 : -1;
+    serial_write(rc == 0 ?
+        "ProsenjitOS: AP-QEMU INIT callback complete\n" :
+        "ProsenjitOS: AP-QEMU INIT callback failed\n");
+    return rc;
+}
+
+static int ap_startup_qemu_send_sipi(
+    void *context, uint32_t destination_apic_id, uint8_t startup_vector)
+{
+    int rc;
+    (void)context;
+    serial_write("ProsenjitOS: AP-QEMU SIPI callback begin\n");
+    if (!boot_lapic_mmio)
+        return -1;
+    rc = pros_apic_lapic_send_startup(
+        boot_lapic_mmio, destination_apic_id, startup_vector,
+        AP_STARTUP_QEMU_ICR_SPIN_BUDGET) == PROS_APIC_OK ? 0 : -1;
+    serial_write(rc == 0 ?
+        "ProsenjitOS: AP-QEMU SIPI callback complete\n" :
+        "ProsenjitOS: AP-QEMU SIPI callback failed\n");
+    return rc;
+}
+
+static int ap_startup_qemu_wait_us(void *context, uint32_t microseconds)
+{
+    uint64_t flags;
+    int rc;
+    uint32_t call_number;
+    (void)context;
+    __asm__ volatile ("pushfq; popq %0" : "=r"(flags));
+    call_number = __atomic_add_fetch(&ap_startup_qemu_wait_calls, 1u,
+                                     __ATOMIC_RELAXED);
+    if (call_number <= 4u) {
+        serial_write("ProsenjitOS: AP-QEMU PM wait begin us=");
+        serial_hex64(microseconds);
+        serial_write("\n");
+    }
+    if ((flags & (1ULL << 9)) != 0u)
+        return -1;
+
+    /*
+     * The first two protocol delays occur before SIPI and use the validated
+     * hardware PM timer. During TCG AP execution the virtual PM timer can stop
+     * advancing while vCPUs are running, so the test-only post-SIPI poll uses
+     * a bounded PAUSE loop. Production startup continues to use its hardware
+     * timer callback.
+     */
+    if (call_number <= 2u) {
+        if (!boot_acpi_pm_timer_valid)
+            return -1;
+        rc = acpi_pm_timer_wait_us(microseconds);
+        if (rc != 0) {
+            serial_write("ProsenjitOS: AP-QEMU PM wait failed us=");
+            serial_hex64(microseconds);
+            serial_write("\n");
+        } else if (call_number <= 4u) {
+            serial_write("ProsenjitOS: AP-QEMU PM wait complete\n");
+        }
+        return rc;
+    }
+
+    if (microseconds > 10000u)
+        return -1;
+    {
+        const uint64_t iterations = (uint64_t)microseconds * 3000ULL;
+        for (uint64_t i = 0u; i < iterations; ++i)
+            __asm__ volatile ("nop" ::: "memory");
+    }
+    if (call_number <= 4u)
+        serial_write("ProsenjitOS: AP-QEMU bounded TCG delay complete\n");
+    return 0;
+}
+
+/*
+ * Test-only hardware activation. It starts exactly one AP, waits for the
+ * C-entry READY handshake, and verifies that the AP remains offline. Normal
+ * production builds do not compile or call this path.
+ */
+/*
+ * Hold every AP simultaneously in its private NMI/IST context. A single
+ * sequential NMI check proves delivery but not cross-CPU concurrency; this
+ * barrier requires all discovered APs to enter before any may leave.
+ */
+static int ap_startup_qemu_nmi_rendezvous(uint32_t count)
+{
+    uint64_t expected_mask = 0u;
+    uint64_t before[PROS_CPU_TOPOLOGY_MAX_CPUS] = {0};
+    uint32_t bsp_index = boot_cpu_runtime.topology.bsp_index;
+    uint32_t spin_budget = 50000000u;
+    struct pros_cpu_local *bsp;
+
+    if (!boot_lapic_mmio || count < 2u ||
+        count > PROS_CPU_TOPOLOGY_MAX_CPUS || count > 64u ||
+        bsp_index >= count)
+        return PROS_AP_STARTUP_ESTATE;
+    bsp = &boot_cpu_local_registry.cpus[bsp_index];
+    if (bsp->is_bsp == 0u ||
+        __atomic_load_n(&bsp->online, __ATOMIC_ACQUIRE) == 0u)
+        return PROS_AP_STARTUP_ESTATE;
+
+    uint64_t bsp_before = __atomic_load_n(
+        &bsp->nmi_entry_count, __ATOMIC_ACQUIRE);
+    for (uint32_t i = 0u; i < count; ++i) {
+        struct pros_cpu_local *cpu = &boot_cpu_local_registry.cpus[i];
+        if (i == bsp_index)
+            continue;
+        if (cpu->logical_id != i || cpu->is_bsp != 0u ||
+            cpu->apic_id >= 0xFFu ||
+            __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u ||
+            pros_cpu_runtime_state(&boot_cpu_runtime, i) !=
+                PROS_CPU_STARTING ||
+            cpu->current_thread != 0u || cpu->current_process != 0u)
+            return PROS_AP_STARTUP_ESTATE;
+        before[i] = __atomic_load_n(
+            &cpu->nmi_entry_count, __ATOMIC_ACQUIRE);
+        expected_mask |= 1ULL << i;
+    }
+    if (expected_mask == 0u)
+        return PROS_AP_STARTUP_ESTATE;
+
+    __atomic_store_n(&boot_ap_nmi_rendezvous_arrived, 0u,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&boot_ap_nmi_rendezvous_completed, 0u,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&boot_ap_nmi_rendezvous_release, 0u,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&boot_ap_nmi_rendezvous_active, 1u,
+                     __ATOMIC_RELEASE);
+
+    /* Send every IPI before waiting: earlier APs remain inside NMI while the
+     * BSP delivers the remaining IPIs to their distinct physical APIC IDs. */
+    for (uint32_t i = 0u; i < count; ++i) {
+        struct pros_cpu_local *cpu = &boot_cpu_local_registry.cpus[i];
+        if (i == bsp_index)
+            continue;
+        int send_rc = pros_apic_lapic_send_nmi(
+            boot_lapic_mmio, cpu->apic_id, 100000u);
+        if (send_rc != PROS_APIC_OK) {
+            __atomic_store_n(&boot_ap_nmi_rendezvous_release, 1u,
+                             __ATOMIC_RELEASE);
+            __atomic_store_n(&boot_ap_nmi_rendezvous_active, 0u,
+                             __ATOMIC_RELEASE);
+            return PROS_AP_STARTUP_ESTATE;
+        }
+    }
+
+    while (spin_budget-- != 0u &&
+           (__atomic_load_n(&boot_ap_nmi_rendezvous_arrived,
+                            __ATOMIC_ACQUIRE) & expected_mask) != expected_mask)
+        __asm__ volatile ("pause" ::: "memory");
+
+    if ((__atomic_load_n(&boot_ap_nmi_rendezvous_arrived,
+                         __ATOMIC_ACQUIRE) & expected_mask) != expected_mask ||
+        __atomic_load_n(&bsp->nmi_entry_count, __ATOMIC_ACQUIRE) !=
+            bsp_before) {
+        __atomic_store_n(&boot_ap_nmi_rendezvous_release, 1u,
+                         __ATOMIC_RELEASE);
+        __atomic_store_n(&boot_ap_nmi_rendezvous_active, 0u,
+                         __ATOMIC_RELEASE);
+        return PROS_AP_STARTUP_EFORMAT;
+    }
+
+    /* All APs are now simultaneously inside nmi_dispatch() on their own
+     * private IST1 stacks. Release them only after the full arrival mask. */
+    __atomic_store_n(&boot_ap_nmi_rendezvous_release, 1u, __ATOMIC_RELEASE);
+    spin_budget = 50000000u;
+    while (spin_budget-- != 0u &&
+           (__atomic_load_n(&boot_ap_nmi_rendezvous_completed,
+                            __ATOMIC_ACQUIRE) & expected_mask) != expected_mask)
+        __asm__ volatile ("pause" ::: "memory");
+    __atomic_store_n(&boot_ap_nmi_rendezvous_active, 0u, __ATOMIC_RELEASE);
+
+    if ((__atomic_load_n(&boot_ap_nmi_rendezvous_completed,
+                         __ATOMIC_ACQUIRE) & expected_mask) != expected_mask)
+        return PROS_AP_STARTUP_EFORMAT;
+
+    for (uint32_t i = 0u; i < count; ++i) {
+        struct pros_cpu_local *cpu = &boot_cpu_local_registry.cpus[i];
+        if (i == bsp_index)
+            continue;
+        if (__atomic_load_n(&cpu->nmi_entry_count, __ATOMIC_ACQUIRE) !=
+                before[i] + 1u ||
+            __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u ||
+            pros_cpu_runtime_state(&boot_cpu_runtime, i) !=
+                PROS_CPU_STARTING ||
+            cpu->current_thread != 0u || cpu->current_process != 0u)
+            return PROS_AP_STARTUP_EFORMAT;
+    }
+
+    serial_write("ProsenjitOS: AP-QEMU concurrent directed NMI rendezvous passed; all AP callbacks overlapped; APs remain offline\n");
+    return PROS_AP_STARTUP_OK;
+}
+
+/*
+ * Test-only concurrent maskable fixed-IPI rendezvous. All APs must be
+ * interrupt-enabled in their private bootstrap loops and simultaneously enter
+ * the fixed IPI callback before the BSP releases any of them.
+ */
+static int ap_startup_qemu_ipi_rendezvous(uint32_t count)
+{
+    uint64_t expected_mask = 0u;
+    uint64_t before_entries[PROS_CPU_TOPOLOGY_MAX_CPUS] = {0};
+    uint64_t before_eois[PROS_CPU_TOPOLOGY_MAX_CPUS] = {0};
+    uint32_t bsp_index = boot_cpu_runtime.topology.bsp_index;
+    uint32_t spin_budget = 50000000u;
+    struct pros_cpu_local *bsp;
+
+    if (!boot_lapic_mmio || count < 2u ||
+        count > PROS_CPU_TOPOLOGY_MAX_CPUS || count > 64u ||
+        bsp_index >= count)
+        return PROS_AP_STARTUP_ESTATE;
+    bsp = &boot_cpu_local_registry.cpus[bsp_index];
+    if (bsp->is_bsp == 0u ||
+        __atomic_load_n(&bsp->online, __ATOMIC_ACQUIRE) == 0u)
+        return PROS_AP_STARTUP_ESTATE;
+
+    for (uint32_t i = 0u; i < count; ++i) {
+        struct pros_cpu_local *cpu = &boot_cpu_local_registry.cpus[i];
+        if (i == bsp_index)
+            continue;
+        if (cpu->logical_id != i || cpu->is_bsp != 0u ||
+            cpu->apic_id >= 0xFFu ||
+            __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u ||
+            pros_cpu_runtime_state(&boot_cpu_runtime, i) !=
+                PROS_CPU_STARTING ||
+            cpu->current_thread != 0u || cpu->current_process != 0u)
+            return PROS_AP_STARTUP_ESTATE;
+        before_entries[i] = __atomic_load_n(
+            &cpu->smp_ipi_entry_count, __ATOMIC_ACQUIRE);
+        before_eois[i] = __atomic_load_n(
+            &cpu->smp_ipi_eoi_count, __ATOMIC_ACQUIRE);
+        expected_mask |= 1ULL << i;
+    }
+    if (expected_mask == 0u)
+        return PROS_AP_STARTUP_ESTATE;
+
+    __atomic_store_n(&boot_ap_ipi_rendezvous_arrived, 0u,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&boot_ap_ipi_rendezvous_completed, 0u,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&boot_ap_ipi_rendezvous_release, 0u,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&boot_ap_ipi_rendezvous_active, 1u,
+                     __ATOMIC_RELEASE);
+
+    /* Dispatch all fixed IPIs before waiting. Earlier AP handlers remain
+     * inside the callback until the full arrival mask is visible. */
+    for (uint32_t i = 0u; i < count; ++i) {
+        struct pros_cpu_local *cpu = &boot_cpu_local_registry.cpus[i];
+        if (i == bsp_index)
+            continue;
+        int send_rc = pros_apic_lapic_send_smp_ipi(
+            boot_lapic_mmio, cpu->apic_id, 100000u);
+        if (send_rc != PROS_APIC_OK) {
+            __atomic_store_n(&boot_ap_ipi_rendezvous_release, 1u,
+                             __ATOMIC_RELEASE);
+            __atomic_store_n(&boot_ap_ipi_rendezvous_active, 0u,
+                             __ATOMIC_RELEASE);
+            return PROS_AP_STARTUP_ESTATE;
+        }
+    }
+
+    while (spin_budget-- != 0u &&
+           (__atomic_load_n(&boot_ap_ipi_rendezvous_arrived,
+                            __ATOMIC_ACQUIRE) & expected_mask) != expected_mask)
+        __asm__ volatile ("pause" ::: "memory");
+
+    if ((__atomic_load_n(&boot_ap_ipi_rendezvous_arrived,
+                         __ATOMIC_ACQUIRE) & expected_mask) != expected_mask) {
+        __atomic_store_n(&boot_ap_ipi_rendezvous_release, 1u,
+                         __ATOMIC_RELEASE);
+        __atomic_store_n(&boot_ap_ipi_rendezvous_active, 0u,
+                         __ATOMIC_RELEASE);
+        return PROS_AP_STARTUP_EFORMAT;
+    }
+
+    /* Every AP is simultaneously inside the real maskable vector handler. */
+    __atomic_store_n(&boot_ap_ipi_rendezvous_release, 1u, __ATOMIC_RELEASE);
+    spin_budget = 50000000u;
+    while (spin_budget-- != 0u &&
+           (__atomic_load_n(&boot_ap_ipi_rendezvous_completed,
+                            __ATOMIC_ACQUIRE) & expected_mask) != expected_mask)
+        __asm__ volatile ("pause" ::: "memory");
+
+    if ((__atomic_load_n(&boot_ap_ipi_rendezvous_completed,
+                         __ATOMIC_ACQUIRE) & expected_mask) != expected_mask) {
+        __atomic_store_n(&boot_ap_ipi_rendezvous_active, 0u, __ATOMIC_RELEASE);
+        return PROS_AP_STARTUP_EFORMAT;
+    }
+
+    spin_budget = 50000000u;
+    for (;;) {
+        uint32_t pending = 0u;
+        for (uint32_t i = 0u; i < count; ++i) {
+            struct pros_cpu_local *cpu = &boot_cpu_local_registry.cpus[i];
+            if (i == bsp_index)
+                continue;
+            if (__atomic_load_n(&cpu->smp_ipi_eoi_count,
+                                __ATOMIC_ACQUIRE) != before_eois[i] + 1u)
+                ++pending;
+        }
+        if (pending == 0u)
+            break;
+        if (spin_budget-- == 0u) {
+            __atomic_store_n(&boot_ap_ipi_rendezvous_active, 0u,
+                             __ATOMIC_RELEASE);
+            return PROS_AP_STARTUP_EFORMAT;
+        }
+        __asm__ volatile ("pause" ::: "memory");
+    }
+    __atomic_store_n(&boot_ap_ipi_rendezvous_active, 0u, __ATOMIC_RELEASE);
+
+    for (uint32_t i = 0u; i < count; ++i) {
+        struct pros_cpu_local *cpu = &boot_cpu_local_registry.cpus[i];
+        if (i == bsp_index)
+            continue;
+        if (__atomic_load_n(&cpu->smp_ipi_entry_count, __ATOMIC_ACQUIRE) !=
+                before_entries[i] + 1u ||
+            __atomic_load_n(&cpu->smp_ipi_eoi_count, __ATOMIC_ACQUIRE) !=
+                before_eois[i] + 1u ||
+            __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u ||
+            pros_cpu_runtime_state(&boot_cpu_runtime, i) !=
+                PROS_CPU_STARTING ||
+            cpu->current_thread != 0u || cpu->current_process != 0u)
+            return PROS_AP_STARTUP_EFORMAT;
+        serial_write("ProsenjitOS: AP-QEMU fixed system IPI and local EOI verified logical ID=");
+        serial_hex64(i);
+        serial_write("\n");
+    }
+
+    serial_write("ProsenjitOS: AP-QEMU concurrent fixed SMP IPI rendezvous passed; all AP handlers overlapped; exactly-once EOI per AP; APs remain offline\n");
+    return PROS_AP_STARTUP_OK;
+}
+
+static int ap_startup_qemu_selftest(void)
+{
+    serial_write("ProsenjitOS: AP-QEMU self-test entered\n");
+    struct pros_ap_startup_mailbox *mailbox;
+    struct pros_cpu_local *cpu;
+    uint64_t page = boot_sipi_page_candidate;
+    uint64_t mailbox_physical;
+    uint64_t cr3;
+    uint32_t count = boot_cpu_runtime.topology.count;
+    uint32_t started = 0u;
+    int rc;
+
+    if (page == 0u || !boot_lapic_mmio || !boot_acpi_pm_timer_valid ||
+        __atomic_load_n(&boot_cpu_arch_live, __ATOMIC_ACQUIRE) == 0u ||
+        count < 2u || count > PROS_CPU_TOPOLOGY_MAX_CPUS ||
+        boot_cpu_runtime.topology.bsp_index >= count ||
+        boot_cpu_local_registry.count != count) {
+        serial_write("ProsenjitOS: AP-QEMU prerequisite check failed\n");
+        return PROS_AP_STARTUP_ESTATE;
+    }
+    serial_write("ProsenjitOS: AP-QEMU prerequisites passed\n");
+
+    __asm__ volatile ("mov %%cr3, %0" : "=r"(cr3));
+    mailbox_physical = page + PROS_AP_STARTUP_MAILBOX_OFFSET;
+    mailbox = (struct pros_ap_startup_mailbox *)(uintptr_t)mailbox_physical;
+
+    /*
+     * Start every discovered AP serially. READY means the AP has left the
+     * shared SIPI page and is parked in kernel_ap_entry(), so only then may
+     * the BSP clear and reuse the single-page mailbox for the next AP.
+     */
+    for (uint32_t target = 0u; target < count; ++target) {
+        if (target == boot_cpu_runtime.topology.bsp_index)
+            continue;
+        if (pros_cpu_runtime_state(&boot_cpu_runtime, target) !=
+            PROS_CPU_DISCOVERED)
+            continue;
+
+        serial_write("ProsenjitOS: AP-QEMU selected logical ID=");
+        serial_hex64(target);
+        serial_write("\n");
+
+        cpu = &boot_cpu_local_registry.cpus[target];
+        if (cpu->is_bsp != 0u ||
+            __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u)
+            return PROS_AP_STARTUP_ESTATE;
+
+        /* The prior AP is parked after READY and no longer reads this ABI. */
+#if defined(PROS_AP_STARTUP_QEMU_TEST)
+        __atomic_store_n(&boot_ap_startup_debug_stage, 0u, __ATOMIC_RELEASE);
+#endif
+        for (uint32_t byte = 0u; byte < sizeof(*mailbox); ++byte)
+            ((volatile uint8_t *)mailbox)[byte] = 0u;
+        __atomic_thread_fence(__ATOMIC_RELEASE);
+
+        serial_write("ProsenjitOS: AP-QEMU mailbox preparation begin\n");
+        rc = pros_ap_startup_mailbox_prepare(
+            mailbox, mailbox_physical, page, &boot_cpu_runtime,
+            &boot_cpu_local_registry, boot_cpu_arch_states, target, cr3,
+            (uint64_t)(uintptr_t)kernel_ap_entry,
+            0xA5000000ULL | (uint64_t)(target + 1u));
+        if (rc != PROS_AP_STARTUP_OK) {
+            serial_write("ProsenjitOS: AP-QEMU mailbox preparation failed rc=");
+            serial_hex64((uint64_t)(int64_t)rc);
+            serial_write("\n");
+            return rc;
+        }
+        serial_write("ProsenjitOS: AP-QEMU mailbox preparation complete\n");
+        serial_write("ProsenjitOS: AP-QEMU validated INIT/SIPI transaction begin\n");
+
+        rc = pros_ap_startup_start_validated(
+            mailbox, mailbox_physical, page, &boot_cpu_runtime,
+            &boot_cpu_local_registry, boot_cpu_arch_states,
+            (uint64_t)(uintptr_t)kernel_ap_entry,
+            ap_startup_qemu_send_init, ap_startup_qemu_send_sipi,
+            ap_startup_qemu_wait_us, 0, 100u);
+        serial_write("ProsenjitOS: AP-QEMU transaction rc=");
+        serial_hex64((uint64_t)(int64_t)rc);
+        serial_write(" mailbox=");
+        serial_hex64(__atomic_load_n(&mailbox->state, __ATOMIC_ACQUIRE));
+        serial_write(" runtime=");
+        serial_hex64(pros_cpu_runtime_state(&boot_cpu_runtime, target));
+        serial_write(" AP-C-stage=");
+        serial_hex64(__atomic_load_n(&boot_ap_startup_debug_stage,
+                                     __ATOMIC_ACQUIRE));
+        serial_write("\n");
+        if (rc != PROS_AP_STARTUP_OK)
+            return rc;
+
+        if (__atomic_load_n(&mailbox->state, __ATOMIC_ACQUIRE) !=
+                PROS_AP_STARTUP_STATE_READY ||
+            pros_cpu_runtime_state(&boot_cpu_runtime, target) !=
+                PROS_CPU_STARTING ||
+            __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u ||
+            cpu->current_thread != 0u || cpu->current_process != 0u)
+            return PROS_AP_STARTUP_ESTATE;
+
+        ++started;
+        serial_write("ProsenjitOS: AP-QEMU AP READY logical ID=");
+        serial_hex64(target);
+        serial_write("\n");
+
+    }
+
+    if (started == 0u || started != count - 1u) {
+        serial_write("ProsenjitOS: AP-QEMU discovered AP count mismatch started=");
+        serial_hex64(started);
+        serial_write(" expected=");
+        serial_hex64(count - 1u);
+        serial_write("\n");
+        return PROS_AP_STARTUP_ESTATE;
+    }
+
+    rc = ap_startup_qemu_nmi_rendezvous(count);
+    if (rc != PROS_AP_STARTUP_OK) {
+        serial_write("ProsenjitOS: ERROR AP-QEMU concurrent directed NMI rendezvous failed rc=");
+        serial_hex64((uint64_t)(int64_t)rc);
+        serial_write("\n");
+        return rc;
+    }
+    for (uint32_t target = 0u; target < count; ++target) {
+        if (target == boot_cpu_runtime.topology.bsp_index)
+            continue;
+        serial_write("ProsenjitOS: AP-QEMU directed NMI/IST delivery verified logical ID=");
+        serial_hex64(target);
+        serial_write("\n");
+    }
+
+    rc = ap_startup_qemu_ipi_rendezvous(count);
+    if (rc != PROS_AP_STARTUP_OK) {
+        serial_write("ProsenjitOS: ERROR AP-QEMU concurrent fixed SMP IPI rendezvous failed rc=");
+        serial_hex64((uint64_t)(int64_t)rc);
+        serial_write("\n");
+        return rc;
+    }
+
+    serial_write("ProsenjitOS: AP hardware INIT/SIPI, C-entry READY, concurrent NMI/IST and fixed SMP IPI QEMU test passed; APs started=");
+    serial_hex64(started);
+    serial_write("; all CPUs remain offline except BSP\n");
+    return PROS_AP_STARTUP_OK;
+}
+#endif
+
 /* Scheduler-facing RSP0 setter; preserve IF and update the live TSS in place. */
 int kernel_cpu_set_kernel_stack(uint64_t stack_top)
 {
@@ -1643,12 +2481,18 @@ void idt_init(void) {
     idt_set_gate(32, isr32, 0);
     for (uint32_t vector = PROS_APIC_VECTOR_FIRST_EXTERNAL;
          vector <= PROS_APIC_VECTOR_LAST_EXTERNAL; ++vector) {
-        if (vector == PROS_APIC_VECTOR_SYSCALL)
-            continue;
         idt_set_gate(vector, apic_vector_stub_table[
                      vector - PROS_APIC_VECTOR_FIRST_EXTERNAL], 0);
     }
-    idt_set_gate(PROS_APIC_VECTOR_ERROR, isr254, 0);
+    /*
+     * The fixed system IPI is outside the device range but uses the same
+     * APIC interrupt-frame ABI and receiving-CPU EOI dispatcher. ERROR 0x4F
+     * is installed by the canonical loop above, so its stub passes 0x4F (not
+     * the retired legacy 0xFE value) to apic_interrupt_dispatch().
+     */
+    idt_set_gate(PROS_APIC_VECTOR_SMP_IPI, apic_vector_stub_table[
+                 PROS_APIC_VECTOR_SMP_IPI -
+                 PROS_APIC_VECTOR_FIRST_EXTERNAL], 0);
     idt_set_gate(PROS_APIC_VECTOR_SPURIOUS, isr255, 0);
     pros_apic_vector_registry_init(&boot_apic_vectors);
     /* The fixed scheduler timer vector is not dynamically allocated. Register
@@ -1753,12 +2597,54 @@ uint64_t kernel_recovered_page_fault_count(void) { return health_recovered_page_
 uint64_t kernel_last_exception_vector(void) { return health_last_exception_vector; }
 uint64_t kernel_last_exception_rip(void) { return health_last_exception_rip; }
 
+/*
+ * Fixed system IPI callback. It runs on the receiving CPU with IF=0, takes no
+ * locks, allocates nothing, and leaves local EOI ownership to the dispatcher.
+ */
+static struct pros_cpu_local *apic_smp_ipi_dispatch(void)
+{
+    struct pros_cpu_local *cpu = pros_segment_state_current_cpu();
+    if (!cpu)
+        return 0;
+    __atomic_fetch_add(&cpu->smp_ipi_entry_count, 1u, __ATOMIC_RELAXED);
+#if defined(PROS_AP_STARTUP_QEMU_TEST)
+    if (cpu->is_bsp == 0u && cpu->logical_id < 64u &&
+        __atomic_load_n(&boot_ap_ipi_rendezvous_active,
+                        __ATOMIC_ACQUIRE) != 0u) {
+        uint64_t bit = 1ULL << cpu->logical_id;
+        __atomic_fetch_or(&boot_ap_ipi_rendezvous_arrived, bit,
+                          __ATOMIC_RELEASE);
+        while (__atomic_load_n(&boot_ap_ipi_rendezvous_release,
+                               __ATOMIC_ACQUIRE) == 0u)
+            __asm__ volatile ("pause" ::: "memory");
+        __atomic_fetch_or(&boot_ap_ipi_rendezvous_completed, bit,
+                          __ATOMIC_RELEASE);
+    }
+#endif
+    return cpu;
+}
+
 void apic_interrupt_dispatch(uint64_t *frame)
 {
     uint8_t vector;
     if (!frame)
         return;
     vector = (uint8_t)frame[0];
+
+    /*
+     * One fixed system vector is reserved for cross-CPU notifications. Its
+     * callback is local to the receiving CPU; acknowledge exactly once before
+     * returning to the interrupted AP bootstrap loop.
+     */
+    if (vector == PROS_APIC_VECTOR_SMP_IPI) {
+        struct pros_cpu_local *cpu = apic_smp_ipi_dispatch();
+        if (boot_lapic_mmio)
+            pros_apic_lapic_eoi(boot_lapic_mmio);
+        if (cpu)
+            __atomic_fetch_add(&cpu->smp_ipi_eoi_count, 1u,
+                               __ATOMIC_RELEASE);
+        return;
+    }
 
     /* The architectural spurious vector is not in service and must not EOI. */
     if (vector == PROS_APIC_VECTOR_SPURIOUS) {
@@ -2676,10 +3562,39 @@ cleanup:
             "FADT PM timer calibrated LAPIC scheduler clock failed; legacy timer fallback selected");
 }
 
-/* Dedicated NMI callback: no logging, locks, allocation, GS access, or EOI. */
+/* Single NMI callback: no logging, locks, allocation, blocking or EOI. */
 void nmi_dispatch(void)
 {
+    struct pros_cpu_local *cpu;
     __atomic_fetch_add(&health_nmi_count, 1u, __ATOMIC_RELAXED);
+    cpu = pros_segment_state_current_cpu();
+    if (cpu)
+        __atomic_fetch_add(&cpu->nmi_entry_count, 1u, __ATOMIC_RELAXED);
+#if defined(PROS_AP_STARTUP_QEMU_TEST)
+    /*
+     * The dedicated four-vCPU regression deliberately rendezvous inside the
+     * NMI handler. This is test-only; production NMI handling never waits.
+     */
+    if (cpu && cpu->is_bsp == 0u && cpu->logical_id < 64u &&
+        __atomic_load_n(&boot_ap_nmi_rendezvous_active,
+                        __ATOMIC_ACQUIRE) != 0u) {
+        uint64_t bit = 1ULL << cpu->logical_id;
+        __atomic_fetch_or(&boot_ap_nmi_rendezvous_arrived, bit,
+                          __ATOMIC_RELEASE);
+        while (__atomic_load_n(&boot_ap_nmi_rendezvous_release,
+                               __ATOMIC_ACQUIRE) == 0u)
+            __asm__ volatile ("pause" ::: "memory");
+    }
+#endif
+    pros_segment_state_nmi_observe();
+#if defined(PROS_AP_STARTUP_QEMU_TEST)
+    if (cpu && cpu->is_bsp == 0u && cpu->logical_id < 64u &&
+        __atomic_load_n(&boot_ap_nmi_rendezvous_active,
+                        __ATOMIC_ACQUIRE) != 0u) {
+        __atomic_fetch_or(&boot_ap_nmi_rendezvous_completed,
+                          1ULL << cpu->logical_id, __ATOMIC_RELEASE);
+    }
+#endif
 }
 
 static uint64_t kernel_nmi_count(void)
@@ -2785,6 +3700,19 @@ void exception_dispatch(uint64_t *frame) {
 }
 
 void user_mode_test_complete(void) {
+    if (!ipc_runtime_receiver_thread ||
+        thread_current() != ipc_runtime_receiver_thread ||
+        thread_state(ipc_runtime_receiver_thread) != PROS_THREAD_RUNNING ||
+        __atomic_load_n(&ipc_runtime_sender_sent, __ATOMIC_ACQUIRE) != 1u ||
+        !ipc_runtime_sender_channel ||
+        ipc_channel_count(ipc_runtime_sender_channel) != 0u ||
+        ipc_runtime_sender_channel->waiter_count != 0u ||
+        ipc_runtime_sender_channel->wake_outstanding != 0u) {
+        serial_write("ProsenjitOS: ERROR CPL3 blocked IPC sender/wake completion invariant failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: IPC duplicate-wake suppression runtime test passed\n");
+    serial_write("ProsenjitOS: CPL3 blocked IPC receive/wake/IRET runtime test passed\n");
     serial_write("ProsenjitOS: CPL3 user-mode and IPC syscall test passed\n");
     vga_write("ProsenjitOS: CPL3 user mode online", 0x0F);
     for (;;) __asm__ volatile ("cli; hlt");
@@ -3004,6 +3932,44 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
 
     serial_write("ProsenjitOS: physical memory manager online\n");
+    /*
+     * The PMM permanently excludes the first MiB on both boot paths. Select
+     * a candidate only from firmware-reported conventional RAM, with the
+     * BDA/EBDA boundary and all known boot-owned ranges excluded. This does
+     * not start an AP or write a trampoline; it only proves a safe page exists.
+     */
+    {
+        const uint16_t ebda_segment =
+            kernel_read_bda_u16(0x40Eu);
+        const uint16_t conventional_kilobytes =
+            kernel_read_bda_u16(0x413u);
+        const uint64_t kernel_base = (uint64_t)(uintptr_t)__kernel_start;
+        const uint64_t kernel_length =
+            (uint64_t)((uintptr_t)__kernel_end - (uintptr_t)__kernel_start);
+        uint64_t sipi_page = 0u;
+        int sipi_status;
+
+        if (boot_magic == PROSENJIT_BOOT_V1_MAGIC) {
+            sipi_status = pros_ap_trampoline_page_select_boot_v1(
+                &boot_v1_view, kernel_base, kernel_length,
+                ebda_segment, conventional_kilobytes, &sipi_page);
+        } else {
+            sipi_status = pros_ap_trampoline_page_select_multiboot2(
+                (const void *)(uintptr_t)boot_info, 16u * 1024u * 1024u,
+                kernel_base, kernel_length,
+                ebda_segment, conventional_kilobytes, &sipi_page);
+        }
+
+        if (sipi_status == 0 && sipi_page < 0x100000u) {
+            boot_sipi_page_candidate = sipi_page;
+            serial_write("ProsenjitOS: SIPI candidate reserved by low-memory PMM policy = ");
+            serial_hex64(sipi_page);
+            serial_write("\n");
+        } else {
+            serial_write("ProsenjitOS: AP startup disabled; no safe SIPI page was proven\n");
+        }
+    }
+
     serial_write("ProsenjitOS: free pages = ");
     serial_hex64(physical_memory_free_pages());
     serial_write("\n");
@@ -3030,6 +3996,33 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         vga_write("ProsenjitOS: paging initialization failed", 0x4F);
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    /*
+     * paging_init() has installed a writable identity mapping for the low
+     * physical-memory window. The first MiB is permanently PMM-reserved, and
+     * the selector excluded firmware/boot-owned ranges; only now copy bytes.
+     * The mailbox remains zero and no INIT/SIPI command is issued here.
+     */
+    if (boot_sipi_page_candidate != 0u) {
+        const uintptr_t image_start =
+            (uintptr_t)_binary_ap_trampoline_bin_start;
+        const uintptr_t image_end =
+            (uintptr_t)_binary_ap_trampoline_bin_end;
+        if (image_end <= image_start ||
+            image_end - image_start > PROS_AP_STARTUP_MAILBOX_OFFSET ||
+            pros_ap_startup_trampoline_page_prepare(
+                (void *)(uintptr_t)boot_sipi_page_candidate,
+                boot_sipi_page_candidate,
+                _binary_ap_trampoline_bin_start,
+                (uint32_t)(image_end - image_start),
+                (uint64_t)(uintptr_t)pros_ap_long_mode_transition,
+                (uint64_t)(uintptr_t)__kernel_text_start,
+                (uint64_t)(uintptr_t)__kernel_text_end) != PROS_AP_STARTUP_OK) {
+            boot_sipi_page_candidate = 0u;
+            serial_write("ProsenjitOS: AP startup disabled; trampoline page preparation failed\n");
+        } else {
+            serial_write("ProsenjitOS: SIPI trampoline copied; mailbox area zeroed; AP startup remains disabled\n");
+        }
+    }
     acpi_discover_boot_topology();
     apic_discover_boot_base(physical_bits);
     if (boot_lapic_mmio) {
@@ -3044,6 +4037,18 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
         serial_write("ProsenjitOS: BSP private GDT/TSS installed and TR verified\n");
     }
+#if defined(PROS_AP_STARTUP_QEMU_TEST)
+    {
+        const int ap_test_rc = ap_startup_qemu_selftest();
+        serial_write("ProsenjitOS: AP-QEMU self-test return rc=");
+        serial_hex64((uint64_t)(int64_t)ap_test_rc);
+        serial_write("\n");
+        if (ap_test_rc != PROS_AP_STARTUP_OK) {
+            serial_write("ProsenjitOS: ERROR AP hardware startup QEMU test failed\n");
+            for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
+        }
+    }
+#endif
     apic_enable_pic_extint_compat();
     apic_test_lapic_timer();
     apic_test_rtc_gsi_delivery();
@@ -3089,6 +4094,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: kernel heap deep invariant self-test passed\n");
+    if (object_handle_table_selftest() != 0) {
+        serial_write("ProsenjitOS: ERROR object handle-table self-test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: object handle-table reference validation passed\n");
     if (address_space_selftest() != 0) {
         serial_write("ProsenjitOS: ERROR address-space deep self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
@@ -3148,7 +4158,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     if (process_manager_init() != 0 ||
         process_init(&init_process, 1, PROS_SECURITY_LIMITED) != 0 ||
         process_register(&init_process) != 0 ||
-        process_lookup(1) != &init_process) {
+        !kernel_process_lookup_matches(1, &init_process)) {
         serial_write("ProsenjitOS: ERROR process manager initialization failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
@@ -3199,7 +4209,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     int32_t waited_exit = 0;
     if (process_wait(&init_process, child_process.pid, &waited_exit) != 0 ||
         waited_exit != 42 ||
-        process_lookup(child_process.pid) != 0) {
+        !kernel_process_lookup_matches(child_process.pid, 0)) {
         serial_write("ProsenjitOS: ERROR process wait/reap test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
@@ -3222,7 +4232,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     if (process_wait(&init_process, lifecycle_parent.pid, &waited_exit) != 0 ||
         waited_exit != 7 ||
         lifecycle_parent.address_space.root != 0 ||
-        process_lookup(lifecycle_parent.pid) != 0) {
+        !kernel_process_lookup_matches(lifecycle_parent.pid, 0)) {
         serial_write("ProsenjitOS: ERROR zombie process reap validation failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
@@ -3313,39 +4323,93 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
 
     struct pros_thread init_thread;
     struct pros_thread worker_thread;
-    if (thread_manager_init() != 0 ||
-        thread_kernel_selftest() != 0 ||
-        thread_init(&init_thread, &init_process, 1,
-                    (uint64_t)(uintptr_t)scheduler_test_init_entry) != 0 ||
-        thread_init(&worker_thread, &init_process, 2,
-                    (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0 ||
-        thread_set_state(&init_thread, PROS_THREAD_READY) != 0 ||
-        thread_set_state(&worker_thread, PROS_THREAD_READY) != 0 ||
-        thread_enqueue(&init_thread) != 0 ||
-        thread_enqueue(&worker_thread) != 0 ||
-        /* Regression: changing a queued thread to BLOCKED must not leave a
-         * blocked entry linked into the runnable queue. */
-        thread_set_state(&worker_thread, PROS_THREAD_BLOCKED) == 0 ||
-        thread_state(&worker_thread) != PROS_THREAD_READY ||
-        thread_schedule() != 0 ||
-        thread_current() != &init_thread ||
-        thread_state(&init_thread) != PROS_THREAD_RUNNING ||
-        kernel_cpu_get_kernel_stack() !=
-            (uint64_t)(uintptr_t)init_thread.kernel_stack_base +
-            init_thread.kernel_stack_size ||
-        thread_schedule() != 0 ||
-        thread_current() != &worker_thread ||
-        thread_state(&worker_thread) != PROS_THREAD_RUNNING ||
-        kernel_cpu_get_kernel_stack() !=
-            (uint64_t)(uintptr_t)worker_thread.kernel_stack_base +
-            worker_thread.kernel_stack_size ||
-        thread_schedule() != 0 ||
-        thread_current() != &init_thread ||
-        thread_state(&init_thread) != PROS_THREAD_RUNNING ||
-        kernel_cpu_get_kernel_stack() !=
-            (uint64_t)(uintptr_t)init_thread.kernel_stack_base +
-            init_thread.kernel_stack_size) {
-        serial_write("ProsenjitOS: ERROR thread scheduler foundation test failed\n");
+    serial_write("ProsenjitOS: scheduler diagnostic manager-init begin\n");
+    int scheduler_manager_rc = thread_manager_init();
+    serial_write("ProsenjitOS: scheduler diagnostic manager-init rc=");
+    serial_hex64((uint64_t)(int64_t)scheduler_manager_rc);
+    serial_write("\n");
+    if (scheduler_manager_rc != 0) {
+        serial_write("ProsenjitOS: ERROR thread manager initialization failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: scheduler diagnostic kernel-selftest begin\n");
+    int scheduler_selftest_rc = thread_kernel_selftest();
+    serial_write("ProsenjitOS: scheduler diagnostic kernel-selftest rc=");
+    serial_hex64((uint64_t)(int64_t)scheduler_selftest_rc);
+    serial_write("\n");
+    if (scheduler_selftest_rc != 0) {
+        serial_write("ProsenjitOS: ERROR kernel thread self-test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    uint32_t scheduler_failure_stage = 0u;
+    if (thread_init(&init_thread, &init_process, 1,
+                    (uint64_t)(uintptr_t)scheduler_test_init_entry) != 0)
+        scheduler_failure_stage = 1u;
+    else if (thread_init(&worker_thread, &init_process, 2,
+                         (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0)
+        scheduler_failure_stage = 2u;
+    else if (thread_set_state(&init_thread, PROS_THREAD_READY) != 0)
+        scheduler_failure_stage = 3u;
+    else if (thread_set_state(&worker_thread, PROS_THREAD_READY) != 0)
+        scheduler_failure_stage = 4u;
+    else if (thread_enqueue(&init_thread) != 0)
+        scheduler_failure_stage = 5u;
+    else if (thread_enqueue(&worker_thread) != 0)
+        scheduler_failure_stage = 6u;
+    /* A queued thread must reject direct BLOCKED publication. */
+    else if (thread_set_state(&worker_thread, PROS_THREAD_BLOCKED) == 0)
+        scheduler_failure_stage = 7u;
+    else if (thread_state(&worker_thread) != PROS_THREAD_READY)
+        scheduler_failure_stage = 8u;
+    else if (thread_schedule() != 0)
+        scheduler_failure_stage = 9u;
+    else if (thread_current() != &init_thread)
+        scheduler_failure_stage = 10u;
+    else if (thread_state(&init_thread) != PROS_THREAD_RUNNING)
+        scheduler_failure_stage = 11u;
+    else if (kernel_cpu_get_kernel_stack() !=
+             (uint64_t)(uintptr_t)init_thread.kernel_stack_base +
+             init_thread.kernel_stack_size)
+        scheduler_failure_stage = 12u;
+    else if (thread_schedule() != 0)
+        scheduler_failure_stage = 13u;
+    /*
+     * This self-test invokes the scheduler directly rather than entering
+     * the assembly context-switch path. Model the assembly's post-stack-
+     * switch release hook while still executing on the bootstrap stack.
+     */
+    else if ((thread_schedule_release_outgoing(),
+              thread_current() != &worker_thread))
+        scheduler_failure_stage = 14u;
+    else if (thread_state(&worker_thread) != PROS_THREAD_RUNNING)
+        scheduler_failure_stage = 15u;
+    else if (kernel_cpu_get_kernel_stack() !=
+             (uint64_t)(uintptr_t)worker_thread.kernel_stack_base +
+             worker_thread.kernel_stack_size)
+        scheduler_failure_stage = 16u;
+    else if (thread_schedule() != 0)
+        scheduler_failure_stage = 17u;
+    else if ((thread_schedule_release_outgoing(),
+              thread_current() != &init_thread))
+        scheduler_failure_stage = 18u;
+    else if (thread_state(&init_thread) != PROS_THREAD_RUNNING)
+        scheduler_failure_stage = 19u;
+    else if (kernel_cpu_get_kernel_stack() !=
+             (uint64_t)(uintptr_t)init_thread.kernel_stack_base +
+             init_thread.kernel_stack_size)
+        scheduler_failure_stage = 20u;
+    if (scheduler_failure_stage != 0u) {
+        serial_write("ProsenjitOS: scheduler foundation failure stage=");
+        serial_hex64(scheduler_failure_stage);
+        serial_write("; current=");
+        serial_hex64((uint64_t)(uintptr_t)thread_current());
+        serial_write("; init-state=");
+        serial_hex64(thread_state(&init_thread));
+        serial_write("; worker-state=");
+        serial_hex64(thread_state(&worker_thread));
+        serial_write("; TSS-RSP0=");
+        serial_hex64(kernel_cpu_get_kernel_stack());
+        serial_write("\nProsenjitOS: ERROR thread scheduler foundation test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: kernel-owned thread ownership/queue/CR3 self-test passed\n");
@@ -3382,6 +4446,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                     (uint64_t)(uintptr_t)scheduler_test_init_entry) == 0 ||
         thread_current() != &init_thread ||
         thread_state(&init_thread) != PROS_THREAD_RUNNING ||
+        init_thread.interrupt_frame != 0 ||
+        init_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE ||
         thread_state(&worker_thread) != PROS_THREAD_READY) {
         serial_write("ProsenjitOS: ERROR registered-thread reinitialization regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
@@ -3437,17 +4503,82 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     if (thread_enqueue(&worker_thread) != 0 ||
         thread_schedule() != 0 ||
         thread_current() != &worker_thread ||
-        thread_state(&worker_thread) != PROS_THREAD_RUNNING ||
-        address_space_destroy(&scheduler_blocked_owner.address_space) != 0 ||
-        /* Restore the scheduler's expected init-thread context for the IPC
-         * wait/wakeup regressions that follow this eligibility test. */
-        thread_schedule() != 0 ||
-        thread_current() != &init_thread ||
-        thread_state(&init_thread) != PROS_THREAD_RUNNING) {
-        serial_write("ProsenjitOS: ERROR scheduler eligibility recovery regression failed\n");
+        thread_state(&worker_thread) != PROS_THREAD_RUNNING) {
+        serial_write("ProsenjitOS: ERROR scheduler eligibility recovery switch-to-worker failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    /*
+     * This regression drives thread_schedule() directly from the bootstrap
+     * test stack. Mirror the assembly post-switch release before scheduling
+     * again, otherwise the outgoing CPU-owner reference remains published.
+     */
+    thread_schedule_release_outgoing();
+    if (address_space_destroy(&scheduler_blocked_owner.address_space) != 0) {
+        serial_write("ProsenjitOS: ERROR scheduler eligibility recovery address-space cleanup failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    /* Restore the scheduler's expected init-thread context for IPC tests. */
+    if (thread_schedule() != 0 ||
+        thread_current() != &init_thread ||
+        thread_state(&init_thread) != PROS_THREAD_RUNNING) {
+        serial_write("ProsenjitOS: ERROR scheduler eligibility recovery switch-to-init failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    thread_schedule_release_outgoing();
     serial_write("ProsenjitOS: blocked/quarantined process scheduler regression passed\n");
+
+    /*
+     * A quarantine-clear queue admission can fail transiently (for example,
+     * a stale linkage guard). The original process state and this thread's
+     * saved runnable state must survive so a later clear can finish restore.
+     */
+    {
+        struct pros_process retry_owner;
+        struct pros_thread retry_thread;
+        if (process_create(&init_process, &retry_owner, 0xB102u,
+                           PROS_SECURITY_LIMITED) != 0 ||
+            thread_init(&retry_thread, &retry_owner, 0xB102u,
+                        (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0 ||
+            thread_set_state(&retry_thread, PROS_THREAD_READY) != 0 ||
+            thread_enqueue(&retry_thread) != 0 ||
+            thread_process_quarantine(&retry_owner, 1) != 0 ||
+            retry_owner.quarantined == 0u ||
+            retry_thread.state != PROS_THREAD_BLOCKED ||
+            retry_thread.quarantine_saved_valid == 0u) {
+            serial_write("ProsenjitOS: ERROR quarantine restore-retry setup failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+
+        /* Force only the run-queue linkage precondition to fail once. */
+        retry_thread.next = &init_thread;
+        int first_clear = thread_process_quarantine(&retry_owner, 0);
+        if (first_clear == 0 || retry_owner.quarantined != 0u ||
+            retry_owner.state != PROS_PROCESS_READY ||
+            retry_owner.quarantine_previous_state !=
+                (PROS_PROCESS_READY + 1u) ||
+            retry_thread.state != PROS_THREAD_BLOCKED ||
+            retry_thread.quarantine_saved_valid == 0u) {
+            serial_write("ProsenjitOS: ERROR quarantine restore failure was not retained\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+
+        retry_thread.next = 0;
+        if (thread_process_quarantine(&retry_owner, 0) != 0 ||
+            retry_owner.quarantined != 0u ||
+            retry_owner.quarantine_previous_state != 0u ||
+            retry_thread.state != PROS_THREAD_READY ||
+            retry_thread.quarantine_saved_valid != 0u ||
+            process_exit(&retry_owner, 24) != 0 ||
+            process_wait(&init_process, retry_owner.pid, &waited_exit) != 0 ||
+            waited_exit != 24 ||
+            retry_thread.state != PROS_THREAD_DEAD ||
+            retry_thread.kernel_stack_base != 0) {
+            serial_write("ProsenjitOS: ERROR quarantine restore retry regression failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    serial_write("ProsenjitOS: quarantine partial-restore retry regression passed\n");
+
 
     /* Process exit must terminate its threads and remove them from the run queue. */
     struct pros_process thread_lifecycle_process;
@@ -3499,11 +4630,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             thread_init(&ipc_exit_thread, &ipc_exit_process, 12,
                         (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0 ||
             ipc_channel_init(&ipc_exit_channel) != PROSENJIT_IPC_OK ||
-            thread_set_state(&ipc_exit_thread, PROS_THREAD_BLOCKED) != 0) {
+            thread_set_state(&ipc_exit_thread, PROS_THREAD_BLOCKED) != 0 ||
+            thread_reference_get(&ipc_exit_thread) != 0 ||
+            object_retain(&ipc_exit_channel.object) != 0) {
             serial_write("ProsenjitOS: ERROR IPC waiter process-exit setup failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
         ipc_exit_thread.wait_channel = &ipc_exit_channel;
+        ipc_exit_thread.blocked_object = &ipc_exit_channel.object;
         ipc_exit_thread.blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
         ipc_exit_channel.waiters[0] = &ipc_exit_thread;
         ipc_exit_channel.waiter_count = 1u;
@@ -3513,6 +4647,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             ipc_exit_channel.waiter_count != 0u ||
             ipc_exit_channel.waiters[0] != 0 ||
             ipc_exit_thread.wait_channel != 0 ||
+            ipc_exit_thread.blocked_object != 0 ||
+            ipc_exit_channel.object.refcount != 1u ||
             ipc_exit_thread.blocked_syscall != 0) {
             serial_write("ProsenjitOS: ERROR process-exit IPC waiter cleanup failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
@@ -3595,11 +4731,18 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
 
     struct pros_interrupt_frame *early_wake_switch =
         thread_schedule_interrupt(&scheduler_init_frame, PROS_INTERRUPT_FRAME_USER);
-    if (!early_wake_switch ||
-        thread_current() != &worker_thread ||
+    if (!early_wake_switch) {
+        serial_write("ProsenjitOS: ERROR IPC early-wakeup returned null frame\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_current() != &worker_thread ||
         thread_state(&init_thread) != PROS_THREAD_READY ||
-        init_thread.wait_channel != 0 ||
-        init_thread.blocked_syscall != 0 ||
+        worker_thread.interrupt_frame != 0 ||
+        worker_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE) {
+        serial_write("ProsenjitOS: ERROR IPC early-wakeup scheduler selection failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (init_thread.wait_channel != 0 || init_thread.blocked_syscall != 0 ||
         init_thread.interrupt_frame != &init_thread.user_interrupt_frame_storage ||
         init_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
         init_thread.interrupt_frame == &scheduler_init_frame ||
@@ -3610,15 +4753,92 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         init_thread.interrupt_frame->user_rsp != PROSENJIT_USER_STACK_TOP ||
         init_thread.interrupt_frame->user_ss != 0x23 ||
         ipc_wait_test.waiter_count != 0 ||
-        ipc_channel_count(&ipc_wait_test) != 1 ||
-        thread_schedule() != 0 ||
+        ipc_channel_count(&ipc_wait_test) != 1) {
+        serial_write("ProsenjitOS: ERROR IPC early-wakeup frame/queue validation failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    /*
+     * The receiver now owns a valid saved USER IRET frame. A cooperative
+     * context switch must leave it queued, preserve its queue reference, and
+     * refuse to consume it through thread_context_switch().
+     */
+    /*
+     * Keep the assertion window atomic with respect to the periodic timer:
+     * otherwise a timer-driven IRET switch can legitimately change the
+     * current thread between outgoing-reference release and this cooperative
+     * scheduler check, making the expected worker/current-thread comparison
+     * nondeterministic.
+     */
+    uint64_t cooperative_test_rflags;
+    __asm__ volatile ("pushfq; popq %0; cli"
+                      : "=r"(cooperative_test_rflags) :: "memory");
+    /*
+     * The outgoing CPU-owner reference is expected to be released here:
+     * the interrupt scheduler already selected worker_thread, and the real
+     * assembly path performs this release only after moving to its stack.
+     * This self-test remains on the bootstrap stack, so record the retained
+     * READY/queue ownership baseline after modeling that release.
+     */
+    thread_schedule_release_outgoing();
+    uint32_t early_wake_refs = thread_reference_count(&init_thread);
+    int cooperative_schedule_rc = thread_schedule();
+    int cooperative_user_frame_preserved =
+        cooperative_schedule_rc != 0 &&
+        thread_current() == &worker_thread &&
+        thread_state(&init_thread) == PROS_THREAD_READY &&
+        init_thread.interrupt_frame == &init_thread.user_interrupt_frame_storage &&
+        init_thread.interrupt_frame_kind == PROS_INTERRUPT_FRAME_USER &&
+        thread_reference_count(&init_thread) == early_wake_refs;
+    __asm__ volatile ("pushq %0; popfq"
+                      :: "r"(cooperative_test_rflags) : "memory", "cc");
+    if (!cooperative_user_frame_preserved) {
+        serial_write("ProsenjitOS: ERROR cooperative scheduler consumed saved USER frame; rc=");
+        serial_hex64((uint64_t)(int64_t)cooperative_schedule_rc);
+        serial_write("; current=");
+        serial_hex64((uint64_t)(uintptr_t)thread_current());
+        serial_write("; expected=");
+        serial_hex64((uint64_t)(uintptr_t)&worker_thread);
+        serial_write("; init-state=");
+        serial_hex64(thread_state(&init_thread));
+        serial_write("; refs=");
+        serial_hex64(thread_reference_count(&init_thread));
+        serial_write("; expected-refs=");
+        serial_hex64(early_wake_refs);
+        serial_write("\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    /* The interrupt scheduler is the only valid path to resume that frame. */
+    scheduler_worker_frame.rax = 0x3333333333333333ULL;
+    scheduler_worker_frame.rip =
+        (uint64_t)(uintptr_t)thread_start_trampoline;
+    scheduler_worker_frame.cs = 0x08u;
+    scheduler_worker_frame.rflags = 0x202u;
+    scheduler_worker_frame.user_rsp =
+        (uint64_t)(uintptr_t)worker_thread.kernel_stack_base +
+        worker_thread.kernel_stack_size;
+    scheduler_worker_frame.user_ss = 0x10u;
+    struct pros_interrupt_frame *early_wake_resume =
+        thread_schedule_interrupt(&scheduler_worker_frame,
+                                  PROS_INTERRUPT_FRAME_KERNEL);
+    if (early_wake_resume != &init_thread.user_interrupt_frame_storage ||
         thread_current() != &init_thread ||
-        thread_state(&init_thread) != PROS_THREAD_RUNNING) {
-        serial_write("ProsenjitOS: ERROR IPC early-wakeup scheduler retry regression failed\n");
+        thread_state(&init_thread) != PROS_THREAD_RUNNING ||
+        thread_state(&worker_thread) != PROS_THREAD_READY) {
+        serial_write("ProsenjitOS: ERROR IPC early-wakeup IRET resume selection failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    thread_schedule_release_outgoing();
+
+    /* This worker frame is a synthetic first-run fixture; no IRET executed. */
+    if (thread_reset_unstarted_ready_frame(
+            &worker_thread, &worker_thread.kernel_interrupt_frame_storage) != 0) {
+        serial_write("ProsenjitOS: ERROR early-wakeup synthetic worker frame retirement failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: IPC wait-queue block/wakeup test passed\n");
     serial_write("ProsenjitOS: IPC early-wakeup stale-frame retry regression passed\n");
+    serial_write("ProsenjitOS: cooperative scheduler defers saved USER IRET frame passed\n");
 
     /*
      * Regression: if a message is already queued when a receiver tries to
@@ -3637,6 +4857,196 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: IPC queued-message waiter race regression passed\n");
+
+    /*
+     * A waiter without a published syscall continuation must never become
+     * visible to senders. Drain the queued message, then verify registration
+     * fails without changing scheduler state or acquiring waiter references.
+     */
+    {
+        uint8_t drained_message[PROSENJIT_IPC_MESSAGE_MAX];
+        uint32_t drained_length = 0u;
+        if (ipc_channel_receive(&ipc_wait_test, drained_message,
+                                sizeof(drained_message), &drained_length) !=
+                PROSENJIT_IPC_OK ||
+            drained_length != sizeof(wait_message)) {
+            serial_write("ProsenjitOS: ERROR IPC continuation test could not drain queued message\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        uint32_t thread_refs_before = thread_reference_count(&init_thread);
+        uint32_t object_refs_before = ipc_wait_test.object.refcount;
+        if (init_thread.blocked_syscall != 0u ||
+            ipc_channel_wait(&ipc_wait_test, &init_thread) !=
+                PROSENJIT_IPC_EINVAL ||
+            thread_state(&init_thread) != PROS_THREAD_RUNNING ||
+            init_thread.wait_channel != 0 ||
+            init_thread.blocked_object != 0 ||
+            ipc_wait_test.waiter_count != 0u ||
+            thread_reference_count(&init_thread) != thread_refs_before ||
+            ipc_wait_test.object.refcount != object_refs_before) {
+            serial_write("ProsenjitOS: ERROR unpublished IPC continuation registration regression failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    serial_write("ProsenjitOS: IPC unpublished continuation registration guard passed\n");
+    if (ipc_channel_send(&ipc_wait_test, wait_message, sizeof(wait_message)) !=
+        PROSENJIT_IPC_OK || ipc_channel_count(&ipc_wait_test) != 1u) {
+        serial_write("ProsenjitOS: ERROR IPC cancellation fixture requeue failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    /*
+     * Exact-waiter regression: with two receivers registered on one channel,
+     * waking the second waiter must not consume the first waiter's slot or
+     * transition the first thread. Teardown then verifies the remaining
+     * waiter reference is cancelled and both thread objects can be reaped.
+     */
+    {
+        struct pros_process multi_wait_process;
+        struct pros_thread first_waiter;
+        struct pros_thread second_waiter;
+        struct pros_ipc_channel multi_wait_channel;
+        const uint8_t queued[] = { 'M', 'U', 'L', 'T', 'I' };
+        if (process_create(&init_process, &multi_wait_process, 0x4D574149u,
+                           PROS_SECURITY_LIMITED) != 0 ||
+            ipc_channel_init(&multi_wait_channel) != PROSENJIT_IPC_OK ||
+            ipc_channel_send(&multi_wait_channel, queued, sizeof(queued)) !=
+                PROSENJIT_IPC_OK ||
+            thread_init(&first_waiter, &multi_wait_process, 0x4D5701u,
+                        (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0 ||
+            thread_init(&second_waiter, &multi_wait_process, 0x4D5702u,
+                        (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0 ||
+            thread_set_state(&first_waiter, PROS_THREAD_BLOCKED) != 0 ||
+            thread_set_state(&second_waiter, PROS_THREAD_BLOCKED) != 0 ||
+            thread_reference_get(&first_waiter) != 0 ||
+            thread_reference_get(&second_waiter) != 0 ||
+            object_retain(&multi_wait_channel.object) != 0 ||
+            object_retain(&multi_wait_channel.object) != 0) {
+            serial_write("ProsenjitOS: ERROR multi-waiter IPC setup failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        first_waiter.wait_channel = &multi_wait_channel;
+        second_waiter.wait_channel = &multi_wait_channel;
+        first_waiter.blocked_object = &multi_wait_channel.object;
+        second_waiter.blocked_object = &multi_wait_channel.object;
+        multi_wait_channel.waiters[0] = &first_waiter;
+        multi_wait_channel.waiters[1] = &second_waiter;
+        multi_wait_channel.waiter_count = 2u;
+
+        if (thread_process_quarantine(&multi_wait_process, 1) != 0 ||
+            ipc_channel_send(&multi_wait_channel, queued, sizeof(queued)) !=
+                PROSENJIT_IPC_OK ||
+            thread_state(&first_waiter) != PROS_THREAD_BLOCKED ||
+            thread_state(&second_waiter) != PROS_THREAD_BLOCKED ||
+            multi_wait_channel.waiter_count != 2u ||
+            multi_wait_channel.wake_outstanding != 0u ||
+            thread_process_quarantine(&multi_wait_process, 0) != 0 ||
+            thread_state(&first_waiter) != PROS_THREAD_READY ||
+            first_waiter.wait_channel != 0 ||
+            thread_state(&second_waiter) != PROS_THREAD_BLOCKED ||
+            multi_wait_channel.waiter_count != 1u ||
+            multi_wait_channel.waiters[0] != &second_waiter ||
+            multi_wait_channel.wake_outstanding != 1u ||
+            ipc_channel_send(&multi_wait_channel, queued, sizeof(queued)) !=
+                PROSENJIT_IPC_OK ||
+            thread_state(&second_waiter) != PROS_THREAD_READY ||
+            second_waiter.wait_channel != 0 ||
+            multi_wait_channel.waiter_count != 0u ||
+            multi_wait_channel.wake_outstanding != 2u ||
+            thread_reference_count(&first_waiter) != 3u ||
+            thread_reference_count(&second_waiter) != 3u) {
+            serial_write("ProsenjitOS: ERROR exact IPC waiter wake isolation failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        /*
+         * Exercise the receive-side reservation release as if each awakened
+         * thread had resumed its syscall. Keep IRQs disabled while swapping
+         * only the test CPU's current-thread identity; no context switch occurs.
+         */
+        {
+            struct pros_cpu_local *test_cpu = kernel_cpu_current_local();
+            uint64_t saved_flags = 0;
+            uint64_t saved_current = 0;
+            uint8_t receive_buffer[sizeof(queued)];
+            uint32_t receive_length = 0;
+            if (!test_cpu) {
+                serial_write("ProsenjitOS: ERROR IPC reservation receive CPU lookup failed\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+            __asm__ volatile ("pushfq; pop %0; cli"
+                              : "=r"(saved_flags) :: "memory");
+            saved_current = test_cpu->current_thread;
+            test_cpu->current_thread = (uint64_t)(uintptr_t)&first_waiter;
+            int first_receive = ipc_channel_receive(
+                &multi_wait_channel, receive_buffer,
+                sizeof(receive_buffer), &receive_length);
+            int first_release_ok =
+                first_receive == PROSENJIT_IPC_OK &&
+                receive_length == sizeof(queued) &&
+                receive_buffer[0] == queued[0] &&
+                first_waiter.blocked_object == 0 &&
+                first_waiter.ipc_wake_reserved == 0u &&
+                multi_wait_channel.wake_outstanding == 1u &&
+                multi_wait_channel.object.refcount == 2u &&
+                thread_reference_count(&first_waiter) == 2u;
+
+            int second_reservation_held =
+                second_waiter.blocked_object == &multi_wait_channel.object &&
+                second_waiter.ipc_wake_reserved != 0u &&
+                multi_wait_channel.wake_outstanding == 1u &&
+                multi_wait_channel.count == 2u &&
+                multi_wait_channel.object.refcount == 2u &&
+                thread_reference_count(&second_waiter) == 3u;
+            test_cpu->current_thread = saved_current;
+            __asm__ volatile ("push %0; popfq" :: "r"(saved_flags)
+                              : "memory", "cc");
+            if (!first_release_ok || !second_reservation_held) {
+                serial_write("ProsenjitOS: ERROR IPC receive reservation release regression failed; first_rc=");
+                serial_hex64((uint64_t)(int64_t)first_receive);
+                serial_write(" first_len=");
+                serial_hex64(receive_length);
+                serial_write(" first_blocked=");
+                serial_hex64((uint64_t)(uintptr_t)first_waiter.blocked_object);
+                serial_write(" first_reserved=");
+                serial_hex64(first_waiter.ipc_wake_reserved);
+                serial_write(" wake_outstanding=");
+                serial_hex64(multi_wait_channel.wake_outstanding);
+                serial_write(" count=");
+                serial_hex64(multi_wait_channel.count);
+                serial_write(" object_refs=");
+                serial_hex64(multi_wait_channel.object.refcount);
+                serial_write(" first_thread_refs=");
+                serial_hex64(thread_reference_count(&first_waiter));
+                serial_write(" second_blocked=");
+                serial_hex64((uint64_t)(uintptr_t)second_waiter.blocked_object);
+                serial_write(" second_reserved=");
+                serial_hex64(second_waiter.ipc_wake_reserved);
+                serial_write(" second_thread_refs=");
+                serial_hex64(thread_reference_count(&second_waiter));
+                serial_write("\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+        }
+        if (process_exit(&multi_wait_process, 23) != 0 ||
+            multi_wait_channel.waiter_count != 0u ||
+            multi_wait_channel.waiters[0] != 0 ||
+            thread_state(&first_waiter) != PROS_THREAD_DEAD ||
+            thread_state(&second_waiter) != PROS_THREAD_DEAD ||
+            process_wait(&init_process, multi_wait_process.pid, &waited_exit) != 0 ||
+            waited_exit != 23 ||
+            first_waiter.kernel_stack_base != 0 ||
+            second_waiter.kernel_stack_base != 0 ||
+            multi_wait_channel.object.refcount != 1u ||
+            multi_wait_channel.wake_outstanding != 0u ||
+            first_waiter.blocked_object != 0 ||
+            first_waiter.ipc_wake_reserved != 0u ||
+            second_waiter.blocked_object != 0 ||
+            second_waiter.ipc_wake_reserved != 0u) {
+            serial_write("ProsenjitOS: ERROR multi-waiter IPC teardown failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    serial_write("ProsenjitOS: exact multi-waiter IPC wake isolation regression passed\n");
 
     /*
      * Cancellation removes only the channel registration. The scheduler still
@@ -3672,63 +5082,148 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR IPC waiter cancellation registration regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    if (thread_wake(&init_thread) != 0 ||
+    int cancel_wake_rc = thread_wake(&init_thread);
+    if (cancel_wake_rc != 0 ||
         thread_state(&init_thread) != PROS_THREAD_READY ||
         init_thread.wait_channel != 0 ||
         init_thread.blocked_syscall != 0 ||
         init_thread.user_interrupt_frame_storage.rax != PROSENJIT_SYS_IPC_RECEIVE ||
-        init_thread.user_interrupt_frame_storage.rip != 0x2000 ||
-        thread_schedule() != 0 ||
-        thread_current() != &worker_thread ||
-        thread_schedule() != 0 ||
+        init_thread.user_interrupt_frame_storage.rip != 0x2000) {
+        serial_write("ProsenjitOS: ERROR IPC cancellation wake stage 1; rc=");
+        serial_hex64((uint64_t)(int64_t)cancel_wake_rc);
+        serial_write(" state=");
+        serial_hex64(thread_state(&init_thread));
+        serial_write(" refs=");
+        serial_hex64(thread_reference_count(&init_thread));
+        serial_write("\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    int cancel_schedule_first = thread_schedule();
+    if (cancel_schedule_first != 0 ||
+        thread_current() != &worker_thread) {
+        serial_write("ProsenjitOS: ERROR IPC cancellation wake stage 2; rc=");
+        serial_hex64((uint64_t)(int64_t)cancel_schedule_first);
+        serial_write(" current=");
+        serial_hex64((uint64_t)(uintptr_t)thread_current());
+        serial_write(" worker=");
+        serial_hex64((uint64_t)(uintptr_t)&worker_thread);
+        serial_write(" init-state=");
+        serial_hex64(thread_state(&init_thread));
+        serial_write(" init-refs=");
+        serial_hex64(thread_reference_count(&init_thread));
+        serial_write("\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    /* Model the assembly stack handoff before the next cooperative switch. */
+    thread_schedule_release_outgoing();
+
+    scheduler_worker_frame.rax = 0x4444444444444444ULL;
+    scheduler_worker_frame.rip =
+        (uint64_t)(uintptr_t)thread_start_trampoline;
+    scheduler_worker_frame.cs = 0x08u;
+    scheduler_worker_frame.rflags = 0x202u;
+    scheduler_worker_frame.user_rsp =
+        (uint64_t)(uintptr_t)worker_thread.kernel_stack_base +
+        worker_thread.kernel_stack_size;
+    scheduler_worker_frame.user_ss = 0x10u;
+    struct pros_interrupt_frame *cancel_resume =
+        thread_schedule_interrupt(&scheduler_worker_frame,
+                                  PROS_INTERRUPT_FRAME_KERNEL);
+    if (cancel_resume != &init_thread.user_interrupt_frame_storage ||
         thread_current() != &init_thread ||
-        thread_state(&init_thread) != PROS_THREAD_RUNNING) {
-        serial_write("ProsenjitOS: ERROR IPC waiter cancellation wake recovery regression failed\n");
+        thread_state(&init_thread) != PROS_THREAD_RUNNING ||
+        init_thread.interrupt_frame != 0 ||
+        init_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE) {
+        serial_write("ProsenjitOS: ERROR IPC cancellation wake stage 3: IRET resume selection failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    /* Release the outgoing worker CPU reference after the interrupt handoff. */
+    thread_schedule_release_outgoing();
+
+    /* A saved KERNEL continuation must also stay out of cooperative switching. */
+    uint32_t kernel_frame_refs = thread_reference_count(&worker_thread);
+    if (thread_schedule() == 0 ||
+        thread_current() != &init_thread ||
+        thread_state(&worker_thread) != PROS_THREAD_READY ||
+        worker_thread.interrupt_frame !=
+            &worker_thread.kernel_interrupt_frame_storage ||
+        worker_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_KERNEL ||
+        thread_reference_count(&worker_thread) != kernel_frame_refs) {
+        serial_write("ProsenjitOS: ERROR cooperative scheduler consumed saved KERNEL frame\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: IPC waiter cancellation and wake recovery regression passed\n");
+    serial_write("ProsenjitOS: cooperative scheduler defers saved KERNEL IRET frame passed\n");
 
     /* Regression guard for interrupt-driven scheduler frame save/restore. */
     scheduler_init_frame.rax = 0x1111111111111111ULL;
-    scheduler_init_frame.rip = 0xAAAAAAAAAAAAAAAAULL;
+    scheduler_init_frame.rip =
+        (uint64_t)(uintptr_t)thread_start_trampoline;
     scheduler_init_frame.cs = 0x08;
     scheduler_init_frame.rflags = 0x202;
+    scheduler_init_frame.user_rsp =
+        (uint64_t)(uintptr_t)init_thread.kernel_stack_base +
+        init_thread.kernel_stack_size;
+    scheduler_init_frame.user_ss = 0x10u;
     struct pros_interrupt_frame *first_switch =
         thread_schedule_interrupt(&scheduler_init_frame, PROS_INTERRUPT_FRAME_KERNEL);
     if (thread_current() != &worker_thread ||
-        first_switch != worker_thread.interrupt_frame ||
-        worker_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_KERNEL ||
+        first_switch != &worker_thread.kernel_interrupt_frame_storage ||
+        worker_thread.interrupt_frame != 0 ||
+        worker_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE ||
         first_switch->rip != (uint64_t)(uintptr_t)thread_start_trampoline ||
-        worker_thread.interrupt_frame == &scheduler_init_frame ||
         kernel_cpu_get_kernel_stack() !=
             (uint64_t)(uintptr_t)worker_thread.kernel_stack_base +
             worker_thread.kernel_stack_size) {
         serial_write("ProsenjitOS: ERROR interrupt-frame first-switch regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    /*
+     * Directly invoking the interrupt scheduler bypasses isr32's entry-side
+     * release on the incoming stack. Model that handoff before simulating
+     * the next interrupt on the selected worker.
+     */
+    thread_schedule_release_outgoing();
 
     scheduler_worker_frame.rax = 0x2222222222222222ULL;
-    scheduler_worker_frame.rip = 0xBBBBBBBBBBBBBBBBULL;
+    scheduler_worker_frame.rip =
+        (uint64_t)(uintptr_t)thread_start_trampoline;
     scheduler_worker_frame.cs = 0x08;
     scheduler_worker_frame.rflags = 0x202;
+    scheduler_worker_frame.user_rsp =
+        (uint64_t)(uintptr_t)worker_thread.kernel_stack_base +
+        worker_thread.kernel_stack_size;
+    scheduler_worker_frame.user_ss = 0x10u;
     struct pros_interrupt_frame *second_switch =
         thread_schedule_interrupt(&scheduler_worker_frame, PROS_INTERRUPT_FRAME_KERNEL);
     if (thread_current() != &init_thread ||
-        second_switch != &scheduler_init_frame ||
-        init_thread.interrupt_frame != &scheduler_init_frame ||
-        init_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_KERNEL ||
+        second_switch != &init_thread.kernel_interrupt_frame_storage ||
+        init_thread.interrupt_frame != 0 ||
+        init_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE ||
         worker_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_KERNEL ||
         scheduler_init_frame.rax != 0x1111111111111111ULL ||
-        scheduler_init_frame.rip != 0xAAAAAAAAAAAAAAAAULL ||
-        worker_thread.interrupt_frame != &scheduler_worker_frame ||
+        scheduler_init_frame.rip !=
+            (uint64_t)(uintptr_t)thread_start_trampoline ||
+        worker_thread.interrupt_frame != &worker_thread.kernel_interrupt_frame_storage ||
         kernel_cpu_get_kernel_stack() !=
             (uint64_t)(uintptr_t)init_thread.kernel_stack_base +
             init_thread.kernel_stack_size) {
         serial_write("ProsenjitOS: ERROR interrupt-frame save/restore regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: interrupt-frame scheduler save/restore test passed\n");
-    serial_write("ProsenjitOS: TSS RSP0 follows interrupt-frame scheduler switches passed\n");
+    /* Retire the worker owner after the simulated second interrupt handoff. */
+    thread_schedule_release_outgoing();
+    /* Retire the synthetic worker continuation before runtime scheduling. */
+    if (thread_reset_unstarted_ready_frame(&worker_thread,
+                                           &worker_thread.kernel_interrupt_frame_storage) != 0) {
+        serial_write("ProsenjitOS: ERROR synthetic scheduler frame retirement failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: synthetic scheduler frame retired before runtime scheduling\\n");
+    serial_write("ProsenjitOS: interrupt scheduler consumes selected IRET metadata passed\\n");
+    serial_write("ProsenjitOS: interrupt-frame scheduler save/restore test passed\\n");
+    serial_write("ProsenjitOS: TSS RSP0 follows interrupt-frame scheduler switches passed\\n");
 
     /* A failed CR3/address-space switch must not leave the still-executing
      * thread marked READY and linked in the run queue. Keep each call
@@ -3792,6 +5287,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             for (;;) __asm__ volatile ("cli; hlt");
         }
 
+        /*
+         * This test calls the scheduler directly from the bootstrap stack.
+         * Model the assembly's incoming-stack release before the next switch.
+         */
+        thread_schedule_release_outgoing();
+
         switch_failure_root = switch_failure_process.address_space.root;
         switch_failure_process.address_space.root = 0;
         serial_write("ProsenjitOS: scheduler rollback diag 6 failed-root second schedule begin\n");
@@ -3831,11 +5332,30 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             for (;;) __asm__ volatile ("cli; hlt");
         }
 
-        serial_write("ProsenjitOS: scheduler rollback diag 9 final thread_schedule begin\n");
+        serial_write("ProsenjitOS: scheduler rollback diag 9 state current=");
+        serial_hex64((uint64_t)(uintptr_t)thread_current());
+        serial_write(" init=");
+        serial_hex64((uint64_t)(uintptr_t)&init_thread);
+        serial_write(" init-state=");
+        serial_hex64(thread_state(&init_thread));
+        serial_write(" init-owner=");
+        serial_hex64(init_thread.owner_kind);
+        serial_write(" init-process=");
+        serial_hex64((uint64_t)(uintptr_t)init_thread.process);
+        serial_write(" init-refs=");
+        serial_hex64(thread_reference_count(&init_thread));
+        serial_write(" init-next=");
+        serial_hex64((uint64_t)(uintptr_t)init_thread.next);
+        serial_write(" init-prev=");
+        serial_hex64((uint64_t)(uintptr_t)init_thread.prev);
+        serial_write(" runnable=");
+        serial_hex64((uint64_t)thread_has_runnable());
+        serial_write("\\n");
+        serial_write("ProsenjitOS: scheduler rollback diag 9 final thread_schedule begin\\n");
         stage_rc = thread_schedule();
         serial_write("ProsenjitOS: scheduler rollback diag 9 final thread_schedule rc=");
         serial_hex64((uint64_t)(int64_t)stage_rc);
-        serial_write("\n");
+        serial_write("\\n");
         if (stage_rc != 0 || thread_current() != &init_thread ||
             thread_state(&init_thread) != PROS_THREAD_RUNNING ||
             kernel_cpu_get_kernel_stack() !=
@@ -3844,6 +5364,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             serial_write("ProsenjitOS: ERROR scheduler switch-failure cleanup failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
+        /* Retire the outgoing worker reference after this simulated handoff. */
+        thread_schedule_release_outgoing();
     }
     serial_write("ProsenjitOS: scheduler address-space failure rollback test passed\n");
     serial_write("ProsenjitOS: TSS RSP0 rollback after failed CR3 switch passed\n");
@@ -3917,8 +5439,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
     }
     serial_write("ProsenjitOS: FAT32/exFAT provider mount/I/O/remount self-test passed\n");
-    if (process_selftest() != 0) {
-        serial_write("ProsenjitOS: ERROR process lifecycle self-test failed\n");
+    int process_test_rc = process_selftest();
+    if (process_test_rc != 0) {
+        serial_write("ProsenjitOS: ERROR process lifecycle self-test failed rc=");
+        serial_hex64((uint64_t)(int64_t)process_test_rc);
+        serial_write("\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: process lifecycle self-test passed\n");
@@ -4052,6 +5577,27 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         native_rc = vfs_file_write(&native_file, native_payload,
                                    sizeof(native_payload), &done);
         if (native_rc != PROS_VFS_OK || done != sizeof(native_payload)) {
+            uint32_t tx_stage = 0u, tx_count = 0u;
+            uint32_t tx_before_clear = 0u, tx_after_clear = 0u;
+            int tx_clear_rc = PROSENJITFS_OK;
+            (void)prosenjitfs_tx_diag_get(&tx_stage, &tx_count,
+                                          &tx_before_clear,
+                                          &tx_after_clear, &tx_clear_rc);
+            serial_write("ProsenjitOS: native write diagnostics tx_stage=");
+            serial_hex64(tx_stage);
+            serial_write(" tx_count=");
+            serial_hex64(tx_count);
+            serial_write(" tx_before_clear=");
+            serial_hex64(tx_before_clear);
+            serial_write(" tx_after_clear=");
+            serial_hex64(tx_after_clear);
+            serial_write(" tx_clear_rc=");
+            serial_hex64((uint64_t)(int64_t)tx_clear_rc);
+            serial_write(" fs_io_lock=");
+            serial_hex64(__atomic_load_n(&native_fs.io_lock, __ATOMIC_ACQUIRE));
+            serial_write(" ata_trace_count=");
+            serial_hex64(native_ata.trace_count);
+            serial_write("\\n");
             (void)vfs_file_close(&native_file);
             (void)prosenjitfs_unmount(&native_fs);
             native_storage_fail("native persistence file write", native_rc);
@@ -4724,6 +6270,22 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR final user process/address-space switch failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: entering CPL3 user-mode syscall test\n");
+    /*
+     * Keep local interrupts disabled from worker publication through IRETQ:
+     * otherwise a timer tick could run the sender before CPL3 issues RECEIVE,
+     * turning this into an immediate queued-message test instead of a block/wake test.
+     */
+    __asm__ volatile ("cli" ::: "memory");
+    ipc_runtime_sender_channel = &user_test_channel;
+    ipc_runtime_receiver_thread = &init_thread;
+    __atomic_store_n(&ipc_runtime_sender_sent, 0u, __ATOMIC_RELEASE);
+    if (thread_init_kernel(&ipc_runtime_sender_thread, 0x49504353u,
+                           (uint64_t)(uintptr_t)ipc_runtime_sender_entry) != 0 ||
+        thread_set_state(&ipc_runtime_sender_thread, PROS_THREAD_READY) != 0 ||
+        thread_enqueue(&ipc_runtime_sender_thread) != 0) {
+        serial_write("ProsenjitOS: ERROR CPL3 IPC sender worker setup failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: entering CPL3 blocked IPC receive runtime test\\n");
     enter_user_mode(elf_result.entry, elf_result.stack_top, user_test_handle);
 }

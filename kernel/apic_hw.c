@@ -598,6 +598,33 @@ int pros_apic_lapic_send_startup(volatile uint32_t *registers,
                                    low, spin_budget);
 }
 
+int pros_apic_lapic_send_nmi(volatile uint32_t *registers,
+                             uint32_t destination_apic_id,
+                             uint32_t spin_budget)
+{
+    uint32_t high, low;
+    int rc = pros_apic_encode_icr_nmi(destination_apic_id, &high, &low);
+    (void)high;
+    if (rc != PROS_APIC_OK)
+        return rc;
+    return lapic_send_physical_icr(registers, destination_apic_id,
+                                   low, spin_budget);
+}
+
+int pros_apic_lapic_send_smp_ipi(volatile uint32_t *registers,
+                                 uint32_t destination_apic_id,
+                                 uint32_t spin_budget)
+{
+    uint32_t high, low;
+    int rc = pros_apic_encode_icr_smp_ipi(
+        destination_apic_id, &high, &low);
+    (void)high;
+    if (rc != PROS_APIC_OK)
+        return rc;
+    return lapic_send_physical_icr(registers, destination_apic_id,
+                                   low, spin_budget);
+}
+
 int pros_apic_lapic_send_nmi_self(volatile uint32_t *registers,
                                   uint32_t spin_budget)
 {

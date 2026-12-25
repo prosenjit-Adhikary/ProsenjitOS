@@ -56,8 +56,8 @@ restore_switched="$(line_of '.timer_restore_switched:')"
 }
 
 alignment_count="$(grep -Fc 'and rsp, -16' <<<"$isr")"
-[[ "$alignment_count" -eq 4 ]] || {
-    echo "expected four explicitly aligned C-call sites in ISR32; found $alignment_count" >&2
+[[ "$alignment_count" -eq 5 ]] || {
+    echo "expected five explicitly aligned C-call sites in ISR32; found $alignment_count" >&2
     exit 1
 }
 
@@ -107,8 +107,8 @@ grep -Fq 'je .timer_no_switch' <<<"$isr" || {
 }
 
 # The switched-frame restore path must not skip the IRQ vector/error pair:
-# saved thread frames start at RAX and IRETQ consumes 3-word CPL0 or
-# 5-word CPL3 tails according to the saved CS privilege level.
+# saved thread frames start at RAX and IRETQ always consumes the complete
+# five-qword RIP/CS/RFLAGS/RSP/SS tail in 64-bit mode.
 switched_block="$(sed -n '/^\.timer_restore_switched:/,/^%macro ISR_NO_ERROR/p' <<<"$isr")"
 [[ -n "$switched_block" ]] || {
     echo "switched-frame restore block not found" >&2
@@ -184,18 +184,20 @@ for invariant in \
 done
 
 for invariant in \
-    'return frame->cs == 0x08u' \
-    'frame->cs == 0x1Bu' \
-    'frame->user_ss == 0x23u' \
-    'frame->user_rsp < 0x0000800000000000ULL' \
+    'pros_kernel_iret_frame_valid(' \
+    'pros_user_iret_frame_valid(' \
     'thread_interrupt_frame_valid(current_frame, frame_kind)' \
     'thread_interrupt_frame_valid(' \
     'next->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE' \
     'thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER' \
-    'thread->interrupt_frame, PROS_INTERRUPT_FRAME_USER)' \
+    'thread_saved_interrupt_frame_valid(' \
+    'frame != &thread->user_interrupt_frame_storage' \
+    'frame == &thread->kernel_interrupt_frame_storage' \
+    'frame->user_rsp >= base && frame->user_rsp <= top' \
     'thread_capture_interrupt_frame(' \
-    'destination[i] = source[i]' \
+    'destination_words[i] = source[i]' \
     'return &thread->user_interrupt_frame_storage' \
+    'return &thread->kernel_interrupt_frame_storage' \
     'thread->interrupt_frame->rip = original_rip - 2u' \
     'thread->interrupt_frame->rax = blocked_syscall' \
     'thread->interrupt_frame->rip = original_rip' \
@@ -204,6 +206,51 @@ for invariant in \
     'thread->state = PROS_THREAD_BLOCKED'; do
     grep -Fq "$invariant" "$THREAD_C" || {
         echo "missing scheduler frame validation/wakeup invariant: $invariant" >&2
+        exit 1
+    }
+done
+
+KERNEL_FRAME_H="$ROOT/kernel/include/kernel_iret_frame.h"
+[[ -f "$KERNEL_FRAME_H" ]] || {
+    echo "missing complete kernel IRETQ frame seeder" >&2
+    exit 1
+}
+for invariant in \
+    'PROS_KERNEL_IRET_FRAME_QWORDS 20u' \
+    'words[11] = thread_pointer' \
+    'words[15] = entry' \
+    'words[16] = 0x08u' \
+    'words[17] = 0x002u' \
+    'words[18] = stack_top' \
+    'words[19] = 0x10u'; do
+    grep -Fq "$invariant" "$KERNEL_FRAME_H" || {
+        echo "missing complete kernel IRETQ frame field: $invariant" >&2
+        exit 1
+    }
+done
+for invariant in \
+    'const size_t kernel_frame_size = sizeof(*next_frame)' \
+    'pros_kernel_iret_frame_seed(' ; do
+    grep -Fq "$invariant" "$THREAD_C" || {
+        echo "missing complete first-run IRETQ frame construction: $invariant" >&2
+        exit 1
+    }
+done
+
+USER_FRAME_H="$ROOT/kernel/include/user_iret_frame.h"
+[[ -f "$USER_FRAME_H" ]] || {
+    echo "missing pure user IRET-frame validator" >&2
+    exit 1
+}
+for invariant in \
+    'rip != 0u && rip < user_address_limit' \
+    'cs == 0x1Bu' \
+    'user_rsp != 0u && user_rsp < user_address_limit' \
+    'user_ss == 0x23u' \
+    '(rflags & 0x2u) != 0u' \
+    '(rflags & forbidden_rflags) == 0u'; do
+    grep -Fq "$invariant" "$USER_FRAME_H" || {
+        echo "missing user IRET-frame validation rule: $invariant" >&2
         exit 1
     }
 done
@@ -268,12 +315,20 @@ grep -Fq 'thread_schedule_interrupt(&scheduler_init_frame, PROS_INTERRUPT_FRAME_
     echo "runtime IPC regression does not exercise the interrupt scheduler handoff" >&2
     exit 1
 }
-grep -Fq 'channel->waiter_count == 0 || channel->count == 0' "$IPC_C" || {
-    echo "IPC wakeup can resume a receiver without a queued message" >&2
+grep -Fq 'channel->count <= channel->wake_outstanding' "$IPC_C" || {
+    echo "IPC wakeup can over-reserve receivers beyond queued messages" >&2
     exit 1
 }
-grep -Fq 'ipc_channel_wake_one(' "$THREAD_C" || {
-    echo "scheduler does not retry an early IPC wake after frame publication" >&2
+grep -Fq 'thread->ipc_wake_reserved = 1u' "$IPC_C" || {
+    echo "IPC wake reservation is not published before scheduler enqueue" >&2
+    exit 1
+}
+grep -Fq 'ipc_release_waiter(current)' "$IPC_C" || {
+    echo "IPC wake ownership is not released when receive completes" >&2
+    exit 1
+}
+grep -Fq 'ipc_channel_wake_thread(' "$THREAD_C" || {
+    echo "scheduler does not retry the exact IPC waiter after frame publication" >&2
     exit 1
 }
 grep -Fq 'if (prev && prev->state == PROS_THREAD_RUNNING)' "$THREAD_C" || {
@@ -281,7 +336,7 @@ grep -Fq 'if (prev && prev->state == PROS_THREAD_RUNNING)' "$THREAD_C" || {
     exit 1
 }
 frame_store="$(grep -nF 'prev->interrupt_frame = thread_capture_interrupt_frame(' "$THREAD_C" | head -n1 | cut -d: -f1)"
-pending_wake="$(grep -nF 'ipc_channel_wake_one(' "$THREAD_C" | head -n1 | cut -d: -f1)"
+pending_wake="$(grep -nF 'ipc_channel_wake_thread(' "$THREAD_C" | head -n1 | cut -d: -f1)"
 [[ -n "$frame_store" && -n "$pending_wake" ]] && (( frame_store < pending_wake )) || {
     echo "scheduler retries IPC wake before publishing the fresh interrupt frame" >&2
     exit 1
@@ -312,6 +367,32 @@ for invariant in \
         exit 1
     }
 done
+
+# Cooperative context switching must never consume an interrupt-return frame.
+COOPERATIVE_SCHEDULER="$(sed -n '/^int thread_schedule(void)/,/^static int thread_kernel_stack_bounds/p' "$THREAD_C")"
+[[ -n "$COOPERATIVE_SCHEDULER" ]] || {
+    echo "cooperative scheduler function not found" >&2
+    exit 1
+}
+for invariant in \
+    'uint64_t scan_budget = 0u' \
+    'thread_saved_interrupt_frame_valid(' \
+    'defer_to_iret = 1' \
+    'thread_requeue_transferred(next)' \
+    'if (!claimed_candidate)'; do
+    grep -Fq "$invariant" <<<"$COOPERATIVE_SCHEDULER" || {
+        echo "cooperative scheduler IRET isolation invariant missing: $invariant" >&2
+        exit 1
+    }
+done
+grep -Fq 'cooperative scheduler defers saved USER IRET frame passed' "$KERNEL_C" || {
+    echo "runtime USER-frame cooperative-scheduler regression is missing" >&2
+    exit 1
+}
+grep -Fq 'cooperative scheduler defers saved KERNEL IRET frame passed' "$KERNEL_C" || {
+    echo "runtime KERNEL-frame cooperative-scheduler regression is missing" >&2
+    exit 1
+}
 
 echo "ProsenjitOS: typed CPL0/CPL3 frame ABI and IPC wakeup source invariants passed"
 echo "ProsenjitOS: NMI/double-fault/page-fault IST assignments passed"
@@ -737,3 +818,178 @@ nmi_line="$(grep -nF 'apic_enable_bsp_lint_nmis();' "$KERNEL_C" | tail -n1 | cut
 }
 
 echo "ProsenjitOS: APIC ISR, scheduler timer handoff, spurious/EOI, guarded GSI route, and IOAPIC serialization contracts passed"
+
+
+# The BSP must not inherit CR4.FSGSBASE from its bootloader. Until the
+# complete FS/GS ABI exists, userspace must not be able to write live bases
+# through FSGSBASE instructions.
+for source in "$ROOT/boot/entry.asm" "$ROOT/boot/ap_trampoline.asm"; do
+    grep -Fq 'and eax, 0xFFFEFFFF' "$source" || {
+        echo "boot entry must clear CR4.FSGSBASE before enabling kernel execution: $source" >&2
+        exit 1
+    }
+done
+
+# Any future assembly CR4 writer must be explicitly audited and added to the
+# allowlist above with its own FSGSBASE-clear check. Reject silent new writers.
+while IFS= read -r source; do
+    if grep -Eiq '(^|[[:space:]])mov[[:space:]]+cr4[[:space:]]*,' "$source"; then
+        case "$source" in
+            "$ROOT/boot/entry.asm"|"$ROOT/boot/ap_trampoline.asm") ;;
+            *)
+                echo "unreviewed CR4 writer bypasses the FSGSBASE boot invariant: $source" >&2
+                exit 1
+                ;;
+        esac
+    fi
+done < <(find "$ROOT/boot" "$ROOT/kernel" -type f \( -name '*.asm' -o -name '*.s' -o -name '*.S' \) -print)
+
+# FSGSBASE remains disabled on both BSP and AP entry paths. The kernel
+# owns FS_BASE/GS_BASE via the centralized segment-state implementation.
+for source in "$ROOT/boot/entry.asm" "$ROOT/boot/ap_trampoline.asm"; do
+    grep -Fq 'and eax, 0xFFFEFFFF' "$source" || {
+        echo "boot entry must clear CR4.FSGSBASE before kernel execution: $source" >&2
+        exit 1
+    }
+done
+while IFS= read -r source; do
+    if grep -Eiq '(^|[[:space:]])mov[[:space:]]+cr4[[:space:]]*,' "$source"; then
+        case "$source" in
+            "$ROOT/boot/entry.asm"|"$ROOT/boot/ap_trampoline.asm") ;;
+            *)
+                echo "unreviewed CR4 writer bypasses the FSGSBASE boot invariant: $source" >&2
+                exit 1
+                ;;
+        esac
+    fi
+done < <(find "$ROOT/boot" "$ROOT/kernel" -type f \( -name '*.asm' -o -name '*.s' -o -name '*.S' \) -print)
+
+# First CPL3 launch uses a direct IRETQ path and must SWAPGS before leaving CPL0.
+ENTRY_ASM="$ROOT/boot/entry.asm"
+USER_ENTRY="$(sed -n '/^enter_user_mode:/,/^user_mode_exit_trampoline:/p' "$ENTRY_ASM")"
+entry_swap="$(grep -nF 'swapgs' <<<"$USER_ENTRY" | head -n1 | cut -d: -f1)"
+entry_iret="$(grep -nF 'iretq' <<<"$USER_ENTRY" | head -n1 | cut -d: -f1)"
+[[ -n "$entry_swap" && -n "$entry_iret" ]] && (( entry_swap < entry_iret )) || {
+    echo "initial user IRETQ must activate the user's GS base with SWAPGS" >&2
+    exit 1
+}
+
+# Syscall entry/return, PIC timer entry/return and APIC vector entry/return
+# all use the same kernel-GS ownership convention.
+[[ "$(grep -Fc 'swapgs' <<<"$syscall_isr")" -ge 2 ]] || {
+    echo "syscall CPL3 entry and selected-frame return must both SWAPGS" >&2
+    exit 1
+}
+[[ "$(grep -Fc 'swapgs' <<<"$isr")" -ge 3 ]] || {
+    echo "PIC timer ISR lacks SWAPGS at entry and both IRETQ return paths" >&2
+    exit 1
+}
+[[ "$(grep -Fc 'swapgs' <<<"$APIC_ISR")" -ge 2 ]] || {
+    echo "APIC ISR lacks SWAPGS entry/return handling" >&2
+    exit 1
+}
+
+LAPIC_TIMER_ISR="$(sed -n '/^isr_apic_timer:/,/^isr32:/p' "$ASM")"
+[[ -n "$LAPIC_TIMER_ISR" ]] || {
+    echo "dedicated LAPIC scheduler timer ISR is missing" >&2
+    exit 1
+}
+[[ "$(grep -Fc 'swapgs' <<<"$LAPIC_TIMER_ISR")" -ge 3 ]] || {
+    echo "dedicated LAPIC timer must SWAPGS on CPL3 entry and both return paths" >&2
+    exit 1
+}
+grep -Fq 'test qword [rbx + 144], 3' <<<"$LAPIC_TIMER_ISR" || {
+    echo "dedicated LAPIC timer does not derive entry privilege from saved CS" >&2
+    exit 1
+}
+grep -Fq 'test qword [rsp + 8], 3' <<<"$LAPIC_TIMER_ISR" || {
+    echo "dedicated LAPIC timer does not derive return privilege from selected frame" >&2
+    exit 1
+}
+PARANOID_ISR="$(sed -n '/^isr_common:/,/^; Read IA32_APIC_BASE/p' "$ASM")"
+grep -Fq 'ISR_NO_ERROR 2' "$ASM" || {
+    echo "NMI vector 2 must use the shared paranoid SWAPGS entry" >&2
+    exit 1
+}
+if grep -Eq '^(global[[:space:]]+isr2|isr2):?$' "$ASM"; then
+    echo "private vector-2 stub bypasses the shared paranoid SWAPGS entry" >&2
+    exit 1
+fi
+grep -Fq 'cmp qword [rbx + 120], 2' <<<"$PARANOID_ISR" || {
+    echo "shared paranoid entry lacks the dedicated lock-free vector-2 dispatch" >&2
+    exit 1
+}
+for invariant in 'mov ecx, 0xC0000101' 'rdmsr' 'call nmi_dispatch' 'swapgs' '.isr_invalid_gs_halt'; do
+    grep -Fq "$invariant" <<<"$PARANOID_ISR" || {
+        echo "paranoid exception/NMI SWAPGS invariant missing: $invariant" >&2
+        exit 1
+    }
+done
+
+# FS/GS MSR access stays centralized in segment_state.c; assembly reads only
+# IA32_GS_BASE for the paranoid transition-window decision.
+while IFS= read -r source; do
+    case "$source" in
+        "$ROOT/kernel/segment_state.c"|"$ROOT/kernel/idt.asm"|"$ROOT/kernel/include/segment_state.h") ;;
+        *)
+            echo "unreviewed FS/GS MSR access outside segment-state/entry ABI: $source" >&2
+            exit 1
+            ;;
+    esac
+done < <(grep -ERil --include='*.c' --include='*.h' --include='*.asm' --include='*.s' --include='*.S' \
+    'IA32_(FS|GS|KERNEL_GS)_BASE|0x[cC]000010[012]' "$ROOT/boot" "$ROOT/kernel")
+
+# All scheduler publication sites switch the thread-owned FS/GS pair while
+# holding scheduler_queue_lock; idle/park handoffs detach it before clearing
+# the CPU's current-thread owner.
+grep -Fq 'pros_segment_state_switch(prev, next)' "$THREAD_C" || {
+    echo "scheduler does not save/restore per-thread FS/GS state" >&2
+    exit 1
+}
+grep -Fq 'pros_segment_state_detach_current(prev)' "$THREAD_C" || {
+    echo "scheduler idle/park path does not clear user FS/GS bases" >&2
+    exit 1
+}
+reset_count="$(grep -Fc 'cpu->current_thread = 0u;' "$THREAD_C")"
+detach_count="$(grep -Fc 'pros_segment_state_detach_current(prev)' "$THREAD_C")"
+[[ "$reset_count" == "$detach_count" ]] || {
+    echo "every scheduler current-thread idle/park reset must detach FS/GS first (resets=$reset_count detaches=$detach_count)" >&2
+    exit 1
+}
+THREAD_EXIT_BLOCK="$(sed -n '/^void thread_bootstrap(/,/^extern void thread_start_trampoline/p' "$THREAD_C")"
+exit_detach_line="$(grep -nF 'pros_segment_state_detach_current(thread)' <<<"$THREAD_EXIT_BLOCK" | head -n1 | cut -d: -f1)"
+exit_clear_line="$(grep -nF 'thread_set_current_local(0)' <<<"$THREAD_EXIT_BLOCK" | head -n1 | cut -d: -f1)"
+[[ -n "$exit_detach_line" && -n "$exit_clear_line" ]] && (( exit_detach_line < exit_clear_line )) || {
+    echo "thread exit must detach per-thread FS/GS before clearing the CPU owner" >&2
+    exit 1
+}
+grep -Fq 'pros_segment_state_init_cpu(bsp)' "$KERNEL_C" || {
+    echo "BSP does not install its per-CPU kernel GS base" >&2
+    exit 1
+}
+grep -Fq 'pros_segment_state_init_cpu(cpu)' "$KERNEL_C" || {
+    echo "AP C-entry does not install the executing AP's per-CPU kernel GS base" >&2
+    exit 1
+}
+grep -Fq 'pros_segment_state_selftest(bsp)' "$KERNEL_C" || {
+    echo "BSP runtime SWAPGS/NMI self-test is missing" >&2
+    exit 1
+}
+grep -Fq 'pros_segment_state_thread_switch_selftest()' "$KERNEL_C" || {
+    echo "hardware FS/GS thread-switch self-test is missing" >&2
+    exit 1
+}
+grep -Fq 'pros_segment_state_test_reset' "$ROOT/tests/segment_state_test.c" || {
+    echo "host FS/GS MSR backend tests are missing" >&2
+    exit 1
+}
+
+# The host-side paranoid GS policy oracle must remain free of privileged ops.
+if grep -Eiq '(^|[^[:alnum:]_])(asm|__asm__)([^[:alnum:]_]|$)' \
+    "$ROOT/kernel/include/gs_transition_policy.h" \
+    "$ROOT/tests/gs_transition_policy_test.c"; then
+    echo "GS transition policy host model must not execute privileged instructions" >&2
+    exit 1
+fi
+
+echo "ProsenjitOS: per-CPU GS ownership, SWAPGS syscall/timer/APIC/NMI entry/exit, and FS/GS scheduler contracts passed"

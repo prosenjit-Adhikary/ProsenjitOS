@@ -51,9 +51,12 @@ _start:
     add edi, 8
     loop .fill_pd
 
-    ; Enable PAE.
+    ; Keep user FSGSBASE disabled until the kernel has a complete,
+    ; validated FS/GS save/restore and privilege-entry/exit ABI. Do not
+    ; inherit CR4.FSGSBASE from the bootloader.
     mov eax, cr4
-    or eax, (1 << 5)
+    and eax, 0xFFFEFFFF
+    or eax, (1 << 5)          ; PAE
     mov cr4, eax
 
     ; Load PML4.
@@ -144,6 +147,9 @@ enter_user_mode:
     push qword 0x1B
     push rax
     mov rdi, r8
+    ; The first CPL3 entry is outside the syscall/timer return wrappers.
+    ; Move from the kernel per-CPU GS base to the thread's initial user GS.
+    swapgs
     iretq
 
 user_mode_exit_trampoline:
@@ -360,19 +366,8 @@ user_test_entry:
     cmp rax, 0xFFFFFFFFFFFFFFF3 ; PROSENJIT_SYSCALL_EPERM
     jne .user_halt
 
-    ; Send a short message through the capability-mediated IPC syscall.
-    mov byte [r14 + 1], 'I'
-    mov byte [r14 + 2], 'P'
-    mov byte [r14 + 3], 'C'
-    mov rax, 5
-    mov rdi, r12
-    lea rsi, [r14 + 1]
-    mov rdx, 3
-    int 0x80
-    test rax, rax
-    jnz .user_halt
-
-    ; Receive it back and have the kernel write the message length to user memory.
+    ; Receive from an initially empty channel. A separate kernel worker sends
+    ; the message after this syscall has registered the CPL3 thread as blocked.
     mov rax, 6
     mov rdi, r12
     lea rsi, [r14 + 32]

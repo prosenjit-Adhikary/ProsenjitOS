@@ -2,6 +2,7 @@
 #define PROSENJIT_PROCESS_H
 
 #include <stdint.h>
+#include <stdatomic.h>
 #include "object.h"
 #include "address_space.h"
 
@@ -32,7 +33,9 @@ struct pros_process {
     uint32_t fs_gid;
     uint8_t fs_identity_valid;
     uint8_t fs_identity_reserved[3];
-    uint32_t state;
+    _Atomic uint32_t state;
+    /* Registry-serialized admission gate for exclusive zombie reaping. */
+    _Atomic uint32_t reaping;
     int32_t exit_code;
     uint64_t capability_policy;
     uint64_t syscall_policy;
@@ -51,7 +54,17 @@ int process_init(struct pros_process *process,
                  uint64_t pid,
                  uint32_t security_level);
 int process_manager_init(void);
-struct pros_process *process_lookup(uint64_t pid);
+/* Caller releases the retained object after use. */
+struct pros_process *process_lookup_retain(uint64_t pid);
+/*
+ * Begin a process-thread publication transaction. On success the caller owns
+ * process_registry_lock and must acquire thread_registry_lock next, publish
+ * the thread, then release the process lock before the thread lock. This makes
+ * attach atomic against process exit, state transition and final unregister.
+ */
+int process_thread_attach_lock(struct pros_process *process,
+                               uint64_t *irq_flags_out);
+void process_thread_attach_unlock(uint64_t irq_flags);
 int process_register(struct pros_process *process);
 int process_unregister(struct pros_process *process);
 int process_exit(struct pros_process *process, int32_t exit_code);
@@ -93,9 +106,17 @@ uint64_t process_transfer_handle_move(struct pros_process *source,
                                       struct pros_process *target,
                                       uint64_t source_handle,
                                       uint64_t requested_rights);
-void process_set_current(struct pros_process *process);
+/* Switch this CPU's address space; returns -1 if CPU lookup/CR3 switch fails. */
+int process_set_current(struct pros_process *process);
 struct pros_process *process_current(void);
+/* Caller releases the retained current-process object after use. */
+struct pros_process *process_current_retain(void);
 
 int process_selftest(void);
+
+#if defined(PROS_PROCESS_TEST_HOOKS)
+/* Host fixture only: number of outstanding process-registry tickets. */
+uint32_t process_test_registry_lock_waiters(void);
+#endif
 
 #endif

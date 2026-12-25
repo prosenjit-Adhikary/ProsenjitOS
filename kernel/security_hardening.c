@@ -91,30 +91,19 @@ int pros_security_hardening_check_process(const struct pros_process *process)
     if ((process->capability_policy & ~PROSENJIT_CAP_RIGHTS_ALL) != 0 ||
         (process->syscall_policy & ~PROSENJIT_SYSCALL_POLICY_ALL) != 0)
         return -3;
-    if (process->quarantined > 1u)
+    if (__atomic_load_n(&process->quarantined, __ATOMIC_ACQUIRE) > 1u)
         return -4;
     if (process->security_level == PROS_SECURITY_LIMITED &&
         (process->capability_policy & PROSENJIT_CAP_ADMIN) != 0)
         return -5;
 
     /*
-     * The process capability table is part of the trusted security state.
-     * A corrupted handle entry must never become usable merely because the
-     * process-level policy is otherwise valid. Validate every live entry:
-     * rights stay within the ABI, generation 0 is never valid, and the
-     * referenced object must still be live and typed.
+     * Validate the complete capability table while holding its table lock;
+     * an unlocked walk could race close/transfer and inspect a stale object.
      */
-    for (uint32_t i = 1u; i < PROSENJIT_HANDLE_MAX; ++i) {
-        const struct pros_handle_entry *entry = &process->handles.entries[i];
-        if (!entry->object)
-            continue;
-        if (entry->generation == 0u ||
-            entry->object->refcount == 0u ||
-            entry->object->type == PROS_OBJECT_NONE ||
-            (entry->rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
-            (entry->rights & ~process->capability_policy) != 0u)
-            return -6;
-    }
+    if (handle_table_validate((struct pros_handle_table *)&process->handles,
+                              process->capability_policy) != 0)
+        return -6;
     return 0;
 }
 

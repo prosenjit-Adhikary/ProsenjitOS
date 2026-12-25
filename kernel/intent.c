@@ -1,5 +1,6 @@
 #include "intent.h"
 #include "process.h"
+#include "thread.h"
 #include "health.h"
 #include "timer.h"
 #include "security_file.h"
@@ -25,6 +26,8 @@ static uint64_t ledger_count_value;
 static struct pros_reason_record ledger[PROS_REASON_LEDGER_SIZE];
 
 static int security_monitor_authorization_selftest(void);
+
+static void security_quarantine_thread_probe_entry(void) { }
 
 static uint64_t intent_required_rights(uint32_t operation) {
     switch (operation) {
@@ -172,73 +175,58 @@ int security_make_intent(struct pros_intent *intent,
 }
 
 int security_quarantine(struct pros_process *process) {
-    if (!process ||
-        (process_state(process) != PROS_PROCESS_READY &&
-         process_state(process) != PROS_PROCESS_RUNNING &&
-         process_state(process) != PROS_PROCESS_BLOCKED))
-        return -1;
-    /* Repeated quarantine must be idempotent and preserve the original
-     * pre-quarantine state metadata. */
-    if (process->quarantined)
-        return 0;
-    /*
-     * Preserve the pre-quarantine schedulable state. A process that was
-     * already BLOCKED for an unrelated reason must remain BLOCKED when its
-     * security quarantine is cleared.
-     */
-    if (process_state(process) == PROS_PROCESS_RUNNING ||
-        process_state(process) == PROS_PROCESS_READY)
-        process->quarantine_previous_state = (uint8_t)process_state(process) + 1u;
-    else
-        process->quarantine_previous_state = 0u;
-
-    process->quarantined = 1;
-    if (process_state(process) == PROS_PROCESS_RUNNING ||
-        process_state(process) == PROS_PROCESS_READY)
-        process->state = PROS_PROCESS_BLOCKED;
-    return 0;
+    return thread_process_quarantine(process, 1);
 }
 
 int security_clear_quarantine(struct pros_process *process) {
-    if (!process ||
-        (process_state(process) != PROS_PROCESS_READY &&
-         process_state(process) != PROS_PROCESS_RUNNING &&
-         process_state(process) != PROS_PROCESS_BLOCKED))
-        return -1;
-    if (!process->quarantined)
-        return -1;
-
-    process->quarantined = 0;
-    if (process_state(process) == PROS_PROCESS_BLOCKED) {
-        uint8_t previous_state = process->quarantine_previous_state;
-        process->quarantine_previous_state = 0u;
-        if (previous_state != 0u)
-            process->state = (uint32_t)previous_state - 1u;
-    } else {
-        process->quarantine_previous_state = 0u;
-    }
-    return 0;
+    return thread_process_quarantine(process, 0);
 }
 
 int security_is_quarantined(const struct pros_process *process) {
-    return process && process->quarantined != 0;
+    return process &&
+        __atomic_load_n(&process->quarantined, __ATOMIC_ACQUIRE) != 0;
 }
 
 int security_quarantine_selftest(void) {
     struct pros_process process = {0};
+    static struct pros_thread ready_thread;
+    static struct pros_thread blocked_thread;
 
     /*
      * process_state() intentionally treats an uninitialized process object as
      * DEAD. Use a real initialized process so this test exercises quarantine
      * transitions rather than failing the live-object guard.
      */
-    if (process_init(&process, 0x5151u, PROS_SECURITY_LIMITED) != 0)
+    if (process_init(&process, 0x5151u, PROS_SECURITY_LIMITED) != 0 ||
+        process_register(&process) != 0)
         return -12;
+
+    /* Queue admission requires a scheduler-eligible registered process. */
     process.state = PROS_PROCESS_READY;
+
+    /* A READY thread must leave the queue and regain exactly one queue ref. */
+    if (thread_init(&ready_thread, &process, 0x5152u,
+                    (uint64_t)(uintptr_t)security_quarantine_thread_probe_entry) != 0 ||
+        thread_set_state(&ready_thread, PROS_THREAD_READY) != 0 ||
+        thread_enqueue(&ready_thread) != 0)
+        return -14;
+    /* An already IPC/unrelated-blocked thread must not become runnable. */
+    if (thread_init(&blocked_thread, &process, 0x5153u,
+                    (uint64_t)(uintptr_t)security_quarantine_thread_probe_entry) != 0 ||
+        thread_set_state(&blocked_thread, PROS_THREAD_BLOCKED) != 0)
+        return -15;
+
     if (security_quarantine(&process) != 0 ||
         !process.quarantined ||
         process.state != PROS_PROCESS_BLOCKED ||
-        process.quarantine_previous_state != (PROS_PROCESS_READY + 1u))
+        process.quarantine_previous_state != (PROS_PROCESS_READY + 1u) ||
+        thread_state(&ready_thread) != PROS_THREAD_BLOCKED ||
+        thread_reference_count(&ready_thread) != 1u ||
+        !ready_thread.quarantine_saved_valid ||
+        ready_thread.quarantine_saved_state != PROS_THREAD_READY ||
+        thread_state(&blocked_thread) != PROS_THREAD_BLOCKED ||
+        !blocked_thread.quarantine_saved_valid ||
+        blocked_thread.quarantine_saved_state != PROS_THREAD_BLOCKED)
         return -1;
     /* A repeated quarantine must preserve the saved READY state. */
     if (security_quarantine(&process) != 0 ||
@@ -248,7 +236,12 @@ int security_quarantine_selftest(void) {
     if (security_clear_quarantine(&process) != 0 ||
         process.quarantined ||
         process.state != PROS_PROCESS_READY ||
-        process.quarantine_previous_state != 0u)
+        process.quarantine_previous_state != 0u ||
+        thread_state(&ready_thread) != PROS_THREAD_READY ||
+        thread_reference_count(&ready_thread) != 2u ||
+        ready_thread.quarantine_saved_valid ||
+        thread_state(&blocked_thread) != PROS_THREAD_BLOCKED ||
+        blocked_thread.quarantine_saved_valid)
         return -2;
     if (security_clear_quarantine(&process) == 0)
         return -3;
@@ -260,18 +253,52 @@ int security_quarantine_selftest(void) {
         return -4;
     if (security_clear_quarantine(&process) != 0 ||
         process.state != PROS_PROCESS_RUNNING ||
-        process.quarantine_previous_state != 0u)
+        process.quarantine_previous_state != 0u ||
+        thread_state(&ready_thread) != PROS_THREAD_READY ||
+        thread_reference_count(&ready_thread) != 2u)
         return -5;
+
+    /* Tear down the test threads before exercising a process with no runnable
+     * thread ownership, so no test leaves queue or stack references behind. */
+    if (thread_terminate_process(&process) != 0 ||
+        thread_reap_process(&process) != 0)
+        return -16;
+
+    /*
+     * A process already blocked before quarantine must not have previously
+     * runnable threads re-enqueued when quarantine is cleared.
+     */
+    process.state = PROS_PROCESS_READY;
+    if (thread_init(&ready_thread, &process, 0x5154u,
+                    (uint64_t)(uintptr_t)security_quarantine_thread_probe_entry) != 0 ||
+        thread_set_state(&ready_thread, PROS_THREAD_READY) != 0 ||
+        thread_enqueue(&ready_thread) != 0)
+        return -17;
+    if (thread_init(&blocked_thread, &process, 0x5155u,
+                    (uint64_t)(uintptr_t)security_quarantine_thread_probe_entry) != 0 ||
+        thread_set_state(&blocked_thread, PROS_THREAD_BLOCKED) != 0)
+        return -18;
 
     process.state = PROS_PROCESS_BLOCKED;
     if (security_quarantine(&process) != 0 ||
         process.state != PROS_PROCESS_BLOCKED ||
-        process.quarantine_previous_state != 0u)
+        process.quarantine_previous_state != 0u ||
+        thread_state(&ready_thread) != PROS_THREAD_BLOCKED ||
+        thread_reference_count(&ready_thread) != 1u ||
+        !ready_thread.quarantine_saved_valid)
         return -6;
     if (security_clear_quarantine(&process) != 0 ||
         process.state != PROS_PROCESS_BLOCKED ||
-        process.quarantine_previous_state != 0u)
+        process.quarantine_previous_state != 0u ||
+        thread_state(&ready_thread) != PROS_THREAD_BLOCKED ||
+        ready_thread.quarantine_saved_valid ||
+        thread_reference_count(&ready_thread) != 1u ||
+        thread_state(&blocked_thread) != PROS_THREAD_BLOCKED ||
+        blocked_thread.quarantine_saved_valid)
         return -7;
+    if (thread_terminate_process(&process) != 0 ||
+        thread_reap_process(&process) != 0)
+        return -19;
 
     process.state = PROS_PROCESS_NEW;
     if (security_quarantine(&process) == 0)
@@ -284,7 +311,7 @@ int security_quarantine_selftest(void) {
         return -10;
 
     if (address_space_destroy(&process.address_space) != 0 ||
-        object_release(&process.object) != 0)
+        process_unregister(&process) != 0)
         return -13;
     return 0;
 }
@@ -297,7 +324,6 @@ enum pros_security_decision security_authorize(
     uint64_t *reason_out) {
     uint32_t reason = PROS_REASON_NONE;
     enum pros_security_decision decision = PROS_DECISION_DENY;
-    int quarantine_applied_here = 0;
 
     if (!process || process_state(process) == PROS_PROCESS_DEAD ||
         process_state(process) == PROS_PROCESS_ZOMBIE) {
@@ -310,7 +336,7 @@ enum pros_security_decision security_authorize(
         reason = PROS_REASON_POLICY_RESTRICTED;
         goto record;
     }
-    if (process->quarantined) {
+    if (security_is_quarantined(process)) {
         reason = PROS_REASON_PROCESS_QUARANTINED;
         decision = PROS_DECISION_QUARANTINE;
         goto record;
@@ -360,17 +386,15 @@ enum pros_security_decision security_authorize(
 record:
     /*
      * A quarantine decision is an enforcement action, not merely an audit
-     * label. Apply it before committing the decision to the ledger, while
-     * remembering whether this authorization call changed the process state.
-     * Pre-existing quarantine must never be rolled back by an audit failure.
+     * label. Apply it before committing the decision to the ledger.
+     * Pre-existing and newly applied quarantine must remain enforced if
+     * audit recording fails; authorization never rolls enforcement back.
      */
     if (decision == PROS_DECISION_QUARANTINE &&
         !security_is_quarantined(process)) {
         if (security_quarantine(process) != 0) {
             decision = PROS_DECISION_DENY;
             reason = PROS_REASON_QUARANTINE_FAILED;
-        } else {
-            quarantine_applied_here = 1;
         }
     }
 
@@ -380,8 +404,7 @@ record:
      * audit infrastructure failure rather than misreporting it as policy.
      */
     if (ledger_record(process, intent, tid, decision, reason) != 0) {
-        if (quarantine_applied_here)
-            (void)security_clear_quarantine(process);
+        /* Keep quarantine enforced when audit recording fails. */
         if (reason_out) *reason_out = PROS_REASON_AUDIT_UNAVAILABLE;
         return PROS_DECISION_DENY;
     }

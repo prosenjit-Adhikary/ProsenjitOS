@@ -41,10 +41,101 @@ fi
 rm -rf -- "$BUILD"
 mkdir -p "$BUILD/obj"
 
+# Assemble the standalone real-mode SIPI image, but do not copy or execute it.
+# The mailbox is fixed at page+0xC00, leaving at most 3 KiB for trampoline code.
+nasm -f bin "$ROOT/boot/ap_trampoline.asm" -o "$BUILD/ap_trampoline.bin"
+# This 32-bit stub executes from kernel RX text before enabling paging, then
+# far-jumps to the 64-bit AP C entry. It is not copied into the low SIPI page.
+nasm -f elf64 "$ROOT/boot/ap_long_mode_transition.asm" \
+    -o "$BUILD/obj/ap_long_mode_transition.o"
+# Embed the validated flat image in the kernel as read-only bytes. Run ld from
+# BUILD so the exported symbols are stable: _binary_ap_trampoline_bin_{start,end}.
+(
+    cd "$BUILD"
+    ld -r -b binary ap_trampoline.bin -o obj/ap_trampoline_blob.o
+)
+objcopy --rename-section .data=.rodata,alloc,load,readonly,data,contents \
+    "$BUILD/obj/ap_trampoline_blob.o"
+AP_TRAMPOLINE_BYTES="$(stat -c '%s' "$BUILD/ap_trampoline.bin")"
+if [[ "$AP_TRAMPOLINE_BYTES" -eq 0 || "$AP_TRAMPOLINE_BYTES" -gt 0xC00 ]]; then
+    echo "AP trampoline image must be 1..3072 bytes; got $AP_TRAMPOLINE_BYTES" >&2
+    exit 1
+fi
+
+# Validate the pure SIPI-page selector independently of either boot loader.
+gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/ap_trampoline_page.c" "$ROOT/tests/ap_trampoline_page_test.c" \
+    -o "$BUILD/ap_trampoline_page_test"
+"$BUILD/ap_trampoline_page_test"
+
+# Validate the versioned AP trampoline/mailbox handoff ABI without hardware.
+gcc -std=c11 -Wall -Wextra -Werror -no-pie -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/ap_startup.c" "$ROOT/kernel/cpu_topology.c" \
+    "$ROOT/kernel/cpu_runtime.c" "$ROOT/kernel/cpu_local.c" \
+    "$ROOT/kernel/cpu_arch.c" "$ROOT/tests/ap_startup_mailbox_test.c" \
+    -o "$BUILD/ap_startup_mailbox_test"
+"$BUILD/ap_startup_mailbox_test"
+
 # The same freestanding parser is exercised by a native host-side adversarial test.
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" \
     "$ROOT/kernel/boot_protocol.c" "$ROOT/tests/boot_protocol_test.c" \
     -o "$BUILD/boot_protocol_test"
+
+# Exercise the fair ticket lock under real host-thread contention, including uint32 wraparound.
+gcc -std=c11 -Wall -Wextra -Werror -DPROSENJIT_HOST_TEST -pthread \
+    -I"$ROOT/kernel/include" "$ROOT/tests/ticket_lock_test.c" \
+    -o "$BUILD/ticket_lock_test"
+"$BUILD/ticket_lock_test"
+
+# Stress reference acquisition/release against atomic retirement sealing.
+gcc -std=c11 -Wall -Wextra -Werror -pthread \
+    -I"$ROOT/kernel/include" "$ROOT/tests/thread_lifetime_test.c" \
+    -o "$BUILD/thread_lifetime_test"
+"$BUILD/thread_lifetime_test"
+
+# Barrier-controlled process-thread attach versus state-transition/final-unregister
+# race. This links production process.c/object.c with only architecture/thread
+# service seams stubbed; both lock orderings use the real process ticket lock.
+gcc -std=c11 -Wall -Wextra -Werror -DPROSENJIT_HOST_TEST \
+    -DPROS_PROCESS_TEST_HOOKS -ffunction-sections -fdata-sections -pthread \
+    -I"$ROOT/include" -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/process.c" "$ROOT/kernel/object.c" \
+    "$ROOT/tests/process_attach_race_test.c" \
+    -Wl,--gc-sections -o "$BUILD/process_attach_race_test"
+"$BUILD/process_attach_race_test"
+
+# Validate per-thread user FS/GS base state without touching privileged MSRs.
+gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
+    "$ROOT/tests/user_segment_state_test.c" \
+    -o "$BUILD/user_segment_state_test"
+
+# Exercise per-thread FS/GS MSR ownership with a fake host backend.
+# This test uses no privileged opcode and does not claim runtime SWAPGS.
+gcc -std=c11 -Wall -Wextra -Werror -DPROS_SEGMENT_STATE_HOST_TEST=1 \
+    -I"$ROOT/include" -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/segment_state.c" "$ROOT/tests/segment_state_test.c" \
+    -o "$BUILD/segment_state_test"
+"$BUILD/segment_state_test"
+
+# Exercise the pure fail-closed paranoid-NMI GS ownership decision policy.
+# This is a host model only; no MSR access or SWAPGS instruction is executed.
+gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
+    "$ROOT/tests/gs_transition_policy_test.c" \
+    -o "$BUILD/gs_transition_policy_test"
+"$BUILD/gs_transition_policy_test"
+"$BUILD/user_segment_state_test"
+
+# Validate privilege selectors, canonical user RIP/RSP and safe user RFLAGS.
+gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
+    "$ROOT/tests/user_iret_frame_test.c" \
+    -o "$BUILD/user_iret_frame_test"
+"$BUILD/user_iret_frame_test"
+
+# Verify first-run kernel threads receive a complete five-qword IRETQ frame.
+gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
+    "$ROOT/tests/kernel_iret_frame_test.c" \
+    -o "$BUILD/kernel_iret_frame_test"
+"$BUILD/kernel_iret_frame_test"
 
 # Validate the bounded MADT CPU startup candidate list before AP bring-up is added.
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
@@ -108,10 +199,11 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" -I"$ROOT/kernel/include" \
 # Exercise the real PMM initializer against a parsed v1 handoff. The host
 # fixture verifies that only usable pages are exposed and all firmware-owned
 # ranges stay unavailable; unused kernel code is discarded at link time.
-gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
+gcc -std=c11 -Wall -Wextra -Werror -DPROSENJIT_HOST_TEST \
+    -ffunction-sections -fdata-sections \
     -I"$ROOT/include" -I"$ROOT/kernel/include" \
     "$ROOT/kernel/boot_protocol.c" "$ROOT/kernel/memory.c" \
-    "$ROOT/tests/boot_v1_pmm_test.c" \
+    "$ROOT/tests/boot_v1_pmm_test.c" -pthread \
     -Wl,--gc-sections -Wl,--defsym=__kernel_start=0x100000 \
     -Wl,--defsym=__kernel_end=0x110000 \
     -o "$BUILD/boot_v1_pmm_test"
@@ -133,6 +225,9 @@ gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_topology.c" -o "$BUILD/obj/cpu_topology.
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_runtime.c" -o "$BUILD/obj/cpu_runtime.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_local.c" -o "$BUILD/obj/cpu_local.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_arch.c" -o "$BUILD/obj/cpu_arch.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/segment_state.c" -o "$BUILD/obj/segment_state.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/ap_trampoline_page.c" -o "$BUILD/obj/ap_trampoline_page.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/ap_startup.c" -o "$BUILD/obj/ap_startup.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/apic.c" -o "$BUILD/obj/apic.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/apic_hw.c" -o "$BUILD/obj/apic_hw.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/acpi_madt.c" -o "$BUILD/obj/acpi_madt.o"
@@ -200,6 +295,8 @@ gcc "${CFLAGS[@]}" -c "$ROOT/kernel/ata_pio.c" -o "$BUILD/obj/ata_pio.o"
 
 KERNEL_OBJECTS=(
     "$BUILD/obj/multiboot2_header.o"
+    "$BUILD/obj/ap_trampoline_blob.o"
+    "$BUILD/obj/ap_long_mode_transition.o"
     "$BUILD/obj/entry.o"
     "$BUILD/obj/idt.o"
     "$BUILD/obj/context_switch.o"
@@ -211,6 +308,9 @@ KERNEL_OBJECTS=(
     "$BUILD/obj/cpu_runtime.o"
     "$BUILD/obj/cpu_local.o"
     "$BUILD/obj/cpu_arch.o"
+    "$BUILD/obj/segment_state.o"
+    "$BUILD/obj/ap_trampoline_page.o"
+    "$BUILD/obj/ap_startup.o"
     "$BUILD/obj/apic.o"
     "$BUILD/obj/apic_hw.o"
     "$BUILD/obj/acpi_madt.o"

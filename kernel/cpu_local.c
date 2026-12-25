@@ -6,6 +6,16 @@ _Static_assert(sizeof(struct pros_cpu_local) % 64u == 0u,
 _Static_assert(__alignof__(struct pros_cpu_local) >= 64u,
                "CPU-local record alignment must be cache-line sized");
 
+static int pros_cpu_local_stack_address_valid(uint64_t address) {
+    uint64_t upper = address >> 48;
+    uint64_t sign = (address >> 47) & 1u;
+    if (address == 0u || (address & 0xFULL) != 0u ||
+        upper != (sign ? 0xFFFFu : 0u))
+        return 0;
+    return sign || (address >= 0x00100000ULL &&
+                    address < 0x40000000ULL);
+}
+
 static int pros_cpu_local_topology_valid(
     const struct pros_cpu_topology *topology)
 {
@@ -19,6 +29,7 @@ static int pros_cpu_local_topology_valid(
     for (uint32_t i = 0u; i < topology->count; ++i) {
         const struct pros_cpu_topology_entry *cpu = &topology->cpus[i];
         if (cpu->is_bsp > 1u || cpu->x2apic > 1u ||
+            (!cpu->x2apic && cpu->apic_id > 0xFFu) ||
             (i == topology->bsp_index) != (cpu->is_bsp != 0u))
             return 0;
         if (cpu->is_bsp)
@@ -50,6 +61,7 @@ int pros_cpu_local_init(struct pros_cpu_local_registry *registry,
         cpu->reserved0 = 0u;
         cpu->self = 0u;
         cpu->kernel_stack_top = 0u;
+        cpu->bootstrap_stack_top = 0u;
         cpu->ist1_stack_top = 0u;
         cpu->ist2_stack_top = 0u;
         cpu->ist3_stack_top = 0u;
@@ -62,7 +74,14 @@ int pros_cpu_local_init(struct pros_cpu_local_registry *registry,
         cpu->reserved2 = 0u;
         cpu->reserved3 = 0u;
         cpu->current_thread = 0u;
+        cpu->current_process = 0u;
+        cpu->pending_thread_release = 0u;
         cpu->arch_state = 0u;
+        __atomic_store_n(&cpu->usercopy_fault_active, 0u, __ATOMIC_RELAXED);
+        __atomic_store_n(&cpu->usercopy_fault_rip, 0u, __ATOMIC_RELAXED);
+        __atomic_store_n(&cpu->nmi_entry_count, 0u, __ATOMIC_RELAXED);
+        __atomic_store_n(&cpu->smp_ipi_entry_count, 0u, __ATOMIC_RELAXED);
+        __atomic_store_n(&cpu->smp_ipi_eoi_count, 0u, __ATOMIC_RELAXED);
     }
 
     registry->count = topology->count;
@@ -107,12 +126,18 @@ int pros_cpu_local_validate(const struct pros_cpu_local_registry *registry)
                ? (uintptr_t)cpu - (uintptr_t)cpu->arch_state < sizeof(struct pros_cpu_arch_state)
                : (uintptr_t)cpu->arch_state - (uintptr_t)cpu < sizeof(*cpu)))) ||
             (cpu->arch_state == 0u &&
-             (cpu->kernel_stack_top != 0u || cpu->ist1_stack_top != 0u ||
+             (cpu->kernel_stack_top != 0u || cpu->bootstrap_stack_top != 0u ||
+              cpu->ist1_stack_top != 0u ||
               cpu->ist2_stack_top != 0u || cpu->ist3_stack_top != 0u ||
               cpu->gdt_base != 0u || cpu->gdt_limit != 0u ||
               cpu->tss_selector != 0u)) ||
             (cpu->arch_state != 0u &&
-             (cpu->kernel_stack_top == 0u || cpu->ist1_stack_top == 0u ||
+             (cpu->kernel_stack_top == 0u ||
+              !pros_cpu_local_stack_address_valid(cpu->bootstrap_stack_top) ||
+              cpu->bootstrap_stack_top == cpu->ist1_stack_top ||
+              cpu->bootstrap_stack_top == cpu->ist2_stack_top ||
+              cpu->bootstrap_stack_top == cpu->ist3_stack_top ||
+              cpu->ist1_stack_top == 0u ||
               cpu->ist2_stack_top == 0u || cpu->ist3_stack_top == 0u ||
               cpu->gdt_base == 0u ||
               cpu->gdt_limit != sizeof(uint64_t) * PROS_CPU_ARCH_GDT_ENTRIES - 1u ||
@@ -120,6 +145,11 @@ int pros_cpu_local_validate(const struct pros_cpu_local_registry *registry)
             ((cpu->idt_base == 0u) != (cpu->idt_limit == 0u)) ||
             (cpu->idt_base != 0u &&
              ((cpu->idt_base & 0xFFFu) != 0u ||
+              cpu->idt_limit != 4095u)) ||
+            /* An AP must not be published online until private GDT/TSS
+             * and its immutable IDT image have both been prepared. */
+            (online != 0u && cpu->is_bsp == 0u &&
+             (cpu->arch_state == 0u || cpu->idt_base == 0u ||
               cpu->idt_limit != 4095u)))
             return PROS_CPU_LOCAL_EFORMAT;
         if ((i == registry->bsp_index) != (cpu->is_bsp != 0u))

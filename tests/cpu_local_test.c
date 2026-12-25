@@ -31,7 +31,76 @@ int main(void)
     CHECK(__atomic_load_n(&registry.cpus[1].online, __ATOMIC_ACQUIRE) == 1u);
     CHECK(__atomic_load_n(&registry.cpus[0].online, __ATOMIC_ACQUIRE) == 0u);
     CHECK(__atomic_load_n(&registry.cpus[2].online, __ATOMIC_ACQUIRE) == 0u);
+    /* An AP without prepared private GDT/TSS and IDT metadata must never
+     * validate as online or become a usable current-CPU record. */
+    {
+        struct pros_cpu_local *current = NULL;
+        __atomic_store_n(&registry.cpus[0].online, 1u, __ATOMIC_RELEASE);
+        CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_EFORMAT);
+        CHECK(pros_cpu_local_current_xapic(
+                  &registry, 2u << 24, &current) == PROS_CPU_LOCAL_EFORMAT);
+        CHECK(current == NULL);
+        __atomic_store_n(&registry.cpus[0].online, 0u, __ATOMIC_RELEASE);
+        CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_OK);
+    }
+    /* Usercopy fault recovery storage is initialized and isolated per CPU. */
+    CHECK(__atomic_load_n(&registry.cpus[0].usercopy_fault_active,
+                          __ATOMIC_ACQUIRE) == 0u);
+    CHECK(__atomic_load_n(&registry.cpus[0].usercopy_fault_rip,
+                          __ATOMIC_ACQUIRE) == 0u);
+    CHECK(__atomic_load_n(&registry.cpus[1].usercopy_fault_active,
+                          __ATOMIC_ACQUIRE) == 0u);
+    CHECK(__atomic_load_n(&registry.cpus[0].nmi_entry_count,
+                          __ATOMIC_ACQUIRE) == 0u);
+    CHECK(__atomic_load_n(&registry.cpus[1].nmi_entry_count,
+                          __ATOMIC_ACQUIRE) == 0u);
+    __atomic_store_n(&registry.cpus[0].nmi_entry_count,
+                     7u, __ATOMIC_RELEASE);
+    CHECK(__atomic_load_n(&registry.cpus[1].nmi_entry_count,
+                          __ATOMIC_ACQUIRE) == 0u);
+    __atomic_store_n(&registry.cpus[0].nmi_entry_count,
+                     0u, __ATOMIC_RELEASE);
+    CHECK(__atomic_load_n(&registry.cpus[0].smp_ipi_entry_count,
+                          __ATOMIC_ACQUIRE) == 0u);
+    CHECK(__atomic_load_n(&registry.cpus[1].smp_ipi_entry_count,
+                          __ATOMIC_ACQUIRE) == 0u);
+    CHECK(__atomic_load_n(&registry.cpus[0].smp_ipi_eoi_count,
+                          __ATOMIC_ACQUIRE) == 0u);
+    CHECK(__atomic_load_n(&registry.cpus[1].smp_ipi_eoi_count,
+                          __ATOMIC_ACQUIRE) == 0u);
+    __atomic_store_n(&registry.cpus[0].smp_ipi_entry_count,
+                     3u, __ATOMIC_RELEASE);
+    __atomic_store_n(&registry.cpus[0].smp_ipi_eoi_count,
+                     3u, __ATOMIC_RELEASE);
+    CHECK(__atomic_load_n(&registry.cpus[1].smp_ipi_entry_count,
+                          __ATOMIC_ACQUIRE) == 0u);
+    CHECK(__atomic_load_n(&registry.cpus[1].smp_ipi_eoi_count,
+                          __ATOMIC_ACQUIRE) == 0u);
+    __atomic_store_n(&registry.cpus[0].smp_ipi_entry_count,
+                     0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&registry.cpus[0].smp_ipi_eoi_count,
+                     0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&registry.cpus[0].usercopy_fault_rip,
+                     0x12345678u, __ATOMIC_RELAXED);
+    __atomic_store_n(&registry.cpus[0].usercopy_fault_active,
+                     1u, __ATOMIC_RELEASE);
+    CHECK(__atomic_load_n(&registry.cpus[1].usercopy_fault_active,
+                          __ATOMIC_ACQUIRE) == 0u);
+    CHECK(__atomic_load_n(&registry.cpus[1].usercopy_fault_rip,
+                          __ATOMIC_ACQUIRE) == 0u);
+    __atomic_store_n(&registry.cpus[0].usercopy_fault_active,
+                     0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&registry.cpus[0].usercopy_fault_rip,
+                     0u, __ATOMIC_RELAXED);
     CHECK(registry.cpus[2].self == (uint64_t)(uintptr_t)&registry.cpus[2]);
+    CHECK(registry.cpus[0].current_thread == 0u && registry.cpus[0].current_process == 0u);
+    CHECK(registry.cpus[1].current_thread == 0u && registry.cpus[1].current_process == 0u);
+    /* Execution ownership slots must not alias between CPU records. */
+    registry.cpus[0].current_thread = 0x1000u;
+    registry.cpus[0].current_process = 0x2000u;
+    CHECK(registry.cpus[1].current_thread == 0u && registry.cpus[1].current_process == 0u);
+    registry.cpus[0].current_thread = 0u;
+    registry.cpus[0].current_process = 0u;
 
     /* Resolve the executing processor from the xAPIC ID register snapshot. */
     {
@@ -59,6 +128,11 @@ int main(void)
             (uint64_t)(uintptr_t)&registry.cpus[2];
     }
     CHECK(registry.cpus[0].arch_state == 0u);
+    CHECK(registry.cpus[0].bootstrap_stack_top == 0u);
+    CHECK(registry.cpus[0].pending_thread_release == 0u);
+    registry.cpus[0].bootstrap_stack_top = 0x101000u;
+    CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_EFORMAT);
+    registry.cpus[0].bootstrap_stack_top = 0u;
     registry.cpus[0].gdt_base = 0x1000u;
     CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_EFORMAT);
     registry.cpus[0].gdt_base = 0u;
@@ -108,6 +182,10 @@ int main(void)
 
     /* A malformed topology must not destroy a previously valid registry. */
     before = registry;
+    topology.cpus[2].apic_id = 0x100u;
+    CHECK(pros_cpu_local_init(&registry, &topology) == PROS_CPU_LOCAL_EINVAL);
+    CHECK(memcmp(&registry, &before, sizeof(registry)) == 0);
+
     topology.cpus[2].apic_id = topology.cpus[0].apic_id;
     CHECK(pros_cpu_local_init(&registry, &topology) == PROS_CPU_LOCAL_EINVAL);
     CHECK(memcmp(&registry, &before, sizeof(registry)) == 0);

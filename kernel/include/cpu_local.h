@@ -13,9 +13,9 @@
  * Cache-line-aligned CPU-local storage.
  *
  * The registry is initialized on the BSP before any AP can be started.
- * AP records remain offline until a later startup path has installed that
- * processor's private descriptor tables and stacks. No GS-base MSR is touched
- * by this module; publishing a CPU-local pointer is a separate privileged step.
+ * Each executing CPU installs its own GS_BASE from this validated record:
+ * BSP during boot and AP during the private GDT/TSS/IDT C-entry handshake.
+ * AP records remain offline and unschedulable until the separate SMP gates pass.
  */
 struct pros_cpu_arch_state;
 
@@ -29,6 +29,8 @@ struct pros_cpu_local {
     uint32_t reserved0;
     uint64_t self;
     uint64_t kernel_stack_top;
+    /* Per-CPU idle/bootstrap stack, distinct from the currently selected RSP0. */
+    uint64_t bootstrap_stack_top;
     uint64_t ist1_stack_top;
     uint64_t ist2_stack_top;
     uint64_t ist3_stack_top;
@@ -41,8 +43,19 @@ struct pros_cpu_local {
     uint16_t reserved2;
     uint32_t reserved3;
     uint64_t current_thread;
+    uint64_t current_process;
+    /* Thread whose CPU execution reference is released after stack switch. */
+    uint64_t pending_thread_release;
     /* Prepared private GDT/TSS storage; zero until architecture preparation. */
     uint64_t arch_state;
+    /* Fault-fixup state is private to this CPU; assembly receives these
+     * addresses explicitly and never shares recovery state across CPUs. */
+    volatile uint64_t usercopy_fault_active;
+    volatile uint64_t usercopy_fault_rip;
+    /* Lock-free diagnostic counts maintained by the executing CPU. */
+    volatile uint64_t nmi_entry_count;
+    volatile uint64_t smp_ipi_entry_count;
+    volatile uint64_t smp_ipi_eoi_count;
 } __attribute__((aligned(64)));
 
 struct pros_cpu_local_registry {

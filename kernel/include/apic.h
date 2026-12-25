@@ -35,14 +35,11 @@ struct pros_apic_vector_registry {
     struct pros_apic_vector_slot slots[256];
 };
 
-#define PROS_APIC_VECTOR_FIRST_EXTERNAL 0x40u
-#define PROS_APIC_VECTOR_LAPIC_TIMER 0x40u
+#include "apic_vectors.h"
+
+/* Compatibility names retained for the scheduler-owned local timer API. */
+#define PROS_APIC_VECTOR_LAPIC_TIMER PROS_APIC_VECTOR_TIMER
 #define PROS_APIC_VECTOR_OWNER_LAPIC_TIMER 0xA8u
-#define PROS_APIC_VECTOR_LAST_EXTERNAL  0xDFu
-#define PROS_APIC_VECTOR_SYSCALL        0x80u
-#define PROS_APIC_VECTOR_ERROR          0xFEu
-#define PROS_APIC_VECTOR_SPURIOUS       0xFFu
-#define PROS_APIC_VECTOR_OWNER_RESERVED 0xFFu
 #define PROS_APIC_IOAPIC_MAX_REDIRECTIONS 120u
 #define PROS_APIC_IOAPIC_REDIR_MASK (1ULL << 16)
 
@@ -185,6 +182,10 @@ int pros_apic_encode_icr_init(uint32_t destination_apic_id, uint8_t asserted,
 int pros_apic_encode_icr_startup(uint32_t destination_apic_id,
                                  uint8_t startup_vector,
                                  uint32_t *icr_high, uint32_t *icr_low);
+int pros_apic_encode_icr_nmi(uint32_t destination_apic_id,
+                             uint32_t *icr_high, uint32_t *icr_low);
+int pros_apic_encode_icr_smp_ipi(uint32_t destination_apic_id,
+                                 uint32_t *icr_high, uint32_t *icr_low);
 /* Send one INIT assert/deassert command or one SIPI. The caller owns the
  * architectural INIT delay and the required second SIPI timing. */
 int pros_apic_lapic_send_init(volatile uint32_t *registers,
@@ -193,6 +194,14 @@ int pros_apic_lapic_send_init(volatile uint32_t *registers,
 int pros_apic_lapic_send_startup(volatile uint32_t *registers,
                                  uint32_t destination_apic_id,
                                  uint8_t startup_vector,
+                                 uint32_t spin_budget);
+/* Directed physical-destination NMI; caller keeps IF clear and owns target state. */
+int pros_apic_lapic_send_nmi(volatile uint32_t *registers,
+                             uint32_t destination_apic_id,
+                             uint32_t spin_budget);
+/* Directed fixed-delivery system IPI; IF must be clear. */
+int pros_apic_lapic_send_smp_ipi(volatile uint32_t *registers,
+                                 uint32_t destination_apic_id,
                                  uint32_t spin_budget);
 /* Bounded BSP self-NMI delivery through xAPIC ICR; IF must be clear. */
 int pros_apic_lapic_send_nmi_self(volatile uint32_t *registers,

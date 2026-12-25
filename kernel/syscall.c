@@ -84,7 +84,25 @@ static int syscall_validate_entry_stack(const volatile uint64_t *cpu_frame) {
     return 0;
 }
 
-void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame) {
+/*
+ * After IPC wake, the waiter edge is gone but blocked_object still owns the
+ * channel pin until receive retry consumes it. If the capability or user
+ * arguments fail validation before ipc_channel_receive(), retire that
+ * continuation through the same channel-locked cancellation path.
+ */
+static int syscall_release_ipc_resume_pin(struct pros_thread *thread,
+                                          struct pros_object *pin) {
+    if (!thread || !pin ||
+        __atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE) != pin ||
+        thread->wait_channel || thread->blocked_syscall != 0u ||
+        !thread->ipc_wake_reserved ||
+        __atomic_load_n(&pin->type, __ATOMIC_ACQUIRE) != PROS_OBJECT_IPC)
+        return -1;
+    return ipc_channel_cancel_waiter((struct pros_ipc_channel *)pin, thread) ==
+                   PROSENJIT_IPC_OK ? 0 : -1;
+}
+
+static void syscall_dispatch_impl(volatile uint64_t *registers, volatile uint64_t *cpu_frame) {
     if (!registers || !cpu_frame) return;
 
     if (syscall_validate_entry_stack(cpu_frame) != 0) {
@@ -199,7 +217,7 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
             uint64_t target_pid = registers[4];
             uint64_t requested_rights = registers[3];
             uint64_t mode = registers[2];
-            struct pros_process *target = process_lookup(target_pid);
+            struct pros_process *target = process_lookup_retain(target_pid);
             struct pros_thread *current = thread_current();
             uint64_t tid = current ? current->tid : 0;
             uint16_t object_type = PROS_OBJECT_NONE;
@@ -213,6 +231,8 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
                                      object_type, source_handle,
                                      requested_rights) != 0 ||
                 security_authorize(source, &intent, tid, &reason) != PROS_DECISION_ALLOW) {
+                if (target)
+                    (void)object_release(&target->object);
                 registers[0] = PROSENJIT_SYSCALL_EPERM;
                 return;
             }
@@ -220,6 +240,7 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
             uint64_t new_handle = mode == 0
                 ? process_transfer_handle_copy(source, target, source_handle, requested_rights)
                 : process_transfer_handle_move(source, target, source_handle, requested_rights);
+            (void)object_release(&target->object);
             registers[0] = (new_handle == PROSENJIT_HANDLE_INVALID)
                 ? PROSENJIT_SYSCALL_EPERM : new_handle;
             return;
@@ -290,12 +311,9 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
                 return;
             }
 
-            uint32_t slot = (uint32_t)(handle & 0xFFULL);
-            uint16_t generation = (uint16_t)(handle >> 8);
-            struct pros_handle_entry *entry = &process->handles.entries[slot];
-            if (slot == 0 || slot >= PROSENJIT_HANDLE_MAX ||
-                generation == 0 || !entry->object ||
-                entry->generation != generation) {
+            struct pros_object *object = handle_acquire(
+                &process->handles, handle, PROSENJIT_CAP_WRITE, PROS_OBJECT_IPC);
+            if (!object) {
                 registers[0] = PROSENJIT_SYSCALL_EBADF;
                 return;
             }
@@ -303,11 +321,13 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
             uint8_t message[PROSENJIT_IPC_MESSAGE_MAX];
             if (length != 0 && copy_from_user(&process->address_space, message,
                                               buffer, length) != 0) {
+                (void)object_release(object);
                 registers[0] = PROSENJIT_SYSCALL_EBADF;
                 return;
             }
-            int rc = ipc_channel_send((struct pros_ipc_channel *)entry->object,
+            int rc = ipc_channel_send((struct pros_ipc_channel *)object,
                                       message, (uint32_t)length);
+            (void)object_release(object);
             registers[0] = (rc == PROSENJIT_IPC_OK) ? PROSENJIT_SYSCALL_OK :
                            (rc == PROSENJIT_IPC_EFULL ? PROSENJIT_SYSCALL_EPERM :
                             PROSENJIT_SYSCALL_EBADF);
@@ -322,9 +342,20 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
             uint64_t length_out = registers[2];
             struct pros_thread *current = thread_current();
             uint64_t tid = current ? current->tid : 0;
-            uint16_t object_type = PROS_OBJECT_NONE;
+            struct pros_object *resume_pin = current
+                ? __atomic_load_n(&current->blocked_object, __ATOMIC_ACQUIRE)
+                : 0;
             struct pros_intent intent;
             uint64_t reason = PROS_REASON_NONE;
+
+            if (resume_pin &&
+                (current->wait_channel || current->blocked_syscall != 0u ||
+                 !current->ipc_wake_reserved ||
+                 __atomic_load_n(&resume_pin->type, __ATOMIC_ACQUIRE) !=
+                     PROS_OBJECT_IPC)) {
+                registers[0] = PROSENJIT_SYSCALL_EBADF;
+                return;
+            }
 
             if (!process || capacity > PROSENJIT_IPC_MESSAGE_MAX ||
                 capacity == 0 ||
@@ -332,22 +363,29 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
                                                   buffer, capacity, 1) != 0 ||
                 address_space_validate_user_range(&process->address_space,
                                                   length_out, sizeof(uint32_t), 1) != 0 ||
-                process_handle_type(process, handle, &object_type) != 0 ||
-                object_type != PROS_OBJECT_IPC ||
+                process_check_handle(process, handle, PROSENJIT_CAP_READ,
+                                     PROS_OBJECT_IPC) != 0 ||
                 security_make_intent(&intent, PROS_INTENT_READ,
                                      PROS_OBJECT_IPC, handle,
                                      PROSENJIT_CAP_READ) != 0 ||
                 security_authorize(process, &intent, tid, &reason) != PROS_DECISION_ALLOW) {
+                if (resume_pin)
+                    (void)syscall_release_ipc_resume_pin(current, resume_pin);
                 registers[0] = PROSENJIT_SYSCALL_EPERM;
                 return;
             }
 
-            uint32_t slot = (uint32_t)(handle & 0xFFULL);
-            uint16_t generation = (uint16_t)(handle >> 8);
-            struct pros_handle_entry *entry = &process->handles.entries[slot];
-            if (slot == 0 || slot >= PROSENJIT_HANDLE_MAX ||
-                generation == 0 || !entry->object ||
-                entry->generation != generation) {
+            struct pros_object *object = handle_acquire(
+                &process->handles, handle, PROSENJIT_CAP_READ, PROS_OBJECT_IPC);
+            if (!object) {
+                if (resume_pin)
+                    (void)syscall_release_ipc_resume_pin(current, resume_pin);
+                registers[0] = PROSENJIT_SYSCALL_EBADF;
+                return;
+            }
+            if (resume_pin && object != resume_pin) {
+                (void)syscall_release_ipc_resume_pin(current, resume_pin);
+                (void)object_release(object);
                 registers[0] = PROSENJIT_SYSCALL_EBADF;
                 return;
             }
@@ -355,55 +393,37 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
             uint8_t message[PROSENJIT_IPC_MESSAGE_MAX];
             uint32_t received = 0;
 ipc_receive_retry: ;
-            int rc = ipc_channel_receive((struct pros_ipc_channel *)entry->object,
+            int rc = ipc_channel_receive((struct pros_ipc_channel *)object,
                                           message, (uint32_t)capacity, &received);
             if (rc == PROSENJIT_IPC_EEMPTY) {
-                /*
-                 * Do not block if there is no runnable successor. Until the
-                 * kernel has a dedicated idle thread, returning an error is
-                 * safer than suspending the only runnable execution context.
-                 */
                 if (!current || !thread_has_runnable()) {
+                    (void)object_release(object);
                     registers[0] = PROSENJIT_SYSCALL_EPERM;
                     return;
                 }
-                /*
-                 * Publish the resume identity before registering the waiter.
-                 * ipc_channel_wait() releases the channel lock before it
-                 * returns; a sender on another CPU may wake us immediately.
-                 * The wake path must therefore never observe a blocked
-                 * receiver with blocked_syscall still unset.
-                 */
-                /*
-                 * A thread may retain the frame from an earlier interrupt.
-                 * Invalidate it before publishing this wait so an early sender
-                 * cannot rewind RIP in a stale frame. The scheduler publishes
-                 * the fresh syscall frame before retrying any pending wakeup.
-                 */
+
                 current->interrupt_frame = 0;
                 current->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
                 current->blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
-                int wait_rc = ipc_channel_wait((struct pros_ipc_channel *)entry->object,
+                int wait_rc = ipc_channel_wait((struct pros_ipc_channel *)object,
                                                current);
                 if (wait_rc == PROSENJIT_IPC_EALREADY) {
                     current->blocked_syscall = 0;
-                    /*
-                     * A sender published a message after the empty receive
-                     * but before waiter registration. Retry receive instead
-                     * of returning an error and leaving the queued message
-                     * stranded for this syscall.
-                     */
                     goto ipc_receive_retry;
                 }
                 if (wait_rc != PROSENJIT_IPC_OK) {
                     current->blocked_syscall = 0;
+                    (void)object_release(object);
                     registers[0] = PROSENJIT_SYSCALL_EPERM;
                     return;
                 }
+                /* ipc_channel_wait now owns a separate channel reference. */
+                (void)object_release(object);
                 registers[0] = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
                 return;
             }
             if (rc != PROSENJIT_IPC_OK) {
+                (void)object_release(object);
                 registers[0] = (rc == PROSENJIT_IPC_EMSGSIZE)
                                ? PROSENJIT_SYSCALL_EPERM
                                : PROSENJIT_SYSCALL_EBADF;
@@ -411,14 +431,17 @@ ipc_receive_retry: ;
             }
             if (received != 0 && copy_to_user(&process->address_space,
                                                buffer, message, received) != 0) {
+                (void)object_release(object);
                 registers[0] = PROSENJIT_SYSCALL_EBADF;
                 return;
             }
             if (copy_to_user(&process->address_space, length_out,
                              &received, sizeof(received)) != 0) {
+                (void)object_release(object);
                 registers[0] = PROSENJIT_SYSCALL_EBADF;
                 return;
             }
+            (void)object_release(object);
             registers[0] = received;
             return;
         }
@@ -430,14 +453,16 @@ ipc_receive_retry: ;
                 return;
             }
 
+            uint8_t user_test_value = 0;
             if (!process ||
-                address_space_validate_user_range(&process->address_space,
-                                                  PROSENJIT_USER_TEST_VA, 1, 0) != 0) {
+                copy_from_user(&process->address_space, &user_test_value,
+                               PROSENJIT_USER_TEST_VA,
+                               sizeof(user_test_value)) != 0) {
                 registers[0] = PROSENJIT_SYSCALL_EBADF;
                 return;
             }
 
-            if (((volatile uint8_t *)(uintptr_t)PROSENJIT_USER_TEST_VA)[0] != 0x5A) {
+            if (user_test_value != 0x5A) {
                 registers[0] = PROSENJIT_SYSCALL_EPERM;
                 return;
             }
@@ -457,6 +482,31 @@ ipc_receive_retry: ;
             registers[0] = PROSENJIT_SYSCALL_ENOSYS;
             return;
     }
+}
+
+
+/*
+ * A security quarantine is a scheduling decision, not merely an EPERM result.
+ * Only a real CPL3-origin syscall may request the interrupt scheduler handoff.
+ * In-kernel callers use synthetic frames and must retain normal dispatcher
+ * semantics; a missing frame must never manufacture a scheduler sentinel.
+ */
+void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame) {
+    /*
+     * Pin the executing process for the entire dispatcher. Individual syscall
+     * cases use process_current() for convenience; this outer reference keeps
+     * that CPU-local owner alive until every early-return path has completed.
+     */
+    struct pros_process *process =
+        (registers && cpu_frame) ? process_current_retain() : 0;
+
+    syscall_dispatch_impl(registers, cpu_frame);
+    if (registers && cpu_frame && (cpu_frame[1] & 3u) == 3u &&
+        process && security_is_quarantined(process))
+        registers[0] = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
+
+    if (process)
+        (void)object_release(&process->object);
 }
 
 
