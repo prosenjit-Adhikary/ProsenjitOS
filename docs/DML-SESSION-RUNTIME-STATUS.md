@@ -849,3 +849,15 @@ This section supersedes the earlier unchecked deferred-release implementation it
 - [!] Dependency stack #781 -> #783 -> #796 remains Open/Draft/unmerged. #783's own head still has unresolved receive-reservation owner-lifetime and user-page pinning review findings. The owner-thread reservation and page-pin/teardown cleanup code is present in #796, but the dependency base/patch chain has not been reconciled and reviewed. Do not merge a dependent PR ahead of its prerequisites.
 
 **Verified exact head:** 535efd01f5248e3153551b49dfd6d2f401a9c19a. **Build/Boot:** PASS. **Security Architecture:** PASS. **ISO + Native BIOS milestones:** PASS (both observation windows ended with accepted timeout status 124). **Phase 3:** remains **IN PROGRESS / NOT COMPLETE**.
+
+
+### 2026-12-25 — cooperative power-control teardown hardening
+
+- [x] Added a host regression for explicit STOP of a cooperatively suspended session when one dependency stop fails. The group must leave `POWER_SUSPENDED` and enter retryable `POWER_RESUMING`; the failed session remains owned and visible as FAILED, and active-count remains nonzero.
+- [x] The test retries STOP using the retained session handle, confirms all processes are reaped, then re-enters SUSPENDED and resumes to ACTIVE. This prevents a live failed child from being reported as safely suspended.
+- [x] Exact source/test head `cc2707260d524f415aa280e6d67217e9baa73e15`: Build/Boot run [51809751780](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51809751780) PASS; Security Architecture run [51809751715](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51809751715) PASS.
+- [x] Inspected the completed Build/Boot job. All required workflow steps passed, including desktop/DML unit tests, kernel and boot build, ISO QEMU and Native BIOS QEMU. Both boot logs include the CPL3 cooperative SUSPEND/RESUME nonce round-trip marker, DML session-runtime exit-status-zero marker, concurrent-session independent STOP/ACK marker, and nested process/handle/IPC resource-baseline-restored marker.
+- [!] The QEMU boot tests validate the CPL3 protocol smoke and session lifecycle on the current UP runtime. They do not establish AP-online scheduling, multi-vCPU thread/process teardown, remote TLB reclamation under live CPL3 address spaces, or platform ACPI/UEFI suspend/resume.
+- [!] Production authenticated package signer/boot trust provisioning and a boot-launched userspace DML supervisor remain absent. The native backend verifier is only preflight; kernel VFS exact-snapshot/hash admission is authoritative. Unknown production images remain fail-closed, and catalog desktop profiles still marked PLANNED are not production-ready.
+
+**Verified source/test head:** `cc2707260d524f415aa280e6d67217e9baa73e15`. **Build/Boot:** PASS. **Security Architecture:** PASS. **ISO + Native BIOS QEMU acceptance markers:** PASS. **Phase 3:** remains **IN PROGRESS / NOT COMPLETE**.
