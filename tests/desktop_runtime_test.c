@@ -972,6 +972,12 @@ int main(void)
         uint32_t active = 0u;
         enum pros_dml_group_session_state state;
 
+        CHECK(pros_dml_session_group_supervise(
+                  &group, 0u,
+                  (struct pros_dml_session_group_report *)(void *)&group) ==
+                  PROS_DML_EINVAL &&
+              group.magic == 0u && group.active_count == 0u &&
+              group.next_session_handle == 0u, 33);
         CHECK(pros_dml_session_group_init(&group, &manager,
                                           &supervisor_ops, &mock) ==
               PROS_DML_OK, 33);
