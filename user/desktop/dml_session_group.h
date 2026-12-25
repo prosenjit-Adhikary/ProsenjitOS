@@ -43,8 +43,10 @@ struct pros_dml_session_group {
     uint32_t active_count;
     uint32_t power_state;
     uint32_t restart_limit;
+    uint32_t clock_sample_valid;
     uint64_t restart_cooldown_ticks;
     uint64_t next_session_handle;
+    uint64_t last_observed_ticks;
     struct pros_dml_runtime_ops ops;
     void *context;
     struct pros_dml_session_group_slot slots[PROS_DML_MAX_SESSIONS];
