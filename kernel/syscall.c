@@ -12,6 +12,7 @@ extern uint64_t cpu_get_kernel_stack(void);
 #include "intent.h"
 #include "ipc.h"
 #include "event.h"
+#include "timer.h"
 #include "usercopy.h"
 #include "../include/abi/syscall.h"
 
@@ -330,6 +331,27 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
     }
 
     switch (registers[0]) {
+        case PROSENJIT_SYS_CLOCK_MONOTONIC: {
+            struct pros_process *process = process_current();
+            struct pros_thread *current = thread_current();
+            if ((cpu_frame[1] & 3ULL) != 3ULL || !process || !current ||
+                current->process != process ||
+                current->state != PROS_THREAD_RUNNING ||
+                timer_frequency_hz() == 0u) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                registers[3] = 0u;
+                return;
+            }
+            /*
+             * The clock is a read-only kernel-owned monotonic source. RAX is
+             * the 64-bit PIT tick count; RDX reports its rate so userspace can
+             * convert cooldowns without assuming a fixed platform frequency.
+             */
+            registers[0] = timer_ticks();
+            registers[3] = timer_frequency_hz();
+            return;
+        }
+
         case PROSENJIT_SYS_GET_VERSION:
             registers[0] = PROSENJIT_ABI_VERSION;
             return;
@@ -1298,6 +1320,17 @@ int syscall_selftest(struct pros_process *process) {
         }
 
         process->syscall_policy = saved_policy;
+
+        /* CLOCK_MONOTONIC is restricted to a live CPL3 process/thread. */
+        process->syscall_policy = saved_policy |
+            PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_CLOCK_MONOTONIC);
+        regs[0] = PROSENJIT_SYS_CLOCK_MONOTONIC;
+        regs[3] = UINT64_MAX;
+        frame[1] = 0u;
+        syscall_dispatch(regs, frame);
+        process->syscall_policy = saved_policy;
+        if (regs[0] != PROSENJIT_SYSCALL_EPERM || regs[3] != 0u)
+            return -8;
 
         /*
          * A synthetic CPL0 caller must never terminate a process through the
