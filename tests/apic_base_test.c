@@ -188,11 +188,13 @@ int main(void)
     }
     {
         uint64_t redirection = 0u;
-        CHECK(pros_apic_build_masked_redirection(0x40u, 0xFEu, 1u, 1u,
-                                                  &redirection) == PROS_APIC_OK);
+        CHECK(pros_apic_build_masked_redirection(
+              PROS_APIC_VECTOR_DEVICE_FIRST, 0xFEu, 1u, 1u,
+              &redirection) == PROS_APIC_OK);
         CHECK(redirection == (0xFE00000000000000ULL |
                               PROS_APIC_IOAPIC_REDIR_MASK |
-                              (1ULL << 15) | (1ULL << 13) | 0x40u));
+                              (1ULL << 15) | (1ULL << 13) |
+                              PROS_APIC_VECTOR_DEVICE_FIRST));
         CHECK(pros_apic_build_masked_redirection(0x80u, 0u, 0u, 0u,
                                                   &redirection) == PROS_APIC_EINVAL);
         CHECK(pros_apic_build_masked_redirection(0x40u, 0u, 2u, 0u,
