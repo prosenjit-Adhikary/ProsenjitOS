@@ -1358,12 +1358,57 @@ int main(void)
         CHECK(capture.count >= 1u &&
               capture.types[0] == PROS_DML_EVENT_SESSION_CRASHED, 36);
         CHECK(pros_dml_service_active_count(&service, &active) ==
-                  PROS_DML_OK && active == 1u, 36);
-        session_handle = service.sessions.slots[0].session_handle;
-        CHECK(session_handle != 0u &&
-              pros_dml_service_stop(&service, session_handle) == PROS_DML_OK &&
+                  PROS_DML_OK && active == 0u &&
+              service.sessions.power_state ==
+                  PROS_DML_GROUP_POWER_SUSPENDED, 36);
+        CHECK(pros_dml_service_resume(&service) == PROS_DML_OK, 36);
+        CHECK(pros_dml_service_start(&service, "session",
+                                     &session_handle) == PROS_DML_OK &&
+              session_handle != 0u, 36);
+        CHECK(pros_dml_service_stop(&service, session_handle) == PROS_DML_OK &&
               pros_dml_service_active_count(&service, &active) ==
                   PROS_DML_OK && active == 0u, 36);
+    }
+
+    /*
+     * If a session refuses shutdown, the service loop must preserve its
+     * ACTIVE state and retryable session ownership rather than returning as
+     * though all children had stopped.
+     */
+    {
+        struct pros_dml_service service = {0};
+        struct mock_backend mock = {0};
+        struct pros_dml_runtime_ops service_ops = {
+            mock_start, mock_stop, mock_poll
+        };
+        struct pros_dml_service_loop_ops loop_ops = {
+            service_loop_clock, service_loop_yield, service_loop_continue
+        };
+        struct service_loop_probe probe = {
+            .continue_limit = 0u
+        };
+        struct service_event_capture capture = {0};
+        uint64_t session_handle = 0u;
+        uint32_t active = 0u;
+
+        CHECK(pros_dml_service_init(&service, &manager, &service_ops,
+                                    &mock) == PROS_DML_OK, 39);
+        CHECK(pros_dml_service_start(&service, "session",
+                                     &session_handle) == PROS_DML_OK &&
+              session_handle != 0u, 39);
+        CHECK(drain_service_events(&service, session_handle) == 0, 39);
+        mock.fail_stop_once = 1u;
+        mock.fail_stop_id = "base";
+        capture.service = &service;
+        CHECK(pros_dml_service_run(&service, &loop_ops, &probe,
+                                   capture_service_event, &capture) == -77, 39);
+        CHECK(service.sessions.power_state == PROS_DML_GROUP_POWER_ACTIVE &&
+              pros_dml_service_active_count(&service, &active) ==
+                  PROS_DML_OK && active == 1u &&
+              probe.clock_count == 0u && probe.yield_count == 0u, 39);
+        CHECK(pros_dml_service_stop(&service, session_handle) == PROS_DML_OK &&
+              pros_dml_service_active_count(&service, &active) ==
+                  PROS_DML_OK && active == 0u, 39);
     }
 
     /* A changing clock frequency invalidates the cooldown timebase. */
