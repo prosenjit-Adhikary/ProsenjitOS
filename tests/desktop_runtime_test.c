@@ -981,7 +981,7 @@ int main(void)
                   PROS_DML_OK && active == 0u, 31);
         CHECK(pros_dml_session_group_prepare_suspend(&group) ==
                   PROS_DML_ESTATE &&
-              pros_dml_session_group_resume(&group) == PROS_DML_OK, 31);
+              group.power_state == PROS_DML_GROUP_POWER_SUSPENDED, 31);
         CHECK(pros_dml_session_group_start(&group, "session", &rejected) ==
                   PROS_DML_ESTATE && rejected == 0u, 31);
         CHECK(pros_dml_session_group_monitor(&group, 100u, &crashed) ==
