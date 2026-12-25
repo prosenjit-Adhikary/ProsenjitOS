@@ -2,12 +2,62 @@
 #include "memory.h"
 #include "paging.h"
 #include "heap.h"
+#include "spinlock.h"
 
 struct pros_owned_page {
     uint64_t virtual_address;
     uint64_t physical_address;
+    uint32_t pin_count;
+    uint32_t reserved;
     struct pros_owned_page *next;
 };
+
+/* Lock-protected registry of live, address-stable one-shot pin tokens. */
+static struct pros_usercopy_pin *address_space_active_pins;
+
+/*
+ * Serialize owned page mappings and one-shot usercopy pin metadata across
+ * CPUs. This coarse lock is intentionally separate from paging_lock; current
+ * address-space code never takes paging_lock while holding its lock.
+ *
+ * It does not provide address-space CPU residency tracking or remote TLB
+ * shootdown, so it is not by itself permission to schedule a process on APs.
+ */
+static struct pros_spinlock address_space_metadata_lock =
+    PROS_SPINLOCK_INITIALIZER;
+
+static uint64_t address_space_lock_irqsave(void)
+{
+    return pros_spin_lock_irqsave(&address_space_metadata_lock);
+}
+
+static void address_space_unlock_irqrestore(uint64_t flags)
+{
+    pros_spin_unlock_irqrestore(&address_space_metadata_lock, flags);
+}
+
+static struct pros_owned_page *address_space_find_owned_page(
+    struct pros_address_space *space, uint64_t virtual_address)
+{
+    for (struct pros_owned_page *page = space ? space->owned_pages : 0;
+         page; page = page->next) {
+        if (page->virtual_address == virtual_address)
+            return page;
+    }
+    return 0;
+}
+
+static int address_space_has_pins(const struct pros_address_space *space)
+{
+    if (!space)
+        return 0;
+    for (const struct pros_owned_page *page = space->owned_pages;
+         page; page = page->next) {
+        if (page->pin_count != 0u)
+            return 1;
+    }
+    return 0;
+}
 
 #define PAGE_MASK 0x000FFFFFFFFFF000ULL
 #define ENTRIES 512u
@@ -17,6 +67,18 @@ struct pros_owned_page {
 #define PML4_INDEX(va) (((va) >> 39) & 0x1FFu)
 #define LARGE_PAGE_FLAG (1ULL << 7)
 #define USER_MIN_VA PROSENJIT_USER_CODE_VA
+
+/* Non-locking walkers used only by callers already holding metadata_lock. */
+static int address_space_translate_user_impl(
+    const struct pros_address_space *space,
+    uint64_t virtual_address,
+    uint64_t *physical_address_out,
+    uint64_t *flags_out);
+static int address_space_validate_user_range_impl(
+    const struct pros_address_space *space,
+    uint64_t virtual_address,
+    uint64_t size,
+    int write_access);
 
 extern uint64_t *paging_kernel_root(void);
 
@@ -114,10 +176,10 @@ int address_space_create(struct pros_address_space *space) {
     return 0;
 }
 
-int address_space_map_user_page(struct pros_address_space *space,
-                                uint64_t virtual_address,
-                                uint64_t physical_address,
-                                uint64_t flags) {
+static int address_space_map_user_page_impl(struct pros_address_space *space,
+                                             uint64_t virtual_address,
+                                             uint64_t physical_address,
+                                             uint64_t flags) {
     if (!space || !space->root || !user_va_valid(virtual_address)) return -1;
     if ((physical_address & 0xFFFULL) ||
         (physical_address & ~PAGE_MASK) != 0 ||
@@ -209,33 +271,65 @@ int address_space_map_user_page(struct pros_address_space *space,
     return 0;
 }
 
-int address_space_map_user_page_owned(struct pros_address_space *space,
+int address_space_map_user_page(struct pros_address_space *space,
+                                uint64_t virtual_address,
+                                uint64_t physical_address,
+                                uint64_t flags)
+{
+    uint64_t irq_flags = address_space_lock_irqsave();
+    int rc = address_space_map_user_page_impl(
+        space, virtual_address, physical_address, flags);
+    address_space_unlock_irqrestore(irq_flags);
+    return rc;
+}
+
+static int address_space_map_user_page_owned_impl(struct pros_address_space *space,
                                       uint64_t virtual_address,
                                       uint64_t physical_address,
                                       uint64_t flags) {
-    if (!space || !space->root || !user_va_valid(virtual_address) ||
-        (physical_address & 0xFFFULL) ||
+    if (!space || !space->root)
+        return PROS_ADDRESS_SPACE_MAP_ESPACE;
+    if (!user_va_valid(virtual_address))
+        return PROS_ADDRESS_SPACE_MAP_EVA;
+    if ((flags & ~(PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX)) != 0 ||
+        ((flags & PROSENJIT_PAGE_WRITABLE) && !(flags & PROSENJIT_PAGE_NX)))
+        return PROS_ADDRESS_SPACE_MAP_EFLAGS;
+    if ((physical_address & 0xFFFULL) ||
         (physical_address & ~PAGE_MASK) != 0 ||
         physical_address == 0 ||
         physical_address >= PROSENJIT_PHYS_LIMIT ||
         paging_translate(physical_address) != physical_address ||
-        (flags & ~(PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX)) != 0 ||
-        ((flags & PROSENJIT_PAGE_WRITABLE) && !(flags & PROSENJIT_PAGE_NX)))
-        return -1;
+        !physical_page_is_user_mappable(physical_address))
+        return PROS_ADDRESS_SPACE_MAP_EPHYS;
     if (physical_already_mapped(space, physical_address))
-        return -1;
+        return PROS_ADDRESS_SPACE_MAP_EALIAS;
     struct pros_owned_page *owned = (struct pros_owned_page *)kmalloc(sizeof(*owned));
     if (!owned)
-        return -1;
-    if (address_space_map_user_page(space, virtual_address, physical_address, flags) != 0) {
+        return PROS_ADDRESS_SPACE_MAP_ENOMEM;
+    if (address_space_map_user_page_impl(
+            space, virtual_address, physical_address, flags) != 0) {
         kfree(owned);
-        return -1;
+        return PROS_ADDRESS_SPACE_MAP_EPT;
     }
     owned->virtual_address = virtual_address;
     owned->physical_address = physical_address;
+    owned->pin_count = 0u;
+    owned->reserved = 0u;
     owned->next = space->owned_pages;
     space->owned_pages = owned;
     return 0;
+}
+
+int address_space_map_user_page_owned(struct pros_address_space *space,
+                                      uint64_t virtual_address,
+                                      uint64_t physical_address,
+                                      uint64_t flags)
+{
+    uint64_t irq_flags = address_space_lock_irqsave();
+    int rc = address_space_map_user_page_owned_impl(
+        space, virtual_address, physical_address, flags);
+    address_space_unlock_irqrestore(irq_flags);
+    return rc;
 }
 
 static void destroy_table(uint64_t *table, uint32_t level) {
@@ -256,9 +350,9 @@ static void destroy_table(uint64_t *table, uint32_t level) {
     }
 }
 
-int address_space_unmap_user_page(struct pros_address_space *space,
-                                  uint64_t virtual_address,
-                                  uint64_t *physical_address_out) {
+static int address_space_unmap_user_page_impl(struct pros_address_space *space,
+                                               uint64_t virtual_address,
+                                               uint64_t *physical_address_out) {
     if (!space || !space->root || !user_va_valid(virtual_address))
         return -1;
     uint64_t e = space->root[PML4_INDEX(virtual_address)];
@@ -277,19 +371,30 @@ int address_space_unmap_user_page(struct pros_address_space *space,
     if (!(e & PROSENJIT_PAGE_PRESENT) || !(e & PROSENJIT_PAGE_USER))
         return -1;
     uint64_t physical = e & PAGE_MASK;
-    if (physical_address_out) *physical_address_out = physical;
+    int was_owned = 0;
     struct pros_owned_page **link = &space->owned_pages;
     while (*link) {
         if ((*link)->virtual_address == virtual_address) {
             struct pros_owned_page *owned = *link;
+            if (owned->physical_address != physical)
+                return -1;
+            if (owned->pin_count != 0u)
+                return -3;
             *link = owned->next;
             kfree(owned);
+            was_owned = 1;
             break;
         }
         link = &(*link)->next;
     }
+    if (physical_address_out)
+        *physical_address_out = physical;
     pt[PT_INDEX(virtual_address)] = 0;
     __asm__ volatile ("invlpg (%0)" : : "r"(virtual_address) : "memory");
+    /* If an owned mapping is discarded without returning its physical page,
+     * release it here rather than silently leaking the ownership transfer. */
+    if (was_owned && !physical_address_out)
+        physical_page_free(physical);
 
     /* Reclaim empty user page-table levels; otherwise repeated map/unmap
      * cycles would leak four KiB paging pages even though the leaf page
@@ -314,24 +419,180 @@ int address_space_unmap_user_page(struct pros_address_space *space,
     return 0;
 }
 
-int address_space_can_destroy(const struct pros_address_space *space) {
-    if (!space || !space->root) return 0;
-
-    /* Read-only preflight for the recoverable CR3 ownership constraint. */
-    uint64_t current_cr3;
-    __asm__ volatile ("mov %%cr3, %0" : "=r"(current_cr3) : : "memory");
-    return (current_cr3 & PAGE_MASK) !=
-           ((uint64_t)(uintptr_t)space->root & PAGE_MASK);
+int address_space_unmap_user_page(struct pros_address_space *space,
+                                  uint64_t virtual_address,
+                                  uint64_t *physical_address_out)
+{
+    uint64_t irq_flags = address_space_lock_irqsave();
+    int rc = address_space_unmap_user_page_impl(
+        space, virtual_address, physical_address_out);
+    address_space_unlock_irqrestore(irq_flags);
+    return rc;
 }
 
-int address_space_destroy(struct pros_address_space *space) {
+int address_space_usercopy_pin(const struct pros_address_space *space,
+                               uint64_t virtual_address, uint64_t size,
+                               int write_access,
+                               struct pros_usercopy_pin *pin_out)
+{
+    if (!space || !pin_out || size == 0u ||
+        (write_access != 0 && write_access != 1))
+        return -1;
+
+    /*
+     * Read and publish the caller-owned token only with local preemption
+     * disabled, so timer-driven re-entry cannot observe a half-updated node.
+     */
+    uint64_t irq_flags = address_space_lock_irqsave();
+    int rc = -1;
+    if (pin_out->owner != 0 || pin_out->next != 0 ||
+        pin_out->active != 0u || pin_out->reserved != 0u ||
+        pin_out->virtual_address != 0u || pin_out->size != 0u ||
+        !space->root)
+        goto out;
+    if (address_space_validate_user_range_impl(space, virtual_address, size,
+                                              write_access) != 0)
+        goto out;
+
+    uint64_t end = virtual_address + size - 1u;
+    if (end < virtual_address)
+        goto out;
+
+    struct pros_address_space *mutable_space =
+        (struct pros_address_space *)(uintptr_t)space;
+    uint64_t page = virtual_address & PAGE_MASK;
+    for (;;) {
+        struct pros_owned_page *owned =
+            address_space_find_owned_page(mutable_space, page);
+        uint64_t physical = 0u;
+        if (!owned || owned->pin_count == UINT32_MAX ||
+            address_space_translate_user_impl(space, page, &physical, 0) != 0 ||
+            (physical & PAGE_MASK) != owned->physical_address)
+            goto out;
+        if (page >= (end & PAGE_MASK))
+            break;
+        page += 0x1000u;
+    }
+
+    page = virtual_address & PAGE_MASK;
+    for (;;) {
+        struct pros_owned_page *owned =
+            address_space_find_owned_page(mutable_space, page);
+        if (!owned || owned->pin_count == UINT32_MAX)
+            goto out;
+        ++owned->pin_count;
+        if (page >= (end & PAGE_MASK))
+            break;
+        page += 0x1000u;
+    }
+
+    pin_out->owner = space;
+    pin_out->next = address_space_active_pins;
+    address_space_active_pins = pin_out;
+    pin_out->virtual_address = virtual_address;
+    pin_out->size = size;
+    pin_out->active = 1u;
+    rc = 0;
+
+out:
+    address_space_unlock_irqrestore(irq_flags);
+    return rc;
+}
+
+int address_space_usercopy_unpin(const struct pros_address_space *space,
+                                 struct pros_usercopy_pin *pin)
+{
+    if (!space || !pin)
+        return -1;
+
+    uint64_t irq_flags = address_space_lock_irqsave();
+    int rc = -1;
+    struct pros_usercopy_pin **pin_link = &address_space_active_pins;
+    while (*pin_link && *pin_link != pin)
+        pin_link = &(*pin_link)->next;
+    if (*pin_link != pin || pin->owner != space ||
+        pin->active != 1u || pin->reserved != 0u || pin->size == 0u)
+        goto out;
+    uint64_t end = pin->virtual_address + pin->size - 1u;
+    if (!space->root || end < pin->virtual_address ||
+        address_space_validate_user_range_impl(space, pin->virtual_address,
+                                          pin->size, 0) != 0)
+        goto out;
+
+    struct pros_address_space *mutable_space =
+        (struct pros_address_space *)(uintptr_t)space;
+    uint64_t page = pin->virtual_address & PAGE_MASK;
+    for (;;) {
+        struct pros_owned_page *owned =
+            address_space_find_owned_page(mutable_space, page);
+        uint64_t physical = 0u;
+        if (!owned || owned->pin_count == 0u ||
+            address_space_translate_user_impl(space, page, &physical, 0) != 0 ||
+            (physical & PAGE_MASK) != owned->physical_address)
+            goto out;
+        if (page >= (end & PAGE_MASK))
+            break;
+        page += 0x1000u;
+    }
+
+    page = pin->virtual_address & PAGE_MASK;
+    for (;;) {
+        struct pros_owned_page *owned =
+            address_space_find_owned_page(mutable_space, page);
+        if (!owned || owned->pin_count == 0u)
+            goto out;
+        --owned->pin_count;
+        if (page >= (end & PAGE_MASK))
+            break;
+        page += 0x1000u;
+    }
+
+    *pin_link = pin->next;
+    pin->owner = 0;
+    pin->next = 0;
+    pin->virtual_address = 0u;
+    pin->size = 0u;
+    pin->active = 0u;
+    rc = 0;
+
+out:
+    address_space_unlock_irqrestore(irq_flags);
+    return rc;
+}
+
+static int address_space_can_destroy_impl(
+    const struct pros_address_space *space)
+{
+    if (!space || !space->root)
+        return 0;
+
+    int no_pins = !address_space_has_pins(space);
+    uint64_t current_cr3;
+    __asm__ volatile ("mov %%cr3, %0" : "=r"(current_cr3) : : "memory");
+    int inactive = (current_cr3 & PAGE_MASK) !=
+                   ((uint64_t)(uintptr_t)space->root & PAGE_MASK);
+    return no_pins && inactive;
+}
+
+int address_space_can_destroy(const struct pros_address_space *space)
+{
+    if (!space)
+        return 0;
+    uint64_t lock_flags = address_space_lock_irqsave();
+    int result = address_space_can_destroy_impl(space);
+    address_space_unlock_irqrestore(lock_flags);
+    return result;
+}
+
+static int address_space_destroy_impl(struct pros_address_space *space) {
     if (!space || !space->root) return -1;
 
     /*
      * Never free the page tables currently loaded in CR3. A caller must
      * switch to another address space before destroying the active one.
      */
-    if (!address_space_can_destroy(space)) return -2;
+    if (address_space_has_pins(space)) return -4;
+    if (!address_space_can_destroy_impl(space)) return -2;
 
     /*
      * PML4[0] and PML4[256..511] reference shared kernel mappings and are
@@ -364,13 +625,32 @@ int address_space_destroy(struct pros_address_space *space) {
     return 0;
 }
 
-int address_space_switch(struct pros_address_space *space) {
-    if (!space || !space->root) return -1;
-    __asm__ volatile ("mov %0, %%cr3" : : "r"((uint64_t)(uintptr_t)space->root) : "memory");
-    return 0;
+int address_space_destroy(struct pros_address_space *space)
+{
+    uint64_t irq_flags = address_space_lock_irqsave();
+    int rc = address_space_destroy_impl(space);
+    address_space_unlock_irqrestore(irq_flags);
+    return rc;
 }
 
-int address_space_translate_user(const struct pros_address_space *space,
+int address_space_switch(struct pros_address_space *space)
+{
+    if (!space)
+        return -1;
+    uint64_t lock_flags = address_space_lock_irqsave();
+    int rc = -1;
+    if (space->root) {
+        __asm__ volatile ("mov %0, %%cr3" :
+                          : "r"((uint64_t)(uintptr_t)space->root) :
+                          "memory");
+        rc = 0;
+    }
+    address_space_unlock_irqrestore(lock_flags);
+    return rc;
+}
+
+static int address_space_translate_user_impl(
+    const struct pros_address_space *space,
                                  uint64_t virtual_address,
                                  uint64_t *physical_address_out,
                                  uint64_t *flags_out) {
@@ -405,41 +685,67 @@ int address_space_translate_user(const struct pros_address_space *space,
     return 0;
 }
 
+int address_space_translate_user(const struct pros_address_space *space,
+                                 uint64_t virtual_address,
+                                 uint64_t *physical_address_out,
+                                 uint64_t *flags_out)
+{
+    if (!space)
+        return -1;
+    uint64_t lock_flags = address_space_lock_irqsave();
+    int rc = address_space_translate_user_impl(
+        space, virtual_address, physical_address_out, flags_out);
+    address_space_unlock_irqrestore(lock_flags);
+    return rc;
+}
+
 int address_space_validate_user_entry(const struct pros_address_space *space,
                                       uint64_t entry) {
+    if (!space)
+        return -1;
+    uint64_t lock_flags = address_space_lock_irqsave();
     uint64_t physical = 0u;
     uint64_t flags = 0u;
-    if (!space || entry < USER_MIN_VA ||
-        entry >= 0x0000800000000000ULL ||
-        address_space_translate_user(space, entry, &physical, &flags) != 0)
-        return -1;
+    int rc = -1;
+    if (entry >= USER_MIN_VA &&
+        entry < 0x0000800000000000ULL &&
+        address_space_translate_user_impl(
+            space, entry, &physical, &flags) == 0)
+        rc = (flags & PROSENJIT_PAGE_NX) == 0u ? 0 : -1;
+    address_space_unlock_irqrestore(lock_flags);
     (void)physical;
-    return (flags & PROSENJIT_PAGE_NX) == 0u ? 0 : -1;
+    return rc;
 }
 
 int address_space_validate_user_stack(const struct pros_address_space *space,
                                       uint64_t stack_top) {
+    if (!space)
+        return -1;
+    uint64_t lock_flags = address_space_lock_irqsave();
     uint64_t physical = 0u;
     uint64_t flags = 0u;
-    if (!space || stack_top < USER_MIN_VA + 1u ||
-        stack_top >= 0x0000800000000000ULL ||
-        (stack_top & 0xFULL) != 0u ||
-        address_space_translate_user(space, stack_top - 1u,
-                                     &physical, &flags) != 0)
-        return -1;
+    int rc = -1;
+    if (stack_top >= USER_MIN_VA + 1u &&
+        stack_top < 0x0000800000000000ULL &&
+        (stack_top & 0xFULL) == 0u &&
+        address_space_translate_user_impl(
+            space, stack_top - 1u, &physical, &flags) == 0 &&
+        (flags & (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
+                  PROSENJIT_PAGE_NX)) ==
+            (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
+             PROSENJIT_PAGE_NX))
+        rc = address_space_validate_user_range_impl(
+            space, stack_top - 1u, 1u, 1);
+    address_space_unlock_irqrestore(lock_flags);
     (void)physical;
-    if ((flags & (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
-                  PROSENJIT_PAGE_NX)) !=
-        (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
-         PROSENJIT_PAGE_NX))
-        return -1;
-    return address_space_validate_user_range(space, stack_top - 1u, 1u, 1);
+    return rc;
 }
 
-int address_space_validate_user_range(const struct pros_address_space *space,
-                                      uint64_t virtual_address,
-                                      uint64_t size,
-                                      int write_access) {
+static int address_space_validate_user_range_impl(
+    const struct pros_address_space *space,
+    uint64_t virtual_address,
+    uint64_t size,
+    int write_access) {
     if (!space || !space->root || size == 0 || virtual_address < USER_MIN_VA) return -1;
 
     uint64_t end = virtual_address + size - 1ULL;
@@ -487,15 +793,52 @@ int address_space_validate_user_range(const struct pros_address_space *space,
     return 0;
 }
 
+int address_space_validate_user_range(const struct pros_address_space *space,
+                                      uint64_t virtual_address,
+                                      uint64_t size,
+                                      int write_access)
+{
+    if (!space)
+        return -1;
+    uint64_t lock_flags = address_space_lock_irqsave();
+    int rc = address_space_validate_user_range_impl(
+        space, virtual_address, size, write_access);
+    address_space_unlock_irqrestore(lock_flags);
+    return rc;
+}
 
 int address_space_selftest(void) {
     struct pros_address_space space = { 0, 0 };
     uint64_t physical = 0;
     uint64_t translated = 0;
     uint64_t flags = 0;
+    int alias_map_rc;
 
     if (address_space_create(&space) != 0)
         return -1;
+
+    /* Invalid mapper arguments must be distinguishable before allocation. */
+    uint64_t argument_probe = physical_page_alloc_user();
+    if (!argument_probe) {
+        address_space_destroy(&space);
+        return -10;
+    }
+    int null_space_rc = address_space_map_user_page_owned(
+        0, PROSENJIT_USER_TEST_VA, argument_probe, PROSENJIT_PAGE_NX);
+    int invalid_va_rc = address_space_map_user_page_owned(
+        &space, PROSENJIT_USER_TEST_VA + 1u, argument_probe,
+        PROSENJIT_PAGE_NX);
+    int invalid_flags_rc = address_space_map_user_page_owned(
+        &space, PROSENJIT_USER_TEST_VA + 0x5000ULL, argument_probe,
+        PROSENJIT_PAGE_WRITABLE);
+    if (null_space_rc != PROS_ADDRESS_SPACE_MAP_ESPACE ||
+        invalid_va_rc != PROS_ADDRESS_SPACE_MAP_EVA ||
+        invalid_flags_rc != PROS_ADDRESS_SPACE_MAP_EFLAGS) {
+        physical_page_free(argument_probe);
+        address_space_destroy(&space);
+        return -10;
+    }
+    physical_page_free(argument_probe);
 
     physical = physical_page_alloc_user();
     if (!physical) {
@@ -523,40 +866,149 @@ int address_space_selftest(void) {
         return -4;
     }
 
+    alias_map_rc = address_space_map_user_page_owned(
+        &space, PROSENJIT_USER_TEST_VA + 0x1000ULL, physical,
+        PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX);
     if (address_space_map_user_page(&space, PROSENJIT_USER_TEST_VA,
                                     physical, PROSENJIT_PAGE_NX) == 0 ||
-        address_space_map_user_page_owned(&space, PROSENJIT_USER_TEST_VA + 0x1000ULL,
-                                          physical, PROSENJIT_PAGE_WRITABLE |
-                                          PROSENJIT_PAGE_NX) == 0 ||
+        alias_map_rc != PROS_ADDRESS_SPACE_MAP_EALIAS ||
         address_space_validate_user_range(&space, PROSENJIT_USER_TEST_VA,
                                           PROSENJIT_PAGE_SIZE, 0) != 0) {
         address_space_destroy(&space);
         return -5;
     }
 
-    if (address_space_unmap_user_page(&space, PROSENJIT_USER_TEST_VA,
-                                      &translated) != 0 ||
+    uint64_t second_range_physical = physical_page_alloc_user();
+    uint64_t second_range_translated = 0u;
+    struct pros_usercopy_pin range_pin = {0};
+    struct pros_usercopy_pin range_pin_copy = {0};
+    struct pros_usercopy_pin second_range_pin = {0};
+    struct pros_address_space peer_space = {0, 0};
+    struct pros_usercopy_pin peer_pin = {0};
+    uint64_t peer_physical = 0u;
+    if (!second_range_physical ||
+        address_space_map_user_page_owned(
+            &space, PROSENJIT_USER_TEST_VA + 0x1000ULL,
+            second_range_physical,
+            PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0 ||
+        address_space_usercopy_pin(
+            &space, PROSENJIT_USER_TEST_VA, 2u * PROSENJIT_PAGE_SIZE,
+            1, &range_pin) != 0 ||
+        ((range_pin_copy = range_pin).active != 1u) ||
+        address_space_usercopy_pin(
+            &space, PROSENJIT_USER_TEST_VA, 2u * PROSENJIT_PAGE_SIZE,
+            1, &second_range_pin) != 0 ||
+        address_space_usercopy_unpin(&space, &range_pin_copy) == 0 ||
+        address_space_create(&peer_space) != 0 ||
+        !(peer_physical = physical_page_alloc_user()) ||
+        address_space_map_user_page_owned(
+            &peer_space, PROSENJIT_USER_TEST_VA, peer_physical,
+            PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0 ||
+        address_space_usercopy_pin(
+            &peer_space, PROSENJIT_USER_TEST_VA, PROSENJIT_PAGE_SIZE,
+            1, &peer_pin) != 0 ||
+        address_space_usercopy_unpin(&peer_space, &range_pin) == 0 ||
+        address_space_unmap_user_page(
+            &peer_space, PROSENJIT_USER_TEST_VA, 0) != -3 ||
+        address_space_usercopy_unpin(&peer_space, &peer_pin) != 0 ||
+        address_space_destroy(&peer_space) != 0 ||
+        address_space_unmap_user_page(
+            &space, PROSENJIT_USER_TEST_VA, 0) != -3 ||
+        address_space_unmap_user_page(
+            &space, PROSENJIT_USER_TEST_VA + 0x1000ULL, 0) != -3 ||
+        address_space_destroy(&space) != -4 ||
+        address_space_can_destroy(&space) != 0 ||
+        address_space_usercopy_unpin(&space, &range_pin) != 0 ||
+        address_space_unmap_user_page(
+            &space, PROSENJIT_USER_TEST_VA, 0) != -3 ||
+        address_space_usercopy_unpin(&space, &second_range_pin) != 0 ||
+        address_space_unmap_user_page(
+            &space, PROSENJIT_USER_TEST_VA, &translated) != 0 ||
         translated != physical ||
+        address_space_unmap_user_page(
+            &space, PROSENJIT_USER_TEST_VA + 0x1000ULL,
+            &second_range_translated) != 0 ||
+        second_range_translated != second_range_physical ||
         address_space_translate_user(&space, PROSENJIT_USER_TEST_VA,
                                      &translated, &flags) == 0) {
-        physical_page_free(physical);
+        if (range_pin.active)
+            (void)address_space_usercopy_unpin(&space, &range_pin);
+        if (second_range_pin.active)
+            (void)address_space_usercopy_unpin(&space, &second_range_pin);
+        if (peer_pin.active)
+            (void)address_space_usercopy_unpin(&peer_space, &peer_pin);
+        if (peer_space.root) {
+            if (!peer_space.owned_pages && peer_physical)
+                physical_page_free(peer_physical);
+            (void)address_space_destroy(&peer_space);
+        }
         address_space_destroy(&space);
-        return -6;
+        return -11;
     }
 
     physical_page_free(physical);
+    physical_page_free(second_range_physical);
 
     /* Generic kernel pages must never be accepted by the user mapper. */
     uint64_t kernel_physical = physical_page_alloc();
+    int kernel_owned_rc = address_space_map_user_page_owned(
+        &space, PROSENJIT_USER_TEST_VA, kernel_physical,
+        PROSENJIT_PAGE_NX);
     if (!kernel_physical ||
         physical_page_is_user_mappable(kernel_physical) ||
         address_space_map_user_page(&space, PROSENJIT_USER_TEST_VA,
-                                    kernel_physical, PROSENJIT_PAGE_NX) == 0) {
+                                    kernel_physical, PROSENJIT_PAGE_NX) == 0 ||
+        kernel_owned_rc != PROS_ADDRESS_SPACE_MAP_EPHYS) {
         if (kernel_physical) physical_page_free(kernel_physical);
         address_space_destroy(&space);
         return -7;
     }
     physical_page_free(kernel_physical);
+
+    /* Ownership metadata allocation failure must leave the page available. */
+    uint64_t metadata_probe = physical_page_alloc_user();
+    if (!metadata_probe) {
+        address_space_destroy(&space);
+        return -8;
+    }
+    heap_test_fail_after(0u);
+    int metadata_map_rc = address_space_map_user_page_owned(
+        &space, PROSENJIT_USER_TEST_VA + 0x3000ULL, metadata_probe,
+        PROSENJIT_PAGE_NX);
+    int metadata_failure_injected = heap_test_fail_was_triggered();
+    heap_test_fail_clear();
+    if (metadata_map_rc != PROS_ADDRESS_SPACE_MAP_ENOMEM ||
+        !metadata_failure_injected ||
+        !physical_page_is_user_mappable(metadata_probe)) {
+        if (metadata_map_rc == 0) {
+            (void)address_space_destroy(&space);
+        } else {
+            physical_page_free(metadata_probe);
+            (void)address_space_destroy(&space);
+        }
+        return -8;
+    }
+    physical_page_free(metadata_probe);
+
+    /* Discarding an owned mapping without an output pointer frees its page. */
+    uint64_t discard_probe = physical_page_alloc_user();
+    if (!discard_probe) {
+        address_space_destroy(&space);
+        return -9;
+    }
+    if (address_space_map_user_page_owned(
+            &space, PROSENJIT_USER_TEST_VA + 0x4000ULL,
+            discard_probe, PROSENJIT_PAGE_NX) != 0) {
+        physical_page_free(discard_probe);
+        address_space_destroy(&space);
+        return -9;
+    }
+    if (address_space_unmap_user_page(
+            &space, PROSENJIT_USER_TEST_VA + 0x4000ULL, 0) != 0 ||
+        physical_page_is_user_mappable(discard_probe)) {
+        address_space_destroy(&space);
+        return -9;
+    }
 
     /* A read-only ancestor must not permit or report a writable leaf. */
     uint64_t second_physical = physical_page_alloc_user();
