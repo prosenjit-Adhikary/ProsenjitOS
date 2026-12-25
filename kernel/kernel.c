@@ -4682,7 +4682,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         if (address_space_rc != 0) {
             serial_write("ProsenjitOS: ERROR address-space deep self-test failed; rc=");
             serial_hex64((uint64_t)(int64_t)address_space_rc);
-            serial_write("\\n");
+            serial_write("\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
     }
