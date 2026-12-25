@@ -80,6 +80,8 @@ int pros_cpu_local_init(struct pros_cpu_local_registry *registry,
         __atomic_store_n(&cpu->usercopy_fault_active, 0u, __ATOMIC_RELAXED);
         __atomic_store_n(&cpu->usercopy_fault_rip, 0u, __ATOMIC_RELAXED);
         __atomic_store_n(&cpu->nmi_entry_count, 0u, __ATOMIC_RELAXED);
+        __atomic_store_n(&cpu->smp_ipi_entry_count, 0u, __ATOMIC_RELAXED);
+        __atomic_store_n(&cpu->smp_ipi_eoi_count, 0u, __ATOMIC_RELAXED);
     }
 
     registry->count = topology->count;
