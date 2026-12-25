@@ -660,7 +660,7 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
             (uint64_t)(uintptr_t)&unexpected_ack,
             (uint64_t)sizeof(unexpected_ack),
             (uint64_t)(uintptr_t)&unexpected_length,
-            500u, &rdx_out, 0);
+            500u, 0, 0);
         if (wait_rc != PROSENJIT_SYSCALL_ETIMEDOUT &&
             wait_rc != PROSENJIT_SYSCALL_EBADF &&
             wait_rc != PROSENJIT_SYSCALL_EPERM)
