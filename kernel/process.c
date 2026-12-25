@@ -1949,6 +1949,23 @@ int process_owned_spawn_control_channel_selftest(
             &child_thread->user_interrupt_frame_storage)
         goto cleanup;
 
+    /*
+     * A session child must receive only its two explicitly transferred
+     * native IPC capabilities. In particular, it must not inherit a sibling
+     * session's endpoint or any other parent-native capability.
+     */
+    uint32_t child_native_capability_count = 0u;
+    for (uint32_t i = 0u; i < PROSENJIT_HANDLE_MAX; ++i) {
+        const struct pros_handle_entry *entry = &child->handles.entries[i];
+        if (!entry->object)
+            continue;
+        if (entry->object->type != PROS_OBJECT_IPC)
+            goto cleanup;
+        ++child_native_capability_count;
+    }
+    if (child_native_capability_count != 2u)
+        goto cleanup;
+
     uint64_t child_to_child_handle =
         child_thread->user_interrupt_frame_storage.rdi;
     uint64_t child_from_child_handle =
