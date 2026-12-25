@@ -120,7 +120,7 @@ ap_ipi_count="$(grep -Fc 'ProsenjitOS: AP-QEMU fixed system IPI and local EOI ve
     tail -n 240 "$TEST_DIR/serial.log" >&2 || true
     exit 1
 }
-ap_tlb_count="$(grep -Fc 'ProsenjitOS: AP-QEMU remote TLB generation/ack verified logical ID=' "$TEST_DIR/serial.log" || true)"
+ap_tlb_count="$(grep -Fc 'ProsenjitOS: AP-QEMU remote TLB generation/ack and exactly-once EOI verified logical ID=' "$TEST_DIR/serial.log" || true)"
 [[ "$ap_tlb_count" == "3" ]] || {
     echo "expected one remote TLB generation/ack confirmation per AP; found $ap_tlb_count" >&2
     tail -n 240 "$TEST_DIR/serial.log" >&2 || true
