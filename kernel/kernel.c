@@ -2064,10 +2064,62 @@ static int ap_startup_qemu_selftest(void)
                 PROS_AP_STARTUP_STATE_READY ||
             pros_cpu_runtime_state(&boot_cpu_runtime, target) !=
                 PROS_CPU_STARTING ||
-            __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u)
+            __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u ||
+            cpu->current_thread != 0u || cpu->current_process != 0u)
             return PROS_AP_STARTUP_ESTATE;
 
+        /*
+         * READY alone proves only the C-entry handshake. Now send a physical
+         * destination NMI while this AP is parked with IF clear. Its private
+         * IDT, IST1, GS_BASE and lock-free per-CPU counter must all work before
+         * we accept the AP startup test. The AP deliberately remains offline
+         * and has no scheduler ownership before or after this interrupt.
+         */
+        {
+            struct pros_cpu_local *bsp =
+                &boot_cpu_local_registry.cpus[
+                    boot_cpu_runtime.topology.bsp_index];
+            uint64_t ap_before = __atomic_load_n(
+                &cpu->nmi_entry_count, __ATOMIC_ACQUIRE);
+            uint64_t bsp_before = __atomic_load_n(
+                &bsp->nmi_entry_count, __ATOMIC_ACQUIRE);
+            uint32_t spin_budget = 10000000u;
+            int nmi_rc = pros_apic_lapic_send_nmi(
+                boot_lapic_mmio, cpu->apic_id, 100000u);
+
+            while (nmi_rc == PROS_APIC_OK && spin_budget-- != 0u &&
+                   __atomic_load_n(&cpu->nmi_entry_count,
+                                   __ATOMIC_ACQUIRE) == ap_before)
+                __asm__ volatile ("pause" ::: "memory");
+
+            if (nmi_rc != PROS_APIC_OK ||
+                __atomic_load_n(&cpu->nmi_entry_count,
+                                __ATOMIC_ACQUIRE) != ap_before + 1u ||
+                __atomic_load_n(&bsp->nmi_entry_count,
+                                __ATOMIC_ACQUIRE) != bsp_before ||
+                __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u ||
+                pros_cpu_runtime_state(&boot_cpu_runtime, target) !=
+                    PROS_CPU_STARTING ||
+                cpu->current_thread != 0u || cpu->current_process != 0u) {
+                serial_write("ProsenjitOS: ERROR AP-QEMU directed NMI/IST delivery failed logical ID=");
+                serial_hex64(target);
+                serial_write(" rc=");
+                serial_hex64((uint64_t)(int64_t)nmi_rc);
+                serial_write(" before=");
+                serial_hex64(ap_before);
+                serial_write(" after=");
+                serial_hex64(__atomic_load_n(&cpu->nmi_entry_count,
+                                             __ATOMIC_ACQUIRE));
+                serial_write("\n");
+                return nmi_rc != PROS_APIC_OK
+                    ? PROS_AP_STARTUP_ESTATE : PROS_AP_STARTUP_EFORMAT;
+            }
+        }
+
         ++started;
+        serial_write("ProsenjitOS: AP-QEMU directed NMI/IST delivery verified logical ID=");
+        serial_hex64(target);
+        serial_write("\n");
         serial_write("ProsenjitOS: AP-QEMU AP READY logical ID=");
         serial_hex64(target);
         serial_write("\n");
