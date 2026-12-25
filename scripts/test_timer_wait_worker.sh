@@ -29,7 +29,16 @@ grep -Fq 'waiter->wait_deadline_tick > now' <<<"$worker"
 ipc_expire="$(sed -n '/^int ipc_timeout_waiter(/,/^}/p' "$IPC")"
 event_expire="$(sed -n '/^int event_timeout_waiter(/,/^}/p' "$EVENT")"
 grep -Fq 'thread_wake_complete(waiter' <<<"$ipc_expire"
-grep -Fq 'object_release(&channel->object)' <<<"$ipc_expire"
+grep -Fq 'object_release_deferred(&channel->object, &finalize)' <<<"$ipc_expire"
+grep -Fq 'object_finalize_dispatch(&finalize)' <<<"$ipc_expire"
+ipc_release_line="$(grep -nF 'object_release_deferred(&channel->object, &finalize)' <<<"$ipc_expire" | cut -d: -f1)"
+ipc_unlock_line="$(grep -nF 'ipc_unlock(channel, irq_flags)' <<<"$ipc_expire" | tail -n1 | cut -d: -f1)"
+ipc_dispatch_line="$(grep -nF 'object_finalize_dispatch(&finalize)' <<<"$ipc_expire" | cut -d: -f1)"
+[[ -n "$ipc_release_line" && -n "$ipc_unlock_line" && -n "$ipc_dispatch_line" ]] &&
+    (( ipc_release_line < ipc_unlock_line && ipc_unlock_line < ipc_dispatch_line )) || {
+        echo "IPC timeout must release the reference under deferred ownership and dispatch its finalizer after unlocking" >&2
+        exit 1
+    }
 grep -Fq 'thread_wake_complete(waiter' <<<"$event_expire"
 grep -Fq 'event_remove_waiter_locked(event, index)' <<<"$event_expire"
 
