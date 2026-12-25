@@ -56,7 +56,9 @@ int pros_dml_service_init(
 {
     if (!service || !catalog || !ops ||
         !service_output_disjoint(service, catalog, sizeof(*catalog)) ||
-        !service_output_disjoint(service, ops, sizeof(*ops)))
+        !service_output_disjoint(service, ops, sizeof(*ops)) ||
+        (context &&
+         !service_output_disjoint(service, context, 1u)))
         return PROS_DML_EINVAL;
     /*
      * Callers must zero-initialize service storage. Never overwrite a live
