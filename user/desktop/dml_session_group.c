@@ -538,6 +538,7 @@ int pros_dml_session_group_supervise(
      */
     for (uint32_t i = 0u; i < PROS_DML_MAX_SESSIONS; ++i) {
         struct pros_dml_session_group_slot *slot = &group->slots[i];
+        uint64_t previous_handle = slot->session_handle;
         uint64_t replacement_handle = 0u;
         if (slot->state != PROS_DML_GROUP_SESSION_FAILED ||
             group->restart_limit == 0u)
@@ -548,6 +549,16 @@ int pros_dml_session_group_supervise(
         }
         int rc = group_restart_failed_locked(group, i, now_ticks,
                                              &replacement_handle);
+        if (replacement_handle != 0u &&
+            report_out->restart_result_count < PROS_DML_MAX_SESSIONS) {
+            struct pros_dml_session_group_restart_result *result =
+                &report_out->restart_results[
+                    report_out->restart_result_count++];
+            result->previous_session_handle = previous_handle;
+            result->current_session_handle = replacement_handle;
+            result->status = rc;
+            result->reserved = 0u;
+        }
         if (rc == PROS_DML_OK) {
             ++report_out->restarted_count;
         } else if (rc == PROS_DML_EAGAIN) {
