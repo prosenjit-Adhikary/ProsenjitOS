@@ -350,14 +350,15 @@ static int service_native_yield(void *context)
 }
 
 int pros_dml_service_native_loop_ops(
-    struct pros_dml_service_loop_ops *loop_ops)
+    struct pros_dml_service_loop_ops *loop_ops,
+    pros_dml_service_continue_fn should_continue)
 {
-    if (!loop_ops)
+    if (!loop_ops || !should_continue)
         return PROS_DML_EINVAL;
     *loop_ops = (struct pros_dml_service_loop_ops){
         .read_clock = service_native_clock_read,
         .yield = service_native_yield,
-        .should_continue = 0
+        .should_continue = should_continue
     };
     return PROS_DML_OK;
 }
