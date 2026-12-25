@@ -639,6 +639,7 @@ APIC_TIMER_TEST="$(sed -n '/^static void apic_test_lapic_timer(/,/^void exceptio
     exit 1
 }
 for invariant in \
+    'const uint8_t vector = PROS_APIC_VECTOR_LAPIC_TIMER;' \
     'timer_frequency_hz()' \
     'pros_apic_lapic_timer_configure' \
     'pros_apic_lapic_timer_current_count' \
@@ -658,6 +659,18 @@ for invariant in \
         exit 1
     }
 done
+if grep -Eq 'kernel_apic_vector_(allocate|release)' <<<"$APIC_TIMER_TEST"; then
+    echo "LAPIC calibration must use the permanent scheduler vector, not a recyclable device vector" >&2
+    exit 1
+fi
+grep -Fq '__atomic_fetch_add(&apic_lapic_timer_dispatch_count' "$KERNEL_C" || {
+    echo "fixed LAPIC timer dispatch counter is not updated atomically" >&2
+    exit 1
+}
+grep -Fq 'timer_dispatch(frame);' "$KERNEL_C" || {
+    echo "fixed LAPIC timer wrapper does not preserve the production timer dispatcher" >&2
+    exit 1
+}
 
 
 # LINT0 may carry the legacy PIC as ExtINT only when firmware did not reserve
