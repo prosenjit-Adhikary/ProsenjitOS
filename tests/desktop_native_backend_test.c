@@ -11,9 +11,11 @@
 } while (0)
 
 #define MOCK_CONTROL_MAGIC 0x444D4C43u
-#define MOCK_CONTROL_VERSION 1u
+#define MOCK_CONTROL_VERSION 2u
 #define MOCK_CONTROL_STOP 1u
 #define MOCK_CONTROL_ACK 2u
+#define MOCK_CONTROL_SUSPEND 3u
+#define MOCK_CONTROL_RESUME 4u
 
 struct mock_control_message {
     uint32_t magic;
@@ -42,6 +44,10 @@ struct mock_syscalls {
     uint64_t terminate_result_override;
     int32_t wait_exit_code;
     uint32_t stop_send_count;
+    uint32_t suspend_send_count;
+    uint32_t resume_send_count;
+    uint64_t last_control_nonce;
+    uint16_t last_control_command;
     uint32_t stop_send_result_override_enabled;
     uint64_t stop_send_result_override;
     uint32_t close_count;
@@ -172,11 +178,22 @@ static uint64_t mock_invoke(uint64_t number, uint64_t arg1, uint64_t arg2,
             (const struct mock_control_message *)(uintptr_t)arg2;
         if (message->magic != MOCK_CONTROL_MAGIC ||
             message->version != MOCK_CONTROL_VERSION ||
-            message->command != MOCK_CONTROL_STOP || message->nonce == 0u)
+            message->nonce == 0u ||
+            (message->command != MOCK_CONTROL_STOP &&
+             message->command != MOCK_CONTROL_SUSPEND &&
+             message->command != MOCK_CONTROL_RESUME))
             return PROSENJIT_SYSCALL_EINVAL;
-        ++mock->stop_send_count;
-        if (mock->stop_send_result_override_enabled)
-            return mock->stop_send_result_override;
+        mock->last_control_nonce = message->nonce;
+        mock->last_control_command = message->command;
+        if (message->command == MOCK_CONTROL_STOP) {
+            ++mock->stop_send_count;
+            if (mock->stop_send_result_override_enabled)
+                return mock->stop_send_result_override;
+        } else if (message->command == MOCK_CONTROL_SUSPEND) {
+            ++mock->suspend_send_count;
+        } else {
+            ++mock->resume_send_count;
+        }
         return PROSENJIT_SYSCALL_OK;
     }
     case PROS_DML_SYS_IPC_TRY_RECEIVE: {
@@ -193,7 +210,7 @@ static uint64_t mock_invoke(uint64_t number, uint64_t arg1, uint64_t arg2,
             mock->ack_fault_mode == 2u ? 0u : MOCK_CONTROL_MAGIC,
             mock->ack_fault_mode == 3u ? 0u : MOCK_CONTROL_VERSION,
             mock->ack_fault_mode == 4u ? 0u : MOCK_CONTROL_ACK,
-            mock->ack_fault_mode == 1u ? 0u : 1u
+            mock->ack_fault_mode == 1u ? 0u : mock->last_control_nonce
         };
         *(uint32_t *)(uintptr_t)arg4 =
             (uint32_t)sizeof(*reply) +
@@ -382,6 +399,43 @@ int main(void)
     for (uint32_t i = 0u; i < mock.count; ++i)
         CHECK(mock.numbers[i] != PROS_DML_SYS_PROCESS_TERMINATE, 3);
     CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_EINVAL, 3);
+
+    /*
+     * Child control v2 uses one monotonically increasing nonce sequence for
+     * SUSPEND, RESUME and the eventual STOP. A timed-out ACK retry must not
+     * resend the request or advance to a different nonce.
+     */
+    mock = (struct mock_syscalls){0};
+    mock.spawn_result = 47u;
+    mock.wait_eagain_count = 100u;
+    CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 0u,
+                                       mock_verify_executable, &mock,
+                                       mock_invoke, &mock) == PROS_DML_OK, 42);
+    ops = pros_dml_native_backend_runtime_ops();
+    handle = 0u;
+    CHECK(ops.start(&xfce, &handle, &backend) == PROS_DML_OK &&
+          handle != 0u, 42);
+    mock.ack_eagain_count = 32u;
+    CHECK(ops.suspend(&xfce, handle, &backend) == PROS_DML_EAGAIN, 42);
+    CHECK(mock.suspend_send_count == 1u &&
+          backend.slots[0].pending_control_command ==
+              PROS_DML_SESSION_CONTROL_SUSPEND &&
+          backend.slots[0].pending_control_nonce == handle, 42);
+    mock.ack_eagain_count = 0u;
+    CHECK(ops.suspend(&xfce, handle, &backend) == PROS_DML_OK, 42);
+    CHECK(mock.suspend_send_count == 1u &&
+          backend.slots[0].last_control_nonce == handle &&
+          backend.slots[0].cooperatively_suspended == 1u, 42);
+    CHECK(ops.resume(&xfce, handle, &backend) == PROS_DML_OK, 42);
+    CHECK(mock.resume_send_count == 1u &&
+          backend.slots[0].last_control_nonce == handle + 1u &&
+          backend.slots[0].cooperatively_suspended == 0u, 42);
+    mock.wait_eagain_count = 2u;
+    CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_OK, 42);
+    CHECK(mock.stop_send_count == 1u &&
+          mock.last_control_command == MOCK_CONTROL_STOP &&
+          mock.last_control_nonce == handle + 2u &&
+          pros_dml_native_backend_active_count(&backend) == 0u, 42);
 
     /* A nonresponsive process times out without force-stop and keeps ownership. */
     mock = (struct mock_syscalls){0};
