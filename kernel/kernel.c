@@ -3785,6 +3785,101 @@ static void apic_test_rtc_gsi_delivery(void)
  * If BSP LINT0 is reserved for firmware NMI, the independent FADT PM timer
  * is used as the calibration reference; LINT0 is never borrowed for ExtINT.
  */
+static int apic_activate_lapic_scheduler_clock(uint32_t periodic_count)
+{
+    const uint8_t vector = PROS_APIC_VECTOR_LAPIC_TIMER;
+    const uint32_t required_interrupts = 3u;
+    uint8_t pit_masked = 1u;
+    uint8_t verify_masked = 1u;
+    uint64_t flags;
+    uint64_t irq_before;
+    uint64_t timer_eoi_before;
+    uint64_t spin_budget = 500000000ULL;
+    int rc;
+    int stop_rc;
+
+    if (!boot_lapic_mmio || periodic_count == 0u ||
+        pic_get_irq_mask(0u, &pit_masked) != 0 || pit_masked != 0u)
+        return PROS_APIC_EBUSY;
+
+    flags = apic_local_irq_save();
+    rc = pros_apic_lapic_timer_configure(
+        boot_lapic_mmio, vector, 1u, 3u, periodic_count);
+    if (rc != PROS_APIC_OK) {
+        apic_local_irq_restore(flags);
+        return rc;
+    }
+
+    /* Break-before-make: verify PIT IRQ0 is masked before LAPIC is unmasked. */
+    rc = pic_set_irq_mask(0u, 1u) == 0 ? PROS_APIC_OK : PROS_APIC_EBUSY;
+    if (rc == PROS_APIC_OK &&
+        (pic_get_irq_mask(0u, &verify_masked) != 0 || verify_masked != 1u))
+        rc = PROS_APIC_EBUSY;
+    if (rc == PROS_APIC_OK)
+        rc = pros_apic_lapic_timer_set_mask(boot_lapic_mmio, 0u);
+
+    if (rc != PROS_APIC_OK) {
+        stop_rc = pros_apic_lapic_timer_stop(boot_lapic_mmio);
+        if (stop_rc != PROS_APIC_OK) {
+            apic_local_irq_restore(flags);
+            serial_write("ProsenjitOS: FATAL LAPIC timer could not be stopped after failed handoff; halting\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        if (pic_set_irq_mask(0u, 0u) != 0 ||
+            pic_get_irq_mask(0u, &verify_masked) != 0 || verify_masked != 0u) {
+            apic_local_irq_restore(flags);
+            serial_write("ProsenjitOS: FATAL PIT IRQ0 rollback failed after LAPIC handoff; halting\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        apic_local_irq_restore(flags);
+        return rc;
+    }
+
+    irq_before = timer_irq_count();
+    timer_eoi_before = apic_lapic_timer_eoi_count;
+    apic_local_irq_restore(flags);
+
+    /* A spin bound is retained even if the newly selected source is dead. */
+    while ((timer_irq_count() - irq_before) < required_interrupts &&
+           spin_budget != 0u) {
+        --spin_budget;
+        __asm__ volatile ("sti; pause" ::: "memory");
+    }
+    __asm__ volatile ("cli" ::: "memory");
+
+    if ((timer_irq_count() - irq_before) >= required_interrupts &&
+        (apic_lapic_timer_eoi_count - timer_eoi_before) ==
+            (timer_irq_count() - irq_before)) {
+        boot_apic_lapic_timer_scheduler_active = 1u;
+        serial_write("ProsenjitOS: LAPIC fixed-vector scheduler clock active; PIT IRQ0 masked; monotonic tick counter preserved; delivered=");
+        serial_hex64(timer_irq_count() - irq_before);
+        serial_write("; exactly-once EOI\n");
+        return PROS_APIC_OK;
+    }
+
+    /* Failed delivery: stop first, then drain any already accepted vector. */
+    flags = apic_local_irq_save();
+    stop_rc = pros_apic_lapic_timer_stop(boot_lapic_mmio);
+    apic_local_irq_restore(flags);
+    if (stop_rc != PROS_APIC_OK) {
+        serial_write("ProsenjitOS: FATAL LAPIC timer stop failed during PIT rollback; halting\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (!apic_wait_vector_quiescent(vector)) {
+        serial_write("ProsenjitOS: FATAL LAPIC timer vector failed to drain; PIT remains masked; halting\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (pic_set_irq_mask(0u, 0u) != 0 ||
+        pic_get_irq_mask(0u, &verify_masked) != 0 || verify_masked != 0u) {
+        serial_write("ProsenjitOS: FATAL PIT IRQ0 rollback failed after LAPIC delivery timeout; halting\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    boot_apic_lapic_timer_scheduler_active = 0u;
+    serial_write("ProsenjitOS: LAPIC scheduler-clock handoff failed; PIT IRQ0 restored; monotonic tick counter preserved\n");
+    return PROS_APIC_EBUSY;
+}
+
+
 static void apic_test_lapic_timer(void)
 {
     const uint8_t vector = PROS_APIC_VECTOR_LAPIC_TIMER;
