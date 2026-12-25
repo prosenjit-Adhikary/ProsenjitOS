@@ -391,16 +391,23 @@ int process_create(struct pros_process *parent,
 
 int process_exit(struct pros_process *process, int32_t exit_code) {
     /*
-     * The CR3 owner, current thread, run queue, and process state must move
-     * together. Local IRQ exclusion prevents the timer scheduler from
-     * observing the intermediate state; it is not an SMP lock.
+     * Exit and thread publication share process_registry_lock. The lock order
+     * is process registry -> thread registry -> scheduler queue, so an attach
+     * either publishes completely before termination inspects the thread
+     * registry, or observes the process after it has become ineligible.
+     * Local IRQ exclusion is retained for the current-CPU CR3/scheduler state;
+     * it is not a substitute for this cross-CPU registry gate.
      */
     uint64_t irq_flags = pros_irq_save_disable();
+    uint64_t registry_flags =
+        pros_ticket_lock_acquire(&process_registry_lock);
     struct pros_cpu_local *cpu = kernel_cpu_current_local();
     if (!cpu || cpu->is_bsp != 1u || !process_is_live(process) ||
         process->state == PROS_PROCESS_DEAD ||
         process->state == PROS_PROCESS_ZOMBIE ||
+        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u ||
         process_has_children(process)) {
+        pros_ticket_lock_release(&process_registry_lock, registry_flags);
         pros_irq_restore(irq_flags);
         return -1;
     }
@@ -408,10 +415,11 @@ int process_exit(struct pros_process *process, int32_t exit_code) {
     if ((struct pros_process *)(uintptr_t)cpu->current_process == process) {
         /*
          * Return to the kernel address space before terminating the current
-         * process. A failed CR3 transition leaves both process and thread
-         * state untouched, so the exit remains retryable.
+         * process. A failed CR3 transition leaves process/thread ownership
+         * unchanged and keeps exit retryable.
          */
         if (paging_switch_kernel() != 0) {
+            pros_ticket_lock_release(&process_registry_lock, registry_flags);
             pros_irq_restore(irq_flags);
             return -1;
         }
@@ -420,16 +428,17 @@ int process_exit(struct pros_process *process, int32_t exit_code) {
     }
 
     if (thread_terminate_process(process) != 0) {
+        pros_ticket_lock_release(&process_registry_lock, registry_flags);
         pros_irq_restore(irq_flags);
         return -1;
     }
 
-    /* Publish the exit result only after the irreversible thread transition
-     * has succeeded, while local scheduling remains excluded. */
+    /* Publish ZOMBIE only after every admitted thread has been terminated. */
     process->exit_code = exit_code;
     __atomic_store_n(&process->quarantined, 0u, __ATOMIC_RELEASE);
     process->quarantine_previous_state = 0u;
-    process->state = PROS_PROCESS_ZOMBIE;
+    __atomic_store_n(&process->state, PROS_PROCESS_ZOMBIE, __ATOMIC_RELEASE);
+    pros_ticket_lock_release(&process_registry_lock, registry_flags);
     pros_irq_restore(irq_flags);
     return 0;
 }
