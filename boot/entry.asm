@@ -434,7 +434,7 @@ user_test_entry:
     mov rax, 27                 ; PROSENJIT_SYS_IPC_RECEIVE_TIMEOUT
     mov rdi, r12
     lea rsi, [r14 + 64]
-    mov rdx, 64
+    mov rdx, 16                 ; [64,80) does not overlap length at [80,84)
     lea rcx, [r14 + 80]
     xor r8d, r8d                ; timeout_ms = 0
     int 0x80
