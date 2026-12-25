@@ -2400,7 +2400,10 @@ static int ap_startup_qemu_selftest(void)
         uint64_t target_mask =
             ((1ULL << count) - 1ULL) &
             ~(1ULL << boot_cpu_runtime.topology.bsp_index);
-        uint64_t before[PROS_CPU_TOPOLOGY_MAX_CPUS] = {0};
+        uint64_t before_invalidations[PROS_CPU_TOPOLOGY_MAX_CPUS] = {0};
+        uint64_t before_entries[PROS_CPU_TOPOLOGY_MAX_CPUS] = {0};
+        uint64_t before_eois[PROS_CPU_TOPOLOGY_MAX_CPUS] = {0};
+        uint64_t before_generation[PROS_CPU_TOPOLOGY_MAX_CPUS] = {0};
         for (uint32_t target = 0u; target < count; ++target) {
             if (target == boot_cpu_runtime.topology.bsp_index)
                 continue;
@@ -2412,8 +2415,14 @@ static int ap_startup_qemu_selftest(void)
                     PROS_CPU_STARTING ||
                 cpu->current_thread != 0u || cpu->current_process != 0u)
                 return PROS_AP_STARTUP_ESTATE;
-            before[target] = __atomic_load_n(
+            before_invalidations[target] = __atomic_load_n(
                 &cpu->tlb_ipi_invalidation_count, __ATOMIC_ACQUIRE);
+            before_entries[target] = __atomic_load_n(
+                &cpu->smp_ipi_entry_count, __ATOMIC_ACQUIRE);
+            before_eois[target] = __atomic_load_n(
+                &cpu->smp_ipi_eoi_count, __ATOMIC_ACQUIRE);
+            before_generation[target] = __atomic_load_n(
+                &cpu->tlb_ipi_request_generation, __ATOMIC_ACQUIRE);
         }
         rc = kernel_tlb_shootdown_test_mask(
             target_mask, PROSENJIT_USER_CODE_VA);
@@ -2432,14 +2441,24 @@ static int ap_startup_qemu_selftest(void)
                 &cpu->tlb_ipi_request_generation, __ATOMIC_ACQUIRE);
             uint64_t acknowledged = __atomic_load_n(
                 &cpu->tlb_ipi_ack_generation, __ATOMIC_ACQUIRE);
-            if (request == 0u || acknowledged != request ||
+            uint32_t eoi_budget = 50000000u;
+            while (eoi_budget-- != 0u &&
+                   __atomic_load_n(&cpu->smp_ipi_eoi_count,
+                                   __ATOMIC_ACQUIRE) != before_eois[target] + 1u)
+                __asm__ volatile ("pause" ::: "memory");
+            if (request == before_generation[target] ||
+                acknowledged != request ||
                 __atomic_load_n(&cpu->tlb_ipi_busy, __ATOMIC_ACQUIRE) != 0u ||
                 __atomic_load_n(&cpu->tlb_ipi_invalidation_count,
-                                __ATOMIC_ACQUIRE) != before[target] + 1u ||
+                                __ATOMIC_ACQUIRE) != before_invalidations[target] + 1u ||
+                __atomic_load_n(&cpu->smp_ipi_entry_count,
+                                __ATOMIC_ACQUIRE) != before_entries[target] + 1u ||
+                __atomic_load_n(&cpu->smp_ipi_eoi_count,
+                                __ATOMIC_ACQUIRE) != before_eois[target] + 1u ||
                 __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u ||
                 cpu->current_thread != 0u || cpu->current_process != 0u)
                 return PROS_AP_STARTUP_EFORMAT;
-            serial_write("ProsenjitOS: AP-QEMU remote TLB generation/ack verified logical ID=");
+            serial_write("ProsenjitOS: AP-QEMU remote TLB generation/ack and exactly-once EOI verified logical ID=");
             serial_hex64(target);
             serial_write("\n");
         }
