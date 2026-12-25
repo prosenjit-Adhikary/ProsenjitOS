@@ -947,8 +947,13 @@ int main(void)
               PROS_DML_OK, 30);
         CHECK(pros_dml_session_group_active_count(&group, &active) ==
               PROS_DML_OK && active == 0u, 30);
-        CHECK(mock.poll_count == 3u && mock.start_count == 2u &&
-              mock.stop_count == 2u, 30);
+        /*
+         * The "session" manifest has two dependencies. A healthy poll checks
+         * all three active entries; each simulated crash stops at the first
+         * failed entry. Start/stop therefore cover all three entries twice.
+         */
+        CHECK(mock.poll_count == 5u && mock.start_count == 6u &&
+              mock.stop_count == 6u, 30);
     }
 
     CHECK(run_runtime_concurrency_regression() == 0, 28);
