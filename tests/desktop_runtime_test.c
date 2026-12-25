@@ -1459,8 +1459,9 @@ int main(void)
         CHECK(pros_dml_service_active_count(&service, &active) ==
                   PROS_DML_OK && active == 0u &&
               service.sessions.power_state ==
-                  PROS_DML_GROUP_POWER_ACTIVE, 36);
-        CHECK(pros_dml_service_resume(&service) == PROS_DML_OK, 36);
+                  PROS_DML_GROUP_POWER_ACTIVE &&
+              mock.stop_count != 0u, 36);
+        /* Loop exit reaped the child; a later session starts from ACTIVE. */
         CHECK(pros_dml_service_start(&service, "session",
                                      &session_handle) == PROS_DML_OK &&
               session_handle != 0u, 36);
