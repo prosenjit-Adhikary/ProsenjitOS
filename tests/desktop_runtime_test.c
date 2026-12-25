@@ -1286,6 +1286,46 @@ int main(void)
     }
 
     /*
+     * A failed explicit STOP from cooperative SUSPENDED must revoke the
+     * suspended group claim. The failed slot stays owned and retryable; only
+     * after it is reaped may the group return to a stable power state.
+     */
+    {
+        struct pros_dml_session_group group = {0};
+        struct mock_backend mock = {0};
+        struct pros_dml_runtime_ops cooperative_ops = {
+            mock_start, mock_stop, mock_poll, mock_suspend, mock_resume
+        };
+        uint64_t handle = 0u;
+        uint32_t active = 0u;
+        enum pros_dml_group_session_state state;
+
+        CHECK(pros_dml_session_group_init(&group, &manager,
+                                          &cooperative_ops, &mock) ==
+                  PROS_DML_OK, 35);
+        CHECK(pros_dml_session_group_start(&group, "session", &handle) ==
+                  PROS_DML_OK && handle != 0u, 35);
+        CHECK(pros_dml_session_group_prepare_suspend(&group) == PROS_DML_OK &&
+              group.power_state == PROS_DML_GROUP_POWER_SUSPENDED &&
+              group.active_count == 1u, 35);
+        mock.fail_stop_once = 1;
+        mock.fail_stop_id = "base";
+        CHECK(pros_dml_session_group_stop(&group, handle) == -77 &&
+              group.power_state == PROS_DML_GROUP_POWER_RESUMING, 35);
+        CHECK(pros_dml_session_group_get_state(&group, handle, &state) ==
+                  PROS_DML_OK &&
+              state == PROS_DML_GROUP_SESSION_FAILED, 35);
+        CHECK(pros_dml_session_group_active_count(&group, &active) ==
+                  PROS_DML_OK && active == 1u, 35);
+        CHECK(pros_dml_session_group_stop(&group, handle) == PROS_DML_OK &&
+              group.active_count == 0u, 35);
+        CHECK(pros_dml_session_group_prepare_suspend(&group) == PROS_DML_OK &&
+              group.power_state == PROS_DML_GROUP_POWER_SUSPENDED, 35);
+        CHECK(pros_dml_session_group_resume(&group) == PROS_DML_OK &&
+              group.power_state == PROS_DML_GROUP_POWER_ACTIVE, 35);
+    }
+
+    /*
      * The service owns an immutable catalog snapshot and is the control-plane
      * entry point for start/stop, periodic supervision, and power transitions.
      */
