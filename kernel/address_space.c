@@ -499,6 +499,57 @@ out:
     return rc;
 }
 
+/*
+ * Validate the exact registered token, not merely caller-visible token
+ * fields. Teardown uses this read-only preflight before cancelling a batch of
+ * thread-owned IPC reservations, so a stale/copied pin cannot cause a
+ * partially completed process termination.
+ */
+int address_space_usercopy_pin_valid(
+    const struct pros_address_space *space,
+    const struct pros_usercopy_pin *pin)
+{
+    if (!space || !pin)
+        return -1;
+
+    uint64_t irq_flags = address_space_lock_irqsave();
+    int rc = -1;
+    struct pros_usercopy_pin *const *pin_link = &address_space_active_pins;
+    while (*pin_link && *pin_link != pin)
+        pin_link = (struct pros_usercopy_pin *const *)&(*pin_link)->next;
+    if (*pin_link != pin || pin->owner != space ||
+        pin->active != 1u || pin->reserved != 0u || pin->size == 0u ||
+        !space->root)
+        goto out;
+
+    uint64_t end = pin->virtual_address + pin->size - 1u;
+    if (end < pin->virtual_address ||
+        address_space_validate_user_range_impl(
+            space, pin->virtual_address, pin->size, 1) != 0)
+        goto out;
+
+    struct pros_address_space *mutable_space =
+        (struct pros_address_space *)(uintptr_t)space;
+    uint64_t page = pin->virtual_address & PAGE_MASK;
+    for (;;) {
+        struct pros_owned_page *owned =
+            address_space_find_owned_page(mutable_space, page);
+        uint64_t physical = 0u;
+        if (!owned || owned->pin_count == 0u ||
+            address_space_translate_user_impl(space, page, &physical, 0) != 0 ||
+            (physical & PAGE_MASK) != owned->physical_address)
+            goto out;
+        if (page >= (end & PAGE_MASK))
+            break;
+        page += 0x1000u;
+    }
+    rc = 0;
+
+out:
+    address_space_unlock_irqrestore(irq_flags);
+    return rc;
+}
+
 int address_space_usercopy_unpin(const struct pros_address_space *space,
                                  struct pros_usercopy_pin *pin)
 {
