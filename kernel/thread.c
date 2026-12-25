@@ -40,7 +40,8 @@ static void thread_wait_registration_reset(struct pros_thread *thread)
 static int thread_usercopy_pin_empty(
     const struct pros_usercopy_pin *pin)
 {
-    return pin && pin->virtual_address == 0u && pin->size == 0u &&
+    return pin && pin->owner == 0 && pin->next == 0 &&
+           pin->virtual_address == 0u && pin->size == 0u &&
            pin->active == 0u && pin->reserved == 0u;
 }
 
@@ -2188,7 +2189,11 @@ int thread_kernel_selftest(void) {
         receive_termination_thread.ipc_receive_channel ||
         receive_termination_thread.ipc_receive_token != 0u ||
         receive_termination_thread.ipc_receive_buffer_pin.active != 0u ||
-        receive_termination_thread.ipc_receive_length_pin.active != 0u)
+        receive_termination_thread.ipc_receive_buffer_pin.owner != 0 ||
+        receive_termination_thread.ipc_receive_buffer_pin.next != 0 ||
+        receive_termination_thread.ipc_receive_length_pin.active != 0u ||
+        receive_termination_thread.ipc_receive_length_pin.owner != 0 ||
+        receive_termination_thread.ipc_receive_length_pin.next != 0)
         return -108;
     if (receive_termination_channel.receive_reserved != 0u ||
         receive_termination_channel.object.refcount != 1u ||
