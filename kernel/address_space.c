@@ -2,6 +2,7 @@
 #include "memory.h"
 #include "paging.h"
 #include "heap.h"
+#include "spinlock.h"
 
 struct pros_owned_page {
     uint64_t virtual_address;
@@ -14,16 +15,25 @@ struct pros_owned_page {
 /* UP/IRQ-excluded registry of live, address-stable one-shot pin tokens. */
 static struct pros_usercopy_pin *address_space_active_pins;
 
-static uint64_t address_space_irq_save(void)
+/*
+ * Serialize owned page mappings and one-shot usercopy pin metadata across
+ * CPUs. This coarse lock is intentionally separate from paging_lock; current
+ * address-space code never takes paging_lock while holding its lock.
+ *
+ * It does not provide address-space CPU residency tracking or remote TLB
+ * shootdown, so it is not by itself permission to schedule a process on APs.
+ */
+static struct pros_spinlock address_space_metadata_lock =
+    PROS_SPINLOCK_INITIALIZER;
+
+static uint64_t address_space_lock_irqsave(void)
 {
-    uint64_t flags;
-    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
-    return flags;
+    return pros_spin_lock_irqsave(&address_space_metadata_lock);
 }
 
-static void address_space_irq_restore(uint64_t flags)
+static void address_space_unlock_irqrestore(uint64_t flags)
 {
-    __asm__ volatile ("pushq %0; popfq" :: "r"(flags) : "memory", "cc");
+    pros_spin_unlock_irqrestore(&address_space_metadata_lock, flags);
 }
 
 static struct pros_owned_page *address_space_find_owned_page(
@@ -254,10 +264,10 @@ int address_space_map_user_page(struct pros_address_space *space,
                                 uint64_t physical_address,
                                 uint64_t flags)
 {
-    uint64_t irq_flags = address_space_irq_save();
+    uint64_t irq_flags = address_space_lock_irqsave();
     int rc = address_space_map_user_page_impl(
         space, virtual_address, physical_address, flags);
-    address_space_irq_restore(irq_flags);
+    address_space_unlock_irqrestore(irq_flags);
     return rc;
 }
 
@@ -284,7 +294,8 @@ static int address_space_map_user_page_owned_impl(struct pros_address_space *spa
     struct pros_owned_page *owned = (struct pros_owned_page *)kmalloc(sizeof(*owned));
     if (!owned)
         return PROS_ADDRESS_SPACE_MAP_ENOMEM;
-    if (address_space_map_user_page(space, virtual_address, physical_address, flags) != 0) {
+    if (address_space_map_user_page_impl(
+            space, virtual_address, physical_address, flags) != 0) {
         kfree(owned);
         return PROS_ADDRESS_SPACE_MAP_EPT;
     }
@@ -302,10 +313,10 @@ int address_space_map_user_page_owned(struct pros_address_space *space,
                                       uint64_t physical_address,
                                       uint64_t flags)
 {
-    uint64_t irq_flags = address_space_irq_save();
+    uint64_t irq_flags = address_space_lock_irqsave();
     int rc = address_space_map_user_page_owned_impl(
         space, virtual_address, physical_address, flags);
-    address_space_irq_restore(irq_flags);
+    address_space_unlock_irqrestore(irq_flags);
     return rc;
 }
 
@@ -400,10 +411,10 @@ int address_space_unmap_user_page(struct pros_address_space *space,
                                   uint64_t virtual_address,
                                   uint64_t *physical_address_out)
 {
-    uint64_t irq_flags = address_space_irq_save();
+    uint64_t irq_flags = address_space_lock_irqsave();
     int rc = address_space_unmap_user_page_impl(
         space, virtual_address, physical_address_out);
-    address_space_irq_restore(irq_flags);
+    address_space_unlock_irqrestore(irq_flags);
     return rc;
 }
 
@@ -420,7 +431,7 @@ int address_space_usercopy_pin(const struct pros_address_space *space,
      * Read and publish the caller-owned token only with local preemption
      * disabled, so timer-driven re-entry cannot observe a half-updated node.
      */
-    uint64_t irq_flags = address_space_irq_save();
+    uint64_t irq_flags = address_space_lock_irqsave();
     int rc = -1;
     if (pin_out->owner != 0 || pin_out->next != 0 ||
         pin_out->active != 0u || pin_out->reserved != 0u ||
@@ -472,7 +483,7 @@ int address_space_usercopy_pin(const struct pros_address_space *space,
     rc = 0;
 
 out:
-    address_space_irq_restore(irq_flags);
+    address_space_unlock_irqrestore(irq_flags);
     return rc;
 }
 
@@ -482,7 +493,7 @@ int address_space_usercopy_unpin(const struct pros_address_space *space,
     if (!space || !pin)
         return -1;
 
-    uint64_t irq_flags = address_space_irq_save();
+    uint64_t irq_flags = address_space_lock_irqsave();
     int rc = -1;
     struct pros_usercopy_pin **pin_link = &address_space_active_pins;
     while (*pin_link && *pin_link != pin)
@@ -533,21 +544,32 @@ int address_space_usercopy_unpin(const struct pros_address_space *space,
     rc = 0;
 
 out:
-    address_space_irq_restore(irq_flags);
+    address_space_unlock_irqrestore(irq_flags);
     return rc;
 }
 
-int address_space_can_destroy(const struct pros_address_space *space) {
-    if (!space || !space->root) return 0;
+static int address_space_can_destroy_impl(
+    const struct pros_address_space *space)
+{
+    if (!space || !space->root)
+        return 0;
 
-    uint64_t irq_flags = address_space_irq_save();
     int no_pins = !address_space_has_pins(space);
     uint64_t current_cr3;
     __asm__ volatile ("mov %%cr3, %0" : "=r"(current_cr3) : : "memory");
     int inactive = (current_cr3 & PAGE_MASK) !=
                    ((uint64_t)(uintptr_t)space->root & PAGE_MASK);
-    address_space_irq_restore(irq_flags);
     return no_pins && inactive;
+}
+
+int address_space_can_destroy(const struct pros_address_space *space)
+{
+    if (!space)
+        return 0;
+    uint64_t lock_flags = address_space_lock_irqsave();
+    int result = address_space_can_destroy_impl(space);
+    address_space_unlock_irqrestore(lock_flags);
+    return result;
 }
 
 static int address_space_destroy_impl(struct pros_address_space *space) {
@@ -558,7 +580,7 @@ static int address_space_destroy_impl(struct pros_address_space *space) {
      * switch to another address space before destroying the active one.
      */
     if (address_space_has_pins(space)) return -4;
-    if (!address_space_can_destroy(space)) return -2;
+    if (!address_space_can_destroy_impl(space)) return -2;
 
     /*
      * PML4[0] and PML4[256..511] reference shared kernel mappings and are
@@ -593,9 +615,9 @@ static int address_space_destroy_impl(struct pros_address_space *space) {
 
 int address_space_destroy(struct pros_address_space *space)
 {
-    uint64_t irq_flags = address_space_irq_save();
+    uint64_t irq_flags = address_space_lock_irqsave();
     int rc = address_space_destroy_impl(space);
-    address_space_irq_restore(irq_flags);
+    address_space_unlock_irqrestore(irq_flags);
     return rc;
 }
 
