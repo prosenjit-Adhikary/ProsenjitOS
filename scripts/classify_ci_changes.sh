@@ -228,6 +228,17 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # The timer SMP concurrency fixture is compiled into the kernel and
+  # exercises AP/interrupt runtime behavior through the ISO QEMU boot path.
+  case "$path" in
+    tests/timer_smp_test.c)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      timer_tests=true
+      ;;
+  esac
+
   # Host-side tests are selected only for the code and fixtures they compile
   # or inspect. The timer/stack scripts also inspect scheduler, IPC, syscall,
   # interrupt-frame and boot-entry source contracts.
