@@ -597,8 +597,8 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
             uint32_t received = 0;
             uint64_t receive_token = 0u;
 ipc_receive_retry: ;
-            int rc = ipc_channel_receive_reserve(
-                (struct pros_ipc_channel *)object, message,
+            int rc = ipc_channel_receive_reserve_for_thread(
+                (struct pros_ipc_channel *)object, current, message,
                 (uint32_t)capacity, &received, &receive_token);
             if (rc == PROSENJIT_IPC_EEMPTY) {
                 /*
@@ -666,27 +666,36 @@ ipc_receive_retry: ;
                                       : PROSENJIT_SYSCALL_EBADF);
                 return;
             }
-            if ((received != 0u &&
+            /*
+             * The acquired channel reference now belongs to the thread-owned
+             * reservation. Pin both output ranges before either copyout; process
+             * teardown can cancel this transaction and release the pins.
+             */
+            int pin_rc = 0;
+            if (received != 0u)
+                pin_rc = address_space_usercopy_pin(
+                    &process->address_space, buffer, received, 1,
+                    &current->ipc_receive_buffer_pin);
+            if (pin_rc == 0)
+                pin_rc = address_space_usercopy_pin(
+                    &process->address_space, length_out, sizeof(received), 1,
+                    &current->ipc_receive_length_pin);
+            if (pin_rc != 0 ||
+                (received != 0u &&
                  copy_to_user(&process->address_space, buffer,
                               message, received) != 0) ||
                 copy_to_user(&process->address_space, length_out,
                              &received, sizeof(received)) != 0) {
-                (void)ipc_channel_receive_cancel(
-                    (struct pros_ipc_channel *)object, receive_token);
-                (void)object_release(object);
+                (void)ipc_channel_receive_cancel_for_thread(current);
                 registers[0] = PROSENJIT_SYSCALL_EFAULT;
                 return;
             }
-            if (ipc_channel_receive_commit(
-                    (struct pros_ipc_channel *)object, receive_token) !=
+            if (ipc_channel_receive_commit_for_thread(current) !=
                 PROSENJIT_IPC_OK) {
-                (void)ipc_channel_receive_cancel(
-                    (struct pros_ipc_channel *)object, receive_token);
-                (void)object_release(object);
+                (void)ipc_channel_receive_cancel_for_thread(current);
                 registers[0] = PROSENJIT_SYSCALL_EBUSY;
                 return;
             }
-            (void)object_release(object);
             if (current) current->wait_deadline_tick = 0u;
             registers[0] = received;
             return;
@@ -858,8 +867,8 @@ ipc_receive_retry: ;
             uint8_t message[PROSENJIT_IPC_MESSAGE_MAX];
             uint32_t received = 0u;
             uint64_t receive_token = 0u;
-            int receive_rc = ipc_channel_receive_reserve(
-                (struct pros_ipc_channel *)object, message,
+            int receive_rc = ipc_channel_receive_reserve_for_thread(
+                (struct pros_ipc_channel *)object, current, message,
                 (uint32_t)capacity, &received, &receive_token);
             if (receive_rc == PROSENJIT_IPC_EEMPTY) {
                 (void)object_release(object);
@@ -875,27 +884,31 @@ ipc_receive_retry: ;
                            : PROSENJIT_SYSCALL_EBADF);
                 return;
             }
-            if ((received != 0u &&
+            int pin_rc = 0;
+            if (received != 0u)
+                pin_rc = address_space_usercopy_pin(
+                    &process->address_space, buffer, received, 1,
+                    &current->ipc_receive_buffer_pin);
+            if (pin_rc == 0)
+                pin_rc = address_space_usercopy_pin(
+                    &process->address_space, length_out, sizeof(received), 1,
+                    &current->ipc_receive_length_pin);
+            if (pin_rc != 0 ||
+                (received != 0u &&
                  copy_to_user(&process->address_space, buffer,
                               message, received) != 0) ||
                 copy_to_user(&process->address_space, length_out,
                              &received, sizeof(received)) != 0) {
-                (void)ipc_channel_receive_cancel(
-                    (struct pros_ipc_channel *)object, receive_token);
-                (void)object_release(object);
+                (void)ipc_channel_receive_cancel_for_thread(current);
                 registers[0] = PROSENJIT_SYSCALL_EFAULT;
                 return;
             }
-            if (ipc_channel_receive_commit(
-                    (struct pros_ipc_channel *)object, receive_token) !=
+            if (ipc_channel_receive_commit_for_thread(current) !=
                 PROSENJIT_IPC_OK) {
-                (void)ipc_channel_receive_cancel(
-                    (struct pros_ipc_channel *)object, receive_token);
-                (void)object_release(object);
+                (void)ipc_channel_receive_cancel_for_thread(current);
                 registers[0] = PROSENJIT_SYSCALL_EBUSY;
                 return;
             }
-            (void)object_release(object);
             registers[0] = received;
             return;
         }
