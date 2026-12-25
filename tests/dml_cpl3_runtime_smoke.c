@@ -246,7 +246,7 @@ static int smoke_verify_executable(
            same_text(absolute_path, "/system/desktops/smoke/bin/app") &&
            same_text(manifest->id, "smoke") &&
            (manifest->required_features &
-            PROS_DML_FEATURE_SESSION_CONTROL_V1) != 0u;
+            PROS_DML_FEATURE_SESSION_CONTROL_V2) != 0u;
 }
 
 int dml_cpl3_smoke_main(uint64_t control_receive_handle,
@@ -369,7 +369,7 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
         /* The native backend requires session-control capability before
          * it reaches the verifier. Set it here so this case tests the
          * rejecting verifier (not the earlier feature gate). */
-        manifest.required_features = PROS_DML_FEATURE_SESSION_CONTROL_V1;
+        manifest.required_features = PROS_DML_FEATURE_SESSION_CONTROL_V2;
         /* A rejecting package preflight must fail before any kernel syscall. */
         smoke_native_syscall_count = 0u;
         smoke_deny_calls = 0u;
@@ -396,7 +396,7 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
             rejected_handle != 0u || smoke_native_syscall_count != 0u ||
             pros_dml_native_backend_active_count(&native_backend) != 0u)
             return 9;
-        manifest.required_features = PROS_DML_FEATURE_SESSION_CONTROL_V1;
+        manifest.required_features = PROS_DML_FEATURE_SESSION_CONTROL_V2;
 
         uint64_t first_session = 0u;
         uint64_t second_session = 0u;
@@ -459,7 +459,7 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
         };
 
         if (pros_dml_init(&native_manager,
-                           PROS_DML_FEATURE_SESSION_CONTROL_V1) != PROS_DML_OK ||
+                           PROS_DML_FEATURE_SESSION_CONTROL_V2) != PROS_DML_OK ||
             pros_dml_register(&native_manager, &manifest) != PROS_DML_OK ||
             pros_dml_session_group_init(&native_group, &native_manager,
                                         &native_ops, &native_backend) !=
