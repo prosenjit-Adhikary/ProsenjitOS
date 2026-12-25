@@ -40,6 +40,11 @@ struct pros_dml_runtime_ops {
     /* Nonblocking: OK if alive, ECHILD_EXITED if already reaped/exited. */
     int (*poll)(const struct pros_dml_manifest *manifest,
                 uint64_t process_handle, void *context);
+    /* Optional cooperative child lifecycle controls; both callbacks required. */
+    int (*suspend)(const struct pros_dml_manifest *manifest,
+                   uint64_t process_handle, void *context);
+    int (*resume)(const struct pros_dml_manifest *manifest,
+                  uint64_t process_handle, void *context);
 };
 
 /*
@@ -93,6 +98,9 @@ int pros_dml_runtime_init(struct pros_dml_runtime *runtime,
 int pros_dml_runtime_start(struct pros_dml_runtime *runtime,
                            const char *desktop_id);
 int pros_dml_runtime_stop(struct pros_dml_runtime *runtime);
+/* Cooperative session control; dependency children suspend reverse/resume forward. */
+int pros_dml_runtime_suspend(struct pros_dml_runtime *runtime);
+int pros_dml_runtime_resume(struct pros_dml_runtime *runtime);
 int pros_dml_runtime_poll(struct pros_dml_runtime *runtime);
 int pros_dml_runtime_active(const struct pros_dml_runtime *runtime,
                             const char **desktop_id);
