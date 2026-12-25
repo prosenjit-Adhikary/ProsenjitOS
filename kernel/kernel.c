@@ -3352,39 +3352,12 @@ cleanup:
             "FADT PM timer calibrated LAPIC scheduler clock failed; legacy timer fallback selected");
 }
 
-/*
- * Resolve GS_BASE to the immutable CPU-local registry without taking locks.
- * isr_common has already completed its paranoid SWAPGS decision before this
- * callback. The bounded pointer comparison is safe in NMI context and lets
- * the four-vCPU boot regression prove which AP actually received an IPI.
- */
-static struct pros_cpu_local *kernel_nmi_current_cpu(void)
-{
-    uint32_t low, high;
-    uint64_t gs_base;
-    uint32_t count = boot_cpu_local_registry.count;
-
-    if (count == 0u || count > PROS_CPU_TOPOLOGY_MAX_CPUS)
-        return 0;
-    __asm__ volatile ("rdmsr"
-                      : "=a"(low), "=d"(high)
-                      : "c"(0xC0000101u)
-                      : "memory");
-    gs_base = ((uint64_t)high << 32) | low;
-    for (uint32_t i = 0u; i < count; ++i) {
-        struct pros_cpu_local *cpu = &boot_cpu_local_registry.cpus[i];
-        if (cpu->self == gs_base)
-            return cpu;
-    }
-    return 0;
-}
-
 /* Single NMI callback: no logging, locks, allocation, blocking or EOI. */
 void nmi_dispatch(void)
 {
     struct pros_cpu_local *cpu;
     __atomic_fetch_add(&health_nmi_count, 1u, __ATOMIC_RELAXED);
-    cpu = kernel_nmi_current_cpu();
+    cpu = pros_segment_state_current_cpu();
     if (cpu)
         __atomic_fetch_add(&cpu->nmi_entry_count, 1u, __ATOMIC_RELAXED);
 #if defined(PROS_AP_STARTUP_QEMU_TEST)
