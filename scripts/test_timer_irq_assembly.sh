@@ -648,7 +648,10 @@ for invariant in \
     'spin_budget' \
     'pros_apic_lapic_timer_stop' \
     'apic_wait_vector_quiescent' \
-    'kernel_apic_vector_release' \
+    'PROS_APIC_VECTOR_LAPIC_TIMER' \
+    'boot_apic_handlers[vector] != timer_dispatch' \
+    'boot_pic_extint_lapic_eoi_count - pit_reference_start' \
+    'apic_lapic_timer_eoi_count - periodic_eoi_before' \
     'apic_fallback_to_legacy_pic_pit' \
     'apic_eoi_dispatch_count - eoi_count_before' \
     'diagnostic periodic interrupt/EOI test passed'; do
@@ -658,6 +661,24 @@ for invariant in \
     }
 done
 
+
+# The LAPIC timer is a fixed scheduler-owned vector. The diagnostic must use
+# its installed dispatch/EOI path and must never allocate/release a dynamic
+# external vector or replace the permanent handler.
+for forbidden in \
+    'kernel_apic_vector_allocate' \
+    'kernel_apic_vector_register_handler' \
+    'kernel_apic_vector_release' \
+    'apic_lapic_timer_probe_handler'; do
+    if grep -Fq "$forbidden" <<<"$APIC_TIMER_TEST"; then
+        echo "fixed LAPIC timer diagnostic must not use temporary vector ownership: $forbidden" >&2
+        exit 1
+    fi
+done
+grep -Fq 'periodic_deliveries >= required_interrupts' <<<"$APIC_TIMER_TEST" || {
+    echo "fixed LAPIC timer diagnostic does not verify periodic EOI deliveries" >&2
+    exit 1
+}
 
 # LINT0 may carry the legacy PIC as ExtINT only when firmware did not reserve
 # that pin for an NMI on the bootstrap processor.
