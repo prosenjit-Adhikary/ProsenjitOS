@@ -2481,12 +2481,18 @@ void idt_init(void) {
     idt_set_gate(32, isr32, 0);
     for (uint32_t vector = PROS_APIC_VECTOR_FIRST_EXTERNAL;
          vector <= PROS_APIC_VECTOR_LAST_EXTERNAL; ++vector) {
-        if (vector == PROS_APIC_VECTOR_SYSCALL)
-            continue;
         idt_set_gate(vector, apic_vector_stub_table[
                      vector - PROS_APIC_VECTOR_FIRST_EXTERNAL], 0);
     }
-    idt_set_gate(PROS_APIC_VECTOR_ERROR, isr254, 0);
+    /*
+     * The fixed system IPI is outside the device range but uses the same
+     * APIC interrupt-frame ABI and receiving-CPU EOI dispatcher. ERROR 0x4F
+     * is installed by the canonical loop above, so its stub passes 0x4F (not
+     * the retired legacy 0xFE value) to apic_interrupt_dispatch().
+     */
+    idt_set_gate(PROS_APIC_VECTOR_SMP_IPI, apic_vector_stub_table[
+                 PROS_APIC_VECTOR_SMP_IPI -
+                 PROS_APIC_VECTOR_FIRST_EXTERNAL], 0);
     idt_set_gate(PROS_APIC_VECTOR_SPURIOUS, isr255, 0);
     pros_apic_vector_registry_init(&boot_apic_vectors);
     /* The fixed scheduler timer vector is not dynamically allocated. Register
