@@ -52,6 +52,8 @@ struct pros_cpu_local {
      * addresses explicitly and never shares recovery state across CPUs. */
     volatile uint64_t usercopy_fault_active;
     volatile uint64_t usercopy_fault_rip;
+    /* Lock-free diagnostic count for NMI entries observed on this CPU. */
+    volatile uint64_t nmi_entry_count;
 } __attribute__((aligned(64)));
 
 struct pros_cpu_local_registry {
