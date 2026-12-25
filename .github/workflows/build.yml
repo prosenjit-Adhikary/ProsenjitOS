@@ -133,8 +133,16 @@ jobs:
           if [[ "$ISO_BOOT" == "true" ]]; then
             packages+=(exfatprogs)
           fi
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends "${packages[@]}"
+          echo "Updating apt indexes with bounded network retries"
+          sudo timeout 240s apt-get update \
+            -o Acquire::Retries=1 \
+            -o Acquire::http::Timeout=20 \
+            -o Acquire::https::Timeout=20
+          echo "Installing selected build/test dependencies with a bounded timeout"
+          sudo timeout 240s apt-get install -y --no-install-recommends \
+            -o Acquire::Retries=1 \
+            -o Acquire::http::Timeout=20 \
+            -o Acquire::https::Timeout=20 "${packages[@]}"
 
       - name: Verify only the selected build and test dependencies
         if: steps.changes.outputs.kernel_build == 'true' || steps.changes.outputs.desktop_tests == 'true' || steps.changes.outputs.security_service_tests == 'true' || steps.changes.outputs.timer_tests == 'true' || steps.changes.outputs.iso_build == 'true' || steps.changes.outputs.native_build == 'true'
