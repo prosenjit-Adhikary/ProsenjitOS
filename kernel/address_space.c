@@ -514,9 +514,9 @@ int address_space_usercopy_pin_valid(
 
     uint64_t irq_flags = address_space_lock_irqsave();
     int rc = -1;
-    struct pros_usercopy_pin *const *pin_link = &address_space_active_pins;
+    struct pros_usercopy_pin **pin_link = &address_space_active_pins;
     while (*pin_link && *pin_link != pin)
-        pin_link = (struct pros_usercopy_pin *const *)&(*pin_link)->next;
+        pin_link = &(*pin_link)->next;
     if (*pin_link != pin || pin->owner != space ||
         pin->active != 1u || pin->reserved != 0u || pin->size == 0u ||
         !space->root)
