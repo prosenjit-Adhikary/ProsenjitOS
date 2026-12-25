@@ -77,6 +77,7 @@ static void ipc_owned_channel_finalizer(struct pros_object *object,
     slot->channel.receive_reservation_generation = 0u;
     slot->channel.receive_reservation_token = 0u;
     slot->channel.receive_reserved = 0u;
+    slot->channel.receive_reservation_owner = 0;
     slot->channel.lock = 0u;
     for (uint32_t i = 0u; i < PROSENJIT_IPC_CAPACITY; ++i) {
         slot->channel.messages[i].length = 0u;
@@ -162,6 +163,18 @@ static void ipc_channel_finalizer_probe(struct pros_object *object,
  * between CPUs; restoring only IF preserves callers that entered with IRQs
  * already disabled.
  */
+static uint64_t ipc_irq_save(void)
+{
+    uint64_t flags;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
+    return flags;
+}
+
+static void ipc_irq_restore(uint64_t flags)
+{
+    __asm__ volatile ("pushq %0; popfq" :: "r"(flags) : "memory", "cc");
+}
+
 static uint64_t ipc_lock(struct pros_ipc_channel *channel) {
     uint64_t irq_flags;
     __asm__ volatile ("pushfq; popq %0; cli"
@@ -190,10 +203,16 @@ static int ipc_channel_state_valid(const struct pros_ipc_channel *channel,
         channel->waiter_count > PROSENJIT_IPC_CAPACITY ||
         channel->receive_reserved > 1u ||
         (channel->receive_reserved == 0u &&
-         channel->receive_reservation_token != 0u) ||
+         (channel->receive_reservation_token != 0u ||
+          channel->receive_reservation_owner != 0)) ||
         (channel->receive_reserved != 0u &&
          (channel->receive_reservation_token == 0u ||
-          channel->count == 0u)))
+          channel->count == 0u)) ||
+        (channel->receive_reservation_owner != 0 &&
+         (channel->receive_reserved == 0u ||
+          channel->receive_reservation_owner->ipc_receive_channel != channel ||
+          channel->receive_reservation_owner->ipc_receive_token !=
+              channel->receive_reservation_token))
         return 0;
 
     for (uint32_t i = 0u; i < PROSENJIT_IPC_CAPACITY; ++i) {
@@ -234,6 +253,7 @@ int ipc_channel_init(struct pros_ipc_channel *channel) {
     channel->receive_reservation_generation = 0u;
     channel->receive_reservation_token = 0u;
     channel->receive_reserved = 0u;
+    channel->receive_reservation_owner = 0;
     channel->lock = 0;
     return PROSENJIT_IPC_OK;
 }
@@ -470,6 +490,7 @@ int ipc_channel_receive_reserve(struct pros_ipc_channel *channel,
     channel->receive_reservation_token =
         ++channel->receive_reservation_generation;
     channel->receive_reserved = 1u;
+    channel->receive_reservation_owner = 0;
     *token_out = channel->receive_reservation_token;
     ipc_unlock(channel, irq_flags);
     return PROSENJIT_IPC_OK;
@@ -482,6 +503,7 @@ int ipc_channel_receive_commit(struct pros_ipc_channel *channel,
         return PROSENJIT_IPC_EINVAL;
     uint64_t irq_flags = ipc_lock(channel);
     if (!ipc_channel_valid(channel) || channel->receive_reserved == 0u ||
+        channel->receive_reservation_owner != 0 ||
         channel->receive_reservation_token != token || channel->count == 0u) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
@@ -491,6 +513,7 @@ int ipc_channel_receive_commit(struct pros_ipc_channel *channel,
     --channel->count;
     channel->receive_reserved = 0u;
     channel->receive_reservation_token = 0u;
+    channel->receive_reservation_owner = 0;
     /* A send may have woken a receiver while another receiver held the
      * reservation. Re-drive one waiter now that the queue head is available. */
     struct pros_object_finalize_event finalize = {0, 0, 0};
@@ -507,12 +530,14 @@ int ipc_channel_receive_cancel(struct pros_ipc_channel *channel,
         return PROSENJIT_IPC_EINVAL;
     uint64_t irq_flags = ipc_lock(channel);
     if (!ipc_channel_valid(channel) || channel->receive_reserved == 0u ||
+        channel->receive_reservation_owner != 0 ||
         channel->receive_reservation_token != token) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
     }
     channel->receive_reserved = 0u;
     channel->receive_reservation_token = 0u;
+    channel->receive_reservation_owner = 0;
     /* Copy-out failure leaves the message queued; wake a waiter that may
      * have already consumed an earlier wake while the reservation was held. */
     struct pros_object_finalize_event finalize = {0, 0, 0};
@@ -520,6 +545,162 @@ int ipc_channel_receive_cancel(struct pros_ipc_channel *channel,
     ipc_unlock(channel, irq_flags);
     object_finalize_dispatch(&finalize);
     return PROSENJIT_IPC_OK;
+}
+
+int ipc_channel_receive_reserve_for_thread(
+    struct pros_ipc_channel *channel, struct pros_thread *thread,
+    void *data, uint32_t capacity, uint32_t *length_out,
+    uint64_t *token_out)
+{
+    if (token_out)
+        *token_out = 0u;
+    if (!channel || !thread || !length_out || !token_out ||
+        thread->ipc_receive_channel || thread->ipc_receive_token != 0u ||
+        thread->ipc_receive_buffer_pin.active != 0u ||
+        thread->ipc_receive_buffer_pin.reserved != 0u ||
+        thread->ipc_receive_buffer_pin.virtual_address != 0u ||
+        thread->ipc_receive_buffer_pin.size != 0u ||
+        thread->ipc_receive_length_pin.active != 0u ||
+        thread->ipc_receive_length_pin.reserved != 0u ||
+        thread->ipc_receive_length_pin.virtual_address != 0u ||
+        thread->ipc_receive_length_pin.size != 0u)
+        return PROSENJIT_IPC_EINVAL;
+
+    uint64_t irq_flags = ipc_lock(channel);
+    if (!ipc_channel_valid(channel)) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EINVAL;
+    }
+    if (channel->receive_reserved != 0u) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EBUSY;
+    }
+    if (channel->count == 0u) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EEMPTY;
+    }
+
+    struct pros_ipc_message *message = &channel->messages[channel->head];
+    if (message->length > capacity) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EMSGSIZE;
+    }
+    if (message->length != 0u && !data) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EINVAL;
+    }
+    if (channel->receive_reservation_generation == UINT64_MAX) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EBUSY;
+    }
+
+    for (uint32_t i = 0u; i < message->length; ++i)
+        ((uint8_t *)data)[i] = message->data[i];
+    *length_out = message->length;
+    channel->receive_reservation_token =
+        ++channel->receive_reservation_generation;
+    channel->receive_reserved = 1u;
+    channel->receive_reservation_owner = thread;
+    thread->ipc_receive_channel = channel;
+    thread->ipc_receive_token = channel->receive_reservation_token;
+    *token_out = channel->receive_reservation_token;
+    ipc_unlock(channel, irq_flags);
+    return PROSENJIT_IPC_OK;
+}
+
+int ipc_channel_receive_reservation_valid_for_thread(
+    struct pros_thread *thread)
+{
+    if (!thread || !thread->ipc_receive_channel ||
+        thread->ipc_receive_token == 0u)
+        return 0;
+    struct pros_ipc_channel *channel = thread->ipc_receive_channel;
+    uint64_t irq_flags = ipc_lock(channel);
+    int valid = ipc_channel_valid(channel) &&
+        channel->receive_reserved == 1u &&
+        channel->receive_reservation_owner == thread &&
+        channel->receive_reservation_token == thread->ipc_receive_token &&
+        thread->ipc_receive_buffer_pin.active <= 1u &&
+        thread->ipc_receive_buffer_pin.reserved == 0u &&
+        thread->ipc_receive_length_pin.active <= 1u &&
+        thread->ipc_receive_length_pin.reserved == 0u &&
+        (!thread->ipc_receive_buffer_pin.active ||
+         (thread->process &&
+          thread->ipc_receive_buffer_pin.size != 0u)) &&
+        (!thread->ipc_receive_length_pin.active ||
+         (thread->process &&
+          thread->ipc_receive_length_pin.size != 0u));
+    ipc_unlock(channel, irq_flags);
+    return valid;
+}
+
+static int ipc_channel_receive_finish_for_thread(
+    struct pros_thread *thread, int commit)
+{
+    if (!thread || (commit != 0 && commit != 1) ||
+        !thread->ipc_receive_channel || thread->ipc_receive_token == 0u)
+        return PROSENJIT_IPC_EINVAL;
+
+    /* Keep the CPU out of timer preemption through deferred finalizer dispatch. */
+    uint64_t caller_flags = ipc_irq_save();
+    struct pros_ipc_channel *channel = thread->ipc_receive_channel;
+    uint64_t irq_flags = ipc_lock(channel);
+    if (!ipc_channel_valid(channel) || channel->receive_reserved != 1u ||
+        channel->receive_reservation_owner != thread ||
+        channel->receive_reservation_token != thread->ipc_receive_token ||
+        channel->count == 0u || !thread->process) {
+        ipc_unlock(channel, irq_flags);
+        ipc_irq_restore(caller_flags);
+        return PROSENJIT_IPC_EINVAL;
+    }
+
+    /* Unpin while the reservation still excludes competing receivers. */
+    if (thread->ipc_receive_buffer_pin.active == 1u &&
+        address_space_usercopy_unpin(&thread->process->address_space,
+            &thread->ipc_receive_buffer_pin) != 0) {
+        ipc_unlock(channel, irq_flags);
+        ipc_irq_restore(caller_flags);
+        return PROSENJIT_IPC_EBUSY;
+    }
+    if (thread->ipc_receive_length_pin.active == 1u &&
+        address_space_usercopy_unpin(&thread->process->address_space,
+            &thread->ipc_receive_length_pin) != 0) {
+        ipc_unlock(channel, irq_flags);
+        ipc_irq_restore(caller_flags);
+        return PROSENJIT_IPC_EBUSY;
+    }
+
+    if (commit) {
+        channel->messages[channel->head].length = 0u;
+        channel->head = (channel->head + 1u) % PROSENJIT_IPC_CAPACITY;
+        --channel->count;
+    }
+    channel->receive_reserved = 0u;
+    channel->receive_reservation_token = 0u;
+    channel->receive_reservation_owner = 0;
+    thread->ipc_receive_channel = 0;
+    thread->ipc_receive_token = 0u;
+    thread->ipc_receive_buffer_pin = (struct pros_usercopy_pin){0};
+    thread->ipc_receive_length_pin = (struct pros_usercopy_pin){0};
+
+    struct pros_object_finalize_event events[2] = {{0}};
+    (void)ipc_channel_wake_one_locked(channel, &events[0]);
+    int release_rc = object_release_deferred(&channel->object, &events[1]);
+    ipc_unlock(channel, irq_flags);
+    object_finalize_dispatch(&events[0]);
+    object_finalize_dispatch(&events[1]);
+    ipc_irq_restore(caller_flags);
+    return release_rc == 0 ? PROSENJIT_IPC_OK : PROSENJIT_IPC_EBUSY;
+}
+
+int ipc_channel_receive_commit_for_thread(struct pros_thread *thread)
+{
+    return ipc_channel_receive_finish_for_thread(thread, 1);
+}
+
+int ipc_channel_receive_cancel_for_thread(struct pros_thread *thread)
+{
+    return ipc_channel_receive_finish_for_thread(thread, 0);
 }
 
 int ipc_channel_receive(struct pros_ipc_channel *channel,
@@ -1011,6 +1192,44 @@ int ipc_channel_selftest(void) {
                             &received_length) != PROSENJIT_IPC_OK ||
         received_length != sizeof(message) || ipc_channel_count(&channel) != 0u)
         return -18;
+
+    /* Thread-owned reservations retain the operation pin until finish. */
+    struct pros_thread receive_owner = {0};
+    receive_owner.owner_kind = PROS_THREAD_OWNER_PROCESS;
+    receive_owner.state = PROS_THREAD_RUNNING;
+    if (object_retain(&channel.object) != 0 ||
+        ipc_channel_send(&channel, message, sizeof(message)) !=
+            PROSENJIT_IPC_OK ||
+        ipc_channel_receive_reserve_for_thread(
+            &channel, &receive_owner, received, sizeof(received),
+            &received_length, &stale_receive_token) != PROSENJIT_IPC_OK ||
+        stale_receive_token == 0u ||
+        !ipc_channel_receive_reservation_valid_for_thread(&receive_owner) ||
+        channel.object.refcount != 2u ||
+        ipc_channel_receive_commit(&channel, stale_receive_token) !=
+            PROSENJIT_IPC_EINVAL ||
+        ipc_channel_receive_cancel(&channel, stale_receive_token) !=
+            PROSENJIT_IPC_EINVAL ||
+        ipc_channel_receive_cancel_for_thread(&receive_owner) !=
+            PROSENJIT_IPC_OK ||
+        receive_owner.ipc_receive_channel ||
+        receive_owner.ipc_receive_token != 0u ||
+        channel.object.refcount != 1u ||
+        ipc_channel_count(&channel) != 1u)
+        return -24;
+
+    if (object_retain(&channel.object) != 0 ||
+        ipc_channel_receive_reserve_for_thread(
+            &channel, &receive_owner, received, sizeof(received),
+            &received_length, &stale_receive_token) != PROSENJIT_IPC_OK ||
+        !ipc_channel_receive_reservation_valid_for_thread(&receive_owner) ||
+        ipc_channel_receive_commit_for_thread(&receive_owner) !=
+            PROSENJIT_IPC_OK ||
+        receive_owner.ipc_receive_channel ||
+        receive_owner.ipc_receive_token != 0u ||
+        channel.object.refcount != 1u ||
+        ipc_channel_count(&channel) != 0u)
+        return -25;
 
     channel.messages[0].length = PROSENJIT_IPC_MESSAGE_MAX + 1u;
     if (ipc_channel_destroy(&channel) != PROSENJIT_IPC_EINVAL ||
