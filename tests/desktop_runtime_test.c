@@ -22,6 +22,8 @@ struct mock_backend {
     const char *fail_stop_id;
     int fail_start_once;
     int fail_stop_once;
+    int poll_crash_once;
+    uint32_t poll_count;
     int return_zero_handle_once;
     int publish_handle_on_failed_start;
     struct pros_dml_runtime *reentry_runtime;
@@ -129,6 +131,20 @@ static int mock_stop(const struct pros_dml_manifest *manifest,
         return -77;
     }
     return 0;
+}
+
+static int mock_poll(const struct pros_dml_manifest *manifest,
+                     uint64_t handle, void *opaque)
+{
+    struct mock_backend *mock = opaque;
+    if (!manifest || !mock || handle == 0u)
+        return PROS_DML_EINVAL;
+    ++mock->poll_count;
+    if (mock->poll_crash_once) {
+        mock->poll_crash_once = 0;
+        return PROS_DML_ECHILD_EXITED;
+    }
+    return PROS_DML_OK;
 }
 
 static int expect_event(struct pros_dml_runtime *runtime,
@@ -877,6 +893,62 @@ int main(void)
               PROS_DML_ESTALE, 29);
         CHECK(pros_dml_session_group_active_count(&group, &active) ==
               PROS_DML_OK && active == 0u, 29);
+    }
+
+    /*
+     * Crash monitoring and bounded restart policy must preserve ownership,
+     * enforce cooldown, invalidate the old handle, and stop at the restart
+     * budget instead of entering an unbounded restart loop.
+     */
+    {
+        struct pros_dml_session_group group = {0};
+        struct mock_backend mock = {0};
+        struct pros_dml_runtime_ops monitor_ops = {
+            mock_start, mock_stop, mock_poll
+        };
+        uint64_t first_handle = 0u, restarted_handle = 0u;
+        uint32_t crashed = 0u, active = 0u;
+        enum pros_dml_group_session_state state;
+
+        CHECK(pros_dml_session_group_init(&group, &manager, &monitor_ops,
+                                          &mock) == PROS_DML_OK, 30);
+        CHECK(pros_dml_session_group_set_restart_policy(&group, 1u, 10u) ==
+              PROS_DML_OK, 30);
+        CHECK(pros_dml_session_group_start(&group, "session",
+                                           &first_handle) == PROS_DML_OK &&
+              first_handle != 0u, 30);
+        CHECK(pros_dml_session_group_monitor(&group, 100u, &crashed) ==
+              PROS_DML_OK && crashed == 0u, 30);
+        mock.poll_crash_once = 1;
+        CHECK(pros_dml_session_group_monitor(&group, 100u, &crashed) ==
+              PROS_DML_ECHILD_EXITED && crashed == 1u, 30);
+        CHECK(pros_dml_session_group_get_state(&group, first_handle, &state) ==
+              PROS_DML_OK && state == PROS_DML_GROUP_SESSION_FAILED, 30);
+        CHECK(pros_dml_session_group_active_count(&group, &active) ==
+              PROS_DML_OK && active == 1u, 30);
+        CHECK(pros_dml_session_group_restart_failed(
+                  &group, first_handle, 109u, &restarted_handle) ==
+                  PROS_DML_EAGAIN && restarted_handle == 0u, 30);
+        CHECK(pros_dml_session_group_restart_failed(
+                  &group, first_handle, 110u, &restarted_handle) ==
+                  PROS_DML_OK && restarted_handle > first_handle, 30);
+        CHECK(pros_dml_session_group_get_state(&group, first_handle, &state) ==
+              PROS_DML_ESTALE, 30);
+        CHECK(pros_dml_session_group_get_state(
+                  &group, restarted_handle, &state) == PROS_DML_OK &&
+              state == PROS_DML_GROUP_SESSION_RUNNING, 30);
+        mock.poll_crash_once = 1;
+        CHECK(pros_dml_session_group_monitor(&group, 200u, &crashed) ==
+              PROS_DML_ECHILD_EXITED && crashed == 1u, 30);
+        CHECK(pros_dml_session_group_restart_failed(
+                  &group, restarted_handle, 210u, &first_handle) ==
+                  PROS_DML_ENOSPC && first_handle == 0u, 30);
+        CHECK(pros_dml_session_group_stop(&group, restarted_handle) ==
+              PROS_DML_OK, 30);
+        CHECK(pros_dml_session_group_active_count(&group, &active) ==
+              PROS_DML_OK && active == 0u, 30);
+        CHECK(mock.poll_count == 3u && mock.start_count == 2u &&
+              mock.stop_count == 2u, 30);
     }
 
     CHECK(run_runtime_concurrency_regression() == 0, 28);
