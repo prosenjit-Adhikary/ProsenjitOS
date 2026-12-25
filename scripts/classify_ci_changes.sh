@@ -164,6 +164,19 @@ while IFS= read -r path || [[ -n "$path" ]]; do
     kernel/kernel.c)
       native_build=true
       native_boot=true
+      # kernel_main() owns the boot-time storage discovery and filesystem
+      # self-test call path; keep the ProsenjitFS block-init disassembly
+      # diagnostic enabled whenever this shared entry point changes.
+      fs_diag=true
+      ;;
+  esac
+
+  # Remote TLB shootdown and address-space residency are SMP contracts
+  # shared by both boot paths; exercise the native BIOS AP startup/runtime too.
+  case "$path" in
+    kernel/address_space.c|kernel/include/tlb_shootdown.h)
+      native_build=true
+      native_boot=true
       ;;
   esac
 
@@ -201,6 +214,28 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       kernel_build=true
       native_build=true
       native_boot=true
+      ;;
+  esac
+
+  # The timer SMP host fixture is compiled into the kernel regression
+  # bundle and its runtime contract is exercised by the ISO boot self-tests.
+  case "$path" in
+    tests/timer_smp_test.c)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      timer_tests=true
+      ;;
+  esac
+
+  # The timer SMP concurrency fixture is compiled into the kernel and
+  # exercises AP/interrupt runtime behavior through the ISO QEMU boot path.
+  case "$path" in
+    tests/timer_smp_test.c)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      timer_tests=true
       ;;
   esac
 

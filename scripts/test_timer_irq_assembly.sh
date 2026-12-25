@@ -639,6 +639,7 @@ APIC_TIMER_TEST="$(sed -n '/^static void apic_test_lapic_timer(/,/^void exceptio
     exit 1
 }
 for invariant in \
+    'const uint8_t vector = PROS_APIC_VECTOR_LAPIC_TIMER;' \
     'timer_frequency_hz()' \
     'pros_apic_lapic_timer_configure' \
     'pros_apic_lapic_timer_current_count' \
@@ -648,15 +649,29 @@ for invariant in \
     'spin_budget' \
     'pros_apic_lapic_timer_stop' \
     'apic_wait_vector_quiescent' \
-    'kernel_apic_vector_release' \
     'apic_fallback_to_legacy_pic_pit' \
-    'apic_eoi_dispatch_count - eoi_count_before' \
-    'diagnostic periodic interrupt/EOI test passed'; do
+    'apic_lapic_timer_calibration_handler' \
+    'calibration_interrupts != 0u' \
+    'boot_apic_handlers[vector] = timer_dispatch' \
+    'apic_activate_lapic_scheduler_clock(periodic_count)' \
+    'LAPIC timer calibration and break-before-make scheduler handoff passed'; do
     grep -Fq "$invariant" <<<"$APIC_TIMER_TEST" || {
         echo "LAPIC timer calibration/delivery regression invariant missing: $invariant" >&2
         exit 1
     }
 done
+if grep -Eq 'kernel_apic_vector_(allocate|release)' <<<"$APIC_TIMER_TEST"; then
+    echo "LAPIC calibration must use the permanent scheduler vector, not a recyclable device vector" >&2
+    exit 1
+fi
+grep -Fq '__atomic_fetch_add(&boot_apic_lapic_timer_calibration_interrupts' "$KERNEL_C" || {
+    echo "one-shot LAPIC calibration callback counter is not updated atomically" >&2
+    exit 1
+}
+grep -Fq 'boot_apic_handlers[PROS_APIC_VECTOR_LAPIC_TIMER] = timer_dispatch;' "$KERNEL_C" || {
+    echo "fixed LAPIC timer vector is not registered to the production timer dispatcher" >&2
+    exit 1
+}
 
 
 # LINT0 may carry the legacy PIC as ExtINT only when firmware did not reserve
@@ -771,7 +786,7 @@ restore_pit_line="$(grep -nF 'pic_set_irq_mask(0u, 0u)' <<<"$SCHEDULER_HANDOFF" 
     exit 1
 }
 grep -Fq 'boot_apic_handlers[PROS_APIC_VECTOR_LAPIC_TIMER] = timer_dispatch;' "$KERNEL_C" || {
-    echo "fixed LAPIC scheduler vector is not connected to the monotonic timer dispatcher" >&2
+    echo "fixed LAPIC scheduler vector is not connected to the counted monotonic timer dispatcher" >&2
     exit 1
 }
 

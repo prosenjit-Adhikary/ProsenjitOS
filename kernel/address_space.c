@@ -879,7 +879,7 @@ int address_space_selftest(void) {
         if (pin_read.active) (void)address_space_usercopy_unpin(&space, &pin_read);
         if (pin_write.active) (void)address_space_usercopy_unpin(&space, &pin_write);
         address_space_destroy(&space);
-        return -5;
+        return -11;
     }
 
     if (address_space_map_user_page(&space, PROSENJIT_USER_STACK_VA,
@@ -907,7 +907,7 @@ int address_space_selftest(void) {
         if (pin_write.active) (void)address_space_usercopy_unpin(&space, &pin_write);
         (void)address_space_unmap_user_page(&space, PROSENJIT_USER_STACK_VA, 0);
         (void)address_space_destroy(&space);
-        return -5;
+        return -12;
     }
 
     /* A failed range pin must not leave an earlier page partially pinned. */
@@ -917,27 +917,27 @@ int address_space_selftest(void) {
                                    &failed_range) == 0 ||
         failed_range.active != 0u) {
         (void)address_space_destroy(&space);
-        return -5;
+        return -13;
     }
 
     uint64_t owned_probe = physical_page_alloc_user();
     if (!owned_probe) {
         address_space_destroy(&space);
-        return -5;
+        return -14;
     }
     if (address_space_map_user_page_owned(
             &space, PROSENJIT_USER_STACK_VA, owned_probe,
             PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0) {
         physical_page_free(owned_probe);
         address_space_destroy(&space);
-        return -5;
+        return -15;
     }
     uint64_t returned_owned = 0u;
     if (address_space_unmap_user_page(&space, PROSENJIT_USER_STACK_VA,
                                       &returned_owned) != 0 ||
         returned_owned != owned_probe) {
         (void)address_space_destroy(&space);
-        return -5;
+        return -16;
     }
     physical_page_free(owned_probe);
 
@@ -945,7 +945,7 @@ int address_space_selftest(void) {
     struct pros_cpu_local *residency_test_cpu = kernel_cpu_current_local();
     if (!residency_test_cpu || residency_test_cpu->logical_id >= 64u) {
         address_space_destroy(&space);
-        return -5;
+        return -51;
     }
     uint32_t simulated_cpu1_id = (residency_test_cpu->logical_id + 1u) % 64u;
     uint32_t simulated_cpu2_id = (simulated_cpu1_id + 1u) % 64u;
@@ -960,19 +960,29 @@ int address_space_selftest(void) {
         address_space_cpu_enter_for_cpu(&space, simulated_cpu1_id,
                                         &simulated_cpu1) != 0) {
         address_space_destroy(&space);
-        return -5;
+        return -52;
     }
     if (address_space_cpu_enter_for_cpu(&space, simulated_cpu2_id,
                                         &simulated_cpu2) != 0) {
         (void)address_space_cpu_leave_for_cpu(
             &space, simulated_cpu1_id, &simulated_cpu1);
         address_space_destroy(&space);
-        return -5;
+        return -53;
     }
+    /*
+     * The synthetic CPU identities above exercise residency bookkeeping,
+     * but they are not online APs that can acknowledge a real TLB IPI.
+     * Mapping admission therefore rejects remote mutation immediately,
+     * while unmap must fail closed after its shootdown cannot be completed.
+     * Verify that the failed unmap restores the original translation.
+     */
     if (address_space_map_user_page(&space, PROSENJIT_USER_STACK_VA,
                                      0u, 0u) != -2 ||
         address_space_unmap_user_page(&space, PROSENJIT_USER_TEST_VA,
-                                      0) != -2 ||
+                                      0) != -5 ||
+        address_space_translate_user(&space, PROSENJIT_USER_TEST_VA,
+                                     &translated, 0) != 0 ||
+        translated != physical ||
         address_space_destroy(&space) != -3 ||
         address_space_can_destroy(&space) != -3 ||
         address_space_cpu_leave(&space, simulated_cpu1_id) != -4 ||
@@ -988,7 +998,7 @@ int address_space_selftest(void) {
         (void)address_space_cpu_leave_for_cpu(
             &space, simulated_cpu2_id, &simulated_cpu2);
         address_space_destroy(&space);
-        return -5;
+        return -54;
     }
 
     if (address_space_map_user_page(&space, PROSENJIT_USER_TEST_VA,
@@ -999,7 +1009,7 @@ int address_space_selftest(void) {
         address_space_validate_user_range(&space, PROSENJIT_USER_TEST_VA,
                                           PROSENJIT_PAGE_SIZE, 0) != 0) {
         address_space_destroy(&space);
-        return -5;
+        return -55;
     }
 
     if (address_space_unmap_user_page(&space, PROSENJIT_USER_TEST_VA,

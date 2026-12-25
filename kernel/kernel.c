@@ -196,6 +196,15 @@ static volatile uint64_t apic_error_interrupt_count;
 static volatile uint64_t apic_unexpected_interrupt_count;
 static volatile uint64_t apic_eoi_dispatch_count;
 static volatile uint64_t apic_lapic_timer_eoi_count;
+static volatile uint64_t boot_apic_lapic_timer_calibration_interrupts;
+
+/* Calibration must not advance the scheduler clock while PIT IRQ0 is active. */
+static void apic_lapic_timer_calibration_handler(uint64_t *frame)
+{
+    (void)frame;
+    __atomic_fetch_add(&boot_apic_lapic_timer_calibration_interrupts, 1u,
+                       __ATOMIC_RELAXED);
+}
 static struct pros_apic_vector_registry boot_apic_vectors;
 static pros_apic_irq_handler boot_apic_handlers[256];
 static uint32_t boot_apic_vector_gsi[256];
@@ -3255,7 +3264,7 @@ void apic_interrupt_dispatch(uint64_t *frame)
         pros_apic_lapic_eoi(boot_lapic_mmio);
         ++apic_eoi_dispatch_count;
         if (vector == PROS_APIC_VECTOR_LAPIC_TIMER) {
-            ++apic_lapic_timer_eoi_count;
+            __atomic_fetch_add(&apic_lapic_timer_eoi_count, 1u, __ATOMIC_RELEASE);
             struct pros_cpu_local *timer_cpu =
                 pros_segment_state_current_cpu();
             if (timer_cpu)
@@ -3637,8 +3646,8 @@ static void apic_test_rtc_gsi_delivery(void)
     uint8_t old_register_b;
     uint8_t vector = 0u;
     uint8_t allocated = 0u;
+    uint8_t handler_registered = 0u;
     uint8_t route_active = 0u;
-    uint8_t route_was_prepared = 0u;
     uint8_t rtc_configured = 0u;
     uint8_t route_quiescent = 0u;
     uint64_t eoi_count_before;
@@ -3677,13 +3686,14 @@ static void apic_test_rtc_gsi_delivery(void)
         allocated = 1u;
         rc = kernel_apic_vector_register_handler(vector, owner,
                                                    apic_rtc_periodic_test_handler);
+        if (rc == PROS_APIC_OK)
+            handler_registered = 1u;
     }
     if (rc == PROS_APIC_OK)
         rc = kernel_apic_route_isa_irq_masked(8u, vector, owner);
     serial_write("ProsenjitOS: APIC RTC checkpoint 4; vector and masked route prepared\n");
     if (rc == PROS_APIC_OK) {
         route_active = 1u;
-        route_was_prepared = 1u;
         rc = kernel_apic_unmask_vector(vector, owner);
     }
     if (rc == PROS_APIC_OK) {
@@ -3716,7 +3726,6 @@ static void apic_test_rtc_gsi_delivery(void)
             serial_hex64((uint64_t)(int64_t)mask_rc);
             serial_write("\n");
             route_active = 0u; /* Ownership deliberately remains allocated. */
-            allocated = 0u;
             rc = mask_rc;
         } else {
             route_active = 0u;
@@ -3725,7 +3734,6 @@ static void apic_test_rtc_gsi_delivery(void)
                 /* A pending vector must keep its handler/owner alive. */
                 apic_fallback_to_legacy_pic_pit(
                     "APIC RTC vector did not drain after masking; local APIC delivery disabled");
-                allocated = 0u;
                 rc = PROS_APIC_EBUSY;
                 serial_write("ProsenjitOS: APIC RTC vector retained after failed drain\n");
             }
@@ -3737,10 +3745,16 @@ static void apic_test_rtc_gsi_delivery(void)
     apic_rtc_cmos_write(0x0Au, old_register_a);
     (void)apic_rtc_cmos_read(0x0Cu);
 
-    if (allocated && !route_active &&
-        (!route_was_prepared || route_quiescent)) {
+    /*
+     * A handler-registered vector cannot be recycled until a hardware-backed
+     * cross-CPU retirement protocol exists. This one-shot boot diagnostic
+     * deliberately retains its now-masked vector slot and handler for the
+     * remainder of boot. If handler registration itself failed, however, the
+     * allocated slot has no callback or route and is safe to release.
+     */
+    if (allocated && !handler_registered) {
         int release_rc = kernel_apic_vector_release(vector, owner);
-        if (release_rc != PROS_APIC_OK)
+        if (release_rc != PROS_APIC_OK && rc == PROS_APIC_OK)
             rc = release_rc;
     }
 
@@ -3774,23 +3788,14 @@ static void apic_test_rtc_gsi_delivery(void)
 }
 
 
-static volatile uint32_t boot_apic_lapic_timer_interrupts;
-
-static void apic_lapic_timer_probe_handler(uint64_t *frame)
-{
-    (void)frame;
-    ++boot_apic_lapic_timer_interrupts;
-}
-
 /*
- * Switch the BSP scheduler heartbeat from PIC/PIT to the fixed local-APIC
- * timer vector. The fixed vector is registered to timer_dispatch during IDT
- * construction, so both sources feed the same monotonic counter and scheduler.
+ * Calibrate and exercise the scheduler-owned fixed LAPIC timer vector.
+ * Device vectors are intentionally not accepted by the LAPIC timer LVT:
+ * using the fixed timer entry keeps timer_dispatch(), tick accounting and
+ * exactly-once EOI on the same production path as scheduler operation.
  *
- * PIT IRQ0 is masked before LAPIC delivery is unmasked: there is no interval
- * in which both sources can increment the clock. If LAPIC activation or its
- * bounded delivery check fails, stop and drain the LAPIC vector before
- * restoring PIT IRQ0. The existing tick counter is never reset.
+ * If BSP LINT0 is reserved for firmware NMI, the independent FADT PM timer
+ * is used as the calibration reference; LINT0 is never borrowed for ExtINT.
  */
 static int apic_activate_lapic_scheduler_clock(uint32_t periodic_count)
 {
@@ -3886,27 +3891,21 @@ static int apic_activate_lapic_scheduler_clock(uint32_t periodic_count)
     return PROS_APIC_EBUSY;
 }
 
-/*
- * Calibrate the LAPIC timer using the active PIT/ExtINT path when available.
- * If BSP LINT0 is reserved for firmware NMI, use the independently validated
- * FADT PM timer instead; never borrow the reserved LINT0 for ExtINT.
- */
+
 static void apic_test_lapic_timer(void)
 {
-    const uint8_t owner = 0xA9u;
+    const uint8_t vector = PROS_APIC_VECTOR_LAPIC_TIMER;
     const uint32_t pit_reference_ticks = 10u;
-    const uint32_t required_interrupts = 3u;
     const uint32_t calibration_start = UINT32_MAX;
     const uint32_t scheduler_hz = timer_frequency_hz();
     const uint8_t use_pm_timer = (uint8_t)!boot_lapic_lint0_extint_enabled;
-    uint8_t vector = 0u;
-    uint8_t allocated = 0u;
     uint8_t timer_programmed = 0u;
-    uint8_t vector_quiescent = 0u;
     uint8_t pit_irq_masked = 1u;
-    uint64_t eoi_count_before = apic_eoi_dispatch_count;
     uint64_t start_tick = 0u;
     uint64_t spin_budget;
+    uint64_t calibration_interrupts = 0u;
+    uint8_t calibration_handler_installed = 0u;
+    uint8_t calibration_vector_safe_to_restore = 1u;
     uint32_t pm_start = 0u;
     uint32_t pm_now = 0u;
     uint32_t pm_target_ticks = PROS_ACPI_PM_TIMER_HZ / 10u;
@@ -3936,16 +3935,14 @@ static void apic_test_lapic_timer(void)
         return;
     }
 
-    rc = kernel_apic_vector_allocate(owner, &vector);
-    if (rc == PROS_APIC_OK) {
-        allocated = 1u;
-        rc = kernel_apic_vector_register_handler(
-            vector, owner, apic_lapic_timer_probe_handler);
-    }
-    if (rc != PROS_APIC_OK)
-        goto cleanup;
-
-    boot_apic_lapic_timer_interrupts = 0u;
+    /* Keep the one-shot calibration from incrementing scheduler ticks while
+     * the legacy PIT remains active. Restore timer_dispatch before handoff. */
+    flags = apic_local_irq_save();
+    __atomic_store_n(&boot_apic_lapic_timer_calibration_interrupts, 0u,
+                     __ATOMIC_RELEASE);
+    boot_apic_handlers[vector] = apic_lapic_timer_calibration_handler;
+    calibration_handler_installed = 1u;
+    apic_local_irq_restore(flags);
 
     /* Sample the independent reference immediately before arming the LAPIC. */
     if (use_pm_timer) {
@@ -3956,6 +3953,7 @@ static void apic_test_lapic_timer(void)
     } else {
         start_tick = timer_ticks();
     }
+
     flags = apic_local_irq_save();
     rc = pros_apic_lapic_timer_configure(
         boot_lapic_mmio, vector, 0u, 3u, calibration_start);
@@ -4021,6 +4019,15 @@ static void apic_test_lapic_timer(void)
     apic_local_irq_restore(flags);
     if (rc != PROS_APIC_OK)
         goto cleanup;
+    timer_programmed = 0u;
+
+    if (!apic_wait_vector_quiescent(vector)) {
+        rc = PROS_APIC_EBUSY;
+        calibration_vector_safe_to_restore = 0u;
+        apic_fallback_to_legacy_pic_pit(
+            "LAPIC timer calibration vector did not drain after one-shot stop");
+        goto cleanup;
+    }
 
     rc = pros_apic_calculate_lapic_timer_count(
         elapsed_counts, reference_ticks, reference_hz, scheduler_hz,
@@ -4028,88 +4035,25 @@ static void apic_test_lapic_timer(void)
     if (rc != PROS_APIC_OK)
         goto cleanup;
 
-    /* Validate periodic delivery/EOI on the temporary vector before handoff. */
-    flags = apic_local_irq_save();
-    rc = pros_apic_lapic_timer_configure(
-        boot_lapic_mmio, vector, 1u, 3u, periodic_count);
-    if (rc == PROS_APIC_OK) {
-        timer_programmed = 1u;
-        rc = pros_apic_lapic_timer_set_mask(boot_lapic_mmio, 0u);
-    }
-    apic_local_irq_restore(flags);
-    if (rc != PROS_APIC_OK)
-        goto cleanup;
-
-    serial_write("ProsenjitOS: LAPIC timer periodic diagnostic delivery started\n");
-    if (use_pm_timer) {
-        if (acpi_pm_timer_read(&pm_start) != 0) {
-            rc = PROS_APIC_EBUSY;
-            goto cleanup;
-        }
-        spin_budget = 500000000ULL;
-        while (boot_apic_lapic_timer_interrupts < required_interrupts &&
-               spin_budget != 0u) {
-            if (acpi_pm_timer_read(&pm_now) != 0 ||
-                acpi_pm_timer_delta(pm_start, pm_now) >=
-                    PROS_ACPI_PM_TIMER_HZ / 2u)
-                break;
-            --spin_budget;
-            __asm__ volatile ("sti; pause" ::: "memory");
-        }
-    } else {
-        start_tick = timer_ticks();
-        spin_budget = 500000000ULL;
-        while (boot_apic_lapic_timer_interrupts < required_interrupts &&
-               (timer_ticks() - start_tick) < 200u &&
-               spin_budget != 0u) {
-            --spin_budget;
-            __asm__ volatile ("sti; pause" ::: "memory");
-        }
-    }
-    __asm__ volatile ("cli" ::: "memory");
-
-    if (boot_apic_lapic_timer_interrupts < required_interrupts) {
+    calibration_interrupts = __atomic_load_n(
+        &boot_apic_lapic_timer_calibration_interrupts, __ATOMIC_ACQUIRE);
+    if (calibration_interrupts != 0u) {
         rc = PROS_APIC_EBUSY;
+        serial_write("ProsenjitOS: LAPIC one-shot expired before reference sample; refusing invalid calibration\n");
         goto cleanup;
     }
 
-    rc = PROS_APIC_OK;
+    /* Reinstall the scheduler callback only after the one-shot is stopped
+     * and its vector is drained. The handoff routine then masks PIT IRQ0
+     * before unmasking the periodic LAPIC timer and validates IRQ/EOI parity. */
+    flags = apic_local_irq_save();
+    boot_apic_handlers[vector] = timer_dispatch;
+    calibration_handler_installed = 0u;
+    apic_local_irq_restore(flags);
 
-cleanup:
-    if (timer_programmed) {
-        flags = apic_local_irq_save();
-        {
-            int stop_rc = pros_apic_lapic_timer_stop(boot_lapic_mmio);
-            if (stop_rc != PROS_APIC_OK && rc == PROS_APIC_OK)
-                rc = stop_rc;
-        }
-        apic_local_irq_restore(flags);
-    }
-
-    if (allocated) {
-        vector_quiescent = (uint8_t)apic_wait_vector_quiescent(vector);
-        if (!vector_quiescent) {
-            /* A pending local vector must retain its handler/owner. */
-            apic_fallback_to_legacy_pic_pit(
-                "LAPIC timer diagnostic vector did not drain; local APIC delivery disabled");
-            allocated = 0u;
-            if (rc == PROS_APIC_OK)
-                rc = PROS_APIC_EBUSY;
-            serial_write("ProsenjitOS: LAPIC timer diagnostic vector retained after failed drain\n");
-        }
-    }
-
-    if (allocated && vector_quiescent) {
-        int release_rc = kernel_apic_vector_release(vector, owner);
-        if (release_rc != PROS_APIC_OK && rc == PROS_APIC_OK)
-            rc = release_rc;
-    }
-
-    if (rc == PROS_APIC_OK &&
-        boot_apic_lapic_timer_interrupts >= required_interrupts &&
-        apic_eoi_dispatch_count - eoi_count_before ==
-            boot_apic_lapic_timer_interrupts) {
-        serial_write("ProsenjitOS: LAPIC timer calibration and diagnostic periodic interrupt/EOI test passed; reference source=");
+    rc = apic_activate_lapic_scheduler_clock(periodic_count);
+    if (rc == PROS_APIC_OK) {
+        serial_write("ProsenjitOS: LAPIC timer calibration and break-before-make scheduler handoff passed; reference source=");
         serial_write(use_pm_timer ? "ACPI PM timer" : "PIT/ExtINT");
         serial_write("; elapsed reference ticks=");
         serial_hex64(reference_ticks);
@@ -4117,28 +4061,39 @@ cleanup:
         serial_hex64(elapsed_counts);
         serial_write("; periodic initial count=");
         serial_hex64(periodic_count);
-        serial_write("; diagnostic deliveries=");
-        serial_hex64(boot_apic_lapic_timer_interrupts);
-        serial_write("; exactly-once EOI\n");
-
-        rc = apic_activate_lapic_scheduler_clock(periodic_count);
-        if (rc != PROS_APIC_OK) {
-            serial_write("ProsenjitOS: LAPIC scheduler clock activation failed; rc=");
-            serial_hex64((uint64_t)(int64_t)rc);
-            serial_write("\n");
-        }
-    } else {
-        if (rc == PROS_APIC_OK)
-            rc = PROS_APIC_EBUSY;
-        serial_write("ProsenjitOS: ERROR LAPIC timer calibration/diagnostic test failed; rc=");
-        serial_hex64((uint64_t)(int64_t)rc);
-        serial_write("; elapsed reference ticks=");
-        serial_hex64(reference_ticks);
-        serial_write("; elapsed LAPIC counts=");
-        serial_hex64(elapsed_counts);
-        serial_write("; diagnostic deliveries=");
-        serial_hex64(boot_apic_lapic_timer_interrupts);
         serial_write("\n");
+    } else {
+        serial_write("ProsenjitOS: LAPIC scheduler clock activation failed; rc=");
+        serial_hex64((uint64_t)(int64_t)rc);
+        serial_write("\\n");
+    }
+
+cleanup:
+    if (timer_programmed) {
+        flags = apic_local_irq_save();
+        {
+            int stop_rc = pros_apic_lapic_timer_stop(boot_lapic_mmio);
+            if (stop_rc != PROS_APIC_OK) {
+                calibration_vector_safe_to_restore = 0u;
+                if (rc == PROS_APIC_OK)
+                    rc = stop_rc;
+            }
+        }
+        apic_local_irq_restore(flags);
+        if (!apic_wait_vector_quiescent(vector)) {
+            calibration_vector_safe_to_restore = 0u;
+            apic_fallback_to_legacy_pic_pit(
+                "LAPIC fixed timer vector did not drain during calibration cleanup");
+            if (rc == PROS_APIC_OK)
+                rc = PROS_APIC_EBUSY;
+        }
+        timer_programmed = 0u;
+    }
+    if (calibration_handler_installed && calibration_vector_safe_to_restore) {
+        flags = apic_local_irq_save();
+        boot_apic_handlers[vector] = timer_dispatch;
+        calibration_handler_installed = 0u;
+        apic_local_irq_restore(flags);
     }
 
     if (use_pm_timer && rc != PROS_APIC_OK && boot_lapic_mmio)
@@ -4683,9 +4638,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: object handle-table reference validation passed\n");
-    if (address_space_selftest() != 0) {
-        serial_write("ProsenjitOS: ERROR address-space deep self-test failed\n");
-        for (;;) __asm__ volatile ("cli; hlt");
+    {
+        int address_space_rc = address_space_selftest();
+        if (address_space_rc != 0) {
+            serial_write("ProsenjitOS: ERROR address-space deep self-test failed; rc=");
+            serial_hex64((uint64_t)(int64_t)address_space_rc);
+            serial_write("\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
     }
     serial_write("ProsenjitOS: address-space deep isolation self-test passed\n");
     if (pros_log_selftest() != PROS_LOG_OK) {
