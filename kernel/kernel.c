@@ -2193,12 +2193,6 @@ static int ap_startup_qemu_selftest(void)
         serial_hex64(target);
         serial_write("\n");
 
-        serial_write("ProsenjitOS: AP-QEMU directed NMI/IST delivery verified logical ID=");
-        serial_hex64(target);
-        serial_write("\n");
-        serial_write("ProsenjitOS: AP-QEMU AP READY logical ID=");
-        serial_hex64(target);
-        serial_write("\n");
     }
 
     if (started == 0u || started != count - 1u) {
@@ -2214,7 +2208,7 @@ static int ap_startup_qemu_selftest(void)
     if (rc != PROS_AP_STARTUP_OK) {
         serial_write("ProsenjitOS: ERROR AP-QEMU concurrent directed NMI rendezvous failed rc=");
         serial_hex64((uint64_t)(int64_t)rc);
-        serial_write("\\n");
+        serial_write("\n");
         return rc;
     }
     for (uint32_t target = 0u; target < count; ++target) {
@@ -2222,12 +2216,12 @@ static int ap_startup_qemu_selftest(void)
             continue;
         serial_write("ProsenjitOS: AP-QEMU directed NMI/IST delivery verified logical ID=");
         serial_hex64(target);
-        serial_write("\\n");
+        serial_write("\n");
     }
 
     serial_write("ProsenjitOS: AP hardware INIT/SIPI, C-entry READY and concurrent directed NMI/IST QEMU test passed; APs started=");
     serial_hex64(started);
-    serial_write("; all CPUs remain offline except BSP\\n");
+    serial_write("; all CPUs remain offline except BSP\n");
     return PROS_AP_STARTUP_OK;
 }
 #endif
