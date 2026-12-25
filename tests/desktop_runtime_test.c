@@ -1554,6 +1554,42 @@ int main(void)
               native_ops.should_continue(&probe) == 1, 38);
     }
 
+    /*
+     * Exiting the long-running supervisor is a real shutdown: even when the
+     * backend supports cooperative power controls, quiesce must STOP/reap
+     * children rather than suspend and leave them alive.
+     */
+    {
+        struct pros_dml_service service = {0};
+        struct mock_backend mock = {0};
+        struct pros_dml_runtime_ops service_ops = {
+            mock_start, mock_stop, mock_poll, mock_suspend, mock_resume
+        };
+        struct pros_dml_service_loop_ops loop_ops = {
+            service_loop_clock, service_loop_yield, service_loop_continue
+        };
+        struct service_loop_probe probe = {.continue_limit = 0u};
+        struct service_event_capture capture = {0};
+        uint64_t session_handle = 0u;
+        uint32_t active = 0u;
+
+        CHECK(pros_dml_service_init(&service, &manager, &service_ops,
+                                    &mock) == PROS_DML_OK, 40);
+        CHECK(pros_dml_service_start(&service, "session",
+                                     &session_handle) == PROS_DML_OK &&
+              session_handle != 0u, 40);
+        CHECK(pros_dml_service_run(&service, &loop_ops, &probe,
+                                   capture_service_event, &capture) ==
+                  PROS_DML_OK, 40);
+        CHECK(mock.suspend_count == 0u && mock.resume_count == 0u &&
+              mock.stop_count != 0u, 40);
+        CHECK(pros_dml_service_active_count(&service, &active) ==
+                  PROS_DML_OK && active == 0u &&
+              service.sessions.power_state == PROS_DML_GROUP_POWER_ACTIVE,
+              40);
+        CHECK(pros_dml_service_stop_all(&service) == PROS_DML_OK, 40);
+    }
+
     CHECK(run_runtime_concurrency_regression() == 0, 28);
 
     (void)puts("desktop runtime tests passed");
