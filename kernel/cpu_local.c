@@ -82,6 +82,8 @@ int pros_cpu_local_init(struct pros_cpu_local_registry *registry,
         __atomic_store_n(&cpu->nmi_entry_count, 0u, __ATOMIC_RELAXED);
         __atomic_store_n(&cpu->smp_ipi_entry_count, 0u, __ATOMIC_RELAXED);
         __atomic_store_n(&cpu->smp_ipi_eoi_count, 0u, __ATOMIC_RELAXED);
+        __atomic_store_n(&cpu->timer_local_tick_count, 0u, __ATOMIC_RELAXED);
+        __atomic_store_n(&cpu->timer_last_preempt_tick, 0u, __ATOMIC_RELAXED);
         __atomic_store_n(&cpu->ipi_ready, 0u, __ATOMIC_RELAXED);
         __atomic_store_n(&cpu->tlb_ipi_busy, 0u, __ATOMIC_RELAXED);
         __atomic_store_n(&cpu->tlb_ipi_request_generation, 0u, __ATOMIC_RELAXED);
