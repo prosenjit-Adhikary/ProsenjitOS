@@ -149,6 +149,10 @@ int pros_cpu_local_validate(const struct pros_cpu_local_registry *registry)
              (tlb_abandoned != tlb_request || tlb_ack != tlb_request)) ||
             (tlb_request != 0u &&
              (tlb_address == 0u || (tlb_address & 0xFFFu) != 0u)) ||
+            __atomic_load_n(&cpu->timer_last_preempt_tick,
+                            __ATOMIC_ACQUIRE) >
+                __atomic_load_n(&cpu->timer_local_tick_count,
+                                __ATOMIC_ACQUIRE) ||
             cpu->self != (uint64_t)(uintptr_t)cpu ||
             cpu->reserved0 != 0u || cpu->reserved1 != 0u ||
             cpu->reserved2 != 0u || cpu->reserved3 != 0u ||
