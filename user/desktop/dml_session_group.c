@@ -360,6 +360,39 @@ int pros_dml_session_group_stop(
     return rc;
 }
 
+int pros_dml_session_group_stop_all(
+    struct pros_dml_session_group *group)
+{
+    int first_error = PROS_DML_OK;
+    if (!group)
+        return PROS_DML_EINVAL;
+    if (!group_enter(group))
+        return PROS_DML_ESTATE;
+    if (!group_valid_locked(group)) {
+        group_leave(group);
+        return PROS_DML_EINVAL;
+    }
+
+    /*
+     * A supervisor exit is a stop/reap operation, never a cooperative
+     * suspend. Visit consumers/most recently started slots first. Continue
+     * after an individual failure so every other owned child gets cleanup.
+     */
+    for (uint32_t i = PROS_DML_MAX_SESSIONS; i > 0u; --i) {
+        struct pros_dml_session_group_slot *slot = &group->slots[i - 1u];
+        if (slot->state == PROS_DML_GROUP_SESSION_STOPPED)
+            continue;
+        int rc = group_stop_slot_locked(group, i - 1u);
+        if (rc != PROS_DML_OK && first_error == PROS_DML_OK)
+            first_error = rc;
+    }
+
+    if (group->active_count == 0u && first_error == PROS_DML_OK)
+        group->power_state = PROS_DML_GROUP_POWER_ACTIVE;
+    group_leave(group);
+    return first_error;
+}
+
 int pros_dml_session_group_set_restart_policy(
     struct pros_dml_session_group *group,
     uint32_t max_restarts,
