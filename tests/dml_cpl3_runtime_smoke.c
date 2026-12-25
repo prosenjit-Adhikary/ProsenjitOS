@@ -186,7 +186,7 @@ static int smoke_send_malformed_then_valid_ack(
      * The parent must detect/reap this independent child exit, report failure,
      * retain the slot for one explicit cleanup retry, then release ownership.
      */
-    if (saw_power_control == 0u && (stop.nonce == 1u) {
+    if (saw_power_control == 0u && stop.nonce == 1u) {
         /* Publish a malformed response, never a valid ACK, then crash. */
         ack.magic = PROS_DML_SESSION_CONTROL_MAGIC ^ 1u;
         ack.version = PROS_DML_SESSION_CONTROL_VERSION;
@@ -201,7 +201,7 @@ static int smoke_send_malformed_then_valid_ack(
         return 38;
     }
 
-    if (saw_power_control == 0u && (stop.nonce == 3u) {
+    if (saw_power_control == 0u && stop.nonce == 3u) {
         /*
          * Deliberately withhold ACK, then block on a second receive. This
          * leaves the child alive but non-runnable while the parent exhausts
@@ -217,7 +217,7 @@ static int smoke_send_malformed_then_valid_ack(
         return result == sizeof(unexpected) ? -6 : -7;
     }
 
-    if (saw_power_control == 0u && (stop.nonce == 4u || stop.nonce == 5u) {
+    if (saw_power_control == 0u && (stop.nonce == 4u || stop.nonce == 5u)) {
         /*
          * Do not ACK. Touch a canonical user address that is deliberately
          * outside this process's mappings; the kernel must reap this process
@@ -581,77 +581,6 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
             return 15;
 
         /*
-         * Real CPL3 cooperative power-control round-trip. The child blocks
-         * on its actual receive endpoint, ACKs SUSPEND and RESUME with the
-         * exact monotonically increasing nonces, remains alive throughout,
-         * then exits only after the subsequent STOP/ACK.
-         */
-        enum pros_dml_group_power_state power_state;
-        enum pros_dml_group_session_state power_session_state;
-        if (pros_dml_session_group_start(&native_group, "smoke",
-                                         &power_session) != PROS_DML_OK ||
-            power_session == 0u ||
-            pros_dml_session_group_active_count(&native_group,
-                &active_sessions) != PROS_DML_OK || active_sessions != 1u ||
-            pros_dml_native_backend_active_count(&native_backend) != 1u ||
-            native_backend.slots[0].pid == 0u)
-            return 34;
-        if (pros_dml_session_group_prepare_suspend(&native_group) !=
-                PROS_DML_OK ||
-            (power_state = (enum pros_dml_group_power_state)
-                native_group.power_state) != PROS_DML_GROUP_POWER_SUSPENDED ||
-            pros_dml_session_group_active_count(&native_group,
-                &active_sessions) != PROS_DML_OK || active_sessions != 1u ||
-            pros_dml_session_group_get_state(&native_group, power_session,
-                &power_session_state) != PROS_DML_OK ||
-            power_session_state != PROS_DML_GROUP_SESSION_SUSPENDED ||
-            native_backend.slots[0].cooperatively_suspended != 1u ||
-            native_backend.slots[0].pid == 0u ||
-            native_backend.slots[0].pending_control_command != 0u)
-            return 35;
-        if (pros_dml_session_group_resume(&native_group) != PROS_DML_OK ||
-            (power_state = (enum pros_dml_group_power_state)
-                native_group.power_state) != PROS_DML_GROUP_POWER_ACTIVE ||
-            pros_dml_session_group_active_count(&native_group,
-                &active_sessions) != PROS_DML_OK || active_sessions != 1u ||
-            pros_dml_session_group_get_state(&native_group, power_session,
-                &power_session_state) != PROS_DML_OK ||
-            power_session_state != PROS_DML_GROUP_SESSION_RUNNING ||
-            native_backend.slots[0].cooperatively_suspended != 0u ||
-            native_backend.slots[0].last_control_nonce !=
-                native_backend.slots[0].runtime_handle + 1u)
-            return 36;
-        if (pros_dml_session_group_stop(&native_group, power_session) !=
-                PROS_DML_OK ||
-            pros_dml_session_group_active_count(&native_group,
-                &active_sessions) != PROS_DML_OK || active_sessions != 0u ||
-            pros_dml_native_backend_active_count(&native_backend) != 0u ||
-            pros_dml_session_group_get_state(&native_group, power_session,
-                &power_session_state) != PROS_DML_OK ||
-            power_session_state != PROS_DML_GROUP_SESSION_STOPPED)
-            return 37;
-
-        const uint32_t expected_power_events[] = {
-            PROS_DML_EVENT_SESSION_STARTING,
-            PROS_DML_EVENT_SESSION_STARTED,
-            PROS_DML_EVENT_SESSION_STOPPING,
-            PROS_DML_EVENT_SESSION_STOPPED
-        };
-        for (uint32_t i = 0u;
-             i < sizeof(expected_power_events) /
-                    sizeof(expected_power_events[0]); ++i) {
-            if (pros_dml_session_group_event_next(&native_group,
-                    power_session, &event) != PROS_DML_OK ||
-                event.type != expected_power_events[i] ||
-                event.sequence != (uint64_t)i + 9u ||
-                !same_text(event.desktop_id, "smoke"))
-                return (int)(330u + i);
-        }
-        if (pros_dml_session_group_event_next(&native_group, power_session,
-                                               &event) != PROS_DML_ENOENT)
-            return 334;
-
-        /*
          * Run the real CPL3 timeout case only after both concurrent sessions
          * have been fully reaped. This isolates the blocked-child timeout
          * from multi-child scheduler contention while retaining the separate
@@ -707,7 +636,7 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
              * the lifetime of that runtime object, so its second session
              * starts after the first session's eight drained events.
              */
-            if (event.sequence != (uint64_t)i + 13u)
+            if (event.sequence != (uint64_t)i + 9u)
                 return (int)(200u + i);
             if (!same_text(event.desktop_id, "smoke"))
                 return (int)(210u + i);
@@ -760,7 +689,7 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
                 return (int)(230u + i);
             if (event.type != expected_fault_events[i])
                 return (int)(240u + i);
-            if (event.sequence != (uint64_t)i + 21u)
+            if (event.sequence != (uint64_t)i + 17u)
                 return (int)(250u + i);
             if (!same_text(event.desktop_id, "smoke"))
                 return (int)(260u + i);
@@ -845,7 +774,7 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
                 return (int)(280u + i);
             if (event.type != expected_monitor_restart_events[i])
                 return (int)(290u + i);
-            if (event.sequence != (uint64_t)i + 27u)
+            if (event.sequence != (uint64_t)i + 23u)
                 return (int)(300u + i);
             if (!same_text(event.desktop_id, "smoke"))
                 return (int)(310u + i);
@@ -853,6 +782,77 @@ int dml_cpl3_smoke_main(uint64_t control_receive_handle,
         if (pros_dml_session_group_event_next(&native_group, restarted_session,
                                               &event) != PROS_DML_ENOENT)
             return 320;
+        /*
+         * Real CPL3 cooperative power-control round-trip. The child blocks
+         * on its actual receive endpoint, ACKs SUSPEND and RESUME with the
+         * exact monotonically increasing nonces, remains alive throughout,
+         * then exits only after the subsequent STOP/ACK.
+         */
+        enum pros_dml_group_power_state power_state;
+        enum pros_dml_group_session_state power_session_state;
+        if (pros_dml_session_group_start(&native_group, "smoke",
+                                         &power_session) != PROS_DML_OK ||
+            power_session == 0u ||
+            pros_dml_session_group_active_count(&native_group,
+                &active_sessions) != PROS_DML_OK || active_sessions != 1u ||
+            pros_dml_native_backend_active_count(&native_backend) != 1u ||
+            native_backend.slots[0].pid == 0u)
+            return 34;
+        if (pros_dml_session_group_prepare_suspend(&native_group) !=
+                PROS_DML_OK ||
+            (power_state = (enum pros_dml_group_power_state)
+                native_group.power_state) != PROS_DML_GROUP_POWER_SUSPENDED ||
+            pros_dml_session_group_active_count(&native_group,
+                &active_sessions) != PROS_DML_OK || active_sessions != 1u ||
+            pros_dml_session_group_get_state(&native_group, power_session,
+                &power_session_state) != PROS_DML_OK ||
+            power_session_state != PROS_DML_GROUP_SESSION_SUSPENDED ||
+            native_backend.slots[0].cooperatively_suspended != 1u ||
+            native_backend.slots[0].pid == 0u ||
+            native_backend.slots[0].pending_control_command != 0u)
+            return 35;
+        if (pros_dml_session_group_resume(&native_group) != PROS_DML_OK ||
+            (power_state = (enum pros_dml_group_power_state)
+                native_group.power_state) != PROS_DML_GROUP_POWER_ACTIVE ||
+            pros_dml_session_group_active_count(&native_group,
+                &active_sessions) != PROS_DML_OK || active_sessions != 1u ||
+            pros_dml_session_group_get_state(&native_group, power_session,
+                &power_session_state) != PROS_DML_OK ||
+            power_session_state != PROS_DML_GROUP_SESSION_RUNNING ||
+            native_backend.slots[0].cooperatively_suspended != 0u ||
+            native_backend.slots[0].last_control_nonce !=
+                native_backend.slots[0].runtime_handle + 1u)
+            return 36;
+        if (pros_dml_session_group_stop(&native_group, power_session) !=
+                PROS_DML_OK ||
+            pros_dml_session_group_active_count(&native_group,
+                &active_sessions) != PROS_DML_OK || active_sessions != 0u ||
+            pros_dml_native_backend_active_count(&native_backend) != 0u ||
+            pros_dml_session_group_get_state(&native_group, power_session,
+                &power_session_state) != PROS_DML_OK ||
+            power_session_state != PROS_DML_GROUP_SESSION_STOPPED)
+            return 37;
+
+        const uint32_t expected_power_events[] = {
+            PROS_DML_EVENT_SESSION_STARTING,
+            PROS_DML_EVENT_SESSION_STARTED,
+            PROS_DML_EVENT_SESSION_STOPPING,
+            PROS_DML_EVENT_SESSION_STOPPED
+        };
+        for (uint32_t i = 0u;
+             i < sizeof(expected_power_events) /
+                    sizeof(expected_power_events[0]); ++i) {
+            if (pros_dml_session_group_event_next(&native_group,
+                    power_session, &event) != PROS_DML_OK ||
+                event.type != expected_power_events[i] ||
+                event.sequence != (uint64_t)i + 32u ||
+                !same_text(event.desktop_id, "smoke"))
+                return (int)(330u + i);
+        }
+        if (pros_dml_session_group_event_next(&native_group, power_session,
+                                               &event) != PROS_DML_ENOENT)
+            return 334;
+
     }
     return 0;
 }
