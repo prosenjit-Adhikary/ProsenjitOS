@@ -245,6 +245,16 @@ int main(void)
     put64(memory.regions[0].bytes + 36u, 0x2000u);
     checksum(memory.regions[0].bytes, 44u, 9u);
 
+    /* A present but inaccessible XSDT falls back to a valid RSDT. */
+    init_rsdp2(rsdp, 0x3000u);
+    put32(rsdp + 16u, 0x1000u);
+    checksum(rsdp, 20u, 8u);
+    checksum(rsdp, 36u, 32u);
+    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_admitted_phys,
+                              &admitted, &result) == PROS_ACPI_ROOT_OK);
+    CHECK(result.root_table_phys == 0x1000u &&
+          result.madt_phys == 0x2000u && result.used_xsdt == 0u);
+
     /* ACPI revision 0 uses the 32-bit RSDT path. */
     memory.regions[0].size = 40u;
     init_sdt(memory.regions[0].bytes, "RSDT", 40u);
