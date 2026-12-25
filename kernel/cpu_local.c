@@ -86,6 +86,7 @@ int pros_cpu_local_init(struct pros_cpu_local_registry *registry,
         __atomic_store_n(&cpu->tlb_ipi_busy, 0u, __ATOMIC_RELAXED);
         __atomic_store_n(&cpu->tlb_ipi_request_generation, 0u, __ATOMIC_RELAXED);
         __atomic_store_n(&cpu->tlb_ipi_ack_generation, 0u, __ATOMIC_RELAXED);
+        __atomic_store_n(&cpu->tlb_ipi_abandoned_generation, 0u, __ATOMIC_RELAXED);
         __atomic_store_n(&cpu->tlb_ipi_virtual_address, 0u, __ATOMIC_RELAXED);
         __atomic_store_n(&cpu->tlb_ipi_invalidation_count, 0u, __ATOMIC_RELAXED);
     }
@@ -127,16 +128,23 @@ int pros_cpu_local_validate(const struct pros_cpu_local_registry *registry)
             &cpu->tlb_ipi_request_generation, __ATOMIC_ACQUIRE);
         uint64_t tlb_ack = __atomic_load_n(
             &cpu->tlb_ipi_ack_generation, __ATOMIC_ACQUIRE);
+        uint64_t tlb_abandoned = __atomic_load_n(
+            &cpu->tlb_ipi_abandoned_generation, __ATOMIC_ACQUIRE);
         uint64_t tlb_address = __atomic_load_n(
             &cpu->tlb_ipi_virtual_address, __ATOMIC_ACQUIRE);
         if (cpu->logical_id != i || cpu->topology_index != i ||
             cpu->is_bsp > 1u || online > 1u || ipi_ready > 1u ||
-            tlb_busy > 1u ||
+            tlb_busy > 2u ||
             (tlb_busy != 0u && ipi_ready == 0u) ||
             (ipi_ready != 0u &&
              (cpu->arch_state == 0u || cpu->idt_base == 0u ||
               cpu->idt_limit != 4095u)) ||
-            (tlb_busy == 0u && tlb_request != tlb_ack) ||
+            (tlb_busy == 0u &&
+             (tlb_request != tlb_ack || tlb_abandoned != 0u)) ||
+            (tlb_busy == 1u && tlb_abandoned != 0u &&
+             tlb_abandoned != tlb_request) ||
+            (tlb_busy == 2u &&
+             (tlb_abandoned != tlb_request || tlb_ack != tlb_request)) ||
             (tlb_request != 0u &&
              (tlb_address == 0u || (tlb_address & 0xFFFu) != 0u)) ||
             cpu->self != (uint64_t)(uintptr_t)cpu ||
