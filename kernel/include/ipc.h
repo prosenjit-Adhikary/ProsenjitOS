@@ -72,6 +72,7 @@ int ipc_channel_receive_reserve_for_thread(
     struct pros_ipc_channel *channel, struct pros_thread *thread,
     void *data, uint32_t capacity, uint32_t *length_out,
     uint64_t *token_out);
+/* Returns 1 only for an exact live owner/token match; otherwise returns 0. */
 int ipc_channel_receive_reservation_valid_for_thread(
     struct pros_thread *thread);
 int ipc_channel_receive_commit_for_thread(struct pros_thread *thread);
