@@ -255,10 +255,8 @@ void pros_apic_vector_registry_init(struct pros_apic_vector_registry *registry)
         return;
     for (uint32_t i = 0u; i < 256u; ++i) {
         struct pros_apic_vector_slot *slot = &registry->slots[i];
-        slot->owner = (uint8_t)((i < PROS_APIC_VECTOR_FIRST_EXTERNAL ||
-                                i == PROS_APIC_VECTOR_SYSCALL ||
-                                i > PROS_APIC_VECTOR_LAST_EXTERNAL) ?
-                                PROS_APIC_VECTOR_OWNER_RESERVED : 0u);
+        slot->owner = apic_vector_is_external((uint8_t)i) ? 0u :
+                      PROS_APIC_VECTOR_OWNER_RESERVED;
         slot->handler_registered = 0u;
         slot->route_active = 0u;
     }
