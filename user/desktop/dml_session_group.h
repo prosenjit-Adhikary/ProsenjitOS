@@ -102,6 +102,11 @@ int pros_dml_session_group_stop(
 int pros_dml_session_group_stop_all(
     struct pros_dml_session_group *group);
 
+/*
+ * All now_ticks inputs to monitor(), supervise(), and restart_failed() must
+ * come from the same monotonic source and never decrease during the group
+ * lifetime. A regression returns EBACKEND before polling or restarting.
+ */
 /* Poll active child processes; returns ECHILD_EXITED when one or more crashed. */
 int pros_dml_session_group_monitor(
     struct pros_dml_session_group *group,
