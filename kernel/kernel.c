@@ -1640,6 +1640,7 @@ extern void isr128(void);
 extern void isr32(void);
 extern void isr_apic_keyboard(void);
 extern void isr_apic_error(void);
+extern void isr_apic_smp_ipi(void);
 extern void isr255(void);
 extern void (*apic_vector_stub_table[])(void);
 extern void enter_user_mode(uint64_t entry, uint64_t stack_top, uint64_t initial_handle);
@@ -2202,6 +2203,7 @@ void idt_init(void) {
     }
     idt_set_gate(PROS_APIC_VECTOR_KEYBOARD, isr_apic_keyboard, 0);
     idt_set_gate(PROS_APIC_VECTOR_ERROR, isr_apic_error, 0);
+    idt_set_gate(PROS_APIC_VECTOR_SMP_IPI, isr_apic_smp_ipi, 0);
     idt_set_gate(PROS_APIC_VECTOR_SPURIOUS, isr255, 0);
     pros_apic_vector_registry_init(&boot_apic_vectors);
     /* The fixed scheduler timer vector is not dynamically allocated. Register
