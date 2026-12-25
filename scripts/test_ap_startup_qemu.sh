@@ -77,7 +77,8 @@ require_log() {
 
 require_log "SIPI candidate reserved by low-memory PMM policy = "
 require_log "SIPI trampoline copied; mailbox area zeroed; AP startup remains disabled"
-require_log "ProsenjitOS: AP hardware INIT/SIPI and C-entry READY QEMU test passed; APs started=0x0000000000000003; all CPUs remain offline except BSP"
+require_log "ProsenjitOS: AP-QEMU concurrent directed NMI rendezvous passed; all AP callbacks overlapped; APs remain offline"
+require_log "ProsenjitOS: AP hardware INIT/SIPI, C-entry READY and concurrent directed NMI/IST QEMU test passed; APs started=0x0000000000000003; all CPUs remain offline except BSP"
 # AP C-entry sets debug stage 7 only after GS_BASE write/readback succeeds.
 # The BSP emits one stage-9 transaction record and READY logical-ID record
 # after each AP completes C-entry; these are the authoritative per-AP checks.
@@ -101,8 +102,8 @@ ap_nmi_count="$(grep -Fc 'ProsenjitOS: AP-QEMU directed NMI/IST delivery verifie
     tail -n 240 "$TEST_DIR/serial.log" >&2 || true
     exit 1
 }
-if grep -Fq "ERROR AP-QEMU directed NMI/IST delivery failed" "$TEST_DIR/serial.log"; then
-    echo "directed AP NMI/IST verification reported a failure" >&2
+if grep -Fq "ERROR AP-QEMU concurrent directed NMI rendezvous failed" "$TEST_DIR/serial.log"; then
+    echo "concurrent directed AP NMI rendezvous reported a failure" >&2
     tail -n 240 "$TEST_DIR/serial.log" >&2 || true
     exit 1
 fi
@@ -114,4 +115,4 @@ if grep -Fq "ERROR AP hardware startup QEMU test failed" "$TEST_DIR/serial.log";
     exit 1
 fi
 
-echo "ProsenjitOS: four-vCPU AP INIT/SIPI and C-entry READY QEMU test passed"
+echo "ProsenjitOS: four-vCPU AP INIT/SIPI, C-entry READY and concurrent AP NMI/IST QEMU test passed"
