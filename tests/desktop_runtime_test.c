@@ -1,5 +1,6 @@
 #include "dml_runtime.h"
 #include "dml_session_group.h"
+#include "dml_service.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -1100,6 +1101,90 @@ int main(void)
                   PROS_DML_OK && active == 0u, 32);
         CHECK(pros_dml_session_group_prepare_suspend(&group) == PROS_DML_OK &&
               pros_dml_session_group_resume(&group) == PROS_DML_OK, 32);
+    }
+
+    /*
+     * The service owns an immutable catalog snapshot and is the control-plane
+     * entry point for start/stop, periodic supervision, and power transitions.
+     */
+    {
+        struct pros_dml_service service = {0};
+        struct mock_backend mock = {0};
+        struct pros_dml_runtime_ops service_ops = {
+            mock_start, mock_stop, mock_poll
+        };
+        struct pros_dml_session_group_report report;
+        uint64_t old_handle = 0u, current_handle = 0u, suspended_handle = 0u;
+        uint32_t active = 0u;
+        char saved_entry_byte = manager.entries[0].manifest.entry_point[0];
+
+        CHECK(pros_dml_service_init(
+                  &service,
+                  (const struct pros_dml_manager *)(const void *)&service,
+                  &service_ops, &mock) == PROS_DML_EINVAL &&
+              service.magic == 0u, 34);
+        CHECK(pros_dml_service_init(&service, &manager, &service_ops, &mock) ==
+              PROS_DML_OK &&
+              pros_dml_service_init(&service, &manager, &service_ops, &mock) ==
+                  PROS_DML_ESTATE, 34);
+        CHECK(pros_dml_service_set_restart_policy(&service, 1u, 10u) ==
+              PROS_DML_OK, 34);
+
+        /* The caller's catalog can change after init; service uses its copy. */
+        manager.entries[0].manifest.entry_point[0] = '!';
+        CHECK(pros_dml_service_start(&service, "session", &old_handle) ==
+              PROS_DML_OK && old_handle != 0u, 34);
+        manager.entries[0].manifest.entry_point[0] = saved_entry_byte;
+
+        mock.poll_crash_once = 1;
+        CHECK(pros_dml_service_tick(&service, 100u, &report) == PROS_DML_OK &&
+              report.crashed_count == 1u &&
+              report.cooldown_pending_count == 1u, 34);
+        CHECK(pros_dml_service_tick(&service, 109u, &report) == PROS_DML_OK &&
+              report.restarted_count == 0u &&
+              report.cooldown_pending_count == 1u, 34);
+        CHECK(pros_dml_service_tick(&service, 110u, &report) == PROS_DML_OK &&
+              report.restarted_count == 1u &&
+              report.restart_result_count == 1u &&
+              report.restart_results[0].previous_session_handle == old_handle &&
+              report.restart_results[0].status == PROS_DML_OK, 34);
+        current_handle = report.restart_results[0].current_session_handle;
+        CHECK(current_handle > old_handle &&
+              pros_dml_service_active_count(&service, &active) ==
+                  PROS_DML_OK && active == 1u, 34);
+
+        CHECK(pros_dml_service_tick(
+                  &service, 120u,
+                  (struct pros_dml_session_group_report *)(void *)&service) ==
+                  PROS_DML_EINVAL &&
+              service.magic == PROS_DML_SERVICE_MAGIC, 34);
+        CHECK(pros_dml_service_start(
+                  &service, "session", (uint64_t *)(void *)&service) ==
+                  PROS_DML_EINVAL &&
+              service.magic == PROS_DML_SERVICE_MAGIC, 34);
+        CHECK(pros_dml_service_active_count(
+                  &service, (uint32_t *)(void *)&service) ==
+                  PROS_DML_EINVAL &&
+              service.magic == PROS_DML_SERVICE_MAGIC, 34);
+
+        CHECK(pros_dml_service_stop(&service, current_handle) == PROS_DML_OK &&
+              pros_dml_service_active_count(&service, &active) ==
+                  PROS_DML_OK && active == 0u, 34);
+        CHECK(pros_dml_service_start(&service, "session",
+                                     &suspended_handle) == PROS_DML_OK &&
+              suspended_handle != 0u, 34);
+        CHECK(pros_dml_service_suspend(&service) == PROS_DML_OK &&
+              pros_dml_service_active_count(&service, &active) ==
+                  PROS_DML_OK && active == 0u, 34);
+        CHECK(pros_dml_service_tick(&service, 200u, &report) ==
+                  PROS_DML_ESTATE &&
+              report.crashed_count == 0u, 34);
+        CHECK(pros_dml_service_resume(&service) == PROS_DML_OK, 34);
+        CHECK(pros_dml_service_start(&service, "session",
+                                     &suspended_handle) == PROS_DML_OK &&
+              suspended_handle != 0u, 34);
+        CHECK(pros_dml_service_stop(&service, suspended_handle) == PROS_DML_OK &&
+              pros_dml_service_suspend(&service) == PROS_DML_OK, 34);
     }
 
     CHECK(run_runtime_concurrency_regression() == 0, 28);
