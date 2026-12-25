@@ -969,26 +969,59 @@ int address_space_selftest(void) {
         address_space_destroy(&space);
         return -58;
     }
-    if (address_space_map_user_page(&space, PROSENJIT_USER_STACK_VA,
-                                     0u, 0u) != -2 ||
-        address_space_unmap_user_page(&space, PROSENJIT_USER_TEST_VA,
-                                      0) != -2 ||
-        address_space_destroy(&space) != -3 ||
-        address_space_can_destroy(&space) != -3 ||
-        address_space_cpu_leave(&space, simulated_cpu1_id) != -4 ||
-        (__atomic_load_n(&space.active_cpu_mask, __ATOMIC_ACQUIRE) &
-         (1ULL << simulated_cpu1_id)) == 0u ||
-        address_space_cpu_leave_for_cpu(
-            &space, simulated_cpu1_id, &simulated_cpu1) != 0 ||
-        address_space_destroy(&space) != -3 ||
-        address_space_cpu_leave_for_cpu(
-            &space, simulated_cpu2_id, &simulated_cpu2) != 0) {
-        (void)address_space_cpu_leave_for_cpu(
-            &space, simulated_cpu1_id, &simulated_cpu1);
-        (void)address_space_cpu_leave_for_cpu(
-            &space, simulated_cpu2_id, &simulated_cpu2);
+    if (address_space_map_user_page(&space, PROSENJIT_USER_STACK_VA, 0u, 0u) != -2) {
+        (void)address_space_cpu_leave_for_cpu(&space, simulated_cpu1_id, &simulated_cpu1);
+        (void)address_space_cpu_leave_for_cpu(&space, simulated_cpu2_id, &simulated_cpu2);
         address_space_destroy(&space);
-        return -59;
+        return -61;
+    }
+    if (address_space_unmap_user_page(&space, PROSENJIT_USER_TEST_VA, 0) != -2) {
+        (void)address_space_cpu_leave_for_cpu(&space, simulated_cpu1_id, &simulated_cpu1);
+        (void)address_space_cpu_leave_for_cpu(&space, simulated_cpu2_id, &simulated_cpu2);
+        address_space_destroy(&space);
+        return -62;
+    }
+    if (address_space_destroy(&space) != -3) {
+        (void)address_space_cpu_leave_for_cpu(&space, simulated_cpu1_id, &simulated_cpu1);
+        (void)address_space_cpu_leave_for_cpu(&space, simulated_cpu2_id, &simulated_cpu2);
+        address_space_destroy(&space);
+        return -63;
+    }
+    if (address_space_can_destroy(&space) != -3) {
+        (void)address_space_cpu_leave_for_cpu(&space, simulated_cpu1_id, &simulated_cpu1);
+        (void)address_space_cpu_leave_for_cpu(&space, simulated_cpu2_id, &simulated_cpu2);
+        address_space_destroy(&space);
+        return -64;
+    }
+    if (address_space_cpu_leave(&space, simulated_cpu1_id) != -4) {
+        (void)address_space_cpu_leave_for_cpu(&space, simulated_cpu1_id, &simulated_cpu1);
+        (void)address_space_cpu_leave_for_cpu(&space, simulated_cpu2_id, &simulated_cpu2);
+        address_space_destroy(&space);
+        return -65;
+    }
+    if ((__atomic_load_n(&space.active_cpu_mask, __ATOMIC_ACQUIRE) & (1ULL << simulated_cpu1_id)) == 0u) {
+        (void)address_space_cpu_leave_for_cpu(&space, simulated_cpu1_id, &simulated_cpu1);
+        (void)address_space_cpu_leave_for_cpu(&space, simulated_cpu2_id, &simulated_cpu2);
+        address_space_destroy(&space);
+        return -66;
+    }
+    if (address_space_cpu_leave_for_cpu(&space, simulated_cpu1_id, &simulated_cpu1) != 0) {
+        (void)address_space_cpu_leave_for_cpu(&space, simulated_cpu1_id, &simulated_cpu1);
+        (void)address_space_cpu_leave_for_cpu(&space, simulated_cpu2_id, &simulated_cpu2);
+        address_space_destroy(&space);
+        return -67;
+    }
+    if (address_space_destroy(&space) != -3) {
+        (void)address_space_cpu_leave_for_cpu(&space, simulated_cpu1_id, &simulated_cpu1);
+        (void)address_space_cpu_leave_for_cpu(&space, simulated_cpu2_id, &simulated_cpu2);
+        address_space_destroy(&space);
+        return -68;
+    }
+    if (address_space_cpu_leave_for_cpu(&space, simulated_cpu2_id, &simulated_cpu2) != 0) {
+        (void)address_space_cpu_leave_for_cpu(&space, simulated_cpu1_id, &simulated_cpu1);
+        (void)address_space_cpu_leave_for_cpu(&space, simulated_cpu2_id, &simulated_cpu2);
+        address_space_destroy(&space);
+        return -69;
     }
 
     if (address_space_map_user_page(&space, PROSENJIT_USER_TEST_VA,
