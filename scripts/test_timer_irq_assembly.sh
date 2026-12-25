@@ -648,10 +648,11 @@ for invariant in \
     'spin_budget' \
     'pros_apic_lapic_timer_stop' \
     'apic_wait_vector_quiescent' \
-    'kernel_apic_vector_release' \
+    'timer_dispatch_delta' \
     'apic_fallback_to_legacy_pic_pit' \
-    'apic_eoi_dispatch_count - eoi_count_before' \
-    'diagnostic periodic interrupt/EOI test passed'; do
+    'timer_dispatch_delta == timer_eoi_delta' \
+    'apic_lapic_timer_dispatch_count' \
+    'LAPIC fixed-vector calibration and periodic timer/EOI test passed'; do
     grep -Fq "$invariant" <<<"$APIC_TIMER_TEST" || {
         echo "LAPIC timer calibration/delivery regression invariant missing: $invariant" >&2
         exit 1
@@ -770,8 +771,8 @@ restore_pit_line="$(grep -nF 'pic_set_irq_mask(0u, 0u)' <<<"$SCHEDULER_HANDOFF" 
     echo "scheduler-clock handoff must be break-before-make and rollback stop-before-restore" >&2
     exit 1
 }
-grep -Fq 'boot_apic_handlers[PROS_APIC_VECTOR_LAPIC_TIMER] = timer_dispatch;' "$KERNEL_C" || {
-    echo "fixed LAPIC scheduler vector is not connected to the monotonic timer dispatcher" >&2
+grep -Fq 'boot_apic_handlers[PROS_APIC_VECTOR_LAPIC_TIMER] = apic_lapic_timer_dispatch;' "$KERNEL_C" || {
+    echo "fixed LAPIC scheduler vector is not connected to the counted monotonic timer dispatcher" >&2
     exit 1
 }
 
