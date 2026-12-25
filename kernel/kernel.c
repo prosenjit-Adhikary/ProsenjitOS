@@ -3645,6 +3645,8 @@ static void apic_test_rtc_gsi_delivery(void)
     uint8_t old_register_a;
     uint8_t old_register_b;
     uint8_t vector = 0u;
+    uint8_t allocated = 0u;
+    uint8_t handler_registered = 0u;
     uint8_t route_active = 0u;
     uint8_t rtc_configured = 0u;
     uint8_t route_quiescent = 0u;
@@ -3681,8 +3683,11 @@ static void apic_test_rtc_gsi_delivery(void)
     serial_write("ProsenjitOS: APIC RTC checkpoint 3; CMOS periodic source disabled\n");
     rc = kernel_apic_vector_allocate(owner, &vector);
     if (rc == PROS_APIC_OK) {
+        allocated = 1u;
         rc = kernel_apic_vector_register_handler(vector, owner,
                                                    apic_rtc_periodic_test_handler);
+        if (rc == PROS_APIC_OK)
+            handler_registered = 1u;
     }
     if (rc == PROS_APIC_OK)
         rc = kernel_apic_route_isa_irq_masked(8u, vector, owner);
@@ -3744,8 +3749,14 @@ static void apic_test_rtc_gsi_delivery(void)
      * A handler-registered vector cannot be recycled until a hardware-backed
      * cross-CPU retirement protocol exists. This one-shot boot diagnostic
      * deliberately retains its now-masked vector slot and handler for the
-     * remainder of boot; attempting release here must return EBUSY by policy.
+     * remainder of boot. If handler registration itself failed, however, the
+     * allocated slot has no callback or route and is safe to release.
      */
+    if (allocated && !handler_registered) {
+        int release_rc = kernel_apic_vector_release(vector, owner);
+        if (release_rc != PROS_APIC_OK && rc == PROS_APIC_OK)
+            rc = release_rc;
+    }
 
     irq_flags = apic_local_irq_save();
     eoi_count_delta = apic_eoi_dispatch_count - eoi_count_before;
