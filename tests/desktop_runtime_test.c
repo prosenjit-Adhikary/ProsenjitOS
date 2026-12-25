@@ -182,6 +182,38 @@ static int drain_service_events(
     return rc == PROS_DML_ENOENT ? 0 : -1;
 }
 
+struct service_event_capture {
+    struct pros_dml_service *service;
+    uint32_t count;
+    uint32_t types[16];
+    uint32_t query_done;
+    uint32_t active_count;
+    int active_query_rc;
+};
+
+static void capture_service_event(
+    const struct pros_dml_runtime_event *event, void *opaque)
+{
+    struct service_event_capture *capture =
+        (struct service_event_capture *)opaque;
+    if (!capture || !event)
+        return;
+    if (capture->count < sizeof(capture->types) / sizeof(capture->types[0]))
+        capture->types[capture->count] = event->type;
+    if (capture->count != UINT32_MAX)
+        ++capture->count;
+
+    /*
+     * The event consumer is deliberately re-entrant: event callbacks must run
+     * after the service gate has been released.
+     */
+    if (!capture->query_done && capture->service) {
+        capture->active_query_rc = pros_dml_service_active_count(
+            capture->service, &capture->active_count);
+        capture->query_done = 1u;
+    }
+}
+
 static struct pros_dml_manifest make_manifest(const char *id,
                                                const char *dependency)
 {
@@ -1126,8 +1158,9 @@ int main(void)
             mock_start, mock_stop, mock_poll
         };
         struct pros_dml_session_group_report report;
+        struct service_event_capture capture = {0};
         uint64_t old_handle = 0u, current_handle = 0u, suspended_handle = 0u;
-        uint32_t active = 0u;
+        uint32_t active = 0u, events_delivered = 0u;
         char saved_entry_byte = manager.entries[0].manifest.entry_point[0];
 
         CHECK(pros_dml_service_init(
@@ -1149,28 +1182,47 @@ int main(void)
         manager.entries[0].manifest.entry_point[0] = saved_entry_byte;
         CHECK(drain_service_events(&service, old_handle) == 0, 34);
 
+        capture.service = &service;
+        capture.active_query_rc = PROS_DML_ESTATE;
         mock.poll_crash_once = 1;
-        CHECK(pros_dml_service_tick(&service, 100u, &report) == PROS_DML_OK &&
+        CHECK(pros_dml_service_pump(
+                  &service, 100u, capture_service_event, &capture,
+                  &report, &events_delivered) == PROS_DML_OK &&
               report.crashed_count == 1u &&
-              report.cooldown_pending_count == 1u, 34);
-        CHECK(pros_dml_service_tick(&service, 109u, &report) == PROS_DML_OK &&
+              report.cooldown_pending_count == 1u &&
+              events_delivered == 1u && capture.count == 1u &&
+              capture.types[0] == PROS_DML_EVENT_SESSION_CRASHED &&
+              capture.query_done == 1u &&
+              capture.active_query_rc == PROS_DML_OK, 34);
+        uint32_t captured_before_cooldown = capture.count;
+        CHECK(pros_dml_service_pump(
+                  &service, 109u, capture_service_event, &capture,
+                  &report, &events_delivered) == PROS_DML_OK &&
               report.restarted_count == 0u &&
-              report.cooldown_pending_count == 1u, 34);
-        CHECK(pros_dml_service_tick(&service, 110u, &report) == PROS_DML_OK &&
+              report.cooldown_pending_count == 1u &&
+              events_delivered == 0u &&
+              capture.count == captured_before_cooldown, 34);
+        CHECK(pros_dml_service_pump(
+                  &service, 110u, capture_service_event, &capture,
+                  &report, &events_delivered) == PROS_DML_OK &&
               report.restarted_count == 1u &&
               report.restart_result_count == 1u &&
               report.restart_results[0].previous_session_handle == old_handle &&
-              report.restart_results[0].status == PROS_DML_OK, 34);
+              report.restart_results[0].status == PROS_DML_OK &&
+              events_delivered <= PROS_DML_SERVICE_MAX_EVENTS_PER_PUMP, 34);
         current_handle = report.restart_results[0].current_session_handle;
         CHECK(current_handle > old_handle &&
               pros_dml_service_active_count(&service, &active) ==
                   PROS_DML_OK && active == 1u, 34);
         CHECK(drain_service_events(&service, current_handle) == 0, 34);
 
-        CHECK(pros_dml_service_tick(
-                  &service, 120u,
-                  (struct pros_dml_session_group_report *)(void *)&service) ==
-                  PROS_DML_EINVAL &&
+        CHECK(pros_dml_service_pump(
+                  &service, 120u, capture_service_event, &capture,
+                  &report, (uint32_t *)(void *)&report) == PROS_DML_EINVAL &&
+              service.magic == PROS_DML_SERVICE_MAGIC, 34);
+        CHECK(pros_dml_service_pump(
+                  &service, 120u, capture_service_event, &capture,
+                  &report, (uint32_t *)(void *)&service) == PROS_DML_EINVAL &&
               service.magic == PROS_DML_SERVICE_MAGIC, 34);
         CHECK(pros_dml_service_start(
                   &service, "session", (uint64_t *)(void *)&service) ==
@@ -1198,9 +1250,10 @@ int main(void)
               pros_dml_service_active_count(&service, &active) ==
                   PROS_DML_OK && active == 0u, 34);
         CHECK(drain_service_events(&service, suspended_handle) == 0, 34);
-        CHECK(pros_dml_service_tick(&service, 200u, &report) ==
-                  PROS_DML_ESTATE &&
-              report.crashed_count == 0u, 34);
+        CHECK(pros_dml_service_pump(
+                  &service, 200u, capture_service_event, &capture,
+                  &report, &events_delivered) == PROS_DML_ESTATE &&
+              report.crashed_count == 0u && events_delivered == 0u, 34);
         CHECK(pros_dml_service_resume(&service) == PROS_DML_OK, 34);
         CHECK(pros_dml_service_start(&service, "session",
                                      &suspended_handle) == PROS_DML_OK &&
