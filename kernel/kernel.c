@@ -2694,6 +2694,8 @@ uint64_t kernel_last_exception_rip(void) { return health_last_exception_rip; }
  * invalidates locally before publishing the matching acknowledgement. It
  * takes no lock and does not touch address-space metadata.
  */
+static int kernel_tlb_virtual_address_valid(uint64_t virtual_address);
+
 static uint64_t apic_smp_ipi_service_tlb(struct pros_cpu_local *cpu)
 {
     uint64_t generation;
