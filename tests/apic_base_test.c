@@ -209,6 +209,9 @@ int main(void)
                               (1ULL << 15) | (1ULL << 13) | 0x42u));
         CHECK(pros_apic_build_masked_redirection(0x80u, 0u, 0u, 0u,
                                                   &redirection) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_build_masked_redirection(
+              PROS_APIC_VECTOR_SMP_IPI, 0u, 0u, 0u,
+              &redirection) == PROS_APIC_EINVAL);
         CHECK(pros_apic_build_masked_redirection(0x42u, 0u, 2u, 0u,
                                                   &redirection) == PROS_APIC_EINVAL);
         CHECK(pros_apic_build_masked_redirection(0x42u, 0u, 0u, 2u,
@@ -230,7 +233,13 @@ int main(void)
               PROS_APIC_VECTOR_OWNER_RESERVED);
         CHECK(registry.slots[PROS_APIC_VECTOR_SPURIOUS].owner ==
               PROS_APIC_VECTOR_OWNER_RESERVED);
-        CHECK(registry.slots[0x7Fu].owner == PROS_APIC_VECTOR_OWNER_RESERVED);
+        CHECK(PROS_APIC_VECTOR_SMP_IPI == 0x7Fu);
+        CHECK(registry.slots[PROS_APIC_VECTOR_SMP_IPI].owner ==
+              PROS_APIC_VECTOR_OWNER_RESERVED);
+        CHECK(pros_apic_vector_register_handler(
+              &registry, PROS_APIC_VECTOR_SMP_IPI, 2u) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_vector_can_route(
+              &registry, PROS_APIC_VECTOR_SMP_IPI, 2u) == PROS_APIC_EINVAL);
         CHECK(registry.slots[0xDFu].owner == PROS_APIC_VECTOR_OWNER_RESERVED);
         CHECK(pros_apic_vector_register_handler(
               &registry, PROS_APIC_VECTOR_KEYBOARD, 2u) == PROS_APIC_EINVAL);
