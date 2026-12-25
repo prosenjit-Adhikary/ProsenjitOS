@@ -3737,12 +3737,12 @@ static void apic_test_rtc_gsi_delivery(void)
     apic_rtc_cmos_write(0x0Au, old_register_a);
     (void)apic_rtc_cmos_read(0x0Cu);
 
-    if (allocated && !route_active &&
-        (!route_was_prepared || route_quiescent)) {
-        int release_rc = kernel_apic_vector_release(vector, owner);
-        if (release_rc != PROS_APIC_OK)
-            rc = release_rc;
-    }
+    /*
+     * A handler-registered vector cannot be recycled until a hardware-backed
+     * cross-CPU retirement protocol exists. This one-shot boot diagnostic
+     * deliberately retains its now-masked vector slot and handler for the
+     * remainder of boot; attempting release here must return EBUSY by policy.
+     */
 
     irq_flags = apic_local_irq_save();
     eoi_count_delta = apic_eoi_dispatch_count - eoi_count_before;
@@ -4683,9 +4683,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: object handle-table reference validation passed\n");
-    if (address_space_selftest() != 0) {
-        serial_write("ProsenjitOS: ERROR address-space deep self-test failed\n");
-        for (;;) __asm__ volatile ("cli; hlt");
+    {
+        int address_space_rc = address_space_selftest();
+        if (address_space_rc != 0) {
+            serial_write("ProsenjitOS: ERROR address-space deep self-test failed; rc=");
+            serial_hex64((uint64_t)(int64_t)address_space_rc);
+            serial_write("\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
     }
     serial_write("ProsenjitOS: address-space deep isolation self-test passed\n");
     if (pros_log_selftest() != PROS_LOG_OK) {
