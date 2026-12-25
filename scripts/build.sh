@@ -89,8 +89,9 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
 "$BUILD/acpi_madt_test"
 
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" -I"$ROOT/kernel/include" \
-    "$ROOT/kernel/boot_protocol.c" "$ROOT/kernel/acpi_root.c" \
-    "$ROOT/tests/acpi_root_test.c" -o "$BUILD/acpi_root_test"
+    "$ROOT/kernel/boot_protocol.c" "$ROOT/kernel/acpi_memory.c" \
+    "$ROOT/kernel/acpi_root.c" "$ROOT/tests/acpi_root_test.c" \
+    -o "$BUILD/acpi_root_test"
 "$BUILD/acpi_root_test"
 
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" -I"$ROOT/kernel/include" \
