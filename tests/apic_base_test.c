@@ -210,6 +210,15 @@ int main(void)
               PROS_APIC_VECTOR_OWNER_RESERVED);
         CHECK(registry.slots[PROS_APIC_VECTOR_LAPIC_TIMER].owner ==
               PROS_APIC_VECTOR_OWNER_LAPIC_TIMER);
+        CHECK(registry.slots[PROS_APIC_VECTOR_SMP_IPI].owner ==
+              PROS_APIC_VECTOR_OWNER_RESERVED);
+        CHECK(pros_apic_vector_register_handler(
+              &registry, PROS_APIC_VECTOR_SMP_IPI, 2u) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_vector_can_route(
+              &registry, PROS_APIC_VECTOR_SMP_IPI, 2u) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_build_masked_redirection(
+              PROS_APIC_VECTOR_SMP_IPI, 0u, 0u, 0u,
+              &redirection) == PROS_APIC_EINVAL);
         CHECK(pros_apic_vector_register_handler(
               &registry, PROS_APIC_VECTOR_LAPIC_TIMER,
               PROS_APIC_VECTOR_OWNER_LAPIC_TIMER) == PROS_APIC_OK);
@@ -273,6 +282,16 @@ int main(void)
         CHECK(pros_apic_encode_icr_nmi(0x2Au,
               &icr_high, &icr_low) == PROS_APIC_OK);
         CHECK(icr_high == 0x2A000000u && icr_low == (4u << 8));
+        CHECK(pros_apic_encode_icr_smp_ipi(0x2Au,
+              &icr_high, &icr_low) == PROS_APIC_OK);
+        CHECK(icr_high == 0x2A000000u &&
+              icr_low == PROS_APIC_VECTOR_SMP_IPI);
+        CHECK(pros_apic_encode_icr_smp_ipi(0xFFu,
+              &icr_high, &icr_low) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_encode_icr_smp_ipi(0x2Au,
+              NULL, &icr_low) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_encode_icr_smp_ipi(0x2Au,
+              &icr_high, NULL) == PROS_APIC_EINVAL);
         CHECK(pros_apic_encode_icr_nmi(0x00u,
               &icr_high, &icr_low) == PROS_APIC_OK);
         CHECK(icr_high == 0u && icr_low == (4u << 8));
