@@ -2387,7 +2387,63 @@ static int ap_startup_qemu_selftest(void)
         return rc;
     }
 
-    serial_write("ProsenjitOS: AP hardware INIT/SIPI, C-entry READY, concurrent NMI/IST and fixed SMP IPI QEMU test passed; APs started=");
+    /*
+     * All APs remain offline, but their test-only interrupt readiness permits
+     * a real directed 0x7F IPI to exercise the per-CPU TLB request/ack mailbox.
+     * The requested user VA is deliberately unmapped in the kernel CR3: INVLPG
+     * is harmless while still proving receiver-side service and generation ack.
+     */
+    {
+        uint64_t target_mask =
+            ((1ULL << count) - 1ULL) &
+            ~(1ULL << boot_cpu_runtime.topology.bsp_index);
+        uint64_t before[PROS_CPU_TOPOLOGY_MAX_CPUS] = {0};
+        for (uint32_t target = 0u; target < count; ++target) {
+            if (target == boot_cpu_runtime.topology.bsp_index)
+                continue;
+            struct pros_cpu_local *cpu =
+                &boot_cpu_local_registry.cpus[target];
+            if (__atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) == 0u ||
+                __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u ||
+                pros_cpu_runtime_state(&boot_cpu_runtime, target) !=
+                    PROS_CPU_STARTING ||
+                cpu->current_thread != 0u || cpu->current_process != 0u)
+                return PROS_AP_STARTUP_ESTATE;
+            before[target] = __atomic_load_n(
+                &cpu->tlb_ipi_invalidation_count, __ATOMIC_ACQUIRE);
+        }
+        rc = kernel_tlb_shootdown_test_mask(
+            target_mask, PROSENJIT_USER_CODE_VA);
+        if (rc != PROS_TLB_SHOOTDOWN_OK) {
+            serial_write("ProsenjitOS: ERROR AP-QEMU remote TLB shootdown failed rc=");
+            serial_hex64((uint64_t)(int64_t)rc);
+            serial_write("\n");
+            return PROS_AP_STARTUP_ESTATE;
+        }
+        for (uint32_t target = 0u; target < count; ++target) {
+            if (target == boot_cpu_runtime.topology.bsp_index)
+                continue;
+            struct pros_cpu_local *cpu =
+                &boot_cpu_local_registry.cpus[target];
+            uint64_t request = __atomic_load_n(
+                &cpu->tlb_ipi_request_generation, __ATOMIC_ACQUIRE);
+            uint64_t acknowledged = __atomic_load_n(
+                &cpu->tlb_ipi_ack_generation, __ATOMIC_ACQUIRE);
+            if (request == 0u || acknowledged != request ||
+                __atomic_load_n(&cpu->tlb_ipi_busy, __ATOMIC_ACQUIRE) != 0u ||
+                __atomic_load_n(&cpu->tlb_ipi_invalidation_count,
+                                __ATOMIC_ACQUIRE) != before[target] + 1u ||
+                __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u ||
+                cpu->current_thread != 0u || cpu->current_process != 0u)
+                return PROS_AP_STARTUP_EFORMAT;
+            serial_write("ProsenjitOS: AP-QEMU remote TLB generation/ack verified logical ID=");
+            serial_hex64(target);
+            serial_write("\n");
+        }
+    }
+    serial_write("ProsenjitOS: AP-QEMU remote TLB invalidation and generation ACK passed; all APs remain offline\n");
+
+    serial_write("ProsenjitOS: AP hardware INIT/SIPI, C-entry READY, concurrent NMI/IST, fixed SMP IPI and remote TLB ACK QEMU test passed; APs started=");
     serial_hex64(started);
     serial_write("; all CPUs remain offline except BSP\n");
     return PROS_AP_STARTUP_OK;
