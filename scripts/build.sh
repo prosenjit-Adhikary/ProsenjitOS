@@ -107,6 +107,14 @@ gcc -std=c11 -Wall -Wextra -Werror -DPROSENJIT_HOST_TEST \
     -o "$BUILD/process_attach_race_test"
 "$BUILD/process_attach_race_test"
 
+# Exercise concurrent BSP/AP timer interrupts with independent per-CPU preemption
+# cadence while keeping the exported monotonic uptime clock BSP-owned.
+gcc -std=c11 -Wall -Wextra -Werror -pthread \
+    -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/timer.c" "$ROOT/tests/timer_smp_test.c" \
+    -o "$BUILD/timer_smp_test"
+"$BUILD/timer_smp_test"
+
 # Validate per-thread user FS/GS base state without touching privileged MSRs.
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
     "$ROOT/tests/user_segment_state_test.c" \
