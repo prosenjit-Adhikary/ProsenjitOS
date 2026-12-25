@@ -2694,7 +2694,7 @@ uint64_t kernel_last_exception_rip(void) { return health_last_exception_rip; }
  * invalidates locally before publishing the matching acknowledgement. It
  * takes no lock and does not touch address-space metadata.
  */
-static void apic_smp_ipi_service_tlb(struct pros_cpu_local *cpu)
+static uint64_t apic_smp_ipi_service_tlb(struct pros_cpu_local *cpu)
 {
     uint64_t generation;
     uint64_t acknowledged;
@@ -2702,18 +2702,18 @@ static void apic_smp_ipi_service_tlb(struct pros_cpu_local *cpu)
 
     if (!cpu ||
         __atomic_load_n(&cpu->tlb_ipi_busy, __ATOMIC_ACQUIRE) == 0u)
-        return;
+        return 0u;
     generation = __atomic_load_n(&cpu->tlb_ipi_request_generation,
                                  __ATOMIC_ACQUIRE);
     acknowledged = __atomic_load_n(&cpu->tlb_ipi_ack_generation,
                                    __ATOMIC_ACQUIRE);
     if (generation == 0u || generation == acknowledged)
-        return;
+        return 0u;
 
     virtual_address = __atomic_load_n(&cpu->tlb_ipi_virtual_address,
                                       __ATOMIC_RELAXED);
-    if (virtual_address == 0u || (virtual_address & 0xFFFu) != 0u)
-        return;
+    if (!kernel_tlb_virtual_address_valid(virtual_address))
+        return 0u;
 
     __asm__ volatile ("invlpg (%0)" : : "r"(virtual_address) : "memory");
     __atomic_fetch_add(&cpu->tlb_ipi_invalidation_count, 1u,
@@ -2732,8 +2732,8 @@ static void apic_smp_ipi_service_tlb(struct pros_cpu_local *cpu)
                           __ATOMIC_RELEASE);
     }
 #endif
-    __atomic_store_n(&cpu->tlb_ipi_ack_generation, generation,
-                     __ATOMIC_RELEASE);
+    /* The dispatcher publishes this generation only after its local EOI. */
+    return generation;
 }
 
 /*
@@ -3078,13 +3078,17 @@ static int kernel_tlb_shootdown_test_mask(uint64_t target_mask,
  * Fixed system IPI callback. It runs on the receiving CPU with IF=0, takes no
  * locks, allocates nothing, and leaves local EOI ownership to the dispatcher.
  */
-static struct pros_cpu_local *apic_smp_ipi_dispatch(void)
+static struct pros_cpu_local *apic_smp_ipi_dispatch(
+    uint64_t *tlb_ack_generation_out)
 {
     struct pros_cpu_local *cpu = pros_segment_state_current_cpu();
+    if (tlb_ack_generation_out)
+        *tlb_ack_generation_out = 0u;
     if (!cpu)
         return 0;
     __atomic_fetch_add(&cpu->smp_ipi_entry_count, 1u, __ATOMIC_RELAXED);
-    apic_smp_ipi_service_tlb(cpu);
+    if (tlb_ack_generation_out)
+        *tlb_ack_generation_out = apic_smp_ipi_service_tlb(cpu);
 #if defined(PROS_AP_STARTUP_QEMU_TEST)
     if (cpu->is_bsp == 0u && cpu->logical_id < 64u &&
         __atomic_load_n(&boot_ap_ipi_rendezvous_active,
@@ -3115,12 +3119,24 @@ void apic_interrupt_dispatch(uint64_t *frame)
      * returning to the interrupted AP bootstrap loop.
      */
     if (vector == PROS_APIC_VECTOR_SMP_IPI) {
-        struct pros_cpu_local *cpu = apic_smp_ipi_dispatch();
+        uint64_t tlb_ack_generation = 0u;
+        struct pros_cpu_local *cpu =
+            apic_smp_ipi_dispatch(&tlb_ack_generation);
         if (boot_lapic_mmio)
             pros_apic_lapic_eoi(boot_lapic_mmio);
-        if (cpu)
+        if (cpu) {
             __atomic_fetch_add(&cpu->smp_ipi_eoi_count, 1u,
                                __ATOMIC_RELEASE);
+            /*
+             * ACK follows INVLPG and local EOI. Therefore a sender cannot
+             * recycle this CPU's mailbox while the previous vector is still
+             * in service; a subsequent same-vector IPI cannot be coalesced
+             * into the first handler's unretired interrupt.
+             */
+            if (tlb_ack_generation != 0u)
+                __atomic_store_n(&cpu->tlb_ipi_ack_generation,
+                                 tlb_ack_generation, __ATOMIC_RELEASE);
+        }
         return;
     }
 
