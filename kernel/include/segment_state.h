@@ -17,6 +17,9 @@ struct pros_thread;
 #define PROS_MSR_IA32_GS_BASE          0xC0000101u
 #define PROS_MSR_IA32_KERNEL_GS_BASE   0xC0000102u
 
+/* Resolve current GS_BASE to the matching validated CPU-local record. */
+struct pros_cpu_local *pros_segment_state_current_cpu(void);
+
 /* Install the per-CPU kernel GS base and clear user-controlled FSGSBASE. */
 int pros_segment_state_init_cpu(struct pros_cpu_local *cpu);
 
