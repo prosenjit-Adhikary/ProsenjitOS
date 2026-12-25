@@ -164,6 +164,10 @@ validate_usable_range:
     jz .fail
     cmp dword [si + 16], 1
     jne .advance
+    ; AddressRangeErrorLog memory remains firmware-owned even when the
+    ; descriptor's E820 type is 1; never place the loader/kernel there.
+    test dword [si + 20], 8
+    jnz .advance
     ; This boot path uses 32-bit physical addresses; a nonzero base high
     ; dword cannot cover the requested low-memory range.
     cmp dword [si + 4], 0
