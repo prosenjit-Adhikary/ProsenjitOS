@@ -21,6 +21,7 @@ trap 'rm -rf "$TMP_DIR"' EXIT
   "$ROOT/user/desktop/desktop_manager.c" \
   "$ROOT/user/desktop/dml_runtime.c" \
   "$ROOT/user/desktop/dml_session_group.c" \
+  "$ROOT/user/desktop/dml_service.c" \
   "$ROOT/tests/desktop_runtime_test.c" \
   -pthread \
   -o "$TMP_DIR/desktop_runtime_test"
@@ -65,6 +66,7 @@ for source in \
   desktop_manager.c \
   dml_runtime.c \
   dml_session_group.c \
+  dml_service.c \
   dml_native_backend.c \
   dml_session_control.c
 do
@@ -82,6 +84,7 @@ LD_BIN="${LD:-ld}"
   "$TMP_DIR/freestanding/desktop_manager.o" \
   "$TMP_DIR/freestanding/dml_runtime.o" \
   "$TMP_DIR/freestanding/dml_session_group.o" \
+  "$TMP_DIR/freestanding/dml_service.o" \
   "$TMP_DIR/freestanding/dml_native_backend.o" \
   "$TMP_DIR/freestanding/dml_session_control.o" \
   -o "$TMP_DIR/freestanding/dml-session-runtime.o"
