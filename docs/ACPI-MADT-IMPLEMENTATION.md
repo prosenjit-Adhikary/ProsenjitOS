@@ -39,10 +39,11 @@ TinyUSB upstream references:
 
 The next increment adds `kernel/acpi_root.c` and its public contract in
 `kernel/include/acpi_root.h`. Given a copied, checksum-validated RSDP, it
-selects the XSDT for ACPI revision 2+ when its address is nonzero, otherwise
-uses the RSDT. It validates the selected root table's signature, declared
-length, checksum, entry width, and bounded entry count before searching for
-the APIC (MADT) signature. The MADT header/table is also mapped and checksum
+prefers the XSDT for ACPI revision 2+ when its address is nonzero. If that
+XSDT cannot be read or fails root-table signature, length, checksum, entry
+width, or bounded-entry validation, it falls back to the RSDT when present.
+A structurally valid XSDT remains authoritative while its entries are
+searched for the APIC (MADT) signature. The MADT header/table is also mapped and checksum
 validated, and its physical address and declared length are returned.
 
 All physical access is delegated to a platform-supplied bounded reader
