@@ -196,6 +196,14 @@ static volatile uint64_t apic_error_interrupt_count;
 static volatile uint64_t apic_unexpected_interrupt_count;
 static volatile uint64_t apic_eoi_dispatch_count;
 static volatile uint64_t apic_lapic_timer_eoi_count;
+static volatile uint64_t apic_lapic_timer_dispatch_count;
+
+/* Count fixed-vector dispatches separately from legacy PIC timer ticks. */
+static void apic_lapic_timer_dispatch(uint64_t *frame)
+{
+    __atomic_fetch_add(&apic_lapic_timer_dispatch_count, 1u, __ATOMIC_RELAXED);
+    timer_dispatch(frame);
+}
 static struct pros_apic_vector_registry boot_apic_vectors;
 static pros_apic_irq_handler boot_apic_handlers[256];
 static uint32_t boot_apic_vector_gsi[256];
@@ -2676,7 +2684,7 @@ void idt_init(void) {
             PROS_APIC_VECTOR_OWNER_LAPIC_TIMER) != PROS_APIC_OK) {
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    boot_apic_handlers[PROS_APIC_VECTOR_LAPIC_TIMER] = timer_dispatch;
+    boot_apic_handlers[PROS_APIC_VECTOR_LAPIC_TIMER] = apic_lapic_timer_dispatch;
     /* CPL3 syscall entry uses the scheduler-published per-thread RSP0.
      * Keep IST=0 so each syscall frame lives on its owning thread's kernel
      * stack rather than the shared IST1 stack. */
@@ -3255,7 +3263,7 @@ void apic_interrupt_dispatch(uint64_t *frame)
         pros_apic_lapic_eoi(boot_lapic_mmio);
         ++apic_eoi_dispatch_count;
         if (vector == PROS_APIC_VECTOR_LAPIC_TIMER) {
-            ++apic_lapic_timer_eoi_count;
+            __atomic_fetch_add(&apic_lapic_timer_eoi_count, 1u, __ATOMIC_RELEASE);
             struct pros_cpu_local *timer_cpu =
                 pros_segment_state_current_cpu();
             if (timer_cpu)
@@ -3790,9 +3798,9 @@ static void apic_test_lapic_timer(void)
     uint8_t pit_irq_masked = 1u;
     uint64_t start_tick = 0u;
     uint64_t spin_budget;
-    uint64_t timer_irq_before = 0u;
+    uint64_t timer_dispatch_before = 0u;
     uint64_t timer_eoi_before = 0u;
-    uint64_t timer_irq_delta = 0u;
+    uint64_t timer_dispatch_delta = 0u;
     uint64_t timer_eoi_delta = 0u;
     uint32_t pm_start = 0u;
     uint32_t pm_now = 0u;
@@ -3828,8 +3836,10 @@ static void apic_test_lapic_timer(void)
      * Snapshot only the timer-specific counters; unrelated device EOIs must
      * not affect this diagnostic's exactly-once accounting.
      */
-    timer_irq_before = timer_irq_count();
-    timer_eoi_before = apic_lapic_timer_eoi_count;
+    timer_dispatch_before = __atomic_load_n(
+        &apic_lapic_timer_dispatch_count, __ATOMIC_ACQUIRE);
+    timer_eoi_before = __atomic_load_n(
+        &apic_lapic_timer_eoi_count, __ATOMIC_ACQUIRE);
 
     /* Sample the independent reference immediately before arming the LAPIC. */
     if (use_pm_timer) {
@@ -3922,8 +3932,10 @@ static void apic_test_lapic_timer(void)
         goto cleanup;
 
     /* Validate periodic delivery through the production timer dispatch path. */
-    timer_irq_before = timer_irq_count();
-    timer_eoi_before = apic_lapic_timer_eoi_count;
+    timer_dispatch_before = __atomic_load_n(
+        &apic_lapic_timer_dispatch_count, __ATOMIC_ACQUIRE);
+    timer_eoi_before = __atomic_load_n(
+        &apic_lapic_timer_eoi_count, __ATOMIC_ACQUIRE);
     flags = apic_local_irq_save();
     rc = pros_apic_lapic_timer_configure(
         boot_lapic_mmio, vector, 1u, 3u, periodic_count);
@@ -3942,7 +3954,7 @@ static void apic_test_lapic_timer(void)
             goto cleanup;
         }
         spin_budget = 500000000ULL;
-        while ((apic_lapic_timer_eoi_count - timer_eoi_before) <
+        while ((__atomic_load_n(&apic_lapic_timer_eoi_count, __ATOMIC_ACQUIRE) - timer_eoi_before) <
                    required_interrupts &&
                spin_budget != 0u) {
             if (acpi_pm_timer_read(&pm_now) != 0 ||
@@ -3984,11 +3996,14 @@ static void apic_test_lapic_timer(void)
             rc = PROS_APIC_EBUSY;
     }
 
-    timer_irq_delta = timer_irq_count() - timer_irq_before;
-    timer_eoi_delta = apic_lapic_timer_eoi_count - timer_eoi_before;
+    timer_dispatch_delta = __atomic_load_n(
+        &apic_lapic_timer_dispatch_count, __ATOMIC_ACQUIRE) -
+        timer_dispatch_before;
+    timer_eoi_delta = __atomic_load_n(
+        &apic_lapic_timer_eoi_count, __ATOMIC_ACQUIRE) - timer_eoi_before;
     if (rc == PROS_APIC_OK &&
         timer_eoi_delta >= required_interrupts &&
-        timer_irq_delta == timer_eoi_delta &&
+        timer_dispatch_delta == timer_eoi_delta &&
         vector_quiescent) {
         serial_write("ProsenjitOS: LAPIC fixed-vector calibration and periodic timer/EOI test passed; reference source=");
         serial_write(use_pm_timer ? "ACPI PM timer" : "PIT/ExtINT");
@@ -4017,8 +4032,8 @@ static void apic_test_lapic_timer(void)
         serial_hex64(reference_ticks);
         serial_write("; elapsed LAPIC counts=");
         serial_hex64(elapsed_counts);
-        serial_write("; timer IRQ delta=");
-        serial_hex64(timer_irq_delta);
+        serial_write("; timer dispatch delta=");
+        serial_hex64(timer_dispatch_delta);
         serial_write("; timer EOI delta=");
         serial_hex64(timer_eoi_delta);
         serial_write("\n");
