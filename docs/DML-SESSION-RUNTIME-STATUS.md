@@ -698,3 +698,15 @@ This section supersedes the earlier unchecked deferred-release implementation it
 - [x] Inspected exact-head Build/Boot logs: `desktop runtime tests passed`; ISO QEMU and Native BIOS QEMU both show vector-14 CPL3 process termination, DML runtime completion with exit status zero, independent STOP/ACK completion, and nested process/handle/IPC resource-baseline restoration. The configured QEMU observation windows end with expected exit status 124 after all required markers; both workflow steps passed.
 
 **Status at source/test head `d1bfcf5c47969762ed2e33ab79304ad79f7dda49`: host monitor/restart budget regression + Build/Boot + Security Architecture PASS. Phase 3 remains IN PROGRESS / NOT COMPLETE pending authenticated production package trust provisioning, automatic production supervisor-service integration, suspend/resume fail-closed integration, kernel-enforced cross-session capability policy, SMP process/thread/IPC lifetime safety, and dependency-chain reconciliation.**
+
+
+### 2026-12-25 — DML fail-closed suspend/resume lifecycle
+
+- [x] Added a versioned session-group power lifecycle: ACTIVE → SUSPENDING → SUSPENDED. `prepare_suspend` stops active sessions in reverse group order and returns success only when every session is stopped; any backend stop error restores ACTIVE and vetoes platform suspend.
+- [x] While SUSPENDED, new starts, monitoring, restart-policy changes, and failed-session restarts are rejected. The invariant requires zero active sessions while suspended. A duplicate suspend is rejected.
+- [x] `resume` re-opens the ACTIVE gate but deliberately does not auto-restart previously stopped sessions; the caller/service must explicitly start them again.
+- [x] Host regressions cover successful suspend of multiple sessions, start/monitor rejection while suspended, duplicate suspend rejection, resume and new start, and a stop failure that vetoes suspend followed by cleanup retry.
+- [x] Exact source/test head `ec2daa0c38b5a681a223c397f3e4de6c647b9140`: Build/Boot run [51733654976](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51733654976) **PASS**; Security Architecture run [51733654907](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51733654907) **PASS**. Exact Build/Boot logs show host DML tests passed and both ISO and Native BIOS QEMU reached the full CPL3 DML completion, CPU page-fault termination, concurrent-session STOP/ACK, and resource-baseline restoration markers.
+- **Platform integration remains open:** the OS currently has no system suspend/resume power-management hook. The DML API now provides a fail-closed contract, but the future platform power manager must call `prepare_suspend` and only enter suspend on success, then call `resume` after wake.
+
+**Status at source/test head `ec2daa0c38b5a681a223c397f3e4de6c647b9140`: fail-closed DML suspend/resume host regression + Build/Boot + Security Architecture PASS. Platform PM hook integration remains a production gate.**
