@@ -62,6 +62,11 @@ int pros_dml_service_stop(
     uint64_t session_handle);
 /* Stop/reap every child; unlike suspend, this does not retain live processes. */
 int pros_dml_service_stop_all(struct pros_dml_service *service);
+/*
+ * now_ticks supplied to tick() and pump() must use one monotonic source and
+ * never decrease during the service lifetime. Regressions return EBACKEND
+ * before supervision or event delivery.
+ */
 int pros_dml_service_tick(
     struct pros_dml_service *service,
     uint64_t now_ticks,
