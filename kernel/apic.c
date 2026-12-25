@@ -507,3 +507,16 @@ int pros_apic_encode_icr_startup(uint32_t destination_apic_id,
     *icr_low = low;
     return PROS_APIC_OK;
 }
+
+int pros_apic_encode_icr_nmi(uint32_t destination_apic_id,
+                             uint32_t *icr_high, uint32_t *icr_low)
+{
+    uint32_t high, low;
+    if (!icr_high || !icr_low || destination_apic_id >= 0xFFu)
+        return PROS_APIC_EINVAL;
+    high = destination_apic_id << 24;
+    low = 4u << 8; /* Fixed physical destination, edge-triggered NMI. */
+    *icr_high = high;
+    *icr_low = low;
+    return PROS_APIC_OK;
+}
