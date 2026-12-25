@@ -25,6 +25,7 @@ void pros_input_init(void)
     __atomic_store_n(&event_head, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&event_tail, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&event_dropped, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&event_consumer_busy, 0u, __ATOMIC_RELEASE);
     ps2_extended_prefix = 0u;
     ps2_pause_remaining = 0u;
 }
