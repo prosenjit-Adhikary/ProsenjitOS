@@ -13,6 +13,14 @@ static int input_peek_commit_test(void)
     uint32_t count = 0u;
 
     pros_input_init();
+    if (pros_input_consumer_begin() != PROS_INPUT_OK)
+        return 1;
+    if (pros_input_consumer_begin() != PROS_INPUT_EBUSY ||
+        pros_input_read_events(events, 2u, &count) != PROS_INPUT_EBUSY) {
+        pros_input_consumer_end();
+        return 1;
+    }
+    pros_input_consumer_end();
     if (pros_input_peek_events(events, 2u, &count) != PROS_INPUT_ENOENT ||
         count != 0u)
         return 1;

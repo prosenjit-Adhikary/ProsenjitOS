@@ -15,6 +15,8 @@ static struct pros_input_event event_queue[PROS_INPUT_QUEUE_CAPACITY];
 static volatile uint32_t event_head;
 static volatile uint32_t event_tail;
 static volatile uint64_t event_dropped;
+/* Serializes the peek -> user copy -> consume transaction across readers. */
+static volatile uint32_t event_consumer_busy;
 static uint8_t ps2_extended_prefix;
 static uint8_t ps2_pause_remaining;
 
@@ -119,6 +121,20 @@ int pros_input_peek_events(struct pros_input_event *events,
     return count == 0u ? PROS_INPUT_ENOENT : PROS_INPUT_OK;
 }
 
+int pros_input_consumer_begin(void)
+{
+    uint32_t expected = 0u;
+    return __atomic_compare_exchange_n(&event_consumer_busy, &expected, 1u,
+                                       0, __ATOMIC_ACQUIRE,
+                                       __ATOMIC_RELAXED)
+               ? PROS_INPUT_OK : PROS_INPUT_EBUSY;
+}
+
+void pros_input_consumer_end(void)
+{
+    __atomic_store_n(&event_consumer_busy, 0u, __ATOMIC_RELEASE);
+}
+
 int pros_input_consume_events(uint32_t count)
 {
     uint32_t tail;
@@ -137,14 +153,17 @@ int pros_input_consume_events(uint32_t count)
 int pros_input_read_events(struct pros_input_event *events,
                            uint32_t capacity, uint32_t *count_out)
 {
-    int rc = pros_input_peek_events(events, capacity, count_out);
-    if (rc != PROS_INPUT_OK)
-        return rc;
-    if (pros_input_consume_events(*count_out) != PROS_INPUT_OK) {
+    int rc;
+    if (pros_input_consumer_begin() != PROS_INPUT_OK)
+        return PROS_INPUT_EBUSY;
+    rc = pros_input_peek_events(events, capacity, count_out);
+    if (rc == PROS_INPUT_OK &&
+        pros_input_consume_events(*count_out) != PROS_INPUT_OK) {
         *count_out = 0u;
-        return PROS_INPUT_EIO;
+        rc = PROS_INPUT_EIO;
     }
-    return PROS_INPUT_OK;
+    pros_input_consumer_end();
+    return rc;
 }
 
 #ifndef PROSENJIT_HOST_TEST
@@ -230,6 +249,8 @@ int pros_input_selftest(void)
      * advance beyond the currently queued input batch.
      */
     pros_input_init();
+    if (pros_input_consumer_begin() != PROS_INPUT_OK)
+        return PROS_INPUT_EIO;
     if (pros_input_submit_key(0x1Eu, 1u, 200u) != PROS_INPUT_OK ||
         pros_input_peek_events(events, 2u, &count) != PROS_INPUT_OK ||
         count != 1u || events[0].value0 != 0x1Eu ||
@@ -240,8 +261,11 @@ int pros_input_selftest(void)
         count != 1u ||
         pros_input_consume_events(1u) != PROS_INPUT_OK ||
         pros_input_peek_events(events, 2u, &count) != PROS_INPUT_ENOENT ||
-        count != 0u)
+        count != 0u) {
+        pros_input_consumer_end();
         return PROS_INPUT_EIO;
+    }
+    pros_input_consumer_end();
 
     pros_input_init();
     for (uint32_t i = 0u; i < PROS_INPUT_QUEUE_CAPACITY; ++i)

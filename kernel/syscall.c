@@ -459,27 +459,36 @@ ipc_receive_retry: ;
                 return;
             }
 
+            /*
+             * Reserve the consumer transaction before peeking. The reservation
+             * spans only bounded kernel work and copy_to_user; it is not a
+             * scheduler lock and is never held across a blocking operation.
+             */
+            if (pros_input_consumer_begin() != PROS_INPUT_OK) {
+                registers[0] = PROSENJIT_SYSCALL_EAGAIN;
+                return;
+            }
             int rc = pros_input_peek_events(events, (uint32_t)capacity,
                                             &count);
             if (rc == PROS_INPUT_ENOENT) {
+                pros_input_consumer_end();
                 registers[0] = PROSENJIT_SYSCALL_EAGAIN;
                 return;
             }
             if (rc != PROS_INPUT_OK || count == 0u ||
                 copy_to_user(&process->address_space, buffer, events,
                              count * sizeof(struct pros_input_event)) != 0) {
+                pros_input_consumer_end();
                 registers[0] = PROSENJIT_SYSCALL_EBADF;
                 return;
             }
-            /*
-             * Commit only after the complete batch has been copied. A bad
-             * user destination therefore cannot silently discard key events.
-             * This stream intentionally has one capability-authorized reader.
-             */
+            /* Commit only after the complete batch has been copied. */
             if (pros_input_consume_events(count) != PROS_INPUT_OK) {
+                pros_input_consumer_end();
                 registers[0] = PROSENJIT_SYSCALL_EAGAIN;
                 return;
             }
+            pros_input_consumer_end();
             registers[0] = count;
             return;
         }
