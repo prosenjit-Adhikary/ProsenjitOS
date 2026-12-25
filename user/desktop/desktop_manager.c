@@ -25,7 +25,7 @@ static int manager_valid(const struct pros_dml_manager *manager)
                 entry->reserved[1] != 0u ||
                 entry->reserved[2] != 0u ||
                 entry->session_state >
-                    (uint32_t)PROS_DML_SESSION_FAILED ||
+                    (uint32_t)PROS_DML_SESSION_RESUMING ||
                 manifest_validate(manager, &entry->manifest) != PROS_DML_OK)
                 return 0;
         } else if (entry->registered != 0u ||
@@ -442,8 +442,21 @@ static int dml_transition_allowed(enum pros_dml_session_state current,
                next == PROS_DML_SESSION_FAILED ||
                next == PROS_DML_SESSION_STOPPED;
     case PROS_DML_SESSION_RUNNING:
-        return next == PROS_DML_SESSION_STOPPING ||
+        return next == PROS_DML_SESSION_SUSPENDING ||
+               next == PROS_DML_SESSION_STOPPING ||
                next == PROS_DML_SESSION_FAILED;
+    case PROS_DML_SESSION_SUSPENDING:
+        return next == PROS_DML_SESSION_SUSPENDED ||
+               next == PROS_DML_SESSION_FAILED ||
+               next == PROS_DML_SESSION_STOPPING;
+    case PROS_DML_SESSION_SUSPENDED:
+        return next == PROS_DML_SESSION_RESUMING ||
+               next == PROS_DML_SESSION_FAILED ||
+               next == PROS_DML_SESSION_STOPPING;
+    case PROS_DML_SESSION_RESUMING:
+        return next == PROS_DML_SESSION_RUNNING ||
+               next == PROS_DML_SESSION_FAILED ||
+               next == PROS_DML_SESSION_STOPPING;
     case PROS_DML_SESSION_STOPPING:
         return next == PROS_DML_SESSION_STOPPED ||
                next == PROS_DML_SESSION_FAILED;
@@ -469,7 +482,7 @@ int pros_dml_get_state(const struct pros_dml_manager *manager,
     /* Public manager storage may be corrupted; never report an invalid state
      * as a successful observation to lifecycle callers. */
     if (manager->entries[index].session_state >
-        (uint32_t)PROS_DML_SESSION_FAILED)
+        (uint32_t)PROS_DML_SESSION_RESUMING)
         return PROS_DML_ESTATE;
     *out_state = (enum pros_dml_session_state)
         manager->entries[index].session_state;
@@ -485,7 +498,7 @@ int pros_dml_transition(struct pros_dml_manager *manager,
 
     if (!manager_valid(manager) || !id_valid(desktop_id) ||
         (int32_t)next_state < (int32_t)PROS_DML_SESSION_STOPPED ||
-        (int32_t)next_state > (int32_t)PROS_DML_SESSION_FAILED)
+        (int32_t)next_state > (int32_t)PROS_DML_SESSION_RESUMING)
         return PROS_DML_EINVAL;
     index = dml_find(manager, desktop_id);
     if (index < 0)
