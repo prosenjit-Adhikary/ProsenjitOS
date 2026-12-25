@@ -68,6 +68,14 @@ int main(void)
                           __ATOMIC_ACQUIRE) == 0u);
     CHECK(__atomic_load_n(&registry.cpus[1].timer_last_preempt_tick,
                           __ATOMIC_ACQUIRE) == 0u);
+    CHECK(__atomic_load_n(&registry.cpus[0].lapic_timer_eoi_count,
+                          __ATOMIC_ACQUIRE) == 0u);
+    CHECK(__atomic_load_n(&registry.cpus[1].lapic_timer_eoi_count,
+                          __ATOMIC_ACQUIRE) == 0u);
+    CHECK(__atomic_load_n(&registry.cpus[0].ap_timer_test_state,
+                          __ATOMIC_ACQUIRE) == 0u);
+    CHECK(__atomic_load_n(&registry.cpus[1].ap_timer_test_state,
+                          __ATOMIC_ACQUIRE) == 0u);
     CHECK(__atomic_load_n(&registry.cpus[0].smp_ipi_entry_count,
                           __ATOMIC_ACQUIRE) == 0u);
     CHECK(__atomic_load_n(&registry.cpus[1].smp_ipi_entry_count,
