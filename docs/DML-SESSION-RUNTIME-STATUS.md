@@ -10,7 +10,8 @@ Scope: userspace Desktop Management Layer (DML), native process adapter, and Pha
 - Runtime/service event delivery is bounded and generation-tagged. Supervision supports child-exit detection, bounded restart budgets, cooldowns, failure events, and retryable cleanup.
 - The native process adapter constructs the canonical PROCESS_SPAWN V2 request, creates per-child IPC control endpoints, performs STOP/ACK, observes process exit/wait, closes endpoint handles, and preserves ownership when shutdown/cleanup must be retried.
 - The CPL3/QEMU smoke fixture exercises a real native-backend parent/child transaction, including nested VFS-backed spawn, STOP/ACK, wait/reap, endpoint closure, and restoration of the fixture's process/handle/IPC resource baseline. The fixture uses test-only executable admission; it is not proof of production package trust.
-- `pros_dml_service_run()` provides a bounded supervisor/event loop using the native monotonic-clock and scheduler-yield syscalls. It validates nonzero/stable clock frequency and non-decreasing ticks, pumps supervision/events, yields between iterations, and stops/quiesces owned children before returning. A backwards clock sample now fails closed and is covered by a host regression test.
+- `pros_dml_service_run()` provides a bounded supervisor/event loop using the native monotonic-clock and scheduler-yield syscalls. It validates nonzero/stable clock frequency and non-decreasing ticks, pumps supervision/events, yields between iterations, and stops/quiesces owned children before returning.
+- The session-group also enforces one shared, non-decreasing tick sequence across its public `monitor()`, `restart_failed()`, and `supervise()` entry points. A backwards sample returns `PROS_DML_EBACKEND` before polling or restarting; the direct API paths and persistent service-loop path both have regression coverage.
 - DML lifecycle preparation can stop owned sessions before a platform suspend and allow starts again after resume. It does not suspend live processes in place and is not yet connected to platform ACPI/UEFI power-management callbacks.
 
 ## Security and ownership boundaries
@@ -25,12 +26,12 @@ Scope: userspace Desktop Management Layer (DML), native process adapter, and Pha
 
 ## Latest exact-head verification
 
-- DML branch head: `de0fd69589457bb4860bbac986121f77c7553378`.
-- Build/Boot run [51831652972](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51831652972): **PASS**.
-- Security Architecture run [51831652980](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51831652980): **PASS**.
-- The Build/Boot run passed architecture/documentation checks, CI path-mapping and QEMU policy tests, desktop/DML unit tests (including the clock-regression case), Security Control Center tests, timer/IRQ checks, kernel build, ProsenjitFS diagnostics, exFAT formatter, ISO QEMU, and Native BIOS QEMU.
-- Host output included desktop manager/runtime/native-backend tests passing. The CPL3 smoke logs included session STOP/ACK, child exit/reap, endpoint cleanup, cooperative lifecycle control, and process/handle/IPC fixture-baseline restoration.
-- These results validate the exact DML branch head and its current stacked dependency snapshot. They do not authorize merging the dependency chain or claim production trust provisioning/SMP completion.
+- Verified implementation/test head before this documentation-only refresh: `7a44d2997b6a2b94f3cd436d520ce252891edb5f`.
+- Build/Boot run [51832948550](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51832948550): **PASS**.
+- Security Architecture run [51832948558](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51832948558): **PASS**.
+- The Build/Boot run passed architecture/documentation checks, CI path-mapping and QEMU policy tests, desktop/DML unit tests (including service-loop and direct session-group clock regressions), Security Control Center tests, timer/IRQ checks, kernel build, ProsenjitFS diagnostics, exFAT formatter, ISO QEMU, and Native BIOS QEMU.
+- Host output included desktop manager/runtime/native-backend tests passing. The CPL3 smoke logs included session STOP/ACK, child exit/reap, endpoint cleanup, cooperative SUSPEND/RESUME nonce round-trip, and process/handle/IPC fixture-baseline restoration on both boot paths.
+- These results validate the exact implementation/test head and its current stacked dependency snapshot. They do not authorize merging the dependency chain or claim production trust provisioning/SMP completion.
 
 ## Remaining Phase 3 gates
 
