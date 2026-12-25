@@ -118,6 +118,14 @@ void process_thread_attach_unlock(uint64_t irq_flags) {
 }
 
 #if defined(PROS_PROCESS_TEST_HOOKS)
+uint64_t process_test_registry_lock(void) {
+    return pros_ticket_lock_acquire(&process_registry_lock);
+}
+
+void process_test_registry_unlock(uint64_t irq_flags) {
+    pros_ticket_lock_release(&process_registry_lock, irq_flags);
+}
+
 uint32_t process_test_registry_lock_waiters(void) {
     uint32_t next = __atomic_load_n(&process_registry_lock.next, __ATOMIC_ACQUIRE);
     uint32_t owner = __atomic_load_n(&process_registry_lock.owner, __ATOMIC_ACQUIRE);
