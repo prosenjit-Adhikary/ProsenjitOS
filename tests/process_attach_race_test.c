@@ -366,10 +366,14 @@ static int process_reap_lookup_races(void) {
     }
     if (wait_for_reap_tickets(2u) != 0 ||
         pthread_create(&second, 0, reap_claim_worker, &race) != 0) {
-        process_test_registry_unlock(flags); (void)pthread_join(first, &first_result); return -4;
+        process_test_registry_unlock(flags);
+        atomic_store_explicit(&race.allow_lookup_release, 1u, memory_order_release);
+        (void)pthread_join(first, &first_result); return -4;
     }
     if (wait_for_reap_tickets(3u) != 0) {
-        process_test_registry_unlock(flags); (void)pthread_join(first, &first_result);
+        process_test_registry_unlock(flags);
+        atomic_store_explicit(&race.allow_lookup_release, 1u, memory_order_release);
+        (void)pthread_join(first, &first_result);
         (void)pthread_join(second, &second_result); return -5;
     }
     process_test_registry_unlock(flags);
@@ -446,7 +450,10 @@ int main(void) {
     }
 
     rc = process_reap_lookup_races();
-    if (rc != 0) { fprintf(stderr, "process lookup/reap ticket-order race failed: %d\\n", rc); return 1; }
+    if (rc != 0) {
+        fprintf(stderr, "process lookup/reap ticket-order race failed: %d\\n", rc);
+        return 1;
+    }
     puts("process attach/unregister and lookup/reap barrier races passed (production registry lock, both ticket orders)");
     return 0;
 }
