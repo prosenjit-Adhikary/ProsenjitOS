@@ -170,6 +170,18 @@ static void drain_events(struct pros_dml_runtime *runtime)
     }
 }
 
+static int drain_service_events(
+    struct pros_dml_service *service,
+    uint64_t session_handle)
+{
+    struct pros_dml_runtime_event event;
+    int rc;
+    do {
+        rc = pros_dml_service_event_next(service, session_handle, &event);
+    } while (rc == PROS_DML_OK);
+    return rc == PROS_DML_ENOENT ? 0 : -1;
+}
+
 static struct pros_dml_manifest make_manifest(const char *id,
                                                const char *dependency)
 {
@@ -1135,6 +1147,7 @@ int main(void)
         CHECK(pros_dml_service_start(&service, "session", &old_handle) ==
               PROS_DML_OK && old_handle != 0u, 34);
         manager.entries[0].manifest.entry_point[0] = saved_entry_byte;
+        CHECK(drain_service_events(&service, old_handle) == 0, 34);
 
         mock.poll_crash_once = 1;
         CHECK(pros_dml_service_tick(&service, 100u, &report) == PROS_DML_OK &&
@@ -1152,6 +1165,7 @@ int main(void)
         CHECK(current_handle > old_handle &&
               pros_dml_service_active_count(&service, &active) ==
                   PROS_DML_OK && active == 1u, 34);
+        CHECK(drain_service_events(&service, current_handle) == 0, 34);
 
         CHECK(pros_dml_service_tick(
                   &service, 120u,
@@ -1166,16 +1180,24 @@ int main(void)
                   &service, (uint32_t *)(void *)&service) ==
                   PROS_DML_EINVAL &&
               service.magic == PROS_DML_SERVICE_MAGIC, 34);
+        CHECK(pros_dml_service_event_next(
+                  &service, current_handle,
+                  (struct pros_dml_runtime_event *)(void *)&service) ==
+                  PROS_DML_EINVAL &&
+              service.magic == PROS_DML_SERVICE_MAGIC, 34);
 
         CHECK(pros_dml_service_stop(&service, current_handle) == PROS_DML_OK &&
               pros_dml_service_active_count(&service, &active) ==
                   PROS_DML_OK && active == 0u, 34);
+        CHECK(drain_service_events(&service, current_handle) == 0, 34);
         CHECK(pros_dml_service_start(&service, "session",
                                      &suspended_handle) == PROS_DML_OK &&
               suspended_handle != 0u, 34);
+        CHECK(drain_service_events(&service, suspended_handle) == 0, 34);
         CHECK(pros_dml_service_suspend(&service) == PROS_DML_OK &&
               pros_dml_service_active_count(&service, &active) ==
                   PROS_DML_OK && active == 0u, 34);
+        CHECK(drain_service_events(&service, suspended_handle) == 0, 34);
         CHECK(pros_dml_service_tick(&service, 200u, &report) ==
                   PROS_DML_ESTATE &&
               report.crashed_count == 0u, 34);
@@ -1183,6 +1205,7 @@ int main(void)
         CHECK(pros_dml_service_start(&service, "session",
                                      &suspended_handle) == PROS_DML_OK &&
               suspended_handle != 0u, 34);
+        CHECK(drain_service_events(&service, suspended_handle) == 0, 34);
         int service_stop_rc =
             pros_dml_service_stop(&service, suspended_handle);
         (void)fprintf(stderr,
@@ -1191,6 +1214,7 @@ int main(void)
             service.sessions.active_count,
             (unsigned long long)suspended_handle);
         CHECK(service_stop_rc == PROS_DML_OK, 34);
+        CHECK(drain_service_events(&service, suspended_handle) == 0, 35);
         int service_suspend_rc = pros_dml_service_suspend(&service);
         (void)fprintf(stderr,
             "DML service post-stop suspend rc=%d power=%u active=%u\\n",
