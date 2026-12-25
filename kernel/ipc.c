@@ -556,10 +556,14 @@ int ipc_channel_receive_reserve_for_thread(
         *token_out = 0u;
     if (!channel || !thread || !length_out || !token_out ||
         thread->ipc_receive_channel || thread->ipc_receive_token != 0u ||
+        thread->ipc_receive_buffer_pin.owner != 0 ||
+        thread->ipc_receive_buffer_pin.next != 0 ||
         thread->ipc_receive_buffer_pin.active != 0u ||
         thread->ipc_receive_buffer_pin.reserved != 0u ||
         thread->ipc_receive_buffer_pin.virtual_address != 0u ||
         thread->ipc_receive_buffer_pin.size != 0u ||
+        thread->ipc_receive_length_pin.owner != 0 ||
+        thread->ipc_receive_length_pin.next != 0 ||
         thread->ipc_receive_length_pin.active != 0u ||
         thread->ipc_receive_length_pin.reserved != 0u ||
         thread->ipc_receive_length_pin.virtual_address != 0u ||
@@ -626,13 +630,21 @@ int ipc_channel_receive_reservation_valid_for_thread(
         thread->ipc_receive_length_pin.reserved == 0u &&
         (thread->ipc_receive_buffer_pin.active
             ? (thread->process &&
+               thread->ipc_receive_buffer_pin.owner ==
+                   &thread->process->address_space &&
                thread->ipc_receive_buffer_pin.size != 0u)
-            : (thread->ipc_receive_buffer_pin.virtual_address == 0u &&
+            : (thread->ipc_receive_buffer_pin.owner == 0 &&
+               thread->ipc_receive_buffer_pin.next == 0 &&
+               thread->ipc_receive_buffer_pin.virtual_address == 0u &&
                thread->ipc_receive_buffer_pin.size == 0u)) &&
         (thread->ipc_receive_length_pin.active
             ? (thread->process &&
+               thread->ipc_receive_length_pin.owner ==
+                   &thread->process->address_space &&
                thread->ipc_receive_length_pin.size != 0u)
-            : (thread->ipc_receive_length_pin.virtual_address == 0u &&
+            : (thread->ipc_receive_length_pin.owner == 0 &&
+               thread->ipc_receive_length_pin.next == 0 &&
+               thread->ipc_receive_length_pin.virtual_address == 0u &&
                thread->ipc_receive_length_pin.size == 0u));
     ipc_unlock(channel, irq_flags);
     return valid;
