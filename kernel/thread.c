@@ -2180,9 +2180,25 @@ int thread_kernel_selftest(void) {
         return -104;
     if (address_space_destroy(&receive_termination_process.address_space) != -4)
         return -105;
+    /*
+     * Teardown preflight must reject a token whose metadata no longer matches
+     * the registered pinned range, without cancelling the reservation or
+     * changing process/thread state. Restore the exact token and retry.
+     */
+    uint64_t saved_receive_pin_size =
+        receive_termination_thread.ipc_receive_buffer_pin.size;
+    receive_termination_thread.ipc_receive_buffer_pin.size = UINT64_MAX;
+    if (thread_process_termination_preflight(
+            &receive_termination_process) == 0 ||
+        receive_termination_thread.state != PROS_THREAD_RUNNING ||
+        receive_termination_channel.receive_reserved != 1u ||
+        receive_termination_channel.object.refcount != 2u)
+        return -106;
+    receive_termination_thread.ipc_receive_buffer_pin.size =
+        saved_receive_pin_size;
     if (thread_process_termination_preflight(
             &receive_termination_process) != 0)
-        return -106;
+        return -113;
     if (thread_terminate_process(&receive_termination_process) != 0)
         return -107;
     if (receive_termination_thread.state != PROS_THREAD_DEAD ||
