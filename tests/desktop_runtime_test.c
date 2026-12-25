@@ -957,6 +957,66 @@ int main(void)
     }
 
     /*
+     * The supervisor tick owns polling and cooldown-gated restart under one
+     * session-group operation gate. It must not spin-restart a failed app or
+     * exceed the configured budget.
+     */
+    {
+        struct pros_dml_session_group group = {0};
+        struct mock_backend mock = {0};
+        struct pros_dml_runtime_ops supervisor_ops = {
+            mock_start, mock_stop, mock_poll
+        };
+        struct pros_dml_session_group_report report;
+        uint64_t old_handle = 0u, current_handle = 0u;
+        uint32_t active = 0u;
+        enum pros_dml_group_session_state state;
+
+        CHECK(pros_dml_session_group_init(&group, &manager,
+                                          &supervisor_ops, &mock) ==
+              PROS_DML_OK, 33);
+        CHECK(pros_dml_session_group_set_restart_policy(&group, 1u, 10u) ==
+              PROS_DML_OK, 33);
+        CHECK(pros_dml_session_group_start(&group, "session", &old_handle) ==
+              PROS_DML_OK && old_handle != 0u, 33);
+
+        mock.poll_crash_once = 1;
+        CHECK(pros_dml_session_group_supervise(&group, 100u, &report) ==
+              PROS_DML_OK && report.crashed_count == 1u &&
+              report.restarted_count == 0u &&
+              report.cooldown_pending_count == 1u &&
+              report.restart_budget_exhausted_count == 0u, 33);
+        CHECK(pros_dml_session_group_supervise(&group, 109u, &report) ==
+              PROS_DML_OK && report.crashed_count == 0u &&
+              report.restarted_count == 0u &&
+              report.cooldown_pending_count == 1u, 33);
+        CHECK(pros_dml_session_group_supervise(&group, 110u, &report) ==
+              PROS_DML_OK && report.crashed_count == 0u &&
+              report.restarted_count == 1u &&
+              report.cooldown_pending_count == 0u, 33);
+
+        current_handle = group.slots[0].session_handle;
+        CHECK(current_handle > old_handle &&
+              pros_dml_session_group_get_state(&group, old_handle, &state) ==
+                  PROS_DML_ESTALE &&
+              pros_dml_session_group_get_state(&group, current_handle, &state) ==
+                  PROS_DML_OK &&
+              state == PROS_DML_GROUP_SESSION_RUNNING, 33);
+
+        mock.poll_crash_once = 1;
+        CHECK(pros_dml_session_group_supervise(&group, 200u, &report) ==
+              PROS_DML_OK && report.crashed_count == 1u &&
+              report.restarted_count == 0u &&
+              report.restart_budget_exhausted_count == 1u, 33);
+        CHECK(pros_dml_session_group_active_count(&group, &active) ==
+              PROS_DML_OK && active == 1u, 33);
+        CHECK(pros_dml_session_group_stop(&group, current_handle) ==
+              PROS_DML_OK, 33);
+        CHECK(pros_dml_session_group_active_count(&group, &active) ==
+              PROS_DML_OK && active == 0u, 33);
+    }
+
+    /*
      * Platform suspend is fail-closed: all active sessions must stop before
      * the group enters SUSPENDED; starts/monitoring stay gated until resume.
      */
