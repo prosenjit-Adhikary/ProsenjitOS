@@ -1,12 +1,15 @@
 #include "timer.h"
 #include "pic.h"
+#include "segment_state.h"
+#include "cpu_local.h"
 
 #define PROSENJIT_PIT_BASE_HZ 1193182u
 
+/* Global uptime is driven only by the BSP timer source. */
 static volatile uint64_t ticks;
-static uint64_t last_preempt_tick;
-static volatile uint64_t irq_count;
-static volatile uint64_t preempt_count;
+static uint64_t last_preempt_tick; /* no-CPU host/bootstrap fallback */
+static volatile uint64_t irq_count;      /* aggregate local timer IRQs */
+static volatile uint64_t preempt_count;  /* aggregate scheduler handoffs */
 static uint32_t timer_hz;
 static uint32_t timer_divisor;
 static inline void timer_out8(uint16_t port, uint8_t value) {
@@ -17,12 +20,17 @@ int timer_init(uint32_t hz) {
     if (hz == 0 || hz > 1193182u) return -1;
     uint32_t divisor = PROSENJIT_PIT_BASE_HZ / hz;
     if (divisor == 0 || divisor > 65535u) return -1;
-    ticks = 0;
+    __atomic_store_n(&ticks, 0u, __ATOMIC_RELEASE);
     timer_divisor = divisor;
     timer_hz = PROSENJIT_PIT_BASE_HZ / divisor;
-    last_preempt_tick = 0;
-    irq_count = 0;
-    preempt_count = 0;
+    __atomic_store_n(&last_preempt_tick, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&irq_count, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&preempt_count, 0u, __ATOMIC_RELAXED);
+    struct pros_cpu_local *cpu = pros_segment_state_current_cpu();
+    if (cpu) {
+        __atomic_store_n(&cpu->timer_local_tick_count, 0u, __ATOMIC_RELAXED);
+        __atomic_store_n(&cpu->timer_last_preempt_tick, 0u, __ATOMIC_RELAXED);
+    }
     timer_out8(0x43, 0x36);
     timer_out8(0x40, (uint8_t)(divisor & 0xFFu));
     timer_out8(0x40, (uint8_t)((divisor >> 8) & 0xFFu));
@@ -31,7 +39,7 @@ int timer_init(uint32_t hz) {
 
 uint64_t timer_ticks(void) {
     /* ticks is a monotonic counter; it is never reset after initialization. */
-    return ticks;
+    return __atomic_load_n(&ticks, __ATOMIC_ACQUIRE);
 }
 
 uint32_t timer_frequency_hz(void) {
@@ -59,9 +67,20 @@ int timer_selftest(void) {
 }
 
 void timer_dispatch(uint64_t *frame) {
+    struct pros_cpu_local *cpu = pros_segment_state_current_cpu();
     (void)frame;
-    ++ticks;
-    ++irq_count;
+
+    /*
+     * The exported monotonic timebase remains BSP-owned. AP timer interrupts
+     * must not accelerate IPC deadlines or uptime as the CPU count increases.
+     * Each CPU maintains an independent tick/preemption cadence.
+     */
+    if (!cpu || cpu->is_bsp == 1u)
+        __atomic_fetch_add(&ticks, 1u, __ATOMIC_RELEASE);
+    if (cpu)
+        __atomic_fetch_add(&cpu->timer_local_tick_count, 1u,
+                           __ATOMIC_RELEASE);
+    __atomic_fetch_add(&irq_count, 1u, __ATOMIC_RELAXED);
 
     /*
      * The timer is the real kernel heartbeat. The health watchdog is checked
@@ -72,14 +91,37 @@ void timer_dispatch(uint64_t *frame) {
 }
 
 int timer_should_preempt(void) {
-    if (ticks == 0 || ticks == last_preempt_tick) return 0;
-    last_preempt_tick = ticks;
-    if ((ticks % 10u) == 0) {
-        ++preempt_count;
+    struct pros_cpu_local *cpu = pros_segment_state_current_cpu();
+    uint64_t current_tick;
+    uint64_t last_tick;
+
+    if (cpu) {
+        current_tick = __atomic_load_n(&cpu->timer_local_tick_count,
+                                       __ATOMIC_ACQUIRE);
+        last_tick = __atomic_load_n(&cpu->timer_last_preempt_tick,
+                                    __ATOMIC_RELAXED);
+        if (current_tick == 0u || current_tick == last_tick)
+            return 0;
+        __atomic_store_n(&cpu->timer_last_preempt_tick, current_tick,
+                         __ATOMIC_RELEASE);
+    } else {
+        current_tick = __atomic_load_n(&ticks, __ATOMIC_ACQUIRE);
+        last_tick = __atomic_load_n(&last_preempt_tick, __ATOMIC_RELAXED);
+        if (current_tick == 0u || current_tick == last_tick)
+            return 0;
+        __atomic_store_n(&last_preempt_tick, current_tick, __ATOMIC_RELEASE);
+    }
+
+    if ((current_tick % 10u) == 0u) {
+        __atomic_fetch_add(&preempt_count, 1u, __ATOMIC_RELAXED);
         return 1;
     }
     return 0;
 }
 
-uint64_t timer_irq_count(void) { return irq_count; }
-uint64_t timer_preempt_count(void) { return preempt_count; }
+uint64_t timer_irq_count(void) {
+    return __atomic_load_n(&irq_count, __ATOMIC_ACQUIRE);
+}
+uint64_t timer_preempt_count(void) {
+    return __atomic_load_n(&preempt_count, __ATOMIC_ACQUIRE);
+}
