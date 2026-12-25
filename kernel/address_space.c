@@ -12,7 +12,7 @@ struct pros_owned_page {
     struct pros_owned_page *next;
 };
 
-/* UP/IRQ-excluded registry of live, address-stable one-shot pin tokens. */
+/* Lock-protected registry of live, address-stable one-shot pin tokens. */
 static struct pros_usercopy_pin *address_space_active_pins;
 
 /*
@@ -67,6 +67,18 @@ static int address_space_has_pins(const struct pros_address_space *space)
 #define PML4_INDEX(va) (((va) >> 39) & 0x1FFu)
 #define LARGE_PAGE_FLAG (1ULL << 7)
 #define USER_MIN_VA PROSENJIT_USER_CODE_VA
+
+/* Non-locking walkers used only by callers already holding metadata_lock. */
+static int address_space_translate_user_impl(
+    const struct pros_address_space *space,
+    uint64_t virtual_address,
+    uint64_t *physical_address_out,
+    uint64_t *flags_out);
+static int address_space_validate_user_range_impl(
+    const struct pros_address_space *space,
+    uint64_t virtual_address,
+    uint64_t size,
+    int write_access);
 
 extern uint64_t *paging_kernel_root(void);
 
@@ -704,10 +716,6 @@ int address_space_validate_user_entry(const struct pros_address_space *space,
     (void)physical;
     return rc;
 }
-
-static int address_space_validate_user_range_impl(
-    const struct pros_address_space *space, uint64_t virtual_address,
-    uint64_t size, int write_access);
 
 int address_space_validate_user_stack(const struct pros_address_space *space,
                                       uint64_t stack_top) {
