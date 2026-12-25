@@ -1470,9 +1470,21 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
 
     struct pros_thread init_thread;
     struct pros_thread worker_thread;
-    if (thread_manager_init() != 0 ||
-        thread_kernel_selftest() != 0 ||
-        thread_init(&init_thread, &init_process, 1,
+    int thread_test_rc = thread_manager_init();
+    if (thread_test_rc != 0) {
+        serial_write("ProsenjitOS: ERROR thread manager init rc=");
+        serial_hex64((uint64_t)(int64_t)thread_test_rc);
+        serial_write("\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    thread_test_rc = thread_kernel_selftest();
+    if (thread_test_rc != 0) {
+        serial_write("ProsenjitOS: ERROR thread kernel selftest rc=");
+        serial_hex64((uint64_t)(int64_t)thread_test_rc);
+        serial_write("\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_init(&init_thread, &init_process, 1,
                     (uint64_t)(uintptr_t)scheduler_test_init_entry) != 0 ||
         thread_init(&worker_thread, &init_process, 2,
                     (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0 ||
