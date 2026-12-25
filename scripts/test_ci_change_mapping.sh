@@ -129,4 +129,7 @@ run_case workflow-change .github/workflows/build.yml \
 run_case apic-audit-doc docs/MADT-APIC-SMP-BASELINE-AUDIT.md \
   doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true
 
+run_case smp-timer-concurrency-test tests/timer_smp_test.c \
+  kernel_build true iso_build true iso_boot true timer_tests true
+
 echo "ProsenjitOS CI changed-path dependency mapping tests passed."
