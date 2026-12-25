@@ -785,7 +785,7 @@ restore_pit_line="$(grep -nF 'pic_set_irq_mask(0u, 0u)' <<<"$SCHEDULER_HANDOFF" 
     echo "scheduler-clock handoff must be break-before-make and rollback stop-before-restore" >&2
     exit 1
 }
-grep -Fq 'boot_apic_handlers[PROS_APIC_VECTOR_LAPIC_TIMER] = apic_lapic_timer_dispatch;' "$KERNEL_C" || {
+grep -Fq 'boot_apic_handlers[PROS_APIC_VECTOR_LAPIC_TIMER] = timer_dispatch;' "$KERNEL_C" || {
     echo "fixed LAPIC scheduler vector is not connected to the counted monotonic timer dispatcher" >&2
     exit 1
 }
