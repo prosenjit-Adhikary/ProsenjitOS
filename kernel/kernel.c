@@ -163,6 +163,11 @@ static struct pros_apic_base_info boot_apic_base;
 static uint64_t boot_sipi_page_candidate;
 #if defined(PROS_AP_STARTUP_QEMU_TEST)
 static volatile uint32_t boot_ap_startup_debug_stage;
+/* Test-only rendezvous holds each AP in its NMI handler until all arrived. */
+static volatile uint32_t boot_ap_nmi_rendezvous_active;
+static volatile uint32_t boot_ap_nmi_rendezvous_release;
+static volatile uint64_t boot_ap_nmi_rendezvous_arrived;
+static volatile uint64_t boot_ap_nmi_rendezvous_completed;
 #endif
 static volatile uint32_t *boot_lapic_mmio;
 static struct pros_apic_lapic_info boot_lapic_info;
@@ -3302,7 +3307,31 @@ void nmi_dispatch(void)
     cpu = kernel_nmi_current_cpu();
     if (cpu)
         __atomic_fetch_add(&cpu->nmi_entry_count, 1u, __ATOMIC_RELAXED);
+#if defined(PROS_AP_STARTUP_QEMU_TEST)
+    /*
+     * The dedicated four-vCPU regression deliberately rendezvous inside the
+     * NMI handler. This is test-only; production NMI handling never waits.
+     */
+    if (cpu && cpu->is_bsp == 0u && cpu->logical_id < 64u &&
+        __atomic_load_n(&boot_ap_nmi_rendezvous_active,
+                        __ATOMIC_ACQUIRE) != 0u) {
+        uint64_t bit = 1ULL << cpu->logical_id;
+        __atomic_fetch_or(&boot_ap_nmi_rendezvous_arrived, bit,
+                          __ATOMIC_RELEASE);
+        while (__atomic_load_n(&boot_ap_nmi_rendezvous_release,
+                               __ATOMIC_ACQUIRE) == 0u)
+            __asm__ volatile ("pause" ::: "memory");
+    }
+#endif
     pros_segment_state_nmi_observe();
+#if defined(PROS_AP_STARTUP_QEMU_TEST)
+    if (cpu && cpu->is_bsp == 0u && cpu->logical_id < 64u &&
+        __atomic_load_n(&boot_ap_nmi_rendezvous_active,
+                        __ATOMIC_ACQUIRE) != 0u) {
+        __atomic_fetch_or(&boot_ap_nmi_rendezvous_completed,
+                          1ULL << cpu->logical_id, __ATOMIC_RELEASE);
+    }
+#endif
 }
 
 static uint64_t kernel_nmi_count(void)
