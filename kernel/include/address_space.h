@@ -11,9 +11,14 @@
 struct pros_owned_page;
 struct pros_address_space;
 
-/* A one-shot pin token is bound to the address space that created it. */
+/*
+ * A one-shot pin token is bound to its owner address space and its exact
+ * storage address. Keep active tokens at a stable address; copying an active
+ * token does not duplicate the underlying pin and is rejected by unpin.
+ */
 struct pros_usercopy_pin {
     const struct pros_address_space *owner;
+    struct pros_usercopy_pin *next;
     uint64_t virtual_address;
     uint64_t size;
     uint32_t active;
