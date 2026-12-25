@@ -2216,6 +2216,10 @@ int thread_kernel_selftest(void) {
     if (ipc_channel_destroy(&receive_termination_channel) !=
         PROSENJIT_IPC_OK)
         return -116;
+    if (object_release_owner(&receive_termination_process.object) != 0 ||
+        receive_termination_process.object.type != PROS_OBJECT_NONE ||
+        receive_termination_process.object.refcount != 0u)
+        return -117;
 
     probe.state = PROS_THREAD_DEAD;
     if (cpu_get_kernel_stack() ==
