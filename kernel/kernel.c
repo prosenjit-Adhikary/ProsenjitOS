@@ -174,7 +174,14 @@ static volatile uint32_t boot_ap_ipi_rendezvous_active;
 static volatile uint32_t boot_ap_ipi_rendezvous_release;
 static volatile uint64_t boot_ap_ipi_rendezvous_arrived;
 static volatile uint64_t boot_ap_ipi_rendezvous_completed;
+/* Concurrent TLB shootdown test rendezvous; never used in production builds. */
+static volatile uint32_t boot_ap_tlb_rendezvous_active;
+static volatile uint32_t boot_ap_tlb_rendezvous_release;
+static volatile uint64_t boot_ap_tlb_rendezvous_arrived;
+static volatile uint64_t boot_ap_tlb_rendezvous_completed;
 #endif
+/* One BSP-side transaction at a time fans invalidations out to all targets. */
+static volatile uint32_t kernel_tlb_shootdown_sender_busy;
 static volatile uint32_t *boot_lapic_mmio;
 static struct pros_apic_lapic_info boot_lapic_info;
 static struct pros_apic_ioapic_probe
@@ -2711,6 +2718,20 @@ static void apic_smp_ipi_service_tlb(struct pros_cpu_local *cpu)
     __asm__ volatile ("invlpg (%0)" : : "r"(virtual_address) : "memory");
     __atomic_fetch_add(&cpu->tlb_ipi_invalidation_count, 1u,
                        __ATOMIC_RELAXED);
+#if defined(PROS_AP_STARTUP_QEMU_TEST)
+    if (cpu->is_bsp == 0u && cpu->logical_id < 64u &&
+        __atomic_load_n(&boot_ap_tlb_rendezvous_active,
+                        __ATOMIC_ACQUIRE) != 0u) {
+        uint64_t bit = 1ULL << cpu->logical_id;
+        __atomic_fetch_or(&boot_ap_tlb_rendezvous_arrived, bit,
+                          __ATOMIC_RELEASE);
+        while (__atomic_load_n(&boot_ap_tlb_rendezvous_release,
+                               __ATOMIC_ACQUIRE) == 0u)
+            __asm__ volatile ("pause" ::: "memory");
+        __atomic_fetch_or(&boot_ap_tlb_rendezvous_completed, bit,
+                          __ATOMIC_RELEASE);
+    }
+#endif
     __atomic_store_n(&cpu->tlb_ipi_ack_generation, generation,
                      __ATOMIC_RELEASE);
 }
@@ -2786,7 +2807,12 @@ static int kernel_tlb_shootdown_mask_internal(uint64_t target_mask,
 {
     struct pros_cpu_local *current = pros_segment_state_current_cpu();
     uint64_t valid_mask;
+    uint64_t generation[PROS_CPU_TOPOLOGY_MAX_CPUS] = {0};
+    uint64_t reserved_mask = 0u;
+    uint64_t pending_mask;
     uint32_t count;
+    uint32_t expected_sender = 0u;
+    int result = PROS_TLB_SHOOTDOWN_OK;
 
     if (!boot_lapic_mmio || !current ||
         current->logical_id >= 64u ||
@@ -2803,34 +2829,46 @@ static int kernel_tlb_shootdown_mask_internal(uint64_t target_mask,
     if ((target_mask & ~valid_mask) != 0u)
         return PROS_TLB_SHOOTDOWN_EINVAL;
 
-    /* The caller is responsible for invalidating its own local translation. */
+    /* The caller invalidates its local translation before calling us. */
     target_mask &= ~(1ULL << current->logical_id);
+    if (target_mask == 0u)
+        return PROS_TLB_SHOOTDOWN_OK;
+
+    /*
+     * Two spaces may be unmapped concurrently on the BSP. Serialize the
+     * multi-mailbox transaction so it can reserve every target before sending
+     * any IPI; a competing caller fails closed rather than partially
+     * publishing a fan-out set.
+     */
+    if (!__atomic_compare_exchange_n(&kernel_tlb_shootdown_sender_busy,
+                                     &expected_sender, 1u, 0,
+                                     __ATOMIC_ACQ_REL,
+                                     __ATOMIC_ACQUIRE))
+        return PROS_TLB_SHOOTDOWN_EBUSY;
+
+    /* Preflight every target and retire only previously ACKed abandoned slots. */
     for (uint32_t i = 0u; i < count; ++i) {
         struct pros_cpu_local *target;
-        uint32_t expected_busy = 0u;
-        uint64_t generation;
-        uint64_t prior_request;
-        uint64_t prior_ack;
-        uint64_t abandoned;
         uint32_t busy_state;
-        uint32_t spin_budget = 50000000u;
-        int send_rc;
 
         if ((target_mask & (1ULL << i)) == 0u)
             continue;
         target = &boot_cpu_local_registry.cpus[i];
         if (target->logical_id != i || target->is_bsp != 0u ||
             target->apic_id >= 0xFFu ||
-            __atomic_load_n(&target->ipi_ready, __ATOMIC_ACQUIRE) == 0u)
-            return PROS_TLB_SHOOTDOWN_EBUSY;
+            __atomic_load_n(&target->ipi_ready, __ATOMIC_ACQUIRE) == 0u) {
+            result = PROS_TLB_SHOOTDOWN_EBUSY;
+            goto out_unlock;
+        }
 
-        if (__atomic_load_n(&target->online, __ATOMIC_ACQUIRE) == 0u) {
-            if (!allow_starting_test_cpus ||
-                pros_cpu_runtime_state(&boot_cpu_runtime, i) !=
-                    PROS_CPU_STARTING ||
-                target->current_thread != 0u ||
-                target->current_process != 0u)
-                return PROS_TLB_SHOOTDOWN_EBUSY;
+        if (__atomic_load_n(&target->online, __ATOMIC_ACQUIRE) == 0u &&
+            (!allow_starting_test_cpus ||
+             pros_cpu_runtime_state(&boot_cpu_runtime, i) !=
+                 PROS_CPU_STARTING ||
+             target->current_thread != 0u ||
+             target->current_process != 0u)) {
+            result = PROS_TLB_SHOOTDOWN_EBUSY;
+            goto out_unlock;
         }
 
         busy_state = __atomic_load_n(&target->tlb_ipi_busy,
@@ -2841,57 +2879,201 @@ static int kernel_tlb_shootdown_mask_internal(uint64_t target_mask,
              * unless the exact abandoned generation has now been ACKed.
              */
             if (kernel_tlb_recover_abandoned_mailbox(target) !=
-                PROS_TLB_SHOOTDOWN_OK)
-                return PROS_TLB_SHOOTDOWN_EBUSY;
+                PROS_TLB_SHOOTDOWN_OK) {
+                result = PROS_TLB_SHOOTDOWN_EBUSY;
+                goto out_unlock;
+            }
         } else if (busy_state != 0u) {
-            return PROS_TLB_SHOOTDOWN_EBUSY;
+            result = PROS_TLB_SHOOTDOWN_EBUSY;
+            goto out_unlock;
         }
 
-        prior_request = __atomic_load_n(
-            &target->tlb_ipi_request_generation, __ATOMIC_ACQUIRE);
-        prior_ack = __atomic_load_n(
-            &target->tlb_ipi_ack_generation, __ATOMIC_ACQUIRE);
-        abandoned = __atomic_load_n(
-            &target->tlb_ipi_abandoned_generation, __ATOMIC_ACQUIRE);
-        if (prior_request != prior_ack || abandoned != 0u ||
-            !__atomic_compare_exchange_n(&target->tlb_ipi_busy,
+        if (__atomic_load_n(&target->tlb_ipi_request_generation,
+                            __ATOMIC_ACQUIRE) !=
+                __atomic_load_n(&target->tlb_ipi_ack_generation,
+                                __ATOMIC_ACQUIRE) ||
+            __atomic_load_n(&target->tlb_ipi_abandoned_generation,
+                            __ATOMIC_ACQUIRE) != 0u) {
+            result = PROS_TLB_SHOOTDOWN_EBUSY;
+            goto out_unlock;
+        }
+    }
+
+    /* Reserve every target mailbox before publishing any request. */
+    for (uint32_t i = 0u; i < count; ++i) {
+        struct pros_cpu_local *target;
+        uint32_t expected_busy = 0u;
+
+        if ((target_mask & (1ULL << i)) == 0u)
+            continue;
+        target = &boot_cpu_local_registry.cpus[i];
+        if (!__atomic_compare_exchange_n(&target->tlb_ipi_busy,
                                          &expected_busy, 1u, 0,
                                          __ATOMIC_ACQ_REL,
-                                         __ATOMIC_ACQUIRE))
-            return PROS_TLB_SHOOTDOWN_EBUSY;
+                                         __ATOMIC_ACQUIRE)) {
+            result = PROS_TLB_SHOOTDOWN_EBUSY;
+            goto out_release_unpublished;
+        }
+        reserved_mask |= 1ULL << i;
+    }
 
-        generation = prior_request + 1u;
-        if (generation == 0u)
-            generation = 1u;
+    /* Publish a distinct generation and VA to every target. */
+    for (uint32_t i = 0u; i < count; ++i) {
+        struct pros_cpu_local *target;
+        uint64_t prior_request;
+
+        if ((target_mask & (1ULL << i)) == 0u)
+            continue;
+        target = &boot_cpu_local_registry.cpus[i];
+        prior_request = __atomic_load_n(
+            &target->tlb_ipi_request_generation, __ATOMIC_ACQUIRE);
+        generation[i] = prior_request + 1u;
+        if (generation[i] == 0u)
+            generation[i] = 1u;
         __atomic_store_n(&target->tlb_ipi_virtual_address, virtual_address,
                          __ATOMIC_RELAXED);
-        __atomic_store_n(&target->tlb_ipi_request_generation, generation,
+        __atomic_store_n(&target->tlb_ipi_request_generation, generation[i],
                          __ATOMIC_RELEASE);
+    }
 
-        send_rc = pros_apic_lapic_send_smp_ipi(
-            boot_lapic_mmio, target->apic_id, 100000u);
-        if (send_rc != PROS_APIC_OK) {
+    /*
+     * Send to every CPU before waiting for any ACK. Under the QEMU test flag,
+     * every AP then rendezvous inside this handler after INVLPG and before ACK,
+     * proving the invalidations overlap rather than merely occurring in
+     * sequential AP service windows.
+     */
+    for (uint32_t i = 0u; i < count; ++i) {
+        struct pros_cpu_local *target;
+        if ((target_mask & (1ULL << i)) == 0u)
+            continue;
+        target = &boot_cpu_local_registry.cpus[i];
+        if (pros_apic_lapic_send_smp_ipi(
+                boot_lapic_mmio, target->apic_id, 100000u) != PROS_APIC_OK) {
             __atomic_store_n(&target->tlb_ipi_abandoned_generation,
-                             generation, __ATOMIC_RELEASE);
-            return PROS_TLB_SHOOTDOWN_ESEND;
+                             generation[i], __ATOMIC_RELEASE);
+            result = PROS_TLB_SHOOTDOWN_ESEND;
         }
+    }
 
+#if defined(PROS_AP_STARTUP_QEMU_TEST)
+    if (allow_starting_test_cpus) {
+        uint32_t spin_budget = 50000000u;
+        while (spin_budget-- != 0u &&
+               (__atomic_load_n(&boot_ap_tlb_rendezvous_arrived,
+                                __ATOMIC_ACQUIRE) & target_mask) != target_mask)
+            __asm__ volatile ("pause" ::: "memory");
+        if ((__atomic_load_n(&boot_ap_tlb_rendezvous_arrived,
+                             __ATOMIC_ACQUIRE) & target_mask) != target_mask) {
+            __atomic_store_n(&boot_ap_tlb_rendezvous_release, 1u,
+                             __ATOMIC_RELEASE);
+            result = PROS_TLB_SHOOTDOWN_ETIMEOUT;
+        } else {
+            __atomic_store_n(&boot_ap_tlb_rendezvous_release, 1u,
+                             __ATOMIC_RELEASE);
+        }
+    }
+#else
+    (void)allow_starting_test_cpus;
+#endif
+
+    /* Fan-in exact generation ACKs after all IPIs have been issued. */
+    pending_mask = target_mask;
+    for (uint32_t i = 0u; i < count; ++i) {
+        struct pros_cpu_local *target;
+        uint32_t spin_budget = 50000000u;
+        uint64_t acknowledged;
+
+        if ((target_mask & (1ULL << i)) == 0u)
+            continue;
+        target = &boot_cpu_local_registry.cpus[i];
         while (spin_budget-- != 0u &&
                __atomic_load_n(&target->tlb_ipi_ack_generation,
-                               __ATOMIC_ACQUIRE) != generation)
+                               __ATOMIC_ACQUIRE) != generation[i])
             __asm__ volatile ("pause" ::: "memory");
-        if (__atomic_load_n(&target->tlb_ipi_ack_generation,
-                            __ATOMIC_ACQUIRE) != generation) {
+        acknowledged = __atomic_load_n(
+            &target->tlb_ipi_ack_generation, __ATOMIC_ACQUIRE);
+        if (acknowledged == generation[i]) {
+            __atomic_store_n(&target->tlb_ipi_abandoned_generation, 0u,
+                             __ATOMIC_RELEASE);
+            __atomic_store_n(&target->tlb_ipi_busy, 0u, __ATOMIC_RELEASE);
+            pending_mask &= ~(1ULL << i);
+        } else {
             __atomic_store_n(&target->tlb_ipi_abandoned_generation,
-                             generation, __ATOMIC_RELEASE);
-            return PROS_TLB_SHOOTDOWN_ETIMEOUT;
+                             generation[i], __ATOMIC_RELEASE);
+            if (result == PROS_TLB_SHOOTDOWN_OK)
+                result = PROS_TLB_SHOOTDOWN_ETIMEOUT;
         }
-
-        __atomic_store_n(&target->tlb_ipi_busy, 0u, __ATOMIC_RELEASE);
     }
-    return PROS_TLB_SHOOTDOWN_OK;
+
+    if (pending_mask != 0u && result == PROS_TLB_SHOOTDOWN_OK)
+        result = PROS_TLB_SHOOTDOWN_ETIMEOUT;
+    if (result != PROS_TLB_SHOOTDOWN_OK) {
+        /* Any target with no matching ACK remains busy and cannot be reused. */
+        for (uint32_t i = 0u; i < count; ++i) {
+            struct pros_cpu_local *target;
+            if ((pending_mask & (1ULL << i)) == 0u)
+                continue;
+            target = &boot_cpu_local_registry.cpus[i];
+            __atomic_store_n(&target->tlb_ipi_abandoned_generation,
+                             generation[i], __ATOMIC_RELEASE);
+        }
+    }
+
+    __atomic_store_n(&kernel_tlb_shootdown_sender_busy, 0u, __ATOMIC_RELEASE);
+    return result;
+
+out_release_unpublished:
+    /*
+     * No request generation or IPI was published yet. Release only the
+     * mailboxes reserved by this failed preflight; their prior ACKs still
+     * match the prior request generations.
+     */
+    for (uint32_t i = 0u; i < count; ++i) {
+        if ((reserved_mask & (1ULL << i)) != 0u)
+            __atomic_store_n(
+                &boot_cpu_local_registry.cpus[i].tlb_ipi_busy,
+                0u, __ATOMIC_RELEASE);
+    }
+out_unlock:
+    __atomic_store_n(&kernel_tlb_shootdown_sender_busy, 0u, __ATOMIC_RELEASE);
+    return result;
 }
 
+int kernel_tlb_shootdown_mask(uint64_t target_mask,
+                              uint64_t virtual_address)
+{
+    return kernel_tlb_shootdown_mask_internal(target_mask, virtual_address, 0);
+}
+
+#if defined(PROS_AP_STARTUP_QEMU_TEST)
+static int kernel_tlb_shootdown_test_mask(uint64_t target_mask,
+                                          uint64_t virtual_address)
+{
+    __atomic_store_n(&boot_ap_tlb_rendezvous_arrived, 0u,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&boot_ap_tlb_rendezvous_completed, 0u,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&boot_ap_tlb_rendezvous_release, 0u,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&boot_ap_tlb_rendezvous_active, 1u,
+                     __ATOMIC_RELEASE);
+    int rc = kernel_tlb_shootdown_mask_internal(
+        target_mask, virtual_address, 1);
+    __atomic_store_n(&boot_ap_tlb_rendezvous_release, 1u, __ATOMIC_RELEASE);
+    uint64_t expected_mask = target_mask &
+        ~(1ULL << boot_cpu_runtime.topology.bsp_index);
+    if (rc == PROS_TLB_SHOOTDOWN_OK &&
+        (__atomic_load_n(&boot_ap_tlb_rendezvous_arrived,
+                         __ATOMIC_ACQUIRE) & expected_mask) != expected_mask)
+        rc = PROS_TLB_SHOOTDOWN_ETIMEOUT;
+    if (rc == PROS_TLB_SHOOTDOWN_OK &&
+        (__atomic_load_n(&boot_ap_tlb_rendezvous_completed,
+                         __ATOMIC_ACQUIRE) & expected_mask) != expected_mask)
+        rc = PROS_TLB_SHOOTDOWN_ETIMEOUT;
+    __atomic_store_n(&boot_ap_tlb_rendezvous_active, 0u, __ATOMIC_RELEASE);
+    return rc;
+}
+#endif
 int kernel_tlb_shootdown_mask(uint64_t target_mask,
                               uint64_t virtual_address)
 {
