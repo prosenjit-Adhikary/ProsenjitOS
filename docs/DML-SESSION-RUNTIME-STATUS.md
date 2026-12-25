@@ -733,3 +733,15 @@ This section supersedes the earlier unchecked deferred-release implementation it
 - [ ] Production completion gates remain: authoritative package trust provisioning bound to the exact executable bytes; integration of the session-group monitor/restart/suspend APIs into an actual long-running desktop supervisor service and platform power manager; kernel-enforced cross-session capability policy; SMP-safe process/thread/IPC lifetime and user-page pinning; and dependency-chain reconciliation (#781 → #783 → #796).
 
 **Status at source/test head `ce6a8aa18c09e9a37ccc1bab20d4778b8865a5ab`: host DML tests, Build/Boot, Security Architecture, ISO QEMU, Native BIOS QEMU, CPL3 page-fault termination, timeout/cleanup fixture, and resource-baseline checks PASS. Phase 3 remains IN PROGRESS / NOT COMPLETE because production trust, supervisor/power integration, SMP safety, and stacked dependencies remain open.**
+
+
+### 2026-12-25 — automatic session-group supervisor tick
+
+- [x] Added `pros_dml_session_group_supervise()`: one serialized tick polls all running sessions, marks child exits as FAILED, and performs cooldown-gated restarts within the configured retry budget. Each slot is visited once per tick, preventing tight restart loops.
+- [x] The supervisor report returns crash/restart/cooldown/budget counts and explicit previous→replacement session-handle mappings (including failed restart attempts that allocated a replacement handle), so callers do not lose control when old handles become stale.
+- [x] The report output is rejected if it overlaps the session-group object; a regression confirms the rejected call leaves the group unmodified.
+- [x] Host tests cover crash detection, cooldown deferral, automatic restart, old-handle invalidation, replacement-handle reporting, restart-budget exhaustion, and final cleanup.
+- [x] Exact source/test head `43e8ee0e1a11accd9a218437c93d8d66914fb8ae`: Build/Boot [51739036722](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51739036722) **PASS**; Security Architecture [51739036739](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51739036739) **PASS**. Host DML tests pass. ISO and Native BIOS QEMU both emit vector-14 CPL3 process termination, DML runtime completion, concurrent STOP/ACK, and nested resource-baseline restoration; Native BIOS also passes ATA/MBR/ProsenjitFS persistent mount.
+- [!] The earlier `d9f3cdcc310b3effb7522842518eab36bc0c6313` native persistence `EIO` has not reproduced in three subsequent exact-head Build/Boot runs (`ce6a8aa`, `f2c5bb4`, and this head). Keep failure-only ATA/transaction diagnostics and continue watching; no root cause for that one-off failure has been proven.
+
+**Status at source/test head `43e8ee0e1a11accd9a218437c93d8d66914fb8ae`: automatic bounded supervisor tick + host DML tests + Build/Boot + Security Architecture + ISO QEMU + Native BIOS QEMU PASS. Phase 3 remains IN PROGRESS / NOT COMPLETE pending production trust-key provisioning, actual long-running supervisor/power-manager wiring, kernel-enforced session capability policy, SMP process/thread/IPC lifetime and user-page pinning, and dependency-chain reconciliation.**
