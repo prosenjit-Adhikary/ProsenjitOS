@@ -10,7 +10,8 @@
 #define PROS_TLB_SHOOTDOWN_ETIMEOUT -4
 
 /*
- * Invalidate one page on every CPU in target_mask before returning success.
+ * Invalidate one page on every remote CPU in target_mask before returning
+ * success. The calling CPU is excluded and must perform its own local INVLPG.
  * The caller must serialize page-table mutation against address-space entry
  * by holding the owning address_space lock. This API does not publish CPUs
  * online, migrate threads, or reclaim mappings by itself.
