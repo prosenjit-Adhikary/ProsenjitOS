@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include "acpi_madt.h"
+#include "apic_vectors.h"
 
 #define PROS_APIC_OK 0
 #define PROS_APIC_EINVAL -1
@@ -35,14 +36,6 @@ struct pros_apic_vector_registry {
     struct pros_apic_vector_slot slots[256];
 };
 
-#define PROS_APIC_VECTOR_FIRST_EXTERNAL 0x40u
-#define PROS_APIC_VECTOR_LAPIC_TIMER 0x40u
-#define PROS_APIC_VECTOR_OWNER_LAPIC_TIMER 0xA8u
-#define PROS_APIC_VECTOR_LAST_EXTERNAL  0xDFu
-#define PROS_APIC_VECTOR_SYSCALL        0x80u
-#define PROS_APIC_VECTOR_ERROR          0xFEu
-#define PROS_APIC_VECTOR_SPURIOUS       0xFFu
-#define PROS_APIC_VECTOR_OWNER_RESERVED 0xFFu
 #define PROS_APIC_IOAPIC_MAX_REDIRECTIONS 120u
 #define PROS_APIC_IOAPIC_REDIR_MASK (1ULL << 16)
 
