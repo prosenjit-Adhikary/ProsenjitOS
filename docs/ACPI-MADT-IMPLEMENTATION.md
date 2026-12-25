@@ -96,13 +96,19 @@ memory for an RSDP, populate these fields, or reserve a copied RSDP range in
 its E820-derived handoff map. Therefore this native path is not yet a complete
 firmware RSDP handoff.
 
-The bootstrap page tables already provide the existing 0..1-GiB identity
-window at this point. Kernel startup calls `pros_acpi_find_madt()` through the
-bounded early physical reader after boot-memory initialization and before the
-later full `paging_init()` call. The reader rejects physical ranges outside
-that window. A successful discovery
-logs the RSDT/XSDT and MADT physical address/length. This is informational
-root-table/MADT discovery only.
+The kernel copies the bounded Boot Protocol v1 metadata needed by ACPI
+discovery into kernel-owned BSS before the later full `paging_init()` call;
+the original handoff allocation is not dereferenced after paging removes its
+identity mapping. Physical-memory admission completes first. After
+`paging_init()` and `paging_selftest()` publish and validate the final page
+tables, kernel startup calls `pros_acpi_find_madt()` through a bounded
+physical reader. Each requested physical interval must be wholly covered by
+the normalized usable/ACPI-reclaim/ACPI-NVS admission map, fit the CPU
+physical-address limit, and be mapped read-only, NX, and write-back. Generic
+E820 type-2 reserved ranges and MMIO are denied; there is no adjacent-RAM,
+alignment, or size heuristic. Reader aliases are released after discovery and
+MADT parsing. A successful discovery logs the RSDT/XSDT and MADT physical
+address/length. This is informational root-table/MADT discovery only.
 
 **Remaining integration boundary:** the discovered MADT bytes are not yet
 passed from kernel startup into `pros_acpi_madt_parse()` to publish parsed
