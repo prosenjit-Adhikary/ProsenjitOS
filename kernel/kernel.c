@@ -3172,8 +3172,14 @@ void apic_interrupt_dispatch(uint64_t *frame)
     if (boot_lapic_mmio) {
         pros_apic_lapic_eoi(boot_lapic_mmio);
         ++apic_eoi_dispatch_count;
-        if (vector == PROS_APIC_VECTOR_LAPIC_TIMER)
+        if (vector == PROS_APIC_VECTOR_LAPIC_TIMER) {
             ++apic_lapic_timer_eoi_count;
+            struct pros_cpu_local *timer_cpu =
+                pros_segment_state_current_cpu();
+            if (timer_cpu)
+                __atomic_fetch_add(&timer_cpu->lapic_timer_eoi_count, 1u,
+                                   __ATOMIC_RELEASE);
+        }
     }
 }
 
