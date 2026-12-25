@@ -190,7 +190,8 @@ int pros_dml_session_group_init(
     const struct pros_dml_runtime_ops *ops,
     void *context)
 {
-    if (!group || !catalog || !ops || !ops->start || !ops->stop)
+    if (!group || !catalog || !ops || !ops->start || !ops->stop ||
+        ((ops->suspend == 0) != (ops->resume == 0)))
         return PROS_DML_EINVAL;
     if (!group_storage_uninitialized(group))
         return PROS_DML_ESTATE;
