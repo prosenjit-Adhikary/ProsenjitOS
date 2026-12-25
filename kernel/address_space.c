@@ -438,7 +438,7 @@ int address_space_usercopy_pin(const struct pros_address_space *space,
         pin_out->virtual_address != 0u || pin_out->size != 0u ||
         !space->root)
         goto out;
-    if (address_space_validate_user_range(space, virtual_address, size,
+    if (address_space_validate_user_range_impl(space, virtual_address, size,
                                               write_access) != 0)
         goto out;
 
@@ -454,7 +454,7 @@ int address_space_usercopy_pin(const struct pros_address_space *space,
             address_space_find_owned_page(mutable_space, page);
         uint64_t physical = 0u;
         if (!owned || owned->pin_count == UINT32_MAX ||
-            address_space_translate_user(space, page, &physical, 0) != 0 ||
+            address_space_translate_user_impl(space, page, &physical, 0) != 0 ||
             (physical & PAGE_MASK) != owned->physical_address)
             goto out;
         if (page >= (end & PAGE_MASK))
@@ -503,7 +503,7 @@ int address_space_usercopy_unpin(const struct pros_address_space *space,
         goto out;
     uint64_t end = pin->virtual_address + pin->size - 1u;
     if (!space->root || end < pin->virtual_address ||
-        address_space_validate_user_range(space, pin->virtual_address,
+        address_space_validate_user_range_impl(space, pin->virtual_address,
                                           pin->size, 0) != 0)
         goto out;
 
@@ -515,7 +515,7 @@ int address_space_usercopy_unpin(const struct pros_address_space *space,
             address_space_find_owned_page(mutable_space, page);
         uint64_t physical = 0u;
         if (!owned || owned->pin_count == 0u ||
-            address_space_translate_user(space, page, &physical, 0) != 0 ||
+            address_space_translate_user_impl(space, page, &physical, 0) != 0 ||
             (physical & PAGE_MASK) != owned->physical_address)
             goto out;
         if (page >= (end & PAGE_MASK))
@@ -621,13 +621,24 @@ int address_space_destroy(struct pros_address_space *space)
     return rc;
 }
 
-int address_space_switch(struct pros_address_space *space) {
-    if (!space || !space->root) return -1;
-    __asm__ volatile ("mov %0, %%cr3" : : "r"((uint64_t)(uintptr_t)space->root) : "memory");
-    return 0;
+int address_space_switch(struct pros_address_space *space)
+{
+    if (!space)
+        return -1;
+    uint64_t lock_flags = address_space_lock_irqsave();
+    int rc = -1;
+    if (space->root) {
+        __asm__ volatile ("mov %0, %%cr3" :
+                          : "r"((uint64_t)(uintptr_t)space->root) :
+                          "memory");
+        rc = 0;
+    }
+    address_space_unlock_irqrestore(lock_flags);
+    return rc;
 }
 
-int address_space_translate_user(const struct pros_address_space *space,
+static int address_space_translate_user_impl(
+    const struct pros_address_space *space,
                                  uint64_t virtual_address,
                                  uint64_t *physical_address_out,
                                  uint64_t *flags_out) {
@@ -662,41 +673,71 @@ int address_space_translate_user(const struct pros_address_space *space,
     return 0;
 }
 
+int address_space_translate_user(const struct pros_address_space *space,
+                                 uint64_t virtual_address,
+                                 uint64_t *physical_address_out,
+                                 uint64_t *flags_out)
+{
+    if (!space)
+        return -1;
+    uint64_t lock_flags = address_space_lock_irqsave();
+    int rc = address_space_translate_user_impl(
+        space, virtual_address, physical_address_out, flags_out);
+    address_space_unlock_irqrestore(lock_flags);
+    return rc;
+}
+
 int address_space_validate_user_entry(const struct pros_address_space *space,
                                       uint64_t entry) {
+    if (!space)
+        return -1;
+    uint64_t lock_flags = address_space_lock_irqsave();
     uint64_t physical = 0u;
     uint64_t flags = 0u;
-    if (!space || entry < USER_MIN_VA ||
-        entry >= 0x0000800000000000ULL ||
-        address_space_translate_user(space, entry, &physical, &flags) != 0)
-        return -1;
+    int rc = -1;
+    if (entry >= USER_MIN_VA &&
+        entry < 0x0000800000000000ULL &&
+        address_space_translate_user_impl(
+            space, entry, &physical, &flags) == 0)
+        rc = (flags & PROSENJIT_PAGE_NX) == 0u ? 0 : -1;
+    address_space_unlock_irqrestore(lock_flags);
     (void)physical;
-    return (flags & PROSENJIT_PAGE_NX) == 0u ? 0 : -1;
+    return rc;
 }
+
+static int address_space_validate_user_range_impl(
+    const struct pros_address_space *space, uint64_t virtual_address,
+    uint64_t size, int write_access);
 
 int address_space_validate_user_stack(const struct pros_address_space *space,
                                       uint64_t stack_top) {
+    if (!space)
+        return -1;
+    uint64_t lock_flags = address_space_lock_irqsave();
     uint64_t physical = 0u;
     uint64_t flags = 0u;
-    if (!space || stack_top < USER_MIN_VA + 1u ||
-        stack_top >= 0x0000800000000000ULL ||
-        (stack_top & 0xFULL) != 0u ||
-        address_space_translate_user(space, stack_top - 1u,
-                                     &physical, &flags) != 0)
-        return -1;
+    int rc = -1;
+    if (stack_top >= USER_MIN_VA + 1u &&
+        stack_top < 0x0000800000000000ULL &&
+        (stack_top & 0xFULL) == 0u &&
+        address_space_translate_user_impl(
+            space, stack_top - 1u, &physical, &flags) == 0 &&
+        (flags & (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
+                  PROSENJIT_PAGE_NX)) ==
+            (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
+             PROSENJIT_PAGE_NX))
+        rc = address_space_validate_user_range_impl(
+            space, stack_top - 1u, 1u, 1);
+    address_space_unlock_irqrestore(lock_flags);
     (void)physical;
-    if ((flags & (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
-                  PROSENJIT_PAGE_NX)) !=
-        (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
-         PROSENJIT_PAGE_NX))
-        return -1;
-    return address_space_validate_user_range(space, stack_top - 1u, 1u, 1);
+    return rc;
 }
 
-int address_space_validate_user_range(const struct pros_address_space *space,
-                                      uint64_t virtual_address,
-                                      uint64_t size,
-                                      int write_access) {
+static int address_space_validate_user_range_impl(
+    const struct pros_address_space *space,
+    uint64_t virtual_address,
+    uint64_t size,
+    int write_access) {
     if (!space || !space->root || size == 0 || virtual_address < USER_MIN_VA) return -1;
 
     uint64_t end = virtual_address + size - 1ULL;
@@ -744,6 +785,19 @@ int address_space_validate_user_range(const struct pros_address_space *space,
     return 0;
 }
 
+int address_space_validate_user_range(const struct pros_address_space *space,
+                                      uint64_t virtual_address,
+                                      uint64_t size,
+                                      int write_access)
+{
+    if (!space)
+        return -1;
+    uint64_t lock_flags = address_space_lock_irqsave();
+    int rc = address_space_validate_user_range_impl(
+        space, virtual_address, size, write_access);
+    address_space_unlock_irqrestore(lock_flags);
+    return rc;
+}
 
 int address_space_selftest(void) {
     struct pros_address_space space = { 0, 0 };
