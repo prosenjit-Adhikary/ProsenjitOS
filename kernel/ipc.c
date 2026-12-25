@@ -797,10 +797,31 @@ int ipc_channel_wait_until(struct pros_ipc_channel *channel,
 int ipc_channel_wait_timeout(struct pros_ipc_channel *channel,
                              struct pros_thread *thread, uint64_t timeout_ms)
 {
+    if (!channel || !thread || thread_current() != thread)
+        return PROSENJIT_IPC_EINVAL;
     if (timeout_ms == UINT64_MAX)
         return ipc_channel_wait_until(channel, thread, 0u);
-    if (timeout_ms == 0u)
-        return ipc_channel_wait_until(channel, thread, timer_ticks());
+    if (timeout_ms == 0u) {
+        /*
+         * A zero-timeout receive is a poll, not a deadline at the current
+         * tick. In particular, tick zero is also the sentinel for an
+         * unbounded wait in ipc_channel_wait_until(). Recheck under the
+         * channel lock so a sender that won the empty-check race is retried
+         * rather than incorrectly reported as timed out.
+         */
+        uint64_t irq_flags = ipc_lock(channel);
+        int rc;
+        if (!ipc_channel_valid(channel))
+            rc = PROSENJIT_IPC_EINVAL;
+        else if (channel->receive_reserved != 0u)
+            rc = PROSENJIT_IPC_EBUSY;
+        else if (channel->count != 0u)
+            rc = PROSENJIT_IPC_EALREADY;
+        else
+            rc = PROSENJIT_IPC_ETIMEOUT;
+        ipc_unlock(channel, irq_flags);
+        return rc;
+    }
     uint64_t deadline_tick = 0u;
     if (timer_deadline_after_ms(timeout_ms, &deadline_tick) != 0)
         return PROSENJIT_IPC_EINVAL;
@@ -913,6 +934,21 @@ int ipc_timeout_worker_selftest(struct pros_thread *waiter)
 
     if (ipc_channel_init(&channel) != PROSENJIT_IPC_OK)
         goto out;
+
+    /*
+     * Zero milliseconds is an immediate empty-channel poll. It must not
+     * publish a waiter or confuse timer tick zero with the infinite sentinel.
+     */
+    int poll_rc = ipc_channel_wait_timeout(&channel, waiter, 0u);
+    if (poll_rc != PROSENJIT_IPC_ETIMEOUT ||
+        channel.waiter_count != 0u ||
+        channel.object.refcount != 1u ||
+        waiter->state != PROS_THREAD_RUNNING ||
+        waiter->wait_channel || waiter->wait_deadline_tick != 0u) {
+        result = -261;
+        goto out;
+    }
+
     result = -23;
     struct pros_interrupt_frame *frame =
         &waiter->user_interrupt_frame_storage;
