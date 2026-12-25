@@ -65,7 +65,28 @@ if grep -Fq 'test dword [si + 20], 1' <<<"$TYPE_BLOCK"; then
     exit 1
 fi
 
-echo "ProsenjitOS: native E820 exact-size validation and ACPI memory-type classification checks passed"
+# The loader's own kernel/load-buffer admission must also reject type-1
+# AddressRangeErrorLog descriptors; classifying them reserved only in the
+# later Boot v1 map would be too late for the stage-2 copy itself.
+RANGE_BLOCK="$(awk '/^validate_usable_range:/ { active=1 } active { print } active && /^\.ok:/ { exit }' "$SOURCE")"
+for expected in \
+    'cmp dword [si + 16], 1' \
+    'test dword [si + 20], 8' \
+    'jnz .advance'; do
+    grep -Fq "$expected" <<<"$RANGE_BLOCK" || {
+        echo "native load-range validation does not reject E820 error-log memory: $expected" >&2
+        exit 1
+    }
+done
+error_log_line="$(grep -nF 'test dword [si + 20], 8' <<<"$RANGE_BLOCK" | cut -d: -f1)"
+advance_line="$(grep -nF 'jnz .advance' <<<"$RANGE_BLOCK" | head -n1 | cut -d: -f1)"
+[[ -n "$error_log_line" && -n "$advance_line" ]] &&
+    (( error_log_line < advance_line )) || {
+    echo "native E820 error-log memory must be skipped during load-range admission" >&2
+    exit 1
+}
+
+echo "ProsenjitOS: native E820 exact-size, classification, and load-range checks passed"
 
 # ACPI firmware-table readers create temporary aliases through paging_map_*().
 # Those helpers require kernel_pml4, which paging_init() publishes. Ensure the
