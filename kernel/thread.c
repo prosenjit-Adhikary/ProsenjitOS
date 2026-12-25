@@ -782,8 +782,7 @@ int thread_process_termination_preflight(struct pros_process *process) {
          */
         if (thread->ipc_receive_channel) {
             if (thread->ipc_receive_token == 0u ||
-                ipc_channel_receive_reservation_valid_for_thread(thread) !=
-                    PROSENJIT_IPC_OK) {
+                !ipc_channel_receive_reservation_valid_for_thread(thread)) {
                 thread_irq_restore(irq_flags);
                 return -1;
             }
