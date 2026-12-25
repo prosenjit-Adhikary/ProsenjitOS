@@ -63,9 +63,10 @@ int ipc_channel_receive_commit(struct pros_ipc_channel *channel,
 int ipc_channel_receive_cancel(struct pros_ipc_channel *channel,
                                uint64_t token);
 /*
- * CPL3 receive transactions transfer an acquired channel reference to their
- * owning thread. The thread retains the reservation and user-page pin tokens
- * until commit/cancel or process termination.
+ * CPL3 receive transactions transfer the caller's acquired channel reference
+ * to their owning thread (no extra reference is taken here). The syscall must
+ * store user-page pins in the thread record before copyout. The reservation,
+ * reference and pins remain owned until commit/cancel or process termination.
  */
 int ipc_channel_receive_reserve_for_thread(
     struct pros_ipc_channel *channel, struct pros_thread *thread,
