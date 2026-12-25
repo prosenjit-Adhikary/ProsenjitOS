@@ -1274,10 +1274,15 @@ int main(void)
         CHECK(pros_dml_session_group_get_state(&group, handle, &group_state) ==
                   PROS_DML_OK &&
               group_state == PROS_DML_GROUP_SESSION_RUNNING, 34);
-        CHECK(pros_dml_session_group_stop(&group, handle) == PROS_DML_OK,
-              34);
-        CHECK(pros_dml_session_group_active_count(&group, &active) ==
-                  PROS_DML_OK && active == 0u, 34);
+        CHECK(pros_dml_session_group_prepare_suspend(&group) == PROS_DML_OK &&
+              group.power_state == PROS_DML_GROUP_POWER_SUSPENDED &&
+              group.active_count == 1u, 34);
+        CHECK(pros_dml_session_group_stop_all(&group) == PROS_DML_OK &&
+              group.active_count == 0u &&
+              group.power_state == PROS_DML_GROUP_POWER_ACTIVE, 34);
+        CHECK(pros_dml_session_group_get_state(&group, handle, &group_state) ==
+                  PROS_DML_OK &&
+              group_state == PROS_DML_GROUP_SESSION_STOPPED, 34);
     }
 
     /*
@@ -1454,7 +1459,7 @@ int main(void)
         CHECK(pros_dml_service_active_count(&service, &active) ==
                   PROS_DML_OK && active == 0u &&
               service.sessions.power_state ==
-                  PROS_DML_GROUP_POWER_SUSPENDED, 36);
+                  PROS_DML_GROUP_POWER_ACTIVE, 36);
         CHECK(pros_dml_service_resume(&service) == PROS_DML_OK, 36);
         CHECK(pros_dml_service_start(&service, "session",
                                      &session_handle) == PROS_DML_OK &&
