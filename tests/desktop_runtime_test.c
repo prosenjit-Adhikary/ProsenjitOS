@@ -1440,10 +1440,19 @@ int main(void)
     {
         struct pros_dml_service service = {0};
         struct pros_dml_service_loop_ops empty_ops = {0};
+        struct pros_dml_service_loop_ops native_ops = {0};
+        struct service_loop_probe probe = {.continue_limit = 1u};
         struct service_event_capture capture = {0};
         CHECK(pros_dml_service_run(&service, &empty_ops, 0,
                                    capture_service_event, &capture) ==
                   PROS_DML_EINVAL && service.magic == 0u, 38);
+        CHECK(pros_dml_service_native_loop_ops(&native_ops, 0) ==
+                  PROS_DML_EINVAL, 38);
+        CHECK(pros_dml_service_native_loop_ops(
+                  &native_ops, service_loop_continue) == PROS_DML_OK &&
+              native_ops.read_clock != 0 && native_ops.yield != 0 &&
+              native_ops.should_continue == service_loop_continue &&
+              native_ops.should_continue(&probe) == 1, 38);
     }
 
     CHECK(run_runtime_concurrency_regression() == 0, 28);
