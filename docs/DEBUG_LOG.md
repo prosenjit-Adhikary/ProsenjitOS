@@ -2295,3 +2295,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - ISO QEMU and Native BIOS QEMU reached the required boot milestones. ProsenjitFS format/mount/allocation/journal/recovery and ATA PIO -> MBR -> ProsenjitFS persistent mount passed.
 - Changed-path policy skipped unrelated DML, Security Control Center, timer IRQ and path-mapping suites; these are not claimed as passes.
 - The only observed compiler warning is the pre-existing NASM `implicit DEFAULT ABS is deprecated` warning in `boot/entry.asm:154`, outside this PR's changed files.
+
+
+## 2026-12-25 — Input capability concurrent-reader transaction hardening
+
+- Ported the input capability implementation onto current main after the ACPI/APIC integration commits, preserving current kernel initialization and boot changes.
+- Added an atomic single-reader reservation spanning bounded queue peek, validated CPL3 copyout, and commit. Competing readers receive EAGAIN; the reservation is not a scheduler lock and is not held across a blocking operation.
+- The convenience kernel reader uses the same reservation. Queue consumption now rejects calls without an active reservation.
+- Added host regression coverage for competing reservation rejection, attempted nested convenience reads, invalid commit counts, and release/retry behavior.
+- Exact-head Build/Boot, Security Architecture, and QEMU validation are pending for this current-main port; no pass is claimed until those workflows complete.
