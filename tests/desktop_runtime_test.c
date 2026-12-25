@@ -993,9 +993,14 @@ int main(void)
         CHECK(pros_dml_session_group_supervise(&group, 110u, &report) ==
               PROS_DML_OK && report.crashed_count == 0u &&
               report.restarted_count == 1u &&
-              report.cooldown_pending_count == 0u, 33);
+              report.cooldown_pending_count == 0u &&
+              report.restart_result_count == 1u &&
+              report.restart_results[0].previous_session_handle ==
+                  old_handle &&
+              report.restart_results[0].current_session_handle > old_handle &&
+              report.restart_results[0].status == PROS_DML_OK, 33);
 
-        current_handle = group.slots[0].session_handle;
+        current_handle = report.restart_results[0].current_session_handle;
         CHECK(current_handle > old_handle &&
               pros_dml_session_group_get_state(&group, old_handle, &state) ==
                   PROS_DML_ESTALE &&
