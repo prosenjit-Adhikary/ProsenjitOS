@@ -132,6 +132,7 @@ int pros_cpu_local_validate(const struct pros_cpu_local_registry *registry)
         if (cpu->logical_id != i || cpu->topology_index != i ||
             cpu->is_bsp > 1u || online > 1u || ipi_ready > 1u ||
             tlb_busy > 1u ||
+            (tlb_busy != 0u && ipi_ready == 0u) ||
             (ipi_ready != 0u &&
              (cpu->arch_state == 0u || cpu->idt_base == 0u ||
               cpu->idt_limit != 4095u)) ||
