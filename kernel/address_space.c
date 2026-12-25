@@ -4,6 +4,7 @@
 #include "heap.h"
 #include "kernel_cpu.h"
 #include "cpu_local.h"
+#include "tlb_shootdown.h"
 
 struct pros_mapping {
     uint64_t virtual_address;
@@ -26,9 +27,9 @@ struct pros_mapping {
 extern uint64_t *paging_kernel_root(void);
 
 /*
- * Until remote TLB shootdown/acknowledgement is available, page-table
- * mutation is allowed only when this address space is inactive or active on
- * the calling CPU alone. This is a fail-closed SMP gate, not a shootdown.
+ * New mappings remain restricted to inactive/single-CPU spaces until the
+ * negative-translation and page-table-walk-cache invalidation contract is
+ * integrated. Unmap uses kernel_tlb_shootdown_mask() before reclaiming tables.
  */
 static int address_space_remote_mutation_allowed(
     const struct pros_address_space *space) {
@@ -328,10 +329,12 @@ static int address_space_unmap_user_page_impl(struct pros_address_space *space,
     if (!(e & PROSENJIT_PAGE_PRESENT) || !(e & PROSENJIT_PAGE_USER) ||
         (e & LARGE_PAGE_FLAG)) return -1;
     uint64_t *pt = (uint64_t *)(uintptr_t)(e & PAGE_MASK);
-    e = pt[PT_INDEX(virtual_address)];
-    if (!(e & PROSENJIT_PAGE_PRESENT) || !(e & PROSENJIT_PAGE_USER))
+    uint64_t original_pte = pt[PT_INDEX(virtual_address)];
+    if (!(original_pte & PROSENJIT_PAGE_PRESENT) ||
+        !(original_pte & PROSENJIT_PAGE_USER))
         return -1;
-    uint64_t physical = e & PAGE_MASK;
+
+    uint64_t physical = original_pte & PAGE_MASK;
     struct pros_mapping **link = &space->mappings;
     while (*link && (*link)->virtual_address != virtual_address)
         link = &(*link)->next;
@@ -339,31 +342,63 @@ static int address_space_unmap_user_page_impl(struct pros_address_space *space,
         return -1;
     if ((*link)->pin_count != 0u)
         return -3;
-    struct pros_mapping *mapping = *link;
-    *link = mapping->next;
-    if (removed_mapping_out) *removed_mapping_out = mapping;
-    if (physical_address_out) *physical_address_out = physical;
-    pt[PT_INDEX(virtual_address)] = 0;
+
+    /*
+     * First revoke the mapping in the page table, then invalidate the caller's
+     * local translation and every other CPU that still publishes residency.
+     * The address-space lock prevents a new CPU from entering while this
+     * snapshot and shootdown are in progress. If any remote ACK is missing,
+     * restore the original PTE and leave all mapping/page-table ownership
+     * intact so the caller can retry safely.
+     */
+    uint64_t active_mask = __atomic_load_n(&space->active_cpu_mask,
+                                           __ATOMIC_ACQUIRE);
+    struct pros_cpu_local *current_cpu = kernel_cpu_current_local();
+    uint64_t current_cr3 = 0u;
+    __asm__ volatile ("mov %%cr3, %0" : "=r"(current_cr3) : : "memory");
+    if ((current_cr3 & PAGE_MASK) ==
+            ((uint64_t)(uintptr_t)space->root & PAGE_MASK) &&
+        (!current_cpu || current_cpu->logical_id >= 64u ||
+         (active_mask & (1ULL << current_cpu->logical_id)) == 0u))
+        return -4;
+
+    pt[PT_INDEX(virtual_address)] = 0u;
     __asm__ volatile ("invlpg (%0)" : : "r"(virtual_address) : "memory");
 
-    /* Reclaim empty user page-table levels; otherwise repeated map/unmap
-     * cycles would leak four KiB paging pages even though the leaf page
-     * itself was released by the caller. */
+    uint64_t remote_mask = active_mask;
+    if (current_cpu && current_cpu->logical_id < 64u)
+        remote_mask &= ~(1ULL << current_cpu->logical_id);
+    if (remote_mask != 0u &&
+        kernel_tlb_shootdown_mask(remote_mask, virtual_address) !=
+            PROS_TLB_SHOOTDOWN_OK) {
+        pt[PT_INDEX(virtual_address)] = original_pte;
+        __asm__ volatile ("invlpg (%0)" : : "r"(virtual_address) : "memory");
+        return -5;
+    }
+
+    struct pros_mapping *mapping = *link;
+    *link = mapping->next;
+    if (removed_mapping_out)
+        *removed_mapping_out = mapping;
+    if (physical_address_out)
+        *physical_address_out = physical;
+
+    /* All resident CPUs acknowledged before any now-empty table is freed. */
     uint32_t pdi = PD_INDEX(virtual_address);
     uint32_t pdpti = PDPT_INDEX(virtual_address);
     uint32_t pml4i = PML4_INDEX(virtual_address);
     uint64_t *pde_table = pd;
     uint64_t *pdpt_table = pdpt;
     if (table_empty(pt)) {
-        pd[pdi] = 0;
+        pd[pdi] = 0u;
         physical_page_free((uint64_t)(uintptr_t)pt);
     }
     if (table_empty(pde_table)) {
-        pdpt[pdpti] = 0;
+        pdpt[pdpti] = 0u;
         physical_page_free((uint64_t)(uintptr_t)pd);
     }
     if (table_empty(pdpt_table)) {
-        space->root[pml4i] = 0;
+        space->root[pml4i] = 0u;
         physical_page_free((uint64_t)(uintptr_t)pdpt);
     }
     return 0;
@@ -375,11 +410,8 @@ int address_space_unmap_user_page(struct pros_address_space *space,
     if (!space) return -1;
     struct pros_mapping *removed_mapping = 0;
     uint64_t irq_flags = pros_ticket_lock_acquire(&space->lock);
-    int rc = address_space_remote_mutation_allowed(space)
-        ? address_space_unmap_user_page_impl(space, virtual_address,
-                                              physical_address_out,
-                                              &removed_mapping)
-        : -2;
+    int rc = address_space_unmap_user_page_impl(
+        space, virtual_address, physical_address_out, &removed_mapping);
     pros_ticket_lock_release(&space->lock, irq_flags);
     if (removed_mapping) kfree(removed_mapping);
     return rc;
