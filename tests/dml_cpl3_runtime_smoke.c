@@ -198,7 +198,14 @@ static int smoke_send_malformed_then_valid_ack(
         return (int)(unexpected_value & 0x7Fu);
     }
 
-    ack.magic = PROS_DML_SESSION_CONTROL_MAGIC ^ 1u;
+    /*
+     * Runtime handle 6 is the post-monitor restart fixture. It must perform
+     * one clean STOP/ACK so the restart path proves recovery independently
+     * of the malformed-ACK retry scenario already exercised by handles 1/2.
+     */
+    ack.magic = stop.nonce == 6u
+        ? PROS_DML_SESSION_CONTROL_MAGIC
+        : (PROS_DML_SESSION_CONTROL_MAGIC ^ 1u);
     ack.version = PROS_DML_SESSION_CONTROL_VERSION;
     ack.command = PROS_DML_SESSION_CONTROL_ACK;
     ack.nonce = stop.nonce;
