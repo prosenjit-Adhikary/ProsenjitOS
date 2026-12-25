@@ -1142,6 +1142,39 @@ uint32_t process_owned_slots_in_use(void)
 }
 
 /*
+ * Test-only UP fixture snapshot. Interrupts stay masked while the process
+ * registry and per-process handle tables are traversed; the IPC slot counter
+ * takes its own short IRQ-save lock. Do not treat this as an SMP-safe API.
+ */
+int process_test_resource_snapshot(
+    struct pros_process_test_resource_snapshot *snapshot)
+{
+    if (!snapshot)
+        return -1;
+
+    struct pros_process_test_resource_snapshot value = {0};
+    uint64_t irq_flags = process_irq_save();
+    for (struct pros_process *process = process_list; process;
+         process = process->next) {
+        if (value.registered_processes != UINT32_MAX)
+            ++value.registered_processes;
+        for (uint32_t i = 0u; i < PROSENJIT_HANDLE_MAX; ++i) {
+            if (process->handles.entries[i].object &&
+                value.native_handles != UINT32_MAX)
+                ++value.native_handles;
+        }
+    }
+    for (uint32_t i = 0u; i < PROS_PROCESS_OWNED_SLOT_COUNT; ++i)
+        if (process_owned_slot_used[i] &&
+            value.owned_process_slots != UINT32_MAX)
+            ++value.owned_process_slots;
+    value.owned_ipc_channels = ipc_owned_channel_slots_in_use();
+    process_irq_restore(irq_flags);
+    *snapshot = value;
+    return 0;
+}
+
+/*
  * Return the stable thread descriptor paired with a published owned PID.
  * IRQ exclusion keeps slot publication/reap atomic on the current UP kernel.
  * The pointer is borrowed: callers must not retain it past process teardown.
@@ -1853,6 +1886,8 @@ int process_owned_spawn_control_channel_selftest(
     uint64_t failed_pid = 0u;
     uint64_t child_pid = 0u;
     uint32_t slots_before;
+    struct pros_process_test_resource_snapshot resources_before;
+    struct pros_process_test_resource_snapshot resources_after;
     struct pros_object *parent_to_child = 0;
     struct pros_object *parent_from_child = 0;
     struct pros_object *child_to_child = 0;
@@ -1864,6 +1899,8 @@ int process_owned_spawn_control_channel_selftest(
         return -1;
 
     slots_before = process_owned_slots_in_use();
+    if (process_test_resource_snapshot(&resources_before) != 0)
+        return -2;
     if (ipc_channel_create_handle(parent, &to_child) != PROSENJIT_IPC_OK ||
         ipc_channel_create_handle(parent, &from_child) != PROSENJIT_IPC_OK ||
         to_child == PROSENJIT_HANDLE_INVALID ||
@@ -1910,6 +1947,23 @@ int process_owned_spawn_control_channel_selftest(
         child_thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
         child_thread->interrupt_frame !=
             &child_thread->user_interrupt_frame_storage)
+        goto cleanup;
+
+    /*
+     * A session child must receive only its two explicitly transferred
+     * native IPC capabilities. In particular, it must not inherit a sibling
+     * session's endpoint or any other parent-native capability.
+     */
+    uint32_t child_native_capability_count = 0u;
+    for (uint32_t i = 0u; i < PROSENJIT_HANDLE_MAX; ++i) {
+        const struct pros_handle_entry *entry = &child->handles.entries[i];
+        if (!entry->object)
+            continue;
+        if (entry->object->type != PROS_OBJECT_IPC)
+            goto cleanup;
+        ++child_native_capability_count;
+    }
+    if (child_native_capability_count != 2u)
         goto cleanup;
 
     uint64_t child_to_child_handle =
@@ -1963,6 +2017,12 @@ cleanup:
         return -5;
     if (process_owned_slots_in_use() != slots_before)
         return -6;
+    if (process_test_resource_snapshot(&resources_after) != 0 ||
+        resources_after.registered_processes != resources_before.registered_processes ||
+        resources_after.native_handles != resources_before.native_handles ||
+        resources_after.owned_process_slots != resources_before.owned_process_slots ||
+        resources_after.owned_ipc_channels != resources_before.owned_ipc_channels)
+        return -7;
     return result;
 }
 

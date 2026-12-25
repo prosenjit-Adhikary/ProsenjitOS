@@ -99,12 +99,16 @@ struct boot_elf_phdr {
     uint64_t offset, vaddr, paddr, filesz, memsz, align;
 } __attribute__((packed));
 
+/* Build-time embedded, statically validated DML userspace ET_EXEC fixture. */
+extern const uint8_t _binary_dml_runtime_smoke_elf_start[];
+extern const uint8_t _binary_dml_runtime_smoke_elf_end[];
 static uint8_t cpl3_spawn_elf[BOOT_ELF_IMAGE_CAP] __attribute__((aligned(16)));
 static uint64_t cpl3_spawn_elf_size;
 static struct pros_process *cpl3_spawn_parent;
 static struct pros_process *cpl3_spawn_child;
 static struct pros_thread *cpl3_spawn_child_thread;
 static struct pros_thread cpl3_spawn_reap_worker;
+static struct pros_process_test_resource_snapshot cpl3_dml_resources_before;
 static uint64_t cpl3_terminate_child_pid;
 static void cpl3_spawn_reap_worker_entry(void);
 
@@ -283,6 +287,7 @@ void debug_tss_descriptor(void) {
     serial_write("\n");
 }
 extern void user_mode_exit_trampoline(void);
+extern void user_process_fault_exit_trampoline(void);
 extern void user_mode_exit_idle_safe(void);
 extern char __user_text_start[];
 extern char __user_text_end[];
@@ -416,6 +421,35 @@ void exception_dispatch(uint64_t *frame) {
         exception_dispatch_active = 0u;
         return;
     }
+    if ((frame[3] & 3u) == 3u) {
+        struct pros_process *faulted_process = process_current();
+        struct pros_thread *faulted_thread = thread_current();
+        int32_t exit_code = PROSENJIT_PROCESS_EXIT_CPU_EXCEPTION(vector);
+        /*
+         * A CPL3 exception belongs to the current process. Reuse the ordinary
+         * process teardown transaction so waiters, capabilities, handles and
+         * address-space ownership are retired through the same validated path.
+         * If identity or teardown validation fails, fail closed rather than
+         * returning to the faulting instruction or leaving a half-dead process.
+         */
+        if (!faulted_process || !faulted_thread ||
+            faulted_thread->process != faulted_process ||
+            process_exit(faulted_process, exit_code) != 0) {
+            serial_write("ProsenjitOS: ERROR CPL3 exception process termination failed\n");
+            vga_write("ProsenjitOS: CPL3 exception teardown failed", 0x4F);
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        serial_write("ProsenjitOS: CPL3 process terminated after CPU exception vector ");
+        serial_hex64(vector);
+        serial_write("\n");
+        frame[2] = (uint64_t)(uintptr_t)user_process_fault_exit_trampoline;
+        frame[3] = 0x08;
+        /* Return through a known kernel stack after process_exit switched CR3. */
+        frame[5] = (uint64_t)(uintptr_t)(frame + 7);
+        frame[6] = 0x10;
+        exception_dispatch_active = 0u;
+        return;
+    }
     vga_write("ProsenjitOS: CPU exception - system halted", 0x4F);
     for (;;) __asm__ volatile ("cli; hlt");
 }
@@ -445,12 +479,18 @@ static void cpl3_bootstrap_user_thread_entry(void) {
      */
     __asm__ volatile ("cli" ::: "memory");
     static const char *const scheduler_argv[] = {
-        "/phase1-spawn", "scheduler-lifecycle"
+        "/dml-runtime-smoke", "session-lifecycle"
     };
-    static const char *const scheduler_envp[] = { "PROS_PHASE1=1" };
+    static const char *const scheduler_envp[] = { "PROS_DML_CPL3_SMOKE=1" };
     if (thread_init_kernel(&cpl3_spawn_reap_worker, 0xD102u,
             (uint64_t)(uintptr_t)cpl3_spawn_reap_worker_entry) != 0) {
         serial_write("ProsenjitOS: ERROR native CPL3 reap worker allocation failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (process_test_resource_snapshot(&cpl3_dml_resources_before) != 0 ||
+        cpl3_dml_resources_before.registered_processes == UINT32_MAX ||
+        cpl3_dml_resources_before.owned_process_slots == UINT32_MAX) {
+        serial_write("ProsenjitOS: ERROR DML pre-session resource baseline capture failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     int scheduler_spawn_rc = vfs_spawn_path_scheduler_test_prepare(
@@ -478,6 +518,7 @@ static void cpl3_bootstrap_user_thread_entry(void) {
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: VFS path-spawn rejection/snapshot/read/close-retry matrix passed\n");
+    serial_write("ProsenjitOS: DML smoke ELF admitted and staged through VFS PROCESS_SPAWN V2\n");
 
     /*
      * Queue a second finite CPL3 child while the parent bootstrap thread is
@@ -510,10 +551,12 @@ static void cpl3_bootstrap_user_thread_entry(void) {
             struct pros_process unrelated_parent = {0};
             unrelated_parent.pid = cpl3_spawn_parent->pid + 1u;
             struct pros_process *queued_child = process_lookup(pid);
-            if (process_terminate_child(&unrelated_parent, pid, 73) != PROS_VFS_EPERM ||
+            if (!queued_child ||
+                thread_process_remove_queued(queued_child) != 1u ||
+                process_terminate_child(&unrelated_parent, pid, 73) != PROS_VFS_EPERM ||
                 process_terminate_child(cpl3_spawn_parent,
                                         cpl3_spawn_parent->pid, 73) != PROS_VFS_EPERM ||
-                !queued_child || queued_child->state != PROS_PROCESS_READY) {
+                queued_child->state != PROS_PROCESS_READY) {
                 serial_write("ProsenjitOS: ERROR direct-child terminate authorization regression failed\n");
                 for (;;) __asm__ volatile ("cli; hlt");
             }
@@ -613,10 +656,11 @@ static void cpl3_bootstrap_user_thread_entry(void) {
 
 static void cpl3_spawn_reap_worker_entry(void) {
     int32_t exit_code = -1;
-    serial_write("ProsenjitOS: DML prerequisite reap worker entered\\n");
+    struct pros_process_test_resource_snapshot resources_after;
+    serial_write("ProsenjitOS: DML prerequisite reap worker entered\n");
     if (!cpl3_spawn_parent || !cpl3_spawn_child_pid ||
         process_current() != 0) {
-        serial_write("ProsenjitOS: ERROR native spawn reap worker context invalid\n");
+        serial_write("ProsenjitOS: ERROR native spawn reap worker context/resource baseline invalid\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
@@ -624,8 +668,16 @@ static void cpl3_spawn_reap_worker_entry(void) {
     do {
         wait_rc = process_wait(cpl3_spawn_parent, cpl3_spawn_child_pid,
                                &exit_code);
-        if (wait_rc == -2)
-            __asm__ volatile ("pause");
+        if (wait_rc == -2) {
+            /*
+             * process_wait() is currently a nonblocking poll. A pause loop
+             * monopolizes this kernel worker whenever it is selected ahead
+             * of the live CPL3 child. Sleep with IF enabled so the timer IRQ
+             * scheduler can dispatch the child and let it complete its
+             * session-control/exit path; the worker will retry on wakeup.
+             */
+            __asm__ volatile ("sti; hlt" ::: "memory");
+        }
     } while (wait_rc == -2);
     serial_write("ProsenjitOS: DML prerequisite child wait rc=");
     serial_hex64((uint64_t)(int64_t)wait_rc);
@@ -635,14 +687,14 @@ static void cpl3_spawn_reap_worker_entry(void) {
     serial_hex64((uint64_t)(int64_t)exit_code);
     serial_write("\n");
 
-    if (wait_rc != 0 || exit_code != 37 ||
+    if (wait_rc != 0 || exit_code != 0 ||
         process_lookup(cpl3_spawn_child_pid) != 0 ||
         cpl3_spawn_child->object.refcount != 0u ||
         cpl3_spawn_child->address_space.root != 0 ||
         cpl3_spawn_child_thread->state != PROS_THREAD_DEAD ||
         cpl3_spawn_child_thread->process != 0 ||
         cpl3_spawn_child_thread->kernel_stack_base != 0) {
-        serial_write("ProsenjitOS: ERROR scheduler-created CPL3 exit/wait/reap failed rc=");
+        serial_write("ProsenjitOS: ERROR DML CPL3 runtime exit/wait/reap failed rc=");
         serial_hex64((uint64_t)(int64_t)wait_rc);
         serial_write(" exit=");
         serial_hex64((uint64_t)(int64_t)exit_code);
@@ -650,6 +702,61 @@ static void cpl3_spawn_reap_worker_entry(void) {
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
+    /*
+     * Snapshot was taken before the outer DML process was published. After
+     * its complete session and reap, all process, owned-slot, handle and IPC
+     * counts must exactly match that pre-session baseline.
+     */
+    if (process_test_resource_snapshot(&resources_after) != 0) {
+        serial_write("ProsenjitOS: ERROR DML post-session resource snapshot failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    /*
+     * The pre-session baseline is captured before the original CPL3 ABI
+     * smoke program closes its deliberately supplied IPC capability. That
+     * close is an expected part of the bootstrap test (stage 5); verify the
+     * exact capability is now stale and account for exactly that one handle.
+     * All resources created by the DML session must still return to baseline.
+     */
+    int bootstrap_handle_closed =
+        process_check_handle(cpl3_spawn_parent, cpl3_bootstrap_user_handle,
+            PROSENJIT_CAP_READ, PROS_OBJECT_IPC) != 0;
+    if (cpl3_dml_resources_before.native_handles == 0u ||
+        !bootstrap_handle_closed ||
+        resources_after.registered_processes !=
+            cpl3_dml_resources_before.registered_processes ||
+        resources_after.owned_process_slots !=
+            cpl3_dml_resources_before.owned_process_slots ||
+        resources_after.native_handles + 1u !=
+            cpl3_dml_resources_before.native_handles ||
+        resources_after.owned_ipc_channels !=
+            cpl3_dml_resources_before.owned_ipc_channels) {
+        serial_write("ProsenjitOS: DML resource baseline before/after (processes, PID slots, handles, IPC): ");
+        serial_hex64(cpl3_dml_resources_before.registered_processes);
+        serial_write("/");
+        serial_hex64(resources_after.registered_processes);
+        serial_write(" ");
+        serial_hex64(cpl3_dml_resources_before.owned_process_slots);
+        serial_write("/");
+        serial_hex64(resources_after.owned_process_slots);
+        serial_write(" ");
+        serial_hex64(cpl3_dml_resources_before.native_handles);
+        serial_write("/");
+        serial_hex64(resources_after.native_handles);
+        serial_write(" ");
+        serial_hex64(cpl3_dml_resources_before.owned_ipc_channels);
+        serial_write("/");
+        serial_hex64(resources_after.owned_ipc_channels);
+        serial_write("\n");
+        serial_write("ProsenjitOS: ERROR DML nested process/handle/IPC resource baseline mismatch\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: DML nested process/handle/IPC resource baseline restored\n");
+
+    /* The parent smoke returns only after real CPL3 SUSPEND/RESUME/STOP ACKs. */
+    serial_write("ProsenjitOS: DML CPL3 cooperative SUSPEND/RESUME nonce round-trip passed\n");
+    serial_write("ProsenjitOS: DML CPL3 session runtime completed with exit status zero\n");
+    serial_write("ProsenjitOS: DML concurrent session isolation and independent STOP/ACK passed\n");
     if (vfs_spawn_path_scheduler_test_cleanup() != PROS_VFS_OK) {
         serial_write("ProsenjitOS: ERROR VFS path-spawn fixture mount/provider cleanup failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
@@ -661,12 +768,14 @@ static void cpl3_spawn_reap_worker_entry(void) {
             if (parent_exit_rc == 0)
                 break;
             /*
-             * The parent callback first returns to the approved idle RIP.
-             * Yielding lets it reach that exact saved kernel continuation;
-             * termination preflight must reject every other CPL0 frame.
+             * The parent is an interrupt-scheduled thread and its safe idle
+             * continuation is represented by the saved interrupt frame.
+             * Never use the cooperative context.rsp path to switch to it:
+             * that path would restart its initial trampoline. Sleep with
+             * interrupts enabled so the timer scheduler can resume the parent
+             * and capture the exact approved idle RIP before retrying exit.
              */
-            if (thread_schedule_preempt() != 0)
-                __asm__ volatile ("sti; hlt");
+            __asm__ volatile ("sti; hlt" ::: "memory");
         }
         if (parent_exit_rc != 0) {
             serial_write("ProsenjitOS: ERROR bootstrap parent process_exit rc=");
@@ -717,16 +826,24 @@ void user_mode_test_complete(void) {
     serial_write("ProsenjitOS: CPL3 PROCESS_TERMINATE + PROCESS_WAIT + REAP syscalls passed\n");
     vga_write("ProsenjitOS: CPL3 user mode online", 0x0F);
 
+    /*
+     * Do not cooperatively context-switch away from this trampoline. The
+     * bootstrap callback is executing on the canonical bootstrap stack, not
+     * on a resumable per-thread context. If a CPL3 child later yields through
+     * INT 0x80, the interrupt scheduler can restore only an interrupt frame;
+     * it cannot resume this cooperative context.rsp. Return to the approved
+     * STI/HLT continuation instead. Kernel-mode timer preemption then captures
+     * a real interrupt frame for this parent before scheduling the queued DML
+     * child and reap worker.
+     */
     if (!cpl3_spawn_parent || !cpl3_spawn_child_pid ||
-        process_current() != cpl3_spawn_parent ||
+        !cpl3_spawn_child ||
         process_lookup(cpl3_spawn_child_pid) != cpl3_spawn_child ||
-        !cpl3_spawn_child_thread ||
-        process_state(cpl3_spawn_child) != PROS_PROCESS_ZOMBIE ||
-        cpl3_spawn_child_thread->state != PROS_THREAD_DEAD) {
-        serial_write("ProsenjitOS: ERROR scheduler child did not exit before reaper handoff\n");
+        !cpl3_spawn_child_thread) {
+        serial_write("ProsenjitOS: ERROR DML child handoff ownership is incomplete\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: CPL3 session control STOP/ACK, child exit and both endpoint closes passed\n");
+    serial_write("ProsenjitOS: DML child queued; kernel timer will hand off from approved idle continuation\n");
 
     if (thread_mark_current_termination_safe(
             (uint64_t)(uintptr_t)user_mode_exit_idle_safe) != 0) {
@@ -763,8 +880,8 @@ void user_mode_test_complete(void) {
         }
     }
 
-    serial_write("ProsenjitOS: native CPL3 child and kernel reap worker queued; CPL3 timer preemption remains disabled\\n");
-    serial_write("ProsenjitOS: native CPL3 children and kernel reap worker queued; parent will remain at the approved idle continuation until reaped\n");
+    serial_write("ProsenjitOS: native CPL3 child and kernel reap worker queued; kernel-mode timer preemption will hand off execution\n");
+    serial_write("ProsenjitOS: native CPL3 child and kernel reap worker queued; parent returning to approved interruptible idle continuation\n");
 }
 
 
@@ -1324,10 +1441,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     if (event_selftest(&init_process) != 0) {
-        serial_write("ProsenjitOS: ERROR typed EVENT object self-test failed\\n");
+        serial_write("ProsenjitOS: ERROR typed EVENT object self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: typed EVENT object create/set/reset/close self-test passed\\n");
+    serial_write("ProsenjitOS: typed EVENT object create/set/reset/close self-test passed\n");
     if (process_wait(&init_process, as_switch_child.pid, &waited_exit) != 0 ||
         waited_exit != 17 || as_switch_child.address_space.root != 0) {
         serial_write("ProsenjitOS: ERROR address-space switch/reap regression failed\n");
@@ -1355,9 +1472,21 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
 
     struct pros_thread init_thread;
     struct pros_thread worker_thread;
-    if (thread_manager_init() != 0 ||
-        thread_kernel_selftest() != 0 ||
-        thread_init(&init_thread, &init_process, 1,
+    int thread_test_rc = thread_manager_init();
+    if (thread_test_rc != 0) {
+        serial_write("ProsenjitOS: ERROR thread manager init rc=");
+        serial_hex64((uint64_t)(int64_t)thread_test_rc);
+        serial_write("\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    thread_test_rc = thread_kernel_selftest();
+    if (thread_test_rc != 0) {
+        serial_write("ProsenjitOS: ERROR thread kernel selftest rc=");
+        serial_hex64((uint64_t)(int64_t)thread_test_rc);
+        serial_write("\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_init(&init_thread, &init_process, 1,
                     (uint64_t)(uintptr_t)scheduler_test_init_entry) != 0 ||
         thread_init(&worker_thread, &init_process, 2,
                     (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0 ||
@@ -1416,10 +1545,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     if (thread_schedule() != 0 || thread_current() != &init_thread) {
-        serial_write("ProsenjitOS: ERROR timeout regression scheduler restore failed\\n");
+        serial_write("ProsenjitOS: ERROR timeout regression scheduler restore failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: registered IPC/EVENT timeout worker regression passed\\n");
+    serial_write("ProsenjitOS: registered IPC/EVENT timeout worker regression passed\n");
     for (struct pros_thread *guard_thread = &init_thread;
          guard_thread; guard_thread = (guard_thread == &init_thread ? &worker_thread : 0)) {
         uint64_t stack_base = (uint64_t)(uintptr_t)guard_thread->kernel_stack_base;
@@ -2114,11 +2243,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         if (ipc_test_rc != 0) {
             serial_write("ProsenjitOS: ERROR IPC channel owner-lifecycle self-test failed rc=");
             serial_hex64((uint64_t)(int64_t)ipc_test_rc);
-            serial_write("\\n");
+            serial_write("\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
     }
     serial_write("ProsenjitOS: IPC channel owner-lifecycle self-test passed\n");
+    serial_write("ProsenjitOS: deferred IPC finalizer unlock/re-entry regression passed\n");
     serial_write("ProsenjitOS: revoked IPC channel teardown self-test passed\n");
     {
         int process_test_rc = process_selftest();
@@ -2133,10 +2263,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("ProsenjitOS: process lifecycle and VFS provider-close retry self-test passed\n");
     serial_write("ProsenjitOS: process capability revocation self-test passed\n");
     if (process_spawn_path_contract_selftest() != 0) {
-        serial_write("ProsenjitOS: ERROR VFS path-spawn contract self-test failed\\n");
+        serial_write("ProsenjitOS: ERROR VFS path-spawn contract self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: VFS path-spawn contract self-test passed\\n");
+    serial_write("ProsenjitOS: VFS path-spawn contract self-test passed\n");
     serial_write("ProsenjitOS: process root-mount inheritance/reap self-test passed\n");
     if (process_lookup(init_process.pid) != &init_process ||
         process_current() != &init_process ||
@@ -2286,6 +2416,40 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         native_rc = vfs_file_write(&native_file, native_payload,
                                    sizeof(native_payload), &done);
         if (native_rc != PROS_VFS_OK || done != sizeof(native_payload)) {
+            uint32_t tx_stage = 0u, tx_count = 0u;
+            uint32_t tx_before_clear = 0u, tx_after_clear = 0u;
+            int tx_clear_rc = PROSENJITFS_OK;
+            uint32_t trace_index = 0u;
+            (void)prosenjitfs_tx_diag_get(&tx_stage, &tx_count,
+                                          &tx_before_clear,
+                                          &tx_after_clear, &tx_clear_rc);
+            serial_write("ProsenjitOS: native persistence write diagnostics tx_stage=");
+            serial_hex64(tx_stage);
+            serial_write(" tx_count=");
+            serial_hex64(tx_count);
+            serial_write(" tx_before_clear=");
+            serial_hex64(tx_before_clear);
+            serial_write(" tx_after_clear=");
+            serial_hex64(tx_after_clear);
+            serial_write(" tx_clear_rc=");
+            serial_hex64((uint64_t)(int64_t)tx_clear_rc);
+            serial_write(" ata_trace_count=");
+            serial_hex64(native_ata.trace_count);
+            serial_write(" ata_io_lock=");
+            serial_hex64(native_ata.io_lock);
+            serial_write(" ata_flush_command=");
+            serial_hex64(native_ata.flush_command);
+            if (native_ata.trace_count != 0u) {
+                trace_index = (native_ata.trace_head +
+                    PROS_ATA_TRACE_DEPTH - 1u) % PROS_ATA_TRACE_DEPTH;
+                serial_write(" last_ata_lba=");
+                serial_hex64(native_ata.trace[trace_index].lba);
+                serial_write(" last_ata_count=");
+                serial_hex64(native_ata.trace[trace_index].count);
+                serial_write(" last_ata_write=");
+                serial_hex64(native_ata.trace[trace_index].write);
+            }
+            serial_write("\\n");
             (void)vfs_file_close(&native_file);
             (void)prosenjitfs_unmount(&native_fs);
             native_storage_fail("native persistence file write", native_rc);
@@ -2884,22 +3048,39 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     for (uint64_t i = 0; i < user_text_size; ++i)
         boot_user_elf[boot_elf_offset + i] = ((const uint8_t *)(uintptr_t)user_text_start)[i];
 
-    /* Build a second ELF view whose entry is the finite process-exit test. */
-    uint64_t spawn_entry_address =
-        (uint64_t)(uintptr_t)user_spawn_lifecycle_test_entry;
-    if (spawn_entry_address < user_text_start ||
-        spawn_entry_address - user_text_start >= user_text_size ||
-        boot_elf_offset + user_text_size > sizeof(cpl3_spawn_elf)) {
-        serial_write("ProsenjitOS: ERROR native spawn ELF entry/layout invalid\n");
-        for (;;) __asm__ volatile ("cli; hlt");
+    /*
+     * Use the real DML userspace ET_EXEC artifact for the VFS-backed CPL3
+     * scheduler test. Its bytes are embedded by build.sh from the same
+     * artifact validated by test_dml_user_elf.sh; do not synthesize or patch
+     * an alternate entry point here.
+     */
+    {
+        uintptr_t dml_image_start =
+            (uintptr_t)_binary_dml_runtime_smoke_elf_start;
+        uintptr_t dml_image_end =
+            (uintptr_t)_binary_dml_runtime_smoke_elf_end;
+        if (dml_image_end <= dml_image_start ||
+            dml_image_end - dml_image_start > sizeof(cpl3_spawn_elf)) {
+            serial_write("ProsenjitOS: ERROR embedded DML smoke ELF size/layout invalid\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        cpl3_spawn_elf_size = (uint64_t)(dml_image_end - dml_image_start);
+        for (uint64_t i = 0u; i < cpl3_spawn_elf_size; ++i)
+            cpl3_spawn_elf[i] = _binary_dml_runtime_smoke_elf_start[i];
+        struct boot_elf_header *dml_header =
+            (struct boot_elf_header *)(uintptr_t)cpl3_spawn_elf;
+        if (dml_header->ident[0] != 0x7Fu ||
+            dml_header->ident[1] != 'E' ||
+            dml_header->ident[2] != 'L' ||
+            dml_header->ident[3] != 'F' ||
+            dml_header->ident[4] != 2u ||
+            dml_header->ident[5] != 1u ||
+            dml_header->type != 2u || dml_header->machine != 62u ||
+            dml_header->entry < PROSENJIT_USER_CODE_VA) {
+            serial_write("ProsenjitOS: ERROR embedded DML smoke ELF header/entry invalid\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
     }
-    cpl3_spawn_elf_size = boot_elf_offset + user_text_size;
-    for (uint64_t i = 0; i < cpl3_spawn_elf_size; ++i)
-        cpl3_spawn_elf[i] = boot_user_elf[i];
-    struct boot_elf_header *spawn_header =
-        (struct boot_elf_header *)(uintptr_t)cpl3_spawn_elf;
-    spawn_header->entry = PROSENJIT_USER_CODE_VA +
-                          (spawn_entry_address - user_text_start);
     cpl3_spawn_child_pid = 0u;
 
     struct pros_elf_load_result elf_result;

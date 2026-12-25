@@ -39,22 +39,26 @@ int copy_from_user(const struct pros_address_space *space,
                    void *kernel_destination,
                    uint64_t user_source,
                    uint64_t size) {
-    if (!space || !kernel_destination || size == 0)
+    struct pros_usercopy_pin pin = {0};
+    if (!space || !kernel_destination || size == 0u ||
+        address_space_usercopy_pin(space, user_source, size, 0, &pin) != 0)
         return -1;
-    if (address_space_validate_user_range(space, user_source, size, 0) != 0)
-        return -1;
-    return copy_from_user_asm(kernel_destination,
-                               (const void *)(uintptr_t)user_source, size);
+    int copy_rc = copy_from_user_asm(
+        kernel_destination, (const void *)(uintptr_t)user_source, size);
+    int unpin_rc = address_space_usercopy_unpin(space, &pin);
+    return copy_rc == 0 && unpin_rc == 0 ? 0 : -1;
 }
 
 int copy_to_user(const struct pros_address_space *space,
                  uint64_t user_destination,
                  const void *kernel_source,
                  uint64_t size) {
-    if (!space || !kernel_source || size == 0)
+    struct pros_usercopy_pin pin = {0};
+    if (!space || !kernel_source || size == 0u ||
+        address_space_usercopy_pin(space, user_destination, size, 1, &pin) != 0)
         return -1;
-    if (address_space_validate_user_range(space, user_destination, size, 1) != 0)
-        return -1;
-    return copy_to_user_asm((void *)(uintptr_t)user_destination,
-                            kernel_source, size);
+    int copy_rc = copy_to_user_asm(
+        (void *)(uintptr_t)user_destination, kernel_source, size);
+    int unpin_rc = address_space_usercopy_unpin(space, &pin);
+    return copy_rc == 0 && unpin_rc == 0 ? 0 : -1;
 }

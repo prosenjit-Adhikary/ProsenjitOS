@@ -102,3 +102,71 @@
 - [x] Assigned page fault (#PF) its own TSS IST3 stack, separate from the double-fault and syscall stacks, to avoid relying on a possibly damaged current stack for first-fault reporting.
 - [x] Added a re-entry guard to `exception_dispatch()`: if reporting triggers another exception that reaches the dispatcher, the kernel halts instead of recursively logging and corrupting the same context. The guard is cleared only on the existing recoverable-return paths.
 - [ ] CI must verify that these changes assemble, link, and produce a stable first-exception report. This is diagnostic hardening, not a confirmed root-cause fix. QEMU and native BIOS boot remain unverified/failed; desktop runtime is still incomplete.
+
+### 2026-12-20 — Phase 3 DML native-process integration gate audit
+
+- [x] Rechecked PR #796 exact head `d9e318168eb03e2b07c0de361230b4337b24f875`; PR remains Draft/Open and unmerged.
+- [x] Exact-head Build/Boot workflow run `50656043533`: architecture/documentation validation, DML desktop tests, and kernel build passed.
+- [x] Exact-head Security Architecture workflow run `50656043581`: security architecture contract validation passed.
+- [x] Confirmed the ISO QEMU and native BIOS QEMU steps were skipped by changed-path selection. These runs do not prove a kernel boot or DML process execution.
+- [x] Traced `tests/dml_cpl3_runtime_smoke.c`: it exercises the DML runtime with mock start/stop callbacks. `scripts/test_dml_user_elf.sh` builds and statically validates a CPL3 ELF, but does not launch it.
+- [x] Traced the existing kernel CPL3 bootstrap test: it uses a separate kernel-owned bootstrap entry and is not wired to the DML smoke ELF or native DML backend.
+- [x] Rechecked native backend and syscall contracts: `IPC_SEND` returns zero on success; STOP/ACK handling correctly requires that status and keeps cleanup ownership on retryable failures.
+- [ ] Add a secure boot fixture/registration path for the DML smoke ELF without bypassing kernel exact-snapshot executable admission or inventing a production trust grant.
+- [ ] Prove real `PROCESS_SPAWN V2` execution, child-side control-handle use, STOP/ACK, WAIT/reap, and resource-baseline restoration in QEMU.
+- [ ] Establish authenticated package trust-grant provisioning, multi-session isolation, safe suspend/resume, and bounded service supervision.
+- [ ] Obtain independent review of the Phase 2 dependency and Phase 3 integration before merge.
+
+**Status:** Phase 3 remains incomplete. Static ELF validation and mock-backed lifecycle tests are not substitutes for a kernel-launched DML process. No QEMU boot or DML runtime pass is claimed from the skipped steps above.
+
+
+### 2026-12-20 — Wire the DML CPL3 smoke ELF into the kernel VFS spawn harness
+
+- [x] Extended `scripts/test_dml_user_elf.sh` with an optional output path so the exact statically validated ET_EXEC can be retained for the kernel build.
+- [x] Updated `scripts/build.sh` to build that DML ELF, convert its immutable bytes into a read-only kernel object, and link it into the kernel image.
+- [x] Replaced the scheduler fixture's synthetic kernel-code child image with the embedded DML smoke ELF. The kernel copies the exact ELF bytes without rewriting its entry point.
+- [x] The existing VFS scheduler fixture serves those bytes through its test-only trusted provider and exact-snapshot admission path; the public CPL3 spawn request uses the fixture's `/spawn-test.elf` entry.
+- [x] Updated the scheduler reap assertion to require the DML smoke program's successful process-exit status (zero), then verify child registry, address-space, thread, and kernel-stack cleanup before releasing the VFS fixture.
+- [ ] Exact-head CI must confirm the new embedded-object symbols resolve, kernel links, and both ISO/native boot tests reach the DML CPL3 execution and reap markers.
+- [ ] The smoke program still uses mock runtime start/stop callbacks. Native backend child-control IPC, STOP/ACK, authenticated production package trust, multi-session isolation, suspend/resume, and service supervision remain separate gates.
+
+**Status:** This is a real kernel/VFS/CPL3 launch integration step, but it is not yet verified by an exact-head QEMU run. Phase 3 remains incomplete.
+
+
+### 2026-12-21 — Exact-head DML CPL3 boot verification
+
+- [x] Rechecked PR #796 head `f700b9290a69f16060dd163cb5a5ca93c0a70096`; the PR remains Draft/Open and unmerged.
+- [x] Exact-head Build/Boot run [50737743351](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/50737743351) completed successfully. DML desktop tests, kernel build, and QEMU ISO boot test passed.
+- [x] Exact-head Security Architecture run [50737743379](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/50737743379) completed successfully.
+- [x] Inspected the QEMU serial output, not only the workflow conclusion: the DML smoke ELF was admitted and staged through the VFS `PROCESS_SPAWN V2` fixture; its child reached `process_wait`, exited with status zero, and was reaped with process lookup, address-space, thread, and kernel-stack cleanup checks satisfied.
+- [x] The same QEMU session also reported the existing CPL3 session-control STOP/ACK, child-exit, and endpoint-close test as passed. This is useful kernel/ABI evidence, but it must not be represented as proof that `dml_native_backend.c` itself drove the complete start/stop transaction.
+- [ ] The DML smoke runtime's start/stop callbacks are still mocks. The native backend's full real-kernel `IPC_CREATE -> PROCESS_SPAWN V2 -> STOP/ACK -> PROCESS_WAIT -> HANDLE_CLOSE` path still needs a dedicated CPL3 integration test using the backend API itself.
+- [ ] Native BIOS QEMU boot was skipped by the exact-head workflow selection; it remains unverified.
+- [ ] Authenticated package trust provisioning, multi-session isolation, safe suspend/resume, bounded service supervision, and independent review remain open.
+
+**Status:** The DML ELF's VFS-backed CPL3 launch and successful reap are now QEMU-verified at this exact head. This does not complete Phase 3 or close the native-backend integration and production trust gates.
+
+### 2026-12-21 — Native DML backend QEMU failure and scheduler correction
+
+- [x] Inspected exact-head Build/Boot run 50863706111 at predecessor 65b3545b9f9ee8bb2c3f5271288940bf116f47c5. Host DML tests and kernel build passed; QEMU ISO did not.
+- [x] QEMU serial log confirmed the embedded DML smoke ELF was admitted and staged through VFS PROCESS_SPAWN V2, then reported that the scheduler child had not exited before reaper handoff. QEMU ended with timeout status 124 and the required milestone was missing.
+- [x] Added a bounded explicit scheduler handoff before the child-exit assertion in commit 13e5ae67016f2a99e32e44a3847d6710a86bac97. This addresses the observed READY child not being scheduled while CPL3 timer preemption is disabled.
+- [x] Recorded the failure and unverified correction in DML-SESSION-RUNTIME-STATUS.md.
+- [ ] Exact-head CI/QEMU must verify this correction. No workflow run was returned for commit 13e5ae6 when checked; no native-backend runtime pass is claimed.
+- [ ] After QEMU passes, inspect serial markers for native backend IPC_CREATE, V2 spawn, STOP/ACK, wait/reap, endpoint close, and resource-baseline restoration.
+- [ ] Native BIOS boot, authenticated production package trust provisioning, multi-session isolation, safe suspend/resume, bounded service supervision, and independent review remain open.
+
+**Status:** Phase 3 remains incomplete. Keep PR #796 Draft/Open and unmerged.
+
+
+### 2026-12-21 — Exact-head QEMU scheduler-handoff failure (b6fbe50)
+
+- [x] Rechecked exact-head Build/Boot run 50865219523: failed at QEMU ISO boot; Security Architecture run 50865219805 passed.
+- [x] Confirmed host DML tests, architecture/documentation checks, timer IRQ checks, exFAT formatter verification, and kernel build passed.
+- [x] Inspected QEMU serial output: VFS PROCESS_SPAWN V2 admitted/staged the embedded DML smoke ELF; existing CPL3 IPC/EVENT, PROCESS_SPAWN validation, and PROCESS_TERMINATE/PROCESS_WAIT/REAP tests passed.
+- [x] Recorded that the required `bootstrap process threads retired; clean scheduler handoff ready` milestone was missing and QEMU timed out (124). Native BIOS QEMU was skipped.
+- [ ] Diagnose why the bounded scheduler handoff in `user_mode_test_complete()` does not reach the required bootstrap continuation; trace the DML child IPC_CREATE/syscall/yield path and the bootstrap/reaper continuation ordering.
+- [ ] Do not claim DML native-backend STOP/ACK, child exit, or cleanup success until explicit serial milestones confirm them.
+- [ ] Native BIOS boot, authenticated production trust provisioning, multi-session isolation, safe suspend/resume, bounded service supervision, and independent review remain open.
+
+**Status:** Phase 3 remains incomplete. PR #796 remains Draft/Open and unmerged.

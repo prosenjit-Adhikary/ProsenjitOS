@@ -3,6 +3,12 @@
 
 #include <stdint.h>
 
+/* PROCESS_WAIT reports this base minus the CPU exception vector when the
+ * kernel terminates a CPL3 process after an unhandled user-mode exception. */
+#define PROSENJIT_PROCESS_EXIT_CPU_EXCEPTION_BASE (-0x4000)
+#define PROSENJIT_PROCESS_EXIT_CPU_EXCEPTION(vector) \
+    ((int32_t)(PROSENJIT_PROCESS_EXIT_CPU_EXCEPTION_BASE - (int32_t)(vector)))
+
 /*
  * Versioned, pointer-free request blob for PROSENJIT_SYS_PROCESS_SPAWN.
  * Offsets are byte offsets from the beginning of this structure. All strings

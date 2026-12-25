@@ -66,7 +66,8 @@ static int phdr_table_ok(const struct elf64_ehdr *eh, uint64_t size)
 {
     uint64_t bytes;
     if (eh->phnum == 0 || eh->phnum > ELF_MAX_PHNUM ||
-        eh->phentsize != sizeof(struct elf64_phdr))
+        eh->phentsize != sizeof(struct elf64_phdr) ||
+        eh->phoff < eh->ehsize || (eh->phoff & 7ULL) != 0u)
         return 0;
     bytes = (uint64_t)eh->phnum * sizeof(struct elf64_phdr);
     return eh->phoff <= size && bytes <= size - eh->phoff;
@@ -163,22 +164,34 @@ static int validate_load_segments(const uint8_t *image, uint64_t size,
         return PROS_ELF_EFORMAT;
     if (!canonical_user(eh->entry) || eh->entry < PROSENJIT_USER_CODE_VA)
         return PROS_ELF_EBOUNDS;
+    /* Bound attacker-controlled PT_LOAD BSS and sparse virtual spans. The
+     * loader walks every page in [start,end), so file-size checks alone do
+     * not prevent a tiny ELF from causing unbounded allocation/work. */
+    if (start == UINT64_MAX || end <= start || end - start > ELF_MAX_IMAGE)
+        return PROS_ELF_EBOUNDS;
     if (entry_out) *entry_out = eh->entry;
     if (image_start) *image_start = start;
     if (image_end) *image_end = end;
     return PROS_ELF_OK;
 }
 
-static int segment_page_flags(const struct elf64_phdr *ph, uint64_t va)
+#define ELF_INVALID_PAGE_FLAGS UINT64_MAX
+
+/*
+ * Page permissions include the architectural NX bit at bit 63. Keep this
+ * helper and every caller 64-bit; an int return silently drops NX and turns
+ * writable data mappings into invalid W+X requests.
+ */
+static uint64_t segment_page_flags(const struct elf64_phdr *ph, uint64_t va)
 {
     uint64_t end;
     if (!range_ok(ph->vaddr, ph->memsz, ELF_USER_MAX, &end))
-        return -1;
+        return ELF_INVALID_PAGE_FLAGS;
     if (va < (ph->vaddr & ~(ELF_PAGE - 1)) ||
         va >= ((end + ELF_PAGE - 1) & ~(ELF_PAGE - 1)))
-        return -1;
-    return (ph->flags & PF_W ? PROSENJIT_PAGE_WRITABLE : 0) |
-           ((ph->flags & PF_X) ? 0 : PROSENJIT_PAGE_NX);
+        return ELF_INVALID_PAGE_FLAGS;
+    return (ph->flags & PF_W ? PROSENJIT_PAGE_WRITABLE : 0ULL) |
+           ((ph->flags & PF_X) ? 0ULL : PROSENJIT_PAGE_NX);
 }
 
 int pros_elf_validate(const uint8_t *image, uint64_t size)
@@ -234,6 +247,21 @@ int pros_elf_selftest(void)
 
     if (pros_elf_validate(image, data_off + 4) != PROS_ELF_OK) return -1;
 
+    /* NX is bit 63: permission computation must never narrow through int. */
+    if (segment_page_flags(&ph[0], ELF_TEST_CODE_VA) != 0u)
+        return -19;
+    ph[0].flags = PF_R;
+    if (segment_page_flags(&ph[0], ELF_TEST_CODE_VA) != PROSENJIT_PAGE_NX)
+        return -20;
+    ph[0].flags = PF_R | PF_W;
+    if (segment_page_flags(&ph[0], ELF_TEST_CODE_VA) !=
+        (PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX))
+        return -21;
+    if (segment_page_flags(&ph[0], ELF_TEST_CODE_VA + ELF_PAGE) !=
+        ELF_INVALID_PAGE_FLAGS)
+        return -22;
+    ph[0].flags = PF_R | PF_X;
+
     /* PT_LOAD page-congruence regression: p_align=1 does not waive the
      * mandatory p_vaddr/p_offset congruence modulo page size. */
     ph[0].align = 1;
@@ -245,6 +273,13 @@ int pros_elf_selftest(void)
     if (pros_elf_validate(image, data_off + 4) != PROS_ELF_EFORMAT) return -2;
     eh->type = ET_EXEC;
     if (pros_elf_validate(image, sizeof(*eh) - 1) != PROS_ELF_EBOUNDS) return -2;
+    eh->phoff = sizeof(*eh) - 8u;
+    if (pros_elf_validate(image, data_off + 4) != PROS_ELF_EBOUNDS)
+        return -17;
+    eh->phoff = sizeof(*eh) + 1u;
+    if (pros_elf_validate(image, data_off + 4) != PROS_ELF_EBOUNDS)
+        return -18;
+    eh->phoff = sizeof(*eh);
 
     image[0] = 0;
     if (pros_elf_validate(image, data_off + 4) == PROS_ELF_OK) return -3;
@@ -296,6 +331,16 @@ int pros_elf_selftest(void)
     ph[0].filesz = 4;
     ph[0].memsz = 0x1000;
 
+    /* A tiny ELF cannot request an oversized BSS/virtual mapping span. */
+    ph[0].vaddr = PROSENJIT_USER_STACK_TOP + ELF_PAGE;
+    eh->entry = ph[0].vaddr;
+    ph[0].memsz = ELF_MAX_IMAGE + ELF_PAGE;
+    if (pros_elf_validate(image, data_off + 4) != PROS_ELF_EBOUNDS)
+        return -16;
+    ph[0].vaddr = ELF_TEST_CODE_VA;
+    eh->entry = ELF_TEST_CODE_VA;
+    ph[0].memsz = ELF_PAGE;
+
     /* Rollback isolation regression: an existing mapping must survive a
      * rejected load that targets the same PT_LOAD page. */
     {
@@ -325,6 +370,9 @@ int pros_elf_selftest(void)
         image[data_off + 1] = 0xC3;
         rc = pros_elf_load(&process, image, data_off + 2, &loaded);
         if (rc != PROS_ELF_ECONFLICT ||
+            loaded.entry != 0u || loaded.image_start != 0u ||
+            loaded.image_end != 0u || loaded.stack_top != 0u ||
+            loaded.mapped_pages != 0u ||
             address_space_translate_user(&process.address_space,
                                          ELF_TEST_CODE_VA, &translated,
                                          &flags) != 0 ||
@@ -409,7 +457,7 @@ static int build_initial_stack(struct pros_process *process,
                                      PROSENJIT_USER_STACK_VA,
                                      &physical, &flags) != 0 ||
         !(flags & PROSENJIT_PAGE_WRITABLE))
-        return PROS_ELF_EINVAL;
+        return PROS_ELF_ESTACK;
 
     uint8_t *page = (uint8_t *)(uintptr_t)(physical & ~(ELF_PAGE - 1ULL));
     uint64_t argv_ptrs[64];
@@ -530,6 +578,8 @@ int pros_elf_load(struct pros_process *process, const uint8_t *image,
         process->state == PROS_PROCESS_DEAD ||
         process->state == PROS_PROCESS_ZOMBIE)
         return PROS_ELF_EINVAL;
+    /* A failed load must never leave stale success metadata in caller storage. */
+    *result = (struct pros_elf_load_result){0};
     {
         int validation_rc = pros_elf_validate(image, size);
         if (validation_rc != PROS_ELF_OK)
@@ -548,38 +598,39 @@ int pros_elf_load(struct pros_process *process, const uint8_t *image,
      * rollback ownership-safe: after this point, every conflicting page has
      * already been rejected and every mapped page belongs to this load. */
     for (uint64_t va = start; va < end; va += ELF_PAGE) {
-        int flags = -1;
+        uint64_t flags = ELF_INVALID_PAGE_FLAGS;
         for (uint16_t i = 0; i < eh->phnum; ++i) {
             const struct elf64_phdr *ph =
                 (const struct elf64_phdr *)(image + eh->phoff +
                                             (uint64_t)i * sizeof(*ph));
             if (ph->type != PT_LOAD) continue;
-            int f = segment_page_flags(ph, va);
-            if (f < 0) continue;
-            if (flags < 0) flags = f;
+            uint64_t f = segment_page_flags(ph, va);
+            if (f == ELF_INVALID_PAGE_FLAGS) continue;
+            if (flags == ELF_INVALID_PAGE_FLAGS) flags = f;
             else if (flags != f)
                 return PROS_ELF_ECONFLICT;
         }
-        if (flags >= 0 && page_mapped(&process->address_space, va))
+        if (flags != ELF_INVALID_PAGE_FLAGS &&
+            page_mapped(&process->address_space, va))
             return PROS_ELF_ECONFLICT;
     }
 
     for (uint64_t va = start; va < end; va += ELF_PAGE) {
-        int flags = -1;
+        uint64_t flags = ELF_INVALID_PAGE_FLAGS;
         for (uint16_t i = 0; i < eh->phnum; ++i) {
             const struct elf64_phdr *ph =
                 (const struct elf64_phdr *)(image + eh->phoff +
                                             (uint64_t)i * sizeof(*ph));
             if (ph->type != PT_LOAD) continue;
-            int f = segment_page_flags(ph, va);
-            if (f < 0) continue;
-            if (flags < 0) flags = f;
+            uint64_t f = segment_page_flags(ph, va);
+            if (f == ELF_INVALID_PAGE_FLAGS) continue;
+            if (flags == ELF_INVALID_PAGE_FLAGS) flags = f;
             else if (flags != f) {
                 rollback_user_pages(process, start, end);
                 return PROS_ELF_ECONFLICT;
             }
         }
-        if (flags < 0) continue;
+        if (flags == ELF_INVALID_PAGE_FLAGS) continue;
         uint64_t physical = physical_page_alloc_user();
         if (!physical) {
             rollback_user_pages(process, start, end);
@@ -588,11 +639,32 @@ int pros_elf_load(struct pros_process *process, const uint8_t *image,
         for (uint64_t off = 0; off < ELF_PAGE; ++off)
             ((uint8_t *)(uintptr_t)physical)[off] = 0;
 
-        if (address_space_map_user_page_owned(&process->address_space, va,
-                                              physical, (uint64_t)flags) != 0) {
-            physical_page_free(physical);
+        int map_rc = address_space_map_user_page_owned(
+            &process->address_space, va, physical, flags);
+        if (map_rc != 0) {
+            /*
+             * An alias result means this physical page is already mapped in
+             * the address space. Do not free it here: doing so could invalidate
+             * the pre-existing mapping that triggered the alias rejection.
+             */
+            if (map_rc != PROS_ADDRESS_SPACE_MAP_EALIAS)
+                physical_page_free(physical);
             rollback_user_pages(process, start, end);
-            return PROS_ELF_EINVAL;
+            if (map_rc == PROS_ADDRESS_SPACE_MAP_EPHYS)
+                return PROS_ELF_EMAP_PHYS;
+            if (map_rc == PROS_ADDRESS_SPACE_MAP_EALIAS)
+                return PROS_ELF_EMAP_ALIAS;
+            if (map_rc == PROS_ADDRESS_SPACE_MAP_ENOMEM)
+                return PROS_ELF_ENOMEM;
+            if (map_rc == PROS_ADDRESS_SPACE_MAP_EPT)
+                return PROS_ELF_EMAP_PT;
+            if (map_rc == PROS_ADDRESS_SPACE_MAP_ESPACE)
+                return PROS_ELF_EMAP_SPACE;
+            if (map_rc == PROS_ADDRESS_SPACE_MAP_EVA)
+                return PROS_ELF_EMAP_VA;
+            if (map_rc == PROS_ADDRESS_SPACE_MAP_EFLAGS)
+                return PROS_ELF_EMAP_FLAGS;
+            return PROS_ELF_EMAP;
         }
         ++mapped;
         if (elf_test_fail_after_first_image_page) {
@@ -673,7 +745,7 @@ int pros_elf_load(struct pros_process *process, const uint8_t *image,
                                               PROSENJIT_PAGE_NX) != 0) {
             physical_page_free(stack_page);
             rollback_user_pages(process, start, end);
-            return PROS_ELF_EINVAL;
+            return PROS_ELF_ESTACKMAP;
         }
         ++mapped;
     }
