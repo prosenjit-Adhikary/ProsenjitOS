@@ -555,8 +555,11 @@ int ipc_timeout_worker_selftest(struct pros_thread *waiter)
     int registered = 0;
     int result = -22;
 
-    if (ipc_channel_init(&channel) != PROSENJIT_IPC_OK)
+    if (ipc_channel_init(&channel) != PROSENJIT_IPC_OK ||
+        object_set_finalizer(&channel.object,
+                             ipc_channel_finalizer_probe, &channel) != 0)
         goto out;
+    ipc_channel_finalizer_probe_result = 0;
     result = -23;
     struct pros_interrupt_frame *frame =
         &waiter->user_interrupt_frame_storage;
@@ -582,6 +585,18 @@ int ipc_timeout_worker_selftest(struct pros_thread *waiter)
         goto out;
     }
 
+    /*
+     * Drop the owner reference while the waiter pin is the sole remaining
+     * reference. The timeout path must release that pin only after ipc_unlock,
+     * so the finalizer can safely re-enter the channel lock.
+     */
+    if (channel.object.refcount != 2u ||
+        object_release(&channel.object) != 0 ||
+        channel.object.refcount != 1u) {
+        result = -261;
+        goto out;
+    }
+
     /* Force the finite deadline due while keeping the PIT IRQ masked. */
     waiter->wait_deadline_tick = timer_ticks();
     thread_wait_timeout_tick();
@@ -594,7 +609,12 @@ int ipc_timeout_worker_selftest(struct pros_thread *waiter)
     if (frame->rax != PROSENJIT_SYSCALL_ETIMEDOUT) { result = -255; goto out; }
     if (frame->rip != 0x4002u) { result = -256; goto out; }
     if (channel.waiter_count != 0u) { result = -257; goto out; }
-    if (channel.object.refcount != 1u) { result = -258; goto out; }
+    if (channel.object.refcount != 0u ||
+        channel.object.type != PROS_OBJECT_NONE ||
+        ipc_channel_finalizer_probe_result != 1) {
+        result = -258;
+        goto out;
+    }
     if (thread_wait_timeout_completed_count() != completed_before + 1u) {
         result = -259;
         goto out;
@@ -633,6 +653,33 @@ out:
     waiter->user_interrupt_frame_storage = saved_frame;
     if (channel.object.type != PROS_OBJECT_NONE)
         (void)object_release(&channel.object);
+
+    /*
+     * Repeat the final-reference case through explicit waiter cancellation,
+     * which is used by process/thread teardown.
+     */
+    if (result == 0) {
+        struct pros_ipc_channel cancel_channel = {0};
+        struct pros_thread cancel_waiter = {0};
+        ipc_channel_finalizer_probe_result = 0;
+        if (ipc_channel_init(&cancel_channel) != PROSENJIT_IPC_OK ||
+            object_set_finalizer(&cancel_channel.object,
+                                 ipc_channel_finalizer_probe,
+                                 &cancel_channel) != 0 ||
+            object_retain(&cancel_channel.object) != 0 ||
+            object_release(&cancel_channel.object) != 0) {
+            result = -262;
+        } else {
+            cancel_channel.waiter_count = 1u;
+            cancel_channel.waiters[0] = &cancel_waiter;
+            if (ipc_channel_cancel_waiter(&cancel_channel, &cancel_waiter) !=
+                    PROSENJIT_IPC_OK ||
+                cancel_channel.object.type != PROS_OBJECT_NONE ||
+                cancel_channel.object.refcount != 0u ||
+                ipc_channel_finalizer_probe_result != 1)
+                result = -263;
+        }
+    }
     if (irq_flags & (1ULL << 9))
         __asm__ volatile ("sti" ::: "memory");
     return result;
