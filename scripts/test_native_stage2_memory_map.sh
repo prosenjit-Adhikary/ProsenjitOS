@@ -13,7 +13,6 @@ for expected in \
     'jne .fail' \
     'test eax, 1' \
     'test eax, 6' \
-    'test eax, 0xFFFFFFF0' \
     'test eax, 0xFFFFFFF0'; do
     grep -Fq "$expected" <<<"$COLLECT_BLOCK" || {
         echo "native E820 response-size/attribute validation missing: $expected" >&2
