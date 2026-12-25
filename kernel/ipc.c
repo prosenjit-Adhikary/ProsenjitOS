@@ -212,7 +212,7 @@ static int ipc_channel_state_valid(const struct pros_ipc_channel *channel,
          (channel->receive_reserved == 0u ||
           channel->receive_reservation_owner->ipc_receive_channel != channel ||
           channel->receive_reservation_owner->ipc_receive_token !=
-              channel->receive_reservation_token))
+              channel->receive_reservation_token)))
         return 0;
 
     for (uint32_t i = 0u; i < PROSENJIT_IPC_CAPACITY; ++i) {
