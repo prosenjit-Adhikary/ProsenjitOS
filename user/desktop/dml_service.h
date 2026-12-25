@@ -11,6 +11,22 @@ typedef void (*pros_dml_service_event_callback_fn)(
     const struct pros_dml_runtime_event *event, void *context);
 
 /*
+ * The long-running service loop reads one monotonic clock sample, supervises
+ * sessions, dispatches bounded events, then yields before the next iteration.
+ * Clock values are PIT ticks; frequency_hz makes conversions explicit.
+ */
+typedef int (*pros_dml_service_clock_fn)(
+    void *context, uint64_t *ticks_out, uint32_t *frequency_hz_out);
+typedef int (*pros_dml_service_yield_fn)(void *context);
+typedef int (*pros_dml_service_continue_fn)(void *context);
+
+struct pros_dml_service_loop_ops {
+    pros_dml_service_clock_fn read_clock;
+    pros_dml_service_yield_fn yield;
+    pros_dml_service_continue_fn should_continue;
+};
+
+/*
  * Long-lived user-space DML control-plane service. The catalog is copied at
  * initialization so package registration cannot mutate the active service.
  * The owning desktop event loop should call pump() periodically to supervise
@@ -67,5 +83,16 @@ int pros_dml_service_resume(struct pros_dml_service *service);
 int pros_dml_service_active_count(
     struct pros_dml_service *service,
     uint32_t *active_count_out);
+
+/* Run until should_continue returns zero; negative results fail closed. */
+int pros_dml_service_run(
+    struct pros_dml_service *service,
+    const struct pros_dml_service_loop_ops *loop_ops,
+    void *loop_context,
+    pros_dml_service_event_callback_fn event_callback,
+    void *event_context);
+/* Populate clock/yield callbacks using the native CPL3 syscall ABI. */
+int pros_dml_service_native_loop_ops(
+    struct pros_dml_service_loop_ops *loop_ops);
 
 #endif
