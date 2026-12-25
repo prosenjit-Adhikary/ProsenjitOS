@@ -3889,7 +3889,6 @@ static void apic_test_lapic_timer(void)
     const uint32_t scheduler_hz = timer_frequency_hz();
     const uint8_t use_pm_timer = (uint8_t)!boot_lapic_lint0_extint_enabled;
     uint8_t timer_programmed = 0u;
-    uint8_t vector_quiescent = 0u;
     uint8_t pit_irq_masked = 1u;
     uint64_t start_tick = 0u;
     uint64_t spin_budget;
