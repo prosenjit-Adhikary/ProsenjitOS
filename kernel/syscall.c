@@ -601,6 +601,38 @@ ipc_receive_retry: ;
                 (struct pros_ipc_channel *)object, current, message,
                 (uint32_t)capacity, &received, &receive_token);
             if (rc == PROSENJIT_IPC_EEMPTY) {
+                uint64_t timeout_ms =
+                    registers[0] == PROSENJIT_SYS_IPC_RECEIVE_TIMEOUT
+                        ? registers[7] : UINT64_MAX;
+
+                /*
+                 * R8=0 is an immediate poll and must not require a runnable
+                 * successor. Recheck the queue under its lock: if a sender
+                 * arrived after receive_reserve(), retry the receive; if the
+                 * queue is still empty, return ETIMEDOUT without registering
+                 * a waiter or changing the interrupted user frame.
+                 */
+                if (registers[0] == PROSENJIT_SYS_IPC_RECEIVE_TIMEOUT &&
+                    timeout_ms == 0u) {
+                    if (!current) {
+                        (void)object_release(object);
+                        registers[0] = PROSENJIT_SYSCALL_EPERM;
+                        return;
+                    }
+                    int poll_rc = ipc_channel_wait_timeout(
+                        (struct pros_ipc_channel *)object, current, 0u);
+                    if (poll_rc == PROSENJIT_IPC_EALREADY)
+                        goto ipc_receive_retry;
+                    current->wait_deadline_tick = 0u;
+                    (void)object_release(object);
+                    registers[0] = poll_rc == PROSENJIT_IPC_ETIMEOUT
+                        ? PROSENJIT_SYSCALL_ETIMEDOUT
+                        : (poll_rc == PROSENJIT_IPC_EBUSY
+                            ? PROSENJIT_SYSCALL_EBUSY
+                            : PROSENJIT_SYSCALL_EPERM);
+                    return;
+                }
+
                 /*
                  * Do not block if there is no runnable successor. Until the
                  * kernel has a dedicated idle thread, returning an error is
@@ -622,9 +654,6 @@ ipc_receive_retry: ;
                     registers[0] == PROSENJIT_SYS_IPC_RECEIVE_TIMEOUT
                         ? PROSENJIT_SYS_IPC_RECEIVE_TIMEOUT
                         : PROSENJIT_SYS_IPC_RECEIVE;
-                uint64_t timeout_ms =
-                    registers[0] == PROSENJIT_SYS_IPC_RECEIVE_TIMEOUT
-                        ? registers[7] : UINT64_MAX;
                 int wait_rc = current->wait_deadline_tick != 0u
                     ? ipc_channel_wait_until(
                         (struct pros_ipc_channel *)object, current,
