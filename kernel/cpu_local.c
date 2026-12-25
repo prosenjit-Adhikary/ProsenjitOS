@@ -155,6 +155,12 @@ int pros_cpu_local_validate(const struct pros_cpu_local_registry *registry)
                             __ATOMIC_ACQUIRE) >
                 __atomic_load_n(&cpu->timer_local_tick_count,
                                 __ATOMIC_ACQUIRE) ||
+            __atomic_load_n(&cpu->lapic_timer_eoi_count,
+                            __ATOMIC_ACQUIRE) >
+                __atomic_load_n(&cpu->timer_local_tick_count,
+                                __ATOMIC_ACQUIRE) ||
+            __atomic_load_n(&cpu->ap_timer_test_state,
+                            __ATOMIC_ACQUIRE) > 2u ||
             cpu->self != (uint64_t)(uintptr_t)cpu ||
             cpu->reserved0 != 0u || cpu->reserved1 != 0u ||
             cpu->reserved2 != 0u || cpu->reserved3 != 0u ||
