@@ -362,6 +362,18 @@ int pros_dml_service_native_loop_ops(
     return PROS_DML_OK;
 }
 
+static int service_run_quiesce(
+    struct pros_dml_service *service, int original_status)
+{
+    /*
+     * A supervisor must not leave child processes running after its event loop
+     * exits. Suspend preparation stops every session; a failure leaves the
+     * service ACTIVE with retryable ownership records intact.
+     */
+    int stop_rc = pros_dml_service_suspend(service);
+    return stop_rc == PROS_DML_OK ? original_status : stop_rc;
+}
+
 int pros_dml_service_run(
     struct pros_dml_service *service,
     const struct pros_dml_service_loop_ops *loop_ops,
@@ -377,9 +389,9 @@ int pros_dml_service_run(
     for (;;) {
         int keep_running = loop_ops->should_continue(loop_context);
         if (keep_running == 0)
-            return PROS_DML_OK;
+            return service_run_quiesce(service, PROS_DML_OK);
         if (keep_running < 0)
-            return PROS_DML_EBACKEND;
+            return service_run_quiesce(service, PROS_DML_EBACKEND);
 
         uint64_t now_ticks = 0u;
         uint32_t observed_frequency_hz = 0u;
@@ -388,7 +400,7 @@ int pros_dml_service_run(
             observed_frequency_hz == 0u ||
             (clock_frequency_hz != 0u &&
              observed_frequency_hz != clock_frequency_hz))
-            return PROS_DML_EBACKEND;
+            return service_run_quiesce(service, PROS_DML_EBACKEND);
         clock_frequency_hz = observed_frequency_hz;
 
         struct pros_dml_session_group_report report = {0};
@@ -397,10 +409,10 @@ int pros_dml_service_run(
             service, now_ticks, event_callback, event_context,
             &report, &events_delivered);
         if (rc != PROS_DML_OK)
-            return rc;
+            return service_run_quiesce(service, rc);
 
         rc = loop_ops->yield(loop_context);
         if (rc != PROS_DML_OK)
-            return rc;
+            return service_run_quiesce(service, rc);
     }
 }
