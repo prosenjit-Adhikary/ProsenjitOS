@@ -813,3 +813,97 @@ High-risk function/ABI overlaps confirmed by patch inspection:
 - Fresh changed-path reconciliation: PR #790 has 67 changed paths; PR #794 has 101 with 25 shared paths; PR #796 has 45 with 15 shared paths. The existing function/ABI overlap warnings remain active. In particular, #794 process/object/IPC/IRET lifetime changes and #796 DML process/handle/IPC changes must be reconciled against #790's retained process lookup, exclusive reap claim, thread sealing/refcounts, scheduler ownership, and address-space teardown before integration. Do not merge or cherry-pick overlapping whole files.
 - Source lock-order recheck confirms the current nested teardown order `process_registry_lock → thread_registry_lock → scheduler_queue_lock`. Inspected scheduler paths release the scheduler queue lock before process ownership transitions; IPC paths preserve `channel_lock → scheduler_queue_lock` and thread termination releases the scheduler queue lock before IPC waiter cancellation. This is a source-level order review only, not barrier-controlled multi-CPU stress evidence. BSP-only process/thread teardown guards remain.
 - PR #790 remains Draft/Open/Unmerged. Dependency PR #787 → #789 remains a separate stack; independent green workflows do not prove integrated branch correctness. Keep AP scheduling disabled and retain the v1.0 gates for two live CPL3 threads with real timer preemption, complete architectural FS/GS/SWAPGS/NMI entry-exit proof, cross-CPU IPC wake/block, active-CPU tracking, remote TLB shootdown acknowledgement, and safe remote thread/process/stack reclamation.
+
+
+## Authoritative dependency graph and 2026-12-25 engineering checkpoint
+
+**This section supersedes older PR-head, AP-online, vector-map, and process-attach statements earlier in this audit.** Older notes remain historical evidence, not the current acceptance snapshot.
+
+### Canonical dependency graph
+
+```text
+main (440b397868a524ab7045306f3b620a06cbe5e548)
+  └─ ACPI memory-range / MADT discovery foundations
+      └─ #787 (bf6ff07bde1add32e193408e7305a47dfeddb323)
+          └─ #789 current head (87175cad5bdbedf0c8f5fa37bf4c5b3d93ac0333)
+              └─ #790 current head (5b5d26001672b05b926ba250b62102b52a7864d0)
+                  ├─ #849 stale reap-claim proposal (6d169b9ee95de3cca465596f34a907fa3ecdec17)
+                  ├─ #850 stale FADT GAS delta (7d3ae493c02e884c456e45de62195484b5a0798e)
+                  └─ #851 canonical APIC-vector proposal (c3d666288c0baad215a991d828e9b81441d7d14c)
+                      └─ #866 ports canonical APIC reservations onto #864
+                          └─ #864 two-live-CPL3 timer-preemption foundation
+  separate native VFS/initramfs stack:
+      native/v1-grub-module-handoff → #794
+  separate DML stack:
+      phase2 IPC receive-copyout base → #796
+```
+
+The graph is a dependency/ownership map, not a merge instruction. All incomplete PRs remain Draft and unmerged. No branch was force-pushed or rebased and no PR base was changed during this checkpoint.
+
+| PR | Current head | Base | State | Exact-head evidence / disposition |
+|---|---|---|---|---|
+| #790 | 5b5d26001672b05b926ba250b62102b52a7864d0 | #789's older a897883ba1d572de669b8fae650d0d746a621187 | Draft/Open | Source changes after the last passing run are awaiting fresh exact-head CI. |
+| #789 | 87175cad5bdbedf0c8f5fa37bf4c5b3d93ac0333 | #787 head bf6ff07bde1add32e193408e7305a47dfeddb323 | Draft/Open | Its one-commit delta from #790's recorded base touches FADT parser/test. |
+| #794 | a0c964004191df1a9ebe77d9d310d0d7cc17ee35 | d96fbe03875c3177109cad9e62fb0191e9b02cfa | Draft/Open | Exact branch CI passed, but 25 shared paths with #790 still require function/ABI reconciliation. |
+| #796 | 7220e4de4ec901acf73b53e71f900c6bb95147d5 | #783 head 86836dc0c10d776863ae5a84ff02e088506f0b24 | Draft/Open | Exact branch Build/Boot and Security passed; several process/queue/resource paths are UP-only and are not portable unchanged. |
+| #864 | 32cba11699ccf6d2be7bc7afbfb83aef027475a5 | 07110c98125262e51f2921e3c4b3544bfb71d138 | Draft/Open | Exact branch Build/Boot + Security passed; two independently live CPL3 threads make progress under timer preemption in ISO and Native BIOS QEMU. |
+| #866 | 0d6b3f2b075ec61a0ffec980c42381cddd0bd1b3 | #864 head 32cba11699ccf6d2be7bc7afbfb83aef027475a5 | Draft/Open | Exact branch Build/Boot + Security passed; canonical fixed-vector namespace is present, but no AP-online scheduling claim follows. |
+| #849 | 6d169b9ee95de3cca465596f34a907fa3ecdec17 | stale #790 head 803c4d4c4516c52b14f474dbb829bbe8c47f0ced | Draft/Open | Its separate reap_claimed byte duplicates the existing #790 reaping + registry-locked claim protocol; do not port it. |
+| #850 | 7d3ae493c02e884c456e45de62195484b5a0798e | stale #790 head 803c4d4c4516c52b14f474dbb829bbe8c47f0ced | Draft/Open | Its Extended GAS width/offset/access-size guard and malformed-descriptor tests have been ported selectively into #790 while retaining #790 PM timer conversion helpers. |
+| #851 | c3d666288c0baad215a991d828e9b81441d7d14c | 479c274d85e65f50f971623991a6d5dee97a1de0 | Draft/Open | Canonical APIC vector allocation policy is ported into #790 with a fixed SMP IPI at 0x7F. |
+
+### Process attach / exit / unregister race — implemented and host-tested
+
+- The previous process-object reservation was released after thread initialization acquired the thread-registry lock but before the process/thread publication transition was fully serialized. That was insufficient against process exit/state transition even if final unregister observed the reference count.
+- #790 now exposes process_thread_attach_lock() / process_thread_attach_unlock(). The successful attach call verifies exact process registry membership plus active, non-quarantined, non-reaping state while retaining process_registry_lock for the full publication transaction.
+- thread_initialize() follows the order process_registry_lock → thread_registry_lock → scheduler_queue_lock. It publishes the new thread registry node before releasing the process gate, in reverse lock order. Kernel-only threads do not acquire a process gate.
+- process_exit() acquires the same process registry gate before checking and terminating process threads and retains it through ZOMBIE publication. Final unregister/reap already use this process registry gate and check thread registry ownership, so exit/attach/unregister cannot pass each other's admission window.
+- tests/process_attach_race_test.c starts two host threads. The attach worker acquires the production process attach gate and waits; a competing worker calls the production process state transition and blocks behind a real outstanding process-registry ticket. The test-only ticket-waiter probe confirms the second ticket is actually queued before publication is released. It then verifies the attach-wins order, the registered thread preventing final unregister, successful unregister after thread removal, and the unregister-wins/stale-address rejection order.
+- The test links production kernel/process.c and kernel/object.c APIs; only CPU/current-context and thread-service seams are stubbed. The thread-registry publication list is represented by the fixture's matching ticket lock rather than running the full privileged thread_initialize() implementation in a host process. Thus it is a true barrier-controlled race against the production process admission/state/unregister protocol, but it is not an SMP QEMU process-exit stress test.
+- Exact #790 head c4e3dba021725534abc0af3803e12af146012c39 Build/Boot run 51765633602 and Security Architecture run 51765633545 both passed. The Build/Boot log explicitly emitted: process attach/unregister barrier race passed (production registry lock, both orderings).
+- That run also passed kernel build, ProsenjitFS diagnostic, exFAT, ISO QEMU, reserved-LINT0 PM-timer scheduler handoff, four-vCPU AP hardware-startup test, and Native BIOS QEMU. Both QEMU observations returned 124 after their required markers because the workflow uses the bounded 30-second observation window; 124 is not a clean guest shutdown.
+- The test closes the recorded attach-vs-unregister admission gap at source level. It does not prove AP-side process/thread creation or destruction; those entry points remain BSP-only and AP scheduling remains disabled.
+
+### Canonical APIC vector reconciliation — implemented on this branch; fresh CI pending
+
+The exact #790 branch now has kernel/include/apic_vectors.h and consumes it from kernel/include/apic.h. The canonical assignments are:
+
+| Vector | Contract |
+|---|---|
+| 0x40 | Fixed LAPIC scheduler timer |
+| 0x41 | Reserved future APIC keyboard slot; no APIC keyboard route enabled |
+| 0x42–0x7E, excluding 0x4F | 60 dynamically allocatable device vectors |
+| 0x4F | LAPIC error |
+| 0x7F | Fixed system IPI; never a device/IOAPIC vector |
+| 0x80 | Syscall |
+| 0xFF | LAPIC spurious |
+
+- apic_vector_is_allocatable() now governs allocation, IOAPIC redirection building, and device-handler admission. Timer, keyboard, error and system IPI vectors stay outside device ownership. Invalid redirection output is cleared.
+- Handler-registered device vectors now fail closed on release even after software deactivation; safe reuse still requires source masking, all-CPU ISR/IRR drainage, and a handler-quiescence token.
+- The timer LVT encoder now accepts only the fixed timer vector 0x40. The IDT installs canonical 0x40–0x7E stubs (including the architectural 0x4F error stub) and a separate 0x7F system-IPI gate. The retired 0xFE error gate is no longer installed.
+- tests/apic_base_test.c covers the canonical device range, fixed-vector rejection, timer ownership, 0x7F exclusion, redirection clearing, handler-retirement refusal, timer-only LVT programming, and ICR encoding.
+- scripts/classify_ci_changes.sh and scripts/test_ci_change_mapping.sh classify the new canonical-vector header as a kernel/boot-sensitive change.
+- The system IPI callback is bounded, lock-free and local to the receiving CPU; it performs exactly one local LAPIC EOI. The four-vCPU QEMU startup test holds all APs concurrently inside the test-only NMI/IST rendezvous, then inside the fixed system-IPI callback, and checks one local IPI entry plus one EOI per AP. The APs remain in STARTING/offline state with null current-thread/process ownership before and after the test.
+- The code changes above have not yet been validated by Build/Boot + Security on the current #790 head 5b5d26001672b05b926ba250b62102b52a7864d0; treat those exact-head gates as PENDING until the new workflows finish and their QEMU/test logs are inspected.
+
+### FADT / PM timer dependency reconciliation
+
+- #789 added a FADT Extended GAS guard for the actual 32-bit PM-timer read: width must be 32, bit offset must be zero, and AccessSize must be undefined/default (0) or DWORD (3). Invalid nonzero Extended GAS descriptors fail closed rather than silently falling back to the legacy block.
+- That guard and malformed GAS tests were ported from #850 onto #790's existing PM-timer code. The #790 version intentionally retains its additional microsecond-to-tick conversion and wrap-safe elapsed-time helpers and their tests; #789's current FADT blobs are therefore not byte-identical to #790's.
+- The stale #850 PR remains separate and Draft. The #790 source has both the GAS validation and its previous PM-timer scheduling helpers; final exact-head CI is still pending as noted above.
+
+### Function-level #794 / #796 reconciliation status
+
+- #794 directly overlaps #790 in 25 paths. Its legacy IRQ-exclusion/run-queue, thread stack teardown, object/destructor/handle, process lifetime lock, IPC/syscall continuation pin, address-space destroy and IRET/context-switch changes are not whole-file compatible with #790's ticket locks, thread lifetime seals, per-CPU ownership and address-space locking. Reconcile by function and frame ABI, not by bulk cherry-pick.
+- #794's address_space_can_destroy() checks only the executing CPU's CR3. It does not supersede #790's need for an active-CPU address-space mask, generations and remote TLB shootdown/acknowledgement before reclamation.
+- #796's DML branch includes valuable CPL3 session lifecycle, fault/timeout/restart and IPC reservation/page-pin fixes. Its queued-thread removal still uses local IRQ exclusion instead of #790's scheduler queue ticket lock; its process/handle resource snapshot is explicitly UP-only. Port only after conversion to the #790 ownership/lock protocol and a multi-vCPU regression.
+- #864's two-live-CPL3 timer-preemption test is a validated separate increment. #866's canonical vector map is a separate validated port. Their green CI is not integrated #790 SMP-scheduler evidence and does not establish AP-online scheduling.
+
+### v1.0 SMP acceptance gates still open
+
+- APs are genuinely started by INIT/SIPI and execute private GDT/TSS/IDT, GS and APIC initialization. The current NMI/IST and maskable fixed-IPI concurrency test confirms their interrupt stacks/handlers execute concurrently under QEMU. Nevertheless AP online publication remains withheld: APs do not join scheduler queues, do not own running threads/processes, and remain unschedulable.
+- The fixed 0x7F IPI currently has per-CPU entry/EOI accounting and a test-only rendezvous, not production reschedule/TLB/call-function work queues. No remote TLB shootdown generation/ack protocol or deferred page reclamation exists.
+- The global run queue, process/thread registries, address-space CR3 residency and process/thread destruction are not validated for AP execution. Thread/process teardown remains BSP-gated. No process migration or cross-CPU wake/block acceptance is claimed.
+- Two-live-CPL3 timer preemption is verified on #864's branch, not yet integrated into #790's scheduler/lifetime branch.
+- #790/#794/#796/#864/#866 remain separate Draft PRs. Integrated exact-head Build/Boot + Security, multi-vCPU CPL3 scheduling, remote TLB shootdown, concurrent thread/process lifetime and complete v1.0 release acceptance remain pending.
+
