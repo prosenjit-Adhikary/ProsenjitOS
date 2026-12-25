@@ -68,6 +68,28 @@ int main(void)
                           __ATOMIC_ACQUIRE) == 0u);
     CHECK(__atomic_load_n(&registry.cpus[1].smp_ipi_eoi_count,
                           __ATOMIC_ACQUIRE) == 0u);
+    CHECK(__atomic_load_n(&registry.cpus[0].ipi_ready,
+                          __ATOMIC_ACQUIRE) == 0u);
+    CHECK(__atomic_load_n(&registry.cpus[1].ipi_ready,
+                          __ATOMIC_ACQUIRE) == 0u);
+    CHECK(__atomic_load_n(&registry.cpus[0].tlb_ipi_busy,
+                          __ATOMIC_ACQUIRE) == 0u);
+    CHECK(__atomic_load_n(&registry.cpus[1].tlb_ipi_busy,
+                          __ATOMIC_ACQUIRE) == 0u);
+    CHECK(__atomic_load_n(&registry.cpus[0].tlb_ipi_request_generation,
+                          __ATOMIC_ACQUIRE) == 0u);
+    CHECK(__atomic_load_n(&registry.cpus[1].tlb_ipi_ack_generation,
+                          __ATOMIC_ACQUIRE) == 0u);
+    CHECK(__atomic_load_n(&registry.cpus[0].tlb_ipi_invalidation_count,
+                          __ATOMIC_ACQUIRE) == 0u);
+    CHECK(__atomic_load_n(&registry.cpus[1].tlb_ipi_invalidation_count,
+                          __ATOMIC_ACQUIRE) == 0u);
+    __atomic_store_n(&registry.cpus[0].tlb_ipi_invalidation_count,
+                     5u, __ATOMIC_RELEASE);
+    CHECK(__atomic_load_n(&registry.cpus[1].tlb_ipi_invalidation_count,
+                          __ATOMIC_ACQUIRE) == 0u);
+    __atomic_store_n(&registry.cpus[0].tlb_ipi_invalidation_count,
+                     0u, __ATOMIC_RELEASE);
     __atomic_store_n(&registry.cpus[0].smp_ipi_entry_count,
                      3u, __ATOMIC_RELEASE);
     __atomic_store_n(&registry.cpus[0].smp_ipi_eoi_count,
