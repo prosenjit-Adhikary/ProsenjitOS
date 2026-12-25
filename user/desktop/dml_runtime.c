@@ -274,6 +274,9 @@ static int runtime_stop_index(struct pros_dml_runtime *runtime,
     if (rc != PROS_DML_OK)
         return rc;
     if (state != PROS_DML_SESSION_RUNNING &&
+        state != PROS_DML_SESSION_SUSPENDING &&
+        state != PROS_DML_SESSION_SUSPENDED &&
+        state != PROS_DML_SESSION_RESUMING &&
         state != PROS_DML_SESSION_FAILED)
         return PROS_DML_ESTATE;
 
@@ -311,7 +314,8 @@ static int runtime_init_locked(struct pros_dml_runtime *runtime,
                           void *context)
 {
     if (!runtime || !runtime_manager_valid(manager) ||
-        !ops || !ops->start || !ops->stop)
+        !ops || !ops->start || !ops->stop ||
+        ((ops->suspend == 0) != (ops->resume == 0)))
         return PROS_DML_EINVAL;
     /*
      * Runtime storage is required to be zero-initialized. Reject reinitializing
@@ -574,6 +578,119 @@ static int runtime_event_next_locked(
     return PROS_DML_OK;
 }
 
+static int runtime_suspend_index(struct pros_dml_runtime *runtime,
+                                 uint32_t index)
+{
+    struct pros_dml_entry *entry;
+    enum pros_dml_session_state state;
+    int rc;
+
+    if (!runtime_valid(runtime) || index >= runtime->manager->count ||
+        !runtime->manager->entries[index].registered ||
+        !order_contains(runtime, index))
+        return PROS_DML_EINVAL;
+    if (!runtime->ops.suspend || !runtime->ops.resume)
+        return PROS_DML_EFEATURE;
+
+    entry = &runtime->manager->entries[index];
+    rc = pros_dml_get_state(runtime->manager, entry->manifest.id, &state);
+    if (rc != PROS_DML_OK)
+        return rc;
+    if (state == PROS_DML_SESSION_SUSPENDED)
+        return PROS_DML_OK;
+    if (state != PROS_DML_SESSION_RUNNING &&
+        state != PROS_DML_SESSION_SUSPENDING)
+        return PROS_DML_ESTATE;
+    if (state == PROS_DML_SESSION_RUNNING) {
+        rc = pros_dml_transition(runtime->manager, entry->manifest.id,
+                                 PROS_DML_SESSION_SUSPENDING);
+        if (rc != PROS_DML_OK)
+            return rc;
+    }
+
+    /* Retain SUSPENDING on failure so the same child nonce is retried. */
+    rc = backend_status(runtime->ops.suspend(
+        &entry->manifest, runtime->process_handles[index], runtime->context));
+    if (rc != PROS_DML_OK)
+        return rc;
+    return pros_dml_transition(runtime->manager, entry->manifest.id,
+                               PROS_DML_SESSION_SUSPENDED);
+}
+
+static int runtime_resume_index(struct pros_dml_runtime *runtime,
+                                uint32_t index)
+{
+    struct pros_dml_entry *entry;
+    enum pros_dml_session_state state;
+    int rc;
+
+    if (!runtime_valid(runtime) || index >= runtime->manager->count ||
+        !runtime->manager->entries[index].registered ||
+        !order_contains(runtime, index))
+        return PROS_DML_EINVAL;
+    if (!runtime->ops.suspend || !runtime->ops.resume)
+        return PROS_DML_EFEATURE;
+
+    entry = &runtime->manager->entries[index];
+    rc = pros_dml_get_state(runtime->manager, entry->manifest.id, &state);
+    if (rc != PROS_DML_OK)
+        return rc;
+    if (state == PROS_DML_SESSION_RUNNING)
+        return PROS_DML_OK;
+    if (state != PROS_DML_SESSION_SUSPENDED &&
+        state != PROS_DML_SESSION_RESUMING)
+        return PROS_DML_ESTATE;
+    if (state == PROS_DML_SESSION_SUSPENDED) {
+        rc = pros_dml_transition(runtime->manager, entry->manifest.id,
+                                 PROS_DML_SESSION_RESUMING);
+        if (rc != PROS_DML_OK)
+            return rc;
+    }
+
+    /* Retain RESUMING on failure so the same child nonce is retried. */
+    rc = backend_status(runtime->ops.resume(
+        &entry->manifest, runtime->process_handles[index], runtime->context));
+    if (rc != PROS_DML_OK)
+        return rc;
+    return pros_dml_transition(runtime->manager, entry->manifest.id,
+                               PROS_DML_SESSION_RUNNING);
+}
+
+static int runtime_suspend_locked(struct pros_dml_runtime *runtime)
+{
+    if (!runtime_valid(runtime))
+        return PROS_DML_EINVAL;
+    if (runtime->active_count == 0u)
+        return PROS_DML_ENOENT;
+    if (!runtime->ops.suspend || !runtime->ops.resume)
+        return PROS_DML_EFEATURE;
+    /* Suspend consumers before their dependencies. */
+    for (uint32_t i = runtime->active_count; i > 0u; --i) {
+        int rc = runtime_suspend_index(runtime,
+                                       runtime->active_order[i - 1u]);
+        if (rc != PROS_DML_OK)
+            return rc;
+    }
+    return PROS_DML_OK;
+}
+
+static int runtime_resume_locked(struct pros_dml_runtime *runtime)
+{
+    if (!runtime_valid(runtime))
+        return PROS_DML_EINVAL;
+    if (runtime->active_count == 0u)
+        return PROS_DML_ENOENT;
+    if (!runtime->ops.suspend || !runtime->ops.resume)
+        return PROS_DML_EFEATURE;
+    /* Resume dependencies before their consumers. */
+    for (uint32_t i = 0u; i < runtime->active_count; ++i) {
+        int rc = runtime_resume_index(runtime, runtime->active_order[i]);
+        if (rc != PROS_DML_OK)
+            return rc;
+    }
+    return PROS_DML_OK;
+}
+
 static int runtime_active_locked(const struct pros_dml_runtime *runtime,
                             const char **desktop_id)
 {
@@ -748,6 +865,24 @@ int pros_dml_runtime_stop(struct pros_dml_runtime *runtime)
     if (!runtime_enter())
         return PROS_DML_ESTATE;
     int rc = runtime_stop_locked(runtime);
+    runtime_leave();
+    return rc;
+}
+
+int pros_dml_runtime_suspend(struct pros_dml_runtime *runtime)
+{
+    if (!runtime_enter())
+        return PROS_DML_ESTATE;
+    int rc = runtime_suspend_locked(runtime);
+    runtime_leave();
+    return rc;
+}
+
+int pros_dml_runtime_resume(struct pros_dml_runtime *runtime)
+{
+    if (!runtime_enter())
+        return PROS_DML_ESTATE;
+    int rc = runtime_resume_locked(runtime);
     runtime_leave();
     return rc;
 }
