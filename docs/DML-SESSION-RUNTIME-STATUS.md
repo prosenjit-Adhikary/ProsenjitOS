@@ -861,3 +861,10 @@ This section supersedes the earlier unchecked deferred-release implementation it
 - [!] Production authenticated package signer/boot trust provisioning and a boot-launched userspace DML supervisor remain absent. The native backend verifier is only preflight; kernel VFS exact-snapshot/hash admission is authoritative. Unknown production images remain fail-closed, and catalog desktop profiles still marked PLANNED are not production-ready.
 
 **Verified source/test head:** `cc2707260d524f415aa280e6d67217e9baa73e15`. **Build/Boot:** PASS. **Security Architecture:** PASS. **ISO + Native BIOS QEMU acceptance markers:** PASS. **Phase 3:** remains **IN PROGRESS / NOT COMPLETE**.
+
+
+### 2026-12-25 — receive pin-token preflight dependency synchronization
+
+- Phase 2 IPC receive dependency #783 advanced to exact head `40dd7cbf968913abda1a453c492e0f9e4432c999`. The branch now validates exact registered usercopy pin tokens and rejects stale/copied/corrupted pin metadata during process-termination preflight before any receive transaction is cancelled.
+- Exact #783 head Build/Boot run [51814883612](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51814883612) **PASS** (kernel build and ISO QEMU); Security Architecture run [51814883668](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51814883668) **PASS**. Native BIOS QEMU was skipped by changed-path policy and is not claimed for this dependency head.
+- This DML PR now targets a validated dependency snapshot branch at that exact #783 head. The new base is a snapshot of #783, not a merge of #783 or #781. Keep this PR Draft until the integrated merge-checkout Build/Boot + Security workflows pass, SMP lifetime validation and mainline dependency reconciliation are complete, and independent review is obtained.
