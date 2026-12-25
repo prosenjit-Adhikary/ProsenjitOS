@@ -93,6 +93,19 @@ ap_ready_count="$(grep -Fc 'ProsenjitOS: AP-QEMU AP READY logical ID=' "$TEST_DI
     tail -n 200 "$TEST_DIR/serial.log" >&2 || true
     exit 1
 }
+# A READY mailbox is not an online CPU. Require an actual directed NMI to
+# each parked AP and confirm its own NMI/IST/GS path ran without enabling APs.
+ap_nmi_count="$(grep -Fc 'ProsenjitOS: AP-QEMU directed NMI/IST delivery verified logical ID=' "$TEST_DIR/serial.log" || true)"
+[[ "$ap_nmi_count" == "3" ]] || {
+    echo "expected one BSP-verified directed NMI/IST delivery per parked AP; found $ap_nmi_count" >&2
+    tail -n 240 "$TEST_DIR/serial.log" >&2 || true
+    exit 1
+}
+if grep -Fq "ERROR AP-QEMU directed NMI/IST delivery failed" "$TEST_DIR/serial.log"; then
+    echo "directed AP NMI/IST verification reported a failure" >&2
+    tail -n 240 "$TEST_DIR/serial.log" >&2 || true
+    exit 1
+fi
 require_log "ProsenjitOS: CPL3 user-mode and IPC syscall test passed"
 
 if grep -Fq "ERROR AP hardware startup QEMU test failed" "$TEST_DIR/serial.log"; then
