@@ -84,6 +84,22 @@ int main(void)
                           __ATOMIC_ACQUIRE) == 0u);
     CHECK(__atomic_load_n(&registry.cpus[1].tlb_ipi_invalidation_count,
                           __ATOMIC_ACQUIRE) == 0u);
+    __atomic_store_n(&registry.cpus[0].ipi_ready, 1u, __ATOMIC_RELEASE);
+    CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_EFORMAT);
+    __atomic_store_n(&registry.cpus[0].ipi_ready, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&registry.cpus[0].tlb_ipi_busy, 1u, __ATOMIC_RELEASE);
+    CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_EFORMAT);
+    __atomic_store_n(&registry.cpus[0].tlb_ipi_busy, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&registry.cpus[0].tlb_ipi_request_generation,
+                     1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&registry.cpus[0].tlb_ipi_virtual_address,
+                     0x0000008000001000ULL, __ATOMIC_RELEASE);
+    CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_EFORMAT);
+    __atomic_store_n(&registry.cpus[0].tlb_ipi_request_generation,
+                     0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&registry.cpus[0].tlb_ipi_virtual_address,
+                     0u, __ATOMIC_RELEASE);
+    CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_OK);
     __atomic_store_n(&registry.cpus[0].tlb_ipi_invalidation_count,
                      5u, __ATOMIC_RELEASE);
     CHECK(__atomic_load_n(&registry.cpus[1].tlb_ipi_invalidation_count,
