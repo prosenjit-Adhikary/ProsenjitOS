@@ -3,7 +3,7 @@
 
 #include "dml_runtime.h"
 
-#define PROS_DML_SESSION_GROUP_MAGIC 0x44534731u
+#define PROS_DML_SESSION_GROUP_MAGIC 0x44534732u
 #define PROS_DML_MAX_SESSIONS 4u
 #define PROS_DML_INVALID_SESSION_HANDLE 0u
 
@@ -13,6 +13,12 @@ enum pros_dml_group_session_state {
     PROS_DML_GROUP_SESSION_RUNNING = 2,
     PROS_DML_GROUP_SESSION_STOPPING = 3,
     PROS_DML_GROUP_SESSION_FAILED = 4
+};
+
+enum pros_dml_group_power_state {
+    PROS_DML_GROUP_POWER_ACTIVE = 0,
+    PROS_DML_GROUP_POWER_SUSPENDING = 1,
+    PROS_DML_GROUP_POWER_SUSPENDED = 2
 };
 
 struct pros_dml_session_group_slot {
@@ -31,6 +37,7 @@ struct pros_dml_session_group {
     uint32_t operation_active;
     uint32_t supported_features;
     uint32_t active_count;
+    uint32_t power_state;
     uint32_t restart_limit;
     uint64_t restart_cooldown_ticks;
     uint64_t next_session_handle;
@@ -95,6 +102,14 @@ int pros_dml_session_group_event_next(
     struct pros_dml_session_group *group,
     uint64_t session_handle,
     struct pros_dml_runtime_event *event_out);
+
+/* Stop every active session before platform suspend; any failure vetoes suspend. */
+int pros_dml_session_group_prepare_suspend(
+    struct pros_dml_session_group *group);
+
+/* Re-open session starts after the platform has resumed; sessions stay stopped. */
+int pros_dml_session_group_resume(
+    struct pros_dml_session_group *group);
 
 int pros_dml_session_group_active_count(
     struct pros_dml_session_group *group,
