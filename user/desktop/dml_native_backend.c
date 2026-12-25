@@ -230,8 +230,8 @@ static int backend_valid(const struct pros_dml_native_backend *backend)
              slot->pending_control_nonce <= slot->last_control_nonce) ||
             (slot->pending_control_command == 0u &&
              slot->pending_control_sent != 0u) ||
-            ((slot->stop_sent == 0u) != (slot->stop_nonce == 0u)) ||
-            (slot->stop_sent != 0u &&
+            (slot->stop_sent != 0u && slot->stop_nonce == 0u) ||
+            (slot->stop_nonce != 0u &&
              slot->stop_nonce <= slot->last_control_nonce &&
              slot->stop_acknowledged == 0u) ||
             (slot->stop_acknowledged != 0u &&
@@ -910,9 +910,11 @@ static int native_stop(const struct pros_dml_manifest *manifest,
     }
 
     if (!slot->stop_sent) {
-        if (slot->last_control_nonce == UINT64_MAX)
-            return PROS_DML_ENOSPC;
-        slot->stop_nonce = slot->last_control_nonce + 1u;
+        if (slot->stop_nonce == 0u) {
+            if (slot->last_control_nonce == UINT64_MAX)
+                return PROS_DML_ENOSPC;
+            slot->stop_nonce = slot->last_control_nonce + 1u;
+        }
         native_control_message stop_message = {
             PROS_DML_SESSION_CONTROL_MAGIC, PROS_DML_SESSION_CONTROL_VERSION,
             PROS_DML_SESSION_CONTROL_STOP, slot->stop_nonce
