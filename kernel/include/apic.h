@@ -185,6 +185,8 @@ int pros_apic_encode_icr_init(uint32_t destination_apic_id, uint8_t asserted,
 int pros_apic_encode_icr_startup(uint32_t destination_apic_id,
                                  uint8_t startup_vector,
                                  uint32_t *icr_high, uint32_t *icr_low);
+int pros_apic_encode_icr_nmi(uint32_t destination_apic_id,
+                             uint32_t *icr_high, uint32_t *icr_low);
 /* Send one INIT assert/deassert command or one SIPI. The caller owns the
  * architectural INIT delay and the required second SIPI timing. */
 int pros_apic_lapic_send_init(volatile uint32_t *registers,
