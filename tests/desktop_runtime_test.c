@@ -18,11 +18,15 @@ struct mock_backend {
     char stops[32][PROS_DML_ID_MAX];
     uint32_t start_count;
     uint32_t stop_count;
+    uint32_t suspend_count;
+    uint32_t resume_count;
     uint64_t next_handle;
     const char *fail_start_id;
     const char *fail_stop_id;
     int fail_start_once;
     int fail_stop_once;
+    int fail_suspend_once;
+    int fail_resume_once;
     int poll_crash_once;
     uint32_t poll_count;
     int return_zero_handle_once;
@@ -144,6 +148,34 @@ static int mock_poll(const struct pros_dml_manifest *manifest,
     if (mock->poll_crash_once) {
         mock->poll_crash_once = 0;
         return PROS_DML_ECHILD_EXITED;
+    }
+    return PROS_DML_OK;
+}
+
+static int mock_suspend(const struct pros_dml_manifest *manifest,
+                         uint64_t handle, void *opaque)
+{
+    struct mock_backend *mock = opaque;
+    if (!manifest || !mock || handle == 0u)
+        return PROS_DML_EINVAL;
+    ++mock->suspend_count;
+    if (mock->fail_suspend_once) {
+        mock->fail_suspend_once = 0;
+        return PROS_DML_EAGAIN;
+    }
+    return PROS_DML_OK;
+}
+
+static int mock_resume(const struct pros_dml_manifest *manifest,
+                       uint64_t handle, void *opaque)
+{
+    struct mock_backend *mock = opaque;
+    if (!manifest || !mock || handle == 0u)
+        return PROS_DML_EINVAL;
+    ++mock->resume_count;
+    if (mock->fail_resume_once) {
+        mock->fail_resume_once = 0;
+        return PROS_DML_EAGAIN;
     }
     return PROS_DML_OK;
 }
@@ -332,7 +364,7 @@ static int run_runtime_concurrency_regression(void)
     struct pros_dml_runtime runtime = {0};
     struct pros_dml_manifest manifest = make_manifest("session", 0);
     struct pros_dml_runtime_ops ops = {
-        concurrency_blocking_start, concurrency_blocking_stop, 0
+        concurrency_blocking_start, concurrency_blocking_stop, 0, 0, 0
     };
     struct runtime_concurrency_probe probe = {
         PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER,
@@ -386,7 +418,7 @@ int main(void)
     struct pros_dml_manager manager;
     struct pros_dml_runtime runtime = {0};
     struct pros_dml_runtime other_runtime = {0};
-    struct pros_dml_runtime_ops ops = { mock_start, mock_stop, 0 };
+    struct pros_dml_runtime_ops ops = { mock_start, mock_stop, 0, 0, 0 };
     struct mock_backend mock = {0};
     struct pros_dml_manifest manifest;
     const char *active = 0;
@@ -851,7 +883,7 @@ int main(void)
         struct pros_dml_manager foreign_manager = manager;
         struct pros_dml_runtime foreign_runtime = {0};
         struct mock_backend foreign_mock = {0};
-        struct pros_dml_runtime_ops foreign_ops = { mock_start, mock_stop, 0 };
+        struct pros_dml_runtime_ops foreign_ops = { mock_start, mock_stop, 0, 0, 0 };
         struct pros_dml_session_ref local_ref, foreign_ref;
 
         CHECK(pros_dml_runtime_init(&foreign_runtime, &foreign_manager,
@@ -988,7 +1020,7 @@ int main(void)
         struct pros_dml_session_group group = {0};
         struct mock_backend mock = {0};
         struct pros_dml_runtime_ops monitor_ops = {
-            mock_start, mock_stop, mock_poll
+            mock_start, mock_stop, mock_poll, 0, 0
         };
         uint64_t first_handle = 0u, restarted_handle = 0u;
         uint32_t crashed = 0u, active = 0u;
@@ -1049,7 +1081,7 @@ int main(void)
         struct pros_dml_session_group group = {0};
         struct mock_backend mock = {0};
         struct pros_dml_runtime_ops supervisor_ops = {
-            mock_start, mock_stop, mock_poll
+            mock_start, mock_stop, mock_poll, 0, 0
         };
         struct pros_dml_session_group_report report;
         uint64_t old_handle = 0u, current_handle = 0u;
@@ -1187,6 +1219,68 @@ int main(void)
     }
 
     /*
+     * Cooperative session suspend keeps the child process handles alive.
+     * An interrupted SUSPEND/RESUME remains in a retryable state and must not
+     * allocate a new session handle or lose the group slot.
+     */
+    {
+        struct pros_dml_session_group group = {0};
+        struct mock_backend mock = {0};
+        struct pros_dml_runtime_ops cooperative_ops = {
+            mock_start, mock_stop, mock_poll, mock_suspend, mock_resume
+        };
+        uint64_t handle = 0u;
+        uint32_t active = 0u;
+        enum pros_dml_group_session_state group_state;
+
+        CHECK(pros_dml_session_group_init(&group, &manager,
+                                          &cooperative_ops, &mock) ==
+                  PROS_DML_OK, 34);
+        CHECK(pros_dml_session_group_start(&group, "session", &handle) ==
+                  PROS_DML_OK && handle != 0u, 34);
+        CHECK(pros_dml_session_group_active_count(&group, &active) ==
+                  PROS_DML_OK && active == 1u, 34);
+
+        mock.fail_suspend_once = 1;
+        CHECK(pros_dml_session_group_prepare_suspend(&group) ==
+                  PROS_DML_EAGAIN &&
+              group.power_state == PROS_DML_GROUP_POWER_SUSPENDING &&
+              group.slots[0].state == PROS_DML_GROUP_SESSION_SUSPENDING,
+              34);
+        CHECK(pros_dml_session_group_active_count(&group, &active) ==
+                  PROS_DML_OK && active == 1u, 34);
+        CHECK(pros_dml_session_group_prepare_suspend(&group) ==
+                  PROS_DML_OK &&
+              group.power_state == PROS_DML_GROUP_POWER_SUSPENDED &&
+              mock.suspend_count >= 4u, 34);
+        CHECK(pros_dml_session_group_active_count(&group, &active) ==
+                  PROS_DML_OK && active == 1u, 34);
+        CHECK(pros_dml_session_group_get_state(&group, handle, &group_state) ==
+                  PROS_DML_OK &&
+              group_state == PROS_DML_GROUP_SESSION_SUSPENDED, 34);
+        CHECK(pros_dml_session_group_start(&group, "unused", &old_handle) ==
+                  PROS_DML_ESTATE && old_handle == 0u, 34);
+
+        mock.fail_resume_once = 1;
+        CHECK(pros_dml_session_group_resume(&group) == PROS_DML_EAGAIN &&
+              group.power_state == PROS_DML_GROUP_POWER_RESUMING &&
+              group.slots[0].state == PROS_DML_GROUP_SESSION_RESUMING,
+              34);
+        CHECK(pros_dml_session_group_resume(&group) == PROS_DML_OK &&
+              group.power_state == PROS_DML_GROUP_POWER_ACTIVE &&
+              mock.resume_count >= 4u, 34);
+        CHECK(pros_dml_session_group_active_count(&group, &active) ==
+                  PROS_DML_OK && active == 1u, 34);
+        CHECK(pros_dml_session_group_get_state(&group, handle, &group_state) ==
+                  PROS_DML_OK &&
+              group_state == PROS_DML_GROUP_SESSION_RUNNING, 34);
+        CHECK(pros_dml_session_group_stop(&group, handle) == PROS_DML_OK,
+              34);
+        CHECK(pros_dml_session_group_active_count(&group, &active) ==
+                  PROS_DML_OK && active == 0u, 34);
+    }
+
+    /*
      * The service owns an immutable catalog snapshot and is the control-plane
      * entry point for start/stop, periodic supervision, and power transitions.
      */
@@ -1194,7 +1288,7 @@ int main(void)
         struct pros_dml_service service = {0};
         struct mock_backend mock = {0};
         struct pros_dml_runtime_ops service_ops = {
-            mock_start, mock_stop, mock_poll
+            mock_start, mock_stop, mock_poll, 0, 0
         };
         struct pros_dml_session_group_report report;
         struct service_event_capture capture = {0};
@@ -1325,7 +1419,7 @@ int main(void)
         struct pros_dml_service service = {0};
         struct mock_backend mock = {0};
         struct pros_dml_runtime_ops service_ops = {
-            mock_start, mock_stop, mock_poll
+            mock_start, mock_stop, mock_poll, 0, 0
         };
         struct pros_dml_service_loop_ops loop_ops = {
             service_loop_clock, service_loop_yield, service_loop_continue
@@ -1379,7 +1473,7 @@ int main(void)
         struct pros_dml_service service = {0};
         struct mock_backend mock = {0};
         struct pros_dml_runtime_ops service_ops = {
-            mock_start, mock_stop, mock_poll
+            mock_start, mock_stop, mock_poll, 0, 0
         };
         struct pros_dml_service_loop_ops loop_ops = {
             service_loop_clock, service_loop_yield, service_loop_continue
@@ -1416,7 +1510,7 @@ int main(void)
         struct pros_dml_service service = {0};
         struct mock_backend mock = {0};
         struct pros_dml_runtime_ops service_ops = {
-            mock_start, mock_stop, mock_poll
+            mock_start, mock_stop, mock_poll, 0, 0
         };
         struct pros_dml_service_loop_ops loop_ops = {
             service_loop_clock, service_loop_yield, service_loop_continue
