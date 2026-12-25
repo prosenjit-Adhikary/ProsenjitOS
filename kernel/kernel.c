@@ -1901,6 +1901,9 @@ failed:
 
 #if defined(PROS_AP_STARTUP_QEMU_TEST)
 #define AP_STARTUP_QEMU_ICR_SPIN_BUDGET 100000u
+/* Implemented by the fixed-IPI transport below; used by the QEMU AP fixture. */
+static int kernel_tlb_shootdown_test_mask(uint64_t target_mask,
+                                          uint64_t virtual_address);
 
 static volatile uint32_t ap_startup_qemu_wait_calls;
 
