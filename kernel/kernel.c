@@ -1153,6 +1153,10 @@ static void apic_probe_boot_lapic(void)
             runtime_rc == PROS_CPU_RUNTIME_OK &&
             local_rc == PROS_CPU_LOCAL_OK &&
             arch_rc == PROS_CPU_ARCH_OK) {
+            __atomic_store_n(
+                &boot_cpu_local_registry.cpus[
+                    boot_cpu_topology.bsp_index].ipi_ready,
+                1u, __ATOMIC_RELEASE);
             serial_write("ProsenjitOS: BSP kernel GS_BASE initialized and FSGSBASE disabled\n");
             serial_write("ProsenjitOS: SWAPGS round-trip and vector-2 paranoid NMI selftest passed\n");
             serial_write("ProsenjitOS: per-thread FS_BASE/KERNEL_GS_BASE scheduler transition selftest passed\n");
@@ -1851,6 +1855,7 @@ void kernel_ap_entry(struct pros_ap_startup_mailbox *mailbox,
             PROS_APIC_VECTOR_SPURIOUS, PROS_APIC_VECTOR_ERROR) !=
         PROS_APIC_OK)
         goto failed;
+    __atomic_store_n(&cpu->ipi_ready, 1u, __ATOMIC_RELEASE);
 #if defined(PROS_AP_STARTUP_QEMU_TEST)
     __atomic_store_n(&boot_ap_startup_debug_stage, 8u, __ATOMIC_RELEASE);
 #endif
