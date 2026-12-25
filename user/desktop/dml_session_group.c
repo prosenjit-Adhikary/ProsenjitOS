@@ -136,7 +136,9 @@ static int group_valid_locked(const struct pros_dml_session_group *group)
             ++active;
         }
     }
-    return active == group->active_count;
+    return active == group->active_count &&
+           (group->power_state != PROS_DML_GROUP_POWER_SUSPENDED ||
+            active == 0u);
 }
 
 static int group_find_slot(const struct pros_dml_session_group *group,
