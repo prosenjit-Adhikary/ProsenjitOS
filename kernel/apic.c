@@ -368,7 +368,8 @@ int pros_apic_build_masked_redirection(uint8_t vector,
     if (!entry_out || active_low > 1u || level_triggered > 1u ||
         vector < PROS_APIC_VECTOR_FIRST_EXTERNAL ||
         vector > PROS_APIC_VECTOR_LAST_EXTERNAL ||
-        vector == PROS_APIC_VECTOR_SYSCALL)
+        vector == PROS_APIC_VECTOR_SYSCALL ||
+        vector == PROS_APIC_VECTOR_SMP_IPI)
         return PROS_APIC_EINVAL;
 
     entry = (uint64_t)vector | PROS_APIC_IOAPIC_REDIR_MASK |
