@@ -1,0 +1,48 @@
+#ifndef PROSENJIT_USER_DML_SERVICE_H
+#define PROSENJIT_USER_DML_SERVICE_H
+
+#include "desktop_manager.h"
+#include "dml_session_group.h"
+
+#define PROS_DML_SERVICE_MAGIC 0x44534D31u
+
+/*
+ * Long-lived user-space DML control-plane service. The catalog is copied at
+ * initialization so package registration cannot mutate the active service.
+ * The owning desktop event loop must call tick() periodically and route
+ * suspend()/resume() from the platform power manager.
+ */
+struct pros_dml_service {
+    uint32_t magic;
+    uint32_t operation_active;
+    struct pros_dml_manager catalog;
+    struct pros_dml_session_group sessions;
+};
+
+int pros_dml_service_init(
+    struct pros_dml_service *service,
+    const struct pros_dml_manager *catalog,
+    const struct pros_dml_runtime_ops *ops,
+    void *context);
+int pros_dml_service_set_restart_policy(
+    struct pros_dml_service *service,
+    uint32_t max_restarts,
+    uint64_t cooldown_ticks);
+int pros_dml_service_start(
+    struct pros_dml_service *service,
+    const char *desktop_id,
+    uint64_t *session_handle_out);
+int pros_dml_service_stop(
+    struct pros_dml_service *service,
+    uint64_t session_handle);
+int pros_dml_service_tick(
+    struct pros_dml_service *service,
+    uint64_t now_ticks,
+    struct pros_dml_session_group_report *report_out);
+int pros_dml_service_suspend(struct pros_dml_service *service);
+int pros_dml_service_resume(struct pros_dml_service *service);
+int pros_dml_service_active_count(
+    struct pros_dml_service *service,
+    uint32_t *active_count_out);
+
+#endif
