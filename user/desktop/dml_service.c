@@ -157,6 +157,21 @@ int pros_dml_service_stop(
     return rc;
 }
 
+int pros_dml_service_stop_all(struct pros_dml_service *service)
+{
+    if (!service)
+        return PROS_DML_EINVAL;
+    if (!service_enter(service))
+        return PROS_DML_ESTATE;
+    if (!service_valid_locked(service)) {
+        service_leave(service);
+        return PROS_DML_EINVAL;
+    }
+    int rc = pros_dml_session_group_stop_all(&service->sessions);
+    service_leave(service);
+    return rc;
+}
+
 int pros_dml_service_tick(
     struct pros_dml_service *service,
     uint64_t now_ticks,
