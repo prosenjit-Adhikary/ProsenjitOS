@@ -13,7 +13,10 @@ typedef void (*pros_dml_service_event_callback_fn)(
 /*
  * The long-running service loop reads one monotonic clock sample, supervises
  * sessions, dispatches bounded events, then yields before the next iteration.
- * Clock values are PIT ticks; frequency_hz makes conversions explicit.
+ * Clock values are PIT ticks; frequency_hz makes conversions explicit. A
+ * running loop requires a nonzero, stable frequency and non-decreasing ticks.
+ * Read errors, frequency changes, or tick regression fail closed and quiesce
+ * owned sessions before the loop returns.
  */
 typedef int (*pros_dml_service_clock_fn)(
     void *context, uint64_t *ticks_out, uint32_t *frequency_hz_out);
