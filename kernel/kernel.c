@@ -3774,14 +3774,6 @@ static void apic_test_rtc_gsi_delivery(void)
 }
 
 
-static volatile uint32_t boot_apic_lapic_timer_interrupts;
-
-static void apic_lapic_timer_probe_handler(uint64_t *frame)
-{
-    (void)frame;
-    ++boot_apic_lapic_timer_interrupts;
-}
-
 /*
  * Switch the BSP scheduler heartbeat from PIC/PIT to the fixed local-APIC
  * timer vector. The fixed vector is registered to timer_dispatch during IDT
@@ -3893,19 +3885,19 @@ static int apic_activate_lapic_scheduler_clock(uint32_t periodic_count)
  */
 static void apic_test_lapic_timer(void)
 {
-    const uint8_t owner = 0xA9u;
+    const uint8_t vector = PROS_APIC_VECTOR_LAPIC_TIMER;
     const uint32_t pit_reference_ticks = 10u;
     const uint32_t required_interrupts = 3u;
     const uint32_t calibration_start = UINT32_MAX;
     const uint32_t scheduler_hz = timer_frequency_hz();
     const uint8_t use_pm_timer = (uint8_t)!boot_lapic_lint0_extint_enabled;
-    uint8_t vector = 0u;
-    uint8_t allocated = 0u;
     uint8_t timer_programmed = 0u;
-    uint8_t vector_quiescent = 0u;
     uint8_t pit_irq_masked = 1u;
     uint64_t eoi_count_before = apic_eoi_dispatch_count;
-    uint64_t start_tick = 0u;
+    uint64_t timer_eoi_before = apic_lapic_timer_eoi_count;
+    uint64_t periodic_eoi_before = 0u;
+    uint64_t periodic_deliveries = 0u;
+    uint64_t pit_reference_start = 0u;
     uint64_t spin_budget;
     uint32_t pm_start = 0u;
     uint32_t pm_now = 0u;
@@ -3936,16 +3928,16 @@ static void apic_test_lapic_timer(void)
         return;
     }
 
-    rc = kernel_apic_vector_allocate(owner, &vector);
-    if (rc == PROS_APIC_OK) {
-        allocated = 1u;
-        rc = kernel_apic_vector_register_handler(
-            vector, owner, apic_lapic_timer_probe_handler);
-    }
-    if (rc != PROS_APIC_OK)
+    /*
+     * The LAPIC timer has one scheduler-owned fixed vector. Do not allocate a
+     * dynamic device vector for this diagnostic: the hardware encoder and IDT
+     * intentionally reject that combination. Measure delivery through the
+     * installed timer_dispatch/EOI path instead of replacing its handler.
+     */
+    if (boot_apic_handlers[vector] != timer_dispatch) {
+        rc = PROS_APIC_EBUSY;
         goto cleanup;
-
-    boot_apic_lapic_timer_interrupts = 0u;
+    }
 
     /* Sample the independent reference immediately before arming the LAPIC. */
     if (use_pm_timer) {
@@ -3954,7 +3946,7 @@ static void apic_test_lapic_timer(void)
             goto cleanup;
         }
     } else {
-        start_tick = timer_ticks();
+        pit_reference_start = boot_pic_extint_lapic_eoi_count;
     }
     flags = apic_local_irq_save();
     rc = pros_apic_lapic_timer_configure(
@@ -3991,13 +3983,15 @@ static void apic_test_lapic_timer(void)
         }
     } else {
         spin_budget = 10000000ULL;
-        while ((timer_ticks() - start_tick) < reference_target_ticks &&
+        while ((boot_pic_extint_lapic_eoi_count - pit_reference_start) <
+                   reference_target_ticks &&
                spin_budget != 0u) {
             --spin_budget;
             __asm__ volatile ("sti; pause" ::: "memory");
         }
         __asm__ volatile ("cli" ::: "memory");
-        reference_ticks = (uint32_t)(timer_ticks() - start_tick);
+        reference_ticks = (uint32_t)(
+            boot_pic_extint_lapic_eoi_count - pit_reference_start);
         if (reference_ticks < reference_target_ticks) {
             rc = PROS_APIC_EBUSY;
             serial_write("ProsenjitOS: PIT calibration reference-clock timeout\n");
@@ -4028,7 +4022,8 @@ static void apic_test_lapic_timer(void)
     if (rc != PROS_APIC_OK)
         goto cleanup;
 
-    /* Validate periodic delivery/EOI on the temporary vector before handoff. */
+    /* Validate periodic delivery/EOI on the scheduler-owned fixed vector. */
+    periodic_eoi_before = apic_lapic_timer_eoi_count;
     flags = apic_local_irq_save();
     rc = pros_apic_lapic_timer_configure(
         boot_lapic_mmio, vector, 1u, 3u, periodic_count);
@@ -4047,7 +4042,8 @@ static void apic_test_lapic_timer(void)
             goto cleanup;
         }
         spin_budget = 500000000ULL;
-        while (boot_apic_lapic_timer_interrupts < required_interrupts &&
+        while ((apic_lapic_timer_eoi_count - periodic_eoi_before) <
+                   required_interrupts &&
                spin_budget != 0u) {
             if (acpi_pm_timer_read(&pm_now) != 0 ||
                 acpi_pm_timer_delta(pm_start, pm_now) >=
@@ -4057,10 +4053,11 @@ static void apic_test_lapic_timer(void)
             __asm__ volatile ("sti; pause" ::: "memory");
         }
     } else {
-        start_tick = timer_ticks();
+        pit_reference_start = boot_pic_extint_lapic_eoi_count;
         spin_budget = 500000000ULL;
-        while (boot_apic_lapic_timer_interrupts < required_interrupts &&
-               (timer_ticks() - start_tick) < 200u &&
+        while ((apic_lapic_timer_eoi_count - periodic_eoi_before) <
+                   required_interrupts &&
+               (boot_pic_extint_lapic_eoi_count - pit_reference_start) < 200u &&
                spin_budget != 0u) {
             --spin_budget;
             __asm__ volatile ("sti; pause" ::: "memory");
@@ -4068,7 +4065,9 @@ static void apic_test_lapic_timer(void)
     }
     __asm__ volatile ("cli" ::: "memory");
 
-    if (boot_apic_lapic_timer_interrupts < required_interrupts) {
+    periodic_deliveries =
+        apic_lapic_timer_eoi_count - periodic_eoi_before;
+    if (periodic_deliveries < required_interrupts) {
         rc = PROS_APIC_EBUSY;
         goto cleanup;
     }
@@ -4086,29 +4085,19 @@ cleanup:
         apic_local_irq_restore(flags);
     }
 
-    if (allocated) {
-        vector_quiescent = (uint8_t)apic_wait_vector_quiescent(vector);
-        if (!vector_quiescent) {
-            /* A pending local vector must retain its handler/owner. */
-            apic_fallback_to_legacy_pic_pit(
-                "LAPIC timer diagnostic vector did not drain; local APIC delivery disabled");
-            allocated = 0u;
-            if (rc == PROS_APIC_OK)
-                rc = PROS_APIC_EBUSY;
-            serial_write("ProsenjitOS: LAPIC timer diagnostic vector retained after failed drain\n");
-        }
-    }
-
-    if (allocated && vector_quiescent) {
-        int release_rc = kernel_apic_vector_release(vector, owner);
-        if (release_rc != PROS_APIC_OK && rc == PROS_APIC_OK)
-            rc = release_rc;
+    if (timer_programmed && !apic_wait_vector_quiescent(vector)) {
+        /* The fixed scheduler vector/handler is permanent; keep it installed. */
+        apic_fallback_to_legacy_pic_pit(
+            "LAPIC timer diagnostic vector did not drain; local APIC delivery disabled");
+        if (rc == PROS_APIC_OK)
+            rc = PROS_APIC_EBUSY;
+        serial_write("ProsenjitOS: LAPIC timer diagnostic fixed vector did not drain\n");
     }
 
     if (rc == PROS_APIC_OK &&
-        boot_apic_lapic_timer_interrupts >= required_interrupts &&
+        periodic_deliveries >= required_interrupts &&
         apic_eoi_dispatch_count - eoi_count_before ==
-            boot_apic_lapic_timer_interrupts) {
+            apic_lapic_timer_eoi_count - timer_eoi_before) {
         serial_write("ProsenjitOS: LAPIC timer calibration and diagnostic periodic interrupt/EOI test passed; reference source=");
         serial_write(use_pm_timer ? "ACPI PM timer" : "PIT/ExtINT");
         serial_write("; elapsed reference ticks=");
@@ -4118,7 +4107,7 @@ cleanup:
         serial_write("; periodic initial count=");
         serial_hex64(periodic_count);
         serial_write("; diagnostic deliveries=");
-        serial_hex64(boot_apic_lapic_timer_interrupts);
+        serial_hex64(periodic_deliveries);
         serial_write("; exactly-once EOI\n");
 
         rc = apic_activate_lapic_scheduler_clock(periodic_count);
@@ -4137,7 +4126,7 @@ cleanup:
         serial_write("; elapsed LAPIC counts=");
         serial_hex64(elapsed_counts);
         serial_write("; diagnostic deliveries=");
-        serial_hex64(boot_apic_lapic_timer_interrupts);
+        serial_hex64(periodic_deliveries);
         serial_write("\n");
     }
 
