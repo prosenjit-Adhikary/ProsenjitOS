@@ -121,8 +121,23 @@ int pros_cpu_local_validate(const struct pros_cpu_local_registry *registry)
     for (uint32_t i = 0u; i < registry->count; ++i) {
         const struct pros_cpu_local *cpu = &registry->cpus[i];
         uint32_t online = __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE);
+        uint32_t ipi_ready = __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE);
+        uint32_t tlb_busy = __atomic_load_n(&cpu->tlb_ipi_busy, __ATOMIC_ACQUIRE);
+        uint64_t tlb_request = __atomic_load_n(
+            &cpu->tlb_ipi_request_generation, __ATOMIC_ACQUIRE);
+        uint64_t tlb_ack = __atomic_load_n(
+            &cpu->tlb_ipi_ack_generation, __ATOMIC_ACQUIRE);
+        uint64_t tlb_address = __atomic_load_n(
+            &cpu->tlb_ipi_virtual_address, __ATOMIC_ACQUIRE);
         if (cpu->logical_id != i || cpu->topology_index != i ||
-            cpu->is_bsp > 1u || online > 1u ||
+            cpu->is_bsp > 1u || online > 1u || ipi_ready > 1u ||
+            tlb_busy > 1u ||
+            (ipi_ready != 0u &&
+             (cpu->arch_state == 0u || cpu->idt_base == 0u ||
+              cpu->idt_limit != 4095u)) ||
+            (tlb_busy == 0u && tlb_request != tlb_ack) ||
+            ((tlb_request != 0u || tlb_busy != 0u) &&
+             (tlb_address == 0u || (tlb_address & 0xFFFu) != 0u)) ||
             cpu->self != (uint64_t)(uintptr_t)cpu ||
             cpu->reserved0 != 0u || cpu->reserved1 != 0u ||
             cpu->reserved2 != 0u || cpu->reserved3 != 0u ||
