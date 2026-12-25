@@ -413,22 +413,20 @@ int address_space_usercopy_pin(const struct pros_address_space *space,
                                struct pros_usercopy_pin *pin_out)
 {
     if (!space || !pin_out || size == 0u ||
-        (write_access != 0 && write_access != 1) ||
-        pin_out->owner != 0 || pin_out->next != 0 ||
-        pin_out->active != 0u || pin_out->reserved != 0u ||
-        pin_out->virtual_address != 0u ||
-        pin_out->size != 0u)
+        (write_access != 0 && write_access != 1))
         return -1;
 
-    pin_out->owner = 0;
-    pin_out->next = 0;
-    pin_out->virtual_address = 0u;
-    pin_out->size = 0u;
-    pin_out->active = 0u;
-    pin_out->reserved = 0u;
-
+    /*
+     * Read and publish the caller-owned token only with local preemption
+     * disabled, so timer-driven re-entry cannot observe a half-updated node.
+     */
     uint64_t irq_flags = address_space_irq_save();
     int rc = -1;
+    if (pin_out->owner != 0 || pin_out->next != 0 ||
+        pin_out->active != 0u || pin_out->reserved != 0u ||
+        pin_out->virtual_address != 0u || pin_out->size != 0u ||
+        !space->root)
+        goto out;
     if (!space->root ||
         address_space_validate_user_range(space, virtual_address, size,
                                            write_access) != 0)
@@ -482,8 +480,7 @@ out:
 int address_space_usercopy_unpin(const struct pros_address_space *space,
                                  struct pros_usercopy_pin *pin)
 {
-    if (!space || !pin || pin->owner != space ||
-        pin->active != 1u || pin->reserved != 0u || pin->size == 0u)
+    if (!space || !pin)
         return -1;
 
     uint64_t irq_flags = address_space_irq_save();
@@ -491,7 +488,8 @@ int address_space_usercopy_unpin(const struct pros_address_space *space,
     struct pros_usercopy_pin **pin_link = &address_space_active_pins;
     while (*pin_link && *pin_link != pin)
         pin_link = &(*pin_link)->next;
-    if (*pin_link != pin)
+    if (*pin_link != pin || pin->owner != space ||
+        pin->active != 1u || pin->reserved != 0u || pin->size == 0u)
         goto out;
     uint64_t end = pin->virtual_address + pin->size - 1u;
     if (!space->root || end < pin->virtual_address ||
