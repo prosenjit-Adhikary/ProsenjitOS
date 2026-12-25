@@ -54,7 +54,9 @@ int pros_dml_service_init(
     const struct pros_dml_runtime_ops *ops,
     void *context)
 {
-    if (!service || !catalog || !ops)
+    if (!service || !catalog || !ops ||
+        !service_output_disjoint(service, catalog, sizeof(*catalog)) ||
+        !service_output_disjoint(service, ops, sizeof(*ops)))
         return PROS_DML_EINVAL;
     /*
      * Callers must zero-initialize service storage. Never overwrite a live
@@ -100,12 +102,11 @@ int pros_dml_service_start(
     const char *desktop_id,
     uint64_t *session_handle_out)
 {
-    if (session_handle_out)
-        *session_handle_out = 0u;
     if (!service || !session_handle_out ||
         !service_output_disjoint(service, session_handle_out,
                                  sizeof(*session_handle_out)))
         return PROS_DML_EINVAL;
+    *session_handle_out = 0u;
     if (!service_enter(service))
         return PROS_DML_ESTATE;
     if (!service_valid_locked(service)) {
@@ -189,12 +190,11 @@ int pros_dml_service_active_count(
     struct pros_dml_service *service,
     uint32_t *active_count_out)
 {
-    if (active_count_out)
-        *active_count_out = 0u;
     if (!service || !active_count_out ||
         !service_output_disjoint(service, active_count_out,
                                  sizeof(*active_count_out)))
         return PROS_DML_EINVAL;
+    *active_count_out = 0u;
     if (!service_enter(service))
         return PROS_DML_ESTATE;
     if (!service_valid_locked(service)) {
