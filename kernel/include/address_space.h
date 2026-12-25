@@ -77,6 +77,10 @@ int address_space_usercopy_pin(const struct pros_address_space *space,
                                uint64_t virtual_address, uint64_t size,
                                int write_access,
                                struct pros_usercopy_pin *pin_out);
+/* Validate that an exact active token is still registered and pins its pages. */
+int address_space_usercopy_pin_valid(
+    const struct pros_address_space *space,
+    const struct pros_usercopy_pin *pin);
 int address_space_usercopy_unpin(const struct pros_address_space *space,
                                  struct pros_usercopy_pin *pin);
 int address_space_selftest(void);
