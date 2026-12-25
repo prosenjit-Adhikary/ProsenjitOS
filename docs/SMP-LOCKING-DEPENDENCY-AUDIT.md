@@ -938,3 +938,16 @@ The exact #790 branch now has kernel/include/apic_vectors.h and consumes it from
 - GitHub currently exposes no Build/Boot or Security workflow run for `ee6949811f45a65c94561caa2fe8858d8f7c5099`. Therefore latest exact-head Build/Boot and Security are **NOT VERIFIED**. No result from the old failed head or earlier green parent is being reused.
 - PR #790 remains Draft/unmerged. APs remain offline and unschedulable. Remaining v1.0 blockers include current-head host/build/QEMU validation, a mapped stale-TLB runtime test, production AP online publication only after scheduler/lifetime gates, remote TLB safe reclamation under live CPL3 address spaces, cross-CPU run-queue and process/thread teardown stress, and function/ABI-level integration of #794/#796.
 
+
+
+### 2026-12-25 — unregister-first process attach race and current exact-head validation
+
+- **Current source head:** `2a64aa8b57764ceb027ab568b0a9b7753a1dda19`. PR #790 remains Open/Draft/unmerged. Its base ref is still the CPU-topology-validation branch; no branch retarget or history rewrite was performed.
+- `kernel/process.c` exposes test-only lock/unlock wrappers around the actual `process_registry_lock`; production lock implementation and production process admission/unregister paths remain under test.
+- `tests/process_attach_race_test.c` now covers both serialized orderings:
+  - **Attach wins:** attach owns ticket 0; process state transition queues behind it; the fixture waits until the real ticket lock shows contention, allows the production `thread_registry_publish_locked()` helper to publish, then confirms a live registry thread prevents final unregister until removed.
+  - **Unregister wins:** the test holds the same production process-registry ticket lock, queues final unregister first, queues stale attach second, verifies ticket order from the production lock counters, and only then releases the lock. Unregister unlinks/releases the process before attach admission rechecks exact registry membership; attach must fail and no thread is published.
+- The unregister-first fixture now releases its held lock and joins already-created workers on setup/timeout failures, avoiding a test-runner deadlock if a barrier cannot be reached.
+- **Exact-head CI status:** no Build/Boot or Security Architecture run is currently associated with `2a64aa8b57764ceb027ab568b0a9b7753a1dda19`. The older run at `9748666c98e23b6874efdf3e9ee21170c5d6394f` failed its then-current APIC host assertion; a green Security result or a test run from an older head is not reused as evidence for this fixture. Keep the attach/unregister review thread unresolved until exact-head Build/Boot executes the strengthened host fixture.
+- **Scope boundary:** even after this host race passes, APs remain offline. This test proves registry admission ordering, not live AP-side process creation, AP scheduler participation, remote stack reclamation, or two-live-CPL3 execution.
+
