@@ -956,6 +956,79 @@ int main(void)
               mock.stop_count == 6u, 30);
     }
 
+    /*
+     * Platform suspend is fail-closed: all active sessions must stop before
+     * the group enters SUSPENDED; starts/monitoring stay gated until resume.
+     */
+    {
+        struct pros_dml_session_group group = {0};
+        struct mock_backend mock = {0};
+        uint64_t first = 0u, second = 0u, rejected = 99u;
+        uint32_t active = 0u, crashed = 99u;
+        struct pros_dml_runtime_ops suspend_ops = {
+            mock_start, mock_stop, 0
+        };
+
+        CHECK(pros_dml_session_group_init(&group, &manager, &suspend_ops,
+                                          &mock) == PROS_DML_OK, 31);
+        CHECK(pros_dml_session_group_start(&group, "session", &first) ==
+                  PROS_DML_OK &&
+              pros_dml_session_group_start(&group, "unused", &second) ==
+                  PROS_DML_OK, 31);
+        CHECK(pros_dml_session_group_prepare_suspend(&group) == PROS_DML_OK &&
+              group.power_state == PROS_DML_GROUP_POWER_SUSPENDED, 31);
+        CHECK(pros_dml_session_group_active_count(&group, &active) ==
+                  PROS_DML_OK && active == 0u, 31);
+        CHECK(pros_dml_session_group_start(&group, "session", &rejected) ==
+                  PROS_DML_ESTATE && rejected == 0u, 31);
+        CHECK(pros_dml_session_group_monitor(&group, 100u, &crashed) ==
+                  PROS_DML_ESTATE && crashed == 0u, 31);
+        CHECK(pros_dml_session_group_resume(&group) == PROS_DML_OK &&
+              group.power_state == PROS_DML_GROUP_POWER_ACTIVE, 31);
+        CHECK(pros_dml_session_group_start(&group, "unused", &rejected) ==
+                  PROS_DML_OK && rejected != 0u, 31);
+        CHECK(pros_dml_session_group_stop(&group, rejected) == PROS_DML_OK,
+              31);
+        CHECK(pros_dml_session_group_active_count(&group, &active) ==
+                  PROS_DML_OK && active == 0u, 31);
+    }
+
+    /*
+     * A failed stop vetoes suspend and restores the ACTIVE gate so the caller
+     * can retry cleanup while the platform remains awake.
+     */
+    {
+        struct pros_dml_session_group group = {0};
+        struct mock_backend mock = {0};
+        struct pros_dml_runtime_ops suspend_ops = {
+            mock_start, mock_stop, 0
+        };
+        uint64_t handle = 0u;
+        uint32_t active = 0u;
+        enum pros_dml_group_session_state state;
+
+        CHECK(pros_dml_session_group_init(&group, &manager, &suspend_ops,
+                                          &mock) == PROS_DML_OK, 32);
+        CHECK(pros_dml_session_group_start(&group, "session", &handle) ==
+                  PROS_DML_OK && handle != 0u, 32);
+        mock.fail_stop_once = 1;
+        mock.fail_stop_id = "base";
+        CHECK(pros_dml_session_group_prepare_suspend(&group) ==
+                  PROS_DML_EBACKEND &&
+              group.power_state == PROS_DML_GROUP_POWER_ACTIVE, 32);
+        CHECK(pros_dml_session_group_get_state(&group, handle, &state) ==
+                  PROS_DML_OK &&
+              state == PROS_DML_GROUP_SESSION_FAILED, 32);
+        CHECK(pros_dml_session_group_active_count(&group, &active) ==
+                  PROS_DML_OK && active == 1u, 32);
+        CHECK(pros_dml_session_group_stop(&group, handle) == PROS_DML_OK,
+              32);
+        CHECK(pros_dml_session_group_active_count(&group, &active) ==
+                  PROS_DML_OK && active == 0u, 32);
+        CHECK(pros_dml_session_group_prepare_suspend(&group) == PROS_DML_OK &&
+              pros_dml_session_group_resume(&group) == PROS_DML_OK, 32);
+    }
+
     CHECK(run_runtime_concurrency_regression() == 0, 28);
 
     (void)puts("desktop runtime tests passed");
