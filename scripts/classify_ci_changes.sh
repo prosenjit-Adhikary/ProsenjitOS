@@ -41,7 +41,7 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   # boot paths. Always build and boot-test the native BIOS image as well as
   # the ISO when the hardware interrupt topology/runtime is modified.
   case "$path" in
-    kernel/apic.c|kernel/apic_hw.c|kernel/include/apic.h|kernel/acpi_madt.c|kernel/include/acpi_madt.h|kernel/idt.asm|kernel/paging.c|kernel/include/paging.h|kernel/pic.c|kernel/include/pic.h)
+    kernel/apic.c|kernel/apic_hw.c|kernel/include/apic.h|kernel/include/apic_vectors.h|kernel/acpi_madt.c|kernel/include/acpi_madt.h|kernel/idt.asm|kernel/paging.c|kernel/include/paging.h|kernel/pic.c|kernel/include/pic.h)
       kernel_build=true
       iso_build=true
       iso_boot=true
@@ -88,7 +88,7 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   # MADT/APIC/SMP baseline contracts are coupled across firmware discovery,
   # interrupt entry/EOI, timer/PIC handoff and both boot loaders.
   case "$path" in
-    docs/*APIC*|docs/*apic*|docs/*MADT*|docs/*madt*|docs/*SMP*|docs/*smp*|kernel/apic.c|kernel/apic_hw.c|kernel/include/apic.h|kernel/acpi_madt.c|kernel/include/acpi_madt.h|kernel/idt.asm|kernel/pic.c|kernel/include/pic.h|kernel/timer.c|kernel/include/timer.h|kernel/kernel.c|tests/apic_*_test.c|tests/acpi_*_test.c)
+    docs/*APIC*|docs/*apic*|docs/*MADT*|docs/*madt*|docs/*SMP*|docs/*smp*|kernel/apic.c|kernel/apic_hw.c|kernel/include/apic.h|kernel/include/apic_vectors.h|kernel/acpi_madt.c|kernel/include/acpi_madt.h|kernel/idt.asm|kernel/pic.c|kernel/include/pic.h|kernel/timer.c|kernel/include/timer.h|kernel/kernel.c|tests/apic_*_test.c|tests/acpi_*_test.c)
       kernel_build=true
       timer_tests=true
       iso_build=true
