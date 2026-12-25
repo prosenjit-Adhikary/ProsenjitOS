@@ -255,6 +255,11 @@ int pros_dml_init(struct pros_dml_manager *manager,
     return PROS_DML_OK;
 }
 
+int pros_dml_validate(const struct pros_dml_manager *manager)
+{
+    return manager_valid(manager) ? PROS_DML_OK : PROS_DML_EINVAL;
+}
+
 int pros_dml_register(struct pros_dml_manager *manager,
                       const struct pros_dml_manifest *manifest)
 {
