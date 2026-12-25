@@ -46,6 +46,14 @@ struct pros_dml_session_group {
     struct pros_dml_session_group_slot slots[PROS_DML_MAX_SESSIONS];
 };
 
+struct pros_dml_session_group_report {
+    uint32_t crashed_count;
+    uint32_t restarted_count;
+    uint32_t cooldown_pending_count;
+    uint32_t restart_budget_exhausted_count;
+};
+
+
 /*
  * A session group clones an immutable desktop catalog into one independent
  * manager/runtime per session. Multiple root sessions can therefore be
@@ -79,6 +87,12 @@ int pros_dml_session_group_monitor(
     struct pros_dml_session_group *group,
     uint64_t now_ticks,
     uint32_t *crashed_count_out);
+
+/* Poll every live session and automatically restart eligible crashes. */
+int pros_dml_session_group_supervise(
+    struct pros_dml_session_group *group,
+    uint64_t now_ticks,
+    struct pros_dml_session_group_report *report_out);
 
 /* Configure an explicit bounded restart policy while the group is idle. */
 int pros_dml_session_group_set_restart_policy(
