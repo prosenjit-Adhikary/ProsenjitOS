@@ -969,10 +969,20 @@ int address_space_selftest(void) {
         address_space_destroy(&space);
         return -53;
     }
+    /*
+     * The synthetic CPU identities above exercise residency bookkeeping,
+     * but they are not online APs that can acknowledge a real TLB IPI.
+     * Mapping admission therefore rejects remote mutation immediately,
+     * while unmap must fail closed after its shootdown cannot be completed.
+     * Verify that the failed unmap restores the original translation.
+     */
     if (address_space_map_user_page(&space, PROSENJIT_USER_STACK_VA,
                                      0u, 0u) != -2 ||
         address_space_unmap_user_page(&space, PROSENJIT_USER_TEST_VA,
-                                      0) != -2 ||
+                                      0) != -5 ||
+        address_space_translate_user(&space, PROSENJIT_USER_TEST_VA,
+                                     &translated, 0) != 0 ||
+        translated != physical ||
         address_space_destroy(&space) != -3 ||
         address_space_can_destroy(&space) != -3 ||
         address_space_cpu_leave(&space, simulated_cpu1_id) != -4 ||
