@@ -34,12 +34,16 @@ struct pros_ipc_channel {
     uint64_t receive_reservation_generation;
     uint64_t receive_reservation_token;
     uint32_t receive_reserved;
+    /* Non-NULL only for a CPL3 transaction owned by a process thread. */
+    struct pros_thread *receive_reservation_owner;
     volatile uint8_t lock;
 };
 
 int ipc_channel_init(struct pros_ipc_channel *channel);
 /* Create a kernel-owned channel and grant its owner a READ|WRITE capability. */
 int ipc_channel_create_handle(struct pros_process *owner, uint64_t *handle_out);
+/* Kernel test-only count of allocated capability-owned channel slots (UP fixture). */
+uint32_t ipc_owned_channel_slots_in_use(void);
 /*
  * Owner must first quiesce all raw-pointer callers. Success means the channel
  * has no queued messages, waiters or handle refs and its storage may be freed.
@@ -58,6 +62,21 @@ int ipc_channel_receive_commit(struct pros_ipc_channel *channel,
                                uint64_t token);
 int ipc_channel_receive_cancel(struct pros_ipc_channel *channel,
                                uint64_t token);
+/*
+ * CPL3 receive transactions transfer the caller's acquired channel reference
+ * to their owning thread (no extra reference is taken here). The syscall must
+ * store user-page pins in the thread record before copyout. The reservation,
+ * reference and pins remain owned until commit/cancel or process termination.
+ */
+int ipc_channel_receive_reserve_for_thread(
+    struct pros_ipc_channel *channel, struct pros_thread *thread,
+    void *data, uint32_t capacity, uint32_t *length_out,
+    uint64_t *token_out);
+/* Returns 1 only for an exact live owner/token match; otherwise returns 0. */
+int ipc_channel_receive_reservation_valid_for_thread(
+    struct pros_thread *thread);
+int ipc_channel_receive_commit_for_thread(struct pros_thread *thread);
+int ipc_channel_receive_cancel_for_thread(struct pros_thread *thread);
 uint32_t ipc_channel_count(struct pros_ipc_channel *channel);
 uint32_t ipc_channel_capacity(const struct pros_ipc_channel *channel);
 /* A successful wait owns one channel object reference until wake/cancel/revoke. */
