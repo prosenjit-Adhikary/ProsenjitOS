@@ -120,6 +120,14 @@ int thread_reference_put(struct pros_thread *thread);
 uint32_t thread_reference_count(const struct pros_thread *thread);
 int thread_process_is_current(const struct pros_process *process);
 int thread_process_has_live(const struct pros_process *process);
+
+#if defined(PROS_THREAD_TEST_HOOKS)
+/* Host race fixture exercises the production thread registry ticket lock. */
+int thread_test_publish_process_attachment(struct pros_process *process,
+                                           struct pros_thread *thread,
+                                           uint64_t tid);
+int thread_test_remove_process_attachment(struct pros_thread *thread);
+#endif
 int thread_process_reapable(const struct pros_process *process);
 int thread_terminate_process(struct pros_process *process);
 int thread_reap_process(struct pros_process *process);
