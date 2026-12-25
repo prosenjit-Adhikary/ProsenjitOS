@@ -60,6 +60,14 @@ int main(void)
                           __ATOMIC_ACQUIRE) == 0u);
     __atomic_store_n(&registry.cpus[0].nmi_entry_count,
                      0u, __ATOMIC_RELEASE);
+    CHECK(__atomic_load_n(&registry.cpus[0].timer_local_tick_count,
+                          __ATOMIC_ACQUIRE) == 0u);
+    CHECK(__atomic_load_n(&registry.cpus[1].timer_local_tick_count,
+                          __ATOMIC_ACQUIRE) == 0u);
+    CHECK(__atomic_load_n(&registry.cpus[0].timer_last_preempt_tick,
+                          __ATOMIC_ACQUIRE) == 0u);
+    CHECK(__atomic_load_n(&registry.cpus[1].timer_last_preempt_tick,
+                          __ATOMIC_ACQUIRE) == 0u);
     CHECK(__atomic_load_n(&registry.cpus[0].smp_ipi_entry_count,
                           __ATOMIC_ACQUIRE) == 0u);
     CHECK(__atomic_load_n(&registry.cpus[1].smp_ipi_entry_count,
