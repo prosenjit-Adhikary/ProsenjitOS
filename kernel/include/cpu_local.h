@@ -56,6 +56,9 @@ struct pros_cpu_local {
     volatile uint64_t nmi_entry_count;
     volatile uint64_t smp_ipi_entry_count;
     volatile uint64_t smp_ipi_eoi_count;
+    /* Local timer accounting; global uptime remains BSP-owned. */
+    volatile uint64_t timer_local_tick_count;
+    volatile uint64_t timer_last_preempt_tick;
     /* Set after this CPU's private IDT, GS and local APIC are ready. */
     volatile uint32_t ipi_ready;
     /* One outstanding remote TLB invalidation per target CPU. */
