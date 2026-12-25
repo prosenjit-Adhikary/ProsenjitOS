@@ -25,6 +25,13 @@ struct pros_dml_native_process_slot {
     uint64_t cleanup_token;
     uint64_t control_send_handle;
     uint64_t control_receive_handle;
+    /* Per-child monotonically increasing control nonce sequence. */
+    uint64_t last_control_nonce;
+    uint64_t pending_control_nonce;
+    uint64_t stop_nonce;
+    uint16_t pending_control_command;
+    uint8_t pending_control_sent;
+    uint8_t cooperatively_suspended;
     uint8_t state;
     uint8_t stop_sent;
     uint8_t stop_acknowledged;
