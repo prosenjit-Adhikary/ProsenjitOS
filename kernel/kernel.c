@@ -2810,6 +2810,7 @@ static int kernel_tlb_shootdown_mask_internal(uint64_t target_mask,
     uint64_t generation[PROS_CPU_TOPOLOGY_MAX_CPUS] = {0};
     uint64_t reserved_mask = 0u;
     uint64_t pending_mask;
+    uint64_t send_failed_mask = 0u;
     uint32_t count;
     uint32_t expected_sender = 0u;
     int result = PROS_TLB_SHOOTDOWN_OK;
@@ -2948,11 +2949,8 @@ static int kernel_tlb_shootdown_mask_internal(uint64_t target_mask,
             continue;
         target = &boot_cpu_local_registry.cpus[i];
         if (pros_apic_lapic_send_smp_ipi(
-                boot_lapic_mmio, target->apic_id, 100000u) != PROS_APIC_OK) {
-            __atomic_store_n(&target->tlb_ipi_abandoned_generation,
-                             generation[i], __ATOMIC_RELEASE);
-            result = PROS_TLB_SHOOTDOWN_ESEND;
-        }
+                boot_lapic_mmio, target->apic_id, 100000u) != PROS_APIC_OK)
+            send_failed_mask |= 1ULL << i;
     }
 
 #if defined(PROS_AP_STARTUP_QEMU_TEST)
@@ -3001,7 +2999,9 @@ static int kernel_tlb_shootdown_mask_internal(uint64_t target_mask,
             __atomic_store_n(&target->tlb_ipi_abandoned_generation,
                              generation[i], __ATOMIC_RELEASE);
             if (result == PROS_TLB_SHOOTDOWN_OK)
-                result = PROS_TLB_SHOOTDOWN_ETIMEOUT;
+                result = (send_failed_mask & (1ULL << i)) != 0u
+                    ? PROS_TLB_SHOOTDOWN_ESEND
+                    : PROS_TLB_SHOOTDOWN_ETIMEOUT;
         }
     }
 
