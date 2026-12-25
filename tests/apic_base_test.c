@@ -270,6 +270,18 @@ int main(void)
         CHECK(pros_apic_encode_icr_startup(0x2Au, 0x08u,
               &icr_high, &icr_low) == PROS_APIC_OK);
         CHECK(icr_high == 0x2A000000u && icr_low == ((6u << 8) | 0x08u));
+        CHECK(pros_apic_encode_icr_nmi(0x2Au,
+              &icr_high, &icr_low) == PROS_APIC_OK);
+        CHECK(icr_high == 0x2A000000u && icr_low == (4u << 8));
+        CHECK(pros_apic_encode_icr_nmi(0x00u,
+              &icr_high, &icr_low) == PROS_APIC_OK);
+        CHECK(icr_high == 0u && icr_low == (4u << 8));
+        CHECK(pros_apic_encode_icr_nmi(0xFFu,
+              &icr_high, &icr_low) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_encode_icr_nmi(0x2Au,
+              NULL, &icr_low) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_encode_icr_nmi(0x2Au,
+              &icr_high, NULL) == PROS_APIC_EINVAL);
         CHECK(pros_apic_encode_icr_init(0xFFu, 1u,
               &icr_high, &icr_low) == PROS_APIC_EINVAL);
         CHECK(pros_apic_encode_icr_init(0x2Au, 2u,
