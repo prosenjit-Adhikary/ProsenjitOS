@@ -126,6 +126,18 @@ ap_tlb_count="$(grep -Fc 'ProsenjitOS: AP-QEMU remote TLB generation/ack and exa
     tail -n 240 "$TEST_DIR/serial.log" >&2 || true
     exit 1
 }
+ap_timer_count="$(grep -Fc 'ProsenjitOS: AP-QEMU local LAPIC timer one-shot and exactly-once EOI verified logical ID=' "$TEST_DIR/serial.log" || true)"
+[[ "$ap_timer_count" == "3" ]] || {
+    echo "expected exactly one local LAPIC timer interrupt and EOI on each AP; found $ap_timer_count" >&2
+    tail -n 260 "$TEST_DIR/serial.log" >&2 || true
+    exit 1
+}
+require_log "ProsenjitOS: AP-QEMU private LAPIC timer delivery passed; APs remain offline and unscheduled"
+if grep -Fq "ERROR AP-QEMU local LAPIC timer test failed" "$TEST_DIR/serial.log"; then
+    echo "AP-local LAPIC one-shot timer test reported a failure" >&2
+    tail -n 260 "$TEST_DIR/serial.log" >&2 || true
+    exit 1
+fi
 if grep -Fq "ERROR AP-QEMU remote TLB shootdown failed" "$TEST_DIR/serial.log"; then
     echo "remote TLB shootdown reported a failure" >&2
     tail -n 240 "$TEST_DIR/serial.log" >&2 || true
@@ -139,4 +151,4 @@ if grep -Fq "ERROR AP hardware startup QEMU test failed" "$TEST_DIR/serial.log";
     exit 1
 fi
 
-echo "ProsenjitOS: four-vCPU AP INIT/SIPI, C-entry READY, concurrent NMI/IST, fixed IPI and remote TLB ACK QEMU test passed"
+echo "ProsenjitOS: four-vCPU AP INIT/SIPI, C-entry READY, AP-local timer, concurrent NMI/IST, fixed IPI and remote TLB ACK QEMU test passed"
