@@ -1153,7 +1153,7 @@ int main(void)
         uint64_t first = 0u, second = 0u, rejected = 99u;
         uint32_t active = 0u, crashed = 99u;
         struct pros_dml_runtime_ops suspend_ops = {
-            mock_start, mock_stop, 0
+            mock_start, mock_stop, 0, 0, 0
         };
 
         CHECK(pros_dml_session_group_init(&group, &manager, &suspend_ops,
@@ -1191,7 +1191,7 @@ int main(void)
         struct pros_dml_session_group group = {0};
         struct mock_backend mock = {0};
         struct pros_dml_runtime_ops suspend_ops = {
-            mock_start, mock_stop, 0
+            mock_start, mock_stop, 0, 0, 0
         };
         uint64_t handle = 0u;
         uint32_t active = 0u;
