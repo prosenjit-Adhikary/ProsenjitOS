@@ -60,6 +60,19 @@ int ipc_channel_receive_commit(struct pros_ipc_channel *channel,
                                uint64_t token);
 int ipc_channel_receive_cancel(struct pros_ipc_channel *channel,
                                uint64_t token);
+/*
+ * CPL3 receive transactions transfer an acquired channel reference to their
+ * owning thread. The thread retains the reservation and user-page pin tokens
+ * until commit/cancel or process termination.
+ */
+int ipc_channel_receive_reserve_for_thread(
+    struct pros_ipc_channel *channel, struct pros_thread *thread,
+    void *data, uint32_t capacity, uint32_t *length_out,
+    uint64_t *token_out);
+int ipc_channel_receive_reservation_valid_for_thread(
+    struct pros_thread *thread);
+int ipc_channel_receive_commit_for_thread(struct pros_thread *thread);
+int ipc_channel_receive_cancel_for_thread(struct pros_thread *thread);
 uint32_t ipc_channel_count(struct pros_ipc_channel *channel);
 uint32_t ipc_channel_capacity(const struct pros_ipc_channel *channel);
 /* A successful wait owns one channel object reference until wake/cancel/revoke. */
