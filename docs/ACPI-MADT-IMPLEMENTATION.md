@@ -53,12 +53,14 @@ covers valid XSDT discovery, malformed RSDP, root checksum failure, and an
 unmapped firmware address. The root parser and test are built into the normal
 kernel/host validation path.
 
-The root-table decoder is now called during kernel startup after the paging
-layer establishes its existing 0..1-GiB identity window. Multiboot2 RSDP tags
-are extracted and copied into kernel-owned storage; native Boot Protocol v1
-RSDP fields are consumed only when the validated physical range lies inside
-that early window. The callback rejects any root/child table outside the
-window. This does not yet support ACPI tables above 1 GiB.
+The root-table decoder is called during kernel startup only after the final
+paging root and physical-memory admission are ready. Multiboot2 RSDP tags are
+extracted and copied into kernel-owned storage; native Boot Protocol v1 RSDP
+fields are consumed only when the validated RSDP range lies inside the early
+identity window. Root and child tables are then mapped through the bounded
+physical reader, subject to the CPU-reported physical-address limit, x86-64
+PTE address width, and the admitted firmware memory map; ACPI tables are not
+restricted to the first GiB.
 
 
 ## Multiboot2 RSDP tag request and decoder
@@ -107,18 +109,20 @@ physical reader. Each requested physical interval must be wholly covered by
 the normalized usable/ACPI-reclaim/ACPI-NVS admission map, fit the CPU
 physical-address limit, and be mapped read-only, NX, and write-back. Generic
 E820 type-2 reserved ranges and MMIO are denied; there is no adjacent-RAM,
-alignment, or size heuristic. Reader aliases are released after discovery and
+alignment, or size heuristic. Invalid/unreadable XSDT root tables fall back
+to a valid RSDT when present. Reader aliases are released after discovery and
 MADT parsing. A successful discovery logs the RSDT/XSDT and MADT physical
-address/length. This is informational root-table/MADT discovery only.
+address/length.
 
-**Remaining integration boundary:** the discovered MADT bytes are not yet
-passed from kernel startup into `pros_acpi_madt_parse()` to publish parsed
-CPU, Local APIC, I/O APIC, or interrupt-override topology. There is no LAPIC
-or IOAPIC MMIO activation, interrupt routing/EOI, AP startup, or SMP scheduler
-enablement in this integration. Firmware-table mappings remain bounded by the
-CPU-derived physical-address limit, the x86-64 PTE address field, the ACPI
-reader's per-table length/entry/mapping budgets, and the validated firmware
-memory map. Host parser tests and a GRUB QEMU boot that deliberately rejects
-SeaBIOS's generic-reserved RSDT do not establish successful physical firmware
-MADT discovery on that machine, native BIOS RSDP discovery, or operational
-APIC/SMP support.
+Kernel startup passes the admitted MADT bytes to `pros_acpi_madt_parse()`
+and retains the bounded decoded CPU, I/O APIC, and interrupt-override records
+in kernel-owned state. This is parser integration only: decoded records are
+not yet published as live scheduler CPU topology, and there is no LAPIC or
+IOAPIC MMIO activation, interrupt routing/EOI, AP startup, or SMP scheduler
+enablement in this integration. Firmware-table mappings remain bounded by
+the CPU-derived physical-address limit, the x86-64 PTE address field, the
+ACPI reader's per-table length/entry/mapping budgets, and the validated
+firmware memory map. Host parser tests and a GRUB QEMU boot that deliberately
+rejects SeaBIOS's generic-reserved RSDT do not establish successful physical
+firmware MADT discovery on that machine, native BIOS RSDP discovery, or
+operational APIC/SMP support.
