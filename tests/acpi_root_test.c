@@ -74,6 +74,92 @@ static void init_rsdp2(uint8_t *p, uint64_t xsdt)
     checksum(p, 20u, 8u);
     checksum(p, 36u, 32u);
 }
+#define LARGE_XSDT_PHYS 0x1000ULL
+#define LARGE_MADT_BASE 0x100000ULL
+#define LARGE_PAGE_STRIDE 0x1000ULL
+#define LARGE_XSDT_LENGTH (PROS_ACPI_ROOT_HEADER_SIZE + \
+                           PROS_ACPI_ROOT_MAX_ENTRIES * 8u)
+
+struct large_memory {
+    uint8_t root[LARGE_XSDT_LENGTH];
+    uint8_t candidates[PROS_ACPI_ROOT_MAX_ENTRIES][44u];
+};
+
+static struct large_memory large_fixture;
+static uint32_t large_candidate_header_reads;
+
+static int read_large_phys(void *context, uint64_t physical, size_t length,
+                           const uint8_t **mapped)
+{
+    struct large_memory *memory = (struct large_memory *)context;
+    if (!memory || !mapped)
+        return -1;
+
+    if (physical >= LARGE_XSDT_PHYS) {
+        uint64_t offset = physical - LARGE_XSDT_PHYS;
+        if (offset <= sizeof(memory->root) &&
+            (uint64_t)length <= sizeof(memory->root) - offset) {
+            *mapped = memory->root + (size_t)offset;
+            return 0;
+        }
+    }
+
+    if (physical >= LARGE_MADT_BASE) {
+        uint64_t delta = physical - LARGE_MADT_BASE;
+        uint64_t index = delta / LARGE_PAGE_STRIDE;
+        uint64_t offset = delta % LARGE_PAGE_STRIDE;
+        if (index < PROS_ACPI_ROOT_MAX_ENTRIES &&
+            offset <= sizeof(memory->candidates[0]) &&
+            (uint64_t)length <= sizeof(memory->candidates[0]) - offset) {
+            if (length == PROS_ACPI_ROOT_HEADER_SIZE)
+                ++large_candidate_header_reads;
+            *mapped = memory->candidates[index] + (size_t)offset;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+static int test_madt_at_last_root_entry(void)
+{
+    uint8_t rsdp[36];
+    struct pros_acpi_root_result result = {0};
+
+    memset(&large_fixture, 0, sizeof(large_fixture));
+    large_candidate_header_reads = 0u;
+    memcpy(large_fixture.root, "XSDT", 4u);
+    put32(large_fixture.root + 4u, LARGE_XSDT_LENGTH);
+    large_fixture.root[8] = 1u;
+    memcpy(large_fixture.root + 10u, "PROSENJIT", 9u);
+
+    for (uint32_t i = 0u; i < PROS_ACPI_ROOT_MAX_ENTRIES; ++i) {
+        uint8_t *candidate = large_fixture.candidates[i];
+        uint64_t candidate_phys = LARGE_MADT_BASE +
+                                  (uint64_t)i * LARGE_PAGE_STRIDE;
+        put64(large_fixture.root + PROS_ACPI_ROOT_HEADER_SIZE +
+              (size_t)i * 8u, candidate_phys);
+        memcpy(candidate, i + 1u == PROS_ACPI_ROOT_MAX_ENTRIES ?
+                         "APIC" : "DSDT", 4u);
+        put32(candidate + 4u, 44u);
+        candidate[8] = 1u;
+        memcpy(candidate + 10u, "PROSENJIT", 9u);
+        checksum(candidate, 44u, 9u);
+    }
+    checksum(large_fixture.root, sizeof(large_fixture.root), 9u);
+    init_rsdp2(rsdp, LARGE_XSDT_PHYS);
+
+    CHECK(PROS_ACPI_ROOT_MAX_READER_MAPPINGS >=
+          PROS_ACPI_ROOT_MAX_ENTRIES + 3u);
+    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_large_phys,
+                              &large_fixture, &result) == PROS_ACPI_ROOT_OK);
+    CHECK(large_candidate_header_reads == PROS_ACPI_ROOT_MAX_ENTRIES + 1u);
+    CHECK(result.root_table_phys == LARGE_XSDT_PHYS);
+    CHECK(result.madt_phys == LARGE_MADT_BASE +
+          (uint64_t)(PROS_ACPI_ROOT_MAX_ENTRIES - 1u) * LARGE_PAGE_STRIDE);
+    CHECK(result.madt_length == 44u && result.used_xsdt == 1u);
+    return 0;
+}
+
 
 int main(void)
 {
@@ -142,6 +228,26 @@ int main(void)
                               &memory, &result) == PROS_ACPI_ROOT_EINVAL);
     CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_phys,
                               &memory, 0) == PROS_ACPI_ROOT_EINVAL);
+
+    CHECK(test_madt_at_last_root_entry() == 0);
+
+    /* ACPI root/candidate physical pointers are byte-addressed. Verify
+     * unaligned firmware table locations are accepted by the bounded reader,
+     * then still subjected to signature, length, and checksum validation. */
+    memory.regions[0].base = 0x1001u;
+    memory.regions[0].size = 44u;
+    memory.regions[1].base = 0x2003u;
+    memory.regions[1].size = 44u;
+    init_sdt(memory.regions[0].bytes, "XSDT", 44u);
+    put64(memory.regions[0].bytes + 36u, 0x2003u);
+    checksum(memory.regions[0].bytes, 44u, 9u);
+    init_sdt(memory.regions[1].bytes, "APIC", 44u);
+    init_rsdp2(rsdp, 0x1001u);
+    memset(&result, 0, sizeof(result));
+    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_phys,
+                              &memory, &result) == PROS_ACPI_ROOT_OK);
+    CHECK(result.root_table_phys == 0x1001u &&
+          result.madt_phys == 0x2003u && result.used_xsdt == 1u);
 
     puts("ProsenjitOS: ACPI root-table discovery tests passed");
     return 0;
