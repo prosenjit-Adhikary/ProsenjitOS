@@ -25,6 +25,21 @@ static int service_output_disjoint(
     return service_end <= output_start || output_end <= service_start;
 }
 
+static int service_ranges_disjoint(
+    const void *left, uint64_t left_size,
+    const void *right, uint64_t right_size)
+{
+    uintptr_t left_start = (uintptr_t)left;
+    uintptr_t right_start = (uintptr_t)right;
+    if (!left || !right || left_size == 0u || right_size == 0u ||
+        left_start > UINTPTR_MAX - left_size ||
+        right_start > UINTPTR_MAX - right_size)
+        return 0;
+    uintptr_t left_end = left_start + (uintptr_t)left_size;
+    uintptr_t right_end = right_start + (uintptr_t)right_size;
+    return left_end <= right_start || right_end <= left_start;
+}
+
 static int service_enter(struct pros_dml_service *service)
 {
     uint32_t expected = 0u;
@@ -159,6 +174,75 @@ int pros_dml_service_tick(
     int rc = pros_dml_session_group_supervise(&service->sessions, now_ticks,
                                                report_out);
     service_leave(service);
+    return rc;
+}
+
+int pros_dml_service_pump(
+    struct pros_dml_service *service,
+    uint64_t now_ticks,
+    pros_dml_service_event_callback_fn event_callback,
+    void *event_context,
+    struct pros_dml_session_group_report *report_out,
+    uint32_t *events_delivered_out)
+{
+    if (!service || !event_callback || !report_out ||
+        !events_delivered_out ||
+        !service_output_disjoint(service, report_out, sizeof(*report_out)) ||
+        !service_output_disjoint(service, events_delivered_out,
+                                 sizeof(*events_delivered_out)) ||
+        !service_ranges_disjoint(report_out, sizeof(*report_out),
+                                 events_delivered_out,
+                                 sizeof(*events_delivered_out)))
+        return PROS_DML_EINVAL;
+
+    *report_out = (struct pros_dml_session_group_report){0};
+    *events_delivered_out = 0u;
+
+    struct pros_dml_runtime_event pending[
+        PROS_DML_SERVICE_MAX_EVENTS_PER_PUMP] = {{0}};
+    uint32_t pending_count = 0u;
+
+    if (!service_enter(service))
+        return PROS_DML_ESTATE;
+    if (!service_valid_locked(service)) {
+        service_leave(service);
+        return PROS_DML_EINVAL;
+    }
+
+    /*
+     * Keep supervision and event extraction under the same service gate so a
+     * concurrent stop/restart cannot replace a slot between handle snapshot
+     * and event retrieval. Group operations use their own shorter gate.
+     */
+    int rc = pros_dml_session_group_supervise(
+        &service->sessions, now_ticks, report_out);
+
+    for (uint32_t i = 0u;
+         i < PROS_DML_SERVICE_MAX_EVENTS_PER_PUMP; ++i) {
+        uint64_t session_handle = service->sessions.slots[i].session_handle;
+        if (session_handle == PROS_DML_INVALID_SESSION_HANDLE)
+            continue;
+
+        struct pros_dml_runtime_event event = {0};
+        int event_rc = pros_dml_session_group_event_next(
+            &service->sessions, session_handle, &event);
+        if (event_rc == PROS_DML_OK) {
+            pending[pending_count++] = event;
+        } else if (event_rc != PROS_DML_ENOENT && rc == PROS_DML_OK) {
+            rc = event_rc;
+        }
+    }
+
+    /*
+     * Do not invoke user callbacks while the service gate is held. A callback
+     * is allowed to query or change the service; keeping it outside this
+     * critical section avoids callback re-entry deadlocks and keeps the pump
+     * bounded even when a consumer performs additional work.
+     */
+    service_leave(service);
+    *events_delivered_out = pending_count;
+    for (uint32_t i = 0u; i < pending_count; ++i)
+        event_callback(&pending[i], event_context);
     return rc;
 }
 
