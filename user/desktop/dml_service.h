@@ -57,6 +57,8 @@ int pros_dml_service_start(
 int pros_dml_service_stop(
     struct pros_dml_service *service,
     uint64_t session_handle);
+/* Stop/reap every child; unlike suspend, this does not retain live processes. */
+int pros_dml_service_stop_all(struct pros_dml_service *service);
 int pros_dml_service_tick(
     struct pros_dml_service *service,
     uint64_t now_ticks,
