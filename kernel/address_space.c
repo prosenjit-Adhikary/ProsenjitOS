@@ -981,47 +981,74 @@ int address_space_selftest(void) {
         address_space_destroy(&space);
         return -62;
     }
-    if (address_space_destroy(&space) != -3) {
+    /*
+     * Synthetic CPU identities cannot acknowledge a real remote TLB IPI.
+     * Unmap must therefore fail closed and restore the old translation,
+     * leaving the owned mapping available for a later safe teardown.
+     */
+    int remote_unmap_rc = address_space_unmap_user_page(
+        &space, PROSENJIT_USER_TEST_VA, 0);
+    if (remote_unmap_rc != -5) {
         (void)address_space_cpu_leave_for_cpu(&space, simulated_cpu1_id, &simulated_cpu1);
         (void)address_space_cpu_leave_for_cpu(&space, simulated_cpu2_id, &simulated_cpu2);
+        if (remote_unmap_rc == 0)
+            physical_page_free(physical);
         address_space_destroy(&space);
         return -63;
     }
-    if (address_space_can_destroy(&space) != -3) {
+    if (address_space_translate_user(&space, PROSENJIT_USER_TEST_VA,
+                                     &translated, 0) != 0 ||
+        translated != physical) {
+        uint64_t cleanup_physical = 0u;
         (void)address_space_cpu_leave_for_cpu(&space, simulated_cpu1_id, &simulated_cpu1);
         (void)address_space_cpu_leave_for_cpu(&space, simulated_cpu2_id, &simulated_cpu2);
+        if (address_space_unmap_user_page(&space, PROSENJIT_USER_TEST_VA,
+                                          &cleanup_physical) == 0)
+            physical_page_free(cleanup_physical);
         address_space_destroy(&space);
         return -64;
     }
-    if (address_space_cpu_leave(&space, simulated_cpu1_id) != -4) {
+    if (address_space_destroy(&space) != -3) {
         (void)address_space_cpu_leave_for_cpu(&space, simulated_cpu1_id, &simulated_cpu1);
         (void)address_space_cpu_leave_for_cpu(&space, simulated_cpu2_id, &simulated_cpu2);
         address_space_destroy(&space);
         return -65;
     }
-    if ((__atomic_load_n(&space.active_cpu_mask, __ATOMIC_ACQUIRE) & (1ULL << simulated_cpu1_id)) == 0u) {
+    if (address_space_can_destroy(&space) != -3) {
         (void)address_space_cpu_leave_for_cpu(&space, simulated_cpu1_id, &simulated_cpu1);
         (void)address_space_cpu_leave_for_cpu(&space, simulated_cpu2_id, &simulated_cpu2);
         address_space_destroy(&space);
         return -66;
     }
-    if (address_space_cpu_leave_for_cpu(&space, simulated_cpu1_id, &simulated_cpu1) != 0) {
+    if (address_space_cpu_leave(&space, simulated_cpu1_id) != -4) {
         (void)address_space_cpu_leave_for_cpu(&space, simulated_cpu1_id, &simulated_cpu1);
         (void)address_space_cpu_leave_for_cpu(&space, simulated_cpu2_id, &simulated_cpu2);
         address_space_destroy(&space);
         return -67;
     }
-    if (address_space_destroy(&space) != -3) {
+    if ((__atomic_load_n(&space.active_cpu_mask, __ATOMIC_ACQUIRE) & (1ULL << simulated_cpu1_id)) == 0u) {
         (void)address_space_cpu_leave_for_cpu(&space, simulated_cpu1_id, &simulated_cpu1);
         (void)address_space_cpu_leave_for_cpu(&space, simulated_cpu2_id, &simulated_cpu2);
         address_space_destroy(&space);
         return -68;
     }
-    if (address_space_cpu_leave_for_cpu(&space, simulated_cpu2_id, &simulated_cpu2) != 0) {
+    if (address_space_cpu_leave_for_cpu(&space, simulated_cpu1_id, &simulated_cpu1) != 0) {
         (void)address_space_cpu_leave_for_cpu(&space, simulated_cpu1_id, &simulated_cpu1);
         (void)address_space_cpu_leave_for_cpu(&space, simulated_cpu2_id, &simulated_cpu2);
         address_space_destroy(&space);
         return -69;
+    }
+    if (address_space_destroy(&space) != -3) {
+        (void)address_space_cpu_leave_for_cpu(&space, simulated_cpu1_id, &simulated_cpu1);
+        (void)address_space_cpu_leave_for_cpu(&space, simulated_cpu2_id, &simulated_cpu2);
+        address_space_destroy(&space);
+        return -70;
+    }
+    if (address_space_cpu_leave_for_cpu(&space, simulated_cpu2_id, &simulated_cpu2) != 0) {
+        (void)address_space_cpu_leave_for_cpu(&space, simulated_cpu1_id, &simulated_cpu1);
+        (void)address_space_cpu_leave_for_cpu(&space, simulated_cpu2_id, &simulated_cpu2);
+        address_space_destroy(&space);
+        return -71;
     }
 
     if (address_space_map_user_page(&space, PROSENJIT_USER_TEST_VA,
