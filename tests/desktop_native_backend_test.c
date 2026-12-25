@@ -248,7 +248,7 @@ static struct pros_dml_manifest make_manifest(const char *id,
     struct pros_dml_manifest manifest = {0};
     manifest.struct_size = (uint32_t)sizeof(manifest);
     manifest.abi_version = PROS_DML_ABI_VERSION;
-    manifest.required_features = PROS_DML_FEATURE_SESSION_CONTROL_V1;
+    manifest.required_features = PROS_DML_FEATURE_SESSION_CONTROL_V2;
     (void)snprintf(manifest.id, sizeof(manifest.id), "%s", id);
     (void)snprintf(manifest.entry_point, sizeof(manifest.entry_point),
                    "%s", entry_point);
@@ -282,6 +282,12 @@ int main(void)
     CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 0u,
                                        mock_verify_executable, &mock,
                                        mock_invoke, &mock) == PROS_DML_OK, 0);
+    /* Legacy v1 control manifests cannot enter a v2-only supervisor. */
+    struct pros_dml_manifest legacy_control = xfce;
+    legacy_control.required_features = PROS_DML_FEATURE_SESSION_CONTROL_V1;
+    CHECK(ops.start(&legacy_control, &handle, &backend) == PROS_DML_EFEATURE &&
+          handle == 0u && mock.count == 0u, 0);
+
     CHECK(ops.start(&xfce, &handle, &backend) == PROS_DML_EUNTRUSTED, 0);
     CHECK(handle == 0u && mock.count == 0u &&
           pros_dml_native_backend_active_count(&backend) == 0u, 0);
@@ -755,7 +761,7 @@ int main(void)
     mock = (struct mock_syscalls){0};
     mock.spawn_result = 48u;
     mock.wait_eagain_count = 1u;
-    CHECK(pros_dml_init(&manager, PROS_DML_FEATURE_SESSION_CONTROL_V1) == PROS_DML_OK, 12);
+    CHECK(pros_dml_init(&manager, PROS_DML_FEATURE_SESSION_CONTROL_V2) == PROS_DML_OK, 12);
     CHECK(pros_dml_register(&manager, &xfce) == PROS_DML_OK, 12);
     CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 0u,
                                        mock_verify_executable, &mock,
@@ -779,7 +785,7 @@ int main(void)
     mock = (struct mock_syscalls){0};
     mock.spawn_result = 449u;
     mock.wait_exit_code = 23u;
-    CHECK(pros_dml_init(&manager, PROS_DML_FEATURE_SESSION_CONTROL_V1) == PROS_DML_OK, 57);
+    CHECK(pros_dml_init(&manager, PROS_DML_FEATURE_SESSION_CONTROL_V2) == PROS_DML_OK, 57);
     CHECK(pros_dml_register(&manager, &xfce) == PROS_DML_OK, 57);
     CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 0u,
                                        mock_verify_executable, &mock,
