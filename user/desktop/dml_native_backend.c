@@ -197,6 +197,12 @@ static int backend_valid(const struct pros_dml_native_backend *backend)
                 slot->cleanup_token != 0u ||
                 slot->control_send_handle != 0u ||
                 slot->control_receive_handle != 0u ||
+                slot->last_control_nonce != 0u ||
+                slot->pending_control_nonce != 0u ||
+                slot->stop_nonce != 0u ||
+                slot->pending_control_command != 0u ||
+                slot->pending_control_sent != 0u ||
+                slot->cooperatively_suspended != 0u ||
                 slot->stop_sent != 0u || slot->stop_acknowledged != 0u ||
                 slot->child_exit_pending != 0u)
                 return 0;
@@ -208,9 +214,29 @@ static int backend_valid(const struct pros_dml_native_backend *backend)
         if (slot->state != NATIVE_SLOT_ACTIVE ||
             slot->runtime_handle == 0u ||
             slot->runtime_handle >= backend->next_runtime_handle ||
+            slot->last_control_nonce < slot->runtime_handle - 1u ||
+            slot->pending_control_sent > 1u ||
+            slot->cooperatively_suspended > 1u ||
             slot->stop_sent > 1u || slot->stop_acknowledged > 1u ||
             slot->child_exit_pending > 1u ||
-            (slot->stop_acknowledged != 0u && slot->stop_sent == 0u) ||
+            ((slot->pending_control_command == 0u) !=
+             (slot->pending_control_nonce == 0u)) ||
+            (slot->pending_control_command != 0u &&
+             slot->pending_control_command !=
+                 PROS_DML_SESSION_CONTROL_SUSPEND &&
+             slot->pending_control_command !=
+                 PROS_DML_SESSION_CONTROL_RESUME) ||
+            (slot->pending_control_command != 0u &&
+             slot->pending_control_nonce <= slot->last_control_nonce) ||
+            (slot->pending_control_command == 0u &&
+             slot->pending_control_sent != 0u) ||
+            ((slot->stop_sent == 0u) != (slot->stop_nonce == 0u)) ||
+            (slot->stop_sent != 0u &&
+             slot->stop_nonce <= slot->last_control_nonce &&
+             slot->stop_acknowledged == 0u) ||
+            (slot->stop_acknowledged != 0u &&
+             (slot->stop_sent == 0u ||
+              slot->last_control_nonce < slot->stop_nonce)) ||
             (slot->child_exit_pending != 0u &&
              (slot->pid != 0u || slot->cleanup_token != 0u ||
               slot->stop_acknowledged != 0u)) ||
@@ -330,6 +356,12 @@ static void clear_slot(struct pros_dml_native_process_slot *slot)
     slot->cleanup_token = 0u;
     slot->control_send_handle = 0u;
     slot->control_receive_handle = 0u;
+    slot->last_control_nonce = 0u;
+    slot->pending_control_nonce = 0u;
+    slot->stop_nonce = 0u;
+    slot->pending_control_command = 0u;
+    slot->pending_control_sent = 0u;
+    slot->cooperatively_suspended = 0u;
     slot->stop_sent = 0u;
     slot->stop_acknowledged = 0u;
     slot->child_exit_pending = 0u;
@@ -395,6 +427,7 @@ static int native_start(const struct pros_dml_manifest *manifest,
         return PROS_DML_ENOSPC;
     }
     slot->runtime_handle = backend->next_runtime_handle++;
+    slot->last_control_nonce = slot->runtime_handle - 1u;
     for (uint32_t i = 0u; i <= sizeof(manifest->id) - 1u; ++i) {
         slot->desktop_id[i] = manifest->id[i];
         if (manifest->id[i] == '\0')
@@ -577,6 +610,167 @@ static int native_close_control_handle(
     return PROS_DML_OK;
 }
 
+static int native_control_request(
+    struct pros_dml_native_backend *backend,
+    struct pros_dml_native_process_slot *slot,
+    uint16_t command)
+{
+    if (!backend || !slot ||
+        (command != PROS_DML_SESSION_CONTROL_SUSPEND &&
+         command != PROS_DML_SESSION_CONTROL_RESUME) ||
+        slot->pid == 0u || slot->child_exit_pending != 0u ||
+        slot->control_send_handle == 0u ||
+        slot->control_receive_handle == 0u || slot->stop_sent != 0u)
+        return PROS_DML_ESTATE;
+
+    if (slot->pending_control_command != 0u) {
+        if (slot->pending_control_command != command)
+            return PROS_DML_ESTATE;
+    } else {
+        if (slot->last_control_nonce == UINT64_MAX)
+            return PROS_DML_ENOSPC;
+        slot->pending_control_nonce = slot->last_control_nonce + 1u;
+        slot->pending_control_command = command;
+        slot->pending_control_sent = 0u;
+    }
+
+    if (slot->pending_control_sent == 0u) {
+        native_control_message request = {
+            PROS_DML_SESSION_CONTROL_MAGIC,
+            PROS_DML_SESSION_CONTROL_VERSION,
+            command,
+            slot->pending_control_nonce
+        };
+        uint64_t result = backend->invoke(
+            PROS_DML_SYS_IPC_SEND, slot->control_send_handle,
+            (uint64_t)(uintptr_t)&request, sizeof(request), 0u, 0,
+            backend->invoke_context);
+        if (syscall_is_error(result) || result != PROSENJIT_SYSCALL_OK) {
+            backend->last_syscall_error = (int64_t)result;
+            return PROS_DML_EBACKEND;
+        }
+        slot->pending_control_sent = 1u;
+    }
+
+    for (uint32_t i = 0u; i < NATIVE_STOP_POLL_LIMIT; ++i) {
+        native_control_message reply = {0};
+        uint32_t received = 0u;
+        uint64_t result = backend->invoke(
+            PROS_DML_SYS_IPC_TRY_RECEIVE, slot->control_receive_handle,
+            (uint64_t)(uintptr_t)&reply, sizeof(reply),
+            (uint64_t)(uintptr_t)&received, 0, backend->invoke_context);
+        if (result == PROS_DML_SYSCALL_EAGAIN) {
+            result = native_yield(backend);
+            if (result != PROSENJIT_SYSCALL_OK) {
+                backend->last_syscall_error = (int64_t)result;
+                return PROS_DML_EBACKEND;
+            }
+            continue;
+        }
+        if (syscall_is_error(result) || result != sizeof(reply) ||
+            received != sizeof(reply) ||
+            reply.magic != PROS_DML_SESSION_CONTROL_MAGIC ||
+            reply.version != PROS_DML_SESSION_CONTROL_VERSION ||
+            reply.command != PROS_DML_SESSION_CONTROL_ACK ||
+            reply.nonce != slot->pending_control_nonce) {
+            backend->last_syscall_error = (int64_t)result;
+            return PROS_DML_EBACKEND;
+        }
+        slot->last_control_nonce = slot->pending_control_nonce;
+        slot->cooperatively_suspended =
+            (command == PROS_DML_SESSION_CONTROL_SUSPEND) ? 1u : 0u;
+        slot->pending_control_nonce = 0u;
+        slot->pending_control_command = 0u;
+        slot->pending_control_sent = 0u;
+        return PROS_DML_OK;
+    }
+
+    /* Retain the exact nonce/command so retries cannot consume a stale ACK. */
+    return PROS_DML_EAGAIN;
+}
+
+static int native_manifest_matches_slot(
+    const struct pros_dml_native_process_slot *slot,
+    const struct pros_dml_manifest *manifest)
+{
+    uint32_t expected_length = 0u, supplied_length = 0u;
+    if (!slot || !manifest ||
+        !identifier_valid(slot->desktop_id, sizeof(slot->desktop_id),
+                          &expected_length) ||
+        !identifier_valid(manifest->id, sizeof(manifest->id),
+                          &supplied_length) ||
+        expected_length != supplied_length)
+        return 0;
+    return fixed_string_equal(slot->desktop_id, expected_length,
+                              manifest->id, supplied_length);
+}
+
+static int native_suspend(const struct pros_dml_manifest *manifest,
+                          uint64_t runtime_handle, void *context)
+{
+    struct pros_dml_native_backend *backend = context;
+    struct pros_dml_native_process_slot *slot;
+    int32_t exit_code = 0;
+    uint64_t result;
+    if (!backend_valid(backend) || !manifest)
+        return PROS_DML_EINVAL;
+    slot = find_slot(backend, runtime_handle);
+    if (!slot || !native_manifest_matches_slot(slot, manifest))
+        return PROS_DML_EINVAL;
+    if (slot->cooperatively_suspended != 0u &&
+        slot->pending_control_command == 0u)
+        return PROS_DML_OK;
+    if (slot->pid == 0u || slot->child_exit_pending != 0u)
+        return PROS_DML_ECHILD_EXITED;
+    result = backend->invoke(PROS_DML_SYS_PROCESS_WAIT, slot->pid,
+        (uint64_t)(uintptr_t)&exit_code, 0u, 0u, 0, backend->invoke_context);
+    if (result == PROSENJIT_SYSCALL_OK) {
+        slot->pid = 0u;
+        slot->child_exit_pending = 1u;
+        backend->last_syscall_error = (int64_t)exit_code;
+        return PROS_DML_ECHILD_EXITED;
+    }
+    if (result != PROS_DML_SYSCALL_EAGAIN) {
+        backend->last_syscall_error = (int64_t)result;
+        return PROS_DML_EBACKEND;
+    }
+    return native_control_request(
+        backend, slot, PROS_DML_SESSION_CONTROL_SUSPEND);
+}
+
+static int native_resume(const struct pros_dml_manifest *manifest,
+                         uint64_t runtime_handle, void *context)
+{
+    struct pros_dml_native_backend *backend = context;
+    struct pros_dml_native_process_slot *slot;
+    int32_t exit_code = 0;
+    uint64_t result;
+    if (!backend_valid(backend) || !manifest)
+        return PROS_DML_EINVAL;
+    slot = find_slot(backend, runtime_handle);
+    if (!slot || !native_manifest_matches_slot(slot, manifest))
+        return PROS_DML_EINVAL;
+    if (slot->cooperatively_suspended == 0u &&
+        slot->pending_control_command == 0u)
+        return PROS_DML_OK;
+    if (slot->pid == 0u || slot->child_exit_pending != 0u)
+        return PROS_DML_ECHILD_EXITED;
+    result = backend->invoke(PROS_DML_SYS_PROCESS_WAIT, slot->pid,
+        (uint64_t)(uintptr_t)&exit_code, 0u, 0u, 0, backend->invoke_context);
+    if (result == PROSENJIT_SYSCALL_OK) {
+        slot->pid = 0u;
+        slot->child_exit_pending = 1u;
+        backend->last_syscall_error = (int64_t)exit_code;
+        return PROS_DML_ECHILD_EXITED;
+    }
+    if (result != PROS_DML_SYSCALL_EAGAIN) {
+        backend->last_syscall_error = (int64_t)result;
+        return PROS_DML_EBACKEND;
+    }
+    return native_control_request(
+        backend, slot, PROS_DML_SESSION_CONTROL_RESUME);
+}
+
 static int native_poll(const struct pros_dml_manifest *manifest,
                        uint64_t runtime_handle, void *context)
 {
@@ -708,10 +902,20 @@ static int native_stop(const struct pros_dml_manifest *manifest,
         return PROS_DML_EBACKEND;
     }
 
+    if (slot->pending_control_command != 0u) {
+        int control_rc = native_control_request(
+            backend, slot, slot->pending_control_command);
+        if (control_rc != PROS_DML_OK)
+            return control_rc;
+    }
+
     if (!slot->stop_sent) {
+        if (slot->last_control_nonce == UINT64_MAX)
+            return PROS_DML_ENOSPC;
+        slot->stop_nonce = slot->last_control_nonce + 1u;
         native_control_message stop_message = {
             PROS_DML_SESSION_CONTROL_MAGIC, PROS_DML_SESSION_CONTROL_VERSION,
-            PROS_DML_SESSION_CONTROL_STOP, slot->runtime_handle
+            PROS_DML_SESSION_CONTROL_STOP, slot->stop_nonce
         };
         result = backend->invoke(PROS_DML_SYS_IPC_SEND,
             slot->control_send_handle,
@@ -781,10 +985,11 @@ static int native_stop(const struct pros_dml_manifest *manifest,
                 reply.magic != PROS_DML_SESSION_CONTROL_MAGIC ||
                 reply.version != PROS_DML_SESSION_CONTROL_VERSION ||
                 reply.command != PROS_DML_SESSION_CONTROL_ACK ||
-                reply.nonce != slot->runtime_handle) {
+                reply.nonce != slot->stop_nonce) {
                 backend->last_syscall_error = (int64_t)result;
                 return PROS_DML_EBACKEND;
             }
+            slot->last_control_nonce = slot->stop_nonce;
             slot->stop_acknowledged = 1u;
             break;
         }
@@ -850,7 +1055,12 @@ static int backend_storage_uninitialized(
         const struct pros_dml_native_process_slot *slot = &backend->slots[i];
         if (slot->runtime_handle != 0u || slot->pid != 0u ||
             slot->cleanup_token != 0u || slot->control_send_handle != 0u ||
-            slot->control_receive_handle != 0u || slot->state != 0u ||
+            slot->control_receive_handle != 0u ||
+            slot->last_control_nonce != 0u ||
+            slot->pending_control_nonce != 0u || slot->stop_nonce != 0u ||
+            slot->pending_control_command != 0u ||
+            slot->pending_control_sent != 0u ||
+            slot->cooperatively_suspended != 0u || slot->state != 0u ||
             slot->stop_sent != 0u || slot->stop_acknowledged != 0u ||
             slot->child_exit_pending != 0u)
             return 0;
@@ -919,7 +1129,9 @@ struct pros_dml_runtime_ops pros_dml_native_backend_runtime_ops(void)
     struct pros_dml_runtime_ops ops = {
         .start = native_start,
         .stop = native_stop,
-        .poll = native_poll
+        .poll = native_poll,
+        .suspend = native_suspend,
+        .resume = native_resume
     };
     return ops;
 }
