@@ -4,6 +4,8 @@
 #include <stdint.h>
 #include "process.h"
 
+struct pros_ipc_channel;
+
 enum pros_thread_owner_kind {
     PROS_THREAD_OWNER_PROCESS = 0,
     PROS_THREAD_OWNER_KERNEL = 1,
@@ -108,6 +110,16 @@ struct pros_thread {
     uint64_t kernel_stack_size;
     uint64_t kernel_stack_pages[4];
     uint32_t kernel_stack_slot;
+    /*
+     * A receive reservation transfers the IPC operation reference into the
+     * owning thread until commit/cancel or process termination. User-page pins
+     * are stored here so termination can release them before address-space
+     * teardown.
+     */
+    struct pros_ipc_channel *ipc_receive_channel;
+    uint64_t ipc_receive_token;
+    struct pros_usercopy_pin ipc_receive_buffer_pin;
+    struct pros_usercopy_pin ipc_receive_length_pin;
 };
 
 _Static_assert(__builtin_offsetof(struct pros_thread, context) +
@@ -146,6 +158,8 @@ int thread_reap_kernel(struct pros_thread *thread);
 uint32_t thread_state(const struct pros_thread *thread);
 int thread_is_queued(const struct pros_thread *thread);
 int thread_remove_queued(struct pros_thread *thread);
+/* Remove all READY run-queue entries owned by a process, preserving READY. */
+uint32_t thread_process_remove_queued(struct pros_process *process);
 int thread_enqueue(struct pros_thread *thread);
 struct pros_thread *thread_dequeue(void);
 struct pros_thread *thread_current(void);
