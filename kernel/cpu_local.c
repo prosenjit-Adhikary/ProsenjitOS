@@ -136,7 +136,7 @@ int pros_cpu_local_validate(const struct pros_cpu_local_registry *registry)
              (cpu->arch_state == 0u || cpu->idt_base == 0u ||
               cpu->idt_limit != 4095u)) ||
             (tlb_busy == 0u && tlb_request != tlb_ack) ||
-            ((tlb_request != 0u || tlb_busy != 0u) &&
+            (tlb_request != 0u &&
              (tlb_address == 0u || (tlb_address & 0xFFFu) != 0u)) ||
             cpu->self != (uint64_t)(uintptr_t)cpu ||
             cpu->reserved0 != 0u || cpu->reserved1 != 0u ||
@@ -171,7 +171,7 @@ int pros_cpu_local_validate(const struct pros_cpu_local_registry *registry)
              * and its immutable IDT image have both been prepared. */
             (online != 0u && cpu->is_bsp == 0u &&
              (cpu->arch_state == 0u || cpu->idt_base == 0u ||
-              cpu->idt_limit != 4095u)))
+              cpu->idt_limit != 4095u || ipi_ready == 0u)))
             return PROS_CPU_LOCAL_EFORMAT;
         if ((i == registry->bsp_index) != (cpu->is_bsp != 0u))
             return PROS_CPU_LOCAL_EFORMAT;
