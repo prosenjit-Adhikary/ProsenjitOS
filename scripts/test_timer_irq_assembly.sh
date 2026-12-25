@@ -649,11 +649,12 @@ for invariant in \
     'spin_budget' \
     'pros_apic_lapic_timer_stop' \
     'apic_wait_vector_quiescent' \
-    'timer_dispatch_delta' \
     'apic_fallback_to_legacy_pic_pit' \
-    'timer_dispatch_delta == timer_eoi_delta' \
-    'apic_lapic_timer_dispatch_count' \
-    'LAPIC fixed-vector calibration and periodic timer/EOI test passed'; do
+    'apic_lapic_timer_calibration_handler' \
+    'calibration_interrupts != 0u' \
+    'boot_apic_handlers[vector] = timer_dispatch' \
+    'apic_activate_lapic_scheduler_clock(periodic_count)' \
+    'LAPIC timer calibration and break-before-make scheduler handoff passed'; do
     grep -Fq "$invariant" <<<"$APIC_TIMER_TEST" || {
         echo "LAPIC timer calibration/delivery regression invariant missing: $invariant" >&2
         exit 1
@@ -663,12 +664,12 @@ if grep -Eq 'kernel_apic_vector_(allocate|release)' <<<"$APIC_TIMER_TEST"; then
     echo "LAPIC calibration must use the permanent scheduler vector, not a recyclable device vector" >&2
     exit 1
 fi
-grep -Fq '__atomic_fetch_add(&apic_lapic_timer_dispatch_count' "$KERNEL_C" || {
-    echo "fixed LAPIC timer dispatch counter is not updated atomically" >&2
+grep -Fq '__atomic_fetch_add(&boot_apic_lapic_timer_calibration_interrupts' "$KERNEL_C" || {
+    echo "one-shot LAPIC calibration callback counter is not updated atomically" >&2
     exit 1
 }
-grep -Fq 'timer_dispatch(frame);' "$KERNEL_C" || {
-    echo "fixed LAPIC timer wrapper does not preserve the production timer dispatcher" >&2
+grep -Fq 'boot_apic_handlers[PROS_APIC_VECTOR_LAPIC_TIMER] = timer_dispatch;' "$KERNEL_C" || {
+    echo "fixed LAPIC timer vector is not registered to the production timer dispatcher" >&2
     exit 1
 }
 
