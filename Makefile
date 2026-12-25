@@ -6,7 +6,7 @@ AS := nasm
 CFLAGS := -m64 -march=x86-64 -mtune=generic -mno-bmi2 -ffreestanding -fno-pie -fno-stack-protector -mno-red-zone -mno-sse -mno-mmx -Wall -Wextra -Werror -O2
 LDFLAGS := -nostdlib -z max-page-size=0x1000
 
-.PHONY: all iso clean run desktop-unit-test security-service-test
+.PHONY: all iso clean run desktop-unit-test dml-user-elf-test security-service-test
 
 all: iso
 
@@ -23,6 +23,11 @@ run: iso
 # Host-side unit tests for the userspace DML registry; does not boot the OS.
 desktop-unit-test:
 	bash scripts/test_desktop_manager.sh
+
+# Build and validate the freestanding static DML userspace ELF artifact.
+# This does not install or execute the artifact under QEMU.
+dml-user-elf-test:
+	bash scripts/test_dml_user_elf.sh
 
 # Host-side tests for the isolated Security Control Center dispatcher.
 security-service-test:
