@@ -246,6 +246,10 @@ int main(void)
     checksum(memory.regions[0].bytes, 44u, 9u);
 
     /* A present but inaccessible XSDT falls back to a valid RSDT. */
+    memory.regions[0].size = 40u;
+    init_sdt(memory.regions[0].bytes, "RSDT", 40u);
+    put32(memory.regions[0].bytes + 36u, 0x2000u);
+    checksum(memory.regions[0].bytes, 40u, 9u);
     init_rsdp2(rsdp, 0x3000u);
     put32(rsdp + 16u, 0x1000u);
     checksum(rsdp, 20u, 8u);
