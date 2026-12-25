@@ -1,5 +1,6 @@
 #include "object.h"
 #include "linux_vfs_fd.h"
+#include "heap.h"
 
 #define HANDLE_SLOT_BITS 8u
 #define HANDLE_SLOT_MASK 0xFFULL
@@ -28,12 +29,6 @@ static void object_irq_restore(uint64_t flags) {
  * Keeping nested operations inside one critical section avoids recursive
  * spin-lock acquisition during duplicate, transfer, close-all and teardown.
  */
-struct pros_object_finalize_event {
-    struct pros_object *object;
-    pros_object_finalizer_fn callback;
-    void *context;
-};
-
 /*
  * Finalizers may release backing storage or acquire unrelated subsystem
  * locks. Never invoke them while object_handle_lock is held: each caller
@@ -161,12 +156,25 @@ int object_set_finalizer(struct pros_object *object,
     return 0;
 }
 
+int object_release_deferred(
+    struct pros_object *object,
+    struct pros_object_finalize_event *event) {
+    if (!event)
+        return -1;
+    event->object = 0;
+    event->callback = 0;
+    event->context = 0;
+    uint64_t irq_flags = object_irq_save();
+    int rc = object_release_unlocked(object, event);
+    object_irq_restore(irq_flags);
+    return rc;
+}
+
 int object_release(struct pros_object *object) {
     struct pros_object_finalize_event event = {0, 0, 0};
-    uint64_t irq_flags = object_irq_save();
-    int rc = object_release_unlocked(object, &event);
-    object_irq_restore(irq_flags);
-    object_finalize_dispatch(&event);
+    int rc = object_release_deferred(object, &event);
+    if (rc == 0)
+        object_finalize_dispatch(&event);
     return rc;
 }
 
@@ -449,11 +457,23 @@ out:
 }
 
 int handle_table_close_all(struct pros_handle_table *table) {
-    struct pros_object_finalize_event events[PROSENJIT_HANDLE_MAX];
+    /*
+     * A table can own up to HANDLE_MAX - 1 finalizers. Keep this bounded
+     * deferred-callback list off the small per-thread kernel stack. Allocate
+     * before taking object_handle_lock so heap_lock and object_handle_lock
+     * are never nested in this path. Allocation failure is transactional:
+     * no handle has been closed yet.
+     */
+    struct pros_object_finalize_event *events =
+        kmalloc(sizeof(*events) * PROSENJIT_HANDLE_MAX);
     uint32_t event_count = 0u;
+    if (!events)
+        return -1;
+
     uint64_t irq_flags = object_irq_save();
     if (handle_table_can_close_all_unlocked(table) != 0) {
         object_irq_restore(irq_flags);
+        kfree(events);
         return -1;
     }
 
@@ -464,6 +484,7 @@ int handle_table_close_all(struct pros_handle_table *table) {
             struct pros_object_finalize_event event = {0, 0, 0};
             if (handle_close_unlocked(table, handle, &event) != 0) {
                 object_irq_restore(irq_flags);
+                kfree(events);
                 return -1;
             }
             if (event.callback)
@@ -473,6 +494,7 @@ int handle_table_close_all(struct pros_handle_table *table) {
     object_irq_restore(irq_flags);
     for (uint32_t i = 0; i < event_count; ++i)
         object_finalize_dispatch(&events[i]);
+    kfree(events);
     return 0;
 }
 
@@ -1766,6 +1788,39 @@ int object_selftest(void)
         finalizer_object.type != PROS_OBJECT_NONE ||
         object_finalizer_test_count != 1u)
         return -29;
+
+    /*
+     * Deferred-finalizer storage allocation failure must not partially drain
+     * a handle table. Keep the close-all temporary batch off the kernel stack.
+     */
+    {
+        struct pros_object allocation_fail_object;
+        struct pros_handle_table allocation_fail_table;
+        object_init(&allocation_fail_object, PROS_OBJECT_FILE);
+        handle_table_init(&allocation_fail_table);
+        uint64_t allocation_fail_handle = handle_alloc(
+            &allocation_fail_table, &allocation_fail_object,
+            PROSENJIT_CAP_READ);
+        if (allocation_fail_handle == PROSENJIT_HANDLE_INVALID ||
+            allocation_fail_object.refcount != 2u)
+            return -61;
+        heap_test_fail_after(0u);
+        int close_fail_rc = handle_table_close_all(&allocation_fail_table);
+        int allocation_failure_seen = heap_test_fail_was_triggered();
+        heap_test_fail_clear();
+        uint32_t allocation_fail_slot =
+            (uint32_t)(allocation_fail_handle & HANDLE_SLOT_MASK);
+        if (close_fail_rc == 0 || !allocation_failure_seen ||
+            allocation_fail_table.entries[allocation_fail_slot].object !=
+                &allocation_fail_object ||
+            allocation_fail_object.refcount != 2u ||
+            handle_check(&allocation_fail_table, allocation_fail_handle,
+                         PROSENJIT_CAP_READ, PROS_OBJECT_FILE) != 0 ||
+            handle_table_close_all(&allocation_fail_table) != 0 ||
+            allocation_fail_object.refcount != 1u ||
+            object_release_owner(&allocation_fail_object) != 0)
+            return -62;
+    }
 
     /* Windows HANDLE tokens are a distinct generation-tagged namespace. */
     object_init(&guest_object, PROS_OBJECT_FILE);
