@@ -101,6 +101,22 @@ static void group_leave(struct pros_dml_session_group *group)
     __atomic_store_n(&group->operation_active, 0u, __ATOMIC_RELEASE);
 }
 
+static int group_output_disjoint(
+    const struct pros_dml_session_group *group,
+    const void *output,
+    uint64_t output_size)
+{
+    uintptr_t group_start = (uintptr_t)group;
+    uintptr_t output_start = (uintptr_t)output;
+    if (!group || !output || output_size == 0u ||
+        group_start > UINTPTR_MAX - sizeof(*group) ||
+        output_start > UINTPTR_MAX - output_size)
+        return 0;
+    uintptr_t group_end = group_start + sizeof(*group);
+    uintptr_t output_end = output_start + (uintptr_t)output_size;
+    return group_end <= output_start || output_end <= group_start;
+}
+
 static int group_valid_locked(const struct pros_dml_session_group *group)
 {
     uint32_t active = 0u;
@@ -501,10 +517,10 @@ int pros_dml_session_group_supervise(
     struct pros_dml_session_group_report *report_out)
 {
     int failure = PROS_DML_OK;
-    if (report_out)
-        *report_out = (struct pros_dml_session_group_report){0};
-    if (!group || !report_out)
+    if (!group || !report_out ||
+        !group_output_disjoint(group, report_out, sizeof(*report_out)))
         return PROS_DML_EINVAL;
+    *report_out = (struct pros_dml_session_group_report){0};
     if (!group_enter(group))
         return PROS_DML_ESTATE;
     if (!group_valid_locked(group)) {
