@@ -14,27 +14,24 @@ The repository has kernel-side process/address-space/syscall foundations, a kern
 
 Documentation and ABI files are never treated as completion. Every milestone requires source recheck, warnings-as-errors build, QEMU runtime verification, regression coverage, and a recheck that no desktop stack entered `kernel/`.
 
-## Desktop Management Layer (DML) — initial code
+## Desktop Management Layer (DML) — current implementation boundary
 
-The first host-testable DML component is in `user/desktop/desktop_manager.c` and
-`user/desktop/desktop_manager.h`. It currently provides a bounded desktop
-registry, a size-tagged, versioned manifest contract, safe relative entry-point
-path validation, required-feature checks, dependency preflight (including
-missing dependency and cycle detection), and default-desktop selection.
+The DML source is in `user/desktop/`. It now includes:
 
-This is deliberately **not yet a session launcher**: it does not install or
-execute packages, spawn processes, connect to a display server, route input, or
-claim XFCE/KDE/GNOME support. Those operations must be connected to real
-userspace process, package, permission, display, and input services before the
-DML can launch a desktop.
+- A bounded desktop registry and versioned, size-tagged manifest contract, with safe relative entry-point validation, required-feature checks, dependency preflight, cycle detection, and default selection.
+- A runtime lifecycle manager with bounded event queues and monotonic runtime/session generations.
+- Independent session-group managers, opaque session handles, concurrent session isolation, crash monitoring, and an explicit bounded restart policy with caller-supplied cooldown.
+- A native process backend that uses the V2 process-spawn ABI, transfers dedicated STOP/ACK IPC capabilities, detects child exit, retains ownership after failed shutdown, and supports cleanup retry.
+- A session-control helper for application STOP handling and ACK retry.
 
-When a suitable development environment is available, run the isolated host
-unit tests with:
+Host DML unit tests and exact-head ISO QEMU / Native BIOS QEMU smoke tests cover malformed-ACK retry, concurrent session isolation, STOP timeout and cleanup retry, CPL3 page-fault child termination, crash monitoring, bounded restart, and resource-baseline restoration. See `docs/DML-SESSION-RUNTIME-STATUS.md` for the exact tested commit IDs and current evidence.
+
+**This is not yet a production desktop launcher or a complete desktop environment.** ProsenjitOS still lacks an authenticated production package trust root/installer, an always-running userspace supervisor service, suspend/resume integration, and a verified display/input service plus Xorg/Wayland/XFCE runtime. ProsenjitFS does not yet provide an authenticated executable trust database; unknown executable digests must remain quarantined. The native backend and kernel V2 spawn path are foundations, not permission to run arbitrary packages.
+
+Run the isolated host unit tests with:
 
 ```sh
 make desktop-unit-test
 ```
 
-The test target compiles only the DML registry and its unit tests; it does not
-build the kernel, create an ISO, or run QEMU. Until it has actually been run,
-its results remain unverified.
+The host target does not build the kernel, create an ISO, or run QEMU. Runtime claims require the exact-head boot workflows documented in the DML status report.
