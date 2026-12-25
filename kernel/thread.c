@@ -526,18 +526,22 @@ static int thread_initialize(struct pros_thread *thread,
         (owner_kind == PROS_THREAD_OWNER_PROCESS && !process) ||
         (owner_kind == PROS_THREAD_OWNER_KERNEL && process))
         return -1;
+
     /*
-     * Retain the registered process before publishing a process-owned thread.
-     * The reference closes the process-registry unregister window while this
-     * function waits for and acquires thread_registry_lock. The reservation is
-     * released only after the thread is visible to process teardown.
+     * Lock order is process_registry_lock -> thread_registry_lock ->
+     * scheduler_queue_lock. Holding the process gate through publication
+     * closes both the final-unregister race and the process-exit gap: exit or
+     * unregister cannot pass admission after the state check but before this
+     * thread is linked into the thread registry.
      */
-    int process_ref_held = 0;
+    uint64_t process_flags = 0u;
+    int process_lock_held = 0;
     if (process) {
-        if (process_thread_attach_retain(process) != 0)
+        if (process_thread_attach_lock(process, &process_flags) != 0)
             return -1;
-        process_ref_held = 1;
+        process_lock_held = 1;
     }
+
     uint64_t registry_flags =
         pros_ticket_lock_acquire(&thread_registry_lock);
     for (struct pros_thread *existing = thread_registry; existing;
@@ -546,16 +550,21 @@ static int thread_initialize(struct pros_thread *thread,
         if (existing == thread ||
             (existing->tid == tid && existing->state != PROS_THREAD_DEAD)) {
             pros_ticket_lock_release(&thread_registry_lock, registry_flags);
-            if (process_ref_held)
-                process_thread_attach_release(process);
+            if (process_lock_held)
+                process_thread_attach_unlock(process_flags);
             return -1;
         }
     }
 
+    /*
+     * Stack reservation/mapping stays within the admission transaction. This
+     * also keeps duplicate caller-owned thread storage from being initialized
+     * concurrently while its stack pages are allocated.
+     */
     if (thread_kernel_stack_allocate(thread) != 0) {
         pros_ticket_lock_release(&thread_registry_lock, registry_flags);
-        if (process_ref_held)
-            process_thread_attach_release(process);
+        if (process_lock_held)
+            process_thread_attach_unlock(process_flags);
         return -1;
     }
     uint64_t stack_top = (uint64_t)(uintptr_t)thread->kernel_stack_base +
@@ -609,9 +618,11 @@ static int thread_initialize(struct pros_thread *thread,
     thread->prev = 0;
     thread->registry_next = thread_registry;
     thread_registry = thread;
+
+    /* Publish the thread before making the process gate available to exit. */
     pros_ticket_lock_release(&thread_registry_lock, registry_flags);
-    if (process_ref_held)
-        process_thread_attach_release(process);
+    if (process_lock_held)
+        process_thread_attach_unlock(process_flags);
     return 0;
 }
 
