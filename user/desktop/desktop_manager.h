@@ -80,6 +80,8 @@ struct pros_dml_manager {
 
 int pros_dml_init(struct pros_dml_manager *manager,
                   uint32_t supported_features);
+/* Validate the complete public registry storage before runtime use. */
+int pros_dml_validate(const struct pros_dml_manager *manager);
 int pros_dml_register(struct pros_dml_manager *manager,
                       const struct pros_dml_manifest *manifest);
 /*
