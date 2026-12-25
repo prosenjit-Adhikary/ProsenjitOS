@@ -24,7 +24,7 @@ The DML source is in `user/desktop/`. It now includes:
 - Fail-closed suspend preparation: all active sessions must stop before the group enters SUSPENDED; start/monitor/restart are gated until resume, and a failed stop vetoes suspend. Resume deliberately leaves sessions stopped for the caller to relaunch.
 - A native process backend that uses the V2 process-spawn ABI, transfers dedicated STOP/ACK IPC capabilities, detects child exit, retains ownership after failed shutdown, and supports cleanup retry.
 - A session-control helper for application STOP handling and ACK retry.
-- A supervised service-loop runner that reads kernel monotonic PIT ticks, pumps bounded session monitoring/events, and yields between iterations. Its native clock/yield adapter uses the read-only CPL3 clock syscall (RAX=ticks, RDX=frequency).
+- A supervised service-loop runner that reads kernel monotonic PIT ticks, pumps bounded session monitoring/events, and yields between iterations. Its native clock/yield adapter uses the read-only CPL3 clock syscall (RAX=ticks, RDX=frequency); normal loop exit attempts to stop all owned sessions, while stop failures preserve retryable ownership.
 
 Host DML unit tests and exact-head ISO QEMU / Native BIOS QEMU smoke tests cover malformed-ACK retry, concurrent session isolation, STOP timeout and cleanup retry, CPL3 page-fault child termination, crash monitoring, bounded restart, and resource-baseline restoration. See `docs/DML-SESSION-RUNTIME-STATUS.md` for the exact tested commit IDs and current evidence.
 
