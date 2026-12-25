@@ -180,6 +180,11 @@ int object_set_finalizer(struct pros_object *object,
                          pros_object_finalizer_fn finalizer,
                          void *context);
 int object_release(struct pros_object *object);
+/* Drop a reference under the object lock but let the caller dispatch its
+ * finalizer after releasing any enclosing subsystem locks. */
+int object_release_deferred(
+    struct pros_object *object,
+    struct pros_object_finalize_event *event);
 int object_release_owner_deferred(
     struct pros_object *object,
     struct pros_object_finalize_event *event);
