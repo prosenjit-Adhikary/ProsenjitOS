@@ -93,6 +93,7 @@ int pros_dml_service_run(
     void *event_context);
 /* Populate clock/yield callbacks using the native CPL3 syscall ABI. */
 int pros_dml_service_native_loop_ops(
-    struct pros_dml_service_loop_ops *loop_ops);
+    struct pros_dml_service_loop_ops *loop_ops,
+    pros_dml_service_continue_fn should_continue);
 
 #endif
