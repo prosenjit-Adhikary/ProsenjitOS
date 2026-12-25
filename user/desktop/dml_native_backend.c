@@ -380,7 +380,7 @@ static int native_start(const struct pros_dml_manifest *manifest,
             (sizeof(blob) - cursor) / 2u)
         return PROS_DML_EINVAL;
     if ((manifest->required_features &
-         PROS_DML_FEATURE_SESSION_CONTROL_V1) == 0u)
+         PROS_DML_FEATURE_SESSION_CONTROL_V2) == 0u)
         return PROS_DML_EFEATURE;
     /*
      * Reserve the adapter before invoking caller code. A verifier callback
