@@ -670,6 +670,18 @@ out:
             object_release(&cancel_channel.object) != 0) {
             result = -262;
         } else {
+            cancel_waiter.owner_kind = PROS_THREAD_OWNER_KERNEL;
+            cancel_waiter.state = PROS_THREAD_BLOCKED;
+            cancel_waiter.wait_channel = &cancel_channel;
+            cancel_waiter.wait_kind = PROS_THREAD_WAIT_IPC;
+            cancel_waiter.wait_registration.entries[0].object =
+                &cancel_channel;
+            cancel_waiter.wait_registration.entries[0].kind =
+                PROS_THREAD_WAIT_IPC;
+            cancel_waiter.wait_registration.entries[0].owns_reference = 1u;
+            cancel_waiter.wait_registration.entry_count = 1u;
+            cancel_waiter.wait_registration.mode = PROS_WAIT_MODE_ANY;
+            cancel_waiter.wait_registration.winner_index = UINT32_MAX;
             cancel_channel.waiter_count = 1u;
             cancel_channel.waiters[0] = &cancel_waiter;
             if (ipc_channel_cancel_waiter(&cancel_channel, &cancel_waiter) !=
