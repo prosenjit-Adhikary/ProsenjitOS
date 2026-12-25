@@ -168,6 +168,16 @@ static void process_reap_unclaim(struct pros_process *child) {
     pros_ticket_lock_release(&process_registry_lock, irq_flags);
 }
 
+#if defined(PROS_PROCESS_TEST_HOOKS)
+int process_test_reap_claim(struct pros_process *parent,
+                            struct pros_process *child) {
+    return process_reap_claim(parent, child);
+}
+void process_test_reap_unclaim(struct pros_process *child) {
+    process_reap_unclaim(child);
+}
+#endif
+
 
 static int process_register_impl(struct pros_process *process) {
     if (!process_is_live(process) || process->pid == 0)

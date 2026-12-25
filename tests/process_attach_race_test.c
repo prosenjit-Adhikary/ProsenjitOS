@@ -307,6 +307,114 @@ static int unregister_wins_race(void) {
     return 0;
 }
 
+
+struct reap_race {
+    struct pros_process *parent;
+    struct pros_process *child;
+    _Atomic int lookup_result;
+    _Atomic int claim_result;
+};
+static void *reap_lookup_worker(void *opaque) {
+    struct reap_race *race = (struct reap_race *)opaque;
+    struct pros_process *found = process_lookup_retain(race->child->pid);
+    atomic_store_explicit(&race->lookup_result, found == race->child ? 1 : 0,
+                          memory_order_release);
+    if (found && object_release(&found->object) != 0) return (void *)1;
+    return 0;
+}
+static void *reap_claim_worker(void *opaque) {
+    struct reap_race *race = (struct reap_race *)opaque;
+    int rc = process_test_reap_claim(race->parent, race->child);
+    atomic_store_explicit(&race->claim_result, rc, memory_order_release);
+    return rc == 0 ? 0 : (void *)1;
+}
+static int wait_for_reap_tickets(uint32_t expected) {
+    for (uint32_t i = 0u; i < 100000000u; ++i) {
+        if (process_test_registry_lock_waiters() >= expected) return 0;
+        sched_yield();
+    }
+    fprintf(stderr, "timed out waiting for %u reap-race registry tickets\\n", expected);
+    return -1;
+}
+static int process_reap_lookup_races(void) {
+    struct pros_process parent, child;
+    struct reap_race race;
+    pthread_t first, second;
+    void *first_result = 0, *second_result = 0;
+    uint64_t flags;
+    init_registered_process(&parent, 0xA010u);
+    init_registered_process(&child, 0xA011u);
+    child.parent = &parent;
+    atomic_store_explicit(&child.state, PROS_PROCESS_ZOMBIE, memory_order_release);
+    if (process_register(&child) != 0) return -1;
+    struct pros_process *waiter_ref = process_lookup_retain(child.pid);
+    if (waiter_ref != &child ||
+        atomic_load_explicit(&child.object.refcount, memory_order_acquire) != 2u)
+        return -2;
+    memset(&race, 0, sizeof(race));
+    race.parent = &parent; race.child = &child;
+    atomic_init(&race.lookup_result, -1); atomic_init(&race.claim_result, -99);
+
+    /* Earlier lookup ticket retains the child, so the later claim must fail. */
+    flags = process_test_registry_lock();
+    if (pthread_create(&first, 0, reap_lookup_worker, &race) != 0) {
+        process_test_registry_unlock(flags); return -3;
+    }
+    if (wait_for_reap_tickets(2u) != 0 ||
+        pthread_create(&second, 0, reap_claim_worker, &race) != 0) {
+        process_test_registry_unlock(flags); (void)pthread_join(first, &first_result); return -4;
+    }
+    if (wait_for_reap_tickets(3u) != 0) {
+        process_test_registry_unlock(flags); (void)pthread_join(first, &first_result);
+        (void)pthread_join(second, &second_result); return -5;
+    }
+    process_test_registry_unlock(flags);
+    if (pthread_join(first, &first_result) != 0 ||
+        pthread_join(second, &second_result) != 0 || first_result != 0 ||
+        second_result == 0 ||
+        atomic_load_explicit(&race.lookup_result, memory_order_acquire) != 1 ||
+        atomic_load_explicit(&race.claim_result, memory_order_acquire) == 0 ||
+        atomic_load_explicit(&child.object.refcount, memory_order_acquire) != 2u)
+        return -6;
+
+    /* Earlier claim ticket closes lookup admission until the claim is released. */
+    atomic_store_explicit(&race.lookup_result, -1, memory_order_release);
+    atomic_store_explicit(&race.claim_result, -99, memory_order_release);
+    flags = process_test_registry_lock();
+    if (pthread_create(&first, 0, reap_claim_worker, &race) != 0) {
+        process_test_registry_unlock(flags); return -7;
+    }
+    if (wait_for_reap_tickets(2u) != 0 ||
+        pthread_create(&second, 0, reap_lookup_worker, &race) != 0) {
+        process_test_registry_unlock(flags); (void)pthread_join(first, &first_result); return -8;
+    }
+    if (wait_for_reap_tickets(3u) != 0) {
+        process_test_registry_unlock(flags); (void)pthread_join(first, &first_result);
+        (void)pthread_join(second, &second_result); return -9;
+    }
+    process_test_registry_unlock(flags);
+    if (pthread_join(first, &first_result) != 0 ||
+        pthread_join(second, &second_result) != 0 || first_result != 0 ||
+        second_result != 0 ||
+        atomic_load_explicit(&race.claim_result, memory_order_acquire) != 0 ||
+        atomic_load_explicit(&race.lookup_result, memory_order_acquire) != 0 ||
+        atomic_load_explicit(&child.object.refcount, memory_order_acquire) != 2u)
+        return -10;
+
+    process_test_reap_unclaim(&child);
+    struct pros_process *after_unclaim = process_lookup_retain(child.pid);
+    if (after_unclaim != &child ||
+        object_release(&after_unclaim->object) != 0 ||
+        object_release(&waiter_ref->object) != 0)
+        return -11;
+    atomic_store_explicit(&child.state, PROS_PROCESS_DEAD, memory_order_release);
+    if (process_unregister(&child) != 0 ||
+        process_lookup_retain(child.pid) != 0 ||
+        atomic_load_explicit(&child.object.refcount, memory_order_acquire) != 0u)
+        return -12;
+    return 0;
+}
+
 int main(void) {
     test_cpu.is_bsp = 1u;
     test_cpu.logical_id = 0u;
@@ -324,6 +432,8 @@ int main(void) {
         return 1;
     }
 
-    puts("process attach/unregister barrier race passed (production registry lock, both orderings)");
+    rc = process_reap_lookup_races();
+    if (rc != 0) { fprintf(stderr, "process lookup/reap ticket-order race failed: %d\\n", rc); return 1; }
+    puts("process attach/unregister and lookup/reap barrier races passed (production registry lock, both ticket orders)");
     return 0;
 }
