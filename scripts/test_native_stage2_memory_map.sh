@@ -12,7 +12,8 @@ for expected in \
     'cmp ecx, 24' \
     'jne .fail' \
     'test eax, 1' \
-    'test eax, 6'; do
+    'test eax, 6' \
+    'test eax, 0xFFFFFFF0'; do
     grep -Fq "$expected" <<<"$COLLECT_BLOCK" || {
         echo "native E820 response-size/attribute validation missing: $expected" >&2
         exit 1
