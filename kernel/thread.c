@@ -37,6 +37,22 @@ static void thread_wait_registration_reset(struct pros_thread *thread)
     thread->wait_registration.result = 0u;
 }
 
+static int thread_usercopy_pin_empty(
+    const struct pros_usercopy_pin *pin)
+{
+    return pin && pin->owner == 0 && pin->next == 0 &&
+           pin->virtual_address == 0u && pin->size == 0u &&
+           pin->active == 0u && pin->reserved == 0u;
+}
+
+static int thread_ipc_receive_empty(const struct pros_thread *thread)
+{
+    return thread && !thread->ipc_receive_channel &&
+           thread->ipc_receive_token == 0u &&
+           thread_usercopy_pin_empty(&thread->ipc_receive_buffer_pin) &&
+           thread_usercopy_pin_empty(&thread->ipc_receive_length_pin);
+}
+
 static int thread_wait_registration_empty(
     const struct pros_wait_registration *registration)
 {
@@ -352,6 +368,37 @@ int thread_remove_queued(struct pros_thread *thread) {
     return 0;
 }
 
+uint32_t thread_process_remove_queued(struct pros_process *process)
+{
+    uint64_t irq_flags;
+    uint32_t removed = 0u;
+    struct pros_thread *thread;
+
+    if (!process)
+        return 0u;
+    irq_flags = thread_irq_save();
+    thread = runq_head;
+    while (thread) {
+        struct pros_thread *next = thread->next;
+        if (thread->process == process) {
+            if (thread->prev)
+                thread->prev->next = thread->next;
+            else
+                runq_head = thread->next;
+            if (thread->next)
+                thread->next->prev = thread->prev;
+            else
+                runq_tail = thread->prev;
+            thread->next = 0;
+            thread->prev = 0;
+            ++removed;
+        }
+        thread = next;
+    }
+    thread_irq_restore(irq_flags);
+    return removed;
+}
+
 static int thread_process_runnable(const struct pros_thread *thread) {
     if (!thread) return 0;
     if (thread->owner_kind == PROS_THREAD_OWNER_KERNEL)
@@ -441,6 +488,8 @@ int thread_manager_selftest_reset(void) {
     uint64_t rsp;
     __asm__ volatile ("mov %%rsp, %0" : "=r"(rsp));
     for (struct pros_thread *it = thread_registry; it; it = it->registry_next) {
+        if (!thread_ipc_receive_empty(it))
+            return -1;
         if (it->kernel_stack_base) {
             uint64_t base = (uint64_t)(uintptr_t)it->kernel_stack_base;
             if (base > UINT64_MAX - it->kernel_stack_size ||
@@ -472,6 +521,10 @@ int thread_manager_selftest_reset(void) {
         it->blocked_syscall = 0;
         it->blocked_syscall_result = 0u;
         it->blocked_syscall_resume = 0u;
+        it->ipc_receive_channel = 0;
+        it->ipc_receive_token = 0u;
+        it->ipc_receive_buffer_pin = (struct pros_usercopy_pin){0};
+        it->ipc_receive_length_pin = (struct pros_usercopy_pin){0};
         it->process = 0;
         it->state = PROS_THREAD_DEAD;
         it = next;
@@ -533,6 +586,10 @@ static int thread_initialize(struct pros_thread *thread,
     thread->blocked_syscall_result = 0u;
     thread->blocked_syscall_resume = 0u;
     thread->wait_deadline_tick = 0u;
+    thread->ipc_receive_channel = 0;
+    thread->ipc_receive_token = 0u;
+    thread->ipc_receive_buffer_pin = (struct pros_usercopy_pin){0};
+    thread->ipc_receive_length_pin = (struct pros_usercopy_pin){0};
     thread_wait_registration_reset(thread);
     thread->context.r15 = 0;
     thread->context.r14 = 0;
@@ -674,6 +731,7 @@ int thread_process_reapable(const struct pros_process *process) {
             thread->wait_kind != PROS_THREAD_WAIT_NONE ||
             thread->blocked_syscall || thread->blocked_syscall_result ||
             thread->blocked_syscall_resume || thread->wait_deadline_tick ||
+            !thread_ipc_receive_empty(thread) ||
             thread_is_queued(thread)) return 0;
 
         if (thread->kernel_stack_base) {
@@ -710,6 +768,7 @@ int thread_process_termination_preflight(struct pros_process *process) {
                 !thread_wait_registration_empty(&thread->wait_registration) ||
                 thread->blocked_syscall || thread->blocked_syscall_result ||
                 thread->blocked_syscall_resume || thread->wait_deadline_tick ||
+                !thread_ipc_receive_empty(thread) ||
                 thread->termination_safe_rip != 0u) {
                 thread_irq_restore(irq_flags);
                 return -1;
@@ -722,6 +781,16 @@ int thread_process_termination_preflight(struct pros_process *process) {
          * otherwise a corrupted tag could make a live CPL0 continuation look
          * like a safe USER/NONE continuation and discard kernel resources.
          */
+        if (thread->ipc_receive_channel) {
+            if (thread->ipc_receive_token == 0u ||
+                !ipc_channel_receive_reservation_valid_for_thread(thread)) {
+                thread_irq_restore(irq_flags);
+                return -1;
+            }
+        } else if (!thread_ipc_receive_empty(thread)) {
+            thread_irq_restore(irq_flags);
+            return -1;
+        }
         if (!thread->interrupt_frame) {
             if (thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE ||
                 thread->termination_safe_rip != 0u) {
@@ -829,6 +898,21 @@ int thread_terminate_process(struct pros_process *process) {
         return -1;
     }
 
+    /*
+     * A CPL3 receive transaction owns a channel reference and page-mapping
+     * pins in its thread record. Cancel every such transaction before the
+     * process can reach address-space teardown. Preflight above validated all
+     * owner/token pairs, so this UP-atomic pass is expected to be infallible.
+     */
+    for (struct pros_thread *thread = thread_registry; thread;
+         thread = thread->registry_next) {
+        if (thread->process == process && thread->ipc_receive_channel &&
+            ipc_channel_receive_cancel_for_thread(thread) != PROSENJIT_IPC_OK) {
+            thread_irq_restore(irq_flags);
+            return -1;
+        }
+    }
+
     int terminated_current = 0;
 
     /* Unlink process-owned threads before clearing their queue links. */
@@ -876,6 +960,10 @@ int thread_terminate_process(struct pros_process *process) {
         thread->blocked_syscall_result = 0u;
         thread->blocked_syscall_resume = 0u;
         thread->wait_deadline_tick = 0u;
+        thread->ipc_receive_channel = 0;
+        thread->ipc_receive_token = 0u;
+        thread->ipc_receive_buffer_pin = (struct pros_usercopy_pin){0};
+        thread->ipc_receive_length_pin = (struct pros_usercopy_pin){0};
         thread->interrupt_frame = 0;
         thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
         thread->termination_safe_rip = 0u;
@@ -2016,6 +2104,127 @@ int thread_kernel_selftest(void) {
     if (process_current() != 0) return -6;
     process_set_current(saved_process);
     if (process_current() != saved_process) return -6;
+
+    /*
+     * Process termination must cancel a thread-owned receive reservation,
+     * release its transferred channel reference, and leave the queued message
+     * available to another receiver before the thread/address space is reaped.
+     */
+    static struct pros_process receive_termination_process;
+    static struct pros_thread receive_termination_thread;
+    static struct pros_ipc_channel receive_termination_channel;
+    static const uint8_t receive_termination_message[] = {0x71u, 0x72u};
+    uint8_t receive_termination_copy[sizeof(receive_termination_message)] = {0};
+    uint32_t receive_termination_length = 0u;
+    uint64_t receive_termination_token = 0u;
+    if (receive_termination_thread.registry_next ||
+        receive_termination_thread.kernel_stack_base)
+        return -90;
+    receive_termination_process = (struct pros_process){0};
+    object_init(&receive_termination_process.object, PROS_OBJECT_PROCESS);
+    receive_termination_process.state = PROS_PROCESS_NEW;
+    if (address_space_create(&receive_termination_process.address_space) != 0)
+        return -91;
+    uint64_t receive_buffer_physical = physical_page_alloc_user();
+    uint64_t receive_length_physical = physical_page_alloc_user();
+    if (!receive_buffer_physical || !receive_length_physical)
+        return -92;
+    if (address_space_map_user_page_owned(
+            &receive_termination_process.address_space,
+            PROSENJIT_USER_TEST_VA, receive_buffer_physical,
+            PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0)
+        return -93;
+    if (address_space_map_user_page_owned(
+            &receive_termination_process.address_space,
+            PROSENJIT_USER_STACK_VA, receive_length_physical,
+            PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0)
+        return -94;
+    if (ipc_channel_init(&receive_termination_channel) != PROSENJIT_IPC_OK)
+        return -95;
+    if (thread_init(&receive_termination_thread, &receive_termination_process,
+                    UINT64_MAX - 3u,
+                    (uint64_t)(uintptr_t)thread_kernel_selftest_entry) != 0)
+        return -96;
+    receive_termination_thread.state = PROS_THREAD_RUNNING;
+    if (object_retain(&receive_termination_channel.object) != 0)
+        return -97;
+    if (ipc_channel_send(&receive_termination_channel,
+                         receive_termination_message,
+                         sizeof(receive_termination_message)) !=
+        PROSENJIT_IPC_OK)
+        return -98;
+    if (ipc_channel_receive_reserve_for_thread(
+            &receive_termination_channel, &receive_termination_thread,
+            receive_termination_copy, sizeof(receive_termination_copy),
+            &receive_termination_length, &receive_termination_token) !=
+        PROSENJIT_IPC_OK || receive_termination_token == 0u)
+        return -99;
+    if (address_space_usercopy_pin(
+            &receive_termination_process.address_space,
+            PROSENJIT_USER_TEST_VA, sizeof(receive_termination_message), 1,
+            &receive_termination_thread.ipc_receive_buffer_pin) != 0)
+        return -100;
+    if (address_space_usercopy_pin(
+            &receive_termination_process.address_space,
+            PROSENJIT_USER_STACK_VA, sizeof(receive_termination_length), 1,
+            &receive_termination_thread.ipc_receive_length_pin) != 0)
+        return -101;
+    if (!ipc_channel_receive_reservation_valid_for_thread(
+            &receive_termination_thread))
+        return -102;
+    if (receive_termination_channel.object.refcount != 2u)
+        return -103;
+    if (address_space_unmap_user_page(
+            &receive_termination_process.address_space,
+            PROSENJIT_USER_TEST_VA, 0) != -3)
+        return -104;
+    if (address_space_destroy(&receive_termination_process.address_space) != -4)
+        return -105;
+    if (thread_process_termination_preflight(
+            &receive_termination_process) != 0)
+        return -106;
+    if (thread_terminate_process(&receive_termination_process) != 0)
+        return -107;
+    if (receive_termination_thread.state != PROS_THREAD_DEAD ||
+        receive_termination_thread.ipc_receive_channel ||
+        receive_termination_thread.ipc_receive_token != 0u ||
+        receive_termination_thread.ipc_receive_buffer_pin.active != 0u ||
+        receive_termination_thread.ipc_receive_buffer_pin.owner != 0 ||
+        receive_termination_thread.ipc_receive_buffer_pin.next != 0 ||
+        receive_termination_thread.ipc_receive_length_pin.active != 0u ||
+        receive_termination_thread.ipc_receive_length_pin.owner != 0 ||
+        receive_termination_thread.ipc_receive_length_pin.next != 0)
+        return -108;
+    if (receive_termination_channel.receive_reserved != 0u ||
+        receive_termination_channel.object.refcount != 1u ||
+        ipc_channel_count(&receive_termination_channel) != 1u)
+        return -109;
+    if (thread_reap_process(&receive_termination_process) != 0)
+        return -110;
+    if (receive_termination_thread.registry_next ||
+        receive_termination_thread.kernel_stack_base)
+        return -111;
+    if (!address_space_can_destroy(
+            &receive_termination_process.address_space))
+        return -112;
+    if (address_space_destroy(
+            &receive_termination_process.address_space) != 0)
+        return -113;
+    if (ipc_channel_receive(&receive_termination_channel,
+            receive_termination_copy, sizeof(receive_termination_copy),
+            &receive_termination_length) != PROSENJIT_IPC_OK)
+        return -114;
+    if (receive_termination_length != sizeof(receive_termination_message) ||
+        receive_termination_copy[0] != receive_termination_message[0] ||
+        receive_termination_copy[1] != receive_termination_message[1])
+        return -115;
+    if (ipc_channel_destroy(&receive_termination_channel) !=
+        PROSENJIT_IPC_OK)
+        return -116;
+    if (object_release_owner(&receive_termination_process.object) != 0 ||
+        receive_termination_process.object.type != PROS_OBJECT_NONE ||
+        receive_termination_process.object.refcount != 0u)
+        return -117;
 
     probe.state = PROS_THREAD_DEAD;
     if (cpu_get_kernel_stack() ==
