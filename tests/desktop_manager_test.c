@@ -57,6 +57,14 @@ int main(void)
     CHECK(pros_dml_select(&manager, "xfce") == PROS_DML_OK, 9);
     CHECK(pros_dml_selected(&manager, &output) == PROS_DML_OK, 10);
     CHECK(strcmp(output.id, "xfce") == 0, 11);
+
+    /* get() and selected() return value copies, never mutable registry aliases. */
+    CHECK(pros_dml_get(&manager, "xfce", &output) == PROS_DML_OK, 12);
+    CHECK(strcmp(output.entry_point, "bin/startxfce4") == 0, 12);
+    (void)snprintf(output.entry_point, sizeof(output.entry_point), "%s",
+                   "bin/modified");
+    CHECK(pros_dml_get(&manager, "xfce", &output) == PROS_DML_OK, 12);
+    CHECK(strcmp(output.entry_point, "bin/startxfce4") == 0, 12);
     CHECK(pros_dml_get(&manager, "missing", &output) == PROS_DML_ENOENT, 12);
 
     {
@@ -84,7 +92,33 @@ int main(void)
     manifest.struct_size += 16u;
     CHECK(pros_dml_register(&manager, &manifest) == PROS_DML_OK, 17);
 
+    /* Reject unterminated fixed-width fields without reading past them. */
+    manifest = manifest_make("unterminated-id", "bin/start");
+    memset(manifest.id, 'i', sizeof(manifest.id));
+    CHECK(pros_dml_register(&manager, &manifest) == PROS_DML_EINVAL, 18);
+    manifest = manifest_make("unterminated-path", "bin/start");
+    memset(manifest.entry_point, 'p', sizeof(manifest.entry_point));
+    CHECK(pros_dml_register(&manager, &manifest) == PROS_DML_EINVAL, 18);
+
+    manifest = manifest_make("too-many-dependencies", "bin/start");
+    manifest.dependency_count = PROS_DML_MAX_DEPENDENCIES + 1u;
+    CHECK(pros_dml_register(&manager, &manifest) == PROS_DML_EINVAL, 18);
+    manifest = manifest_make("self-dependency", "bin/start");
+    manifest.dependency_count = 1u;
+    (void)snprintf(manifest.dependencies[0],
+                   sizeof(manifest.dependencies[0]), "%s", "self-dependency");
+    CHECK(pros_dml_register(&manager, &manifest) == PROS_DML_EINVAL, 18);
+    manifest = manifest_make("empty-dependency", "bin/start");
+    manifest.dependency_count = 1u;
+    CHECK(pros_dml_register(&manager, &manifest) == PROS_DML_EINVAL, 18);
+
+    /* Unknown optional features are advisory; required features gate use. */
+    manifest = manifest_make("optional-feature", "bin/start");
+    manifest.optional_features = UINT32_C(0x80000000);
+    CHECK(pros_dml_register(&manager, &manifest) == PROS_DML_OK, 18);
+
     CHECK(pros_dml_init(&manager, 0u) == PROS_DML_OK, 18);
+    CHECK(pros_dml_selected(&manager, &output) == PROS_DML_ENOENT, 18);
     manifest = manifest_make("plasma", "bin/start");
     (void)snprintf(manifest.dependencies[0], sizeof(manifest.dependencies[0]),
                    "%s", "graphics");
