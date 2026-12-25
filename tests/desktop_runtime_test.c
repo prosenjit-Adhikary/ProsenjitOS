@@ -1576,6 +1576,43 @@ int main(void)
               probe.clock_count == 2u && probe.yield_count == 1u, 37);
     }
 
+    /* A regressing monotonic counter invalidates restart cooldown timing. */
+    {
+        struct pros_dml_service service = {0};
+        struct mock_backend mock = {0};
+        struct pros_dml_runtime_ops service_ops = {
+            mock_start, mock_stop, mock_poll, 0, 0
+        };
+        struct pros_dml_service_loop_ops loop_ops = {
+            service_loop_clock, service_loop_yield, service_loop_continue
+        };
+        struct service_loop_probe probe = {
+            .ticks = {10u, 9u, 0u, 0u},
+            .frequencies = {100u, 100u, 0u, 0u},
+            .continue_limit = 2u
+        };
+        struct service_event_capture capture = {0};
+        uint64_t session_handle = 0u;
+        uint32_t active = 0u;
+
+        CHECK(pros_dml_service_init(&service, &manager, &service_ops,
+                                    &mock) == PROS_DML_OK, 41);
+        CHECK(pros_dml_service_start(&service, "session",
+                                     &session_handle) == PROS_DML_OK &&
+              session_handle != 0u, 41);
+        CHECK(drain_service_events(&service, session_handle) == 0, 41);
+        capture.service = &service;
+        CHECK(pros_dml_service_run(&service, &loop_ops, &probe,
+                                   capture_service_event, &capture) ==
+                  PROS_DML_EBACKEND, 41);
+        CHECK(probe.clock_count == 2u && probe.yield_count == 1u &&
+              probe.continue_count == 2u, 41);
+        CHECK(pros_dml_service_active_count(&service, &active) ==
+                  PROS_DML_OK && active == 0u &&
+              service.sessions.power_state == PROS_DML_GROUP_POWER_ACTIVE &&
+              mock.stop_count != 0u, 41);
+    }
+
     /* Missing loop callbacks must fail before touching service state. */
     {
         struct pros_dml_service service = {0};
