@@ -3885,7 +3885,6 @@ static void apic_test_lapic_timer(void)
 {
     const uint8_t vector = PROS_APIC_VECTOR_LAPIC_TIMER;
     const uint32_t pit_reference_ticks = 10u;
-    const uint32_t required_interrupts = 3u;
     const uint32_t calibration_start = UINT32_MAX;
     const uint32_t scheduler_hz = timer_frequency_hz();
     const uint8_t use_pm_timer = (uint8_t)!boot_lapic_lint0_extint_enabled;
@@ -4058,12 +4057,6 @@ static void apic_test_lapic_timer(void)
     }
 
 cleanup:
-    if (calibration_handler_installed) {
-        flags = apic_local_irq_save();
-        boot_apic_handlers[vector] = timer_dispatch;
-        calibration_handler_installed = 0u;
-        apic_local_irq_restore(flags);
-    }
     if (timer_programmed) {
         flags = apic_local_irq_save();
         {
@@ -4078,6 +4071,13 @@ cleanup:
             if (rc == PROS_APIC_OK)
                 rc = PROS_APIC_EBUSY;
         }
+        timer_programmed = 0u;
+    }
+    if (calibration_handler_installed) {
+        flags = apic_local_irq_save();
+        boot_apic_handlers[vector] = timer_dispatch;
+        calibration_handler_installed = 0u;
+        apic_local_irq_restore(flags);
     }
 
     if (use_pm_timer && rc != PROS_APIC_OK && boot_lapic_mmio)
