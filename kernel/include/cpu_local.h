@@ -62,6 +62,8 @@ struct pros_cpu_local {
     volatile uint32_t tlb_ipi_busy;
     volatile uint64_t tlb_ipi_request_generation;
     volatile uint64_t tlb_ipi_ack_generation;
+    /* Nonzero only after sender timed out; cleared after the matching late ACK. */
+    volatile uint64_t tlb_ipi_abandoned_generation;
     volatile uint64_t tlb_ipi_virtual_address;
     volatile uint64_t tlb_ipi_invalidation_count;
 } __attribute__((aligned(64)));
