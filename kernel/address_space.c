@@ -472,8 +472,9 @@ int address_space_destroy(struct pros_address_space *space) {
     }
     /*
      * The active-CPU mask closes the switch-vs-destroy race across CPUs.
-     * Remote TLB shootdown is still absent; active spaces reject remote
-     * mapping mutations and AP scheduling remains disabled.
+     * Unmap has a generation-acknowledged remote shootdown path, but destroy
+     * still requires every CPU to leave the address space before any root or
+     * page-table page can be reclaimed. AP scheduling remains disabled.
      */
     uint64_t current_cr3;
     __asm__ volatile ("mov %%cr3, %0" : "=r"(current_cr3) : : "memory");
