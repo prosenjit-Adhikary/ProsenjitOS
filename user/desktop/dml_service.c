@@ -382,11 +382,12 @@ static int service_run_quiesce(
     struct pros_dml_service *service, int original_status)
 {
     /*
-     * A supervisor must not leave child processes running after its event loop
-     * exits. Suspend preparation stops every session; a failure leaves the
-     * service ACTIVE with retryable ownership records intact.
+     * Event-loop termination is a shutdown, not a power-management request.
+     * Stop/reap every child and close its control endpoints. Explicit
+     * pros_dml_service_suspend() remains available to callers that intend to
+     * keep children alive for a later resume.
      */
-    int stop_rc = pros_dml_service_suspend(service);
+    int stop_rc = pros_dml_service_stop_all(service);
     return stop_rc == PROS_DML_OK ? original_status : stop_rc;
 }
 
