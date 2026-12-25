@@ -214,7 +214,7 @@ while IFS= read -r path || [[ -n "$path" ]]; do
     user/security/*|tests/security_control_center_service_test.c|scripts/test_security_control_center_service.sh)
       security_service_tests=true
       ;;
-    kernel/idt.asm|kernel/context_switch.asm|kernel/syscall.c|kernel/thread.c|kernel/ipc.c|kernel/kernel.c|kernel/paging.c|kernel/address_space.c|kernel/timer.c|kernel/include/thread.h|kernel/include/ipc.h|kernel/include/timer.h|kernel/include/tlb_shootdown.h|boot/entry.asm|scripts/test_timer_irq_assembly.sh|scripts/test_kernel_stack_guard.sh|scripts/test_ap_startup_qemu.sh)
+    kernel/idt.asm|kernel/context_switch.asm|kernel/syscall.c|kernel/thread.c|kernel/ipc.c|kernel/kernel.c|kernel/paging.c|kernel/address_space.c|kernel/timer.c|kernel/include/thread.h|kernel/include/ipc.h|kernel/include/timer.h|kernel/include/tlb_shootdown.h|tests/timer_smp_test.c|boot/entry.asm|scripts/test_timer_irq_assembly.sh|scripts/test_kernel_stack_guard.sh|scripts/test_ap_startup_qemu.sh)
       timer_tests=true
       ;;
     scripts/test_qemu_boot_timeout.sh)
