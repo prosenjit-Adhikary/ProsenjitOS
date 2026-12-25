@@ -65,6 +65,7 @@ The canonical xAPIC namespace is defined once in `kernel/include/apic_vectors.h`
 | `0x41` | Fixed keyboard entry stub; no APIC keyboard route is enabled by this change | Never |
 | `0x42–0x7E` except `0x4F` | Device/IOAPIC vectors | Yes, exactly 60 slots |
 | `0x4F` | LAPIC error; dedicated stub, ESR clear, exactly one EOI | Never |
+| `0x7F` | Fixed SMP IPI entry (reschedule/TLB/call-function demultiplexing); dedicated stub | Never |
 | `0x80` | Syscall | Never |
 | `0xFF` | LAPIC spurious; dedicated stub and no EOI | Never |
 
@@ -76,6 +77,8 @@ Exceptions `0x00–0x1F`, legacy PIC vectors `0x20–0x2F`, and all vectors outs
 4. Common APIC dispatch handles error `0x4F` by reading/clearing ESR and issuing one EOI; spurious `0xFF` is counted and never EOIed. Other accepted vectors invoke their registered callback and receive exactly one EOI; unexpected vectors are counted and still acknowledged.
 5. Fixed keyboard vector `0x41` has an IDT entry but remains reserved from device allocator/IOAPIC route admission until a keyboard-specific source/handler lifecycle is integrated. No keyboard or additional IOAPIC route is unmasked by this change.
 6. Vector retirement is deliberately fail-closed. After a handler is registered, software route deactivation or a BSP-local ISR/IRR poll is not proof that all CPUs have drained the vector or that a remote handler is no longer executing. `pros_apic_vector_release()` therefore returns `EBUSY` and preserves owner + handler state. A retained slot is safer than recycling it to a different device. A hardware-backed source-mask plus cross-CPU ISR/IRR drain and handler-quiescence token remains a prerequisite for safe reuse.
+
+7. The fixed SMP IPI entry at `0x7F` is outside the device allocation range and is never an IOAPIC/GSI destination. One reserved vector may multiplex a bounded set of per-CPU request bits (for example reschedule, TLB invalidation, and call-function); the handler must acknowledge only work published to that CPU and issue exactly one local LAPIC EOI. The vector's presence in the IDT is not permission to enable AP interrupts, publish AP online state, or schedule work. Those actions remain gated on per-CPU interrupt readiness, scheduler ownership, active-address-space tracking, and remote TLB acknowledgement.
 7. Existing PIC IRQ EOI behavior remains unchanged for the PIT/ExtINT path.
 
 
