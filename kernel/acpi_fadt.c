@@ -85,6 +85,15 @@ int pros_acpi_fadt_decode_pm_timer(const void *table, size_t available_bytes,
         if (gas_address != 0u &&
             (gas_space == PROS_ACPI_GAS_SYSTEM_IO ||
              gas_space == PROS_ACPI_GAS_SYSTEM_MEMORY)) {
+            /*
+             * The runtime reads the PM timer as one 32-bit register. Reject
+             * subfields and incompatible access widths instead of issuing a
+             * wider/narrower access than the firmware descriptor permits.
+             * AccessSize 0 is ACPI's undefined/default encoding; 3 is DWORD.
+             */
+            if (gas[1] != 32u || gas[2] != 0u ||
+                (gas[3] != 0u && gas[3] != 3u))
+                return PROS_ACPI_FADT_EFORMAT;
             address = gas_address;
             address_space = gas_space;
             use_extended = 1u;
