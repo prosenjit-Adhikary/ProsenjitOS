@@ -399,6 +399,8 @@ int pros_dml_service_run(
     void *event_context)
 {
     uint32_t clock_frequency_hz = 0u;
+    uint64_t previous_ticks = 0u;
+    uint8_t have_previous_ticks = 0u;
     if (!service || !loop_ops || !loop_ops->read_clock ||
         !loop_ops->yield || !loop_ops->should_continue || !event_callback)
         return PROS_DML_EINVAL;
@@ -416,9 +418,12 @@ int pros_dml_service_run(
                                  &observed_frequency_hz) != PROS_DML_OK ||
             observed_frequency_hz == 0u ||
             (clock_frequency_hz != 0u &&
-             observed_frequency_hz != clock_frequency_hz))
+             observed_frequency_hz != clock_frequency_hz) ||
+            (have_previous_ticks && now_ticks < previous_ticks))
             return service_run_quiesce(service, PROS_DML_EBACKEND);
         clock_frequency_hz = observed_frequency_hz;
+        previous_ticks = now_ticks;
+        have_previous_ticks = 1u;
 
         struct pros_dml_session_group_report report = {0};
         uint32_t events_delivered = 0u;
