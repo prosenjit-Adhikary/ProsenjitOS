@@ -196,6 +196,10 @@ int pros_apic_lapic_send_startup(volatile uint32_t *registers,
                                  uint32_t destination_apic_id,
                                  uint8_t startup_vector,
                                  uint32_t spin_budget);
+/* Directed physical-destination NMI; caller keeps IF clear and owns target state. */
+int pros_apic_lapic_send_nmi(volatile uint32_t *registers,
+                             uint32_t destination_apic_id,
+                             uint32_t spin_budget);
 /* Bounded BSP self-NMI delivery through xAPIC ICR; IF must be clear. */
 int pros_apic_lapic_send_nmi_self(volatile uint32_t *registers,
                                   uint32_t spin_budget);
