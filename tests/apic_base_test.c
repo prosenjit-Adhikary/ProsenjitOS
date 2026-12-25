@@ -270,6 +270,11 @@ int main(void)
         CHECK(pros_apic_vector_release(
               &registry, PROS_APIC_VECTOR_LAPIC_TIMER,
               PROS_APIC_VECTOR_OWNER_LAPIC_TIMER) == PROS_APIC_EBUSY);
+        /* A rejected release must preserve the fixed timer's owner and state. */
+        CHECK(registry.slots[PROS_APIC_VECTOR_LAPIC_TIMER].owner ==
+              PROS_APIC_VECTOR_OWNER_LAPIC_TIMER);
+        CHECK(registry.slots[PROS_APIC_VECTOR_LAPIC_TIMER].handler_registered == 1u);
+        CHECK(registry.slots[PROS_APIC_VECTOR_LAPIC_TIMER].route_active == 0u);
         CHECK(registry.slots[PROS_APIC_VECTOR_ERROR].owner ==
               PROS_APIC_VECTOR_OWNER_RESERVED);
         CHECK(registry.slots[PROS_APIC_VECTOR_SPURIOUS].owner ==
