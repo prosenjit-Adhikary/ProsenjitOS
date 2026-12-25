@@ -3895,6 +3895,7 @@ static void apic_test_lapic_timer(void)
     uint64_t spin_budget;
     uint64_t calibration_interrupts = 0u;
     uint8_t calibration_handler_installed = 0u;
+    uint8_t calibration_vector_safe_to_restore = 1u;
     uint32_t pm_start = 0u;
     uint32_t pm_now = 0u;
     uint32_t pm_target_ticks = PROS_ACPI_PM_TIMER_HZ / 10u;
@@ -4012,6 +4013,7 @@ static void apic_test_lapic_timer(void)
 
     if (!apic_wait_vector_quiescent(vector)) {
         rc = PROS_APIC_EBUSY;
+        calibration_vector_safe_to_restore = 0u;
         apic_fallback_to_legacy_pic_pit(
             "LAPIC timer calibration vector did not drain after one-shot stop");
         goto cleanup;
@@ -4061,11 +4063,15 @@ cleanup:
         flags = apic_local_irq_save();
         {
             int stop_rc = pros_apic_lapic_timer_stop(boot_lapic_mmio);
-            if (stop_rc != PROS_APIC_OK && rc == PROS_APIC_OK)
-                rc = stop_rc;
+            if (stop_rc != PROS_APIC_OK) {
+                calibration_vector_safe_to_restore = 0u;
+                if (rc == PROS_APIC_OK)
+                    rc = stop_rc;
+            }
         }
         apic_local_irq_restore(flags);
         if (!apic_wait_vector_quiescent(vector)) {
+            calibration_vector_safe_to_restore = 0u;
             apic_fallback_to_legacy_pic_pit(
                 "LAPIC fixed timer vector did not drain during calibration cleanup");
             if (rc == PROS_APIC_OK)
@@ -4073,7 +4079,7 @@ cleanup:
         }
         timer_programmed = 0u;
     }
-    if (calibration_handler_installed) {
+    if (calibration_handler_installed && calibration_vector_safe_to_restore) {
         flags = apic_local_irq_save();
         boot_apic_handlers[vector] = timer_dispatch;
         calibration_handler_installed = 0u;
