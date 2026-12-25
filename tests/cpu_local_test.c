@@ -50,6 +50,16 @@ int main(void)
                           __ATOMIC_ACQUIRE) == 0u);
     CHECK(__atomic_load_n(&registry.cpus[1].usercopy_fault_active,
                           __ATOMIC_ACQUIRE) == 0u);
+    CHECK(__atomic_load_n(&registry.cpus[0].nmi_entry_count,
+                          __ATOMIC_ACQUIRE) == 0u);
+    CHECK(__atomic_load_n(&registry.cpus[1].nmi_entry_count,
+                          __ATOMIC_ACQUIRE) == 0u);
+    __atomic_store_n(&registry.cpus[0].nmi_entry_count,
+                     7u, __ATOMIC_RELEASE);
+    CHECK(__atomic_load_n(&registry.cpus[1].nmi_entry_count,
+                          __ATOMIC_ACQUIRE) == 0u);
+    __atomic_store_n(&registry.cpus[0].nmi_entry_count,
+                     0u, __ATOMIC_RELEASE);
     __atomic_store_n(&registry.cpus[0].usercopy_fault_rip,
                      0x12345678u, __ATOMIC_RELAXED);
     __atomic_store_n(&registry.cpus[0].usercopy_fault_active,
