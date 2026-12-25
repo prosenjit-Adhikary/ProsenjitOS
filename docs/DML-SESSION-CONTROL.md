@@ -134,7 +134,14 @@ do not yet prove SUSPEND/RESUME across a real CPL3 child on QEMU.
 Every production desktop entrypoint must call the polling helper (or an
 equivalent adapter) before graceful logout can be claimed for that desktop.
 The runtime service loop is callable userspace library code and is not yet a
-boot-launched supervisor daemon. This ABI does not provide the missing
-authenticated production package trust root, kernel-enforced session
-namespace, AP scheduler, remote TLB shootdown, or platform power-management
-integration.
+boot-launched supervisor daemon. When its `should_continue` predicate ends
+the loop, `pros_dml_service_run()` calls `pros_dml_service_stop_all()`:
+children are stopped/reaped and their endpoint capabilities are closed. This
+is intentionally different from an explicit `pros_dml_service_suspend()`,
+which may leave cooperative children alive and resumable. Stop-all visits
+slots in reverse order, attempts every slot even after one failure, and
+returns the first failure while preserving the remaining retryable ownership.
+
+This ABI does not provide the missing authenticated production package trust
+root, kernel-enforced session namespace, AP scheduler, remote TLB shootdown,
+or platform power-management integration.
