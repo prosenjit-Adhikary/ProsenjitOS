@@ -34,6 +34,8 @@ struct pros_ipc_channel {
     uint64_t receive_reservation_generation;
     uint64_t receive_reservation_token;
     uint32_t receive_reserved;
+    /* Non-NULL only for a CPL3 transaction owned by a process thread. */
+    struct pros_thread *receive_reservation_owner;
     volatile uint8_t lock;
 };
 
