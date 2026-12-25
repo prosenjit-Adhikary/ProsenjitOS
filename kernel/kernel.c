@@ -2236,6 +2236,9 @@ static int ap_startup_qemu_ipi_rendezvous(uint32_t count)
                 PROS_CPU_STARTING ||
             cpu->current_thread != 0u || cpu->current_process != 0u)
             return PROS_AP_STARTUP_EFORMAT;
+        serial_write("ProsenjitOS: AP-QEMU fixed system IPI and local EOI verified logical ID=");
+        serial_hex64(i);
+        serial_write("\n");
     }
 
     serial_write("ProsenjitOS: AP-QEMU concurrent fixed SMP IPI rendezvous passed; all AP handlers overlapped; exactly-once EOI per AP; APs remain offline\n");
