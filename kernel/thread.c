@@ -30,6 +30,63 @@ static struct pros_thread *thread_registry;
 static struct pros_ticket_lock thread_registry_lock =
     PROS_TICKET_LOCK_INITIALIZER;
 
+/* Caller holds thread_registry_lock; shared by production init and host race fixture. */
+static void thread_registry_publish_locked(struct pros_thread *thread)
+{
+    thread->registry_next = thread_registry;
+    thread_registry = thread;
+}
+
+#if defined(PROS_THREAD_TEST_HOOKS)
+/*
+ * Host fixture hook: perform the exact same registry insertion used by
+ * thread_initialize(), with the caller retaining process_registry_lock.
+ * No stack mapping or privileged CPU state is fabricated by this helper.
+ */
+int thread_test_publish_process_attachment(struct pros_process *process,
+                                           struct pros_thread *thread,
+                                           uint64_t tid)
+{
+    if (!process || !thread || tid == 0u)
+        return -1;
+    uint64_t flags = pros_ticket_lock_acquire(&thread_registry_lock);
+    for (struct pros_thread *it = thread_registry; it; it = it->registry_next) {
+        if (it == thread ||
+            (it->tid == tid && it->state != PROS_THREAD_DEAD)) {
+            pros_ticket_lock_release(&thread_registry_lock, flags);
+            return -1;
+        }
+    }
+    thread->tid = tid;
+    thread->process = process;
+    thread->owner_kind = PROS_THREAD_OWNER_PROCESS;
+    thread->state = PROS_THREAD_NEW;
+    pros_thread_lifetime_init(&thread->lifetime);
+    thread_registry_publish_locked(thread);
+    pros_ticket_lock_release(&thread_registry_lock, flags);
+    return 0;
+}
+
+int thread_test_remove_process_attachment(struct pros_thread *thread)
+{
+    if (!thread)
+        return -1;
+    uint64_t flags = pros_ticket_lock_acquire(&thread_registry_lock);
+    struct pros_thread **link = &thread_registry;
+    while (*link && *link != thread)
+        link = &(*link)->registry_next;
+    if (!*link || thread->owner_kind != PROS_THREAD_OWNER_PROCESS) {
+        pros_ticket_lock_release(&thread_registry_lock, flags);
+        return -1;
+    }
+    thread->state = PROS_THREAD_DEAD;
+    *link = thread->registry_next;
+    thread->registry_next = 0;
+    pros_ticket_lock_release(&thread_registry_lock, flags);
+    return 0;
+}
+#endif
+
 _Static_assert(sizeof(_Atomic uint32_t) == sizeof(uint32_t),
                "atomic thread state must preserve the scheduler ABI");
 
@@ -616,8 +673,7 @@ static int thread_initialize(struct pros_thread *thread,
     thread->context.rflags = 0x202;
     thread->next = 0;
     thread->prev = 0;
-    thread->registry_next = thread_registry;
-    thread_registry = thread;
+    thread_registry_publish_locked(thread);
 
     /* Publish the thread before making the process gate available to exit. */
     pros_ticket_lock_release(&thread_registry_lock, registry_flags);
