@@ -352,6 +352,7 @@ static int reap_claim_order_race(struct pros_process *parent,
     pthread_t lookup_thread, claim_thread;
     void *lookup_thread_result = 0, *claim_thread_result = 0;
     int lookup_created = 0, claim_created = 0;
+    int valid = 1;
     uint64_t registry_flags;
 
     memset(&race, 0, sizeof(race));
@@ -389,29 +390,32 @@ static int reap_claim_order_race(struct pros_process *parent,
     if (wait_until_u32(&race.lookup_done, 1u,
                        "retained lookup race worker") != 0 ||
         wait_until_u32(&race.claim_done, 1u,
-                       "reap claim race worker") != 0)
-        goto join_failed;
-
-    if (pthread_join(claim_thread, &claim_thread_result) != 0 ||
-        claim_thread_result != 0)
-        goto join_failed;
-    if (claim_first) {
-        if (atomic_load_explicit(&race.claim_result, memory_order_acquire) != 0 ||
-            race.lookup_result != 0 ||
-            __atomic_load_n(&child->reaping, __ATOMIC_ACQUIRE) == 0u)
-            goto join_failed;
+                       "reap claim race worker") != 0) {
+        valid = 0;
+    } else if (claim_first) {
+        valid = atomic_load_explicit(&race.claim_result,
+                                     memory_order_acquire) == 0 &&
+                race.lookup_result == 0 &&
+                __atomic_load_n(&child->reaping, __ATOMIC_ACQUIRE) != 0u;
     } else {
-        if (atomic_load_explicit(&race.claim_result, memory_order_acquire) == 0 ||
-            race.lookup_result != child ||
-            __atomic_load_n(&child->reaping, __ATOMIC_ACQUIRE) != 0u ||
-            __atomic_load_n(&child->object.refcount, __ATOMIC_ACQUIRE) != 3u)
-            goto join_failed;
+        valid = atomic_load_explicit(&race.claim_result,
+                                     memory_order_acquire) != 0 &&
+                race.lookup_result == child &&
+                __atomic_load_n(&child->reaping, __ATOMIC_ACQUIRE) == 0u &&
+                __atomic_load_n(&child->object.refcount,
+                                __ATOMIC_ACQUIRE) == 3u;
     }
+
+    /* Always release a retained lookup before joining its worker. */
     atomic_store_explicit(&race.release_lookup, 1u, memory_order_release);
-    if (pthread_join(lookup_thread, &lookup_thread_result) != 0 ||
-        lookup_thread_result != 0)
-        return -8;
-    return 0;
+    if ((claim_created &&
+         (pthread_join(claim_thread, &claim_thread_result) != 0 ||
+          claim_thread_result != 0)) ||
+        (lookup_created &&
+         (pthread_join(lookup_thread, &lookup_thread_result) != 0 ||
+          lookup_thread_result != 0)))
+        valid = 0;
+    return valid ? 0 : -4;
 
 create_failed:
     process_test_registry_unlock(registry_flags);
@@ -424,8 +428,6 @@ create_failed:
 
 barrier_failed:
     process_test_registry_unlock(registry_flags);
-    atomic_store_explicit(&race.release_lookup, 1u, memory_order_release);
-join_failed:
     atomic_store_explicit(&race.release_lookup, 1u, memory_order_release);
     if (claim_created)
         (void)pthread_join(claim_thread, &claim_thread_result);
