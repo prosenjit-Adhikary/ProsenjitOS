@@ -168,6 +168,11 @@ static volatile uint32_t boot_ap_nmi_rendezvous_active;
 static volatile uint32_t boot_ap_nmi_rendezvous_release;
 static volatile uint64_t boot_ap_nmi_rendezvous_arrived;
 static volatile uint64_t boot_ap_nmi_rendezvous_completed;
+/* Maskable fixed-IPI rendezvous is isolated to the AP-startup test image. */
+static volatile uint32_t boot_ap_ipi_rendezvous_active;
+static volatile uint32_t boot_ap_ipi_rendezvous_release;
+static volatile uint64_t boot_ap_ipi_rendezvous_arrived;
+static volatile uint64_t boot_ap_ipi_rendezvous_completed;
 #endif
 static volatile uint32_t *boot_lapic_mmio;
 static struct pros_apic_lapic_info boot_lapic_info;
@@ -1857,9 +1862,17 @@ void kernel_ap_entry(struct pros_ap_startup_mailbox *mailbox,
     __atomic_store_n(&boot_ap_startup_debug_stage, 9u, __ATOMIC_RELEASE);
 #endif
 
-    /* AP remains offline and parked; no scheduler or interrupt path is live. */
+    /*
+     * Production APs remain interrupt-disabled and unschedulable here.
+     * Only the dedicated QEMU test image enables maskable fixed IPIs, so it
+     * can prove this AP's private IDT/GS/LAPIC entry and EOI path.
+     */
     __asm__ volatile ("" : : : "memory");
+#if defined(PROS_AP_STARTUP_QEMU_TEST)
+    for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
+#else
     for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
+#endif
 
 failed:
     if (mailbox) {
@@ -2091,6 +2104,144 @@ static int ap_startup_qemu_nmi_rendezvous(uint32_t count)
     return PROS_AP_STARTUP_OK;
 }
 
+/*
+ * Test-only concurrent maskable fixed-IPI rendezvous. All APs must be
+ * interrupt-enabled in their private bootstrap loops and simultaneously enter
+ * the fixed IPI callback before the BSP releases any of them.
+ */
+static int ap_startup_qemu_ipi_rendezvous(uint32_t count)
+{
+    uint64_t expected_mask = 0u;
+    uint64_t before_entries[PROS_CPU_TOPOLOGY_MAX_CPUS] = {0};
+    uint64_t before_eois[PROS_CPU_TOPOLOGY_MAX_CPUS] = {0};
+    uint32_t bsp_index = boot_cpu_runtime.topology.bsp_index;
+    uint32_t spin_budget = 50000000u;
+    struct pros_cpu_local *bsp;
+
+    if (!boot_lapic_mmio || count < 2u ||
+        count > PROS_CPU_TOPOLOGY_MAX_CPUS || count > 64u ||
+        bsp_index >= count)
+        return PROS_AP_STARTUP_ESTATE;
+    bsp = &boot_cpu_local_registry.cpus[bsp_index];
+    if (bsp->is_bsp == 0u ||
+        __atomic_load_n(&bsp->online, __ATOMIC_ACQUIRE) == 0u)
+        return PROS_AP_STARTUP_ESTATE;
+
+    for (uint32_t i = 0u; i < count; ++i) {
+        struct pros_cpu_local *cpu = &boot_cpu_local_registry.cpus[i];
+        if (i == bsp_index)
+            continue;
+        if (cpu->logical_id != i || cpu->is_bsp != 0u ||
+            cpu->apic_id >= 0xFFu ||
+            __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u ||
+            pros_cpu_runtime_state(&boot_cpu_runtime, i) !=
+                PROS_CPU_STARTING ||
+            cpu->current_thread != 0u || cpu->current_process != 0u)
+            return PROS_AP_STARTUP_ESTATE;
+        before_entries[i] = __atomic_load_n(
+            &cpu->smp_ipi_entry_count, __ATOMIC_ACQUIRE);
+        before_eois[i] = __atomic_load_n(
+            &cpu->smp_ipi_eoi_count, __ATOMIC_ACQUIRE);
+        expected_mask |= 1ULL << i;
+    }
+    if (expected_mask == 0u)
+        return PROS_AP_STARTUP_ESTATE;
+
+    __atomic_store_n(&boot_ap_ipi_rendezvous_arrived, 0u,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&boot_ap_ipi_rendezvous_completed, 0u,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&boot_ap_ipi_rendezvous_release, 0u,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&boot_ap_ipi_rendezvous_active, 1u,
+                     __ATOMIC_RELEASE);
+
+    /* Dispatch all fixed IPIs before waiting. Earlier AP handlers remain
+     * inside the callback until the full arrival mask is visible. */
+    for (uint32_t i = 0u; i < count; ++i) {
+        struct pros_cpu_local *cpu = &boot_cpu_local_registry.cpus[i];
+        if (i == bsp_index)
+            continue;
+        int send_rc = pros_apic_lapic_send_smp_ipi(
+            boot_lapic_mmio, cpu->apic_id, 100000u);
+        if (send_rc != PROS_APIC_OK) {
+            __atomic_store_n(&boot_ap_ipi_rendezvous_release, 1u,
+                             __ATOMIC_RELEASE);
+            __atomic_store_n(&boot_ap_ipi_rendezvous_active, 0u,
+                             __ATOMIC_RELEASE);
+            return PROS_AP_STARTUP_ESTATE;
+        }
+    }
+
+    while (spin_budget-- != 0u &&
+           (__atomic_load_n(&boot_ap_ipi_rendezvous_arrived,
+                            __ATOMIC_ACQUIRE) & expected_mask) != expected_mask)
+        __asm__ volatile ("pause" ::: "memory");
+
+    if ((__atomic_load_n(&boot_ap_ipi_rendezvous_arrived,
+                         __ATOMIC_ACQUIRE) & expected_mask) != expected_mask) {
+        __atomic_store_n(&boot_ap_ipi_rendezvous_release, 1u,
+                         __ATOMIC_RELEASE);
+        __atomic_store_n(&boot_ap_ipi_rendezvous_active, 0u,
+                         __ATOMIC_RELEASE);
+        return PROS_AP_STARTUP_EFORMAT;
+    }
+
+    /* Every AP is simultaneously inside the real maskable vector handler. */
+    __atomic_store_n(&boot_ap_ipi_rendezvous_release, 1u, __ATOMIC_RELEASE);
+    spin_budget = 50000000u;
+    while (spin_budget-- != 0u &&
+           (__atomic_load_n(&boot_ap_ipi_rendezvous_completed,
+                            __ATOMIC_ACQUIRE) & expected_mask) != expected_mask)
+        __asm__ volatile ("pause" ::: "memory");
+
+    if ((__atomic_load_n(&boot_ap_ipi_rendezvous_completed,
+                         __ATOMIC_ACQUIRE) & expected_mask) != expected_mask) {
+        __atomic_store_n(&boot_ap_ipi_rendezvous_active, 0u, __ATOMIC_RELEASE);
+        return PROS_AP_STARTUP_EFORMAT;
+    }
+
+    spin_budget = 50000000u;
+    for (;;) {
+        uint32_t pending = 0u;
+        for (uint32_t i = 0u; i < count; ++i) {
+            struct pros_cpu_local *cpu = &boot_cpu_local_registry.cpus[i];
+            if (i == bsp_index)
+                continue;
+            if (__atomic_load_n(&cpu->smp_ipi_eoi_count,
+                                __ATOMIC_ACQUIRE) != before_eois[i] + 1u)
+                ++pending;
+        }
+        if (pending == 0u)
+            break;
+        if (spin_budget-- == 0u) {
+            __atomic_store_n(&boot_ap_ipi_rendezvous_active, 0u,
+                             __ATOMIC_RELEASE);
+            return PROS_AP_STARTUP_EFORMAT;
+        }
+        __asm__ volatile ("pause" ::: "memory");
+    }
+    __atomic_store_n(&boot_ap_ipi_rendezvous_active, 0u, __ATOMIC_RELEASE);
+
+    for (uint32_t i = 0u; i < count; ++i) {
+        struct pros_cpu_local *cpu = &boot_cpu_local_registry.cpus[i];
+        if (i == bsp_index)
+            continue;
+        if (__atomic_load_n(&cpu->smp_ipi_entry_count, __ATOMIC_ACQUIRE) !=
+                before_entries[i] + 1u ||
+            __atomic_load_n(&cpu->smp_ipi_eoi_count, __ATOMIC_ACQUIRE) !=
+                before_eois[i] + 1u ||
+            __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u ||
+            pros_cpu_runtime_state(&boot_cpu_runtime, i) !=
+                PROS_CPU_STARTING ||
+            cpu->current_thread != 0u || cpu->current_process != 0u)
+            return PROS_AP_STARTUP_EFORMAT;
+    }
+
+    serial_write("ProsenjitOS: AP-QEMU concurrent fixed SMP IPI rendezvous passed; all AP handlers overlapped; exactly-once EOI per AP; APs remain offline\n");
+    return PROS_AP_STARTUP_OK;
+}
+
 static int ap_startup_qemu_selftest(void)
 {
     serial_write("ProsenjitOS: AP-QEMU self-test entered\n");
@@ -2219,7 +2370,15 @@ static int ap_startup_qemu_selftest(void)
         serial_write("\n");
     }
 
-    serial_write("ProsenjitOS: AP hardware INIT/SIPI, C-entry READY and concurrent directed NMI/IST QEMU test passed; APs started=");
+    rc = ap_startup_qemu_ipi_rendezvous(count);
+    if (rc != PROS_AP_STARTUP_OK) {
+        serial_write("ProsenjitOS: ERROR AP-QEMU concurrent fixed SMP IPI rendezvous failed rc=");
+        serial_hex64((uint64_t)(int64_t)rc);
+        serial_write("\n");
+        return rc;
+    }
+
+    serial_write("ProsenjitOS: AP hardware INIT/SIPI, C-entry READY, concurrent NMI/IST and fixed SMP IPI QEMU test passed; APs started=");
     serial_hex64(started);
     serial_write("; all CPUs remain offline except BSP\n");
     return PROS_AP_STARTUP_OK;
@@ -2429,12 +2588,54 @@ uint64_t kernel_recovered_page_fault_count(void) { return health_recovered_page_
 uint64_t kernel_last_exception_vector(void) { return health_last_exception_vector; }
 uint64_t kernel_last_exception_rip(void) { return health_last_exception_rip; }
 
+/*
+ * Fixed system IPI callback. It runs on the receiving CPU with IF=0, takes no
+ * locks, allocates nothing, and leaves local EOI ownership to the dispatcher.
+ */
+static struct pros_cpu_local *apic_smp_ipi_dispatch(void)
+{
+    struct pros_cpu_local *cpu = pros_segment_state_current_cpu();
+    if (!cpu)
+        return 0;
+    __atomic_fetch_add(&cpu->smp_ipi_entry_count, 1u, __ATOMIC_RELAXED);
+#if defined(PROS_AP_STARTUP_QEMU_TEST)
+    if (cpu->is_bsp == 0u && cpu->logical_id < 64u &&
+        __atomic_load_n(&boot_ap_ipi_rendezvous_active,
+                        __ATOMIC_ACQUIRE) != 0u) {
+        uint64_t bit = 1ULL << cpu->logical_id;
+        __atomic_fetch_or(&boot_ap_ipi_rendezvous_arrived, bit,
+                          __ATOMIC_RELEASE);
+        while (__atomic_load_n(&boot_ap_ipi_rendezvous_release,
+                               __ATOMIC_ACQUIRE) == 0u)
+            __asm__ volatile ("pause" ::: "memory");
+        __atomic_fetch_or(&boot_ap_ipi_rendezvous_completed, bit,
+                          __ATOMIC_RELEASE);
+    }
+#endif
+    return cpu;
+}
+
 void apic_interrupt_dispatch(uint64_t *frame)
 {
     uint8_t vector;
     if (!frame)
         return;
     vector = (uint8_t)frame[0];
+
+    /*
+     * One fixed system vector is reserved for cross-CPU notifications. Its
+     * callback is local to the receiving CPU; acknowledge exactly once before
+     * returning to the interrupted AP bootstrap loop.
+     */
+    if (vector == PROS_APIC_VECTOR_SMP_IPI) {
+        struct pros_cpu_local *cpu = apic_smp_ipi_dispatch();
+        if (boot_lapic_mmio)
+            pros_apic_lapic_eoi(boot_lapic_mmio);
+        if (cpu)
+            __atomic_fetch_add(&cpu->smp_ipi_eoi_count, 1u,
+                               __ATOMIC_RELEASE);
+        return;
+    }
 
     /* The architectural spurious vector is not in service and must not EOI. */
     if (vector == PROS_APIC_VECTOR_SPURIOUS) {
