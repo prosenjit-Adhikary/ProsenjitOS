@@ -10,7 +10,8 @@
  * Long-lived user-space DML control-plane service. The catalog is copied at
  * initialization so package registration cannot mutate the active service.
  * The owning desktop event loop must call tick() periodically and route
- * suspend()/resume() from the platform power manager.
+ * suspend()/resume() from the platform power manager. The backend context
+ * must remain alive until the service has no active sessions.
  */
 struct pros_dml_service {
     uint32_t magic;
