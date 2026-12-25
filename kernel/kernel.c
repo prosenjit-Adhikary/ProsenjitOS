@@ -3636,9 +3636,7 @@ static void apic_test_rtc_gsi_delivery(void)
     uint8_t old_register_a;
     uint8_t old_register_b;
     uint8_t vector = 0u;
-    uint8_t allocated = 0u;
     uint8_t route_active = 0u;
-    uint8_t route_was_prepared = 0u;
     uint8_t rtc_configured = 0u;
     uint8_t route_quiescent = 0u;
     uint64_t eoi_count_before;
@@ -3674,7 +3672,6 @@ static void apic_test_rtc_gsi_delivery(void)
     serial_write("ProsenjitOS: APIC RTC checkpoint 3; CMOS periodic source disabled\n");
     rc = kernel_apic_vector_allocate(owner, &vector);
     if (rc == PROS_APIC_OK) {
-        allocated = 1u;
         rc = kernel_apic_vector_register_handler(vector, owner,
                                                    apic_rtc_periodic_test_handler);
     }
@@ -3683,7 +3680,6 @@ static void apic_test_rtc_gsi_delivery(void)
     serial_write("ProsenjitOS: APIC RTC checkpoint 4; vector and masked route prepared\n");
     if (rc == PROS_APIC_OK) {
         route_active = 1u;
-        route_was_prepared = 1u;
         rc = kernel_apic_unmask_vector(vector, owner);
     }
     if (rc == PROS_APIC_OK) {
@@ -3716,7 +3712,6 @@ static void apic_test_rtc_gsi_delivery(void)
             serial_hex64((uint64_t)(int64_t)mask_rc);
             serial_write("\n");
             route_active = 0u; /* Ownership deliberately remains allocated. */
-            allocated = 0u;
             rc = mask_rc;
         } else {
             route_active = 0u;
@@ -3725,7 +3720,6 @@ static void apic_test_rtc_gsi_delivery(void)
                 /* A pending vector must keep its handler/owner alive. */
                 apic_fallback_to_legacy_pic_pit(
                     "APIC RTC vector did not drain after masking; local APIC delivery disabled");
-                allocated = 0u;
                 rc = PROS_APIC_EBUSY;
                 serial_write("ProsenjitOS: APIC RTC vector retained after failed drain\n");
             }
