@@ -37,6 +37,21 @@ static void thread_wait_registration_reset(struct pros_thread *thread)
     thread->wait_registration.result = 0u;
 }
 
+static int thread_usercopy_pin_empty(
+    const struct pros_usercopy_pin *pin)
+{
+    return pin && pin->virtual_address == 0u && pin->size == 0u &&
+           pin->active == 0u && pin->reserved == 0u;
+}
+
+static int thread_ipc_receive_empty(const struct pros_thread *thread)
+{
+    return thread && !thread->ipc_receive_channel &&
+           thread->ipc_receive_token == 0u &&
+           thread_usercopy_pin_empty(&thread->ipc_receive_buffer_pin) &&
+           thread_usercopy_pin_empty(&thread->ipc_receive_length_pin);
+}
+
 static int thread_wait_registration_empty(
     const struct pros_wait_registration *registration)
 {
@@ -503,6 +518,10 @@ int thread_manager_selftest_reset(void) {
         it->blocked_syscall = 0;
         it->blocked_syscall_result = 0u;
         it->blocked_syscall_resume = 0u;
+        it->ipc_receive_channel = 0;
+        it->ipc_receive_token = 0u;
+        it->ipc_receive_buffer_pin = (struct pros_usercopy_pin){0};
+        it->ipc_receive_length_pin = (struct pros_usercopy_pin){0};
         it->process = 0;
         it->state = PROS_THREAD_DEAD;
         it = next;
@@ -564,6 +583,10 @@ static int thread_initialize(struct pros_thread *thread,
     thread->blocked_syscall_result = 0u;
     thread->blocked_syscall_resume = 0u;
     thread->wait_deadline_tick = 0u;
+    thread->ipc_receive_channel = 0;
+    thread->ipc_receive_token = 0u;
+    thread->ipc_receive_buffer_pin = (struct pros_usercopy_pin){0};
+    thread->ipc_receive_length_pin = (struct pros_usercopy_pin){0};
     thread_wait_registration_reset(thread);
     thread->context.r15 = 0;
     thread->context.r14 = 0;
@@ -705,6 +728,7 @@ int thread_process_reapable(const struct pros_process *process) {
             thread->wait_kind != PROS_THREAD_WAIT_NONE ||
             thread->blocked_syscall || thread->blocked_syscall_result ||
             thread->blocked_syscall_resume || thread->wait_deadline_tick ||
+            !thread_ipc_receive_empty(thread) ||
             thread_is_queued(thread)) return 0;
 
         if (thread->kernel_stack_base) {
@@ -741,6 +765,7 @@ int thread_process_termination_preflight(struct pros_process *process) {
                 !thread_wait_registration_empty(&thread->wait_registration) ||
                 thread->blocked_syscall || thread->blocked_syscall_result ||
                 thread->blocked_syscall_resume || thread->wait_deadline_tick ||
+                !thread_ipc_receive_empty(thread) ||
                 thread->termination_safe_rip != 0u) {
                 thread_irq_restore(irq_flags);
                 return -1;
@@ -753,6 +778,17 @@ int thread_process_termination_preflight(struct pros_process *process) {
          * otherwise a corrupted tag could make a live CPL0 continuation look
          * like a safe USER/NONE continuation and discard kernel resources.
          */
+        if (thread->ipc_receive_channel) {
+            if (thread->ipc_receive_token == 0u ||
+                ipc_channel_receive_reservation_valid_for_thread(thread) !=
+                    PROSENJIT_IPC_OK) {
+                thread_irq_restore(irq_flags);
+                return -1;
+            }
+        } else if (!thread_ipc_receive_empty(thread)) {
+            thread_irq_restore(irq_flags);
+            return -1;
+        }
         if (!thread->interrupt_frame) {
             if (thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE ||
                 thread->termination_safe_rip != 0u) {
@@ -860,6 +896,21 @@ int thread_terminate_process(struct pros_process *process) {
         return -1;
     }
 
+    /*
+     * A CPL3 receive transaction owns a channel reference and page-mapping
+     * pins in its thread record. Cancel every such transaction before the
+     * process can reach address-space teardown. Preflight above validated all
+     * owner/token pairs, so this UP-atomic pass is expected to be infallible.
+     */
+    for (struct pros_thread *thread = thread_registry; thread;
+         thread = thread->registry_next) {
+        if (thread->process == process && thread->ipc_receive_channel &&
+            ipc_channel_receive_cancel_for_thread(thread) != PROSENJIT_IPC_OK) {
+            thread_irq_restore(irq_flags);
+            return -1;
+        }
+    }
+
     int terminated_current = 0;
 
     /* Unlink process-owned threads before clearing their queue links. */
@@ -907,6 +958,10 @@ int thread_terminate_process(struct pros_process *process) {
         thread->blocked_syscall_result = 0u;
         thread->blocked_syscall_resume = 0u;
         thread->wait_deadline_tick = 0u;
+        thread->ipc_receive_channel = 0;
+        thread->ipc_receive_token = 0u;
+        thread->ipc_receive_buffer_pin = (struct pros_usercopy_pin){0};
+        thread->ipc_receive_length_pin = (struct pros_usercopy_pin){0};
         thread->interrupt_frame = 0;
         thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
         thread->termination_safe_rip = 0u;
