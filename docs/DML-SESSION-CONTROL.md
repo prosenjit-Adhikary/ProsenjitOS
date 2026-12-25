@@ -1,113 +1,140 @@
-# DML Session Control ABI v1
+# DML Session Control ABI v2
 
 ## Purpose
 
-The native DML backend must not use force termination as its normal desktop
-logout path. Each launched process receives a private, capability-scoped
-control channel pair. The session manager sends STOP on one endpoint and
-receives ACK on the other; the child performs application shutdown before
-acknowledging and exiting.
+Each native DML child receives a private, capability-scoped pair of IPC
+endpoints. The parent can request cooperative SUSPEND or RESUME while keeping
+the process and its handle ownership alive, and uses STOP/ACK for graceful
+shutdown. These are application/event-loop lifecycle requests: they do not
+stop kernel threads, perform ACPI sleep, or replace platform power management.
 
-## Spawn contract
+## Manifest and spawn contract
 
-A native desktop manifest must explicitly include
-PROS_DML_FEATURE_SESSION_CONTROL_V1 in required_features. The native backend
-rejects a manifest that does not opt in before issuing any syscall. This
-prevents legacy or non-cooperative entrypoints from being launched under a
-false graceful-shutdown guarantee.
+A native desktop manifest must include
+`PROS_DML_FEATURE_SESSION_CONTROL_V2` in `required_features`. The native
+backend rejects V1-only or feature-less manifests before issuing a kernel
+spawn syscall. This prevents a legacy entrypoint from being launched under a
+false v2 suspend/resume guarantee.
 
-PROSENJIT_PROCESS_SPAWN_ABI_VERSION_V2 appends two parent-owned IPC handles
+`PROSENJIT_PROCESS_SPAWN_ABI_VERSION_V2` appends two parent-owned IPC handles
 to the v1 path-spawn request:
 
-- **control_to_child_handle**: parent sends STOP; child receives.
-- **control_from_child_handle**: child sends ACK; parent receives.
+- `control_to_child_handle`: parent sends commands; child receives.
+- `control_from_child_handle`: child sends ACKs; parent receives.
 
 The kernel validates both handles as distinct IPC objects, checks READ/WRITE
-authority and transfer authority, copies only READ rights for the child's
-receive endpoint and only WRITE rights for its send endpoint, and publishes
-the child's initial user frame only after both transfers succeed. The child
-entry receives its local receive handle in RDI and its local send handle in
-RSI. A partial transfer is rolled back with the child handle table.
+and transfer authority, gives the child only the required endpoint rights,
+and publishes the initial CPL3 frame only after both transfers succeed. The
+child entry receives its local receive handle in RDI and its local send handle
+in RSI. A partial transfer is rolled back with the child handle table.
 
-IPC_CREATE (syscall 20) creates the two independent queues. RAX returns the
-parent send endpoint and RDX returns the parent receive endpoint. The queues
-are deliberately separate: the sender cannot consume its own STOP message
-while polling for the child's ACK.
+IPC_CREATE (syscall 20) creates two independent queues. RAX returns the parent
+send endpoint and RDX the parent receive endpoint. The separate queues ensure
+the parent cannot consume its own command while polling for the child's ACK.
 
 ## Message format
 
-The message is exactly 16 bytes, little-endian:
+Every message is exactly 16 bytes, little-endian:
 
-| Field | Size | STOP | ACK |
-|---|---:|---:|---:|
-| magic | 32 bits | **0x444D4C43** | **0x444D4C43** |
-| version | 16 bits | **1** | **1** |
-| command | 16 bits | **1** | **2** |
-| nonce | 64 bits | session runtime handle | exact echo |
+| Field | Size | Contract |
+|---|---:|---|
+| magic | 32 bits | `0x444D4C43` |
+| version | 16 bits | `2` |
+| command | 16 bits | STOP=1, ACK=2, SUSPEND=3, RESUME=4 |
+| nonce | 64 bits | Monotonically increasing per child; ACK echoes the exact request nonce |
 
-A child must reject malformed messages and must echo the nonce unchanged.
-The capability handles provide authorization; the nonce binds the ACK to the
-specific DML runtime instance and prevents an unrelated/stale ACK from
-satisfying the stop operation.
+The first parent command uses the runtime handle as its nonce. Each
+acknowledged command advances the sequence; the next command uses the next
+nonce. A timed-out or failed command retains its command and nonce for retry.
+The parent never issues a different lifecycle command while a previous
+command is pending. The child rejects malformed, replayed, or out-of-order
+messages and acknowledges the exact nonce only after its callback succeeds.
+
+The endpoint capabilities authorize the peer relationship. The nonce binds
+each ACK to one command and prevents an old or unrelated ACK from satisfying
+a later transition.
+
+## Child integration
+
+Include `user/desktop/dml_session_control.h`. Save RDI and RSI at process
+entry as the receive and send handles, zero-initialize
+`struct pros_dml_session_control_state`, and call
+`pros_dml_session_control_poll_ex()` from the application's event loop with
+shutdown, suspend, and resume callbacks.
+
+Return values are:
+
+- `0`: no command available.
+- `1`: STOP was acknowledged; finish the normal exit path.
+- `2`: SUSPEND or RESUME was acknowledged; keep running the event loop.
+- Negative: malformed protocol, callback failure, or syscall failure.
+
+The helper retains pending state across event-loop polls. If a lifecycle
+callback succeeds but ACK transmission fails, it retries ACK without
+repeating the callback. If a callback fails, its transition remains retryable;
+callbacks must make partial work safe to retry. The legacy STOP-only wrappers
+remain available, but a native v2 manifest opts into the full protocol.
+
+## Parent, runtime, and group behavior
+
+The native backend sends SUSPEND/RESUME on the parent send endpoint and polls
+the receive endpoint for a matching ACK. An ACK timeout returns a retryable
+status while retaining the exact request nonce. STOP first resolves any
+pending power-control command, then sends STOP with the next nonce, waits for
+ACK and child exit, and closes both parent endpoints. Unacknowledged children,
+invalid ACKs, transport errors, and failed handle closes retain the backend
+owner slot for retry.
+
+The DML runtime suspends active dependency processes in reverse dependency
+order (consumers before dependencies) and resumes in forward order
+(dependencies before consumers). Failed transitions remain in SUSPENDING or
+RESUMING with process handles retained. A session group with both cooperative
+callbacks keeps live process/session handles while suspended. A backend that
+does not provide both callbacks follows the earlier stop-all suspend fallback;
+partial callback pairs are rejected at initialization.
+
+This is cooperative application/session control only. No platform ACPI/UEFI
+power-state transition or hardware suspend/resume callback is connected by
+this ABI.
 
 ## Shutdown sequence
 
-1. DML calls IPC_SEND on the parent send endpoint with STOP.
-2. DML polls IPC_TRY_RECEIVE on the parent receive endpoint.
-3. If no ACK is queued, DML calls SCHED_YIELD so the child can run.
-4. The child event loop calls pros_dml_session_control_poll(); on STOP it
-   invokes the application shutdown callback and sends ACK.
-5. The child exits after ACK. DML polls PROCESS_WAIT with cooperative yield
-   until the process is reaped.
-6. DML closes both parent endpoints. A failed close or timeout retains the
-   backend owner slot so stop can be retried.
+1. Parent sends STOP with the next per-child nonce.
+2. Parent polls IPC_TRY_RECEIVE; on EAGAIN it yields so the child can run.
+3. Child event loop invokes the application shutdown callback, then sends ACK.
+4. Child exits after ACK. Parent waits for process exit and reaps it.
+5. Parent closes both endpoint handles. Failed cleanup remains owned and
+   retryable.
 
 The native backend defaults to graceful-only operation. Force termination is
-available only when explicitly enabled in backend initialization, and is used
-only after graceful STOP/ACK timeout. Invalid ACKs, transport errors, or
-unreaped children never release the runtime slot.
+available only when explicitly enabled during backend initialization, and
+only after graceful STOP/ACK timeout. It is not used for SUSPEND or RESUME.
 
-## Application integration
+## Lifecycle events
 
-Include user/desktop/dml_session_control.h. Save RDI and RSI at process
-entry as the receive and send handles, zero-initialize
-struct pros_dml_session_control_state, and call
-pros_dml_session_control_poll() from the application's event loop. Return
-value 0 means no STOP is pending; 1 means shutdown callback and ACK completed;
-negative values mean protocol, callback, or syscall failure. After return 1,
-the application should finish its normal exit path.
+The runtime exposes a bounded, per-runtime lifecycle event queue. Each event
+carries the runtime instance cookie, monotonically increasing event sequence,
+session generation, desktop ID, event type, and status. The queue has 16
+fixed slots and does not overwrite unread events. Start/stop operations reserve
+their potential events before changing manager state or calling a backend.
+Consumers drain events with `pros_dml_runtime_event_next()`; an empty queue
+returns ENOENT. Runtime reinitialization receives a new instance cookie so
+events from an earlier storage lifetime cannot be mistaken for current ones.
 
-The helper retains state across retries: if the shutdown callback succeeds but
-ACK transmission fails, it retries ACK without running shutdown twice. A
-callback that reports failure must be safe to retry if it partially cleaned up.
+## Validation scope and production limits
 
-## Validation scope
+Host tests cover endpoint separation, v2 spawn request contents, legacy
+manifest rejection, STOP/SUSPEND/RESUME command validation, nonce sequencing,
+delayed ACK and retry, callback retry, graceful reap, timeout retention, and
+explicitly opted-in force fallback. The CPL3 QEMU smoke path validates v2
+capability transfer and STOP/ACK, child exit, parent reap, and endpoint cleanup.
+The host tests validate parent-side SUSPEND/RESUME with a mock transport; they
+do not yet prove SUSPEND/RESUME across a real CPL3 child on QEMU.
 
-Host tests cover endpoint separation, v2 spawn request contents, STOP/ACK
-nonce matching, delayed ACK, callback retry, ACK-send retry, graceful reap,
-timeout retention, and explicitly opted-in force fallback. Kernel QEMU coverage
-must additionally prove v2 capability transfer, CPL3 STOP/ACK, child exit,
-parent reap, and final endpoint close on the exact tested head.
-
-This ABI is a foundation for the DML session manager. Every production desktop
-entrypoint must integrate the polling helper (or an equivalent event-loop
-adapter) before graceful logout can be claimed complete for that desktop.
-
-
-## Session lifecycle events
-
-The DML runtime also exposes a bounded, per-runtime lifecycle event queue.
-Each event carries the runtime instance cookie, monotonic event sequence,
-session generation, desktop ID, event type, and status. The event types are
-SESSION_STARTING, SESSION_STARTED, SESSION_START_FAILED, SESSION_STOPPING,
-SESSION_STOPPED, and SESSION_STOP_FAILED.
-
-The queue has 16 fixed slots and never overwrites an unread event. A start or
-stop reserves the two events it may emit before changing manager state or
-calling a backend. If there is insufficient queue capacity, the operation
-returns ENOSPC without starting or stopping a process. Consumers drain events
-with pros_dml_runtime_event_next(); an empty queue returns ENOENT. A runtime
-reinitialization gets a new monotonic instance cookie, so events from an old
-runtime storage lifetime cannot be confused with events from its replacement.
-Host regression coverage reuses the same storage address and verifies that the
-new cookie differs.
+Every production desktop entrypoint must call the polling helper (or an
+equivalent adapter) before graceful logout can be claimed for that desktop.
+The runtime service loop is callable userspace library code and is not yet a
+boot-launched supervisor daemon. This ABI does not provide the missing
+authenticated production package trust root, kernel-enforced session
+namespace, AP scheduler, remote TLB shootdown, or platform power-management
+integration.
