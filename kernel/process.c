@@ -919,41 +919,30 @@ int process_selftest(void)
         return -34;
 
     /*
-     * Deterministic attach-vs-unregister admission interleaving:
-     * 1) attachment reserves the registered process first; final unregister
-     *    must reject the extra reference until the reservation is released;
-     * 2) final unregister wins first; a later attachment must reject the
-     *    object even though the caller still has its old storage address.
+     * In-place admission checks. The barrier-controlled concurrent test in
+     * tests/process_attach_race_test.c exercises this same lock API against
+     * process state transition and final unregister on host threads.
      */
+    uint64_t attach_flags = 0u;
     if (process_create(&parent, &attach_child, 1003u,
                        PROS_SECURITY_LIMITED) != 0 ||
-        process_thread_attach_retain(&attach_child) != 0)
+        process_thread_attach_lock(&attach_child, &attach_flags) != 0)
         return -42;
+    process_thread_attach_unlock(attach_flags);
     if (process_set_state(&attach_child, PROS_PROCESS_DEAD) != 0 ||
-        process_release_resources(&attach_child) != 0) {
-        process_thread_attach_release(&attach_child);
+        process_release_resources(&attach_child) != 0 ||
+        process_unregister(&attach_child) != 0 ||
+        process_thread_attach_lock(&attach_child, &attach_flags) == 0)
         return -43;
-    }
-    if (process_unregister(&attach_child) == 0 ||
-        attach_child.object.refcount != 2u) {
-        process_thread_attach_release(&attach_child);
-        return -44;
-    }
-    process_thread_attach_release(&attach_child);
-    if (process_unregister(&attach_child) != 0 ||
-        process_thread_attach_retain(&attach_child) == 0)
-        return -45;
 
     if (process_create(&parent, &unregistered_attach_child, 1004u,
                        PROS_SECURITY_LIMITED) != 0 ||
         process_set_state(&unregistered_attach_child, PROS_PROCESS_DEAD) != 0 ||
         process_release_resources(&unregistered_attach_child) != 0 ||
-        process_unregister(&unregistered_attach_child) != 0)
+        process_unregister(&unregistered_attach_child) != 0 ||
+        process_thread_attach_lock(&unregistered_attach_child,
+                                   &attach_flags) == 0)
         return -46;
-    if (process_thread_attach_retain(&unregistered_attach_child) == 0) {
-        process_thread_attach_release(&unregistered_attach_child);
-        return -47;
-    }
 
     parent.quarantined = 1u;
     parent.quarantine_previous_state = (uint8_t)PROS_PROCESS_READY + 1u;
