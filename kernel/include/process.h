@@ -114,4 +114,9 @@ struct pros_process *process_current_retain(void);
 
 int process_selftest(void);
 
+#if defined(PROS_PROCESS_TEST_HOOKS)
+/* Host fixture only: number of outstanding process-registry tickets. */
+uint32_t process_test_registry_lock_waiters(void);
+#endif
+
 #endif
