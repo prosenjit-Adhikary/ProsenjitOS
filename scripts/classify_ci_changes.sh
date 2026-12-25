@@ -164,6 +164,10 @@ while IFS= read -r path || [[ -n "$path" ]]; do
     kernel/kernel.c)
       native_build=true
       native_boot=true
+      # kernel_main() owns the boot-time storage discovery and filesystem
+      # self-test call path; keep the ProsenjitFS block-init disassembly
+      # diagnostic enabled whenever this shared entry point changes.
+      fs_diag=true
       ;;
   esac
 
