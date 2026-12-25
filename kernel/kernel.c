@@ -50,6 +50,7 @@
 #include "segment_state.h"
 #include "kernel_cpu.h"
 #include "apic.h"
+#include "tlb_shootdown.h"
 #include "ap_trampoline_page.h"
 #include "ap_startup.h"
 #include "../include/abi/syscall.h"
@@ -2598,6 +2599,139 @@ uint64_t kernel_last_exception_vector(void) { return health_last_exception_vecto
 uint64_t kernel_last_exception_rip(void) { return health_last_exception_rip; }
 
 /*
+ * Service one receiver-owned TLB invalidation request. The sender publishes
+ * the address before request_generation with release ordering; this callback
+ * invalidates locally before publishing the matching acknowledgement. It
+ * takes no lock and does not touch address-space metadata.
+ */
+static void apic_smp_ipi_service_tlb(struct pros_cpu_local *cpu)
+{
+    uint64_t generation;
+    uint64_t acknowledged;
+    uint64_t virtual_address;
+
+    if (!cpu ||
+        __atomic_load_n(&cpu->tlb_ipi_busy, __ATOMIC_ACQUIRE) == 0u)
+        return;
+    generation = __atomic_load_n(&cpu->tlb_ipi_request_generation,
+                                 __ATOMIC_ACQUIRE);
+    acknowledged = __atomic_load_n(&cpu->tlb_ipi_ack_generation,
+                                   __ATOMIC_ACQUIRE);
+    if (generation == 0u || generation == acknowledged)
+        return;
+
+    virtual_address = __atomic_load_n(&cpu->tlb_ipi_virtual_address,
+                                      __ATOMIC_RELAXED);
+    if (virtual_address == 0u || (virtual_address & 0xFFFu) != 0u)
+        return;
+
+    __asm__ volatile ("invlpg (%0)" : : "r"(virtual_address) : "memory");
+    __atomic_fetch_add(&cpu->tlb_ipi_invalidation_count, 1u,
+                       __ATOMIC_RELAXED);
+    __atomic_store_n(&cpu->tlb_ipi_ack_generation, generation,
+                     __ATOMIC_RELEASE);
+}
+
+/*
+ * Invalidate one virtual page on every CPU in target_mask. A timeout leaves
+ * that CPU's mailbox busy, preventing a later sender from overwriting an
+ * unacknowledged request. The caller holds the owning address-space lock so
+ * residency cannot be added while the snapshot is being invalidated.
+ */
+static int kernel_tlb_shootdown_mask_internal(uint64_t target_mask,
+                                               uint64_t virtual_address,
+                                               int allow_starting_test_cpus)
+{
+    struct pros_cpu_local *current = pros_segment_state_current_cpu();
+    uint64_t valid_mask;
+    uint32_t count;
+
+    if (!boot_lapic_mmio || !current ||
+        current->logical_id >= 64u || virtual_address == 0u ||
+        (virtual_address & 0xFFFu) != 0u)
+        return PROS_TLB_SHOOTDOWN_EINVAL;
+
+    count = boot_cpu_local_registry.count;
+    if (count == 0u || count > PROS_CPU_TOPOLOGY_MAX_CPUS || count > 64u)
+        return PROS_TLB_SHOOTDOWN_EINVAL;
+    valid_mask = count == 64u ? UINT64_MAX : ((1ULL << count) - 1u);
+    if ((target_mask & ~valid_mask) != 0u)
+        return PROS_TLB_SHOOTDOWN_EINVAL;
+
+    /* The caller is responsible for invalidating its own local translation. */
+    target_mask &= ~(1ULL << current->logical_id);
+    for (uint32_t i = 0u; i < count; ++i) {
+        struct pros_cpu_local *target;
+        uint32_t expected_busy = 0u;
+        uint64_t generation;
+        uint32_t spin_budget = 50000000u;
+        int send_rc;
+
+        if ((target_mask & (1ULL << i)) == 0u)
+            continue;
+        target = &boot_cpu_local_registry.cpus[i];
+        if (target->logical_id != i || target->is_bsp != 0u ||
+            target->apic_id >= 0xFFu ||
+            __atomic_load_n(&target->ipi_ready, __ATOMIC_ACQUIRE) == 0u)
+            return PROS_TLB_SHOOTDOWN_EBUSY;
+
+        if (__atomic_load_n(&target->online, __ATOMIC_ACQUIRE) == 0u) {
+            if (!allow_starting_test_cpus ||
+                pros_cpu_runtime_state(&boot_cpu_runtime, i) !=
+                    PROS_CPU_STARTING ||
+                target->current_thread != 0u ||
+                target->current_process != 0u)
+                return PROS_TLB_SHOOTDOWN_EBUSY;
+        }
+
+        if (!__atomic_compare_exchange_n(&target->tlb_ipi_busy,
+                                         &expected_busy, 1u, 0,
+                                         __ATOMIC_ACQ_REL,
+                                         __ATOMIC_ACQUIRE))
+            return PROS_TLB_SHOOTDOWN_EBUSY;
+
+        generation = __atomic_load_n(&target->tlb_ipi_request_generation,
+                                     __ATOMIC_RELAXED) + 1u;
+        if (generation == 0u)
+            generation = 1u;
+        __atomic_store_n(&target->tlb_ipi_virtual_address, virtual_address,
+                         __ATOMIC_RELAXED);
+        __atomic_store_n(&target->tlb_ipi_request_generation, generation,
+                         __ATOMIC_RELEASE);
+
+        send_rc = pros_apic_lapic_send_smp_ipi(
+            boot_lapic_mmio, target->apic_id, 100000u);
+        if (send_rc != PROS_APIC_OK)
+            return PROS_TLB_SHOOTDOWN_ESEND;
+
+        while (spin_budget-- != 0u &&
+               __atomic_load_n(&target->tlb_ipi_ack_generation,
+                               __ATOMIC_ACQUIRE) != generation)
+            __asm__ volatile ("pause" ::: "memory");
+        if (__atomic_load_n(&target->tlb_ipi_ack_generation,
+                            __ATOMIC_ACQUIRE) != generation)
+            return PROS_TLB_SHOOTDOWN_ETIMEOUT;
+
+        __atomic_store_n(&target->tlb_ipi_busy, 0u, __ATOMIC_RELEASE);
+    }
+    return PROS_TLB_SHOOTDOWN_OK;
+}
+
+int kernel_tlb_shootdown_mask(uint64_t target_mask,
+                              uint64_t virtual_address)
+{
+    return kernel_tlb_shootdown_mask_internal(target_mask, virtual_address, 0);
+}
+
+#if defined(PROS_AP_STARTUP_QEMU_TEST)
+static int kernel_tlb_shootdown_test_mask(uint64_t target_mask,
+                                          uint64_t virtual_address)
+{
+    return kernel_tlb_shootdown_mask_internal(target_mask, virtual_address, 1);
+}
+#endif
+
+/*
  * Fixed system IPI callback. It runs on the receiving CPU with IF=0, takes no
  * locks, allocates nothing, and leaves local EOI ownership to the dispatcher.
  */
@@ -2607,6 +2741,7 @@ static struct pros_cpu_local *apic_smp_ipi_dispatch(void)
     if (!cpu)
         return 0;
     __atomic_fetch_add(&cpu->smp_ipi_entry_count, 1u, __ATOMIC_RELAXED);
+    apic_smp_ipi_service_tlb(cpu);
 #if defined(PROS_AP_STARTUP_QEMU_TEST)
     if (cpu->is_bsp == 0u && cpu->logical_id < 64u &&
         __atomic_load_n(&boot_ap_ipi_rendezvous_active,
