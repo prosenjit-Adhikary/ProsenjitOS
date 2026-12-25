@@ -117,6 +117,14 @@ void process_thread_attach_unlock(uint64_t irq_flags) {
     pros_ticket_lock_release(&process_registry_lock, irq_flags);
 }
 
+#if defined(PROS_PROCESS_TEST_HOOKS)
+uint32_t process_test_registry_lock_waiters(void) {
+    uint32_t next = __atomic_load_n(&process_registry_lock.next, __ATOMIC_ACQUIRE);
+    uint32_t owner = __atomic_load_n(&process_registry_lock.owner, __ATOMIC_ACQUIRE);
+    return next - owner;
+}
+#endif
+
 /*
  * Claim exclusive process reaping while the registry lock still serializes
  * every retained lookup. The registry and this wait operation must be the
