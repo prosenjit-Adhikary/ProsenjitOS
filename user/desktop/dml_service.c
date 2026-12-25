@@ -162,6 +162,27 @@ int pros_dml_service_tick(
     return rc;
 }
 
+int pros_dml_service_event_next(
+    struct pros_dml_service *service,
+    uint64_t session_handle,
+    struct pros_dml_runtime_event *event_out)
+{
+    if (!service || !event_out ||
+        !service_output_disjoint(service, event_out, sizeof(*event_out)))
+        return PROS_DML_EINVAL;
+    *event_out = (struct pros_dml_runtime_event){0};
+    if (!service_enter(service))
+        return PROS_DML_ESTATE;
+    if (!service_valid_locked(service)) {
+        service_leave(service);
+        return PROS_DML_EINVAL;
+    }
+    int rc = pros_dml_session_group_event_next(
+        &service->sessions, session_handle, event_out);
+    service_leave(service);
+    return rc;
+}
+
 int pros_dml_service_suspend(struct pros_dml_service *service)
 {
     if (!service_enter(service))
