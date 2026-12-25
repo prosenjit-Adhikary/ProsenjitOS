@@ -214,6 +214,45 @@ static void capture_service_event(
     }
 }
 
+struct service_loop_probe {
+    uint64_t ticks[4];
+    uint32_t frequencies[4];
+    uint32_t clock_count;
+    uint32_t yield_count;
+    uint32_t continue_count;
+    uint32_t continue_limit;
+};
+
+static int service_loop_clock(
+    void *opaque, uint64_t *ticks_out, uint32_t *frequency_hz_out)
+{
+    struct service_loop_probe *probe = opaque;
+    if (!probe || !ticks_out || !frequency_hz_out ||
+        probe->clock_count >= 4u)
+        return PROS_DML_EBACKEND;
+    *ticks_out = probe->ticks[probe->clock_count];
+    *frequency_hz_out = probe->frequencies[probe->clock_count];
+    ++probe->clock_count;
+    return PROS_DML_OK;
+}
+
+static int service_loop_yield(void *opaque)
+{
+    struct service_loop_probe *probe = opaque;
+    if (!probe || probe->yield_count == UINT32_MAX)
+        return PROS_DML_EBACKEND;
+    ++probe->yield_count;
+    return PROS_DML_OK;
+}
+
+static int service_loop_continue(void *opaque)
+{
+    struct service_loop_probe *probe = opaque;
+    if (!probe || probe->continue_count == UINT32_MAX)
+        return -1;
+    return probe->continue_count++ < probe->continue_limit ? 1 : 0;
+}
+
 static struct pros_dml_manifest make_manifest(const char *id,
                                                const char *dependency)
 {
@@ -1274,6 +1313,92 @@ int main(void)
             service_suspend_rc, service.sessions.power_state,
             service.sessions.active_count);
         CHECK(service_suspend_rc == PROS_DML_OK, 35);
+    }
+
+
+    /*
+     * The persistent supervisor loop consumes an injected monotonic clock,
+     * runs one bounded pump per iteration, and yields between iterations.
+     * Cooldown decisions must therefore be driven by the real clock source.
+     */
+    {
+        struct pros_dml_service service = {0};
+        struct mock_backend mock = {0};
+        struct pros_dml_runtime_ops service_ops = {
+            mock_start, mock_stop, mock_poll
+        };
+        struct pros_dml_service_loop_ops loop_ops = {
+            service_loop_clock, service_loop_yield, service_loop_continue
+        };
+        struct service_loop_probe probe = {
+            .ticks = {100u, 109u, 110u, 0u},
+            .frequencies = {100u, 100u, 100u, 0u},
+            .continue_limit = 3u
+        };
+        struct service_event_capture capture = {0};
+        uint64_t session_handle = 0u;
+        uint32_t active = 0u;
+
+        CHECK(pros_dml_service_init(&service, &manager, &service_ops,
+                                    &mock) == PROS_DML_OK, 36);
+        CHECK(pros_dml_service_set_restart_policy(&service, 1u, 10u) ==
+              PROS_DML_OK, 36);
+        CHECK(pros_dml_service_start(&service, "session",
+                                     &session_handle) == PROS_DML_OK &&
+              session_handle != 0u, 36);
+        CHECK(drain_service_events(&service, session_handle) == 0, 36);
+        capture.service = &service;
+        mock.poll_crash_once = 1u;
+
+        CHECK(pros_dml_service_run(&service, &loop_ops, &probe,
+                                   capture_service_event, &capture) ==
+                  PROS_DML_OK, 36);
+        CHECK(probe.clock_count == 3u && probe.yield_count == 3u &&
+              probe.continue_count == 4u, 36);
+        CHECK(capture.count >= 1u &&
+              capture.types[0] == PROS_DML_EVENT_SESSION_CRASHED, 36);
+        CHECK(pros_dml_service_active_count(&service, &active) ==
+                  PROS_DML_OK && active == 1u, 36);
+        session_handle = service.sessions.slots[0].session_handle;
+        CHECK(session_handle != 0u &&
+              pros_dml_service_stop(&service, session_handle) == PROS_DML_OK &&
+              pros_dml_service_active_count(&service, &active) ==
+                  PROS_DML_OK && active == 0u, 36);
+    }
+
+    /* A changing clock frequency invalidates the cooldown timebase. */
+    {
+        struct pros_dml_service service = {0};
+        struct mock_backend mock = {0};
+        struct pros_dml_runtime_ops service_ops = {
+            mock_start, mock_stop, mock_poll
+        };
+        struct pros_dml_service_loop_ops loop_ops = {
+            service_loop_clock, service_loop_yield, service_loop_continue
+        };
+        struct service_loop_probe probe = {
+            .ticks = {1u, 2u, 3u, 0u},
+            .frequencies = {100u, 200u, 0u, 0u},
+            .continue_limit = 2u
+        };
+        struct service_event_capture capture = {0};
+        CHECK(pros_dml_service_init(&service, &manager, &service_ops,
+                                    &mock) == PROS_DML_OK, 37);
+        capture.service = &service;
+        CHECK(pros_dml_service_run(&service, &loop_ops, &probe,
+                                   capture_service_event, &capture) ==
+                  PROS_DML_EBACKEND &&
+              probe.clock_count == 2u && probe.yield_count == 1u, 37);
+    }
+
+    /* Missing loop callbacks must fail before touching service state. */
+    {
+        struct pros_dml_service service = {0};
+        struct pros_dml_service_loop_ops empty_ops = {0};
+        struct service_event_capture capture = {0};
+        CHECK(pros_dml_service_run(&service, &empty_ops, 0,
+                                   capture_service_event, &capture) ==
+                  PROS_DML_EINVAL && service.magic == 0u, 38);
     }
 
     CHECK(run_runtime_concurrency_regression() == 0, 28);
