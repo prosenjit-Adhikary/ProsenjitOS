@@ -2402,6 +2402,40 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         native_rc = vfs_file_write(&native_file, native_payload,
                                    sizeof(native_payload), &done);
         if (native_rc != PROS_VFS_OK || done != sizeof(native_payload)) {
+            uint32_t tx_stage = 0u, tx_count = 0u;
+            uint32_t tx_before_clear = 0u, tx_after_clear = 0u;
+            int tx_clear_rc = PROSENJITFS_OK;
+            uint32_t trace_index = 0u;
+            (void)prosenjitfs_tx_diag_get(&tx_stage, &tx_count,
+                                          &tx_before_clear,
+                                          &tx_after_clear, &tx_clear_rc);
+            serial_write("ProsenjitOS: native persistence write diagnostics tx_stage=");
+            serial_hex64(tx_stage);
+            serial_write(" tx_count=");
+            serial_hex64(tx_count);
+            serial_write(" tx_before_clear=");
+            serial_hex64(tx_before_clear);
+            serial_write(" tx_after_clear=");
+            serial_hex64(tx_after_clear);
+            serial_write(" tx_clear_rc=");
+            serial_hex64((uint64_t)(int64_t)tx_clear_rc);
+            serial_write(" ata_trace_count=");
+            serial_hex64(native_ata.trace_count);
+            serial_write(" ata_io_lock=");
+            serial_hex64(native_ata.io_lock);
+            serial_write(" ata_flush_command=");
+            serial_hex64(native_ata.flush_command);
+            if (native_ata.trace_count != 0u) {
+                trace_index = (native_ata.trace_head +
+                    PROS_ATA_TRACE_DEPTH - 1u) % PROS_ATA_TRACE_DEPTH;
+                serial_write(" last_ata_lba=");
+                serial_hex64(native_ata.trace[trace_index].lba);
+                serial_write(" last_ata_count=");
+                serial_hex64(native_ata.trace[trace_index].count);
+                serial_write(" last_ata_write=");
+                serial_hex64(native_ata.trace[trace_index].write);
+            }
+            serial_write("\\n");
             (void)vfs_file_close(&native_file);
             (void)prosenjitfs_unmount(&native_fs);
             native_storage_fail("native persistence file write", native_rc);
