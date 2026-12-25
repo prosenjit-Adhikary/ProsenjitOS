@@ -396,13 +396,80 @@ int pros_dml_session_group_monitor(
     return crashed != 0u ? PROS_DML_ECHILD_EXITED : PROS_DML_OK;
 }
 
+static int group_restart_failed_locked(
+    struct pros_dml_session_group *group,
+    uint32_t index,
+    uint64_t now_ticks,
+    uint64_t *new_session_handle_out)
+{
+    char desktop_id[PROS_DML_ID_MAX] = {0};
+    struct pros_dml_session_group_slot *slot;
+    int rc;
+
+    if (!group || index >= PROS_DML_MAX_SESSIONS ||
+        !new_session_handle_out)
+        return PROS_DML_EINVAL;
+    *new_session_handle_out = 0u;
+    slot = &group->slots[index];
+    if (slot->state != PROS_DML_GROUP_SESSION_FAILED)
+        return PROS_DML_ESTATE;
+    if (group->restart_limit == 0u)
+        return PROS_DML_EFEATURE;
+    if (slot->restart_attempts >= group->restart_limit)
+        return PROS_DML_ENOSPC;
+    if (now_ticks < slot->last_failure_tick ||
+        now_ticks - slot->last_failure_tick < group->restart_cooldown_ticks ||
+        now_ticks < slot->last_restart_tick ||
+        (slot->last_restart_tick != 0u &&
+         now_ticks - slot->last_restart_tick <
+             group->restart_cooldown_ticks))
+        return PROS_DML_EAGAIN;
+    if (!group_id_storage_valid(slot->desktop_id))
+        return PROS_DML_EINVAL;
+    for (uint32_t i = 0u; i < PROS_DML_ID_MAX; ++i) {
+        desktop_id[i] = slot->desktop_id[i];
+        if (desktop_id[i] == '\0')
+            break;
+    }
+
+    /* Reap/close every dependency in reverse order before publishing a retry. */
+    rc = pros_dml_runtime_stop(&slot->runtime);
+    if (rc != PROS_DML_OK)
+        return rc;
+    slot->state = PROS_DML_GROUP_SESSION_STOPPED;
+    --group->active_count;
+    if (group->next_session_handle == UINT64_MAX)
+        return PROS_DML_ENOSPC;
+
+    uint64_t new_handle = group->next_session_handle++;
+    slot->session_handle = new_handle;
+    slot->state = PROS_DML_GROUP_SESSION_STARTING;
+    ++slot->restart_attempts;
+    slot->last_restart_tick = now_ticks;
+    slot->last_failure_tick = 0u;
+
+    rc = pros_dml_runtime_start(&slot->runtime, desktop_id);
+    if (rc == PROS_DML_OK) {
+        slot->state = PROS_DML_GROUP_SESSION_RUNNING;
+        ++group->active_count;
+        *new_session_handle_out = new_handle;
+        return PROS_DML_OK;
+    }
+
+    /* Keep a failed-attempt record addressable so stop can release the slot. */
+    slot->state = PROS_DML_GROUP_SESSION_FAILED;
+    slot->last_failure_tick = now_ticks;
+    ++group->active_count;
+    *new_session_handle_out = new_handle;
+    return rc;
+}
+
 int pros_dml_session_group_restart_failed(
     struct pros_dml_session_group *group,
     uint64_t failed_session_handle,
     uint64_t now_ticks,
     uint64_t *new_session_handle_out)
 {
-    char desktop_id[PROS_DML_ID_MAX] = {0};
     if (new_session_handle_out)
         *new_session_handle_out = 0u;
     if (!group || !new_session_handle_out || failed_session_handle == 0u)
@@ -422,75 +489,79 @@ int pros_dml_session_group_restart_failed(
         group_leave(group);
         return PROS_DML_ESTALE;
     }
-    struct pros_dml_session_group_slot *slot =
-        &group->slots[(uint32_t)index];
-    if (slot->state != PROS_DML_GROUP_SESSION_FAILED) {
-        group_leave(group);
+    int rc = group_restart_failed_locked(
+        group, (uint32_t)index, now_ticks, new_session_handle_out);
+    group_leave(group);
+    return rc;
+}
+
+int pros_dml_session_group_supervise(
+    struct pros_dml_session_group *group,
+    uint64_t now_ticks,
+    struct pros_dml_session_group_report *report_out)
+{
+    int failure = PROS_DML_OK;
+    if (report_out)
+        *report_out = (struct pros_dml_session_group_report){0};
+    if (!group || !report_out)
+        return PROS_DML_EINVAL;
+    if (!group_enter(group))
         return PROS_DML_ESTATE;
-    }
-    if (group->restart_limit == 0u) {
-        group_leave(group);
-        return PROS_DML_EFEATURE;
-    }
-    if (slot->restart_attempts >= group->restart_limit) {
-        group_leave(group);
-        return PROS_DML_ENOSPC;
-    }
-    if (now_ticks < slot->last_failure_tick ||
-        now_ticks - slot->last_failure_tick < group->restart_cooldown_ticks ||
-        now_ticks < slot->last_restart_tick ||
-        (slot->last_restart_tick != 0u &&
-         now_ticks - slot->last_restart_tick <
-             group->restart_cooldown_ticks)) {
-        group_leave(group);
-        return PROS_DML_EAGAIN;
-    }
-    if (!group_id_storage_valid(slot->desktop_id)) {
+    if (!group_valid_locked(group)) {
         group_leave(group);
         return PROS_DML_EINVAL;
     }
-    for (uint32_t i = 0u; i < PROS_DML_ID_MAX; ++i) {
-        desktop_id[i] = slot->desktop_id[i];
-        if (desktop_id[i] == '\0')
-            break;
-    }
-
-    /* Reap/close every dependency in reverse order before publishing a retry. */
-    int rc = pros_dml_runtime_stop(&slot->runtime);
-    if (rc != PROS_DML_OK) {
+    if (group->power_state != PROS_DML_GROUP_POWER_ACTIVE) {
         group_leave(group);
-        return rc;
-    }
-    slot->state = PROS_DML_GROUP_SESSION_STOPPED;
-    --group->active_count;
-    if (group->next_session_handle == UINT64_MAX) {
-        group_leave(group);
-        return PROS_DML_ENOSPC;
+        return PROS_DML_ESTATE;
     }
 
-    uint64_t new_handle = group->next_session_handle++;
-    slot->session_handle = new_handle;
-    slot->state = PROS_DML_GROUP_SESSION_STARTING;
-    ++slot->restart_attempts;
-    slot->last_restart_tick = now_ticks;
-    slot->last_failure_tick = 0u;
-
-    rc = pros_dml_runtime_start(&slot->runtime, desktop_id);
-    if (rc == PROS_DML_OK) {
-        slot->state = PROS_DML_GROUP_SESSION_RUNNING;
-        ++group->active_count;
-        *new_session_handle_out = new_handle;
-        group_leave(group);
-        return PROS_DML_OK;
+    /* Poll and mark crashes while holding the same group gate used by stop. */
+    for (uint32_t i = 0u; i < PROS_DML_MAX_SESSIONS; ++i) {
+        struct pros_dml_session_group_slot *slot = &group->slots[i];
+        if (slot->state != PROS_DML_GROUP_SESSION_RUNNING)
+            continue;
+        int rc = pros_dml_runtime_poll(&slot->runtime);
+        if (rc == PROS_DML_ECHILD_EXITED) {
+            slot->state = PROS_DML_GROUP_SESSION_FAILED;
+            slot->last_failure_tick = now_ticks;
+            ++report_out->crashed_count;
+        } else if (rc != PROS_DML_OK && failure == PROS_DML_OK) {
+            failure = rc;
+        }
     }
 
-    /* Keep a failed-attempt record addressable so stop can release the slot. */
-    slot->state = PROS_DML_GROUP_SESSION_FAILED;
-    slot->last_failure_tick = now_ticks;
-    ++group->active_count;
-    *new_session_handle_out = new_handle;
+    /*
+     * Restart only after the configured cooldown and within the bounded
+     * attempt budget. Each slot is visited once per tick, so a failed restart
+     * cannot spin in a tight loop or be retried repeatedly in the same tick.
+     */
+    for (uint32_t i = 0u; i < PROS_DML_MAX_SESSIONS; ++i) {
+        struct pros_dml_session_group_slot *slot = &group->slots[i];
+        uint64_t replacement_handle = 0u;
+        if (slot->state != PROS_DML_GROUP_SESSION_FAILED ||
+            group->restart_limit == 0u)
+            continue;
+        if (slot->restart_attempts >= group->restart_limit) {
+            ++report_out->restart_budget_exhausted_count;
+            continue;
+        }
+        int rc = group_restart_failed_locked(group, i, now_ticks,
+                                             &replacement_handle);
+        if (rc == PROS_DML_OK) {
+            ++report_out->restarted_count;
+        } else if (rc == PROS_DML_EAGAIN) {
+            ++report_out->cooldown_pending_count;
+        } else if (rc == PROS_DML_ENOSPC &&
+                   slot->restart_attempts >= group->restart_limit) {
+            ++report_out->restart_budget_exhausted_count;
+        } else if (failure == PROS_DML_OK) {
+            failure = rc;
+        }
+    }
+
     group_leave(group);
-    return rc;
+    return failure;
 }
 
 int pros_dml_session_group_get_state(
