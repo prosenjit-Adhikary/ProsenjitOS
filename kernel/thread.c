@@ -2119,78 +2119,103 @@ int thread_kernel_selftest(void) {
     uint64_t receive_termination_token = 0u;
     if (receive_termination_thread.registry_next ||
         receive_termination_thread.kernel_stack_base)
-        return -9;
+        return -90;
     receive_termination_process = (struct pros_process){0};
     receive_termination_process.state = PROS_PROCESS_NEW;
-    if (address_space_create(&receive_termination_process.address_space) != 0 ||
-        address_space_map_user_page_owned(
+    if (address_space_create(&receive_termination_process.address_space) != 0)
+        return -91;
+    uint64_t receive_buffer_physical = physical_page_alloc_user();
+    uint64_t receive_length_physical = physical_page_alloc_user();
+    if (!receive_buffer_physical || !receive_length_physical)
+        return -92;
+    if (address_space_map_user_page_owned(
             &receive_termination_process.address_space,
-            PROSENJIT_USER_TEST_VA, physical_page_alloc_user(),
-            PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0 ||
-        address_space_map_user_page_owned(
+            PROSENJIT_USER_TEST_VA, receive_buffer_physical,
+            PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0)
+        return -93;
+    if (address_space_map_user_page_owned(
             &receive_termination_process.address_space,
-            PROSENJIT_USER_STACK_VA, physical_page_alloc_user(),
-            PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0 ||
-        ipc_channel_init(&receive_termination_channel) != PROSENJIT_IPC_OK ||
-        thread_init(&receive_termination_thread, &receive_termination_process,
+            PROSENJIT_USER_STACK_VA, receive_length_physical,
+            PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0)
+        return -94;
+    if (ipc_channel_init(&receive_termination_channel) != PROSENJIT_IPC_OK)
+        return -95;
+    if (thread_init(&receive_termination_thread, &receive_termination_process,
                     UINT64_MAX - 3u,
                     (uint64_t)(uintptr_t)thread_kernel_selftest_entry) != 0)
-        return -9;
+        return -96;
     receive_termination_thread.state = PROS_THREAD_RUNNING;
-    if (object_retain(&receive_termination_channel.object) != 0 ||
-        ipc_channel_send(&receive_termination_channel,
+    if (object_retain(&receive_termination_channel.object) != 0)
+        return -97;
+    if (ipc_channel_send(&receive_termination_channel,
                          receive_termination_message,
                          sizeof(receive_termination_message)) !=
-            PROSENJIT_IPC_OK ||
-        ipc_channel_receive_reserve_for_thread(
+        PROSENJIT_IPC_OK)
+        return -98;
+    if (ipc_channel_receive_reserve_for_thread(
             &receive_termination_channel, &receive_termination_thread,
             receive_termination_copy, sizeof(receive_termination_copy),
             &receive_termination_length, &receive_termination_token) !=
-            PROSENJIT_IPC_OK ||
-        receive_termination_token == 0u ||
-        address_space_usercopy_pin(
+        PROSENJIT_IPC_OK || receive_termination_token == 0u)
+        return -99;
+    if (address_space_usercopy_pin(
             &receive_termination_process.address_space,
             PROSENJIT_USER_TEST_VA, sizeof(receive_termination_message), 1,
-            &receive_termination_thread.ipc_receive_buffer_pin) != 0 ||
-        address_space_usercopy_pin(
+            &receive_termination_thread.ipc_receive_buffer_pin) != 0)
+        return -100;
+    if (address_space_usercopy_pin(
             &receive_termination_process.address_space,
             PROSENJIT_USER_STACK_VA, sizeof(receive_termination_length), 1,
-            &receive_termination_thread.ipc_receive_length_pin) != 0 ||
-        !ipc_channel_receive_reservation_valid_for_thread(
-            &receive_termination_thread) ||
-        receive_termination_channel.object.refcount != 2u ||
-        address_space_unmap_user_page(
+            &receive_termination_thread.ipc_receive_length_pin) != 0)
+        return -101;
+    if (!ipc_channel_receive_reservation_valid_for_thread(
+            &receive_termination_thread))
+        return -102;
+    if (receive_termination_channel.object.refcount != 2u)
+        return -103;
+    if (address_space_unmap_user_page(
             &receive_termination_process.address_space,
-            PROSENJIT_USER_TEST_VA, 0) != -3 ||
-        address_space_destroy(&receive_termination_process.address_space) !=
-            -4 ||
-        thread_process_termination_preflight(
-            &receive_termination_process) != 0 ||
-        thread_terminate_process(&receive_termination_process) != 0 ||
-        receive_termination_thread.state != PROS_THREAD_DEAD ||
+            PROSENJIT_USER_TEST_VA, 0) != -3)
+        return -104;
+    if (address_space_destroy(&receive_termination_process.address_space) != -4)
+        return -105;
+    if (thread_process_termination_preflight(
+            &receive_termination_process) != 0)
+        return -106;
+    if (thread_terminate_process(&receive_termination_process) != 0)
+        return -107;
+    if (receive_termination_thread.state != PROS_THREAD_DEAD ||
         receive_termination_thread.ipc_receive_channel ||
         receive_termination_thread.ipc_receive_token != 0u ||
         receive_termination_thread.ipc_receive_buffer_pin.active != 0u ||
-        receive_termination_thread.ipc_receive_length_pin.active != 0u ||
-        receive_termination_channel.receive_reserved != 0u ||
+        receive_termination_thread.ipc_receive_length_pin.active != 0u)
+        return -108;
+    if (receive_termination_channel.receive_reserved != 0u ||
         receive_termination_channel.object.refcount != 1u ||
-        ipc_channel_count(&receive_termination_channel) != 1u ||
-        thread_reap_process(&receive_termination_process) != 0 ||
-        receive_termination_thread.registry_next ||
-        receive_termination_thread.kernel_stack_base ||
-        !address_space_can_destroy(
-            &receive_termination_process.address_space) ||
-        address_space_destroy(
-            &receive_termination_process.address_space) != 0 ||
-        ipc_channel_receive(&receive_termination_channel,
+        ipc_channel_count(&receive_termination_channel) != 1u)
+        return -109;
+    if (thread_reap_process(&receive_termination_process) != 0)
+        return -110;
+    if (receive_termination_thread.registry_next ||
+        receive_termination_thread.kernel_stack_base)
+        return -111;
+    if (!address_space_can_destroy(
+            &receive_termination_process.address_space))
+        return -112;
+    if (address_space_destroy(
+            &receive_termination_process.address_space) != 0)
+        return -113;
+    if (ipc_channel_receive(&receive_termination_channel,
             receive_termination_copy, sizeof(receive_termination_copy),
-            &receive_termination_length) != PROSENJIT_IPC_OK ||
-        receive_termination_length != sizeof(receive_termination_message) ||
+            &receive_termination_length) != PROSENJIT_IPC_OK)
+        return -114;
+    if (receive_termination_length != sizeof(receive_termination_message) ||
         receive_termination_copy[0] != receive_termination_message[0] ||
-        receive_termination_copy[1] != receive_termination_message[1] ||
-        ipc_channel_destroy(&receive_termination_channel) !=
-            PROSENJIT_IPC_OK)
-        return -9;
+        receive_termination_copy[1] != receive_termination_message[1])
+        return -115;
+    if (ipc_channel_destroy(&receive_termination_channel) !=
+        PROSENJIT_IPC_OK)
+        return -116;
 
     probe.state = PROS_THREAD_DEAD;
     if (cpu_get_kernel_stack() ==
