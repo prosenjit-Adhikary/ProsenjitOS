@@ -426,6 +426,25 @@ user_test_entry:
     jne .user_halt
     mov r15, 4
 
+    ; Exercise IPC_RECEIVE_TIMEOUT (ABI syscall 27) from CPL3. R8 carries
+    ; the zero-millisecond timeout; the empty queue must return ETIMEDOUT
+    ; immediately without blocking or modifying the caller's length canary.
+    mov dword [r14 + 80], 0xA5A55A5A
+    mov r15, 0x1B
+    mov rax, 27                 ; PROSENJIT_SYS_IPC_RECEIVE_TIMEOUT
+    mov rdi, r12
+    lea rsi, [r14 + 64]
+    mov rdx, 64
+    lea rcx, [r14 + 80]
+    xor r8d, r8d                ; timeout_ms = 0
+    int 0x80
+    mov rbx, 0xFFFFFFFFFFFFFF92 ; PROSENJIT_SYSCALL_ETIMEDOUT
+    cmp rax, rbx
+    jne .user_halt
+    cmp dword [r14 + 80], 0xA5A55A5A
+    jne .user_halt
+    mov r15, 4
+
     ; Close the duplicated READ-only capability.
     mov rdi, r13
     mov rax, 3
