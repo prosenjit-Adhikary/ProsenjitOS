@@ -1,0 +1,208 @@
+#include "dml_service.h"
+
+#include <stdint.h>
+
+static void service_zero(struct pros_dml_service *service)
+{
+    uint8_t *bytes = (uint8_t *)service;
+    for (uint64_t i = 0u; i < sizeof(*service); ++i)
+        bytes[i] = 0u;
+}
+
+static int service_output_disjoint(
+    const struct pros_dml_service *service,
+    const void *output,
+    uint64_t output_size)
+{
+    uintptr_t service_start = (uintptr_t)service;
+    uintptr_t output_start = (uintptr_t)output;
+    if (!service || !output || output_size == 0u ||
+        service_start > UINTPTR_MAX - sizeof(*service) ||
+        output_start > UINTPTR_MAX - output_size)
+        return 0;
+    uintptr_t service_end = service_start + sizeof(*service);
+    uintptr_t output_end = output_start + (uintptr_t)output_size;
+    return service_end <= output_start || output_end <= service_start;
+}
+
+static int service_enter(struct pros_dml_service *service)
+{
+    uint32_t expected = 0u;
+    return service &&
+        service->magic == PROS_DML_SERVICE_MAGIC &&
+        __atomic_compare_exchange_n(&service->operation_active, &expected,
+            1u, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
+}
+
+static void service_leave(struct pros_dml_service *service)
+{
+    __atomic_store_n(&service->operation_active, 0u, __ATOMIC_RELEASE);
+}
+
+static int service_valid_locked(const struct pros_dml_service *service)
+{
+    return service &&
+        service->magic == PROS_DML_SERVICE_MAGIC &&
+        service->operation_active == 1u &&
+        pros_dml_validate(&service->catalog) == PROS_DML_OK &&
+        service->sessions.magic == PROS_DML_SESSION_GROUP_MAGIC;
+}
+
+int pros_dml_service_init(
+    struct pros_dml_service *service,
+    const struct pros_dml_manager *catalog,
+    const struct pros_dml_runtime_ops *ops,
+    void *context)
+{
+    if (!service || !catalog || !ops)
+        return PROS_DML_EINVAL;
+    /*
+     * Callers must zero-initialize service storage. Never overwrite a live
+     * service because that would orphan active child processes and handles.
+     */
+    if (service->magic != 0u || service->operation_active != 0u ||
+        service->sessions.magic != 0u)
+        return PROS_DML_ESTATE;
+    if (pros_dml_validate(catalog) != PROS_DML_OK)
+        return PROS_DML_EINVAL;
+
+    service_zero(service);
+    service->catalog = *catalog;
+    int rc = pros_dml_session_group_init(&service->sessions,
+                                         &service->catalog, ops, context);
+    if (rc != PROS_DML_OK) {
+        service_zero(service);
+        return rc;
+    }
+    service->magic = PROS_DML_SERVICE_MAGIC;
+    return PROS_DML_OK;
+}
+
+int pros_dml_service_set_restart_policy(
+    struct pros_dml_service *service,
+    uint32_t max_restarts,
+    uint64_t cooldown_ticks)
+{
+    if (!service_enter(service))
+        return PROS_DML_ESTATE;
+    if (!service_valid_locked(service)) {
+        service_leave(service);
+        return PROS_DML_EINVAL;
+    }
+    int rc = pros_dml_session_group_set_restart_policy(
+        &service->sessions, max_restarts, cooldown_ticks);
+    service_leave(service);
+    return rc;
+}
+
+int pros_dml_service_start(
+    struct pros_dml_service *service,
+    const char *desktop_id,
+    uint64_t *session_handle_out)
+{
+    if (session_handle_out)
+        *session_handle_out = 0u;
+    if (!service || !session_handle_out ||
+        !service_output_disjoint(service, session_handle_out,
+                                 sizeof(*session_handle_out)))
+        return PROS_DML_EINVAL;
+    if (!service_enter(service))
+        return PROS_DML_ESTATE;
+    if (!service_valid_locked(service)) {
+        service_leave(service);
+        return PROS_DML_EINVAL;
+    }
+
+    int rc = pros_dml_preflight(&service->catalog, desktop_id);
+    if (rc == PROS_DML_OK)
+        rc = pros_dml_session_group_start(&service->sessions, desktop_id,
+                                          session_handle_out);
+    service_leave(service);
+    return rc;
+}
+
+int pros_dml_service_stop(
+    struct pros_dml_service *service,
+    uint64_t session_handle)
+{
+    if (!service || session_handle == PROS_DML_INVALID_SESSION_HANDLE)
+        return PROS_DML_EINVAL;
+    if (!service_enter(service))
+        return PROS_DML_ESTATE;
+    if (!service_valid_locked(service)) {
+        service_leave(service);
+        return PROS_DML_EINVAL;
+    }
+    int rc = pros_dml_session_group_stop(&service->sessions, session_handle);
+    service_leave(service);
+    return rc;
+}
+
+int pros_dml_service_tick(
+    struct pros_dml_service *service,
+    uint64_t now_ticks,
+    struct pros_dml_session_group_report *report_out)
+{
+    if (!service || !report_out ||
+        !service_output_disjoint(service, report_out, sizeof(*report_out)))
+        return PROS_DML_EINVAL;
+    *report_out = (struct pros_dml_session_group_report){0};
+    if (!service_enter(service))
+        return PROS_DML_ESTATE;
+    if (!service_valid_locked(service)) {
+        service_leave(service);
+        return PROS_DML_EINVAL;
+    }
+    int rc = pros_dml_session_group_supervise(&service->sessions, now_ticks,
+                                               report_out);
+    service_leave(service);
+    return rc;
+}
+
+int pros_dml_service_suspend(struct pros_dml_service *service)
+{
+    if (!service_enter(service))
+        return PROS_DML_ESTATE;
+    if (!service_valid_locked(service)) {
+        service_leave(service);
+        return PROS_DML_EINVAL;
+    }
+    int rc = pros_dml_session_group_prepare_suspend(&service->sessions);
+    service_leave(service);
+    return rc;
+}
+
+int pros_dml_service_resume(struct pros_dml_service *service)
+{
+    if (!service_enter(service))
+        return PROS_DML_ESTATE;
+    if (!service_valid_locked(service)) {
+        service_leave(service);
+        return PROS_DML_EINVAL;
+    }
+    int rc = pros_dml_session_group_resume(&service->sessions);
+    service_leave(service);
+    return rc;
+}
+
+int pros_dml_service_active_count(
+    struct pros_dml_service *service,
+    uint32_t *active_count_out)
+{
+    if (active_count_out)
+        *active_count_out = 0u;
+    if (!service || !active_count_out ||
+        !service_output_disjoint(service, active_count_out,
+                                 sizeof(*active_count_out)))
+        return PROS_DML_EINVAL;
+    if (!service_enter(service))
+        return PROS_DML_ESTATE;
+    if (!service_valid_locked(service)) {
+        service_leave(service);
+        return PROS_DML_EINVAL;
+    }
+    int rc = pros_dml_session_group_active_count(&service->sessions,
+                                                  active_count_out);
+    service_leave(service);
+    return rc;
+}
