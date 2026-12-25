@@ -1,4 +1,5 @@
 #include "dml_service.h"
+#include "dml_native_abi.h"
 
 #include <stdint.h>
 
@@ -312,4 +313,94 @@ int pros_dml_service_active_count(
                                                   active_count_out);
     service_leave(service);
     return rc;
+}
+
+static int service_native_clock_read(
+    void *context, uint64_t *ticks_out, uint32_t *frequency_hz_out)
+{
+    register uint64_t rax __asm__("rax") = PROS_DML_SYS_CLOCK_MONOTONIC;
+    register uint64_t rdx __asm__("rdx") = 0u;
+    (void)context;
+    if (!ticks_out || !frequency_hz_out)
+        return PROS_DML_EINVAL;
+    *ticks_out = 0u;
+    *frequency_hz_out = 0u;
+    __asm__ volatile ("int $0x80"
+        : "+a"(rax), "+d"(rdx)
+        :
+        : "r8", "r9", "r10", "r11", "memory", "cc");
+    if (rdx == 0u || rdx > UINT32_MAX)
+        return PROS_DML_EBACKEND;
+    *ticks_out = rax;
+    *frequency_hz_out = (uint32_t)rdx;
+    return PROS_DML_OK;
+}
+
+static int service_native_yield(void *context)
+{
+    register uint64_t rax __asm__("rax") = PROS_DML_SYS_SCHED_YIELD;
+    (void)context;
+    __asm__ volatile ("int $0x80"
+        : "+a"(rax)
+        :
+        : "rdx", "r8", "r9", "r10", "r11", "memory", "cc");
+    return (rax == PROSENJIT_SYSCALL_OK ||
+            rax == PROS_DML_SYSCALL_INTERNAL_BLOCK)
+        ? PROS_DML_OK : PROS_DML_EBACKEND;
+}
+
+int pros_dml_service_native_loop_ops(
+    struct pros_dml_service_loop_ops *loop_ops)
+{
+    if (!loop_ops)
+        return PROS_DML_EINVAL;
+    *loop_ops = (struct pros_dml_service_loop_ops){
+        .read_clock = service_native_clock_read,
+        .yield = service_native_yield,
+        .should_continue = 0
+    };
+    return PROS_DML_OK;
+}
+
+int pros_dml_service_run(
+    struct pros_dml_service *service,
+    const struct pros_dml_service_loop_ops *loop_ops,
+    void *loop_context,
+    pros_dml_service_event_callback_fn event_callback,
+    void *event_context)
+{
+    uint32_t clock_frequency_hz = 0u;
+    if (!service || !loop_ops || !loop_ops->read_clock ||
+        !loop_ops->yield || !loop_ops->should_continue || !event_callback)
+        return PROS_DML_EINVAL;
+
+    for (;;) {
+        int keep_running = loop_ops->should_continue(loop_context);
+        if (keep_running == 0)
+            return PROS_DML_OK;
+        if (keep_running < 0)
+            return PROS_DML_EBACKEND;
+
+        uint64_t now_ticks = 0u;
+        uint32_t observed_frequency_hz = 0u;
+        if (loop_ops->read_clock(loop_context, &now_ticks,
+                                 &observed_frequency_hz) != PROS_DML_OK ||
+            observed_frequency_hz == 0u ||
+            (clock_frequency_hz != 0u &&
+             observed_frequency_hz != clock_frequency_hz))
+            return PROS_DML_EBACKEND;
+        clock_frequency_hz = observed_frequency_hz;
+
+        struct pros_dml_session_group_report report = {0};
+        uint32_t events_delivered = 0u;
+        int rc = pros_dml_service_pump(
+            service, now_ticks, event_callback, event_context,
+            &report, &events_delivered);
+        if (rc != PROS_DML_OK)
+            return rc;
+
+        rc = loop_ops->yield(loop_context);
+        if (rc != PROS_DML_OK)
+            return rc;
+    }
 }
