@@ -117,6 +117,10 @@ void process_thread_attach_unlock(uint64_t irq_flags) {
     pros_ticket_lock_release(&process_registry_lock, irq_flags);
 }
 
+static int process_reap_claim(struct pros_process *parent,
+                              struct pros_process *child);
+static void process_reap_unclaim(struct pros_process *child);
+
 #if defined(PROS_PROCESS_TEST_HOOKS)
 uint64_t process_test_registry_lock(void) {
     return pros_ticket_lock_acquire(&process_registry_lock);
