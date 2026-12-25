@@ -648,7 +648,10 @@ static int ipc_channel_receive_finish_for_thread(
     if (!ipc_channel_valid(channel) || channel->receive_reserved != 1u ||
         channel->receive_reservation_owner != thread ||
         channel->receive_reservation_token != thread->ipc_receive_token ||
-        channel->count == 0u || !thread->process) {
+        channel->count == 0u ||
+        ((thread->ipc_receive_buffer_pin.active != 0u ||
+          thread->ipc_receive_length_pin.active != 0u) &&
+         !thread->process)) {
         ipc_unlock(channel, irq_flags);
         ipc_irq_restore(caller_flags);
         return PROSENJIT_IPC_EINVAL;
