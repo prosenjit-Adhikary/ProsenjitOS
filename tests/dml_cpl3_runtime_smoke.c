@@ -203,7 +203,8 @@ static int smoke_send_malformed_then_valid_ack(
      * one clean STOP/ACK so the restart path proves recovery independently
      * of the malformed-ACK retry scenario already exercised by handles 1/2.
      */
-    ack.magic = stop.nonce == 6u
+    int clean_restart_ack = stop.nonce == 6u;
+    ack.magic = clean_restart_ack
         ? PROS_DML_SESSION_CONTROL_MAGIC
         : (PROS_DML_SESSION_CONTROL_MAGIC ^ 1u);
     ack.version = PROS_DML_SESSION_CONTROL_VERSION;
@@ -216,13 +217,15 @@ static int smoke_send_malformed_then_valid_ack(
     if (result != PROSENJIT_SYSCALL_OK)
         return -2;
 
-    ack.magic = PROS_DML_SESSION_CONTROL_MAGIC;
-    result = smoke_counting_invoke(
-        PROS_DML_SYS_IPC_SEND, control_send_handle,
-        (uint64_t)(uintptr_t)&ack, (uint64_t)sizeof(ack), 0u,
-        &rdx_out, 0);
-    if (result != PROSENJIT_SYSCALL_OK)
-        return -3;
+    if (!clean_restart_ack) {
+        ack.magic = PROS_DML_SESSION_CONTROL_MAGIC;
+        result = smoke_counting_invoke(
+            PROS_DML_SYS_IPC_SEND, control_send_handle,
+            (uint64_t)(uintptr_t)&ack, (uint64_t)sizeof(ack), 0u,
+            &rdx_out, 0);
+        if (result != PROSENJIT_SYSCALL_OK)
+            return -3;
+    }
 
     for (uint32_t i = 0u; i < 8u; ++i) {
         result = smoke_counting_invoke(
