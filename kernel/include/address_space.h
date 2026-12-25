@@ -9,8 +9,11 @@
 #define PROSENJIT_USER_STACK_TOP 0x0000008000003000ULL
 
 struct pros_owned_page;
+struct pros_address_space;
 
+/* A one-shot pin token is bound to the address space that created it. */
 struct pros_usercopy_pin {
+    const struct pros_address_space *owner;
     uint64_t virtual_address;
     uint64_t size;
     uint32_t active;
