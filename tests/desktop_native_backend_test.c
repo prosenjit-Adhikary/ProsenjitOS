@@ -419,7 +419,7 @@ int main(void)
     CHECK(ops.suspend(&xfce, handle, &backend) == PROS_DML_EAGAIN, 42);
     CHECK(mock.suspend_send_count == 1u &&
           backend.slots[0].pending_control_command ==
-              PROS_DML_SESSION_CONTROL_SUSPEND &&
+              MOCK_CONTROL_SUSPEND &&
           backend.slots[0].pending_control_nonce == handle, 42);
     mock.ack_eagain_count = 0u;
     CHECK(ops.suspend(&xfce, handle, &backend) == PROS_DML_OK, 42);
