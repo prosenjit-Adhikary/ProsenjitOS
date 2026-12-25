@@ -710,3 +710,15 @@ This section supersedes the earlier unchecked deferred-release implementation it
 - **Platform integration remains open:** the OS currently has no system suspend/resume power-management hook. The DML API now provides a fail-closed contract, but the future platform power manager must call `prepare_suspend` and only enter suspend on success, then call `resume` after wake.
 
 **Status at source/test head `ec2daa0c38b5a681a223c397f3e4de6c647b9140`: fail-closed DML suspend/resume host regression + Build/Boot + Security Architecture PASS. Platform PM hook integration remains a production gate.**
+
+
+### 2026-12-25 — full DML/VFS stacked dependency audit
+
+- Root PR is **#749**, based on `main`. The verified stacked dependency path is:
+  `#749 → #750 → #751 → #752 → #753 → #756 → #757 → #758 → #759 → #760 → #761 → #763 → #764 → #766 → #781 → #783 → #796`.
+- Exact-head Build/Boot and Security Architecture workflows were found green for the reviewed heads of #749, #750–#758, #759, #760, #761, #763, #764, #766, and #783. #781 current head `610a7f8e56ed60ab31b1c6471de26de0467c0d86` also passes both workflows after waiter-finalizer hardening. #796 current documentation head `8430b838b11e3f1324162cc32d4c5babf24b5b65` passes both workflows.
+- Workflow green is not merge readiness. GitHub mergeability is false for #759, #760, and #783. Branch comparisons show #759 is 36 commits ahead / 15 behind its base, #760 is 27 ahead / 16 behind, and #783 is 17 ahead / 3 behind. These stacked branches require reconciliation before merging.
+- #781's timeout/cancellation waiter-finalizer review comments were fixed and resolved after exact-head QEMU validation. #783 still has an open review finding: receive reservations need owner-lifetime cancellation and user-page pinning across copyout before SMP-safe claims.
+- #796 remains Draft/Open and depends on the full chain above. Do not merge #796 or skip parent dependencies while branch conflicts and trust/service integration gates remain.
+
+**Dependency conclusion:** #749 is the root PR for this DML/VFS stack, not a single umbrella PR that already contains every descendant. The complete stack is still not merge-ready.
