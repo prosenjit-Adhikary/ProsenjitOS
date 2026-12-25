@@ -270,16 +270,28 @@ static int unregister_wins_race(void) {
      */
     registry_flags = process_test_registry_lock();
     if (pthread_create(&unregister_thread, 0, unregister_only_worker,
-                       &race) != 0)
+                       &race) != 0) {
+        process_test_registry_unlock(registry_flags);
         return -2;
+    }
     if (wait_until_u32(&race.unregister_started, 1u,
                        "unregister-wins worker to start") != 0 ||
-        wait_for_registry_tickets(2u) != 0)
+        wait_for_registry_tickets(2u) != 0) {
+        process_test_registry_unlock(registry_flags);
+        (void)pthread_join(unregister_thread, &unregister_result);
         return -3;
-    if (pthread_create(&attach_thread, 0, stale_attach_worker, &race) != 0)
+    }
+    if (pthread_create(&attach_thread, 0, stale_attach_worker, &race) != 0) {
+        process_test_registry_unlock(registry_flags);
+        (void)pthread_join(unregister_thread, &unregister_result);
         return -4;
-    if (wait_for_registry_tickets(3u) != 0)
+    }
+    if (wait_for_registry_tickets(3u) != 0) {
+        process_test_registry_unlock(registry_flags);
+        (void)pthread_join(unregister_thread, &unregister_result);
+        (void)pthread_join(attach_thread, &attach_result);
         return -5;
+    }
 
     process_test_registry_unlock(registry_flags);
     if (pthread_join(unregister_thread, &unregister_result) != 0 ||
