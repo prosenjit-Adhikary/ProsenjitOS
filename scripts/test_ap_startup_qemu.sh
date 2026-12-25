@@ -79,7 +79,8 @@ require_log "SIPI candidate reserved by low-memory PMM policy = "
 require_log "SIPI trampoline copied; mailbox area zeroed; AP startup remains disabled"
 require_log "ProsenjitOS: AP-QEMU concurrent directed NMI rendezvous passed; all AP callbacks overlapped; APs remain offline"
 require_log "ProsenjitOS: AP-QEMU concurrent fixed SMP IPI rendezvous passed; all AP handlers overlapped; exactly-once EOI per AP; APs remain offline"
-require_log "ProsenjitOS: AP hardware INIT/SIPI, C-entry READY, concurrent NMI/IST and fixed SMP IPI QEMU test passed; APs started=0x0000000000000003; all CPUs remain offline except BSP"
+require_log "ProsenjitOS: AP-QEMU remote TLB invalidation and generation ACK passed; all APs remain offline"
+require_log "ProsenjitOS: AP hardware INIT/SIPI, C-entry READY, concurrent NMI/IST, fixed SMP IPI and remote TLB ACK QEMU test passed; APs started=0x0000000000000003; all CPUs remain offline except BSP"
 # AP C-entry sets debug stage 7 only after GS_BASE write/readback succeeds.
 # The BSP emits one stage-9 transaction record and READY logical-ID record
 # after each AP completes C-entry; these are the authoritative per-AP checks.
@@ -119,6 +120,17 @@ ap_ipi_count="$(grep -Fc 'ProsenjitOS: AP-QEMU fixed system IPI and local EOI ve
     tail -n 240 "$TEST_DIR/serial.log" >&2 || true
     exit 1
 }
+ap_tlb_count="$(grep -Fc 'ProsenjitOS: AP-QEMU remote TLB generation/ack verified logical ID=' "$TEST_DIR/serial.log" || true)"
+[[ "$ap_tlb_count" == "3" ]] || {
+    echo "expected one remote TLB generation/ack confirmation per AP; found $ap_tlb_count" >&2
+    tail -n 240 "$TEST_DIR/serial.log" >&2 || true
+    exit 1
+}
+if grep -Fq "ERROR AP-QEMU remote TLB shootdown failed" "$TEST_DIR/serial.log"; then
+    echo "remote TLB shootdown reported a failure" >&2
+    tail -n 240 "$TEST_DIR/serial.log" >&2 || true
+    exit 1
+fi
 require_log "ProsenjitOS: CPL3 user-mode and IPC syscall test passed"
 
 if grep -Fq "ERROR AP hardware startup QEMU test failed" "$TEST_DIR/serial.log"; then
@@ -127,4 +139,4 @@ if grep -Fq "ERROR AP hardware startup QEMU test failed" "$TEST_DIR/serial.log";
     exit 1
 fi
 
-echo "ProsenjitOS: four-vCPU AP INIT/SIPI, C-entry READY, concurrent NMI/IST and fixed system IPI QEMU test passed"
+echo "ProsenjitOS: four-vCPU AP INIT/SIPI, C-entry READY, concurrent NMI/IST, fixed IPI and remote TLB ACK QEMU test passed"
