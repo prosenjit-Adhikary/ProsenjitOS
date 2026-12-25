@@ -632,7 +632,9 @@ int ipc_channel_receive_reservation_valid_for_thread(
             ? (thread->process &&
                thread->ipc_receive_buffer_pin.owner ==
                    &thread->process->address_space &&
-               thread->ipc_receive_buffer_pin.size != 0u)
+               address_space_usercopy_pin_valid(
+                   &thread->process->address_space,
+                   &thread->ipc_receive_buffer_pin) == 0)
             : (thread->ipc_receive_buffer_pin.owner == 0 &&
                thread->ipc_receive_buffer_pin.next == 0 &&
                thread->ipc_receive_buffer_pin.virtual_address == 0u &&
@@ -641,7 +643,9 @@ int ipc_channel_receive_reservation_valid_for_thread(
             ? (thread->process &&
                thread->ipc_receive_length_pin.owner ==
                    &thread->process->address_space &&
-               thread->ipc_receive_length_pin.size != 0u)
+               address_space_usercopy_pin_valid(
+                   &thread->process->address_space,
+                   &thread->ipc_receive_length_pin) == 0)
             : (thread->ipc_receive_length_pin.owner == 0 &&
                thread->ipc_receive_length_pin.next == 0 &&
                thread->ipc_receive_length_pin.virtual_address == 0u &&
