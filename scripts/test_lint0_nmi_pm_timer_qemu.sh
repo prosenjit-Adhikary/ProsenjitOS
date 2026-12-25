@@ -78,7 +78,7 @@ require_log() {
 require_log "QEMU test injected BSP LINT0 NMI reservation"
 require_log "BSP LINT0 reserved for NMI; ExtINT withheld; FADT PM timer selected as independent LAPIC calibration reference"
 require_log "LAPIC timer one-shot calibration started against FADT PM timer"
-require_log "LAPIC timer calibration and diagnostic periodic interrupt/EOI test passed; reference source=ACPI PM timer"
+require_log "LAPIC timer calibration and break-before-make scheduler handoff passed; reference source=ACPI PM timer"
 require_log "LAPIC fixed-vector scheduler clock active; PIT IRQ0 masked; monotonic tick counter preserved"
 require_log "BSP firmware LINT NMI routes enabled"
 require_log "APIC RTC GSI interrupt delivery and exactly-once EOI round-trip passed"
