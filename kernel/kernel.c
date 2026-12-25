@@ -1976,6 +1976,121 @@ static int ap_startup_qemu_wait_us(void *context, uint32_t microseconds)
  * C-entry READY handshake, and verifies that the AP remains offline. Normal
  * production builds do not compile or call this path.
  */
+/*
+ * Hold every AP simultaneously in its private NMI/IST context. A single
+ * sequential NMI check proves delivery but not cross-CPU concurrency; this
+ * barrier requires all discovered APs to enter before any may leave.
+ */
+static int ap_startup_qemu_nmi_rendezvous(uint32_t count)
+{
+    uint64_t expected_mask = 0u;
+    uint64_t before[PROS_CPU_TOPOLOGY_MAX_CPUS] = {0};
+    uint32_t bsp_index = boot_cpu_runtime.topology.bsp_index;
+    uint32_t spin_budget = 50000000u;
+    struct pros_cpu_local *bsp;
+
+    if (!boot_lapic_mmio || count < 2u ||
+        count > PROS_CPU_TOPOLOGY_MAX_CPUS || count > 64u ||
+        bsp_index >= count)
+        return PROS_AP_STARTUP_ESTATE;
+    bsp = &boot_cpu_local_registry.cpus[bsp_index];
+    if (bsp->is_bsp == 0u ||
+        __atomic_load_n(&bsp->online, __ATOMIC_ACQUIRE) == 0u)
+        return PROS_AP_STARTUP_ESTATE;
+
+    uint64_t bsp_before = __atomic_load_n(
+        &bsp->nmi_entry_count, __ATOMIC_ACQUIRE);
+    for (uint32_t i = 0u; i < count; ++i) {
+        struct pros_cpu_local *cpu = &boot_cpu_local_registry.cpus[i];
+        if (i == bsp_index)
+            continue;
+        if (cpu->logical_id != i || cpu->is_bsp != 0u ||
+            cpu->apic_id >= 0xFFu ||
+            __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u ||
+            pros_cpu_runtime_state(&boot_cpu_runtime, i) !=
+                PROS_CPU_STARTING ||
+            cpu->current_thread != 0u || cpu->current_process != 0u)
+            return PROS_AP_STARTUP_ESTATE;
+        before[i] = __atomic_load_n(
+            &cpu->nmi_entry_count, __ATOMIC_ACQUIRE);
+        expected_mask |= 1ULL << i;
+    }
+    if (expected_mask == 0u)
+        return PROS_AP_STARTUP_ESTATE;
+
+    __atomic_store_n(&boot_ap_nmi_rendezvous_arrived, 0u,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&boot_ap_nmi_rendezvous_completed, 0u,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&boot_ap_nmi_rendezvous_release, 0u,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&boot_ap_nmi_rendezvous_active, 1u,
+                     __ATOMIC_RELEASE);
+
+    /* Send every IPI before waiting: earlier APs remain inside NMI while the
+     * BSP delivers the remaining IPIs to their distinct physical APIC IDs. */
+    for (uint32_t i = 0u; i < count; ++i) {
+        struct pros_cpu_local *cpu = &boot_cpu_local_registry.cpus[i];
+        if (i == bsp_index)
+            continue;
+        int send_rc = pros_apic_lapic_send_nmi(
+            boot_lapic_mmio, cpu->apic_id, 100000u);
+        if (send_rc != PROS_APIC_OK) {
+            __atomic_store_n(&boot_ap_nmi_rendezvous_release, 1u,
+                             __ATOMIC_RELEASE);
+            __atomic_store_n(&boot_ap_nmi_rendezvous_active, 0u,
+                             __ATOMIC_RELEASE);
+            return PROS_AP_STARTUP_ESTATE;
+        }
+    }
+
+    while (spin_budget-- != 0u &&
+           (__atomic_load_n(&boot_ap_nmi_rendezvous_arrived,
+                            __ATOMIC_ACQUIRE) & expected_mask) != expected_mask)
+        __asm__ volatile ("pause" ::: "memory");
+
+    if ((__atomic_load_n(&boot_ap_nmi_rendezvous_arrived,
+                         __ATOMIC_ACQUIRE) & expected_mask) != expected_mask ||
+        __atomic_load_n(&bsp->nmi_entry_count, __ATOMIC_ACQUIRE) !=
+            bsp_before) {
+        __atomic_store_n(&boot_ap_nmi_rendezvous_release, 1u,
+                         __ATOMIC_RELEASE);
+        __atomic_store_n(&boot_ap_nmi_rendezvous_active, 0u,
+                         __ATOMIC_RELEASE);
+        return PROS_AP_STARTUP_EFORMAT;
+    }
+
+    /* All APs are now simultaneously inside nmi_dispatch() on their own
+     * private IST1 stacks. Release them only after the full arrival mask. */
+    __atomic_store_n(&boot_ap_nmi_rendezvous_release, 1u, __ATOMIC_RELEASE);
+    spin_budget = 50000000u;
+    while (spin_budget-- != 0u &&
+           (__atomic_load_n(&boot_ap_nmi_rendezvous_completed,
+                            __ATOMIC_ACQUIRE) & expected_mask) != expected_mask)
+        __asm__ volatile ("pause" ::: "memory");
+    __atomic_store_n(&boot_ap_nmi_rendezvous_active, 0u, __ATOMIC_RELEASE);
+
+    if ((__atomic_load_n(&boot_ap_nmi_rendezvous_completed,
+                         __ATOMIC_ACQUIRE) & expected_mask) != expected_mask)
+        return PROS_AP_STARTUP_EFORMAT;
+
+    for (uint32_t i = 0u; i < count; ++i) {
+        struct pros_cpu_local *cpu = &boot_cpu_local_registry.cpus[i];
+        if (i == bsp_index)
+            continue;
+        if (__atomic_load_n(&cpu->nmi_entry_count, __ATOMIC_ACQUIRE) !=
+                before[i] + 1u ||
+            __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u ||
+            pros_cpu_runtime_state(&boot_cpu_runtime, i) !=
+                PROS_CPU_STARTING ||
+            cpu->current_thread != 0u || cpu->current_process != 0u)
+            return PROS_AP_STARTUP_EFORMAT;
+    }
+
+    serial_write("ProsenjitOS: AP-QEMU concurrent directed NMI rendezvous passed; all AP callbacks overlapped; APs remain offline\n");
+    return PROS_AP_STARTUP_OK;
+}
+
 static int ap_startup_qemu_selftest(void)
 {
     serial_write("ProsenjitOS: AP-QEMU self-test entered\n");
@@ -2073,55 +2188,11 @@ static int ap_startup_qemu_selftest(void)
             cpu->current_thread != 0u || cpu->current_process != 0u)
             return PROS_AP_STARTUP_ESTATE;
 
-        /*
-         * READY alone proves only the C-entry handshake. Now send a physical
-         * destination NMI while this AP is parked with IF clear. Its private
-         * IDT, IST1, GS_BASE and lock-free per-CPU counter must all work before
-         * we accept the AP startup test. The AP deliberately remains offline
-         * and has no scheduler ownership before or after this interrupt.
-         */
-        {
-            struct pros_cpu_local *bsp =
-                &boot_cpu_local_registry.cpus[
-                    boot_cpu_runtime.topology.bsp_index];
-            uint64_t ap_before = __atomic_load_n(
-                &cpu->nmi_entry_count, __ATOMIC_ACQUIRE);
-            uint64_t bsp_before = __atomic_load_n(
-                &bsp->nmi_entry_count, __ATOMIC_ACQUIRE);
-            uint32_t spin_budget = 10000000u;
-            int nmi_rc = pros_apic_lapic_send_nmi(
-                boot_lapic_mmio, cpu->apic_id, 100000u);
-
-            while (nmi_rc == PROS_APIC_OK && spin_budget-- != 0u &&
-                   __atomic_load_n(&cpu->nmi_entry_count,
-                                   __ATOMIC_ACQUIRE) == ap_before)
-                __asm__ volatile ("pause" ::: "memory");
-
-            if (nmi_rc != PROS_APIC_OK ||
-                __atomic_load_n(&cpu->nmi_entry_count,
-                                __ATOMIC_ACQUIRE) != ap_before + 1u ||
-                __atomic_load_n(&bsp->nmi_entry_count,
-                                __ATOMIC_ACQUIRE) != bsp_before ||
-                __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u ||
-                pros_cpu_runtime_state(&boot_cpu_runtime, target) !=
-                    PROS_CPU_STARTING ||
-                cpu->current_thread != 0u || cpu->current_process != 0u) {
-                serial_write("ProsenjitOS: ERROR AP-QEMU directed NMI/IST delivery failed logical ID=");
-                serial_hex64(target);
-                serial_write(" rc=");
-                serial_hex64((uint64_t)(int64_t)nmi_rc);
-                serial_write(" before=");
-                serial_hex64(ap_before);
-                serial_write(" after=");
-                serial_hex64(__atomic_load_n(&cpu->nmi_entry_count,
-                                             __ATOMIC_ACQUIRE));
-                serial_write("\n");
-                return nmi_rc != PROS_APIC_OK
-                    ? PROS_AP_STARTUP_ESTATE : PROS_AP_STARTUP_EFORMAT;
-            }
-        }
-
         ++started;
+        serial_write("ProsenjitOS: AP-QEMU AP READY logical ID=");
+        serial_hex64(target);
+        serial_write("\n");
+
         serial_write("ProsenjitOS: AP-QEMU directed NMI/IST delivery verified logical ID=");
         serial_hex64(target);
         serial_write("\n");
@@ -2139,9 +2210,24 @@ static int ap_startup_qemu_selftest(void)
         return PROS_AP_STARTUP_ESTATE;
     }
 
-    serial_write("ProsenjitOS: AP hardware INIT/SIPI and C-entry READY QEMU test passed; APs started=");
+    rc = ap_startup_qemu_nmi_rendezvous(count);
+    if (rc != PROS_AP_STARTUP_OK) {
+        serial_write("ProsenjitOS: ERROR AP-QEMU concurrent directed NMI rendezvous failed rc=");
+        serial_hex64((uint64_t)(int64_t)rc);
+        serial_write("\\n");
+        return rc;
+    }
+    for (uint32_t target = 0u; target < count; ++target) {
+        if (target == boot_cpu_runtime.topology.bsp_index)
+            continue;
+        serial_write("ProsenjitOS: AP-QEMU directed NMI/IST delivery verified logical ID=");
+        serial_hex64(target);
+        serial_write("\\n");
+    }
+
+    serial_write("ProsenjitOS: AP hardware INIT/SIPI, C-entry READY and concurrent directed NMI/IST QEMU test passed; APs started=");
     serial_hex64(started);
-    serial_write("; all CPUs remain offline except BSP\n");
+    serial_write("; all CPUs remain offline except BSP\\n");
     return PROS_AP_STARTUP_OK;
 }
 #endif
