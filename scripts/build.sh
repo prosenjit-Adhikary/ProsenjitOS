@@ -93,6 +93,17 @@ gcc -std=c11 -Wall -Wextra -Werror -pthread \
     -o "$BUILD/thread_lifetime_test"
 "$BUILD/thread_lifetime_test"
 
+# Barrier-controlled process-thread attach versus state-transition/final-unregister
+# race. This links production process.c/object.c with only architecture/thread
+# service seams stubbed; both lock orderings use the real process ticket lock.
+gcc -std=c11 -Wall -Wextra -Werror -DPROSENJIT_HOST_TEST \
+    -DPROS_PROCESS_TEST_HOOKS -ffunction-sections -fdata-sections -pthread \
+    -I"$ROOT/include" -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/process.c" "$ROOT/kernel/object.c" \
+    "$ROOT/tests/process_attach_race_test.c" \
+    -Wl,--gc-sections -o "$BUILD/process_attach_race_test"
+"$BUILD/process_attach_race_test"
+
 # Validate per-thread user FS/GS base state without touching privileged MSRs.
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
     "$ROOT/tests/user_segment_state_test.c" \
