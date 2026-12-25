@@ -21,9 +21,7 @@
  */
 
 static struct pros_cpu_local test_cpu;
-static struct pros_ticket_lock test_thread_registry_lock =
-    PROS_TICKET_LOCK_INITIALIZER;
-static struct pros_process *published_thread_process;
+static struct pros_thread published_thread;
 
 struct attach_race {
     struct pros_process *process;
@@ -50,19 +48,12 @@ int address_space_cpu_leave(struct pros_address_space *space,
     return 0;
 }
 
-int thread_process_has_live(const struct pros_process *process) {
-    uint64_t flags = pros_ticket_lock_acquire(&test_thread_registry_lock);
-    int live = published_thread_process == process;
-    pros_ticket_lock_release(&test_thread_registry_lock, flags);
-    return live;
-}
-
-int thread_process_is_current(const struct pros_process *process) {
-    (void)process;
-    return 0;
-}
-
-int thread_reap_process(struct pros_process *process) {
+/*
+ * process_unregister() calls this after all registered threads have been
+ * removed. The test is about admission ordering; final thread stack teardown
+ * is outside the host fixture's scope.
+ */
+int __wrap_thread_reap_process(struct pros_process *process) {
     (void)process;
     return 0;
 }
@@ -122,15 +113,16 @@ static void *attach_worker(void *opaque) {
                                 memory_order_acquire) == 0u)
         sched_yield();
 
-    /* Mirror thread_init(): acquire thread registry after process registry. */
-    uint64_t thread_flags =
-        pros_ticket_lock_acquire(&test_thread_registry_lock);
-    published_thread_process = race->process;
-    pros_ticket_lock_release(&test_thread_registry_lock, thread_flags);
-
-    /* Publish is visible before process exit/unregister can pass the gate. */
+    /*
+     * This hook uses thread.c's production thread_registry_lock and the same
+     * insertion helper called by thread_initialize(). The process gate remains
+     * held across the thread-registry publication transaction.
+     */
+    rc = thread_test_publish_process_attachment(
+        race->process, &published_thread, 0xA100u);
+    atomic_store_explicit(&race->attach_result, rc, memory_order_release);
     process_thread_attach_unlock(process_flags);
-    return 0;
+    return rc == 0 ? 0 : (void *)1;
 }
 
 static void *exit_and_unregister_worker(void *opaque) {
@@ -174,7 +166,7 @@ static int attach_wins_race(void) {
     atomic_init(&race.state_result, -99);
     atomic_init(&race.unregister_result, -99);
     atomic_init(&race.attach_result, -99);
-    published_thread_process = 0;
+    memset(&published_thread, 0, sizeof(published_thread));
 
     if (pthread_create(&attach_thread, 0, attach_worker, &race) != 0)
         return -2;
@@ -200,17 +192,17 @@ static int attach_wins_race(void) {
     if (atomic_load_explicit(&race.attach_result, memory_order_acquire) != 0 ||
         atomic_load_explicit(&race.state_result, memory_order_acquire) != 0 ||
         atomic_load_explicit(&race.unregister_result, memory_order_acquire) == 0 ||
-        published_thread_process != &process ||
+        !thread_process_has_live(&process) ||
         atomic_load_explicit(&process.state, memory_order_acquire) !=
             PROS_PROCESS_DEAD ||
         atomic_load_explicit(&process.object.refcount, memory_order_acquire) != 1u)
         return -8;
 
-    /* The published thread blocks final unregister until its registry removal. */
-    uint64_t flags = pros_ticket_lock_acquire(&test_thread_registry_lock);
-    published_thread_process = 0;
-    pros_ticket_lock_release(&test_thread_registry_lock, flags);
-    if (process_unregister(&process) != 0 ||
+    /* The production thread registry entry blocks final unregister. */
+    if (process_unregister(&process) == 0 ||
+        thread_test_remove_process_attachment(&published_thread) != 0 ||
+        thread_process_has_live(&process) ||
+        process_unregister(&process) != 0 ||
         atomic_load_explicit(&process.object.refcount, memory_order_acquire) != 0u)
         return -9;
     return 0;
