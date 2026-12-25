@@ -975,7 +975,7 @@ int address_space_selftest(void) {
         address_space_destroy(&space);
         return -61;
     }
-    if (address_space_unmap_user_page(&space, PROSENJIT_USER_TEST_VA, 0) != -2) {
+    if (address_space_unmap_user_page(&space, PROSENJIT_USER_TEST_VA, 0) != -1) {
         (void)address_space_cpu_leave_for_cpu(&space, simulated_cpu1_id, &simulated_cpu1);
         (void)address_space_cpu_leave_for_cpu(&space, simulated_cpu2_id, &simulated_cpu2);
         address_space_destroy(&space);
