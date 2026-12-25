@@ -23,6 +23,17 @@
 #define ELF_MAX_IMAGE 0x02000000ULL
 #define ELF_MAX_ALIGN 0x10000000ULL
 
+static uint8_t elf_test_fail_stack_allocation;
+static uint8_t elf_test_fail_after_first_image_page;
+
+void pros_elf_test_fail_stack_allocation_once(void) {
+    elf_test_fail_stack_allocation = 1u;
+}
+
+void pros_elf_test_fail_after_first_image_page_once(void) {
+    elf_test_fail_after_first_image_page = 1u;
+}
+
 struct elf64_ehdr {
     uint8_t ident[16];
     uint16_t type, machine;
@@ -584,6 +595,11 @@ int pros_elf_load(struct pros_process *process, const uint8_t *image,
             return PROS_ELF_EINVAL;
         }
         ++mapped;
+        if (elf_test_fail_after_first_image_page) {
+            elf_test_fail_after_first_image_page = 0u;
+            rollback_user_pages(process, start, end);
+            return PROS_ELF_ENOMEM;
+        }
 
         for (uint16_t i = 0; i < eh->phnum; ++i) {
             const struct elf64_phdr *ph =
@@ -636,6 +652,11 @@ int pros_elf_load(struct pros_process *process, const uint8_t *image,
     if (page_mapped(&process->address_space, PROSENJIT_USER_STACK_VA)) {
         rollback_user_pages(process, start, end);
         return PROS_ELF_ECONFLICT;
+    }
+    if (elf_test_fail_stack_allocation) {
+        elf_test_fail_stack_allocation = 0u;
+        rollback_user_pages(process, start, end);
+        return PROS_ELF_ENOMEM;
     }
     {
         uint64_t stack_page = physical_page_alloc_user();

@@ -28,7 +28,8 @@ static int ipc_channel_valid(const struct pros_ipc_channel *channel) {
            channel->object.refcount != 0 &&
            channel->head < PROSENJIT_IPC_CAPACITY &&
            channel->tail < PROSENJIT_IPC_CAPACITY &&
-           channel->count <= PROSENJIT_IPC_CAPACITY;
+           channel->count <= PROSENJIT_IPC_CAPACITY &&
+           channel->waiter_count <= PROSENJIT_IPC_CAPACITY;
 }
 
 int ipc_channel_init(struct pros_ipc_channel *channel) {
@@ -154,6 +155,41 @@ int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *threa
     channel->waiters[channel->waiter_count++] = thread;
     ipc_unlock(channel, irq_flags);
     return PROSENJIT_IPC_OK;
+}
+
+/*
+ * Read-only gate used by process termination before mutating any thread or
+ * run-queue state. On this UP scheduler a valid blocked waiter must occur
+ * exactly once in the channel's bounded waiter array.
+ */
+int ipc_channel_waiter_valid(struct pros_ipc_channel *channel,
+                              struct pros_thread *thread) {
+    if (!ipc_channel_valid(channel) || !thread) return 0;
+    uint64_t irq_flags = ipc_lock(channel);
+    uint32_t matches = 0u;
+    int valid = ipc_channel_valid(channel);
+    if (valid) {
+        for (uint32_t i = 0u; i < channel->waiter_count; ++i) {
+            struct pros_thread *waiter = channel->waiters[i];
+            if (!waiter || waiter->wait_channel != channel ||
+                waiter->state != PROS_THREAD_BLOCKED) {
+                valid = 0;
+                break;
+            }
+            for (uint32_t j = i + 1u; j < channel->waiter_count; ++j) {
+                if (channel->waiters[j] == waiter) {
+                    valid = 0;
+                    break;
+                }
+            }
+            if (!valid) break;
+            if (waiter == thread) ++matches;
+        }
+    }
+    valid = valid && matches == 1u && thread->wait_channel == channel &&
+            thread->state == PROS_THREAD_BLOCKED;
+    ipc_unlock(channel, irq_flags);
+    return valid;
 }
 
 int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,

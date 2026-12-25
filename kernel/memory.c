@@ -43,6 +43,14 @@ static uint64_t failed_allocations;
 /* High pages are tracked at boot but stay unavailable until the RAM direct map is live. */
 static uint64_t allocation_limit = BOOTSTRAP_PHYS_LIMIT;
 static uint64_t allocation_hint_page;
+static uint32_t alloc_test_successes_remaining;
+static uint8_t alloc_test_failure_armed;
+
+void physical_memory_test_fail_allocation_after(
+    uint32_t successful_allocations) {
+    alloc_test_successes_remaining = successful_allocations;
+    alloc_test_failure_armed = 1u;
+}
 
 static inline void bitmap_set(uint64_t page) {
     page_bitmap[page >> 6] |= 1ULL << (page & 63ULL);
@@ -327,6 +335,15 @@ int physical_memory_enable_high_allocations(void) {
 }
 
 uint64_t physical_page_alloc(void) {
+    if (alloc_test_failure_armed) {
+        if (alloc_test_successes_remaining == 0u) {
+            alloc_test_failure_armed = 0u;
+            ++failed_allocations;
+            return 0u;
+        }
+        --alloc_test_successes_remaining;
+    }
+
     uint64_t page_limit = allocation_limit / PROSENJIT_PAGE_SIZE;
     uint64_t word_count = (page_limit + 63ULL) / 64ULL;
     uint64_t start_word = allocation_hint_page >> 6;

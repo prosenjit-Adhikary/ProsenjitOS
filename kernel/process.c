@@ -3,6 +3,19 @@
 #include "paging.h"
 #include "thread.h"
 #include "security_monitor.h"
+#include "security_exec.h"
+#include "elf_loader.h"
+
+static uint64_t process_irq_save(void) {
+    uint64_t flags;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
+    return flags;
+}
+
+static void process_irq_restore(uint64_t flags) {
+    __asm__ volatile ("pushq %0; popfq" :: "r"(flags) : "memory", "cc");
+}
+
 
 extern int paging_switch_kernel(void);
 
@@ -13,6 +26,26 @@ static int process_release_resources(struct pros_process *process);
 static int process_has_children(const struct pros_process *process);
 static struct pros_process *process_list;
 static uint64_t next_pid = 1;
+
+static enum pros_process_spawn_test_failpoint process_spawn_failpoint;
+static uint8_t process_test_fail_register;
+
+void process_register_test_fail_once(void) {
+    process_test_fail_register = 1u;
+}
+
+void process_spawn_test_fail_once(
+    enum pros_process_spawn_test_failpoint failpoint) {
+    process_spawn_failpoint = failpoint;
+}
+
+static int process_spawn_test_should_fail(
+    enum pros_process_spawn_test_failpoint failpoint) {
+    if (process_spawn_failpoint != failpoint)
+        return 0;
+    process_spawn_failpoint = PROS_PROCESS_SPAWN_FAIL_NONE;
+    return 1;
+}
 
 int process_manager_init(void) {
     process_list = 0;
@@ -28,9 +61,37 @@ struct pros_process *process_lookup(uint64_t pid) {
     return 0;
 }
 
+static int process_registry_has_pid(uint64_t pid) {
+    if (pid == 0u) return 0;
+    for (const struct pros_process *entry = process_list; entry;
+         entry = entry->next)
+        if (entry->pid == pid) return 1;
+    return 0;
+}
+
+static int process_handle_table_empty(const struct pros_process *process) {
+    if (!process || handle_table_can_close_all(&process->handles) != 0)
+        return 0;
+    for (uint32_t i = 0; i < PROSENJIT_HANDLE_MAX; ++i) {
+        const struct pros_handle_entry *entry = &process->handles.entries[i];
+        if (entry->object || entry->rights != 0u)
+            return 0;
+    }
+    return 1;
+}
+
 int process_register(struct pros_process *process) {
+    uint64_t irq_flags = process_irq_save();
+    if (process_test_fail_register) {
+        process_test_fail_register = 0u;
+        process_irq_restore(irq_flags);
+        return -1;
+    }
     if (!process_is_live(process) || process->pid == 0 ||
-        process_lookup(process->pid) != 0) return -1;
+        process_registry_has_pid(process->pid)) {
+        process_irq_restore(irq_flags);
+        return -1;
+    }
     process->next = process_list;
     process_list = process;
     if (process->pid >= next_pid) {
@@ -39,23 +100,48 @@ int process_register(struct pros_process *process) {
         else
             next_pid = process->pid + 1;
     }
+    process_irq_restore(irq_flags);
     return 0;
 }
 
 int process_unregister(struct pros_process *process) {
-    if (!process) return -1;
+    uint64_t irq_flags = process_irq_save();
+    if (!process) {
+        process_irq_restore(irq_flags);
+        return -1;
+    }
+
     struct pros_process **link = &process_list;
     while (*link && *link != process) link = &(*link)->next;
     if (!*link || process->state != PROS_PROCESS_DEAD ||
-        process->address_space.root != 0 || process->object.refcount != 1 ||
-        thread_process_has_live(process) || thread_process_is_current(process))
+        process->object.type != PROS_OBJECT_PROCESS ||
+        process->object.reserved != 0u || process->object.refcount != 1u ||
+        process->address_space.root != 0 ||
+        process->address_space.owned_pages != 0 ||
+        !process_handle_table_empty(process) ||
+        process_has_children(process) ||
+        thread_process_has_live(process) || thread_process_is_current(process)) {
+        process_irq_restore(irq_flags);
         return -1;
-    if (thread_reap_process(process) != 0) return -1;
+    }
+
+    /* All externally owned resources must already be gone before unlink. */
+    if (thread_reap_process(process) != 0) {
+        process_irq_restore(irq_flags);
+        return -1;
+    }
+
     *link = process->next;
     process->next = 0;
     if (current_process == process) {
+        if (paging_switch_kernel() != 0) {
+            /* The root is already empty; keep registry ownership if switch fails. */
+            process->next = *link;
+            *link = process;
+            process_irq_restore(irq_flags);
+            return -1;
+        }
         current_process = 0;
-        (void)paging_switch_kernel();
     }
 
     /*
@@ -65,9 +151,10 @@ int process_unregister(struct pros_process *process) {
      */
     (void)pros_security_monitor_clear(process->pid);
 
-    if (object_release(&process->object) != 0)
-        return -1;
-    return 0;
+    /* Type/refcount were preflighted, so this final release cannot fail. */
+    int rc = object_release(&process->object);
+    process_irq_restore(irq_flags);
+    return rc == 0 ? 0 : -1;
 }
 
 
@@ -84,8 +171,13 @@ static int process_is_active(const struct pros_process *process) {
 
 static int process_has_children(const struct pros_process *process) {
     if (!process) return 0;
+    /*
+     * A DEAD child remains a live registry object until final unregister.
+     * Its parent pointer must not outlive the parent storage, even if the
+     * child's PID is already hidden from ordinary process_lookup().
+     */
     for (struct pros_process *child = process_list; child; child = child->next)
-        if (child->parent == process && child->state != PROS_PROCESS_DEAD)
+        if (child->parent == process)
             return 1;
     return 0;
 }
@@ -150,7 +242,7 @@ int process_create(struct pros_process *parent,
                    uint32_t security_level) {
     if (!child || pid == 0) return -1;
     if (parent && !process_is_active(parent)) return -1;
-    if (process_lookup(pid) != 0) return -1;
+    if (process_registry_has_pid(pid)) return -1;
     if (process_init(child, pid, security_level) != 0) return -1;
 
     child->parent_pid = parent ? parent->pid : 0;
@@ -171,51 +263,374 @@ int process_create(struct pros_process *parent,
     return 0;
 }
 
+/* Caller holds process IRQ exclusion when using this registry membership test. */
+static int process_pointer_registered(const struct pros_process *process) {
+    for (struct pros_process *it = process_list; it; it = it->next)
+        if (it == process)
+            return 1;
+    return 0;
+}
+
+/*
+ * General native ELF spawn transaction:
+ *   NEW process -> load ELF/argv/envp -> prepare stable CPL3 thread frame
+ *   -> enqueue thread -> publish process registry entry.
+ *
+ * The final publication is protected by the current UP interrupt exclusion.
+ * This is not an SMP lock; the API must be upgraded before SMP is enabled.
+ */
+int process_spawn(struct pros_process *parent,
+                  struct pros_process *child,
+                  struct pros_thread *thread,
+                  uint64_t pid, uint64_t tid, uint32_t security_level,
+                  const uint8_t *image, uint64_t image_size,
+                  const struct pros_file_admission_record *admission,
+                  const char *const *argv, uint32_t argc,
+                  const char *const *envp, uint32_t envc) {
+    if (!child || !thread || !image || image_size == 0u ||
+        image_size > 0x02000000ULL || !admission ||
+        pid == 0u || tid == 0u)
+        return -1;
+
+    /*
+     * Bind the caller's VFS/security admission result to these exact bytes.
+     * The record is kernel-produced; recomputing the digest prevents a
+     * previously admitted image record from being reused for different data.
+     */
+    uint8_t image_digest[PROS_FILE_SHA256_BYTES];
+    uint8_t digest_difference = 0u;
+    pros_sha256(image, image_size, image_digest);
+    for (uint32_t i = 0u; i < PROS_FILE_SHA256_BYTES; ++i)
+        digest_difference |= (uint8_t)(image_digest[i] ^ admission->sha256[i]);
+    if (digest_difference != 0u)
+        return -24;
+
+    uint64_t irq_flags = process_irq_save();
+    if (process_pointer_registered(child) || process_lookup(pid) != 0) {
+        process_irq_restore(irq_flags);
+        return -2;
+    }
+    if (parent && !process_pointer_registered(parent)) {
+        process_irq_restore(irq_flags);
+        return -20;
+    }
+    if (parent && !process_is_active(parent)) {
+        process_irq_restore(irq_flags);
+        return -21;
+    }
+    if (parent && security_level > parent->security_level) {
+        process_irq_restore(irq_flags);
+        return -22;
+    }
+    if (parent && !(parent->capability_policy & PROSENJIT_CAP_EXECUTE)) {
+        process_irq_restore(irq_flags);
+        return -23;
+    }
+
+    if (process_init(child, pid, security_level) != 0) {
+        process_irq_restore(irq_flags);
+        return -3;
+    }
+    int failure_code = -7;
+    child->parent = parent;
+    if (process_spawn_test_should_fail(PROS_PROCESS_SPAWN_FAIL_AFTER_INIT)) {
+        failure_code = -5001;
+        goto rollback_process;
+    }
+    child->parent_pid = parent ? parent->pid : 0u;
+    if (!child->fs_identity_valid) {
+        int abort_rc = process_spawn_abort(child, thread);
+        process_irq_restore(irq_flags);
+        return abort_rc == 0 ? -4 : -4000 + abort_rc;
+    }
+    /* A child starts with no inherited handles and cannot exceed its parent
+     * capability or syscall policy, even when a kernel caller requests it. */
+    if (parent) {
+        child->capability_policy &= parent->capability_policy;
+        child->syscall_policy &= parent->syscall_policy;
+    }
+
+    /*
+     * Executable admission is mandatory for every native spawn. The caller
+     * obtains this record from the VFS admission broker (or another explicit
+     * kernel trust source); this boundary verifies the bytes and enforces
+     * ALLOW/BLOCK/QUARANTINE before ELF mapping begins.
+     */
+    if (pros_security_exec_admit(child, admission, 0u, 0) !=
+        PROS_SECURITY_EXEC_ALLOW) {
+        int abort_rc = process_spawn_abort(child, thread);
+        process_irq_restore(irq_flags);
+        return abort_rc == 0 ? -8 : -4000 + abort_rc;
+    }
+
+    if (process_spawn_test_should_fail(PROS_PROCESS_SPAWN_FAIL_AFTER_ADMISSION)) {
+        failure_code = -5002;
+        goto rollback_process;
+    }
+
+    struct pros_elf_load_result loaded;
+    int loader_rc = pros_elf_load_with_args(child, image, image_size,
+                                             argv, argc, envp, envc,
+                                             &loaded);
+    if (loader_rc != PROS_ELF_OK) {
+        failure_code = -1000 + loader_rc;
+        goto rollback_process;
+    }
+    if (process_spawn_test_should_fail(PROS_PROCESS_SPAWN_FAIL_AFTER_ELF_LOAD)) {
+        failure_code = -5003;
+        goto rollback_process;
+    }
+
+    child->user_entry = loaded.entry;
+    child->user_stack_top = loaded.stack_top;
+
+    if (thread_init(thread, child, tid, loaded.entry) != 0) {
+        failure_code = -2001;
+        goto rollback_process;
+    }
+    if (process_spawn_test_should_fail(
+            PROS_PROCESS_SPAWN_FAIL_AFTER_THREAD_INIT)) {
+        failure_code = -5004;
+        goto rollback_process;
+    }
+    if (thread_build_initial_user_frame(thread, loaded.entry,
+                                        loaded.stack_top, 0u) != 0) {
+        failure_code = -2002;
+        goto rollback_process;
+    }
+    if (process_spawn_test_should_fail(
+            PROS_PROCESS_SPAWN_FAIL_AFTER_USER_FRAME)) {
+        failure_code = -5005;
+        goto rollback_process;
+    }
+
+    /*
+     * READY is an internal prepared state here. Interrupts remain disabled,
+     * so neither lookup nor scheduling can observe the child until both
+     * queue admission and process registration have succeeded.
+     */
+    child->state = PROS_PROCESS_READY;
+    if (process_spawn_test_should_fail(
+            PROS_PROCESS_SPAWN_FAIL_BEFORE_ENQUEUE)) {
+        failure_code = -3003;
+        goto rollback_process;
+    }
+    if (thread_enqueue(thread) != 0) {
+        failure_code = -3001;
+        goto rollback_thread;
+    }
+
+    if (process_spawn_test_should_fail(
+            PROS_PROCESS_SPAWN_FAIL_AFTER_ENQUEUE)) {
+        failure_code = -5007;
+        goto rollback_thread;
+    }
+
+    if (process_register(child) != 0) {
+        failure_code = -3002;
+        goto rollback_thread;
+    }
+
+    (void)pros_security_monitor_clear(child->pid);
+    process_irq_restore(irq_flags);
+    return 0;
+
+rollback_thread:
+rollback_process:
+    {
+        int abort_rc = process_spawn_abort(child, thread);
+        process_irq_restore(irq_flags);
+        return abort_rc == 0 ? failure_code : -4000 + abort_rc;
+    }
+}
+
+int process_spawn_abort(struct pros_process *child,
+                        struct pros_thread *thread) {
+    if (!child)
+        return -1;
+    (void)thread; /* Registry membership, not this hint, owns rollback. */
+    uint64_t irq_flags = process_irq_save();
+    if (process_pointer_registered(child)) {
+        process_irq_restore(irq_flags);
+        return -2;
+    }
+    /*
+     * The process object must have exactly its creator reference before any
+     * destructive cleanup. Otherwise teardown could destroy the address space
+     * and handles, then discover an outstanding external reference too late.
+     */
+    if (child->object.type != PROS_OBJECT_PROCESS ||
+        child->object.refcount != 1u) {
+        if (child->object.type == PROS_OBJECT_PROCESS &&
+            child->object.refcount != 0u) {
+            child->quarantined = 1u;
+            child->quarantine_previous_state =
+                (uint8_t)(child->state + 1u);
+            child->state = PROS_PROCESS_BLOCKED;
+        }
+        process_irq_restore(irq_flags);
+        return -5;
+    }
+
+    /*
+     * Abort is retryable: if a preflight rejects, quarantine the unpublished
+     * process so a queued thread cannot execute. A later call may retry after
+     * the integrity problem has been repaired.
+     */
+    /* The supplied thread pointer is only a hint; the registry below is
+     * authoritative. Never touch or reject an unrelated caller-owned thread. */
+
+    /*
+     * Never trust the caller's thread pointer as the complete ownership set.
+     * The registry is authoritative: terminate every live child thread, then
+     * preflight/reap every matching record even when the supplied pointer is
+     * NULL or the caller passed a thread that was already detached.
+     */
+    if ((thread_process_has_live(child) &&
+         thread_terminate_process(child) != 0) ||
+        !thread_process_reapable(child) ||
+        thread_reap_process(child) != 0) {
+        child->quarantined = 1u;
+        child->quarantine_previous_state =
+            (uint8_t)(child->state + 1u);
+        child->state = PROS_PROCESS_BLOCKED;
+        process_irq_restore(irq_flags);
+        return -3;
+    }
+
+    if (child->address_space.root &&
+        process_release_resources(child) != 0) {
+        child->quarantined = 1u;
+        child->quarantine_previous_state =
+            (uint8_t)(child->state + 1u);
+        child->state = PROS_PROCESS_BLOCKED;
+        process_irq_restore(irq_flags);
+        return -4;
+    }
+
+    child->quarantined = 0u;
+    child->quarantine_previous_state = 0u;
+    child->parent = 0;
+    child->parent_pid = 0u;
+    child->next = 0;
+    child->user_entry = 0u;
+    child->user_stack_top = 0u;
+    child->state = PROS_PROCESS_DEAD;
+    if (object_release(&child->object) != 0) {
+        /* Keep the descriptor quarantined if the final reference cannot drop. */
+        child->quarantined = 1u;
+        child->quarantine_previous_state =
+            (uint8_t)(child->state + 1u);
+        child->state = PROS_PROCESS_BLOCKED;
+        process_irq_restore(irq_flags);
+        return -5;
+    }
+    process_irq_restore(irq_flags);
+    return 0;
+}
+
+
+
 int process_exit(struct pros_process *process, int32_t exit_code) {
+    /*
+     * Process registry, CR3 and thread/IPC waiter state form one UP
+     * termination transaction. IRQ exclusion is not an SMP lock.
+     */
+    uint64_t irq_flags = process_irq_save();
+    int rc = -1;
     if (!process_is_live(process) ||
         process->state == PROS_PROCESS_DEAD ||
         process->state == PROS_PROCESS_ZOMBIE ||
         process_has_children(process))
-        return -1;
+        goto out;
 
-    if (current_process == process) {
-        /*
-         * Return to the kernel address space before terminating the current
-         * process. A failed CR3 transition leaves both process and thread
-         * state untouched, so the exit remains retryable.
-         */
+    /* Validate every IPC waiter before changing CR3/current-process state. */
+    if (thread_process_termination_preflight(process) != 0)
+        goto out;
+
+    if (current_process == process || thread_process_is_current(process)) {
         if (paging_switch_kernel() != 0)
-            return -1;
+            goto out;
         current_process = 0;
     }
 
     if (thread_terminate_process(process) != 0)
-        return -1;
+        goto out;
 
-    /* Publish the exit result only after the irreversible thread transition
-     * has succeeded, keeping failed exits observationally non-destructive. */
+    /* Publish exit only after the complete thread termination commit. */
     process->exit_code = exit_code;
     process->quarantined = 0u;
     process->quarantine_previous_state = 0u;
     process->state = PROS_PROCESS_ZOMBIE;
-    return 0;
+    rc = 0;
+
+out:
+    process_irq_restore(irq_flags);
+    return rc;
 }
 int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) {
-    if (!process_is_active(parent) || !exit_code || pid == 0) return -1;
+    /*
+     * Registry, run queue, handle references, CR3 and TSS ownership form one
+     * UP lifecycle transaction. Exclude IRQ scheduling through final reap.
+     * This is not an SMP lock.
+     */
+    uint64_t irq_flags = process_irq_save();
+    int rc = -1;
+    if (!process_is_active(parent) || !exit_code || pid == 0)
+        goto out;
+
     struct pros_process *child = process_lookup(pid);
-    if (!child || child->parent != parent) return -1;
-    if (child->state != PROS_PROCESS_ZOMBIE) return -2;
-    if (child->object.refcount != 1 || !thread_process_reapable(child)) return -3;
+    if (!child || child->parent != parent)
+        goto out;
+    if (child->state != PROS_PROCESS_ZOMBIE) {
+        rc = -2;
+        goto out;
+    }
+    if (child->object.type != PROS_OBJECT_PROCESS ||
+        child->object.reserved != 0u || child->object.refcount != 1u ||
+        process_has_children(child) ||
+        !thread_process_reapable(child) ||
+        !address_space_can_destroy(&child->address_space) ||
+        handle_table_can_close_all(&child->handles) != 0) {
+        rc = -3;
+        goto out;
+    }
+
     int32_t child_exit_code = child->exit_code;
-    if (process_release_resources(child) != 0) return -4;
+
+    /*
+     * Reap thread stacks only after the complete process/thread preflight,
+     * but before releasing handles or page tables. If a later resource
+     * teardown rejects the operation, the zombie remains registered and a
+     * subsequent wait can safely retry with an already-empty thread set.
+     * thread_reap_process performs its own full preflight and UP commit.
+     */
+    if (thread_reap_process(child) != 0) {
+        rc = -4;
+        goto out;
+    }
+    if (process_release_resources(child) != 0) {
+        rc = -4;
+        goto out;
+    }
     child->state = PROS_PROCESS_DEAD;
+    /*
+     * The child was found in the process registry, refcount/current/live
+     * thread conditions were checked above, and thread records were already
+     * reaped. Under the same IRQ-excluded UP transaction, unregister now has
+     * no remaining fallible resource cleanup.
+     */
     if (process_unregister(child) != 0) {
-        /* Keep a fully reaped process visible if final unlinking fails. */
-        child->state = PROS_PROCESS_ZOMBIE;
-        return -5;
+        /* Keep the terminal state truthful; never resurrect a resource-less process. */
+        rc = -5;
+        goto out;
     }
     *exit_code = child_exit_code;
-    return 0;
+    rc = 0;
+
+out:
+    process_irq_restore(irq_flags);
+    return rc;
 }
 
 int process_set_state(struct pros_process *process, uint32_t state) {
@@ -387,7 +802,7 @@ struct pros_process *process_current(void) {
     return current_process;
 }
 
-int process_selftest(void)
+static int process_selftest_run(void)
 {
     struct pros_process parent;
     struct pros_process child;
@@ -461,4 +876,26 @@ int process_selftest(void)
     if (process_unregister(&parent) != 0)
         return -14;
     return 0;
+}
+
+
+/*
+ * Isolated process lifecycle tests must not erase the live boot process
+ * registry or current-process context while kernel startup is in progress.
+ */
+int process_selftest(void)
+{
+    struct pros_process *saved_process_list = process_list;
+    struct pros_process *saved_current_process = current_process;
+    uint64_t saved_next_pid = next_pid;
+
+    int rc = process_selftest_run();
+    int scheduler_rc = thread_manager_selftest_reset();
+
+    process_list = saved_process_list;
+    current_process = saved_current_process;
+    next_pid = saved_next_pid;
+    if (rc == 0 && scheduler_rc != 0)
+        rc = -1;
+    return rc;
 }

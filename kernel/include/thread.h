@@ -30,24 +30,24 @@ struct pros_cpu_context {
     uint64_t rflags;
 };
 
-/* Shared assembly prefix: 15 GPRs followed by the CPU IRET tail.
- * CPL0 tail: RIP, CS, RFLAGS (18 qwords total).
- * CPL3 tail: RIP, CS, RFLAGS, user RSP, user SS (20 qwords total).
+/* Shared assembly prefix: 15 GPRs followed by the complete long-mode IRET tail.
+ * In 64-bit mode the CPU always saves and IRETQ always restores SS:RSP,
+ * including same-CPL kernel interrupts/returns: 20 qwords total.
  * Timer IRQ synthetic vector/error words are before this pointer, not in it.
  */
 struct pros_interrupt_frame {
     uint64_t rax, rbx, rcx, rdx, rsi, rdi, rbp;
     uint64_t r8, r9, r10, r11, r12, r13, r14, r15;
     uint64_t rip, cs, rflags;
-    uint64_t user_rsp, user_ss; /* valid only for PROS_INTERRUPT_FRAME_USER */
+    uint64_t user_rsp, user_ss; /* saved SS:RSP; present for KERNEL and USER frames */
 };
 
 _Static_assert(__builtin_offsetof(struct pros_interrupt_frame, rip) == 120,
                "interrupt GPR prefix ABI changed");
 _Static_assert(__builtin_offsetof(struct pros_interrupt_frame, user_rsp) == 144,
-               "CPL3 user RSP offset changed");
+               "long-mode saved RSP offset changed");
 _Static_assert(sizeof(struct pros_interrupt_frame) == 160,
-               "maximum CPL3 interrupt frame must be 20 qwords");
+               "long-mode interrupt frame must be 20 qwords");
 
 struct pros_thread {
     uint64_t tid;
@@ -73,19 +73,33 @@ struct pros_thread {
     uint32_t kernel_stack_slot;
 };
 
+_Static_assert(__builtin_offsetof(struct pros_thread, context) +
+                   __builtin_offsetof(struct pros_cpu_context, rsp) == 88,
+               "thread_context_switch saved RSP offset changed");
+
 #define PROS_THREAD_KERNEL_STACK_SIZE 16384u
 
 int thread_manager_init(void);
+/* Tear down every temporary scheduler object after process_selftest(). */
+int thread_manager_selftest_reset(void);
 int thread_init(struct pros_thread *thread, struct pros_process *process,
                 uint64_t tid, uint64_t entry);
 /* Create a supervisor-only thread with no process/address-space owner. */
 int thread_init_kernel(struct pros_thread *thread, uint64_t tid, uint64_t entry);
+int thread_build_initial_user_frame(struct pros_thread *thread,
+                                    uint64_t entry,
+                                    uint64_t user_stack_top,
+                                    uint64_t initial_arg0);
+/* One-shot allocator failure hook used only by the kernel spawn regression. */
+void thread_test_fail_kernel_stack_allocation_once(void);
+void thread_test_fail_enqueue_once(void);
 /* Validate kernel-thread ownership, queue admission, and stack cleanup. */
 int thread_kernel_selftest(void);
 int thread_set_state(struct pros_thread *thread, uint32_t state);
 int thread_process_is_current(const struct pros_process *process);
 int thread_process_has_live(const struct pros_process *process);
 int thread_process_reapable(const struct pros_process *process);
+int thread_process_termination_preflight(struct pros_process *process);
 int thread_terminate_process(struct pros_process *process);
 int thread_reap_process(struct pros_process *process);
 int thread_reap_kernel(struct pros_thread *thread);

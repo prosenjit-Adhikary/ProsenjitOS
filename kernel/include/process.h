@@ -19,6 +19,20 @@ enum pros_security_level {
     PROS_SECURITY_SUPER = 2,
 };
 
+struct pros_thread;
+struct pros_file_admission_record;
+
+enum pros_process_spawn_test_failpoint {
+    PROS_PROCESS_SPAWN_FAIL_NONE = 0,
+    PROS_PROCESS_SPAWN_FAIL_AFTER_INIT = 1,
+    PROS_PROCESS_SPAWN_FAIL_AFTER_ADMISSION = 2,
+    PROS_PROCESS_SPAWN_FAIL_AFTER_ELF_LOAD = 3,
+    PROS_PROCESS_SPAWN_FAIL_AFTER_THREAD_INIT = 4,
+    PROS_PROCESS_SPAWN_FAIL_AFTER_USER_FRAME = 5,
+    PROS_PROCESS_SPAWN_FAIL_BEFORE_ENQUEUE = 6,
+    PROS_PROCESS_SPAWN_FAIL_AFTER_ENQUEUE = 7,
+};
+
 struct pros_process {
     struct pros_object object;
     uint64_t pid;
@@ -61,6 +75,19 @@ int process_create(struct pros_process *parent,
                    struct pros_process *child,
                    uint64_t pid,
                    uint32_t security_level);
+int process_spawn(struct pros_process *parent,
+                  struct pros_process *child,
+                  struct pros_thread *thread,
+                  uint64_t pid, uint64_t tid, uint32_t security_level,
+                  const uint8_t *image, uint64_t image_size,
+                  const struct pros_file_admission_record *admission,
+                  const char *const *argv, uint32_t argc,
+                  const char *const *envp, uint32_t envc);
+int process_spawn_abort(struct pros_process *child, struct pros_thread *thread);
+/* One-shot kernel self-test hook; never exposed through the user ABI. */
+void process_spawn_test_fail_once(
+    enum pros_process_spawn_test_failpoint failpoint);
+void process_register_test_fail_once(void);
 int process_set_state(struct pros_process *process, uint32_t state);
 uint32_t process_state(const struct pros_process *process);
 uint64_t process_allowed_capabilities(const struct pros_process *process);

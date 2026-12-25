@@ -1,9 +1,21 @@
 #include <stddef.h>
 #include "thread.h"
+#include "syscall.h"
 #include "ipc.h"
 #include "heap.h"
 #include "memory.h"
 #include "paging.h"
+
+static uint64_t thread_irq_save(void) {
+    uint64_t flags;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
+    return flags;
+}
+
+static void thread_irq_restore(uint64_t flags) {
+    __asm__ volatile ("pushq %0; popfq" :: "r"(flags) : "memory", "cc");
+}
+
 
 static struct pros_thread *runq_head;
 static struct pros_thread *runq_tail;
@@ -21,8 +33,22 @@ extern char stack_top[];
 
 /* Single-CPU allocator until scheduler/run-queue locking is implemented. */
 static uint64_t thread_stack_slots[(PROS_THREAD_STACK_SLOT_COUNT + 63u) / 64u];
+static uint8_t thread_test_fail_stack_allocation;
+static uint8_t thread_test_fail_enqueue;
+
+void thread_test_fail_kernel_stack_allocation_once(void) {
+    thread_test_fail_stack_allocation = 1u;
+}
+
+void thread_test_fail_enqueue_once(void) {
+    thread_test_fail_enqueue = 1u;
+}
 
 static int thread_kernel_stack_allocate(struct pros_thread *thread) {
+    if (thread_test_fail_stack_allocation) {
+        thread_test_fail_stack_allocation = 0u;
+        return -1;
+    }
     uint32_t slot = PROS_THREAD_STACK_SLOT_COUNT;
     for (uint32_t i = 0; i < PROS_THREAD_STACK_SLOT_COUNT; ++i) {
         uint64_t mask = 1ULL << (i & 63u);
@@ -76,6 +102,28 @@ static int thread_kernel_stack_valid(const struct pros_thread *thread) {
         return 0;
 
     uint32_t slot = thread->kernel_stack_slot;
+
+    /*
+     * A stack slot and its physical pages have exactly one registry owner.
+     * Per-record mapping checks alone are insufficient: two corrupted
+     * records can otherwise both validate the same allocation, allowing the
+     * first reap to free resources still referenced by the second record.
+     */
+    for (const struct pros_thread *other = thread_registry; other;
+         other = other->registry_next) {
+        if (other == thread) continue;
+        if (other->kernel_stack_slot == slot ||
+            other->kernel_stack_base == thread->kernel_stack_base)
+            return 0;
+        for (uint32_t i = 0; i < PROS_THREAD_STACK_PAGE_COUNT; ++i) {
+            if (!thread->kernel_stack_pages[i]) return 0;
+            for (uint32_t j = 0; j < PROS_THREAD_STACK_PAGE_COUNT; ++j) {
+                if (other->kernel_stack_pages[j] &&
+                    other->kernel_stack_pages[j] == thread->kernel_stack_pages[i])
+                    return 0;
+            }
+        }
+    }
     if (!(thread_stack_slots[slot >> 6] & (1ULL << (slot & 63u))))
         return 0;
 
@@ -152,7 +200,7 @@ static void thread_restore_kernel_stack(const struct pros_thread *thread) {
 }
 
 /* Queue membership and thread state must change as one scheduler operation. */
-static int thread_is_queued(const struct pros_thread *thread) {
+int thread_is_queued(const struct pros_thread *thread) {
     return thread && (thread == runq_head || thread->next || thread->prev);
 }
 
@@ -247,6 +295,58 @@ int thread_manager_init(void) {
     return 0;
 }
 
+/*
+ * process_selftest() constructs temporary scheduler threads on its own
+ * stack. They must never escape into the live timer scheduler: first move
+ * TSS RSP0 back to the bootstrap stack, prove the current C stack is not
+ * inside any owned thread stack, then release every uniquely-owned stack
+ * and clear all scheduler registries/queues.
+ */
+int thread_manager_selftest_reset(void) {
+    uint64_t rsp;
+    __asm__ volatile ("mov %%rsp, %0" : "=r"(rsp));
+    for (struct pros_thread *it = thread_registry; it; it = it->registry_next) {
+        if (it->kernel_stack_base) {
+            uint64_t base = (uint64_t)(uintptr_t)it->kernel_stack_base;
+            if (base > UINT64_MAX - it->kernel_stack_size ||
+                (rsp >= base && rsp < base + it->kernel_stack_size) ||
+                !thread_kernel_stack_valid(it))
+                return -1;
+        } else if (it->kernel_stack_size != 0 ||
+                   it->kernel_stack_slot != PROS_THREAD_STACK_SLOT_COUNT) {
+            return -1;
+        }
+    }
+
+    if (thread_activate_bootstrap_stack() != 0)
+        return -1;
+
+    struct pros_thread *it = thread_registry;
+    while (it) {
+        struct pros_thread *next = it->registry_next;
+        if (it->kernel_stack_base && thread_kernel_stack_release(it) != 0)
+            return -1;
+        it->next = 0;
+        it->prev = 0;
+        it->registry_next = 0;
+        it->interrupt_frame = 0;
+        it->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+        it->wait_channel = 0;
+        it->blocked_syscall = 0;
+        it->process = 0;
+        it->state = PROS_THREAD_DEAD;
+        it = next;
+    }
+
+    runq_head = 0;
+    runq_tail = 0;
+    current_thread = 0;
+    thread_registry = 0;
+    for (uint32_t i = 0; i < (PROS_THREAD_STACK_SLOT_COUNT + 63u) / 64u; ++i)
+        thread_stack_slots[i] = 0u;
+    return 0;
+}
+
 static int thread_initialize(struct pros_thread *thread,
                               struct pros_process *process,
                               uint32_t owner_kind,
@@ -326,6 +426,75 @@ int thread_init_kernel(struct pros_thread *thread, uint64_t tid,
     return thread_initialize(thread, 0, PROS_THREAD_OWNER_KERNEL, tid, entry);
 }
 
+/*
+ * Build the first user-mode IRET frame without publishing the thread runnable.
+ * The caller owns the later process/run-queue publication transaction.
+ */
+int thread_build_initial_user_frame(struct pros_thread *thread,
+                                    uint64_t entry,
+                                    uint64_t user_stack_top,
+                                    uint64_t initial_arg0) {
+    if (!thread) return -1;
+
+    uint64_t irq_flags = thread_irq_save();
+    int rc = -1;
+    struct pros_process *process = thread->process;
+    int current_boot_handoff =
+        process && thread->state == PROS_THREAD_RUNNING &&
+        current_thread == thread && process_current() == process &&
+        cpu_get_kernel_stack() ==
+            (uint64_t)(uintptr_t)thread->kernel_stack_base +
+                thread->kernel_stack_size;
+
+    if (!process || thread->owner_kind != PROS_THREAD_OWNER_PROCESS ||
+        (thread->state != PROS_THREAD_NEW && !current_boot_handoff) ||
+        thread->wait_channel || thread->blocked_syscall ||
+        thread_is_queued(thread) || !thread_kernel_stack_valid(thread) ||
+        process->quarantined ||
+        (process_state(process) != PROS_PROCESS_NEW &&
+         process_state(process) != PROS_PROCESS_READY &&
+         process_state(process) != PROS_PROCESS_RUNNING) ||
+        process->user_entry != entry ||
+        process->user_stack_top != user_stack_top ||
+        (thread->state == PROS_THREAD_NEW &&
+         (thread->interrupt_frame ||
+          thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE)) ||
+        (current_boot_handoff &&
+         ((!thread->interrupt_frame &&
+           thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE) ||
+          (thread->interrupt_frame &&
+           thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_KERNEL &&
+           !(thread->interrupt_frame ==
+                 &thread->user_interrupt_frame_storage &&
+             thread->interrupt_frame_kind == PROS_INTERRUPT_FRAME_USER)))) ||
+        (user_stack_top & 0xFULL) != 0u ||
+        user_stack_top < sizeof(uint64_t) ||
+        address_space_validate_user_entry(&process->address_space, entry) != 0 ||
+        address_space_validate_user_stack(&process->address_space,
+                                          user_stack_top) != 0 ||
+        address_space_validate_user_range(&process->address_space,
+                                          user_stack_top - sizeof(uint64_t),
+                                          sizeof(uint64_t), 1) != 0)
+        goto out;
+
+    struct pros_interrupt_frame frame = {0};
+    frame.rdi = initial_arg0;
+    frame.rip = entry;
+    frame.cs = 0x1Bu;
+    frame.rflags = 0x202u;
+    frame.user_rsp = user_stack_top;
+    frame.user_ss = 0x23u;
+
+    thread->user_interrupt_frame_storage = frame;
+    thread->interrupt_frame = &thread->user_interrupt_frame_storage;
+    thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
+    rc = 0;
+
+out:
+    thread_irq_restore(irq_flags);
+    return rc;
+}
+
 int thread_process_is_current(const struct pros_process *process) {
     return process && current_thread && current_thread->process == process;
 }
@@ -341,23 +510,80 @@ int thread_process_has_live(const struct pros_process *process) {
 int thread_process_reapable(const struct pros_process *process) {
     if (!process || thread_process_is_current(process) ||
         thread_process_has_live(process)) return 0;
+
+    /*
+     * Read-only preflight before process handles/address space are released.
+     * A late TSS/RSP/stack failure must leave the zombie retryable.
+     */
+    uint64_t rsp;
+    __asm__ volatile ("mov %%rsp, %0" : "=r"(rsp));
+    uint64_t active_tss_stack = cpu_get_kernel_stack();
+
     for (struct pros_thread *thread = thread_registry; thread;
          thread = thread->registry_next) {
-        if (thread->process == process &&
-            (thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
-             thread_is_queued(thread))) return 0;
+        if (thread->process != process) continue;
+        if (thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
+            thread_is_queued(thread)) return 0;
+
+        if (thread->kernel_stack_base) {
+            uint64_t stack_base =
+                (uint64_t)(uintptr_t)thread->kernel_stack_base;
+            if (stack_base > UINT64_MAX - thread->kernel_stack_size)
+                return 0;
+            uint64_t stack_top = stack_base + thread->kernel_stack_size;
+            if (active_tss_stack == stack_top ||
+                (rsp >= stack_base && rsp < stack_top) ||
+                !thread_kernel_stack_valid(thread))
+                return 0;
+        } else if (thread->kernel_stack_size ||
+                   thread->kernel_stack_slot != PROS_THREAD_STACK_SLOT_COUNT ||
+                   thread->kernel_stack_pages[0] ||
+                   thread->kernel_stack_pages[1] ||
+                   thread->kernel_stack_pages[2] ||
+                   thread->kernel_stack_pages[3]) {
+            return 0;
+        }
     }
     return 1;
+}
+
+int thread_process_termination_preflight(struct pros_process *process) {
+    if (!process) return -1;
+    uint64_t irq_flags = thread_irq_save();
+    for (struct pros_thread *thread = thread_registry; thread;
+         thread = thread->registry_next) {
+        if (thread->process != process) continue;
+        if (thread->state == PROS_THREAD_DEAD) {
+            if (thread->wait_channel) {
+                thread_irq_restore(irq_flags);
+                return -1;
+            }
+            continue;
+        }
+        if (thread->wait_channel &&
+            !ipc_channel_waiter_valid(
+                (struct pros_ipc_channel *)thread->wait_channel, thread)) {
+            thread_irq_restore(irq_flags);
+            return -1;
+        }
+    }
+    thread_irq_restore(irq_flags);
+    return 0;
 }
 
 int thread_terminate_process(struct pros_process *process) {
     if (!process) return -1;
 
+    /* Keep the waiter preflight and termination commit atomic on this UP kernel. */
+    uint64_t irq_flags = thread_irq_save();
+    if (thread_process_termination_preflight(process) != 0) {
+        thread_irq_restore(irq_flags);
+        return -1;
+    }
+
     int terminated_current = 0;
 
-    /* Remove process-owned threads from the run queue before clearing their
-     * next/prev links. These fields are the run-queue links, so clearing them
-     * first can truncate traversal of unrelated runnable threads. */
+    /* Unlink process-owned threads before clearing their queue links. */
     struct pros_thread *prev = 0;
     struct pros_thread *it = runq_head;
     while (it) {
@@ -373,14 +599,20 @@ int thread_terminate_process(struct pros_process *process) {
         it = next;
     }
 
-    for (struct pros_thread *thread = thread_registry; thread; thread = thread->registry_next) {
-        if (thread->process != process || thread->state == PROS_THREAD_DEAD) continue;
+    for (struct pros_thread *thread = thread_registry; thread;
+         thread = thread->registry_next) {
+        if (thread->process != process || thread->state == PROS_THREAD_DEAD)
+            continue;
         if (thread == current_thread)
             terminated_current = 1;
-        if (thread->wait_channel) {
-            (void)ipc_channel_cancel_waiter((struct pros_ipc_channel *)thread->wait_channel, thread);
-            thread->wait_channel = 0;
+        if (thread->wait_channel &&
+            ipc_channel_cancel_waiter(
+                (struct pros_ipc_channel *)thread->wait_channel,
+                thread) != PROSENJIT_IPC_OK) {
+            thread_irq_restore(irq_flags);
+            return -1;
         }
+        thread->wait_channel = 0;
         thread->blocked_syscall = 0;
         thread->interrupt_frame = 0;
         thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
@@ -389,41 +621,75 @@ int thread_terminate_process(struct pros_process *process) {
         thread->state = PROS_THREAD_DEAD;
     }
 
-    /* No dead process thread may remain visible as the current thread. */
     if (terminated_current) {
         current_thread = 0;
-        /* The dead thread may be reaped after this transition. */
         (void)thread_activate_bootstrap_stack();
     }
-
+    thread_irq_restore(irq_flags);
     return 0;
 }
 
 int thread_reap_process(struct pros_process *process) {
-    if (!thread_process_reapable(process)) return -1;
+    uint64_t irq_flags = thread_irq_save();
+    if (!thread_process_reapable(process)) {
+        thread_irq_restore(irq_flags);
+        return -1;
+    }
     uint64_t rsp;
     __asm__ volatile ("mov %%rsp, %0" : "=r"(rsp));
     uint64_t active_tss_stack = cpu_get_kernel_stack();
 
-    /* Preflight every matching record before changing the registry. */
+    /*
+     * Phase A: validate every matching record and every stack allocation
+     * before releasing any resource or changing registry links.
+     */
     for (struct pros_thread *thread = thread_registry; thread;
          thread = thread->registry_next) {
         if (thread->process != process) continue;
         uint64_t stack_base = (uint64_t)(uintptr_t)thread->kernel_stack_base;
         if (thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
-            thread_is_queued(thread))
+            thread_is_queued(thread)) {
+            thread_irq_restore(irq_flags);
             return -1;
+        }
         if (thread->kernel_stack_base) {
-            if (stack_base > UINT64_MAX - thread->kernel_stack_size)
+            if (stack_base > UINT64_MAX - thread->kernel_stack_size) {
+                thread_irq_restore(irq_flags);
                 return -1;
+            }
             uint64_t stack_top = stack_base + thread->kernel_stack_size;
             if (active_tss_stack == stack_top ||
                 (rsp >= stack_base && rsp < stack_top) ||
-                !thread_kernel_stack_valid(thread))
+                !thread_kernel_stack_valid(thread)) {
+                thread_irq_restore(irq_flags);
                 return -1;
+            }
+        } else if (thread->kernel_stack_size ||
+                   thread->kernel_stack_slot != PROS_THREAD_STACK_SLOT_COUNT ||
+                   thread->kernel_stack_pages[0] ||
+                   thread->kernel_stack_pages[1] ||
+                   thread->kernel_stack_pages[2] ||
+                   thread->kernel_stack_pages[3]) {
+            thread_irq_restore(irq_flags);
+            return -1;
         }
     }
 
+    /*
+     * Phase B: release stacks while every registry record is still linked.
+     * IRQ exclusion plus the complete preflight makes the commit deterministic
+     * on this UP kernel; registry mutation is deferred until cleanup succeeds.
+     */
+    for (struct pros_thread *thread = thread_registry; thread;
+         thread = thread->registry_next) {
+        if (thread->process == process && thread->kernel_stack_base &&
+            thread_kernel_stack_release(thread) != 0) {
+            thread_irq_restore(irq_flags);
+            return -1;
+        }
+    }
+
+    /* Phase C: all fallible validation/cleanup is complete; unlink records. */
     struct pros_thread **link = &thread_registry;
     while (*link) {
         struct pros_thread *thread = *link;
@@ -432,9 +698,6 @@ int thread_reap_process(struct pros_process *process) {
             continue;
         }
         *link = thread->registry_next;
-        if (thread->kernel_stack_base &&
-            thread_kernel_stack_release(thread) != 0)
-            return -1;
         thread->registry_next = 0;
         thread->process = 0;
         thread->interrupt_frame = 0;
@@ -442,6 +705,7 @@ int thread_reap_process(struct pros_process *process) {
         thread->wait_channel = 0;
         thread->blocked_syscall = 0;
     }
+    thread_irq_restore(irq_flags);
     return 0;
 }
 int thread_reap_kernel(struct pros_thread *thread) {
@@ -491,6 +755,10 @@ uint32_t thread_state(const struct pros_thread *thread) {
 }
 
 int thread_enqueue(struct pros_thread *thread) {
+    if (thread_test_fail_enqueue) {
+        thread_test_fail_enqueue = 0u;
+        return -1;
+    }
     if (!thread || thread->state == PROS_THREAD_DEAD ||
         thread->state == PROS_THREAD_BLOCKED ||
         !thread_process_runnable(thread))
@@ -780,19 +1048,30 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
     current_thread = next;
     current_thread->state = PROS_THREAD_RUNNING;
 
-    if (next->interrupt_frame)
+    if (next->interrupt_frame) {
+        if (frame_kind == PROS_INTERRUPT_FRAME_USER)
+            syscall_debug_selected_frame(next->interrupt_frame);
         return next->interrupt_frame;
+    }
 
-    /* First interrupt-driven run: synthesize a CPL0 iret frame. */
+    /* First interrupt-driven run: synthesize a complete long-mode IRET frame. */
     /*
-     * A first-run kernel frame has only the 15-GPR prefix plus the
-     * three-qword CPL0 IRET tail. Do not reserve the CPL3-only RSP/SS words:
-     * IRETQ will not consume them for a ring-0 return.
+     * Long mode always restores SS:RSP with IRETQ, including a CPL0 return.
+     * Keep all five IRET words in every frame; a three-word kernel tail makes
+     * IRETQ read the guard page above this stack while loading RSP/SS.
      */
-    const size_t kernel_frame_size =
-        __builtin_offsetof(struct pros_interrupt_frame, user_rsp);
+    const size_t kernel_frame_size = sizeof(struct pros_interrupt_frame);
+    /*
+     * The cooperative context.rsp points at its saved callee-register frame,
+     * not at an empty runtime stack. An interrupt-driven first run must place
+     * the IRET frame at the top of the owned kernel stack so IRET leaves RSP
+     * at stack_top with the normal SysV call alignment.
+     */
+    uint64_t kernel_stack_top =
+        (uint64_t)(uintptr_t)next->kernel_stack_base +
+        next->kernel_stack_size;
     struct pros_interrupt_frame *frame =
-        (struct pros_interrupt_frame *)(uintptr_t)(next->context.rsp -
+        (struct pros_interrupt_frame *)(uintptr_t)(kernel_stack_top -
                                                    kernel_frame_size);
     frame->rax = frame->rbx = frame->rcx = frame->rdx = 0;
     frame->rsi = frame->rdi = frame->rbp = 0;
@@ -802,8 +1081,12 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
     frame->rip = (uint64_t)(uintptr_t)thread_start_trampoline;
     frame->cs = 0x08;
     frame->rflags = 0x202;
+    frame->user_rsp = kernel_stack_top;
+    frame->user_ss = 0; /* Long-mode kernel SS is the permitted null selector. */
     next->interrupt_frame = frame;
     next->interrupt_frame_kind = PROS_INTERRUPT_FRAME_KERNEL;
+    if (frame_kind == PROS_INTERRUPT_FRAME_USER)
+        syscall_debug_selected_frame(frame);
     return frame;
 }
 
@@ -870,6 +1153,62 @@ int thread_kernel_selftest(void) {
         probe.state != PROS_THREAD_NEW ||
         !thread_kernel_stack_valid(&probe))
         return -3;
+
+    /*
+     * Regression: two registry records must never validate the same kernel
+     * stack allocation. A rejected process reap must leave both records and
+     * the original stack allocation untouched.
+     */
+    static struct pros_thread alias_probe;
+    if (alias_probe.registry_next || alias_probe.kernel_stack_base ||
+        thread_init_kernel(&alias_probe, UINT64_MAX - 2u,
+                           (uint64_t)(uintptr_t)thread_kernel_selftest_entry) != 0)
+        return -3;
+    void *alias_stack_base = alias_probe.kernel_stack_base;
+    uint64_t alias_stack_size = alias_probe.kernel_stack_size;
+    uint64_t alias_stack_pages[4];
+    for (uint32_t i = 0; i < 4u; ++i)
+        alias_stack_pages[i] = alias_probe.kernel_stack_pages[i];
+    uint32_t alias_stack_slot = alias_probe.kernel_stack_slot;
+
+    alias_probe.kernel_stack_base = probe.kernel_stack_base;
+    alias_probe.kernel_stack_size = probe.kernel_stack_size;
+    alias_probe.kernel_stack_slot = probe.kernel_stack_slot;
+    for (uint32_t i = 0; i < 4u; ++i)
+        alias_probe.kernel_stack_pages[i] = probe.kernel_stack_pages[i];
+    probe.process = (struct pros_process *)(uintptr_t)1u;
+    alias_probe.process = probe.process;
+    probe.state = PROS_THREAD_DEAD;
+    alias_probe.state = PROS_THREAD_DEAD;
+    struct pros_thread *probe_registry_next = probe.registry_next;
+    struct pros_thread *alias_registry_next = alias_probe.registry_next;
+    if (thread_kernel_stack_valid(&probe) ||
+        thread_kernel_stack_valid(&alias_probe) ||
+        thread_process_reapable(probe.process) ||
+        thread_reap_process(probe.process) != -1 ||
+        probe.registry_next != probe_registry_next ||
+        alias_probe.registry_next != alias_registry_next ||
+        probe.kernel_stack_base == 0 || alias_probe.kernel_stack_base == 0) {
+        probe.process = 0;
+        alias_probe.process = 0;
+        return -3;
+    }
+
+    probe.process = 0;
+    alias_probe.process = 0;
+    probe.state = PROS_THREAD_NEW;
+    alias_probe.kernel_stack_base = alias_stack_base;
+    alias_probe.kernel_stack_size = alias_stack_size;
+    alias_probe.kernel_stack_slot = alias_stack_slot;
+    for (uint32_t i = 0; i < 4u; ++i)
+        alias_probe.kernel_stack_pages[i] = alias_stack_pages[i];
+    alias_probe.state = PROS_THREAD_DEAD;
+    if (!thread_kernel_stack_valid(&probe) ||
+        !thread_kernel_stack_valid(&alias_probe) ||
+        thread_reap_kernel(&alias_probe) != 0 ||
+        alias_probe.kernel_stack_base || alias_probe.registry_next)
+        return -3;
+
     /* Reject owner/process mismatches before they can enter the run queue. */
     struct pros_process *saved_process = process_current();
     if (!saved_process) return -4;
