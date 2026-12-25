@@ -313,12 +313,16 @@ struct reap_race {
     struct pros_process *child;
     _Atomic int lookup_result;
     _Atomic int claim_result;
+    _Atomic uint32_t allow_lookup_release;
 };
 static void *reap_lookup_worker(void *opaque) {
     struct reap_race *race = (struct reap_race *)opaque;
     struct pros_process *found = process_lookup_retain(race->child->pid);
     atomic_store_explicit(&race->lookup_result, found == race->child ? 1 : 0,
                           memory_order_release);
+    while (found && atomic_load_explicit(&race->allow_lookup_release,
+                                         memory_order_acquire) == 0u)
+        sched_yield();
     if (found && object_release(&found->object) != 0) return (void *)1;
     return 0;
 }
@@ -353,7 +357,7 @@ static int process_reap_lookup_races(void) {
         return -2;
     memset(&race, 0, sizeof(race));
     race.parent = &parent; race.child = &child;
-    atomic_init(&race.lookup_result, -1); atomic_init(&race.claim_result, -99);
+    atomic_init(&race.lookup_result, -1); atomic_init(&race.claim_result, -99); atomic_init(&race.allow_lookup_release, 0u);
 
     /* Earlier lookup ticket retains the child, so the later claim must fail. */
     flags = process_test_registry_lock();
@@ -369,8 +373,16 @@ static int process_reap_lookup_races(void) {
         (void)pthread_join(second, &second_result); return -5;
     }
     process_test_registry_unlock(flags);
-    if (pthread_join(first, &first_result) != 0 ||
-        pthread_join(second, &second_result) != 0 || first_result != 0 ||
+    uint32_t lookup_wait = 0u;
+    while (atomic_load_explicit(&race.lookup_result, memory_order_acquire) != 1 &&
+           lookup_wait++ < 100000000u) sched_yield();
+    if (lookup_wait >= 100000000u || pthread_join(second, &second_result) != 0) {
+        atomic_store_explicit(&race.allow_lookup_release, 1u, memory_order_release);
+        (void)pthread_join(first, &first_result);
+        return -51;
+    }
+    atomic_store_explicit(&race.allow_lookup_release, 1u, memory_order_release);
+    if (pthread_join(first, &first_result) != 0 || first_result != 0 ||
         second_result == 0 ||
         atomic_load_explicit(&race.lookup_result, memory_order_acquire) != 1 ||
         atomic_load_explicit(&race.claim_result, memory_order_acquire) == 0 ||
@@ -380,6 +392,7 @@ static int process_reap_lookup_races(void) {
     /* Earlier claim ticket closes lookup admission until the claim is released. */
     atomic_store_explicit(&race.lookup_result, -1, memory_order_release);
     atomic_store_explicit(&race.claim_result, -99, memory_order_release);
+    atomic_store_explicit(&race.allow_lookup_release, 0u, memory_order_release);
     flags = process_test_registry_lock();
     if (pthread_create(&first, 0, reap_claim_worker, &race) != 0) {
         process_test_registry_unlock(flags); return -7;
