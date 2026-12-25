@@ -21,6 +21,7 @@ The DML source is in `user/desktop/`. It now includes:
 - A bounded desktop registry and versioned, size-tagged manifest contract, with safe relative entry-point validation, required-feature checks, dependency preflight, cycle detection, and default selection.
 - A runtime lifecycle manager with bounded event queues and monotonic runtime/session generations.
 - Independent session-group managers, opaque session handles, concurrent session isolation, crash monitoring, and an explicit bounded restart policy with caller-supplied cooldown.
+- Fail-closed suspend preparation: all active sessions must stop before the group enters SUSPENDED; start/monitor/restart are gated until resume, and a failed stop vetoes suspend. Resume deliberately leaves sessions stopped for the caller to relaunch.
 - A native process backend that uses the V2 process-spawn ABI, transfers dedicated STOP/ACK IPC capabilities, detects child exit, retains ownership after failed shutdown, and supports cleanup retry.
 - A session-control helper for application STOP handling and ACK retry.
 
