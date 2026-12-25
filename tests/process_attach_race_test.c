@@ -208,21 +208,90 @@ static int attach_wins_race(void) {
     return 0;
 }
 
+static void *unregister_only_worker(void *opaque) {
+    struct attach_race *race = (struct attach_race *)opaque;
+    atomic_store_explicit(&race->unregister_started, 1u, memory_order_release);
+    int rc = process_unregister(race->process);
+    atomic_store_explicit(&race->unregister_result, rc, memory_order_release);
+    return rc == 0 ? 0 : (void *)1;
+}
+
+static void *stale_attach_worker(void *opaque) {
+    struct attach_race *race = (struct attach_race *)opaque;
+    uint64_t process_flags = 0u;
+    int rc = process_thread_attach_lock(race->process, &process_flags);
+    atomic_store_explicit(&race->attach_result, rc, memory_order_release);
+    if (rc == 0) {
+        /* An attach after final unlink is forbidden. */
+        process_thread_attach_unlock(process_flags);
+        return (void *)1;
+    }
+    return 0;
+}
+
+static int wait_for_registry_tickets(uint32_t expected) {
+    for (uint32_t i = 0u; i < 100000000u; ++i) {
+        if (process_test_registry_lock_waiters() >= expected)
+            return 0;
+        sched_yield();
+    }
+    fprintf(stderr, "timed out waiting for %u process-registry tickets\n",
+            expected);
+    return -1;
+}
+
 static int unregister_wins_race(void) {
     struct pros_process process;
-    uint64_t attach_flags = 0u;
+    struct attach_race race;
+    pthread_t unregister_thread, attach_thread;
+    void *unregister_result = 0, *attach_result = 0;
+    uint64_t registry_flags;
 
     init_registered_process(&process, 0xA002u);
     if (process_register(&process) != 0 ||
-        process_set_state(&process, PROS_PROCESS_DEAD) != 0 ||
-        process_unregister(&process) != 0)
+        process_set_state(&process, PROS_PROCESS_DEAD) != 0)
         return -1;
 
-    /* A stale storage address cannot re-enter after registry unlink/release. */
-    if (process_thread_attach_lock(&process, &attach_flags) == 0) {
-        process_thread_attach_unlock(attach_flags);
+    memset(&race, 0, sizeof(race));
+    race.process = &process;
+    atomic_init(&race.attach_locked, 0u);
+    atomic_init(&race.allow_publish, 0u);
+    atomic_init(&race.unregister_started, 0u);
+    atomic_init(&race.state_result, -99);
+    atomic_init(&race.unregister_result, -99);
+    atomic_init(&race.attach_result, -99);
+
+    /*
+     * Hold the real production process registry ticket lock, then queue
+     * unregister first and stale attach second. The queue order is observed
+     * through the production ticket counters before the gate is released.
+     * Unregister therefore unlinks the exact process before attach admission
+     * rechecks membership; the stale stack address must not be published.
+     */
+    registry_flags = process_test_registry_lock();
+    if (pthread_create(&unregister_thread, 0, unregister_only_worker,
+                       &race) != 0)
         return -2;
-    }
+    if (wait_until_u32(&race.unregister_started, 1u,
+                       "unregister-wins worker to start") != 0 ||
+        wait_for_registry_tickets(2u) != 0)
+        return -3;
+    if (pthread_create(&attach_thread, 0, stale_attach_worker, &race) != 0)
+        return -4;
+    if (wait_for_registry_tickets(3u) != 0)
+        return -5;
+
+    process_test_registry_unlock(registry_flags);
+    if (pthread_join(unregister_thread, &unregister_result) != 0 ||
+        pthread_join(attach_thread, &attach_result) != 0 ||
+        unregister_result != 0 || attach_result != 0)
+        return -6;
+
+    if (atomic_load_explicit(&race.unregister_result, memory_order_acquire) != 0 ||
+        atomic_load_explicit(&race.attach_result, memory_order_acquire) == 0 ||
+        atomic_load_explicit(&process.object.refcount, memory_order_acquire) != 0u ||
+        process_lookup_retain(process.pid) != 0)
+        return -7;
     return 0;
 }
 
