@@ -56,6 +56,14 @@ struct pros_cpu_local {
     volatile uint64_t nmi_entry_count;
     volatile uint64_t smp_ipi_entry_count;
     volatile uint64_t smp_ipi_eoi_count;
+    /* Set only after this CPU's private IDT, GS and local APIC are ready. */
+    volatile uint32_t ipi_ready;
+    /* One outstanding remote TLB invalidation per target CPU. */
+    volatile uint32_t tlb_ipi_busy;
+    volatile uint64_t tlb_ipi_request_generation;
+    volatile uint64_t tlb_ipi_ack_generation;
+    volatile uint64_t tlb_ipi_virtual_address;
+    volatile uint64_t tlb_ipi_invalidation_count;
 } __attribute__((aligned(64)));
 
 struct pros_cpu_local_registry {
