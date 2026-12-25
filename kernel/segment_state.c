@@ -139,6 +139,28 @@ static int segment_kernel_gs_matches_current_cpu(uint64_t gs_base)
 #endif
 }
 
+/*
+ * NMI-safe current CPU resolution. The local APIC ID selects a validated
+ * candidate record even before the AP online bit is published; GS_BASE must
+ * independently match that record. This keeps privileged FS/GS MSR access
+ * inside the segment-state owner and rejects stale/sibling CPU-local bases.
+ */
+struct pros_cpu_local *pros_segment_state_current_cpu(void)
+{
+#ifdef PROS_SEGMENT_STATE_HOST_TEST
+    return 0;
+#else
+    struct pros_cpu_local *cpu = kernel_cpu_current_local_candidate();
+    uint64_t gs_base;
+    if (!cpu || cpu->self != (uint64_t)(uintptr_t)cpu)
+        return 0;
+    gs_base = segment_read_msr(PROS_MSR_IA32_GS_BASE);
+    if (!pros_kernel_segment_base_valid(gs_base) || gs_base != cpu->self)
+        return 0;
+    return cpu;
+#endif
+}
+
 static int segment_thread_kind_valid(const struct pros_thread *thread)
 {
     if (!thread) return 0;
