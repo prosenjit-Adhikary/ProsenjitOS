@@ -435,10 +435,9 @@ int pros_apic_encode_lapic_timer_lvt(uint8_t vector, uint8_t periodic,
 {
     uint32_t value;
 
+    /* The scheduler-aware timer stub owns only the fixed LAPIC timer vector. */
     if (!value_out || periodic > 1u || masked > 1u ||
-        vector < PROS_APIC_VECTOR_FIRST_EXTERNAL ||
-        vector > PROS_APIC_VECTOR_LAST_EXTERNAL ||
-        vector == PROS_APIC_VECTOR_SYSCALL)
+        vector != PROS_APIC_VECTOR_TIMER)
         return PROS_APIC_EINVAL;
 
     value = (uint32_t)vector;
