@@ -326,9 +326,11 @@ int ipc_channel_send(struct pros_ipc_channel *channel,
 
     /*
      * Wake while holding the channel lock so publishing the message and
-     * removing a receiver waiter are one atomic state transition.  The
-     * wake path does not touch IPC state, so it is safe to run here.
+     * removing a receiver waiter are one atomic state transition.  Defer the
+     * waiter-reference release until after ipc_unlock: it may be the final
+     * object reference and dispatch the owned-channel finalizer.
      */
+    int release_waiter = 0;
     if (channel->waiter_count != 0) {
         struct pros_thread *thread = channel->waiters[0];
         if (thread_wake(thread) == 0) {
@@ -336,11 +338,12 @@ int ipc_channel_send(struct pros_ipc_channel *channel,
                 channel->waiters[i - 1] = channel->waiters[i];
             --channel->waiter_count;
             channel->waiters[channel->waiter_count] = 0;
-            /* The awakened waiter no longer owns a channel reference. */
-            (void)object_release(&channel->object);
+            release_waiter = 1;
         }
     }
     ipc_unlock(channel, irq_flags);
+    if (release_waiter)
+        (void)object_release(&channel->object);
     return PROSENJIT_IPC_OK;
 }
 
@@ -505,8 +508,9 @@ int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
             channel->waiters[j - 1] = channel->waiters[j];
         --channel->waiter_count;
         channel->waiters[channel->waiter_count] = 0;
-        (void)object_release(&channel->object);
         ipc_unlock(channel, irq_flags);
+        /* The waiter pin may be final; dispatch finalizers only after unlock. */
+        (void)object_release(&channel->object);
         return PROSENJIT_IPC_OK;
     }
     ipc_unlock(channel, irq_flags);
@@ -661,8 +665,9 @@ int ipc_timeout_waiter(struct pros_thread *waiter, uint64_t now)
             channel->waiters[j - 1u] = channel->waiters[j];
         --channel->waiter_count;
         channel->waiters[channel->waiter_count] = 0;
-        (void)object_release(&channel->object);
         ipc_unlock(channel, irq_flags);
+        /* The waiter pin may be final; dispatch finalizers only after unlock. */
+        (void)object_release(&channel->object);
         return 1;
     }
     ipc_unlock(channel, irq_flags);
@@ -687,14 +692,17 @@ int ipc_channel_wake_one(struct pros_ipc_channel *channel) {
     }
     struct pros_thread *thread = channel->waiters[0];
     int rc = thread_wake(thread);
+    int release_waiter = 0;
     if (rc == 0) {
         for (uint32_t i = 1; i < channel->waiter_count; ++i)
             channel->waiters[i - 1] = channel->waiters[i];
         --channel->waiter_count;
         channel->waiters[channel->waiter_count] = 0;
-        (void)object_release(&channel->object);
+        release_waiter = 1;
     }
     ipc_unlock(channel, irq_flags);
+    if (release_waiter)
+        (void)object_release(&channel->object);
     return rc == 0 ? PROSENJIT_IPC_OK : PROSENJIT_IPC_EINVAL;
 }
 
