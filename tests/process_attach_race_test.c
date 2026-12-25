@@ -500,7 +500,7 @@ int main(void) {
 
     rc = lookup_vs_reap_claim_races();
     if (rc != 0) {
-        fprintf(stderr, "lookup-vs-reap-claim race failed: %d\\n", rc);
+        fprintf(stderr, "lookup-vs-reap-claim race failed: %d\n", rc);
         return 1;
     }
 
