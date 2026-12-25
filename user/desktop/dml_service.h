@@ -40,6 +40,10 @@ int pros_dml_service_tick(
     struct pros_dml_service *service,
     uint64_t now_ticks,
     struct pros_dml_session_group_report *report_out);
+int pros_dml_service_event_next(
+    struct pros_dml_service *service,
+    uint64_t session_handle,
+    struct pros_dml_runtime_event *event_out);
 int pros_dml_service_suspend(struct pros_dml_service *service);
 int pros_dml_service_resume(struct pros_dml_service *service);
 int pros_dml_service_active_count(
