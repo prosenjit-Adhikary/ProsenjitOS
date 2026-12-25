@@ -1,4 +1,5 @@
 #include "acpi_root.h"
+#include "acpi_memory.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -51,6 +52,21 @@ static int read_phys(void *context, uint64_t physical, size_t length,
         }
     }
     return -1;
+}
+
+struct admitted_memory {
+    struct memory *memory;
+    const struct pros_acpi_memory_map *map;
+};
+
+static int read_admitted_phys(void *context, uint64_t physical,
+                              size_t length, const uint8_t **mapped)
+{
+    struct admitted_memory *admitted = (struct admitted_memory *)context;
+    if (!admitted || !admitted->memory || !admitted->map ||
+        !pros_acpi_memory_range_allowed(admitted->map, physical, length))
+        return -1;
+    return read_phys(admitted->memory, physical, length, mapped);
 }
 
 static void init_sdt(uint8_t *p, const char *signature, uint32_t length)
@@ -164,9 +180,29 @@ static int test_madt_at_last_root_entry(void)
 int main(void)
 {
     struct memory memory = {0};
+    struct pros_acpi_memory_map admitted_map = {0};
+    struct pros_boot_v1_header boot_header = {0};
+    struct pros_boot_v1_mmap_entry boot_entries[3] = {
+        {0x1000u, 0x1000u, PROSENJIT_BOOT_MEMORY_USABLE, 0u},
+        {0x2000u, 0x1000u, PROSENJIT_BOOT_MEMORY_ACPI_RECLAIM, 0u},
+        {0x3000u, 0x1000u, PROSENJIT_BOOT_MEMORY_RESERVED, 0u}
+    };
+    struct pros_boot_v1_view boot_view = {0};
+    struct admitted_memory admitted = {0};
     struct pros_acpi_root_result result;
     struct pros_acpi_root_result sentinel;
     uint8_t rsdp[36];
+
+    boot_header.mmap_count = 3u;
+    boot_view.header = &boot_header;
+    boot_view.mmap = boot_entries;
+    CHECK(pros_acpi_memory_map_from_boot_v1(&boot_view, &admitted_map) ==
+          PROS_ACPI_MEMORY_OK);
+    admitted.memory = &memory;
+    admitted.map = &admitted_map;
+    CHECK(pros_acpi_memory_range_allowed(&admitted_map, 0x1000u, 44u));
+    CHECK(pros_acpi_memory_range_allowed(&admitted_map, 0x2000u, 44u));
+    CHECK(!pros_acpi_memory_range_allowed(&admitted_map, 0x3000u, 44u));
 
     memory.count = 2u;
     memory.regions[0].base = 0x1000u;
@@ -181,8 +217,8 @@ int main(void)
     init_rsdp2(rsdp, 0x1000u);
 
     memset(&result, 0xA5, sizeof(result));
-    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_phys,
-                              &memory, &result) == PROS_ACPI_ROOT_OK);
+    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_admitted_phys,
+                              &admitted, &result) == PROS_ACPI_ROOT_OK);
     CHECK(result.root_table_phys == 0x1000u);
     CHECK(result.madt_phys == 0x2000u);
     CHECK(result.root_table_length == 44u && result.madt_length == 44u);
@@ -190,22 +226,22 @@ int main(void)
 
     sentinel = result;
     rsdp[8] ^= 1u;
-    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_phys,
-                              &memory, &result) == PROS_ACPI_ROOT_EFORMAT);
+    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_admitted_phys,
+                              &admitted, &result) == PROS_ACPI_ROOT_EFORMAT);
     CHECK(memcmp(&result, &sentinel, sizeof(result)) == 0);
     init_rsdp2(rsdp, 0x1000u);
 
     /* A corrupt root checksum is rejected before its entries are consumed. */
     memory.regions[0].bytes[10] ^= 1u;
-    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_phys,
-                              &memory, &result) == PROS_ACPI_ROOT_ECHECKSUM);
+    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_admitted_phys,
+                              &admitted, &result) == PROS_ACPI_ROOT_ECHECKSUM);
     memory.regions[0].bytes[10] ^= 1u;
 
-    /* Root entry pointers outside the platform mapper's approved ranges fail. */
-    put64(memory.regions[0].bytes + 36u, 0x9000u);
+    /* A generic E820 type-2 reserved pointer is denied by the admission gate. */
+    put64(memory.regions[0].bytes + 36u, 0x3000u);
     checksum(memory.regions[0].bytes, 44u, 9u);
-    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_phys,
-                              &memory, &result) == PROS_ACPI_ROOT_ERANGE);
+    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_admitted_phys,
+                              &admitted, &result) == PROS_ACPI_ROOT_ERANGE);
     put64(memory.regions[0].bytes + 36u, 0x2000u);
     checksum(memory.regions[0].bytes, 44u, 9u);
 
@@ -219,15 +255,15 @@ int main(void)
     memcpy(rsdp1 + 9u, "PROSEN", 6u);
     put32(rsdp1 + 16u, 0x1000u);
     checksum(rsdp1, sizeof(rsdp1), 8u);
-    CHECK(pros_acpi_find_madt(rsdp1, sizeof(rsdp1), read_phys,
-                              &memory, &result) == PROS_ACPI_ROOT_OK);
+    CHECK(pros_acpi_find_madt(rsdp1, sizeof(rsdp1), read_admitted_phys,
+                              &admitted, &result) == PROS_ACPI_ROOT_OK);
     CHECK(result.used_xsdt == 0u && result.madt_phys == 0x2000u);
 
     /* The callback is the only route to physical memory; null arguments fail. */
     CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), 0,
                               &memory, &result) == PROS_ACPI_ROOT_EINVAL);
-    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_phys,
-                              &memory, 0) == PROS_ACPI_ROOT_EINVAL);
+    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_admitted_phys,
+                              &admitted, 0) == PROS_ACPI_ROOT_EINVAL);
 
     CHECK(test_madt_at_last_root_entry() == 0);
 
@@ -244,8 +280,8 @@ int main(void)
     init_sdt(memory.regions[1].bytes, "APIC", 44u);
     init_rsdp2(rsdp, 0x1001u);
     memset(&result, 0, sizeof(result));
-    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_phys,
-                              &memory, &result) == PROS_ACPI_ROOT_OK);
+    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_admitted_phys,
+                              &admitted, &result) == PROS_ACPI_ROOT_OK);
     CHECK(result.root_table_phys == 0x1001u &&
           result.madt_phys == 0x2003u && result.used_xsdt == 1u);
 
