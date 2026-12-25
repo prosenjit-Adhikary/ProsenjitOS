@@ -130,24 +130,55 @@ static int smoke_send_malformed_then_valid_ack(
     struct pros_dml_session_control_message stop = {0};
     struct pros_dml_session_control_message ack = {0};
     uint32_t received = 0u;
+    uint32_t saw_power_control = 0u;
+    uint64_t last_control_nonce = 0u;
     uint64_t rdx_out = 0u;
     /*
      * The child may be scheduled immediately after publication, before its
-     * parent has sent STOP. Use the blocking receive syscall: it atomically
-     * registers the waiter and yields to the parent. A bounded TRY_RECEIVE
-     * loop is not equivalent because the child can exhaust its poll budget
-     * while it is the only runnable thread, exit, and destroy the endpoint
-     * before the parent gets its first post-spawn instruction.
+     * parent has sent a command. Use blocking IPC_RECEIVE so the kernel
+     * atomically registers the waiter and yields to the parent. The same real
+     * CPL3 endpoint handles SUSPEND/RESUME first and then STOP.
      */
-    uint64_t result = smoke_counting_invoke(
-        PROS_DML_SYS_IPC_RECEIVE, control_receive_handle,
-        (uint64_t)(uintptr_t)&stop, (uint64_t)sizeof(stop),
-        (uint64_t)(uintptr_t)&received, &rdx_out, 0);
-    if (result != sizeof(stop) || received != sizeof(stop) ||
-        stop.magic != PROS_DML_SESSION_CONTROL_MAGIC ||
-        stop.version != PROS_DML_SESSION_CONTROL_VERSION ||
-        stop.command != PROS_DML_SESSION_CONTROL_STOP || stop.nonce == 0u)
-        return -1;
+    uint64_t result;
+    for (;;) {
+        received = 0u;
+        result = smoke_counting_invoke(
+            PROS_DML_SYS_IPC_RECEIVE, control_receive_handle,
+            (uint64_t)(uintptr_t)&stop, (uint64_t)sizeof(stop),
+            (uint64_t)(uintptr_t)&received, &rdx_out, 0);
+        if (result != sizeof(stop) || received != sizeof(stop) ||
+            stop.magic != PROS_DML_SESSION_CONTROL_MAGIC ||
+            stop.version != PROS_DML_SESSION_CONTROL_VERSION ||
+            stop.nonce == 0u)
+            return -1;
+
+        if (stop.command == PROS_DML_SESSION_CONTROL_STOP)
+            break;
+        if (stop.command != PROS_DML_SESSION_CONTROL_SUSPEND &&
+            stop.command != PROS_DML_SESSION_CONTROL_RESUME)
+            return -1;
+        if ((last_control_nonce != 0u &&
+             stop.nonce != last_control_nonce + 1u) ||
+            stop.nonce <= last_control_nonce)
+            return -1;
+
+        /* ACK the exact v2 request only after accepting its transition. */
+        ack.magic = PROS_DML_SESSION_CONTROL_MAGIC;
+        ack.version = PROS_DML_SESSION_CONTROL_VERSION;
+        ack.command = PROS_DML_SESSION_CONTROL_ACK;
+        ack.nonce = stop.nonce;
+        result = smoke_counting_invoke(
+            PROS_DML_SYS_IPC_SEND, control_send_handle,
+            (uint64_t)(uintptr_t)&ack, (uint64_t)sizeof(ack), 0u,
+            &rdx_out, 0);
+        if (result != PROSENJIT_SYSCALL_OK)
+            return -8;
+        last_control_nonce = stop.nonce;
+        saw_power_control = 1u;
+    }
+    if (saw_power_control != 0u &&
+        stop.nonce != last_control_nonce + 1u)
+        return -9;
 
     /*
      * The native backend allocates monotonically increasing runtime handles.
@@ -155,7 +186,7 @@ static int smoke_send_malformed_then_valid_ack(
      * The parent must detect/reap this independent child exit, report failure,
      * retain the slot for one explicit cleanup retry, then release ownership.
      */
-    if (stop.nonce == 1u) {
+    if (saw_power_control == 0u && (stop.nonce == 1u) {
         /* Publish a malformed response, never a valid ACK, then crash. */
         ack.magic = PROS_DML_SESSION_CONTROL_MAGIC ^ 1u;
         ack.version = PROS_DML_SESSION_CONTROL_VERSION;
@@ -170,7 +201,7 @@ static int smoke_send_malformed_then_valid_ack(
         return 38;
     }
 
-    if (stop.nonce == 3u) {
+    if (saw_power_control == 0u && (stop.nonce == 3u) {
         /*
          * Deliberately withhold ACK, then block on a second receive. This
          * leaves the child alive but non-runnable while the parent exhausts
@@ -186,7 +217,7 @@ static int smoke_send_malformed_then_valid_ack(
         return result == sizeof(unexpected) ? -6 : -7;
     }
 
-    if (stop.nonce == 4u || stop.nonce == 5u) {
+    if (saw_power_control == 0u && (stop.nonce == 4u || stop.nonce == 5u) {
         /*
          * Do not ACK. Touch a canonical user address that is deliberately
          * outside this process's mappings; the kernel must reap this process
@@ -203,7 +234,8 @@ static int smoke_send_malformed_then_valid_ack(
      * one clean STOP/ACK so the restart path proves recovery independently
      * of the malformed-ACK retry scenario already exercised by handles 1/2.
      */
-    int clean_restart_ack = stop.nonce == 6u;
+    int clean_restart_ack =
+        saw_power_control != 0u || stop.nonce == 6u;
     ack.magic = clean_restart_ack
         ? PROS_DML_SESSION_CONTROL_MAGIC
         : (PROS_DML_SESSION_CONTROL_MAGIC ^ 1u);
