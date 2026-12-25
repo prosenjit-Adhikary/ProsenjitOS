@@ -6,8 +6,11 @@
 #include <string.h>
 
 #include "process.h"
+#include "address_space.h"
 #include "cpu_local.h"
 #include "kernel_cpu.h"
+#include "security_monitor.h"
+#include "thread.h"
 #include "ticket_lock.h"
 
 /*
