@@ -427,9 +427,8 @@ int address_space_usercopy_pin(const struct pros_address_space *space,
         pin_out->virtual_address != 0u || pin_out->size != 0u ||
         !space->root)
         goto out;
-    if (!space->root ||
-        address_space_validate_user_range(space, virtual_address, size,
-                                           write_access) != 0)
+    if (address_space_validate_user_range(space, virtual_address, size,
+                                              write_access) != 0)
         goto out;
 
     uint64_t end = virtual_address + size - 1u;
