@@ -143,6 +143,8 @@ int pros_input_consume_events(uint32_t count)
 
     if (count == 0u || count > PROS_INPUT_QUEUE_CAPACITY)
         return PROS_INPUT_EINVAL;
+    if (__atomic_load_n(&event_consumer_busy, __ATOMIC_ACQUIRE) == 0u)
+        return PROS_INPUT_EBUSY;
     tail = __atomic_load_n(&event_tail, __ATOMIC_RELAXED);
     head = __atomic_load_n(&event_head, __ATOMIC_ACQUIRE);
     if (count > (uint32_t)(head - tail))

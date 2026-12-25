@@ -16,34 +16,24 @@ static int input_peek_commit_test(void)
     if (pros_input_consumer_begin() != PROS_INPUT_OK)
         return 1;
     if (pros_input_consumer_begin() != PROS_INPUT_EBUSY ||
-        pros_input_read_events(events, 2u, &count) != PROS_INPUT_EBUSY) {
+        pros_input_read_events(events, 2u, &count) != PROS_INPUT_EBUSY ||
+        pros_input_submit_key(0x1Eu, 1u, 0x1234u) != PROS_INPUT_OK ||
+        pros_input_peek_events(events, 2u, &count) != PROS_INPUT_OK ||
+        count != 1u || events[0].type != PROS_INPUT_KEY ||
+        events[0].value0 != 0x1Eu ||
+        events[0].timestamp != 0x1234u ||
+        events[0].flags != PROS_INPUT_FLAG_PRESS ||
+        pros_input_consume_events(0u) != PROS_INPUT_EINVAL ||
+        pros_input_consume_events(2u) != PROS_INPUT_EINVAL ||
+        pros_input_peek_events(events, 2u, &count) != PROS_INPUT_OK ||
+        count != 1u || events[0].value0 != 0x1Eu ||
+        pros_input_consume_events(1u) != PROS_INPUT_OK) {
         pros_input_consumer_end();
         return 1;
     }
     pros_input_consumer_end();
     if (pros_input_peek_events(events, 2u, &count) != PROS_INPUT_ENOENT ||
-        count != 0u)
-        return 1;
-
-    if (pros_input_submit_key(0x1Eu, 1u, 0x1234u) != PROS_INPUT_OK ||
-        pros_input_peek_events(events, 2u, &count) != PROS_INPUT_OK ||
-        count != 1u || events[0].type != PROS_INPUT_KEY ||
-        events[0].value0 != 0x1Eu ||
-        events[0].timestamp != 0x1234u ||
-        events[0].flags != PROS_INPUT_FLAG_PRESS)
-        return 1;
-
-    /* Peeking is non-destructive, even after an invalid oversized consume. */
-    if (pros_input_peek_events(events, 2u, &count) != PROS_INPUT_OK ||
-        count != 1u || events[0].value0 != 0x1Eu ||
-        pros_input_consume_events(2u) != PROS_INPUT_EINVAL ||
-        pros_input_peek_events(events, 2u, &count) != PROS_INPUT_OK ||
-        count != 1u || events[0].value0 != 0x1Eu)
-        return 1;
-
-    if (pros_input_consume_events(1u) != PROS_INPUT_OK ||
-        pros_input_peek_events(events, 2u, &count) != PROS_INPUT_ENOENT ||
-        count != 0u)
+        count != 0u || pros_input_consume_events(1u) != PROS_INPUT_EBUSY)
         return 1;
 
     /* The convenience reader commits only the event batch it returns. */
