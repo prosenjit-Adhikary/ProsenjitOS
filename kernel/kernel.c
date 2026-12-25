@@ -4049,7 +4049,7 @@ static void apic_test_lapic_timer(void)
         serial_hex64(elapsed_counts);
         serial_write("; periodic initial count=");
         serial_hex64(periodic_count);
-        serial_write("\\n");
+        serial_write("\n");
     } else {
         serial_write("ProsenjitOS: LAPIC scheduler clock activation failed; rc=");
         serial_hex64((uint64_t)(int64_t)rc);
