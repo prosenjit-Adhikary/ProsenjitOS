@@ -487,6 +487,8 @@ int thread_manager_selftest_reset(void) {
     uint64_t rsp;
     __asm__ volatile ("mov %%rsp, %0" : "=r"(rsp));
     for (struct pros_thread *it = thread_registry; it; it = it->registry_next) {
+        if (!thread_ipc_receive_empty(it))
+            return -1;
         if (it->kernel_stack_base) {
             uint64_t base = (uint64_t)(uintptr_t)it->kernel_stack_base;
             if (base > UINT64_MAX - it->kernel_stack_size ||
@@ -2102,6 +2104,68 @@ int thread_kernel_selftest(void) {
     if (process_current() != 0) return -6;
     process_set_current(saved_process);
     if (process_current() != saved_process) return -6;
+
+    /*
+     * Process termination must cancel a thread-owned receive reservation,
+     * release its transferred channel reference, and leave the queued message
+     * available to another receiver before the thread/address space is reaped.
+     */
+    static struct pros_process receive_termination_process;
+    static struct pros_thread receive_termination_thread;
+    static struct pros_ipc_channel receive_termination_channel;
+    static const uint8_t receive_termination_message[] = {0x71u, 0x72u};
+    uint8_t receive_termination_copy[sizeof(receive_termination_message)] = {0};
+    uint32_t receive_termination_length = 0u;
+    uint64_t receive_termination_token = 0u;
+    if (receive_termination_thread.registry_next ||
+        receive_termination_thread.kernel_stack_base)
+        return -9;
+    receive_termination_process = (struct pros_process){0};
+    receive_termination_process.state = PROS_PROCESS_NEW;
+    if (ipc_channel_init(&receive_termination_channel) != PROSENJIT_IPC_OK ||
+        thread_init(&receive_termination_thread, &receive_termination_process,
+                    UINT64_MAX - 3u,
+                    (uint64_t)(uintptr_t)thread_kernel_selftest_entry) != 0)
+        return -9;
+    receive_termination_thread.state = PROS_THREAD_RUNNING;
+    if (object_retain(&receive_termination_channel.object) != 0 ||
+        ipc_channel_send(&receive_termination_channel,
+                         receive_termination_message,
+                         sizeof(receive_termination_message)) !=
+            PROSENJIT_IPC_OK ||
+        ipc_channel_receive_reserve_for_thread(
+            &receive_termination_channel, &receive_termination_thread,
+            receive_termination_copy, sizeof(receive_termination_copy),
+            &receive_termination_length, &receive_termination_token) !=
+            PROSENJIT_IPC_OK ||
+        receive_termination_token == 0u ||
+        !ipc_channel_receive_reservation_valid_for_thread(
+            &receive_termination_thread) ||
+        receive_termination_process.object.refcount != 0u ||
+        receive_termination_channel.object.refcount != 2u ||
+        thread_process_termination_preflight(
+            &receive_termination_process) != 0 ||
+        thread_terminate_process(&receive_termination_process) != 0 ||
+        receive_termination_thread.state != PROS_THREAD_DEAD ||
+        receive_termination_thread.ipc_receive_channel ||
+        receive_termination_thread.ipc_receive_token != 0u ||
+        receive_termination_thread.ipc_receive_buffer_pin.active != 0u ||
+        receive_termination_thread.ipc_receive_length_pin.active != 0u ||
+        receive_termination_channel.receive_reserved != 0u ||
+        receive_termination_channel.object.refcount != 1u ||
+        ipc_channel_count(&receive_termination_channel) != 1u ||
+        thread_reap_process(&receive_termination_process) != 0 ||
+        receive_termination_thread.registry_next ||
+        receive_termination_thread.kernel_stack_base ||
+        ipc_channel_receive(&receive_termination_channel,
+            receive_termination_copy, sizeof(receive_termination_copy),
+            &receive_termination_length) != PROSENJIT_IPC_OK ||
+        receive_termination_length != sizeof(receive_termination_message) ||
+        receive_termination_copy[0] != receive_termination_message[0] ||
+        receive_termination_copy[1] != receive_termination_message[1] ||
+        ipc_channel_destroy(&receive_termination_channel) !=
+            PROSENJIT_IPC_OK)
+        return -9;
 
     probe.state = PROS_THREAD_DEAD;
     if (cpu_get_kernel_stack() ==
