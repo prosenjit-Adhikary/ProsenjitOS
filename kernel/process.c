@@ -131,6 +131,16 @@ uint32_t process_test_registry_lock_waiters(void) {
     uint32_t owner = __atomic_load_n(&process_registry_lock.owner, __ATOMIC_ACQUIRE);
     return next - owner;
 }
+
+/* Test-only access to the exact production claim/unclaim primitives. */
+int process_test_reap_claim(struct pros_process *parent,
+                            struct pros_process *child) {
+    return process_reap_claim(parent, child);
+}
+
+void process_test_reap_unclaim(struct pros_process *child) {
+    process_reap_unclaim(child);
+}
 #endif
 
 /*
