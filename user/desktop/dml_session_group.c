@@ -6,8 +6,10 @@ static int group_storage_uninitialized(
     if (!group || group->magic != 0u || group->operation_active != 0u ||
         group->supported_features != 0u || group->active_count != 0u ||
         group->power_state != PROS_DML_GROUP_POWER_ACTIVE ||
-        group->restart_limit != 0u || group->restart_cooldown_ticks != 0u ||
-        group->next_session_handle != 0u || group->ops.start ||
+        group->restart_limit != 0u || group->clock_sample_valid != 0u ||
+        group->restart_cooldown_ticks != 0u ||
+        group->next_session_handle != 0u || group->last_observed_ticks != 0u ||
+        group->ops.start ||
         group->ops.stop || group->context)
         return 0;
     for (uint32_t i = 0u; i < PROS_DML_MAX_SESSIONS; ++i) {
@@ -131,7 +133,9 @@ static int group_valid_locked(const struct pros_dml_session_group *group)
         group->next_session_handle == 0u ||
         group->active_count > PROS_DML_MAX_SESSIONS ||
         group->power_state > PROS_DML_GROUP_POWER_RESUMING ||
-        group->restart_limit > 3u ||
+        group->restart_limit > 3u || group->clock_sample_valid > 1u ||
+        (group->clock_sample_valid == 0u &&
+         group->last_observed_ticks != 0u) ||
         (group->restart_limit == 0u && group->restart_cooldown_ticks != 0u) ||
         (group->restart_limit != 0u && group->restart_cooldown_ticks == 0u) ||
         !group->ops.start || !group->ops.stop)
@@ -171,6 +175,19 @@ static int group_valid_locked(const struct pros_dml_session_group *group)
         }
     }
     return 1;
+}
+
+static int group_accept_monotonic_ticks_locked(
+    struct pros_dml_session_group *group,
+    uint64_t now_ticks)
+{
+    if (group->clock_sample_valid != 0u &&
+        now_ticks < group->last_observed_ticks)
+        return PROS_DML_EBACKEND;
+
+    group->last_observed_ticks = now_ticks;
+    group->clock_sample_valid = 1u;
+    return PROS_DML_OK;
 }
 
 static int group_find_slot(const struct pros_dml_session_group *group,
@@ -448,6 +465,11 @@ int pros_dml_session_group_monitor(
         group_leave(group);
         return PROS_DML_ESTATE;
     }
+    int time_rc = group_accept_monotonic_ticks_locked(group, now_ticks);
+    if (time_rc != PROS_DML_OK) {
+        group_leave(group);
+        return time_rc;
+    }
 
     for (uint32_t i = 0u; i < PROS_DML_MAX_SESSIONS; ++i) {
         struct pros_dml_session_group_slot *slot = &group->slots[i];
@@ -562,6 +584,15 @@ int pros_dml_session_group_restart_failed(
         group_leave(group);
         return PROS_DML_ESTALE;
     }
+    if (group->slots[index].state != PROS_DML_GROUP_SESSION_FAILED) {
+        group_leave(group);
+        return PROS_DML_ESTATE;
+    }
+    int time_rc = group_accept_monotonic_ticks_locked(group, now_ticks);
+    if (time_rc != PROS_DML_OK) {
+        group_leave(group);
+        return time_rc;
+    }
     int rc = group_restart_failed_locked(
         group, (uint32_t)index, now_ticks, new_session_handle_out);
     group_leave(group);
@@ -587,6 +618,11 @@ int pros_dml_session_group_supervise(
     if (group->power_state != PROS_DML_GROUP_POWER_ACTIVE) {
         group_leave(group);
         return PROS_DML_ESTATE;
+    }
+    int time_rc = group_accept_monotonic_ticks_locked(group, now_ticks);
+    if (time_rc != PROS_DML_OK) {
+        group_leave(group);
+        return time_rc;
     }
 
     /* Poll and mark crashes while holding the same group gate used by stop. */
