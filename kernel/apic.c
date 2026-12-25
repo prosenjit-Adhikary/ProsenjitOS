@@ -245,7 +245,8 @@ static int apic_vector_is_external(uint8_t vector)
 {
     return vector >= PROS_APIC_VECTOR_FIRST_EXTERNAL &&
            vector <= PROS_APIC_VECTOR_LAST_EXTERNAL &&
-           vector != PROS_APIC_VECTOR_SYSCALL;
+           vector != PROS_APIC_VECTOR_SYSCALL &&
+           vector != PROS_APIC_VECTOR_SMP_IPI;
 }
 
 void pros_apic_vector_registry_init(struct pros_apic_vector_registry *registry)
@@ -518,5 +519,16 @@ int pros_apic_encode_icr_nmi(uint32_t destination_apic_id,
     low = 4u << 8; /* Fixed physical destination, edge-triggered NMI. */
     *icr_high = high;
     *icr_low = low;
+    return PROS_APIC_OK;
+}
+
+int pros_apic_encode_icr_smp_ipi(uint32_t destination_apic_id,
+                                 uint32_t *icr_high, uint32_t *icr_low)
+{
+    if (!icr_high || !icr_low || destination_apic_id >= 0xFFu)
+        return PROS_APIC_EINVAL;
+    *icr_high = destination_apic_id << 24;
+    /* Fixed delivery mode (000b), physical destination, edge-triggered. */
+    *icr_low = PROS_APIC_VECTOR_SMP_IPI;
     return PROS_APIC_OK;
 }
