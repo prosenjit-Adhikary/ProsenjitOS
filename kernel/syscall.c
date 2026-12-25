@@ -584,10 +584,42 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
             uint32_t received = 0;
             uint64_t receive_token = 0u;
 ipc_receive_retry: ;
-            int rc = ipc_channel_receive_reserve(
-                (struct pros_ipc_channel *)object, message,
+            int rc = ipc_channel_receive_reserve_for_thread(
+                (struct pros_ipc_channel *)object, current, message,
                 (uint32_t)capacity, &received, &receive_token);
             if (rc == PROSENJIT_IPC_EEMPTY) {
+                uint64_t timeout_ms =
+                    registers[0] == PROSENJIT_SYS_IPC_RECEIVE_TIMEOUT
+                        ? registers[7] : UINT64_MAX;
+
+                /*
+                 * R8=0 is an immediate poll and must not require a runnable
+                 * successor. Recheck the queue under its lock: if a sender
+                 * arrived after receive_reserve(), retry the receive; if the
+                 * queue is still empty, return ETIMEDOUT without registering
+                 * a waiter or changing the interrupted user frame.
+                 */
+                if (registers[0] == PROSENJIT_SYS_IPC_RECEIVE_TIMEOUT &&
+                    timeout_ms == 0u) {
+                    if (!current) {
+                        (void)object_release(object);
+                        registers[0] = PROSENJIT_SYSCALL_EPERM;
+                        return;
+                    }
+                    int poll_rc = ipc_channel_wait_timeout(
+                        (struct pros_ipc_channel *)object, current, 0u);
+                    if (poll_rc == PROSENJIT_IPC_EALREADY)
+                        goto ipc_receive_retry;
+                    current->wait_deadline_tick = 0u;
+                    (void)object_release(object);
+                    registers[0] = poll_rc == PROSENJIT_IPC_ETIMEOUT
+                        ? PROSENJIT_SYSCALL_ETIMEDOUT
+                        : (poll_rc == PROSENJIT_IPC_EBUSY
+                            ? PROSENJIT_SYSCALL_EBUSY
+                            : PROSENJIT_SYSCALL_EPERM);
+                    return;
+                }
+
                 /*
                  * Do not block if there is no runnable successor. Until the
                  * kernel has a dedicated idle thread, returning an error is
@@ -609,9 +641,6 @@ ipc_receive_retry: ;
                     registers[0] == PROSENJIT_SYS_IPC_RECEIVE_TIMEOUT
                         ? PROSENJIT_SYS_IPC_RECEIVE_TIMEOUT
                         : PROSENJIT_SYS_IPC_RECEIVE;
-                uint64_t timeout_ms =
-                    registers[0] == PROSENJIT_SYS_IPC_RECEIVE_TIMEOUT
-                        ? registers[7] : UINT64_MAX;
                 int wait_rc = current->wait_deadline_tick != 0u
                     ? ipc_channel_wait_until(
                         (struct pros_ipc_channel *)object, current,
@@ -653,27 +682,36 @@ ipc_receive_retry: ;
                                       : PROSENJIT_SYSCALL_EBADF);
                 return;
             }
-            if ((received != 0u &&
+            /*
+             * The acquired channel reference now belongs to the thread-owned
+             * reservation. Pin both output ranges before either copyout; process
+             * teardown can cancel this transaction and release the pins.
+             */
+            int pin_rc = 0;
+            if (received != 0u)
+                pin_rc = address_space_usercopy_pin(
+                    &process->address_space, buffer, received, 1,
+                    &current->ipc_receive_buffer_pin);
+            if (pin_rc == 0)
+                pin_rc = address_space_usercopy_pin(
+                    &process->address_space, length_out, sizeof(received), 1,
+                    &current->ipc_receive_length_pin);
+            if (pin_rc != 0 ||
+                (received != 0u &&
                  copy_to_user(&process->address_space, buffer,
                               message, received) != 0) ||
                 copy_to_user(&process->address_space, length_out,
                              &received, sizeof(received)) != 0) {
-                (void)ipc_channel_receive_cancel(
-                    (struct pros_ipc_channel *)object, receive_token);
-                (void)object_release(object);
+                (void)ipc_channel_receive_cancel_for_thread(current);
                 registers[0] = PROSENJIT_SYSCALL_EFAULT;
                 return;
             }
-            if (ipc_channel_receive_commit(
-                    (struct pros_ipc_channel *)object, receive_token) !=
+            if (ipc_channel_receive_commit_for_thread(current) !=
                 PROSENJIT_IPC_OK) {
-                (void)ipc_channel_receive_cancel(
-                    (struct pros_ipc_channel *)object, receive_token);
-                (void)object_release(object);
+                (void)ipc_channel_receive_cancel_for_thread(current);
                 registers[0] = PROSENJIT_SYSCALL_EBUSY;
                 return;
             }
-            (void)object_release(object);
             if (current) current->wait_deadline_tick = 0u;
             registers[0] = received;
             return;
@@ -845,8 +883,8 @@ ipc_receive_retry: ;
             uint8_t message[PROSENJIT_IPC_MESSAGE_MAX];
             uint32_t received = 0u;
             uint64_t receive_token = 0u;
-            int receive_rc = ipc_channel_receive_reserve(
-                (struct pros_ipc_channel *)object, message,
+            int receive_rc = ipc_channel_receive_reserve_for_thread(
+                (struct pros_ipc_channel *)object, current, message,
                 (uint32_t)capacity, &received, &receive_token);
             if (receive_rc == PROSENJIT_IPC_EEMPTY) {
                 (void)object_release(object);
@@ -862,27 +900,31 @@ ipc_receive_retry: ;
                            : PROSENJIT_SYSCALL_EBADF);
                 return;
             }
-            if ((received != 0u &&
+            int pin_rc = 0;
+            if (received != 0u)
+                pin_rc = address_space_usercopy_pin(
+                    &process->address_space, buffer, received, 1,
+                    &current->ipc_receive_buffer_pin);
+            if (pin_rc == 0)
+                pin_rc = address_space_usercopy_pin(
+                    &process->address_space, length_out, sizeof(received), 1,
+                    &current->ipc_receive_length_pin);
+            if (pin_rc != 0 ||
+                (received != 0u &&
                  copy_to_user(&process->address_space, buffer,
                               message, received) != 0) ||
                 copy_to_user(&process->address_space, length_out,
                              &received, sizeof(received)) != 0) {
-                (void)ipc_channel_receive_cancel(
-                    (struct pros_ipc_channel *)object, receive_token);
-                (void)object_release(object);
+                (void)ipc_channel_receive_cancel_for_thread(current);
                 registers[0] = PROSENJIT_SYSCALL_EFAULT;
                 return;
             }
-            if (ipc_channel_receive_commit(
-                    (struct pros_ipc_channel *)object, receive_token) !=
+            if (ipc_channel_receive_commit_for_thread(current) !=
                 PROSENJIT_IPC_OK) {
-                (void)ipc_channel_receive_cancel(
-                    (struct pros_ipc_channel *)object, receive_token);
-                (void)object_release(object);
+                (void)ipc_channel_receive_cancel_for_thread(current);
                 registers[0] = PROSENJIT_SYSCALL_EBUSY;
                 return;
             }
-            (void)object_release(object);
             registers[0] = received;
             return;
         }
@@ -1008,8 +1050,10 @@ ipc_receive_retry: ;
             }
             uint64_t receive_handle = PROSENJIT_HANDLE_INVALID;
             int create_rc = ipc_channel_create_handle(process, &handle);
+            syscall_serial_write("ProsenjitOS: CPL3 IPC_CREATE send endpoint returned\\n");
             if (create_rc == PROSENJIT_IPC_OK)
                 create_rc = ipc_channel_create_handle(process, &receive_handle);
+            syscall_serial_write("ProsenjitOS: CPL3 IPC_CREATE receive endpoint returned\\n");
             if (create_rc != PROSENJIT_IPC_OK ||
                 receive_handle == PROSENJIT_HANDLE_INVALID) {
                 if (handle != PROSENJIT_HANDLE_INVALID)
@@ -1021,6 +1065,7 @@ ipc_receive_retry: ;
              * child->parent receive endpoint. Each is a distinct queue. */
             registers[0] = handle;
             registers[3] = receive_handle;
+            syscall_serial_write("ProsenjitOS: CPL3 IPC_CREATE completed\\n");
             return;
         }
 
