@@ -5,6 +5,7 @@ static int group_storage_uninitialized(
 {
     if (!group || group->magic != 0u || group->operation_active != 0u ||
         group->supported_features != 0u || group->active_count != 0u ||
+        group->power_state != PROS_DML_GROUP_POWER_ACTIVE ||
         group->restart_limit != 0u || group->restart_cooldown_ticks != 0u ||
         group->next_session_handle != 0u || group->ops.start ||
         group->ops.stop || group->context)
@@ -107,6 +108,7 @@ static int group_valid_locked(const struct pros_dml_session_group *group)
         group->operation_active != 1u ||
         group->next_session_handle == 0u ||
         group->active_count > PROS_DML_MAX_SESSIONS ||
+        group->power_state > PROS_DML_GROUP_POWER_SUSPENDED ||
         group->restart_limit > 3u ||
         (group->restart_limit == 0u && group->restart_cooldown_ticks != 0u) ||
         (group->restart_limit != 0u && group->restart_cooldown_ticks == 0u) ||
@@ -208,6 +210,10 @@ int pros_dml_session_group_start(
         group_leave(group);
         return PROS_DML_EINVAL;
     }
+    if (group->power_state != PROS_DML_GROUP_POWER_ACTIVE) {
+        group_leave(group);
+        return PROS_DML_ESTATE;
+    }
     if (group->next_session_handle == UINT64_MAX ||
         group->active_count >= PROS_DML_MAX_SESSIONS) {
         group_leave(group);
@@ -265,6 +271,30 @@ int pros_dml_session_group_start(
     return rc;
 }
 
+static int group_stop_slot_locked(
+    struct pros_dml_session_group *group, uint32_t index)
+{
+    struct pros_dml_session_group_slot *slot = &group->slots[index];
+    if (slot->state != PROS_DML_GROUP_SESSION_RUNNING &&
+        slot->state != PROS_DML_GROUP_SESSION_FAILED)
+        return PROS_DML_ESTATE;
+    if (slot->state == PROS_DML_GROUP_SESSION_FAILED &&
+        slot->runtime.active_count == 0u) {
+        slot->state = PROS_DML_GROUP_SESSION_STOPPED;
+        --group->active_count;
+        return PROS_DML_OK;
+    }
+    slot->state = PROS_DML_GROUP_SESSION_STOPPING;
+    int rc = pros_dml_runtime_stop(&slot->runtime);
+    if (rc == PROS_DML_OK) {
+        slot->state = PROS_DML_GROUP_SESSION_STOPPED;
+        --group->active_count;
+    } else {
+        slot->state = PROS_DML_GROUP_SESSION_FAILED;
+    }
+    return rc;
+}
+
 int pros_dml_session_group_stop(
     struct pros_dml_session_group *group,
     uint64_t session_handle)
@@ -283,27 +313,7 @@ int pros_dml_session_group_stop(
         return PROS_DML_ESTALE;
     }
 
-    struct pros_dml_session_group_slot *slot = &group->slots[(uint32_t)index];
-    if (slot->state != PROS_DML_GROUP_SESSION_RUNNING &&
-        slot->state != PROS_DML_GROUP_SESSION_FAILED) {
-        group_leave(group);
-        return PROS_DML_ESTATE;
-    }
-    if (slot->state == PROS_DML_GROUP_SESSION_FAILED &&
-        slot->runtime.active_count == 0u) {
-        slot->state = PROS_DML_GROUP_SESSION_STOPPED;
-        --group->active_count;
-        group_leave(group);
-        return PROS_DML_OK;
-    }
-    slot->state = PROS_DML_GROUP_SESSION_STOPPING;
-    int rc = pros_dml_runtime_stop(&slot->runtime);
-    if (rc == PROS_DML_OK) {
-        slot->state = PROS_DML_GROUP_SESSION_STOPPED;
-        --group->active_count;
-    } else {
-        slot->state = PROS_DML_GROUP_SESSION_FAILED;
-    }
+    int rc = group_stop_slot_locked(group, (uint32_t)index);
     group_leave(group);
     return rc;
 }
@@ -319,7 +329,9 @@ int pros_dml_session_group_set_restart_policy(
         return PROS_DML_EINVAL;
     if (!group_enter(group))
         return PROS_DML_ESTATE;
-    if (!group_valid_locked(group) || group->active_count != 0u) {
+    if (!group_valid_locked(group) ||
+        group->power_state != PROS_DML_GROUP_POWER_ACTIVE ||
+        group->active_count != 0u) {
         group_leave(group);
         return PROS_DML_ESTATE;
     }
@@ -356,6 +368,10 @@ int pros_dml_session_group_monitor(
     if (!group_valid_locked(group)) {
         group_leave(group);
         return PROS_DML_EINVAL;
+    }
+    if (group->power_state != PROS_DML_GROUP_POWER_ACTIVE) {
+        group_leave(group);
+        return PROS_DML_ESTATE;
     }
 
     for (uint32_t i = 0u; i < PROS_DML_MAX_SESSIONS; ++i) {
@@ -394,6 +410,10 @@ int pros_dml_session_group_restart_failed(
     if (!group_valid_locked(group)) {
         group_leave(group);
         return PROS_DML_EINVAL;
+    }
+    if (group->power_state != PROS_DML_GROUP_POWER_ACTIVE) {
+        group_leave(group);
+        return PROS_DML_ESTATE;
     }
     int index = group_find_slot(group, failed_session_handle);
     if (index < 0) {
@@ -521,6 +541,61 @@ int pros_dml_session_group_event_next(
         &group->slots[(uint32_t)index].runtime, event_out);
     group_leave(group);
     return rc;
+}
+
+int pros_dml_session_group_prepare_suspend(
+    struct pros_dml_session_group *group)
+{
+    if (!group)
+        return PROS_DML_EINVAL;
+    if (!group_enter(group))
+        return PROS_DML_ESTATE;
+    if (!group_valid_locked(group) ||
+        group->power_state != PROS_DML_GROUP_POWER_ACTIVE) {
+        group_leave(group);
+        return PROS_DML_ESTATE;
+    }
+
+    group->power_state = PROS_DML_GROUP_POWER_SUSPENDING;
+    for (uint32_t i = PROS_DML_MAX_SESSIONS; i > 0u; --i) {
+        struct pros_dml_session_group_slot *slot = &group->slots[i - 1u];
+        if (slot->state != PROS_DML_GROUP_SESSION_RUNNING &&
+            slot->state != PROS_DML_GROUP_SESSION_FAILED)
+            continue;
+        int rc = group_stop_slot_locked(group, i - 1u);
+        if (rc != PROS_DML_OK) {
+            /* A failed stop vetoes platform suspend; remain operational. */
+            group->power_state = PROS_DML_GROUP_POWER_ACTIVE;
+            group_leave(group);
+            return rc;
+        }
+    }
+    if (group->active_count != 0u) {
+        group->power_state = PROS_DML_GROUP_POWER_ACTIVE;
+        group_leave(group);
+        return PROS_DML_EBACKEND;
+    }
+    group->power_state = PROS_DML_GROUP_POWER_SUSPENDED;
+    group_leave(group);
+    return PROS_DML_OK;
+}
+
+int pros_dml_session_group_resume(
+    struct pros_dml_session_group *group)
+{
+    if (!group)
+        return PROS_DML_EINVAL;
+    if (!group_enter(group))
+        return PROS_DML_ESTATE;
+    if (!group_valid_locked(group) ||
+        group->power_state != PROS_DML_GROUP_POWER_SUSPENDED ||
+        group->active_count != 0u) {
+        group_leave(group);
+        return PROS_DML_ESTATE;
+    }
+    group->power_state = PROS_DML_GROUP_POWER_ACTIVE;
+    group_leave(group);
+    return PROS_DML_OK;
 }
 
 int pros_dml_session_group_active_count(
