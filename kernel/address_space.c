@@ -411,10 +411,12 @@ int address_space_usercopy_pin(const struct pros_address_space *space,
 {
     if (!space || !pin_out || size == 0u ||
         (write_access != 0 && write_access != 1) ||
-        pin_out->active != 0u || pin_out->reserved != 0u ||
-        pin_out->virtual_address != 0u || pin_out->size != 0u)
+        pin_out->owner != 0 || pin_out->active != 0u ||
+        pin_out->reserved != 0u || pin_out->virtual_address != 0u ||
+        pin_out->size != 0u)
         return -1;
 
+    pin_out->owner = 0;
     pin_out->virtual_address = 0u;
     pin_out->size = 0u;
     pin_out->active = 0u;
@@ -459,6 +461,7 @@ int address_space_usercopy_pin(const struct pros_address_space *space,
         page += 0x1000u;
     }
 
+    pin_out->owner = space;
     pin_out->virtual_address = virtual_address;
     pin_out->size = size;
     pin_out->active = 1u;
@@ -472,8 +475,8 @@ out:
 int address_space_usercopy_unpin(const struct pros_address_space *space,
                                  struct pros_usercopy_pin *pin)
 {
-    if (!space || !pin || pin->active != 1u ||
-        pin->reserved != 0u || pin->size == 0u)
+    if (!space || !pin || pin->owner != space ||
+        pin->active != 1u || pin->reserved != 0u || pin->size == 0u)
         return -1;
 
     uint64_t irq_flags = address_space_irq_save();
@@ -512,6 +515,7 @@ int address_space_usercopy_unpin(const struct pros_address_space *space,
         page += 0x1000u;
     }
 
+    pin->owner = 0;
     pin->virtual_address = 0u;
     pin->size = 0u;
     pin->active = 0u;
@@ -782,6 +786,9 @@ int address_space_selftest(void) {
     uint64_t second_range_physical = physical_page_alloc_user();
     uint64_t second_range_translated = 0u;
     struct pros_usercopy_pin range_pin = {0};
+    struct pros_address_space peer_space = {0, 0};
+    struct pros_usercopy_pin peer_pin = {0};
+    uint64_t peer_physical = 0u;
     if (!second_range_physical ||
         address_space_map_user_page_owned(
             &space, PROSENJIT_USER_TEST_VA + 0x1000ULL,
@@ -790,6 +797,19 @@ int address_space_selftest(void) {
         address_space_usercopy_pin(
             &space, PROSENJIT_USER_TEST_VA, 2u * PROSENJIT_PAGE_SIZE,
             1, &range_pin) != 0 ||
+        address_space_create(&peer_space) != 0 ||
+        !(peer_physical = physical_page_alloc_user()) ||
+        address_space_map_user_page_owned(
+            &peer_space, PROSENJIT_USER_TEST_VA, peer_physical,
+            PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0 ||
+        address_space_usercopy_pin(
+            &peer_space, PROSENJIT_USER_TEST_VA, PROSENJIT_PAGE_SIZE,
+            1, &peer_pin) != 0 ||
+        address_space_usercopy_unpin(&peer_space, &range_pin) == 0 ||
+        address_space_unmap_user_page(
+            &peer_space, PROSENJIT_USER_TEST_VA, 0) != -3 ||
+        address_space_usercopy_unpin(&peer_space, &peer_pin) != 0 ||
+        address_space_destroy(&peer_space) != 0 ||
         address_space_unmap_user_page(
             &space, PROSENJIT_USER_TEST_VA, 0) != -3 ||
         address_space_unmap_user_page(
@@ -809,6 +829,13 @@ int address_space_selftest(void) {
                                      &translated, &flags) == 0) {
         if (range_pin.active)
             (void)address_space_usercopy_unpin(&space, &range_pin);
+        if (peer_pin.active)
+            (void)address_space_usercopy_unpin(&peer_space, &peer_pin);
+        if (peer_space.root) {
+            if (!peer_space.owned_pages && peer_physical)
+                physical_page_free(peer_physical);
+            (void)address_space_destroy(&peer_space);
+        }
         address_space_destroy(&space);
         return -11;
     }
