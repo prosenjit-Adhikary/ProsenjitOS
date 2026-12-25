@@ -3832,8 +3832,9 @@ static void apic_test_lapic_timer(void)
     }
 
     /*
-     * The fixed vector is registered to timer_dispatch during IDT setup.
-     * Snapshot only the timer-specific counters; unrelated device EOIs must
+     * The fixed vector is registered to a wrapper that records each
+     * timer_dispatch call during IDT setup. Snapshot timer-specific counters;
+     * unrelated device EOIs must
      * not affect this diagnostic's exactly-once accounting.
      */
     timer_dispatch_before = __atomic_load_n(
