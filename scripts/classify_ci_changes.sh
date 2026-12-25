@@ -171,6 +171,15 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # Remote TLB shootdown and address-space residency are SMP contracts
+  # shared by both boot paths; exercise the native BIOS AP startup/runtime too.
+  case "$path" in
+    kernel/address_space.c|kernel/include/tlb_shootdown.h)
+      native_build=true
+      native_boot=true
+      ;;
+  esac
+
   # Native BIOS QEMU also verifies the real-disk, partition, VFS and filesystem
   # contracts. These are dependencies of the native persistent-mount path.
   case "$path" in
@@ -220,8 +229,6 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
     kernel/idt.asm|kernel/context_switch.asm|kernel/syscall.c|kernel/thread.c|kernel/ipc.c|kernel/kernel.c|kernel/paging.c|kernel/address_space.c|kernel/timer.c|kernel/include/thread.h|kernel/include/ipc.h|kernel/include/timer.h|kernel/include/tlb_shootdown.h|tests/timer_smp_test.c|boot/entry.asm|scripts/test_timer_irq_assembly.sh|scripts/test_kernel_stack_guard.sh|scripts/test_ap_startup_qemu.sh)
       timer_tests=true
-      native_build=true
-      native_boot=true
       ;;
     scripts/test_qemu_boot_timeout.sh)
       qemu_policy_tests=true
