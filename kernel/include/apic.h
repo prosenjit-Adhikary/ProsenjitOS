@@ -35,16 +35,11 @@ struct pros_apic_vector_registry {
     struct pros_apic_vector_slot slots[256];
 };
 
-#define PROS_APIC_VECTOR_FIRST_EXTERNAL 0x40u
-#define PROS_APIC_VECTOR_LAPIC_TIMER 0x40u
+#include "apic_vectors.h"
+
+/* Compatibility names retained for the scheduler-owned local timer API. */
+#define PROS_APIC_VECTOR_LAPIC_TIMER PROS_APIC_VECTOR_TIMER
 #define PROS_APIC_VECTOR_OWNER_LAPIC_TIMER 0xA8u
-#define PROS_APIC_VECTOR_LAST_EXTERNAL  0xDFu
-#define PROS_APIC_VECTOR_SYSCALL        0x80u
-/* Fixed system IPI; outside the device/IOAPIC allocator namespace. */
-#define PROS_APIC_VECTOR_SMP_IPI        0x7Fu
-#define PROS_APIC_VECTOR_ERROR          0xFEu
-#define PROS_APIC_VECTOR_SPURIOUS       0xFFu
-#define PROS_APIC_VECTOR_OWNER_RESERVED 0xFFu
 #define PROS_APIC_IOAPIC_MAX_REDIRECTIONS 120u
 #define PROS_APIC_IOAPIC_REDIR_MASK (1ULL << 16)
 
