@@ -58,7 +58,8 @@ struct pros_process {
     uint8_t security_reserved[6];
     /* UP teardown token held while retryable provider cleanup runs unlocked. */
     uint8_t teardown_busy;
-    uint8_t lifecycle_reserved[7];
+    uint8_t termination_reserved;
+    uint8_t lifecycle_reserved[6];
     struct pros_address_space address_space;
     uint64_t user_entry;
     uint64_t user_stack_top;
@@ -78,6 +79,9 @@ int process_register(struct pros_process *process);
 int process_unregister(struct pros_process *process);
 int process_exit(struct pros_process *process, int32_t exit_code);
 int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code);
+int process_wait_user(struct pros_process *parent, uint64_t pid,
+                      const struct pros_address_space *user_space,
+                      uint64_t user_exit_code);
 int process_set_root_mount(struct pros_process *, struct pros_vfs_mount *);
 /* Explicitly inherit only inheritable Windows HANDLEs and all Linux FDs. */
 int process_inherit_guest_namespaces(struct pros_process *parent,
@@ -100,6 +104,15 @@ int process_spawn(struct pros_process *parent,
                   const struct pros_file_admission_record *admission,
                   const char *const *argv, uint32_t argc,
                   const char *const *envp, uint32_t envc);
+int process_spawn_with_control_channel(
+    struct pros_process *parent, struct pros_process *child,
+    struct pros_thread *thread, uint64_t pid, uint64_t tid,
+    uint32_t security_level, const uint8_t *image, uint64_t image_size,
+    const struct pros_file_admission_record *admission,
+    const char *const *argv, uint32_t argc,
+    const char *const *envp, uint32_t envc,
+    uint64_t control_to_child_handle,
+    uint64_t control_from_child_handle);
 int process_spawn_abort(struct pros_process *child, struct pros_thread *thread);
 
 /*
@@ -112,6 +125,14 @@ int process_spawn_owned(struct pros_process *parent, uint32_t security_level,
                         const char *const *argv, uint32_t argc,
                         const char *const *envp, uint32_t envc,
                         uint64_t *pid_out);
+int process_spawn_owned_with_control_channel(
+    struct pros_process *parent, uint32_t security_level,
+    const uint8_t *image, uint64_t image_size,
+    const struct pros_file_admission_record *admission,
+    const char *const *argv, uint32_t argc,
+    const char *const *envp, uint32_t envc,
+    uint64_t control_to_child_handle, uint64_t control_from_child_handle,
+    uint64_t *pid_out);
 int process_spawn_owned_retry_abort(uint64_t pid);
 uint32_t process_owned_slots_in_use(void);
 /* Read-only lookup of a published kernel-owned process/thread pair. */
@@ -128,9 +149,35 @@ int process_spawn_path_owned(struct pros_process *parent, const char *path,
                              const char *const *envp, uint32_t envc,
                              uint64_t *pid_out,
                              uint64_t *cleanup_token_out);
+int process_spawn_path_owned_with_control_channel(
+                             struct pros_process *parent, const char *path,
+                             const char *const *argv, uint32_t argc,
+                             const char *const *envp, uint32_t envc,
+                             uint64_t control_to_child_handle,
+                             uint64_t control_from_child_handle,
+                             uint64_t *pid_out,
+                             uint64_t *cleanup_token_out);
 int process_spawn_path_retry_cleanup(uint64_t cleanup_token);
+/* Userspace retry is bound to the active parent process that owns the token. */
+int process_spawn_path_retry_cleanup_owned(struct pros_process *parent,
+                                           uint64_t cleanup_token);
+/* Force-stop one direct child; descendants must already be gone. */
+int process_terminate_child(struct pros_process *parent, uint64_t pid,
+                            int32_t exit_code);
+#define PROS_PROCESS_USER_SPAWN_EFAULT -100
+#define PROS_PROCESS_USER_SPAWN_EINVAL -101
+#define PROS_PROCESS_USER_SPAWN_E2BIG  -102
+#define PROS_PROCESS_USER_SPAWN_ENOMEM -103
+int process_spawn_user_request(struct pros_process *parent,
+                               const struct pros_address_space *user_space,
+                               uint64_t user_request,
+                               uint64_t *pid_out,
+                               uint64_t *cleanup_token_out);
 int process_spawn_path_contract_selftest(void);
 int process_owned_spawn_selftest(
+    struct pros_process *parent, const uint8_t *image, uint64_t image_size,
+    const struct pros_file_admission_record *admission);
+int process_owned_spawn_control_channel_selftest(
     struct pros_process *parent, const uint8_t *image, uint64_t image_size,
     const struct pros_file_admission_record *admission);
 int process_owned_spawn_lifecycle_selftest(
@@ -162,6 +209,12 @@ int process_check_handle(const struct pros_process *process,
                          uint64_t handle,
                          uint64_t required_rights,
                          uint16_t expected_type);
+/* Returns one strong operation reference; caller must object_release() it. */
+int process_acquire_handle(const struct pros_process *process,
+                           uint64_t handle,
+                           uint64_t required_rights,
+                           uint16_t expected_type,
+                           struct pros_object **object_out);
 int process_handle_type(const struct pros_process *process,
                         uint64_t handle,
                         uint16_t *type_out);

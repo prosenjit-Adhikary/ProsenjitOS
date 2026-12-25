@@ -220,22 +220,24 @@ ipc_wait_block="$(sed -n '/ipc_receive_retry:/,/if (rc != PROSENJIT_IPC_OK)/p' "
 awk '
     /current->interrupt_frame = 0;/ { frame_invalidate = NR }
     /current->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;/ { frame_kind_clear = NR }
-    /current->blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;/ { resume_publish = NR }
-    /ipc_channel_wait\(/ { wait_register = NR }
-    /current->blocked_syscall = 0;/ {
+    /current->blocked_syscall =$/ { resume_publish = NR }
+    /ipc_channel_wait_(timeout|until)\(/ { wait_register = NR }
+    /current->blocked_syscall = 0/ {
         clear_count++
-        if (clear_count == 1) already_clear = NR
-        if (clear_count == 2) error_clear = NR
+        if (clear_count == 1) timeout_clear = NR
+        if (clear_count == 2) retry_clear = NR
+        if (clear_count == 3) error_clear = NR
     }
     END {
-        if (clear_count != 2 ||
+        if (clear_count < 3 ||
             !frame_invalidate || !frame_kind_clear || !resume_publish || !wait_register ||
             !(frame_invalidate < frame_kind_clear &&
               frame_kind_clear < resume_publish &&
               resume_publish < wait_register &&
-              wait_register < already_clear &&
-              already_clear < error_clear)) {
-            print "IPC wait must invalidate stale frame before publication and clear resume state on retry/error" > "/dev/stderr"
+              wait_register < timeout_clear &&
+              timeout_clear < retry_clear &&
+              retry_clear < error_clear)) {
+            print "IPC wait must publish typed resume state before timed registration and clear it on timeout/retry/error" > "/dev/stderr"
             exit 1
         }
     }
@@ -257,6 +259,36 @@ grep -Fq 'channel->waiter_count == 0 || channel->count == 0' "$IPC_C" || {
 }
 grep -Fq 'ipc_channel_wake_one(' "$THREAD_C" || {
     echo "scheduler does not retry an early IPC wake after frame publication" >&2
+    exit 1
+}
+# Timed IPC receive must use the same absolute deadline through wake/replay,
+# and the PIT path must retry timeout completion when frame publication lags.
+grep -Fq 'int ipc_channel_wait_until(' "$IPC_C" || {
+    echo "IPC absolute-deadline registration is missing" >&2
+    exit 1
+}
+grep -Fq 'int ipc_timeout_waiter(struct pros_thread *waiter, uint64_t now)' "$IPC_C" || {
+    echo "IPC timeout service is missing" >&2
+    exit 1
+}
+grep -Fq 'thread_wake_complete(waiter,' "$IPC_C" || {
+    echo "IPC timeout does not complete the blocked syscall directly" >&2
+    exit 1
+}
+grep -Fq 'thread_wait_timeout_tick();' "$ROOT/kernel/timer.c" || {
+    echo "PIT does not dispatch the shared IPC/EVENT deadline worker" >&2
+    exit 1
+}
+grep -Fq 'PROSENJIT_SYS_IPC_RECEIVE_TIMEOUT' "$ROOT/include/abi/syscall.h" || {
+    echo "timed IPC receive ABI number is missing" >&2
+    exit 1
+}
+grep -Fq 'registers[7]' "$SYSCALL_C" || {
+    echo "timed IPC receive does not read its R8 timeout argument" >&2
+    exit 1
+}
+grep -Fq 'blocked_syscall != PROSENJIT_SYS_IPC_RECEIVE_TIMEOUT' "$THREAD_C" || {
+    echo "timed IPC absolute deadline is not preserved across replay" >&2
     exit 1
 }
 grep -Fq 'if (prev && prev->state == PROS_THREAD_RUNNING)' "$THREAD_C" || {

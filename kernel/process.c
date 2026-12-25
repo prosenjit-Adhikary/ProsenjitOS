@@ -3,6 +3,8 @@
 #include <stddef.h>
 #include "heap.h"
 #include "../../include/abi/syscall.h"
+#include "../../include/abi/process.h"
+#include "usercopy.h"
 #include "paging.h"
 #include "thread.h"
 #include "security_monitor.h"
@@ -77,6 +79,7 @@ struct process_exec_stage_slot {
     struct pros_vfs_mount *mount;
     uint8_t *image;
     uint64_t token;
+    uint64_t owner_pid;
     uint8_t state;
 };
 
@@ -128,6 +131,7 @@ static int process_exec_stage_release(uint32_t index)
     irq_flags = process_irq_save();
     slot->file = (struct pros_vfs_file){0};
     slot->token = 0u;
+    slot->owner_pid = 0u;
     slot->state = PROCESS_EXEC_STAGE_FREE;
     process_irq_restore(irq_flags);
     return PROS_VFS_OK;
@@ -197,7 +201,8 @@ static int process_spawn_test_should_fail(
 
 int process_manager_init(void) {
     for (uint32_t i = 0u; i < PROS_PROCESS_EXEC_STAGE_SLOT_COUNT; ++i)
-        if (process_exec_stage_slots[i].state != PROCESS_EXEC_STAGE_FREE)
+        if (process_exec_stage_slots[i].state != PROCESS_EXEC_STAGE_FREE ||
+            process_exec_stage_slots[i].owner_pid != 0u)
             return -1;
     for (uint32_t i = 0u; i < PROS_PROCESS_OWNED_SLOT_COUNT; ++i)
         if (process_owned_slot_used[i])
@@ -213,6 +218,7 @@ int process_manager_init(void) {
         process_exec_stage_slots[i].mount = 0;
         process_exec_stage_slots[i].image = 0;
         process_exec_stage_slots[i].token = 0u;
+        process_exec_stage_slots[i].owner_pid = 0u;
         process_exec_stage_slots[i].state = PROCESS_EXEC_STAGE_FREE;
     }
     return 0;
@@ -449,6 +455,7 @@ int process_init(struct pros_process *process,
     process->quarantined = 0;
     process->quarantine_previous_state = 0;
     process->teardown_busy = 0u;
+    process->termination_reserved = 0u;
     for (uint32_t i = 0u; i < sizeof(process->lifecycle_reserved); ++i)
         process->lifecycle_reserved[i] = 0u;
     process->user_entry = 0;
@@ -609,15 +616,24 @@ static int process_pointer_registered(const struct pros_process *process) {
  * The final publication is protected by the current UP interrupt exclusion.
  * This is not an SMP lock; the API must be upgraded before SMP is enabled.
  */
-int process_spawn(struct pros_process *parent,
+static int process_spawn_internal(
+                  struct pros_process *parent,
                   struct pros_process *child,
                   struct pros_thread *thread,
                   uint64_t pid, uint64_t tid, uint32_t security_level,
                   const uint8_t *image, uint64_t image_size,
                   const struct pros_file_admission_record *admission,
                   const char *const *argv, uint32_t argc,
-                  const char *const *envp, uint32_t envc) {
+                  const char *const *envp, uint32_t envc,
+                  uint64_t control_to_child_handle,
+                  uint64_t control_from_child_handle) {
     if (!child || !thread || !image || image_size == 0u ||
+        ((control_to_child_handle != 0u ||
+          control_from_child_handle != 0u) && !parent) ||
+        ((control_to_child_handle == 0u) !=
+         (control_from_child_handle == 0u)) ||
+        (control_to_child_handle != 0u &&
+         control_to_child_handle == control_from_child_handle) ||
         image_size > 0x02000000ULL || !admission ||
         pid == 0u || tid == 0u)
         return -1;
@@ -711,6 +727,55 @@ int process_spawn(struct pros_process *parent,
         goto rollback_process;
     }
 
+    uint64_t initial_user_argument = 0u;
+    uint64_t initial_user_argument1 = 0u;
+    if (control_to_child_handle != 0u) {
+        const uint64_t parent_rights =
+            PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE;
+        struct pros_object *to_child_object = 0;
+        struct pros_object *from_child_object = 0;
+        if (process_acquire_handle(parent, control_to_child_handle,
+                parent_rights, PROS_OBJECT_IPC, &to_child_object) != 0) {
+            failure_code = -5009;
+            goto rollback_process;
+        }
+        if (process_acquire_handle(parent, control_from_child_handle,
+                parent_rights, PROS_OBJECT_IPC, &from_child_object) != 0) {
+            (void)object_release(to_child_object);
+            failure_code = -5009;
+            goto rollback_process;
+        }
+        if (to_child_object == from_child_object) {
+            (void)object_release(from_child_object);
+            (void)object_release(to_child_object);
+            failure_code = -5009;
+            goto rollback_process;
+        }
+        /*
+         * Pin both distinct objects while copying. The child receives from
+         * the parent->child queue and sends on the independent child->parent
+         * queue, so neither endpoint can consume its own outgoing STOP.
+         */
+        initial_user_argument = handle_transfer_copy(
+            &parent->handles, &child->handles,
+            control_to_child_handle, PROSENJIT_CAP_READ);
+        if (initial_user_argument == PROSENJIT_HANDLE_INVALID) {
+            (void)object_release(from_child_object);
+            (void)object_release(to_child_object);
+            failure_code = -5010;
+            goto rollback_process;
+        }
+        initial_user_argument1 = handle_transfer_copy(
+            &parent->handles, &child->handles,
+            control_from_child_handle, PROSENJIT_CAP_WRITE);
+        (void)object_release(from_child_object);
+        (void)object_release(to_child_object);
+        if (initial_user_argument1 == PROSENJIT_HANDLE_INVALID) {
+            failure_code = -5011;
+            goto rollback_process;
+        }
+    }
+
     if (process_spawn_test_should_fail(PROS_PROCESS_SPAWN_FAIL_AFTER_ADMISSION)) {
         failure_code = -5002;
         goto rollback_process;
@@ -742,10 +807,12 @@ int process_spawn(struct pros_process *parent,
         goto rollback_process;
     }
     if (thread_build_initial_user_frame(thread, loaded.entry,
-                                        loaded.stack_top, 0u) != 0) {
+                                        loaded.stack_top,
+                                        initial_user_argument) != 0) {
         failure_code = -2002;
         goto rollback_process;
     }
+    thread->user_interrupt_frame_storage.rsi = initial_user_argument1;
     if (process_spawn_test_should_fail(
             PROS_PROCESS_SPAWN_FAIL_AFTER_USER_FRAME)) {
         failure_code = -5005;
@@ -790,6 +857,38 @@ rollback_process:
         process_irq_restore(irq_flags);
         return abort_rc == 0 ? failure_code : -4000 + abort_rc;
     }
+}
+
+int process_spawn(struct pros_process *parent,
+                  struct pros_process *child,
+                  struct pros_thread *thread,
+                  uint64_t pid, uint64_t tid, uint32_t security_level,
+                  const uint8_t *image, uint64_t image_size,
+                  const struct pros_file_admission_record *admission,
+                  const char *const *argv, uint32_t argc,
+                  const char *const *envp, uint32_t envc)
+{
+    return process_spawn_internal(parent, child, thread, pid, tid,
+        security_level, image, image_size, admission, argv, argc,
+        envp, envc, 0u, 0u);
+}
+
+int process_spawn_with_control_channel(
+    struct pros_process *parent, struct pros_process *child,
+    struct pros_thread *thread, uint64_t pid, uint64_t tid,
+    uint32_t security_level, const uint8_t *image, uint64_t image_size,
+    const struct pros_file_admission_record *admission,
+    const char *const *argv, uint32_t argc,
+    const char *const *envp, uint32_t envc,
+    uint64_t control_to_child_handle,
+    uint64_t control_from_child_handle)
+{
+    if (control_to_child_handle == 0u || control_from_child_handle == 0u ||
+        control_to_child_handle == control_from_child_handle)
+        return -1;
+    return process_spawn_internal(parent, child, thread, pid, tid,
+        security_level, image, image_size, admission, argv, argc,
+        envp, envc, control_to_child_handle, control_from_child_handle);
 }
 
 int process_spawn_abort(struct pros_process *child,
@@ -916,11 +1015,14 @@ int process_set_root_mount(struct pros_process *process,
  * Reserve stable kernel-owned process/thread descriptors and delegate all
  * admission, ELF mapping, frame construction and publication to process_spawn.
  */
-int process_spawn_owned(struct pros_process *parent, uint32_t security_level,
+static int process_spawn_owned_internal(
+                        struct pros_process *parent, uint32_t security_level,
                         const uint8_t *image, uint64_t image_size,
                         const struct pros_file_admission_record *admission,
                         const char *const *argv, uint32_t argc,
                         const char *const *envp, uint32_t envc,
+                        uint64_t control_to_child_handle,
+                        uint64_t control_from_child_handle,
                         uint64_t *pid_out)
 {
     uint64_t irq_flags;
@@ -958,8 +1060,12 @@ int process_spawn_owned(struct pros_process *parent, uint32_t security_level,
     *pid_out = pid;
     process_irq_restore(irq_flags);
 
-    rc = process_spawn(parent, child, thread, pid, tid, security_level,
-                       image, image_size, admission, argv, argc, envp, envc);
+    rc = control_to_child_handle != 0u
+        ? process_spawn_with_control_channel(parent, child, thread, pid, tid,
+              security_level, image, image_size, admission, argv, argc,
+              envp, envc, control_to_child_handle, control_from_child_handle)
+        : process_spawn(parent, child, thread, pid, tid, security_level,
+              image, image_size, admission, argv, argc, envp, envc);
     if (rc != 0) {
         irq_flags = process_irq_save();
         /*
@@ -974,6 +1080,35 @@ int process_spawn_owned(struct pros_process *parent, uint32_t security_level,
         return rc;
     }
     return PROS_VFS_OK;
+}
+
+int process_spawn_owned(struct pros_process *parent, uint32_t security_level,
+                        const uint8_t *image, uint64_t image_size,
+                        const struct pros_file_admission_record *admission,
+                        const char *const *argv, uint32_t argc,
+                        const char *const *envp, uint32_t envc,
+                        uint64_t *pid_out)
+{
+    return process_spawn_owned_internal(parent, security_level, image,
+        image_size, admission, argv, argc, envp, envc, 0u, 0u, pid_out);
+}
+
+int process_spawn_owned_with_control_channel(
+                        struct pros_process *parent, uint32_t security_level,
+                        const uint8_t *image, uint64_t image_size,
+                        const struct pros_file_admission_record *admission,
+                        const char *const *argv, uint32_t argc,
+                        const char *const *envp, uint32_t envc,
+                        uint64_t control_to_child_handle,
+                        uint64_t control_from_child_handle,
+                        uint64_t *pid_out)
+{
+    if (control_to_child_handle == 0u || control_from_child_handle == 0u ||
+        control_to_child_handle == control_from_child_handle)
+        return PROS_VFS_EINVAL;
+    return process_spawn_owned_internal(parent, security_level, image,
+        image_size, admission, argv, argc, envp, envc,
+        control_to_child_handle, control_from_child_handle, pid_out);
 }
 
 int process_spawn_owned_retry_abort(uint64_t pid)
@@ -1046,9 +1181,12 @@ struct pros_thread *process_owned_thread_lookup(uint64_t pid)
  * and successful provider close. Close/mount-release failures retain a
  * kernel-owned cleanup slot and token for retry.
  */
-int process_spawn_path_owned(struct pros_process *parent, const char *path,
+static int process_spawn_path_owned_internal(
+                             struct pros_process *parent, const char *path,
                              const char *const *argv, uint32_t argc,
                              const char *const *envp, uint32_t envc,
+                             uint64_t control_to_child_handle,
+                             uint64_t control_from_child_handle,
                              uint64_t *pid_out,
                              uint64_t *cleanup_token_out)
 {
@@ -1100,6 +1238,7 @@ int process_spawn_path_owned(struct pros_process *parent, const char *path,
     slot->mount = mount;
     slot->image = 0;
     slot->token = process_exec_next_cleanup_token++;
+    slot->owner_pid = parent->pid;
     slot->state = PROCESS_EXEC_STAGE_ACTIVE;
     process_irq_restore(irq_flags);
 
@@ -1177,9 +1316,12 @@ int process_spawn_path_owned(struct pros_process *parent, const char *path,
     }
     process_irq_restore(irq_flags);
 
-    rc = process_spawn_owned(parent, PROS_SECURITY_LIMITED, slot->image,
-                             image_size, &admission, argv, argc,
-                             envp, envc, pid_out);
+    rc = control_to_child_handle != 0u
+        ? process_spawn_owned_with_control_channel(parent, PROS_SECURITY_LIMITED,
+              slot->image, image_size, &admission, argv, argc, envp, envc,
+              control_to_child_handle, control_from_child_handle, pid_out)
+        : process_spawn_owned(parent, PROS_SECURITY_LIMITED, slot->image,
+              image_size, &admission, argv, argc, envp, envc, pid_out);
     release_rc = process_exec_stage_release(slot_index);
     if (release_rc != PROS_VFS_OK) {
         irq_flags = process_irq_save();
@@ -1192,28 +1334,67 @@ int process_spawn_path_owned(struct pros_process *parent, const char *path,
     return rc;
 }
 
-int process_spawn_path_retry_cleanup(uint64_t cleanup_token)
+int process_spawn_path_owned(struct pros_process *parent, const char *path,
+                             const char *const *argv, uint32_t argc,
+                             const char *const *envp, uint32_t envc,
+                             uint64_t *pid_out,
+                             uint64_t *cleanup_token_out)
+{
+    return process_spawn_path_owned_internal(parent, path, argv, argc,
+        envp, envc, 0u, 0u, pid_out, cleanup_token_out);
+}
+
+int process_spawn_path_owned_with_control_channel(
+                             struct pros_process *parent, const char *path,
+                             const char *const *argv, uint32_t argc,
+                             const char *const *envp, uint32_t envc,
+                             uint64_t control_to_child_handle,
+                             uint64_t control_from_child_handle,
+                             uint64_t *pid_out,
+                             uint64_t *cleanup_token_out)
+{
+    if (control_to_child_handle == 0u || control_from_child_handle == 0u ||
+        control_to_child_handle == control_from_child_handle) {
+        if (pid_out) *pid_out = 0u;
+        if (cleanup_token_out) *cleanup_token_out = 0u;
+        return PROS_VFS_EINVAL;
+    }
+    return process_spawn_path_owned_internal(parent, path, argv, argc,
+        envp, envc, control_to_child_handle, control_from_child_handle,
+        pid_out, cleanup_token_out);
+}
+
+static int process_spawn_path_retry_cleanup_internal(
+    uint64_t cleanup_token, uint64_t owner_pid, int enforce_owner)
 {
     uint32_t slot_index = PROS_PROCESS_EXEC_STAGE_SLOT_COUNT;
     struct process_exec_stage_slot *slot;
     uint64_t irq_flags;
     int rc;
+    int owner_denied = 0;
 
     if (cleanup_token == 0u)
         return PROS_VFS_EINVAL;
     irq_flags = process_irq_save();
     for (uint32_t i = 0u; i < PROS_PROCESS_EXEC_STAGE_SLOT_COUNT; ++i) {
-        if (process_exec_stage_slots[i].token == cleanup_token &&
-            (process_exec_stage_slots[i].state ==
-                 PROCESS_EXEC_STAGE_PENDING_CLOSE ||
-             process_exec_stage_slots[i].state ==
-                 PROCESS_EXEC_STAGE_PENDING_RELEASE)) {
-            slot_index = i;
-            process_exec_stage_slots[i].state = PROCESS_EXEC_STAGE_RETRYING;
+        if (process_exec_stage_slots[i].token != cleanup_token)
+            continue;
+        if (enforce_owner && process_exec_stage_slots[i].owner_pid != owner_pid) {
+            owner_denied = 1;
             break;
         }
+        if (process_exec_stage_slots[i].state ==
+                PROCESS_EXEC_STAGE_PENDING_CLOSE ||
+            process_exec_stage_slots[i].state ==
+                PROCESS_EXEC_STAGE_PENDING_RELEASE) {
+            slot_index = i;
+            process_exec_stage_slots[i].state = PROCESS_EXEC_STAGE_RETRYING;
+        }
+        break;
     }
     process_irq_restore(irq_flags);
+    if (owner_denied)
+        return PROS_VFS_EPERM;
     if (slot_index == PROS_PROCESS_EXEC_STAGE_SLOT_COUNT)
         return PROS_VFS_ESTALE;
 
@@ -1234,6 +1415,328 @@ int process_spawn_path_retry_cleanup(uint64_t cleanup_token)
     }
     return PROS_VFS_OK;
 }
+
+int process_spawn_path_retry_cleanup(uint64_t cleanup_token)
+{
+    return process_spawn_path_retry_cleanup_internal(cleanup_token, 0u, 0);
+}
+
+int process_spawn_path_retry_cleanup_owned(struct pros_process *parent,
+                                           uint64_t cleanup_token)
+{
+    if (!parent || process_current() != parent || !process_is_active(parent))
+        return PROS_VFS_EPERM;
+    return process_spawn_path_retry_cleanup_internal(cleanup_token,
+                                                     parent->pid, 1);
+}
+
+static int process_exec_stage_owner_pending(uint64_t owner_pid)
+{
+    if (owner_pid == 0u)
+        return 0;
+    for (uint32_t i = 0u; i < PROS_PROCESS_EXEC_STAGE_SLOT_COUNT; ++i) {
+        if (process_exec_stage_slots[i].owner_pid == owner_pid &&
+            process_exec_stage_slots[i].state != PROCESS_EXEC_STAGE_FREE)
+            return 1;
+    }
+    return 0;
+}
+
+static int process_spawn_blob_string(
+    const uint8_t *blob, uint32_t blob_size, uint32_t offset,
+    uint32_t max_length, const char **string_out, uint32_t *length_out)
+{
+    uint32_t available, length;
+
+    if (!blob || !string_out || !length_out ||
+        offset < sizeof(struct prosenjit_process_spawn_request_v1) ||
+        offset >= blob_size)
+        return PROS_PROCESS_USER_SPAWN_EINVAL;
+
+    available = blob_size - offset;
+    if (available > max_length + 1u)
+        available = max_length + 1u;
+    for (length = 0u; length < available; ++length)
+        if (blob[offset + length] == 0u)
+            break;
+    if (length == available)
+        return available > max_length
+            ? PROS_PROCESS_USER_SPAWN_E2BIG
+            : PROS_PROCESS_USER_SPAWN_EINVAL;
+
+    *string_out = (const char *)(const void *)(blob + offset);
+    *length_out = length;
+    return 0;
+}
+
+static int process_spawn_request_validate(
+    const uint8_t *blob, uint32_t blob_size, const char **path_out,
+    const char **argv_out, const char **envp_out)
+{
+    const struct prosenjit_process_spawn_request_v1 *request;
+    uint32_t path_length, argument_bytes = 0u;
+    int rc;
+
+    if (!blob || !path_out || !argv_out || !envp_out ||
+        blob_size < sizeof(*request))
+        return PROS_PROCESS_USER_SPAWN_EINVAL;
+    if (blob_size > PROSENJIT_PROCESS_SPAWN_MAX_REQUEST_BYTES)
+        return PROS_PROCESS_USER_SPAWN_E2BIG;
+
+    request = (const struct prosenjit_process_spawn_request_v1 *)(const void *)blob;
+    if (request->struct_size != blob_size ||
+        (request->abi_version != PROSENJIT_PROCESS_SPAWN_ABI_VERSION &&
+         request->abi_version != PROSENJIT_PROCESS_SPAWN_ABI_VERSION_V2))
+        return PROS_PROCESS_USER_SPAWN_EINVAL;
+    if (request->abi_version == PROSENJIT_PROCESS_SPAWN_ABI_VERSION_V2) {
+        const struct prosenjit_process_spawn_request_v2 *request_v2 =
+            (const struct prosenjit_process_spawn_request_v2 *)(const void *)blob;
+        if (blob_size < sizeof(*request_v2) ||
+            request_v2->reserved_alignment != 0u ||
+            request_v2->reserved_v2[0] != 0u ||
+            request_v2->reserved_v2[1] != 0u ||
+            request_v2->control_to_child_handle == 0u ||
+            request_v2->control_from_child_handle == 0u ||
+            request_v2->control_to_child_handle ==
+                request_v2->control_from_child_handle ||
+            request->path_offset < sizeof(*request_v2))
+            return PROS_PROCESS_USER_SPAWN_EINVAL;
+        for (uint32_t i = 0u; i < request->argc; ++i)
+            if (request->argv_offsets[i] < sizeof(*request_v2))
+                return PROS_PROCESS_USER_SPAWN_EINVAL;
+        for (uint32_t i = 0u; i < request->envc; ++i)
+            if (request->envp_offsets[i] < sizeof(*request_v2))
+                return PROS_PROCESS_USER_SPAWN_EINVAL;
+    }
+    if (request->argc == 0u ||
+        request->argc > PROSENJIT_PROCESS_SPAWN_MAX_ARGS ||
+        request->envc > PROSENJIT_PROCESS_SPAWN_MAX_ARGS)
+        return PROS_PROCESS_USER_SPAWN_E2BIG;
+
+    for (uint32_t i = 0u; i < 4u; ++i)
+        if (request->reserved[i] != 0u)
+            return PROS_PROCESS_USER_SPAWN_EINVAL;
+    for (uint32_t i = request->argc;
+         i < PROSENJIT_PROCESS_SPAWN_MAX_ARGS; ++i)
+        if (request->argv_offsets[i] != 0u)
+            return PROS_PROCESS_USER_SPAWN_EINVAL;
+    for (uint32_t i = request->envc;
+         i < PROSENJIT_PROCESS_SPAWN_MAX_ARGS; ++i)
+        if (request->envp_offsets[i] != 0u)
+            return PROS_PROCESS_USER_SPAWN_EINVAL;
+
+    rc = process_spawn_blob_string(
+        blob, blob_size, request->path_offset, PROS_VFS_PATH_MAX - 1u,
+        path_out, &path_length);
+    if (rc != 0)
+        return rc;
+    if (path_length == 0u || (*path_out)[0] != '/')
+        return PROS_PROCESS_USER_SPAWN_EINVAL;
+
+    for (uint32_t i = 0u; i < request->argc; ++i) {
+        uint32_t length;
+        rc = process_spawn_blob_string(
+            blob, blob_size, request->argv_offsets[i], 4096u,
+            &argv_out[i], &length);
+        if (rc != 0)
+            return rc;
+        if (i == 0u && length == 0u)
+            return PROS_PROCESS_USER_SPAWN_EINVAL;
+        if (length + 1u > PROSENJIT_PROCESS_SPAWN_MAX_STRING_BYTES ||
+            argument_bytes > PROSENJIT_PROCESS_SPAWN_MAX_STRING_BYTES -
+                                 (length + 1u))
+            return PROS_PROCESS_USER_SPAWN_E2BIG;
+        argument_bytes += length + 1u;
+    }
+    for (uint32_t i = 0u; i < request->envc; ++i) {
+        uint32_t length;
+        rc = process_spawn_blob_string(
+            blob, blob_size, request->envp_offsets[i], 4096u,
+            &envp_out[i], &length);
+        if (rc != 0)
+            return rc;
+        if (length + 1u > PROSENJIT_PROCESS_SPAWN_MAX_STRING_BYTES ||
+            argument_bytes > PROSENJIT_PROCESS_SPAWN_MAX_STRING_BYTES -
+                                 (length + 1u))
+            return PROS_PROCESS_USER_SPAWN_E2BIG;
+        argument_bytes += length + 1u;
+    }
+    return 0;
+}
+
+static int process_spawn_request_contract_selftest(void)
+{
+    uint8_t blob[sizeof(struct prosenjit_process_spawn_request_v1) + 64u] = {0};
+    struct prosenjit_process_spawn_request_v1 *request =
+        (struct prosenjit_process_spawn_request_v1 *)(void *)blob;
+    const char *path = 0;
+    const char *argv[PROSENJIT_PROCESS_SPAWN_MAX_ARGS] = {0};
+    const char *envp[PROSENJIT_PROCESS_SPAWN_MAX_ARGS] = {0};
+    uint32_t cursor = (uint32_t)sizeof(*request);
+
+    request->struct_size = (uint32_t)sizeof(blob);
+    request->abi_version = PROSENJIT_PROCESS_SPAWN_ABI_VERSION;
+    request->argc = 1u;
+    request->envc = 1u;
+    request->path_offset = cursor;
+    {
+        static const char value[] = "/bin/desktop";
+        for (uint32_t i = 0u; i < sizeof(value); ++i)
+            blob[cursor + i] = (uint8_t)value[i];
+        cursor += (uint32_t)sizeof(value);
+    }
+    request->argv_offsets[0] = cursor;
+    {
+        static const char value[] = "desktop";
+        for (uint32_t i = 0u; i < sizeof(value); ++i)
+            blob[cursor + i] = (uint8_t)value[i];
+        cursor += (uint32_t)sizeof(value);
+    }
+    request->envp_offsets[0] = cursor;
+    {
+        static const char value[] = "PFS=1";
+        for (uint32_t i = 0u; i < sizeof(value); ++i)
+            blob[cursor + i] = (uint8_t)value[i];
+        cursor += (uint32_t)sizeof(value);
+    }
+    request->struct_size = cursor;
+    if (process_spawn_request_validate(blob, cursor, &path, argv, envp) != 0 ||
+        path[0] != '/' || argv[0][0] != 'd' || envp[0][0] != 'P')
+        return -1;
+
+    request->abi_version++;
+    if (process_spawn_request_validate(blob, cursor, &path, argv, envp) !=
+        PROS_PROCESS_USER_SPAWN_EINVAL)
+        return -2;
+    request->abi_version = PROSENJIT_PROCESS_SPAWN_ABI_VERSION;
+    request->path_offset = 1u;
+    if (process_spawn_request_validate(blob, cursor, &path, argv, envp) !=
+        PROS_PROCESS_USER_SPAWN_EINVAL)
+        return -3;
+    request->path_offset = (uint32_t)sizeof(*request);
+    request->argc = PROSENJIT_PROCESS_SPAWN_MAX_ARGS + 1u;
+    if (process_spawn_request_validate(blob, cursor, &path, argv, envp) !=
+        PROS_PROCESS_USER_SPAWN_E2BIG)
+        return -4;
+
+    {
+        uint8_t v2_blob[sizeof(struct prosenjit_process_spawn_request_v2) +
+                        32u] = {0};
+        struct prosenjit_process_spawn_request_v2 *v2 =
+            (struct prosenjit_process_spawn_request_v2 *)(void *)v2_blob;
+        struct prosenjit_process_spawn_request_v1 *v2_base = &v2->v1;
+        uint32_t v2_cursor = (uint32_t)sizeof(*v2);
+        static const char v2_path[] = "/bin/session";
+        static const char v2_arg[] = "session";
+        v2_base->struct_size = (uint32_t)sizeof(v2_blob);
+        v2_base->abi_version = PROSENJIT_PROCESS_SPAWN_ABI_VERSION_V2;
+        v2_base->argc = 1u;
+        v2_base->path_offset = v2_cursor;
+        v2->control_to_child_handle = 0x10001u;
+        v2->control_from_child_handle = 0x10002u;
+        for (uint32_t i = 0u; i < sizeof(v2_path); ++i)
+            v2_blob[v2_cursor + i] = (uint8_t)v2_path[i];
+        v2_cursor += (uint32_t)sizeof(v2_path);
+        v2_base->argv_offsets[0] = v2_cursor;
+        for (uint32_t i = 0u; i < sizeof(v2_arg); ++i)
+            v2_blob[v2_cursor + i] = (uint8_t)v2_arg[i];
+        v2_cursor += (uint32_t)sizeof(v2_arg);
+        v2_base->struct_size = v2_cursor;
+        if (process_spawn_request_validate(v2_blob, v2_cursor,
+                                           &path, argv, envp) != 0 ||
+            path[0] != '/' || argv[0][0] != 's')
+            return -5;
+
+        v2->control_from_child_handle = v2->control_to_child_handle;
+        if (process_spawn_request_validate(v2_blob, v2_cursor,
+                                           &path, argv, envp) !=
+            PROS_PROCESS_USER_SPAWN_EINVAL)
+            return -9;
+        v2->control_from_child_handle = 0x10002u;
+        v2->control_to_child_handle = 0u;
+        if (process_spawn_request_validate(v2_blob, v2_cursor,
+                                           &path, argv, envp) !=
+            PROS_PROCESS_USER_SPAWN_EINVAL)
+            return -6;
+        v2->control_to_child_handle = 0x10001u;
+        v2->reserved_alignment = 1u;
+        if (process_spawn_request_validate(v2_blob, v2_cursor,
+                                           &path, argv, envp) !=
+            PROS_PROCESS_USER_SPAWN_EINVAL)
+            return -7;
+        v2->reserved_alignment = 0u;
+        v2_base->path_offset = (uint32_t)sizeof(*v2_base);
+        if (process_spawn_request_validate(v2_blob, v2_cursor,
+                                           &path, argv, envp) !=
+            PROS_PROCESS_USER_SPAWN_EINVAL)
+            return -8;
+    }
+    return 0;
+}
+
+int process_spawn_user_request(struct pros_process *parent,
+                               const struct pros_address_space *user_space,
+                               uint64_t user_request,
+                               uint64_t *pid_out,
+                               uint64_t *cleanup_token_out)
+{
+    struct prosenjit_process_spawn_request_v1 header;
+    const char *argv[PROSENJIT_PROCESS_SPAWN_MAX_ARGS] = {0};
+    const char *envp[PROSENJIT_PROCESS_SPAWN_MAX_ARGS] = {0};
+    const char *path = 0;
+    uint8_t *blob;
+    int rc;
+
+    if (pid_out)
+        *pid_out = 0u;
+    if (cleanup_token_out)
+        *cleanup_token_out = 0u;
+    if (!parent || !user_space || user_request == 0u ||
+        !pid_out || !cleanup_token_out)
+        return PROS_PROCESS_USER_SPAWN_EINVAL;
+    if (process_current() != parent || !process_is_active(parent))
+        return PROS_VFS_EPERM;
+    if (copy_from_user(user_space, &header, user_request, sizeof(header)) != 0)
+        return PROS_PROCESS_USER_SPAWN_EFAULT;
+    if (header.struct_size < sizeof(header))
+        return PROS_PROCESS_USER_SPAWN_EINVAL;
+    if (header.struct_size > PROSENJIT_PROCESS_SPAWN_MAX_REQUEST_BYTES)
+        return PROS_PROCESS_USER_SPAWN_E2BIG;
+
+    blob = (uint8_t *)kmalloc(header.struct_size);
+    if (!blob)
+        return PROS_PROCESS_USER_SPAWN_ENOMEM;
+    if (copy_from_user(user_space, blob, user_request, header.struct_size) != 0) {
+        kfree(blob);
+        return PROS_PROCESS_USER_SPAWN_EFAULT;
+    }
+
+    rc = process_spawn_request_validate(blob, header.struct_size,
+                                        &path, argv, envp);
+    if (rc == 0) {
+        const struct prosenjit_process_spawn_request_v1 *request =
+            (const struct prosenjit_process_spawn_request_v1 *)(const void *)blob;
+        if (request->abi_version ==
+            PROSENJIT_PROCESS_SPAWN_ABI_VERSION_V2) {
+            const struct prosenjit_process_spawn_request_v2 *request_v2 =
+                (const struct prosenjit_process_spawn_request_v2 *)(const void *)blob;
+            rc = process_spawn_path_owned_with_control_channel(
+                parent, path, argv, request->argc, envp, request->envc,
+                request_v2->control_to_child_handle,
+                request_v2->control_from_child_handle, pid_out,
+                cleanup_token_out);
+        } else {
+            rc = process_spawn_path_owned(parent, path, argv, request->argc,
+                                          envp, request->envc, pid_out,
+                                          cleanup_token_out);
+        }
+    }
+    if (rc != PROS_VFS_OK)
+        *pid_out = 0u;
+    kfree(blob);
+    return rc;
+}
+
 
 int process_spawn_path_contract_selftest(void)
 {
@@ -1273,10 +1776,47 @@ int process_spawn_path_contract_selftest(void)
             !process_exec_stage_slots[i].file.open &&
             !process_exec_stage_slots[i].mount &&
             !process_exec_stage_slots[i].image &&
-            process_exec_stage_slots[i].token == 0u)
+            process_exec_stage_slots[i].token == 0u &&
+            process_exec_stage_slots[i].owner_pid == 0u)
             ++free_slots;
     }
-    return free_slots == PROS_PROCESS_EXEC_STAGE_SLOT_COUNT ? 0 : -5;
+    if (free_slots != PROS_PROCESS_EXEC_STAGE_SLOT_COUNT)
+        return -5;
+
+    /*
+     * A cleanup token is parent-owned. A mismatched owner must not transition
+     * the stage slot to RETRYING or release any resource.
+     */
+    {
+        const uint64_t probe_token = UINT64_MAX - 1u;
+        const uint64_t owner_pid = 0x50524F534F574E45ULL;
+        struct process_exec_stage_slot *slot = &process_exec_stage_slots[0];
+        uint64_t irq_flags = process_irq_save();
+        if (slot->state != PROCESS_EXEC_STAGE_FREE ||
+            slot->owner_pid != 0u || slot->token != 0u) {
+            process_irq_restore(irq_flags);
+            return -6;
+        }
+        slot->token = probe_token;
+        slot->owner_pid = owner_pid;
+        slot->state = PROCESS_EXEC_STAGE_PENDING_CLOSE;
+        process_irq_restore(irq_flags);
+
+        int denied_rc = process_spawn_path_retry_cleanup_internal(
+            probe_token, owner_pid + 1u, 1);
+        int owner_pending = process_exec_stage_owner_pending(owner_pid);
+        int wrong_owner_pending = process_exec_stage_owner_pending(owner_pid + 1u);
+
+        irq_flags = process_irq_save();
+        slot->token = 0u;
+        slot->owner_pid = 0u;
+        slot->state = PROCESS_EXEC_STAGE_FREE;
+        process_irq_restore(irq_flags);
+        if (denied_rc != PROS_VFS_EPERM || !owner_pending ||
+            wrong_owner_pending)
+            return -7;
+    }
+    return process_spawn_request_contract_selftest();
 }
 
 int process_owned_spawn_selftest(
@@ -1296,6 +1836,134 @@ int process_owned_spawn_selftest(
         process_lookup(attempted_pid) != 0)
         return -2;
     return 0;
+}
+
+/*
+ * Verify that the two directional IPC bootstrap endpoints are transferred
+ * into the child before it becomes READY, and that a late spawn failure
+ * rolls both child references back without consuming the parent's handles.
+ * This runs in the parent's kernel context on the current UP implementation.
+ */
+int process_owned_spawn_control_channel_selftest(
+    struct pros_process *parent, const uint8_t *image, uint64_t image_size,
+    const struct pros_file_admission_record *admission)
+{
+    uint64_t to_child = PROSENJIT_HANDLE_INVALID;
+    uint64_t from_child = PROSENJIT_HANDLE_INVALID;
+    uint64_t failed_pid = 0u;
+    uint64_t child_pid = 0u;
+    uint32_t slots_before;
+    struct pros_object *parent_to_child = 0;
+    struct pros_object *parent_from_child = 0;
+    struct pros_object *child_to_child = 0;
+    struct pros_object *child_from_child = 0;
+    int result = -1;
+
+    if (!parent || process_current() != parent || !image ||
+        image_size == 0u || !admission)
+        return -1;
+
+    slots_before = process_owned_slots_in_use();
+    if (ipc_channel_create_handle(parent, &to_child) != PROSENJIT_IPC_OK ||
+        ipc_channel_create_handle(parent, &from_child) != PROSENJIT_IPC_OK ||
+        to_child == PROSENJIT_HANDLE_INVALID ||
+        from_child == PROSENJIT_HANDLE_INVALID || to_child == from_child)
+        goto cleanup;
+
+    if (process_acquire_handle(parent, to_child,
+            PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE,
+            PROS_OBJECT_IPC, &parent_to_child) != 0 ||
+        process_acquire_handle(parent, from_child,
+            PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE,
+            PROS_OBJECT_IPC, &parent_from_child) != 0 ||
+        parent_to_child == parent_from_child)
+        goto cleanup;
+
+    /* Force failure after both endpoint copies and user-frame construction. */
+    process_spawn_test_fail_once(PROS_PROCESS_SPAWN_FAIL_AFTER_USER_FRAME);
+    int fail_rc = process_spawn_owned_with_control_channel(
+        parent, PROS_SECURITY_LIMITED, image, image_size, admission,
+        0, 0u, 0, 0u, to_child, from_child, &failed_pid);
+    if (fail_rc == PROS_VFS_OK || failed_pid == 0u ||
+        process_lookup(failed_pid) != 0 ||
+        process_owned_thread_lookup(failed_pid) != 0 ||
+        process_owned_slots_in_use() != slots_before ||
+        process_check_handle(parent, to_child,
+            PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE,
+            PROS_OBJECT_IPC) != 0 ||
+        process_check_handle(parent, from_child,
+            PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE,
+            PROS_OBJECT_IPC) != 0)
+        goto cleanup;
+
+    if (process_spawn_owned_with_control_channel(
+            parent, PROS_SECURITY_LIMITED, image, image_size, admission,
+            0, 0u, 0, 0u, to_child, from_child, &child_pid) != PROS_VFS_OK ||
+        child_pid == 0u)
+        goto cleanup;
+
+    struct pros_process *child = process_lookup(child_pid);
+    struct pros_thread *child_thread = process_owned_thread_lookup(child_pid);
+    if (!child || !child_thread || child->parent != parent ||
+        child->state != PROS_PROCESS_READY ||
+        child_thread->state != PROS_THREAD_READY ||
+        child_thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
+        child_thread->interrupt_frame !=
+            &child_thread->user_interrupt_frame_storage)
+        goto cleanup;
+
+    uint64_t child_to_child_handle =
+        child_thread->user_interrupt_frame_storage.rdi;
+    uint64_t child_from_child_handle =
+        child_thread->user_interrupt_frame_storage.rsi;
+    if (child_to_child_handle == PROSENJIT_HANDLE_INVALID ||
+        child_from_child_handle == PROSENJIT_HANDLE_INVALID ||
+        child_to_child_handle == child_from_child_handle ||
+        process_acquire_handle(child, child_to_child_handle,
+            PROSENJIT_CAP_READ, PROS_OBJECT_IPC, &child_to_child) != 0 ||
+        process_acquire_handle(child, child_from_child_handle,
+            PROSENJIT_CAP_WRITE, PROS_OBJECT_IPC, &child_from_child) != 0 ||
+        child_to_child != parent_to_child ||
+        child_from_child != parent_from_child ||
+        process_check_handle(child, child_to_child_handle,
+            PROSENJIT_CAP_WRITE, PROS_OBJECT_IPC) == 0 ||
+        process_check_handle(child, child_from_child_handle,
+            PROSENJIT_CAP_READ, PROS_OBJECT_IPC) == 0)
+        goto cleanup;
+
+    result = 0;
+
+cleanup:
+    if (child_to_child)
+        (void)object_release(child_to_child);
+    if (child_from_child)
+        (void)object_release(child_from_child);
+    if (parent_to_child)
+        (void)object_release(parent_to_child);
+    if (parent_from_child)
+        (void)object_release(parent_from_child);
+
+    if (child_pid != 0u) {
+        struct pros_process *child = process_lookup(child_pid);
+        if (child && child->state != PROS_PROCESS_ZOMBIE) {
+            if (process_terminate_child(parent, child_pid, 73) != PROS_VFS_OK)
+                return -2;
+        }
+        int32_t exit_code = 0;
+        if (process_wait(parent, child_pid, &exit_code) != 0 ||
+            exit_code != 73 || process_lookup(child_pid) != 0)
+            return -3;
+    }
+
+    if (to_child != PROSENJIT_HANDLE_INVALID &&
+        process_close_handle(parent, to_child) != 0)
+        return -4;
+    if (from_child != PROSENJIT_HANDLE_INVALID &&
+        process_close_handle(parent, from_child) != 0)
+        return -5;
+    if (process_owned_slots_in_use() != slots_before)
+        return -6;
+    return result;
 }
 
 int process_owned_spawn_lifecycle_selftest(
@@ -1383,7 +2051,58 @@ int process_owned_spawn_lifecycle_selftest(
     return 0;
 }
 
-int process_exit(struct pros_process *process, int32_t exit_code) {
+static int process_exit_internal(struct pros_process *process, int32_t exit_code,
+                                 int allow_termination_reservation);
+
+int process_terminate_child(struct pros_process *parent, uint64_t pid,
+                            int32_t exit_code)
+{
+    uint64_t irq_flags;
+    struct pros_process *child;
+
+    if (!parent || process_current() != parent || !process_is_active(parent) ||
+        pid == 0u || pid == parent->pid)
+        return PROS_VFS_EPERM;
+
+    irq_flags = process_irq_save();
+    if (process_current() != parent || !process_is_active(parent)) {
+        process_irq_restore(irq_flags);
+        return PROS_VFS_EPERM;
+    }
+    child = process_lookup(pid);
+    if (!child || child->parent != parent || child->parent_pid != parent->pid) {
+        process_irq_restore(irq_flags);
+        return PROS_VFS_ENOENT;
+    }
+    if (child->state == PROS_PROCESS_ZOMBIE) {
+        process_irq_restore(irq_flags);
+        return PROS_VFS_OK;
+    }
+    if (!process_is_active(child) || process_has_children(child) ||
+        child->teardown_busy || child->termination_reserved) {
+        process_irq_restore(irq_flags);
+        return PROS_VFS_EBUSY;
+    }
+    child->termination_reserved = 1u;
+    process_irq_restore(irq_flags);
+
+    /*
+     * process_exit_internal consumes the reservation while committing the
+     * zombie transition under IRQ exclusion, then runs provider closes with
+     * interrupts enabled. Other terminators/reapers cannot race this child.
+     */
+    int exit_rc = process_exit_internal(child, exit_code, 1);
+    if (exit_rc != 0) {
+        irq_flags = process_irq_save();
+        if (child->termination_reserved)
+            child->termination_reserved = 0u;
+        process_irq_restore(irq_flags);
+    }
+    return exit_rc == 0 ? PROS_VFS_OK : PROS_VFS_EBUSY;
+}
+
+static int process_exit_internal(struct pros_process *process, int32_t exit_code,
+                                 int allow_termination_reservation) {
     /*
      * Registry, CR3 and thread/IPC waiter transitions are committed under
      * UP IRQ exclusion. Fallible VFS provider closes must run after leaving
@@ -1391,10 +2110,28 @@ int process_exit(struct pros_process *process, int32_t exit_code) {
      */
     uint64_t irq_flags = process_irq_save();
     int rc = -1;
-    if (!process_is_live(process) || process->teardown_busy ||
-        process->state == PROS_PROCESS_DEAD ||
-        process_has_children(process))
+    if (!process_is_live(process)) {
+        rc = -10;
         goto out;
+    }
+    if (process->teardown_busy ||
+        (process->termination_reserved && !allow_termination_reservation) ||
+        (allow_termination_reservation && !process->termination_reserved) ||
+        process->state == PROS_PROCESS_DEAD) {
+        rc = -11;
+        goto out;
+    }
+    if (process_has_children(process)) {
+        rc = -12;
+        goto out;
+    }
+    if (process_exec_stage_owner_pending(process->pid)) {
+        rc = -2;
+        goto out;
+    }
+
+    if (allow_termination_reservation)
+        process->termination_reserved = 0u;
 
     if (process->state == PROS_PROCESS_ZOMBIE) {
         /* A prior provider close may have failed; preserve the zombie and retry. */
@@ -1407,17 +2144,23 @@ int process_exit(struct pros_process *process, int32_t exit_code) {
         if (!process->windows_handles || !process->linux_fds ||
             pros_win_handle_table_can_close_all(process->windows_handles) != 0 ||
             pros_linux_fd_table_can_close_all(process->linux_fds) != 0 ||
-            thread_process_termination_preflight(process) != 0)
+            thread_process_termination_preflight(process) != 0) {
+            rc = -13;
             goto out;
+        }
 
         if (current_process == process || thread_process_is_current(process)) {
-            if (paging_switch_kernel() != 0)
+            if (paging_switch_kernel() != 0) {
+                rc = -14;
                 goto out;
+            }
             current_process = 0;
         }
 
-        if (thread_terminate_process(process) != 0)
+        if (thread_terminate_process(process) != 0) {
+            rc = -15;
             goto out;
+        }
 
         /* Threads are stopped before the terminal state becomes observable. */
         process->exit_code = exit_code;
@@ -1448,7 +2191,16 @@ out:
     process_irq_restore(irq_flags);
     return close_rc;
 }
-int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) {
+
+int process_exit(struct pros_process *process, int32_t exit_code)
+{
+    return process_exit_internal(process, exit_code, 0);
+}
+
+static int process_wait_internal(
+    struct pros_process *parent, uint64_t pid, int32_t *exit_code,
+    const struct pros_address_space *user_space, uint64_t user_exit_code)
+{
     /*
      * First pin the zombie's registry identity under UP IRQ exclusion, then
      * run retryable provider closes outside that region. The current kernel
@@ -1459,7 +2211,8 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
     int rc = -1;
     int teardown_claimed = 0;
     struct pros_process *child = 0;
-    if (!process_is_active(parent) || !exit_code || pid == 0)
+    if (!process_is_active(parent) || pid == 0 ||
+        (!exit_code && !user_space) || (exit_code && user_space))
         goto out;
 
     child = process_lookup(pid);
@@ -1469,7 +2222,7 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
         rc = -2;
         goto out;
     }
-    if (child->teardown_busy) {
+    if (child->teardown_busy || child->termination_reserved) {
         rc = -4;
         goto out;
     }
@@ -1523,6 +2276,14 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
     }
 
     int32_t child_exit_code = child->exit_code;
+    if (user_space &&
+        (address_space_validate_user_range(user_space, user_exit_code,
+                                           sizeof(child_exit_code), 1) != 0 ||
+         copy_to_user(user_space, user_exit_code, &child_exit_code,
+                      sizeof(child_exit_code)) != 0)) {
+        rc = -6;
+        goto out;
+    }
     if (thread_reap_process(child) != 0) {
         rc = -4;
         goto out;
@@ -1538,7 +2299,8 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
         rc = -5;
         goto out;
     }
-    *exit_code = child_exit_code;
+    if (exit_code)
+        *exit_code = child_exit_code;
     rc = 0;
 
 out:
@@ -1546,6 +2308,18 @@ out:
         child->teardown_busy = 0u;
     process_irq_restore(irq_flags);
     return rc;
+}
+
+int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code)
+{
+    return process_wait_internal(parent, pid, exit_code, 0, 0u);
+}
+
+int process_wait_user(struct pros_process *parent, uint64_t pid,
+                      const struct pros_address_space *user_space,
+                      uint64_t user_exit_code)
+{
+    return process_wait_internal(parent, pid, 0, user_space, user_exit_code);
 }
 
 int process_set_state(struct pros_process *process, uint32_t state) {
@@ -1629,41 +2403,59 @@ int process_check_handle(const struct pros_process *process,
     return rc;
 }
 
+int process_acquire_handle(const struct pros_process *process,
+                           uint64_t handle,
+                           uint64_t required_rights,
+                           uint16_t expected_type,
+                           struct pros_object **object_out) {
+    uint64_t irq_flags = process_irq_save();
+    int rc = -1;
+    if (object_out)
+        *object_out = 0;
+    if (process_is_active(process) &&
+        (required_rights & ~process->capability_policy) == 0u)
+        rc = handle_acquire(&process->handles, handle, required_rights,
+                            expected_type, object_out);
+    process_irq_restore(irq_flags);
+    return rc;
+}
+
 int process_handle_type(const struct pros_process *process,
                         uint64_t handle,
                         uint16_t *type_out) {
     uint64_t irq_flags = process_irq_save();
+    struct pros_object *object = 0;
     int rc = -1;
-    if (!process_is_active(process) || !type_out ||
-        handle_check(&process->handles, handle, 0u, PROS_OBJECT_NONE) != 0)
-        goto out;
-
-    uint32_t slot = (uint32_t)(handle & 0xFFULL);
-    const struct pros_handle_entry *entry = &process->handles.entries[slot];
-    *type_out = entry->object->type;
-    rc = 0;
-out:
+    if (process_is_active(process) && type_out &&
+        handle_acquire(&process->handles, handle, 0u, PROS_OBJECT_NONE,
+                       &object) == 0) {
+        *type_out = object->type;
+        rc = 0;
+    }
     process_irq_restore(irq_flags);
+    if (object)
+        (void)object_release(object);
     return rc;
 }
 
 int process_revoke_handle(struct pros_process *process, uint64_t handle) {
     uint64_t irq_flags = process_irq_save();
+    struct pros_object *object = 0;
     int rc = -1;
     if (!process_is_active(process) ||
         (process->capability_policy & PROSENJIT_CAP_ADMIN) == 0u ||
-        handle_check(&process->handles, handle, PROSENJIT_CAP_ADMIN,
-                     PROS_OBJECT_NONE) != 0)
+        handle_acquire(&process->handles, handle, PROSENJIT_CAP_ADMIN,
+                       PROS_OBJECT_NONE, &object) != 0)
         goto out;
 
-    uint32_t slot = (uint32_t)(handle & 0xFFULL);
-    struct pros_object *object = process->handles.entries[slot].object;
     if (object->type == PROS_OBJECT_IPC)
         rc = ipc_channel_revoke((struct pros_ipc_channel *)object);
     else
         rc = object_revoke_all(object);
 out:
     process_irq_restore(irq_flags);
+    if (object)
+        (void)object_release(object);
     return rc;
 }
 
@@ -1753,6 +2545,7 @@ static int process_selftest_run(void)
     struct pros_vfs_mount test_mount = {0};
     struct pros_vfs_mount replacement_mount = {0};
     struct pros_object handle_test_object;
+    struct pros_object *handle_test_acquired = 0;
     struct pros_object transfer_test_object;
     struct pros_object exit_guest_object;
     struct pros_object guest_transfer_object;
@@ -1797,10 +2590,27 @@ static int process_selftest_run(void)
                             &handle_test_type) == 0 ||
         process_check_handle(&parent, handle_test_value,
                              PROSENJIT_CAP_READ, PROS_OBJECT_FILE) != 0 ||
+        process_acquire_handle(&parent, handle_test_value,
+                               PROSENJIT_CAP_WRITE, PROS_OBJECT_FILE,
+                               &handle_test_acquired) == 0 ||
+        handle_test_acquired != 0 ||
+        process_acquire_handle(&parent, handle_test_value,
+                               PROSENJIT_CAP_READ, PROS_OBJECT_FILE,
+                               &handle_test_acquired) != 0 ||
+        handle_test_acquired != &handle_test_object ||
+        handle_test_object.refcount != 3u ||
         process_close_handle(&parent, handle_test_value) != 0 ||
+        handle_test_object.refcount != 2u ||
+        object_release(handle_test_acquired) != 0 ||
         handle_test_object.refcount != 1u ||
         process_close_handle(&parent, handle_test_value) == 0)
         return -32;
+    handle_test_acquired = 0;
+    if (process_acquire_handle(&parent, handle_test_value,
+                               PROSENJIT_CAP_READ, PROS_OBJECT_FILE,
+                               &handle_test_acquired) == 0 ||
+        handle_test_acquired != 0)
+        return -38;
     if (object_release_owner(&handle_test_object) != 0 ||
         handle_test_object.refcount != 0u ||
         handle_test_object.type != PROS_OBJECT_NONE)
