@@ -582,6 +582,12 @@ isr_apic_error:
     push qword 0
     push qword 0x4F
     jmp apic_isr_common
+; Fixed, reserved AP reschedule/TLB/call-function IPI entry.
+global isr_apic_smp_ipi
+isr_apic_smp_ipi:
+    push qword 0
+    push qword 0x7F
+    jmp apic_isr_common
 isr255:
     push qword 0
     push qword 0xFF
