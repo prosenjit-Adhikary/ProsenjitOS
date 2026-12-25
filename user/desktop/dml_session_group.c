@@ -321,6 +321,7 @@ static int group_stop_slot_locked(
         --group->active_count;
         return PROS_DML_OK;
     }
+    enum pros_dml_group_power_state prior_power_state = group->power_state;
     slot->state = PROS_DML_GROUP_SESSION_STOPPING;
     int rc = pros_dml_runtime_stop(&slot->runtime);
     if (rc == PROS_DML_OK) {
@@ -328,6 +329,9 @@ static int group_stop_slot_locked(
         --group->active_count;
     } else {
         slot->state = PROS_DML_GROUP_SESSION_FAILED;
+        /* A failed stop must not leave a live slot reported as fully suspended. */
+        if (prior_power_state == PROS_DML_GROUP_POWER_SUSPENDED)
+            group->power_state = PROS_DML_GROUP_POWER_RESUMING;
     }
     return rc;
 }
