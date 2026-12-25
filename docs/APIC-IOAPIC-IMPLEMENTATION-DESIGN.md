@@ -55,14 +55,29 @@ Status: **The first x86-64 xAPIC milestone is implemented and exact-head QEMU/CI
 8. Keep all entries masked until a registered handler, vector allocation, destination CPU, and EOI path are available.
 8. Preserve rollback: on any failure, leave affected routes masked, retain PIC/PIT operation, and release only mappings/resources acquired by the failed attempt.
 
-## 6. Stage D — interrupt vector ownership and EOI
+## 6. Stage D — canonical interrupt vector ownership and EOI
 
-1. Implemented on this branch: audit the current IDT layout (exceptions 0–31, PIC vectors 0x20–0x2F, syscall 0x80) and reserve those plus 0xE0–0xFF for kernel/APIC system vectors. External allocation is limited to 0x40–0xDF excluding 0x80.
-2. Implemented on this branch: add a single vector owner registry with allocate, handler-registration, activate, deactivate, and release transitions. Duplicate ownership and reserved vectors are rejected; release is blocked while a route is active.
-3. Implemented on this branch: install default IDT stubs for the external APIC vector range (excluding syscall 0x80), wire the owner registry to live handlers, and reject route setup until a handler is registered.
-4. Implemented on this branch: BSP-only route APIs configure masked GSI/ISA routes, unmask only registered/active routes, mask before deactivation, and prevent vector release while a route is active.
-5. Implemented on this branch: common APIC dispatch invokes the registered callback and performs exactly one LAPIC EOI; callbacks must not EOI. Spurious vector follows the no-EOI rule; error vector clears ESR and EOIs.
-6. Keep PIC IRQ EOI behavior unchanged for the existing PIT path.
+The current #790 implementation consumes the shared namespace in `kernel/include/apic_vectors.h`. The former 0x40–0xDF device-allocation range and legacy LAPIC error assignment 0xFE are retired.
+
+| Vector | Ownership / purpose | Dynamic allocation or IOAPIC route |
+|---|---|---|
+| 0x40 | Fixed BSP LAPIC timer; scheduler-aware stub and owner | Never |
+| 0x41 | Reserved future APIC keyboard vector; no APIC keyboard source is enabled | Never |
+| 0x42–0x7E except 0x4F | Device vectors | Yes, 60 slots |
+| 0x4F | LAPIC error; canonical IDT stub passes 0x4F to ESR/EOI dispatch | Never |
+| 0x7F | Fixed system IPI (reschedule/TLB/call-function demultiplexing) | Never |
+| 0x80 | Existing syscall ABI | Never |
+| 0xFF | LAPIC spurious vector; no-EOI path | Never |
+
+Exceptions 0x00–0x1F and legacy PIC vectors 0x20–0x2F remain reserved. All vectors outside the table above remain unavailable to device routing.
+
+1. `apic_vector_is_allocatable()` is the shared policy for dynamic allocation, handler admission, and IOAPIC redirection construction. The builder clears its output and fails closed for fixed/system vectors and malformed polarity/trigger flags.
+2. The LAPIC timer is registered only through its fixed owner, is not an IOAPIC route, and cannot be released to the dynamic allocator. The keyboard and LAPIC-error vectors remain reserved to dynamic owners.
+3. The IDT installs generic fixed-vector stubs for 0x40–0x7E and a separate 0x7F system-IPI gate. The 0x4F entry therefore pushes the architectural vector 0x4F to `apic_interrupt_dispatch()`; it no longer routes 0xFE through the error path. The syscall gate at 0x80 remains separate, and 0xFF retains its dedicated spurious/no-EOI entry.
+4. Fixed system IPI delivery is local to the receiving LAPIC. The dispatcher invokes the bounded callback and issues exactly one local EOI; the callback does not EOI. The IPI vector is never eligible for IOAPIC/GSI routing or dynamic handler registration.
+5. `pros_apic_vector_release()` fails closed once a handler has been registered, even after software route deactivation. Local masking or a BSP-only ISR/IRR poll is not proof of global vector quiescence. No vector is recycled until a hardware-backed source-mask, per-CPU drain, and handler-retirement protocol exists.
+6. Fixed keyboard/error assignments do not themselves authorize source/LVT activation. Keep unsupported routes and local sources masked until their handler admission and lifecycle are fully integrated.
+7. Keep PIC IRQ EOI behavior unchanged for the existing PIT/ExtINT path.
 
 ## 7. Stage E — controlled GSI routing (implemented and QEMU validated)
 
