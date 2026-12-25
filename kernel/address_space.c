@@ -11,6 +11,9 @@ struct pros_owned_page {
     struct pros_owned_page *next;
 };
 
+/* UP/IRQ-excluded registry of live, address-stable one-shot pin tokens. */
+static struct pros_usercopy_pin *address_space_active_pins;
+
 static uint64_t address_space_irq_save(void)
 {
     uint64_t flags;
@@ -411,12 +414,14 @@ int address_space_usercopy_pin(const struct pros_address_space *space,
 {
     if (!space || !pin_out || size == 0u ||
         (write_access != 0 && write_access != 1) ||
-        pin_out->owner != 0 || pin_out->active != 0u ||
-        pin_out->reserved != 0u || pin_out->virtual_address != 0u ||
+        pin_out->owner != 0 || pin_out->next != 0 ||
+        pin_out->active != 0u || pin_out->reserved != 0u ||
+        pin_out->virtual_address != 0u ||
         pin_out->size != 0u)
         return -1;
 
     pin_out->owner = 0;
+    pin_out->next = 0;
     pin_out->virtual_address = 0u;
     pin_out->size = 0u;
     pin_out->active = 0u;
@@ -462,6 +467,8 @@ int address_space_usercopy_pin(const struct pros_address_space *space,
     }
 
     pin_out->owner = space;
+    pin_out->next = address_space_active_pins;
+    address_space_active_pins = pin_out;
     pin_out->virtual_address = virtual_address;
     pin_out->size = size;
     pin_out->active = 1u;
@@ -481,6 +488,11 @@ int address_space_usercopy_unpin(const struct pros_address_space *space,
 
     uint64_t irq_flags = address_space_irq_save();
     int rc = -1;
+    struct pros_usercopy_pin **pin_link = &address_space_active_pins;
+    while (*pin_link && *pin_link != pin)
+        pin_link = &(*pin_link)->next;
+    if (*pin_link != pin)
+        goto out;
     uint64_t end = pin->virtual_address + pin->size - 1u;
     if (!space->root || end < pin->virtual_address ||
         address_space_validate_user_range(space, pin->virtual_address,
@@ -515,7 +527,9 @@ int address_space_usercopy_unpin(const struct pros_address_space *space,
         page += 0x1000u;
     }
 
+    *pin_link = pin->next;
     pin->owner = 0;
+    pin->next = 0;
     pin->virtual_address = 0u;
     pin->size = 0u;
     pin->active = 0u;
@@ -786,6 +800,8 @@ int address_space_selftest(void) {
     uint64_t second_range_physical = physical_page_alloc_user();
     uint64_t second_range_translated = 0u;
     struct pros_usercopy_pin range_pin = {0};
+    struct pros_usercopy_pin range_pin_copy = {0};
+    struct pros_usercopy_pin second_range_pin = {0};
     struct pros_address_space peer_space = {0, 0};
     struct pros_usercopy_pin peer_pin = {0};
     uint64_t peer_physical = 0u;
@@ -797,6 +813,11 @@ int address_space_selftest(void) {
         address_space_usercopy_pin(
             &space, PROSENJIT_USER_TEST_VA, 2u * PROSENJIT_PAGE_SIZE,
             1, &range_pin) != 0 ||
+        ((range_pin_copy = range_pin).active != 1u) ||
+        address_space_usercopy_pin(
+            &space, PROSENJIT_USER_TEST_VA, 2u * PROSENJIT_PAGE_SIZE,
+            1, &second_range_pin) != 0 ||
+        address_space_usercopy_unpin(&space, &range_pin_copy) == 0 ||
         address_space_create(&peer_space) != 0 ||
         !(peer_physical = physical_page_alloc_user()) ||
         address_space_map_user_page_owned(
@@ -817,7 +838,9 @@ int address_space_selftest(void) {
         address_space_destroy(&space) != -4 ||
         address_space_can_destroy(&space) != 0 ||
         address_space_usercopy_unpin(&space, &range_pin) != 0 ||
-        address_space_usercopy_unpin(&space, &range_pin) == 0 ||
+        address_space_unmap_user_page(
+            &space, PROSENJIT_USER_TEST_VA, 0) != -3 ||
+        address_space_usercopy_unpin(&space, &second_range_pin) != 0 ||
         address_space_unmap_user_page(
             &space, PROSENJIT_USER_TEST_VA, &translated) != 0 ||
         translated != physical ||
@@ -829,6 +852,8 @@ int address_space_selftest(void) {
                                      &translated, &flags) == 0) {
         if (range_pin.active)
             (void)address_space_usercopy_unpin(&space, &range_pin);
+        if (second_range_pin.active)
+            (void)address_space_usercopy_unpin(&space, &second_range_pin);
         if (peer_pin.active)
             (void)address_space_usercopy_unpin(&peer_space, &peer_pin);
         if (peer_space.root) {
