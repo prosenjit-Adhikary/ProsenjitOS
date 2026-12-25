@@ -13,9 +13,10 @@ typedef void (*pros_dml_service_event_callback_fn)(
 /*
  * Long-lived user-space DML control-plane service. The catalog is copied at
  * initialization so package registration cannot mutate the active service.
- * The owning desktop event loop must call tick() periodically and route
- * suspend()/resume() from the platform power manager. The backend context
- * must remain alive until the service has no active sessions.
+ * The owning desktop event loop should call pump() periodically to supervise
+ * sessions and dispatch bounded events. Platform power management must route
+ * suspend()/resume() here. The backend context must remain alive until the
+ * service has no active sessions. This module is not itself an OS daemon.
  */
 struct pros_dml_service {
     uint32_t magic;
