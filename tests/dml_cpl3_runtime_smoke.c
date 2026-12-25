@@ -252,6 +252,31 @@ static int smoke_verify_executable(
 int dml_cpl3_smoke_main(uint64_t control_receive_handle,
                         uint64_t control_send_handle)
 {
+    /*
+     * The monotonic clock is a read-only user ABI: verify a nonzero reported
+     * rate and nondecreasing ticks on the real CPL3 INT 0x80 path.
+     */
+    register uint64_t clock_rax __asm__("rax") =
+        PROSENJIT_SYS_CLOCK_MONOTONIC;
+    register uint64_t clock_rdx __asm__("rdx") = 0u;
+    __asm__ volatile ("int $0x80"
+        : "+a"(clock_rax), "+d"(clock_rdx)
+        :
+        : "r8", "r9", "r10", "r11", "memory", "cc");
+    uint64_t first_tick = clock_rax;
+    uint64_t clock_hz = clock_rdx;
+    if (clock_hz == 0u)
+        return 40;
+
+    clock_rax = PROSENJIT_SYS_CLOCK_MONOTONIC;
+    clock_rdx = 0u;
+    __asm__ volatile ("int $0x80"
+        : "+a"(clock_rax), "+d"(clock_rdx)
+        :
+        : "r8", "r9", "r10", "r11", "memory", "cc");
+    if (clock_rdx != clock_hz || clock_rax < first_tick)
+        return 41;
+
     struct pros_dml_runtime_ops ops = { smoke_start, smoke_stop, 0 };
     struct pros_dml_manifest manifest = {0};
     struct pros_dml_runtime_event event;
