@@ -1183,8 +1183,20 @@ int main(void)
         CHECK(pros_dml_service_start(&service, "session",
                                      &suspended_handle) == PROS_DML_OK &&
               suspended_handle != 0u, 34);
-        CHECK(pros_dml_service_stop(&service, suspended_handle) == PROS_DML_OK &&
-              pros_dml_service_suspend(&service) == PROS_DML_OK, 34);
+        int service_stop_rc =
+            pros_dml_service_stop(&service, suspended_handle);
+        (void)fprintf(stderr,
+            "DML service post-resume stop rc=%d power=%u active=%u handle=%llu\\n",
+            service_stop_rc, service.sessions.power_state,
+            service.sessions.active_count,
+            (unsigned long long)suspended_handle);
+        CHECK(service_stop_rc == PROS_DML_OK, 34);
+        int service_suspend_rc = pros_dml_service_suspend(&service);
+        (void)fprintf(stderr,
+            "DML service post-stop suspend rc=%d power=%u active=%u\\n",
+            service_suspend_rc, service.sessions.power_state,
+            service.sessions.active_count);
+        CHECK(service_suspend_rc == PROS_DML_OK, 35);
     }
 
     CHECK(run_runtime_concurrency_regression() == 0, 28);
