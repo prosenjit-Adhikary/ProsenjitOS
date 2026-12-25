@@ -1016,8 +1016,7 @@ int main(void)
                   PROS_DML_OK && handle != 0u, 32);
         mock.fail_stop_once = 1;
         mock.fail_stop_id = "base";
-        CHECK(pros_dml_session_group_prepare_suspend(&group) ==
-                  PROS_DML_EBACKEND &&
+        CHECK(pros_dml_session_group_prepare_suspend(&group) == -77 &&
               group.power_state == PROS_DML_GROUP_POWER_ACTIVE, 32);
         CHECK(pros_dml_session_group_get_state(&group, handle, &state) ==
                   PROS_DML_OK &&
