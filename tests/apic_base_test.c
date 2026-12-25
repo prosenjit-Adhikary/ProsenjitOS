@@ -23,6 +23,27 @@ int main(void)
                                               &redirection) == PROS_APIC_EINVAL);
     CHECK(pros_apic_build_masked_redirection(0x80u, 0u, 0u, 0u,
                                               &redirection) == PROS_APIC_EINVAL);
+    /* A rejected fixed vector must not leave a stale caller-owned entry. */
+    redirection = UINT64_MAX;
+    CHECK(pros_apic_build_masked_redirection(
+          PROS_APIC_VECTOR_TIMER, 0u, 0u, 0u,
+          &redirection) == PROS_APIC_EINVAL);
+    CHECK(redirection == 0u);
+    redirection = UINT64_MAX;
+    CHECK(pros_apic_build_masked_redirection(
+          PROS_APIC_VECTOR_KEYBOARD, 0u, 0u, 0u,
+          &redirection) == PROS_APIC_EINVAL);
+    CHECK(redirection == 0u);
+    redirection = UINT64_MAX;
+    CHECK(pros_apic_build_masked_redirection(
+          PROS_APIC_VECTOR_ERROR, 0u, 0u, 0u,
+          &redirection) == PROS_APIC_EINVAL);
+    CHECK(redirection == 0u);
+    redirection = UINT64_MAX;
+    CHECK(pros_apic_build_masked_redirection(
+          PROS_APIC_VECTOR_SMP_IPI, 0u, 0u, 0u,
+          &redirection) == PROS_APIC_EINVAL);
+    CHECK(redirection == 0u);
     CHECK(pros_apic_build_masked_redirection(PROS_APIC_VECTOR_DEVICE_FIRST, 0u, 2u, 0u,
                                               &redirection) == PROS_APIC_EINVAL);
     CHECK(pros_apic_build_masked_redirection(PROS_APIC_VECTOR_DEVICE_FIRST, 0u, 0u, 2u,
