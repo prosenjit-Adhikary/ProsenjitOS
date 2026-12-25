@@ -3074,20 +3074,6 @@ static int kernel_tlb_shootdown_test_mask(uint64_t target_mask,
     return rc;
 }
 #endif
-int kernel_tlb_shootdown_mask(uint64_t target_mask,
-                              uint64_t virtual_address)
-{
-    return kernel_tlb_shootdown_mask_internal(target_mask, virtual_address, 0);
-}
-
-#if defined(PROS_AP_STARTUP_QEMU_TEST)
-static int kernel_tlb_shootdown_test_mask(uint64_t target_mask,
-                                          uint64_t virtual_address)
-{
-    return kernel_tlb_shootdown_mask_internal(target_mask, virtual_address, 1);
-}
-#endif
-
 /*
  * Fixed system IPI callback. It runs on the receiving CPU with IF=0, takes no
  * locks, allocates nothing, and leaves local EOI ownership to the dispatcher.
