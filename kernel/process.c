@@ -82,19 +82,19 @@ struct pros_process *process_lookup_retain(uint64_t pid) {
 }
 
 /*
- * Process-owned thread publication must pin the exact registered process
- * before taking thread_registry_lock. Final unregister uses the same process
- * registry lock and requires the registry's sole object reference, so it
- * either wins first (and this admission is rejected) or observes this pin
- * and cannot reclaim the process until thread publication has completed.
+ * Process-owned thread publication is a two-registry transaction. The caller
+ * holds this process gate while acquiring thread_registry_lock and publishing
+ * the thread. Process exit, state transitions and final unregister use the
+ * same gate, so they cannot pass between admission and publication.
  *
- * Process/thread lifecycle is BSP-owned until AP-side process execution and
- * cross-CPU exit serialization are implemented. Kernel-only AP threads use
- * thread_init_kernel() and do not need a process reference.
+ * Lock order is process_registry_lock -> thread_registry_lock ->
+ * scheduler_queue_lock. Callers must release in reverse order and must not
+ * call back into process management while holding thread_registry_lock alone.
  */
-int process_thread_attach_retain(struct pros_process *process) {
+int process_thread_attach_lock(struct pros_process *process,
+                               uint64_t *irq_flags_out) {
     struct pros_cpu_local *cpu = kernel_cpu_current_local();
-    if (!process || !cpu || cpu->is_bsp != 1u)
+    if (!process || !cpu || cpu->is_bsp != 1u || !irq_flags_out)
         return -1;
 
     uint64_t irq_flags = pros_ticket_lock_acquire(&process_registry_lock);
@@ -102,20 +102,19 @@ int process_thread_attach_retain(struct pros_process *process) {
     while (it && it != process)
         it = it->next;
 
-    int rc = -1;
-    if (it == process && process_is_active(process) &&
-        !process->quarantined &&
-        !__atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) &&
-        object_retain(&process->object) == 0)
-        rc = 0;
+    if (it != process || !process_is_active(process) ||
+        __atomic_load_n(&process->quarantined, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u) {
+        pros_ticket_lock_release(&process_registry_lock, irq_flags);
+        return -1;
+    }
 
-    pros_ticket_lock_release(&process_registry_lock, irq_flags);
-    return rc;
+    *irq_flags_out = irq_flags;
+    return 0; /* Caller now owns process_registry_lock. */
 }
 
-void process_thread_attach_release(struct pros_process *process) {
-    if (process)
-        (void)object_release(&process->object);
+void process_thread_attach_unlock(uint64_t irq_flags) {
+    pros_ticket_lock_release(&process_registry_lock, irq_flags);
 }
 
 /*
