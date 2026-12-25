@@ -114,6 +114,10 @@ address/length. This is informational root-table/MADT discovery only.
 passed from kernel startup into `pros_acpi_madt_parse()` to publish parsed
 CPU, Local APIC, I/O APIC, or interrupt-override topology. There is no LAPIC
 or IOAPIC MMIO activation, interrupt routing/EOI, AP startup, or SMP scheduler
-enablement in this integration. ACPI tables above 1 GiB are not supported by
-the current early reader. Host parser tests and a successful GRUB QEMU boot
-do not establish native BIOS RSDP discovery or operational APIC/SMP support.
+enablement in this integration. Firmware-table mappings remain bounded by the
+CPU-derived physical-address limit, the x86-64 PTE address field, the ACPI
+reader's per-table length/entry/mapping budgets, and the validated firmware
+memory map. Host parser tests and a GRUB QEMU boot that deliberately rejects
+SeaBIOS's generic-reserved RSDT do not establish successful physical firmware
+MADT discovery on that machine, native BIOS RSDP discovery, or operational
+APIC/SMP support.
