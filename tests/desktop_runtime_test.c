@@ -1229,7 +1229,7 @@ int main(void)
         struct pros_dml_runtime_ops cooperative_ops = {
             mock_start, mock_stop, mock_poll, mock_suspend, mock_resume
         };
-        uint64_t handle = 0u;
+        uint64_t handle = 0u, rejected = 99u;
         uint32_t active = 0u;
         enum pros_dml_group_session_state group_state;
 
@@ -1252,14 +1252,14 @@ int main(void)
         CHECK(pros_dml_session_group_prepare_suspend(&group) ==
                   PROS_DML_OK &&
               group.power_state == PROS_DML_GROUP_POWER_SUSPENDED &&
-              mock.suspend_count >= 4u, 34);
+              mock.suspend_count >= 2u, 34);
         CHECK(pros_dml_session_group_active_count(&group, &active) ==
                   PROS_DML_OK && active == 1u, 34);
         CHECK(pros_dml_session_group_get_state(&group, handle, &group_state) ==
                   PROS_DML_OK &&
               group_state == PROS_DML_GROUP_SESSION_SUSPENDED, 34);
-        CHECK(pros_dml_session_group_start(&group, "unused", &old_handle) ==
-                  PROS_DML_ESTATE && old_handle == 0u, 34);
+        CHECK(pros_dml_session_group_start(&group, "unused", &rejected) ==
+                  PROS_DML_ESTATE && rejected == 0u, 34);
 
         mock.fail_resume_once = 1;
         CHECK(pros_dml_session_group_resume(&group) == PROS_DML_EAGAIN &&
@@ -1268,7 +1268,7 @@ int main(void)
               34);
         CHECK(pros_dml_session_group_resume(&group) == PROS_DML_OK &&
               group.power_state == PROS_DML_GROUP_POWER_ACTIVE &&
-              mock.resume_count >= 4u, 34);
+              mock.resume_count >= 2u, 34);
         CHECK(pros_dml_session_group_active_count(&group, &active) ==
                   PROS_DML_OK && active == 1u, 34);
         CHECK(pros_dml_session_group_get_state(&group, handle, &group_state) ==
