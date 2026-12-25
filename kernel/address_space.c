@@ -945,7 +945,9 @@ int address_space_selftest(void) {
         address_space_usercopy_pin(
             &space, PROSENJIT_USER_TEST_VA, 2u * PROSENJIT_PAGE_SIZE,
             1, &range_pin) != 0 ||
+        address_space_usercopy_pin_valid(&space, &range_pin) != 0 ||
         ((range_pin_copy = range_pin).active != 1u) ||
+        address_space_usercopy_pin_valid(&space, &range_pin_copy) == 0 ||
         address_space_usercopy_pin(
             &space, PROSENJIT_USER_TEST_VA, 2u * PROSENJIT_PAGE_SIZE,
             1, &second_range_pin) != 0 ||
@@ -970,6 +972,7 @@ int address_space_selftest(void) {
         address_space_destroy(&space) != -4 ||
         address_space_can_destroy(&space) != 0 ||
         address_space_usercopy_unpin(&space, &range_pin) != 0 ||
+        address_space_usercopy_pin_valid(&space, &range_pin) == 0 ||
         address_space_unmap_user_page(
             &space, PROSENJIT_USER_TEST_VA, 0) != -3 ||
         address_space_usercopy_unpin(&space, &second_range_pin) != 0 ||
