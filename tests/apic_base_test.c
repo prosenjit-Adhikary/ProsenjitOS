@@ -264,7 +264,7 @@ int main(void)
         /* Handler retirement is not safe until a hardware quiescence token exists. */
         CHECK(pros_apic_vector_release(&registry, vector, 1u) == PROS_APIC_EBUSY);
         CHECK(pros_apic_vector_allocate(&registry, 2u, &vector) == PROS_APIC_OK);
-        CHECK(vector == (PROS_APIC_VECTOR_FIRST_EXTERNAL + 1u));
+        CHECK(vector == (PROS_APIC_VECTOR_DEVICE_FIRST + 1u));
         CHECK(pros_apic_vector_register_handler(&registry,
               PROS_APIC_VECTOR_SYSCALL, 2u) == PROS_APIC_EINVAL);
         CHECK(pros_apic_vector_allocate(&registry, 0u, &vector) == PROS_APIC_EINVAL);
