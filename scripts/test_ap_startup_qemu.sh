@@ -78,7 +78,8 @@ require_log() {
 require_log "SIPI candidate reserved by low-memory PMM policy = "
 require_log "SIPI trampoline copied; mailbox area zeroed; AP startup remains disabled"
 require_log "ProsenjitOS: AP-QEMU concurrent directed NMI rendezvous passed; all AP callbacks overlapped; APs remain offline"
-require_log "ProsenjitOS: AP hardware INIT/SIPI, C-entry READY and concurrent directed NMI/IST QEMU test passed; APs started=0x0000000000000003; all CPUs remain offline except BSP"
+require_log "ProsenjitOS: AP-QEMU concurrent fixed SMP IPI rendezvous passed; all AP handlers overlapped; exactly-once EOI per AP; APs remain offline"
+require_log "ProsenjitOS: AP hardware INIT/SIPI, C-entry READY, concurrent NMI/IST and fixed SMP IPI QEMU test passed; APs started=0x0000000000000003; all CPUs remain offline except BSP"
 # AP C-entry sets debug stage 7 only after GS_BASE write/readback succeeds.
 # The BSP emits one stage-9 transaction record and READY logical-ID record
 # after each AP completes C-entry; these are the authoritative per-AP checks.
@@ -94,8 +95,8 @@ ap_ready_count="$(grep -Fc 'ProsenjitOS: AP-QEMU AP READY logical ID=' "$TEST_DI
     tail -n 200 "$TEST_DIR/serial.log" >&2 || true
     exit 1
 }
-# A READY mailbox is not an online CPU. Require an actual directed NMI to
-# each parked AP and confirm its own NMI/IST/GS path ran without enabling APs.
+# READY is not AP-online publication. Require real directed NMI delivery
+# and the concurrent maskable fixed-IPI barrier while APs remain unschedulable.
 ap_nmi_count="$(grep -Fc 'ProsenjitOS: AP-QEMU directed NMI/IST delivery verified logical ID=' "$TEST_DIR/serial.log" || true)"
 [[ "$ap_nmi_count" == "3" ]] || {
     echo "expected one BSP-verified directed NMI/IST delivery per parked AP; found $ap_nmi_count" >&2
@@ -107,6 +108,17 @@ if grep -Fq "ERROR AP-QEMU concurrent directed NMI rendezvous failed" "$TEST_DIR
     tail -n 240 "$TEST_DIR/serial.log" >&2 || true
     exit 1
 fi
+if grep -Fq "ERROR AP-QEMU concurrent fixed SMP IPI rendezvous failed" "$TEST_DIR/serial.log"; then
+    echo "concurrent fixed SMP IPI rendezvous reported a failure" >&2
+    tail -n 240 "$TEST_DIR/serial.log" >&2 || true
+    exit 1
+fi
+ap_ipi_count="$(grep -Fc 'ProsenjitOS: AP-QEMU fixed system IPI and local EOI verified logical ID=' "$TEST_DIR/serial.log" || true)"
+[[ "$ap_ipi_count" == "3" ]] || {
+    echo "expected fixed IPI handler and exactly-once local EOI verification on all three APs; found $ap_ipi_count" >&2
+    tail -n 240 "$TEST_DIR/serial.log" >&2 || true
+    exit 1
+}
 require_log "ProsenjitOS: CPL3 user-mode and IPC syscall test passed"
 
 if grep -Fq "ERROR AP hardware startup QEMU test failed" "$TEST_DIR/serial.log"; then
@@ -115,4 +127,4 @@ if grep -Fq "ERROR AP hardware startup QEMU test failed" "$TEST_DIR/serial.log";
     exit 1
 fi
 
-echo "ProsenjitOS: four-vCPU AP INIT/SIPI, C-entry READY and concurrent AP NMI/IST QEMU test passed"
+echo "ProsenjitOS: four-vCPU AP INIT/SIPI, C-entry READY, concurrent NMI/IST and fixed system IPI QEMU test passed"
