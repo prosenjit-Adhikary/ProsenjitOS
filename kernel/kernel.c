@@ -2730,6 +2730,56 @@ static int kernel_tlb_virtual_address_valid(uint64_t virtual_address)
            upper == (sign ? 0xFFFFu : 0u);
 }
 
+/*
+ * Recover a mailbox abandoned after a send error/timeout, but only after the
+ * target CPU has published the exact matching generation ACK. busy=2 is an
+ * exclusive recovery state; a second sender cannot steal the mailbox while
+ * its abandoned generation is being retired.
+ */
+static int kernel_tlb_recover_abandoned_mailbox(
+    struct pros_cpu_local *target)
+{
+    uint64_t request;
+    uint64_t ack;
+    uint64_t abandoned;
+    uint32_t expected_busy = 1u;
+
+    if (!target ||
+        __atomic_load_n(&target->tlb_ipi_busy, __ATOMIC_ACQUIRE) != 1u)
+        return PROS_TLB_SHOOTDOWN_EBUSY;
+
+    request = __atomic_load_n(&target->tlb_ipi_request_generation,
+                              __ATOMIC_ACQUIRE);
+    ack = __atomic_load_n(&target->tlb_ipi_ack_generation,
+                          __ATOMIC_ACQUIRE);
+    abandoned = __atomic_load_n(&target->tlb_ipi_abandoned_generation,
+                                __ATOMIC_ACQUIRE);
+    if (abandoned == 0u || abandoned != request || ack != abandoned)
+        return PROS_TLB_SHOOTDOWN_EBUSY;
+
+    if (!__atomic_compare_exchange_n(&target->tlb_ipi_busy,
+                                     &expected_busy, 2u, 0,
+                                     __ATOMIC_ACQ_REL,
+                                     __ATOMIC_ACQUIRE))
+        return PROS_TLB_SHOOTDOWN_EBUSY;
+
+    /* Revalidate after owning recovery state; ACK must still match exactly. */
+    if (__atomic_load_n(&target->tlb_ipi_request_generation,
+                        __ATOMIC_ACQUIRE) != abandoned ||
+        __atomic_load_n(&target->tlb_ipi_ack_generation,
+                        __ATOMIC_ACQUIRE) != abandoned ||
+        __atomic_load_n(&target->tlb_ipi_abandoned_generation,
+                        __ATOMIC_ACQUIRE) != abandoned) {
+        __atomic_store_n(&target->tlb_ipi_busy, 1u, __ATOMIC_RELEASE);
+        return PROS_TLB_SHOOTDOWN_EBUSY;
+    }
+
+    __atomic_store_n(&target->tlb_ipi_abandoned_generation, 0u,
+                     __ATOMIC_RELEASE);
+    __atomic_store_n(&target->tlb_ipi_busy, 0u, __ATOMIC_RELEASE);
+    return PROS_TLB_SHOOTDOWN_OK;
+}
+
 static int kernel_tlb_shootdown_mask_internal(uint64_t target_mask,
                                                uint64_t virtual_address,
                                                int allow_starting_test_cpus)
@@ -2761,6 +2811,8 @@ static int kernel_tlb_shootdown_mask_internal(uint64_t target_mask,
         uint64_t generation;
         uint64_t prior_request;
         uint64_t prior_ack;
+        uint64_t abandoned;
+        uint32_t busy_state;
         uint32_t spin_budget = 50000000u;
         int send_rc;
 
@@ -2781,11 +2833,27 @@ static int kernel_tlb_shootdown_mask_internal(uint64_t target_mask,
                 return PROS_TLB_SHOOTDOWN_EBUSY;
         }
 
+        busy_state = __atomic_load_n(&target->tlb_ipi_busy,
+                                     __ATOMIC_ACQUIRE);
+        if (busy_state == 1u) {
+            /*
+             * A previous sender failed or timed out. Never overwrite it
+             * unless the exact abandoned generation has now been ACKed.
+             */
+            if (kernel_tlb_recover_abandoned_mailbox(target) !=
+                PROS_TLB_SHOOTDOWN_OK)
+                return PROS_TLB_SHOOTDOWN_EBUSY;
+        } else if (busy_state != 0u) {
+            return PROS_TLB_SHOOTDOWN_EBUSY;
+        }
+
         prior_request = __atomic_load_n(
             &target->tlb_ipi_request_generation, __ATOMIC_ACQUIRE);
         prior_ack = __atomic_load_n(
             &target->tlb_ipi_ack_generation, __ATOMIC_ACQUIRE);
-        if (prior_request != prior_ack ||
+        abandoned = __atomic_load_n(
+            &target->tlb_ipi_abandoned_generation, __ATOMIC_ACQUIRE);
+        if (prior_request != prior_ack || abandoned != 0u ||
             !__atomic_compare_exchange_n(&target->tlb_ipi_busy,
                                          &expected_busy, 1u, 0,
                                          __ATOMIC_ACQ_REL,
@@ -2802,16 +2870,22 @@ static int kernel_tlb_shootdown_mask_internal(uint64_t target_mask,
 
         send_rc = pros_apic_lapic_send_smp_ipi(
             boot_lapic_mmio, target->apic_id, 100000u);
-        if (send_rc != PROS_APIC_OK)
+        if (send_rc != PROS_APIC_OK) {
+            __atomic_store_n(&target->tlb_ipi_abandoned_generation,
+                             generation, __ATOMIC_RELEASE);
             return PROS_TLB_SHOOTDOWN_ESEND;
+        }
 
         while (spin_budget-- != 0u &&
                __atomic_load_n(&target->tlb_ipi_ack_generation,
                                __ATOMIC_ACQUIRE) != generation)
             __asm__ volatile ("pause" ::: "memory");
         if (__atomic_load_n(&target->tlb_ipi_ack_generation,
-                            __ATOMIC_ACQUIRE) != generation)
+                            __ATOMIC_ACQUIRE) != generation) {
+            __atomic_store_n(&target->tlb_ipi_abandoned_generation,
+                             generation, __ATOMIC_RELEASE);
             return PROS_TLB_SHOOTDOWN_ETIMEOUT;
+        }
 
         __atomic_store_n(&target->tlb_ipi_busy, 0u, __ATOMIC_RELEASE);
     }
