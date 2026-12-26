@@ -165,6 +165,26 @@ long_mode_entry:
     cpuid
     mov [boot_leaf1_edx], edx
 
+    ; MSR support is required by the x86-64 syscall/segment ABI. Start with
+    ; deterministic zero FS/GS bases before loading the IDT; firmware may have
+    ; left stale IA32_GS_BASE or IA32_KERNEL_GS_BASE values behind.
+    test edx, (1 << 5)
+    jz security_halt
+    xor eax, eax
+    xor edx, edx
+    mov ecx, 0xC0000100          ; IA32_FS_BASE
+    wrmsr
+    mov ecx, 0xC0000101          ; IA32_GS_BASE
+    wrmsr
+    mov ecx, 0xC0000102          ; IA32_KERNEL_GS_BASE
+    wrmsr
+
+    ; Never permit userspace FSGSBASE instructions to bypass validated
+    ; per-thread FS/GS state. Recheck and clear CR4.FSGSBASE early.
+    mov rax, cr4
+    and rax, ~(1 << 16)
+    mov cr4, rax
+
     ; System V x86-64 ABI: RDI, RSI, RDX, RCX, R8D.
     mov edi, [boot_magic]
     mov esi, [boot_info]
