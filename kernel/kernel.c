@@ -663,7 +663,7 @@ struct idt_gate {
     uint32_t zero;
 } __attribute__((packed));
 
-static struct idt_gate idt[IDT_ENTRIES];
+static struct idt_gate idt[IDT_ENTRIES] __attribute__((aligned(4096)));
 extern void idt_load(const struct idt_pointer *ptr);
 extern void isr128(void);
 extern void isr32(void);
