@@ -42,23 +42,34 @@ static int address_space_current_cpu_id(uint32_t *cpu_id_out)
 }
 
 /*
- * Until remote TLB shootdown is wired, user page-table mutation is allowed
- * only when no CPU is resident or the sole resident is the calling CPU.
- * Local INVLPG then retires this CPU's stale translation. A sibling CPU
- * residency closes the mutation gate rather than permitting stale TLB use.
- * Caller must hold space->lock.
+ * A failed/ambiguous shootdown quarantines this root until every resident
+ * CPU has switched away. Once the mask reaches zero, the CR3 transition on
+ * each CPU has flushed its prior non-PCID translations and the root can be
+ * safely reused or destroyed.
  */
 static int address_space_mutation_allowed_locked(
-    const struct pros_address_space *space)
+    struct pros_address_space *space)
 {
-    uint64_t active = __atomic_load_n(&space->active_cpu_mask,
-                                      __ATOMIC_ACQUIRE);
-    if (active == 0u)
-        return 1;
-    uint32_t cpu_id;
-    if (address_space_current_cpu_id(&cpu_id) != 0)
-        return 0;
-    return active == (1ULL << cpu_id);
+    const uint64_t active =
+        __atomic_load_n(&space->active_cpu_mask, __ATOMIC_ACQUIRE);
+    if (__atomic_load_n(&space->tlb_quarantined, __ATOMIC_ACQUIRE) != 0u) {
+        if (active != 0u)
+            return 0;
+        __atomic_store_n(&space->tlb_quarantined, 0u, __ATOMIC_RELEASE);
+    }
+    return 1;
+}
+
+static int address_space_tlb_shootdown(uint64_t active_mask,
+                                       uint64_t virtual_address)
+{
+#ifdef PROSENJIT_HOST_TEST
+    (void)active_mask;
+    (void)virtual_address;
+    return 0;
+#else
+    return kernel_tlb_shootdown_mask(active_mask, virtual_address);
+#endif
 }
 
 static void zero_page(uint64_t *page) {
@@ -136,6 +147,7 @@ int address_space_create(struct pros_address_space *space) {
     /* Creation is single-owner before publication; never reinitialize a live lock. */
     space->lock = (struct pros_ticket_lock)PROS_TICKET_LOCK_INITIALIZER;
     __atomic_store_n(&space->active_cpu_mask, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&space->tlb_quarantined, 0u, __ATOMIC_RELAXED);
     uint64_t *root = alloc_table();
     if (!root) return -1;
 
