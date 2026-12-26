@@ -436,7 +436,7 @@ isr_common:
     test r13d, 3
     jnz .isr_no_swapgs
     mov rax, qword [rbx + 136]
-    cmp rax, r14
+    cmp qword [rbx + 136], r14
     jne .isr_no_swapgs
 .isr_swapgs_return:
     swapgs
