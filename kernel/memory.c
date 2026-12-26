@@ -140,6 +140,7 @@ static int mark_available(uint64_t base, uint64_t length) {
     return 0;
 }
 
+/* Boot-only: finish all allocator map construction before AP publication. */
 int physical_memory_init(uint64_t multiboot_info_address) {
     for (uint64_t i = 0; i < BITMAP_WORDS; ++i) {
         page_bitmap[i] = 0;
@@ -252,6 +253,7 @@ int physical_memory_init(uint64_t multiboot_info_address) {
  * usable pages through 64 GiB, while allocation remains capped to the 1-GiB
  * bootstrap window until paging installs the RAM-only direct map.
  */
+/* Boot-only: finish all allocator map construction before AP publication. */
 int physical_memory_init_from_boot_v1(const struct pros_boot_v1_view *view,
                                       uint64_t handoff_physical_address) {
     if (!view || !view->header || !view->mmap ||
@@ -547,6 +549,8 @@ static uint64_t physical_memory_failed_allocations_impl(void) {
     return failed_allocations;
 }
 
+
+static int physical_memory_selftest_impl(void);
 
 
 /*
