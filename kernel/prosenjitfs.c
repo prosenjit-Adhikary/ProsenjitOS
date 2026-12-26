@@ -110,13 +110,16 @@ static struct pfs_write_diag pfs_diag;
 
 static volatile int pfs_file_error_diag_rc;
 static volatile uint32_t pfs_file_error_diag_done;
+static volatile uint32_t pfs_file_error_diag_stage;
 
-void prosenjitfs_file_error_diag_get(int *rc, uint32_t *done)
+void prosenjitfs_file_error_diag_get(int *rc, uint32_t *done, uint32_t *stage)
 {
     if (rc)
         *rc = __atomic_load_n(&pfs_file_error_diag_rc, __ATOMIC_ACQUIRE);
     if (done)
         *done = __atomic_load_n(&pfs_file_error_diag_done, __ATOMIC_ACQUIRE);
+    if (stage)
+        *stage = __atomic_load_n(&pfs_file_error_diag_stage, __ATOMIC_ACQUIRE);
 }
 
 static int pfs_vfs_error(int rc)
@@ -1419,6 +1422,7 @@ static int pfs_file_write_error(uint32_t done, int rc)
 {
     __atomic_store_n(&pfs_file_error_diag_done, done, __ATOMIC_RELEASE);
     __atomic_store_n(&pfs_file_error_diag_rc, rc, __ATOMIC_RELEASE);
+    __atomic_store_n(&pfs_file_error_diag_stage, 3u, __ATOMIC_RELEASE);
     if (done != 0u)
         return (int)done;
     switch (rc) {
@@ -1954,10 +1958,17 @@ static int pfs_file_write(struct pros_vfs_file *file, uint32_t offset,
     }
     if (fs) {
         rc = pfs_io_lock(fs);
-        if (rc != PROSENJITFS_OK)
+        if (rc != PROSENJITFS_OK) {
+            __atomic_store_n(&pfs_file_error_diag_rc, rc, __ATOMIC_RELEASE);
+            __atomic_store_n(&pfs_file_error_diag_done, 0u, __ATOMIC_RELEASE);
+            __atomic_store_n(&pfs_file_error_diag_stage, 1u, __ATOMIC_RELEASE);
             return pfs_vfs_error(rc);
+        }
         rc = pfs_consistency_preflight(fs, 0u, 0u);
         if (rc != PROSENJITFS_OK) {
+            __atomic_store_n(&pfs_file_error_diag_rc, rc, __ATOMIC_RELEASE);
+            __atomic_store_n(&pfs_file_error_diag_done, 0u, __ATOMIC_RELEASE);
+            __atomic_store_n(&pfs_file_error_diag_stage, 2u, __ATOMIC_RELEASE);
             pfs_io_unlock(fs);
             return pfs_vfs_error(rc);
         }
