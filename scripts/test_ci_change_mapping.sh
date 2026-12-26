@@ -354,10 +354,10 @@ run_case tlb-shootdown-contract scripts/test_tlb_shootdown_contract.sh \
   kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
 
 run_case address-space-tlb-reclaim kernel/address_space.c \
-  kernel_build true iso_build true iso_boot true native_build true native_boot true paging_tests true timer_tests true fs_diag true
+  kernel_build true iso_build true iso_boot true native_build true native_boot true desktop_tests true security_service_tests true paging_tests true timer_tests true fs_diag true
 
 run_case address-space-tlb-reclaim-header kernel/include/address_space.h \
-  kernel_build true iso_build true iso_boot true native_build true native_boot true paging_tests true timer_tests true fs_diag true
+  kernel_build true iso_build true iso_boot true native_build true native_boot true desktop_tests true security_service_tests true paging_tests true timer_tests true fs_diag true
 
 run_case address-space-tlb-reclaim-contract scripts/test_address_space_tlb_reclaim_contract.sh \
   kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
