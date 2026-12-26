@@ -147,7 +147,7 @@ int main(void)
 
     if (object_release(&shared_object) != 0 ||
         atomic_load_explicit(&shared_object.refcount, memory_order_acquire) != 0u ||
-        atomic_load_explicit(&shared_object.type, memory_order_acquire) !=
+        __atomic_load_n(&shared_object.type, __ATOMIC_ACQUIRE) !=
             PROS_OBJECT_NONE ||
         atomic_load_explicit(&destroy_calls, memory_order_acquire) != 1u ||
         object_release(&shared_object) == 0 ||
