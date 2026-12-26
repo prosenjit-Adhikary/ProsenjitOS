@@ -478,20 +478,6 @@ int address_space_switch(struct pros_address_space *space)
     return 0;
 }
 
-int address_space_switch_kernel(struct pros_address_space *old_space,
-                                uint32_t logical_cpu_id)
-{
-    if (logical_cpu_id >= 64u || !old_space)
-        return -1;
-    uint32_t caller_id;
-    if (address_space_current_cpu_id(&caller_id) != 0 ||
-        caller_id != logical_cpu_id)
-        return -4;
-
-    if (paging_switch_kernel() != 0)
-        return -1;
-    return address_space_cpu_leave(old_space, logical_cpu_id);
-}
 
 static int address_space_translate_user_impl(const struct pros_address_space *space,
                                  uint64_t virtual_address,
