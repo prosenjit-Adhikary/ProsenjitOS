@@ -72,7 +72,7 @@ run_case gs-segment-state-source kernel/segment_state.c \
   kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true timer_tests true
 
 run_case gs-process-context kernel/process.c \
-  kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true timer_tests true
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
 
 run_case gs-segment-state-header kernel/include/user_segment_state.h \
   kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true timer_tests true
@@ -84,7 +84,7 @@ run_case gs-kernel-cpu-api kernel/include/kernel_cpu.h \
   kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true timer_tests true
 
 run_case gs-thread-state-header kernel/include/thread.h \
-  kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true timer_tests true
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
 
 run_case gs-segment-state-assembly scripts/test_segment_state_assembly.sh \
   kernel_build false iso_build false iso_boot false native_build false native_boot false fs_diag false timer_tests true
@@ -163,5 +163,17 @@ run_case irq-state-helper kernel/include/irq_state.h \
 
 run_case sync-contract-script scripts/test_sync_architecture_contracts.py \
   doc_check true kernel_build false iso_build false iso_boot false native_build false native_boot false
+
+run_case process-global-header kernel/include/process.h \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
+
+run_case scheduler-admission-header kernel/include/scheduler_cpu_admission.h \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
+
+run_case scheduler-admission-host-test tests/scheduler_cpu_admission_test.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
+
+run_case scheduler-global-entry kernel/thread.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
 
 echo "ProsenjitOS CI changed-path dependency mapping tests passed."

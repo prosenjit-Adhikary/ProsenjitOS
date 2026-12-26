@@ -168,6 +168,13 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic -I"$ROOT/kernel/include" \
 gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \
     -pthread -I"$ROOT/kernel/include" \
     "$ROOT/tests/ticket_lock_test.c" -o "$BUILD/ticket_lock_test"
+
+# Verify the fail-closed BSP admission policy for the still-global scheduler.
+gcc -std=c11 -Wall -Wextra -Werror -pedantic \
+    -I"$ROOT/kernel/include" \
+    "$ROOT/tests/scheduler_cpu_admission_test.c" \
+    -o "$BUILD/scheduler_cpu_admission_test"
+"$BUILD/scheduler_cpu_admission_test"
 "$BUILD/ticket_lock_test"
 
 nasm -f elf64 "$ROOT/boot/multiboot2_header.asm" -o "$BUILD/obj/multiboot2_header.o"
