@@ -256,3 +256,8 @@ The kernel now has a bounded IPC channel object (`PROS_OBJECT_IPC`) with eight 6
 ## CPU topology and lifecycle foundation
 
 The bounded MADT CPU candidate builder and atomic CPU lifecycle state policy are documented in [CPU-TOPOLOGY-LIFECYCLE.md](CPU-TOPOLOGY-LIFECYCLE.md). This is preparation only: APs remain offline from production scheduler participation until per-CPU architectural entry state, AP startup, scheduler synchronization, and TLB shootdown are independently validated.
+
+
+## Per-CPU local storage and descriptor preparation
+
+The current-main CPU-local foundation is documented in [CPU-LOCAL-ARCHITECTURE.md](CPU-LOCAL-ARCHITECTURE.md). It provides a bounded CPU-local registry and pure GDT/TSS descriptor construction only. It does not install descriptor tables or GS_BASE, execute SWAPGS, or publish APs online.
