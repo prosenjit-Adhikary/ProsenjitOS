@@ -227,6 +227,12 @@ static int thread_activate_bootstrap_stack(void) {
     return thread_set_kernel_stack(top);
 }
 
+static void thread_activate_bootstrap_stack_or_halt(void)
+{
+    if (thread_activate_bootstrap_stack() != 0)
+        thread_segment_state_fail_closed();
+}
+
 static void thread_restore_kernel_stack(const struct pros_thread *thread) {
     if (thread) {
         if (thread_activate_kernel_stack(thread) != 0)
@@ -318,7 +324,7 @@ void thread_bootstrap(struct pros_thread *thread) {
     ((void (*)(void))(uintptr_t)thread->entry)();
     thread->state = PROS_THREAD_DEAD;
     thread_clear_current_segment_state();
-    (void)thread_activate_bootstrap_stack();
+    thread_activate_bootstrap_stack_or_halt();
     for (;;) __asm__ volatile ("cli; hlt");
 }
 extern void thread_start_trampoline(void);
