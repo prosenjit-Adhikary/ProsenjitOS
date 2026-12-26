@@ -38,6 +38,7 @@ done
 ipi="$(sed -n '/^int pros_apic_send_ipi_with_ops(/,$p' "$POLICY")"
 grep -Fq 'apic_wait_icr_idle(io, poll_limit)' <<<"$ipi"
 grep -Fq 'destination_apic_id == 0xFFu' <<<"$ipi"
+grep -Fq 'PROS_APIC_EAMBIGUOUS' <<<"$ipi"
 high_line="$(grep -nF 'PROS_APIC_ICR_HIGH_OFFSET,' <<<"$ipi" | head -n1 | cut -d: -f1)"
 low_line="$(grep -nF 'PROS_APIC_ICR_LOW_OFFSET,' <<<"$ipi" | tail -n1 | cut -d: -f1)"
 [[ -n "$high_line" && -n "$low_line" && "$high_line" -lt "$low_line" ]] || {
