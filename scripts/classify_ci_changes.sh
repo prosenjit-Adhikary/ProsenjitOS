@@ -129,6 +129,7 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       native_build=true
       native_boot=true
       timer_tests=true
+      doc_check=true
       ;;
   esac
 
@@ -328,6 +329,7 @@ if [[ "$iso_boot" == true || "$native_boot" == true ]]; then
 fi
 
 if [[ "$full_matrix" == true ]]; then
+  doc_check=true
   kernel_build=true
   desktop_tests=true
   security_service_tests=true
