@@ -46,7 +46,8 @@ static int pros_cpu_local_topology_valid(
 int pros_cpu_local_init(struct pros_cpu_local_registry *registry,
                         const struct pros_cpu_topology *topology)
 {
-    if (!registry || !pros_cpu_local_topology_valid(topology))
+    if (!registry || ((uintptr_t)registry & 63u) != 0u ||
+        !pros_cpu_local_topology_valid(topology))
         return PROS_CPU_LOCAL_EINVAL;
 
     /* Clear the entire bounded registry only after input validation. */
@@ -118,7 +119,8 @@ int pros_cpu_local_validate(const struct pros_cpu_local_registry *registry)
     uint32_t online_count = 0u;
     uint32_t bsp_count = 0u;
 
-    if (!registry || registry->count == 0u ||
+    if (!registry || ((uintptr_t)registry & 63u) != 0u ||
+        registry->count == 0u ||
         registry->count > PROS_CPU_TOPOLOGY_MAX_CPUS ||
         registry->bsp_index >= registry->count)
         return PROS_CPU_LOCAL_EINVAL;
@@ -221,7 +223,8 @@ int pros_cpu_local_find_apic_id(
     const struct pros_cpu_local_registry *registry,
     uint32_t apic_id, uint32_t *logical_id)
 {
-    if (!registry || !logical_id || registry->count == 0u ||
+    if (!registry || ((uintptr_t)registry & 63u) != 0u ||
+        !logical_id || registry->count == 0u ||
         registry->count > PROS_CPU_TOPOLOGY_MAX_CPUS)
         return PROS_CPU_LOCAL_EINVAL;
 
@@ -247,7 +250,8 @@ int pros_cpu_local_find_apic_id(
 struct pros_cpu_local *pros_cpu_local_by_id(
     struct pros_cpu_local_registry *registry, uint32_t logical_id)
 {
-    if (!registry || registry->count == 0u ||
+    if (!registry || ((uintptr_t)registry & 63u) != 0u ||
+        registry->count == 0u ||
         registry->count > PROS_CPU_TOPOLOGY_MAX_CPUS ||
         logical_id >= registry->count ||
         pros_cpu_local_validate(registry) != PROS_CPU_LOCAL_OK)
