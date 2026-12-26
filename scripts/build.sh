@@ -98,6 +98,18 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
 gcc -std=c11 -Wall -Wextra -Werror -pthread -I"$ROOT/kernel/include" \
     "$ROOT/kernel/cpu_topology.c" "$ROOT/kernel/cpu_runtime.c" \
     "$ROOT/tests/cpu_runtime_test.c" -o "$BUILD/cpu_runtime_test"
+
+# Validate per-CPU local records and xAPIC identity lookup without GS/MSR access.
+gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/cpu_topology.c" "$ROOT/kernel/cpu_local.c" \
+    "$ROOT/tests/cpu_local_test.c" -o "$BUILD/cpu_local_test"
+"$BUILD/cpu_local_test"
+
+# Validate private GDT/TSS descriptor construction without LGDT/LTR or GS writes.
+gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/cpu_arch.c" "$ROOT/tests/cpu_arch_test.c" \
+    -o "$BUILD/cpu_arch_test"
+"$BUILD/cpu_arch_test"
 "$BUILD/cpu_runtime_test"
 
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" -I"$ROOT/kernel/include" \
@@ -151,7 +163,9 @@ gcc "${CFLAGS[@]}" -c "$ROOT/kernel/acpi_memory.c" -o "$BUILD/obj/acpi_memory.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_features.c" -o "$BUILD/obj/cpu_features.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/apic.c" -o "$BUILD/obj/apic.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_topology.c" -o "$BUILD/obj/cpu_topology.o"
-gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_runtime.c" -o "$BUILD/obj/cpu_runtime.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_runtime.c" -o "$BUILD/obj/cpu_runtime.o" "$BUILD/obj/cpu_local.o" "$BUILD/obj/cpu_arch.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_local.c" -o "$BUILD/obj/cpu_local.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_arch.c" -o "$BUILD/obj/cpu_arch.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/apic_hw.c" -o "$BUILD/obj/apic_hw.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/grub_boot_adapter.c" -o "$BUILD/obj/grub_boot_adapter.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/initramfs.c" -o "$BUILD/obj/initramfs.o"
