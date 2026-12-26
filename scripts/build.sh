@@ -183,8 +183,8 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \
 # Exercise reserved LAPIC IPI receive semantics without privileged MMIO/MSR.
 gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \
     -I"$ROOT/kernel/include" \
-    "$ROOT/kernel/smp_ipi.c" "$ROOT/tests/smp_ipi_test.c" \
-    -o "$BUILD/smp_ipi_test"
+    "$ROOT/kernel/cpu_local.c" "$ROOT/kernel/smp_ipi.c" \
+    "$ROOT/tests/smp_ipi_test.c" -o "$BUILD/smp_ipi_test"
 "$BUILD/smp_ipi_test"
 bash "$ROOT/scripts/test_smp_ipi_assembly.sh"
 
