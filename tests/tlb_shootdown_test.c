@@ -201,7 +201,7 @@ int main(void)
     memset(&ticket, 0, sizeof(ticket));
     {
         int broadcast_rc = pros_tlb_shootdown_start(
-            &registry, 0x5u, 0u, 0x7800u, &ticket);
+            &registry, 0x5u, 0u, 0x9000u, &ticket);
         if (broadcast_rc != PROS_TLB_SHOOTDOWN_EUNSUPPORTED) {
             fprintf(stderr,
                     "broadcast target admission returned %d (apic=%u online=%u ipi_ready=%u)\\n",
