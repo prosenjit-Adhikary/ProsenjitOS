@@ -149,3 +149,20 @@ The BSP APIC IDT/dispatch plumbing is now implemented as a disabled foundation:
 **Still disabled:** no current boot path calls the binding entry; no LAPIC MMIO mapping, IA32_APIC_BASE write, SVR software enable, timer LVT unmask, or APIC timer calibration/handoff is performed. APs remain offline. The existing PIC/PIT remains the only active scheduler timer.
 
 Next: add the read-only BSP LAPIC MMIO mapping and APIC-base admission proof, then implement calibration against a stable PM-timer/PIT reference. Only after readback and masked-state verification may a later change bind the dispatcher, unmask the timer, and perform a tested PIT-to-LAPIC break-before-make handoff.
+
+
+## 13. 2026-12-26 — BSP LAPIC discovery and masked admission
+
+The kernel now performs a bounded BSP-only LAPIC probe after paging, validated ACPI/MADT discovery, IDT installation and BSP CPU-local bootstrap:
+
+1. Read IA32_APIC_BASE through the existing exact-site #GP-contained RDMSR helper; no MSR write is attempted.
+2. Decode the base against the boot CPU's CPUID-derived MAXPHYADDR. Require globally enabled xAPIC mode and the BSP bit; reject disabled APIC, x2APIC mode and non-BSP state.
+3. Validate MADT LAPIC/IOAPIC address ranges and require the MSR physical base to match the MADT LAPIC address.
+4. Reject any overlap between the 4-KiB LAPIC MMIO page and the validated usable/ACPI-reclaim/ACPI-NVS memory union. This check catches partial overlaps, malformed maps and arithmetic overflow.
+5. Map the page through the existing UC/NX MMIO mapper, read LAPIC ID/version, and require the hardware APIC ID to match CPUID's BSP xAPIC ID.
+6. While IF=0, call the existing LAPIC initializer to clear SVR.SW_ENABLE, mask all supported local LVT sources, clear stale ESR, and program the reserved error/spurious vectors.
+7. Bind the already-installed BSP APIC dispatcher only after it verifies the sole-BSP runtime state, IDT gates and masked SVR/LVT readback.
+
+If any admission or readback step fails, the mapping is released and the kernel logs the reason while retaining the PIC/PIT fallback. On success, the UC/NX mapping is retained by the dispatcher.
+
+**Still disabled:** this stage does not write IA32_APIC_BASE, enable SVR software delivery, unmask the LAPIC timer, program an initial count, calibrate the timer, or hand scheduler timekeeping away from PIT/PIC. APs remain offline. The active scheduler clock is unchanged.
