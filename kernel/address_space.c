@@ -525,9 +525,18 @@ int address_space_cpu_enter(struct pros_address_space *space,
         return -4;
 
     uint64_t irq = pros_ticket_lock_acquire(&space->lock);
+    const uint64_t active =
+        __atomic_load_n(&space->active_cpu_mask, __ATOMIC_ACQUIRE);
     if (!space->root) {
         pros_ticket_lock_release(&space->lock, irq);
         return -1;
+    }
+    if (__atomic_load_n(&space->tlb_quarantined, __ATOMIC_ACQUIRE) != 0u) {
+        if (active != 0u) {
+            pros_ticket_lock_release(&space->lock, irq);
+            return -5;
+        }
+        __atomic_store_n(&space->tlb_quarantined, 0u, __ATOMIC_RELEASE);
     }
     __atomic_fetch_or(&space->active_cpu_mask, 1ULL << logical_cpu_id,
                       __ATOMIC_RELEASE);
@@ -561,7 +570,11 @@ int address_space_cpu_leave(struct pros_address_space *space,
         pros_ticket_lock_release(&space->lock, irq);
         return -3;
     }
-    __atomic_fetch_and(&space->active_cpu_mask, ~mask, __ATOMIC_RELEASE);
+    const uint64_t remaining =
+        __atomic_fetch_and(&space->active_cpu_mask, ~mask, __ATOMIC_ACQ_REL) &
+        ~mask;
+    if (remaining == 0u)
+        __atomic_store_n(&space->tlb_quarantined, 0u, __ATOMIC_RELEASE);
     pros_ticket_lock_release(&space->lock, irq);
     return 0;
 }
@@ -577,6 +590,7 @@ int address_space_switch(struct pros_address_space *space)
     uint64_t irq = pros_ticket_lock_acquire(&space->lock);
     uint64_t mask = 1ULL << cpu_id;
     if (!space->root ||
+        __atomic_load_n(&space->tlb_quarantined, __ATOMIC_ACQUIRE) != 0u ||
         !(__atomic_load_n(&space->active_cpu_mask, __ATOMIC_ACQUIRE) & mask)) {
         pros_ticket_lock_release(&space->lock, irq);
         return -1;
