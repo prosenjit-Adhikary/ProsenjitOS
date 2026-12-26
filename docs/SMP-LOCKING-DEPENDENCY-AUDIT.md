@@ -46,3 +46,10 @@ Until paging, address-space residency, TLB shootdown, scheduler queues, thread/p
 - Local `INVLPG` is not a remote shootdown. No per-CPU active-address-space mask, IPI delivery/EOI/reschedule dispatch, generation-based shootdown acknowledgement, timeout quarantine or safe page-table/user-page reclamation is claimed.
 - PMM serialization and kernel paging serialization still do not protect scheduler run queues, current-thread ownership, thread/process registries, thread references, IPC waiter references or cross-CPU teardown.
 - AP startup remains disabled; mailbox/trampoline tests are not actual AP C-entry or online publication.
+
+
+## Validation reconciliation — 2026-12-26
+
+- Initial paging-chain Build/Boot run #51926315530 reached the PMM concurrency gate and failed at the aggregate worker-failure assertion in `tests/pmm_concurrency_test.c`. The paging-lock source contract itself passed.
+- The PMM stress fixture now reports categorized counts for allocation exhaustion, invalid/duplicate live-page claims, release-claim mismatch, allocator-state mismatch, and user-page classification/free mismatch. This is diagnostic instrumentation only; it does not weaken the assertion or convert a failure into a pass.
+- Do not mark PMM/paging ready, run later validation as passed, or enable AP scheduling until the categorized failure is resolved and the exact updated head passes the full test matrix.
