@@ -180,7 +180,7 @@ The native loader must be introduced without breaking the existing boot/CI path.
 
 ## ProsenjitOS Boot Protocol v1 — contract draft (Phase 1)
 
-This section defines the first versioned handoff contract. It is a specification, not a claim that the current kernel or loaders already implement it. The existing native BIOS handoff still passes the legacy native magic plus a Multiboot2-compatible information block; the GRUB path still passes the Multiboot2 magic and block. Both legacy paths must remain working during migration.
+This section defines the first versioned handoff contract. The kernel has an active v1 consumer, and the native BIOS stage-2 currently emits a v1 block at the fixed low-memory handoff buffer, enters with `PROSENJIT_BOOT_V1_MAGIC`, and passes its address in the boot-info register. The GRUB path remains a separate Multiboot2 legacy path. The native BIOS producer currently leaves the optional boot-device identity fields absent; it does not yet publish a BIOS EDD locator. The current source implementation and this contract must be kept in sync.
 
 ### ABI and ownership
 
@@ -190,7 +190,7 @@ This section defines the first versioned handoff contract. It is a specification
 - Canonical v1 memory-map records use 64-bit base and length plus a fixed-width type and attributes. Every record must have a nonzero length and a non-wrapping interval; canonical v1 records must be sorted and non-overlapping. This rule applies to the normalized v1 output, not raw firmware/source descriptors: E820, Multiboot2, and UEFI inputs may contain overlapping or unsorted descriptors and must be normalized with reserved/disabled/unknown ranges taking precedence before v1 publication. Unknown v1 memory types are reserved, never available; there is no separate 'mandatory memory-map record' flag in v1.
 - Module records contain a physical start, byte length, and bounded type/flags metadata. A module must be wholly contained in a validated reserved/loader-owned range; a malformed or overlapping module is rejected before it can be consumed.
 - Optional framebuffer and ACPI/RSDP data are represented by explicit physical address/length fields and sentinel values, not separate validity bits: all-zero fields mean absent; a partially populated or malformed present record rejects the handoff. They are optional capabilities, not prerequisites for boot.
-- Boot-device identity is opaque and versioned. It must not make the kernel depend on BIOS drive numbers, UEFI handles, MBR/GPT, or a particular filesystem.
+- Boot-device identity is opaque and versioned. The current BIOS producer leaves it absent. A future typed payload may carry firmware-local locator hints, but those hints must not be treated as a trusted block-device pointer, a globally stable disk ID, or root authorization. The kernel must resolve a locator to exactly one independently enumerated block-device instance before using it for root discovery. It must not make the kernel depend on BIOS drive numbers, UEFI handles, MBR/GPT, or a particular filesystem.
 - The loader owns the handoff block and all referenced data until the kernel has validated and copied any data it needs. The kernel must not retain loader-owned pointers after the ownership-transfer point unless the protocol explicitly transfers ownership.
 - The handoff block, module payloads, kernel image, and any loader memory that remains live after handoff must not be exposed to the PMM as free RAM. Producers should describe these ranges as non-usable/reserved. If a legacy adapter receives a map that labels the kernel image or another retained kernel-owned range as usable, the adapter/parser boundary must explicitly subtract that range before PMM initialization. Reclaimable loader memory may become usable only after the kernel has completed the documented ownership transfer and no retained pointer refers to it.
 
@@ -211,7 +211,7 @@ On any malformed mandatory field, fail closed with a serial diagnostic and halt 
 
 - Step 1: add a shared C ABI header and pure validation/parser tests without changing the current handoff.
 - Step 2: add a GRUB/Multiboot2 adapter that converts the existing Multiboot2 information into a validated v1 block.
-- Step 3: change the native BIOS stage-2 producer to emit the same v1 block; keep the legacy path available until both QEMU boot paths pass.
+- Step 3: **implemented for the current native BIOS stage-2 path**: it emits the v1 block and enters with the v1 magic. Remaining work is to add a validated firmware boot-device locator; do not confuse this with full storage-device enumeration or trusted device matching.
 - Step 4: make the kernel consume only the normalized v1 representation after the adapter boundary; remove legacy parsing only in a separately reviewed change after regression evidence.
 - Step 5: implement the UEFI loader as another producer of the same v1 block. It must obtain the final memory map and call ExitBootServices() with the current map key before transferring control; it must not use boot services after exit.
 
