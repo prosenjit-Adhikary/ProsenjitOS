@@ -464,10 +464,12 @@ int thread_process_reapable(const struct pros_process *process) {
 }
 
 int thread_terminate_process(struct pros_process *process) {
+#ifndef PROSENJIT_HOST_TEST
     uint64_t entry_flags;
     __asm__ volatile ("pushfq; popq %0" : "=r"(entry_flags));
     if (entry_flags & (1ULL << 9))
         thread_segment_state_fail_closed();
+#endif
     if (!process) return -1;
 
     int terminated_current = 0;
