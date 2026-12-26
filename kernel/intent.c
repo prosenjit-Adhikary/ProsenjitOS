@@ -572,6 +572,7 @@ policy_cleanup:
         int retained_initialized = 0;
         int retained_object_owned = 0;
         int retained_handle_open = 0;
+        int retained_waiter_pin = 0;
 
         (void)pros_security_monitor_clear(retained_pid);
         if (process_init(&retained_process, retained_pid,
@@ -595,7 +596,8 @@ policy_cleanup:
                                    4u, &retained_reason) !=
                     PROS_DECISION_ALLOW ||
                 object_retain(&retained_channel) != 0 ||
-                handle_close(&retained_process.handles, retained_handle) != 0) {
+                (retained_waiter_pin = 1,
+                 handle_close(&retained_process.handles, retained_handle) != 0)) {
                 result = -17;
             } else {
                 retained_handle_open = 0;
@@ -623,12 +625,12 @@ policy_cleanup:
 
         if (retained_handle_open)
             (void)handle_close(&retained_process.handles, retained_handle);
-        if (retained_object_owned) {
-            if (object_release(&retained_channel) != 0 && result == 0)
-                result = -22;
-            if (object_release(&retained_channel) != 0 && result == 0)
-                result = -23;
-        }
+        if (retained_waiter_pin &&
+            object_release(&retained_channel) != 0 && result == 0)
+            result = -22;
+        if (retained_object_owned &&
+            object_release(&retained_channel) != 0 && result == 0)
+            result = -23;
         (void)pros_security_monitor_clear(retained_pid);
         if (retained_initialized &&
             address_space_destroy(&retained_process.address_space) != 0 &&
