@@ -107,3 +107,27 @@ Status: **Stage A1 implemented in PR #691; APIC MSR discovery and all hardware i
 9. Only then design MSI/MSI-X programming and xHCI interrupt integration.
 
 At every stage, failure must leave the legacy PIC/PIT boot path intact. If a dependency is missing, stop at that stage rather than adding a partial interrupt path.
+
+
+## 11. 2026-12-26 — LAPIC scheduler-timer policy foundation
+
+The current-main CPL3 timer-preemption path is validated on the BSP through the legacy PIC/PIT IRQ0 path (PR #888). The LAPIC scheduler timer remains a separate, disabled delivery path.
+
+This increment adds hardware-independent policy helpers only:
+
+- The scheduler timer uses the fixed reserved vector `0x40`; it is not available to the IOAPIC/GSI allocator.
+- `pros_apic_encode_lapic_timer_lvt()` builds the fixed-vector LVT value and validates the periodic/mask booleans.
+- `pros_apic_calculate_lapic_timer_count()` uses bounded reference/target frequencies, 64-bit intermediate arithmetic, nearest-integer rounding, and rejects zero or out-of-range counts without modifying the caller's output on failure.
+- Host regression tests cover periodic/masked encoding, invalid booleans, normal calibration, rounding, zero inputs, frequency bounds, and UINT32 overflow.
+
+**No LAPIC timer delivery is enabled by this increment.** The current hardware initializer deliberately keeps SVR software delivery disabled and the timer LVT masked; the current APIC-base write gate remains fail-closed. This is intentional because the current-main IDT still lacks the dedicated scheduler-aware LAPIC timer entry and common APIC dispatcher/EOI contract.
+
+Next required integration steps, in order:
+
+1. Add the dedicated fixed-vector `0x40` IDT entry and assembly frame path, reusing the already-tested typed scheduler ABI and GS/SWAPGS rules.
+2. Add a bounded APIC dispatcher with exactly-once LAPIC EOI for accepted non-spurious vectors and no EOI for spurious delivery. Do not call PIC EOI from the LAPIC timer path.
+3. Add read-only LAPIC MMIO discovery/mapping and calibration reference selection. Preserve PIT/PM-timer operation until the LAPIC timer has been calibrated and proven.
+4. Add a masked timer-LVT setup/readback operation, then a fail-closed activation/handoff protocol. Keep the PIC/PIT fallback available until a real QEMU timer-preemption test proves LAPIC delivery and scheduler handoff.
+5. Test ISO QEMU and Native BIOS QEMU, including no-APIC fallback, and assert exactly-once LAPIC EOI plus at least two real CPL3 USER-to-USER handoffs under the LAPIC timer.
+
+Do not copy the old #866 ISR or enable SVR delivery as a standalone change. That branch is based on a substantially divergent scheduler/CPU architecture; only its pure helper algorithms were selectively re-derived here.

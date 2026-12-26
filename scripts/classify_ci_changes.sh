@@ -89,6 +89,24 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       kernel_build=true
       iso_build=true
       iso_boot=true
+      native_build=true
+      native_boot=true
+      fs_diag=true
+      timer_tests=true
+      ;;
+  esac
+
+  # APIC policy/hardware changes affect interrupt delivery contracts. Exercise
+  # both boot paths and the filesystem/runtime diagnostics on every such edit.
+  case "$path" in
+    kernel/apic.c|kernel/apic_hw.c|kernel/include/apic.h|tests/apic_base_test.c)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      fs_diag=true
+      timer_tests=true
       ;;
   esac
 

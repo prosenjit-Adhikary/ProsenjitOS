@@ -153,4 +153,13 @@ int pros_apic_decode_base_msr(uint64_t value, uint8_t has_msr,
 int pros_apic_validate_madt_topology(const struct pros_acpi_madt_info *madt,
                                      uint8_t physical_address_bits);
 
+/* Pure LAPIC timer policy helpers. They do not touch MMIO or enable delivery. */
+int pros_apic_encode_lapic_timer_lvt(uint8_t periodic, uint8_t masked,
+                                     uint32_t *value_out);
+int pros_apic_calculate_lapic_timer_count(uint32_t elapsed_counts,
+                                          uint32_t reference_ticks,
+                                          uint32_t reference_hz,
+                                          uint32_t target_hz,
+                                          uint32_t *count_out);
+
 #endif
