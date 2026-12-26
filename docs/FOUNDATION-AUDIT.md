@@ -189,3 +189,13 @@ Start Part 2 with a source-first **native process execution and VM integration g
 - Not yet validated: exact-head Build/Boot, Security Architecture, ISO QEMU, Native BIOS QEMU. CPL3 timer preemption remains gated off; AP startup, AP-online scheduler participation, SMP queue/registry/IPC safety, and remote TLB shootdown remain incomplete.
 
 - Scheduler park/error paths now detach FS/GS and the current-thread mirror, update active and prepared RSP0, switch to kernel CR3, then move the actual RSP to the bootstrap stack before STI/HLT. This avoids idling on a blocked/dead thread stack; it is BSP-only and does not complete SMP reclamation or remote TLB quiescence.
+
+
+## 2026-12-26 — current-main ticket-lock prerequisite
+
+- Selectively ported the IRQ-state helper and fair ticket-lock primitive to the current-main dependency chain; the prior PR #884 branch was not merged wholesale because its base was substantially stale and GitHub reported the current-main comparison as conflicted.
+- The shared ticket lock combines per-CPU maskable-IRQ exclusion with atomic FIFO ticket ownership. Its contract forbids recursion, sleep, yielding/context switches, blocking I/O and NMI acquisition.
+- PCI Configuration Mechanism #1 now uses the common ticket lock for each address/data dword transaction. Separate public calls are not one atomic multi-register transaction.
+- This does not yet convert PMM, paging, address spaces, scheduler queues, thread/process registries, IPC waiter transitions, allocator metadata, or object lifetimes to a complete lock/lifetime protocol.
+- APs remain offline. No INIT/SIPI startup, AP scheduler participation, active-CPU address-space tracking, remote TLB shootdown, or deferred reclamation is claimed by this prerequisite.
+- Exact current-main Build/Boot + Security, ticket-lock host contention, ISO QEMU, Native BIOS QEMU and ProsenjitFS/ATA persistence validation are required before merging this slice.

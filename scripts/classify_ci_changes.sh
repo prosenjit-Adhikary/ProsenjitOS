@@ -223,6 +223,30 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       qemu_policy_tests=true
       ;;
   esac
+  # Shared synchronization primitives are architecture contracts even
+  # when the change does not touch Markdown. Exercise their source contract.
+  case "$path" in
+    kernel/include/irq_state.h|kernel/include/ticket_lock.h|kernel/pci.c|tests/ticket_lock_test.c|scripts/test_sync_architecture_contracts.py)
+      doc_check=true
+      ;;
+  esac
+
+  # PCI config transactions also require the native BIOS hardware path.
+  case "$path" in
+    kernel/pci.c|kernel/include/irq_state.h|kernel/include/ticket_lock.h)
+      native_build=true
+      native_boot=true
+      ;;
+  esac
+
+  case "$path" in
+    tests/ticket_lock_test.c)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      ;;
+  esac
+
 done < "$changed_paths_file"
 
 # Every kernel boot integration run must exercise the ProsenjitFS block-init

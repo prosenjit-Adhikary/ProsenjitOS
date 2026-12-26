@@ -2341,3 +2341,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - This is BSP/PIC timer preemption within one process/address space. It does not establish separate-process scheduling, AP scheduler participation, cross-CPU run-queue safety, or remote TLB shootdown.
 - The build still emits the pre-existing NASM `implicit DEFAULT ABS is deprecated` warning at `boot/entry.asm:154`; no new warning attributable to these CPU/segment changes was found in the recorded build output.
 - This note is a validation snapshot for the listed code heads. The documentation synchronization commit itself must pass fresh exact-head Build/Boot and Security Architecture workflows before PR #888 is marked ready.
+
+
+## 2026-12-26 — current-main ticket-lock prerequisite port
+
+- Audited and selectively reused the lock primitive from stale PR #884; created a new branch from current main rather than merging its 215-commit-behind branch or carrying its unrelated tree.
+- Added `pros_irq_save_disable()` / `pros_irq_restore()` as local maskable-interrupt state helpers and `pros_ticket_lock` as a fair acquire/release FIFO cross-CPU primitive. NMI handlers must not take this lock.
+- Replaced PCI Configuration Mechanism #1's private byte spinlock with the shared ticket lock; the lock scope remains one address/data dword pair and compound transactions keep their existing raw locked path.
+- Added pthread host coverage for IF restoration, ticket FIFO order, unsigned wraparound and contended mutual exclusion; wired the architecture contract and dependency-aware CI mapping.
+- Validation is pending on the exact current-main candidate. This prerequisite does not make scheduler/runqueue, PMM/VMM, process/thread/IPC lifetimes, remote TLB shootdown, or AP scheduling SMP-ready.
