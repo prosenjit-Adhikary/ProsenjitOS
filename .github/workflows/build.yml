@@ -99,7 +99,7 @@ jobs:
 
           if [[ -z "$base" || "$base" =~ ^0+$ ]]; then
             echo "::warning::No usable base SHA; selecting the conservative full validation matrix."
-            for output in kernel_build desktop_tests security_service_tests timer_tests fs_diag iso_build iso_boot native_build native_boot ci_mapping_tests qemu_policy_tests; do
+            for output in kernel_build desktop_tests framebuffer_tests security_service_tests timer_tests fs_diag iso_build iso_boot native_build native_boot ci_mapping_tests qemu_policy_tests; do
               echo "$output=true" >> "$GITHUB_OUTPUT"
             done
             echo "doc_check=false" >> "$GITHUB_OUTPUT"
@@ -113,7 +113,7 @@ jobs:
           bash scripts/classify_ci_changes.sh "$changed_file" "$GITHUB_OUTPUT"
 
       - name: Install only selected build and test dependencies on GitHub-hosted fallback
-        if: env.RUNNER_MODE == 'github-hosted' && (steps.changes.outputs.kernel_build == 'true' || steps.changes.outputs.desktop_tests == 'true' || steps.changes.outputs.security_service_tests == 'true' || steps.changes.outputs.timer_tests == 'true' || steps.changes.outputs.iso_build == 'true' || steps.changes.outputs.native_build == 'true')
+        if: env.RUNNER_MODE == 'github-hosted' && (steps.changes.outputs.kernel_build == 'true' || steps.changes.outputs.desktop_tests == 'true' || steps.changes.outputs.security_service_tests == 'true' || steps.changes.outputs.framebuffer_tests == 'true' || steps.changes.outputs.timer_tests == 'true' || steps.changes.outputs.iso_build == 'true' || steps.changes.outputs.native_build == 'true')
         env:
           ISO_BUILD: ${{ steps.changes.outputs.iso_build }}
           ISO_BOOT: ${{ steps.changes.outputs.iso_boot }}
@@ -121,7 +121,7 @@ jobs:
         run: |
           set -euo pipefail
           packages=(python3)
-          if [[ "${{ steps.changes.outputs.kernel_build }}" == "true" || "${{ steps.changes.outputs.desktop_tests }}" == "true" || "${{ steps.changes.outputs.security_service_tests }}" == "true" || "${{ steps.changes.outputs.timer_tests }}" == "true" ]]; then
+          if [[ "${{ steps.changes.outputs.kernel_build }}" == "true" || "${{ steps.changes.outputs.desktop_tests }}" == "true" || "${{ steps.changes.outputs.security_service_tests }}" == "true" || "${{ steps.changes.outputs.framebuffer_tests }}" == "true" || "${{ steps.changes.outputs.timer_tests }}" == "true" ]]; then
             packages+=(build-essential binutils nasm)
           fi
           if [[ "$ISO_BUILD" == "true" ]]; then
@@ -240,6 +240,13 @@ jobs:
           bash -n scripts/test_desktop_manager.sh
           bash -n scripts/test_desktop_abi.sh
           make desktop-tests
+
+      - name: Validate framebuffer backend contracts
+        if: steps.changes.outputs.framebuffer_tests == 'true'
+        run: |
+          set -euo pipefail
+          bash -n scripts/test_framebuffer.sh
+          make framebuffer-unit-test
 
       - name: Validate Security Control Center service
         if: steps.changes.outputs.security_service_tests == 'true'
