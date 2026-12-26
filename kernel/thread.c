@@ -486,7 +486,7 @@ int thread_terminate_process(struct pros_process *process) {
     if (terminated_current) {
         thread_clear_current_segment_state();
         /* The dead thread may be reaped after this transition. */
-        (void)thread_activate_bootstrap_stack();
+        thread_activate_bootstrap_stack_or_halt();
     }
 
     return 0;
@@ -733,7 +733,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
             prev->state = PROS_THREAD_DEAD;
         }
         thread_clear_current_segment_state();
-        (void)thread_activate_bootstrap_stack();
+        thread_activate_bootstrap_stack_or_halt();
         for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
     }
 
@@ -748,7 +748,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         if (!prev->interrupt_frame) {
             prev->state = PROS_THREAD_DEAD;
             thread_clear_current_segment_state();
-            (void)thread_activate_bootstrap_stack();
+            thread_activate_bootstrap_stack_or_halt();
             for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
         }
         prev->interrupt_frame_kind = (uint32_t)frame_kind;
@@ -790,7 +790,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
                  * saved syscall frame.
                  */
                 thread_clear_current_segment_state();
-                (void)thread_activate_bootstrap_stack();
+                thread_activate_bootstrap_stack_or_halt();
                 for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
             }
             return current_frame;
@@ -845,7 +845,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         if (thread_interrupt_should_park_after_switch_failure(prev)) {
             prev->state = thread_ineligible_state(prev);
             thread_clear_current_segment_state();
-            (void)thread_activate_bootstrap_stack();
+            thread_activate_bootstrap_stack_or_halt();
             for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
         }
         thread_restore_kernel_stack(prev);
@@ -867,7 +867,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         if (thread_interrupt_should_park_after_switch_failure(prev)) {
             prev->state = thread_ineligible_state(prev);
             thread_clear_current_segment_state();
-            (void)thread_activate_bootstrap_stack();
+            thread_activate_bootstrap_stack_or_halt();
             for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
         }
         thread_restore_kernel_stack(prev);
