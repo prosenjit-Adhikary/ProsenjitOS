@@ -170,4 +170,121 @@ run_case irq-state-architecture-contract kernel/include/irq_state.h \
 run_case sync-architecture-contract-script scripts/test_sync_architecture_contracts.py \
   doc_check true kernel_build false iso_build false iso_boot false native_build false native_boot false
 
+run_case ap-trampoline-page-host-test tests/ap_trampoline_page_test.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+
+run_case ap-startup-mailbox-host-test tests/ap_startup_mailbox_test.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+
+run_case ap-trampoline-assembly boot/ap_trampoline.asm \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+
+run_case ap-long-mode-transition-assembly boot/ap_long_mode_transition.asm \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+
+run_case cpu-arch-host-test tests/cpu_arch_test.c \
+  kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true timer_tests true
+
+run_case segment-state-host-test tests/segment_state_test.c \
+  kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true timer_tests true
+
+run_case user-segment-state-host-test tests/user_segment_state_test.c \
+  kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true timer_tests true
+
+run_case gs-segment-state-source kernel/segment_state.c \
+  kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true timer_tests true
+
+run_case gs-process-context kernel/process.c \
+  kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true timer_tests true
+
+run_case gs-segment-state-header kernel/include/user_segment_state.h \
+  kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true timer_tests true
+
+run_case gs-segment-state-api kernel/include/segment_state.h \
+  kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true timer_tests true
+
+run_case gs-kernel-cpu-api kernel/include/kernel_cpu.h \
+  kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true timer_tests true
+
+run_case gs-thread-state-header kernel/include/thread.h \
+  kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true timer_tests true
+
+run_case gs-segment-state-assembly scripts/test_segment_state_assembly.sh \
+  kernel_build false iso_build false iso_boot false native_build false native_boot false fs_diag false timer_tests true
+
+run_case cpu-feature-host-test tests/cpu_features_test.c \
+  kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+
+run_case apic-base-host-test tests/apic_base_test.c \
+  kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+
+run_case acpi-madt-host-test tests/acpi_madt_test.c \
+  kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+
+run_case acpi-root-host-test tests/acpi_root_test.c \
+  kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+
+run_case acpi-memory-host-test tests/acpi_memory_test.c \
+  kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+
+run_case grub-adapter-memory-types tests/grub_boot_adapter_test.c \
+  kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+
+run_case acpi-multiboot2-rsdp-test tests/acpi_boot_test.c \
+  kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+
+run_case linker-layout kernel/linker.ld \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
+run_case shared-storage-header kernel/include/block.h \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
+run_case fatfs-vendor third_party/fatfs/option/ffunicode.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
+run_case native-image-formatter tools/mkprosenjitfs.c \
+  kernel_build true iso_build false iso_boot false native_build true native_boot true fs_diag true
+
+run_case usb-fixture-builder scripts/create_usb_dual_fs_image.py \
+  kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+
+run_case build-orchestration scripts/build.sh \
+  kernel_build true iso_build true native_build true iso_boot false native_boot false
+
+run_case shared-entry boot/entry.asm \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
+
+run_case native-loader boot/native_stage2.asm \
+  kernel_build true native_build true native_boot true iso_build false iso_boot false fs_diag true
+
+run_case native-stage2-acpi-memory-map-test scripts/test_native_stage2_memory_map.sh \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
+run_case desktop-unit user/desktop/desktop_manager.c \
+  desktop_tests true kernel_build false iso_boot false
+
+run_case scheduler-abi kernel/include/ipc.h \
+  timer_tests true kernel_build true iso_build true iso_boot true fs_diag true
+
+run_case qemu-timeout-policy scripts/test_qemu_boot_timeout.sh \
+  qemu_policy_tests true kernel_build false iso_boot false
+
+run_case workflow-change .github/workflows/build.yml \
+  ci_mapping_tests true qemu_policy_tests true kernel_build true desktop_tests true security_service_tests true timer_tests true fs_diag true iso_build true iso_boot true native_build true native_boot true
+
+run_case ticket-lock-host-test tests/ticket_lock_test.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+
+run_case pci-lock-runtime kernel/pci.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
+run_case ticket-lock-kernel-header kernel/include/ticket_lock.h \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
+run_case irq-state-architecture-contract kernel/include/irq_state.h \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
+run_case sync-architecture-contract-script scripts/test_sync_architecture_contracts.py \
+  doc_check true kernel_build false iso_build false iso_boot false native_build false native_boot false
+
 echo "ProsenjitOS CI changed-path dependency mapping tests passed."

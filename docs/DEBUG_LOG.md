@@ -2376,3 +2376,11 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Build/Boot run [51923408157](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51923408157): **PASS**. Exact-head Security Architecture run [51923408147](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51923408147): **PASS**.
 - Build logs confirm: CI changed-path dependency mapping PASS; QEMU timeout policy PASS (ISO, no-APIC ISO and Native BIOS each >=30 seconds); desktop script validation and DML unit tests PASS; Security Control Center service dispatcher tests PASS; timer/IRQ invariants PASS; kernel/ISO/native image builds PASS; ProsenjitFS format/mount/allocation/journal/recovery PASS; ISO QEMU PASS; Native BIOS QEMU PASS; ATA PIO -> MBR -> ProsenjitFS persistent mount PASS. The two-CPL3-thread timer handoff marker remains at exactly two handoffs on ISO and Native BIOS.
 - Safety boundary: this is identity/lookup hardening only. No AP is started, published online or admitted to the scheduler by this change. AP startup, scheduler/registry/thread/process/IPC lifetime synchronization, LAPIC IPI dispatch, active address-space residency, remote TLB shootdown/acknowledgement and deferred reclamation remain separate mandatory gates.
+
+## 2026-12-26 — AP startup protocol and trampoline prerequisite
+
+- Added the AP startup mailbox ABI and callback-driven, bounded INIT/SIPI state machine from the audited historical SMP branch, retaining current-main CPU topology/runtime/CPU-local APIs.
+- Added the low-memory SIPI page selector and the real-mode trampoline plus a separate 32-bit-to-64-bit transition stub. The build enforces a maximum 0xC00-byte trampoline image; mailbox is fixed at page+0xC00.
+- Wired host tests for adversarial low-memory page selection and mailbox transitions into `scripts/build.sh`; the raw trampoline is assembled, embedded read-only, and the transition stub is assembled for the future AP C-entry.
+- Added dependency-aware CI selection for both ISO and Native BIOS build/boot plus filesystem and timer/IRQ checks.
+- No INIT/SIPI command is issued by normal boot. No AP C-entry, AP online state, AP fixed IPI/timer, scheduler participation, remote TLB shootdown, or deferred reclamation is enabled in this prerequisite.
