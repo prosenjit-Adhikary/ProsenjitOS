@@ -66,6 +66,7 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       kernel_build=true
       iso_build=true
       iso_boot=true
+      timer_tests=true
       ;;
   esac
 
@@ -207,7 +208,7 @@ while IFS= read -r path || [[ -n "$path" ]]; do
     user/security/*|tests/security_control_center_service_test.c|scripts/test_security_control_center_service.sh)
       security_service_tests=true
       ;;
-    kernel/idt.asm|kernel/context_switch.asm|kernel/syscall.c|kernel/thread.c|kernel/ipc.c|kernel/kernel.c|kernel/paging.c|kernel/timer.c|kernel/include/thread.h|kernel/include/ipc.h|kernel/include/timer.h|boot/entry.asm|scripts/test_timer_irq_assembly.sh|scripts/test_kernel_stack_guard.sh)
+    kernel/idt.asm|kernel/context_switch.asm|kernel/syscall.c|kernel/thread.c|kernel/ipc.c|kernel/kernel.c|kernel/paging.c|kernel/timer.c|kernel/segment_state.c|kernel/include/segment_state.h|kernel/include/user_segment_state.h|kernel/include/kernel_cpu.h|kernel/include/thread.h|kernel/include/ipc.h|kernel/include/timer.h|boot/entry.asm|scripts/test_timer_irq_assembly.sh|scripts/test_kernel_stack_guard.sh|scripts/test_segment_state_assembly.sh)
       timer_tests=true
       ;;
     scripts/test_native_stage2_memory_map.sh)
