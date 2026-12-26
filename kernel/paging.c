@@ -762,7 +762,7 @@ int paging_init(void) {
         paging_translate(stack_end - 1u) == 0 ||
         paging_translate(ist1_end - 1u) == 0 ||
         paging_translate(ist2_end - 1u) == 0) {
-        paging_unmap_page_internal(PROSENJIT_KERNEL_TEST_VA);
+        paging_unmap_page(PROSENJIT_KERNEL_TEST_VA);
         physical_page_free(test_page);
         return -1;
     }
@@ -771,17 +771,17 @@ int paging_init(void) {
     /* Reserved low pages must be absent; VGA is a separate explicit mapping. */
     if (paging_translate(0x1000u) != 0u ||
         paging_translate(0xB8000u) != 0xB8000u) {
-        paging_unmap_page_internal(PROSENJIT_KERNEL_TEST_VA);
+        paging_unmap_page(PROSENJIT_KERNEL_TEST_VA);
         physical_page_free(test_page);
         return -1;
     }
     /* High pages become allocatable only after the RAM-only direct map is live. */
     if (physical_memory_enable_high_allocations() != 0) {
-        paging_unmap_page_internal(PROSENJIT_KERNEL_TEST_VA);
+        paging_unmap_page(PROSENJIT_KERNEL_TEST_VA);
         physical_page_free(test_page);
         return -1;
     }
-    paging_unmap_page_internal(PROSENJIT_KERNEL_TEST_VA);
+    paging_unmap_page(PROSENJIT_KERNEL_TEST_VA);
     if (paging_translate(PROSENJIT_KERNEL_TEST_VA) != 0) {
         physical_page_free(test_page);
         return -1;
@@ -807,19 +807,19 @@ int paging_selftest(void) {
         !(flags & PROSENJIT_PAGE_PRESENT) ||
         !(flags & PROSENJIT_PAGE_WRITABLE) ||
         !(flags & PROSENJIT_PAGE_NX)) {
-        paging_unmap_page_internal(va);
+        paging_unmap_page(va);
         physical_page_free(physical);
         return -3;
     }
 
     /* A second mapping must never silently replace an existing live PTE. */
     if (paging_map_page(va, physical, PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) == 0) {
-        paging_unmap_page_internal(va);
+        paging_unmap_page(va);
         physical_page_free(physical);
         return -4;
     }
 
-    paging_unmap_page_internal(va);
+    paging_unmap_page(va);
     if (paging_translate(va) != 0 || paging_query_page(va, &flags) == 0) {
         physical_page_free(physical);
         return -5;
