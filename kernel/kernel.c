@@ -2984,12 +2984,18 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     struct pros_thread *initial_user_thread = thread_current();
-    if (!initial_user_thread ||
+    struct pros_cpu_local *initial_cpu = kernel_cpu_current_local();
+    if (!initial_user_thread || !initial_cpu ||
         initial_user_thread->owner_kind != PROS_THREAD_OWNER_PROCESS ||
         initial_user_thread->process != &init_process ||
+        process_current() != &init_process ||
+        __atomic_load_n(&initial_cpu->current_thread, __ATOMIC_ACQUIRE) !=
+            (uint64_t)(uintptr_t)initial_user_thread ||
+        __atomic_load_n(&initial_cpu->current_process, __ATOMIC_ACQUIRE) !=
+            (uint64_t)(uintptr_t)&init_process ||
         pros_segment_state_validate_current_thread(initial_user_thread) !=
             PROS_SEGMENT_STATE_OK) {
-        serial_write("ProsenjitOS: ERROR initial CPL3 thread ownership/FS/GS state mismatch\n");
+        serial_write("ProsenjitOS: ERROR initial CPL3 thread/process/CPU-local FS/GS state mismatch\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: initial CPL3 thread FS/GS state validated\n");
