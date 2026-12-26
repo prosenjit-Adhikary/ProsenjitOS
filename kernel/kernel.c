@@ -1913,6 +1913,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
         ipc_exit_thread.wait_channel = &ipc_exit_channel;
         ipc_exit_thread.blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
+        if (object_retain(&ipc_exit_channel.object) != 0) {
+            serial_write("ProsenjitOS: ERROR IPC exit waiter pin setup failed\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        ipc_exit_thread.blocked_object = &ipc_exit_channel.object;
         ipc_exit_channel.waiters[0] = &ipc_exit_thread;
         ipc_exit_channel.waiter_count = 1u;
 
@@ -1921,6 +1926,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             ipc_exit_channel.waiter_count != 0u ||
             ipc_exit_channel.waiters[0] != 0 ||
             ipc_exit_thread.wait_channel != 0 ||
+            ipc_exit_thread.blocked_object != 0 ||
             ipc_exit_thread.blocked_syscall != 0) {
             serial_write("ProsenjitOS: ERROR process-exit IPC waiter cleanup failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
@@ -1954,7 +1960,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         thread_current() != &init_thread ||
         ipc_channel_wait(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_OK ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED ||
-        init_thread.wait_channel != &ipc_wait_test) {
+        init_thread.wait_channel != &ipc_wait_test ||
+        __atomic_load_n(&ipc_wait_test.object.refcount, __ATOMIC_ACQUIRE) != 2u) {
         serial_write("ProsenjitOS: ERROR IPC wait-block regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
@@ -2018,6 +2025,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         init_thread.interrupt_frame->user_rsp != PROSENJIT_USER_STACK_TOP ||
         init_thread.interrupt_frame->user_ss != 0x23 ||
         ipc_wait_test.waiter_count != 0 ||
+        init_thread.blocked_object != &ipc_wait_test.object ||
+        __atomic_load_n(&ipc_wait_test.object.refcount, __ATOMIC_ACQUIRE) != 2u ||
         ipc_channel_count(&ipc_wait_test) != 1 ||
         thread_schedule() != 0 ||
         thread_current() != &init_thread ||
@@ -2056,6 +2065,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     if (ipc_channel_receive(&ipc_wait_test, drained_message,
                             sizeof(drained_message), &drained_length) != PROSENJIT_IPC_OK ||
         drained_length != sizeof(wait_message) ||
+        init_thread.blocked_object != 0 ||
+        __atomic_load_n(&ipc_wait_test.object.refcount, __ATOMIC_ACQUIRE) != 1u ||
         ipc_channel_count(&ipc_wait_test) != 0) {
         serial_write("ProsenjitOS: ERROR IPC cancellation test message drain failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
@@ -2072,8 +2083,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     if (ipc_channel_wait(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_OK ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED ||
         ipc_wait_test.waiter_count != 1 ||
+        __atomic_load_n(&ipc_wait_test.object.refcount, __ATOMIC_ACQUIRE) != 2u ||
         ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_OK ||
         ipc_wait_test.waiter_count != 0 ||
+        init_thread.blocked_object != 0 ||
+        __atomic_load_n(&ipc_wait_test.object.refcount, __ATOMIC_ACQUIRE) != 1u ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED ||
         init_thread.wait_channel != &ipc_wait_test ||
         ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EEMPTY) {

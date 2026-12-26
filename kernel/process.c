@@ -785,24 +785,38 @@ int process_check_handle(const struct pros_process *process,
                         expected_type);
 }
 
+int process_acquire_handle(const struct pros_process *process,
+                           uint64_t handle,
+                           uint64_t required_rights,
+                           uint16_t expected_type,
+                           struct pros_object **object_out)
+{
+    struct pros_object *object;
+    if (!object_out)
+        return -1;
+    *object_out = 0;
+    if (!process_is_active(process) ||
+        (required_rights & ~process->capability_policy) != 0u)
+        return -1;
+    object = handle_acquire((struct pros_handle_table *)&process->handles,
+                            handle, required_rights, expected_type);
+    if (!object)
+        return -1;
+    *object_out = object;
+    return 0;
+}
+
 int process_handle_type(const struct pros_process *process,
                         uint64_t handle,
-                        uint16_t *type_out) {
-    if (!process_is_active(process) || !type_out || handle == PROSENJIT_HANDLE_INVALID)
+                        uint16_t *type_out)
+{
+    struct pros_object *object = 0;
+    if (!type_out ||
+        process_acquire_handle(process, handle, 0u, PROS_OBJECT_NONE,
+                               &object) != 0)
         return -1;
-
-    uint32_t slot = (uint32_t)(handle & 0xFFULL);
-    uint16_t generation = (uint16_t)(handle >> 8);
-    if (slot == 0 || slot >= PROSENJIT_HANDLE_MAX || generation == 0)
-        return -1;
-
-    const struct pros_handle_entry *entry = &process->handles.entries[slot];
-    if (!entry->object || entry->generation != generation ||
-        entry->object->refcount == 0)
-        return -1;
-
-    *type_out = entry->object->type;
-    return 0;
+    *type_out = __atomic_load_n(&object->type, __ATOMIC_ACQUIRE);
+    return object_release(object);
 }
 
 int process_close_handle(struct pros_process *process, uint64_t handle) {
@@ -829,25 +843,11 @@ uint64_t process_transfer_handle_copy(struct pros_process *source,
         return PROSENJIT_HANDLE_INVALID;
 
     /*
-     * Transfer is an explicit authority: the source handle must carry
-     * TRANSFER, while the new handle may only retain rights already held
-     * by that source handle. The source handle itself remains valid.
+     * Validate the source generation/TRANSFER authority and attenuate rights
+     * while the object layer owns both handle-table locks.
      */
-    if (handle_check(&source->handles, source_handle,
-                     PROSENJIT_CAP_TRANSFER, PROS_OBJECT_NONE) != 0)
-        return PROSENJIT_HANDLE_INVALID;
-
-    uint32_t slot = (uint32_t)(source_handle & 0xFFULL);
-    uint16_t generation = (uint16_t)(source_handle >> 8);
-    if (slot == 0 || slot >= PROSENJIT_HANDLE_MAX || generation == 0)
-        return PROSENJIT_HANDLE_INVALID;
-
-    struct pros_handle_entry *entry = &source->handles.entries[slot];
-    if (!entry->object || entry->generation != generation ||
-        (requested_rights & ~entry->rights) != 0)
-        return PROSENJIT_HANDLE_INVALID;
-
-    return handle_alloc(&target->handles, entry->object, requested_rights);
+    return handle_transfer_copy(&source->handles, &target->handles,
+                                source_handle, requested_rights);
 }
 
 

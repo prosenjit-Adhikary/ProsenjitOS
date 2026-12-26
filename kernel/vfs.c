@@ -2920,11 +2920,9 @@ static int vfs_vnode_api_selftest(void)
         actor.state = PROS_PROCESS_READY;
         actor.fs_gid = 1001u; /* synthetic membership for the group permission case */
         /*
-         * process_set_current() intentionally publishes only registered
-         * processes: the registry owns the lifetime pin held by the CPU
-         * current-process slot. This self-test uses static caller-owned
-         * storage, but it must still enter and leave the registry so the
-         * production ownership contract is exercised.
+         * The CPU-current slot may retain only registered processes.
+         * Register this stack-backed test actor so it exercises the real
+         * current-process ownership contract instead of bypassing admission.
          */
         if (process_register(&actor) != 0) {
             actor_rc = -121;
@@ -3129,9 +3127,8 @@ permission_actor_restore:
         }
         if (process_lookup(actor.pid) == &actor) {
             /*
-             * The registry reference is released by unregister. Do not drop
-             * the object directly as well: the CPU-current reference must
-             * already have been retired by process_set_current(previous).
+             * process_unregister releases the registry-owned reference. The
+             * CPU-current pin was already retired by restoring previous.
              */
             if (address_space_destroy(&actor.address_space) != 0) {
                 if (actor_rc == 0) actor_rc = -129;
