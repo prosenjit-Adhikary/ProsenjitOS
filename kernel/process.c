@@ -206,6 +206,14 @@ int process_exit(struct pros_process *process, int32_t exit_code) {
         process->state == PROS_PROCESS_ZOMBIE ||
         process_has_children(process))
         return -1;
+#ifndef PROSENJIT_HOST_TEST
+    {
+        uint64_t flags;
+        __asm__ volatile ("pushfq; popq %0" : "=r"(flags));
+        if (flags & (1ULL << 9))
+            return -1;
+    }
+#endif
 
     if (current_process == process) {
         /*
