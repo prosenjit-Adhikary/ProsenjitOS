@@ -27,3 +27,7 @@ desktop-unit-test:
 # Host-side tests for the isolated Security Control Center dispatcher.
 security-service-test:
 	bash scripts/test_security_control_center_service.sh
+
+# Host-side concurrent stress test for the physical page allocator.
+pmm-concurrency-test:
+	bash scripts/test_pmm_concurrency.sh
