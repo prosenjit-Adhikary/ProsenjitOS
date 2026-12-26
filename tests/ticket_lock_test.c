@@ -111,6 +111,11 @@ int main(void)
     CHECK(!pros_irq_test_is_enabled());
     pros_irq_test_set_enabled(1);
 
+    /* The IF-state checks above consumed two tickets; start this isolated
+     * FIFO scenario from a quiescent zeroed lock state. */
+    fifo_lock.next = 0u;
+    fifo_lock.owner = 0u;
+
     /*
      * Hold ticket zero in the main thread. Queue workers one-by-one and wait
      * for each ticket counter increment before creating the next worker.
