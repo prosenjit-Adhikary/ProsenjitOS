@@ -57,6 +57,27 @@ int main(void)
               PROS_CPU_LOCAL_EFORMAT);
         CHECK(candidate == &registry.cpus[0]);
     }
+    /*
+     * AP-private descriptor preparation is mutable and may be incomplete
+     * while another CPU resolves immutable identity. Candidate lookup must
+     * still work, while online admission remains closed.
+     */
+    {
+        struct pros_cpu_local *candidate = NULL;
+        CHECK(pros_cpu_local_find_candidate_xapic(
+                  &registry, 2u << 24, &candidate) == PROS_CPU_LOCAL_OK);
+        CHECK(candidate == &registry.cpus[0]);
+        registry.cpus[0].arch_state = 3u;
+        CHECK(pros_cpu_local_find_candidate_xapic(
+                  &registry, 2u << 24, &candidate) == PROS_CPU_LOCAL_OK);
+        CHECK(candidate == &registry.cpus[0]);
+        CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_EFORMAT);
+        CHECK(__atomic_load_n(&candidate->online, __ATOMIC_ACQUIRE) == 0u);
+        CHECK(pros_cpu_local_current_xapic(
+                  &registry, 2u << 24, &candidate) == PROS_CPU_LOCAL_EFORMAT);
+        registry.cpus[0].arch_state = 0u;
+        CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_OK);
+    }
     /* An AP without prepared private GDT/TSS and IDT metadata must never
      * validate as online or become a usable current-CPU record. */
     {
