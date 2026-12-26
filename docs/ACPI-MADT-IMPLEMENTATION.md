@@ -1,6 +1,6 @@
 # ACPI MADT Discovery Foundation
 
-**Status:** bounded MADT table decoder implemented and host-test wired; firmware discovery and APIC activation are not implemented by this change.
+**Status:** the bounded MADT decoder, Multiboot2 RSDP capture, and bounded RSDT/XSDT-to-MADT discovery are implemented and tested. Native BIOS RSDP discovery, publishing parsed MADT entries as live CPU/APIC topology, and APIC activation remain out of scope.
 
 ## Scope delivered
 
@@ -39,10 +39,11 @@ TinyUSB upstream references:
 
 The next increment adds `kernel/acpi_root.c` and its public contract in
 `kernel/include/acpi_root.h`. Given a copied, checksum-validated RSDP, it
-selects the XSDT for ACPI revision 2+ when its address is nonzero, otherwise
-uses the RSDT. It validates the selected root table's signature, declared
-length, checksum, entry width, and bounded entry count before searching for
-the APIC (MADT) signature. The MADT header/table is also mapped and checksum
+prefers the XSDT for ACPI revision 2+ when its address is nonzero. If that
+XSDT cannot be read or fails root-table signature, length, checksum, entry
+width, or bounded-entry validation, it falls back to the RSDT when present.
+A structurally valid XSDT remains authoritative while its entries are
+searched for the APIC (MADT) signature. The MADT header/table is also mapped and checksum
 validated, and its physical address and declared length are returned.
 
 All physical access is delegated to a platform-supplied bounded reader
@@ -52,12 +53,14 @@ covers valid XSDT discovery, malformed RSDP, root checksum failure, and an
 unmapped firmware address. The root parser and test are built into the normal
 kernel/host validation path.
 
-The root-table decoder is now called during kernel startup after the paging
-layer establishes its existing 0..1-GiB identity window. Multiboot2 RSDP tags
-are extracted and copied into kernel-owned storage; native Boot Protocol v1
-RSDP fields are consumed only when the validated physical range lies inside
-that early window. The callback rejects any root/child table outside the
-window. This does not yet support ACPI tables above 1 GiB.
+The root-table decoder is called during kernel startup only after the final
+paging root and physical-memory admission are ready. Multiboot2 RSDP tags are
+extracted and copied into kernel-owned storage; native Boot Protocol v1 RSDP
+fields are consumed only when the validated RSDP range lies inside the early
+identity window. Root and child tables are then mapped through the bounded
+physical reader, subject to the CPU-reported physical-address limit, x86-64
+PTE address width, and the admitted firmware memory map; ACPI tables are not
+restricted to the first GiB.
 
 
 ## Multiboot2 RSDP tag request and decoder
@@ -78,9 +81,48 @@ checksum failures, missing end tag, and output preservation on failure.
 The parser is compiled and linked into the kernel and its test selects the
 kernel/ISO QEMU CI path.
 
-**Remaining integration boundary:** kernel entry does not yet call this
-extractor or pass the copied RSDP into `pros_acpi_find_madt()`. Native BIOS
-stage-2 still does not scan/copy an RSDP or reserve that copied range in its
-E820-derived handoff map. The firmware physical-reader callback is not yet
-wired to an approved mapped window. Therefore neither boot path is yet
-claiming operational ACPI discovery.
+## Kernel boot integration delivered by PR #831
+
+Kernel entry preserves the original Multiboot2 magic and information pointer
+across the GRUB-to-Boot-Protocol-v1 adapter. After the translated boot block
+has passed validation, the kernel calls
+`pros_acpi_rsdp_from_multiboot2()` on the original Multiboot2 information
+structure and copies the validated RSDP into kernel-owned storage. If the
+optional ACPI tag is absent or malformed, capture fails closed and startup
+continues without ACPI topology discovery.
+
+For a native Boot Protocol v1 handoff, kernel entry consumes the RSDP fields
+only when they are present, within the existing first-GiB early identity
+window, within the destination capacity, and accepted by the RSDP validator.
+The current native BIOS stage-2 path does **not** independently scan firmware
+memory for an RSDP, populate these fields, or reserve a copied RSDP range in
+its E820-derived handoff map. Therefore this native path is not yet a complete
+firmware RSDP handoff.
+
+The kernel copies the bounded Boot Protocol v1 metadata needed by ACPI
+discovery into kernel-owned BSS before the later full `paging_init()` call;
+the original handoff allocation is not dereferenced after paging removes its
+identity mapping. Physical-memory admission completes first. After
+`paging_init()` and `paging_selftest()` publish and validate the final page
+tables, kernel startup calls `pros_acpi_find_madt()` through a bounded
+physical reader. Each requested physical interval must be wholly covered by
+the normalized usable/ACPI-reclaim/ACPI-NVS admission map, fit the CPU
+physical-address limit, and be mapped read-only, NX, and write-back. Generic
+E820 type-2 reserved ranges and MMIO are denied; there is no adjacent-RAM,
+alignment, or size heuristic. Invalid/unreadable XSDT root tables fall back
+to a valid RSDT when present. Reader aliases are released after discovery and
+MADT parsing. A successful discovery logs the RSDT/XSDT and MADT physical
+address/length.
+
+Kernel startup passes the admitted MADT bytes to `pros_acpi_madt_parse()`
+and retains the bounded decoded CPU, I/O APIC, and interrupt-override records
+in kernel-owned state. This is parser integration only: decoded records are
+not yet published as live scheduler CPU topology, and there is no LAPIC or
+IOAPIC MMIO activation, interrupt routing/EOI, AP startup, or SMP scheduler
+enablement in this integration. Firmware-table mappings remain bounded by
+the CPU-derived physical-address limit, the x86-64 PTE address field, the
+ACPI reader's per-table length/entry/mapping budgets, and the validated
+firmware memory map. Host parser tests and a GRUB QEMU boot that deliberately
+rejects SeaBIOS's generic-reserved RSDT do not establish successful physical
+firmware MADT discovery on that machine, native BIOS RSDP discovery, or
+operational APIC/SMP support.

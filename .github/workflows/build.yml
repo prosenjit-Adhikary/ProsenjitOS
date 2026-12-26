@@ -357,6 +357,25 @@ jobs:
           require_log "ProsenjitOS: GRUB Multiboot2 translated to Boot Protocol v1; modules = 0x0000000000000001"
           require_log "ProsenjitOS: GRUB initramfs module metadata accepted"
           require_log "ProsenjitOS: GRUB initramfs CPIO newc archive validated; entries = 0x0000000000000001"
+
+          # The current SeaBIOS fixture places its RSDT in generic E820
+          # reserved memory. Without independently validated RAM provenance,
+          # the ACPI reader must reject that range and continue boot safely.
+          # Host tests separately exercise valid RSDP/root/MADT parsing.
+          require_log "ProsenjitOS: Multiboot2 ACPI RSDP copied and validated; bytes="
+          require_log "ProsenjitOS: ACPI table range is outside usable/ACPI RAM; phys="
+          require_log "ProsenjitOS: ACPI RSDT/XSDT MADT discovery failed rc="
+          acpi_capture_line="$(grep -nF "ProsenjitOS: Multiboot2 ACPI RSDP copied and validated; bytes=" build/qemu-serial.log | head -n1 | cut -d: -f1)"
+          acpi_denied_line="$(grep -nF "ProsenjitOS: ACPI table range is outside usable/ACPI RAM; phys=" build/qemu-serial.log | head -n1 | cut -d: -f1)"
+          if [[ -z "$acpi_capture_line" || -z "$acpi_denied_line" ]] || (( acpi_capture_line >= acpi_denied_line )); then
+            echo "::error::GRUB ACPI reader did not fail closed after copying the validated RSDP"
+            exit 1
+          fi
+          if grep -Fq "ProsenjitOS: ACPI MADT discovered; physical address=" build/qemu-serial.log; then
+            echo "::error::SeaBIOS reserved RSDT was unexpectedly admitted as ACPI RAM"
+            exit 1
+          fi
+          echo "GRUB Multiboot2 ACPI reserved-memory fail-closed integration passed."
           require_log "ProsenjitOS: TSS RSP0 setter validation passed"
           require_log "ProsenjitOS: TSS RSP0 follows cooperative scheduler switches passed"
           require_log "ProsenjitOS: TSS RSP0 follows interrupt-frame scheduler switches passed"
@@ -529,6 +548,11 @@ jobs:
           require_native_log "ProsenjitOS: ATA PIO real-disk block path self-test passed"
           require_native_log "ProsenjitOS: native filesystem LBA boundary diagnostic passed"
           require_native_log "ProsenjitOS: ATA PIO -> MBR -> ProsenjitFS persistent mount test passed"
+          # Native stage-2 currently supplies no RSDP in Boot Protocol v1;
+          # the kernel must safely skip optional ACPI discovery on this path.
+          # GRUB/Multiboot2 separately verifies that a reserved RSDT is denied
+          # without preventing the rest of the ISO boot from reaching milestones.
+          require_native_log "ProsenjitOS: ACPI topology discovery skipped: no boot RSDP"
           require_native_log "ProsenjitOS: x86-64 long mode active"
           require_native_log "ProsenjitOS: TSS RSP0 setter validation passed"
           require_native_log "ProsenjitOS: TSS RSP0 follows cooperative scheduler switches passed"

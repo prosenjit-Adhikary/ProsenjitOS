@@ -2295,3 +2295,18 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - ISO QEMU and Native BIOS QEMU reached the required boot milestones. ProsenjitFS format/mount/allocation/journal/recovery and ATA PIO -> MBR -> ProsenjitFS persistent mount passed.
 - Changed-path policy skipped unrelated DML, Security Control Center, timer IRQ and path-mapping suites; these are not claimed as passes.
 - The only observed compiler warning is the pre-existing NASM `implicit DEFAULT ABS is deprecated` warning in `boot/entry.asm:154`, outside this PR's changed files.
+
+## 2026-12-24 — PR #872 final E820/ACPI exact-head verification
+
+- Code head `db6ce5e0b81b676aadeb66a1b279df8afea08d8e`: Build/Boot run `51596961319` (attempt 2) **PASS**; Security Architecture run `51596961323` **PASS**.
+- Build/Boot passed the native E820 exact-size/attribute source gate, ACPI handoff snapshot/order gate, ACPI adversarial memory-map tests, kernel build, ISO QEMU, and Native BIOS QEMU.
+- QEMU logged `ACPI table range is outside usable/ACPI RAM` for the generic type-2 firmware fixture and rejected the RSDT/MADT read. This is the expected fail-closed behavior after removing the SeaBIOS reserved-tail heuristic; no generic reserved range was promoted to safe RAM.
+- Native QEMU reached the normal kernel runtime markers. ProsenjitFS format/mount/allocation/journal/recovery and ATA PIO → MBR → ProsenjitFS persistent-mount tests passed.
+- An earlier attempt of the same Build/Boot run was cancelled during the ISO QEMU timeout; the completed attempt 2 passed both ISO and Native BIOS QEMU. No test was removed or weakened.
+- The two inline review findings (exact E820 response length and unproven type-2 reserved-memory admission) were resolved only after these exact-head checks passed. No independent GitHub approval is implied.
+
+## 2026-12-25 — ACPI/E820 integration candidate on current main
+
+- Created a clean integration branch from current main `440b397868a524ab7045306f3b620a06cbe5e548` and replayed the latest #872 source/test/workflow snapshot, preserving the unrelated GPT #873 changes already on main.
+- Reapplied the #876 strict E820 follow-up: exact 20/24-byte response routing, deterministic 20-byte attribute initialization, and rejection of reserved extension bits 31:4. The native E820 source regression was updated to assert the new branch and mask.
+- This is a source integration checkpoint only. The integration branch has not yet completed Build/Boot, ISO QEMU, Native BIOS QEMU, or Security Architecture workflows. No new exact-head PASS is claimed.

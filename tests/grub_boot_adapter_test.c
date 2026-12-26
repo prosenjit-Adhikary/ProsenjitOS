@@ -56,9 +56,9 @@ static uint32_t make_info(uint32_t module_count, const char *first_command,
     for (uint32_t i = 0u; i < INFO_CAPACITY; ++i)
         info[i] = 0u;
 
-    /* Two sorted memory-map entries: low reserved memory and available RAM. */
+    /* Sorted low reserved, usable RAM, ACPI reclaim, and ACPI NVS ranges. */
     put32(info + cursor, MB2_TAG_MMAP);
-    put32(info + cursor + 4u, 64u);
+    put32(info + cursor + 4u, 112u);
     put32(info + cursor + 8u, 24u);
     put32(info + cursor + 12u, 0u);
     put64(info + cursor + 16u, 0u);
@@ -69,7 +69,15 @@ static uint32_t make_info(uint32_t module_count, const char *first_command,
     put64(info + cursor + 48u, 0xF00000u);
     put32(info + cursor + 56u, 1u);
     put32(info + cursor + 60u, 0u);
-    cursor = align8(cursor + 64u);
+    put64(info + cursor + 64u, 0x1000000u);
+    put64(info + cursor + 72u, 0x10000u);
+    put32(info + cursor + 80u, 3u);
+    put32(info + cursor + 84u, 0u);
+    put64(info + cursor + 88u, 0x1010000u);
+    put64(info + cursor + 96u, 0x10000u);
+    put32(info + cursor + 104u, 4u);
+    put32(info + cursor + 108u, 0u);
+    cursor = align8(cursor + 112u);
 
     if (module_count > 0u)
         cursor = append_module(cursor, first_start, first_end, first_command);
@@ -110,6 +118,20 @@ int main(void)
     CHECK(view.modules[0].start == 0x400000u);
     CHECK(view.modules[0].length == 0x1000u);
     CHECK(view.header->mmap_count >= 5u);
+    {
+        uint32_t acpi_reclaim = 0u, acpi_nvs = 0u;
+        for (uint32_t i = 0u; i < view.header->mmap_count; ++i) {
+            uint64_t start = view.mmap[i].base;
+            uint64_t end = start + view.mmap[i].length;
+            if (start <= 0x1000000u && end >= 0x1010000u &&
+                view.mmap[i].type == PROSENJIT_BOOT_MEMORY_ACPI_RECLAIM)
+                acpi_reclaim = 1u;
+            if (start <= 0x1010000u && end >= 0x1020000u &&
+                view.mmap[i].type == PROSENJIT_BOOT_MEMORY_ACPI_NVS)
+                acpi_nvs = 1u;
+        }
+        CHECK(acpi_reclaim && acpi_nvs);
+    }
     CHECK(view.header->self_phys == 0x180000u);
 
     /* The kernel/output block and module are all reserved in the new map. */

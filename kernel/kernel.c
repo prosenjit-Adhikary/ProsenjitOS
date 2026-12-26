@@ -19,6 +19,7 @@
 #include "initramfs.h"
 #include "acpi_boot.h"
 #include "acpi_root.h"
+#include "acpi_memory.h"
 #include "acpi_madt.h"
 #include "cpu_features.h"
 #include "intent.h"
@@ -98,7 +99,22 @@ static struct pros_vfs_mount xhci_storage_mounts[PROS_STORAGE_MAX_VOLUMES];
 static uint8_t boot_acpi_rsdp[PROS_ACPI_MB2_MAX_RSDP_SIZE] __attribute__((aligned(16)));
 static size_t boot_acpi_rsdp_size;
 static struct pros_acpi_root_result boot_acpi_topology;
+static struct pros_acpi_memory_map boot_acpi_memory_map;
 static struct pros_acpi_madt_info boot_acpi_madt;
+
+/*
+ * Native Boot Protocol v1 lives in a reserved low-memory allocation (0x6000
+ * in the current stage-2 handoff). paging_init() intentionally removes that
+ * identity mapping. Keep only the bounded metadata needed by later ACPI
+ * discovery in kernel-owned BSS before the final page tables are installed.
+ */
+static struct pros_boot_v1_header boot_acpi_snapshot_header;
+static struct pros_boot_v1_mmap_entry
+    boot_acpi_snapshot_mmap[PROSENJIT_BOOT_V1_MAX_MMAP_ENTRIES];
+static struct pros_boot_v1_module_entry
+    boot_acpi_snapshot_modules[PROSENJIT_BOOT_V1_MAX_MODULES];
+static struct pros_boot_v1_view boot_acpi_snapshot_view;
+static uint8_t boot_acpi_snapshot_valid;
 static struct pros_cpu_features boot_cpu_features;
 
 #define BOOT_ELF_IMAGE_CAP 65536u
@@ -181,16 +197,128 @@ static void serial_hex64(uint64_t value) {
     for (int shift = 60; shift >= 0; shift -= 4) serial_putc(hex[(value >> shift) & 0xFu]);
 }
 
-static int acpi_identity_reader(void *context, uint64_t physical,
-                                size_t length, const uint8_t **mapped)
+#define BOOT_ACPI_READER_MAX_MAPPINGS PROS_ACPI_ROOT_MAX_READER_MAPPINGS
+
+struct boot_acpi_reader_mapping {
+    uint64_t physical;
+    uint64_t length;
+    uint64_t virtual_address;
+};
+
+struct boot_acpi_reader_context {
+    uint32_t mapping_count;
+    uint32_t request_count;
+    uint64_t last_physical;
+    uint64_t last_length;
+    struct boot_acpi_reader_mapping mappings[BOOT_ACPI_READER_MAX_MAPPINGS];
+};
+
+static int acpi_snapshot_boot_view(
+    const struct pros_boot_v1_view *source)
 {
-    (void)context;
-    if (!mapped || length == 0u ||
-        physical >= BOOT_ACPI_EARLY_PHYS_LIMIT ||
-        length > BOOT_ACPI_EARLY_PHYS_LIMIT - physical)
+    boot_acpi_snapshot_valid = 0u;
+    if (!source || !source->header || !source->mmap ||
+        source->header->mmap_count == 0u ||
+        source->header->mmap_count > PROSENJIT_BOOT_V1_MAX_MMAP_ENTRIES ||
+        source->header->modules_count > PROSENJIT_BOOT_V1_MAX_MODULES ||
+        (source->header->modules_count != 0u && !source->modules))
         return -1;
-    *mapped = (const uint8_t *)(uintptr_t)physical;
+
+    boot_acpi_snapshot_header = *source->header;
+    for (uint32_t i = 0u; i < source->header->mmap_count; ++i)
+        boot_acpi_snapshot_mmap[i] = source->mmap[i];
+    for (uint32_t i = 0u; i < source->header->modules_count; ++i)
+        boot_acpi_snapshot_modules[i] = source->modules[i];
+
+    boot_acpi_snapshot_view.header = &boot_acpi_snapshot_header;
+    boot_acpi_snapshot_view.mmap = boot_acpi_snapshot_mmap;
+    boot_acpi_snapshot_view.modules =
+        source->header->modules_count != 0u
+            ? boot_acpi_snapshot_modules : 0;
+    /* ACPI admission never consumes the opaque boot-device payload. */
+    boot_acpi_snapshot_view.boot_device = 0;
+    boot_acpi_snapshot_valid = 1u;
     return 0;
+}
+
+static int acpi_phys_reader(void *context, uint64_t physical,
+                            size_t length, const uint8_t **mapped)
+{
+    struct boot_acpi_reader_context *reader =
+        (struct boot_acpi_reader_context *)context;
+    if (!reader || !mapped || length == 0u)
+        return -1;
+    ++reader->request_count;
+    reader->last_physical = physical;
+    reader->last_length = (uint64_t)length;
+
+    /* Only firmware-described usable, ACPI reclaim, or ACPI NVS pages
+       are eligible. Generic E820 reserved ranges fail closed. */
+    if (!pros_acpi_memory_range_allowed(&boot_acpi_memory_map,
+                                        physical, (uint64_t)length)) {
+        serial_write("ProsenjitOS: ACPI table range is outside usable/ACPI RAM; phys=");
+        serial_hex64(physical);
+        serial_write("; length=");
+        serial_hex64((uint64_t)length);
+        serial_write("\n");
+        return -1;
+    }
+
+    for (uint32_t i = 0u; i < reader->mapping_count; ++i) {
+        const struct boot_acpi_reader_mapping *entry = &reader->mappings[i];
+        if (physical >= entry->physical) {
+            uint64_t offset = physical - entry->physical;
+            if (offset <= entry->length &&
+                (uint64_t)length <= entry->length - offset) {
+                *mapped = (const uint8_t *)(uintptr_t)
+                    (entry->virtual_address + offset);
+                return 0;
+            }
+        }
+    }
+
+    if (reader->mapping_count >= BOOT_ACPI_READER_MAX_MAPPINGS) {
+        serial_write("ProsenjitOS: ACPI reader mapping budget exhausted; phys=");
+        serial_hex64(physical);
+        serial_write("; length=");
+        serial_hex64((uint64_t)length);
+        serial_write("\n");
+        return -1;
+    }
+
+    uint64_t virtual_address = 0u;
+    if (paging_map_ram_region(physical, (uint64_t)length,
+                              &virtual_address) != 0) {
+        serial_write("ProsenjitOS: ACPI firmware RAM mapping failed; phys=");
+        serial_hex64(physical);
+        serial_write("; length=");
+        serial_hex64((uint64_t)length);
+        serial_write("\n");
+        return -1;
+    }
+
+    struct boot_acpi_reader_mapping *entry =
+        &reader->mappings[reader->mapping_count++];
+    entry->physical = physical;
+    entry->length = (uint64_t)length;
+    entry->virtual_address = virtual_address;
+    *mapped = (const uint8_t *)(uintptr_t)virtual_address;
+    return 0;
+}
+
+static void acpi_release_reader_mappings(
+    struct boot_acpi_reader_context *reader)
+{
+    if (!reader)
+        return;
+    while (reader->mapping_count != 0u) {
+        struct boot_acpi_reader_mapping *entry =
+            &reader->mappings[--reader->mapping_count];
+        paging_unmap_ram_region(entry->virtual_address, entry->length);
+        entry->physical = 0u;
+        entry->length = 0u;
+        entry->virtual_address = 0u;
+    }
 }
 
 static void acpi_capture_boot_rsdp(uint32_t boot_magic, uint32_t boot_info,
@@ -244,19 +372,60 @@ static void acpi_capture_boot_rsdp(uint32_t boot_magic, uint32_t boot_info,
     }
 }
 
-static void acpi_discover_boot_topology(void)
+static uint64_t boot_acpi_rsdp_root_phys(void)
 {
+    uint64_t root = 0u;
+    if (boot_acpi_rsdp_size >= 36u && boot_acpi_rsdp[15] >= 2u) {
+        for (uint32_t i = 0u; i < 8u; ++i)
+            root |= (uint64_t)boot_acpi_rsdp[24u + i] << (i * 8u);
+    }
+    if (root == 0u && boot_acpi_rsdp_size >= 20u) {
+        for (uint32_t i = 0u; i < 4u; ++i)
+            root |= (uint64_t)boot_acpi_rsdp[16u + i] << (i * 8u);
+    }
+    return root;
+}
+
+static void acpi_discover_boot_topology(
+    const struct pros_boot_v1_view *boot_view)
+{
+    static struct boot_acpi_reader_context reader;
     int rc;
+
+    acpi_release_reader_mappings(&reader);
+    reader.request_count = 0u;
+    reader.last_physical = 0u;
+    reader.last_length = 0u;
+    rc = pros_acpi_memory_map_from_boot_v1(boot_view,
+                                            &boot_acpi_memory_map);
+    if (rc != PROS_ACPI_MEMORY_OK) {
+        serial_write("ProsenjitOS: ACPI memory-map admission failed rc=");
+        serial_hex64((uint64_t)(int64_t)rc);
+        serial_write("\n");
+        return;
+    }
     if (boot_acpi_rsdp_size == 0u) {
         serial_write("ProsenjitOS: ACPI topology discovery skipped: no boot RSDP\n");
         return;
     }
     rc = pros_acpi_find_madt(boot_acpi_rsdp, boot_acpi_rsdp_size,
-                             acpi_identity_reader, 0,
+                             acpi_phys_reader, &reader,
                              &boot_acpi_topology);
     if (rc != PROS_ACPI_ROOT_OK) {
+        uint64_t root_phys = boot_acpi_rsdp_root_phys();
+        acpi_release_reader_mappings(&reader);
         serial_write("ProsenjitOS: ACPI RSDT/XSDT MADT discovery failed rc=");
         serial_hex64((uint64_t)(int64_t)rc);
+        serial_write("; root phys=");
+        serial_hex64(root_phys);
+        serial_write("; RSDP revision=");
+        serial_hex64(boot_acpi_rsdp_size > 15u ? boot_acpi_rsdp[15] : 0u);
+        serial_write("; reader requests=");
+        serial_hex64(reader.request_count);
+        serial_write("; last phys=");
+        serial_hex64(reader.last_physical);
+        serial_write("; last length=");
+        serial_hex64(reader.last_length);
         serial_write("\n");
         return;
     }
@@ -268,18 +437,17 @@ static void acpi_discover_boot_topology(void)
     serial_write(boot_acpi_topology.used_xsdt ? "XSDT" : "RSDT");
     serial_write("\n");
 
-    /* Root-table discovery only identifies a physical MADT. Decode it through
-     * the same bounded early identity reader before any APIC/MMIO operation.
-     * This deliberately does not enable LAPIC/IOAPIC or unmask interrupts. */
+    /* Decode MADT through the same bounded firmware mapping before any
+     * APIC/MMIO operation. This does not enable LAPIC/IOAPIC delivery. */
     {
         const uint8_t *madt_bytes = 0;
-        rc = acpi_identity_reader(0, boot_acpi_topology.madt_phys,
-                                 boot_acpi_topology.madt_length,
-                                 &madt_bytes);
+        rc = acpi_phys_reader(&reader, boot_acpi_topology.madt_phys,
+                              boot_acpi_topology.madt_length, &madt_bytes);
         if (rc == 0)
             rc = pros_acpi_madt_parse(madt_bytes,
                                       boot_acpi_topology.madt_length,
                                       &boot_acpi_madt);
+        acpi_release_reader_mappings(&reader);
         if (rc != PROS_ACPI_MADT_OK) {
             serial_write("ProsenjitOS: ACPI MADT parse failed rc=");
             serial_hex64((uint64_t)(int64_t)rc);
@@ -869,7 +1037,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
-    acpi_discover_boot_topology();
+    if (acpi_snapshot_boot_view(&boot_v1_view) != 0) {
+        serial_write("ProsenjitOS: ACPI Boot v1 metadata snapshot unavailable; discovery will be skipped\n");
+    } else {
+        serial_write("ProsenjitOS: ACPI Boot v1 mmap/module metadata copied to kernel-owned storage\n");
+    }
+
     serial_write("ProsenjitOS: physical memory manager online\n");
     serial_write("ProsenjitOS: free pages = ");
     serial_hex64(physical_memory_free_pages());
@@ -915,6 +1088,20 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: paging deep invariant self-test passed\n");
+
+    /*
+     * ACPI root/MADT tables may live in firmware-reserved memory. Their
+     * validated RO/NX mappings use the final kernel page-table root, so
+     * discovery must not run before paging_init() has published that root.
+     * Physical-memory admission is already complete. Firmware-reserved
+     * type-2 ranges are never admitted as ACPI table memory without explicit
+     * producer provenance; only validated usable/reclaim/NVS pages are read.
+     */
+    if (boot_acpi_snapshot_valid) {
+        acpi_discover_boot_topology(&boot_acpi_snapshot_view);
+    } else {
+        serial_write("ProsenjitOS: ACPI topology discovery skipped: no stable Boot v1 metadata snapshot\n");
+    }
 
     if (heap_init() != 0) {
         serial_write("ProsenjitOS: ERROR kernel heap initialization failed\n");

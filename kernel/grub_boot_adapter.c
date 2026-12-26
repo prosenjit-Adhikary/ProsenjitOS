@@ -8,6 +8,8 @@
 #define MB2_TAG_MODULE         3u
 #define MB2_TAG_MMAP           6u
 #define MB2_MEMORY_AVAILABLE   1u
+#define MB2_MEMORY_ACPI_RECLAIM 3u
+#define MB2_MEMORY_ACPI_NVS     4u
 
 struct reserved_range {
     uint64_t start;
@@ -330,13 +332,22 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
             return -9;
         previous_end = end;
 
-        if (type != MB2_MEMORY_AVAILABLE) {
+        uint32_t output_type;
+        if (type == MB2_MEMORY_AVAILABLE) {
+            output_type = PROSENJIT_BOOT_MEMORY_USABLE;
+        } else if (type == MB2_MEMORY_ACPI_RECLAIM) {
+            output_type = PROSENJIT_BOOT_MEMORY_ACPI_RECLAIM;
+        } else if (type == MB2_MEMORY_ACPI_NVS) {
+            output_type = PROSENJIT_BOOT_MEMORY_ACPI_NVS;
+        } else {
             if (append_map_entry(output_map, &output_count,
                                  base, length, 2u) != 0)
                 return -10;
             continue;
         }
 
+        /* Preserve ACPI reclaim/NVS classifications, but split any loader,
+         * kernel, module, or other explicitly reserved overlap back to type 2. */
         uint64_t position = base;
         for (uint32_t r = 0u; r < reserved_count && position < end; ++r) {
             uint64_t reserve_start = reserved[r].start;
@@ -344,12 +355,12 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
             if (reserve_end <= position || reserve_start >= end)
                 continue;
             if (reserve_start > position) {
-                uint64_t usable_end = reserve_start < end ? reserve_start : end;
+                uint64_t permitted_end = reserve_start < end ? reserve_start : end;
                 if (append_map_entry(output_map, &output_count,
-                                     position, usable_end - position,
-                                     PROSENJIT_BOOT_MEMORY_USABLE) != 0)
+                                     position, permitted_end - position,
+                                     output_type) != 0)
                     return -10;
-                position = usable_end;
+                position = permitted_end;
             }
             if (reserve_end > position && reserve_start < end) {
                 uint64_t reserved_start = reserve_start > position
@@ -366,8 +377,7 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
         }
         if (position < end &&
             append_map_entry(output_map, &output_count, position,
-                             end - position,
-                             PROSENJIT_BOOT_MEMORY_USABLE) != 0)
+                             end - position, output_type) != 0)
             return -10;
     }
 
