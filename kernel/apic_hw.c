@@ -86,11 +86,17 @@ int pros_apic_read_base_msr(uint8_t has_msr, uint8_t has_apic,
 
 static volatile uint32_t lapic_icr_transaction_lock;
 
-static void lapic_icr_lock_acquire(void)
+static int lapic_icr_lock_acquire(void)
 {
-    while (__atomic_exchange_n(&lapic_icr_transaction_lock, 1u,
-                               __ATOMIC_ACQUIRE) != 0u)
+    for (uint32_t i = 0u; i < PROS_APIC_ICR_POLL_LIMIT; ++i) {
+        uint32_t expected = 0u;
+        if (__atomic_compare_exchange_n(&lapic_icr_transaction_lock,
+                                        &expected, 1u, 0,
+                                        __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+            return PROS_APIC_OK;
         __asm__ volatile ("pause" ::: "memory");
+    }
+    return PROS_APIC_EBUSY;
 }
 
 static void lapic_icr_lock_release(void)
@@ -207,7 +213,9 @@ int pros_apic_send_ipi(const struct pros_apic_lapic_probe *probe,
 
     /* ICR high/low is one shared hardware transaction. No NMI handler may
      * call this API; all normal callers enter with local maskable IRQs off. */
-    lapic_icr_lock_acquire();
+    rc = lapic_icr_lock_acquire();
+    if (rc != PROS_APIC_OK)
+        return rc;
     rc = pros_apic_send_ipi_with_ops(
         &io, destination_apic_id, delivery_mode, vector, level_assert,
         trigger_level, PROS_APIC_ICR_POLL_LIMIT);
