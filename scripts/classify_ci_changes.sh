@@ -218,7 +218,7 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   esac
 
   case "$path" in
-    kernel/process.c|kernel/include/process.h|kernel/thread.c|tests/process_reap_admission_test.c)
+    kernel/process.c|kernel/include/process.h|kernel/thread.c|kernel/include/thread.h|tests/process_reap_admission_test.c)
       kernel_build=true
       iso_build=true
       iso_boot=true
