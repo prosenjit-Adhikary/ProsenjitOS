@@ -600,6 +600,16 @@ struct pros_cpu_local *kernel_cpu_current_local_candidate(void)
 
 extern int cpu_set_kernel_stack(uint64_t stack_top);
 
+void kernel_cpu_set_current_process(struct pros_process *process)
+{
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    if (!cpu) {
+        for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
+    }
+    __atomic_store_n(&cpu->current_process,
+                     (uint64_t)(uintptr_t)process, __ATOMIC_RELEASE);
+}
+
 int kernel_cpu_set_kernel_stack(uint64_t stack_top)
 {
     struct pros_cpu_local *cpu;
@@ -2988,8 +2998,6 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR BSP CPU-local record unavailable before CPL3 entry\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    __atomic_store_n(&initial_cpu->current_process,
-                     (uint64_t)(uintptr_t)&init_process, __ATOMIC_RELEASE);
     struct pros_thread *initial_user_thread = thread_current();
     if (!initial_user_thread ||
         initial_user_thread->owner_kind != PROS_THREAD_OWNER_PROCESS ||
