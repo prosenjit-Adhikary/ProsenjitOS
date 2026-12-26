@@ -38,6 +38,8 @@ struct pros_apic_vector_registry {
 #define PROS_APIC_VECTOR_FIRST_EXTERNAL 0x40u
 #define PROS_APIC_VECTOR_LAPIC_TIMER 0x40u
 #define PROS_APIC_VECTOR_KEYBOARD 0x41u
+#define PROS_APIC_VECTOR_TLB_SHOOTDOWN 0x42u
+#define PROS_APIC_VECTOR_RESCHEDULE 0x43u
 #define PROS_APIC_VECTOR_LAST_EXTERNAL  0xDFu
 #define PROS_APIC_VECTOR_SYSCALL        0x80u
 #define PROS_APIC_VECTOR_ERROR          0xFEu
@@ -45,6 +47,16 @@ struct pros_apic_vector_registry {
 #define PROS_APIC_VECTOR_OWNER_RESERVED 0xFFu
 #define PROS_APIC_IOAPIC_MAX_REDIRECTIONS 120u
 #define PROS_APIC_IOAPIC_REDIR_MASK (1ULL << 16)
+
+/* xAPIC ICR is a paired high/low transaction. The low-word delivery-status
+ * bit is read-only; all sends are physical-destination, unicast operations. */
+#define PROS_APIC_ICR_LOW_OFFSET 0x300u
+#define PROS_APIC_ICR_HIGH_OFFSET 0x310u
+#define PROS_APIC_ICR_DELIVERY_STATUS (1u << 12)
+#define PROS_APIC_ICR_POLL_LIMIT 100000u
+#define PROS_APIC_IPI_FIXED 0u
+#define PROS_APIC_IPI_INIT 5u
+#define PROS_APIC_IPI_STARTUP 6u
 
 struct pros_apic_ioapic_probe {
     uint64_t virtual_address;
@@ -56,6 +68,28 @@ struct pros_apic_lapic_info {
     uint8_t apic_id;
     uint8_t version;
     uint8_t max_lvt_entry;
+};
+
+/* Persistent read-only xAPIC MMIO admission. Keeping the mapping does not
+ * enable SVR delivery, write an LVT/EOI/ICR register, or start an AP. */
+struct pros_apic_lapic_probe {
+    uint64_t physical_address;
+    uint64_t virtual_address;
+    struct pros_apic_lapic_info info;
+};
+
+/* Host-testable ICR transaction backend. Hardware callers use the BSP probe
+ * wrapper; tests inject fake register reads/writes and a bounded pause hook. */
+typedef uint32_t (*pros_apic_ipi_read32_fn)(void *context, uint32_t offset);
+typedef void (*pros_apic_ipi_write32_fn)(void *context, uint32_t offset,
+                                         uint32_t value);
+typedef void (*pros_apic_ipi_pause_fn)(void *context);
+
+struct pros_apic_ipi_io {
+    void *context;
+    pros_apic_ipi_read32_fn read32;
+    pros_apic_ipi_write32_fn write32;
+    pros_apic_ipi_pause_fn pause;
 };
 
 struct pros_apic_isa_route {
@@ -102,6 +136,32 @@ int pros_apic_validate_ioapic_gsi_ranges(
 int pros_apic_decode_lapic_registers(uint32_t id_register,
                                      uint32_t version_register,
                                      struct pros_apic_lapic_info *out);
+
+/* Pure BSP LAPIC admission policy and bounded xAPIC ICR transport. Probe
+ * performs only RDMSR + ID/version reads under IF=0. */
+int pros_apic_validate_lapic_admission(
+    const struct pros_apic_base_info *base,
+    uint64_t madt_lapic_address,
+    uint8_t expected_bsp_apic_id,
+    const struct pros_apic_lapic_info *lapic);
+int pros_apic_probe_lapic(uint8_t has_msr, uint8_t has_apic,
+                          uint8_t physical_address_bits,
+                          uint8_t expected_bsp_apic_id,
+                          uint64_t madt_lapic_address,
+                          struct pros_apic_lapic_probe *out);
+void pros_apic_unmap_lapic(struct pros_apic_lapic_probe *probe);
+
+int pros_apic_encode_icr_low(uint8_t delivery_mode, uint8_t vector,
+                             uint8_t level_assert, uint8_t trigger_level,
+                             uint32_t *low_out);
+int pros_apic_send_ipi_with_ops(
+    const struct pros_apic_ipi_io *io, uint8_t destination_apic_id,
+    uint8_t delivery_mode, uint8_t vector, uint8_t level_assert,
+    uint8_t trigger_level, uint32_t poll_limit);
+int pros_apic_send_ipi(const struct pros_apic_lapic_probe *probe,
+                       uint8_t destination_apic_id, uint8_t delivery_mode,
+                       uint8_t vector, uint8_t level_assert,
+                       uint8_t trigger_level);
 
 /* Build a fixed-delivery, physical-destination redirection entry that
  * is always masked. Runtime unmasking is a separate, gated operation. */
