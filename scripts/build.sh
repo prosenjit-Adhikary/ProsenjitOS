@@ -184,10 +184,10 @@ gcc -std=c11 -Wall -Wextra -Werror -DPROSENJIT_HOST_TEST \
     "$ROOT/tests/boot_v1_pmm_test.c" \
     -Wl,--gc-sections -Wl,--defsym=__kernel_start=0x100000 \
     -Wl,--defsym=__kernel_end=0x110000 \
-    -o ASAN_OPTIONS="${ASAN_OPTIONS:-abort_on_error=1}" \
+    -o "$BUILD/boot_v1_pmm_test"
+ASAN_OPTIONS="${ASAN_OPTIONS:-abort_on_error=1}" \
 UBSAN_OPTIONS="${UBSAN_OPTIONS:-print_stacktrace=1:halt_on_error=1}" \
     "$BUILD/boot_v1_pmm_test"
-"$BUILD/boot_v1_pmm_test"
 
 # Native input decoder and bounded IRQ-to-consumer queue regression.
 gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \
