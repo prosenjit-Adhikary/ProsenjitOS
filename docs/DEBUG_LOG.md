@@ -2384,3 +2384,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Wired host tests for adversarial low-memory page selection and mailbox transitions into `scripts/build.sh`; the raw trampoline is assembled, embedded read-only, and the transition stub is assembled for the future AP C-entry.
 - Added dependency-aware CI selection for both ISO and Native BIOS build/boot plus filesystem and timer/IRQ checks.
 - No INIT/SIPI command is issued by normal boot. No AP C-entry, AP online state, AP fixed IPI/timer, scheduler participation, remote TLB shootdown, or deferred reclamation is enabled in this prerequisite.
+
+## 2026-12-26 — AP READY lifecycle gate restacked on reconciled CPU identity
+
+- Rebased the CPU lifecycle READY prerequisite onto the reconciled current-main CPU identity branch; the prior lifecycle branch had diverged from its base after seven identity commits and is retained unchanged for audit history.
+- Added the explicit `DISCOVERED -> STARTING -> READY -> ONLINE` lifecycle. `pros_cpu_runtime_mark_ready()` is AP-owned and validates observed xAPIC identity; `pros_cpu_runtime_mark_online()` accepts READY only. READY is not an online CPU and does not contribute to online_count.
+- Failure is allowed only from STARTING or READY using CAS; once ONLINE wins, normal STOPPING/OFFLINE handling is required. BSP lifecycle transitions remain prohibited.
+- Host tests preserve terminal FAILED state in an independent fixture and cover READY gating, APIC identity mismatch, online-count isolation and concurrent start-claim arbitration.
+- CI path mapping now requires the desktop script/DML and Security Control Center service gates for CPU topology/lifecycle changes, in addition to kernel build, ISO/Native BIOS boot, FS diagnostics and timer/IRQ checks. The mapping test asserts both extra gates; changing the selector/test selects the full matrix.
+- This is a lifecycle policy boundary only. It sends no INIT/SIPI, does not execute AP C-entry, does not install AP-private live descriptors/GS, does not publish AP online at boot, and does not enable AP scheduling, IPI delivery, remote TLB shootdown or reclamation.
