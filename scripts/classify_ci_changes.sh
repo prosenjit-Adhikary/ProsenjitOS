@@ -65,6 +65,11 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       iso_build=true
       iso_boot=true
       ;;
+    tests/ticket_lock_test.c)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      ;;
   esac
 
   # Changing the selector or any workflow can invalidate the test-selection
