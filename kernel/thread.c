@@ -277,6 +277,7 @@ static int thread_initialize(struct pros_thread *thread,
     thread->tid = tid;
     thread->process = process;
     thread->owner_kind = owner_kind;
+    pros_user_segment_state_init(&thread->user_segments);
     thread->state = PROS_THREAD_NEW;
     thread->priority = 0;
     thread->entry = entry;
