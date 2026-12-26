@@ -134,6 +134,7 @@ int main(void)
     struct pros_process child_external;
     struct pros_process child_gate;
     struct pros_process child_race;
+    struct pros_process duplicate_storage;
     struct pros_process *retained;
     pthread_t claim_thread;
     pthread_t lookup_thread;
@@ -159,9 +160,44 @@ int main(void)
         return 1;
     }
 
-    /* An independent lookup reference must prevent an exclusive reap claim. */
-    if (setup_child(&child_external, 2001u) != 0 ||
-        process_exit(&child_external, 42) != 0)
+    /*
+     * Duplicate creation must be rejected before process_init() touches
+     * caller storage. A live registry node must retain its parent, PID,
+     * address space and ownership reference after the rejected attempt.
+     */
+    if (setup_child(&child_external, 2001u) != 0)
+        return 1;
+    uintptr_t child_root = (uintptr_t)child_external.address_space.root;
+    if (process_create(&parent_process, &child_external, 2001u,
+                       PROS_SECURITY_LIMITED) == 0 ||
+        child_external.pid != 2001u ||
+        child_external.parent != &parent_process ||
+        child_external.parent_pid != parent_process.pid ||
+        (uintptr_t)child_external.address_space.root != child_root ||
+        __atomic_load_n(&child_external.object.type, __ATOMIC_ACQUIRE) !=
+            PROS_OBJECT_PROCESS ||
+        __atomic_load_n(&child_external.object.refcount, __ATOMIC_ACQUIRE) != 1u ||
+        process_lookup(2001u) != &child_external) {
+        fprintf(stderr, "duplicate live-storage create damaged registry node\\n");
+        return 1;
+    }
+
+    memset(&duplicate_storage, 0, sizeof(duplicate_storage));
+    duplicate_storage.pid = 0xBAD0u;
+    duplicate_storage.object.type = PROS_OBJECT_NONE;
+    duplicate_storage.object.refcount = 0x55u;
+    duplicate_storage.address_space.root = (uint64_t *)(uintptr_t)0x3000u;
+    if (process_create(&parent_process, &duplicate_storage, 2001u,
+                       PROS_SECURITY_LIMITED) == 0 ||
+        duplicate_storage.pid != 0xBAD0u ||
+        duplicate_storage.object.type != PROS_OBJECT_NONE ||
+        duplicate_storage.object.refcount != 0x55u ||
+        duplicate_storage.address_space.root != (uint64_t *)(uintptr_t)0x3000u) {
+        fprintf(stderr, "duplicate PID create modified caller storage\\n");
+        return 1;
+    }
+
+    if (process_exit(&child_external, 42) != 0)
         return 1;
     retained = process_lookup_retain(2001u);
     if (!retained || process_wait(&parent_process, 2001u, &observed) != -3 ||
