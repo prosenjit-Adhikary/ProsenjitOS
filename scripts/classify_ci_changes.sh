@@ -150,6 +150,20 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # IPI receive dispatch, per-CPU payload state and its IDT entry are one
+  # kernel integration path. Validate both loader paths for these changes.
+  case "$path" in
+    kernel/smp_ipi.c|kernel/include/smp_ipi.h|kernel/cpu_local.c|kernel/include/cpu_local.h|kernel/include/kernel_cpu.h|kernel/idt.asm|tests/smp_ipi_test.c|scripts/test_smp_ipi_assembly.sh)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      fs_diag=true
+      timer_tests=true
+      ;;
+  esac
+
   # Changing the selector or any workflow can invalidate the test-selection
   # policy itself. Fail safe: run every implemented gate and test the selector.
   case "$path" in
