@@ -41,7 +41,8 @@ static int ap_cpu_validate_resource_ranges(
     const struct pros_ap_cpu_arch_resources *resources,
     const struct pros_cpu_runtime *runtime,
     const struct pros_cpu_local_registry *registry,
-    const struct pros_cpu_arch_state *arch,
+    const struct pros_cpu_arch_state *arch_storage,
+    size_t arch_storage_bytes,
     const struct pros_cpu_local *cpu)
 {
     const size_t stack_sizes[4] = {
@@ -69,7 +70,7 @@ static int ap_cpu_validate_resource_ranges(
     if (!ap_cpu_disjoint_from(resources->idt_image, PROS_AP_CPU_IDT_BYTES,
                               cpu, sizeof(*cpu)) ||
         !ap_cpu_disjoint_from(resources->idt_image, PROS_AP_CPU_IDT_BYTES,
-                              arch, sizeof(*arch)) ||
+                              arch_storage, arch_storage_bytes) ||
         !ap_cpu_disjoint_from(resources->idt_image, PROS_AP_CPU_IDT_BYTES,
                               runtime, sizeof(*runtime)) ||
         !ap_cpu_disjoint_from(resources->idt_image, PROS_AP_CPU_IDT_BYTES,
@@ -77,7 +78,11 @@ static int ap_cpu_validate_resource_ranges(
         !ap_cpu_disjoint_from(resources->idt_source, PROS_AP_CPU_IDT_BYTES,
                               cpu, sizeof(*cpu)) ||
         !ap_cpu_disjoint_from(resources->idt_source, PROS_AP_CPU_IDT_BYTES,
-                              arch, sizeof(*arch)))
+                              arch_storage, arch_storage_bytes) ||
+        !ap_cpu_disjoint_from(resources->idt_source, PROS_AP_CPU_IDT_BYTES,
+                              runtime, sizeof(*runtime)) ||
+        !ap_cpu_disjoint_from(resources->idt_source, PROS_AP_CPU_IDT_BYTES,
+                              registry, sizeof(*registry)))
         return PROS_AP_CPU_PREPARE_EOVERLAP;
 
     for (uint32_t i = 0u; i < 4u; ++i) {
@@ -92,7 +97,7 @@ static int ap_cpu_validate_resource_ranges(
             !ap_cpu_disjoint_from(stacks[i], stack_sizes[i],
                                   cpu, sizeof(*cpu)) ||
             !ap_cpu_disjoint_from(stacks[i], stack_sizes[i],
-                                  arch, sizeof(*arch)) ||
+                                  arch_storage, arch_storage_bytes) ||
             !ap_cpu_disjoint_from(stacks[i], stack_sizes[i],
                                   runtime, sizeof(*runtime)) ||
             !ap_cpu_disjoint_from(stacks[i], stack_sizes[i],
@@ -119,6 +124,8 @@ int pros_ap_cpu_prepare_arch(
     struct pros_cpu_arch_state *arch;
     struct pros_cpu_local old_cpu;
     struct pros_cpu_arch_state old_arch;
+    size_t arch_storage_bytes;
+    uintptr_t arch_storage_base;
     uint64_t bootstrap_top, ist1_top, ist2_top, ist3_top;
     int rc;
 
@@ -159,13 +166,24 @@ int pros_ap_cpu_prepare_arch(
         cpu->idt_limit != 0u)
         return PROS_AP_CPU_PREPARE_ESTATE;
 
-    arch = pros_cpu_arch_state_for_cpu(
-        cpu, arch_storage, local_registry->count);
-    if (!arch)
+    arch_storage_base = (uintptr_t)arch_storage;
+    arch_storage_bytes = (size_t)local_registry->count *
+                         sizeof(struct pros_cpu_arch_state);
+    if ((arch_storage_base & 63u) != 0u ||
+        arch_storage_base > UINTPTR_MAX - arch_storage_bytes ||
+        !ap_cpu_disjoint_from(arch_storage, arch_storage_bytes,
+                              runtime, sizeof(*runtime)) ||
+        !ap_cpu_disjoint_from(arch_storage, arch_storage_bytes,
+                              local_registry, sizeof(*local_registry)))
         return PROS_AP_CPU_PREPARE_EARCH;
 
+    /* Index only after validating the trusted, bounded storage array. The
+     * resolver helper is intentionally for already-prepared CPU records. */
+    arch = &arch_storage[logical_id];
+
     rc = ap_cpu_validate_resource_ranges(resources, runtime,
-                                         local_registry, arch, cpu);
+                                         local_registry, arch_storage,
+                                         arch_storage_bytes, cpu);
     if (rc != PROS_AP_CPU_PREPARE_OK)
         return rc;
 
