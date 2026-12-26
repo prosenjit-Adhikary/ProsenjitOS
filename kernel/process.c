@@ -144,11 +144,12 @@ static int process_unregister_internal(struct pros_process *process,
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
     if (!process_is_registered_locked(process) ||
         __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) != PROS_PROCESS_DEAD ||
-        process->address_space.root != 0u ||
+        process->address_space.root != 0 ||
         __atomic_load_n(&process->object.refcount, __ATOMIC_ACQUIRE) != expected_refs ||
         (reap_owner
              ? __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 1u
              : __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u) ||
+        process_has_children(process) ||
         thread_process_has_live(process) || thread_process_is_current(process)) {
         pros_ticket_lock_release(&process_registry_lock, flags);
         return -1;
@@ -172,9 +173,10 @@ static int process_unregister_internal(struct pros_process *process,
         link = &(*link)->next;
     if (!*link ||
         __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) != PROS_PROCESS_DEAD ||
-        process->address_space.root != 0u ||
+        process->address_space.root != 0 ||
         __atomic_load_n(&process->object.refcount, __ATOMIC_ACQUIRE) != expected_refs ||
         __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 1u ||
+        process_has_children(process) ||
         thread_process_has_live(process) || thread_process_is_current(process)) {
         if (*link)
             __atomic_store_n(&process->reaping, 0u, __ATOMIC_RELEASE);
@@ -485,7 +487,7 @@ int process_exit(struct pros_process *process, int32_t exit_code)
          * retained syscall/attachment/lookup operation must finish first.
          */
         __atomic_load_n(&process->object.refcount, __ATOMIC_ACQUIRE) !=
-            (process_current == process ? 2u : 1u) ||
+            (current_process == process ? 2u : 1u) ||
         object_retain(&process->object) != 0) {
         pros_ticket_lock_release(&process_registry_lock, flags);
         return -1;

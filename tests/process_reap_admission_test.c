@@ -107,19 +107,6 @@ static int setup_child(struct pros_process *child, uint64_t pid)
     return 0;
 }
 
-static int reap_child(struct pros_process *child, uint64_t pid,
-                      int32_t exit_code)
-{
-    int32_t observed = -1;
-    if (process_exit(child, exit_code) != 0)
-        return -1;
-    if (process_wait(&parent_process, pid, &observed) != 0 ||
-        observed != exit_code ||
-        process_lookup_retain(pid) != 0)
-        return -1;
-    return 0;
-}
-
 static void *claim_worker(void *unused)
 {
     (void)unused;
