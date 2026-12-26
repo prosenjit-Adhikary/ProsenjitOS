@@ -68,6 +68,15 @@ run_case segment-state-host-test tests/segment_state_test.c \
 run_case user-segment-state-host-test tests/user_segment_state_test.c \
   kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
 
+run_case gs-segment-state-source kernel/segment_state.c \
+  kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true timer_tests true
+
+run_case gs-segment-state-header kernel/include/user_segment_state.h \
+  kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true timer_tests true
+
+run_case gs-segment-state-assembly scripts/test_segment_state_assembly.sh \
+  kernel_build false iso_build false iso_boot false native_build false native_boot false fs_diag false timer_tests true
+
 run_case cpu-feature-host-test tests/cpu_features_test.c \
   kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
 
