@@ -53,11 +53,14 @@ for token in ("global isr%1", "ISR_NO_ERROR 66", "ISR_NO_ERROR 67"):
     if token not in idt:
         raise SystemExit(f"missing assembly IPI entry: {token}")
 
-ipi_route = exception.find("frame[0] == PROS_APIC_VECTOR_TLB_SHOOTDOWN")
-general_guard = exception.find("if (exception_dispatch_active)")
-if ipi_route < 0 or general_guard < 0 or ipi_route > general_guard:
-    raise SystemExit("IPI routing must precede the general exception re-entry guard")
-if "pros_smp_ipi_dispatch(frame[0])" not in exception:
+ipi_entry = idt.find(".isr_ipi_dispatch:")
+exception_fallback = idt.find(".isr_exception_dispatch:")
+ipi_call = idt.find("call pros_smp_ipi_dispatch", ipi_entry)
+if ipi_entry < 0 or exception_fallback < 0 or ipi_call < 0 or ipi_entry > exception_fallback:
+    raise SystemExit("assembly IPI routing must precede the general exception fallback")
+if "cmp qword [rbx + 120], 66" not in idt or "cmp qword [rbx + 120], 67" not in idt:
+    raise SystemExit("reserved APIC vectors must branch to the dedicated IPI entry")
+if "call pros_smp_ipi_dispatch" not in idt:
     raise SystemExit("reserved IPI vectors must enter the SMP receive dispatcher")
 
 if local_dispatch.count("ops->eoi(ops->context)") != 1:
