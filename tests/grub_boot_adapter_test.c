@@ -280,11 +280,24 @@ int main(void)
 
     /* Unsupported optional layouts are ignored without breaking text-mode boot. */
     size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
-    size = append_framebuffer(size, 0x20000000u, 640u, 480u, 1920u, 16u);
+    size = append_framebuffer(size, 0x500000u, 640u, 480u, 1920u, 16u);
     info[size - 48u + 28u] = 24u;
     CHECK(build(size, &view) == 0);
     CHECK(view.header->framebuffer_format == PROSENJIT_BOOT_FRAMEBUFFER_NONE);
     CHECK(view.header->framebuffer_phys == 0u);
+    {
+        uint64_t cursor = 0x500000u;
+        uint64_t fb_end = cursor + 1920u * 480u;
+        for (uint32_t i = 0u; i < view.header->mmap_count && cursor < fb_end; ++i) {
+            uint64_t entry_end = view.mmap[i].base + view.mmap[i].length;
+            if (entry_end <= cursor)
+                continue;
+            CHECK(view.mmap[i].base <= cursor);
+            CHECK(view.mmap[i].type != PROSENJIT_BOOT_MEMORY_USABLE);
+            cursor = entry_end < fb_end ? entry_end : fb_end;
+        }
+        CHECK(cursor == fb_end);
+    }
 
     /* Indexed modes validate their palette count/byte span before fallback. */
     size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
