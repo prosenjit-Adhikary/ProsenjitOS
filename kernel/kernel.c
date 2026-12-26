@@ -2982,6 +2982,18 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
 
     serial_write("ProsenjitOS: switching to CPL3 user address space\n");
     /*
+     * process_selftest() resets the registry for isolated lifecycle checks.
+     * Re-publish the boot process before entering user mode.
+     */
+    {
+        struct pros_process *registered = process_lookup(init_process.pid);
+        if ((registered && registered != &init_process) ||
+            (!registered && process_register(&init_process) != 0)) {
+            serial_write("ProsenjitOS: ERROR could not restore init process registry membership\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    /*
      * Keep the process-context identity synchronized with CR3. The syscall
      * dispatcher resolves capabilities through process_current(); switching
      * only the page tables here can leave a valid user address space paired
