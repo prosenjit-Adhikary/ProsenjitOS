@@ -46,9 +46,9 @@ for token in ("idt_set_gate(66, isr66, 0)", "idt_set_gate(67, isr67, 0)"):
     if token not in kernel:
         raise SystemExit(f"missing IDT gate: {token}")
 
-for token in ("global isr66", "global isr67", "ISR_NO_ERROR 66", "ISR_NO_ERROR 67"):
+for token in ("%macro ISR_NO_ERROR 1", "global isr%1", "ISR_NO_ERROR 66", "ISR_NO_ERROR 67"):
     if token not in idt:
-        raise SystemExit(f"missing assembly IPI entry: {token}")
+        raise SystemExit(f"missing assembly IPI entry contract: {token}")
 
 # Reserved vectors are routed by the common paranoid-SWAPGS assembly entry,
 # before the ordinary exception dispatcher. They do not pass through the
