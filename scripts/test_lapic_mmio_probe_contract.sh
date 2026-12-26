@@ -19,7 +19,7 @@ for token in \
         exit 1
     }
 done
-if grep -Eq 'pros_apic_write_base_msr|pros_apic_lapic_initialize|pros_apic_lapic_disable_delivery|registers\\[[^]]+\\][[:space:]]*=' <<<"$probe"; then
+if grep -Eq 'pros_apic_write_base_msr|pros_apic_lapic_initialize|pros_apic_lapic_disable_delivery|registers\[[^]]+\][[:space:]]*=' <<<"$probe"; then
     echo "LAPIC probe must not write IA32_APIC_BASE or any LAPIC register" >&2
     exit 1
 fi
