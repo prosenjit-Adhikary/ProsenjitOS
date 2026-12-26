@@ -245,7 +245,7 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
         if (type == MB2_TAG_FRAMEBUFFER) {
             uint64_t minimum_pitch, framebuffer_end;
             if (framebuffer_format != PROSENJIT_BOOT_FRAMEBUFFER_NONE ||
-                size < 38u || read_le32(tag + 30u) != 0u ||
+                size < 38u || tag[30u] != 0u || tag[31u] != 0u ||
                 tag[28u] != 32u || tag[29u] != 1u)
                 return -4;
             framebuffer_phys = read_le64(tag + 8u);
