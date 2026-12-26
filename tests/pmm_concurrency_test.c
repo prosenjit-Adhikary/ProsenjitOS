@@ -152,7 +152,7 @@ int main(void)
 
     CHECK(physical_memory_init_from_boot_v1(&view, header.self_phys) == 0);
     CHECK(physical_memory_total_pages() != 0u);
-    CHECK(physical_memory_is_managed(0u) == 0);
+    CHECK(physical_page_is_managed(0u) == 0);
 
     uint64_t managed = 0u;
     CHECK(physical_memory_extent_managed_pages(
