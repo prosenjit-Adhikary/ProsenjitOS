@@ -33,7 +33,7 @@ static int valid(const struct pros_paint_ui *u)
 {
     return u && u->frontend && u->frontend->canvas &&
            u->frontend->canvas->pixels && u->surface &&
-           u->width >= 240u && u->height >= 120u &&
+           u->width >= 280u && u->height >= 120u &&
            u->stride >= u->width;
 }
 
@@ -44,7 +44,7 @@ int pros_paint_ui_init(struct pros_paint_ui *u,
 {
     uint32_t sx, sy;
     if (!u || !frontend || !frontend->canvas ||
-        !frontend->canvas->pixels || !surface || width < 240u ||
+        !frontend->canvas->pixels || !surface || width < 280u ||
         height < 120u || stride < width)
         return PROS_PAINT_EINVAL;
     u->frontend = frontend;
