@@ -201,7 +201,7 @@ run_case desktop-unit user/desktop/desktop_manager.c \
   desktop_tests true kernel_build false iso_boot false
 
 run_case scheduler-abi kernel/include/ipc.h \
-  timer_tests true paging_tests true kernel_build true iso_build true iso_boot true fs_diag true
+  timer_tests true paging_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
 
 run_case qemu-timeout-policy scripts/test_qemu_boot_timeout.sh \
   qemu_policy_tests true kernel_build false iso_boot false
@@ -318,7 +318,7 @@ run_case desktop-unit user/desktop/desktop_manager.c \
   desktop_tests true kernel_build false iso_boot false
 
 run_case scheduler-abi kernel/include/ipc.h \
-  timer_tests true paging_tests true kernel_build true iso_build true iso_boot true fs_diag true
+  timer_tests true paging_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
 
 run_case qemu-timeout-policy scripts/test_qemu_boot_timeout.sh \
   qemu_policy_tests true kernel_build false iso_boot false
