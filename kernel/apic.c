@@ -253,6 +253,8 @@ static int apic_vector_is_external(uint8_t vector)
            vector <= PROS_APIC_VECTOR_LAST_EXTERNAL &&
            vector != PROS_APIC_VECTOR_LAPIC_TIMER &&
            vector != PROS_APIC_VECTOR_KEYBOARD &&
+           vector != PROS_APIC_VECTOR_TLB_SHOOTDOWN &&
+           vector != PROS_APIC_VECTOR_RESCHEDULE &&
            vector != PROS_APIC_VECTOR_SYSCALL;
 }
 
@@ -265,6 +267,8 @@ void pros_apic_vector_registry_init(struct pros_apic_vector_registry *registry)
         slot->owner = (uint8_t)((i < PROS_APIC_VECTOR_FIRST_EXTERNAL ||
                                 i == PROS_APIC_VECTOR_LAPIC_TIMER ||
                                 i == PROS_APIC_VECTOR_KEYBOARD ||
+                                i == PROS_APIC_VECTOR_TLB_SHOOTDOWN ||
+                                i == PROS_APIC_VECTOR_RESCHEDULE ||
                                 i == PROS_APIC_VECTOR_SYSCALL ||
                                 i > PROS_APIC_VECTOR_LAST_EXTERNAL) ?
                                 PROS_APIC_VECTOR_OWNER_RESERVED : 0u);
@@ -404,4 +408,113 @@ int pros_apic_validate_base_msr_write(uint64_t current, uint64_t value)
     if (((current ^ value) & ~PROS_APIC_BASE_ENABLE) != 0u)
         return PROS_APIC_EINVAL;
     return PROS_APIC_OK;
+}
+
+
+int pros_apic_validate_lapic_admission(
+    const struct pros_apic_base_info *base,
+    uint64_t madt_lapic_address,
+    uint8_t expected_bsp_apic_id,
+    const struct pros_apic_lapic_info *lapic)
+{
+    if (!base || !lapic)
+        return PROS_APIC_EINVAL;
+    if (!base->globally_enabled || base->x2apic_enabled || !base->is_bsp)
+        return PROS_APIC_EUNSUPPORTED;
+    if (base->physical_base == 0u ||
+        (base->physical_base & 0xFFFu) != 0u)
+        return PROS_APIC_ERANGE;
+    if (madt_lapic_address != 0u &&
+        (madt_lapic_address != base->physical_base ||
+         (madt_lapic_address & 0xFFFu) != 0u))
+        return PROS_APIC_EFORMAT;
+    if (lapic->apic_id != expected_bsp_apic_id || lapic->version == 0u)
+        return PROS_APIC_EFORMAT;
+    return PROS_APIC_OK;
+}
+
+int pros_apic_encode_icr_low(uint8_t delivery_mode, uint8_t vector,
+                             uint8_t level_assert, uint8_t trigger_level,
+                             uint32_t *low_out)
+{
+    uint32_t low;
+
+    if (!low_out || level_assert > 1u || trigger_level > 1u)
+        return PROS_APIC_EINVAL;
+
+    switch (delivery_mode) {
+    case PROS_APIC_IPI_FIXED:
+        /* Only the two future kernel-owned SMP vectors may use fixed IPI. */
+        if ((vector != PROS_APIC_VECTOR_TLB_SHOOTDOWN &&
+             vector != PROS_APIC_VECTOR_RESCHEDULE) ||
+            level_assert != 1u || trigger_level != 0u)
+            return PROS_APIC_EINVAL;
+        break;
+    case PROS_APIC_IPI_INIT:
+        /* INIT is level-triggered; vector is architecturally ignored/zero. */
+        if (vector != 0u || trigger_level != 1u)
+            return PROS_APIC_EINVAL;
+        break;
+    case PROS_APIC_IPI_STARTUP:
+        /* SIPI uses an 8-bit startup page vector and edge/assert delivery. */
+        if (vector == 0u || level_assert != 1u || trigger_level != 0u)
+            return PROS_APIC_EINVAL;
+        break;
+    default:
+        return PROS_APIC_EUNSUPPORTED;
+    }
+
+    low = (uint32_t)vector | ((uint32_t)delivery_mode << 8) |
+          ((uint32_t)level_assert << 14) |
+          ((uint32_t)trigger_level << 15);
+    *low_out = low;
+    return PROS_APIC_OK;
+}
+
+static int apic_wait_icr_idle(const struct pros_apic_ipi_io *io,
+                              uint32_t poll_limit)
+{
+    for (uint32_t i = 0u; i < poll_limit; ++i) {
+        if ((io->read32(io->context, PROS_APIC_ICR_LOW_OFFSET) &
+             PROS_APIC_ICR_DELIVERY_STATUS) == 0u)
+            return PROS_APIC_OK;
+        if (io->pause)
+            io->pause(io->context);
+    }
+    return PROS_APIC_EBUSY;
+}
+
+int pros_apic_send_ipi_with_ops(
+    const struct pros_apic_ipi_io *io, uint8_t destination_apic_id,
+    uint8_t delivery_mode, uint8_t vector, uint8_t level_assert,
+    uint8_t trigger_level, uint32_t poll_limit)
+{
+    uint32_t low;
+    int rc;
+
+    if (!io || !io->read32 || !io->write32 || poll_limit == 0u ||
+        destination_apic_id == 0xFFu)
+        return PROS_APIC_EINVAL;
+
+    rc = pros_apic_encode_icr_low(delivery_mode, vector, level_assert,
+                                  trigger_level, &low);
+    if (rc != PROS_APIC_OK)
+        return rc;
+
+    /* Never overwrite an in-flight ICR transaction. A pre-send timeout
+     * guarantees no ICR writes have occurred. */
+    rc = apic_wait_icr_idle(io, poll_limit);
+    if (rc != PROS_APIC_OK)
+        return rc;
+
+    /* xAPIC requires destination high dword before the command low dword. */
+    io->write32(io->context, PROS_APIC_ICR_HIGH_OFFSET,
+                (uint32_t)destination_apic_id << 24);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    io->write32(io->context, PROS_APIC_ICR_LOW_OFFSET, low);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+
+    /* A post-send timeout is ambiguous: hardware may still deliver the IPI.
+     * Callers must quarantine the target/resource and must not blindly retry. */
+    return apic_wait_icr_idle(io, poll_limit);
 }
