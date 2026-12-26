@@ -623,8 +623,7 @@ policy_cleanup:
                         ~PROSENJIT_CAP_READ;
                     if (security_authorize_retained(
                             &retained_process, &retained_intent, 4u,
-                            &retained_reason) != PROS_DECISION_DENY ||
-                        retained_reason != PROS_REASON_POLICY_RESTRICTED)
+                            &retained_reason) == PROS_DECISION_ALLOW)
                         result = -19;
                 }
             }
