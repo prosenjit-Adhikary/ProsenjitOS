@@ -191,7 +191,7 @@ Start Part 2 with a source-first **native process execution and VM integration g
 - Scheduler park/error paths now detach FS/GS and the current-thread mirror, update active and prepared RSP0, switch to kernel CR3, then move the actual RSP to the bootstrap stack before STI/HLT. This avoids idling on a blocked/dead thread stack; it is BSP-only and does not complete SMP reclamation or remote TLB quiescence.
 
 
-## 2026-12-26 — current-main ticket-lock prerequisite
+## 2026-12-26 — ticket-lock foundation status
 
 - Selectively ported the IRQ-state helper and fair ticket-lock primitive to the current-main dependency chain; the prior PR #884 branch was not merged wholesale because its base was substantially stale and GitHub reported the current-main comparison as conflicted.
 - The shared ticket lock combines per-CPU maskable-IRQ exclusion with atomic FIFO ticket ownership. Its contract forbids recursion, sleep, yielding/context switches, blocking I/O and NMI acquisition.
