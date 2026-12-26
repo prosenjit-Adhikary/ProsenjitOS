@@ -1,8 +1,12 @@
 #include <stddef.h>
 #include "thread.h"
+#ifndef PROSENJIT_HOST_TEST
 #include "segment_state.h"
 #include "kernel_cpu.h"
 #include "cpu_local.h"
+#else
+extern int cpu_set_kernel_stack(uint64_t stack_top);
+#endif
 #include "ipc.h"
 #include "heap.h"
 #include "memory.h"
@@ -12,6 +16,23 @@ static struct pros_thread *runq_head;
 static struct pros_thread *runq_tail;
 static struct pros_thread *current_thread;
 
+#ifdef PROSENJIT_HOST_TEST
+static uint64_t thread_irq_save_disable(void) { return 0u; }
+static void thread_irq_restore(uint64_t flags) { (void)flags; }
+static int thread_set_kernel_stack(uint64_t top)
+{
+    return cpu_set_kernel_stack(top);
+}
+static void thread_clear_current_segment_state(void)
+{
+    current_thread = 0;
+}
+static void thread_publish_current(struct pros_thread *next)
+{
+    current_thread = next;
+    current_thread->state = PROS_THREAD_RUNNING;
+}
+#else
 static void thread_segment_state_fail_closed(void)
 {
     for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
@@ -28,6 +49,11 @@ static void thread_irq_restore(uint64_t flags)
 {
     if (flags & (1ULL << 9))
         __asm__ volatile ("sti" : : : "memory");
+}
+
+static int thread_set_kernel_stack(uint64_t top)
+{
+    return thread_set_kernel_stack(top);
 }
 
 static void thread_clear_current_segment_state(void)
@@ -63,6 +89,7 @@ static void thread_publish_current(struct pros_thread *next)
     current_thread->state = PROS_THREAD_RUNNING;
     thread_irq_restore(flags);
 }
+#endif
 static struct pros_thread *thread_registry;
 
 extern uint64_t cpu_get_kernel_stack(void);
