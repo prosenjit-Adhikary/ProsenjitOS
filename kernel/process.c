@@ -3,6 +3,9 @@
 #include "paging.h"
 #include "thread.h"
 #include "security_monitor.h"
+#ifndef PROSENJIT_HOST_TEST
+#include "kernel_cpu.h"
+#endif
 
 extern int paging_switch_kernel(void);
 
@@ -373,14 +376,18 @@ uint64_t process_transfer_handle_move(struct pros_process *source,
 
 void process_set_current(struct pros_process *process) {
     struct pros_process *next = process_is_active(process) ? process : 0;
-    if (next == current_process) return;
-    if (next) {
-        if (address_space_switch(&next->address_space) != 0) return;
-        current_process = next;
-    } else {
-        if (paging_switch_kernel() != 0) return;
-        current_process = 0;
+    if (next != current_process) {
+        if (next) {
+            if (address_space_switch(&next->address_space) != 0) return;
+            current_process = next;
+        } else {
+            if (paging_switch_kernel() != 0) return;
+            current_process = 0;
+        }
     }
+#ifndef PROSENJIT_HOST_TEST
+    kernel_cpu_set_current_process(current_process);
+#endif
 }
 
 struct pros_process *process_current(void) {
