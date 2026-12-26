@@ -3079,14 +3079,28 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     if (thread_state(&worker_thread) != PROS_THREAD_READY ||
         worker_thread.process != &init_process ||
-        worker_thread.interrupt_frame != 0 ||
+        worker_thread.wait_channel != 0 ||
+        worker_thread.blocked_syscall != 0 ||
         (uint64_t)(uintptr_t)user_preempt_worker_entry <
             (uint64_t)(uintptr_t)__user_text_start ||
         (uint64_t)(uintptr_t)user_preempt_worker_entry >=
             (uint64_t)(uintptr_t)__user_text_end) {
-        serial_write("ProsenjitOS: ERROR second CPL3 thread is not a ready, valid process thread\n");
+        serial_write("ProsenjitOS: ERROR second CPL3 thread is not a ready, valid process thread; state=");
+        serial_hex64(thread_state(&worker_thread));
+        serial_write("; owner=");
+        serial_hex64((uint64_t)(uintptr_t)worker_thread.process);
+        serial_write("; expected=");
+        serial_hex64((uint64_t)(uintptr_t)&init_process);
+        serial_write("\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    /*
+     * Earlier interrupt-frame unit regressions intentionally leave a synthetic
+     * CPL0 frame attached to this READY worker. Replace that test frame only
+     * after confirming it is not current, blocked, or waiting.
+     */
+    worker_thread.interrupt_frame = 0;
+    worker_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     {
         struct pros_interrupt_frame *worker_frame =
             &worker_thread.user_interrupt_frame_storage;
