@@ -118,4 +118,8 @@ void process_test_reap_unclaim(struct pros_process *child);
 
 int process_selftest(void);
 
+#ifdef PROSENJIT_HOST_TEST
+void process_test_set_create_hook(void (*hook)(void *));
+#endif
+
 #endif
