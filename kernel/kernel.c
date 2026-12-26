@@ -860,31 +860,6 @@ void kernel_apic_interrupt_dispatch(uint64_t *frame)
         for (;;) __asm__ volatile ("cli; hlt");
 }
 
-static int kernel_apic_mmio_overlaps_admitted_memory(uint64_t physical,
-                                                   uint64_t length)
-{
-    uint64_t end;
-
-    if (boot_acpi_memory_map.count == 0u ||
-        boot_acpi_memory_map.count > PROS_ACPI_MEMORY_MAX_RANGES ||
-        length == 0u || length > UINT64_MAX - physical)
-        return 1;
-    end = physical + length;
-
-    for (uint32_t i = 0u; i < boot_acpi_memory_map.count; ++i) {
-        const struct pros_acpi_memory_range *range =
-            &boot_acpi_memory_map.ranges[i];
-        uint64_t range_end;
-        if (range->length == 0u ||
-            range->length > UINT64_MAX - range->base)
-            return 1;
-        range_end = range->base + range->length;
-        if (physical < range_end && range->base < end)
-            return 1;
-    }
-    return 0;
-}
-
 /*
  * Read-only IA32_APIC_BASE/MADT admission followed by a fail-closed LAPIC
  * mask-and-bind operation. No APIC-base MSR write, SVR enable, timer unmask,
@@ -927,8 +902,9 @@ static int kernel_apic_probe_bsp(uint8_t physical_address_bits)
         rc = PROS_APIC_EFORMAT;
         goto fallback;
     }
-    if (kernel_apic_mmio_overlaps_admitted_memory(base.physical_base,
-                                                   0x1000u)) {
+    if (pros_acpi_memory_range_disjoint_from_allowed(
+            &boot_acpi_memory_map, base.physical_base, 0x1000u) !=
+        PROS_ACPI_MEMORY_OK) {
         rc = PROS_APIC_EOVERLAP;
         goto fallback;
     }
