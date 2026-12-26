@@ -414,4 +414,16 @@ run_case usercopy-cpu-local-header kernel/include/cpu_local.h \
 run_case usercopy-cpu-local-layout kernel/cpu_local.c \
   doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
 
+run_case ap-private-prepare-source kernel/ap_cpu_prepare.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+
+run_case ap-private-prepare-header kernel/include/ap_cpu_prepare.h \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+
+run_case ap-private-prepare-host-test tests/ap_cpu_prepare_test.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+
+run_case ap-private-prepare-kernel-integration kernel/kernel.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+
 echo "ProsenjitOS CI changed-path dependency mapping tests passed."
