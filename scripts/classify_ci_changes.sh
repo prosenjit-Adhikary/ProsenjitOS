@@ -110,6 +110,18 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # APIC discovery and ACPI memory-provenance checks affect both boot paths.
+  case "$path" in
+    kernel/acpi_memory.c|kernel/include/acpi_memory.h|tests/acpi_memory_test.c|scripts/test_apic_discovery_contract.sh)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      fs_diag=true
+      ;;
+  esac
+
   # APIC interrupt entry/dispatch changes require both boot paths, filesystem
   # diagnostics, and the dedicated timer/IRQ assembly contract.
   case "$path" in

@@ -111,3 +111,32 @@ int pros_acpi_memory_range_allowed(const struct pros_acpi_memory_map *map,
     }
     return 0;
 }
+
+int pros_acpi_memory_range_disjoint_from_allowed(
+    const struct pros_acpi_memory_map *map,
+    uint64_t physical, uint64_t length)
+{
+    uint64_t end;
+    uint64_t previous_end = 0u;
+
+    if (!map || map->count == 0u ||
+        map->count > PROS_ACPI_MEMORY_MAX_RANGES ||
+        length == 0u || length > UINT64_MAX - physical)
+        return PROS_ACPI_MEMORY_EINVAL;
+    end = physical + length;
+
+    for (uint32_t i = 0u; i < map->count; ++i) {
+        const struct pros_acpi_memory_range *range = &map->ranges[i];
+        uint64_t range_end;
+        if (range->length == 0u ||
+            range->length > UINT64_MAX - range->base)
+            return PROS_ACPI_MEMORY_EFORMAT;
+        range_end = range->base + range->length;
+        if (i != 0u && range->base < previous_end)
+            return PROS_ACPI_MEMORY_EFORMAT;
+        previous_end = range_end;
+        if (physical < range_end && range->base < end)
+            return PROS_ACPI_MEMORY_EFORMAT;
+    }
+    return PROS_ACPI_MEMORY_OK;
+}

@@ -860,6 +860,110 @@ void kernel_apic_interrupt_dispatch(uint64_t *frame)
         for (;;) __asm__ volatile ("cli; hlt");
 }
 
+/*
+ * Read-only IA32_APIC_BASE/MADT admission followed by a fail-closed LAPIC
+ * mask-and-bind operation. No APIC-base MSR write, SVR enable, timer unmask,
+ * or PIC/PIT handoff occurs here.
+ */
+static int kernel_apic_probe_bsp(uint8_t physical_address_bits)
+{
+    struct pros_apic_base_info base;
+    struct pros_apic_lapic_info lapic;
+    uint64_t raw_base = 0u;
+    uint64_t mapped = 0u;
+    volatile uint32_t *registers;
+    int rc;
+
+    if (!boot_cpu_features.has_apic || !boot_cpu_features.has_msr) {
+        rc = PROS_APIC_EUNSUPPORTED;
+        goto fallback;
+    }
+
+    rc = pros_apic_read_base_msr(boot_cpu_features.has_msr,
+                                 boot_cpu_features.has_apic, &raw_base);
+    if (rc != PROS_APIC_OK)
+        goto fallback;
+
+    rc = pros_apic_decode_base_msr(raw_base, boot_cpu_features.has_msr,
+                                   boot_cpu_features.has_apic,
+                                   physical_address_bits, &base);
+    if (rc != PROS_APIC_OK)
+        goto fallback;
+    if (!base.globally_enabled || base.x2apic_enabled || !base.is_bsp) {
+        rc = PROS_APIC_EUNSUPPORTED;
+        goto fallback;
+    }
+
+    rc = pros_apic_validate_madt_topology(&boot_acpi_madt,
+                                          physical_address_bits);
+    if (rc != PROS_APIC_OK)
+        goto fallback;
+    if (base.physical_base != boot_acpi_madt.local_apic_address) {
+        rc = PROS_APIC_EFORMAT;
+        goto fallback;
+    }
+    if (pros_acpi_memory_range_disjoint_from_allowed(
+            &boot_acpi_memory_map, base.physical_base, 0x1000u) !=
+        PROS_ACPI_MEMORY_OK) {
+        rc = PROS_APIC_EOVERLAP;
+        goto fallback;
+    }
+
+    if (paging_map_mmio_region(base.physical_base, 0x1000u, &mapped) != 0) {
+        rc = PROS_APIC_ERANGE;
+        goto fallback;
+    }
+    registers = (volatile uint32_t *)(uintptr_t)mapped;
+
+    rc = pros_apic_decode_lapic_registers(registers[0x20u / 4u],
+                                          registers[0x30u / 4u], &lapic);
+    if (rc != PROS_APIC_OK ||
+        lapic.apic_id != (uint8_t)kernel_boot_xapic_id()) {
+        if (rc == PROS_APIC_OK)
+            rc = PROS_APIC_EFORMAT;
+        paging_unmap_mmio_region(mapped, 0x1000u);
+        goto fallback;
+    }
+    if (lapic.max_lvt_entry < 5u || lapic.max_lvt_entry > 6u) {
+        paging_unmap_mmio_region(mapped, 0x1000u);
+        rc = PROS_APIC_EUNSUPPORTED;
+        goto fallback;
+    }
+
+    /* Clear firmware-enabled local sources before binding any handler. */
+    rc = pros_apic_lapic_initialize(registers, lapic.max_lvt_entry,
+                                    PROS_APIC_VECTOR_SPURIOUS,
+                                    PROS_APIC_VECTOR_ERROR);
+    if (rc != PROS_APIC_OK) {
+        paging_unmap_mmio_region(mapped, 0x1000u);
+        goto fallback;
+    }
+
+    /* The dispatcher retains this mapping. It still cannot deliver until a
+     * later, separately validated activation/handoff explicitly enables it. */
+    rc = kernel_apic_interrupt_init(registers);
+    if (rc != PROS_APIC_OK) {
+        paging_unmap_mmio_region(mapped, 0x1000u);
+        goto fallback;
+    }
+
+    serial_write("ProsenjitOS: BSP LAPIC MMIO discovery/identity validation passed; APIC ID/version/max LVT = ");
+    serial_hex64(lapic.apic_id);
+    serial_write("/");
+    serial_hex64(lapic.version);
+    serial_write("/");
+    serial_hex64(lapic.max_lvt_entry);
+    serial_write("\n");
+    serial_write("ProsenjitOS: LAPIC local sources masked, SVR software delivery disabled; BSP dispatcher bound; PIC/PIT remains active\n");
+    return PROS_APIC_OK;
+
+fallback:
+    serial_write("ProsenjitOS: LAPIC probe/bind unavailable rc=");
+    serial_hex64((uint64_t)(int64_t)rc);
+    serial_write("; PIC/PIT fallback retained\n");
+    return rc;
+}
+
 uint64_t kernel_exception_count(void) { return health_exception_count; }
 uint64_t kernel_page_fault_count(void) { return health_page_fault_count; }
 uint64_t kernel_recovered_page_fault_count(void) { return health_recovered_page_fault_count; }
@@ -1438,6 +1542,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             for (;;) __asm__ volatile ("cli; hlt");
         }
     }
+    /* ACPI, paging, IDT and BSP-local state are now validated. Probe only
+     * an already-enabled xAPIC; unsupported platforms keep the PIC/PIT path. */
+    (void)kernel_apic_probe_bsp(physical_bits);
     if (!boot_cpu_features.has_msr ||
         pros_segment_state_init_cpu(boot_cpu_current_local_record) !=
             PROS_SEGMENT_STATE_OK) {

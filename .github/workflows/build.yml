@@ -442,6 +442,7 @@ jobs:
           require_log "ProsenjitOS: CPL3 user-mode and IPC syscall test passed"
           require_log "ProsenjitOS: high-memory user-page allocation/mapping passed"
           require_log "ProsenjitOS: APIC MSR access/fault-containment self-test passed"
+          require_log "ProsenjitOS: LAPIC probe/bind unavailable rc="
 
           # Reboot the same ISO with CPUID.APIC disabled. The kernel must take
           # the fail-closed RDMSR path and recover the exact #GP without APIC.
@@ -475,6 +476,11 @@ jobs:
           fi
           if ! grep -Eq 'boot CPU features MSR/PAE/APIC = 0x[0-9A-F]{16}/0x[0-9A-F]{16}/0x0000000000000000' build/qemu-noapic-serial.log; then
             echo "::error::No-APIC QEMU did not report CPUID.APIC clear"
+            cat build/qemu-noapic-serial.log
+            exit 1
+          fi
+          if ! grep -Fq "ProsenjitOS: LAPIC probe/bind unavailable rc=" build/qemu-noapic-serial.log; then
+            echo "::error::No-APIC QEMU did not retain the fail-closed LAPIC/PIC fallback"
             cat build/qemu-noapic-serial.log
             exit 1
           fi
@@ -609,6 +615,7 @@ jobs:
           require_native_log "ProsenjitOS: ELF64 userspace image loaded, mapped, and stack-validated"
           require_native_log "ProsenjitOS: CPL3 timer-driven user-to-user preemption passed; handoffs="
           require_native_log "ProsenjitOS: CPL3 user-mode and IPC syscall test passed"
+          require_native_log "ProsenjitOS: LAPIC probe/bind unavailable rc="
 
       # QEMU serial/debug output is already printed in the job log. Skip artifact upload
       # because the GitHub Actions artifact quota is exhausted on this repository.

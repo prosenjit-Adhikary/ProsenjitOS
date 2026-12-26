@@ -1,5 +1,7 @@
 #include "acpi_root.h"
 #include "acpi_memory.h"
+#include "acpi_madt.h"
+#include "apic.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -29,6 +31,35 @@ static void put64(uint8_t *p, uint64_t v)
 {
     put32(p, (uint32_t)v);
     put32(p + 4u, (uint32_t)(v >> 32));
+}
+
+static void checksum(uint8_t *p, size_t n, size_t offset);
+
+static void put16(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+}
+
+static void make_positive_madt(uint8_t *table, size_t length)
+{
+    memset(table, 0, length);
+    memcpy(table, "APIC", 4u);
+    put32(table + 4u, (uint32_t)length);
+    put32(table + 36u, 0xFEE00000u);
+    put32(table + 40u, 1u);
+    /* One enabled legacy xAPIC CPU: processor UID 2, APIC ID 7. */
+    table[44] = 0u; table[45] = 8u; table[46] = 2u; table[47] = 7u;
+    put32(table + 48u, PROS_ACPI_MADT_CPU_ENABLED);
+    /* One IOAPIC at the conventional QEMU address. */
+    table[52] = 1u; table[53] = 12u; table[54] = 3u;
+    put32(table + 56u, 0xFEC00000u);
+    put32(table + 60u, 0u);
+    /* IRQ0 -> GSI2, conforming active-high edge-triggered. */
+    table[64] = 2u; table[65] = 10u; table[66] = 0u; table[67] = 0u;
+    put32(table + 68u, 2u);
+    put16(table + 72u, 0u);
+    checksum(table, length, 9u);
 }
 
 static void checksum(uint8_t *p, size_t n, size_t offset)
@@ -212,8 +243,8 @@ int main(void)
     checksum(memory.regions[0].bytes, 44u, 9u);
 
     memory.regions[1].base = 0x2000u;
-    memory.regions[1].size = 44u;
-    init_sdt(memory.regions[1].bytes, "APIC", 44u);
+    memory.regions[1].size = 74u;
+    make_positive_madt(memory.regions[1].bytes, 74u);
     init_rsdp2(rsdp, 0x1000u);
 
     memset(&result, 0xA5, sizeof(result));
@@ -221,8 +252,40 @@ int main(void)
                               &admitted, &result) == PROS_ACPI_ROOT_OK);
     CHECK(result.root_table_phys == 0x1000u);
     CHECK(result.madt_phys == 0x2000u);
-    CHECK(result.root_table_length == 44u && result.madt_length == 44u);
+    CHECK(result.root_table_length == 44u && result.madt_length == 74u);
     CHECK(result.used_xsdt == 1u);
+
+    /*
+     * Positive, fully synthetic BSP admission path: an XSDT and MADT reside
+     * in explicitly admitted RAM/ACPI-reclaim ranges; the LAPIC MMIO page is
+     * disjoint; the APIC-base policy, MADT topology and fake LAPIC identity
+     * all agree. This exercises the success path without privileged MMIO.
+     */
+    {
+        struct pros_acpi_madt_info madt;
+        struct pros_apic_base_info base;
+        struct pros_apic_lapic_info lapic;
+        uint32_t fake_lapic_id = 7u << 24;
+        uint32_t fake_lapic_version = 0x00050014u;
+
+        CHECK(pros_acpi_madt_parse(memory.regions[1].bytes, 74u, &madt) ==
+              PROS_ACPI_MADT_OK);
+        CHECK(madt.cpu_count == 1u && madt.cpus[0].apic_id == 7u);
+        CHECK(pros_apic_validate_madt_topology(&madt, 36u) ==
+              PROS_APIC_OK);
+        CHECK(pros_acpi_memory_range_disjoint_from_allowed(
+                  &admitted_map, madt.local_apic_address, 0x1000u) ==
+              PROS_ACPI_MEMORY_OK);
+        CHECK(pros_apic_decode_base_msr(0xFEE00900ULL, 1u, 1u, 36u,
+                                        &base) == PROS_APIC_OK);
+        CHECK(base.globally_enabled && !base.x2apic_enabled && base.is_bsp);
+        CHECK(base.physical_base == madt.local_apic_address);
+        CHECK(pros_apic_decode_lapic_registers(fake_lapic_id,
+                                                fake_lapic_version,
+                                                &lapic) == PROS_APIC_OK);
+        CHECK(lapic.apic_id == 7u && lapic.max_lvt_entry == 5u);
+        CHECK(lapic.apic_id == madt.cpus[0].apic_id);
+    }
 
     sentinel = result;
     rsdp[8] ^= 1u;

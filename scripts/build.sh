@@ -65,6 +65,7 @@ gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
     -Wl,--gc-sections -o "$BUILD/apic_interrupt_test"
 "$BUILD/apic_interrupt_test"
 bash "$ROOT/scripts/test_apic_timer_assembly.sh"
+bash "$ROOT/scripts/test_apic_discovery_contract.sh"
 "$BUILD/apic_base_test"
 bash "$ROOT/scripts/test_apic_msr_fault_containment.sh"
 bash "$ROOT/scripts/test_native_stage2_memory_map.sh"
@@ -133,7 +134,8 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
 
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" -I"$ROOT/kernel/include" \
     "$ROOT/kernel/boot_protocol.c" "$ROOT/kernel/acpi_memory.c" \
-    "$ROOT/kernel/acpi_root.c" "$ROOT/tests/acpi_root_test.c" \
+    "$ROOT/kernel/acpi_root.c" "$ROOT/kernel/acpi_madt.c" \
+    "$ROOT/kernel/apic.c" "$ROOT/tests/acpi_root_test.c" \
     -o "$BUILD/acpi_root_test"
 "$BUILD/acpi_root_test"
 
