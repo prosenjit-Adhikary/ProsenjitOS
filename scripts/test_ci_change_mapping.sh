@@ -98,6 +98,15 @@ run_case apic-base-host-test tests/apic_base_test.c \
 run_case apic-timer-policy kernel/apic.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
 
+run_case lapic-mmio-probe kernel/apic_hw.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+
+run_case lapic-mmio-probe-policy kernel/apic.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+
+run_case lapic-mmio-probe-contract scripts/test_lapic_mmio_probe_contract.sh \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+
 run_case apic-interrupt-dispatch kernel/apic_interrupt.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
 

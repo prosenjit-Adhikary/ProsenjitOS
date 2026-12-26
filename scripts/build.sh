@@ -65,6 +65,7 @@ gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
     -Wl,--gc-sections -o "$BUILD/apic_interrupt_test"
 "$BUILD/apic_interrupt_test"
 bash "$ROOT/scripts/test_apic_timer_assembly.sh"
+bash "$ROOT/scripts/test_lapic_mmio_probe_contract.sh"
 "$BUILD/apic_base_test"
 bash "$ROOT/scripts/test_apic_msr_fault_containment.sh"
 bash "$ROOT/scripts/test_native_stage2_memory_map.sh"

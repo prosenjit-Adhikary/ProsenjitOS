@@ -84,6 +84,78 @@ int pros_apic_read_base_msr(uint8_t has_msr, uint8_t has_apic,
     return PROS_APIC_OK;
 }
 
+int pros_apic_probe_lapic(uint8_t has_msr, uint8_t has_apic,
+                          uint8_t physical_address_bits,
+                          uint8_t expected_bsp_apic_id,
+                          uint64_t madt_lapic_address,
+                          struct pros_apic_lapic_probe *out)
+{
+    struct pros_apic_base_info base;
+    struct pros_apic_lapic_info info;
+    uint64_t raw_base = 0u;
+    uint64_t mapped = 0u;
+    uint64_t flags;
+    volatile uint32_t *registers;
+    int rc;
+
+    if (!out)
+        return PROS_APIC_EINVAL;
+    out->physical_address = 0u;
+    out->virtual_address = 0u;
+    out->info.apic_id = 0u;
+    out->info.version = 0u;
+    out->info.max_lvt_entry = 0u;
+
+    __asm__ volatile ("pushfq; popq %0" : "=r"(flags));
+    if ((flags & APIC_IF_FLAG) != 0u)
+        return PROS_APIC_EBUSY;
+
+    rc = pros_apic_read_base_msr(has_msr, has_apic, &raw_base);
+    if (rc != PROS_APIC_OK)
+        return rc;
+    rc = pros_apic_decode_base_msr(raw_base, has_msr, has_apic,
+                                   physical_address_bits, &base);
+    if (rc != PROS_APIC_OK)
+        return rc;
+
+    /* This implementation intentionally supports xAPIC MMIO only. It never
+     * changes IA32_APIC_BASE or enables an APIC that firmware left disabled. */
+    if (!base.globally_enabled || base.x2apic_enabled || !base.is_bsp)
+        return PROS_APIC_EUNSUPPORTED;
+
+    if (paging_map_mmio_region(base.physical_base, 0x1000u, &mapped) != 0)
+        return PROS_APIC_ERANGE;
+
+    registers = (volatile uint32_t *)(uintptr_t)mapped;
+    __asm__ volatile ("mfence" ::: "memory");
+    rc = pros_apic_decode_lapic_registers(
+        registers[0x020u / 4u], registers[0x030u / 4u], &info);
+    if (rc == PROS_APIC_OK)
+        rc = pros_apic_validate_lapic_admission(
+            &base, madt_lapic_address, expected_bsp_apic_id, &info);
+    if (rc != PROS_APIC_OK) {
+        paging_unmap_mmio_region(mapped, 0x1000u);
+        return rc;
+    }
+
+    out->physical_address = base.physical_base;
+    out->virtual_address = mapped;
+    out->info = info;
+    return PROS_APIC_OK;
+}
+
+void pros_apic_unmap_lapic(struct pros_apic_lapic_probe *probe)
+{
+    if (!probe || probe->virtual_address == 0u)
+        return;
+    paging_unmap_mmio_region(probe->virtual_address, 0x1000u);
+    probe->physical_address = 0u;
+    probe->virtual_address = 0u;
+    probe->info.apic_id = 0u;
+    probe->info.version = 0u;
+    probe->info.max_lvt_entry = 0u;
+}
+
 
 int pros_apic_write_base_msr(uint64_t value)
 {
