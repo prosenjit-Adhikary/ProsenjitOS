@@ -80,6 +80,7 @@ if [[ -f build/prosenjitOS.iso ]]; then
     note "QEMU serial log generated"
     for marker in \
       "ProsenjitOS: x86-64 long mode active" \
+      "ProsenjitOS: CPL3 timer-driven user-to-user preemption passed; handoffs=" \
       "ProsenjitOS: CPL3 user-mode and IPC syscall test passed" \
       "ProsenjitOS: process lifecycle/parent/exit-wait test passed" \
       "ProsenjitOS: ProsenjitFS format/mount/allocation/journal/recovery self-test passed"; do
