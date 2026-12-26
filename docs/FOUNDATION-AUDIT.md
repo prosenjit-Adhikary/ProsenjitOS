@@ -199,3 +199,22 @@ Start Part 2 with a source-first **native process execution and VM integration g
 - This narrow prerequisite does not make the scheduler SMP-safe: PMM, paging, address spaces, scheduler queues, thread/process registries, IPC waiter transitions, allocator metadata, and object lifetimes still need complete lock/lifetime protocols. The integrated two-live-CPL3 timer-preemption gate must also be retained and revalidated.
 - APs remain offline. No INIT/SIPI startup, AP scheduler participation, active-CPU address-space tracking, remote TLB shootdown, or deferred reclamation is claimed by this prerequisite.
 - Exact current-main Build/Boot + Security, ticket-lock host contention, ISO QEMU, Native BIOS QEMU and ProsenjitFS/ATA persistence validation are required before merging this slice.
+
+## 2026-12-26 — per-CPU identity and GS_BASE resolution prerequisite
+
+- Replaced the BSP-global current-CPU accessor with lookup from the executing CPU's CPUID.01H xAPIC ID against the validated CPU-local registry. The candidate resolver deliberately accepts an offline AP record during private C-entry setup.
+- The normal `kernel_cpu_current_local()` accessor now additionally requires the record's release-published `online` bit and `IA32_GS_BASE == cpu->self`; it no longer silently returns the BSP record to another processor or through a user-GS window.
+- Added host regressions proving an offline AP candidate can be identified, while the online accessor rejects it; reserved ID-register bits and unknown IDs leave outputs untouched.
+- Current kernel topology bootstrap passes `x2apic_available=0`; this resolver intentionally uses CPUID leaf 1's 8-bit xAPIC ID. x2APIC IDs above 255 remain unsupported and must fail closed until an x2APIC ID-register/MSR path is integrated.
+- This does not start APs or publish any AP online. It does not make scheduler queues, process/thread/IPC lifetime, PMM/VMM, or TLB shootdown SMP-safe. AP admission remains blocked until those gates and multi-vCPU tests pass.
+
+
+## 2026-12-26 — SMP current-CPU identity reconciliation and exact-head validation
+
+- Exact source head: `57a513f857f59cc9e12684e33f70842aa3a9d478`.
+- Reconciled the duplicate CPU-local candidate implementations from the overlapping identity branches. Candidate lookup validates the immutable CPU identity tuple (logical/topology index, xAPIC ID, UID, BSP role, self-pointer, reserved fields and duplicate identities) without reading mutable AP descriptor/IDT/IPI/TLB preparation state. The normal current-CPU path still requires acquire-published `online == 1` and validates the selected record's complete descriptor/IDT/TLB invariants.
+- `kernel_cpu_current_local()` also reads `IA32_GS_BASE` and requires it to equal the selected record's `self` pointer. The kernel resolver cross-checks the selected record against the ACPI-derived topology and rejects x2APIC in this 8-bit xAPIC implementation.
+- Host regression coverage verifies that an offline AP candidate can be resolved while its private descriptor preparation is partial, while the online/current accessor rejects that same incomplete record. The CI path-mapping suite explicitly covers the kernel current-CPU resolver.
+- Build/Boot run [51923408157](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51923408157): **PASS**. Exact-head Security Architecture run [51923408147](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51923408147): **PASS**.
+- Build logs confirm: CI changed-path dependency mapping PASS; QEMU timeout policy PASS (ISO, no-APIC ISO and Native BIOS each >=30 seconds); desktop script validation and DML unit tests PASS; Security Control Center service dispatcher tests PASS; timer/IRQ invariants PASS; kernel/ISO/native image builds PASS; ProsenjitFS format/mount/allocation/journal/recovery PASS; ISO QEMU PASS; Native BIOS QEMU PASS; ATA PIO -> MBR -> ProsenjitFS persistent mount PASS. The two-CPL3-thread timer handoff marker remains at exactly two handoffs on ISO and Native BIOS.
+- Safety boundary: this is identity/lookup hardening only. No AP is started, published online or admitted to the scheduler by this change. AP startup, scheduler/registry/thread/process/IPC lifetime synchronization, LAPIC IPI dispatch, active address-space residency, remote TLB shootdown/acknowledgement and deferred reclamation remain separate mandatory gates.
