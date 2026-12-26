@@ -1203,10 +1203,16 @@ uint64_t thread_dead_count(void) {
 }
 
 int thread_has_runnable(void) {
-    for (struct pros_thread *thread = runq_head; thread; thread = thread->next)
-        if (thread_process_runnable(thread))
-            return 1;
-    return 0;
+    uint64_t flags = thread_runq_lock_acquire();
+    int found = 0;
+    for (struct pros_thread *thread = runq_head; thread; thread = thread->next) {
+        if (thread_process_runnable(thread)) {
+            found = 1;
+            break;
+        }
+    }
+    thread_runq_lock_release(flags);
+    return found;
 }
 
 int thread_schedule_preempt(void) {
