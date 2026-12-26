@@ -139,10 +139,9 @@ int pros_tlb_shootdown_wait(
         (ticket->pending_mask & ~ticket->started_mask) != 0u)
         return PROS_TLB_SHOOTDOWN_EINVAL;
 
-    if (ticket->started_mask != ticket->target_mask)
-        return PROS_TLB_SHOOTDOWN_EBUSY;
     if (ticket->pending_mask == 0u)
-        return PROS_TLB_SHOOTDOWN_OK;
+        return ticket->started_mask == ticket->target_mask
+            ? PROS_TLB_SHOOTDOWN_OK : PROS_TLB_SHOOTDOWN_EBUSY;
 
     /*
      * Resend exactly the outstanding generation. A duplicate delivery is
@@ -212,7 +211,8 @@ int pros_tlb_shootdown_wait(
         }
 
         if (ticket->pending_mask == 0u)
-            return PROS_TLB_SHOOTDOWN_OK;
+            return ticket->started_mask == ticket->target_mask
+                ? PROS_TLB_SHOOTDOWN_OK : PROS_TLB_SHOOTDOWN_EBUSY;
 
         ops->pause(ops->context);
     }
@@ -247,7 +247,8 @@ int pros_tlb_shootdown_wait(
     }
 
     if (ticket->pending_mask == 0u)
-        return PROS_TLB_SHOOTDOWN_OK;
+        return ticket->started_mask == ticket->target_mask
+            ? PROS_TLB_SHOOTDOWN_OK : PROS_TLB_SHOOTDOWN_EBUSY;
     return transport_error ? PROS_TLB_SHOOTDOWN_ETRANSPORT
                            : PROS_TLB_SHOOTDOWN_ETIMEOUT;
 }

@@ -132,6 +132,8 @@ int main(void)
     CHECK(ticket.pending_mask == 0x2u);
     CHECK(pros_tlb_shootdown_wait(&registry, &ticket, &ops, 4u) ==
           PROS_TLB_SHOOTDOWN_EBUSY);
+    CHECK(ticket.pending_mask == 0u);
+    CHECK(registry.cpus[1].tlb_ipi_ack_generation == ticket.generation[1]);
     __atomic_store_n(&registry.cpus[2].ipi_ready, 1u, __ATOMIC_RELEASE);
     CHECK(pros_tlb_shootdown_start(
               &registry, 0x7u, 0u, 0x5000u, &ticket) ==
