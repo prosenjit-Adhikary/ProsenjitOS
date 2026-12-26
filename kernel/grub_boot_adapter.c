@@ -252,8 +252,7 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
             /* The framebuffer request is optional. Ignore valid but unsupported
              * indexed, 24-bit, or nonstandard channel layouts rather than
              * preventing an otherwise valid text-mode boot. */
-            if (size >= 38u && tag[30u] == 0u && tag[31u] == 0u &&
-                tag[28u] == 32u && tag[29u] == 1u) {
+            if (size >= 38u && tag[28u] == 32u && tag[29u] == 1u) {
                 if (tag[32u] == 16u && tag[33u] == 8u && tag[34u] == 8u &&
                     tag[35u] == 8u && tag[36u] == 0u && tag[37u] == 8u) {
                     framebuffer_format = PROSENJIT_BOOT_FRAMEBUFFER_BGRX8888;
