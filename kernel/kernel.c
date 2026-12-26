@@ -2983,9 +2983,15 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR final user process/address-space switch failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    struct pros_thread *initial_user_thread = thread_current();
     struct pros_cpu_local *initial_cpu = kernel_cpu_current_local();
-    if (!initial_user_thread || !initial_cpu ||
+    if (!initial_cpu) {
+        serial_write("ProsenjitOS: ERROR BSP CPU-local record unavailable before CPL3 entry\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    __atomic_store_n(&initial_cpu->current_process,
+                     (uint64_t)(uintptr_t)&init_process, __ATOMIC_RELEASE);
+    struct pros_thread *initial_user_thread = thread_current();
+    if (!initial_user_thread ||
         initial_user_thread->owner_kind != PROS_THREAD_OWNER_PROCESS ||
         initial_user_thread->process != &init_process ||
         process_current() != &init_process ||
