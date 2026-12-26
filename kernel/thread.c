@@ -71,7 +71,6 @@ static void thread_clear_current_segment_state(void)
         struct pros_cpu_local *cpu = kernel_cpu_current_local();
         if (!cpu)
             thread_segment_state_fail_closed();
-        __atomic_store_n(&cpu->current_process, 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&cpu->current_thread, 0u, __ATOMIC_RELEASE);
     }
     current_thread = 0;
@@ -88,8 +87,6 @@ static void thread_publish_current(struct pros_thread *next)
         struct pros_cpu_local *cpu = kernel_cpu_current_local();
         if (!cpu)
             thread_segment_state_fail_closed();
-        __atomic_store_n(&cpu->current_process,
-                         (uint64_t)(uintptr_t)next->process, __ATOMIC_RELEASE);
         __atomic_store_n(&cpu->current_thread,
                          (uint64_t)(uintptr_t)next, __ATOMIC_RELEASE);
     }
