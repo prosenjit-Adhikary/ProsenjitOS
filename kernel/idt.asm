@@ -3,6 +3,7 @@ BITS 64
 section .text
 global idt_load
 global isr_common
+extern pros_smp_ipi_dispatch
 global isr128
 global isr32
 global isr33
@@ -303,6 +304,8 @@ ISR_NO_ERROR 28
 ISR_NO_ERROR 29
 ISR_NO_ERROR 30
 ISR_NO_ERROR 31
+ISR_NO_ERROR 66
+ISR_NO_ERROR 67
 
 ; PS/2 keyboard IRQ1 (PIC vector 0x21). Preserve the complete interrupted
 ; register state and align the temporary C-call stack independently.
@@ -413,10 +416,26 @@ isr_common:
 .isr_dispatch:
     lea rdi, [rbx + 120]
     cmp qword [rbx + 120], 2
-    jne .isr_exception_dispatch
+    je .isr_nmi_dispatch
+    ; Keep the APIC vectors ahead of the ordinary exception fallback.
+    cmp qword [rbx + 120], 66
+    je .isr_ipi_dispatch
+    cmp qword [rbx + 120], 67
+    je .isr_ipi_dispatch
+    jmp .isr_exception_dispatch
+
+.isr_nmi_dispatch:
     ; NMI path is deliberately lock-free and non-blocking.
     and rsp, -16
     call nmi_dispatch
+    jmp .isr_restore
+
+    ; Reserved LAPIC IPIs use the same paranoid-SWAPGS entry and must EOI
+    ; before returning. The C dispatcher is deliberately non-blocking.
+.isr_ipi_dispatch:
+    mov rdi, qword [rbx + 120]
+    and rsp, -16
+    call pros_smp_ipi_dispatch
     jmp .isr_restore
 
 .isr_exception_dispatch:
