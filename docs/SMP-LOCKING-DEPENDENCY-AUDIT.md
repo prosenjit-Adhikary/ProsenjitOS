@@ -89,3 +89,12 @@ Until paging, address-space residency, TLB shootdown, scheduler queues, thread/p
 - The host-testable TLB receive state machine validates a canonical page-aligned VA, performs local INVLPG, then release-publishes the matching generation ACK. Late ACKs after sender abandonment remain quarantined; duplicate/stale deliveries do not repeat invalidation.
 - The reschedule vector only publishes reschedule_pending; it does not schedule, take scheduler locks, allocate, or block in hard-IPI context. Timer/scheduler consumption remains a separate gate.
 - LAPIC SVR software delivery remains disabled; no sender is called by boot; ipi_ready is not published for APs; no remote shootdown publisher/collector, AP startup, or AP scheduling is enabled. APs remain offline.
+
+
+## Object reference and handle-table hardening — 2026-12-26
+
+- `pros_object.refcount` uses atomic compare/exchange retain/release. The unique 1-to-0 transition detaches and invokes an optional destructor exactly once.
+- Each `pros_handle_table` owns an IRQ-safe ticket lock. Allocation, acquire/check, duplicate, close, close-all, and two-table transfer serialize entry mutation. `handle_acquire()` returns a retained object reference that callers must release.
+- `handle_table_close_all()` detaches entries while locked and releases objects after unlocking. Move-transfer also defers object release and destructor callbacks until both table locks are dropped.
+- Host pthread contention tests race handle acquisition against close and concurrently allocate/acquire/close entries in one table. The kernel boot self-test validates reference accounting, generation invalidation, table consistency, and single finalization.
+- This does **not** yet implement process/thread registry references, per-CPU execution references, IPC waiter/channel pins, deferred thread-stack reclamation, or global heap/registry serialization. Those remain separate SMP gates; APs stay offline.
