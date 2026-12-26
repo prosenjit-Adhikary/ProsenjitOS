@@ -95,9 +95,23 @@ int main(void)
             return 1;
         }
     }
-    while (atomic_load_explicit(&acquire_successes, memory_order_relaxed) <
-           1000u)
-        sched_yield();
+    {
+        uint64_t wait_budget = 10000000u;
+        while (atomic_load_explicit(&acquire_successes, memory_order_relaxed) <
+                   1000u && wait_budget != 0u) {
+            --wait_budget;
+            sched_yield();
+        }
+        if (atomic_load_explicit(&acquire_successes, memory_order_acquire) <
+            1000u) {
+            atomic_store_explicit(&stop_acquire_workers, 1u,
+                                  memory_order_release);
+            for (uint32_t i = 0u; i < WORKERS; ++i)
+                (void)pthread_join(acquire_workers[i], 0);
+            fprintf(stderr, "handle acquire workers made no progress\n");
+            return 1;
+        }
+    }
 
     /* The table lock serializes close against reference-acquiring lookups. */
     if (handle_close(&shared_table, shared_handle) != 0) {

@@ -128,29 +128,49 @@ struct pros_object *handle_acquire(struct pros_handle_table *table, uint64_t han
     table_unlock(table, flags);
     return object;
 }
-int handle_table_validate(struct pros_handle_table *table, uint64_t allowed_rights) {
-    if (!table || (allowed_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0) return -1;
-    uint64_t flags = table_lock(table);
-    int rc = 0;
-    for (uint32_t i = 1; i < PROSENJIT_HANDLE_MAX; ++i) {
+/* Caller holds table->lock. */
+static int handle_table_validate_locked(
+    const struct pros_handle_table *table, uint64_t allowed_rights)
+{
+    for (uint32_t i = 1u; i < PROSENJIT_HANDLE_MAX; ++i) {
         const struct pros_handle_entry *entry = &table->entries[i];
-        if (!entry->object) continue;
-        uint32_t table_references = 0;
-        for (uint32_t j = 1; j < PROSENJIT_HANDLE_MAX; ++j) {
+        uint32_t table_references = 0u;
+        uint32_t object_references;
+
+        if (!entry->object) {
+            if (entry->rights != 0u)
+                return -1;
+            continue;
+        }
+
+        for (uint32_t j = 1u; j < PROSENJIT_HANDLE_MAX; ++j) {
             if (table->entries[j].object == entry->object)
                 ++table_references;
         }
-        uint32_t object_references =
+        object_references =
             __atomic_load_n(&entry->object->refcount, __ATOMIC_ACQUIRE);
-        if (entry->generation == 0 || table_references == 0 ||
+        if (entry->generation == 0u || table_references == 0u ||
             object_references < table_references ||
-            __atomic_load_n(&entry->object->type, __ATOMIC_ACQUIRE) == PROS_OBJECT_NONE ||
-            (entry->rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0 ||
-            (entry->rights & ~allowed_rights) != 0) {
-            rc = -1;
-            break;
-        }
+            __atomic_load_n(&entry->object->type, __ATOMIC_ACQUIRE) ==
+                PROS_OBJECT_NONE ||
+            entry->rights == 0u ||
+            (entry->rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
+            (entry->rights & ~allowed_rights) != 0u)
+            return -1;
     }
+    return 0;
+}
+
+int handle_table_validate(struct pros_handle_table *table,
+                          uint64_t allowed_rights)
+{
+    int rc;
+    uint64_t flags;
+
+    if (!table || (allowed_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u)
+        return -1;
+    flags = table_lock(table);
+    rc = handle_table_validate_locked(table, allowed_rights);
     table_unlock(table, flags);
     return rc;
 }
@@ -209,8 +229,11 @@ int object_handle_table_selftest(void) {
      */
     __atomic_store_n(&object.refcount, 1u, __ATOMIC_RELEASE);
     int corrupt_rc = handle_table_validate(&table, PROSENJIT_CAP_RIGHTS_ALL);
+    int corrupt_close_rc = handle_table_close_all(&table);
+    int entries_preserved = table.entries[1].object == &object &&
+                            table.entries[2].object == &object;
     __atomic_store_n(&object.refcount, 3u, __ATOMIC_RELEASE);
-    if (corrupt_rc == 0) {
+    if (corrupt_rc == 0 || corrupt_close_rc == 0 || !entries_preserved) {
         (void)handle_table_close_all(&table);
         (void)object_release(&object);
         return -4;
@@ -276,11 +299,22 @@ int object_handle_table_selftest(void) {
 }
 
 int handle_table_close_all(struct pros_handle_table *table) {
-    if (!table) return -1;
     struct pros_object *released[PROSENJIT_HANDLE_MAX - 1u];
-    uint32_t count = 0;
-    uint64_t flags = table_lock(table);
-    for (uint32_t i = 1; i < PROSENJIT_HANDLE_MAX; ++i) {
+    uint32_t count = 0u;
+    uint64_t flags;
+
+    if (!table) return -1;
+    flags = table_lock(table);
+    /*
+     * Refuse destructive cleanup when slot accounting is corrupt. Otherwise
+     * an under-counted object could be finalized while another slot still
+     * points at it.
+     */
+    if (handle_table_validate_locked(table, PROSENJIT_CAP_RIGHTS_ALL) != 0) {
+        table_unlock(table, flags);
+        return -1;
+    }
+    for (uint32_t i = 1u; i < PROSENJIT_HANDLE_MAX; ++i) {
         struct pros_handle_entry *entry = &table->entries[i];
         if (!entry->object) continue;
         released[count++] = entry->object;
