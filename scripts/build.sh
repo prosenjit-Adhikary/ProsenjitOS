@@ -142,7 +142,10 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" -I"$ROOT/kernel/include" \
 # Exercise the real PMM initializer against a parsed v1 handoff. The host
 # fixture verifies that only usable pages are exposed and all firmware-owned
 # ranges stay unavailable; unused kernel code is discarded at link time.
-gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
+# This binary runs as a host process. Model IF state in TLS; never execute
+# privileged CLI/STI instructions from ring 3 while exercising the real PMM.
+gcc -std=c11 -Wall -Wextra -Werror -DPROSENJIT_HOST_TEST \
+    -ffunction-sections -fdata-sections \
     -I"$ROOT/include" -I"$ROOT/kernel/include" \
     "$ROOT/kernel/boot_protocol.c" "$ROOT/kernel/memory.c" \
     "$ROOT/tests/boot_v1_pmm_test.c" \
