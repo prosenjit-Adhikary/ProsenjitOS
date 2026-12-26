@@ -17,6 +17,7 @@ fi
 doc_check=false
 kernel_build=false
 desktop_tests=false
+framebuffer_tests=false
 security_service_tests=false
 timer_tests=false
 fs_diag=false
@@ -195,6 +196,15 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       kernel_build=true
       native_build=true
       native_boot=true
+      ;;
+  esac
+
+  # Boot framebuffer handoff, driver binding, mapping and pixel conversion
+  # have a dedicated host contract suite; run it for every related source,
+  # ABI, fixture, build target or test-script change.
+  case "$path" in
+    kernel/framebuffer.c|kernel/framebuffer_blit.c|kernel/display.c|kernel/include/framebuffer.h|kernel/include/display.h|include/abi/display.h|tests/framebuffer_test.c|tests/framebuffer_driver_test.c|scripts/test_framebuffer.sh|Makefile)
+      framebuffer_tests=true
       ;;
   esac
 
