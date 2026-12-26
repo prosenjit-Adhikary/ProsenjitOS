@@ -675,6 +675,7 @@ extern uint64_t cpu_get_kernel_stack(void);
 extern char stack_top[];
 extern void thread_start_trampoline(void);
 extern void user_test_entry(void);
+extern char user_preempt_worker_entry[];
 
 struct gdtr_snapshot {
     uint16_t limit;
@@ -878,6 +879,16 @@ void exception_dispatch(uint64_t *frame) {
 }
 
 void user_mode_test_complete(void) {
+    uint64_t user_handoffs = thread_user_user_handoff_count();
+    if (user_handoffs < 2u) {
+        serial_write("ProsenjitOS: ERROR CPL3 timer preemption did not complete two user-to-user handoffs; count=");
+        serial_hex64(user_handoffs);
+        serial_write("\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: CPL3 timer-driven user-to-user preemption passed; handoffs=");
+    serial_hex64(user_handoffs);
+    serial_write("\n");
     if (pros_segment_state_validate_kernel_context() !=
             PROS_SEGMENT_STATE_OK ||
         pros_segment_state_user_entry_count() == 0u) {
@@ -2999,6 +3010,29 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
+    /*
+     * The second CPL3 thread gets an independent user stack page. The ELF
+     * text and test-data mappings are shared by both threads in init_process.
+     */
+    const uint64_t worker_stack_va = 0x0000008000004000ULL;
+    uint64_t worker_stack_existing = 0u;
+    uint64_t worker_stack_flags = 0u;
+    uint64_t worker_stack_page = physical_page_alloc_user();
+    if (!worker_stack_page ||
+        address_space_translate_user(&init_process.address_space,
+                                     worker_stack_va,
+                                     &worker_stack_existing,
+                                     &worker_stack_flags) == 0 ||
+        address_space_map_user_page_owned(
+            &init_process.address_space, worker_stack_va, worker_stack_page,
+            PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0) {
+        if (worker_stack_page)
+            physical_page_free(worker_stack_page);
+        serial_write("ProsenjitOS: ERROR second CPL3 user stack mapping failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    ((volatile uint8_t *)(uintptr_t)user_data_page)[8] = 0u;
+
     serial_write("ProsenjitOS: switching to CPL3 user address space\n");
     /*
      * process_selftest() resets the registry for isolated lifecycle checks.
@@ -3043,7 +3077,55 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR initial CPL3 thread/process/CPU-local FS/GS state mismatch\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    if (thread_state(&worker_thread) != PROS_THREAD_READY ||
+        worker_thread.process != &init_process ||
+        worker_thread.wait_channel != 0 ||
+        worker_thread.blocked_syscall != 0 ||
+        (uint64_t)(uintptr_t)user_preempt_worker_entry <
+            (uint64_t)(uintptr_t)__user_text_start ||
+        (uint64_t)(uintptr_t)user_preempt_worker_entry >=
+            (uint64_t)(uintptr_t)__user_text_end) {
+        serial_write("ProsenjitOS: ERROR second CPL3 thread is not a ready, valid process thread; state=");
+        serial_hex64(thread_state(&worker_thread));
+        serial_write("; owner=");
+        serial_hex64((uint64_t)(uintptr_t)worker_thread.process);
+        serial_write("; expected=");
+        serial_hex64((uint64_t)(uintptr_t)&init_process);
+        serial_write("\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    /*
+     * Earlier interrupt-frame unit regressions intentionally leave a synthetic
+     * CPL0 frame attached to this READY worker. Replace that test frame only
+     * after confirming it is not current, blocked, or waiting.
+     */
+    worker_thread.interrupt_frame = 0;
+    worker_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    {
+        struct pros_interrupt_frame *worker_frame =
+            &worker_thread.user_interrupt_frame_storage;
+        uint64_t *frame_words = (uint64_t *)(uintptr_t)worker_frame;
+        for (uint32_t i = 0u;
+             i < sizeof(*worker_frame) / sizeof(uint64_t); ++i)
+            frame_words[i] = 0u;
+        worker_frame->rip = PROSENJIT_USER_CODE_VA +
+            ((uint64_t)(uintptr_t)user_preempt_worker_entry -
+             (uint64_t)(uintptr_t)__user_text_start);
+        worker_frame->cs = 0x1Bu;
+        worker_frame->rflags = 0x202u;
+        worker_frame->user_rsp = worker_stack_va + PROSENJIT_PAGE_SIZE;
+        worker_frame->user_ss = 0x23u;
+        worker_thread.interrupt_frame = worker_frame;
+        worker_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
+        if (worker_frame->rip < PROSENJIT_USER_CODE_VA ||
+            worker_frame->rip >= PROSENJIT_USER_CODE_VA + user_text_size ||
+            worker_frame->user_rsp != 0x0000008000005000ULL) {
+            serial_write("ProsenjitOS: ERROR second CPL3 IRET frame validation failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    serial_write("ProsenjitOS: second CPL3 thread and private user stack published\n");
     serial_write("ProsenjitOS: initial CPL3 thread FS/GS state validated\n");
-    serial_write("ProsenjitOS: entering CPL3 user-mode syscall test\n");
+    serial_write("ProsenjitOS: entering two-thread CPL3 timer-preemption test\n");
     enter_user_mode(elf_result.entry, elf_result.stack_top, user_test_handle);
 }

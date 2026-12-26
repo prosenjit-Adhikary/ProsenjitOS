@@ -96,6 +96,7 @@ static void thread_publish_current(struct pros_thread *next)
 }
 #endif
 static struct pros_thread *thread_registry;
+static volatile uint64_t user_user_handoff_count;
 
 extern uint64_t cpu_get_kernel_stack(void);
 extern char stack_top[];
@@ -358,6 +359,7 @@ int thread_manager_init(void) {
     runq_tail = 0;
     current_thread = 0;
     thread_registry = 0;
+    user_user_handoff_count = 0u;
     for (uint32_t i = 0; i < (PROS_THREAD_STACK_SLOT_COUNT + 63u) / 64u; ++i)
         thread_stack_slots[i] = 0u;
     return 0;
@@ -909,6 +911,12 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
 
     thread_publish_current(next);
 
+    if (prev && prev != next &&
+        frame_kind == PROS_INTERRUPT_FRAME_USER &&
+        next->interrupt_frame_kind == PROS_INTERRUPT_FRAME_USER &&
+        prev->process && prev->process == next->process)
+        ++user_user_handoff_count;
+
     if (next->interrupt_frame)
         return next->interrupt_frame;
 
@@ -1133,6 +1141,11 @@ uint64_t thread_blocked_count(void) {
         if (thread->state == PROS_THREAD_BLOCKED)
             ++count;
     return count;
+}
+
+uint64_t thread_user_user_handoff_count(void)
+{
+    return __atomic_load_n(&user_user_handoff_count, __ATOMIC_ACQUIRE);
 }
 
 uint64_t thread_dead_count(void) {

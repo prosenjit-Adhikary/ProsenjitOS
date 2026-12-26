@@ -213,9 +213,9 @@ enter_user_mode:
     push qword 0x23
     push rdx
     pushfq
-    ; User-mode timer preemption is not yet scheduler-safe. Keep IF clear
-    ; until user interrupt-frame/address-space switching is implemented.
-    and qword [rsp], ~0x200
+    ; The kernel publishes two validated process-owned CPL3 frames before
+    ; this entry. Enable maskable interrupts only after IRETQ enters CPL3.
+    or qword [rsp], 0x200
     push qword 0x1B
     push rax
     mov rdi, r8
@@ -460,12 +460,31 @@ user_test_entry:
     cmp rax, rbx
     jne .user_halt
 
+    ; The second live CPL3 thread sets this shared marker when the timer
+    ; scheduler first hands execution to it. Wait until the kernel has also
+    ; timer-switched back to this thread; the completion syscall checks the
+    ; scheduler's independent USER-to-USER handoff count.
+.wait_for_user_preemption:
+    cmp byte [r14 + 8], 0xA5
+    jne .wait_for_user_preemption
+
     ; Ask the kernel to finish the CPL3 test. The kernel validates the
-    ; caller privilege and user mapping before returning to its trampoline.
+    ; caller privilege, user mapping, FS/GS state and counted timer handoffs.
     mov rax, 2
     int 0x80
 .user_halt:
     jmp .user_halt
+
+; A distinct user entry point used by the second process-owned thread. It
+; shares the process data page but has a separately mapped user stack.
+align 16
+global user_preempt_worker_entry
+user_preempt_worker_entry:
+    mov rax, 0x0000008000001008
+    mov byte [rax], 0xA5
+.user_preempt_worker_spin:
+    pause
+    jmp .user_preempt_worker_spin
 
 section .data
 align 8

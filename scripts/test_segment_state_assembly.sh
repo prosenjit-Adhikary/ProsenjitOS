@@ -64,6 +64,13 @@ grep -Fq 'swapgs' <<<"$common_isr"
 grep -Fq 'cli' <<<"$user_entry"
 grep -Fq 'swapgs' <<<"$user_entry"
 grep -Fq 'iretq' <<<"$user_entry"
+grep -Fq 'or qword [rsp], 0x200' <<<"$user_entry" || {
+    echo "CPL3 entry must enable IF only after validated user frames are published" >&2
+    exit 1
+}
+grep -Fq 'worker_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER' "$KERNEL"
+grep -Fq 'thread_user_user_handoff_count()' "$KERNEL"
+grep -Fq 'user_preempt_worker_entry' "$BOOT"
 
 # Firmware-provided segment bases must be cleared before the IDT is loaded.
 grep -Fq 'mov ecx, 0xC0000100' "$BOOT"
