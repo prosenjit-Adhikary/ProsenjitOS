@@ -17,6 +17,21 @@ static int process_has_children(const struct pros_process *process);
 static struct pros_process *process_list;
 static uint64_t next_pid = 1;
 
+#ifndef PROSENJIT_HOST_TEST
+static uint64_t process_irq_save_disable(void)
+{
+    uint64_t flags;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
+    return flags;
+}
+
+static void process_irq_restore(uint64_t flags)
+{
+    if (flags & (1ULL << 9))
+        __asm__ volatile ("sti" : : : "memory");
+}
+#endif
+
 int process_manager_init(void) {
     process_list = 0;
     current_process = 0;
@@ -375,18 +390,32 @@ uint64_t process_transfer_handle_move(struct pros_process *source,
 }
 
 void process_set_current(struct pros_process *process) {
+#ifndef PROSENJIT_HOST_TEST
+    uint64_t irq_flags = process_irq_save_disable();
+#endif
     struct pros_process *next = process_is_active(process) ? process : 0;
     if (next != current_process) {
         if (next) {
-            if (address_space_switch(&next->address_space) != 0) return;
+            if (address_space_switch(&next->address_space) != 0) {
+#ifndef PROSENJIT_HOST_TEST
+                process_irq_restore(irq_flags);
+#endif
+                return;
+            }
             current_process = next;
         } else {
-            if (paging_switch_kernel() != 0) return;
+            if (paging_switch_kernel() != 0) {
+#ifndef PROSENJIT_HOST_TEST
+                process_irq_restore(irq_flags);
+#endif
+                return;
+            }
             current_process = 0;
         }
     }
 #ifndef PROSENJIT_HOST_TEST
     kernel_cpu_set_current_process(current_process);
+    process_irq_restore(irq_flags);
 #endif
 }
 
