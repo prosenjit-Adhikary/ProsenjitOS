@@ -50,6 +50,29 @@ int pros_apic_decode_base_msr(uint64_t value, uint8_t has_msr,
     return PROS_APIC_OK;
 }
 
+int pros_apic_validate_lapic_admission(
+    const struct pros_apic_base_info *base,
+    uint64_t madt_lapic_address,
+    uint8_t expected_bsp_apic_id,
+    const struct pros_apic_lapic_info *lapic)
+{
+    if (!base || !lapic)
+        return PROS_APIC_EINVAL;
+    if (!base->globally_enabled || base->x2apic_enabled || !base->is_bsp)
+        return PROS_APIC_EUNSUPPORTED;
+    if (base->physical_base == 0u ||
+        (base->physical_base & (APIC_PAGE_SIZE - 1u)) != 0u)
+        return PROS_APIC_ERANGE;
+    if (madt_lapic_address != 0u &&
+        (madt_lapic_address != base->physical_base ||
+         (madt_lapic_address & (APIC_PAGE_SIZE - 1u)) != 0u))
+        return PROS_APIC_EFORMAT;
+    if (lapic->apic_id != expected_bsp_apic_id ||
+        lapic->version == 0u)
+        return PROS_APIC_EFORMAT;
+    return PROS_APIC_OK;
+}
+
 int pros_apic_validate_madt_topology(const struct pros_acpi_madt_info *madt,
                                      uint8_t physical_address_bits)
 {

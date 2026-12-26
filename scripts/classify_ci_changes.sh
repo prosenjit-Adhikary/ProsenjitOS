@@ -99,7 +99,7 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       iso_build=true
       iso_boot=true
       ;;
-    tests/apic_base_test.c)
+    tests/apic_base_test.c|scripts/test_lapic_mmio_probe_contract.sh)
       kernel_build=true
       iso_build=true
       iso_boot=true
