@@ -188,4 +188,4 @@ Start Part 2 with a source-first **native process execution and VM integration g
 - Corrected the timer no-switch frame cleanup to skip only vector/error (16 bytes), preserving saved RAX; replaced the old incorrect source invariant with an explicit regression assertion.
 - Not yet validated: exact-head Build/Boot, Security Architecture, ISO QEMU, Native BIOS QEMU. CPL3 timer preemption remains gated off; AP startup, AP-online scheduler participation, SMP queue/registry/IPC safety, and remote TLB shootdown remain incomplete.
 
-- Scheduler park/error paths now detach FS/GS and the current-thread mirror, update active and prepared RSP0, then switch the actual RSP to the bootstrap stack before STI/HLT. This avoids idling on a blocked/dead thread stack; it is BSP-only and does not complete SMP reclamation or remote TLB quiescence.
+- Scheduler park/error paths now detach FS/GS and the current-thread mirror, update active and prepared RSP0, switch to kernel CR3, then move the actual RSP to the bootstrap stack before STI/HLT. This avoids idling on a blocked/dead thread stack; it is BSP-only and does not complete SMP reclamation or remote TLB quiescence.
