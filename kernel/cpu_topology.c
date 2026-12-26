@@ -58,3 +58,23 @@ int pros_cpu_topology_build(const struct pros_acpi_madt_info *madt,
     *out = result;
     return PROS_CPU_TOPOLOGY_OK;
 }
+
+/*
+ * Construct a fail-closed BSP-only topology for boot paths without a usable
+ * MADT/xAPIC identity. No AP candidate is invented or made online.
+ */
+int pros_cpu_topology_build_bsp(uint32_t bsp_apic_id,
+                                struct pros_cpu_topology *out)
+{
+    struct pros_cpu_topology result = {0};
+    if (!out || bsp_apic_id > 0xFFu)
+        return PROS_CPU_TOPOLOGY_EINVAL;
+    result.count = 1u;
+    result.bsp_index = 0u;
+    result.cpus[0].processor_uid = 0u;
+    result.cpus[0].apic_id = bsp_apic_id;
+    result.cpus[0].x2apic = 0u;
+    result.cpus[0].is_bsp = 1u;
+    *out = result;
+    return PROS_CPU_TOPOLOGY_OK;
+}

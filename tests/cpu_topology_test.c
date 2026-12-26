@@ -53,6 +53,21 @@ int main(void)
     CHECK(pros_cpu_topology_build(&madt, 2u, 0u, &topology) == PROS_CPU_TOPOLOGY_EFORMAT);
     CHECK(pros_cpu_topology_build(NULL, 2u, 0u, &topology) == PROS_CPU_TOPOLOGY_EINVAL);
     CHECK(pros_cpu_topology_build(&madt, 2u, 2u, &topology) == PROS_CPU_TOPOLOGY_EINVAL);
+    {
+        struct pros_cpu_topology fallback, before_fallback;
+        memset(&fallback, 0xA5, sizeof(fallback));
+        CHECK(pros_cpu_topology_build_bsp(3u, &fallback) == PROS_CPU_TOPOLOGY_OK);
+        CHECK(fallback.count == 1u && fallback.bsp_index == 0u &&
+              fallback.cpus[0].apic_id == 3u &&
+              fallback.cpus[0].is_bsp == 1u &&
+              fallback.cpus[0].x2apic == 0u);
+        before_fallback = fallback;
+        CHECK(pros_cpu_topology_build_bsp(0x100u, &fallback) ==
+              PROS_CPU_TOPOLOGY_EINVAL);
+        CHECK(memcmp(&fallback, &before_fallback, sizeof(fallback)) == 0);
+        CHECK(pros_cpu_topology_build_bsp(0u, NULL) ==
+              PROS_CPU_TOPOLOGY_EINVAL);
+    }
     puts("cpu_topology_test: PASS");
     return 0;
 }

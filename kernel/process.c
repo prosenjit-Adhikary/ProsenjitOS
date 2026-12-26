@@ -3,6 +3,9 @@
 #include "paging.h"
 #include "thread.h"
 #include "security_monitor.h"
+#ifndef PROSENJIT_HOST_TEST
+#include "kernel_cpu.h"
+#endif
 
 extern int paging_switch_kernel(void);
 
@@ -14,10 +17,36 @@ static int process_has_children(const struct pros_process *process);
 static struct pros_process *process_list;
 static uint64_t next_pid = 1;
 
+#ifndef PROSENJIT_HOST_TEST
+static uint64_t process_irq_save_disable(void)
+{
+    uint64_t flags;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
+    return flags;
+}
+
+static void process_irq_restore(uint64_t flags)
+{
+    if (flags & (1ULL << 9))
+        __asm__ volatile ("sti" : : : "memory");
+}
+#endif
+
 int process_manager_init(void) {
+#ifndef PROSENJIT_HOST_TEST
+    uint64_t irq_flags = process_irq_save_disable();
+    if (paging_switch_kernel() != 0) {
+        process_irq_restore(irq_flags);
+        return -1;
+    }
+#endif
     process_list = 0;
     current_process = 0;
     next_pid = 1;
+#ifndef PROSENJIT_HOST_TEST
+    kernel_cpu_set_current_process(0);
+    process_irq_restore(irq_flags);
+#endif
     return 0;
 }
 
@@ -50,13 +79,13 @@ int process_unregister(struct pros_process *process) {
         process->address_space.root != 0 || process->object.refcount != 1 ||
         thread_process_has_live(process) || thread_process_is_current(process))
         return -1;
+    if (current_process == process) {
+        process_set_current(0);
+        if (current_process == process) return -1;
+    }
     if (thread_reap_process(process) != 0) return -1;
     *link = process->next;
     process->next = 0;
-    if (current_process == process) {
-        current_process = 0;
-        (void)paging_switch_kernel();
-    }
 
     /*
      * Security telemetry is lifetime-scoped. At final reap, discard
@@ -177,16 +206,24 @@ int process_exit(struct pros_process *process, int32_t exit_code) {
         process->state == PROS_PROCESS_ZOMBIE ||
         process_has_children(process))
         return -1;
+#ifndef PROSENJIT_HOST_TEST
+    {
+        uint64_t flags;
+        __asm__ volatile ("pushfq; popq %0" : "=r"(flags));
+        if (flags & (1ULL << 9))
+            return -1;
+    }
+#endif
 
     if (current_process == process) {
         /*
          * Return to the kernel address space before terminating the current
-         * process. A failed CR3 transition leaves both process and thread
-         * state untouched, so the exit remains retryable.
+         * process. process_set_current also publishes the CPU-local process
+         * mirror; a failed CR3 transition leaves both states untouched.
          */
-        if (paging_switch_kernel() != 0)
+        process_set_current(0);
+        if (current_process == process)
             return -1;
-        current_process = 0;
     }
 
     if (thread_terminate_process(process) != 0)
@@ -372,15 +409,33 @@ uint64_t process_transfer_handle_move(struct pros_process *source,
 }
 
 void process_set_current(struct pros_process *process) {
+#ifndef PROSENJIT_HOST_TEST
+    uint64_t irq_flags = process_irq_save_disable();
+#endif
     struct pros_process *next = process_is_active(process) ? process : 0;
-    if (next == current_process) return;
-    if (next) {
-        if (address_space_switch(&next->address_space) != 0) return;
-        current_process = next;
-    } else {
-        if (paging_switch_kernel() != 0) return;
-        current_process = 0;
+    if (next != current_process) {
+        if (next) {
+            if (address_space_switch(&next->address_space) != 0) {
+#ifndef PROSENJIT_HOST_TEST
+                process_irq_restore(irq_flags);
+#endif
+                return;
+            }
+            current_process = next;
+        } else {
+            if (paging_switch_kernel() != 0) {
+#ifndef PROSENJIT_HOST_TEST
+                process_irq_restore(irq_flags);
+#endif
+                return;
+            }
+            current_process = 0;
+        }
     }
+#ifndef PROSENJIT_HOST_TEST
+    kernel_cpu_set_current_process(current_process);
+    process_irq_restore(irq_flags);
+#endif
 }
 
 struct pros_process *process_current(void) {

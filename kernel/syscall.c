@@ -4,6 +4,7 @@
 #include "prosenjit.h"
 #include "process.h"
 #include "thread.h"
+#include "segment_state.h"
 #include "intent.h"
 #include "ipc.h"
 #include "usercopy.h"
@@ -92,7 +93,22 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
         registers[0] = PROSENJIT_SYSCALL_EPERM;
         return;
     }
-    if (!syscall_entry_stack_verified) {
+#ifndef PROSENJIT_HOST_TEST
+    if ((cpu_frame[1] & 3u) == 3u) {
+        struct pros_thread *current = thread_current();
+        if (!current ||
+            current->owner_kind != PROS_THREAD_OWNER_PROCESS ||
+            !current->process ||
+            pros_segment_state_validate_current_thread(current) !=
+                PROS_SEGMENT_STATE_OK) {
+            syscall_serial_write("ProsenjitOS: ERROR syscall FS/GS state does not match current thread\n");
+            registers[0] = PROSENJIT_SYSCALL_EPERM;
+            return;
+        }
+        pros_segment_state_note_user_entry();
+    }
+#endif
+    if ((cpu_frame[1] & 3u) == 3u && !syscall_entry_stack_verified) {
         syscall_entry_stack_verified = 1;
         syscall_serial_write("ProsenjitOS: CPL3 syscall per-thread RSP0 and five-word frame validation passed\n");
     }

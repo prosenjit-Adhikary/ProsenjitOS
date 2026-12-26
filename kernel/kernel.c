@@ -22,6 +22,12 @@
 #include "acpi_memory.h"
 #include "acpi_madt.h"
 #include "cpu_features.h"
+#include "cpu_topology.h"
+#include "cpu_runtime.h"
+#include "cpu_local.h"
+#include "cpu_arch.h"
+#include "segment_state.h"
+#include "kernel_cpu.h"
 #include "intent.h"
 #include "ipc.h"
 #include "usercopy.h"
@@ -64,6 +70,7 @@ static struct pros_interrupt_frame scheduler_worker_frame;
 static volatile uint64_t scheduler_test_init_progress;
 static volatile uint64_t scheduler_test_worker_progress;
 static volatile uint64_t health_exception_count;
+static volatile uint64_t health_nmi_count;
 static volatile uint64_t health_page_fault_count;
 static volatile uint64_t health_recovered_page_fault_count;
 static volatile uint64_t health_last_exception_vector;
@@ -116,6 +123,19 @@ static struct pros_boot_v1_module_entry
 static struct pros_boot_v1_view boot_acpi_snapshot_view;
 static uint8_t boot_acpi_snapshot_valid;
 static struct pros_cpu_features boot_cpu_features;
+
+/* BSP-only live CPU-local state. APs remain discovered but offline. */
+static struct pros_cpu_topology boot_cpu_topology_state;
+static struct pros_cpu_runtime boot_cpu_runtime_state;
+static struct pros_cpu_local_registry boot_cpu_local_registry
+    __attribute__((aligned(64)));
+static struct pros_cpu_arch_state boot_cpu_arch_states[
+    PROS_CPU_TOPOLOGY_MAX_CPUS] __attribute__((aligned(64)));
+static struct pros_cpu_local *boot_cpu_current_local_record;
+extern char stack_top[];
+extern char ist1_stack_top[];
+extern char ist2_stack_top[];
+extern char ist3_stack_top[];
 
 #define BOOT_ELF_IMAGE_CAP 65536u
 static uint8_t boot_user_elf[BOOT_ELF_IMAGE_CAP] __attribute__((aligned(16)));
@@ -464,6 +484,165 @@ static void acpi_discover_boot_topology(
     serial_write("\n");
 }
 
+
+static uint32_t kernel_boot_xapic_id(void)
+{
+    uint32_t eax = 1u, ebx = 0u, ecx = 0u, edx = 0u;
+    __asm__ volatile ("cpuid"
+                      : "+a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                      :
+                      : "memory");
+    return (ebx >> 24) & 0xFFu;
+}
+
+/*
+ * Build immutable BSP/AP topology and the validated CPU-local registry.
+ * Firmware topology is used only when the BSP xAPIC identity is provable.
+ * Otherwise, fail closed to a one-CPU topology; no AP is guessed or started.
+ */
+static int kernel_cpu_bootstrap_local(void)
+{
+    const uint32_t bsp_apic_id = boot_cpu_features.has_apic
+        ? kernel_boot_xapic_id() : 0u;
+    int topology_rc = PROS_CPU_TOPOLOGY_ENOBSP;
+
+    if (boot_cpu_features.has_apic && boot_acpi_madt.cpu_count != 0u)
+        topology_rc = pros_cpu_topology_build(
+            &boot_acpi_madt, bsp_apic_id, 0u, &boot_cpu_topology_state);
+
+    if (topology_rc != PROS_CPU_TOPOLOGY_OK) {
+        serial_write("ProsenjitOS: CPU topology using BSP-only fallback; MADT rc=");
+        serial_hex64((uint64_t)(int64_t)topology_rc);
+        serial_write("\n");
+        if (pros_cpu_topology_build_bsp(
+                bsp_apic_id, &boot_cpu_topology_state) !=
+            PROS_CPU_TOPOLOGY_OK)
+            return -1;
+    }
+
+    if (pros_cpu_runtime_init(&boot_cpu_runtime_state,
+                              &boot_cpu_topology_state) !=
+            PROS_CPU_RUNTIME_OK ||
+        pros_cpu_local_init(&boot_cpu_local_registry,
+                            &boot_cpu_topology_state) !=
+            PROS_CPU_LOCAL_OK)
+        return -2;
+
+    boot_cpu_current_local_record = pros_cpu_local_by_id(
+        &boot_cpu_local_registry, boot_cpu_topology_state.bsp_index);
+    if (!boot_cpu_current_local_record ||
+        boot_cpu_current_local_record->self !=
+            (uint64_t)(uintptr_t)boot_cpu_current_local_record ||
+        boot_cpu_current_local_record->online != 1u)
+        return -3;
+
+    boot_cpu_current_local_record->kernel_stack_top =
+        (uint64_t)(uintptr_t)stack_top;
+    boot_cpu_current_local_record->bootstrap_stack_top =
+        (uint64_t)(uintptr_t)stack_top;
+    boot_cpu_current_local_record->ist1_stack_top =
+        (uint64_t)(uintptr_t)ist1_stack_top;
+    boot_cpu_current_local_record->ist2_stack_top =
+        (uint64_t)(uintptr_t)ist2_stack_top;
+    boot_cpu_current_local_record->ist3_stack_top =
+        (uint64_t)(uintptr_t)ist3_stack_top;
+    {
+        struct {
+            uint16_t limit;
+            uint64_t base;
+        } __attribute__((packed)) active_idtr;
+        __asm__ volatile ("sidt %0" : "=m"(active_idtr));
+        if (active_idtr.limit == 0u || active_idtr.base < 0x00100000u ||
+            active_idtr.base >= 0x40000000u)
+            return -6;
+        boot_cpu_current_local_record->idt_base = active_idtr.base;
+        boot_cpu_current_local_record->idt_limit = active_idtr.limit;
+    }
+
+    if (pros_cpu_arch_prepare(
+            &boot_cpu_arch_states[boot_cpu_topology_state.bsp_index],
+            boot_cpu_current_local_record,
+            (uint64_t)(uintptr_t)stack_top,
+            (uint64_t)(uintptr_t)ist1_stack_top,
+            (uint64_t)(uintptr_t)ist2_stack_top,
+            (uint64_t)(uintptr_t)ist3_stack_top) != PROS_CPU_ARCH_OK ||
+        pros_cpu_arch_validate(
+            &boot_cpu_arch_states[boot_cpu_topology_state.bsp_index],
+            boot_cpu_current_local_record) != PROS_CPU_ARCH_OK)
+        return -4;
+
+    if (pros_cpu_local_validate(&boot_cpu_local_registry) !=
+            PROS_CPU_LOCAL_OK ||
+        pros_cpu_runtime_online_count(&boot_cpu_runtime_state) != 1u)
+        return -5;
+
+    serial_write("ProsenjitOS: BSP CPU-local registry and GDT/TSS descriptor preparation passed; APs remain offline\n");
+    return 0;
+}
+
+struct pros_cpu_local *kernel_cpu_current_local(void)
+{
+    struct pros_cpu_local *cpu = boot_cpu_current_local_record;
+    if (!cpu || cpu->self != (uint64_t)(uintptr_t)cpu ||
+        __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 1u)
+        return 0;
+    return cpu;
+}
+
+struct pros_cpu_local *kernel_cpu_current_local_candidate(void)
+{
+    struct pros_cpu_local *cpu = boot_cpu_current_local_record;
+    if (!cpu || cpu->self != (uint64_t)(uintptr_t)cpu ||
+        cpu->logical_id != boot_cpu_topology_state.bsp_index)
+        return 0;
+    return cpu;
+}
+
+extern int cpu_set_kernel_stack(uint64_t stack_top);
+
+void kernel_cpu_set_current_process(struct pros_process *process)
+{
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    if (!cpu) {
+        for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
+    }
+    __atomic_store_n(&cpu->current_process,
+                     (uint64_t)(uintptr_t)process, __ATOMIC_RELEASE);
+}
+
+int kernel_cpu_set_kernel_stack(uint64_t stack_top)
+{
+    struct pros_cpu_local *cpu;
+    struct pros_cpu_arch_state *arch;
+    uint64_t old_top, flags;
+
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
+    cpu = kernel_cpu_current_local();
+    if (!cpu || stack_top == 0u) {
+        if (flags & (1ULL << 9))
+            __asm__ volatile ("sti" : : : "memory");
+        return -1;
+    }
+    old_top = cpu->kernel_stack_top;
+    arch = pros_cpu_arch_state_for_cpu(
+        cpu, boot_cpu_arch_states, boot_cpu_topology_state.count);
+    if (!arch || pros_cpu_arch_set_rsp0(arch, cpu, stack_top) !=
+                     PROS_CPU_ARCH_OK) {
+        if (flags & (1ULL << 9))
+            __asm__ volatile ("sti" : : : "memory");
+        return -1;
+    }
+    if (cpu_set_kernel_stack(stack_top) != 0) {
+        (void)pros_cpu_arch_set_rsp0(arch, cpu, old_top);
+        if (flags & (1ULL << 9))
+            __asm__ volatile ("sti" : : : "memory");
+        return -1;
+    }
+    if (flags & (1ULL << 9))
+        __asm__ volatile ("sti" : : : "memory");
+    return 0;
+}
+
 static void native_storage_fail(const char *stage, int rc)
 {
     serial_write("ProsenjitOS: ERROR native storage test ");
@@ -484,7 +663,7 @@ struct idt_gate {
     uint32_t zero;
 } __attribute__((packed));
 
-static struct idt_gate idt[IDT_ENTRIES];
+static struct idt_gate idt[IDT_ENTRIES] __attribute__((aligned(4096)));
 extern void idt_load(const struct idt_pointer *ptr);
 extern void isr128(void);
 extern void isr32(void);
@@ -565,13 +744,41 @@ void idt_init(void) {
     idt_set_gate(128, isr128, 0);
     idt[128].type_attr = 0xEE;
     struct idt_pointer ptr = { (uint16_t)(sizeof(idt) - 1u), (uint64_t)idt };
+    struct idt_pointer active;
     idt_load(&ptr);
+    __asm__ volatile ("sidt %0" : "=m"(active));
+    if (active.limit != ptr.limit || active.base != ptr.base) {
+        serial_write("ProsenjitOS: ERROR IDTR load mismatch expected limit/base=");
+        serial_hex64(ptr.limit);
+        serial_write("/");
+        serial_hex64(ptr.base);
+        serial_write(" actual=");
+        serial_hex64(active.limit);
+        serial_write("/");
+        serial_hex64(active.base);
+        serial_write("\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
 }
 uint64_t kernel_exception_count(void) { return health_exception_count; }
 uint64_t kernel_page_fault_count(void) { return health_page_fault_count; }
 uint64_t kernel_recovered_page_fault_count(void) { return health_recovered_page_fault_count; }
 uint64_t kernel_last_exception_vector(void) { return health_last_exception_vector; }
 uint64_t kernel_last_exception_rip(void) { return health_last_exception_rip; }
+
+/*
+ * NMI dispatch is intentionally lock-free: it never allocates, logs to serial,
+ * touches scheduler state, or enters the ordinary re-entrancy guarded
+ * exception reporter. The assembly entry has already established kernel GS.
+ */
+void nmi_dispatch(uint64_t *frame)
+{
+    if (!frame || frame[0] != 2u)
+        return;
+    __atomic_fetch_add(&health_nmi_count, 1u, __ATOMIC_RELAXED);
+    if (boot_cpu_features.has_msr)
+        pros_segment_state_nmi_observe();
+}
 
 void exception_dispatch(uint64_t *frame) {
     /* Recover only #GP at the exact RDMSR/WRMSR instructions used by the
@@ -671,11 +878,19 @@ void exception_dispatch(uint64_t *frame) {
 }
 
 void user_mode_test_complete(void) {
+    if (pros_segment_state_validate_kernel_context() !=
+            PROS_SEGMENT_STATE_OK ||
+        pros_segment_state_user_entry_count() == 0u) {
+        serial_write("ProsenjitOS: ERROR CPL3 exit did not restore kernel FS/GS state\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: CPL3 exit restored kernel GS/FS state; user entry count = ");
+    serial_hex64(pros_segment_state_user_entry_count());
+    serial_write("\n");
     serial_write("ProsenjitOS: CPL3 user-mode and IPC syscall test passed\n");
     vga_write("ProsenjitOS: CPL3 user mode online", 0x0F);
     for (;;) __asm__ volatile ("cli; hlt");
 }
-
 
 static int xhci_usb_fatfs_persistence_test(struct pros_usb_msc *msc)
 {
@@ -1103,6 +1318,33 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ACPI topology discovery skipped: no stable Boot v1 metadata snapshot\n");
     }
 
+
+    {
+        int cpu_bootstrap_rc = kernel_cpu_bootstrap_local();
+        if (cpu_bootstrap_rc != 0) {
+            serial_write("ProsenjitOS: ERROR BSP CPU-local bootstrap failed rc=");
+            serial_hex64((uint64_t)(int64_t)cpu_bootstrap_rc);
+            serial_write("\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    if (!boot_cpu_features.has_msr ||
+        pros_segment_state_init_cpu(boot_cpu_current_local_record) !=
+            PROS_SEGMENT_STATE_OK) {
+        serial_write("ProsenjitOS: ERROR GS_BASE/KERNEL_GS_BASE initialization failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (pros_segment_state_selftest(boot_cpu_current_local_record) !=
+            PROS_SEGMENT_STATE_OK ||
+        pros_segment_state_thread_switch_selftest() !=
+            PROS_SEGMENT_STATE_OK ||
+        pros_segment_state_validate_kernel_context() !=
+            PROS_SEGMENT_STATE_OK) {
+        serial_write("ProsenjitOS: ERROR SWAPGS/NMI/FS-GS transition self-test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: GS_BASE/KERNEL_GS_BASE, SWAPGS, NMI entry and FS/GS thread-state self-tests passed\n");
+
     if (heap_init() != 0) {
         serial_write("ProsenjitOS: ERROR kernel heap initialization failed\n");
         vga_write("ProsenjitOS: heap initialization failed", 0x4F);
@@ -1516,9 +1758,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             (uint64_t)(uintptr_t)thread_lifecycle.kernel_stack_base +
             thread_lifecycle.kernel_stack_size;
         if (!thread_lifecycle.kernel_stack_base ||
-            cpu_set_kernel_stack(dead_stack_top) != 0 ||
+            kernel_cpu_set_kernel_stack(dead_stack_top) != 0 ||
             thread_reap_process(&thread_lifecycle_process) == 0 ||
-            cpu_set_kernel_stack(saved_rsp0) != 0) {
+            kernel_cpu_set_kernel_stack(saved_rsp0) != 0) {
             serial_write("ProsenjitOS: ERROR active TSS stack was not protected from reap\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
@@ -1665,7 +1907,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: IPC wait-queue block/wakeup test passed\n");
-    serial_write("ProsenjitOS: IPC early-wakeup stale-frame retry regression passed\\n");
+    serial_write("ProsenjitOS: IPC early-wakeup stale-frame retry regression passed\n");
 
     /*
      * Regression: if a message is already queued when a receiver tries to
@@ -1696,7 +1938,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                             sizeof(drained_message), &drained_length) != PROSENJIT_IPC_OK ||
         drained_length != sizeof(wait_message) ||
         ipc_channel_count(&ipc_wait_test) != 0) {
-        serial_write("ProsenjitOS: ERROR IPC cancellation test message drain failed\\n");
+        serial_write("ProsenjitOS: ERROR IPC cancellation test message drain failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     init_thread.user_interrupt_frame_storage.rax = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
@@ -1716,7 +1958,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         thread_state(&init_thread) != PROS_THREAD_BLOCKED ||
         init_thread.wait_channel != &ipc_wait_test ||
         ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EEMPTY) {
-        serial_write("ProsenjitOS: ERROR IPC waiter cancellation registration regression failed\\n");
+        serial_write("ProsenjitOS: ERROR IPC waiter cancellation registration regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     if (thread_wake(&init_thread) != 0 ||
@@ -1730,10 +1972,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         thread_schedule() != 0 ||
         thread_current() != &init_thread ||
         thread_state(&init_thread) != PROS_THREAD_RUNNING) {
-        serial_write("ProsenjitOS: ERROR IPC waiter cancellation wake recovery regression failed\\n");
+        serial_write("ProsenjitOS: ERROR IPC waiter cancellation wake recovery regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: IPC waiter cancellation and wake recovery regression passed\\n");
+    serial_write("ProsenjitOS: IPC waiter cancellation and wake recovery regression passed\n");
 
     /* Regression guard for interrupt-driven scheduler frame save/restore. */
     scheduler_init_frame.rax = 0x1111111111111111ULL;
@@ -2588,7 +2830,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                             &resources->device_slot.msc);
                         serial_write("ProsenjitOS: ERROR xHCI MSC controller owner rebinding failed; block publication revoked; detach rc = ");
                         serial_hex64((uint64_t)(int64_t)detach_rc);
-                        serial_write("; DMA owner retained\\n");
+                        serial_write("; DMA owner retained\n");
                     }
                     ++xhci_attached_count;
                     if (rc == PROS_USB_XHCI_OK) {
@@ -2759,6 +3001,18 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
 
     serial_write("ProsenjitOS: switching to CPL3 user address space\n");
     /*
+     * process_selftest() resets the registry for isolated lifecycle checks.
+     * Re-publish the boot process before entering user mode.
+     */
+    {
+        struct pros_process *registered = process_lookup(init_process.pid);
+        if ((registered && registered != &init_process) ||
+            (!registered && process_register(&init_process) != 0)) {
+            serial_write("ProsenjitOS: ERROR could not restore init process registry membership\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    /*
      * Keep the process-context identity synchronized with CR3. The syscall
      * dispatcher resolves capabilities through process_current(); switching
      * only the page tables here can leave a valid user address space paired
@@ -2770,6 +3024,26 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR final user process/address-space switch failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    struct pros_cpu_local *initial_cpu = kernel_cpu_current_local();
+    if (!initial_cpu) {
+        serial_write("ProsenjitOS: ERROR BSP CPU-local record unavailable before CPL3 entry\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    struct pros_thread *initial_user_thread = thread_current();
+    if (!initial_user_thread ||
+        initial_user_thread->owner_kind != PROS_THREAD_OWNER_PROCESS ||
+        initial_user_thread->process != &init_process ||
+        process_current() != &init_process ||
+        __atomic_load_n(&initial_cpu->current_thread, __ATOMIC_ACQUIRE) !=
+            (uint64_t)(uintptr_t)initial_user_thread ||
+        __atomic_load_n(&initial_cpu->current_process, __ATOMIC_ACQUIRE) !=
+            (uint64_t)(uintptr_t)&init_process ||
+        pros_segment_state_validate_current_thread(initial_user_thread) !=
+            PROS_SEGMENT_STATE_OK) {
+        serial_write("ProsenjitOS: ERROR initial CPL3 thread/process/CPU-local FS/GS state mismatch\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: initial CPL3 thread FS/GS state validated\n");
     serial_write("ProsenjitOS: entering CPL3 user-mode syscall test\n");
     enter_user_mode(elf_result.entry, elf_result.stack_top, user_test_handle);
 }

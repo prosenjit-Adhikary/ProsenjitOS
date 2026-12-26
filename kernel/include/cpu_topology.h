@@ -37,4 +37,8 @@ int pros_cpu_topology_build(const struct pros_acpi_madt_info *madt,
                             uint32_t bsp_apic_id, uint8_t x2apic_available,
                             struct pros_cpu_topology *out);
 
+/* One-CPU fallback when firmware topology is unavailable or unsupported. */
+int pros_cpu_topology_build_bsp(uint32_t bsp_apic_id,
+                                struct pros_cpu_topology *out);
+
 #endif

@@ -1,5 +1,12 @@
 #include <stddef.h>
 #include "thread.h"
+#ifndef PROSENJIT_HOST_TEST
+#include "segment_state.h"
+#include "kernel_cpu.h"
+#include "cpu_local.h"
+#else
+extern int cpu_set_kernel_stack(uint64_t stack_top);
+#endif
 #include "ipc.h"
 #include "heap.h"
 #include "memory.h"
@@ -8,9 +15,88 @@
 static struct pros_thread *runq_head;
 static struct pros_thread *runq_tail;
 static struct pros_thread *current_thread;
+
+#ifdef PROSENJIT_HOST_TEST
+static void thread_segment_state_fail_closed(void) { __builtin_trap(); }
+static uint64_t thread_irq_save_disable(void) { return 0u; }
+static void thread_irq_restore(uint64_t flags) { (void)flags; }
+static int thread_set_kernel_stack(uint64_t top)
+{
+    return cpu_set_kernel_stack(top);
+}
+static void thread_clear_current_segment_state(void)
+{
+    current_thread = 0;
+}
+static void thread_publish_current(struct pros_thread *next)
+{
+    current_thread = next;
+    current_thread->state = PROS_THREAD_RUNNING;
+}
+#else
+static void thread_segment_state_fail_closed(void)
+{
+    for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
+}
+
+static uint64_t thread_irq_save_disable(void)
+{
+    uint64_t flags;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
+    return flags;
+}
+
+static void thread_irq_restore(uint64_t flags)
+{
+    if (flags & (1ULL << 9))
+        __asm__ volatile ("sti" : : : "memory");
+}
+
+static int thread_set_kernel_stack(uint64_t top)
+{
+    return kernel_cpu_set_kernel_stack(top);
+}
+
+static void thread_clear_current_segment_state(void)
+{
+    uint64_t flags = thread_irq_save_disable();
+    if (pros_segment_state_detach_current(current_thread) !=
+        PROS_SEGMENT_STATE_OK)
+        thread_segment_state_fail_closed();
+    /* The bootstrap stack and idle loop are kernel-address-space resources. */
+    process_set_current(0);
+    if (process_current() != 0)
+        thread_segment_state_fail_closed();
+    {
+        struct pros_cpu_local *cpu = kernel_cpu_current_local();
+        if (!cpu)
+            thread_segment_state_fail_closed();
+        __atomic_store_n(&cpu->current_thread, 0u, __ATOMIC_RELEASE);
+    }
+    current_thread = 0;
+    thread_irq_restore(flags);
+}
+
+static void thread_publish_current(struct pros_thread *next)
+{
+    uint64_t flags = thread_irq_save_disable();
+    if (pros_segment_state_switch(current_thread, next) !=
+        PROS_SEGMENT_STATE_OK)
+        thread_segment_state_fail_closed();
+    {
+        struct pros_cpu_local *cpu = kernel_cpu_current_local();
+        if (!cpu)
+            thread_segment_state_fail_closed();
+        __atomic_store_n(&cpu->current_thread,
+                         (uint64_t)(uintptr_t)next, __ATOMIC_RELEASE);
+    }
+    current_thread = next;
+    current_thread->state = PROS_THREAD_RUNNING;
+    thread_irq_restore(flags);
+}
+#endif
 static struct pros_thread *thread_registry;
 
-extern int cpu_set_kernel_stack(uint64_t stack_top);
 extern uint64_t cpu_get_kernel_stack(void);
 extern char stack_top[];
 
@@ -135,20 +221,49 @@ static int thread_activate_kernel_stack(const struct pros_thread *thread) {
         top < 0xFFFF800000000000ULL)
         return -1;
 
-    return cpu_set_kernel_stack(top);
+    return kernel_cpu_set_kernel_stack(top);
 }
 
 static int thread_activate_bootstrap_stack(void) {
     uint64_t top = (uint64_t)(uintptr_t)stack_top;
     if (!top || (top & 0xFULL) != 0)
         return -1;
-    return cpu_set_kernel_stack(top);
+    return thread_set_kernel_stack(top);
+}
+
+static void thread_activate_bootstrap_stack_or_halt(void)
+{
+    if (thread_activate_bootstrap_stack() != 0)
+        thread_segment_state_fail_closed();
+}
+
+static __attribute__((noreturn)) void thread_park_on_bootstrap_stack(void)
+{
+    uint64_t top = (uint64_t)(uintptr_t)stack_top;
+    thread_activate_bootstrap_stack_or_halt();
+#ifdef PROSENJIT_HOST_TEST
+    (void)top;
+    __builtin_trap();
+#else
+    __asm__ volatile (
+        "movq %0, %%rsp\n"
+        "andq $-16, %%rsp\n"
+        "sti\n"
+        "1: hlt\n"
+        "jmp 1b\n"
+        : : "r"(top) : "memory");
+    __builtin_unreachable();
+#endif
 }
 
 static void thread_restore_kernel_stack(const struct pros_thread *thread) {
-    if (thread && thread_activate_kernel_stack(thread) == 0)
+    if (thread) {
+        if (thread_activate_kernel_stack(thread) != 0)
+            thread_segment_state_fail_closed();
         return;
-    (void)thread_activate_bootstrap_stack();
+    }
+    if (thread_activate_bootstrap_stack() != 0)
+        thread_segment_state_fail_closed();
 }
 
 /* Queue membership and thread state must change as one scheduler operation. */
@@ -230,10 +345,11 @@ static int thread_interrupt_should_park_after_switch_failure(
 void thread_bootstrap(struct pros_thread *thread) {
     if (!thread || !thread->entry) for (;;) __asm__ volatile ("cli; hlt");
     ((void (*)(void))(uintptr_t)thread->entry)();
+    /* Keep the dead thread's stack pinned until the bootstrap handoff. */
+    (void)thread_irq_save_disable();
     thread->state = PROS_THREAD_DEAD;
-    current_thread = 0;
-    (void)thread_activate_bootstrap_stack();
-    for (;;) __asm__ volatile ("cli; hlt");
+    thread_clear_current_segment_state();
+    thread_park_on_bootstrap_stack();
 }
 extern void thread_start_trampoline(void);
 
@@ -277,6 +393,7 @@ static int thread_initialize(struct pros_thread *thread,
     thread->tid = tid;
     thread->process = process;
     thread->owner_kind = owner_kind;
+    pros_user_segment_state_init(&thread->user_segments);
     thread->state = PROS_THREAD_NEW;
     thread->priority = 0;
     thread->entry = entry;
@@ -352,6 +469,12 @@ int thread_process_reapable(const struct pros_process *process) {
 
 int thread_terminate_process(struct pros_process *process) {
     if (!process) return -1;
+#ifndef PROSENJIT_HOST_TEST
+    uint64_t entry_flags;
+    __asm__ volatile ("pushfq; popq %0" : "=r"(entry_flags));
+    if (entry_flags & (1ULL << 9))
+        thread_segment_state_fail_closed();
+#endif
 
     int terminated_current = 0;
 
@@ -391,9 +514,9 @@ int thread_terminate_process(struct pros_process *process) {
 
     /* No dead process thread may remain visible as the current thread. */
     if (terminated_current) {
-        current_thread = 0;
+        thread_clear_current_segment_state();
         /* The dead thread may be reaped after this transition. */
-        (void)thread_activate_bootstrap_stack();
+        thread_activate_bootstrap_stack_or_halt();
     }
 
     return 0;
@@ -523,12 +646,14 @@ struct pros_thread *thread_current(void) {
 }
 
 int thread_schedule(void) {
+    uint64_t irq_flags = thread_irq_save_disable();
+    int result = -1;
     struct pros_thread *next;
     struct pros_thread *prev = current_thread;
 
     do {
         next = thread_dequeue();
-        if (!next) return -1;
+        if (!next) goto out;
         if (!thread_process_runnable(next)) {
             /* A blocked kernel worker remains wakeable; invalid owners die. */
             next->state = thread_ineligible_state(next);
@@ -544,7 +669,7 @@ int thread_schedule(void) {
     if (prev && prev != next && prev->state == PROS_THREAD_RUNNING) {
         if (thread_enqueue(prev) != 0) {
             (void)thread_enqueue(next);
-            return -1;
+            goto out;
         }
     }
 
@@ -554,7 +679,7 @@ int thread_schedule(void) {
             thread_remove_queued(prev) == 0)
             prev->state = PROS_THREAD_RUNNING;
         (void)thread_enqueue(next);
-        return -1;
+        goto out;
     }
 
     process_set_current(next->process);
@@ -566,12 +691,14 @@ int thread_schedule(void) {
             thread_remove_queued(prev) == 0)
             prev->state = PROS_THREAD_RUNNING;
         (void)thread_enqueue(next);
-        return -1;
+        goto out;
     }
 
-    current_thread = next;
-    current_thread->state = PROS_THREAD_RUNNING;
-    return 0;
+    thread_publish_current(next);
+    result = 0;
+out:
+    thread_irq_restore(irq_flags);
+    return result;
 }
 
 /*
@@ -635,9 +762,8 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
             prev->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
             prev->state = PROS_THREAD_DEAD;
         }
-        current_thread = 0;
-        (void)thread_activate_bootstrap_stack();
-        for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
+        thread_clear_current_segment_state();
+        thread_park_on_bootstrap_stack();
     }
 
     /*
@@ -649,10 +775,17 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         prev->interrupt_frame = thread_capture_interrupt_frame(
             prev, current_frame, frame_kind);
         if (!prev->interrupt_frame) {
+            if (prev->wait_channel) {
+                (void)ipc_channel_cancel_waiter(
+                    (struct pros_ipc_channel *)prev->wait_channel, prev);
+            }
+            prev->wait_channel = 0;
+            prev->blocked_syscall = 0;
+            prev->interrupt_frame = 0;
+            prev->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
             prev->state = PROS_THREAD_DEAD;
-            current_thread = 0;
-            (void)thread_activate_bootstrap_stack();
-            for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
+            thread_clear_current_segment_state();
+            thread_park_on_bootstrap_stack();
         }
         prev->interrupt_frame_kind = (uint32_t)frame_kind;
 
@@ -692,9 +825,8 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
                  * enabling interrupts so an idle IRQ cannot overwrite its
                  * saved syscall frame.
                  */
-                current_thread = 0;
-                (void)thread_activate_bootstrap_stack();
-                for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
+                thread_clear_current_segment_state();
+                thread_park_on_bootstrap_stack();
             }
             return current_frame;
         }
@@ -747,9 +879,8 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         (void)thread_enqueue(next);
         if (thread_interrupt_should_park_after_switch_failure(prev)) {
             prev->state = thread_ineligible_state(prev);
-            current_thread = 0;
-            (void)thread_activate_bootstrap_stack();
-            for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
+            thread_clear_current_segment_state();
+            thread_park_on_bootstrap_stack();
         }
         thread_restore_kernel_stack(prev);
         return current_frame;
@@ -769,16 +900,14 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
          * in an interruptible idle loop; a later IRQ can retry scheduling. */
         if (thread_interrupt_should_park_after_switch_failure(prev)) {
             prev->state = thread_ineligible_state(prev);
-            current_thread = 0;
-            (void)thread_activate_bootstrap_stack();
-            for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
+            thread_clear_current_segment_state();
+            thread_park_on_bootstrap_stack();
         }
         thread_restore_kernel_stack(prev);
         return current_frame;
     }
 
-    current_thread = next;
-    current_thread->state = PROS_THREAD_RUNNING;
+    thread_publish_current(next);
 
     if (next->interrupt_frame)
         return next->interrupt_frame;
