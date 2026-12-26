@@ -42,7 +42,7 @@ Until paging, address-space residency, TLB shootdown, scheduler queues, thread/p
 ### Still mandatory before AP scheduling
 
 - The per-process user page-table tree in `address_space.c` still needs per-space mutation/read-side synchronization and lifecycle exclusion. Its user map/unmap/translate/destroy/owned-page-list operations are not made SMP-safe by the kernel-tree lock.
-- Kernel PML4 entries added after an address space is created are not automatically propagated to already-existing roots. The root snapshot is atomic, but the root propagation/lifetime policy still has to be designed and tested.
+- The kernel test/stack (PML4[256]), MMIO (PML4[384]) and firmware alias (PML4[416]) windows reserve supervisor-only PDPT roots during BSP `paging_init()`. Address spaces copy those stable entries, so later leaf mappings in these windows are visible through previously created roots. A new kernel-half virtual window must add its PML4 slot to the boot-time reservation list and the shared-root self-test.
 - Local `INVLPG` is not a remote shootdown. No per-CPU active-address-space mask, IPI delivery/EOI/reschedule dispatch, generation-based shootdown acknowledgement, timeout quarantine or safe page-table/user-page reclamation is claimed.
 - PMM serialization and kernel paging serialization still do not protect scheduler run queues, current-thread ownership, thread/process registries, thread references, IPC waiter references or cross-CPU teardown.
 - AP startup remains disabled; mailbox/trampoline tests are not actual AP C-entry or online publication.
@@ -55,3 +55,11 @@ Until paging, address-space residency, TLB shootdown, scheduler queues, thread/p
 - `process_set_current()` enters the next address space before CR3 switch and retires the old residency after the switch. A same-root process change retains the one CPU residency bit.
 - Lock nesting for mapping is address-space lock -> kernel paging lock -> PMM lock. PMM does not call paging/address-space code; kernel paging does not call back into an address space. NMI handlers must not acquire these ticket locks.
 - This does not yet provide a remote TLB IPI, generation/ack protocol, timeout quarantine, active-CPU switch-vs-destroy proof on a multi-vCPU boot, or scheduler/thread/process/IPC lifetime references. APs remain offline. Exact-head QEMU SMP and host concurrency results are still required before AP scheduler admission.
+
+
+## Shared kernel PML4 slot reservation — 2026-12-26
+
+- Reserved the kernel test/stack, MMIO and firmware alias PML4 slots during BSP-only `paging_init()`, before any process address space is created.
+- Each process root copies the stable supervisor-only PDPT pointers once. Later kernel leaf mappings in those windows therefore update tables shared by pre-existing roots rather than creating a PML4 entry visible only to the kernel root.
+- The boot address-space self-test now creates an address space first, then creates kernel, MMIO and firmware mappings and walks the copied root to prove all three mappings are visible. It unmaps aliases and releases the test page on success or failure.
+- Any new kernel-half VA window must reserve its PML4 slot before the first address-space copy and extend this regression. This is a root-sharing fix only; remote TLB shootdown and SMP scheduling remain disabled.
