@@ -145,14 +145,17 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" -I"$ROOT/kernel/include" \
 # This binary runs as a host process. Model IF state in TLS; never execute
 # privileged CLI/STI instructions from ring 3 while exercising the real PMM.
 gcc -std=c11 -Wall -Wextra -Werror -DPROSENJIT_HOST_TEST \
-    -ffunction-sections -fdata-sections \
+    -ffunction-sections -fdata-sections -g -O1 \
+    -fsanitize=address,undefined -fno-omit-frame-pointer \
     -I"$ROOT/include" -I"$ROOT/kernel/include" \
     "$ROOT/kernel/boot_protocol.c" "$ROOT/kernel/memory.c" \
     "$ROOT/tests/boot_v1_pmm_test.c" \
     -Wl,--gc-sections -Wl,--defsym=__kernel_start=0x100000 \
     -Wl,--defsym=__kernel_end=0x110000 \
     -o "$BUILD/boot_v1_pmm_test"
-"$BUILD/boot_v1_pmm_test"
+ASAN_OPTIONS="${ASAN_OPTIONS:-abort_on_error=1}" \
+UBSAN_OPTIONS="${UBSAN_OPTIONS:-print_stacktrace=1:halt_on_error=1}" \
+    "$BUILD/boot_v1_pmm_test"
 
 # Native input decoder and bounded IRQ-to-consumer queue regression.
 gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \
