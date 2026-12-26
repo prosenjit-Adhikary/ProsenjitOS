@@ -898,7 +898,7 @@ struct pros_process *process_current_retain(void)
     return process;
 }
 
-int process_selftest(void)
+static int process_selftest_run(void)
 {
     struct pros_process parent;
     struct pros_process child;
@@ -972,4 +972,22 @@ int process_selftest(void)
     if (process_unregister(&parent) != 0)
         return -14;
     return 0;
+}
+
+
+/*
+ * Production process_exit()/process_wait() are BSP teardown transactions
+ * and require local maskable interrupts to remain disabled. Keep that guard
+ * intact and run the lifecycle fixture under the identical precondition.
+ */
+int process_selftest(void)
+{
+#ifndef PROSENJIT_HOST_TEST
+    uint64_t irq_flags = process_irq_save_disable();
+    int rc = process_selftest_run();
+    process_irq_restore(irq_flags);
+    return rc;
+#else
+    return process_selftest_run();
+#endif
 }
