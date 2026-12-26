@@ -30,6 +30,7 @@ Updated: 2026-12-26
 
 Until paging, address-space residency, TLB shootdown, scheduler queues, thread/process/IPC lifetime and APIC IPI admission all pass exact-head multi-vCPU tests, APs must remain offline and AP scheduler participation must remain disabled. A mailbox, trampoline image, lifecycle state machine, single ticket lock, or host pthread test alone is not proof of SMP readiness.
 
+
 ## Implemented: shared kernel paging-tree lock (2026-12-26)
 
 - Public kernel paging APIs now serialize the shared kernel PML4 tree with an IRQ-save FIFO ticket lock. This covers kernel mapping, region mapping/unmapping, leaf unmap, translation/query and physical-limit updates.
@@ -46,6 +47,7 @@ Until paging, address-space residency, TLB shootdown, scheduler queues, thread/p
 - PMM serialization and kernel paging serialization still do not protect scheduler run queues, current-thread ownership, thread/process registries, thread references, IPC waiter references or cross-CPU teardown.
 - AP startup remains disabled; mailbox/trampoline tests are not actual AP C-entry or online publication.
 
+
 ## Current address-space synchronization boundary — 2026-12-26
 
 - Each address-space object now owns an IRQ-safe ticket lock and an acquire/release `active_cpu_mask`. The mask is set by the executing CPU before the CR3 load and cleared only by that CPU after it has loaded a different root.
@@ -54,6 +56,7 @@ Until paging, address-space residency, TLB shootdown, scheduler queues, thread/p
 - Lock nesting for mapping is address-space lock -> kernel paging lock -> PMM lock. PMM does not call paging/address-space code; kernel paging does not call back into an address space. NMI handlers must not acquire these ticket locks.
 - This does not yet provide a remote TLB IPI, generation/ack protocol, timeout quarantine, active-CPU switch-vs-destroy proof on a multi-vCPU boot, or scheduler/thread/process/IPC lifetime references. APs remain offline. Exact-head QEMU SMP and host concurrency results are still required before AP scheduler admission.
 
+
 ## Shared kernel PML4 slot reservation — 2026-12-26
 
 - Reserved the kernel test/stack, MMIO and firmware alias PML4 slots during BSP-only `paging_init()`, before any process address space is created.
@@ -61,14 +64,40 @@ Until paging, address-space residency, TLB shootdown, scheduler queues, thread/p
 - The boot address-space self-test now creates an address space first, then creates kernel, MMIO and firmware mappings and walks the copied root to prove all three mappings are visible. It unmaps aliases and releases the test page on success or failure.
 - Any new kernel-half VA window must reserve its PML4 slot before the first address-space copy and extend this regression. This is a root-sharing fix only; remote TLB shootdown and SMP scheduling remain disabled.
 
+
 ## Process address-space initialization correction — 2026-12-26
 
 - The exact-head ISO boot exposed that `process_init()` was passing caller-owned, uninitialized stack storage directly to `address_space_create()`. The new per-address-space `root`, owned-page list, active-CPU mask and lock made that latent precondition visible as a nondeterministic initialization failure.
 - `process_init()` now zero-initializes the complete caller-owned process object before address-space creation, including VM root/owned pages, lock/residency state, handles and reserved fields. The ELF rollback-isolation self-test poisons the entire incoming process object with `0xA5`, then requires initialization and rollback to succeed.
 - This is a per-object initialization fix, not a lifetime/reference protocol; concurrent process construction, publication and teardown still require SMP-safe registry and object ownership.
 
+
 ## Mandatory CI validation execution — 2026-12-26
 
 - The Build/Boot workflow now always executes CI changed-path mapping, QEMU timeout policy, Desktop script/DML unit tests, and Security Control Center functional/sanitizer tests for every pull request/push build. These no longer depend on path-selector booleans, so an otherwise green build cannot silently skip the requested regression gates.
 - A no-base-SHA conservative fallback explicitly selects PMM and paging-lock tests as well as the existing build/boot matrix. Workflow changes select the full implemented validation matrix, including PMM and paging concurrency prerequisites.
 - Exact-head evidence is still required; skipped steps from earlier candidate runs are not retroactively counted as passes.
+
+
+## BSP LAPIC probe and ICR transport prerequisite — 2026-12-26
+
+- The BSP boot path now makes an IF-preserving, read-only xAPIC ID/version admission attempt. Failure leaves the established PIC/PIT scheduler path intact.
+- A bounded xAPIC ICR sender now exists behind an IF=0 hardware wrapper. Its pure state machine is host-tested for encoding, physical unicast, high-before-low ordering, pre-send busy refusal and post-send ambiguous timeout. The paired ICR transaction is serialized and lock acquisition itself is bounded.
+- Fixed IPI vectors 0x42 (TLB shootdown) and 0x43 (reschedule) are reserved from generic allocation and IOAPIC routing. No IDT handler or EOI path for either vector is installed yet.
+- No boot path invokes the IPI sender. No LAPIC software enable, INIT/SIPI, AP C-entry, READY/ONLINE publication, remote TLB acknowledgement or AP scheduling is enabled.
+- The active-CPU mask in address_space.c remains admission metadata, not a shootdown protocol. A remote mutation/reclamation must still fail closed until generation-tagged requests are delivered and every target acknowledges or is quarantined before reclamation.
+
+
+## Reserved LAPIC IPI receive path — 2026-12-26
+
+- Installed IDT entries for reserved vectors `0x42` (TLB shootdown) and `0x43` (reschedule) through the existing paranoid-SWAPGS common interrupt entry. The receiver calls a bounded, non-blocking dispatcher and returns through the common GS restoration path.
+- The host-testable TLB receive state machine validates a canonical page-aligned VA, performs local `INVLPG`, then release-publishes the matching generation ACK. A late ACK after sender abandonment transitions the outstanding slot to `busy=2` quarantine; a duplicate/stale delivery never repeats invalidation. All received reserved/unsupported messages invoke exactly one EOI in the dispatcher.
+- The reschedule vector only release-publishes `reschedule_pending`; it does not schedule, take scheduler locks, allocate, or block in hard-IPI context. Timer/scheduler consumption remains a separate gate.
+- This change only wires the receive contract. LAPIC SVR software delivery remains disabled; no sender is called by boot; `ipi_ready` is not published for APs; no address-space shootdown publisher/collector, cross-CPU reclamation, AP startup, or AP scheduling is enabled. APs remain offline.
+
+## AP startup protocol prerequisite — 2026-12-26
+
+- Host-tested mailbox and INIT/SIPI callback state machine plus Boot v1/Multiboot2 low-memory SIPI page selection are now built as kernel artifacts.
+- Real-mode trampoline is embedded read-only with a 0xC00 size ceiling; the 32-to-64-bit transition stub is assembled separately. No live AP C-entry links or invokes it.
+- Normal boot does not copy the page, invoke INIT/SIPI or publish any AP online. This keeps the BSP PIC/PIT and existing single-CPU path unchanged.
+- Next hardware integration must revalidate the low-memory mapping and per-CPU descriptor/GS contract, then add a real AP C-entry that publishes READY only and parks. Do not publish ONLINE or enable scheduling until generation-tagged remote TLB completion, timeout quarantine/reclamation, and thread/process/IPC lifetime synchronization are proven.

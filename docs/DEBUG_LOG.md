@@ -2352,12 +2352,6 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Validation is pending on the exact current-main candidate. This prerequisite does not make scheduler/runqueue, PMM/VMM, process/thread/IPC lifetimes, remote TLB shootdown, or AP scheduling SMP-ready.
 
 
-## 2026-12-26 — refreshed ticket-lock integration validation baseline
-
-- The repository default branch advanced to `57a1f0f179ee8b18da6c7dc6063a45439a986c1b` after the earlier ticket-lock Build/Boot and Security runs. Those earlier runs validated this branch against base `7055396e51aaae575155e7af9d1874d82cceaa5c`.
-- This documentation-only refresh requests a new exact-head Build/Boot + Security validation against the current PR merge candidate before integration. The ticket-lock implementation is unchanged by this refresh.
-- Keep the PR unmerged until both refreshed workflows pass and the merge candidate is confirmed to include the latest default branch. The lock remains only a narrow shared synchronization primitive; AP startup and SMP scheduler/lifetime safety remain gated.
-
 ## 2026-12-26 — CPU-local candidate identity and GS_BASE verification
 
 - Replaced the BSP-only current-CPU candidate lookup with a validated registry lookup using the executing processor's CPUID leaf 1 xAPIC ID. AP C-entry can now resolve its offline record before the online publication point.
@@ -2377,13 +2371,6 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Build logs confirm: CI changed-path dependency mapping PASS; QEMU timeout policy PASS (ISO, no-APIC ISO and Native BIOS each >=30 seconds); desktop script validation and DML unit tests PASS; Security Control Center service dispatcher tests PASS; timer/IRQ invariants PASS; kernel/ISO/native image builds PASS; ProsenjitFS format/mount/allocation/journal/recovery PASS; ISO QEMU PASS; Native BIOS QEMU PASS; ATA PIO -> MBR -> ProsenjitFS persistent mount PASS. The two-CPL3-thread timer handoff marker remains at exactly two handoffs on ISO and Native BIOS.
 - Safety boundary: this is identity/lookup hardening only. No AP is started, published online or admitted to the scheduler by this change. AP startup, scheduler/registry/thread/process/IPC lifetime synchronization, LAPIC IPI dispatch, active address-space residency, remote TLB shootdown/acknowledgement and deferred reclamation remain separate mandatory gates.
 
-## 2026-12-26 — AP startup protocol and trampoline prerequisite
-
-- Added the AP startup mailbox ABI and callback-driven, bounded INIT/SIPI state machine from the audited historical SMP branch, retaining current-main CPU topology/runtime/CPU-local APIs.
-- Added the low-memory SIPI page selector and the real-mode trampoline plus a separate 32-bit-to-64-bit transition stub. The build enforces a maximum 0xC00-byte trampoline image; mailbox is fixed at page+0xC00.
-- Wired host tests for adversarial low-memory page selection and mailbox transitions into `scripts/build.sh`; the raw trampoline is assembled, embedded read-only, and the transition stub is assembled for the future AP C-entry.
-- Added dependency-aware CI selection for both ISO and Native BIOS build/boot plus filesystem and timer/IRQ checks.
-- No INIT/SIPI command is issued by normal boot. No AP C-entry, AP online state, AP fixed IPI/timer, scheduler participation, remote TLB shootdown, or deferred reclamation is enabled in this prerequisite.
 
 ## 2026-12-26 — AP READY lifecycle gate restacked on reconciled CPU identity
 
@@ -2393,6 +2380,20 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Host tests preserve terminal FAILED state in an independent fixture and cover READY gating, APIC identity mismatch, online-count isolation and concurrent start-claim arbitration.
 - CI path mapping now requires the desktop script/DML and Security Control Center service gates for CPU topology/lifecycle changes, in addition to kernel build, ISO/Native BIOS boot, FS diagnostics and timer/IRQ checks. The mapping test asserts both extra gates; changing the selector/test selects the full matrix.
 - This is a lifecycle policy boundary only. It sends no INIT/SIPI, does not execute AP C-entry, does not install AP-private live descriptors/GS, does not publish AP online at boot, and does not enable AP scheduling, IPI delivery, remote TLB shootdown or reclamation.
+
+
+## 2026-12-26 — CPU READY lifecycle candidate refreshed on reconciled identity base
+
+- PR #903 is retargeted to the reconciled CPU-identity branch at `0babd90a4a3bafbc48c35933664241275c4921b2`, whose first parent is the refreshed ticket-lock foundation `d99947fae6c4f2c11612c0014eca4f7758840ffb`.
+- This commit refreshes the candidate head solely to request exact-head Build/Boot and Security Architecture validation against that dependency base. No lifecycle implementation was changed by this note.
+- The READY gate remains policy-only: AP C-entry, per-CPU descriptor/GS installation, INIT/SIPI invocation, BSP ONLINE admission, scheduler participation and remote TLB safety are not implemented by this change.
+
+
+## 2026-12-26 — READY lifecycle exact-head refresh after feature-base integration
+
+- CPU READY lifecycle source remains unchanged. This documentation-only head refresh requests Build/Boot and Security Architecture validation with the current ticket-lock + reconciled CPU identity feature base `8ea8ef1fd949a6ae2b8de8895edc2cd409f44f7e`.
+- Previous READY implementation checks passed at the earlier dependency head; this refresh ensures the branch is tested against the integrated #898/#899 feature branch before PMM/paging work continues.
+- APs remain offline: READY policy is not yet wired into real INIT/SIPI C-entry or BSP online admission.
 
 ## 2026-12-26 — shared physical allocator synchronization prerequisite
 
@@ -2410,18 +2411,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Added a source-level regression contract for wrapper lock boundaries, rollback helper use, no raw PML4 pointer escape, and the locked root snapshot. This contract is not a hardware SMP/TLB test.
 - Explicitly not solved by this prerequisite: user address-space per-space mutation locks, kernel PML4-root propagation to address spaces created before new root slots appear, active-CPU residency tracking, remote TLB shootdown/IPI acknowledgements, page-table reclamation, scheduler/process/thread/IPC lifetime, or AP startup. Local `INVLPG` only invalidates the current CPU; APs remain offline until remote invalidation is implemented and tested.
 
-
-## 2026-12-26 — paging/address-space lock stack refreshed on AP + READY + PMM base
-
-- Restacked shared kernel paging-tree and per-address-space lock/residency work on the reconciled SMP dependency chain. First parent is PMM head `08767ead51e4470e7deb97cb497710be6b2631b0`, which includes AP startup, READY lifecycle and serialized PMM.
-- This note-only refresh requests exact-head Build/Boot and Security Architecture validation of the combined code, CI selectors, source contracts and both boot paths.
-- Address-space residency and single-CPU mutation gate remain prerequisites only. There is no remote TLB shootdown acknowledgement or multi-vCPU proof; APs stay offline.
-
 ## 2026-12-26 — shared kernel PML4 root windows
 
 - Reserved PML4[256] for kernel test/stack mappings, PML4[384] for MMIO, and PML4[416] for firmware aliases during BSP `paging_init()`, before address spaces are copied.
 - Added a boot self-test that creates an address space first, then creates one kernel mapping, one MMIO alias and one firmware alias; the test walks the copied root and verifies all three new PTEs are visible there.
 - The test unmaps all temporary aliases and frees its temporary PMM page. APs remain offline; this does not implement remote TLB invalidation or scheduler/lifetime synchronization.
+
 
 ## 2026-12-26 — process address-space initialization regression
 
@@ -2429,7 +2424,35 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Fixed `process_init()` to initialize the fresh `pros_address_space` before creation. Added a deterministic ELF regression that poisons the incoming root, owned-page pointer and active CPU mask before calling `process_init()`.
 - Re-run exact-head Build/Boot and Security checks; do not count the earlier ISO run as passing. Native BIOS QEMU was skipped on that failed run.
 
+
 ## 2026-12-26 — SMP integration CI and constructor reconciliation
 
 - Rebased the shared kernel-root regression work on the latest paging/address-space synchronization parent. Its `process_init()` constructor uses `memset(process, 0, sizeof(*process))` before `address_space_create()`, and the ELF rollback test poisons the complete process object to validate that lock, residency, ownership and reserved fields are initialized deterministically.
 - Build/Boot now always executes CI changed-path mapping, QEMU timeout policy, Desktop/DML and Security Control Center service tests; workflow selectors cannot skip those named gates. Workflow changes force the full implemented validation matrix, including PMM and paging contracts.
+
+## 2026-12-26 — read-only BSP LAPIC admission and bounded ICR transport
+
+- Integrated an IF-preserving read-only BSP LAPIC ID/version probe. It checks xAPIC/BSP/base/MADT/CPUID identity and retains PIC/PIT operation on failure.
+- Added a serialized, bounded xAPIC ICR sender with physical unicast only, strict Fixed/INIT/SIPI encodings, high-before-low ordering, pre-send busy refusal and PROS_APIC_EAMBIGUOUS for post-send timeout. The lock acquisition is also bounded.
+- Reserved vectors 0x42/0x43 for future TLB-shootdown/reschedule handlers; they are unavailable to ordinary external-vector/IOAPIC allocation.
+- The IPI sender is deliberately not called by boot. No AP is started or marked online; IPI IDT/EOI, generation acknowledgement, remote TLB quarantine, scheduler/IPC lifetime gates and multi-vCPU tests remain outstanding.
+
+### 2026-12-26 — SMP IPI receive contract added (delivery remains disabled)
+
+- Added IDT gates and common paranoid-SWAPGS dispatch for the reserved TLB-shootdown (`0x42`) and reschedule (`0x43`) vectors.
+- Added a host-testable receive state machine: validate TLB VA, invalidate before ACK, suppress duplicate generations, preserve abandoned requests as late-ACK quarantine, publish reschedule work without scheduling from hard-IPI context, and EOI each received vector exactly once.
+- Added build-time host and assembly source-contract tests. This does not enable LAPIC SVR, invoke IPI sends, integrate address-space generation ownership, or start APs. No SMP readiness claim is made.
+
+## 2026-12-26 — AP startup mailbox and trampoline artifacts (launch remains disabled)
+
+- Added the versioned AP startup mailbox, bounded callback-driven INIT/SIPI protocol, and firmware-constrained SIPI-page selection for Boot Protocol v1 and Multiboot2.
+- Built the real-mode trampoline as a flat binary with a hard 0xC00-byte limit, embedded it as read-only kernel data, and assembled the 32-bit-to-64-bit transition stub as a separate object for future AP C-entry integration.
+- Added hostile host tests for page selection, reserved-range/EBDA boundaries, overflow, mailbox validation and lifecycle transitions. Changed-path mapping forces both ISO and Native BIOS build/boot plus filesystem and timer/IRQ validation for AP startup source changes.
+- Runtime boundary: no normal boot path copies the trampoline to low memory, calls the INIT/SIPI protocol, or enters an AP C-entry. No AP is marked online or scheduled; APs remain offline. The transition object is not linked into a live startup path. This is protocol/artifact validation only, not AP startup or SMP runtime proof.
+
+## 2026-12-26 — refreshed paging and shared-root validation on SMP chain
+
+- Validated shared kernel PML4 slot reservation and pre-existing address-space visibility on restacked PR #915 head `49140d682e8724a31c0b1aab8e1bafbe84fb345f`, based on latest paging/PMM head `518856f23db1565c1c3b6d5c67c45fa53e4b788a`.
+- Build/Boot [51942460863](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51942460863): **PASS**; architecture/docs, CI path mapping/QEMU timeout, paging lock contracts, PMM concurrency, Desktop/DML, Security Control Center, timer/IRQ, kernel build, ProsenjitFS diagnostics, exFAT, ISO QEMU and Native BIOS QEMU all completed.
+- Security Architecture [51942460883](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51942460883): **PASS**.
+- The shared PML4 regression creates an address space before kernel/MMIO/firmware leaf mappings and verifies visibility through the copied root. This is not a remote TLB shootdown or AP scheduling test; APs remain offline.

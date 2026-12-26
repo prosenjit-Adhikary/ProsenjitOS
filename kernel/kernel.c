@@ -21,6 +21,7 @@
 #include "acpi_root.h"
 #include "acpi_memory.h"
 #include "acpi_madt.h"
+#include "apic.h"
 #include "cpu_features.h"
 #include "cpu_topology.h"
 #include "cpu_runtime.h"
@@ -123,6 +124,8 @@ static struct pros_boot_v1_module_entry
 static struct pros_boot_v1_view boot_acpi_snapshot_view;
 static uint8_t boot_acpi_snapshot_valid;
 static struct pros_cpu_features boot_cpu_features;
+/* Persistent read-only LAPIC mapping; software delivery remains disabled. */
+static struct pros_apic_lapic_probe boot_lapic_probe;
 
 /* BSP-only live CPU-local state. APs remain discovered but offline. */
 static struct pros_cpu_topology boot_cpu_topology_state;
@@ -649,6 +652,14 @@ struct pros_cpu_local *kernel_cpu_current_local(void)
     return cpu;
 }
 
+const struct pros_apic_lapic_probe *kernel_cpu_lapic_probe(void)
+{
+    if (boot_lapic_probe.physical_address == 0u ||
+        boot_lapic_probe.virtual_address == 0u)
+        return 0;
+    return &boot_lapic_probe;
+}
+
 extern int cpu_set_kernel_stack(uint64_t stack_top);
 
 void kernel_cpu_set_current_process(struct pros_process *process)
@@ -760,6 +771,8 @@ ISR(0) ISR(1) ISR(2) ISR(3) ISR(4) ISR(5) ISR(6) ISR(7)
 ISR(8) ISR(9) ISR(10) ISR(11) ISR(12) ISR(13) ISR(14) ISR(15)
 ISR(16) ISR(17) ISR(18) ISR(19) ISR(20) ISR(21) ISR(22) ISR(23)
 ISR(24) ISR(25) ISR(26) ISR(27) ISR(28) ISR(29) ISR(30) ISR(31)
+extern void isr66(void); /* LAPIC TLB shootdown IPI (0x42). */
+extern void isr67(void); /* LAPIC reschedule IPI (0x43). */
 
 static void idt_set_gate(uint32_t n, void (*handler)(void), uint8_t ist) {
     uint64_t addr = (uint64_t)handler;
@@ -790,6 +803,9 @@ void idt_init(void) {
     idt_set_gate(14, handlers[14], 3);
     idt_set_gate(32, isr32, 0);
     idt_set_gate(33, isr33, 0);
+    /* Reserved SMP IPIs share the paranoid-SWAPGS exception entry. */
+    idt_set_gate(66, isr66, 0);
+    idt_set_gate(67, isr67, 0);
     /* CPL3 syscall entry uses the scheduler-published per-thread RSP0.
      * Keep IST=0 so each syscall frame lives on its owning thread's kernel
      * stack rather than the shared IST1 stack. */
@@ -1406,6 +1422,40 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: GS_BASE/KERNEL_GS_BASE, SWAPGS, NMI entry and FS/GS thread-state self-tests passed\n");
+
+    /*
+     * Admit the firmware-programmed BSP xAPIC only as a read-only MMIO view.
+     * Preserve IF exactly; no SVR enable, LVT write, EOI, ICR or AP startup is
+     * performed. Any failed check keeps the established PIC/PIT path.
+     */
+    if (boot_cpu_features.has_msr && boot_cpu_features.has_apic) {
+        uint64_t saved_flags;
+        int lapic_rc;
+        __asm__ volatile ("pushfq; popq %0; cli"
+                          : "=r"(saved_flags) : : "memory");
+        lapic_rc = pros_apic_probe_lapic(
+            boot_cpu_features.has_msr, boot_cpu_features.has_apic,
+            physical_bits, boot_cpu_current_local_record ?
+                (uint8_t)boot_cpu_current_local_record->apic_id : 0xFFu,
+            boot_acpi_madt.local_apic_address, &boot_lapic_probe);
+        if (lapic_rc == PROS_APIC_OK) {
+            serial_write("ProsenjitOS: read-only BSP LAPIC probe passed; APIC ID/version/max-LVT = ");
+            serial_hex64(boot_lapic_probe.info.apic_id);
+            serial_write("/");
+            serial_hex64(boot_lapic_probe.info.version);
+            serial_write("/");
+            serial_hex64(boot_lapic_probe.info.max_lvt_entry);
+            serial_write("\n");
+        } else {
+            serial_write("ProsenjitOS: LAPIC probe unavailable; retaining PIC/PIT scheduler clock, rc=");
+            serial_hex64((uint64_t)(int64_t)lapic_rc);
+            serial_write("\n");
+        }
+        if ((saved_flags & (1ULL << 9)) != 0u)
+            __asm__ volatile ("sti" ::: "memory");
+    } else {
+        serial_write("ProsenjitOS: MSR/APIC capability unavailable; retaining PIC/PIT scheduler clock\n");
+    }
 
     if (heap_init() != 0) {
         serial_write("ProsenjitOS: ERROR kernel heap initialization failed\n");
