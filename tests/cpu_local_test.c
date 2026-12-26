@@ -267,6 +267,21 @@ int main(void)
     registry.cpus[2].processor_uid = registry.cpus[0].processor_uid;
     CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_EDUPLICATE);
 
+    /* Registry storage is cache-line aligned; reject a misaligned caller
+     * before reading or mutating its contents. */
+    {
+        uint8_t storage[sizeof(struct pros_cpu_local_registry) + 64u]
+            __attribute__((aligned(64)));
+        struct pros_cpu_local_registry *misaligned =
+            (struct pros_cpu_local_registry *)(void *)(storage + 1u);
+        memset(storage, 0xA5, sizeof(storage));
+        CHECK(pros_cpu_local_init(misaligned, &topology) == PROS_CPU_LOCAL_EINVAL);
+        CHECK(pros_cpu_local_validate(misaligned) == PROS_CPU_LOCAL_EINVAL);
+        CHECK(pros_cpu_local_find_apic_id(misaligned, 7u, &logical_id) ==
+              PROS_CPU_LOCAL_EINVAL);
+        CHECK(pros_cpu_local_by_id(misaligned, 0u) == NULL);
+        CHECK(storage[1] == 0xA5u);
+    }
     CHECK(pros_cpu_local_init(NULL, &topology) == PROS_CPU_LOCAL_EINVAL);
     CHECK(pros_cpu_local_init(&registry, NULL) == PROS_CPU_LOCAL_EINVAL);
     puts("cpu_local_test: PASS");
