@@ -101,3 +101,5 @@ A milestone is complete only when its implementation, regression coverage, CI ga
 | Security Control Center service | `scripts/test_security_control_center_service.sh` | Always execute service syntax, functional and ASan/UBSan tests on every Build/Boot candidate |
 
 | LAPIC BSP probe / IPI transport | `scripts/test_lapic_mmio_probe_contract.sh`, `tests/apic_base_test.c`, `tests/apic_ipi_test.c` | Read-only admission, xAPIC ICR encoding/order, pre/post timeout semantics and bounded transaction lock; does not prove IPI handler delivery |
+
+| TLB/reschedule IPI receive state | `tests/cpu_local_test.c`, `scripts/test_tlb_ipi_contract.sh` | Per-target generation/ACK state, late-timeout quarantine, IDT 0x42/0x43 dispatch and LAPIC EOI ordering; no actual multi-CPU delivery claim |
