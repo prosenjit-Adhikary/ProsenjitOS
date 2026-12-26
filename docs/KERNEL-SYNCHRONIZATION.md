@@ -31,7 +31,7 @@ The lock does not provide NMI reentrancy, priority inheritance, owner-death reco
 
 ## PCI configuration consumer
 
-PCI Configuration Mechanism #1 uses the shared ticket lock to keep the address-port write and corresponding data-port access serialized as one transaction. Multi-register configuration sequences that already used the PCI lock remain under the same lock. This protects cooperating PCI configuration callers; it is not a general device lifecycle lock and does not establish DMA, interrupt routing, BAR lifetime, or driver teardown safety.
+PCI Configuration Mechanism #1 uses the shared ticket lock to keep each public 32-bit address-port write and corresponding data-port access serialized as one transaction. Separate public calls are not atomic as a multi-register group; any future compound operation must hold the lock across all raw accesses. This protects cooperating PCI configuration callers; it is not a general device lifecycle lock and does not establish DMA, interrupt routing, BAR lifetime, or driver teardown safety.
 
 ## Explicit non-claims and next gates
 
