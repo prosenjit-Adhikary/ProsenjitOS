@@ -2,6 +2,7 @@
 #include "thread.h"
 #include "segment_state.h"
 #include "kernel_cpu.h"
+#include "cpu_local.h"
 #include "ipc.h"
 #include "heap.h"
 #include "memory.h"
