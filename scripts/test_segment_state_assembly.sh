@@ -27,6 +27,8 @@ grep -Fq 'test qword [rbx + 128], 3' <<<"$syscall_isr"
 grep -Fq 'swapgs' <<<"$syscall_isr"
 grep -Fq 'test qword [rsp + 8], 3' <<<"$syscall_isr"
 grep -Fq '.syscall_iret:' <<<"$syscall_isr"
+grep -Fq 'cmp qword [rax], 0xFFFFFFFFFFFFFF01' <<<"$syscall_isr"
+grep -Fq 'mov qword [rax], 0' <<<"$syscall_isr"
 awk '
     /^\.syscall_restore_switched:/ { switched = 1; next }
     switched && /jmp \.syscall_iret_selected/ { found = 1; exit }
