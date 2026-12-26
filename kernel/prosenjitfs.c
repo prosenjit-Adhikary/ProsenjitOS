@@ -9358,6 +9358,7 @@ int prosenjitfs_selftest(void)
         uint32_t done = 0u;
         uint32_t test_rc = 0u;
         uint8_t actor_initialized = 0u;
+        uint8_t actor_registered = 0u;
 
         process_set_current(0);
         if (vfs_kernel_file_open(&fs.mount, "/permission-target",
@@ -9380,6 +9381,11 @@ int prosenjitfs_selftest(void)
         actor_initialized = 1u;
         actor.state = PROS_PROCESS_READY;
         actor.gid = 1002u; /* deterministic primary-group credential */
+        if (process_register(&actor) != 0) {
+            test_rc = 3u;
+            goto pfs_permission_test_cleanup;
+        }
+        actor_registered = 1u;
         process_set_current(&actor);
         if (process_current() != &actor) {
             test_rc = 3u;
@@ -9867,10 +9873,19 @@ int prosenjitfs_selftest(void)
 pfs_permission_test_cleanup:
         process_set_current(0);
         if (actor_initialized) {
-            if (address_space_destroy(&actor.address_space) != 0 && test_rc == 0u)
+            if (handle_table_close_all(&actor.handles) != 0 && test_rc == 0u)
                 test_rc = 15u;
-            if (object_release(&actor.object) != 0 && test_rc == 0u)
+            if (address_space_destroy(&actor.address_space) != 0 && test_rc == 0u)
                 test_rc = 16u;
+            if (actor_registered) {
+                if (process_set_state(&actor, PROS_PROCESS_DEAD) != 0 &&
+                    test_rc == 0u)
+                    test_rc = 17u;
+                if (process_unregister(&actor) != 0 && test_rc == 0u)
+                    test_rc = 18u;
+            } else if (object_release(&actor.object) != 0 && test_rc == 0u) {
+                test_rc = 19u;
+            }
         }
         if (denied_dir.open && vfs_dir_close(&denied_dir) != PROS_VFS_OK &&
             test_rc == 0u)
