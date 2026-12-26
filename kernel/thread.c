@@ -232,6 +232,27 @@ static int thread_activate_bootstrap_stack(void) {
     return thread_set_kernel_stack(top);
 }
 
+/*
+ * Cancel a queued waiter or release a channel pin retained by a receiver
+ * that has already been woken but has not retried IPC receive yet.
+ */
+static void thread_cancel_ipc_wait(struct pros_thread *thread)
+{
+    struct pros_object *blocked_object;
+    if (!thread) return;
+    blocked_object = __atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE);
+    if (blocked_object &&
+        __atomic_load_n(&blocked_object->type, __ATOMIC_ACQUIRE) ==
+            PROS_OBJECT_IPC) {
+        (void)ipc_channel_cancel_waiter(
+            (struct pros_ipc_channel *)blocked_object, thread);
+    } else if (thread->wait_channel) {
+        (void)ipc_channel_cancel_waiter(
+            (struct pros_ipc_channel *)thread->wait_channel, thread);
+    }
+    thread->wait_channel = 0;
+}
+
 static void thread_activate_bootstrap_stack_or_halt(void)
 {
     if (thread_activate_bootstrap_stack() != 0)
@@ -420,6 +441,7 @@ static int thread_initialize(struct pros_thread *thread,
                             sizeof(uint64_t); ++i)
         ((uint64_t *)&thread->user_interrupt_frame_storage)[i] = 0;
     thread->wait_channel = 0;
+    thread->blocked_object = 0;
     thread->blocked_syscall = 0;
     thread->context.r15 = 0;
     thread->context.r14 = 0;
@@ -517,6 +539,7 @@ int thread_process_reapable(const struct pros_process *process) {
          thread = thread->registry_next) {
         if (thread->process == process &&
             (thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
+             __atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE) != 0 ||
              thread_is_queued(thread))) return 0;
     }
     return 1;
@@ -555,10 +578,9 @@ int thread_terminate_process(struct pros_process *process) {
         if (thread->process != process || thread->state == PROS_THREAD_DEAD) continue;
         if (thread == current_thread)
             terminated_current = 1;
-        if (thread->wait_channel) {
-            (void)ipc_channel_cancel_waiter((struct pros_ipc_channel *)thread->wait_channel, thread);
-            thread->wait_channel = 0;
-        }
+        if (thread->wait_channel ||
+            __atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE) != 0)
+            thread_cancel_ipc_wait(thread);
         thread->blocked_syscall = 0;
         thread->interrupt_frame = 0;
         thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
@@ -589,6 +611,7 @@ int thread_reap_process(struct pros_process *process) {
         if (thread->process != process) continue;
         uint64_t stack_base = (uint64_t)(uintptr_t)thread->kernel_stack_base;
         if (thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
+            __atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE) != 0 ||
             thread_is_queued(thread))
             return -1;
         if (thread->kernel_stack_base) {
@@ -618,6 +641,7 @@ int thread_reap_process(struct pros_process *process) {
         thread->interrupt_frame = 0;
         thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
         thread->wait_channel = 0;
+        thread->blocked_object = 0;
         thread->blocked_syscall = 0;
     }
     return 0;
@@ -626,6 +650,7 @@ int thread_reap_kernel(struct pros_thread *thread) {
     if (!thread || thread->owner_kind != PROS_THREAD_OWNER_KERNEL ||
         thread->process || thread == current_thread ||
         thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
+        __atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE) != 0 ||
         thread_is_queued(thread) || !thread_kernel_stack_valid(thread))
         return -1;
 
@@ -648,6 +673,7 @@ int thread_reap_kernel(struct pros_thread *thread) {
     thread->interrupt_frame = 0;
     thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     thread->wait_channel = 0;
+    thread->blocked_object = 0;
     thread->blocked_syscall = 0;
     return 0;
 }
@@ -807,11 +833,9 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
          * privilege stack until another eligible thread can be scheduled.
          */
         if (prev) {
-            if (prev->wait_channel) {
-                (void)ipc_channel_cancel_waiter(
-                    (struct pros_ipc_channel *)prev->wait_channel, prev);
-            }
-            prev->wait_channel = 0;
+            if (prev->wait_channel ||
+                __atomic_load_n(&prev->blocked_object, __ATOMIC_ACQUIRE) != 0)
+                thread_cancel_ipc_wait(prev);
             prev->blocked_syscall = 0;
             prev->interrupt_frame = 0;
             prev->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
@@ -830,11 +854,9 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         prev->interrupt_frame = thread_capture_interrupt_frame(
             prev, current_frame, frame_kind);
         if (!prev->interrupt_frame) {
-            if (prev->wait_channel) {
-                (void)ipc_channel_cancel_waiter(
-                    (struct pros_ipc_channel *)prev->wait_channel, prev);
-            }
-            prev->wait_channel = 0;
+            if (prev->wait_channel ||
+                __atomic_load_n(&prev->blocked_object, __ATOMIC_ACQUIRE) != 0)
+                thread_cancel_ipc_wait(prev);
             prev->blocked_syscall = 0;
             prev->interrupt_frame = 0;
             prev->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;

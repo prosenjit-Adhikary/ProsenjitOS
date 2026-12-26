@@ -325,7 +325,7 @@ grep -Fq 'thread_schedule_interrupt(&scheduler_init_frame, PROS_INTERRUPT_FRAME_
     echo "runtime IPC regression does not exercise the interrupt scheduler handoff" >&2
     exit 1
 }
-grep -Fq 'channel->waiter_count == 0 || channel->count == 0' "$IPC_C" || {
+grep -Eq 'if \((!channel->waiter_count|channel->waiter_count == 0) \|\| (!channel->count|channel->count == 0)\)' "$IPC_C" || {
     echo "IPC wakeup can resume a receiver without a queued message" >&2
     exit 1
 }
