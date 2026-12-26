@@ -33,6 +33,8 @@ static void put64(uint8_t *p, uint64_t v)
     put32(p + 4u, (uint32_t)(v >> 32));
 }
 
+static void checksum(uint8_t *p, size_t n, size_t offset);
+
 static void put16(uint8_t *p, uint16_t v)
 {
     p[0] = (uint8_t)v;
