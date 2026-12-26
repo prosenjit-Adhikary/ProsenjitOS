@@ -471,7 +471,8 @@ static int lookup_vs_reap_claim_races(void) {
     atomic_store_explicit(&child.state, PROS_PROCESS_DEAD,
                           memory_order_release);
     if (process_unregister(&child) != 0 ||
-        process_lookup_retain(child_pid) != 0)
+        process_lookup_retain(child_pid) != 0 ||
+        __atomic_load_n(&child.object.refcount, __ATOMIC_ACQUIRE) != 0u)
         return -6;
 
     atomic_store_explicit(&parent.state, PROS_PROCESS_DEAD,
