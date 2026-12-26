@@ -63,6 +63,10 @@ static void thread_clear_current_segment_state(void)
     if (pros_segment_state_detach_current(current_thread) !=
         PROS_SEGMENT_STATE_OK)
         thread_segment_state_fail_closed();
+    /* The bootstrap stack and idle loop are kernel-address-space resources. */
+    process_set_current(0);
+    if (process_current() != 0)
+        thread_segment_state_fail_closed();
     {
         struct pros_cpu_local *cpu = kernel_cpu_current_local();
         if (!cpu)
