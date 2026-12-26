@@ -412,28 +412,48 @@ void process_set_current(struct pros_process *process) {
 #ifndef PROSENJIT_HOST_TEST
     uint64_t irq_flags = process_irq_save_disable();
 #endif
+    struct pros_process *old = current_process;
     struct pros_process *next = process_is_active(process) ? process : 0;
-    if (next != current_process) {
+#ifdef PROSENJIT_HOST_TEST
+    /* Host fixtures do not execute privileged CR3 or GS_BASE operations. */
+    current_process = next;
+#else
+    if (next != old) {
+        struct pros_cpu_local *cpu = kernel_cpu_current_local();
+        if (!cpu || cpu->logical_id >= 64u) {
+            process_irq_restore(irq_flags);
+            return;
+        }
+
         if (next) {
-            if (address_space_switch(&next->address_space) != 0) {
-#ifndef PROSENJIT_HOST_TEST
+            if (address_space_cpu_enter(&next->address_space,
+                                        cpu->logical_id) != 0) {
                 process_irq_restore(irq_flags);
-#endif
+                return;
+            }
+            if (address_space_switch(&next->address_space) != 0) {
+                (void)address_space_cpu_leave(&next->address_space,
+                                              cpu->logical_id);
+                process_irq_restore(irq_flags);
                 return;
             }
             current_process = next;
         } else {
             if (paging_switch_kernel() != 0) {
-#ifndef PROSENJIT_HOST_TEST
                 process_irq_restore(irq_flags);
-#endif
                 return;
             }
             current_process = 0;
         }
+
+        /* Old residency is retired only after CR3 has changed on this CPU. */
+        if (old)
+            (void)address_space_cpu_leave(&old->address_space,
+                                          cpu->logical_id);
     }
-#ifndef PROSENJIT_HOST_TEST
     kernel_cpu_set_current_process(current_process);
+#endif
+#ifndef PROSENJIT_HOST_TEST
     process_irq_restore(irq_flags);
 #endif
 }
