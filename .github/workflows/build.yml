@@ -250,6 +250,8 @@ jobs:
           set -euo pipefail
           bash -n scripts/test_timer_irq_assembly.sh
           bash scripts/test_timer_irq_assembly.sh
+          bash -n scripts/test_segment_state_assembly.sh
+          bash scripts/test_segment_state_assembly.sh
           bash -n scripts/test_kernel_stack_guard.sh
           bash scripts/test_kernel_stack_guard.sh
 
