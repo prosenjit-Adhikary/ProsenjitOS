@@ -76,5 +76,8 @@ grep -Fq 'pros_segment_state_detach_current(current_thread)' "$THREAD"
 grep -Fq 'thread_irq_save_disable' "$THREAD"
 grep -Fq 'pros_cpu_topology_build_bsp' "$KERNEL"
 grep -Fq 'kernel_cpu_current_local_candidate' "$KERNEL"
+grep -Fq 'pros_cpu_arch_set_rsp0' "$KERNEL"
+grep -Fq 'kernel_cpu_set_kernel_stack' "$KERNEL"
+grep -Fq '__atomic_store_n(&cpu->current_thread' "$THREAD"
 
 echo "ProsenjitOS: GS_BASE/SWAPGS syscall, timer, keyboard, exception and paranoid NMI invariants passed"
