@@ -285,6 +285,10 @@ int main(void)
     CHECK(build(size, &view) == 0);
     CHECK(view.header->framebuffer_format == PROSENJIT_BOOT_FRAMEBUFFER_NONE);
     CHECK(view.header->framebuffer_phys == 0u);
+    CHECK(view.header->framebuffer_size == 0u);
+    CHECK(view.header->framebuffer_width == 0u);
+    CHECK(view.header->framebuffer_height == 0u);
+    CHECK(view.header->framebuffer_pitch == 0u);
     {
         uint64_t cursor = 0x500000u;
         uint64_t fb_end = cursor + 1920u * 480u;
