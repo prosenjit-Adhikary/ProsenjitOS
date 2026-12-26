@@ -35,7 +35,8 @@ static int valid(const struct pros_paint_ui *u)
     return u && u->frontend && u->frontend->canvas &&
            u->frontend->canvas->pixels && u->surface &&
            u->width >= 280u && u->height >= 120u &&
-           u->stride >= u->width;
+           u->width <= UI_MAX_SURFACE_DIMENSION &&
+           u->height <= UI_MAX_SURFACE_DIMENSION && u->stride >= u->width;
 }
 
 int pros_paint_ui_init(struct pros_paint_ui *u,
