@@ -246,7 +246,6 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
         }
 
         if (type == MB2_TAG_FRAMEBUFFER) {
-            uint64_t minimum_pitch, framebuffer_end;
             if (framebuffer_tag_seen || size < 32u)
                 return -4;
             framebuffer_tag_seen = 1u;
