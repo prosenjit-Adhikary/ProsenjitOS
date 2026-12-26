@@ -143,8 +143,7 @@ static int process_unregister_internal(struct pros_process *process,
         (reap_owner
              ? __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 1u
              : __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u) ||
-        thread_process_has_live(process) || thread_process_is_current(process) ||
-        (struct pros_process *)(uintptr_t)0 == process) {
+        thread_process_has_live(process) || thread_process_is_current(process)) {
         pros_ticket_lock_release(&process_registry_lock, flags);
         return -1;
     }
@@ -322,15 +321,21 @@ void process_test_reap_unclaim(struct pros_process *child)
 }
 #endif
 
-static int process_is_live(const struct pros_process *process) {
-    return process && process->object.type == PROS_OBJECT_PROCESS &&
-           process->object.refcount != 0;
+static int process_is_live(const struct pros_process *process)
+{
+    return process &&
+        __atomic_load_n(&process->object.type, __ATOMIC_ACQUIRE) ==
+            PROS_OBJECT_PROCESS &&
+        __atomic_load_n(&process->object.refcount, __ATOMIC_ACQUIRE) != 0u;
 }
 
-static int process_is_active(const struct pros_process *process) {
-    return process_is_live(process) &&
-           process->state != PROS_PROCESS_ZOMBIE &&
-           process->state != PROS_PROCESS_DEAD;
+static int process_is_active(const struct pros_process *process)
+{
+    uint32_t state;
+    if (!process_is_live(process))
+        return 0;
+    state = __atomic_load_n(&process->state, __ATOMIC_ACQUIRE);
+    return state != PROS_PROCESS_ZOMBIE && state != PROS_PROCESS_DEAD;
 }
 
 static int process_has_children(const struct pros_process *process) {
@@ -387,7 +392,8 @@ int process_init(struct pros_process *process,
     process->fs_identity_reserved[0] = 0u;
     process->fs_identity_reserved[1] = 0u;
     process->fs_identity_reserved[2] = 0u;
-    process->state = PROS_PROCESS_NEW;
+    atomic_init(&process->state, PROS_PROCESS_NEW);
+    atomic_init(&process->reaping, 0u);
     process->exit_code = 0;
     process->quarantined = 0;
     process->quarantine_previous_state = 0;
@@ -406,94 +412,215 @@ int process_init(struct pros_process *process,
 int process_create(struct pros_process *parent,
                    struct pros_process *child,
                    uint64_t pid,
-                   uint32_t security_level) {
-    if (!child || pid == 0) return -1;
-    if (parent && !process_is_active(parent)) return -1;
-    if (process_lookup(pid) != 0) return -1;
-    if (process_init(child, pid, security_level) != 0) return -1;
+                   uint32_t security_level)
+{
+    int rc;
+    if (!child || pid == 0 || !process_registry_cpu_allowed())
+        return -1;
+    if (process_init(child, pid, security_level) != 0)
+        return -1;
 
-    child->parent_pid = parent ? parent->pid : 0;
+    child->parent_pid = parent ? parent->pid : 0u;
     child->parent = parent;
-    child->state = PROS_PROCESS_READY;
-    if (process_register(child) != 0) {
+    __atomic_store_n(&child->state, PROS_PROCESS_READY, __ATOMIC_RELEASE);
+
+    /*
+     * Parent admission and child publication share one registry transaction.
+     * A parent cannot become zombie between the liveness check and insertion.
+     */
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (parent && (!process_is_registered_locked(parent) ||
+                   !process_is_active(parent) ||
+                   __atomic_load_n(&parent->reaping, __ATOMIC_ACQUIRE) != 0u))
+        rc = -1;
+    else
+        rc = process_register_locked(child);
+    pros_ticket_lock_release(&process_registry_lock, flags);
+
+    if (rc != 0) {
+        child->parent = 0;
+        child->parent_pid = 0u;
         (void)process_release_resources(child);
         return -1;
     }
 
-    /*
-     * Security-monitor state is keyed by PID. A PID may be reused only
-     * after the previous process has been fully reaped, so discard any
-     * historical monitor score before the new lifetime becomes observable.
-     * This prevents inherited quarantine/block scores across PID reuse.
-     */
+    /* Clear stale PID-keyed security state before the new lifetime is visible. */
     (void)pros_security_monitor_clear(child->pid);
     return 0;
 }
 
-int process_exit(struct pros_process *process, int32_t exit_code) {
-    if (!process_is_live(process) ||
-        process->state == PROS_PROCESS_DEAD ||
-        process->state == PROS_PROCESS_ZOMBIE ||
-        process_has_children(process))
+int process_exit(struct pros_process *process, int32_t exit_code)
+{
+    if (!process || !process_registry_cpu_allowed())
         return -1;
+
 #ifndef PROSENJIT_HOST_TEST
     {
-        uint64_t flags;
-        __asm__ volatile ("pushfq; popq %0" : "=r"(flags));
-        if (flags & (1ULL << 9))
+        uint64_t entry_flags;
+        __asm__ volatile ("pushfq; popq %0" : "=r"(entry_flags));
+        /* Exit/reap transitions are never entered with maskable IRQs enabled. */
+        if (entry_flags & (1ULL << 9))
             return -1;
     }
 #endif
 
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (!process_is_registered_locked(process) ||
+        !process_is_active(process) ||
+        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u ||
+        process_has_children(process) ||
+        object_retain(&process->object) != 0) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return -1;
+    }
+    __atomic_store_n(&process->reaping, 1u, __ATOMIC_RELEASE);
+    pros_ticket_lock_release(&process_registry_lock, flags);
+
+    /*
+     * The admission bit blocks new retained lookups and thread attaches.
+     * Switch CR3 before terminating the process-owned execution context.
+     */
     if (current_process == process) {
-        /*
-         * Return to the kernel address space before terminating the current
-         * process. process_set_current also publishes the CPU-local process
-         * mirror; a failed CR3 transition leaves both states untouched.
-         */
         process_set_current(0);
-        if (current_process == process)
+        if (current_process == process) {
+            process_reap_unclaim(process);
+            (void)object_release(&process->object);
             return -1;
+        }
     }
 
-    if (thread_terminate_process(process) != 0)
+    if (thread_terminate_process(process) != 0) {
+        process_reap_unclaim(process);
+        (void)object_release(&process->object);
         return -1;
+    }
 
-    /* Publish the exit result only after the irreversible thread transition
-     * has succeeded, keeping failed exits observationally non-destructive. */
+    flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (!process_is_registered_locked(process) ||
+        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 1u ||
+        __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_DEAD) {
+        if (process_is_registered_locked(process))
+            __atomic_store_n(&process->reaping, 0u, __ATOMIC_RELEASE);
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        (void)object_release(&process->object);
+        return -1;
+    }
     process->exit_code = exit_code;
     process->quarantined = 0u;
     process->quarantine_previous_state = 0u;
-    process->state = PROS_PROCESS_ZOMBIE;
-    return 0;
-}
-int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) {
-    if (!process_is_active(parent) || !exit_code || pid == 0) return -1;
-    struct pros_process *child = process_lookup(pid);
-    if (!child || child->parent != parent) return -1;
-    if (child->state != PROS_PROCESS_ZOMBIE) return -2;
-    if (child->object.refcount != 1 || !thread_process_reapable(child)) return -3;
-    int32_t child_exit_code = child->exit_code;
-    if (process_release_resources(child) != 0) return -4;
-    child->state = PROS_PROCESS_DEAD;
-    if (process_unregister(child) != 0) {
-        /* Keep a fully reaped process visible if final unlinking fails. */
-        child->state = PROS_PROCESS_ZOMBIE;
-        return -5;
-    }
-    *exit_code = child_exit_code;
+    __atomic_store_n(&process->state, PROS_PROCESS_ZOMBIE, __ATOMIC_RELEASE);
+    __atomic_store_n(&process->reaping, 0u, __ATOMIC_RELEASE);
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    (void)object_release(&process->object);
     return 0;
 }
 
-int process_set_state(struct pros_process *process, uint32_t state) {
-    if (!process_is_live(process) || state > PROS_PROCESS_DEAD) return -1;
-    if (process->state == PROS_PROCESS_DEAD &&
-        state != PROS_PROCESS_DEAD) return -1;
-    /* A quarantined process must remain scheduler-blocked until the security
-     * quarantine is explicitly cleared. */
-    if (process->quarantined && state != PROS_PROCESS_BLOCKED)
+int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code)
+{
+    struct pros_process *child;
+    int32_t child_exit_code;
+    if (!parent || !exit_code || pid == 0u || !process_registry_cpu_allowed())
         return -1;
-    process->state = state;
+
+    /*
+     * Acquire both lifetime pins while the registry still proves membership.
+     * The caller's parent pointer is never dereferenced before membership is
+     * established under the registry lock.
+     */
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (!process_is_registered_locked(parent) || !process_is_active(parent) ||
+        __atomic_load_n(&parent->reaping, __ATOMIC_ACQUIRE) != 0u ||
+        object_retain(&parent->object) != 0) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return -1;
+    }
+    child = process_lookup_locked(pid);
+    if (!child || child == parent || child->parent != parent ||
+        __atomic_load_n(&child->state, __ATOMIC_ACQUIRE) != PROS_PROCESS_ZOMBIE ||
+        object_retain(&child->object) != 0) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        (void)object_release(&parent->object);
+        return -1;
+    }
+    child_exit_code = child->exit_code;
+    pros_ticket_lock_release(&process_registry_lock, flags);
+
+    /*
+     * This succeeds only when the registry and this waiter are the child's
+     * complete reference set. Any concurrent/current/syscall pin makes reap
+     * fail closed; a later wait may retry after that pin is released.
+     */
+    if (process_reap_claim(parent, child) != 0) {
+        (void)object_release(&child->object);
+        (void)object_release(&parent->object);
+        return -3;
+    }
+
+    if (!thread_process_reapable(child) || thread_reap_process(child) != 0) {
+        process_reap_unclaim(child);
+        (void)object_release(&child->object);
+        (void)object_release(&parent->object);
+        return -3;
+    }
+
+    /* Stack teardown precedes address-space destruction and runs outside locks. */
+    if (process_release_resources(child) != 0) {
+        process_reap_unclaim(child);
+        (void)object_release(&child->object);
+        (void)object_release(&parent->object);
+        return -4;
+    }
+
+    flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (!process_is_registered_locked(child) ||
+        __atomic_load_n(&child->reaping, __ATOMIC_ACQUIRE) != 1u ||
+        __atomic_load_n(&child->object.refcount, __ATOMIC_ACQUIRE) != 2u) {
+        if (process_is_registered_locked(child)) {
+            __atomic_store_n(&child->state, PROS_PROCESS_ZOMBIE, __ATOMIC_RELEASE);
+            __atomic_store_n(&child->reaping, 0u, __ATOMIC_RELEASE);
+        }
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        (void)object_release(&child->object);
+        (void)object_release(&parent->object);
+        return -5;
+    }
+    __atomic_store_n(&child->state, PROS_PROCESS_DEAD, __ATOMIC_RELEASE);
+    pros_ticket_lock_release(&process_registry_lock, flags);
+
+    if (process_unregister_internal(child, 1) != 0) {
+        flags = pros_ticket_lock_acquire(&process_registry_lock);
+        if (process_is_registered_locked(child)) {
+            __atomic_store_n(&child->state, PROS_PROCESS_ZOMBIE, __ATOMIC_RELEASE);
+            __atomic_store_n(&child->reaping, 0u, __ATOMIC_RELEASE);
+        }
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        (void)object_release(&child->object);
+        (void)object_release(&parent->object);
+        return -5;
+    }
+
+    *exit_code = child_exit_code;
+    /* The registry reference was dropped by unregister; this is the wait pin. */
+    (void)object_release(&child->object);
+    (void)object_release(&parent->object);
+    return 0;
+}
+
+int process_set_state(struct pros_process *process, uint32_t state)
+{
+    if (!process || state > PROS_PROCESS_DEAD || !process_registry_cpu_allowed())
+        return -1;
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (!process_is_live(process) ||
+        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u ||
+        (__atomic_load_n(&process->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_DEAD &&
+         state != PROS_PROCESS_DEAD) ||
+        (process->quarantined && state != PROS_PROCESS_BLOCKED)) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return -1;
+    }
+    __atomic_store_n(&process->state, state, __ATOMIC_RELEASE);
+    pros_ticket_lock_release(&process_registry_lock, flags);
     return 0;
 }
 
