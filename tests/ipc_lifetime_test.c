@@ -108,6 +108,12 @@ int main(void)
         object_release(&channel.object) != 0)
         return 5;
 
+    /*
+     * The failed-wake simulation deliberately leaves scheduler wait metadata
+     * intact after cancellation. Model the scheduler/termination cleanup
+     * before reusing this synthetic thread in the next fixture.
+     */
+    test_thread.wait_channel = 0;
     test_thread.state = PROS_THREAD_RUNNING;
     if (ipc_channel_init(&channel) != PROSENJIT_IPC_OK ||
         ipc_channel_wait(&channel, &test_thread) != PROSENJIT_IPC_OK ||
