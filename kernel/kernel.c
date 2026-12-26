@@ -807,11 +807,19 @@ void exception_dispatch(uint64_t *frame) {
 }
 
 void user_mode_test_complete(void) {
-    serial_write("ProsenjitOS: CPL3 user-mode and IPC syscall test passed\n");
+    if (pros_segment_state_validate_kernel_context() !=
+            PROS_SEGMENT_STATE_OK ||
+        pros_segment_state_user_entry_count() == 0u) {
+        serial_write("ProsenjitOS: ERROR CPL3 exit did not restore kernel FS/GS state\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: CPL3 exit restored kernel GS/FS state; user entry count = ");
+    serial_hex64(pros_segment_state_user_entry_count());
+    serial_write("\\n");
+    serial_write("ProsenjitOS: CPL3 user-mode and IPC syscall test passed\\n");
     vga_write("ProsenjitOS: CPL3 user mode online", 0x0F);
     for (;;) __asm__ volatile ("cli; hlt");
 }
-
 
 static int xhci_usb_fatfs_persistence_test(struct pros_usb_msc *msc)
 {
@@ -2928,6 +2936,13 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR final user process/address-space switch failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    if (!thread_current() ||
+        pros_segment_state_validate_current_thread(thread_current()) !=
+            PROS_SEGMENT_STATE_OK) {
+        serial_write("ProsenjitOS: ERROR initial CPL3 thread FS/GS state mismatch\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: initial CPL3 thread FS/GS state validated\\n");
     serial_write("ProsenjitOS: entering CPL3 user-mode syscall test\n");
     enter_user_mode(elf_result.entry, elf_result.stack_top, user_test_handle);
 }
