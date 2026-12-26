@@ -26,7 +26,7 @@ Keep this table current. Each subsystem should have one canonical implementation
 
 | Subsystem | Canonical implementation / entry points | Owner branch or PR | Required tests | Notes / dependencies |
 |---|---|---|---|---|
-| CPU topology and per-CPU state | `cpu_topology.*`, `cpu_local.*`, `cpu_runtime.*` | Record current owner before changes | Host tests; boot/QEMU checks | AP bring-up and remote scheduling remain separately gated |
+| CPU topology and per-CPU state | `cpu_topology.*`, `cpu_local.*`, `cpu_runtime.*`, `cpu_arch.*` | #885 (topology/lifecycle), #886 (CPU-local/descriptor preparation) | Host tests; ISO QEMU compile/boot checks | Current slice does not install GS_BASE, execute SWAPGS/LGDT/LTR, start APs, or enable SMP scheduling |
 | APIC, interrupt and timer routing | `apic.*`, `apic_hw.*`, `idt.asm`, timer/IRQ paths | Record current owner before changes | APIC/IRQ unit and QEMU tests | Do not add a second interrupt-routing path |
 | Scheduler and thread lifetime | `thread.c`, `thread_lifetime.*`, scheduler queue and CPU-local current-thread paths | Record current owner before changes | Lifetime stress; scheduler/QEMU tests | Keep queue, registry, CPU execution references distinct and documented |
 | Objects, handles and capabilities | `object.c`, handle-table and capability APIs | Record current owner before changes | Object/handle/capability self-tests | One canonical refcount and handle-validation implementation |
@@ -78,3 +78,5 @@ A PR with unclear ownership, unexplained overlapping behavior, or missing depend
 Record material ownership changes and duplicate-work resolutions here, with date, PR/commit, decision, and tests. Do not record a review as complete until the exact source revisions were inspected.
 
 - 2026-12-21: Initial policy drafted. PRs #788, #789 and #790 were compared at their then-current heads. Shared files were found, but the inspected changes had distinct responsibilities; no confirmed duplicate implementation was identified. This was a scoped review, not a proof that the entire repository contains no duplicates.
+
+- 2026-12-26: PR #886 ports the bounded CPU-local registry and pure per-CPU GDT/TSS descriptor builder from the stale SMP source branch into the #885 current-main dependency chain. The port deliberately excludes scheduler, AP startup, GS_BASE, and SWAPGS paths. Host tests validate metadata/descriptor invariants; ISO QEMU validates integrated kernel build/boot.

@@ -58,6 +58,17 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # CPU-local registry and pure GDT/TSS descriptor preparation are compiled
+  # into the kernel and covered by host tests; this slice does not execute
+  # privileged GS/MSR operations or AP startup.
+  case "$path" in
+    tests/cpu_local_test.c|tests/cpu_arch_test.c)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      ;;
+  esac
+
   # CPU feature discovery reuses the boot-captured CPUID snapshot and is
   # shared by native BIOS and Multiboot2 kernel boots.
   case "$path" in
