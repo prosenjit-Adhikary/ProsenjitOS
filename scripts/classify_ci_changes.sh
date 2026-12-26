@@ -76,6 +76,19 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # Deferred TLB reclamation is a kernel safety boundary. Test-script changes
+  # must select both boot paths and the IRQ/timer integration checks as well.
+  case "$path" in
+    scripts/test_address_space_tlb_reclaim_contract.sh)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      timer_tests=true
+      ;;
+  esac
+
   # CPU topology/lifecycle code is linked into the kernel and must be
   # exercised through both Multiboot2 and native Boot Protocol entry paths.
   # Host fixtures alone cannot validate the native loader/kernel handoff.
