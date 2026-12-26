@@ -228,8 +228,11 @@ static int thread_activate_bootstrap_stack(void) {
 }
 
 static void thread_restore_kernel_stack(const struct pros_thread *thread) {
-    if (thread && thread_activate_kernel_stack(thread) == 0)
+    if (thread) {
+        if (thread_activate_kernel_stack(thread) != 0)
+            thread_segment_state_fail_closed();
         return;
+    }
     if (thread_activate_bootstrap_stack() != 0)
         thread_segment_state_fail_closed();
 }
