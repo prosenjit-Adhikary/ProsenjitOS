@@ -789,8 +789,11 @@ int kernel_apic_interrupt_init(volatile uint32_t *lapic_registers)
      * needs per-CPU dispatch state and scheduler synchronization first.
      */
     if (!lapic_registers ||
+        (((uintptr_t)lapic_registers) & 3u) != 0u ||
         boot_cpu_topology_state.cpu_count == 0u ||
         boot_cpu_topology_state.cpu_count > PROS_CPU_TOPOLOGY_MAX_CPUS ||
+        boot_cpu_topology_state.bsp_index >=
+            boot_cpu_topology_state.cpu_count ||
         !boot_cpu_current_local_record ||
         boot_cpu_current_local_record->online != 1u ||
         boot_cpu_current_local_record->logical_id !=
