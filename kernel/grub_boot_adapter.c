@@ -254,20 +254,19 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
             /* Even unsupported modes own a physical aperture: validate and
              * reserve it so PMM can never recycle video memory as ordinary RAM. */
             {
-                uint64_t bytes_per_pixel, minimum_pitch, framebuffer_end;
+                uint64_t minimum_pitch, framebuffer_end;
                 uint32_t bpp = tag[28u];
                 uint32_t type_specific = tag[29u];
                 framebuffer_reserved_phys = read_le64(tag + 8u);
                 framebuffer_pitch = read_le32(tag + 16u);
                 framebuffer_width = read_le32(tag + 20u);
                 framebuffer_height = read_le32(tag + 24u);
-                bytes_per_pixel = ((uint64_t)bpp + 7u) / 8u;
-                minimum_pitch = (uint64_t)framebuffer_width * bytes_per_pixel;
+                minimum_pitch = ((uint64_t)framebuffer_width * bpp + 7u) / 8u;
                 framebuffer_reserved_size =
                     (uint64_t)framebuffer_pitch * framebuffer_height;
                 if (!framebuffer_reserved_phys || !bpp ||
                     !framebuffer_width || !framebuffer_height ||
-                    !bytes_per_pixel || framebuffer_pitch < minimum_pitch ||
+                    framebuffer_pitch < minimum_pitch ||
                     !framebuffer_reserved_size ||
                     !add_u64(framebuffer_reserved_phys,
                              framebuffer_reserved_size, &framebuffer_end) ||
