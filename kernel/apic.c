@@ -373,6 +373,8 @@ int pros_apic_build_masked_redirection(uint8_t vector,
         vector > PROS_APIC_VECTOR_LAST_EXTERNAL ||
         vector == PROS_APIC_VECTOR_LAPIC_TIMER ||
         vector == PROS_APIC_VECTOR_KEYBOARD ||
+        vector == PROS_APIC_VECTOR_TLB_SHOOTDOWN ||
+        vector == PROS_APIC_VECTOR_RESCHEDULE ||
         vector == PROS_APIC_VECTOR_SYSCALL)
         return PROS_APIC_EINVAL;
 
