@@ -19,6 +19,7 @@ kernel_build=false
 desktop_tests=false
 security_service_tests=false
 pmm_tests=false
+paging_tests=false
 timer_tests=false
 fs_diag=false
 iso_build=false
@@ -56,6 +57,22 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       iso_boot=true
       native_build=true
       native_boot=true
+      ;;
+  esac
+
+  # Kernel page-table tree and kernel-root snapshots are shared across CPUs.
+  # The source-level lock contract and both boot paths are mandatory.
+  case "$path" in
+    kernel/paging.c|kernel/include/paging.h|kernel/address_space.c|scripts/test_paging_lock_contracts.sh)
+      paging_tests=true
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      desktop_tests=true
+      security_service_tests=true
+      timer_tests=true
       ;;
   esac
 
@@ -278,6 +295,7 @@ if [[ "$full_matrix" == true ]]; then
   desktop_tests=true
   security_service_tests=true
   pmm_tests=true
+  paging_tests=true
   timer_tests=true
   fs_diag=true
   iso_build=true
@@ -292,6 +310,7 @@ fi
   echo "desktop_tests=$desktop_tests"
   echo "security_service_tests=$security_service_tests"
   echo "pmm_tests=$pmm_tests"
+  echo "paging_tests=$paging_tests"
   echo "timer_tests=$timer_tests"
   echo "fs_diag=$fs_diag"
   echo "iso_build=$iso_build"

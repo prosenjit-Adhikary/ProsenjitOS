@@ -29,3 +29,28 @@ Updated: 2026-12-26
 ## Explicit disabled boundary
 
 Until paging, address-space residency, TLB shootdown, scheduler queues, thread/process/IPC lifetime and APIC IPI admission all pass exact-head multi-vCPU tests, APs must remain offline and AP scheduler participation must remain disabled. A mailbox, trampoline image, lifecycle state machine, single ticket lock, or host pthread test alone is not proof of SMP readiness.
+
+## Implemented: shared kernel paging-tree lock (2026-12-26)
+
+- Public kernel paging APIs now serialize the shared kernel PML4 tree with an IRQ-save FIFO ticket lock. This covers kernel mapping, region mapping/unmapping, leaf unmap, translation/query and physical-limit updates.
+- Mapping rollback uses internal lock-held unmap helpers; it must not recursively acquire the public paging lock.
+- The one permitted nested order is paging lock -> PMM lock. PMM never enters paging. NMI handlers must not take either lock.
+- Raw kernel PML4 pointer export was removed. Address-space creation copies kernel PML4 entries under the paging lock.
+- `paging_init()` remains a BSP-only boot operation and must finish before any AP can be online.
+
+### Still mandatory before AP scheduling
+
+- The per-process user page-table tree in `address_space.c` still needs per-space mutation/read-side synchronization and lifecycle exclusion. Its user map/unmap/translate/destroy/owned-page-list operations are not made SMP-safe by the kernel-tree lock.
+- Kernel PML4 entries added after an address space is created are not automatically propagated to already-existing roots. The root snapshot is atomic, but the root propagation/lifetime policy still has to be designed and tested.
+- Local `INVLPG` is not a remote shootdown. No per-CPU active-address-space mask, IPI delivery/EOI/reschedule dispatch, generation-based shootdown acknowledgement, timeout quarantine or safe page-table/user-page reclamation is claimed.
+- PMM serialization and kernel paging serialization still do not protect scheduler run queues, current-thread ownership, thread/process registries, thread references, IPC waiter references or cross-CPU teardown.
+- AP startup remains disabled; mailbox/trampoline tests are not actual AP C-entry or online publication.
+
+
+## Current address-space synchronization boundary — 2026-12-26
+
+- Each address-space object now owns an IRQ-safe ticket lock and an acquire/release `active_cpu_mask`. The mask is set by the executing CPU before the CR3 load and cleared only by that CPU after it has loaded a different root.
+- Map, owned-map, unmap, translate, user-range validation and destroy operations serialize through the per-space lock. Destroy refuses any active CPU; mutation fails closed if a sibling CPU is resident because remote TLB shootdown is not yet implemented. A single resident local CPU can mutate under the lock and invalidates its own VA with `INVLPG`.
+- `process_set_current()` enters the next address space before CR3 switch and retires the old residency after the switch. A same-root process change retains the one CPU residency bit.
+- Lock nesting for mapping is address-space lock -> kernel paging lock -> PMM lock. PMM does not call paging/address-space code; kernel paging does not call back into an address space. NMI handlers must not acquire these ticket locks.
+- This does not yet provide a remote TLB IPI, generation/ack protocol, timeout quarantine, active-CPU switch-vs-destroy proof on a multi-vCPU boot, or scheduler/thread/process/IPC lifetime references. APs remain offline. Exact-head QEMU SMP and host concurrency results are still required before AP scheduler admission.
