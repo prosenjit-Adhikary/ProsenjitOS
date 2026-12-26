@@ -2983,10 +2983,13 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR final user process/address-space switch failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    if (!thread_current() ||
-        pros_segment_state_validate_current_thread(thread_current()) !=
+    struct pros_thread *initial_user_thread = thread_current();
+    if (!initial_user_thread ||
+        initial_user_thread->owner_kind != PROS_THREAD_OWNER_PROCESS ||
+        initial_user_thread->process != &init_process ||
+        pros_segment_state_validate_current_thread(initial_user_thread) !=
             PROS_SEGMENT_STATE_OK) {
-        serial_write("ProsenjitOS: ERROR initial CPL3 thread FS/GS state mismatch\n");
+        serial_write("ProsenjitOS: ERROR initial CPL3 thread ownership/FS/GS state mismatch\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: initial CPL3 thread FS/GS state validated\n");
