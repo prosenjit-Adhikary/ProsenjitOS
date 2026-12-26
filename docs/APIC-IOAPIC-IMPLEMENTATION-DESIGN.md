@@ -166,3 +166,6 @@ The kernel now performs a bounded BSP-only LAPIC probe after paging, validated A
 If any admission or readback step fails, the mapping is released and the kernel logs the reason while retaining the PIC/PIT fallback. On success, the UC/NX mapping is retained by the dispatcher.
 
 **Still disabled:** this stage does not write IA32_APIC_BASE, enable SVR software delivery, unmask the LAPIC timer, program an initial count, calibrate the timer, or hand scheduler timekeeping away from PIT/PIC. APs remain offline. The active scheduler clock is unchanged.
+
+
+**Current QEMU fixture limitation:** the standard SeaBIOS ISO fixture exposes an RSDP whose RSDT is in generic E820-reserved memory, which the existing ACPI provenance policy correctly rejects; the Native BIOS fixture currently supplies no boot RSDP; and the explicit no-APIC fixture clears CPUID.APIC. Therefore these QEMU runs are expected to exercise and assert the fail-closed PIC/PIT fallback, not successful LAPIC mapping/binding. Host tests cover the base-MSR decoder, MADT topology, LAPIC ID/version decoder, and RAM-disjoint MMIO admission. A positive hardware-path test still requires a trusted ACPI fixture with the MADT in admitted ACPI memory; do not weaken the reserved-memory policy to manufacture one.
