@@ -38,6 +38,11 @@ require "$PAGING" 'static void paging_unmap_mmio_region_impl('
 require "$PAGING" 'static void paging_unmap_ram_region_impl('
 require "$PAGING" 'paging_unmap_page_internal(virtual_base +'
 require "$PAGING" 'int paging_copy_kernel_root_entries(uint64_t *destination)'
+require "$PAGING" 'static int paging_reserve_shared_kernel_pml4_slots(void)'
+require "$PAGING" 'PML4_INDEX(PROSENJIT_KERNEL_TEST_VA)'
+require "$PAGING" 'PML4_INDEX(MMIO_VIRTUAL_BASE)'
+require "$PAGING" 'PML4_INDEX(FIRMWARE_VIRTUAL_BASE)'
+require "$PAGING" 'paging_reserve_shared_kernel_pml4_slots()'
 require "$PAGING" 'int paging_switch_kernel(void)'
 require "$HEADER" 'int paging_copy_kernel_root_entries(uint64_t *destination);'
 require "$ADDRESS" 'paging_copy_kernel_root_entries(root)'
@@ -52,6 +57,9 @@ require "$ADDRESS" 'static int address_space_destroy_impl('
 require "$ADDRESS" 'static int address_space_translate_user_impl('
 require "$ADDRESS" 'static int address_space_validate_user_range_impl('
 require "$ADDRESS" 'address_space_mutation_allowed_locked(space)'
+require "$ADDRESS" 'static int address_space_kernel_mapping_visible('
+require "$ADDRESS" 'static int address_space_shared_kernel_root_selftest('
+require "$ADDRESS" 'address_space_shared_kernel_root_selftest(&space)'
 require "$ADDRESS" '__atomic_fetch_or(&space->active_cpu_mask'
 require "$ADDRESS" '__atomic_fetch_and(&space->active_cpu_mask'
 require "$ADDRESS" 'active_cpu_mask, __ATOMIC_ACQUIRE'
@@ -120,6 +128,10 @@ for name in ("paging_map_mmio_region_impl", "paging_map_ram_region_impl",
     if "paging_unmap_page_internal(" not in body and "map_" in name:
         raise SystemExit(f"{name} is missing lock-held rollback/unmap helper")
 
+
+paging_boot = function_body("paging_init")
+if "paging_reserve_shared_kernel_pml4_slots()" not in paging_boot:
+    raise SystemExit("paging_init does not reserve shared kernel-half PML4 slots")
 
 kernel_switch = function_body("paging_switch_kernel")
 if ("pros_ticket_lock_acquire(&paging_lock)" not in kernel_switch or
