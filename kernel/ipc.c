@@ -223,6 +223,8 @@ int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
      * by a successful wake: its pin remains until receive retry or teardown.
      */
     __atomic_store_n(&thread->blocked_object, 0, __ATOMIC_RELEASE);
+    if (thread->wait_channel == channel)
+        thread->wait_channel = 0;
     release_waiter_pin = 1;
     ipc_unlock(channel, flags);
     if (!removed && !release_waiter_pin) return PROSENJIT_IPC_EEMPTY;
