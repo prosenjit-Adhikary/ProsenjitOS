@@ -258,9 +258,17 @@ int main(void)
           128ULL * 1024ULL * 1024ULL);
     CHECK(physical_page_free_contiguous(contiguous, 4u) == 0);
 
+    const uint64_t failures_before_selftest =
+        physical_memory_failed_allocations();
+    CHECK(failures_before_selftest == 0u);
     CHECK(physical_memory_selftest() == 0);
     CHECK(physical_memory_free_pages() == free_before);
-    CHECK(physical_memory_failed_allocations() == 0u);
+    /*
+     * The invariant self-test intentionally performs two invalid contiguous
+     * allocation requests and expects both to fail closed.
+     */
+    CHECK(physical_memory_failed_allocations() ==
+          failures_before_selftest + 2u);
 
     puts("PMM concurrent allocator tests passed (8 threads, duplicate-allocation guard, user and contiguous paths).");
     return 0;
