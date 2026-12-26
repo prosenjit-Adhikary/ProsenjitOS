@@ -1443,11 +1443,13 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     struct pros_ipc_channel user_test_channel;
     uint64_t user_test_handle;
+    uint64_t input_handle;
     if (ipc_channel_init(&user_test_channel) != PROSENJIT_IPC_OK ||
         process_grant_handle(&init_process, &user_test_channel.object,
                              PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE |
                              PROSENJIT_CAP_DUPLICATE | PROSENJIT_CAP_TRANSFER,
-                             &user_test_handle) != 0) {
+                             &user_test_handle) != 0 ||
+        pros_input_grant(&init_process, &input_handle) != PROS_INPUT_OK) {
         serial_write("ProsenjitOS: ERROR initial IPC test handle grant failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
@@ -3002,6 +3004,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     for (uint64_t i = 0; i < PROSENJIT_PAGE_SIZE; ++i)
         ((uint8_t *)(uintptr_t)user_data_page)[i] = 0;
 
+    ((uint64_t *)(uintptr_t)user_data_page)[1] = input_handle;
     if (address_space_map_user_page_owned(&init_process.address_space,
                                           PROSENJIT_USER_TEST_VA,
                                           user_data_page,

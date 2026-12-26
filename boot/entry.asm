@@ -335,6 +335,9 @@ user_test_entry:
     mov rdx, 0x0000008000001000
     mov r14, rdx
     mov byte [rdx], 0x5A
+    ; The kernel publishes a separate read-only input capability in the
+    ; bootstrap data page; it is not conflated with the initial IPC handle.
+    mov r15, [r14 + 8]
 
     ; Exercise the shared user/kernel ABI and verify the return value.
     mov rax, 1
@@ -429,6 +432,30 @@ user_test_entry:
     jne .user_halt
     cmp byte [r14 + 34], 'C'
     jne .user_halt
+
+    ; An invalid input handle must be rejected without exposing the queue.
+    mov rax, 8
+    xor rdi, rdi
+    lea rsi, [r14 + 128]
+    mov rdx, 4
+    int 0x80
+    cmp rax, -10                 ; PROSENJIT_SYSCALL_EBADF
+    jne .user_halt
+
+    ; Read at most four input events through the separate read-only handle.
+    ; A quiet boot returns EAGAIN; injected keyboard events return 1..4.
+    mov rax, 8
+    mov rdi, r15
+    lea rsi, [r14 + 128]
+    mov rdx, 4
+    int 0x80
+    cmp rax, -11                 ; PROSENJIT_SYSCALL_EAGAIN
+    je .input_read_ok
+    test rax, rax
+    jz .user_halt
+    cmp rax, 4
+    ja .user_halt
+.input_read_ok:
 
     ; Close the duplicated READ-only capability.
     mov rdi, r13

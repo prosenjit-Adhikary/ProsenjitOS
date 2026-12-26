@@ -7,6 +7,7 @@
 #include "segment_state.h"
 #include "intent.h"
 #include "ipc.h"
+#include "input.h"
 #include "usercopy.h"
 #include "../include/abi/syscall.h"
 
@@ -436,6 +437,66 @@ ipc_receive_retry: ;
                 return;
             }
             registers[0] = received;
+            return;
+        }
+
+        case PROSENJIT_SYS_INPUT_READ: {
+            struct pros_process *process = process_current();
+            uint64_t handle = registers[5];
+            uint64_t buffer = registers[4];
+            uint64_t capacity = registers[3];
+            struct pros_thread *current = thread_current();
+            uint64_t tid = current ? current->tid : 0u;
+            uint16_t object_type = PROS_OBJECT_NONE;
+            struct pros_intent intent;
+            uint64_t reason = PROS_REASON_NONE;
+            struct pros_input_event events[PROS_INPUT_QUEUE_CAPACITY];
+            uint32_t count = 0u;
+
+            if (!process || capacity == 0u ||
+                capacity > PROS_INPUT_QUEUE_CAPACITY ||
+                address_space_validate_user_range(
+                    &process->address_space, buffer,
+                    capacity * sizeof(struct pros_input_event), 1) != 0) {
+                registers[0] = PROSENJIT_SYSCALL_EBADF;
+                return;
+            }
+            if (process_handle_type(process, handle, &object_type) != 0 ||
+                object_type != PROS_OBJECT_INPUT) {
+                registers[0] = PROSENJIT_SYSCALL_EBADF;
+                return;
+            }
+            if (security_make_intent(&intent, PROS_INTENT_READ,
+                                     PROS_OBJECT_INPUT, handle,
+                                     PROSENJIT_CAP_READ) != 0 ||
+                security_authorize(process, &intent, tid, &reason) !=
+                    PROS_DECISION_ALLOW) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+
+            int rc = pros_input_peek_events(events, (uint32_t)capacity,
+                                            &count);
+            if (rc == PROS_INPUT_ENOENT) {
+                registers[0] = PROSENJIT_SYSCALL_EAGAIN;
+                return;
+            }
+            if (rc != PROS_INPUT_OK ||
+                copy_to_user(&process->address_space, buffer, events,
+                             count * sizeof(struct pros_input_event)) != 0) {
+                registers[0] = PROSENJIT_SYSCALL_EBADF;
+                return;
+            }
+            /*
+             * Commit only after the complete batch has been copied. A bad
+             * user destination therefore cannot silently discard key events.
+             * This stream intentionally has one capability-authorized reader.
+             */
+            if (pros_input_consume_events(count) != PROS_INPUT_OK) {
+                registers[0] = PROSENJIT_SYSCALL_EAGAIN;
+                return;
+            }
+            registers[0] = count;
             return;
         }
 
