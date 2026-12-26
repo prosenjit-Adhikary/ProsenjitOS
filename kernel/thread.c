@@ -53,7 +53,7 @@ static void thread_irq_restore(uint64_t flags)
 
 static int thread_set_kernel_stack(uint64_t top)
 {
-    return thread_set_kernel_stack(top);
+    return kernel_cpu_set_kernel_stack(top);
 }
 
 static void thread_clear_current_segment_state(void)
