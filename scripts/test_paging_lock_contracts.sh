@@ -38,6 +38,7 @@ require "$PAGING" 'static void paging_unmap_mmio_region_impl('
 require "$PAGING" 'static void paging_unmap_ram_region_impl('
 require "$PAGING" 'paging_unmap_page_internal(virtual_base +'
 require "$PAGING" 'int paging_copy_kernel_root_entries(uint64_t *destination)'
+require "$PAGING" 'int paging_switch_kernel(void)'
 require "$HEADER" 'int paging_copy_kernel_root_entries(uint64_t *destination);'
 require "$ADDRESS" 'paging_copy_kernel_root_entries(root)'
 require "$ADDRESS_HEADER" 'volatile uint64_t active_cpu_mask;'
@@ -118,6 +119,13 @@ for name in ("paging_map_mmio_region_impl", "paging_map_ram_region_impl",
         )
     if "paging_unmap_page_internal(" not in body and "map_" in name:
         raise SystemExit(f"{name} is missing lock-held rollback/unmap helper")
+
+
+kernel_switch = function_body("paging_switch_kernel")
+if ("pros_ticket_lock_acquire(&paging_lock)" not in kernel_switch or
+        "pros_ticket_lock_release(&paging_lock" not in kernel_switch or
+        "mov %0, %%cr3" not in kernel_switch):
+    raise SystemExit("kernel CR3 switch is not serialized by paging_lock")
 
 copy_body = function_body("paging_copy_kernel_root_entries")
 if ("pros_ticket_lock_acquire(&paging_lock)" not in copy_body or
