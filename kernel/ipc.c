@@ -197,7 +197,6 @@ int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *threa
 int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
                               struct pros_thread *thread)
 {
-    int release_waiter_pin = 0;
     if (!ipc_channel_valid(channel) || !thread) return PROSENJIT_IPC_EINVAL;
     uint64_t flags = ipc_lock(channel);
     if (!ipc_channel_state_valid_locked(channel)) {
@@ -223,9 +222,7 @@ int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
      */
     __atomic_store_n(&thread->blocked_object, 0, __ATOMIC_RELEASE);
     thread->blocked_handle = 0u;
-    release_waiter_pin = 1;
     ipc_unlock(channel, flags);
-    if (!release_waiter_pin) return PROSENJIT_IPC_EEMPTY;
     return object_release(&channel->object) == 0
         ? PROSENJIT_IPC_OK : PROSENJIT_IPC_EINVAL;
 }
