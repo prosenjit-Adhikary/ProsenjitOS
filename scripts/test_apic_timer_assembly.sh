@@ -80,5 +80,13 @@ grep -Fq 'vector == PROS_APIC_VECTOR_SPURIOUS' "$DISPATCH"
 grep -Fq 'vector == PROS_APIC_VECTOR_ERROR' "$DISPATCH"
 grep -Fq 'vector == PROS_APIC_VECTOR_LAPIC_TIMER' "$DISPATCH"
 grep -Fq 'apic_dispatch_eoi(controller)' "$DISPATCH"
+grep -Fq 'vector != PROS_APIC_VECTOR_SYSCALL' "$DISPATCH" || {
+    echo "APIC dispatcher must reject the reserved syscall vector" >&2
+    exit 1
+}
+grep -Fq 'pros_cpu_runtime_online_count(&boot_cpu_runtime_state) != 1u' "$KERNEL"
+grep -Fq 'state == PROS_CPU_STARTING || state == PROS_CPU_ONLINE' "$KERNEL"
+grep -Fq 'idt[PROS_APIC_VECTOR_LAPIC_TIMER].type_attr & 0x80u' "$KERNEL"
+grep -Fq 'lapic_registers[0x320u / 4u] & (1u << 16)' "$KERNEL"
 
 echo "LAPIC timer IDT/frame and APIC exactly-once EOI assembly contracts passed."
