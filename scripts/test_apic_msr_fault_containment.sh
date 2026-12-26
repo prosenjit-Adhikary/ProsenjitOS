@@ -24,7 +24,7 @@ grep -Fq 'mov rbx, rsi' "$ASM" || fail "RDMSR output pointer is not preserved in
 grep -Fq 'mov ecx, edi' "$ASM" || fail "MSR index is not passed to RDMSR/WRMSR"
 
 EXCEPTION_ENTRY="$(awk '/^isr_common:/ { active=1 } active { print } active && /iretq/ { exit }' "$ASM")"
-for invariant in 'cld' 'push rbx' 'mov rbx, rsp' 'lea rdi, [rbx + 8]' 'and rsp, -16' 'call exception_dispatch' 'mov rsp, rbx' 'pop rbx'; do
+for invariant in 'cld' 'push rbx' 'mov rbx, rsp' 'lea rdi, [rbx + 120]' 'and rsp, -16' 'call exception_dispatch' 'mov rsp, rbx' 'pop rbx'; do
     grep -Fq "$invariant" <<<"$EXCEPTION_ENTRY" || fail "exception entry stack-alignment invariant missing: $invariant"
 done
 if grep -Fq 'sub rsp, 8' <<<"$EXCEPTION_ENTRY"; then
