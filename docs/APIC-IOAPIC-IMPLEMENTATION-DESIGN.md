@@ -149,3 +149,20 @@ The BSP APIC IDT/dispatch plumbing is now implemented as a disabled foundation:
 **Still disabled:** no current boot path calls the binding entry; no LAPIC MMIO mapping, IA32_APIC_BASE write, SVR software enable, timer LVT unmask, or APIC timer calibration/handoff is performed. APs remain offline. The existing PIC/PIT remains the only active scheduler timer.
 
 Next: add the read-only BSP LAPIC MMIO mapping and APIC-base admission proof, then implement calibration against a stable PM-timer/PIT reference. Only after readback and masked-state verification may a later change bind the dispatcher, unmask the timer, and perform a tested PIT-to-LAPIC break-before-make handoff.
+
+
+## 13. 2026-12-26 — Read-only BSP LAPIC MMIO admission
+
+The next dependency adds a read-only xAPIC mapping probe:
+
+- Read IA32_APIC_BASE through the existing fault-contained RDMSR helper; no WRMSR is issued.
+- Decode the physical base against the boot CPU's CPUID-derived MAXPHYADDR.
+- Require the APIC global-enable bit, xAPIC mode (reject x2APIC), and the IA32_APIC_BASE BSP bit.
+- If a valid MADT snapshot supplied a LAPIC address, require an exact match with IA32_APIC_BASE.
+- Map exactly one 4-KiB LAPIC register page through the existing uncached MMIO window.
+- Read only the LAPIC ID and version registers; validate reserved bits, nonzero version, and exact match with the executing BSP's CPUID xAPIC ID.
+- Retain the mapping for later BSP-only controller binding. A failed/unsupported probe unmaps any temporary alias and leaves PIC/PIT as the active clock.
+
+The admission predicate is separately unit-tested for disabled APIC, x2APIC, non-BSP, MADT mismatch, BSP-ID mismatch, null inputs and valid xAPIC state.
+
+**Still not enabled:** the probe does not modify IA32_APIC_BASE, LAPIC SVR, TPR, LVT, timer divide/count, or EOI. It does not switch scheduler clock or start APs. If firmware did not enable xAPIC MMIO, ProsenjitOS retains PIC/PIT; it does not try to enable the APIC without a separately reviewed pre-AP hardware-write admission token.
