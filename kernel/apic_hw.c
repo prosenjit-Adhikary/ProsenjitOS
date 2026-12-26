@@ -122,10 +122,6 @@ int pros_apic_probe_lapic(uint8_t has_msr, uint8_t has_apic,
      * changes IA32_APIC_BASE or enables an APIC that firmware left disabled. */
     if (!base.globally_enabled || base.x2apic_enabled || !base.is_bsp)
         return PROS_APIC_EUNSUPPORTED;
-    if (madt_lapic_address != 0u &&
-        (madt_lapic_address != base.physical_base ||
-         (madt_lapic_address & 0xFFFu) != 0u))
-        return PROS_APIC_EFORMAT;
 
     if (paging_map_mmio_region(base.physical_base, 0x1000u, &mapped) != 0)
         return PROS_APIC_ERANGE;
@@ -134,9 +130,12 @@ int pros_apic_probe_lapic(uint8_t has_msr, uint8_t has_apic,
     __asm__ volatile ("mfence" ::: "memory");
     rc = pros_apic_decode_lapic_registers(
         registers[0x020u / 4u], registers[0x030u / 4u], &info);
-    if (rc != PROS_APIC_OK || info.apic_id != expected_bsp_apic_id) {
+    if (rc == PROS_APIC_OK)
+        rc = pros_apic_validate_lapic_admission(
+            &base, madt_lapic_address, expected_bsp_apic_id, &info);
+    if (rc != PROS_APIC_OK) {
         paging_unmap_mmio_region(mapped, 0x1000u);
-        return rc != PROS_APIC_OK ? rc : PROS_APIC_EFORMAT;
+        return rc;
     }
 
     out->physical_address = base.physical_base;
