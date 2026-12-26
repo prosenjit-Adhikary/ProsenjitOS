@@ -32,6 +32,10 @@ int main(void)
           PROS_APIC_EINVAL);
     CHECK(pros_apic_interrupt_controller_init(&controller, lapic_registers,
                                                0) == PROS_APIC_EINVAL);
+    CHECK(pros_apic_interrupt_controller_init(
+              &controller,
+              (volatile uint32_t *)((uintptr_t)lapic_registers + 1u),
+              test_timer_callback) == PROS_APIC_EINVAL);
     CHECK(pros_apic_interrupt_dispatch(&uninitialized, frame) ==
           PROS_APIC_EINVAL);
 
@@ -83,6 +87,12 @@ int main(void)
     CHECK(lapic_registers[0x0B0u / 4u] == 0xAA55u);
 
     frame[0] = 0xE0u;
+    CHECK(pros_apic_interrupt_dispatch(&controller, frame) == PROS_APIC_EINVAL);
+    CHECK(controller.eoi_count == 3u);
+    CHECK(lapic_registers[0x0B0u / 4u] == 0xAA55u);
+
+    /* The syscall vector is reserved and cannot be accepted as an APIC IRQ. */
+    frame[0] = PROS_APIC_VECTOR_SYSCALL;
     CHECK(pros_apic_interrupt_dispatch(&controller, frame) == PROS_APIC_EINVAL);
     CHECK(controller.eoi_count == 3u);
     CHECK(lapic_registers[0x0B0u / 4u] == 0xAA55u);
