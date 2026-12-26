@@ -1,5 +1,6 @@
 #include "memory.h"
 #include "abi/boot.h"
+#include "include/ticket_lock.h"
 
 #define MULTIBOOT2_TAG_END 0u
 #define MULTIBOOT2_TAG_MMAP 6u
@@ -43,6 +44,12 @@ static uint64_t failed_allocations;
 /* High pages are tracked at boot but stay unavailable until the RAM direct map is live. */
 static uint64_t allocation_limit = BOOTSTRAP_PHYS_LIMIT;
 static uint64_t allocation_hint_page;
+/*
+ * PMM metadata is shared by all CPUs. The only permitted nested order is
+ * paging_lock -> pmm_lock; PMM code must never call back into paging.
+ * Initialization remains boot-only, before any AP is published online.
+ */
+static struct pros_ticket_lock pmm_lock = PROS_TICKET_LOCK_INITIALIZER;
 
 static inline void bitmap_set(uint64_t page) {
     page_bitmap[page >> 6] |= 1ULL << (page & 63ULL);
@@ -314,7 +321,7 @@ int physical_memory_init_from_boot_v1(const struct pros_boot_v1_view *view,
 }
 
 /* Call only after paging has installed and verified the complete RAM direct map. */
-int physical_memory_enable_high_allocations(void) {
+static int physical_memory_enable_high_allocations_impl(void) {
     if (allocation_limit != BOOTSTRAP_PHYS_LIMIT)
         return -1;
     allocation_limit = PROSENJIT_PHYS_LIMIT;
@@ -326,7 +333,7 @@ int physical_memory_enable_high_allocations(void) {
     return 0;
 }
 
-uint64_t physical_page_alloc(void) {
+static uint64_t physical_page_alloc_impl(void) {
     uint64_t page_limit = allocation_limit / PROSENJIT_PAGE_SIZE;
     uint64_t word_count = (page_limit + 63ULL) / 64ULL;
     uint64_t start_word = allocation_hint_page >> 6;
@@ -401,15 +408,15 @@ static uint64_t physical_page_alloc_contiguous_bounded(
     return 0u;
 }
 
-uint64_t physical_page_alloc_contiguous(uint64_t page_count,
-                                        uint64_t alignment_pages) {
+static uint64_t physical_page_alloc_contiguous_impl(uint64_t page_count,
+                                                     uint64_t alignment_pages) {
     return physical_page_alloc_contiguous_bounded(
         page_count, alignment_pages, allocation_limit);
 }
 
-uint64_t physical_page_alloc_contiguous_below(uint64_t page_count,
-                                              uint64_t alignment_pages,
-                                              uint64_t exclusive_limit) {
+static uint64_t physical_page_alloc_contiguous_below_impl(uint64_t page_count,
+                                                           uint64_t alignment_pages,
+                                                           uint64_t exclusive_limit) {
     if (exclusive_limit == 0u ||
         (exclusive_limit & (PROSENJIT_PAGE_SIZE - 1u)) != 0u) {
         ++failed_allocations;
@@ -419,8 +426,8 @@ uint64_t physical_page_alloc_contiguous_below(uint64_t page_count,
         page_count, alignment_pages, exclusive_limit);
 }
 
-int physical_page_free_contiguous(uint64_t physical_address,
-                                  uint64_t page_count) {
+static int physical_page_free_contiguous_impl(uint64_t physical_address,
+                                               uint64_t page_count) {
     if (page_count == 0u ||
         (physical_address & (PROSENJIT_PAGE_SIZE - 1u)) != 0u)
         return -1;
@@ -449,15 +456,15 @@ int physical_page_free_contiguous(uint64_t physical_address,
     return 0;
 }
 
-uint64_t physical_page_alloc_user(void) {
-    uint64_t physical = physical_page_alloc();
+static uint64_t physical_page_alloc_user_impl(void) {
+    uint64_t physical = physical_page_alloc_impl();
     if (!physical) return 0;
     uint64_t page = physical / PROSENJIT_PAGE_SIZE;
     user_bitmap[page >> 6] |= 1ULL << (page & 63ULL);
     return physical;
 }
 
-int physical_page_is_allocated(uint64_t physical_address) {
+static int physical_page_is_allocated_impl(uint64_t physical_address) {
     if ((physical_address & (PROSENJIT_PAGE_SIZE - 1ULL)) != 0)
         return 0;
     uint64_t page = physical_address / PROSENJIT_PAGE_SIZE;
@@ -466,7 +473,7 @@ int physical_page_is_allocated(uint64_t physical_address) {
     return !bitmap_test(page);
 }
 
-int physical_page_is_user_mappable(uint64_t physical_address) {
+static int physical_page_is_user_mappable_impl(uint64_t physical_address) {
     if ((physical_address & (PROSENJIT_PAGE_SIZE - 1ULL)) != 0)
         return 0;
     uint64_t page = physical_address / PROSENJIT_PAGE_SIZE;
@@ -475,7 +482,7 @@ int physical_page_is_user_mappable(uint64_t physical_address) {
     return (user_bitmap[page >> 6] & (1ULL << (page & 63ULL))) != 0;
 }
 
-void physical_page_free(uint64_t physical_address) {
+static void physical_page_free_impl(uint64_t physical_address) {
     if ((physical_address & (PROSENJIT_PAGE_SIZE - 1ULL)) != 0) return;
 
     uint64_t page = physical_address / PROSENJIT_PAGE_SIZE;
@@ -490,9 +497,9 @@ void physical_page_free(uint64_t physical_address) {
     ++free_pages;
 }
 
-int physical_memory_extent_managed_pages(uint64_t physical_base,
-                                               uint64_t length,
-                                               uint64_t *managed_count) {
+static int physical_memory_extent_managed_pages_impl(uint64_t physical_base,
+                                                      uint64_t length,
+                                                      uint64_t *managed_count) {
     if (!managed_count || length == 0u ||
         (physical_base & (PROSENJIT_PAGE_SIZE - 1u)) != 0u ||
         (length & (PROSENJIT_PAGE_SIZE - 1u)) != 0u ||
@@ -521,78 +528,213 @@ int physical_memory_extent_managed_pages(uint64_t physical_base,
     return 0;
 }
 
-int physical_page_is_managed(uint64_t physical_address) {
+static int physical_page_is_managed_impl(uint64_t physical_address) {
     if ((physical_address & (PROSENJIT_PAGE_SIZE - 1ULL)) != 0u)
         return 0;
     uint64_t page = physical_address / PROSENJIT_PAGE_SIZE;
     return page < MAX_PAGES && managed_test(page);
 }
 
-uint64_t physical_memory_total_pages(void) {
+static uint64_t physical_memory_total_pages_impl(void) {
     return total_pages;
 }
 
-uint64_t physical_memory_free_pages(void) {
+static uint64_t physical_memory_free_pages_impl(void) {
     return free_pages;
 }
 
-uint64_t physical_memory_failed_allocations(void) {
+static uint64_t physical_memory_failed_allocations_impl(void) {
     return failed_allocations;
 }
 
 
-int physical_memory_selftest(void) {
+
+/*
+ * Public PMM entry points serialize allocator metadata across CPUs and
+ * restore the caller's exact local IF state. Impl helpers are used only while
+ * pmm_lock is already held; never call a public wrapper from a locked helper.
+ */
+int physical_memory_enable_high_allocations(void)
+{
+    uint64_t irq = pros_ticket_lock_acquire(&pmm_lock);
+    int rc = physical_memory_enable_high_allocations_impl();
+    pros_ticket_lock_release(&pmm_lock, irq);
+    return rc;
+}
+
+uint64_t physical_page_alloc(void)
+{
+    uint64_t irq = pros_ticket_lock_acquire(&pmm_lock);
+    uint64_t result = physical_page_alloc_impl();
+    pros_ticket_lock_release(&pmm_lock, irq);
+    return result;
+}
+
+uint64_t physical_page_alloc_contiguous(uint64_t page_count,
+                                        uint64_t alignment_pages)
+{
+    uint64_t irq = pros_ticket_lock_acquire(&pmm_lock);
+    uint64_t result =
+        physical_page_alloc_contiguous_impl(page_count, alignment_pages);
+    pros_ticket_lock_release(&pmm_lock, irq);
+    return result;
+}
+
+uint64_t physical_page_alloc_contiguous_below(uint64_t page_count,
+                                              uint64_t alignment_pages,
+                                              uint64_t exclusive_limit)
+{
+    uint64_t irq = pros_ticket_lock_acquire(&pmm_lock);
+    uint64_t result = physical_page_alloc_contiguous_below_impl(
+        page_count, alignment_pages, exclusive_limit);
+    pros_ticket_lock_release(&pmm_lock, irq);
+    return result;
+}
+
+int physical_page_free_contiguous(uint64_t physical_address,
+                                  uint64_t page_count)
+{
+    uint64_t irq = pros_ticket_lock_acquire(&pmm_lock);
+    int result = physical_page_free_contiguous_impl(physical_address,
+                                                    page_count);
+    pros_ticket_lock_release(&pmm_lock, irq);
+    return result;
+}
+
+uint64_t physical_page_alloc_user(void)
+{
+    uint64_t irq = pros_ticket_lock_acquire(&pmm_lock);
+    uint64_t result = physical_page_alloc_user_impl();
+    pros_ticket_lock_release(&pmm_lock, irq);
+    return result;
+}
+
+int physical_page_is_allocated(uint64_t physical_address)
+{
+    uint64_t irq = pros_ticket_lock_acquire(&pmm_lock);
+    int result = physical_page_is_allocated_impl(physical_address);
+    pros_ticket_lock_release(&pmm_lock, irq);
+    return result;
+}
+
+int physical_page_is_managed(uint64_t physical_address)
+{
+    uint64_t irq = pros_ticket_lock_acquire(&pmm_lock);
+    int result = physical_page_is_managed_impl(physical_address);
+    pros_ticket_lock_release(&pmm_lock, irq);
+    return result;
+}
+
+int physical_memory_extent_managed_pages(uint64_t physical_base,
+                                         uint64_t length,
+                                         uint64_t *managed_count)
+{
+    uint64_t irq = pros_ticket_lock_acquire(&pmm_lock);
+    int result = physical_memory_extent_managed_pages_impl(
+        physical_base, length, managed_count);
+    pros_ticket_lock_release(&pmm_lock, irq);
+    return result;
+}
+
+int physical_page_is_user_mappable(uint64_t physical_address)
+{
+    uint64_t irq = pros_ticket_lock_acquire(&pmm_lock);
+    int result = physical_page_is_user_mappable_impl(physical_address);
+    pros_ticket_lock_release(&pmm_lock, irq);
+    return result;
+}
+
+void physical_page_free(uint64_t physical_address)
+{
+    uint64_t irq = pros_ticket_lock_acquire(&pmm_lock);
+    physical_page_free_impl(physical_address);
+    pros_ticket_lock_release(&pmm_lock, irq);
+}
+
+uint64_t physical_memory_total_pages(void)
+{
+    uint64_t irq = pros_ticket_lock_acquire(&pmm_lock);
+    uint64_t result = physical_memory_total_pages_impl();
+    pros_ticket_lock_release(&pmm_lock, irq);
+    return result;
+}
+
+uint64_t physical_memory_free_pages(void)
+{
+    uint64_t irq = pros_ticket_lock_acquire(&pmm_lock);
+    uint64_t result = physical_memory_free_pages_impl();
+    pros_ticket_lock_release(&pmm_lock, irq);
+    return result;
+}
+
+uint64_t physical_memory_failed_allocations(void)
+{
+    uint64_t irq = pros_ticket_lock_acquire(&pmm_lock);
+    uint64_t result = physical_memory_failed_allocations_impl();
+    pros_ticket_lock_release(&pmm_lock, irq);
+    return result;
+}
+
+int physical_memory_selftest(void)
+{
+    uint64_t irq = pros_ticket_lock_acquire(&pmm_lock);
+    int result = physical_memory_selftest_impl();
+    pros_ticket_lock_release(&pmm_lock, irq);
+    return result;
+}
+
+static int physical_memory_selftest_impl(void) {
     uint64_t before = free_pages;
-    uint64_t a = physical_page_alloc();
-    uint64_t b = physical_page_alloc();
+    uint64_t a = physical_page_alloc_impl();
+    uint64_t b = physical_page_alloc_impl();
     if (!a || !b || a == b || free_pages != before - 2ULL)
         return -1;
 
-    physical_page_free(a);
+    physical_page_free_impl(a);
     if (free_pages != before - 1ULL)
         return -2;
 
     /* User classification is explicit and is cleared on free. */
-    uint64_t user = physical_page_alloc_user();
-    if (!user || !physical_page_is_user_mappable(user) ||
-        !physical_page_is_allocated(user)) {
-        if (user) physical_page_free(user);
+    uint64_t user = physical_page_alloc_user_impl();
+    if (!user || !physical_page_is_user_mappable_impl(user) ||
+        !physical_page_is_allocated_impl(user)) {
+        if (user) physical_page_free_impl(user);
         return -3;
     }
-    physical_page_free(user);
-    if (physical_page_is_user_mappable(user) ||
-        physical_page_is_allocated(user))
+    physical_page_free_impl(user);
+    if (physical_page_is_user_mappable_impl(user) ||
+        physical_page_is_allocated_impl(user))
         return -3;
 
     /* DMA-style allocations require contiguous, physically aligned pages. */
     uint64_t dma_before = free_pages;
-    uint64_t dma = physical_page_alloc_contiguous(3u, 4u);
+    uint64_t dma = physical_page_alloc_contiguous_impl(3u, 4u);
     if (!dma || ((dma / PROSENJIT_PAGE_SIZE) & 3u) != 0u ||
         free_pages != dma_before - 3u ||
-        !physical_page_is_allocated(dma) ||
-        !physical_page_is_allocated(dma + PROSENJIT_PAGE_SIZE) ||
-        !physical_page_is_allocated(dma + 2u * PROSENJIT_PAGE_SIZE))
+        !physical_page_is_allocated_impl(dma) ||
+        !physical_page_is_allocated_impl(dma + PROSENJIT_PAGE_SIZE) ||
+        !physical_page_is_allocated_impl(dma + 2u * PROSENJIT_PAGE_SIZE))
         return -6;
-    if (physical_page_free_contiguous(dma, 3u) != 0 ||
+    if (physical_page_free_contiguous_impl(dma, 3u) != 0 ||
         free_pages != dma_before ||
-        physical_page_is_allocated(dma))
+        physical_page_is_allocated_impl(dma))
         return -7;
-    if (physical_page_alloc_contiguous(0u, 1u) != 0u ||
-        physical_page_alloc_contiguous(1u, 3u) != 0u ||
-        physical_page_free_contiguous(dma + 1u, 2u) == 0)
+    if (physical_page_alloc_contiguous_impl(0u, 1u) != 0u ||
+        physical_page_alloc_contiguous_impl(1u, 3u) != 0u ||
+        physical_page_free_contiguous_impl(dma + 1u, 2u) == 0)
         return -8;
 
     /* Double-free must not inflate the free-page count. */
-    physical_page_free(a);
+    physical_page_free_impl(a);
     if (free_pages != before - 1ULL)
         return -3;
 
-    physical_page_free(b);
+    physical_page_free_impl(b);
     if (free_pages != before)
         return -4;
 
     /* Page zero is permanently reserved by physical_memory_init(). */
-    physical_page_free(0);
+    physical_page_free_impl(0);
     if (free_pages != before || managed_test(0))
         return -5;
 
