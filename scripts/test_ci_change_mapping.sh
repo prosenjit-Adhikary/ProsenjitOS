@@ -350,6 +350,18 @@ run_case process-thread-admission kernel/thread.c \
 run_case process-reap-host-test tests/process_reap_admission_test.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
 
+run_case ipc-channel-source kernel/ipc.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true paging_tests true
+
+run_case ipc-channel-header kernel/include/ipc.h \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true paging_tests true
+
+run_case ipc-syscall-source kernel/syscall.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true paging_tests true
+
+run_case ipc-channel-host-test tests/ipc_lifetime_test.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true paging_tests true
+
 
 
 run_case pci-lock-runtime kernel/pci.c \

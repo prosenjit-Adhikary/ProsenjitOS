@@ -251,6 +251,13 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \
     -Wl,--gc-sections -o "$BUILD/process_reap_admission_test"
 "$BUILD/process_reap_admission_test"
 
+# Validate IPC operation pins and independent waiter ownership.
+gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \
+    -pthread -I"$ROOT/include" -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/object.c" "$ROOT/kernel/ipc.c" \
+    "$ROOT/tests/ipc_lifetime_test.c" -o "$BUILD/ipc_lifetime_test"
+"$BUILD/ipc_lifetime_test"
+
 nasm -f elf64 "$ROOT/boot/multiboot2_header.asm" -o "$BUILD/obj/multiboot2_header.o"
 nasm -f elf64 "$ROOT/boot/entry.asm" -o "$BUILD/obj/entry.o"
 nasm -I"$ROOT/" -f elf64 "$ROOT/kernel/usercopy.asm" -o "$BUILD/obj/usercopy_asm.o"

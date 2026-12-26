@@ -1,0 +1,78 @@
+#include <stdint.h>
+#include <stdio.h>
+#include "ipc.h"
+#include "thread.h"
+
+static struct pros_thread test_thread;
+
+struct pros_thread *thread_current(void) { return &test_thread; }
+
+int thread_block(void *channel)
+{
+    if (!channel || test_thread.state != PROS_THREAD_RUNNING) return -1;
+    test_thread.wait_channel = channel;
+    test_thread.state = PROS_THREAD_BLOCKED;
+    return 0;
+}
+
+int thread_wake(struct pros_thread *thread)
+{
+    if (!thread || thread->state != PROS_THREAD_BLOCKED) return -1;
+    thread->state = PROS_THREAD_READY;
+    thread->wait_channel = 0;
+    return 0;
+}
+
+int main(void)
+{
+    struct pros_ipc_channel channel;
+    const uint8_t payload[] = {0xA1u, 0xB2u, 0xC3u};
+    uint8_t received[sizeof(payload)] = {0};
+    uint32_t received_length = 0u;
+
+    test_thread.state = PROS_THREAD_RUNNING;
+    if (ipc_channel_init(&channel) != PROSENJIT_IPC_OK ||
+        ipc_channel_wait(&channel, &test_thread) != PROSENJIT_IPC_OK ||
+        channel.waiter_count != 1u ||
+        __atomic_load_n(&channel.object.refcount, __ATOMIC_ACQUIRE) != 2u)
+        return 1;
+
+    /* Simulate closing the owning handle while a waiter is still queued. */
+    if (object_release(&channel.object) != 0 ||
+        __atomic_load_n(&channel.object.refcount, __ATOMIC_ACQUIRE) != 1u ||
+        __atomic_load_n(&channel.object.type, __ATOMIC_ACQUIRE) != PROS_OBJECT_IPC)
+        return 2;
+    if (ipc_channel_cancel_waiter(&channel, &test_thread) != PROSENJIT_IPC_OK ||
+        channel.waiter_count != 0u ||
+        __atomic_load_n(&channel.object.refcount, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&channel.object.type, __ATOMIC_ACQUIRE) != PROS_OBJECT_NONE)
+        return 3;
+
+    test_thread.state = PROS_THREAD_RUNNING;
+    test_thread.wait_channel = 0;
+    if (ipc_channel_init(&channel) != PROSENJIT_IPC_OK ||
+        ipc_channel_wait(&channel, &test_thread) != PROSENJIT_IPC_OK ||
+        ipc_channel_send(&channel, payload, sizeof(payload)) != PROSENJIT_IPC_OK ||
+        test_thread.state != PROS_THREAD_READY ||
+        channel.waiter_count != 0u ||
+        __atomic_load_n(&channel.object.refcount, __ATOMIC_ACQUIRE) != 1u ||
+        ipc_channel_receive(&channel, received, sizeof(received),
+                            &received_length) != PROSENJIT_IPC_OK ||
+        received_length != sizeof(payload) ||
+        received[0] != payload[0] || received[1] != payload[1] ||
+        received[2] != payload[2] ||
+        object_release(&channel.object) != 0)
+        return 4;
+
+    test_thread.state = PROS_THREAD_RUNNING;
+    if (ipc_channel_init(&channel) != PROSENJIT_IPC_OK ||
+        ipc_channel_wait(&channel, &test_thread) != PROSENJIT_IPC_OK ||
+        ipc_channel_cancel_waiter(&channel, &test_thread) != PROSENJIT_IPC_OK ||
+        ipc_channel_cancel_waiter(&channel, &test_thread) != PROSENJIT_IPC_EEMPTY ||
+        __atomic_load_n(&channel.object.refcount, __ATOMIC_ACQUIRE) != 1u ||
+        object_release(&channel.object) != 0)
+        return 5;
+
+    puts("IPC channel and waiter lifetime tests passed");
+    return 0;
+}
