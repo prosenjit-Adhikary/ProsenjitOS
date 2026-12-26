@@ -12571,6 +12571,7 @@ pfs_permission_test_cleanup:
             uint32_t volatile_before = 0u;
             uint32_t dirty_before = 0u;
             uint8_t actor_initialized = 0u;
+            uint8_t actor_registered = 0u;
             uint8_t file_fixture_created = 0u;
             uint8_t dir_fixture_created = 0u;
             int auth_rc = 0;
@@ -12596,6 +12597,11 @@ pfs_permission_test_cleanup:
             }
             actor_initialized = 1u;
             auth_actor.state = PROS_PROCESS_READY;
+            if (process_register(&auth_actor) != 0) {
+                auth_rc = -182;
+                goto pfs_auth_cleanup;
+            }
+            actor_registered = 1u;
             process_set_current(&auth_actor);
             if (process_current() != &auth_actor) {
                 auth_rc = -183;
@@ -12732,11 +12738,22 @@ pfs_auth_cleanup:
                     auth_rc = -191;
             }
             if (actor_initialized) {
-                if (address_space_destroy(&auth_actor.address_space) != 0 &&
+                if (handle_table_close_all(&auth_actor.handles) != 0 &&
                     auth_rc == 0)
                     auth_rc = -192;
-                if (object_release(&auth_actor.object) != 0 && auth_rc == 0)
+                if (address_space_destroy(&auth_actor.address_space) != 0 &&
+                    auth_rc == 0)
                     auth_rc = -193;
+                if (actor_registered) {
+                    if (process_set_state(&auth_actor, PROS_PROCESS_DEAD) != 0 &&
+                        auth_rc == 0)
+                        auth_rc = -196;
+                    if (process_unregister(&auth_actor) != 0 && auth_rc == 0)
+                        auth_rc = -197;
+                } else if (object_release(&auth_actor.object) != 0 &&
+                           auth_rc == 0) {
+                    auth_rc = -198;
+                }
             }
             if (file_fixture_created &&
                 vfs_kernel_unlink(&fs.mount, "/auth-denied-file.bin") !=
