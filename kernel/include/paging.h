@@ -36,7 +36,8 @@ int paging_map_firmware_reserved_region(uint64_t physical_address,
 void paging_unmap_page(uint64_t virtual_address);
 uint64_t paging_translate(uint64_t virtual_address);
 int paging_query_page(uint64_t virtual_address, uint64_t *flags_out);
-uint64_t *paging_kernel_root(void);
+/* Copy the kernel PML4 template atomically under the paging-tree lock. */
+int paging_copy_kernel_root_entries(uint64_t *destination);
 int paging_switch_kernel(void);
 int paging_selftest(void);
 
