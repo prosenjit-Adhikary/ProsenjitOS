@@ -295,6 +295,19 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       qemu_policy_tests=true
       ;;
   esac
+  # Multi-CPU TLB fanout changes require host state-machine, timer/IRQ and
+  # both boot paths even while AP scheduling is deliberately gated.
+  case "$path" in
+    kernel/tlb_shootdown.c|kernel/include/tlb_shootdown.h|tests/tlb_shootdown_test.c|scripts/test_tlb_shootdown_contract.sh)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      timer_tests=true
+      ;;
+  esac
+
   # Shared synchronization primitives are architecture contracts even
   # when the change does not touch Markdown. Exercise their source contract.
   case "$path" in
