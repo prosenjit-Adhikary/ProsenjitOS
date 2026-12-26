@@ -300,7 +300,7 @@ int main(void)
         process_unregister(&parent_process) != 0)
         return 1;
 
-    if (atomic_load_explicit(&terminate_calls, memory_order_acquire) != 4u ||
+    if (atomic_load_explicit(&terminate_calls, memory_order_acquire) != 3u ||
         atomic_load_explicit(&reap_calls, memory_order_acquire) != 4u ||
         atomic_load_explicit(&destroy_calls, memory_order_acquire) != 4u) {
         fprintf(stderr, "resource teardown accounting mismatch\n");

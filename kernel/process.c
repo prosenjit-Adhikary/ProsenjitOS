@@ -43,7 +43,13 @@ static int process_registry_cpu_allowed(void)
     return 1;
 #else
     struct pros_cpu_local *cpu = kernel_cpu_current_local();
-    return cpu && cpu->is_bsp == 1u;
+    if (!cpu || cpu->logical_id >= 64u ||
+        cpu->topology_index != cpu->logical_id ||
+        cpu->is_bsp != 1u ||
+        cpu->self != (uint64_t)(uintptr_t)cpu ||
+        __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 1u)
+        return 0;
+    return 1;
 #endif
 }
 
