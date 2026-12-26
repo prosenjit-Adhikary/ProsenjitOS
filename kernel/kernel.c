@@ -546,6 +546,18 @@ static int kernel_cpu_bootstrap_local(void)
         (uint64_t)(uintptr_t)ist2_stack_top;
     boot_cpu_current_local_record->ist3_stack_top =
         (uint64_t)(uintptr_t)ist3_stack_top;
+    {
+        struct {
+            uint16_t limit;
+            uint64_t base;
+        } __attribute__((packed)) active_idtr;
+        __asm__ volatile ("sidt %0" : "=m"(active_idtr));
+        if (active_idtr.limit == 0u || active_idtr.base < 0x00100000u ||
+            active_idtr.base >= 0x40000000u)
+            return -6;
+        boot_cpu_current_local_record->idt_base = active_idtr.base;
+        boot_cpu_current_local_record->idt_limit = active_idtr.limit;
+    }
 
     if (pros_cpu_arch_prepare(
             &boot_cpu_arch_states[boot_cpu_topology_state.bsp_index],
