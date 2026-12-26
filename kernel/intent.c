@@ -290,11 +290,12 @@ int security_quarantine_selftest(void) {
 }
 
 
-enum pros_security_decision security_authorize(
+static enum pros_security_decision security_authorize_internal(
     struct pros_process *process,
     const struct pros_intent *intent,
     uint64_t tid,
-    uint64_t *reason_out) {
+    uint64_t *reason_out,
+    int retained_object) {
     uint32_t reason = PROS_REASON_NONE;
     enum pros_security_decision decision = PROS_DECISION_DENY;
     int quarantine_applied_here = 0;
@@ -337,7 +338,8 @@ enum pros_security_decision security_authorize(
             goto record;
         }
 
-        if (handle_check(&process->handles, intent->handle,
+        if (!retained_object &&
+            handle_check(&process->handles, intent->handle,
                          check_rights,
                          (uint16_t)intent->object_type) != 0) {
             reason = PROS_REASON_CAPABILITY_MISSING;
@@ -418,6 +420,31 @@ record:
 
     if (reason_out) *reason_out = reason;
     return decision;
+}
+
+
+enum pros_security_decision security_authorize(
+    struct pros_process *process,
+    const struct pros_intent *intent,
+    uint64_t tid,
+    uint64_t *reason_out)
+{
+    return security_authorize_internal(process, intent, tid, reason_out, 0);
+}
+
+/*
+ * Continue an already-authorized operation using its retained object pin.
+ * The original handle may have been closed while the operation slept, so
+ * validate process state, policy and audit exactly as usual but do not require
+ * the now-closed handle-table entry to remain installed.
+ */
+enum pros_security_decision security_authorize_retained(
+    struct pros_process *process,
+    const struct pros_intent *intent,
+    uint64_t tid,
+    uint64_t *reason_out)
+{
+    return security_authorize_internal(process, intent, tid, reason_out, 1);
 }
 
 static int security_monitor_authorization_selftest(void) {
@@ -534,6 +561,69 @@ policy_cleanup:
             result = -14;
         if (object_release(&policy_process.object) != 0 && result == 0)
             result = -15;
+    }
+    if (result == 0) {
+        const uint64_t retained_pid = pid + 2u;
+        struct pros_process retained_process = {0};
+        struct pros_object retained_channel;
+        struct pros_intent retained_intent;
+        uint64_t retained_handle = 0u;
+        uint64_t retained_reason = PROS_REASON_NONE;
+        int retained_initialized = 0;
+        int retained_object_owned = 0;
+        int retained_handle_open = 0;
+
+        (void)pros_security_monitor_clear(retained_pid);
+        if (process_init(&retained_process, retained_pid,
+                         PROS_SECURITY_LIMITED) != 0) {
+            result = -16;
+        } else {
+            retained_initialized = 1;
+            retained_process.state = PROS_PROCESS_READY;
+            retained_process.capability_policy |= PROSENJIT_CAP_READ;
+            object_init(&retained_channel, PROS_OBJECT_IPC);
+            retained_object_owned = 1;
+            retained_handle = handle_alloc(&retained_process.handles,
+                                           &retained_channel,
+                                           PROSENJIT_CAP_READ);
+            retained_handle_open = retained_handle != 0u;
+            if (!retained_handle_open ||
+                security_make_intent(&retained_intent, PROS_INTENT_READ,
+                                     PROS_OBJECT_IPC, retained_handle,
+                                     PROSENJIT_CAP_READ) != 0 ||
+                security_authorize(&retained_process, &retained_intent,
+                                   4u, &retained_reason) !=
+                    PROS_DECISION_ALLOW ||
+                handle_close(&retained_process.handles, retained_handle) != 0) {
+                result = -17;
+            } else {
+                retained_handle_open = 0;
+                if (security_authorize(&retained_process, &retained_intent,
+                                       4u, &retained_reason) !=
+                        PROS_DECISION_DENY ||
+                    retained_reason != PROS_REASON_CAPABILITY_MISSING ||
+                    security_authorize_retained(&retained_process,
+                                                &retained_intent, 4u,
+                                                &retained_reason) !=
+                        PROS_DECISION_ALLOW ||
+                    retained_reason != PROS_REASON_ALLOWED)
+                    result = -18;
+            }
+        }
+
+        if (retained_handle_open)
+            (void)handle_close(&retained_process.handles, retained_handle);
+        if (retained_object_owned &&
+            object_release(&retained_channel) != 0 && result == 0)
+            result = -19;
+        (void)pros_security_monitor_clear(retained_pid);
+        if (retained_initialized &&
+            address_space_destroy(&retained_process.address_space) != 0 &&
+            result == 0)
+            result = -20;
+        if (retained_initialized &&
+            object_release(&retained_process.object) != 0 && result == 0)
+            result = -21;
     }
     return result;
 }
