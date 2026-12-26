@@ -108,6 +108,17 @@ struct pfs_write_diag {
 
 static struct pfs_write_diag pfs_diag;
 
+static volatile int pfs_file_error_diag_rc;
+static volatile uint32_t pfs_file_error_diag_done;
+
+void prosenjitfs_file_error_diag_get(int *rc, uint32_t *done)
+{
+    if (rc)
+        *rc = __atomic_load_n(&pfs_file_error_diag_rc, __ATOMIC_ACQUIRE);
+    if (done)
+        *done = __atomic_load_n(&pfs_file_error_diag_done, __ATOMIC_ACQUIRE);
+}
+
 static int pfs_vfs_error(int rc)
 {
     switch (rc) {
@@ -1406,6 +1417,8 @@ static int pfs_inode_block_location(const struct pros_prosenjitfs *fs,
 
 static int pfs_file_write_error(uint32_t done, int rc)
 {
+    __atomic_store_n(&pfs_file_error_diag_done, done, __ATOMIC_RELEASE);
+    __atomic_store_n(&pfs_file_error_diag_rc, rc, __ATOMIC_RELEASE);
     if (done != 0u)
         return (int)done;
     switch (rc) {
