@@ -21,6 +21,7 @@
 #include "acpi_root.h"
 #include "acpi_memory.h"
 #include "acpi_madt.h"
+#include "apic.h"
 #include "cpu_features.h"
 #include "cpu_topology.h"
 #include "cpu_runtime.h"
@@ -123,6 +124,8 @@ static struct pros_boot_v1_module_entry
 static struct pros_boot_v1_view boot_acpi_snapshot_view;
 static uint8_t boot_acpi_snapshot_valid;
 static struct pros_cpu_features boot_cpu_features;
+/* Persistent read-only LAPIC mapping; software delivery remains disabled. */
+static struct pros_apic_lapic_probe boot_lapic_probe;
 
 /* BSP-only live CPU-local state. APs remain discovered but offline. */
 static struct pros_cpu_topology boot_cpu_topology_state;
@@ -1406,6 +1409,39 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: GS_BASE/KERNEL_GS_BASE, SWAPGS, NMI entry and FS/GS thread-state self-tests passed\n");
+
+    /*
+     * Admit the firmware-programmed BSP xAPIC only as a read-only MMIO view.
+     * Preserve IF exactly; no SVR enable, LVT write, EOI, ICR or AP startup is
+     * performed. Any failed check keeps the established PIC/PIT path.
+     */
+    if (boot_cpu_features.has_msr && boot_cpu_features.has_apic) {
+        uint64_t saved_flags;
+        int lapic_rc;
+        __asm__ volatile ("pushfq; popq %0; cli"
+                          : "=r"(saved_flags) : : "memory");
+        lapic_rc = pros_apic_probe_lapic(
+            boot_cpu_features.has_msr, boot_cpu_features.has_apic,
+            physical_bits, kernel_boot_xapic_id(),
+            boot_acpi_madt.local_apic_address, &boot_lapic_probe);
+        if (lapic_rc == PROS_APIC_OK) {
+            serial_write("ProsenjitOS: read-only BSP LAPIC probe passed; APIC ID/version/max-LVT = ");
+            serial_hex64(boot_lapic_probe.info.apic_id);
+            serial_write("/");
+            serial_hex64(boot_lapic_probe.info.version);
+            serial_write("/");
+            serial_hex64(boot_lapic_probe.info.max_lvt_entry);
+            serial_write("\n");
+        } else {
+            serial_write("ProsenjitOS: LAPIC probe unavailable; retaining PIC/PIT scheduler clock, rc=");
+            serial_hex64((uint64_t)(int64_t)lapic_rc);
+            serial_write("\n");
+        }
+        if ((saved_flags & (1ULL << 9)) != 0u)
+            __asm__ volatile ("sti" ::: "memory");
+    } else {
+        serial_write("ProsenjitOS: MSR/APIC capability unavailable; retaining PIC/PIT scheduler clock\n");
+    }
 
     if (heap_init() != 0) {
         serial_write("ProsenjitOS: ERROR kernel heap initialization failed\n");
