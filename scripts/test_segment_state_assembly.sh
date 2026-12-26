@@ -92,6 +92,8 @@ grep -Fq 'thread_irq_save_disable' "$THREAD"
 grep -Fq 'thread_activate_bootstrap_stack_or_halt' "$THREAD"
 grep -Fq 'movq %0, %%rsp' "$THREAD"
 grep -Fq 'andq $-16, %%rsp' "$THREAD"
+grep -Fq 'process_set_current(0);' "$THREAD"
+grep -Fq 'if (process_current() != 0)' "$THREAD"
 [[ "$(grep -Fc 'thread_park_on_bootstrap_stack();' "$THREAD")" -ge 5 ]] || {
     echo "blocked/dead scheduler paths must park on the bootstrap stack" >&2
     exit 1
