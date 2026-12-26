@@ -88,6 +88,7 @@ int pros_cpu_local_init(struct pros_cpu_local_registry *registry,
         __atomic_store_n(&cpu->lapic_timer_eoi_count, 0u, __ATOMIC_RELAXED);
         __atomic_store_n(&cpu->ap_timer_test_state, 0u, __ATOMIC_RELAXED);
         __atomic_store_n(&cpu->ipi_ready, 0u, __ATOMIC_RELAXED);
+        __atomic_store_n(&cpu->reschedule_pending, 0u, __ATOMIC_RELAXED);
         __atomic_store_n(&cpu->tlb_ipi_busy, 0u, __ATOMIC_RELAXED);
         __atomic_store_n(&cpu->tlb_ipi_request_generation, 0u, __ATOMIC_RELAXED);
         __atomic_store_n(&cpu->tlb_ipi_ack_generation, 0u, __ATOMIC_RELAXED);
@@ -120,6 +121,7 @@ static int pros_cpu_local_validate_record(
     const struct pros_cpu_local *cpu;
     uint32_t online;
     uint32_t ipi_ready;
+    uint32_t reschedule_pending;
     uint32_t tlb_busy;
     uint64_t tlb_request;
     uint64_t tlb_ack;
@@ -132,6 +134,8 @@ static int pros_cpu_local_validate_record(
     cpu = &registry->cpus[i];
     online = __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE);
     ipi_ready = __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE);
+    reschedule_pending = __atomic_load_n(
+        &cpu->reschedule_pending, __ATOMIC_ACQUIRE);
     tlb_busy = __atomic_load_n(&cpu->tlb_ipi_busy, __ATOMIC_ACQUIRE);
     tlb_request = __atomic_load_n(
         &cpu->tlb_ipi_request_generation, __ATOMIC_ACQUIRE);
@@ -144,6 +148,7 @@ static int pros_cpu_local_validate_record(
 
     if (cpu->logical_id != i || cpu->topology_index != i ||
         cpu->is_bsp > 1u || online > 1u || ipi_ready > 1u ||
+        reschedule_pending > 1u ||
         tlb_busy > 2u ||
         (tlb_busy != 0u && ipi_ready == 0u) ||
         (ipi_ready != 0u &&
