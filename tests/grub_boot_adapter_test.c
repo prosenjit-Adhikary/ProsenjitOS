@@ -241,9 +241,9 @@ int main(void)
 
     /* A valid 32-bit BGR framebuffer is handed off and reserved from PMM. */
     size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
-    size = append_framebuffer(size, 0x800000u, 640u, 480u, 2560u, 16u);
+    size = append_framebuffer(size, 0x500000u, 640u, 480u, 2560u, 16u);
     CHECK(build(size, &view) == 0);
-    CHECK(view.header->framebuffer_phys == 0x800000u);
+    CHECK(view.header->framebuffer_phys == 0x500000u);
     CHECK(view.header->framebuffer_size == 2560u * 480u);
     CHECK(view.header->framebuffer_width == 640u);
     CHECK(view.header->framebuffer_height == 480u);
