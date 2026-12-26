@@ -14,7 +14,8 @@
  *
  * Never recurse, sleep, yield, perform blocking I/O, or hold across a context
  * switch while owning this lock. It is not NMI-safe: NMI handlers must not
- * acquire it. Ticket-counter wrap is defined by unsigned 32-bit arithmetic.
+ * acquire it. Ticket-counter wrap is defined by unsigned 32-bit arithmetic;
+ * fewer than 2^31 tickets may be outstanding at any one time.
  */
 struct pros_ticket_lock {
     volatile uint32_t next;
