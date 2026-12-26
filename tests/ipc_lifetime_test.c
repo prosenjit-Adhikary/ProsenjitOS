@@ -51,9 +51,24 @@ int main(void)
     test_thread.state = PROS_THREAD_RUNNING;
     test_thread.wait_channel = 0;
     if (ipc_channel_init(&channel) != PROSENJIT_IPC_OK ||
-        ipc_channel_wait(&channel, &test_thread) != PROSENJIT_IPC_OK ||
-        ipc_channel_send(&channel, payload, sizeof(payload)) != PROSENJIT_IPC_OK ||
+        ipc_channel_wait(&channel, &test_thread) != PROSENJIT_IPC_OK)
+        return 4;
+
+    /*
+     * A stale/early reschedule notification must not wake a receiver before
+     * data is committed. The queued waiter and its channel pin stay intact
+     * until a sender publishes a message.
+     */
+    if (ipc_channel_wake_one(&channel) != PROSENJIT_IPC_EEMPTY ||
+        test_thread.state != PROS_THREAD_BLOCKED ||
+        test_thread.wait_channel != &channel ||
+        channel.waiter_count != 1u ||
+        __atomic_load_n(&channel.object.refcount, __ATOMIC_ACQUIRE) != 2u)
+        return 4;
+
+    if (ipc_channel_send(&channel, payload, sizeof(payload)) != PROSENJIT_IPC_OK ||
         test_thread.state != PROS_THREAD_READY ||
+        test_thread.wait_channel != 0 ||
         channel.waiter_count != 0u ||
         __atomic_load_n(&channel.object.refcount, __ATOMIC_ACQUIRE) != 1u ||
         ipc_channel_receive(&channel, received, sizeof(received),
