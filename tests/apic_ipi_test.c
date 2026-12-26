@@ -83,7 +83,7 @@ int main(void) {
     CHECK(fake.writes==0 && fake.pauses==3);
 
     init(&fake,&io); fake.stuck_after=1;
-    CHECK(pros_apic_send_ipi_with_ops(&io,3,PROS_APIC_IPI_STARTUP,8,1,0,4)==PROS_APIC_EBUSY);
+    CHECK(pros_apic_send_ipi_with_ops(&io,3,PROS_APIC_IPI_STARTUP,8,1,0,4)==PROS_APIC_EAMBIGUOUS);
     CHECK(fake.writes==2 && fake.offsets[0]==PROS_APIC_ICR_HIGH_OFFSET);
     CHECK(fake.offsets[1]==PROS_APIC_ICR_LOW_OFFSET && fake.pauses==4);
 
