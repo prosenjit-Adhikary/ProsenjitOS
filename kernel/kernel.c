@@ -804,8 +804,8 @@ void idt_init(void) {
     idt_set_gate(32, isr32, 0);
     idt_set_gate(33, isr33, 0);
     /* Reserved SMP IPIs share the paranoid-SWAPGS exception entry. */
-    idt_set_gate(66, isr66, 0);
-    idt_set_gate(67, isr67, 0);
+    idt_set_gate(PROS_APIC_VECTOR_TLB_SHOOTDOWN, isr66, 0);
+    idt_set_gate(PROS_APIC_VECTOR_RESCHEDULE, isr67, 0);
     /* CPL3 syscall entry uses the scheduler-published per-thread RSP0.
      * Keep IST=0 so each syscall frame lives on its owning thread's kernel
      * stack rather than the shared IST1 stack. */

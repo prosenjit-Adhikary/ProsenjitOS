@@ -2442,3 +2442,10 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Added IDT gates and common paranoid-SWAPGS dispatch for the reserved TLB-shootdown (`0x42`) and reschedule (`0x43`) vectors.
 - Added a host-testable receive state machine: validate TLB VA, invalidate before ACK, suppress duplicate generations, preserve abandoned requests as late-ACK quarantine, publish reschedule work without scheduling from hard-IPI context, and EOI each received vector exactly once.
 - Added build-time host and assembly source-contract tests. This does not enable LAPIC SVR, invoke IPI sends, integrate address-space generation ownership, or start APs. No SMP readiness claim is made.
+
+## 2026-12-26 — per-target generation-tagged TLB IPI request lifecycle
+
+- Added single-flight begin/finish/handle helpers to the cache-line-aligned CPU-local record. A request publishes aligned VA then generation with release ordering; the receiver validates online/ipi_ready and request==ack+1 before invalidation.
+- The target performs INVLPG before publishing the matching ACK. If the sender timed out, the target publishes busy=2 before ACK; request reuse is blocked until the matching late ACK has been observed and the sender explicitly retires that generation.
+- Generation wrap, stale/malformed payloads, duplicate delivery, concurrent begin, timeout/late-ACK interleavings and ACK-before-timeout ordering have host coverage. The existing reserved IPI receiver delegates to this single CPU-local state machine and keeps exactly one EOI path.
+- Runtime boundary: no TLB request publisher/collector walks remote CPU masks or sends this IPI yet. No page-table/page reclamation may rely on these helper APIs until a real sender waits for every target generation ACK or quarantines the resource on timeout. APs remain offline.
