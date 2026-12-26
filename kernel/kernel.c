@@ -2030,6 +2030,48 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("ProsenjitOS: interrupt-frame scheduler save/restore test passed\n");
     serial_write("ProsenjitOS: TSS RSP0 follows interrupt-frame scheduler switches passed\n");
 
+    /*
+     * CPL3 IRET frames include user RSP/SS and must be copied out of the
+     * transient entry stack into thread-owned storage before that stack is
+     * reused. Exercise the complete 20-qword frame and the return selection.
+     */
+    struct pros_interrupt_frame scheduler_user_frame = {0};
+    scheduler_user_frame.rax = 0x3333333333333333ULL;
+    scheduler_user_frame.rip = 0x0000000000401234ULL;
+    scheduler_user_frame.cs = 0x1B;
+    scheduler_user_frame.rflags = 0x202;
+    scheduler_user_frame.user_rsp = PROSENJIT_USER_STACK_TOP;
+    scheduler_user_frame.user_ss = 0x23;
+    struct pros_interrupt_frame *third_switch =
+        thread_schedule_interrupt(&scheduler_user_frame,
+                                  PROS_INTERRUPT_FRAME_USER);
+    if (thread_current() != &worker_thread ||
+        third_switch != worker_thread.interrupt_frame ||
+        init_thread.interrupt_frame == &scheduler_user_frame ||
+        init_thread.interrupt_frame != &init_thread.user_interrupt_frame_storage ||
+        init_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
+        init_thread.interrupt_frame->rax != 0x3333333333333333ULL ||
+        init_thread.interrupt_frame->rip != 0x0000000000401234ULL ||
+        init_thread.interrupt_frame->user_rsp != PROSENJIT_USER_STACK_TOP ||
+        init_thread.interrupt_frame->user_ss != 0x23) {
+        serial_write("ProsenjitOS: ERROR CPL3 interrupt-frame copy regression failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    struct pros_interrupt_frame *fourth_switch =
+        thread_schedule_interrupt(&scheduler_worker_frame,
+                                  PROS_INTERRUPT_FRAME_KERNEL);
+    if (thread_current() != &init_thread ||
+        fourth_switch != init_thread.interrupt_frame ||
+        fourth_switch != &init_thread.user_interrupt_frame_storage ||
+        fourth_switch->cs != 0x1B ||
+        fourth_switch->rip != 0x0000000000401234ULL ||
+        fourth_switch->user_rsp != PROSENJIT_USER_STACK_TOP ||
+        fourth_switch->user_ss != 0x23) {
+        serial_write("ProsenjitOS: ERROR CPL3 interrupt-frame restore regression failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: stable CPL3 interrupt-frame save/restore tests passed\n");
+
     /* A failed CR3/address-space switch must not leave the still-executing
      * thread marked READY and linked in the run queue. Keep each call
      * separately bracketed so a boot hang identifies the exact operation. */
