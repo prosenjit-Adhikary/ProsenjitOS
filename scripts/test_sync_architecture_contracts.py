@@ -29,6 +29,7 @@ for token in required_irq:
     if token not in irq:
         raise SystemExit(f"IRQ state contract missing source invariant: {token}")
 
+lock_contract = " ".join(lock.split())
 required_lock = [
     '__atomic_fetch_add(&lock->next, 1u, __ATOMIC_RELAXED)',
     '__atomic_load_n(&lock->owner, __ATOMIC_ACQUIRE)',
@@ -38,7 +39,7 @@ required_lock = [
     'Never recurse, sleep, yield',
 ]
 for token in required_lock:
-    if token not in lock:
+    if token not in lock_contract:
         raise SystemExit(f"ticket lock contract missing source invariant: {token}")
 
 if 'struct pros_ticket_lock pci_config_lock_state' not in pci:
