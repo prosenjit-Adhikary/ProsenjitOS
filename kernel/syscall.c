@@ -323,11 +323,21 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
             int channel_acquired = 0;
             if (pending_object) {
                 /*
-                 * A blocked receive already owns the channel across wakeup.
-                 * Take a separate syscall-local pin before ipc_channel_receive
-                 * retires the thread's pending pin. This also lets the retry
-                 * finish if the original handle was closed while blocked.
+                 * A blocked receive is a continuation of the operation that
+                 * originally passed handle authorization. Bind the retry to
+                 * that exact handle value, then take a syscall-local pin before
+                 * receive retires the thread's pending object reference.
                  */
+                if (!current || current->blocked_handle != handle) {
+                    if (current &&
+                        __atomic_load_n(&pending_object->type, __ATOMIC_ACQUIRE) ==
+                            PROS_OBJECT_IPC)
+                        (void)ipc_channel_cancel_waiter(
+                            (struct pros_ipc_channel *)pending_object, current);
+                    if (process) (void)object_release(&process->object);
+                    registers[0] = PROSENJIT_SYSCALL_EBADF;
+                    return;
+                }
                 if (__atomic_load_n(&pending_object->type, __ATOMIC_ACQUIRE) !=
                         PROS_OBJECT_IPC ||
                     object_retain(pending_object) != 0) {
@@ -348,7 +358,13 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
                                         PROS_OBJECT_IPC, &channel_object) != 0) ||
                 security_make_intent(&intent, PROS_INTENT_READ, PROS_OBJECT_IPC,
                                      handle, PROSENJIT_CAP_READ) != 0 ||
-                security_authorize(process, &intent, tid, &reason) != PROS_DECISION_ALLOW) {
+                (channel_acquired
+                    ? security_authorize_retained(process, &intent, tid, &reason)
+                    : security_authorize(process, &intent, tid, &reason)) !=
+                        PROS_DECISION_ALLOW) {
+                if (channel_acquired && current)
+                    (void)ipc_channel_cancel_waiter(
+                        (struct pros_ipc_channel *)channel_object, current);
                 if (channel_object) (void)object_release(channel_object);
                 if (process) (void)object_release(&process->object);
                 registers[0] = PROSENJIT_SYSCALL_EPERM;
@@ -371,14 +387,17 @@ ipc_receive_retry:
                 current->interrupt_frame = 0;
                 current->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
                 current->blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
+                current->blocked_handle = handle;
                 int wait_rc = ipc_channel_wait((struct pros_ipc_channel *)channel_object,
                                                current);
                 if (wait_rc == PROSENJIT_IPC_EALREADY) {
                     current->blocked_syscall = 0;
+                    current->blocked_handle = 0u;
                     goto ipc_receive_retry;
                 }
                 if (wait_rc != PROSENJIT_IPC_OK) {
                     current->blocked_syscall = 0;
+                    current->blocked_handle = 0u;
                     (void)object_release(channel_object);
                     (void)object_release(&process->object);
                     registers[0] = PROSENJIT_SYSCALL_EPERM;
