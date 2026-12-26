@@ -363,7 +363,7 @@ run_case address-space-tlb-reclaim-contract scripts/test_address_space_tlb_recla
   kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
 
 run_case usercopy-cpu-local-header kernel/include/cpu_local.h \
-  kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
 
 run_case usercopy-offsets-header kernel/include/cpu_local_offsets.h \
   kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
@@ -378,7 +378,7 @@ run_case usercopy-asm-source kernel/usercopy.asm \
   kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
 
 run_case usercopy-cpu-local-layout kernel/cpu_local.c \
-  kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
 
 run_case usercopy-exception-boot-order kernel/kernel.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true desktop_tests true security_service_tests true timer_tests true fs_diag true
