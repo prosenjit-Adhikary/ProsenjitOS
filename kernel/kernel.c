@@ -652,6 +652,11 @@ struct pros_cpu_local *kernel_cpu_current_local(void)
     return cpu;
 }
 
+struct pros_cpu_local_registry *kernel_cpu_local_registry(void)
+{
+    return kernel_cpu_current_local() ? &boot_cpu_local_registry : 0;
+}
+
 const struct pros_apic_lapic_probe *kernel_cpu_lapic_probe(void)
 {
     if (boot_lapic_probe.physical_address == 0u ||

@@ -147,6 +147,7 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
     "$ROOT/tests/cpu_local_test.c" -o "$BUILD/cpu_local_test"
 bash "$ROOT/scripts/test_tlb_ipi_contract.sh"
 bash "$ROOT/scripts/test_tlb_shootdown_contract.sh"
+bash "$ROOT/scripts/test_address_space_tlb_reclaim_contract.sh"
 "$BUILD/cpu_local_test"
 
 # Validate private GDT/TSS descriptor construction without LGDT/LTR or GS writes.

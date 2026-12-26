@@ -353,4 +353,13 @@ run_case tlb-shootdown-host-test tests/tlb_shootdown_test.c \
 run_case tlb-shootdown-contract scripts/test_tlb_shootdown_contract.sh \
   kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
 
+run_case address-space-tlb-reclaim kernel/address_space.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true paging_tests true timer_tests true fs_diag true
+
+run_case address-space-tlb-reclaim-header kernel/include/address_space.h \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true paging_tests true timer_tests true fs_diag true
+
+run_case address-space-tlb-reclaim-contract scripts/test_address_space_tlb_reclaim_contract.sh \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
+
 echo "ProsenjitOS CI changed-path dependency mapping tests passed."
