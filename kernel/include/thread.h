@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include "process.h"
+#include "user_segment_state.h"
 
 enum pros_thread_owner_kind {
     PROS_THREAD_OWNER_PROCESS = 0,
@@ -71,6 +72,8 @@ struct pros_thread {
     uint64_t kernel_stack_size;
     uint64_t kernel_stack_pages[4];
     uint32_t kernel_stack_slot;
+    /* User FS_BASE/GS_BASE state is saved/restored with scheduler switches. */
+    struct pros_user_segment_state user_segments;
 };
 
 #define PROS_THREAD_KERNEL_STACK_SIZE 16384u
