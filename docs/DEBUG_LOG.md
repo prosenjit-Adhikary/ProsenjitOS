@@ -2387,3 +2387,10 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - PR #903 is retargeted to the reconciled CPU-identity branch at `0babd90a4a3bafbc48c35933664241275c4921b2`, whose first parent is the refreshed ticket-lock foundation `d99947fae6c4f2c11612c0014eca4f7758840ffb`.
 - This commit refreshes the candidate head solely to request exact-head Build/Boot and Security Architecture validation against that dependency base. No lifecycle implementation was changed by this note.
 - The READY gate remains policy-only: AP C-entry, per-CPU descriptor/GS installation, INIT/SIPI invocation, BSP ONLINE admission, scheduler participation and remote TLB safety are not implemented by this change.
+
+
+## 2026-12-26 — READY lifecycle exact-head refresh after feature-base integration
+
+- CPU READY lifecycle source remains unchanged. This documentation-only head refresh requests Build/Boot and Security Architecture validation with the current ticket-lock + reconciled CPU identity feature base `8ea8ef1fd949a6ae2b8de8895edc2cd409f44f7e`.
+- Previous READY implementation checks passed at the earlier dependency head; this refresh ensures the branch is tested against the integrated #898/#899 feature branch before PMM/paging work continues.
+- APs remain offline: READY policy is not yet wired into real INIT/SIPI C-entry or BSP online admission.
