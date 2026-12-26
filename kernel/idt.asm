@@ -6,6 +6,8 @@ global isr_common
 global isr128
 global isr32
 global isr33
+global isr66
+global isr67
 extern exception_dispatch
 extern nmi_dispatch
 extern syscall_dispatch
@@ -303,6 +305,8 @@ ISR_NO_ERROR 28
 ISR_NO_ERROR 29
 ISR_NO_ERROR 30
 ISR_NO_ERROR 31
+ISR_NO_ERROR 66
+ISR_NO_ERROR 67
 
 ; PS/2 keyboard IRQ1 (PIC vector 0x21). Preserve the complete interrupted
 ; register state and align the temporary C-call stack independently.
