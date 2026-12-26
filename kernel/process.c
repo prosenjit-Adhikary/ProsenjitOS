@@ -421,21 +421,24 @@ int process_create(struct pros_process *parent,
     if (process_init(child, pid, security_level) != 0)
         return -1;
 
-    child->parent_pid = parent ? parent->pid : 0u;
-    child->parent = parent;
+    child->parent_pid = 0u;
+    child->parent = 0;
     __atomic_store_n(&child->state, PROS_PROCESS_READY, __ATOMIC_RELEASE);
 
     /*
      * Parent admission and child publication share one registry transaction.
-     * A parent cannot become zombie between the liveness check and insertion.
+     * Read parent metadata only after the registry proves its lifetime.
      */
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
     if (parent && (!process_is_registered_locked(parent) ||
                    !process_is_active(parent) ||
                    __atomic_load_n(&parent->reaping, __ATOMIC_ACQUIRE) != 0u))
         rc = -1;
-    else
+    else {
+        child->parent = parent;
+        child->parent_pid = parent ? parent->pid : 0u;
         rc = process_register_locked(child);
+    }
     pros_ticket_lock_release(&process_registry_lock, flags);
 
     if (rc != 0) {

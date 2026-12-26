@@ -205,6 +205,18 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   # Exercise host contention and both boot protocols, including the in-kernel
   # object/handle invariant self-test.
   case "$path" in
+    kernel/process.c|kernel/include/process.h|kernel/thread.c|tests/process_reap_admission_test.c)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      fs_diag=true
+      timer_tests=true
+      ;;
+  esac
+
+  case "$path" in
     kernel/object.c|kernel/include/object.h|tests/object_lifetime_test.c)
       kernel_build=true
       iso_build=true
