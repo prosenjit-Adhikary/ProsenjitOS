@@ -722,6 +722,8 @@ extern void idt_load(const struct idt_pointer *ptr);
 extern void isr128(void);
 extern void isr32(void);
 extern void isr33(void);
+extern void isr66(void);
+extern void isr67(void);
 extern void enter_user_mode(uint64_t entry, uint64_t stack_top, uint64_t initial_handle);
 extern void cpu_load_tss(void);
 extern int cpu_set_kernel_stack(uint64_t stack_top);
@@ -793,6 +795,8 @@ void idt_init(void) {
     idt_set_gate(14, handlers[14], 3);
     idt_set_gate(32, isr32, 0);
     idt_set_gate(33, isr33, 0);
+    idt_set_gate(PROS_APIC_VECTOR_TLB_SHOOTDOWN, isr66, 0);
+    idt_set_gate(PROS_APIC_VECTOR_RESCHEDULE, isr67, 0);
     /* CPL3 syscall entry uses the scheduler-published per-thread RSP0.
      * Keep IST=0 so each syscall frame lives on its owning thread's kernel
      * stack rather than the shared IST1 stack. */
@@ -835,7 +839,65 @@ void nmi_dispatch(uint64_t *frame)
         pros_segment_state_nmi_observe();
 }
 
+static void kernel_tlb_ipi_invalidate(void *context,
+                                          uint64_t virtual_address)
+{
+    (void)context;
+    __asm__ volatile ("invlpg (%0)" ::
+                      "r"((uintptr_t)virtual_address) : "memory");
+}
+
+/*
+ * Dedicated LAPIC IPI receive path. It must remain lock-free and bounded:
+ * no serial I/O, allocation, scheduler entry, or process/IPC mutation occurs
+ * here. A reschedule vector is only a deferred hint until per-CPU run queues
+ * and thread lifetime ownership are implemented.
+ */
+void pros_apic_ipi_dispatch(uint64_t vector)
+{
+    struct pros_cpu_local *cpu = 0;
+
+    if (vector != PROS_APIC_VECTOR_TLB_SHOOTDOWN &&
+        vector != PROS_APIC_VECTOR_RESCHEDULE)
+        return;
+
+    cpu = kernel_cpu_current_local();
+    if (cpu) {
+        __atomic_fetch_add(&cpu->smp_ipi_entry_count, 1u,
+                           __ATOMIC_RELAXED);
+        if (vector == PROS_APIC_VECTOR_TLB_SHOOTDOWN) {
+            (void)pros_cpu_local_tlb_request_handle(
+                cpu, kernel_tlb_ipi_invalidate, 0);
+        } else if (__atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) == 1u) {
+            __atomic_store_n(&cpu->reschedule_pending, 1u,
+                             __ATOMIC_RELEASE);
+        }
+    }
+
+    /*
+     * The probe is a persistent, shared kernel MMIO mapping. AP-local
+     * handlers use the same physical LAPIC EOI register through this mapping.
+     * Acknowledge exactly once even when the request state is malformed.
+     */
+    if (boot_lapic_probe.virtual_address != 0u) {
+        pros_apic_lapic_eoi(
+            (volatile uint32_t *)(uintptr_t)boot_lapic_probe.virtual_address);
+        if (cpu)
+            __atomic_fetch_add(&cpu->smp_ipi_eoi_count, 1u,
+                               __ATOMIC_RELAXED);
+    }
+}
+
 void exception_dispatch(uint64_t *frame) {
+    /* IPI vectors are not CPU exceptions: handle them before the ordinary
+     * exception re-entry guard, crash recorder and fatal exception path. */
+    if (frame &&
+        (frame[0] == PROS_APIC_VECTOR_TLB_SHOOTDOWN ||
+         frame[0] == PROS_APIC_VECTOR_RESCHEDULE)) {
+        pros_apic_ipi_dispatch(frame[0]);
+        return;
+    }
+
     /* Recover only #GP at the exact RDMSR/WRMSR instructions used by the
      * optional APIC-base helpers. All other general-protection faults retain
      * the normal fatal exception path. */

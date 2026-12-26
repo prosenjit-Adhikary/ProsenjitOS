@@ -4,6 +4,27 @@
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "cpu_local_test:%d: %s\n", __LINE__, #x); return 1; } } while (0)
 
+struct invalidate_probe {
+    struct pros_cpu_local *cpu;
+    uint64_t generation;
+    uint64_t last_address;
+    uint32_t calls;
+    int finish_during_invalidate;
+    int finish_result;
+};
+
+static void fake_invalidate(void *context, uint64_t virtual_address)
+{
+    struct invalidate_probe *probe = context;
+    probe->last_address = virtual_address;
+    ++probe->calls;
+    if (probe->finish_during_invalidate) {
+        probe->finish_result = pros_cpu_local_tlb_request_finish(
+            probe->cpu, probe->generation, 1u);
+    }
+}
+
+
 int main(void)
 {
     struct pros_cpu_topology topology;
@@ -313,6 +334,91 @@ int main(void)
     registry.cpus[2].apic_id = 9u;
     registry.cpus[2].processor_uid = registry.cpus[0].processor_uid;
     CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_EDUPLICATE);
+
+    /*
+     * Exercise the per-target TLB IPI request/ACK state machine without
+     * privileged INVLPG or APIC MMIO. A real sender must call begin(), send
+     * exactly one IPI, then finish(); the target calls handle() before EOI.
+     */
+    {
+        struct pros_cpu_local *target = &registry.cpus[0];
+        struct invalidate_probe probe;
+        uint64_t generation = 0u;
+
+        memset(&probe, 0, sizeof(probe));
+        target->online = 1u;
+        target->ipi_ready = 1u;
+        CHECK(pros_cpu_local_tlb_request_begin(
+                  target, 0x4000u, &generation) == PROS_CPU_LOCAL_OK);
+        CHECK(generation == 1u);
+        CHECK(target->tlb_ipi_virtual_address == 0x4000u);
+        CHECK(pros_cpu_local_tlb_request_begin(
+                  target, 0x5000u, &generation) == PROS_CPU_LOCAL_EBUSY);
+        CHECK(pros_cpu_local_tlb_request_finish(
+                  target, 1u, 0u) == PROS_CPU_LOCAL_EBUSY);
+        probe.cpu = target;
+        probe.generation = 1u;
+        CHECK(pros_cpu_local_tlb_request_handle(
+                  target, fake_invalidate, &probe) == PROS_CPU_LOCAL_OK);
+        CHECK(probe.calls == 1u && probe.last_address == 0x4000u);
+        CHECK(target->tlb_ipi_ack_generation == 1u);
+        CHECK(target->tlb_ipi_invalidation_count == 1u);
+        CHECK(pros_cpu_local_tlb_request_finish(
+                  target, 1u, 0u) == PROS_CPU_LOCAL_OK);
+        CHECK(target->tlb_ipi_busy == 0u);
+        CHECK(target->tlb_ipi_abandoned_generation == 0u);
+
+        /* Timeout before delivery leaves the generation quarantined. */
+        CHECK(pros_cpu_local_tlb_request_begin(
+                  target, 0x6000u, &generation) == PROS_CPU_LOCAL_OK);
+        CHECK(generation == 2u);
+        CHECK(pros_cpu_local_tlb_request_finish(
+                  target, generation, 1u) == PROS_CPU_LOCAL_EBUSY);
+        CHECK(target->tlb_ipi_abandoned_generation == generation);
+        CHECK(pros_cpu_local_tlb_request_begin(
+                  target, 0x7000u, &probe.generation) == PROS_CPU_LOCAL_EBUSY);
+        memset(&probe, 0, sizeof(probe));
+        probe.cpu = target;
+        probe.generation = generation;
+        probe.finish_during_invalidate = 1;
+        CHECK(pros_cpu_local_tlb_request_handle(
+                  target, fake_invalidate, &probe) == PROS_CPU_LOCAL_OK);
+        CHECK(probe.finish_result == PROS_CPU_LOCAL_EBUSY);
+        CHECK(target->tlb_ipi_busy == 2u);
+        CHECK(target->tlb_ipi_ack_generation == generation);
+        CHECK(pros_cpu_local_tlb_request_finish(
+                  target, generation, 1u) == PROS_CPU_LOCAL_OK);
+        CHECK(target->tlb_ipi_busy == 0u);
+        CHECK(target->tlb_ipi_abandoned_generation == 0u);
+
+        /* The target may ACK just before the sender marks timeout. */
+        CHECK(pros_cpu_local_tlb_request_begin(
+                  target, 0x8000u, &generation) == PROS_CPU_LOCAL_OK);
+        memset(&probe, 0, sizeof(probe));
+        CHECK(pros_cpu_local_tlb_request_handle(
+                  target, fake_invalidate, &probe) == PROS_CPU_LOCAL_OK);
+        CHECK(target->tlb_ipi_busy == 1u);
+        CHECK(pros_cpu_local_tlb_request_finish(
+                  target, generation, 1u) == PROS_CPU_LOCAL_OK);
+        CHECK(target->tlb_ipi_busy == 0u);
+
+        CHECK(pros_cpu_local_tlb_request_begin(
+                  target, 0x8001u, &generation) == PROS_CPU_LOCAL_EINVAL);
+        target->tlb_ipi_request_generation = UINT64_MAX;
+        target->tlb_ipi_ack_generation = UINT64_MAX;
+        CHECK(pros_cpu_local_tlb_request_begin(
+                  target, 0x9000u, &generation) == PROS_CPU_LOCAL_EOVERFLOW);
+        CHECK(target->tlb_ipi_busy == 0u);
+        target->tlb_ipi_request_generation = 0u;
+        target->tlb_ipi_ack_generation = 0u;
+        target->tlb_ipi_virtual_address = 0u;
+        target->tlb_ipi_abandoned_generation = 0u;
+        target->tlb_ipi_invalidation_count = 0u;
+        target->ipi_ready = 0u;
+        target->online = 0u;
+        CHECK(pros_cpu_local_tlb_request_begin(
+                  target, 0xA000u, &generation) == PROS_CPU_LOCAL_ESTATE);
+    }
 
     /* Registry storage is cache-line aligned; reject a misaligned caller
      * before reading or mutating its contents. */

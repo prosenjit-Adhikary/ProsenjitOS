@@ -83,6 +83,15 @@ Until paging, address-space residency, TLB shootdown, scheduler queues, thread/p
 
 - The BSP boot path now makes an IF-preserving, read-only xAPIC ID/version admission attempt. Failure leaves the established PIC/PIT scheduler path intact.
 - A bounded xAPIC ICR sender now exists behind an IF=0 hardware wrapper. Its pure state machine is host-tested for encoding, physical unicast, high-before-low ordering, pre-send busy refusal and post-send ambiguous timeout. The paired ICR transaction is serialized and lock acquisition itself is bounded.
-- Fixed IPI vectors 0x42 (TLB shootdown) and 0x43 (reschedule) are reserved from generic allocation and IOAPIC routing. No IDT handler or EOI path for either vector is installed yet.
-- No boot path invokes the IPI sender. No LAPIC software enable, INIT/SIPI, AP C-entry, READY/ONLINE publication, remote TLB acknowledgement or AP scheduling is enabled.
+- Fixed IPI vectors 0x42 (TLB shootdown) and 0x43 (reschedule) are reserved from generic allocation and IOAPIC routing. Draft IDT receive stubs, early dispatch and one LAPIC EOI path are now installed; they do not enable LAPIC software delivery or send an IPI.
+- No boot path invokes the IPI sender. The receive handler only runs if hardware delivers a reserved vector; AP startup, LAPIC software enable, INIT/SIPI, AP C-entry, READY/ONLINE publication, remote TLB request sending and AP scheduling remain disabled.
 - The active-CPU mask in address_space.c remains admission metadata, not a shootdown protocol. A remote mutation/reclamation must still fail closed until generation-tagged requests are delivered and every target acknowledges or is quarantined before reclamation.
+
+
+## Stage H — TLB IPI receive state machine and IDT dispatch (2026-12-26)
+
+- Added dedicated IDT entry stubs for vectors 0x42 (TLB shootdown) and 0x43 (reschedule), and installed gates for both. `exception_dispatch()` routes these vectors before the ordinary exception re-entry guard/crash path.
+- The receive dispatcher performs one common LAPIC EOI even when the per-CPU request state is malformed. For 0x42 it executes local `INVLPG` only for a published, generation-tagged, page-aligned request on an online `ipi_ready` CPU. For 0x43 it only sets `reschedule_pending`; it never enters the scheduler from interrupt context.
+- Per-CPU request state now has begin/finish/handle operations. It permits one in-flight request per target, rejects generation wrap, records timeout abandonment, and keeps the target busy until a matching ACK permits cleanup. A late handler publishes `busy=2` before the ACK; if the sender marks abandonment after the handler observed the old value, the sender rechecks the ACK and retires safely.
+- Host tests cover normal ACK, one-in-flight exclusion, timeout before delivery, timeout racing inside invalidation, handler ACK before timeout, late-ACK cleanup, invalid addresses, offline/not-ready targets and generation overflow. A source contract checks IDT wiring, early dispatch, EOI and busy-before-ACK order.
+- **Not complete:** no production caller begins a request and sends an IPI; no address-space mutation/reclamation is wired to this state machine; LAPIC SVR/software delivery remains disabled; INIT/SIPI/AP C-entry and AP-online publication remain disabled; reschedule is only a pending flag; per-CPU scheduler ownership and thread/process/IPC lifetimes are not SMP-safe. APs remain offline.
