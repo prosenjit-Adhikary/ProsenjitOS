@@ -590,12 +590,34 @@ extern int cpu_set_kernel_stack(uint64_t stack_top);
 
 int kernel_cpu_set_kernel_stack(uint64_t stack_top)
 {
-    struct pros_cpu_local *cpu = kernel_cpu_current_local();
-    if (!cpu || stack_top == 0u)
+    struct pros_cpu_local *cpu;
+    struct pros_cpu_arch_state *arch;
+    uint64_t old_top, flags;
+
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
+    cpu = kernel_cpu_current_local();
+    if (!cpu || stack_top == 0u) {
+        if (flags & (1ULL << 9))
+            __asm__ volatile ("sti" : : : "memory");
         return -1;
-    if (cpu_set_kernel_stack(stack_top) != 0)
+    }
+    old_top = cpu->kernel_stack_top;
+    arch = pros_cpu_arch_state_for_cpu(
+        cpu, boot_cpu_arch_states, boot_cpu_topology_state.count);
+    if (!arch || pros_cpu_arch_set_rsp0(arch, cpu, stack_top) !=
+                     PROS_CPU_ARCH_OK) {
+        if (flags & (1ULL << 9))
+            __asm__ volatile ("sti" : : : "memory");
         return -1;
-    __atomic_store_n(&cpu->kernel_stack_top, stack_top, __ATOMIC_RELEASE);
+    }
+    if (cpu_set_kernel_stack(stack_top) != 0) {
+        (void)pros_cpu_arch_set_rsp0(arch, cpu, old_top);
+        if (flags & (1ULL << 9))
+            __asm__ volatile ("sti" : : : "memory");
+        return -1;
+    }
+    if (flags & (1ULL << 9))
+        __asm__ volatile ("sti" : : : "memory");
     return 0;
 }
 
