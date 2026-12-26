@@ -207,3 +207,12 @@ Start Part 2 with a source-first **native process execution and VM integration g
 - The normal current-CPU accessor now resolves CPUID leaf 1's xAPIC ID against the immutable ACPI-derived topology and CPU-local registry, then requires acquire-loaded `online == 1`. It no longer aliases every AP to the BSP global record.
 - The kernel still rejects x2APIC topology. No AP is started or marked online by this change, and no AP scheduler participation or cross-CPU thread lifetime is claimed.
 - Host coverage verifies offline AP candidate resolution, output-unchanged failure, unknown/reserved ID rejection, rejection of partially prepared records by the online-only accessor, and fail-closed immutable identity corruption.
+
+
+## 2026-12-26 — AP startup protocol and trampoline artifacts
+
+- Selectively ported the old AP startup mailbox, bounded INIT/SIPI callback state machine, SIPI-page selector, flat real-mode trampoline, and 32-bit-to-64-bit transition stub onto the current #900 dependency head.
+- Integrated host tests for the reserved low-memory SIPI page and versioned mailbox/state transitions; assembled the trampoline and rejected any image larger than 0xC00 bytes.
+- Embedded the real-mode trampoline blob as read-only kernel data for the next AP C-entry integration. The transition stub is assembled but not linked until its C-entry symbol is added.
+- Normal boot remains unchanged: it does not copy the trampoline to low memory, invoke INIT/SIPI callbacks, publish any AP online, or schedule an AP.
+- This stage is protocol/artifact readiness only. AP private descriptor installation at runtime, real QEMU INIT/SIPI entry, AP-local IPI/NMI/TLB acceptance, online publication, remote TLB quiescence, and AP scheduler admission remain pending.

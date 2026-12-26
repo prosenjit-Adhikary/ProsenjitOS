@@ -2359,3 +2359,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - The normal current-CPU accessor still requires acquire-published `online == 1`; it never treats an offline candidate as schedulable. x2APIC remains unsupported and rejected.
 - Added host regression coverage for offline lookup, partial descriptor preparation, reserved/unknown ID rejection, output preservation, and corrupted self-pointer rejection. Added changed-path mapping expectations for CPU-local source and kernel current-CPU integration.
 - This is a CPU identity prerequisite only. INIT/SIPI, AP online publication, AP timer/scheduler admission, cross-CPU execution references, remote TLB shootdown, and reclamation remain pending.
+
+
+## 2026-12-26 — AP startup protocol and trampoline prerequisite
+
+- Added the AP startup mailbox ABI and callback-driven, bounded INIT/SIPI state machine from the audited historical SMP branch, retaining current-main CPU topology/runtime/CPU-local APIs.
+- Added the low-memory SIPI page selector and the real-mode trampoline plus a separate 32-bit-to-64-bit transition stub. The build enforces a maximum 0xC00-byte trampoline image; mailbox is fixed at page+0xC00.
+- Wired host tests for adversarial low-memory page selection and mailbox transitions into `scripts/build.sh`; the raw trampoline is assembled, embedded read-only, and the transition stub is assembled for the future AP C-entry.
+- Added dependency-aware CI selection for both ISO and Native BIOS build/boot plus filesystem and timer/IRQ checks.
+- No INIT/SIPI command is issued by normal boot. No AP C-entry, AP online state, AP fixed IPI/timer, scheduler participation, remote TLB shootdown, or deferred reclamation is enabled in this prerequisite.
