@@ -30,15 +30,22 @@ __asm__(
 
 static _Atomic uint64_t active_pages[ACTIVE_WORDS];
 static _Atomic uint32_t failures;
+static _Atomic uint32_t invalid_claims;
+static _Atomic uint32_t duplicate_claims;
+static _Atomic uint32_t invalid_releases;
+static _Atomic uint32_t allocation_failures;
+static _Atomic uint32_t metadata_failures;
+static _Atomic uint32_t user_failures;
 static _Atomic uint32_t start_gate;
 
 struct worker_args {
     uint32_t id;
 };
 
-static void fail_test(void)
+static void fail_test(_Atomic uint32_t *reason)
 {
     atomic_fetch_add_explicit(&failures, 1u, memory_order_relaxed);
+    atomic_fetch_add_explicit(reason, 1u, memory_order_relaxed);
 }
 
 static int claim_page(uint64_t physical)
@@ -46,7 +53,7 @@ static int claim_page(uint64_t physical)
     uint64_t page = physical / PROSENJIT_PAGE_SIZE;
     if (physical == 0u || (physical & (PROSENJIT_PAGE_SIZE - 1u)) != 0u ||
         page >= TEST_PAGE_LIMIT) {
-        fail_test();
+        fail_test(&invalid_claims);
         return 0;
     }
 
@@ -54,7 +61,7 @@ static int claim_page(uint64_t physical)
     const uint64_t old = atomic_fetch_or_explicit(
         &active_pages[page >> 6], mask, memory_order_acq_rel);
     if ((old & mask) != 0u) {
-        fail_test();
+        fail_test(&invalid_claims);
         return 0;
     }
     return 1;
@@ -64,14 +71,14 @@ static void release_page_claim(uint64_t physical)
 {
     uint64_t page = physical / PROSENJIT_PAGE_SIZE;
     if (physical == 0u || page >= TEST_PAGE_LIMIT) {
-        fail_test();
+        fail_test(&invalid_releases);
         return;
     }
     const uint64_t mask = 1ULL << (page & 63u);
     const uint64_t old = atomic_fetch_and_explicit(
         &active_pages[page >> 6], ~mask, memory_order_acq_rel);
     if ((old & mask) == 0u)
-        fail_test();
+        fail_test(&invalid_releases);
 }
 
 static void *allocator_worker(void *opaque)
@@ -88,7 +95,7 @@ static void *allocator_worker(void *opaque)
         for (; count < BATCH_PAGES; ++count) {
             uint64_t page = physical_page_alloc();
             if (page == 0u) {
-                fail_test();
+                fail_test(&allocation_failures);
                 break;
             }
             held[count] = page;
@@ -96,7 +103,7 @@ static void *allocator_worker(void *opaque)
 
             if (!physical_page_is_managed(page) ||
                 !physical_page_is_allocated(page))
-                fail_test();
+                fail_test(&metadata_failures);
         }
 
         if (((round + args->id) & 7u) == 0u)
@@ -111,17 +118,17 @@ static void *allocator_worker(void *opaque)
         if ((round % 19u) == (args->id % 19u)) {
             uint64_t user_page = physical_page_alloc_user();
             if (user_page == 0u) {
-                fail_test();
+                fail_test(&allocation_failures);
             } else {
                 (void)claim_page(user_page);
                 if (!physical_page_is_user_mappable(user_page) ||
                     !physical_page_is_allocated(user_page))
-                    fail_test();
+                    fail_test(&user_failures);
                 release_page_claim(user_page);
                 physical_page_free(user_page);
                 if (physical_page_is_user_mappable(user_page) ||
                     physical_page_is_allocated(user_page))
-                    fail_test();
+                    fail_test(&user_failures);
             }
         }
     }
@@ -173,7 +180,21 @@ int main(void)
     for (uint32_t i = 0u; i < WORKER_COUNT; ++i)
         CHECK(pthread_join(workers[i], NULL) == 0);
 
-    CHECK(atomic_load_explicit(&failures, memory_order_relaxed) == 0u);
+    const uint32_t failure_count =
+        atomic_load_explicit(&failures, memory_order_relaxed);
+    if (failure_count != 0u) {
+        fprintf(stderr,
+                "PMM stress failures: invalid_claims=%u duplicate_claims=%u "
+                "invalid_releases=%u allocation_failures=%u "
+                "metadata_failures=%u user_failures=%u\\n",
+                atomic_load_explicit(&invalid_claims, memory_order_relaxed),
+                atomic_load_explicit(&duplicate_claims, memory_order_relaxed),
+                atomic_load_explicit(&invalid_releases, memory_order_relaxed),
+                atomic_load_explicit(&allocation_failures, memory_order_relaxed),
+                atomic_load_explicit(&metadata_failures, memory_order_relaxed),
+                atomic_load_explicit(&user_failures, memory_order_relaxed));
+    }
+    CHECK(failure_count == 0u);
     CHECK(physical_memory_free_pages() == free_before);
     for (uint32_t i = 0u; i < ACTIVE_WORDS; ++i)
         CHECK(atomic_load_explicit(&active_pages[i],
