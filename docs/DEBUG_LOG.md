@@ -2380,3 +2380,10 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Host tests preserve terminal FAILED state in an independent fixture and cover READY gating, APIC identity mismatch, online-count isolation and concurrent start-claim arbitration.
 - CI path mapping now requires the desktop script/DML and Security Control Center service gates for CPU topology/lifecycle changes, in addition to kernel build, ISO/Native BIOS boot, FS diagnostics and timer/IRQ checks. The mapping test asserts both extra gates; changing the selector/test selects the full matrix.
 - This is a lifecycle policy boundary only. It sends no INIT/SIPI, does not execute AP C-entry, does not install AP-private live descriptors/GS, does not publish AP online at boot, and does not enable AP scheduling, IPI delivery, remote TLB shootdown or reclamation.
+
+
+## 2026-12-26 — CPU READY lifecycle candidate refreshed on reconciled identity base
+
+- PR #903 is retargeted to the reconciled CPU-identity branch at `0babd90a4a3bafbc48c35933664241275c4921b2`, whose first parent is the refreshed ticket-lock foundation `d99947fae6c4f2c11612c0014eca4f7758840ffb`.
+- This commit refreshes the candidate head solely to request exact-head Build/Boot and Security Architecture validation against that dependency base. No lifecycle implementation was changed by this note.
+- The READY gate remains policy-only: AP C-entry, per-CPU descriptor/GS installation, INIT/SIPI invocation, BSP ONLINE admission, scheduler participation and remote TLB safety are not implemented by this change.
