@@ -71,6 +71,12 @@ enum pros_security_decision security_authorize(
     const struct pros_intent *intent,
     uint64_t tid,
     uint64_t *reason_out);
+/* Authorize a continuation whose object is pinned by an in-flight operation. */
+enum pros_security_decision security_authorize_retained(
+    struct pros_process *process,
+    const struct pros_intent *intent,
+    uint64_t tid,
+    uint64_t *reason_out);
 int security_quarantine(struct pros_process *process);
 int security_clear_quarantine(struct pros_process *process);
 int security_is_quarantined(const struct pros_process *process);

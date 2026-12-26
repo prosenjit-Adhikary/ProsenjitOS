@@ -63,7 +63,11 @@ struct pros_thread {
     struct pros_interrupt_frame user_interrupt_frame_storage;
     uint32_t interrupt_frame_kind;
     void *wait_channel;
+    /* Holds the IPC channel through wakeup until receive retry or teardown. */
+    struct pros_object *blocked_object;
     uint64_t blocked_syscall;
+    /* Original handle identity for an authorized, sleeping IPC receive. */
+    uint64_t blocked_handle;
     struct pros_thread *next;
     struct pros_thread *prev;
     struct pros_thread *registry_next;
