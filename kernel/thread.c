@@ -251,7 +251,7 @@ static void thread_cancel_ipc_wait(struct pros_thread *thread)
             (struct pros_ipc_channel *)thread->wait_channel, thread);
     }
     thread->wait_channel = 0;
-    thread->blocked_handle = 0;
+    __atomic_store_n(&thread->blocked_handle, 0u, __ATOMIC_RELEASE);
 }
 
 static void thread_activate_bootstrap_stack_or_halt(void)
@@ -444,7 +444,7 @@ static int thread_initialize(struct pros_thread *thread,
     thread->wait_channel = 0;
     thread->blocked_object = 0;
     thread->blocked_syscall = 0;
-    thread->blocked_handle = 0;
+    __atomic_store_n(&thread->blocked_handle, 0u, __ATOMIC_RELEASE);
     thread->context.r15 = 0;
     thread->context.r14 = 0;
     thread->context.r13 = 0;
@@ -542,7 +542,7 @@ int thread_process_reapable(const struct pros_process *process) {
         if (thread->process == process &&
             (thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
              __atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE) != 0 ||
-             thread->blocked_handle != 0 ||
+             __atomic_load_n(&thread->blocked_handle, __ATOMIC_ACQUIRE) != 0u ||
              thread_is_queued(thread))) return 0;
     }
     return 1;
@@ -585,7 +585,7 @@ int thread_terminate_process(struct pros_process *process) {
             __atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE) != 0)
             thread_cancel_ipc_wait(thread);
         thread->blocked_syscall = 0;
-        thread->blocked_handle = 0;
+        __atomic_store_n(&thread->blocked_handle, 0u, __ATOMIC_RELEASE);
         thread->interrupt_frame = 0;
         thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
         thread->next = 0;
@@ -616,7 +616,7 @@ int thread_reap_process(struct pros_process *process) {
         uint64_t stack_base = (uint64_t)(uintptr_t)thread->kernel_stack_base;
         if (thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
             __atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE) != 0 ||
-            thread->blocked_handle != 0 ||
+            __atomic_load_n(&thread->blocked_handle, __ATOMIC_ACQUIRE) != 0u ||
             thread_is_queued(thread))
             return -1;
         if (thread->kernel_stack_base) {
@@ -648,7 +648,7 @@ int thread_reap_process(struct pros_process *process) {
         thread->wait_channel = 0;
         thread->blocked_object = 0;
         thread->blocked_syscall = 0;
-        thread->blocked_handle = 0;
+        __atomic_store_n(&thread->blocked_handle, 0u, __ATOMIC_RELEASE);
     }
     return 0;
 }
@@ -657,7 +657,7 @@ int thread_reap_kernel(struct pros_thread *thread) {
         thread->process || thread == current_thread ||
         thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
         __atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE) != 0 ||
-        thread->blocked_handle != 0 ||
+        __atomic_load_n(&thread->blocked_handle, __ATOMIC_ACQUIRE) != 0u ||
         thread_is_queued(thread) || !thread_kernel_stack_valid(thread))
         return -1;
 
@@ -682,7 +682,7 @@ int thread_reap_kernel(struct pros_thread *thread) {
     thread->wait_channel = 0;
     thread->blocked_object = 0;
     thread->blocked_syscall = 0;
-    thread->blocked_handle = 0;
+    __atomic_store_n(&thread->blocked_handle, 0u, __ATOMIC_RELEASE);
     return 0;
 }
 
