@@ -252,7 +252,7 @@ int main(void)
                               &admitted, &result) == PROS_ACPI_ROOT_OK);
     CHECK(result.root_table_phys == 0x1000u);
     CHECK(result.madt_phys == 0x2000u);
-    CHECK(result.root_table_length == 44u && result.madt_length == 44u);
+    CHECK(result.root_table_length == 44u && result.madt_length == 74u);
     CHECK(result.used_xsdt == 1u);
 
     /*
