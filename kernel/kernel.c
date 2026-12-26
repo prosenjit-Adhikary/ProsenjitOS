@@ -890,7 +890,7 @@ int kernel_tlb_shootdown_mask(uint64_t active_mask, uint64_t virtual_address)
         const uint64_t bit = 1ULL << logical_id;
         struct pros_cpu_local *target;
         uint64_t generation = 0u;
-        uint32_t send_rc = PROS_APIC_EBUSY;
+        int send_rc = PROS_APIC_EBUSY;
         uint32_t acked = 0u;
 
         if (!(active_mask & bit) || logical_id == current->logical_id)
@@ -919,7 +919,7 @@ int kernel_tlb_shootdown_mask(uint64_t active_mask, uint64_t virtual_address)
                 &boot_lapic_probe, target->apic_id, PROS_APIC_IPI_FIXED,
                 PROS_APIC_VECTOR_TLB_SHOOTDOWN, 1u, 0u);
             pros_irq_restore(saved_flags);
-            send_rc = (uint32_t)(int32_t)rc;
+            send_rc = rc;
             if (rc == PROS_APIC_OK)
                 break;
             if (rc != PROS_APIC_EBUSY)
@@ -927,7 +927,7 @@ int kernel_tlb_shootdown_mask(uint64_t active_mask, uint64_t virtual_address)
             __asm__ volatile ("pause" ::: "memory");
         }
 
-        if (send_rc != (uint32_t)PROS_APIC_OK) {
+        if (send_rc != PROS_APIC_OK) {
             (void)pros_cpu_local_tlb_request_finish(target, generation, 1u);
             return -1;
         }
