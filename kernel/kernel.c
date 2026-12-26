@@ -27,6 +27,7 @@
 #include "cpu_runtime.h"
 #include "cpu_local.h"
 #include "cpu_arch.h"
+#include "ap_cpu_prepare.h"
 #include "segment_state.h"
 #include "kernel_cpu.h"
 #include "intent.h"
@@ -134,6 +135,17 @@ static struct pros_cpu_local_registry boot_cpu_local_registry
     __attribute__((aligned(64)));
 static struct pros_cpu_arch_state boot_cpu_arch_states[
     PROS_CPU_TOPOLOGY_MAX_CPUS] __attribute__((aligned(64)));
+/* BSP-reserved private entry resources for APs; no AP is started here. */
+static uint8_t boot_ap_idt_images[PROS_CPU_TOPOLOGY_MAX_CPUS]
+    [PROS_AP_CPU_IDT_BYTES] __attribute__((aligned(PROS_AP_CPU_IDT_BYTES)));
+static uint8_t boot_ap_bootstrap_stacks[PROS_CPU_TOPOLOGY_MAX_CPUS]
+    [PROS_AP_CPU_BOOTSTRAP_STACK_BYTES] __attribute__((aligned(16)));
+static uint8_t boot_ap_ist1_stacks[PROS_CPU_TOPOLOGY_MAX_CPUS]
+    [PROS_AP_CPU_IST_STACK_BYTES] __attribute__((aligned(16)));
+static uint8_t boot_ap_ist2_stacks[PROS_CPU_TOPOLOGY_MAX_CPUS]
+    [PROS_AP_CPU_IST_STACK_BYTES] __attribute__((aligned(16)));
+static uint8_t boot_ap_ist3_stacks[PROS_CPU_TOPOLOGY_MAX_CPUS]
+    [PROS_AP_CPU_IST_STACK_BYTES] __attribute__((aligned(16)));
 static struct pros_cpu_local *boot_cpu_current_local_record;
 extern char stack_top[];
 extern char ist1_stack_top[];
@@ -498,6 +510,8 @@ static uint32_t kernel_current_xapic_id(void)
     return (ebx >> 24) & 0xFFu;
 }
 
+static int kernel_cpu_prepare_ap_arch(void);
+
 /*
  * Build immutable BSP/AP topology and the validated CPU-local registry.
  * Firmware topology is used only when the BSP xAPIC identity is provable.
@@ -573,6 +587,9 @@ static int kernel_cpu_bootstrap_local(void)
             &boot_cpu_arch_states[boot_cpu_topology_state.bsp_index],
             boot_cpu_current_local_record) != PROS_CPU_ARCH_OK)
         return -4;
+
+    if (kernel_cpu_prepare_ap_arch() != PROS_AP_CPU_PREPARE_OK)
+        return -7;
 
     if (pros_cpu_local_validate(&boot_cpu_local_registry) !=
             PROS_CPU_LOCAL_OK ||
@@ -833,6 +850,42 @@ void idt_init(void) {
         for (;;) __asm__ volatile ("cli; hlt");
     }
 }
+/* Copy the active BSP IDT and prepare independent AP stacks/GDT/TSS. */
+_Static_assert(sizeof(struct idt_gate) * IDT_ENTRIES == PROS_AP_CPU_IDT_BYTES,
+               "AP private IDT must match the 4-KiB x86 IDT image");
+
+static int kernel_cpu_prepare_ap_arch(void)
+{
+    uint32_t prepared = 0u;
+    for (uint32_t i = 0u; i < boot_cpu_topology_state.count; ++i) {
+        struct pros_ap_cpu_arch_resources resources;
+        int rc;
+        if (i == boot_cpu_topology_state.bsp_index)
+            continue;
+
+        resources.idt_source = idt;
+        resources.idt_source_bytes = sizeof(idt);
+        resources.idt_image = boot_ap_idt_images[i];
+        resources.idt_image_bytes = sizeof(boot_ap_idt_images[i]);
+        resources.bootstrap_stack = boot_ap_bootstrap_stacks[i];
+        resources.ist1_stack = boot_ap_ist1_stacks[i];
+        resources.ist2_stack = boot_ap_ist2_stacks[i];
+        resources.ist3_stack = boot_ap_ist3_stacks[i];
+
+        rc = pros_ap_cpu_prepare_arch(&boot_cpu_runtime_state,
+                                      &boot_cpu_local_registry,
+                                      boot_cpu_arch_states, i, &resources);
+        if (rc != PROS_AP_CPU_PREPARE_OK)
+            return rc;
+        ++prepared;
+    }
+
+    serial_write("ProsenjitOS: AP private IDT/GDT/TSS and bootstrap/IST stack preparation validated; candidates=");
+    serial_hex64(prepared);
+    serial_write("; APs remain offline and unscheduled\n");
+    return PROS_AP_CPU_PREPARE_OK;
+}
+
 uint64_t kernel_exception_count(void) { return health_exception_count; }
 uint64_t kernel_page_fault_count(void) { return health_page_fault_count; }
 uint64_t kernel_recovered_page_fault_count(void) { return health_recovered_page_fault_count; }

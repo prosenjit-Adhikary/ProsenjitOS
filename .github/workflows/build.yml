@@ -310,6 +310,7 @@ jobs:
           set +e
           timeout -k 2s 30s qemu-system-x86_64 \
             -m 1536M \
+            -smp 2 \
             -boot order=d \
             -cdrom build/prosenjitOS.iso \
             -device qemu-xhci,id=usb \
@@ -356,6 +357,7 @@ jobs:
             fi
           }
 
+          require_log "ProsenjitOS: AP private IDT/GDT/TSS and bootstrap/IST stack preparation validated"
           require_log "ProsenjitOS: x86-64 long mode active"
           require_log "ProsenjitOS: GRUB Multiboot2 translated to Boot Protocol v1; modules = 0x0000000000000001"
           require_log "ProsenjitOS: GRUB initramfs module metadata accepted"
@@ -493,6 +495,7 @@ jobs:
           set +e
           timeout -k 2s 30s qemu-system-x86_64 \
             -m 1536M \
+            -smp 2 \
             -drive format=raw,file=build/prosenjit-native-bios.img,if=ide \
             -device qemu-xhci,id=usb \
             -display none \
@@ -557,6 +560,7 @@ jobs:
           # GRUB/Multiboot2 separately verifies that a reserved RSDT is denied
           # without preventing the rest of the ISO boot from reaching milestones.
           require_native_log "ProsenjitOS: ACPI topology discovery skipped: no boot RSDP"
+          require_native_log "ProsenjitOS: AP private IDT/GDT/TSS and bootstrap/IST stack preparation validated"
           require_native_log "ProsenjitOS: x86-64 long mode active"
           require_native_log "ProsenjitOS: TSS RSP0 setter validation passed"
           require_native_log "ProsenjitOS: TSS RSP0 follows cooperative scheduler switches passed"
