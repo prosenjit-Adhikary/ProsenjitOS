@@ -198,8 +198,6 @@ jobs:
           import re
           import sys
           paths = [Path(p) for p in sys.argv[1].splitlines() if p.endswith((".md", ".markdown"))]
-          if not paths:
-              raise SystemExit("Documentation validation was selected but no Markdown file was found")
           for path in paths:
               if not path.is_file():
                   continue
@@ -213,8 +211,9 @@ jobs:
                   resolved = (path.parent / destination).resolve()
                   if not resolved.exists():
                       raise SystemExit(f"Broken local Markdown link in {path}: {destination}")
-          print("Changed Markdown files: code fences and local links validated.")
+          print(f"Changed Markdown files checked: {len(paths)}")
           PY
+          python3 scripts/test_sync_architecture_contracts.py
 
       - name: Test CI path mapping and QEMU timeout policy
         if: steps.changes.outputs.ci_mapping_tests == 'true' || steps.changes.outputs.qemu_policy_tests == 'true'
