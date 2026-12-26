@@ -63,3 +63,10 @@ Until paging, address-space residency, TLB shootdown, scheduler queues, thread/p
 - Each process root copies the stable supervisor-only PDPT pointers once. Later kernel leaf mappings in those windows therefore update tables shared by pre-existing roots rather than creating a PML4 entry visible only to the kernel root.
 - The boot address-space self-test now creates an address space first, then creates kernel, MMIO and firmware mappings and walks the copied root to prove all three mappings are visible. It unmaps aliases and releases the test page on success or failure.
 - Any new kernel-half VA window must reserve its PML4 slot before the first address-space copy and extend this regression. This is a root-sharing fix only; remote TLB shootdown and SMP scheduling remain disabled.
+
+
+## Process address-space initialization correction — 2026-12-26
+
+- The exact-head ISO boot exposed that `process_init()` was passing caller-owned, uninitialized stack storage directly to `address_space_create()`. The new per-address-space `root`, owned-page list, active-CPU mask and lock made that latent precondition visible as a nondeterministic initialization failure.
+- `process_init()` now zero-initializes its fresh address-space object before creation. The ELF rollback-isolation self-test poisons the incoming root, owned-page pointer and residency mask, then requires initialization and rollback to succeed.
+- This is a per-object initialization fix, not a lifetime/reference protocol; concurrent process construction, publication and teardown still require SMP-safe registry and object ownership.
