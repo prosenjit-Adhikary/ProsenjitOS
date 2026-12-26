@@ -57,7 +57,7 @@ grep -Fq 'rdmsr' <<<"$common_isr"
 grep -Fq '.isr_invalid_gs_halt:' <<<"$common_isr"
 grep -Fq 'cmp qword [rbx + 120], 2' <<<"$common_isr"
 grep -Fq 'call nmi_dispatch' <<<"$common_isr"
-grep -Fq 'cmp rax, r14' <<<"$common_isr"
+grep -Fq 'cmp qword [rbx + 136], r14' <<<"$common_isr"
 grep -Fq 'swapgs' <<<"$common_isr"
 
 grep -Fq 'cli' <<<"$user_entry"
