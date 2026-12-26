@@ -111,6 +111,18 @@ int main(void)
     CHECK(!pros_irq_test_is_enabled());
     pros_irq_test_set_enabled(1);
 
+    /* Restore must recover the saved state even if a caller changed IF. */
+    flags = pros_irq_save_disable();
+    pros_irq_test_set_enabled(1);
+    pros_irq_restore(flags);
+    CHECK(pros_irq_test_is_enabled());
+    pros_irq_test_set_enabled(0);
+    flags = pros_irq_save_disable();
+    pros_irq_test_set_enabled(1);
+    pros_irq_restore(flags);
+    CHECK(!pros_irq_test_is_enabled());
+    pros_irq_test_set_enabled(1);
+
     /* The IF-state checks above consumed two tickets; start this isolated
      * FIFO scenario from a quiescent zeroed lock state. */
     fifo_lock.next = 0u;

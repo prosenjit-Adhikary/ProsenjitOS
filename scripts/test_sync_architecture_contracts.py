@@ -23,6 +23,7 @@ required_irq = [
     'pushfq; popq %0; cli',
     'if (flags & (1ull << 9))',
     '__asm__ volatile ("sti" ::: "memory")',
+    '__asm__ volatile ("cli" ::: "memory")',
     'static _Thread_local uint64_t pros_irq_test_rflags',
 ]
 for token in required_irq:
