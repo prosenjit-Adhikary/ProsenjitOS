@@ -320,6 +320,13 @@ static enum pros_security_decision security_authorize_internal(
         reason = PROS_REASON_INTENT_INVALID;
         goto record;
     }
+    if (retained_object &&
+        (intent->operation != PROS_INTENT_READ ||
+         intent->object_type != PROS_OBJECT_IPC ||
+         intent->requested_rights != PROSENJIT_CAP_READ)) {
+        reason = PROS_REASON_POLICY_RESTRICTED;
+        goto record;
+    }
 
     {
         uint64_t required = intent_required_rights(intent->operation);
