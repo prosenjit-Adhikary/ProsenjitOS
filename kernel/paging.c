@@ -673,6 +673,7 @@ static int map_ram_direct_map(void) {
     return 0;
 }
 
+/* Boot-only: construct the shared kernel page tables before AP online publication. */
 int paging_init(void) {
     kernel_pml4 = alloc_table();
     if (!kernel_pml4) return -1;
