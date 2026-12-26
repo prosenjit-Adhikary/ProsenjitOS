@@ -18,6 +18,20 @@ static int process_is_active(const struct pros_process *process);
 static int process_release_resources(struct pros_process *process);
 static int process_has_children(const struct pros_process *process);
 static struct pros_process *process_list;
+
+/*
+ * In-flight constructors reserve both caller storage and PID while
+ * process_init() allocates its address space outside the registry lock.
+ * Reservation nodes live on process_create()'s stack and remain linked only
+ * for that call's synchronous construction window.
+ */
+struct pros_process_create_reservation {
+    struct pros_process *storage;
+    uint64_t pid;
+    struct pros_process_create_reservation *next;
+};
+static struct pros_process_create_reservation *process_create_reservations;
+
 static uint64_t next_pid = 1;
 static struct pros_ticket_lock process_registry_lock =
     PROS_TICKET_LOCK_INITIALIZER;
@@ -418,36 +432,61 @@ int process_init(struct pros_process *process,
     return 0;
 }
 
+static void process_create_reservation_remove_locked(
+    struct pros_process_create_reservation *reservation)
+{
+    struct pros_process_create_reservation **link = &process_create_reservations;
+    while (*link && *link != reservation)
+        link = &(*link)->next;
+    if (*link == reservation)
+        *link = reservation->next;
+    reservation->next = 0;
+}
+
 int process_create(struct pros_process *parent,
                    struct pros_process *child,
                    uint64_t pid,
                    uint32_t security_level)
 {
     int rc;
+    int reserved = 0;
+    struct pros_process_create_reservation reservation = {
+        .storage = child,
+        .pid = pid,
+        .next = 0,
+    };
+
     if (!child || pid == 0 || !process_registry_cpu_allowed())
         return -1;
 
     /*
-     * Reject an already-published storage address or reserved PID before
-     * process_init() clears caller memory. In particular, a duplicate-PID
-     * attempt must never memset the live registry node it is trying to reject.
+     * Reserve storage and PID before touching caller memory. Keep this
+     * reservation visible while process_init() allocates the address space:
+     * another creator must not pass the same preflight and memset the same
+     * object (or race to publish a duplicate PID).
      */
-    uint64_t admission_flags =
-        pros_ticket_lock_acquire(&process_registry_lock);
-    int storage_registered = process_is_registered_locked(child);
-    int pid_reserved = 0;
-    for (struct pros_process *it = process_list; it; it = it->next) {
-        if (it->pid == pid) {
-            pid_reserved = 1;
-            break;
-        }
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    int collision = process_is_registered_locked(child);
+    for (struct pros_process *it = process_list; !collision && it; it = it->next)
+        collision = it->pid == pid;
+    for (struct pros_process_create_reservation *it =
+             process_create_reservations; !collision && it; it = it->next)
+        collision = it->storage == child || it->pid == pid;
+    if (!collision) {
+        reservation.next = process_create_reservations;
+        process_create_reservations = &reservation;
+        reserved = 1;
     }
-    pros_ticket_lock_release(&process_registry_lock, admission_flags);
-    if (storage_registered || pid_reserved)
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    if (!reserved)
         return -1;
 
-    if (process_init(child, pid, security_level) != 0)
+    if (process_init(child, pid, security_level) != 0) {
+        flags = pros_ticket_lock_acquire(&process_registry_lock);
+        process_create_reservation_remove_locked(&reservation);
+        pros_ticket_lock_release(&process_registry_lock, flags);
         return -1;
+    }
 
     child->parent_pid = 0u;
     child->parent = 0;
@@ -455,9 +494,11 @@ int process_create(struct pros_process *parent,
 
     /*
      * Parent admission and child publication share one registry transaction.
-     * Read parent metadata only after the registry proves its lifetime.
+     * The reservation remains held until this commit point, so no competing
+     * creator can initialize the same storage or claim the same PID.
      */
-    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    flags = pros_ticket_lock_acquire(&process_registry_lock);
+    process_create_reservation_remove_locked(&reservation);
     if (parent && (!process_is_registered_locked(parent) ||
                    !process_is_active(parent) ||
                    __atomic_load_n(&parent->reaping, __ATOMIC_ACQUIRE) != 0u))
