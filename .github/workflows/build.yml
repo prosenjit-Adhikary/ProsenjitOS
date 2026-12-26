@@ -215,6 +215,7 @@ jobs:
                       raise SystemExit(f"Broken local Markdown link in {path}: {destination}")
           print("Changed Markdown files: code fences and local links validated.")
           PY
+          python3 scripts/test_sync_architecture_contracts.py
 
       - name: Run native Paint core regression tests
         run: make paint-unit-test

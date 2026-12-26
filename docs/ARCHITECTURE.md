@@ -282,3 +282,8 @@ ProsenjitOS targets one desktop experience for native and supported compatibilit
 The versioned, size-tagged userspace message contract is defined in `include/abi/desktop.h`. It describes window lifecycle, keyboard/pointer events, clipboard requests, and audio submission envelopes. Receivers must validate complete received length, ABI version, exact known v1 structure sizes, flags/reserved fields, enum values, arithmetic bounds, and authorization before changing state. The header is a protocol contract, not a syscall or a running desktop service.
 
 The architecture component inventory, ownership, lifecycle, error handling, security boundaries, and acceptance limits are maintained in [DESKTOP-ARCHITECTURE-FOUNDATION.md](DESKTOP-ARCHITECTURE-FOUNDATION.md). A passing ABI host test does not establish a compositor, desktop session, physical input route, audio backend, or Windows application compatibility.
+
+
+## Kernel synchronization contracts
+
+The IRQ-state helper, shared FIFO ticket lock, PCI Configuration Mechanism #1 lock usage, interrupt/NMI restrictions, and explicit SMP non-claims are maintained in [KERNEL-SYNCHRONIZATION.md](KERNEL-SYNCHRONIZATION.md). Passing the primitive tests does not imply scheduler, process/thread registry, IPC, allocator, or address-space SMP readiness.
