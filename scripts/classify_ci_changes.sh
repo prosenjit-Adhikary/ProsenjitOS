@@ -93,6 +93,15 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # PCI configuration transactions are shared platform state and must be
+  # exercised through both boot paths when their lock implementation changes.
+  case "$path" in
+    kernel/pci.c|kernel/include/pci.h|kernel/include/irq_state.h|kernel/include/ticket_lock.h)
+      native_build=true
+      native_boot=true
+      ;;
+  esac
+
   # GRUB configuration is an ISO boot contract; common entry/header code is
   # shared by GRUB and native BIOS and must be tested through both paths.
   case "$path" in
