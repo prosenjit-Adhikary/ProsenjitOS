@@ -262,7 +262,8 @@ struct pros_cpu_local *pros_cpu_local_by_id(
 const struct pros_cpu_local *pros_cpu_local_by_id_const(
     const struct pros_cpu_local_registry *registry, uint32_t logical_id)
 {
-    if (!registry || registry->count == 0u ||
+    if (!registry || ((uintptr_t)registry & 63u) != 0u ||
+        registry->count == 0u ||
         registry->count > PROS_CPU_TOPOLOGY_MAX_CPUS ||
         logical_id >= registry->count ||
         pros_cpu_local_validate(registry) != PROS_CPU_LOCAL_OK)
