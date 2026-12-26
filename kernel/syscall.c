@@ -94,7 +94,7 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
         return;
     }
 #ifndef PROSENJIT_HOST_TEST
-    {
+    if ((cpu_frame[1] & 3u) == 3u) {
         struct pros_thread *current = thread_current();
         if (!current ||
             pros_segment_state_validate_current_thread(current) !=
