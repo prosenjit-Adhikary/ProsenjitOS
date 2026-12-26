@@ -266,3 +266,6 @@ The current-main CPU-local foundation is documented in [CPU-LOCAL-ARCHITECTURE.m
 ## BSP GS_BASE and SWAPGS entry/exit
 
 The BSP-only segment-state contract and its current limitations are documented in [CPU-LOCAL-ARCHITECTURE.md](CPU-LOCAL-ARCHITECTURE.md). Firmware FS/GS MSRs are cleared before IDT load; the BSP CPU-local pointer becomes kernel GS; user FS/GS bases are saved/restored per thread; syscall/device/timer paths use SWAPGS; exceptions/NMIs use paranoid transition-window handling. APs remain offline and CPL3 timer preemption remains disabled pending the two-live-CPL3 QEMU gate. The active bootstrap TSS already receives RSP0, IST1/2/3 (offsets 36/44/52) and I/O-map base 104 before LTR; the private per-CPU TSS image remains prepared but not loaded.
+
+
+The interrupt scheduler's blocked/dead/no-successor park path now moves the live RSP to the bootstrap stack before enabling interrupts. This is a local BSP lifetime safeguard, not a claim that process/thread reclamation is SMP-safe or that remote TLB shootdown is complete.
