@@ -61,7 +61,8 @@ int pros_apic_interrupt_dispatch(
     }
 
     if (vector > PROS_APIC_VECTOR_LAPIC_TIMER &&
-        vector <= PROS_APIC_VECTOR_LAST_EXTERNAL) {
+        vector <= PROS_APIC_VECTOR_LAST_EXTERNAL &&
+        vector != PROS_APIC_VECTOR_SYSCALL) {
         ++controller->unexpected_interrupts;
         /* Every accepted non-spurious APIC vector must retire its ISR bit. */
         apic_dispatch_eoi(controller);
