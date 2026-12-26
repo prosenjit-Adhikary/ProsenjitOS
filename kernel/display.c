@@ -70,7 +70,7 @@ static int test_probe(struct pros_driver_device *d)
     static struct display_test_state s;
     static struct pros_display_backend b;
     if(!d)return PROS_DRIVER_EINVAL;
-    s.presents=0u; s.info.width=640u; s.info.height=480u; s.info.pitch=640u;
+    s.presents=0u; s.info.width=640u; s.info.height=480u; s.info.pitch=2560u;
     s.info.format=1u; s.info.framebuffer=0xE0000000ULL; s.info.framebuffer_size=1228800ULL;
     b.magic=PROS_DISPLAY_BACKEND_MAGIC;b.abi_version=PROS_DISPLAY_ABI_VERSION;
     b.get_info=test_info;b.present=test_present;b.ctx=&s;d->driver_data=&b;return 0;
