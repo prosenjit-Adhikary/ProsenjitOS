@@ -101,10 +101,14 @@ isr128:
     pop r13
     pop r14
     pop r15
+    ; RAX now belongs to the selected thread, not the syscall dispatcher.
+    ; Never interpret a saved user register as the internal exit sentinel.
+    jmp .syscall_iret_selected
 
 .syscall_check_exit:
     cmp rax, 0xFFFFFFFFFFFFFF00
     je .exit_to_kernel
+.syscall_iret_selected:
     ; The selected frame, not the interrupted frame, owns the return CPL.
     test qword [rsp + 8], 3
     jz .syscall_iret
