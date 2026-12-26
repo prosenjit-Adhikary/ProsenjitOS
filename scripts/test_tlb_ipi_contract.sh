@@ -43,8 +43,8 @@ handler = body(cpu, "int pros_cpu_local_tlb_request_handle(")
 finish = body(cpu, "int pros_cpu_local_tlb_request_finish(")
 begin = body(cpu, "int pros_cpu_local_tlb_request_begin(")
 
-for vector, handler in ((66, "isr66"), (67, "isr67")):
-    token = f"idt_set_gate({vector}, {handler}, 0)"
+for vector, gate_handler in ((66, "isr66"), (67, "isr67")):
+    token = f"idt_set_gate({vector}, {gate_handler}, 0)"
     if token not in kernel:
         raise SystemExit(f"missing IDT gate: {token}")
 # The IDT uses architectural vector numbers 66/67 (0x42/0x43),
