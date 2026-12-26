@@ -189,3 +189,11 @@ Start Part 2 with a source-first **native process execution and VM integration g
 - Not yet validated: exact-head Build/Boot, Security Architecture, ISO QEMU, Native BIOS QEMU. CPL3 timer preemption remains gated off; AP startup, AP-online scheduler participation, SMP queue/registry/IPC safety, and remote TLB shootdown remain incomplete.
 
 - Scheduler park/error paths now detach FS/GS and the current-thread mirror, update active and prepared RSP0, switch to kernel CR3, then move the actual RSP to the bootstrap stack before STI/HLT. This avoids idling on a blocked/dead thread stack; it is BSP-only and does not complete SMP reclamation or remote TLB quiescence.
+
+
+## 2026-12-26 — ticket-lock foundation status
+
+- Added a shared IRQ-safe FIFO ticket lock and exact incoming-IF restoration helper; converted PCI Configuration Mechanism #1 transactions to the shared lock.
+- Host tests cover IF restoration from enabled and disabled states, deterministic FIFO admission, unsigned 32-bit wraparound, and contended mutual exclusion.
+- Build/Boot validation must exercise the production header and PCI call path, plus ISO and Native BIOS QEMU. The source/documentation contract test checks the stated restrictions.
+- This does not make the scheduler SMP-safe. APs remain offline; process/thread registries, IPC wake/block, allocator/address-space locking, remote TLB shootdown, safe cross-CPU reclamation, and the two-live-CPL3 preemption gate remain separate requirements.
