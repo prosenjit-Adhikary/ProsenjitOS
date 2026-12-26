@@ -770,7 +770,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         (void)thread_enqueue(next);
         if (thread_interrupt_should_park_after_switch_failure(prev)) {
             prev->state = thread_ineligible_state(prev);
-            current_thread = 0;
+            thread_clear_current_segment_state();
             (void)thread_activate_bootstrap_stack();
             for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
         }
@@ -800,6 +800,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         return current_frame;
     }
 
+    thread_switch_segment_state(prev, next);
     current_thread = next;
     current_thread->state = PROS_THREAD_RUNNING;
 
