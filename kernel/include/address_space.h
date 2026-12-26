@@ -16,6 +16,9 @@ struct pros_address_space {
     struct pros_owned_page *owned_pages;
     /* CPUs that may currently execute with this root loaded in CR3. */
     volatile uint64_t active_cpu_mask;
+    /* Any failed remote shootdown quarantines this root until every CPU
+     * leaves it; no mapping reuse or reclamation is then permitted. */
+    volatile uint32_t tlb_quarantined;
     struct pros_ticket_lock lock;
 };
 
