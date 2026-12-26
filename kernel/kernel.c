@@ -21,6 +21,7 @@
 #include "acpi_root.h"
 #include "acpi_memory.h"
 #include "acpi_madt.h"
+#include "apic_interrupt.h"
 #include "cpu_features.h"
 #include "cpu_topology.h"
 #include "cpu_runtime.h"
@@ -132,6 +133,9 @@ static struct pros_cpu_local_registry boot_cpu_local_registry
 static struct pros_cpu_arch_state boot_cpu_arch_states[
     PROS_CPU_TOPOLOGY_MAX_CPUS] __attribute__((aligned(64)));
 static struct pros_cpu_local *boot_cpu_current_local_record;
+/* BSP-only APIC dispatcher. Delivery remains disabled until explicit init. */
+static struct pros_apic_interrupt_controller boot_apic_interrupt_controller;
+static volatile uint8_t boot_apic_interrupt_controller_ready;
 extern char stack_top[];
 extern char ist1_stack_top[];
 extern char ist2_stack_top[];
@@ -668,6 +672,9 @@ extern void idt_load(const struct idt_pointer *ptr);
 extern void isr128(void);
 extern void isr32(void);
 extern void isr33(void);
+extern void isr_apic_timer(void);
+extern void isr_apic_error(void);
+extern void isr_apic_spurious(void);
 extern void enter_user_mode(uint64_t entry, uint64_t stack_top, uint64_t initial_handle);
 extern void cpu_load_tss(void);
 extern int cpu_set_kernel_stack(uint64_t stack_top);
@@ -739,6 +746,10 @@ void idt_init(void) {
     idt_set_gate(14, handlers[14], 3);
     idt_set_gate(32, isr32, 0);
     idt_set_gate(33, isr33, 0);
+    /* Install fixed APIC entries while all LAPIC delivery remains masked. */
+    idt_set_gate(PROS_APIC_VECTOR_LAPIC_TIMER, isr_apic_timer, 0);
+    idt_set_gate(PROS_APIC_VECTOR_ERROR, isr_apic_error, 0);
+    idt_set_gate(PROS_APIC_VECTOR_SPURIOUS, isr_apic_spurious, 0);
     /* CPL3 syscall entry uses the scheduler-published per-thread RSP0.
      * Keep IST=0 so each syscall frame lives on its owning thread's kernel
      * stack rather than the shared IST1 stack. */
@@ -761,6 +772,94 @@ void idt_init(void) {
         for (;;) __asm__ volatile ("cli; hlt");
     }
 }
+int kernel_apic_interrupt_init(volatile uint32_t *lapic_registers)
+{
+    uint64_t flags;
+    int rc;
+
+    __asm__ volatile ("pushfq; popq %0" : "=r"(flags));
+    if ((flags & (1ULL << 9)) != 0u ||
+        __atomic_load_n(&boot_apic_interrupt_controller_ready,
+                        __ATOMIC_ACQUIRE) != 0u)
+        return PROS_APIC_EBUSY;
+
+    /*
+     * This dispatcher has one BSP-owned counter/timer callback context. Do
+     * not bind it while any AP is starting, online, or stopping; AP delivery
+     * needs per-CPU dispatch state and scheduler synchronization first.
+     */
+    if (!lapic_registers ||
+        (((uintptr_t)lapic_registers) & 3u) != 0u ||
+        boot_cpu_topology_state.count == 0u ||
+        boot_cpu_topology_state.count > PROS_CPU_TOPOLOGY_MAX_CPUS ||
+        boot_cpu_topology_state.bsp_index >=
+            boot_cpu_topology_state.count ||
+        !boot_cpu_current_local_record ||
+        boot_cpu_current_local_record->online != 1u ||
+        boot_cpu_current_local_record->logical_id !=
+            boot_cpu_topology_state.bsp_index ||
+        pros_cpu_runtime_online_count(&boot_cpu_runtime_state) != 1u ||
+        pros_cpu_runtime_state(&boot_cpu_runtime_state,
+                               boot_cpu_topology_state.bsp_index) !=
+            PROS_CPU_ONLINE)
+        return PROS_APIC_EBUSY;
+
+    for (uint32_t cpu = 0u;
+         cpu < boot_cpu_topology_state.count; ++cpu) {
+        uint32_t state;
+        if (cpu == boot_cpu_topology_state.bsp_index)
+            continue;
+        state = pros_cpu_runtime_state(&boot_cpu_runtime_state, cpu);
+        if (state == PROS_CPU_STARTING || state == PROS_CPU_ONLINE ||
+            state == PROS_CPU_STOPPING)
+            return PROS_APIC_EBUSY;
+    }
+
+    /* Require all dedicated gates before any APIC controller can be bound. */
+    if ((idt[PROS_APIC_VECTOR_LAPIC_TIMER].type_attr & 0x80u) == 0u ||
+        (idt[PROS_APIC_VECTOR_ERROR].type_attr & 0x80u) == 0u ||
+        (idt[PROS_APIC_VECTOR_SPURIOUS].type_attr & 0x80u) == 0u)
+        return PROS_APIC_EBUSY;
+
+    /* Binding is permitted only while APIC software delivery and LVT sources
+     * are masked; a later activation API must perform its own readback gate. */
+    if ((lapic_registers[0x0F0u / 4u] & (1u << 8)) != 0u ||
+        (lapic_registers[0x0F0u / 4u] & 0xFFu) !=
+            PROS_APIC_VECTOR_SPURIOUS ||
+        (lapic_registers[0x320u / 4u] & (1u << 16)) == 0u ||
+        (lapic_registers[0x370u / 4u] & ((1u << 16) | 0xFFu)) !=
+            ((1u << 16) | PROS_APIC_VECTOR_ERROR))
+        return PROS_APIC_EBUSY;
+
+    rc = pros_apic_interrupt_controller_init(
+        &boot_apic_interrupt_controller, lapic_registers, timer_dispatch);
+    if (rc == PROS_APIC_OK)
+        __atomic_store_n(&boot_apic_interrupt_controller_ready, 1u,
+                         __ATOMIC_RELEASE);
+    return rc;
+}
+
+void kernel_apic_interrupt_dispatch(uint64_t *frame)
+{
+    int rc;
+    if (!frame)
+        for (;;) __asm__ volatile ("cli; hlt");
+
+    if (__atomic_load_n(&boot_apic_interrupt_controller_ready,
+                        __ATOMIC_ACQUIRE) == 0u) {
+        /* Spurious delivery has no in-service bit and needs no EOI. */
+        if ((uint8_t)frame[0] == PROS_APIC_VECTOR_SPURIOUS)
+            return;
+        /* Never return from an APIC ISR without a bound EOI controller. */
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    rc = pros_apic_interrupt_dispatch(&boot_apic_interrupt_controller,
+                                      frame);
+    if (rc != PROS_APIC_OK)
+        for (;;) __asm__ volatile ("cli; hlt");
+}
+
 uint64_t kernel_exception_count(void) { return health_exception_count; }
 uint64_t kernel_page_fault_count(void) { return health_page_fault_count; }
 uint64_t kernel_recovered_page_fault_count(void) { return health_recovered_page_fault_count; }

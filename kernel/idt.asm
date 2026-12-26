@@ -13,6 +13,7 @@ extern timer_dispatch
 extern timer_should_preempt
 extern thread_schedule_interrupt
 extern pic_eoi_master
+extern kernel_apic_interrupt_dispatch
 extern pros_ps2_keyboard_irq
 extern user_mode_exit_trampoline
 extern paging_switch_kernel
@@ -128,6 +129,170 @@ isr128:
     call paging_switch_kernel
     mov rsp, stack_top
     jmp user_mode_exit_trampoline
+
+; Dedicated fixed-vector LAPIC timer entry. Its stack frame deliberately
+; matches IRQ0's vector/error + GPR + full IRETQ layout. The C dispatcher
+; invokes timer_dispatch and sends the single LAPIC EOI before scheduling.
+global isr_apic_timer
+isr_apic_timer:
+    cli
+    cld
+    push r15
+    push r14
+    push r13
+    push r12
+    push r11
+    push r10
+    push r9
+    push r8
+    push rbp
+    push rdi
+    push rsi
+    push rdx
+    push rcx
+    push rbx
+    push rax
+    push qword 0
+    push qword 0x40
+    mov rbx, rsp
+    test qword [rbx + 144], 3
+    jz .lapic_timer_gs_ready
+    swapgs
+.lapic_timer_gs_ready:
+    and rsp, -16
+    lea rdi, [rbx]
+    call kernel_apic_interrupt_dispatch
+    mov rsp, rbx
+    and rsp, -16
+    call timer_should_preempt
+    mov rsp, rbx
+    mov r12d, eax
+    test r12d, r12d
+    jz .lapic_timer_no_switch
+
+    lea rdi, [rbx + 16]
+    mov esi, 1
+    test qword [rbx + 144], 3
+    jz .lapic_timer_frame_kind_ready
+    mov esi, 2
+.lapic_timer_frame_kind_ready:
+    and rsp, -16
+    call thread_schedule_interrupt
+    mov rsp, rbx
+    test rax, rax
+    jz .lapic_timer_no_switch
+    lea rdx, [rbx + 16]
+    cmp rax, rdx
+    je .lapic_timer_no_switch
+    ; Scheduler-owned frames omit the synthetic vector/error pair.
+    mov rsp, rax
+    jmp .lapic_timer_restore_switched
+
+.lapic_timer_no_switch:
+    add rsp, 16
+    pop rax
+    pop rbx
+    pop rcx
+    pop rdx
+    pop rsi
+    pop rdi
+    pop rbp
+    pop r8
+    pop r9
+    pop r10
+    pop r11
+    pop r12
+    pop r13
+    pop r14
+    pop r15
+    test qword [rsp + 8], 3
+    jz .lapic_timer_no_switch_iret
+    swapgs
+.lapic_timer_no_switch_iret:
+    iretq
+
+.lapic_timer_restore_switched:
+    pop rax
+    pop rbx
+    pop rcx
+    pop rdx
+    pop rsi
+    pop rdi
+    pop rbp
+    pop r8
+    pop r9
+    pop r10
+    pop r11
+    pop r12
+    pop r13
+    pop r14
+    pop r15
+    test qword [rsp + 8], 3
+    jz .lapic_timer_switched_iret
+    swapgs
+.lapic_timer_switched_iret:
+    iretq
+
+; Dedicated error and spurious vectors share a non-scheduling APIC frame.
+global isr_apic_error
+global isr_apic_spurious
+isr_apic_error:
+    push qword 0
+    push qword 0xFE
+    jmp apic_isr_common
+isr_apic_spurious:
+    push qword 0
+    push qword 0xFF
+    jmp apic_isr_common
+
+apic_isr_common:
+    cli
+    cld
+    push r15
+    push r14
+    push r13
+    push r12
+    push r11
+    push r10
+    push r9
+    push r8
+    push rbp
+    push rdi
+    push rsi
+    push rdx
+    push rcx
+    push rbx
+    push rax
+    mov rbx, rsp
+    test qword [rbx + 144], 3
+    jz .apic_gs_ready
+    swapgs
+.apic_gs_ready:
+    and rsp, -16
+    lea rdi, [rbx + 120]
+    call kernel_apic_interrupt_dispatch
+    mov rsp, rbx
+    pop rax
+    pop rbx
+    pop rcx
+    pop rdx
+    pop rsi
+    pop rdi
+    pop rbp
+    pop r8
+    pop r9
+    pop r10
+    pop r11
+    pop r12
+    pop r13
+    pop r14
+    pop r15
+    add rsp, 16
+    test qword [rsp + 8], 3
+    jz .apic_iret
+    swapgs
+.apic_iret:
+    iretq
 
 isr32:
     cli
