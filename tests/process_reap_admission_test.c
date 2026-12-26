@@ -269,11 +269,19 @@ int main(void)
     }
     process_test_registry_unlock(registry_flags);
 
-    if (pthread_join(claim_thread, 0) != 0 ||
-        pthread_join(lookup_thread, 0) != 0 ||
-        atomic_load_explicit(&claim_result, memory_order_acquire) != 0 ||
-        atomic_load_explicit(&lookup_result, memory_order_acquire) != 1) {
-        fprintf(stderr, "lookup observed a process after reap claim\n");
+    int claim_join_rc = pthread_join(claim_thread, 0);
+    int lookup_join_rc = pthread_join(lookup_thread, 0);
+    int observed_claim = atomic_load_explicit(&claim_result, memory_order_acquire);
+    int observed_lookup = atomic_load_explicit(&lookup_result, memory_order_acquire);
+    if (claim_join_rc != 0 || lookup_join_rc != 0 ||
+        observed_claim != 0 || observed_lookup != 1) {
+        fprintf(stderr,
+                "registry race results: claim_join=%d lookup_join=%d claim=%d lookup=%d refs=%u state=%u reaping=%u parent_state=%u\\n",
+                claim_join_rc, lookup_join_rc, observed_claim, observed_lookup,
+                __atomic_load_n(&child_race.object.refcount, __ATOMIC_ACQUIRE),
+                __atomic_load_n(&child_race.state, __ATOMIC_ACQUIRE),
+                __atomic_load_n(&child_race.reaping, __ATOMIC_ACQUIRE),
+                __atomic_load_n(&parent_process.state, __ATOMIC_ACQUIRE));
         return 1;
     }
     process_test_reap_unclaim(&child_race);
