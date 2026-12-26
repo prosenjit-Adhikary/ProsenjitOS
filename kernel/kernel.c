@@ -2338,9 +2338,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: kernel object/handle-table self-test passed\n");
-    if (process_selftest() != 0) {
-        serial_write("ProsenjitOS: ERROR process lifecycle self-test failed\n");
-        for (;;) __asm__ volatile ("cli; hlt");
+    {
+        int process_test_rc = process_selftest();
+        if (process_test_rc != 0) {
+            serial_write("ProsenjitOS: ERROR process lifecycle self-test rc=");
+            serial_hex64((uint64_t)(int64_t)process_test_rc);
+            serial_write("\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
     }
     serial_write("ProsenjitOS: process lifecycle self-test passed\n");
     if (vfs_security_selftest() != 0) {
