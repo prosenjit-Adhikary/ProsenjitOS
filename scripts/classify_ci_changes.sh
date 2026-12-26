@@ -227,7 +227,7 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   # per-CPU scheduler and cross-CPU lifetime protocols are implemented.
   # Changes to this execution fence require both boot paths and timer/IRQ tests.
   case "$path" in
-    kernel/thread.c|kernel/include/thread.h|kernel/include/scheduler_cpu_admission.h|tests/scheduler_cpu_admission_test.c)
+    kernel/thread.c|kernel/include/thread.h|kernel/process.c|kernel/include/process.h|kernel/include/scheduler_cpu_admission.h|tests/scheduler_cpu_admission_test.c)
       kernel_build=true
       iso_build=true
       iso_boot=true

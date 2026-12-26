@@ -3,6 +3,7 @@
 #include "paging.h"
 #include "thread.h"
 #include "security_monitor.h"
+#include "scheduler_cpu_admission.h"
 #ifndef PROSENJIT_HOST_TEST
 #include "kernel_cpu.h"
 #endif
@@ -16,6 +17,20 @@ static int process_release_resources(struct pros_process *process);
 static int process_has_children(const struct pros_process *process);
 static struct pros_process *process_list;
 static uint64_t next_pid = 1;
+
+/*
+ * The process list, current-process mirror and handle tables are still
+ * globally owned by the BSP. Until registry locks and cross-CPU process /
+ * object lifetime references are integrated, AP entry points fail closed.
+ */
+static int process_registry_cpu_execution_allowed(void)
+{
+#ifdef PROSENJIT_HOST_TEST
+    return 1;
+#else
+    return pros_scheduler_cpu_admitted(kernel_cpu_current_local());
+#endif
+}
 
 #ifndef PROSENJIT_HOST_TEST
 static uint64_t process_irq_save_disable(void)
@@ -33,6 +48,7 @@ static void process_irq_restore(uint64_t flags)
 #endif
 
 int process_manager_init(void) {
+    if (!process_registry_cpu_execution_allowed()) return -1;
 #ifndef PROSENJIT_HOST_TEST
     uint64_t irq_flags = process_irq_save_disable();
     if (paging_switch_kernel() != 0) {
@@ -51,6 +67,7 @@ int process_manager_init(void) {
 }
 
 struct pros_process *process_lookup(uint64_t pid) {
+    if (!process_registry_cpu_execution_allowed()) return 0;
     for (struct pros_process *p = process_list; p; p = p->next)
         if (p->pid == pid && p->state != PROS_PROCESS_DEAD)
             return p;
@@ -58,6 +75,7 @@ struct pros_process *process_lookup(uint64_t pid) {
 }
 
 int process_register(struct pros_process *process) {
+    if (!process_registry_cpu_execution_allowed()) return -1;
     if (!process_is_live(process) || process->pid == 0 ||
         process_lookup(process->pid) != 0) return -1;
     process->next = process_list;
@@ -72,6 +90,7 @@ int process_register(struct pros_process *process) {
 }
 
 int process_unregister(struct pros_process *process) {
+    if (!process_registry_cpu_execution_allowed()) return -1;
     if (!process) return -1;
     struct pros_process **link = &process_list;
     while (*link && *link != process) link = &(*link)->next;
@@ -128,6 +147,7 @@ static int process_release_resources(struct pros_process *process) {
 int process_init(struct pros_process *process,
                  uint64_t pid,
                  uint32_t security_level) {
+    if (!process_registry_cpu_execution_allowed()) return -1;
     if (!process) return -1;
     if (security_level != PROS_SECURITY_LIMITED &&
         security_level != PROS_SECURITY_SUPER) return -1;
@@ -177,6 +197,7 @@ int process_create(struct pros_process *parent,
                    struct pros_process *child,
                    uint64_t pid,
                    uint32_t security_level) {
+    if (!process_registry_cpu_execution_allowed()) return -1;
     if (!child || pid == 0) return -1;
     if (parent && !process_is_active(parent)) return -1;
     if (process_lookup(pid) != 0) return -1;
@@ -201,6 +222,7 @@ int process_create(struct pros_process *parent,
 }
 
 int process_exit(struct pros_process *process, int32_t exit_code) {
+    if (!process_registry_cpu_execution_allowed()) return -1;
     if (!process_is_live(process) ||
         process->state == PROS_PROCESS_DEAD ||
         process->state == PROS_PROCESS_ZOMBIE ||
@@ -238,6 +260,7 @@ int process_exit(struct pros_process *process, int32_t exit_code) {
     return 0;
 }
 int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) {
+    if (!process_registry_cpu_execution_allowed()) return -1;
     if (!process_is_active(parent) || !exit_code || pid == 0) return -1;
     struct pros_process *child = process_lookup(pid);
     if (!child || child->parent != parent) return -1;
@@ -256,6 +279,7 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
 }
 
 int process_set_state(struct pros_process *process, uint32_t state) {
+    if (!process_registry_cpu_execution_allowed()) return -1;
     if (!process_is_live(process) || state > PROS_PROCESS_DEAD) return -1;
     if (process->state == PROS_PROCESS_DEAD &&
         state != PROS_PROCESS_DEAD) return -1;
@@ -268,18 +292,22 @@ int process_set_state(struct pros_process *process, uint32_t state) {
 }
 
 uint32_t process_state(const struct pros_process *process) {
+    if (!process_registry_cpu_execution_allowed()) return PROS_PROCESS_DEAD;
     return process_is_live(process) ? process->state : PROS_PROCESS_DEAD;
 }
 
 uint64_t process_allowed_capabilities(const struct pros_process *process) {
+    if (!process_registry_cpu_execution_allowed()) return 0u;
     return process_is_live(process) ? process->capability_policy : 0;
 }
 
 uint64_t process_allowed_syscalls(const struct pros_process *process) {
+    if (!process_registry_cpu_execution_allowed()) return 0u;
     return process_is_live(process) ? process->syscall_policy : 0;
 }
 
 int process_set_syscall_policy(struct pros_process *process, uint64_t policy) {
+    if (!process_registry_cpu_execution_allowed()) return -1;
     if (!process_is_active(process) ||
         (policy & ~PROSENJIT_SYSCALL_POLICY_ALL) != 0)
         return -1;
@@ -293,6 +321,7 @@ int process_set_syscall_policy(struct pros_process *process, uint64_t policy) {
 int process_apply_syscall_policy(struct pros_process *actor,
                                  struct pros_process *target,
                                  uint64_t policy) {
+    if (!process_registry_cpu_execution_allowed()) return -1;
     if (!process_is_active(actor) || !process_is_active(target) ||
         (policy & ~PROSENJIT_SYSCALL_POLICY_ALL) != 0 ||
         actor->security_level != PROS_SECURITY_SUPER)
@@ -305,6 +334,7 @@ int process_grant_handle(struct pros_process *process,
                          struct pros_object *object,
                          uint64_t rights,
                          uint64_t *handle_out) {
+    if (!process_registry_cpu_execution_allowed()) return -1;
     if (!process_is_active(process) || !object || !handle_out || rights == 0 ||
         (rights & ~process->capability_policy) != 0) return -1;
     uint64_t handle = handle_alloc(&process->handles, object, rights);
@@ -318,6 +348,7 @@ int process_check_handle(const struct pros_process *process,
                          uint64_t handle,
                          uint64_t required_rights,
                          uint16_t expected_type) {
+    if (!process_registry_cpu_execution_allowed()) return -1;
     if (!process_is_active(process) ||
         (required_rights & ~process->capability_policy) != 0) return -1;
     return handle_check(&process->handles, handle, required_rights,
@@ -327,6 +358,7 @@ int process_check_handle(const struct pros_process *process,
 int process_handle_type(const struct pros_process *process,
                         uint64_t handle,
                         uint16_t *type_out) {
+    if (!process_registry_cpu_execution_allowed()) return -1;
     if (!process_is_active(process) || !type_out || handle == PROSENJIT_HANDLE_INVALID)
         return -1;
 
@@ -345,6 +377,7 @@ int process_handle_type(const struct pros_process *process,
 }
 
 int process_close_handle(struct pros_process *process, uint64_t handle) {
+    if (!process_registry_cpu_execution_allowed()) return -1;
     if (!process_is_active(process)) return -1;
     return handle_close(&process->handles, handle);
 }
@@ -352,6 +385,7 @@ int process_close_handle(struct pros_process *process, uint64_t handle) {
 uint64_t process_duplicate_handle(struct pros_process *process,
                                   uint64_t source_handle,
                                   uint64_t requested_rights) {
+    if (!process_registry_cpu_execution_allowed()) return PROSENJIT_HANDLE_INVALID;
     if (!process_is_active(process) || requested_rights == 0 ||
         (requested_rights & ~process->capability_policy) != 0)
         return PROSENJIT_HANDLE_INVALID;
@@ -362,6 +396,7 @@ uint64_t process_transfer_handle_copy(struct pros_process *source,
                                       struct pros_process *target,
                                       uint64_t source_handle,
                                       uint64_t requested_rights) {
+    if (!process_registry_cpu_execution_allowed()) return PROSENJIT_HANDLE_INVALID;
     if (!process_is_active(source) || !process_is_active(target) ||
         source == target || requested_rights == 0 ||
         (requested_rights & ~target->capability_policy) != 0)
@@ -394,6 +429,7 @@ uint64_t process_transfer_handle_move(struct pros_process *source,
                                       struct pros_process *target,
                                       uint64_t source_handle,
                                       uint64_t requested_rights) {
+    if (!process_registry_cpu_execution_allowed()) return PROSENJIT_HANDLE_INVALID;
     if (!process_is_active(source) || !process_is_active(target) ||
         source == target || requested_rights == 0 ||
         (requested_rights & ~target->capability_policy) != 0)
@@ -409,6 +445,7 @@ uint64_t process_transfer_handle_move(struct pros_process *source,
 }
 
 void process_set_current(struct pros_process *process) {
+    if (!process_registry_cpu_execution_allowed()) return;
 #ifndef PROSENJIT_HOST_TEST
     uint64_t irq_flags = process_irq_save_disable();
 #endif
@@ -439,11 +476,13 @@ void process_set_current(struct pros_process *process) {
 }
 
 struct pros_process *process_current(void) {
+    if (!process_registry_cpu_execution_allowed()) return 0;
     return current_process;
 }
 
 int process_selftest(void)
 {
+    if (!process_registry_cpu_execution_allowed()) return -1;
     struct pros_process parent;
     struct pros_process child;
     int32_t exit_code = 0;
