@@ -117,3 +117,10 @@ At every stage, failure must leave the legacy PIC/PIT boot path intact. If a dep
 - ICR sends serialize the high/low register pair, require IF=0, bound lock acquisition and pre/post delivery-status polling, and write destination-high before command-low. A pre-send busy timeout guarantees no write. A post-send timeout returns PROS_APIC_EAMBIGUOUS: hardware may still deliver the command, so a future caller must quarantine the target/resource and must not blindly retry.
 - The TLB-shootdown vector 0x42 and reschedule vector 0x43 are now reserved from the generic vector allocator and IOAPIC routes.
 - Not enabled: no IPI send is called by boot, no LAPIC software-delivery enable or LVT unmask is performed, no IPI IDT dispatcher/EOI handler exists, and no INIT/SIPI startup sequence or AP online/scheduler admission occurs. This stage provides a bounded transport foundation only.
+
+
+## Stage H — IPI receive/EOI path (2026-12-26)
+
+- Added IDT entries for the reserved TLB and reschedule vectors. The exception dispatcher recognizes them before exception diagnostics and returns through the normal interrupt frame.
+- The receive path uses the persistent kernel LAPIC mapping and performs one LAPIC EOI per received reserved vector. TLB requests are single-flight and generation-tagged; the target executes INVLPG, publishes late-timeout state before ACK, and leaves reclamation decisions to the sender. Reschedule requests only set a per-CPU pending bit.
+- Host test and source-contract checks validate the receive path. No boot code sends these IPIs, software delivery is not enabled, and no AP has been started.
