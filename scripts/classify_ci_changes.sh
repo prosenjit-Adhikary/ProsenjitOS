@@ -99,10 +99,14 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       iso_build=true
       iso_boot=true
       ;;
-    tests/apic_base_test.c|scripts/test_lapic_mmio_probe_contract.sh)
+    kernel/apic.c|kernel/apic_hw.c|kernel/include/apic.h|tests/apic_base_test.c|scripts/test_lapic_mmio_probe_contract.sh)
       kernel_build=true
       iso_build=true
       iso_boot=true
+      native_build=true
+      native_boot=true
+      fs_diag=true
+      timer_tests=true
       ;;
   esac
 
