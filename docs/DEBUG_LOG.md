@@ -2350,3 +2350,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Replaced PCI Configuration Mechanism #1's private byte spinlock with the shared ticket lock; the lock scope remains one address/data dword pair and compound transactions keep their existing raw locked path.
 - Added pthread host coverage for IF restoration, ticket FIFO order, unsigned wraparound and contended mutual exclusion; wired the architecture contract and dependency-aware CI mapping.
 - Validation is pending on the exact current-main candidate. This prerequisite does not make scheduler/runqueue, PMM/VMM, process/thread/IPC lifetimes, remote TLB shootdown, or AP scheduling SMP-ready.
+
+
+## 2026-12-26 — CPU-local candidate identity and GS_BASE verification
+
+- Replaced the BSP-only current-CPU candidate lookup with a validated registry lookup using the executing processor's CPUID leaf 1 xAPIC ID. AP C-entry can now resolve its offline record before the online publication point.
+- `kernel_cpu_current_local()` now requires both `online == 1` and `IA32_GS_BASE == cpu->self`; stale BSP/global identity or a user-GS window returns NULL (fail-closed).
+- Added a host regression that distinguishes offline candidate lookup from current-online lookup and checks output preservation for reserved ID-register bits and unknown APIC IDs.
+- x2APIC IDs above 255 remain unsupported; topology bootstrap currently requests xAPIC-only candidates. AP startup, AP online publication, SMP scheduler/IPC lifetime, and remote TLB shootdown remain unimplemented.
+- Exact-head Build/Boot and Security workflows, ISO/Native BIOS QEMU, and preserved ProsenjitFS/ATA persistence markers are required before this slice can merge.

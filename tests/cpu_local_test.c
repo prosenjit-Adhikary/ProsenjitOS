@@ -31,6 +31,32 @@ int main(void)
     CHECK(__atomic_load_n(&registry.cpus[1].online, __ATOMIC_ACQUIRE) == 1u);
     CHECK(__atomic_load_n(&registry.cpus[0].online, __ATOMIC_ACQUIRE) == 0u);
     CHECK(__atomic_load_n(&registry.cpus[2].online, __ATOMIC_ACQUIRE) == 0u);
+    /*
+     * AP C-entry must be able to resolve its own validated record before the
+     * private GDT/TSS/IDT handshake publishes it online. The online accessor
+     * must continue to reject that same record until publication.
+     */
+    {
+        struct pros_cpu_local *candidate = 0;
+        struct pros_cpu_local *current = 0;
+        CHECK(pros_cpu_local_find_candidate_xapic(
+                  &registry, 2u << 24, &candidate) == PROS_CPU_LOCAL_OK);
+        CHECK(candidate == &registry.cpus[0]);
+        CHECK(__atomic_load_n(&candidate->online, __ATOMIC_ACQUIRE) == 0u);
+        CHECK(pros_cpu_local_current_xapic(
+                  &registry, 2u << 24, &current) == PROS_CPU_LOCAL_EFORMAT);
+        CHECK(current == 0);
+
+        /* Reserved-bit and unknown-ID failures must not overwrite output. */
+        CHECK(pros_cpu_local_find_candidate_xapic(
+                  &registry, (2u << 24) | 1u, &candidate) ==
+              PROS_CPU_LOCAL_EFORMAT);
+        CHECK(candidate == &registry.cpus[0]);
+        CHECK(pros_cpu_local_find_candidate_xapic(
+                  &registry, 0xFE000000u, &candidate) ==
+              PROS_CPU_LOCAL_EFORMAT);
+        CHECK(candidate == &registry.cpus[0]);
+    }
     /* An AP without prepared private GDT/TSS and IDT metadata must never
      * validate as online or become a usable current-CPU record. */
     {

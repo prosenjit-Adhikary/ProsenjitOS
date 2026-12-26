@@ -86,7 +86,15 @@ int pros_cpu_local_validate(const struct pros_cpu_local_registry *registry);
 int pros_cpu_local_find_apic_id(
     const struct pros_cpu_local_registry *registry,
     uint32_t apic_id, uint32_t *logical_id);
-/* Resolve the executing CPU from an xAPIC ID-register snapshot. */
+/*
+ * Resolve a validated xAPIC candidate, including an AP that is still offline.
+ * The caller must separately establish this CPU's kernel GS_BASE and online
+ * publication before treating the record as the current execution context.
+ */
+int pros_cpu_local_find_candidate_xapic(
+    struct pros_cpu_local_registry *registry,
+    uint32_t id_register, struct pros_cpu_local **cpu_out);
+/* Resolve an online CPU from an xAPIC ID-register snapshot. */
 int pros_cpu_local_current_xapic(
     struct pros_cpu_local_registry *registry,
     uint32_t id_register, struct pros_cpu_local **cpu_out);

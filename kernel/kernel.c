@@ -485,7 +485,7 @@ static void acpi_discover_boot_topology(
 }
 
 
-static uint32_t kernel_boot_xapic_id(void)
+static uint32_t kernel_current_xapic_id(void)
 {
     uint32_t eax = 1u, ebx = 0u, ecx = 0u, edx = 0u;
     __asm__ volatile ("cpuid"
@@ -503,7 +503,7 @@ static uint32_t kernel_boot_xapic_id(void)
 static int kernel_cpu_bootstrap_local(void)
 {
     const uint32_t bsp_apic_id = boot_cpu_features.has_apic
-        ? kernel_boot_xapic_id() : 0u;
+        ? kernel_current_xapic_id() : 0u;
     int topology_rc = PROS_CPU_TOPOLOGY_ENOBSP;
 
     if (boot_cpu_features.has_apic && boot_acpi_madt.cpu_count != 0u)
@@ -580,20 +580,42 @@ static int kernel_cpu_bootstrap_local(void)
     return 0;
 }
 
-struct pros_cpu_local *kernel_cpu_current_local(void)
+struct pros_cpu_local *kernel_cpu_current_local_candidate(void)
 {
-    struct pros_cpu_local *cpu = boot_cpu_current_local_record;
-    if (!cpu || cpu->self != (uint64_t)(uintptr_t)cpu ||
-        __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 1u)
+    struct pros_cpu_local *cpu = 0;
+    const uint32_t id_register = kernel_current_xapic_id() << 24;
+
+    /*
+     * Resolve by the executing processor's own xAPIC identity. Offline APs
+     * may use this candidate during their private GDT/TSS/IDT/GS handshake,
+     * but the normal current-CPU accessor below still requires online state.
+     */
+    if (pros_cpu_local_find_candidate_xapic(
+            &boot_cpu_local_registry, id_register, &cpu) !=
+        PROS_CPU_LOCAL_OK)
         return 0;
     return cpu;
 }
 
-struct pros_cpu_local *kernel_cpu_current_local_candidate(void)
+struct pros_cpu_local *kernel_cpu_current_local(void)
 {
-    struct pros_cpu_local *cpu = boot_cpu_current_local_record;
-    if (!cpu || cpu->self != (uint64_t)(uintptr_t)cpu ||
-        cpu->logical_id != boot_cpu_topology_state.bsp_index)
+    struct pros_cpu_local *cpu = kernel_cpu_current_local_candidate();
+    uint32_t low, high;
+    uint64_t gs_base;
+
+    if (!cpu ||
+        __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 1u)
+        return 0;
+
+    /* Kernel entry paths establish kernel GS with SWAPGS before C dispatch.
+     * Reject user-GS windows or a stale/sibling CPU-local base. */
+    __asm__ volatile ("rdmsr"
+                      : "=a"(low), "=d"(high)
+                      : "c"(0xC0000101u)
+                      : "memory");
+    gs_base = ((uint64_t)high << 32) | low;
+    if (gs_base != cpu->self ||
+        cpu->self != (uint64_t)(uintptr_t)cpu)
         return 0;
     return cpu;
 }

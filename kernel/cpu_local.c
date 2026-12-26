@@ -272,7 +272,7 @@ const struct pros_cpu_local *pros_cpu_local_by_id_const(
 }
 
 
-int pros_cpu_local_current_xapic(
+int pros_cpu_local_find_candidate_xapic(
     struct pros_cpu_local_registry *registry,
     uint32_t id_register, struct pros_cpu_local **cpu_out)
 {
@@ -287,19 +287,41 @@ int pros_cpu_local_current_xapic(
     if ((id_register & 0x00FFFFFFu) != 0u)
         return PROS_CPU_LOCAL_EFORMAT;
 
-    /* find_apic_id performs the full registry validation exactly once. */
+    /* The full registry, self-pointers and duplicate IDs are validated first. */
     rc = pros_cpu_local_find_apic_id(registry, id_register >> 24,
                                      &logical_id);
     if (rc != PROS_CPU_LOCAL_OK)
         return rc;
+    if (logical_id >= registry->count)
+        return PROS_CPU_LOCAL_EFORMAT;
 
     cpu = &registry->cpus[logical_id];
-    /* Acquire the online publication before returning a usable CPU record. */
-    if (__atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 1u)
-        return PROS_CPU_LOCAL_EFORMAT;
     if (cpu->logical_id != logical_id ||
         cpu->topology_index != logical_id ||
         cpu->self != (uint64_t)(uintptr_t)cpu)
+        return PROS_CPU_LOCAL_EFORMAT;
+
+    /* Deliberately do not require online: AP C-entry needs its private record
+     * before publishing the AP as online and schedulable. */
+    *cpu_out = cpu;
+    return PROS_CPU_LOCAL_OK;
+}
+
+int pros_cpu_local_current_xapic(
+    struct pros_cpu_local_registry *registry,
+    uint32_t id_register, struct pros_cpu_local **cpu_out)
+{
+    struct pros_cpu_local *cpu = 0;
+    int rc;
+
+    if (!registry || !cpu_out)
+        return PROS_CPU_LOCAL_EINVAL;
+    rc = pros_cpu_local_find_candidate_xapic(registry, id_register, &cpu);
+    if (rc != PROS_CPU_LOCAL_OK)
+        return rc;
+
+    /* Acquire online publication before returning a current execution record. */
+    if (__atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 1u)
         return PROS_CPU_LOCAL_EFORMAT;
 
     *cpu_out = cpu;

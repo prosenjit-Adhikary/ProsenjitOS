@@ -199,3 +199,12 @@ Start Part 2 with a source-first **native process execution and VM integration g
 - This narrow prerequisite does not make the scheduler SMP-safe: PMM, paging, address spaces, scheduler queues, thread/process registries, IPC waiter transitions, allocator metadata, and object lifetimes still need complete lock/lifetime protocols. The integrated two-live-CPL3 timer-preemption gate must also be retained and revalidated.
 - APs remain offline. No INIT/SIPI startup, AP scheduler participation, active-CPU address-space tracking, remote TLB shootdown, or deferred reclamation is claimed by this prerequisite.
 - Exact current-main Build/Boot + Security, ticket-lock host contention, ISO QEMU, Native BIOS QEMU and ProsenjitFS/ATA persistence validation are required before merging this slice.
+
+
+## 2026-12-26 — per-CPU identity and GS_BASE resolution prerequisite
+
+- Replaced the BSP-global current-CPU accessor with lookup from the executing CPU's CPUID.01H xAPIC ID against the validated CPU-local registry. The candidate resolver deliberately accepts an offline AP record during private C-entry setup.
+- The normal `kernel_cpu_current_local()` accessor now additionally requires the record's release-published `online` bit and `IA32_GS_BASE == cpu->self`; it no longer silently returns the BSP record to another processor or through a user-GS window.
+- Added host regressions proving an offline AP candidate can be identified, while the online accessor rejects it; reserved ID-register bits and unknown IDs leave outputs untouched.
+- Current kernel topology bootstrap passes `x2apic_available=0`; this resolver intentionally uses CPUID leaf 1's 8-bit xAPIC ID. x2APIC IDs above 255 remain unsupported and must fail closed until an x2APIC ID-register/MSR path is integrated.
+- This does not start APs or publish any AP online. It does not make scheduler queues, process/thread/IPC lifetime, PMM/VMM, or TLB shootdown SMP-safe. AP admission remains blocked until those gates and multi-vCPU tests pass.
