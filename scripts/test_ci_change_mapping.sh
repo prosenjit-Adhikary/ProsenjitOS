@@ -98,6 +98,15 @@ run_case apic-base-host-test tests/apic_base_test.c \
 run_case apic-timer-policy kernel/apic.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
 
+run_case apic-interrupt-dispatch kernel/apic_interrupt.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+
+run_case apic-interrupt-host-test tests/apic_interrupt_test.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+
+run_case apic-timer-assembly scripts/test_apic_timer_assembly.sh \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+
 run_case acpi-madt-host-test tests/acpi_madt_test.c \
   kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
 
