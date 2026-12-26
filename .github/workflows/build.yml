@@ -228,6 +228,13 @@ jobs:
             bash scripts/test_qemu_boot_timeout.sh
           fi
 
+      - name: Validate shared paging-tree lock contracts
+        if: steps.changes.outputs.paging_tests == 'true'
+        run: |
+          set -euo pipefail
+          bash -n scripts/test_paging_lock_contracts.sh
+          make paging-lock-contract-test
+
       - name: Validate concurrent physical page allocator
         if: steps.changes.outputs.pmm_tests == 'true'
         run: |
