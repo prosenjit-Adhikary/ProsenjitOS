@@ -84,22 +84,19 @@ run_case paging-contract-test scripts/test_paging_lock_contracts.sh \
   paging_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true desktop_tests true security_service_tests true timer_tests true
 
 run_case cpu-local-host-test tests/cpu_local_test.c \
-  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
 
 run_case cpu-local-identity-runtime kernel/cpu_local.c \
-  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
 
 run_case cpu-local-abi kernel/include/cpu_local.h \
-  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
 
 run_case smp-ipi-runtime kernel/smp_ipi.c \
-  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
 
 run_case smp-ipi-host-test tests/smp_ipi_test.c \
-  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
-
-run_case cpu-local-identity-runtime kernel/cpu_local.c \
-  kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
 
 run_case cpu-local-current-cpu-kernel-resolver kernel/kernel.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
