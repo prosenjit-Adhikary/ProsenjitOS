@@ -107,5 +107,6 @@ grep -Fq 'kernel_cpu_current_local_candidate' "$KERNEL"
 grep -Fq 'pros_cpu_arch_set_rsp0' "$KERNEL"
 grep -Fq 'kernel_cpu_set_kernel_stack' "$KERNEL"
 grep -Fq '__atomic_store_n(&cpu->current_thread' "$THREAD"
+grep -Fq '__atomic_store_n(&cpu->current_process' "$THREAD"
 
 echo "ProsenjitOS: GS_BASE/SWAPGS syscall, timer, keyboard, exception and paranoid NMI invariants passed"
