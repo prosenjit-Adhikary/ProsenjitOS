@@ -35,6 +35,28 @@ int pros_display_unbind(uint32_t id)
         PROS_DRIVER_OK : PROS_DRIVER_ENOTSUP;
 }
 
+static int display_info_validate(const struct pros_display_info *info)
+{
+    uint64_t minimum_pitch, required_size;
+    if (!info || !info->width || !info->height ||
+        info->width > PROS_DISPLAY_MAX_WIDTH ||
+        info->height > PROS_DISPLAY_MAX_HEIGHT ||
+        !info->framebuffer || !info->framebuffer_size ||
+        (info->format != PROS_DISPLAY_FORMAT_XRGB8888 &&
+         info->format != PROS_DISPLAY_FORMAT_RGBX8888 &&
+         info->format != PROS_DISPLAY_FORMAT_BGRX8888))
+        return PROS_DRIVER_EIO;
+
+    minimum_pitch = (uint64_t)info->width * 4u;
+    if ((uint64_t)info->pitch < minimum_pitch)
+        return PROS_DRIVER_EIO;
+    required_size = (uint64_t)info->pitch * info->height;
+    if (required_size > info->framebuffer_size ||
+        info->framebuffer_size > UINT64_MAX - info->framebuffer)
+        return PROS_DRIVER_EIO;
+    return PROS_DRIVER_OK;
+}
+
 int pros_display_get_info(uint32_t id, struct pros_display_info *info)
 {
     if (!display_ready || !info || id == 0u) return PROS_DRIVER_EINVAL;
@@ -42,10 +64,7 @@ int pros_display_get_info(uint32_t id, struct pros_display_info *info)
     if (!b) return PROS_DRIVER_ENODEV;
     int rc = b->get_info(b->ctx, info);
     if (rc != PROS_DRIVER_OK) return rc;
-    if (!info->width || !info->height || info->width > PROS_DISPLAY_MAX_WIDTH ||
-        info->height > PROS_DISPLAY_MAX_HEIGHT || info->pitch < info->width ||
-        !info->framebuffer || !info->framebuffer_size) return PROS_DRIVER_EIO;
-    return PROS_DRIVER_OK;
+    return display_info_validate(info);
 }
 
 int pros_display_present(uint32_t id, const void *pixels, uint64_t size)
@@ -54,8 +73,11 @@ int pros_display_present(uint32_t id, const void *pixels, uint64_t size)
     const struct pros_display_backend *b = backend_of(pros_device_get(id));
     if (!b) return PROS_DRIVER_ENODEV;
     struct pros_display_info info;
-    if (b->get_info(b->ctx, &info) != PROS_DRIVER_OK ||
-        !info.framebuffer_size || size > info.framebuffer_size)
+    int rc = pros_display_get_info(id, &info);
+    if (rc != PROS_DRIVER_OK)
+        return rc;
+    if (size < (uint64_t)info.width * info.height * 4u ||
+        size > info.framebuffer_size)
         return PROS_DRIVER_EINVAL;
     return b->present(b->ctx, pixels, size);
 }
@@ -70,8 +92,8 @@ static int test_probe(struct pros_driver_device *d)
     static struct display_test_state s;
     static struct pros_display_backend b;
     if(!d)return PROS_DRIVER_EINVAL;
-    s.presents=0u; s.info.width=640u; s.info.height=480u; s.info.pitch=640u;
-    s.info.format=1u; s.info.framebuffer=0xE0000000ULL; s.info.framebuffer_size=1228800ULL;
+    s.presents=0u; s.info.width=640u; s.info.height=480u; s.info.pitch=2560u;
+    s.info.format=PROS_DISPLAY_FORMAT_XRGB8888; s.info.framebuffer=0xE0000000ULL; s.info.framebuffer_size=1228800ULL;
     b.magic=PROS_DISPLAY_BACKEND_MAGIC;b.abi_version=PROS_DISPLAY_ABI_VERSION;
     b.get_info=test_info;b.present=test_present;b.ctx=&s;d->driver_data=&b;return 0;
 }
@@ -90,7 +112,7 @@ int pros_display_selftest(void)
         0,PROS_DRIVER_BUS_VIRTUAL,PROS_DEVICE_CLASS_DISPLAY,PROS_DEVICE_DISCOVERED,
         {PROS_DRIVER_BUS_VIRTUAL,0xD15Au,1u,3u,0u,0u},"display-selftest",0,0,0
     };
-    uint8_t px[4]={1,2,3,4}; struct pros_display_info i;
+    static uint8_t px[1228800]; struct pros_display_info i;
     if(pros_display_init()!=0)return -1;
     if(pros_driver_register(&drv)!=0)return -2;
     if(pros_device_register(&dev)!=0)return -3;
@@ -98,10 +120,25 @@ int pros_display_selftest(void)
     if(pros_display_bind(dev.id)!=0)return -5;
     if(pros_display_get_info(dev.id,&i)!=0||i.width!=640u||i.height!=480u)return -6;
     if(pros_display_present(dev.id,px,sizeof(px))!=0)return -7;
-    if(pros_display_present(dev.id,px,1228801ULL)!=PROS_DRIVER_EINVAL)return -8;
-    if(pros_driver_unbind(dev.id)!=0)return -9;
-    if(pros_display_bind(dev.id)!=PROS_DRIVER_ENODEV)return -10;
-    if(pros_device_unregister(dev.id)!=0)return -11;
-    if(pros_driver_unregister(&drv)!=0)return -12;
+    if(pros_display_present(dev.id,px,4u)!=PROS_DRIVER_EINVAL)return -8;
+    if(pros_display_present(dev.id,px,1228801ULL)!=PROS_DRIVER_EINVAL)return -9;
+    {
+        struct pros_display_info invalid = i;
+        invalid.pitch = 2559u;
+        if (display_info_validate(&invalid) != PROS_DRIVER_EIO) return -10;
+        invalid = i;
+        invalid.framebuffer_size = 1228799u;
+        if (display_info_validate(&invalid) != PROS_DRIVER_EIO) return -11;
+        invalid = i;
+        invalid.format = 99u;
+        if (display_info_validate(&invalid) != PROS_DRIVER_EIO) return -12;
+        invalid = i;
+        invalid.framebuffer = UINT64_MAX - 100u;
+        if (display_info_validate(&invalid) != PROS_DRIVER_EIO) return -13;
+    }
+    if(pros_driver_unbind(dev.id)!=0)return -14;
+    if(pros_display_bind(dev.id)!=PROS_DRIVER_ENODEV)return -15;
+    if(pros_device_unregister(dev.id)!=0)return -16;
+    if(pros_driver_unregister(&drv)!=0)return -17;
     return 0;
 }
