@@ -18,7 +18,7 @@ struct pros_owned_page {
 #define LARGE_PAGE_FLAG (1ULL << 7)
 #define USER_MIN_VA PROSENJIT_USER_CODE_VA
 
-extern uint64_t *paging_kernel_root(void);
+extern int paging_copy_kernel_root_entries(uint64_t *destination);
 
 static void zero_page(uint64_t *page) {
     for (uint32_t i = 0; i < ENTRIES; ++i) page[i] = 0;
@@ -93,21 +93,15 @@ int address_space_create(struct pros_address_space *space) {
     uint64_t *root = alloc_table();
     if (!root) return -1;
 
-    uint64_t *kernel_root = paging_kernel_root();
-    if (!kernel_root) {
+    /*
+     * Copy the supervisor kernel mappings under the paging-tree lock. A raw
+     * root pointer would let this snapshot race with concurrent page mapping.
+     * User slots [1,255] remain zero and are privately owned by this space.
+     */
+    if (paging_copy_kernel_root_entries(root) != 0) {
         physical_page_free((uint64_t)(uintptr_t)root);
         return -1;
     }
-
-    /*
-     * PML4[0] is shared with the kernel's low identity map so CPL3
-     * interrupts can still enter kernel code and use the TSS RSP0 stack.
-     * Keep this top-level entry supervisor-only: user pages live at
-     * PML4[1] (0x0000008000000000), so they do not need USER on PML4[0].
-     */ 
-    root[0] = kernel_root[0] & ~PROSENJIT_PAGE_USER;
-    for (uint32_t i = 256; i < ENTRIES; ++i)
-        root[i] = kernel_root[i];
 
     space->root = root;
     space->owned_pages = 0;
