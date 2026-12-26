@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include "process.h"
+#include <string.h>
 
 static struct pros_process parent_process;
 static _Atomic uint32_t terminate_calls;
