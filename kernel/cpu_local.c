@@ -114,6 +114,104 @@ int pros_cpu_local_init(struct pros_cpu_local_registry *registry,
         ? PROS_CPU_LOCAL_OK : PROS_CPU_LOCAL_EFORMAT;
 }
 
+static int pros_cpu_local_validate_record(
+    const struct pros_cpu_local_registry *registry, uint32_t i)
+{
+    const struct pros_cpu_local *cpu;
+    uint32_t online;
+    uint32_t ipi_ready;
+    uint32_t tlb_busy;
+    uint64_t tlb_request;
+    uint64_t tlb_ack;
+    uint64_t tlb_abandoned;
+    uint64_t tlb_address;
+
+    if (!registry || i >= registry->count)
+        return PROS_CPU_LOCAL_EINVAL;
+
+    cpu = &registry->cpus[i];
+    online = __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE);
+    ipi_ready = __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE);
+    tlb_busy = __atomic_load_n(&cpu->tlb_ipi_busy, __ATOMIC_ACQUIRE);
+    tlb_request = __atomic_load_n(
+        &cpu->tlb_ipi_request_generation, __ATOMIC_ACQUIRE);
+    tlb_ack = __atomic_load_n(
+        &cpu->tlb_ipi_ack_generation, __ATOMIC_ACQUIRE);
+    tlb_abandoned = __atomic_load_n(
+        &cpu->tlb_ipi_abandoned_generation, __ATOMIC_ACQUIRE);
+    tlb_address = __atomic_load_n(
+        &cpu->tlb_ipi_virtual_address, __ATOMIC_ACQUIRE);
+
+    if (cpu->logical_id != i || cpu->topology_index != i ||
+        cpu->is_bsp > 1u || online > 1u || ipi_ready > 1u ||
+        tlb_busy > 2u ||
+        (tlb_busy != 0u && ipi_ready == 0u) ||
+        (ipi_ready != 0u &&
+         (cpu->arch_state == 0u || cpu->idt_base == 0u ||
+          cpu->idt_limit != 4095u)) ||
+        (tlb_busy == 0u &&
+         (tlb_request != tlb_ack || tlb_abandoned != 0u)) ||
+        (tlb_busy == 1u && tlb_abandoned != 0u &&
+         tlb_abandoned != tlb_request) ||
+        (tlb_busy == 2u &&
+         (tlb_abandoned != tlb_request || tlb_ack != tlb_request)) ||
+        (tlb_request != 0u &&
+         (tlb_address == 0u || (tlb_address & 0xFFFu) != 0u)) ||
+        __atomic_load_n(&cpu->timer_last_preempt_tick,
+                        __ATOMIC_ACQUIRE) >
+            __atomic_load_n(&cpu->timer_local_tick_count,
+                            __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&cpu->lapic_timer_eoi_count,
+                        __ATOMIC_ACQUIRE) >
+            __atomic_load_n(&cpu->timer_local_tick_count,
+                            __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&cpu->ap_timer_test_state,
+                        __ATOMIC_ACQUIRE) > 2u ||
+        cpu->self != (uint64_t)(uintptr_t)cpu ||
+        cpu->reserved0 != 0u || cpu->reserved1 != 0u ||
+        cpu->reserved2 != 0u || cpu->reserved3 != 0u ||
+        (cpu->arch_state != 0u &&
+         (((cpu->arch_state & 63u) != 0u) ||
+          ((uintptr_t)cpu->arch_state <= (uintptr_t)cpu
+           ? (uintptr_t)cpu - (uintptr_t)cpu->arch_state <
+                 sizeof(struct pros_cpu_arch_state)
+           : (uintptr_t)cpu->arch_state - (uintptr_t)cpu <
+                 sizeof(*cpu)))) ||
+        (cpu->arch_state == 0u &&
+         (cpu->kernel_stack_top != 0u || cpu->bootstrap_stack_top != 0u ||
+          cpu->ist1_stack_top != 0u || cpu->ist2_stack_top != 0u ||
+          cpu->ist3_stack_top != 0u || cpu->gdt_base != 0u ||
+          cpu->gdt_limit != 0u || cpu->tss_selector != 0u)) ||
+        (cpu->arch_state != 0u &&
+         (cpu->kernel_stack_top == 0u ||
+          !pros_cpu_local_stack_address_valid(cpu->bootstrap_stack_top) ||
+          cpu->bootstrap_stack_top == cpu->ist1_stack_top ||
+          cpu->bootstrap_stack_top == cpu->ist2_stack_top ||
+          cpu->bootstrap_stack_top == cpu->ist3_stack_top ||
+          cpu->ist1_stack_top == 0u || cpu->ist2_stack_top == 0u ||
+          cpu->ist3_stack_top == 0u || cpu->gdt_base == 0u ||
+          cpu->gdt_limit != sizeof(uint64_t) *
+                                PROS_CPU_ARCH_GDT_ENTRIES - 1u ||
+          cpu->tss_selector != PROS_CPU_ARCH_TSS_SELECTOR)) ||
+        ((cpu->idt_base == 0u) != (cpu->idt_limit == 0u)) ||
+        (cpu->idt_base != 0u &&
+         ((cpu->idt_base & 0xFFFu) != 0u || cpu->idt_limit != 4095u)) ||
+        /*
+         * An AP must not be published online until its private GDT/TSS,
+         * IDT image, and local-IPI admission state have been prepared.
+         */
+        (online != 0u && cpu->is_bsp == 0u &&
+         (cpu->arch_state == 0u || cpu->idt_base == 0u ||
+          cpu->idt_limit != 4095u || ipi_ready == 0u)) ||
+        ((i == registry->bsp_index) != (cpu->is_bsp != 0u)))
+        return PROS_CPU_LOCAL_EFORMAT;
+
+    if (cpu->is_bsp != 0u && online != 1u)
+        return PROS_CPU_LOCAL_EFORMAT;
+
+    return PROS_CPU_LOCAL_OK;
+}
+
 int pros_cpu_local_validate(const struct pros_cpu_local_registry *registry)
 {
     uint32_t online_count = 0u;
@@ -127,86 +225,18 @@ int pros_cpu_local_validate(const struct pros_cpu_local_registry *registry)
 
     for (uint32_t i = 0u; i < registry->count; ++i) {
         const struct pros_cpu_local *cpu = &registry->cpus[i];
-        uint32_t online = __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE);
-        uint32_t ipi_ready = __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE);
-        uint32_t tlb_busy = __atomic_load_n(&cpu->tlb_ipi_busy, __ATOMIC_ACQUIRE);
-        uint64_t tlb_request = __atomic_load_n(
-            &cpu->tlb_ipi_request_generation, __ATOMIC_ACQUIRE);
-        uint64_t tlb_ack = __atomic_load_n(
-            &cpu->tlb_ipi_ack_generation, __ATOMIC_ACQUIRE);
-        uint64_t tlb_abandoned = __atomic_load_n(
-            &cpu->tlb_ipi_abandoned_generation, __ATOMIC_ACQUIRE);
-        uint64_t tlb_address = __atomic_load_n(
-            &cpu->tlb_ipi_virtual_address, __ATOMIC_ACQUIRE);
-        if (cpu->logical_id != i || cpu->topology_index != i ||
-            cpu->is_bsp > 1u || online > 1u || ipi_ready > 1u ||
-            tlb_busy > 2u ||
-            (tlb_busy != 0u && ipi_ready == 0u) ||
-            (ipi_ready != 0u &&
-             (cpu->arch_state == 0u || cpu->idt_base == 0u ||
-              cpu->idt_limit != 4095u)) ||
-            (tlb_busy == 0u &&
-             (tlb_request != tlb_ack || tlb_abandoned != 0u)) ||
-            (tlb_busy == 1u && tlb_abandoned != 0u &&
-             tlb_abandoned != tlb_request) ||
-            (tlb_busy == 2u &&
-             (tlb_abandoned != tlb_request || tlb_ack != tlb_request)) ||
-            (tlb_request != 0u &&
-             (tlb_address == 0u || (tlb_address & 0xFFFu) != 0u)) ||
-            __atomic_load_n(&cpu->timer_last_preempt_tick,
-                            __ATOMIC_ACQUIRE) >
-                __atomic_load_n(&cpu->timer_local_tick_count,
-                                __ATOMIC_ACQUIRE) ||
-            __atomic_load_n(&cpu->lapic_timer_eoi_count,
-                            __ATOMIC_ACQUIRE) >
-                __atomic_load_n(&cpu->timer_local_tick_count,
-                                __ATOMIC_ACQUIRE) ||
-            __atomic_load_n(&cpu->ap_timer_test_state,
-                            __ATOMIC_ACQUIRE) > 2u ||
-            cpu->self != (uint64_t)(uintptr_t)cpu ||
-            cpu->reserved0 != 0u || cpu->reserved1 != 0u ||
-            cpu->reserved2 != 0u || cpu->reserved3 != 0u ||
-            (cpu->arch_state != 0u &&
-             (((cpu->arch_state & 63u) != 0u) ||
-              ((uintptr_t)cpu->arch_state <= (uintptr_t)cpu
-               ? (uintptr_t)cpu - (uintptr_t)cpu->arch_state < sizeof(struct pros_cpu_arch_state)
-               : (uintptr_t)cpu->arch_state - (uintptr_t)cpu < sizeof(*cpu)))) ||
-            (cpu->arch_state == 0u &&
-             (cpu->kernel_stack_top != 0u || cpu->bootstrap_stack_top != 0u ||
-              cpu->ist1_stack_top != 0u ||
-              cpu->ist2_stack_top != 0u || cpu->ist3_stack_top != 0u ||
-              cpu->gdt_base != 0u || cpu->gdt_limit != 0u ||
-              cpu->tss_selector != 0u)) ||
-            (cpu->arch_state != 0u &&
-             (cpu->kernel_stack_top == 0u ||
-              !pros_cpu_local_stack_address_valid(cpu->bootstrap_stack_top) ||
-              cpu->bootstrap_stack_top == cpu->ist1_stack_top ||
-              cpu->bootstrap_stack_top == cpu->ist2_stack_top ||
-              cpu->bootstrap_stack_top == cpu->ist3_stack_top ||
-              cpu->ist1_stack_top == 0u ||
-              cpu->ist2_stack_top == 0u || cpu->ist3_stack_top == 0u ||
-              cpu->gdt_base == 0u ||
-              cpu->gdt_limit != sizeof(uint64_t) * PROS_CPU_ARCH_GDT_ENTRIES - 1u ||
-              cpu->tss_selector != PROS_CPU_ARCH_TSS_SELECTOR)) ||
-            ((cpu->idt_base == 0u) != (cpu->idt_limit == 0u)) ||
-            (cpu->idt_base != 0u &&
-             ((cpu->idt_base & 0xFFFu) != 0u ||
-              cpu->idt_limit != 4095u)) ||
-            /* An AP must not be published online until private GDT/TSS
-             * and its immutable IDT image have both been prepared. */
-            (online != 0u && cpu->is_bsp == 0u &&
-             (cpu->arch_state == 0u || cpu->idt_base == 0u ||
-              cpu->idt_limit != 4095u || ipi_ready == 0u)))
-            return PROS_CPU_LOCAL_EFORMAT;
-        if ((i == registry->bsp_index) != (cpu->is_bsp != 0u))
-            return PROS_CPU_LOCAL_EFORMAT;
-        if (cpu->is_bsp) {
+        const uint32_t online =
+            __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE);
+        const int record_rc = pros_cpu_local_validate_record(registry, i);
+
+        if (record_rc != PROS_CPU_LOCAL_OK)
+            return record_rc;
+
+        if (cpu->is_bsp != 0u)
             ++bsp_count;
-            if (online != 1u)
-                return PROS_CPU_LOCAL_EFORMAT;
-        }
-        if (online)
+        if (online != 0u)
             ++online_count;
+
         for (uint32_t j = 0u; j < i; ++j) {
             if (registry->cpus[j].apic_id == cpu->apic_id ||
                 registry->cpus[j].processor_uid == cpu->processor_uid)
@@ -340,9 +370,18 @@ int pros_cpu_local_current_xapic(
     if (rc != PROS_CPU_LOCAL_OK)
         return rc;
 
-    /* Acquire online publication before returning a current execution record. */
+    /* Acquire online publication before validating the selected record. */
     if (__atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 1u)
         return PROS_CPU_LOCAL_EFORMAT;
+
+    /*
+     * Validate the selected current CPU completely without scanning mutable
+     * startup fields belonging to other offline APs. This preserves fail-closed
+     * admission while allowing sibling APs to initialize private state.
+     */
+    rc = pros_cpu_local_validate_record(registry, cpu->logical_id);
+    if (rc != PROS_CPU_LOCAL_OK)
+        return rc;
 
     *cpu_out = cpu;
     return PROS_CPU_LOCAL_OK;
