@@ -33,9 +33,20 @@ static void process_irq_restore(uint64_t flags)
 #endif
 
 int process_manager_init(void) {
+#ifndef PROSENJIT_HOST_TEST
+    uint64_t irq_flags = process_irq_save_disable();
+    if (current_process && paging_switch_kernel() != 0) {
+        process_irq_restore(irq_flags);
+        return -1;
+    }
+#endif
     process_list = 0;
     current_process = 0;
     next_pid = 1;
+#ifndef PROSENJIT_HOST_TEST
+    kernel_cpu_set_current_process(0);
+    process_irq_restore(irq_flags);
+#endif
     return 0;
 }
 
