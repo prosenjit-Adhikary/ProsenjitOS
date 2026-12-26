@@ -42,7 +42,7 @@ if "pros_cpu_local_tlb_request_begin(" not in start:
     raise SystemExit("fanout must publish one generation per target CPU")
 for token in ("send_fixed_ipi", "PROS_APIC_VECTOR_TLB_SHOOTDOWN",
               "tlb_ipi_ack_generation", "pros_cpu_local_tlb_request_finish",
-              "poll_limit", "timed_out"):
+              "poll_limit", "generation, 1u"):
     if token not in wait:
         raise SystemExit(f"wait/ACK contract missing {token}")
 if "ticket->pending_mask" not in wait:
