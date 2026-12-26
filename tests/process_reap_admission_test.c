@@ -11,6 +11,44 @@ static _Atomic uint32_t terminate_calls;
 static _Atomic uint32_t reap_calls;
 static _Atomic uint32_t destroy_calls;
 
+static _Atomic int create_hook_entered;
+static _Atomic int create_hook_release;
+static _Atomic int concurrent_create_first_result;
+static _Atomic int concurrent_create_second_result;
+static struct pros_process concurrent_storage;
+
+static void pause_after_process_create_reservation(void *storage)
+{
+    int expected = 0;
+    if (storage != &concurrent_storage)
+        return;
+    if (atomic_compare_exchange_strong_explicit(
+            &create_hook_entered, &expected, 1,
+            memory_order_acq_rel, memory_order_acquire)) {
+        while (!atomic_load_explicit(&create_hook_release, memory_order_acquire))
+            sched_yield();
+    }
+}
+
+static void *concurrent_create_first_worker(void *unused)
+{
+    (void)unused;
+    atomic_store_explicit(&concurrent_create_first_result,
+        process_create(&parent_process, &concurrent_storage, 2004u,
+                       PROS_SECURITY_LIMITED), memory_order_release);
+    return 0;
+}
+
+static void *concurrent_create_second_worker(void *unused)
+{
+    (void)unused;
+    atomic_store_explicit(&concurrent_create_second_result,
+        process_create(&parent_process, &concurrent_storage, 2004u,
+                       PROS_SECURITY_LIMITED), memory_order_release);
+    return 0;
+}
+
+
 static _Atomic int claim_result;
 static _Atomic int lookup_result;
 static struct pros_process *race_parent;
@@ -291,6 +329,64 @@ int main(void)
         observed != 88)
         return 1;
 
+    /*
+     * Hold the winning constructor immediately after it reserves storage/PID.
+     * A second creator targeting the same storage must fail before memset or
+     * address-space construction can touch the in-flight object.
+     */
+    atomic_store(&create_hook_entered, 0);
+    atomic_store(&create_hook_release, 0);
+    atomic_store(&concurrent_create_first_result, -99);
+    atomic_store(&concurrent_create_second_result, -99);
+    process_test_set_create_hook(pause_after_process_create_reservation);
+    pthread_t create_first_thread;
+    pthread_t create_second_thread;
+    if (pthread_create(&create_first_thread, 0,
+                       concurrent_create_first_worker, 0) != 0)
+        return 1;
+    for (uint64_t budget = 0u; budget < 10000000u; ++budget) {
+        if (atomic_load_explicit(&create_hook_entered, memory_order_acquire))
+            break;
+        sched_yield();
+    }
+    if (!atomic_load_explicit(&create_hook_entered, memory_order_acquire)) {
+        atomic_store_explicit(&create_hook_release, 1, memory_order_release);
+        (void)pthread_join(create_first_thread, 0);
+        process_test_set_create_hook(0);
+        fprintf(stderr, "process create reservation hook was not reached\\n");
+        return 1;
+    }
+    if (pthread_create(&create_second_thread, 0,
+                       concurrent_create_second_worker, 0) != 0) {
+        atomic_store_explicit(&create_hook_release, 1, memory_order_release);
+        (void)pthread_join(create_first_thread, 0);
+        process_test_set_create_hook(0);
+        return 1;
+    }
+    int second_create_join = pthread_join(create_second_thread, 0);
+    int second_create_result =
+        atomic_load_explicit(&concurrent_create_second_result, memory_order_acquire);
+    atomic_store_explicit(&create_hook_release, 1, memory_order_release);
+    int first_create_join = pthread_join(create_first_thread, 0);
+    int first_create_result =
+        atomic_load_explicit(&concurrent_create_first_result, memory_order_acquire);
+    process_test_set_create_hook(0);
+    if (second_create_join != 0 || first_create_join != 0 ||
+        second_create_result == 0 || first_create_result != 0 ||
+        process_lookup(2004u) != &concurrent_storage) {
+        fprintf(stderr,
+                "concurrent process create reservation failed: joins=%d/%d results=%d/%d\\n",
+                first_create_join, second_create_join,
+                first_create_result, second_create_result);
+        return 1;
+    }
+    if (process_exit(&concurrent_storage, 99) != 0 ||
+        process_wait(&parent_process, 2004u, &observed) != 0 ||
+        observed != 99) {
+        fprintf(stderr, "reserved process construction cleanup failed\\n");
+        return 1;
+    }
+
     /* No child remains; release all process resources before final unlink. */
     if (handle_table_close_all(&parent_process.handles) != 0 ||
         address_space_destroy(&parent_process.address_space) != 0 ||
@@ -298,9 +394,9 @@ int main(void)
         process_unregister(&parent_process) != 0)
         return 1;
 
-    if (atomic_load_explicit(&terminate_calls, memory_order_acquire) != 3u ||
-        atomic_load_explicit(&reap_calls, memory_order_acquire) != 4u ||
-        atomic_load_explicit(&destroy_calls, memory_order_acquire) != 4u) {
+    if (atomic_load_explicit(&terminate_calls, memory_order_acquire) != 4u ||
+        atomic_load_explicit(&reap_calls, memory_order_acquire) != 5u ||
+        atomic_load_explicit(&destroy_calls, memory_order_acquire) != 5u) {
         fprintf(stderr, "resource teardown accounting mismatch\n");
         return 1;
     }
