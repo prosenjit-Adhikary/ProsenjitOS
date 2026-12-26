@@ -30,6 +30,7 @@ See [CI Validation Policy](CI-VALIDATION-POLICY.md) for the test inventory, depe
 
 | Area | Existing automated test | Scope |
 |---|---|---|
+| TLB IPI request lifecycle | `tests/cpu_local_test.c`, `tests/smp_ipi_test.c`, `scripts/test_tlb_ipi_contract.sh` | Generation begin/finish/handle, overflow, timeout/late-ACK races, invalidate-before-ACK, malformed/stale delivery and exactly-once EOI; no multi-CPU sender/collector yet |
 | Kernel paging tree | `scripts/test_paging_lock_contracts.sh` | Source contract for IRQ-safe serialization of kernel page-table map/unmap/query/translate, region rollback and atomic kernel-root snapshots; remote TLB shootdown remains a separate gate |
 | Shared kernel PML4 roots | `address_space_selftest()` | Creates an address space before kernel/MMIO/firmware mappings and verifies later leaf mappings through its copied root |
 | Physical memory allocator | `scripts/test_pmm_concurrency.sh` | Eight-thread host stress for unique live allocations, user-page metadata, contiguous allocation/free and free-count restoration; does not emulate hardware CPUs or TLBs |

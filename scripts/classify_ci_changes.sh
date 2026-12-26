@@ -96,10 +96,13 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   # into the kernel and covered by host tests; this slice does not execute
   # privileged GS/MSR operations or AP startup.
   case "$path" in
-    tests/cpu_local_test.c|tests/cpu_arch_test.c|tests/segment_state_test.c|tests/user_segment_state_test.c)
+    kernel/cpu_local.c|kernel/include/cpu_local.h|scripts/test_tlb_ipi_contract.sh|tests/cpu_local_test.c|tests/cpu_arch_test.c|tests/segment_state_test.c|tests/user_segment_state_test.c)
       kernel_build=true
       iso_build=true
       iso_boot=true
+      native_build=true
+      native_boot=true
+      fs_diag=true
       timer_tests=true
       ;;
   esac

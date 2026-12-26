@@ -94,3 +94,10 @@ Until paging, address-space residency, TLB shootdown, scheduler queues, thread/p
 - The host-testable TLB receive state machine validates a canonical page-aligned VA, performs local `INVLPG`, then release-publishes the matching generation ACK. A late ACK after sender abandonment transitions the outstanding slot to `busy=2` quarantine; a duplicate/stale delivery never repeats invalidation. All received reserved/unsupported messages invoke exactly one EOI in the dispatcher.
 - The reschedule vector only release-publishes `reschedule_pending`; it does not schedule, take scheduler locks, allocate, or block in hard-IPI context. Timer/scheduler consumption remains a separate gate.
 - This change only wires the receive contract. LAPIC SVR software delivery remains disabled; no sender is called by boot; `ipi_ready` is not published for APs; no address-space shootdown publisher/collector, cross-CPU reclamation, AP startup, or AP scheduling is enabled. APs remain offline.
+
+## TLB request generation and timeout/late-ACK quarantine — 2026-12-26
+
+- Each target CPU accepts one active generation at a time. The sender-side primitive publishes an aligned canonical VA and monotonically increasing request generation only after online/ipi_ready validation.
+- The receive side invalidates before ACK. A timed-out generation is not reused until its matching late ACK is observed; busy=2 is published before the ACK when timeout was already visible.
+- The host tests cover ACK-before-timeout and timeout-before-ACK interleavings, duplicate/stale delivery, malformed VA, generation wrap and request reuse refusal.
+- Still missing: active-CPU-mask snapshot + IPI sender/collector, remote shootdown orchestration for mapping/unmapping/CR3 transition, all-target acknowledgement barrier, and deferred reclamation/quarantine integration. The current helpers alone do not make remote address-space mutation safe.
