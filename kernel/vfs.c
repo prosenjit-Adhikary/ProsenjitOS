@@ -2919,9 +2919,18 @@ static int vfs_vnode_api_selftest(void)
         }
         actor.state = PROS_PROCESS_READY;
         actor.fs_gid = 1001u; /* synthetic membership for the group permission case */
+        /*
+         * The CPU-current slot may retain only registered processes.
+         * Register this stack-backed test actor so it exercises the real
+         * current-process ownership contract instead of bypassing admission.
+         */
+        if (process_register(&actor) != 0) {
+            actor_rc = -121;
+            goto permission_actor_restore;
+        }
         process_set_current(&actor);
         if (process_current() != &actor) {
-            actor_rc = -121;
+            actor_rc = -1211;
             goto permission_actor_restore;
         }
 
@@ -3116,10 +3125,24 @@ permission_actor_restore:
             if (actor_rc == 0)
                 actor_rc = -128;
         }
-        if (address_space_destroy(&actor.address_space) != 0 && actor_rc == 0)
-            actor_rc = -129;
-        if (object_release(&actor.object) != 0 && actor_rc == 0)
-            actor_rc = -130;
+        if (process_lookup(actor.pid) == &actor) {
+            /*
+             * process_unregister releases the registry-owned reference. The
+             * CPU-current pin was already retired by restoring previous.
+             */
+            if (address_space_destroy(&actor.address_space) != 0) {
+                if (actor_rc == 0) actor_rc = -129;
+            } else if (process_set_state(&actor, PROS_PROCESS_DEAD) != 0 ||
+                       process_unregister(&actor) != 0) {
+                if (actor_rc == 0) actor_rc = -130;
+            }
+        } else {
+            if (address_space_destroy(&actor.address_space) != 0 &&
+                actor_rc == 0)
+                actor_rc = -129;
+            if (object_release(&actor.object) != 0 && actor_rc == 0)
+                actor_rc = -130;
+        }
 permission_actor_out:
         if (actor_rc != 0)
             return actor_rc;
