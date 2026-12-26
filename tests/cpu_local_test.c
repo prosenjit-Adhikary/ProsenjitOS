@@ -280,6 +280,7 @@ int main(void)
         CHECK(pros_cpu_local_find_apic_id(misaligned, 7u, &logical_id) ==
               PROS_CPU_LOCAL_EINVAL);
         CHECK(pros_cpu_local_by_id(misaligned, 0u) == NULL);
+        CHECK(pros_cpu_local_by_id_const(misaligned, 0u) == NULL);
         CHECK(storage[1] == 0xA5u);
     }
     CHECK(pros_cpu_local_init(NULL, &topology) == PROS_CPU_LOCAL_EINVAL);
