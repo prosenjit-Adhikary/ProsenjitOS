@@ -112,18 +112,15 @@ jobs:
           cat "$changed_file"
           bash scripts/classify_ci_changes.sh "$changed_file" "$GITHUB_OUTPUT"
 
-      - name: Install only selected build and test dependencies on GitHub-hosted fallback
-        if: env.RUNNER_MODE == 'github-hosted' && (steps.changes.outputs.kernel_build == 'true' || steps.changes.outputs.desktop_tests == 'true' || steps.changes.outputs.security_service_tests == 'true' || steps.changes.outputs.timer_tests == 'true' || steps.changes.outputs.iso_build == 'true' || steps.changes.outputs.native_build == 'true')
+      - name: Install CI toolchain and selected boot dependencies on GitHub-hosted fallback
+        if: env.RUNNER_MODE == 'github-hosted'
         env:
           ISO_BUILD: ${{ steps.changes.outputs.iso_build }}
           ISO_BOOT: ${{ steps.changes.outputs.iso_boot }}
           NATIVE_BOOT: ${{ steps.changes.outputs.native_boot }}
         run: |
           set -euo pipefail
-          packages=(python3)
-          if [[ "${{ steps.changes.outputs.kernel_build }}" == "true" || "${{ steps.changes.outputs.desktop_tests }}" == "true" || "${{ steps.changes.outputs.security_service_tests }}" == "true" || "${{ steps.changes.outputs.timer_tests }}" == "true" ]]; then
-            packages+=(build-essential binutils nasm)
-          fi
+          packages=(python3 build-essential binutils nasm)
           if [[ "$ISO_BUILD" == "true" ]]; then
             packages+=(grub-common grub-pc-bin mtools xorriso)
           fi
@@ -136,8 +133,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends "${packages[@]}"
 
-      - name: Verify only the selected build and test dependencies
-        if: steps.changes.outputs.kernel_build == 'true' || steps.changes.outputs.desktop_tests == 'true' || steps.changes.outputs.security_service_tests == 'true' || steps.changes.outputs.timer_tests == 'true' || steps.changes.outputs.iso_build == 'true' || steps.changes.outputs.native_build == 'true'
+      - name: Verify CI toolchain and selected boot dependencies
         run: |
           set -eu
           if [[ "${{ steps.changes.outputs.doc_check }}" == "true" ]]; then
@@ -148,11 +144,9 @@ jobs:
               command -v "$tool" >/dev/null 2>&1 || { echo "::error::Missing QEMU policy test tool: $tool"; exit 1; }
             done
           fi
-          if [[ "${{ steps.changes.outputs.kernel_build }}" == "true" || "${{ steps.changes.outputs.desktop_tests }}" == "true" || "${{ steps.changes.outputs.security_service_tests }}" == "true" || "${{ steps.changes.outputs.timer_tests }}" == "true" ]]; then
-            for tool in awk bash cat cc chmod cmp cp dd gcc grep ld ln make mkdir nasm nm objcopy objdump python3 rm sha256sum stat truncate; do
-              command -v "$tool" >/dev/null 2>&1 || { echo "::error::Missing required build/test tool: $tool"; exit 1; }
-            done
-          fi
+          for tool in awk bash cat cc chmod cmp cp dd gcc grep ld ln make mkdir nasm nm objcopy objdump python3 rm sha256sum sed stat truncate; do
+            command -v "$tool" >/dev/null 2>&1 || { echo "::error::Missing required CI tool: $tool"; exit 1; }
+          done
           if [[ "${{ steps.changes.outputs.iso_build }}" == "true" ]]; then
             for tool in grub-file grub-mkrescue grub-script-check mcopy mformat xorriso; do
               command -v "$tool" >/dev/null 2>&1 || { echo "::error::Missing ISO build tool: $tool"; exit 1; }
@@ -216,17 +210,13 @@ jobs:
           python3 scripts/test_sync_architecture_contracts.py
 
       - name: Test CI path mapping and QEMU timeout policy
-        if: steps.changes.outputs.ci_mapping_tests == 'true' || steps.changes.outputs.qemu_policy_tests == 'true'
         run: |
           set -euo pipefail
           bash -n scripts/classify_ci_changes.sh
           bash -n scripts/test_ci_change_mapping.sh
-          if [[ "${{ steps.changes.outputs.ci_mapping_tests }}" == "true" ]]; then
-            bash scripts/test_ci_change_mapping.sh
-          fi
-          if [[ "${{ steps.changes.outputs.qemu_policy_tests }}" == "true" ]]; then
-            bash scripts/test_qemu_boot_timeout.sh
-          fi
+          bash -n scripts/test_qemu_boot_timeout.sh
+          bash scripts/test_ci_change_mapping.sh
+          bash scripts/test_qemu_boot_timeout.sh
 
       - name: Validate shared paging-tree lock contracts
         if: steps.changes.outputs.paging_tests == 'true'
@@ -243,7 +233,6 @@ jobs:
           make pmm-concurrency-test
 
       - name: Validate desktop scripts and run DML unit tests
-        if: steps.changes.outputs.desktop_tests == 'true'
         run: |
           set -euo pipefail
           bash -n scripts/desktop_complete.sh
@@ -251,7 +240,6 @@ jobs:
           make desktop-unit-test
 
       - name: Validate Security Control Center service
-        if: steps.changes.outputs.security_service_tests == 'true'
         run: |
           set -euo pipefail
           bash -n scripts/test_security_control_center_service.sh

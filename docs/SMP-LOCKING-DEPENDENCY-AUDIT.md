@@ -41,7 +41,7 @@ Until paging, address-space residency, TLB shootdown, scheduler queues, thread/p
 ### Still mandatory before AP scheduling
 
 - The per-process user page-table tree in `address_space.c` still needs per-space mutation/read-side synchronization and lifecycle exclusion. Its user map/unmap/translate/destroy/owned-page-list operations are not made SMP-safe by the kernel-tree lock.
-- Kernel PML4 entries added after an address space is created are not automatically propagated to already-existing roots. The root snapshot is atomic, but the root propagation/lifetime policy still has to be designed and tested.
+- The kernel test/stack (PML4[256]), MMIO (PML4[384]) and firmware alias (PML4[416]) windows reserve supervisor-only PDPT roots during BSP `paging_init()`. Address spaces copy those stable entries, so later leaf mappings in these windows are visible through previously created roots. A new kernel-half virtual window must add its PML4 slot to the boot-time reservation list and the shared-root self-test.
 - Local `INVLPG` is not a remote shootdown. No per-CPU active-address-space mask, IPI delivery/EOI/reschedule dispatch, generation-based shootdown acknowledgement, timeout quarantine or safe page-table/user-page reclamation is claimed.
 - PMM serialization and kernel paging serialization still do not protect scheduler run queues, current-thread ownership, thread/process registries, thread references, IPC waiter references or cross-CPU teardown.
 - AP startup remains disabled; mailbox/trampoline tests are not actual AP C-entry or online publication.
@@ -53,3 +53,22 @@ Until paging, address-space residency, TLB shootdown, scheduler queues, thread/p
 - `process_set_current()` enters the next address space before CR3 switch and retires the old residency after the switch. A same-root process change retains the one CPU residency bit.
 - Lock nesting for mapping is address-space lock -> kernel paging lock -> PMM lock. PMM does not call paging/address-space code; kernel paging does not call back into an address space. NMI handlers must not acquire these ticket locks.
 - This does not yet provide a remote TLB IPI, generation/ack protocol, timeout quarantine, active-CPU switch-vs-destroy proof on a multi-vCPU boot, or scheduler/thread/process/IPC lifetime references. APs remain offline. Exact-head QEMU SMP and host concurrency results are still required before AP scheduler admission.
+
+## Shared kernel PML4 slot reservation — 2026-12-26
+
+- Reserved the kernel test/stack, MMIO and firmware alias PML4 slots during BSP-only `paging_init()`, before any process address space is created.
+- Each process root copies the stable supervisor-only PDPT pointers once. Later kernel leaf mappings in those windows therefore update tables shared by pre-existing roots rather than creating a PML4 entry visible only to the kernel root.
+- The boot address-space self-test now creates an address space first, then creates kernel, MMIO and firmware mappings and walks the copied root to prove all three mappings are visible. It unmaps aliases and releases the test page on success or failure.
+- Any new kernel-half VA window must reserve its PML4 slot before the first address-space copy and extend this regression. This is a root-sharing fix only; remote TLB shootdown and SMP scheduling remain disabled.
+
+## Process address-space initialization correction — 2026-12-26
+
+- The exact-head ISO boot exposed that `process_init()` was passing caller-owned, uninitialized stack storage directly to `address_space_create()`. The new per-address-space `root`, owned-page list, active-CPU mask and lock made that latent precondition visible as a nondeterministic initialization failure.
+- `process_init()` now zero-initializes the complete caller-owned process object before address-space creation, including VM root/owned pages, lock/residency state, handles and reserved fields. The ELF rollback-isolation self-test poisons the entire incoming process object with `0xA5`, then requires initialization and rollback to succeed.
+- This is a per-object initialization fix, not a lifetime/reference protocol; concurrent process construction, publication and teardown still require SMP-safe registry and object ownership.
+
+## Mandatory CI validation execution — 2026-12-26
+
+- The Build/Boot workflow now always executes CI changed-path mapping, QEMU timeout policy, Desktop script/DML unit tests, and Security Control Center functional/sanitizer tests for every pull request/push build. These no longer depend on path-selector booleans, so an otherwise green build cannot silently skip the requested regression gates.
+- A no-base-SHA conservative fallback explicitly selects PMM and paging-lock tests as well as the existing build/boot matrix. Workflow changes select the full implemented validation matrix, including PMM and paging concurrency prerequisites.
+- Exact-head evidence is still required; skipped steps from earlier candidate runs are not retroactively counted as passes.

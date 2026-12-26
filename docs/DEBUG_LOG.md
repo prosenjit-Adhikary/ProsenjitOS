@@ -2416,3 +2416,20 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Restacked shared kernel paging-tree and per-address-space lock/residency work on the reconciled SMP dependency chain. First parent is PMM head `08767ead51e4470e7deb97cb497710be6b2631b0`, which includes AP startup, READY lifecycle and serialized PMM.
 - This note-only refresh requests exact-head Build/Boot and Security Architecture validation of the combined code, CI selectors, source contracts and both boot paths.
 - Address-space residency and single-CPU mutation gate remain prerequisites only. There is no remote TLB shootdown acknowledgement or multi-vCPU proof; APs stay offline.
+
+## 2026-12-26 — shared kernel PML4 root windows
+
+- Reserved PML4[256] for kernel test/stack mappings, PML4[384] for MMIO, and PML4[416] for firmware aliases during BSP `paging_init()`, before address spaces are copied.
+- Added a boot self-test that creates an address space first, then creates one kernel mapping, one MMIO alias and one firmware alias; the test walks the copied root and verifies all three new PTEs are visible there.
+- The test unmaps all temporary aliases and frees its temporary PMM page. APs remain offline; this does not implement remote TLB invalidation or scheduler/lifetime synchronization.
+
+## 2026-12-26 — process address-space initialization regression
+
+- QEMU ISO boot reached the ELF negative self-test but `pros_elf_selftest()` returned `-14` because `process_init()` called `address_space_create()` on stack storage whose VM root/owned-page fields were uninitialized.
+- Fixed `process_init()` to initialize the fresh `pros_address_space` before creation. Added a deterministic ELF regression that poisons the incoming root, owned-page pointer and active CPU mask before calling `process_init()`.
+- Re-run exact-head Build/Boot and Security checks; do not count the earlier ISO run as passing. Native BIOS QEMU was skipped on that failed run.
+
+## 2026-12-26 — SMP integration CI and constructor reconciliation
+
+- Rebased the shared kernel-root regression work on the latest paging/address-space synchronization parent. Its `process_init()` constructor uses `memset(process, 0, sizeof(*process))` before `address_space_create()`, and the ELF rollback test poisons the complete process object to validate that lock, residency, ownership and reserved fields are initialized deterministically.
+- Build/Boot now always executes CI changed-path mapping, QEMU timeout policy, Desktop/DML and Security Control Center service tests; workflow selectors cannot skip those named gates. Workflow changes force the full implemented validation matrix, including PMM and paging contracts.
