@@ -74,6 +74,8 @@ for fn in (map_public, map_owned_public):
         raise SystemExit("map must stay single-resident until publication rollback is SMP-safe")
 if "address_space_find_pending_unmap" not in unmap_public or    "address_space_finish_pending_unmap_locked" not in unmap_public:
     raise SystemExit("repeated unmap must resume the original generation ticket")
+if "current->logical_id != initiator_id" not in progress:
+    raise SystemExit("pending unmap retries must stay on the ticket's original initiator CPU")
 if "pending_unmaps" not in header:
     raise SystemExit("address-space object must own the pending-unmap quarantine list")
 if "kernel_cpu_local_registry" not in kernel_cpu or    "kernel_cpu_local_registry(void)" not in kernel:
