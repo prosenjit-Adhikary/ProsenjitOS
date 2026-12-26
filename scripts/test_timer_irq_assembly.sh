@@ -51,7 +51,7 @@ restore_switched="$(line_of '.timer_restore_switched:')"
 (( preempt < save_decision && save_decision < eoi && eoi < schedule ))
 (( schedule < compare && compare < no_switch && no_switch < skip_words && skip_words < restore_switched ))
 
-no_switch_block="$(sed -n '/^\.timer_no_switch:/,/^\.timer_restore_switched:/p' <<<"$isr")"
+no_switch_block="$(awk '/^\.timer_no_switch:/ { printing = 1 } printing { print } printing && /pop rax/ { exit }' <<<"$isr")"
 grep -Fq 'add rsp, 16' <<<"$no_switch_block" || {
     echo "timer no-switch cleanup must skip only vector/error before restoring RAX" >&2
     exit 1
