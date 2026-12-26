@@ -11,10 +11,30 @@ extern int cpu_set_kernel_stack(uint64_t stack_top);
 #include "heap.h"
 #include "memory.h"
 #include "paging.h"
+#include "ticket_lock.h"
+#include "scheduler_cpu_admission.h"
 
 static struct pros_thread *runq_head;
 static struct pros_thread *runq_tail;
+/* Protects run-queue links/state transitions, not current-thread lifetime. */
+static struct pros_ticket_lock thread_runq_lock = PROS_TICKET_LOCK_INITIALIZER;
 static struct pros_thread *current_thread;
+static uint64_t thread_runq_lock_acquire(void)
+{
+    return pros_ticket_lock_acquire(&thread_runq_lock);
+}
+static void thread_runq_lock_release(uint64_t flags)
+{
+    pros_ticket_lock_release(&thread_runq_lock, flags);
+}
+static int thread_scheduler_cpu_execution_allowed(void)
+{
+#ifdef PROSENJIT_HOST_TEST
+    return 1;
+#else
+    return pros_scheduler_cpu_admitted(kernel_cpu_current_local());
+#endif
+}
 
 #ifdef PROSENJIT_HOST_TEST
 static void thread_segment_state_fail_closed(void) { __builtin_trap(); }
@@ -108,8 +128,11 @@ extern char stack_top[];
 
 /* Single-CPU allocator until scheduler/run-queue locking is implemented. */
 static uint64_t thread_stack_slots[(PROS_THREAD_STACK_SLOT_COUNT + 63u) / 64u];
-
-static int thread_kernel_stack_allocate(struct pros_thread *thread) {
+/* Slot metadata only; never hold across paging or PMM operations. */
+static struct pros_ticket_lock thread_stack_slot_lock = PROS_TICKET_LOCK_INITIALIZER;
+static uint32_t thread_stack_slot_reserve(void)
+{
+    uint64_t flags = pros_ticket_lock_acquire(&thread_stack_slot_lock);
     uint32_t slot = PROS_THREAD_STACK_SLOT_COUNT;
     for (uint32_t i = 0; i < PROS_THREAD_STACK_SLOT_COUNT; ++i) {
         uint64_t mask = 1ULL << (i & 63u);
@@ -119,6 +142,26 @@ static int thread_kernel_stack_allocate(struct pros_thread *thread) {
             break;
         }
     }
+    pros_ticket_lock_release(&thread_stack_slot_lock, flags);
+    return slot;
+}
+static void thread_stack_slot_release(uint32_t slot)
+{
+    if (slot >= PROS_THREAD_STACK_SLOT_COUNT) return;
+    uint64_t flags = pros_ticket_lock_acquire(&thread_stack_slot_lock);
+    thread_stack_slots[slot >> 6] &= ~(1ULL << (slot & 63u));
+    pros_ticket_lock_release(&thread_stack_slot_lock, flags);
+}
+static int thread_stack_slot_is_reserved(uint32_t slot)
+{
+    if (slot >= PROS_THREAD_STACK_SLOT_COUNT) return 0;
+    uint64_t flags = pros_ticket_lock_acquire(&thread_stack_slot_lock);
+    int reserved = !!(thread_stack_slots[slot >> 6] & (1ULL << (slot & 63u)));
+    pros_ticket_lock_release(&thread_stack_slot_lock, flags);
+    return reserved;
+}
+static int thread_kernel_stack_allocate(struct pros_thread *thread) {
+    uint32_t slot = thread_stack_slot_reserve();
     if (slot == PROS_THREAD_STACK_SLOT_COUNT) return -1;
 
     uint64_t slot_base = PROS_THREAD_STACK_ARENA_BASE +
@@ -152,7 +195,7 @@ rollback:
     }
     for (uint32_t i = 0; i < PROS_THREAD_STACK_PAGE_COUNT; ++i)
         if (pages[i]) physical_page_free(pages[i]);
-    thread_stack_slots[slot >> 6] &= ~(1ULL << (slot & 63u));
+    thread_stack_slot_release(slot);
     return -1;
 }
 
@@ -163,7 +206,7 @@ static int thread_kernel_stack_valid(const struct pros_thread *thread) {
         return 0;
 
     uint32_t slot = thread->kernel_stack_slot;
-    if (!(thread_stack_slots[slot >> 6] & (1ULL << (slot & 63u))))
+    if (!thread_stack_slot_is_reserved(slot))
         return 0;
 
     uint64_t slot_base = PROS_THREAD_STACK_ARENA_BASE +
@@ -196,7 +239,7 @@ static int thread_kernel_stack_release(struct pros_thread *thread) {
         physical_page_free(thread->kernel_stack_pages[i]);
         thread->kernel_stack_pages[i] = 0u;
     }
-    thread_stack_slots[slot >> 6] &= ~(1ULL << (slot & 63u));
+    thread_stack_slot_release(slot);
     thread->kernel_stack_base = 0;
     thread->kernel_stack_size = 0;
     thread->kernel_stack_slot = PROS_THREAD_STACK_SLOT_COUNT;
@@ -288,24 +331,35 @@ static void thread_restore_kernel_stack(const struct pros_thread *thread) {
         thread_segment_state_fail_closed();
 }
 
-/* Queue membership and thread state must change as one scheduler operation. */
-static int thread_is_queued(const struct pros_thread *thread) {
+/* Caller holds thread_runq_lock. */
+static int thread_is_queued_locked(const struct pros_thread *thread)
+{
     return thread && (thread == runq_head || thread->next || thread->prev);
 }
-
-/* Unlink a specific queued thread without disturbing other runnable entries. */
-static int thread_remove_queued(struct pros_thread *thread) {
+static int thread_is_queued(const struct pros_thread *thread)
+{
+    uint64_t flags = thread_runq_lock_acquire();
+    int queued = thread_is_queued_locked(thread);
+    thread_runq_lock_release(flags);
+    return queued;
+}
+static int thread_remove_queued(struct pros_thread *thread)
+{
     if (!thread) return -1;
+    uint64_t flags = thread_runq_lock_acquire();
     struct pros_thread *it = runq_head;
     while (it && it != thread) it = it->next;
-    if (!it) return -1;
-
+    if (!it) {
+        thread_runq_lock_release(flags);
+        return -1;
+    }
     if (it->prev) it->prev->next = it->next;
     else runq_head = it->next;
     if (it->next) it->next->prev = it->prev;
     else runq_tail = it->prev;
     it->next = 0;
     it->prev = 0;
+    thread_runq_lock_release(flags);
     return 0;
 }
 
@@ -376,13 +430,16 @@ void thread_bootstrap(struct pros_thread *thread) {
 extern void thread_start_trampoline(void);
 
 int thread_manager_init(void) {
+    if (!thread_scheduler_cpu_execution_allowed()) return -1;
     runq_head = 0;
     runq_tail = 0;
     current_thread = 0;
     thread_registry = 0;
     user_user_handoff_count = 0u;
+    uint64_t flags = pros_ticket_lock_acquire(&thread_stack_slot_lock);
     for (uint32_t i = 0; i < (PROS_THREAD_STACK_SLOT_COUNT + 63u) / 64u; ++i)
         thread_stack_slots[i] = 0u;
+    pros_ticket_lock_release(&thread_stack_slot_lock, flags);
     return 0;
 }
 
@@ -396,6 +453,7 @@ static int thread_initialize(struct pros_thread *thread,
     int stack_allocated = 0;
     int attach_locked = 0;
 
+    if (!thread_scheduler_cpu_execution_allowed()) return -1;
     if (!thread || tid == 0u || entry == 0u ||
         (owner_kind != PROS_THREAD_OWNER_PROCESS &&
          owner_kind != PROS_THREAD_OWNER_KERNEL) ||
@@ -521,10 +579,12 @@ int thread_init_kernel(struct pros_thread *thread, uint64_t tid,
 }
 
 int thread_process_is_current(const struct pros_process *process) {
+    if (!thread_scheduler_cpu_execution_allowed()) return 0;
     return process && current_thread && current_thread->process == process;
 }
 
 int thread_process_has_live(const struct pros_process *process) {
+    if (!thread_scheduler_cpu_execution_allowed()) return 0;
     if (!process) return 0;
     for (struct pros_thread *thread = thread_registry; thread; thread = thread->registry_next)
         if (thread->process == process && thread->state != PROS_THREAD_DEAD)
@@ -533,6 +593,7 @@ int thread_process_has_live(const struct pros_process *process) {
 }
 
 int thread_process_reapable(const struct pros_process *process) {
+    if (!thread_scheduler_cpu_execution_allowed()) return 0;
     if (!process || thread_process_is_current(process) ||
         thread_process_has_live(process)) return 0;
     for (struct pros_thread *thread = thread_registry; thread;
@@ -546,6 +607,7 @@ int thread_process_reapable(const struct pros_process *process) {
 }
 
 int thread_terminate_process(struct pros_process *process) {
+    if (!thread_scheduler_cpu_execution_allowed()) return -1;
     if (!process) return -1;
 #ifndef PROSENJIT_HOST_TEST
     uint64_t entry_flags;
@@ -556,9 +618,8 @@ int thread_terminate_process(struct pros_process *process) {
 
     int terminated_current = 0;
 
-    /* Remove process-owned threads from the run queue before clearing their
-     * next/prev links. These fields are the run-queue links, so clearing them
-     * first can truncate traversal of unrelated runnable threads. */
+    /* Queue-link and membership changes are serialized as one operation. */
+    uint64_t runq_flags = thread_runq_lock_acquire();
     struct pros_thread *prev = 0;
     struct pros_thread *it = runq_head;
     while (it) {
@@ -573,6 +634,7 @@ int thread_terminate_process(struct pros_process *process) {
         }
         it = next;
     }
+    thread_runq_lock_release(runq_flags);
 
     for (struct pros_thread *thread = thread_registry; thread; thread = thread->registry_next) {
         if (thread->process != process || thread->state == PROS_THREAD_DEAD) continue;
@@ -600,6 +662,7 @@ int thread_terminate_process(struct pros_process *process) {
 }
 
 int thread_reap_process(struct pros_process *process) {
+    if (!thread_scheduler_cpu_execution_allowed()) return -1;
     if (!thread_process_reapable(process)) return -1;
     uint64_t rsp;
     __asm__ volatile ("mov %%rsp, %0" : "=r"(rsp));
@@ -647,6 +710,7 @@ int thread_reap_process(struct pros_process *process) {
     return 0;
 }
 int thread_reap_kernel(struct pros_thread *thread) {
+    if (!thread_scheduler_cpu_execution_allowed()) return -1;
     if (!thread || thread->owner_kind != PROS_THREAD_OWNER_KERNEL ||
         thread->process || thread == current_thread ||
         thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
@@ -679,14 +743,19 @@ int thread_reap_kernel(struct pros_thread *thread) {
 }
 
 int thread_set_state(struct pros_thread *thread, uint32_t state) {
+    if (!thread_scheduler_cpu_execution_allowed()) return -1;
     if (!thread || state > PROS_THREAD_DEAD) return -1;
-    if (thread->state == PROS_THREAD_DEAD && state != PROS_THREAD_DEAD)
+    uint64_t flags = thread_runq_lock_acquire();
+    if (thread->state == PROS_THREAD_DEAD && state != PROS_THREAD_DEAD) {
+        thread_runq_lock_release(flags);
         return -1;
-    /* A queued thread cannot become BLOCKED/DEAD behind the run queue's back.
-     * Callers must use the scheduler/wait/termination paths to unlink it first. */
-    if (state != thread->state && thread_is_queued(thread))
+    }
+    if (state != thread->state && thread_is_queued_locked(thread)) {
+        thread_runq_lock_release(flags);
         return -1;
+    }
     thread->state = state;
+    thread_runq_lock_release(flags);
     return 0;
 }
 
@@ -694,14 +763,14 @@ uint32_t thread_state(const struct pros_thread *thread) {
     return thread ? thread->state : PROS_THREAD_DEAD;
 }
 
-int thread_enqueue(struct pros_thread *thread) {
+/* Caller holds thread_runq_lock. */
+static int thread_enqueue_locked(struct pros_thread *thread, int allow_blocked)
+{
     if (!thread || thread->state == PROS_THREAD_DEAD ||
-        thread->state == PROS_THREAD_BLOCKED ||
-        !thread_process_runnable(thread))
+        (thread->state == PROS_THREAD_BLOCKED && !allow_blocked) ||
+        !thread_process_runnable(thread) ||
+        thread->next || thread->prev || runq_head == thread)
         return -1;
-    if (thread->next || thread->prev || runq_head == thread)
-        return -1;
-
     thread->state = PROS_THREAD_READY;
     thread->next = 0;
     thread->prev = runq_tail;
@@ -710,23 +779,35 @@ int thread_enqueue(struct pros_thread *thread) {
     runq_tail = thread;
     return 0;
 }
-
+int thread_enqueue(struct pros_thread *thread) {
+    if (!thread_scheduler_cpu_execution_allowed()) return -1;
+    uint64_t flags = thread_runq_lock_acquire();
+    int rc = thread_enqueue_locked(thread, 0);
+    thread_runq_lock_release(flags);
+    return rc;
+}
 struct pros_thread *thread_dequeue(void) {
+    if (!thread_scheduler_cpu_execution_allowed()) return 0;
+    uint64_t flags = thread_runq_lock_acquire();
     struct pros_thread *thread = runq_head;
-    if (!thread) return 0;
+    if (!thread) {
+        thread_runq_lock_release(flags);
+        return 0;
+    }
     runq_head = thread->next;
     if (runq_head) runq_head->prev = 0;
     else runq_tail = 0;
     thread->next = 0;
     thread->prev = 0;
+    thread_runq_lock_release(flags);
     return thread;
 }
-
 struct pros_thread *thread_current(void) {
+    if (!thread_scheduler_cpu_execution_allowed()) return 0;
     return current_thread;
 }
-
 int thread_schedule(void) {
+    if (!thread_scheduler_cpu_execution_allowed()) return -2;
     uint64_t irq_flags = thread_irq_save_disable();
     int result = -1;
     struct pros_thread *next;
@@ -821,8 +902,10 @@ static int thread_interrupt_frame_valid(
 struct pros_interrupt_frame *thread_schedule_interrupt(
     struct pros_interrupt_frame *current_frame,
     enum pros_interrupt_frame_kind frame_kind) {
-    struct pros_thread *prev = current_thread;
-    if (!current_frame) return current_frame;
+    struct pros_thread *prev;
+    if (!current_frame || !thread_scheduler_cpu_execution_allowed())
+        return current_frame;
+    prev = current_thread;
 
     /* The selector privilege level must agree with the entry stub's tag. */
     if (!thread_interrupt_frame_valid(current_frame, frame_kind)) {
@@ -1020,31 +1103,34 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
 }
 
 int thread_block(void *wait_channel) {
+    if (!thread_scheduler_cpu_execution_allowed()) return -1;
+    uint64_t flags = thread_runq_lock_acquire();
     if (!current_thread || !wait_channel ||
-        current_thread->state != PROS_THREAD_RUNNING)
+        current_thread->state != PROS_THREAD_RUNNING) {
+        thread_runq_lock_release(flags);
         return -1;
+    }
     current_thread->wait_channel = wait_channel;
     current_thread->state = PROS_THREAD_BLOCKED;
+    thread_runq_lock_release(flags);
     return 0;
 }
 
 int thread_wake(struct pros_thread *thread) {
+    if (!thread_scheduler_cpu_execution_allowed()) return -1;
+    uint64_t flags = thread_runq_lock_acquire();
     if (!thread || thread->state != PROS_THREAD_BLOCKED ||
-        !thread_process_runnable(thread))
+        !thread_process_runnable(thread)) {
+        thread_runq_lock_release(flags);
         return -1;
-
+    }
     if (thread->blocked_syscall != 0 &&
         (thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
-         !thread_interrupt_frame_valid(
-             thread->interrupt_frame, PROS_INTERRUPT_FRAME_USER) ||
-         thread->interrupt_frame->rip < 2u))
+         !thread_interrupt_frame_valid(thread->interrupt_frame, PROS_INTERRUPT_FRAME_USER) ||
+         thread->interrupt_frame->rip < 2u)) {
+        thread_runq_lock_release(flags);
         return -1;
-
-    /*
-     * Publish the completed syscall continuation before exposing this thread
-     * on the run queue. Save the old words so a failed enqueue leaves the
-     * blocked receiver's frame and wake state unchanged.
-     */
+    }
     uint64_t blocked_syscall = thread->blocked_syscall;
     uint64_t original_rax = 0;
     uint64_t original_rip = 0;
@@ -1054,19 +1140,17 @@ int thread_wake(struct pros_thread *thread) {
         thread->interrupt_frame->rax = blocked_syscall;
         thread->interrupt_frame->rip = original_rip - 2u;
     }
-
-    thread->state = PROS_THREAD_READY;
-    if (thread_enqueue(thread) != 0) {
-        thread->state = PROS_THREAD_BLOCKED;
+    if (thread_enqueue_locked(thread, 1) != 0) {
         if (blocked_syscall != 0) {
             thread->interrupt_frame->rax = original_rax;
             thread->interrupt_frame->rip = original_rip;
         }
+        thread_runq_lock_release(flags);
         return -1;
     }
-    if (blocked_syscall != 0)
-        thread->blocked_syscall = 0;
+    if (blocked_syscall != 0) thread->blocked_syscall = 0;
     thread->wait_channel = 0;
+    thread_runq_lock_release(flags);
     return 0;
 }
 
@@ -1074,6 +1158,7 @@ static void thread_kernel_selftest_entry(void) { }
 
 int thread_kernel_selftest(void) {
     static struct pros_thread probe;
+    if (!thread_scheduler_cpu_execution_allowed()) return -1;
     if (probe.registry_next || probe.kernel_stack_base) return -1;
     if (thread_init_kernel(&probe, UINT64_MAX,
                            (uint64_t)(uintptr_t)thread_kernel_selftest_entry) != 0)
@@ -1202,6 +1287,7 @@ int thread_kernel_selftest(void) {
 }
 
 uint64_t thread_runnable_count(void) {
+    if (!thread_scheduler_cpu_execution_allowed()) return 0u;
     uint64_t count = 0;
     for (struct pros_thread *thread = thread_registry; thread; thread = thread->registry_next)
         if (thread_process_runnable(thread) &&
@@ -1211,6 +1297,7 @@ uint64_t thread_runnable_count(void) {
 }
 
 uint64_t thread_blocked_count(void) {
+    if (!thread_scheduler_cpu_execution_allowed()) return 0u;
     uint64_t count = 0;
     for (struct pros_thread *thread = thread_registry; thread; thread = thread->registry_next)
         if (thread->state == PROS_THREAD_BLOCKED)
@@ -1220,10 +1307,12 @@ uint64_t thread_blocked_count(void) {
 
 uint64_t thread_user_user_handoff_count(void)
 {
+    if (!thread_scheduler_cpu_execution_allowed()) return 0u;
     return __atomic_load_n(&user_user_handoff_count, __ATOMIC_ACQUIRE);
 }
 
 uint64_t thread_dead_count(void) {
+    if (!thread_scheduler_cpu_execution_allowed()) return 0u;
     uint64_t count = 0;
     for (struct pros_thread *thread = thread_registry; thread; thread = thread->registry_next)
         if (thread->state == PROS_THREAD_DEAD)
@@ -1232,13 +1321,18 @@ uint64_t thread_dead_count(void) {
 }
 
 int thread_has_runnable(void) {
-    for (struct pros_thread *thread = runq_head; thread; thread = thread->next)
-        if (thread_process_runnable(thread))
-            return 1;
-    return 0;
+    if (!thread_scheduler_cpu_execution_allowed()) return 0;
+    uint64_t flags = thread_runq_lock_acquire();
+    int found = 0;
+    for (struct pros_thread *thread = runq_head; thread; thread = thread->next) {
+        if (thread_process_runnable(thread)) { found = 1; break; }
+    }
+    thread_runq_lock_release(flags);
+    return found;
 }
 
 int thread_schedule_preempt(void) {
+    if (!thread_scheduler_cpu_execution_allowed()) return -1;
     struct pros_thread *prev = current_thread;
     if (thread_schedule() != 0) return -1;
     if (prev && prev != current_thread)

@@ -235,6 +235,12 @@ bash "$ROOT/scripts/test_smp_ipi_assembly.sh"
 
 "$BUILD/ticket_lock_test"
 
+# Validate fail-closed BSP admission and scheduler lock integration.
+gcc -std=c11 -Wall -Wextra -Werror -pedantic -I"$ROOT/kernel/include" \
+    "$ROOT/tests/scheduler_cpu_admission_test.c" -o "$BUILD/scheduler_cpu_admission_test"
+"$BUILD/scheduler_cpu_admission_test"
+bash "$ROOT/scripts/test_smp_scheduler_lock_contract.sh"
+
 gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \
     -pthread -I"$ROOT/include" -I"$ROOT/kernel/include" \
     "$ROOT/kernel/object.c" "$ROOT/tests/object_lifetime_test.c" \

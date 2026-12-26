@@ -119,3 +119,13 @@ Until paging, address-space residency, TLB shootdown, scheduler queues, thread/p
 - IPC ring/waiter bounds and count snapshots are validated under the channel lock. Lock IRQ masking uses the shared host-testable IRQ abstraction.
 - Host regression covers owner-handle close while queued and after wake, pin retention through receive retry, failed-wake cancellation, teardown after wake, message receive, and duplicate cancellation. Kernel boot self-tests verify the corresponding waiter reference-count transitions.
 - This closes channel object lifetime, not thread object/stack lifetime. A thread already removed from the wait queue remains governed by the separate thread execution-reference and deferred-stack reclamation gate; per-CPU scheduler and AP readiness remain incomplete.
+
+
+## Global scheduler queue serialization and BSP execution fence — 2026-12-27
+
+- The global run queue uses an IRQ-save FIFO ticket lock for queue links, membership reads, enqueue/dequeue, BLOCKED/READY transitions, snapshots and process-owned queue removal.
+- The guarded kernel-stack slot bitmap has a separate short ticket-lock section. Slot reservation/release ends before paging or PMM work; this lock is never held across allocator, page-table, blocking or context-switch paths.
+- Scheduler and thread-registry entry points validate CPU-local identity, topology index, BSP flag and acquire-observed online state. Non-admitted AP callers fail closed. Process policy, handle, current-process and registry APIs share the same predicate.
+- These locks do **not** make the global current-thread pointer, thread registry, per-CPU execution references, thread-stack reclamation, user address-space page tables or AP scheduler execution SMP-safe. APs remain offline until per-CPU ownership and lifetime protocols are independently implemented and validated.
+- Host validation adds CPU-admission cases and a static run-queue lock contract alongside existing ticket-lock contention tests. Exact-head Build/Boot must pass ISO and native BIOS QEMU with existing IPC, process-reap, ProsenjitFS, CPL3 and timer-preemption regressions.
+
