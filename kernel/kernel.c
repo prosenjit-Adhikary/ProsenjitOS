@@ -790,10 +790,10 @@ int kernel_apic_interrupt_init(volatile uint32_t *lapic_registers)
      */
     if (!lapic_registers ||
         (((uintptr_t)lapic_registers) & 3u) != 0u ||
-        boot_cpu_topology_state.cpu_count == 0u ||
-        boot_cpu_topology_state.cpu_count > PROS_CPU_TOPOLOGY_MAX_CPUS ||
+        boot_cpu_topology_state.count == 0u ||
+        boot_cpu_topology_state.count > PROS_CPU_TOPOLOGY_MAX_CPUS ||
         boot_cpu_topology_state.bsp_index >=
-            boot_cpu_topology_state.cpu_count ||
+            boot_cpu_topology_state.count ||
         !boot_cpu_current_local_record ||
         boot_cpu_current_local_record->online != 1u ||
         boot_cpu_current_local_record->logical_id !=
@@ -805,7 +805,7 @@ int kernel_apic_interrupt_init(volatile uint32_t *lapic_registers)
         return PROS_APIC_EBUSY;
 
     for (uint32_t cpu = 0u;
-         cpu < boot_cpu_topology_state.cpu_count; ++cpu) {
+         cpu < boot_cpu_topology_state.count; ++cpu) {
         uint32_t state;
         if (cpu == boot_cpu_topology_state.bsp_index)
             continue;
