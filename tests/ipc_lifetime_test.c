@@ -72,6 +72,7 @@ int main(void)
         test_thread.state != PROS_THREAD_READY ||
         test_thread.wait_channel != 0 ||
         test_thread.blocked_object != &channel.object ||
+        test_thread.blocked_handle != 0x102u ||
         channel.waiter_count != 0u ||
         __atomic_load_n(&channel.object.refcount, __ATOMIC_ACQUIRE) != 2u)
         return 4;
