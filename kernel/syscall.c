@@ -397,7 +397,7 @@ ipc_receive_retry:
                 }
                 if (wait_rc != PROSENJIT_IPC_OK) {
                     current->blocked_syscall = 0;
-                    current->blocked_handle = 0u;
+                    __atomic_store_n(&current->blocked_handle, 0u, __ATOMIC_RELEASE);
                     (void)object_release(channel_object);
                     (void)object_release(&process->object);
                     registers[0] = PROSENJIT_SYSCALL_EPERM;
