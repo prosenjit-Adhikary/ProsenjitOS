@@ -56,8 +56,14 @@ static int paging_set_physical_limit_impl(uint64_t exclusive_limit) {
 }
 
 int paging_switch_kernel(void) {
-    if (!kernel_pml4) return -1;
-    __asm__ volatile ("mov %0, %%cr3" : : "r"((uint64_t)kernel_pml4) : "memory");
+    uint64_t irq = pros_ticket_lock_acquire(&paging_lock);
+    if (!kernel_pml4) {
+        pros_ticket_lock_release(&paging_lock, irq);
+        return -1;
+    }
+    __asm__ volatile ("mov %0, %%cr3"
+                      : : "r"((uint64_t)kernel_pml4) : "memory");
+    pros_ticket_lock_release(&paging_lock, irq);
     return 0;
 }
 
