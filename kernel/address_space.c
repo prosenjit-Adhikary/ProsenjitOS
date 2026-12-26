@@ -368,7 +368,15 @@ static int address_space_tlb_shootdown_progress(
             return PROS_TLB_SHOOTDOWN_OK;
     } else {
         initiator_id = pending->ticket.initiator_cpu_id;
-        if (initiator_id >= PROS_CPU_TOPOLOGY_MAX_CPUS)
+        /*
+         * A pending shootdown is owned by the CPU that published the local
+         * invalidation and its ticket. Retrying it from a different CPU would
+         * include the new caller in the old ticket's target set; with local
+         * interrupts disabled that can self-deadlock waiting for its own IPI.
+         * Keep the owner affinity explicit until a handoff protocol exists.
+         */
+        if (initiator_id >= PROS_CPU_TOPOLOGY_MAX_CPUS ||
+            current->logical_id != initiator_id)
             return PROS_TLB_SHOOTDOWN_ESTATE;
         active_mask = pending->ticket.target_mask | (1ULL << initiator_id);
     }

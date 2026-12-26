@@ -36,7 +36,8 @@ static int tlb_shootdown_cpu_valid(
         __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 1u)
         return PROS_TLB_SHOOTDOWN_ESTATE;
 
-    if (cpu->apic_id > 0xFFu)
+    /* 0xFF is the xAPIC broadcast destination, never a unicast target. */
+    if (cpu->apic_id >= 0xFFu)
         return PROS_TLB_SHOOTDOWN_EUNSUPPORTED;
 
     *cpu_out = cpu;
