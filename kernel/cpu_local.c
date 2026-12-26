@@ -247,6 +247,62 @@ int pros_cpu_local_find_apic_id(
     return PROS_CPU_LOCAL_EFORMAT;
 }
 
+int pros_cpu_local_candidate_xapic(
+    struct pros_cpu_local_registry *registry,
+    uint32_t id_register, struct pros_cpu_local **cpu_out)
+{
+    uint32_t apic_id;
+    uint32_t found = UINT32_MAX;
+
+    if (!registry || !cpu_out ||
+        ((uintptr_t)registry & 63u) != 0u ||
+        registry->count == 0u ||
+        registry->count > PROS_CPU_TOPOLOGY_MAX_CPUS ||
+        registry->bsp_index >= registry->count)
+        return PROS_CPU_LOCAL_EINVAL;
+
+    /* xAPIC ID[31:24] is the only defined field in this snapshot. */
+    if ((id_register & 0x00FFFFFFu) != 0u)
+        return PROS_CPU_LOCAL_EFORMAT;
+    apic_id = id_register >> 24;
+
+    /*
+     * AP startup may inspect this registry while another CPU is still
+     * constructing mutable descriptor/IDT/IPI/TLB state. Validate only the
+     * immutable identity tuple here; the online/current accessor performs
+     * the stronger complete-record validation after publication.
+     */
+    for (uint32_t i = 0u; i < registry->count; ++i) {
+        const struct pros_cpu_local *cpu = &registry->cpus[i];
+        const uint32_t online =
+            __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE);
+
+        if (cpu->logical_id != i || cpu->topology_index != i ||
+            cpu->apic_id > 0xFFu || cpu->is_bsp > 1u || online > 1u ||
+            cpu->self != (uint64_t)(uintptr_t)cpu ||
+            cpu->reserved0 != 0u || cpu->reserved1 != 0u ||
+            cpu->reserved2 != 0u || cpu->reserved3 != 0u ||
+            ((i == registry->bsp_index) != (cpu->is_bsp != 0u)) ||
+            (i == registry->bsp_index && online != 1u))
+            return PROS_CPU_LOCAL_EFORMAT;
+
+        for (uint32_t j = 0u; j < i; ++j) {
+            if (registry->cpus[j].apic_id == cpu->apic_id ||
+                registry->cpus[j].processor_uid == cpu->processor_uid)
+                return PROS_CPU_LOCAL_EDUPLICATE;
+        }
+
+        if (cpu->apic_id == apic_id)
+            found = i;
+    }
+
+    if (found == UINT32_MAX)
+        return PROS_CPU_LOCAL_EFORMAT;
+
+    *cpu_out = &registry->cpus[found];
+    return PROS_CPU_LOCAL_OK;
+}
+
 struct pros_cpu_local *pros_cpu_local_by_id(
     struct pros_cpu_local_registry *registry, uint32_t logical_id)
 {

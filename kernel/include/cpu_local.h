@@ -86,7 +86,17 @@ int pros_cpu_local_validate(const struct pros_cpu_local_registry *registry);
 int pros_cpu_local_find_apic_id(
     const struct pros_cpu_local_registry *registry,
     uint32_t apic_id, uint32_t *logical_id);
-/* Resolve the executing CPU from an xAPIC ID-register snapshot. */
+/*
+ * Resolve a CPU-local startup candidate from an xAPIC ID-register snapshot.
+ * This validates immutable registry identity fields and may return an
+ * offline AP record while its owner prepares private GS/GDT/TSS/IDT state.
+ * It does not make that record current, online, or schedulable. Output is
+ * unchanged on failure.
+ */
+int pros_cpu_local_candidate_xapic(
+    struct pros_cpu_local_registry *registry,
+    uint32_t id_register, struct pros_cpu_local **cpu_out);
+/* Resolve a fully validated, already-online CPU from an xAPIC ID snapshot. */
 int pros_cpu_local_current_xapic(
     struct pros_cpu_local_registry *registry,
     uint32_t id_register, struct pros_cpu_local **cpu_out);

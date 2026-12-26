@@ -580,20 +580,57 @@ static int kernel_cpu_bootstrap_local(void)
     return 0;
 }
 
-struct pros_cpu_local *kernel_cpu_current_local(void)
+struct pros_cpu_local *kernel_cpu_current_local_candidate(void)
 {
-    struct pros_cpu_local *cpu = boot_cpu_current_local_record;
-    if (!cpu || cpu->self != (uint64_t)(uintptr_t)cpu ||
-        __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 1u)
+    uint32_t id_register;
+    struct pros_cpu_local *cpu = 0;
+
+    if (boot_cpu_features.has_apic) {
+        uint32_t eax = 1u, ebx = 0u, ecx = 0u, edx = 0u;
+        __asm__ volatile ("cpuid"
+                          : "+a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                          :
+                          : "memory");
+        if ((edx & (1u << 9)) == 0u)
+            return 0;
+        id_register = ebx & 0xFF000000u;
+    } else {
+        /* The no-APIC boot path is deliberately a one-CPU BSP fallback. */
+        if (boot_cpu_topology_state.count != 1u ||
+            boot_cpu_topology_state.bsp_index != 0u)
+            return 0;
+        id_register =
+            boot_cpu_topology_state.cpus[0].apic_id << 24;
+    }
+
+    if (pros_cpu_local_candidate_xapic(
+            &boot_cpu_local_registry, id_register, &cpu) !=
+            PROS_CPU_LOCAL_OK ||
+        !cpu || cpu->logical_id >= boot_cpu_topology_state.count)
         return 0;
+
+    /*
+     * The kernel currently admits only xAPIC topology. Cross-check the
+     * immutable firmware topology against the CPU-local identity before
+     * allowing early AP code to install GS_BASE or private descriptors.
+     */
+    const struct pros_cpu_topology_entry *topology =
+        &boot_cpu_topology_state.cpus[cpu->logical_id];
+    if (topology->x2apic != 0u ||
+        topology->apic_id != cpu->apic_id ||
+        topology->processor_uid != cpu->processor_uid ||
+        topology->is_bsp != cpu->is_bsp ||
+        cpu->self != (uint64_t)(uintptr_t)cpu)
+        return 0;
+
     return cpu;
 }
 
-struct pros_cpu_local *kernel_cpu_current_local_candidate(void)
+struct pros_cpu_local *kernel_cpu_current_local(void)
 {
-    struct pros_cpu_local *cpu = boot_cpu_current_local_record;
-    if (!cpu || cpu->self != (uint64_t)(uintptr_t)cpu ||
-        cpu->logical_id != boot_cpu_topology_state.bsp_index)
+    struct pros_cpu_local *cpu = kernel_cpu_current_local_candidate();
+    if (!cpu ||
+        __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 1u)
         return 0;
     return cpu;
 }

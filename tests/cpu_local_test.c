@@ -190,6 +190,44 @@ int main(void)
         registry.cpus[2].self =
             (uint64_t)(uintptr_t)&registry.cpus[2];
     }
+    /*
+     * Startup candidate lookup resolves an offline AP by immutable identity,
+     * without treating it as current/online or requiring mutable startup
+     * descriptor metadata to be complete.
+     */
+    {
+        struct pros_cpu_local *candidate = NULL;
+        CHECK(pros_cpu_local_candidate_xapic(
+                  &registry, 2u << 24, &candidate) == PROS_CPU_LOCAL_OK);
+        CHECK(candidate == &registry.cpus[0]);
+        CHECK(__atomic_load_n(&candidate->online, __ATOMIC_ACQUIRE) == 0u);
+        candidate = &registry.cpus[2];
+        CHECK(pros_cpu_local_candidate_xapic(
+                  &registry, 99u << 24, &candidate) == PROS_CPU_LOCAL_EFORMAT);
+        CHECK(candidate == &registry.cpus[2]);
+        CHECK(pros_cpu_local_candidate_xapic(
+                  &registry, (2u << 24) | 1u, &candidate) ==
+              PROS_CPU_LOCAL_EFORMAT);
+        CHECK(candidate == &registry.cpus[2]);
+
+        /* Simulate an AP midway through private descriptor preparation. */
+        registry.cpus[0].arch_state = 3u;
+        CHECK(pros_cpu_local_candidate_xapic(
+                  &registry, 2u << 24, &candidate) == PROS_CPU_LOCAL_OK);
+        CHECK(candidate == &registry.cpus[0]);
+        CHECK(pros_cpu_local_current_xapic(
+                  &registry, 2u << 24, &candidate) == PROS_CPU_LOCAL_EFORMAT);
+        registry.cpus[0].arch_state = 0u;
+
+        registry.cpus[0].self = 0u;
+        CHECK(pros_cpu_local_candidate_xapic(
+                  &registry, 2u << 24, &candidate) == PROS_CPU_LOCAL_EFORMAT);
+        CHECK(candidate == &registry.cpus[0]);
+        registry.cpus[0].self =
+            (uint64_t)(uintptr_t)&registry.cpus[0];
+    }
+    CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_OK);
+
     CHECK(registry.cpus[0].arch_state == 0u);
     CHECK(registry.cpus[0].bootstrap_stack_top == 0u);
     CHECK(registry.cpus[0].pending_thread_release == 0u);
