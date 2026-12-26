@@ -1,6 +1,7 @@
 #include <stddef.h>
 #include "thread.h"
 #include "segment_state.h"
+#include "kernel_cpu.h"
 #include "ipc.h"
 #include "heap.h"
 #include "memory.h"
@@ -34,6 +35,12 @@ static void thread_clear_current_segment_state(void)
     if (pros_segment_state_detach_current(current_thread) !=
         PROS_SEGMENT_STATE_OK)
         thread_segment_state_fail_closed();
+    {
+        struct pros_cpu_local *cpu = kernel_cpu_current_local();
+        if (!cpu)
+            thread_segment_state_fail_closed();
+        __atomic_store_n(&cpu->current_thread, 0u, __ATOMIC_RELEASE);
+    }
     current_thread = 0;
     thread_irq_restore(flags);
 }
@@ -44,13 +51,19 @@ static void thread_publish_current(struct pros_thread *next)
     if (pros_segment_state_switch(current_thread, next) !=
         PROS_SEGMENT_STATE_OK)
         thread_segment_state_fail_closed();
+    {
+        struct pros_cpu_local *cpu = kernel_cpu_current_local();
+        if (!cpu)
+            thread_segment_state_fail_closed();
+        __atomic_store_n(&cpu->current_thread,
+                         (uint64_t)(uintptr_t)next, __ATOMIC_RELEASE);
+    }
     current_thread = next;
     current_thread->state = PROS_THREAD_RUNNING;
     thread_irq_restore(flags);
 }
 static struct pros_thread *thread_registry;
 
-extern int cpu_set_kernel_stack(uint64_t stack_top);
 extern uint64_t cpu_get_kernel_stack(void);
 extern char stack_top[];
 
@@ -175,7 +188,7 @@ static int thread_activate_kernel_stack(const struct pros_thread *thread) {
         top < 0xFFFF800000000000ULL)
         return -1;
 
-    return cpu_set_kernel_stack(top);
+    return kernel_cpu_set_kernel_stack(top);
 }
 
 static int thread_activate_bootstrap_stack(void) {
