@@ -609,7 +609,7 @@ int thread_schedule(void) {
             thread_remove_queued(prev) == 0)
             prev->state = PROS_THREAD_RUNNING;
         (void)thread_enqueue(next);
-        return -1;
+        goto out;
     }
 
     thread_publish_current(next);
