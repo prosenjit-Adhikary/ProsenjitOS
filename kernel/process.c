@@ -272,9 +272,16 @@ struct pros_process *process_lookup_retain(uint64_t pid)
 int process_register(struct pros_process *process)
 {
     int rc;
-    if (!process_registry_cpu_allowed())
+    if (!process || !process_registry_cpu_allowed())
         return -1;
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    for (struct pros_process_create_reservation *it =
+             process_create_reservations; it; it = it->next) {
+        if (it->storage == process || it->pid == process->pid) {
+            pros_ticket_lock_release(&process_registry_lock, flags);
+            return -1;
+        }
+    }
     rc = process_register_locked(process);
     pros_ticket_lock_release(&process_registry_lock, flags);
     return rc;
@@ -511,7 +518,6 @@ int process_create(struct pros_process *parent,
      * creator can initialize the same storage or claim the same PID.
      */
     flags = pros_ticket_lock_acquire(&process_registry_lock);
-    process_create_reservation_remove_locked(&reservation);
     if (parent && (!process_is_registered_locked(parent) ||
                    !process_is_active(parent) ||
                    __atomic_load_n(&parent->reaping, __ATOMIC_ACQUIRE) != 0u))
@@ -521,12 +527,17 @@ int process_create(struct pros_process *parent,
         child->parent_pid = parent ? parent->pid : 0u;
         rc = process_register_locked(child);
     }
+    if (rc == 0)
+        process_create_reservation_remove_locked(&reservation);
     pros_ticket_lock_release(&process_registry_lock, flags);
 
     if (rc != 0) {
         child->parent = 0;
         child->parent_pid = 0u;
         (void)process_release_resources(child);
+        flags = pros_ticket_lock_acquire(&process_registry_lock);
+        process_create_reservation_remove_locked(&reservation);
+        pros_ticket_lock_release(&process_registry_lock, flags);
         return -1;
     }
 
