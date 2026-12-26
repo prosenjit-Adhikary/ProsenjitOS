@@ -121,14 +121,40 @@ static void *allocator_worker(void *opaque)
                 fail_test(&allocation_failures);
             } else {
                 (void)claim_page(user_page);
-                if (!physical_page_is_user_mappable(user_page) ||
-                    !physical_page_is_allocated(user_page))
-                    fail_test(&user_failures);
+                const int user_mappable_before =
+                    physical_page_is_user_mappable(user_page);
+                const int allocated_before =
+                    physical_page_is_allocated(user_page);
+                if (!user_mappable_before || !allocated_before) {
+                    if (atomic_fetch_add_explicit(
+                            &user_failures, 1u, memory_order_relaxed) == 0u)
+                        fprintf(stderr,
+                                "PMM user pre-free mismatch: cpu=%u round=%u "
+                                "page=0x%llx mappable=%d allocated=%d\\n",
+                                args->id, round,
+                                (unsigned long long)user_page,
+                                user_mappable_before, allocated_before);
+                    atomic_fetch_add_explicit(
+                        &failures, 1u, memory_order_relaxed);
+                }
                 release_page_claim(user_page);
                 physical_page_free(user_page);
-                if (physical_page_is_user_mappable(user_page) ||
-                    physical_page_is_allocated(user_page))
-                    fail_test(&user_failures);
+                const int user_mappable_after =
+                    physical_page_is_user_mappable(user_page);
+                const int allocated_after =
+                    physical_page_is_allocated(user_page);
+                if (user_mappable_after || allocated_after) {
+                    if (atomic_fetch_add_explicit(
+                            &user_failures, 1u, memory_order_relaxed) == 0u)
+                        fprintf(stderr,
+                                "PMM user post-free mismatch: cpu=%u round=%u "
+                                "page=0x%llx mappable=%d allocated=%d\\n",
+                                args->id, round,
+                                (unsigned long long)user_page,
+                                user_mappable_after, allocated_after);
+                    atomic_fetch_add_explicit(
+                        &failures, 1u, memory_order_relaxed);
+                }
             }
         }
     }
@@ -186,7 +212,7 @@ int main(void)
         fprintf(stderr,
                 "PMM stress failures: invalid_claims=%u duplicate_claims=%u "
                 "invalid_releases=%u allocation_failures=%u "
-                "metadata_failures=%u user_failures=%u\\n",
+                "metadata_failures=%u user_failures=%u\n",
                 atomic_load_explicit(&invalid_claims, memory_order_relaxed),
                 atomic_load_explicit(&duplicate_claims, memory_order_relaxed),
                 atomic_load_explicit(&invalid_releases, memory_order_relaxed),
