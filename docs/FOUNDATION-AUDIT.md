@@ -200,6 +200,7 @@ Start Part 2 with a source-first **native process execution and VM integration g
 - APs remain offline. No INIT/SIPI startup, AP scheduler participation, active-CPU address-space tracking, remote TLB shootdown, or deferred reclamation is claimed by this prerequisite.
 - Exact current-main Build/Boot + Security, ticket-lock host contention, ISO QEMU, Native BIOS QEMU and ProsenjitFS/ATA persistence validation are required before merging this slice.
 
+
 ## 2026-12-26 — per-CPU identity and GS_BASE resolution prerequisite
 
 - Replaced the BSP-global current-CPU accessor with lookup from the executing CPU's CPUID.01H xAPIC ID against the validated CPU-local registry. The candidate resolver deliberately accepts an offline AP record during private C-entry setup.
@@ -219,13 +220,6 @@ Start Part 2 with a source-first **native process execution and VM integration g
 - Build logs confirm: CI changed-path dependency mapping PASS; QEMU timeout policy PASS (ISO, no-APIC ISO and Native BIOS each >=30 seconds); desktop script validation and DML unit tests PASS; Security Control Center service dispatcher tests PASS; timer/IRQ invariants PASS; kernel/ISO/native image builds PASS; ProsenjitFS format/mount/allocation/journal/recovery PASS; ISO QEMU PASS; Native BIOS QEMU PASS; ATA PIO -> MBR -> ProsenjitFS persistent mount PASS. The two-CPL3-thread timer handoff marker remains at exactly two handoffs on ISO and Native BIOS.
 - Safety boundary: this is identity/lookup hardening only. No AP is started, published online or admitted to the scheduler by this change. AP startup, scheduler/registry/thread/process/IPC lifetime synchronization, LAPIC IPI dispatch, active address-space residency, remote TLB shootdown/acknowledgement and deferred reclamation remain separate mandatory gates.
 
-## 2026-12-26 — AP startup protocol and trampoline artifacts
-
-- Selectively ported the old AP startup mailbox, bounded INIT/SIPI callback state machine, SIPI-page selector, flat real-mode trampoline, and 32-bit-to-64-bit transition stub onto the current #900 dependency head.
-- Integrated host tests for the reserved low-memory SIPI page and versioned mailbox/state transitions; assembled the trampoline and rejected any image larger than 0xC00 bytes.
-- Embedded the real-mode trampoline blob as read-only kernel data for the next AP C-entry integration. The transition stub is assembled but not linked until its C-entry symbol is added.
-- Normal boot remains unchanged: it does not copy the trampoline to low memory, invoke INIT/SIPI callbacks, publish any AP online, or schedule an AP.
-- This stage is protocol/artifact readiness only. AP private descriptor installation at runtime, real QEMU INIT/SIPI entry, AP-local IPI/NMI/TLB acceptance, online publication, remote TLB quiescence, and AP scheduler admission remain pending.
 
 ## 2026-12-26 — AP READY lifecycle gate restacked on reconciled CPU identity
 
@@ -251,3 +245,7 @@ Start Part 2 with a source-first **native process execution and VM integration g
 - `paging_init()` remains BSP/boot-only and must finish before AP online publication. It builds the initial tree without concurrent AP access.
 - Added a source-level regression contract for wrapper lock boundaries, rollback helper use, no raw PML4 pointer escape, and the locked root snapshot. This contract is not a hardware SMP/TLB test.
 - Explicitly not solved by this prerequisite: user address-space per-space mutation locks, kernel PML4-root propagation to address spaces created before new root slots appear, active-CPU residency tracking, remote TLB shootdown/IPI acknowledgements, page-table reclamation, scheduler/process/thread/IPC lifetime, or AP startup. Local `INVLPG` only invalidates the current CPU; APs remain offline until remote invalidation is implemented and tested.
+
+## AP startup prerequisite audit — 2026-12-26
+
+The AP startup mailbox ABI, firmware-backed low-memory SIPI page selector and real-mode trampoline are present as host-tested build artifacts. They do not yet execute during normal boot. Before any AP is launched, the BSP path must select/copy a verified SIPI page, bind a validated low-memory mailbox to current per-CPU descriptors/stack/CR3, use the bounded LAPIC ICR transport, enter a real AP C-entry, install and verify GDT/TSS/IDT/GS state, and park the AP without publishing ONLINE. Runtime -smp 2+ QEMU must prove AP entry/park and no AP scheduler admission before remote TLB and scheduler/lifetime work is considered.

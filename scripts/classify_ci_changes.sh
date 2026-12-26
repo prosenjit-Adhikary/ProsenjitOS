@@ -60,8 +60,8 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
-  # Shared kernel mappings and per-process page tables require serialization.
-  # The source contract and both boot paths must remain in the regression matrix.
+  # Kernel page-table tree and kernel-root snapshots are shared across CPUs.
+  # The source-level lock contract and both boot paths are mandatory.
   case "$path" in
     kernel/paging.c|kernel/include/paging.h|kernel/address_space.c|kernel/include/address_space.h|kernel/process.c|kernel/elf_loader.c|scripts/test_paging_lock_contracts.sh)
       paging_tests=true
@@ -133,10 +133,34 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       iso_build=true
       iso_boot=true
       ;;
+    kernel/apic.c|kernel/apic_hw.c|kernel/include/apic.h|kernel/kernel.c|tests/apic_ipi_test.c|scripts/test_lapic_mmio_probe_contract.sh)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      fs_diag=true
+      timer_tests=true
+      ;;
     tests/apic_base_test.c)
       kernel_build=true
       iso_build=true
       iso_boot=true
+      fs_diag=true
+      ;;
+  esac
+
+  # IPI receive dispatch, per-CPU payload state and its IDT entry are one
+  # kernel integration path. Validate both loader paths for these changes.
+  case "$path" in
+    kernel/smp_ipi.c|kernel/include/smp_ipi.h|kernel/cpu_local.c|kernel/include/cpu_local.h|kernel/include/kernel_cpu.h|kernel/idt.asm|tests/smp_ipi_test.c|scripts/test_smp_ipi_assembly.sh)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      fs_diag=true
+      timer_tests=true
       ;;
   esac
 
