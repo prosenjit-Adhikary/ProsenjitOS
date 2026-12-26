@@ -2,13 +2,17 @@
 
 ProsenjitOS is an independent 64-bit x86-64 operating system. Its architecture may take conceptual inspiration from Windows/NT and Unix-like systems, but all ProsenjitOS kernel and system interfaces will be independently implemented.
 
+## Release scope
+
+**ProsenjitOS v1.0 is native-only.** The native ProsenjitOS ABI, native applications, native drivers, native filesystem and kernel-owned hardware services are the v1.0 execution scope. Linux and Windows application execution/compatibility are future release tracks; neither is a v1.0 requirement, deliverable, or release gate. Their architecture may be documented for future planning, but must not delay or weaken the native release.
+
 ## Core goals
 - 64-bit x86-64 first.
 - GUI and CUI/CLI as first-class interfaces.
 - Strong application isolation.
 - Explicit permission-based access to files, devices, processes, IPC, and network resources.
-- Windows application compatibility without copying Windows source code.
-- Linux application compatibility through native Linux-compatible interfaces where practical.
+- Native application execution is the v1.0 priority; future Windows compatibility must be independently implemented without copying Windows source code.
+- Future Linux compatibility through independently implemented Linux-compatible interfaces where practical.
 - AI integration through APIs and optional remote/local services rather than requiring a large AI model inside the base OS.
 
 ## Security architecture
@@ -80,10 +84,10 @@ ProsenjitOS is the only operating-system authority. Native applications and supp
 ### Native applications
 Native applications use the ProsenjitOS ABI, native ELF execution path, native libraries and SDK.
 
-### Linux applications
+### Linux applications (future release track; not a v1.0 requirement)
 Linux ELF applications use a separate Linux/POSIX startup and syscall/API compatibility runtime. Linux guest syscall numbers are never dispatched as native syscall IDs. Linux FD, errno, signal, namespace and process semantics remain guest-specific adapters.
 
-### Windows applications
+### Windows applications (future release track; not a v1.0 requirement)
 Windows PE32/PE32+ applications use a ProsenjitOS-owned user-space PE loader, DLL/API-set resolver and Win32/NT compatibility runtime. Each Windows API is either mapped to a proven-equivalent native operation, implemented by a native user-space service, implemented as a composite compatibility operation, or reported as deterministically unsupported. Windows HANDLE, NTSTATUS, Win32 LastError, UTF-16 paths, registry, SEH, asynchronous I/O and security semantics must not be silently collapsed into POSIX/native equivalents.
 
 Wine may be studied as an architectural and behavioral reference. **ProsenjitOS must not depend on or embed the Wine runtime.** Any third-party source reuse requires a separate license, provenance, security and architecture review. Windows kernel drivers are a separate, later compatibility problem; a Windows `.sys` file is never loaded as an ordinary native kernel module.

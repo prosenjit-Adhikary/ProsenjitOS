@@ -1,5 +1,9 @@
 # ProsenjitOS Roadmap
 
+## v1.0 execution scope
+
+ProsenjitOS v1.0 ships the native operating-system implementation only. Native kernel/process/memory/scheduler/interrupt, native ProsenjitFS and required filesystem providers, native drivers and hardware services, native executable startup, security enforcement, and native boot/runtime verification define the release scope. Linux and Windows execution/compatibility remain future tracks and are not v1.0 blockers. Keep their plans clearly separated from native acceptance gates. See [Universal Application & Driver Platform](UNIVERSAL-APPLICATION-DRIVER-PLATFORM.md) for the longer-term manager/backend architecture; this document does not change the native-only v1.0 scope.
+
 ## Filesystem scope gate — 2026-10-25
 
 The owner-confirmed release architecture is native ProsenjitFS as the only filesystem implementation in the kernel core. FAT32, exFAT, EXT/EXT4, NTFS, and future formats are separate providers behind the common VFS interface. **ProsenjitOS 1.0 requires FAT32 and exFAT support**, including end-to-end USB removable-media paths: USB mass storage, block-device registration, partition discovery, filesystem provider mount, VFS file I/O, safe unmount, and media-removal tests. **EXT/EXT4 and NTFS are deferred to later releases**, not 1.0 blockers. None of these compatibility formats is part of native ProsenjitFS.
