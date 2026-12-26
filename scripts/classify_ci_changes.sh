@@ -18,6 +18,7 @@ doc_check=false
 kernel_build=false
 desktop_tests=false
 security_service_tests=false
+pmm_tests=false
 timer_tests=false
 fs_diag=false
 iso_build=false
@@ -42,6 +43,19 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       kernel_build=true
       iso_build=true
       iso_boot=true
+      ;;
+  esac
+
+  # PMM metadata is consumed by every kernel memory-management path. Run
+  # cross-thread allocator stress plus both boot integrations for its changes.
+  case "$path" in
+    kernel/memory.c|kernel/include/memory.h|tests/pmm_concurrency_test.c|scripts/test_pmm_concurrency.sh)
+      pmm_tests=true
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
       ;;
   esac
 
@@ -263,6 +277,7 @@ if [[ "$full_matrix" == true ]]; then
   kernel_build=true
   desktop_tests=true
   security_service_tests=true
+  pmm_tests=true
   timer_tests=true
   fs_diag=true
   iso_build=true
@@ -276,6 +291,7 @@ fi
   echo "kernel_build=$kernel_build"
   echo "desktop_tests=$desktop_tests"
   echo "security_service_tests=$security_service_tests"
+  echo "pmm_tests=$pmm_tests"
   echo "timer_tests=$timer_tests"
   echo "fs_diag=$fs_diag"
   echo "iso_build=$iso_build"
