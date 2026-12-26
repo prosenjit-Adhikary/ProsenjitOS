@@ -479,6 +479,13 @@ int process_exit(struct pros_process *process, int32_t exit_code)
         !process_is_active(process) ||
         __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u ||
         process_has_children(process) ||
+        /*
+         * An exit transition may begin only when the registry and optional
+         * CPU-current slot are the complete existing reference set. Any
+         * retained syscall/attachment/lookup operation must finish first.
+         */
+        __atomic_load_n(&process->object.refcount, __ATOMIC_ACQUIRE) !=
+            (process_current == process ? 2u : 1u) ||
         object_retain(&process->object) != 0) {
         pros_ticket_lock_release(&process_registry_lock, flags);
         return -1;

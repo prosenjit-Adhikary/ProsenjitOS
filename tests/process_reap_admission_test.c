@@ -6,9 +6,6 @@
 #include "process.h"
 
 static struct pros_process parent_process;
-static _Atomic uint32_t terminate_blocked;
-static _Atomic uint32_t terminate_entered;
-static _Atomic uint32_t terminate_release;
 static _Atomic uint32_t terminate_calls;
 static _Atomic uint32_t reap_calls;
 static _Atomic uint32_t destroy_calls;
@@ -66,11 +63,6 @@ int thread_terminate_process(struct pros_process *process)
 {
     (void)process;
     atomic_fetch_add_explicit(&terminate_calls, 1u, memory_order_relaxed);
-    if (atomic_load_explicit(&terminate_blocked, memory_order_acquire)) {
-        atomic_store_explicit(&terminate_entered, 1u, memory_order_release);
-        while (!atomic_load_explicit(&terminate_release, memory_order_acquire))
-            sched_yield();
-    }
     return 0;
 }
 
@@ -150,15 +142,6 @@ static void *lookup_worker(void *unused)
     return 0;
 }
 
-static void *exit_worker(void *unused)
-{
-    (void)unused;
-    atomic_store_explicit(&claim_result,
-                          process_exit(race_child, 77),
-                          memory_order_release);
-    return 0;
-}
-
 int main(void)
 {
     struct pros_process child_external;
@@ -167,7 +150,6 @@ int main(void)
     struct pros_process *retained;
     pthread_t claim_thread;
     pthread_t lookup_thread;
-    pthread_t exit_thread;
     int32_t observed = -1;
 
     if (setup_parent() != 0) {
@@ -208,45 +190,28 @@ int main(void)
     }
 
     /*
-     * Hold an attachment pin while exit owns the gate. The commit phase must
-     * reject the attach even though the process object remains referenced.
+     * An in-flight process-thread attachment holds an object pin. Exit must
+     * refuse to seal/reap while that pin exists; the attachment may then
+     * commit, release its temporary pin, and exit can safely proceed.
      */
     if (setup_child(&child_gate, 2002u) != 0 ||
         process_thread_attach_begin(&child_gate) != 0)
         return 1;
-    race_child = &child_gate;
-    atomic_store(&terminate_blocked, 1u);
-    atomic_store(&terminate_entered, 0u);
-    atomic_store(&terminate_release, 0u);
-    if (pthread_create(&exit_thread, 0, exit_worker, 0) != 0)
-        return 1;
-    for (uint64_t budget = 0u;
-         budget < 10000000u &&
-         !atomic_load_explicit(&terminate_entered, memory_order_acquire);
-         ++budget)
-        sched_yield();
-    if (!atomic_load_explicit(&terminate_entered, memory_order_acquire)) {
-        atomic_store(&terminate_release, 1u);
-        (void)pthread_join(exit_thread, 0);
-        fprintf(stderr, "exit did not reach the reaping gate\n");
+    if (process_exit(&child_gate, 77) == 0) {
+        fprintf(stderr, "process exit raced an in-flight thread attachment\\n");
         return 1;
     }
     uint64_t attach_flags = 0u;
-    if (process_thread_attach_lock(&child_gate, &attach_flags) == 0) {
-        process_thread_attach_unlock(attach_flags);
-        atomic_store(&terminate_release, 1u);
-        (void)pthread_join(exit_thread, 0);
-        fprintf(stderr, "thread attach passed while reap owned the gate\n");
+    if (process_thread_attach_lock(&child_gate, &attach_flags) != 0) {
+        fprintf(stderr, "thread attach commit failed without competing reap\\n");
         return 1;
     }
-    atomic_store_explicit(&terminate_release, 1u, memory_order_release);
-    if (pthread_join(exit_thread, 0) != 0 ||
-        atomic_load_explicit(&claim_result, memory_order_acquire) != 0) {
-        fprintf(stderr, "process exit gate worker failed\n");
-        return 1;
-    }
-    atomic_store(&terminate_blocked, 0u);
+    process_thread_attach_unlock(attach_flags);
     (void)object_release(&child_gate.object);
+    if (process_exit(&child_gate, 77) != 0) {
+        fprintf(stderr, "process exit failed after attachment released its pin\\n");
+        return 1;
+    }
     observed = -1;
     if (process_wait(&parent_process, 2002u, &observed) != 0 ||
         observed != 77)
