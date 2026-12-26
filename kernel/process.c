@@ -942,7 +942,12 @@ static int process_selftest_run(void)
         return -31;
     if (child.parent != &parent || child.parent_pid != parent.pid)
         return -5;
-    if (process_create(&parent, &child, 1002u, PROS_SECURITY_LIMITED) == 0)
+    if (process_create(&parent, &child, 1002u, PROS_SECURITY_LIMITED) == 0 ||
+        child.parent != &parent || child.parent_pid != parent.pid ||
+        process_lookup(child.pid) != &child ||
+        process_state(&child) != PROS_PROCESS_READY ||
+        child.address_space.root == 0 ||
+        __atomic_load_n(&child.object.refcount, __ATOMIC_ACQUIRE) != 1u)
         return -6;
 
     /* Quarantine must prevent an ordinary state transition from escaping
