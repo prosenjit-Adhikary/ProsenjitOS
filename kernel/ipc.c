@@ -125,7 +125,7 @@ int ipc_channel_receive(struct pros_ipc_channel *channel,
         __atomic_load_n(&current->blocked_object, __ATOMIC_ACQUIRE) ==
             &channel->object) {
         __atomic_store_n(&current->blocked_object, 0, __ATOMIC_RELEASE);
-        current->blocked_handle = 0u;
+        __atomic_store_n(&current->blocked_handle, 0u, __ATOMIC_RELEASE);
         release_waiter_pin = 1;
     }
     ipc_unlock(channel, flags);
@@ -221,7 +221,7 @@ int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
      * by a successful wake: its pin remains until receive retry or teardown.
      */
     __atomic_store_n(&thread->blocked_object, 0, __ATOMIC_RELEASE);
-    thread->blocked_handle = 0u;
+    __atomic_store_n(&thread->blocked_handle, 0u, __ATOMIC_RELEASE);
     ipc_unlock(channel, flags);
     return object_release(&channel->object) == 0
         ? PROSENJIT_IPC_OK : PROSENJIT_IPC_EINVAL;
