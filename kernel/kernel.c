@@ -1913,6 +1913,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
         ipc_exit_thread.wait_channel = &ipc_exit_channel;
         ipc_exit_thread.blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
+        ipc_exit_thread.blocked_handle = 0x101u;
         if (object_retain(&ipc_exit_channel.object) != 0) {
             serial_write("ProsenjitOS: ERROR IPC exit waiter pin setup failed\\n");
             for (;;) __asm__ volatile ("cli; hlt");
@@ -1927,7 +1928,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             ipc_exit_channel.waiters[0] != 0 ||
             ipc_exit_thread.wait_channel != 0 ||
             ipc_exit_thread.blocked_object != 0 ||
-            ipc_exit_thread.blocked_syscall != 0) {
+            ipc_exit_thread.blocked_syscall != 0 ||
+            ipc_exit_thread.blocked_handle != 0u) {
             serial_write("ProsenjitOS: ERROR process-exit IPC waiter cleanup failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
