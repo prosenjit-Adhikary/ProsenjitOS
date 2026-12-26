@@ -2310,3 +2310,34 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Created a clean integration branch from current main `440b397868a524ab7045306f3b620a06cbe5e548` and replayed the latest #872 source/test/workflow snapshot, preserving the unrelated GPT #873 changes already on main.
 - Reapplied the #876 strict E820 follow-up: exact 20/24-byte response routing, deterministic 20-byte attribute initialization, and rejection of reserved extension bits 31:4. The native E820 source regression was updated to assert the new branch and mask.
 - This is a source integration checkpoint only. The integration branch has not yet completed Build/Boot, ISO QEMU, Native BIOS QEMU, or Security Architecture workflows. No new exact-head PASS is claimed.
+
+## 2026-12-26 — Current-main ACPI/CPU-local/GS-SWAPGS and two-thread CPL3 integration
+
+### PR #877 — ACPI/E820 foundation
+- Final code head: `cf9b330c1d85ecae815fc4905f9529ba688b6664`; Build/Boot run `51800042759` and Security Architecture run `51800042828` both completed successfully.
+- Build/Boot selected the architecture/source contracts, CI path mapping, kernel build, ProsenjitFS diagnostics, ISO QEMU, and Native BIOS QEMU. Exact-head log verification is recorded in the PR body.
+- The ACPI memory admission policy remains fail-closed: only usable, ACPI reclaim, and ACPI NVS ranges are eligible. The SeaBIOS generic-reserved RSDT is intentionally rejected. Native Stage-2 still does not supply an RSDP; no live physical-firmware MADT discovery is claimed.
+
+### PR #885 — bounded CPU topology and lifecycle
+- Final code head: `ec6e418633eee1f3d987fe46e89162e4784a75e9`; Build/Boot run `51887853980` and Security Architecture run `51887853910` both completed successfully.
+- Host coverage includes topology validation, candidate identity/duplicate handling, BSP admission, lifecycle transitions, invalid transitions, and concurrent STARTING-claim arbitration.
+- This slice does not issue INIT/SIPI or make APs production-online.
+
+### PR #886 — CPU-local registry and descriptor preparation
+- Final code head: `d38928b5251f54df6d1011cb00266078a784f0d6`; Build/Boot run `51888585281` and Security Architecture run `51888585310` both completed successfully.
+- Host tests validate bounded CPU-local records, self/identity invariants, and pure GDT/TSS descriptor preparation. The private GDT/TSS image is prepared and validated but is not loaded with LGDT/LTR by this PR; APs remain offline.
+
+### PR #887 — BSP GS_BASE/SWAPGS and per-thread FS/GS
+- Final code head: `55e06c89e467c9d9952e63f705f2aa22f6b17e8d`; Build/Boot run `51894403624` and Security Architecture run `51894403647` both completed successfully.
+- Host tests passed for per-thread FS/GS save/restore, invalid-base rejection, current-thread validation, and paranoid SWAPGS classification. QEMU runtime passed BSP CPU-local/GDT/TSS preparation and GS_BASE/KERNEL_GS_BASE, SWAPGS, NMI and FS/GS thread-state self-tests.
+- The earlier timer no-switch ISR cleanup that discarded saved RAX was corrected to skip only the 16-byte vector/error prefix; assembly invariants reject the old 24-byte cleanup.
+- Scope remains BSP-only. This PR does not start APs, install per-CPU live GDT/TSS, or claim SMP-safe run queues/registries/TLB operations.
+
+### PR #888 — two-live-CPL3-thread timer preemption
+- Code head tested before this log synchronization: `c02ddc56c2bb2641658ae2fe35129e50f20707ca`; Build/Boot run `51902776422` and Security Architecture run `51902776462` both completed successfully.
+- Added a distinct process-owned CPL3 worker with a separately mapped user stack. IRQ0 timer scheduling accepts the validated USER frame path; the primary user test waits for the worker marker and the kernel independently requires at least two USER-to-USER switches within the same process.
+- ISO QEMU serial output and Native BIOS QEMU serial output both recorded `CPL3 timer-driven user-to-user preemption passed; handoffs=0x0000000000000002`, followed by kernel GS/FS restoration and CPL3 IPC completion.
+- Existing ProsenjitFS format/mount/allocation/journal/recovery, ATA PIO -> MBR -> ProsenjitFS persistence, ISO boot and Native BIOS boot markers also passed in the same Build/Boot run. QEMU exit status 124 is the configured observation timeout after the required runtime markers, not an unhandled boot failure.
+- This is BSP/PIC timer preemption within one process/address space. It does not establish separate-process scheduling, AP scheduler participation, cross-CPU run-queue safety, or remote TLB shootdown.
+- The build still emits the pre-existing NASM `implicit DEFAULT ABS is deprecated` warning at `boot/entry.asm:154`; no new warning attributable to these CPU/segment changes was found in the recorded build output.
+- This note is a validation snapshot for the listed code heads. The documentation synchronization commit itself must pass fresh exact-head Build/Boot and Security Architecture workflows before PR #888 is marked ready.
