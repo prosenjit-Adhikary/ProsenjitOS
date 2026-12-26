@@ -44,12 +44,31 @@ grep -Fq 'call thread_schedule_interrupt' <<<"$syscall_isr" || {
     exit 1
 }
 no_switch="$(line_of '.timer_no_switch:')"
-skip_words="$(line_of 'add rsp, 24')"
+skip_words="$(line_of 'add rsp, 16')"
 restore_switched="$(line_of '.timer_restore_switched:')"
 
 (( saved_stack < frame_arg && frame_arg < dispatch && dispatch < preempt ))
 (( preempt < save_decision && save_decision < eoi && eoi < schedule ))
 (( schedule < compare && compare < no_switch && no_switch < skip_words && skip_words < restore_switched ))
+
+no_switch_block="$(sed -n '/^\.timer_no_switch:/,/^\.timer_restore_switched:/p' <<<"$isr")"
+grep -Fq 'add rsp, 16' <<<"$no_switch_block" || {
+    echo "timer no-switch cleanup must skip only vector/error before restoring RAX" >&2
+    exit 1
+}
+grep -Fq 'add rsp, 24' <<<"$no_switch_block" && {
+    echo "timer no-switch cleanup must not discard saved RAX" >&2
+    exit 1
+}
+awk '
+    /add rsp, 16/ { skip = 1; next }
+    skip && /pop rax/ { restored = 1; exit }
+    skip { exit 1 }
+    END { if (!restored) exit 1 }
+' <<<"$no_switch_block" || {
+    echo "timer no-switch cleanup does not restore RAX immediately after vector/error" >&2
+    exit 1
+}
 
 alignment_count="$(grep -Fc 'and rsp, -16' <<<"$isr")"
 [[ "$alignment_count" -eq 4 ]] || {
