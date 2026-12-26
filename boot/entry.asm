@@ -140,6 +140,17 @@ long_mode_entry:
 
     mov rsp, stack_top
 
+    ; Populate the active bootstrap TSS before LTR/IDT use. NMI, double-fault
+    ; and page-fault gates select IST1/2/3; zero IST pointers would switch to
+    ; an invalid stack. An I/O-map base at the TSS limit disables CPL3 port I/O.
+    mov rax, ist1_stack_top
+    mov [tss64 + 32], rax
+    mov rax, ist2_stack_top
+    mov [tss64 + 40], rax
+    mov rax, ist3_stack_top
+    mov [tss64 + 48], rax
+    mov word [tss64 + 102], 104
+
     ; Enable CPU memory-protection features that are safe at this stage.
     call cpu_security_init
     test eax, eax
