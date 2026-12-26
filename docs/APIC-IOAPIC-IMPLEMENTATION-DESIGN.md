@@ -131,3 +131,20 @@ Next required integration steps, in order:
 5. Test ISO QEMU and Native BIOS QEMU, including no-APIC fallback, and assert exactly-once LAPIC EOI plus at least two real CPL3 USER-to-USER handoffs under the LAPIC timer.
 
 Do not copy the old #866 ISR or enable SVR delivery as a standalone change. That branch is based on a substantially divergent scheduler/CPU architecture; only its pure helper algorithms were selectively re-derived here.
+
+
+## 12. 2026-12-26 — Dedicated APIC entry and EOI dispatch foundation
+
+The BSP APIC IDT/dispatch plumbing is now implemented as a disabled foundation:
+
+- IDT vectors `0x40` (fixed LAPIC scheduler timer), `0xFE` (LAPIC error), and `0xFF` (spurious) have dedicated entries.
+- The timer ISR builds the same synthetic vector/error + saved-GPR + IRET frame contract as the PIC timer path, establishes kernel GS for CPL3-origin interrupts, and passes the saved privilege level to the typed scheduler ABI.
+- The timer ISR calls the APIC dispatcher before asking the scheduler to preempt. It never sends PIC EOI.
+- The dispatcher invokes the existing timer callback with the saved-GPR frame, then owns exactly one LAPIC EOI for accepted non-spurious vectors.
+- The error vector reads/clears ESR and sends one EOI. The spurious vector increments its counter and sends no EOI. Unexpected valid external vectors are counted and retired with one EOI; non-APIC/system vectors are rejected without EOI.
+- The kernel binding entry requires IF=0 and is BSP-only. Before a controller is bound, spurious delivery safely returns without EOI while any other APIC delivery fail-stops rather than returning with an unretired in-service vector.
+- Host tests use a fake LAPIC register page to verify timer callback frame offset, error ESR clearing, exactly-once EOI, spurious no-EOI, and rejection of system vectors.
+
+**Still disabled:** no current boot path calls the binding entry; no LAPIC MMIO mapping, IA32_APIC_BASE write, SVR software enable, timer LVT unmask, or APIC timer calibration/handoff is performed. APs remain offline. The existing PIC/PIT remains the only active scheduler timer.
+
+Next: add the read-only BSP LAPIC MMIO mapping and APIC-base admission proof, then implement calibration against a stable PM-timer/PIT reference. Only after readback and masked-state verification may a later change bind the dispatcher, unmask the timer, and perform a tested PIT-to-LAPIC break-before-make handoff.
