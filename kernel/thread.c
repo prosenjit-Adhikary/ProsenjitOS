@@ -1,5 +1,6 @@
 #include <stddef.h>
 #include "thread.h"
+#include "segment_state.h"
 #include "ipc.h"
 #include "heap.h"
 #include "memory.h"
@@ -8,6 +9,26 @@
 static struct pros_thread *runq_head;
 static struct pros_thread *runq_tail;
 static struct pros_thread *current_thread;
+
+static void thread_segment_state_fail_closed(void)
+{
+    for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
+}
+
+static void thread_clear_current_segment_state(void)
+{
+    if (pros_segment_state_detach_current(current_thread) !=
+        PROS_SEGMENT_STATE_OK)
+        thread_segment_state_fail_closed();
+    current_thread = 0;
+}
+
+static void thread_switch_segment_state(struct pros_thread *prev,
+                                        struct pros_thread *next)
+{
+    if (pros_segment_state_switch(prev, next) != PROS_SEGMENT_STATE_OK)
+        thread_segment_state_fail_closed();
+}
 static struct pros_thread *thread_registry;
 
 extern int cpu_set_kernel_stack(uint64_t stack_top);
@@ -231,7 +252,7 @@ void thread_bootstrap(struct pros_thread *thread) {
     if (!thread || !thread->entry) for (;;) __asm__ volatile ("cli; hlt");
     ((void (*)(void))(uintptr_t)thread->entry)();
     thread->state = PROS_THREAD_DEAD;
-    current_thread = 0;
+    thread_clear_current_segment_state();
     (void)thread_activate_bootstrap_stack();
     for (;;) __asm__ volatile ("cli; hlt");
 }
@@ -392,7 +413,7 @@ int thread_terminate_process(struct pros_process *process) {
 
     /* No dead process thread may remain visible as the current thread. */
     if (terminated_current) {
-        current_thread = 0;
+        thread_clear_current_segment_state();
         /* The dead thread may be reaped after this transition. */
         (void)thread_activate_bootstrap_stack();
     }
@@ -570,6 +591,7 @@ int thread_schedule(void) {
         return -1;
     }
 
+    thread_switch_segment_state(prev, next);
     current_thread = next;
     current_thread->state = PROS_THREAD_RUNNING;
     return 0;
@@ -636,7 +658,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
             prev->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
             prev->state = PROS_THREAD_DEAD;
         }
-        current_thread = 0;
+        thread_clear_current_segment_state();
         (void)thread_activate_bootstrap_stack();
         for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
     }
@@ -651,7 +673,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
             prev, current_frame, frame_kind);
         if (!prev->interrupt_frame) {
             prev->state = PROS_THREAD_DEAD;
-            current_thread = 0;
+            thread_clear_current_segment_state();
             (void)thread_activate_bootstrap_stack();
             for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
         }
@@ -693,7 +715,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
                  * enabling interrupts so an idle IRQ cannot overwrite its
                  * saved syscall frame.
                  */
-                current_thread = 0;
+                thread_clear_current_segment_state();
                 (void)thread_activate_bootstrap_stack();
                 for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
             }
