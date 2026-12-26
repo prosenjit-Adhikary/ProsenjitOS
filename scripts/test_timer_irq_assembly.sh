@@ -24,13 +24,20 @@ save_decision="$(line_of 'mov r12d, eax')"
 eoi="$(line_of 'call pic_eoi_master')"
 schedule="$(line_of 'call thread_schedule_interrupt')"
 frame_kind="$(line_of 'mov esi, 1')"
-user_cpl="$(line_of 'test qword [rbx + 144], 3')"
-user_preempt_gate="$(line_of 'jnz .timer_no_switch')"
 frame_kind_test="$(grep -nF 'test qword [rbx + 144], 3' <<<"$isr" | tail -n1 | cut -d: -f1)"
+user_frame_kind="$(line_of 'mov esi, 2')"
 compare="$(line_of 'cmp rax, rdx')"
-(( user_cpl < user_preempt_gate && user_preempt_gate < frame_kind &&
-   frame_kind < frame_kind_test && frame_kind_test < schedule )) || {
-    echo "timer entry does not gate CPL3 preemption before scheduler handoff" >&2
+(( frame_kind < frame_kind_test && frame_kind_test < user_frame_kind &&
+   user_frame_kind < schedule )) || {
+    echo "timer entry does not derive CPL3 frame kind before scheduler handoff" >&2
+    exit 1
+}
+if grep -Fq 'jnz .timer_no_switch' <<<"$(sed -n \"${frame_kind_test},${schedule}p\" <<<\"$isr\")"; then
+    echo "timer entry still suppresses validated CPL3 scheduling" >&2
+    exit 1
+fi
+grep -Fq 'validated CPL3 frames' <<<"$isr" || {
+    echo "timer entry does not document the validated CPL3 frame contract" >&2
     exit 1
 }
 
