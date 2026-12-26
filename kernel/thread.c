@@ -11,9 +11,26 @@ extern int cpu_set_kernel_stack(uint64_t stack_top);
 #include "heap.h"
 #include "memory.h"
 #include "paging.h"
+#include "ticket_lock.h"
 
 static struct pros_thread *runq_head;
 static struct pros_thread *runq_tail;
+/*
+ * Serializes only run-queue links and queue-membership/state transitions.
+ * It does not make current_thread, the thread registry, process lifetime,
+ * IPC wait queues, or stack reclamation SMP-safe; AP scheduling stays disabled.
+ */
+static struct pros_ticket_lock thread_runq_lock = PROS_TICKET_LOCK_INITIALIZER;
+
+static uint64_t thread_runq_lock_acquire(void)
+{
+    return pros_ticket_lock_acquire(&thread_runq_lock);
+}
+
+static void thread_runq_lock_release(uint64_t flags)
+{
+    pros_ticket_lock_release(&thread_runq_lock, flags);
+}
 static struct pros_thread *current_thread;
 
 #ifdef PROSENJIT_HOST_TEST
@@ -267,17 +284,31 @@ static void thread_restore_kernel_stack(const struct pros_thread *thread) {
         thread_segment_state_fail_closed();
 }
 
-/* Queue membership and thread state must change as one scheduler operation. */
-static int thread_is_queued(const struct pros_thread *thread) {
+/* Caller holds thread_runq_lock. */
+static int thread_is_queued_locked(const struct pros_thread *thread)
+{
     return thread && (thread == runq_head || thread->next || thread->prev);
 }
 
+static int thread_is_queued(const struct pros_thread *thread)
+{
+    uint64_t flags = thread_runq_lock_acquire();
+    int queued = thread_is_queued_locked(thread);
+    thread_runq_lock_release(flags);
+    return queued;
+}
+
 /* Unlink a specific queued thread without disturbing other runnable entries. */
-static int thread_remove_queued(struct pros_thread *thread) {
+static int thread_remove_queued(struct pros_thread *thread)
+{
     if (!thread) return -1;
+    uint64_t flags = thread_runq_lock_acquire();
     struct pros_thread *it = runq_head;
     while (it && it != thread) it = it->next;
-    if (!it) return -1;
+    if (!it) {
+        thread_runq_lock_release(flags);
+        return -1;
+    }
 
     if (it->prev) it->prev->next = it->next;
     else runq_head = it->next;
@@ -285,6 +316,7 @@ static int thread_remove_queued(struct pros_thread *thread) {
     else runq_tail = it->prev;
     it->next = 0;
     it->prev = 0;
+    thread_runq_lock_release(flags);
     return 0;
 }
 
@@ -480,9 +512,8 @@ int thread_terminate_process(struct pros_process *process) {
 
     int terminated_current = 0;
 
-    /* Remove process-owned threads from the run queue before clearing their
-     * next/prev links. These fields are the run-queue links, so clearing them
-     * first can truncate traversal of unrelated runnable threads. */
+    /* Remove process-owned threads while holding the shared run-queue lock. */
+    uint64_t runq_flags = thread_runq_lock_acquire();
     struct pros_thread *prev = 0;
     struct pros_thread *it = runq_head;
     while (it) {
@@ -497,6 +528,7 @@ int thread_terminate_process(struct pros_process *process) {
         }
         it = next;
     }
+    thread_runq_lock_release(runq_flags);
 
     for (struct pros_thread *thread = thread_registry; thread; thread = thread->registry_next) {
         if (thread->process != process || thread->state == PROS_THREAD_DEAD) continue;
@@ -601,13 +633,18 @@ int thread_reap_kernel(struct pros_thread *thread) {
 
 int thread_set_state(struct pros_thread *thread, uint32_t state) {
     if (!thread || state > PROS_THREAD_DEAD) return -1;
-    if (thread->state == PROS_THREAD_DEAD && state != PROS_THREAD_DEAD)
+    uint64_t flags = thread_runq_lock_acquire();
+    if (thread->state == PROS_THREAD_DEAD && state != PROS_THREAD_DEAD) {
+        thread_runq_lock_release(flags);
         return -1;
-    /* A queued thread cannot become BLOCKED/DEAD behind the run queue's back.
-     * Callers must use the scheduler/wait/termination paths to unlink it first. */
-    if (state != thread->state && thread_is_queued(thread))
+    }
+    /* Queue membership and state transition are one locked operation. */
+    if (state != thread->state && thread_is_queued_locked(thread)) {
+        thread_runq_lock_release(flags);
         return -1;
+    }
     thread->state = state;
+    thread_runq_lock_release(flags);
     return 0;
 }
 
@@ -616,12 +653,15 @@ uint32_t thread_state(const struct pros_thread *thread) {
 }
 
 int thread_enqueue(struct pros_thread *thread) {
-    if (!thread || thread->state == PROS_THREAD_DEAD ||
+    if (!thread) return -1;
+    uint64_t flags = thread_runq_lock_acquire();
+    if (thread->state == PROS_THREAD_DEAD ||
         thread->state == PROS_THREAD_BLOCKED ||
-        !thread_process_runnable(thread))
+        !thread_process_runnable(thread) ||
+        thread->next || thread->prev || runq_head == thread) {
+        thread_runq_lock_release(flags);
         return -1;
-    if (thread->next || thread->prev || runq_head == thread)
-        return -1;
+    }
 
     thread->state = PROS_THREAD_READY;
     thread->next = 0;
@@ -629,17 +669,23 @@ int thread_enqueue(struct pros_thread *thread) {
     if (runq_tail) runq_tail->next = thread;
     else runq_head = thread;
     runq_tail = thread;
+    thread_runq_lock_release(flags);
     return 0;
 }
 
 struct pros_thread *thread_dequeue(void) {
+    uint64_t flags = thread_runq_lock_acquire();
     struct pros_thread *thread = runq_head;
-    if (!thread) return 0;
+    if (!thread) {
+        thread_runq_lock_release(flags);
+        return 0;
+    }
     runq_head = thread->next;
     if (runq_head) runq_head->prev = 0;
     else runq_tail = 0;
     thread->next = 0;
     thread->prev = 0;
+    thread_runq_lock_release(flags);
     return thread;
 }
 
