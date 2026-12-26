@@ -107,6 +107,18 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # Descriptor-only segment state host tests need a kernel/ISO regression
+  # build but do not require native BIOS boot.
+  case "$path" in
+    tests/segment_state_test.c|tests/user_segment_state_test.c)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      fs_diag=true
+      timer_tests=true
+      ;;
+  esac
+
   # CPU feature discovery reuses the boot-captured CPUID snapshot and is
   # shared by native BIOS and Multiboot2 kernel boots.
   case "$path" in
