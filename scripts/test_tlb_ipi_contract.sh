@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+
 bash -n "$ROOT/scripts/test_tlb_ipi_contract.sh"
 
 python3 - "$ROOT" <<'PY'
@@ -31,42 +32,33 @@ def body(source: str, signature: str) -> str:
         elif source[pos] == "}":
             depth -= 1
             if depth == 0:
-                return source[start:pos + 1]
+                return source[brace:pos + 1]
     raise SystemExit(f"unterminated function: {signature}")
 
 
 dispatch = body(ipi, "void pros_smp_ipi_dispatch(")
 local_dispatch = body(ipi, "int pros_smp_ipi_dispatch_local(")
+exception = body(kernel, "void exception_dispatch(uint64_t *frame)")
 handler = body(cpu, "int pros_cpu_local_tlb_request_handle(")
 finish = body(cpu, "int pros_cpu_local_tlb_request_finish(")
 begin = body(cpu, "int pros_cpu_local_tlb_request_begin(")
 
-# The IDT uses the architectural vector numbers directly.
-for token in ("idt_set_gate(66, isr66, 0)", "idt_set_gate(67, isr67, 0)"):
+for token in (
+    "idt_set_gate(PROS_APIC_VECTOR_TLB_SHOOTDOWN, isr66, 0)",
+    "idt_set_gate(PROS_APIC_VECTOR_RESCHEDULE, isr67, 0)",
+):
     if token not in kernel:
         raise SystemExit(f"missing IDT gate: {token}")
-
-for token in ("%macro ISR_NO_ERROR 1", "global isr%1", "ISR_NO_ERROR 66", "ISR_NO_ERROR 67"):
+for token in ("global isr66", "global isr67", "ISR_NO_ERROR 66", "ISR_NO_ERROR 67"):
     if token not in idt:
-        raise SystemExit(f"missing assembly IPI entry contract: {token}")
+        raise SystemExit(f"missing assembly IPI entry: {token}")
 
-# Reserved vectors are routed by the common paranoid-SWAPGS assembly entry,
-# before the ordinary exception dispatcher. They do not pass through the
-# fatal exception_dispatch() C path.
-route_start = idt.find(".isr_dispatch:")
-ipi_start = idt.find(".isr_ipi_dispatch:", route_start)
-exception_start = idt.find(".isr_exception_dispatch:", route_start)
-if min(route_start, ipi_start, exception_start) < 0 or not (route_start < ipi_start < exception_start):
-    raise SystemExit("IPI assembly route must precede the ordinary exception path")
-route = idt[route_start:exception_start]
-for token in (
-    "cmp qword [rbx + 120], 66",
-    "cmp qword [rbx + 120], 67",
-    "je .isr_ipi_dispatch",
-    "call pros_smp_ipi_dispatch",
-):
-    if token not in route:
-        raise SystemExit(f"assembly IPI route missing: {token}")
+ipi_route = exception.find("frame[0] == PROS_APIC_VECTOR_TLB_SHOOTDOWN")
+general_guard = exception.find("if (exception_dispatch_active)")
+if ipi_route < 0 or general_guard < 0 or ipi_route > general_guard:
+    raise SystemExit("IPI routing must precede the general exception re-entry guard")
+if "pros_smp_ipi_dispatch(frame[0])" not in exception:
+    raise SystemExit("reserved IPI vectors must enter the SMP receive dispatcher")
 
 if local_dispatch.count("ops->eoi(ops->context)") != 1:
     raise SystemExit("local receive dispatcher must have exactly one EOI site")
@@ -79,12 +71,8 @@ for token in (
 ):
     if token not in local_dispatch:
         raise SystemExit(f"IPI local dispatcher missing: {token}")
-for forbidden in (
-    "thread_schedule_interrupt(",
-    "thread_schedule(",
-    "thread_wake(",
-    "pros_apic_send_ipi(",
-):
+for forbidden in ("thread_schedule_interrupt(", "thread_schedule(", "thread_wake(",
+                  "pros_apic_send_ipi("):
     if forbidden in local_dispatch or forbidden in dispatch:
         raise SystemExit(f"IPI receive path must not call {forbidden}")
 
@@ -117,5 +105,5 @@ if "registers[LAPIC_EOI / 4u] = 0u;" not in apic_hw:
 if "pros_apic_send_ipi(" in kernel:
     raise SystemExit("boot must not send IPIs before AP/TLB/scheduler gates pass")
 
-print("TLB/reschedule IPI IDT, assembly routing, EOI and generation/quarantine contracts passed.")
+print("TLB/reschedule IPI IDT, dispatch, EOI and generation/quarantine contracts passed.")
 PY

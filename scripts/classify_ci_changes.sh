@@ -110,7 +110,7 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   # Descriptor-only segment state host tests need a kernel/ISO regression
   # build but do not require native BIOS boot.
   case "$path" in
-    tests/cpu_arch_test.c|tests/segment_state_test.c|tests/user_segment_state_test.c)
+    tests/cpu_arch_test.c|tests/cpu_arch_test.c|tests/segment_state_test.c|tests/user_segment_state_test.c)
       kernel_build=true
       iso_build=true
       iso_boot=true
