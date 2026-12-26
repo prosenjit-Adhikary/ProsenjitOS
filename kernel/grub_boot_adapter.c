@@ -249,17 +249,31 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
                 return -4;
             framebuffer_tag_seen = 1u;
 
-            /* The framebuffer request is optional. Ignore valid but unsupported
-             * indexed, 24-bit, or nonstandard channel layouts rather than
-             * preventing an otherwise valid text-mode boot. */
-            if (size >= 38u && tag[28u] == 32u && tag[29u] == 1u) {
-                if (tag[32u] == 16u && tag[33u] == 8u && tag[34u] == 8u &&
-                    tag[35u] == 8u && tag[36u] == 0u && tag[37u] == 8u) {
-                    framebuffer_format = PROSENJIT_BOOT_FRAMEBUFFER_BGRX8888;
-                } else if (tag[32u] == 0u && tag[33u] == 8u &&
-                           tag[34u] == 8u && tag[35u] == 8u &&
-                           tag[36u] == 16u && tag[37u] == 8u) {
-                    framebuffer_format = PROSENJIT_BOOT_FRAMEBUFFER_RGBX8888;
+            /* The framebuffer request is optional. Validate the source
+             * variant's payload before ignoring a valid but unsupported mode. */
+            if (tag[29u] == 0u) {
+                uint64_t palette_bytes;
+                uint16_t palette_colors;
+                if (size < 34u)
+                    return -4;
+                palette_colors = (uint16_t)tag[32u] |
+                                 ((uint16_t)tag[33u] << 8);
+                palette_bytes = (uint64_t)palette_colors * 3u;
+                if (palette_bytes > (uint64_t)size - 34u)
+                    return -4;
+            } else if (tag[29u] == 1u) {
+                if (size < 38u)
+                    return -4;
+                if (tag[28u] == 32u) {
+                    if (tag[32u] == 16u && tag[33u] == 8u &&
+                        tag[34u] == 8u && tag[35u] == 8u &&
+                        tag[36u] == 0u && tag[37u] == 8u) {
+                        framebuffer_format = PROSENJIT_BOOT_FRAMEBUFFER_BGRX8888;
+                    } else if (tag[32u] == 0u && tag[33u] == 8u &&
+                               tag[34u] == 8u && tag[35u] == 8u &&
+                               tag[36u] == 16u && tag[37u] == 8u) {
+                        framebuffer_format = PROSENJIT_BOOT_FRAMEBUFFER_RGBX8888;
+                    }
                 }
             }
 
