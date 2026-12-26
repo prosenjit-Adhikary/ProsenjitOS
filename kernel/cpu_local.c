@@ -391,3 +391,176 @@ int pros_cpu_local_current_xapic(
     *cpu_out = cpu;
     return PROS_CPU_LOCAL_OK;
 }
+
+int pros_cpu_local_tlb_request_begin(struct pros_cpu_local *cpu,
+                                     uint64_t virtual_address,
+                                     uint64_t *generation_out)
+{
+    uint32_t state;
+    uint64_t request;
+    uint64_t ack;
+    uint64_t abandoned;
+    uint32_t expected;
+
+    if (!cpu || !generation_out || virtual_address == 0u ||
+        (virtual_address & 0xFFFu) != 0u)
+        return PROS_CPU_LOCAL_EINVAL;
+    if (cpu->self != (uint64_t)(uintptr_t)cpu ||
+        __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 1u ||
+        __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 1u)
+        return PROS_CPU_LOCAL_ESTATE;
+
+    /*
+     * A timed-out request can be retired only after its matching ACK is
+     * visible. In particular, never reuse an address/generation while an
+     * earlier INVLPG may still arrive on the target CPU.
+     */
+    for (uint32_t attempt = 0u; attempt < 3u; ++attempt) {
+        state = __atomic_load_n(&cpu->tlb_ipi_busy, __ATOMIC_ACQUIRE);
+        request = __atomic_load_n(&cpu->tlb_ipi_request_generation,
+                                  __ATOMIC_ACQUIRE);
+        ack = __atomic_load_n(&cpu->tlb_ipi_ack_generation,
+                              __ATOMIC_ACQUIRE);
+        abandoned = __atomic_load_n(&cpu->tlb_ipi_abandoned_generation,
+                                    __ATOMIC_ACQUIRE);
+
+        if (state == 1u || state == 2u) {
+            if (request == 0u || ack != request || abandoned != request)
+                return PROS_CPU_LOCAL_EBUSY;
+            expected = state;
+            if (!__atomic_compare_exchange_n(&cpu->tlb_ipi_busy, &expected,
+                                             0u, 0, __ATOMIC_ACQ_REL,
+                                             __ATOMIC_ACQUIRE))
+                continue;
+            __atomic_store_n(&cpu->tlb_ipi_abandoned_generation, 0u,
+                             __ATOMIC_RELEASE);
+            continue;
+        }
+        if (state != 0u || request != ack || abandoned != 0u)
+            return PROS_CPU_LOCAL_EBUSY;
+
+        expected = 0u;
+        if (!__atomic_compare_exchange_n(&cpu->tlb_ipi_busy, &expected,
+                                         1u, 0, __ATOMIC_ACQ_REL,
+                                         __ATOMIC_ACQUIRE))
+            continue;
+
+        /* The busy claim serializes senders. The caller sends the IPI only
+         * after this function returns, so request/address publication is
+         * complete before the target can enter its handler. */
+        request = __atomic_load_n(&cpu->tlb_ipi_request_generation,
+                                  __ATOMIC_RELAXED);
+        ack = __atomic_load_n(&cpu->tlb_ipi_ack_generation,
+                              __ATOMIC_ACQUIRE);
+        abandoned = __atomic_load_n(&cpu->tlb_ipi_abandoned_generation,
+                                    __ATOMIC_ACQUIRE);
+        if (request != ack || abandoned != 0u) {
+            __atomic_store_n(&cpu->tlb_ipi_busy, 0u, __ATOMIC_RELEASE);
+            return PROS_CPU_LOCAL_ESTATE;
+        }
+        if (request == UINT64_MAX) {
+            __atomic_store_n(&cpu->tlb_ipi_busy, 0u, __ATOMIC_RELEASE);
+            return PROS_CPU_LOCAL_EOVERFLOW;
+        }
+
+        __atomic_store_n(&cpu->tlb_ipi_virtual_address, virtual_address,
+                         __ATOMIC_RELAXED);
+        __atomic_store_n(&cpu->tlb_ipi_request_generation, request + 1u,
+                         __ATOMIC_RELEASE);
+        *generation_out = request + 1u;
+        return PROS_CPU_LOCAL_OK;
+    }
+
+    return PROS_CPU_LOCAL_EBUSY;
+}
+
+int pros_cpu_local_tlb_request_finish(struct pros_cpu_local *cpu,
+                                      uint64_t generation,
+                                      uint8_t timed_out)
+{
+    uint32_t state;
+    uint32_t expected;
+    uint64_t request;
+    uint64_t ack;
+
+    if (!cpu || generation == 0u || timed_out > 1u)
+        return PROS_CPU_LOCAL_EINVAL;
+
+    state = __atomic_load_n(&cpu->tlb_ipi_busy, __ATOMIC_ACQUIRE);
+    request = __atomic_load_n(&cpu->tlb_ipi_request_generation,
+                              __ATOMIC_ACQUIRE);
+    ack = __atomic_load_n(&cpu->tlb_ipi_ack_generation, __ATOMIC_ACQUIRE);
+    if ((state != 1u && state != 2u) || request != generation ||
+        ack == UINT64_MAX || (ack != generation && request != ack + 1u))
+        return PROS_CPU_LOCAL_ESTATE;
+
+    if (timed_out && state == 1u)
+        __atomic_store_n(&cpu->tlb_ipi_abandoned_generation, generation,
+                         __ATOMIC_RELEASE);
+
+    ack = __atomic_load_n(&cpu->tlb_ipi_ack_generation, __ATOMIC_ACQUIRE);
+    if (ack != generation)
+        return PROS_CPU_LOCAL_EBUSY;
+
+    /* The target publishes busy=2 before ACK when it observes abandonment.
+     * If it read abandonment just before the sender timed out, it leaves
+     * busy=1; the ACK recheck above makes either ordering safely reclaimable. */
+    state = __atomic_load_n(&cpu->tlb_ipi_busy, __ATOMIC_ACQUIRE);
+    if (state != 1u && state != 2u)
+        return PROS_CPU_LOCAL_ESTATE;
+    expected = state;
+    if (!__atomic_compare_exchange_n(&cpu->tlb_ipi_busy, &expected, 0u, 0,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        return PROS_CPU_LOCAL_EBUSY;
+    __atomic_store_n(&cpu->tlb_ipi_abandoned_generation, 0u,
+                     __ATOMIC_RELEASE);
+    return PROS_CPU_LOCAL_OK;
+}
+
+int pros_cpu_local_tlb_request_handle(
+    struct pros_cpu_local *cpu,
+    pros_cpu_local_tlb_invalidate_fn invalidate,
+    void *context)
+{
+    uint32_t busy;
+    uint64_t request;
+    uint64_t ack;
+    uint64_t abandoned;
+    uint64_t virtual_address;
+
+    if (!cpu || !invalidate)
+        return PROS_CPU_LOCAL_EINVAL;
+    if (cpu->self != (uint64_t)(uintptr_t)cpu ||
+        __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 1u ||
+        __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 1u)
+        return PROS_CPU_LOCAL_ESTATE;
+
+    busy = __atomic_load_n(&cpu->tlb_ipi_busy, __ATOMIC_ACQUIRE);
+    request = __atomic_load_n(&cpu->tlb_ipi_request_generation,
+                              __ATOMIC_ACQUIRE);
+    ack = __atomic_load_n(&cpu->tlb_ipi_ack_generation, __ATOMIC_ACQUIRE);
+    virtual_address = __atomic_load_n(&cpu->tlb_ipi_virtual_address,
+                                      __ATOMIC_ACQUIRE);
+    abandoned = __atomic_load_n(&cpu->tlb_ipi_abandoned_generation,
+                                __ATOMIC_ACQUIRE);
+    if (busy != 1u || request == 0u || ack == UINT64_MAX ||
+        request != ack + 1u ||
+        (abandoned != 0u && abandoned != request) ||
+        virtual_address == 0u || (virtual_address & 0xFFFu) != 0u)
+        return PROS_CPU_LOCAL_ESTATE;
+
+    invalidate(context, virtual_address);
+    __asm__ volatile ("" ::: "memory");
+
+    /* Late-ACK ordering: if the sender marked this generation abandoned
+     * while INVLPG ran, publish busy=2 before publishing the matching ACK.
+     * If it marks abandonment after this read, it will observe ACK itself. */
+    abandoned = __atomic_load_n(&cpu->tlb_ipi_abandoned_generation,
+                                __ATOMIC_ACQUIRE);
+    if (abandoned == request)
+        __atomic_store_n(&cpu->tlb_ipi_busy, 2u, __ATOMIC_RELEASE);
+    __atomic_store_n(&cpu->tlb_ipi_ack_generation, request, __ATOMIC_RELEASE);
+    __atomic_fetch_add(&cpu->tlb_ipi_invalidation_count, 1u,
+                       __ATOMIC_RELAXED);
+    return PROS_CPU_LOCAL_OK;
+}
