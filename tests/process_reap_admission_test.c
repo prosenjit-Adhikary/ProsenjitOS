@@ -258,10 +258,11 @@ int main(void)
     atomic_store(&lookup_result, -99);
 
     uint64_t registry_flags = process_test_registry_lock();
+    /* The held owner ticket is included in next-owner, so wait for 2/3. */
     if (pthread_create(&claim_thread, 0, claim_worker, 0) != 0 ||
-        wait_for_waiters(1u) != 0 ||
+        wait_for_waiters(2u) != 0 ||
         pthread_create(&lookup_thread, 0, lookup_worker, 0) != 0 ||
-        wait_for_waiters(2u) != 0) {
+        wait_for_waiters(3u) != 0) {
         process_test_registry_unlock(registry_flags);
         fprintf(stderr, "registry race worker admission failed\n");
         return 1;
