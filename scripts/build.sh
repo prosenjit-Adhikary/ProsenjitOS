@@ -150,6 +150,13 @@ bash "$ROOT/scripts/test_tlb_shootdown_contract.sh"
 bash "$ROOT/scripts/test_address_space_tlb_reclaim_contract.sh"
 "$BUILD/cpu_local_test"
 
+# Validate current-CPU fault-state isolation with two independent CPU-local records.
+gcc -std=c11 -Wall -Wextra -Werror -pedantic -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/usercopy.c" "$ROOT/tests/usercopy_percpu_test.c" \
+    -o "$BUILD/usercopy_percpu_test"
+"$BUILD/usercopy_percpu_test"
+bash "$ROOT/scripts/test_usercopy_percpu_contract.sh"
+
 # Validate private GDT/TSS descriptor construction without LGDT/LTR or GS writes.
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
     "$ROOT/kernel/cpu_arch.c" "$ROOT/tests/cpu_arch_test.c" \
@@ -230,7 +237,7 @@ bash "$ROOT/scripts/test_smp_ipi_assembly.sh"
 
 nasm -f elf64 "$ROOT/boot/multiboot2_header.asm" -o "$BUILD/obj/multiboot2_header.o"
 nasm -f elf64 "$ROOT/boot/entry.asm" -o "$BUILD/obj/entry.o"
-nasm -f elf64 "$ROOT/kernel/usercopy.asm" -o "$BUILD/obj/usercopy_asm.o"
+nasm -I"$ROOT/" -f elf64 "$ROOT/kernel/usercopy.asm" -o "$BUILD/obj/usercopy_asm.o"
 nasm -f elf64 "$ROOT/kernel/idt.asm" -o "$BUILD/obj/idt.o"
 nasm -f elf64 "$ROOT/kernel/context_switch.asm" -o "$BUILD/obj/context_switch.o"
 

@@ -146,6 +146,20 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # Usercopy fault recovery is a privileged GS-relative assembly path. Its
+  # state, C helpers, offset ABI and boot order require both boot modes.
+  case "$path" in
+    kernel/usercopy.c|kernel/usercopy.asm|kernel/include/usercopy.h|kernel/include/cpu_local.h|kernel/include/cpu_local_offsets.h|kernel/include/cpu_local_offsets.inc|kernel/cpu_local.c|kernel/kernel.c|tests/usercopy_percpu_test.c|scripts/test_usercopy_percpu_contract.sh)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      timer_tests=true
+      fs_diag=true
+      ;;
+  esac
+
   # CPU feature discovery reuses the boot-captured CPUID snapshot and is
   # shared by native BIOS and Multiboot2 kernel boots.
   case "$path" in

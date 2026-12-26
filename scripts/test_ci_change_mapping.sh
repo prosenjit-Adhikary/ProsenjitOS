@@ -362,4 +362,31 @@ run_case address-space-tlb-reclaim-header kernel/include/address_space.h \
 run_case address-space-tlb-reclaim-contract scripts/test_address_space_tlb_reclaim_contract.sh \
   kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
 
+run_case usercopy-cpu-local-header kernel/include/cpu_local.h \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
+
+run_case usercopy-offsets-header kernel/include/cpu_local_offsets.h \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
+
+run_case usercopy-offsets-asm kernel/include/cpu_local_offsets.inc \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
+
+run_case usercopy-c-source kernel/usercopy.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
+
+run_case usercopy-asm-source kernel/usercopy.asm \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
+
+run_case usercopy-cpu-local-layout kernel/cpu_local.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
+
+run_case usercopy-exception-boot-order kernel/kernel.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true desktop_tests true security_service_tests true timer_tests true fs_diag true
+
+run_case usercopy-host-test tests/usercopy_percpu_test.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
+
+run_case usercopy-contract scripts/test_usercopy_percpu_contract.sh \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
+
 echo "ProsenjitOS CI changed-path dependency mapping tests passed."
