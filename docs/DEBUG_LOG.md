@@ -2403,3 +2403,10 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Reserved PML4[256] for kernel test/stack mappings, PML4[384] for MMIO, and PML4[416] for firmware aliases during BSP `paging_init()`, before address spaces are copied.
 - Added a boot self-test that creates an address space first, then creates one kernel mapping, one MMIO alias and one firmware alias; the test walks the copied root and verifies all three new PTEs are visible there.
 - The test unmaps all temporary aliases and frees its temporary PMM page. APs remain offline; this does not implement remote TLB invalidation or scheduler/lifetime synchronization.
+
+
+## 2026-12-26 — process address-space initialization regression
+
+- QEMU ISO boot reached the ELF negative self-test but `pros_elf_selftest()` returned `-14` because `process_init()` called `address_space_create()` on stack storage whose VM root/owned-page fields were uninitialized.
+- Fixed `process_init()` to initialize the fresh `pros_address_space` before creation. Added a deterministic ELF regression that poisons the incoming root, owned-page pointer and active CPU mask before calling `process_init()`.
+- Re-run exact-head Build/Boot and Security checks; do not count the earlier ISO run as passing. Native BIOS QEMU was skipped on that failed run.
