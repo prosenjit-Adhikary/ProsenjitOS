@@ -79,6 +79,23 @@ int main(void)
         object_release(&channel.object) != 0)
         return 4;
 
+    /* A failed wake must leave the waiter and its pin available for cancellation. */
+    test_thread.state = PROS_THREAD_RUNNING;
+    if (ipc_channel_init(&channel) != PROSENJIT_IPC_OK ||
+        ipc_channel_wait(&channel, &test_thread) != PROSENJIT_IPC_OK)
+        return 5;
+    test_thread.state = PROS_THREAD_READY;
+    if (ipc_channel_send(&channel, payload, sizeof(payload)) != PROSENJIT_IPC_OK ||
+        channel.waiter_count != 1u ||
+        __atomic_load_n(&channel.object.refcount, __ATOMIC_ACQUIRE) != 2u ||
+        ipc_channel_cancel_waiter(&channel, &test_thread) != PROSENJIT_IPC_OK ||
+        __atomic_load_n(&channel.object.refcount, __ATOMIC_ACQUIRE) != 1u ||
+        ipc_channel_receive(&channel, received, sizeof(received),
+                            &received_length) != PROSENJIT_IPC_OK ||
+        received_length != sizeof(payload) ||
+        object_release(&channel.object) != 0)
+        return 5;
+
     test_thread.state = PROS_THREAD_RUNNING;
     if (ipc_channel_init(&channel) != PROSENJIT_IPC_OK ||
         ipc_channel_wait(&channel, &test_thread) != PROSENJIT_IPC_OK ||
