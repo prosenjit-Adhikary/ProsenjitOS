@@ -2409,3 +2409,10 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - `paging_init()` remains BSP/boot-only and must finish before AP online publication. It builds the initial tree without concurrent AP access.
 - Added a source-level regression contract for wrapper lock boundaries, rollback helper use, no raw PML4 pointer escape, and the locked root snapshot. This contract is not a hardware SMP/TLB test.
 - Explicitly not solved by this prerequisite: user address-space per-space mutation locks, kernel PML4-root propagation to address spaces created before new root slots appear, active-CPU residency tracking, remote TLB shootdown/IPI acknowledgements, page-table reclamation, scheduler/process/thread/IPC lifetime, or AP startup. Local `INVLPG` only invalidates the current CPU; APs remain offline until remote invalidation is implemented and tested.
+
+
+## 2026-12-26 — paging/address-space lock stack refreshed on AP + READY + PMM base
+
+- Restacked shared kernel paging-tree and per-address-space lock/residency work on the reconciled SMP dependency chain. First parent is PMM head `08767ead51e4470e7deb97cb497710be6b2631b0`, which includes AP startup, READY lifecycle and serialized PMM.
+- This note-only refresh requests exact-head Build/Boot and Security Architecture validation of the combined code, CI selectors, source contracts and both boot paths.
+- Address-space residency and single-CPU mutation gate remain prerequisites only. There is no remote TLB shootdown acknowledgement or multi-vCPU proof; APs stay offline.
