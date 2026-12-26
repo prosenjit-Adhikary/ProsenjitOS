@@ -27,6 +27,15 @@ grep -Fq 'test qword [rbx + 128], 3' <<<"$syscall_isr"
 grep -Fq 'swapgs' <<<"$syscall_isr"
 grep -Fq 'test qword [rsp + 8], 3' <<<"$syscall_isr"
 grep -Fq '.syscall_iret:' <<<"$syscall_isr"
+awk '
+    /^\.syscall_restore_switched:/ { switched = 1; next }
+    switched && /jmp \.syscall_iret_selected/ { found = 1; exit }
+    switched && /^\.syscall_check_exit:/ { exit 1 }
+    END { if (!found) exit 1 }
+' <<<"$syscall_isr" || {
+    echo "switched thread RAX must bypass the syscall exit sentinel check" >&2
+    exit 1
+}
 
 grep -Fq 'test qword [rbx + 144], 3' <<<"$timer_isr"
 grep -Fq 'swapgs' <<<"$timer_isr"
