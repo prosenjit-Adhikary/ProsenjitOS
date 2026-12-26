@@ -783,6 +783,51 @@ int kernel_apic_interrupt_init(volatile uint32_t *lapic_registers)
                         __ATOMIC_ACQUIRE) != 0u)
         return PROS_APIC_EBUSY;
 
+    /*
+     * This dispatcher has one BSP-owned counter/timer callback context. Do
+     * not bind it while any AP is starting, online, or stopping; AP delivery
+     * needs per-CPU dispatch state and scheduler synchronization first.
+     */
+    if (!lapic_registers ||
+        boot_cpu_topology_state.cpu_count == 0u ||
+        boot_cpu_topology_state.cpu_count > PROS_CPU_TOPOLOGY_MAX_CPUS ||
+        !boot_cpu_current_local_record ||
+        boot_cpu_current_local_record->online != 1u ||
+        boot_cpu_current_local_record->logical_id !=
+            boot_cpu_topology_state.bsp_index ||
+        pros_cpu_runtime_online_count(&boot_cpu_runtime_state) != 1u ||
+        pros_cpu_runtime_state(&boot_cpu_runtime_state,
+                               boot_cpu_topology_state.bsp_index) !=
+            PROS_CPU_ONLINE)
+        return PROS_APIC_EBUSY;
+
+    for (uint32_t cpu = 0u;
+         cpu < boot_cpu_topology_state.cpu_count; ++cpu) {
+        uint32_t state;
+        if (cpu == boot_cpu_topology_state.bsp_index)
+            continue;
+        state = pros_cpu_runtime_state(&boot_cpu_runtime_state, cpu);
+        if (state == PROS_CPU_STARTING || state == PROS_CPU_ONLINE ||
+            state == PROS_CPU_STOPPING)
+            return PROS_APIC_EBUSY;
+    }
+
+    /* Require all dedicated gates before any APIC controller can be bound. */
+    if ((idt[PROS_APIC_VECTOR_LAPIC_TIMER].type_attr & 0x80u) == 0u ||
+        (idt[PROS_APIC_VECTOR_ERROR].type_attr & 0x80u) == 0u ||
+        (idt[PROS_APIC_VECTOR_SPURIOUS].type_attr & 0x80u) == 0u)
+        return PROS_APIC_EBUSY;
+
+    /* Binding is permitted only while APIC software delivery and LVT sources
+     * are masked; a later activation API must perform its own readback gate. */
+    if ((lapic_registers[0x0F0u / 4u] & (1u << 8)) != 0u ||
+        (lapic_registers[0x0F0u / 4u] & 0xFFu) !=
+            PROS_APIC_VECTOR_SPURIOUS ||
+        (lapic_registers[0x320u / 4u] & (1u << 16)) == 0u ||
+        (lapic_registers[0x370u / 4u] & ((1u << 16) | 0xFFu)) !=
+            ((1u << 16) | PROS_APIC_VECTOR_ERROR))
+        return PROS_APIC_EBUSY;
+
     rc = pros_apic_interrupt_controller_init(
         &boot_apic_interrupt_controller, lapic_registers, timer_dispatch);
     if (rc == PROS_APIC_OK)
