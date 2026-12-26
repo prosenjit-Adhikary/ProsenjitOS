@@ -18,6 +18,7 @@ run_case() {
   local name="$1" path="$2"
   shift 2
   local paths="$TMP/$name.paths" output="$TMP/$name.output"
+  echo "CI path-mapping case: $name -> $path"
   local -A expected=()
   local -a keys=(doc_check kernel_build desktop_tests security_service_tests timer_tests fs_diag iso_build iso_boot native_build native_boot ci_mapping_tests qemu_policy_tests)
   : > "$output"
