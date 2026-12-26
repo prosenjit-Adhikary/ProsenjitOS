@@ -944,7 +944,7 @@ static int kernel_apic_probe_bsp(uint8_t physical_address_bits)
     if (rc != PROS_APIC_OK ||
         lapic.apic_id != (uint8_t)kernel_boot_xapic_id()) {
         if (rc == PROS_APIC_OK)
-            rc = PROS_APIC_EAPICID;
+            rc = PROS_APIC_EFORMAT;
         paging_unmap_mmio_region(mapped, 0x1000u);
         goto fallback;
     }
