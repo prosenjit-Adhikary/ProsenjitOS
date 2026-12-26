@@ -1,5 +1,6 @@
 #include "pci.h"
 #include "paging.h"
+#include "ticket_lock.h"
 
 #define PCI_CONFIG_ADDRESS 0xCF8u
 #define PCI_CONFIG_DATA    0xCFCu
@@ -34,20 +35,17 @@ static uint32_t pci_config_address(uint8_t bus, uint8_t slot,
  * against local IRQ handlers and other CPUs. Multi-register transactions hold
  * this lock and use the private raw accessors.
  */
-static volatile uint8_t pci_config_lock_state;
+static struct pros_ticket_lock pci_config_lock_state =
+    PROS_TICKET_LOCK_INITIALIZER;
+
 static uint64_t pci_config_lock(void)
 {
-    uint64_t flags;
-    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
-    while (__atomic_test_and_set(&pci_config_lock_state, __ATOMIC_ACQUIRE))
-        __asm__ volatile ("pause");
-    return flags;
+    return pros_ticket_lock_acquire(&pci_config_lock_state);
 }
+
 static void pci_config_unlock(uint64_t flags)
 {
-    __atomic_clear(&pci_config_lock_state, __ATOMIC_RELEASE);
-    if (flags & (1ull << 9))
-        __asm__ volatile ("sti" ::: "memory");
+    pros_ticket_lock_release(&pci_config_lock_state, flags);
 }
 static int pci_config_read32_raw(uint8_t bus, uint8_t slot, uint8_t function,
                                  uint8_t offset, uint32_t *value)
