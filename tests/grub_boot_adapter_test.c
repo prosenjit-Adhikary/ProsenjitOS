@@ -270,12 +270,15 @@ int main(void)
     CHECK(build(size, &view) == 0);
     CHECK(view.header->framebuffer_format == PROSENJIT_BOOT_FRAMEBUFFER_RGBX8888);
 
-    /* Reject unsupported pixel layouts, undersized pitch, and duplicate tags. */
+    /* Unsupported optional layouts are ignored without breaking text-mode boot. */
     size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
-    size = append_framebuffer(size, 0x20000000u, 640u, 480u, 2560u, 16u);
+    size = append_framebuffer(size, 0x20000000u, 640u, 480u, 1920u, 16u);
     info[size - 48u + 28u] = 24u;
-    CHECK(build(size, &view) != 0);
+    CHECK(build(size, &view) == 0);
+    CHECK(view.header->framebuffer_format == PROSENJIT_BOOT_FRAMEBUFFER_NONE);
+    CHECK(view.header->framebuffer_phys == 0u);
 
+    /* A supported layout with an undersized pitch is malformed and rejected. */
     size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
     size = append_framebuffer(size, 0x20000000u, 640u, 480u, 100u, 16u);
     CHECK(build(size, &view) != 0);
