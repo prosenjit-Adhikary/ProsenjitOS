@@ -2436,3 +2436,9 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Added a serialized, bounded xAPIC ICR sender with physical unicast only, strict Fixed/INIT/SIPI encodings, high-before-low ordering, pre-send busy refusal and PROS_APIC_EAMBIGUOUS for post-send timeout. The lock acquisition is also bounded.
 - Reserved vectors 0x42/0x43 for future TLB-shootdown/reschedule handlers; they are unavailable to ordinary external-vector/IOAPIC allocation.
 - The IPI sender is deliberately not called by boot. No AP is started or marked online; IPI IDT/EOI, generation acknowledgement, remote TLB quarantine, scheduler/IPC lifetime gates and multi-vCPU tests remain outstanding.
+
+### 2026-12-26 — SMP IPI receive contract added (delivery remains disabled)
+
+- Added IDT gates and common paranoid-SWAPGS dispatch for the reserved TLB-shootdown (`0x42`) and reschedule (`0x43`) vectors.
+- Added a host-testable receive state machine: validate TLB VA, invalidate before ACK, suppress duplicate generations, preserve abandoned requests as late-ACK quarantine, publish reschedule work without scheduling from hard-IPI context, and EOI each received vector exactly once.
+- Added build-time host and assembly source-contract tests. This does not enable LAPIC SVR, invoke IPI sends, integrate address-space generation ownership, or start APs. No SMP readiness claim is made.
