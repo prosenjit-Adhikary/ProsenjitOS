@@ -140,6 +140,18 @@ run_case native-stage2-acpi-memory-map-test scripts/test_native_stage2_memory_ma
 run_case desktop-unit user/desktop/desktop_manager.c \
   desktop_tests true kernel_build false iso_boot false
 
+run_case desktop-abi-contract include/abi/desktop.h \
+  desktop_tests true kernel_build false iso_boot false
+
+run_case desktop-script-contract scripts/test_desktop_abi.sh \
+  desktop_tests true kernel_build false iso_boot false
+
+run_case security-service-implementation user/security/telemetry_service.c \
+  security_service_tests true desktop_tests false kernel_build false
+
+run_case security-service-test-script scripts/test_security_control_center_service.sh \
+  security_service_tests true desktop_tests false kernel_build false
+
 run_case scheduler-abi kernel/include/ipc.h \
   timer_tests true kernel_build true iso_build true iso_boot true fs_diag true
 
