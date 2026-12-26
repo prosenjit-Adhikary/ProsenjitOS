@@ -29,5 +29,9 @@ int pros_acpi_memory_map_from_boot_v1(
 
 int pros_acpi_memory_range_allowed(const struct pros_acpi_memory_map *map,
                                    uint64_t physical, uint64_t length);
+/* Require an MMIO window to be disjoint from every admitted RAM/ACPI range. */
+int pros_acpi_memory_range_disjoint_from_allowed(
+    const struct pros_acpi_memory_map *map,
+    uint64_t physical, uint64_t length);
 
 #endif
