@@ -792,7 +792,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
          * in an interruptible idle loop; a later IRQ can retry scheduling. */
         if (thread_interrupt_should_park_after_switch_failure(prev)) {
             prev->state = thread_ineligible_state(prev);
-            current_thread = 0;
+            thread_clear_current_segment_state();
             (void)thread_activate_bootstrap_stack();
             for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
         }
