@@ -2396,3 +2396,10 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - `paging_init()` remains BSP/boot-only and must finish before AP online publication. It builds the initial tree without concurrent AP access.
 - Added a source-level regression contract for wrapper lock boundaries, rollback helper use, no raw PML4 pointer escape, and the locked root snapshot. This contract is not a hardware SMP/TLB test.
 - Explicitly not solved by this prerequisite: user address-space per-space mutation locks, kernel PML4-root propagation to address spaces created before new root slots appear, active-CPU residency tracking, remote TLB shootdown/IPI acknowledgements, page-table reclamation, scheduler/process/thread/IPC lifetime, or AP startup. Local `INVLPG` only invalidates the current CPU; APs remain offline until remote invalidation is implemented and tested.
+
+
+## 2026-12-26 — shared kernel PML4 root windows
+
+- Reserved PML4[256] for kernel test/stack mappings, PML4[384] for MMIO, and PML4[416] for firmware aliases during BSP `paging_init()`, before address spaces are copied.
+- Added a boot self-test that creates an address space first, then creates one kernel mapping, one MMIO alias and one firmware alias; the test walks the copied root and verifies all three new PTEs are visible there.
+- The test unmaps all temporary aliases and frees its temporary PMM page. APs remain offline; this does not implement remote TLB invalidation or scheduler/lifetime synchronization.
