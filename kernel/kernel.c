@@ -29,6 +29,7 @@
 #include "cpu_arch.h"
 #include "segment_state.h"
 #include "kernel_cpu.h"
+#include "irq_state.h"
 #include "intent.h"
 #include "ipc.h"
 #include "usercopy.h"
@@ -853,6 +854,105 @@ static void kernel_tlb_ipi_invalidate(void *context,
  * here. A reschedule vector is only a deferred hint until per-CPU run queues
  * and thread lifetime ownership are implemented.
  */
+/*
+ * Generation-tagged remote TLB shootdown. Caller may hold an address-space
+ * ticket lock (local IF is already disabled); this routine never acquires
+ * the target address-space lock in interrupt context. A timeout is fail-
+ * closed: the caller must quarantine the root and retain all affected pages.
+ */
+int kernel_tlb_shootdown_mask(uint64_t active_mask, uint64_t virtual_address)
+{
+    struct pros_cpu_local *current;
+    uint64_t current_bit;
+    uint32_t count;
+
+    if ((virtual_address & 0xFFFu) != 0u || virtual_address == 0u)
+        return -1;
+    if (active_mask == 0u)
+        return 0;
+
+    current = kernel_cpu_current_local();
+    if (!current || current->logical_id >= 64u)
+        return -1;
+    current_bit = 1ULL << current->logical_id;
+    if (active_mask & current_bit)
+        __asm__ volatile ("invlpg (%0)" ::
+                          "r"((uintptr_t)virtual_address) : "memory");
+
+    count = boot_cpu_local_registry.count;
+    if (count == 0u || count > 64u)
+        return -1;
+    if (boot_lapic_probe.virtual_address == 0u &&
+        (active_mask & ~current_bit) != 0u)
+        return -1;
+
+    for (uint32_t logical_id = 0u; logical_id < 64u; ++logical_id) {
+        const uint64_t bit = 1ULL << logical_id;
+        struct pros_cpu_local *target;
+        uint64_t generation = 0u;
+        uint32_t send_rc = PROS_APIC_EBUSY;
+        uint32_t acked = 0u;
+
+        if (!(active_mask & bit) || logical_id == current->logical_id)
+            continue;
+        if (logical_id >= count)
+            return -1;
+
+        target = pros_cpu_local_by_id(&boot_cpu_local_registry, logical_id);
+        if (!target ||
+            __atomic_load_n(&target->online, __ATOMIC_ACQUIRE) != 1u ||
+            __atomic_load_n(&target->ipi_ready, __ATOMIC_ACQUIRE) != 1u)
+            return -1;
+
+        if (pros_cpu_local_tlb_request_begin(
+                target, virtual_address, &generation) != PROS_CPU_LOCAL_OK)
+            return -1;
+
+        /*
+         * EBUSY from the ICR wrapper is pre-send only: it wrote neither ICR
+         * register. Retry the same generation; never retry EAMBIGUOUS because
+         * hardware may already have accepted the command.
+         */
+        for (uint32_t attempt = 0u; attempt < 3u; ++attempt) {
+            uint64_t saved_flags = pros_irq_save_disable();
+            int rc = pros_apic_send_ipi(
+                &boot_lapic_probe, target->apic_id, PROS_APIC_IPI_FIXED,
+                PROS_APIC_VECTOR_TLB_SHOOTDOWN, 1u, 0u);
+            pros_irq_restore(saved_flags);
+            send_rc = (uint32_t)(int32_t)rc;
+            if (rc == PROS_APIC_OK)
+                break;
+            if (rc != PROS_APIC_EBUSY)
+                break;
+            __asm__ volatile ("pause" ::: "memory");
+        }
+
+        if (send_rc != (uint32_t)PROS_APIC_OK) {
+            (void)pros_cpu_local_tlb_request_finish(target, generation, 1u);
+            return -1;
+        }
+
+        /* A bounded ACK wait. On timeout the generation remains quarantined
+         * in the target CPU-local record until a matching late ACK arrives. */
+        for (uint32_t spin = 0u;
+             spin < (PROS_APIC_ICR_POLL_LIMIT * 8u); ++spin) {
+            if (__atomic_load_n(&target->tlb_ipi_ack_generation,
+                                __ATOMIC_ACQUIRE) == generation) {
+                acked = 1u;
+                break;
+            }
+            __asm__ volatile ("pause" ::: "memory");
+        }
+        if (!acked ||
+            pros_cpu_local_tlb_request_finish(target, generation,
+                                               acked ? 0u : 1u) !=
+                PROS_CPU_LOCAL_OK)
+            return -1;
+    }
+
+    return 0;
+}
+
 void pros_apic_ipi_dispatch(uint64_t vector)
 {
     struct pros_cpu_local *cpu = 0;
