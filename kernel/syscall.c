@@ -318,13 +318,34 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
             struct pros_intent intent;
             uint64_t reason = PROS_REASON_NONE;
 
+            struct pros_object *pending_object = current
+                ? __atomic_load_n(&current->blocked_object, __ATOMIC_ACQUIRE) : 0;
+            int channel_acquired = 0;
+            if (pending_object) {
+                /*
+                 * A blocked receive already owns the channel across wakeup.
+                 * Take a separate syscall-local pin before ipc_channel_receive
+                 * retires the thread's pending pin. This also lets the retry
+                 * finish if the original handle was closed while blocked.
+                 */
+                if (__atomic_load_n(&pending_object->type, __ATOMIC_ACQUIRE) !=
+                        PROS_OBJECT_IPC ||
+                    object_retain(pending_object) != 0) {
+                    if (process) (void)object_release(&process->object);
+                    registers[0] = PROSENJIT_SYSCALL_EBADF;
+                    return;
+                }
+                channel_object = pending_object;
+                channel_acquired = 1;
+            }
             if (!process || capacity > PROSENJIT_IPC_MESSAGE_MAX || !capacity ||
                 address_space_validate_user_range(&process->address_space, buffer,
                                                    capacity, 1) != 0 ||
                 address_space_validate_user_range(&process->address_space, length_out,
                                                    sizeof(uint32_t), 1) != 0 ||
-                process_acquire_handle(process, handle, PROSENJIT_CAP_READ,
-                                       PROS_OBJECT_IPC, &channel_object) != 0 ||
+                (!channel_acquired &&
+                 process_acquire_handle(process, handle, PROSENJIT_CAP_READ,
+                                        PROS_OBJECT_IPC, &channel_object) != 0) ||
                 security_make_intent(&intent, PROS_INTENT_READ, PROS_OBJECT_IPC,
                                      handle, PROSENJIT_CAP_READ) != 0 ||
                 security_authorize(process, &intent, tid, &reason) != PROS_DECISION_ALLOW) {
