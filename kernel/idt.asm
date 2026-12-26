@@ -416,7 +416,15 @@ isr_common:
 .isr_dispatch:
     lea rdi, [rbx + 120]
     cmp qword [rbx + 120], 2
-    jne .isr_exception_dispatch
+    je .isr_nmi_dispatch
+    ; Keep the APIC vectors ahead of the ordinary exception fallback.
+    cmp qword [rbx + 120], 66
+    je .isr_ipi_dispatch
+    cmp qword [rbx + 120], 67
+    je .isr_ipi_dispatch
+    jmp .isr_exception_dispatch
+
+.isr_nmi_dispatch:
     ; NMI path is deliberately lock-free and non-blocking.
     and rsp, -16
     call nmi_dispatch
@@ -424,12 +432,6 @@ isr_common:
 
     ; Reserved LAPIC IPIs use the same paranoid-SWAPGS entry and must EOI
     ; before returning. The C dispatcher is deliberately non-blocking.
-    cmp qword [rbx + 120], 66
-    je .isr_ipi_dispatch
-    cmp qword [rbx + 120], 67
-    je .isr_ipi_dispatch
-    jmp .isr_exception_dispatch
-
 .isr_ipi_dispatch:
     mov rdi, qword [rbx + 120]
     and rsp, -16
