@@ -124,6 +124,10 @@ int main(void)
         object_release(&channel.object) != 0)
         return 5;
 
+    /* The scheduler owns clearing wait_channel after cancellation. */
+    test_thread.wait_channel = 0;
+    test_thread.state = PROS_THREAD_RUNNING;
+
     /*
      * A process may exit after wake but before its receive retry. Teardown
      * must release the pending pin even though the waiter left the queue.
