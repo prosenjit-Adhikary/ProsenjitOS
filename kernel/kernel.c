@@ -22,6 +22,12 @@
 #include "acpi_memory.h"
 #include "acpi_madt.h"
 #include "cpu_features.h"
+#include "cpu_topology.h"
+#include "cpu_runtime.h"
+#include "cpu_local.h"
+#include "cpu_arch.h"
+#include "segment_state.h"
+#include "kernel_cpu.h"
 #include "intent.h"
 #include "ipc.h"
 #include "usercopy.h"
@@ -116,6 +122,19 @@ static struct pros_boot_v1_module_entry
 static struct pros_boot_v1_view boot_acpi_snapshot_view;
 static uint8_t boot_acpi_snapshot_valid;
 static struct pros_cpu_features boot_cpu_features;
+
+/* BSP-only live CPU-local state. APs remain discovered but offline. */
+static struct pros_cpu_topology boot_cpu_topology_state;
+static struct pros_cpu_runtime boot_cpu_runtime_state;
+static struct pros_cpu_local_registry boot_cpu_local_registry
+    __attribute__((aligned(64)));
+static struct pros_cpu_arch_state boot_cpu_arch_states[
+    PROS_CPU_TOPOLOGY_MAX_CPUS] __attribute__((aligned(64)));
+static struct pros_cpu_local *boot_cpu_current_local_record;
+extern char stack_top[];
+extern char ist1_stack_top[];
+extern char ist2_stack_top[];
+extern char ist3_stack_top[];
 
 #define BOOT_ELF_IMAGE_CAP 65536u
 static uint8_t boot_user_elf[BOOT_ELF_IMAGE_CAP] __attribute__((aligned(16)));
@@ -462,6 +481,108 @@ static void acpi_discover_boot_topology(
     serial_write("; interrupt overrides=");
     serial_hex64(boot_acpi_madt.iso_count);
     serial_write("\n");
+}
+
+
+static uint32_t kernel_boot_xapic_id(void)
+{
+    uint32_t eax = 1u, ebx = 0u, ecx = 0u, edx = 0u;
+    __asm__ volatile ("cpuid"
+                      : "+a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                      :
+                      : "memory");
+    return (ebx >> 24) & 0xFFu;
+}
+
+/*
+ * Build immutable BSP/AP topology and the validated CPU-local registry.
+ * Firmware topology is used only when the BSP xAPIC identity is provable.
+ * Otherwise, fail closed to a one-CPU topology; no AP is guessed or started.
+ */
+static int kernel_cpu_bootstrap_local(void)
+{
+    const uint32_t bsp_apic_id = boot_cpu_features.has_apic
+        ? kernel_boot_xapic_id() : 0u;
+    int topology_rc = PROS_CPU_TOPOLOGY_ENOBSP;
+
+    if (boot_cpu_features.has_apic && boot_acpi_madt.cpu_count != 0u)
+        topology_rc = pros_cpu_topology_build(
+            &boot_acpi_madt, bsp_apic_id, 0u, &boot_cpu_topology_state);
+
+    if (topology_rc != PROS_CPU_TOPOLOGY_OK) {
+        serial_write("ProsenjitOS: CPU topology using BSP-only fallback; MADT rc=");
+        serial_hex64((uint64_t)(int64_t)topology_rc);
+        serial_write("\n");
+        if (pros_cpu_topology_build_bsp(
+                bsp_apic_id, &boot_cpu_topology_state) !=
+            PROS_CPU_TOPOLOGY_OK)
+            return -1;
+    }
+
+    if (pros_cpu_runtime_init(&boot_cpu_runtime_state,
+                              &boot_cpu_topology_state) !=
+            PROS_CPU_RUNTIME_OK ||
+        pros_cpu_local_init(&boot_cpu_local_registry,
+                            &boot_cpu_topology_state) !=
+            PROS_CPU_LOCAL_OK)
+        return -2;
+
+    boot_cpu_current_local_record = pros_cpu_local_by_id(
+        &boot_cpu_local_registry, boot_cpu_topology_state.bsp_index);
+    if (!boot_cpu_current_local_record ||
+        boot_cpu_current_local_record->self !=
+            (uint64_t)(uintptr_t)boot_cpu_current_local_record ||
+        boot_cpu_current_local_record->online != 1u)
+        return -3;
+
+    boot_cpu_current_local_record->kernel_stack_top =
+        (uint64_t)(uintptr_t)stack_top;
+    boot_cpu_current_local_record->bootstrap_stack_top =
+        (uint64_t)(uintptr_t)stack_top;
+    boot_cpu_current_local_record->ist1_stack_top =
+        (uint64_t)(uintptr_t)ist1_stack_top;
+    boot_cpu_current_local_record->ist2_stack_top =
+        (uint64_t)(uintptr_t)ist2_stack_top;
+    boot_cpu_current_local_record->ist3_stack_top =
+        (uint64_t)(uintptr_t)ist3_stack_top;
+
+    if (pros_cpu_arch_prepare(
+            &boot_cpu_arch_states[boot_cpu_topology_state.bsp_index],
+            boot_cpu_current_local_record,
+            (uint64_t)(uintptr_t)stack_top,
+            (uint64_t)(uintptr_t)ist1_stack_top,
+            (uint64_t)(uintptr_t)ist2_stack_top,
+            (uint64_t)(uintptr_t)ist3_stack_top) != PROS_CPU_ARCH_OK ||
+        pros_cpu_arch_validate(
+            &boot_cpu_arch_states[boot_cpu_topology_state.bsp_index],
+            boot_cpu_current_local_record) != PROS_CPU_ARCH_OK)
+        return -4;
+
+    if (pros_cpu_local_validate(&boot_cpu_local_registry) !=
+            PROS_CPU_LOCAL_OK ||
+        pros_cpu_runtime_online_count(&boot_cpu_runtime_state) != 1u)
+        return -5;
+
+    serial_write("ProsenjitOS: BSP CPU-local registry and GDT/TSS descriptor preparation passed; APs remain offline\n");
+    return 0;
+}
+
+struct pros_cpu_local *kernel_cpu_current_local(void)
+{
+    struct pros_cpu_local *cpu = boot_cpu_current_local_record;
+    if (!cpu || cpu->self != (uint64_t)(uintptr_t)cpu ||
+        __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 1u)
+        return 0;
+    return cpu;
+}
+
+struct pros_cpu_local *kernel_cpu_current_local_candidate(void)
+{
+    struct pros_cpu_local *cpu = boot_cpu_current_local_record;
+    if (!cpu || cpu->self != (uint64_t)(uintptr_t)cpu ||
+        cpu->logical_id != boot_cpu_topology_state.bsp_index)
+        return 0;
+    return cpu;
 }
 
 static void native_storage_fail(const char *stage, int rc)
@@ -1102,6 +1223,28 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     } else {
         serial_write("ProsenjitOS: ACPI topology discovery skipped: no stable Boot v1 metadata snapshot\n");
     }
+
+
+    if (kernel_cpu_bootstrap_local() != 0) {
+        serial_write("ProsenjitOS: ERROR BSP CPU-local bootstrap failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (!boot_cpu_features.has_msr ||
+        pros_segment_state_init_cpu(boot_cpu_current_local_record) !=
+            PROS_SEGMENT_STATE_OK) {
+        serial_write("ProsenjitOS: ERROR GS_BASE/KERNEL_GS_BASE initialization failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (pros_segment_state_selftest(boot_cpu_current_local_record) !=
+            PROS_SEGMENT_STATE_OK ||
+        pros_segment_state_thread_switch_selftest() !=
+            PROS_SEGMENT_STATE_OK ||
+        pros_segment_state_validate_kernel_context() !=
+            PROS_SEGMENT_STATE_OK) {
+        serial_write("ProsenjitOS: ERROR SWAPGS/NMI/FS-GS transition self-test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: GS_BASE/KERNEL_GS_BASE, SWAPGS, NMI entry and FS/GS thread-state self-tests passed\n");
 
     if (heap_init() != 0) {
         serial_write("ProsenjitOS: ERROR kernel heap initialization failed\n");
