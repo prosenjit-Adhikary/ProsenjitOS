@@ -226,3 +226,12 @@ Start Part 2 with a source-first **native process execution and VM integration g
 - Embedded the real-mode trampoline blob as read-only kernel data for the next AP C-entry integration. The transition stub is assembled but not linked until its C-entry symbol is added.
 - Normal boot remains unchanged: it does not copy the trampoline to low memory, invoke INIT/SIPI callbacks, publish any AP online, or schedule an AP.
 - This stage is protocol/artifact readiness only. AP private descriptor installation at runtime, real QEMU INIT/SIPI entry, AP-local IPI/NMI/TLB acceptance, online publication, remote TLB quiescence, and AP scheduler admission remain pending.
+
+## 2026-12-26 — AP READY lifecycle gate restacked on reconciled CPU identity
+
+- Rebased the CPU lifecycle READY prerequisite onto the reconciled current-main CPU identity branch; the prior lifecycle branch had diverged from its base after seven identity commits and is retained unchanged for audit history.
+- Added the explicit `DISCOVERED -> STARTING -> READY -> ONLINE` lifecycle. `pros_cpu_runtime_mark_ready()` is AP-owned and validates observed xAPIC identity; `pros_cpu_runtime_mark_online()` accepts READY only. READY is not an online CPU and does not contribute to online_count.
+- Failure is allowed only from STARTING or READY using CAS; once ONLINE wins, normal STOPPING/OFFLINE handling is required. BSP lifecycle transitions remain prohibited.
+- Host tests preserve terminal FAILED state in an independent fixture and cover READY gating, APIC identity mismatch, online-count isolation and concurrent start-claim arbitration.
+- CI path mapping now requires the desktop script/DML and Security Control Center service gates for CPU topology/lifecycle changes, in addition to kernel build, ISO/Native BIOS boot, FS diagnostics and timer/IRQ checks. The mapping test asserts both extra gates; changing the selector/test selects the full matrix.
+- This is a lifecycle policy boundary only. It sends no INIT/SIPI, does not execute AP C-entry, does not install AP-private live descriptors/GS, does not publish AP online at boot, and does not enable AP scheduling, IPI delivery, remote TLB shootdown or reclamation.
