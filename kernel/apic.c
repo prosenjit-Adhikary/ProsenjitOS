@@ -518,5 +518,6 @@ int pros_apic_send_ipi_with_ops(
 
     /* A post-send timeout is ambiguous: hardware may still deliver the IPI.
      * Callers must quarantine the target/resource and must not blindly retry. */
-    return apic_wait_icr_idle(io, poll_limit);
+    rc = apic_wait_icr_idle(io, poll_limit);
+    return rc == PROS_APIC_OK ? PROS_APIC_OK : PROS_APIC_EAMBIGUOUS;
 }
