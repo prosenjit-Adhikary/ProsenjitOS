@@ -53,6 +53,12 @@ grep -Fq 'cli' <<<"$user_entry"
 grep -Fq 'swapgs' <<<"$user_entry"
 grep -Fq 'iretq' <<<"$user_entry"
 
+# Firmware-provided segment bases must be cleared before the IDT is loaded.
+grep -Fq 'mov ecx, 0xC0000100' "$BOOT"
+grep -Fq 'mov ecx, 0xC0000101' "$BOOT"
+grep -Fq 'mov ecx, 0xC0000102' "$BOOT"
+grep -Fq 'and rax, ~(1 << 16)' "$BOOT"
+
 grep -Fq 'idt_set_gate(2, handlers[2], 1)' "$KERNEL"
 grep -Fq 'void nmi_dispatch(uint64_t *frame)' "$KERNEL"
 grep -Fq 'pros_segment_state_init_cpu' "$KERNEL"
@@ -61,5 +67,8 @@ grep -Fq 'pros_segment_state_thread_switch_selftest' "$KERNEL"
 grep -Fq 'pros_segment_state_validate_current_thread' "$SYSCALL"
 grep -Fq 'pros_segment_state_switch(current_thread, next)' "$THREAD"
 grep -Fq 'pros_segment_state_detach_current(current_thread)' "$THREAD"
+grep -Fq 'thread_irq_save_disable' "$THREAD"
+grep -Fq 'pros_cpu_topology_build_bsp' "$KERNEL"
+grep -Fq 'kernel_cpu_current_local_candidate' "$KERNEL"
 
 echo "ProsenjitOS: GS_BASE/SWAPGS syscall, timer, keyboard, exception and paranoid NMI invariants passed"
