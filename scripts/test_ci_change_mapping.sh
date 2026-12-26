@@ -27,6 +27,11 @@ run_case() {
     expected["$1"]="$2"
     shift 2
   done
+  # Every kernel source/header path must retain the ProsenjitFS block-init
+  # diagnostic, including scheduler, process and address-space-only changes.
+  if [[ "$path" == kernel/* ]]; then
+    expected[fs_diag]=true
+  fi
   for key in "${keys[@]}"; do
     assert_value "$output" "$key" "${expected[$key]:-false}"
   done
