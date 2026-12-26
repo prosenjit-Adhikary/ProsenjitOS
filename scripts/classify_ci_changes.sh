@@ -45,6 +45,19 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # CPU topology/lifecycle code is linked into the kernel and must be
+  # exercised through both Multiboot2 and native Boot Protocol entry paths.
+  # Host fixtures alone cannot validate the native loader/kernel handoff.
+  case "$path" in
+    kernel/cpu_topology.c|kernel/cpu_runtime.c|kernel/include/cpu_topology.h|kernel/include/cpu_runtime.h|tests/cpu_topology_test.c|tests/cpu_runtime_test.c)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      ;;
+  esac
+
   # CPU feature discovery reuses the boot-captured CPUID snapshot and is
   # shared by native BIOS and Multiboot2 kernel boots.
   case "$path" in

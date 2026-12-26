@@ -167,3 +167,12 @@ Open PRs relevant to scope: #305 (scheduler/VFS audit), #183 (kernel/boot/hardwa
 ## Next task
 
 Start Part 2 with a source-first **native process execution and VM integration gate**: reconcile `docs/NATIVE-SPAWN-CONTRACT.md` with `process_create()`, `pros_init_load()`, `thread_init()`, syscall policy, user address-space APIs, and thread stack ownership; specify and test a general safe CPL3 spawn path. In parallel, review open PR #124's user-space PE parser as parser-only work. Do not implement API compatibility or claim Windows execution until the native spawn and user-memory/protection contracts are verified.
+
+
+## 2026-12-26 — CPU topology/lifecycle policy foundation
+
+- Ported bounded CPU candidate construction and atomic lifecycle transitions onto the current ACPI/E820 integration base.
+- Candidate admission rejects duplicate APIC IDs/processor UIDs, reserved MADT flags, malformed x2APIC indicators, unsupported x2APIC candidates, and an absent/disabled BSP. Output remains unchanged on failure.
+- Lifecycle compare/exchange permits one caller to claim a state transition; APIC identity is checked before ONLINE publication; BSP cannot enter ordinary stop.
+- Host tests include a concurrent two-caller STARTING claim race.
+- This is not AP startup: no INIT/SIPI, GS_BASE/SWAPGS, per-CPU descriptor installation, AP scheduler participation, remote TLB shootdown, or SMP-safe scheduler/process/IPC is delivered.
