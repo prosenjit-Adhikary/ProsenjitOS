@@ -34,6 +34,7 @@ int pros_apic_interrupt_dispatch(
 
 /* Kernel entry points called by the dedicated APIC assembly stubs. */
 int kernel_apic_interrupt_init(volatile uint32_t *lapic_registers);
+volatile uint32_t *kernel_apic_lapic_registers(void);
 void kernel_apic_interrupt_dispatch(uint64_t *frame);
 
 #endif
