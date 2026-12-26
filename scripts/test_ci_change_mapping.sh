@@ -43,6 +43,9 @@ run_case docs-only docs/UNIFIED-OS-ARCHITECTURE.md \
 run_case kernel-runtime kernel/heap.c \
   kernel_build true iso_build true iso_boot true native_build false native_boot false
 
+run_case process-lifetime kernel/process.c \
+  kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+
 run_case shared-kernel-entry kernel/kernel.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
 
