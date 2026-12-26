@@ -173,6 +173,12 @@ int main(void)
     boot.framebuffer_size = 24u;
     boot.framebuffer_format = PROSENJIT_BOOT_FRAMEBUFFER_NONE;
     CHECK(pros_framebuffer_driver_init(&boot) == PROS_DRIVER_ENODEV);
+
+    /* A failed MMIO map must roll back the virtual device and driver. */
+    boot.framebuffer_format = PROSENJIT_BOOT_FRAMEBUFFER_BGRX8888;
+    boot.framebuffer_phys = 0xE0001000u;
+    CHECK(pros_framebuffer_driver_init(&boot) == PROS_DRIVER_EIO);
+    CHECK(registered_driver == 0 && registered_device == 0);
     CHECK(map_calls == 2u && unmap_calls == 2u);
 
     puts("ProsenjitOS framebuffer driver integration tests passed");
