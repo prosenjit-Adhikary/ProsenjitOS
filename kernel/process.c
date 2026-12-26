@@ -32,6 +32,14 @@ struct pros_process_create_reservation {
 };
 static struct pros_process_create_reservation *process_create_reservations;
 
+#ifdef PROSENJIT_HOST_TEST
+static void (*process_create_test_hook)(void *);
+void process_test_set_create_hook(void (*hook)(void *))
+{
+    process_create_test_hook = hook;
+}
+#endif
+
 static uint64_t next_pid = 1;
 static struct pros_ticket_lock process_registry_lock =
     PROS_TICKET_LOCK_INITIALIZER;
@@ -480,6 +488,11 @@ int process_create(struct pros_process *parent,
     pros_ticket_lock_release(&process_registry_lock, flags);
     if (!reserved)
         return -1;
+
+#ifdef PROSENJIT_HOST_TEST
+    if (process_create_test_hook)
+        process_create_test_hook(child);
+#endif
 
     if (process_init(child, pid, security_level) != 0) {
         flags = pros_ticket_lock_acquire(&process_registry_lock);
