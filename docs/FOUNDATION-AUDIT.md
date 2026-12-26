@@ -176,3 +176,13 @@ Start Part 2 with a source-first **native process execution and VM integration g
 - Lifecycle compare/exchange permits one caller to claim a state transition; APIC identity is checked before ONLINE publication; BSP cannot enter ordinary stop.
 - Host tests include a concurrent two-caller STARTING claim race.
 - This is not AP startup: no INIT/SIPI, GS_BASE/SWAPGS, per-CPU descriptor installation, AP scheduler participation, remote TLB shootdown, or SMP-safe scheduler/process/IPC is delivered.
+
+
+## 2026-12-26 — BSP GS_BASE/SWAPGS and FS/GS state integration (Draft #887)
+
+- Added BSP-only CPU topology fallback and initialized the validated CPU-local registry after ACPI discovery; APs remain offline.
+- Cleared firmware FS_BASE/GS_BASE/KERNEL_GS_BASE before IDT load and disabled CR4.FSGSBASE.
+- Added per-thread FS/GS state, scheduler save/restore with local interrupts disabled, syscall ownership validation, and a lock-free NMI observer.
+- Added SWAPGS to CPL3 syscall, timer and keyboard entry/exit; exception/NMI path uses paranoid GS_BASE classification for transition-window safety.
+- Corrected the timer no-switch frame cleanup to skip only vector/error (16 bytes), preserving saved RAX; replaced the old incorrect source invariant with an explicit regression assertion.
+- Not yet validated: exact-head Build/Boot, Security Architecture, ISO QEMU, Native BIOS QEMU. CPL3 timer preemption remains gated off; AP startup, AP-online scheduler participation, SMP queue/registry/IPC safety, and remote TLB shootdown remain incomplete.
