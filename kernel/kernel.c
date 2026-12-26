@@ -1422,7 +1422,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                           : "=r"(saved_flags) : : "memory");
         lapic_rc = pros_apic_probe_lapic(
             boot_cpu_features.has_msr, boot_cpu_features.has_apic,
-            physical_bits, kernel_boot_xapic_id(),
+            physical_bits, boot_cpu_current_local_record ?\n                (uint8_t)boot_cpu_current_local_record->apic_id : 0xFFu,
             boot_acpi_madt.local_apic_address, &boot_lapic_probe);
         if (lapic_rc == PROS_APIC_OK) {
             serial_write("ProsenjitOS: read-only BSP LAPIC probe passed; APIC ID/version/max-LVT = ");
