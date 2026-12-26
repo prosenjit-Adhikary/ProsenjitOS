@@ -49,7 +49,6 @@ int ipc_channel_init(struct pros_ipc_channel *channel)
 int ipc_channel_send(struct pros_ipc_channel *channel,
                      const void *data, uint32_t length)
 {
-    int release_waiter_pin = 0;
     if (!ipc_channel_valid(channel)) return PROSENJIT_IPC_EINVAL;
     if (length > PROSENJIT_IPC_MESSAGE_MAX) return PROSENJIT_IPC_EMSGSIZE;
     if (length && !data) return PROSENJIT_IPC_EINVAL;
@@ -74,46 +73,64 @@ int ipc_channel_send(struct pros_ipc_channel *channel,
             for (uint32_t i = 1u; i < channel->waiter_count; ++i)
                 channel->waiters[i - 1u] = channel->waiters[i];
             channel->waiters[--channel->waiter_count] = 0;
-            release_waiter_pin = 1;
+            /*
+             * Keep the waiter's channel reference in thread->blocked_object.
+             * The receiver releases it only after the resumed receive retry,
+             * or teardown cancels it if the process exits first.
+             */
         }
     }
     ipc_unlock(channel, flags);
-    if (release_waiter_pin && object_release(&channel->object) != 0)
-        return PROSENJIT_IPC_EINVAL;
     return PROSENJIT_IPC_OK;
 }
 
 int ipc_channel_receive(struct pros_ipc_channel *channel,
                         void *data, uint32_t capacity, uint32_t *length_out)
 {
+    struct pros_thread *current;
+    int release_waiter_pin = 0;
+    int rc = PROSENJIT_IPC_OK;
     if (!ipc_channel_valid(channel) || !length_out)
         return PROSENJIT_IPC_EINVAL;
+    current = thread_current();
     uint64_t flags = ipc_lock(channel);
     if (!ipc_channel_state_valid_locked(channel)) {
         ipc_unlock(channel, flags);
         return PROSENJIT_IPC_EINVAL;
     }
     if (!channel->count) {
-        ipc_unlock(channel, flags);
-        return PROSENJIT_IPC_EEMPTY;
+        rc = PROSENJIT_IPC_EEMPTY;
+    } else {
+        struct pros_ipc_message *message = &channel->messages[channel->head];
+        if (message->length > capacity) {
+            rc = PROSENJIT_IPC_EMSGSIZE;
+        } else if (message->length && !data) {
+            rc = PROSENJIT_IPC_EINVAL;
+        } else {
+            for (uint32_t i = 0u; i < message->length; ++i)
+                ((uint8_t *)data)[i] = message->data[i];
+            *length_out = message->length;
+            message->length = 0u;
+            channel->head = (channel->head + 1u) % PROSENJIT_IPC_CAPACITY;
+            --channel->count;
+        }
     }
-    struct pros_ipc_message *message = &channel->messages[channel->head];
-    if (message->length > capacity) {
-        ipc_unlock(channel, flags);
-        return PROSENJIT_IPC_EMSGSIZE;
+
+    /*
+     * A woken receiver can be descheduled before retrying this operation.
+     * Retire its waiter pin only now, after it has safely touched the channel;
+     * release it on every terminal receive result (including EEMPTY/EMSGSIZE).
+     */
+    if (current &&
+        __atomic_load_n(&current->blocked_object, __ATOMIC_ACQUIRE) ==
+            &channel->object) {
+        __atomic_store_n(&current->blocked_object, 0, __ATOMIC_RELEASE);
+        release_waiter_pin = 1;
     }
-    if (message->length && !data) {
-        ipc_unlock(channel, flags);
-        return PROSENJIT_IPC_EINVAL;
-    }
-    for (uint32_t i = 0u; i < message->length; ++i)
-        ((uint8_t *)data)[i] = message->data[i];
-    *length_out = message->length;
-    message->length = 0u;
-    channel->head = (channel->head + 1u) % PROSENJIT_IPC_CAPACITY;
-    --channel->count;
     ipc_unlock(channel, flags);
-    return PROSENJIT_IPC_OK;
+    if (release_waiter_pin && object_release(&channel->object) != 0)
+        return PROSENJIT_IPC_EINVAL;
+    return rc;
 }
 
 uint32_t ipc_channel_count(const struct pros_ipc_channel *channel)
@@ -154,11 +171,19 @@ int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *threa
             return PROSENJIT_IPC_EINVAL;
         }
     }
+    if (thread->wait_channel ||
+        __atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE) != 0) {
+        ipc_unlock(channel, flags);
+        return PROSENJIT_IPC_EINVAL;
+    }
     if (object_retain(&channel->object) != 0) {
         ipc_unlock(channel, flags);
         return PROSENJIT_IPC_EINVAL;
     }
+    __atomic_store_n(&thread->blocked_object, &channel->object,
+                     __ATOMIC_RELEASE);
     if (thread_block(channel) != 0) {
+        __atomic_store_n(&thread->blocked_object, 0, __ATOMIC_RELEASE);
         ipc_unlock(channel, flags);
         (void)object_release(&channel->object);
         return PROSENJIT_IPC_EINVAL;
@@ -172,11 +197,17 @@ int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
                               struct pros_thread *thread)
 {
     int removed = 0;
+    int release_waiter_pin = 0;
     if (!ipc_channel_valid(channel) || !thread) return PROSENJIT_IPC_EINVAL;
     uint64_t flags = ipc_lock(channel);
     if (!ipc_channel_state_valid_locked(channel)) {
         ipc_unlock(channel, flags);
         return PROSENJIT_IPC_EINVAL;
+    }
+    if (__atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE) !=
+        &channel->object) {
+        ipc_unlock(channel, flags);
+        return PROSENJIT_IPC_EEMPTY;
     }
     for (uint32_t i = 0u; i < channel->waiter_count; ++i) {
         if (channel->waiters[i] != thread) continue;
@@ -186,8 +217,15 @@ int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
         removed = 1;
         break;
     }
+
+    /*
+     * Cancellation also handles a receiver already removed from the queue
+     * by a successful wake: its pin remains until receive retry or teardown.
+     */
+    __atomic_store_n(&thread->blocked_object, 0, __ATOMIC_RELEASE);
+    release_waiter_pin = 1;
     ipc_unlock(channel, flags);
-    if (!removed) return PROSENJIT_IPC_EEMPTY;
+    if (!removed && !release_waiter_pin) return PROSENJIT_IPC_EEMPTY;
     return object_release(&channel->object) == 0
         ? PROSENJIT_IPC_OK : PROSENJIT_IPC_EINVAL;
 }
@@ -213,6 +251,6 @@ int ipc_channel_wake_one(struct pros_ipc_channel *channel)
     }
     ipc_unlock(channel, flags);
     if (rc != 0) return PROSENJIT_IPC_EINVAL;
-    return object_release(&channel->object) == 0
-        ? PROSENJIT_IPC_OK : PROSENJIT_IPC_EINVAL;
+    /* The receiver owns the waiter pin until its receive retry completes. */
+    return PROSENJIT_IPC_OK;
 }
