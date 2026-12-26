@@ -26,7 +26,7 @@ Keep this table current. Each subsystem should have one canonical implementation
 
 | Subsystem | Canonical implementation / entry points | Owner branch or PR | Required tests | Notes / dependencies |
 |---|---|---|---|---|
-| CPU topology and per-CPU state | `cpu_topology.*`, `cpu_local.*`, `cpu_runtime.*`, `cpu_arch.*` | #885 (topology/lifecycle), #886 (CPU-local/descriptor preparation) | Host tests; ISO QEMU compile/boot checks | Current slice does not install GS_BASE, execute SWAPGS/LGDT/LTR, start APs, or enable SMP scheduling |
+| CPU topology and per-CPU state | `cpu_topology.*`, `cpu_local.*`, `cpu_runtime.*`, `cpu_arch.*`, `segment_state.*`, `user_segment_state.h`, `kernel_cpu.h` | #885 (topology/lifecycle), #886 (CPU-local/descriptor preparation), #887 (BSP GS/FS state) | Host tests; ISO/Native BIOS QEMU boot checks | BSP GS/SWAPGS is integrated; APs remain offline, private GDT/TSS is prepared but not loaded, user timer preemption and SMP scheduling remain gated |
 | APIC, interrupt and timer routing | `apic.*`, `apic_hw.*`, `idt.asm`, timer/IRQ paths | Record current owner before changes | APIC/IRQ unit and QEMU tests | Do not add a second interrupt-routing path |
 | Scheduler and thread lifetime | `thread.c`, `thread_lifetime.*`, scheduler queue and CPU-local current-thread paths | Record current owner before changes | Lifetime stress; scheduler/QEMU tests | Keep queue, registry, CPU execution references distinct and documented |
 | Objects, handles and capabilities | `object.c`, handle-table and capability APIs | Record current owner before changes | Object/handle/capability self-tests | One canonical refcount and handle-validation implementation |
