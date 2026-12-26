@@ -949,10 +949,15 @@ static int process_selftest_run(void)
         child.quarantined ||
         child.quarantine_previous_state != 0u)
         return -8;
-    if (process_wait(&parent, child.pid, &exit_code) != 0 ||
-        exit_code != 42 ||
-        process_lookup(child.pid) != 0)
-        return -9;
+    {
+        int wait_rc = process_wait(&parent, child.pid, &exit_code);
+        if (wait_rc != 0)
+            return -90 + wait_rc;
+        if (exit_code != 42)
+            return -96;
+        if (process_lookup(child.pid) != 0)
+            return -97;
+    }
 
     parent.quarantined = 1u;
     parent.quarantine_previous_state = (uint8_t)PROS_PROCESS_READY + 1u;
