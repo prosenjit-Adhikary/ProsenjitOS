@@ -35,7 +35,7 @@ static void process_irq_restore(uint64_t flags)
 int process_manager_init(void) {
 #ifndef PROSENJIT_HOST_TEST
     uint64_t irq_flags = process_irq_save_disable();
-    if (current_process && paging_switch_kernel() != 0) {
+    if (paging_switch_kernel() != 0) {
         process_irq_restore(irq_flags);
         return -1;
     }
