@@ -276,37 +276,57 @@ int pros_cpu_local_find_candidate_xapic(
     struct pros_cpu_local_registry *registry,
     uint32_t id_register, struct pros_cpu_local **cpu_out)
 {
-    uint32_t logical_id = UINT32_MAX;
-    struct pros_cpu_local *cpu;
-    int rc;
+    uint32_t apic_id;
+    uint32_t found = UINT32_MAX;
 
-    if (!registry || !cpu_out)
+    if (!registry || !cpu_out ||
+        ((uintptr_t)registry & 63u) != 0u ||
+        registry->count == 0u ||
+        registry->count > PROS_CPU_TOPOLOGY_MAX_CPUS ||
+        registry->bsp_index >= registry->count)
         return PROS_CPU_LOCAL_EINVAL;
 
-    /* In xAPIC mode only ID[31:24] is defined; reject reserved-bit noise. */
+    /* xAPIC ID[31:24] is the only defined field in this snapshot. */
     if ((id_register & 0x00FFFFFFu) != 0u)
         return PROS_CPU_LOCAL_EFORMAT;
+    apic_id = id_register >> 24;
 
-    /* The full registry, self-pointers and duplicate IDs are validated first. */
-    rc = pros_cpu_local_find_apic_id(registry, id_register >> 24,
-                                     &logical_id);
-    if (rc != PROS_CPU_LOCAL_OK)
-        return rc;
-    if (logical_id >= registry->count)
+    /*
+     * AP startup may inspect the registry while another CPU is privately
+     * constructing its descriptors and interrupt state. Validate only the
+     * immutable identity tuple here; do not inspect mutable per-CPU fields.
+     * Full-record validation remains a separate admission/diagnostic gate.
+     */
+    for (uint32_t i = 0u; i < registry->count; ++i) {
+        const struct pros_cpu_local *cpu = &registry->cpus[i];
+        const uint32_t online =
+            __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE);
+
+        if (cpu->logical_id != i || cpu->topology_index != i ||
+            cpu->apic_id > 0xFFu || cpu->is_bsp > 1u || online > 1u ||
+            cpu->self != (uint64_t)(uintptr_t)cpu ||
+            cpu->reserved0 != 0u || cpu->reserved1 != 0u ||
+            cpu->reserved2 != 0u || cpu->reserved3 != 0u ||
+            ((i == registry->bsp_index) != (cpu->is_bsp != 0u)) ||
+            (i == registry->bsp_index && online != 1u))
+            return PROS_CPU_LOCAL_EFORMAT;
+
+        for (uint32_t j = 0u; j < i; ++j) {
+            if (registry->cpus[j].apic_id == cpu->apic_id ||
+                registry->cpus[j].processor_uid == cpu->processor_uid)
+                return PROS_CPU_LOCAL_EDUPLICATE;
+        }
+
+        if (cpu->apic_id == apic_id)
+            found = i;
+    }
+
+    if (found == UINT32_MAX)
         return PROS_CPU_LOCAL_EFORMAT;
 
-    cpu = &registry->cpus[logical_id];
-    if (cpu->logical_id != logical_id ||
-        cpu->topology_index != logical_id ||
-        cpu->self != (uint64_t)(uintptr_t)cpu)
-        return PROS_CPU_LOCAL_EFORMAT;
-
-    /* Deliberately do not require online: AP C-entry needs its private record
-     * before publishing the AP as online and schedulable. */
-    *cpu_out = cpu;
+    *cpu_out = &registry->cpus[found];
     return PROS_CPU_LOCAL_OK;
 }
-
 int pros_cpu_local_current_xapic(
     struct pros_cpu_local_registry *registry,
     uint32_t id_register, struct pros_cpu_local **cpu_out)
