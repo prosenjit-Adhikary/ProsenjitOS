@@ -49,7 +49,7 @@ for token in (
 ):
     if token not in kernel:
         raise SystemExit(f"missing IDT gate: {token}")
-for token in ("global isr66", "global isr67", "ISR_NO_ERROR 66", "ISR_NO_ERROR 67"):
+for token in ("global isr%1", "ISR_NO_ERROR 66", "ISR_NO_ERROR 67"):
     if token not in idt:
         raise SystemExit(f"missing assembly IPI entry: {token}")
 
