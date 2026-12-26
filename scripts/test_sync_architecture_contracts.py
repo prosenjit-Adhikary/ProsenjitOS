@@ -29,7 +29,7 @@ for token in required_irq:
     if token not in irq:
         raise SystemExit(f"IRQ state contract missing source invariant: {token}")
 
-lock_contract = " ".join(lock.split())
+lock_contract = " ".join(re.sub(r"^\s*\*\s?", "", lock, flags=re.MULTILINE).split())
 required_lock = [
     '__atomic_fetch_add(&lock->next, 1u, __ATOMIC_RELAXED)',
     '__atomic_load_n(&lock->owner, __ATOMIC_ACQUIRE)',
