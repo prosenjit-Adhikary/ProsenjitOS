@@ -503,9 +503,15 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
     header->mmap_entry_size = sizeof(struct pros_boot_v1_mmap_entry);
     header->framebuffer_phys = framebuffer_phys;
     header->framebuffer_size = framebuffer_size;
-    header->framebuffer_width = framebuffer_width;
-    header->framebuffer_height = framebuffer_height;
-    header->framebuffer_pitch = framebuffer_pitch;
+    header->framebuffer_width =
+        framebuffer_format != PROSENJIT_BOOT_FRAMEBUFFER_NONE
+            ? framebuffer_width : 0u;
+    header->framebuffer_height =
+        framebuffer_format != PROSENJIT_BOOT_FRAMEBUFFER_NONE
+            ? framebuffer_height : 0u;
+    header->framebuffer_pitch =
+        framebuffer_format != PROSENJIT_BOOT_FRAMEBUFFER_NONE
+            ? framebuffer_pitch : 0u;
     header->framebuffer_format = framebuffer_format;
     if (module_count != 0u) {
         header->modules_offset = (uint32_t)module_offset;
