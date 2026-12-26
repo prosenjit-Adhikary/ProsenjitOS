@@ -21,6 +21,7 @@
 #define BATCH_PAGES 12u
 #define TEST_PAGE_LIMIT (PROSENJIT_BOOTSTRAP_PHYS_LIMIT / PROSENJIT_PAGE_SIZE)
 #define ACTIVE_WORDS ((TEST_PAGE_LIMIT + 63u) / 64u)
+#define USER_ALLOCATION_CAPACITY (WORKER_COUNT * ((ITERATIONS / 19u) + 2u))
 
 __asm__(
     ".globl __kernel_start\n"
@@ -37,6 +38,8 @@ static _Atomic uint32_t allocation_failures;
 static _Atomic uint32_t metadata_failures;
 static _Atomic uint32_t user_failures;
 static _Atomic uint32_t start_gate;
+static _Atomic uint32_t freed_user_page_count;
+static uint64_t freed_user_pages[USER_ALLOCATION_CAPACITY];
 
 struct worker_args {
     uint32_t id;
@@ -139,21 +142,17 @@ static void *allocator_worker(void *opaque)
                 }
                 release_page_claim(user_page);
                 physical_page_free(user_page);
-                const int user_mappable_after =
-                    physical_page_is_user_mappable(user_page);
-                const int allocated_after =
-                    physical_page_is_allocated(user_page);
-                if (user_mappable_after || allocated_after) {
-                    if (atomic_fetch_add_explicit(
-                            &user_failures, 1u, memory_order_relaxed) == 0u)
-                        fprintf(stderr,
-                                "PMM user post-free mismatch: cpu=%u round=%u "
-                                "page=0x%llx mappable=%d allocated=%d\\n",
-                                args->id, round,
-                                (unsigned long long)user_page,
-                                user_mappable_after, allocated_after);
-                    atomic_fetch_add_explicit(
-                        &failures, 1u, memory_order_relaxed);
+
+                /*
+                 * Do not query after free while another worker may legitimately
+                 * allocate the same page. Verify the final state after joins.
+                 */
+                const uint32_t released_index = atomic_fetch_add_explicit(
+                    &freed_user_page_count, 1u, memory_order_relaxed);
+                if (released_index >= USER_ALLOCATION_CAPACITY) {
+                    fail_test(&user_failures);
+                } else {
+                    freed_user_pages[released_index] = user_page;
                 }
             }
         }
@@ -206,6 +205,23 @@ int main(void)
     for (uint32_t i = 0u; i < WORKER_COUNT; ++i)
         CHECK(pthread_join(workers[i], NULL) == 0);
 
+    const uint32_t released_users =
+        atomic_load_explicit(&freed_user_page_count, memory_order_acquire);
+    CHECK(released_users <= USER_ALLOCATION_CAPACITY);
+    for (uint32_t i = 0u; i < released_users; ++i) {
+        const int mappable =
+            physical_page_is_user_mappable(freed_user_pages[i]);
+        const int allocated =
+            physical_page_is_allocated(freed_user_pages[i]);
+        if (mappable || allocated) {
+            fprintf(stderr,
+                    "PMM user final-free mismatch: index=%u page=0x%llx "
+                    "mappable=%d allocated=%d\\n",
+                    i, (unsigned long long)freed_user_pages[i],
+                    mappable, allocated);
+            fail_test(&user_failures);
+        }
+    }
     const uint32_t failure_count =
         atomic_load_explicit(&failures, memory_order_relaxed);
     if (failure_count != 0u) {
