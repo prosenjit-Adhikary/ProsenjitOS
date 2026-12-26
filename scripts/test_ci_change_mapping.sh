@@ -19,7 +19,7 @@ run_case() {
   shift 2
   local paths="$TMP/$name.paths" output="$TMP/$name.output"
   local -A expected=()
-  local -a keys=(doc_check kernel_build desktop_tests security_service_tests pmm_tests timer_tests fs_diag iso_build iso_boot native_build native_boot ci_mapping_tests qemu_policy_tests)
+  local -a keys=(doc_check kernel_build desktop_tests security_service_tests pmm_tests paging_tests timer_tests fs_diag iso_build iso_boot native_build native_boot ci_mapping_tests qemu_policy_tests)
   : > "$output"
   printf '%s\n' "$path" > "$paths"
   bash "$CLASSIFIER" "$paths" "$output"
@@ -62,6 +62,27 @@ run_case pmm-concurrency-runtime kernel/memory.c \
 run_case pmm-concurrency-host-test tests/pmm_concurrency_test.c \
   pmm_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
 
+run_case paging-tree-kernel kernel/paging.c \
+  paging_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true desktop_tests true security_service_tests true timer_tests true
+
+run_case paging-header kernel/include/paging.h \
+  paging_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true desktop_tests true security_service_tests true timer_tests true
+
+run_case address-space-root-snapshot kernel/address_space.c \
+  paging_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true desktop_tests true security_service_tests true timer_tests true
+
+run_case address-space-header kernel/include/address_space.h \
+  paging_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true desktop_tests true security_service_tests true timer_tests true
+
+run_case process-cr3-residency kernel/process.c \
+  paging_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true desktop_tests true security_service_tests true timer_tests true
+
+run_case elf-process-constructor kernel/elf_loader.c \
+  paging_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true desktop_tests true security_service_tests true timer_tests true
+
+run_case paging-contract-test scripts/test_paging_lock_contracts.sh \
+  paging_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true desktop_tests true security_service_tests true timer_tests true
+
 run_case cpu-local-host-test tests/cpu_local_test.c \
   kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true timer_tests true
 
@@ -84,7 +105,7 @@ run_case gs-segment-state-source kernel/segment_state.c \
   kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true timer_tests true
 
 run_case gs-process-context kernel/process.c \
-  kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true timer_tests true
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true desktop_tests true security_service_tests true paging_tests true timer_tests true
 
 run_case gs-segment-state-header kernel/include/user_segment_state.h \
   kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true timer_tests true
@@ -159,7 +180,7 @@ run_case qemu-timeout-policy scripts/test_qemu_boot_timeout.sh \
   qemu_policy_tests true kernel_build false iso_boot false
 
 run_case workflow-change .github/workflows/build.yml \
-  ci_mapping_tests true qemu_policy_tests true kernel_build true desktop_tests true security_service_tests true pmm_tests true timer_tests true fs_diag true iso_build true iso_boot true native_build true native_boot true
+  ci_mapping_tests true qemu_policy_tests true kernel_build true desktop_tests true security_service_tests true pmm_tests true paging_tests true timer_tests true fs_diag true iso_build true iso_boot true native_build true native_boot true
 
 run_case ticket-lock-host-test tests/ticket_lock_test.c \
   doc_check true kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
@@ -201,7 +222,7 @@ run_case gs-segment-state-source kernel/segment_state.c \
   kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true timer_tests true
 
 run_case gs-process-context kernel/process.c \
-  kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true timer_tests true
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true desktop_tests true security_service_tests true paging_tests true timer_tests true
 
 run_case gs-segment-state-header kernel/include/user_segment_state.h \
   kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true timer_tests true
@@ -276,7 +297,7 @@ run_case qemu-timeout-policy scripts/test_qemu_boot_timeout.sh \
   qemu_policy_tests true kernel_build false iso_boot false
 
 run_case workflow-change .github/workflows/build.yml \
-  ci_mapping_tests true qemu_policy_tests true kernel_build true desktop_tests true security_service_tests true pmm_tests true timer_tests true fs_diag true iso_build true iso_boot true native_build true native_boot true
+  ci_mapping_tests true qemu_policy_tests true kernel_build true desktop_tests true security_service_tests true pmm_tests true paging_tests true timer_tests true fs_diag true iso_build true iso_boot true native_build true native_boot true
 
 run_case ticket-lock-host-test tests/ticket_lock_test.c \
   doc_check true kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true

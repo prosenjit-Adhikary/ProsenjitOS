@@ -99,7 +99,7 @@ jobs:
 
           if [[ -z "$base" || "$base" =~ ^0+$ ]]; then
             echo "::warning::No usable base SHA; selecting the conservative full validation matrix."
-            for output in kernel_build desktop_tests security_service_tests timer_tests fs_diag iso_build iso_boot native_build native_boot ci_mapping_tests qemu_policy_tests; do
+            for output in kernel_build desktop_tests security_service_tests pmm_tests paging_tests timer_tests fs_diag iso_build iso_boot native_build native_boot ci_mapping_tests qemu_policy_tests; do
               echo "$output=true" >> "$GITHUB_OUTPUT"
             done
             echo "doc_check=false" >> "$GITHUB_OUTPUT"
@@ -227,6 +227,13 @@ jobs:
           if [[ "${{ steps.changes.outputs.qemu_policy_tests }}" == "true" ]]; then
             bash scripts/test_qemu_boot_timeout.sh
           fi
+
+      - name: Validate shared paging-tree lock contracts
+        if: steps.changes.outputs.paging_tests == 'true'
+        run: |
+          set -euo pipefail
+          bash -n scripts/test_paging_lock_contracts.sh
+          make paging-lock-contract-test
 
       - name: Validate concurrent physical page allocator
         if: steps.changes.outputs.pmm_tests == 'true'
