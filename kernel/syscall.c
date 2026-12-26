@@ -97,6 +97,8 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
     if ((cpu_frame[1] & 3u) == 3u) {
         struct pros_thread *current = thread_current();
         if (!current ||
+            current->owner_kind != PROS_THREAD_OWNER_PROCESS ||
+            !current->process ||
             pros_segment_state_validate_current_thread(current) !=
                 PROS_SEGMENT_STATE_OK) {
             syscall_serial_write("ProsenjitOS: ERROR syscall FS/GS state does not match current thread\n");
