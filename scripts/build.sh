@@ -241,6 +241,16 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \
     -o "$BUILD/object_lifetime_test"
 "$BUILD/object_lifetime_test"
 
+# Process registry/reap admission gate: retained lookup, current-process
+# ownership, thread-attach exclusion and deterministic claim-vs-lookup order.
+gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \
+    -DPROS_PROCESS_TEST_HOOKS -ffunction-sections -fdata-sections -pthread \
+    -I"$ROOT/include" -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/object.c" "$ROOT/kernel/process.c" \
+    "$ROOT/tests/process_reap_admission_test.c" \
+    -Wl,--gc-sections -o "$BUILD/process_reap_admission_test"
+"$BUILD/process_reap_admission_test"
+
 nasm -f elf64 "$ROOT/boot/multiboot2_header.asm" -o "$BUILD/obj/multiboot2_header.o"
 nasm -f elf64 "$ROOT/boot/entry.asm" -o "$BUILD/obj/entry.o"
 nasm -I"$ROOT/" -f elf64 "$ROOT/kernel/usercopy.asm" -o "$BUILD/obj/usercopy_asm.o"

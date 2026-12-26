@@ -108,6 +108,20 @@ struct pfs_write_diag {
 
 static struct pfs_write_diag pfs_diag;
 
+static volatile int pfs_file_error_diag_rc;
+static volatile uint32_t pfs_file_error_diag_done;
+static volatile uint32_t pfs_file_error_diag_stage;
+
+void prosenjitfs_file_error_diag_get(int *rc, uint32_t *done, uint32_t *stage)
+{
+    if (rc)
+        *rc = __atomic_load_n(&pfs_file_error_diag_rc, __ATOMIC_ACQUIRE);
+    if (done)
+        *done = __atomic_load_n(&pfs_file_error_diag_done, __ATOMIC_ACQUIRE);
+    if (stage)
+        *stage = __atomic_load_n(&pfs_file_error_diag_stage, __ATOMIC_ACQUIRE);
+}
+
 static int pfs_vfs_error(int rc)
 {
     switch (rc) {
@@ -1406,6 +1420,9 @@ static int pfs_inode_block_location(const struct pros_prosenjitfs *fs,
 
 static int pfs_file_write_error(uint32_t done, int rc)
 {
+    __atomic_store_n(&pfs_file_error_diag_done, done, __ATOMIC_RELEASE);
+    __atomic_store_n(&pfs_file_error_diag_rc, rc, __ATOMIC_RELEASE);
+    __atomic_store_n(&pfs_file_error_diag_stage, 3u, __ATOMIC_RELEASE);
     if (done != 0u)
         return (int)done;
     switch (rc) {
@@ -1941,10 +1958,17 @@ static int pfs_file_write(struct pros_vfs_file *file, uint32_t offset,
     }
     if (fs) {
         rc = pfs_io_lock(fs);
-        if (rc != PROSENJITFS_OK)
+        if (rc != PROSENJITFS_OK) {
+            __atomic_store_n(&pfs_file_error_diag_rc, rc, __ATOMIC_RELEASE);
+            __atomic_store_n(&pfs_file_error_diag_done, 0u, __ATOMIC_RELEASE);
+            __atomic_store_n(&pfs_file_error_diag_stage, 1u, __ATOMIC_RELEASE);
             return pfs_vfs_error(rc);
+        }
         rc = pfs_consistency_preflight(fs, 0u, 0u);
         if (rc != PROSENJITFS_OK) {
+            __atomic_store_n(&pfs_file_error_diag_rc, rc, __ATOMIC_RELEASE);
+            __atomic_store_n(&pfs_file_error_diag_done, 0u, __ATOMIC_RELEASE);
+            __atomic_store_n(&pfs_file_error_diag_stage, 2u, __ATOMIC_RELEASE);
             pfs_io_unlock(fs);
             return pfs_vfs_error(rc);
         }
@@ -9358,6 +9382,7 @@ int prosenjitfs_selftest(void)
         uint32_t done = 0u;
         uint32_t test_rc = 0u;
         uint8_t actor_initialized = 0u;
+        uint8_t actor_registered = 0u;
 
         process_set_current(0);
         if (vfs_kernel_file_open(&fs.mount, "/permission-target",
@@ -9380,6 +9405,11 @@ int prosenjitfs_selftest(void)
         actor_initialized = 1u;
         actor.state = PROS_PROCESS_READY;
         actor.gid = 1002u; /* deterministic primary-group credential */
+        if (process_register(&actor) != 0) {
+            test_rc = 3u;
+            goto pfs_permission_test_cleanup;
+        }
+        actor_registered = 1u;
         process_set_current(&actor);
         if (process_current() != &actor) {
             test_rc = 3u;
@@ -9867,10 +9897,19 @@ int prosenjitfs_selftest(void)
 pfs_permission_test_cleanup:
         process_set_current(0);
         if (actor_initialized) {
-            if (address_space_destroy(&actor.address_space) != 0 && test_rc == 0u)
+            if (handle_table_close_all(&actor.handles) != 0 && test_rc == 0u)
                 test_rc = 15u;
-            if (object_release(&actor.object) != 0 && test_rc == 0u)
+            if (address_space_destroy(&actor.address_space) != 0 && test_rc == 0u)
                 test_rc = 16u;
+            if (actor_registered) {
+                if (process_set_state(&actor, PROS_PROCESS_DEAD) != 0 &&
+                    test_rc == 0u)
+                    test_rc = 17u;
+                if (process_unregister(&actor) != 0 && test_rc == 0u)
+                    test_rc = 18u;
+            } else if (object_release(&actor.object) != 0 && test_rc == 0u) {
+                test_rc = 19u;
+            }
         }
         if (denied_dir.open && vfs_dir_close(&denied_dir) != PROS_VFS_OK &&
             test_rc == 0u)
@@ -12556,6 +12595,7 @@ pfs_permission_test_cleanup:
             uint32_t volatile_before = 0u;
             uint32_t dirty_before = 0u;
             uint8_t actor_initialized = 0u;
+            uint8_t actor_registered = 0u;
             uint8_t file_fixture_created = 0u;
             uint8_t dir_fixture_created = 0u;
             int auth_rc = 0;
@@ -12581,6 +12621,11 @@ pfs_permission_test_cleanup:
             }
             actor_initialized = 1u;
             auth_actor.state = PROS_PROCESS_READY;
+            if (process_register(&auth_actor) != 0) {
+                auth_rc = -182;
+                goto pfs_auth_cleanup;
+            }
+            actor_registered = 1u;
             process_set_current(&auth_actor);
             if (process_current() != &auth_actor) {
                 auth_rc = -183;
@@ -12717,11 +12762,22 @@ pfs_auth_cleanup:
                     auth_rc = -191;
             }
             if (actor_initialized) {
-                if (address_space_destroy(&auth_actor.address_space) != 0 &&
+                if (handle_table_close_all(&auth_actor.handles) != 0 &&
                     auth_rc == 0)
                     auth_rc = -192;
-                if (object_release(&auth_actor.object) != 0 && auth_rc == 0)
+                if (address_space_destroy(&auth_actor.address_space) != 0 &&
+                    auth_rc == 0)
                     auth_rc = -193;
+                if (actor_registered) {
+                    if (process_set_state(&auth_actor, PROS_PROCESS_DEAD) != 0 &&
+                        auth_rc == 0)
+                        auth_rc = -196;
+                    if (process_unregister(&auth_actor) != 0 && auth_rc == 0)
+                        auth_rc = -197;
+                } else if (object_release(&auth_actor.object) != 0 &&
+                           auth_rc == 0) {
+                    auth_rc = -198;
+                }
             }
             if (file_fixture_created &&
                 vfs_kernel_unlink(&fs.mount, "/auth-denied-file.bin") !=

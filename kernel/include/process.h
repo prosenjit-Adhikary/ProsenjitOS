@@ -2,6 +2,7 @@
 #define PROSENJIT_PROCESS_H
 
 #include <stdint.h>
+#include <stdatomic.h>
 #include "object.h"
 #include "address_space.h"
 
@@ -32,7 +33,8 @@ struct pros_process {
     uint32_t fs_gid;
     uint8_t fs_identity_valid;
     uint8_t fs_identity_reserved[3];
-    uint32_t state;
+    _Atomic uint32_t state;
+    _Atomic uint32_t reaping;
     int32_t exit_code;
     uint64_t capability_policy;
     uint64_t syscall_policy;
@@ -52,6 +54,8 @@ int process_init(struct pros_process *process,
                  uint32_t security_level);
 int process_manager_init(void);
 struct pros_process *process_lookup(uint64_t pid);
+/* Returned process owns one object reference; caller must object_release(). */
+struct pros_process *process_lookup_retain(uint64_t pid);
 int process_register(struct pros_process *process);
 int process_unregister(struct pros_process *process);
 int process_exit(struct pros_process *process, int32_t exit_code);
@@ -95,7 +99,27 @@ uint64_t process_transfer_handle_move(struct pros_process *source,
                                       uint64_t requested_rights);
 void process_set_current(struct pros_process *process);
 struct pros_process *process_current(void);
+/* Pins the current process across a syscall or other multi-step operation. */
+struct pros_process *process_current_retain(void);
+/* Two-phase process-thread attachment; begin pins, commit lock gates publication. */
+int process_thread_attach_begin(struct pros_process *process);
+int process_thread_attach_lock(struct pros_process *process,
+                               uint64_t *irq_flags_out);
+void process_thread_attach_unlock(uint64_t irq_flags);
+
+#if defined(PROS_PROCESS_TEST_HOOKS)
+uint64_t process_test_registry_lock(void);
+void process_test_registry_unlock(uint64_t irq_flags);
+uint32_t process_test_registry_lock_waiters(void);
+int process_test_reap_claim(struct pros_process *parent,
+                            struct pros_process *child);
+void process_test_reap_unclaim(struct pros_process *child);
+#endif
 
 int process_selftest(void);
+
+#ifdef PROSENJIT_HOST_TEST
+void process_test_set_create_hook(void (*hook)(void *));
+#endif
 
 #endif

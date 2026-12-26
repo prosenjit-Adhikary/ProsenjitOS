@@ -368,30 +368,45 @@ int thread_manager_init(void) {
 static int thread_initialize(struct pros_thread *thread,
                               struct pros_process *process,
                               uint32_t owner_kind,
-                              uint64_t tid, uint64_t entry) {
-    if (!thread || tid == 0 || entry == 0 ||
+                              uint64_t tid, uint64_t entry)
+{
+    uint64_t attach_flags = 0u;
+    int process_reference = 0;
+    int stack_allocated = 0;
+    int attach_locked = 0;
+
+    if (!thread || tid == 0u || entry == 0u ||
         (owner_kind != PROS_THREAD_OWNER_PROCESS &&
          owner_kind != PROS_THREAD_OWNER_KERNEL) ||
         (owner_kind == PROS_THREAD_OWNER_PROCESS && !process) ||
         (owner_kind == PROS_THREAD_OWNER_KERNEL && process))
         return -1;
-    if (process && (process_state(process) == PROS_PROCESS_DEAD ||
-                    process_state(process) == PROS_PROCESS_ZOMBIE))
-        return -1;
-    for (struct pros_thread *existing = thread_registry; existing; existing = existing->registry_next) {
-        /* Registry nodes are embedded in caller-owned thread objects. Reusing
-         * an already-registered object would overwrite registry_next and can
-         * detach the remainder of the registry (or create a self-cycle). */
-        if (existing == thread)
+
+    /*
+     * Pin a registered process before inspecting its state or allocating a
+     * stack. Reap may start after this point, but it cannot free the process;
+     * the commit gate below will reject publication if reaping won the race.
+     */
+    if (process) {
+        if (process_thread_attach_begin(process) != 0)
             return -1;
-        if (existing->tid == tid && existing->state != PROS_THREAD_DEAD)
-            return -1;
+        process_reference = 1;
     }
 
-    if (thread_kernel_stack_allocate(thread) != 0) return -1;
+    for (struct pros_thread *existing = thread_registry; existing;
+         existing = existing->registry_next) {
+        /* Registry nodes are embedded in caller-owned thread objects. */
+        if (existing == thread ||
+            (existing->tid == tid && existing->state != PROS_THREAD_DEAD))
+            goto fail;
+    }
+
+    if (thread_kernel_stack_allocate(thread) != 0)
+        goto fail;
+    stack_allocated = 1;
+
     uint64_t stack_top = (uint64_t)(uintptr_t)thread->kernel_stack_base +
                          thread->kernel_stack_size;
-
     thread->tid = tid;
     thread->process = process;
     thread->owner_kind = owner_kind;
@@ -401,7 +416,8 @@ static int thread_initialize(struct pros_thread *thread,
     thread->entry = entry;
     thread->interrupt_frame = 0;
     thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
-    for (size_t i = 0; i < sizeof(thread->user_interrupt_frame_storage) / sizeof(uint64_t); ++i)
+    for (size_t i = 0; i < sizeof(thread->user_interrupt_frame_storage) /
+                            sizeof(uint64_t); ++i)
         ((uint64_t *)&thread->user_interrupt_frame_storage)[i] = 0;
     thread->wait_channel = 0;
     thread->blocked_syscall = 0;
@@ -411,27 +427,64 @@ static int thread_initialize(struct pros_thread *thread,
     thread->context.r12 = 0;
     thread->context.rbx = 0;
     thread->context.rbp = 0;
+
     uint64_t *stack = (uint64_t *)(uintptr_t)stack_top;
     /*
      * thread_context_switch restores in this order:
      *   r15, r14, r13, r12, rbp, rbx, ret
      * Build the initial stack in reverse so the first POP sees r15.
      */
-    *(--stack) = (uint64_t)(uintptr_t)thread_start_trampoline; /* ret */
-    *(--stack) = 0; /* rbx */
-    *(--stack) = 0; /* rbp */
-    *(--stack) = (uint64_t)(uintptr_t)thread; /* r12 */
-    *(--stack) = 0; /* r13 */
-    *(--stack) = 0; /* r14 */
-    *(--stack) = 0; /* r15 */
+    *(--stack) = (uint64_t)(uintptr_t)thread_start_trampoline;
+    *(--stack) = 0;
+    *(--stack) = 0;
+    *(--stack) = (uint64_t)(uintptr_t)thread;
+    *(--stack) = 0;
+    *(--stack) = 0;
+    *(--stack) = 0;
     thread->context.rsp = (uint64_t)(uintptr_t)stack;
     thread->context.rip = entry;
     thread->context.rflags = 0x202;
     thread->next = 0;
     thread->prev = 0;
+
+    /*
+     * Process-owned publication is a two-phase transaction. The process gate
+     * is held only for the final validation + registry insertion, never while
+     * allocating or freeing the guarded stack pages.
+     */
+    if (process) {
+        if (process_thread_attach_lock(process, &attach_flags) != 0)
+            goto fail;
+        attach_locked = 1;
+    }
+
+    for (struct pros_thread *existing = thread_registry; existing;
+         existing = existing->registry_next) {
+        if (existing == thread ||
+            (existing->tid == tid && existing->state != PROS_THREAD_DEAD))
+            goto fail;
+    }
+
     thread->registry_next = thread_registry;
     thread_registry = thread;
+    if (attach_locked) {
+        process_thread_attach_unlock(attach_flags);
+        attach_locked = 0;
+    }
+    if (process_reference) {
+        (void)object_release(&process->object);
+        process_reference = 0;
+    }
     return 0;
+
+fail:
+    if (attach_locked)
+        process_thread_attach_unlock(attach_flags);
+    if (stack_allocated)
+        (void)thread_kernel_stack_release(thread);
+    if (process_reference)
+        (void)object_release(&process->object);
+    return -1;
 }
 
 int thread_init(struct pros_thread *thread, struct pros_process *process,

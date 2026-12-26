@@ -2330,9 +2330,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: kernel object/handle-table self-test passed\n");
-    if (process_selftest() != 0) {
-        serial_write("ProsenjitOS: ERROR process lifecycle self-test failed\n");
-        for (;;) __asm__ volatile ("cli; hlt");
+    {
+        int process_test_rc = process_selftest();
+        if (process_test_rc != 0) {
+            serial_write("ProsenjitOS: ERROR process lifecycle self-test rc=");
+            serial_hex64((uint64_t)(int64_t)process_test_rc);
+            serial_write("\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
     }
     serial_write("ProsenjitOS: process lifecycle self-test passed\n");
     if (vfs_security_selftest() != 0) {
@@ -2464,6 +2469,26 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         native_rc = vfs_file_write(&native_file, native_payload,
                                    sizeof(native_payload), &done);
         if (native_rc != PROS_VFS_OK || done != sizeof(native_payload)) {
+            int pfs_raw_rc = 0, tx_clear_rc = 0;
+            uint32_t pfs_done = 0u, pfs_stage = 0u, tx_stage = 0u, tx_count = 0u;
+            uint32_t tx_before = 0u, tx_after = 0u;
+            prosenjitfs_file_error_diag_get(&pfs_raw_rc, &pfs_done, &pfs_stage);
+            (void)prosenjitfs_tx_diag_get(&tx_stage, &tx_count,
+                                          &tx_before, &tx_after,
+                                          &tx_clear_rc);
+            serial_write("ProsenjitOS: native write diagnostic raw_pfs_rc=");
+            serial_hex64((uint64_t)(int64_t)pfs_raw_rc);
+            serial_write(" pfs_done=");
+            serial_hex64(pfs_done);
+            serial_write(" pfs_stage=");
+            serial_hex64(pfs_stage);
+            serial_write(" tx_stage=");
+            serial_hex64(tx_stage);
+            serial_write(" tx_count=");
+            serial_hex64(tx_count);
+            serial_write(" tx_clear_rc=");
+            serial_hex64((uint64_t)(int64_t)tx_clear_rc);
+            serial_write("\\n");
             (void)vfs_file_close(&native_file);
             (void)prosenjitfs_unmount(&native_fs);
             native_storage_fail("native persistence file write", native_rc);

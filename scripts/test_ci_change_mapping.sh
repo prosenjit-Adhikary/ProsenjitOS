@@ -338,6 +338,20 @@ run_case object-reference-header kernel/include/object.h \
 run_case object-reference-host-test tests/object_lifetime_test.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
 
+run_case process-registry-source kernel/process.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true paging_tests true desktop_tests true security_service_tests true
+
+run_case process-registry-header kernel/include/process.h \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+
+run_case process-thread-admission kernel/thread.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+
+run_case process-reap-host-test tests/process_reap_admission_test.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+
+
+
 run_case pci-lock-runtime kernel/pci.c \
   doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
 
