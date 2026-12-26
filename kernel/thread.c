@@ -12,6 +12,7 @@ extern int cpu_set_kernel_stack(uint64_t stack_top);
 #include "memory.h"
 #include "paging.h"
 #include "ticket_lock.h"
+#include "scheduler_cpu_admission.h"
 
 static struct pros_thread *runq_head;
 static struct pros_thread *runq_tail;
@@ -31,6 +32,22 @@ static void thread_runq_lock_release(uint64_t flags)
 {
     pros_ticket_lock_release(&thread_runq_lock, flags);
 }
+
+/*
+ * The run queue lock protects queue links only. Until current-thread,
+ * registry, process/IPC lifetime and stack ownership are per-CPU/refcounted,
+ * the global scheduler/registry remains BSP-owned. AP callers fail closed.
+ */
+static int thread_scheduler_cpu_execution_allowed(void)
+{
+#ifdef PROSENJIT_HOST_TEST
+    /* Host fixtures model one scheduler owner and test the pure policy below. */
+    return 1;
+#else
+    return pros_scheduler_cpu_admitted(kernel_cpu_current_local());
+#endif
+}
+
 static struct pros_thread *current_thread;
 
 #ifdef PROSENJIT_HOST_TEST
@@ -417,6 +434,7 @@ void thread_bootstrap(struct pros_thread *thread) {
 extern void thread_start_trampoline(void);
 
 int thread_manager_init(void) {
+    if (!thread_scheduler_cpu_execution_allowed()) return -1;
     runq_head = 0;
     runq_tail = 0;
     current_thread = 0;
@@ -431,6 +449,7 @@ static int thread_initialize(struct pros_thread *thread,
                               struct pros_process *process,
                               uint32_t owner_kind,
                               uint64_t tid, uint64_t entry) {
+    if (!thread_scheduler_cpu_execution_allowed()) return -1;
     if (!thread || tid == 0 || entry == 0 ||
         (owner_kind != PROS_THREAD_OWNER_PROCESS &&
          owner_kind != PROS_THREAD_OWNER_KERNEL) ||
@@ -508,10 +527,12 @@ int thread_init_kernel(struct pros_thread *thread, uint64_t tid,
 }
 
 int thread_process_is_current(const struct pros_process *process) {
+    if (!thread_scheduler_cpu_execution_allowed()) return 0;
     return process && current_thread && current_thread->process == process;
 }
 
 int thread_process_has_live(const struct pros_process *process) {
+    if (!thread_scheduler_cpu_execution_allowed()) return 0;
     if (!process) return 0;
     for (struct pros_thread *thread = thread_registry; thread; thread = thread->registry_next)
         if (thread->process == process && thread->state != PROS_THREAD_DEAD)
@@ -520,6 +541,7 @@ int thread_process_has_live(const struct pros_process *process) {
 }
 
 int thread_process_reapable(const struct pros_process *process) {
+    if (!thread_scheduler_cpu_execution_allowed()) return 0;
     if (!process || thread_process_is_current(process) ||
         thread_process_has_live(process)) return 0;
     for (struct pros_thread *thread = thread_registry; thread;
@@ -532,6 +554,7 @@ int thread_process_reapable(const struct pros_process *process) {
 }
 
 int thread_terminate_process(struct pros_process *process) {
+    if (!thread_scheduler_cpu_execution_allowed()) return -1;
     if (!process) return -1;
 #ifndef PROSENJIT_HOST_TEST
     uint64_t entry_flags;
@@ -587,6 +610,7 @@ int thread_terminate_process(struct pros_process *process) {
 }
 
 int thread_reap_process(struct pros_process *process) {
+    if (!thread_scheduler_cpu_execution_allowed()) return -1;
     if (!thread_process_reapable(process)) return -1;
     uint64_t rsp;
     __asm__ volatile ("mov %%rsp, %0" : "=r"(rsp));
@@ -632,6 +656,7 @@ int thread_reap_process(struct pros_process *process) {
     return 0;
 }
 int thread_reap_kernel(struct pros_thread *thread) {
+    if (!thread_scheduler_cpu_execution_allowed()) return -1;
     if (!thread || thread->owner_kind != PROS_THREAD_OWNER_KERNEL ||
         thread->process || thread == current_thread ||
         thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
@@ -662,6 +687,7 @@ int thread_reap_kernel(struct pros_thread *thread) {
 }
 
 int thread_set_state(struct pros_thread *thread, uint32_t state) {
+    if (!thread_scheduler_cpu_execution_allowed()) return -1;
     if (!thread || state > PROS_THREAD_DEAD) return -1;
     uint64_t flags = thread_runq_lock_acquire();
     if (thread->state == PROS_THREAD_DEAD && state != PROS_THREAD_DEAD) {
@@ -702,6 +728,7 @@ static int thread_enqueue_locked(struct pros_thread *thread,
 }
 
 int thread_enqueue(struct pros_thread *thread) {
+    if (!thread_scheduler_cpu_execution_allowed()) return -1;
     uint64_t flags = thread_runq_lock_acquire();
     int rc = thread_enqueue_locked(thread, 0);
     thread_runq_lock_release(flags);
@@ -709,6 +736,7 @@ int thread_enqueue(struct pros_thread *thread) {
 }
 
 struct pros_thread *thread_dequeue(void) {
+    if (!thread_scheduler_cpu_execution_allowed()) return 0;
     uint64_t flags = thread_runq_lock_acquire();
     struct pros_thread *thread = runq_head;
     if (!thread) {
@@ -725,10 +753,12 @@ struct pros_thread *thread_dequeue(void) {
 }
 
 struct pros_thread *thread_current(void) {
+    if (!thread_scheduler_cpu_execution_allowed()) return 0;
     return current_thread;
 }
 
 int thread_schedule(void) {
+    if (!thread_scheduler_cpu_execution_allowed()) return -2;
     uint64_t irq_flags = thread_irq_save_disable();
     int result = -1;
     struct pros_thread *next;
@@ -823,8 +853,10 @@ static int thread_interrupt_frame_valid(
 struct pros_interrupt_frame *thread_schedule_interrupt(
     struct pros_interrupt_frame *current_frame,
     enum pros_interrupt_frame_kind frame_kind) {
-    struct pros_thread *prev = current_thread;
-    if (!current_frame) return current_frame;
+    struct pros_thread *prev;
+    if (!current_frame || !thread_scheduler_cpu_execution_allowed())
+        return current_frame;
+    prev = current_thread;
 
     /* The selector privilege level must agree with the entry stub's tag. */
     if (!thread_interrupt_frame_valid(current_frame, frame_kind)) {
@@ -1026,6 +1058,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
 }
 
 int thread_block(void *wait_channel) {
+    if (!thread_scheduler_cpu_execution_allowed()) return -1;
     uint64_t flags = thread_runq_lock_acquire();
     if (!current_thread || !wait_channel ||
         current_thread->state != PROS_THREAD_RUNNING) {
@@ -1039,6 +1072,7 @@ int thread_block(void *wait_channel) {
 }
 
 int thread_wake(struct pros_thread *thread) {
+    if (!thread_scheduler_cpu_execution_allowed()) return -1;
     uint64_t flags = thread_runq_lock_acquire();
     if (!thread || thread->state != PROS_THREAD_BLOCKED ||
         !thread_process_runnable(thread)) {
@@ -1217,6 +1251,7 @@ int thread_kernel_selftest(void) {
 }
 
 uint64_t thread_runnable_count(void) {
+    if (!thread_scheduler_cpu_execution_allowed()) return 0u;
     uint64_t count = 0;
     for (struct pros_thread *thread = thread_registry; thread; thread = thread->registry_next)
         if (thread_process_runnable(thread) &&
@@ -1226,6 +1261,7 @@ uint64_t thread_runnable_count(void) {
 }
 
 uint64_t thread_blocked_count(void) {
+    if (!thread_scheduler_cpu_execution_allowed()) return 0u;
     uint64_t count = 0;
     for (struct pros_thread *thread = thread_registry; thread; thread = thread->registry_next)
         if (thread->state == PROS_THREAD_BLOCKED)
@@ -1235,10 +1271,12 @@ uint64_t thread_blocked_count(void) {
 
 uint64_t thread_user_user_handoff_count(void)
 {
+    if (!thread_scheduler_cpu_execution_allowed()) return 0u;
     return __atomic_load_n(&user_user_handoff_count, __ATOMIC_ACQUIRE);
 }
 
 uint64_t thread_dead_count(void) {
+    if (!thread_scheduler_cpu_execution_allowed()) return 0u;
     uint64_t count = 0;
     for (struct pros_thread *thread = thread_registry; thread; thread = thread->registry_next)
         if (thread->state == PROS_THREAD_DEAD)
@@ -1247,6 +1285,7 @@ uint64_t thread_dead_count(void) {
 }
 
 int thread_has_runnable(void) {
+    if (!thread_scheduler_cpu_execution_allowed()) return 0;
     uint64_t flags = thread_runq_lock_acquire();
     int found = 0;
     for (struct pros_thread *thread = runq_head; thread; thread = thread->next) {
