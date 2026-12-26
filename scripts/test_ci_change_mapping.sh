@@ -149,19 +149,19 @@ run_case qemu-timeout-policy scripts/test_qemu_boot_timeout.sh \
 run_case workflow-change .github/workflows/build.yml \
   ci_mapping_tests true qemu_policy_tests true kernel_build true desktop_tests true security_service_tests true timer_tests true fs_diag true iso_build true iso_boot true native_build true native_boot true
 
-run_case ticket-lock-host-test tests/ticket_lock_test.c \\
+run_case ticket-lock-host-test tests/ticket_lock_test.c \
   doc_check true kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
 
-run_case pci-lock-runtime kernel/pci.c \\
+run_case pci-lock-runtime kernel/pci.c \
   doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
 
-run_case ticket-lock-kernel-header kernel/include/ticket_lock.h \\
+run_case ticket-lock-kernel-header kernel/include/ticket_lock.h \
   doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
 
-run_case irq-state-architecture-contract kernel/include/irq_state.h \\
+run_case irq-state-architecture-contract kernel/include/irq_state.h \
   doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
 
-run_case sync-architecture-contract-script scripts/test_sync_architecture_contracts.py \\
+run_case sync-architecture-contract-script scripts/test_sync_architecture_contracts.py \
   doc_check true kernel_build false iso_build false iso_boot false native_build false native_boot false
 
 echo "ProsenjitOS CI changed-path dependency mapping tests passed."
