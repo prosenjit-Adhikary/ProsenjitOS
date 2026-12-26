@@ -98,7 +98,7 @@ static uint32_t append_framebuffer(uint32_t info_size, uint64_t address,
 {
     uint32_t cursor = info_size - 8u;
     put32(info + cursor, 8u);
-    put32(info + cursor + 4u, 40u);
+    put32(info + cursor + 4u, 38u);
     put64(info + cursor + 8u, address);
     put32(info + cursor + 16u, pitch);
     put32(info + cursor + 20u, width);
