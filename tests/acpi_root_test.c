@@ -179,6 +179,11 @@ static int test_madt_at_last_root_entry(void)
 
 int main(void)
 {
+    /* A failed XSDT validation may leave its root-header/full-table aliases
+     * live while the RSDT fallback scans the maximum bounded entry count. */
+    CHECK(PROS_ACPI_ROOT_MAX_READER_MAPPINGS ==
+          PROS_ACPI_ROOT_MAX_ENTRIES + 5u);
+
     struct memory memory = {0};
     struct pros_acpi_memory_map admitted_map = {0};
     struct pros_boot_v1_header boot_header = {0};
