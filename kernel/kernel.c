@@ -70,6 +70,7 @@ static struct pros_interrupt_frame scheduler_worker_frame;
 static volatile uint64_t scheduler_test_init_progress;
 static volatile uint64_t scheduler_test_worker_progress;
 static volatile uint64_t health_exception_count;
+static volatile uint64_t health_nmi_count;
 static volatile uint64_t health_page_fault_count;
 static volatile uint64_t health_recovered_page_fault_count;
 static volatile uint64_t health_last_exception_vector;
@@ -693,6 +694,20 @@ uint64_t kernel_page_fault_count(void) { return health_page_fault_count; }
 uint64_t kernel_recovered_page_fault_count(void) { return health_recovered_page_fault_count; }
 uint64_t kernel_last_exception_vector(void) { return health_last_exception_vector; }
 uint64_t kernel_last_exception_rip(void) { return health_last_exception_rip; }
+
+/*
+ * NMI dispatch is intentionally lock-free: it never allocates, logs to serial,
+ * touches scheduler state, or enters the ordinary re-entrancy guarded
+ * exception reporter. The assembly entry has already established kernel GS.
+ */
+void nmi_dispatch(uint64_t *frame)
+{
+    if (!frame || frame[0] != 2u)
+        return;
+    __atomic_fetch_add(&health_nmi_count, 1u, __ATOMIC_RELAXED);
+    if (boot_cpu_features.has_msr)
+        pros_segment_state_nmi_observe();
+}
 
 void exception_dispatch(uint64_t *frame) {
     /* Recover only #GP at the exact RDMSR/WRMSR instructions used by the
