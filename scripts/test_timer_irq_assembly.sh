@@ -62,6 +62,7 @@ grep -Fq 'add rsp, 24' <<<"$no_switch_block" && {
 }
 awk '
     /add rsp, 16/ { skip = 1; next }
+    skip && /^[[:space:]]*\.timer_restore_switched:[[:space:]]*$/ { next }
     skip && /pop rax/ { restored = 1; exit }
     skip { exit 1 }
     END { if (!restored) exit 1 }
