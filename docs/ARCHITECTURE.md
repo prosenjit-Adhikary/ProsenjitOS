@@ -269,3 +269,12 @@ The BSP-only segment-state contract and its current limitations are documented i
 
 
 The interrupt scheduler's blocked/dead/no-successor park path now switches to kernel CR3 and moves the live RSP to the bootstrap stack before enabling interrupts. This is a local BSP lifetime safeguard, not a claim that process/thread reclamation is SMP-safe or that remote TLB shootdown is complete.
+
+
+## Shared desktop architecture and ABI
+
+ProsenjitOS targets one desktop experience for native and supported compatibility applications while retaining separate application execution subsystems. The desktop shell, window manager/compositor, DML, and compatibility runtimes belong in user space; kernel-core supplies generic process, memory, IPC, capability, VFS, and device primitives. The shared desktop protocol does not merge application ABIs or trust domains.
+
+The versioned, size-tagged userspace message contract is defined in `include/abi/desktop.h`. It describes window lifecycle, keyboard/pointer events, clipboard requests, and audio submission envelopes. Receivers must validate complete received length, ABI version, exact known v1 structure sizes, flags/reserved fields, enum values, arithmetic bounds, and authorization before changing state. The header is a protocol contract, not a syscall or a running desktop service.
+
+The architecture component inventory, ownership, lifecycle, error handling, security boundaries, and acceptance limits are maintained in [DESKTOP-ARCHITECTURE-FOUNDATION.md](DESKTOP-ARCHITECTURE-FOUNDATION.md). A passing ABI host test does not establish a compositor, desktop session, physical input route, audio backend, or Windows application compatibility.

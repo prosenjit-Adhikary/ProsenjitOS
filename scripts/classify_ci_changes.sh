@@ -202,7 +202,7 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   # or inspect. The timer/stack scripts also inspect scheduler, IPC, syscall,
   # interrupt-frame and boot-entry source contracts.
   case "$path" in
-    user/desktop/*|tests/desktop_manager_test.c|scripts/desktop_complete.sh|scripts/test_desktop_manager.sh)
+    user/desktop/*|tests/desktop_manager_test.c|scripts/desktop_complete.sh|scripts/test_desktop_manager.sh|tests/desktop_abi_test.c|scripts/test_desktop_abi.sh)
       desktop_tests=true
       ;;
     user/security/*|tests/security_control_center_service_test.c|scripts/test_security_control_center_service.sh)
