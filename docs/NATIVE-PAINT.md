@@ -16,7 +16,7 @@ ProsenjitOS Paint is an original, native-first raster drawing application projec
 ## Build and test
 - The Paint regression test runs as part of the existing native Linux build job through `make paint-unit-test` and `scripts/test_paint_core.sh`, using the same warnings-as-errors C11 configuration. The optional PowerShell wrapper remains available for Windows-hosted local testing; the native OS build does not depend on a separate Windows runner.
 - `make paint-unit-test` tests the drawing core and frontend controller. It is separate from `make iso` and does not add GUI code to the kernel build.
-- `make framebuffer-unit-test` exercises bounded XRGB8888-to-RGBX/BGRX conversion and padded destination rows.
+- `make framebuffer-unit-test` exercises bounded XRGB8888-to-RGBX/BGRX conversion, padded destination rows, native display-driver probe/bind, info/present validation, MMIO-map failure rollback, and unmap lifecycle.
 - The OS ISO/QEMU build remains on the Linux `office` runner; Paint-specific compilation and regression execution must not be moved to that runner.
 
 ## Required integration stages
