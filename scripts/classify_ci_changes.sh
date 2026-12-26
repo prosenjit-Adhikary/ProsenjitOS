@@ -99,7 +99,7 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   # APIC policy/hardware changes affect interrupt delivery contracts. Exercise
   # both boot paths and the filesystem/runtime diagnostics on every such edit.
   case "$path" in
-    kernel/apic.c|kernel/apic_hw.c|kernel/include/apic.h|tests/apic_base_test.c)
+    kernel/apic.c|kernel/apic_hw.c|kernel/include/apic.h|tests/apic_base_test.c|scripts/test_lapic_mmio_probe_contract.sh)
       kernel_build=true
       iso_build=true
       iso_boot=true
