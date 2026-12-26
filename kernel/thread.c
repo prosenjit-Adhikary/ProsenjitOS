@@ -17,6 +17,7 @@ static struct pros_thread *runq_tail;
 static struct pros_thread *current_thread;
 
 #ifdef PROSENJIT_HOST_TEST
+static void thread_segment_state_fail_closed(void) { __builtin_trap(); }
 static uint64_t thread_irq_save_disable(void) { return 0u; }
 static void thread_irq_restore(uint64_t flags) { (void)flags; }
 static int thread_set_kernel_stack(uint64_t top)
@@ -223,13 +224,14 @@ static int thread_activate_bootstrap_stack(void) {
     uint64_t top = (uint64_t)(uintptr_t)stack_top;
     if (!top || (top & 0xFULL) != 0)
         return -1;
-    return cpu_set_kernel_stack(top);
+    return thread_set_kernel_stack(top);
 }
 
 static void thread_restore_kernel_stack(const struct pros_thread *thread) {
     if (thread && thread_activate_kernel_stack(thread) == 0)
         return;
-    (void)thread_activate_bootstrap_stack();
+    if (thread_activate_bootstrap_stack() != 0)
+        thread_segment_state_fail_closed();
 }
 
 /* Queue membership and thread state must change as one scheduler operation. */
