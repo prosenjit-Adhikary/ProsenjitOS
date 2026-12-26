@@ -94,3 +94,10 @@ Until paging, address-space residency, TLB shootdown, scheduler queues, thread/p
 - The host-testable TLB receive state machine validates a canonical page-aligned VA, performs local `INVLPG`, then release-publishes the matching generation ACK. A late ACK after sender abandonment transitions the outstanding slot to `busy=2` quarantine; a duplicate/stale delivery never repeats invalidation. All received reserved/unsupported messages invoke exactly one EOI in the dispatcher.
 - The reschedule vector only release-publishes `reschedule_pending`; it does not schedule, take scheduler locks, allocate, or block in hard-IPI context. Timer/scheduler consumption remains a separate gate.
 - This change only wires the receive contract. LAPIC SVR software delivery remains disabled; no sender is called by boot; `ipi_ready` is not published for APs; no address-space shootdown publisher/collector, cross-CPU reclamation, AP startup, or AP scheduling is enabled. APs remain offline.
+
+## AP startup protocol prerequisite — 2026-12-26
+
+- Host-tested mailbox and INIT/SIPI callback state machine plus Boot v1/Multiboot2 low-memory SIPI page selection are now built as kernel artifacts.
+- Real-mode trampoline is embedded read-only with a 0xC00 size ceiling; the 32-to-64-bit transition stub is assembled separately. No live AP C-entry links or invokes it.
+- Normal boot does not copy the page, invoke INIT/SIPI or publish any AP online. This keeps the BSP PIC/PIT and existing single-CPU path unchanged.
+- Next hardware integration must revalidate the low-memory mapping and per-CPU descriptor/GS contract, then add a real AP C-entry that publishes READY only and parks. Do not publish ONLINE or enable scheduling until generation-tagged remote TLB completion, timeout quarantine/reclamation, and thread/process/IPC lifetime synchronization are proven.

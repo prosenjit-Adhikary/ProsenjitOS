@@ -30,6 +30,7 @@ See [CI Validation Policy](CI-VALIDATION-POLICY.md) for the test inventory, depe
 
 | Area | Existing automated test | Scope |
 |---|---|---|
+| AP startup protocol/artifacts | `scripts/build.sh` AP trampoline/mailbox host tests | Boot v1/Multiboot2 low-memory page admission, mailbox/topology/descriptor validation and bounded callback state transitions; normal boot still does not issue INIT/SIPI or enter AP C-entry |
 | Kernel paging tree | `scripts/test_paging_lock_contracts.sh` | Source contract for IRQ-safe serialization of kernel page-table map/unmap/query/translate, region rollback and atomic kernel-root snapshots; remote TLB shootdown remains a separate gate |
 | Shared kernel PML4 roots | `address_space_selftest()` | Creates an address space before kernel/MMIO/firmware mappings and verifies later leaf mappings through its copied root |
 | Physical memory allocator | `scripts/test_pmm_concurrency.sh` | Eight-thread host stress for unique live allocations, user-page metadata, contiguous allocation/free and free-count restoration; does not emulate hardware CPUs or TLBs |

@@ -245,3 +245,7 @@ Start Part 2 with a source-first **native process execution and VM integration g
 - `paging_init()` remains BSP/boot-only and must finish before AP online publication. It builds the initial tree without concurrent AP access.
 - Added a source-level regression contract for wrapper lock boundaries, rollback helper use, no raw PML4 pointer escape, and the locked root snapshot. This contract is not a hardware SMP/TLB test.
 - Explicitly not solved by this prerequisite: user address-space per-space mutation locks, kernel PML4-root propagation to address spaces created before new root slots appear, active-CPU residency tracking, remote TLB shootdown/IPI acknowledgements, page-table reclamation, scheduler/process/thread/IPC lifetime, or AP startup. Local `INVLPG` only invalidates the current CPU; APs remain offline until remote invalidation is implemented and tested.
+
+## AP startup prerequisite audit — 2026-12-26
+
+The AP startup mailbox ABI, firmware-backed low-memory SIPI page selector and real-mode trampoline are present as host-tested build artifacts. They do not yet execute during normal boot. Before any AP is launched, the BSP path must select/copy a verified SIPI page, bind a validated low-memory mailbox to current per-CPU descriptors/stack/CR3, use the bounded LAPIC ICR transport, enter a real AP C-entry, install and verify GDT/TSS/IDT/GS state, and park the AP without publishing ONLINE. Runtime -smp 2+ QEMU must prove AP entry/park and no AP scheduler admission before remote TLB and scheduler/lifetime work is considered.

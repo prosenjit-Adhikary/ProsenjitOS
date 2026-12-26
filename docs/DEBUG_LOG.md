@@ -2442,3 +2442,10 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Added IDT gates and common paranoid-SWAPGS dispatch for the reserved TLB-shootdown (`0x42`) and reschedule (`0x43`) vectors.
 - Added a host-testable receive state machine: validate TLB VA, invalidate before ACK, suppress duplicate generations, preserve abandoned requests as late-ACK quarantine, publish reschedule work without scheduling from hard-IPI context, and EOI each received vector exactly once.
 - Added build-time host and assembly source-contract tests. This does not enable LAPIC SVR, invoke IPI sends, integrate address-space generation ownership, or start APs. No SMP readiness claim is made.
+
+## 2026-12-26 — AP startup mailbox and trampoline artifacts (launch remains disabled)
+
+- Added the versioned AP startup mailbox, bounded callback-driven INIT/SIPI protocol, and firmware-constrained SIPI-page selection for Boot Protocol v1 and Multiboot2.
+- Built the real-mode trampoline as a flat binary with a hard 0xC00-byte limit, embedded it as read-only kernel data, and assembled the 32-bit-to-64-bit transition stub as a separate object for future AP C-entry integration.
+- Added hostile host tests for page selection, reserved-range/EBDA boundaries, overflow, mailbox validation and lifecycle transitions. Changed-path mapping forces both ISO and Native BIOS build/boot plus filesystem and timer/IRQ validation for AP startup source changes.
+- Runtime boundary: no normal boot path copies the trampoline to low memory, calls the INIT/SIPI protocol, or enters an AP C-entry. No AP is marked online or scheduled; APs remain offline. The transition object is not linked into a live startup path. This is protocol/artifact validation only, not AP startup or SMP runtime proof.
