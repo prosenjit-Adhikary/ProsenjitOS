@@ -91,6 +91,14 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
     "$ROOT/kernel/acpi_madt.c" "$ROOT/kernel/apic.c" \
     "$ROOT/tests/apic_base_test.c" -o "$BUILD/apic_base_test"
 "$BUILD/apic_base_test"
+
+# ICR encoding and bounded send ordering are tested against a fake LAPIC backend.
+gcc -std=c11 -Wall -Wextra -Werror -pedantic -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/apic.c" "$ROOT/tests/apic_ipi_test.c" \
+    -o "$BUILD/apic_ipi_test"
+"$BUILD/apic_ipi_test"
+
+bash "$ROOT/scripts/test_lapic_mmio_probe_contract.sh"
 bash "$ROOT/scripts/test_apic_msr_fault_containment.sh"
 bash "$ROOT/scripts/test_native_stage2_memory_map.sh"
 

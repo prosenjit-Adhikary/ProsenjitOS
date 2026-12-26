@@ -128,6 +128,24 @@ run_case cpu-feature-host-test tests/cpu_features_test.c \
 run_case apic-base-host-test tests/apic_base_test.c \
   kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
 
+run_case lapic-ipi-policy kernel/apic.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+
+run_case lapic-ipi-hardware kernel/apic_hw.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+
+run_case lapic-ipi-abi kernel/include/apic.h \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+
+run_case lapic-ipi-boot-admission kernel/kernel.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+
+run_case lapic-ipi-host-test tests/apic_ipi_test.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+
+run_case lapic-probe-contract scripts/test_lapic_mmio_probe_contract.sh \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+
 run_case acpi-madt-host-test tests/acpi_madt_test.c \
   kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
 
