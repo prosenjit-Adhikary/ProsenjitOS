@@ -2416,3 +2416,11 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 
 - Rebased the shared kernel-root regression work on the latest paging/address-space synchronization parent. Its `process_init()` constructor uses `memset(process, 0, sizeof(*process))` before `address_space_create()`, and the ELF rollback test poisons the complete process object to validate that lock, residency, ownership and reserved fields are initialized deterministically.
 - Build/Boot now always executes CI changed-path mapping, QEMU timeout policy, Desktop/DML and Security Control Center service tests; workflow selectors cannot skip those named gates. Workflow changes force the full implemented validation matrix, including PMM and paging contracts.
+
+
+## 2026-12-26 — read-only BSP LAPIC admission and bounded ICR transport
+
+- Integrated an IF-preserving read-only BSP LAPIC ID/version probe. It checks xAPIC/BSP/base/MADT/CPUID identity and retains PIC/PIT operation on failure.
+- Added a serialized, bounded xAPIC ICR sender with physical unicast only, strict Fixed/INIT/SIPI encodings, high-before-low ordering, pre-send busy refusal and PROS_APIC_EAMBIGUOUS for post-send timeout. The lock acquisition is also bounded.
+- Reserved vectors 0x42/0x43 for future TLB-shootdown/reschedule handlers; they are unavailable to ordinary external-vector/IOAPIC allocation.
+- The IPI sender is deliberately not called by boot. No AP is started or marked online; IPI IDT/EOI, generation acknowledgement, remote TLB quarantine, scheduler/IPC lifetime gates and multi-vCPU tests remain outstanding.
