@@ -15,19 +15,38 @@ static void thread_segment_state_fail_closed(void)
     for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
 }
 
+static uint64_t thread_irq_save_disable(void)
+{
+    uint64_t flags;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
+    return flags;
+}
+
+static void thread_irq_restore(uint64_t flags)
+{
+    if (flags & (1ULL << 9))
+        __asm__ volatile ("sti" : : : "memory");
+}
+
 static void thread_clear_current_segment_state(void)
 {
+    uint64_t flags = thread_irq_save_disable();
     if (pros_segment_state_detach_current(current_thread) !=
         PROS_SEGMENT_STATE_OK)
         thread_segment_state_fail_closed();
     current_thread = 0;
+    thread_irq_restore(flags);
 }
 
-static void thread_switch_segment_state(struct pros_thread *prev,
-                                        struct pros_thread *next)
+static void thread_publish_current(struct pros_thread *next)
 {
-    if (pros_segment_state_switch(prev, next) != PROS_SEGMENT_STATE_OK)
+    uint64_t flags = thread_irq_save_disable();
+    if (pros_segment_state_switch(current_thread, next) !=
+        PROS_SEGMENT_STATE_OK)
         thread_segment_state_fail_closed();
+    current_thread = next;
+    current_thread->state = PROS_THREAD_RUNNING;
+    thread_irq_restore(flags);
 }
 static struct pros_thread *thread_registry;
 
@@ -545,12 +564,14 @@ struct pros_thread *thread_current(void) {
 }
 
 int thread_schedule(void) {
+    uint64_t irq_flags = thread_irq_save_disable();
+    int result = -1;
     struct pros_thread *next;
     struct pros_thread *prev = current_thread;
 
     do {
         next = thread_dequeue();
-        if (!next) return -1;
+        if (!next) goto out;
         if (!thread_process_runnable(next)) {
             /* A blocked kernel worker remains wakeable; invalid owners die. */
             next->state = thread_ineligible_state(next);
@@ -566,7 +587,7 @@ int thread_schedule(void) {
     if (prev && prev != next && prev->state == PROS_THREAD_RUNNING) {
         if (thread_enqueue(prev) != 0) {
             (void)thread_enqueue(next);
-            return -1;
+            goto out;
         }
     }
 
@@ -576,7 +597,7 @@ int thread_schedule(void) {
             thread_remove_queued(prev) == 0)
             prev->state = PROS_THREAD_RUNNING;
         (void)thread_enqueue(next);
-        return -1;
+        goto out;
     }
 
     process_set_current(next->process);
@@ -591,10 +612,11 @@ int thread_schedule(void) {
         return -1;
     }
 
-    thread_switch_segment_state(prev, next);
-    current_thread = next;
-    current_thread->state = PROS_THREAD_RUNNING;
-    return 0;
+    thread_publish_current(next);
+    result = 0;
+out:
+    thread_irq_restore(irq_flags);
+    return result;
 }
 
 /*
@@ -800,9 +822,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         return current_frame;
     }
 
-    thread_switch_segment_state(prev, next);
-    current_thread = next;
-    current_thread->state = PROS_THREAD_RUNNING;
+    thread_publish_current(next);
 
     if (next->interrupt_frame)
         return next->interrupt_frame;
