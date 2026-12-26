@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+T="$ROOT/kernel/thread.c"
+P="$ROOT/kernel/process.c"
+H="$ROOT/kernel/include/scheduler_cpu_admission.h"
+grep -q 'thread_runq_lock = PROS_TICKET_LOCK_INITIALIZER' "$T"
+grep -q 'thread_stack_slot_lock' "$T"
+grep -q 'thread_enqueue_locked' "$T"
+grep -q 'thread_is_queued_locked' "$T"
+grep -q 'thread_scheduler_cpu_execution_allowed' "$T"
+grep -q 'pros_scheduler_cpu_admitted(kernel_cpu_current_local())' "$T"
+grep -q 'pros_scheduler_cpu_admitted(kernel_cpu_current_local())' "$P"
+grep -q 'thread_runq_lock_release(flags)' "$T"
+grep -q 'thread_stack_slot_release(slot)' "$T"
+test -s "$H"
+echo "smp_scheduler_lock_contract: PASS"

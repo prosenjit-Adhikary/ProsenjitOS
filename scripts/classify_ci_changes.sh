@@ -218,7 +218,7 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   esac
 
   case "$path" in
-    kernel/process.c|kernel/include/process.h|kernel/thread.c|kernel/include/thread.h|tests/process_reap_admission_test.c)
+    kernel/process.c|kernel/include/process.h|kernel/thread.c|kernel/include/thread.h|kernel/include/scheduler_cpu_admission.h|tests/process_reap_admission_test.c|tests/scheduler_cpu_admission_test.c|scripts/test_smp_scheduler_lock_contract.sh)
       kernel_build=true
       iso_build=true
       iso_boot=true

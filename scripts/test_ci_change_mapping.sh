@@ -217,6 +217,17 @@ run_case pci-lock-runtime kernel/pci.c \
 
 run_case ticket-lock-kernel-header kernel/include/ticket_lock.h \
   doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+run_case scheduler-admission-header kernel/include/scheduler_cpu_admission.h \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+
+run_case scheduler-admission-host-test tests/scheduler_cpu_admission_test.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+
+run_case scheduler-runqueue-lock kernel/thread.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+
+run_case scheduler-lock-contract scripts/test_smp_scheduler_lock_contract.sh \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
 
 run_case irq-state-architecture-contract kernel/include/irq_state.h \
   doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true

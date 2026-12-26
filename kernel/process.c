@@ -5,6 +5,7 @@
 #include "thread.h"
 #include "security_monitor.h"
 #include "ticket_lock.h"
+#include "scheduler_cpu_admission.h"
 #ifndef PROSENJIT_HOST_TEST
 #include "kernel_cpu.h"
 #include "cpu_local.h"
@@ -42,14 +43,7 @@ static int process_registry_cpu_allowed(void)
 #ifdef PROSENJIT_HOST_TEST
     return 1;
 #else
-    struct pros_cpu_local *cpu = kernel_cpu_current_local();
-    if (!cpu || cpu->logical_id >= 64u ||
-        cpu->topology_index != cpu->logical_id ||
-        cpu->is_bsp != 1u ||
-        cpu->self != (uint64_t)(uintptr_t)cpu ||
-        __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 1u)
-        return 0;
-    return 1;
+    return pros_scheduler_cpu_admitted(kernel_cpu_current_local());
 #endif
 }
 
@@ -194,6 +188,7 @@ static int process_unregister_internal(struct pros_process *process,
 
 int process_manager_init(void)
 {
+    if (!process_registry_cpu_allowed()) return -1;
 #ifndef PROSENJIT_HOST_TEST
     uint64_t irq_flags = process_irq_save_disable();
     if (paging_switch_kernel() != 0) {
@@ -260,6 +255,7 @@ int process_register(struct pros_process *process)
 
 int process_unregister(struct pros_process *process)
 {
+    if (!process_registry_cpu_allowed()) return -1;
     return process_unregister_internal(process, 0);
 }
 
@@ -664,19 +660,22 @@ int process_set_state(struct pros_process *process, uint32_t state)
 }
 
 uint32_t process_state(const struct pros_process *process) {
+    if (!process_registry_cpu_allowed()) return PROS_PROCESS_DEAD;
     return process_is_live(process) ? process->state : PROS_PROCESS_DEAD;
 }
 
 uint64_t process_allowed_capabilities(const struct pros_process *process) {
+    if (!process_registry_cpu_allowed()) return 0u;
     return process_is_live(process) ? process->capability_policy : 0;
 }
 
 uint64_t process_allowed_syscalls(const struct pros_process *process) {
+    if (!process_registry_cpu_allowed()) return 0u;
     return process_is_live(process) ? process->syscall_policy : 0;
 }
 
 int process_set_syscall_policy(struct pros_process *process, uint64_t policy) {
-    if (!process_is_active(process) ||
+    if (!process_registry_cpu_allowed() || !process_is_active(process) ||
         (policy & ~PROSENJIT_SYSCALL_POLICY_ALL) != 0)
         return -1;
     /* Only a Super process may tighten its own policy at this layer. */
@@ -689,7 +688,8 @@ int process_set_syscall_policy(struct pros_process *process, uint64_t policy) {
 int process_apply_syscall_policy(struct pros_process *actor,
                                  struct pros_process *target,
                                  uint64_t policy) {
-    if (!process_is_active(actor) || !process_is_active(target) ||
+    if (!process_registry_cpu_allowed() ||
+        !process_is_active(actor) || !process_is_active(target) ||
         (policy & ~PROSENJIT_SYSCALL_POLICY_ALL) != 0 ||
         actor->security_level != PROS_SECURITY_SUPER)
         return -1;
@@ -701,7 +701,8 @@ int process_grant_handle(struct pros_process *process,
                          struct pros_object *object,
                          uint64_t rights,
                          uint64_t *handle_out) {
-    if (!process_is_active(process) || !object || !handle_out || rights == 0 ||
+    if (!process_registry_cpu_allowed() ||
+        !process_is_active(process) || !object || !handle_out || rights == 0 ||
         (rights & ~process->capability_policy) != 0) return -1;
     uint64_t handle = handle_alloc(&process->handles, object, rights);
     if (handle == PROSENJIT_HANDLE_INVALID) return -1;
@@ -714,7 +715,7 @@ int process_check_handle(const struct pros_process *process,
                          uint64_t handle,
                          uint64_t required_rights,
                          uint16_t expected_type) {
-    if (!process_is_active(process) ||
+    if (!process_registry_cpu_allowed() || !process_is_active(process) ||
         (required_rights & ~process->capability_policy) != 0) return -1;
     return handle_check(&process->handles, handle, required_rights,
                         expected_type);
@@ -730,7 +731,7 @@ int process_acquire_handle(const struct pros_process *process,
     if (!object_out)
         return -1;
     *object_out = 0;
-    if (!process_is_active(process) ||
+    if (!process_registry_cpu_allowed() || !process_is_active(process) ||
         (required_rights & ~process->capability_policy) != 0u)
         return -1;
     object = handle_acquire((struct pros_handle_table *)&process->handles,
@@ -755,14 +756,15 @@ int process_handle_type(const struct pros_process *process,
 }
 
 int process_close_handle(struct pros_process *process, uint64_t handle) {
-    if (!process_is_active(process)) return -1;
+    if (!process_registry_cpu_allowed() || !process_is_active(process)) return -1;
     return handle_close(&process->handles, handle);
 }
 
 uint64_t process_duplicate_handle(struct pros_process *process,
                                   uint64_t source_handle,
                                   uint64_t requested_rights) {
-    if (!process_is_active(process) || requested_rights == 0 ||
+    if (!process_registry_cpu_allowed() ||
+        !process_is_active(process) || requested_rights == 0 ||
         (requested_rights & ~process->capability_policy) != 0)
         return PROSENJIT_HANDLE_INVALID;
     return handle_duplicate(&process->handles, source_handle, requested_rights);
@@ -772,7 +774,8 @@ uint64_t process_transfer_handle_copy(struct pros_process *source,
                                       struct pros_process *target,
                                       uint64_t source_handle,
                                       uint64_t requested_rights) {
-    if (!process_is_active(source) || !process_is_active(target) ||
+    if (!process_registry_cpu_allowed() ||
+        !process_is_active(source) || !process_is_active(target) ||
         source == target || requested_rights == 0 ||
         (requested_rights & ~target->capability_policy) != 0)
         return PROSENJIT_HANDLE_INVALID;
@@ -790,7 +793,8 @@ uint64_t process_transfer_handle_move(struct pros_process *source,
                                       struct pros_process *target,
                                       uint64_t source_handle,
                                       uint64_t requested_rights) {
-    if (!process_is_active(source) || !process_is_active(target) ||
+    if (!process_registry_cpu_allowed() ||
+        !process_is_active(source) || !process_is_active(target) ||
         source == target || requested_rights == 0 ||
         (requested_rights & ~target->capability_policy) != 0)
         return PROSENJIT_HANDLE_INVALID;
@@ -1012,6 +1016,7 @@ static int process_selftest_run(void)
  */
 int process_selftest(void)
 {
+    if (!process_registry_cpu_allowed()) return -1;
 #ifndef PROSENJIT_HOST_TEST
     uint64_t irq_flags = process_irq_save_disable();
     int rc = process_selftest_run();
