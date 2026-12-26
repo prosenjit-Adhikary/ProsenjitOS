@@ -31,9 +31,11 @@ static uint32_t pci_config_address(uint8_t bus, uint8_t slot,
 }
 
 /*
- * Mechanism #1 shares one address/data register pair. Serialize each pair
- * against local IRQ handlers and other CPUs. Multi-register transactions hold
- * this lock and use the private raw accessors.
+ * Mechanism #1 shares one address/data register pair. Serialize each dword
+ * pair against local maskable IRQ handlers and other participating CPUs.
+ * The public accessors lock one dword transaction. A future compound
+ * transaction must hold this lock across all raw accesses; separate public
+ * calls are not atomic as a group.
  */
 static struct pros_ticket_lock pci_config_lock_state =
     PROS_TICKET_LOCK_INITIALIZER;
