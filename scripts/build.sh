@@ -145,6 +145,7 @@ gcc -std=c11 -Wall -Wextra -Werror -pthread -I"$ROOT/kernel/include" \
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
     "$ROOT/kernel/cpu_topology.c" "$ROOT/kernel/cpu_local.c" \
     "$ROOT/tests/cpu_local_test.c" -o "$BUILD/cpu_local_test"
+bash "$ROOT/scripts/test_tlb_ipi_contract.sh"
 "$BUILD/cpu_local_test"
 
 # Validate private GDT/TSS descriptor construction without LGDT/LTR or GS writes.
@@ -213,8 +214,8 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \
 # Exercise reserved LAPIC IPI receive semantics without privileged MMIO/MSR.
 gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \
     -I"$ROOT/kernel/include" \
-    "$ROOT/kernel/smp_ipi.c" "$ROOT/tests/smp_ipi_test.c" \
-    -o "$BUILD/smp_ipi_test"
+    "$ROOT/kernel/cpu_local.c" "$ROOT/kernel/smp_ipi.c" \
+    "$ROOT/tests/smp_ipi_test.c" -o "$BUILD/smp_ipi_test"
 "$BUILD/smp_ipi_test"
 bash "$ROOT/scripts/test_smp_ipi_assembly.sh"
 
