@@ -141,7 +141,7 @@ run_case desktop-unit user/desktop/desktop_manager.c \
   desktop_tests true kernel_build false iso_boot false
 
 run_case desktop-abi-contract include/abi/desktop.h \
-  desktop_tests true kernel_build false iso_boot false
+  desktop_tests true kernel_build true iso_build true iso_boot true fs_diag true
 
 run_case desktop-script-contract scripts/test_desktop_abi.sh \
   desktop_tests true kernel_build false iso_boot false
