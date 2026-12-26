@@ -45,6 +45,7 @@ int main(void)
     CHECK(pros_paint_ui_render(&ui) == PROS_PAINT_OK);
 
     CHECK(pros_paint_ui_init(&ui, &frontend, surface, 100u, 100u, 100u) == PROS_PAINT_EINVAL);
+    CHECK(pros_paint_ui_init(&ui, &frontend, surface, 16385u, 120u, 16385u) == PROS_PAINT_EINVAL);
     CHECK(pros_paint_ui_pointer_up(&ui, 0, 0) == PROS_PAINT_EINVAL);
     pros_paint_destroy(&canvas);
     puts("ProsenjitOS Paint UI model tests passed");
