@@ -1173,9 +1173,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         uint64_t bootstrap_rsp0 = (uint64_t)(uintptr_t)stack_top;
         if (!bootstrap_rsp0 ||
             cpu_get_kernel_stack() != bootstrap_rsp0 ||
-            kernel_cpu_set_kernel_stack(0) == 0 ||
+            cpu_set_kernel_stack(0) == 0 ||
             cpu_get_kernel_stack() != bootstrap_rsp0 ||
-            kernel_cpu_set_kernel_stack(bootstrap_rsp0 + 1u) == 0 ||
+            cpu_set_kernel_stack(bootstrap_rsp0 + 1u) == 0 ||
             cpu_get_kernel_stack() != bootstrap_rsp0) {
             serial_write("ProsenjitOS: ERROR TSS RSP0 setter validation failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
