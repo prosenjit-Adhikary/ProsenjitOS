@@ -109,6 +109,16 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
     "$ROOT/kernel/cpu_arch.c" "$ROOT/tests/cpu_arch_test.c" \
     -o "$BUILD/cpu_arch_test"
+
+# Validate per-thread FS/GS state and the segment MSR transition model.
+gcc -std=c11 -Wall -Wextra -Werror -DPROS_SEGMENT_STATE_HOST_TEST \
+    -I"$ROOT/kernel/include" "$ROOT/kernel/segment_state.c" \
+    "$ROOT/tests/segment_state_test.c" -o "$BUILD/segment_state_test"
+"$BUILD/segment_state_test"
+
+gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
+    "$ROOT/tests/user_segment_state_test.c" -o "$BUILD/user_segment_state_test"
+"$BUILD/user_segment_state_test"
 "$BUILD/cpu_arch_test"
 "$BUILD/cpu_runtime_test"
 
@@ -165,7 +175,8 @@ gcc "${CFLAGS[@]}" -c "$ROOT/kernel/apic.c" -o "$BUILD/obj/apic.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_topology.c" -o "$BUILD/obj/cpu_topology.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_runtime.c" -o "$BUILD/obj/cpu_runtime.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_local.c" -o "$BUILD/obj/cpu_local.o"
-gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_arch.c" -o "$BUILD/obj/cpu_arch.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_arch.c" -o "$BUILD/obj/cpu_arch.o" "$BUILD/obj/segment_state.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/segment_state.c" -o "$BUILD/obj/segment_state.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/apic_hw.c" -o "$BUILD/obj/apic_hw.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/grub_boot_adapter.c" -o "$BUILD/obj/grub_boot_adapter.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/initramfs.c" -o "$BUILD/obj/initramfs.o"
