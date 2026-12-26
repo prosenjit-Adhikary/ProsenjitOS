@@ -102,7 +102,8 @@ Until paging, address-space residency, TLB shootdown, scheduler queues, thread/p
 
 ## Process registry, current-process and reap admission hardening — 2026-12-26
 
-- Process-list membership, PID reservation, current-process ownership and reap admission now share an IRQ-safe ticket lock on the BSP. Production admission validates the current CPU record identity, logical/topology index, BSP flag and online publication; AP callers fail closed.
+- Process-list membership, PID reservation, current-process ownership and reap admission now share an IRQ-safe ticket lock on the BSP.
+- Process construction now reserves both the caller-owned storage address and PID under the registry lock before `process_init()` runs outside the lock. Competing constructors cannot initialize the same storage or race to publish a duplicate PID; the reservation is removed atomically at commit or rollback. Production admission validates the current CPU record identity, logical/topology index, BSP flag and online publication; AP callers fail closed.
 - `process_lookup_retain()` obtains a process object reference while registry membership is locked. A lookup that races a reap claim either pins the process before the claim (making the exact reference-count gate fail) or observes the reaping flag and cannot acquire a new reference.
 - The CPU-current slot owns a process reference. `process_set_current()` pins the new process before switching CR3, publishes the new current pointer only after a successful switch, and drops the old pin after the old address-space residency is retired. `process_current_retain()` supports longer operations.
 - Exit and wait use an explicit reaping admission state. Destructive thread-stack, handle-table and address-space cleanup runs outside the registry lock; final unlink revalidates ownership/reference counts. Failed preconditions leave the process registered and retryable.
