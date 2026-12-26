@@ -56,6 +56,15 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
     "$ROOT/kernel/acpi_madt.c" "$ROOT/kernel/apic.c" \
     "$ROOT/tests/apic_base_test.c" -o "$BUILD/apic_base_test"
+
+# Exercise the BSP APIC dispatcher against fake LAPIC registers; no hardware
+# delivery is enabled and the test verifies timer/error/spurious EOI policy.
+gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
+    -I"$ROOT/kernel/include" "$ROOT/kernel/apic.c" "$ROOT/kernel/apic_hw.c" \
+    "$ROOT/kernel/apic_interrupt.c" "$ROOT/tests/apic_interrupt_test.c" \
+    -Wl,--gc-sections -o "$BUILD/apic_interrupt_test"
+"$BUILD/apic_interrupt_test"
+bash "$ROOT/scripts/test_apic_timer_assembly.sh"
 "$BUILD/apic_base_test"
 bash "$ROOT/scripts/test_apic_msr_fault_containment.sh"
 bash "$ROOT/scripts/test_native_stage2_memory_map.sh"
@@ -178,6 +187,7 @@ gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_local.c" -o "$BUILD/obj/cpu_local.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_arch.c" -o "$BUILD/obj/cpu_arch.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/segment_state.c" -o "$BUILD/obj/segment_state.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/apic_hw.c" -o "$BUILD/obj/apic_hw.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/apic_interrupt.c" -o "$BUILD/obj/apic_interrupt.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/grub_boot_adapter.c" -o "$BUILD/obj/grub_boot_adapter.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/initramfs.c" -o "$BUILD/obj/initramfs.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/acpi_madt.c" -o "$BUILD/obj/acpi_madt.o"
