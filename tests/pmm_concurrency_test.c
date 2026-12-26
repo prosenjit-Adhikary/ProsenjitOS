@@ -10,7 +10,7 @@
 
 #define CHECK(condition) do { \
     if (!(condition)) { \
-        fprintf(stderr, "pmm_concurrency_test:%d: %s\\n", \
+        fprintf(stderr, "pmm_concurrency_test:%d: %s\n", \
                 __LINE__, #condition); \
         return 1; \
     } \
