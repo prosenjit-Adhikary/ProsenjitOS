@@ -683,10 +683,11 @@ uint32_t thread_state(const struct pros_thread *thread) {
 }
 
 /* Caller holds thread_runq_lock. */
-static int thread_enqueue_locked(struct pros_thread *thread)
+static int thread_enqueue_locked(struct pros_thread *thread,
+                                 int allow_blocked_transition)
 {
     if (!thread || thread->state == PROS_THREAD_DEAD ||
-        thread->state == PROS_THREAD_BLOCKED ||
+        (thread->state == PROS_THREAD_BLOCKED && !allow_blocked_transition) ||
         !thread_process_runnable(thread) ||
         thread->next || thread->prev || runq_head == thread)
         return -1;
@@ -702,7 +703,7 @@ static int thread_enqueue_locked(struct pros_thread *thread)
 
 int thread_enqueue(struct pros_thread *thread) {
     uint64_t flags = thread_runq_lock_acquire();
-    int rc = thread_enqueue_locked(thread);
+    int rc = thread_enqueue_locked(thread, 0);
     thread_runq_lock_release(flags);
     return rc;
 }
@@ -1069,7 +1070,7 @@ int thread_wake(struct pros_thread *thread) {
         thread->interrupt_frame->rip = original_rip - 2u;
     }
 
-    if (thread_enqueue_locked(thread) != 0) {
+    if (thread_enqueue_locked(thread, 1) != 0) {
         if (blocked_syscall != 0) {
             thread->interrupt_frame->rax = original_rax;
             thread->interrupt_frame->rip = original_rip;
