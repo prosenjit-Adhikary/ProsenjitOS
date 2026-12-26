@@ -302,6 +302,7 @@ int main(void)
     /* Indexed modes validate their palette count/byte span before fallback. */
     size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
     size = append_framebuffer(size, 0x22000000u, 640u, 480u, 640u, 16u);
+    info[size - 48u + 28u] = 8u;
     info[size - 48u + 29u] = 0u;
     info[size - 48u + 32u] = 1u;
     info[size - 48u + 33u] = 0u;
@@ -310,6 +311,7 @@ int main(void)
 
     size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
     size = append_framebuffer(size, 0x22000000u, 640u, 480u, 640u, 16u);
+    info[size - 48u + 28u] = 8u;
     info[size - 48u + 29u] = 0u;
     info[size - 48u + 32u] = 2u;
     info[size - 48u + 33u] = 0u;
