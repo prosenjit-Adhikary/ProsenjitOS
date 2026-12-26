@@ -45,16 +45,16 @@ run_case pmm-concurrency-host-test tests/pmm_concurrency_test.c \
   pmm_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
 
 run_case paging-tree-kernel kernel/paging.c \
-  paging_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true desktop_tests true security_service_tests true timer_tests true
+  paging_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true desktop_tests true security_service_tests true timer_tests true
 
 run_case paging-header kernel/include/paging.h \
-  paging_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true desktop_tests true security_service_tests true timer_tests true
+  paging_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true desktop_tests true security_service_tests true timer_tests true
 
 run_case address-space-root-snapshot kernel/address_space.c \
-  paging_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true desktop_tests true security_service_tests true timer_tests true
+  paging_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true desktop_tests true security_service_tests true timer_tests true
 
 run_case paging-contract-test scripts/test_paging_lock_contracts.sh \
-  paging_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true desktop_tests true security_service_tests true timer_tests true
+  paging_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true desktop_tests true security_service_tests true timer_tests true
 
 
 run_case shared-kernel-entry kernel/kernel.c \
