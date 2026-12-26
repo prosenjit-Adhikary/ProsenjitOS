@@ -160,8 +160,8 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \
 
 # Exercise the IRQ-safe FIFO ticket lock's IF restore, wraparound and
 # contended mutual exclusion behavior with the production atomic primitive.
-gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \\
-    -pthread -I"$ROOT/kernel/include" \\
+gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \
+    -pthread -I"$ROOT/kernel/include" \
     "$ROOT/tests/ticket_lock_test.c" -o "$BUILD/ticket_lock_test"
 "$BUILD/ticket_lock_test"
 
