@@ -1473,8 +1473,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         int lapic_rc = pros_apic_probe_lapic(
             boot_cpu_features.has_msr, boot_cpu_features.has_apic,
             physical_bits, (uint8_t)kernel_boot_xapic_id(),
-            boot_acpi_madt.cpu_count != 0u
-                ? boot_acpi_madt.local_apic_address : 0u,
+            boot_acpi_madt.local_apic_address,
             &boot_lapic_probe);
         if (lapic_rc == PROS_APIC_OK) {
             __atomic_store_n(&boot_lapic_probe_ready, 1u, __ATOMIC_RELEASE);
