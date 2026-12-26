@@ -744,7 +744,21 @@ void idt_init(void) {
     idt_set_gate(128, isr128, 0);
     idt[128].type_attr = 0xEE;
     struct idt_pointer ptr = { (uint16_t)(sizeof(idt) - 1u), (uint64_t)idt };
+    struct idt_pointer active;
     idt_load(&ptr);
+    __asm__ volatile ("sidt %0" : "=m"(active));
+    if (active.limit != ptr.limit || active.base != ptr.base) {
+        serial_write("ProsenjitOS: ERROR IDTR load mismatch expected limit/base=");
+        serial_hex64(ptr.limit);
+        serial_write("/");
+        serial_hex64(ptr.base);
+        serial_write(" actual=");
+        serial_hex64(active.limit);
+        serial_write("/");
+        serial_hex64(active.base);
+        serial_write("\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
 }
 uint64_t kernel_exception_count(void) { return health_exception_count; }
 uint64_t kernel_page_fault_count(void) { return health_page_fault_count; }
@@ -1305,9 +1319,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
 
 
-    if (kernel_cpu_bootstrap_local() != 0) {
-        serial_write("ProsenjitOS: ERROR BSP CPU-local bootstrap failed\n");
-        for (;;) __asm__ volatile ("cli; hlt");
+    {
+        int cpu_bootstrap_rc = kernel_cpu_bootstrap_local();
+        if (cpu_bootstrap_rc != 0) {
+            serial_write("ProsenjitOS: ERROR BSP CPU-local bootstrap failed rc=");
+            serial_hex64((uint64_t)(int64_t)cpu_bootstrap_rc);
+            serial_write("\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
     }
     if (!boot_cpu_features.has_msr ||
         pros_segment_state_init_cpu(boot_cpu_current_local_record) !=
