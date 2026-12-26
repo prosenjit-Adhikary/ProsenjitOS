@@ -335,7 +335,8 @@ static int process_is_active(const struct pros_process *process)
     if (!process_is_live(process))
         return 0;
     state = __atomic_load_n(&process->state, __ATOMIC_ACQUIRE);
-    return state != PROS_PROCESS_ZOMBIE && state != PROS_PROCESS_DEAD;
+    return state != PROS_PROCESS_ZOMBIE && state != PROS_PROCESS_DEAD &&
+        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) == 0u;
 }
 
 static int process_has_children(const struct pros_process *process) {
@@ -482,7 +483,7 @@ int process_exit(struct pros_process *process, int32_t exit_code)
      */
     if (process_current() == process) {
         process_set_current(0);
-        if (current_process == process) {
+        if (process_current() == process) {
             process_reap_unclaim(process);
             (void)object_release(&process->object);
             return -1;
@@ -767,6 +768,8 @@ uint64_t process_transfer_handle_move(struct pros_process *source,
 
 void process_set_current(struct pros_process *process)
 {
+    if (!process_registry_cpu_allowed())
+        return;
 #ifndef PROSENJIT_HOST_TEST
     uint64_t irq_flags = process_irq_save_disable();
 #endif
@@ -854,6 +857,8 @@ void process_set_current(struct pros_process *process)
 struct pros_process *process_current(void)
 {
     struct pros_process *process;
+    if (!process_registry_cpu_allowed())
+        return 0;
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
     process = current_process;
     pros_ticket_lock_release(&process_registry_lock, flags);

@@ -210,12 +210,14 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
         }
 
         case PROSENJIT_SYS_HANDLE_TRANSFER: {
+            /* The current-process slot owns a persistent reference; pin the
+             * target independently across authorization and table transfer. */
             struct pros_process *source = process_current();
             uint64_t source_handle = registers[5];
             uint64_t target_pid = registers[4];
             uint64_t requested_rights = registers[3];
             uint64_t mode = registers[2];
-            struct pros_process *target = process_lookup(target_pid);
+            struct pros_process *target = process_lookup_retain(target_pid);
             struct pros_thread *current = thread_current();
             uint64_t tid = current ? current->tid : 0;
             uint16_t object_type = PROS_OBJECT_NONE;
@@ -229,6 +231,8 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
                                      object_type, source_handle,
                                      requested_rights) != 0 ||
                 security_authorize(source, &intent, tid, &reason) != PROS_DECISION_ALLOW) {
+                if (target)
+                    (void)object_release(&target->object);
                 registers[0] = PROSENJIT_SYSCALL_EPERM;
                 return;
             }
@@ -236,6 +240,7 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
             uint64_t new_handle = mode == 0
                 ? process_transfer_handle_copy(source, target, source_handle, requested_rights)
                 : process_transfer_handle_move(source, target, source_handle, requested_rights);
+            (void)object_release(&target->object);
             registers[0] = (new_handle == PROSENJIT_HANDLE_INVALID)
                 ? PROSENJIT_SYSCALL_EPERM : new_handle;
             return;
