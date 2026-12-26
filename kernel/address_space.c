@@ -2,6 +2,11 @@
 #include "memory.h"
 #include "paging.h"
 #include "heap.h"
+#include "ticket_lock.h"
+#ifndef PROSENJIT_HOST_TEST
+#include "kernel_cpu.h"
+#include "cpu_local.h"
+#endif
 
 struct pros_owned_page {
     uint64_t virtual_address;
@@ -19,6 +24,42 @@ struct pros_owned_page {
 #define USER_MIN_VA PROSENJIT_USER_CODE_VA
 
 extern int paging_copy_kernel_root_entries(uint64_t *destination);
+
+static int address_space_current_cpu_id(uint32_t *cpu_id_out)
+{
+    if (!cpu_id_out)
+        return -1;
+#ifdef PROSENJIT_HOST_TEST
+    return -1;
+#else
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    if (!cpu || cpu->logical_id >= 64u ||
+        __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 1u)
+        return -1;
+    *cpu_id_out = cpu->logical_id;
+    return 0;
+#endif
+}
+
+/*
+ * Until remote TLB shootdown is wired, user page-table mutation is allowed
+ * only when no CPU is resident or the sole resident is the calling CPU.
+ * Local INVLPG then retires this CPU's stale translation. A sibling CPU
+ * residency closes the mutation gate rather than permitting stale TLB use.
+ * Caller must hold space->lock.
+ */
+static int address_space_mutation_allowed_locked(
+    const struct pros_address_space *space)
+{
+    uint64_t active = __atomic_load_n(&space->active_cpu_mask,
+                                      __ATOMIC_ACQUIRE);
+    if (active == 0u)
+        return 1;
+    uint32_t cpu_id;
+    if (address_space_current_cpu_id(&cpu_id) != 0)
+        return 0;
+    return active == (1ULL << cpu_id);
+}
 
 static void zero_page(uint64_t *page) {
     for (uint32_t i = 0; i < ENTRIES; ++i) page[i] = 0;
@@ -89,7 +130,12 @@ static uint64_t *ensure_table(uint64_t *parent, uint32_t index) {
 }
 
 int address_space_create(struct pros_address_space *space) {
-    if (!space) return -1;
+    if (!space || space->root || space->owned_pages)
+        return -1;
+
+    /* Creation is single-owner before publication; never reinitialize a live lock. */
+    space->lock = (struct pros_ticket_lock)PROS_TICKET_LOCK_INITIALIZER;
+    __atomic_store_n(&space->active_cpu_mask, 0u, __ATOMIC_RELAXED);
     uint64_t *root = alloc_table();
     if (!root) return -1;
 
@@ -108,7 +154,7 @@ int address_space_create(struct pros_address_space *space) {
     return 0;
 }
 
-int address_space_map_user_page(struct pros_address_space *space,
+static int address_space_map_user_page_impl(struct pros_address_space *space,
                                 uint64_t virtual_address,
                                 uint64_t physical_address,
                                 uint64_t flags) {
@@ -200,10 +246,12 @@ int address_space_map_user_page(struct pros_address_space *space,
         PROSENJIT_PAGE_PRESENT |
         PROSENJIT_PAGE_USER |
         (flags & (PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX));
+    if (__atomic_load_n(&space->active_cpu_mask, __ATOMIC_ACQUIRE) != 0u)
+        __asm__ volatile ("invlpg (%0)" : : "r"(virtual_address) : "memory");
     return 0;
 }
 
-int address_space_map_user_page_owned(struct pros_address_space *space,
+static int address_space_map_user_page_owned_impl(struct pros_address_space *space,
                                       uint64_t virtual_address,
                                       uint64_t physical_address,
                                       uint64_t flags) {
@@ -221,7 +269,7 @@ int address_space_map_user_page_owned(struct pros_address_space *space,
     struct pros_owned_page *owned = (struct pros_owned_page *)kmalloc(sizeof(*owned));
     if (!owned)
         return -1;
-    if (address_space_map_user_page(space, virtual_address, physical_address, flags) != 0) {
+    if (address_space_map_user_page_impl(space, virtual_address, physical_address, flags) != 0) {
         kfree(owned);
         return -1;
     }
@@ -250,7 +298,7 @@ static void destroy_table(uint64_t *table, uint32_t level) {
     }
 }
 
-int address_space_unmap_user_page(struct pros_address_space *space,
+static int address_space_unmap_user_page_impl(struct pros_address_space *space,
                                   uint64_t virtual_address,
                                   uint64_t *physical_address_out) {
     if (!space || !space->root || !user_va_valid(virtual_address))
@@ -308,57 +356,144 @@ int address_space_unmap_user_page(struct pros_address_space *space,
     return 0;
 }
 
-int address_space_destroy(struct pros_address_space *space) {
-    if (!space || !space->root) return -1;
+static int address_space_destroy_impl(struct pros_address_space *space) {
+    if (!space || !space->root)
+        return -1;
+
+    if (__atomic_load_n(&space->active_cpu_mask, __ATOMIC_ACQUIRE) != 0u)
+        return -3;
 
     /*
-     * Never free the page tables currently loaded in CR3. A caller must
-     * switch to another address space before destroying the active one.
+     * Never free page tables currently loaded in CR3. Residency is checked
+     * separately so a remote CPU cannot be hidden by this BSP-local check.
      */
     uint64_t current_cr3;
     __asm__ volatile ("mov %%cr3, %0" : "=r"(current_cr3) : : "memory");
+    uint64_t *root = space->root;
     if ((current_cr3 & PAGE_MASK) ==
-        ((uint64_t)(uintptr_t)space->root & PAGE_MASK))
+        ((uint64_t)(uintptr_t)root & PAGE_MASK))
         return -2;
 
+    struct pros_owned_page *owned = space->owned_pages;
+    /* Make the object unreachable before releasing the lock. */
+    space->root = 0;
+    space->owned_pages = 0;
+
     /*
-     * PML4[0] and PML4[256..511] reference shared kernel mappings and are
-     * never owned by this address space. Only user-space PML4[1..255] is
-     * recursively owned and released.
+     * PML4[0] and PML4[256..511] are shared kernel mappings. Only user
+     * PML4[1..255] is recursively owned by this address space.
      */
     for (uint32_t i = 1; i < 256; ++i) {
-        uint64_t entry = space->root[i];
+        uint64_t entry = root[i];
         if (!(entry & PROSENJIT_PAGE_PRESENT) ||
             (entry & LARGE_PAGE_FLAG))
             continue;
-
         uint64_t *pdpt = (uint64_t *)(uintptr_t)(entry & PAGE_MASK);
         destroy_table(pdpt, 3);
         physical_page_free((uint64_t)(uintptr_t)pdpt);
     }
 
-    struct pros_owned_page *owned = space->owned_pages;
     while (owned) {
         struct pros_owned_page *next = owned->next;
-        /* Only still-mapped pages remain in the ownership list. */
         physical_page_free(owned->physical_address);
         kfree(owned);
         owned = next;
     }
-    space->owned_pages = 0;
-    uint64_t root = (uint64_t)(uintptr_t)space->root;
-    space->root = 0;
-    physical_page_free(root);
+    physical_page_free((uint64_t)(uintptr_t)root);
     return 0;
 }
 
-int address_space_switch(struct pros_address_space *space) {
-    if (!space || !space->root) return -1;
-    __asm__ volatile ("mov %0, %%cr3" : : "r"((uint64_t)(uintptr_t)space->root) : "memory");
+int address_space_cpu_enter(struct pros_address_space *space,
+                            uint32_t logical_cpu_id)
+{
+    if (!space || logical_cpu_id >= 64u)
+        return -1;
+    uint32_t caller_id;
+    if (address_space_current_cpu_id(&caller_id) != 0 ||
+        caller_id != logical_cpu_id)
+        return -4;
+
+    uint64_t irq = pros_ticket_lock_acquire(&space->lock);
+    if (!space->root) {
+        pros_ticket_lock_release(&space->lock, irq);
+        return -1;
+    }
+    __atomic_fetch_or(&space->active_cpu_mask, 1ULL << logical_cpu_id,
+                      __ATOMIC_RELEASE);
+    pros_ticket_lock_release(&space->lock, irq);
     return 0;
 }
 
-int address_space_translate_user(const struct pros_address_space *space,
+int address_space_cpu_leave(struct pros_address_space *space,
+                            uint32_t logical_cpu_id)
+{
+    if (!space || logical_cpu_id >= 64u)
+        return -1;
+    uint32_t caller_id;
+    if (address_space_current_cpu_id(&caller_id) != 0 ||
+        caller_id != logical_cpu_id)
+        return -4;
+
+    uint64_t irq = pros_ticket_lock_acquire(&space->lock);
+    uint64_t mask = 1ULL << logical_cpu_id;
+    uint64_t active = __atomic_load_n(&space->active_cpu_mask,
+                                      __ATOMIC_ACQUIRE);
+    if (!(active & mask)) {
+        pros_ticket_lock_release(&space->lock, irq);
+        return -2;
+    }
+    uint64_t current_cr3;
+    __asm__ volatile ("mov %%cr3, %0" : "=r"(current_cr3) : : "memory");
+    if (space->root &&
+        (current_cr3 & PAGE_MASK) ==
+        ((uint64_t)(uintptr_t)space->root & PAGE_MASK)) {
+        pros_ticket_lock_release(&space->lock, irq);
+        return -3;
+    }
+    __atomic_fetch_and(&space->active_cpu_mask, ~mask, __ATOMIC_RELEASE);
+    pros_ticket_lock_release(&space->lock, irq);
+    return 0;
+}
+
+int address_space_switch(struct pros_address_space *space)
+{
+    if (!space)
+        return -1;
+    uint32_t cpu_id;
+    if (address_space_current_cpu_id(&cpu_id) != 0)
+        return -4;
+
+    uint64_t irq = pros_ticket_lock_acquire(&space->lock);
+    uint64_t mask = 1ULL << cpu_id;
+    if (!space->root ||
+        !(__atomic_load_n(&space->active_cpu_mask, __ATOMIC_ACQUIRE) & mask)) {
+        pros_ticket_lock_release(&space->lock, irq);
+        return -1;
+    }
+
+    /* Residency must be published before CR3 can expose this root to CPU use. */
+    __asm__ volatile ("mov %0, %%cr3"
+                      : : "r"((uint64_t)(uintptr_t)space->root) : "memory");
+    pros_ticket_lock_release(&space->lock, irq);
+    return 0;
+}
+
+int address_space_switch_kernel(struct pros_address_space *old_space,
+                                uint32_t logical_cpu_id)
+{
+    if (logical_cpu_id >= 64u || !old_space)
+        return -1;
+    uint32_t caller_id;
+    if (address_space_current_cpu_id(&caller_id) != 0 ||
+        caller_id != logical_cpu_id)
+        return -4;
+
+    if (paging_switch_kernel() != 0)
+        return -1;
+    return address_space_cpu_leave(old_space, logical_cpu_id);
+}
+
+static int address_space_translate_user_impl(const struct pros_address_space *space,
                                  uint64_t virtual_address,
                                  uint64_t *physical_address_out,
                                  uint64_t *flags_out) {
@@ -393,7 +528,7 @@ int address_space_translate_user(const struct pros_address_space *space,
     return 0;
 }
 
-int address_space_validate_user_range(const struct pros_address_space *space,
+static int address_space_validate_user_range_impl(const struct pros_address_space *space,
                                       uint64_t virtual_address,
                                       uint64_t size,
                                       int write_access) {
@@ -445,8 +580,100 @@ int address_space_validate_user_range(const struct pros_address_space *space,
 }
 
 
+
+/* Public operations serialize each user page-table tree and its ownership list. */
+int address_space_map_user_page(struct pros_address_space *space,
+                                uint64_t virtual_address,
+                                uint64_t physical_address,
+                                uint64_t flags)
+{
+    if (!space)
+        return -1;
+    uint64_t irq = pros_ticket_lock_acquire(&space->lock);
+    int rc = -4;
+    if (space->root && address_space_mutation_allowed_locked(space))
+        rc = address_space_map_user_page_impl(
+            space, virtual_address, physical_address, flags);
+    pros_ticket_lock_release(&space->lock, irq);
+    return rc;
+}
+
+int address_space_map_user_page_owned(struct pros_address_space *space,
+                                      uint64_t virtual_address,
+                                      uint64_t physical_address,
+                                      uint64_t flags)
+{
+    if (!space)
+        return -1;
+    uint64_t irq = pros_ticket_lock_acquire(&space->lock);
+    int rc = -4;
+    if (space->root && address_space_mutation_allowed_locked(space))
+        rc = address_space_map_user_page_owned_impl(
+            space, virtual_address, physical_address, flags);
+    pros_ticket_lock_release(&space->lock, irq);
+    return rc;
+}
+
+int address_space_unmap_user_page(struct pros_address_space *space,
+                                  uint64_t virtual_address,
+                                  uint64_t *physical_address_out)
+{
+    if (!space)
+        return -1;
+    uint64_t irq = pros_ticket_lock_acquire(&space->lock);
+    int rc = -4;
+    if (space->root && address_space_mutation_allowed_locked(space))
+        rc = address_space_unmap_user_page_impl(
+            space, virtual_address, physical_address_out);
+    pros_ticket_lock_release(&space->lock, irq);
+    return rc;
+}
+
+int address_space_destroy(struct pros_address_space *space)
+{
+    if (!space)
+        return -1;
+    uint64_t irq = pros_ticket_lock_acquire(&space->lock);
+    int rc = address_space_destroy_impl(space);
+    pros_ticket_lock_release(&space->lock, irq);
+    return rc;
+}
+
+int address_space_translate_user(const struct pros_address_space *space,
+                                 uint64_t virtual_address,
+                                 uint64_t *physical_address_out,
+                                 uint64_t *flags_out)
+{
+    if (!space)
+        return -1;
+    struct pros_address_space *mutable_space =
+        (struct pros_address_space *)(uintptr_t)space;
+    uint64_t irq = pros_ticket_lock_acquire(&mutable_space->lock);
+    int rc = address_space_translate_user_impl(
+        space, virtual_address, physical_address_out, flags_out);
+    pros_ticket_lock_release(&mutable_space->lock, irq);
+    return rc;
+}
+
+int address_space_validate_user_range(const struct pros_address_space *space,
+                                      uint64_t virtual_address,
+                                      uint64_t size,
+                                      int write_access)
+{
+    if (!space)
+        return -1;
+    struct pros_address_space *mutable_space =
+        (struct pros_address_space *)(uintptr_t)space;
+    uint64_t irq = pros_ticket_lock_acquire(&mutable_space->lock);
+    int rc = address_space_validate_user_range_impl(
+        space, virtual_address, size, write_access);
+    pros_ticket_lock_release(&mutable_space->lock, irq);
+    return rc;
+}
+
+
 int address_space_selftest(void) {
-    struct pros_address_space space = { 0, 0 };
+    struct pros_address_space space = { 0 };
     uint64_t physical = 0;
     uint64_t translated = 0;
     uint64_t flags = 0;
