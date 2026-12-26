@@ -1,4 +1,5 @@
 #include "process.h"
+#include <string.h>
 #include "../../include/abi/syscall.h"
 #include "paging.h"
 #include "thread.h"
@@ -132,6 +133,14 @@ int process_init(struct pros_process *process,
     if (!process) return -1;
     if (security_level != PROS_SECURITY_LIMITED &&
         security_level != PROS_SECURITY_SUPER) return -1;
+
+    /*
+     * process_init is the constructor for caller-owned storage. Callers
+     * legitimately pass an uninitialized stack object (for example the ELF
+     * rollback self-test), so initialize the complete object before creating
+     * its address space and lock state.
+     */
+    memset(process, 0, sizeof(*process));
     if (address_space_create(&process->address_space) != 0) return -1;
 
     object_init(&process->object, PROS_OBJECT_PROCESS);
