@@ -262,9 +262,9 @@ import struct
 import sys
 
 section = pathlib.Path(sys.argv[1]).read_bytes()
-if len(section) < 72:
+if len(section) < 88:
     raise SystemExit(f"Linked .text section is too short to contain the Multiboot2 header: {len(section)}")
-blob = section[:72]
+blob = section[:88]
 magic, arch, header_length, checksum = struct.unpack_from("<4I", blob, 0)
 if magic != 0xE85250D6 or arch != 0 or header_length != len(blob):
     raise SystemExit("Multiboot2 fixed header fields are invalid")
@@ -280,13 +280,18 @@ if module != (1, 1, 12, 3):
     raise SystemExit("Multiboot2 header must optionally request module tag type 3")
 if blob[44:48] != bytes(4):
     raise SystemExit("Multiboot2 module-request alignment padding must be zero")
-acpi = struct.unpack_from("<HHIII", blob, 48)
+framebuffer = struct.unpack_from("<HHII", blob, 48)
+if framebuffer != (1, 1, 12, 8):
+    raise SystemExit("Multiboot2 header must optionally request framebuffer information tag 8")
+if blob[60:64] != bytes(4):
+    raise SystemExit("Multiboot2 framebuffer-request alignment padding must be zero")
+acpi = struct.unpack_from("<HHIII", blob, 64)
 if acpi != (1, 1, 16, 14, 15):
     raise SystemExit("Multiboot2 header must optionally request ACPI RSDP tags 14 and 15")
-end_type, end_flags, end_size = struct.unpack_from("<HHI", blob, 64)
+end_type, end_flags, end_size = struct.unpack_from("<HHI", blob, 80)
 if (end_type, end_flags, end_size) != (0, 0, 8):
     raise SystemExit("Multiboot2 end tag is missing or malformed")
-print("Multiboot2 header verified: required mmap + optional module and ACPI RSDP requests + end tag")
+print("Multiboot2 header verified: required mmap + optional module, framebuffer, ACPI RSDP requests + end tag")
 PY
 
 
