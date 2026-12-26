@@ -166,6 +166,10 @@ See [UNIFIED-OS-ARCHITECTURE.md](UNIFIED-OS-ARCHITECTURE.md) for the maintained 
 
 Complex compatibility behavior and non-critical services belong in isolated user space wherever practical. The microkernel retains authority over privilege transitions, address spaces, capabilities, validated IPC, interrupts and device/DMA permissions.
 
+## Kernel synchronization contracts
+
+The local interrupt-state and shared ticket-lock rules, PCI configuration lock usage, NMI restrictions, and explicit SMP non-claims are maintained in [KERNEL-SYNCHRONIZATION.md](KERNEL-SYNCHRONIZATION.md). Passing the primitive's tests does not imply scheduler/process/IPC SMP readiness.
+
 ## Design principles
 1. Security boundaries must be enforced by the kernel, not trusted to applications.
 2. Default permissions should be minimal.

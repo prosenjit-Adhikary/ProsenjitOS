@@ -37,6 +37,14 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # Synchronization primitives are architecture contracts even when no
+  # Markdown file changes. Run the source-backed contract checker as well.
+  case "$path" in
+    kernel/include/irq_state.h|kernel/include/ticket_lock.h|kernel/pci.c|tests/ticket_lock_test.c|scripts/test_sync_architecture_contracts.py)
+      doc_check=true
+      ;;
+  esac
+
   case "$path" in
     tests/acpi_madt_test.c|tests/acpi_root_test.c|tests/acpi_boot_test.c)
       kernel_build=true
@@ -65,6 +73,11 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       iso_build=true
       iso_boot=true
       ;;
+    tests/ticket_lock_test.c)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      ;;
   esac
 
   # Changing the selector or any workflow can invalidate the test-selection
@@ -85,6 +98,15 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       kernel_build=true
       iso_build=true
       iso_boot=true
+      ;;
+  esac
+
+  # PCI configuration transactions are shared platform state and must be
+  # exercised through both boot paths when their lock implementation changes.
+  case "$path" in
+    kernel/pci.c|kernel/include/pci.h|kernel/include/irq_state.h|kernel/include/ticket_lock.h)
+      native_build=true
+      native_boot=true
       ;;
   esac
 

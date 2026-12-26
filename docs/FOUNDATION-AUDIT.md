@@ -167,3 +167,18 @@ Open PRs relevant to scope: #305 (scheduler/VFS audit), #183 (kernel/boot/hardwa
 ## Next task
 
 Start Part 2 with a source-first **native process execution and VM integration gate**: reconcile `docs/NATIVE-SPAWN-CONTRACT.md` with `process_create()`, `pros_init_load()`, `thread_init()`, syscall policy, user address-space APIs, and thread stack ownership; specify and test a general safe CPL3 spawn path. In parallel, review open PR #124's user-space PE parser as parser-only work. Do not implement API compatibility or claim Windows execution until the native spawn and user-memory/protection contracts are verified.
+
+
+## 2026-12-26 — ticket-lock foundation status
+
+**Scope:** current-main IRQ-state helper, shared ticket-lock primitive, and PCI configuration-lock conversion. This is a narrow synchronization foundation, not an SMP-enablement milestone.
+
+- The new ticket lock combines local maskable-IRQ exclusion with atomic FIFO ticket ownership. The local IRQ mask is per-CPU; atomic ticket ownership is the cross-CPU serialization mechanism for callers that consistently use this lock.
+- The PCI configuration address/data transaction now uses the shared ticket lock instead of its private byte spinlock.
+- The primitive does not make the scheduler SMP-safe. It does not automatically protect process/thread registries, run queues, IPC waiter transitions, allocator state, object lifetimes, or address-space residency.
+- APs remain offline from production scheduler participation. AP startup smoke tests alone are not AP-online scheduler acceptance.
+- Remote TLB shootdown acknowledgement and safe cross-CPU teardown remain unproven.
+- The mandatory two-live-CPL3 timer-preemption gate must still pass on the integrated current-main dependency chain.
+- The lock is not NMI-safe and is not a sleeping mutex. Its callers must keep critical sections bounded and follow documented lock ordering.
+
+**Verification boundary:** host contract tests, exact-head kernel build, ProsenjitFS diagnostic, ISO QEMU, and Native BIOS QEMU are required before this slice can be considered validated. Even when those pass, they do not prove the outstanding AP-online, scheduler, IPC, process-lifetime, or remote-TLB gates. Physical hardware has not been established by QEMU evidence.

@@ -116,6 +116,13 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \
     -o "$BUILD/input_test"
 "$BUILD/input_test"
 
+# Exercise the shared IRQ-safe ticket lock under deterministic FIFO contention,
+# wraparound, exact IF-state restoration, and concurrent mutual-exclusion load.
+gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \
+    -pthread -I"$ROOT/kernel/include" \
+    "$ROOT/tests/ticket_lock_test.c" -o "$BUILD/ticket_lock_test"
+"$BUILD/ticket_lock_test"
+
 nasm -f elf64 "$ROOT/boot/multiboot2_header.asm" -o "$BUILD/obj/multiboot2_header.o"
 nasm -f elf64 "$ROOT/boot/entry.asm" -o "$BUILD/obj/entry.o"
 nasm -f elf64 "$ROOT/kernel/usercopy.asm" -o "$BUILD/obj/usercopy_asm.o"
