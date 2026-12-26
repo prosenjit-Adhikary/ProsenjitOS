@@ -119,6 +119,9 @@ int process_selftest(void);
 uint64_t process_test_registry_lock(void);
 void process_test_registry_unlock(uint64_t irq_flags);
 uint32_t process_test_registry_lock_waiters(void);
+int process_test_reap_claim(struct pros_process *parent,
+                            struct pros_process *child);
+void process_test_reap_unclaim(struct pros_process *child);
 #endif
 
 #endif

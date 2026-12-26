@@ -117,6 +117,10 @@ void process_thread_attach_unlock(uint64_t irq_flags) {
     pros_ticket_lock_release(&process_registry_lock, irq_flags);
 }
 
+static int process_reap_claim(struct pros_process *parent,
+                              struct pros_process *child);
+static void process_reap_unclaim(struct pros_process *child);
+
 #if defined(PROS_PROCESS_TEST_HOOKS)
 uint64_t process_test_registry_lock(void) {
     return pros_ticket_lock_acquire(&process_registry_lock);
@@ -130,6 +134,16 @@ uint32_t process_test_registry_lock_waiters(void) {
     uint32_t next = __atomic_load_n(&process_registry_lock.next, __ATOMIC_ACQUIRE);
     uint32_t owner = __atomic_load_n(&process_registry_lock.owner, __ATOMIC_ACQUIRE);
     return next - owner;
+}
+
+/* Test-only access to the exact production claim/unclaim primitives. */
+int process_test_reap_claim(struct pros_process *parent,
+                            struct pros_process *child) {
+    return process_reap_claim(parent, child);
+}
+
+void process_test_reap_unclaim(struct pros_process *child) {
+    process_reap_unclaim(child);
 }
 #endif
 

@@ -307,6 +307,181 @@ static int unregister_wins_race(void) {
     return 0;
 }
 
+
+struct reap_race {
+    struct pros_process *parent;
+    struct pros_process *child;
+    _Atomic uint32_t lookup_done;
+    _Atomic uint32_t claim_done;
+    _Atomic uint32_t release_lookup;
+    struct pros_process *lookup_result;
+    _Atomic int claim_result;
+};
+
+static void *reap_lookup_worker(void *opaque) {
+    struct reap_race *race = (struct reap_race *)opaque;
+    struct pros_process *found = process_lookup_retain(race->child->pid);
+    race->lookup_result = found;
+    atomic_store_explicit(&race->lookup_done, 1u, memory_order_release);
+    if (found) {
+        while (atomic_load_explicit(&race->release_lookup,
+                                    memory_order_acquire) == 0u)
+            sched_yield();
+        (void)object_release(&found->object);
+    }
+    return 0;
+}
+
+static void *reap_claim_worker(void *opaque) {
+    struct reap_race *race = (struct reap_race *)opaque;
+    int rc = process_test_reap_claim(race->parent, race->child);
+    atomic_store_explicit(&race->claim_result, rc, memory_order_release);
+    atomic_store_explicit(&race->claim_done, 1u, memory_order_release);
+    return 0;
+}
+
+/*
+ * Queue lookup and claim behind the real registry lock in a selected order.
+ * Ticket counters prove both pthreads are waiting before the gate opens;
+ * no timing sleep is used to infer which operation won.
+ */
+static int reap_claim_order_race(struct pros_process *parent,
+                                 struct pros_process *child,
+                                 int claim_first) {
+    struct reap_race race;
+    pthread_t lookup_thread, claim_thread;
+    void *lookup_thread_result = 0, *claim_thread_result = 0;
+    int lookup_created = 0, claim_created = 0;
+    int valid = 1;
+    uint64_t registry_flags;
+
+    memset(&race, 0, sizeof(race));
+    race.parent = parent;
+    race.child = child;
+    atomic_init(&race.lookup_done, 0u);
+    atomic_init(&race.claim_done, 0u);
+    atomic_init(&race.release_lookup, 0u);
+    atomic_init(&race.claim_result, -99);
+
+    registry_flags = process_test_registry_lock();
+    if (claim_first) {
+        if (pthread_create(&claim_thread, 0, reap_claim_worker, &race) != 0)
+            goto create_failed;
+        claim_created = 1;
+        if (wait_for_registry_tickets(2u) != 0)
+            goto barrier_failed;
+        if (pthread_create(&lookup_thread, 0, reap_lookup_worker, &race) != 0)
+            goto create_failed;
+        lookup_created = 1;
+    } else {
+        if (pthread_create(&lookup_thread, 0, reap_lookup_worker, &race) != 0)
+            goto create_failed;
+        lookup_created = 1;
+        if (wait_for_registry_tickets(2u) != 0)
+            goto barrier_failed;
+        if (pthread_create(&claim_thread, 0, reap_claim_worker, &race) != 0)
+            goto create_failed;
+        claim_created = 1;
+    }
+    if (wait_for_registry_tickets(3u) != 0)
+        goto barrier_failed;
+
+    process_test_registry_unlock(registry_flags);
+    if (wait_until_u32(&race.lookup_done, 1u,
+                       "retained lookup race worker") != 0 ||
+        wait_until_u32(&race.claim_done, 1u,
+                       "reap claim race worker") != 0) {
+        valid = 0;
+    } else if (claim_first) {
+        valid = atomic_load_explicit(&race.claim_result,
+                                     memory_order_acquire) == 0 &&
+                race.lookup_result == 0 &&
+                __atomic_load_n(&child->reaping, __ATOMIC_ACQUIRE) != 0u;
+    } else {
+        valid = atomic_load_explicit(&race.claim_result,
+                                     memory_order_acquire) != 0 &&
+                race.lookup_result == child &&
+                __atomic_load_n(&child->reaping, __ATOMIC_ACQUIRE) == 0u &&
+                __atomic_load_n(&child->object.refcount,
+                                __ATOMIC_ACQUIRE) == 3u;
+    }
+
+    /* Always release a retained lookup before joining its worker. */
+    atomic_store_explicit(&race.release_lookup, 1u, memory_order_release);
+    if ((claim_created &&
+         (pthread_join(claim_thread, &claim_thread_result) != 0 ||
+          claim_thread_result != 0)) ||
+        (lookup_created &&
+         (pthread_join(lookup_thread, &lookup_thread_result) != 0 ||
+          lookup_thread_result != 0)))
+        valid = 0;
+    return valid ? 0 : -4;
+
+create_failed:
+    process_test_registry_unlock(registry_flags);
+    atomic_store_explicit(&race.release_lookup, 1u, memory_order_release);
+    if (claim_created)
+        (void)pthread_join(claim_thread, &claim_thread_result);
+    if (lookup_created)
+        (void)pthread_join(lookup_thread, &lookup_thread_result);
+    return -2;
+
+barrier_failed:
+    process_test_registry_unlock(registry_flags);
+    atomic_store_explicit(&race.release_lookup, 1u, memory_order_release);
+    if (claim_created)
+        (void)pthread_join(claim_thread, &claim_thread_result);
+    if (lookup_created)
+        (void)pthread_join(lookup_thread, &lookup_thread_result);
+    return -3;
+}
+
+static int lookup_vs_reap_claim_races(void) {
+    struct pros_process parent, child;
+    struct pros_process *lookup;
+    const uint64_t child_pid = 0xA011u;
+
+    init_registered_process(&parent, 0xA010u);
+    init_registered_process(&child, child_pid);
+    child.parent = &parent;
+    atomic_store_explicit(&child.state, PROS_PROCESS_ZOMBIE,
+                          memory_order_release);
+    if (process_register(&parent) != 0 || process_register(&child) != 0 ||
+        object_retain(&child.object) != 0)
+        return -1; /* Registry + wait-owner references are the claim baseline. */
+
+    /* A retained lookup queued first must make the later claim fail. */
+    if (reap_claim_order_race(&parent, &child, 0) != 0 ||
+        __atomic_load_n(&child.object.refcount, __ATOMIC_ACQUIRE) != 2u)
+        return -2;
+
+    /* A claim queued first must close lookup admission before the next ticket. */
+    if (reap_claim_order_race(&parent, &child, 1) != 0)
+        return -3;
+
+    /* Model retryable teardown failure: production wait unclaims on error. */
+    process_test_reap_unclaim(&child);
+    lookup = process_lookup_retain(child_pid);
+    if (lookup != &child || object_release(&lookup->object) != 0)
+        return -4;
+
+    /* Final unlink is only allowed after the temporary wait reference drops. */
+    if (object_release(&child.object) != 0)
+        return -5;
+    atomic_store_explicit(&child.state, PROS_PROCESS_DEAD,
+                          memory_order_release);
+    if (process_unregister(&child) != 0 ||
+        process_lookup_retain(child_pid) != 0 ||
+        __atomic_load_n(&child.object.refcount, __ATOMIC_ACQUIRE) != 0u)
+        return -6;
+
+    atomic_store_explicit(&parent.state, PROS_PROCESS_DEAD,
+                          memory_order_release);
+    if (process_unregister(&parent) != 0)
+        return -7;
+    return 0;
+}
+
 int main(void) {
     test_cpu.is_bsp = 1u;
     test_cpu.logical_id = 0u;
@@ -324,6 +499,12 @@ int main(void) {
         return 1;
     }
 
-    puts("process attach/unregister barrier race passed (production registry lock, both orderings)");
+    rc = lookup_vs_reap_claim_races();
+    if (rc != 0) {
+        fprintf(stderr, "lookup-vs-reap-claim race failed: %d\n", rc);
+        return 1;
+    }
+
+    puts("process attach/unregister and lookup/reap-claim barrier races passed (production registry lock, both orderings)");
     return 0;
 }

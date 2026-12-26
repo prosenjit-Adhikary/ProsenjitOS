@@ -112,7 +112,16 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   # and vendored FatFs source/header is compiled into or consumed by the kernel.
   # The ISO QEMU integration boot exercises the broad kernel self-test suite.
   case "$path" in
-    kernel/*|kernel/include/*|include/*|third_party/fatfs/*)
+    kernel/*|kernel/include/*)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      # Run the ProsenjitFS block-init disassembly diagnostic for every kernel
+      # source/header change: shared kernel memory, lifetime and scheduling
+      # changes can regress the storage initialization call/return path too.
+      fs_diag=true
+      ;;
+    include/*|third_party/fatfs/*)
       kernel_build=true
       iso_build=true
       iso_boot=true
