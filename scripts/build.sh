@@ -235,6 +235,12 @@ bash "$ROOT/scripts/test_smp_ipi_assembly.sh"
 
 "$BUILD/ticket_lock_test"
 
+gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \
+    -pthread -I"$ROOT/include" -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/object.c" "$ROOT/tests/object_lifetime_test.c" \
+    -o "$BUILD/object_lifetime_test"
+"$BUILD/object_lifetime_test"
+
 nasm -f elf64 "$ROOT/boot/multiboot2_header.asm" -o "$BUILD/obj/multiboot2_header.o"
 nasm -f elf64 "$ROOT/boot/entry.asm" -o "$BUILD/obj/entry.o"
 nasm -I"$ROOT/" -f elf64 "$ROOT/kernel/usercopy.asm" -o "$BUILD/obj/usercopy_asm.o"

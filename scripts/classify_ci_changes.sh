@@ -201,6 +201,20 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # Object references and per-process handle tables are shared kernel state.
+  # Exercise host contention and both boot protocols, including the in-kernel
+  # object/handle invariant self-test.
+  case "$path" in
+    kernel/object.c|kernel/include/object.h|tests/object_lifetime_test.c)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      timer_tests=true
+      ;;
+  esac
+
   # Every kernel translation unit, kernel-private header, shared ABI header,
   # and vendored FatFs source/header is compiled into or consumed by the kernel.
   # The ISO QEMU integration boot exercises the broad kernel self-test suite.
