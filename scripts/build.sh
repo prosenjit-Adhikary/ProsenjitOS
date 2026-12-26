@@ -112,6 +112,7 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
     "$ROOT/kernel/cpu_topology.c" "$ROOT/kernel/cpu_local.c" \
     "$ROOT/tests/cpu_local_test.c" -o "$BUILD/cpu_local_test"
 "$BUILD/cpu_local_test"
+bash "$ROOT/scripts/test_tlb_ipi_contract.sh"
 
 # Validate private GDT/TSS descriptor construction without LGDT/LTR or GS writes.
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
