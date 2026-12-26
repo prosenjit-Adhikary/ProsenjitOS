@@ -92,6 +92,34 @@ static uint32_t make_info(uint32_t module_count, const char *first_command,
     return cursor;
 }
 
+static uint32_t append_framebuffer(uint32_t info_size, uint64_t address,
+                                   uint32_t width, uint32_t height,
+                                   uint32_t pitch, uint8_t red_position)
+{
+    uint32_t cursor = info_size - 8u;
+    put32(info + cursor, 8u);
+    put32(info + cursor + 4u, 40u);
+    put64(info + cursor + 8u, address);
+    put32(info + cursor + 16u, pitch);
+    put32(info + cursor + 20u, width);
+    put32(info + cursor + 24u, height);
+    info[cursor + 28u] = 32u;
+    info[cursor + 29u] = 1u;
+    info[cursor + 30u] = 0u;
+    info[cursor + 31u] = 0u;
+    info[cursor + 32u] = red_position;
+    info[cursor + 33u] = 8u;
+    info[cursor + 34u] = 8u;
+    info[cursor + 35u] = 8u;
+    info[cursor + 36u] = red_position == 16u ? 0u : 16u;
+    info[cursor + 37u] = 8u;
+    put32(info + cursor + 40u, MB2_TAG_END);
+    put32(info + cursor + 44u, 8u);
+    info_size = cursor + 48u;
+    put32(info, info_size);
+    return info_size;
+}
+
 #define CHECK(expr) do { if (!(expr)) { \
     fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #expr); return 1; \
 } } while (0)
@@ -209,6 +237,62 @@ int main(void)
                                   0x100000u, 0x200000u,
                                   0x180000u, storage, sizeof(storage),
                                   (1ULL << 30) - 1u, &view) != 0);
+
+
+    /* A valid 32-bit BGR framebuffer is handed off and reserved from PMM. */
+    size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
+    size = append_framebuffer(size, 0x800000u, 640u, 480u, 2560u, 16u);
+    CHECK(build(size, &view) == 0);
+    CHECK(view.header->framebuffer_phys == 0x800000u);
+    CHECK(view.header->framebuffer_size == 2560u * 480u);
+    CHECK(view.header->framebuffer_width == 640u);
+    CHECK(view.header->framebuffer_height == 480u);
+    CHECK(view.header->framebuffer_pitch == 2560u);
+    CHECK(view.header->framebuffer_format == PROSENJIT_BOOT_FRAMEBUFFER_BGRX8888);
+    {
+        uint64_t fb_end = view.header->framebuffer_phys +
+                          view.header->framebuffer_size;
+        uint64_t cursor = view.header->framebuffer_phys;
+        for (uint32_t i = 0u; i < view.header->mmap_count && cursor < fb_end; ++i) {
+            uint64_t entry_end = view.mmap[i].base + view.mmap[i].length;
+            if (entry_end <= cursor)
+                continue;
+            CHECK(view.mmap[i].base <= cursor);
+            CHECK(view.mmap[i].type != PROSENJIT_BOOT_MEMORY_USABLE);
+            cursor = entry_end < fb_end ? entry_end : fb_end;
+        }
+        CHECK(cursor == fb_end);
+    }
+
+    /* RGB byte ordering is represented separately from BGR ordering. */
+    size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
+    size = append_framebuffer(size, 0x20000000u, 800u, 600u, 3200u, 0u);
+    CHECK(build(size, &view) == 0);
+    CHECK(view.header->framebuffer_format == PROSENJIT_BOOT_FRAMEBUFFER_RGBX8888);
+
+    /* Reject unsupported pixel layouts, undersized pitch, and duplicate tags. */
+    size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
+    size = append_framebuffer(size, 0x20000000u, 640u, 480u, 2560u, 16u);
+    info[size - 48u + 28u] = 24u;
+    CHECK(build(size, &view) != 0);
+
+    size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
+    size = append_framebuffer(size, 0x20000000u, 640u, 480u, 100u, 16u);
+    CHECK(build(size, &view) != 0);
+
+    size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
+    size = append_framebuffer(size, 0x20000000u, 640u, 480u, 2560u, 16u);
+    size = append_framebuffer(size, 0x21000000u, 640u, 480u, 2560u, 16u);
+    CHECK(build(size, &view) != 0);
+
+    /* A framebuffer may not alias kernel, boot-info, module, or handoff storage. */
+    size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
+    size = append_framebuffer(size, 0x180000u, 640u, 480u, 2560u, 16u);
+    CHECK(build(size, &view) != 0);
+
+    size = make_info(1u, "initramfs", 0x400000u, 0x401000u, "", 0u, 0u);
+    size = append_framebuffer(size, 0x400000u, 640u, 480u, 2560u, 16u);
+    CHECK(build(size, &view) != 0);
 
     puts("GRUB Multiboot2 to Boot Protocol v1 adapter tests passed");
     return 0;
