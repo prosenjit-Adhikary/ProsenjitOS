@@ -64,6 +64,12 @@ isr128:
     mov rsp, rbx
     test rax, rax
     jz .syscall_return
+    ; The internal YIELD sentinel is not a user-visible RAX result. Clear it
+    ; in whichever saved USER frame the scheduler selected (including self).
+    cmp qword [rax], 0xFFFFFFFFFFFFFF01
+    jne .syscall_selected_frame_ready
+    mov qword [rax], 0
+.syscall_selected_frame_ready:
     mov rsp, rax
     jmp .syscall_restore_switched
 
