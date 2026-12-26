@@ -3079,7 +3079,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     if (thread_state(&worker_thread) != PROS_THREAD_READY ||
         worker_thread.process != &init_process ||
-        worker_thread.interrupt_frame != 0u ||
+        worker_thread.interrupt_frame != 0 ||
         (uint64_t)(uintptr_t)user_preempt_worker_entry <
             (uint64_t)(uintptr_t)__user_text_start ||
         (uint64_t)(uintptr_t)user_preempt_worker_entry >=
