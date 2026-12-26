@@ -2350,3 +2350,10 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Replaced PCI Configuration Mechanism #1's private byte spinlock with the shared ticket lock; the lock scope remains one address/data dword pair and compound transactions keep their existing raw locked path.
 - Added pthread host coverage for IF restoration, ticket FIFO order, unsigned wraparound and contended mutual exclusion; wired the architecture contract and dependency-aware CI mapping.
 - Validation is pending on the exact current-main candidate. This prerequisite does not make scheduler/runqueue, PMM/VMM, process/thread/IPC lifetimes, remote TLB shootdown, or AP scheduling SMP-ready.
+
+
+## 2026-12-26 — refreshed ticket-lock integration validation baseline
+
+- The repository default branch advanced to `57a1f0f179ee8b18da6c7dc6063a45439a986c1b` after the earlier ticket-lock Build/Boot and Security runs. Those earlier runs validated this branch against base `7055396e51aaae575155e7af9d1874d82cceaa5c`.
+- This documentation-only refresh requests a new exact-head Build/Boot + Security validation against the current PR merge candidate before integration. The ticket-lock implementation is unchanged by this refresh.
+- Keep the PR unmerged until both refreshed workflows pass and the merge candidate is confirmed to include the latest default branch. The lock remains only a narrow shared synchronization primitive; AP startup and SMP scheduler/lifetime safety remain gated.
