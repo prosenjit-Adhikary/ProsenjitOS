@@ -55,6 +55,9 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       iso_boot=true
       native_build=true
       native_boot=true
+      # SMP lifecycle changes must retain desktop/DML and SCC regressions too.
+      desktop_tests=true
+      security_service_tests=true
       ;;
   esac
 
