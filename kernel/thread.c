@@ -1120,26 +1120,26 @@ int thread_kernel_selftest(void) {
     probe.state = PROS_THREAD_BLOCKED;
     if (thread_ineligible_state(&probe) != PROS_THREAD_BLOCKED ||
         thread_can_resume_interrupted(&probe))
-        return -5;
+        return -51;
     probe.state = PROS_THREAD_RUNNING;
     if (!thread_can_resume_interrupted(&probe))
-        return -5;
+        return -52;
     if (thread_interrupt_should_park_without_successor(&probe) ||
         thread_interrupt_should_park_after_switch_failure(&probe))
-        return -5;
+        return -53;
     probe.state = PROS_THREAD_BLOCKED;
     if (!thread_interrupt_should_park_without_successor(&probe) ||
         !thread_interrupt_should_park_after_switch_failure(&probe))
-        return -5;
+        return -54;
     probe.state = PROS_THREAD_RUNNING;
     probe.owner_kind = UINT32_MAX;
     if (!thread_interrupt_should_park_without_successor(&probe) ||
         !thread_interrupt_should_park_after_switch_failure(&probe))
-        return -5;
+        return -55;
     probe.state = PROS_THREAD_BLOCKED;
     probe.owner_kind = UINT32_MAX;
     if (thread_ineligible_state(&probe) != PROS_THREAD_DEAD)
-        return -5;
+        return -56;
     probe.owner_kind = PROS_THREAD_OWNER_KERNEL;
 
     /* A blocked kernel worker must remain eligible for a later wake. */
@@ -1148,7 +1148,7 @@ int thread_kernel_selftest(void) {
         probe.state != PROS_THREAD_READY ||
         !thread_is_queued(&probe) ||
         thread_remove_queued(&probe) != 0)
-        return -5;
+        return -57;
 
     /*
      * A blocked user syscall must be repaired before queue publication, and
