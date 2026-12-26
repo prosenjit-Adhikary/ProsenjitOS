@@ -2350,3 +2350,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Replaced PCI Configuration Mechanism #1's private byte spinlock with the shared ticket lock; the lock scope remains one address/data dword pair and compound transactions keep their existing raw locked path.
 - Added pthread host coverage for IF restoration, ticket FIFO order, unsigned wraparound and contended mutual exclusion; wired the architecture contract and dependency-aware CI mapping.
 - Validation is pending on the exact current-main candidate. This prerequisite does not make scheduler/runqueue, PMM/VMM, process/thread/IPC lifetimes, remote TLB shootdown, or AP scheduling SMP-ready.
+
+
+## 2026-12-26 — xAPIC per-CPU candidate resolution prerequisite
+
+- Corrected the BSP-only CPU-local candidate accessor: it now reads the executing processor's CPUID leaf 1 xAPIC ID and resolves that ID against the validated ACPI topology and bounded CPU-local registry.
+- Added `pros_cpu_local_candidate_xapic()`, which validates immutable record identity and may return an offline AP startup candidate. It intentionally does not validate mutable per-CPU descriptor/IDT/IPI/TLB fields while that CPU is still constructing them.
+- The normal current-CPU accessor still requires acquire-published `online == 1`; it never treats an offline candidate as schedulable. x2APIC remains unsupported and rejected.
+- Added host regression coverage for offline lookup, partial descriptor preparation, reserved/unknown ID rejection, output preservation, and corrupted self-pointer rejection. Added changed-path mapping expectations for CPU-local source and kernel current-CPU integration.
+- This is a CPU identity prerequisite only. INIT/SIPI, AP online publication, AP timer/scheduler admission, cross-CPU execution references, remote TLB shootdown, and reclamation remain pending.
