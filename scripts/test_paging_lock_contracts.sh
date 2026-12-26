@@ -143,12 +143,12 @@ import sys
 source = pathlib.Path(sys.argv[1]).read_text()
 
 pairs = {
-    "address_space_map_user_page": "address_space_map_user_page_impl",
-    "address_space_map_user_page_owned": "address_space_map_user_page_owned_impl",
-    "address_space_unmap_user_page": "address_space_unmap_user_page_impl",
-    "address_space_destroy": "address_space_destroy_impl",
-    "address_space_translate_user": "address_space_translate_user_impl",
-    "address_space_validate_user_range": "address_space_validate_user_range_impl",
+    "address_space_map_user_page": ("address_space_map_user_page_impl", "space"),
+    "address_space_map_user_page_owned": ("address_space_map_user_page_owned_impl", "space"),
+    "address_space_unmap_user_page": ("address_space_unmap_user_page_impl", "space"),
+    "address_space_destroy": ("address_space_destroy_impl", "space"),
+    "address_space_translate_user": ("address_space_translate_user_impl", "mutable_space"),
+    "address_space_validate_user_range": ("address_space_validate_user_range_impl", "mutable_space"),
 }
 
 def body(name: str) -> str:
@@ -168,11 +168,12 @@ def body(name: str) -> str:
                 return source[brace:index + 1]
     raise SystemExit(f"unterminated function: {name}")
 
-for public, internal in pairs.items():
+for public, (internal, lock_owner) in pairs.items():
     region = body(public)
-    acquire = region.find("pros_ticket_lock_acquire(&space->lock)")
+    lock_expression = f"&{lock_owner}->lock"
+    acquire = region.find(f"pros_ticket_lock_acquire({lock_expression})")
     call = region.find(internal + "(")
-    release = region.find("pros_ticket_lock_release(&space->lock")
+    release = region.find(f"pros_ticket_lock_release({lock_expression}")
     if min(acquire, call, release) < 0 or not (acquire < call < release):
         raise SystemExit(f"bad address-space lock boundary: {public}")
 
