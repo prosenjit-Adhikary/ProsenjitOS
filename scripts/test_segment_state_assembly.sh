@@ -89,6 +89,11 @@ grep -Fq 'sidt %0' "$KERNEL"
 grep -Fq 'pros_segment_state_switch(current_thread, next)' "$THREAD"
 grep -Fq 'pros_segment_state_detach_current(current_thread)' "$THREAD"
 grep -Fq 'thread_irq_save_disable' "$THREAD"
+grep -Fq 'thread_activate_bootstrap_stack_or_halt' "$THREAD"
+! grep -Fq '(void)thread_activate_bootstrap_stack' "$THREAD" || {
+    echo "bootstrap RSP0 restore failures must not be ignored" >&2
+    exit 1
+}
 grep -Fq 'pros_cpu_topology_build_bsp' "$KERNEL"
 grep -Fq 'kernel_cpu_current_local_candidate' "$KERNEL"
 grep -Fq 'pros_cpu_arch_set_rsp0' "$KERNEL"
