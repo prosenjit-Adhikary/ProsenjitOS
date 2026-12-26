@@ -322,6 +322,8 @@ static int thread_interrupt_should_park_after_switch_failure(
 void thread_bootstrap(struct pros_thread *thread) {
     if (!thread || !thread->entry) for (;;) __asm__ volatile ("cli; hlt");
     ((void (*)(void))(uintptr_t)thread->entry)();
+    /* Keep the dead thread's stack pinned until the bootstrap handoff. */
+    (void)thread_irq_save_disable();
     thread->state = PROS_THREAD_DEAD;
     thread_clear_current_segment_state();
     thread_activate_bootstrap_stack_or_halt();
