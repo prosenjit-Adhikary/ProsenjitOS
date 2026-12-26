@@ -112,7 +112,7 @@ while IFS= read -r path || [[ -n "$path" ]]; do
 
   # APIC discovery and ACPI memory-provenance checks affect both boot paths.
   case "$path" in
-    kernel/acpi_memory.c|kernel/include/acpi_memory.h|tests/acpi_memory_test.c)
+    kernel/acpi_memory.c|kernel/include/acpi_memory.h|tests/acpi_memory_test.c|scripts/test_apic_discovery_contract.sh)
       kernel_build=true
       iso_build=true
       iso_boot=true
