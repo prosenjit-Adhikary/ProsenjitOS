@@ -33,7 +33,8 @@ static int framebuffer_get_info(void *context,
     info->height = state->height;
     info->pitch = state->pitch;
     /* Present accepts tightly packed little-endian XRGB8888 source pixels. */
-    info->format = 1u;
+    info->format = state->format == PROSENJIT_BOOT_FRAMEBUFFER_RGBX8888
+        ? PROS_DISPLAY_FORMAT_RGBX8888 : PROS_DISPLAY_FORMAT_BGRX8888;
     info->framebuffer = state->physical;
     info->framebuffer_size = state->size;
     return PROS_DRIVER_OK;
