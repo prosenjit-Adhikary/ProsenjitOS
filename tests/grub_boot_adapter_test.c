@@ -270,6 +270,14 @@ int main(void)
     CHECK(build(size, &view) == 0);
     CHECK(view.header->framebuffer_format == PROSENJIT_BOOT_FRAMEBUFFER_RGBX8888);
 
+    /* The Multiboot2 framebuffer reserved field is ignored, not interpreted. */
+    size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
+    size = append_framebuffer(size, 0x21000000u, 640u, 480u, 2560u, 16u);
+    info[size - 48u + 30u] = 0xA5u;
+    info[size - 48u + 31u] = 0x5Au;
+    CHECK(build(size, &view) == 0);
+    CHECK(view.header->framebuffer_format == PROSENJIT_BOOT_FRAMEBUFFER_BGRX8888);
+
     /* Unsupported optional layouts are ignored without breaking text-mode boot. */
     size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
     size = append_framebuffer(size, 0x20000000u, 640u, 480u, 1920u, 16u);
