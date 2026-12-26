@@ -118,6 +118,20 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # CPU-local state and reserved IPI receive logic are kernel runtime changes.
+  # Validate both boot protocols as well as the timer/interrupt entry contract;
+  # host-only fixtures cannot exercise the privileged receive path.
+  case "$path" in
+    kernel/cpu_local.c|kernel/include/cpu_local.h|kernel/smp_ipi.c|tests/cpu_local_test.c|tests/smp_ipi_test.c)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      timer_tests=true
+      ;;
+  esac
+
   # CPU feature discovery reuses the boot-captured CPUID snapshot and is
   # shared by native BIOS and Multiboot2 kernel boots.
   case "$path" in
