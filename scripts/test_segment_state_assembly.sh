@@ -5,6 +5,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ASM="$ROOT/kernel/idt.asm"
 BOOT="$ROOT/boot/entry.asm"
 KERNEL="$ROOT/kernel/kernel.c"
+PROCESS="$ROOT/kernel/process.c"
 THREAD="$ROOT/kernel/thread.c"
 SYSCALL="$ROOT/kernel/syscall.c"
 
