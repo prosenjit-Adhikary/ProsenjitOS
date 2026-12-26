@@ -43,12 +43,16 @@ handler = body(cpu, "int pros_cpu_local_tlb_request_handle(")
 finish = body(cpu, "int pros_cpu_local_tlb_request_finish(")
 begin = body(cpu, "int pros_cpu_local_tlb_request_begin(")
 
-for token in (
-    "idt_set_gate(PROS_APIC_VECTOR_TLB_SHOOTDOWN, isr66, 0)",
-    "idt_set_gate(PROS_APIC_VECTOR_RESCHEDULE, isr67, 0)",
-):
+for vector, handler in ((66, "isr66"), (67, "isr67")):
+    token = f"idt_set_gate({vector}, {handler}, 0)"
     if token not in kernel:
         raise SystemExit(f"missing IDT gate: {token}")
+# The IDT uses architectural vector numbers 66/67 (0x42/0x43),
+# matching the public APIC vector constants in apic.h.
+for token in ("PROS_APIC_VECTOR_TLB_SHOOTDOWN 0x42u",
+              "PROS_APIC_VECTOR_RESCHEDULE 0x43u"):
+    if token not in (root / "kernel/include/apic.h").read_text():
+        raise SystemExit(f"IDT/APIC vector contract mismatch: {token}")
 for token in ("global isr%1", "ISR_NO_ERROR 66", "ISR_NO_ERROR 67"):
     if token not in idt:
         raise SystemExit(f"missing assembly IPI entry: {token}")
