@@ -11,6 +11,7 @@
 #define UI_TOP_H    40u
 #define UI_SIDE_W   48u
 #define UI_STATUS_H 20u
+#define UI_MAX_SURFACE_DIMENSION 16384u
 
 static const uint32_t palette[] = {
     0xff000000u, 0xffffffffu, 0xffff0000u, 0xff00a000u,
@@ -45,7 +46,8 @@ int pros_paint_ui_init(struct pros_paint_ui *u,
     uint32_t sx, sy;
     if (!u || !frontend || !frontend->canvas ||
         !frontend->canvas->pixels || !surface || width < 280u ||
-        height < 120u || stride < width)
+        height < 120u || width > UI_MAX_SURFACE_DIMENSION ||
+        height > UI_MAX_SURFACE_DIMENSION || stride < width)
         return PROS_PAINT_EINVAL;
     u->frontend = frontend;
     u->surface = surface;
