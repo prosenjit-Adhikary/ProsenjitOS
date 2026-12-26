@@ -32,7 +32,7 @@ compare="$(line_of 'cmp rax, rdx')"
     echo "timer entry does not derive CPL3 frame kind before scheduler handoff" >&2
     exit 1
 }
-if grep -Fq 'jnz .timer_no_switch' <<<"$(sed -n \"${frame_kind_test},${schedule}p\" <<<\"$isr\")"; then
+if grep -Fq 'jnz .timer_no_switch' <<<"$(sed -n "${frame_kind_test},${schedule}p" <<<"$isr")"; then
     echo "timer entry still suppresses validated CPL3 scheduling" >&2
     exit 1
 fi
