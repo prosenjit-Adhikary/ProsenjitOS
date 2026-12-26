@@ -37,6 +37,14 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # Synchronization primitives are architecture contracts even when no
+  # Markdown file changes. Run the source-backed contract checker as well.
+  case "$path" in
+    kernel/include/irq_state.h|kernel/include/ticket_lock.h|kernel/pci.c|tests/ticket_lock_test.c|scripts/test_sync_architecture_contracts.py)
+      doc_check=true
+      ;;
+  esac
+
   case "$path" in
     tests/acpi_madt_test.c|tests/acpi_root_test.c|tests/acpi_boot_test.c)
       kernel_build=true
