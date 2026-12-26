@@ -461,6 +461,10 @@ int pros_cpu_local_tlb_request_begin(struct pros_cpu_local *cpu,
             __atomic_store_n(&cpu->tlb_ipi_busy, 0u, __ATOMIC_RELEASE);
             return PROS_CPU_LOCAL_EOVERFLOW;
         }
+        if (request == UINT64_MAX) {
+            __atomic_store_n(&cpu->tlb_ipi_busy, 0u, __ATOMIC_RELEASE);
+            return PROS_CPU_LOCAL_EOVERFLOW;
+        }
 
         __atomic_store_n(&cpu->tlb_ipi_virtual_address, virtual_address,
                          __ATOMIC_RELAXED);
@@ -488,7 +492,9 @@ int pros_cpu_local_tlb_request_finish(struct pros_cpu_local *cpu,
     state = __atomic_load_n(&cpu->tlb_ipi_busy, __ATOMIC_ACQUIRE);
     request = __atomic_load_n(&cpu->tlb_ipi_request_generation,
                               __ATOMIC_ACQUIRE);
-    if ((state != 1u && state != 2u) || request != generation)
+    ack = __atomic_load_n(&cpu->tlb_ipi_ack_generation, __ATOMIC_ACQUIRE);
+    if ((state != 1u && state != 2u) || request != generation ||
+        ack == UINT64_MAX || (ack != generation && request != ack + 1u))
         return PROS_CPU_LOCAL_ESTATE;
 
     if (timed_out && state == 1u)
@@ -538,7 +544,11 @@ int pros_cpu_local_tlb_request_handle(
     ack = __atomic_load_n(&cpu->tlb_ipi_ack_generation, __ATOMIC_ACQUIRE);
     virtual_address = __atomic_load_n(&cpu->tlb_ipi_virtual_address,
                                       __ATOMIC_ACQUIRE);
-    if (busy != 1u || request == 0u || request == ack ||
+    abandoned = __atomic_load_n(&cpu->tlb_ipi_abandoned_generation,
+                                __ATOMIC_ACQUIRE);
+    if (busy != 1u || request == 0u || ack == UINT64_MAX ||
+        request != ack + 1u ||
+        (abandoned != 0u && abandoned != request) ||
         virtual_address == 0u || (virtual_address & 0xFFFu) != 0u)
         return PROS_CPU_LOCAL_ESTATE;
 
