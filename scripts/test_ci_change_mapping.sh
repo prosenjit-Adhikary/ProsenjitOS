@@ -50,6 +50,9 @@ run_case cpu-feature-host-test tests/cpu_features_test.c \
 run_case apic-base-host-test tests/apic_base_test.c \
   kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
 
+run_case ticket-lock-host-test tests/ticket_lock_test.c \
+  kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+
 run_case acpi-madt-host-test tests/acpi_madt_test.c \
   kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
 
