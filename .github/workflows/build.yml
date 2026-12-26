@@ -438,6 +438,7 @@ jobs:
           require_log "ProsenjitOS: USB FAT32/exFAT partitions tested = 0x0000000000000002"
           require_log "ProsenjitOS: xHCI lifecycle summary; reset = 0x0000000000000001; failures = 0x0000000000000000"
           require_log "ProsenjitOS: ELF64 userspace image loaded, mapped, and stack-validated"
+          require_log "ProsenjitOS: CPL3 timer-driven user-to-user preemption passed; handoffs="
           require_log "ProsenjitOS: CPL3 user-mode and IPC syscall test passed"
           require_log "ProsenjitOS: high-memory user-page allocation/mapping passed"
           require_log "ProsenjitOS: APIC MSR access/fault-containment self-test passed"
