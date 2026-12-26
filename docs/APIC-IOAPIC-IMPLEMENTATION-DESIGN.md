@@ -124,3 +124,10 @@ The current AP startup chain adds a read-only xAPIC mapping probe:
 The admission predicate has unit coverage for disabled APIC, x2APIC, non-BSP, MADT mismatch, BSP-ID mismatch, null inputs, malformed physical base, and valid xAPIC state.
 
 **Still not enabled:** no IA32_APIC_BASE modification, SVR software enable, TPR/LVT/timer programming, EOI, ICR, scheduler clock handoff or AP startup is performed by this read-only probe. APs remain offline. Any later INIT/SIPI transport must be a separate exact-head tested change.
+
+
+## CI selector correction — 2026-12-26
+
+- The LAPIC read-only admission predicate host test (`tests/apic_base_test.c`) validates the MMIO admission predicate; it does not exercise timer interrupt/EOI dispatch.
+- Its changed-path mapping therefore selects kernel build, ISO boot and filesystem diagnostics without selecting the separate timer/IRQ source-contract suite. Runtime APIC dispatch source changes continue to select timer/IRQ checks.
+- Exact-head CI must confirm the mapping regression passes and that Desktop/DML, Security Control Center, timer/IRQ, and boot checks are not skipped after the mapping step.
