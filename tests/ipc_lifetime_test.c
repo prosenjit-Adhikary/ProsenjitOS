@@ -31,6 +31,7 @@ int main(void)
     uint32_t received_length = 0u;
 
     test_thread.state = PROS_THREAD_RUNNING;
+    test_thread.blocked_handle = 0x101u;
     if (ipc_channel_init(&channel) != PROSENJIT_IPC_OK ||
         ipc_channel_wait(&channel, &test_thread) != PROSENJIT_IPC_OK ||
         channel.waiter_count != 1u ||
@@ -43,13 +44,14 @@ int main(void)
         __atomic_load_n(&channel.object.type, __ATOMIC_ACQUIRE) != PROS_OBJECT_IPC)
         return 2;
     if (ipc_channel_cancel_waiter(&channel, &test_thread) != PROSENJIT_IPC_OK ||
-        channel.waiter_count != 0u ||
+        channel.waiter_count != 0u || test_thread.blocked_handle != 0u ||
         __atomic_load_n(&channel.object.refcount, __ATOMIC_ACQUIRE) != 0u ||
         __atomic_load_n(&channel.object.type, __ATOMIC_ACQUIRE) != PROS_OBJECT_NONE)
         return 3;
 
     test_thread.state = PROS_THREAD_RUNNING;
     test_thread.wait_channel = 0;
+    test_thread.blocked_handle = 0x102u;
     if (ipc_channel_init(&channel) != PROSENJIT_IPC_OK ||
         ipc_channel_wait(&channel, &test_thread) != PROSENJIT_IPC_OK)
         return 4;
@@ -86,7 +88,7 @@ int main(void)
         received_length != sizeof(payload) ||
         received[0] != payload[0] || received[1] != payload[1] ||
         received[2] != payload[2] ||
-        test_thread.blocked_object != 0 ||
+        test_thread.blocked_object != 0 || test_thread.blocked_handle != 0u ||
         __atomic_load_n(&channel.object.refcount, __ATOMIC_ACQUIRE) != 0u ||
         __atomic_load_n(&channel.object.type, __ATOMIC_ACQUIRE) != PROS_OBJECT_NONE)
         return 4;
