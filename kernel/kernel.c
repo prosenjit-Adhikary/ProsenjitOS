@@ -1368,12 +1368,6 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         vga_write("ProsenjitOS: paging initialization failed", 0x4F);
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    if (percpu_init() != 0) {
-        serial_write("ProsenjitOS: ERROR per-CPU usercopy fault state initialization failed\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
-    serial_write("ProsenjitOS: per-CPU usercopy fault state online\n");
-
     /*
      * paging_init() uses PROSENJIT_KERNEL_TEST_VA as an internal smoke-test
      * mapping and deliberately unmaps/frees it before returning. Do not
@@ -1427,6 +1421,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: GS_BASE/KERNEL_GS_BASE, SWAPGS, NMI entry and FS/GS thread-state self-tests passed\n");
+
+    /* Usercopy assembly stores fault state through GS; initialize only after
+     * the BSP kernel GS_BASE has been installed and validated. */
+    if (percpu_init() != 0) {
+        serial_write("ProsenjitOS: ERROR per-CPU usercopy fault state initialization failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: per-CPU usercopy fault state online\n");
 
     /*
      * Admit the firmware-programmed BSP xAPIC only as a read-only MMIO view.

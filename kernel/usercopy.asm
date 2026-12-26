@@ -1,19 +1,19 @@
 BITS 64
 
+%include "kernel/include/cpu_local_offsets.inc"
+
 section .text
 global copy_from_user_asm
 global copy_to_user_asm
-extern usercopy_fault_active_state
-extern usercopy_fault_rip_state
 
 copy_from_user_asm:
     test rdx, rdx
     jz .from_success
     pushfq
     cli
-    mov qword [rel usercopy_fault_active_state], 1
+    mov qword [gs:PROS_CPU_LOCAL_USERCOPY_FAULT_ACTIVE_OFFSET], 1
     lea rax, [rel .from_fault]
-    mov [rel usercopy_fault_rip_state], rax
+    mov [gs:PROS_CPU_LOCAL_USERCOPY_FAULT_RIP_OFFSET], rax
 .from_loop:
     mov al, [rsi]
     mov [rdi], al
@@ -21,8 +21,8 @@ copy_from_user_asm:
     inc rdi
     dec rdx
     jnz .from_loop
-    mov qword [rel usercopy_fault_active_state], 0
-    mov qword [rel usercopy_fault_rip_state], 0
+    mov qword [gs:PROS_CPU_LOCAL_USERCOPY_FAULT_ACTIVE_OFFSET], 0
+    mov qword [gs:PROS_CPU_LOCAL_USERCOPY_FAULT_RIP_OFFSET], 0
     popfq
     xor eax, eax
     ret
@@ -30,8 +30,8 @@ copy_from_user_asm:
     xor eax, eax
     ret
 .from_fault:
-    mov qword [rel usercopy_fault_active_state], 0
-    mov qword [rel usercopy_fault_rip_state], 0
+    mov qword [gs:PROS_CPU_LOCAL_USERCOPY_FAULT_ACTIVE_OFFSET], 0
+    mov qword [gs:PROS_CPU_LOCAL_USERCOPY_FAULT_RIP_OFFSET], 0
     popfq
     mov rax, -1
     ret
@@ -41,9 +41,9 @@ copy_to_user_asm:
     jz .to_success
     pushfq
     cli
-    mov qword [rel usercopy_fault_active_state], 1
+    mov qword [gs:PROS_CPU_LOCAL_USERCOPY_FAULT_ACTIVE_OFFSET], 1
     lea rax, [rel .to_fault]
-    mov [rel usercopy_fault_rip_state], rax
+    mov [gs:PROS_CPU_LOCAL_USERCOPY_FAULT_RIP_OFFSET], rax
 .to_loop:
     mov al, [rsi]
     mov [rdi], al
@@ -51,8 +51,8 @@ copy_to_user_asm:
     inc rdi
     dec rdx
     jnz .to_loop
-    mov qword [rel usercopy_fault_active_state], 0
-    mov qword [rel usercopy_fault_rip_state], 0
+    mov qword [gs:PROS_CPU_LOCAL_USERCOPY_FAULT_ACTIVE_OFFSET], 0
+    mov qword [gs:PROS_CPU_LOCAL_USERCOPY_FAULT_RIP_OFFSET], 0
     popfq
     xor eax, eax
     ret
@@ -60,8 +60,8 @@ copy_to_user_asm:
     xor eax, eax
     ret
 .to_fault:
-    mov qword [rel usercopy_fault_active_state], 0
-    mov qword [rel usercopy_fault_rip_state], 0
+    mov qword [gs:PROS_CPU_LOCAL_USERCOPY_FAULT_ACTIVE_OFFSET], 0
+    mov qword [gs:PROS_CPU_LOCAL_USERCOPY_FAULT_RIP_OFFSET], 0
     popfq
     mov rax, -1
     ret

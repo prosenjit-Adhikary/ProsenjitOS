@@ -362,4 +362,10 @@ run_case address-space-tlb-reclaim-header kernel/include/address_space.h \
 run_case address-space-tlb-reclaim-contract scripts/test_address_space_tlb_reclaim_contract.sh \
   kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
 
+run_case usercopy-cpu-local-header kernel/include/cpu_local.h \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
+
+run_case usercopy-cpu-local-layout kernel/cpu_local.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
+
 echo "ProsenjitOS CI changed-path dependency mapping tests passed."

@@ -1,5 +1,13 @@
 #include "cpu_local.h"
 #include "cpu_arch.h"
+#include "cpu_local_offsets.h"
+
+_Static_assert(__builtin_offsetof(struct pros_cpu_local, usercopy_fault_active) ==
+                   PROS_CPU_LOCAL_USERCOPY_FAULT_ACTIVE_OFFSET,
+               "usercopy active GS offset must match CPU-local ABI");
+_Static_assert(__builtin_offsetof(struct pros_cpu_local, usercopy_fault_rip) ==
+                   PROS_CPU_LOCAL_USERCOPY_FAULT_RIP_OFFSET,
+               "usercopy RIP GS offset must match CPU-local ABI");
 
 _Static_assert(sizeof(struct pros_cpu_local) % 64u == 0u,
                "CPU-local record must occupy whole cache lines");
