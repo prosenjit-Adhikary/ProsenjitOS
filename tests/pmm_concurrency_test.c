@@ -61,7 +61,7 @@ static int claim_page(uint64_t physical)
     const uint64_t old = atomic_fetch_or_explicit(
         &active_pages[page >> 6], mask, memory_order_acq_rel);
     if ((old & mask) != 0u) {
-        fail_test(&invalid_claims);
+        fail_test(&duplicate_claims);
         return 0;
     }
     return 1;
