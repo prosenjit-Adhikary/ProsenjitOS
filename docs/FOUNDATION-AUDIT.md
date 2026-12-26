@@ -182,7 +182,7 @@ Start Part 2 with a source-first **native process execution and VM integration g
 
 - Added BSP-only CPU topology fallback and initialized the validated CPU-local registry after ACPI discovery; APs remain offline.
 - Cleared firmware FS_BASE/GS_BASE/KERNEL_GS_BASE before IDT load and disabled CR4.FSGSBASE.
-- Added per-thread FS/GS state, scheduler save/restore with local interrupts disabled, current-thread/current-process/RSP0 mirrors in the BSP CPU-local record, syscall ownership validation, and a lock-free NMI observer.
+- Added per-thread FS/GS state, scheduler save/restore with local interrupts disabled, current-thread/RSP0 mirrors in the BSP CPU-local record and a process_set_current()-owned current-process mirror, syscall ownership validation, and a lock-free NMI observer.
 - Reused the existing bootstrap TSS setup in cpu_security_init: RSP0, IST1/2/3 at offsets 36/44/52, and I/O-map base 104 are already initialized before LTR.
 - Added SWAPGS to CPL3 syscall, timer and keyboard entry/exit; exception/NMI path uses paranoid GS_BASE classification for transition-window safety.
 - Corrected the timer no-switch frame cleanup to skip only vector/error (16 bytes), preserving saved RAX; replaced the old incorrect source invariant with an explicit regression assertion.
