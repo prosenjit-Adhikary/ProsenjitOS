@@ -480,7 +480,7 @@ int process_exit(struct pros_process *process, int32_t exit_code)
      * The admission bit blocks new retained lookups and thread attaches.
      * Switch CR3 before terminating the process-owned execution context.
      */
-    if (current_process == process) {
+    if (process_current() == process) {
         process_set_current(0);
         if (current_process == process) {
             process_reap_unclaim(process);
@@ -765,19 +765,49 @@ uint64_t process_transfer_handle_move(struct pros_process *source,
                                 source_handle, requested_rights);
 }
 
-void process_set_current(struct pros_process *process) {
+void process_set_current(struct pros_process *process)
+{
 #ifndef PROSENJIT_HOST_TEST
     uint64_t irq_flags = process_irq_save_disable();
 #endif
-    struct pros_process *old = current_process;
-    struct pros_process *next = process_is_active(process) ? process : 0;
+    struct pros_process *old;
+    struct pros_process *next;
+    uint64_t lock_flags = pros_ticket_lock_acquire(&process_registry_lock);
+
+    old = current_process;
+    next = 0;
+    if (process && process_is_registered_locked(process) &&
+        process_is_active(process) &&
+        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) == 0u)
+        next = process;
+
+    if (next == old) {
+        pros_ticket_lock_release(&process_registry_lock, lock_flags);
+#ifndef PROSENJIT_HOST_TEST
+        process_irq_restore(irq_flags);
+#endif
+        return;
+    }
+
+    /* The CPU-current slot itself owns one process reference. */
+    if (next && object_retain(&next->object) != 0) {
+        pros_ticket_lock_release(&process_registry_lock, lock_flags);
+#ifndef PROSENJIT_HOST_TEST
+        process_irq_restore(irq_flags);
+#endif
+        return;
+    }
+
 #ifdef PROSENJIT_HOST_TEST
     /* Host fixtures do not execute privileged CR3 or GS_BASE operations. */
     current_process = next;
 #else
-    if (next != old) {
+    {
         struct pros_cpu_local *cpu = kernel_cpu_current_local();
         if (!cpu || cpu->logical_id >= 64u) {
+            pros_ticket_lock_release(&process_registry_lock, lock_flags);
+            if (next)
+                (void)object_release(&next->object);
             process_irq_restore(irq_flags);
             return;
         }
@@ -785,39 +815,64 @@ void process_set_current(struct pros_process *process) {
         if (next) {
             if (address_space_cpu_enter(&next->address_space,
                                         cpu->logical_id) != 0) {
+                pros_ticket_lock_release(&process_registry_lock, lock_flags);
+                (void)object_release(&next->object);
                 process_irq_restore(irq_flags);
                 return;
             }
             if (address_space_switch(&next->address_space) != 0) {
                 (void)address_space_cpu_leave(&next->address_space,
                                               cpu->logical_id);
+                pros_ticket_lock_release(&process_registry_lock, lock_flags);
+                (void)object_release(&next->object);
                 process_irq_restore(irq_flags);
                 return;
             }
-            current_process = next;
-        } else {
-            if (paging_switch_kernel() != 0) {
-                process_irq_restore(irq_flags);
-                return;
-            }
-            current_process = 0;
+        } else if (paging_switch_kernel() != 0) {
+            pros_ticket_lock_release(&process_registry_lock, lock_flags);
+            process_irq_restore(irq_flags);
+            return;
         }
 
+        current_process = next;
         /* Old residency is retired only after CR3 has changed on this CPU. */
-        if (old &&
-            (!next || old->address_space.root != next->address_space.root))
+        if (old && (!next || old->address_space.root != next->address_space.root))
             (void)address_space_cpu_leave(&old->address_space,
                                           cpu->logical_id);
+        kernel_cpu_set_current_process(current_process);
     }
-    kernel_cpu_set_current_process(current_process);
 #endif
+    pros_ticket_lock_release(&process_registry_lock, lock_flags);
+    /* Drop the previous CPU-current pin only after publishing the new one. */
+    if (old)
+        (void)object_release(&old->object);
 #ifndef PROSENJIT_HOST_TEST
     process_irq_restore(irq_flags);
 #endif
 }
 
-struct pros_process *process_current(void) {
-    return current_process;
+struct pros_process *process_current(void)
+{
+    struct pros_process *process;
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    process = current_process;
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    return process;
+}
+
+struct pros_process *process_current_retain(void)
+{
+    struct pros_process *process;
+    if (!process_registry_cpu_allowed())
+        return 0;
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    process = current_process;
+    if (!process || !process_is_active(process) ||
+        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u ||
+        object_retain(&process->object) != 0)
+        process = 0;
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    return process;
 }
 
 int process_selftest(void)
