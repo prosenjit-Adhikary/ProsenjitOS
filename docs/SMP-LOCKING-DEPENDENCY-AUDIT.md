@@ -53,3 +53,11 @@ Until paging, address-space residency, TLB shootdown, scheduler queues, thread/p
 - Initial paging-chain Build/Boot run #51926315530 reached the PMM concurrency gate and failed at the aggregate worker-failure assertion in `tests/pmm_concurrency_test.c`. The paging-lock source contract itself passed.
 - The PMM stress fixture now reports categorized counts for allocation exhaustion, invalid/duplicate live-page claims, release-claim mismatch, allocator-state mismatch, and user-page classification/free mismatch. This is diagnostic instrumentation only; it does not weaken the assertion or convert a failure into a pass.
 - Do not mark PMM/paging ready, run later validation as passed, or enable AP scheduling until the categorized failure is resolved and the exact updated head passes the full test matrix.
+
+
+## PMM stress fixture race correction — 2026-12-26
+
+- Reconciled the paging-chain PMM test against the newer parent-branch fixture. The previous worker queried a user page immediately after freeing it; another worker could legally reallocate the same page before that query, turning valid reuse into a false test failure.
+- The corrected fixture records released user-page addresses and checks their final free/non-user state only after every worker has joined. It separately reports invalid/duplicate claims, invalid releases, allocation exhaustion, metadata mismatches and user-page mismatches; all failure assertions remain strict.
+- Restored the documented stress workload: 8 workers × 1,200 batches × 12 ordinary pages = 9,600 batches and 115,200 ordinary single-page allocation/free operations, in addition to user and contiguous-page paths.
+- This fixes a test-harness race; it is not evidence of PMM correctness until exact-head Build/Boot and Security CI complete and all downstream steps run.
