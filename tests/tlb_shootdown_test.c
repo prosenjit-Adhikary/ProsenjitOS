@@ -186,6 +186,15 @@ int main(void)
           PROS_TLB_SHOOTDOWN_EINVAL);
     CHECK(ticket.magic == 0u);
 
+    /* xAPIC destination 0xFF is broadcast, not a legal physical unicast. */
+    registry.cpus[2].apic_id = 0xFFu;
+    memset(&ticket, 0, sizeof(ticket));
+    CHECK(pros_tlb_shootdown_start(
+              &registry, 0x5u, 0u, 0x7800u, &ticket) ==
+          PROS_TLB_SHOOTDOWN_EUNSUPPORTED);
+    CHECK(ticket.started_mask == 0u && ticket.pending_mask == 0u);
+    registry.cpus[2].apic_id = 12u;
+
     /* Generation exhaustion fails closed without publishing a ticket bit. */
     registry.cpus[1].tlb_ipi_request_generation = UINT64_MAX;
     registry.cpus[1].tlb_ipi_ack_generation = UINT64_MAX;

@@ -40,6 +40,8 @@ for token in ("active_cpu_mask", "initiator_cpu_id", "target_mask",
         raise SystemExit(f"start contract missing {token}")
 if "pros_cpu_local_tlb_request_begin(" not in start:
     raise SystemExit("fanout must publish one generation per target CPU")
+if "cpu->apic_id >= 0xFFu" not in source:
+    raise SystemExit("xAPIC broadcast APIC ID 0xFF must never be accepted as unicast")
 for token in ("send_fixed_ipi", "PROS_APIC_VECTOR_TLB_SHOOTDOWN",
               "tlb_ipi_ack_generation", "pros_cpu_local_tlb_request_finish",
               "poll_limit", "generation, 1u"):
