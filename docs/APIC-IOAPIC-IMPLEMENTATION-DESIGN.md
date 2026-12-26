@@ -142,7 +142,8 @@ The BSP APIC IDT/dispatch plumbing is now implemented as a disabled foundation:
 - The timer ISR calls the APIC dispatcher before asking the scheduler to preempt. It never sends PIC EOI.
 - The dispatcher invokes the existing timer callback with the saved-GPR frame, then owns exactly one LAPIC EOI for accepted non-spurious vectors.
 - The error vector reads/clears ESR and sends one EOI. The spurious vector increments its counter and sends no EOI. Unexpected valid external vectors are counted and retired with one EOI; non-APIC/system vectors are rejected without EOI.
-- The kernel binding entry requires IF=0 and is BSP-only. Before a controller is bound, spurious delivery safely returns without EOI while any other APIC delivery fail-stops rather than returning with an unretired in-service vector.
+- The kernel binding entry requires IF=0, an aligned LAPIC MMIO pointer, a BSP-only runtime online count of one, no AP in STARTING/ONLINE/STOPPING, all three IDT gates present, SVR software delivery disabled, and timer/error LVTs masked. Before a controller is bound, spurious delivery safely returns without EOI while any other APIC delivery fail-stops rather than returning with an unretired in-service vector.
+- The dispatcher rejects the reserved syscall vector `0x80`; it never treats a syscall IDT gate as an APIC device interrupt.
 - Host tests use a fake LAPIC register page to verify timer callback frame offset, error ESR clearing, exactly-once EOI, spurious no-EOI, and rejection of system vectors.
 
 **Still disabled:** no current boot path calls the binding entry; no LAPIC MMIO mapping, IA32_APIC_BASE write, SVR software enable, timer LVT unmask, or APIC timer calibration/handoff is performed. APs remain offline. The existing PIC/PIT remains the only active scheduler timer.
