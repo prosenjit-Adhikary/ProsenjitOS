@@ -41,6 +41,40 @@ fi
 rm -rf -- "$BUILD"
 mkdir -p "$BUILD/obj"
 
+# Assemble and size-check the standalone real-mode AP SIPI trampoline. It is
+# embedded for the later AP-entry integration but is not copied/executed by
+# the normal boot path in this prerequisite.
+nasm -f bin "$ROOT/boot/ap_trampoline.asm" -o "$BUILD/ap_trampoline.bin"
+nasm -f elf64 "$ROOT/boot/ap_long_mode_transition.asm" \
+    -o "$BUILD/obj/ap_long_mode_transition.o"
+(
+    cd "$BUILD"
+    ld -r -b binary ap_trampoline.bin -o obj/ap_trampoline_blob.o
+)
+objcopy --rename-section .data=.rodata,alloc,load,readonly,data,contents \
+    "$BUILD/obj/ap_trampoline_blob.o"
+AP_TRAMPOLINE_BYTES="$(stat -c '%s' "$BUILD/ap_trampoline.bin")"
+if [[ "$AP_TRAMPOLINE_BYTES" -eq 0 || "$AP_TRAMPOLINE_BYTES" -gt 0xC00 ]]; then
+    echo "AP trampoline image must be 1..3072 bytes; got $AP_TRAMPOLINE_BYTES" >&2
+    exit 1
+fi
+
+# Exercise low-memory SIPI page admission without touching physical memory.
+gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/ap_trampoline_page.c" "$ROOT/tests/ap_trampoline_page_test.c" \
+    -o "$BUILD/ap_trampoline_page_test"
+"$BUILD/ap_trampoline_page_test"
+
+# Exercise the versioned AP mailbox/INIT-SIPI state machine using callback
+# fakes; this never sends a hardware IPI or marks a CPU online.
+gcc -std=c11 -Wall -Wextra -Werror -no-pie -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/ap_startup.c" "$ROOT/kernel/cpu_topology.c" \
+    "$ROOT/kernel/cpu_runtime.c" "$ROOT/kernel/cpu_local.c" \
+    "$ROOT/kernel/cpu_arch.c" "$ROOT/tests/ap_startup_mailbox_test.c" \
+    -o "$BUILD/ap_startup_mailbox_test"
+"$BUILD/ap_startup_mailbox_test"
+
+
 # The same freestanding parser is exercised by a native host-side adversarial test.
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" \
     "$ROOT/kernel/boot_protocol.c" "$ROOT/tests/boot_protocol_test.c" \
@@ -169,7 +203,7 @@ nasm -f elf64 "$ROOT/boot/multiboot2_header.asm" -o "$BUILD/obj/multiboot2_heade
 nasm -f elf64 "$ROOT/boot/entry.asm" -o "$BUILD/obj/entry.o"
 nasm -f elf64 "$ROOT/kernel/usercopy.asm" -o "$BUILD/obj/usercopy_asm.o"
 nasm -f elf64 "$ROOT/kernel/idt.asm" -o "$BUILD/obj/idt.o"
-nasm -f elf64 "$ROOT/kernel/context_switch.asm" -o "$BUILD/obj/context_switch.o"
+nasm -f elf64 "$ROOT/kernel/context_switch.asm" -o "$BUILD/obj/context_switch.o" "$BUILD/obj/ap_trampoline_blob.o"
 
 CFLAGS=(-m64 -march=x86-64 -mtune=generic -mno-bmi2 -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -fno-pie -fno-stack-protector -mno-red-zone -mno-sse -mno-mmx -I"$ROOT/kernel/include" -I"$ROOT/include" -I"$ROOT/third_party/fatfs" -I"$ROOT/third_party/fatfs/include" -Wall -Wextra -Werror -O2)
 
@@ -182,7 +216,9 @@ gcc "${CFLAGS[@]}" -c "$ROOT/kernel/apic.c" -o "$BUILD/obj/apic.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_topology.c" -o "$BUILD/obj/cpu_topology.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_runtime.c" -o "$BUILD/obj/cpu_runtime.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_local.c" -o "$BUILD/obj/cpu_local.o"
-gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_arch.c" -o "$BUILD/obj/cpu_arch.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_arch.c" -o "$BUILD/obj/cpu_arch.o" "$BUILD/obj/ap_trampoline_page.o" "$BUILD/obj/ap_startup.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/ap_trampoline_page.c" -o "$BUILD/obj/ap_trampoline_page.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/ap_startup.c" -o "$BUILD/obj/ap_startup.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/segment_state.c" -o "$BUILD/obj/segment_state.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/apic_hw.c" -o "$BUILD/obj/apic_hw.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/grub_boot_adapter.c" -o "$BUILD/obj/grub_boot_adapter.o"
