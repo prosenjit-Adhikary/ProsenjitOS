@@ -59,6 +59,15 @@ run_case pci-lock-runtime kernel/pci.c \
 run_case ticket-lock-kernel-header kernel/include/ticket_lock.h \
   kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
 
+run_case irq-state-architecture-contract kernel/include/irq_state.h \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
+run_case pci-architecture-contract kernel/pci.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
+run_case ticket-lock-test-contract tests/ticket_lock_test.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+
 run_case acpi-madt-host-test tests/acpi_madt_test.c \
   kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
 
