@@ -107,3 +107,13 @@ Status: **Stage A1 implemented in PR #691; APIC MSR discovery and all hardware i
 9. Only then design MSI/MSI-X programming and xHCI interrupt integration.
 
 At every stage, failure must leave the legacy PIC/PIT boot path intact. If a dependency is missing, stop at that stage rather than adding a partial interrupt path.
+
+
+## Stage G — BSP LAPIC admission and bounded ICR transport (2026-12-26)
+
+- The kernel now attempts a strictly read-only BSP xAPIC probe with local maskable interrupts disabled and restores the caller's IF state exactly. Admission requires a valid IA32_APIC_BASE decode, global APIC enable, xAPIC mode, BSP identity, MADT-address agreement when MADT supplies an address, and exact CPUID xAPIC-ID versus LAPIC ID-register agreement.
+- The probe maps one 4-KiB LAPIC page and reads only ID/version. It does not write IA32_APIC_BASE, SVR, LVT, EOI, ICR, or any AP startup state. Any failure unmaps temporary state and retains the PIC/PIT scheduler clock.
+- Added a host-testable ICR encoder/state machine and a hardware wrapper. It accepts only fixed delivery to the reserved TLB/reschedule vectors, INIT assert/deassert with level trigger, or SIPI with a nonzero page vector. Destinations are physical unicast; APIC ID 0xFF/broadcast and unsupported delivery modes are rejected.
+- ICR sends serialize the high/low register pair, require IF=0, bound lock acquisition and pre/post delivery-status polling, and write destination-high before command-low. A pre-send busy timeout guarantees no write. A post-send timeout returns PROS_APIC_EAMBIGUOUS: hardware may still deliver the command, so a future caller must quarantine the target/resource and must not blindly retry.
+- The TLB-shootdown vector 0x42 and reschedule vector 0x43 are now reserved from the generic vector allocator and IOAPIC routes.
+- Not enabled: no IPI send is called by boot, no LAPIC software-delivery enable or LVT unmask is performed, no IPI IDT dispatcher/EOI handler exists, and no INIT/SIPI startup sequence or AP online/scheduler admission occurs. This stage provides a bounded transport foundation only.

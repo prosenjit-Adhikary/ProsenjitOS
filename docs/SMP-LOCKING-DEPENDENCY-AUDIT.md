@@ -30,6 +30,7 @@ Updated: 2026-12-26
 
 Until paging, address-space residency, TLB shootdown, scheduler queues, thread/process/IPC lifetime and APIC IPI admission all pass exact-head multi-vCPU tests, APs must remain offline and AP scheduler participation must remain disabled. A mailbox, trampoline image, lifecycle state machine, single ticket lock, or host pthread test alone is not proof of SMP readiness.
 
+
 ## Implemented: shared kernel paging-tree lock (2026-12-26)
 
 - Public kernel paging APIs now serialize the shared kernel PML4 tree with an IRQ-save FIFO ticket lock. This covers kernel mapping, region mapping/unmapping, leaf unmap, translation/query and physical-limit updates.
@@ -55,6 +56,7 @@ Until paging, address-space residency, TLB shootdown, scheduler queues, thread/p
 - Lock nesting for mapping is address-space lock -> kernel paging lock -> PMM lock. PMM does not call paging/address-space code; kernel paging does not call back into an address space. NMI handlers must not acquire these ticket locks.
 - This does not yet provide a remote TLB IPI, generation/ack protocol, timeout quarantine, active-CPU switch-vs-destroy proof on a multi-vCPU boot, or scheduler/thread/process/IPC lifetime references. APs remain offline. Exact-head QEMU SMP and host concurrency results are still required before AP scheduler admission.
 
+
 ## Shared kernel PML4 slot reservation — 2026-12-26
 
 - Reserved the kernel test/stack, MMIO and firmware alias PML4 slots during BSP-only `paging_init()`, before any process address space is created.
@@ -75,3 +77,12 @@ Until paging, address-space residency, TLB shootdown, scheduler queues, thread/p
 - The Build/Boot workflow now always executes CI changed-path mapping, QEMU timeout policy, Desktop script/DML unit tests, and Security Control Center functional/sanitizer tests for every pull request/push build. These no longer depend on path-selector booleans, so an otherwise green build cannot silently skip the requested regression gates.
 - A no-base-SHA conservative fallback explicitly selects PMM and paging-lock tests as well as the existing build/boot matrix. Workflow changes select the full implemented validation matrix, including PMM and paging concurrency prerequisites.
 - Exact-head evidence is still required; skipped steps from earlier candidate runs are not retroactively counted as passes.
+
+
+## BSP LAPIC probe and ICR transport prerequisite — 2026-12-26
+
+- The BSP boot path now makes an IF-preserving, read-only xAPIC ID/version admission attempt. Failure leaves the established PIC/PIT scheduler path intact.
+- A bounded xAPIC ICR sender now exists behind an IF=0 hardware wrapper. Its pure state machine is host-tested for encoding, physical unicast, high-before-low ordering, pre-send busy refusal and post-send ambiguous timeout. The paired ICR transaction is serialized and lock acquisition itself is bounded.
+- Fixed IPI vectors 0x42 (TLB shootdown) and 0x43 (reschedule) are reserved from generic allocation and IOAPIC routing. No IDT handler or EOI path for either vector is installed yet.
+- No boot path invokes the IPI sender. No LAPIC software enable, INIT/SIPI, AP C-entry, READY/ONLINE publication, remote TLB acknowledgement or AP scheduling is enabled.
+- The active-CPU mask in address_space.c remains admission metadata, not a shootdown protocol. A remote mutation/reclamation must still fail closed until generation-tagged requests are delivered and every target acknowledges or is quarantined before reclamation.
