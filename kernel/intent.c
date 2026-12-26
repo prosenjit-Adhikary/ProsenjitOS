@@ -594,6 +594,7 @@ policy_cleanup:
                 security_authorize(&retained_process, &retained_intent,
                                    4u, &retained_reason) !=
                     PROS_DECISION_ALLOW ||
+                object_retain(&retained_channel) != 0 ||
                 handle_close(&retained_process.handles, retained_handle) != 0) {
                 result = -17;
             } else {
@@ -606,16 +607,28 @@ policy_cleanup:
                                                 &retained_intent, 4u,
                                                 &retained_reason) !=
                         PROS_DECISION_ALLOW ||
-                    retained_reason != PROS_REASON_ALLOWED)
+                    retained_reason != PROS_REASON_ALLOWED) {
                     result = -18;
+                } else {
+                    retained_process.capability_policy &=
+                        ~PROSENJIT_CAP_READ;
+                    if (security_authorize_retained(
+                            &retained_process, &retained_intent, 4u,
+                            &retained_reason) != PROS_DECISION_DENY ||
+                        retained_reason != PROS_REASON_POLICY_RESTRICTED)
+                        result = -19;
+                }
             }
         }
 
         if (retained_handle_open)
             (void)handle_close(&retained_process.handles, retained_handle);
-        if (retained_object_owned &&
-            object_release(&retained_channel) != 0 && result == 0)
-            result = -19;
+        if (retained_object_owned) {
+            if (object_release(&retained_channel) != 0 && result == 0)
+                result = -22;
+            if (object_release(&retained_channel) != 0 && result == 0)
+                result = -23;
+        }
         (void)pros_security_monitor_clear(retained_pid);
         if (retained_initialized &&
             address_space_destroy(&retained_process.address_space) != 0 &&
