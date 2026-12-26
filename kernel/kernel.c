@@ -652,6 +652,14 @@ struct pros_cpu_local *kernel_cpu_current_local(void)
     return cpu;
 }
 
+const struct pros_apic_lapic_probe *kernel_cpu_lapic_probe(void)
+{
+    if (boot_lapic_probe.physical_address == 0u ||
+        boot_lapic_probe.virtual_address == 0u)
+        return 0;
+    return &boot_lapic_probe;
+}
+
 extern int cpu_set_kernel_stack(uint64_t stack_top);
 
 void kernel_cpu_set_current_process(struct pros_process *process)
@@ -763,6 +771,8 @@ ISR(0) ISR(1) ISR(2) ISR(3) ISR(4) ISR(5) ISR(6) ISR(7)
 ISR(8) ISR(9) ISR(10) ISR(11) ISR(12) ISR(13) ISR(14) ISR(15)
 ISR(16) ISR(17) ISR(18) ISR(19) ISR(20) ISR(21) ISR(22) ISR(23)
 ISR(24) ISR(25) ISR(26) ISR(27) ISR(28) ISR(29) ISR(30) ISR(31)
+extern void isr66(void); /* LAPIC TLB shootdown IPI (0x42). */
+extern void isr67(void); /* LAPIC reschedule IPI (0x43). */
 
 static void idt_set_gate(uint32_t n, void (*handler)(void), uint8_t ist) {
     uint64_t addr = (uint64_t)handler;
@@ -793,6 +803,9 @@ void idt_init(void) {
     idt_set_gate(14, handlers[14], 3);
     idt_set_gate(32, isr32, 0);
     idt_set_gate(33, isr33, 0);
+    /* Reserved SMP IPIs share the paranoid-SWAPGS common interrupt entry. */
+    idt_set_gate(66, isr66, 0);
+    idt_set_gate(67, isr67, 0);
     /* CPL3 syscall entry uses the scheduler-published per-thread RSP0.
      * Keep IST=0 so each syscall frame lives on its owning thread's kernel
      * stack rather than the shared IST1 stack. */

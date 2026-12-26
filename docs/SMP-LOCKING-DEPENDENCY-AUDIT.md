@@ -81,3 +81,11 @@ Until paging, address-space residency, TLB shootdown, scheduler queues, thread/p
 - Fixed IPI vectors 0x42 (TLB shootdown) and 0x43 (reschedule) are reserved from generic allocation and IOAPIC routing. No IDT handler or EOI path for either vector is installed yet.
 - No boot path invokes the IPI sender. No LAPIC software enable, INIT/SIPI, AP C-entry, READY/ONLINE publication, remote TLB acknowledgement or AP scheduling is enabled.
 - The active-CPU mask in address_space.c remains admission metadata, not a shootdown protocol. A remote mutation/reclamation must still fail closed until generation-tagged requests are delivered and every target acknowledges or is quarantined before reclamation.
+
+
+## Reserved LAPIC IPI receive path — 2026-12-26
+
+- Installed IDT entries for reserved vectors 0x42 (TLB shootdown) and 0x43 (reschedule) through the existing paranoid-SWAPGS common interrupt entry.
+- The host-testable TLB receive state machine validates a canonical page-aligned VA, performs local INVLPG, then release-publishes the matching generation ACK. Late ACKs after sender abandonment remain quarantined; duplicate/stale deliveries do not repeat invalidation.
+- The reschedule vector only publishes reschedule_pending; it does not schedule, take scheduler locks, allocate, or block in hard-IPI context. Timer/scheduler consumption remains a separate gate.
+- LAPIC SVR software delivery remains disabled; no sender is called by boot; ipi_ready is not published for APs; no remote shootdown publisher/collector, AP startup, or AP scheduling is enabled. APs remain offline.
