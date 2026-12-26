@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ASM="$ROOT/kernel/idt.asm"
+BOOT="$ROOT/boot/entry.asm"
+KERNEL="$ROOT/kernel/kernel.c"
+THREAD="$ROOT/kernel/thread.c"
+SYSCALL="$ROOT/kernel/syscall.c"
+
+for path in "$ASM" "$BOOT" "$KERNEL" "$THREAD" "$SYSCALL"; do
+    [[ -f "$path" ]] || { echo "missing $path" >&2; exit 1; }
+done
+
+section() {
+    local file="$1" start="$2" end="$3"
+    sed -n "/^$start$/,/^$end$/p" "$file"
+}
+
+syscall_isr="$(section "$ASM" 'isr128:' 'isr32:')"
+timer_isr="$(section "$ASM" 'isr32:' '%macro ISR_NO_ERROR 1')"
+keyboard_isr="$(section "$ASM" 'isr33:' 'idt_load:')"
+common_isr="$(section "$ASM" 'isr_common:' '; Fault-contained MSR helpers.')"
+user_entry="$(section "$BOOT" 'enter_user_mode:' 'user_mode_exit_trampoline:')"
+
+grep -Fq 'test qword [rbx + 128], 3' <<<"$syscall_isr"
+grep -Fq 'swapgs' <<<"$syscall_isr"
+grep -Fq 'test qword [rsp + 8], 3' <<<"$syscall_isr"
+grep -Fq '.syscall_iret:' <<<"$syscall_isr"
+
+grep -Fq 'test qword [rbx + 144], 3' <<<"$timer_isr"
+grep -Fq 'swapgs' <<<"$timer_isr"
+grep -Fq 'add rsp, 16' <<<"$timer_isr"
+grep -Fq 'test qword [rsp + 8], 3' <<<"$timer_isr"
+! grep -Fq 'add rsp, 24' <<<"$timer_isr" || {
+    echo "timer no-switch path must preserve saved RAX" >&2
+    exit 1
+}
+
+grep -Fq 'test qword [rbx + 128], 3' <<<"$keyboard_isr"
+grep -Fq 'swapgs' <<<"$keyboard_isr"
+grep -Fq 'test qword [rsp + 8], 3' <<<"$keyboard_isr"
+
+grep -Fq 'mov ecx, 0xC0000101' <<<"$common_isr"
+grep -Fq 'rdmsr' <<<"$common_isr"
+grep -Fq '.isr_invalid_gs_halt:' <<<"$common_isr"
+grep -Fq 'cmp qword [rbx + 120], 2' <<<"$common_isr"
+grep -Fq 'call nmi_dispatch' <<<"$common_isr"
+grep -Fq 'cmp rax, r14' <<<"$common_isr"
+grep -Fq 'swapgs' <<<"$common_isr"
+
+grep -Fq 'cli' <<<"$user_entry"
+grep -Fq 'swapgs' <<<"$user_entry"
+grep -Fq 'iretq' <<<"$user_entry"
+
+grep -Fq 'idt_set_gate(2, handlers[2], 1)' "$KERNEL"
+grep -Fq 'void nmi_dispatch(uint64_t *frame)' "$KERNEL"
+grep -Fq 'pros_segment_state_init_cpu' "$KERNEL"
+grep -Fq 'pros_segment_state_selftest' "$KERNEL"
+grep -Fq 'pros_segment_state_thread_switch_selftest' "$KERNEL"
+grep -Fq 'pros_segment_state_validate_current_thread' "$SYSCALL"
+grep -Fq 'pros_segment_state_switch(current_thread, next)' "$THREAD"
+grep -Fq 'pros_segment_state_detach_current(current_thread)' "$THREAD"
+
+echo "ProsenjitOS: GS_BASE/SWAPGS syscall, timer, keyboard, exception and paranoid NMI invariants passed"
