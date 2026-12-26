@@ -29,7 +29,7 @@ The timer ISR now preserves the complete saved GPR frame: its no-switch path ski
 
 ## Explicit non-claims
 
-This slice does not make scheduler run queues, current-thread/process registries, IPC wait queues, process/thread reclamation, allocators, or address-space/TLB operations SMP-safe. The current scheduler still has global current-thread state. APs are not started or published online; no remote TLB shootdown is enabled; no per-CPU GDT/TSS is loaded; no LAPIC timer preemption is enabled. These remain required v1.0 gates.
+This slice does not make scheduler run queues, current-thread/process registries, IPC wait queues, process/thread reclamation, allocators, or address-space/TLB operations SMP-safe. The current scheduler still has global current-thread state and uses a bootstrap-stack idle loop rather than a dedicated idle thread. APs are not started or published online; no remote TLB shootdown is enabled; no per-CPU GDT/TSS is loaded; no LAPIC timer preemption is enabled. These remain required v1.0 gates.
 
 ## Validation
 
