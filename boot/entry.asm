@@ -180,6 +180,7 @@ long_mode_entry:
     jmp .halt
 
 enter_user_mode:
+    cli
     ; RDI=entry, RSI=stack_top, RDX=initial capability handle.
     ; Load CPL3-compatible data segments before IRET so the first user
     ; memory access does not inherit the CPL0 data-segment cache.
@@ -198,6 +199,8 @@ enter_user_mode:
     push qword 0x1B
     push rax
     mov rdi, r8
+    ; Kernel GS is held in KERNEL_GS_BASE while CPL3 runs.
+    swapgs
     iretq
 
 user_mode_exit_trampoline:
