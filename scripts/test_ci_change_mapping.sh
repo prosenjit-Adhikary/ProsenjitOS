@@ -88,7 +88,7 @@ run_case tlb-ipi-contract scripts/test_tlb_ipi_contract.sh \
   kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
 
 run_case cpu-local-identity-runtime kernel/cpu_local.c \
-  kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
 
 run_case cpu-local-current-cpu-kernel-resolver kernel/kernel.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
