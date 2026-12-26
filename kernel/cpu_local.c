@@ -461,10 +461,6 @@ int pros_cpu_local_tlb_request_begin(struct pros_cpu_local *cpu,
             __atomic_store_n(&cpu->tlb_ipi_busy, 0u, __ATOMIC_RELEASE);
             return PROS_CPU_LOCAL_EOVERFLOW;
         }
-        if (request == UINT64_MAX) {
-            __atomic_store_n(&cpu->tlb_ipi_busy, 0u, __ATOMIC_RELEASE);
-            return PROS_CPU_LOCAL_EOVERFLOW;
-        }
 
         __atomic_store_n(&cpu->tlb_ipi_virtual_address, virtual_address,
                          __ATOMIC_RELAXED);
