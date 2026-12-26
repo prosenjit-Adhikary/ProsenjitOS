@@ -330,10 +330,10 @@ run_case ticket-lock-host-test tests/ticket_lock_test.c \
   doc_check true kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
 
 run_case object-reference-source kernel/object.c \
-  kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
 
 run_case object-reference-header kernel/include/object.h \
-  kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
 
 run_case object-reference-host-test tests/object_lifetime_test.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true
