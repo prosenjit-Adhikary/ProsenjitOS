@@ -39,6 +39,8 @@
 #include "usb_desc.h"
 #include "driver.h"
 #include "network.h"
+#include "netdev.h"
+#include "netproto.h"
 #include "device_broker.h"
 #include "display.h"
 #include "ata_pio.h"
@@ -2436,6 +2438,22 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
     }
     serial_write("ProsenjitOS: network protocol/socket self-test passed\n");
+
+    if (pros_netdev_selftest() != PROS_NETDEV_OK) {
+        serial_write("ProsenjitOS: ERROR network device lifecycle self-test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: network device lifecycle self-test passed\n");
+    if (pros_arp_selftest() != PROS_NETPROTO_OK) {
+        serial_write("ProsenjitOS: ERROR Ethernet/ARP protocol self-test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: Ethernet/ARP protocol self-test passed\n");
+    if (pros_ipv4_selftest() != PROS_NETPROTO_OK) {
+        serial_write("ProsenjitOS: ERROR IPv4 header/checksum self-test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: IPv4 header/checksum self-test passed\n");
 
     /*
      * PCI enumeration foundation: probe the standard PCI configuration
