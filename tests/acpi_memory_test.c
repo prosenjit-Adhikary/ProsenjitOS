@@ -110,6 +110,35 @@ int main(void)
     CHECK(map.ranges[1].base == 0x6000u &&
           map.ranges[1].length == 0x2000u);
 
+    /* MMIO must be disjoint from every admitted RAM/ACPI range, including
+     * partial overlaps; a reserved gap between ranges remains mappable. */
+    CHECK(pros_acpi_memory_range_disjoint_from_allowed(
+              &map, 0xFEE00000u, 0x1000u) == PROS_ACPI_MEMORY_OK);
+    CHECK(pros_acpi_memory_range_disjoint_from_allowed(
+              &map, 0x5000u, 0x1000u) == PROS_ACPI_MEMORY_OK);
+    CHECK(pros_acpi_memory_range_disjoint_from_allowed(
+              &map, 0x1000u, 0x1000u) == PROS_ACPI_MEMORY_EFORMAT);
+    CHECK(pros_acpi_memory_range_disjoint_from_allowed(
+              &map, 0x0F00u, 0x200u) == PROS_ACPI_MEMORY_EFORMAT);
+    CHECK(pros_acpi_memory_range_disjoint_from_allowed(
+              &map, UINT64_MAX - 3u, 8u) == PROS_ACPI_MEMORY_EINVAL);
+    {
+        struct pros_acpi_memory_map invalid = {0};
+        CHECK(pros_acpi_memory_range_disjoint_from_allowed(
+                  &invalid, 0xFEE00000u, 0x1000u) ==
+              PROS_ACPI_MEMORY_EINVAL);
+        invalid.count = PROS_ACPI_MEMORY_MAX_RANGES + 1u;
+        CHECK(pros_acpi_memory_range_disjoint_from_allowed(
+                  &invalid, 0xFEE00000u, 0x1000u) ==
+              PROS_ACPI_MEMORY_EINVAL);
+        invalid.count = 1u;
+        invalid.ranges[0].base = UINT64_MAX - 0x7FFu;
+        invalid.ranges[0].length = 0x1000u;
+        CHECK(pros_acpi_memory_range_disjoint_from_allowed(
+                  &invalid, 0xFEE00000u, 0x1000u) ==
+              PROS_ACPI_MEMORY_EFORMAT);
+    }
+
     /* A table may span adjacent usable, ACPI reclaim, and ACPI NVS regions. */
     CHECK(pros_acpi_memory_range_allowed(&map, 0x1800u, 0x100u));
     CHECK(pros_acpi_memory_range_allowed(&map, 0x2F00u, 0x200u));
