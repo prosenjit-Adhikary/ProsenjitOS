@@ -2424,3 +2424,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Added a serialized, bounded xAPIC ICR sender with physical unicast only, strict Fixed/INIT/SIPI encodings, high-before-low ordering, pre-send busy refusal and PROS_APIC_EAMBIGUOUS for post-send timeout. The lock acquisition is also bounded.
 - Reserved vectors 0x42/0x43 for future TLB-shootdown/reschedule handlers; they are unavailable to ordinary external-vector/IOAPIC allocation.
 - The IPI sender is deliberately not called by boot. No AP is started or marked online; IPI IDT/EOI, generation acknowledgement, remote TLB quarantine, scheduler/IPC lifetime gates and multi-vCPU tests remain outstanding.
+
+
+## 2026-12-26 — TLB IPI receive state and IDT dispatch
+
+- Added 0x42/0x43 interrupt stubs and IDT gates. The IPI path is handled before general exception logging; each received vector has a common LAPIC EOI site.
+- Added per-target single-flight TLB request generation, ACK, abandonment and cleanup. The handler executes local INVLPG only for an online, ipi_ready CPU and a valid aligned request. A late ACK publishes busy=2 before ACK; the sender keeps the generation quarantined until the matching ACK is visible.
+- Reschedule IPI only sets a deferred per-CPU flag. No scheduler call occurs in interrupt context.
+- Host test coverage includes normal/late ACK, timeout races, duplicate in-flight rejection, malformed address, offline/not-ready target and generation overflow. Changed-path mapping selects both ISO and Native BIOS boots for these changes.
+- No IPI send is invoked, LAPIC software delivery stays disabled, no AP starts, and address-space reclaim/scheduler/process/IPC lifecycle are not yet SMP-safe.
