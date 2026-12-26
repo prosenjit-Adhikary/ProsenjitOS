@@ -2470,9 +2470,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                                    sizeof(native_payload), &done);
         if (native_rc != PROS_VFS_OK || done != sizeof(native_payload)) {
             int pfs_raw_rc = 0, tx_clear_rc = 0;
-            uint32_t pfs_done = 0u, tx_stage = 0u, tx_count = 0u;
+            uint32_t pfs_done = 0u, pfs_stage = 0u, tx_stage = 0u, tx_count = 0u;
             uint32_t tx_before = 0u, tx_after = 0u;
-            prosenjitfs_file_error_diag_get(&pfs_raw_rc, &pfs_done);
+            prosenjitfs_file_error_diag_get(&pfs_raw_rc, &pfs_done, &pfs_stage);
             (void)prosenjitfs_tx_diag_get(&tx_stage, &tx_count,
                                           &tx_before, &tx_after,
                                           &tx_clear_rc);
@@ -2480,6 +2480,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             serial_hex64((uint64_t)(int64_t)pfs_raw_rc);
             serial_write(" pfs_done=");
             serial_hex64(pfs_done);
+            serial_write(" pfs_stage=");
+            serial_hex64(pfs_stage);
             serial_write(" tx_stage=");
             serial_hex64(tx_stage);
             serial_write(" tx_count=");
