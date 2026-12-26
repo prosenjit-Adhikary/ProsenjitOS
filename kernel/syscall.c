@@ -328,7 +328,7 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
                  * that exact handle value, then take a syscall-local pin before
                  * receive retires the thread's pending object reference.
                  */
-                if (!current || current->blocked_handle != handle) {
+                if (!current || __atomic_load_n(&current->blocked_handle, __ATOMIC_ACQUIRE) != handle) {
                     if (current &&
                         __atomic_load_n(&pending_object->type, __ATOMIC_ACQUIRE) ==
                             PROS_OBJECT_IPC)
@@ -387,12 +387,12 @@ ipc_receive_retry:
                 current->interrupt_frame = 0;
                 current->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
                 current->blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
-                current->blocked_handle = handle;
+                __atomic_store_n(&current->blocked_handle, handle, __ATOMIC_RELEASE);
                 int wait_rc = ipc_channel_wait((struct pros_ipc_channel *)channel_object,
                                                current);
                 if (wait_rc == PROSENJIT_IPC_EALREADY) {
                     current->blocked_syscall = 0;
-                    current->blocked_handle = 0u;
+                    __atomic_store_n(&current->blocked_handle, 0u, __ATOMIC_RELEASE);
                     goto ipc_receive_retry;
                 }
                 if (wait_rc != PROSENJIT_IPC_OK) {
