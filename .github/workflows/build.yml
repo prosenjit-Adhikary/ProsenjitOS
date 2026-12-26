@@ -216,6 +216,9 @@ jobs:
           print("Changed Markdown files: code fences and local links validated.")
           PY
 
+      - name: Run native Paint core regression tests
+        run: make paint-unit-test
+
       - name: Test CI path mapping and QEMU timeout policy
         if: steps.changes.outputs.ci_mapping_tests == 'true' || steps.changes.outputs.qemu_policy_tests == 'true'
         run: |
