@@ -228,6 +228,13 @@ jobs:
             bash scripts/test_qemu_boot_timeout.sh
           fi
 
+      - name: Validate concurrent physical page allocator
+        if: steps.changes.outputs.pmm_tests == 'true'
+        run: |
+          set -euo pipefail
+          bash -n scripts/test_pmm_concurrency.sh
+          make pmm-concurrency-test
+
       - name: Validate desktop scripts and run DML unit tests
         if: steps.changes.outputs.desktop_tests == 'true'
         run: |
