@@ -63,7 +63,7 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   # Kernel page-table tree and kernel-root snapshots are shared across CPUs.
   # The source-level lock contract and both boot paths are mandatory.
   case "$path" in
-    kernel/paging.c|kernel/include/paging.h|kernel/address_space.c|scripts/test_paging_lock_contracts.sh)
+    kernel/paging.c|kernel/include/paging.h|kernel/address_space.c|kernel/include/address_space.h|kernel/process.c|kernel/elf_loader.c|scripts/test_paging_lock_contracts.sh)
       paging_tests=true
       kernel_build=true
       iso_build=true
