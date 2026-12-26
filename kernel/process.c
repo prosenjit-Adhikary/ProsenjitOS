@@ -426,6 +426,26 @@ int process_create(struct pros_process *parent,
     int rc;
     if (!child || pid == 0 || !process_registry_cpu_allowed())
         return -1;
+
+    /*
+     * Reject an already-published storage address or reserved PID before
+     * process_init() clears caller memory. In particular, a duplicate-PID
+     * attempt must never memset the live registry node it is trying to reject.
+     */
+    uint64_t admission_flags =
+        pros_ticket_lock_acquire(&process_registry_lock);
+    int storage_registered = process_is_registered_locked(child);
+    int pid_reserved = 0;
+    for (struct pros_process *it = process_list; it; it = it->next) {
+        if (it->pid == pid) {
+            pid_reserved = 1;
+            break;
+        }
+    }
+    pros_ticket_lock_release(&process_registry_lock, admission_flags);
+    if (storage_registered || pid_reserved)
+        return -1;
+
     if (process_init(child, pid, security_level) != 0)
         return -1;
 
