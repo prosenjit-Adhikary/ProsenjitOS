@@ -109,3 +109,13 @@ Until paging, address-space residency, TLB shootdown, scheduler queues, thread/p
 - Process-owned thread creation is a two-phase transaction: pin the process before stack allocation; then revalidate membership/reaping under the registry lock while publishing the thread. If reap wins, thread creation releases its unused stack and temporary process pin.
 - The handle-transfer syscall pins the target process while authorization and handle transfer use it.
 - Host pthread tests cover current-process pin accounting, external references blocking reap, attachment-vs-exit exclusion, and deterministic lookup-vs-reap-claim order. Kernel process scheduler and thread registry remain BSP-owned until per-CPU run queues/current-thread state and full thread/IPC references are complete. No AP startup or AP scheduling is enabled.
+
+
+## IPC operation and waiter lifetime hardening — 2026-12-26
+
+- `process_acquire_handle()` now performs generation/rights/type validation and obtains an object reference in one handle-table-locked operation. The former raw-entry inspection in process handle-type and copy-transfer paths is removed.
+- IPC SEND/RECEIVE syscalls pin the current process for the full operation and pin the channel object through the handle table before copying user buffers or touching ring state. All exit paths release both pins.
+- A queued IPC waiter owns an independent channel object reference. Wait registration obtains the pin before blocking/publication; send-wake, explicit wake and cancellation remove the waiter under the channel lock, then drop its reference only after unlocking.
+- IPC ring/waiter bounds and count snapshots are validated under the channel lock. Lock IRQ masking uses the shared host-testable IRQ abstraction.
+- Host regression covers owner-handle close while a waiter remains queued, final release after waiter cancellation, send/wake release, message receive, and duplicate cancellation. Kernel boot self-tests verify the corresponding waiter reference-count transitions.
+- This closes channel object lifetime, not thread object/stack lifetime. A thread already removed from the wait queue remains governed by the separate thread execution-reference and deferred-stack reclamation gate; per-CPU scheduler and AP readiness remain incomplete.
