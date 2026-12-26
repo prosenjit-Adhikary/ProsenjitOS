@@ -586,6 +586,19 @@ struct pros_cpu_local *kernel_cpu_current_local_candidate(void)
     return cpu;
 }
 
+extern int cpu_set_kernel_stack(uint64_t stack_top);
+
+int kernel_cpu_set_kernel_stack(uint64_t stack_top)
+{
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    if (!cpu || stack_top == 0u)
+        return -1;
+    if (cpu_set_kernel_stack(stack_top) != 0)
+        return -1;
+    __atomic_store_n(&cpu->kernel_stack_top, stack_top, __ATOMIC_RELEASE);
+    return 0;
+}
+
 static void native_storage_fail(const char *stage, int rc)
 {
     serial_write("ProsenjitOS: ERROR native storage test ");
