@@ -345,8 +345,7 @@ void thread_bootstrap(struct pros_thread *thread) {
     (void)thread_irq_save_disable();
     thread->state = PROS_THREAD_DEAD;
     thread_clear_current_segment_state();
-    thread_activate_bootstrap_stack_or_halt();
-    for (;;) __asm__ volatile ("cli; hlt");
+    thread_park_on_bootstrap_stack();
 }
 extern void thread_start_trampoline(void);
 
