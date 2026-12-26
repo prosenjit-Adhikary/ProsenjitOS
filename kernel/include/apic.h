@@ -58,6 +58,14 @@ struct pros_apic_lapic_info {
     uint8_t max_lvt_entry;
 };
 
+/* Persistent uncached xAPIC MMIO mapping admitted from the read-only
+ * IA32_APIC_BASE value and checked against the executing BSP identity. */
+struct pros_apic_lapic_probe {
+    uint64_t physical_address;
+    uint64_t virtual_address;
+    struct pros_apic_lapic_info info;
+};
+
 struct pros_apic_isa_route {
     uint32_t gsi;
     uint8_t active_low;
@@ -113,6 +121,14 @@ int pros_apic_build_masked_redirection(uint8_t vector, uint8_t destination_apic_
  * local interrupts disabled and must not start another CPU. */
 int pros_apic_probe_ioapic(const struct pros_acpi_madt_ioapic *entry,
                            struct pros_apic_ioapic_probe *out);
+/* Read-only, BSP-only xAPIC probe. A nonzero MADT base is an exact
+ * firmware consistency constraint; zero permits the BSP-only fallback. */
+int pros_apic_probe_lapic(uint8_t has_msr, uint8_t has_apic,
+                          uint8_t physical_address_bits,
+                          uint8_t expected_bsp_apic_id,
+                          uint64_t madt_lapic_address,
+                          struct pros_apic_lapic_probe *out);
+void pros_apic_unmap_lapic(struct pros_apic_lapic_probe *probe);
 void pros_apic_unmap_ioapic(struct pros_apic_ioapic_probe *probe);
 
 /* Safely read IA32_APIC_BASE (MSR 0x1B). The assembly helper has a
