@@ -5,6 +5,7 @@
 #include "security_monitor.h"
 #ifndef PROSENJIT_HOST_TEST
 #include "kernel_cpu.h"
+#include "cpu_local.h"
 #endif
 
 extern int paging_switch_kernel(void);
@@ -447,7 +448,8 @@ void process_set_current(struct pros_process *process) {
         }
 
         /* Old residency is retired only after CR3 has changed on this CPU. */
-        if (old)
+        if (old &&
+            (!next || old->address_space.root != next->address_space.root))
             (void)address_space_cpu_leave(&old->address_space,
                                           cpu->logical_id);
     }
