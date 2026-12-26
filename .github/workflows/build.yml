@@ -241,6 +241,7 @@ jobs:
           bash -n scripts/test_desktop_abi.sh
           make desktop-tests
 
+      # Keep framebuffer host contracts explicit even when unrelated broad checks are selected.
       - name: Validate framebuffer backend contracts
         if: steps.changes.outputs.framebuffer_tests == 'true'
         run: |
