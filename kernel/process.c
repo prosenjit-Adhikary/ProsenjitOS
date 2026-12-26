@@ -132,6 +132,14 @@ int process_init(struct pros_process *process,
     if (!process) return -1;
     if (security_level != PROS_SECURITY_LIMITED &&
         security_level != PROS_SECURITY_SUPER) return -1;
+
+    /*
+     * process_init accepts fresh caller-owned storage (including stack
+     * objects). Initialize the complete address-space object before create:
+     * root/owned_pages are inspected by address_space_create, and the
+     * residency mask/lock must never inherit indeterminate stack bytes.
+     */
+    process->address_space = (struct pros_address_space){0};
     if (address_space_create(&process->address_space) != 0) return -1;
 
     object_init(&process->object, PROS_OBJECT_PROCESS);
