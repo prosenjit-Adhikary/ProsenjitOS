@@ -69,9 +69,19 @@ int main(void)
               (races[1].result == PROS_CPU_RUNTIME_OK &&
                races[0].result == PROS_CPU_RUNTIME_ESTATE));
     }
-    CHECK(pros_cpu_runtime_mark_online(&runtime, 0u, 3u) == PROS_CPU_RUNTIME_EAPICID);
+    /* STARTING is not online: even the correct APIC ID cannot bypass READY. */
+    CHECK(pros_cpu_runtime_mark_online(&runtime, 0u, 2u) == PROS_CPU_RUNTIME_ESTATE);
+    CHECK(pros_cpu_runtime_online_count(&runtime) == 1u);
+    CHECK(pros_cpu_runtime_mark_ready(&runtime, 0u, 3u) == PROS_CPU_RUNTIME_EAPICID);
     CHECK(pros_cpu_runtime_state(&runtime, 0u) == PROS_CPU_STARTING);
+    CHECK(pros_cpu_runtime_mark_ready(&runtime, 0u, 2u) == PROS_CPU_RUNTIME_OK);
+    CHECK(pros_cpu_runtime_state(&runtime, 0u) == PROS_CPU_READY);
+    CHECK(pros_cpu_runtime_online_count(&runtime) == 1u);
+    CHECK(pros_cpu_runtime_mark_ready(&runtime, 0u, 2u) == PROS_CPU_RUNTIME_ESTATE);
+    CHECK(pros_cpu_runtime_mark_online(&runtime, 0u, 3u) == PROS_CPU_RUNTIME_EAPICID);
+    CHECK(pros_cpu_runtime_state(&runtime, 0u) == PROS_CPU_READY);
     CHECK(pros_cpu_runtime_mark_online(&runtime, 0u, 2u) == PROS_CPU_RUNTIME_OK);
+    CHECK(pros_cpu_runtime_state(&runtime, 0u) == PROS_CPU_ONLINE);
     CHECK(pros_cpu_runtime_online_count(&runtime) == 2u);
     CHECK(pros_cpu_runtime_mark_failed(&runtime, 0u) == PROS_CPU_RUNTIME_ESTATE);
 
@@ -81,9 +91,22 @@ int main(void)
     CHECK(pros_cpu_runtime_online_count(&runtime) == 1u);
     CHECK(pros_cpu_runtime_mark_offline(&runtime, 0u) == PROS_CPU_RUNTIME_ESTATE);
 
+    /* FAILED is allowed from STARTING or READY, never from ONLINE. */
     CHECK(pros_cpu_runtime_begin_start(&runtime, 2u) == PROS_CPU_RUNTIME_OK);
     CHECK(pros_cpu_runtime_mark_failed(&runtime, 2u) == PROS_CPU_RUNTIME_OK);
+    CHECK(pros_cpu_runtime_state(&runtime, 2u) == PROS_CPU_FAILED);
     CHECK(pros_cpu_runtime_begin_start(&runtime, 2u) == PROS_CPU_RUNTIME_ESTATE);
+
+    CHECK(pros_cpu_runtime_begin_start(&runtime, 2u) == PROS_CPU_RUNTIME_ESTATE);
+    /* A second candidate exercises READY -> FAILED without online publication:
+     * this test resets only this fixture's isolated runtime record to DISCOVERED. */
+    __atomic_store_n(&runtime.states[2], PROS_CPU_DISCOVERED, __ATOMIC_RELEASE);
+    CHECK(pros_cpu_runtime_begin_start(&runtime, 2u) == PROS_CPU_RUNTIME_OK);
+    CHECK(pros_cpu_runtime_mark_ready(&runtime, 2u, 9u) == PROS_CPU_RUNTIME_OK);
+    CHECK(pros_cpu_runtime_online_count(&runtime) == 1u);
+    CHECK(pros_cpu_runtime_begin_stop(&runtime, 2u) == PROS_CPU_RUNTIME_ESTATE);
+    CHECK(pros_cpu_runtime_mark_failed(&runtime, 2u) == PROS_CPU_RUNTIME_OK);
+    CHECK(pros_cpu_runtime_state(&runtime, 2u) == PROS_CPU_FAILED);
 
     /* Corrupt registry metadata must fail closed rather than index arbitrary state. */
     runtime.topology.count = PROS_CPU_TOPOLOGY_MAX_CPUS + 1u;
@@ -100,6 +123,6 @@ int main(void)
         CHECK(pros_cpu_runtime_state(&runtime, i) == previous_states[i]);
     CHECK(pros_cpu_runtime_init(NULL, &topology) == PROS_CPU_RUNTIME_EINVAL);
 
-    puts("cpu_runtime_test: PASS (lifecycle transitions, APIC identity, concurrent start claim)");
+    puts("cpu_runtime_test: PASS (STARTING->READY->ONLINE publication, APIC identity, failure and concurrent start claim)");
     return 0;
 }

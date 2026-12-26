@@ -208,3 +208,13 @@ Start Part 2 with a source-first **native process execution and VM integration g
 - Added host regressions proving an offline AP candidate can be identified, while the online accessor rejects it; reserved ID-register bits and unknown IDs leave outputs untouched.
 - Current kernel topology bootstrap passes `x2apic_available=0`; this resolver intentionally uses CPUID leaf 1's 8-bit xAPIC ID. x2APIC IDs above 255 remain unsupported and must fail closed until an x2APIC ID-register/MSR path is integrated.
 - This does not start APs or publish any AP online. It does not make scheduler queues, process/thread/IPC lifetime, PMM/VMM, or TLB shootdown SMP-safe. AP admission remains blocked until those gates and multi-vCPU tests pass.
+
+
+## 2026-12-26 — AP lifecycle READY publication gate
+
+- Extended the CPU lifecycle state machine to require `DISCOVERED -> STARTING -> READY -> ONLINE`. An AP cannot be counted online directly from STARTING.
+- `pros_cpu_runtime_mark_ready()` verifies the observed xAPIC ID and atomically publishes READY after AP-local C-entry/architecture setup. READY is not online and does not increment the online CPU count.
+- `pros_cpu_runtime_mark_online()` now accepts only READY and re-verifies the APIC identity. The BSP remains a permanent ONLINE record and cannot be moved through AP transitions.
+- `pros_cpu_runtime_mark_failed()` can atomically fail STARTING or READY; if ONLINE wins the race, failure is rejected and the normal STOPPING/OFFLINE protocol is required.
+- Host regression verifies direct STARTING->ONLINE rejection, wrong-ID non-publication, READY not counted online, READY->ONLINE admission, and failure from both STARTING and READY. Concurrent DISCOVERED->STARTING claim coverage remains.
+- This is lifecycle policy/test groundwork only. It sends no INIT/SIPI, installs no AP-private live GDT/TSS/IDT/GS, maps no per-AP stacks, leaves APs offline at boot, and does not enable AP scheduling or remote TLB shootdown.
