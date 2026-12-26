@@ -14,7 +14,7 @@
 
 #define CHECK(condition) do { \
     if (!(condition)) { \
-        fprintf(stderr, "ticket_lock_test:%d: %s\\n", __LINE__, #condition); \
+        fprintf(stderr, "ticket_lock_test:%d: %s\n", __LINE__, #condition); \
         return 1; \
     } \
 } while (0)
