@@ -258,9 +258,50 @@ static int address_space_map_user_page_impl(struct pros_address_space *space,
         PROSENJIT_PAGE_PRESENT |
         PROSENJIT_PAGE_USER |
         (flags & (PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX));
-    if (__atomic_load_n(&space->active_cpu_mask, __ATOMIC_ACQUIRE) != 0u)
-        __asm__ volatile ("invlpg (%0)" : : "r"(virtual_address) : "memory");
     return 0;
+}
+
+static int address_space_clear_user_mapping(
+    struct pros_address_space *space, uint64_t virtual_address,
+    uint64_t physical_address)
+{
+    uint64_t entry;
+    if (!space || !space->root)
+        return -1;
+    entry = space->root[PML4_INDEX(virtual_address)];
+    if (!(entry & PROSENJIT_PAGE_PRESENT) || (entry & LARGE_PAGE_FLAG))
+        return -1;
+    uint64_t *pdpt = (uint64_t *)(uintptr_t)(entry & PAGE_MASK);
+    entry = pdpt[PDPT_INDEX(virtual_address)];
+    if (!(entry & PROSENJIT_PAGE_PRESENT) || (entry & LARGE_PAGE_FLAG))
+        return -1;
+    uint64_t *pd = (uint64_t *)(uintptr_t)(entry & PAGE_MASK);
+    entry = pd[PD_INDEX(virtual_address)];
+    if (!(entry & PROSENJIT_PAGE_PRESENT) || (entry & LARGE_PAGE_FLAG))
+        return -1;
+    uint64_t *pt = (uint64_t *)(uintptr_t)(entry & PAGE_MASK);
+    entry = pt[PT_INDEX(virtual_address)];
+    if (!(entry & PROSENJIT_PAGE_PRESENT) ||
+        (entry & PAGE_MASK) != (physical_address & PAGE_MASK))
+        return -1;
+    pt[PT_INDEX(virtual_address)] = 0u;
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    return 0;
+}
+
+static void address_space_remove_owned_page(
+    struct pros_address_space *space, uint64_t virtual_address)
+{
+    struct pros_owned_page **link = &space->owned_pages;
+    while (*link) {
+        if ((*link)->virtual_address == virtual_address) {
+            struct pros_owned_page *owned = *link;
+            *link = owned->next;
+            kfree(owned);
+            return;
+        }
+        link = &(*link)->next;
+    }
 }
 
 static int address_space_map_user_page_owned_impl(struct pros_address_space *space,
@@ -310,31 +351,74 @@ static void destroy_table(uint64_t *table, uint32_t level) {
     }
 }
 
-static int address_space_unmap_user_page_impl(struct pros_address_space *space,
-                                  uint64_t virtual_address,
-                                  uint64_t *physical_address_out) {
-    if (!space || !space->root || !user_va_valid(virtual_address))
+struct address_space_unmap_plan {
+    uint64_t *pdpt;
+    uint64_t *pd;
+    uint64_t *pt;
+    uint32_t pdpti;
+    uint32_t pdi;
+    uint32_t pti;
+    uint32_t pml4i;
+    uint64_t physical;
+};
+
+/* Clear only the leaf PTE. Page-table pages and ownership metadata remain
+ * intact until every resident CPU acknowledges the invalidation. */
+static int address_space_unmap_user_page_begin(
+    struct pros_address_space *space, uint64_t virtual_address,
+    struct address_space_unmap_plan *plan)
+{
+    uint64_t entry;
+    if (!space || !space->root || !plan ||
+        !user_va_valid(virtual_address))
         return -1;
-    uint64_t e = space->root[PML4_INDEX(virtual_address)];
-    if (!(e & PROSENJIT_PAGE_PRESENT) || !(e & PROSENJIT_PAGE_USER) ||
-        (e & LARGE_PAGE_FLAG)) return -1;
-    uint64_t *pdpt = (uint64_t *)(uintptr_t)(e & PAGE_MASK);
-    e = pdpt[PDPT_INDEX(virtual_address)];
-    if (!(e & PROSENJIT_PAGE_PRESENT) || !(e & PROSENJIT_PAGE_USER) ||
-        (e & LARGE_PAGE_FLAG)) return -1;
-    uint64_t *pd = (uint64_t *)(uintptr_t)(e & PAGE_MASK);
-    e = pd[PD_INDEX(virtual_address)];
-    if (!(e & PROSENJIT_PAGE_PRESENT) || !(e & PROSENJIT_PAGE_USER) ||
-        (e & LARGE_PAGE_FLAG)) return -1;
-    uint64_t *pt = (uint64_t *)(uintptr_t)(e & PAGE_MASK);
-    e = pt[PT_INDEX(virtual_address)];
-    if (!(e & PROSENJIT_PAGE_PRESENT) || !(e & PROSENJIT_PAGE_USER))
+
+    entry = space->root[PML4_INDEX(virtual_address)];
+    if (!(entry & PROSENJIT_PAGE_PRESENT) ||
+        !(entry & PROSENJIT_PAGE_USER) || (entry & LARGE_PAGE_FLAG))
         return -1;
-    uint64_t physical = e & PAGE_MASK;
-    if (physical_address_out) *physical_address_out = physical;
+    plan->pdpt = (uint64_t *)(uintptr_t)(entry & PAGE_MASK);
+
+    entry = plan->pdpt[PDPT_INDEX(virtual_address)];
+    if (!(entry & PROSENJIT_PAGE_PRESENT) ||
+        !(entry & PROSENJIT_PAGE_USER) || (entry & LARGE_PAGE_FLAG))
+        return -1;
+    plan->pd = (uint64_t *)(uintptr_t)(entry & PAGE_MASK);
+
+    entry = plan->pd[PD_INDEX(virtual_address)];
+    if (!(entry & PROSENJIT_PAGE_PRESENT) ||
+        !(entry & PROSENJIT_PAGE_USER) || (entry & LARGE_PAGE_FLAG))
+        return -1;
+    plan->pt = (uint64_t *)(uintptr_t)(entry & PAGE_MASK);
+
+    entry = plan->pt[PT_INDEX(virtual_address)];
+    if (!(entry & PROSENJIT_PAGE_PRESENT) ||
+        !(entry & PROSENJIT_PAGE_USER))
+        return -1;
+
+    plan->physical = entry & PAGE_MASK;
+    plan->pml4i = PML4_INDEX(virtual_address);
+    plan->pdpti = PDPT_INDEX(virtual_address);
+    plan->pdi = PD_INDEX(virtual_address);
+    plan->pti = PT_INDEX(virtual_address);
+    plan->pt[plan->pti] = 0u;
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    return 0;
+}
+
+/* Called only after local and every remote TLB has acknowledged. */
+static void address_space_unmap_user_page_finish(
+    struct pros_address_space *space,
+    const struct address_space_unmap_plan *plan,
+    uint64_t *physical_address_out)
+{
     struct pros_owned_page **link = &space->owned_pages;
     while (*link) {
-        if ((*link)->virtual_address == virtual_address) {
+        if ((*link)->virtual_address ==
+            (((uint64_t)plan->pml4i << 39) |
+             ((uint64_t)plan->pdpti << 30) |
+             ((uint64_t)plan->pdi << 21) |
+             ((uint64_t)plan->pti << 12))) {
             struct pros_owned_page *owned = *link;
             *link = owned->next;
             kfree(owned);
@@ -342,29 +426,44 @@ static int address_space_unmap_user_page_impl(struct pros_address_space *space,
         }
         link = &(*link)->next;
     }
-    pt[PT_INDEX(virtual_address)] = 0;
-    __asm__ volatile ("invlpg (%0)" : : "r"(virtual_address) : "memory");
 
-    /* Reclaim empty user page-table levels; otherwise repeated map/unmap
-     * cycles would leak four KiB paging pages even though the leaf page
-     * itself was released by the caller. */
-    uint32_t pdi = PD_INDEX(virtual_address);
-    uint32_t pdpti = PDPT_INDEX(virtual_address);
-    uint32_t pml4i = PML4_INDEX(virtual_address);
-    uint64_t *pde_table = pd;
-    uint64_t *pdpt_table = pdpt;
-    if (table_empty(pt)) {
-        pd[pdi] = 0;
-        physical_page_free((uint64_t)(uintptr_t)pt);
+    if (table_empty(plan->pt)) {
+        plan->pd[plan->pdi] = 0u;
+        physical_page_free((uint64_t)(uintptr_t)plan->pt);
     }
-    if (table_empty(pde_table)) {
-        pdpt[pdpti] = 0;
-        physical_page_free((uint64_t)(uintptr_t)pd);
+    if (table_empty(plan->pd)) {
+        plan->pdpt[plan->pdpti] = 0u;
+        physical_page_free((uint64_t)(uintptr_t)plan->pd);
     }
-    if (table_empty(pdpt_table)) {
-        space->root[pml4i] = 0;
-        physical_page_free((uint64_t)(uintptr_t)pdpt);
+    if (table_empty(plan->pdpt)) {
+        space->root[plan->pml4i] = 0u;
+        physical_page_free((uint64_t)(uintptr_t)plan->pdpt);
     }
+    if (physical_address_out)
+        *physical_address_out = plan->physical;
+}
+
+static int address_space_unmap_user_page_impl(
+    struct pros_address_space *space, uint64_t virtual_address,
+    uint64_t *physical_address_out)
+{
+    struct address_space_unmap_plan plan;
+    const uint64_t active = __atomic_load_n(&space->active_cpu_mask,
+                                             __ATOMIC_ACQUIRE);
+    if (address_space_unmap_user_page_begin(space, virtual_address,
+                                             &plan) != 0)
+        return -1;
+
+    if (address_space_tlb_shootdown(active, virtual_address) != 0) {
+        /* The PTE is absent, but a remote CPU may still hold the old
+         * translation. Keep the physical frame, ownership metadata and all
+         * page-table levels; prohibit reuse until all CPUs leave this root. */
+        __atomic_store_n(&space->tlb_quarantined, 1u, __ATOMIC_RELEASE);
+        return -5;
+    }
+
+    address_space_unmap_user_page_finish(space, &plan,
+                                          physical_address_out);
     return 0;
 }
 
@@ -589,9 +688,21 @@ int address_space_map_user_page(struct pros_address_space *space,
         return -1;
     uint64_t irq = pros_ticket_lock_acquire(&space->lock);
     int rc = -4;
-    if (space->root && address_space_mutation_allowed_locked(space))
+    if (space->root && address_space_mutation_allowed_locked(space)) {
         rc = address_space_map_user_page_impl(
             space, virtual_address, physical_address, flags);
+        if (rc == 0) {
+            const uint64_t active = __atomic_load_n(
+                &space->active_cpu_mask, __ATOMIC_ACQUIRE);
+            if (address_space_tlb_shootdown(active, virtual_address) != 0) {
+                (void)address_space_clear_user_mapping(
+                    space, virtual_address, physical_address);
+                __atomic_store_n(&space->tlb_quarantined, 1u,
+                                 __ATOMIC_RELEASE);
+                rc = -5;
+            }
+        }
+    }
     pros_ticket_lock_release(&space->lock, irq);
     return rc;
 }
@@ -605,9 +716,22 @@ int address_space_map_user_page_owned(struct pros_address_space *space,
         return -1;
     uint64_t irq = pros_ticket_lock_acquire(&space->lock);
     int rc = -4;
-    if (space->root && address_space_mutation_allowed_locked(space))
+    if (space->root && address_space_mutation_allowed_locked(space)) {
         rc = address_space_map_user_page_owned_impl(
             space, virtual_address, physical_address, flags);
+        if (rc == 0) {
+            const uint64_t active = __atomic_load_n(
+                &space->active_cpu_mask, __ATOMIC_ACQUIRE);
+            if (address_space_tlb_shootdown(active, virtual_address) != 0) {
+                (void)address_space_clear_user_mapping(
+                    space, virtual_address, physical_address);
+                address_space_remove_owned_page(space, virtual_address);
+                __atomic_store_n(&space->tlb_quarantined, 1u,
+                                 __ATOMIC_RELEASE);
+                rc = -5;
+            }
+        }
+    }
     pros_ticket_lock_release(&space->lock, irq);
     return rc;
 }
