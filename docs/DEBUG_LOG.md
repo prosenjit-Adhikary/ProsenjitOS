@@ -2359,3 +2359,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Added a host regression that distinguishes offline candidate lookup from current-online lookup and checks output preservation for reserved ID-register bits and unknown APIC IDs.
 - x2APIC IDs above 255 remain unsupported; topology bootstrap currently requests xAPIC-only candidates. AP startup, AP online publication, SMP scheduler/IPC lifetime, and remote TLB shootdown remain unimplemented.
 - Exact-head Build/Boot and Security workflows, ISO/Native BIOS QEMU, and preserved ProsenjitFS/ATA persistence markers are required before this slice can merge.
+
+
+## 2026-12-26 — Require AP READY before CPU-online publication
+
+- Added a distinct `PROS_CPU_READY` lifecycle state and APIC-identity-checked `pros_cpu_runtime_mark_ready()` transition.
+- Changed `pros_cpu_runtime_mark_online()` to require READY, so a trampoline/C-entry event cannot directly publish an AP online. READY does not increment the online count.
+- Made failure publication race-safe for STARTING and READY via CAS; once ONLINE wins, callers must use STOPPING/OFFLINE rather than marking the CPU failed.
+- Expanded `cpu_runtime_test` for STARTING->READY->ONLINE, bypass rejection, wrong APIC identity, READY online-count isolation, STARTING/READY failure and retained concurrent start arbitration.
+- AP startup, AP-private hardware activation, AP online publication from a real CPU, scheduler participation, shared thread/process/IPC safety and remote TLB shootdown remain unimplemented. This commit does not enable any AP.
