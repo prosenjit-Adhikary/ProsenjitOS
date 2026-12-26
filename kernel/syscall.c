@@ -104,7 +104,7 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
             pros_segment_state_validate_current_thread(current) !=
                 PROS_SEGMENT_STATE_OK) {
 #endif
-            syscall_serial_write("ProsenjitOS: ERROR syscall FS/GS state does not match current thread\\n");
+            syscall_serial_write("ProsenjitOS: ERROR syscall FS/GS state does not match current thread\n");
             registers[0] = PROSENJIT_SYSCALL_EPERM;
             return;
         }
