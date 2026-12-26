@@ -652,16 +652,14 @@ uint32_t thread_state(const struct pros_thread *thread) {
     return thread ? thread->state : PROS_THREAD_DEAD;
 }
 
-int thread_enqueue(struct pros_thread *thread) {
-    if (!thread) return -1;
-    uint64_t flags = thread_runq_lock_acquire();
-    if (thread->state == PROS_THREAD_DEAD ||
+/* Caller holds thread_runq_lock. */
+static int thread_enqueue_locked(struct pros_thread *thread)
+{
+    if (!thread || thread->state == PROS_THREAD_DEAD ||
         thread->state == PROS_THREAD_BLOCKED ||
         !thread_process_runnable(thread) ||
-        thread->next || thread->prev || runq_head == thread) {
-        thread_runq_lock_release(flags);
+        thread->next || thread->prev || runq_head == thread)
         return -1;
-    }
 
     thread->state = PROS_THREAD_READY;
     thread->next = 0;
@@ -669,8 +667,14 @@ int thread_enqueue(struct pros_thread *thread) {
     if (runq_tail) runq_tail->next = thread;
     else runq_head = thread;
     runq_tail = thread;
-    thread_runq_lock_release(flags);
     return 0;
+}
+
+int thread_enqueue(struct pros_thread *thread) {
+    uint64_t flags = thread_runq_lock_acquire();
+    int rc = thread_enqueue_locked(thread);
+    thread_runq_lock_release(flags);
+    return rc;
 }
 
 struct pros_thread *thread_dequeue(void) {
@@ -991,30 +995,39 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
 }
 
 int thread_block(void *wait_channel) {
+    uint64_t flags = thread_runq_lock_acquire();
     if (!current_thread || !wait_channel ||
-        current_thread->state != PROS_THREAD_RUNNING)
+        current_thread->state != PROS_THREAD_RUNNING) {
+        thread_runq_lock_release(flags);
         return -1;
+    }
     current_thread->wait_channel = wait_channel;
     current_thread->state = PROS_THREAD_BLOCKED;
+    thread_runq_lock_release(flags);
     return 0;
 }
 
 int thread_wake(struct pros_thread *thread) {
+    uint64_t flags = thread_runq_lock_acquire();
     if (!thread || thread->state != PROS_THREAD_BLOCKED ||
-        !thread_process_runnable(thread))
+        !thread_process_runnable(thread)) {
+        thread_runq_lock_release(flags);
         return -1;
+    }
 
     if (thread->blocked_syscall != 0 &&
         (thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
          !thread_interrupt_frame_valid(
              thread->interrupt_frame, PROS_INTERRUPT_FRAME_USER) ||
-         thread->interrupt_frame->rip < 2u))
+         thread->interrupt_frame->rip < 2u)) {
+        thread_runq_lock_release(flags);
         return -1;
+    }
 
     /*
-     * Publish the completed syscall continuation before exposing this thread
-     * on the run queue. Save the old words so a failed enqueue leaves the
-     * blocked receiver's frame and wake state unchanged.
+     * Keep BLOCKED -> READY and run-queue insertion in one critical section.
+     * In particular, a second concurrent wake cannot turn an already queued
+     * thread back into BLOCKED after losing the duplicate-enqueue race.
      */
     uint64_t blocked_syscall = thread->blocked_syscall;
     uint64_t original_rax = 0;
@@ -1026,18 +1039,18 @@ int thread_wake(struct pros_thread *thread) {
         thread->interrupt_frame->rip = original_rip - 2u;
     }
 
-    thread->state = PROS_THREAD_READY;
-    if (thread_enqueue(thread) != 0) {
-        thread->state = PROS_THREAD_BLOCKED;
+    if (thread_enqueue_locked(thread) != 0) {
         if (blocked_syscall != 0) {
             thread->interrupt_frame->rax = original_rax;
             thread->interrupt_frame->rip = original_rip;
         }
+        thread_runq_lock_release(flags);
         return -1;
     }
     if (blocked_syscall != 0)
         thread->blocked_syscall = 0;
     thread->wait_channel = 0;
+    thread_runq_lock_release(flags);
     return 0;
 }
 
