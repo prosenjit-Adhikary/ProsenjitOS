@@ -59,6 +59,12 @@ run_case cpu-lifecycle-host-test tests/cpu_runtime_test.c \
 run_case cpu-local-host-test tests/cpu_local_test.c \
   kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true timer_tests true
 
+run_case cpu-local-identity-runtime kernel/cpu_local.c \
+  kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+
+run_case cpu-local-current-cpu-kernel-resolver kernel/kernel.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+
 run_case cpu-arch-host-test tests/cpu_arch_test.c \
   kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true timer_tests true
 

@@ -2357,3 +2357,22 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - The repository default branch advanced to `57a1f0f179ee8b18da6c7dc6063a45439a986c1b` after the earlier ticket-lock Build/Boot and Security runs. Those earlier runs validated this branch against base `7055396e51aaae575155e7af9d1874d82cceaa5c`.
 - This documentation-only refresh requests a new exact-head Build/Boot + Security validation against the current PR merge candidate before integration. The ticket-lock implementation is unchanged by this refresh.
 - Keep the PR unmerged until both refreshed workflows pass and the merge candidate is confirmed to include the latest default branch. The lock remains only a narrow shared synchronization primitive; AP startup and SMP scheduler/lifetime safety remain gated.
+
+## 2026-12-26 — CPU-local candidate identity and GS_BASE verification
+
+- Replaced the BSP-only current-CPU candidate lookup with a validated registry lookup using the executing processor's CPUID leaf 1 xAPIC ID. AP C-entry can now resolve its offline record before the online publication point.
+- `kernel_cpu_current_local()` now requires both `online == 1` and `IA32_GS_BASE == cpu->self`; stale BSP/global identity or a user-GS window returns NULL (fail-closed).
+- Added a host regression that distinguishes offline candidate lookup from current-online lookup and checks output preservation for reserved ID-register bits and unknown APIC IDs.
+- x2APIC IDs above 255 remain unsupported; topology bootstrap currently requests xAPIC-only candidates. AP startup, AP online publication, SMP scheduler/IPC lifetime, and remote TLB shootdown remain unimplemented.
+- Exact-head Build/Boot and Security workflows, ISO/Native BIOS QEMU, and preserved ProsenjitFS/ATA persistence markers are required before this slice can merge.
+
+
+## 2026-12-26 — SMP current-CPU identity reconciliation and exact-head validation
+
+- Exact source head: `57a513f857f59cc9e12684e33f70842aa3a9d478`.
+- Reconciled the duplicate CPU-local candidate implementations from the overlapping identity branches. Candidate lookup validates the immutable CPU identity tuple (logical/topology index, xAPIC ID, UID, BSP role, self-pointer, reserved fields and duplicate identities) without reading mutable AP descriptor/IDT/IPI/TLB preparation state. The normal current-CPU path still requires acquire-published `online == 1` and validates the selected record's complete descriptor/IDT/TLB invariants.
+- `kernel_cpu_current_local()` also reads `IA32_GS_BASE` and requires it to equal the selected record's `self` pointer. The kernel resolver cross-checks the selected record against the ACPI-derived topology and rejects x2APIC in this 8-bit xAPIC implementation.
+- Host regression coverage verifies that an offline AP candidate can be resolved while its private descriptor preparation is partial, while the online/current accessor rejects that same incomplete record. The CI path-mapping suite explicitly covers the kernel current-CPU resolver.
+- Build/Boot run [51923408157](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51923408157): **PASS**. Exact-head Security Architecture run [51923408147](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51923408147): **PASS**.
+- Build logs confirm: CI changed-path dependency mapping PASS; QEMU timeout policy PASS (ISO, no-APIC ISO and Native BIOS each >=30 seconds); desktop script validation and DML unit tests PASS; Security Control Center service dispatcher tests PASS; timer/IRQ invariants PASS; kernel/ISO/native image builds PASS; ProsenjitFS format/mount/allocation/journal/recovery PASS; ISO QEMU PASS; Native BIOS QEMU PASS; ATA PIO -> MBR -> ProsenjitFS persistent mount PASS. The two-CPL3-thread timer handoff marker remains at exactly two handoffs on ISO and Native BIOS.
+- Safety boundary: this is identity/lookup hardening only. No AP is started, published online or admitted to the scheduler by this change. AP startup, scheduler/registry/thread/process/IPC lifetime synchronization, LAPIC IPI dispatch, active address-space residency, remote TLB shootdown/acknowledgement and deferred reclamation remain separate mandatory gates.
