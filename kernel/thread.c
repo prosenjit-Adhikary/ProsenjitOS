@@ -1126,8 +1126,7 @@ int thread_wake(struct pros_thread *thread) {
     }
     if (thread->blocked_syscall != 0 &&
         (thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
-         !thread_interrupt_frame_valid(thread->interrupt_frame,
-                                       PROS_INTERRUPT_FRAME_USER) ||
+         !thread_interrupt_frame_valid(thread->interrupt_frame, PROS_INTERRUPT_FRAME_USER) ||
          thread->interrupt_frame->rip < 2u)) {
         thread_runq_lock_release(flags);
         return -1;
