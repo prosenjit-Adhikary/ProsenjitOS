@@ -285,9 +285,14 @@ int main(void)
     size = append_framebuffer(size, 0x21000000u, 640u, 480u, 2560u, 16u);
     CHECK(build(size, &view) != 0);
 
-    /* A framebuffer may not alias kernel, boot-info, module, or handoff storage. */
+    /* A framebuffer may not alias kernel or handoff storage. */
     size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
     size = append_framebuffer(size, 0x180000u, 640u, 480u, 2560u, 16u);
+    CHECK(build(size, &view) != 0);
+
+    /* The GRUB info block and a module are also protected from framebuffer aliasing. */
+    size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
+    size = append_framebuffer(size, 0x900000u, 640u, 480u, 2560u, 16u);
     CHECK(build(size, &view) != 0);
 
     size = make_info(1u, "initramfs", 0x400000u, 0x401000u, "", 0u, 0u);
