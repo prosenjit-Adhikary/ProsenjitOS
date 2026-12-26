@@ -79,13 +79,13 @@ int process_unregister(struct pros_process *process) {
         process->address_space.root != 0 || process->object.refcount != 1 ||
         thread_process_has_live(process) || thread_process_is_current(process))
         return -1;
+    if (current_process == process) {
+        process_set_current(0);
+        if (current_process == process) return -1;
+    }
     if (thread_reap_process(process) != 0) return -1;
     *link = process->next;
     process->next = 0;
-    if (current_process == process) {
-        current_process = 0;
-        (void)paging_switch_kernel();
-    }
 
     /*
      * Security telemetry is lifetime-scoped. At final reap, discard
@@ -210,12 +210,12 @@ int process_exit(struct pros_process *process, int32_t exit_code) {
     if (current_process == process) {
         /*
          * Return to the kernel address space before terminating the current
-         * process. A failed CR3 transition leaves both process and thread
-         * state untouched, so the exit remains retryable.
+         * process. process_set_current also publishes the CPU-local process
+         * mirror; a failed CR3 transition leaves both states untouched.
          */
-        if (paging_switch_kernel() != 0)
+        process_set_current(0);
+        if (current_process == process)
             return -1;
-        current_process = 0;
     }
 
     if (thread_terminate_process(process) != 0)
