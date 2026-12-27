@@ -292,9 +292,21 @@ int main(void)
 
         CHECK(pthread_create(&first_delivery, NULL,
                              concurrent_tlb_first_delivery, &delivery) == 0);
-        while (atomic_load_explicit(&delivery.invalidate_entered,
-                                    memory_order_acquire) == 0u)
-            sched_yield();
+        {
+            uint32_t spin;
+            for (spin = 0u; spin < 1000000u; ++spin) {
+                if (atomic_load_explicit(&delivery.invalidate_entered,
+                                         memory_order_acquire) != 0u)
+                    break;
+                sched_yield();
+            }
+            if (spin == 1000000u) {
+                atomic_store_explicit(&delivery.release_invalidate, 1u,
+                                      memory_order_release);
+                CHECK(pthread_join(first_delivery, NULL) == 0);
+                CHECK(0 && "first TLB handler did not enter invalidate callback");
+            }
+        }
 
         CHECK(__atomic_load_n(&duplicate_cpu.tlb_ipi_busy,
                               __ATOMIC_ACQUIRE) == 3u);
