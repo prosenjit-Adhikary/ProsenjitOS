@@ -433,6 +433,16 @@ static int thread_pending_acquire_on_any_cpu_locked(
 #endif
 
 extern uint64_t cpu_get_kernel_stack(void);
+
+static uint64_t thread_active_kernel_stack_top(void)
+{
+#ifdef PROSENJIT_HOST_TEST
+    /* Host fixtures model a single legacy TSS. */
+    return cpu_get_kernel_stack();
+#else
+    return kernel_cpu_current_kernel_stack_top();
+#endif
+}
 extern char stack_top[];
 
 #define PROS_THREAD_STACK_ARENA_BASE 0xFFFF800800000000ULL
@@ -1060,7 +1070,7 @@ int thread_reap_process(struct pros_process *process) {
     if (!thread_process_reapable(process)) return -1;
     uint64_t rsp;
     __asm__ volatile ("mov %%rsp, %0" : "=r"(rsp));
-    uint64_t active_tss_stack = cpu_get_kernel_stack();
+    uint64_t active_tss_stack = thread_active_kernel_stack_top();
 
     registry_flags = thread_registry_lock_acquire();
     runq_flags = thread_runq_lock_acquire();
@@ -1134,7 +1144,7 @@ int thread_reap_kernel(struct pros_thread *thread) {
     if (stack_base > UINT64_MAX - thread->kernel_stack_size)
         return -1;
     uint64_t stack_top = stack_base + thread->kernel_stack_size;
-    if (cpu_get_kernel_stack() == stack_top ||
+    if (thread_active_kernel_stack_top() == stack_top ||
         (rsp >= stack_base && rsp < stack_top))
         return -1;
 
@@ -1941,7 +1951,7 @@ int thread_kernel_selftest(void) {
     if (process_current() != saved_process) return -6;
 
     probe.state = PROS_THREAD_DEAD;
-    if (cpu_get_kernel_stack() ==
+    if (thread_active_kernel_stack_top() ==
         (uint64_t)(uintptr_t)probe.kernel_stack_base + probe.kernel_stack_size)
         return -7;
     if (thread_reap_kernel(&probe) != 0 ||
