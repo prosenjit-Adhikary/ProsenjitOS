@@ -38,6 +38,7 @@ def body(source: str, signature: str) -> str:
 
 
 dispatch = body(ipi, "void pros_smp_ipi_dispatch(")
+runtime_reschedule = body(kernel, "static int kernel_smp_runtime_reschedule_ipi_verify(")
 local_dispatch = body(ipi, "int pros_smp_ipi_dispatch_local(")
 registry_cpu = body(ipi, "static int pros_smp_ipi_registry_cpu(")
 send_one = body(ipi, "int pros_smp_ipi_send_reschedule_local(")
@@ -111,6 +112,17 @@ for token in ("pros_apic_send_ipi(", "PROS_APIC_IPI_FIXED",
         raise SystemExit(f"hardware reschedule sender is missing: {token}")
 if "pros_smp_ipi_kick_online_cpus()" not in wake:
     raise SystemExit("thread wake must notify online IPI-ready peers")
+if "pros_smp_ipi_kick_online_cpus()" not in runtime_reschedule:
+    raise SystemExit("UEFI runtime test must send the real hardware reschedule IPI fanout")
+for token in ("smp_ipi_entry_count", "smp_ipi_eoi_count",
+              "reschedule_pending", "cpu->online", "cpu->ipi_ready",
+              "delivery_retired", "remote_targets"):
+    if token not in runtime_reschedule:
+        raise SystemExit(f"runtime reschedule IPI proof is missing: {token}")
+for token in ("ProsenjitOS: SMP runtime reschedule IPI fanout + EOI passed; remote targets=",
+              "kernel_smp_runtime_reschedule_ipi_verify()"):
+    if token not in kernel:
+        raise SystemExit(f"live reschedule IPI milestone is missing: {token}")
 if "ipi_ready, __ATOMIC_ACQUIRE" not in dispatch:
     raise SystemExit("hardware dispatch must fail closed until per-CPU IPI readiness")
 if "kernel_cpu_lapic_probe()" not in dispatch:
