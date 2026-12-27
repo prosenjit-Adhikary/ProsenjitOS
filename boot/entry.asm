@@ -470,7 +470,7 @@ user_test_entry:
     ; APs can publish the worker marker before this BSP thread resumes.
     ; Wait for two actual kernel-counted CPL3->CPL3 switches, not merely
     ; proof that any worker has started on an AP.
-    cmp qword [r14 + 16], 2
+    cmp qword [r14 + 24], 2
     jb .wait_for_user_preemption
 
     ; Ask the kernel to finish the CPL3 test. The kernel validates the
