@@ -79,6 +79,8 @@ grep -Fq 'movq %0, %%rsp' <<<"$bootstrap_handoff"
 grep -Fq 'top < PROS_AP_CPU_PREPARE_LOW_BASE' <<<"$bootstrap_handoff"
 grep -Fq 'top >= PROS_AP_CPU_PREPARE_LOW_LIMIT' <<<"$bootstrap_handoff"
 grep -Fq 'PROS_AP_CPU_BOOTSTRAP_STACK_BYTES' <<<"$bootstrap_handoff"
+grep -Fq 'serial_write("ProsenjitOS: AP bootstrap stack validated; top=")' <<<"$bootstrap_handoff"
+grep -Fq 'serial_write("ProsenjitOS: AP bootstrap stack rejected; top=")' <<<"$bootstrap_handoff"
 if grep -Fq '0xFFFF800000000000ULL' <<<"$bootstrap_handoff"; then
     echo "::error::AP bootstrap handoff must accept the validated low identity stack range" >&2
     exit 1
