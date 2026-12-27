@@ -360,6 +360,25 @@ idt_load:
     lidt [rdi]
     ret
 
+; Install one CPU's private GDT and TSS. The caller loads the matching private
+; IDT immediately after this routine and initializes GS_BASE before admitting
+; any interrupt or scheduler work on that CPU.
+global pros_cpu_arch_load_private
+pros_cpu_arch_load_private:
+    lgdt [rdi]
+    mov ax, 0x10
+    mov ds, ax
+    mov es, ax
+    mov ss, ax
+    push qword 0x08
+    lea rax, [rel .private_cs_loaded]
+    push rax
+    retfq
+.private_cs_loaded:
+    mov ax, si
+    ltr ax
+    ret
+
 isr_common:
     cli
     cld

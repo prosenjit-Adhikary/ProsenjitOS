@@ -28,6 +28,8 @@
 #include "cpu_local.h"
 #include "cpu_arch.h"
 #include "ap_cpu_prepare.h"
+#include "ap_startup.h"
+#include "ap_trampoline_page.h"
 #include "segment_state.h"
 #include "kernel_cpu.h"
 #include "intent.h"
@@ -125,6 +127,8 @@ static struct pros_boot_v1_module_entry
 static struct pros_boot_v1_view boot_acpi_snapshot_view;
 static uint8_t boot_acpi_snapshot_valid;
 static struct pros_cpu_features boot_cpu_features;
+static uint8_t boot_cpu_physical_bits;
+static uint64_t boot_ap_startup_generation;
 /* Persistent read-only LAPIC mapping; software delivery remains disabled. */
 static struct pros_apic_lapic_probe boot_lapic_probe;
 
@@ -765,6 +769,11 @@ struct gdtr_snapshot {
     uint16_t limit;
     uint64_t base;
 } __attribute__((packed));
+extern void pros_cpu_arch_load_private(const struct gdtr_snapshot *gdtr,
+                                       uint16_t tss_selector);
+extern const uint8_t _binary_ap_trampoline_bin_start[];
+extern const uint8_t _binary_ap_trampoline_bin_end[];
+extern void pros_ap_long_mode_transition(void);
 
 void debug_tss_descriptor(void) {
     struct gdtr_snapshot gdtr;
@@ -884,6 +893,375 @@ static int kernel_cpu_prepare_ap_arch(void)
     serial_hex64(prepared);
     serial_write("; APs remain offline and unscheduled\n");
     return PROS_AP_CPU_PREPARE_OK;
+}
+
+
+static __attribute__((noreturn)) void kernel_ap_entry_halt(void)
+{
+    for (;;)
+        __asm__ volatile ("cli; hlt" ::: "memory");
+}
+
+static __attribute__((noreturn)) void kernel_ap_entry_fail(
+    struct pros_ap_startup_mailbox *mailbox)
+{
+    if (mailbox)
+        (void)pros_ap_startup_fail(mailbox, &boot_cpu_runtime_state);
+    kernel_ap_entry_halt();
+}
+
+/*
+ * Called only by the validated real-mode SIPI trampoline after its 32-bit
+ * bridge has enabled the BSP page tables and jumped into the linked RX text
+ * transition stub. ABI: RDI=mailbox, RSI=observed xAPIC ID, RDX=logical ID.
+ *
+ * READY proves private descriptors, kernel GS and a masked local APIC are
+ * installed. The AP intentionally remains offline, ipi_ready=0 and parked:
+ * global current-thread/process ownership, deferred stack release and remote
+ * TLB-coherence gates have not yet admitted AP scheduling.
+ */
+__attribute__((noreturn))
+void pros_ap_kernel_entry(struct pros_ap_startup_mailbox *mailbox,
+                          uint32_t observed_apic_id,
+                          uint32_t logical_id)
+{
+    const uintptr_t mailbox_address = (uintptr_t)mailbox;
+    const uint64_t trampoline_page =
+        (uint64_t)mailbox_address & ~(uint64_t)(PROS_AP_STARTUP_PAGE_BYTES - 1u);
+    const uint64_t mailbox_physical = (uint64_t)mailbox_address;
+    const uint64_t expected_entry =
+        (uint64_t)(uintptr_t)pros_ap_kernel_entry;
+    struct pros_cpu_local *cpu;
+    struct pros_cpu_arch_state *arch;
+    struct pros_apic_base_info apic_base;
+    struct pros_apic_lapic_info apic_info;
+    struct gdtr_snapshot gdtr, active_gdtr;
+    struct idt_pointer idtr, active_idtr;
+    uint16_t active_tss = 0u;
+    uint64_t current_cr3 = 0u;
+    uint64_t gs_base = 0u, fs_base = 0u, kernel_gs_base = 0u;
+    uint64_t raw_apic_base = 0u;
+    uint32_t eax = 1u, ebx = 0u, ecx = 0u, edx = 0u;
+    uint32_t ext_max = 0x80000000u;
+    uint32_t ap_physical_bits = 0u;
+    volatile uint32_t *lapic_registers;
+    int rc;
+
+    /* The trampoline contract permits only mailbox-at-page+0xC00 in low RAM. */
+    if (!mailbox || (mailbox_address & 63u) != 0u ||
+        (mailbox_address & 0xFFFu) != PROS_AP_STARTUP_MAILBOX_OFFSET ||
+        mailbox_address < 0x18000u + PROS_AP_STARTUP_MAILBOX_OFFSET ||
+        mailbox_address > 0xA00000u - PROS_AP_STARTUP_MAILBOX_BYTES ||
+        trampoline_page < 0x18000u ||
+        trampoline_page >= PROS_AP_STARTUP_LOW_MEMORY_LIMIT ||
+        logical_id >= boot_cpu_topology_state.count ||
+        logical_id >= boot_cpu_local_registry.count ||
+        logical_id == boot_cpu_topology_state.bsp_index)
+        kernel_ap_entry_halt();
+
+    rc = pros_ap_startup_mailbox_validate(
+        mailbox, mailbox_physical, trampoline_page,
+        &boot_cpu_runtime_state, &boot_cpu_local_registry,
+        boot_cpu_arch_states, expected_entry);
+    if (rc != PROS_AP_STARTUP_OK ||
+        mailbox->logical_id != logical_id ||
+        mailbox->target_apic_id != observed_apic_id ||
+        mailbox->generation == 0u)
+        kernel_ap_entry_fail(mailbox);
+
+    /* CPUID identity is independently checked again in 64-bit C. */
+    __asm__ volatile ("cpuid"
+                      : "+a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                      :
+                      : "memory");
+    if ((edx & ((1u << 5) | (1u << 9))) != ((1u << 5) | (1u << 9)) ||
+        ((ebx >> 24) & 0xFFu) != observed_apic_id)
+        kernel_ap_entry_fail(mailbox);
+
+    eax = ext_max;
+    __asm__ volatile ("cpuid"
+                      : "+a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                      :
+                      : "memory");
+    ext_max = eax;
+    if (ext_max < 0x80000008u)
+        kernel_ap_entry_fail(mailbox);
+    eax = 0x80000008u;
+    ecx = 0u;
+    __asm__ volatile ("cpuid"
+                      : "+a"(eax), "=b"(ebx), "+c"(ecx), "=d"(edx)
+                      :
+                      : "memory");
+    ap_physical_bits = (uint32_t)(eax & 0xFFu);
+    if (ap_physical_bits != (uint32_t)boot_cpu_physical_bits)
+        kernel_ap_entry_fail(mailbox);
+
+    cpu = kernel_cpu_current_local_candidate();
+    if (!cpu || cpu->logical_id != logical_id ||
+        cpu->apic_id != observed_apic_id ||
+        cpu->processor_uid !=
+            boot_cpu_topology_state.cpus[logical_id].processor_uid ||
+        cpu->is_bsp != 0u ||
+        __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 0u)
+        kernel_ap_entry_fail(mailbox);
+
+    __asm__ volatile ("mov %%cr3, %0" : "=r"(current_cr3) : : "memory");
+    if (current_cr3 != mailbox->cr3)
+        kernel_ap_entry_fail(mailbox);
+
+    arch = pros_cpu_arch_state_for_cpu(
+        cpu, boot_cpu_arch_states, boot_cpu_topology_state.count);
+    if (!arch || pros_cpu_arch_validate(arch, cpu) != PROS_CPU_ARCH_OK)
+        kernel_ap_entry_fail(mailbox);
+
+    if (pros_ap_startup_mailbox_transition(
+            mailbox, PROS_AP_STARTUP_STATE_PREPARED,
+            PROS_AP_STARTUP_STATE_ENTERED) != PROS_AP_STARTUP_OK)
+        kernel_ap_entry_fail(mailbox);
+
+    /* Load this CPU's private GDT/TSS, then its copied private IDT. */
+    gdtr.limit = cpu->gdt_limit;
+    gdtr.base = cpu->gdt_base;
+    idtr.limit = cpu->idt_limit;
+    idtr.base = cpu->idt_base;
+    pros_cpu_arch_load_private(&gdtr, cpu->tss_selector);
+    idt_load(&idtr);
+
+    __asm__ volatile ("sgdt %0" : "=m"(active_gdtr) : : "memory");
+    __asm__ volatile ("sidt %0" : "=m"(active_idtr) : : "memory");
+    __asm__ volatile ("str %0" : "=r"(active_tss) : : "memory");
+    if (active_gdtr.limit != gdtr.limit ||
+        active_gdtr.base != gdtr.base ||
+        active_idtr.limit != idtr.limit ||
+        active_idtr.base != idtr.base ||
+        active_tss != cpu->tss_selector ||
+        pros_cpu_arch_validate(arch, cpu) != PROS_CPU_ARCH_OK)
+        kernel_ap_entry_fail(mailbox);
+
+    /* Only after the private IDT exists do we publish the kernel GS identity. */
+    if (pros_segment_state_init_cpu(cpu) != PROS_SEGMENT_STATE_OK)
+        kernel_ap_entry_fail(mailbox);
+    pros_segment_state_read_bases(&gs_base, &fs_base, &kernel_gs_base);
+    if (gs_base != cpu->self || fs_base != 0u || kernel_gs_base != 0u)
+        kernel_ap_entry_fail(mailbox);
+
+    /* APIC_BASE is per-CPU. Reject x2APIC, a BSP-marked register or a
+     * different physical LAPIC window before touching local APIC registers. */
+    if (pros_apic_read_base_msr(1u, 1u, &raw_apic_base) != PROS_APIC_OK ||
+        pros_apic_decode_base_msr(raw_apic_base, 1u, 1u,
+                                  boot_cpu_physical_bits,
+                                  &apic_base) != PROS_APIC_OK ||
+        !apic_base.globally_enabled || apic_base.x2apic_enabled ||
+        apic_base.is_bsp ||
+        apic_base.physical_base != boot_lapic_probe.physical_address ||
+        boot_lapic_probe.virtual_address == 0u)
+        kernel_ap_entry_fail(mailbox);
+
+    lapic_registers =
+        (volatile uint32_t *)(uintptr_t)boot_lapic_probe.virtual_address;
+    if (pros_apic_decode_lapic_registers(
+            lapic_registers[0x020u / 4u],
+            lapic_registers[0x030u / 4u], &apic_info) != PROS_APIC_OK ||
+        apic_info.apic_id != observed_apic_id ||
+        apic_info.apic_id != cpu->apic_id ||
+        apic_info.version != boot_lapic_probe.info.version ||
+        apic_info.max_lvt_entry < 5u ||
+        pros_apic_lapic_initialize(
+            lapic_registers, apic_info.max_lvt_entry,
+            PROS_APIC_VECTOR_SPURIOUS, PROS_APIC_VECTOR_ERROR) !=
+                PROS_APIC_OK ||
+        (lapic_registers[0x0F0u / 4u] & (1u << 8)) != 0u)
+        kernel_ap_entry_fail(mailbox);
+
+    /* Runtime READY is published only after descriptor, GS and masked LAPIC
+     * verification. The mailbox READY edge is last; after it the AP never
+     * dereferences the shared mailbox again. */
+    if (pros_cpu_runtime_mark_ready(&boot_cpu_runtime_state, logical_id,
+                                   observed_apic_id) != PROS_CPU_RUNTIME_OK)
+        kernel_ap_entry_fail(mailbox);
+    if (pros_ap_startup_mailbox_transition(
+            mailbox, PROS_AP_STARTUP_STATE_ENTERED,
+            PROS_AP_STARTUP_STATE_READY) != PROS_AP_STARTUP_OK)
+        kernel_ap_entry_halt();
+
+    kernel_ap_entry_halt();
+}
+
+static int kernel_ap_startup_send_init(void *context,
+                                      uint32_t destination_apic_id,
+                                      uint8_t asserted)
+{
+    const struct pros_apic_lapic_probe *probe =
+        (const struct pros_apic_lapic_probe *)context;
+    return pros_apic_send_ipi(
+        probe, (uint8_t)destination_apic_id, PROS_APIC_IPI_INIT,
+        0u, asserted, 1u) == PROS_APIC_OK ? 0 : -1;
+}
+
+static int kernel_ap_startup_send_sipi(void *context,
+                                      uint32_t destination_apic_id,
+                                      uint8_t startup_vector)
+{
+    const struct pros_apic_lapic_probe *probe =
+        (const struct pros_apic_lapic_probe *)context;
+    return pros_apic_send_ipi(
+        probe, (uint8_t)destination_apic_id, PROS_APIC_IPI_STARTUP,
+        startup_vector, 1u, 0u) == PROS_APIC_OK ? 0 : -1;
+}
+
+/* Bounded pause-based delay. The 4096-iteration multiplier deliberately
+ * over-waits rather than relying on an uncalibrated TSC/PIT frequency. */
+static int kernel_ap_startup_wait_us(void *context, uint32_t microseconds)
+{
+    uint64_t iterations;
+    (void)context;
+    if (microseconds == 0u || microseconds > 10000u)
+        return -1;
+    iterations = (uint64_t)microseconds * 4096u;
+    for (uint64_t i = 0u; i < iterations; ++i)
+        __asm__ volatile ("pause" ::: "memory");
+    return 0;
+}
+
+static int kernel_ap_startup_all(void)
+{
+    uint64_t saved_flags;
+    uint64_t trampoline_page = 0u;
+    uint64_t cr3 = 0u;
+    uint64_t kernel_length;
+    uint64_t image_bytes;
+    uint16_t ebda_segment;
+    uint16_t conventional_kilobytes;
+    uint32_t ready_count = 0u;
+    struct pros_ap_startup_mailbox *mailbox;
+    const uint8_t *image =
+        _binary_ap_trampoline_bin_start;
+
+    if (boot_cpu_topology_state.count <= 1u ||
+        !boot_acpi_snapshot_valid ||
+        boot_lapic_probe.physical_address == 0u ||
+        boot_lapic_probe.virtual_address == 0u) {
+        serial_write("ProsenjitOS: AP startup skipped; no validated AP topology/LAPIC/Boot-v1 memory map\n");
+        return 0;
+    }
+
+    image_bytes = (uint64_t)(uintptr_t)_binary_ap_trampoline_bin_end -
+                  (uint64_t)(uintptr_t)_binary_ap_trampoline_bin_start;
+    kernel_length = (uint64_t)(uintptr_t)__kernel_end -
+                    (uint64_t)(uintptr_t)__kernel_start;
+    if (image_bytes == 0u || image_bytes > PROS_AP_STARTUP_MAILBOX_OFFSET ||
+        image_bytes > UINT32_MAX || kernel_length == 0u) {
+        serial_write("ProsenjitOS: AP startup skipped; trampoline/kernel image bounds invalid\n");
+        return 0;
+    }
+
+    ebda_segment = *(volatile const uint16_t *)(uintptr_t)0x40Eu;
+    conventional_kilobytes = *(volatile const uint16_t *)(uintptr_t)0x413u;
+    if (pros_ap_trampoline_page_select_boot_v1(
+            &boot_acpi_snapshot_view,
+            (uint64_t)(uintptr_t)__kernel_start, kernel_length,
+            ebda_segment, conventional_kilobytes,
+            &trampoline_page) != 0) {
+        serial_write("ProsenjitOS: AP startup skipped; no firmware-usable SIPI page below 1 MiB\n");
+        return 0;
+    }
+
+    if (pros_ap_startup_trampoline_page_prepare(
+            (void *)(uintptr_t)trampoline_page, trampoline_page,
+            image, (uint32_t)image_bytes,
+            (uint64_t)(uintptr_t)pros_ap_long_mode_transition,
+            (uint64_t)(uintptr_t)__kernel_text_start,
+            (uint64_t)(uintptr_t)__kernel_text_end) != PROS_AP_STARTUP_OK) {
+        serial_write("ProsenjitOS: AP startup skipped; SIPI trampoline page preparation failed\n");
+        return 0;
+    }
+
+    mailbox = (struct pros_ap_startup_mailbox *)(uintptr_t)(
+        trampoline_page + PROS_AP_STARTUP_MAILBOX_OFFSET);
+    __asm__ volatile ("mov %%cr3, %0" : "=r"(cr3) : : "memory");
+
+    __asm__ volatile ("pushfq; popq %0; cli"
+                      : "=r"(saved_flags) : : "memory");
+    for (uint32_t logical_id = 0u;
+         logical_id < boot_cpu_topology_state.count;
+         ++logical_id) {
+        int rc;
+        struct pros_cpu_local *cpu;
+        if (logical_id == boot_cpu_topology_state.bsp_index)
+            continue;
+        cpu = pros_cpu_local_by_id(&boot_cpu_local_registry, logical_id);
+        if (!cpu || cpu->is_bsp != 0u ||
+            __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u ||
+            __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 0u) {
+            serial_write("ProsenjitOS: AP startup aborted; candidate record changed before INIT/SIPI\n");
+            break;
+        }
+
+        boot_ap_startup_generation++;
+        if (boot_ap_startup_generation == 0u)
+            boot_ap_startup_generation = 1u;
+        rc = pros_ap_startup_mailbox_prepare(
+            mailbox,
+            trampoline_page + PROS_AP_STARTUP_MAILBOX_OFFSET,
+            trampoline_page, &boot_cpu_runtime_state,
+            &boot_cpu_local_registry, boot_cpu_arch_states,
+            logical_id, cr3,
+            (uint64_t)(uintptr_t)pros_ap_kernel_entry,
+            boot_ap_startup_generation);
+        if (rc != PROS_AP_STARTUP_OK) {
+            serial_write("ProsenjitOS: AP mailbox preparation failed for logical CPU ");
+            serial_hex64(logical_id);
+            serial_write("; rc=");
+            serial_hex64((uint64_t)(int64_t)rc);
+            serial_write("\n");
+            break;
+        }
+
+        rc = pros_ap_startup_start_validated(
+            mailbox,
+            trampoline_page + PROS_AP_STARTUP_MAILBOX_OFFSET,
+            trampoline_page, &boot_cpu_runtime_state,
+            &boot_cpu_local_registry, boot_cpu_arch_states,
+            (uint64_t)(uintptr_t)pros_ap_kernel_entry,
+            kernel_ap_startup_send_init, kernel_ap_startup_send_sipi,
+            kernel_ap_startup_wait_us,
+            (void *)&boot_lapic_probe, 100u);
+        if (rc != PROS_AP_STARTUP_OK ||
+            pros_cpu_runtime_state(&boot_cpu_runtime_state, logical_id) !=
+                PROS_CPU_READY ||
+            __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u ||
+            __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 0u) {
+            serial_write("ProsenjitOS: AP startup failed for logical CPU ");
+            serial_hex64(logical_id);
+            serial_write("; rc=");
+            serial_hex64((uint64_t)(int64_t)rc);
+            serial_write("; runtime=");
+            serial_hex64(pros_cpu_runtime_state(&boot_cpu_runtime_state,
+                                                logical_id));
+            serial_write("\n");
+            /* A non-READY attempt may still be consuming the shared page. */
+            break;
+        }
+
+        ++ready_count;
+        /* The AP has published READY and no longer reads the shared mailbox. */
+        {
+            const struct pros_ap_startup_mailbox empty = {0};
+            *mailbox = empty;
+            __atomic_thread_fence(__ATOMIC_RELEASE);
+        }
+    }
+
+    if (saved_flags & (1ULL << 9))
+        __asm__ volatile ("sti" ::: "memory");
+
+    serial_write("ProsenjitOS: AP C-entry verified and READY; online/scheduler admission withheld; READY=");
+    serial_hex64(ready_count);
+    serial_write(", ONLINE=");
+    serial_hex64(pros_cpu_runtime_online_count(&boot_cpu_runtime_state));
+    serial_write("\n");
+    return (int)ready_count;
 }
 
 uint64_t kernel_exception_count(void) { return health_exception_count; }
@@ -1186,6 +1564,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR boot CPU MAXPHYADDR detection failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    boot_cpu_physical_bits = physical_bits;
     serial_write("ProsenjitOS: boot CPU MAXPHYADDR bits = ");
     serial_hex64(physical_bits);
     serial_write(", exclusive physical limit = ");
@@ -1516,6 +1895,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     } else {
         serial_write("ProsenjitOS: MSR/APIC capability unavailable; retaining PIC/PIT scheduler clock\n");
     }
+
+    (void)kernel_ap_startup_all();
 
     if (heap_init() != 0) {
         serial_write("ProsenjitOS: ERROR kernel heap initialization failed\n");
