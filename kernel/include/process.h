@@ -120,6 +120,9 @@ uint32_t process_test_registry_lock_waiters(void);
 int process_test_reap_claim(struct pros_process *parent,
                             struct pros_process *child);
 void process_test_reap_unclaim(struct pros_process *child);
+/* Add/remove a host-only remote CPU-current slot with a strong object pin. */
+int process_test_set_remote_current(uint32_t slot,
+                                    struct pros_process *process);
 #endif
 
 int process_selftest(void);
