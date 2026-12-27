@@ -271,6 +271,13 @@ jobs:
           bash -n scripts/test_kernel_stack_guard.sh
           bash scripts/test_kernel_stack_guard.sh
 
+      - name: Validate SMP scheduler admission and CPL3 handoff contracts
+        if: steps.changes.outputs.kernel_build == 'true'
+        run: |
+          set -euo pipefail
+          bash -n scripts/test_smp_scheduler_lock_contract.sh
+          bash scripts/test_smp_scheduler_lock_contract.sh
+
       - name: Build kernel and only the required boot artifacts
         id: build_artifacts
         if: steps.changes.outputs.kernel_build == 'true'
