@@ -109,8 +109,38 @@ if "reschedule_pending" not in local_h:
     raise SystemExit("CPU-local reschedule-pending state is missing")
 if "registers[LAPIC_EOI / 4u] = 0u;" not in apic_hw:
     raise SystemExit("LAPIC EOI must write zero to the EOI register")
-if "pros_apic_send_ipi(" in kernel:
-    raise SystemExit("boot must not send IPIs before AP/TLB/scheduler gates pass")
+# Only bounded physical-unicast AP INIT/SIPI may run before runtime admission.
+init_adapter = body(kernel, "static int kernel_ap_send_init(")
+sipi_adapter = body(kernel, "static int kernel_ap_send_sipi(")
+startup = body(kernel, "static int kernel_ap_startup_all(")
+entry = body(kernel, "void kernel_ap_c_entry(")
+if kernel.count("pros_apic_send_ipi(") != 2:
+    raise SystemExit("only AP INIT/SIPI adapters may transmit hardware IPIs before runtime admission")
+for token in ("context != &boot_lapic_probe",
+              "destination_apic_id >= 0xFFu",
+              "PROS_APIC_IPI_INIT"):
+    if token not in init_adapter:
+        raise SystemExit(f"AP INIT adapter missing physical-unicast guard: {token}")
+for token in ("context != &boot_lapic_probe",
+              "destination_apic_id >= 0xFFu",
+              "PROS_APIC_IPI_STARTUP"):
+    if token not in sipi_adapter:
+        raise SystemExit(f"AP SIPI adapter missing physical-unicast guard: {token}")
+for token in ("pros_ap_startup_start_validated(",
+              "kernel_ap_send_init",
+              "kernel_ap_send_sipi"):
+    if token not in startup:
+        raise SystemExit(f"AP startup coordinator missing callback: {token}")
+for token in ("pros_cpu_runtime_mark_ready(&boot_cpu_runtime_state",
+              "cpu->online, __ATOMIC_ACQUIRE",
+              "cpu->ipi_ready, __ATOMIC_ACQUIRE"):
+    if token not in entry:
+        raise SystemExit(f"AP C-entry missing READY-only check: {token}")
+if "pros_cpu_runtime_mark_online" in entry or "cpu->online, 1u" in entry or "cpu->ipi_ready, 1u" in entry:
+    raise SystemExit("AP C-entry must remain READY-only; runtime CPU admission stays disabled")
+outside_adapters = kernel.replace(init_adapter, "").replace(sipi_adapter, "")
+if "pros_apic_send_ipi(" in outside_adapters:
+    raise SystemExit("TLB/reschedule/other runtime IPI send is not yet admitted")
 
-print("TLB/reschedule IPI IDT, dispatch, EOI and generation/quarantine contracts passed.")
+print("TLB/reschedule IPI IDT, dispatch, EOI and generation/quarantine contracts passed; only bounded AP INIT/SIPI may run before scheduler/TLB gates.")
 PY
