@@ -150,6 +150,9 @@ run_case paint-core-regression tests/paint_core_test.c \
 run_case paint-ui-regression tests/paint_ui_test.c \
   paint_tests true desktop_tests false kernel_build false iso_boot false
 
+run_case paint-app-regression tests/paint_app_test.c \
+  paint_tests true desktop_tests false kernel_build false iso_boot false
+
 run_case paint-test-runner scripts/test_paint_core.sh \
   paint_tests true desktop_tests false kernel_build false iso_boot false
 run_case scheduler-abi kernel/include/ipc.h \
