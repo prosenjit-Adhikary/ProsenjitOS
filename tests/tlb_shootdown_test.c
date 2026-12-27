@@ -183,9 +183,24 @@ int main(void)
     memset(&ticket, 0, sizeof(ticket));
     fake.fail_apic_id = (uint32_t)registry.cpus[2].apic_id;
     fake.fail_count = 1u;
-    CHECK(pros_tlb_shootdown_start(
-              &registry, 0x7u, 0u, 0x6800u, &ticket) ==
-          PROS_TLB_SHOOTDOWN_OK);
+    {
+        int start_rc = pros_tlb_shootdown_start(
+            &registry, 0x7u, 0u, 0x6800u, &ticket);
+        if (start_rc != PROS_TLB_SHOOTDOWN_OK) {
+            fprintf(stderr,
+                "transport start rc=%d cpu1 busy=%u req=%llu ack=%llu abandoned=%llu cpu2 busy=%u req=%llu ack=%llu abandoned=%llu\\n",
+                start_rc,
+                __atomic_load_n(&registry.cpus[1].tlb_ipi_busy, __ATOMIC_ACQUIRE),
+                (unsigned long long)__atomic_load_n(&registry.cpus[1].tlb_ipi_request_generation, __ATOMIC_ACQUIRE),
+                (unsigned long long)__atomic_load_n(&registry.cpus[1].tlb_ipi_ack_generation, __ATOMIC_ACQUIRE),
+                (unsigned long long)__atomic_load_n(&registry.cpus[1].tlb_ipi_abandoned_generation, __ATOMIC_ACQUIRE),
+                __atomic_load_n(&registry.cpus[2].tlb_ipi_busy, __ATOMIC_ACQUIRE),
+                (unsigned long long)__atomic_load_n(&registry.cpus[2].tlb_ipi_request_generation, __ATOMIC_ACQUIRE),
+                (unsigned long long)__atomic_load_n(&registry.cpus[2].tlb_ipi_ack_generation, __ATOMIC_ACQUIRE),
+                (unsigned long long)__atomic_load_n(&registry.cpus[2].tlb_ipi_abandoned_generation, __ATOMIC_ACQUIRE));
+        }
+        CHECK(start_rc == PROS_TLB_SHOOTDOWN_OK);
+    }
     {
         uint64_t failed_generation = ticket.generation[2];
         CHECK(failed_generation != 0u);
