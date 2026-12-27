@@ -70,8 +70,8 @@ import sys
 
 source = Path(sys.argv[1]).read_text()
 
-def body(signature: str) -> str:
-    start = source.find(signature)
+def body(signature: str, last: bool = False) -> str:
+    start = source.rfind(signature) if last else source.find(signature)
     if start < 0:
         raise SystemExit(f"missing scheduler function: {signature}")
     brace = source.find("{", start)
@@ -93,7 +93,7 @@ for signature in ("int thread_set_state(", "int thread_enqueue("):
     if min(registry, pending, runqueue) < 0 or not registry < pending < runqueue:
         raise SystemExit(f"{signature} must use registry -> pending-check -> runqueue order")
 
-publish = body("static void thread_publish_current(")
+publish = body("static void thread_publish_current(", last=True)
 if not (publish.find("thread_registry_lock_acquire()") <
         publish.find("thread_pending_acquire_matches_locked(next)") <
         publish.find("thread_set_current_local(next)") <
