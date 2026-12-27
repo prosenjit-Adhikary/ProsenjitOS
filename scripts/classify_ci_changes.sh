@@ -205,6 +205,12 @@ while IFS= read -r path || [[ -n "$path" ]]; do
     user/desktop/*|tests/desktop_manager_test.c|scripts/desktop_complete.sh|scripts/test_desktop_manager.sh|include/abi/desktop.h|tests/desktop_abi_test.c|scripts/test_desktop_abi.sh)
       desktop_tests=true
       ;;
+
+  # Paint's userspace UI is part of the desktop application contract.
+  case "$path" in
+    user/apps/paint/*|tests/paint_core_test.c|tests/paint_ui_test.c|scripts/test_paint_core.sh)
+      desktop_tests=true
+      ;;
     user/security/*|tests/security_control_center_service_test.c|scripts/test_security_control_center_service.sh)
       security_service_tests=true
       ;;
