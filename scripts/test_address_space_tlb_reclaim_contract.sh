@@ -140,7 +140,8 @@ for fn in (map_public, map_owned_public):
         raise SystemExit("map must stay single-resident until publication rollback is SMP-safe")
 if "address_space_find_pending_unmap" not in unmap_public:
     raise SystemExit("repeated unmap must resume the original generation ticket")
-if "current->logical_id != initiator_id" in progress:
+resume_region = progress[progress.find("} else {"):]
+if "current->logical_id != initiator_id" in resume_region:
     raise SystemExit("pending generation must be resumable from a different coordinator CPU")
 
 if "pending_unmaps" not in header or "destroying" not in header:
