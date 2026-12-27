@@ -30,8 +30,10 @@
 #define PROS_AP_STARTUP_IDT_LIMIT 4095u
 #define PROS_AP_STARTUP_PIT_BASE_HZ 1193182u
 #define PROS_AP_STARTUP_PIT_MAX_DELAY_US 10000u
-/* 10000 x 200-us bounded polls allow slow virtual AP timer startup. */
+#define PROS_AP_STARTUP_READY_WAIT_INTERVAL_US PROS_AP_STARTUP_PIT_MAX_DELAY_US
+/* Generic protocol upper bound: 10000 x 10 ms. The kernel uses 1000 polls. */
 #define PROS_AP_STARTUP_MAX_READY_POLLS 10000u
+#define PROS_AP_STARTUP_KERNEL_READY_POLLS 1000u
 
 /*
  * Versioned, fixed-offset handoff shared by the BSP and the future real-mode
