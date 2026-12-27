@@ -579,6 +579,7 @@ jobs:
 
           require_uefi_log "ProsenjitOS: ACPI MADT parsed; CPUs=0x0000000000000002"
           require_uefi_log "ProsenjitOS: AP private IDT/GDT/TSS and bootstrap/IST stack preparation validated; candidates=0x0000000000000001"
+          require_uefi_log "ProsenjitOS: AP-local LAPIC one-shot timer/EOI validation passed; CPU=0x0000000000000001"
           require_uefi_log "ProsenjitOS: AP C-entry verified and READY; online/scheduler admission withheld; READY=0x0000000000000001, ONLINE=0x0000000000000001"
           echo "UEFI/OVMF two-vCPU AP C-entry READY validation passed; AP scheduling remains gated."
 
