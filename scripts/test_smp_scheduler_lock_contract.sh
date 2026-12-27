@@ -59,12 +59,14 @@ grep -Fq '__atomic_add_fetch(probe, 1u, __ATOMIC_RELEASE)' "$T"
 grep -Fq 'thread_set_user_handoff_probe(' "$ROOT/kernel/kernel.c"
 grep -Fq 'user_handoff_counter + 3u' "$ROOT/kernel/kernel.c"
 grep -Fq 'cmp qword [r14 + 24], 2' "$B"
+# Offset +16 is the IPC receive-length output and must not be reused for the probe.
+grep -Fq 'lea rcx, [r14 + 16]' "$B"
 python3 - "$B" <<'PY'
 from pathlib import Path
 import sys
 source = Path(sys.argv[1]).read_text()
 marker = source.find('cmp byte [r14 + 8], 0xA5')
-count = source.find('cmp qword [r14 + 16], 2')
+count = source.find('cmp qword [r14 + 24], 2')
 finish = source.find('mov rax, 2', count)
 if min(marker, count, finish) < 0 or not marker < count < finish:
     raise SystemExit('user completion must wait for two scheduler-counted handoffs')
