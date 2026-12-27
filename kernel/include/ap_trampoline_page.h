@@ -10,6 +10,14 @@
 #define PROS_AP_TRAMPOLINE_MAX_RESERVED_RANGES 32u
 #define PROS_AP_MEMORY_USABLE 1u
 
+/*
+ * Conservative low-memory scan bounds for kernels that cannot safely read
+ * the BIOS Data Area after paging. The SIPI selector intersects this ceiling
+ * with the validated firmware memory map and every known reserved range.
+ */
+#define PROS_AP_CONSERVATIVE_EBDA_SEGMENT 0x8000u
+#define PROS_AP_CONVENTIONAL_SCAN_CEILING_KB 512u
+
 struct pros_ap_memory_range {
     uint64_t base;
     uint64_t length;
@@ -24,8 +32,9 @@ struct pros_ap_reserved_range {
 /*
  * Select one 4-KiB SIPI page wholly contained in a single usable firmware
  * range and disjoint from every caller-supplied boot/firmware reservation.
- * The caller must validate the BDA/EBDA boundary and reserve the returned
- * page in its boot-memory ownership contract before any AP startup writes.
+ * The caller may provide validated BDA values or conservative EBDA and
+ * conventional-memory bounds. Firmware-map admission remains authoritative;
+ * reserve the returned page before any AP startup writes.
  *
  * Returns 0 on success, -1 for invalid input/map, or -2 when no safe page
  * exists. Output is unchanged on every failure.
