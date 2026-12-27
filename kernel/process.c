@@ -14,8 +14,12 @@
 extern int paging_switch_kernel(void);
 
 #ifdef PROSENJIT_HOST_TEST
-/* Host fixtures model one CPU; production reads each CPU-local process slot. */
+/* Host fixtures model the BSP slot; tests can add remote CPU-current pins. */
 static struct pros_process *host_current_process;
+#endif
+#if defined(PROS_PROCESS_TEST_HOOKS)
+/* Additional CPU-current slots model AP residency in host teardown tests. */
+static struct pros_process *process_test_remote_current[PROS_CPU_TOPOLOGY_MAX_CPUS];
 #endif
 static struct pros_process *process_current_local(void)
 {
@@ -37,6 +41,12 @@ static int process_current_count_locked(const struct pros_process *process,
         return -1;
 #ifdef PROSENJIT_HOST_TEST
     count = process_current_local() == process ? 1u : 0u;
+#if defined(PROS_PROCESS_TEST_HOOKS)
+    for (uint32_t i = 0u; i < PROS_CPU_TOPOLOGY_MAX_CPUS; ++i) {
+        if (process_test_remote_current[i] == process)
+            ++count;
+    }
+#endif
 #else
     {
         struct pros_cpu_local_registry *registry = kernel_cpu_local_registry();
@@ -363,6 +373,45 @@ int process_test_reap_claim(struct pros_process *parent,
 void process_test_reap_unclaim(struct pros_process *child)
 {
     process_reap_unclaim(child);
+}
+
+/*
+ * Model one remote CPU's current-process ownership in a host regression.
+ * Each occupied slot owns the same strong process reference as a production
+ * cpu_local.current_process slot; publication/removal is registry-locked.
+ */
+int process_test_set_remote_current(uint32_t slot,
+                                    struct pros_process *process)
+{
+    struct pros_process *old;
+    uint64_t flags;
+
+    if (slot >= PROS_CPU_TOPOLOGY_MAX_CPUS)
+        return -1;
+
+    flags = pros_ticket_lock_acquire(&process_registry_lock);
+    old = process_test_remote_current[slot];
+    if (old == process) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return 0;
+    }
+
+    if (process &&
+        (!process_is_registered_locked(process) ||
+         !process_is_active(process) ||
+         __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u ||
+         object_retain(&process->object) != 0)) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return -1;
+    }
+
+    process_test_remote_current[slot] = process;
+    pros_ticket_lock_release(&process_registry_lock, flags);
+
+    /* Do not run the final release while holding the registry lock. */
+    if (old && object_release(&old->object) != 0)
+        return -1;
+    return 0;
 }
 #endif
 
