@@ -572,7 +572,7 @@ jobs:
             local marker="$1"
             if ! grep -Fq "$marker" build/qemu-uefi-serial.log; then
               echo "::error::Missing UEFI AP-startup milestone: $marker"
-              grep -E 'ACPI|CPU topology|AP private|AP C-entry|AP startup' build/qemu-uefi-serial.log || true
+              grep -E 'ACPI|CPU topology|AP private|AP final|AP runtime|AP mailbox|AP C-entry|AP startup' build/qemu-uefi-serial.log || true
               exit 1
             fi
           }
