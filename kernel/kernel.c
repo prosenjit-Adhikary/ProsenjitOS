@@ -1090,7 +1090,18 @@ void kernel_ap_idle_on_bootstrap_stack(
     if (!cpu || !mailbox)
         kernel_ap_entry_fail(mailbox);
     top = __atomic_load_n(&cpu->bootstrap_stack_top, __ATOMIC_ACQUIRE);
-    if (top < 0xFFFF800000000000ULL || (top & 0xFULL) != 0u)
+    /*
+     * ProsenjitOS is currently linked at 1 MiB and uses the validated low
+     * identity map for kernel/AP stacks. The AP preparation and CPU-architecture
+     * validators enforce this same [1 MiB, 1 GiB) range; do not require a
+     * higher-half address here or the AP will halt before publishing READY.
+     */
+    if (top < PROS_AP_CPU_PREPARE_LOW_BASE ||
+        top >= PROS_AP_CPU_PREPARE_LOW_LIMIT ||
+        top < PROS_AP_CPU_PREPARE_LOW_BASE +
+                  PROS_AP_CPU_BOOTSTRAP_STACK_BYTES ||
+        (top & 0xFULL) != 0u ||
+        __atomic_load_n(&cpu->kernel_stack_top, __ATOMIC_ACQUIRE) != top)
         kernel_ap_entry_halt();
 
     __asm__ volatile (
