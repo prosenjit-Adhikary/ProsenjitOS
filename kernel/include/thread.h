@@ -115,6 +115,12 @@ uint64_t thread_user_user_handoff_count(void);
 struct pros_interrupt_frame *thread_schedule_interrupt(
     struct pros_interrupt_frame *current_frame,
     enum pros_interrupt_frame_kind frame_kind);
+/* IDT-only variant: pins the outgoing thread until the IRET stack switch. */
+struct pros_interrupt_frame *thread_schedule_interrupt_deferred(
+    struct pros_interrupt_frame *current_frame,
+    enum pros_interrupt_frame_kind frame_kind);
+void thread_finish_switch(void);
+uint64_t thread_current_kernel_stack_top(void);
 
 /* Switches CPU execution from prev to next using their saved kernel stacks. */
 void thread_context_switch(struct pros_thread *prev,
