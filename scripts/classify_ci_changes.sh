@@ -243,6 +243,7 @@ if [[ "$full_matrix" == true ]]; then
   kernel_build=true
   desktop_tests=true
   security_service_tests=true
+  pxapp_host_tests=true
   timer_tests=true
   fs_diag=true
   iso_build=true
