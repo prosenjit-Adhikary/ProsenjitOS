@@ -1047,15 +1047,35 @@ void kernel_ap_ready_idle_entry(
         __atomic_load_n(&cpu->lapic_timer_eoi_count, __ATOMIC_ACQUIRE) < 2u)
         kernel_ap_entry_fail(mailbox);
 
+    serial_write("ProsenjitOS: AP final bootstrap stack entered; CPU=");
+    serial_hex64(cpu->logical_id);
+    serial_write("\\n");
+
     /* Publish READY from the final stack only after the C-entry timer tests. */
     if (pros_cpu_runtime_mark_ready(
             &boot_cpu_runtime_state, cpu->logical_id, cpu->apic_id) !=
-        PROS_CPU_RUNTIME_OK)
+        PROS_CPU_RUNTIME_OK) {
+        serial_write("ProsenjitOS: AP runtime READY publication rejected; state=");
+        serial_hex64(pros_cpu_runtime_state(
+            &boot_cpu_runtime_state, cpu->logical_id));
+        serial_write("\\n");
         kernel_ap_entry_fail(mailbox);
+    }
+    serial_write("ProsenjitOS: AP runtime READY published; CPU=");
+    serial_hex64(cpu->logical_id);
+    serial_write("\\n");
+
     if (pros_ap_startup_mailbox_transition(
             mailbox, PROS_AP_STARTUP_STATE_ENTERED,
-            PROS_AP_STARTUP_STATE_READY) != PROS_AP_STARTUP_OK)
+            PROS_AP_STARTUP_STATE_READY) != PROS_AP_STARTUP_OK) {
+        serial_write("ProsenjitOS: AP mailbox READY publication rejected; CPU=");
+        serial_hex64(cpu->logical_id);
+        serial_write("\\n");
         kernel_ap_entry_halt();
+    }
+    serial_write("ProsenjitOS: AP mailbox READY published; CPU=");
+    serial_hex64(cpu->logical_id);
+    serial_write("\\n");
 
     kernel_ap_idle_wait_loop(cpu);
 }
@@ -1366,10 +1386,12 @@ static void kernel_ap_startup_outb(uint16_t port, uint8_t value)
 }
 
 /*
- * INIT/SIPI delays use the PC-compatible 1.193182-MHz PIT channel 2, separate
- * from the kernel heartbeat on channel 0. The BSP keeps IF=0 while waiting.
- * Restore speaker control on both paths; if the speaker data gate is active,
- * refuse to disturb its in-progress tone. Polling is bounded if PIT OUT2 stalls.
+ * INIT/SIPI and READY delays use the PC-compatible 1.193182-MHz PIT channel 2,
+ * independent of the channel-0 heartbeat. The BSP enters with IF=0; this
+ * callback briefly enables interrupts and HLTs between OUT2 samples so the
+ * AP vCPU can run while the BSP waits. PIT IRQ0 wakes the BSP at 100 Hz. The
+ * callback always returns with IF=0 and restores speaker control on all paths.
+ * Refuse to disturb an active speaker data gate.
  */
 static int kernel_ap_startup_wait_us(void *context, uint32_t microseconds)
 {
@@ -1393,12 +1415,13 @@ static int kernel_ap_startup_wait_us(void *context, uint32_t microseconds)
     kernel_ap_startup_outb(0x42u, (uint8_t)(count & 0xFFu));
     kernel_ap_startup_outb(0x42u, (uint8_t)(count >> 8));
 
-    for (uint32_t spins = 0u; spins < 100000000u; ++spins) {
+    for (uint32_t wakeups = 0u; wakeups < 100000u; ++wakeups) {
         if ((kernel_ap_startup_inb(0x61u) & 0x20u) != 0u) {
             kernel_ap_startup_outb(0x61u, speaker_state);
             return 0;
         }
-        __asm__ volatile ("pause" ::: "memory");
+        /* IRQ0 is the periodic wake source; restore the coordinator's IF=0. */
+        __asm__ volatile ("sti; hlt; cli" ::: "memory");
     }
 
     kernel_ap_startup_outb(0x61u, speaker_state);
@@ -1575,7 +1598,7 @@ static int kernel_ap_startup_all(void)
             kernel_ap_startup_send_init, kernel_ap_startup_send_sipi,
             kernel_ap_startup_wait_us,
             (void *)&boot_lapic_probe,
-            PROS_AP_STARTUP_MAX_READY_POLLS);
+            PROS_AP_STARTUP_KERNEL_READY_POLLS);
         if (rc != PROS_AP_STARTUP_OK ||
             pros_cpu_runtime_state(&boot_cpu_runtime_state, logical_id) !=
                 PROS_CPU_READY ||
@@ -1632,11 +1655,21 @@ static int kernel_ap_startup_all(void)
     if (saved_flags & (1ULL << 9))
         __asm__ volatile ("sti" ::: "memory");
 
-    serial_write("ProsenjitOS: AP C-entry verified and READY; online/scheduler admission withheld; READY=");
-    serial_hex64(ready_count);
-    serial_write(", ONLINE=");
-    serial_hex64(pros_cpu_runtime_online_count(&boot_cpu_runtime_state));
-    serial_write("\n");
+    if (ready_count == boot_cpu_topology_state.count - 1u) {
+        serial_write("ProsenjitOS: AP C-entry verified and READY; online/scheduler admission withheld; READY=");
+        serial_hex64(ready_count);
+        serial_write(", ONLINE=");
+        serial_hex64(pros_cpu_runtime_online_count(&boot_cpu_runtime_state));
+        serial_write("\n");
+    } else {
+        serial_write("ProsenjitOS: AP startup coordinator stopped before all APs reached READY; READY=");
+        serial_hex64(ready_count);
+        serial_write(", expected=");
+        serial_hex64(boot_cpu_topology_state.count - 1u);
+        serial_write(", ONLINE=");
+        serial_hex64(pros_cpu_runtime_online_count(&boot_cpu_runtime_state));
+        serial_write("\n");
+    }
     boot_ap_ready_count = ready_count;
     /* Keep the single SIPI page alias: APs may retain its translation, and
      * low memory is permanently reserved rather than returned to the PMM. */
