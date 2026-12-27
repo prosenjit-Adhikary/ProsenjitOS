@@ -53,9 +53,38 @@ grep -Fq 'lapic_icr_lock_release()' <<<"$wrapper"
 
 grep -Fq 'pros_apic_probe_lapic(' "$KERNEL"
 grep -Fq 'retaining PIC/PIT scheduler clock' "$KERNEL"
-if grep -Fq 'pros_apic_send_ipi(' "$KERNEL"; then
-    echo "::error::AP IPI transport must remain unused until TLB/READY/scheduler gates are proven" >&2
+
+# Only bounded physical-unicast INIT/SIPI are allowed before runtime admission.
+init_adapter="$(sed -n '/^static int kernel_ap_send_init(/,/^}/p' "$KERNEL")"
+sipi_adapter="$(sed -n '/^static int kernel_ap_send_sipi(/,/^}/p' "$KERNEL")"
+startup="$(sed -n '/^static int kernel_ap_startup_all(/,/^}/p' "$KERNEL")"
+entry="$(sed -n '/^void kernel_ap_c_entry(/,/^}/p' "$KERNEL")"
+call_count="$(grep -oF 'pros_apic_send_ipi(' "$KERNEL" | wc -l)"
+[[ "$call_count" -eq 2 ]] || {
+    echo "::error::Only the AP INIT/SIPI adapters may send hardware IPIs before runtime admission." >&2
+    exit 1
+}
+for token in 'context != &boot_lapic_probe' 'destination_apic_id >= 0xFFu' 'PROS_APIC_IPI_INIT'; do
+    grep -Fq "$token" <<<"$init_adapter" || {
+        echo "::error::AP INIT adapter lacks physical-unicast guard: $token" >&2
+        exit 1
+    }
+done
+for token in 'context != &boot_lapic_probe' 'destination_apic_id >= 0xFFu' 'PROS_APIC_IPI_STARTUP'; do
+    grep -Fq "$token" <<<"$sipi_adapter" || {
+        echo "::error::AP SIPI adapter lacks physical-unicast guard: $token" >&2
+        exit 1
+    }
+done
+grep -Fq 'pros_ap_startup_start_validated(' <<<"$startup"
+grep -Fq 'kernel_ap_send_init' <<<"$startup"
+grep -Fq 'kernel_ap_send_sipi' <<<"$startup"
+grep -Fq 'pros_cpu_runtime_mark_ready(&boot_cpu_runtime_state' <<<"$entry"
+grep -Fq 'cpu->online, __ATOMIC_ACQUIRE' <<<"$entry"
+grep -Fq 'cpu->ipi_ready, __ATOMIC_ACQUIRE' <<<"$entry"
+if grep -Eq 'pros_cpu_runtime_mark_online|cpu->online, *1u|cpu->ipi_ready, *1u' <<<"$entry"; then
+    echo "::error::AP C-entry must stop at READY; online/IPI admission remain gated." >&2
     exit 1
 fi
 
-echo "Read-only BSP LAPIC admission and bounded unicast ICR contracts passed."
+echo "Read-only BSP LAPIC admission and bounded unicast AP INIT/SIPI contracts passed."
