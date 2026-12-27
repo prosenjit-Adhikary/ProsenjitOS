@@ -1,7 +1,7 @@
 ; ProsenjitOS xAPIC SIPI trampoline, version 1.
 ; Flat binary embedded in the kernel and copied to a firmware-validated 4 KiB SIPI page.
 ; The 128-byte mailbox occupies page+0xC00; this image must remain <= 0xC00.
-; Normal boot copies this artifact but does not send INIT/SIPI or execute it.
+; The BSP executes this artifact only after validated MADT admission and bounded INIT/SIPI setup.
 ;
 ; Entry contract: AP starts in real mode with CS:IP = SIPI vector:0000.
 ; The BSP has already populated and release-published the v1 mailbox.
@@ -329,15 +329,15 @@ ap_gdt_descriptor:
     dw ap_gdt_end - ap_gdt - 1
     dd 0
 
-%if ($-$) > AP_FAR_POINTER_OFFSET
+%if ($-$$) > AP_FAR_POINTER_OFFSET
     %error "AP trampoline code overlaps the fixed far-pointer slot"
 %endif
-times AP_FAR_POINTER_OFFSET - ($-$) db 0
+times AP_FAR_POINTER_OFFSET - ($-$$) db 0
 ap_far_pointer:
     dd 0
     dw 0
 
-times AP_TRANSITION_ENTRY_OFFSET - ($-$) db 0
+times AP_TRANSITION_ENTRY_OFFSET - ($-$$) db 0
 ap_transition_entry:
     dd 0
 
