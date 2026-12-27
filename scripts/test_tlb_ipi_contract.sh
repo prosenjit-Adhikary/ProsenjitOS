@@ -16,6 +16,7 @@ cpu = (root / "kernel/cpu_local.c").read_text()
 local_h = (root / "kernel/include/cpu_local.h").read_text()
 apic_hw = (root / "kernel/apic_hw.c").read_text()
 ipi = (root / "kernel/smp_ipi.c").read_text()
+thread = (root / "kernel/thread.c").read_text()
 
 
 def body(source: str, signature: str) -> str:
@@ -38,6 +39,10 @@ def body(source: str, signature: str) -> str:
 
 dispatch = body(ipi, "void pros_smp_ipi_dispatch(")
 local_dispatch = body(ipi, "int pros_smp_ipi_dispatch_local(")
+send_one = body(ipi, "int pros_smp_ipi_send_reschedule_local(")
+send_all = body(ipi, "int pros_smp_ipi_send_reschedule_all_local(")
+hardware_send = body(ipi, "static int pros_smp_ipi_hardware_send_fixed(")
+wake = body(thread, "int thread_wake(")
 exception = body(kernel, "void exception_dispatch(uint64_t *frame)")
 handler = body(cpu, "int pros_cpu_local_tlb_request_handle(")
 finish = body(cpu, "int pros_cpu_local_tlb_request_finish(")
@@ -88,6 +93,20 @@ for forbidden in ("thread_schedule_interrupt(", "thread_schedule(", "thread_wake
     if forbidden in local_dispatch or forbidden in dispatch:
         raise SystemExit(f"IPI receive path must not call {forbidden}")
 
+for token in ("reschedule_pending", "target->apic_id",
+              "PROS_APIC_VECTOR_RESCHEDULE", "target->online",
+              "target->ipi_ready"):
+    if token not in send_one:
+        raise SystemExit(f"remote reschedule send is missing target guard/state: {token}")
+for token in ("pros_smp_ipi_send_reschedule_local(", "sent_count_out"):
+    if token not in send_all:
+        raise SystemExit(f"reschedule peer fanout is missing: {token}")
+for token in ("pros_apic_send_ipi(", "PROS_APIC_IPI_FIXED",
+              "PROS_APIC_VECTOR_RESCHEDULE"):
+    if token not in hardware_send:
+        raise SystemExit(f"hardware reschedule sender is missing: {token}")
+if "pros_smp_ipi_kick_online_cpus()" not in wake:
+    raise SystemExit("thread wake must notify online IPI-ready peers")
 if "ipi_ready, __ATOMIC_ACQUIRE" not in dispatch:
     raise SystemExit("hardware dispatch must fail closed until per-CPU IPI readiness")
 if "kernel_cpu_lapic_probe()" not in dispatch:
