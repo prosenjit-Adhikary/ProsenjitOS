@@ -272,6 +272,7 @@ jobs:
           bash scripts/test_kernel_stack_guard.sh
 
       - name: Build kernel and only the required boot artifacts
+        id: build_artifacts
         if: steps.changes.outputs.kernel_build == 'true'
         env:
           PROSENJITOS_BUILD_ISO: ${{ steps.changes.outputs.iso_build == 'true' && '1' || '0' }}
@@ -292,7 +293,7 @@ jobs:
           objdump -d -Mintel build/prosenjit.elf | grep -n -B 3 -A 24 '<prosenjitfs_selftest>:' || true
 
       - name: Verify exFAT formatter on selected runner
-        if: steps.changes.outputs.iso_boot == 'true'
+        if: ${{ !cancelled() && steps.changes.outputs.iso_boot == 'true' && steps.build_artifacts.outcome == 'success' }}
         run: |
           set -eu
           # Debian installs administrative utilities in /usr/sbin. The runner
@@ -310,7 +311,7 @@ jobs:
           mkfs.exfat --help >/dev/null 2>&1 || test "$?" -eq 1
 
       - name: Boot-test ISO in QEMU
-        if: steps.changes.outputs.iso_boot == 'true'
+        if: ${{ !cancelled() && steps.changes.outputs.iso_boot == 'true' && steps.build_artifacts.outcome == 'success' }}
         run: |
           set -eu
           echo "Preparing dual-partition FAT32 + exFAT USB MSC image."
@@ -507,7 +508,7 @@ jobs:
           fi
 
       - name: Boot-test AP startup with UEFI/OVMF two-vCPU QEMU
-        if: steps.changes.outputs.iso_boot == 'true'
+        if: ${{ !cancelled() && steps.changes.outputs.iso_boot == 'true' && steps.build_artifacts.outcome == 'success' }}
         run: |
           set -euo pipefail
           OVMF_CODE=""
@@ -590,7 +591,7 @@ jobs:
           echo "UEFI/OVMF two-vCPU AP startup, ONLINE admission, local timer and scheduler runtime validation passed."
 
       - name: Boot-test native BIOS image in QEMU
-        if: steps.changes.outputs.native_boot == 'true'
+        if: ${{ !cancelled() && steps.changes.outputs.native_boot == 'true' && steps.build_artifacts.outcome == 'success' }}
         run: |
           set +e
           timeout -k 2s 30s qemu-system-x86_64 \
