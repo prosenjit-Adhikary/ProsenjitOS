@@ -72,7 +72,8 @@ struct pros_cpu_local {
     volatile uint32_t reschedule_pending;
     /*
      * One outstanding remote TLB invalidation per target CPU:
-     * 0 idle, 1 pending, 2 abandoned-after-ACK, 3 target owns INVLPG.
+     * 0 idle, 1 pending, 2 abandoned-after-ACK, 3 target owns the handler
+     * through ACK publication so a duplicate IPI cannot claim the generation.
      */
     volatile uint32_t tlb_ipi_busy;
     volatile uint64_t tlb_ipi_request_generation;
