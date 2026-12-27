@@ -2,6 +2,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 T="$ROOT/kernel/thread.c"
+B="$ROOT/boot/entry.asm"
 P="$ROOT/kernel/process.c"
 H="$ROOT/kernel/include/scheduler_cpu_admission.h"
 ASM="$ROOT/kernel/context_switch.asm"
@@ -51,6 +52,23 @@ grep -q 'thread_is_current_on_any_cpu(thread)' "$T"
 # Cross-CPU user-handoff accounting must not lose simultaneous AP increments.
 grep -Fq '__atomic_add_fetch(&user_user_handoff_count, 1u, __ATOMIC_RELAXED)' "$T"
 ! grep -Fq '++user_user_handoff_count' "$T"
+grep -Fq 'thread_set_user_handoff_probe(struct pros_process *process' "$ROOT/kernel/include/thread.h"
+grep -Fq '__atomic_store_n(&user_handoff_probe_process, process, __ATOMIC_RELEASE)' "$T"
+grep -Fq 'probe_process == prev->process' "$T"
+grep -Fq '__atomic_add_fetch(probe, 1u, __ATOMIC_RELEASE)' "$T"
+grep -Fq 'thread_set_user_handoff_probe(' "$ROOT/kernel/kernel.c"
+grep -Fq 'user_handoff_counter + 2u' "$ROOT/kernel/kernel.c"
+grep -Fq 'cmp qword [r14 + 16], 2' "$B"
+python3 - "$B" <<'PY'
+from pathlib import Path
+import sys
+source = Path(sys.argv[1]).read_text()
+marker = source.find('cmp byte [r14 + 8], 0xA5')
+count = source.find('cmp qword [r14 + 16], 2')
+finish = source.find('mov rax, 2', count)
+if min(marker, count, finish) < 0 or not marker < count < finish:
+    raise SystemExit('user completion must wait for two scheduler-counted handoffs')
+PY
 
 grep -Fq 'cpu->is_bsp > 1u' "$H"
 grep -Fq 'cpu->is_bsp == 1u' "$H"
@@ -170,6 +188,7 @@ grep -Fq 'worker_thread_4' "$K"
 grep -Fq 'worker_stack_4_va = 0x0000008000010000ULL' "$K"
 grep -Fq 'worker_stack_4_va <' "$K"
 grep -Fq 'CPL3 spare process worker queued after AP admission' "$K"
+grep -Fq 'CPL3 user-visible handoff probe published; process-local counter=0' "$K"
 python3 - "$K" <<'PY'
 from pathlib import Path
 import sys
