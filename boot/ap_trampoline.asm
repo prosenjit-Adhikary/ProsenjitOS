@@ -17,6 +17,7 @@ ORG 0
 %define MAILBOX_OFF          0x0C00
 %define AP_FAR_POINTER_OFFSET 0x3E8
 %define AP_TRANSITION_ENTRY_OFFSET 0x3F0
+%define AP_HALT16_OFFSET_SLOT 0x900
 %define MB_MAGIC_LO          0
 %define MB_MAGIC_HI          4
 %define MB_VERSION           8
@@ -62,47 +63,12 @@ ap_trampoline_start:
     mov es, ax
     mov ss, ax
     mov sp, 0x0B00
+    ; The BSP prebuilt this IVT in the SIPI page before sending INIT/SIPI.
+    o32 lidt [ap_real_idtr]
 
     movzx ebx, ax
     shl ebx, 4
     mov ebp, ebx ; CPUID clobbers EBX; preserve the SIPI page base.
-
-    ; Install a real-mode IVT immediately. All vectors halt this AP instead
-    ; of entering firmware handlers while the BSP owns the machine.
-    mov di, 0x0400
-    mov ax, ap_halt16
-    mov dx, cs
-    mov cx, 256
-.fill_real_idt:
-    mov [di], ax
-    mov [di + 2], dx
-    add di, 4
-    loop .fill_real_idt
-    mov word [ap_real_idtr], 1023
-    mov eax, ebp
-    add eax, 0x0400
-    mov [ap_real_idtr + 2], eax
-    o32 lidt [ap_real_idtr]
-
-    ; Build a 32-bit exception/NMI IDT in the same low-memory page.
-    mov edx, ebp
-    add edx, ap_halt16
-    mov edi, 0x0800
-    mov ecx, 32
-.fill_pm32_idt:
-    mov eax, edx
-    mov [edi], ax
-    mov word [edi + 2], 0x08
-    mov byte [edi + 4], 0
-    mov byte [edi + 5], 0x8E
-    shr eax, 16
-    mov [edi + 6], ax
-    add edi, 8
-    loop .fill_pm32_idt
-    mov word [ap_pm32_idtr], 255
-    mov eax, ebp
-    add eax, 0x0800
-    mov [ap_pm32_idtr + 2], eax
 
     ; Validate the small, assembly-consumed part of the handoff before
     ; dereferencing any target addresses.
@@ -388,5 +354,9 @@ ap_real_idtr:
 ap_pm32_idtr:
     dw 255
     dd 0
+
+    times AP_HALT16_OFFSET_SLOT - ($-$) db 0
+ap_halt16_offset_slot:
+    dd ap_halt16
 
 ap_trampoline_end:
