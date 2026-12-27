@@ -1,6 +1,14 @@
 # ACPI MADT Discovery Foundation
 
-**Status:** the bounded MADT decoder, Multiboot2 RSDP capture, and bounded RSDT/XSDT-to-MADT discovery are implemented and tested. Native BIOS RSDP discovery, publishing parsed MADT entries as live CPU/APIC topology, and APIC activation remain out of scope.
+## Current live-topology and APIC integration state — 2026-12-27
+
+The parser/discovery history below remains the contract for bounded ACPI table access. Later staged SMP PRs now connect the validated MADT CPU records to the xAPIC startup path: UEFI/OVMF four-vCPU QEMU discovers four CPUs, starts three APs through unicast INIT/SIPI and verified private C-entry, publishes READY then ONLINE only after per-CPU timer/EOI checks, and exercises AP scheduling plus remote TLB invalidation/reclamation.
+
+The exact staged code head `fa83e5caec5f5f834aaf60c7671d3cb2fd215976` passed Build/Boot and Security Architecture. The Native BIOS QEMU path still does not provide a trusted RSDP to this kernel path, so it deliberately remains a BSP-only fallback and is **not** evidence of AP startup. x2APIC remains unsupported. This integration is staged on open PRs and has not yet been merged to `main`.
+
+
+
+**Parser status:** the bounded MADT decoder, Multiboot2 RSDP capture, and bounded RSDT/XSDT-to-MADT discovery are implemented and tested. Live xAPIC topology and AP startup are implemented in the later staged SMP branch as described above; native BIOS RSDP discovery remains incomplete.
 
 ## Scope delivered
 
@@ -116,10 +124,7 @@ address/length.
 
 Kernel startup passes the admitted MADT bytes to `pros_acpi_madt_parse()`
 and retains the bounded decoded CPU, I/O APIC, and interrupt-override records
-in kernel-owned state. This is parser integration only: decoded records are
-not yet published as live scheduler CPU topology, and there is no LAPIC or
-IOAPIC MMIO activation, interrupt routing/EOI, AP startup, or SMP scheduler
-enablement in this integration. Firmware-table mappings remain bounded by
+in kernel-owned state. This paragraph records the original PR #831 parser-only boundary. The later staged SMP branch supersedes the APIC/AP-startup portion for the UEFI path: validated MADT xAPIC records are published as runtime topology and drive AP startup, local timers, reschedule IPI/EOI and remote TLB tests. The native Boot Protocol v1 handoff and IOAPIC legacy-GSI routing remain separate limitations. Firmware-table mappings remain bounded by
 the CPU-derived physical-address limit, the x86-64 PTE address field, the
 ACPI reader's per-table length/entry/mapping budgets, and the validated
 firmware memory map. Host parser tests and a GRUB QEMU boot that deliberately

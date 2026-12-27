@@ -1,16 +1,29 @@
 # CPU-Local Storage, Descriptor Preparation and GS State
 
+## Current staged SMP status — 2026-12-27 (PR stack #933–#948)
+
+> This section supersedes the first-BSP-only status statements retained in the historical implementation notes below. The implementation is present on an open, stacked feature branch and has not yet been merged to `main`.
+
+- The BSP and three xAPIC APs have private per-CPU CPU-local records, descriptor state and kernel stacks. Each AP loads its private GDT/TSS/IDT, establishes and verifies kernel GS state, initializes its LAPIC timer and completes READY before the BSP admits it ONLINE.
+- `kernel_cpu_current_kernel_stack_top()` validates the executing CPU's RSP0 against that CPU's prepared TSS. The legacy boot-TSS setter is BSP-only; AP scheduler transitions update only the AP-private TSS.
+- Scheduler publication tracks the executing CPU's current thread/process and per-thread FS/GS state. Shared run-queue access is serialized; process/object/IPC/allocator/paging/TLB lifetime protections are provided by the stacked SMP prerequisite PRs.
+- AP-local periodic timer/EOI, four reschedule-IPI fanout rounds, and four remote TLB shootdown/ACK/owned-page-reclaim rounds passed on UEFI/OVMF with four vCPUs (BSP + three APs).
+- The bounded CPL3 boot-time regression now queues a spare process worker after AP admission and verifies real scheduler handoffs with both a global atomic count and an aligned process-local user-memory counter. UEFI recorded two verified user-to-user handoffs in each counter. This is a boot test, not a claim that all production application-spawn paths are SMP-ready.
+- Exact code head `fa83e5caec5f5f834aaf60c7671d3cb2fd215976`: Build/Boot and Security Architecture workflows both passed, including ISO, UEFI four-vCPU and Native BIOS boot tests.
+
+**Remaining limits:** x2APIC is not supported; x2APIC candidates fail closed. Native BIOS currently lacks a trusted RSDP handoff and therefore does not exercise AP startup. No CPU hot-plug/stop path, higher-vCPU scalability proof, physical-hardware validation, or fault-injected delayed/ambiguous TLB-ACK and concurrent teardown stress is claimed. The PR stack still requires review and ordered integration.
+
 This current-main dependency chain builds on CPU topology/lifecycle (#885) and CPU-local/GDT/TSS descriptor preparation (#886). The BSP CPU-local registry is now initialized during boot; APs remain offline.
 
 ## Canonical ownership
 
 - cpu_topology.* owns bounded MADT-derived topology plus a one-CPU fallback when firmware topology is unavailable or unsupported.
-- cpu_runtime.* owns CPU lifecycle state. Only the BSP is ONLINE in this slice.
+- cpu_runtime.* owns CPU lifecycle state. The BSP is boot authority; APs become ONLINE only after private-resource validation, C-entry READY, final-stack timer/EOI proof and BSP admission.
 - cpu_local.* owns cache-line-aligned per-CPU records and validated registry lookup.
-- cpu_arch.* owns memory-resident private GDT/TSS descriptor construction and validation. The prepared private descriptor set is not loaded yet; the boot GDT/TSS remains active.
+- cpu_arch.* owns memory-resident private GDT/TSS construction and validation. The AP startup path loads each AP's private GDT/TSS/IDT before READY; the BSP retains its boot descriptor path.
 - segment_state.* owns privileged FS_BASE/GS_BASE/KERNEL_GS_BASE transitions and per-thread save/restore.
 - user_segment_state.h validates user FS/GS bases. User values are restricted to zero or the lower canonical range beginning at 1 GiB, keeping them disjoint from the identity-linked kernel range.
-- kernel_cpu.h exposes BSP-only current-CPU accessors. They are not AP-aware until LAPIC identity and AP startup are integrated.
+- kernel_cpu.h exposes validated current-CPU accessors. AP stack/TSS updates are CPU-local; writes to the legacy boot TSS remain BSP-only.
 
 ## Boot and GS contract
 
@@ -25,11 +38,11 @@ This current-main dependency chain builds on CPU topology/lifecycle (#885) and C
 
 ## Timer limitation
 
-The timer ISR now preserves the complete saved GPR frame: its no-switch path skips only the synthetic vector/error words (add rsp, 16) before restoring RAX. The source-invariant test rejects the former 24-byte cleanup, which discarded saved RAX. The CPL3 timer-preemption gate remains closed and user IF remains clear until two live CPL3 threads and real QEMU timer-driven user-to-user preemption are integrated and validated.
+The timer ISR preserves the complete saved GPR frame: its no-switch path skips only the synthetic vector/error words (add rsp, 16) before restoring RAX. The source-invariant test rejects the former 24-byte cleanup, which discarded saved RAX. The earlier closed CPL3 timer-preemption gate is historical; the staged SMP branch enables IF only for a bounded boot-time CPL3 regression after AP admission and verifies at least two real user-to-user handoffs. This does not enable a general production user-thread launch API.
 
 ## Explicit non-claims
 
-This slice does not make scheduler run queues, current-thread/process registries, IPC wait queues, process/thread reclamation, allocators, or address-space/TLB operations SMP-safe. The current scheduler still has global current-thread state and uses a bootstrap-stack idle loop rather than a dedicated idle thread. APs are not started or published online; no remote TLB shootdown is enabled; no per-CPU GDT/TSS is loaded; no LAPIC timer preemption is enabled. These remain required v1.0 gates.
+The original BSP-only slice did not make scheduler run queues, current-thread/process registries, IPC wait queues, process/thread reclamation, allocators, or address-space/TLB operations SMP-safe. The subsequent staged PR chain adds IRQ-safe run-queue/registry/IPC/object/PMM/paging synchronization, per-CPU usercopy fault recovery, AP READY/ONLINE admission, remote TLB shootdown/ACK/reclamation, and AP-local timer/EOI. Those components passed their exact-head CI gates in the current branch ancestry, but the full stack remains unmerged and is not an exhaustive concurrency proof. x2APIC, CPU hot-plug/removal, higher-vCPU stress and physical hardware remain out of scope.
 
 ## Validation
 

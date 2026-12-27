@@ -1,5 +1,11 @@
 # ProsenjitOS Roadmap
 
+## 2026-12-27 — SMP staged baseline status
+
+The staged SMP branch now passes exact-head Build/Boot and Security Architecture. UEFI/OVMF four-vCPU proves AP READY/ONLINE admission, per-CPU timer/EOI, process-thread scheduling on three APs, repeated reschedule IPI and remote TLB reclamation, and bounded CPL3 user-to-user preemption. The implementation remains on stacked open PRs and is not yet integrated into `main`; roadmap items are marked partial until ordered review/merge and the remaining stress/hardware gates close.
+
+
+
 ## Filesystem scope gate — 2026-10-25
 
 The owner-confirmed release architecture is native ProsenjitFS as the only filesystem implementation in the kernel core. FAT32, exFAT, EXT/EXT4, NTFS, and future formats are separate providers behind the common VFS interface. **ProsenjitOS 1.0 requires FAT32 and exFAT support**, including end-to-end USB removable-media paths: USB mass storage, block-device registration, partition discovery, filesystem provider mount, VFS file I/O, safe unmount, and media-removal tests. **EXT/EXT4 and NTFS are deferred to later releases**, not 1.0 blockers. None of these compatibility formats is part of native ProsenjitFS.
@@ -128,8 +134,8 @@ The cross-platform compatibility master plan, **sole authoritative dependency or
   - [x] IPC channel queue/waiter concurrency lock
   - [x] Validated kernel user-copy primitives for IPC
   - [x] Fault-recoverable user-copy with page-fault fixup
-  - [ ] Per-CPU usercopy fault state for SMP
-  - [ ] SMP-safe scheduler/run-queue locking
+  - [~] Per-CPU usercopy fault state implemented in staged PR #933; pending ordered merge and broader higher-vCPU/fault-injection validation
+  - [~] IRQ-safe shared run-queue/scheduler admission locking implemented in staged PR #939 and verified by the four-vCPU QEMU gate; pending review/merge and broader lifetime stress
 
 ## Phase 4 — Security foundation
 - [x] Per-process security identity
@@ -331,7 +337,7 @@ The cross-platform compatibility master plan, **sole authoritative dependency or
 
 ## Long-term
 - [ ] USB
-- [ ] SMP/multi-core scheduling
+- [~] xAPIC four-vCPU BSP+three-AP boot-time scheduling, per-CPU timer/EOI, reschedule IPI and remote TLB reclaim verified in staged PRs #902–#948; not yet merged to main; higher-vCPU, hot-plug, physical-hardware and exhaustive race validation remain pending
 - [ ] Power management
 - [ ] UEFI
 - [ ] Developer SDK
