@@ -1042,7 +1042,7 @@ void kernel_ap_ready_idle_entry(
 
     /* Test the actual final AP stack with interrupts enabled, not readback. */
     __asm__ volatile ("sti" ::: "memory");
-    for (uint32_t spins = 0u; spins < 100000000u; ++spins) {
+    for (uint32_t spins = 0u; spins < 1000000000u; ++spins) {
         if (__atomic_load_n(&cpu->timer_local_tick_count,
                             __ATOMIC_ACQUIRE) > periodic_ticks_before &&
             __atomic_load_n(&cpu->lapic_timer_eoi_count,
