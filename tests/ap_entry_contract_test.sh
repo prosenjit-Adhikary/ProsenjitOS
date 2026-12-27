@@ -149,6 +149,16 @@ if min(baseline, online, progress, snapshot) < 0 or not (
 ):
     raise SystemExit(
         "coherent timer baseline must precede ONLINE; fresh timer/EOI progress must follow it")
+
+final_snapshot = admit.find('"ONLINE-timer-final-snapshot"')
+retry_snapshot = admit.find("snapshot_spins < 1000000u")
+if final_snapshot < 0 or retry_snapshot < 0 or not (
+    online < retry_snapshot < final_snapshot
+):
+    raise SystemExit(
+        "post-ONLINE final timer snapshot must retry transient EBUSY before failing closed")
+if "snapshot_rc != PROS_CPU_LOCAL_EBUSY" not in admit:
+    raise SystemExit("final timer snapshot retry must stop on non-transient errors")
 PY
 grep -q 'AP C-entry verified and READY; online/scheduler admission withheld' "$KERNEL"
 grep -q 'mailbox_address > 0xA0000u - PROS_AP_STARTUP_MAILBOX_BYTES' "$KERNEL"
