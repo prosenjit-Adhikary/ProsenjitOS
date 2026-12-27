@@ -1330,19 +1330,6 @@ static int kernel_ap_startup_wait_us(void *context, uint32_t microseconds)
     return -1;
 }
 
-/* Read BIOS Data Area words through an explicit identity-mapped load.
- * A C object pointer to physical addresses below 1 MiB trips GCC's array-bounds
- * diagnostic under -Werror even though early boot has an identity mapping. */
-static uint16_t kernel_read_bda_u16(uintptr_t physical_address)
-{
-    uint16_t value;
-    __asm__ volatile ("movw (%1), %0"
-                      : "=r"(value)
-                      : "r"(physical_address)
-                      : "memory");
-    return value;
-}
-
 static int kernel_ap_startup_all(void)
 {
     uint64_t saved_flags;
@@ -1350,8 +1337,6 @@ static int kernel_ap_startup_all(void)
     uint64_t cr3 = 0u;
     uint64_t kernel_length;
     uint64_t image_bytes;
-    uint16_t ebda_segment;
-    uint16_t conventional_kilobytes;
     uint32_t ready_count = 0u;
     struct pros_ap_startup_mailbox *mailbox;
     const uint8_t *image =
@@ -1386,12 +1371,17 @@ static int kernel_ap_startup_all(void)
         return 0;
     }
 
-    ebda_segment = kernel_read_bda_u16(0x40Eu);
-    conventional_kilobytes = kernel_read_bda_u16(0x413u);
+    /*
+     * The BIOS Data Area is not guaranteed to remain identity-mapped after
+     * paging is enabled. Never dereference 0x40E/0x413 here: cap the SIPI
+     * search at 512 KiB (below the architectural EBDA floor), and let the
+     * validated E820/Boot-v1 map plus explicit reservations select the page.
+     */
     if (pros_ap_trampoline_page_select_boot_v1(
             &boot_acpi_snapshot_view,
             (uint64_t)(uintptr_t)__kernel_start, kernel_length,
-            ebda_segment, conventional_kilobytes,
+            PROS_AP_CONSERVATIVE_EBDA_SEGMENT,
+            PROS_AP_CONVENTIONAL_SCAN_CEILING_KB,
             &trampoline_page) != 0) {
         serial_write("ProsenjitOS: AP startup skipped; no firmware-usable SIPI page below 1 MiB\n");
         return 0;
