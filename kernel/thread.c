@@ -529,7 +529,7 @@ int thread_manager_init(void) {
     if (!thread_scheduler_cpu_execution_allowed()) return -1;
     runq_head = 0;
     runq_tail = 0;
-    thread_set_current_local(0);
+    if (thread_set_current_local(0) != 0) return -1;
     thread_registry = 0;
     user_user_handoff_count = 0u;
     uint64_t flags = pros_ticket_lock_acquire(&thread_stack_slot_lock);
@@ -676,7 +676,7 @@ int thread_init_kernel(struct pros_thread *thread, uint64_t tid,
 
 int thread_process_is_current(const struct pros_process *process) {
     if (!thread_scheduler_cpu_execution_allowed()) return 0;
-    return process && thread_current_local() && thread_current_local()->process == process;
+    return thread_process_current_on_any_cpu(process);
 }
 
 int thread_process_has_live(const struct pros_process *process) {
@@ -697,7 +697,8 @@ int thread_process_reapable(const struct pros_process *process) {
         if (thread->process == process &&
             (thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
              __atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE) != 0 ||
-             thread_is_queued(thread))) return 0;
+             thread_is_queued(thread) ||
+             thread_stack_active_on_any_cpu(thread))) return 0;
     }
     return 1;
 }
@@ -809,7 +810,7 @@ int thread_reap_process(struct pros_process *process) {
 int thread_reap_kernel(struct pros_thread *thread) {
     if (!thread_scheduler_cpu_execution_allowed()) return -1;
     if (!thread || thread->owner_kind != PROS_THREAD_OWNER_KERNEL ||
-        thread->process || thread == thread_current_local() ||
+        thread->process || thread_is_current_on_any_cpu(thread) ||
         thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
         __atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE) != 0 ||
         thread_is_queued(thread) ||
