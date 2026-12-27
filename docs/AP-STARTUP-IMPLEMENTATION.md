@@ -5,7 +5,7 @@ Status: **xAPIC INIT/SIPI, verified AP C-entry, periodic local timer/EOI and sta
 ## Firmware and low-memory contract
 
 - ACPI MADT CPU entries are converted to the bounded current CPU topology. This implementation accepts xAPIC IDs only; x2APIC is rejected by the existing topology policy.
-- The page selector returns one 4-KiB SIPI page below 1 MiB only when the complete page is proven available by the supplied Boot v1 or Multiboot2 memory map and it does not overlap kernel, boot metadata, EBDA, or conventional-memory reservations.
+- The page selector returns one 4-KiB SIPI page below 1 MiB only when the complete page is proven available by the supplied Boot v1 or Multiboot2 memory map and it does not overlap kernel, boot metadata, EBDA, or conventional-memory reservations. The paged kernel does not dereference BIOS Data Area addresses `0x40E`/`0x413`; it scans only below a conservative 512-KiB ceiling (below the minimum EBDA floor) and lets the validated firmware map/reservations decide page usability.
 - The flat real-mode trampoline is constrained to the first 0xC00 bytes of the selected page. The versioned startup mailbox occupies the page at offset 0xC00.
 - The 32-bit-to-64-bit transition stub is linked into RX kernel text and is the only target used after the trampoline enables paging; the low SIPI page remains data-only/NX.
 
