@@ -180,7 +180,7 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       iso_build=true
       iso_boot=true
       ;;
-    kernel/apic.c|kernel/apic_hw.c|kernel/include/apic.h|kernel/kernel.c|tests/apic_ipi_test.c|scripts/test_lapic_mmio_probe_contract.sh)
+    kernel/apic.c|kernel/apic_hw.c|kernel/include/apic.h|kernel/kernel.c|tests/apic_ipi_test.c|scripts/test_lapic_mmio_probe_contract.sh|scripts/test_tlb_ipi_contract.sh)
       kernel_build=true
       iso_build=true
       iso_boot=true
