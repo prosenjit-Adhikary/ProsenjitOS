@@ -24,7 +24,9 @@ int pros_paint_app_init(struct pros_paint_app *app, uint32_t canvas_width,
         return rc;
     }
     app->initialized = 1;
-    return pros_paint_app_render(app);
+    rc = pros_paint_app_render(app);
+    if (rc != PROS_PAINT_OK) pros_paint_app_destroy(app);
+    return rc;
 }
 
 void pros_paint_app_destroy(struct pros_paint_app *app)
@@ -63,7 +65,12 @@ int pros_paint_app_open_bmp(struct pros_paint_app *app, const char *path)
     int rc;
     if (!app || !app->initialized || !path) return PROS_PAINT_EINVAL;
     rc = pros_paint_load_bmp(&app->canvas, path);
-    if (rc == PROS_PAINT_OK) rc = pros_paint_app_render(app);
+    if (rc == PROS_PAINT_OK) {
+        /* Imported dimensions may differ; recompute the viewport scale. */
+        rc = pros_paint_ui_init(&app->ui, &app->frontend, app->ui.surface,
+                                app->ui.width, app->ui.height, app->ui.stride);
+        if (rc == PROS_PAINT_OK) rc = pros_paint_app_render(app);
+    }
     return rc;
 }
 
