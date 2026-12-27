@@ -122,13 +122,13 @@ jobs:
           set -euo pipefail
           packages=(python3 build-essential binutils nasm)
           if [[ "$ISO_BUILD" == "true" ]]; then
-            packages+=(grub-common grub-pc-bin mtools xorriso)
+            packages+=(grub-common grub-pc-bin grub-efi-amd64-bin mtools xorriso)
           fi
           if [[ "$ISO_BOOT" == "true" || "$NATIVE_BOOT" == "true" ]]; then
             packages+=(qemu-system-x86)
           fi
           if [[ "$ISO_BOOT" == "true" ]]; then
-            packages+=(exfatprogs)
+            packages+=(exfatprogs ovmf)
           fi
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends "${packages[@]}"
@@ -164,6 +164,21 @@ jobs:
             for tool in mkfs.exfat sed tail; do
               command -v "$tool" >/dev/null 2>&1 || { echo "::error::Missing ISO/USB integration-test tool: $tool"; exit 1; }
             done
+            code_found="$(find /usr/share -maxdepth 3 -type f -name 'OVMF_CODE*.fd' -print -quit)"
+            vars_found="$(find /usr/share -maxdepth 3 -type f -name 'OVMF_VARS*.fd' -print -quit)"
+            if [[ -z "$code_found" || -z "$vars_found" ]]; then
+              echo "Installing OVMF and GRUB EFI support for the two-vCPU ACPI boot fixture."
+              sudo -n apt-get update
+              sudo -n apt-get install -y --no-install-recommends ovmf grub-efi-amd64-bin
+            fi
+            find /usr/share -maxdepth 3 -type f -name 'OVMF_CODE*.fd' -print -quit | grep -q . || {
+              echo "::error::OVMF_CODE firmware image is unavailable."
+              exit 1
+            }
+            find /usr/share -maxdepth 3 -type f -name 'OVMF_VARS*.fd' -print -quit | grep -q . || {
+              echo "::error::OVMF_VARS template is unavailable."
+              exit 1
+            }
           fi
           echo "Selected runner toolchain verification passed."
 
@@ -491,6 +506,80 @@ jobs:
             exit 1
           fi
 
+      - name: Boot-test AP startup with UEFI/OVMF two-vCPU QEMU
+        if: steps.changes.outputs.iso_boot == 'true'
+        run: |
+          set -euo pipefail
+          OVMF_CODE=""
+          OVMF_VARS_TEMPLATE=""
+          for suffix in "" "_4M"; do
+            code="/usr/share/OVMF/OVMF_CODE${suffix}.fd"
+            vars="/usr/share/OVMF/OVMF_VARS${suffix}.fd"
+            if [[ -s "$code" && -s "$vars" ]]; then
+              OVMF_CODE="$code"
+              OVMF_VARS_TEMPLATE="$vars"
+              break
+            fi
+          done
+          if [[ -z "$OVMF_CODE" || -z "$OVMF_VARS_TEMPLATE" ]]; then
+            echo "::error::A matching OVMF_CODE/OVMF_VARS firmware pair is required for the real AP-startup boot test."
+            find /usr/share -maxdepth 3 -iname '*ovmf*' -type f -print || true
+            exit 1
+          fi
+
+          xorriso -indev build/prosenjitOS.iso -report_el_torito plain \
+            > build/uefi-el-torito-report.txt 2>&1
+          if ! grep -Eiq 'UEFI|EFI|0xEF' build/uefi-el-torito-report.txt; then
+            cat build/uefi-el-torito-report.txt
+            echo "::error::The generated ISO has no EFI El Torito boot entry."
+            exit 1
+          fi
+
+          cp "$OVMF_VARS_TEMPLATE" build/OVMF_VARS.fd
+          set +e
+          timeout -k 2s 45s qemu-system-x86_64 \
+            -machine q35,accel=tcg \
+            -m 1536M \
+            -smp 2 \
+            -drive if=pflash,format=raw,unit=0,file="$OVMF_CODE",readonly=on \
+            -drive if=pflash,format=raw,unit=1,file=build/OVMF_VARS.fd \
+            -boot order=d \
+            -cdrom build/prosenjitOS.iso \
+            -device qemu-xhci,id=usb \
+            -display none \
+            -serial stdio \
+            -no-reboot \
+            -no-shutdown \
+            -d int,guest_errors \
+            -D build/qemu-uefi-debug.log 2>&1 | tee build/qemu-uefi-serial.log
+          pipeline_status=( "${PIPESTATUS[@]}" )
+          qemu_status=${pipeline_status[0]:-1}
+          tee_status=${pipeline_status[1]:-1}
+          set -e
+
+          if (( qemu_status != 0 && qemu_status != 124 )); then
+            echo "::error::UEFI QEMU exited with unexpected status: $qemu_status"
+            exit "$qemu_status"
+          fi
+          if (( tee_status != 0 )) || [[ ! -s build/qemu-uefi-serial.log ]]; then
+            echo "::error::UEFI QEMU serial log is missing or incomplete."
+            exit 1
+          fi
+
+          cat build/qemu-uefi-serial.log
+          require_uefi_log() {
+            local marker="$1"
+            if ! grep -Fq "$marker" build/qemu-uefi-serial.log; then
+              echo "::error::Missing UEFI AP-startup milestone: $marker"
+              grep -E 'ACPI|CPU topology|AP private|AP C-entry|AP startup' build/qemu-uefi-serial.log || true
+              exit 1
+            fi
+          }
+
+          require_uefi_log "ProsenjitOS: ACPI MADT parsed; CPUs=0x0000000000000002"
+          require_uefi_log "ProsenjitOS: AP private IDT/GDT/TSS and bootstrap/IST stack preparation validated; candidates=0x0000000000000001"
+          require_uefi_log "ProsenjitOS: AP C-entry verified and READY; online/scheduler admission withheld; READY=0x0000000000000001, ONLINE=0x0000000000000001"
+          echo "UEFI/OVMF two-vCPU AP C-entry READY validation passed; AP scheduling remains gated."
 
       - name: Boot-test native BIOS image in QEMU
         if: steps.changes.outputs.native_boot == 'true'
