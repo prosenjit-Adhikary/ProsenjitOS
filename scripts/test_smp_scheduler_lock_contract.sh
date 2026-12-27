@@ -167,7 +167,8 @@ awk '
 # admission completes, otherwise all CPUs can own one user thread and leave the
 # shared run queue empty before the timer-preemption regression begins.
 grep -Fq 'worker_thread_4' "$K"
-grep -Fq 'worker_stack_4_va' "$K"
+grep -Fq 'worker_stack_4_va = 0x0000008000010000ULL' "$K"
+grep -Fq 'worker_stack_4_va <' "$K"
 grep -Fq 'CPL3 spare process worker queued after AP admission' "$K"
 python3 - "$K" <<'PY'
 from pathlib import Path
