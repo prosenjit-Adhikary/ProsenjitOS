@@ -547,6 +547,19 @@ int pros_cpu_local_tlb_request_finish(struct pros_cpu_local *cpu,
     request = __atomic_load_n(&cpu->tlb_ipi_request_generation,
                               __ATOMIC_ACQUIRE);
     ack = __atomic_load_n(&cpu->tlb_ipi_ack_generation, __ATOMIC_ACQUIRE);
+    abandoned = __atomic_load_n(&cpu->tlb_ipi_abandoned_generation,
+                                __ATOMIC_ACQUIRE);
+
+    /*
+     * Retiring a generation is idempotent. A transport callback may report
+     * ambiguity after the target has already ACKed and another waiter has
+     * released busy=0; a later waiter must still be able to retire its ticket
+     * bit without mistaking the completed generation for a state error.
+     */
+    if (state == 0u && request == generation && ack == generation &&
+        abandoned == 0u)
+        return PROS_CPU_LOCAL_OK;
+
     if ((state != 1u && state != 2u && state != 3u) ||
         request != generation || ack == UINT64_MAX ||
         (ack != generation && request != ack + 1u))
