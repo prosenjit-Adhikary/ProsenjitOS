@@ -15,3 +15,8 @@ COMMON=(
   "${COMMON[@]}" "$ROOT/user/apps/paint/paint_ui.c" \
   "$ROOT/tests/paint_ui_test.c" -o "$TMP_DIR/paint_ui_test"
 (cd "$TMP_DIR" && ./paint_ui_test)
+
+"$CC_BIN" -std=c11 -Wall -Wextra -Werror -pedantic -O2 \
+  "${COMMON[@]}" "$ROOT/user/apps/paint/paint_ui.c" \
+  "$ROOT/user/apps/paint/paint_app.c" "$ROOT/tests/paint_app_test.c" -o "$TMP_DIR/paint_app_test"
+(cd "$TMP_DIR" && ./paint_app_test)
