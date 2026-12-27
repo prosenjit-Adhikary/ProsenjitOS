@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+trap 'rc=$?; echo "::error::SMP scheduler contract assertion failed at line ${LINENO}: ${BASH_COMMAND} (exit ${rc})" >&2; exit "$rc"' ERR
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 T="$ROOT/kernel/thread.c"
 B="$ROOT/boot/entry.asm"
