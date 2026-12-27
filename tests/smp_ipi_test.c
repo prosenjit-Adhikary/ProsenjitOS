@@ -112,6 +112,22 @@ int main(void)
               &cpu, PROS_APIC_VECTOR_RESCHEDULE, &ops) ==
           PROS_SMP_IPI_OK);
     CHECK(__atomic_load_n(&cpu.reschedule_pending, __ATOMIC_ACQUIRE) == 1u);
+    CHECK(pros_smp_ipi_take_reschedule_local(&cpu) == 1);
+    CHECK(__atomic_load_n(&cpu.reschedule_pending, __ATOMIC_ACQUIRE) == 0u);
+    CHECK(pros_smp_ipi_take_reschedule_local(&cpu) == 0);
+
+    /* Offline/not-ready CPUs retain the request instead of scheduling. */
+    cpu.reschedule_pending = 1u;
+    cpu.ipi_ready = 0u;
+    CHECK(pros_smp_ipi_take_reschedule_local(&cpu) == 0);
+    CHECK(cpu.reschedule_pending == 1u);
+    cpu.ipi_ready = 1u;
+    cpu.online = 0u;
+    CHECK(pros_smp_ipi_take_reschedule_local(&cpu) == 0);
+    CHECK(cpu.reschedule_pending == 1u);
+    cpu.online = 1u;
+    CHECK(pros_smp_ipi_take_reschedule_local(&cpu) == 1);
+    CHECK(cpu.reschedule_pending == 0u);
     CHECK(fake.eois == 6u);
 
     CHECK(pros_smp_ipi_dispatch_local(&cpu, 0x44u, &ops) ==
