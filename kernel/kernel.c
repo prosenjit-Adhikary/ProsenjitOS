@@ -4775,7 +4775,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     ((volatile uint8_t *)(uintptr_t)user_data_page)[8] = 0u;
     volatile uint64_t *user_handoff_counter =
-        (volatile uint64_t *)(uintptr_t)user_data_page + 2u;
+        (volatile uint64_t *)(uintptr_t)user_data_page + 3u;
     __atomic_store_n(user_handoff_counter, 0u, __ATOMIC_RELEASE);
     if (thread_set_user_handoff_probe(
             &init_process, user_handoff_counter) != 0) {
