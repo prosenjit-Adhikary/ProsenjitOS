@@ -31,6 +31,12 @@ static void thread_registry_lock_release(uint64_t flags)
 {
     pros_ticket_lock_release(&thread_registry_lock, flags);
 }
+#ifndef PROSENJIT_HOST_TEST
+static int thread_pending_acquire_matches_locked(
+    const struct pros_thread *thread);
+static void thread_pending_acquire_clear_locked(
+    const struct pros_thread *thread);
+#endif
 #ifdef PROSENJIT_HOST_TEST
 /* Host fixtures model one CPU; production reads the executing CPU-local slot. */
 static struct pros_thread *host_current_thread;
@@ -78,6 +84,8 @@ static int thread_is_current_on_any_cpu(const struct pros_thread *thread)
         if (__atomic_load_n(&cpu->current_thread, __ATOMIC_ACQUIRE) ==
                 (uint64_t)(uintptr_t)thread ||
             __atomic_load_n(&cpu->pending_thread_release, __ATOMIC_ACQUIRE) ==
+                (uint64_t)(uintptr_t)thread ||
+            __atomic_load_n(&cpu->pending_thread_acquire, __ATOMIC_ACQUIRE) ==
                 (uint64_t)(uintptr_t)thread)
             return 1;
     }
@@ -107,6 +115,8 @@ static int thread_stack_active_on_any_cpu(const struct pros_thread *thread)
         if (__atomic_load_n(&cpu->current_thread, __ATOMIC_ACQUIRE) ==
                 (uint64_t)(uintptr_t)thread ||
             __atomic_load_n(&cpu->pending_thread_release, __ATOMIC_ACQUIRE) ==
+                (uint64_t)(uintptr_t)thread ||
+            __atomic_load_n(&cpu->pending_thread_acquire, __ATOMIC_ACQUIRE) ==
                 (uint64_t)(uintptr_t)thread ||
             __atomic_load_n(&cpu->kernel_stack_top, __ATOMIC_ACQUIRE) == top)
             return 1;
@@ -139,7 +149,12 @@ static int thread_process_current_on_any_cpu(
                                            __ATOMIC_ACQUIRE);
             struct pros_thread *current =
                 (struct pros_thread *)(uintptr_t)raw;
-            if (current && current->process == process) {
+            uint64_t pending_raw = __atomic_load_n(
+                &registry->cpus[i].pending_thread_acquire, __ATOMIC_ACQUIRE);
+            struct pros_thread *pending =
+                (struct pros_thread *)(uintptr_t)pending_raw;
+            if ((current && current->process == process) ||
+                (pending && pending->process == process)) {
                 found = 1;
                 break;
             }
@@ -232,12 +247,17 @@ static void thread_clear_current_segment_state(void)
 static void thread_publish_current(struct pros_thread *next)
 {
     uint64_t flags = thread_irq_save_disable();
+    uint64_t registry_flags = thread_registry_lock_acquire();
+    if (!thread_pending_acquire_matches_locked(next))
+        thread_segment_state_fail_closed();
     if (pros_segment_state_switch(thread_current_local(), next) !=
         PROS_SEGMENT_STATE_OK)
         thread_segment_state_fail_closed();
     if (thread_set_current_local(next) != 0)
         thread_segment_state_fail_closed();
-    thread_current_local()->state = PROS_THREAD_RUNNING;
+    next->state = PROS_THREAD_RUNNING;
+    thread_pending_acquire_clear_locked(next);
+    thread_registry_lock_release(registry_flags);
     thread_irq_restore(flags);
 }
 #endif
@@ -348,6 +368,41 @@ uint64_t thread_switch_completion_stack_top(void)
 
 static struct pros_thread *thread_registry;
 static volatile uint64_t user_user_handoff_count;
+
+/* Caller holds thread_registry_lock. */
+static int thread_registry_contains_locked(const struct pros_thread *thread)
+{
+    if (!thread)
+        return 0;
+    for (struct pros_thread *it = thread_registry; it; it = it->registry_next)
+        if (it == thread)
+            return 1;
+    return 0;
+}
+
+#ifndef PROSENJIT_HOST_TEST
+/* Caller holds thread_registry_lock; the pending slot protects this record. */
+static int thread_pending_acquire_matches_locked(
+    const struct pros_thread *thread)
+{
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    return cpu && thread_registry_contains_locked(thread) &&
+        __atomic_load_n(&cpu->pending_thread_acquire, __ATOMIC_ACQUIRE) ==
+            (uint64_t)(uintptr_t)thread;
+}
+
+static void thread_pending_acquire_clear_locked(
+    const struct pros_thread *thread)
+{
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    uint64_t expected = (uint64_t)(uintptr_t)thread;
+    if (!cpu || expected == 0u ||
+        !__atomic_compare_exchange_n(&cpu->pending_thread_acquire, &expected,
+                                     0u, 0, __ATOMIC_RELEASE,
+                                     __ATOMIC_ACQUIRE))
+        thread_segment_state_fail_closed();
+}
+#endif
 
 extern uint64_t cpu_get_kernel_stack(void);
 extern char stack_top[];
@@ -1136,21 +1191,19 @@ int thread_enqueue(struct pros_thread *thread) {
     thread_runq_lock_release(flags);
     return rc;
 }
-struct pros_thread *thread_dequeue(void) {
-    if (!thread_scheduler_cpu_execution_allowed()) return 0;
-    uint64_t flags = thread_runq_lock_acquire();
+/* Caller holds thread_runq_lock. */
+static struct pros_thread *thread_dequeue_locked(void)
+{
     struct pros_thread *previous = 0;
     struct pros_thread *thread = runq_head;
 
-    /* Never dequeue a thread still executing or between two kernel stacks. */
+    /* Never dequeue a thread still executing or in a CPU transition slot. */
     while (thread && thread_is_current_on_any_cpu(thread)) {
         previous = thread;
         thread = thread->next;
     }
-    if (!thread) {
-        thread_runq_lock_release(flags);
+    if (!thread)
         return 0;
-    }
     if (previous)
         previous->next = thread->next;
     else
@@ -1161,8 +1214,98 @@ struct pros_thread *thread_dequeue(void) {
         runq_tail = previous;
     thread->next = 0;
     thread->prev = 0;
+    return thread;
+}
+
+struct pros_thread *thread_dequeue(void)
+{
+    struct pros_thread *thread;
+    if (!thread_scheduler_cpu_execution_allowed()) return 0;
+    uint64_t flags = thread_runq_lock_acquire();
+    thread = thread_dequeue_locked();
     thread_runq_lock_release(flags);
     return thread;
+}
+
+/*
+ * Atomically remove and pin a scheduler candidate against concurrent process
+ * termination/reaping. Lock order is registry -> runqueue, matching all
+ * lifecycle/reaper paths. The BSP boot self-test uses raw thread_dequeue()
+ * before AP admission; all production schedulers use this pinned path.
+ */
+static struct pros_thread *thread_dequeue_pinned(void)
+{
+#ifdef PROSENJIT_HOST_TEST
+    return thread_dequeue();
+#else
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    struct pros_thread *thread;
+    uint64_t registry_flags;
+    uint64_t runq_flags;
+    if (!cpu)
+        return 0;
+    registry_flags = thread_registry_lock_acquire();
+    if (__atomic_load_n(&cpu->pending_thread_acquire, __ATOMIC_ACQUIRE) != 0u) {
+        thread_registry_lock_release(registry_flags);
+        thread_segment_state_fail_closed();
+    }
+    runq_flags = thread_runq_lock_acquire();
+    thread = thread_dequeue_locked();
+    if (thread) {
+        if (!thread_registry_contains_locked(thread)) {
+            thread_runq_lock_release(runq_flags);
+            thread_registry_lock_release(registry_flags);
+            thread_segment_state_fail_closed();
+        }
+        __atomic_store_n(&cpu->pending_thread_acquire,
+                         (uint64_t)(uintptr_t)thread, __ATOMIC_RELEASE);
+    }
+    thread_runq_lock_release(runq_flags);
+    thread_registry_lock_release(registry_flags);
+    return thread;
+#endif
+}
+
+/*
+ * Cancel a candidate pin. On a recoverable switch failure, requeue only after
+ * revalidating registry membership and process admission under the same lock
+ * order used by termination/reaping. A dying candidate is left for its reaper.
+ */
+static void thread_pending_acquire_cancel(struct pros_thread *thread,
+                                          int requeue)
+{
+#ifdef PROSENJIT_HOST_TEST
+    (void)thread;
+    (void)requeue;
+#else
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    uint64_t registry_flags;
+    if (!cpu || !thread)
+        thread_segment_state_fail_closed();
+    registry_flags = thread_registry_lock_acquire();
+    if (!thread_pending_acquire_matches_locked(thread))
+        thread_segment_state_fail_closed();
+
+    if (requeue && thread->state != PROS_THREAD_DEAD &&
+        thread->state != PROS_THREAD_BLOCKED) {
+        uint64_t runq_flags;
+        if (!thread_process_runnable(thread))
+            thread->state = thread_ineligible_state(thread);
+        if (thread->state != PROS_THREAD_DEAD &&
+            thread->state != PROS_THREAD_BLOCKED) {
+            runq_flags = thread_runq_lock_acquire();
+            if (!thread_is_queued_locked(thread) &&
+                thread_enqueue_locked(thread, 0) != 0) {
+                thread_runq_lock_release(runq_flags);
+                thread_segment_state_fail_closed();
+            }
+            thread_runq_lock_release(runq_flags);
+        }
+    }
+
+    thread_pending_acquire_clear_locked(thread);
+    thread_registry_lock_release(registry_flags);
+#endif
 }
 struct pros_thread *thread_current(void) {
     if (!thread_scheduler_cpu_execution_allowed()) return 0;
@@ -1177,15 +1320,21 @@ static int thread_schedule_internal(int defer_release)
     struct pros_thread *next;
     struct pros_thread *prev = thread_current_local();
 
-    do {
-        next = thread_dequeue();
+    for (;;) {
+        next = thread_dequeue_pinned();
         if (!next) goto out;
         if (!thread_process_runnable(next)) {
             /* A blocked kernel worker remains wakeable; invalid owners die. */
             next->state = thread_ineligible_state(next);
         }
-    } while (next->state == PROS_THREAD_DEAD ||
-             next->state == PROS_THREAD_BLOCKED);
+        if (next->state == PROS_THREAD_DEAD ||
+            next->state == PROS_THREAD_BLOCKED) {
+            thread_pending_acquire_cancel(next, 0);
+            next = 0;
+            continue;
+        }
+        break;
+    }
 
     /*
      * Publish the outgoing execution pin before making the thread visible to
@@ -1193,7 +1342,7 @@ static int thread_schedule_internal(int defer_release)
      */
     if (defer_release && prev && prev != next) {
         if (thread_pending_release_begin(prev) != 0) {
-            (void)thread_enqueue(next);
+            thread_pending_acquire_cancel(next, 1);
             goto out;
         }
         pending_set = 1;
@@ -1203,7 +1352,7 @@ static int thread_schedule_internal(int defer_release)
         if (thread_enqueue(prev) != 0) {
             if (pending_set)
                 thread_pending_release_cancel(prev);
-            (void)thread_enqueue(next);
+            thread_pending_acquire_cancel(next, 1);
             goto out;
         }
     }
@@ -1214,7 +1363,7 @@ static int thread_schedule_internal(int defer_release)
         if (prev && prev != next && prev->state == PROS_THREAD_READY &&
             thread_remove_queued(prev) == 0)
             prev->state = PROS_THREAD_RUNNING;
-        (void)thread_enqueue(next);
+        thread_pending_acquire_cancel(next, 1);
         goto out;
     }
 
@@ -1226,7 +1375,7 @@ static int thread_schedule_internal(int defer_release)
         if (prev && prev != next && prev->state == PROS_THREAD_READY &&
             thread_remove_queued(prev) == 0)
             prev->state = PROS_THREAD_RUNNING;
-        (void)thread_enqueue(next);
+        thread_pending_acquire_cancel(next, 1);
         goto out;
     }
 
@@ -1345,8 +1494,8 @@ static struct pros_interrupt_frame *thread_schedule_interrupt_internal(
         }
     }
     struct pros_thread *next;
-    do {
-        next = thread_dequeue();
+    for (;;) {
+        next = thread_dequeue_pinned();
         if (!next) {
             /*
              * There is not yet a dedicated idle thread. Returning the saved
@@ -1389,8 +1538,14 @@ static struct pros_interrupt_frame *thread_schedule_interrupt_internal(
             next->blocked_syscall = 0;
             next->state = PROS_THREAD_DEAD;
         }
-    } while (next->state == PROS_THREAD_DEAD ||
-             next->state == PROS_THREAD_BLOCKED);
+        if (next->state == PROS_THREAD_DEAD ||
+            next->state == PROS_THREAD_BLOCKED) {
+            thread_pending_acquire_cancel(next, 0);
+            next = 0;
+            continue;
+        }
+        break;
+    }
 
     /*
      * Queue the interrupted thread before changing address spaces. If the
@@ -1405,7 +1560,7 @@ static struct pros_interrupt_frame *thread_schedule_interrupt_internal(
      */
     if (defer_release && prev && prev != next) {
         if (thread_pending_release_begin(prev) != 0) {
-            (void)thread_enqueue(next);
+            thread_pending_acquire_cancel(next, 1);
             return current_frame;
         }
         pending_set = 1;
@@ -1417,7 +1572,7 @@ static struct pros_interrupt_frame *thread_schedule_interrupt_internal(
         } else if (thread_enqueue(prev) != 0) {
             if (pending_set)
                 thread_pending_release_cancel(prev);
-            (void)thread_enqueue(next);
+            thread_pending_acquire_cancel(next, 1);
             return current_frame;
         }
     }
@@ -1427,7 +1582,7 @@ static struct pros_interrupt_frame *thread_schedule_interrupt_internal(
         if (prev && prev->state == PROS_THREAD_READY &&
             thread_remove_queued(prev) == 0)
             prev->state = PROS_THREAD_RUNNING;
-        (void)thread_enqueue(next);
+        thread_pending_acquire_cancel(next, 1);
         if (thread_interrupt_should_park_after_switch_failure(prev)) {
             prev->state = thread_ineligible_state(prev);
             thread_clear_current_segment_state();
@@ -1446,7 +1601,7 @@ static struct pros_interrupt_frame *thread_schedule_interrupt_internal(
         if (prev && prev->state == PROS_THREAD_READY &&
             thread_remove_queued(prev) == 0)
             prev->state = PROS_THREAD_RUNNING;
-        (void)thread_enqueue(next);
+        thread_pending_acquire_cancel(next, 1);
 
         /* Never iret back into a process that became blocked/quarantined while
          * running, even if switching to its replacement failed. Keep the CPU

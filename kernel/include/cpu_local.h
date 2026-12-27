@@ -78,6 +78,8 @@ struct pros_cpu_local {
     volatile uint64_t tlb_ipi_abandoned_generation;
     volatile uint64_t tlb_ipi_virtual_address;
     volatile uint64_t tlb_ipi_invalidation_count;
+    /* Thread dequeued for this CPU but not yet published as current_thread. */
+    volatile uint64_t pending_thread_acquire;
 } __attribute__((aligned(64)));
 
 struct pros_cpu_local_registry {

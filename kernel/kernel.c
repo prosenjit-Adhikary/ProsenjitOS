@@ -1550,6 +1550,7 @@ static int kernel_ap_admit_ready_cpus(void)
             __atomic_load_n(&cpu->current_thread, __ATOMIC_ACQUIRE) != 0u ||
             __atomic_load_n(&cpu->current_process, __ATOMIC_ACQUIRE) != 0u ||
             __atomic_load_n(&cpu->pending_thread_release, __ATOMIC_ACQUIRE) != 0u ||
+            __atomic_load_n(&cpu->pending_thread_acquire, __ATOMIC_ACQUIRE) != 0u ||
             __atomic_load_n(&cpu->ap_timer_test_state, __ATOMIC_ACQUIRE) != 1u ||
             __atomic_load_n(&cpu->timer_local_tick_count, __ATOMIC_ACQUIRE) == 0u ||
             __atomic_load_n(&cpu->lapic_timer_eoi_count, __ATOMIC_ACQUIRE) == 0u) {
