@@ -55,43 +55,83 @@ extern uint64_t cpu_get_kernel_stack(void);
 
 static int syscall_entry_stack_verified;
 
-static int syscall_validate_entry_stack(const volatile uint64_t *cpu_frame) {
+static int syscall_validate_entry_stack(
+    const volatile uint64_t *cpu_frame)
+{
     /*
      * syscall_selftest() and other in-kernel callers exercise the dispatcher
      * with synthetic frames. Only a frame whose saved CS has CPL3 came from
      * the privilege transition and is subject to the RSP0/IRET-tail checks.
      */
+    struct pros_thread *thread;
+    uint64_t rsp, base, top;
+
     if ((cpu_frame[1] & 3u) != 3u)
         return 0;
 
-    struct pros_thread *thread = thread_current();
-    uint64_t rsp;
-    __asm__ volatile ("mov %%rsp, %0" : "=r"(rsp));
-    if (!thread || !thread->kernel_stack_base ||
+    thread = thread_current();
+    if (!thread)
+        return -1;
+    if (!thread->kernel_stack_base ||
         thread->kernel_stack_size < PROS_THREAD_KERNEL_STACK_SIZE)
-        return -1;
+        return -2;
 
-    uint64_t base = (uint64_t)(uintptr_t)thread->kernel_stack_base;
+    base = (uint64_t)(uintptr_t)thread->kernel_stack_base;
     if (base > UINT64_MAX - thread->kernel_stack_size)
-        return -1;
-    uint64_t top = base + thread->kernel_stack_size;
-    if (rsp < base || rsp >= top || cpu_get_kernel_stack() != top)
-        return -1;
+        return -3;
+    top = base + thread->kernel_stack_size;
+    __asm__ volatile ("mov %%rsp, %0" : "=r"(rsp));
+    if (rsp < base || rsp >= top)
+        return -4;
+    if (cpu_get_kernel_stack() != top)
+        return -5;
 
     /* CPL3 -> CPL0 entry must provide the complete hardware IRET tail. */
-    if ((cpu_frame[4] & 3u) != 3u ||
-        cpu_frame[3] == 0 || cpu_frame[3] >= 0x0000800000000000ULL)
-        return -1;
+    if ((cpu_frame[4] & 3u) != 3u)
+        return -6;
+    if (cpu_frame[3] == 0 ||
+        cpu_frame[3] >= 0x0000800000000000ULL)
+        return -7;
     return 0;
 }
 
 void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame) {
     if (!registers || !cpu_frame) return;
 
-    if (syscall_validate_entry_stack(cpu_frame) != 0) {
-        syscall_serial_write("ProsenjitOS: ERROR CPL3 syscall did not enter on the owning RSP0 stack/frame\n");
-        registers[0] = PROSENJIT_SYSCALL_EPERM;
-        return;
+    {
+        int stack_rc = syscall_validate_entry_stack(cpu_frame);
+        if (stack_rc != 0) {
+            struct pros_thread *thread = thread_current();
+            uint64_t rsp, base = 0u, top = 0u;
+            __asm__ volatile ("mov %%rsp, %0" : "=r"(rsp));
+            if (thread && thread->kernel_stack_base &&
+                thread->kernel_stack_size <= UINT64_MAX -
+                    (uint64_t)(uintptr_t)thread->kernel_stack_base) {
+                base = (uint64_t)(uintptr_t)thread->kernel_stack_base;
+                top = base + thread->kernel_stack_size;
+            }
+            syscall_serial_write("ProsenjitOS: ERROR CPL3 syscall entry-stack validation; reason=");
+            syscall_serial_hex64((uint64_t)(int64_t)stack_rc);
+            syscall_serial_write("; thread=");
+            syscall_serial_hex64((uint64_t)(uintptr_t)thread);
+            syscall_serial_write("; RSP=");
+            syscall_serial_hex64(rsp);
+            syscall_serial_write("; stack-base=");
+            syscall_serial_hex64(base);
+            syscall_serial_write("; stack-top=");
+            syscall_serial_hex64(top);
+            syscall_serial_write("; TSS-RSP0=");
+            syscall_serial_hex64(cpu_get_kernel_stack());
+            syscall_serial_write("; CS=");
+            syscall_serial_hex64(cpu_frame[1]);
+            syscall_serial_write("; user-RSP=");
+            syscall_serial_hex64(cpu_frame[3]);
+            syscall_serial_write("; SS=");
+            syscall_serial_hex64(cpu_frame[4]);
+            syscall_serial_write("\n");
+            registers[0] = PROSENJIT_SYSCALL_EPERM;
+            return;
+        }
     }
 #ifndef PROSENJIT_HOST_TEST
     if ((cpu_frame[1] & 3u) == 3u) {
