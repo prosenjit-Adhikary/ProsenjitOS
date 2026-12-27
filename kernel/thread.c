@@ -1205,13 +1205,14 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
 int thread_block(void *wait_channel) {
     if (!thread_scheduler_cpu_execution_allowed()) return -1;
     uint64_t flags = thread_runq_lock_acquire();
-    if (!thread_current_local() || !wait_channel ||
-        thread_current_local()->state != PROS_THREAD_RUNNING) {
+    struct pros_thread *current = thread_current_local();
+    if (!current || !wait_channel ||
+        current->state != PROS_THREAD_RUNNING) {
         thread_runq_lock_release(flags);
         return -1;
     }
-    thread_current_local()->wait_channel = wait_channel;
-    thread_current_local()->state = PROS_THREAD_BLOCKED;
+    current->wait_channel = wait_channel;
+    current->state = PROS_THREAD_BLOCKED;
     thread_runq_lock_release(flags);
     return 0;
 }
