@@ -2239,7 +2239,6 @@ static int kernel_ap_admit_ready_cpus(uint32_t expected_process_threads)
             kernel_ap_admission_report_failure("ONLINE-publication-lookup", i, 0);
             return -13;
         }
-        __atomic_store_n(&cpu->online, 1u, __ATOMIC_RELEASE);
         {
             struct pros_cpu_local_timer_stats timer_stats;
             if (pros_cpu_local_timer_stats_snapshot(cpu, &timer_stats) !=
@@ -2247,12 +2246,14 @@ static int kernel_ap_admit_ready_cpus(uint32_t expected_process_threads)
                 if (saved_flags & (1ULL << 9))
                     __asm__ volatile ("sti" ::: "memory");
                 kernel_ap_admission_report_failure(
-                    "ONLINE-timer-snapshot", i, cpu);
+                    "pre-ONLINE-timer-snapshot", i, cpu);
                 return -13;
             }
             timer_ticks_before[i] = timer_stats.ticks;
             timer_eoi_before[i] = timer_stats.eoi_count;
         }
+        /* Do not publish ONLINE until the coherent baseline is available. */
+        __atomic_store_n(&cpu->online, 1u, __ATOMIC_RELEASE);
         ++admitted;
     }
 
