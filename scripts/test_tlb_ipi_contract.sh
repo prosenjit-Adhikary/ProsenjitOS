@@ -277,14 +277,17 @@ for token in ("pros_cpu_runtime_mark_online(",
               "timer_progress", '"post-ONLINE-timer/EOI"'):
     if token not in admit:
         raise SystemExit(f"post-ONLINE final-stack timer/EOI gate is missing: {token}")
-online_publish = admit.find("__atomic_store_n(&cpu->online, 1u, __ATOMIC_RELEASE)")
 tick_snapshot = admit.find("timer_ticks_before[i] =")
 eoi_snapshot = admit.find("timer_eoi_before[i] =")
+online_publish = admit.find("__atomic_store_n(&cpu->online, 1u, __ATOMIC_RELEASE)")
 timer_wait = admit.find("timer_progress = 1u")
-if min(online_publish, tick_snapshot, eoi_snapshot, timer_wait) < 0 or not (
-        online_publish < tick_snapshot < timer_wait and
-        online_publish < eoi_snapshot < timer_wait):
-    raise SystemExit("final-stack timer/EOI must be checked after ONLINE publication")
+baseline_snapshot = admit.rfind(
+    "pros_cpu_local_timer_stats_snapshot(cpu, &timer_stats)", 0, online_publish)
+if min(baseline_snapshot, online_publish, tick_snapshot, eoi_snapshot, timer_wait) < 0 or not (
+        baseline_snapshot < tick_snapshot < online_publish < timer_wait and
+        baseline_snapshot < eoi_snapshot < online_publish < timer_wait):
+    raise SystemExit(
+        "coherent timer baseline must precede ONLINE and final-stack timer/EOI must follow it")
 
 for token in ("call kernel_ap_ready_idle_entry", "movq %2, %%rsi",
               "movq %1, %%rdi", "movq %0, %%rsp"):
