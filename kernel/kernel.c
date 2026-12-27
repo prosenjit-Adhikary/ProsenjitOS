@@ -1028,46 +1028,25 @@ void kernel_ap_ready_idle_entry(
     struct pros_cpu_local *cpu,
     struct pros_ap_startup_mailbox *mailbox)
 {
-    uint64_t periodic_ticks_before;
-    uint64_t periodic_eoi_before;
-    uint8_t periodic_timer_delivered = 0u;
-
     if (!cpu || !mailbox)
         kernel_ap_entry_fail(mailbox);
 
-    periodic_ticks_before = __atomic_load_n(
-        &cpu->timer_local_tick_count, __ATOMIC_ACQUIRE);
-    periodic_eoi_before = __atomic_load_n(
-        &cpu->lapic_timer_eoi_count, __ATOMIC_ACQUIRE);
-
-    /* Test the actual final AP stack with interrupts enabled, not readback. */
-    __asm__ volatile ("sti" ::: "memory");
-    for (uint32_t spins = 0u; spins < 1000000000u; ++spins) {
-        if (__atomic_load_n(&cpu->timer_local_tick_count,
-                            __ATOMIC_ACQUIRE) > periodic_ticks_before &&
-            __atomic_load_n(&cpu->lapic_timer_eoi_count,
-                            __ATOMIC_ACQUIRE) > periodic_eoi_before) {
-            periodic_timer_delivered = 1u;
-            break;
-        }
-        __asm__ volatile ("pause" ::: "memory");
-    }
-    __asm__ volatile ("cli" ::: "memory");
-
-    if (!periodic_timer_delivered ||
-        __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u ||
-        __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 1u) {
-        __atomic_store_n(&cpu->ap_timer_test_state, 2u, __ATOMIC_RELEASE);
-        __atomic_store_n(&cpu->ipi_ready, 0u, __ATOMIC_RELEASE);
-        pros_apic_lapic_disable_delivery(
-            (volatile uint32_t *)(uintptr_t)boot_lapic_probe.virtual_address,
-            boot_lapic_probe.info.max_lvt_entry);
+    /*
+     * The C-entry has already observed a one-shot timer/EOI and a periodic
+     * timer/EOI before handing off to this final private bootstrap stack.
+     * Do not wait for a second pre-READY periodic tick here: the BSP has its
+     * own bounded READY deadline. A further timer/EOI on this stack is
+     * verified by the BSP after ONLINE publication in
+     * kernel_ap_admit_ready_cpus().
+     */
+    if (__atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 1u ||
+        __atomic_load_n(&cpu->ap_timer_test_state, __ATOMIC_ACQUIRE) != 1u ||
+        __atomic_load_n(&cpu->timer_local_tick_count, __ATOMIC_ACQUIRE) < 2u ||
+        __atomic_load_n(&cpu->lapic_timer_eoi_count, __ATOMIC_ACQUIRE) < 2u)
         kernel_ap_entry_fail(mailbox);
-    }
 
-    /* Runtime READY follows a verified periodic tick/EOI on the bootstrap
-     * stack. The mailbox READY edge is last; after it we never read the
-     * shared startup mailbox again. */
+    /* Publish READY from the final stack only after the C-entry timer tests. */
     if (pros_cpu_runtime_mark_ready(
             &boot_cpu_runtime_state, cpu->logical_id, cpu->apic_id) !=
         PROS_CPU_RUNTIME_OK)
@@ -1329,9 +1308,10 @@ void pros_ap_kernel_entry(struct pros_ap_startup_mailbox *mailbox,
     }
 
     /*
-     * Runtime READY and the mailbox READY edge are deliberately deferred to
-     * kernel_ap_ready_idle_entry(). That function first switches to the final
-     * bootstrap stack and verifies another periodic timer interrupt/EOI there.
+     * The one-shot and first periodic timer/EOI checks have passed in C-entry.
+     * Switch to the final bootstrap stack; READY is published there without
+     * a second pre-READY timer wait. The BSP verifies a subsequent timer/EOI
+     * after ONLINE publication.
      */
     kernel_ap_idle_on_bootstrap_stack(cpu, mailbox);
 }
