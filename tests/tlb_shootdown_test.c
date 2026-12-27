@@ -224,6 +224,18 @@ int main(void)
         CHECK(registry.cpus[2].tlb_ipi_ack_generation == late_generation);
         CHECK(registry.cpus[2].tlb_ipi_busy == 2u);
 
+        /*
+         * Even though the ACK is visible, a different address-space sender
+         * must not steal this generation before its original ticket retires.
+         */
+        CHECK(pros_cpu_local_tlb_request_begin(
+                  &registry.cpus[2], 0x6600u,
+                  &rejected_generation) == PROS_CPU_LOCAL_EBUSY);
+        CHECK(rejected_generation == 0xBADu);
+        CHECK(registry.cpus[2].tlb_ipi_request_generation == late_generation);
+        CHECK(registry.cpus[2].tlb_ipi_ack_generation == late_generation);
+        CHECK(registry.cpus[2].tlb_ipi_busy == 2u);
+
         /* The retry observes the ACK and retires without another IPI send. */
         CHECK(pros_tlb_shootdown_wait(
                   &registry, &ticket, &ops, 8u) == PROS_TLB_SHOOTDOWN_OK);
@@ -232,6 +244,21 @@ int main(void)
         CHECK(fake.sends == sends_before_retry);
         CHECK(registry.cpus[2].tlb_ipi_busy == 0u);
         CHECK(registry.cpus[2].tlb_ipi_abandoned_generation == 0u);
+
+        /* Only after original-ticket retirement may a later generation start. */
+        {
+            uint64_t next_generation = 0u;
+            CHECK(pros_cpu_local_tlb_request_begin(
+                      &registry.cpus[2], 0x6600u,
+                      &next_generation) == PROS_CPU_LOCAL_OK);
+            CHECK(next_generation == late_generation + 1u);
+            CHECK(pros_cpu_local_tlb_request_handle(
+                      &registry.cpus[2], fake_invalidate, &fake) ==
+                  PROS_CPU_LOCAL_OK);
+            CHECK(pros_cpu_local_tlb_request_finish(
+                      &registry.cpus[2], next_generation, 0u) ==
+                  PROS_CPU_LOCAL_OK);
+        }
     }
 
     /*
@@ -360,6 +387,6 @@ int main(void)
     registry.cpus[1].tlb_ipi_ack_generation = 0u;
     registry.cpus[1].tlb_ipi_virtual_address = 0u;
 
-    puts("tlb_shootdown_test: PASS (active-mask fanout, partial start, delayed late-ACK retirement, same-generation retry, ambiguous post-delivery outcome and fail-closed validation)");
+    puts("tlb_shootdown_test: PASS (active-mask fanout, delayed late-ACK ticket ownership, same-generation retry, ambiguous post-delivery outcome and fail-closed validation)");
     return 0;
 }
