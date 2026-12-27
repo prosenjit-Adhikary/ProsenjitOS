@@ -256,13 +256,13 @@ static void serial_write_hex64_line(const char *prefix, uint64_t value,
     while (__atomic_exchange_n(&serial_line_lock, 1u, __ATOMIC_ACQUIRE) != 0u)
         __asm__ volatile ("pause" ::: "memory");
 
-    for (uint32_t i = 0u; prefix[i] != '\\0'; ++i) {
-        if (prefix[i] == '\\n') serial_putc('\\r');
+    for (uint32_t i = 0u; prefix[i] != '\0'; ++i) {
+        if (prefix[i] == '\n') serial_putc('\r');
         serial_putc(prefix[i]);
     }
     serial_hex64(value);
-    for (uint32_t i = 0u; suffix[i] != '\\0'; ++i) {
-        if (suffix[i] == '\\n') serial_putc('\\r');
+    for (uint32_t i = 0u; suffix[i] != '\0'; ++i) {
+        if (suffix[i] == '\n') serial_putc('\r');
         serial_putc(suffix[i]);
     }
 
@@ -1176,11 +1176,11 @@ void kernel_ap_idle_on_bootstrap_stack(
         __atomic_load_n(&cpu->kernel_stack_top, __ATOMIC_ACQUIRE) != top) {
         serial_write("ProsenjitOS: AP bootstrap stack rejected; top=");
         serial_hex64(top);
-        serial_write("\\n");
+        serial_write("\n");
         kernel_ap_entry_halt();
     }
 
-    serial_write_hex64_line("ProsenjitOS: AP bootstrap stack validated; top=", top, "\\n");
+    serial_write_hex64_line("ProsenjitOS: AP bootstrap stack validated; top=", top, "\n");
 
     __asm__ volatile (
         "movq %2, %%rsi\n"
@@ -2352,7 +2352,7 @@ static int kernel_ap_admit_ready_cpus(uint32_t expected_process_threads)
                 serial_hex64(i);
                 serial_write("; snapshot-rc=");
                 serial_hex64((uint64_t)(int64_t)snapshot_rc);
-                serial_write("\\n");
+                serial_write("\n");
                 kernel_ap_admission_report_failure(
                     "ONLINE-timer-final-snapshot", i, cpu);
                 return -15;
@@ -3622,7 +3622,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         ipc_exit_thread.wait_channel = &ipc_exit_channel;
         ipc_exit_thread.blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
         if (object_retain(&ipc_exit_channel.object) != 0) {
-            serial_write("ProsenjitOS: ERROR IPC exit waiter pin setup failed\\n");
+            serial_write("ProsenjitOS: ERROR IPC exit waiter pin setup failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
         ipc_exit_thread.blocked_object = &ipc_exit_channel.object;
