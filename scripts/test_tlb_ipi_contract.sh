@@ -171,22 +171,38 @@ for token in ("pros_ap_startup_start_validated(",
               "kernel_ap_startup_send_sipi"):
     if token not in startup:
         raise SystemExit(f"AP startup coordinator is missing bounded callback: {token}")
-for token in ("pros_cpu_runtime_mark_ready(&boot_cpu_runtime_state",
-              "cpu->online, __ATOMIC_ACQUIRE",
+for token in ("cpu->online, __ATOMIC_ACQUIRE",
               "cpu->ipi_ready, __ATOMIC_ACQUIRE"):
     if token not in entry:
-        raise SystemExit(f"AP C-entry READY validation is missing: {token}")
-if "pros_cpu_runtime_mark_online" in entry:
-    raise SystemExit("AP C-entry must remain READY-only until scheduler/TLB lifetime gates pass")
-if "cpu->online, 1u" in entry:
+        raise SystemExit(f"AP C-entry validation is missing: {token}")
+if "pros_cpu_runtime_mark_ready(" in entry or "PROS_AP_STARTUP_STATE_READY" in entry:
+    raise SystemExit("AP C-entry must defer READY until bootstrap-stack timer validation")
+if "pros_cpu_runtime_mark_online" in entry or "cpu->online, 1u" in entry:
     raise SystemExit("AP C-entry must not publish ONLINE")
 periodic_timer = entry.find("pros_apic_lapic_timer_start_periodic(")
 ipi_ready = entry.find("__atomic_store_n(&cpu->ipi_ready, 1u, __ATOMIC_RELEASE)")
-runtime_ready = entry.find("pros_cpu_runtime_mark_ready(&boot_cpu_runtime_state")
-mailbox_ready = entry.find("PROS_AP_STARTUP_STATE_READY")
-if min(periodic_timer, ipi_ready, runtime_ready, mailbox_ready) < 0 or not (
-        periodic_timer < ipi_ready < runtime_ready < mailbox_ready):
-    raise SystemExit("AP IPI readiness must follow the periodic timer and precede READY publication")
+stack_switch = entry.find("kernel_ap_idle_on_bootstrap_stack(cpu, mailbox)")
+if min(periodic_timer, ipi_ready, stack_switch) < 0 or not (
+        periodic_timer < ipi_ready < stack_switch):
+    raise SystemExit("AP IPI readiness must follow timer setup before bootstrap-stack handoff")
+
+ready_idle = body(kernel, "void kernel_ap_ready_idle_entry(")
+bootstrap_handoff = body(kernel, "void kernel_ap_idle_on_bootstrap_stack(")
+for token in ("periodic_ticks_before", "periodic_timer_delivered",
+              "pros_cpu_runtime_mark_ready(",
+              "PROS_AP_STARTUP_STATE_READY", "kernel_ap_idle_wait_loop(cpu)"):
+    if token not in ready_idle:
+        raise SystemExit(f"bootstrap READY helper is missing: {token}")
+ready_checks = [ready_idle.find(token) for token in (
+    "periodic_ticks_before", "periodic_timer_delivered",
+    "pros_cpu_runtime_mark_ready(", "PROS_AP_STARTUP_STATE_READY",
+    "kernel_ap_idle_wait_loop(cpu)")]
+if not all(pos >= 0 for pos in ready_checks) or ready_checks != sorted(ready_checks):
+    raise SystemExit("runtime/mailbox READY must follow bootstrap-stack timer/EOI validation")
+for token in ("call kernel_ap_ready_idle_entry", "movq %2, %%rsi",
+              "movq %1, %%rdi", "movq %0, %%rsp"):
+    if token not in bootstrap_handoff:
+        raise SystemExit(f"bootstrap stack handoff missing: {token}")
 outside_adapters = kernel.replace(init_adapter, "").replace(sipi_adapter, "")
 if "pros_apic_send_ipi(" in outside_adapters:
     raise SystemExit("TLB/reschedule or other runtime IPI send is not yet admitted")
