@@ -26,6 +26,7 @@
 #include "cpu_topology.h"
 #include "cpu_runtime.h"
 #include "cpu_local.h"
+#include "smp_ipi.h"
 #include "cpu_arch.h"
 #include "ap_cpu_prepare.h"
 #include "ap_startup.h"
@@ -1748,6 +1749,83 @@ static void kernel_ap_admission_report_failure(
  * The remote target must execute the real LAPIC TLB IPI, publish its matching
  * generation ACK, EOI the vector, and only then may the owned frame be freed.
  */
+/*
+ * Exercise the real fixed-vector reschedule IPI against every online AP,
+ * including CPUs that are currently idle and have no runnable thread.
+ * The receive handler must enter the per-CPU IDT path, issue exactly one EOI,
+ * and retire the pending request before this coordinator accepts the result.
+ */
+static int kernel_smp_runtime_reschedule_ipi_verify(void)
+{
+    struct pros_cpu_local *coordinator = kernel_cpu_current_local();
+    struct pros_cpu_local_registry *registry = kernel_cpu_local_registry();
+    uint64_t entries_before[PROS_CPU_TOPOLOGY_MAX_CPUS] = {0};
+    uint64_t eois_before[PROS_CPU_TOPOLOGY_MAX_CPUS] = {0};
+    uint32_t coordinator_id;
+    uint32_t remote_targets = 0u;
+    int rc;
+
+    if (!coordinator || !registry || registry->count < 2u ||
+        registry->count > PROS_CPU_TOPOLOGY_MAX_CPUS)
+        return -1;
+    coordinator_id = coordinator->logical_id;
+    if (coordinator_id >= registry->count)
+        return -2;
+
+    for (uint32_t i = 0u; i < registry->count; ++i) {
+        const struct pros_cpu_local *cpu = &registry->cpus[i];
+        if (i == coordinator_id)
+            continue;
+        if (cpu->logical_id != i ||
+            __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 1u ||
+            __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 1u ||
+            cpu->apic_id >= 0xFFu)
+            return -3;
+
+        entries_before[i] = __atomic_load_n(
+            &cpu->smp_ipi_entry_count, __ATOMIC_ACQUIRE);
+        eois_before[i] = __atomic_load_n(
+            &cpu->smp_ipi_eoi_count, __ATOMIC_ACQUIRE);
+        ++remote_targets;
+    }
+    if (remote_targets == 0u)
+        return -4;
+
+    rc = pros_smp_ipi_kick_online_cpus();
+    if (rc != PROS_SMP_IPI_OK)
+        return -5;
+
+    for (uint32_t i = 0u; i < registry->count; ++i) {
+        const struct pros_cpu_local *cpu = &registry->cpus[i];
+        uint8_t delivery_retired = 0u;
+        if (i == coordinator_id)
+            continue;
+
+        for (uint32_t spins = 0u; spins < 100000000u; ++spins) {
+            uint64_t entries = __atomic_load_n(
+                &cpu->smp_ipi_entry_count, __ATOMIC_ACQUIRE);
+            uint64_t eois = __atomic_load_n(
+                &cpu->smp_ipi_eoi_count, __ATOMIC_ACQUIRE);
+            uint32_t pending = __atomic_load_n(
+                &cpu->reschedule_pending, __ATOMIC_ACQUIRE);
+
+            if (entries > entries_before[i] &&
+                eois > eois_before[i] && pending == 0u) {
+                delivery_retired = 1u;
+                break;
+            }
+            __asm__ volatile ("pause" ::: "memory");
+        }
+        if (!delivery_retired)
+            return -6;
+    }
+
+    serial_write("ProsenjitOS: SMP runtime reschedule IPI fanout + EOI passed; remote targets=");
+    serial_hex64(remote_targets);
+    serial_write("\n");
+    return (int)remote_targets;
+}
+
 static int kernel_smp_runtime_tlb_reclaim_prepare(
     struct pros_process *process, uint64_t *physical_page_out)
 {
@@ -4640,6 +4718,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             for (;;) __asm__ volatile ("cli; hlt");
         }
         if (ap_admitted > 0) {
+            int reschedule_rc =
+                kernel_smp_runtime_reschedule_ipi_verify();
+            if (reschedule_rc <= 0) {
+                serial_write("ProsenjitOS: ERROR SMP runtime reschedule IPI/EOI failed; rc=");
+                serial_hex64((uint64_t)(int64_t)reschedule_rc);
+                serial_write("\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
             int reclaim_rc = kernel_smp_runtime_tlb_reclaim_verify(
                 &init_process, smp_tlb_test_page);
             if (reclaim_rc <= 0) {
