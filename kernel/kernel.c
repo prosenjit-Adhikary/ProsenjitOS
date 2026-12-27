@@ -989,8 +989,20 @@ int kernel_lapic_timer_should_preempt(void)
     if (ticks <= last || ticks - last < 10u)
         return 0;
 
-    /* Local LAPIC timer ISR runs with maskable interrupts disabled. */
-    __atomic_store_n(&cpu->timer_last_preempt_tick, ticks, __ATOMIC_RELEASE);
+    /*
+     * Publish the preemption marker in the same per-CPU sequence domain as
+     * tick/EOI. The timer ISR has IF clear, so this CPU is the sole writer;
+     * remote diagnostics either see the old marker or this complete update.
+     */
+    {
+        uint32_t sequence = __atomic_fetch_add(
+            &cpu->timer_stats_sequence, 1u, __ATOMIC_ACQ_REL);
+        if ((sequence & 1u) != 0u)
+            kernel_ap_entry_halt();
+        __atomic_store_n(&cpu->timer_last_preempt_tick, ticks,
+                         __ATOMIC_RELAXED);
+        __atomic_fetch_add(&cpu->timer_stats_sequence, 1u, __ATOMIC_RELEASE);
+    }
     return 1;
 }
 
