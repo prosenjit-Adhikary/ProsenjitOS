@@ -8,6 +8,7 @@ global isr32
 global isr33
 global isr64
 extern kernel_lapic_timer_dispatch
+extern kernel_lapic_timer_should_preempt
 extern exception_dispatch
 extern nmi_dispatch
 extern pros_smp_ipi_dispatch
@@ -166,8 +167,7 @@ isr64:
     push qword 0
     push qword 64
     mov rbx, rsp
-    ; Vector 0x40 is local to the LAPIC. Preserve GS semantics for future
-    ; user-mode preemption even though this diagnostic currently runs in CPL0.
+    ; Vector 0x40 is local to the LAPIC. Preserve GS semantics for CPL3.
     test qword [rbx + 144], 3
     jz .lapic_timer_gs_ready
     swapgs
@@ -175,6 +175,41 @@ isr64:
     and rsp, -16
     call kernel_lapic_timer_dispatch
     mov rsp, rbx
+    and rsp, -16
+    call kernel_lapic_timer_should_preempt
+    mov rsp, rbx
+    cmp eax, 1
+    jne .lapic_timer_no_switch
+
+    lea rdi, [rbx + 16]
+    mov esi, 1
+    test qword [rbx + 144], 3
+    jz .lapic_timer_frame_kind_ready
+    mov esi, 2
+.lapic_timer_frame_kind_ready:
+    and rsp, -16
+    call thread_schedule_interrupt_deferred
+    mov rsp, rbx
+    test rax, rax
+    jz .lapic_timer_no_switch
+    lea rdx, [rbx + 16]
+    cmp rax, rdx
+    je .lapic_timer_no_switch
+
+    ; The selected frame may be user-frame storage; release the old stack only
+    ; after the RSP has moved to this CPU's dedicated completion stack.
+    mov r15, rax
+    and rsp, -16
+    call thread_switch_completion_stack_top
+    test rax, rax
+    jz thread_switch_halt
+    mov rsp, rax
+    and rsp, -16
+    call thread_finish_switch
+    mov rsp, r15
+    jmp .lapic_timer_restore_switched
+
+.lapic_timer_no_switch:
     add rsp, 16
     pop rax
     pop rbx
@@ -195,6 +230,28 @@ isr64:
     jz .lapic_timer_iret
     swapgs
 .lapic_timer_iret:
+    iretq
+
+.lapic_timer_restore_switched:
+    pop rax
+    pop rbx
+    pop rcx
+    pop rdx
+    pop rsi
+    pop rdi
+    pop rbp
+    pop r8
+    pop r9
+    pop r10
+    pop r11
+    pop r12
+    pop r13
+    pop r14
+    pop r15
+    test qword [rsp + 8], 3
+    jz .lapic_timer_switched_iret
+    swapgs
+.lapic_timer_switched_iret:
     iretq
 
 isr32:
