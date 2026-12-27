@@ -108,15 +108,19 @@ int main(void)
     platform.choose_save_path = mock_choose_save;
     mock.save_path = "paint_adapter_saved.bmp";
     mock.events[0] = (struct pros_paint_event){.type = PROS_PAINT_EVENT_POINTER_DOWN,
-        .x = 150, .y = 150};
+        .x = 5, .y = 10}; /* toolbar click */
     mock.events[1] = (struct pros_paint_event){.type = PROS_PAINT_EVENT_POINTER_UP,
+        .x = 5, .y = 10}; /* release without an active canvas stroke */
+    mock.events[2] = (struct pros_paint_event){.type = PROS_PAINT_EVENT_POINTER_DOWN,
+        .x = 150, .y = 150};
+    mock.events[3] = (struct pros_paint_event){.type = PROS_PAINT_EVENT_POINTER_UP,
         .x = 170, .y = 150};
-    mock.events[2] = (struct pros_paint_event){.type = PROS_PAINT_EVENT_KEY,
+    mock.events[4] = (struct pros_paint_event){.type = PROS_PAINT_EVENT_KEY,
         .key = 's', .modifiers = PROS_PAINT_MOD_CONTROL};
-    mock.events[3] = (struct pros_paint_event){.type = PROS_PAINT_EVENT_QUIT};
-    mock.event_count = 4u;
+    mock.events[5] = (struct pros_paint_event){.type = PROS_PAINT_EVENT_QUIT};
+    mock.event_count = 6u;
     CHECK(pros_paint_app_run(&platform, 32u, 24u, 0xffffffffu) == PROS_PAINT_OK);
-    CHECK(mock.presents == 4u);
+    CHECK(mock.presents == 6u);
     remove(mock.save_path);
 
     {
