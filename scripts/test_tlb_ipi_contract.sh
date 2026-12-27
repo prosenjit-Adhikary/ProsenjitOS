@@ -53,9 +53,14 @@ for token in ("PROS_APIC_VECTOR_TLB_SHOOTDOWN 0x42u",
               "PROS_APIC_VECTOR_RESCHEDULE 0x43u"):
     if token not in (root / "kernel/include/apic.h").read_text():
         raise SystemExit(f"IDT/APIC vector contract mismatch: {token}")
-for token in ("global isr%1", "ISR_NO_ERROR 66", "ISR_NO_ERROR 67"):
+# Vector 0x42 uses the generated no-error entry; 0x43 has a dedicated
+# scheduler-aware entry so its interrupted frame can be context-switched.
+for token in ("global isr%1", "ISR_NO_ERROR 66", "global isr67",
+              "call thread_schedule_interrupt_deferred",
+              "call thread_switch_completion_stack_top",
+              "call thread_finish_switch"):
     if token not in idt:
-        raise SystemExit(f"missing assembly IPI entry: {token}")
+        raise SystemExit(f"missing assembly IPI entry/scheduler handoff: {token}")
 
 ipi_entry = idt.find(".isr_ipi_dispatch:")
 exception_fallback = idt.find(".isr_exception_dispatch:")
