@@ -86,6 +86,8 @@ static volatile uint64_t health_previous_crash_rip;
 static volatile uint8_t health_previous_crash_pending;
 /* Prevent a fault in exception reporting from recursively re-entering it. */
 static volatile uint8_t exception_dispatch_active;
+static volatile uint64_t *kernel_user_handoff_probe_counter;
+static volatile uint8_t *kernel_user_handoff_worker_marker;
 
 /* Exact fault sites for the narrowly-scoped IA32_APIC_BASE helpers. */
 extern char pros_apic_rdmsr_fault_site[];
@@ -2530,14 +2532,27 @@ void exception_dispatch(uint64_t *frame) {
 
 void user_mode_test_complete(void) {
     uint64_t user_handoffs = thread_user_user_handoff_count();
-    if (user_handoffs < 2u) {
-        serial_write("ProsenjitOS: ERROR CPL3 timer preemption did not complete two user-to-user handoffs; count=");
+    uint64_t process_handoffs = kernel_user_handoff_probe_counter
+        ? __atomic_load_n(kernel_user_handoff_probe_counter, __ATOMIC_ACQUIRE)
+        : 0u;
+    uint8_t worker_started = kernel_user_handoff_worker_marker
+        ? __atomic_load_n(kernel_user_handoff_worker_marker, __ATOMIC_ACQUIRE)
+        : 0u;
+    if (user_handoffs < 2u || process_handoffs < 2u ||
+        worker_started != 0xA5u) {
+        serial_write("ProsenjitOS: ERROR CPL3 timer preemption incomplete; global handoffs=");
         serial_hex64(user_handoffs);
+        serial_write("; process handoffs=");
+        serial_hex64(process_handoffs);
+        serial_write("; worker marker=");
+        serial_hex64(worker_started);
         serial_write("\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: CPL3 timer-driven user-to-user preemption passed; handoffs=");
     serial_hex64(user_handoffs);
+    serial_write("; process handoffs=");
+    serial_hex64(process_handoffs);
     serial_write("\n");
     if (pros_segment_state_validate_kernel_context() !=
             PROS_SEGMENT_STATE_OK ||
@@ -4776,6 +4791,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     ((volatile uint8_t *)(uintptr_t)user_data_page)[8] = 0u;
     volatile uint64_t *user_handoff_counter =
         (volatile uint64_t *)(uintptr_t)user_data_page + 3u;
+    kernel_user_handoff_probe_counter = user_handoff_counter;
+    kernel_user_handoff_worker_marker =
+        (volatile uint8_t *)(uintptr_t)user_data_page + 8u;
     __atomic_store_n(user_handoff_counter, 0u, __ATOMIC_RELEASE);
     if (thread_set_user_handoff_probe(
             &init_process, user_handoff_counter) != 0) {
