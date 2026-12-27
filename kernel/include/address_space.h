@@ -19,6 +19,8 @@ struct pros_address_space {
     struct pros_tlb_pending_unmap *pending_unmaps;
     /* CPUs that may currently execute with this root loaded in CR3. */
     volatile uint64_t active_cpu_mask;
+    /* Blocks new mappings/CPU entry while pending unmaps are reaped for destroy. */
+    volatile uint32_t destroying;
     struct pros_ticket_lock lock;
 };
 
