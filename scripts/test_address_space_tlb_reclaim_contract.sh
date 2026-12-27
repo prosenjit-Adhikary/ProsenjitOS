@@ -166,10 +166,12 @@ map_worker = body(kernel, "static int kernel_smp_map_private_user_stack(")
 prepare_worker = body(kernel, "static int kernel_smp_prepare_user_worker_thread(")
 kernel_main = body(kernel, "void kernel_main(")
 for token in ("address_space_map_user_page_owned(",
-              "PROSENJIT_USER_SMP_TLB_TEST_VA",
-              "physical_page_alloc_user()"):
+              "virtual_address", "physical_page_alloc_user()"):
     if token not in prepare_runtime:
         raise SystemExit(f"runtime TLB probe preparation missing {token}")
+if "PROSENJIT_USER_SMP_TLB_TEST_VA" not in kernel_main or \
+        "(uint64_t)round * PROSENJIT_PAGE_SIZE" not in kernel_main:
+    raise SystemExit("runtime TLB probe must stage four consecutive reserved VAs before AP admission")
 for token in ("active_cpu_mask", "ipi_ready", "tlb_ipi_invalidation_count",
               "smp_ipi_entry_count", "smp_ipi_eoi_count",
               "tlb_ipi_request_generation", "tlb_ipi_ack_generation",
@@ -189,6 +191,12 @@ if min(prepare_call, admit_call, verify_call) < 0 or not (
     raise SystemExit("runtime TLB page must be mapped before AP admission and reclaimed after it")
 if "SMP runtime TLB shootdown + ACK + owned-page reclaim passed" not in verify_runtime:
     raise SystemExit("runtime TLB reclaim success marker is missing")
+if "KERNEL_SMP_RUNTIME_STRESS_ROUNDS" not in verify_runtime or \
+        "round >= KERNEL_SMP_RUNTIME_STRESS_ROUNDS" not in verify_runtime:
+    raise SystemExit("runtime TLB reclaim must validate the bounded stress round index")
+if kernel_main.count("for (uint32_t round = 0u;") < 2 or \
+        "smp_tlb_test_pages[round]" not in kernel_main:
+    raise SystemExit("four TLB pages must be prepared before ONLINE and reclaimed in separate rounds")
 
 # The UEFI four-vCPU fixture must have three distinct process-owned workers
 # with isolated user stacks, then wait until each AP is actually resident
