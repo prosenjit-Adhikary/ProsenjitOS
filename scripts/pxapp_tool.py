@@ -10,9 +10,7 @@ import argparse
 import hashlib
 import io
 import json
-import os
 import re
-import stat
 import struct
 import sys
 import tarfile
@@ -158,7 +156,7 @@ def create_package(args) -> None:
         if icon.suffix.lower() not in (".png", ".svg"):
             raise PackageError("icon must be PNG or SVG")
         payload["payload/share/icons/" + args.id + icon.suffix.lower()] = icon.read_bytes()
-    if len(payload) > MAX_ENTRIES or sum(map(len, payload.values())) > MAX_TOTAL_SIZE:
+    if len(payload) + 2 > MAX_ENTRIES or sum(map(len, payload.values())) > MAX_TOTAL_SIZE:
         raise PackageError("package exceeds resource limits")
     files = [
         {"path": name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
