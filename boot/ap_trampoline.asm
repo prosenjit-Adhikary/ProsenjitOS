@@ -362,21 +362,21 @@ ap_halt16_offset_slot:
 
 ap_trampoline_end:
 
-%if ap_far_pointer - $ != AP_FAR_POINTER_OFFSET
+%if ap_far_pointer - $$ != AP_FAR_POINTER_OFFSET
     %error "AP far-pointer ABI slot moved"
 %endif
-%if ap_transition_entry - $ != AP_TRANSITION_ENTRY_OFFSET
+%if ap_transition_entry - $$ != AP_TRANSITION_ENTRY_OFFSET
     %error "AP transition-entry ABI slot moved"
 %endif
-%if ap_real_idtr - $ != 0x3F4
+%if ap_real_idtr - $$ != 0x3F4
     %error "AP real-mode IDTR ABI slot moved"
 %endif
-%if ap_pm32_idtr - $ != 0x3FA
+%if ap_pm32_idtr - $$ != 0x3FA
     %error "AP protected-mode IDTR ABI slot moved"
 %endif
-%if ap_halt16_offset_slot - $ != AP_HALT16_OFFSET_SLOT
+%if ap_halt16_offset_slot - $$ != AP_HALT16_OFFSET_SLOT
     %error "AP halt-handler metadata ABI slot moved"
 %endif
-%if ap_trampoline_end - $ != AP_HALT16_OFFSET_SLOT + 4
+%if ap_trampoline_end - $$ != AP_HALT16_OFFSET_SLOT + 4
     %error "AP trampoline image size changed without an ABI update"
 %endif
