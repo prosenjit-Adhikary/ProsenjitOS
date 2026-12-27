@@ -3310,6 +3310,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     struct pros_thread worker_thread;
     struct pros_thread worker_thread_2;
     struct pros_thread worker_thread_3;
+    struct pros_thread worker_thread_4;
     if (thread_manager_init() != 0 ||
         thread_kernel_selftest() != 0 ||
         thread_init(&init_thread, &init_process, 1,
@@ -4738,6 +4739,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     const uint64_t worker_stack_va = 0x0000008000004000ULL;
     const uint64_t worker_stack_2_va = 0x0000008000006000ULL;
     const uint64_t worker_stack_3_va = 0x0000008000008000ULL;
+    const uint64_t worker_stack_4_va = 0x000000800000A000ULL;
     uint64_t worker_stack_existing = 0u;
     uint64_t worker_stack_flags = 0u;
     uint64_t worker_stack_page = physical_page_alloc_user();
@@ -4757,7 +4759,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     if (kernel_smp_map_private_user_stack(
             &init_process, worker_stack_2_va) != 0 ||
         kernel_smp_map_private_user_stack(
-            &init_process, worker_stack_3_va) != 0) {
+            &init_process, worker_stack_3_va) != 0 ||
+        kernel_smp_map_private_user_stack(
+            &init_process, worker_stack_4_va) != 0) {
         serial_write("ProsenjitOS: ERROR multi-AP private user-stack mapping failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
@@ -4934,6 +4938,23 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             serial_write("ProsenjitOS: SMP runtime TLB shootdown/reclaim skipped; no AP admitted\n");
         }
     }
+
+    /*
+     * AP admission consumes one runnable CPL3 worker per admitted AP. Keep a
+     * distinct spare worker queued after admission so a four-CPU system does
+     * not enter the user-mode preemption test with every worker already
+     * resident on an AP and an empty global run queue. The BSP's initial user
+     * thread and AP workers must have a real next USER frame to switch to.
+     */
+    if (kernel_smp_prepare_user_worker_thread(
+            &worker_thread_4, &init_process, 0x102u,
+            (uint64_t)(uintptr_t)__user_text_start,
+            (uint64_t)(uintptr_t)__user_text_end,
+            worker_stack_4_va + PROSENJIT_PAGE_SIZE) != 0) {
+        serial_write("ProsenjitOS: ERROR CPL3 scheduler reserve worker could not be queued\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: CPL3 spare process worker queued after AP admission; runnable worker reserve=0x0000000000000001\n");
     serial_write("ProsenjitOS: entering two-thread CPL3 timer-preemption test\n");
     enter_user_mode(elf_result.entry, elf_result.stack_top, user_test_handle);
 }
