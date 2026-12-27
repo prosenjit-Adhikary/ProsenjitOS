@@ -203,6 +203,7 @@ int main(void)
         CHECK(send_fake.sends == 5u);
 
         registry.cpus[2].ipi_ready = 1u;
+        registry.cpus[2].reschedule_pending = 0u;
         registry.cpus[2].apic_id = 0xFFu;
         CHECK(pros_smp_ipi_send_reschedule_local(
                   &registry, 0u, 2u, &send_ops) ==
