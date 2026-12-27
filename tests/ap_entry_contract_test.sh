@@ -85,10 +85,16 @@ admit = function_body(
     "static int kernel_ap_admit_ready_cpus(",
     "uint64_t kernel_exception_count(")
 
-for token in ("call kernel_ap_ready_idle_entry", "movq %2, %%rsi",
+for token in ("top < PROS_AP_CPU_PREPARE_LOW_BASE",
+              "top >= PROS_AP_CPU_PREPARE_LOW_LIMIT",
+              "PROS_AP_CPU_BOOTSTRAP_STACK_BYTES",
+              "cpu->kernel_stack_top",
+              "call kernel_ap_ready_idle_entry", "movq %2, %%rsi",
               "movq %1, %%rdi", "movq %0, %%rsp"):
     if token not in stack_switch:
         raise SystemExit(f"bootstrap stack handoff missing: {token}")
+if "0xFFFF800000000000ULL" in stack_switch:
+    raise SystemExit("AP bootstrap stack must accept the kernel's low identity map")
 
 # C-entry owns the first periodic delivery proof before switching stacks.
 for token in ("periodic_ticks_before", "periodic_eoi_before",
