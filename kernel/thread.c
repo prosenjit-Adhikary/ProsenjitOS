@@ -1,4 +1,5 @@
 #include <stddef.h>
+#include <stdatomic.h>
 #include "thread.h"
 #ifndef PROSENJIT_HOST_TEST
 #include "segment_state.h"
@@ -33,6 +34,8 @@ static void thread_registry_lock_release(uint64_t flags)
 }
 #ifndef PROSENJIT_HOST_TEST
 static int thread_pending_acquire_matches_locked(
+    const struct pros_thread *thread);
+static int thread_pending_acquire_on_any_cpu_locked(
     const struct pros_thread *thread);
 static void thread_pending_acquire_clear_locked(
     const struct pros_thread *thread);
@@ -391,6 +394,22 @@ static int thread_pending_acquire_matches_locked(
             (uint64_t)(uintptr_t)thread;
 }
 
+static int thread_pending_acquire_on_any_cpu_locked(
+    const struct pros_thread *thread)
+{
+    struct pros_cpu_local_registry *registry = kernel_cpu_local_registry();
+    if (!thread || !registry || registry->count == 0u ||
+        registry->count > PROS_CPU_TOPOLOGY_MAX_CPUS)
+        return 1;
+    for (uint32_t i = 0u; i < registry->count; ++i) {
+        if (__atomic_load_n(&registry->cpus[i].pending_thread_acquire,
+                            __ATOMIC_ACQUIRE) ==
+            (uint64_t)(uintptr_t)thread)
+            return 1;
+    }
+    return 0;
+}
+
 static void thread_pending_acquire_clear_locked(
     const struct pros_thread *thread)
 {
@@ -401,6 +420,13 @@ static void thread_pending_acquire_clear_locked(
                                      0u, 0, __ATOMIC_RELEASE,
                                      __ATOMIC_ACQUIRE))
         thread_segment_state_fail_closed();
+}
+#else
+static int thread_pending_acquire_on_any_cpu_locked(
+    const struct pros_thread *thread)
+{
+    (void)thread;
+    return 0;
 }
 #endif
 
@@ -810,10 +836,10 @@ static int thread_initialize(struct pros_thread *thread,
     uint64_t stack_top = (uint64_t)(uintptr_t)thread->kernel_stack_base +
                          thread->kernel_stack_size;
     thread->tid = tid;
-    thread->process = process;
+    atomic_init(&thread->process, process);
     thread->owner_kind = owner_kind;
     pros_user_segment_state_init(&thread->user_segments);
-    thread->state = PROS_THREAD_NEW;
+    atomic_init(&thread->state, PROS_THREAD_NEW);
     thread->priority = 0;
     thread->entry = entry;
     thread->interrupt_frame = 0;
@@ -821,7 +847,7 @@ static int thread_initialize(struct pros_thread *thread,
     for (size_t i = 0; i < sizeof(thread->user_interrupt_frame_storage) /
                             sizeof(uint64_t); ++i)
         ((uint64_t *)&thread->user_interrupt_frame_storage)[i] = 0;
-    thread->wait_channel = 0;
+    atomic_init(&thread->wait_channel, NULL);
     thread->blocked_object = 0;
     thread->blocked_syscall = 0;
     thread->context.r15 = 0;
@@ -1148,19 +1174,31 @@ int thread_reap_kernel(struct pros_thread *thread) {
 }
 
 int thread_set_state(struct pros_thread *thread, uint32_t state) {
+    uint64_t registry_flags;
+    uint64_t runq_flags;
     if (!thread_scheduler_cpu_execution_allowed()) return -1;
     if (!thread || state > PROS_THREAD_DEAD) return -1;
-    uint64_t flags = thread_runq_lock_acquire();
+
+    /* A selected-but-unpublished candidate is owned by its scheduler CPU. */
+    registry_flags = thread_registry_lock_acquire();
+    if (thread_pending_acquire_on_any_cpu_locked(thread)) {
+        thread_registry_lock_release(registry_flags);
+        return -1;
+    }
+    runq_flags = thread_runq_lock_acquire();
     if (thread->state == PROS_THREAD_DEAD && state != PROS_THREAD_DEAD) {
-        thread_runq_lock_release(flags);
+        thread_runq_lock_release(runq_flags);
+        thread_registry_lock_release(registry_flags);
         return -1;
     }
     if (state != thread->state && thread_is_queued_locked(thread)) {
-        thread_runq_lock_release(flags);
+        thread_runq_lock_release(runq_flags);
+        thread_registry_lock_release(registry_flags);
         return -1;
     }
     thread->state = state;
-    thread_runq_lock_release(flags);
+    thread_runq_lock_release(runq_flags);
+    thread_registry_lock_release(registry_flags);
     return 0;
 }
 
@@ -1185,10 +1223,22 @@ static int thread_enqueue_locked(struct pros_thread *thread, int allow_blocked)
     return 0;
 }
 int thread_enqueue(struct pros_thread *thread) {
-    if (!thread_scheduler_cpu_execution_allowed()) return -1;
-    uint64_t flags = thread_runq_lock_acquire();
-    int rc = thread_enqueue_locked(thread, 0);
-    thread_runq_lock_release(flags);
+    uint64_t registry_flags;
+    uint64_t runq_flags;
+    int rc;
+    if (!thread_scheduler_cpu_execution_allowed() || !thread)
+        return -1;
+
+    /* Prevent an external enqueue from duplicating an in-flight scheduler pick. */
+    registry_flags = thread_registry_lock_acquire();
+    if (thread_pending_acquire_on_any_cpu_locked(thread)) {
+        thread_registry_lock_release(registry_flags);
+        return -1;
+    }
+    runq_flags = thread_runq_lock_acquire();
+    rc = thread_enqueue_locked(thread, 0);
+    thread_runq_lock_release(runq_flags);
+    thread_registry_lock_release(registry_flags);
     return rc;
 }
 /* Caller holds thread_runq_lock. */
@@ -1221,6 +1271,24 @@ struct pros_thread *thread_dequeue(void)
 {
     struct pros_thread *thread;
     if (!thread_scheduler_cpu_execution_allowed()) return 0;
+#ifndef PROSENJIT_HOST_TEST
+    {
+        struct pros_cpu_local *current = kernel_cpu_current_local();
+        struct pros_cpu_local_registry *registry =
+            kernel_cpu_local_registry();
+        if (!current || !registry || registry->count == 0u ||
+            registry->count > PROS_CPU_TOPOLOGY_MAX_CPUS ||
+            current->logical_id >= registry->count)
+            return 0;
+        /* This unpinned compatibility API is BSP/bootstrap-only. */
+        for (uint32_t i = 0u; i < registry->count; ++i) {
+            if (i != current->logical_id &&
+                __atomic_load_n(&registry->cpus[i].online,
+                                __ATOMIC_ACQUIRE) != 0u)
+                return 0;
+        }
+    }
+#endif
     uint64_t flags = thread_runq_lock_acquire();
     thread = thread_dequeue_locked();
     thread_runq_lock_release(flags);
