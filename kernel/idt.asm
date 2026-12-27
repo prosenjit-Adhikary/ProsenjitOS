@@ -12,7 +12,9 @@ extern pros_smp_ipi_dispatch
 extern syscall_dispatch
 extern timer_dispatch
 extern timer_should_preempt
-extern thread_schedule_interrupt
+extern thread_schedule_interrupt_deferred
+extern thread_finish_switch
+extern thread_current_kernel_stack_top
 extern pic_eoi_master
 extern pros_ps2_keyboard_irq
 extern user_mode_exit_trampoline
@@ -61,7 +63,7 @@ isr128:
     jz .syscall_frame_kind_ready
     mov esi, 2
 .syscall_frame_kind_ready:
-    call thread_schedule_interrupt
+    call thread_schedule_interrupt_deferred
     mov rsp, rbx
     test rax, rax
     jz .syscall_return
@@ -71,7 +73,17 @@ isr128:
     jne .syscall_selected_frame_ready
     mov qword [rax], 0
 .syscall_selected_frame_ready:
+    ; A CPL3 frame may be in thread-owned storage, not on a kernel stack.
+    ; Finish the handoff from the destination CPU-local RSP0 stack.
+    mov r15, rax
+    and rsp, -16
+    call thread_current_kernel_stack_top
+    test rax, rax
+    jz .thread_switch_halt
     mov rsp, rax
+    and rsp, -16
+    call thread_finish_switch
+    mov rsp, r15
     jmp .syscall_restore_switched
 
 .syscall_return:
@@ -206,7 +218,16 @@ isr32:
 
     ; A switched thread supplies a saved pros_interrupt_frame whose layout
     ; is RAX..R15, RIP, CS, RFLAGS. It has no synthetic vector/error pair.
+    ; The selected frame may be user-frame storage; finish from destination RSP0.
+    mov r15, rax
+    and rsp, -16
+    call thread_current_kernel_stack_top
+    test rax, rax
+    jz .thread_switch_halt
     mov rsp, rax
+    and rsp, -16
+    call thread_finish_switch
+    mov rsp, r15
     jmp .timer_restore_switched
 
 .timer_no_switch:
@@ -255,6 +276,12 @@ isr32:
     swapgs
 .timer_switched_iret:
     iretq
+
+.thread_switch_halt:
+    cli
+.thread_switch_halt_loop:
+    hlt
+    jmp .thread_switch_halt_loop
 
 
 %macro ISR_NO_ERROR 1
