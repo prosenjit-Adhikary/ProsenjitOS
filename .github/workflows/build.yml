@@ -113,7 +113,7 @@ jobs:
           bash scripts/classify_ci_changes.sh "$changed_file" "$GITHUB_OUTPUT"
 
       - name: Install only selected build and test dependencies on GitHub-hosted fallback
-        if: env.RUNNER_MODE == 'github-hosted' && (steps.changes.outputs.kernel_build == 'true' || steps.changes.outputs.desktop_tests == 'true' || steps.changes.outputs.security_service_tests == 'true' || steps.changes.outputs.timer_tests == 'true' || steps.changes.outputs.iso_build == 'true' || steps.changes.outputs.native_build == 'true')
+        if: env.RUNNER_MODE == 'github-hosted' && (steps.changes.outputs.kernel_build == 'true' || steps.changes.outputs.desktop_tests == 'true' || steps.changes.outputs.security_service_tests == 'true' || steps.changes.outputs.pxapp_host_tests == 'true' || steps.changes.outputs.timer_tests == 'true' || steps.changes.outputs.iso_build == 'true' || steps.changes.outputs.native_build == 'true')
         env:
           ISO_BUILD: ${{ steps.changes.outputs.iso_build }}
           ISO_BOOT: ${{ steps.changes.outputs.iso_boot }}
@@ -121,7 +121,7 @@ jobs:
         run: |
           set -euo pipefail
           packages=(python3)
-          if [[ "${{ steps.changes.outputs.kernel_build }}" == "true" || "${{ steps.changes.outputs.desktop_tests }}" == "true" || "${{ steps.changes.outputs.security_service_tests }}" == "true" || "${{ steps.changes.outputs.timer_tests }}" == "true" ]]; then
+          if [[ "${{ steps.changes.outputs.kernel_build }}" == "true" || "${{ steps.changes.outputs.desktop_tests }}" == "true" || "${{ steps.changes.outputs.security_service_tests }}" == "true" || "${{ steps.changes.outputs.pxapp_host_tests }}" == "true" || "${{ steps.changes.outputs.timer_tests }}" == "true" ]]; then
             packages+=(build-essential binutils nasm)
           fi
           if [[ "$ISO_BUILD" == "true" ]]; then
@@ -148,7 +148,7 @@ jobs:
               command -v "$tool" >/dev/null 2>&1 || { echo "::error::Missing QEMU policy test tool: $tool"; exit 1; }
             done
           fi
-          if [[ "${{ steps.changes.outputs.kernel_build }}" == "true" || "${{ steps.changes.outputs.desktop_tests }}" == "true" || "${{ steps.changes.outputs.security_service_tests }}" == "true" || "${{ steps.changes.outputs.timer_tests }}" == "true" ]]; then
+          if [[ "${{ steps.changes.outputs.kernel_build }}" == "true" || "${{ steps.changes.outputs.desktop_tests }}" == "true" || "${{ steps.changes.outputs.security_service_tests }}" == "true" || "${{ steps.changes.outputs.pxapp_host_tests }}" == "true" || "${{ steps.changes.outputs.timer_tests }}" == "true" ]]; then
             for tool in awk bash cat cc chmod cmp cp dd gcc grep ld ln make mkdir nasm nm objcopy objdump python3 rm sha256sum stat truncate; do
               command -v "$tool" >/dev/null 2>&1 || { echo "::error::Missing required build/test tool: $tool"; exit 1; }
             done
@@ -240,6 +240,13 @@ jobs:
           bash -n scripts/test_desktop_manager.sh
           bash -n scripts/test_desktop_abi.sh
           make desktop-tests
+
+      - name: Validate native .pxapp host tooling
+        if: steps.changes.outputs.pxapp_host_tests == 'true'
+        run: |
+          set -euo pipefail
+          python3 -m py_compile scripts/pxapp_tool.py scripts/test_pxapp_tool.py
+          make pxapp-host-tests
 
       - name: Validate Security Control Center service
         if: steps.changes.outputs.security_service_tests == 'true'
