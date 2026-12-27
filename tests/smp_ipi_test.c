@@ -11,6 +11,10 @@ struct fake_irq_ops {
     uint64_t invalidated_address;
     uint32_t invalidations;
     uint32_t eois;
+    uint32_t sends;
+    uint32_t last_apic_id;
+    uint32_t last_vector;
+    uint8_t fail;
 };
 
 static void fake_invalidate(void *context, uint64_t address)
@@ -24,6 +28,16 @@ static void fake_eoi(void *context)
 {
     struct fake_irq_ops *fake = (struct fake_irq_ops *)context;
     ++fake->eois;
+}
+
+static int fake_send_reschedule(void *context, uint8_t apic_id,
+                                uint8_t vector)
+{
+    struct fake_irq_ops *fake = (struct fake_irq_ops *)context;
+    ++fake->sends;
+    fake->last_apic_id = apic_id;
+    fake->last_vector = vector;
+    return fake->fail ? -1 : 0;
 }
 
 int main(void)
@@ -136,6 +150,73 @@ int main(void)
     CHECK(cpu.smp_ipi_entry_count == 7u);
     CHECK(cpu.smp_ipi_eoi_count == 7u);
 
-    puts("smp_ipi_test: PASS (TLB invalidate-before-ACK, duplicate suppression, late-ACK quarantine, fail-closed VA validation, reschedule publication and exactly-once EOI)");
+    /* Remote reschedule sends are physical-unicast and publish pending first. */
+    {
+        struct pros_cpu_local_registry registry;
+        struct pros_smp_ipi_send_ops send_ops;
+        struct fake_irq_ops send_fake;
+        uint32_t sent = 0u;
+
+        memset(&registry, 0, sizeof(registry));
+        memset(&send_fake, 0, sizeof(send_fake));
+        registry.count = 3u;
+        for (uint32_t i = 0u; i < registry.count; ++i) {
+            struct pros_cpu_local *peer = &registry.cpus[i];
+            peer->logical_id = i;
+            peer->topology_index = i;
+            peer->apic_id = 20u + i;
+            peer->self = (uint64_t)(uintptr_t)peer;
+            peer->online = 1u;
+            peer->ipi_ready = 1u;
+        }
+        send_ops.context = &send_fake;
+        send_ops.send_fixed_ipi = fake_send_reschedule;
+
+        CHECK(pros_smp_ipi_send_reschedule_local(
+                  &registry, 0u, 1u, &send_ops) == PROS_SMP_IPI_OK);
+        CHECK(registry.cpus[1].reschedule_pending == 1u);
+        CHECK(send_fake.sends == 1u);
+        CHECK(send_fake.last_apic_id == 21u);
+        CHECK(send_fake.last_vector == PROS_APIC_VECTOR_RESCHEDULE);
+
+        /* Repeated requests keep one bit set but safely re-notify the peer. */
+        CHECK(pros_smp_ipi_send_reschedule_local(
+                  &registry, 0u, 1u, &send_ops) == PROS_SMP_IPI_OK);
+        CHECK(send_fake.sends == 2u);
+        CHECK(registry.cpus[1].reschedule_pending == 1u);
+
+        CHECK(pros_smp_ipi_send_reschedule_local(
+                  &registry, 0u, 0u, &send_ops) == PROS_SMP_IPI_OK);
+        CHECK(registry.cpus[0].reschedule_pending == 1u);
+        CHECK(send_fake.sends == 2u);
+
+        CHECK(pros_smp_ipi_send_reschedule_all_local(
+                  &registry, 0u, &send_ops, &sent) == PROS_SMP_IPI_OK);
+        CHECK(sent == 2u);
+        CHECK(send_fake.sends == 4u);
+
+        registry.cpus[2].ipi_ready = 0u;
+        sent = 99u;
+        CHECK(pros_smp_ipi_send_reschedule_all_local(
+                  &registry, 0u, &send_ops, &sent) == PROS_SMP_IPI_OK);
+        CHECK(sent == 1u);
+        CHECK(send_fake.sends == 5u);
+
+        registry.cpus[2].ipi_ready = 1u;
+        registry.cpus[2].apic_id = 0xFFu;
+        CHECK(pros_smp_ipi_send_reschedule_local(
+                  &registry, 0u, 2u, &send_ops) ==
+              PROS_SMP_IPI_EUNSUPPORTED);
+        CHECK(registry.cpus[2].reschedule_pending == 0u);
+
+        send_fake.fail = 1u;
+        CHECK(pros_smp_ipi_send_reschedule_local(
+                  &registry, 0u, 1u, &send_ops) ==
+              PROS_SMP_IPI_ETRANSPORT);
+        CHECK(registry.cpus[1].reschedule_pending == 1u);
+        send_fake.fail = 0u;
+    }
+
+    puts("smp_ipi_test: PASS (TLB invalidate-before-ACK, duplicate suppression, late-ACK quarantine, fail-closed VA validation, gated physical-unicast reschedule sender/receiver and exactly-once EOI)");
     return 0;
 }
