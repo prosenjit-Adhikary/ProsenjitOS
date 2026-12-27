@@ -1104,6 +1104,10 @@ void kernel_ap_idle_on_bootstrap_stack(
         __atomic_load_n(&cpu->kernel_stack_top, __ATOMIC_ACQUIRE) != top)
         kernel_ap_entry_halt();
 
+    serial_write("ProsenjitOS: AP bootstrap stack validated; top=");
+    serial_hex64(top);
+    serial_write("\\n");
+
     __asm__ volatile (
         "movq %2, %%rsi\n"
         "movq %1, %%rdi\n"
