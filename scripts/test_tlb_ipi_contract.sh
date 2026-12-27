@@ -167,8 +167,9 @@ if "tlb_ipi_abandoned_generation" not in finish:
 reclaim_prepare = body(kernel, "static int kernel_smp_runtime_tlb_reclaim_prepare(")
 runtime_reclaim = body(kernel, "static int kernel_smp_runtime_tlb_reclaim_verify(")
 kernel_main = body(kernel, "void kernel_main(")
-for token in ("KERNEL_SMP_RUNTIME_STRESS_ROUNDS",
-              "address_space_map_user_page_owned(",
+if "#define KERNEL_SMP_RUNTIME_STRESS_ROUNDS 4u" not in kernel:
+    raise SystemExit("SMP runtime stress must require exactly four serialized rounds")
+for token in ("address_space_map_user_page_owned(",
               "address_space_translate_user("):
     if token not in reclaim_prepare:
         raise SystemExit(f"TLB stress mapping preparation is missing: {token}")
