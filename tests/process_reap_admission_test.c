@@ -339,6 +339,12 @@ int main(void)
         observed != 88)
         return 1;
 
+    /* Retire the BSP current-process pin before final registry unlink. */
+    process_set_current(0);
+    if (process_current() != 0 ||
+        __atomic_load_n(&parent_process.object.refcount, __ATOMIC_ACQUIRE) != 1u)
+        return 1;
+
     /* No child remains; release all process resources before final unlink. */
     if (handle_table_close_all(&parent_process.handles) != 0 ||
         address_space_destroy(&parent_process.address_space) != 0 ||
