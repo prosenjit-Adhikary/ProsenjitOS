@@ -539,7 +539,7 @@ jobs:
           set +e
           timeout -k 2s 45s qemu-system-x86_64 \
             -machine q35,accel=tcg \
-            -cpu max,tsc-freq=2500000000 \
+            -cpu max \
             -m 1536M \
             -smp 2 \
             -drive if=pflash,format=raw,unit=0,file="$OVMF_CODE",readonly=on \

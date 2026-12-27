@@ -129,7 +129,6 @@ static uint8_t boot_acpi_snapshot_valid;
 static struct pros_cpu_features boot_cpu_features;
 static uint8_t boot_cpu_physical_bits;
 static uint64_t boot_ap_startup_generation;
-static uint64_t boot_ap_startup_tsc_hz;
 /* Persistent read-only LAPIC mapping; software delivery remains disabled. */
 static struct pros_apic_lapic_probe boot_lapic_probe;
 
@@ -1120,80 +1119,61 @@ static int kernel_ap_startup_send_sipi(void *context,
         startup_vector, 1u, 0u) == PROS_APIC_OK ? 0 : -1;
 }
 
+static uint8_t kernel_ap_startup_inb(uint16_t port)
+{
+    uint8_t value;
+    __asm__ volatile ("inb %1, %0"
+                      : "=a"(value)
+                      : "Nd"(port)
+                      : "memory");
+    return value;
+}
+
+static void kernel_ap_startup_outb(uint16_t port, uint8_t value)
+{
+    __asm__ volatile ("outb %0, %1"
+                      :
+                      : "a"(value), "Nd"(port)
+                      : "memory");
+}
+
 /*
- * INIT/SIPI timing uses only the architectural CPUID.15H TSC/crystal ratio.
- * If firmware does not expose a trustworthy crystal frequency, AP startup is
- * skipped before any hardware command rather than guessing from PAUSE loops.
+ * INIT/SIPI delays use the PC-compatible 1.193182-MHz PIT channel 2, separate
+ * from the kernel heartbeat on channel 0. The BSP keeps IF=0 while waiting.
+ * Restore speaker control on both paths; if the speaker data gate is active,
+ * refuse to disturb its in-progress tone. Polling is bounded if PIT OUT2 stalls.
  */
-static int kernel_ap_startup_tsc_calibrate(uint64_t *frequency_out)
-{
-    uint32_t eax = 0u, ebx = 0u, ecx = 0u, edx = 0u;
-    uint32_t maximum_leaf;
-    uint64_t frequency_numerator;
-
-    if (!frequency_out)
-        return -1;
-    *frequency_out = 0u;
-
-    __asm__ volatile ("cpuid"
-                      : "+a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
-                      :
-                      : "memory");
-    maximum_leaf = eax;
-    if (maximum_leaf < 0x15u)
-        return -1;
-
-    eax = 0x15u;
-    ecx = 0u;
-    __asm__ volatile ("cpuid"
-                      : "+a"(eax), "=b"(ebx), "+c"(ecx), "=d"(edx)
-                      :
-                      : "memory");
-    if (eax == 0u || ebx == 0u || ecx == 0u ||
-        (uint64_t)ecx > UINT64_MAX / (uint64_t)ebx)
-        return -1;
-
-    frequency_numerator = (uint64_t)ecx * (uint64_t)ebx;
-    frequency_numerator /= (uint64_t)eax;
-    if (frequency_numerator < 1000000ULL ||
-        frequency_numerator > 10000000000ULL)
-        return -1;
-
-    *frequency_out = frequency_numerator;
-    return 0;
-}
-
-static uint64_t kernel_ap_startup_rdtsc(void)
-{
-    uint32_t low, high;
-    __asm__ volatile ("lfence; rdtsc"
-                      : "=a"(low), "=d"(high)
-                      :
-                      : "memory");
-    return ((uint64_t)high << 32) | low;
-}
-
 static int kernel_ap_startup_wait_us(void *context, uint32_t microseconds)
 {
-    uint64_t ticks_per_us, required_ticks, start;
+    uint16_t count = pros_ap_startup_pit_count(microseconds);
+    uint64_t flags;
+    uint8_t speaker_state;
     (void)context;
-    if (microseconds == 0u || microseconds > 10000u ||
-        boot_ap_startup_tsc_hz == 0u)
+
+    __asm__ volatile ("pushfq; popq %0" : "=r"(flags));
+    if (count == 0u || (flags & (1ULL << 9)) != 0u)
         return -1;
 
-    ticks_per_us = (boot_ap_startup_tsc_hz + 999999ULL) / 1000000ULL;
-    if (ticks_per_us == 0u ||
-        (uint64_t)microseconds > UINT64_MAX / ticks_per_us)
+    speaker_state = kernel_ap_startup_inb(0x61u);
+    if ((speaker_state & 0x02u) != 0u)
         return -1;
-    required_ticks = ticks_per_us * (uint64_t)microseconds;
-    start = kernel_ap_startup_rdtsc();
 
-    /* A stopped or broken TSC must not strand the BSP in an unbounded wait. */
-    for (uint64_t spins = 0u; spins < 100000000ULL; ++spins) {
-        if (kernel_ap_startup_rdtsc() - start >= required_ticks)
+    /* Gate channel 2, disable speaker data, then program mode 0 one-shot. */
+    kernel_ap_startup_outb(
+        0x61u, (uint8_t)((speaker_state & (uint8_t)~0x02u) | 0x01u));
+    kernel_ap_startup_outb(0x43u, 0xB0u);
+    kernel_ap_startup_outb(0x42u, (uint8_t)(count & 0xFFu));
+    kernel_ap_startup_outb(0x42u, (uint8_t)(count >> 8));
+
+    for (uint32_t spins = 0u; spins < 100000000u; ++spins) {
+        if ((kernel_ap_startup_inb(0x61u) & 0x20u) != 0u) {
+            kernel_ap_startup_outb(0x61u, speaker_state);
             return 0;
+        }
         __asm__ volatile ("pause" ::: "memory");
     }
+
+    kernel_ap_startup_outb(0x61u, speaker_state);
     return -1;
 }
 
@@ -1237,8 +1217,9 @@ static int kernel_ap_startup_all(void)
         serial_write("ProsenjitOS: AP startup skipped; BSP LAPIC admission unavailable\n");
         return 0;
     }
-    if (kernel_ap_startup_tsc_calibrate(&boot_ap_startup_tsc_hz) != 0) {
-        serial_write("ProsenjitOS: AP startup skipped; CPUID.15H did not provide a trusted TSC frequency\n");
+    if (pros_ap_startup_pit_count(200u) == 0u ||
+        pros_ap_startup_pit_count(10000u) == 0u) {
+        serial_write("ProsenjitOS: AP startup skipped; PIT channel-2 timing contract is invalid\n");
         return 0;
     }
 

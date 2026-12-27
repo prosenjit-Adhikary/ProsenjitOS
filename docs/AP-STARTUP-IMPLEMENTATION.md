@@ -17,7 +17,7 @@ The mailbox validates its version/size, physical and virtual placement, target l
 
 Any failed pre-READY phase transitions to `FAILED`. READY means the AP has completed the trampoline/C-entry handoff; it is not equivalent to the CPU being published online, made schedulable, or admitted to the global run queues.
 
-The callback-driven protocol helper validates the complete mailbox/topology/descriptor contract before invoking the supplied hardware callbacks. INIT/SIPI delays and retry behavior are bounded. The callback implementation is responsible for bounded ICR delivery-status polling; the helper itself does not perform MMIO or privileged instructions.
+The callback-driven protocol helper validates the complete mailbox/topology/descriptor contract before invoking the supplied hardware callbacks. INIT/SIPI delays and retry behavior are bounded. The hardware wait callback uses the PC-compatible 1.193182-MHz PIT channel-2 one-shot independently of the channel-0 heartbeat and with IF=0; it restores speaker-control state on success/timeout and refuses to run while the speaker data gate is active. The protocol helper itself does not perform MMIO or privileged instructions.
 
 ## AP private architecture resources
 
@@ -36,4 +36,4 @@ The next integration must add the verified fixed-IPI handler/EOI readiness hands
 
 ## Multi-vCPU fixture and startup timing policy
 
-The checked-in SeaBIOS fixtures deliberately fail closed on ACPI table provenance: the GRUB fixture's RSDT is in a generic reserved E820 range, and native stage-2 supplies no RSDP. Their two-vCPU boot tests therefore accept the explicit no-AP-candidate skip outcome rather than fabricating topology or weakening firmware memory admission. On hardware with a validated MADT AP candidate the real INIT/SIPI path is enabled. It now refuses to emit INIT unless CPUID.15H supplies a bounded TSC frequency, and uses that frequency with a bounded RDTSC deadline for INIT/SIPI waits. If that architectural timing contract is absent, boot remains BSP-only.
+The checked-in SeaBIOS fixtures deliberately fail closed on ACPI table provenance: the GRUB fixture's RSDT is in a generic reserved E820 range, and native stage-2 supplies no RSDP. Their two-vCPU boot tests therefore accept the explicit no-AP-candidate skip outcome rather than fabricating topology or weakening firmware memory admission. The UEFI/OVMF two-vCPU fixture supplies a validated MADT AP candidate and exercises the real INIT/SIPI path. Startup delays use PIT channel 2 at the PC-compatible 1.193182-MHz input frequency; rounded-up divisor conversion is host-tested, and the hardware callback requires IF=0, bounded PIT OUT2 polling and an inactive speaker data gate. No virtual CPU-specific TSC frequency property is required.
