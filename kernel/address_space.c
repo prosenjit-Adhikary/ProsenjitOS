@@ -403,13 +403,13 @@ static int address_space_tlb_service_local_target(
 }
 #endif
 
+#ifndef PROSENJIT_HOST_TEST
 static int address_space_tlb_shootdown_wait(
     const struct pros_cpu_local_registry *registry,
     struct pros_cpu_local *current,
     struct pros_tlb_pending_unmap *pending,
     const struct pros_tlb_shootdown_ops *ops)
 {
-#ifndef PROSENJIT_HOST_TEST
     int rc;
     if (!registry || !current || !pending || !ops)
         return PROS_TLB_SHOOTDOWN_ESTATE;
@@ -418,14 +418,8 @@ static int address_space_tlb_shootdown_wait(
         return rc;
     return pros_tlb_shootdown_wait(
         registry, &pending->ticket, ops, ADDRESS_SPACE_TLB_POLL_LIMIT);
-#else
-    (void)registry;
-    (void)current;
-    (void)pending;
-    (void)ops;
-    return PROS_TLB_SHOOTDOWN_ESTATE;
-#endif
 }
+#endif
 
 static int address_space_tlb_shootdown_progress(
     const struct pros_address_space *space,
