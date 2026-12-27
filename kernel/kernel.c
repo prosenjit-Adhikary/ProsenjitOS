@@ -1001,27 +1001,6 @@ static int kernel_ap_lapic_timer_selftest(
     return 0;
 }
 
-int kernel_lapic_timer_should_preempt(void)
-{
-    struct pros_cpu_local *cpu = kernel_cpu_current_local();
-    uint64_t ticks;
-    uint64_t last;
-
-    if (!cpu ||
-        __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 1u ||
-        __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 1u)
-        return 0;
-
-    ticks = __atomic_load_n(&cpu->timer_local_tick_count, __ATOMIC_ACQUIRE);
-    last = __atomic_load_n(&cpu->timer_last_preempt_tick, __ATOMIC_ACQUIRE);
-    if (ticks <= last || ticks - last < 10u)
-        return 0;
-
-    /* This handler runs with local interrupts disabled on its owning CPU. */
-    __atomic_store_n(&cpu->timer_last_preempt_tick, ticks, __ATOMIC_RELEASE);
-    return 1;
-}
-
 /* The AP parks on its own bootstrap stack until the BSP release-publishes
  * ONLINE. It never reads the shared startup mailbox after READY. */
 static __attribute__((noreturn, noinline, used))
