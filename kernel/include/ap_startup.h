@@ -167,10 +167,11 @@ int pros_ap_startup_wait_for_entry(
     pros_ap_startup_wait_us_fn wait_us, void *context,
     uint32_t max_polls);
 
-/* Wait until the AP C-entry has completed descriptor/LAPIC setup. The bounded
- * budget is 10000 polls of 200 us (2 s), allowing the one-shot and both
- * periodic timer/EOI checks to complete before READY. READY permits the BSP
- * to reuse the single SIPI mailbox page; it is not ONLINE or schedulable. */
+/* Wait until AP C-entry and final bootstrap-stack handoff publish READY.
+ * The bounded budget is 10000 polls of 200 us (2 s), covering descriptor/GS/
+ * LAPIC initialization and the C-entry one-shot plus periodic timer/EOI proof.
+ * The final-stack timer/EOI proof runs after ONLINE publication. READY permits
+ * mailbox reuse; it is not ONLINE or schedulable. */
 int pros_ap_startup_wait_for_ready(
     struct pros_ap_startup_mailbox *mailbox,
     pros_ap_startup_wait_us_fn wait_us, void *context,
