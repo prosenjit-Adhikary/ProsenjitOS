@@ -1949,7 +1949,8 @@ static int kernel_smp_runtime_tlb_reclaim_prepare(
 }
 
 static int kernel_smp_runtime_tlb_reclaim_verify(
-    struct pros_process *process, uint64_t physical_page)
+    struct pros_process *process, uint64_t physical_page,
+    uint32_t expected_remote_targets)
 {
     struct pros_cpu_local *coordinator = kernel_cpu_current_local();
     struct pros_cpu_local_registry *registry = kernel_cpu_local_registry();
@@ -1964,8 +1965,8 @@ static int kernel_smp_runtime_tlb_reclaim_verify(
     uint64_t flags = 0u;
     int rc;
 
-    if (!process || physical_page == 0u || !coordinator || !registry ||
-        registry->count == 0u ||
+    if (!process || physical_page == 0u || expected_remote_targets == 0u ||
+        !coordinator || !registry || registry->count == 0u ||
         registry->count > PROS_CPU_TOPOLOGY_MAX_CPUS)
         return -1;
     coordinator_id = coordinator->logical_id;
@@ -2007,7 +2008,7 @@ static int kernel_smp_runtime_tlb_reclaim_verify(
     }
     if (remote_targets == 0u)
         return -6;
-    if (remote_targets != registry->count - 1u)
+    if (remote_targets != expected_remote_targets)
         return -12;
 
     /* NULL output asks the production reclaimer to free the owned data frame. */
@@ -2058,7 +2059,7 @@ static int kernel_smp_runtime_tlb_reclaim_verify(
     return (int)remote_targets;
 }
 
-static int kernel_ap_admit_ready_cpus(void)
+static int kernel_ap_admit_ready_cpus(uint32_t expected_process_threads)
 {
     uint64_t saved_flags;
     uint64_t timer_ticks_before[PROS_CPU_TOPOLOGY_MAX_CPUS] = {0};
@@ -2067,7 +2068,9 @@ static int kernel_ap_admit_ready_cpus(void)
 
     if (boot_ap_ready_count == 0u)
         return 0;
-    if (boot_ap_ready_count + 1u != boot_cpu_topology_state.count) {
+    if (expected_process_threads == 0u ||
+        expected_process_threads > boot_ap_ready_count ||
+        boot_ap_ready_count + 1u != boot_cpu_topology_state.count) {
         kernel_ap_admission_report_failure("READY-count", UINT32_MAX, 0);
         return -10;
     }
@@ -2247,7 +2250,8 @@ static int kernel_ap_admit_ready_cpus(void)
                     ++observed_process_threads;
             }
 
-            if (snapshot_stable && observed_process_threads != 0u) {
+            if (snapshot_stable &&
+                observed_process_threads >= expected_process_threads) {
                 scheduler_snapshot_ready = 1u;
                 break;
             }
@@ -4816,7 +4820,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             }
         }
 
-        ap_admitted = kernel_ap_admit_ready_cpus();
+        {
+            uint32_t expected_process_threads =
+                boot_ap_ready_count < 3u ? boot_ap_ready_count : 3u;
+            ap_admitted =
+                kernel_ap_admit_ready_cpus(expected_process_threads);
+        }
         if (ap_admitted < 0) {
             serial_write("ProsenjitOS: ERROR AP ONLINE admission failed; stage-code=");
             serial_hex64((uint64_t)(int64_t)ap_admitted);
@@ -4832,8 +4841,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 serial_write("\n");
                 for (;;) __asm__ volatile ("cli; hlt");
             }
+            uint32_t expected_remote_targets =
+                (uint32_t)ap_admitted < 3u ? (uint32_t)ap_admitted : 3u;
             int reclaim_rc = kernel_smp_runtime_tlb_reclaim_verify(
-                &init_process, smp_tlb_test_page);
+                &init_process, smp_tlb_test_page,
+                expected_remote_targets);
             if (reclaim_rc <= 0) {
                 serial_write("ProsenjitOS: ERROR SMP runtime TLB shootdown/reclaim failed; rc=");
                 serial_hex64((uint64_t)(int64_t)reclaim_rc);
