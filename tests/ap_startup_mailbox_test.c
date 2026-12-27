@@ -576,6 +576,9 @@ int main(void)
         CHECK(mailbox.state == PROS_AP_STARTUP_STATE_READY);
         CHECK(pros_cpu_runtime_state(&runtime, 1u) == PROS_CPU_READY);
 
+        CHECK(topology_valid() == PROS_CPU_RUNTIME_OK);
+        CHECK(pros_cpu_runtime_begin_start(&runtime, 1u) ==
+              PROS_CPU_RUNTIME_OK);
         memset(&trace, 0, sizeof(trace));
         mailbox_valid();
         trace.mailbox = &mailbox;
