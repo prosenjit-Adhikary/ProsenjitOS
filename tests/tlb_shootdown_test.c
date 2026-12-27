@@ -248,7 +248,7 @@ int main(void)
          * must not steal this generation before its original ticket retires.
          */
         CHECK(pros_cpu_local_tlb_request_begin(
-                  &registry.cpus[2], 0x6600u,
+                  &registry.cpus[2], 0x66000u,
                   &rejected_generation) == PROS_CPU_LOCAL_EBUSY);
         CHECK(rejected_generation == 0xBADu);
         CHECK(registry.cpus[2].tlb_ipi_request_generation == late_generation);
@@ -268,7 +268,7 @@ int main(void)
         {
             uint64_t next_generation = 0u;
             CHECK(pros_cpu_local_tlb_request_begin(
-                      &registry.cpus[2], 0x6600u,
+                      &registry.cpus[2], 0x66000u,
                       &next_generation) == PROS_CPU_LOCAL_OK);
             CHECK(next_generation == late_generation + 1u);
             CHECK(pros_cpu_local_tlb_request_handle(
