@@ -4,6 +4,10 @@
 #include "heap.h"
 #include "ticket_lock.h"
 #include "tlb_shootdown.h"
+
+struct pros_cpu_local;
+struct pros_cpu_local_registry;
+
 #ifndef PROSENJIT_HOST_TEST
 #include "kernel_cpu.h"
 #include "cpu_local.h"
@@ -400,21 +404,27 @@ static int address_space_tlb_service_local_target(
 #endif
 
 static int address_space_tlb_shootdown_wait(
+    const struct pros_cpu_local_registry *registry,
     struct pros_cpu_local *current,
     struct pros_tlb_pending_unmap *pending,
     const struct pros_tlb_shootdown_ops *ops)
 {
 #ifndef PROSENJIT_HOST_TEST
-    int rc = address_space_tlb_service_local_target(current, pending);
+    int rc;
+    if (!registry || !current || !pending || !ops)
+        return PROS_TLB_SHOOTDOWN_ESTATE;
+    rc = address_space_tlb_service_local_target(current, pending);
     if (rc != PROS_TLB_SHOOTDOWN_OK)
         return rc;
+    return pros_tlb_shootdown_wait(
+        registry, &pending->ticket, ops, ADDRESS_SPACE_TLB_POLL_LIMIT);
 #else
+    (void)registry;
     (void)current;
     (void)pending;
+    (void)ops;
+    return PROS_TLB_SHOOTDOWN_ESTATE;
 #endif
-    return pros_tlb_shootdown_wait(
-        kernel_cpu_local_registry(), &pending->ticket, ops,
-        ADDRESS_SPACE_TLB_POLL_LIMIT);
 }
 
 static int address_space_tlb_shootdown_progress(
@@ -468,7 +478,7 @@ static int address_space_tlb_shootdown_progress(
             pending->virtual_address, &pending->ticket);
         if (start_rc == PROS_TLB_SHOOTDOWN_OK)
             return address_space_tlb_shootdown_wait(
-                current, pending, &ops);
+                registry, current, pending, &ops);
         if (pending->ticket.pending_mask != 0u) {
             int wait_rc = address_space_tlb_shootdown_wait(
                 current, pending, &ops);
