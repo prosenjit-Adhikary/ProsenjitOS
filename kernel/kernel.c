@@ -1197,6 +1197,19 @@ static int kernel_ap_startup_wait_us(void *context, uint32_t microseconds)
     return -1;
 }
 
+/* Read BIOS Data Area words through an explicit identity-mapped load.
+ * A C object pointer to physical addresses below 1 MiB trips GCC's array-bounds
+ * diagnostic under -Werror even though early boot has an identity mapping. */
+static uint16_t kernel_read_bda_u16(uintptr_t physical_address)
+{
+    uint16_t value;
+    __asm__ volatile ("movw (%1), %0"
+                      : "=r"(value)
+                      : "r"(physical_address)
+                      : "memory");
+    return value;
+}
+
 static int kernel_ap_startup_all(void)
 {
     uint64_t saved_flags;
@@ -1239,8 +1252,8 @@ static int kernel_ap_startup_all(void)
         return 0;
     }
 
-    ebda_segment = *(volatile const uint16_t *)(uintptr_t)0x40Eu;
-    conventional_kilobytes = *(volatile const uint16_t *)(uintptr_t)0x413u;
+    ebda_segment = kernel_read_bda_u16(0x40Eu);
+    conventional_kilobytes = kernel_read_bda_u16(0x413u);
     if (pros_ap_trampoline_page_select_boot_v1(
             &boot_acpi_snapshot_view,
             (uint64_t)(uintptr_t)__kernel_start, kernel_length,
