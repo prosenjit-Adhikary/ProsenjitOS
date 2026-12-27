@@ -160,6 +160,8 @@ if "kernel_cpu_local_registry" not in kernel_cpu or "kernel_cpu_local_registry(v
 # ONLINE publication and require every remote invalidation/ACK/EOI before free.
 prepare_runtime = body(kernel, "static int kernel_smp_runtime_tlb_reclaim_prepare(")
 verify_runtime = body(kernel, "static int kernel_smp_runtime_tlb_reclaim_verify(")
+map_worker = body(kernel, "static int kernel_smp_map_private_user_stack(")
+prepare_worker = body(kernel, "static int kernel_smp_prepare_user_worker_thread(")
 kernel_main = body(kernel, "void kernel_main(")
 for token in ("address_space_map_user_page_owned(",
               "PROSENJIT_USER_SMP_TLB_TEST_VA",
@@ -171,7 +173,8 @@ for token in ("active_cpu_mask", "ipi_ready", "tlb_ipi_invalidation_count",
               "tlb_ipi_request_generation", "tlb_ipi_ack_generation",
               "tlb_ipi_busy", "address_space_unmap_user_page(",
               "physical_page_is_allocated(physical_page)",
-              "remote_targets == 0u"):
+              "remote_targets == 0u", "expected_remote_targets",
+              "remote_targets != expected_remote_targets"):
     if token not in verify_runtime:
         raise SystemExit(f"runtime TLB reclaim proof missing {token}")
 if "physical_page_is_allocated(physical_page) != 0" not in verify_runtime:
@@ -184,6 +187,31 @@ if min(prepare_call, admit_call, verify_call) < 0 or not (
     raise SystemExit("runtime TLB page must be mapped before AP admission and reclaimed after it")
 if "SMP runtime TLB shootdown + ACK + owned-page reclaim passed" not in verify_runtime:
     raise SystemExit("runtime TLB reclaim success marker is missing")
+
+# The UEFI four-vCPU fixture must have three distinct process-owned workers
+# with isolated user stacks, then wait until each AP is actually resident
+# before the production TLB coordinator begins the multi-target shootdown.
+if "address_space_map_user_page_owned(" not in map_worker or \
+        "physical_page_alloc_user()" not in map_worker:
+    raise SystemExit("additional AP workers need owned private user-stack mappings")
+for token in ("thread_init(", "PROS_THREAD_READY", "thread_enqueue(",
+              "user_preempt_worker_entry", "user_interrupt_frame_storage",
+              "PROS_INTERRUPT_FRAME_USER"):
+    if token not in prepare_worker:
+        raise SystemExit(f"additional AP worker initialization missing {token}")
+for token in ("worker_stack_2_va", "worker_stack_3_va", "0x100u", "0x101u",
+              "kernel_smp_prepare_user_worker_thread("):
+    if token not in kernel_main:
+        raise SystemExit(f"multi-AP worker preparation is missing {token}")
+admit_body = body(kernel, "static int kernel_ap_admit_ready_cpus(")
+if "expected_process_threads" not in admit_body or \
+        "observed_process_threads >= expected_process_threads" not in admit_body:
+    raise SystemExit("AP admission must wait for the requested number of process-owned threads")
+if "remote_targets != expected_remote_targets" not in verify_runtime:
+    raise SystemExit("TLB reclaim must require the expected number of remote APs")
+verify_call = kernel_main.find("kernel_smp_runtime_tlb_reclaim_verify(")
+if verify_call < 0 or "expected_remote_targets" not in kernel_main[verify_call:verify_call + 300]:
+    raise SystemExit("TLB runtime test must pass the expected active remote AP count")
 
 print("Address-space TLB ACK, lock-release, single-owner progress, teardown gate, deferred reclamation and live AP shootdown/reclaim contracts passed.")
 PY
