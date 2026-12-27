@@ -43,6 +43,9 @@ The UTF-8 JSON manifest is versioned and has these required top-level fields:
 - `format_version`: integer `1`
 - `id`: reverse-DNS application identifier (for example `com.prosenjit.folder-sync`)
 - `name`: display name
+- `publisher`: human-readable publisher identity
+- `signing_key_id`: 32-character lowercase key fingerprint; `null` only for unsigned development fixtures
+- `signature_algorithm`: exact value `ed25519`
 - `version`: semantic version string
 - `architecture`: exact target (initially `x86_64`)
 - `abi`: exact native ABI identifier (initially `prosenjitos-native-1`)
