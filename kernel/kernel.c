@@ -1558,6 +1558,47 @@ static int kernel_ap_startup_all(void)
  * are ready. Per-CPU ownership, reaping pins, TSS stacks, and TLB shootdown
  * acknowledgement are established before ONLINE is release-published.
  */
+static void kernel_ap_admission_report_failure(
+    const char *stage, uint32_t logical_id,
+    const struct pros_cpu_local *cpu)
+{
+    serial_write("ProsenjitOS: AP admission diagnostic; stage=");
+    serial_write(stage);
+    serial_write("; CPU=");
+    serial_hex64(logical_id);
+    serial_write("; runtime-online=");
+    serial_hex64(pros_cpu_runtime_online_count(&boot_cpu_runtime_state));
+    serial_write("; local-registry=");
+    serial_hex64((uint64_t)(int64_t)pros_cpu_local_validate(
+        &boot_cpu_local_registry));
+    if (!cpu)
+        return;
+
+    serial_write("; runtime-state=");
+    serial_hex64(pros_cpu_runtime_state(&boot_cpu_runtime_state, logical_id));
+    serial_write("; online=");
+    serial_hex64(__atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE));
+    serial_write("; ipi-ready=");
+    serial_hex64(__atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE));
+    serial_write("; timer-test=");
+    serial_hex64(__atomic_load_n(&cpu->ap_timer_test_state, __ATOMIC_ACQUIRE));
+    serial_write("; ticks=");
+    serial_hex64(__atomic_load_n(&cpu->timer_local_tick_count, __ATOMIC_ACQUIRE));
+    serial_write("; eoi=");
+    serial_hex64(__atomic_load_n(&cpu->lapic_timer_eoi_count, __ATOMIC_ACQUIRE));
+    serial_write("; last-preempt=");
+    serial_hex64(__atomic_load_n(&cpu->timer_last_preempt_tick, __ATOMIC_ACQUIRE));
+    serial_write("; current-thread=");
+    serial_hex64(__atomic_load_n(&cpu->current_thread, __ATOMIC_ACQUIRE));
+    serial_write("; current-process=");
+    serial_hex64(__atomic_load_n(&cpu->current_process, __ATOMIC_ACQUIRE));
+    serial_write("; pending-acquire=");
+    serial_hex64(__atomic_load_n(&cpu->pending_thread_acquire, __ATOMIC_ACQUIRE));
+    serial_write("; pending-release=");
+    serial_hex64(__atomic_load_n(&cpu->pending_thread_release, __ATOMIC_ACQUIRE));
+    serial_write("\n");
+}
+
 static int kernel_ap_admit_ready_cpus(void)
 {
     uint64_t saved_flags;
@@ -1567,8 +1608,10 @@ static int kernel_ap_admit_ready_cpus(void)
 
     if (boot_ap_ready_count == 0u)
         return 0;
-    if (boot_ap_ready_count + 1u != boot_cpu_topology_state.count)
-        return -1;
+    if (boot_ap_ready_count + 1u != boot_cpu_topology_state.count) {
+        kernel_ap_admission_report_failure("READY-count", UINT32_MAX, 0);
+        return -10;
+    }
 
     __asm__ volatile ("pushfq; popq %0; cli"
                       : "=r"(saved_flags) : : "memory");
@@ -1601,7 +1644,8 @@ static int kernel_ap_admit_ready_cpus(void)
             __atomic_load_n(&cpu->lapic_timer_eoi_count, __ATOMIC_ACQUIRE) == 0u) {
             if (saved_flags & (1ULL << 9))
                 __asm__ volatile ("sti" ::: "memory");
-            return -1;
+            kernel_ap_admission_report_failure("candidate-preflight", i, cpu);
+            return -11;
         }
     }
 
@@ -1621,7 +1665,8 @@ static int kernel_ap_admit_ready_cpus(void)
                 PROS_CPU_RUNTIME_OK) {
             if (saved_flags & (1ULL << 9))
                 __asm__ volatile ("sti" ::: "memory");
-            return -1;
+            kernel_ap_admission_report_failure("runtime-ONLINE-transition", i, cpu);
+            return -12;
         }
     }
 
@@ -1637,7 +1682,8 @@ static int kernel_ap_admit_ready_cpus(void)
         if (!cpu) {
             if (saved_flags & (1ULL << 9))
                 __asm__ volatile ("sti" ::: "memory");
-            return -1;
+            kernel_ap_admission_report_failure("ONLINE-publication-lookup", i, 0);
+            return -13;
         }
         __atomic_store_n(&cpu->online, 1u, __ATOMIC_RELEASE);
         timer_ticks_before[i] = __atomic_load_n(
@@ -1675,8 +1721,10 @@ static int kernel_ap_admit_ready_cpus(void)
             __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 1u ||
             __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 1u ||
             pros_cpu_runtime_state(&boot_cpu_runtime_state, i) !=
-                PROS_CPU_ONLINE)
-            return -1;
+                PROS_CPU_ONLINE) {
+            kernel_ap_admission_report_failure("post-ONLINE-timer/EOI", i, cpu);
+            return -14;
+        }
 
         serial_write("ProsenjitOS: AP online/scheduler admission passed; CPU=");
         serial_hex64(i);
@@ -1708,8 +1756,10 @@ static int kernel_ap_admit_ready_cpus(void)
             }
             __asm__ volatile ("pause" ::: "memory");
         }
-        if (!process_thread_scheduled)
-            return -1;
+        if (!process_thread_scheduled) {
+            kernel_ap_admission_report_failure("process-thread-scheduler-handoff", i, cpu);
+            return -15;
+        }
         serial_write("ProsenjitOS: AP periodic timer scheduled a process thread; CPU=");
         serial_hex64(i);
         serial_write("; local ticks=");
@@ -1720,8 +1770,11 @@ static int kernel_ap_admit_ready_cpus(void)
 
     if (admitted != boot_ap_ready_count ||
         pros_cpu_runtime_online_count(&boot_cpu_runtime_state) != admitted + 1u ||
-        pros_cpu_local_validate(&boot_cpu_local_registry) != PROS_CPU_LOCAL_OK)
-        return -1;
+        pros_cpu_local_validate(&boot_cpu_local_registry) != PROS_CPU_LOCAL_OK) {
+        kernel_ap_admission_report_failure("final-registry-validation",
+                                           UINT32_MAX, 0);
+        return -16;
+    }
 
     serial_write("ProsenjitOS: AP periodic local timer runtime validation passed; ONLINE=");
     serial_hex64(pros_cpu_runtime_online_count(&boot_cpu_runtime_state));
@@ -4166,7 +4219,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     {
         int ap_admitted = kernel_ap_admit_ready_cpus();
         if (ap_admitted < 0) {
-            serial_write("ProsenjitOS: ERROR AP ONLINE admission or periodic timer runtime validation failed\n");
+            serial_write("ProsenjitOS: ERROR AP ONLINE admission failed; stage-code=");
+            serial_hex64((uint64_t)(int64_t)ap_admitted);
+            serial_write("\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
     }
