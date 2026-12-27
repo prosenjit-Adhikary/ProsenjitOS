@@ -28,6 +28,7 @@ struct startup_trace {
     uint8_t fail_init_assert;
     uint32_t enter_on_wait_number;
     uint32_t ready_on_wait_number;
+    uint8_t ready_without_runtime;
     uint32_t fail_wait_on_number;
 };
 
@@ -60,9 +61,14 @@ static int trace_wait(void *opaque, uint32_t microseconds)
         return -1;
     trace->waits[trace->wait_count++] = microseconds;
     if (trace->ready_on_wait_number != 0u &&
-        trace->wait_count == trace->ready_on_wait_number)
+        trace->wait_count == trace->ready_on_wait_number) {
+        if (!trace->ready_without_runtime)
+            (void)pros_cpu_runtime_mark_ready(
+                &runtime, trace->mailbox->logical_id,
+                trace->mailbox->target_apic_id);
         __atomic_store_n(&trace->mailbox->state,
                          PROS_AP_STARTUP_STATE_READY, __ATOMIC_RELEASE);
+    }
     if (trace->fail_wait ||
         (trace->fail_wait_on_number != 0u &&
          trace->wait_count == trace->fail_wait_on_number))
@@ -568,7 +574,7 @@ int main(void)
         CHECK(trace.init_count == 2u && trace.sipi_count == 2u &&
               trace.wait_count == 4u);
         CHECK(mailbox.state == PROS_AP_STARTUP_STATE_READY);
-        CHECK(pros_cpu_runtime_state(&runtime, 1u) == PROS_CPU_STARTING);
+        CHECK(pros_cpu_runtime_state(&runtime, 1u) == PROS_CPU_READY);
 
         memset(&trace, 0, sizeof(trace));
         mailbox_valid();
@@ -651,6 +657,25 @@ int main(void)
                   &mailbox, physical, page, &runtime, &local_registry,
                   arch_storage, expected_entry, trace_send_init,
                   trace_send_sipi, trace_wait, &trace, 2u) ==
+              PROS_AP_STARTUP_OK);
+        CHECK(mailbox.state == PROS_AP_STARTUP_STATE_READY);
+        CHECK(pros_cpu_runtime_state(&runtime, 1u) == PROS_CPU_STARTING);
+    }
+
+    /* A mailbox READY edge without runtime READY must never be accepted. */
+    CHECK(topology_valid() == PROS_CPU_RUNTIME_OK);
+    CHECK(pros_cpu_runtime_begin_start(&runtime, 1u) == PROS_CPU_RUNTIME_OK);
+    mailbox_valid();
+    {
+        struct startup_trace trace = {0};
+        trace.mailbox = &mailbox;
+        trace.ready_on_wait_number = 4u;
+        trace.fail_wait_on_number = 4u;
+        trace.ready_without_runtime = 1u;
+        CHECK(pros_ap_startup_start_validated(
+                  &mailbox, physical, page, &runtime, &local_registry,
+                  arch_storage, expected_entry, trace_send_init,
+                  trace_send_sipi, trace_wait, &trace, 2u) !=
               PROS_AP_STARTUP_OK);
         CHECK(mailbox.state == PROS_AP_STARTUP_STATE_READY);
         CHECK(pros_cpu_runtime_state(&runtime, 1u) == PROS_CPU_STARTING);
