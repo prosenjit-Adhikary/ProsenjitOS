@@ -70,7 +70,10 @@ struct pros_cpu_local {
     volatile uint32_t ipi_ready;
     /* Deferred scheduler work requested by a reschedule IPI. */
     volatile uint32_t reschedule_pending;
-    /* One outstanding remote TLB invalidation per target CPU. */
+    /*
+     * One outstanding remote TLB invalidation per target CPU:
+     * 0 idle, 1 pending, 2 abandoned-after-ACK, 3 target owns INVLPG.
+     */
     volatile uint32_t tlb_ipi_busy;
     volatile uint64_t tlb_ipi_request_generation;
     volatile uint64_t tlb_ipi_ack_generation;
