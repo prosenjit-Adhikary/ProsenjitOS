@@ -1075,7 +1075,10 @@ void pros_ap_kernel_entry(struct pros_ap_startup_mailbox *mailbox,
     uint64_t current_cr3 = 0u;
     uint64_t gs_base = 0u, fs_base = 0u, kernel_gs_base = 0u;
     uint64_t raw_apic_base = 0u;
+    uint64_t periodic_ticks_before = 0u;
+    uint64_t periodic_eoi_before = 0u;
     uint32_t eax = 1u, ebx = 0u, ecx = 0u, edx = 0u;
+    uint8_t periodic_timer_delivered = 0u;
     uint32_t ext_max = 0x80000000u;
     uint32_t ap_physical_bits = 0u;
     volatile uint32_t *lapic_registers;
@@ -1226,11 +1229,42 @@ void pros_ap_kernel_entry(struct pros_ap_startup_mailbox *mailbox,
         (lapic_registers[0x320u / 4u] & (1u << 16)) != 0u ||
         (lapic_registers[0x320u / 4u] & (1u << 17)) == 0u)
         kernel_ap_entry_fail(mailbox);
+    /*
+     * Verify a real periodic local-timer delivery while still in the AP C-entry.
+     * Register readback alone does not prove that the AP can take the interrupt,
+     * enter its private IDT, execute the handler and retire EOI. Keep ONLINE=0
+     * and wait with IF=1; scheduler admission remains closed throughout.
+     */
+    periodic_ticks_before = __atomic_load_n(
+        &cpu->timer_local_tick_count, __ATOMIC_ACQUIRE);
+    periodic_eoi_before = __atomic_load_n(
+        &cpu->lapic_timer_eoi_count, __ATOMIC_ACQUIRE);
     __atomic_store_n(&cpu->ipi_ready, 1u, __ATOMIC_RELEASE);
+    __asm__ volatile ("sti" ::: "memory");
+    for (uint32_t spins = 0u; spins < 100000000u; ++spins) {
+        if (__atomic_load_n(&cpu->timer_local_tick_count,
+                            __ATOMIC_ACQUIRE) > periodic_ticks_before &&
+            __atomic_load_n(&cpu->lapic_timer_eoi_count,
+                            __ATOMIC_ACQUIRE) > periodic_eoi_before) {
+            periodic_timer_delivered = 1u;
+            break;
+        }
+        __asm__ volatile ("pause" ::: "memory");
+    }
+    __asm__ volatile ("cli" ::: "memory");
+    if (!periodic_timer_delivered ||
+        __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 1u) {
+        __atomic_store_n(&cpu->ap_timer_test_state, 2u, __ATOMIC_RELEASE);
+        __atomic_store_n(&cpu->ipi_ready, 0u, __ATOMIC_RELEASE);
+        pros_apic_lapic_disable_delivery(lapic_registers,
+                                         apic_info.max_lvt_entry);
+        kernel_ap_entry_fail(mailbox);
+    }
 
-    /* Runtime READY is published only after descriptors, GS, periodic timer
-     * and IPI readiness. The mailbox READY edge is last; after it the AP
-     * never dereferences the shared mailbox again. */
+    /* Runtime READY is published only after descriptors, GS, a verified
+     * periodic timer interrupt/EOI and IPI readiness. The mailbox READY edge
+     * is last; after it the AP never dereferences the shared mailbox again. */
     if (pros_cpu_runtime_mark_ready(&boot_cpu_runtime_state, logical_id,
                                    observed_apic_id) != PROS_CPU_RUNTIME_OK)
         kernel_ap_entry_fail(mailbox);
