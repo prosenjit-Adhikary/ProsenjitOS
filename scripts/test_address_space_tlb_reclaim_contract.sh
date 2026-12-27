@@ -13,6 +13,7 @@ source = (root / "kernel/address_space.c").read_text()
 header = (root / "kernel/include/address_space.h").read_text()
 kernel_cpu = (root / "kernel/include/kernel_cpu.h").read_text()
 kernel = (root / "kernel/kernel.c").read_text()
+worker_asm = (root / "boot/entry.asm").read_text()
 
 
 def body(text: str, signature: str) -> str:
@@ -221,5 +222,17 @@ for token in ("worker_stack_2_va = 0x0000008000006000ULL",
 if "expected_process_threads =\n                boot_ap_ready_count < 3u ? boot_ap_ready_count : 3u" not in kernel_main:
     raise SystemExit("AP admission must wait for up to three independently runnable process workers")
 
-print("Address-space TLB ACK, lock-release, single-owner progress, teardown gate, deferred reclamation and live AP shootdown/reclaim contracts passed.")
+# Verify each user worker actually touches its mapped private CPL3 stack page.
+worker_start = worker_asm.find("user_preempt_worker_entry:")
+worker_end = worker_asm.find(".user_preempt_worker_spin:", worker_start)
+if worker_start < 0 or worker_end < 0:
+    raise SystemExit("CPL3 preemption worker entry/loop labels are missing")
+worker_entry = worker_asm[worker_start:worker_end]
+push_at = worker_entry.find("push rax")
+marker_at = worker_entry.find("mov byte [rax], 0xA5")
+pop_at = worker_entry.find("pop rax")
+if min(push_at, marker_at, pop_at) < 0 or not push_at < marker_at < pop_at:
+    raise SystemExit("CPL3 worker must write through its own user RSP before publishing progress")
+
+print("Address-space TLB ACK, lock-release, single-owner progress, teardown gate, deferred reclamation, private CPL3 worker-stack touch and live three-AP shootdown/reclaim contracts passed.")
 PY
