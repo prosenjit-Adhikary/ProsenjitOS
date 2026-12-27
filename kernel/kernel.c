@@ -1593,7 +1593,8 @@ static int kernel_ap_startup_all(void)
             (uint64_t)(uintptr_t)pros_ap_kernel_entry,
             kernel_ap_startup_send_init, kernel_ap_startup_send_sipi,
             kernel_ap_startup_wait_us,
-            (void *)&boot_lapic_probe, 100u);
+            (void *)&boot_lapic_probe,
+            PROS_AP_STARTUP_MAX_READY_POLLS);
         if (rc != PROS_AP_STARTUP_OK ||
             pros_cpu_runtime_state(&boot_cpu_runtime_state, logical_id) !=
                 PROS_CPU_READY ||
@@ -1609,6 +1610,21 @@ static int kernel_ap_startup_all(void)
             serial_write("; runtime=");
             serial_hex64(pros_cpu_runtime_state(&boot_cpu_runtime_state,
                                                 logical_id));
+            serial_write("; mailbox=");
+            serial_hex64(__atomic_load_n(&mailbox->state, __ATOMIC_ACQUIRE));
+            serial_write("; online=");
+            serial_hex64(__atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE));
+            serial_write("; ipi_ready=");
+            serial_hex64(__atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE));
+            serial_write("; timer_test=");
+            serial_hex64(__atomic_load_n(&cpu->ap_timer_test_state,
+                                         __ATOMIC_ACQUIRE));
+            serial_write("; ticks=");
+            serial_hex64(__atomic_load_n(&cpu->timer_local_tick_count,
+                                         __ATOMIC_ACQUIRE));
+            serial_write("; EOI=");
+            serial_hex64(__atomic_load_n(&cpu->lapic_timer_eoi_count,
+                                         __ATOMIC_ACQUIRE));
             serial_write("\n");
             /* A non-READY attempt may still be consuming the shared page. */
             break;
