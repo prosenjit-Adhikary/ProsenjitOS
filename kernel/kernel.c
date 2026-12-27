@@ -937,6 +937,28 @@ void kernel_lapic_timer_dispatch(void)
         __atomic_store_n(&cpu->ap_timer_test_state, 1u, __ATOMIC_RELEASE);
 }
 
+int kernel_lapic_timer_should_preempt(void)
+{
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    uint64_t ticks;
+    uint64_t last;
+
+    if (!cpu ||
+        __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 1u ||
+        __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 1u)
+        return 0;
+
+    ticks = __atomic_load_n(&cpu->timer_local_tick_count, __ATOMIC_ACQUIRE);
+    last = __atomic_load_n(&cpu->timer_last_preempt_tick, __ATOMIC_ACQUIRE);
+    if (ticks <= last || ticks - last < 10u)
+        return 0;
+
+    /* Local LAPIC timer ISR runs with maskable interrupts disabled. */
+    __atomic_store_n(&cpu->timer_last_preempt_tick, ticks, __ATOMIC_RELEASE);
+    return 1;
+}
+
+
 /* Prove this AP has a local timer/EOI path before the READY handshake. */
 static int kernel_ap_lapic_timer_selftest(
     struct pros_cpu_local *cpu, volatile uint32_t *registers,
