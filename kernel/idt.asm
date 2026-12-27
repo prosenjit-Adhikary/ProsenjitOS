@@ -332,7 +332,117 @@ ISR_NO_ERROR 29
 ISR_NO_ERROR 30
 ISR_NO_ERROR 31
 ISR_NO_ERROR 66
-ISR_NO_ERROR 67
+
+; LAPIC reschedule IPI. Its frame matches the timer ISR ABI so the ordinary
+; typed interrupt scheduler can capture and replace the interrupted context.
+global isr67
+isr67:
+    cli
+    cld
+    push r15
+    push r14
+    push r13
+    push r12
+    push r11
+    push r10
+    push r9
+    push r8
+    push rbp
+    push rdi
+    push rsi
+    push rdx
+    push rcx
+    push rbx
+    push rax
+    push qword 0
+    push qword 67
+    mov rbx, rsp
+    test qword [rbx + 144], 3
+    jz .resched_gs_ready
+    swapgs
+.resched_gs_ready:
+    and rsp, -16
+    mov rdi, 67
+    call pros_smp_ipi_dispatch
+    mov rsp, rbx
+    and rsp, -16
+    call pros_smp_ipi_take_reschedule
+    mov rsp, rbx
+    cmp eax, 1
+    jne .resched_no_switch
+
+    lea rdi, [rbx + 16]
+    mov esi, 1
+    test qword [rbx + 144], 3
+    jz .resched_frame_kind_ready
+    mov esi, 2
+.resched_frame_kind_ready:
+    and rsp, -16
+    call thread_schedule_interrupt_deferred
+    mov rsp, rbx
+    test rax, rax
+    jz .resched_no_switch
+    lea rdx, [rbx + 16]
+    cmp rax, rdx
+    je .resched_no_switch
+
+    ; The scheduler selected a different thread. Release the previous stack
+    ; only after moving to the new CPU-local RSP0.
+    mov r15, rax
+    and rsp, -16
+    call thread_switch_completion_stack_top
+    test rax, rax
+    jz thread_switch_halt
+    mov rsp, rax
+    and rsp, -16
+    call thread_finish_switch
+    mov rsp, r15
+    jmp .resched_restore_switched
+
+.resched_no_switch:
+    add rsp, 16
+    pop rax
+    pop rbx
+    pop rcx
+    pop rdx
+    pop rsi
+    pop rdi
+    pop rbp
+    pop r8
+    pop r9
+    pop r10
+    pop r11
+    pop r12
+    pop r13
+    pop r14
+    pop r15
+    test qword [rsp + 8], 3
+    jz .resched_iret
+    swapgs
+.resched_iret:
+    iretq
+
+.resched_restore_switched:
+    pop rax
+    pop rbx
+    pop rcx
+    pop rdx
+    pop rsi
+    pop rdi
+    pop rbp
+    pop r8
+    pop r9
+    pop r10
+    pop r11
+    pop r12
+    pop r13
+    pop r14
+    pop r15
+    test qword [rsp + 8], 3
+    jz .resched_switched_iret
+    swapgs
+.resched_switched_iret:
+    iretq
 
 ; PS/2 keyboard IRQ1 (PIC vector 0x21). Preserve the complete interrupted
 ; register state and align the temporary C-call stack independently.
