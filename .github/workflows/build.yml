@@ -579,6 +579,9 @@ jobs:
 
           require_uefi_log "ProsenjitOS: ACPI MADT parsed; CPUs=0x0000000000000002"
           require_uefi_log "ProsenjitOS: AP private IDT/GDT/TSS and bootstrap/IST stack preparation validated; candidates=0x0000000000000001"
+          require_uefi_log "ProsenjitOS: AP final bootstrap stack entered; CPU=0x0000000000000001"
+          require_uefi_log "ProsenjitOS: AP runtime READY published; CPU=0x0000000000000001"
+          require_uefi_log "ProsenjitOS: AP mailbox READY published; CPU=0x0000000000000001"
           require_uefi_log "ProsenjitOS: AP-local LAPIC one-shot and periodic timer setup passed; CPU=0x0000000000000001"
           require_uefi_log "ProsenjitOS: AP C-entry verified and READY; online/scheduler admission withheld; READY=0x0000000000000001, ONLINE=0x0000000000000001"
           require_uefi_log "ProsenjitOS: AP online/scheduler admission passed; CPU=0x0000000000000001"
