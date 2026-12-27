@@ -2319,8 +2319,7 @@ static int kernel_ap_admit_ready_cpus(uint32_t expected_process_threads)
                  snapshot_spins < 1000000u; ++snapshot_spins) {
                 snapshot_rc = pros_cpu_local_timer_stats_snapshot(
                     cpu, &timer_stats);
-                if (snapshot_rc == PROS_CPU_LOCAL_OK ||
-                    snapshot_rc != PROS_CPU_LOCAL_EBUSY)
+                if (snapshot_rc != PROS_CPU_LOCAL_EBUSY)
                     break;
                 __asm__ volatile ("pause" ::: "memory");
             }
