@@ -135,6 +135,7 @@ int main(void)
     struct pros_process child_external;
     struct pros_process child_gate;
     struct pros_process child_race;
+    struct pros_process child_remote;
     struct pros_process duplicate_storage;
     struct pros_process *retained;
     pthread_t claim_thread;
@@ -158,6 +159,53 @@ int main(void)
     process_set_current(0);
     if (__atomic_load_n(&parent_process.object.refcount, __ATOMIC_ACQUIRE) != 1u) {
         fprintf(stderr, "current-process pin was not retired\n");
+        return 1;
+    }
+
+    /*
+     * A process must not be torn down while another CPU still owns it as its
+     * current address space. Model two AP current-process slots, then retire
+     * them one at a time and prove that even the final remote slot blocks
+     * teardown when the calling CPU is running the parent.
+     */
+    if (setup_child(&child_remote, 2004u) != 0)
+        return 1;
+    process_set_current(&child_remote);
+    if (process_test_set_remote_current(0u, &child_remote) != 0 ||
+        process_test_set_remote_current(1u, &child_remote) != 0 ||
+        __atomic_load_n(&child_remote.object.refcount, __ATOMIC_ACQUIRE) != 4u ||
+        process_exit(&child_remote, 99) == 0 ||
+        process_state(&child_remote) != PROS_PROCESS_READY ||
+        __atomic_load_n(&child_remote.reaping, __ATOMIC_ACQUIRE) != 0u) {
+        fprintf(stderr, "multi-CPU current-process residency did not block teardown\n");
+        return 1;
+    }
+
+    process_set_current(&parent_process);
+    if (process_current() != &parent_process ||
+        __atomic_load_n(&child_remote.object.refcount, __ATOMIC_ACQUIRE) != 3u ||
+        process_exit(&child_remote, 99) == 0) {
+        fprintf(stderr, "remote AP process references did not block BSP teardown\n");
+        return 1;
+    }
+
+    if (process_test_set_remote_current(0u, 0) != 0 ||
+        __atomic_load_n(&child_remote.object.refcount, __ATOMIC_ACQUIRE) != 2u ||
+        process_exit(&child_remote, 99) == 0 ||
+        process_state(&child_remote) != PROS_PROCESS_READY) {
+        fprintf(stderr, "last remote CPU process reference was not respected\n");
+        return 1;
+    }
+    if (process_test_set_remote_current(1u, 0) != 0 ||
+        __atomic_load_n(&child_remote.object.refcount, __ATOMIC_ACQUIRE) != 1u ||
+        process_exit(&child_remote, 99) != 0) {
+        fprintf(stderr, "process teardown failed after all remote CPUs left\n");
+        return 1;
+    }
+    observed = -1;
+    if (process_wait(&parent_process, 2004u, &observed) != 0 ||
+        observed != 99) {
+        fprintf(stderr, "process reap after remote CPU release failed\n");
         return 1;
     }
 
@@ -298,9 +346,9 @@ int main(void)
         process_unregister(&parent_process) != 0)
         return 1;
 
-    if (atomic_load_explicit(&terminate_calls, memory_order_acquire) != 3u ||
-        atomic_load_explicit(&reap_calls, memory_order_acquire) != 4u ||
-        atomic_load_explicit(&destroy_calls, memory_order_acquire) != 4u) {
+    if (atomic_load_explicit(&terminate_calls, memory_order_acquire) != 4u ||
+        atomic_load_explicit(&reap_calls, memory_order_acquire) != 5u ||
+        atomic_load_explicit(&destroy_calls, memory_order_acquire) != 5u) {
         fprintf(stderr, "resource teardown accounting mismatch\n");
         return 1;
     }
