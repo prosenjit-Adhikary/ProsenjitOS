@@ -12,6 +12,8 @@ extern int pros_apic_wrmsr_safe(uint32_t msr, uint64_t value);
 #define LAPIC_ESR 0x280u
 #define LAPIC_LVT_CMCI 0x2F0u
 #define LAPIC_LVT_TIMER 0x320u
+#define LAPIC_INITIAL_COUNT 0x380u
+#define LAPIC_DIVIDE_CONFIG 0x3E0u
 #define LAPIC_LVT_THERMAL 0x330u
 #define LAPIC_LVT_PERF 0x340u
 #define LAPIC_LVT_LINT0 0x350u
@@ -259,6 +261,53 @@ void pros_apic_lapic_disable_delivery(volatile uint32_t *registers,
     if (max_lvt_entry >= 6u)
         registers[LAPIC_LVT_CMCI / 4u] = LAPIC_LVT_MASK;
     __asm__ volatile ("mfence" ::: "memory");
+}
+
+int pros_apic_lapic_timer_start(volatile uint32_t *registers,
+                                uint8_t max_lvt_entry,
+                                uint32_t initial_count)
+{
+    uint32_t svr, lvt_value, divide_value;
+    int rc;
+
+    if (!registers || max_lvt_entry < 1u || max_lvt_entry > 6u ||
+        initial_count == 0u)
+        return PROS_APIC_EINVAL;
+    if (!interrupts_disabled())
+        return PROS_APIC_EBUSY;
+
+    rc = pros_apic_encode_lapic_timer(
+        PROS_APIC_VECTOR_LAPIC_TIMER, initial_count,
+        &lvt_value, &divide_value);
+    if (rc != PROS_APIC_OK)
+        return rc;
+
+    svr = registers[LAPIC_SVR / 4u];
+    /* This diagnostic is the only transition from disabled delivery. */
+    if ((svr & (1u << 8)) != 0u ||
+        (registers[LAPIC_LVT_TIMER / 4u] & LAPIC_LVT_MASK) == 0u)
+        return PROS_APIC_EBUSY;
+
+    registers[LAPIC_INITIAL_COUNT / 4u] = 0u;
+    registers[LAPIC_DIVIDE_CONFIG / 4u] = divide_value;
+    registers[LAPIC_LVT_TIMER / 4u] = lvt_value;
+    registers[LAPIC_INITIAL_COUNT / 4u] = initial_count;
+    __asm__ volatile ("mfence" ::: "memory");
+
+    /* Preserve the configured spurious vector; only enable SW delivery. */
+    registers[LAPIC_SVR / 4u] = svr | (1u << 8);
+    __asm__ volatile ("mfence" ::: "memory");
+
+    if ((registers[LAPIC_SVR / 4u] & (1u << 8)) == 0u ||
+        (registers[LAPIC_LVT_TIMER / 4u] & LAPIC_LVT_MASK) != 0u ||
+        (registers[LAPIC_LVT_TIMER / 4u] & 0xFFu) !=
+            PROS_APIC_VECTOR_LAPIC_TIMER ||
+        (registers[LAPIC_LVT_TIMER / 4u] & (3u << 17)) != 0u ||
+        (registers[LAPIC_DIVIDE_CONFIG / 4u] & 0xBu) != divide_value) {
+        pros_apic_lapic_disable_delivery(registers, max_lvt_entry);
+        return PROS_APIC_EBUSY;
+    }
+    return PROS_APIC_OK;
 }
 
 int pros_apic_lapic_initialize(volatile uint32_t *registers,
