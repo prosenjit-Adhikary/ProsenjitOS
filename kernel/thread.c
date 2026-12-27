@@ -1496,6 +1496,46 @@ static int thread_interrupt_frame_valid(
     return 0;
 }
 
+/*
+ * Validate and inspect an in-flight interrupt-scheduler candidate while the
+ * registry lock excludes concurrent termination/reaping. The pending-acquire
+ * slot keeps the object and its saved frame storage alive after this snapshot;
+ * process_set_current() is the final process-exit admission gate.
+ */
+static int thread_pending_interrupt_candidate_valid(
+    struct pros_thread *thread)
+{
+    uint64_t registry_flags;
+    int valid;
+    if (!thread)
+        return 0;
+    registry_flags = thread_registry_lock_acquire();
+#ifndef PROSENJIT_HOST_TEST
+    if (!thread_pending_acquire_matches_locked(thread))
+        thread_segment_state_fail_closed();
+#endif
+    if (!thread_process_runnable(thread))
+        thread->state = thread_ineligible_state(thread);
+    if (thread->state != PROS_THREAD_DEAD &&
+        thread->state != PROS_THREAD_BLOCKED &&
+        ((thread->interrupt_frame &&
+          !thread_interrupt_frame_valid(
+              thread->interrupt_frame,
+              (enum pros_interrupt_frame_kind)thread->interrupt_frame_kind)) ||
+         (!thread->interrupt_frame &&
+          thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE))) {
+        /* Never restore a stale/mistagged frame belonging to another ABI. */
+        thread->interrupt_frame = 0;
+        thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+        thread->blocked_syscall = 0;
+        thread->state = PROS_THREAD_DEAD;
+    }
+    valid = thread->state != PROS_THREAD_DEAD &&
+            thread->state != PROS_THREAD_BLOCKED;
+    thread_registry_lock_release(registry_flags);
+    return valid;
+}
+
 static struct pros_interrupt_frame *thread_schedule_interrupt_internal(
     struct pros_interrupt_frame *current_frame,
     enum pros_interrupt_frame_kind frame_kind, int defer_release) {
@@ -1588,26 +1628,7 @@ static struct pros_interrupt_frame *thread_schedule_interrupt_internal(
             }
             return current_frame;
         }
-        if (!thread_process_runnable(next)) {
-            /* Match the cooperative scheduler's owner-specific policy. */
-            next->state = thread_ineligible_state(next);
-        }
-        if (next->state != PROS_THREAD_DEAD &&
-            next->state != PROS_THREAD_BLOCKED &&
-            ((next->interrupt_frame &&
-              !thread_interrupt_frame_valid(
-                  next->interrupt_frame,
-                  (enum pros_interrupt_frame_kind)next->interrupt_frame_kind)) ||
-             (!next->interrupt_frame &&
-              next->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE))) {
-            /* Never restore a stale/mistagged frame belonging to another ABI. */
-            next->interrupt_frame = 0;
-            next->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
-            next->blocked_syscall = 0;
-            next->state = PROS_THREAD_DEAD;
-        }
-        if (next->state == PROS_THREAD_DEAD ||
-            next->state == PROS_THREAD_BLOCKED) {
+        if (!thread_pending_interrupt_candidate_valid(next)) {
             thread_pending_acquire_cancel(next, 0);
             next = 0;
             continue;

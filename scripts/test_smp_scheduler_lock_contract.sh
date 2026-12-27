@@ -63,6 +63,8 @@ grep -Fq 'registry->cpus[i].online' "$T"
 grep -Fq 'This unpinned compatibility API is BSP/bootstrap-only.' "$T"
 grep -Fq 'pending_thread_acquire = 0x3000u' "$ROOT/tests/cpu_local_test.c"
 grep -Fq 'thread_pending_acquire_cancel(next, 1)' "$T"
+grep -Fq 'thread_pending_interrupt_candidate_valid(next)' "$T"
+grep -Fq 'thread_pending_acquire_matches_locked(thread)' "$T"
 
 python3 - "$T" <<'PY'
 from pathlib import Path
