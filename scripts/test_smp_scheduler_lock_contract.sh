@@ -146,6 +146,21 @@ grep -Fq '__atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE)' "$T"
 # AP admission must preflight the entire AP set, complete all runtime state
 # transitions, and only then publish any CPU-local ONLINE bit.
 K="$ROOT/kernel/kernel.c"
+C="$ROOT/kernel/cpu_local.c"
+CPU_TEST="$ROOT/tests/cpu_local_test.c"
+BUILD="$ROOT/scripts/build.sh"
+
+# LAPIC tick/EOI diagnostics are a coherent per-CPU snapshot, not unrelated
+# atomic loads that may observe opposite sides of one timer interrupt update.
+grep -Fq 'timer_stats_sequence, 1u, __ATOMIC_ACQ_REL' "$K"
+grep -Fq 'timer_stats_sequence, 1u, __ATOMIC_RELEASE' "$K"
+grep -Fq 'pros_cpu_local_timer_stats_snapshot(cpu, &timer_stats)' "$C"
+grep -Fq 'timer_stats.eoi_count != timer_stats.ticks' "$C"
+grep -Fq 'TIMER_STATS_STRESS_UPDATES 500000u' "$CPU_TEST"
+grep -Fq 'timer_stats_concurrency_test()' "$CPU_TEST"
+grep -Fq 'pthread_create(&reader' "$CPU_TEST"
+grep -Fq 'gcc -std=c11 -Wall -Wextra -Werror -pthread' "$BUILD"
+
 ap_admission="$(sed -n '/^static int kernel_ap_admit_ready_cpus(/,/^uint64_t kernel_exception_count/p' "$K")"
 [[ -n "$ap_admission" ]] || {
     echo "AP admission function not found" >&2
