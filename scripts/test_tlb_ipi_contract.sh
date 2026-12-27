@@ -118,14 +118,16 @@ if "kernel_cpu_lapic_probe()" not in dispatch:
 
 claim = handler.find("__atomic_compare_exchange_n(&cpu->tlb_ipi_busy, &expected, 3u")
 invalidate = handler.find("invalidate(context, virtual_address)")
-release = handler.find("abandoned == request ? 2u : 1u")
 ack = handler.find("tlb_ipi_ack_generation, request")
-if min(claim, invalidate, release, ack) < 0 or not (claim < invalidate < release < ack):
-    raise SystemExit("TLB handler must claim one owner, invalidate once, then publish state before ACK")
+release = handler.find("abandoned == request ? 2u : 1u")
+if min(claim, invalidate, ack, release) < 0 or not (claim < invalidate < ack < release):
+    raise SystemExit("TLB handler must retain exclusive ownership through ACK publication")
 if "busy == 3u" not in local_dispatch:
     raise SystemExit("duplicate TLB delivery must be suppressed while a handler owns the generation")
 if "(state != 1u && state != 2u && state != 3u)" not in finish:
     raise SystemExit("TLB timeout must preserve an in-flight handler-owned generation")
+if "if (state == 3u)" not in finish:
+    raise SystemExit("TLB finish must not recycle a handler-owned generation before release")
 if "state == 1u || state == 3u" not in finish:
     raise SystemExit("TLB timeout must publish abandonment during handler ownership")
 
