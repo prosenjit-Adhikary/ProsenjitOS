@@ -26,11 +26,12 @@ done
 
 if ! grep -Fq -- '-machine q35,accel=tcg' "$workflow_file" ||
    ! grep -Fq -- '-cpu max' "$workflow_file" ||
-   ! grep -Fq -- '-smp 2' "$workflow_file" ||
+   ! grep -Fq -- '-smp 4' "$workflow_file" ||
    ! grep -Fq 'OVMF_CODE' "$workflow_file" ||
-   ! grep -Fq 'READY=0x0000000000000001, ONLINE=0x0000000000000001' "$workflow_file"; then
-  echo "::error::UEFI AP-startup boot must use OVMF, two vCPUs, and require one READY AP while only the BSP remains online."
+   ! grep -Fq 'READY=0x0000000000000003, ONLINE=0x0000000000000001' "$workflow_file" ||
+   ! grep -Fq 'timeout -k 2s 90s qemu-system-x86_64' "$workflow_file"; then
+  echo "::error::UEFI AP-startup boot must use OVMF, four vCPUs, a 90-second bound, and require all three APs READY before the BSP publishes ONLINE."
   exit 1
 fi
 
-echo "QEMU boot timeout policy test passed (BIOS ISO, no-APIC ISO, UEFI/OVMF two-vCPU AP startup, and native BIOS each have at least 30 seconds)."
+echo "QEMU boot timeout policy test passed (BIOS ISO, no-APIC ISO, UEFI/OVMF four-vCPU/three-AP SMP startup, and native BIOS each have bounded timeouts)."
