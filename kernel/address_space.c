@@ -23,6 +23,9 @@ struct pros_tlb_pending_unmap {
     uint64_t *free_pdpt;
     struct pros_owned_page *owned;
     struct pros_tlb_shootdown_ticket ticket;
+    uint64_t active_cpu_mask;
+    uint32_t initiator_cpu_id;
+    uint32_t progress_busy;
     struct pros_tlb_pending_unmap *next;
 };
 
@@ -34,6 +37,7 @@ struct pros_tlb_pending_unmap {
 #define PML4_INDEX(va) (((va) >> 39) & 0x1FFu)
 #define LARGE_PAGE_FLAG (1ULL << 7)
 #define USER_MIN_VA PROSENJIT_USER_CODE_VA
+#define ADDRESS_SPACE_UNMAP_STAGED 1
 
 extern int paging_copy_kernel_root_entries(uint64_t *destination);
 
@@ -54,20 +58,22 @@ static int address_space_current_cpu_id(uint32_t *cpu_id_out)
 }
 
 /*
- * Until remote TLB shootdown is wired, user page-table mutation is allowed
- * only when no CPU is resident or the sole resident is the calling CPU.
- * Local INVLPG then retires this CPU's stale translation. A sibling CPU
- * residency closes the mutation gate rather than permitting stale TLB use.
- * Caller must hold space->lock.
+ * User page-table mutation is serialized under space->lock. Mapping remains
+ * single-resident until publication rollback is SMP-safe. Unmap may include
+ * remote residents, but publishes a pending record and drops this lock before
+ * waiting for remote TLB invalidation acknowledgements.
  */
 static int address_space_mutation_allowed_locked(
     const struct pros_address_space *space, uint8_t allow_remote)
 {
-    uint64_t active = __atomic_load_n(&space->active_cpu_mask,
-                                      __ATOMIC_ACQUIRE);
+    uint64_t active;
     uint32_t cpu_id;
     uint64_t bit;
 
+    if (!space ||
+        __atomic_load_n(&space->destroying, __ATOMIC_ACQUIRE) != 0u)
+        return 0;
+    active = __atomic_load_n(&space->active_cpu_mask, __ATOMIC_ACQUIRE);
     if (active == 0u)
         return 1;
     if (address_space_current_cpu_id(&cpu_id) != 0)
@@ -153,6 +159,7 @@ int address_space_create(struct pros_address_space *space) {
     /* Creation is single-owner before publication; never reinitialize a live lock. */
     space->lock = (struct pros_ticket_lock)PROS_TICKET_LOCK_INITIALIZER;
     __atomic_store_n(&space->active_cpu_mask, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&space->destroying, 0u, __ATOMIC_RELAXED);
     uint64_t *root = alloc_table();
     if (!root) return -1;
 
@@ -356,11 +363,12 @@ static int address_space_tlb_shootdown_progress(
     if (!space || !pending || !current || !registry)
         return PROS_TLB_SHOOTDOWN_ESTATE;
     if (pending->ticket.magic == 0u) {
-        active_mask = __atomic_load_n(&space->active_cpu_mask,
-                                      __ATOMIC_ACQUIRE);
-        initiator_id = current->logical_id;
+        active_mask = pending->active_cpu_mask;
+        initiator_id = pending->initiator_cpu_id;
         if (active_mask == 0u)
             return PROS_TLB_SHOOTDOWN_OK;
+        if (current->logical_id != initiator_id)
+            return PROS_TLB_SHOOTDOWN_ESTATE;
         if (initiator_id >= 64u ||
             (active_mask & (1ULL << initiator_id)) == 0u)
             return PROS_TLB_SHOOTDOWN_ESTATE;
@@ -448,13 +456,11 @@ static int address_space_finish_pending_unmap_locked(
     uint64_t *physical_address_out)
 {
     struct pros_tlb_pending_unmap *pending;
-    int rc;
     if (!space || !link || !*link)
         return -1;
     pending = *link;
-    rc = address_space_tlb_shootdown_progress(space, pending);
-    if (rc != PROS_TLB_SHOOTDOWN_OK)
-        return -6;
+    if (pending->progress_busy == 0u)
+        return -1;
     *link = pending->next;
     address_space_release_pending_tables(pending);
     if (physical_address_out)
@@ -467,18 +473,77 @@ static int address_space_finish_pending_unmap_locked(
     return 0;
 }
 
-static int address_space_reap_all_pending_locked(
-    struct pros_address_space *space)
+/* Remote IPI/ACK waits are never performed while holding space->lock. */
+static int address_space_progress_pending_unmap(
+    struct pros_address_space *space,
+    struct pros_tlb_pending_unmap *pending,
+    uint64_t *physical_address_out)
 {
     struct pros_tlb_pending_unmap **link;
+    uint64_t irq;
+    int rc;
+    if (!space || !pending)
+        return -1;
+
+    rc = address_space_tlb_shootdown_progress(space, pending);
+    irq = pros_ticket_lock_acquire(&space->lock);
+    link = address_space_find_pending_unmap(space, pending->virtual_address);
+    if (!link || *link != pending || pending->progress_busy == 0u) {
+        pros_ticket_lock_release(&space->lock, irq);
+        return -1;
+    }
+    if (rc == PROS_TLB_SHOOTDOWN_OK) {
+        rc = address_space_finish_pending_unmap_locked(
+            space, link, physical_address_out);
+        pros_ticket_lock_release(&space->lock, irq);
+        return rc;
+    }
+
+    pending->progress_busy = 0u;
+    pros_ticket_lock_release(&space->lock, irq);
+    return -6;
+}
+
+/*
+ * Destroy closes new CPU residency, then advances each pending generation
+ * outside space->lock. A pending operation already owned by an unmap caller
+ * causes a fail-closed retry rather than a spin or double-free.
+ */
+static int address_space_reap_all_pending(struct pros_address_space *space)
+{
     if (!space)
         return -1;
-    link = &space->pending_unmaps;
-    while (*link) {
-        struct pros_tlb_pending_unmap *pending = *link;
-        int rc = address_space_tlb_shootdown_progress(space, pending);
-        if (rc != PROS_TLB_SHOOTDOWN_OK)
+
+    for (;;) {
+        struct pros_tlb_pending_unmap *pending;
+        struct pros_tlb_pending_unmap **link;
+        uint64_t irq = pros_ticket_lock_acquire(&space->lock);
+        pending = space->pending_unmaps;
+        if (!pending) {
+            pros_ticket_lock_release(&space->lock, irq);
+            return 0;
+        }
+        if (pending->progress_busy != 0u) {
+            pros_ticket_lock_release(&space->lock, irq);
             return -1;
+        }
+        pending->progress_busy = 1u;
+        pros_ticket_lock_release(&space->lock, irq);
+
+        int rc = address_space_tlb_shootdown_progress(space, pending);
+
+        irq = pros_ticket_lock_acquire(&space->lock);
+        link = address_space_find_pending_unmap(space,
+                                                pending->virtual_address);
+        if (!link || *link != pending || pending->progress_busy == 0u) {
+            pros_ticket_lock_release(&space->lock, irq);
+            return -1;
+        }
+        if (rc != PROS_TLB_SHOOTDOWN_OK) {
+            pending->progress_busy = 0u;
+            pros_ticket_lock_release(&space->lock, irq);
+            return -1;
+        }
         *link = pending->next;
         address_space_release_pending_tables(pending);
         if (pending->owned) {
@@ -486,13 +551,12 @@ static int address_space_reap_all_pending_locked(
             kfree(pending->owned);
         }
         kfree(pending);
+        pros_ticket_lock_release(&space->lock, irq);
     }
-    return 0;
 }
 
 static int address_space_unmap_user_page_impl(struct pros_address_space *space,
-                                  uint64_t virtual_address,
-                                  uint64_t *physical_address_out) {
+                                  uint64_t virtual_address) {
     struct pros_tlb_pending_unmap *pending;
     struct pros_owned_page **owned_link;
     uint64_t e;
@@ -512,6 +576,19 @@ static int address_space_unmap_user_page_impl(struct pros_address_space *space,
     pending->free_pd = 0;
     pending->free_pdpt = 0;
     pending->owned = 0;
+    pending->active_cpu_mask = __atomic_load_n(
+        &space->active_cpu_mask, __ATOMIC_ACQUIRE);
+    pending->initiator_cpu_id = 0u;
+    pending->progress_busy = 1u;
+    if (pending->active_cpu_mask != 0u) {
+        if (address_space_current_cpu_id(&pending->initiator_cpu_id) != 0 ||
+            pending->initiator_cpu_id >= 64u ||
+            (pending->active_cpu_mask &
+             (1ULL << pending->initiator_cpu_id)) == 0u) {
+            kfree(pending);
+            return -4;
+        }
+    }
     pending->ticket.magic = 0u;
     pending->ticket.initiator_cpu_id = 0u;
     pending->ticket.virtual_address = 0u;
@@ -574,23 +651,13 @@ static int address_space_unmap_user_page_impl(struct pros_address_space *space,
         pending->free_pdpt = pdpt;
     }
 
-    if (address_space_tlb_shootdown_progress(space, pending) ==
-        PROS_TLB_SHOOTDOWN_OK) {
-        address_space_release_pending_tables(pending);
-        if (physical_address_out)
-            *physical_address_out = pending->physical_address;
-        else if (pending->owned)
-            physical_page_free(pending->physical_address);
-        if (pending->owned)
-            kfree(pending->owned);
-        kfree(pending);
-        return 0;
-    }
-
-    /* Timeout or ambiguous transport: never reuse the frame or detached tables. */
+    /*
+     * Publish the quarantined record while still holding space->lock. The
+     * public wrapper releases the lock before progressing the remote barrier.
+     */
     pending->next = space->pending_unmaps;
     space->pending_unmaps = pending;
-    return -6;
+    return ADDRESS_SPACE_UNMAP_STAGED;
 
 not_mapped:
     kfree(pending);
@@ -657,7 +724,8 @@ int address_space_cpu_enter(struct pros_address_space *space,
         return -4;
 
     uint64_t irq = pros_ticket_lock_acquire(&space->lock);
-    if (!space->root) {
+    if (!space->root ||
+        __atomic_load_n(&space->destroying, __ATOMIC_ACQUIRE) != 0u) {
         pros_ticket_lock_release(&space->lock, irq);
         return -1;
     }
@@ -709,6 +777,7 @@ int address_space_switch(struct pros_address_space *space)
     uint64_t irq = pros_ticket_lock_acquire(&space->lock);
     uint64_t mask = 1ULL << cpu_id;
     if (!space->root ||
+        __atomic_load_n(&space->destroying, __ATOMIC_ACQUIRE) != 0u ||
         !(__atomic_load_n(&space->active_cpu_mask, __ATOMIC_ACQUIRE) & mask)) {
         pros_ticket_lock_release(&space->lock, irq);
         return -1;
@@ -852,36 +921,69 @@ int address_space_unmap_user_page(struct pros_address_space *space,
                                   uint64_t *physical_address_out)
 {
     struct pros_tlb_pending_unmap **pending_link;
+    struct pros_tlb_pending_unmap *pending = 0;
     int rc = -4;
 
     if (!space)
         return -1;
     if (physical_address_out)
         *physical_address_out = 0u;
+
     uint64_t irq = pros_ticket_lock_acquire(&space->lock);
-    pending_link = address_space_find_pending_unmap(space, virtual_address);
-    if (pending_link) {
-        rc = address_space_finish_pending_unmap_locked(
-            space, pending_link, physical_address_out);
-    } else if (space->root &&
-               address_space_mutation_allowed_locked(space, 1u)) {
-        rc = address_space_unmap_user_page_impl(
-            space, virtual_address, physical_address_out);
+    if (__atomic_load_n(&space->destroying, __ATOMIC_ACQUIRE) == 0u) {
+        pending_link = address_space_find_pending_unmap(space,
+                                                        virtual_address);
+        if (pending_link) {
+            pending = *pending_link;
+            if (pending->progress_busy == 0u) {
+                pending->progress_busy = 1u;
+                rc = ADDRESS_SPACE_UNMAP_STAGED;
+            } else {
+                rc = -6;
+            }
+        } else if (space->root &&
+                   address_space_mutation_allowed_locked(space, 1u)) {
+            rc = address_space_unmap_user_page_impl(space, virtual_address);
+            if (rc == ADDRESS_SPACE_UNMAP_STAGED)
+                pending = space->pending_unmaps;
+        }
     }
     pros_ticket_lock_release(&space->lock, irq);
+
+    if (pending)
+        return address_space_progress_pending_unmap(
+            space, pending, physical_address_out);
     return rc;
 }
 
 int address_space_destroy(struct pros_address_space *space)
 {
+    int rc;
+    uint64_t irq;
     if (!space)
         return -1;
-    uint64_t irq = pros_ticket_lock_acquire(&space->lock);
-    int rc = address_space_reap_all_pending_locked(space);
+
+    irq = pros_ticket_lock_acquire(&space->lock);
+    if (!space->root ||
+        __atomic_load_n(&space->destroying, __ATOMIC_ACQUIRE) != 0u) {
+        pros_ticket_lock_release(&space->lock, irq);
+        return -1;
+    }
+    if (__atomic_load_n(&space->active_cpu_mask, __ATOMIC_ACQUIRE) != 0u) {
+        pros_ticket_lock_release(&space->lock, irq);
+        return -3;
+    }
+    __atomic_store_n(&space->destroying, 1u, __ATOMIC_RELEASE);
+    pros_ticket_lock_release(&space->lock, irq);
+
+    rc = address_space_reap_all_pending(space);
+
+    irq = pros_ticket_lock_acquire(&space->lock);
     if (rc == 0)
         rc = address_space_destroy_impl(space);
     else
         rc = -4;
+    __atomic_store_n(&space->destroying, 0u, __ATOMIC_RELEASE);
     pros_ticket_lock_release(&space->lock, irq);
     return rc;
 }
