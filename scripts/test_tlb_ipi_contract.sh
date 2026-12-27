@@ -176,8 +176,15 @@ for token in ("pros_cpu_runtime_mark_ready(&boot_cpu_runtime_state",
         raise SystemExit(f"AP C-entry READY validation is missing: {token}")
 if "pros_cpu_runtime_mark_online" in entry:
     raise SystemExit("AP C-entry must remain READY-only until scheduler/TLB lifetime gates pass")
-if "cpu->online, 1u" in entry or "cpu->ipi_ready, 1u" in entry:
-    raise SystemExit("AP C-entry must not publish ONLINE or IPI readiness")
+if "cpu->online, 1u" in entry:
+    raise SystemExit("AP C-entry must not publish ONLINE")
+periodic_timer = entry.find("pros_apic_lapic_timer_start_periodic(")
+ipi_ready = entry.find("__atomic_store_n(&cpu->ipi_ready, 1u, __ATOMIC_RELEASE)")
+runtime_ready = entry.find("pros_cpu_runtime_mark_ready(&boot_cpu_runtime_state")
+mailbox_ready = entry.find("PROS_AP_STARTUP_STATE_READY")
+if min(periodic_timer, ipi_ready, runtime_ready, mailbox_ready) < 0 or not (
+        periodic_timer < ipi_ready < runtime_ready < mailbox_ready):
+    raise SystemExit("AP IPI readiness must follow the periodic timer and precede READY publication")
 outside_adapters = kernel.replace(init_adapter, "").replace(sipi_adapter, "")
 if "pros_apic_send_ipi(" in outside_adapters:
     raise SystemExit("TLB/reschedule or other runtime IPI send is not yet admitted")
