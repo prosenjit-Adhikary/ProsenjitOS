@@ -139,10 +139,16 @@ for token in ("timer_ticks_before", "timer_eoi_before", "timer_progress",
               '"post-ONLINE-timer/EOI"'):
     if token not in admit:
         raise SystemExit(f"post-ONLINE timer/EOI admission gate missing: {token}")
-if not (admit.find("__atomic_store_n(&cpu->online, 1u, __ATOMIC_RELEASE)") <
-        admit.find("timer_ticks_before[i] =") <
-        admit.find("timer_progress = 1u")):
-    raise SystemExit("final-stack timer progress must be checked after ONLINE publication")
+baseline = admit.find("timer_ticks_before[i] =")
+online = admit.find("__atomic_store_n(&cpu->online, 1u, __ATOMIC_RELEASE)")
+progress = admit.find("timer_progress = 1u")
+snapshot = admit.rfind(
+    "pros_cpu_local_timer_stats_snapshot(cpu, &timer_stats)", 0, online)
+if min(baseline, online, progress, snapshot) < 0 or not (
+    snapshot < baseline < online < progress
+):
+    raise SystemExit(
+        "coherent timer baseline must precede ONLINE; fresh timer/EOI progress must follow it")
 PY
 grep -q 'AP C-entry verified and READY; online/scheduler admission withheld' "$KERNEL"
 grep -q 'mailbox_address > 0xA0000u - PROS_AP_STARTUP_MAILBOX_BYTES' "$KERNEL"
