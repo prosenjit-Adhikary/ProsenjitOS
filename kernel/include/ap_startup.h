@@ -30,8 +30,8 @@
 #define PROS_AP_STARTUP_IDT_LIMIT 4095u
 #define PROS_AP_STARTUP_PIT_BASE_HZ 1193182u
 #define PROS_AP_STARTUP_PIT_MAX_DELAY_US 10000u
-/* 1000 x 200-us bounded polls permit several AP-local timer/EOI checks. */
-#define PROS_AP_STARTUP_MAX_READY_POLLS 1000u
+/* 10000 x 200-us bounded polls allow slow virtual AP timer startup. */
+#define PROS_AP_STARTUP_MAX_READY_POLLS 10000u
 
 /*
  * Versioned, fixed-offset handoff shared by the BSP and the future real-mode
@@ -161,14 +161,14 @@ int pros_ap_startup_issue_ipis_validated(
     pros_ap_startup_wait_us_fn wait_us, void *context);
 
 /* Wait for the AP trampoline/C-entry handshake using bounded 200-us polls.
- * max_polls must be in [1, 1000]; success means ENTERED or READY, not online. */
+ * max_polls must be in [1, 10000]; success means ENTERED or READY, not online. */
 int pros_ap_startup_wait_for_entry(
     struct pros_ap_startup_mailbox *mailbox,
     pros_ap_startup_wait_us_fn wait_us, void *context,
     uint32_t max_polls);
 
 /* Wait until the AP C-entry has completed descriptor/LAPIC setup. The bounded
- * budget is 1000 polls of 200 us (200 ms), allowing the one-shot and both
+ * budget is 10000 polls of 200 us (2 s), allowing the one-shot and both
  * periodic timer/EOI checks to complete before READY. READY permits the BSP
  * to reuse the single SIPI mailbox page; it is not ONLINE or schedulable. */
 int pros_ap_startup_wait_for_ready(
