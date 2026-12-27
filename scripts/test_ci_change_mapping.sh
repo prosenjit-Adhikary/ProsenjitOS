@@ -430,7 +430,7 @@ run_case ap-c-entry-kernel kernel/kernel.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
 
 run_case ap-private-gdt-tss-assembly kernel/idt.asm \
-  kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true
+  kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
 
 run_case ap-entry-contract-test tests/ap_entry_contract_test.sh \
   doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
