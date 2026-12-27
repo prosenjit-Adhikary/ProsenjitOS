@@ -86,6 +86,7 @@ int pros_cpu_local_init(struct pros_cpu_local_registry *registry,
         cpu->current_process = 0u;
         cpu->pending_thread_release = 0u;
         __atomic_store_n(&cpu->pending_thread_acquire, 0u, __ATOMIC_RELAXED);
+        __atomic_store_n(&cpu->timer_stats_sequence, 0u, __ATOMIC_RELAXED);
         cpu->arch_state = 0u;
         __atomic_store_n(&cpu->usercopy_fault_active, 0u, __ATOMIC_RELAXED);
         __atomic_store_n(&cpu->usercopy_fault_rip, 0u, __ATOMIC_RELAXED);
@@ -124,6 +125,47 @@ int pros_cpu_local_init(struct pros_cpu_local_registry *registry,
         ? PROS_CPU_LOCAL_OK : PROS_CPU_LOCAL_EFORMAT;
 }
 
+int pros_cpu_local_timer_stats_snapshot(
+    const struct pros_cpu_local *cpu,
+    struct pros_cpu_local_timer_stats *out)
+{
+    if (!cpu || !out)
+        return PROS_CPU_LOCAL_EINVAL;
+
+    /*
+     * The LAPIC timer ISR is the sole writer for a CPU. It brackets the
+     * related tick/preemption/EOI fields with an odd/even sequence. A reader
+     * on another CPU must either observe one complete interrupt update or
+     * retry; separate atomic loads alone can combine two different ticks.
+     */
+    for (uint32_t attempt = 0u; attempt < 128u; ++attempt) {
+        struct pros_cpu_local_timer_stats snapshot;
+        uint32_t before = __atomic_load_n(
+            &cpu->timer_stats_sequence, __ATOMIC_ACQUIRE);
+        uint32_t after;
+
+        if ((before & 1u) != 0u)
+            continue;
+
+        snapshot.ticks = __atomic_load_n(
+            &cpu->timer_local_tick_count, __ATOMIC_RELAXED);
+        snapshot.last_preempt_tick = __atomic_load_n(
+            &cpu->timer_last_preempt_tick, __ATOMIC_RELAXED);
+        snapshot.eoi_count = __atomic_load_n(
+            &cpu->lapic_timer_eoi_count, __ATOMIC_RELAXED);
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        after = __atomic_load_n(
+            &cpu->timer_stats_sequence, __ATOMIC_ACQUIRE);
+
+        if (before == after) {
+            *out = snapshot;
+            return PROS_CPU_LOCAL_OK;
+        }
+    }
+
+    return PROS_CPU_LOCAL_EBUSY;
+}
+
 static int pros_cpu_local_validate_record(
     const struct pros_cpu_local_registry *registry, uint32_t i)
 {
@@ -137,11 +179,16 @@ static int pros_cpu_local_validate_record(
     uint64_t tlb_ack;
     uint64_t tlb_abandoned;
     uint64_t tlb_address;
+    struct pros_cpu_local_timer_stats timer_stats;
+    int timer_stats_rc;
 
     if (!registry || i >= registry->count)
         return PROS_CPU_LOCAL_EINVAL;
 
     cpu = &registry->cpus[i];
+    timer_stats_rc = pros_cpu_local_timer_stats_snapshot(cpu, &timer_stats);
+    if (timer_stats_rc != PROS_CPU_LOCAL_OK)
+        return timer_stats_rc;
     online = __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE);
     ipi_ready = __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE);
     pending_thread_acquire = __atomic_load_n(
@@ -178,14 +225,8 @@ static int pros_cpu_local_validate_record(
           (tlb_request != tlb_ack && tlb_request != tlb_ack + 1u))) ||
         (tlb_request != 0u &&
          (tlb_address == 0u || (tlb_address & 0xFFFu) != 0u)) ||
-        __atomic_load_n(&cpu->timer_last_preempt_tick,
-                        __ATOMIC_ACQUIRE) >
-            __atomic_load_n(&cpu->timer_local_tick_count,
-                            __ATOMIC_ACQUIRE) ||
-        __atomic_load_n(&cpu->lapic_timer_eoi_count,
-                        __ATOMIC_ACQUIRE) >
-            __atomic_load_n(&cpu->timer_local_tick_count,
-                            __ATOMIC_ACQUIRE) ||
+        timer_stats.last_preempt_tick > timer_stats.ticks ||
+        timer_stats.eoi_count != timer_stats.ticks ||
         __atomic_load_n(&cpu->ap_timer_test_state,
                         __ATOMIC_ACQUIRE) > 2u ||
         cpu->self != (uint64_t)(uintptr_t)cpu ||
