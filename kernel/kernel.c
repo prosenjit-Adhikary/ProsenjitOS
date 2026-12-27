@@ -1113,7 +1113,7 @@ static int kernel_ap_wait_us(void *context, uint32_t microseconds)
         return -1;
     if (microseconds == 0u)
         return 0;
-    count = (1193182u * microseconds + 999999u) / 1000000u;
+    count = (uint32_t)(((uint64_t)1193182u * microseconds + 999999u) / 1000000u);
     if (count == 0u || count > 0xFFFFu)
         return -1;
     saved_port61 = kernel_ap_in8(0x61u);
@@ -1143,6 +1143,7 @@ static int kernel_ap_startup_all(void)
     uint32_t bsp_index;
     struct pros_ap_startup_mailbox *mailbox;
     int rc;
+    int startup_rc = 0;
 
     if (!boot_acpi_snapshot_valid || boot_cpu_topology_state.count <= 1u ||
         boot_lapic_probe.virtual_address == 0u ||
@@ -1208,6 +1209,7 @@ static int kernel_ap_startup_all(void)
         cpu = pros_cpu_local_by_id(&boot_cpu_local_registry, logical);
         if (!cpu || !kernel_ap_identity_address(cpu->self, 64u)) {
             serial_write("ProsenjitOS: ERROR AP CPU-local identity address invalid; startup stopped\\n");
+            startup_rc = -1;
             break;
         }
         ++boot_ap_startup_generation;
@@ -1224,6 +1226,7 @@ static int kernel_ap_startup_all(void)
             serial_write(" rc=");
             serial_hex64((uint64_t)(int64_t)rc);
             serial_write("\\n");
+            startup_rc = rc;
             break;
         }
         rc = pros_ap_startup_start_validated(
@@ -1239,6 +1242,7 @@ static int kernel_ap_startup_all(void)
             serial_write(" rc=");
             serial_hex64((uint64_t)(int64_t)rc);
             serial_write("\\n");
+            startup_rc = rc;
             /* Do not reuse the low page after a failed/ambiguous startup. */
             break;
         }
@@ -1247,6 +1251,7 @@ static int kernel_ap_startup_all(void)
             __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u ||
             __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 0u) {
             serial_write("ProsenjitOS: ERROR AP READY lifecycle inconsistent\\n");
+            startup_rc = PROS_AP_STARTUP_ESTATE;
             break;
         }
         ++boot_ap_ready_count;
@@ -1267,10 +1272,12 @@ static int kernel_ap_startup_all(void)
     }
     serial_write("ProsenjitOS: AP startup READY count=");
     serial_hex64(boot_ap_ready_count);
+    serial_write(" candidates=");
+    serial_hex64(boot_cpu_topology_state.count - 1u);
     serial_write(" online count=");
     serial_hex64(pros_cpu_runtime_online_count(&boot_cpu_runtime_state));
     serial_write("\\n");
-    return 0;
+    return startup_rc;
 }
 
 uint64_t kernel_exception_count(void) { return health_exception_count; }
