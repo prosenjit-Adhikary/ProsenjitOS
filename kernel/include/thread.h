@@ -112,6 +112,9 @@ uint64_t thread_blocked_count(void);
 uint64_t thread_dead_count(void);
 /* Count real interrupt-scheduler switches between two CPL3 threads of one process. */
 uint64_t thread_user_user_handoff_count(void);
+/* Publish a process-scoped, user-mapped counter for real CPL3->CPL3 handoffs. */
+int thread_set_user_handoff_probe(struct pros_process *process,
+                                  volatile uint64_t *counter);
 
 /* Save the current IRQ frame and select the next runnable thread frame. */
 struct pros_interrupt_frame *thread_schedule_interrupt(
