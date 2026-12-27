@@ -41,9 +41,9 @@ fi
 rm -rf -- "$BUILD"
 mkdir -p "$BUILD/obj"
 
-# Assemble and size-check the standalone real-mode AP SIPI trampoline. It is
-# embedded for the later AP-entry integration but is not copied/executed by
-# the normal boot path in this prerequisite.
+# Assemble and size-check the real-mode AP SIPI trampoline used by the
+# validated INIT/SIPI path. The BSP prebuilds its fail-closed transition IDTs
+# before sending any startup IPI.
 nasm -f bin "$ROOT/boot/ap_trampoline.asm" -o "$BUILD/ap_trampoline.bin"
 nasm -f elf64 "$ROOT/boot/ap_long_mode_transition.asm" \
     -o "$BUILD/obj/ap_long_mode_transition.o"
@@ -54,8 +54,8 @@ nasm -f elf64 "$ROOT/boot/ap_long_mode_transition.asm" \
 objcopy --rename-section .data=.rodata,alloc,load,readonly,data,contents \
     "$BUILD/obj/ap_trampoline_blob.o"
 AP_TRAMPOLINE_BYTES="$(stat -c '%s' "$BUILD/ap_trampoline.bin")"
-if [[ "$AP_TRAMPOLINE_BYTES" -eq 0 || "$AP_TRAMPOLINE_BYTES" -gt 0xC00 ]]; then
-    echo "AP trampoline image must be 1..3072 bytes; got $AP_TRAMPOLINE_BYTES" >&2
+if [[ "$AP_TRAMPOLINE_BYTES" -ne 2308 ]]; then
+    echo "AP trampoline ABI image must be exactly 0x904 bytes; got $AP_TRAMPOLINE_BYTES" >&2
     exit 1
 fi
 
