@@ -356,7 +356,7 @@ ap_pm32_idtr:
     dw 255
     dd 0
 
-    times AP_HALT16_OFFSET_SLOT - ($-$) db 0
+    times AP_HALT16_OFFSET_SLOT - ($-$$) db 0
 ap_halt16_offset_slot:
     dd ap_halt16
 
