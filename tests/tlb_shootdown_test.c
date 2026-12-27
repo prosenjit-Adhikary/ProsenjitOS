@@ -387,6 +387,6 @@ int main(void)
     registry.cpus[1].tlb_ipi_ack_generation = 0u;
     registry.cpus[1].tlb_ipi_virtual_address = 0u;
 
-    puts("tlb_shootdown_test: PASS (active-mask fanout, delayed late-ACK ticket ownership, same-generation retry, ambiguous post-delivery outcome and fail-closed validation)");
+    puts("tlb_shootdown_test: PASS (active-mask fanout, all-target ACK, timeout quarantine, delayed late-ACK ticket ownership, same-generation retry, ambiguous post-delivery outcome and fail-closed validation)");
     return 0;
 }
