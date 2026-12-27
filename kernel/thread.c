@@ -480,10 +480,25 @@ static int thread_activate_kernel_stack(const struct pros_thread *thread) {
     return kernel_cpu_set_kernel_stack(top);
 }
 
-static int thread_activate_bootstrap_stack(void) {
+static uint64_t thread_current_bootstrap_stack_top(void)
+{
+#ifdef PROSENJIT_HOST_TEST
     uint64_t top = (uint64_t)(uintptr_t)stack_top;
-    if (!top || (top & 0xFULL) != 0)
-        return -1;
+#else
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    uint64_t top;
+    if (!cpu)
+        thread_segment_state_fail_closed();
+    top = __atomic_load_n(&cpu->bootstrap_stack_top, __ATOMIC_ACQUIRE);
+#endif
+    if (top == 0u || (top & 0xFULL) != 0u ||
+        top < 0xFFFF800000000000ULL)
+        thread_segment_state_fail_closed();
+    return top;
+}
+
+static int thread_activate_bootstrap_stack(void) {
+    uint64_t top = thread_current_bootstrap_stack_top();
     return thread_set_kernel_stack(top);
 }
 
@@ -516,7 +531,7 @@ static void thread_activate_bootstrap_stack_or_halt(void)
 
 static __attribute__((noreturn)) void thread_park_on_bootstrap_stack(void)
 {
-    uint64_t top = (uint64_t)(uintptr_t)stack_top;
+    uint64_t top = thread_current_bootstrap_stack_top();
     thread_activate_bootstrap_stack_or_halt();
 #ifdef PROSENJIT_HOST_TEST
     (void)top;
