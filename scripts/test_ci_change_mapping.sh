@@ -19,7 +19,7 @@ run_case() {
   shift 2
   local paths="$TMP/$name.paths" output="$TMP/$name.output"
   local -A expected=()
-  local -a keys=(doc_check kernel_build desktop_tests security_service_tests timer_tests fs_diag iso_build iso_boot native_build native_boot ci_mapping_tests qemu_policy_tests)
+  local -a keys=(doc_check kernel_build desktop_tests paint_tests security_service_tests timer_tests fs_diag iso_build iso_boot native_build native_boot ci_mapping_tests qemu_policy_tests)
   : > "$output"
   printf '%s\n' "$path" > "$paths"
   bash "$CLASSIFIER" "$paths" "$output"
@@ -142,16 +142,16 @@ run_case desktop-unit user/desktop/desktop_manager.c \
 
 
 run_case paint-ui-model user/apps/paint/paint_ui.c \
-  desktop_tests false kernel_build false iso_boot false
+  paint_tests true desktop_tests false kernel_build false iso_boot false
 
 run_case paint-core-regression tests/paint_core_test.c \
-  desktop_tests false kernel_build false iso_boot false
+  paint_tests true desktop_tests false kernel_build false iso_boot false
 
 run_case paint-ui-regression tests/paint_ui_test.c \
-  desktop_tests false kernel_build false iso_boot false
+  paint_tests true desktop_tests false kernel_build false iso_boot false
 
 run_case paint-test-runner scripts/test_paint_core.sh \
-  desktop_tests false kernel_build false iso_boot false
+  paint_tests true desktop_tests false kernel_build false iso_boot false
 run_case scheduler-abi kernel/include/ipc.h \
   timer_tests true kernel_build true iso_build true iso_boot true fs_diag true
 
