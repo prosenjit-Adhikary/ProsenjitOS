@@ -76,6 +76,13 @@ grep -Fq 'call kernel_ap_ready_idle_entry' <<<"$bootstrap_handoff"
 grep -Fq 'movq %2, %%rsi' <<<"$bootstrap_handoff"
 grep -Fq 'movq %1, %%rdi' <<<"$bootstrap_handoff"
 grep -Fq 'movq %0, %%rsp' <<<"$bootstrap_handoff"
+grep -Fq 'top < PROS_AP_CPU_PREPARE_LOW_BASE' <<<"$bootstrap_handoff"
+grep -Fq 'top >= PROS_AP_CPU_PREPARE_LOW_LIMIT' <<<"$bootstrap_handoff"
+grep -Fq 'PROS_AP_CPU_BOOTSTRAP_STACK_BYTES' <<<"$bootstrap_handoff"
+if grep -Fq '0xFFFF800000000000ULL' <<<"$bootstrap_handoff"; then
+    echo "::error::AP bootstrap handoff must accept the validated low identity stack range" >&2
+    exit 1
+fi
 # The first periodic timer/EOI must be observed in C-entry before stack handoff.
 grep -Fq 'periodic_ticks_before' <<<"$entry"
 grep -Fq 'periodic_eoi_before' <<<"$entry"
