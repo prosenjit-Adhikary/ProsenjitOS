@@ -155,6 +155,34 @@ BUILD="$ROOT/scripts/build.sh"
 grep -Fq 'timer_stats_sequence, 1u, __ATOMIC_ACQ_REL' "$K"
 grep -Fq 'timer_stats_sequence, 1u, __ATOMIC_RELEASE' "$K"
 grep -Fq 'pros_cpu_local_timer_stats_snapshot(cpu, &timer_stats)' "$C"
+python3 - "$K" <<'PY'
+from pathlib import Path
+import sys
+
+source = Path(sys.argv[1]).read_text()
+signature = "int kernel_lapic_timer_should_preempt(void)"
+start = source.find(signature)
+if start < 0:
+    raise SystemExit("missing LAPIC timer preemption function")
+brace = source.find("{", start)
+depth = 0
+for pos in range(brace, len(source)):
+    if source[pos] == "{":
+        depth += 1
+    elif source[pos] == "}":
+        depth -= 1
+        if depth == 0:
+            function = source[brace:pos + 1]
+            break
+else:
+    raise SystemExit("unterminated LAPIC timer preemption function")
+
+begin = function.find("timer_stats_sequence, 1u, __ATOMIC_ACQ_REL")
+marker = function.find("timer_last_preempt_tick, ticks")
+end = function.find("timer_stats_sequence, 1u, __ATOMIC_RELEASE")
+if min(begin, marker, end) < 0 or not begin < marker < end:
+    raise SystemExit("preemption marker must be published inside the timer snapshot sequence")
+PY
 grep -Fq 'timer_stats.eoi_count != timer_stats.ticks' "$C"
 grep -Fq 'TIMER_STATS_STRESS_UPDATES 500000u' "$CPU_TEST"
 grep -Fq 'timer_stats_concurrency_test()' "$CPU_TEST"
