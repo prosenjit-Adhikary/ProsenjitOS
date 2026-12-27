@@ -2038,33 +2038,135 @@ static int kernel_ap_admit_ready_cpus(void)
     }
 
     /*
-     * Require a timer-driven switch into a process-owned thread, not merely
-     * an ONLINE bit or a functioning local EOI counter. The prepared second
-     * CPL3 thread is already READY on the shared run queue at this point.
+     * Require at least one real timer-driven handoff to a process-owned
+     * thread, but do not require one runnable thread per admitted CPU. CPUs
+     * without a runnable thread are valid while parked on their interruptible
+     * private bootstrap/idle stacks. Sample each CPU-local pair twice and
+     * reject in-flight acquire/release publication before classifying it.
      */
-    for (uint32_t i = 0u; i < boot_cpu_topology_state.count; ++i) {
-        struct pros_cpu_local *cpu;
-        uint8_t process_thread_scheduled = 0u;
-        if (i == boot_cpu_topology_state.bsp_index)
-            continue;
-        cpu = &boot_cpu_local_registry.cpus[i];
+    {
+        uint8_t scheduler_snapshot_ready = 0u;
+        uint32_t process_thread_count = 0u;
+        uint32_t idle_cpu_count = 0u;
+        uint32_t kernel_thread_count = 0u;
+
         for (uint32_t spins = 0u; spins < 1000000000u; ++spins) {
-            if (__atomic_load_n(&cpu->current_thread, __ATOMIC_ACQUIRE) != 0u &&
-                __atomic_load_n(&cpu->current_process, __ATOMIC_ACQUIRE) != 0u) {
-                process_thread_scheduled = 1u;
+            uint32_t observed_process_threads = 0u;
+            uint8_t snapshot_stable = 1u;
+
+            for (uint32_t i = 0u; i < boot_cpu_topology_state.count; ++i) {
+                struct pros_cpu_local *cpu;
+                uint64_t thread_first, thread_second;
+                uint64_t process_first, process_second;
+                uint64_t pending_acquire, pending_release;
+
+                if (i == boot_cpu_topology_state.bsp_index)
+                    continue;
+                cpu = &boot_cpu_local_registry.cpus[i];
+
+                pending_acquire = __atomic_load_n(
+                    &cpu->pending_thread_acquire, __ATOMIC_ACQUIRE);
+                pending_release = __atomic_load_n(
+                    &cpu->pending_thread_release, __ATOMIC_ACQUIRE);
+                thread_first = __atomic_load_n(
+                    &cpu->current_thread, __ATOMIC_ACQUIRE);
+                process_first = __atomic_load_n(
+                    &cpu->current_process, __ATOMIC_ACQUIRE);
+                thread_second = __atomic_load_n(
+                    &cpu->current_thread, __ATOMIC_ACQUIRE);
+                process_second = __atomic_load_n(
+                    &cpu->current_process, __ATOMIC_ACQUIRE);
+
+                if (pending_acquire != 0u || pending_release != 0u ||
+                    thread_first != thread_second ||
+                    process_first != process_second ||
+                    (thread_first == 0u && process_first != 0u)) {
+                    snapshot_stable = 0u;
+                    break;
+                }
+                if (thread_first != 0u && process_first != 0u)
+                    ++observed_process_threads;
+            }
+
+            if (snapshot_stable && observed_process_threads != 0u) {
+                scheduler_snapshot_ready = 1u;
                 break;
             }
             __asm__ volatile ("pause" ::: "memory");
         }
-        if (!process_thread_scheduled) {
-            kernel_ap_admission_report_failure("process-thread-scheduler-handoff", i, cpu);
+
+        if (!scheduler_snapshot_ready) {
+            kernel_ap_admission_report_failure(
+                "process-thread-scheduler-handoff", UINT32_MAX, 0);
             return -15;
         }
-        serial_write("ProsenjitOS: AP periodic timer scheduled a process thread; CPU=");
-        serial_hex64(i);
-        serial_write("; local ticks=");
-        serial_hex64(__atomic_load_n(&cpu->timer_local_tick_count,
-                                     __ATOMIC_ACQUIRE));
+
+        for (uint32_t i = 0u; i < boot_cpu_topology_state.count; ++i) {
+            struct pros_cpu_local *cpu;
+            uint64_t thread_first, thread_second;
+            uint64_t process_first, process_second;
+            uint64_t pending_acquire, pending_release;
+
+            if (i == boot_cpu_topology_state.bsp_index)
+                continue;
+            cpu = &boot_cpu_local_registry.cpus[i];
+
+            pending_acquire = __atomic_load_n(
+                &cpu->pending_thread_acquire, __ATOMIC_ACQUIRE);
+            pending_release = __atomic_load_n(
+                &cpu->pending_thread_release, __ATOMIC_ACQUIRE);
+            thread_first = __atomic_load_n(
+                &cpu->current_thread, __ATOMIC_ACQUIRE);
+            process_first = __atomic_load_n(
+                &cpu->current_process, __ATOMIC_ACQUIRE);
+            thread_second = __atomic_load_n(
+                &cpu->current_thread, __ATOMIC_ACQUIRE);
+            process_second = __atomic_load_n(
+                &cpu->current_process, __ATOMIC_ACQUIRE);
+
+            if (pending_acquire != 0u || pending_release != 0u ||
+                thread_first != thread_second ||
+                process_first != process_second ||
+                (thread_first == 0u && process_first != 0u)) {
+                kernel_ap_admission_report_failure(
+                    "scheduler-state-not-stable", i, cpu);
+                return -17;
+            }
+
+            if (thread_first == 0u) {
+                ++idle_cpu_count;
+                serial_write("ProsenjitOS: AP idle scheduler admission passed; CPU=");
+                serial_hex64(i);
+                serial_write("\n");
+                continue;
+            }
+
+            if (process_first != 0u) {
+                ++process_thread_count;
+                serial_write("ProsenjitOS: AP periodic timer scheduled a process thread; CPU=");
+            } else {
+                ++kernel_thread_count;
+                serial_write("ProsenjitOS: AP kernel-thread scheduler admission passed; CPU=");
+            }
+            serial_hex64(i);
+            serial_write("; local ticks=");
+            serial_hex64(__atomic_load_n(&cpu->timer_local_tick_count,
+                                         __ATOMIC_ACQUIRE));
+            serial_write("\n");
+        }
+
+        if (process_thread_count == 0u) {
+            kernel_ap_admission_report_failure(
+                "no-process-thread-scheduled-on-any-AP", UINT32_MAX, 0);
+            return -18;
+        }
+
+        serial_write("ProsenjitOS: AP scheduler admission states verified; process threads=");
+        serial_hex64(process_thread_count);
+        serial_write("; idle CPUs=");
+        serial_hex64(idle_cpu_count);
+        serial_write("; kernel threads=");
+        serial_hex64(kernel_thread_count);
         serial_write("\n");
     }
 
