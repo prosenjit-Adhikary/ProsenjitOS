@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "id": "org.prosenjitos.paint",
+  "name": "Paint",
+  "version": "0.1.0",
+  "kind": "native-userspace-application",
+  "entry": null,
+  "architecture": ["x86_64"],
+  "capabilities_required": ["display.surface", "display.present", "input.pointer", "input.keyboard", "vfs.open", "vfs.save"],
+  "integration_state": "prepared-not-launchable",
+  "description": "Native-first raster drawing application; platform entry point is supplied by the ProsenjitOS adapter when its userspace service APIs are available."
+}
