@@ -66,6 +66,7 @@
 #define VGA_ROWS 25u
 #define IDT_ENTRIES 256u
 #define USER_DATA_VA PROSENJIT_USER_TEST_VA
+#define KERNEL_SMP_RUNTIME_STRESS_ROUNDS 4u
 
 static volatile uint16_t *const VGA = (uint16_t *)VGA_ADDRESS;
 
@@ -1860,59 +1861,79 @@ static int kernel_smp_runtime_reschedule_ipi_verify(void)
             __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 1u ||
             cpu->apic_id >= 0xFFu)
             return -3;
-
-        entries_before[i] = __atomic_load_n(
-            &cpu->smp_ipi_entry_count, __ATOMIC_ACQUIRE);
-        eois_before[i] = __atomic_load_n(
-            &cpu->smp_ipi_eoi_count, __ATOMIC_ACQUIRE);
         ++remote_targets;
     }
     if (remote_targets == 0u)
         return -4;
 
-    rc = pros_smp_ipi_kick_online_cpus();
-    if (rc != PROS_SMP_IPI_OK)
-        return -5;
-
-    for (uint32_t i = 0u; i < registry->count; ++i) {
-        const struct pros_cpu_local *cpu = &registry->cpus[i];
-        uint8_t delivery_retired = 0u;
-        if (i == coordinator_id)
-            continue;
-
-        for (uint32_t spins = 0u; spins < 100000000u; ++spins) {
-            uint64_t entries = __atomic_load_n(
+    /*
+     * Serialize the probe rounds: each remote pending bit must be consumed
+     * and its IPI/EOI accounting advanced before the next fanout begins.
+     * This exercises the real interrupt path repeatedly without collapsing
+     * several requests into the same idempotent pending bit.
+     */
+    for (uint32_t round = 0u;
+         round < KERNEL_SMP_RUNTIME_STRESS_ROUNDS; ++round) {
+        for (uint32_t i = 0u; i < registry->count; ++i) {
+            const struct pros_cpu_local *cpu = &registry->cpus[i];
+            if (i == coordinator_id)
+                continue;
+            entries_before[i] = __atomic_load_n(
                 &cpu->smp_ipi_entry_count, __ATOMIC_ACQUIRE);
-            uint64_t eois = __atomic_load_n(
+            eois_before[i] = __atomic_load_n(
                 &cpu->smp_ipi_eoi_count, __ATOMIC_ACQUIRE);
-            uint32_t pending = __atomic_load_n(
-                &cpu->reschedule_pending, __ATOMIC_ACQUIRE);
-
-            if (entries > entries_before[i] &&
-                eois > eois_before[i] && pending == 0u) {
-                delivery_retired = 1u;
-                break;
-            }
-            __asm__ volatile ("pause" ::: "memory");
         }
-        if (!delivery_retired)
-            return -6;
+
+        rc = pros_smp_ipi_kick_online_cpus();
+        if (rc != PROS_SMP_IPI_OK)
+            return -5;
+
+        for (uint32_t i = 0u; i < registry->count; ++i) {
+            const struct pros_cpu_local *cpu = &registry->cpus[i];
+            uint8_t delivery_retired = 0u;
+            if (i == coordinator_id)
+                continue;
+
+            for (uint32_t spins = 0u; spins < 100000000u; ++spins) {
+                uint64_t entries = __atomic_load_n(
+                    &cpu->smp_ipi_entry_count, __ATOMIC_ACQUIRE);
+                uint64_t eois = __atomic_load_n(
+                    &cpu->smp_ipi_eoi_count, __ATOMIC_ACQUIRE);
+                uint32_t pending = __atomic_load_n(
+                    &cpu->reschedule_pending, __ATOMIC_ACQUIRE);
+
+                if (entries > entries_before[i] &&
+                    eois > eois_before[i] && pending == 0u) {
+                    delivery_retired = 1u;
+                    break;
+                }
+                __asm__ volatile ("pause" ::: "memory");
+            }
+            if (!delivery_retired)
+                return -6;
+        }
     }
 
     serial_write("ProsenjitOS: SMP runtime reschedule IPI fanout + EOI passed; remote targets=");
     serial_hex64(remote_targets);
+    serial_write("; rounds=");
+    serial_hex64(KERNEL_SMP_RUNTIME_STRESS_ROUNDS);
     serial_write("\n");
     return (int)remote_targets;
 }
 
 static int kernel_smp_runtime_tlb_reclaim_prepare(
-    struct pros_process *process, uint64_t *physical_page_out)
+    struct pros_process *process, uint64_t virtual_address,
+    uint64_t *physical_page_out)
 {
     uint64_t page;
     uint64_t translated = 0u;
     uint64_t flags = 0u;
 
-    if (!process || !physical_page_out)
+    if (!process || !physical_page_out ||
+        virtual_address < PROSENJIT_USER_CODE_VA ||
+        virtual_address >= 0x0000800000000000ULL ||
+        (virtual_address & (PROSENJIT_PAGE_SIZE - 1u)) != 0u)
         return -1;
     *physical_page_out = 0u;
 
@@ -1923,13 +1944,13 @@ static int kernel_smp_runtime_tlb_reclaim_prepare(
         ((volatile uint8_t *)(uintptr_t)page)[i] = 0u;
 
     if (address_space_map_user_page_owned(
-            &process->address_space, PROSENJIT_USER_SMP_TLB_TEST_VA,
+            &process->address_space, virtual_address,
             page, PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0) {
         physical_page_free(page);
         return -3;
     }
     if (address_space_translate_user(
-            &process->address_space, PROSENJIT_USER_SMP_TLB_TEST_VA,
+            &process->address_space, virtual_address,
             &translated, &flags) != 0 ||
         translated != page ||
         (flags & (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
@@ -1941,7 +1962,7 @@ static int kernel_smp_runtime_tlb_reclaim_prepare(
 
     *physical_page_out = page;
     serial_write("ProsenjitOS: SMP TLB reclaim probe mapping prepared; VA=");
-    serial_hex64(PROSENJIT_USER_SMP_TLB_TEST_VA);
+    serial_hex64(virtual_address);
     serial_write("; page=");
     serial_hex64(page);
     serial_write("\n");
@@ -1949,8 +1970,9 @@ static int kernel_smp_runtime_tlb_reclaim_prepare(
 }
 
 static int kernel_smp_runtime_tlb_reclaim_verify(
-    struct pros_process *process, uint64_t physical_page,
-    uint32_t expected_remote_targets)
+    struct pros_process *process, uint64_t virtual_address,
+    uint64_t physical_page, uint32_t expected_remote_targets,
+    uint32_t round)
 {
     struct pros_cpu_local *coordinator = kernel_cpu_current_local();
     struct pros_cpu_local_registry *registry = kernel_cpu_local_registry();
@@ -1965,7 +1987,11 @@ static int kernel_smp_runtime_tlb_reclaim_verify(
     uint64_t flags = 0u;
     int rc;
 
-    if (!process || physical_page == 0u || expected_remote_targets == 0u ||
+    if (!process || virtual_address < PROSENJIT_USER_CODE_VA ||
+        virtual_address >= 0x0000800000000000ULL ||
+        (virtual_address & (PROSENJIT_PAGE_SIZE - 1u)) != 0u ||
+        physical_page == 0u || expected_remote_targets == 0u ||
+        round >= KERNEL_SMP_RUNTIME_STRESS_ROUNDS ||
         !coordinator || !registry || registry->count == 0u ||
         registry->count > PROS_CPU_TOPOLOGY_MAX_CPUS)
         return -1;
@@ -2011,14 +2037,25 @@ static int kernel_smp_runtime_tlb_reclaim_verify(
     if (remote_targets != expected_remote_targets)
         return -12;
 
+    /* Verify this round's owned mapping before starting the remote barrier. */
+    if (address_space_translate_user(
+            &process->address_space, virtual_address,
+            &translated, &flags) != 0 ||
+        translated != physical_page ||
+        (flags & (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
+                  PROSENJIT_PAGE_NX)) !=
+            (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
+             PROSENJIT_PAGE_NX))
+        return -13;
+
     /* NULL output asks the production reclaimer to free the owned data frame. */
     rc = address_space_unmap_user_page(
-        &process->address_space, PROSENJIT_USER_SMP_TLB_TEST_VA, 0);
+        &process->address_space, virtual_address, 0);
     if (rc != 0)
         return -7;
 
     if (address_space_translate_user(
-            &process->address_space, PROSENJIT_USER_SMP_TLB_TEST_VA,
+            &process->address_space, virtual_address,
             &translated, &flags) == 0)
         return -8;
     if (__atomic_load_n(
@@ -2055,6 +2092,10 @@ static int kernel_smp_runtime_tlb_reclaim_verify(
     serial_hex64(remote_targets);
     serial_write("; active mask=");
     serial_hex64(active_mask);
+    serial_write("; round=");
+    serial_hex64((uint64_t)round + 1u);
+    serial_write("/");
+    serial_hex64(KERNEL_SMP_RUNTIME_STRESS_ROUNDS);
     serial_write("\n");
     return (int)remote_targets;
 }
@@ -4808,16 +4849,23 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("ProsenjitOS: additional CPL3 process workers and private stacks published; count=0x0000000000000003\n");
     serial_write("ProsenjitOS: initial CPL3 thread FS/GS state validated\n");
     {
-        uint64_t smp_tlb_test_page = 0u;
+        uint64_t smp_tlb_test_pages[KERNEL_SMP_RUNTIME_STRESS_ROUNDS] = {0};
         int ap_admitted;
         if (boot_ap_ready_count != 0u) {
-            int prepare_rc = kernel_smp_runtime_tlb_reclaim_prepare(
-                &init_process, &smp_tlb_test_page);
-            if (prepare_rc != 0) {
-                serial_write("ProsenjitOS: ERROR SMP TLB reclaim probe preparation failed; rc=");
-                serial_hex64((uint64_t)(int64_t)prepare_rc);
-                serial_write("\n");
-                for (;;) __asm__ volatile ("cli; hlt");
+            for (uint32_t round = 0u;
+                 round < KERNEL_SMP_RUNTIME_STRESS_ROUNDS; ++round) {
+                uint64_t test_va = PROSENJIT_USER_SMP_TLB_TEST_VA +
+                    (uint64_t)round * PROSENJIT_PAGE_SIZE;
+                int prepare_rc = kernel_smp_runtime_tlb_reclaim_prepare(
+                    &init_process, test_va, &smp_tlb_test_pages[round]);
+                if (prepare_rc != 0) {
+                    serial_write("ProsenjitOS: ERROR SMP TLB reclaim probe preparation failed; round=");
+                    serial_hex64(round + 1u);
+                    serial_write("; rc=");
+                    serial_hex64((uint64_t)(int64_t)prepare_rc);
+                    serial_write("\n");
+                    for (;;) __asm__ volatile ("cli; hlt");
+                }
             }
         }
 
@@ -4844,14 +4892,21 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             }
             uint32_t expected_remote_targets =
                 (uint32_t)ap_admitted < 3u ? (uint32_t)ap_admitted : 3u;
-            int reclaim_rc = kernel_smp_runtime_tlb_reclaim_verify(
-                &init_process, smp_tlb_test_page,
-                expected_remote_targets);
-            if (reclaim_rc <= 0) {
-                serial_write("ProsenjitOS: ERROR SMP runtime TLB shootdown/reclaim failed; rc=");
-                serial_hex64((uint64_t)(int64_t)reclaim_rc);
-                serial_write("\n");
-                for (;;) __asm__ volatile ("cli; hlt");
+            for (uint32_t round = 0u;
+                 round < KERNEL_SMP_RUNTIME_STRESS_ROUNDS; ++round) {
+                uint64_t test_va = PROSENJIT_USER_SMP_TLB_TEST_VA +
+                    (uint64_t)round * PROSENJIT_PAGE_SIZE;
+                int reclaim_rc = kernel_smp_runtime_tlb_reclaim_verify(
+                    &init_process, test_va, smp_tlb_test_pages[round],
+                    expected_remote_targets, round);
+                if (reclaim_rc <= 0) {
+                    serial_write("ProsenjitOS: ERROR SMP runtime TLB shootdown/reclaim failed; round=");
+                    serial_hex64(round + 1u);
+                    serial_write("; rc=");
+                    serial_hex64((uint64_t)(int64_t)reclaim_rc);
+                    serial_write("\n");
+                    for (;;) __asm__ volatile ("cli; hlt");
+                }
             }
         } else {
             serial_write("ProsenjitOS: SMP runtime TLB shootdown/reclaim skipped; no AP admitted\n");
