@@ -60,9 +60,13 @@ static int trace_wait(void *opaque, uint32_t microseconds)
         return -1;
     trace->waits[trace->wait_count++] = microseconds;
     if (trace->ready_on_wait_number != 0u &&
-        trace->wait_count == trace->ready_on_wait_number)
+        trace->wait_count == trace->ready_on_wait_number) {
+        (void)pros_cpu_runtime_mark_ready(
+            &runtime, trace->mailbox->logical_id,
+            trace->mailbox->target_apic_id);
         __atomic_store_n(&trace->mailbox->state,
                          PROS_AP_STARTUP_STATE_READY, __ATOMIC_RELEASE);
+    }
     if (trace->fail_wait ||
         (trace->fail_wait_on_number != 0u &&
          trace->wait_count == trace->fail_wait_on_number))
@@ -541,7 +545,7 @@ int main(void)
               &mailbox, physical, page, &runtime, &local_registry,
               arch_storage, 1u, 0x600000u, expected_entry, 7u) ==
           PROS_AP_STARTUP_OK);
-    CHECK(pros_cpu_runtime_state(&runtime, 1u) == PROS_CPU_STARTING);
+    CHECK(pros_cpu_runtime_state(&runtime, 1u) == PROS_CPU_READY);
     CHECK(mailbox.state == PROS_AP_STARTUP_STATE_PREPARED);
     CHECK(mailbox.target_apic_id == 2u && mailbox.logical_id == 1u);
     CHECK(mailbox.generation == 7u);
@@ -568,7 +572,7 @@ int main(void)
         CHECK(trace.init_count == 2u && trace.sipi_count == 2u &&
               trace.wait_count == 4u);
         CHECK(mailbox.state == PROS_AP_STARTUP_STATE_READY);
-        CHECK(pros_cpu_runtime_state(&runtime, 1u) == PROS_CPU_STARTING);
+        CHECK(pros_cpu_runtime_state(&runtime, 1u) == PROS_CPU_READY);
 
         memset(&trace, 0, sizeof(trace));
         mailbox_valid();
@@ -653,7 +657,7 @@ int main(void)
                   trace_send_sipi, trace_wait, &trace, 2u) ==
               PROS_AP_STARTUP_OK);
         CHECK(mailbox.state == PROS_AP_STARTUP_STATE_READY);
-        CHECK(pros_cpu_runtime_state(&runtime, 1u) == PROS_CPU_STARTING);
+        CHECK(pros_cpu_runtime_state(&runtime, 1u) == PROS_CPU_READY);
     }
 
     /* IPI callback failure also deasserts INIT and marks the AP failed. */
