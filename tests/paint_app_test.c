@@ -8,8 +8,10 @@
 int main(void)
 {
     struct pros_paint_app app;
+    struct pros_paint_canvas imported;
     uint32_t surface[320u * 240u];
     const char *path = "paint_app_roundtrip.bmp";
+    const char *other_path = "paint_app_different_size.bmp";
     memset(&app, 0, sizeof(app));
     CHECK(pros_paint_app_render(&app) == PROS_PAINT_EINVAL);
     CHECK(pros_paint_app_init(&app, 32u, 24u, 0xffffffffu,
@@ -24,7 +26,13 @@ int main(void)
     CHECK(pros_paint_app_render(&app) == PROS_PAINT_OK);
     CHECK(pros_paint_app_save_bmp(&app, path) == PROS_PAINT_OK);
     CHECK(pros_paint_app_open_bmp(&app, path) == PROS_PAINT_OK);
+    CHECK(pros_paint_init(&imported, 64u, 32u, 0xff00ff00u) == PROS_PAINT_OK);
+    CHECK(pros_paint_save_bmp(&imported, other_path) == PROS_PAINT_OK);
+    pros_paint_destroy(&imported);
+    CHECK(pros_paint_app_open_bmp(&app, other_path) == PROS_PAINT_OK);
+    CHECK(app.canvas.width == 64u && app.canvas.height == 32u);
     remove(path);
+    remove(other_path);
     pros_paint_app_destroy(&app);
     CHECK(app.initialized == 0);
     CHECK(pros_paint_app_key(&app, 'b', 0) == PROS_PAINT_EINVAL);
