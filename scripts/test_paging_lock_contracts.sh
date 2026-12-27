@@ -162,7 +162,6 @@ pairs = {
     "address_space_map_user_page": ("address_space_map_user_page_impl", "space", "0u"),
     "address_space_map_user_page_owned": ("address_space_map_user_page_owned_impl", "space", "0u"),
     "address_space_unmap_user_page": ("address_space_unmap_user_page_impl", "space", "1u"),
-    "address_space_destroy": ("address_space_destroy_impl", "space", None),
     "address_space_translate_user": ("address_space_translate_user_impl", "mutable_space", None),
     "address_space_validate_user_range": ("address_space_validate_user_range_impl", "mutable_space", None),
 }
@@ -196,6 +195,24 @@ for public, (internal, lock_owner, remote_policy) in pairs.items():
         gate = f"address_space_mutation_allowed_locked(space, {remote_policy})"
         if gate not in region:
             raise SystemExit(f"wrong residency policy for {public}: {remote_policy}")
+
+# Destroy deliberately drops space->lock while it sends/waits for remote
+# TLB acknowledgements, then reacquires it before calling destroy_impl.
+destroy_public = body("address_space_destroy")
+first_acquire = destroy_public.find("pros_ticket_lock_acquire(&space->lock)")
+first_release = destroy_public.find("pros_ticket_lock_release(&space->lock, irq)")
+reap = destroy_public.find("address_space_reap_all_pending(space)")
+second_acquire = destroy_public.rfind("pros_ticket_lock_acquire(&space->lock)")
+destroy_impl = destroy_public.find("address_space_destroy_impl(space)")
+last_release = destroy_public.rfind("pros_ticket_lock_release(&space->lock, irq)")
+if min(first_acquire, first_release, reap, second_acquire,
+       destroy_impl, last_release) < 0 or not (
+        first_acquire < first_release < reap < second_acquire <
+        destroy_impl < last_release):
+    raise SystemExit(
+        "address_space_destroy must drop the address-space lock around "
+        "remote TLB ACK waits and reacquire before destroying the root"
+    )
 
 switch = body("address_space_switch")
 if ("active_cpu_mask" not in switch or "mov %0, %%cr3" not in switch):
