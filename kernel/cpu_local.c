@@ -539,6 +539,7 @@ int pros_cpu_local_tlb_request_finish(struct pros_cpu_local *cpu,
     uint32_t expected;
     uint64_t request;
     uint64_t ack;
+    uint64_t abandoned;
 
     if (!cpu || generation == 0u || timed_out > 1u)
         return PROS_CPU_LOCAL_EINVAL;
