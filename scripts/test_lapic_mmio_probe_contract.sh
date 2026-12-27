@@ -84,4 +84,17 @@ if grep -Eq 'pros_apic_write_base_msr|pros_apic_lapic_initialize|registers\[[^]]
     exit 1
 fi
 
+grep -Fq 'pros_apic_encode_lapic_timer' "$POLICY"
+grep -Fq 'pros_apic_lapic_timer_start' "$HW"
+grep -Fq 'LAPIC_DIVIDE_CONFIG' "$HW"
+grep -Fq 'LAPIC_INITIAL_COUNT' "$HW"
+grep -Fq 'kernel_ap_lapic_timer_selftest' "$KERNEL"
+grep -Fq 'ap_timer_test_state' "$KERNEL"
+grep -Fq 'timer_local_tick_count' "$KERNEL"
+grep -Fq 'lapic_timer_eoi_count' "$KERNEL"
+grep -Fq 'idt_set_gate(64, isr64, 0)' "$KERNEL"
+grep -Fq 'global isr64' "$ROOT/kernel/idt.asm"
+grep -Fq 'call kernel_lapic_timer_dispatch' "$ROOT/kernel/idt.asm"
+grep -Fq 'pros_apic_lapic_disable_delivery(registers, max_lvt_entry)' "$KERNEL"
+
 echo "Read-only BSP LAPIC probe and gated AP INIT/SIPI/READY contracts passed."
