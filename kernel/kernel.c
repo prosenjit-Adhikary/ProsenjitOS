@@ -1862,7 +1862,8 @@ static int kernel_smp_runtime_tlb_reclaim_verify(
             &translated, &flags) == 0)
         return -8;
     if (__atomic_load_n(
-            &process->address_space.pending_unmaps, __ATOMIC_ACQUIRE) != 0u)
+            &process->address_space.pending_unmaps, __ATOMIC_ACQUIRE) !=
+            (struct pros_tlb_pending_unmap *)0)
         return -9;
     if (physical_page_is_allocated(physical_page) != 0)
         return -10;
