@@ -155,5 +155,35 @@ if "destroying" in cpu_leave:
 if "kernel_cpu_local_registry" not in kernel_cpu or "kernel_cpu_local_registry(void)" not in kernel:
     raise SystemExit("shootdown must use the executing CPU's validated registry")
 
-print("Address-space TLB ACK, lock-release, single-owner progress, teardown gate and deferred-reclamation contracts passed.")
+# The UEFI two-vCPU boot path must exercise the real hardware target path:
+# prepare a page while only the BSP is resident, then unmap only after AP
+# ONLINE publication and require every remote invalidation/ACK/EOI before free.
+prepare_runtime = body(kernel, "static int kernel_smp_runtime_tlb_reclaim_prepare(")
+verify_runtime = body(kernel, "static int kernel_smp_runtime_tlb_reclaim_verify(")
+kernel_main = body(kernel, "void kernel_main(")
+for token in ("address_space_map_user_page_owned(",
+              "PROSENJIT_USER_SMP_TLB_TEST_VA",
+              "physical_page_alloc_user()"):
+    if token not in prepare_runtime:
+        raise SystemExit(f"runtime TLB probe preparation missing {token}")
+for token in ("active_cpu_mask", "ipi_ready", "tlb_ipi_invalidation_count",
+              "smp_ipi_entry_count", "smp_ipi_eoi_count",
+              "tlb_ipi_request_generation", "tlb_ipi_ack_generation",
+              "tlb_ipi_busy", "address_space_unmap_user_page(",
+              "physical_page_is_allocated(physical_page)",
+              "remote_targets == 0u"):
+    if token not in verify_runtime:
+        raise SystemExit(f"runtime TLB reclaim proof missing {token}")
+if "physical_page_is_allocated(physical_page) != 0" not in verify_runtime:
+    raise SystemExit("owned page must be proven freed only after remote ACKs")
+prepare_call = kernel_main.find("kernel_smp_runtime_tlb_reclaim_prepare(")
+admit_call = kernel_main.find("kernel_ap_admit_ready_cpus()")
+verify_call = kernel_main.find("kernel_smp_runtime_tlb_reclaim_verify(")
+if min(prepare_call, admit_call, verify_call) < 0 or not (
+        prepare_call < admit_call < verify_call):
+    raise SystemExit("runtime TLB page must be mapped before AP admission and reclaimed after it")
+if "SMP runtime TLB shootdown + ACK + owned-page reclaim passed" not in verify_runtime:
+    raise SystemExit("runtime TLB reclaim success marker is missing")
+
+print("Address-space TLB ACK, lock-release, single-owner progress, teardown gate, deferred reclamation and live AP shootdown/reclaim contracts passed.")
 PY
