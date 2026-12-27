@@ -1096,6 +1096,10 @@ static int kernel_ap_startup_send_init(void *context,
 {
     const struct pros_apic_lapic_probe *probe =
         (const struct pros_apic_lapic_probe *)context;
+    if (probe != &boot_lapic_probe ||
+        destination_apic_id >= PROS_AP_STARTUP_XAPIC_ID_LIMIT ||
+        asserted > 1u)
+        return -1;
     return pros_apic_send_ipi(
         probe, (uint8_t)destination_apic_id, PROS_APIC_IPI_INIT,
         0u, asserted, 1u) == PROS_APIC_OK ? 0 : -1;
@@ -1107,6 +1111,10 @@ static int kernel_ap_startup_send_sipi(void *context,
 {
     const struct pros_apic_lapic_probe *probe =
         (const struct pros_apic_lapic_probe *)context;
+    if (probe != &boot_lapic_probe ||
+        destination_apic_id >= PROS_AP_STARTUP_XAPIC_ID_LIMIT ||
+        startup_vector == 0u)
+        return -1;
     return pros_apic_send_ipi(
         probe, (uint8_t)destination_apic_id, PROS_APIC_IPI_STARTUP,
         startup_vector, 1u, 0u) == PROS_APIC_OK ? 0 : -1;
