@@ -477,6 +477,8 @@ int main(void)
         CHECK(pros_ap_startup_wait_for_ready(
                   &mailbox, trace_wait, &trace, 4u) == PROS_AP_STARTUP_OK);
         CHECK(trace.wait_count == 2u &&
+              trace.waits[0] == PROS_AP_STARTUP_READY_WAIT_INTERVAL_US &&
+              trace.waits[1] == PROS_AP_STARTUP_READY_WAIT_INTERVAL_US &&
               mailbox.state == PROS_AP_STARTUP_STATE_READY);
         CHECK(pros_ap_startup_wait_for_ready(
                   &mailbox, trace_wait, &trace, 0u) ==
