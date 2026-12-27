@@ -119,6 +119,14 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # The AP C-entry contract fixture pins documentation to the implemented
+  # private-descriptor/GS startup boundary as well as its runtime build gates.
+  case "$path" in
+    tests/ap_entry_contract_test.sh)
+      doc_check=true
+      ;;
+  esac
+
   # CPU-local registry and pure GDT/TSS descriptor preparation are compiled
   # into the kernel and covered by host tests; this slice does not execute
   # privileged GS/MSR operations or AP startup.
