@@ -4,6 +4,26 @@
 
 #define X86_AP_STARTUP_CR3_MASK 0x00000000FFFFF000ULL
 
+static uint32_t ap_read_u32(const uint8_t *bytes)
+{
+    return (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8) |
+           ((uint32_t)bytes[2] << 16) | ((uint32_t)bytes[3] << 24);
+}
+
+static void ap_write_u16(uint8_t *bytes, uint16_t value)
+{
+    bytes[0] = (uint8_t)value;
+    bytes[1] = (uint8_t)(value >> 8);
+}
+
+static void ap_write_u32(uint8_t *bytes, uint32_t value)
+{
+    bytes[0] = (uint8_t)value;
+    bytes[1] = (uint8_t)(value >> 8);
+    bytes[2] = (uint8_t)(value >> 16);
+    bytes[3] = (uint8_t)(value >> 24);
+}
+
 int pros_ap_startup_trampoline_page_prepare(
     void *page, uint64_t page_physical,
     const uint8_t *image, uint32_t image_bytes,
@@ -14,9 +34,11 @@ int pros_ap_startup_trampoline_page_prepare(
     uintptr_t image_address = (uintptr_t)image;
     uintptr_t page_end;
     uintptr_t image_end;
+    uint32_t halt_offset;
+    uint64_t halt_linear;
 
     if (!page || !image || image_bytes == 0u ||
-        image_bytes < PROS_AP_STARTUP_TRANSITION_ENTRY_OFFSET + sizeof(uint32_t) ||
+        image_bytes < PROS_AP_STARTUP_HALT16_OFFSET_SLOT + sizeof(uint32_t) ||
         image_bytes > PROS_AP_STARTUP_MAILBOX_OFFSET)
         return PROS_AP_STARTUP_EINVAL;
 
@@ -30,6 +52,15 @@ int pros_ap_startup_trampoline_page_prepare(
         transition_entry >= kernel_text_end ||
         (transition_entry & 0xFu) != 0u)
         return PROS_AP_STARTUP_ERANGE;
+
+    halt_offset = ap_read_u32(image + PROS_AP_STARTUP_HALT16_OFFSET_SLOT);
+    if (halt_offset >= PROS_AP_STARTUP_FAR_POINTER_OFFSET ||
+        halt_offset > PROS_AP_STARTUP_FAR_POINTER_OFFSET - 4u ||
+        image[halt_offset + 0u] != 0xFAu ||
+        image[halt_offset + 1u] != 0xF4u ||
+        image[halt_offset + 2u] != 0xEBu ||
+        image[halt_offset + 3u] != 0xFDu)
+        return PROS_AP_STARTUP_EFORMAT;
 
     if ((page_address & (PROS_AP_STARTUP_PAGE_BYTES - 1u)) != 0u ||
         (page_physical & (PROS_AP_STARTUP_PAGE_BYTES - 1u)) != 0u ||
@@ -64,7 +95,41 @@ int pros_ap_startup_trampoline_page_prepare(
     ((uint8_t *)page)[PROS_AP_STARTUP_TRANSITION_ENTRY_OFFSET + 3u] =
         (uint8_t)((transition_entry >> 24) & 0xFFu);
 
-    /* Publish the completed code, RX target and zero mailbox before any IPI. */
+    /*
+     * Prebuild fail-closed IDTs in the SIPI page before sending INIT/SIPI.
+     * The real-mode IVT uses the page's CS segment; the protected-mode IDT
+     * uses a flat selector-0x08 gate to the same CLI/HLT loop.
+     */
+    halt_linear = page_physical + halt_offset;
+    if (halt_linear >= PROS_AP_STARTUP_LOW_MEMORY_LIMIT ||
+        (page_physical >> 4) > UINT16_MAX)
+        return PROS_AP_STARTUP_ERANGE;
+    ap_write_u16((uint8_t *)page + PROS_AP_STARTUP_REAL_IDTR_OFFSET,
+                 (uint16_t)(PROS_AP_STARTUP_REAL_IDT_ENTRIES * 4u - 1u));
+    ap_write_u32((uint8_t *)page + PROS_AP_STARTUP_REAL_IDTR_OFFSET + 2u,
+                 (uint32_t)(page_physical + PROS_AP_STARTUP_REAL_IDT_OFFSET));
+    ap_write_u16((uint8_t *)page + PROS_AP_STARTUP_PM32_IDTR_OFFSET,
+                 (uint16_t)(PROS_AP_STARTUP_PM32_IDT_ENTRIES * 8u - 1u));
+    ap_write_u32((uint8_t *)page + PROS_AP_STARTUP_PM32_IDTR_OFFSET + 2u,
+                 (uint32_t)(page_physical + PROS_AP_STARTUP_PM32_IDT_OFFSET));
+
+    for (uint32_t i = 0u; i < PROS_AP_STARTUP_REAL_IDT_ENTRIES; ++i) {
+        uint8_t *entry = (uint8_t *)page +
+            PROS_AP_STARTUP_REAL_IDT_OFFSET + i * 4u;
+        ap_write_u16(entry, (uint16_t)halt_offset);
+        ap_write_u16(entry + 2u, (uint16_t)(page_physical >> 4));
+    }
+    for (uint32_t i = 0u; i < PROS_AP_STARTUP_PM32_IDT_ENTRIES; ++i) {
+        uint8_t *gate = (uint8_t *)page +
+            PROS_AP_STARTUP_PM32_IDT_OFFSET + i * 8u;
+        ap_write_u16(gate, (uint16_t)halt_linear);
+        ap_write_u16(gate + 2u, 0x08u);
+        gate[4] = 0u;
+        gate[5] = 0x8Eu;
+        ap_write_u16(gate + 6u, (uint16_t)(halt_linear >> 16));
+    }
+
+    /* Publish the completed code, IDTs, RX target and zero mailbox before any IPI. */
     __atomic_thread_fence(__ATOMIC_RELEASE);
     return PROS_AP_STARTUP_OK;
 }
