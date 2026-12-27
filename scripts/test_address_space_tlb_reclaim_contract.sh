@@ -68,7 +68,7 @@ if "physical_page_free" in unmap_impl or "address_space_release_pending_tables" 
 # The original residency snapshot must drive every retry; it must not be
 # replaced by a later active_cpu_mask read after dropping the lock.
 for token in ("pending->active_cpu_mask", "pending->initiator_cpu_id",
-              "pros_tlb_shootdown_start", "pros_tlb_shootdown_wait",
+              "pros_tlb_shootdown_start", "address_space_tlb_shootdown_wait(",
               "pending->ticket.target_mask"):
     if token not in progress:
         raise SystemExit(f"shootdown progress is missing {token}")
