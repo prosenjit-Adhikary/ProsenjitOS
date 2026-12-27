@@ -81,23 +81,57 @@ ready_idle = function_body(
 entry = function_body(
     "void pros_ap_kernel_entry(",
     "static int kernel_ap_startup_send_init(")
+admit = function_body(
+    "static int kernel_ap_admit_ready_cpus(",
+    "uint64_t kernel_exception_count(")
 
-for token in ("call kernel_ap_ready_idle_entry", "movq %2, %%rsi"):
+for token in ("call kernel_ap_ready_idle_entry", "movq %2, %%rsi",
+              "movq %1, %%rdi", "movq %0, %%rsp"):
     if token not in stack_switch:
         raise SystemExit(f"bootstrap stack handoff missing: {token}")
+
+# C-entry owns the first periodic delivery proof before switching stacks.
 for token in ("periodic_ticks_before", "periodic_eoi_before",
-              "periodic_timer_delivered", "pros_cpu_runtime_mark_ready(",
-              "PROS_AP_STARTUP_STATE_READY", "kernel_ap_idle_wait_loop(cpu)"):
+              "periodic_timer_delivered",
+              "kernel_ap_idle_on_bootstrap_stack(cpu, mailbox)"):
+    if token not in entry:
+        raise SystemExit(f"AP C-entry periodic timer proof missing: {token}")
+if entry.find("periodic_timer_delivered") > entry.find(
+        "kernel_ap_idle_on_bootstrap_stack(cpu, mailbox)"):
+    raise SystemExit("C-entry must prove periodic timer/EOI before stack handoff")
+
+# READY is published on the final bootstrap stack without another timed wait.
+for token in ("__atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u",
+              "__atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 1u",
+              "__atomic_load_n(&cpu->timer_local_tick_count, __ATOMIC_ACQUIRE) < 2u",
+              "__atomic_load_n(&cpu->lapic_timer_eoi_count, __ATOMIC_ACQUIRE) < 2u",
+              "pros_cpu_runtime_mark_ready(",
+              "PROS_AP_STARTUP_STATE_READY",
+              "kernel_ap_idle_wait_loop(cpu)"):
     if token not in ready_idle:
-        raise SystemExit(f"bootstrap READY helper missing: {token}")
-if not (ready_idle.find("periodic_ticks_before") <
-        ready_idle.find("periodic_timer_delivered") <
+        raise SystemExit(f"bootstrap READY contract missing: {token}")
+if "periodic_ticks_before" in ready_idle or "periodic_timer_delivered" in ready_idle:
+    raise SystemExit("bootstrap READY helper must not add a second pre-READY timer wait")
+if not (ready_idle.find("timer_local_tick_count") <
         ready_idle.find("pros_cpu_runtime_mark_ready(") <
         ready_idle.find("PROS_AP_STARTUP_STATE_READY") <
         ready_idle.find("kernel_ap_idle_wait_loop(cpu)")):
-    raise SystemExit("AP READY ordering must follow bootstrap-stack periodic timer/EOI")
-if "pros_cpu_runtime_mark_ready(" in entry or         "PROS_AP_STARTUP_STATE_READY" in entry:
-    raise SystemExit("AP C-entry must defer READY publication until bootstrap-stack validation")
+    raise SystemExit("AP READY ordering must follow recorded C-entry timer proof")
+
+if "pros_cpu_runtime_mark_ready(" in entry or \
+        "PROS_AP_STARTUP_STATE_READY" in entry:
+    raise SystemExit("AP C-entry must defer READY publication until bootstrap-stack handoff")
+
+# The next real timer/EOI proof belongs after the BSP publishes ONLINE.
+for token in ("timer_ticks_before", "timer_eoi_before", "timer_progress",
+              "__atomic_store_n(&cpu->online, 1u, __ATOMIC_RELEASE)",
+              '"post-ONLINE-timer/EOI"'):
+    if token not in admit:
+        raise SystemExit(f"post-ONLINE timer/EOI admission gate missing: {token}")
+if not (admit.find("__atomic_store_n(&cpu->online, 1u, __ATOMIC_RELEASE)") <
+        admit.find("timer_ticks_before[i] =") <
+        admit.find("timer_progress = 1u")):
+    raise SystemExit("final-stack timer progress must be checked after ONLINE publication")
 PY
 grep -q 'AP C-entry verified and READY; online/scheduler admission withheld' "$KERNEL"
 grep -q 'mailbox_address > 0xA0000u - PROS_AP_STARTUP_MAILBOX_BYTES' "$KERNEL"
@@ -110,4 +144,4 @@ grep -q 'lgdt \[rdi\]' "$ASM"
 grep -q 'ltr ax' "$ASM"
 grep -q '"$BUILD/obj/ap_long_mode_transition.o"' "$BUILD"
 
-echo "ap_entry_contract_test: PASS (linked trampoline, private GDT/TSS/IDT/GS, bootstrap-stack periodic timer/EOI before READY, IPI-ready and offline admission gate)"
+echo "ap_entry_contract_test: PASS (C-entry timer/EOI before READY, final bootstrap-stack timer/EOI after ONLINE, IPI-ready and offline admission gate)"
