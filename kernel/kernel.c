@@ -28,6 +28,8 @@
 #include "cpu_local.h"
 #include "cpu_arch.h"
 #include "ap_cpu_prepare.h"
+#include "ap_startup.h"
+#include "ap_trampoline_page.h"
 #include "segment_state.h"
 #include "kernel_cpu.h"
 #include "intent.h"
@@ -125,8 +127,13 @@ static struct pros_boot_v1_module_entry
 static struct pros_boot_v1_view boot_acpi_snapshot_view;
 static uint8_t boot_acpi_snapshot_valid;
 static struct pros_cpu_features boot_cpu_features;
-/* Persistent read-only LAPIC mapping; software delivery remains disabled. */
+/* Validated BSP LAPIC MMIO mapping; AP-local delivery remains disabled. */
 static struct pros_apic_lapic_probe boot_lapic_probe;
+static uint8_t boot_physical_address_bits;
+static uint64_t boot_ap_trampoline_page_physical;
+static uint64_t boot_ap_mailbox_physical;
+static uint64_t boot_ap_startup_generation;
+static uint32_t boot_ap_ready_count;
 
 /* BSP-only live CPU-local state. APs remain discovered but offline. */
 static struct pros_cpu_topology boot_cpu_topology_state;
