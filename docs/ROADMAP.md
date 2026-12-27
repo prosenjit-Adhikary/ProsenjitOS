@@ -2,7 +2,7 @@
 
 ## 2026-12-27 — SMP staged baseline status
 
-The staged SMP branch now passes exact-head Build/Boot and Security Architecture. UEFI/OVMF four-vCPU proves AP READY/ONLINE admission, per-CPU timer/EOI, process-thread scheduling on three APs, repeated reschedule IPI and remote TLB reclamation, and bounded CPL3 user-to-user preemption. The implementation remains on stacked open PRs and is not yet integrated into `main`; roadmap items are marked partial until ordered review/merge and the remaining stress/hardware gates close.
+The staged SMP branch passes exact-head Build/Boot and Security Architecture. UEFI/OVMF four-vCPU proves AP READY/ONLINE admission, AP-local timer/EOI, reschedule-IPI receive/EOI, remote TLB shootdown/ACK and owned-page reclamation, plus a separate BSP CPL3 preemption regression. AP scheduler admission is still explicitly BSP-only (`pros_scheduler_cpu_admitted()` rejects `is_bsp == 0`), and APs park in their private idle loop after ONLINE; do not describe this as process-thread scheduling on APs. Per-CPU current-thread/process ownership, execution references, AP idle-thread scheduling and cross-CPU thread reclamation remain release blockers. The implementation is on stacked open PRs and is not integrated into `main`.
 
 
 
