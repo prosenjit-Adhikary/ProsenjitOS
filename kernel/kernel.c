@@ -225,9 +225,23 @@ static void serial_init(void) {
     io_out8(COM1_PORT + 4u, 0x03);
 }
 static int serial_ready(void) { return (io_in8(COM1_PORT + 5u) & 0x20u) != 0; }
-static void serial_putc(char c) {
+static volatile uint32_t serial_line_lock;
+
+static void serial_putc_raw(char c) {
     while (!serial_ready()) __asm__ volatile ("pause");
     io_out8(COM1_PORT, (uint8_t)c);
+}
+
+/* Serialize legacy character writes against atomic AP milestone records. */
+static void serial_putc(char c) {
+    uint64_t flags;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
+    while (__atomic_exchange_n(&serial_line_lock, 1u, __ATOMIC_ACQUIRE) != 0u)
+        __asm__ volatile ("pause" ::: "memory");
+    serial_putc_raw(c);
+    __atomic_store_n(&serial_line_lock, 0u, __ATOMIC_RELEASE);
+    if (flags & (1ULL << 9))
+        __asm__ volatile ("sti" ::: "memory");
 }
 static void serial_write(const char *text) {
     for (uint32_t i = 0; text[i] != '\0'; ++i) {
@@ -247,8 +261,6 @@ static void serial_hex64(uint64_t value) {
  * context (never an NMI handler). Local IRQs are disabled while waiting so
  * an interrupt on the owning CPU cannot recursively deadlock on this lock.
  */
-static volatile uint32_t serial_line_lock;
-
 static void serial_write_hex64_line(const char *prefix, uint64_t value,
                                     const char *suffix) {
     uint64_t flags;
@@ -257,13 +269,17 @@ static void serial_write_hex64_line(const char *prefix, uint64_t value,
         __asm__ volatile ("pause" ::: "memory");
 
     for (uint32_t i = 0u; prefix[i] != '\0'; ++i) {
-        if (prefix[i] == '\n') serial_putc('\r');
-        serial_putc(prefix[i]);
+        if (prefix[i] == '\n') serial_putc_raw('\r');
+        serial_putc_raw(prefix[i]);
     }
-    serial_hex64(value);
+    static const char hex[] = "0123456789ABCDEF";
+    serial_putc_raw('0');
+    serial_putc_raw('x');
+    for (int shift = 60; shift >= 0; shift -= 4)
+        serial_putc_raw(hex[(value >> shift) & 0xFu]);
     for (uint32_t i = 0u; suffix[i] != '\0'; ++i) {
-        if (suffix[i] == '\n') serial_putc('\r');
-        serial_putc(suffix[i]);
+        if (suffix[i] == '\n') serial_putc_raw('\r');
+        serial_putc_raw(suffix[i]);
     }
 
     __atomic_store_n(&serial_line_lock, 0u, __ATOMIC_RELEASE);
