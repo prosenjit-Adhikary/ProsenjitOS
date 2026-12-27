@@ -67,6 +67,43 @@ ap_trampoline_start:
     shl ebx, 4
     mov ebp, ebx ; CPUID clobbers EBX; preserve the SIPI page base.
 
+    ; Install a real-mode IVT immediately. All vectors halt this AP instead
+    ; of entering firmware handlers while the BSP owns the machine.
+    mov di, 0x0400
+    mov ax, ap_halt16
+    mov dx, cs
+    mov cx, 256
+.fill_real_idt:
+    mov [di], ax
+    mov [di + 2], dx
+    add di, 4
+    loop .fill_real_idt
+    mov word [ap_real_idtr], 1023
+    mov eax, ebp
+    add eax, 0x0400
+    mov [ap_real_idtr + 2], eax
+    lidt [ap_real_idtr]
+
+    ; Build a 32-bit exception/NMI IDT in the same low-memory page.
+    mov edx, ebp
+    add edx, ap_halt16
+    mov edi, 0x0800
+    mov ecx, 32
+.fill_pm32_idt:
+    mov eax, edx
+    mov [edi], ax
+    mov word [edi + 2], 0x08
+    mov byte [edi + 4], 0
+    mov byte [edi + 5], 0x8E
+    shr eax, 16
+    mov [edi + 6], ax
+    add edi, 8
+    loop .fill_pm32_idt
+    mov word [ap_pm32_idtr], 255
+    mov eax, ebp
+    add eax, 0x0800
+    mov [ap_pm32_idtr + 2], eax
+
     ; Validate the small, assembly-consumed part of the handoff before
     ; dereferencing any target addresses.
     cmp dword [MAILBOX_OFF + MB_MAGIC_LO], MAILBOX_MAGIC_LO
@@ -211,6 +248,10 @@ ap_halt16:
 
 BITS 32
 ap_pm32_entry:
+    ; The real-mode segment cache still addresses this page until SS is reset.
+    lidt [ap_pm32_idtr]
+    mov esp, ebx
+    add esp, 0x0B00
     mov ax, 0x10
     mov ds, ax
     mov es, ax
@@ -218,9 +259,8 @@ ap_pm32_entry:
     mov gs, ax
     mov ss, ax
 
-    ; EBX still contains the SIPI page's physical base.
-    mov esp, ebx
-    add esp, 0x0B00
+    ; EBX still contains the SIPI page's physical base. The temporary stack
+    ; was installed before reloading SS so early exceptions remain contained.
 
     ; Do not inherit/enable FSGSBASE on an AP before the kernel has a
     ; complete FS/GS ABI. Keep this explicit even though an INIT/SIPI AP
@@ -339,6 +379,14 @@ ap_far_pointer:
 
 times AP_TRANSITION_ENTRY_OFFSET - ($-$$) db 0
 ap_transition_entry:
+    dd 0
+
+ap_real_idtr:
+    dw 1023
+    dd 0
+
+ap_pm32_idtr:
+    dw 255
     dd 0
 
 ap_trampoline_end:
