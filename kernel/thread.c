@@ -296,8 +296,12 @@ void thread_finish_switch(void)
 #endif
 }
 
-/* Read the destination CPU's RSP0 top while still on the outgoing IRQ stack. */
-uint64_t thread_current_kernel_stack_top(void)
+/*
+ * The selected CPL3 frame can live in thread-owned storage, and a saved
+ * kernel frame can occupy the top of its RSP0 stack. Run deferred-release C
+ * only on the per-CPU bootstrap stack, which is reserved while a thread runs.
+ */
+uint64_t thread_switch_completion_stack_top(void)
 {
 #ifdef PROSENJIT_HOST_TEST
     return 0u;
@@ -306,7 +310,7 @@ uint64_t thread_current_kernel_stack_top(void)
     uint64_t top;
     if (!cpu)
         thread_segment_state_fail_closed();
-    top = __atomic_load_n(&cpu->kernel_stack_top, __ATOMIC_ACQUIRE);
+    top = __atomic_load_n(&cpu->bootstrap_stack_top, __ATOMIC_ACQUIRE);
     if (top == 0u || (top & 0xFULL) != 0u)
         thread_segment_state_fail_closed();
     return top;

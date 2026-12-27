@@ -265,6 +265,19 @@ for invariant in \
     }
 done
 
+# Outgoing-thread deferred pins are released only from the reserved bootstrap
+# stack. The selected RSP0 stack can contain a saved CPL3 user-SS word.
+for block in "$syscall_isr" "$(sed -n '/^isr32:/,/^%macro ISR_NO_ERROR/p' "$ASM")"; do
+    grep -Fq 'call thread_switch_completion_stack_top' <<<"$block" || {
+        echo "interrupt scheduler does not select its per-CPU completion stack" >&2
+        exit 1
+    }
+    grep -Fq 'call thread_finish_switch' <<<"$block" || {
+        echo "interrupt scheduler does not release the outgoing pin after stack switch" >&2
+        exit 1
+    }
+done
+
 # The syscall stub's frame starts at saved RAX: RIP is +120 and CS is +128.
 syscall_cs_test="$(grep -nF 'test qword [rbx + 128], 3' <<<"$syscall_isr" | tail -n1 | cut -d: -f1)"
 syscall_kernel_kind="$(grep -nF 'mov esi, 1' <<<"$syscall_isr" | cut -d: -f1)"

@@ -14,7 +14,7 @@ extern timer_dispatch
 extern timer_should_preempt
 extern thread_schedule_interrupt_deferred
 extern thread_finish_switch
-extern thread_current_kernel_stack_top
+extern thread_switch_completion_stack_top
 extern pic_eoi_master
 extern pros_ps2_keyboard_irq
 extern user_mode_exit_trampoline
@@ -77,7 +77,7 @@ isr128:
     ; Finish the handoff from the destination CPU-local RSP0 stack.
     mov r15, rax
     and rsp, -16
-    call thread_current_kernel_stack_top
+    call thread_switch_completion_stack_top
     test rax, rax
     jz thread_switch_halt
     mov rsp, rax
@@ -221,7 +221,7 @@ isr32:
     ; The selected frame may be user-frame storage; finish from destination RSP0.
     mov r15, rax
     and rsp, -16
-    call thread_current_kernel_stack_top
+    call thread_switch_completion_stack_top
     test rax, rax
     jz thread_switch_halt
     mov rsp, rax
