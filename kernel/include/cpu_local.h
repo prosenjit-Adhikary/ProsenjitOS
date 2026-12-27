@@ -72,13 +72,15 @@ struct pros_cpu_local {
     volatile uint32_t reschedule_pending;
     /*
      * One outstanding remote TLB invalidation per target CPU:
-     * 0 idle, 1 pending, 2 abandoned-after-ACK, 3 target owns the handler
-     * through ACK publication so a duplicate IPI cannot claim the generation.
+     * 0 idle, 1 pending, 2 abandoned+ACKed but still owned by its ticket,
+     * 3 target owns the handler through ACK publication so a duplicate IPI
+     * cannot claim the generation. Only the original ticket's finish releases
+     * state 2; a different address space must not steal a late ACK.
      */
     volatile uint32_t tlb_ipi_busy;
     volatile uint64_t tlb_ipi_request_generation;
     volatile uint64_t tlb_ipi_ack_generation;
-    /* Nonzero only after sender timed out; cleared after the matching late ACK. */
+    /* Sender-timeout generation; cleared only when its original ticket retires. */
     volatile uint64_t tlb_ipi_abandoned_generation;
     volatile uint64_t tlb_ipi_virtual_address;
     volatile uint64_t tlb_ipi_invalidation_count;
