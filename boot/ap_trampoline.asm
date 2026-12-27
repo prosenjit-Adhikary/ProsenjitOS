@@ -82,7 +82,7 @@ ap_trampoline_start:
     mov eax, ebp
     add eax, 0x0400
     mov [ap_real_idtr + 2], eax
-    lidt [ap_real_idtr]
+    o32 lidt [ap_real_idtr]
 
     ; Build a 32-bit exception/NMI IDT in the same low-memory page.
     mov edx, ebp

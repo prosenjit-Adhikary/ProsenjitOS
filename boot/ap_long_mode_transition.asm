@@ -66,12 +66,13 @@ pros_ap_early_fault_halt:
     jmp .early_halt_loop
 
 pros_ap_long_mode_entry:
+    ; The first long-mode instruction installs a 64-bit early IDT.
+    lidt [rel kernel_ap_early_idtr_temp]
     cli
     cld
     mov r8, rdi
     mov r9, rsi
     mov r10, rdx
-    lidt [rel kernel_ap_early_idtr_temp]
     sub rsp, 24
     mov ax, [r8 + MB_GDT_LIMIT]
     mov [rsp], ax
