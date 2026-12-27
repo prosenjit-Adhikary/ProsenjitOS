@@ -79,7 +79,7 @@ isr128:
     and rsp, -16
     call thread_current_kernel_stack_top
     test rax, rax
-    jz .thread_switch_halt
+    jz thread_switch_halt
     mov rsp, rax
     and rsp, -16
     call thread_finish_switch
@@ -223,7 +223,7 @@ isr32:
     and rsp, -16
     call thread_current_kernel_stack_top
     test rax, rax
-    jz .thread_switch_halt
+    jz thread_switch_halt
     mov rsp, rax
     and rsp, -16
     call thread_finish_switch
@@ -277,11 +277,11 @@ isr32:
 .timer_switched_iret:
     iretq
 
-.thread_switch_halt:
+thread_switch_halt:
     cli
-.thread_switch_halt_loop:
+thread_switch_halt_loop:
     hlt
-    jmp .thread_switch_halt_loop
+    jmp thread_switch_halt_loop
 
 
 %macro ISR_NO_ERROR 1
