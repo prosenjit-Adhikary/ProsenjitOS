@@ -1049,7 +1049,7 @@ void kernel_ap_ready_idle_entry(
 
     serial_write("ProsenjitOS: AP final bootstrap stack entered; CPU=");
     serial_hex64(cpu->logical_id);
-    serial_write("\\n");
+    serial_write("\n");
 
     /* Publish READY from the final stack only after the C-entry timer tests. */
     if (pros_cpu_runtime_mark_ready(
@@ -1058,24 +1058,24 @@ void kernel_ap_ready_idle_entry(
         serial_write("ProsenjitOS: AP runtime READY publication rejected; state=");
         serial_hex64(pros_cpu_runtime_state(
             &boot_cpu_runtime_state, cpu->logical_id));
-        serial_write("\\n");
+        serial_write("\n");
         kernel_ap_entry_fail(mailbox);
     }
     serial_write("ProsenjitOS: AP runtime READY published; CPU=");
     serial_hex64(cpu->logical_id);
-    serial_write("\\n");
+    serial_write("\n");
 
     if (pros_ap_startup_mailbox_transition(
             mailbox, PROS_AP_STARTUP_STATE_ENTERED,
             PROS_AP_STARTUP_STATE_READY) != PROS_AP_STARTUP_OK) {
         serial_write("ProsenjitOS: AP mailbox READY publication rejected; CPU=");
         serial_hex64(cpu->logical_id);
-        serial_write("\\n");
+        serial_write("\n");
         kernel_ap_entry_halt();
     }
     serial_write("ProsenjitOS: AP mailbox READY published; CPU=");
     serial_hex64(cpu->logical_id);
-    serial_write("\\n");
+    serial_write("\n");
 
     kernel_ap_idle_wait_loop(cpu);
 }
