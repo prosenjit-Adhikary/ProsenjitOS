@@ -32,3 +32,8 @@ The BSP copies the bounded trampoline into one firmware-validated low-memory pag
 - No cross-CPU thread/process lifetime reference, active-address-space tracking, remote TLB shootdown/acknowledgement or deferred page reclamation is provided by this protocol slice.
 
 The next integration must add the verified fixed-IPI handler/EOI readiness handshake, per-CPU timer setup, AP-owned current-thread and process execution references, deferred stack release, address-space active-CPU tracking and remote TLB shootdown/late-ACK reclamation. Only after those independent lifetime and coherence gates pass may BSP admission publish AP online and the scheduler begin placing work on APs.
+
+
+## Multi-vCPU fixture and startup timing policy
+
+The checked-in SeaBIOS fixtures deliberately fail closed on ACPI table provenance: the GRUB fixture's RSDT is in a generic reserved E820 range, and native stage-2 supplies no RSDP. Their two-vCPU boot tests therefore accept the explicit no-AP-candidate skip outcome rather than fabricating topology or weakening firmware memory admission. On hardware with a validated MADT AP candidate the real INIT/SIPI path is enabled. It now refuses to emit INIT unless CPUID.15H supplies a bounded TSC frequency, and uses that frequency with a bounded RDTSC deadline for INIT/SIPI waits. If that architectural timing contract is absent, boot remains BSP-only.

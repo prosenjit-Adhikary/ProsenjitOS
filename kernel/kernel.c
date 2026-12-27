@@ -129,6 +129,7 @@ static uint8_t boot_acpi_snapshot_valid;
 static struct pros_cpu_features boot_cpu_features;
 static uint8_t boot_cpu_physical_bits;
 static uint64_t boot_ap_startup_generation;
+static uint64_t boot_ap_startup_tsc_hz;
 /* Persistent read-only LAPIC mapping; software delivery remains disabled. */
 static struct pros_apic_lapic_probe boot_lapic_probe;
 
@@ -163,6 +164,7 @@ static uint8_t grub_boot_v1_storage[PROS_GRUB_BOOT_V1_STORAGE_SIZE]
 static struct pros_initramfs boot_initramfs;
 extern char __kernel_start[];
 extern char __kernel_end[];
+extern char __kernel_text_end[];
 
 struct boot_elf_header {
     uint8_t ident[16];
@@ -951,7 +953,7 @@ void pros_ap_kernel_entry(struct pros_ap_startup_mailbox *mailbox,
     if (!mailbox || (mailbox_address & 63u) != 0u ||
         (mailbox_address & 0xFFFu) != PROS_AP_STARTUP_MAILBOX_OFFSET ||
         mailbox_address < 0x18000u + PROS_AP_STARTUP_MAILBOX_OFFSET ||
-        mailbox_address > 0xA00000u - PROS_AP_STARTUP_MAILBOX_BYTES ||
+        mailbox_address > 0xA0000u - PROS_AP_STARTUP_MAILBOX_BYTES ||
         trampoline_page < 0x18000u ||
         trampoline_page >= PROS_AP_STARTUP_LOW_MEMORY_LIMIT ||
         logical_id >= boot_cpu_topology_state.count ||
@@ -1110,18 +1112,81 @@ static int kernel_ap_startup_send_sipi(void *context,
         startup_vector, 1u, 0u) == PROS_APIC_OK ? 0 : -1;
 }
 
-/* Bounded pause-based delay. The 4096-iteration multiplier deliberately
- * over-waits rather than relying on an uncalibrated TSC/PIT frequency. */
+/*
+ * INIT/SIPI timing uses only the architectural CPUID.15H TSC/crystal ratio.
+ * If firmware does not expose a trustworthy crystal frequency, AP startup is
+ * skipped before any hardware command rather than guessing from PAUSE loops.
+ */
+static int kernel_ap_startup_tsc_calibrate(uint64_t *frequency_out)
+{
+    uint32_t eax = 0u, ebx = 0u, ecx = 0u, edx = 0u;
+    uint32_t maximum_leaf;
+    uint64_t frequency_numerator;
+
+    if (!frequency_out)
+        return -1;
+    *frequency_out = 0u;
+
+    __asm__ volatile ("cpuid"
+                      : "+a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                      :
+                      : "memory");
+    maximum_leaf = eax;
+    if (maximum_leaf < 0x15u)
+        return -1;
+
+    eax = 0x15u;
+    ecx = 0u;
+    __asm__ volatile ("cpuid"
+                      : "+a"(eax), "=b"(ebx), "+c"(ecx), "=d"(edx)
+                      :
+                      : "memory");
+    if (eax == 0u || ebx == 0u || ecx == 0u ||
+        (uint64_t)ecx > UINT64_MAX / (uint64_t)ebx)
+        return -1;
+
+    frequency_numerator = (uint64_t)ecx * (uint64_t)ebx;
+    frequency_numerator /= (uint64_t)eax;
+    if (frequency_numerator < 1000000ULL ||
+        frequency_numerator > 10000000000ULL)
+        return -1;
+
+    *frequency_out = frequency_numerator;
+    return 0;
+}
+
+static uint64_t kernel_ap_startup_rdtsc(void)
+{
+    uint32_t low, high;
+    __asm__ volatile ("lfence; rdtsc"
+                      : "=a"(low), "=d"(high)
+                      :
+                      : "memory");
+    return ((uint64_t)high << 32) | low;
+}
+
 static int kernel_ap_startup_wait_us(void *context, uint32_t microseconds)
 {
-    uint64_t iterations;
+    uint64_t ticks_per_us, required_ticks, start;
     (void)context;
-    if (microseconds == 0u || microseconds > 10000u)
+    if (microseconds == 0u || microseconds > 10000u ||
+        boot_ap_startup_tsc_hz == 0u)
         return -1;
-    iterations = (uint64_t)microseconds * 4096u;
-    for (uint64_t i = 0u; i < iterations; ++i)
+
+    ticks_per_us = (boot_ap_startup_tsc_hz + 999999ULL) / 1000000ULL;
+    if (ticks_per_us == 0u ||
+        (uint64_t)microseconds > UINT64_MAX / ticks_per_us)
+        return -1;
+    required_ticks = ticks_per_us * (uint64_t)microseconds;
+    start = kernel_ap_startup_rdtsc();
+
+    /* A stopped or broken TSC must not strand the BSP in an unbounded wait. */
+    for (uint64_t spins = 0u; spins < 100000000ULL; ++spins) {
+        if (kernel_ap_startup_rdtsc() - start >= required_ticks)
+            return 0;
         __asm__ volatile ("pause" ::: "memory");
-    return 0;
+    }
+    return -1;
 }
 
 static int kernel_ap_startup_all(void)
@@ -1138,11 +1203,21 @@ static int kernel_ap_startup_all(void)
     const uint8_t *image =
         _binary_ap_trampoline_bin_start;
 
-    if (boot_cpu_topology_state.count <= 1u ||
-        !boot_acpi_snapshot_valid ||
-        boot_lapic_probe.physical_address == 0u ||
+    if (boot_cpu_topology_state.count <= 1u) {
+        serial_write("ProsenjitOS: AP startup skipped; firmware topology has no discovered AP candidates\n");
+        return 0;
+    }
+    if (!boot_acpi_snapshot_valid) {
+        serial_write("ProsenjitOS: AP startup skipped; no validated Boot-v1 memory map\n");
+        return 0;
+    }
+    if (boot_lapic_probe.physical_address == 0u ||
         boot_lapic_probe.virtual_address == 0u) {
-        serial_write("ProsenjitOS: AP startup skipped; no validated AP topology/LAPIC/Boot-v1 memory map\n");
+        serial_write("ProsenjitOS: AP startup skipped; BSP LAPIC admission unavailable\n");
+        return 0;
+    }
+    if (kernel_ap_startup_tsc_calibrate(&boot_ap_startup_tsc_hz) != 0) {
+        serial_write("ProsenjitOS: AP startup skipped; CPUID.15H did not provide a trusted TSC frequency\n");
         return 0;
     }
 
