@@ -1742,6 +1742,162 @@ static void kernel_ap_admission_report_failure(
     serial_write("\n");
 }
 
+/*
+ * Exercise the production address-space reclamation path with a mapping that
+ * is installed while only the BSP is resident, then removed after AP ONLINE.
+ * The remote target must execute the real LAPIC TLB IPI, publish its matching
+ * generation ACK, EOI the vector, and only then may the owned frame be freed.
+ */
+static int kernel_smp_runtime_tlb_reclaim_prepare(
+    struct pros_process *process, uint64_t *physical_page_out)
+{
+    uint64_t page;
+    uint64_t translated = 0u;
+    uint64_t flags = 0u;
+
+    if (!process || !physical_page_out)
+        return -1;
+    *physical_page_out = 0u;
+
+    page = physical_page_alloc_user();
+    if (page == 0u)
+        return -2;
+    for (uint32_t i = 0u; i < PROSENJIT_PAGE_SIZE; ++i)
+        ((volatile uint8_t *)(uintptr_t)page)[i] = 0u;
+
+    if (address_space_map_user_page_owned(
+            &process->address_space, PROSENJIT_USER_SMP_TLB_TEST_VA,
+            page, PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0) {
+        physical_page_free(page);
+        return -3;
+    }
+    if (address_space_translate_user(
+            &process->address_space, PROSENJIT_USER_SMP_TLB_TEST_VA,
+            &translated, &flags) != 0 ||
+        translated != page ||
+        (flags & (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
+                  PROSENJIT_PAGE_NX)) !=
+            (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
+             PROSENJIT_PAGE_NX)) {
+        return -4;
+    }
+
+    *physical_page_out = page;
+    serial_write("ProsenjitOS: SMP TLB reclaim probe mapping prepared; VA=");
+    serial_hex64(PROSENJIT_USER_SMP_TLB_TEST_VA);
+    serial_write("; page=");
+    serial_hex64(page);
+    serial_write("\n");
+    return 0;
+}
+
+static int kernel_smp_runtime_tlb_reclaim_verify(
+    struct pros_process *process, uint64_t physical_page)
+{
+    struct pros_cpu_local *coordinator = kernel_cpu_current_local();
+    struct pros_cpu_local_registry *registry = kernel_cpu_local_registry();
+    uint64_t invalidations_before[PROS_CPU_TOPOLOGY_MAX_CPUS] = {0};
+    uint64_t entries_before[PROS_CPU_TOPOLOGY_MAX_CPUS] = {0};
+    uint64_t eois_before[PROS_CPU_TOPOLOGY_MAX_CPUS] = {0};
+    uint64_t requests_before[PROS_CPU_TOPOLOGY_MAX_CPUS] = {0};
+    uint64_t active_mask;
+    uint32_t coordinator_id;
+    uint32_t remote_targets = 0u;
+    uint64_t translated = 0u;
+    uint64_t flags = 0u;
+    int rc;
+
+    if (!process || physical_page == 0u || !coordinator || !registry ||
+        registry->count == 0u ||
+        registry->count > PROS_CPU_TOPOLOGY_MAX_CPUS)
+        return -1;
+    coordinator_id = coordinator->logical_id;
+    if (coordinator_id >= registry->count || coordinator_id >= 64u)
+        return -2;
+
+    active_mask = __atomic_load_n(
+        &process->address_space.active_cpu_mask, __ATOMIC_ACQUIRE);
+    if ((active_mask & (1ULL << coordinator_id)) == 0u)
+        return -3;
+
+    /*
+     * The immutable residency snapshot must contain at least one admitted AP.
+     * Every remote member is validated as online/IPI-ready before unmap starts.
+     */
+    for (uint32_t i = 0u; i < registry->count; ++i) {
+        const struct pros_cpu_local *cpu = &registry->cpus[i];
+        uint64_t bit = 1ULL << i;
+        if ((active_mask & bit) == 0u)
+            continue;
+        if (cpu->logical_id != i ||
+            __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 1u)
+            return -4;
+        if (i == coordinator_id)
+            continue;
+        if (__atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 1u ||
+            cpu->apic_id >= 0xFFu)
+            return -5;
+
+        invalidations_before[i] = __atomic_load_n(
+            &cpu->tlb_ipi_invalidation_count, __ATOMIC_ACQUIRE);
+        entries_before[i] = __atomic_load_n(
+            &cpu->smp_ipi_entry_count, __ATOMIC_ACQUIRE);
+        eois_before[i] = __atomic_load_n(
+            &cpu->smp_ipi_eoi_count, __ATOMIC_ACQUIRE);
+        requests_before[i] = __atomic_load_n(
+            &cpu->tlb_ipi_request_generation, __ATOMIC_ACQUIRE);
+        ++remote_targets;
+    }
+    if (remote_targets == 0u)
+        return -6;
+
+    /* NULL output asks the production reclaimer to free the owned data frame. */
+    rc = address_space_unmap_user_page(
+        &process->address_space, PROSENJIT_USER_SMP_TLB_TEST_VA, 0);
+    if (rc != 0)
+        return -7;
+
+    if (address_space_translate_user(
+            &process->address_space, PROSENJIT_USER_SMP_TLB_TEST_VA,
+            &translated, &flags) == 0)
+        return -8;
+    if (__atomic_load_n(
+            &process->address_space.pending_unmaps, __ATOMIC_ACQUIRE) != 0u)
+        return -9;
+    if (physical_page_is_allocated(physical_page) != 0)
+        return -10;
+
+    for (uint32_t i = 0u; i < registry->count; ++i) {
+        const struct pros_cpu_local *cpu = &registry->cpus[i];
+        uint64_t bit = 1ULL << i;
+        uint64_t request;
+        uint64_t acknowledged;
+        if (i == coordinator_id || (active_mask & bit) == 0u)
+            continue;
+
+        request = __atomic_load_n(
+            &cpu->tlb_ipi_request_generation, __ATOMIC_ACQUIRE);
+        acknowledged = __atomic_load_n(
+            &cpu->tlb_ipi_ack_generation, __ATOMIC_ACQUIRE);
+        if (request <= requests_before[i] || acknowledged != request ||
+            __atomic_load_n(&cpu->tlb_ipi_busy, __ATOMIC_ACQUIRE) != 0u ||
+            __atomic_load_n(&cpu->tlb_ipi_invalidation_count,
+                            __ATOMIC_ACQUIRE) <= invalidations_before[i] ||
+            __atomic_load_n(&cpu->smp_ipi_entry_count,
+                            __ATOMIC_ACQUIRE) <= entries_before[i] ||
+            __atomic_load_n(&cpu->smp_ipi_eoi_count,
+                            __ATOMIC_ACQUIRE) <= eois_before[i])
+            return -11;
+    }
+
+    serial_write("ProsenjitOS: SMP runtime TLB shootdown + ACK + owned-page reclaim passed; remote targets=");
+    serial_hex64(remote_targets);
+    serial_write("; active mask=");
+    serial_hex64(active_mask);
+    serial_write("\n");
+    return (int)remote_targets;
+}
+
 static int kernel_ap_admit_ready_cpus(void)
 {
     uint64_t saved_flags;
@@ -4360,12 +4516,37 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("ProsenjitOS: second CPL3 thread and private user stack published\n");
     serial_write("ProsenjitOS: initial CPL3 thread FS/GS state validated\n");
     {
-        int ap_admitted = kernel_ap_admit_ready_cpus();
+        uint64_t smp_tlb_test_page = 0u;
+        int ap_admitted;
+        if (boot_ap_ready_count != 0u) {
+            int prepare_rc = kernel_smp_runtime_tlb_reclaim_prepare(
+                &init_process, &smp_tlb_test_page);
+            if (prepare_rc != 0) {
+                serial_write("ProsenjitOS: ERROR SMP TLB reclaim probe preparation failed; rc=");
+                serial_hex64((uint64_t)(int64_t)prepare_rc);
+                serial_write("\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+        }
+
+        ap_admitted = kernel_ap_admit_ready_cpus();
         if (ap_admitted < 0) {
             serial_write("ProsenjitOS: ERROR AP ONLINE admission failed; stage-code=");
             serial_hex64((uint64_t)(int64_t)ap_admitted);
             serial_write("\n");
             for (;;) __asm__ volatile ("cli; hlt");
+        }
+        if (ap_admitted > 0) {
+            int reclaim_rc = kernel_smp_runtime_tlb_reclaim_verify(
+                &init_process, smp_tlb_test_page);
+            if (reclaim_rc <= 0) {
+                serial_write("ProsenjitOS: ERROR SMP runtime TLB shootdown/reclaim failed; rc=");
+                serial_hex64((uint64_t)(int64_t)reclaim_rc);
+                serial_write("\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+        } else {
+            serial_write("ProsenjitOS: SMP runtime TLB shootdown/reclaim skipped; no AP admitted\n");
         }
     }
     serial_write("ProsenjitOS: entering two-thread CPL3 timer-preemption test\n");
