@@ -953,10 +953,20 @@ void kernel_lapic_timer_dispatch(void)
     if (!cpu || !probe || !probe->virtual_address)
         kernel_ap_entry_halt();
 
-    pros_apic_lapic_eoi(
-        (volatile uint32_t *)(uintptr_t)probe->virtual_address);
-    __atomic_fetch_add(&cpu->timer_local_tick_count, 1u, __ATOMIC_RELAXED);
-    __atomic_fetch_add(&cpu->lapic_timer_eoi_count, 1u, __ATOMIC_RELAXED);
+    {
+        uint32_t sequence = __atomic_fetch_add(
+            &cpu->timer_stats_sequence, 1u, __ATOMIC_ACQ_REL);
+        if ((sequence & 1u) != 0u)
+            kernel_ap_entry_halt();
+
+        pros_apic_lapic_eoi(
+            (volatile uint32_t *)(uintptr_t)probe->virtual_address);
+        __atomic_fetch_add(&cpu->timer_local_tick_count, 1u,
+                           __ATOMIC_RELAXED);
+        __atomic_fetch_add(&cpu->lapic_timer_eoi_count, 1u,
+                           __ATOMIC_RELAXED);
+        __atomic_fetch_add(&cpu->timer_stats_sequence, 1u, __ATOMIC_RELEASE);
+    }
 
     if (__atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) == 0u &&
         __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) == 0u)
@@ -1644,14 +1654,18 @@ static int kernel_ap_startup_all(void)
             kernel_ap_startup_wait_us,
             (void *)&boot_lapic_probe,
             PROS_AP_STARTUP_KERNEL_READY_POLLS);
+        struct pros_cpu_local_timer_stats timer_stats;
+        int timer_stats_rc =
+            pros_cpu_local_timer_stats_snapshot(cpu, &timer_stats);
         if (rc != PROS_AP_STARTUP_OK ||
             pros_cpu_runtime_state(&boot_cpu_runtime_state, logical_id) !=
                 PROS_CPU_READY ||
             __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u ||
             __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 1u ||
             __atomic_load_n(&cpu->ap_timer_test_state, __ATOMIC_ACQUIRE) != 1u ||
-            __atomic_load_n(&cpu->timer_local_tick_count, __ATOMIC_ACQUIRE) == 0u ||
-            __atomic_load_n(&cpu->lapic_timer_eoi_count, __ATOMIC_ACQUIRE) == 0u) {
+            timer_stats_rc != PROS_CPU_LOCAL_OK ||
+            timer_stats.ticks == 0u ||
+            timer_stats.eoi_count != timer_stats.ticks) {
             serial_write("ProsenjitOS: AP startup failed for logical CPU ");
             serial_hex64(logical_id);
             serial_write("; rc=");
@@ -1668,12 +1682,14 @@ static int kernel_ap_startup_all(void)
             serial_write("; timer_test=");
             serial_hex64(__atomic_load_n(&cpu->ap_timer_test_state,
                                          __ATOMIC_ACQUIRE));
-            serial_write("; ticks=");
-            serial_hex64(__atomic_load_n(&cpu->timer_local_tick_count,
-                                         __ATOMIC_ACQUIRE));
-            serial_write("; EOI=");
-            serial_hex64(__atomic_load_n(&cpu->lapic_timer_eoi_count,
-                                         __ATOMIC_ACQUIRE));
+            if (timer_stats_rc == PROS_CPU_LOCAL_OK) {
+                serial_write("; ticks=");
+                serial_hex64(timer_stats.ticks);
+                serial_write("; EOI=");
+                serial_hex64(timer_stats.eoi_count);
+            } else {
+                serial_write("; timer-stats=unstable");
+            }
             serial_write("\n");
             /* A non-READY attempt may still be consuming the shared page. */
             break;
@@ -1682,11 +1698,9 @@ static int kernel_ap_startup_all(void)
         serial_write("ProsenjitOS: AP-local LAPIC one-shot and periodic timer setup passed; CPU=");
         serial_hex64(logical_id);
         serial_write("; ticks=");
-        serial_hex64(__atomic_load_n(&cpu->timer_local_tick_count,
-                                     __ATOMIC_ACQUIRE));
+        serial_hex64(timer_stats.ticks);
         serial_write("; EOI=");
-        serial_hex64(__atomic_load_n(&cpu->lapic_timer_eoi_count,
-                                     __ATOMIC_ACQUIRE));
+        serial_hex64(timer_stats.eoi_count);
         serial_write("\n");
         ++ready_count;
         /* The AP has published READY and no longer reads the shared mailbox. */
@@ -1751,12 +1765,20 @@ static void kernel_ap_admission_report_failure(
     serial_hex64(__atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE));
     serial_write("; timer-test=");
     serial_hex64(__atomic_load_n(&cpu->ap_timer_test_state, __ATOMIC_ACQUIRE));
-    serial_write("; ticks=");
-    serial_hex64(__atomic_load_n(&cpu->timer_local_tick_count, __ATOMIC_ACQUIRE));
-    serial_write("; eoi=");
-    serial_hex64(__atomic_load_n(&cpu->lapic_timer_eoi_count, __ATOMIC_ACQUIRE));
-    serial_write("; last-preempt=");
-    serial_hex64(__atomic_load_n(&cpu->timer_last_preempt_tick, __ATOMIC_ACQUIRE));
+    {
+        struct pros_cpu_local_timer_stats timer_stats;
+        if (pros_cpu_local_timer_stats_snapshot(cpu, &timer_stats) ==
+            PROS_CPU_LOCAL_OK) {
+            serial_write("; ticks=");
+            serial_hex64(timer_stats.ticks);
+            serial_write("; eoi=");
+            serial_hex64(timer_stats.eoi_count);
+            serial_write("; last-preempt=");
+            serial_hex64(timer_stats.last_preempt_tick);
+        } else {
+            serial_write("; timer-stats=unstable");
+        }
+    }
     serial_write("; current-thread=");
     serial_hex64(__atomic_load_n(&cpu->current_thread, __ATOMIC_ACQUIRE));
     serial_write("; current-process=");
