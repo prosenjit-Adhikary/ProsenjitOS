@@ -175,7 +175,7 @@ static int pros_cpu_local_validate_record(
          (tlb_abandoned != tlb_request || tlb_ack != tlb_request)) ||
         (tlb_busy == 3u &&
          (tlb_request == 0u || tlb_ack == UINT64_MAX ||
-          tlb_request != tlb_ack + 1u)) ||
+          (tlb_request != tlb_ack && tlb_request != tlb_ack + 1u))) ||
         (tlb_request != 0u &&
          (tlb_address == 0u || (tlb_address & 0xFFFu) != 0u)) ||
         __atomic_load_n(&cpu->timer_last_preempt_tick,
@@ -525,6 +525,13 @@ int pros_cpu_local_tlb_request_finish(struct pros_cpu_local *cpu,
      * If it read abandonment just before the sender timed out, it leaves
      * busy=1; the ACK recheck above makes either ordering safely reclaimable. */
     state = __atomic_load_n(&cpu->tlb_ipi_busy, __ATOMIC_ACQUIRE);
+    /*
+     * State 3 remains owned by the target through ACK publication. A waiter
+     * must retry after the handler releases that state; it must not recycle
+     * the generation while a duplicate IPI can still observe handler ownership.
+     */
+    if (state == 3u)
+        return PROS_CPU_LOCAL_EBUSY;
     if (state != 1u && state != 2u)
         return PROS_CPU_LOCAL_ESTATE;
     expected = state;
@@ -586,14 +593,17 @@ int pros_cpu_local_tlb_request_handle(
     invalidate(context, virtual_address);
     __asm__ volatile ("" ::: "memory");
 
-    /* Publish completion of INVLPG before the ACK. If the sender timed out
-     * while we owned state 3, retain the matching late-ACK quarantine. */
-    abandoned = __atomic_load_n(&cpu->tlb_ipi_abandoned_generation,
-                                __ATOMIC_ACQUIRE);
-    __atomic_store_n(&cpu->tlb_ipi_busy,
-                     abandoned == request ? 2u : 1u, __ATOMIC_RELEASE);
-    __atomic_store_n(&cpu->tlb_ipi_ack_generation, request, __ATOMIC_RELEASE);
+    /*
+     * Keep busy=3 until ACK is visible. This closes the second duplicate window:
+     * a concurrent retry sees handler ownership before ACK, or sees the exact
+     * completed generation after ACK; it can never claim a second INVLPG.
+     */
     __atomic_fetch_add(&cpu->tlb_ipi_invalidation_count, 1u,
                        __ATOMIC_RELAXED);
+    abandoned = __atomic_load_n(&cpu->tlb_ipi_abandoned_generation,
+                                __ATOMIC_ACQUIRE);
+    __atomic_store_n(&cpu->tlb_ipi_ack_generation, request, __ATOMIC_RELEASE);
+    __atomic_store_n(&cpu->tlb_ipi_busy,
+                     abandoned == request ? 2u : 1u, __ATOMIC_RELEASE);
     return PROS_CPU_LOCAL_OK;
 }
