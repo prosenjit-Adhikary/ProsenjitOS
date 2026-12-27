@@ -1101,8 +1101,12 @@ void kernel_ap_idle_on_bootstrap_stack(
         top < PROS_AP_CPU_PREPARE_LOW_BASE +
                   PROS_AP_CPU_BOOTSTRAP_STACK_BYTES ||
         (top & 0xFULL) != 0u ||
-        __atomic_load_n(&cpu->kernel_stack_top, __ATOMIC_ACQUIRE) != top)
+        __atomic_load_n(&cpu->kernel_stack_top, __ATOMIC_ACQUIRE) != top) {
+        serial_write("ProsenjitOS: AP bootstrap stack rejected; top=");
+        serial_hex64(top);
+        serial_write("\\n");
         kernel_ap_entry_halt();
+    }
 
     serial_write("ProsenjitOS: AP bootstrap stack validated; top=");
     serial_hex64(top);
