@@ -204,7 +204,7 @@ int main(void)
     fake.drop_count = 1u;
     {
         int start_rc = pros_tlb_shootdown_start(
-            &registry, 0x7u, 0u, 0x6500u, &ticket);
+            &registry, 0x7u, 0u, 0x65000u, &ticket);
         if (start_rc != PROS_TLB_SHOOTDOWN_OK) {
             fprintf(stderr,
                     "late-ACK start rc=%d cpu1 busy=%u req=%llu ack=%llu abandoned=%llu cpu2 busy=%u req=%llu ack=%llu abandoned=%llu\\n",
@@ -232,7 +232,7 @@ int main(void)
         CHECK(registry.cpus[2].tlb_ipi_abandoned_generation ==
               late_generation);
         CHECK(pros_cpu_local_tlb_request_begin(
-                  &registry.cpus[2], 0x6600u,
+                  &registry.cpus[2], 0x66000u,
                   &rejected_generation) == PROS_CPU_LOCAL_EBUSY);
         CHECK(rejected_generation == 0xBADu);
 
