@@ -53,14 +53,6 @@ int pros_ap_startup_trampoline_page_prepare(
         (transition_entry & 0xFu) != 0u)
         return PROS_AP_STARTUP_ERANGE;
 
-    halt_offset = ap_read_u32(image + PROS_AP_STARTUP_HALT16_OFFSET_SLOT);
-    if (halt_offset >= PROS_AP_STARTUP_FAR_POINTER_OFFSET ||
-        halt_offset > PROS_AP_STARTUP_FAR_POINTER_OFFSET - 4u ||
-        image[halt_offset + 0u] != 0xFAu ||
-        image[halt_offset + 1u] != 0xF4u ||
-        image[halt_offset + 2u] != 0xEBu ||
-        image[halt_offset + 3u] != 0xFDu)
-        return PROS_AP_STARTUP_EFORMAT;
 
     if ((page_address & (PROS_AP_STARTUP_PAGE_BYTES - 1u)) != 0u ||
         (page_physical & (PROS_AP_STARTUP_PAGE_BYTES - 1u)) != 0u ||
@@ -77,6 +69,19 @@ int pros_ap_startup_trampoline_page_prepare(
     image_end = image_address + image_bytes;
     if (image_address < page_end && page_address < image_end)
         return PROS_AP_STARTUP_EINVAL;
+
+    halt_offset = ap_read_u32(image + PROS_AP_STARTUP_HALT16_OFFSET_SLOT);
+    if (halt_offset >= PROS_AP_STARTUP_FAR_POINTER_OFFSET ||
+        halt_offset > PROS_AP_STARTUP_FAR_POINTER_OFFSET - 4u ||
+        image[halt_offset + 0u] != 0xFAu ||
+        image[halt_offset + 1u] != 0xF4u ||
+        image[halt_offset + 2u] != 0xEBu ||
+        image[halt_offset + 3u] != 0xFDu)
+        return PROS_AP_STARTUP_EFORMAT;
+    halt_linear = page_physical + halt_offset;
+    if (halt_linear >= PROS_AP_STARTUP_LOW_MEMORY_LIMIT ||
+        (page_physical >> 4) > UINT16_MAX)
+        return PROS_AP_STARTUP_ERANGE;
 
     /* All validation precedes writes: failures leave the selected page intact. */
     for (uint32_t i = 0u; i < PROS_AP_STARTUP_PAGE_BYTES; ++i)
@@ -100,10 +105,6 @@ int pros_ap_startup_trampoline_page_prepare(
      * The real-mode IVT uses the page's CS segment; the protected-mode IDT
      * uses a flat selector-0x08 gate to the same CLI/HLT loop.
      */
-    halt_linear = page_physical + halt_offset;
-    if (halt_linear >= PROS_AP_STARTUP_LOW_MEMORY_LIMIT ||
-        (page_physical >> 4) > UINT16_MAX)
-        return PROS_AP_STARTUP_ERANGE;
     ap_write_u16((uint8_t *)page + PROS_AP_STARTUP_REAL_IDTR_OFFSET,
                  (uint16_t)(PROS_AP_STARTUP_REAL_IDT_ENTRIES * 4u - 1u));
     ap_write_u32((uint8_t *)page + PROS_AP_STARTUP_REAL_IDTR_OFFSET + 2u,
