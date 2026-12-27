@@ -28,6 +28,8 @@
 #define PROS_AP_STARTUP_TSS_SELECTOR 0x28u
 #define PROS_AP_STARTUP_GDT_LIMIT 55u
 #define PROS_AP_STARTUP_IDT_LIMIT 4095u
+#define PROS_AP_STARTUP_PIT_BASE_HZ 1193182u
+#define PROS_AP_STARTUP_PIT_MAX_DELAY_US 10000u
 
 /*
  * Versioned, fixed-offset handoff shared by the BSP and the future real-mode
@@ -132,6 +134,10 @@ typedef int (*pros_ap_startup_send_sipi_fn)(void *context,
                                             uint8_t startup_vector);
 typedef int (*pros_ap_startup_wait_us_fn)(void *context,
                                           uint32_t microseconds);
+
+/* Rounded-up PIT channel-2 mode-0 divisor for a bounded startup delay.
+ * Returns zero for 0 or >10ms so hardware callers fail closed. */
+uint16_t pros_ap_startup_pit_count(uint32_t microseconds);
 int pros_ap_startup_issue_ipis(
     struct pros_ap_startup_mailbox *mailbox, uint64_t trampoline_page,
     pros_ap_startup_send_init_fn send_init,

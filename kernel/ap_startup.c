@@ -4,6 +4,19 @@
 
 #define X86_AP_STARTUP_CR3_MASK 0x00000000FFFFF000ULL
 
+uint16_t pros_ap_startup_pit_count(uint32_t microseconds)
+{
+    uint64_t count;
+    if (microseconds == 0u ||
+        microseconds > PROS_AP_STARTUP_PIT_MAX_DELAY_US)
+        return 0u;
+    count = ((uint64_t)PROS_AP_STARTUP_PIT_BASE_HZ *
+             (uint64_t)microseconds + 999999ULL) / 1000000ULL;
+    if (count == 0u || count > UINT16_MAX)
+        return 0u;
+    return (uint16_t)count;
+}
+
 int pros_ap_startup_trampoline_page_prepare(
     void *page, uint64_t page_physical,
     const uint8_t *image, uint32_t image_bytes,

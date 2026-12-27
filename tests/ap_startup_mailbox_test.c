@@ -145,6 +145,11 @@ static void mailbox_valid(void)
 int main(void)
 {
     const uint64_t page = 0x18000u;
+    CHECK(pros_ap_startup_pit_count(0u) == 0u);
+    CHECK(pros_ap_startup_pit_count(1u) == 2u);
+    CHECK(pros_ap_startup_pit_count(200u) == 239u);
+    CHECK(pros_ap_startup_pit_count(10000u) == 11932u);
+    CHECK(pros_ap_startup_pit_count(10001u) == 0u);
     const uint64_t physical = page + PROS_AP_STARTUP_MAILBOX_OFFSET;
     static uint8_t page_bytes[PROS_AP_STARTUP_PAGE_BYTES]
         __attribute__((aligned(4096)));
