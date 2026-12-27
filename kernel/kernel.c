@@ -135,14 +135,14 @@ static uint64_t boot_ap_mailbox_physical;
 static uint64_t boot_ap_startup_generation;
 static uint32_t boot_ap_ready_count;
 
-/* BSP-only live CPU-local state. APs remain discovered but offline. */
+/* BSP is the only online CPU; APs may reach READY but remain offline. */
 static struct pros_cpu_topology boot_cpu_topology_state;
 static struct pros_cpu_runtime boot_cpu_runtime_state;
 static struct pros_cpu_local_registry boot_cpu_local_registry
     __attribute__((aligned(64)));
 static struct pros_cpu_arch_state boot_cpu_arch_states[
     PROS_CPU_TOPOLOGY_MAX_CPUS] __attribute__((aligned(64)));
-/* BSP-reserved private entry resources for APs; no AP is started here. */
+/* Per-CPU private entry resources prepared before AP startup. */
 static uint8_t boot_ap_idt_images[PROS_CPU_TOPOLOGY_MAX_CPUS]
     [PROS_AP_CPU_IDT_BYTES] __attribute__((aligned(PROS_AP_CPU_IDT_BYTES)));
 static uint8_t boot_ap_bootstrap_stacks[PROS_CPU_TOPOLOGY_MAX_CPUS]
@@ -942,7 +942,7 @@ static int kernel_ap_identity_address(uint64_t address, uint64_t alignment)
 {
     return alignment != 0u && (alignment & (alignment - 1u)) == 0u &&
            address >= 0x100000u &&
-           address < PROS_AP_STARTUP_IDENTITY_MAP_LIMIT &&
+           address < 0x40000000ULL &&
            (address & (alignment - 1u)) == 0u;
 }
 
