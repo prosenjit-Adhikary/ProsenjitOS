@@ -342,7 +342,80 @@ static void address_space_tlb_pause(void *context)
     (void)context;
     __asm__ volatile ("pause" ::: "memory");
 }
+
+static void address_space_tlb_invalidate_page(void *context,
+                                               uint64_t virtual_address)
+{
+    (void)context;
+    __asm__ volatile ("invlpg (%0)" :
+                      : "r"((void *)(uintptr_t)virtual_address) : "memory");
+}
+
+/*
+ * A caller may be resumed on a CPU that was part of the original residency
+ * snapshot. Never send a fixed IPI to ourselves with IF=0: consume that
+ * target's already-published generation locally, then let the ordinary wait
+ * retire its matching ACK. Any later hardware duplicate is EOI'd as stale.
+ */
+static int address_space_tlb_service_local_target(
+    struct pros_cpu_local *current,
+    struct pros_tlb_pending_unmap *pending)
+{
+    uint32_t cpu_id;
+    uint64_t bit;
+    uint64_t generation;
+    uint64_t acknowledged;
+    int rc;
+
+    if (!current || !pending)
+        return PROS_TLB_SHOOTDOWN_ESTATE;
+    cpu_id = current->logical_id;
+    if (cpu_id >= PROS_CPU_TOPOLOGY_MAX_CPUS)
+        return PROS_TLB_SHOOTDOWN_ESTATE;
+    bit = 1ULL << cpu_id;
+    if ((pending->ticket.pending_mask & bit) == 0u)
+        return PROS_TLB_SHOOTDOWN_OK;
+
+    generation = pending->ticket.generation[cpu_id];
+    if (generation == 0u)
+        return PROS_TLB_SHOOTDOWN_ESTATE;
+    acknowledged = __atomic_load_n(&current->tlb_ipi_ack_generation,
+                                   __ATOMIC_ACQUIRE);
+    if (acknowledged == generation)
+        return PROS_TLB_SHOOTDOWN_OK;
+    if (__atomic_load_n(&current->tlb_ipi_request_generation,
+                        __ATOMIC_ACQUIRE) != generation)
+        return PROS_TLB_SHOOTDOWN_ESTATE;
+
+    rc = pros_cpu_local_tlb_request_handle(
+        current, address_space_tlb_invalidate_page, 0);
+    if (rc != PROS_CPU_LOCAL_OK &&
+        __atomic_load_n(&current->tlb_ipi_ack_generation,
+                        __ATOMIC_ACQUIRE) != generation)
+        return PROS_TLB_SHOOTDOWN_ESTATE;
+    return __atomic_load_n(&current->tlb_ipi_ack_generation,
+                           __ATOMIC_ACQUIRE) == generation
+        ? PROS_TLB_SHOOTDOWN_OK : PROS_TLB_SHOOTDOWN_ESTATE;
+}
 #endif
+
+static int address_space_tlb_shootdown_wait(
+    struct pros_cpu_local *current,
+    struct pros_tlb_pending_unmap *pending,
+    const struct pros_tlb_shootdown_ops *ops)
+{
+#ifndef PROSENJIT_HOST_TEST
+    int rc = address_space_tlb_service_local_target(current, pending);
+    if (rc != PROS_TLB_SHOOTDOWN_OK)
+        return rc;
+#else
+    (void)current;
+    (void)pending;
+#endif
+    return pros_tlb_shootdown_wait(
+        kernel_cpu_local_registry(), &pending->ticket, ops,
+        ADDRESS_SPACE_TLB_POLL_LIMIT);
+}
 
 static int address_space_tlb_shootdown_progress(
     const struct pros_address_space *space,
@@ -377,14 +450,12 @@ static int address_space_tlb_shootdown_progress(
     } else {
         initiator_id = pending->ticket.initiator_cpu_id;
         /*
-         * A pending shootdown is owned by the CPU that published the local
-         * invalidation and its ticket. Retrying it from a different CPU would
-         * include the new caller in the old ticket's target set; with local
-         * interrupts disabled that can self-deadlock waiting for its own IPI.
-         * Keep the owner affinity explicit until a handoff protocol exists.
+         * A retry may run on another CPU. Keep the original initiator and
+         * target set from the ticket; if the retrying CPU is one of those
+         * targets, address_space_tlb_shootdown_wait() handles its pending
+         * generation locally instead of sending an IPI to itself.
          */
-        if (initiator_id >= PROS_CPU_TOPOLOGY_MAX_CPUS ||
-            current->logical_id != initiator_id)
+        if (initiator_id >= PROS_CPU_TOPOLOGY_MAX_CPUS)
             return PROS_TLB_SHOOTDOWN_ESTATE;
         active_mask = pending->ticket.target_mask | (1ULL << initiator_id);
     }
@@ -396,13 +467,11 @@ static int address_space_tlb_shootdown_progress(
             registry, active_mask, initiator_id,
             pending->virtual_address, &pending->ticket);
         if (start_rc == PROS_TLB_SHOOTDOWN_OK)
-            return pros_tlb_shootdown_wait(
-                registry, &pending->ticket, &ops,
-                ADDRESS_SPACE_TLB_POLL_LIMIT);
+            return address_space_tlb_shootdown_wait(
+                current, pending, &ops);
         if (pending->ticket.pending_mask != 0u) {
-            int wait_rc = pros_tlb_shootdown_wait(
-                registry, &pending->ticket, &ops,
-                ADDRESS_SPACE_TLB_POLL_LIMIT);
+            int wait_rc = address_space_tlb_shootdown_wait(
+                current, pending, &ops);
             if (wait_rc == PROS_TLB_SHOOTDOWN_ETIMEOUT ||
                 wait_rc == PROS_TLB_SHOOTDOWN_ETRANSPORT ||
                 wait_rc == PROS_TLB_SHOOTDOWN_ESTATE)
