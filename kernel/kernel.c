@@ -4745,7 +4745,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 (uint64_t)KERNEL_SMP_RUNTIME_STRESS_ROUNDS * PROSENJIT_PAGE_SIZE &&
         PROSENJIT_USER_SMP_TLB_TEST_VA <
             worker_stack_4_va + PROSENJIT_PAGE_SIZE) {
-        serial_write("ProsenjitOS: ERROR CPL3 spare stack overlaps the SMP TLB reclaim probe range\\n");
+        serial_write("ProsenjitOS: ERROR CPL3 spare stack overlaps the SMP TLB reclaim probe range\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     uint64_t worker_stack_existing = 0u;
@@ -4779,7 +4779,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     __atomic_store_n(user_handoff_counter, 0u, __ATOMIC_RELEASE);
     if (thread_set_user_handoff_probe(
             &init_process, user_handoff_counter) != 0) {
-        serial_write("ProsenjitOS: ERROR CPL3 user handoff probe publication failed\\n");
+        serial_write("ProsenjitOS: ERROR CPL3 user handoff probe publication failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: CPL3 user-visible handoff probe published; process-local counter=0\\n");
