@@ -581,6 +581,9 @@ int main(void)
         CHECK(pros_cpu_runtime_state(&runtime, 1u) == PROS_CPU_READY);
 
         memset(&trace, 0, sizeof(trace));
+        CHECK(topology_valid() == PROS_CPU_RUNTIME_OK);
+        CHECK(pros_cpu_runtime_begin_start(&runtime, 1u) ==
+              PROS_CPU_RUNTIME_OK);
         mailbox_valid();
         trace.mailbox = &mailbox;
         CHECK(pros_ap_startup_issue_ipis_validated(
