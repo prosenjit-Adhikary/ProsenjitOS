@@ -64,7 +64,7 @@ struct pros_cpu_local {
     volatile uint64_t timer_local_tick_count;
     volatile uint64_t timer_last_preempt_tick;
     volatile uint64_t lapic_timer_eoi_count;
-    /* 0 = pending, 1 = verified, 2 = failed; test build only. */
+    /* AP one-shot timer diagnostic: 0 = pending, 1 = verified, 2 = failed. */
     volatile uint32_t ap_timer_test_state;
     /* Set after this CPU's private IDT, GS and local APIC are ready. */
     volatile uint32_t ipi_ready;
