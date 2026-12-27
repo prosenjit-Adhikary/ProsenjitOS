@@ -1,6 +1,6 @@
 # AP startup protocol and SIPI trampoline
 
-Status: **xAPIC INIT/SIPI, verified AP C-entry, periodic local timer/EOI and staged READY-to-ONLINE admission are wired for validated firmware topology. READY APs remain offline and unschedulable until the BSP's later all-AP admission pass.**
+Status: **validated xAPIC INIT/SIPI, private AP C-entry, READY-to-ONLINE admission, per-CPU timer/EOI, process-thread scheduling and a UEFI two-vCPU runtime TLB shootdown/ACK/owned-page-reclaim probe are implemented and verified. This is a boot-time integration proof, not yet broad multi-CPU stress or hot-plug support.**
 
 ## Firmware and low-memory contract
 
@@ -30,10 +30,11 @@ The BSP copies the bounded trampoline into one firmware-validated low-memory pag
 - AP startup is attempted only when validated ACPI/Boot-v1 topology, a trusted memory map, a usable low SIPI page, BSP LAPIC admission, and every AP private resource validate. A failed preflight leaves the BSP boot path operational; an ambiguous post-INIT attempt is not retried using the shared mailbox page.
 - READY is distinct from ONLINE. A READY AP has verified its private descriptors and GS state, initialized its local APIC, passed a one-shot timer/EOI check and a periodic timer/EOI check in C-entry, and published `ipi_ready=1`. It remains `online=0` and parks on its bootstrap stack. The final bootstrap-stack periodic timer/EOI proof is performed after the BSP publishes ONLINE; the shared scheduler rejects the AP until that admission succeeds.
 - The BSP admission pass runs only after the initial process and second CPL3 thread are prepared. It first preflights every AP, then advances all AP runtime records to ONLINE while every `online` bit is still clear, and only then release-publishes the CPU-local ONLINE bits. It verifies a subsequent local timer/EOI and observes a process-owned thread scheduled on each AP. This ordering prevents a later candidate-preflight or lifecycle failure from exposing an earlier AP to the scheduler.
+- The UEFI/OVMF two-vCPU boot path also exercises remote TLB reclamation against the live init-process address space. It maps an owned user page while only the BSP is resident, then—after AP ONLINE and process-thread scheduling—unmaps it through the production coordinator. The probe requires an AP target in the captured residency mask, a new target-side INVLPG count, IPI entry/EOI accounting, a matching request-generation ACK, an idle target request slot, an absent PTE/pending record, and a freed owned frame. CI requires the corresponding serial milestone. SeaBIOS/native fixtures without validated AP topology report this probe as skipped; they do not claim remote SMP coverage.
 - The scheduler gate requires the AP's ONLINE and IPI-ready state together with its validated private descriptor and stack state. Thread execution ownership, process references, deferred stack release and the remote-TLB reclamation chain remain separate invariants; the current boot fixture does not claim broad multi-CPU stress, hot-unplug, or exhaustive TLB-race validation.
 - The implementation currently admits xAPIC candidates only; x2APIC remains rejected by the topology policy. The SeaBIOS fixtures fail closed when firmware topology provenance is unavailable, while the UEFI/OVMF two-vCPU fixture exercises the real AP startup and admission path.
 
-The next SMP hardening work should focus on broader concurrent scheduling/lifetime stress, remote-TLB late-ACK and failure-path stress, and safe CPU stop/removal. These are separate from the verified boot-time READY-to-ONLINE handshake.
+The next SMP hardening work should focus on multi-AP and higher-vCPU concurrent scheduling/lifetime stress, deterministic remote-TLB late-ACK/transport-failure races, process teardown while multiple CPUs are resident, and safe CPU stop/removal. The current UEFI test proves one live remote target completes a real shootdown and deferred owned-frame reclaim; it does not claim those broader stress cases or hot-plug support.
 
 
 ## Multi-vCPU fixture and startup timing policy
