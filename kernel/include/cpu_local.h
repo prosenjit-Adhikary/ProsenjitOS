@@ -84,7 +84,18 @@ struct pros_cpu_local {
     volatile uint64_t tlb_ipi_invalidation_count;
     /* Thread dequeued for this CPU but not yet published as current_thread. */
     volatile uint64_t pending_thread_acquire;
+    /*
+     * Per-CPU seqlock for the related LAPIC timer tick/EOI diagnostics.
+     * Odd means the local timer ISR is publishing one interrupt's counters.
+     */
+    volatile uint32_t timer_stats_sequence;
 } __attribute__((aligned(64)));
+
+struct pros_cpu_local_timer_stats {
+    uint64_t ticks;
+    uint64_t last_preempt_tick;
+    uint64_t eoi_count;
+};
 
 struct pros_cpu_local_registry {
     uint32_t count;
@@ -95,6 +106,9 @@ struct pros_cpu_local_registry {
 int pros_cpu_local_init(struct pros_cpu_local_registry *registry,
                         const struct pros_cpu_topology *topology);
 int pros_cpu_local_validate(const struct pros_cpu_local_registry *registry);
+int pros_cpu_local_timer_stats_snapshot(
+    const struct pros_cpu_local *cpu,
+    struct pros_cpu_local_timer_stats *out);
 int pros_cpu_local_find_apic_id(
     const struct pros_cpu_local_registry *registry,
     uint32_t apic_id, uint32_t *logical_id);
