@@ -247,7 +247,8 @@ for invariant in \
     'frame->user_rsp < 0x0000800000000000ULL' \
     'thread_interrupt_frame_valid(current_frame, frame_kind)' \
     'thread_interrupt_frame_valid(' \
-    'next->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE' \
+    'thread_pending_interrupt_candidate_valid(next)' \
+    'thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE' \
     'thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER' \
     'thread->interrupt_frame, PROS_INTERRUPT_FRAME_USER)' \
     'thread_capture_interrupt_frame(' \
