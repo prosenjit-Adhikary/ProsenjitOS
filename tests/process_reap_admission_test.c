@@ -253,19 +253,11 @@ int main(void)
 
     if (process_exit(&child_external, 42) != 0)
         return 1;
+    observed = -1;
     retained = process_lookup_retain(2001u);
-    int external_wait_rc = retained
-        ? process_wait(&parent_process, 2001u, &observed) : -999;
-    if (!retained || external_wait_rc != -3 || observed != -1) {
-        fprintf(stderr,
-                "external retained lookup did not block reap: rc=%d observed=%d child_refs=%u child_state=%u child_reaping=%u parent_refs=%u parent_state=%u current=%p retained=%p\\n",
-                external_wait_rc, observed,
-                __atomic_load_n(&child_external.object.refcount, __ATOMIC_ACQUIRE),
-                __atomic_load_n(&child_external.state, __ATOMIC_ACQUIRE),
-                __atomic_load_n(&child_external.reaping, __ATOMIC_ACQUIRE),
-                __atomic_load_n(&parent_process.object.refcount, __ATOMIC_ACQUIRE),
-                __atomic_load_n(&parent_process.state, __ATOMIC_ACQUIRE),
-                (void *)process_current(), (void *)retained);
+    if (!retained || process_wait(&parent_process, 2001u, &observed) != -3 ||
+        observed != -1) {
+        fprintf(stderr, "external retained lookup did not block reap\\n");
         return 1;
     }
     (void)object_release(&retained->object);
