@@ -4800,7 +4800,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR CPL3 user handoff probe publication failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: CPL3 user-visible handoff probe published; process-local counter=0\\n");
+    serial_write("ProsenjitOS: CPL3 user-visible handoff probe published; process-local counter=0\n");
 
     serial_write("ProsenjitOS: switching to CPL3 user address space\n");
     /*
