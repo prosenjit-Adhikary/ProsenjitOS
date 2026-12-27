@@ -119,6 +119,15 @@ for token in ("smp_ipi_entry_count", "smp_ipi_eoi_count",
               "delivery_retired", "remote_targets"):
     if token not in runtime_reschedule:
         raise SystemExit(f"runtime reschedule IPI proof is missing: {token}")
+for token in ("KERNEL_SMP_RUNTIME_STRESS_ROUNDS",
+              "for (uint32_t round = 0u;"):
+    if token not in kernel or token not in runtime_reschedule:
+        raise SystemExit(f"repeated reschedule stress contract is missing: {token}")
+round_loop = runtime_reschedule.find("for (uint32_t round = 0u;")
+round_snapshot = runtime_reschedule.find("entries_before[i] = __atomic_load_n", round_loop)
+round_send = runtime_reschedule.find("pros_smp_ipi_kick_online_cpus()", round_loop)
+if min(round_loop, round_snapshot, round_send) < 0 or not round_loop < round_snapshot < round_send:
+    raise SystemExit("each reschedule stress round must snapshot counters before sending a fresh fanout")
 for token in ("ProsenjitOS: SMP runtime reschedule IPI fanout + EOI passed; remote targets=",
               "kernel_smp_runtime_reschedule_ipi_verify()"):
     if token not in kernel:
@@ -155,6 +164,31 @@ if "UINT64_MAX" not in begin:
     raise SystemExit("TLB request generation must reject wraparound")
 if "tlb_ipi_abandoned_generation" not in finish:
     raise SystemExit("TLB timeout completion must publish abandonment")
+reclaim_prepare = body(kernel, "static int kernel_smp_runtime_tlb_reclaim_prepare(")
+runtime_reclaim = body(kernel, "static int kernel_smp_runtime_tlb_reclaim_verify(")
+kernel_main = body(kernel, "void kernel_main(")
+for token in ("KERNEL_SMP_RUNTIME_STRESS_ROUNDS",
+              "address_space_map_user_page_owned(",
+              "address_space_translate_user("):
+    if token not in reclaim_prepare:
+        raise SystemExit(f"TLB stress mapping preparation is missing: {token}")
+for token in ("virtual_address", "address_space_unmap_user_page(",
+              "tlb_ipi_request_generation", "tlb_ipi_ack_generation",
+              "tlb_ipi_invalidation_count", "smp_ipi_eoi_count",
+              "physical_page_is_allocated(physical_page) != 0",
+              "round >= KERNEL_SMP_RUNTIME_STRESS_ROUNDS"):
+    if token not in runtime_reclaim:
+        raise SystemExit(f"per-round remote TLB reclaim proof is missing: {token}")
+prep_loop = kernel_main.find("for (uint32_t round = 0u;")
+prep_call = kernel_main.find("kernel_smp_runtime_tlb_reclaim_prepare(", prep_loop)
+admit_call = kernel_main.find("kernel_ap_admit_ready_cpus(", prep_call)
+verify_loop = kernel_main.find("for (uint32_t round = 0u;", admit_call)
+verify_call = kernel_main.find("kernel_smp_runtime_tlb_reclaim_verify(", verify_loop)
+if min(prep_loop, prep_call, admit_call, verify_loop, verify_call) < 0 or not (
+        prep_loop < prep_call < admit_call < verify_loop < verify_call):
+    raise SystemExit("four owned pages must be staged before AP admission and reclaimed only after admission")
+if kernel_main.count("for (uint32_t round = 0u;") < 2:
+    raise SystemExit("runtime orchestration must independently prepare and verify every TLB round")
 if "reschedule_pending" not in local_h:
     raise SystemExit("CPU-local reschedule-pending state is missing")
 if "registers[LAPIC_EOI / 4u] = 0u;" not in apic_hw:
@@ -259,5 +293,5 @@ outside_adapters = kernel.replace(init_adapter, "").replace(sipi_adapter, "")
 if "pros_apic_send_ipi(" in outside_adapters:
     raise SystemExit("TLB/reschedule or other runtime IPI send is not yet admitted")
 
-print("TLB/reschedule IPI IDT, dispatch, EOI and generation/quarantine contracts passed; C-entry timer proof precedes READY and final-stack timer/EOI is checked after ONLINE.")
+print("TLB/reschedule IPI IDT, dispatch, EOI and generation/quarantine contracts passed; four serialized fanout rounds and four per-page remote TLB reclaim rounds are required; C-entry timer proof precedes READY and final-stack timer/EOI is checked after ONLINE.")
 PY
