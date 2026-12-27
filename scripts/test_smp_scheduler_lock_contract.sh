@@ -127,7 +127,12 @@ for invariant in \
     'Phase 3: every runtime transition succeeded' \
     'current_thread, __ATOMIC_ACQUIRE' \
     'current_process, __ATOMIC_ACQUIRE' \
+    'pending_thread_acquire, __ATOMIC_ACQUIRE' \
     'pending_thread_release, __ATOMIC_ACQUIRE' \
+    'scheduler_snapshot_ready' \
+    'idle_cpu_count' \
+    'process_thread_count == 0u' \
+    'AP scheduler admission states verified' \
     'pros_cpu_runtime_mark_online(' \
     '__atomic_store_n(&cpu->online, 1u, __ATOMIC_RELEASE)'; do
     grep -Fq "$invariant" <<<"$ap_admission" || {
