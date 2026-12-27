@@ -43,12 +43,14 @@ struct pros_tlb_shootdown_ops {
 
 /*
  * Begin a shootdown from a stable active-CPU snapshot. active_cpu_mask must
- * include initiator_cpu_id. The caller must hold the address-space residency
- * lock while taking the snapshot and throughout start/wait, so CPUs cannot
- * enter/leave or switch away while this barrier is being established.
+ * include initiator_cpu_id. The caller captures this mask while holding its
+ * address-space residency lock and stores it with the pending-unmap record.
+ * It must release that lock before start/wait can poll or send remote IPIs;
+ * the ticket preserves the original target set across timeout/retry.
  *
  * A partial start is retained in ticket and returns EBUSY/ESTATE. The caller
- * must not reclaim any mapping or page-table resource until wait returns OK.
+ * must retain the detached frame and page-table resources until wait returns
+ * OK for every target generation. A failed/ambiguous wait is not cancellation.
  */
 int pros_tlb_shootdown_start(
     const struct pros_cpu_local_registry *registry,
