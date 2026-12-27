@@ -1009,7 +1009,7 @@ void kernel_ap_idle_wait_loop(struct pros_cpu_local *cpu)
     if (!cpu)
         kernel_ap_entry_halt();
     while (__atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) == 0u)
-        __asm__ volatile ("pause" ::: "memory");
+        __asm__ volatile ("sti; hlt; cli" ::: "memory");
     if (__atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 1u ||
         __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 1u)
         kernel_ap_entry_halt();
@@ -1549,11 +1549,6 @@ static int kernel_ap_admit_ready_cpus(void)
             return -1;
         }
 
-        timer_ticks_before[i] = __atomic_load_n(
-            &cpu->timer_local_tick_count, __ATOMIC_ACQUIRE);
-        timer_eoi_before[i] = __atomic_load_n(
-            &cpu->lapic_timer_eoi_count, __ATOMIC_ACQUIRE);
-
         if (pros_cpu_runtime_mark_online(
                 &boot_cpu_runtime_state, i, cpu->apic_id) !=
             PROS_CPU_RUNTIME_OK) {
@@ -1562,6 +1557,11 @@ static int kernel_ap_admit_ready_cpus(void)
             return -1;
         }
         __atomic_store_n(&cpu->online, 1u, __ATOMIC_RELEASE);
+        /* Snapshot after ONLINE so the next observed tick is post-admission. */
+        timer_ticks_before[i] = __atomic_load_n(
+            &cpu->timer_local_tick_count, __ATOMIC_ACQUIRE);
+        timer_eoi_before[i] = __atomic_load_n(
+            &cpu->lapic_timer_eoi_count, __ATOMIC_ACQUIRE);
         ++admitted;
     }
 
@@ -1603,6 +1603,35 @@ static int kernel_ap_admit_ready_cpus(void)
                                      __ATOMIC_ACQUIRE));
         serial_write("; local EOI=");
         serial_hex64(__atomic_load_n(&cpu->lapic_timer_eoi_count,
+                                     __ATOMIC_ACQUIRE));
+        serial_write("\n");
+    }
+
+    /*
+     * Require a timer-driven switch into a process-owned thread, not merely
+     * an ONLINE bit or a functioning local EOI counter. The prepared second
+     * CPL3 thread is already READY on the shared run queue at this point.
+     */
+    for (uint32_t i = 0u; i < boot_cpu_topology_state.count; ++i) {
+        struct pros_cpu_local *cpu;
+        uint8_t process_thread_scheduled = 0u;
+        if (i == boot_cpu_topology_state.bsp_index)
+            continue;
+        cpu = &boot_cpu_local_registry.cpus[i];
+        for (uint32_t spins = 0u; spins < 1000000000u; ++spins) {
+            if (__atomic_load_n(&cpu->current_thread, __ATOMIC_ACQUIRE) != 0u &&
+                __atomic_load_n(&cpu->current_process, __ATOMIC_ACQUIRE) != 0u) {
+                process_thread_scheduled = 1u;
+                break;
+            }
+            __asm__ volatile ("pause" ::: "memory");
+        }
+        if (!process_thread_scheduled)
+            return -1;
+        serial_write("ProsenjitOS: AP periodic timer scheduled a process thread; CPU=");
+        serial_hex64(i);
+        serial_write("; local ticks=");
+        serial_hex64(__atomic_load_n(&cpu->timer_local_tick_count,
                                      __ATOMIC_ACQUIRE));
         serial_write("\n");
     }
