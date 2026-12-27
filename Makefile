@@ -38,3 +38,7 @@ security-service-test:
 # Host-side raster drawing, frontend-controller, and BMP regression tests.
 paint-unit-test:
 	bash scripts/test_paint_core.sh
+
+# Host-only .pxapp fixture/inspection tests; this is not the native installer.
+pxapp-host-tests:
+	python3 scripts/test_pxapp_tool.py
