@@ -11,6 +11,8 @@ ProsenjitOS Paint is an original, native-first raster drawing application projec
 - Uncompressed 24-bit BMP export and 24/32-bit BMP import with format and dimension checks.
 - A controller for pencil/line, rectangle, ellipse, fill, color, brush width, pointer down/up, undo, and redo.
 - A host-testable software UI model with a top tool strip, color palette, brush-width controls, canvas scaling/rendering, pointer-to-canvas coordinate mapping, and keyboard shortcuts (B/L/R/E/F, Ctrl+Z, Ctrl+Y, +/-).
+- An adapter-driven application event loop (`pros_paint_app_run`) that acquires/presents a caller-owned surface, routes pointer and keyboard events, supports Ctrl+O/Ctrl+S BMP path selection, and performs deterministic cleanup on quit or callback failure.
+- A versioned platform callback contract with explicit blocking event, path-selection cancellation, and callback error semantics. The OS-specific adapter remains intentionally unimplemented until the real userspace APIs exist.
 - A standalone app shell owns canvas/controller/UI lifecycle, renders into a caller-owned surface, routes pointer/keyboard events, and exposes BMP open/save operations. It does not own the surface or assume a host window system.
 - `paint.app.json` records application identity, version, architecture, required future capabilities, and the explicit not-yet-launchable state.
 - `paint_platform.h` defines a versioned adapter contract for surface acquisition/presentation, event delivery, and file selection. It intentionally has no fake OS implementation.
