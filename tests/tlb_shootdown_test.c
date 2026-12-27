@@ -188,6 +188,10 @@ int main(void)
         CHECK(registry.cpus[2].tlb_ipi_ack_generation == old_generation);
         CHECK(registry.cpus[2].tlb_ipi_busy == 0u);
         CHECK(registry.cpus[2].tlb_ipi_abandoned_generation == 0u);
+        CHECK(registry.cpus[1].tlb_ipi_busy == 0u);
+        CHECK(registry.cpus[1].tlb_ipi_request_generation ==
+              registry.cpus[1].tlb_ipi_ack_generation);
+        CHECK(registry.cpus[1].tlb_ipi_abandoned_generation == 0u);
     }
 
     /*
@@ -198,9 +202,24 @@ int main(void)
     memset(&ticket, 0, sizeof(ticket));
     fake.drop_apic_id = (uint32_t)registry.cpus[2].apic_id;
     fake.drop_count = 1u;
-    CHECK(pros_tlb_shootdown_start(
-              &registry, 0x7u, 0u, 0x6500u, &ticket) ==
-          PROS_TLB_SHOOTDOWN_OK);
+    {
+        int start_rc = pros_tlb_shootdown_start(
+            &registry, 0x7u, 0u, 0x6500u, &ticket);
+        if (start_rc != PROS_TLB_SHOOTDOWN_OK) {
+            fprintf(stderr,
+                    "late-ACK start rc=%d cpu1 busy=%u req=%llu ack=%llu abandoned=%llu cpu2 busy=%u req=%llu ack=%llu abandoned=%llu\\n",
+                    start_rc,
+                    registry.cpus[1].tlb_ipi_busy,
+                    (unsigned long long)registry.cpus[1].tlb_ipi_request_generation,
+                    (unsigned long long)registry.cpus[1].tlb_ipi_ack_generation,
+                    (unsigned long long)registry.cpus[1].tlb_ipi_abandoned_generation,
+                    registry.cpus[2].tlb_ipi_busy,
+                    (unsigned long long)registry.cpus[2].tlb_ipi_request_generation,
+                    (unsigned long long)registry.cpus[2].tlb_ipi_ack_generation,
+                    (unsigned long long)registry.cpus[2].tlb_ipi_abandoned_generation);
+        }
+        CHECK(start_rc == PROS_TLB_SHOOTDOWN_OK);
+    }
     CHECK(pros_tlb_shootdown_wait(&registry, &ticket, &ops, 4u) ==
           PROS_TLB_SHOOTDOWN_ETIMEOUT);
     CHECK(ticket.pending_mask == 0x4u);
