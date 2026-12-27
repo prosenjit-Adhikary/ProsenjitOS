@@ -481,7 +481,7 @@ static int address_space_tlb_shootdown_progress(
                 registry, current, pending, &ops);
         if (pending->ticket.pending_mask != 0u) {
             int wait_rc = address_space_tlb_shootdown_wait(
-                current, pending, &ops);
+                registry, current, pending, &ops);
             if (wait_rc == PROS_TLB_SHOOTDOWN_ETIMEOUT ||
                 wait_rc == PROS_TLB_SHOOTDOWN_ETRANSPORT ||
                 wait_rc == PROS_TLB_SHOOTDOWN_ESTATE)
@@ -1009,9 +1009,9 @@ int address_space_unmap_user_page(struct pros_address_space *space,
         *physical_address_out = 0u;
 
     /*
-     * Keep this call on its original CPU until its generation is retired.
-     * The space lock is released before IPI waits, but IF remains clear so
-     * the LAPIC ICR API is legal and this stack cannot migrate mid-ticket.
+     * Keep the coordinator on one CPU while it stages and waits for this
+     * generation. The space lock is released before IPI waits, but IF remains
+     * clear so the LAPIC ICR API is legal and the stack cannot migrate mid-wait.
      */
     uint64_t caller_irq = pros_irq_save_disable();
     uint64_t irq = pros_ticket_lock_acquire(&space->lock);
