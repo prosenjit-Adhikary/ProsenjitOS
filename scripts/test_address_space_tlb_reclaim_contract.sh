@@ -155,9 +155,10 @@ if "destroying" in cpu_leave:
 if "kernel_cpu_local_registry" not in kernel_cpu or "kernel_cpu_local_registry(void)" not in kernel:
     raise SystemExit("shootdown must use the executing CPU's validated registry")
 
-# The UEFI two-vCPU boot path must exercise the real hardware target path:
-# prepare a page while only the BSP is resident, then unmap only after AP
-# ONLINE publication and require every remote invalidation/ACK/EOI before free.
+# The UEFI four-vCPU boot path must exercise the real hardware target path
+# across all three APs: prepare the TLB page while only the BSP is resident,
+# start three process-owned user workers with isolated stacks, wait until all
+# three APs are resident in that address space, then reclaim after every ACK.
 prepare_runtime = body(kernel, "static int kernel_smp_runtime_tlb_reclaim_prepare(")
 verify_runtime = body(kernel, "static int kernel_smp_runtime_tlb_reclaim_verify(")
 map_worker = body(kernel, "static int kernel_smp_map_private_user_stack(")
@@ -180,7 +181,7 @@ for token in ("active_cpu_mask", "ipi_ready", "tlb_ipi_invalidation_count",
 if "physical_page_is_allocated(physical_page) != 0" not in verify_runtime:
     raise SystemExit("owned page must be proven freed only after remote ACKs")
 prepare_call = kernel_main.find("kernel_smp_runtime_tlb_reclaim_prepare(")
-admit_call = kernel_main.find("kernel_ap_admit_ready_cpus()")
+admit_call = kernel_main.find("kernel_ap_admit_ready_cpus(expected_process_threads)")
 verify_call = kernel_main.find("kernel_smp_runtime_tlb_reclaim_verify(")
 if min(prepare_call, admit_call, verify_call) < 0 or not (
         prepare_call < admit_call < verify_call):
@@ -212,6 +213,13 @@ if "remote_targets != expected_remote_targets" not in verify_runtime:
 verify_call = kernel_main.find("kernel_smp_runtime_tlb_reclaim_verify(")
 if verify_call < 0 or "expected_remote_targets" not in kernel_main[verify_call:verify_call + 300]:
     raise SystemExit("TLB runtime test must pass the expected active remote AP count")
+for token in ("worker_stack_2_va = 0x0000008000006000ULL",
+              "worker_stack_3_va = 0x0000008000008000ULL",
+              "remote targets=0x0000000000000003"):
+    if token not in kernel:
+        raise SystemExit(f"three-AP fixture constant/marker is missing: {token}")
+if "expected_process_threads =\n                boot_ap_ready_count < 3u ? boot_ap_ready_count : 3u" not in kernel_main:
+    raise SystemExit("AP admission must wait for up to three independently runnable process workers")
 
 print("Address-space TLB ACK, lock-release, single-owner progress, teardown gate, deferred reclamation and live AP shootdown/reclaim contracts passed.")
 PY
