@@ -10,6 +10,8 @@
 #define PROS_SMP_IPI_EUNSUPPORTED -2
 #define PROS_SMP_IPI_EFORMAT -3
 #define PROS_SMP_IPI_EALREADY -4
+#define PROS_SMP_IPI_ESTATE -5
+#define PROS_SMP_IPI_ETRANSPORT -6
 
 struct pros_smp_ipi_dispatch_ops {
     void *context;
