@@ -35,11 +35,21 @@ static void *timer_stats_writer(void *argument)
                          __ATOMIC_RELAXED);
         __atomic_store_n(&stress->cpu.lapic_timer_eoi_count, tick,
                          __ATOMIC_RELAXED);
-        __atomic_store_n(&stress->cpu.timer_last_preempt_tick,
-                         (tick / 10u) * 10u, __ATOMIC_RELAXED);
-
         __atomic_fetch_add(&stress->cpu.timer_stats_sequence, 1u,
                            __ATOMIC_RELEASE);
+
+        /* Match production: preemption marker is a second sequenced update. */
+        if ((tick % 10u) == 0u) {
+            sequence = __atomic_fetch_add(
+                &stress->cpu.timer_stats_sequence, 1u, __ATOMIC_ACQ_REL);
+            if ((sequence & 1u) != 0u)
+                timer_stats_record_error(stress);
+            __atomic_store_n(&stress->cpu.timer_last_preempt_tick, tick,
+                             __ATOMIC_RELAXED);
+            __atomic_fetch_add(&stress->cpu.timer_stats_sequence, 1u,
+                               __ATOMIC_RELEASE);
+        }
+
         if ((tick & 0x3FFu) == 0u)
             (void)sched_yield();
     }
