@@ -149,8 +149,13 @@ int main(void)
     static uint8_t page_bytes[PROS_AP_STARTUP_PAGE_BYTES]
         __attribute__((aligned(4096)));
     static const uint8_t trampoline_image[
-        PROS_AP_STARTUP_TRANSITION_ENTRY_OFFSET + sizeof(uint32_t)] = {
-        0xFAu, 0xFCu, 0x90u, 0xF4u, 0xEBu, 0xFDu
+        PROS_AP_STARTUP_HALT16_OFFSET_SLOT + sizeof(uint32_t)] = {
+        [0] = 0xFAu, [1] = 0xFCu, [2] = 0x90u, [3] = 0xF4u,
+        [4] = 0xEBu, [5] = 0xFDu,
+        [0x100] = 0xFAu, [0x101] = 0xF4u,
+        [0x102] = 0xEBu, [0x103] = 0xFDu,
+        [PROS_AP_STARTUP_HALT16_OFFSET_SLOT] = 0x00u,
+        [PROS_AP_STARTUP_HALT16_OFFSET_SLOT + 1u] = 0x01u
     };
     const uint64_t transition_entry = 0x00123450u;
     const uint64_t kernel_text_start = 0x00100000u;
@@ -170,6 +175,44 @@ int main(void)
          i < sizeof(page_bytes); ++i)
         CHECK(page_bytes[i] == 0u);
     CHECK(page_bytes[PROS_AP_STARTUP_MAILBOX_OFFSET] == 0u);
+    CHECK(page_bytes[PROS_AP_STARTUP_REAL_IDTR_OFFSET] == 0xFFu);
+    CHECK(page_bytes[PROS_AP_STARTUP_REAL_IDTR_OFFSET + 1u] == 0x03u);
+    CHECK(page_bytes[PROS_AP_STARTUP_REAL_IDTR_OFFSET + 2u] == 0x00u);
+    CHECK(page_bytes[PROS_AP_STARTUP_REAL_IDTR_OFFSET + 3u] == 0x84u);
+    CHECK(page_bytes[PROS_AP_STARTUP_REAL_IDTR_OFFSET + 4u] == 0x01u);
+    CHECK(page_bytes[PROS_AP_STARTUP_PM32_IDTR_OFFSET] == 0xFFu);
+    CHECK(page_bytes[PROS_AP_STARTUP_PM32_IDTR_OFFSET + 1u] == 0x00u);
+    CHECK(page_bytes[PROS_AP_STARTUP_PM32_IDTR_OFFSET + 2u] == 0x00u);
+    CHECK(page_bytes[PROS_AP_STARTUP_PM32_IDTR_OFFSET + 3u] == 0x88u);
+    CHECK(page_bytes[PROS_AP_STARTUP_PM32_IDTR_OFFSET + 4u] == 0x01u);
+    CHECK(page_bytes[PROS_AP_STARTUP_REAL_IDT_OFFSET] == 0x00u);
+    CHECK(page_bytes[PROS_AP_STARTUP_REAL_IDT_OFFSET + 1u] == 0x01u);
+    CHECK(page_bytes[PROS_AP_STARTUP_REAL_IDT_OFFSET + 2u] == 0x00u);
+    CHECK(page_bytes[PROS_AP_STARTUP_REAL_IDT_OFFSET + 3u] == 0x18u);
+    CHECK(page_bytes[PROS_AP_STARTUP_PM32_IDT_OFFSET] == 0x00u);
+    CHECK(page_bytes[PROS_AP_STARTUP_PM32_IDT_OFFSET + 1u] == 0x81u);
+    CHECK(page_bytes[PROS_AP_STARTUP_PM32_IDT_OFFSET + 2u] == 0x08u);
+    CHECK(page_bytes[PROS_AP_STARTUP_PM32_IDT_OFFSET + 5u] == 0x8Eu);
+
+    {
+        static uint8_t bad_image[
+            PROS_AP_STARTUP_HALT16_OFFSET_SLOT + sizeof(uint32_t)];
+        memcpy(bad_image, trampoline_image, sizeof(bad_image));
+        bad_image[PROS_AP_STARTUP_HALT16_OFFSET_SLOT] = 0xF0u;
+        memset(page_bytes, 0xA5, sizeof(page_bytes));
+        CHECK(pros_ap_startup_trampoline_page_prepare(
+                  page_bytes, page, bad_image, sizeof(bad_image),
+                  transition_entry, kernel_text_start, kernel_text_end) ==
+              PROS_AP_STARTUP_EFORMAT);
+        CHECK(page_bytes[0] == 0xA5u);
+        memcpy(bad_image, trampoline_image, sizeof(bad_image));
+        bad_image[0x100u] = 0x90u;
+        CHECK(pros_ap_startup_trampoline_page_prepare(
+                  page_bytes, page, bad_image, sizeof(bad_image),
+                  transition_entry, kernel_text_start, kernel_text_end) ==
+              PROS_AP_STARTUP_EFORMAT);
+        CHECK(page_bytes[0] == 0xA5u);
+    }
 
     memset(page_bytes, 0xA5, sizeof(page_bytes));
     CHECK(pros_ap_startup_trampoline_page_prepare(
