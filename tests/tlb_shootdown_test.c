@@ -19,6 +19,8 @@ struct fake_transport {
     uint32_t invalidations;
     uint32_t drop_apic_id;
     uint32_t drop_count;
+    uint32_t fail_apic_id;
+    uint32_t fail_count;
     uint64_t last_address;
 };
 
@@ -41,6 +43,12 @@ static int fake_send(void *context, uint8_t apic_id, uint8_t vector)
     if (fake->drop_count != 0u && fake->drop_apic_id == apic_id) {
         --fake->drop_count;
         return 0;
+    }
+
+    /* Model a transport error before delivery; the ticket must stay live. */
+    if (fake->fail_count != 0u && fake->fail_apic_id == apic_id) {
+        --fake->fail_count;
+        return -1;
     }
 
     for (uint32_t i = 0u; i < fake->registry->count; ++i) {
@@ -166,6 +174,48 @@ int main(void)
         CHECK(registry.cpus[2].tlb_ipi_busy == 0u);
         CHECK(registry.cpus[2].tlb_ipi_abandoned_generation == 0u);
     }
+
+    /*
+     * A transport error must quarantine, not discard, the original generation.
+     * The other target may ACK normally; the failed target remains pending and
+     * is retried with the exact same generation on the next wait.
+     */
+    memset(&ticket, 0, sizeof(ticket));
+    fake.fail_apic_id = (uint32_t)registry.cpus[2].apic_id;
+    fake.fail_count = 1u;
+    CHECK(pros_tlb_shootdown_start(
+              &registry, 0x7u, 0u, 0x6800u, &ticket) ==
+          PROS_TLB_SHOOTDOWN_OK);
+    {
+        uint64_t failed_generation = ticket.generation[2];
+        CHECK(failed_generation != 0u);
+        CHECK(pros_tlb_shootdown_wait(&registry, &ticket, &ops, 4u) ==
+              PROS_TLB_SHOOTDOWN_ETRANSPORT);
+        CHECK(ticket.started_mask == 0x6u);
+        CHECK(ticket.pending_mask == 0x4u);
+        CHECK(ticket.generation[2] == failed_generation);
+        CHECK(registry.cpus[1].tlb_ipi_ack_generation ==
+              ticket.generation[1]);
+        CHECK(registry.cpus[1].tlb_ipi_busy == 0u);
+        CHECK(registry.cpus[2].tlb_ipi_request_generation ==
+              failed_generation);
+        CHECK(registry.cpus[2].tlb_ipi_ack_generation !=
+              failed_generation);
+        CHECK(registry.cpus[2].tlb_ipi_abandoned_generation ==
+              failed_generation);
+        CHECK(registry.cpus[2].tlb_ipi_busy == 1u);
+
+        CHECK(pros_tlb_shootdown_wait(&registry, &ticket, &ops, 8u) ==
+              PROS_TLB_SHOOTDOWN_OK);
+        CHECK(ticket.pending_mask == 0u);
+        CHECK(ticket.generation[2] == failed_generation);
+        CHECK(registry.cpus[2].tlb_ipi_ack_generation ==
+              failed_generation);
+        CHECK(registry.cpus[2].tlb_ipi_busy == 0u);
+        CHECK(registry.cpus[2].tlb_ipi_abandoned_generation == 0u);
+    }
+    fake.fail_apic_id = 0u;
+    fake.fail_count = 0u;
 
     /* Invalid snapshots and addresses never publish a target request. */
     memset(&ticket, 0, sizeof(ticket));
