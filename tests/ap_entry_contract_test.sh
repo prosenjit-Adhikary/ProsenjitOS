@@ -49,11 +49,56 @@ grep -q 'pros_apic_lapic_initialize(' "$KERNEL"
 grep -q 'kernel_ap_lapic_timer_selftest(' "$KERNEL"
 grep -q 'pros_apic_lapic_timer_start_periodic(' "$KERNEL"
 grep -q '__atomic_store_n(&cpu->ipi_ready, 1u, __ATOMIC_RELEASE)' "$KERNEL"
-grep -q 'kernel_ap_idle_on_bootstrap_stack(cpu)' "$KERNEL"
-grep -q 'call kernel_ap_idle_wait_loop' "$KERNEL"
-grep -q 'pros_cpu_runtime_mark_ready(&boot_cpu_runtime_state' "$KERNEL"
+grep -q 'kernel_ap_idle_on_bootstrap_stack(cpu, mailbox)' "$KERNEL"
+grep -q 'call kernel_ap_ready_idle_entry' "$KERNEL"
+grep -q 'periodic_ticks_before' "$KERNEL"
+grep -q 'periodic_eoi_before' "$KERNEL"
+grep -q 'kernel_ap_idle_wait_loop(cpu)' "$KERNEL"
+grep -q 'pros_cpu_runtime_mark_ready(' "$KERNEL"
 grep -q 'PROS_AP_STARTUP_STATE_ENTERED' "$KERNEL"
 grep -q 'PROS_AP_STARTUP_STATE_READY' "$KERNEL"
+python3 - "$KERNEL" <<'PY'
+from pathlib import Path
+import sys
+
+source = Path(sys.argv[1]).read_text()
+
+def function_body(signature: str, end_signature: str) -> str:
+    start = source.find(signature)
+    if start < 0:
+        raise SystemExit(f"missing function: {signature}")
+    end = source.find(end_signature, start)
+    if end < 0:
+        raise SystemExit(f"missing function end: {signature}")
+    return source[start:end]
+
+stack_switch = function_body(
+    "void kernel_ap_idle_on_bootstrap_stack(",
+    "static uint32_t boot_ap_ready_count")
+ready_idle = function_body(
+    "void kernel_ap_ready_idle_entry(",
+    "void kernel_ap_idle_on_bootstrap_stack(")
+entry = function_body(
+    "void pros_ap_kernel_entry(",
+    "static int kernel_ap_startup_send_init(")
+
+for token in ("call kernel_ap_ready_idle_entry", "movq %2, %%rsi"):
+    if token not in stack_switch:
+        raise SystemExit(f"bootstrap stack handoff missing: {token}")
+for token in ("periodic_ticks_before", "periodic_eoi_before",
+              "periodic_timer_delivered", "pros_cpu_runtime_mark_ready(",
+              "PROS_AP_STARTUP_STATE_READY", "kernel_ap_idle_wait_loop(cpu)"):
+    if token not in ready_idle:
+        raise SystemExit(f"bootstrap READY helper missing: {token}")
+if not (ready_idle.find("periodic_ticks_before") <
+        ready_idle.find("periodic_timer_delivered") <
+        ready_idle.find("pros_cpu_runtime_mark_ready(") <
+        ready_idle.find("PROS_AP_STARTUP_STATE_READY") <
+        ready_idle.find("kernel_ap_idle_wait_loop(cpu)")):
+    raise SystemExit("AP READY ordering must follow bootstrap-stack periodic timer/EOI")
+if "pros_cpu_runtime_mark_ready(" in entry or         "PROS_AP_STARTUP_STATE_READY" in entry:
+    raise SystemExit("AP C-entry must defer READY publication until bootstrap-stack validation")
+PY
 grep -q 'AP C-entry verified and READY; online/scheduler admission withheld' "$KERNEL"
 grep -q 'mailbox_address > 0xA0000u - PROS_AP_STARTUP_MAILBOX_BYTES' "$KERNEL"
 grep -q 'pros_ap_startup_pit_count(200u)' "$KERNEL"
@@ -65,4 +110,4 @@ grep -q 'lgdt \[rdi\]' "$ASM"
 grep -q 'ltr ax' "$ASM"
 grep -q '"$BUILD/obj/ap_long_mode_transition.o"' "$BUILD"
 
-echo "ap_entry_contract_test: PASS (linked trampoline, private GDT/TSS/IDT/GS, AP timer/EOI, IPI-ready and offline READY gate)"
+echo "ap_entry_contract_test: PASS (linked trampoline, private GDT/TSS/IDT/GS, bootstrap-stack periodic timer/EOI before READY, IPI-ready and offline admission gate)"

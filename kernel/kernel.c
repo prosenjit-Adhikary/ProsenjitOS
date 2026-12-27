@@ -1017,25 +1017,91 @@ void kernel_ap_idle_wait_loop(struct pros_cpu_local *cpu)
         __asm__ volatile ("sti; hlt" ::: "memory");
 }
 
+/*
+ * Complete the AP READY edge only after running on the final private
+ * bootstrap stack and taking another periodic LAPIC timer interrupt/EOI.
+ * Until this function publishes mailbox READY, the BSP keeps the shared
+ * startup page reserved and the runtime state remains STARTING.
+ */
+static __attribute__((noreturn, noinline, used))
+void kernel_ap_ready_idle_entry(
+    struct pros_cpu_local *cpu,
+    struct pros_ap_startup_mailbox *mailbox)
+{
+    uint64_t periodic_ticks_before;
+    uint64_t periodic_eoi_before;
+    uint8_t periodic_timer_delivered = 0u;
+
+    if (!cpu || !mailbox)
+        kernel_ap_entry_fail(mailbox);
+
+    periodic_ticks_before = __atomic_load_n(
+        &cpu->timer_local_tick_count, __ATOMIC_ACQUIRE);
+    periodic_eoi_before = __atomic_load_n(
+        &cpu->lapic_timer_eoi_count, __ATOMIC_ACQUIRE);
+
+    /* Test the actual final AP stack with interrupts enabled, not readback. */
+    __asm__ volatile ("sti" ::: "memory");
+    for (uint32_t spins = 0u; spins < 100000000u; ++spins) {
+        if (__atomic_load_n(&cpu->timer_local_tick_count,
+                            __ATOMIC_ACQUIRE) > periodic_ticks_before &&
+            __atomic_load_n(&cpu->lapic_timer_eoi_count,
+                            __ATOMIC_ACQUIRE) > periodic_eoi_before) {
+            periodic_timer_delivered = 1u;
+            break;
+        }
+        __asm__ volatile ("pause" ::: "memory");
+    }
+    __asm__ volatile ("cli" ::: "memory");
+
+    if (!periodic_timer_delivered ||
+        __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 1u) {
+        __atomic_store_n(&cpu->ap_timer_test_state, 2u, __ATOMIC_RELEASE);
+        __atomic_store_n(&cpu->ipi_ready, 0u, __ATOMIC_RELEASE);
+        pros_apic_lapic_disable_delivery(
+            (volatile uint32_t *)(uintptr_t)boot_lapic_probe.virtual_address,
+            boot_lapic_probe.info.max_lvt_entry);
+        kernel_ap_entry_fail(mailbox);
+    }
+
+    /* Runtime READY follows a verified periodic tick/EOI on the bootstrap
+     * stack. The mailbox READY edge is last; after it we never read the
+     * shared startup mailbox again. */
+    if (pros_cpu_runtime_mark_ready(
+            &boot_cpu_runtime_state, cpu->logical_id, cpu->apic_id) !=
+        PROS_CPU_RUNTIME_OK)
+        kernel_ap_entry_fail(mailbox);
+    if (pros_ap_startup_mailbox_transition(
+            mailbox, PROS_AP_STARTUP_STATE_ENTERED,
+            PROS_AP_STARTUP_STATE_READY) != PROS_AP_STARTUP_OK)
+        kernel_ap_entry_halt();
+
+    kernel_ap_idle_wait_loop(cpu);
+}
+
 static __attribute__((noreturn, noinline))
-void kernel_ap_idle_on_bootstrap_stack(struct pros_cpu_local *cpu)
+void kernel_ap_idle_on_bootstrap_stack(
+    struct pros_cpu_local *cpu,
+    struct pros_ap_startup_mailbox *mailbox)
 {
     uint64_t top;
 
-    if (!cpu)
-        kernel_ap_entry_halt();
+    if (!cpu || !mailbox)
+        kernel_ap_entry_fail(mailbox);
     top = __atomic_load_n(&cpu->bootstrap_stack_top, __ATOMIC_ACQUIRE);
     if (top < 0xFFFF800000000000ULL || (top & 0xFULL) != 0u)
         kernel_ap_entry_halt();
 
     __asm__ volatile (
+        "movq %2, %%rsi\n"
         "movq %1, %%rdi\n"
         "movq %0, %%rsp\n"
         "andq $-16, %%rsp\n"
-        "call kernel_ap_idle_wait_loop\n"
+        "call kernel_ap_ready_idle_entry\n"
         "ud2\n"
         :
-        : "r"(top), "r"(cpu)
+        : "r"(top), "r"(cpu), "r"(mailbox)
         : "rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10",
           "r11", "cc", "memory");
     __builtin_unreachable();
@@ -1262,18 +1328,12 @@ void pros_ap_kernel_entry(struct pros_ap_startup_mailbox *mailbox,
         kernel_ap_entry_fail(mailbox);
     }
 
-    /* Runtime READY is published only after descriptors, GS, a verified
-     * periodic timer interrupt/EOI and IPI readiness. The mailbox READY edge
-     * is last; after it the AP never dereferences the shared mailbox again. */
-    if (pros_cpu_runtime_mark_ready(&boot_cpu_runtime_state, logical_id,
-                                   observed_apic_id) != PROS_CPU_RUNTIME_OK)
-        kernel_ap_entry_fail(mailbox);
-    if (pros_ap_startup_mailbox_transition(
-            mailbox, PROS_AP_STARTUP_STATE_ENTERED,
-            PROS_AP_STARTUP_STATE_READY) != PROS_AP_STARTUP_OK)
-        kernel_ap_entry_halt();
-
-    kernel_ap_idle_on_bootstrap_stack(cpu);
+    /*
+     * Runtime READY and the mailbox READY edge are deliberately deferred to
+     * kernel_ap_ready_idle_entry(). That function first switches to the final
+     * bootstrap stack and verifies another periodic timer interrupt/EOI there.
+     */
+    kernel_ap_idle_on_bootstrap_stack(cpu, mailbox);
 }
 
 static int kernel_ap_startup_send_init(void *context,
