@@ -13,7 +13,47 @@
 
 extern int paging_switch_kernel(void);
 
-static struct pros_process *current_process;
+#ifdef PROSENJIT_HOST_TEST
+/* Host fixtures model one CPU; production reads each CPU-local process slot. */
+static struct pros_process *host_current_process;
+#endif
+static struct pros_process *process_current_local(void)
+{
+#ifdef PROSENJIT_HOST_TEST
+    return host_current_process;
+#else
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    if (!cpu)
+        return 0;
+    return (struct pros_process *)(uintptr_t)
+        __atomic_load_n(&cpu->current_process, __ATOMIC_ACQUIRE);
+#endif
+}
+static int process_current_count_locked(const struct pros_process *process,
+                                        uint32_t *count_out)
+{
+    uint32_t count = 0u;
+    if (!process || !count_out)
+        return -1;
+#ifdef PROSENJIT_HOST_TEST
+    count = process_current_local() == process ? 1u : 0u;
+#else
+    {
+        struct pros_cpu_local_registry *registry = kernel_cpu_local_registry();
+        if (!registry || registry->count == 0u ||
+            registry->count > PROS_CPU_TOPOLOGY_MAX_CPUS)
+            return -1;
+        for (uint32_t i = 0u; i < registry->count; ++i) {
+            uint64_t raw = __atomic_load_n(
+                &registry->cpus[i].current_process, __ATOMIC_ACQUIRE);
+            if (raw == (uint64_t)(uintptr_t)process)
+                ++count;
+        }
+    }
+#endif
+    *count_out = count;
+    return 0;
+}
 static int process_is_live(const struct pros_process *process);
 static int process_is_active(const struct pros_process *process);
 static int process_release_resources(struct pros_process *process);
@@ -199,11 +239,12 @@ int process_manager_init(void)
     uint64_t irq_flags = 0u;
 #endif
     uint64_t lock_flags = pros_ticket_lock_acquire(&process_registry_lock);
-    struct pros_process *old_current = current_process;
+    struct pros_process *old_current = process_current_local();
     process_list = 0;
-    current_process = 0;
     next_pid = 1u;
-#ifndef PROSENJIT_HOST_TEST
+#ifdef PROSENJIT_HOST_TEST
+    host_current_process = 0;
+#else
     kernel_cpu_set_current_process(0);
 #endif
     pros_ticket_lock_release(&process_registry_lock, lock_flags);
@@ -493,17 +534,21 @@ int process_exit(struct pros_process *process, int32_t exit_code)
 #endif
 
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    uint32_t current_cpu_refs = 0u;
     if (!process_is_registered_locked(process) ||
         !process_is_active(process) ||
         __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u ||
         process_has_children(process) ||
         /*
-         * An exit transition may begin only when the registry and optional
-         * CPU-current slot are the complete existing reference set. Any
-         * retained syscall/attachment/lookup operation must finish first.
+         * Each CPU-current process slot owns one object reference. Refuse
+         * teardown while another CPU still runs this address space; remote
+         * stop/reschedule coordination must exist before that is admitted.
          */
+        process_current_count_locked(process, &current_cpu_refs) != 0 ||
+        current_cpu_refs > 1u ||
+        (current_cpu_refs == 1u && process_current_local() != process) ||
         __atomic_load_n(&process->object.refcount, __ATOMIC_ACQUIRE) !=
-            (current_process == process ? 2u : 1u) ||
+            1u + current_cpu_refs ||
         object_retain(&process->object) != 0) {
         pros_ticket_lock_release(&process_registry_lock, flags);
         return -1;
@@ -819,7 +864,7 @@ void process_set_current(struct pros_process *process)
     struct pros_process *next;
     uint64_t lock_flags = pros_ticket_lock_acquire(&process_registry_lock);
 
-    old = current_process;
+    old = process_current_local();
     next = 0;
     if (process && process_is_registered_locked(process) &&
         process_is_active(process) &&
@@ -845,7 +890,7 @@ void process_set_current(struct pros_process *process)
 
 #ifdef PROSENJIT_HOST_TEST
     /* Host fixtures do not execute privileged CR3 or GS_BASE operations. */
-    current_process = next;
+    host_current_process = next;
 #else
     {
         struct pros_cpu_local *cpu = kernel_cpu_current_local();
@@ -879,12 +924,12 @@ void process_set_current(struct pros_process *process)
             return;
         }
 
-        current_process = next;
+        /* Publish this CPU's process only after its CR3 switch succeeded. */
+        kernel_cpu_set_current_process(next);
         /* Old residency is retired only after CR3 has changed on this CPU. */
         if (old && (!next || old->address_space.root != next->address_space.root))
             (void)address_space_cpu_leave(&old->address_space,
                                           cpu->logical_id);
-        kernel_cpu_set_current_process(current_process);
     }
 #endif
     pros_ticket_lock_release(&process_registry_lock, lock_flags);
@@ -902,7 +947,7 @@ struct pros_process *process_current(void)
     if (!process_registry_cpu_allowed())
         return 0;
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
-    process = current_process;
+    process = process_current_local();
     pros_ticket_lock_release(&process_registry_lock, flags);
     return process;
 }
@@ -913,7 +958,7 @@ struct pros_process *process_current_retain(void)
     if (!process_registry_cpu_allowed())
         return 0;
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
-    process = current_process;
+    process = process_current_local();
     if (!process || !process_is_active(process) ||
         __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u ||
         object_retain(&process->object) != 0)
