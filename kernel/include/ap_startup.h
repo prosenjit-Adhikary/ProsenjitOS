@@ -14,7 +14,15 @@
 #define PROS_AP_STARTUP_MAILBOX_MAGIC 0x315041534F5250ULL /* "PROSAP1" */
 #define PROS_AP_STARTUP_MAILBOX_VERSION 1u
 #define PROS_AP_STARTUP_MAILBOX_OFFSET 0xC00u
+#define PROS_AP_STARTUP_FAR_POINTER_OFFSET 0x3E8u
 #define PROS_AP_STARTUP_TRANSITION_ENTRY_OFFSET 0x3F0u
+#define PROS_AP_STARTUP_REAL_IDTR_OFFSET 0x3F4u
+#define PROS_AP_STARTUP_PM32_IDTR_OFFSET 0x3FAu
+#define PROS_AP_STARTUP_REAL_IDT_OFFSET 0x400u
+#define PROS_AP_STARTUP_PM32_IDT_OFFSET 0x800u
+#define PROS_AP_STARTUP_HALT16_OFFSET_SLOT 0x900u
+#define PROS_AP_STARTUP_REAL_IDT_ENTRIES 256u
+#define PROS_AP_STARTUP_PM32_IDT_ENTRIES 32u
 #define PROS_AP_STARTUP_MAILBOX_BYTES 128u
 #define PROS_AP_STARTUP_PAGE_BYTES 4096u
 #define PROS_AP_STARTUP_LOW_MEMORY_LIMIT 0x100000u
@@ -36,9 +44,10 @@
  *
  * All address fields are physical only where explicitly documented:
  *   cr3: below-4-GiB physical page-table root (the current 32-bit bridge loads
- *   CR3 through EAX); all other addresses are current long-mode
- *   linear addresses in the kernel's currently validated [1 MiB, 1 GiB)
- *   identity map. A future higher-half transition requires a new ABI version.
+ *   CR3 through EAX); lapic_physical_base: validated physical xAPIC MMIO base;
+ *   entry/stack/GDT/IDT/cpu_local_base: current long-mode linear addresses in
+ *   the kernel's validated [1 MiB, 1 GiB) identity map. A higher-half transition
+ *   requires a new ABI version.
  *
  * The BSP page-copy and mailbox-preparation helpers are separate from this
  * ABI layout. Defining or validating the mailbox does not send INIT/SIPI,
