@@ -18,7 +18,114 @@ static struct pros_thread *runq_head;
 static struct pros_thread *runq_tail;
 /* Protects run-queue links/state transitions, not current-thread lifetime. */
 static struct pros_ticket_lock thread_runq_lock = PROS_TICKET_LOCK_INITIALIZER;
-static struct pros_thread *current_thread;
+#ifdef PROSENJIT_HOST_TEST
+/* Host fixtures model one CPU; production reads the executing CPU-local slot. */
+static struct pros_thread *host_current_thread;
+#endif
+static struct pros_thread *thread_current_local(void)
+{
+#ifdef PROSENJIT_HOST_TEST
+    return host_current_thread;
+#else
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    if (!cpu)
+        return 0;
+    return (struct pros_thread *)(uintptr_t)
+        __atomic_load_n(&cpu->current_thread, __ATOMIC_ACQUIRE);
+#endif
+}
+static int thread_set_current_local(struct pros_thread *thread)
+{
+#ifdef PROSENJIT_HOST_TEST
+    host_current_thread = thread;
+    return 0;
+#else
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    if (!cpu)
+        return -1;
+    __atomic_store_n(&cpu->current_thread, (uint64_t)(uintptr_t)thread,
+                     __ATOMIC_RELEASE);
+    return 0;
+#endif
+}
+static int thread_is_current_on_any_cpu(const struct pros_thread *thread)
+{
+    if (!thread)
+        return 0;
+#ifdef PROSENJIT_HOST_TEST
+    return thread_current_local() == thread;
+#else
+    struct pros_cpu_local_registry *registry = kernel_cpu_local_registry();
+    if (!registry || registry->count == 0u ||
+        registry->count > PROS_CPU_TOPOLOGY_MAX_CPUS)
+        return 1;
+    for (uint32_t i = 0u; i < registry->count; ++i) {
+        const struct pros_cpu_local *cpu = &registry->cpus[i];
+        if (__atomic_load_n(&cpu->current_thread, __ATOMIC_ACQUIRE) ==
+                (uint64_t)(uintptr_t)thread ||
+            __atomic_load_n(&cpu->pending_thread_release, __ATOMIC_ACQUIRE) ==
+                (uint64_t)(uintptr_t)thread)
+            return 1;
+    }
+    return 0;
+#endif
+}
+static int thread_stack_active_on_any_cpu(const struct pros_thread *thread)
+{
+#ifdef PROSENJIT_HOST_TEST
+    (void)thread;
+    return 0;
+#else
+    struct pros_cpu_local_registry *registry = kernel_cpu_local_registry();
+    uint64_t base, top;
+    if (!thread || !thread->kernel_stack_base ||
+        thread->kernel_stack_size == 0u)
+        return 0;
+    base = (uint64_t)(uintptr_t)thread->kernel_stack_base;
+    if (base > UINT64_MAX - thread->kernel_stack_size)
+        return 1;
+    top = base + thread->kernel_stack_size;
+    if (!registry || registry->count == 0u ||
+        registry->count > PROS_CPU_TOPOLOGY_MAX_CPUS)
+        return 1;
+    for (uint32_t i = 0u; i < registry->count; ++i) {
+        const struct pros_cpu_local *cpu = &registry->cpus[i];
+        if (__atomic_load_n(&cpu->current_thread, __ATOMIC_ACQUIRE) ==
+                (uint64_t)(uintptr_t)thread ||
+            __atomic_load_n(&cpu->pending_thread_release, __ATOMIC_ACQUIRE) ==
+                (uint64_t)(uintptr_t)thread ||
+            __atomic_load_n(&cpu->kernel_stack_top, __ATOMIC_ACQUIRE) == top)
+            return 1;
+    }
+    return 0;
+#endif
+}
+static int thread_process_current_on_any_cpu(
+    const struct pros_process *process)
+{
+    if (!process)
+        return 0;
+#ifdef PROSENJIT_HOST_TEST
+    {
+        struct pros_thread *current = thread_current_local();
+        return current && current->process == process;
+    }
+#else
+    struct pros_cpu_local_registry *registry = kernel_cpu_local_registry();
+    if (!registry || registry->count == 0u ||
+        registry->count > PROS_CPU_TOPOLOGY_MAX_CPUS)
+        return 1;
+    for (uint32_t i = 0u; i < registry->count; ++i) {
+        uint64_t raw = __atomic_load_n(&registry->cpus[i].current_thread,
+                                       __ATOMIC_ACQUIRE);
+        struct pros_thread *current =
+            (struct pros_thread *)(uintptr_t)raw;
+        if (current && current->process == process)
+            return 1;
+    }
+    return 0;
+#endif
+}
 static uint64_t thread_runq_lock_acquire(void)
 {
     return pros_ticket_lock_acquire(&thread_runq_lock);
@@ -46,12 +153,12 @@ static int thread_set_kernel_stack(uint64_t top)
 }
 static void thread_clear_current_segment_state(void)
 {
-    current_thread = 0;
+    thread_set_current_local(0);
 }
 static void thread_publish_current(struct pros_thread *next)
 {
-    current_thread = next;
-    current_thread->state = PROS_THREAD_RUNNING;
+    thread_set_current_local(next);
+    thread_current_local()->state = PROS_THREAD_RUNNING;
 }
 #else
 static void thread_segment_state_fail_closed(void)
@@ -80,38 +187,27 @@ static int thread_set_kernel_stack(uint64_t top)
 static void thread_clear_current_segment_state(void)
 {
     uint64_t flags = thread_irq_save_disable();
-    if (pros_segment_state_detach_current(current_thread) !=
+    if (pros_segment_state_detach_current(thread_current_local()) !=
         PROS_SEGMENT_STATE_OK)
         thread_segment_state_fail_closed();
     /* The bootstrap stack and idle loop are kernel-address-space resources. */
     process_set_current(0);
     if (process_current() != 0)
         thread_segment_state_fail_closed();
-    {
-        struct pros_cpu_local *cpu = kernel_cpu_current_local();
-        if (!cpu)
-            thread_segment_state_fail_closed();
-        __atomic_store_n(&cpu->current_thread, 0u, __ATOMIC_RELEASE);
-    }
-    current_thread = 0;
+    if (thread_set_current_local(0) != 0)
+        thread_segment_state_fail_closed();
     thread_irq_restore(flags);
 }
 
 static void thread_publish_current(struct pros_thread *next)
 {
     uint64_t flags = thread_irq_save_disable();
-    if (pros_segment_state_switch(current_thread, next) !=
+    if (pros_segment_state_switch(thread_current_local(), next) !=
         PROS_SEGMENT_STATE_OK)
         thread_segment_state_fail_closed();
-    {
-        struct pros_cpu_local *cpu = kernel_cpu_current_local();
-        if (!cpu)
-            thread_segment_state_fail_closed();
-        __atomic_store_n(&cpu->current_thread,
-                         (uint64_t)(uintptr_t)next, __ATOMIC_RELEASE);
-    }
-    current_thread = next;
-    current_thread->state = PROS_THREAD_RUNNING;
+    if (thread_set_current_local(next) != 0)
+        thread_segment_state_fail_closed();
+    thread_current_local()->state = PROS_THREAD_RUNNING;
     thread_irq_restore(flags);
 }
 #endif
@@ -433,7 +529,7 @@ int thread_manager_init(void) {
     if (!thread_scheduler_cpu_execution_allowed()) return -1;
     runq_head = 0;
     runq_tail = 0;
-    current_thread = 0;
+    thread_set_current_local(0);
     thread_registry = 0;
     user_user_handoff_count = 0u;
     uint64_t flags = pros_ticket_lock_acquire(&thread_stack_slot_lock);
@@ -580,7 +676,7 @@ int thread_init_kernel(struct pros_thread *thread, uint64_t tid,
 
 int thread_process_is_current(const struct pros_process *process) {
     if (!thread_scheduler_cpu_execution_allowed()) return 0;
-    return process && current_thread && current_thread->process == process;
+    return process && thread_current_local() && thread_current_local()->process == process;
 }
 
 int thread_process_has_live(const struct pros_process *process) {
@@ -638,7 +734,7 @@ int thread_terminate_process(struct pros_process *process) {
 
     for (struct pros_thread *thread = thread_registry; thread; thread = thread->registry_next) {
         if (thread->process != process || thread->state == PROS_THREAD_DEAD) continue;
-        if (thread == current_thread)
+        if (thread == thread_current_local())
             terminated_current = 1;
         if (thread->wait_channel ||
             __atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE) != 0)
@@ -675,7 +771,8 @@ int thread_reap_process(struct pros_process *process) {
         uint64_t stack_base = (uint64_t)(uintptr_t)thread->kernel_stack_base;
         if (thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
             __atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE) != 0 ||
-            thread_is_queued(thread))
+            thread_is_queued(thread) ||
+            thread_stack_active_on_any_cpu(thread))
             return -1;
         if (thread->kernel_stack_base) {
             if (stack_base > UINT64_MAX - thread->kernel_stack_size)
@@ -712,10 +809,12 @@ int thread_reap_process(struct pros_process *process) {
 int thread_reap_kernel(struct pros_thread *thread) {
     if (!thread_scheduler_cpu_execution_allowed()) return -1;
     if (!thread || thread->owner_kind != PROS_THREAD_OWNER_KERNEL ||
-        thread->process || thread == current_thread ||
+        thread->process || thread == thread_current_local() ||
         thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
         __atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE) != 0 ||
-        thread_is_queued(thread) || !thread_kernel_stack_valid(thread))
+        thread_is_queued(thread) ||
+        thread_stack_active_on_any_cpu(thread) ||
+        !thread_kernel_stack_valid(thread))
         return -1;
 
     uint64_t rsp;
@@ -804,14 +903,14 @@ struct pros_thread *thread_dequeue(void) {
 }
 struct pros_thread *thread_current(void) {
     if (!thread_scheduler_cpu_execution_allowed()) return 0;
-    return current_thread;
+    return thread_current_local();
 }
 int thread_schedule(void) {
     if (!thread_scheduler_cpu_execution_allowed()) return -2;
     uint64_t irq_flags = thread_irq_save_disable();
     int result = -1;
     struct pros_thread *next;
-    struct pros_thread *prev = current_thread;
+    struct pros_thread *prev = thread_current_local();
 
     do {
         next = thread_dequeue();
@@ -905,7 +1004,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
     struct pros_thread *prev;
     if (!current_frame || !thread_scheduler_cpu_execution_allowed())
         return current_frame;
-    prev = current_thread;
+    prev = thread_current_local();
 
     /* The selector privilege level must agree with the entry stub's tag. */
     if (!thread_interrupt_frame_valid(current_frame, frame_kind)) {
@@ -929,7 +1028,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
     }
 
     /*
-     * current_thread is NULL only while the scheduler is parked in its
+     * thread_current_local() is NULL only while the scheduler is parked in its
      * interruptible idle loop because no runnable thread existed. In that
      * case this frame belongs to the idle loop, not to a blocked thread.
      */
@@ -1105,13 +1204,13 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
 int thread_block(void *wait_channel) {
     if (!thread_scheduler_cpu_execution_allowed()) return -1;
     uint64_t flags = thread_runq_lock_acquire();
-    if (!current_thread || !wait_channel ||
-        current_thread->state != PROS_THREAD_RUNNING) {
+    if (!thread_current_local() || !wait_channel ||
+        thread_current_local()->state != PROS_THREAD_RUNNING) {
         thread_runq_lock_release(flags);
         return -1;
     }
-    current_thread->wait_channel = wait_channel;
-    current_thread->state = PROS_THREAD_BLOCKED;
+    thread_current_local()->wait_channel = wait_channel;
+    thread_current_local()->state = PROS_THREAD_BLOCKED;
     thread_runq_lock_release(flags);
     return 0;
 }
@@ -1333,9 +1432,9 @@ int thread_has_runnable(void) {
 
 int thread_schedule_preempt(void) {
     if (!thread_scheduler_cpu_execution_allowed()) return -1;
-    struct pros_thread *prev = current_thread;
+    struct pros_thread *prev = thread_current_local();
     if (thread_schedule() != 0) return -1;
-    if (prev && prev != current_thread)
-        thread_context_switch(prev, current_thread);
+    if (prev && prev != thread_current_local())
+        thread_context_switch(prev, thread_current_local());
     return 0;
 }
