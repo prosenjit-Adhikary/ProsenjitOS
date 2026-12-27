@@ -1,6 +1,6 @@
 # AP startup protocol and SIPI trampoline
 
-Status: **xAPIC INIT/SIPI and AP C-entry are wired for validated firmware topology; APs stop at READY and remain offline/unscheduled**.
+Status: **xAPIC INIT/SIPI, verified AP C-entry, periodic local timer/EOI and staged READY-to-ONLINE admission are wired for validated firmware topology. READY APs remain offline and unschedulable until the BSP's later all-AP admission pass.**
 
 ## Firmware and low-memory contract
 
@@ -23,15 +23,17 @@ The callback-driven protocol helper validates the complete mailbox/topology/desc
 
 Before AP startup, the BSP now reserves one private 4-KiB IDT image and separate bootstrap, NMI, double-fault and page-fault stacks for every validated xAPIC candidate. A host-tested preparation routine validates low-memory identity bounds, alignment, non-overlap, topology/runtime identity and the AP DISCOVERED/offline state before constructing that CPU's private GDT/TSS. The finished architecture and CPU-local records are validated before the IDT image is copied. ISO and native BIOS QEMU boot with two virtual CPUs and require this preparation milestone.
 
-The BSP copies the bounded trampoline into one firmware-validated low-memory page, release-publishes a generation-tagged mailbox, and sends physical-destination unicast INIT/SIPI using bounded ICR transactions. The AP rechecks the mailbox, observed xAPIC identity, CR3 and its private descriptors; then it loads its GDT/TSS/IDT, initializes and verifies kernel GS_BASE, and masks all local-APIC delivery sources. Only after these checks does it publish runtime READY and the mailbox READY edge. It then executes CLI/HLT permanently. It does not set `ipi_ready`, set `online`, run the scheduler or change the process/thread registry.
+The BSP copies the bounded trampoline into one firmware-validated low-memory page, release-publishes a generation-tagged mailbox, and sends physical-destination unicast INIT/SIPI using bounded ICR transactions. The AP rechecks the mailbox, observed xAPIC identity, CR3 and its private descriptors; then it loads its GDT/TSS/IDT and initializes and verifies kernel GS_BASE. It initializes its local APIC, verifies a one-shot timer/EOI delivery, starts the periodic local timer, and release-publishes `ipi_ready` before runtime READY and the mailbox READY edge. It then parks on its private bootstrap stack using an interruptible `sti; hlt; cli` wait while `online=0`. This permits local timer/EOI and configured IPI entry without admitting the AP to shared scheduling: the scheduler admission predicate still requires `online=1`.
 
-## Deliberately not wired into normal boot
+## READY-to-ONLINE admission and remaining SMP gates
 
-- AP startup is attempted only when ACPI/Boot-v1 topology, a usable low SIPI page, BSP LAPIC admission, and every AP private resource validate. Any failed preflight keeps the BSP boot path operational; a failed/ambiguous post-INIT attempt is not retried using the shared mailbox page.
-- AP runtime state may reach READY, but `online=1` and `ipi_ready=1` remain false. AP fixed-IPI handlers, local APIC software delivery, timers and scheduler activation are not enabled.
-- No cross-CPU thread/process lifetime reference, active-address-space tracking, remote TLB shootdown/acknowledgement or deferred page reclamation is provided by this protocol slice.
+- AP startup is attempted only when validated ACPI/Boot-v1 topology, a trusted memory map, a usable low SIPI page, BSP LAPIC admission, and every AP private resource validate. A failed preflight leaves the BSP boot path operational; an ambiguous post-INIT attempt is not retried using the shared mailbox page.
+- READY is distinct from ONLINE. A READY AP has verified its private descriptors and GS state, initialized its local APIC, passed a one-shot timer/EOI check, started its periodic local timer, and published `ipi_ready=1`. It remains `online=0` and parks on its bootstrap stack. Local interrupt entry can run, but the shared scheduler rejects the AP until the BSP publishes ONLINE.
+- The BSP admission pass runs only after the initial process and second CPL3 thread are prepared. It first preflights every AP, then advances all AP runtime records to ONLINE while every `online` bit is still clear, and only then release-publishes the CPU-local ONLINE bits. It verifies a subsequent local timer/EOI and observes a process-owned thread scheduled on each AP. This ordering prevents a later candidate-preflight or lifecycle failure from exposing an earlier AP to the scheduler.
+- The scheduler gate requires the AP's ONLINE and IPI-ready state together with its validated private descriptor and stack state. Thread execution ownership, process references, deferred stack release and the remote-TLB reclamation chain remain separate invariants; the current boot fixture does not claim broad multi-CPU stress, hot-unplug, or exhaustive TLB-race validation.
+- The implementation currently admits xAPIC candidates only; x2APIC remains rejected by the topology policy. The SeaBIOS fixtures fail closed when firmware topology provenance is unavailable, while the UEFI/OVMF two-vCPU fixture exercises the real AP startup and admission path.
 
-The next integration must add the verified fixed-IPI handler/EOI readiness handshake, per-CPU timer setup, AP-owned current-thread and process execution references, deferred stack release, address-space active-CPU tracking and remote TLB shootdown/late-ACK reclamation. Only after those independent lifetime and coherence gates pass may BSP admission publish AP online and the scheduler begin placing work on APs.
+The next SMP hardening work should focus on broader concurrent scheduling/lifetime stress, remote-TLB late-ACK and failure-path stress, and safe CPU stop/removal. These are separate from the verified boot-time READY-to-ONLINE handshake.
 
 
 ## Multi-vCPU fixture and startup timing policy

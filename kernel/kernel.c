@@ -1048,10 +1048,11 @@ static uint32_t boot_ap_ready_count;
  * bridge has enabled the BSP page tables and jumped into the linked RX text
  * transition stub. ABI: RDI=mailbox, RSI=observed xAPIC ID, RDX=logical ID.
  *
- * READY proves private descriptors, kernel GS and a masked local APIC are
- * installed. The AP intentionally remains offline, ipi_ready=0 and parked:
- * global current-thread/process ownership, deferred stack release and remote
- * TLB-coherence gates have not yet admitted AP scheduling.
+ * READY proves private descriptors and kernel GS are installed and
+ * the local APIC's periodic timer/EOI path is running. The AP remains offline
+ * (online=0) on its bootstrap stack; ipi_ready permits local interrupt entry,
+ * but scheduler admission stays closed until the BSP's later all-AP preflight
+ * and lifecycle publication pass.
  */
 __attribute__((noreturn))
 void pros_ap_kernel_entry(struct pros_ap_startup_mailbox *mailbox,
@@ -1526,6 +1527,11 @@ static int kernel_ap_admit_ready_cpus(void)
 
     __asm__ volatile ("pushfq; popq %0; cli"
                       : "=r"(saved_flags) : : "memory");
+    /*
+     * Phase 1: validate the complete AP set before changing any lifecycle
+     * state or online bit. A late bad candidate must not leave an earlier
+     * AP schedulable.
+     */
     for (uint32_t i = 0u; i < boot_cpu_topology_state.count; ++i) {
         struct pros_cpu_local *cpu;
         uint32_t state;
@@ -1540,7 +1546,10 @@ static int kernel_ap_admit_ready_cpus(void)
             cpu->arch_state == 0u || cpu->idt_base == 0u ||
             cpu->idt_limit != 4095u ||
             cpu->gdt_base == 0u || cpu->tss_selector == 0u ||
-            cpu->bootstrap_stack_top == 0u ||
+            cpu->kernel_stack_top == 0u || cpu->bootstrap_stack_top == 0u ||
+            __atomic_load_n(&cpu->current_thread, __ATOMIC_ACQUIRE) != 0u ||
+            __atomic_load_n(&cpu->current_process, __ATOMIC_ACQUIRE) != 0u ||
+            __atomic_load_n(&cpu->pending_thread_release, __ATOMIC_ACQUIRE) != 0u ||
             __atomic_load_n(&cpu->ap_timer_test_state, __ATOMIC_ACQUIRE) != 1u ||
             __atomic_load_n(&cpu->timer_local_tick_count, __ATOMIC_ACQUIRE) == 0u ||
             __atomic_load_n(&cpu->lapic_timer_eoi_count, __ATOMIC_ACQUIRE) == 0u) {
@@ -1548,16 +1557,43 @@ static int kernel_ap_admit_ready_cpus(void)
                 __asm__ volatile ("sti" ::: "memory");
             return -1;
         }
+    }
 
-        if (pros_cpu_runtime_mark_online(
+    /*
+     * Phase 2: advance every runtime record while all AP online bits remain
+     * clear. Even an unexpected lifecycle-transition failure cannot expose
+     * a partially admitted CPU set to the scheduler.
+     */
+    for (uint32_t i = 0u; i < boot_cpu_topology_state.count; ++i) {
+        struct pros_cpu_local *cpu;
+        if (i == boot_cpu_topology_state.bsp_index)
+            continue;
+        cpu = pros_cpu_local_by_id(&boot_cpu_local_registry, i);
+        if (!cpu ||
+            pros_cpu_runtime_mark_online(
                 &boot_cpu_runtime_state, i, cpu->apic_id) !=
-            PROS_CPU_RUNTIME_OK) {
+                PROS_CPU_RUNTIME_OK) {
+            if (saved_flags & (1ULL << 9))
+                __asm__ volatile ("sti" ::: "memory");
+            return -1;
+        }
+    }
+
+    /*
+     * Phase 3: every runtime transition succeeded. Release-publish ONLINE
+     * only now, then snapshot counters so the next tick/EOI is post-admission.
+     */
+    for (uint32_t i = 0u; i < boot_cpu_topology_state.count; ++i) {
+        struct pros_cpu_local *cpu;
+        if (i == boot_cpu_topology_state.bsp_index)
+            continue;
+        cpu = pros_cpu_local_by_id(&boot_cpu_local_registry, i);
+        if (!cpu) {
             if (saved_flags & (1ULL << 9))
                 __asm__ volatile ("sti" ::: "memory");
             return -1;
         }
         __atomic_store_n(&cpu->online, 1u, __ATOMIC_RELEASE);
-        /* Snapshot after ONLINE so the next observed tick is post-admission. */
         timer_ticks_before[i] = __atomic_load_n(
             &cpu->timer_local_tick_count, __ATOMIC_ACQUIRE);
         timer_eoi_before[i] = __atomic_load_n(
