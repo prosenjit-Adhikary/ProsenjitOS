@@ -32,6 +32,12 @@ grep -q 'current_cpu_refs > 1u' "$P"
 # A thread/stack cannot be reclaimed while any CPU still owns its execution,
 # delayed-release slot, or TSS RSP0 mapping.
 grep -q 'pending_thread_release' "$T"
+grep -q 'thread_pending_release_begin(prev)' "$T"
+grep -q 'thread_pending_release_cancel(prev)' "$T"
+grep -q 'thread_finish_switch(void)' "$T"
+grep -q 'thread_finish_switch' "$ASM"
+grep -q 'thread_dequeue' "$T"
+grep -q 'thread_is_current_on_any_cpu(thread)' "$T"
 grep -q 'kernel_stack_top' "$T"
 grep -q 'thread_stack_active_on_any_cpu(thread)' "$T"
 grep -q 'thread_is_current_on_any_cpu(thread)' "$T"
