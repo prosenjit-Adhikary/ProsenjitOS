@@ -754,7 +754,24 @@ struct idt_gate {
     uint32_t zero;
 } __attribute__((packed));
 
+struct ap_idtr {
+    uint16_t limit;
+    uint64_t base;
+} __attribute__((packed));
+
 static struct idt_gate idt[IDT_ENTRIES] __attribute__((aligned(4096)));
+static struct idt_gate ap_early_idt_transition[IDT_ENTRIES]
+    __attribute__((aligned(4096)));
+static struct idt_gate ap_early_idt_kernel[IDT_ENTRIES]
+    __attribute__((aligned(4096)));
+struct ap_idtr kernel_ap_early_idtr_temp;
+struct ap_idtr kernel_ap_early_idtr_kernel;
+
+extern void pros_ap_early_fault_halt(void);
+extern void pros_ap_long_mode_entry(void);
+extern void pros_ap_long_mode_transition(void);
+extern const uint8_t _binary_ap_trampoline_bin_start[];
+extern const uint8_t _binary_ap_trampoline_bin_end[];
 extern void idt_load(const struct idt_pointer *ptr);
 extern void isr128(void);
 extern void isr32(void);
@@ -813,6 +830,34 @@ static void idt_set_gate(uint32_t n, void (*handler)(void), uint8_t ist) {
     idt[n].offset_high = (uint32_t)(addr >> 32);
     idt[n].zero = 0;
 }
+
+static void ap_early_idt_init(void)
+{
+    const uint64_t handler = (uint64_t)(uintptr_t)pros_ap_early_fault_halt;
+    for (uint32_t i = 0; i < IDT_ENTRIES; ++i) {
+        struct idt_gate *temporary = &ap_early_idt_transition[i];
+        struct idt_gate *kernel = &ap_early_idt_kernel[i];
+        temporary->offset_low = (uint16_t)handler;
+        temporary->selector = 0x18u;
+        temporary->ist = 0u;
+        temporary->type_attr = 0x8Eu;
+        temporary->offset_mid = (uint16_t)(handler >> 16);
+        temporary->offset_high = (uint32_t)(handler >> 32);
+        temporary->zero = 0u;
+
+        *kernel = *temporary;
+        kernel->selector = 0x08u;
+    }
+    kernel_ap_early_idtr_temp.limit =
+        (uint16_t)(sizeof(ap_early_idt_transition) - 1u);
+    kernel_ap_early_idtr_temp.base =
+        (uint64_t)(uintptr_t)ap_early_idt_transition;
+    kernel_ap_early_idtr_kernel.limit =
+        (uint16_t)(sizeof(ap_early_idt_kernel) - 1u);
+    kernel_ap_early_idtr_kernel.base =
+        (uint64_t)(uintptr_t)ap_early_idt_kernel;
+}
+
 void idt_init(void) {
     static void (*const handlers[IDT_ENTRIES])(void) = {
         isr0,isr1,isr2,isr3,isr4,isr5,isr6,isr7,isr8,isr9,isr10,isr11,isr12,isr13,isr14,isr15,
