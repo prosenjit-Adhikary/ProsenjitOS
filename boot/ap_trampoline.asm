@@ -216,6 +216,7 @@ BITS 32
 ap_pm32_entry:
     ; The real-mode segment cache still addresses this page until SS is reset.
     lidt [ap_pm32_idtr]
+    mov ebx, ebp
     mov esp, ebx
     add esp, 0x0B00
     mov ax, 0x10
