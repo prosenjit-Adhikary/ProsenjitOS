@@ -309,3 +309,8 @@ For each task, report:
 7. **Regression assessment:** confirm relevant native process, VFS/ProsenjitFS, security, boot, and driver paths were considered; cite tests rather than making blanket claims.
 
 Do not say “complete” for the universal platform until the declared backend contracts, security gates, install/update/rollback behavior, compatibility matrix, and required regression tests are implemented and verified. Documentation-only work must be labelled documentation-only.
+
+
+## Native .pxapp package contract
+
+The native package format and its security, trust, transaction, DML, and Folder Sync integration gates are specified in [NATIVE-PXAPP-PACKAGE-FORMAT.md](NATIVE-PXAPP-PACKAGE-FORMAT.md). `.pxapp` is reserved for native ProsenjitOS applications; it is not a renamed Flatpak/AppImage or a generic archive that the OS can execute. The specification is a target contract, not an implementation claim. The current DML remains registry/preflight only, and the current native process path does not provide general spawn/exec. Do not advertise a package as installable/runnable until the package manager and native launch path pass end-to-end tests.
