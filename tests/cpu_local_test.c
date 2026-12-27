@@ -139,6 +139,46 @@ int main(void)
                           __ATOMIC_ACQUIRE) == 0u);
     CHECK(__atomic_load_n(&registry.cpus[1].lapic_timer_eoi_count,
                           __ATOMIC_ACQUIRE) == 0u);
+    {
+        struct pros_cpu_local_timer_stats stats;
+        struct pros_cpu_local *cpu = &registry.cpus[0];
+
+        CHECK(pros_cpu_local_timer_stats_snapshot(cpu, &stats) ==
+              PROS_CPU_LOCAL_OK);
+        CHECK(stats.ticks == 0u && stats.last_preempt_tick == 0u &&
+              stats.eoi_count == 0u);
+
+        /* An odd sequence represents a timer ISR midway through publication. */
+        __atomic_store_n(&cpu->timer_stats_sequence, 1u, __ATOMIC_RELEASE);
+        __atomic_store_n(&cpu->timer_local_tick_count, 1u, __ATOMIC_RELAXED);
+        __atomic_store_n(&cpu->lapic_timer_eoi_count, 0u, __ATOMIC_RELAXED);
+        CHECK(pros_cpu_local_timer_stats_snapshot(cpu, &stats) ==
+              PROS_CPU_LOCAL_EBUSY);
+        CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_EBUSY);
+
+        /* A stable even sequence returns one complete tick/EOI pair. */
+        __atomic_store_n(&cpu->lapic_timer_eoi_count, 1u, __ATOMIC_RELAXED);
+        __atomic_store_n(&cpu->timer_last_preempt_tick, 1u, __ATOMIC_RELAXED);
+        __atomic_store_n(&cpu->timer_stats_sequence, 2u, __ATOMIC_RELEASE);
+        CHECK(pros_cpu_local_timer_stats_snapshot(cpu, &stats) ==
+              PROS_CPU_LOCAL_OK);
+        CHECK(stats.ticks == 1u && stats.last_preempt_tick == 1u &&
+              stats.eoi_count == 1u);
+        CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_OK);
+
+        /* A stable but mismatched pair is a real invariant failure. */
+        __atomic_store_n(&cpu->lapic_timer_eoi_count, 0u, __ATOMIC_RELAXED);
+        CHECK(pros_cpu_local_timer_stats_snapshot(cpu, &stats) ==
+              PROS_CPU_LOCAL_OK);
+        CHECK(stats.ticks == 1u && stats.eoi_count == 0u);
+        CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_EFORMAT);
+
+        __atomic_store_n(&cpu->timer_local_tick_count, 0u, __ATOMIC_RELAXED);
+        __atomic_store_n(&cpu->lapic_timer_eoi_count, 0u, __ATOMIC_RELAXED);
+        __atomic_store_n(&cpu->timer_last_preempt_tick, 0u, __ATOMIC_RELAXED);
+        __atomic_store_n(&cpu->timer_stats_sequence, 4u, __ATOMIC_RELEASE);
+        CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_OK);
+    }
     CHECK(__atomic_load_n(&registry.cpus[0].ap_timer_test_state,
                           __ATOMIC_ACQUIRE) == 0u);
     CHECK(__atomic_load_n(&registry.cpus[1].ap_timer_test_state,
