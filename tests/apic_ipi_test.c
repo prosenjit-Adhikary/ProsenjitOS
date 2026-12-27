@@ -41,6 +41,23 @@ int main(void) {
     uint32_t low=0xDEADBEEFu;
     struct fake_lapic fake;
     struct pros_apic_ipi_io io;
+    uint32_t timer_lvt = 0u;
+    uint32_t timer_divide = 0u;
+
+    CHECK(pros_apic_encode_lapic_timer(
+              PROS_APIC_VECTOR_LAPIC_TIMER, 250000u,
+              &timer_lvt, &timer_divide) == PROS_APIC_OK);
+    CHECK(timer_lvt == PROS_APIC_VECTOR_LAPIC_TIMER);
+    CHECK(timer_divide == 0x3u);
+    timer_lvt = 0xDEADBEEFu;
+    timer_divide = 0xDEADBEEFu;
+    CHECK(pros_apic_encode_lapic_timer(0x41u, 250000u,
+              &timer_lvt, &timer_divide) == PROS_APIC_EINVAL);
+    CHECK(timer_lvt == 0xDEADBEEFu && timer_divide == 0xDEADBEEFu);
+    CHECK(pros_apic_encode_lapic_timer(PROS_APIC_VECTOR_LAPIC_TIMER, 0u,
+              &timer_lvt, &timer_divide) == PROS_APIC_EINVAL);
+    CHECK(pros_apic_encode_lapic_timer(PROS_APIC_VECTOR_LAPIC_TIMER, 1u,
+              NULL, &timer_divide) == PROS_APIC_EINVAL);
 
     CHECK(pros_apic_encode_icr_low(PROS_APIC_IPI_FIXED,
         PROS_APIC_VECTOR_TLB_SHOOTDOWN,1,0,&low)==PROS_APIC_OK);
