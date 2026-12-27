@@ -4,6 +4,7 @@ default rel
 section .text
 global thread_context_switch
 global thread_start_trampoline
+extern thread_finish_switch
 
 ; RDI = previous thread, RSI = next thread.
 ; Save/restore the System V callee-saved register set on each thread's
@@ -24,6 +25,10 @@ thread_context_switch:
 
 .load_next:
     mov rsp, [rsi + 80]
+    ; RSP is on the destination stack: outgoing stack can now be released.
+    sub rsp, 8
+    call thread_finish_switch
+    add rsp, 8
     pop r15
     pop r14
     pop r13
