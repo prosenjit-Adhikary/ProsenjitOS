@@ -49,6 +49,22 @@ int main(void) {
               &timer_lvt, &timer_divide) == PROS_APIC_OK);
     CHECK(timer_lvt == PROS_APIC_VECTOR_LAPIC_TIMER);
     CHECK(timer_divide == 0x3u);
+    CHECK(pros_apic_encode_lapic_timer_periodic(
+              PROS_APIC_VECTOR_LAPIC_TIMER, 250000u,
+              &timer_lvt, &timer_divide) == PROS_APIC_OK);
+    CHECK(timer_lvt == (PROS_APIC_VECTOR_LAPIC_TIMER | (1u << 17)));
+    CHECK(timer_divide == 0x3u);
+    timer_lvt = 0xDEADBEEFu;
+    timer_divide = 0xDEADBEEFu;
+    CHECK(pros_apic_encode_lapic_timer_periodic(0x41u, 250000u,
+              &timer_lvt, &timer_divide) == PROS_APIC_EINVAL);
+    CHECK(timer_lvt == 0xDEADBEEFu && timer_divide == 0xDEADBEEFu);
+    CHECK(pros_apic_encode_lapic_timer_periodic(
+              PROS_APIC_VECTOR_LAPIC_TIMER, 0u,
+              &timer_lvt, &timer_divide) == PROS_APIC_EINVAL);
+    CHECK(pros_apic_encode_lapic_timer_periodic(
+              PROS_APIC_VECTOR_LAPIC_TIMER, 1u,
+              NULL, &timer_divide) == PROS_APIC_EINVAL);
     timer_lvt = 0xDEADBEEFu;
     timer_divide = 0xDEADBEEFu;
     CHECK(pros_apic_encode_lapic_timer(0x41u, 250000u,
