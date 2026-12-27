@@ -373,6 +373,8 @@ uint64_t thread_switch_completion_stack_top(void)
 
 static struct pros_thread *thread_registry;
 static volatile uint64_t user_user_handoff_count;
+static struct pros_process *user_handoff_probe_process;
+static volatile uint64_t *user_handoff_probe_counter;
 
 /* Caller holds thread_registry_lock. */
 static int thread_registry_contains_locked(const struct pros_thread *thread)
@@ -789,6 +791,8 @@ int thread_manager_init(void) {
         thread_registry_lock_release(flags);
     }
     user_user_handoff_count = 0u;
+    __atomic_store_n(&user_handoff_probe_process, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&user_handoff_probe_counter, 0, __ATOMIC_RELAXED);
     uint64_t flags = pros_ticket_lock_acquire(&thread_stack_slot_lock);
     for (uint32_t i = 0; i < (PROS_THREAD_STACK_SLOT_COUNT + 63u) / 64u; ++i)
         thread_stack_slots[i] = 0u;
@@ -1723,8 +1727,18 @@ static struct pros_interrupt_frame *thread_schedule_interrupt_internal(
     if (prev && prev != next &&
         frame_kind == PROS_INTERRUPT_FRAME_USER &&
         next->interrupt_frame_kind == PROS_INTERRUPT_FRAME_USER &&
-        prev->process && prev->process == next->process)
-        (void)__atomic_add_fetch(&user_user_handoff_count, 1u, __ATOMIC_RELAXED);
+        prev->process && prev->process == next->process) {
+        struct pros_process *probe_process = __atomic_load_n(
+            &user_handoff_probe_process, __ATOMIC_ACQUIRE);
+        (void)__atomic_add_fetch(&user_user_handoff_count, 1u,
+                                 __ATOMIC_RELAXED);
+        if (probe_process == prev->process) {
+            volatile uint64_t *probe = __atomic_load_n(
+                &user_handoff_probe_counter, __ATOMIC_ACQUIRE);
+            if (probe)
+                (void)__atomic_add_fetch(probe, 1u, __ATOMIC_RELEASE);
+        }
+    }
 
     if (next->interrupt_frame)
         return next->interrupt_frame;
@@ -1988,6 +2002,21 @@ uint64_t thread_blocked_count(void) {
             ++count;
     thread_registry_lock_release(registry_flags);
     return count;
+}
+
+int thread_set_user_handoff_probe(struct pros_process *process,
+                                  volatile uint64_t *counter)
+{
+    if (!process || !counter || ((uintptr_t)counter & 7u) != 0u)
+        return -1;
+    /*
+     * The counter points into the kernel's direct-mapped backing page for
+     * this process's user data. Publish it before the process identity so
+     * AP timer handlers acquire a fully initialized probe.
+     */
+    __atomic_store_n(&user_handoff_probe_counter, counter, __ATOMIC_RELAXED);
+    __atomic_store_n(&user_handoff_probe_process, process, __ATOMIC_RELEASE);
+    return 0;
 }
 
 uint64_t thread_user_user_handoff_count(void)
