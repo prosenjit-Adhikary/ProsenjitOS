@@ -467,6 +467,11 @@ user_test_entry:
 .wait_for_user_preemption:
     cmp byte [r14 + 8], 0xA5
     jne .wait_for_user_preemption
+    ; APs can publish the worker marker before this BSP thread resumes.
+    ; Wait for two actual kernel-counted CPL3->CPL3 switches, not merely
+    ; proof that any worker has started on an AP.
+    cmp qword [r14 + 16], 2
+    jb .wait_for_user_preemption
 
     ; Ask the kernel to finish the CPL3 test. The kernel validates the
     ; caller privilege, user mapping, FS/GS state and counted timer handoffs.
