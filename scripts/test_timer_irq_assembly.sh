@@ -80,7 +80,7 @@ awk '
 
 alignment_count="$(grep -Fc 'and rsp, -16' <<<"$isr")"
 [[ "$alignment_count" -eq 6 ]] || {
-    echo "expected four explicitly aligned C-call sites in ISR32; found $alignment_count" >&2
+    echo "expected six explicitly aligned C-call sites in ISR32 after deferred switch helpers; found $alignment_count" >&2
     exit 1
 }
 
