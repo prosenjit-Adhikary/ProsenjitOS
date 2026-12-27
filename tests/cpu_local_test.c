@@ -232,6 +232,12 @@ int main(void)
     registry.cpus[0].current_thread = 0u;
     registry.cpus[0].current_process = 0u;
 
+    /* An offline AP cannot own a selected thread before ONLINE publication. */
+    registry.cpus[1].pending_thread_acquire = 0x3000u;
+    CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_EFORMAT);
+    registry.cpus[1].pending_thread_acquire = 0u;
+    CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_OK);
+
     /* Resolve the executing processor from the xAPIC ID register snapshot. */
     {
         struct pros_cpu_local *current = NULL;

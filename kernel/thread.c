@@ -438,7 +438,7 @@ extern char stack_top[];
 #define PROS_THREAD_STACK_SLOT_COUNT 64u
 #define PROS_THREAD_STACK_PAGE_COUNT 4u
 
-/* Single-CPU allocator until scheduler/run-queue locking is implemented. */
+/* Stack-slot reservation is serialized; paging and PMM work stay unlocked. */
 static uint64_t thread_stack_slots[(PROS_THREAD_STACK_SLOT_COUNT + 63u) / 64u];
 /* Slot metadata only; never hold across paging or PMM operations. */
 static struct pros_ticket_lock thread_stack_slot_lock = PROS_TICKET_LOCK_INITIALIZER;

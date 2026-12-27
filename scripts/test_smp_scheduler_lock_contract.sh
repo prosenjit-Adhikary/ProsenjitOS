@@ -60,7 +60,46 @@ grep -Fq 'atomic_init(&thread->process, process)' "$T"
 grep -Fq 'atomic_init(&thread->state, PROS_THREAD_NEW)' "$T"
 grep -Fq 'atomic_init(&thread->wait_channel, NULL)' "$T"
 grep -Fq 'registry->cpus[i].online' "$T"
+grep -Fq 'This unpinned compatibility API is BSP/bootstrap-only.' "$T"
+grep -Fq 'pending_thread_acquire = 0x3000u' "$ROOT/tests/cpu_local_test.c"
 grep -Fq 'thread_pending_acquire_cancel(next, 1)' "$T"
+
+python3 - "$T" <<'PY'
+from pathlib import Path
+import sys
+
+source = Path(sys.argv[1]).read_text()
+
+def body(signature: str) -> str:
+    start = source.find(signature)
+    if start < 0:
+        raise SystemExit(f"missing scheduler function: {signature}")
+    brace = source.find("{", start)
+    depth = 0
+    for pos in range(brace, len(source)):
+        if source[pos] == "{":
+            depth += 1
+        elif source[pos] == "}":
+            depth -= 1
+            if depth == 0:
+                return source[brace:pos + 1]
+    raise SystemExit(f"unterminated scheduler function: {signature}")
+
+for signature in ("int thread_set_state(", "int thread_enqueue("):
+    function = body(signature)
+    registry = function.find("thread_registry_lock_acquire()")
+    pending = function.find("thread_pending_acquire_on_any_cpu_locked(thread)")
+    runqueue = function.find("thread_runq_lock_acquire()")
+    if min(registry, pending, runqueue) < 0 or not registry < pending < runqueue:
+        raise SystemExit(f"{signature} must use registry -> pending-check -> runqueue order")
+
+publish = body("static void thread_publish_current(")
+if not (publish.find("thread_registry_lock_acquire()") <
+        publish.find("thread_pending_acquire_matches_locked(next)") <
+        publish.find("thread_set_current_local(next)") <
+        publish.find("thread_pending_acquire_clear_locked(next)")):
+    raise SystemExit("candidate pin must cover current-thread publication")
+PY
 grep -Fq 'pending_thread_acquire' "$ROOT/kernel/include/cpu_local.h"
 grep -Fq '_Atomic uint32_t state' "$ROOT/kernel/include/thread.h"
 grep -Fq '_Atomic(void *) wait_channel' "$ROOT/kernel/include/thread.h"
