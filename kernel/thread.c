@@ -191,7 +191,14 @@ static int thread_set_kernel_stack(uint64_t top)
 static void thread_clear_current_segment_state(void)
 {
     uint64_t flags = thread_irq_save_disable();
-    if (pros_segment_state_detach_current(thread_current_local()) !=
+    struct pros_thread *current = thread_current_local();
+    /*
+     * Keep the old execution stack unreapable until the bootstrap park has
+     * physically moved RSP away and calls thread_finish_switch there.
+     */
+    if (current && thread_pending_release_begin(current) != 0)
+        thread_segment_state_fail_closed();
+    if (pros_segment_state_detach_current(current) !=
         PROS_SEGMENT_STATE_OK)
         thread_segment_state_fail_closed();
     /* The bootstrap stack and idle loop are kernel-address-space resources. */
@@ -863,8 +870,8 @@ int thread_terminate_process(struct pros_process *process) {
     /* No dead process thread may remain visible as the current thread. */
     if (terminated_current) {
         thread_clear_current_segment_state();
-        /* The dead thread may be reaped after this transition. */
-        thread_activate_bootstrap_stack_or_halt();
+        /* The dead thread may be reaped only after RSP leaves its old stack. */
+        thread_park_on_bootstrap_stack();
     }
 
     return 0;
