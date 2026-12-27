@@ -33,8 +33,9 @@ int pros_smp_ipi_dispatch_local(
         uint64_t address = __atomic_load_n(
             &cpu->tlb_ipi_virtual_address, __ATOMIC_ACQUIRE);
 
-        if (busy == 0u || busy == 2u || generation == 0u ||
-            generation == acknowledged) {
+        if (busy == 0u || busy == 2u || busy == 3u ||
+            generation == 0u || generation == acknowledged) {
+            /* Completed, quarantined, or currently-owned duplicate delivery. */
             result = PROS_SMP_IPI_EALREADY;
         } else if (busy != 1u ||
                    (abandoned != 0u && abandoned != generation) ||
