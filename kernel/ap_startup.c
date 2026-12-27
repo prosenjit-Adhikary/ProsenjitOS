@@ -379,7 +379,7 @@ int pros_ap_startup_wait_for_entry(
 
     if (!mailbox || !wait_us || ((uintptr_t)mailbox & 63u) != 0u)
         return PROS_AP_STARTUP_EINVAL;
-    if (max_polls == 0u || max_polls > 1000u)
+    if (max_polls == 0u || max_polls > PROS_AP_STARTUP_MAX_READY_POLLS)
         return PROS_AP_STARTUP_ERANGE;
     if (mailbox->magic != PROS_AP_STARTUP_MAILBOX_MAGIC ||
         mailbox->version != PROS_AP_STARTUP_MAILBOX_VERSION ||
@@ -530,7 +530,7 @@ int pros_ap_startup_wait_for_ready(
 
     if (!mailbox || !wait_us || ((uintptr_t)mailbox & 63u) != 0u)
         return PROS_AP_STARTUP_EINVAL;
-    if (max_polls == 0u || max_polls > 1000u)
+    if (max_polls == 0u || max_polls > PROS_AP_STARTUP_MAX_READY_POLLS)
         return PROS_AP_STARTUP_ERANGE;
     if (mailbox->magic != PROS_AP_STARTUP_MAILBOX_MAGIC ||
         mailbox->version != PROS_AP_STARTUP_MAILBOX_VERSION ||
