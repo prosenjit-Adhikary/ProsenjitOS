@@ -385,3 +385,34 @@ done
 
 echo "ProsenjitOS: typed CPL0/CPL3 frame ABI and IPC wakeup source invariants passed"
 echo "ProsenjitOS: NMI/double-fault/page-fault IST assignments passed"
+
+# AP vector 0x40: local EOI/accounting, typed scheduler frame and deferred
+# stack-release handoff must all run on the destination CPU's own RSP0.
+lapic_timer_isr="$(sed -n '/^isr64:/,/^isr32:/p' "$ASM")"
+[[ -n "$lapic_timer_isr" ]] || { echo "LAPIC timer ISR64 missing" >&2; exit 1; }
+for invariant in \
+    'call kernel_lapic_timer_dispatch' \
+    'call kernel_lapic_timer_should_preempt' \
+    'call thread_schedule_interrupt_deferred' \
+    'call thread_switch_completion_stack_top' \
+    'call thread_finish_switch' \
+    'jz thread_switch_halt' \
+    'swapgs' \
+    'iretq'; do
+    grep -Fq "$invariant" <<<"$lapic_timer_isr" || {
+        echo "missing AP LAPIC timer ISR invariant: $invariant" >&2
+        exit 1
+    }
+done
+[[ "$(grep -Fc 'and rsp, -16' <<<"$lapic_timer_isr")" -eq 5 ]] || {
+    echo "AP timer ISR must align all five C-call sites" >&2
+    exit 1
+}
+[[ "$(grep -Ec '^[[:space:]]*call[[:space:]]' <<<"$lapic_timer_isr")" -eq 5 ]] || {
+    echo "AP timer ISR must make exactly five C calls" >&2
+    exit 1
+}
+grep -Fq 'idt_set_gate(64, isr64, 0)' "$ROOT/kernel/kernel.c" || {
+    echo "AP LAPIC timer vector is not installed" >&2
+    exit 1
+}
