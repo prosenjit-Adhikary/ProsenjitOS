@@ -4739,7 +4739,15 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     const uint64_t worker_stack_va = 0x0000008000004000ULL;
     const uint64_t worker_stack_2_va = 0x0000008000006000ULL;
     const uint64_t worker_stack_3_va = 0x0000008000008000ULL;
-    const uint64_t worker_stack_4_va = 0x000000800000A000ULL;
+    const uint64_t worker_stack_4_va = 0x0000008000010000ULL;
+    if (worker_stack_4_va <
+            PROSENJIT_USER_SMP_TLB_TEST_VA +
+                (uint64_t)KERNEL_SMP_RUNTIME_STRESS_ROUNDS * PROSENJIT_PAGE_SIZE &&
+        PROSENJIT_USER_SMP_TLB_TEST_VA <
+            worker_stack_4_va + PROSENJIT_PAGE_SIZE) {
+        serial_write("ProsenjitOS: ERROR CPL3 spare stack overlaps the SMP TLB reclaim probe range\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
     uint64_t worker_stack_existing = 0u;
     uint64_t worker_stack_flags = 0u;
     uint64_t worker_stack_page = physical_page_alloc_user();
