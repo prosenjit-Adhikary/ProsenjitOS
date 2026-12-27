@@ -69,6 +69,8 @@ int main(void)
     uint32_t surface[320u * 240u];
     const char *path = "paint_app_roundtrip.bmp";
     const char *other_path = "paint_app_different_size.bmp";
+    const char *adapter_open_path = "paint_adapter_open.bmp";
+
     memset(&app, 0, sizeof(app));
     CHECK(pros_paint_app_render(&app) == PROS_PAINT_EINVAL);
     CHECK(pros_paint_app_init(&app, 32u, 24u, 0xffffffffu,
@@ -105,23 +107,41 @@ int main(void)
     platform.choose_open_path = mock_choose_open;
     platform.choose_save_path = mock_choose_save;
     mock.save_path = "paint_adapter_saved.bmp";
-    mock.events[0] = (struct pros_paint_event){.type = PROS_PAINT_EVENT_KEY,
+    mock.events[0] = (struct pros_paint_event){.type = PROS_PAINT_EVENT_POINTER_DOWN,
+        .x = 150, .y = 150};
+    mock.events[1] = (struct pros_paint_event){.type = PROS_PAINT_EVENT_POINTER_UP,
+        .x = 170, .y = 150};
+    mock.events[2] = (struct pros_paint_event){.type = PROS_PAINT_EVENT_KEY,
         .key = 's', .modifiers = PROS_PAINT_MOD_CONTROL};
-    mock.events[1] = (struct pros_paint_event){.type = PROS_PAINT_EVENT_QUIT};
+    mock.events[3] = (struct pros_paint_event){.type = PROS_PAINT_EVENT_QUIT};
+    mock.event_count = 4u;
+    CHECK(pros_paint_app_run(&platform, 32u, 24u, 0xffffffffu) == PROS_PAINT_OK);
+    CHECK(mock.presents == 4u);
+    remove(mock.save_path);
+
+    {
+        struct pros_paint_canvas source;
+        CHECK(pros_paint_init(&source, 20u, 10u, 0xff123456u) == PROS_PAINT_OK);
+        CHECK(pros_paint_save_bmp(&source, adapter_open_path) == PROS_PAINT_OK);
+        pros_paint_destroy(&source);
+    }
+    mock.event_index = 0u;
     mock.event_count = 2u;
+    mock.open_path = adapter_open_path;
+    mock.events[0] = (struct pros_paint_event){.type = PROS_PAINT_EVENT_KEY,
+        .key = 'o', .modifiers = PROS_PAINT_MOD_CONTROL};
+    mock.events[1] = (struct pros_paint_event){.type = PROS_PAINT_EVENT_QUIT};
+    mock.presents = 0u;
     CHECK(pros_paint_app_run(&platform, 32u, 24u, 0xffffffffu) == PROS_PAINT_OK);
     CHECK(mock.presents == 2u);
-    remove(mock.save_path);
+    remove(adapter_open_path);
 
     mock.event_index = 0u;
     mock.event_count = 1u;
     mock.events[0] = (struct pros_paint_event){.type = PROS_PAINT_EVENT_KEY,
         .key = 'o', .modifiers = PROS_PAINT_MOD_CONTROL};
-    mock.open_path = "paint_adapter_saved.bmp";
-    mock.open_result = 0;
-    /* The previous run removed this path; an open failure must be propagated. */
+    mock.open_path = "paint_missing_file.bmp";
     CHECK(pros_paint_app_run(&platform, 32u, 24u, 0xffffffffu) == PROS_PAINT_EIO);
-    remove(mock.open_path);
 
     platform.abi_version++;
     CHECK(pros_paint_app_run(&platform, 32u, 24u, 0xffffffffu) == PROS_PAINT_EINVAL);
