@@ -12,8 +12,8 @@ mapfile -t timeout_values < <(
     sed -E 's/timeout (-k [0-9]+s )?([0-9]+)s.*/\2/'
 )
 
-if [[ "${#timeout_values[@]}" -ne 3 ]]; then
-  echo "::error::Expected exactly three QEMU boot-test commands (ISO, ISO without APIC, and native BIOS); found ${#timeout_values[@]}"
+if [[ "${#timeout_values[@]}" -ne 4 ]]; then
+  echo "::error::Expected exactly four QEMU boot-test commands (BIOS ISO, no-APIC ISO, UEFI/OVMF SMP ISO, and native BIOS); found ${#timeout_values[@]}"
   exit 1
 fi
 
@@ -24,4 +24,12 @@ for seconds in "${timeout_values[@]}"; do
   fi
 done
 
-echo "QEMU boot timeout policy test passed (ISO, no-APIC ISO, and native BIOS each have at least 30 seconds)."
+if ! grep -Fq -- '-machine q35,accel=tcg' "$workflow_file" ||
+   ! grep -Fq -- '-smp 2' "$workflow_file" ||
+   ! grep -Fq 'OVMF_CODE' "$workflow_file" ||
+   ! grep -Fq 'READY=0x0000000000000001, ONLINE=0x0000000000000001' "$workflow_file"; then
+  echo "::error::UEFI AP-startup boot must use OVMF, two vCPUs, and require one READY AP while only the BSP remains online."
+  exit 1
+fi
+
+echo "QEMU boot timeout policy test passed (BIOS ISO, no-APIC ISO, UEFI/OVMF two-vCPU AP startup, and native BIOS each have at least 30 seconds)."
