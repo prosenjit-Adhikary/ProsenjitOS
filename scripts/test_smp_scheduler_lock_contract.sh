@@ -48,6 +48,10 @@ grep -q 'kernel_stack_top' "$T"
 grep -q 'thread_stack_active_on_any_cpu(thread)' "$T"
 grep -q 'thread_is_current_on_any_cpu(thread)' "$T"
 
+# Cross-CPU user-handoff accounting must not lose simultaneous AP increments.
+grep -Fq '__atomic_add_fetch(&user_user_handoff_count, 1u, __ATOMIC_RELAXED)' "$T"
+! grep -Fq '++user_user_handoff_count' "$T"
+
 grep -Fq 'cpu->is_bsp > 1u' "$H"
 grep -Fq 'cpu->is_bsp == 1u' "$H"
 grep -Fq 'cpu->ipi_ready, __ATOMIC_ACQUIRE' "$H"
@@ -158,4 +162,26 @@ awk '
     echo "AP runtime transitions/ONLINE publication are not fully ordered" >&2
     exit 1
 }
+# The AP scheduler admission consumes one process worker on each admitted AP.
+# A distinct, already-mapped spare CPL3 worker must be enqueued only after that
+# admission completes, otherwise all CPUs can own one user thread and leave the
+# shared run queue empty before the timer-preemption regression begins.
+grep -Fq 'worker_thread_4' "$K"
+grep -Fq 'worker_stack_4_va' "$K"
+grep -Fq 'CPL3 spare process worker queued after AP admission' "$K"
+python3 - "$K" <<'PY'
+from pathlib import Path
+import sys
+
+source = Path(sys.argv[1]).read_text()
+stack_map = source.find('kernel_smp_map_private_user_stack(\n            &init_process, worker_stack_4_va)')
+ap_admission = source.find('kernel_ap_admit_ready_cpus(expected_process_threads)')
+reserve_worker = source.find('kernel_smp_prepare_user_worker_thread(\n            &worker_thread_4,')
+marker = source.find('CPL3 spare process worker queued after AP admission')
+if min(stack_map, ap_admission, reserve_worker, marker) < 0 or not (
+    stack_map < ap_admission < reserve_worker < marker
+):
+    raise SystemExit('CPL3 scheduler spare-worker ordering is unsafe')
+PY
+
 echo "smp_scheduler_lock_contract: PASS"
