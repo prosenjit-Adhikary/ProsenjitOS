@@ -22,7 +22,7 @@ dispatch="$(line_of 'call timer_dispatch')"
 preempt="$(line_of 'call timer_should_preempt')"
 save_decision="$(line_of 'mov r12d, eax')"
 eoi="$(line_of 'call pic_eoi_master')"
-schedule="$(line_of 'call thread_schedule_interrupt')"
+schedule="$(line_of 'call thread_schedule_interrupt_deferred')"
 frame_kind="$(line_of 'mov esi, 1')"
 frame_kind_test="$(grep -nF 'test qword [rbx + 144], 3' <<<"$isr" | tail -n1 | cut -d: -f1)"
 user_frame_kind="$(line_of 'mov esi, 2')"
@@ -46,7 +46,7 @@ grep -Fq 'test qword [rbx + 128], 3' <<<"$syscall_isr" || {
     echo "syscall entry does not derive frame kind from saved CS" >&2
     exit 1
 }
-grep -Fq 'call thread_schedule_interrupt' <<<"$syscall_isr" || {
+grep -Fq 'call thread_schedule_interrupt_deferred' <<<"$syscall_isr" || {
     echo "syscall entry does not use the typed scheduler handoff" >&2
     exit 1
 }
@@ -79,7 +79,7 @@ awk '
 }
 
 alignment_count="$(grep -Fc 'and rsp, -16' <<<"$isr")"
-[[ "$alignment_count" -eq 4 ]] || {
+[[ "$alignment_count" -eq 6 ]] || {
     echo "expected four explicitly aligned C-call sites in ISR32; found $alignment_count" >&2
     exit 1
 }
@@ -112,7 +112,7 @@ assert_aligned_call_and_restore() {
 assert_aligned_call_and_restore timer_dispatch
 assert_aligned_call_and_restore timer_should_preempt
 assert_aligned_call_and_restore pic_eoi_master
-assert_aligned_call_and_restore thread_schedule_interrupt
+assert_aligned_call_and_restore thread_schedule_interrupt_deferred
 
 eoi_count="$(grep -Fc 'call pic_eoi_master' <<<"$isr")"
 [[ "$eoi_count" -eq 1 ]] || {
@@ -269,7 +269,7 @@ done
 syscall_cs_test="$(grep -nF 'test qword [rbx + 128], 3' <<<"$syscall_isr" | tail -n1 | cut -d: -f1)"
 syscall_kernel_kind="$(grep -nF 'mov esi, 1' <<<"$syscall_isr" | cut -d: -f1)"
 syscall_user_kind="$(grep -nF 'mov esi, 2' <<<"$syscall_isr" | cut -d: -f1)"
-syscall_schedule="$(grep -nF 'call thread_schedule_interrupt' <<<"$syscall_isr" | cut -d: -f1)"
+syscall_schedule="$(grep -nF 'call thread_schedule_interrupt_deferred' <<<"$syscall_isr" | cut -d: -f1)"
 [[ -n "$syscall_cs_test" && -n "$syscall_kernel_kind" && \
    -n "$syscall_user_kind" && -n "$syscall_schedule" ]] || {
     echo "syscall frame-kind dispatch is incomplete" >&2
