@@ -625,7 +625,8 @@ static int thread_process_runnable(const struct pros_thread *thread) {
     /* Reaping closes scheduler admission before another CPU can pick a
      * process-owned thread, even while the process state remains RUNNING. */
     if (__atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u ||
-        process->quarantined ||
+        atomic_load_explicit(&process->quarantined,
+                             memory_order_acquire) != 0u ||
         (state != PROS_PROCESS_READY && state != PROS_PROCESS_RUNNING))
         return 0;
     return 1;
@@ -640,7 +641,8 @@ static uint32_t thread_ineligible_state(const struct pros_thread *thread) {
         !thread->process)
         return PROS_THREAD_DEAD;
     uint32_t state = process_state(thread->process);
-    return (thread->process->quarantined ||
+    return (atomic_load_explicit(&thread->process->quarantined,
+                                 memory_order_acquire) != 0u ||
             state == PROS_PROCESS_BLOCKED)
         ? PROS_THREAD_BLOCKED : PROS_THREAD_DEAD;
 }

@@ -55,6 +55,7 @@ grep -Fq 'cpu->bootstrap_stack_top != 0u' "$H"
 grep -Fq 'thread_registry_lock = PROS_TICKET_LOCK_INITIALIZER' "$T"
 grep -Fq '_Atomic uint32_t state' "$ROOT/kernel/include/thread.h"
 grep -Fq '_Atomic(void *) wait_channel' "$ROOT/kernel/include/thread.h"
+grep -Fq '_Atomic uint8_t quarantined' "$ROOT/kernel/include/process.h"
 registry_lock_calls="$(grep -Fc 'thread_registry_lock_acquire()' "$T")"
 [[ "$registry_lock_calls" -ge 10 ]] || {
     echo "thread registry traversals/mutations lack SMP lock coverage" >&2

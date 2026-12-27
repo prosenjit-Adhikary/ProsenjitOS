@@ -441,7 +441,7 @@ int process_init(struct pros_process *process,
     atomic_init(&process->state, PROS_PROCESS_NEW);
     atomic_init(&process->reaping, 0u);
     process->exit_code = 0;
-    process->quarantined = 0;
+    atomic_init(&process->quarantined, 0u);
     process->quarantine_previous_state = 0;
     process->user_entry = 0;
     process->user_stack_top = 0;
@@ -586,7 +586,7 @@ int process_exit(struct pros_process *process, int32_t exit_code)
         return -1;
     }
     process->exit_code = exit_code;
-    process->quarantined = 0u;
+    atomic_store_explicit(&process->quarantined, 0u, memory_order_release);
     process->quarantine_previous_state = 0u;
     __atomic_store_n(&process->state, PROS_PROCESS_ZOMBIE, __ATOMIC_RELEASE);
     __atomic_store_n(&process->reaping, 0u, __ATOMIC_RELEASE);
@@ -695,7 +695,8 @@ int process_set_state(struct pros_process *process, uint32_t state)
         __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u ||
         (__atomic_load_n(&process->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_DEAD &&
          state != PROS_PROCESS_DEAD) ||
-        (process->quarantined && state != PROS_PROCESS_BLOCKED)) {
+        (atomic_load_explicit(&process->quarantined, memory_order_acquire) != 0u &&
+         state != PROS_PROCESS_BLOCKED)) {
         pros_ticket_lock_release(&process_registry_lock, flags);
         return -1;
     }
