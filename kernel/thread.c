@@ -13,6 +13,9 @@ extern int cpu_set_kernel_stack(uint64_t stack_top);
 #include "paging.h"
 #include "ticket_lock.h"
 #include "scheduler_cpu_admission.h"
+#ifndef PROSENJIT_HOST_TEST
+#include "smp_ipi.h"
+#endif
 
 static struct pros_thread *runq_head;
 static struct pros_thread *runq_tail;
@@ -1422,6 +1425,13 @@ int thread_wake(struct pros_thread *thread) {
     if (blocked_syscall != 0) thread->blocked_syscall = 0;
     thread->wait_channel = 0;
     thread_runq_lock_release(flags);
+#ifndef PROSENJIT_HOST_TEST
+    /*
+     * The runnable item is visible before peers are notified. If an IPI send
+     * is ambiguous, its per-CPU pending bit remains published for retry.
+     */
+    (void)pros_smp_ipi_kick_online_cpus();
+#endif
     return 0;
 }
 
