@@ -21,7 +21,7 @@ struct startup_trace {
     uint32_t init_count;
     uint32_t sipi_vectors[2];
     uint32_t sipi_count;
-    uint32_t waits[1024];
+    uint32_t waits[PROS_AP_STARTUP_MAX_READY_POLLS];
     uint32_t wait_count;
     uint8_t enter_on_first_sipi_wait;
     uint8_t fail_wait;
@@ -57,7 +57,7 @@ static int trace_send_sipi(void *opaque, uint32_t apic_id, uint8_t vector)
 static int trace_wait(void *opaque, uint32_t microseconds)
 {
     struct startup_trace *trace = opaque;
-    if (!trace || trace->wait_count >= 1024u)
+    if (!trace || trace->wait_count >= PROS_AP_STARTUP_MAX_READY_POLLS)
         return -1;
     trace->waits[trace->wait_count++] = microseconds;
     if (trace->ready_on_wait_number != 0u &&
