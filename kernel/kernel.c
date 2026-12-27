@@ -914,8 +914,9 @@ static __attribute__((noreturn)) void kernel_ap_entry_fail(
 }
 
 /*
- * AP-local LAPIC timer diagnostic. During this foundation stage a local tick
- * is accounted and EOIed, but never schedules while AP admission is closed.
+ * AP-local LAPIC timer dispatch. The diagnostic one-shot tick is accepted
+ * before ONLINE publication; periodic ticks become scheduler-preemption
+ * opportunities only after the BSP has admitted this CPU.
  */
 void kernel_lapic_timer_dispatch(void)
 {
@@ -977,6 +978,69 @@ static int kernel_ap_lapic_timer_selftest(
     pros_apic_lapic_disable_delivery(registers, max_lvt_entry);
     return 0;
 }
+
+int kernel_lapic_timer_should_preempt(void)
+{
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    uint64_t ticks;
+    uint64_t last;
+
+    if (!cpu ||
+        __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 1u ||
+        __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 1u)
+        return 0;
+
+    ticks = __atomic_load_n(&cpu->timer_local_tick_count, __ATOMIC_ACQUIRE);
+    last = __atomic_load_n(&cpu->timer_last_preempt_tick, __ATOMIC_ACQUIRE);
+    if (ticks <= last || ticks - last < 10u)
+        return 0;
+
+    /* This handler runs with local interrupts disabled on its owning CPU. */
+    __atomic_store_n(&cpu->timer_last_preempt_tick, ticks, __ATOMIC_RELEASE);
+    return 1;
+}
+
+/* The AP parks on its own bootstrap stack until the BSP release-publishes
+ * ONLINE. It never reads the shared startup mailbox after READY. */
+static __attribute__((noreturn, noinline, used))
+void kernel_ap_idle_wait_loop(struct pros_cpu_local *cpu)
+{
+    if (!cpu)
+        kernel_ap_entry_halt();
+    while (__atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) == 0u)
+        __asm__ volatile ("pause" ::: "memory");
+    if (__atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 1u ||
+        __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 1u)
+        kernel_ap_entry_halt();
+    for (;;)
+        __asm__ volatile ("sti; hlt" ::: "memory");
+}
+
+static __attribute__((noreturn, noinline))
+void kernel_ap_idle_on_bootstrap_stack(struct pros_cpu_local *cpu)
+{
+    uint64_t top;
+
+    if (!cpu)
+        kernel_ap_entry_halt();
+    top = __atomic_load_n(&cpu->bootstrap_stack_top, __ATOMIC_ACQUIRE);
+    if (top < 0xFFFF800000000000ULL || (top & 0xFULL) != 0u)
+        kernel_ap_entry_halt();
+
+    __asm__ volatile (
+        "movq %1, %%rdi\n"
+        "movq %0, %%rsp\n"
+        "andq $-16, %%rsp\n"
+        "call kernel_ap_idle_wait_loop\n"
+        "ud2\n"
+        :
+        : "r"(top), "r"(cpu)
+        : "rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10",
+          "r11", "cc", "memory");
+    __builtin_unreachable();
+}
+
+static uint32_t boot_ap_ready_count;
 
 /*
  * Called only by the validated real-mode SIPI trampoline after its 32-bit
@@ -1148,9 +1212,23 @@ void pros_ap_kernel_entry(struct pros_ap_startup_mailbox *mailbox,
         __atomic_load_n(&cpu->ap_timer_test_state, __ATOMIC_ACQUIRE) != 1u)
         kernel_ap_entry_fail(mailbox);
 
-    /* Runtime READY is published only after descriptors, GS, timer and masked LAPIC
-     * verification. The mailbox READY edge is last; after it the AP never
-     * dereferences the shared mailbox again. */
+    /*
+     * Switch from the verified one-shot diagnostic to the periodic local
+     * timer while IF is still clear. IPI readiness is published only after
+     * the AP's private IDT, local EOI path and periodic timer are operational.
+     */
+    if (pros_apic_lapic_timer_start_periodic(
+            lapic_registers, apic_info.max_lvt_entry, 250000u) !=
+                PROS_APIC_OK ||
+        (lapic_registers[0x0F0u / 4u] & (1u << 8)) == 0u ||
+        (lapic_registers[0x320u / 4u] & (1u << 16)) != 0u ||
+        (lapic_registers[0x320u / 4u] & (1u << 17)) == 0u)
+        kernel_ap_entry_fail(mailbox);
+    __atomic_store_n(&cpu->ipi_ready, 1u, __ATOMIC_RELEASE);
+
+    /* Runtime READY is published only after descriptors, GS, periodic timer
+     * and IPI readiness. The mailbox READY edge is last; after it the AP
+     * never dereferences the shared mailbox again. */
     if (pros_cpu_runtime_mark_ready(&boot_cpu_runtime_state, logical_id,
                                    observed_apic_id) != PROS_CPU_RUNTIME_OK)
         kernel_ap_entry_fail(mailbox);
@@ -1159,7 +1237,7 @@ void pros_ap_kernel_entry(struct pros_ap_startup_mailbox *mailbox,
             PROS_AP_STARTUP_STATE_READY) != PROS_AP_STARTUP_OK)
         kernel_ap_entry_halt();
 
-    kernel_ap_entry_halt();
+    kernel_ap_idle_on_bootstrap_stack(cpu);
 }
 
 static int kernel_ap_startup_send_init(void *context,
@@ -1381,7 +1459,7 @@ static int kernel_ap_startup_all(void)
             pros_cpu_runtime_state(&boot_cpu_runtime_state, logical_id) !=
                 PROS_CPU_READY ||
             __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u ||
-            __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 0u ||
+            __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 1u ||
             __atomic_load_n(&cpu->ap_timer_test_state, __ATOMIC_ACQUIRE) != 1u ||
             __atomic_load_n(&cpu->timer_local_tick_count, __ATOMIC_ACQUIRE) == 0u ||
             __atomic_load_n(&cpu->lapic_timer_eoi_count, __ATOMIC_ACQUIRE) == 0u) {
@@ -1397,7 +1475,7 @@ static int kernel_ap_startup_all(void)
             break;
         }
 
-        serial_write("ProsenjitOS: AP-local LAPIC one-shot timer/EOI validation passed; CPU=");
+        serial_write("ProsenjitOS: AP-local LAPIC one-shot and periodic timer setup passed; CPU=");
         serial_hex64(logical_id);
         serial_write("; ticks=");
         serial_hex64(__atomic_load_n(&cpu->timer_local_tick_count,
@@ -1423,7 +1501,120 @@ static int kernel_ap_startup_all(void)
     serial_write(", ONLINE=");
     serial_hex64(pros_cpu_runtime_online_count(&boot_cpu_runtime_state));
     serial_write("\n");
+    boot_ap_ready_count = ready_count;
     return (int)ready_count;
+}
+
+/*
+ * The AP startup phase runs before heap/process/thread initialization. This
+ * later handoff is called only after all BSP self-tests and the boot process
+ * are ready. Per-CPU ownership, reaping pins, TSS stacks, and TLB shootdown
+ * acknowledgement are established before ONLINE is release-published.
+ */
+static int kernel_ap_admit_ready_cpus(void)
+{
+    uint64_t saved_flags;
+    uint64_t timer_ticks_before[PROS_CPU_TOPOLOGY_MAX_CPUS] = {0};
+    uint64_t timer_eoi_before[PROS_CPU_TOPOLOGY_MAX_CPUS] = {0};
+    uint32_t admitted = 0u;
+
+    if (boot_ap_ready_count == 0u)
+        return 0;
+    if (boot_ap_ready_count + 1u != boot_cpu_topology_state.count)
+        return -1;
+
+    __asm__ volatile ("pushfq; popq %0; cli"
+                      : "=r"(saved_flags) : : "memory");
+    for (uint32_t i = 0u; i < boot_cpu_topology_state.count; ++i) {
+        struct pros_cpu_local *cpu;
+        uint32_t state;
+        if (i == boot_cpu_topology_state.bsp_index)
+            continue;
+        cpu = pros_cpu_local_by_id(&boot_cpu_local_registry, i);
+        state = pros_cpu_runtime_state(&boot_cpu_runtime_state, i);
+        if (!cpu || state != PROS_CPU_READY ||
+            cpu->is_bsp != 0u ||
+            __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u ||
+            __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 1u ||
+            cpu->arch_state == 0u || cpu->idt_base == 0u ||
+            cpu->idt_limit != 4095u ||
+            cpu->gdt_base == 0u || cpu->tss_selector == 0u ||
+            cpu->bootstrap_stack_top == 0u ||
+            __atomic_load_n(&cpu->ap_timer_test_state, __ATOMIC_ACQUIRE) != 1u ||
+            __atomic_load_n(&cpu->timer_local_tick_count, __ATOMIC_ACQUIRE) == 0u ||
+            __atomic_load_n(&cpu->lapic_timer_eoi_count, __ATOMIC_ACQUIRE) == 0u) {
+            if (saved_flags & (1ULL << 9))
+                __asm__ volatile ("sti" ::: "memory");
+            return -1;
+        }
+
+        timer_ticks_before[i] = __atomic_load_n(
+            &cpu->timer_local_tick_count, __ATOMIC_ACQUIRE);
+        timer_eoi_before[i] = __atomic_load_n(
+            &cpu->lapic_timer_eoi_count, __ATOMIC_ACQUIRE);
+
+        if (pros_cpu_runtime_mark_online(
+                &boot_cpu_runtime_state, i, cpu->apic_id) !=
+            PROS_CPU_RUNTIME_OK) {
+            if (saved_flags & (1ULL << 9))
+                __asm__ volatile ("sti" ::: "memory");
+            return -1;
+        }
+        __atomic_store_n(&cpu->online, 1u, __ATOMIC_RELEASE);
+        ++admitted;
+    }
+
+    if (saved_flags & (1ULL << 9))
+        __asm__ volatile ("sti" ::: "memory");
+
+    /*
+     * Do not report ONLINE success from the publication alone: prove that
+     * every AP left its private bootstrap wait loop and serviced a new local
+     * timer interrupt with a matching local EOI after admission.
+     */
+    for (uint32_t i = 0u; i < boot_cpu_topology_state.count; ++i) {
+        struct pros_cpu_local *cpu;
+        uint8_t timer_progress = 0u;
+        if (i == boot_cpu_topology_state.bsp_index)
+            continue;
+        cpu = &boot_cpu_local_registry.cpus[i];
+        for (uint32_t spins = 0u; spins < 100000000u; ++spins) {
+            if (__atomic_load_n(&cpu->timer_local_tick_count,
+                                __ATOMIC_ACQUIRE) > timer_ticks_before[i] &&
+                __atomic_load_n(&cpu->lapic_timer_eoi_count,
+                                __ATOMIC_ACQUIRE) > timer_eoi_before[i]) {
+                timer_progress = 1u;
+                break;
+            }
+            __asm__ volatile ("pause" ::: "memory");
+        }
+        if (!timer_progress ||
+            __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 1u ||
+            __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 1u ||
+            pros_cpu_runtime_state(&boot_cpu_runtime_state, i) !=
+                PROS_CPU_ONLINE)
+            return -1;
+
+        serial_write("ProsenjitOS: AP online/scheduler admission passed; CPU=");
+        serial_hex64(i);
+        serial_write("; local timer ticks=");
+        serial_hex64(__atomic_load_n(&cpu->timer_local_tick_count,
+                                     __ATOMIC_ACQUIRE));
+        serial_write("; local EOI=");
+        serial_hex64(__atomic_load_n(&cpu->lapic_timer_eoi_count,
+                                     __ATOMIC_ACQUIRE));
+        serial_write("\n");
+    }
+
+    if (admitted != boot_ap_ready_count ||
+        pros_cpu_runtime_online_count(&boot_cpu_runtime_state) != admitted + 1u ||
+        pros_cpu_local_validate(&boot_cpu_local_registry) != PROS_CPU_LOCAL_OK)
+        return -1;
+
+    serial_write("ProsenjitOS: AP periodic local timer runtime validation passed; ONLINE=");
+    serial_hex64(pros_cpu_runtime_online_count(&boot_cpu_runtime_state));
+    serial_write("\n");
+    return (int)admitted;
 }
 
 uint64_t kernel_exception_count(void) { return health_exception_count; }
@@ -2058,7 +2249,13 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: MSR/APIC capability unavailable; retaining PIC/PIT scheduler clock\n");
     }
 
-    (void)kernel_ap_startup_all();
+    {
+        int ap_startup_rc = kernel_ap_startup_all();
+        if (ap_startup_rc < 0) {
+            serial_write("ProsenjitOS: ERROR AP startup/READY validation failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
 
     if (heap_init() != 0) {
         serial_write("ProsenjitOS: ERROR kernel heap initialization failed\n");
@@ -3854,6 +4051,13 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     serial_write("ProsenjitOS: second CPL3 thread and private user stack published\n");
     serial_write("ProsenjitOS: initial CPL3 thread FS/GS state validated\n");
+    {
+        int ap_admitted = kernel_ap_admit_ready_cpus();
+        if (ap_admitted < 0) {
+            serial_write("ProsenjitOS: ERROR AP ONLINE admission or periodic timer runtime validation failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
     serial_write("ProsenjitOS: entering two-thread CPL3 timer-preemption test\n");
     enter_user_mode(elf_result.entry, elf_result.stack_top, user_test_handle);
 }
