@@ -133,6 +133,7 @@ static uint8_t boot_physical_address_bits;
 static uint64_t boot_ap_trampoline_page_physical;
 static uint64_t boot_ap_mailbox_physical;
 static uint64_t boot_ap_startup_generation;
+static uint32_t boot_ap_current_logical_id;
 static uint32_t boot_ap_ready_count;
 
 /* BSP is the only online CPU; APs may reach READY but remain offline. */
@@ -954,6 +955,9 @@ static void kernel_ap_c_entry_halt(
 {
     if (mailbox)
         (void)pros_ap_startup_fail(mailbox, &boot_cpu_runtime_state);
+    if (boot_ap_current_logical_id < boot_cpu_topology_state.count)
+        (void)pros_cpu_runtime_mark_failed(
+            &boot_cpu_runtime_state, boot_ap_current_logical_id);
     for (;;) __asm__ volatile ("cli; hlt");
 }
 
@@ -984,6 +988,7 @@ void kernel_ap_c_entry(struct pros_ap_startup_mailbox *mailbox,
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
     if (mailbox->generation == 0u ||
         mailbox->generation != boot_ap_startup_generation ||
+        logical != boot_ap_current_logical_id ||
         mailbox->logical_id != logical ||
         mailbox->target_apic_id != (uint32_t)observed_apic_id ||
         mailbox->lapic_physical_base != boot_lapic_probe.physical_address ||
@@ -1212,6 +1217,7 @@ static int kernel_ap_startup_all(void)
             startup_rc = -1;
             break;
         }
+        boot_ap_current_logical_id = logical;
         ++boot_ap_startup_generation;
         rc = pros_ap_startup_mailbox_prepare(
             mailbox, boot_ap_mailbox_physical, page_physical,
@@ -1226,6 +1232,7 @@ static int kernel_ap_startup_all(void)
             serial_write(" rc=");
             serial_hex64((uint64_t)(int64_t)rc);
             serial_write("\\n");
+            (void)pros_cpu_runtime_mark_failed(&boot_cpu_runtime_state, logical);
             startup_rc = rc;
             break;
         }
@@ -1242,6 +1249,7 @@ static int kernel_ap_startup_all(void)
             serial_write(" rc=");
             serial_hex64((uint64_t)(int64_t)rc);
             serial_write("\\n");
+            (void)pros_cpu_runtime_mark_failed(&boot_cpu_runtime_state, logical);
             startup_rc = rc;
             /* Do not reuse the low page after a failed/ambiguous startup. */
             break;

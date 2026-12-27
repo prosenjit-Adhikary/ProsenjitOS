@@ -78,7 +78,7 @@ pros_ap_long_mode_entry:
     mov rax, [r8 + MB_GDT_BASE]
     mov [rsp + 2], rax
     mov r11, [rax + 24]
-    mov rdx, 0x00AF9A000000FFFF
+    mov rdx, 0x00AF9B000000FFFF
     mov [rax + 24], rdx
     lgdt [rsp]
     lidt [rel kernel_ap_early_idtr_kernel]
