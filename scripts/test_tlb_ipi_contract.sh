@@ -186,19 +186,59 @@ if min(periodic_timer, ipi_ready, stack_switch) < 0 or not (
         periodic_timer < ipi_ready < stack_switch):
     raise SystemExit("AP IPI readiness must follow timer setup before bootstrap-stack handoff")
 
+entry_startup = body(kernel, "void pros_ap_kernel_entry(")
 ready_idle = body(kernel, "void kernel_ap_ready_idle_entry(")
 bootstrap_handoff = body(kernel, "void kernel_ap_idle_on_bootstrap_stack(")
-for token in ("periodic_ticks_before", "periodic_timer_delivered",
+admit = body(kernel, "static int kernel_ap_admit_ready_cpus(")
+
+# The first periodic timer/EOI is validated in AP C-entry before the
+# final private bootstrap stack handoff.
+for token in ("periodic_ticks_before", "periodic_eoi_before",
+              "periodic_timer_delivered",
+              "kernel_ap_idle_on_bootstrap_stack(cpu, mailbox)"):
+    if token not in entry_startup:
+        raise SystemExit(f"AP C-entry periodic timer proof is missing: {token}")
+entry_positions = [entry_startup.find(token) for token in (
+    "periodic_ticks_before", "periodic_eoi_before",
+    "periodic_timer_delivered",
+    "kernel_ap_idle_on_bootstrap_stack(cpu, mailbox)")]
+if not all(pos >= 0 for pos in entry_positions) or entry_positions != sorted(entry_positions):
+    raise SystemExit("AP C-entry must prove periodic timer/EOI before final stack handoff")
+
+# READY is published from the final stack after confirming the C-entry proof;
+# do not wait for another pre-READY timer event against the BSP deadline.
+for token in ("timer_local_tick_count, __ATOMIC_ACQUIRE) < 2u",
+              "lapic_timer_eoi_count, __ATOMIC_ACQUIRE) < 2u",
               "pros_cpu_runtime_mark_ready(",
-              "PROS_AP_STARTUP_STATE_READY", "kernel_ap_idle_wait_loop(cpu)"):
+              "PROS_AP_STARTUP_STATE_READY",
+              "kernel_ap_idle_wait_loop(cpu)"):
     if token not in ready_idle:
         raise SystemExit(f"bootstrap READY helper is missing: {token}")
-ready_checks = [ready_idle.find(token) for token in (
-    "periodic_ticks_before", "periodic_timer_delivered",
-    "pros_cpu_runtime_mark_ready(", "PROS_AP_STARTUP_STATE_READY",
-    "kernel_ap_idle_wait_loop(cpu)")]
-if not all(pos >= 0 for pos in ready_checks) or ready_checks != sorted(ready_checks):
-    raise SystemExit("runtime/mailbox READY must follow bootstrap-stack timer/EOI validation")
+if "periodic_ticks_before" in ready_idle or "periodic_timer_delivered" in ready_idle:
+    raise SystemExit("bootstrap READY helper must not perform a second pre-READY timer wait")
+ready_positions = [ready_idle.find(token) for token in (
+    "timer_local_tick_count", "pros_cpu_runtime_mark_ready(",
+    "PROS_AP_STARTUP_STATE_READY", "kernel_ap_idle_wait_loop(cpu)")]
+if not all(pos >= 0 for pos in ready_positions) or ready_positions != sorted(ready_positions):
+    raise SystemExit("runtime/mailbox READY must follow C-entry timer proof")
+
+# The final bootstrap/idle stack must take a subsequent timer/EOI after the
+# BSP publishes ONLINE; keep that independent of READY polling.
+for token in ("pros_cpu_runtime_mark_online(",
+              "__atomic_store_n(&cpu->online, 1u, __ATOMIC_RELEASE)",
+              "timer_ticks_before", "timer_eoi_before",
+              "timer_progress", '"post-ONLINE-timer/EOI"'):
+    if token not in admit:
+        raise SystemExit(f"post-ONLINE final-stack timer/EOI gate is missing: {token}")
+online_publish = admit.find("__atomic_store_n(&cpu->online, 1u, __ATOMIC_RELEASE)")
+tick_snapshot = admit.find("timer_ticks_before[i] =")
+eoi_snapshot = admit.find("timer_eoi_before[i] =")
+timer_wait = admit.find("timer_progress = 1u")
+if min(online_publish, tick_snapshot, eoi_snapshot, timer_wait) < 0 or not (
+        online_publish < tick_snapshot < timer_wait and
+        online_publish < eoi_snapshot < timer_wait):
+    raise SystemExit("final-stack timer/EOI must be checked after ONLINE publication")
+
 for token in ("call kernel_ap_ready_idle_entry", "movq %2, %%rsi",
               "movq %1, %%rdi", "movq %0, %%rsp"):
     if token not in bootstrap_handoff:
@@ -207,5 +247,5 @@ outside_adapters = kernel.replace(init_adapter, "").replace(sipi_adapter, "")
 if "pros_apic_send_ipi(" in outside_adapters:
     raise SystemExit("TLB/reschedule or other runtime IPI send is not yet admitted")
 
-print("TLB/reschedule IPI IDT, dispatch, EOI and generation/quarantine contracts passed; only bounded physical-unicast AP INIT/SIPI are admitted before scheduler/TLB gates.")
+print("TLB/reschedule IPI IDT, dispatch, EOI and generation/quarantine contracts passed; C-entry timer proof precedes READY and final-stack timer/EOI is checked after ONLINE.")
 PY
