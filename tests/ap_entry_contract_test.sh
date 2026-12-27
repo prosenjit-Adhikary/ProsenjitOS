@@ -113,11 +113,11 @@ for token in ("__atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u",
               "__atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 1u",
               "__atomic_load_n(&cpu->timer_local_tick_count, __ATOMIC_ACQUIRE) < 2u",
               "__atomic_load_n(&cpu->lapic_timer_eoi_count, __ATOMIC_ACQUIRE) < 2u",
-              'serial_write("ProsenjitOS: AP final bootstrap stack entered; CPU=")',
+              'serial_write_hex64_line("ProsenjitOS: AP final bootstrap stack entered; CPU=", cpu->logical_id, "\\n")',
               "pros_cpu_runtime_mark_ready(",
-              'serial_write("ProsenjitOS: AP runtime READY published; CPU=")',
+              'serial_write_hex64_line("ProsenjitOS: AP runtime READY published; CPU=", cpu->logical_id, "\\n")',
               "PROS_AP_STARTUP_STATE_READY",
-              'serial_write("ProsenjitOS: AP mailbox READY published; CPU=")',
+              'serial_write_hex64_line("ProsenjitOS: AP mailbox READY published; CPU=", cpu->logical_id, "\\n")',
               "kernel_ap_idle_wait_loop(cpu)"):
     if token not in ready_idle:
         raise SystemExit(f"bootstrap READY contract missing: {token}")
