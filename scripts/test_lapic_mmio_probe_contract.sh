@@ -75,10 +75,18 @@ grep -Fq 'pros_ap_startup_mailbox_validate(' <<<"$entry"
 grep -Fq 'pros_cpu_runtime_mark_ready(&boot_cpu_runtime_state' <<<"$entry"
 grep -Fq 'cpu->online, __ATOMIC_ACQUIRE) != 0u' <<<"$entry"
 grep -Fq 'cpu->ipi_ready, __ATOMIC_ACQUIRE) != 0u' <<<"$entry"
-if grep -Eq 'pros_cpu_runtime_mark_online|cpu->online, *1u|cpu->ipi_ready, *1u' <<<"$entry"; then
-    echo "::error::AP C-entry must stop at READY; it cannot publish ONLINE or IPI readiness" >&2
+if grep -Eq 'pros_cpu_runtime_mark_online|cpu->online, *1u' <<<"$entry"; then
+    echo "::error::AP C-entry must not publish ONLINE; only BSP admission may do so." >&2
     exit 1
 fi
+grep -Fq '__atomic_store_n(&cpu->ipi_ready, 1u, __ATOMIC_RELEASE)' <<<"$entry"
+grep -Fq 'pros_apic_lapic_timer_start_periodic(' <<<"$entry"
+grep -Fq 'kernel_ap_idle_on_bootstrap_stack(cpu)' <<<"$entry"
+admit="$(sed -n '/^static int kernel_ap_admit_ready_cpus(/,/^}/p' "$KERNEL")"
+grep -Fq 'pros_cpu_runtime_mark_online(' <<<"$admit"
+grep -Fq '__atomic_store_n(&cpu->online, 1u, __ATOMIC_RELEASE)' <<<"$admit"
+grep -Fq 'timer_ticks_before' <<<"$admit"
+grep -Fq 'pros_cpu_local_validate(&boot_cpu_local_registry)' <<<"$admit"
 if grep -Eq 'pros_apic_write_base_msr|pros_apic_lapic_initialize|registers\[[^]]+\][[:space:]]*=' <<<"$probe"; then
     echo "::error::BSP LAPIC admission probe must remain read-only" >&2
     exit 1
@@ -86,6 +94,8 @@ fi
 
 grep -Fq 'pros_apic_encode_lapic_timer' "$POLICY"
 grep -Fq 'pros_apic_lapic_timer_start' "$HW"
+grep -Fq 'pros_apic_encode_lapic_timer_periodic' "$POLICY"
+grep -Fq 'pros_apic_lapic_timer_start_periodic' "$HW"
 grep -Fq 'LAPIC_DIVIDE_CONFIG' "$HW"
 grep -Fq 'LAPIC_INITIAL_COUNT' "$HW"
 grep -Fq 'kernel_ap_lapic_timer_selftest' "$KERNEL"
@@ -96,6 +106,10 @@ grep -Fq 'lapic_timer_eoi_count' "$KERNEL"
 grep -Fq 'idt_set_gate(64, isr64, 0)' "$KERNEL"
 grep -Fq 'global isr64' "$ROOT/kernel/idt.asm"
 grep -Fq 'call kernel_lapic_timer_dispatch' "$ROOT/kernel/idt.asm"
+grep -Fq 'call kernel_lapic_timer_should_preempt' "$ROOT/kernel/idt.asm"
+grep -Fq 'call thread_schedule_interrupt_deferred' "$ROOT/kernel/idt.asm"
+grep -Fq 'kernel_lapic_timer_should_preempt(void)' "$KERNEL"
+grep -Fq 'ticks - last < 10u' "$KERNEL"
 grep -Fq 'pros_apic_lapic_disable_delivery(registers, max_lvt_entry)' "$KERNEL"
 
 echo "Read-only BSP LAPIC probe and gated AP INIT/SIPI/READY contracts passed."
