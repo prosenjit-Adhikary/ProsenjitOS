@@ -78,14 +78,24 @@ static int ap_startup_identity_address(uint64_t address)
            upper == (sign ? 0xFFFFu : 0u);
 }
 
+static int ap_startup_mailbox_extension_valid(
+    const struct pros_ap_startup_mailbox *mailbox)
+{
+    return mailbox && mailbox->cpu_local_base != 0u &&
+           (mailbox->cpu_local_base & 63u) == 0u &&
+           mailbox->lapic_physical_base != 0u &&
+           (mailbox->lapic_physical_base & 0xFFFu) == 0u &&
+           (mailbox->lapic_physical_base & ~0x000FFFFFFFFFF000ULL) == 0u &&
+           mailbox->reserved3[0] == 0u && mailbox->reserved3[1] == 0u;
+}
 int pros_ap_startup_mailbox_prepare(
     struct pros_ap_startup_mailbox *mailbox,
     uint64_t mailbox_physical, uint64_t trampoline_page,
     struct pros_cpu_runtime *runtime,
     struct pros_cpu_local_registry *local_registry,
     struct pros_cpu_arch_state *arch_storage,
-    uint32_t logical_id, uint64_t cr3, uint64_t entry,
-    uint64_t generation)
+    uint32_t logical_id, uint64_t cr3, uint64_t lapic_physical_base,
+    uint64_t entry, uint64_t generation)
 {
     struct pros_cpu_local *cpu;
     struct pros_cpu_arch_state *arch;
@@ -144,7 +154,12 @@ int pros_ap_startup_mailbox_prepare(
     if (!arch || pros_cpu_arch_validate(arch, cpu) != PROS_CPU_ARCH_OK)
         return PROS_AP_STARTUP_EFORMAT;
 
-    if (cr3 == 0u || (cr3 & 0xFFFu) != 0u ||
+    if (lapic_physical_base == 0u ||
+        (lapic_physical_base & 0xFFFu) != 0u ||
+        (lapic_physical_base & ~0x000FFFFFFFFFF000ULL) != 0u ||
+        cpu->self == 0u || cpu->self != (uint64_t)(uintptr_t)cpu ||
+        (cpu->self & 63u) != 0u ||
+        cr3 == 0u || (cr3 & 0xFFFu) != 0u ||
         (cr3 & ~X86_AP_STARTUP_CR3_MASK) != 0u ||
         !ap_startup_identity_address(entry) ||
         !ap_startup_identity_address(cpu->bootstrap_stack_top) ||
@@ -170,6 +185,8 @@ int pros_ap_startup_mailbox_prepare(
     next.tss_selector = cpu->tss_selector;
     next.idt_base = cpu->idt_base;
     next.idt_limit = cpu->idt_limit;
+    next.cpu_local_base = cpu->self;
+    next.lapic_physical_base = lapic_physical_base;
 
     if (pros_cpu_runtime_begin_start(runtime, logical_id) !=
         PROS_CPU_RUNTIME_OK)
@@ -214,9 +231,7 @@ int pros_ap_startup_mailbox_transition(
         mailbox->version != PROS_AP_STARTUP_MAILBOX_VERSION ||
         mailbox->size != sizeof(*mailbox) || mailbox->flags != 0u ||
         mailbox->reserved0 != 0u || mailbox->reserved1 != 0u ||
-        mailbox->reserved2 != 0u || mailbox->reserved3[0] != 0u ||
-        mailbox->reserved3[1] != 0u || mailbox->reserved3[2] != 0u ||
-        mailbox->reserved3[3] != 0u)
+        mailbox->reserved2 != 0u || !ap_startup_mailbox_extension_valid(mailbox))
         return PROS_AP_STARTUP_EFORMAT;
 
     if (!__atomic_compare_exchange_n(&mailbox->state, &expected,
@@ -278,10 +293,7 @@ int pros_ap_startup_mailbox_validate(
         mailbox->reserved0 != 0u ||
         mailbox->reserved1 != 0u ||
         mailbox->reserved2 != 0u ||
-        mailbox->reserved3[0] != 0u ||
-        mailbox->reserved3[1] != 0u ||
-        mailbox->reserved3[2] != 0u ||
-        mailbox->reserved3[3] != 0u)
+        !ap_startup_mailbox_extension_valid(mailbox))
         return PROS_AP_STARTUP_EFORMAT;
 
     if (__atomic_load_n(&mailbox->state, __ATOMIC_ACQUIRE) !=
@@ -309,6 +321,7 @@ int pros_ap_startup_mailbox_validate(
         target_cpu->tss_selector != mailbox->tss_selector ||
         target_cpu->idt_base != mailbox->idt_base ||
         target_cpu->idt_limit != mailbox->idt_limit ||
+        target_cpu->self != mailbox->cpu_local_base ||
         mailbox->entry != expected_entry)
         return PROS_AP_STARTUP_EFORMAT;
 
@@ -372,9 +385,7 @@ int pros_ap_startup_wait_for_entry(
         mailbox->version != PROS_AP_STARTUP_MAILBOX_VERSION ||
         mailbox->size != sizeof(*mailbox) || mailbox->flags != 0u ||
         mailbox->reserved0 != 0u || mailbox->reserved1 != 0u ||
-        mailbox->reserved2 != 0u || mailbox->reserved3[0] != 0u ||
-        mailbox->reserved3[1] != 0u || mailbox->reserved3[2] != 0u ||
-        mailbox->reserved3[3] != 0u || mailbox->generation == 0u)
+        mailbox->reserved2 != 0u || !ap_startup_mailbox_extension_valid(mailbox) || mailbox->generation == 0u)
         return PROS_AP_STARTUP_EFORMAT;
 
     for (uint32_t poll = 0u; poll < max_polls; ++poll) {
@@ -450,9 +461,7 @@ int pros_ap_startup_issue_ipis(
         mailbox->version != PROS_AP_STARTUP_MAILBOX_VERSION ||
         mailbox->size != sizeof(*mailbox) || mailbox->flags != 0u ||
         mailbox->reserved0 != 0u || mailbox->reserved1 != 0u ||
-        mailbox->reserved2 != 0u || mailbox->reserved3[0] != 0u ||
-        mailbox->reserved3[1] != 0u || mailbox->reserved3[2] != 0u ||
-        mailbox->reserved3[3] != 0u)
+        mailbox->reserved2 != 0u || !ap_startup_mailbox_extension_valid(mailbox))
         return PROS_AP_STARTUP_EFORMAT;
     state = __atomic_load_n(&mailbox->state, __ATOMIC_ACQUIRE);
     if (state != PROS_AP_STARTUP_STATE_PREPARED)
@@ -523,9 +532,7 @@ int pros_ap_startup_wait_for_ready(
         mailbox->version != PROS_AP_STARTUP_MAILBOX_VERSION ||
         mailbox->size != sizeof(*mailbox) || mailbox->flags != 0u ||
         mailbox->reserved0 != 0u || mailbox->reserved1 != 0u ||
-        mailbox->reserved2 != 0u || mailbox->reserved3[0] != 0u ||
-        mailbox->reserved3[1] != 0u || mailbox->reserved3[2] != 0u ||
-        mailbox->reserved3[3] != 0u || mailbox->generation == 0u)
+        mailbox->reserved2 != 0u || !ap_startup_mailbox_extension_valid(mailbox) || mailbox->generation == 0u)
         return PROS_AP_STARTUP_EFORMAT;
 
     for (uint32_t poll = 0u; poll < max_polls; ++poll) {
@@ -558,9 +565,7 @@ int pros_ap_startup_fail(
         mailbox->version != PROS_AP_STARTUP_MAILBOX_VERSION ||
         mailbox->size != sizeof(*mailbox) || mailbox->flags != 0u ||
         mailbox->reserved0 != 0u || mailbox->reserved1 != 0u ||
-        mailbox->reserved2 != 0u || mailbox->reserved3[0] != 0u ||
-        mailbox->reserved3[1] != 0u || mailbox->reserved3[2] != 0u ||
-        mailbox->reserved3[3] != 0u || mailbox->generation == 0u)
+        mailbox->reserved2 != 0u || !ap_startup_mailbox_extension_valid(mailbox) || mailbox->generation == 0u)
         return PROS_AP_STARTUP_EFORMAT;
 
     if (runtime->topology.count == 0u ||

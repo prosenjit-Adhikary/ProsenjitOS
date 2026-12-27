@@ -138,6 +138,8 @@ static void mailbox_valid(void)
     mailbox.tss_selector = local_registry.cpus[1].tss_selector;
     mailbox.idt_base = local_registry.cpus[1].idt_base;
     mailbox.idt_limit = local_registry.cpus[1].idt_limit;
+    mailbox.cpu_local_base = local_registry.cpus[1].self;
+    mailbox.lapic_physical_base = 0xFEE00000u;
 }
 
 int main(void)
@@ -543,7 +545,7 @@ int main(void)
     memset(&mailbox, 0, sizeof(mailbox));
     CHECK(pros_ap_startup_mailbox_prepare(
               &mailbox, physical, page, &runtime, &local_registry,
-              arch_storage, 1u, 0x600000u, expected_entry, 7u) ==
+              arch_storage, 1u, 0x600000u, 0xFEE00000u, expected_entry, 7u) ==
           PROS_AP_STARTUP_OK);
     CHECK(pros_cpu_runtime_state(&runtime, 1u) == PROS_CPU_STARTING);
     CHECK(mailbox.state == PROS_AP_STARTUP_STATE_PREPARED);
@@ -597,7 +599,7 @@ int main(void)
     CHECK(pros_ap_startup_fail(&mailbox, &runtime) == PROS_AP_STARTUP_OK);
     CHECK(pros_ap_startup_mailbox_prepare(
               &mailbox, physical, page, &runtime, &local_registry,
-              arch_storage, 1u, 0x600000u, expected_entry, 8u) ==
+              arch_storage, 1u, 0x600000u, 0xFEE00000u, expected_entry, 8u) ==
           PROS_AP_STARTUP_ESTATE);
 
     CHECK(topology_valid() == PROS_CPU_RUNTIME_OK);
@@ -700,7 +702,7 @@ int main(void)
     memset(&mailbox, 0, sizeof(mailbox));
     CHECK(pros_ap_startup_mailbox_prepare(
               &mailbox, physical, page, &runtime, &local_registry,
-              arch_storage, 1u, 0x100000000ULL, expected_entry, 9u) ==
+              arch_storage, 1u, 0x100000000ULL, 0xFEE00000u, expected_entry, 9u) ==
           PROS_AP_STARTUP_ERANGE);
     CHECK(pros_cpu_runtime_state(&runtime, 1u) == PROS_CPU_DISCOVERED);
     CHECK(mailbox.magic == 0u &&
@@ -711,7 +713,7 @@ int main(void)
     memset(&mailbox, 0, sizeof(mailbox));
     CHECK(pros_ap_startup_mailbox_prepare(
               &mailbox, physical, page, &runtime, &local_registry,
-              arch_storage, 1u, 0x600000u, expected_entry, 10u) ==
+              arch_storage, 1u, 0x600000u, 0xFEE00000u, expected_entry, 10u) ==
           PROS_AP_STARTUP_EFORMAT);
     CHECK(mailbox.magic == 0u &&
           mailbox.state == PROS_AP_STARTUP_STATE_EMPTY);

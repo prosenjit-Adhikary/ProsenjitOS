@@ -64,7 +64,9 @@ struct pros_ap_startup_mailbox {
     uint16_t idt_limit;
     uint16_t reserved1;
     uint32_t reserved2;
-    uint64_t reserved3[4];
+    uint64_t cpu_local_base;
+    uint64_t lapic_physical_base;
+    uint64_t reserved3[2];
 } __attribute__((aligned(64)));
 
 _Static_assert(sizeof(struct pros_ap_startup_mailbox) ==
@@ -80,6 +82,10 @@ _Static_assert(__builtin_offsetof(struct pros_ap_startup_mailbox, gdt_base) == 6
                "AP startup mailbox GDT offset changed");
 _Static_assert(__builtin_offsetof(struct pros_ap_startup_mailbox, idt_base) == 80u,
                "AP startup mailbox IDT offset changed");
+_Static_assert(__builtin_offsetof(struct pros_ap_startup_mailbox, cpu_local_base) == 96u,
+               "AP startup mailbox CPU-local offset changed");
+_Static_assert(__builtin_offsetof(struct pros_ap_startup_mailbox, lapic_physical_base) == 104u,
+               "AP startup mailbox LAPIC-base offset changed");
 
 /* Populate an exclusively owned, identity-mapped SIPI page. This copies
  * the flat trampoline image, zeroes the remaining page (including mailbox),
@@ -99,8 +105,8 @@ int pros_ap_startup_mailbox_prepare(
     struct pros_cpu_runtime *runtime,
     struct pros_cpu_local_registry *local_registry,
     struct pros_cpu_arch_state *arch_storage,
-    uint32_t logical_id, uint64_t cr3, uint64_t entry,
-    uint64_t generation);
+    uint32_t logical_id, uint64_t cr3, uint64_t lapic_physical_base,
+    uint64_t entry, uint64_t generation);
 
 /* Atomic startup handshake edges for one generation:
  * PREPARED->ENTERED->READY, with PREPARED/ENTERED also allowed to fail.
