@@ -52,6 +52,15 @@ grep -Fq 'cpu->is_bsp > 1u' "$H"
 grep -Fq 'cpu->is_bsp == 1u' "$H"
 grep -Fq 'cpu->ipi_ready, __ATOMIC_ACQUIRE' "$H"
 grep -Fq 'cpu->bootstrap_stack_top != 0u' "$H"
+grep -Fq 'thread_registry_lock = PROS_TICKET_LOCK_INITIALIZER' "$T"
+grep -Fq '_Atomic uint32_t state' "$ROOT/kernel/include/thread.h"
+grep -Fq '_Atomic(void *) wait_channel' "$ROOT/kernel/include/thread.h"
+registry_lock_calls="$(grep -Fc 'thread_registry_lock_acquire()' "$T")"
+[[ "$registry_lock_calls" -ge 10 ]] || {
+    echo "thread registry traversals/mutations lack SMP lock coverage" >&2
+    exit 1
+}
+grep -Fq '__atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE)' "$T"
 
 # AP admission must preflight the entire AP set, complete all runtime state
 # transitions, and only then publish any CPU-local ONLINE bit.

@@ -2,6 +2,7 @@
 #define PROSENJIT_THREAD_H
 
 #include <stdint.h>
+#include <stdatomic.h>
 #include "process.h"
 #include "user_segment_state.h"
 
@@ -52,9 +53,9 @@ _Static_assert(sizeof(struct pros_interrupt_frame) == 160,
 
 struct pros_thread {
     uint64_t tid;
-    struct pros_process *process;
+    _Atomic(struct pros_process *) process;
     uint32_t owner_kind;
-    uint32_t state;
+    _Atomic uint32_t state;
     uint32_t priority;
     uint64_t entry;
     struct pros_cpu_context context;
@@ -62,7 +63,7 @@ struct pros_thread {
     /* Stable per-thread backing for a saved CPL3 IRET frame. */
     struct pros_interrupt_frame user_interrupt_frame_storage;
     uint32_t interrupt_frame_kind;
-    void *wait_channel;
+    _Atomic(void *) wait_channel;
     /* Holds the IPC channel through wakeup until receive retry or teardown. */
     struct pros_object *blocked_object;
     uint64_t blocked_syscall;
