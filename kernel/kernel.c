@@ -2318,9 +2318,10 @@ static int kernel_ap_admit_ready_cpus(uint32_t expected_process_threads)
             serial_write("\n");
         }
 
-        if (process_thread_count == 0u) {
+        if (process_thread_count < expected_process_threads) {
             kernel_ap_admission_report_failure(
-                "no-process-thread-scheduled-on-any-AP", UINT32_MAX, 0);
+                "insufficient-process-threads-scheduled-on-APs",
+                UINT32_MAX, 0);
             return -18;
         }
 
