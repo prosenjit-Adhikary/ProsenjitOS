@@ -241,6 +241,36 @@ static void serial_hex64(uint64_t value) {
     for (int shift = 60; shift >= 0; shift -= 4) serial_putc(hex[(value >> shift) & 0xFu]);
 }
 
+/*
+ * Emit a complete prefix/value/suffix record without allowing AP log writers
+ * to splice bytes into the CPU identifier. Call only from ordinary kernel
+ * context (never an NMI handler). Local IRQs are disabled while waiting so
+ * an interrupt on the owning CPU cannot recursively deadlock on this lock.
+ */
+static volatile uint32_t serial_line_lock;
+
+static void serial_write_hex64_line(const char *prefix, uint64_t value,
+                                    const char *suffix) {
+    uint64_t flags;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
+    while (__atomic_exchange_n(&serial_line_lock, 1u, __ATOMIC_ACQUIRE) != 0u)
+        __asm__ volatile ("pause" ::: "memory");
+
+    for (uint32_t i = 0u; prefix[i] != '\\0'; ++i) {
+        if (prefix[i] == '\\n') serial_putc('\\r');
+        serial_putc(prefix[i]);
+    }
+    serial_hex64(value);
+    for (uint32_t i = 0u; suffix[i] != '\\0'; ++i) {
+        if (suffix[i] == '\\n') serial_putc('\\r');
+        serial_putc(suffix[i]);
+    }
+
+    __atomic_store_n(&serial_line_lock, 0u, __ATOMIC_RELEASE);
+    if (flags & (1ULL << 9))
+        __asm__ volatile ("sti" ::: "memory");
+}
+
 #define BOOT_ACPI_READER_MAX_MAPPINGS PROS_ACPI_ROOT_MAX_READER_MAPPINGS
 
 struct boot_acpi_reader_mapping {
@@ -1095,9 +1125,7 @@ void kernel_ap_ready_idle_entry(
         __atomic_load_n(&cpu->lapic_timer_eoi_count, __ATOMIC_ACQUIRE) < 2u)
         kernel_ap_entry_fail(mailbox);
 
-    serial_write("ProsenjitOS: AP final bootstrap stack entered; CPU=");
-    serial_hex64(cpu->logical_id);
-    serial_write("\n");
+    serial_write_hex64_line("ProsenjitOS: AP final bootstrap stack entered; CPU=", cpu->logical_id, "\n");
 
     /* Publish READY from the final stack only after the C-entry timer tests. */
     if (pros_cpu_runtime_mark_ready(
@@ -1109,9 +1137,7 @@ void kernel_ap_ready_idle_entry(
         serial_write("\n");
         kernel_ap_entry_fail(mailbox);
     }
-    serial_write("ProsenjitOS: AP runtime READY published; CPU=");
-    serial_hex64(cpu->logical_id);
-    serial_write("\n");
+    serial_write_hex64_line("ProsenjitOS: AP runtime READY published; CPU=", cpu->logical_id, "\n");
 
     if (pros_ap_startup_mailbox_transition(
             mailbox, PROS_AP_STARTUP_STATE_ENTERED,
@@ -1121,9 +1147,7 @@ void kernel_ap_ready_idle_entry(
         serial_write("\n");
         kernel_ap_entry_halt();
     }
-    serial_write("ProsenjitOS: AP mailbox READY published; CPU=");
-    serial_hex64(cpu->logical_id);
-    serial_write("\n");
+    serial_write_hex64_line("ProsenjitOS: AP mailbox READY published; CPU=", cpu->logical_id, "\n");
 
     kernel_ap_idle_wait_loop(cpu);
 }
@@ -1156,9 +1180,7 @@ void kernel_ap_idle_on_bootstrap_stack(
         kernel_ap_entry_halt();
     }
 
-    serial_write("ProsenjitOS: AP bootstrap stack validated; top=");
-    serial_hex64(top);
-    serial_write("\\n");
+    serial_write_hex64_line("ProsenjitOS: AP bootstrap stack validated; top=", top, "\\n");
 
     __asm__ volatile (
         "movq %2, %%rsi\n"
