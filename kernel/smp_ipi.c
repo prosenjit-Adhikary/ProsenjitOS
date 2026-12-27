@@ -57,6 +57,27 @@ int pros_smp_ipi_dispatch_local(
     return result;
 }
 
+int pros_smp_ipi_take_reschedule_local(struct pros_cpu_local *cpu)
+{
+    uint32_t pending;
+
+    if (!cpu)
+        return PROS_SMP_IPI_EINVAL;
+    /*
+     * Do not consume a request until this CPU is fully admitted to execution
+     * and has a working local IPI/EOI path. A late delivery can be retried.
+     */
+    if (__atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 1u ||
+        __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 1u)
+        return 0;
+
+    pending = __atomic_exchange_n(&cpu->reschedule_pending, 0u,
+                                  __ATOMIC_ACQ_REL);
+    if (pending > 1u)
+        return PROS_SMP_IPI_EFORMAT;
+    return (int)pending;
+}
+
 #ifndef PROSENJIT_HOST_TEST
 #include "kernel_cpu.h"
 
@@ -75,6 +96,11 @@ static void pros_smp_ipi_lapic_eoi(void *context)
     if (probe && probe->virtual_address)
         pros_apic_lapic_eoi(
             (volatile uint32_t *)(uintptr_t)probe->virtual_address);
+}
+
+int pros_smp_ipi_take_reschedule(void)
+{
+    return pros_smp_ipi_take_reschedule_local(kernel_cpu_current_local());
 }
 
 void pros_smp_ipi_dispatch(uint64_t vector)
