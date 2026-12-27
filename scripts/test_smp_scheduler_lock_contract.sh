@@ -48,4 +48,8 @@ grep -q 'kernel_stack_top' "$T"
 grep -q 'thread_stack_active_on_any_cpu(thread)' "$T"
 grep -q 'thread_is_current_on_any_cpu(thread)' "$T"
 
+grep -Fq 'cpu->is_bsp > 1u' "$H"
+grep -Fq 'cpu->is_bsp == 1u' "$H"
+grep -Fq 'cpu->ipi_ready, __ATOMIC_ACQUIRE' "$H"
+grep -Fq 'cpu->bootstrap_stack_top != 0u' "$H"
 echo "smp_scheduler_lock_contract: PASS"
