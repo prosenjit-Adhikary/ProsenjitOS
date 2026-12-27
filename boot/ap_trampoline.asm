@@ -38,6 +38,10 @@ ORG 0
 %define MB_IDT_LO            80
 %define MB_IDT_HI            84
 %define MB_IDT_LIMIT         88
+%define MB_CPU_LOCAL_LO      96
+%define MB_CPU_LOCAL_HI      100
+%define MB_LAPIC_BASE_LO     104
+%define MB_LAPIC_BASE_HI     108
 
 %define MAILBOX_MAGIC_LO     0x534F5250
 %define MAILBOX_MAGIC_HI     0x00315041
@@ -115,8 +119,48 @@ ap_trampoline_start:
 
     cmp dword [MAILBOX_OFF + MB_GDT_HI], 0
     jne near ap_halt16
+    mov eax, [MAILBOX_OFF + MB_GDT_LO]
+    cmp eax, IDENTITY_BASE
+    jb near ap_halt16
+    cmp eax, IDENTITY_LIMIT
+    jae near ap_halt16
+    test eax, 7
+    jnz near ap_halt16
+    cmp word [MAILBOX_OFF + MB_GDT_LIMIT], 55
+    jne near ap_halt16
+    cmp word [MAILBOX_OFF + MB_TSS_SELECTOR], 0x28
+    jne near ap_halt16
+
     cmp dword [MAILBOX_OFF + MB_IDT_HI], 0
     jne near ap_halt16
+    mov eax, [MAILBOX_OFF + MB_IDT_LO]
+    cmp eax, IDENTITY_BASE
+    jb near ap_halt16
+    cmp eax, IDENTITY_LIMIT
+    jae near ap_halt16
+    test eax, 0xFFF
+    jnz near ap_halt16
+    cmp word [MAILBOX_OFF + MB_IDT_LIMIT], 4095
+    jne near ap_halt16
+
+    cmp dword [MAILBOX_OFF + MB_CPU_LOCAL_HI], 0
+    jne near ap_halt16
+    mov eax, [MAILBOX_OFF + MB_CPU_LOCAL_LO]
+    cmp eax, IDENTITY_BASE
+    jb near ap_halt16
+    cmp eax, IDENTITY_LIMIT
+    jae near ap_halt16
+    test eax, 0x3F
+    jnz near ap_halt16
+
+    mov eax, [MAILBOX_OFF + MB_LAPIC_BASE_LO]
+    test eax, 0xFFF
+    jnz near ap_halt16
+    mov edx, [MAILBOX_OFF + MB_LAPIC_BASE_HI]
+    test edx, 0xFFF00000
+    jnz near ap_halt16
+    or eax, edx
+    jz near ap_halt16
 
     ; Require APIC, long-mode and NX support before using the corresponding
     ; architectural state. The BSP must have applied the same feature policy.
@@ -186,19 +230,43 @@ ap_pm32_entry:
     or eax, 0x00000620       ; PAE + OSFXSR + OSXMMEXCPT
     mov cr4, eax
 
-    ; APIC base is per-CPU MSR state. Reject x2APIC and enable xAPIC mode.
+    ; The AP's IA32_APIC_BASE must match the BSP's validated MADT base.
+    ; Reject BSP/x2APIC mode and reserved high physical-address bits.
     mov ecx, 0x1B
     rdmsr
-    test eax, 0x00000400
+    test eax, 0x00000500
     jnz near ap_halt32
+    test edx, 0xFFF00000
+    jnz near ap_halt32
+    mov ecx, eax
+    and ecx, 0xFFFFF000
+    cmp ecx, [ebp + MAILBOX_OFF + MB_LAPIC_BASE_LO]
+    jne near ap_halt32
+    mov ecx, edx
+    and ecx, 0x000FFFFF
+    cmp ecx, [ebp + MAILBOX_OFF + MB_LAPIC_BASE_HI]
+    jne near ap_halt32
+
+    ; Enable xAPIC mode only after the AP's physical LAPIC base is validated.
     or eax, 0x00000800
+    mov ecx, 0x1B
     wrmsr
-    ; Verify APIC enable stuck, x2APIC stayed disabled, and this is not BSP.
+    mov ecx, 0x1B
     rdmsr
     test eax, 0x00000800
     jz near ap_halt32
     test eax, 0x00000500
     jnz near ap_halt32
+    test edx, 0xFFF00000
+    jnz near ap_halt32
+    mov ecx, eax
+    and ecx, 0xFFFFF000
+    cmp ecx, [ebp + MAILBOX_OFF + MB_LAPIC_BASE_LO]
+    jne near ap_halt32
+    mov ecx, edx
+    and ecx, 0x000FFFFF
+    cmp ecx, [ebp + MAILBOX_OFF + MB_LAPIC_BASE_HI]
+    jne near ap_halt32
 
     ; Load the validated below-4-GiB page-table root.
     mov eax, [ebx + MAILBOX_OFF + MB_CR3_LO]
