@@ -88,6 +88,8 @@ admit = function_body(
 for token in ("top < PROS_AP_CPU_PREPARE_LOW_BASE",
               "top >= PROS_AP_CPU_PREPARE_LOW_LIMIT",
               "PROS_AP_CPU_BOOTSTRAP_STACK_BYTES",
+              'serial_write("ProsenjitOS: AP bootstrap stack validated; top=")',
+              'serial_write("ProsenjitOS: AP bootstrap stack rejected; top=")',
               "cpu->kernel_stack_top",
               "call kernel_ap_ready_idle_entry", "movq %2, %%rsi",
               "movq %1, %%rdi", "movq %0, %%rsp"):
