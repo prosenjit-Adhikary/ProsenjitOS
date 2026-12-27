@@ -162,17 +162,20 @@ static int pros_cpu_local_validate_record(
         cpu->is_bsp > 1u || online > 1u || ipi_ready > 1u ||
         (online == 0u && pending_thread_acquire != 0u) ||
         reschedule_pending > 1u ||
-        tlb_busy > 2u ||
+        tlb_busy > 3u ||
         (tlb_busy != 0u && ipi_ready == 0u) ||
         (ipi_ready != 0u &&
          (cpu->arch_state == 0u || cpu->idt_base == 0u ||
           cpu->idt_limit != 4095u)) ||
         (tlb_busy == 0u &&
          (tlb_request != tlb_ack || tlb_abandoned != 0u)) ||
-        (tlb_busy == 1u && tlb_abandoned != 0u &&
-         tlb_abandoned != tlb_request) ||
+        ((tlb_busy == 1u || tlb_busy == 3u) &&
+         tlb_abandoned != 0u && tlb_abandoned != tlb_request) ||
         (tlb_busy == 2u &&
          (tlb_abandoned != tlb_request || tlb_ack != tlb_request)) ||
+        (tlb_busy == 3u &&
+         (tlb_request == 0u || tlb_ack == UINT64_MAX ||
+          tlb_request != tlb_ack + 1u)) ||
         (tlb_request != 0u &&
          (tlb_address == 0u || (tlb_address & 0xFFFu) != 0u)) ||
         __atomic_load_n(&cpu->timer_last_preempt_tick,
@@ -503,11 +506,14 @@ int pros_cpu_local_tlb_request_finish(struct pros_cpu_local *cpu,
     request = __atomic_load_n(&cpu->tlb_ipi_request_generation,
                               __ATOMIC_ACQUIRE);
     ack = __atomic_load_n(&cpu->tlb_ipi_ack_generation, __ATOMIC_ACQUIRE);
-    if ((state != 1u && state != 2u) || request != generation ||
-        ack == UINT64_MAX || (ack != generation && request != ack + 1u))
+    if ((state != 1u && state != 2u && state != 3u) ||
+        request != generation || ack == UINT64_MAX ||
+        (ack != generation && request != ack + 1u))
         return PROS_CPU_LOCAL_ESTATE;
 
-    if (timed_out && state == 1u)
+    /* State 3 means the target owns the in-flight INVLPG. A sender timeout
+     * records abandonment but must not release the generation until ACK. */
+    if (timed_out && (state == 1u || state == 3u))
         __atomic_store_n(&cpu->tlb_ipi_abandoned_generation, generation,
                          __ATOMIC_RELEASE);
 
@@ -556,22 +562,36 @@ int pros_cpu_local_tlb_request_handle(
                                       __ATOMIC_ACQUIRE);
     abandoned = __atomic_load_n(&cpu->tlb_ipi_abandoned_generation,
                                 __ATOMIC_ACQUIRE);
+    if (busy == 3u)
+        return PROS_CPU_LOCAL_EBUSY;
     if (busy != 1u || request == 0u || ack == UINT64_MAX ||
         request != ack + 1u ||
         (abandoned != 0u && abandoned != request) ||
         virtual_address == 0u || (virtual_address & 0xFFFu) != 0u)
         return PROS_CPU_LOCAL_ESTATE;
 
+    /*
+     * Duplicate fixed IPIs can arrive concurrently when a sender retries
+     * before the first ACK is visible. Claim this generation exactly once;
+     * every competing handler EOIs without repeating INVLPG.
+     */
+    {
+        uint32_t expected = 1u;
+        if (!__atomic_compare_exchange_n(&cpu->tlb_ipi_busy, &expected, 3u,
+                                         0, __ATOMIC_ACQ_REL,
+                                         __ATOMIC_ACQUIRE))
+            return PROS_CPU_LOCAL_EBUSY;
+    }
+
     invalidate(context, virtual_address);
     __asm__ volatile ("" ::: "memory");
 
-    /* Late-ACK ordering: if the sender marked this generation abandoned
-     * while INVLPG ran, publish busy=2 before publishing the matching ACK.
-     * If it marks abandonment after this read, it will observe ACK itself. */
+    /* Publish completion of INVLPG before the ACK. If the sender timed out
+     * while we owned state 3, retain the matching late-ACK quarantine. */
     abandoned = __atomic_load_n(&cpu->tlb_ipi_abandoned_generation,
                                 __ATOMIC_ACQUIRE);
-    if (abandoned == request)
-        __atomic_store_n(&cpu->tlb_ipi_busy, 2u, __ATOMIC_RELEASE);
+    __atomic_store_n(&cpu->tlb_ipi_busy,
+                     abandoned == request ? 2u : 1u, __ATOMIC_RELEASE);
     __atomic_store_n(&cpu->tlb_ipi_ack_generation, request, __ATOMIC_RELEASE);
     __atomic_fetch_add(&cpu->tlb_ipi_invalidation_count, 1u,
                        __ATOMIC_RELAXED);
