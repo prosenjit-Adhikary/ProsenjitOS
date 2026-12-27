@@ -481,18 +481,12 @@ int pros_cpu_local_tlb_request_begin(struct pros_cpu_local *cpu,
         abandoned = __atomic_load_n(&cpu->tlb_ipi_abandoned_generation,
                                     __ATOMIC_ACQUIRE);
 
-        if (state == 1u || state == 2u) {
-            if (request == 0u || ack != request || abandoned != request)
-                return PROS_CPU_LOCAL_EBUSY;
-            expected = state;
-            if (!__atomic_compare_exchange_n(&cpu->tlb_ipi_busy, &expected,
-                                             0u, 0, __ATOMIC_ACQ_REL,
-                                             __ATOMIC_ACQUIRE))
-                continue;
-            __atomic_store_n(&cpu->tlb_ipi_abandoned_generation, 0u,
-                             __ATOMIC_RELEASE);
-            continue;
-        }
+        /*
+         * A completed late ACK still belongs to the original shootdown
+         * ticket. Do not let an unrelated address-space sender retire and
+         * overwrite that generation: the original pending-unmap owner must
+         * observe the ACK and call request_finish() before the slot is reused.
+         */
         if (state != 0u || request != ack || abandoned != 0u)
             return PROS_CPU_LOCAL_EBUSY;
 
