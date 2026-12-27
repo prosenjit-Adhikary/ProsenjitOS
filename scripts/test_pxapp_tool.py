@@ -101,6 +101,7 @@ class PxappToolTests(unittest.TestCase):
                     payload = b"X" * len(payload)
                 info = tarfile.TarInfo(member.name)
                 info.size = len(payload)
+                info.mode = member.mode
                 target.addfile(info, io.BytesIO(payload))
         result = self.run_tool("inspect", replacement,
                                "--allow-unsigned-development")
