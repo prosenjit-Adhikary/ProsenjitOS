@@ -1330,6 +1330,50 @@ static int kernel_ap_startup_wait_us(void *context, uint32_t microseconds)
     return -1;
 }
 
+/*
+ * The PMM deliberately reserves the first MiB, so the RAM direct map omits
+ * the firmware-selected SIPI page. Install one supervisor-only identity
+ * mapping for the 4-KiB trampoline/mailbox page; AP entry passes this low
+ * linear address to C after loading the BSP CR3. Remove the mapping only once
+ * every AP has published READY and stopped reading the shared mailbox.
+ */
+static int kernel_ap_trampoline_identity_map(uint64_t physical_page,
+                                             uint8_t *created_out)
+{
+    uint64_t flags = 0u;
+    uint64_t translated;
+
+    if (!created_out || physical_page < 0x18000u ||
+        physical_page >= PROS_AP_STARTUP_LOW_MEMORY_LIMIT ||
+        (physical_page & (PROS_AP_STARTUP_PAGE_BYTES - 1u)) != 0u)
+        return -1;
+    *created_out = 0u;
+
+    translated = paging_translate(physical_page);
+    if (translated == 0u) {
+        if (paging_map_page(physical_page, physical_page,
+                            PROSENJIT_PAGE_WRITABLE |
+                            PROSENJIT_PAGE_NX) != 0)
+            return -1;
+        *created_out = 1u;
+        translated = paging_translate(physical_page);
+    }
+    if (translated != physical_page ||
+        paging_query_page(physical_page, &flags) != 0 ||
+        (flags & (PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE |
+                  PROSENJIT_PAGE_NX)) !=
+            (PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE |
+             PROSENJIT_PAGE_NX) ||
+        (flags & PROSENJIT_PAGE_USER) != 0u) {
+        if (*created_out) {
+            paging_unmap_page(physical_page);
+            *created_out = 0u;
+        }
+        return -1;
+    }
+    return 0;
+}
+
 static int kernel_ap_startup_all(void)
 {
     uint64_t saved_flags;
@@ -1337,6 +1381,7 @@ static int kernel_ap_startup_all(void)
     uint64_t cr3 = 0u;
     uint64_t kernel_length;
     uint64_t image_bytes;
+    uint8_t trampoline_identity_created = 0u;
     uint32_t ready_count = 0u;
     struct pros_ap_startup_mailbox *mailbox;
     const uint8_t *image =
@@ -1386,6 +1431,11 @@ static int kernel_ap_startup_all(void)
         serial_write("ProsenjitOS: AP startup skipped; no firmware-usable SIPI page below 1 MiB\n");
         return 0;
     }
+    if (kernel_ap_trampoline_identity_map(
+            trampoline_page, &trampoline_identity_created) != 0) {
+        serial_write("ProsenjitOS: AP startup skipped; SIPI page identity mapping unavailable\n");
+        return 0;
+    }
 
     if (pros_ap_startup_trampoline_page_prepare(
             (void *)(uintptr_t)trampoline_page, trampoline_page,
@@ -1393,6 +1443,8 @@ static int kernel_ap_startup_all(void)
             (uint64_t)(uintptr_t)pros_ap_long_mode_transition,
             (uint64_t)(uintptr_t)__kernel_text_start,
             (uint64_t)(uintptr_t)__kernel_text_end) != PROS_AP_STARTUP_OK) {
+        if (trampoline_identity_created)
+            paging_unmap_page(trampoline_page);
         serial_write("ProsenjitOS: AP startup skipped; SIPI trampoline page preparation failed\n");
         return 0;
     }
@@ -1494,6 +1546,14 @@ static int kernel_ap_startup_all(void)
     serial_hex64(pros_cpu_runtime_online_count(&boot_cpu_runtime_state));
     serial_write("\n");
     boot_ap_ready_count = ready_count;
+    if (trampoline_identity_created &&
+        ready_count + 1u == boot_cpu_topology_state.count) {
+        paging_unmap_page(trampoline_page);
+        if (paging_translate(trampoline_page) == trampoline_page) {
+            /* Keep the safe supervisor RW/NX alias if teardown did not stick. */
+            serial_write("ProsenjitOS: warning; SIPI identity mapping remains reserved\n");
+        }
+    }
     return (int)ready_count;
 }
 
