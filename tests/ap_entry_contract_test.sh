@@ -16,6 +16,29 @@ grep -Fq 'PROS_AP_CONVENTIONAL_SCAN_CEILING_KB' "$KERNEL"
 grep -Fq 'PROS_AP_CONSERVATIVE_EBDA_SEGMENT 0x8000u' "$ROOT/kernel/include/ap_trampoline_page.h"
 grep -Fq 'PROS_AP_CONVENTIONAL_SCAN_CEILING_KB 512u' "$ROOT/kernel/include/ap_trampoline_page.h"
 
+# PMM excludes the first MiB from the RAM direct map. AP handoff must install
+# and validate one RW+NX supervisor identity leaf before writing the mailbox.
+grep -Fq 'paging_map_page(physical_page, physical_page' "$KERNEL"
+grep -Fq 'paging_query_page(physical_page, &flags)' "$KERNEL"
+grep -Fq 'PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE |' "$KERNEL"
+grep -Fq '(flags & PROSENJIT_PAGE_USER) != 0u' "$KERNEL"
+python3 - "$KERNEL" <<'PY'
+from pathlib import Path
+import sys
+
+source = Path(sys.argv[1]).read_text()
+startup = source[source.index("static int kernel_ap_startup_all(void)"):]
+map_call = startup.find("kernel_ap_trampoline_identity_map(")
+prepare = startup.find("pros_ap_startup_trampoline_page_prepare(")
+mailbox = startup.find("pros_ap_startup_mailbox_prepare(")
+ready = startup.find("boot_ap_ready_count = ready_count;")
+if min(map_call, prepare, mailbox, ready) < 0 or not (
+        map_call < prepare < mailbox < ready):
+    raise SystemExit("SIPI identity mapping must precede trampoline/mailbox publication")
+if "paging_unmap_page(trampoline_page)" in startup[ready:]:
+    raise SystemExit("SIPI alias cannot be removed while AP TLBs may retain the low mapping")
+PY
+
 grep -q 'void pros_ap_kernel_entry(struct pros_ap_startup_mailbox \*mailbox' "$KERNEL"
 grep -q 'pros_ap_startup_mailbox_validate(' "$KERNEL"
 grep -q 'kernel_cpu_current_local_candidate()' "$KERNEL"
