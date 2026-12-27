@@ -1018,10 +1018,11 @@ void kernel_ap_idle_wait_loop(struct pros_cpu_local *cpu)
 }
 
 /*
- * Complete the AP READY edge only after running on the final private
- * bootstrap stack and taking another periodic LAPIC timer interrupt/EOI.
- * Until this function publishes mailbox READY, the BSP keeps the shared
- * startup page reserved and the runtime state remains STARTING.
+ * Complete the AP READY edge on the final private bootstrap stack after
+ * validating the C-entry one-shot/periodic timer and EOI proof. The next
+ * timer/EOI on this stack is checked by BSP admission after ONLINE publication.
+ * Until mailbox READY, the BSP keeps the shared startup page reserved and
+ * the runtime state remains STARTING.
  */
 static __attribute__((noreturn, noinline, used))
 void kernel_ap_ready_idle_entry(
