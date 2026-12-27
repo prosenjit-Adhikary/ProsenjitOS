@@ -204,7 +204,7 @@ isr32:
     mov esi, 2
 .timer_frame_kind_ready:
     and rsp, -16
-    call thread_schedule_interrupt
+    call thread_schedule_interrupt_deferred
     mov rsp, rbx
     test rax, rax
     jz .timer_no_switch
