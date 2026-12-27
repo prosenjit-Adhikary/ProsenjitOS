@@ -485,6 +485,17 @@ int main(void)
                   &mailbox, trace_wait, &trace, 1001u) ==
               PROS_AP_STARTUP_ERANGE);
 
+        /* The full supported budget is accepted for slow AP timer startup. */
+        memset(&trace, 0, sizeof(trace));
+        mailbox_valid();
+        trace.mailbox = &mailbox;
+        trace.ready_on_wait_number = PROS_AP_STARTUP_MAX_READY_POLLS;
+        CHECK(pros_ap_startup_wait_for_ready(
+                  &mailbox, trace_wait, &trace,
+                  PROS_AP_STARTUP_MAX_READY_POLLS) == PROS_AP_STARTUP_OK);
+        CHECK(trace.wait_count == PROS_AP_STARTUP_MAX_READY_POLLS &&
+              mailbox.state == PROS_AP_STARTUP_STATE_READY);
+
         memset(&trace, 0, sizeof(trace));
         mailbox_valid();
         trace.mailbox = &mailbox;
