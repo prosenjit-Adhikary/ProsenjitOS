@@ -215,7 +215,7 @@ if verify_call < 0 or "expected_remote_targets" not in kernel_main[verify_call:v
     raise SystemExit("TLB runtime test must pass the expected active remote AP count")
 for token in ("worker_stack_2_va = 0x0000008000006000ULL",
               "worker_stack_3_va = 0x0000008000008000ULL",
-              "remote targets=0x0000000000000003"):
+              'serial_write("ProsenjitOS: SMP runtime TLB shootdown + ACK + owned-page reclaim passed; remote targets=")'):
     if token not in kernel:
         raise SystemExit(f"three-AP fixture constant/marker is missing: {token}")
 if "expected_process_threads =\n                boot_ap_ready_count < 3u ? boot_ap_ready_count : 3u" not in kernel_main:
