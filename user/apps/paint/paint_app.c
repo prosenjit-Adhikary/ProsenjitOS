@@ -60,6 +60,8 @@ int pros_paint_app_pointer_down(struct pros_paint_app *app, int32_t x, int32_t y
 int pros_paint_app_pointer_up(struct pros_paint_app *app, int32_t x, int32_t y)
 {
     if (!app || !app->initialized) return PROS_PAINT_EINVAL;
+    /* A toolbar click or an OS-generated stray release is not a draw gesture. */
+    if (!app->ui.drawing) return PROS_PAINT_OK;
     return pros_paint_ui_pointer_up(&app->ui, x, y);
 }
 
@@ -164,7 +166,7 @@ int pros_paint_app_run(const struct pros_paint_platform *platform,
         memset(&event, 0, sizeof(event));
         event_rc = platform->next_event(platform->context, &event);
         if (event_rc == 0) break;
-        if (event_rc < 0) {
+        if (event_rc != 1) {
             rc = PROS_PAINT_EIO;
             break;
         }
