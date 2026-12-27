@@ -631,7 +631,7 @@ int pros_ap_startup_start_validated(
 {
     int rc;
 
-    if (!runtime)
+    if (!runtime || !local_registry)
         return PROS_AP_STARTUP_EINVAL;
     if (max_ready_polls == 0u || max_ready_polls > 1000u) {
         (void)pros_ap_startup_fail(mailbox, runtime);
@@ -645,8 +645,17 @@ int pros_ap_startup_start_validated(
     if (rc != PROS_AP_STARTUP_OK) {
         if (mailbox && ((uintptr_t)mailbox & 63u) == 0u &&
             __atomic_load_n(&mailbox->state, __ATOMIC_ACQUIRE) ==
-                PROS_AP_STARTUP_STATE_READY)
-            return PROS_AP_STARTUP_OK;
+                PROS_AP_STARTUP_STATE_READY &&
+            mailbox->logical_id < runtime->topology.count &&
+            pros_cpu_runtime_state(runtime, mailbox->logical_id) ==
+                PROS_CPU_READY) {
+            struct pros_cpu_local *ready_cpu =
+                pros_cpu_local_by_id(local_registry, mailbox->logical_id);
+            if (ready_cpu &&
+                __atomic_load_n(&ready_cpu->online, __ATOMIC_ACQUIRE) == 0u &&
+                __atomic_load_n(&ready_cpu->ipi_ready, __ATOMIC_ACQUIRE) == 0u)
+                return PROS_AP_STARTUP_OK;
+        }
         (void)pros_ap_startup_fail(mailbox, runtime);
         return rc;
     }
@@ -656,11 +665,31 @@ int pros_ap_startup_start_validated(
     if (rc != PROS_AP_STARTUP_OK) {
         if (mailbox && ((uintptr_t)mailbox & 63u) == 0u &&
             __atomic_load_n(&mailbox->state, __ATOMIC_ACQUIRE) ==
-                PROS_AP_STARTUP_STATE_READY)
-            return PROS_AP_STARTUP_OK;
+                PROS_AP_STARTUP_STATE_READY &&
+            mailbox->logical_id < runtime->topology.count &&
+            pros_cpu_runtime_state(runtime, mailbox->logical_id) ==
+                PROS_CPU_READY) {
+            struct pros_cpu_local *ready_cpu =
+                pros_cpu_local_by_id(local_registry, mailbox->logical_id);
+            if (ready_cpu &&
+                __atomic_load_n(&ready_cpu->online, __ATOMIC_ACQUIRE) == 0u &&
+                __atomic_load_n(&ready_cpu->ipi_ready, __ATOMIC_ACQUIRE) == 0u)
+                return PROS_AP_STARTUP_OK;
+        }
         (void)pros_ap_startup_fail(mailbox, runtime);
         return rc;
     }
 
+    if (!mailbox || mailbox->logical_id >= runtime->topology.count ||
+        pros_cpu_runtime_state(runtime, mailbox->logical_id) != PROS_CPU_READY)
+        return PROS_AP_STARTUP_ESTATE;
+    {
+        struct pros_cpu_local *ready_cpu =
+            pros_cpu_local_by_id(local_registry, mailbox->logical_id);
+        if (!ready_cpu ||
+            __atomic_load_n(&ready_cpu->online, __ATOMIC_ACQUIRE) != 0u ||
+            __atomic_load_n(&ready_cpu->ipi_ready, __ATOMIC_ACQUIRE) != 0u)
+            return PROS_AP_STARTUP_ESTATE;
+    }
     return PROS_AP_STARTUP_OK;
 }
