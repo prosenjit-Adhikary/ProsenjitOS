@@ -448,6 +448,19 @@ int pros_apic_encode_lapic_timer(uint8_t vector, uint32_t initial_count,
     return PROS_APIC_OK;
 }
 
+int pros_apic_encode_lapic_timer_periodic(
+    uint8_t vector, uint32_t initial_count,
+    uint32_t *lvt_value_out, uint32_t *divide_value_out)
+{
+    if (!lvt_value_out || !divide_value_out ||
+        vector != PROS_APIC_VECTOR_LAPIC_TIMER || initial_count == 0u)
+        return PROS_APIC_EINVAL;
+    /* Divide-by-16, periodic mode, unmasked, kernel-owned timer vector. */
+    *lvt_value_out = (uint32_t)vector | (1u << 17);
+    *divide_value_out = 0x3u;
+    return PROS_APIC_OK;
+}
+
 int pros_apic_encode_icr_low(uint8_t delivery_mode, uint8_t vector,
                              uint8_t level_assert, uint8_t trigger_level,
                              uint32_t *low_out)
