@@ -480,8 +480,13 @@ user_test_entry:
 align 16
 global user_preempt_worker_entry
 user_preempt_worker_entry:
+    ; Touch this worker's private CPL3 stack page before publishing progress.
+    ; Each AP worker has a distinct RSP/top mapping; a missing or read-only
+    ; user stack faults here instead of passing only a page-table inspection.
+    push rax
     mov rax, 0x0000008000001008
     mov byte [rax], 0xA5
+    pop rax
 .user_preempt_worker_spin:
     pause
     jmp .user_preempt_worker_spin
