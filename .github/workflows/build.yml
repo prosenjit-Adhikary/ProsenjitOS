@@ -602,7 +602,14 @@ jobs:
           require_uefi_log "ProsenjitOS: AP scheduler admission states verified; process threads=0x0000000000000003; idle CPUs=0x0000000000000000; kernel threads=0x0000000000000000"
           require_uefi_log "ProsenjitOS: SMP runtime reschedule IPI fanout + EOI passed; remote targets=0x0000000000000003"
           require_uefi_log "ProsenjitOS: SMP runtime TLB shootdown + ACK + owned-page reclaim passed; remote targets=0x0000000000000003; active mask=0x000000000000000F"
-          echo "UEFI/OVMF four-vCPU AP startup, multi-AP scheduler, reschedule IPI/EOI, remote TLB shootdown/ACK and owned-page reclamation validation passed."
+          require_uefi_log "ProsenjitOS: CPL3 syscall per-thread RSP0 and five-word frame validation passed"
+          require_uefi_log "ProsenjitOS: CPL3 timer-driven user-to-user preemption passed; handoffs="
+          if grep -Eq 'ProsenjitOS: ERROR |ProsenjitOS: CPU exception vector|ProsenjitOS: exception error code|ProsenjitOS: triple fault' build/qemu-uefi-serial.log; then
+            echo "::error::UEFI SMP runtime emitted a kernel error or CPU exception."
+            grep -En 'ProsenjitOS: ERROR |ProsenjitOS: CPU exception vector|ProsenjitOS: exception error code|ProsenjitOS: triple fault' build/qemu-uefi-serial.log || true
+            exit 1
+          fi
+          echo "UEFI/OVMF four-vCPU AP startup, multi-AP scheduler, reschedule IPI/EOI, remote TLB shootdown/ACK, owned-page reclamation and post-SMP CPL3 scheduler validation passed."
 
       - name: Boot-test native BIOS image in QEMU
         if: ${{ !cancelled() && steps.changes.outputs.native_boot == 'true' && steps.build_artifacts.outcome == 'success' }}
