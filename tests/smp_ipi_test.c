@@ -1,6 +1,9 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <pthread.h>
+#include <sched.h>
+#include <stdatomic.h>
 #include "smp_ipi.h"
 
 #define CHECK(x) do { if (!(x)) { \
@@ -38,6 +41,44 @@ static int fake_send_reschedule(void *context, uint8_t apic_id,
     fake->last_apic_id = apic_id;
     fake->last_vector = vector;
     return fake->fail ? -1 : 0;
+}
+
+struct concurrent_tlb_delivery {
+    struct pros_cpu_local *cpu;
+    struct pros_smp_ipi_dispatch_ops ops;
+    _Atomic uint32_t invalidate_entered;
+    _Atomic uint32_t release_invalidate;
+    _Atomic uint32_t invalidations;
+    _Atomic uint32_t eois;
+    uint64_t address;
+    int result;
+};
+
+static void concurrent_tlb_invalidate(void *context, uint64_t address)
+{
+    struct concurrent_tlb_delivery *delivery = context;
+    if (address == delivery->address)
+        atomic_fetch_add_explicit(&delivery->invalidations, 1u,
+                                  memory_order_relaxed);
+    atomic_store_explicit(&delivery->invalidate_entered, 1u,
+                          memory_order_release);
+    while (atomic_load_explicit(&delivery->release_invalidate,
+                                memory_order_acquire) == 0u)
+        sched_yield();
+}
+
+static void concurrent_tlb_eoi(void *context)
+{
+    struct concurrent_tlb_delivery *delivery = context;
+    atomic_fetch_add_explicit(&delivery->eois, 1u, memory_order_relaxed);
+}
+
+static void *concurrent_tlb_first_delivery(void *context)
+{
+    struct concurrent_tlb_delivery *delivery = context;
+    delivery->result = pros_smp_ipi_dispatch_local(
+        delivery->cpu, PROS_APIC_VECTOR_TLB_SHOOTDOWN, &delivery->ops);
+    return NULL;
 }
 
 int main(void)
@@ -218,6 +259,80 @@ int main(void)
         send_fake.fail = 0u;
     }
 
-    puts("smp_ipi_test: PASS (TLB invalidate-before-ACK, duplicate suppression, late-ACK quarantine, fail-closed VA validation, gated physical-unicast reschedule sender/receiver and exactly-once EOI)");
+    /*
+     * A duplicate TLB IPI arriving while the first handler is inside INVLPG
+     * must not execute a second invalidation. Force the window deterministically:
+     * hold the first callback, inject the duplicate, then release the owner.
+     */
+    {
+        struct pros_cpu_local duplicate_cpu;
+        struct concurrent_tlb_delivery delivery;
+        pthread_t first_delivery;
+        memset(&duplicate_cpu, 0, sizeof(duplicate_cpu));
+        memset(&delivery, 0, sizeof(delivery));
+        delivery.cpu = &duplicate_cpu;
+        delivery.address = 0x0000000000500000ULL;
+        atomic_init(&delivery.invalidate_entered, 0u);
+        atomic_init(&delivery.release_invalidate, 0u);
+        atomic_init(&delivery.invalidations, 0u);
+        atomic_init(&delivery.eois, 0u);
+        duplicate_cpu.self = (uint64_t)(uintptr_t)&duplicate_cpu;
+        __atomic_store_n(&duplicate_cpu.online, 1u, __ATOMIC_RELEASE);
+        __atomic_store_n(&duplicate_cpu.ipi_ready, 1u, __ATOMIC_RELEASE);
+        __atomic_store_n(&duplicate_cpu.tlb_ipi_busy, 1u, __ATOMIC_RELEASE);
+        __atomic_store_n(&duplicate_cpu.tlb_ipi_request_generation, 50u,
+                         __ATOMIC_RELEASE);
+        __atomic_store_n(&duplicate_cpu.tlb_ipi_ack_generation, 49u,
+                         __ATOMIC_RELEASE);
+        __atomic_store_n(&duplicate_cpu.tlb_ipi_virtual_address,
+                         delivery.address, __ATOMIC_RELEASE);
+        delivery.ops.context = &delivery;
+        delivery.ops.invalidate_page = concurrent_tlb_invalidate;
+        delivery.ops.eoi = concurrent_tlb_eoi;
+
+        CHECK(pthread_create(&first_delivery, NULL,
+                             concurrent_tlb_first_delivery, &delivery) == 0);
+        while (atomic_load_explicit(&delivery.invalidate_entered,
+                                    memory_order_acquire) == 0u)
+            sched_yield();
+
+        CHECK(__atomic_load_n(&duplicate_cpu.tlb_ipi_busy,
+                              __ATOMIC_ACQUIRE) == 3u);
+        /* Timeout while the target owns INVLPG must retain the generation. */
+        CHECK(pros_cpu_local_tlb_request_finish(
+                  &duplicate_cpu, 50u, 1u) == PROS_CPU_LOCAL_EBUSY);
+        CHECK(__atomic_load_n(&duplicate_cpu.tlb_ipi_abandoned_generation,
+                              __ATOMIC_ACQUIRE) == 50u);
+
+        /* The in-flight duplicate is EOI'd, but never enters INVLPG again. */
+        CHECK(pros_smp_ipi_dispatch_local(
+                  &duplicate_cpu, PROS_APIC_VECTOR_TLB_SHOOTDOWN,
+                  &delivery.ops) == PROS_SMP_IPI_EALREADY);
+        CHECK(atomic_load_explicit(&delivery.invalidations,
+                                   memory_order_acquire) == 1u);
+        CHECK(atomic_load_explicit(&delivery.eois,
+                                   memory_order_acquire) == 1u);
+
+        atomic_store_explicit(&delivery.release_invalidate, 1u,
+                              memory_order_release);
+        CHECK(pthread_join(first_delivery, NULL) == 0);
+        CHECK(delivery.result == PROS_SMP_IPI_OK);
+        CHECK(atomic_load_explicit(&delivery.invalidations,
+                                   memory_order_acquire) == 1u);
+        CHECK(atomic_load_explicit(&delivery.eois,
+                                   memory_order_acquire) == 2u);
+        CHECK(__atomic_load_n(&duplicate_cpu.tlb_ipi_busy,
+                              __ATOMIC_ACQUIRE) == 2u);
+        CHECK(__atomic_load_n(&duplicate_cpu.tlb_ipi_ack_generation,
+                              __ATOMIC_ACQUIRE) == 50u);
+        CHECK(pros_cpu_local_tlb_request_finish(
+                  &duplicate_cpu, 50u, 0u) == PROS_CPU_LOCAL_OK);
+        CHECK(__atomic_load_n(&duplicate_cpu.tlb_ipi_busy,
+                              __ATOMIC_ACQUIRE) == 0u);
+        CHECK(__atomic_load_n(&duplicate_cpu.tlb_ipi_abandoned_generation,
+                              __ATOMIC_ACQUIRE) == 0u);
+    }
+
+    puts("smp_ipi_test: PASS (atomic single-owner TLB handler, concurrent duplicate suppression, late-ACK quarantine, fail-closed VA validation, gated physical-unicast reschedule and exactly-once EOI)");
     return 0;
 }
