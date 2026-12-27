@@ -211,7 +211,7 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   # Paint is a standalone userspace application. Select its own host suite,
   # never the Desktop manager/ABI contract suite.
   case "$path" in
-    user/apps/paint/*|tests/paint_core_test.c|tests/paint_ui_test.c|scripts/test_paint_core.sh)
+    user/apps/paint/*|tests/paint_core_test.c|tests/paint_ui_test.c|tests/paint_app_test.c|scripts/test_paint_core.sh)
       paint_tests=true
       ;;
   esac
