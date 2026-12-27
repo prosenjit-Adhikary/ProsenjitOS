@@ -3,7 +3,7 @@
 **Status:** **Authoritative Master Specification — approved target architecture; implementation remains staged and evidence-gated.** This specification is the locked design baseline. Changes to its architecture, subsystem ownership or phase order require a dedicated reviewed PR, cross-document consistency review and explicit owner approval. A design statement is not an implementation claim.  
 **Scope:** Native ProsenjitOS foundations, Linux/POSIX application compatibility, Windows application compatibility, shared resource/IPC services, and later driver compatibility.  
 **Authority:** Authoritative target architecture, subsystem boundaries, dependency order, milestone gates and AI/human handoff contract. This document owns the cross-platform compatibility sequence. If another planning document gives a conflicting order, this document takes precedence until an explicitly reviewed PR changes it.  
-**Document ownership:** [UNIFIED-OS-ARCHITECTURE.md](UNIFIED-OS-ARCHITECTURE.md) is the visual layer/execution-flow guide; [ARCHITECTURE.md](ARCHITECTURE.md) owns the concise OS-wide overview; [V2-UNIFIED-APPLICATION-RUNTIME.md](V2-UNIFIED-APPLICATION-RUNTIME.md) owns Windows runtime detail; [WINDOWS-APP-INSTALLATION.md](WINDOWS-APP-INSTALLATION.md) owns installation transactions; [DRIVER-MODEL.md](DRIVER-MODEL.md) owns native/device/driver contracts; [FILESYSTEM.md](FILESYSTEM.md) owns filesystem design and status; [FOUNDATION-AUDIT.md](FOUNDATION-AUDIT.md) owns the source-backed current foundation status; [NATIVE-SPAWN-CONTRACT.md](NATIVE-SPAWN-CONTRACT.md) owns the native process-launch contract. These documents add detail; they must not define a competing roadmap.
+**Document ownership:** [UNIFIED-OS-ARCHITECTURE.md](UNIFIED-OS-ARCHITECTURE.md) is the visual layer/execution-flow guide; [ARCHITECTURE.md](ARCHITECTURE.md) owns the concise OS-wide overview; [V2-UNIFIED-APPLICATION-RUNTIME.md](V2-UNIFIED-APPLICATION-RUNTIME.md) owns Windows runtime detail; [WINDOWS-APP-INSTALLATION.md](WINDOWS-APP-INSTALLATION.md) owns installation transactions; [DRIVER-MODEL.md](DRIVER-MODEL.md) owns native/device/driver contracts; [FILESYSTEM.md](FILESYSTEM.md) owns filesystem design and status; [FOUNDATION-AUDIT.md](FOUNDATION-AUDIT.md) owns the source-backed current foundation status; [NATIVE-SPAWN-CONTRACT.md](NATIVE-SPAWN-CONTRACT.md) owns the native process-launch contract; [NATIVE-PXAPP-PACKAGE-FORMAT.md](NATIVE-PXAPP-PACKAGE-FORMAT.md) owns the native `.pxapp` container, manifest, trust, and package-transaction contract. These documents add detail; they must not define a competing roadmap.
 
 ## 1. Mission and non-negotiable architecture
 
@@ -306,10 +306,12 @@ This is the first implementation milestone after Phase 0 documentation consolida
 ### Phase 8 — Installer, package and application management
 
 1. Implement package/installer detection, trust/provenance checks, dependency resolution, per-app profiles, permissions and quotas.
-2. Use transactional install/update/uninstall manifests, journaling, interrupted recovery and rollback where safe.
-3. Treat MSI custom actions and EXE installers as untrusted executable code; do not grant elevation by default.
+2. Implement the native ProsenjitOS `.pxapp` v1 container/manifest/trust contract before foreign package adapters; follow [NATIVE-PXAPP-PACKAGE-FORMAT.md](NATIVE-PXAPP-PACKAGE-FORMAT.md). A host fixture/inspector is not the native security boundary or installer.
+3. Use transactional install/update/uninstall manifests, journaling, interrupted recovery and rollback where safe.
+4. Treat MSI custom actions and EXE installers as untrusted executable code; do not grant elevation by default.
+5. Register applications with DML only after trusted package activation; launch only through the general native process/spawn path and permission broker.
 
-**Exit gate:** repeatable install/launch/update/uninstall tests, permission enforcement, dependency integrity, interrupted transaction recovery and rollback tests pass. Follow [WINDOWS-APP-INSTALLATION.md](WINDOWS-APP-INSTALLATION.md).
+**Exit gate:** repeatable install/launch/update/uninstall tests, permission enforcement, dependency integrity, interrupted transaction recovery and rollback tests pass. Follow [NATIVE-PXAPP-PACKAGE-FORMAT.md](NATIVE-PXAPP-PACKAGE-FORMAT.md) for native packages and [WINDOWS-APP-INSTALLATION.md](WINDOWS-APP-INSTALLATION.md) for Windows installers.
 
 ### Phase 9 — Isolated user-mode driver/device framework
 
