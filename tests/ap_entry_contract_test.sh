@@ -5,6 +5,17 @@ KERNEL="$ROOT/kernel/kernel.c"
 ASM="$ROOT/kernel/idt.asm"
 BUILD="$ROOT/scripts/build.sh"
 
+# The post-paging AP coordinator must not dereference low BIOS Data Area
+# addresses; the E820 map and conservative 512-KiB ceiling bound SIPI search.
+if grep -Eq 'kernel_read_bda_u16|0x40[Ee]u|0x413u' "$KERNEL"; then
+    echo "AP startup must not read unmapped BIOS Data Area addresses" >&2
+    exit 1
+fi
+grep -Fq 'PROS_AP_CONSERVATIVE_EBDA_SEGMENT' "$KERNEL"
+grep -Fq 'PROS_AP_CONVENTIONAL_SCAN_CEILING_KB' "$KERNEL"
+grep -Fq 'PROS_AP_CONSERVATIVE_EBDA_SEGMENT 0x8000u' "$ROOT/kernel/include/ap_trampoline_page.h"
+grep -Fq 'PROS_AP_CONVENTIONAL_SCAN_CEILING_KB 512u' "$ROOT/kernel/include/ap_trampoline_page.h"
+
 grep -q 'void pros_ap_kernel_entry(struct pros_ap_startup_mailbox \*mailbox' "$KERNEL"
 grep -q 'pros_ap_startup_mailbox_validate(' "$KERNEL"
 grep -q 'kernel_cpu_current_local_candidate()' "$KERNEL"
