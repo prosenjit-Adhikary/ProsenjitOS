@@ -919,7 +919,8 @@ static __attribute__((noreturn)) void kernel_ap_entry_fail(
  */
 void kernel_lapic_timer_dispatch(void)
 {
-    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    /* AP timer runs before online publication; candidate lookup validates LAPIC identity without scheduler admission. */
+    struct pros_cpu_local *cpu = kernel_cpu_current_local_candidate();
     const struct pros_apic_lapic_probe *probe = kernel_cpu_lapic_probe();
 
     if (!cpu || !probe || !probe->virtual_address)
