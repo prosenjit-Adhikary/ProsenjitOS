@@ -21,6 +21,8 @@ struct fake_transport {
     uint32_t drop_count;
     uint32_t fail_apic_id;
     uint32_t fail_count;
+    uint32_t ambiguous_apic_id;
+    uint32_t ambiguous_count;
     uint64_t last_address;
 };
 
@@ -60,8 +62,21 @@ static int fake_send(void *context, uint8_t apic_id, uint8_t vector)
     if (!target)
         return -1;
 
-    return pros_cpu_local_tlb_request_handle(
-        target, fake_invalidate, fake) == PROS_CPU_LOCAL_OK ? 0 : -1;
+    if (pros_cpu_local_tlb_request_handle(
+            target, fake_invalidate, fake) != PROS_CPU_LOCAL_OK)
+        return -1;
+
+    /*
+     * Model a post-send transport ambiguity: the target has executed INVLPG
+     * and published its matching ACK, but the sender reports an error because
+     * it cannot prove the ICR completion status.
+     */
+    if (fake->ambiguous_count != 0u &&
+        fake->ambiguous_apic_id == apic_id) {
+        --fake->ambiguous_count;
+        return -1;
+    }
+    return 0;
 }
 
 static void fake_pause(void *context)
@@ -176,6 +191,50 @@ int main(void)
     }
 
     /*
+     * A target may receive a delayed IPI after the initiating wait timed out,
+     * but before the caller retries. The late ACK must retire the same
+     * generation without sending a duplicate IPI or permitting address reuse.
+     */
+    memset(&ticket, 0, sizeof(ticket));
+    fake.drop_apic_id = (uint32_t)registry.cpus[2].apic_id;
+    fake.drop_count = 1u;
+    CHECK(pros_tlb_shootdown_start(
+              &registry, 0x7u, 0u, 0x6500u, &ticket) ==
+          PROS_TLB_SHOOTDOWN_OK);
+    CHECK(pros_tlb_shootdown_wait(&registry, &ticket, &ops, 4u) ==
+          PROS_TLB_SHOOTDOWN_ETIMEOUT);
+    CHECK(ticket.pending_mask == 0x4u);
+    {
+        uint64_t late_generation = ticket.generation[2];
+        uint64_t rejected_generation = 0xBADu;
+        uint32_t sends_before_retry = fake.sends;
+
+        CHECK(registry.cpus[2].tlb_ipi_busy == 1u);
+        CHECK(registry.cpus[2].tlb_ipi_abandoned_generation ==
+              late_generation);
+        CHECK(pros_cpu_local_tlb_request_begin(
+                  &registry.cpus[2], 0x6600u,
+                  &rejected_generation) == PROS_CPU_LOCAL_EBUSY);
+        CHECK(rejected_generation == 0xBADu);
+
+        /* Deliver the delayed target interrupt after the timeout boundary. */
+        CHECK(pros_cpu_local_tlb_request_handle(
+                  &registry.cpus[2], fake_invalidate, &fake) ==
+              PROS_CPU_LOCAL_OK);
+        CHECK(registry.cpus[2].tlb_ipi_ack_generation == late_generation);
+        CHECK(registry.cpus[2].tlb_ipi_busy == 2u);
+
+        /* The retry observes the ACK and retires without another IPI send. */
+        CHECK(pros_tlb_shootdown_wait(
+                  &registry, &ticket, &ops, 8u) == PROS_TLB_SHOOTDOWN_OK);
+        CHECK(ticket.pending_mask == 0u);
+        CHECK(ticket.generation[2] == late_generation);
+        CHECK(fake.sends == sends_before_retry);
+        CHECK(registry.cpus[2].tlb_ipi_busy == 0u);
+        CHECK(registry.cpus[2].tlb_ipi_abandoned_generation == 0u);
+    }
+
+    /*
      * A transport error must quarantine, not discard, the original generation.
      * The other target may ACK normally; the failed target remains pending and
      * is retried with the exact same generation on the next wait.
@@ -216,6 +275,31 @@ int main(void)
     }
     fake.fail_apic_id = 0u;
     fake.fail_count = 0u;
+
+    /*
+     * A post-send ambiguous return must not strand a generation when the
+     * remote CPU has already completed INVLPG and published its ACK.
+     */
+    memset(&ticket, 0, sizeof(ticket));
+    fake.ambiguous_apic_id = (uint32_t)registry.cpus[2].apic_id;
+    fake.ambiguous_count = 1u;
+    CHECK(pros_tlb_shootdown_start(
+              &registry, 0x7u, 0u, 0xB000u, &ticket) ==
+          PROS_TLB_SHOOTDOWN_OK);
+    {
+        uint64_t delivered_generation = ticket.generation[2];
+        CHECK(pros_tlb_shootdown_wait(
+                  &registry, &ticket, &ops, 8u) == PROS_TLB_SHOOTDOWN_OK);
+        CHECK(ticket.pending_mask == 0u);
+        CHECK(registry.cpus[2].tlb_ipi_request_generation ==
+              delivered_generation);
+        CHECK(registry.cpus[2].tlb_ipi_ack_generation ==
+              delivered_generation);
+        CHECK(registry.cpus[2].tlb_ipi_busy == 0u);
+        CHECK(registry.cpus[2].tlb_ipi_abandoned_generation == 0u);
+    }
+    fake.ambiguous_apic_id = 0u;
+    fake.ambiguous_count = 0u;
 
     /* Invalid snapshots and addresses never publish a target request. */
     memset(&ticket, 0, sizeof(ticket));
@@ -276,6 +360,6 @@ int main(void)
     registry.cpus[1].tlb_ipi_ack_generation = 0u;
     registry.cpus[1].tlb_ipi_virtual_address = 0u;
 
-    puts("tlb_shootdown_test: PASS (active-mask fanout, all-target ACK, partial start, timeout quarantine, same-generation retry and fail-closed validation)");
+    puts("tlb_shootdown_test: PASS (active-mask fanout, partial start, delayed late-ACK retirement, same-generation retry, ambiguous post-delivery outcome and fail-closed validation)");
     return 0;
 }
