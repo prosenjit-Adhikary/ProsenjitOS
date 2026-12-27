@@ -646,7 +646,8 @@ int pros_ap_startup_start_validated(
 
     if (!runtime || !local_registry)
         return PROS_AP_STARTUP_EINVAL;
-    if (max_ready_polls == 0u || max_ready_polls > 1000u) {
+    if (max_ready_polls == 0u ||
+        max_ready_polls > PROS_AP_STARTUP_MAX_READY_POLLS) {
         (void)pros_ap_startup_fail(mailbox, runtime);
         return PROS_AP_STARTUP_ERANGE;
     }
