@@ -6,6 +6,8 @@ global isr_common
 global isr128
 global isr32
 global isr33
+global isr64
+extern kernel_lapic_timer_dispatch
 extern exception_dispatch
 extern nmi_dispatch
 extern pros_smp_ipi_dispatch
@@ -141,6 +143,58 @@ isr128:
     call paging_switch_kernel
     mov rsp, stack_top
     jmp user_mode_exit_trampoline
+
+isr64:
+    cli
+    cld
+    push r15
+    push r14
+    push r13
+    push r12
+    push r11
+    push r10
+    push r9
+    push r8
+    push rbp
+    push rdi
+    push rsi
+    push rdx
+    push rcx
+    push rbx
+    push rax
+    push qword 0
+    push qword 64
+    mov rbx, rsp
+    ; Vector 0x40 is local to the LAPIC. Preserve GS semantics for future
+    ; user-mode preemption even though this diagnostic currently runs in CPL0.
+    test qword [rbx + 144], 3
+    jz .lapic_timer_gs_ready
+    swapgs
+.lapic_timer_gs_ready:
+    and rsp, -16
+    call kernel_lapic_timer_dispatch
+    mov rsp, rbx
+    add rsp, 16
+    pop rax
+    pop rbx
+    pop rcx
+    pop rdx
+    pop rsi
+    pop rdi
+    pop rbp
+    pop r8
+    pop r9
+    pop r10
+    pop r11
+    pop r12
+    pop r13
+    pop r14
+    pop r15
+    test qword [rsp + 8], 3
+    jz .lapic_timer_iret
+    swapgs
+.lapic_timer_iret:
+    iretq
 
 isr32:
     cli
