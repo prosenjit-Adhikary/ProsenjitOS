@@ -393,7 +393,11 @@ int main(void)
           PROS_AP_STARTUP_EFORMAT);
 
     mailbox_valid();
-    mailbox.reserved3[3] = 1u;
+    mailbox.cpu_local_base = 0u;
+    CHECK(validate_mailbox(&mailbox, physical, page) ==
+          PROS_AP_STARTUP_EFORMAT);
+    mailbox_valid();
+    mailbox.cpu_local_base += 64u;
     CHECK(validate_mailbox(&mailbox, physical, page) ==
           PROS_AP_STARTUP_EFORMAT);
 
@@ -406,7 +410,7 @@ int main(void)
                   trace_send_init, trace_send_sipi, trace_wait, &trace) ==
               PROS_AP_STARTUP_EFORMAT);
         mailbox_valid();
-        mailbox.reserved3[2] = 1u;
+        mailbox.lapic_physical_base |= 1u;
         CHECK(pros_ap_startup_issue_ipis(&mailbox, page,
                   trace_send_init, trace_send_sipi, trace_wait, &trace) ==
               PROS_AP_STARTUP_EFORMAT);
