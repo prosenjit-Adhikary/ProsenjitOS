@@ -21,6 +21,7 @@ static struct pros_ticket_lock thread_runq_lock = PROS_TICKET_LOCK_INITIALIZER;
 #ifdef PROSENJIT_HOST_TEST
 /* Host fixtures model one CPU; production reads the executing CPU-local slot. */
 static struct pros_thread *host_current_thread;
+static uint64_t host_pending_thread_release;
 #endif
 static struct pros_thread *thread_current_local(void)
 {
@@ -211,6 +212,107 @@ static void thread_publish_current(struct pros_thread *next)
     thread_irq_restore(flags);
 }
 #endif
+
+/*
+ * Pin the outgoing thread until execution has physically left its old stack.
+ * The per-CPU slot is published before the thread is placed on the global
+ * run queue, and is cleared only from the destination/bootstrap stack.
+ */
+static int thread_pending_release_begin(struct pros_thread *thread)
+{
+    uint64_t expected = 0u;
+    uint64_t value = (uint64_t)(uintptr_t)thread;
+    if (!thread || value == 0u)
+        return -1;
+#ifdef PROSENJIT_HOST_TEST
+    return __atomic_compare_exchange_n(&host_pending_thread_release,
+                                       &expected, value, 0,
+                                       __ATOMIC_RELEASE, __ATOMIC_ACQUIRE)
+               ? 0 : -1;
+#else
+    {
+        struct pros_cpu_local *cpu = kernel_cpu_current_local();
+        if (!cpu)
+            return -1;
+        return __atomic_compare_exchange_n(&cpu->pending_thread_release,
+                                           &expected, value, 0,
+                                           __ATOMIC_RELEASE, __ATOMIC_ACQUIRE)
+                   ? 0 : -1;
+    }
+#endif
+}
+
+static void thread_pending_release_cancel(struct pros_thread *thread)
+{
+    uint64_t expected = (uint64_t)(uintptr_t)thread;
+    if (!thread || expected == 0u)
+        thread_segment_state_fail_closed();
+#ifdef PROSENJIT_HOST_TEST
+    if (!__atomic_compare_exchange_n(&host_pending_thread_release, &expected,
+                                    0u, 0, __ATOMIC_RELEASE,
+                                    __ATOMIC_ACQUIRE))
+        thread_segment_state_fail_closed();
+#else
+    {
+        struct pros_cpu_local *cpu = kernel_cpu_current_local();
+        if (!cpu ||
+            !__atomic_compare_exchange_n(&cpu->pending_thread_release,
+                                         &expected, 0u, 0, __ATOMIC_RELEASE,
+                                         __ATOMIC_ACQUIRE))
+            thread_segment_state_fail_closed();
+    }
+#endif
+}
+
+/* Assembly calls this only after RSP is on the selected thread/bootstrap stack. */
+void thread_finish_switch(void)
+{
+#ifdef PROSENJIT_HOST_TEST
+    uint64_t pending = __atomic_load_n(&host_pending_thread_release,
+                                       __ATOMIC_ACQUIRE);
+    if (pending == 0u)
+        return;
+    if (pending == (uint64_t)(uintptr_t)thread_current_local())
+        thread_segment_state_fail_closed();
+    thread_pending_release_cancel(
+        (struct pros_thread *)(uintptr_t)pending);
+#else
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    uint64_t pending;
+    uint64_t current;
+    if (!cpu)
+        thread_segment_state_fail_closed();
+    pending = __atomic_load_n(&cpu->pending_thread_release,
+                              __ATOMIC_ACQUIRE);
+    if (pending == 0u)
+        return;
+    current = __atomic_load_n(&cpu->current_thread, __ATOMIC_ACQUIRE);
+    if (current == pending)
+        thread_segment_state_fail_closed();
+    if (!__atomic_compare_exchange_n(&cpu->pending_thread_release,
+                                     &pending, 0u, 0, __ATOMIC_RELEASE,
+                                     __ATOMIC_ACQUIRE))
+        thread_segment_state_fail_closed();
+#endif
+}
+
+/* Read the destination CPU's RSP0 top while still on the outgoing IRQ stack. */
+uint64_t thread_current_kernel_stack_top(void)
+{
+#ifdef PROSENJIT_HOST_TEST
+    return 0u;
+#else
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    uint64_t top;
+    if (!cpu)
+        thread_segment_state_fail_closed();
+    top = __atomic_load_n(&cpu->kernel_stack_top, __ATOMIC_ACQUIRE);
+    if (top == 0u || (top & 0xFULL) != 0u)
+        thread_segment_state_fail_closed();
+    return top;
+#endif
+}
+
 static struct pros_thread *thread_registry;
 static volatile uint64_t user_user_handoff_count;
 
@@ -409,10 +511,13 @@ static __attribute__((noreturn)) void thread_park_on_bootstrap_stack(void)
     __asm__ volatile (
         "movq %0, %%rsp\n"
         "andq $-16, %%rsp\n"
+        "call thread_finish_switch\n"
         "sti\n"
         "1: hlt\n"
         "jmp 1b\n"
-        : : "r"(top) : "memory");
+        : : "r"(top)
+        : "rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10",
+          "r11", "cc", "memory");
     __builtin_unreachable();
 #endif
 }
@@ -889,14 +994,26 @@ int thread_enqueue(struct pros_thread *thread) {
 struct pros_thread *thread_dequeue(void) {
     if (!thread_scheduler_cpu_execution_allowed()) return 0;
     uint64_t flags = thread_runq_lock_acquire();
+    struct pros_thread *previous = 0;
     struct pros_thread *thread = runq_head;
+
+    /* Never dequeue a thread still executing or between two kernel stacks. */
+    while (thread && thread_is_current_on_any_cpu(thread)) {
+        previous = thread;
+        thread = thread->next;
+    }
     if (!thread) {
         thread_runq_lock_release(flags);
         return 0;
     }
-    runq_head = thread->next;
-    if (runq_head) runq_head->prev = 0;
-    else runq_tail = 0;
+    if (previous)
+        previous->next = thread->next;
+    else
+        runq_head = thread->next;
+    if (thread->next)
+        thread->next->prev = previous;
+    else
+        runq_tail = previous;
     thread->next = 0;
     thread->prev = 0;
     thread_runq_lock_release(flags);
@@ -906,10 +1023,12 @@ struct pros_thread *thread_current(void) {
     if (!thread_scheduler_cpu_execution_allowed()) return 0;
     return thread_current_local();
 }
-int thread_schedule(void) {
+static int thread_schedule_internal(int defer_release)
+{
     if (!thread_scheduler_cpu_execution_allowed()) return -2;
     uint64_t irq_flags = thread_irq_save_disable();
     int result = -1;
+    int pending_set = 0;
     struct pros_thread *next;
     struct pros_thread *prev = thread_current_local();
 
@@ -924,19 +1043,29 @@ int thread_schedule(void) {
              next->state == PROS_THREAD_BLOCKED);
 
     /*
-     * Queue the previous runnable thread before changing address spaces.
-     * This keeps the old current thread/address space authoritative if either
-     * queueing or the subsequent CR3 switch fails.
+     * Publish the outgoing execution pin before making the thread visible to
+     * another CPU through the shared run queue.
      */
+    if (defer_release && prev && prev != next) {
+        if (thread_pending_release_begin(prev) != 0) {
+            (void)thread_enqueue(next);
+            goto out;
+        }
+        pending_set = 1;
+    }
+
     if (prev && prev != next && prev->state == PROS_THREAD_RUNNING) {
         if (thread_enqueue(prev) != 0) {
+            if (pending_set)
+                thread_pending_release_cancel(prev);
             (void)thread_enqueue(next);
             goto out;
         }
     }
 
     if (thread_activate_kernel_stack(next) != 0) {
-        /* A malformed/unowned stack must never become the CPU's RSP0. */
+        if (pending_set)
+            thread_pending_release_cancel(prev);
         if (prev && prev != next && prev->state == PROS_THREAD_READY &&
             thread_remove_queued(prev) == 0)
             prev->state = PROS_THREAD_RUNNING;
@@ -946,8 +1075,8 @@ int thread_schedule(void) {
 
     process_set_current(next->process);
     if (process_current() != next->process) {
-        /* The candidate address-space switch failed. Restore the old RSP0
-         * before rolling the outgoing thread back to RUNNING. */
+        if (pending_set)
+            thread_pending_release_cancel(prev);
         thread_restore_kernel_stack(prev);
         if (prev && prev != next && prev->state == PROS_THREAD_READY &&
             thread_remove_queued(prev) == 0)
@@ -961,6 +1090,12 @@ int thread_schedule(void) {
 out:
     thread_irq_restore(irq_flags);
     return result;
+}
+
+int thread_schedule(void)
+{
+    /* Synchronous callers do not transfer RSP and therefore need no pin. */
+    return thread_schedule_internal(0);
 }
 
 /*
@@ -999,10 +1134,11 @@ static int thread_interrupt_frame_valid(
     return 0;
 }
 
-struct pros_interrupt_frame *thread_schedule_interrupt(
+static struct pros_interrupt_frame *thread_schedule_interrupt_internal(
     struct pros_interrupt_frame *current_frame,
-    enum pros_interrupt_frame_kind frame_kind) {
+    enum pros_interrupt_frame_kind frame_kind, int defer_release) {
     struct pros_thread *prev;
+    int pending_set = 0;
     if (!current_frame || !thread_scheduler_cpu_execution_allowed())
         return current_frame;
     prev = thread_current_local();
@@ -1122,10 +1258,20 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
      * through the post-publication IPC wake retry is already on the run queue;
      * only the still-running interrupted predecessor needs enqueueing here.
      */
+    if (defer_release && prev && prev != next) {
+        if (thread_pending_release_begin(prev) != 0) {
+            (void)thread_enqueue(next);
+            return current_frame;
+        }
+        pending_set = 1;
+    }
+
     if (prev && prev->state == PROS_THREAD_RUNNING) {
         if (!thread_process_runnable(prev)) {
             prev->state = thread_ineligible_state(prev);
         } else if (thread_enqueue(prev) != 0) {
+            if (pending_set)
+                thread_pending_release_cancel(prev);
             (void)thread_enqueue(next);
             return current_frame;
         }
@@ -1142,6 +1288,8 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
             thread_clear_current_segment_state();
             thread_park_on_bootstrap_stack();
         }
+        if (pending_set)
+            thread_pending_release_cancel(prev);
         thread_restore_kernel_stack(prev);
         return current_frame;
     }
@@ -1163,6 +1311,8 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
             thread_clear_current_segment_state();
             thread_park_on_bootstrap_stack();
         }
+        if (pending_set)
+            thread_pending_release_cancel(prev);
         thread_restore_kernel_stack(prev);
         return current_frame;
     }
@@ -1202,6 +1352,22 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
     return frame;
 }
 
+
+struct pros_interrupt_frame *thread_schedule_interrupt(
+    struct pros_interrupt_frame *current_frame,
+    enum pros_interrupt_frame_kind frame_kind)
+{
+    /* Direct kernel self-tests model selection without switching RSP. */
+    return thread_schedule_interrupt_internal(current_frame, frame_kind, 0);
+}
+
+struct pros_interrupt_frame *thread_schedule_interrupt_deferred(
+    struct pros_interrupt_frame *current_frame,
+    enum pros_interrupt_frame_kind frame_kind)
+{
+    /* IDT entry uses the deferred-release protocol before IRET stack switch. */
+    return thread_schedule_interrupt_internal(current_frame, frame_kind, 1);
+}
 int thread_block(void *wait_channel) {
     if (!thread_scheduler_cpu_execution_allowed()) return -1;
     uint64_t flags = thread_runq_lock_acquire();
@@ -1426,7 +1592,8 @@ int thread_has_runnable(void) {
     uint64_t flags = thread_runq_lock_acquire();
     int found = 0;
     for (struct pros_thread *thread = runq_head; thread; thread = thread->next) {
-        if (thread_process_runnable(thread)) { found = 1; break; }
+        if (!thread_is_current_on_any_cpu(thread) &&
+            thread_process_runnable(thread)) { found = 1; break; }
     }
     thread_runq_lock_release(flags);
     return found;
@@ -1435,8 +1602,9 @@ int thread_has_runnable(void) {
 int thread_schedule_preempt(void) {
     if (!thread_scheduler_cpu_execution_allowed()) return -1;
     struct pros_thread *prev = thread_current_local();
-    if (thread_schedule() != 0) return -1;
-    if (prev && prev != thread_current_local())
-        thread_context_switch(prev, thread_current_local());
+    if (thread_schedule_internal(1) != 0) return -1;
+    struct pros_thread *next = thread_current_local();
+    if (prev && prev != next)
+        thread_context_switch(prev, next);
     return 0;
 }
