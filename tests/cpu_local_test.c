@@ -1,8 +1,111 @@
+#include <pthread.h>
+#include <sched.h>
 #include <stdio.h>
 #include <string.h>
 #include "cpu_local.h"
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "cpu_local_test:%d: %s\n", __LINE__, #x); return 1; } } while (0)
+
+#define TIMER_STATS_STRESS_UPDATES 500000u
+
+struct timer_stats_stress {
+    struct pros_cpu_local cpu;
+    volatile uint32_t writer_done;
+    volatile uint32_t errors;
+    volatile uint64_t successful_snapshots;
+};
+
+static void timer_stats_record_error(struct timer_stats_stress *stress)
+{
+    (void)__atomic_fetch_add(&stress->errors, 1u, __ATOMIC_RELAXED);
+}
+
+static void *timer_stats_writer(void *argument)
+{
+    struct timer_stats_stress *stress = argument;
+
+    for (uint64_t tick = 1u; tick <= TIMER_STATS_STRESS_UPDATES; ++tick) {
+        uint32_t sequence = __atomic_fetch_add(
+            &stress->cpu.timer_stats_sequence, 1u, __ATOMIC_ACQ_REL);
+
+        if ((sequence & 1u) != 0u)
+            timer_stats_record_error(stress);
+
+        __atomic_store_n(&stress->cpu.timer_local_tick_count, tick,
+                         __ATOMIC_RELAXED);
+        __atomic_store_n(&stress->cpu.lapic_timer_eoi_count, tick,
+                         __ATOMIC_RELAXED);
+        __atomic_store_n(&stress->cpu.timer_last_preempt_tick,
+                         (tick / 10u) * 10u, __ATOMIC_RELAXED);
+
+        __atomic_fetch_add(&stress->cpu.timer_stats_sequence, 1u,
+                           __ATOMIC_RELEASE);
+        if ((tick & 0x3FFu) == 0u)
+            (void)sched_yield();
+    }
+
+    __atomic_store_n(&stress->writer_done, 1u, __ATOMIC_RELEASE);
+    return NULL;
+}
+
+static void *timer_stats_reader(void *argument)
+{
+    struct timer_stats_stress *stress = argument;
+
+    do {
+        struct pros_cpu_local_timer_stats snapshot;
+        int rc = pros_cpu_local_timer_stats_snapshot(
+            &stress->cpu, &snapshot);
+
+        if (rc == PROS_CPU_LOCAL_OK) {
+            (void)__atomic_fetch_add(
+                &stress->successful_snapshots, 1u, __ATOMIC_RELAXED);
+            if (snapshot.ticks != snapshot.eoi_count ||
+                snapshot.last_preempt_tick > snapshot.ticks)
+                timer_stats_record_error(stress);
+        } else if (rc != PROS_CPU_LOCAL_EBUSY) {
+            timer_stats_record_error(stress);
+        }
+    } while (__atomic_load_n(&stress->writer_done, __ATOMIC_ACQUIRE) == 0u);
+
+    return NULL;
+}
+
+static int timer_stats_concurrency_test(void)
+{
+    struct timer_stats_stress stress;
+    struct pros_cpu_local_timer_stats final_snapshot;
+    pthread_t writer;
+    pthread_t reader;
+
+    memset(&stress, 0, sizeof(stress));
+    if (pthread_create(&reader, NULL, timer_stats_reader, &stress) != 0)
+        return -1;
+    if (pthread_create(&writer, NULL, timer_stats_writer, &stress) != 0) {
+        __atomic_store_n(&stress.writer_done, 1u, __ATOMIC_RELEASE);
+        (void)pthread_join(reader, NULL);
+        return -1;
+    }
+
+    if (pthread_join(writer, NULL) != 0 ||
+        pthread_join(reader, NULL) != 0)
+        return -1;
+
+    if (pros_cpu_local_timer_stats_snapshot(
+            &stress.cpu, &final_snapshot) != PROS_CPU_LOCAL_OK ||
+        final_snapshot.ticks != TIMER_STATS_STRESS_UPDATES ||
+        final_snapshot.eoi_count != TIMER_STATS_STRESS_UPDATES ||
+        final_snapshot.last_preempt_tick > final_snapshot.ticks ||
+        __atomic_load_n(&stress.successful_snapshots,
+                        __ATOMIC_ACQUIRE) == 0u ||
+        __atomic_load_n(&stress.errors, __ATOMIC_ACQUIRE) != 0u)
+        return -1;
+
+    printf("cpu_local_timer_stats_stress: PASS (500000 concurrent updates, %llu coherent snapshots)\\n",
+           (unsigned long long)__atomic_load_n(
+               &stress.successful_snapshots, __ATOMIC_ACQUIRE));
+    return 0;
+}
 
 struct invalidate_probe {
     struct pros_cpu_local *cpu;
@@ -488,6 +591,7 @@ int main(void)
     }
     CHECK(pros_cpu_local_init(NULL, &topology) == PROS_CPU_LOCAL_EINVAL);
     CHECK(pros_cpu_local_init(&registry, NULL) == PROS_CPU_LOCAL_EINVAL);
+    CHECK(timer_stats_concurrency_test() == 0);
     puts("cpu_local_test: PASS");
     return 0;
 }
