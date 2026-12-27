@@ -76,15 +76,31 @@ grep -Fq 'call kernel_ap_ready_idle_entry' <<<"$bootstrap_handoff"
 grep -Fq 'movq %2, %%rsi' <<<"$bootstrap_handoff"
 grep -Fq 'movq %1, %%rdi' <<<"$bootstrap_handoff"
 grep -Fq 'movq %0, %%rsp' <<<"$bootstrap_handoff"
-grep -Fq 'periodic_ticks_before' <<<"$ready_idle"
-grep -Fq 'periodic_timer_delivered' <<<"$ready_idle"
+# The first periodic timer/EOI must be observed in C-entry before stack handoff.
+grep -Fq 'periodic_ticks_before' <<<"$entry"
+grep -Fq 'periodic_eoi_before' <<<"$entry"
+grep -Fq 'periodic_timer_delivered' <<<"$entry"
+grep -Fq 'kernel_ap_idle_on_bootstrap_stack(cpu, mailbox)' <<<"$entry"
+
+# Final-stack READY publication consumes the C-entry proof; it does not add
+# another timed wait that can race the BSP's READY deadline.
+grep -Fq '__atomic_load_n(&cpu->timer_local_tick_count, __ATOMIC_ACQUIRE) < 2u' <<<"$ready_idle"
+grep -Fq '__atomic_load_n(&cpu->lapic_timer_eoi_count, __ATOMIC_ACQUIRE) < 2u' <<<"$ready_idle"
+if grep -Eq 'periodic_ticks_before|periodic_timer_delivered' <<<"$ready_idle"; then
+    echo "::error::READY helper must not perform a second pre-READY timer wait" >&2
+    exit 1
+fi
 grep -Fq 'pros_cpu_runtime_mark_ready(' <<<"$ready_idle"
 grep -Fq 'PROS_AP_STARTUP_STATE_READY' <<<"$ready_idle"
 grep -Fq 'kernel_ap_idle_wait_loop(cpu)' <<<"$ready_idle"
+
 admit="$(sed -n '/^static int kernel_ap_admit_ready_cpus(/,/^}/p' "$KERNEL")"
 grep -Fq 'pros_cpu_runtime_mark_online(' <<<"$admit"
 grep -Fq '__atomic_store_n(&cpu->online, 1u, __ATOMIC_RELEASE)' <<<"$admit"
 grep -Fq 'timer_ticks_before' <<<"$admit"
+grep -Fq 'timer_eoi_before' <<<"$admit"
+grep -Fq 'timer_progress' <<<"$admit"
+grep -Fq '"post-ONLINE-timer/EOI"' <<<"$admit"
 grep -Fq 'pros_cpu_local_validate(&boot_cpu_local_registry)' <<<"$admit"
 if grep -Eq 'pros_apic_write_base_msr|pros_apic_lapic_initialize|registers\[[^]]+\][[:space:]]*=' <<<"$probe"; then
     echo "::error::BSP LAPIC admission probe must remain read-only" >&2
@@ -118,4 +134,4 @@ grep -Fq 'kernel_lapic_timer_should_preempt(void)' "$KERNEL"
 grep -Fq 'ticks - last < 10u' "$KERNEL"
 grep -Fq 'pros_apic_lapic_disable_delivery(registers, max_lvt_entry)' "$KERNEL"
 
-echo "Read-only BSP LAPIC probe and gated AP INIT/SIPI/READY contracts passed."
+echo "Read-only BSP LAPIC probe, C-entry timer/EOI before READY, and final-stack timer/EOI after ONLINE contracts passed."
