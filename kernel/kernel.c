@@ -2176,6 +2176,10 @@ static int kernel_ap_admit_ready_cpus(uint32_t expected_process_threads)
             continue;
         cpu = pros_cpu_local_by_id(&boot_cpu_local_registry, i);
         state = pros_cpu_runtime_state(&boot_cpu_runtime_state, i);
+        struct pros_cpu_local_timer_stats timer_stats;
+        int timer_stats_rc = cpu
+            ? pros_cpu_local_timer_stats_snapshot(cpu, &timer_stats)
+            : PROS_CPU_LOCAL_EINVAL;
         if (!cpu || state != PROS_CPU_READY ||
             cpu->is_bsp != 0u ||
             __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u ||
@@ -2189,8 +2193,9 @@ static int kernel_ap_admit_ready_cpus(uint32_t expected_process_threads)
             __atomic_load_n(&cpu->pending_thread_release, __ATOMIC_ACQUIRE) != 0u ||
             __atomic_load_n(&cpu->pending_thread_acquire, __ATOMIC_ACQUIRE) != 0u ||
             __atomic_load_n(&cpu->ap_timer_test_state, __ATOMIC_ACQUIRE) != 1u ||
-            __atomic_load_n(&cpu->timer_local_tick_count, __ATOMIC_ACQUIRE) == 0u ||
-            __atomic_load_n(&cpu->lapic_timer_eoi_count, __ATOMIC_ACQUIRE) == 0u) {
+            timer_stats_rc != PROS_CPU_LOCAL_OK ||
+            timer_stats.ticks == 0u ||
+            timer_stats.eoi_count != timer_stats.ticks) {
             if (saved_flags & (1ULL << 9))
                 __asm__ volatile ("sti" ::: "memory");
             kernel_ap_admission_report_failure("candidate-preflight", i, cpu);
@@ -2235,10 +2240,19 @@ static int kernel_ap_admit_ready_cpus(uint32_t expected_process_threads)
             return -13;
         }
         __atomic_store_n(&cpu->online, 1u, __ATOMIC_RELEASE);
-        timer_ticks_before[i] = __atomic_load_n(
-            &cpu->timer_local_tick_count, __ATOMIC_ACQUIRE);
-        timer_eoi_before[i] = __atomic_load_n(
-            &cpu->lapic_timer_eoi_count, __ATOMIC_ACQUIRE);
+        {
+            struct pros_cpu_local_timer_stats timer_stats;
+            if (pros_cpu_local_timer_stats_snapshot(cpu, &timer_stats) !=
+                PROS_CPU_LOCAL_OK) {
+                if (saved_flags & (1ULL << 9))
+                    __asm__ volatile ("sti" ::: "memory");
+                kernel_ap_admission_report_failure(
+                    "ONLINE-timer-snapshot", i, cpu);
+                return -13;
+            }
+            timer_ticks_before[i] = timer_stats.ticks;
+            timer_eoi_before[i] = timer_stats.eoi_count;
+        }
         ++admitted;
     }
 
@@ -2257,10 +2271,12 @@ static int kernel_ap_admit_ready_cpus(uint32_t expected_process_threads)
             continue;
         cpu = &boot_cpu_local_registry.cpus[i];
         for (uint32_t spins = 0u; spins < 100000000u; ++spins) {
-            if (__atomic_load_n(&cpu->timer_local_tick_count,
-                                __ATOMIC_ACQUIRE) > timer_ticks_before[i] &&
-                __atomic_load_n(&cpu->lapic_timer_eoi_count,
-                                __ATOMIC_ACQUIRE) > timer_eoi_before[i]) {
+            struct pros_cpu_local_timer_stats timer_stats;
+            if (pros_cpu_local_timer_stats_snapshot(cpu, &timer_stats) ==
+                    PROS_CPU_LOCAL_OK &&
+                timer_stats.ticks > timer_ticks_before[i] &&
+                timer_stats.eoi_count > timer_eoi_before[i] &&
+                timer_stats.eoi_count == timer_stats.ticks) {
                 timer_progress = 1u;
                 break;
             }
@@ -2275,15 +2291,23 @@ static int kernel_ap_admit_ready_cpus(uint32_t expected_process_threads)
             return -14;
         }
 
-        serial_write("ProsenjitOS: AP online/scheduler admission passed; CPU=");
-        serial_hex64(i);
-        serial_write("; local timer ticks=");
-        serial_hex64(__atomic_load_n(&cpu->timer_local_tick_count,
-                                     __ATOMIC_ACQUIRE));
-        serial_write("; local EOI=");
-        serial_hex64(__atomic_load_n(&cpu->lapic_timer_eoi_count,
-                                     __ATOMIC_ACQUIRE));
-        serial_write("\n");
+        {
+            struct pros_cpu_local_timer_stats timer_stats;
+            if (pros_cpu_local_timer_stats_snapshot(cpu, &timer_stats) !=
+                PROS_CPU_LOCAL_OK ||
+                timer_stats.eoi_count != timer_stats.ticks) {
+                kernel_ap_admission_report_failure(
+                    "ONLINE-timer-final-snapshot", i, cpu);
+                return -15;
+            }
+            serial_write("ProsenjitOS: AP online/scheduler admission passed; CPU=");
+            serial_hex64(i);
+            serial_write("; local timer ticks=");
+            serial_hex64(timer_stats.ticks);
+            serial_write("; local EOI=");
+            serial_hex64(timer_stats.eoi_count);
+            serial_write("\n");
+        }
     }
 
     /*
