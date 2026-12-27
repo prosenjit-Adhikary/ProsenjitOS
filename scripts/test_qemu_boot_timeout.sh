@@ -25,6 +25,7 @@ for seconds in "${timeout_values[@]}"; do
 done
 
 if ! grep -Fq -- '-machine q35,accel=tcg' "$workflow_file" ||
+   ! grep -Fq -- '-cpu max,tsc-freq=2500000000' "$workflow_file" ||
    ! grep -Fq -- '-smp 2' "$workflow_file" ||
    ! grep -Fq 'OVMF_CODE' "$workflow_file" ||
    ! grep -Fq 'READY=0x0000000000000001, ONLINE=0x0000000000000001' "$workflow_file"; then
