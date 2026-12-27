@@ -1755,6 +1755,85 @@ static void kernel_ap_admission_report_failure(
  * The receive handler must enter the per-CPU IDT path, issue exactly one EOI,
  * and retire the pending request before this coordinator accepts the result.
  */
+static int kernel_smp_map_private_user_stack(
+    struct pros_process *process, uint64_t virtual_address)
+{
+    uint64_t page;
+    uint64_t translated = 0u;
+    uint64_t flags = 0u;
+
+    if (!process || virtual_address == 0u ||
+        (virtual_address & (PROSENJIT_PAGE_SIZE - 1u)) != 0u)
+        return -1;
+    if (address_space_translate_user(
+            &process->address_space, virtual_address,
+            &translated, &flags) == 0)
+        return -2;
+
+    page = physical_page_alloc_user();
+    if (page == 0u)
+        return -3;
+    for (uint32_t i = 0u; i < PROSENJIT_PAGE_SIZE; ++i)
+        ((volatile uint8_t *)(uintptr_t)page)[i] = 0u;
+
+    if (address_space_map_user_page_owned(
+            &process->address_space, virtual_address, page,
+            PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0) {
+        physical_page_free(page);
+        return -4;
+    }
+    if (address_space_translate_user(
+            &process->address_space, virtual_address,
+            &translated, &flags) != 0 ||
+        translated != page ||
+        (flags & (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
+                  PROSENJIT_PAGE_NX)) !=
+            (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
+             PROSENJIT_PAGE_NX))
+        return -5;
+
+    return 0;
+}
+
+static int kernel_smp_prepare_user_worker_thread(
+    struct pros_thread *thread, struct pros_process *process,
+    uint64_t tid, uint64_t user_text_start, uint64_t user_text_end,
+    uint64_t user_stack_top)
+{
+    uint64_t user_entry = (uint64_t)(uintptr_t)user_preempt_worker_entry;
+    struct pros_interrupt_frame *frame;
+
+    if (!thread || !process || tid == 0u ||
+        user_entry < user_text_start || user_entry >= user_text_end ||
+        user_stack_top == 0u || (user_stack_top & 0xFULL) != 0u)
+        return -1;
+    if (thread_init(thread, process, tid,
+                    (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0)
+        return -2;
+
+    frame = &thread->user_interrupt_frame_storage;
+    for (uint32_t i = 0u;
+         i < sizeof(*frame) / sizeof(uint64_t); ++i)
+        ((uint64_t *)frame)[i] = 0u;
+    frame->rip = PROSENJIT_USER_CODE_VA + (user_entry - user_text_start);
+    frame->cs = 0x1Bu;
+    frame->rflags = 0x202u;
+    frame->user_rsp = user_stack_top;
+    frame->user_ss = 0x23u;
+    if (frame->rip < PROSENJIT_USER_CODE_VA ||
+        frame->rip >= PROSENJIT_USER_CODE_VA +
+                      (user_text_end - user_text_start))
+        return -3;
+
+    thread->interrupt_frame = frame;
+    thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
+    if (thread_set_state(thread, PROS_THREAD_READY) != 0)
+        return -4;
+    if (thread_enqueue(thread) != 0)
+        return -5;
+    return 0;
+}
+
 static int kernel_smp_runtime_reschedule_ipi_verify(void)
 {
     struct pros_cpu_local *coordinator = kernel_cpu_current_local();
@@ -1928,6 +2007,8 @@ static int kernel_smp_runtime_tlb_reclaim_verify(
     }
     if (remote_targets == 0u)
         return -6;
+    if (remote_targets != registry->count - 1u)
+        return -12;
 
     /* NULL output asks the production reclaimer to free the owned data frame. */
     rc = address_space_unmap_user_page(
@@ -3159,6 +3240,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
 
     struct pros_thread init_thread;
     struct pros_thread worker_thread;
+    struct pros_thread worker_thread_2;
+    struct pros_thread worker_thread_3;
     if (thread_manager_init() != 0 ||
         thread_kernel_selftest() != 0 ||
         thread_init(&init_thread, &init_process, 1,
@@ -4585,6 +4668,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
      * text and test-data mappings are shared by both threads in init_process.
      */
     const uint64_t worker_stack_va = 0x0000008000004000ULL;
+    const uint64_t worker_stack_2_va = 0x0000008000006000ULL;
+    const uint64_t worker_stack_3_va = 0x0000008000008000ULL;
     uint64_t worker_stack_existing = 0u;
     uint64_t worker_stack_flags = 0u;
     uint64_t worker_stack_page = physical_page_alloc_user();
@@ -4599,6 +4684,13 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         if (worker_stack_page)
             physical_page_free(worker_stack_page);
         serial_write("ProsenjitOS: ERROR second CPL3 user stack mapping failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (kernel_smp_map_private_user_stack(
+            &init_process, worker_stack_2_va) != 0 ||
+        kernel_smp_map_private_user_stack(
+            &init_process, worker_stack_3_va) != 0) {
+        serial_write("ProsenjitOS: ERROR multi-AP private user-stack mapping failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     ((volatile uint8_t *)(uintptr_t)user_data_page)[8] = 0u;
@@ -4694,7 +4786,21 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             for (;;) __asm__ volatile ("cli; hlt");
         }
     }
+    if (kernel_smp_prepare_user_worker_thread(
+            &worker_thread_2, &init_process, 0x100u,
+            (uint64_t)(uintptr_t)__user_text_start,
+            (uint64_t)(uintptr_t)__user_text_end,
+            worker_stack_2_va + PROSENJIT_PAGE_SIZE) != 0 ||
+        kernel_smp_prepare_user_worker_thread(
+            &worker_thread_3, &init_process, 0x101u,
+            (uint64_t)(uintptr_t)__user_text_start,
+            (uint64_t)(uintptr_t)__user_text_end,
+            worker_stack_3_va + PROSENJIT_PAGE_SIZE) != 0) {
+        serial_write("ProsenjitOS: ERROR additional CPL3 process workers could not be prepared\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
     serial_write("ProsenjitOS: second CPL3 thread and private user stack published\n");
+    serial_write("ProsenjitOS: additional CPL3 process workers and private stacks published; count=0x0000000000000003\n");
     serial_write("ProsenjitOS: initial CPL3 thread FS/GS state validated\n");
     {
         uint64_t smp_tlb_test_page = 0u;
