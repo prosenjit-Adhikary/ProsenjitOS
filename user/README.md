@@ -36,3 +36,8 @@ make desktop-unit-test
 ```
 
 Run the DML registry and shared desktop ABI host suites together with `make desktop-tests`. They compile isolated host tests and do not build the kernel, create an ISO, or run QEMU. Passing these tests does not prove a production IPC receiver or graphical desktop is running.
+
+
+## Native `.pxapp` package integration
+
+The native package contract is documented in `docs/NATIVE-PXAPP-PACKAGE-FORMAT.md`. The existing DML is only a bounded registry/preflight component; it does not inspect or install package archives and does not launch processes. General spawn/exec, trusted package admission, transactional package storage, and a verified desktop/runtime are still missing. A `.pxapp` build must contain a native ProsenjitOS ABI executable, not the existing Tauri/GTK/WebView host binary. Folder Sync support remains blocked until a native implementation and end-to-end install/launch/sync test exist.
