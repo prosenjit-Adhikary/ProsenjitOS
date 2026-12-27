@@ -4,6 +4,7 @@
 #include "prosenjit.h"
 #include "process.h"
 #include "thread.h"
+#include "kernel_cpu.h"
 #include "segment_state.h"
 #include "intent.h"
 #include "ipc.h"
@@ -51,8 +52,6 @@ static int syscall_rights_valid(uint64_t rights) {
 }
 
 extern void user_mode_exit_trampoline(void);
-extern uint64_t cpu_get_kernel_stack(void);
-
 static int syscall_entry_stack_verified;
 
 static int syscall_validate_entry_stack(
@@ -83,7 +82,7 @@ static int syscall_validate_entry_stack(
     __asm__ volatile ("mov %%rsp, %0" : "=r"(rsp));
     if (rsp < base || rsp >= top)
         return -4;
-    if (cpu_get_kernel_stack() != top)
+    if (kernel_cpu_current_kernel_stack_top() != top)
         return -5;
 
     /* CPL3 -> CPL0 entry must provide the complete hardware IRET tail. */
@@ -121,7 +120,7 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
             syscall_serial_write("; stack-top=");
             syscall_serial_hex64(top);
             syscall_serial_write("; TSS-RSP0=");
-            syscall_serial_hex64(cpu_get_kernel_stack());
+            syscall_serial_hex64(kernel_cpu_current_kernel_stack_top());
             syscall_serial_write("; CS=");
             syscall_serial_hex64(cpu_frame[1]);
             syscall_serial_write("; user-RSP=");
