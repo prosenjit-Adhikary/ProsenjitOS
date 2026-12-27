@@ -929,6 +929,12 @@ int address_space_unmap_user_page(struct pros_address_space *space,
     if (physical_address_out)
         *physical_address_out = 0u;
 
+    /*
+     * Keep this call on its original CPU until its generation is retired.
+     * The space lock is released before IPI waits, but IF remains clear so
+     * the LAPIC ICR API is legal and this stack cannot migrate mid-ticket.
+     */
+    uint64_t caller_irq = pros_irq_save_disable();
     uint64_t irq = pros_ticket_lock_acquire(&space->lock);
     if (__atomic_load_n(&space->destroying, __ATOMIC_ACQUIRE) == 0u) {
         pending_link = address_space_find_pending_unmap(space,
@@ -951,8 +957,9 @@ int address_space_unmap_user_page(struct pros_address_space *space,
     pros_ticket_lock_release(&space->lock, irq);
 
     if (pending)
-        return address_space_progress_pending_unmap(
+        rc = address_space_progress_pending_unmap(
             space, pending, physical_address_out);
+    pros_irq_restore(caller_irq);
     return rc;
 }
 
@@ -960,17 +967,26 @@ int address_space_destroy(struct pros_address_space *space)
 {
     int rc;
     uint64_t irq;
+    uint64_t caller_irq;
     if (!space)
         return -1;
 
+    /*
+     * The teardown gate is published while holding space->lock, then the lock
+     * is released around remote ACK waits. Keep IF clear so ICR sends remain
+     * valid and this coordinator cannot migrate away from its TLB ticket.
+     */
+    caller_irq = pros_irq_save_disable();
     irq = pros_ticket_lock_acquire(&space->lock);
     if (!space->root ||
         __atomic_load_n(&space->destroying, __ATOMIC_ACQUIRE) != 0u) {
         pros_ticket_lock_release(&space->lock, irq);
+        pros_irq_restore(caller_irq);
         return -1;
     }
     if (__atomic_load_n(&space->active_cpu_mask, __ATOMIC_ACQUIRE) != 0u) {
         pros_ticket_lock_release(&space->lock, irq);
+        pros_irq_restore(caller_irq);
         return -3;
     }
     __atomic_store_n(&space->destroying, 1u, __ATOMIC_RELEASE);
@@ -985,6 +1001,7 @@ int address_space_destroy(struct pros_address_space *space)
         rc = -4;
     __atomic_store_n(&space->destroying, 0u, __ATOMIC_RELEASE);
     pros_ticket_lock_release(&space->lock, irq);
+    pros_irq_restore(caller_irq);
     return rc;
 }
 
