@@ -482,8 +482,8 @@ int pros_cpu_local_tlb_request_begin(struct pros_cpu_local *cpu,
                                     __ATOMIC_ACQUIRE);
 
         /*
-         * A completed late ACK still belongs to the original shootdown
-         * ticket. Do not let an unrelated address-space sender retire and
+         * A completed late ACK still belongs to its original ticket.
+         * Do not let an unrelated address-space sender retire and
          * overwrite that generation: the original pending-unmap owner must
          * observe the ACK and call request_finish() before the slot is reused.
          */
