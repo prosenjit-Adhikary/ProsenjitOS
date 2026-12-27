@@ -466,7 +466,7 @@ int main(void)
                   &mailbox, trace_wait, &trace, 0u) ==
               PROS_AP_STARTUP_ERANGE);
         CHECK(pros_ap_startup_wait_for_entry(
-                  &mailbox, trace_wait, &trace, 1001u) ==
+                  &mailbox, trace_wait, &trace, 10001u) ==
               PROS_AP_STARTUP_ERANGE);
 
         /* READY wait is stronger: it waits for descriptor/LAPIC setup. */
@@ -482,7 +482,7 @@ int main(void)
                   &mailbox, trace_wait, &trace, 0u) ==
               PROS_AP_STARTUP_ERANGE);
         CHECK(pros_ap_startup_wait_for_ready(
-                  &mailbox, trace_wait, &trace, 1001u) ==
+                  &mailbox, trace_wait, &trace, 10001u) ==
               PROS_AP_STARTUP_ERANGE);
 
         /* The full supported budget is accepted for slow AP timer startup. */
