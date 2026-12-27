@@ -116,7 +116,7 @@ grep -Fq '__atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE)' "$T"
 # AP admission must preflight the entire AP set, complete all runtime state
 # transitions, and only then publish any CPU-local ONLINE bit.
 K="$ROOT/kernel/kernel.c"
-ap_admission="$(sed -n '/^static int kernel_ap_admit_ready_cpus(void)/,/^uint64_t kernel_exception_count/p' "$K")"
+ap_admission="$(sed -n '/^static int kernel_ap_admit_ready_cpus(/,/^uint64_t kernel_exception_count/p' "$K")"
 [[ -n "$ap_admission" ]] || {
     echo "AP admission function not found" >&2
     exit 1
@@ -131,7 +131,9 @@ for invariant in \
     'pending_thread_release, __ATOMIC_ACQUIRE' \
     'scheduler_snapshot_ready' \
     'idle_cpu_count' \
-    'process_thread_count == 0u' \
+    'expected_process_threads' \
+    'observed_process_threads >= expected_process_threads' \
+    'process_thread_count < expected_process_threads' \
     'AP scheduler admission states verified' \
     'pros_cpu_runtime_mark_online(' \
     '__atomic_store_n(&cpu->online, 1u, __ATOMIC_RELEASE)'; do
