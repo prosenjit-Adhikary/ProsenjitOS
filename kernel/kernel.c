@@ -2306,9 +2306,32 @@ static int kernel_ap_admit_ready_cpus(uint32_t expected_process_threads)
 
         {
             struct pros_cpu_local_timer_stats timer_stats;
-            if (pros_cpu_local_timer_stats_snapshot(cpu, &timer_stats) !=
-                PROS_CPU_LOCAL_OK ||
+            int snapshot_rc = PROS_CPU_LOCAL_EBUSY;
+
+            /*
+             * A remote AP's timer ISR may be between the odd/even sequence
+             * updates while the BSP samples its counters. EBUSY is a
+             * transient seqlock observation, not a broken timer invariant:
+             * retry a bounded number of times and fail closed only if no
+             * coherent snapshot is available or the stable pair disagrees.
+             */
+            for (uint32_t snapshot_spins = 0u;
+                 snapshot_spins < 1000000u; ++snapshot_spins) {
+                snapshot_rc = pros_cpu_local_timer_stats_snapshot(
+                    cpu, &timer_stats);
+                if (snapshot_rc == PROS_CPU_LOCAL_OK ||
+                    snapshot_rc != PROS_CPU_LOCAL_EBUSY)
+                    break;
+                __asm__ volatile ("pause" ::: "memory");
+            }
+
+            if (snapshot_rc != PROS_CPU_LOCAL_OK ||
                 timer_stats.eoi_count != timer_stats.ticks) {
+                serial_write("ProsenjitOS: AP final timer snapshot rejected; CPU=");
+                serial_hex64(i);
+                serial_write("; snapshot-rc=");
+                serial_hex64((uint64_t)(int64_t)snapshot_rc);
+                serial_write("\\n");
                 kernel_ap_admission_report_failure(
                     "ONLINE-timer-final-snapshot", i, cpu);
                 return -15;
