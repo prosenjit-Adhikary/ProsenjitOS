@@ -34,6 +34,8 @@ def body(text: str, signature: str) -> str:
 pending_record = body(source, "struct pros_tlb_pending_unmap")
 unmap_impl = body(source, "static int address_space_unmap_user_page_impl(")
 progress = body(source, "static int address_space_tlb_shootdown_progress(")
+local_service = body(source, "static int address_space_tlb_service_local_target(")
+wait_helper = body(source, "static int address_space_tlb_shootdown_wait(")
 progress_pending = body(source, "static int address_space_progress_pending_unmap(")
 sender = body(source, "static int address_space_tlb_send_fixed_ipi(")
 finish = body(source, "static int address_space_finish_pending_unmap_locked(")
@@ -66,11 +68,21 @@ if "physical_page_free" in unmap_impl or "address_space_release_pending_tables" 
 # The original residency snapshot must drive every retry; it must not be
 # replaced by a later active_cpu_mask read after dropping the lock.
 for token in ("pending->active_cpu_mask", "pending->initiator_cpu_id",
-              "pros_tlb_shootdown_start", "pros_tlb_shootdown_wait"):
+              "pros_tlb_shootdown_start", "pros_tlb_shootdown_wait",
+              "pending->ticket.target_mask"):
     if token not in progress:
         raise SystemExit(f"shootdown progress is missing {token}")
 if "__atomic_load_n(&space->active_cpu_mask" in progress:
     raise SystemExit("shootdown retries must use the immutable pending residency snapshot")
+for token in ("pending->ticket.pending_mask", "pending->ticket.generation[cpu_id]",
+              "pros_cpu_local_tlb_request_handle(",
+              "address_space_tlb_invalidate_page"):
+    if token not in local_service:
+        raise SystemExit(f"local-target TLB completion is missing {token}")
+if "address_space_tlb_service_local_target(current, pending)" not in wait_helper:
+    raise SystemExit("a coordinator that is itself a target must ACK locally before remote wait")
+if "pros_tlb_shootdown_wait(" not in wait_helper:
+    raise SystemExit("local self-target service must continue the original remote ACK ticket")
 
 # Unmap releases the lock before IPI delivery/wait, then reacquires it only
 # to commit reclamation or release the per-record progress claim on timeout.
@@ -92,6 +104,8 @@ if min(unmap_release, unmap_progress) < 0 or not unmap_release < unmap_progress:
     raise SystemExit("public unmap must release space->lock before remote TLB progress")
 if "pending->progress_busy = 1u" not in unmap_public:
     raise SystemExit("public unmap must claim an existing generation before unlocking")
+if "pros_irq_save_disable()" not in unmap_public or "pros_irq_restore(caller_irq)" not in unmap_public:
+    raise SystemExit("unmap must pin its coordinator CPU with IF disabled across remote ACK wait")
 
 # Destroy closes new residency, releases the lock, drains ACK-pending records,
 # then reacquires the lock to dispose of the root and remaining owned pages.
@@ -105,6 +119,8 @@ if "space->destroying, 1u" not in destroy_public or "space->destroying, 0u" not 
     raise SystemExit("destroy must publish and clear the new-residency gate")
 if "active_cpu_mask" not in destroy_public:
     raise SystemExit("destroy must refuse teardown while CPUs remain resident")
+if "pros_irq_save_disable()" not in destroy_public or "pros_irq_restore(caller_irq)" not in destroy_public:
+    raise SystemExit("destroy must pin its coordinator CPU with IF disabled across remote ACK wait")
 
 reap_release = reap.find("pros_ticket_lock_release(&space->lock, irq)")
 reap_progress = reap.find("address_space_tlb_shootdown_progress(space, pending)")
@@ -124,8 +140,8 @@ for fn in (map_public, map_owned_public):
         raise SystemExit("map must stay single-resident until publication rollback is SMP-safe")
 if "address_space_find_pending_unmap" not in unmap_public:
     raise SystemExit("repeated unmap must resume the original generation ticket")
-if "current->logical_id != initiator_id" not in progress:
-    raise SystemExit("pending shootdown retries must stay on the ticket's original initiator CPU")
+if "current->logical_id != initiator_id" in progress:
+    raise SystemExit("pending generation must be resumable from a different coordinator CPU")
 
 if "pending_unmaps" not in header or "destroying" not in header:
     raise SystemExit("address-space object must own pending quarantine and teardown gate")
