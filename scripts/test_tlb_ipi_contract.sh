@@ -39,6 +39,7 @@ def body(source: str, signature: str) -> str:
 
 dispatch = body(ipi, "void pros_smp_ipi_dispatch(")
 local_dispatch = body(ipi, "int pros_smp_ipi_dispatch_local(")
+registry_cpu = body(ipi, "static int pros_smp_ipi_registry_cpu(")
 send_one = body(ipi, "int pros_smp_ipi_send_reschedule_local(")
 send_all = body(ipi, "int pros_smp_ipi_send_reschedule_all_local(")
 hardware_send = body(ipi, "static int pros_smp_ipi_hardware_send_fixed(")
@@ -94,10 +95,13 @@ for forbidden in ("thread_schedule_interrupt(", "thread_schedule(", "thread_wake
         raise SystemExit(f"IPI receive path must not call {forbidden}")
 
 for token in ("reschedule_pending", "target->apic_id",
-              "PROS_APIC_VECTOR_RESCHEDULE", "target->online",
-              "target->ipi_ready"):
+              "PROS_APIC_VECTOR_RESCHEDULE", "pros_smp_ipi_registry_cpu("):
     if token not in send_one:
         raise SystemExit(f"remote reschedule send is missing target guard/state: {token}")
+for token in ("online, __ATOMIC_ACQUIRE", "ipi_ready, __ATOMIC_ACQUIRE",
+              "apic_id >= 0xFFu"):
+    if token not in registry_cpu:
+        raise SystemExit(f"reschedule CPU validator is missing: {token}")
 for token in ("pros_smp_ipi_send_reschedule_local(", "sent_count_out"):
     if token not in send_all:
         raise SystemExit(f"reschedule peer fanout is missing: {token}")
