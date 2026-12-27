@@ -13,6 +13,7 @@ header = (root / "kernel/include/tlb_shootdown.h").read_text()
 source = (root / "kernel/tlb_shootdown.c").read_text()
 address = (root / "kernel/address_space.c").read_text()
 ipi = (root / "kernel/smp_ipi.c").read_text()
+cpu_local = (root / "kernel/cpu_local.c").read_text()
 test = (root / "tests/tlb_shootdown_test.c").read_text()
 
 
@@ -34,6 +35,7 @@ def body(text: str, signature: str) -> str:
 
 start = body(source, "int pros_tlb_shootdown_start(")
 wait = body(source, "int pros_tlb_shootdown_wait(")
+request_begin = body(cpu_local, "int pros_cpu_local_tlb_request_begin(")
 for token in ("active_cpu_mask", "initiator_cpu_id", "target_mask",
               "started_mask", "pending_mask", "generation"):
     if token not in start:
@@ -53,6 +55,16 @@ if "generation[i]" not in wait:
     raise SystemExit("retry must use the original per-target generation")
 if "finish(" not in wait:
     raise SystemExit("matching ACK must retire the request state")
+# An ACKed-but-unretired generation still belongs to its original pending
+# address-space ticket. New callers must not recycle it behind that ticket.
+for token in ("state != 0u", "request != ack", "abandoned != 0u"):
+    if token not in request_begin:
+        raise SystemExit(f"TLB single-flight/late-ACK ownership guard missing: {token}")
+if "original ticket" not in cpu_local:
+    raise SystemExit("late ACK must remain quarantined until original ticket retirement")
+for marker in ("different address-space sender", "late_generation"):
+    if marker not in test:
+        raise SystemExit(f"missing late-ACK ownership race regression: {marker}")
 if "pending_mask" not in header or "generation[PROS_CPU_TOPOLOGY_MAX_CPUS]" not in header:
     raise SystemExit("ticket must retain every pending target generation")
 if "pros_cpu_local_tlb_request_handle(" not in ipi:
