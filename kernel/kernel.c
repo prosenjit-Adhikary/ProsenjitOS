@@ -701,6 +701,22 @@ void kernel_cpu_set_current_process(struct pros_process *process)
                      (uint64_t)(uintptr_t)process, __ATOMIC_RELEASE);
 }
 
+uint64_t kernel_cpu_current_kernel_stack_top(void)
+{
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    struct pros_cpu_arch_state *arch;
+    uint64_t top;
+
+    if (!cpu)
+        return 0u;
+    arch = pros_cpu_arch_state_for_cpu(
+        cpu, boot_cpu_arch_states, boot_cpu_topology_state.count);
+    if (!arch)
+        return 0u;
+    top = __atomic_load_n(&cpu->kernel_stack_top, __ATOMIC_ACQUIRE);
+    return top != 0u && top == arch->tss.rsp0 ? top : 0u;
+}
+
 int kernel_cpu_set_kernel_stack(uint64_t stack_top)
 {
     struct pros_cpu_local *cpu;
@@ -723,7 +739,13 @@ int kernel_cpu_set_kernel_stack(uint64_t stack_top)
             __asm__ volatile ("sti" : : : "memory");
         return -1;
     }
-    if (cpu_set_kernel_stack(stack_top) != 0) {
+    /*
+     * cpu_set_kernel_stack() writes the legacy boot TSS, which is loaded
+     * only by the BSP. APs run with the per-CPU TSS addressed by their
+     * private GDT; pros_cpu_arch_set_rsp0() above already updates that live
+     * TSS object. An AP must never overwrite the BSP's shared boot TSS.
+     */
+    if (cpu->is_bsp && cpu_set_kernel_stack(stack_top) != 0) {
         (void)pros_cpu_arch_set_rsp0(arch, cpu, old_top);
         if (flags & (1ULL << 9))
             __asm__ volatile ("sti" : : : "memory");
