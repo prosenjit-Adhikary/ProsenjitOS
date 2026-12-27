@@ -545,7 +545,7 @@ int main(void)
               &mailbox, physical, page, &runtime, &local_registry,
               arch_storage, 1u, 0x600000u, expected_entry, 7u) ==
           PROS_AP_STARTUP_OK);
-    CHECK(pros_cpu_runtime_state(&runtime, 1u) == PROS_CPU_READY);
+    CHECK(pros_cpu_runtime_state(&runtime, 1u) == PROS_CPU_STARTING);
     CHECK(mailbox.state == PROS_AP_STARTUP_STATE_PREPARED);
     CHECK(mailbox.target_apic_id == 2u && mailbox.logical_id == 1u);
     CHECK(mailbox.generation == 7u);
