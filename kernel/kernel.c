@@ -1589,6 +1589,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR paging physical limit rejected\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    boot_physical_address_bits = physical_bits;
     serial_write("ProsenjitOS: early kernel entry\n");
     serial_write("ProsenjitOS: boot magic = "); serial_hex64(boot_magic); serial_write("\n");
     vga_clear();
@@ -1718,6 +1719,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: Multiboot2/GRUB handoff accepted\n");
     }
     idt_init();
+    ap_early_idt_init();
     __asm__ volatile ("cli");
     serial_write("ProsenjitOS: IDT loaded; attempting LTR\n");
     debug_tss_descriptor();
@@ -1878,9 +1880,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("ProsenjitOS: per-CPU usercopy fault state online\n");
 
     /*
-     * Admit the firmware-programmed BSP xAPIC only as a read-only MMIO view.
-     * Preserve IF exactly; no SVR enable, LVT write, EOI, ICR or AP startup is
-     * performed. Any failed check keeps the established PIC/PIT path.
+     * Validate the firmware-programmed BSP xAPIC mapping before using its ICR
+     * for bounded INIT/SIPI. APs may reach C-entry READY and remain parked;
+     * no AP SVR delivery, timer, IPI admission, online publication or
+     * scheduler execution is enabled at this stage. Preserve IF exactly.
      */
     if (boot_cpu_features.has_msr && boot_cpu_features.has_apic) {
         uint64_t saved_flags;
@@ -1900,6 +1903,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             serial_write("/");
             serial_hex64(boot_lapic_probe.info.max_lvt_entry);
             serial_write("\n");
+            {
+                int ap_startup_rc = kernel_ap_startup_all();
+                if (ap_startup_rc != 0) {
+                    serial_write("ProsenjitOS: AP startup did not complete; BSP-only scheduling retained rc=");
+                    serial_hex64((uint64_t)(int64_t)ap_startup_rc);
+                    serial_write("\n");
+                }
+            }
         } else {
             serial_write("ProsenjitOS: LAPIC probe unavailable; retaining PIC/PIT scheduler clock, rc=");
             serial_hex64((uint64_t)(int64_t)lapic_rc);
