@@ -39,3 +39,88 @@ pros_ap_long_mode_transition:
 .halt_loop:
     hlt
     jmp .halt_loop
+
+; 64-bit AP entry: install private GDT/TSS/GS/IDT before entering C.
+; The temporary IDT is loaded first and has gates targeting selector 0x18
+; from the transition GDT. The per-CPU GDT temporarily duplicates kernel
+; code at selector 0x18 so the early IDT remains valid across LGDT.
+BITS 64
+SECTION .text.ap_entry progbits alloc exec nowrite align=16
+GLOBAL pros_ap_long_mode_entry
+GLOBAL pros_ap_early_fault_halt
+EXTERN kernel_ap_early_idtr_temp
+EXTERN kernel_ap_early_idtr_kernel
+EXTERN kernel_ap_c_entry
+
+%define MB_GDT_BASE       64
+%define MB_GDT_LIMIT      72
+%define MB_TSS_SELECTOR   74
+%define MB_IDT_BASE       80
+%define MB_IDT_LIMIT      88
+%define MB_CPU_LOCAL_BASE 96
+
+pros_ap_early_fault_halt:
+    cli
+.early_halt_loop:
+    hlt
+    jmp .early_halt_loop
+
+pros_ap_long_mode_entry:
+    cli
+    cld
+    mov r8, rdi
+    mov r9, rsi
+    mov r10, rdx
+    lidt [rel kernel_ap_early_idtr_temp]
+    sub rsp, 24
+    mov ax, [r8 + MB_GDT_LIMIT]
+    mov [rsp], ax
+    mov rax, [r8 + MB_GDT_BASE]
+    mov [rsp + 2], rax
+    mov r11, [rax + 24]
+    mov rdx, 0x00AF9A000000FFFF
+    mov [rax + 24], rdx
+    lgdt [rsp]
+    lidt [rel kernel_ap_early_idtr_kernel]
+    mov rax, [r8 + MB_GDT_BASE]
+    mov [rax + 24], r11
+    push qword 0x08
+    lea rax, [rel .gdt_ready]
+    push rax
+    retfq
+.gdt_ready:
+    mov ax, 0x10
+    mov ds, ax
+    mov es, ax
+    mov ss, ax
+    xor eax, eax
+    mov fs, ax
+    mov gs, ax
+    mov ax, [r8 + MB_TSS_SELECTOR]
+    ltr ax
+    mov rax, [r8 + MB_CPU_LOCAL_BASE]
+    mov rdx, rax
+    shr rdx, 32
+    mov ecx, 0xC0000101
+    wrmsr
+    xor eax, eax
+    xor edx, edx
+    mov ecx, 0xC0000102
+    wrmsr
+    mov ecx, 0xC0000100
+    wrmsr
+    mov ax, [r8 + MB_IDT_LIMIT]
+    mov [rsp], ax
+    mov rax, [r8 + MB_IDT_BASE]
+    mov [rsp + 2], rax
+    lidt [rsp]
+    add rsp, 24
+    sub rsp, 8
+    mov rdi, r8
+    mov rsi, r9
+    mov rdx, r10
+    call kernel_ap_c_entry
+    cli
+.entry_halt_loop:
+    hlt
+    jmp .entry_halt_loop
