@@ -591,9 +591,10 @@ int main(void)
                   trace_send_sipi, trace_wait, &trace) == PROS_AP_STARTUP_EFORMAT);
         CHECK(trace.init_count == 0u && trace.sipi_count == 0u);
     }
-    CHECK(pros_ap_startup_fail(&mailbox, &runtime) == PROS_AP_STARTUP_ESTATE);
-    CHECK(mailbox.state == PROS_AP_STARTUP_STATE_READY);
-    CHECK(pros_cpu_runtime_state(&runtime, 1u) == PROS_CPU_READY);
+    CHECK(pros_ap_startup_fail(&mailbox, &runtime) == PROS_AP_STARTUP_OK);
+    CHECK(mailbox.state == PROS_AP_STARTUP_STATE_FAILED);
+    CHECK(pros_cpu_runtime_state(&runtime, 1u) == PROS_CPU_FAILED);
+    CHECK(pros_ap_startup_fail(&mailbox, &runtime) == PROS_AP_STARTUP_OK);
     CHECK(pros_ap_startup_mailbox_prepare(
               &mailbox, physical, page, &runtime, &local_registry,
               arch_storage, 1u, 0x600000u, expected_entry, 8u) ==
