@@ -1724,7 +1724,7 @@ static struct pros_interrupt_frame *thread_schedule_interrupt_internal(
         frame_kind == PROS_INTERRUPT_FRAME_USER &&
         next->interrupt_frame_kind == PROS_INTERRUPT_FRAME_USER &&
         prev->process && prev->process == next->process)
-        ++user_user_handoff_count;
+        (void)__atomic_add_fetch(&user_user_handoff_count, 1u, __ATOMIC_RELAXED);
 
     if (next->interrupt_frame)
         return next->interrupt_frame;
