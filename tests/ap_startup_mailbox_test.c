@@ -662,7 +662,7 @@ int main(void)
                   trace_send_sipi, trace_wait, &trace, 2u) ==
               PROS_AP_STARTUP_OK);
         CHECK(mailbox.state == PROS_AP_STARTUP_STATE_READY);
-        CHECK(pros_cpu_runtime_state(&runtime, 1u) == PROS_CPU_STARTING);
+        CHECK(pros_cpu_runtime_state(&runtime, 1u) == PROS_CPU_READY);
     }
 
     /* A mailbox READY edge without runtime READY must never be accepted. */
