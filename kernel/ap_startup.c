@@ -548,7 +548,7 @@ int pros_ap_startup_wait_for_ready(
         if (state != PROS_AP_STARTUP_STATE_PREPARED &&
             state != PROS_AP_STARTUP_STATE_ENTERED)
             return PROS_AP_STARTUP_ESTATE;
-        if (wait_us(context, 200u) != 0)
+        if (wait_us(context, PROS_AP_STARTUP_READY_WAIT_INTERVAL_US) != 0)
             return PROS_AP_STARTUP_ESTATE;
     }
 
