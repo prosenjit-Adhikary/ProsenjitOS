@@ -202,6 +202,7 @@ def inspect_package(args) -> None:
     if not package.is_file() or package.stat().st_size > MAX_TOTAL_SIZE + 16 * 1024 * 1024:
         raise PackageError("package missing or exceeds archive size limit")
     members = {}
+    member_modes = {}
     total = 0
     with tarfile.open(package, "r:") as archive:
         for member in archive:
@@ -226,6 +227,7 @@ def inspect_package(args) -> None:
             if len(data) != member.size:
                 raise PackageError(f"truncated or oversized archive member: {name}")
             members[name] = data
+            member_modes[name] = member.mode
     if "manifest.json" not in members or "META/manifest.sha256" not in members:
         raise PackageError("required package metadata missing")
     raw = members["manifest.json"]
@@ -261,7 +263,7 @@ def inspect_package(args) -> None:
         data = members[name]
         if len(data) != item["size"] or hashlib.sha256(data).hexdigest() != item["sha256"]:
             raise PackageError(f"payload digest/size mismatch: {name}")
-    entry_member_mode = next(member.mode for member in archive.getmembers() if member.name == manifest["entry_point"])
+    entry_member_mode = member_modes[manifest["entry_point"]]
     if not (entry_member_mode & 0o111):
         raise PackageError("entry point archive member is not executable")
     _read_elf_bytes(members[manifest["entry_point"]])
