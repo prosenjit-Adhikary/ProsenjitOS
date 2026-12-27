@@ -803,6 +803,7 @@ ISR(0) ISR(1) ISR(2) ISR(3) ISR(4) ISR(5) ISR(6) ISR(7)
 ISR(8) ISR(9) ISR(10) ISR(11) ISR(12) ISR(13) ISR(14) ISR(15)
 ISR(16) ISR(17) ISR(18) ISR(19) ISR(20) ISR(21) ISR(22) ISR(23)
 ISR(24) ISR(25) ISR(26) ISR(27) ISR(28) ISR(29) ISR(30) ISR(31)
+extern void isr64(void); /* LAPIC local timer (0x40). */
 extern void isr66(void); /* LAPIC TLB shootdown IPI (0x42). */
 extern void isr67(void); /* LAPIC reschedule IPI (0x43). */
 
@@ -835,6 +836,7 @@ void idt_init(void) {
     idt_set_gate(14, handlers[14], 3);
     idt_set_gate(32, isr32, 0);
     idt_set_gate(33, isr33, 0);
+    idt_set_gate(64, isr64, 0); /* per-CPU LAPIC timer. */
     /* Reserved SMP IPIs share the paranoid-SWAPGS common interrupt entry. */
     idt_set_gate(66, isr66, 0);
     idt_set_gate(67, isr67, 0);
@@ -909,6 +911,70 @@ static __attribute__((noreturn)) void kernel_ap_entry_fail(
     if (mailbox)
         (void)pros_ap_startup_fail(mailbox, &boot_cpu_runtime_state);
     kernel_ap_entry_halt();
+}
+
+/*
+ * AP-local LAPIC timer diagnostic. During this foundation stage a local tick
+ * is accounted and EOIed, but never schedules while AP admission is closed.
+ */
+void kernel_lapic_timer_dispatch(void)
+{
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    const struct pros_apic_lapic_probe *probe = kernel_cpu_lapic_probe();
+
+    if (!cpu || !probe || !probe->virtual_address)
+        kernel_ap_entry_halt();
+
+    pros_apic_lapic_eoi(
+        (volatile uint32_t *)(uintptr_t)probe->virtual_address);
+    __atomic_fetch_add(&cpu->timer_local_tick_count, 1u, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&cpu->lapic_timer_eoi_count, 1u, __ATOMIC_RELAXED);
+
+    if (__atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) == 0u &&
+        __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) == 0u)
+        __atomic_store_n(&cpu->ap_timer_test_state, 1u, __ATOMIC_RELEASE);
+}
+
+/* Prove this AP has a local timer/EOI path before the READY handshake. */
+static int kernel_ap_lapic_timer_selftest(
+    struct pros_cpu_local *cpu, volatile uint32_t *registers,
+    uint8_t max_lvt_entry)
+{
+    uint8_t delivered = 0u;
+
+    if (!cpu ||
+        __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&cpu->ap_timer_test_state, __ATOMIC_ACQUIRE) != 0u)
+        return -1;
+
+    if (pros_apic_lapic_timer_start(registers, max_lvt_entry, 250000u) !=
+        PROS_APIC_OK)
+        return -1;
+
+    __asm__ volatile ("sti" ::: "memory");
+    for (uint32_t spins = 0u; spins < 100000000u; ++spins) {
+        if (__atomic_load_n(&cpu->ap_timer_test_state,
+                            __ATOMIC_ACQUIRE) == 1u) {
+            delivered = 1u;
+            break;
+        }
+        __asm__ volatile ("pause" ::: "memory");
+    }
+    __asm__ volatile ("cli" ::: "memory");
+
+    if (!delivered ||
+        __atomic_load_n(&cpu->timer_local_tick_count, __ATOMIC_ACQUIRE) == 0u ||
+        __atomic_load_n(&cpu->lapic_timer_eoi_count, __ATOMIC_ACQUIRE) == 0u ||
+        __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 0u) {
+        __atomic_store_n(&cpu->ap_timer_test_state, 2u, __ATOMIC_RELEASE);
+        pros_apic_lapic_disable_delivery(registers, max_lvt_entry);
+        return -1;
+    }
+
+    pros_apic_lapic_disable_delivery(registers, max_lvt_entry);
+    return 0;
 }
 
 /*
@@ -1075,7 +1141,13 @@ void pros_ap_kernel_entry(struct pros_ap_startup_mailbox *mailbox,
         (lapic_registers[0x0F0u / 4u] & (1u << 8)) != 0u)
         kernel_ap_entry_fail(mailbox);
 
-    /* Runtime READY is published only after descriptor, GS and masked LAPIC
+    if (kernel_ap_lapic_timer_selftest(
+            cpu, lapic_registers, apic_info.max_lvt_entry) != 0 ||
+        (lapic_registers[0x0F0u / 4u] & (1u << 8)) != 0u ||
+        __atomic_load_n(&cpu->ap_timer_test_state, __ATOMIC_ACQUIRE) != 1u)
+        kernel_ap_entry_fail(mailbox);
+
+    /* Runtime READY is published only after descriptors, GS, timer and masked LAPIC
      * verification. The mailbox READY edge is last; after it the AP never
      * dereferences the shared mailbox again. */
     if (pros_cpu_runtime_mark_ready(&boot_cpu_runtime_state, logical_id,
@@ -1308,7 +1380,10 @@ static int kernel_ap_startup_all(void)
             pros_cpu_runtime_state(&boot_cpu_runtime_state, logical_id) !=
                 PROS_CPU_READY ||
             __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u ||
-            __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 0u) {
+            __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 0u ||
+            __atomic_load_n(&cpu->ap_timer_test_state, __ATOMIC_ACQUIRE) != 1u ||
+            __atomic_load_n(&cpu->timer_local_tick_count, __ATOMIC_ACQUIRE) == 0u ||
+            __atomic_load_n(&cpu->lapic_timer_eoi_count, __ATOMIC_ACQUIRE) == 0u) {
             serial_write("ProsenjitOS: AP startup failed for logical CPU ");
             serial_hex64(logical_id);
             serial_write("; rc=");
@@ -1321,6 +1396,15 @@ static int kernel_ap_startup_all(void)
             break;
         }
 
+        serial_write("ProsenjitOS: AP-local LAPIC one-shot timer/EOI validation passed; CPU=");
+        serial_hex64(logical_id);
+        serial_write("; ticks=");
+        serial_hex64(__atomic_load_n(&cpu->timer_local_tick_count,
+                                     __ATOMIC_ACQUIRE));
+        serial_write("; EOI=");
+        serial_hex64(__atomic_load_n(&cpu->lapic_timer_eoi_count,
+                                     __ATOMIC_ACQUIRE));
+        serial_write("\n");
         ++ready_count;
         /* The AP has published READY and no longer reads the shared mailbox. */
         {
