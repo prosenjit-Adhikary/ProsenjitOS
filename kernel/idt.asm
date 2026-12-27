@@ -11,6 +11,7 @@ extern kernel_lapic_timer_dispatch
 extern exception_dispatch
 extern nmi_dispatch
 extern pros_smp_ipi_dispatch
+extern pros_smp_ipi_take_reschedule
 extern syscall_dispatch
 extern timer_dispatch
 extern timer_should_preempt
