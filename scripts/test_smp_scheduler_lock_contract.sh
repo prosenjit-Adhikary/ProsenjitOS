@@ -57,8 +57,8 @@ grep -Fq '__atomic_store_n(&user_handoff_probe_process, process, __ATOMIC_RELEAS
 grep -Fq 'probe_process == prev->process' "$T"
 grep -Fq '__atomic_add_fetch(probe, 1u, __ATOMIC_RELEASE)' "$T"
 grep -Fq 'thread_set_user_handoff_probe(' "$ROOT/kernel/kernel.c"
-grep -Fq 'user_handoff_counter + 2u' "$ROOT/kernel/kernel.c"
-grep -Fq 'cmp qword [r14 + 16], 2' "$B"
+grep -Fq 'user_handoff_counter + 3u' "$ROOT/kernel/kernel.c"
+grep -Fq 'cmp qword [r14 + 24], 2' "$B"
 python3 - "$B" <<'PY'
 from pathlib import Path
 import sys
