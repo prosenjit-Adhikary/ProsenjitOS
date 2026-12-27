@@ -666,7 +666,7 @@ int pros_ap_startup_start_validated(
                 pros_cpu_local_by_id(local_registry, mailbox->logical_id);
             if (ready_cpu &&
                 __atomic_load_n(&ready_cpu->online, __ATOMIC_ACQUIRE) == 0u &&
-                __atomic_load_n(&ready_cpu->ipi_ready, __ATOMIC_ACQUIRE) == 0u)
+                __atomic_load_n(&ready_cpu->ipi_ready, __ATOMIC_ACQUIRE) == 1u)
                 return PROS_AP_STARTUP_OK;
         }
         (void)pros_ap_startup_fail(mailbox, runtime);
@@ -686,7 +686,7 @@ int pros_ap_startup_start_validated(
                 pros_cpu_local_by_id(local_registry, mailbox->logical_id);
             if (ready_cpu &&
                 __atomic_load_n(&ready_cpu->online, __ATOMIC_ACQUIRE) == 0u &&
-                __atomic_load_n(&ready_cpu->ipi_ready, __ATOMIC_ACQUIRE) == 0u)
+                __atomic_load_n(&ready_cpu->ipi_ready, __ATOMIC_ACQUIRE) == 1u)
                 return PROS_AP_STARTUP_OK;
         }
         (void)pros_ap_startup_fail(mailbox, runtime);
@@ -701,7 +701,7 @@ int pros_ap_startup_start_validated(
             pros_cpu_local_by_id(local_registry, mailbox->logical_id);
         if (!ready_cpu ||
             __atomic_load_n(&ready_cpu->online, __ATOMIC_ACQUIRE) != 0u ||
-            __atomic_load_n(&ready_cpu->ipi_ready, __ATOMIC_ACQUIRE) != 0u)
+            __atomic_load_n(&ready_cpu->ipi_ready, __ATOMIC_ACQUIRE) != 1u)
             return PROS_AP_STARTUP_ESTATE;
     }
     return PROS_AP_STARTUP_OK;

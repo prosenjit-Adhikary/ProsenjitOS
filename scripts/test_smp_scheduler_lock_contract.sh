@@ -52,4 +52,43 @@ grep -Fq 'cpu->is_bsp > 1u' "$H"
 grep -Fq 'cpu->is_bsp == 1u' "$H"
 grep -Fq 'cpu->ipi_ready, __ATOMIC_ACQUIRE' "$H"
 grep -Fq 'cpu->bootstrap_stack_top != 0u' "$H"
+
+# AP admission must preflight the entire AP set, complete all runtime state
+# transitions, and only then publish any CPU-local ONLINE bit.
+K="$ROOT/kernel/kernel.c"
+ap_admission="$(sed -n '/^static int kernel_ap_admit_ready_cpus(void)/,/^uint64_t kernel_exception_count/p' "$K")"
+[[ -n "$ap_admission" ]] || {
+    echo "AP admission function not found" >&2
+    exit 1
+}
+for invariant in \
+    'Phase 1: validate the complete AP set' \
+    'Phase 2: advance every runtime record' \
+    'Phase 3: every runtime transition succeeded' \
+    'current_thread, __ATOMIC_ACQUIRE' \
+    'current_process, __ATOMIC_ACQUIRE' \
+    'pending_thread_release, __ATOMIC_ACQUIRE' \
+    'pros_cpu_runtime_mark_online(' \
+    '__atomic_store_n(&cpu->online, 1u, __ATOMIC_RELEASE)'; do
+    grep -Fq "$invariant" <<<"$ap_admission" || {
+        echo "missing AP admission hardening invariant: $invariant" >&2
+        exit 1
+    }
+done
+awk '
+    /Phase 1: validate the complete AP set/ { preflight = NR }
+    /Phase 2: advance every runtime record/ { lifecycle = NR }
+    /Phase 3: every runtime transition succeeded/ { publish = NR }
+    /pros_cpu_runtime_mark_online\(/ && !mark_online { mark_online = NR }
+    /__atomic_store_n\(&cpu->online, 1u, __ATOMIC_RELEASE\)/ && !online { online = NR }
+    END {
+        if (!preflight || !lifecycle || !publish ||
+            !(preflight < lifecycle && lifecycle < mark_online &&
+              mark_online < publish && publish < online))
+            exit 1
+    }
+' <<<"$ap_admission" || {
+    echo "AP runtime transitions/ONLINE publication are not fully ordered" >&2
+    exit 1
+}
 echo "smp_scheduler_lock_contract: PASS"

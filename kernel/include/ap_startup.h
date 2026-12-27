@@ -174,8 +174,9 @@ int pros_ap_startup_wait_for_ready(
     uint32_t max_polls);
 
 /* Complete validated BSP transaction: full metadata validation, bounded
- * INIT/SIPI sequencing, then wait for C-entry READY. Any failure marks the
- * attempt/mailbox FAILED; READY never publishes the CPU online. */
+ * INIT/SIPI sequencing, then wait for C-entry READY. Success requires the
+ * runtime READY state, ipi_ready=1 and online=0; READY never publishes the
+ * CPU online or admits it to the scheduler. */
 int pros_ap_startup_start_validated(
     struct pros_ap_startup_mailbox *mailbox,
     uint64_t mailbox_physical, uint64_t trampoline_page,

@@ -62,10 +62,16 @@ static int trace_wait(void *opaque, uint32_t microseconds)
     trace->waits[trace->wait_count++] = microseconds;
     if (trace->ready_on_wait_number != 0u &&
         trace->wait_count == trace->ready_on_wait_number) {
+        if (trace->mailbox->logical_id >= local_registry.count)
+            return -1;
         if (!trace->ready_without_runtime)
             (void)pros_cpu_runtime_mark_ready(
                 &runtime, trace->mailbox->logical_id,
                 trace->mailbox->target_apic_id);
+        /* A READY AP has completed private interrupt/timer setup. */
+        __atomic_store_n(
+            &local_registry.cpus[trace->mailbox->logical_id].ipi_ready,
+            1u, __ATOMIC_RELEASE);
         __atomic_store_n(&trace->mailbox->state,
                          PROS_AP_STARTUP_STATE_READY, __ATOMIC_RELEASE);
     }
@@ -580,6 +586,10 @@ int main(void)
               trace.wait_count == 4u);
         CHECK(mailbox.state == PROS_AP_STARTUP_STATE_READY);
         CHECK(pros_cpu_runtime_state(&runtime, 1u) == PROS_CPU_READY);
+        CHECK(__atomic_load_n(&local_registry.cpus[1].ipi_ready,
+                              __ATOMIC_ACQUIRE) == 1u);
+        CHECK(__atomic_load_n(&local_registry.cpus[1].online,
+                              __ATOMIC_ACQUIRE) == 0u);
 
         CHECK(topology_valid() == PROS_CPU_RUNTIME_OK);
         CHECK(pros_cpu_runtime_begin_start(&runtime, 1u) ==
@@ -668,6 +678,10 @@ int main(void)
               PROS_AP_STARTUP_OK);
         CHECK(mailbox.state == PROS_AP_STARTUP_STATE_READY);
         CHECK(pros_cpu_runtime_state(&runtime, 1u) == PROS_CPU_READY);
+        CHECK(__atomic_load_n(&local_registry.cpus[1].ipi_ready,
+                              __ATOMIC_ACQUIRE) == 1u);
+        CHECK(__atomic_load_n(&local_registry.cpus[1].online,
+                              __ATOMIC_ACQUIRE) == 0u);
     }
 
     /* A mailbox READY edge without runtime READY must never be accepted. */
