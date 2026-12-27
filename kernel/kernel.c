@@ -1334,8 +1334,9 @@ static int kernel_ap_startup_wait_us(void *context, uint32_t microseconds)
  * The PMM deliberately reserves the first MiB, so the RAM direct map omits
  * the firmware-selected SIPI page. Install one supervisor-only identity
  * mapping for the 4-KiB trampoline/mailbox page; AP entry passes this low
- * linear address to C after loading the BSP CR3. Remove the mapping only once
- * every AP has published READY and stopped reading the shared mailbox.
+ * linear address to C after loading the BSP CR3. Retain the alias for the boot
+ * lifetime: low memory is permanently excluded from PMM, and tearing it down
+ * would require remote TLB invalidation before APs are admitted.
  */
 static int kernel_ap_trampoline_identity_map(uint64_t physical_page,
                                              uint8_t *created_out)
@@ -1546,14 +1547,8 @@ static int kernel_ap_startup_all(void)
     serial_hex64(pros_cpu_runtime_online_count(&boot_cpu_runtime_state));
     serial_write("\n");
     boot_ap_ready_count = ready_count;
-    if (trampoline_identity_created &&
-        ready_count + 1u == boot_cpu_topology_state.count) {
-        paging_unmap_page(trampoline_page);
-        if (paging_translate(trampoline_page) == trampoline_page) {
-            /* Keep the safe supervisor RW/NX alias if teardown did not stick. */
-            serial_write("ProsenjitOS: warning; SIPI identity mapping remains reserved\n");
-        }
-    }
+    /* Keep the single SIPI page alias: APs may retain its translation, and
+     * low memory is permanently reserved rather than returned to the PMM. */
     return (int)ready_count;
 }
 
