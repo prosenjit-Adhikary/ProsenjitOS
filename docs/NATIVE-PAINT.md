@@ -11,7 +11,10 @@ ProsenjitOS Paint is an original, native-first raster drawing application projec
 - Uncompressed 24-bit BMP export and 24/32-bit BMP import with format and dimension checks.
 - A controller for pencil/line, rectangle, ellipse, fill, color, brush width, pointer down/up, undo, and redo.
 - A host-testable software UI model with a top tool strip, color palette, brush-width controls, canvas scaling/rendering, pointer-to-canvas coordinate mapping, and keyboard shortcuts (B/L/R/E/F, Ctrl+Z, Ctrl+Y, +/-).
-- A standalone app shell owns canvas/controller/UI lifecycle, renders into a caller-owned surface, routes pointer/keyboard events, and exposes BMP open/save operations. It does not own the surface or assume a host window system.\n- `paint.app.json` records application identity, version, architecture, required future capabilities, and the explicit not-yet-launchable state.\n- `paint_platform.h` defines a versioned adapter contract for surface acquisition/presentation, event delivery, and file selection. It intentionally has no fake OS implementation.\n- UI and app code remain in `user/apps/paint/`; no Paint code is placed in kernel-core and no direct hardware access is performed.
+- A standalone app shell owns canvas/controller/UI lifecycle, renders into a caller-owned surface, routes pointer/keyboard events, and exposes BMP open/save operations. It does not own the surface or assume a host window system.
+- `paint.app.json` records application identity, version, architecture, required future capabilities, and the explicit not-yet-launchable state.
+- `paint_platform.h` defines a versioned adapter contract for surface acquisition/presentation, event delivery, and file selection. It intentionally has no fake OS implementation.
+- UI and app code remain in `user/apps/paint/`; no Paint code is placed in kernel-core and no direct hardware access is performed.
 
 ## Build and test
 
