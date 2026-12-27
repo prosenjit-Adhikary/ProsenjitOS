@@ -44,8 +44,9 @@ int pros_smp_ipi_dispatch_local(
         } else {
             int rc = pros_cpu_local_tlb_request_handle(
                 cpu, ops->invalidate_page, ops->context);
-            result = rc == PROS_CPU_LOCAL_OK
-                ? PROS_SMP_IPI_OK : PROS_SMP_IPI_EFORMAT;
+            result = rc == PROS_CPU_LOCAL_OK ? PROS_SMP_IPI_OK :
+                     rc == PROS_CPU_LOCAL_EBUSY ? PROS_SMP_IPI_EALREADY :
+                     PROS_SMP_IPI_EFORMAT;
         }
     } else if (vector == PROS_APIC_VECTOR_RESCHEDULE) {
         __atomic_store_n(&cpu->reschedule_pending, 1u, __ATOMIC_RELEASE);
