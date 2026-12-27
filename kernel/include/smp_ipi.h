@@ -31,9 +31,12 @@ int pros_smp_ipi_dispatch_local(
     struct pros_cpu_local *cpu, uint8_t vector,
     const struct pros_smp_ipi_dispatch_ops *ops);
 
+int pros_smp_ipi_take_reschedule_local(struct pros_cpu_local *cpu);
+
 #ifndef PROSENJIT_HOST_TEST
-/* Called by the paranoid-SWAPGS common IDT entry for vectors 0x42/0x43. */
+/* Called from the dedicated reschedule-vector IDT entry. */
 void pros_smp_ipi_dispatch(uint64_t vector);
+int pros_smp_ipi_take_reschedule(void);
 #endif
 
 #endif
