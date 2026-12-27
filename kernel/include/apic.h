@@ -193,6 +193,13 @@ int pros_apic_lapic_initialize(volatile uint32_t *registers,
                                uint8_t max_lvt_entry,
                                uint8_t spurious_vector,
                                uint8_t error_vector);
+/* Host-testable one-shot LAPIC timer encoding and AP-local diagnostic start. */
+int pros_apic_encode_lapic_timer(uint8_t vector, uint32_t initial_count,
+                                 uint32_t *lvt_value_out,
+                                 uint32_t *divide_value_out);
+int pros_apic_lapic_timer_start(volatile uint32_t *registers,
+                                uint8_t max_lvt_entry,
+                                uint32_t initial_count);
 void pros_apic_lapic_eoi(volatile uint32_t *registers);
 uint32_t pros_apic_lapic_read_clear_esr(volatile uint32_t *registers);
 int pros_apic_ioapic_mask_all(struct pros_apic_ioapic_probe *probe);
