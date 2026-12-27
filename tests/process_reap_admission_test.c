@@ -208,6 +208,11 @@ int main(void)
         fprintf(stderr, "process reap after remote CPU release failed\n");
         return 1;
     }
+    /* Restore the original one-CPU fixture precondition for later cases. */
+    process_set_current(0);
+    if (process_current() != 0 ||
+        __atomic_load_n(&parent_process.object.refcount, __ATOMIC_ACQUIRE) != 1u)
+        return 1;
 
     /*
      * Duplicate creation must be rejected before process_init() touches
