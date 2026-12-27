@@ -588,7 +588,8 @@ jobs:
           require_uefi_log "ProsenjitOS: AP C-entry verified and READY; online/scheduler admission withheld; READY=0x0000000000000001, ONLINE=0x0000000000000001"
           require_uefi_log "ProsenjitOS: AP online/scheduler admission passed; CPU=0x0000000000000001"
           require_uefi_log "ProsenjitOS: AP periodic local timer runtime validation passed; ONLINE=0x0000000000000002"
-          echo "UEFI/OVMF two-vCPU AP startup, ONLINE admission, local timer and scheduler runtime validation passed."
+          require_uefi_log "ProsenjitOS: SMP runtime TLB shootdown + ACK + owned-page reclaim passed; remote targets="
+          echo "UEFI/OVMF two-vCPU AP startup, scheduler, remote TLB shootdown/ACK and owned-page reclamation validation passed."
 
       - name: Boot-test native BIOS image in QEMU
         if: ${{ !cancelled() && steps.changes.outputs.native_boot == 'true' && steps.build_artifacts.outcome == 'success' }}
