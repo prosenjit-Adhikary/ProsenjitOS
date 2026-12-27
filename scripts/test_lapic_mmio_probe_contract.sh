@@ -53,9 +53,33 @@ grep -Fq 'lapic_icr_lock_release()' <<<"$wrapper"
 
 grep -Fq 'pros_apic_probe_lapic(' "$KERNEL"
 grep -Fq 'retaining PIC/PIT scheduler clock' "$KERNEL"
-if grep -Fq 'pros_apic_send_ipi(' "$KERNEL"; then
-    echo "::error::AP IPI transport must remain unused until TLB/READY/scheduler gates are proven" >&2
+
+# The BSP probe remains strictly read-only. Production IPI sends are allowed
+# only through the bounded, physical-unicast INIT/SIPI adapters.
+init_adapter="$(sed -n '/^static int kernel_ap_startup_send_init(/,/^}/p' "$KERNEL")"
+sipi_adapter="$(sed -n '/^static int kernel_ap_startup_send_sipi(/,/^}/p' "$KERNEL")"
+startup="$(sed -n '/^static int kernel_ap_startup_all(/,/^}/p' "$KERNEL")"
+entry="$(sed -n '/^void pros_ap_kernel_entry(/,/^}/p' "$KERNEL")"
+grep -Fq 'pros_apic_send_ipi(' <<<"$init_adapter"
+grep -Fq 'PROS_APIC_IPI_INIT' <<<"$init_adapter"
+grep -Fq 'pros_apic_send_ipi(' <<<"$sipi_adapter"
+grep -Fq 'PROS_APIC_IPI_STARTUP' <<<"$sipi_adapter"
+grep -Fq 'pros_ap_startup_start_validated(' <<<"$startup"
+grep -Fq 'boot_cpu_topology_state.count <= 1u' <<<"$startup"
+grep -Fq 'boot_lapic_probe.physical_address == 0u' <<<"$startup"
+grep -Fq 'kernel_ap_startup_tsc_calibrate(&boot_ap_startup_tsc_hz)' <<<"$startup"
+grep -Fq 'pros_ap_trampoline_page_select_boot_v1(' <<<"$startup"
+grep -Fq 'pros_ap_startup_mailbox_validate(' <<<"$entry"
+grep -Fq 'pros_cpu_runtime_mark_ready(&boot_cpu_runtime_state' <<<"$entry"
+grep -Fq 'cpu->online, __ATOMIC_ACQUIRE) != 0u' <<<"$entry"
+grep -Fq 'cpu->ipi_ready, __ATOMIC_ACQUIRE) != 0u' <<<"$entry"
+if grep -Eq 'pros_cpu_runtime_mark_online|cpu->online, *1u|cpu->ipi_ready, *1u' <<<"$entry"; then
+    echo "::error::AP C-entry must stop at READY; it cannot publish ONLINE or IPI readiness" >&2
+    exit 1
+fi
+if grep -Eq 'pros_apic_write_base_msr|pros_apic_lapic_initialize|registers\[[^]]+\][[:space:]]*=' <<<"$probe"; then
+    echo "::error::BSP LAPIC admission probe must remain read-only" >&2
     exit 1
 fi
 
-echo "Read-only BSP LAPIC admission and bounded unicast ICR contracts passed."
+echo "Read-only BSP LAPIC probe and gated AP INIT/SIPI/READY contracts passed."
