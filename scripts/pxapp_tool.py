@@ -70,8 +70,9 @@ def _read_elf64_x86_64(path: Path) -> None:
 
 def _validate_manifest(manifest: dict) -> None:
     required = {
-        "format", "format_version", "id", "name", "version", "architecture",
+        "format", "format_version", "id", "name", "publisher", "version", "architecture",
         "abi", "entry_point", "dependencies", "permissions", "files",
+        "signature_algorithm", "signing_key_id",
     }
     if not isinstance(manifest, dict) or set(manifest) != required:
         raise PackageError("manifest fields do not match the strict v1 schema")
@@ -81,6 +82,13 @@ def _validate_manifest(manifest: dict) -> None:
         raise PackageError("invalid reverse-DNS package id")
     if not isinstance(manifest["name"], str) or not manifest["name"] or len(manifest["name"]) > 128:
         raise PackageError("invalid application name")
+    if not isinstance(manifest["publisher"], str) or not manifest["publisher"] or len(manifest["publisher"]) > 128:
+        raise PackageError("invalid publisher name")
+    if manifest["signature_algorithm"] != "ed25519":
+        raise PackageError("unsupported package signature algorithm")
+    key_id = manifest["signing_key_id"]
+    if key_id is not None and (not isinstance(key_id, str) or not re.fullmatch(r"[0-9a-f]{32}", key_id)):
+        raise PackageError("signing_key_id must be a 32-character lowercase key fingerprint or null for development")
     if not isinstance(manifest["version"], str) or not SEMVER_RE.fullmatch(manifest["version"]):
         raise PackageError("version must be MAJOR.MINOR.PATCH")
     if manifest["architecture"] != ARCH or manifest["abi"] != ABI:
@@ -164,9 +172,10 @@ def create_package(args) -> None:
     ]
     manifest = {
         "format": FORMAT, "format_version": FORMAT_VERSION, "id": args.id,
-        "name": args.name, "version": args.version, "architecture": ARCH,
+        "name": args.name, "publisher": args.publisher, "version": args.version, "architecture": ARCH,
         "abi": ABI, "entry_point": f"payload/bin/{executable_name}",
         "dependencies": [], "permissions": [], "files": files,
+        "signature_algorithm": "ed25519", "signing_key_id": None,
     }
     _validate_manifest(manifest)
     manifest_bytes = _canonical_json(manifest)
@@ -263,6 +272,7 @@ def main() -> int:
     create.add_argument("--binary", required=True)
     create.add_argument("--id", required=True)
     create.add_argument("--name", required=True)
+    create.add_argument("--publisher", default="Prosenjit Adhikary")
     create.add_argument("--version", required=True)
     create.add_argument("--output", required=True)
     create.add_argument("--desktop-entry")
