@@ -96,7 +96,7 @@ static int pros_paint_app_dispatch(struct pros_paint_app *app,
                                    const struct pros_paint_event *event)
 {
     char path[PROS_PAINT_PATH_CAPACITY];
-    int rc, selected;
+    int selected;
 
     switch (event->type) {
     case PROS_PAINT_EVENT_POINTER_DOWN:
