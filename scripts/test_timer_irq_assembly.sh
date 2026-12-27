@@ -258,7 +258,7 @@ for invariant in \
     'thread->interrupt_frame->rip = original_rip' \
     'thread->interrupt_frame->rax = original_rax' \
     'thread->state = PROS_THREAD_READY' \
-    'thread->state = PROS_THREAD_BLOCKED'; do
+    'current->state = PROS_THREAD_BLOCKED'; do
     grep -Fq "$invariant" "$THREAD_C" || {
         echo "missing scheduler frame validation/wakeup invariant: $invariant" >&2
         exit 1
