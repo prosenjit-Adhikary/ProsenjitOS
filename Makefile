@@ -6,7 +6,7 @@ AS := nasm
 CFLAGS := -m64 -march=x86-64 -mtune=generic -mno-bmi2 -ffreestanding -fno-pie -fno-stack-protector -mno-red-zone -mno-sse -mno-mmx -Wall -Wextra -Werror -O2
 LDFLAGS := -nostdlib -z max-page-size=0x1000
 
-.PHONY: all iso clean run desktop-unit-test paint-unit-test desktop-abi-test desktop-tests security-service-test
+.PHONY: all iso clean run desktop-unit-test paint-unit-test desktop-abi-test desktop-tests security-service-test pxapp-host-tests
 
 all: iso
 
