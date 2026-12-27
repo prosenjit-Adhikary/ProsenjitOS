@@ -80,9 +80,9 @@ def _validate_manifest(manifest: dict) -> None:
         raise PackageError("unsupported package format/version")
     if not isinstance(manifest["id"], str) or not PACKAGE_ID_RE.fullmatch(manifest["id"]):
         raise PackageError("invalid reverse-DNS package id")
-    if not isinstance(manifest["name"], str) or not manifest["name"] or len(manifest["name"]) > 128:
+    if not isinstance(manifest["name"], str) or not manifest["name"].strip() or len(manifest["name"]) > 128 or any(ord(ch) < 32 for ch in manifest["name"]):
         raise PackageError("invalid application name")
-    if not isinstance(manifest["publisher"], str) or not manifest["publisher"] or len(manifest["publisher"]) > 128:
+    if not isinstance(manifest["publisher"], str) or not manifest["publisher"].strip() or len(manifest["publisher"]) > 128 or any(ord(ch) < 32 for ch in manifest["publisher"]):
         raise PackageError("invalid publisher name")
     if manifest["signature_algorithm"] != "ed25519":
         raise PackageError("unsupported package signature algorithm")
@@ -98,17 +98,21 @@ def _validate_manifest(manifest: dict) -> None:
         raise PackageError("entry_point must be inside payload/bin/")
     if not isinstance(manifest["dependencies"], list) or len(manifest["dependencies"]) > 128:
         raise PackageError("invalid dependencies list")
+    dependency_ids = set()
     for dep in manifest["dependencies"]:
         if not isinstance(dep, dict) or set(dep) != {"id", "version"}:
             raise PackageError("dependency entries require id and version")
         if not isinstance(dep["id"], str) or not PACKAGE_ID_RE.fullmatch(dep["id"]):
             raise PackageError("invalid dependency package id")
-        if not isinstance(dep["version"], str) or len(dep["version"]) > 64:
+        if dep["id"] == manifest["id"] or dep["id"] in dependency_ids:
+            raise PackageError("self or duplicate package dependency")
+        dependency_ids.add(dep["id"])
+        if not isinstance(dep["version"], str) or not dep["version"] or len(dep["version"]) > 64:
             raise PackageError("invalid dependency version constraint")
     if not isinstance(manifest["permissions"], list) or len(manifest["permissions"]) > 64:
         raise PackageError("invalid permissions list")
-    if any(not isinstance(p, str) or not re.fullmatch(r"[a-z][a-z0-9.-]{0,63}", p) for p in manifest["permissions"]):
-        raise PackageError("invalid permission identifier")
+    if any(not isinstance(p, str) or not re.fullmatch(r"[a-z][a-z0-9.-]{0,63}", p) for p in manifest["permissions"]) or len(set(manifest["permissions"])) != len(manifest["permissions"]):
+        raise PackageError("invalid or duplicate permission identifier")
     if not isinstance(manifest["files"], list) or not manifest["files"] or len(manifest["files"]) > MAX_ENTRIES:
         raise PackageError("invalid file inventory")
     seen = set()
@@ -208,6 +212,8 @@ def inspect_package(args) -> None:
                 raise PackageError(f"duplicate archive path: {name}")
             if not member.isfile():
                 raise PackageError(f"unsupported archive member type: {name}")
+            if member.mode & 0o7022:
+                raise PackageError(f"unsafe archive mode bits: {name}")
             if member.size < 0 or member.size > MAX_MEMBER_SIZE:
                 raise PackageError(f"archive member too large: {name}")
             total += member.size
@@ -235,7 +241,12 @@ def inspect_package(args) -> None:
     expected_manifest_hash = hashlib.sha256(raw).hexdigest().encode("ascii") + b"\n"
     if members["META/manifest.sha256"] != expected_manifest_hash:
         raise PackageError("manifest digest mismatch")
-    if "META/manifest.ed25519" not in members and not args.allow_unsigned_development:
+    signature_present = "META/manifest.ed25519" in members
+    if signature_present and (manifest["signing_key_id"] is None or len(members["META/manifest.ed25519"]) != 64):
+        raise PackageError("signature metadata/key identity is invalid")
+    if not signature_present and manifest["signing_key_id"] is not None:
+        raise PackageError("unsigned package must not claim a signing key")
+    if not signature_present and not args.allow_unsigned_development:
         raise PackageError("unsigned package rejected; explicit development override required")
     allowed = {"manifest.json", "META/manifest.sha256", "META/manifest.ed25519"}
     inventory = {item["path"]: item for item in manifest["files"]}
@@ -250,8 +261,11 @@ def inspect_package(args) -> None:
         data = members[name]
         if len(data) != item["size"] or hashlib.sha256(data).hexdigest() != item["sha256"]:
             raise PackageError(f"payload digest/size mismatch: {name}")
+    entry_member_mode = next(member.mode for member in archive.getmembers() if member.name == manifest["entry_point"])
+    if not (entry_member_mode & 0o111):
+        raise PackageError("entry point archive member is not executable")
     _read_elf_bytes(members[manifest["entry_point"]])
-    if "META/manifest.ed25519" in members:
+    if signature_present:
         raise PackageError("signature present but native trust verification is not implemented by this host tool")
     print(f"valid unsigned development .pxapp: {manifest['id']} {manifest['version']} ({manifest['architecture']})")
     print("NOTE: this verifies package structure only; it does not install, authenticate a publisher, or prove runtime compatibility.")
