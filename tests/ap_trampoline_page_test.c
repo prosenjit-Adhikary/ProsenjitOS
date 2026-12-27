@@ -122,6 +122,13 @@ int main(void)
         CHECK(pros_ap_conventional_end_from_bda(0x9FC0u, 636u,
                                                  &conventional_end) == 0);
         CHECK(conventional_end == 0x9F000u);
+
+        /* The paged kernel uses conservative bounds, never BDA dereferences. */
+        CHECK(pros_ap_conventional_end_from_bda(
+                  PROS_AP_CONSERVATIVE_EBDA_SEGMENT,
+                  PROS_AP_CONVENTIONAL_SCAN_CEILING_KB,
+                  &conventional_end) == 0);
+        CHECK(conventional_end == 0x80000u);
         conventional_end = 0xDEADBEEFu;
         CHECK(pros_ap_conventional_end_from_bda(0u, 640u,
                                                  &conventional_end) == -1);
