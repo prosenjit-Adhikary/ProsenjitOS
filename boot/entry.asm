@@ -460,21 +460,22 @@ user_test_entry:
     cmp rax, rbx
     jne .user_halt
 
-    ; The second live CPL3 thread sets this shared marker when the timer
-    ; scheduler first hands execution to it. Wait until the kernel has also
-    ; timer-switched back to this thread; the completion syscall checks the
-    ; scheduler's independent USER-to-USER handoff count.
+    ; AP user workers can publish the shared marker before this BSP
+    ; thread resumes. Require both worker startup and two real scheduler-
+    ; counted CPL3->CPL3 handoffs before completing the user-mode test.
+    mov r15d, 0x10000000
 .wait_for_user_preemption:
     cmp byte [r14 + 8], 0xA5
-    jne .wait_for_user_preemption
-    ; APs can publish the worker marker before this BSP thread resumes.
-    ; Wait for two actual kernel-counted CPL3->CPL3 switches, not merely
-    ; proof that any worker has started on an AP.
+    jne .retry_user_preemption
     cmp qword [r14 + 24], 2
-    jb .wait_for_user_preemption
-
-    ; Ask the kernel to finish the CPL3 test. The kernel validates the
-    ; caller privilege, user mapping, FS/GS state and counted timer handoffs.
+    jae .complete_user_preemption
+.retry_user_preemption:
+    pause
+    dec r15d
+    jnz .wait_for_user_preemption
+    ; A bounded timeout still enters the kernel's completion gate, which
+    ; emits the observed scheduler/probe counts and fails closed.
+.complete_user_preemption:
     mov rax, 2
     int 0x80
 .user_halt:
