@@ -1,8 +1,10 @@
 # ProsenjitOS Roadmap
 
-## 2026-12-27 — SMP staged baseline status
+## 2026-12-28 — SMP staged baseline status
 
-The staged SMP branch passes exact-head Build/Boot and Security Architecture. UEFI/OVMF four-vCPU proves AP READY/ONLINE admission, AP-local timer/EOI, reschedule-IPI receipt, remote TLB shootdown/ACK and owned-page reclamation. The AP idle loop is interruptible: after ONLINE, periodic timer interrupts invoke `thread_schedule_interrupt_deferred()` when preemption is due, and the reschedule-IPI path also invokes the scheduler. The BSP admission test verifies stable per-AP current-thread/current-process snapshots and requires process-owned threads to be resident on all three APs; UEFI logs report the per-CPU worker residency. The separate bounded CPL3 timer-preemption regression verifies user-to-user handoffs on the BSP. Remaining limits include >4-vCPU scalability, physical-hardware validation, broad concurrent teardown stress with multiple CPUs resident, x2APIC and CPU hot-plug/stop. The implementation is on stacked open PRs and is not integrated into `main`.
+The staged xAPIC SMP series has exact-head Build/Boot and Security Architecture passes through PR #954. UEFI/OVMF four-vCPU validates BSP + three APs, AP-local timer/EOI and scheduler admission, reschedule-IPI fanout, four remote TLB shootdown/ACK/reclaim rounds, and the BSP CPL3 timer-preemption regression. PR #953 adds a real cross-CPU blocked CPL3 IPC wake/resume probe (receiver logical CPU 0, sender logical CPU 1): Build/Boot [52230151948](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/52230151948) and Security [52230151956](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/52230151956) passed on exact head `4bd46adb92b2e45649ec1f1ff99b0436585f31ce`. PR #954 adds a bounded supervisor-initiated process/thread teardown and deferred-stack-reclamation probe with three remote AP targets: Build/Boot [52250451959](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/52250451959) and Security [52250452064](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/52250452064) passed on exact head `5033937028354a0913a168f693de5e3d189bf035`. The #954 Build/Boot run executed CI path-mapping/QEMU-timeout, Desktop/DML, Security Control Center, paging/PMM, timer/IRQ, kernel, filesystem, ISO, UEFI four-vCPU and Native BIOS gates successfully. These are successive staged exact-head results, not an integrated-`main` validation.
+
+Remaining SMP work is ordered dependency integration/review; PR #794 VFS/initramfs function/hunk overlap reconciliation; repeated multi-AP teardown and late-ACK/failure-injection stress; explicit per-page/DMA pinning; and x2APIC, CPU hot-plug/stop, >4-vCPU and physical-hardware validation. Native BIOS QEMU passes boot/storage checks but does not provide the positive AP-startup proof; UEFI/OVMF is the current SMP runtime fixture. Keep all stacked PRs Draft/unmerged until dependency order, integration CI and required review are satisfied.
 
 
 
@@ -337,7 +339,7 @@ The cross-platform compatibility master plan, **sole authoritative dependency or
 
 ## Long-term
 - [ ] USB
-- [~] xAPIC four-vCPU BSP+three-AP bring-up and process-thread scheduling verified in staged PRs #902–#948, alongside AP-local timer/EOI, reschedule-IPI receipt, remote TLB reclaim and BSP CPL3 timer preemption. Not yet merged to main; higher-vCPU, hot-plug, physical-hardware and broad concurrent teardown/race validation remain pending
+- [~] xAPIC four-vCPU BSP+three-AP bring-up, scheduler admission, remote TLB reclaim, cross-CPU blocked CPL3 IPC wake/resume, and one three-remote-AP process/thread teardown with deferred stack reclamation verified on staged PRs through #954. Not yet integrated into main; repeated concurrent teardown/failure stress, per-page/DMA pins, x2APIC, hot-plug, >4-vCPU and physical-hardware validation remain pending
 - [ ] Power management
 - [ ] UEFI
 - [ ] Developer SDK
