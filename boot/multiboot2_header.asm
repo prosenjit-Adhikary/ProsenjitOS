@@ -27,6 +27,14 @@ mb2_header:
     dd 3                       ; Multiboot2 module information tag
     align 8, db 0
 
+    ; Optional framebuffer information request (tag type 8).
+    ; GRUB may omit it; the kernel remains usable without graphics.
+    dw 1
+    dw 1
+    dd 12
+    dd 8
+    align 8, db 0
+
     ; Optional ACPI RSDP information request (old/new tags 14/15).
     dw 1
     dw 1

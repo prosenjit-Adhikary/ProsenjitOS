@@ -17,6 +17,7 @@ fi
 doc_check=false
 kernel_build=false
 desktop_tests=false
+framebuffer_tests=false
 security_service_tests=false
 timer_tests=false
 fs_diag=false
@@ -227,6 +228,15 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # Boot framebuffer handoff, driver binding, mapping and pixel conversion
+  # have a dedicated host contract suite; run it for every related source,
+  # ABI, fixture, build target or test-script change.
+  case "$path" in
+    kernel/framebuffer.c|kernel/framebuffer_blit.c|kernel/display.c|kernel/include/framebuffer.h|kernel/include/display.h|include/abi/display.h|tests/framebuffer_test.c|tests/framebuffer_driver_test.c|scripts/test_framebuffer.sh|Makefile)
+      framebuffer_tests=true
+      ;;
+  esac
+
   # Host-side tests are selected only for the code and fixtures they compile
   # or inspect. The timer/stack scripts also inspect scheduler, IPC, syscall,
   # interrupt-frame and boot-entry source contracts.
@@ -264,6 +274,7 @@ fi
 if [[ "$full_matrix" == true ]]; then
   kernel_build=true
   desktop_tests=true
+  framebuffer_tests=true
   security_service_tests=true
   timer_tests=true
   fs_diag=true
@@ -277,6 +288,7 @@ fi
   echo "doc_check=$doc_check"
   echo "kernel_build=$kernel_build"
   echo "desktop_tests=$desktop_tests"
+  echo "framebuffer_tests=$framebuffer_tests"
   echo "security_service_tests=$security_service_tests"
   echo "timer_tests=$timer_tests"
   echo "fs_diag=$fs_diag"
@@ -288,4 +300,4 @@ fi
   echo "qemu_policy_tests=$qemu_policy_tests"
 } >> "$output_file"
 
-echo "Selected checks: docs=$doc_check; kernel build=$kernel_build; desktop=$desktop_tests; security-service=$security_service_tests; timer/IRQ=$timer_tests; filesystem diagnostics=$fs_diag; ISO build/boot=$iso_build/$iso_boot; native BIOS build/boot=$native_build/$native_boot; CI mapping=$ci_mapping_tests; QEMU timeout policy=$qemu_policy_tests"
+echo "Selected checks: docs=$doc_check; kernel build=$kernel_build; desktop=$desktop_tests; framebuffer=$framebuffer_tests; security-service=$security_service_tests; timer/IRQ=$timer_tests; filesystem diagnostics=$fs_diag; ISO build/boot=$iso_build/$iso_boot; native BIOS build/boot=$native_build/$native_boot; CI mapping=$ci_mapping_tests; QEMU timeout policy=$qemu_policy_tests"
