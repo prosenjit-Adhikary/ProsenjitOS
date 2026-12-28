@@ -160,10 +160,21 @@ long_mode_entry:
     cpuid
     mov [boot_leaf8_eax], eax
 .maxphyaddr_leaf1:
+    ; Check the standard maximum leaf before consuming CPUID.01H.
+    mov eax, 0
+    xor ecx, ecx
+    cpuid
+    cmp eax, 1
+    jb .no_leaf1
     mov eax, 1
     xor ecx, ecx
     cpuid
     mov [boot_leaf1_edx], edx
+    jmp .leaf1_captured
+.no_leaf1:
+    mov dword [boot_leaf1_edx], 0
+.leaf1_captured:
+    mov edx, [boot_leaf1_edx]
 
     ; MSR support is required by the x86-64 syscall/segment ABI. Start with
     ; deterministic zero FS/GS bases before loading the IDT; firmware may have

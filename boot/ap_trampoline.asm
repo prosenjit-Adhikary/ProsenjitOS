@@ -130,11 +130,19 @@ ap_trampoline_start:
     cmp edx, 0x20100000
     jne near ap_halt16
 
-    mov eax, 1
+    ; Bound the standard leaf before consuming CPUID.01H.
+    xor eax, eax
+    xor ecx, ecx
     cpuid
-    ; APIC and MSR support are both required before touching IA32_APIC_BASE.
-    and edx, ((1 << 9) | (1 << 5))
-    cmp edx, ((1 << 9) | (1 << 5))
+    cmp eax, 1
+    jb near ap_halt16
+    mov eax, 1
+    xor ecx, ecx
+    cpuid
+    ; BSP/AP required contract: MSR + PAE + APIC. x2APIC remains optional;
+    ; this trampoline deliberately starts only the xAPIC backend.
+    and edx, ((1 << 9) | (1 << 6) | (1 << 5))
+    cmp edx, ((1 << 9) | (1 << 6) | (1 << 5))
     jne near ap_halt16
     mov ecx, ebx
     shr ecx, 24

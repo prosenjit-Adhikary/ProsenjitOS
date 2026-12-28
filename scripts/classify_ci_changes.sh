@@ -286,7 +286,7 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       iso_build=true
       iso_boot=true
       ;;
-    boot/entry.asm|boot/multiboot2_header.asm)
+    boot/entry.asm|boot/ap_trampoline.asm|boot/multiboot2_header.asm)
       kernel_build=true
       iso_build=true
       iso_boot=true

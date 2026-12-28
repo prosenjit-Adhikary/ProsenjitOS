@@ -3080,18 +3080,52 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
          boot_magic == PROSENJIT_BOOT_V1_MAGIC) ? 1u : 0u;
 
     serial_init();
-    if (pros_cpu_features_decode_leaf1_edx(leaf1_edx,
-                                           &boot_cpu_features) != 0) {
-        serial_write("ProsenjitOS: ERROR boot CPU feature snapshot failed\n");
-        for (;;) __asm__ volatile ("cli; hlt");
+    {
+        uint32_t max_basic_leaf = 0u, leaf1_ecx = 0u, ext1_edx = 0u;
+        uint32_t eax = 0u, ebx = 0u, ecx = 0u, edx = 0u, missing;
+        __asm__ volatile ("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                          : "a"(0u), "c"(0u) : "memory");
+        max_basic_leaf = eax;
+        (void)ebx;
+        if (max_basic_leaf >= 1u) {
+            __asm__ volatile ("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                              : "a"(1u), "c"(0u) : "memory");
+            leaf1_ecx = ecx;
+            if (edx != leaf1_edx) {
+                serial_write("ProsenjitOS: ERROR BSP CPUID snapshot changed between entry and C\\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+            (void)ebx;
+        } else if (leaf1_edx != 0u) {
+            serial_write("ProsenjitOS: ERROR invalid BSP CPUID.01H snapshot\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        if (max_extended_leaf >= 0x80000001u) {
+            __asm__ volatile ("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                              : "a"(0x80000001u), "c"(0u) : "memory");
+            ext1_edx = edx;
+            (void)ebx;
+        }
+        if (pros_cpu_features_decode(max_basic_leaf, leaf1_ecx, leaf1_edx,
+                                     max_extended_leaf, ext1_edx,
+                                     &boot_cpu_features) != 0) {
+            serial_write("ProsenjitOS: ERROR BSP CPUID feature decode failed\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        serial_write("ProsenjitOS: BSP CPUID MSR/PAE/APIC/LM/NX/x2APIC = ");
+        serial_hex64(boot_cpu_features.has_msr); serial_write("/");
+        serial_hex64(boot_cpu_features.has_pae); serial_write("/");
+        serial_hex64(boot_cpu_features.has_apic); serial_write("/");
+        serial_hex64(boot_cpu_features.has_long_mode); serial_write("/");
+        serial_hex64(boot_cpu_features.has_nx); serial_write("/");
+        serial_hex64(boot_cpu_features.has_x2apic); serial_write("\\n");
+        missing = pros_cpu_features_required_missing(&boot_cpu_features);
+        if (missing != 0u) {
+            serial_write("ProsenjitOS: ERROR BSP missing required x86-64/SMP features; mask=");
+            serial_hex64(missing); serial_write("\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
     }
-    serial_write("ProsenjitOS: boot CPU features MSR/PAE/APIC = ");
-    serial_hex64(boot_cpu_features.has_msr);
-    serial_write("/");
-    serial_hex64(boot_cpu_features.has_pae);
-    serial_write("/");
-    serial_hex64(boot_cpu_features.has_apic);
-    serial_write("\n");
     if (pros_boot_v1_decode_maxphyaddr(max_extended_leaf, leaf8_eax,
                                        leaf1_edx, &physical_bits,
                                        &physical_limit) != 0) {

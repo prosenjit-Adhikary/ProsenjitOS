@@ -34,6 +34,24 @@ The state sequence is:
 
 A failed AP startup may transition `STARTING -> FAILED` or `READY -> FAILED` before ONLINE. Atomic compare/exchange permits only one concurrent caller to claim a transition. The observed APIC ID must match the candidate before publishing `ONLINE`; READY never contributes to online_count. The BSP remains the bootstrap authority and cannot enter the ordinary stop path.
 
+## BSP/AP CPU feature contract
+
+The BSP and each AP admitted by the current xAPIC startup path require the same
+minimum architectural capabilities:
+
+- CPUID basic leaf 1: MSR, PAE and local APIC.
+- CPUID extended leaf 0x80000001: Long Mode and NX.
+- The BSP decoder bounds standard and extended leaf use by their maximum-leaf
+  values. Missing leaves decode as missing capabilities and cause a fail-closed
+  BSP diagnostic with the missing-feature bitmask.
+- The AP SIPI trampoline performs the equivalent checks before touching
+  IA32_APIC_BASE and also verifies the observed APIC ID against its mailbox.
+- CPUID x2APIC support is reported but is not required. Startup remains xAPIC
+  only; x2APIC-mode APIC-base state is rejected.
+- No Intel product tier, family, model or microarchitecture is hard-coded.
+  i5/i7 compatibility is determined by architectural capabilities, not the
+  marketing name. QEMU results are not physical-hardware certification.
+
 ## Explicit non-claims
 
 Those were non-claims of the original topology foundation, not of the current staged PR stack. AP INIT/SIPI, private descriptors/GS, xAPIC local timers, READY-to-ONLINE admission, run-queue/process/IPC/allocator/paging synchronization and remote TLB shootdown/ACK are now implemented and pass the exact four-vCPU UEFI QEMU boot gate. The stack is still unmerged; hot-plug/removal, x2APIC, higher-vCPU scale and exhaustive race/physical-hardware validation remain outstanding.
