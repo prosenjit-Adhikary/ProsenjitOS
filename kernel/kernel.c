@@ -2468,7 +2468,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             serial_hex64(tx_count);
             serial_write("; tx clear rc = ");
             serial_hex64((uint64_t)(int64_t)tx_clear_rc);
-            serial_write("\\n");
+            serial_write("\n");
             (void)vfs_file_close(&native_file);
             (void)prosenjitfs_unmount(&native_fs);
             native_storage_fail("native persistence file write", native_rc);
