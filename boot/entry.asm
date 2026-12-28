@@ -475,7 +475,7 @@ user_test_entry:
     jnz .wait_for_user_preemption
     ; A bounded timeout still enters the kernel's completion gate, which
     ; emits the observed scheduler/probe counts and fails closed.
- .complete_user_preemption:
+.complete_user_preemption:
     ; The four-vCPU runtime fixture publishes a second, dedicated IPC
     ; capability only after three AP workers have been admitted. A zero
     ; handle means this is a single-/partial-CPU boot and this SMP-only
