@@ -39,6 +39,19 @@ Firmware
                     Storage / VFS / Services
 ```
 
+## BIOS EDD boot-device locator contract
+
+The native BIOS Stage-2 may publish a typed BIOS Enhanced Disk Drive (EDD) locator in the optional Boot Protocol v1 boot-device payload. This payload is **firmware-local evidence only**: the BIOS drive number (DL), EDD version/features, sector size and capacity are not a kernel block-device identifier and must never be used directly as one.
+
+- The Boot Protocol v1 header remains exactly 128 bytes; optional payloads are offset/size/kind-described and validated by the kernel parser.
+- EDD 1.1 uses the 32-byte BED1 locator. Stage-2 probes INT 13h AH=41h and AH=48h, validates the returned signature/features/version, sector-size range and nonzero capacity, and omits the payload when firmware data is unsupported or malformed.
+- EDD 3.0 path data uses a separate 60-byte EDP3 locator. Its path signature, length, reserved bytes, fixed-width ASCII fields and checksum must be validated before use. Unsupported/undefined path encodings (including USB) must not be treated as matchable.
+- Stage-2 is a producer of untrusted firmware hints; the kernel parser validates the wire contract. Neither side may assume BIOS DL equals an ATA channel/device or PCI BDF.
+- Kernel block-device enumeration must independently identify controllers and devices. Firmware-to-kernel matching is permitted only through a fully validated, type-appropriate hardware path and must produce exactly one match. Zero or multiple matches means no automatic root-device selection.
+- Root filesystem selection/mounting is a later storage/VFS operation; a valid EDD locator alone does not mount ProsenjitFS or authorize `/init`.
+
+CI must run the boot architecture contract check whenever native Stage-2, the shared boot ABI, or its kernel parser changes, even if no Markdown file changed.
+
 ## Boot protocol boundary
 
 The bootloader and kernel will communicate through a **stable ProsenjitOS Boot Protocol** rather than tightly coupling the kernel to one bootloader implementation.
