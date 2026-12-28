@@ -1,6 +1,7 @@
 #include <stddef.h>
 #include <stdatomic.h>
 #include "thread.h"
+#include "ap_cpu_prepare.h"
 #ifndef PROSENJIT_HOST_TEST
 #include "segment_state.h"
 #include "kernel_cpu.h"
@@ -628,8 +629,7 @@ static uint64_t thread_current_bootstrap_stack_top(void)
         thread_segment_state_fail_closed();
     top = __atomic_load_n(&cpu->bootstrap_stack_top, __ATOMIC_ACQUIRE);
 #endif
-    if (top == 0u || (top & 0xFULL) != 0u ||
-        top < 0xFFFF800000000000ULL)
+    if (!pros_ap_cpu_bootstrap_stack_top_valid(top))
         thread_segment_state_fail_closed();
     return top;
 }

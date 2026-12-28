@@ -22,11 +22,12 @@ grep -Fq 'paging_map_page(physical_page, physical_page' "$KERNEL"
 grep -Fq 'paging_query_page(physical_page, &flags)' "$KERNEL"
 grep -Fq 'PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE |' "$KERNEL"
 grep -Fq '(flags & PROSENJIT_PAGE_USER) != 0u' "$KERNEL"
-python3 - "$KERNEL" <<'PY'
+python3 - "$KERNEL" "$ROOT/kernel/include/ap_cpu_prepare.h" <<'PY'
 from pathlib import Path
 import sys
 
 source = Path(sys.argv[1]).read_text()
+prepare_header = Path(sys.argv[2]).read_text()
 startup = source[source.index("static int kernel_ap_startup_all(void)"):]
 map_call = startup.find("kernel_ap_trampoline_identity_map(")
 prepare = startup.find("pros_ap_startup_trampoline_page_prepare(")
@@ -85,9 +86,7 @@ admit = function_body(
     "static int kernel_ap_admit_ready_cpus(",
     "uint64_t kernel_exception_count(")
 
-for token in ("top < PROS_AP_CPU_PREPARE_LOW_BASE",
-              "top >= PROS_AP_CPU_PREPARE_LOW_LIMIT",
-              "PROS_AP_CPU_BOOTSTRAP_STACK_BYTES",
+for token in ("!pros_ap_cpu_bootstrap_stack_top_valid(top)",
               'serial_write_hex64_line("ProsenjitOS: AP bootstrap stack validated; top=", top, "\\n")',
               'serial_write("ProsenjitOS: AP bootstrap stack rejected; top=")',
               "cpu->kernel_stack_top",
@@ -95,6 +94,32 @@ for token in ("top < PROS_AP_CPU_PREPARE_LOW_BASE",
               "movq %1, %%rdi", "movq %0, %%rsp"):
     if token not in stack_switch:
         raise SystemExit(f"bootstrap stack handoff missing: {token}")
+
+helper_signature = "static inline int pros_ap_cpu_bootstrap_stack_top_valid(uint64_t top)"
+helper_start = prepare_header.find(helper_signature)
+if helper_start < 0:
+    raise SystemExit("shared bootstrap-stack address validator is missing")
+helper_brace = prepare_header.find("{", helper_start)
+helper_depth = 0
+for pos in range(helper_brace, len(prepare_header)):
+    if prepare_header[pos] == "{":
+        helper_depth += 1
+    elif prepare_header[pos] == "}":
+        helper_depth -= 1
+        if helper_depth == 0:
+            bootstrap_validator = prepare_header[helper_brace:pos + 1]
+            break
+else:
+    raise SystemExit("unterminated shared bootstrap-stack address validator")
+for token in ("PROS_AP_CPU_PREPARE_LOW_BASE",
+              "PROS_AP_CPU_BOOTSTRAP_STACK_BYTES",
+              "PROS_AP_CPU_PREPARE_LOW_LIMIT",
+              "(top & 0xFULL) == 0u"):
+    if token not in bootstrap_validator:
+        raise SystemExit(f"shared bootstrap-stack validator missing: {token}")
+if "0xFFFF800000000000ULL" in bootstrap_validator:
+    raise SystemExit("low identity bootstrap stacks must not be rejected as high-half-ineligible")
+
 if "0xFFFF800000000000ULL" in stack_switch:
     raise SystemExit("AP bootstrap stack must accept the kernel's low identity map")
 

@@ -1197,11 +1197,7 @@ void kernel_ap_idle_on_bootstrap_stack(
      * validators enforce this same [1 MiB, 1 GiB) range; do not require a
      * higher-half address here or the AP will halt before publishing READY.
      */
-    if (top < PROS_AP_CPU_PREPARE_LOW_BASE ||
-        top >= PROS_AP_CPU_PREPARE_LOW_LIMIT ||
-        top < PROS_AP_CPU_PREPARE_LOW_BASE +
-                  PROS_AP_CPU_BOOTSTRAP_STACK_BYTES ||
-        (top & 0xFULL) != 0u ||
+    if (!pros_ap_cpu_bootstrap_stack_top_valid(top) ||
         __atomic_load_n(&cpu->kernel_stack_top, __ATOMIC_ACQUIRE) != top) {
         serial_write("ProsenjitOS: AP bootstrap stack rejected; top=");
         serial_hex64(top);

@@ -79,6 +79,24 @@ static struct pros_ap_cpu_arch_resources resources(void)
 int main(void)
 {
     struct pros_ap_cpu_arch_resources r;
+    CHECK(pros_ap_cpu_bootstrap_stack_top_valid(
+        PROS_AP_CPU_PREPARE_LOW_BASE + PROS_AP_CPU_BOOTSTRAP_STACK_BYTES));
+    CHECK(pros_ap_cpu_bootstrap_stack_top_valid(
+        PROS_AP_CPU_PREPARE_LOW_LIMIT - 16u));
+    CHECK(!pros_ap_cpu_bootstrap_stack_top_valid(
+        PROS_AP_CPU_PREPARE_LOW_BASE));
+    CHECK(!pros_ap_cpu_bootstrap_stack_top_valid(
+        PROS_AP_CPU_PREPARE_LOW_BASE +
+        PROS_AP_CPU_BOOTSTRAP_STACK_BYTES - 16u));
+    CHECK(!pros_ap_cpu_bootstrap_stack_top_valid(
+        PROS_AP_CPU_PREPARE_LOW_LIMIT));
+    CHECK(!pros_ap_cpu_bootstrap_stack_top_valid(
+        PROS_AP_CPU_PREPARE_LOW_LIMIT + 16u));
+    CHECK(!pros_ap_cpu_bootstrap_stack_top_valid(
+        PROS_AP_CPU_PREPARE_LOW_BASE +
+        PROS_AP_CPU_BOOTSTRAP_STACK_BYTES + 1u));
+    CHECK(!pros_ap_cpu_bootstrap_stack_top_valid(
+        0xFFFF800000000000ULL));
     struct pros_cpu_local before_cpu;
     struct pros_cpu_arch_state before_arch;
 

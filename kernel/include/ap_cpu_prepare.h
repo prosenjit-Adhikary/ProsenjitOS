@@ -20,6 +20,18 @@
 #define PROS_AP_CPU_IST_STACK_BYTES 8192u
 #define PROS_AP_CPU_PREPARE_LOW_LIMIT 0x40000000ULL
 #define PROS_AP_CPU_PREPARE_LOW_BASE 0x00100000ULL
+/*
+ * BSP/AP idle bootstrap stacks are low-memory identity-mapped resources.
+ * Keep the scheduler's later park path on exactly the same address contract
+ * as initial AP stack handoff and private TSS preparation.
+ */
+static inline int pros_ap_cpu_bootstrap_stack_top_valid(uint64_t top)
+{
+    return (top & 0xFULL) == 0u &&
+           top >= PROS_AP_CPU_PREPARE_LOW_BASE +
+                      PROS_AP_CPU_BOOTSTRAP_STACK_BYTES &&
+           top < PROS_AP_CPU_PREPARE_LOW_LIMIT;
+}
 
 struct pros_ap_cpu_arch_resources {
     const void *idt_source;
