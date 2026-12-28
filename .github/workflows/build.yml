@@ -647,9 +647,9 @@ jobs:
             -no-shutdown \
             -d int,guest_errors \
             -D build/qemu-uefi-8cpu-debug.log 2>&1 | tee build/qemu-uefi-8cpu-serial.log
-          pipeline_status=( "\${PIPESTATUS[@]}" )
-          qemu_status=\${pipeline_status[0]:-1}
-          tee_status=\${pipeline_status[1]:-1}
+          pipeline_status=( "${PIPESTATUS[@]}" )
+          qemu_status=${pipeline_status[0]:-1}
+          tee_status=${pipeline_status[1]:-1}
           set -e
 
           if (( qemu_status != 0 && qemu_status != 124 )); then
