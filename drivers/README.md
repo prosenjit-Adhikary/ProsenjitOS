@@ -30,10 +30,11 @@ adapter boundary; vendor Windows .sys binaries are never treated as native
 ProsenjitOS kernel drivers.
 
 The current ATA PIO implementation remains a block-device provider; the boot
-framebuffer backend is a native display driver. These do not yet provide a
-general keyboard/HID driver, native NIC driver, AHCI/NVMe support, or generic USB
-device-class stack. The xHCI controller foundation is not a claim of complete
-USB HID support.
+framebuffer backend is a native display driver. A legacy PS/2 8042 keyboard
+input path (Set-1 decoder + PIC IRQ1) also exists, but it is still initialized
+directly by boot code rather than registered by the generic driver manager.
+The xHCI controller foundation is not a claim of complete USB HID support.
+Generic USB HID, native NIC, AHCI and NVMe driver support remain future work.
 
 Do not add a vendor-specific driver just to satisfy a roadmap checkbox. A driver
 must have a defined hardware match, lifecycle, security boundary and regression
@@ -47,3 +48,10 @@ Resource-owning drivers must implement `probe_abort` to undo partial probe
 failure. Opaque bus/driver contexts and callback code retain their external
 owner-lifetime requirements. The current registry remains single-CPU only; it
 must not be treated as SMP-safe until a dedicated synchronization layer lands.
+
+## Immediate driver work
+
+After the registry lifecycle PR is verified, wrap the existing PS/2 keyboard
+source in a registered native INPUT-class device with explicit probe/rollback/
+remove tests. Do not duplicate its decoder or IRQ handler. Then add generic
+USB HID and a native NIC as separate, hardware-tested workstreams.
