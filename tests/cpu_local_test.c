@@ -65,8 +65,8 @@ static void *timer_stats_reader(void *argument)
 
     do {
         struct pros_cpu_local_timer_stats snapshot;
-        int rc = pros_cpu_local_timer_stats_snapshot(
-            &stress->cpu, &snapshot);
+        int rc = pros_cpu_local_timer_stats_snapshot_retry(
+            &stress->cpu, &snapshot, 1024u);
 
         if (rc == PROS_CPU_LOCAL_OK) {
             (void)__atomic_fetch_add(
@@ -102,8 +102,8 @@ static int timer_stats_concurrency_test(void)
         pthread_join(reader, NULL) != 0)
         return -1;
 
-    if (pros_cpu_local_timer_stats_snapshot(
-            &stress.cpu, &final_snapshot) != PROS_CPU_LOCAL_OK ||
+    if (pros_cpu_local_timer_stats_snapshot_retry(
+            &stress.cpu, &final_snapshot, 1024u) != PROS_CPU_LOCAL_OK ||
         final_snapshot.ticks != TIMER_STATS_STRESS_UPDATES ||
         final_snapshot.eoi_count != TIMER_STATS_STRESS_UPDATES ||
         final_snapshot.last_preempt_tick > final_snapshot.ticks ||
@@ -269,12 +269,16 @@ int main(void)
               PROS_CPU_LOCAL_OK);
         CHECK(stats.ticks == 0u && stats.last_preempt_tick == 0u &&
               stats.eoi_count == 0u);
+        CHECK(pros_cpu_local_timer_stats_snapshot_retry(cpu, &stats, 0u) ==
+              PROS_CPU_LOCAL_EINVAL);
 
         /* An odd sequence represents a timer ISR midway through publication. */
         __atomic_store_n(&cpu->timer_stats_sequence, 1u, __ATOMIC_RELEASE);
         __atomic_store_n(&cpu->timer_local_tick_count, 1u, __ATOMIC_RELAXED);
         __atomic_store_n(&cpu->lapic_timer_eoi_count, 0u, __ATOMIC_RELAXED);
         CHECK(pros_cpu_local_timer_stats_snapshot(cpu, &stats) ==
+              PROS_CPU_LOCAL_EBUSY);
+        CHECK(pros_cpu_local_timer_stats_snapshot_retry(cpu, &stats, 512u) ==
               PROS_CPU_LOCAL_EBUSY);
         CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_EBUSY);
 
@@ -283,6 +287,8 @@ int main(void)
         __atomic_store_n(&cpu->timer_last_preempt_tick, 1u, __ATOMIC_RELAXED);
         __atomic_store_n(&cpu->timer_stats_sequence, 2u, __ATOMIC_RELEASE);
         CHECK(pros_cpu_local_timer_stats_snapshot(cpu, &stats) ==
+              PROS_CPU_LOCAL_OK);
+        CHECK(pros_cpu_local_timer_stats_snapshot_retry(cpu, &stats, 1u) ==
               PROS_CPU_LOCAL_OK);
         CHECK(stats.ticks == 1u && stats.last_preempt_tick == 1u &&
               stats.eoi_count == 1u);
