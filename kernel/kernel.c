@@ -87,9 +87,9 @@ static volatile uint8_t health_previous_crash_pending;
 /* First fatal exception owns the serial diagnostic stream; AP faults must
  * not interleave their frames or hide the original failing CPU. */
 static volatile uint32_t exception_dispatch_active;
-/* Per-logical-CPU first-run trampoline trace:
+/* Bounded first-run trampoline trace, one record per invocation:
  * [0]=entry RSP, [1]=thread pointer, [2]=stack base, [3]=stack size,
- * [4]=computed top, [5]=last completed stage.
+ * [4]=computed top, [5]=last completed stage, [6]=active GS_BASE.
  */
 volatile uint32_t kernel_smp_thread_start_trace_next;
 volatile uint64_t kernel_smp_thread_start_trace[64][7];
@@ -2929,7 +2929,7 @@ void exception_dispatch(uint64_t *frame) {
         /* exception_dispatch's frame is: vector,error,RIP,CS,RFLAGS,RSP,SS */
         frame[5] = (uint64_t)(uintptr_t)(frame + 7);
         frame[6] = 0x10;
-        exception_dispatch_active = 0u;
+        __atomic_store_n(&exception_dispatch_active, 0u, __ATOMIC_RELEASE);
         return;
     }
     vga_write("ProsenjitOS: CPU exception - system halted", 0x4F);
