@@ -8,6 +8,9 @@
 #define PROS_CPU_LOCAL_EINVAL -1
 #define PROS_CPU_LOCAL_EFORMAT -2
 #define PROS_CPU_LOCAL_EDUPLICATE -3
+#define PROS_CPU_LOCAL_EBUSY -4
+#define PROS_CPU_LOCAL_EOVERFLOW -5
+#define PROS_CPU_LOCAL_ESTATE -6
 
 /*
  * Cache-line-aligned CPU-local storage.
@@ -64,6 +67,8 @@ struct pros_cpu_local {
     volatile uint32_t ap_timer_test_state;
     /* Set after this CPU's private IDT, GS and local APIC are ready. */
     volatile uint32_t ipi_ready;
+    /* Deferred scheduler work requested by a reschedule IPI. */
+    volatile uint32_t reschedule_pending;
     /* One outstanding remote TLB invalidation per target CPU. */
     volatile uint32_t tlb_ipi_busy;
     volatile uint64_t tlb_ipi_request_generation;
@@ -102,5 +107,20 @@ struct pros_cpu_local *pros_cpu_local_by_id(
     struct pros_cpu_local_registry *registry, uint32_t logical_id);
 const struct pros_cpu_local *pros_cpu_local_by_id_const(
     const struct pros_cpu_local_registry *registry, uint32_t logical_id);
+
+typedef void (*pros_cpu_local_tlb_invalidate_fn)(void *context,
+                                                  uint64_t virtual_address);
+/* Single-flight per-target request state; abandoned generations remain
+ * quarantined until the matching invalidate acknowledgement is observed. */
+int pros_cpu_local_tlb_request_begin(struct pros_cpu_local *cpu,
+                                     uint64_t virtual_address,
+                                     uint64_t *generation_out);
+int pros_cpu_local_tlb_request_finish(struct pros_cpu_local *cpu,
+                                      uint64_t generation,
+                                      uint8_t timed_out);
+int pros_cpu_local_tlb_request_handle(
+    struct pros_cpu_local *cpu,
+    pros_cpu_local_tlb_invalidate_fn invalidate,
+    void *context);
 
 #endif
