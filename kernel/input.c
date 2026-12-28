@@ -1,4 +1,5 @@
 #include "input.h"
+#include "driver.h"
 #ifndef PROSENJIT_HOST_TEST
 #include "pic.h"
 #include "timer.h"
@@ -189,6 +190,18 @@ int pros_input_selftest(void)
 }
 
 #ifndef PROSENJIT_HOST_TEST
+#define PROS_PS2_KEYBOARD_CONFIG_IRQ1 0x01u
+#define PROS_PS2_KEYBOARD_CONFIG_FIRST_PORT_DISABLED 0x10u
+#define PROS_PS2_KEYBOARD_VENDOR_ID 0x8042u
+#define PROS_PS2_KEYBOARD_DEVICE_ID 0x0001u
+
+static uint8_t ps2_saved_config;
+static uint8_t ps2_saved_config_valid;
+static uint8_t ps2_controller_config_valid;
+static uint8_t ps2_port_may_be_enabled;
+static uint8_t ps2_scanning_may_be_enabled;
+static uint8_t ps2_keyboard_active;
+
 static inline void ps2_out8(uint16_t port, uint8_t value)
 {
     __asm__ volatile ("outb %0, %1" : : "a"(value), "Nd"(port));
@@ -241,32 +254,122 @@ static int ps2_data_read(uint8_t *value)
     return PROS_INPUT_OK;
 }
 
+static void ps2_drain_output(void)
+{
+    for (uint32_t i = 0u; i < 32u && (ps2_in8(0x64u) & 0x01u); ++i)
+        (void)ps2_in8(0x60u);
+}
+
+/*
+ * Fail-closed teardown: mask IRQ1 before touching the controller, stop
+ * scanning best-effort, disable the first port, and leave its IRQ disabled.
+ * The original controller configuration is saved so non-IRQ policy bits can
+ * be restored; bit 4 is forced to keep port 1 disabled after driver removal.
+ */
+int pros_ps2_keyboard_shutdown(void)
+{
+    int rc = PROS_INPUT_OK;
+    uint8_t response;
+    uint8_t safe_config;
+
+    if (pic_disable_irq(1u) != 0)
+        rc = PROS_INPUT_EIO;
+
+    if (ps2_scanning_may_be_enabled) {
+        if (ps2_data_write(0xF5u) == PROS_INPUT_OK &&
+            ps2_data_read(&response) == PROS_INPUT_OK &&
+            response == 0xFAu) {
+            ps2_scanning_may_be_enabled = 0u;
+        }
+        /* A disabled controller port is still the final interrupt barrier. */
+    }
+
+    if (ps2_port_may_be_enabled || ps2_controller_config_valid) {
+        if (ps2_command(0xADu) == PROS_INPUT_OK) {
+            ps2_port_may_be_enabled = 0u;
+            ps2_drain_output();
+        } else {
+            rc = PROS_INPUT_EIO;
+        }
+    }
+
+    if (ps2_saved_config_valid) {
+        safe_config = (uint8_t)(
+            (ps2_saved_config & (uint8_t)~PROS_PS2_KEYBOARD_CONFIG_IRQ1) |
+            PROS_PS2_KEYBOARD_CONFIG_FIRST_PORT_DISABLED);
+        if (ps2_command(0x60u) != PROS_INPUT_OK ||
+            ps2_data_write(safe_config) != PROS_INPUT_OK) {
+            rc = PROS_INPUT_EIO;
+        } else {
+            ps2_saved_config = safe_config;
+            ps2_controller_config_valid = 1u;
+            ps2_saved_config_valid = 0u;
+        }
+    }
+
+    if (rc == PROS_INPUT_OK) {
+        ps2_keyboard_active = 0u;
+        ps2_port_may_be_enabled = 0u;
+        ps2_scanning_may_be_enabled = 0u;
+        ps2_controller_config_valid = 0u;
+    }
+    return rc;
+}
+
 int pros_ps2_keyboard_init(void)
 {
     uint8_t config;
     uint8_t response;
 
+    if (ps2_keyboard_active || ps2_saved_config_valid ||
+        ps2_controller_config_valid || ps2_port_may_be_enabled ||
+        ps2_scanning_may_be_enabled)
+        return PROS_INPUT_EIO;
+
+    if (pic_disable_irq(1u) != 0)
+        return PROS_INPUT_EIO;
+
     /* Disable the first PS/2 port while configuring its controller. */
     if (ps2_command(0xADu) != PROS_INPUT_OK)
         return PROS_INPUT_EIO;
-    for (uint32_t i = 0u; i < 32u && (ps2_in8(0x64u) & 0x01u); ++i)
-        (void)ps2_in8(0x60u);
+    ps2_drain_output();
 
     if (ps2_command(0x20u) != PROS_INPUT_OK ||
         ps2_data_read(&config) != PROS_INPUT_OK)
         return PROS_INPUT_EIO;
 
-    config = (uint8_t)((config | 0x41u) & (uint8_t)~0x10u);
+    ps2_saved_config = config;
+    ps2_saved_config_valid = 1u;
+    config = (uint8_t)((config | 0x41u) &
+                       (uint8_t)~PROS_PS2_KEYBOARD_CONFIG_FIRST_PORT_DISABLED);
     if (ps2_command(0x60u) != PROS_INPUT_OK ||
-        ps2_data_write(config) != PROS_INPUT_OK ||
-        ps2_command(0xAEu) != PROS_INPUT_OK ||
-        ps2_data_write(0xF4u) != PROS_INPUT_OK ||
-        ps2_data_read(&response) != PROS_INPUT_OK ||
-        response != 0xFAu)
+        ps2_data_write(config) != PROS_INPUT_OK) {
+        (void)pros_ps2_keyboard_shutdown();
         return PROS_INPUT_EIO;
+    }
+    ps2_controller_config_valid = 1u;
 
-    if (pic_enable_irq(1u) != 0)
+    if (ps2_command(0xAEu) != PROS_INPUT_OK) {
+        (void)pros_ps2_keyboard_shutdown();
         return PROS_INPUT_EIO;
+    }
+    ps2_port_may_be_enabled = 1u;
+
+    if (ps2_data_write(0xF4u) != PROS_INPUT_OK) {
+        (void)pros_ps2_keyboard_shutdown();
+        return PROS_INPUT_EIO;
+    }
+    ps2_scanning_may_be_enabled = 1u;
+    if (ps2_data_read(&response) != PROS_INPUT_OK || response != 0xFAu) {
+        (void)pros_ps2_keyboard_shutdown();
+        return PROS_INPUT_EIO;
+    }
+
+    if (pic_enable_irq(1u) != 0) {
+        (void)pros_ps2_keyboard_shutdown();
+        return PROS_INPUT_EIO;
+    }
+    ps2_keyboard_active = 1u;
     return PROS_INPUT_OK;
 }
 
@@ -280,10 +383,150 @@ void pros_ps2_keyboard_irq(void)
     }
     pic_eoi_master();
 }
+
+static int ps2_driver_probe(struct pros_driver_device *device)
+{
+    if (!device || device->class_id != PROS_DEVICE_CLASS_INPUT)
+        return PROS_DRIVER_EINVAL;
+    device->driver_data = &ps2_keyboard_active;
+    if (pros_ps2_keyboard_init() != PROS_INPUT_OK) {
+        device->driver_data = 0;
+        return PROS_DRIVER_EIO;
+    }
+    return PROS_DRIVER_OK;
+}
+
+static int ps2_driver_remove(struct pros_driver_device *device)
+{
+    if (!device || device->driver_data != &ps2_keyboard_active)
+        return PROS_DRIVER_EINVAL;
+    if (pros_ps2_keyboard_shutdown() != PROS_INPUT_OK)
+        return PROS_DRIVER_EIO;
+    device->driver_data = 0;
+    return PROS_DRIVER_OK;
+}
+
+static void ps2_driver_probe_abort(struct pros_driver_device *device)
+{
+    (void)pros_ps2_keyboard_shutdown();
+    if (device)
+        device->driver_data = 0;
+}
+
+static const struct pros_driver_id ps2_keyboard_ids[] = {
+    { PROS_DRIVER_BUS_PLATFORM, PROS_PS2_KEYBOARD_VENDOR_ID,
+      PROS_PS2_KEYBOARD_DEVICE_ID, 0u, 0u, 0u }
+};
+
+static const struct pros_driver_ops ps2_keyboard_ops = {
+    .probe = ps2_driver_probe,
+    .remove = ps2_driver_remove,
+    .probe_abort = ps2_driver_probe_abort
+};
+
+static const struct pros_driver ps2_keyboard_driver = {
+    .name = "ps2-8042-keyboard",
+    .version = "1.0.0",
+    .abi_version = PROS_DRIVER_ABI_VERSION,
+    .flags = PROS_DRIVER_FLAG_NATIVE,
+    .origin = PROS_DRIVER_ORIGIN_NATIVE,
+    .ids = ps2_keyboard_ids,
+    .id_count = 1u,
+    .ops = &ps2_keyboard_ops
+};
+
+static struct pros_driver_device ps2_keyboard_device = {
+    .bus = PROS_DRIVER_BUS_PLATFORM,
+    .class_id = PROS_DEVICE_CLASS_INPUT,
+    .state = PROS_DEVICE_DISCOVERED,
+    .hwid = { PROS_DRIVER_BUS_PLATFORM, PROS_PS2_KEYBOARD_VENDOR_ID,
+              PROS_PS2_KEYBOARD_DEVICE_ID, 0u, 0u, 0u },
+    .name = "ps2-8042-keyboard",
+    .bus_data = &ps2_keyboard_active
+};
+
+static uint8_t ps2_keyboard_driver_registered;
+
+int pros_ps2_keyboard_driver_register(void)
+{
+    int rc;
+
+    if (ps2_keyboard_driver_registered)
+        return PROS_DRIVER_EBUSY;
+
+    ps2_keyboard_device.id = 0u;
+    ps2_keyboard_device.state = PROS_DEVICE_DISCOVERED;
+    ps2_keyboard_device.driver = 0;
+    ps2_keyboard_device.driver_data = 0;
+
+    rc = pros_driver_register(&ps2_keyboard_driver);
+    if (rc != PROS_DRIVER_OK)
+        return rc;
+    ps2_keyboard_driver_registered = 1u;
+
+    rc = pros_device_register(&ps2_keyboard_device);
+    if (rc != PROS_DRIVER_OK) {
+        (void)pros_driver_unregister(&ps2_keyboard_driver);
+        ps2_keyboard_driver_registered = 0u;
+        return rc;
+    }
+
+    rc = pros_driver_bind(ps2_keyboard_device.id);
+    if (rc != PROS_DRIVER_OK) {
+        (void)pros_device_unregister(ps2_keyboard_device.id);
+        (void)pros_driver_unregister(&ps2_keyboard_driver);
+        ps2_keyboard_driver_registered = 0u;
+        ps2_keyboard_device.id = 0u;
+        return rc;
+    }
+    return PROS_DRIVER_OK;
+}
+
+int pros_ps2_keyboard_driver_unregister(void)
+{
+    int rc;
+    uint32_t device_id;
+
+    if (!ps2_keyboard_driver_registered)
+        return PROS_DRIVER_ENODEV;
+    device_id = ps2_keyboard_device.id;
+
+    rc = pros_driver_unbind(device_id);
+    if (rc != PROS_DRIVER_OK)
+        return rc;
+    rc = pros_device_unregister(device_id);
+    if (rc != PROS_DRIVER_OK)
+        return rc;
+    rc = pros_driver_unregister(&ps2_keyboard_driver);
+    if (rc != PROS_DRIVER_OK)
+        return rc;
+
+    ps2_keyboard_driver_registered = 0u;
+    ps2_keyboard_device.id = 0u;
+    ps2_keyboard_device.state = PROS_DEVICE_DISCOVERED;
+    ps2_keyboard_device.driver = 0;
+    ps2_keyboard_device.driver_data = 0;
+    return PROS_DRIVER_OK;
+}
 #else
 int pros_ps2_keyboard_init(void)
 {
     return PROS_INPUT_ENOTSUP;
+}
+
+int pros_ps2_keyboard_shutdown(void)
+{
+    return PROS_INPUT_ENOTSUP;
+}
+
+int pros_ps2_keyboard_driver_register(void)
+{
+    return PROS_DRIVER_ENOTSUP;
+}
+
+int pros_ps2_keyboard_driver_unregister(void)
+{
+    return PROS_DRIVER_ENOTSUP;
 }
 
 void pros_ps2_keyboard_irq(void)
