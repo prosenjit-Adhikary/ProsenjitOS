@@ -29,7 +29,8 @@ ORG 0x8000
 
 %define E820_BUFFER 0x5000
 %define BOOT_V1_BUFFER 0x6000
-%define BOOT_V1_SIZE   944
+%define BOOT_V1_SIZE   976
+%define BOOT_V1_DEVICE_OFFSET 944
 %define BOOT_V1_END    (BOOT_V1_BUFFER + BOOT_V1_SIZE)
 %define BOOT_V1_MAGIC  0x31534F50
 ; BIOS reads use a bounded 32 KiB bounce buffer. Each chunk is copied to
@@ -55,6 +56,9 @@ start:
     call collect_e820
     jc fatal
     DEBUG_CHAR 'B'
+    ; EDD data is an optional firmware-local locator hint. Failure or lack
+    ; of EDD support never prevents boot and never becomes device authority.
+    call collect_bios_edd
     call validate_load_ranges
     jc fatal
 
@@ -90,32 +94,19 @@ collect_e820:
     mov di, E820_BUFFER + 4
     xor bp, bp
 .next:
-    ; E820 response sizes are exact wire-format choices: legacy 20 bytes or
-    ; extended 24 bytes. Reject every partial/oversized response, including
-    ; 21-23 bytes, rather than silently discarding an ambiguous extension.
+    ; E820 BIOSes may return either the legacy 20-byte record or the
+    ; extended 24-byte record. Default the extension to enabled so a
+    ; 20-byte response remains usable; a 24-byte response may override it.
     mov dword [di + 20], 1
     mov eax, 0xE820
     mov edx, 0x534D4150
     mov ecx, 24
     int 0x15
+    ; Carry means the firmware failed this E820 request. If this happens
+    ; after earlier records, the map is incomplete; never accept it as final.
     jc .fail
     cmp eax, 0x534D4150
     jne .fail
-    cmp ecx, 20
-    je .record_valid
-    cmp ecx, 24
-    jne .fail
-    mov eax, [di + 20]
-    test eax, 1
-    jz .fail
-    test eax, 6
-    jnz .fail
-    ; Bit 3 is the defined AddressRangeErrorLog attribute. Bits 31:4
-    ; are reserved and must be zero for a valid 24-byte descriptor.
-    test eax, 0xFFFFFFF0
-    jnz .fail
-    jmp .record_valid
-.record_valid:
     inc bp
     add di, 24
     ; The fixed E820 buffer holds at most 32 records. Never silently
@@ -139,6 +130,84 @@ collect_e820:
 ; Refuse to read or copy kernel bytes outside firmware-reported usable RAM.
 ; The low-memory BIOS staging buffer and the complete linked kernel memory
 ; image (file payload plus BSS) must be covered by enabled E820 type-1 ranges.
+; Collect the BIOS Enhanced Disk Drive locator without assuming that DL maps
+; to any particular kernel block-device instance. AH=41h advertises EDD
+; extensions; AH=48h returns the bounded drive-parameter table. Unsupported,
+; malformed, or too-old firmware simply leaves the optional payload absent.
+collect_bios_edd:
+    push ax
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    push bp
+    push ds
+    mov byte [edd_valid], 0
+
+    mov dl, [boot_drive]
+    mov bx, 0x55AA
+    mov ah, 0x41
+    int 0x13
+    jc .done
+    cmp bx, 0xAA55
+    jne .done
+    test cx, 0x0001
+    jz .done
+
+    ; Preserve the returned EDD revision/features while normalizing DS after
+    ; the firmware call. EDD 1.1 (0x21) is the minimum supported contract.
+    push ax
+    push cx
+    xor ax, ax
+    mov ds, ax
+    pop cx
+    pop ax
+    cmp ah, 0x21
+    jb .done
+    mov [edd_version], ah
+    mov [edd_features], cx
+
+    ; EDD 1.1's defined parameter prefix is 0x1A bytes. Request 0x1E bytes,
+    ; but consume only the capacity and sector-size fields in that prefix.
+    mov word [edd_params], 0x001E
+    mov dl, [boot_drive]
+    mov si, edd_params
+    mov ah, 0x48
+    int 0x13
+    jc .done
+    push ax
+    xor ax, ax
+    mov ds, ax
+    pop ax
+    cmp word [edd_params], 0x001A
+    jb .done
+
+    mov ax, [edd_params + 24]
+    cmp ax, 512
+    jb .done
+    cmp ax, 4096
+    ja .done
+    mov dx, ax
+    dec dx
+    test ax, dx
+    jnz .done
+
+    mov eax, [edd_params + 16]
+    or eax, [edd_params + 20]
+    jz .done
+    mov byte [edd_valid], 1
+.done:
+    pop ds
+    pop bp
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    ret
+
 validate_load_ranges:
     mov eax, LOAD_BUFFER
     mov edx, LOAD_LIMIT
@@ -153,7 +222,7 @@ validate_load_ranges:
     ret
 
 ; Input: EAX=start, EDX=end (exclusive), both below 4 GiB.
-; Success only when one E820 type-1 entry covers the full range.
+; Success only when one enabled E820 type-1 entry covers the full range.
 validate_usable_range:
     mov [range_start], eax
     mov [range_end], edx
@@ -164,10 +233,9 @@ validate_usable_range:
     jz .fail
     cmp dword [si + 16], 1
     jne .advance
-    ; AddressRangeErrorLog memory remains firmware-owned even when the
-    ; descriptor's E820 type is 1; never place the loader/kernel there.
-    test dword [si + 20], 8
-    jnz .advance
+    ; E820 extended attribute bit 0 marks an entry as enabled.
+    test dword [si + 20], 1
+    jz .advance
     ; This boot path uses 32-bit physical addresses; a nonzero base high
     ; dword cannot cover the requested low-memory range.
     cmp dword [si + 4], 0
@@ -218,7 +286,7 @@ build_boot_v1_info:
     mov dword [BOOT_V1_BUFFER + 20], 0
     mov dword [BOOT_V1_BUFFER + 24], 128
     mov dword [BOOT_V1_BUFFER + 32], 24
-    ; No modules, framebuffer, ACPI copy, or boot-device blob are advertised.
+    ; No modules, framebuffer, or ACPI copy are advertised. The optional BIOS EDD blob is filled below only when the firmware probe succeeds.
 
     mov si, E820_BUFFER + 4
     mov cx, [E820_BUFFER]
@@ -264,28 +332,13 @@ build_boot_v1_info:
     mov [previous_end_low], eax
     mov [previous_end_high], edx
 
-    ; E820 extension attributes were validated during collection.
-    ; AddressRangeErrorLog (bit 3) describes firmware-owned error-log memory;
-    ; keep it reserved even when the source E820 type is 1.
+    ; Treat every non-type-1 or disabled E820 entry as reserved.
     mov dword [map_type], 2
-    test dword [si + 20], 8
-    jnz .class_ready
-    ; Preserve usable, ACPI reclaim, and ACPI NVS types; all others stay reserved.
     cmp dword [si + 16], 1
-    je .type_usable
-    cmp dword [si + 16], 3
-    je .type_acpi_reclaim
-    cmp dword [si + 16], 4
-    je .type_acpi_nvs
-    jmp .class_ready
-.type_usable:
+    jne .class_ready
+    test dword [si + 20], 1
+    jz .class_ready
     mov dword [map_type], 1
-    jmp .class_ready
-.type_acpi_reclaim:
-    mov dword [map_type], 3
-    jmp .class_ready
-.type_acpi_nvs:
-    mov dword [map_type], 4
 .class_ready:
 
     ; Determine whether this record intersects the handoff allocation.
@@ -395,6 +448,32 @@ build_boot_v1_info:
     jz .fail
     movzx eax, bp
     mov [BOOT_V1_BUFFER + 28], eax
+
+    ; The locator is placed after the maximum-sized mmap reservation, so it
+    ; cannot overlap any emitted memory-map record. The complete fixed block
+    ; remains reserved even when firmware does not support EDD.
+    cmp byte [edd_valid], 1
+    jne .no_edd
+    mov dword [BOOT_V1_BUFFER + 92], BOOT_V1_DEVICE_OFFSET
+    mov dword [BOOT_V1_BUFFER + 96], 32
+    mov dword [BOOT_V1_BUFFER + 100], 2
+    mov dword [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 0], 0x31444542
+    mov word  [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 4], 32
+    mov byte  [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 6], 1
+    mov byte  [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 7], 1
+    mov al, [boot_drive]
+    mov [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 8], al
+    mov al, [edd_version]
+    mov [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 9], al
+    mov ax, [edd_params + 24]
+    mov [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 10], ax
+    mov ax, [edd_features]
+    mov [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 12], ax
+    mov eax, [edd_params + 16]
+    mov [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 16], eax
+    mov eax, [edd_params + 20]
+    mov [BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET + 20], eax
+.no_edd:
     clc
     ret
 .fail:
@@ -629,6 +708,10 @@ gdt32:
 
 BITS 16
 boot_drive db 0
+edd_valid db 0
+edd_version db 0
+edd_features dw 0
+edd_params times 30 db 0
 remaining dw 0
 chunk_sectors dw 0
 load_segment dw 0
