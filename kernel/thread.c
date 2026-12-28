@@ -253,19 +253,25 @@ static void thread_clear_current_segment_state(void)
 static int thread_publish_current(struct pros_thread *next)
 {
     uint64_t flags = thread_irq_save_disable();
-    uint64_t registry_flags = thread_registry_lock_acquire();
+    uint64_t process_flags;
+    uint64_t registry_flags;
 
     /*
-     * process_set_current() publishes the new CR3/current-process reference
-     * before this thread-local commit. Process exit can close admission in
-     * that interval. Revalidate under the same registry lock used by process
-     * termination before installing user FS/GS or publishing current_thread.
-     * The caller parks on the bootstrap stack if this late admission fails.
+     * Hold process admission before the thread registry lock. This is the
+     * final serialization point with process_exit(): either this thread is
+     * fully published before reaping starts, or it cannot become current.
      */
+    if (process_thread_publish_begin(next->process, &process_flags) != 0) {
+        thread_irq_restore(flags);
+        return -1;
+    }
+    registry_flags = thread_registry_lock_acquire();
+
     if (!thread_pending_acquire_matches_locked(next) ||
         next->state != PROS_THREAD_READY ||
         !thread_process_runnable(next)) {
         thread_registry_lock_release(registry_flags);
+        process_thread_publish_end(process_flags);
         thread_irq_restore(flags);
         return -1;
     }
@@ -277,6 +283,7 @@ static int thread_publish_current(struct pros_thread *next)
     next->state = PROS_THREAD_RUNNING;
     thread_pending_acquire_clear_locked(next);
     thread_registry_lock_release(registry_flags);
+    process_thread_publish_end(process_flags);
     thread_irq_restore(flags);
     return 0;
 }
