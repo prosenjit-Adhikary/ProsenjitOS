@@ -19,7 +19,7 @@ run_case() {
   shift 2
   local paths="$TMP/$name.paths" output="$TMP/$name.output"
   local -A expected=()
-  local -a keys=(doc_check kernel_build desktop_tests security_service_tests timer_tests fs_diag iso_build iso_boot native_build native_boot ci_mapping_tests qemu_policy_tests)
+  local -a keys=(doc_check kernel_build desktop_tests framebuffer_tests security_service_tests timer_tests fs_diag iso_build iso_boot native_build native_boot ci_mapping_tests qemu_policy_tests)
   : > "$output"
   printf '%s\n' "$path" > "$paths"
   bash "$CLASSIFIER" "$paths" "$output"
@@ -140,6 +140,12 @@ run_case native-stage2-acpi-memory-map-test scripts/test_native_stage2_memory_ma
 run_case desktop-unit user/desktop/desktop_manager.c \
   desktop_tests true kernel_build false iso_boot false
 
+run_case framebuffer-driver-contract kernel/framebuffer.c \
+  framebuffer_tests true kernel_build true iso_build true iso_boot true fs_diag true
+
+run_case framebuffer-test-script scripts/test_framebuffer.sh \
+  framebuffer_tests true kernel_build false iso_boot false
+
 run_case desktop-abi-contract include/abi/desktop.h \
   desktop_tests true kernel_build true iso_build true iso_boot true fs_diag true
 
@@ -159,6 +165,6 @@ run_case qemu-timeout-policy scripts/test_qemu_boot_timeout.sh \
   qemu_policy_tests true kernel_build false iso_boot false
 
 run_case workflow-change .github/workflows/build.yml \
-  ci_mapping_tests true qemu_policy_tests true kernel_build true desktop_tests true security_service_tests true timer_tests true fs_diag true iso_build true iso_boot true native_build true native_boot true
+  ci_mapping_tests true qemu_policy_tests true kernel_build true desktop_tests true framebuffer_tests true security_service_tests true timer_tests true fs_diag true iso_build true iso_boot true native_build true native_boot true
 
 echo "ProsenjitOS CI changed-path dependency mapping tests passed."
