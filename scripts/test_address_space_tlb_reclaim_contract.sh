@@ -205,12 +205,13 @@ if "address_space_map_user_page_owned(" not in map_worker or \
         "physical_page_alloc_user()" not in map_worker:
     raise SystemExit("additional AP workers need owned private user-stack mappings")
 for token in ("thread_init(", "PROS_THREAD_READY", "thread_enqueue(",
-              "user_preempt_worker_entry", "user_interrupt_frame_storage",
-              "PROS_INTERRUPT_FRAME_USER"):
+              "user_entry", "user_argument", "frame->rip", "frame->rdi",
+              "user_interrupt_frame_storage", "PROS_INTERRUPT_FRAME_USER"):
     if token not in prepare_worker:
         raise SystemExit(f"additional AP worker initialization missing {token}")
 for token in ("worker_stack_2_va", "worker_stack_3_va", "0x100u", "0x101u",
-              "kernel_smp_prepare_user_worker_thread("):
+              "kernel_smp_prepare_user_worker_thread(", "user_preempt_worker_entry",
+              "user_smp_ipc_sender_entry", "smp_ipc_test_handle"):
     if token not in kernel_main:
         raise SystemExit(f"multi-AP worker preparation is missing {token}")
 admit_body = body(kernel, "static int kernel_ap_admit_ready_cpus(")
@@ -241,6 +242,20 @@ marker_at = worker_entry.find("mov byte [rax], 0xA5")
 pop_at = worker_entry.find("pop rax")
 if min(push_at, marker_at, pop_at) < 0 or not push_at < marker_at < pop_at:
     raise SystemExit("CPL3 worker must write through its own user RSP before publishing progress")
+
+# The dedicated IPC sender replaces one ordinary spin worker in the four-AP
+# fixture. Its push/pop proves that it executes on its separately mapped stack.
+sender_start = worker_asm.find("user_smp_ipc_sender_entry:")
+sender_end = worker_asm.find("section .data", sender_start)
+if sender_start < 0 or sender_end < 0:
+    raise SystemExit("dedicated CPL3 IPC sender entry is missing")
+sender_entry = worker_asm[sender_start:sender_end]
+sender_push = sender_entry.find("push rax")
+sender_stack_touch = sender_entry.find("mov byte [rax], 0xA5")
+sender_pop = sender_entry.find("pop rax")
+if min(sender_push, sender_stack_touch, sender_pop) < 0 or not (
+        sender_push < sender_stack_touch < sender_pop):
+    raise SystemExit("CPL3 IPC sender must touch its own user RSP before waiting")
 
 print("Address-space TLB ACK, lock-release, single-owner progress, teardown gate, deferred reclamation, private CPL3 worker-stack touch and live three-AP shootdown/reclaim contracts passed.")
 PY
