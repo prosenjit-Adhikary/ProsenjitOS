@@ -326,4 +326,16 @@ run_case ap-trampoline-assembly boot/ap_trampoline.asm \
 run_case ap-long-mode-transition-assembly boot/ap_long_mode_transition.asm \
   kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
 
+run_case tlb-shootdown-header kernel/include/tlb_shootdown.h \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
+
+run_case tlb-shootdown-source kernel/tlb_shootdown.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
+
+run_case tlb-shootdown-host-test tests/tlb_shootdown_test.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
+
+run_case tlb-shootdown-contract scripts/test_tlb_shootdown_contract.sh \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
+
 echo "ProsenjitOS CI changed-path dependency mapping tests passed."
