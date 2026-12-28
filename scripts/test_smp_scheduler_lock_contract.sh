@@ -284,6 +284,11 @@ grep -Fq 'SMP multi-CPU process/thread teardown and deferred stack reclamation p
 grep -Fq 'pending_thread_acquire' "$K"
 grep -Fq 'pending_thread_release' "$K"
 grep -Fq 'thread->cpu_affinity_mask = 1ULL << cpu->logical_id' "$K"
+grep -Fq 'pros_thread.kernel_stack_base ABI offset changed' "$H"
+grep -Fq 'pros_thread.kernel_stack_size ABI offset changed' "$H"
+grep -Fq 'mov rsp, rax' "$ROOT/kernel/context_switch.asm"
+grep -Fq 'mov rax, [r12 + 336]' "$ROOT/kernel/context_switch.asm"
+grep -Fq 'mov rcx, [r12 + 344]' "$ROOT/kernel/context_switch.asm"
 python3 - "$K" <<'PY'
 from pathlib import Path
 import sys
