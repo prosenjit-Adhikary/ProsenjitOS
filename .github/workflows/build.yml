@@ -214,6 +214,7 @@ jobs:
           print("Changed Markdown files: code fences and local links validated.")
           PY
           bash scripts/test_boot_architecture_contract.sh
+          python3 scripts/test_sync_architecture_contracts.py
 
       - name: Run native Paint core regression tests
         run: make paint-unit-test
