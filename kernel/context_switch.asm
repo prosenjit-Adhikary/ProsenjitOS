@@ -40,6 +40,7 @@ thread_context_switch:
 
 extern thread_bootstrap
 extern kernel_smp_thread_start_trace
+extern kernel_smp_thread_start_trace_next
 thread_start_trampoline:
     ; First-run entry is CPL0 and may have an interrupt-frame RSP that is
     ; transient. Disable maskable interrupts and capture RSP/R12 before any
@@ -48,7 +49,7 @@ thread_start_trampoline:
     mov eax, 1
     lock xadd dword [rel kernel_smp_thread_start_trace_next], eax
     cmp eax, 64
-    jae .bad_initial_stack
+    jae near .bad_initial_stack
     imul rcx, rax, 56             ; seven qwords per invocation record
     lea r8, [rel kernel_smp_thread_start_trace]
     add r8, rcx
@@ -65,23 +66,23 @@ thread_start_trampoline:
     mov qword [r8 + 40], 2        ; GS_BASE captured
 
     test r12, r12
-    jz .bad_initial_stack
+    jz near .bad_initial_stack
     mov rax, [r12 + 336]          ; pros_thread.kernel_stack_base
     mov [r8 + 16], rax
     mov qword [r8 + 40], 3        ; stack base captured
     test rax, rax
-    jz .bad_initial_stack
+    jz near .bad_initial_stack
     mov rcx, [r12 + 344]          ; pros_thread.kernel_stack_size
     mov [r8 + 24], rcx
     mov qword [r8 + 40], 4        ; stack size captured
     test rcx, rcx
-    jz .bad_initial_stack
+    jz near .bad_initial_stack
     add rax, rcx
-    jc .bad_initial_stack
+    jc near .bad_initial_stack
     mov [r8 + 32], rax
     mov qword [r8 + 40], 5        ; computed stack top captured
     test rax, 0xF
-    jnz .bad_initial_stack
+    jnz near .bad_initial_stack
     mov rsp, rax
     mov qword [r8 + 40], 6        ; owned aligned RSP installed
     mov rdi, r12
