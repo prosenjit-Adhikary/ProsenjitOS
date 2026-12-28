@@ -452,7 +452,7 @@ ipc_receive_retry:
                     return;
                 }
                 /*
-                 * Publish the test gate only after ipc_channel_wait() has
+                 * Publish the test gate only after successful waiter registration has
                  * linked this thread into the channel waiter queue and
                  * released the channel lock. The remote CPL3 sender may now
                  * race the still-unpublished interrupt frame; the scheduler's
