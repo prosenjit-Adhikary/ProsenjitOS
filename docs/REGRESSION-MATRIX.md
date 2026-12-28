@@ -99,3 +99,5 @@ A milestone is complete only when its implementation, regression coverage, CI ga
 | CI path mapping / QEMU timeout | `scripts/test_ci_change_mapping.sh`, `scripts/test_qemu_boot_timeout.sh` | Always executed by Build/Boot; selector correctness and all three QEMU timeout minima are checked on every candidate |
 | Desktop / DML | `scripts/test_desktop_manager.sh` | Always execute desktop script syntax validation and host DML unit tests on every Build/Boot candidate |
 | Security Control Center service | `scripts/test_security_control_center_service.sh` | Always execute service syntax, functional and ASan/UBSan tests on every Build/Boot candidate |
+
+| LAPIC BSP probe / IPI transport | `scripts/test_lapic_mmio_probe_contract.sh`, `tests/apic_base_test.c`, `tests/apic_ipi_test.c` | Read-only admission, xAPIC ICR encoding/order, pre/post timeout semantics and bounded transaction lock; does not prove IPI handler delivery |
