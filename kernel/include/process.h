@@ -6,6 +6,13 @@
 #include "object.h"
 #include "address_space.h"
 
+/* RETRYABLE keeps process admission closed after a bounded CPU-quiescence timeout. */
+enum pros_process_reap_state {
+    PROS_PROCESS_REAP_IDLE = 0,
+    PROS_PROCESS_REAP_ACTIVE = 1,
+    PROS_PROCESS_REAP_RETRYABLE = 2,
+};
+
 enum pros_process_state {
     PROS_PROCESS_NEW = 0,
     PROS_PROCESS_READY = 1,
