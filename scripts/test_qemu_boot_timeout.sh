@@ -12,8 +12,22 @@ mapfile -t timeout_values < <(
     sed -E 's/timeout (-k [0-9]+s )?([0-9]+)s.*/\2/'
 )
 
-if [[ "${#timeout_values[@]}" -ne 4 ]]; then
-  echo "::error::Expected exactly four QEMU boot-test commands (BIOS ISO, no-APIC ISO, UEFI/OVMF SMP ISO, and native BIOS); found ${#timeout_values[@]}"
+if [[ "${#timeout_values[@]}" -ne 5 ]]; then
+  echo "::error::Expected exactly five QEMU boot-test commands (BIOS ISO/USB, no-APIC ISO, UEFI/OVMF two-vCPU ACPI, UEFI/OVMF four-vCPU SMP, and native BIOS); found ${#timeout_values[@]}"
+  exit 1
+fi
+
+thirty_second_count=0
+ninety_second_count=0
+for seconds in "${timeout_values[@]}"; do
+  case "$seconds" in
+    30) ((thirty_second_count += 1)) ;;
+    90) ((ninety_second_count += 1)) ;;
+    *) ;;
+  esac
+done
+if [[ "$thirty_second_count" -ne 3 || "$ninety_second_count" -ne 2 ]]; then
+  echo "::error::Expected three 30-second boot fixtures and two 90-second OVMF fixtures; found 30s=$thirty_second_count, 90s=$ninety_second_count"
   exit 1
 fi
 
@@ -34,4 +48,4 @@ if ! grep -Fq -- '-machine q35,accel=tcg' "$workflow_file" ||
   exit 1
 fi
 
-echo "QEMU boot timeout policy test passed (BIOS ISO, no-APIC ISO, UEFI/OVMF four-vCPU/three-AP SMP startup, and native BIOS each have bounded timeouts)."
+echo "QEMU boot timeout policy test passed (BIOS ISO/USB, no-APIC ISO, UEFI/OVMF two-vCPU ACPI, UEFI/OVMF four-vCPU/three-AP SMP startup, and native BIOS all have bounded timeouts)."
