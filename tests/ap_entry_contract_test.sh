@@ -58,11 +58,12 @@ grep -q 'kernel_ap_idle_wait_loop(cpu)' "$KERNEL"
 grep -q 'pros_cpu_runtime_mark_ready(' "$KERNEL"
 grep -q 'PROS_AP_STARTUP_STATE_ENTERED' "$KERNEL"
 grep -q 'PROS_AP_STARTUP_STATE_READY' "$KERNEL"
-python3 - "$KERNEL" <<'PY'
+python3 - "$KERNEL" "$ROOT/kernel/include/ap_cpu_prepare.h" <<'PY'
 from pathlib import Path
 import sys
 
 source = Path(sys.argv[1]).read_text()
+prepare_header = Path(sys.argv[2]).read_text()
 
 def function_body(signature: str, end_signature: str) -> str:
     start = source.find(signature)
