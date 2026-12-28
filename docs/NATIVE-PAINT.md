@@ -25,7 +25,7 @@ ProsenjitOS Paint is an original, native-first raster drawing application projec
 3. Route keyboard and pointer events through the userspace input service and bind them to the tested frontend controller.
 4. Add file-picker/save-dialog integration through the permission-brokered VFS API.
 5. Add selection/crop, clipboard, text/font rendering, color picker/palette, zoom, and PNG/JPEG codecs through a reviewed userspace library strategy.
-5. Run host unit tests, warnings-as-errors OS build, QEMU GUI/input tests, file round-trip tests, and native BIOS boot tests.
+6. Run host unit tests, warnings-as-errors OS build, QEMU GUI/input tests, file round-trip tests, and native BIOS boot tests.
 
 ## Boundary and status
 This milestone is a drawing-core and controller foundation, not a claim that a clickable GUI is already bootable inside ProsenjitOS. The repository does not yet have the complete userspace process-launch/display/input path needed to run it as a native GUI app. Paint remains outside `kernel/` and introduces no direct hardware access. Never load untrusted BMP data into privileged kernel code.
