@@ -40,7 +40,7 @@ int pros_cpu_hybrid_info_decode(uint32_t max_basic_leaf,
                vendor_ecx == genuine_intel_ecx;
     if (is_intel && max_basic_leaf >= 7u)
         decoded.is_hybrid = (leaf7_edx & (1u << 15)) != 0u;
-    if (is_intel && max_basic_leaf >= 0x1Au && leaf1a_eax != 0u) {
+    if (decoded.is_hybrid && max_basic_leaf >= 0x1Au && leaf1a_eax != 0u) {
         decoded.core_type_valid = 1u;
         decoded.core_type = (leaf1a_eax >> 24) & 0xFFu;
         decoded.native_model_id = leaf1a_eax & 0x00FFFFFFu;

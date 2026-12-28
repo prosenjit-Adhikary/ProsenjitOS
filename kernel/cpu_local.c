@@ -210,6 +210,7 @@ static int pros_cpu_local_validate_record(
         &cpu->tlb_ipi_virtual_address, __ATOMIC_ACQUIRE);
 
     if (cpu->hybrid_part > 1u || cpu->core_type_valid > 1u ||
+        (!cpu->hybrid_part && cpu->core_type_valid) ||
         (!cpu->core_type_valid &&
          (cpu->core_type != 0u || cpu->native_model_id != 0u)) ||
         cpu->logical_id != i || cpu->topology_index != i ||

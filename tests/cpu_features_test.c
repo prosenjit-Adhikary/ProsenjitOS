@@ -57,7 +57,7 @@ int main(void)
         CHECK(h.is_hybrid == 1u && h.core_type_valid == 0u);
         CHECK(pros_cpu_hybrid_info_decode(0x1Au, 0x756e6547u, 0x49656e69u, 0x6c65746eu,
             0u, (PROS_CPU_CORE_TYPE_INTEL_CORE << 24) | 0x55u, &h) == 0);
-        CHECK(h.is_hybrid == 0u && h.core_type_valid == 1u);
+        CHECK(h.is_hybrid == 0u && h.core_type_valid == 0u);
         CHECK(pros_cpu_hybrid_info_decode(0x1Au, 0x756e6547u, 0x49656e69u, 0x6c65746eu,
             0u, 0u, 0) == -1);
         /* AMD vendor must not be classified from Intel-specific CPUID leaves. */

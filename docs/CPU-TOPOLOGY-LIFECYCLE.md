@@ -52,8 +52,8 @@ minimum architectural capabilities:
   i5/i7 compatibility is determined by architectural capabilities, not the
   marketing name. QEMU results are not physical-hardware certification.
 - Each logical CPU first verifies the CPUID vendor string is GenuineIntel,
-  then samples CPUID.07H:EDX[15] and, when advertised, CPUID.1AH:EAX[31:24]
-  plus the 24-bit native model ID. BSP and AP store this metadata in their own
+  then samples CPUID.07H:EDX[15] and, only when hybrid is reported and leaf
+  1AH is advertised, CPUID.1AH:EAX[31:24] plus the 24-bit native model ID. BSP and AP store this metadata in their own
   CPU-local record; AP metadata is sampled before ONLINE. Intel Core (40H) and
   Intel Atom (20H) are identification labels, not a performance guarantee or
   SMT-topology description. Other vendors, unknown core types, and absent
