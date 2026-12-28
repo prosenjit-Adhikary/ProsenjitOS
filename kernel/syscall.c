@@ -352,6 +352,15 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
                 channel_object == &smp_test_channel->object) {
                 struct pros_cpu_local *cpu = kernel_cpu_current_local();
                 uint64_t cpu_id = cpu ? cpu->logical_id : UINT64_MAX;
+                uint64_t receiver_cpu = __atomic_load_n(
+                    (volatile uint64_t *)(uintptr_t)(PROSENJIT_USER_TEST_VA + 56u),
+                    __ATOMIC_ACQUIRE);
+                if (cpu_id == receiver_cpu || cpu_id >= 4u) {
+                    (void)object_release(channel_object);
+                    (void)object_release(&process->object);
+                    registers[0] = PROSENJIT_SYSCALL_EPERM;
+                    return;
+                }
                 __atomic_store_n(
                     (volatile uint64_t *)(uintptr_t)(PROSENJIT_USER_TEST_VA + 64u),
                     cpu_id, __ATOMIC_RELEASE);
