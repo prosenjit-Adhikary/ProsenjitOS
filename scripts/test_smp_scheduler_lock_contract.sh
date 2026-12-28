@@ -290,6 +290,11 @@ grep -Fq 'thread_start_trampoline kernel stack size ABI offset changed' "$TH"
 grep -Fq 'mov rsp, rax' "$ROOT/kernel/context_switch.asm"
 grep -Fq 'mov rax, [r12 + 336]' "$ROOT/kernel/context_switch.asm"
 grep -Fq 'mov rcx, [r12 + 344]' "$ROOT/kernel/context_switch.asm"
+grep -Fq 'kernel_smp_thread_start_trace' "$ROOT/kernel/context_switch.asm"
+grep -Fq 'mov eax, dword [gs:0]' "$ROOT/kernel/context_switch.asm"
+grep -Fq 'kernel_smp_thread_start_trace[PROS_CPU_TOPOLOGY_MAX_CPUS][6]' "$KERNEL"
+grep -Fq '__atomic_compare_exchange_n(&exception_dispatch_active' "$KERNEL"
+grep -Fq 'thread-start trace CPU=' "$KERNEL"
 python3 - "$K" <<'PY'
 from pathlib import Path
 import sys
