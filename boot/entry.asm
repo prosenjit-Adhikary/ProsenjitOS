@@ -475,7 +475,45 @@ user_test_entry:
     jnz .wait_for_user_preemption
     ; A bounded timeout still enters the kernel's completion gate, which
     ; emits the observed scheduler/probe counts and fails closed.
-.complete_user_preemption:
+ .complete_user_preemption:
+    ; The four-vCPU runtime fixture publishes a second, dedicated IPC
+    ; capability only after three AP workers have been admitted. A zero
+    ; handle means this is a single-/partial-CPU boot and this SMP-only
+    ; scenario is intentionally not entered.
+    mov r13, [r14 + 40]
+    test r13, r13
+    jz .finish_user_test
+
+    ; Block on a separate channel. The kernel publishes +48 only after this
+    ; thread is registered as a waiter; the AP sender then wakes this receiver.
+    mov rax, 6
+    mov rdi, r13
+    lea rsi, [r14 + 80]
+    mov rdx, 64
+    lea rcx, [r14 + 88]
+    int 0x80
+    cmp rax, 3
+    jne .user_halt
+    cmp dword [r14 + 88], 3
+    jne .user_halt
+    cmp byte [r14 + 80], 'S'
+    jne .user_halt
+    cmp byte [r14 + 81], 'M'
+    jne .user_halt
+    cmp byte [r14 + 82], 'P'
+    jne .user_halt
+    cmp byte [r14 + 48], 0xA5
+    jne .user_halt
+    mov rax, [r14 + 56]
+    cmp rax, 4
+    jae .user_halt
+    mov rcx, [r14 + 64]
+    cmp rcx, 4
+    jae .user_halt
+    cmp rax, rcx
+    je .user_halt
+
+.finish_user_test:
     mov rax, 2
     int 0x80
 .user_halt:
@@ -496,6 +534,33 @@ user_preempt_worker_entry:
 .user_preempt_worker_spin:
     pause
     jmp .user_preempt_worker_spin
+
+; Dedicated AP-side sender for the cross-CPU blocked-receiver acceptance test.
+; RDI is the separately granted write/read capability for the test channel.
+align 16
+global user_smp_ipc_sender_entry
+user_smp_ipc_sender_entry:
+    mov r12, rdi
+    mov r13, 0x0000008000001000
+    mov byte [r13 + 8], 0xA5
+.wait_for_smp_ipc_receiver:
+    cmp byte [r13 + 48], 0xA5
+    jne .wait_for_smp_ipc_receiver
+    mov byte [r13 + 96], 'S'
+    mov byte [r13 + 97], 'M'
+    mov byte [r13 + 98], 'P'
+    mov rax, 5
+    mov rdi, r12
+    lea rsi, [r13 + 96]
+    mov rdx, 3
+    int 0x80
+    test rax, rax
+    jnz .smp_ipc_sender_halt
+.smp_ipc_sender_spin:
+    pause
+    jmp .smp_ipc_sender_spin
+.smp_ipc_sender_halt:
+    jmp .smp_ipc_sender_halt
 
 section .data
 align 8
