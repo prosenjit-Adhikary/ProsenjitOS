@@ -19,20 +19,28 @@ int pros_display_init(void) { display_ready = 1u; return PROS_DRIVER_OK; }
 int pros_display_bind(uint32_t id)
 {
     if (!display_ready || id == 0u) return PROS_DRIVER_EINVAL;
-    const struct pros_driver_device *d = pros_device_get(id);
+    const struct pros_driver_device *d = pros_device_get_ref(id);
     if (!d) return PROS_DRIVER_ENODEV;
-    if (d->class_id != PROS_DEVICE_CLASS_DISPLAY) return PROS_DRIVER_ENOTSUP;
-    if (!d->driver || d->state != PROS_DEVICE_BOUND) return PROS_DRIVER_ENODEV;
-    return backend_of(d) ? PROS_DRIVER_OK : PROS_DRIVER_ENOTSUP;
+    int rc = PROS_DRIVER_OK;
+    if (d->class_id != PROS_DEVICE_CLASS_DISPLAY)
+        rc = PROS_DRIVER_ENOTSUP;
+    else if (!d->driver || d->state != PROS_DEVICE_BOUND)
+        rc = PROS_DRIVER_ENODEV;
+    else if (!backend_of(d))
+        rc = PROS_DRIVER_ENOTSUP;
+    (void)pros_device_put(id, d);
+    return rc;
 }
 
 int pros_display_unbind(uint32_t id)
 {
     if (!display_ready || id == 0u) return PROS_DRIVER_EINVAL;
-    const struct pros_driver_device *d = pros_device_get(id);
+    const struct pros_driver_device *d = pros_device_get_ref(id);
     if (!d) return PROS_DRIVER_ENODEV;
-    return d->class_id == PROS_DEVICE_CLASS_DISPLAY ?
+    int rc = d->class_id == PROS_DEVICE_CLASS_DISPLAY ?
         PROS_DRIVER_OK : PROS_DRIVER_ENOTSUP;
+    (void)pros_device_put(id, d);
+    return rc;
 }
 
 static int display_info_validate(const struct pros_display_info *info)
@@ -60,9 +68,15 @@ static int display_info_validate(const struct pros_display_info *info)
 int pros_display_get_info(uint32_t id, struct pros_display_info *info)
 {
     if (!display_ready || !info || id == 0u) return PROS_DRIVER_EINVAL;
-    const struct pros_display_backend *b = backend_of(pros_device_get(id));
-    if (!b) return PROS_DRIVER_ENODEV;
+    const struct pros_driver_device *d = pros_device_get_ref(id);
+    if (!d) return PROS_DRIVER_ENODEV;
+    const struct pros_display_backend *b = backend_of(d);
+    if (!b) {
+        (void)pros_device_put(id, d);
+        return PROS_DRIVER_ENODEV;
+    }
     int rc = b->get_info(b->ctx, info);
+    (void)pros_device_put(id, d);
     if (rc != PROS_DRIVER_OK) return rc;
     return display_info_validate(info);
 }
@@ -70,16 +84,25 @@ int pros_display_get_info(uint32_t id, struct pros_display_info *info)
 int pros_display_present(uint32_t id, const void *pixels, uint64_t size)
 {
     if (!display_ready || !pixels || !size || id == 0u) return PROS_DRIVER_EINVAL;
-    const struct pros_display_backend *b = backend_of(pros_device_get(id));
-    if (!b) return PROS_DRIVER_ENODEV;
+    const struct pros_driver_device *d = pros_device_get_ref(id);
+    if (!d) return PROS_DRIVER_ENODEV;
+    const struct pros_display_backend *b = backend_of(d);
+    if (!b) {
+        (void)pros_device_put(id, d);
+        return PROS_DRIVER_ENODEV;
+    }
     struct pros_display_info info;
-    int rc = pros_display_get_info(id, &info);
-    if (rc != PROS_DRIVER_OK)
-        return rc;
-    if (size < (uint64_t)info.width * info.height * 4u ||
-        size > info.framebuffer_size)
-        return PROS_DRIVER_EINVAL;
-    return b->present(b->ctx, pixels, size);
+    int rc = b->get_info(b->ctx, &info);
+    if (rc == PROS_DRIVER_OK)
+        rc = display_info_validate(&info);
+    if (rc == PROS_DRIVER_OK &&
+        (size < (uint64_t)info.width * info.height * 4u ||
+         size > info.framebuffer_size))
+        rc = PROS_DRIVER_EINVAL;
+    if (rc == PROS_DRIVER_OK)
+        rc = b->present(b->ctx, pixels, size);
+    (void)pros_device_put(id, d);
+    return rc;
 }
 
 struct display_test_state { uint32_t presents; struct pros_display_info info; };
@@ -103,7 +126,7 @@ static int test_remove(struct pros_driver_device *d)
 int pros_display_selftest(void)
 {
     static const struct pros_driver_id ids[]={{PROS_DRIVER_BUS_VIRTUAL,0xD15Au,1u,3u,0u,0u}};
-    static const struct pros_driver_ops ops={test_probe,test_remove,0,0};
+    static const struct pros_driver_ops ops={test_probe,test_remove,0,0,0};
     static const struct pros_driver drv={
         "display-selftest","1.0.0",PROS_DRIVER_ABI_VERSION,PROS_DRIVER_FLAG_NATIVE,
         PROS_DRIVER_ORIGIN_NATIVE,ids,1u,&ops,0,{0}
