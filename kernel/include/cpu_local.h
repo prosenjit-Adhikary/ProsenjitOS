@@ -116,6 +116,11 @@ int pros_cpu_local_validate(const struct pros_cpu_local_registry *registry);
 int pros_cpu_local_timer_stats_snapshot(
     const struct pros_cpu_local *cpu,
     struct pros_cpu_local_timer_stats *out);
+/* Retry transient odd/changing seqlock observations up to max_attempts. */
+int pros_cpu_local_timer_stats_snapshot_retry(
+    const struct pros_cpu_local *cpu,
+    struct pros_cpu_local_timer_stats *out,
+    uint32_t max_attempts);
 int pros_cpu_local_find_apic_id(
     const struct pros_cpu_local_registry *registry,
     uint32_t apic_id, uint32_t *logical_id);
