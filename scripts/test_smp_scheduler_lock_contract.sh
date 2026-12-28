@@ -133,12 +133,17 @@ for signature in ("int thread_set_state(", "int thread_enqueue("):
     if min(registry, pending, runqueue) < 0 or not registry < pending < runqueue:
         raise SystemExit(f"{signature} must use registry -> pending-check -> runqueue order")
 
-publish = body("static void thread_publish_current(", last=True)
-if not (publish.find("thread_registry_lock_acquire()") <
-        publish.find("thread_pending_acquire_matches_locked(next)") <
-        publish.find("thread_set_current_local(next)") <
-        publish.find("thread_pending_acquire_clear_locked(next)")):
-    raise SystemExit("candidate pin must cover current-thread publication")
+publish = body("static int thread_publish_current(", last=True)
+acquire = publish.find("thread_pending_acquire_matches_locked(next)")
+state = publish.find("next->state != PROS_THREAD_READY")
+runnable = publish.find("thread_process_runnable(next)")
+switch = publish.find("pros_segment_state_switch(thread_current_local(), next)")
+current = publish.find("thread_set_current_local(next)")
+if min(acquire, state, runnable, switch, current) < 0 or not (
+    publish.find("thread_registry_lock_acquire()") < acquire < state < runnable < switch < current <
+    publish.find("thread_pending_acquire_clear_locked(next)")
+):
+    raise SystemExit("candidate must be revalidated under registry lock before current-thread publication")
 PY
 grep -Fq 'pending_thread_acquire' "$ROOT/kernel/include/cpu_local.h"
 grep -Fq '_Atomic uint32_t state' "$ROOT/kernel/include/thread.h"
