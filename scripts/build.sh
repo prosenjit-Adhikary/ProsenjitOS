@@ -71,10 +71,10 @@ gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
 "$BUILD/boot_protocol_test"
 
 # Exercise fail-closed native-root candidate policy with an isolated host probe.
-gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \\
-    -I"$ROOT/include" -I"$ROOT/kernel/include" \\
-    "$ROOT/kernel/block.c" "$ROOT/kernel/partition.c" \\
-    "$ROOT/kernel/storage.c" "$ROOT/tests/storage_root_selector_test.c" \\
+gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
+    -I"$ROOT/include" -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/block.c" "$ROOT/kernel/partition.c" \
+    "$ROOT/kernel/storage.c" "$ROOT/tests/storage_root_selector_test.c" \
     -Wl,--gc-sections -o "$BUILD/storage_root_selector_test"
 "$BUILD/storage_root_selector_test"
 
