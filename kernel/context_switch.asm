@@ -41,56 +41,51 @@ thread_context_switch:
 extern thread_bootstrap
 extern kernel_smp_thread_start_trace
 thread_start_trampoline:
-    ; r12 is the selected thread object. Use its immutable CPU-affinity mask
-    ; to choose a per-CPU trace slot without touching GS before diagnosis.
-    test r12, r12
-    jz .bad_initial_stack
-    mov rax, [r12 + 408]          ; pros_thread.cpu_affinity_mask
-    test rax, rax
-    jz .trace_cpu_zero
-    bsf rcx, rax
-    jmp .trace_cpu_ready
-.trace_cpu_zero:
-    xor ecx, ecx
-.trace_cpu_ready:
-    cmp rcx, 64
+    ; First-run entry is CPL0 and may have an interrupt-frame RSP that is
+    ; transient. Disable maskable interrupts and capture RSP/R12 before any
+    ; thread-pointer or GS-relative memory access.
+    cli
+    mov eax, 1
+    lock xadd dword [rel kernel_smp_thread_start_trace_next], eax
+    cmp eax, 64
     jae .bad_initial_stack
-    imul rcx, rcx, 56             ; seven qwords per CPU record
+    imul rcx, rax, 56             ; seven qwords per invocation record
     lea r8, [rel kernel_smp_thread_start_trace]
     add r8, rcx
     mov [r8 + 0], rsp             ; entry RSP
-    mov [r8 + 8], r12             ; thread pointer
-    mov qword [r8 + 40], 1        ; entry frame captured
+    mov [r8 + 8], r12             ; raw thread pointer
+    mov qword [r8 + 40], 1        ; entry registers captured
 
-    mov rax, [r12 + 336]          ; pros_thread.kernel_stack_base
-    mov [r8 + 16], rax
-    mov qword [r8 + 40], 2        ; stack base captured
-    test rax, rax
-    jz .bad_initial_stack
-    mov rcx, [r12 + 344]          ; pros_thread.kernel_stack_size
-    mov [r8 + 24], rcx
-    mov qword [r8 + 40], 3        ; stack size captured
-    test rcx, rcx
-    jz .bad_initial_stack
-    add rax, rcx
-    jc .bad_initial_stack
-    mov [r8 + 32], rax
-    mov qword [r8 + 40], 4        ; computed stack top captured
-
-    ; Read active kernel GS_BASE without dereferencing GS.
+    ; This MSR read does not depend on the active GS segment base.
     mov ecx, 0xC0000101           ; IA32_GS_BASE
     rdmsr
     shl rdx, 32
     or rax, rdx
     mov [r8 + 48], rax            ; active GS_BASE
-    mov qword [r8 + 40], 5        ; GS_BASE captured
+    mov qword [r8 + 40], 2        ; GS_BASE captured
 
-    mov rax, [r8 + 32]
+    test r12, r12
+    jz .bad_initial_stack
+    mov rax, [r12 + 336]          ; pros_thread.kernel_stack_base
+    mov [r8 + 16], rax
+    mov qword [r8 + 40], 3        ; stack base captured
+    test rax, rax
+    jz .bad_initial_stack
+    mov rcx, [r12 + 344]          ; pros_thread.kernel_stack_size
+    mov [r8 + 24], rcx
+    mov qword [r8 + 40], 4        ; stack size captured
+    test rcx, rcx
+    jz .bad_initial_stack
+    add rax, rcx
+    jc .bad_initial_stack
+    mov [r8 + 32], rax
+    mov qword [r8 + 40], 5        ; computed stack top captured
     test rax, 0xF
     jnz .bad_initial_stack
     mov rsp, rax
     mov qword [r8 + 40], 6        ; owned aligned RSP installed
     mov rdi, r12
+    sti
     call thread_bootstrap
     ud2
 .bad_initial_stack:
