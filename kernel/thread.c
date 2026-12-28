@@ -198,10 +198,11 @@ static void thread_clear_current_segment_state(void)
 {
     thread_set_current_local(0);
 }
-static void thread_publish_current(struct pros_thread *next)
+static int thread_publish_current(struct pros_thread *next)
 {
     thread_set_current_local(next);
     thread_current_local()->state = PROS_THREAD_RUNNING;
+    return 0;
 }
 #else
 static void thread_segment_state_fail_closed(void)
@@ -249,12 +250,25 @@ static void thread_clear_current_segment_state(void)
     thread_irq_restore(flags);
 }
 
-static void thread_publish_current(struct pros_thread *next)
+static int thread_publish_current(struct pros_thread *next)
 {
     uint64_t flags = thread_irq_save_disable();
     uint64_t registry_flags = thread_registry_lock_acquire();
-    if (!thread_pending_acquire_matches_locked(next))
-        thread_segment_state_fail_closed();
+
+    /*
+     * process_set_current() publishes the new CR3/current-process reference
+     * before this thread-local commit. Process exit can close admission in
+     * that interval. Revalidate under the same registry lock used by process
+     * termination before installing user FS/GS or publishing current_thread.
+     * The caller parks on the bootstrap stack if this late admission fails.
+     */
+    if (!thread_pending_acquire_matches_locked(next) ||
+        next->state != PROS_THREAD_READY ||
+        !thread_process_runnable(next)) {
+        thread_registry_lock_release(registry_flags);
+        thread_irq_restore(flags);
+        return -1;
+    }
     if (pros_segment_state_switch(thread_current_local(), next) !=
         PROS_SEGMENT_STATE_OK)
         thread_segment_state_fail_closed();
@@ -264,6 +278,7 @@ static void thread_publish_current(struct pros_thread *next)
     thread_pending_acquire_clear_locked(next);
     thread_registry_lock_release(registry_flags);
     thread_irq_restore(flags);
+    return 0;
 }
 #endif
 
@@ -1516,7 +1531,13 @@ static int thread_schedule_internal(int defer_release)
         goto out;
     }
 
-    thread_publish_current(next);
+    if (thread_publish_current(next) != 0) {
+        thread_pending_acquire_cancel(next, 0);
+        /* The target process closed admission after CR3 publication. Leave it
+         * without restoring an interrupted frame from the old process stack. */
+        thread_clear_current_segment_state();
+        thread_park_on_bootstrap_stack();
+    }
     result = 0;
 out:
     thread_irq_restore(irq_flags);
@@ -1781,7 +1802,18 @@ static struct pros_interrupt_frame *thread_schedule_interrupt_internal(
         return current_frame;
     }
 
-    thread_publish_current(next);
+    if (thread_publish_current(next) != 0) {
+        thread_pending_acquire_cancel(next, 0);
+        if (pending_set)
+            thread_pending_release_cancel(prev);
+        /*
+         * The process exit won the admission race after the CR3 switch. Drop
+         * the candidate pin and park away from the outgoing stack; never IRET
+         * into a process thread that was marked DEAD during this window.
+         */
+        thread_clear_current_segment_state();
+        thread_park_on_bootstrap_stack();
+    }
 
     if (prev && prev != next &&
         frame_kind == PROS_INTERRUPT_FRAME_USER &&
