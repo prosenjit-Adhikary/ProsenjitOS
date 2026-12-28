@@ -4,7 +4,7 @@
 
 The kernel has a global root publication layer and a storage-level native-root mount lifecycle. Given an already authenticated boot block device, the storage layer scans its bounded MBR/GPT partition table, selects exactly one valid ProsenjitFS candidate, mounts it, publishes the live root, and proves that an owned root snapshot can resolve `/`.
 
-The storage mount API does not authenticate the boot device. A caller must pass only the uniquely resolved boot device; a BIOS drive number or EDD record alone is not a block-device identity or authorization token.
+This lifecycle still does not discover a boot device or resolve a BIOS EDD/EDD3 locator. The storage mount API does not authenticate the boot device. A caller must pass only the uniquely resolved boot device; a BIOS drive number or EDD record alone is not a block-device identity or authorization token.
 
 ## Ownership and lifetime
 
