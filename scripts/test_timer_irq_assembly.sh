@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ASM="$ROOT/kernel/idt.asm"
+KERNEL="$ROOT/kernel/kernel.c"
 [[ -f "$ASM" ]] || { echo "missing $ASM" >&2; exit 1; }
 
 isr="$(sed -n '/^isr32:/,/^%macro ISR_NO_ERROR/p' "$ASM")"
