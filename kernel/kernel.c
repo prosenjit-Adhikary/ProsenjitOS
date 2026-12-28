@@ -2173,15 +2173,43 @@ static int kernel_smp_runtime_tlb_reclaim_verify(
             &cpu->tlb_ipi_request_generation, __ATOMIC_ACQUIRE);
         acknowledged = __atomic_load_n(
             &cpu->tlb_ipi_ack_generation, __ATOMIC_ACQUIRE);
-        if (request <= requests_before[i] || acknowledged != request ||
-            __atomic_load_n(&cpu->tlb_ipi_busy, __ATOMIC_ACQUIRE) != 0u ||
-            __atomic_load_n(&cpu->tlb_ipi_invalidation_count,
-                            __ATOMIC_ACQUIRE) <= invalidations_before[i] ||
-            __atomic_load_n(&cpu->smp_ipi_entry_count,
-                            __ATOMIC_ACQUIRE) <= entries_before[i] ||
-            __atomic_load_n(&cpu->smp_ipi_eoi_count,
-                            __ATOMIC_ACQUIRE) <= eois_before[i])
-            return -11;
+        {
+            uint32_t busy = __atomic_load_n(&cpu->tlb_ipi_busy, __ATOMIC_ACQUIRE);
+            uint64_t invalidations = __atomic_load_n(
+                &cpu->tlb_ipi_invalidation_count, __ATOMIC_ACQUIRE);
+            uint64_t entries = __atomic_load_n(
+                &cpu->smp_ipi_entry_count, __ATOMIC_ACQUIRE);
+            uint64_t eois = __atomic_load_n(
+                &cpu->smp_ipi_eoi_count, __ATOMIC_ACQUIRE);
+            if (request <= requests_before[i] || acknowledged != request ||
+                busy != 0u || invalidations <= invalidations_before[i] ||
+                entries <= entries_before[i] || eois <= eois_before[i]) {
+                serial_write("ProsenjitOS: ERROR SMP TLB probe target state; CPU=");
+                serial_hex64(i);
+                serial_write("; request/before=");
+                serial_hex64(request);
+                serial_write("/");
+                serial_hex64(requests_before[i]);
+                serial_write("; ACK=");
+                serial_hex64(acknowledged);
+                serial_write("; busy=");
+                serial_hex64(busy);
+                serial_write("; invalidations/before=");
+                serial_hex64(invalidations);
+                serial_write("/");
+                serial_hex64(invalidations_before[i]);
+                serial_write("; entries/before=");
+                serial_hex64(entries);
+                serial_write("/");
+                serial_hex64(entries_before[i]);
+                serial_write("; EOIs/before=");
+                serial_hex64(eois);
+                serial_write("/");
+                serial_hex64(eois_before[i]);
+                serial_write("\\n");
+                return -11;
+            }
+        }
     }
 
     serial_write("ProsenjitOS: SMP runtime TLB shootdown + ACK + owned-page reclaim passed; remote targets=");
