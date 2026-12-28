@@ -2102,7 +2102,7 @@ static int kernel_smp_runtime_process_teardown_verify(
         __asm__ volatile ("sti" : : : "memory");
 
     if (exit_rc != 0 || wait_rc != 0 || exit_code != 1337 ||
-        kernel_smp_teardown_process.address_space.root != 0u ||
+        kernel_smp_teardown_process.address_space.root != (void *)0 ||
         __atomic_load_n(&kernel_smp_teardown_process.object.refcount,
                         __ATOMIC_ACQUIRE) != 0u)
         return -10;
