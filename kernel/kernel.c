@@ -2062,12 +2062,17 @@ static int kernel_smp_runtime_process_teardown_verify(
                     &cpu->current_process, __ATOMIC_ACQUIRE);
                 uint64_t thread_after = __atomic_load_n(
                     &cpu->current_thread, __ATOMIC_ACQUIRE);
+                uint64_t acquire_after = __atomic_load_n(
+                    &cpu->pending_thread_acquire, __ATOMIC_ACQUIRE);
+                uint64_t release_after = __atomic_load_n(
+                    &cpu->pending_thread_release, __ATOMIC_ACQUIRE);
 
                 if (process_before != (uint64_t)(uintptr_t)&kernel_smp_teardown_process ||
                     process_after != process_before ||
                     thread_before != (uint64_t)(uintptr_t)thread ||
                     thread_after != thread_before ||
-                    acquire_before != 0u || release_before != 0u ||
+                    acquire_before != 0u || acquire_after != 0u ||
+                    release_before != 0u || release_after != 0u ||
                     __atomic_load_n(&thread->process, __ATOMIC_ACQUIRE) !=
                         &kernel_smp_teardown_process ||
                     thread_state(thread) != PROS_THREAD_RUNNING ||
@@ -5326,14 +5331,6 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             for (;;) __asm__ volatile ("cli; hlt");
         }
         if (ap_admitted > 0) {
-            int teardown_rc = kernel_smp_runtime_process_teardown_verify(
-                &init_process, (uint32_t)ap_admitted);
-            if (teardown_rc <= 0) {
-                serial_write("ProsenjitOS: ERROR SMP multi-CPU process/thread teardown failed; rc=");
-                serial_hex64((uint64_t)(int64_t)teardown_rc);
-                serial_write("\n");
-                for (;;) __asm__ volatile ("cli; hlt");
-            }
             int reschedule_rc =
                 kernel_smp_runtime_reschedule_ipi_verify();
             if (reschedule_rc <= 0) {
@@ -5362,6 +5359,16 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             }
         } else {
             serial_write("ProsenjitOS: SMP runtime TLB shootdown/reclaim skipped; no AP admitted\n");
+        }
+        if (ap_admitted > 0) {
+            int teardown_rc = kernel_smp_runtime_process_teardown_verify(
+                &init_process, (uint32_t)ap_admitted);
+            if (teardown_rc <= 0) {
+                serial_write("ProsenjitOS: ERROR SMP multi-CPU process/thread teardown failed; rc=");
+                serial_hex64((uint64_t)(int64_t)teardown_rc);
+                serial_write("\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
         }
         if (ap_admitted >= 3 && smp_ipc_sender_cpu_mask != 0u) {
             /* The sender is pinned to a non-BSP AP selected from this topology. */
