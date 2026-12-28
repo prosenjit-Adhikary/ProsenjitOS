@@ -5,6 +5,8 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 HW="$ROOT/kernel/apic_hw.c"
 POLICY="$ROOT/kernel/apic.c"
 KERNEL="$ROOT/kernel/kernel.c"
+PREPARE="$ROOT/kernel/include/ap_cpu_prepare.h"
+STARTUP="$ROOT/kernel/ap_startup.c"
 
 probe="$(sed -n '/^int pros_apic_probe_lapic(/,/^void pros_apic_unmap_lapic/p' "$HW")"
 for token in \
@@ -76,9 +78,15 @@ grep -Fq 'call kernel_ap_ready_idle_entry' <<<"$bootstrap_handoff"
 grep -Fq 'movq %2, %%rsi' <<<"$bootstrap_handoff"
 grep -Fq 'movq %1, %%rdi' <<<"$bootstrap_handoff"
 grep -Fq 'movq %0, %%rsp' <<<"$bootstrap_handoff"
-grep -Fq 'top < PROS_AP_CPU_PREPARE_LOW_BASE' <<<"$bootstrap_handoff"
-grep -Fq 'top >= PROS_AP_CPU_PREPARE_LOW_LIMIT' <<<"$bootstrap_handoff"
-grep -Fq 'PROS_AP_CPU_BOOTSTRAP_STACK_BYTES' <<<"$bootstrap_handoff"
+# Stack bounds live in the shared validator used by both AP preparation and
+# the final bootstrap-stack handoff; keep the source contract on that helper.
+grep -Fq 'pros_ap_cpu_bootstrap_stack_top_valid(top)' <<<"$bootstrap_handoff"
+validator="$(sed -n '/^static inline int pros_ap_cpu_bootstrap_stack_top_valid(/,/^}/p' "$PREPARE")"
+for token in 'PROS_AP_CPU_PREPARE_LOW_BASE' \
+             'PROS_AP_CPU_BOOTSTRAP_STACK_BYTES' \
+             'PROS_AP_CPU_PREPARE_LOW_LIMIT' '(top & 0xFULL) == 0u'; do
+    grep -Fq "$token" <<<"$validator"
+done
 grep -Fq 'serial_write_hex64_line("ProsenjitOS: AP bootstrap stack validated; top=", top, "\n")' <<<"$bootstrap_handoff"
 grep -Fq 'serial_write("ProsenjitOS: AP bootstrap stack rejected; top=")' <<<"$bootstrap_handoff"
 if grep -Fq '0xFFFF800000000000ULL' <<<"$bootstrap_handoff"; then
