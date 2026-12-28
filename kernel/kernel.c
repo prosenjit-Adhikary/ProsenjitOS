@@ -1896,7 +1896,7 @@ static int kernel_smp_map_private_user_stack(
 static int kernel_smp_prepare_user_worker_thread(
     struct pros_thread *thread, struct pros_process *process,
     uint64_t tid, uint64_t user_text_start, uint64_t user_text_end,
-    uint64_t user_stack_top, uint64_t user_entry, uint64_t user_argument)
+    uint64_t user_stack_top, uint64_t user_entry, uint64_t user_argument, uint64_t cpu_affinity_mask)
 {
     struct pros_interrupt_frame *frame;
 
@@ -1914,6 +1914,7 @@ static int kernel_smp_prepare_user_worker_thread(
         ((uint64_t *)frame)[i] = 0u;
     frame->rip = PROSENJIT_USER_CODE_VA + (user_entry - user_text_start);
     frame->rdi = user_argument;
+    thread->cpu_affinity_mask = cpu_affinity_mask;
     frame->cs = 0x1Bu;
     frame->rflags = 0x202u;
     frame->user_rsp = user_stack_top;
@@ -5066,14 +5067,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             (uint64_t)(uintptr_t)__user_text_start,
             (uint64_t)(uintptr_t)__user_text_end,
             worker_stack_2_va + PROSENJIT_PAGE_SIZE,
-            (uint64_t)(uintptr_t)user_preempt_worker_entry, 0u) != 0 ||
+            (uint64_t)(uintptr_t)user_preempt_worker_entry, 0u, 0u) != 0 ||
         kernel_smp_prepare_user_worker_thread(
             &worker_thread_3, &init_process, 0x101u,
             (uint64_t)(uintptr_t)__user_text_start,
             (uint64_t)(uintptr_t)__user_text_end,
             worker_stack_3_va + PROSENJIT_PAGE_SIZE,
             (uint64_t)(uintptr_t)user_smp_ipc_sender_entry,
-            smp_ipc_test_handle) != 0) {
+            smp_ipc_test_handle, 1ULL << 3) != 0) {
         serial_write("ProsenjitOS: ERROR additional CPL3 process workers could not be prepared\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
@@ -5166,7 +5167,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             (uint64_t)(uintptr_t)__user_text_start,
             (uint64_t)(uintptr_t)__user_text_end,
             worker_stack_4_va + PROSENJIT_PAGE_SIZE,
-            (uint64_t)(uintptr_t)user_preempt_worker_entry, 0u) != 0) {
+            (uint64_t)(uintptr_t)user_preempt_worker_entry, 0u, 1ULL) != 0) {
         serial_write("ProsenjitOS: ERROR CPL3 scheduler reserve worker could not be queued\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
