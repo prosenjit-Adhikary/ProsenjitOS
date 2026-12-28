@@ -270,12 +270,64 @@ int main(void)
     CHECK(build(size, &view) == 0);
     CHECK(view.header->framebuffer_format == PROSENJIT_BOOT_FRAMEBUFFER_RGBX8888);
 
-    /* Reject unsupported pixel layouts, undersized pitch, and duplicate tags. */
+    /* The Multiboot2 framebuffer reserved field is ignored, not interpreted. */
     size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
-    size = append_framebuffer(size, 0x20000000u, 640u, 480u, 2560u, 16u);
+    size = append_framebuffer(size, 0x21000000u, 640u, 480u, 2560u, 16u);
+    info[size - 48u + 30u] = 0xA5u;
+    info[size - 48u + 31u] = 0x5Au;
+    CHECK(build(size, &view) == 0);
+    CHECK(view.header->framebuffer_format == PROSENJIT_BOOT_FRAMEBUFFER_BGRX8888);
+
+    /* Unsupported optional layouts are ignored without breaking text-mode boot. */
+    size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
+    size = append_framebuffer(size, 0x500000u, 640u, 480u, 1920u, 16u);
     info[size - 48u + 28u] = 24u;
+    CHECK(build(size, &view) == 0);
+    CHECK(view.header->framebuffer_format == PROSENJIT_BOOT_FRAMEBUFFER_NONE);
+    CHECK(view.header->framebuffer_phys == 0u);
+    CHECK(view.header->framebuffer_size == 0u);
+    CHECK(view.header->framebuffer_width == 0u);
+    CHECK(view.header->framebuffer_height == 0u);
+    CHECK(view.header->framebuffer_pitch == 0u);
+    {
+        uint64_t cursor = 0x500000u;
+        uint64_t fb_end = cursor + 1920u * 480u;
+        for (uint32_t i = 0u; i < view.header->mmap_count && cursor < fb_end; ++i) {
+            uint64_t entry_end = view.mmap[i].base + view.mmap[i].length;
+            if (entry_end <= cursor)
+                continue;
+            CHECK(view.mmap[i].base <= cursor);
+            CHECK(view.mmap[i].type != PROSENJIT_BOOT_MEMORY_USABLE);
+            cursor = entry_end < fb_end ? entry_end : fb_end;
+        }
+        CHECK(cursor == fb_end);
+    }
+
+    /* Indexed modes validate their palette count/byte span before fallback. */
+    size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
+    size = append_framebuffer(size, 0x22000000u, 640u, 480u, 640u, 16u);
+    info[size - 48u + 28u] = 8u;
+    info[size - 48u + 29u] = 0u;
+    info[size - 48u + 32u] = 1u;
+    info[size - 48u + 33u] = 0u;
+    CHECK(build(size, &view) == 0);
+    CHECK(view.header->framebuffer_format == PROSENJIT_BOOT_FRAMEBUFFER_NONE);
+
+    size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
+    size = append_framebuffer(size, 0x22000000u, 640u, 480u, 640u, 16u);
+    info[size - 48u + 28u] = 8u;
+    info[size - 48u + 29u] = 0u;
+    info[size - 48u + 32u] = 2u;
+    info[size - 48u + 33u] = 0u;
     CHECK(build(size, &view) != 0);
 
+    /* A direct-RGB tag must contain its complete six-byte channel description. */
+    size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
+    size = append_framebuffer(size, 0x22000000u, 640u, 480u, 2560u, 16u);
+    put32(info + size - 48u + 4u, 37u);
+    CHECK(build(size, &view) != 0);
+
+    /* A supported layout with an undersized pitch is malformed and rejected. */
     size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
     size = append_framebuffer(size, 0x20000000u, 640u, 480u, 100u, 16u);
     CHECK(build(size, &view) != 0);
