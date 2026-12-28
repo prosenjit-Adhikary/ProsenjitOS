@@ -149,14 +149,16 @@ contract.
 
 ## Current hardware implementation boundary
 
-The boot framebuffer backend and ATA PIO block-device provider exist. The xHCI
-host-controller work is a separate controller foundation and does not imply a
-complete USB device-class stack. A general keyboard/HID driver, native NIC
-driver, AHCI/NVMe driver, and generic USB HID driver are not claimed by this
-registry change. There is no GPU acceleration driver or vendor Windows/Linux
-kernel-driver binary execution. Every concrete driver must add an exact hardware
-match, resource/interrupt/DMA ownership, lifecycle rollback and teardown, and
-emulated or physical-device regression tests.
+The boot framebuffer backend and ATA PIO block-device provider exist. A
+legacy PS/2 8042 keyboard input path also exists: Set-1 decoding feeds the
+bounded input queue through PIC IRQ1/vector 33. It is currently initialized
+directly by kernel boot code, not registered through the generic driver manager.
+The xHCI host-controller work is a separate controller foundation and does not
+imply a complete USB device-class stack. Generic USB HID, native NIC, AHCI/NVMe,
+and GPU acceleration drivers are not yet claimed. There is no vendor Windows
+or Linux kernel-driver binary execution. Every new driver must add an exact
+hardware match, resource/interrupt/DMA ownership, lifecycle rollback/teardown,
+and emulated or physical-device regression tests.
 
 ## Verification
 
