@@ -15,6 +15,7 @@
 #define PROS_STORAGE_EAMBIGUOUS -6
 #define PROS_STORAGE_EIDENTITY -7
 #define PROS_STORAGE_ECORRUPT -8
+#define PROS_STORAGE_EBUSY -9
 
 #define PROS_STORAGE_MAX_VOLUMES 8u
 
@@ -36,6 +37,10 @@ int pros_storage_discover(struct pros_block_device *device,
                           struct pros_storage_volume *volumes,
                           uint32_t capacity,
                           uint32_t *count);
+
+/* Mount the uniquely selected ProsenjitFS partition and publish owned root snapshots. */
+int pros_storage_mount_native_root(struct pros_block_device *boot_device);
+int pros_storage_unmount_native_root(void);
 
 int pros_storage_select_native_root(struct pros_block_device *boot_device,
                                     struct pros_partition *selected);
