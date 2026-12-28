@@ -50,6 +50,7 @@ static uint8_t fatfs_api_busy;
 static uint8_t fatfs_provider_state;
 /* Temporary stage marker for the FAT32 first-create QEMU regression. */
 static uint8_t fatfs_mount_test_error_site;
+static int fatfs_mount_test_error_result;
 static char fatfs_path_scratch[PROS_VFS_PATH_MAX + 4u];
 static char fatfs_path_scratch2[PROS_VFS_PATH_MAX + 4u];
 
@@ -531,11 +532,13 @@ static int fatfs_create(struct pros_vfs_vnode *directory, const char *name,
     fatfs_mount_test_error_site = 2u;
     fr = f_open(&created_file->file, fatfs_path_scratch,
                 FA_CREATE_NEW | FA_WRITE);
+    fatfs_mount_test_error_result = (int)fr;
     if (fr == FR_OK) {
         created_file->next = parent->volume->open_files;
         parent->volume->open_files = created_file;
         fatfs_mount_test_error_site = 3u;
         close_fr = f_close(&created_file->file);
+        fatfs_mount_test_error_result = (int)close_fr;
         if (close_fr == FR_OK) {
             cursor = &parent->volume->open_files;
             while (*cursor && *cursor != created_file)
@@ -563,6 +566,8 @@ static int fatfs_create(struct pros_vfs_vnode *directory, const char *name,
     rc = fatfs_node_create(parent->volume, fatfs_path_scratch + 2u,
                            directory, PROS_VFS_NODE_FILE, 0u, &created);
     if (rc != PROS_VFS_OK) {
+        fatfs_mount_test_error_site = 6u;
+        fatfs_mount_test_error_result = rc;
         FRESULT rollback_fr = f_unlink(fatfs_path_scratch);
         if (rollback_fr != FR_OK && rollback_fr != FR_NO_FILE)
             rc = fatfs_result_to_vfs(rollback_fr);
@@ -764,6 +769,7 @@ static int fatfs_file_open(struct pros_vfs_file *file)
     if (rc == PROS_VFS_OK && (file->flags & PROS_VFS_O_WRITE) != 0u) {
         fatfs_mount_test_error_site = 4u;
         fr = f_stat(fatfs_path_scratch, &info);
+        fatfs_mount_test_error_result = (int)fr;
         if (fr != FR_OK)
             rc = fatfs_result_to_vfs(fr);
         else if ((info.fattrib & AM_RDO) != 0u)
@@ -772,6 +778,7 @@ static int fatfs_file_open(struct pros_vfs_file *file)
     if (rc == PROS_VFS_OK) {
         fatfs_mount_test_error_site = 5u;
         fr = f_open(&opened->file, fatfs_path_scratch, flags);
+        fatfs_mount_test_error_result = (int)fr;
         if (fr != FR_OK) {
             rc = fatfs_result_to_vfs(fr);
         } else {
@@ -1175,6 +1182,21 @@ static struct pros_vfs_provider fatfs_provider = {
     .private_data = 0,
     .active_mounts = 0u
 };
+
+
+void pros_fatfs_provider_reset_diagnostics(void)
+{
+    fatfs_mount_test_error_site = 0u;
+    fatfs_mount_test_error_result = 0;
+}
+
+void pros_fatfs_provider_get_diagnostics(uint32_t *site, int *result)
+{
+    if (site)
+        *site = fatfs_mount_test_error_site;
+    if (result)
+        *result = fatfs_mount_test_error_result;
+}
 
 int pros_fatfs_provider_init(void)
 {
