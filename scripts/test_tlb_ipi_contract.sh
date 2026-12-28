@@ -293,11 +293,15 @@ online_publish = admit.find("__atomic_store_n(&cpu->online, 1u, __ATOMIC_RELEASE
 timer_wait = admit.find("timer_progress = 1u")
 baseline_snapshot = admit.rfind(
     "pros_cpu_local_timer_stats_snapshot_retry(", 0, online_publish)
-if min(baseline_snapshot, online_publish, tick_snapshot, eoi_snapshot, timer_wait) < 0 or not (
-        baseline_snapshot < tick_snapshot < online_publish < timer_wait and
-        baseline_snapshot < eoi_snapshot < online_publish < timer_wait):
+ordering = (baseline_snapshot < tick_snapshot < online_publish < timer_wait and
+            baseline_snapshot < eoi_snapshot < online_publish < timer_wait)
+if min(baseline_snapshot, online_publish, tick_snapshot, eoi_snapshot, timer_wait) < 0 or not ordering:
     raise SystemExit(
-        "coherent timer baseline must precede ONLINE and final-stack timer/EOI must follow it")
+        "coherent timer baseline must precede ONLINE and final-stack timer/EOI must follow it; "
+        f"indices baseline={baseline_snapshot} tick={tick_snapshot} eoi={eoi_snapshot} "
+        f"online={online_publish} progress={timer_wait} admit_len={len(admit)}; "
+        f"has_retry_api={'pros_cpu_local_timer_stats_snapshot_retry(' in admit}; "
+        f"has_budget={'PROS_CPU_LOCAL_TIMER_STATS_BOOT_RETRIES' in admit}")
 
 for token in ("call kernel_ap_ready_idle_entry", "movq %2, %%rsi",
               "movq %1, %%rdi", "movq %0, %%rsp"):
