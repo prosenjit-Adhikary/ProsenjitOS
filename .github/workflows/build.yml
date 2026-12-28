@@ -493,6 +493,10 @@ jobs:
           fi
 
 
+      - name: Test native Stage-2 EDD firmware response variants
+        if: steps.changes.outputs.native_build == 'true' && steps.changes.outputs.native_boot == 'true'
+        run: bash scripts/test_bios_edd_stage2_fixture.sh
+
       - name: Boot-test native BIOS image in QEMU
         if: steps.changes.outputs.native_boot == 'true'
         run: |
