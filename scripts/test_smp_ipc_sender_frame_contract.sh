@@ -40,9 +40,9 @@ for token in required:
         raise SystemExit(f"FAIL: sender-frame publication contract missing: {token}")
     positions[token] = pos
 
-if not (positions[required[1]] < positions[required[2]] <
-        positions[required[3]] < positions[required[4]] <
-        positions[required[5]]):
+if not (positions[required[0]] < positions[required[1]] <
+        positions[required[2]] < positions[required[3]] <
+        positions[required[4]]):
     raise SystemExit("FAIL: user entry/argument are not initialized before runqueue publication")
 
 worker3 = source.find("&worker_thread_3, &init_process, 0x101u,")
