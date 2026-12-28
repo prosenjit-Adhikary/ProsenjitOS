@@ -92,7 +92,7 @@ A conditional skip is acceptable only when the dependency-aware policy proves th
 ## 7. Explicitly deferred beyond SMP v1
 
 These remain follow-up work and must not be silently represented as v1 guarantees:
-- Eight-vCPU and higher scalability / stress, including PRs #959 and #961.
+- Repeated eight-vCPU and higher scalability / stress, including PRs #959 and #961. PR #968 adds one supplemental eight-vCPU UEFI/OVMF boot gate (all seven APs online, timer/EOI and IPI fanout, process/thread teardown, plus a three-remote-CPU TLB/IPC workload); this is a bounded smoke/integration test, not repeated eight-vCPU scalability acceptance or an expansion of the SMP v1 supported-configuration claim.
 - Expanded fault-injection matrices beyond the safety-critical gates above.
 - General asynchronous user-page/DMA pinning and IOMMU/IOVA ownership.
 - x2APIC, CPU hot-plug/stop and physical-hardware certification.
