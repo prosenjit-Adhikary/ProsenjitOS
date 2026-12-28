@@ -1255,6 +1255,8 @@ out:
 
 int address_space_selftest(void) {
     struct pros_address_space space = { 0 };
+    struct pros_user_range_pin pin_a = { 0 };
+    struct pros_user_range_pin pin_b = { 0 };
     uint64_t physical = 0;
     uint64_t translated = 0;
     uint64_t flags = 0;
@@ -1304,13 +1306,37 @@ int address_space_selftest(void) {
         return -5;
     }
 
-    if (address_space_unmap_user_page(&space, PROSENJIT_USER_TEST_VA,
+    /*
+     * A range pin is acquired under the same page-tree lock as unmap/destroy.
+     * Multiple independent users must all retire before any frame can be
+     * detached or the address space can be destroyed.
+     */
+    if (address_space_pin_user_range(&space, PROSENJIT_USER_TEST_VA,
+                                     PROSENJIT_PAGE_SIZE, 0, &pin_a) != 0 ||
+        address_space_pin_user_range(&space, PROSENJIT_USER_TEST_VA,
+                                     PROSENJIT_PAGE_SIZE, 1, &pin_b) != 0 ||
+        __atomic_load_n(&space.user_range_pins, __ATOMIC_ACQUIRE) != 2u ||
+        address_space_unmap_user_page(&space, PROSENJIT_USER_TEST_VA,
+                                      &translated) != -7 ||
+        translated != 0u ||
+        address_space_destroy(&space) != -3 ||
+        address_space_unpin_user_range(&pin_a) != 0 ||
+        address_space_unmap_user_page(&space, PROSENJIT_USER_TEST_VA,
+                                      &translated) != -7 ||
+        address_space_unpin_user_range(&pin_b) != 0 ||
+        __atomic_load_n(&space.user_range_pins, __ATOMIC_ACQUIRE) != 0u ||
+        address_space_unpin_user_range(&pin_b) == 0 ||
+        address_space_unmap_user_page(&space, PROSENJIT_USER_TEST_VA,
                                       &translated) != 0 ||
         translated != physical ||
         address_space_translate_user(&space, PROSENJIT_USER_TEST_VA,
                                      &translated, &flags) == 0) {
+        if (pin_a.active)
+            (void)address_space_unpin_user_range(&pin_a);
+        if (pin_b.active)
+            (void)address_space_unpin_user_range(&pin_b);
         physical_page_free(physical);
-        address_space_destroy(&space);
+        (void)address_space_destroy(&space);
         return -6;
     }
 
