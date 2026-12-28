@@ -64,6 +64,8 @@ struct pros_cpu_local {
     volatile uint32_t ap_timer_test_state;
     /* Set after this CPU's private IDT, GS and local APIC are ready. */
     volatile uint32_t ipi_ready;
+    /* Deferred scheduler work requested by a reschedule IPI. */
+    volatile uint32_t reschedule_pending;
     /* One outstanding remote TLB invalidation per target CPU. */
     volatile uint32_t tlb_ipi_busy;
     volatile uint64_t tlb_ipi_request_generation;
