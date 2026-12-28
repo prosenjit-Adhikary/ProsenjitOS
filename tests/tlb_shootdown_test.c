@@ -186,6 +186,34 @@ int main(void)
           PROS_TLB_SHOOTDOWN_EINVAL);
     CHECK(ticket.magic == 0u);
 
+    /*
+     * Isolate the reserved destination check from all other admission fields:
+     * the target is otherwise a valid, IPI-ready online CPU.
+     */
+    __atomic_store_n(&registry.cpus[2].online, 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&registry.cpus[2].ipi_ready, 1u, __ATOMIC_RELEASE);
+    CHECK(registry.cpus[2].logical_id == 2u);
+    CHECK(registry.cpus[2].topology_index == 2u);
+    CHECK(registry.cpus[2].self ==
+          (uint64_t)(uintptr_t)&registry.cpus[2]);
+    CHECK(registry.cpus[2].tlb_ipi_busy == 0u);
+    registry.cpus[2].apic_id = 0xFFu;
+    memset(&ticket, 0, sizeof(ticket));
+    {
+        int broadcast_rc = pros_tlb_shootdown_start(
+            &registry, 0x5u, 0u, 0x9000u, &ticket);
+        if (broadcast_rc != PROS_TLB_SHOOTDOWN_EUNSUPPORTED) {
+            fprintf(stderr,
+                    "broadcast target admission returned %d (apic=%u online=%u ipi_ready=%u)\\n",
+                    broadcast_rc, registry.cpus[2].apic_id,
+                    __atomic_load_n(&registry.cpus[2].online, __ATOMIC_ACQUIRE),
+                    __atomic_load_n(&registry.cpus[2].ipi_ready, __ATOMIC_ACQUIRE));
+            return 1;
+        }
+    }
+    CHECK(ticket.started_mask == 0u && ticket.pending_mask == 0u);
+    registry.cpus[2].apic_id = 12u;
+
     /* Generation exhaustion fails closed without publishing a ticket bit. */
     registry.cpus[1].tlb_ipi_request_generation = UINT64_MAX;
     registry.cpus[1].tlb_ipi_ack_generation = UINT64_MAX;
