@@ -3,5 +3,7 @@
 
 int pros_fatfs_provider_init(void);
 int pros_fatfs_provider_selftest(void);
+void pros_fatfs_provider_reset_diagnostics(void);
+void pros_fatfs_provider_get_diagnostics(unsigned int *site, int *result);
 
 #endif
