@@ -2088,7 +2088,7 @@ static int kernel_smp_runtime_process_teardown_verify(
             if (spins == 0x000FFFFFu || spins == 0x01312CFFu) {
                 serial_write("ProsenjitOS: SMP teardown residency diagnostic; spins=");
                 serial_hex64(spins + 1u);
-                serial_write("\\n");
+                serial_write("\n");
                 for (uint32_t n = 0u; n < target_count; ++n) {
                     uint32_t logical_id = targets[n];
                     struct pros_cpu_local *cpu = &registry->cpus[logical_id];
@@ -2117,7 +2117,7 @@ static int kernel_smp_runtime_process_teardown_verify(
                     serial_hex64(thread_state(thread));
                     serial_write("; reschedule-pending=");
                     serial_hex64(__atomic_load_n(&cpu->reschedule_pending, __ATOMIC_ACQUIRE));
-                    serial_write("\\n");
+                    serial_write("\n");
                 }
             }
             if ((spins & 0x3FFFu) == 0u)
@@ -2128,29 +2128,29 @@ static int kernel_smp_runtime_process_teardown_verify(
             preparation_rc = -9;
     }
 
+    /* process_exit()/process_wait() require local IRQs masked. AP interrupts
+     * remain enabled and continue servicing the remote reschedule requests.
+     * Preserve the original ordering: CLI before any diagnostic serial I/O. */
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(irq_flags) : : "memory");
     serial_write("ProsenjitOS: SMP teardown residency gate finished; preparation-rc=");
     serial_hex64((uint64_t)(int64_t)preparation_rc);
     serial_write("; prepared=");
     serial_hex64(prepared_count);
     serial_write("; expected=");
     serial_hex64(expected_remote_targets);
-    serial_write("\\n");
-
-    /* process_exit()/process_wait() require local IRQs masked. AP interrupts
-     * remain enabled and continue servicing the remote reschedule requests. */
-    serial_write("ProsenjitOS: SMP teardown entering process_exit\\n");
-    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(irq_flags) : : "memory");
+    serial_write("\n");
+    serial_write("ProsenjitOS: SMP teardown entering process_exit\n");
     exit_rc = process_exit(&kernel_smp_teardown_process, 1337);
     serial_write("ProsenjitOS: SMP teardown process_exit returned; rc=");
     serial_hex64((uint64_t)(int64_t)exit_rc);
-    serial_write("\\n");
+    serial_write("\n");
     if (exit_rc == 0) {
         wait_rc = process_wait(parent, KERNEL_SMP_TEARDOWN_TEST_PID, &exit_code);
         serial_write("ProsenjitOS: SMP teardown process_wait returned; rc=");
         serial_hex64((uint64_t)(int64_t)wait_rc);
         serial_write("; exit-code=");
         serial_hex64((uint64_t)(int64_t)exit_code);
-        serial_write("\\n");
+        serial_write("\n");
     }
     if (irq_flags & (1ULL << 9))
         __asm__ volatile ("sti" : : : "memory");
@@ -2464,7 +2464,7 @@ static int kernel_smp_runtime_tlb_reclaim_verify(
                 serial_hex64(eois);
                 serial_write("/");
                 serial_hex64(eois_before[i]);
-                serial_write("\\n");
+                serial_write("\n");
                 return -11;
             }
         }
