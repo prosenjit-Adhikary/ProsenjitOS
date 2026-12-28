@@ -2428,3 +2428,55 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Host tests preserve terminal FAILED state in an independent fixture and cover READY gating, APIC identity mismatch, online-count isolation and concurrent start-claim arbitration.
 - CI path mapping now requires the desktop script/DML and Security Control Center service gates for CPU topology/lifecycle changes, in addition to kernel build, ISO/Native BIOS boot, FS diagnostics and timer/IRQ checks. The mapping test asserts both extra gates; changing the selector/test selects the full matrix.
 - This is a lifecycle policy boundary only. It sends no INIT/SIPI, does not execute AP C-entry, does not install AP-private live descriptors/GS, does not publish AP online at boot, and does not enable AP scheduling, IPI delivery, remote TLB shootdown or reclamation.
+
+## 2026-12-26 — shared physical allocator synchronization prerequisite
+
+- Added one IRQ-safe FIFO ticket lock around every public PMM metadata operation: single-page allocation/free, contiguous allocation/free, bounded contiguous allocation, user-page allocation/classification, managed/allocated queries, managed-extent queries, high-memory allocation enablement, and page-count/failure counters.
+- Split public wrappers from lock-held implementation helpers. The PMM self-test acquires the lock once and calls only internal helpers, avoiding recursive ticket-lock acquisition. PMM internals do not call paging; boot memory-map initialization remains boot-only and must complete before any AP can be published online.
+- Added an eight-pthread host stress test (9,600 worker batches; 115,200 single-page allocation/free attempts) with a separate atomic live-page bitmap to detect duplicate simultaneous allocation, plus user-page classification, aligned/bounded contiguous allocation, free-count restoration, and PMM invariant checks.
+- CI path selection for PMM source/header/test/script now requires the concurrency host test, kernel build, ISO build/boot, Native BIOS build/boot and filesystem diagnostics. Because the classifier, mapping test and workflow changed, the full matrix is selected. The required CI mapping/QEMU timeout, Desktop/DML and Security Control Center service steps must remain enabled and are checked on the exact PR head.
+- Locking boundary: this protects PMM allocator metadata only. It does not make page-table mutation concurrent-safe, protect address-space lifetime, pin user pages, or authorize freeing any page that may still be translated/cached by another CPU. Paging/address-space synchronization and TLB shootdown acknowledgements are still mandatory before SMP address-space activation or reclamation.
+
+
+## SMP branch continuation checkpoint — 2026-12-28
+
+This checkpoint records the current GitHub-only continuation state. It does not authorize merging any Draft PR.
+
+### Dependency chain and exact branch refs
+
+- CPU-local / IRQ-save ticket-lock / current PCI foundation (#960): `48b52bd47a0455375eb80897ebc8c2e0071e117b`.
+- AP startup / SIPI trampoline (#902), based on #960: `2429b533f9d0b686aaaa66f0977502c7ae584b4f`.
+- CPU READY / AP runtime lifecycle (#903), based on #902: `ba51b1c9cfeb0416025891e8d387a2a8587b6663`.
+- PMM concurrency lock (#904), based on #903: `49b4bf2a3e4bdc188c0e4dc5d927f4985bbffebc`.
+- Independent process teardown / CPU quiescence (#954): `2b10f117e8fdab946c2a36a389f4879ea895f495`.
+- Eight-vCPU runtime acceptance (#959), based on #954: `47b0b8040258d70e1bfb499a32cb466d4a9dc8c3`.
+
+All branch synchronization was performed with non-force compare-and-swap ref updates. Existing commit history was retained as second parents; no PR was merged, closed or retargeted.
+
+### Latest exact-head CI snapshots
+
+- #902 AP startup: `2429b533f9d0b686aaaa66f0977502c7ae584b4f`; Build/Boot no exact-head run returned; Security Architecture no exact-head run returned.
+- #903 CPU READY: `ba51b1c9cfeb0416025891e8d387a2a8587b6663`; Build/Boot no exact-head run returned; Security Architecture no exact-head run returned.
+- #904 PMM concurrency: `49b4bf2a3e4bdc188c0e4dc5d927f4985bbffebc`; Build/Boot no exact-head run returned; Security Architecture no exact-head run returned.
+- #954 process teardown: `2b10f117e8fdab946c2a36a389f4879ea895f495`; Build/Boot no exact-head run returned; Security Architecture no exact-head run returned.
+- #959 8-vCPU acceptance: `47b0b8040258d70e1bfb499a32cb466d4a9dc8c3`; Build/Boot no exact-head run returned; Security Architecture no exact-head run returned.
+- #960 CPU-local/ticket-lock/PCI foundation: `48b52bd47a0455375eb80897ebc8c2e0071e117b`; Build/Boot no exact-head run returned; Security Architecture no exact-head run returned.
+
+### Runtime evidence already established
+
+- #954 at `be1ca6441f142d5eedbfbc06a2a433a64bb92af6`: Build/Boot run 52286849805 and Security run 52286849837 passed; includes UEFI/OVMF 2-vCPU and 4-vCPU teardown acceptance, ISO QEMU, Stage-2 EDD and Native BIOS boot.
+- #959 at `fe8b2f805b86debbcfdfeef926b79be9276c6665`: Build/Boot run 52287667547 and Security run 52287667609 passed; QEMU log confirmed 8 CPUs, all 7 APs ONLINE, seven-target reschedule IPI and teardown, remote TLB ACK/reclaim, cross-CPU IPC wake/resume and eight-vCPU TLB residency.
+- #960 at `48b52bd47a0455375eb80897ebc8c2e0071e117b`: Build/Boot run 52289333966 and Security run 52289333943 passed; current-main PCI rollback/quarantine/resource snapshot code was retained while the PCI config lock moved to the shared IRQ-safe ticket lock.
+- #904 at its pre-sync head `64a7070c823b8599abb7baa3606c7630e9f94721`: Build/Boot run 52278457930 and Security run 52278457946 passed; the 8-thread host PMM allocator stress and ProsenjitFS/ATA persistence regression markers passed.
+- #902 at `2429b533f9d0b686aaaa66f0977502c7ae584b4f`: Build/Boot run 52291440942 and Security run 52291440894 passed after the AP-startup branch was reconciled with the current PCI foundation.
+
+### Shared foundation ownership and limits
+
+- #960 and #904 use byte-identical `kernel/include/irq_state.h` and `kernel/include/ticket_lock.h`; #960 uses the lock for PCI config transactions and #904 for PMM metadata. #965 duplicates the primitive headers and remains Draft pending canonical ownership review; do not merge it independently.
+- #902 retains AP trampoline/mailbox implementation, AP host tests, and EDD boot support while incorporating current-main PCI BAR rollback, quarantine, synthetic config backend and resource API.
+- #903 retains CPU READY lifecycle selectors while incorporating #902's current PCI and CI mapping.
+- #904 retains PMM lock implementation, host stress tests and PMM CI selectors while incorporating #903 CPU READY and current PCI selectors.
+- Host PMM stress does not prove physical multi-CPU PMM runtime. Paging/page-table lock order, asynchronous DMA user-page pinning, address-space residency, x2APIC, hot-plug and physical-hardware SMP remain separate validation gates.
+- #954's latest branch adds the 50×2-vCPU / 50×4-vCPU repeated-boot harness. #959 carries the eight-vCPU fixture separately; its current exact-head CI must be inspected before treating the latest repeated-parent merge as revalidated.
+
+Next agent: re-poll the exact-head Build/Boot and Security runs listed above, inspect QEMU serial markers, then update these logs and PR descriptions. Keep all PRs Draft until review and dependency-order approval.

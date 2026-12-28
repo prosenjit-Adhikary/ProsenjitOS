@@ -18,6 +18,7 @@ doc_check=false
 kernel_build=false
 desktop_tests=false
 security_service_tests=false
+pmm_tests=false
 timer_tests=false
 fs_diag=false
 iso_build=false
@@ -44,6 +45,19 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       kernel_build=true
       iso_build=true
       iso_boot=true
+      ;;
+  esac
+
+  # PMM metadata is shared by all allocators and must be serialized.
+  # Run the pthread uniqueness stress test as well as both boot integrations.
+  case "$path" in
+    kernel/memory.c|kernel/include/memory.h|tests/pmm_concurrency_test.c|scripts/test_pmm_concurrency.sh)
+      pmm_tests=true
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
       ;;
   esac
 
@@ -247,62 +261,8 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       qemu_policy_tests=true
       ;;
   esac
-  # Shared IRQ/ticket-lock state and PCI config access require the
-  # source contract, kernel/ISO integration, and native PCI configuration path.
-  case "$path" in
-    kernel/include/irq_state.h|kernel/include/ticket_lock.h|kernel/pci.c)
-      doc_check=true
-      kernel_build=true
-      iso_build=true
-      iso_boot=true
-      native_build=true
-      native_boot=true
-      ;;
-    tests/ticket_lock_test.c)
-      doc_check=true
-      kernel_build=true
-      iso_build=true
-      iso_boot=true
-      ;;
-    scripts/test_sync_architecture_contracts.py)
-      doc_check=true
-      ;;
-    kernel/kernel.c)
-      # Current-CPU xAPIC identity resolution is shared by BSP and AP entry.
-      native_build=true
-      native_boot=true
-      ;;
-  esac
-
-  # Shared IRQ/ticket-lock state and PCI config access require the
-  # source contract, kernel/ISO integration, and native PCI configuration path.
-  case "$path" in
-    kernel/include/irq_state.h|kernel/include/ticket_lock.h|kernel/pci.c)
-      doc_check=true
-      kernel_build=true
-      iso_build=true
-      iso_boot=true
-      native_build=true
-      native_boot=true
-      ;;
-    tests/ticket_lock_test.c)
-      doc_check=true
-      kernel_build=true
-      iso_build=true
-      iso_boot=true
-      ;;
-    scripts/test_sync_architecture_contracts.py)
-      doc_check=true
-      ;;
-    kernel/kernel.c)
-      # Current-CPU xAPIC identity resolution is shared by BSP and AP entry.
-      native_build=true
-      native_boot=true
-      ;;
-  esac
-
-  # Current-main PCI BAR rollback/resource API requires architecture docs and
-  # both ISO and native PCI configuration-path coverage.
+  # PCI BAR rollback, resource snapshots and quarantine are checked
+  # through both ISO and native paths; its resource API also has a doc contract.
   case "$path" in
     kernel/pci.c|kernel/include/pci.h)
       doc_check=true
@@ -311,6 +271,60 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
     docs/PCI-RESOURCE-ARCHITECTURE.md)
       doc_check=true
+      ;;
+  esac
+
+  # Shared IRQ/ticket-lock state and PCI config access require the
+  # source contract, kernel/ISO integration, and native PCI configuration path.
+  case "$path" in
+    kernel/include/irq_state.h|kernel/include/ticket_lock.h|kernel/pci.c)
+      doc_check=true
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      ;;
+    tests/ticket_lock_test.c)
+      doc_check=true
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      ;;
+    scripts/test_sync_architecture_contracts.py)
+      doc_check=true
+      ;;
+    kernel/kernel.c)
+      # Current-CPU xAPIC identity resolution is shared by BSP and AP entry.
+      native_build=true
+      native_boot=true
+      ;;
+  esac
+
+  # Shared IRQ/ticket-lock state and PCI config access require the
+  # source contract, kernel/ISO integration, and native PCI configuration path.
+  case "$path" in
+    kernel/include/irq_state.h|kernel/include/ticket_lock.h|kernel/pci.c)
+      doc_check=true
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      ;;
+    tests/ticket_lock_test.c)
+      doc_check=true
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      ;;
+    scripts/test_sync_architecture_contracts.py)
+      doc_check=true
+      ;;
+    kernel/kernel.c)
+      # Current-CPU xAPIC identity resolution is shared by BSP and AP entry.
+      native_build=true
+      native_boot=true
       ;;
   esac
 
@@ -342,6 +356,7 @@ if [[ "$full_matrix" == true ]]; then
   kernel_build=true
   desktop_tests=true
   security_service_tests=true
+  pmm_tests=true
   timer_tests=true
   fs_diag=true
   iso_build=true
@@ -355,6 +370,7 @@ fi
   echo "kernel_build=$kernel_build"
   echo "desktop_tests=$desktop_tests"
   echo "security_service_tests=$security_service_tests"
+  echo "pmm_tests=$pmm_tests"
   echo "timer_tests=$timer_tests"
   echo "fs_diag=$fs_diag"
   echo "iso_build=$iso_build"
