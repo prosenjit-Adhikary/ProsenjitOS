@@ -65,19 +65,28 @@ jobs:
         uses: actions/checkout@v5
         with:
           fetch-depth: 0
-      - name: Verify pull-request merge checkout matches the tested head
-        if: github.event_name == 'pull_request'
+      - name: Verify workflow checkout matches the tested revision
         env:
+          EVENT_NAME: ${{ github.event_name }}
           EXPECTED_PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          ACTUAL_PR_HEAD="$(git cat-file -p HEAD | awk '$1 == "parent" { n++; if (n == 2) { print $2; exit } }')"
           echo "Workflow head SHA: $GITHUB_SHA"
-          echo "Expected PR head SHA: $EXPECTED_PR_HEAD"
-          echo "Checked-out merge commit second parent: $ACTUAL_PR_HEAD"
-          if [[ -z "$ACTUAL_PR_HEAD" || "$ACTUAL_PR_HEAD" != "$EXPECTED_PR_HEAD" ]]; then
-            echo "::error::Stale or mismatched pull-request merge ref; refusing to test a different source revision."
-            exit 1
+          echo "Checked-out HEAD SHA: $(git rev-parse HEAD)"
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            ACTUAL_PR_HEAD="$(git cat-file -p HEAD | awk '$1 == "parent" { n++; if (n == 2) { print $2; exit } }')"
+            echo "Expected PR head SHA: $EXPECTED_PR_HEAD"
+            echo "Checked-out merge commit second parent: $ACTUAL_PR_HEAD"
+            if [[ -z "$ACTUAL_PR_HEAD" || "$ACTUAL_PR_HEAD" != "$EXPECTED_PR_HEAD" ]]; then
+              echo "::error::Stale or mismatched pull-request merge ref; refusing to test a different source revision."
+              exit 1
+            fi
+          else
+            ACTUAL_HEAD="$(git rev-parse HEAD)"
+            if [[ "$ACTUAL_HEAD" != "$GITHUB_SHA" ]]; then
+              echo "::error::Checked-out push revision does not match the event SHA."
+              exit 1
+            fi
           fi
 
       - name: Classify changed paths using the dependency-aware policy
