@@ -16,17 +16,21 @@ fi
 
 doc_check=false
 kernel_build=false
-desktop_tests=false
-framebuffer_tests=false
-security_service_tests=false
+# These lightweight host-side contract suites are mandatory on every CI run.
+# Changed-path selection remains in place for the expensive kernel/QEMU matrix.
+desktop_tests=true
+framebuffer_tests=true
+security_service_tests=true
 timer_tests=false
 fs_diag=false
 iso_build=false
 iso_boot=false
 native_build=false
 native_boot=false
-ci_mapping_tests=false
-qemu_policy_tests=false
+# Always test the selector and timeout policy so path-filter regressions cannot
+# silently hide behind an unrelated change.
+ci_mapping_tests=true
+qemu_policy_tests=true
 full_matrix=false
 
 while IFS= read -r path || [[ -n "$path" ]]; do
