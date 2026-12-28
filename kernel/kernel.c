@@ -22,6 +22,7 @@
 #include "acpi_memory.h"
 #include "acpi_madt.h"
 #include "apic.h"
+#include "apic_msr_probe.h"
 #include "cpu_features.h"
 #include "cpu_topology.h"
 #include "cpu_runtime.h"
@@ -3096,24 +3097,55 @@ failed:
 static int apic_msr_fault_containment_selftest(void)
 {
     uint64_t flags;
-    uint64_t apic_base = 0u;
+    uint64_t apic_base_before = 0u;
+    uint64_t apic_base_after = 0u;
+    int write_rc;
+    int readback_rc;
+    enum pros_apic_msr_probe_outcome outcome;
 
     __asm__ volatile ("pushfq; popq %0" : "=r"(flags));
     if ((flags & (1ULL << 9)) != 0u)
         return -2;
 
-    /* Read IA32_APIC_BASE only when CPUID advertises the local APIC. Some
-     * virtual CPUs expose the MSR even when CPUID.APIC is masked. */
-    if (boot_cpu_features.has_apic &&
-        pros_apic_rdmsr_safe(0x1Bu, &apic_base) != 0)
+    /*
+     * CPUID.APIC=0 is rejected by the mandatory BSP feature gate before this
+     * self-test is reachable. Keep this local guard fail-closed as well: do
+     * not touch IA32_APIC_BASE when the architectural capability is absent.
+     */
+    if (!boot_cpu_features.has_apic) {
+        if (pros_apic_msr_probe_classify(0, -1, -1, -1, 0u, 0u,
+                                         &outcome) != 0 ||
+            outcome != PROS_APIC_MSR_PROBE_UNAVAILABLE)
+            return -3;
+        serial_write("ProsenjitOS: IA32_APIC_BASE MSR unavailable because CPUID.APIC=0; BSP admission must fail closed\n");
         return -3;
+    }
 
-    /* QEMU TCG currently treats many unimplemented MSR accesses as no-ops,
-     * so an unknown index is not a portable #GP probe. Use a defined MSR and
-     * set a bit reserved above MAXAPICADDR instead. The architectural write
-     * must #GP and leave IA32_APIC_BASE unchanged. */
-    if (pros_apic_wrmsr_safe(0x1Bu, 1ULL << 63) == 0)
+    if (pros_apic_rdmsr_safe(0x1Bu, &apic_base_before) != 0)
         return -4;
+
+    /*
+     * Use a defined MSR with a bit reserved above MAXAPICADDR. The exact-site
+     * helper either recovers the architectural #GP (-1) or reports success
+     * on emulators which ignore the reserved write. Both outcomes are safe
+     * only when a second RDMSR proves that the original value is unchanged.
+     */
+    write_rc = pros_apic_wrmsr_safe(0x1Bu, 1ULL << 63);
+    readback_rc = pros_apic_rdmsr_safe(0x1Bu, &apic_base_after);
+    if (pros_apic_msr_probe_classify(1, 0, write_rc, readback_rc,
+                                     apic_base_before, apic_base_after,
+                                     &outcome) != 0) {
+        serial_write("ProsenjitOS: ERROR reserved IA32_APIC_BASE write changed the register or read-back failed\n");
+        return -5;
+    }
+
+    if (outcome == PROS_APIC_MSR_PROBE_FAULT_REJECTED) {
+        serial_write("ProsenjitOS: reserved IA32_APIC_BASE write recovered exact #GP; read-back unchanged\n");
+    } else if (outcome == PROS_APIC_MSR_PROBE_EMULATOR_IGNORED) {
+        serial_write("ProsenjitOS: emulator ignored reserved IA32_APIC_BASE write; read-back unchanged\n");
+    } else {
+        return -6;
+    }
     return 0;
 }
 
