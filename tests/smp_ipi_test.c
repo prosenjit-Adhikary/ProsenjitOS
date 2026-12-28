@@ -19,7 +19,11 @@ struct fake_irq_ops {
     uint32_t last_vector;
     struct pros_cpu_local *observed_cpu;
     uint64_t expected_ack_before_eoi;
+    uint64_t expected_invalidated_address_before_eoi;
+    uint32_t expected_invalidations_before_eoi;
+    uint32_t expected_eoi_count_before_eoi;
     uint8_t verify_ack_before_eoi;
+    uint8_t invalidation_before_eoi_ok;
     uint8_t ack_order_ok;
     uint8_t fail;
 };
@@ -34,10 +38,19 @@ static void fake_invalidate(void *context, uint64_t address)
 static void fake_eoi(void *context)
 {
     struct fake_irq_ops *fake = (struct fake_irq_ops *)context;
-    if (fake->verify_ack_before_eoi && fake->observed_cpu &&
-        __atomic_load_n(&fake->observed_cpu->tlb_ipi_ack_generation,
-                        __ATOMIC_ACQUIRE) == fake->expected_ack_before_eoi)
-        fake->ack_order_ok = 1u;
+    if (fake->verify_ack_before_eoi && fake->observed_cpu) {
+        uint64_t ack = __atomic_load_n(
+            &fake->observed_cpu->tlb_ipi_ack_generation, __ATOMIC_ACQUIRE);
+        uint32_t eoi_count = __atomic_load_n(
+            &fake->observed_cpu->smp_ipi_eoi_count, __ATOMIC_ACQUIRE);
+        if (fake->invalidations == fake->expected_invalidations_before_eoi &&
+            fake->invalidated_address ==
+                fake->expected_invalidated_address_before_eoi)
+            fake->invalidation_before_eoi_ok = 1u;
+        if (ack == fake->expected_ack_before_eoi &&
+            eoi_count == fake->expected_eoi_count_before_eoi)
+            fake->ack_order_ok = 1u;
+    }
     ++fake->eois;
 }
 
@@ -107,6 +120,9 @@ int main(void)
     /* A pending TLB request is invalidated and EOI'd before its ACK. */
     fake.observed_cpu = &cpu;
     fake.expected_ack_before_eoi = 6u;
+    fake.expected_invalidated_address_before_eoi = 0x0000000000400000ULL;
+    fake.expected_invalidations_before_eoi = 1u;
+    fake.expected_eoi_count_before_eoi = 0u;
     fake.verify_ack_before_eoi = 1u;
     cpu.tlb_ipi_busy = 1u;
     cpu.tlb_ipi_request_generation = 7u;
@@ -120,7 +136,9 @@ int main(void)
     CHECK(cpu.tlb_ipi_ack_generation == 7u);
     CHECK(cpu.tlb_ipi_invalidation_count == 1u);
     CHECK(fake.eois == 1u);
+    CHECK(fake.invalidation_before_eoi_ok == 1u);
     CHECK(fake.ack_order_ok == 1u);
+    CHECK(__atomic_load_n(&cpu.smp_ipi_eoi_count, __ATOMIC_ACQUIRE) == 1u);
 
     fake.verify_ack_before_eoi = 0u;
     CHECK(pros_cpu_local_tlb_request_finish(&cpu, 7u, 0u) ==
