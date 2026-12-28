@@ -997,6 +997,54 @@ int thread_process_reapable(const struct pros_process *process) {
     return reapable;
 }
 
+int thread_cpu_has_user_process_current(const struct pros_cpu_local *cpu)
+{
+#ifdef PROSENJIT_HOST_TEST
+    (void)cpu;
+    return 0;
+#else
+    uint64_t registry_flags;
+    uint64_t thread_first, thread_second;
+    uint64_t process_first, process_second;
+    struct pros_thread *thread;
+    struct pros_process *process;
+    int valid = 0;
+
+    if (!cpu)
+        return 0;
+    registry_flags = thread_registry_lock_acquire();
+    thread_first = __atomic_load_n(&cpu->current_thread, __ATOMIC_ACQUIRE);
+    process_first = __atomic_load_n(&cpu->current_process, __ATOMIC_ACQUIRE);
+    if (thread_first == 0u || process_first == 0u ||
+        __atomic_load_n(&cpu->pending_thread_acquire, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&cpu->pending_thread_release, __ATOMIC_ACQUIRE) != 0u)
+        goto out;
+
+    thread = (struct pros_thread *)(uintptr_t)thread_first;
+    process = (struct pros_process *)(uintptr_t)process_first;
+    if (!thread_registry_contains_locked(thread) ||
+        thread->owner_kind != PROS_THREAD_OWNER_PROCESS ||
+        atomic_load_explicit(&thread->process, memory_order_acquire) != process ||
+        atomic_load_explicit(&thread->state, memory_order_acquire) !=
+            PROS_THREAD_RUNNING ||
+        __atomic_load_n(&thread->interrupt_frame_kind, __ATOMIC_ACQUIRE) !=
+            PROS_INTERRUPT_FRAME_USER ||
+        __atomic_load_n(&thread->interrupt_frame, __ATOMIC_ACQUIRE) !=
+            &thread->user_interrupt_frame_storage)
+        goto out;
+
+    thread_second = __atomic_load_n(&cpu->current_thread, __ATOMIC_ACQUIRE);
+    process_second = __atomic_load_n(&cpu->current_process, __ATOMIC_ACQUIRE);
+    valid = thread_first == thread_second &&
+            process_first == process_second &&
+            __atomic_load_n(&cpu->pending_thread_acquire, __ATOMIC_ACQUIRE) == 0u &&
+            __atomic_load_n(&cpu->pending_thread_release, __ATOMIC_ACQUIRE) == 0u;
+out:
+    thread_registry_lock_release(registry_flags);
+    return valid;
+#endif
+}
+
 int thread_terminate_process(struct pros_process *process) {
     if (!thread_scheduler_cpu_execution_allowed()) return -1;
     if (!process) return -1;
@@ -1574,8 +1622,8 @@ static struct pros_interrupt_frame *thread_schedule_interrupt_internal(
                 __atomic_load_n(&prev->blocked_object, __ATOMIC_ACQUIRE) != 0)
                 thread_cancel_ipc_wait(prev);
             prev->blocked_syscall = 0;
-            prev->interrupt_frame = 0;
-            prev->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+            __atomic_store_n(&prev->interrupt_frame, 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&prev->interrupt_frame_kind, PROS_INTERRUPT_FRAME_NONE, __ATOMIC_RELEASE);
             prev->state = PROS_THREAD_DEAD;
         }
         thread_clear_current_segment_state();
@@ -1588,8 +1636,8 @@ static struct pros_interrupt_frame *thread_schedule_interrupt_internal(
      * case this frame belongs to the idle loop, not to a blocked thread.
      */
     if (prev) {
-        prev->interrupt_frame = thread_capture_interrupt_frame(
-            prev, current_frame, frame_kind);
+        __atomic_store_n(&prev->interrupt_frame, thread_capture_interrupt_frame(
+            prev, current_frame, frame_kind), __ATOMIC_RELEASE);
         if (!prev->interrupt_frame) {
             if (prev->wait_channel ||
                 __atomic_load_n(&prev->blocked_object, __ATOMIC_ACQUIRE) != 0)
@@ -1601,7 +1649,7 @@ static struct pros_interrupt_frame *thread_schedule_interrupt_internal(
             thread_clear_current_segment_state();
             thread_park_on_bootstrap_stack();
         }
-        prev->interrupt_frame_kind = (uint32_t)frame_kind;
+        __atomic_store_n(&prev->interrupt_frame_kind, (uint32_t)frame_kind, __ATOMIC_RELEASE);
 
         /*
          * A sender may have queued a message while this thread's old frame
