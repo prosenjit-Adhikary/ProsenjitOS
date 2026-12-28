@@ -529,7 +529,7 @@ ipc_receive_retry:
                     receiver_cpu == sender_cpu || message_length != 3u ||
                     message[0] != 'S' || message[1] != 'M' || message[2] != 'P') {
                     syscall_serial_write(
-                        "ProsenjitOS: ERROR SMP cross-CPU blocked IPC wake/resume validation failed\\n");
+                        "ProsenjitOS: ERROR SMP cross-CPU blocked IPC wake/resume validation failed\n");
                     registers[0] = PROSENJIT_SYSCALL_EPERM;
                     return;
                 }
@@ -538,7 +538,7 @@ ipc_receive_retry:
                 syscall_serial_hex64(receiver_cpu);
                 syscall_serial_write("; sender CPU=");
                 syscall_serial_hex64(sender_cpu);
-                syscall_serial_write("\\n");
+                syscall_serial_write("\n");
             }
 
             /*
