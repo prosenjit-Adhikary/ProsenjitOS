@@ -2,13 +2,17 @@
 
 ProsenjitOS is an independent 64-bit x86-64 operating system. Its architecture may take conceptual inspiration from Windows/NT and Unix-like systems, but all ProsenjitOS kernel and system interfaces will be independently implemented.
 
+## Release scope
+
+**ProsenjitOS v1.0 is native-only.** The native ProsenjitOS ABI, native applications, native drivers, native filesystem and kernel-owned hardware services are the v1.0 execution scope. Linux and Windows application execution/compatibility are future release tracks; neither is a v1.0 requirement, deliverable, or release gate. Their architecture may be documented for future planning, but must not delay or weaken the native release.
+
 ## Core goals
 - 64-bit x86-64 first.
 - GUI and CUI/CLI as first-class interfaces.
 - Strong application isolation.
 - Explicit permission-based access to files, devices, processes, IPC, and network resources.
-- Windows application compatibility without copying Windows source code.
-- Linux application compatibility through native Linux-compatible interfaces where practical.
+- Native application execution is the v1.0 priority; future Windows compatibility must be independently implemented without copying Windows source code.
+- Future Linux compatibility through independently implemented Linux-compatible interfaces where practical.
 - AI integration through APIs and optional remote/local services rather than requiring a large AI model inside the base OS.
 
 ## Security architecture
@@ -80,10 +84,10 @@ ProsenjitOS is the only operating-system authority. Native applications and supp
 ### Native applications
 Native applications use the ProsenjitOS ABI, native ELF execution path, native libraries and SDK.
 
-### Linux applications
+### Linux applications (future release track; not a v1.0 requirement)
 Linux ELF applications use a separate Linux/POSIX startup and syscall/API compatibility runtime. Linux guest syscall numbers are never dispatched as native syscall IDs. Linux FD, errno, signal, namespace and process semantics remain guest-specific adapters.
 
-### Windows applications
+### Windows applications (future release track; not a v1.0 requirement)
 Windows PE32/PE32+ applications use a ProsenjitOS-owned user-space PE loader, DLL/API-set resolver and Win32/NT compatibility runtime. Each Windows API is either mapped to a proven-equivalent native operation, implemented by a native user-space service, implemented as a composite compatibility operation, or reported as deterministically unsupported. Windows HANDLE, NTSTATUS, Win32 LastError, UTF-16 paths, registry, SEH, asynchronous I/O and security semantics must not be silently collapsed into POSIX/native equivalents.
 
 Wine may be studied as an architectural and behavioral reference. **ProsenjitOS must not depend on or embed the Wine runtime.** Any third-party source reuse requires a separate license, provenance, security and architecture review. Windows kernel drivers are a separate, later compatibility problem; a Windows `.sys` file is never loaded as an ordinary native kernel module.
@@ -166,9 +170,10 @@ See [UNIFIED-OS-ARCHITECTURE.md](UNIFIED-OS-ARCHITECTURE.md) for the maintained 
 
 Complex compatibility behavior and non-critical services belong in isolated user space wherever practical. The microkernel retains authority over privilege transitions, address spaces, capabilities, validated IPC, interrupts and device/DMA permissions.
 
+
 ## Kernel synchronization contracts
 
-The current IRQ-state and shared ticket-lock primitive, PCI configuration lock usage, NMI restrictions, and explicit SMP non-claims are maintained in [KERNEL-SYNCHRONIZATION.md](KERNEL-SYNCHRONIZATION.md). Passing the primitive's tests does not imply scheduler/process/IPC SMP readiness.
+The IRQ-state helper, shared fair ticket lock, PCI configuration-lock consumer, NMI restrictions, and explicit non-claims are maintained in [KERNEL-SYNCHRONIZATION.md](KERNEL-SYNCHRONIZATION.md). Passing the primitive's host tests does not imply scheduler/process/IPC SMP readiness.
 
 ## Design principles
 1. Security boundaries must be enforced by the kernel, not trusted to applications.
@@ -273,3 +278,12 @@ The BSP-only segment-state contract and its current limitations are documented i
 
 
 The interrupt scheduler's blocked/dead/no-successor park path now switches to kernel CR3 and moves the live RSP to the bootstrap stack before enabling interrupts. This is a local BSP lifetime safeguard, not a claim that process/thread reclamation is SMP-safe or that remote TLB shootdown is complete.
+
+
+## Shared desktop architecture and ABI
+
+ProsenjitOS targets one desktop experience for native and supported compatibility applications while retaining separate application execution subsystems. The desktop shell, window manager/compositor, DML, and compatibility runtimes belong in user space; kernel-core supplies generic process, memory, IPC, capability, VFS, and device primitives. The shared desktop protocol does not merge application ABIs or trust domains.
+
+The versioned, size-tagged userspace message contract is defined in `include/abi/desktop.h`. It describes window lifecycle, keyboard/pointer events, clipboard requests, and audio submission envelopes. Receivers must validate complete received length, ABI version, exact known v1 structure sizes, flags/reserved fields, enum values, arithmetic bounds, and authorization before changing state. The header is a protocol contract, not a syscall or a running desktop service.
+
+The architecture component inventory, ownership, lifecycle, error handling, security boundaries, and acceptance limits are maintained in [DESKTOP-ARCHITECTURE-FOUNDATION.md](DESKTOP-ARCHITECTURE-FOUNDATION.md). A passing ABI host test does not establish a compositor, desktop session, physical input route, audio backend, or Windows application compatibility.

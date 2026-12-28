@@ -211,9 +211,13 @@ jobs:
                   resolved = (path.parent / destination).resolve()
                   if not resolved.exists():
                       raise SystemExit(f"Broken local Markdown link in {path}: {destination}")
-          print(f"Changed Markdown files checked: {len(paths)}")
+          print("Changed Markdown files: code fences and local links validated.")
           PY
+          bash scripts/test_boot_architecture_contract.sh
           python3 scripts/test_sync_architecture_contracts.py
+
+      - name: Run native Paint core regression tests
+        run: make paint-unit-test
 
       - name: Test CI path mapping and QEMU timeout policy
         if: steps.changes.outputs.ci_mapping_tests == 'true' || steps.changes.outputs.qemu_policy_tests == 'true'
@@ -228,13 +232,14 @@ jobs:
             bash scripts/test_qemu_boot_timeout.sh
           fi
 
-      - name: Validate desktop scripts and run DML unit tests
+      - name: Validate desktop scripts and run desktop contract tests
         if: steps.changes.outputs.desktop_tests == 'true'
         run: |
           set -euo pipefail
           bash -n scripts/desktop_complete.sh
           bash -n scripts/test_desktop_manager.sh
-          make desktop-unit-test
+          bash -n scripts/test_desktop_abi.sh
+          make desktop-tests
 
       - name: Validate Security Control Center service
         if: steps.changes.outputs.security_service_tests == 'true'
@@ -408,6 +413,7 @@ jobs:
           require_log "ProsenjitOS: TSS active-stack reap guard passed"
           require_log "ProsenjitOS: IPC wait-queue block/wakeup test passed"
           require_log "ProsenjitOS: interrupt-frame scheduler save/restore test passed"
+          require_log "ProsenjitOS: stable CPL3 interrupt-frame save/restore tests passed"
           require_log "ProsenjitOS: TSS RSP0 rollback after failed CR3 switch passed"
           require_log "ProsenjitOS: partition discovery self-test passed"
           require_log "ProsenjitOS: VFS provider registry boundary self-test passed"
@@ -420,6 +426,9 @@ jobs:
           require_log "ProsenjitOS: device permission broker self-test passed"
           require_log "ProsenjitOS: display-device binding self-test passed"
           require_log "ProsenjitOS: network protocol/socket self-test passed"
+          require_log "ProsenjitOS: network device lifecycle self-test passed"
+          require_log "ProsenjitOS: Ethernet/ARP protocol self-test passed"
+          require_log "ProsenjitOS: IPv4 header/checksum self-test passed"
           require_log "ProsenjitOS: PCI enumeration passed; devices ="
           require_log "ProsenjitOS: xHCI capability/register bounds self-test passed"
           require_log "ProsenjitOS: xHCI PCI controller probe passed"
@@ -547,6 +556,7 @@ jobs:
           fi
 
           require_native_log "ProsenjitOS: ProsenjitOS Boot Protocol v1 validated"
+           require_native_log "ProsenjitOS: BIOS EDD boot-device hint validated (firmware-local only; not a block-device identity)"
           require_native_log "ProsenjitOS: ATA PIO real-disk block path self-test passed"
           require_native_log "ProsenjitOS: native filesystem LBA boundary diagnostic passed"
           require_native_log "ProsenjitOS: ATA PIO -> MBR -> ProsenjitFS persistent mount test passed"
@@ -570,6 +580,10 @@ jobs:
           require_native_log "ProsenjitOS: ELF validation negative self-test passed"
           require_native_log "ProsenjitOS: /init filesystem-boundary negative self-test passed"
           require_native_log "ProsenjitOS: block storage and registry self-tests passed"
+          require_native_log "ProsenjitOS: network protocol/socket self-test passed"
+          require_native_log "ProsenjitOS: network device lifecycle self-test passed"
+          require_native_log "ProsenjitOS: Ethernet/ARP protocol self-test passed"
+          require_native_log "ProsenjitOS: IPv4 header/checksum self-test passed"
           require_native_log "ProsenjitOS: FatFs block adapter self-test passed"
           require_native_log "ProsenjitOS: VFS 64-bit file I/O self-test passed"
           require_native_log "ProsenjitOS: FAT32/exFAT provider mount/I/O/remount self-test passed"
@@ -588,6 +602,7 @@ jobs:
           require_native_log "ProsenjitOS: TSS active-stack reap guard passed"
           require_native_log "ProsenjitOS: IPC wait-queue block/wakeup test passed"
           require_native_log "ProsenjitOS: interrupt-frame scheduler save/restore test passed"
+          require_native_log "ProsenjitOS: stable CPL3 interrupt-frame save/restore tests passed"
           require_native_log "ProsenjitOS: TSS RSP0 rollback after failed CR3 switch passed"
           require_native_log "ProsenjitOS: partition discovery self-test passed"
           require_native_log "ProsenjitOS: VFS provider registry boundary self-test passed"
