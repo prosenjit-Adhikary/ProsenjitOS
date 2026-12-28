@@ -4,6 +4,13 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      smp_v1_repeat:
+        description: "Run the 50/50 UEFI SMP v1 repeated-boot acceptance on main"
+        required: false
+        default: false
+        type: boolean
 
 # Keep only the latest pending build for a pull request/branch. A running
 # build is allowed to finish so its diagnostics are not discarded.
@@ -54,7 +61,7 @@ jobs:
   build:
     needs: select-runner
     runs-on: ${{ fromJSON(needs.select-runner.outputs.labels) }}
-    timeout-minutes: 10
+    timeout-minutes: 240
     env:
       RUNNER_MODE: ${{ needs.select-runner.outputs.mode }}
     defaults:
@@ -235,6 +242,12 @@ jobs:
           bash -n scripts/test_qemu_boot_timeout.sh
           bash scripts/test_ci_change_mapping.sh
           bash scripts/test_qemu_boot_timeout.sh
+
+      - name: Validate SMP v1 repeated-boot acceptance harness
+        run: |
+          set -euo pipefail
+          python3 -m py_compile scripts/test_smp_repeated_boots.py
+          python3 scripts/test_smp_repeated_boots.py --self-test
 
       - name: Validate shared paging-tree lock contracts
         if: steps.changes.outputs.paging_tests == 'true'
@@ -883,6 +896,30 @@ jobs:
           require_native_log "ProsenjitOS: CPL3 spare process worker queued after AP admission; runnable worker reserve=0x0000000000000001"
            require_native_log "ProsenjitOS: CPL3 timer-driven user-to-user preemption passed; handoffs="
           require_native_log "ProsenjitOS: CPL3 user-mode and IPC syscall test passed"
+
+      - name: Run SMP v1 50/50 repeated UEFI/OVMF acceptance
+        if: ${{ success() && ((github.event_name == 'pull_request' && github.event.pull_request.number == 954) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.smp_v1_repeat)) }}
+        env:
+          EXPECTED_WORKFLOW_SHA: ${{ github.sha }}
+          EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          OVMF_CODE=""
+          OVMF_VARS_TEMPLATE=""
+          for suffix in "" "_4M"; do
+            code="/usr/share/OVMF/OVMF_CODE${suffix}.fd"
+            vars="/usr/share/OVMF/OVMF_VARS${suffix}.fd"
+            if [[ -s "$code" && -s "$vars" ]]; then
+              OVMF_CODE="$code"
+              OVMF_VARS_TEMPLATE="$vars"
+              break
+            fi
+          done
+          if [[ -z "$OVMF_CODE" || -z "$OVMF_VARS_TEMPLATE" ]]; then
+            echo "::error::A matching OVMF_CODE/OVMF_VARS template pair is required for repeated SMP v1 acceptance."
+            exit 1
+          fi
+          python3 scripts/test_smp_repeated_boots.py build/prosenjitOS.iso "$OVMF_CODE" "$OVMF_VARS_TEMPLATE" build/smp-v1-repeat "$EXPECTED_WORKFLOW_SHA" "$EXPECTED_SOURCE_SHA"
 
       # QEMU serial/debug output is already printed in the job log. Skip artifact upload
       # because the GitHub Actions artifact quota is exhausted on this repository.
