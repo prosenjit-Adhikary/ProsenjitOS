@@ -188,6 +188,12 @@ run_case qemu-timeout-policy scripts/test_qemu_boot_timeout.sh \
 run_case workflow-change .github/workflows/build.yml \
   ci_mapping_tests true qemu_policy_tests true kernel_build true desktop_tests true security_service_tests true timer_tests true fs_diag true iso_build true iso_boot true native_build true native_boot true
 
+run_case generic-dma-implementation kernel/dma.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag false
+
+run_case generic-dma-api kernel/include/dma.h \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag false
+
 echo "ProsenjitOS CI changed-path dependency mapping tests passed."
 
 run_case pci-bar-transaction kernel/pci.c \

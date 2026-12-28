@@ -47,6 +47,19 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # Generic DMA ownership, mask, and synchronization contracts are boot-tested
+  # through both loader paths before any storage controller may consume them.
+  case "$path" in
+    kernel/dma.c|kernel/include/dma.h)
+      doc_check=true
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      ;;
+  esac
+
   case "$path" in
     tests/acpi_madt_test.c|tests/acpi_root_test.c|tests/acpi_boot_test.c|tests/acpi_memory_test.c|tests/grub_boot_adapter_test.c)
       kernel_build=true

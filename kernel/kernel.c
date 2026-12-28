@@ -34,6 +34,7 @@
 #include "pci.h"
 #include "usb_msc.h"
 #include "usb_dma.h"
+#include "dma.h"
 #include "usb_xhci.h"
 #include "usb_xhci_ring.h"
 #include "usb_desc.h"
@@ -2526,6 +2527,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
      * later driver work can build on this inventory without claiming device
      * ownership yet.
      */
+    if (pros_dma_selftest() != PROS_DMA_OK) {
+        serial_write("ProsenjitOS: ERROR generic DMA contract self-test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: generic DMA contract self-test passed\n");
     if (pros_usb_dma_selftest() != PROS_USB_DMA_OK) {
         serial_write("ProsenjitOS: ERROR USB DMA buffer self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
