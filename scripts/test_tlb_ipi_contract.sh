@@ -292,7 +292,7 @@ eoi_snapshot = admit.find("timer_eoi_before[i] =")
 online_publish = admit.find("__atomic_store_n(&cpu->online, 1u, __ATOMIC_RELEASE)")
 timer_wait = admit.find("timer_progress = 1u")
 baseline_snapshot = admit.rfind(
-    "pros_cpu_local_timer_stats_snapshot(cpu, &timer_stats)", 0, online_publish)
+    "pros_cpu_local_timer_stats_snapshot_retry(", 0, online_publish)
 if min(baseline_snapshot, online_publish, tick_snapshot, eoi_snapshot, timer_wait) < 0 or not (
         baseline_snapshot < tick_snapshot < online_publish < timer_wait and
         baseline_snapshot < eoi_snapshot < online_publish < timer_wait):
