@@ -129,27 +129,32 @@ int pros_cpu_local_init(struct pros_cpu_local_registry *registry,
         ? PROS_CPU_LOCAL_OK : PROS_CPU_LOCAL_EFORMAT;
 }
 
-int pros_cpu_local_timer_stats_snapshot(
+int pros_cpu_local_timer_stats_snapshot_retry(
     const struct pros_cpu_local *cpu,
-    struct pros_cpu_local_timer_stats *out)
+    struct pros_cpu_local_timer_stats *out,
+    uint32_t max_attempts)
 {
-    if (!cpu || !out)
+    if (!cpu || !out || max_attempts == 0u)
         return PROS_CPU_LOCAL_EINVAL;
 
     /*
-     * The LAPIC timer ISR is the sole writer for a CPU. It brackets the
-     * related tick/preemption/EOI fields with an odd/even sequence. A reader
-     * on another CPU must either observe one complete interrupt update or
-     * retry; separate atomic loads alone can combine two different ticks.
+     * The local LAPIC timer ISR is the sole writer. A remote reader may
+     * observe an odd sequence while the AP is in its timer ISR or while its
+     * vCPU is temporarily descheduled by the emulator. Keep the same strict
+     * seqlock validation, but let lifecycle callers select a bounded wait
+     * long enough for the remote writer to resume. No counters are accepted
+     * until both sequence reads match and are even.
      */
-    for (uint32_t attempt = 0u; attempt < 128u; ++attempt) {
+    for (uint32_t attempt = 0u; attempt < max_attempts; ++attempt) {
         struct pros_cpu_local_timer_stats snapshot;
         uint32_t before = __atomic_load_n(
             &cpu->timer_stats_sequence, __ATOMIC_ACQUIRE);
         uint32_t after;
 
-        if ((before & 1u) != 0u)
+        if ((before & 1u) != 0u) {
+            __asm__ volatile ("pause" ::: "memory");
             continue;
+        }
 
         snapshot.ticks = __atomic_load_n(
             &cpu->timer_local_tick_count, __ATOMIC_RELAXED);
@@ -165,9 +170,17 @@ int pros_cpu_local_timer_stats_snapshot(
             *out = snapshot;
             return PROS_CPU_LOCAL_OK;
         }
+        __asm__ volatile ("pause" ::: "memory");
     }
 
     return PROS_CPU_LOCAL_EBUSY;
+}
+
+int pros_cpu_local_timer_stats_snapshot(
+    const struct pros_cpu_local *cpu,
+    struct pros_cpu_local_timer_stats *out)
+{
+    return pros_cpu_local_timer_stats_snapshot_retry(cpu, out, 128u);
 }
 
 static int pros_cpu_local_validate_record(
