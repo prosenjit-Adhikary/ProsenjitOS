@@ -107,6 +107,10 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic -I"$ROOT/kernel/include" \
 
 bash "$ROOT/scripts/test_lapic_mmio_probe_contract.sh"
 bash "$ROOT/scripts/test_apic_msr_fault_containment.sh"
+gcc -std=c11 -Wall -Wextra -Werror -pedantic -I"$ROOT/kernel/include" \
+    "$ROOT/tests/apic_msr_probe_test.c" -o "$BUILD/apic_msr_probe_test"
+"$BUILD/apic_msr_probe_test"
+
 bash "$ROOT/scripts/test_native_stage2_memory_map.sh"
 bash "$ROOT/scripts/test_native_stage2_edd.sh"
 
