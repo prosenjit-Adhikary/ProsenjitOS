@@ -30,6 +30,7 @@ See [CI Validation Policy](CI-VALIDATION-POLICY.md) for the test inventory, depe
 
 | Area | Existing automated test | Scope |
 |---|---|---|
+| Kernel paging tree | `scripts/test_paging_lock_contracts.sh` | Source contract for IRQ-safe serialization of kernel page-table map/unmap/query/translate, region rollback and atomic kernel-root snapshots; remote TLB shootdown remains a separate gate |
 | Physical memory allocator | `scripts/test_pmm_concurrency.sh` | Eight-thread host stress for unique live allocations, user-page metadata, contiguous allocation/free and free-count restoration; does not emulate hardware CPUs or TLBs |
 | Desktop manager | `scripts/test_desktop_manager.sh` | Host unit test for desktop manager |
 | Security Control Center | `scripts/test_security_control_center_service.sh` | Host test for isolated userspace service |
