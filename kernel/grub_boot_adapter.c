@@ -523,10 +523,12 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
             output_modules[i] = modules[i];
     }
 
-    if (pros_boot_v1_parse_with_limit(storage, (size_t)total_size,
-                                      storage_phys, physical_limit,
-                                      &parsed) != 0)
-        return -13;
+    {
+        int parser_rc = pros_boot_v1_parse_with_limit(
+            storage, (size_t)total_size, storage_phys, physical_limit, &parsed);
+        if (parser_rc != 0)
+            return -100 + parser_rc;
+    }
     *out = parsed;
     return 0;
 }
