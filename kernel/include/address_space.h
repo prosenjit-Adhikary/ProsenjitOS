@@ -22,7 +22,15 @@ struct pros_address_space {
     volatile uint64_t active_cpu_mask;
     /* Blocks new mappings/CPU entry while pending unmaps are reaped for destroy. */
     volatile uint32_t destroying;
+    /* Coarse address-space pin count protects validated user ranges from unmap/reap. */
+    volatile uint32_t user_range_pins;
     struct pros_ticket_lock lock;
+};
+
+/* A live token pins all user mappings in its address space until released. */
+struct pros_user_range_pin {
+    struct pros_address_space *space;
+    uint32_t active;
 };
 
 int address_space_create(struct pros_address_space *space);
@@ -53,6 +61,12 @@ int address_space_validate_user_range(const struct pros_address_space *space,
                                       uint64_t virtual_address,
                                       uint64_t size,
                                       int write_access);
+int address_space_pin_user_range(struct pros_address_space *space,
+                                 uint64_t virtual_address,
+                                 uint64_t size,
+                                 int write_access,
+                                 struct pros_user_range_pin *pin);
+int address_space_unpin_user_range(struct pros_user_range_pin *pin);
 int address_space_selftest(void);
 
 #endif
