@@ -17,7 +17,7 @@ Native BIOS, no-APIC ISO, filesystem, security, desktop and other existing boot/
 Before integration runtime tests:
 1. Build the exact latest-main baseline and the exact SMP integration candidate with the same toolchain and boot artifacts.
 2. Run the same UEFI/OVMF, ISO, no-APIC ISO and Native BIOS configurations used by CI.
-3. Require all existing early-kernel/self-test milestones, including APIC MSR #GP fault-containment, paging, PMM, process/thread, IPC, ProsenjitFS and security checks.
+3. Require all existing early-kernel/self-test milestones, including APIC MSR #GP fault-containment, paging, PMM, process/thread, IPC, ProsenjitFS and security checks. The reserved IA32_APIC_BASE write probe must read the register before and after the attempt; accept either exact-site #GP or an emulator-ignored write only when the read-back equals the baseline. A failed read or changed value is fatal. CPUID.APIC=0 must fail the BSP feature gate before this MSR probe is reachable.
 4. Do not skip a failing self-test or weaken a hardware/fault-containment assertion merely to continue boot.
 5. When a failure differs between local QEMU and CI, record CPU model, accelerator (TCG/KVM), firmware, QEMU command line, commit SHA and complete serial/debug log. Classify it only after reproduction.
 
@@ -43,7 +43,7 @@ Every boot must emit and validate its expected CPU topology and all applicable r
 
 The 2-vCPU test must use expected target counts derived from the actual topology; it must not require the 4-vCPU marker constants. The 4-vCPU test must verify all three remote APs, not just the BSP plus a selected pair.
 
-A single failed or incomplete run resets that configuration's consecutive count to zero after the fix. Retrying the same failed artifact and counting a later pass as 50/50 is prohibited. Preserve a per-run serial/debug log, QEMU exit status, test index and exact source SHA. Report the full 50/50 result for each configuration.
+A single failed or incomplete run resets that configuration's consecutive count to zero after the fix. Retrying the same failed artifact and counting a later pass as 50/50 is prohibited. Preserve a per-run serial/debug log, QEMU exit status/intentional marker-stop status, test index and exact source SHA. Once the final CPL3/IPC success marker is emitted, terminate that disposable QEMU instance cleanly instead of idling for the full per-boot timeout. Report the full 50/50 result for each configuration.
 
 ## 4. Functional and safety acceptance
 
