@@ -30,11 +30,11 @@ adapter boundary; vendor Windows .sys binaries are never treated as native
 ProsenjitOS kernel drivers.
 
 The current ATA PIO implementation remains a block-device provider; the boot
-framebuffer backend is a native display driver. A legacy PS/2 8042 keyboard
-input path (Set-1 decoder + PIC IRQ1) also exists, but it is still initialized
-directly by boot code rather than registered by the generic driver manager.
-The xHCI controller foundation is not a claim of complete USB HID support.
-Generic USB HID, native NIC, AHCI and NVMe driver support remain future work.
+framebuffer backend is a native display driver. The legacy PS/2 8042 keyboard
+path is now registered as a native platform-bus INPUT driver and reuses the
+existing Set-1 decoder and PIC IRQ1 route. The xHCI controller foundation is
+not a claim of complete USB HID support. Generic USB HID, native NIC, AHCI and
+NVMe driver support remain future work.
 
 Do not add a vendor-specific driver just to satisfy a roadmap checkbox. A driver
 must have a defined hardware match, lifecycle, security boundary and regression
@@ -51,7 +51,8 @@ must not be treated as SMP-safe until a dedicated synchronization layer lands.
 
 ## Immediate driver work
 
-After the registry lifecycle PR is verified, wrap the existing PS/2 keyboard
-source in a registered native INPUT-class device with explicit probe/rollback/
-remove tests. Do not duplicate its decoder or IRQ handler. Then add generic
-USB HID and a native NIC as separate, hardware-tested workstreams.
+The first registered PS/2 input driver is in progress on the stacked driver
+branch. Next, add a generic USB HID class driver only after xHCI interrupt,
+transfer-ring, endpoint cancellation and device-removal quiescence are
+validated. A native NIC (starting with a clearly emulated PCI model) and
+AHCI/NVMe storage remain separate hardware-tested workstreams.
