@@ -45,9 +45,14 @@ static uint64_t failed_allocations;
 static uint64_t allocation_limit = BOOTSTRAP_PHYS_LIMIT;
 static uint64_t allocation_hint_page;
 /*
- * PMM metadata is shared by all CPUs. The only permitted nested order is
- * paging_lock -> pmm_lock; PMM code must never call back into paging.
- * Initialization remains boot-only, before any AP is published online.
+ * PMM metadata is shared by all CPUs. Every runtime public PMM operation
+ * serializes its metadata access with pmm_lock. Initialization remains
+ * boot-only, before any AP is published online.
+ *
+ * The current paging implementation has no page-table mutation lock: paging
+ * callers use these public PMM wrappers directly. Before adding a paging lock,
+ * its nesting order and all allocation/rollback paths must be audited and
+ * documented; do not assume a paging_lock -> pmm_lock order exists today.
  */
 static struct pros_ticket_lock pmm_lock = PROS_TICKET_LOCK_INITIALIZER;
 
