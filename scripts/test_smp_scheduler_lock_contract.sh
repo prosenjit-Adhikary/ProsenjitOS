@@ -270,4 +270,93 @@ if min(stack_map, ap_admission, reserve_worker, marker) < 0 or not (
     raise SystemExit('CPL3 scheduler spare-worker ordering is unsafe')
 PY
 
+
+# A woken thread may be queued while its previous CPU is still leaving the
+# blocked syscall. It must remain non-dequeueable until both the CPU-local
+# current slot and the deferred stack-release slot stop naming that thread.
+# Also require the scheduler's local early-wake retry to happen only after the
+# fresh USER frame is published, and before it searches the run queue.
+python3 - "$T" <<'PY'
+from pathlib import Path
+import sys
+
+source = Path(sys.argv[1]).read_text()
+
+def body(signature: str) -> str:
+    search_from = 0
+    definitions = []
+    while True:
+        start = source.find(signature, search_from)
+        if start < 0:
+            break
+        brace = source.find("{", start)
+        semicolon = source.find(";", start)
+        if semicolon >= 0 and semicolon < brace:
+            search_from = start + len(signature)
+            continue  # Skip a forward declaration.
+        depth = 0
+        for pos in range(brace, len(source)):
+            if source[pos] == "{":
+                depth += 1
+            elif source[pos] == "}":
+                depth -= 1
+                if depth == 0:
+                    definitions.append(source[brace:pos + 1])
+                    search_from = pos + 1
+                    break
+        else:
+            raise SystemExit(f"unterminated SMP wake/dequeue function: {signature}")
+    if not definitions:
+        raise SystemExit(f"missing SMP wake/dequeue function: {signature}")
+    # HOST_TEST and freestanding implementations may be separate definitions;
+    # the production implementation is the last conditional definition.
+    return definitions[-1]
+
+current = body("static int thread_is_current_on_any_cpu(")
+for slot in ("current_thread", "pending_thread_release", "pending_thread_acquire"):
+    if slot not in current:
+        raise SystemExit(f"current-CPU exclusion omits {slot}")
+
+dequeue = body("static struct pros_thread *thread_dequeue_locked(")
+if "while (thread && thread_is_current_on_any_cpu(thread))" not in dequeue:
+    raise SystemExit("run-queue dequeue must skip threads still executing/on transition slots")
+if not (dequeue.find("thread_is_current_on_any_cpu(thread)") <
+        dequeue.find("runq_head = thread->next") <
+        dequeue.find("thread->next = 0")):
+    raise SystemExit("current/transition exclusion must precede queue unlink")
+
+wake = body("int thread_wake(")
+for token in ("thread_runq_lock_acquire()", "thread_enqueue_locked(thread, 1)",
+              "thread_runq_lock_release(flags)", "pros_smp_ipi_kick_online_cpus()"):
+    if token not in wake:
+        raise SystemExit(f"thread_wake is missing ordering element: {token}")
+if not (wake.find("thread_enqueue_locked(thread, 1)") <
+        wake.find("thread_runq_lock_release(flags)") <
+        wake.find("pros_smp_ipi_kick_online_cpus()")):
+    raise SystemExit("wake notification must follow visible queue publication and lock release")
+
+scheduler = body("static struct pros_interrupt_frame *thread_schedule_interrupt_internal(")
+frame = scheduler.find("__atomic_store_n(&prev->interrupt_frame, saved_frame")
+kind = scheduler.find("__atomic_store_n(&prev->interrupt_frame_kind, (uint32_t)frame_kind")
+retry = scheduler.find("ipc_channel_wake_one(")
+dequeue_pick = scheduler.find("thread_dequeue_pinned()")
+release = scheduler.find("thread_pending_release_begin(prev)")
+if min(frame, kind, retry, dequeue_pick, release) < 0 or not (
+    frame < kind < retry < dequeue_pick < release
+):
+    raise SystemExit("blocked IPC retry must follow saved USER-frame publication and precede run-queue selection/stack release")
+
+pending_release = body("static int thread_pending_release_begin(struct pros_thread *thread)")
+if "pending_thread_release" not in pending_release or "__ATOMIC_RELEASE" not in pending_release:
+    raise SystemExit("old CPU stack ownership must be release-published before detaching current state")
+
+finish = body("void thread_finish_switch(void)")
+if not ("current == pending" in finish and
+        "pending_thread_release" in finish and
+        "__ATOMIC_RELEASE" in finish):
+    raise SystemExit("deferred stack release must verify current CPU no longer owns the old thread")
+
+print("smp_wake_dequeue_lifetime_contract: PASS")
+PY
+
 echo "smp_scheduler_lock_contract: PASS"
