@@ -112,3 +112,8 @@ Baseline Build/Boot on main:
 - This demonstrates the current CI environment did not reproduce the reported local early boot failure. It does not establish that a different local QEMU/CPU/accelerator configuration is fixed; reproduce and record that configuration before closing the report.
 
 Baseline PR #954 four-vCPU evidence is documented in the PR's exact-head CI records. It is a bounded runtime milestone, not the repeated 50/50 v1 acceptance defined here.
+
+
+### Supplemental eight-vCPU validation
+
+Eight-vCPU UEFI runtime testing is supplemental and is not part of the SMP v1 acceptance claim. SMP v1's mandatory topology matrix remains UEFI/OVMF at 2-vCPU and 4-vCPU, each with 50 consecutive successful boots. The eight-vCPU validation remains available as a separate test on PR #959 or an explicit `workflow_dispatch` with `smp_8cpu_runtime=true`; its result must be reported independently and must not substitute for either v1 repeated series.
