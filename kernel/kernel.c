@@ -944,7 +944,6 @@ static int xhci_usb_fatfs_persistence_test(struct pros_usb_msc *msc)
         serial_write("\n");
 
         failed_stage = 1u; /* initial mount */
-        failed_stage = 6u; /* remount */
         rc = pros_storage_mount_volume(volume, mount, 0u);
         if (rc != PROS_STORAGE_OK)
             goto failed;
@@ -973,6 +972,7 @@ static int xhci_usb_fatfs_persistence_test(struct pros_usb_msc *msc)
             goto failed;
         mount_active = 0u;
 
+        failed_stage = 6u; /* remount */
         rc = pros_storage_mount_volume(volume, mount, 0u);
         if (rc != PROS_STORAGE_OK)
             goto failed;
@@ -1013,7 +1013,7 @@ failed:
         serial_hex64(failed_stage);
         serial_write("; rc = ");
         serial_hex64((uint64_t)(int64_t)rc);
-        serial_write("\\n");
+        serial_write("\n");
         if (file_open)
             (void)vfs_file_close(&file);
         if (mount_active)
