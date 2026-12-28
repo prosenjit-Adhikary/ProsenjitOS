@@ -16,9 +16,10 @@ fi
 
 doc_check=false
 kernel_build=false
-desktop_tests=false
-framebuffer_tests=false
-security_service_tests=false
+# Lightweight host contract suites and CI policy checks are mandatory.
+desktop_tests=true
+framebuffer_tests=true
+security_service_tests=true
 pmm_tests=false
 paging_tests=false
 timer_tests=false
@@ -27,8 +28,8 @@ iso_build=false
 iso_boot=false
 native_build=false
 native_boot=false
-ci_mapping_tests=false
-qemu_policy_tests=false
+ci_mapping_tests=true
+qemu_policy_tests=true
 full_matrix=false
 
 while IFS= read -r path || [[ -n "$path" ]]; do

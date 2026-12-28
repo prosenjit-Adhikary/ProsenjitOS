@@ -2995,6 +2995,7 @@ static int xhci_usb_fatfs_persistence_test(struct pros_usb_msc *msc)
     uint32_t count = 0u, tested = 0u;
     uint8_t readback[sizeof(payload)];
     int rc;
+    uint32_t failed_stage = 0u;
     if (!msc || !msc->initialized)
         return PROS_STORAGE_EINVAL;
 
@@ -3023,50 +3024,73 @@ static int xhci_usb_fatfs_persistence_test(struct pros_usb_msc *msc)
         serial_hex64(volume->partition.sector_count);
         serial_write("\n");
 
+        failed_stage = 1u; /* initial mount */
         rc = pros_storage_mount_volume(volume, mount, 0u);
         if (rc != PROS_STORAGE_OK)
-            return rc;
+            goto failed;
         mount_active = 1u;
 
+        failed_stage = 2u; /* create/open for write */
+        pros_fatfs_provider_reset_diagnostics();
         rc = vfs_kernel_file_open(mount, path,
             PROS_VFS_O_READ | PROS_VFS_O_WRITE | PROS_VFS_O_CREATE, &file);
-        if (rc != PROS_VFS_OK)
+        if (rc != PROS_VFS_OK) {
+            uint32_t provider_site = 0u;
+            int provider_result = 0;
+            pros_fatfs_provider_get_diagnostics(&provider_site, &provider_result);
+            serial_write("ProsenjitOS: USB file-open provider site = ");
+            serial_hex64(provider_site);
+            serial_write("; provider result = ");
+            serial_hex64((uint64_t)(int64_t)provider_result);
+            serial_write("; VFS rc = ");
+            serial_hex64((uint64_t)(int64_t)rc);
+            serial_write("\n");
             goto failed;
+        }
         file_open = 1u;
+        failed_stage = 3u; /* write payload */
         rc = vfs_file_write(&file, payload,
                             (uint32_t)(sizeof(payload) - 1u), &written);
         if (rc != PROS_VFS_OK || written != sizeof(payload) - 1u)
             goto failed;
+        failed_stage = 4u; /* close write handle */
         rc = vfs_file_close(&file);
         if (rc != PROS_VFS_OK)
             goto failed;
         file_open = 0u;
 
+        failed_stage = 5u; /* unmount after write */
         rc = pros_storage_unmount_volume(mount);
         if (rc != PROS_STORAGE_OK)
             goto failed;
         mount_active = 0u;
 
+        failed_stage = 6u; /* remount */
         rc = pros_storage_mount_volume(volume, mount, 0u);
         if (rc != PROS_STORAGE_OK)
             goto failed;
         mount_active = 1u;
+        failed_stage = 7u; /* open for readback */
         rc = vfs_kernel_file_open(mount, path, PROS_VFS_O_READ, &file);
         if (rc != PROS_VFS_OK)
             goto failed;
         file_open = 1u;
+        failed_stage = 8u; /* readback */
         rc = vfs_file_read(&file, readback,
                            (uint32_t)(sizeof(payload) - 1u), &read_bytes);
         if (rc != PROS_VFS_OK || read_bytes != sizeof(payload) - 1u)
             goto failed;
+        failed_stage = 9u; /* close readback handle */
         rc = vfs_file_close(&file);
         if (rc != PROS_VFS_OK)
             goto failed;
         file_open = 0u;
+        failed_stage = 10u; /* compare readback */
         for (uint32_t j = 0u; j < sizeof(payload) - 1u; ++j)
             if (readback[j] != (uint8_t)payload[j])
                 goto failed;
 
+        failed_stage = 11u; /* final unmount */
         rc = pros_storage_unmount_volume(mount);
         if (rc != PROS_STORAGE_OK)
             goto failed;
@@ -3078,6 +3102,11 @@ static int xhci_usb_fatfs_persistence_test(struct pros_usb_msc *msc)
         continue;
 
 failed:
+        serial_write("ProsenjitOS: USB persistence failure stage = ");
+        serial_hex64(failed_stage);
+        serial_write("; rc = ");
+        serial_hex64((uint64_t)(int64_t)rc);
+        serial_write("\n");
         if (file_open)
             (void)vfs_file_close(&file);
         if (mount_active)
@@ -4666,6 +4695,27 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         native_rc = vfs_file_write(&native_file, native_payload,
                                    sizeof(native_payload), &done);
         if (native_rc != PROS_VFS_OK || done != sizeof(native_payload)) {
+            uint32_t write_stage = 0u, write_line = 0u;
+            uint32_t tx_stage = 0u, tx_count = 0u;
+            uint32_t tx_before = 0u, tx_after = 0u;
+            int write_diag_rc = 0, tx_clear_rc = 0;
+            (void)prosenjitfs_file_write_diag_get(
+                &write_stage, &write_diag_rc, &write_line);
+            (void)prosenjitfs_tx_diag_get(
+                &tx_stage, &tx_count, &tx_before, &tx_after, &tx_clear_rc);
+            serial_write("ProsenjitOS: native ProsenjitFS write diagnostic; stage = ");
+            serial_hex64(write_stage);
+            serial_write("; raw rc = ");
+            serial_hex64((uint64_t)(int64_t)write_diag_rc);
+            serial_write("; source line = ");
+            serial_hex64(write_line);
+            serial_write("; tx stage = ");
+            serial_hex64(tx_stage);
+            serial_write("; tx count = ");
+            serial_hex64(tx_count);
+            serial_write("; tx clear rc = ");
+            serial_hex64((uint64_t)(int64_t)tx_clear_rc);
+            serial_write("\n");
             (void)vfs_file_close(&native_file);
             (void)prosenjitfs_unmount(&native_fs);
             native_storage_fail("native persistence file write", native_rc);

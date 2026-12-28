@@ -19,7 +19,7 @@ run_case() {
   shift 2
   local paths="$TMP/$name.paths" output="$TMP/$name.output"
   local -A expected=()
-  local -a keys=(doc_check kernel_build desktop_tests security_service_tests pmm_tests paging_tests timer_tests fs_diag iso_build iso_boot native_build native_boot ci_mapping_tests qemu_policy_tests)
+  local -a keys=(doc_check kernel_build desktop_tests framebuffer_tests security_service_tests pmm_tests paging_tests timer_tests fs_diag iso_build iso_boot native_build native_boot ci_mapping_tests qemu_policy_tests)
   : > "$output"
   printf '%s\n' "$path" > "$paths"
   bash "$CLASSIFIER" "$paths" "$output"
@@ -28,7 +28,15 @@ run_case() {
     shift 2
   done
   for key in "${keys[@]}"; do
-    assert_value "$output" "$key" "${expected[$key]:-false}"
+    case "$key" in
+      desktop_tests|framebuffer_tests|security_service_tests|ci_mapping_tests|qemu_policy_tests)
+        # Mandatory baseline suites must remain selected even for unrelated paths.
+        assert_value "$output" "$key" true
+        ;;
+      *)
+        assert_value "$output" "$key" "${expected[$key]:-false}"
+        ;;
+    esac
   done
 }
 
