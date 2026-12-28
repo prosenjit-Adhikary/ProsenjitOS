@@ -142,6 +142,20 @@ registry_lock_calls="$(grep -Fc 'thread_registry_lock_acquire()' "$T")"
     exit 1
 }
 grep -Fq '__atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE)' "$T"
+grep -Fq 'int thread_cpu_has_user_process_current(const struct pros_cpu_local *cpu)' "$T"
+for invariant in \
+    'thread_registry_contains_locked(thread)' \
+    'PROS_THREAD_OWNER_PROCESS' \
+    'PROS_THREAD_RUNNING' \
+    'PROS_INTERRUPT_FRAME_USER' \
+    'user_interrupt_frame_storage' \
+    'pending_thread_acquire' \
+    'pending_thread_release'; do
+    grep -Fq "$invariant" "$T" || {
+        echo "missing per-CPU CPL3 ownership invariant: $invariant" >&2
+        exit 1
+    }
+done
 
 # AP admission must preflight the entire AP set, complete all runtime state
 # transitions, and only then publish any CPU-local ONLINE bit.
@@ -207,6 +221,7 @@ for invariant in \
     'expected_process_threads' \
     'observed_process_threads >= expected_process_threads' \
     'process_thread_count < expected_process_threads' \
+    'thread_cpu_has_user_process_current(cpu)' \
     'AP scheduler admission states verified' \
     'pros_cpu_runtime_mark_online(' \
     '__atomic_store_n(&cpu->online, 1u, __ATOMIC_RELEASE)'; do
