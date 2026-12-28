@@ -12,22 +12,40 @@ mapfile -t timeout_values < <(
     sed -E 's/timeout (-k [0-9]+s )?([0-9]+)s.*/\2/'
 )
 
-if [[ "${#timeout_values[@]}" -ne 5 ]]; then
-  echo "::error::Expected exactly five QEMU boot-test commands (BIOS ISO/USB, no-APIC ISO, UEFI/OVMF two-vCPU ACPI, UEFI/OVMF four-vCPU SMP, and native BIOS); found ${#timeout_values[@]}"
+eight_vcpu_count=0
+if grep -Fq -- '-smp 8' "$workflow_file"; then
+  eight_vcpu_count=1
+fi
+expected_boot_count=$((5 + eight_vcpu_count))
+if [[ "${#timeout_values[@]}" -ne "$expected_boot_count" ]]; then
+  echo "::error::Expected $expected_boot_count QEMU boot-test commands (five standard fixtures plus an optional eight-vCPU UEFI fixture); found ${#timeout_values[@]}"
   exit 1
 fi
 
 thirty_second_count=0
 ninety_second_count=0
+one_hundred_twenty_second_count=0
 for seconds in "${timeout_values[@]}"; do
   case "$seconds" in
     30) ((thirty_second_count += 1)) ;;
     90) ((ninety_second_count += 1)) ;;
+    120) ((one_hundred_twenty_second_count += 1)) ;;
     *) ;;
   esac
 done
-if [[ "$thirty_second_count" -ne 3 || "$ninety_second_count" -ne 2 ]]; then
-  echo "::error::Expected three 30-second boot fixtures and two 90-second OVMF fixtures; found 30s=$thirty_second_count, 90s=$ninety_second_count"
+expected_one_hundred_twenty_second_count="$eight_vcpu_count"
+if [[ "$thirty_second_count" -ne 3 ||
+      "$ninety_second_count" -ne 2 ||
+      "$one_hundred_twenty_second_count" -ne "$expected_one_hundred_twenty_second_count" ]]; then
+  echo "::error::Expected three 30-second fixtures, two 90-second OVMF fixtures, and $expected_one_hundred_twenty_second_count 120-second eight-vCPU fixture(s); found 30s=$thirty_second_count, 90s=$ninety_second_count, 120s=$one_hundred_twenty_second_count"
+  exit 1
+fi
+
+if [[ "$eight_vcpu_count" -eq 1 ]] &&
+   { ! grep -Fq 'timeout -k 2s 120s qemu-system-x86_64' "$workflow_file" ||
+     ! grep -Fq -- '-smp 8' "$workflow_file" ||
+     ! grep -Fq 'UEFI/OVMF eight-vCPU validation passed:' "$workflow_file"; }; then
+  echo "::error::The eight-vCPU UEFI fixture must run eight CPUs, require the runtime acceptance marker, and use a bounded 120-second timeout."
   exit 1
 fi
 
@@ -48,4 +66,4 @@ if ! grep -Fq -- '-machine q35,accel=tcg' "$workflow_file" ||
   exit 1
 fi
 
-echo "QEMU boot timeout policy test passed (BIOS ISO/USB, no-APIC ISO, UEFI/OVMF two-vCPU ACPI, UEFI/OVMF four-vCPU/three-AP SMP startup, and native BIOS all have bounded timeouts)."
+echo "QEMU boot timeout policy test passed (three 30-second base fixtures, two 90-second UEFI 2/4-vCPU fixtures, native BIOS, and an optional 120-second eight-vCPU UEFI fixture)."
