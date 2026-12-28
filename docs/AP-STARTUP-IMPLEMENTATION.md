@@ -50,3 +50,15 @@ The checked-in SeaBIOS fixtures deliberately fail closed on ACPI table provenanc
 - Scheduler handoff accounting uses an atomic global counter and a process-scoped user-visible counter at aligned user-data offset +24. Offset +16 remains reserved for IPC receive-length output. The BSP user test waits for two actual handoffs with a bounded loop; the kernel completion syscall independently verifies global count, process-local count and worker-start marker.
 - The previous per-CPU RSP0 correction remains in place: AP scheduler changes do not overwrite the BSP's legacy TSS, and syscall/thread-reap validation uses the current CPU's validated RSP0.
 - Exact head `fa83e5caec5f5f834aaf60c7671d3cb2fd215976` passed Build/Boot and Security Architecture. UEFI four-vCPU serial output showed BSP + three APs online, AP-local timer/EOI, four reschedule IPI rounds, four remote TLB reclaim rounds, and two verified CPL3 handoffs in both counters. Native BIOS and ISO boot tests also passed; native BIOS still has no validated AP topology and is not counted as SMP evidence.
+
+
+## 2026-12-28 — cross-CPU IPC and multi-CPU teardown follow-up
+
+Two further runtime gates have now passed on exact staged PR heads:
+
+- PR #953 `4bd46adb92b2e45649ec1f1ff99b0436585f31ce`: Build/Boot [52230151948](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/52230151948) and Security Architecture [52230151956](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/52230151956) passed. UEFI/OVMF four-vCPU emitted the cross-CPU blocked CPL3 IPC wake/resume marker (receiver logical CPU 0, sender logical CPU 1).
+- PR #954 `5033937028354a0913a168f693de5e3d189bf035`: Build/Boot [52250451959](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/52250451959) and Security Architecture [52250452064](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/52250452064) passed. UEFI/OVMF four-vCPU emitted the multi-CPU process/thread teardown and deferred-stack-reclamation marker with three remote AP targets.
+
+The #954 Build/Boot run also executed the required path-mapping/QEMU-timeout, architecture/docs, paging-tree, PMM concurrency, Desktop/DML, Security Control Center, timer/IRQ, SMP scheduler/CPL3, kernel, ProsenjitFS diagnosis, exFAT, ISO QEMU, UEFI four-vCPU and Native BIOS QEMU gates; all steps passed. These are successive stacked exact-head results, not integrated-`main` validation. Keep the dependent PRs Draft and unmerged until ordered integration and review complete.
+
+The teardown proof is one bounded supervisor-initiated child-process scenario. It does not establish broad repeated AP teardown stress, a general userspace process-spawn/exit service, x2APIC, hot-plug/CPU stop, >4-vCPU scaling, Native BIOS AP startup or physical-hardware support. PR #794's separate VFS/initramfs branch still requires function/hunk reconciliation: it shares 12 changed files with the #948 SMP stack (including process/address-space/thread/syscall/boot/workflow/build paths), so do not merge it wholesale. Explicit per-page pins for asynchronous I/O/DMA also remain a separate lifetime requirement.
