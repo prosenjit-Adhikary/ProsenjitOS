@@ -213,6 +213,55 @@ grep -Fq 'pic_out8(0x21, 0xFEu)' "$ROOT/kernel/pic.c" || {
     echo "PIC initialization must mask every master IRQ except PIT IRQ0" >&2
     exit 1
 }
+
+# The legacy 8042 device is registered through the generic INPUT driver model.
+# Boot may initialize the event queue early, but must not probe the controller
+# until the manager and its self-tests have completed.
+grep -Fq 'pros_ps2_keyboard_driver_register()' "$KERNEL" || {
+    echo "kernel boot does not bind the PS/2 keyboard through the driver manager" >&2
+    exit 1
+}
+if grep -Fq 'pros_ps2_keyboard_init()' "$KERNEL"; then
+    echo "kernel boot still directly initializes PS/2 hardware outside the driver registry" >&2
+    exit 1
+fi
+manager_line="$(grep -nF 'pros_driver_manager_init()' "$KERNEL" | tail -n1 | cut -d: -f1)"
+selftest_line="$(grep -nF 'pros_driver_selftest()' "$KERNEL" | tail -n1 | cut -d: -f1)"
+keyboard_bind_line="$(grep -nF 'pros_ps2_keyboard_driver_register()' "$KERNEL" | tail -n1 | cut -d: -f1)"
+[[ -n "$manager_line" && -n "$selftest_line" && -n "$keyboard_bind_line" ]] &&
+    (( manager_line < selftest_line && selftest_line < keyboard_bind_line )) || {
+        echo "PS/2 driver must bind only after driver-manager self-test" >&2
+        exit 1
+    }
+grep -Fq '.class_id = PROS_DEVICE_CLASS_INPUT' "$ROOT/kernel/input.c" || {
+    echo "PS/2 keyboard is not registered as an INPUT-class device" >&2
+    exit 1
+}
+grep -Fq '.bus = PROS_DRIVER_BUS_PLATFORM' "$ROOT/kernel/input.c" || {
+    echo "PS/2 keyboard must use platform-bus identity rather than fabricated PCI identity" >&2
+    exit 1
+}
+grep -Fq '.probe_abort = ps2_driver_probe_abort' "$ROOT/kernel/input.c" || {
+    echo "PS/2 probe rollback callback is not registered" >&2
+    exit 1
+}
+grep -Fq 'pic_disable_irq(1u)' "$ROOT/kernel/input.c" || {
+    echo "PS/2 shutdown does not mask IRQ1 before controller teardown" >&2
+    exit 1
+}
+grep -Fq 'ps2_command(0xADu)' "$ROOT/kernel/input.c" || {
+    echo "PS/2 shutdown does not disable the first controller port" >&2
+    exit 1
+}
+grep -Fq 'int pic_disable_irq(uint8_t irq)' "$ROOT/kernel/pic.c" || {
+    echo "PIC controller has no IRQ mask operation for driver removal" >&2
+    exit 1
+}
+grep -Fq 'PS/2 keyboard input IRQ1 online; native INPUT driver bound' "$KERNEL" || {
+    echo "QEMU boot marker does not distinguish native driver binding from legacy direct init" >&2
+    exit 1
+}
+echo "ProsenjitOS: PS/2 keyboard native INPUT driver lifecycle invariants passed"
 echo "ProsenjitOS: PS/2 keyboard IRQ assembly and PIC routing invariants passed"
 
 echo "ProsenjitOS: timer IRQ assembly source invariants passed"
