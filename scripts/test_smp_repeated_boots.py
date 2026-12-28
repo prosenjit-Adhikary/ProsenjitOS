@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run exact-artifact 2/4-vCPU UEFI SMP v1 acceptance (50 consecutive each)."""
 from __future__ import annotations
-import hashlib, os, re, shutil, subprocess, sys
+import hashlib, os, re, shutil, signal, subprocess, sys, time
 from pathlib import Path
 
 RUNS = 50
@@ -97,6 +97,75 @@ def digest(path: Path) -> str:
             h.update(chunk)
     return h.hexdigest()
 
+def run_until_completion_marker(command: list[str], serial: Path,
+                                timeout: int = TIMEOUT) -> str:
+    """
+    Run one disposable QEMU instance until the kernel emits its final
+    completion marker. A hard timeout still fails a boot that never reaches
+    that marker. The serial file remains open until QEMU is reaped.
+    """
+    marker = "ProsenjitOS: CPL3 user-mode and IPC syscall test passed"
+    started = time.monotonic()
+    stopped_after_marker = False
+    timed_out = False
+
+    def stop_process_group(process: subprocess.Popen[bytes]) -> None:
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+
+    with serial.open("wb") as output:
+        process = subprocess.Popen(
+            command,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        while process.poll() is None:
+            if serial.exists():
+                try:
+                    tail = serial.read_bytes()[-8192:].decode("utf-8", errors="replace")
+                except OSError:
+                    tail = ""
+                if marker in tail:
+                    stopped_after_marker = True
+                    break
+            if time.monotonic() - started >= timeout:
+                timed_out = True
+                break
+            time.sleep(0.05)
+
+        if stopped_after_marker or timed_out:
+            stop_process_group(process)
+        else:
+            process.wait()
+
+    final_text = serial.read_text(errors="replace")
+    if timed_out and marker not in final_text:
+        raise TimeoutError(
+            f"QEMU did not emit final completion marker within {timeout}s; serial={serial}"
+        )
+    if marker not in final_text:
+        raise RuntimeError(
+            f"QEMU exited before final completion marker (exit={process.returncode}); serial={serial}"
+        )
+    if not stopped_after_marker and process.returncode != 0:
+        raise RuntimeError(
+            f"QEMU exited unexpectedly after completion marker (exit={process.returncode}); serial={serial}"
+        )
+    return "terminated-after-final-marker" if stopped_after_marker else f"exit-{process.returncode}"
+
+
+
 def fixture(vcpus: int, path: Path) -> None:
     ap_count = vcpus - 1
     cpus, aps = f"0x{vcpus:016X}", f"0x{ap_count:016X}"
@@ -168,7 +237,17 @@ def self_test() -> None:
                 pass
             else:
                 raise AssertionError("incomplete TLB ACK fixture was accepted")
-    print("SMP repeat harness self-test PASS: 2/4-vCPU markers, AP timer/EOI, cross-CPU IPC, CPL3 counters, four TLB rounds.")
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        probe = root / "early-stop.serial.log"
+        command = [
+            sys.executable, "-c",
+            "import sys,time; print('ProsenjitOS: CPL3 user-mode and IPC syscall test passed'); sys.stdout.flush(); time.sleep(5)",
+        ]
+        status = run_until_completion_marker(command, probe, timeout=2)
+        if status != "terminated-after-final-marker":
+            raise AssertionError(f"QEMU marker stop did not terminate early: {status}")
+    print("SMP repeat harness self-test PASS: 2/4-vCPU markers, AP timer/EOI, cross-CPU IPC, CPL3 counters, four TLB rounds, and bounded early QEMU stop.")
 
 def main() -> int:
     if sys.argv[1:] == ["--self-test"]:
@@ -204,7 +283,7 @@ def main() -> int:
             debug = run_dir / f"run_{run:02d}.debug.log"
             shutil.copyfile(vars_template, vars_file)
             command = [
-                "timeout", "-k", "2s", f"{TIMEOUT}s", "qemu-system-x86_64",
+                "qemu-system-x86_64",
                 "-machine", "q35,accel=tcg", "-cpu", "max", "-m", "1536M",
                 "-smp", str(vcpus),
                 "-drive", f"if=pflash,format=raw,unit=0,file={code},readonly=on",
@@ -214,14 +293,18 @@ def main() -> int:
                 "-d", "guest_errors", "-D", str(debug),
             ]
             print(f"::group::SMP repeat {vcpus}-vCPU run {run}/50; candidate={actual_workflow_sha}; source={actual_source_sha}; ISO={iso_sha}", flush=True)
-            with serial.open("wb") as output:
-                result = subprocess.run(command, stdout=output, stderr=subprocess.STDOUT, check=False)
+            try:
+                qemu_status = run_until_completion_marker(command, serial, TIMEOUT)
+            except (TimeoutError, RuntimeError) as error:
+                print(serial.read_text(errors="replace"), flush=True)
+                if debug.exists() and debug.stat().st_size:
+                    print(f"QEMU guest-error debug log for {vcpus}-vCPU run {run}/50:", flush=True)
+                    print(debug.read_text(errors="replace"), flush=True)
+                raise SystemExit(f"QEMU acceptance failed: vcpus={vcpus} run={run}/50: {error}; debug={debug}") from error
             print(serial.read_text(errors="replace"), flush=True)
             if debug.exists() and debug.stat().st_size:
                 print(f"QEMU guest-error debug log for {vcpus}-vCPU run {run}/50:", flush=True)
                 print(debug.read_text(errors="replace"), flush=True)
-            if result.returncode not in (0, 124):
-                raise SystemExit(f"QEMU failed: vcpus={vcpus} run={run}/50 exit={result.returncode}; serial={serial}; debug={debug}")
             try:
                 check_log(vcpus, serial)
             except ValueError as error:
@@ -230,9 +313,9 @@ def main() -> int:
                 raise SystemExit("the immutable ISO changed during repeated boot acceptance")
             serial_sha = digest(serial)
             debug_sha = digest(debug) if debug.exists() else hashlib.sha256(b"").hexdigest()
-            rows.append(f"{vcpus}\t{run}\t{result.returncode}\tPASS\t{actual_workflow_sha}\t{actual_source_sha}\t{iso_sha}\t{serial_sha}\t{debug_sha}")
+            rows.append(f"{vcpus}\t{run}\t{qemu_status}\tPASS\t{actual_workflow_sha}\t{actual_source_sha}\t{iso_sha}\t{serial_sha}\t{debug_sha}")
             summary.write_text("\n".join(rows) + "\n")
-            print(f"SMP_REPEAT_PASS vcpus={vcpus} run={run}/50 qemu_exit={result.returncode} serial_sha={serial_sha} debug_sha={debug_sha}", flush=True)
+            print(f"SMP_REPEAT_PASS vcpus={vcpus} run={run}/50 qemu_exit={qemu_status} serial_sha={serial_sha} debug_sha={debug_sha}", flush=True)
             print("::endgroup::", flush=True)
         print(f"SMP_REPEAT_SERIES_PASS vcpus={vcpus} passed=50 failed=0 candidate={actual_workflow_sha}", flush=True)
     report = [
