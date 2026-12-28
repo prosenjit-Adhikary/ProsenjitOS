@@ -1636,20 +1636,26 @@ static struct pros_interrupt_frame *thread_schedule_interrupt_internal(
      * case this frame belongs to the idle loop, not to a blocked thread.
      */
     if (prev) {
-        __atomic_store_n(&prev->interrupt_frame, thread_capture_interrupt_frame(
-            prev, current_frame, frame_kind), __ATOMIC_RELEASE);
-        if (!prev->interrupt_frame) {
+        /* Invalidate the old privilege tag before publishing this new frame. */
+        __atomic_store_n(&prev->interrupt_frame_kind, PROS_INTERRUPT_FRAME_NONE,
+                         __ATOMIC_RELEASE);
+        struct pros_interrupt_frame *saved_frame =
+            thread_capture_interrupt_frame(prev, current_frame, frame_kind);
+        __atomic_store_n(&prev->interrupt_frame, saved_frame, __ATOMIC_RELEASE);
+        if (!saved_frame) {
             if (prev->wait_channel ||
                 __atomic_load_n(&prev->blocked_object, __ATOMIC_ACQUIRE) != 0)
                 thread_cancel_ipc_wait(prev);
             prev->blocked_syscall = 0;
-            prev->interrupt_frame = 0;
-            prev->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+            __atomic_store_n(&prev->interrupt_frame, 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&prev->interrupt_frame_kind,
+                             PROS_INTERRUPT_FRAME_NONE, __ATOMIC_RELEASE);
             prev->state = PROS_THREAD_DEAD;
             thread_clear_current_segment_state();
             thread_park_on_bootstrap_stack();
         }
-        __atomic_store_n(&prev->interrupt_frame_kind, (uint32_t)frame_kind, __ATOMIC_RELEASE);
+        __atomic_store_n(&prev->interrupt_frame_kind, (uint32_t)frame_kind,
+                         __ATOMIC_RELEASE);
 
         /*
          * A sender may have queued a message while this thread's old frame
