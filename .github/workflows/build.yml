@@ -615,6 +615,7 @@ jobs:
           require_uefi_log "ProsenjitOS: CPL3 user-visible handoff probe published; process-local counter=0"
           require_uefi_log "ProsenjitOS: CPL3 spare process worker queued after AP admission; runnable worker reserve=0x0000000000000001"
           require_uefi_log "ProsenjitOS: CPL3 timer-driven user-to-user preemption passed; handoffs="
+          require_uefi_log "ProsenjitOS: SMP cross-CPU blocked IPC wake/resume passed; receiver CPU="
           if grep -Eq 'ProsenjitOS: ERROR |ProsenjitOS: CPU exception vector|ProsenjitOS: exception error code|ProsenjitOS: triple fault' build/qemu-uefi-serial.log; then
             echo "::error::UEFI SMP runtime emitted a kernel error or CPU exception."
             grep -En 'ProsenjitOS: ERROR |ProsenjitOS: CPU exception vector|ProsenjitOS: exception error code|ProsenjitOS: triple fault' build/qemu-uefi-serial.log || true
