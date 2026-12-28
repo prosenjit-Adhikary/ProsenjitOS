@@ -316,17 +316,10 @@ call = entry.find("call thread_bootstrap")
 if min(stack, sti, call) < 0 or not stack < sti < call:
     raise SystemExit("first-run trampoline must install its owned stack before STI/C entry")
 PY
-grep -Fq 'kernel_smp_thread_start_trace' "$ROOT/kernel/context_switch.asm"
-grep -Fq 'extern kernel_smp_thread_start_trace_next' "$ROOT/kernel/context_switch.asm"
-grep -Fq 'jz near .bad_initial_stack' "$ROOT/kernel/context_switch.asm"
-grep -Fq 'jae near .bad_initial_stack' "$ROOT/kernel/context_switch.asm"
-grep -Fq 'lock xadd dword [rel kernel_smp_thread_start_trace_next]' "$ROOT/kernel/context_switch.asm"
+! grep -Fq 'kernel_smp_thread_start_trace' "$ROOT/kernel/context_switch.asm"
+! grep -Fq 'kernel_smp_thread_start_trace_next' "$K"
 grep -Fq 'cli' "$ROOT/kernel/context_switch.asm"
-grep -Fq 'rdmsr' "$ROOT/kernel/context_switch.asm"
-grep -Fq 'kernel_smp_thread_start_trace[64][7]' "$K"
-grep -Fq 'kernel_smp_thread_start_trace_next' "$K"
 grep -Fq '__atomic_compare_exchange_n(&exception_dispatch_active' "$K"
-grep -Fq 'thread-start trace slot=' "$K"
 python3 - "$K" <<'PY'
 from pathlib import Path
 import sys
