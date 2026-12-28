@@ -1896,7 +1896,8 @@ static int kernel_smp_map_private_user_stack(
 static int kernel_smp_prepare_user_worker_thread(
     struct pros_thread *thread, struct pros_process *process,
     uint64_t tid, uint64_t user_text_start, uint64_t user_text_end,
-    uint64_t user_stack_top, uint64_t user_entry, uint64_t user_argument, uint64_t cpu_affinity_mask)
+    uint64_t user_stack_top, uint64_t user_entry, uint64_t user_argument,
+    uint64_t cpu_affinity_mask)
 {
     struct pros_interrupt_frame *frame;
 
