@@ -294,7 +294,7 @@ grep -Fq 'mov rcx, [r12 + 344]' "$ROOT/kernel/context_switch.asm"
 grep -Fq 'kernel_smp_thread_start_trace' "$ROOT/kernel/context_switch.asm"
 grep -Fq 'mov rax, [r12 + 408]' "$ROOT/kernel/context_switch.asm"
 grep -Fq 'rdmsr' "$ROOT/kernel/context_switch.asm"
-grep -Fq 'kernel_smp_thread_start_trace[PROS_CPU_TOPOLOGY_MAX_CPUS][6]' "$K"
+grep -Fq 'kernel_smp_thread_start_trace[PROS_CPU_TOPOLOGY_MAX_CPUS][7]' "$K"
 grep -Fq '__atomic_compare_exchange_n(&exception_dispatch_active' "$K"
 grep -Fq 'thread-start trace CPU=' "$K"
 python3 - "$K" <<'PY'
