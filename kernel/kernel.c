@@ -950,10 +950,22 @@ static int xhci_usb_fatfs_persistence_test(struct pros_usb_msc *msc)
         mount_active = 1u;
 
         failed_stage = 2u; /* create/open for write */
+        pros_fatfs_provider_reset_diagnostics();
         rc = vfs_kernel_file_open(mount, path,
             PROS_VFS_O_READ | PROS_VFS_O_WRITE | PROS_VFS_O_CREATE, &file);
-        if (rc != PROS_VFS_OK)
+        if (rc != PROS_VFS_OK) {
+            uint32_t provider_site = 0u;
+            int provider_result = 0;
+            pros_fatfs_provider_get_diagnostics(&provider_site, &provider_result);
+            serial_write("ProsenjitOS: USB file-open provider site = ");
+            serial_hex64(provider_site);
+            serial_write("; FatFs result = ");
+            serial_hex64((uint64_t)(int64_t)provider_result);
+            serial_write("; VFS rc = ");
+            serial_hex64((uint64_t)(int64_t)rc);
+            serial_write("\\n");
             goto failed;
+        }
         file_open = 1u;
         failed_stage = 3u; /* write payload */
         rc = vfs_file_write(&file, payload,
