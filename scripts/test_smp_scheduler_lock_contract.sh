@@ -41,6 +41,8 @@ grep -Fq 'thread_process_reapable(process)' "$P"
 grep -Fq '__atomic_load_n(&process->object.refcount, __ATOMIC_ACQUIRE) == 2u' "$P"
 grep -Fq 'process_thread_publish_begin(const struct pros_process *process' "$P"
 grep -Fq 'process_thread_publish_end(uint64_t flags)' "$P"
+grep -Fq 'process_thread_publish_begin(next->process, &process_flags)' "$T"
+grep -Fq 'process_thread_publish_end(process_flags)' "$T"
 
 # A thread/stack cannot be reclaimed while any CPU still owns its execution,
 # delayed-release slot, or TSS RSP0 mapping.
@@ -144,14 +146,14 @@ runnable = publish.find("thread_process_runnable(next)")
 switch = publish.find("pros_segment_state_switch(thread_current_local(), next)")
 current = publish.find("thread_set_current_local(next)")
 process_unlock = publish.find("process_thread_publish_end(process_flags)")
-if min(process_lock, thread_lock, acquire, state, runnable, switch, current, process_unlock) < 0 or not (
-    process_lock < thread_lock < acquire < state < runnable < switch < current <
-    publish.find("thread_pending_acquire_clear_locked(next)") < thread_lock + 100000 and
-    process_unlock > publish.find("thread_registry_lock_release(registry_flags)")
+clear = publish.find("thread_pending_acquire_clear_locked(next)")
+thread_unlock = publish.find("thread_registry_lock_release(registry_flags)")
+if min(process_lock, thread_lock, acquire, state, runnable, switch, current,
+       clear, thread_unlock, process_unlock) < 0 or not (
+    process_lock < thread_lock < acquire < state < runnable < switch <
+    current < clear < thread_unlock < process_unlock
 ):
     raise SystemExit("process admission must stay locked across the final thread publication (process -> thread lock order)")
-
-process = Path(sys.argv[0]).parent.parent / "kernel/process.c"
 PY
 grep -Fq 'pending_thread_acquire' "$ROOT/kernel/include/cpu_local.h"
 grep -Fq '_Atomic uint32_t state' "$ROOT/kernel/include/thread.h"
