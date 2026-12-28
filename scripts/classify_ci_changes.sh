@@ -32,7 +32,7 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   [[ -n "$path" ]] || continue
 
   case "$path" in
-    *.md|*.markdown|boot/native_*|include/abi/boot.h|kernel/boot_protocol.c|kernel/include/boot_protocol.h|kernel/rootfs.c|kernel/include/rootfs.h|kernel/vfs.c|kernel/include/vfs.h)
+    *.md|*.markdown|boot/native_*|include/abi/boot.h|kernel/boot_protocol.c|kernel/include/boot_protocol.h|kernel/rootfs.c|kernel/include/rootfs.h|kernel/vfs.c|kernel/include/vfs.h|kernel/storage.c|kernel/include/storage.h|kernel/prosenjitfs.c|include/prosenjitfs.h)
       # Boot and root-filesystem lifecycle changes must be checked against
       # their documented architecture even when no Markdown changed.
       doc_check=true
@@ -133,6 +133,16 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
     boot/native_*)
       kernel_build=true
+      native_build=true
+      native_boot=true
+      ;;
+  esac
+
+  case "$path" in
+    tests/storage_root_selector_test.c)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
       native_build=true
       native_boot=true
       ;;

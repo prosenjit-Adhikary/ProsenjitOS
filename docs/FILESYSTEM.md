@@ -3533,3 +3533,13 @@ This is the latest status snapshot for the current `main` revision. It clarifies
 Keep these validations pending until real hardware and recorded evidence are available. Never infer physical durability or hardware safety from QEMU, mocks, or software fault injection. The FS-14 campaign remains tracked separately in [PR #602](https://github.com/prosenjit-Adhikary/ProsenjitOS/pull/602).
 
 **Conclusion:** no additional non-physical ProsenjitFS v1 completion gate is currently identified as pending. Future code changes must still pass the one-PR-at-a-time source review and exact-head Build/boot-test plus Security checks before merge.
+
+
+## Native root candidate selector — mainline implementation slice
+
+- `pros_storage_select_native_root()` accepts one caller-designated block device only. The caller must establish trusted boot-device identity before calling it; the selector does not enumerate devices or treat BIOS EDD locator bytes as authentication.
+- The selector parses the bounded MBR/GPT partition table and probes each eligible partition through the native ProsenjitFS VFS probe. A valid external/provider filesystem is skipped, never selected as root.
+- Exactly one valid native candidate is required. No candidate returns unsupported; multiple candidates return ambiguous; a native signature with invalid redundant-superblock metadata returns corruption; I/O errors abort selection. The output partition is unchanged on every failure.
+- Partitions below the public ProsenjitFS v1 minimum geometry are ineligible. Partition type and filesystem-provider registration are not evidence of native-root eligibility.
+- Host policy tests cover provider-before-native ordering, blank/FAT-only media, multiple candidates, corruption, I/O failure, and unchanged output on failure. The kernel storage self-test exercises the production ProsenjitFS formatter and probe for positive, corrupt, I/O-failure, and ambiguous cases.
+- **Boundary:** this selector does not authenticate the device, mount or publish the root, bind process root/cwd, or launch `/init`. Those remain separate integration gates. Root publication must continue using the lifetime-safe API already merged in PR #955.
