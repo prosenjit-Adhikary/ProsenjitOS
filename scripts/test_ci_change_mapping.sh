@@ -137,6 +137,9 @@ run_case native-loader boot/native_stage2.asm \
 run_case native-stage2-edd-fixture scripts/test_bios_edd_stage2_fixture.sh \
   doc_check true kernel_build true native_build true native_boot true iso_build false iso_boot false fs_diag true
 
+run_case native-stage2-edd-source-contract scripts/test_native_stage2_edd.sh \
+  doc_check true kernel_build true native_build true native_boot true iso_build false iso_boot false fs_diag true
+
 run_case boot-protocol-wire-abi include/abi/boot.h \
   doc_check true kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
 

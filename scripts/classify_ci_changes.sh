@@ -118,7 +118,7 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   # GRUB configuration is an ISO boot contract; common entry/header code is
   # shared by GRUB and native BIOS and must be tested through both paths.
   case "$path" in
-    scripts/test_bios_edd_stage2_fixture.sh)
+    scripts/test_bios_edd_stage2_fixture.sh|scripts/test_native_stage2_edd.sh)
       doc_check=true
       kernel_build=true
       native_build=true
