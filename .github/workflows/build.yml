@@ -211,9 +211,10 @@ jobs:
                   resolved = (path.parent / destination).resolve()
                   if not resolved.exists():
                       raise SystemExit(f"Broken local Markdown link in {path}: {destination}")
-          print("Changed Markdown files: code fences and local links validated.")
+          print(f"Changed Markdown files checked: {len(paths)}")
           PY
           bash scripts/test_boot_architecture_contract.sh
+          python3 scripts/test_sync_architecture_contracts.py
           python3 scripts/test_sync_architecture_contracts.py
 
       - name: Run native Paint core regression tests

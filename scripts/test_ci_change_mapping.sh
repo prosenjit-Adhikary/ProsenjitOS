@@ -173,6 +173,24 @@ run_case vfs-mount-lifecycle kernel/vfs.c \
 run_case vfs-mount-lifecycle-header kernel/include/vfs.h \
   doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
 
+run_case boot-protocol-wire-abi include/abi/boot.h \
+  doc_check true kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+
+run_case boot-protocol-parser kernel/boot_protocol.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+
+run_case rootfs-lifecycle-runtime kernel/rootfs.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+
+run_case rootfs-lifecycle-header kernel/include/rootfs.h \
+  doc_check true kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+
+run_case vfs-mount-lifecycle kernel/vfs.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
+run_case vfs-mount-lifecycle-header kernel/include/vfs.h \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
 run_case native-stage2-acpi-memory-map-test scripts/test_native_stage2_memory_map.sh \
   kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
 
@@ -211,6 +229,42 @@ run_case irq-state-helper kernel/include/irq_state.h \
 
 run_case sync-source-contract scripts/test_sync_architecture_contracts.py \
   doc_check true kernel_build false iso_build false iso_boot false native_build false native_boot false
+
+run_case cpu-local-identity-registry kernel/cpu_local.c \
+  kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+
+run_case cpu-local-offline-candidate tests/cpu_local_test.c \
+  kernel_build true iso_build true iso_boot true native_build false native_boot false timer_tests true fs_diag true
+
+run_case ap-current-cpu-resolver kernel/kernel.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+
+run_case ticket-lock-host-test tests/ticket_lock_test.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+
+run_case pci-ticket-lock-runtime kernel/pci.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
+run_case ticket-lock-header kernel/include/ticket_lock.h \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
+run_case irq-state-helper kernel/include/irq_state.h \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
+run_case sync-source-contract scripts/test_sync_architecture_contracts.py \
+  doc_check true kernel_build false iso_build false iso_boot false native_build false native_boot false
+
+run_case ap-trampoline-page-host-test tests/ap_trampoline_page_test.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+
+run_case ap-startup-mailbox-host-test tests/ap_startup_mailbox_test.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+
+run_case ap-trampoline-assembly boot/ap_trampoline.asm \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+
+run_case ap-long-mode-transition-assembly boot/ap_long_mode_transition.asm \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
 
 run_case pci-bar-transaction kernel/pci.c \
   doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
