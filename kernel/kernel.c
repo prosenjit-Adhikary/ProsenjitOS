@@ -2413,7 +2413,7 @@ static int kernel_smp_runtime_tlb_reclaim_verify(
                 serial_hex64(eois);
                 serial_write("/");
                 serial_hex64(eois_before[i]);
-                serial_write("\\n");
+                serial_write("\n");
                 return -11;
             }
         }
@@ -3092,12 +3092,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                               : "a"(1u), "c"(0u) : "memory");
             leaf1_ecx = ecx;
             if (edx != leaf1_edx) {
-                serial_write("ProsenjitOS: ERROR BSP CPUID snapshot changed between entry and C\\n");
+                serial_write("ProsenjitOS: ERROR BSP CPUID snapshot changed between entry and C\n");
                 for (;;) __asm__ volatile ("cli; hlt");
             }
             (void)ebx;
         } else if (leaf1_edx != 0u) {
-            serial_write("ProsenjitOS: ERROR invalid BSP CPUID.01H snapshot\\n");
+            serial_write("ProsenjitOS: ERROR invalid BSP CPUID.01H snapshot\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
         if (max_extended_leaf >= 0x80000001u) {
@@ -3109,7 +3109,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         if (pros_cpu_features_decode(max_basic_leaf, leaf1_ecx, leaf1_edx,
                                      max_extended_leaf, ext1_edx,
                                      &boot_cpu_features) != 0) {
-            serial_write("ProsenjitOS: ERROR BSP CPUID feature decode failed\\n");
+            serial_write("ProsenjitOS: ERROR BSP CPUID feature decode failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
         serial_write("ProsenjitOS: BSP CPUID MSR/PAE/APIC/LM/NX/x2APIC = ");
@@ -3118,11 +3118,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_hex64(boot_cpu_features.has_apic); serial_write("/");
         serial_hex64(boot_cpu_features.has_long_mode); serial_write("/");
         serial_hex64(boot_cpu_features.has_nx); serial_write("/");
-        serial_hex64(boot_cpu_features.has_x2apic); serial_write("\\n");
+        serial_hex64(boot_cpu_features.has_x2apic); serial_write("\n");
         missing = pros_cpu_features_required_missing(&boot_cpu_features);
         if (missing != 0u) {
             serial_write("ProsenjitOS: ERROR BSP missing required x86-64/SMP features; mask=");
-            serial_hex64(missing); serial_write("\\n");
+            serial_hex64(missing); serial_write("\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
     }
@@ -3202,29 +3202,29 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             serial_write("ProsenjitOS: ERROR invalid ProsenjitOS Boot Protocol v1 block\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
-        serial_write("ProsenjitOS: ProsenjitOS Boot Protocol v1 validated\\n");
+        serial_write("ProsenjitOS: ProsenjitOS Boot Protocol v1 validated\n");
         if (boot_v1_view.header->boot_device_kind ==
             PROSENJIT_BOOT_DEVICE_BIOS_EDD_V1) {
             const struct pros_boot_v1_bios_edd_locator *locator = 0;
             if (pros_boot_v1_decode_bios_edd_locator(
                     boot_v1_view.boot_device,
                     boot_v1_view.header->boot_device_size, &locator) != 0) {
-                serial_write("ProsenjitOS: ERROR invalid BIOS EDD locator\\n");
+                serial_write("ProsenjitOS: ERROR invalid BIOS EDD locator\n");
                 for (;;) __asm__ volatile ("cli; hlt");
             }
             (void)locator;
-            serial_write("ProsenjitOS: BIOS EDD boot-device hint validated (firmware-local only; not a block-device identity)\\n");
+            serial_write("ProsenjitOS: BIOS EDD boot-device hint validated (firmware-local only; not a block-device identity)\n");
         } else if (boot_v1_view.header->boot_device_kind ==
                    PROSENJIT_BOOT_DEVICE_BIOS_EDD_PATH_V1) {
             const struct pros_boot_v1_bios_edd_path_locator *locator = 0;
             if (pros_boot_v1_decode_bios_edd_path_locator(
                     boot_v1_view.boot_device,
                     boot_v1_view.header->boot_device_size, &locator) != 0) {
-                serial_write("ProsenjitOS: ERROR invalid BIOS EDD 3.0 path locator\\n");
+                serial_write("ProsenjitOS: ERROR invalid BIOS EDD 3.0 path locator\n");
                 for (;;) __asm__ volatile ("cli; hlt");
             }
             (void)locator;
-            serial_write("ProsenjitOS: BIOS EDD 3.0 path hint validated (firmware-local only; not a block-device identity)\\n");
+            serial_write("ProsenjitOS: BIOS EDD 3.0 path hint validated (firmware-local only; not a block-device identity)\n");
         }
         acpi_capture_boot_rsdp(original_boot_magic, original_boot_info,
                                &boot_v1_view);
