@@ -15,24 +15,43 @@
 } while (0)
 
 static struct pros_cpu_local *selected_cpu;
-static uint32_t validate_calls;
+static uint32_t pin_calls;
+static uint32_t unpin_calls;
 static uint32_t copy_from_calls;
 static uint32_t copy_to_calls;
+static int fail_next_pin;
+static int copy_result;
 
 struct pros_cpu_local *kernel_cpu_current_local(void)
 {
     return selected_cpu;
 }
 
-int address_space_validate_user_range(const struct pros_address_space *space,
-                                      uint64_t address, uint64_t size,
-                                      int write_access)
+int address_space_pin_user_range(struct pros_address_space *space,
+                                 uint64_t address, uint64_t size,
+                                 int write_access,
+                                 struct pros_user_range_pin *pin)
 {
-    (void)space;
     (void)address;
     (void)size;
     (void)write_access;
-    ++validate_calls;
+    ++pin_calls;
+    if (!space || !pin || fail_next_pin) {
+        fail_next_pin = 0;
+        return -1;
+    }
+    pin->space = space;
+    pin->active = 1u;
+    return 0;
+}
+
+int address_space_unpin_user_range(struct pros_user_range_pin *pin)
+{
+    if (!pin || pin->active != 1u || !pin->space)
+        return -1;
+    pin->space = 0;
+    pin->active = 0u;
+    ++unpin_calls;
     return 0;
 }
 
@@ -42,7 +61,7 @@ int copy_from_user_asm(void *destination, const void *source, uint64_t size)
     (void)source;
     (void)size;
     ++copy_from_calls;
-    return 0;
+    return copy_result;
 }
 
 int copy_to_user_asm(void *destination, const void *source, uint64_t size)
@@ -51,7 +70,7 @@ int copy_to_user_asm(void *destination, const void *source, uint64_t size)
     (void)source;
     (void)size;
     ++copy_to_calls;
-    return 0;
+    return copy_result;
 }
 
 static void init_cpu(struct pros_cpu_local *cpu, uint32_t id, uint32_t is_bsp)
@@ -109,7 +128,17 @@ int main(void)
     CHECK(copy_from_user(&space, buffer, 0x80000000u, sizeof(buffer)) == 0);
     CHECK(copy_to_user(&space, 0x80000000u, buffer, sizeof(buffer)) == 0);
     CHECK(copy_from_calls == 1u && copy_to_calls == 1u);
-    CHECK(validate_calls == 2u);
+    CHECK(pin_calls == 2u && unpin_calls == 2u);
+
+    /* A failed pin must not touch user memory or attempt an unpin. */
+    fail_next_pin = 1;
+    CHECK(copy_from_user(&space, buffer, 0x80000000u, sizeof(buffer)) == -1);
+    CHECK(copy_from_calls == 1u && unpin_calls == 2u);
+
+    /* A faulting assembly copy must still retire its address-space pin. */
+    copy_result = -1;
+    CHECK(copy_to_user(&space, 0x80000000u, buffer, sizeof(buffer)) == -1);
+    CHECK(copy_to_calls == 2u && pin_calls == 4u && unpin_calls == 3u);
 
     selected_cpu = 0;
     CHECK(percpu_init() == -1);
