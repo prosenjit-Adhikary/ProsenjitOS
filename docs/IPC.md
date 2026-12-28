@@ -86,3 +86,12 @@ case parks in an interruptible halt loop with `current_thread` detached; a later
 interrupt can dispatch a newly runnable thread without overwriting the blocked
 thread's saved interrupt frame. This is a single-CPU fallback, not a substitute for
 a proper idle thread and synchronized wakeup semantics.
+
+
+## Interrupt-frame and wakeup contract
+
+The current implementation uses a typed interrupt-frame ABI documented in [interrupt-frame-abi.md](architecture/interrupt-frame-abi.md). The common saved-register prefix is 15 GPRs; the CPL0 IRET tail is 18 qwords total, while a CPL3 frame is 20 qwords and includes user RSP/SS. CPL3 frames are copied into thread-owned storage before the transient entry stack is reused. The scheduler validates frame kind and selectors before returning through a saved frame.
+
+For a blocking CPL3 receive, the syscall invalidates any stale saved frame and publishes the blocked syscall identity before waiter registration. The scheduler captures the fresh CPL3 frame and retries a wake for a message that arrived during the entry-to-frame-publication window. A wake updates the stable saved frame's return value and rewinds RIP to retry the two-byte INT instruction before queueing the receiver. The queue-already-nonempty race is handled by the receive retry path.
+
+These measures define the current single-CPU implementation path; they do **not** establish SMP safety. Channel-lock to scheduler/run-queue lock ordering, concurrent frame publication/wakeup, CPU migration, and per-CPU interrupt/stack ownership still require a reviewed synchronization protocol and multi-vCPU runtime tests. Do not infer SMP readiness from the single-CPU QEMU regressions.

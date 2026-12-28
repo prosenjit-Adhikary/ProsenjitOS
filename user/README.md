@@ -6,7 +6,7 @@ User-mode programs and services are outside the kernel image.
 
 ELF loader -> process creation -> init/service manager -> display/input service boundary -> existing Xorg/X11 or Wayland -> XFCE session -> desktop applications.
 
-The versioned display/input contracts live in `include/abi/display.h` and `include/abi/input.h`. They do not grant userspace direct hardware access.
+The versioned display/input contracts live in `include/abi/display.h` and `include/abi/input.h`. The shared desktop message contract in `include/abi/desktop.h` defines userspace window, input, clipboard, and audio request envelopes; it is not a syscall or production service. These contracts do not grant userspace direct hardware access.
 
 ## Current status
 
@@ -35,6 +35,4 @@ unit tests with:
 make desktop-unit-test
 ```
 
-The test target compiles only the DML registry and its unit tests; it does not
-build the kernel, create an ISO, or run QEMU. Until it has actually been run,
-its results remain unverified.
+Run the DML registry and shared desktop ABI host suites together with `make desktop-tests`. They compile isolated host tests and do not build the kernel, create an ISO, or run QEMU. Passing these tests does not prove a production IPC receiver or graphical desktop is running.

@@ -11,6 +11,10 @@
 #define PROS_STORAGE_EIO      -2
 #define PROS_STORAGE_EOVERFLOW -3
 #define PROS_STORAGE_ENOTSUP -4
+#define PROS_STORAGE_ENODEV -5
+#define PROS_STORAGE_EAMBIGUOUS -6
+#define PROS_STORAGE_EIDENTITY -7
+#define PROS_STORAGE_ECORRUPT -8
 
 #define PROS_STORAGE_MAX_VOLUMES 8u
 
@@ -32,6 +36,11 @@ int pros_storage_discover(struct pros_block_device *device,
                           struct pros_storage_volume *volumes,
                           uint32_t capacity,
                           uint32_t *count);
+
+int pros_storage_select_native_root(struct pros_block_device *boot_device,
+                                    struct pros_partition *selected);
+uint32_t pros_storage_root_last_stage(void);
+int pros_storage_root_last_error(void);
 
 int pros_storage_mount_volume(struct pros_storage_volume *,
                               struct pros_vfs_mount *, uint8_t read_only);

@@ -34,8 +34,18 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   [[ -n "$path" ]] || continue
 
   case "$path" in
-    *.md|*.markdown)
+    *.md|*.markdown|boot/native_*|include/abi/boot.h|kernel/boot_protocol.c|kernel/include/boot_protocol.h|kernel/rootfs.c|kernel/include/rootfs.h|kernel/vfs.c|kernel/include/vfs.h|kernel/storage.c|kernel/include/storage.h|kernel/prosenjitfs.c|include/prosenjitfs.h)
+      # Boot and root-filesystem lifecycle changes must be checked against
+      # their documented architecture even when no Markdown changed.
       doc_check=true
+      ;;
+  esac
+
+  case "$path" in
+    kernel/pci.c|kernel/include/pci.h)
+      doc_check=true
+      native_build=true
+      native_boot=true
       ;;
   esac
 
@@ -262,6 +272,15 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   # GRUB configuration is an ISO boot contract; common entry/header code is
   # shared by GRUB and native BIOS and must be tested through both paths.
   case "$path" in
+    scripts/test_bios_edd_stage2_fixture.sh|scripts/test_native_stage2_edd.sh)
+      doc_check=true
+      kernel_build=true
+      native_build=true
+      native_boot=true
+      ;;
+  esac
+
+  case "$path" in
     boot/grub.cfg)
       kernel_build=true
       iso_build=true
@@ -277,6 +296,16 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
     boot/native_*)
       kernel_build=true
+      native_build=true
+      native_boot=true
+      ;;
+  esac
+
+  case "$path" in
+    tests/storage_root_selector_test.c)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
       native_build=true
       native_boot=true
       ;;
@@ -348,7 +377,7 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   # or inspect. The timer/stack scripts also inspect scheduler, IPC, syscall,
   # interrupt-frame and boot-entry source contracts.
   case "$path" in
-    user/desktop/*|tests/desktop_manager_test.c|scripts/desktop_complete.sh|scripts/test_desktop_manager.sh)
+    user/desktop/*|tests/desktop_manager_test.c|scripts/desktop_complete.sh|scripts/test_desktop_manager.sh|include/abi/desktop.h|tests/desktop_abi_test.c|scripts/test_desktop_abi.sh)
       desktop_tests=true
       ;;
     user/security/*|tests/security_control_center_service_test.c|scripts/test_security_control_center_service.sh)

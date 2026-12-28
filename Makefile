@@ -6,7 +6,7 @@ AS := nasm
 CFLAGS := -m64 -march=x86-64 -mtune=generic -mno-bmi2 -ffreestanding -fno-pie -fno-stack-protector -mno-red-zone -mno-sse -mno-mmx -Wall -Wextra -Werror -O2
 LDFLAGS := -nostdlib -z max-page-size=0x1000
 
-.PHONY: all iso clean run desktop-unit-test security-service-test pmm-concurrency-test paging-lock-contract-test
+.PHONY: all iso clean run desktop-unit-test paint-unit-test desktop-abi-test desktop-tests security-service-test pmm-concurrency-test paging-lock-contract-test
 
 all: iso
 
@@ -24,9 +24,20 @@ run: iso
 desktop-unit-test:
 	bash scripts/test_desktop_manager.sh
 
+# Host-side tests for the versioned shared desktop message contract.
+desktop-abi-test:
+	bash scripts/test_desktop_abi.sh
+
+# Run all isolated desktop contract suites; neither target boots the OS.
+desktop-tests: desktop-unit-test desktop-abi-test
+
 # Host-side tests for the isolated Security Control Center dispatcher.
 security-service-test:
 	bash scripts/test_security_control_center_service.sh
+
+# Host-side raster drawing, frontend-controller, and BMP regression tests.
+paint-unit-test:
+	bash scripts/test_paint_core.sh
 
 # Host-side concurrent stress test for the physical page allocator.
 pmm-concurrency-test:

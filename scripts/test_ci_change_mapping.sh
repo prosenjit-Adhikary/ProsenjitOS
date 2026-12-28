@@ -192,7 +192,46 @@ run_case shared-entry boot/entry.asm \
   kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
 
 run_case native-loader boot/native_stage2.asm \
-  kernel_build true native_build true native_boot true iso_build false iso_boot false fs_diag true
+  doc_check true kernel_build true native_build true native_boot true iso_build false iso_boot false fs_diag true
+
+run_case native-stage2-edd-fixture scripts/test_bios_edd_stage2_fixture.sh \
+  doc_check true kernel_build true native_build true native_boot true iso_build false iso_boot false fs_diag true
+
+run_case native-stage2-edd-source-contract scripts/test_native_stage2_edd.sh \
+  doc_check true kernel_build true native_build true native_boot true iso_build false iso_boot false fs_diag true
+
+run_case boot-protocol-wire-abi include/abi/boot.h \
+  doc_check true kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+
+run_case boot-protocol-parser kernel/boot_protocol.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+run_case storage-root-selector-implementation kernel/storage.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
+run_case storage-root-selector-api kernel/include/storage.h \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
+run_case native-prosenjitfs-probe kernel/prosenjitfs.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
+run_case native-prosenjitfs-api include/prosenjitfs.h \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
+run_case storage-root-selector-host-test tests/storage_root_selector_test.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
+
+run_case rootfs-lifecycle-runtime kernel/rootfs.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+
+run_case rootfs-lifecycle-header kernel/include/rootfs.h \
+  doc_check true kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+
+run_case vfs-mount-lifecycle kernel/vfs.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
+run_case vfs-mount-lifecycle-header kernel/include/vfs.h \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
 
 run_case native-stage2-acpi-memory-map-test scripts/test_native_stage2_memory_map.sh \
   kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
@@ -434,5 +473,15 @@ run_case ap-private-gdt-tss-assembly kernel/idt.asm \
 
 run_case ap-entry-contract-test tests/ap_entry_contract_test.sh \
   doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+
+
+run_case pci-bar-transaction kernel/pci.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
+run_case pci-bar-api kernel/include/pci.h \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
+run_case pci-resource-architecture docs/PCI-RESOURCE-ARCHITECTURE.md \
+  doc_check true kernel_build false iso_build false iso_boot false native_build false native_boot false
 
 echo "ProsenjitOS CI changed-path dependency mapping tests passed."

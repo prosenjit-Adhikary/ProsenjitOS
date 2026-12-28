@@ -304,6 +304,22 @@ static void vfs_mount_operation_leave(struct pros_vfs_mount *mount)
     (void)__atomic_fetch_sub(&mount->lifecycle_state, 1u, __ATOMIC_RELEASE);
 }
 
+/* Hold a live-mount lifecycle reference across an external operation.
+ * This prevents deactivation while the caller retains the mount object.
+ * The caller must still guarantee the mount object's storage lifetime.
+ */
+int vfs_mount_pin(struct pros_vfs_mount *mount)
+{
+    return vfs_mount_operation_enter(mount);
+}
+
+void vfs_mount_unpin(struct pros_vfs_mount *mount)
+{
+    if (mount)
+        vfs_mount_operation_leave(mount);
+}
+
+
 static int vfs_namespace_operation_enter(struct pros_vfs_mount *mount)
 {
     int rc;
