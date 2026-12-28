@@ -9,9 +9,15 @@
 #ifndef PROSENJIT_HOST_TEST
 #include "kernel_cpu.h"
 #include "cpu_local.h"
+#include "smp_ipi.h"
 #endif
 
 extern int paging_switch_kernel(void);
+
+#ifndef PROS_PROCESS_EXIT_QUIESCE_SPINS
+#define PROS_PROCESS_EXIT_QUIESCE_SPINS 100000000u
+#endif
+#define PROS_PROCESS_EXIT_REKICK_INTERVAL 0x4000u
 
 #ifdef PROSENJIT_HOST_TEST
 /* Host fixtures model the BSP slot; tests can add remote CPU-current pins. */
@@ -567,8 +573,31 @@ int process_create(struct pros_process *parent,
     return 0;
 }
 
+/*
+ * Keep a timed-out process in RETRYABLE reaping state. Its run-queue admission
+ * remains closed, but a later supervisor retry can finish the same teardown
+ * after the missing CPU/operation reference has drained.
+ */
+static void process_exit_mark_retryable(struct pros_process *process)
+{
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (process_is_registered_locked(process) &&
+        __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) != PROS_PROCESS_DEAD &&
+        __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) != PROS_PROCESS_ZOMBIE &&
+        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) ==
+            PROS_PROCESS_REAP_ACTIVE)
+        __atomic_store_n(&process->reaping, PROS_PROCESS_REAP_RETRYABLE,
+                         __ATOMIC_RELEASE);
+    pros_ticket_lock_release(&process_registry_lock, flags);
+}
+
 int process_exit(struct pros_process *process, int32_t exit_code)
 {
+    uint64_t flags;
+    uint32_t current_cpu_refs = 0u;
+    uint32_t reap_state;
+    int quiesced = 0;
+
     if (!process || !process_registry_cpu_allowed())
         return -1;
 
@@ -582,66 +611,116 @@ int process_exit(struct pros_process *process, int32_t exit_code)
     }
 #endif
 
-    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
-    uint32_t current_cpu_refs = 0u;
+    /*
+     * Registry admission closes new lookup/attach/current-process publication.
+     * Existing AP current_process slots are allowed to drain; they are no
+     * longer a reason to reject process exit. The exact reference count must
+     * still match registry ownership plus one reference per resident CPU.
+     */
+    flags = pros_ticket_lock_acquire(&process_registry_lock);
+    reap_state = __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE);
     if (!process_is_registered_locked(process) ||
-        !process_is_active(process) ||
-        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_DEAD ||
+        __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_ZOMBIE ||
+        (reap_state != PROS_PROCESS_REAP_IDLE &&
+         reap_state != PROS_PROCESS_REAP_RETRYABLE) ||
         process_has_children(process) ||
-        /*
-         * Each CPU-current process slot owns one object reference. Refuse
-         * teardown while another CPU still runs this address space; remote
-         * stop/reschedule coordination must exist before that is admitted.
-         */
         process_current_count_locked(process, &current_cpu_refs) != 0 ||
-        current_cpu_refs > 1u ||
-        (current_cpu_refs == 1u && process_current_local() != process) ||
         __atomic_load_n(&process->object.refcount, __ATOMIC_ACQUIRE) !=
             1u + current_cpu_refs ||
         object_retain(&process->object) != 0) {
         pros_ticket_lock_release(&process_registry_lock, flags);
         return -1;
     }
-    __atomic_store_n(&process->reaping, 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&process->reaping, PROS_PROCESS_REAP_ACTIVE,
+                     __ATOMIC_RELEASE);
     pros_ticket_lock_release(&process_registry_lock, flags);
 
     /*
-     * The admission bit blocks new retained lookups and thread attaches.
-     * Switch CR3 before terminating the process-owned execution context.
+     * The reaping bit prevents new AP scheduling/CR3 admission. If the local
+     * CPU itself is resident, leave that address space before terminating
+     * thread records. Other CPU slots are retired by the reschedule IPI below.
      */
     if (process_current() == process) {
         process_set_current(0);
-        if (process_current() == process) {
-            process_reap_unclaim(process);
-            (void)object_release(&process->object);
-            return -1;
+        if (process_current() == process)
+            goto retryable;
+    }
+
+    if (thread_terminate_process(process) != 0)
+        goto retryable;
+
+#ifndef PROSENJIT_HOST_TEST
+    /* Wake every online peer after all of this process's runnable threads
+     * have been removed. Failed ICR sends leave a pending bit for retry. */
+    (void)pros_smp_ipi_kick_online_cpus();
+#endif
+
+    for (uint32_t spins = 0u; spins < PROS_PROCESS_EXIT_QUIESCE_SPINS; ++spins) {
+#ifndef PROSENJIT_HOST_TEST
+        if ((spins & (PROS_PROCESS_EXIT_REKICK_INTERVAL - 1u)) == 0u)
+            (void)pros_smp_ipi_kick_online_cpus();
+#endif
+        flags = pros_ticket_lock_acquire(&process_registry_lock);
+        current_cpu_refs = 0u;
+        int snapshot_valid =
+            process_is_registered_locked(process) &&
+            __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) ==
+                PROS_PROCESS_REAP_ACTIVE &&
+            __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) != PROS_PROCESS_DEAD &&
+            process_current_count_locked(process, &current_cpu_refs) == 0 &&
+            __atomic_load_n(&process->object.refcount, __ATOMIC_ACQUIRE) == 2u;
+        pros_ticket_lock_release(&process_registry_lock, flags);
+
+        if (snapshot_valid && current_cpu_refs == 0u &&
+            thread_process_reapable(process)) {
+            quiesced = 1;
+            break;
         }
+        __asm__ volatile ("pause" ::: "memory");
     }
 
-    if (thread_terminate_process(process) != 0) {
-        process_reap_unclaim(process);
-        (void)object_release(&process->object);
-        return -1;
-    }
+    if (!quiesced)
+        goto retryable;
 
+    /*
+     * Revalidate the final ownership set under the registry lock. The active
+     * reaping state has prevented new current-process refs and thread attaches
+     * throughout the drain. Thread stack/TSS/pending-slot checks above prove
+     * that thread_reap_process() may now reclaim each owned stack exactly once.
+     */
     flags = pros_ticket_lock_acquire(&process_registry_lock);
+    current_cpu_refs = 0u;
     if (!process_is_registered_locked(process) ||
-        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 1u ||
-        __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_DEAD) {
-        if (process_is_registered_locked(process))
-            __atomic_store_n(&process->reaping, 0u, __ATOMIC_RELEASE);
+        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) !=
+            PROS_PROCESS_REAP_ACTIVE ||
+        __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_DEAD ||
+        process_current_count_locked(process, &current_cpu_refs) != 0 ||
+        current_cpu_refs != 0u ||
+        __atomic_load_n(&process->object.refcount, __ATOMIC_ACQUIRE) != 2u) {
+        if (process_is_registered_locked(process) &&
+            __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) ==
+                PROS_PROCESS_REAP_ACTIVE)
+            __atomic_store_n(&process->reaping, PROS_PROCESS_REAP_RETRYABLE,
+                             __ATOMIC_RELEASE);
         pros_ticket_lock_release(&process_registry_lock, flags);
         (void)object_release(&process->object);
-        return -1;
+        return -2;
     }
+
     process->exit_code = exit_code;
     atomic_store_explicit(&process->quarantined, 0u, memory_order_release);
     process->quarantine_previous_state = 0u;
     __atomic_store_n(&process->state, PROS_PROCESS_ZOMBIE, __ATOMIC_RELEASE);
-    __atomic_store_n(&process->reaping, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&process->reaping, PROS_PROCESS_REAP_IDLE, __ATOMIC_RELEASE);
     pros_ticket_lock_release(&process_registry_lock, flags);
     (void)object_release(&process->object);
     return 0;
+
+retryable:
+    process_exit_mark_retryable(process);
+    (void)object_release(&process->object);
+    return -2;
 }
 
 int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code)
