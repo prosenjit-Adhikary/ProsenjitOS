@@ -122,8 +122,20 @@ int pros_rootfs_snapshot_release(struct pros_rootfs_snapshot *snapshot)
     snapshot->mount = 0;
     snapshot->generation = 0u;
     snapshot->reserved = 0u;
-    return vfs_vnode_put(root) == PROS_VFS_OK
-         ? PROS_ROOTFS_OK : PROS_ROOTFS_EINVAL;
+
+    /*
+     * Serialize the final snapshot reference drop with unpublish. Otherwise
+     * unpublish could observe mount+publication+snapshot == 3, then race a
+     * snapshot release (3 -> 2) before dropping the publication reference
+     * (2 -> 1); with the opposite interleaving, a stale count check could
+     * permit the publication drop to consume the mount's final reference.
+     */
+    {
+        uint64_t irq_flags = rootfs_lock();
+        int rc = vfs_vnode_put(root);
+        rootfs_unlock(irq_flags);
+        return rc == PROS_VFS_OK ? PROS_ROOTFS_OK : PROS_ROOTFS_EINVAL;
+    }
 }
 
 int pros_rootfs_unpublish(struct pros_vfs_mount *mount)
