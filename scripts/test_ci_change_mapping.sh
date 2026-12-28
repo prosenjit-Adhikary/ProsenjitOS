@@ -19,7 +19,7 @@ run_case() {
   shift 2
   local paths="$TMP/$name.paths" output="$TMP/$name.output"
   local -A expected=()
-  local -a keys=(doc_check kernel_build desktop_tests security_service_tests timer_tests fs_diag iso_build iso_boot native_build native_boot ci_mapping_tests qemu_policy_tests)
+  local -a keys=(doc_check kernel_build desktop_tests paint_tests security_service_tests timer_tests fs_diag iso_build iso_boot native_build native_boot ci_mapping_tests qemu_policy_tests)
   : > "$output"
   printf '%s\n' "$path" > "$paths"
   bash "$CLASSIFIER" "$paths" "$output"
@@ -158,6 +158,18 @@ run_case native-stage2-acpi-memory-map-test scripts/test_native_stage2_memory_ma
 run_case desktop-unit user/desktop/desktop_manager.c \
   desktop_tests true kernel_build false iso_boot false
 
+
+run_case paint-ui-model user/apps/paint/paint_ui.c \
+  paint_tests true desktop_tests false kernel_build false iso_boot false
+
+run_case paint-core-regression tests/paint_core_test.c \
+  paint_tests true desktop_tests false kernel_build false iso_boot false
+
+run_case paint-ui-regression tests/paint_ui_test.c \
+  paint_tests true desktop_tests false kernel_build false iso_boot false
+
+run_case paint-test-runner scripts/test_paint_core.sh \
+  paint_tests true desktop_tests false kernel_build false iso_boot false
 run_case scheduler-abi kernel/include/ipc.h \
   timer_tests true kernel_build true iso_build true iso_boot true fs_diag true
 
@@ -165,6 +177,6 @@ run_case qemu-timeout-policy scripts/test_qemu_boot_timeout.sh \
   qemu_policy_tests true kernel_build false iso_boot false
 
 run_case workflow-change .github/workflows/build.yml \
-  ci_mapping_tests true qemu_policy_tests true kernel_build true desktop_tests true security_service_tests true timer_tests true fs_diag true iso_build true iso_boot true native_build true native_boot true
+  ci_mapping_tests true qemu_policy_tests true kernel_build true desktop_tests true paint_tests true security_service_tests true timer_tests true fs_diag true iso_build true iso_boot true native_build true native_boot true
 
 echo "ProsenjitOS CI changed-path dependency mapping tests passed."

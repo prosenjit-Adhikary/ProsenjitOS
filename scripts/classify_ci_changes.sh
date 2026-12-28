@@ -17,6 +17,7 @@ fi
 doc_check=false
 kernel_build=false
 desktop_tests=false
+paint_tests=false
 security_service_tests=false
 timer_tests=false
 fs_diag=false
@@ -207,6 +208,17 @@ while IFS= read -r path || [[ -n "$path" ]]; do
     user/desktop/*|tests/desktop_manager_test.c|scripts/desktop_complete.sh|scripts/test_desktop_manager.sh|include/abi/desktop.h|tests/desktop_abi_test.c|scripts/test_desktop_abi.sh)
       desktop_tests=true
       ;;
+  esac
+
+  # Paint is a standalone userspace application. Select its own host suite,
+  # never the Desktop manager/ABI contract suite.
+  case "$path" in
+    user/apps/paint/*|tests/paint_core_test.c|tests/paint_ui_test.c|scripts/test_paint_core.sh)
+      paint_tests=true
+      ;;
+  esac
+
+  case "$path" in
     user/security/*|tests/security_control_center_service_test.c|scripts/test_security_control_center_service.sh)
       security_service_tests=true
       ;;
@@ -237,6 +249,7 @@ fi
 if [[ "$full_matrix" == true ]]; then
   kernel_build=true
   desktop_tests=true
+  paint_tests=true
   security_service_tests=true
   timer_tests=true
   fs_diag=true
@@ -250,6 +263,7 @@ fi
   echo "doc_check=$doc_check"
   echo "kernel_build=$kernel_build"
   echo "desktop_tests=$desktop_tests"
+  echo "paint_tests=$paint_tests"
   echo "security_service_tests=$security_service_tests"
   echo "timer_tests=$timer_tests"
   echo "fs_diag=$fs_diag"
