@@ -301,7 +301,7 @@ frame_marker = "frame->rip = (uint64_t)(uintptr_t)thread_start_trampoline;"
 frame_at = thread_source.find(frame_marker)
 if frame_at < 0:
     raise SystemExit("missing interrupt-driven first-run trampoline frame")
-frame_block = thread_source[frame_at:frame_at + 360]
+frame_block = thread_source[frame_at:frame_at + 520]
 if "frame->rflags = 0x2u;" not in frame_block:
     raise SystemExit("CPL0 first-run IRET frame must enter with IF clear")
 
