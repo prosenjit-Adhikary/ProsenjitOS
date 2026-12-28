@@ -405,3 +405,53 @@ int pros_apic_validate_base_msr_write(uint64_t current, uint64_t value)
         return PROS_APIC_EINVAL;
     return PROS_APIC_OK;
 }
+
+/* Pure LAPIC timer helpers. Hardware delivery remains masked until the
+ * kernel has installed the dedicated IDT entry and EOI dispatch path. */
+int pros_apic_encode_lapic_timer_lvt(uint8_t periodic, uint8_t masked,
+                                     uint32_t *value_out)
+{
+    uint32_t value;
+
+    if (!value_out || periodic > 1u || masked > 1u)
+        return PROS_APIC_EINVAL;
+
+    value = PROS_APIC_VECTOR_LAPIC_TIMER;
+    if (periodic)
+        value |= 1u << 17;
+    if (masked)
+        value |= 1u << 16;
+    *value_out = value;
+    return PROS_APIC_OK;
+}
+
+int pros_apic_calculate_lapic_timer_count(uint32_t elapsed_counts,
+                                          uint32_t reference_ticks,
+                                          uint32_t reference_hz,
+                                          uint32_t target_hz,
+                                          uint32_t *count_out)
+{
+    uint64_t numerator;
+    uint64_t denominator;
+    uint64_t result;
+
+    if (!count_out || elapsed_counts == 0u || reference_ticks == 0u ||
+        reference_hz == 0u || target_hz == 0u ||
+        reference_hz > 10000000u || target_hz > 1000000u)
+        return PROS_APIC_EINVAL;
+
+    /* elapsed_counts / (reference_ticks / reference_hz) is the LAPIC
+     * decrement rate; divide by target_hz for one timer period. */
+    numerator = (uint64_t)elapsed_counts * (uint64_t)reference_hz;
+    denominator = (uint64_t)reference_ticks * (uint64_t)target_hz;
+    if (denominator == 0u)
+        return PROS_APIC_EINVAL;
+
+    /* Round to nearest; the bounded operands keep this addition in uint64_t. */
+    result = (numerator + denominator / 2u) / denominator;
+    if (result == 0u || result > UINT32_MAX)
+        return PROS_APIC_ERANGE;
+
+    *count_out = (uint32_t)result;
+    return PROS_APIC_OK;
+}
