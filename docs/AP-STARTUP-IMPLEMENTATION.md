@@ -1,6 +1,6 @@
 # AP startup protocol and SIPI trampoline
 
-Status: **validated xAPIC INIT/SIPI, private AP C-entry, READY-to-ONLINE admission, per-CPU timer/EOI, three-AP process scheduling, four serialized reschedule IPI/EOI fanout rounds and four live three-target TLB shootdown/ACK/owned-page-reclaim rounds on UEFI four-vCPU. This remains bounded boot-time integration stress, not exhaustive multi-CPU race testing or hot-plug support.**
+Status: **validated xAPIC INIT/SIPI, private AP C-entry, READY-to-ONLINE admission, per-CPU timer/EOI, three-AP process scheduling, four serialized reschedule IPI/EOI fanout rounds and four live three-target TLB shootdown/ACK/owned-page-reclaim rounds on UEFI four-vCPU. PR #968 additionally passes one UEFI/OVMF eight-vCPU boot: all seven APs reach ONLINE with timer/EOI, reschedule IPI fanout and process/thread teardown; the TLB/IPC workload uses three remote active CPUs. This is a supplemental bounded smoke/integration test, not repeated eight-vCPU scalability acceptance. The work remains bounded boot-time integration stress, not exhaustive multi-CPU race testing or hot-plug support.**
 
 ## Firmware and low-memory contract
 
