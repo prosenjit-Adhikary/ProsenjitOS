@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "cpu_local.h"
+#include "scheduler_cpu_admission.h"
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "cpu_local_test:%d: %s\n", __LINE__, #x); return 1; } } while (0)
 
@@ -143,6 +144,14 @@ int main(void)
     struct pros_cpu_local_registry registry;
     struct pros_cpu_local_registry before;
     uint32_t logical_id = UINT32_MAX;
+
+    /* An unpinned thread runs anywhere; pinned workers never migrate. */
+    CHECK(pros_scheduler_thread_cpu_allowed(0u, 0u));
+    CHECK(pros_scheduler_thread_cpu_allowed(0u, 63u));
+    CHECK(pros_scheduler_thread_cpu_allowed(1ULL << 3, 3u));
+    CHECK(!pros_scheduler_thread_cpu_allowed(1ULL << 3, 2u));
+    CHECK(!pros_scheduler_thread_cpu_allowed(1ULL << 3, 64u));
+    CHECK(pros_scheduler_thread_cpu_allowed(1ULL << 63, 63u));
 
     memset(&topology, 0, sizeof(topology));
     memset(&registry, 0xA5, sizeof(registry));
