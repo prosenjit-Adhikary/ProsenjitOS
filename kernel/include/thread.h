@@ -79,6 +79,8 @@ struct pros_thread {
     uint32_t kernel_stack_slot;
     /* User FS_BASE/GS_BASE state is saved/restored with scheduler switches. */
     struct pros_user_segment_state user_segments;
+    /* Zero permits any CPU; otherwise bit N pins scheduling to logical CPU N. */
+    uint64_t cpu_affinity_mask;
 };
 
 _Static_assert(
