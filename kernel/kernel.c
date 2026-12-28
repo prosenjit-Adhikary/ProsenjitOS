@@ -1132,7 +1132,30 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             serial_write("ProsenjitOS: ERROR invalid ProsenjitOS Boot Protocol v1 block\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
-        serial_write("ProsenjitOS: ProsenjitOS Boot Protocol v1 validated\n");
+        serial_write("ProsenjitOS: ProsenjitOS Boot Protocol v1 validated\\n");
+        if (boot_v1_view.header->boot_device_kind ==
+            PROSENJIT_BOOT_DEVICE_BIOS_EDD_V1) {
+            const struct pros_boot_v1_bios_edd_locator *locator = 0;
+            if (pros_boot_v1_decode_bios_edd_locator(
+                    boot_v1_view.boot_device,
+                    boot_v1_view.header->boot_device_size, &locator) != 0) {
+                serial_write("ProsenjitOS: ERROR invalid BIOS EDD locator\\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+            (void)locator;
+            serial_write("ProsenjitOS: BIOS EDD boot-device hint validated (firmware-local only; not a block-device identity)\\n");
+        } else if (boot_v1_view.header->boot_device_kind ==
+                   PROSENJIT_BOOT_DEVICE_BIOS_EDD_PATH_V1) {
+            const struct pros_boot_v1_bios_edd_path_locator *locator = 0;
+            if (pros_boot_v1_decode_bios_edd_path_locator(
+                    boot_v1_view.boot_device,
+                    boot_v1_view.header->boot_device_size, &locator) != 0) {
+                serial_write("ProsenjitOS: ERROR invalid BIOS EDD 3.0 path locator\\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+            (void)locator;
+            serial_write("ProsenjitOS: BIOS EDD 3.0 path hint validated (firmware-local only; not a block-device identity)\\n");
+        }
         acpi_capture_boot_rsdp(original_boot_magic, original_boot_info,
                                &boot_v1_view);
         if (!native_storage_boot) {
