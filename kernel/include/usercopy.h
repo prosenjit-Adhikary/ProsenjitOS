@@ -7,8 +7,9 @@ struct pros_address_space;
 
 /*
  * Validated user-memory access foundation.
- * These helpers validate the complete range before copying and never hold
- * kernel locks while touching user memory.
+ * These helpers atomically validate and pin the complete address-space range
+ * before copying, then release the pin afterward. They never hold kernel locks
+ * while touching user memory; unmap/reap fails closed while any range is pinned.
  */
 int copy_from_user(const struct pros_address_space *space,
                    void *kernel_destination,
