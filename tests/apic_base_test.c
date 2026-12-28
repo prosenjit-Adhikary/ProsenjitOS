@@ -67,6 +67,41 @@ int main(void)
     CHECK(pros_apic_decode_base_msr(0x100000800ULL, 1u, 1u, 32u, &info) == PROS_APIC_EFORMAT);
     CHECK(pros_apic_decode_base_msr(0xFEE00800ULL, 1u, 1u, 36u, 0) == PROS_APIC_EINVAL);
 
+    /* Read-only LAPIC admission must match MSR, MADT and executing BSP. */
+    CHECK(pros_apic_decode_lapic_registers(0x02000000u, 0x00050014u,
+                                           &lapic) == PROS_APIC_OK);
+    CHECK(pros_apic_decode_base_msr(0xFEE00900ULL, 1u, 1u, 36u,
+                                    &info) == PROS_APIC_OK);
+    CHECK(pros_apic_validate_lapic_admission(
+              &info, 0xFEE00000ULL, 2u, &lapic) == PROS_APIC_OK);
+    CHECK(pros_apic_validate_lapic_admission(
+              &info, 0u, 2u, &lapic) == PROS_APIC_OK);
+    CHECK(pros_apic_validate_lapic_admission(
+              &info, 0xFEC00000ULL, 2u, &lapic) == PROS_APIC_EFORMAT);
+    CHECK(pros_apic_validate_lapic_admission(
+              &info, 0xFEE00000ULL, 3u, &lapic) == PROS_APIC_EFORMAT);
+    CHECK(pros_apic_validate_lapic_admission(
+              0, 0u, 2u, &lapic) == PROS_APIC_EINVAL);
+    CHECK(pros_apic_validate_lapic_admission(
+              &info, 0u, 2u, 0) == PROS_APIC_EINVAL);
+    {
+        struct pros_apic_base_info disabled;
+        struct pros_apic_base_info x2;
+        struct pros_apic_base_info non_bsp;
+        CHECK(pros_apic_decode_base_msr(0xFEE00100ULL, 1u, 1u, 36u,
+                                        &disabled) == PROS_APIC_OK);
+        CHECK(pros_apic_validate_lapic_admission(
+                  &disabled, 0u, 2u, &lapic) == PROS_APIC_EUNSUPPORTED);
+        CHECK(pros_apic_decode_base_msr(0xFEE00D00ULL, 1u, 1u, 36u,
+                                        &x2) == PROS_APIC_OK);
+        CHECK(pros_apic_validate_lapic_admission(
+                  &x2, 0u, 2u, &lapic) == PROS_APIC_EUNSUPPORTED);
+        CHECK(pros_apic_decode_base_msr(0xFEE00800ULL, 1u, 1u, 36u,
+                                        &non_bsp) == PROS_APIC_OK);
+        CHECK(pros_apic_validate_lapic_admission(
+                  &non_bsp, 0u, 2u, &lapic) == PROS_APIC_EUNSUPPORTED);
+    }
+
     memset(&madt, 0, sizeof(madt));
     madt.local_apic_address = 0xFEE00000ULL;
     madt.ioapic_count = 2u;

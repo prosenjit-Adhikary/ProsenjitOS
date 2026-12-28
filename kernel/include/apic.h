@@ -58,6 +58,14 @@ struct pros_apic_lapic_info {
     uint8_t max_lvt_entry;
 };
 
+/* Persistent uncached xAPIC mapping admitted by read-only IA32_APIC_BASE,
+ * MADT and executing-BSP identity checks. */
+struct pros_apic_lapic_probe {
+    uint64_t physical_address;
+    uint64_t virtual_address;
+    struct pros_apic_lapic_info info;
+};
+
 struct pros_apic_isa_route {
     uint32_t gsi;
     uint8_t active_low;
@@ -119,6 +127,23 @@ void pros_apic_unmap_ioapic(struct pros_apic_ioapic_probe *probe);
  * narrowly scoped #GP fixup; this never changes APIC mode or enable state. */
 int pros_apic_read_base_msr(uint8_t has_msr, uint8_t has_apic,
                             uint64_t *value);
+
+/* Pure admission predicate: xAPIC globally enabled, BSP identity, MADT
+ * base agreement and decoded LAPIC ID/version must all agree. */
+int pros_apic_validate_lapic_admission(
+    const struct pros_apic_base_info *base,
+    uint64_t madt_lapic_address,
+    uint8_t expected_bsp_apic_id,
+    const struct pros_apic_lapic_info *lapic);
+
+/* Read-only BSP xAPIC mapping probe. It never writes IA32_APIC_BASE or
+ * any LAPIC register. A zero MADT address permits BSP-only fallback. */
+int pros_apic_probe_lapic(uint8_t has_msr, uint8_t has_apic,
+                          uint8_t physical_address_bits,
+                          uint8_t expected_bsp_apic_id,
+                          uint64_t madt_lapic_address,
+                          struct pros_apic_lapic_probe *out);
+void pros_apic_unmap_lapic(struct pros_apic_lapic_probe *probe);
 
 /* Early-boot hardware operations require IF=0 and a single active CPU.
  * LAPIC initialization deliberately leaves SVR software delivery disabled
