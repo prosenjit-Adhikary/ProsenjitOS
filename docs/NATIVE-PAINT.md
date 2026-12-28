@@ -24,7 +24,7 @@ ProsenjitOS Paint is an original, native-first raster drawing application projec
 2. Add a permission-checked userspace display-surface/present service over the kernel display backend, including bounded surface ownership and lifecycle.
 3. Route keyboard and pointer events through the userspace input service and bind them to the tested frontend controller.
 4. Add file-picker/save-dialog integration through the permission-brokered VFS API.
-4. Add selection/crop, clipboard, text/font rendering, color picker/palette, zoom, and PNG/JPEG codecs through a reviewed userspace library strategy.
+5. Add selection/crop, clipboard, text/font rendering, color picker/palette, zoom, and PNG/JPEG codecs through a reviewed userspace library strategy.
 5. Run host unit tests, warnings-as-errors OS build, QEMU GUI/input tests, file round-trip tests, and native BIOS boot tests.
 
 ## Boundary and status

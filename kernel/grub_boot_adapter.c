@@ -192,6 +192,8 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
     struct reserved_range reserved[PROSENJIT_BOOT_V1_MAX_MODULES + 3u];
     uint64_t framebuffer_phys = 0u;
     uint64_t framebuffer_size = 0u;
+    uint64_t framebuffer_reserved_phys = 0u;
+    uint64_t framebuffer_reserved_size = 0u;
     uint32_t framebuffer_width = 0u;
     uint32_t framebuffer_height = 0u;
     uint32_t framebuffer_pitch = 0u;
@@ -244,55 +246,66 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
         }
 
         if (type == MB2_TAG_FRAMEBUFFER) {
-            uint64_t minimum_pitch, framebuffer_end;
             if (framebuffer_tag_seen || size < 32u)
                 return -4;
             framebuffer_tag_seen = 1u;
 
-            /* The framebuffer request is optional. Validate the source
-             * variant's payload before ignoring a valid but unsupported mode. */
-            if (tag[29u] == 0u) {
-                uint64_t palette_bytes;
-                uint16_t palette_colors;
-                if (size < 34u)
-                    return -4;
-                palette_colors = (uint16_t)tag[32u] |
-                                 ((uint16_t)tag[33u] << 8);
-                palette_bytes = (uint64_t)palette_colors * 3u;
-                if (palette_bytes > (uint64_t)size - 34u)
-                    return -4;
-            } else if (tag[29u] == 1u) {
-                if (size < 38u)
-                    return -4;
-                if (tag[28u] == 32u) {
-                    if (tag[32u] == 16u && tag[33u] == 8u &&
-                        tag[34u] == 8u && tag[35u] == 8u &&
-                        tag[36u] == 0u && tag[37u] == 8u) {
-                        framebuffer_format = PROSENJIT_BOOT_FRAMEBUFFER_BGRX8888;
-                    } else if (tag[32u] == 0u && tag[33u] == 8u &&
-                               tag[34u] == 8u && tag[35u] == 8u &&
-                               tag[36u] == 16u && tag[37u] == 8u) {
-                        framebuffer_format = PROSENJIT_BOOT_FRAMEBUFFER_RGBX8888;
-                    }
-                }
-            }
-
-            if (framebuffer_format != PROSENJIT_BOOT_FRAMEBUFFER_NONE) {
-                framebuffer_phys = read_le64(tag + 8u);
+            /* Even unsupported modes own a physical aperture: validate and
+             * reserve it so PMM can never recycle video memory as ordinary RAM. */
+            {
+                uint64_t minimum_pitch, framebuffer_end;
+                uint32_t bpp = tag[28u];
+                uint32_t type_specific = tag[29u];
+                framebuffer_reserved_phys = read_le64(tag + 8u);
                 framebuffer_pitch = read_le32(tag + 16u);
                 framebuffer_width = read_le32(tag + 20u);
                 framebuffer_height = read_le32(tag + 24u);
-                minimum_pitch = (uint64_t)framebuffer_width * 4u;
-                framebuffer_size = (uint64_t)framebuffer_pitch *
-                                   framebuffer_height;
-                if (!framebuffer_phys || !framebuffer_width ||
-                    !framebuffer_height || framebuffer_pitch < minimum_pitch ||
-                    !framebuffer_size ||
-                    !add_u64(framebuffer_phys, framebuffer_size,
-                             &framebuffer_end) ||
-                    framebuffer_phys >= physical_limit ||
+                minimum_pitch = ((uint64_t)framebuffer_width * bpp + 7u) / 8u;
+                framebuffer_reserved_size =
+                    (uint64_t)framebuffer_pitch * framebuffer_height;
+                if (!framebuffer_reserved_phys || !bpp ||
+                    !framebuffer_width || !framebuffer_height ||
+                    framebuffer_pitch < minimum_pitch ||
+                    !framebuffer_reserved_size ||
+                    !add_u64(framebuffer_reserved_phys,
+                             framebuffer_reserved_size, &framebuffer_end) ||
+                    framebuffer_reserved_phys >= physical_limit ||
                     framebuffer_end > physical_limit)
                     return -4;
+
+                /* Indexed palettes contain a u16 count followed by RGB triples. */
+                if (type_specific == 0u) {
+                    uint64_t palette_bytes;
+                    uint16_t palette_colors;
+                    if (size < 34u)
+                        return -4;
+                    palette_colors = (uint16_t)tag[32u] |
+                                     ((uint16_t)tag[33u] << 8);
+                    palette_bytes = (uint64_t)palette_colors * 3u;
+                    if (palette_bytes > (uint64_t)size - 34u)
+                        return -4;
+                } else if (type_specific == 1u) {
+                    if (size < 38u)
+                        return -4;
+                    if (bpp == 32u) {
+                        if (tag[32u] == 16u && tag[33u] == 8u &&
+                            tag[34u] == 8u && tag[35u] == 8u &&
+                            tag[36u] == 0u && tag[37u] == 8u) {
+                            framebuffer_format =
+                                PROSENJIT_BOOT_FRAMEBUFFER_BGRX8888;
+                        } else if (tag[32u] == 0u && tag[33u] == 8u &&
+                                   tag[34u] == 8u && tag[35u] == 8u &&
+                                   tag[36u] == 16u && tag[37u] == 8u) {
+                            framebuffer_format =
+                                PROSENJIT_BOOT_FRAMEBUFFER_RGBX8888;
+                        }
+                    }
+                }
+
+                if (framebuffer_format != PROSENJIT_BOOT_FRAMEBUFFER_NONE) {
+                    framebuffer_phys = framebuffer_reserved_phys;
+                    framebuffer_size = framebuffer_reserved_size;
+                }
             }
         } else if (type == MB2_TAG_MMAP) {
             if (mmap_entries || size < 16u)
@@ -360,20 +373,25 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
                      storage_phys, storage_phys + storage_capacity, 0u) != 0)
         return -7;
 
-    if (framebuffer_size != 0u) {
-        uint64_t framebuffer_end = framebuffer_phys + framebuffer_size;
-        if ((framebuffer_phys < info_end && multiboot_info_phys < framebuffer_end) ||
-            (framebuffer_phys < kernel_end && kernel_start < framebuffer_end) ||
-            (framebuffer_phys < storage_end && storage_phys < framebuffer_end))
+    if (framebuffer_reserved_size != 0u) {
+        uint64_t framebuffer_end =
+            framebuffer_reserved_phys + framebuffer_reserved_size;
+        if ((framebuffer_reserved_phys < info_end &&
+             multiboot_info_phys < framebuffer_end) ||
+            (framebuffer_reserved_phys < kernel_end &&
+             kernel_start < framebuffer_end) ||
+            (framebuffer_reserved_phys < storage_end &&
+             storage_phys < framebuffer_end))
             return -7;
         for (uint32_t i = 0u; i < module_count; ++i) {
             uint64_t module_end = modules[i].start + modules[i].length;
-            if (framebuffer_phys < module_end && modules[i].start < framebuffer_end)
+            if (framebuffer_reserved_phys < module_end &&
+                modules[i].start < framebuffer_end)
                 return -7;
         }
         if (range_append(reserved, &reserved_count,
                          PROSENJIT_BOOT_V1_MAX_MODULES + 3u,
-                         framebuffer_phys, framebuffer_end, 0u) != 0)
+                         framebuffer_reserved_phys, framebuffer_end, 0u) != 0)
             return -7;
     }
 
@@ -484,9 +502,15 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
     header->mmap_entry_size = sizeof(struct pros_boot_v1_mmap_entry);
     header->framebuffer_phys = framebuffer_phys;
     header->framebuffer_size = framebuffer_size;
-    header->framebuffer_width = framebuffer_width;
-    header->framebuffer_height = framebuffer_height;
-    header->framebuffer_pitch = framebuffer_pitch;
+    header->framebuffer_width =
+        framebuffer_format != PROSENJIT_BOOT_FRAMEBUFFER_NONE
+            ? framebuffer_width : 0u;
+    header->framebuffer_height =
+        framebuffer_format != PROSENJIT_BOOT_FRAMEBUFFER_NONE
+            ? framebuffer_height : 0u;
+    header->framebuffer_pitch =
+        framebuffer_format != PROSENJIT_BOOT_FRAMEBUFFER_NONE
+            ? framebuffer_pitch : 0u;
     header->framebuffer_format = framebuffer_format;
     if (module_count != 0u) {
         header->modules_offset = (uint32_t)module_offset;
