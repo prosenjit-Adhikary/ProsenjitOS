@@ -2478,3 +2478,13 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - No parser validation has been weakened and no framebuffer, ACPI, memory-map or module safety check has been bypassed. The next exact-head repeated run must reproduce or clear the failure with an actionable parser subcode.
 - 2-vCPU runs 1–25 of the failed series are not an acceptance pass: run 26 failed and the complete 2-vCPU consecutive count resets to zero. No 50/50 or 4-vCPU repeated result is claimed.
 - Current integration remains Draft/unmerged pending the diagnostic rerun, full exact-head CI and both complete 50/50 series.
+
+
+## 2026-12-28 — SMP remote LAPIC timer-stat snapshot retry fix
+
+- Exact-head repeated acceptance on diagnostic head `c080a62628052572057d85138a89ce95c9729f50` passed the complete 2-vCPU 50/50 series, then failed at 4-vCPU run 9/50. The AP reached C-entry/runtime/mailbox READY and passed its timer/IPI setup, but the BSP's immediate remote timer seqlock snapshot returned EBUSY (`timer-stats=unstable`), so AP ONLINE/scheduler admission was correctly withheld. No timer/EOI invariant was relaxed.
+- Root-cause candidate: `pros_cpu_local_timer_stats_snapshot()` only retried 128 times. The AP timer ISR is the sole seqlock writer and may be preempted by host TCG vCPU scheduling while its sequence is odd. The BSP startup coordinator made only one short snapshot attempt immediately after READY, while a later post-ONLINE path already had a much larger bounded retry loop. This inconsistency can turn a transient remote seqlock observation into a false AP admission failure.
+- Added `pros_cpu_local_timer_stats_snapshot_retry(cpu, out, max_attempts)`, which preserves the same strict even/matching sequence validation and EOI/tick pair; it retries with PAUSE and fails closed when the explicit finite attempt budget is exhausted. The legacy snapshot API retains its 128-attempt behavior.
+- Applied a 1,000,000-attempt bounded retry at AP startup, failure diagnostics, full-set preflight, pre-ONLINE baseline and final admission snapshot. Stable tick/EOI equality, AP timer-test state, runtime READY, IPI readiness, online publication ordering and post-ONLINE timer progress requirements remain unchanged.
+- Extended `cpu_local_test` for zero-attempt rejection, persistent odd-sequence EBUSY, stable one-attempt success and concurrent writer/reader stress via the retry API. The SMP scheduler contract now requires the bounded retry API to remain wired into the admission path.
+- Fresh exact-head CI and both 50/50 series are required; the previous 2-vCPU 50/50 success on the parent head is not carried forward as evidence for this changed source.
