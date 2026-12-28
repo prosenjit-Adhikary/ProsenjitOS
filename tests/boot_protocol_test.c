@@ -15,6 +15,34 @@ static void set_checksum(uint8_t *bytes, size_t length, size_t checksum_offset)
     bytes[checksum_offset] = (uint8_t)(0u - sum);
 }
 
+
+static void make_valid_edd_path(struct pros_boot_v1_bios_edd_path_locator *p)
+{
+    uint8_t *path;
+    uint8_t sum = 0u;
+    memset(p, 0, sizeof(*p));
+    p->magic = PROSENJIT_BOOT_BIOS_EDD_PATH_MAGIC;
+    p->size = sizeof(*p);
+    p->version = 1u;
+    p->source = PROSENJIT_BOOT_DEVICE_SOURCE_BIOS_EDD;
+    p->bios_drive = 0x80u;
+    p->edd_version = 0x30u;
+    p->bytes_per_sector = 512u;
+    p->edd_features = 0x0005u;
+    p->total_sectors = 4096u;
+    p->path_signature = PROSENJIT_BOOT_BIOS_EDD_PATH_SIGNATURE;
+    p->path_length = PROSENJIT_BOOT_BIOS_EDD_PATH_LENGTH;
+    memcpy(p->host_bus, "PCI", 4u);
+    memcpy(p->interface_type, "ATA", 4u);
+    p->interface_path[1] = 31u;
+    p->interface_path[2] = 7u;
+    p->device_path[0] = 1u;
+    path = (uint8_t *)p + offsetof(struct pros_boot_v1_bios_edd_path_locator, path_signature);
+    for (uint32_t i = 0u; i < PROSENJIT_BOOT_BIOS_EDD_PATH_LENGTH; ++i)
+        sum = (uint8_t)(sum + path[i]);
+    p->path_checksum = (uint8_t)(0u - sum);
+}
+
 static void make_rsdp_v0(uint8_t rsdp[20])
 {
     memset(rsdp, 0, 20u);
@@ -439,6 +467,75 @@ int main(void)
         set_checksum(rsdp, 36u, 32u);
         CHECK(pros_boot_v1_validate_rsdp(rsdp, 36u) != 0);
         CHECK(pros_boot_v1_validate_rsdp(0, 36u) != 0);
+    }
+
+
+    /* Typed EDD records are bounded by the enclosing handoff and decoded
+     * strictly. Firmware values remain hints, not block-device identity. */
+    {
+        struct pros_boot_v1_bios_edd_locator edd;
+        const struct pros_boot_v1_bios_edd_locator *edd_out = 0;
+        memset(&edd, 0, sizeof(edd));
+        edd.magic = PROSENJIT_BOOT_BIOS_EDD_MAGIC;
+        edd.size = sizeof(edd);
+        edd.version = 1u;
+        edd.source = PROSENJIT_BOOT_DEVICE_SOURCE_BIOS_EDD;
+        edd.bios_drive = 0x80u;
+        edd.edd_version = 0x21u;
+        edd.bytes_per_sector = 512u;
+        edd.edd_features = 1u;
+        edd.total_sectors = 4096u;
+        CHECK(pros_boot_v1_decode_bios_edd_locator(&edd, sizeof(edd), &edd_out) == 0);
+        CHECK(edd_out == &edd);
+        edd.edd_features = 0u;
+        CHECK(pros_boot_v1_decode_bios_edd_locator(&edd, sizeof(edd), &edd_out) != 0);
+        edd.edd_features = 1u;
+        edd.bytes_per_sector = 768u;
+        CHECK(pros_boot_v1_decode_bios_edd_locator(&edd, sizeof(edd), &edd_out) != 0);
+        edd.bytes_per_sector = 512u;
+        edd.reserved[0] = 1u;
+        CHECK(pros_boot_v1_decode_bios_edd_locator(&edd, sizeof(edd), &edd_out) != 0);
+
+        {
+            struct pros_boot_v1_bios_edd_path_locator path;
+            const struct pros_boot_v1_bios_edd_path_locator *path_out = 0;
+            make_valid_edd_path(&path);
+            CHECK(sizeof(path) == 60u);
+            CHECK(pros_boot_v1_decode_bios_edd_path_locator(&path, sizeof(path), &path_out) == 0);
+            CHECK(path_out == &path && path_out->interface_path[1] == 31u);
+            make_valid_edd_path(&path);
+            path.edd_version = 0x21u;
+            CHECK(pros_boot_v1_decode_bios_edd_path_locator(&path, sizeof(path), &path_out) != 0);
+            make_valid_edd_path(&path);
+            path.edd_features = 1u;
+            CHECK(pros_boot_v1_decode_bios_edd_path_locator(&path, sizeof(path), &path_out) != 0);
+            make_valid_edd_path(&path);
+            path.path_checksum ^= 1u;
+            CHECK(pros_boot_v1_decode_bios_edd_path_locator(&path, sizeof(path), &path_out) != 0);
+            make_valid_edd_path(&path);
+            path.interface_path[1] = 32u;
+            CHECK(pros_boot_v1_decode_bios_edd_path_locator(&path, sizeof(path), &path_out) != 0);
+            make_valid_edd_path(&path);
+            path.device_path[0] = 2u;
+            CHECK(pros_boot_v1_decode_bios_edd_path_locator(&path, sizeof(path), &path_out) != 0);
+            CHECK(pros_boot_v1_decode_bios_edd_path_locator(&path, sizeof(path)-1u, &path_out) != 0);
+            CHECK(pros_boot_v1_decode_bios_edd_path_locator(0, sizeof(path), &path_out) != 0);
+
+            make_valid();
+            {
+                struct pros_boot_v1_header *h = (struct pros_boot_v1_header *)block;
+                h->total_size = 240u;
+                h->boot_device_offset = 176u;
+                h->boot_device_size = sizeof(path);
+                h->boot_device_kind = PROSENJIT_BOOT_DEVICE_BIOS_EDD_PATH_V1;
+                make_valid_edd_path((struct pros_boot_v1_bios_edd_path_locator *)(block + 176u));
+                CHECK(pros_boot_v1_parse(block, sizeof(block), 0x200000u, &view) == 0);
+                CHECK(pros_boot_v1_decode_bios_edd_path_locator(view.boot_device,
+                      h->boot_device_size, &path_out) == 0);
+                h->boot_device_size--;
+                CHECK(pros_boot_v1_parse(block, sizeof(block), 0x200000u, &view) != 0);
+            }
+        }
     }
 
     puts("Boot Protocol v1 structural parser tests passed.");
