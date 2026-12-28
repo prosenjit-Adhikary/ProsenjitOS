@@ -963,7 +963,7 @@ static int xhci_usb_fatfs_persistence_test(struct pros_usb_msc *msc)
             serial_hex64((uint64_t)(int64_t)provider_result);
             serial_write("; VFS rc = ");
             serial_hex64((uint64_t)(int64_t)rc);
-            serial_write("\\n");
+            serial_write("\n");
             goto failed;
         }
         file_open = 1u;
