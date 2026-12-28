@@ -857,6 +857,7 @@ static int thread_initialize(struct pros_thread *thread,
     pros_user_segment_state_init(&thread->user_segments);
     atomic_init(&thread->state, PROS_THREAD_NEW);
     thread->priority = 0;
+    thread->cpu_affinity_mask = 0u;
     thread->entry = entry;
     thread->interrupt_frame = 0;
     thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
@@ -1306,13 +1307,16 @@ int thread_enqueue(struct pros_thread *thread) {
     return rc;
 }
 /* Caller holds thread_runq_lock. */
-static struct pros_thread *thread_dequeue_locked(void)
+static struct pros_thread *thread_dequeue_locked(uint32_t logical_id)
 {
     struct pros_thread *previous = 0;
     struct pros_thread *thread = runq_head;
 
-    /* Never dequeue a thread still executing or in a CPU transition slot. */
-    while (thread && thread_is_current_on_any_cpu(thread)) {
+    /* Never dequeue a thread still executing/on transition slots or pinned elsewhere. */
+    while (thread && (thread_is_current_on_any_cpu(thread) ||
+           (thread->cpu_affinity_mask != 0u &&
+            (logical_id >= 64u ||
+             (thread->cpu_affinity_mask & (1ULL << logical_id)) == 0u)))) {
         previous = thread;
         thread = thread->next;
     }
@@ -1353,8 +1357,12 @@ struct pros_thread *thread_dequeue(void)
         }
     }
 #endif
+    uint32_t logical_id = 0u;
+#ifndef PROSENJIT_HOST_TEST
+    logical_id = kernel_cpu_current_local()->logical_id;
+#endif
     uint64_t flags = thread_runq_lock_acquire();
-    thread = thread_dequeue_locked();
+    thread = thread_dequeue_locked(logical_id);
     thread_runq_lock_release(flags);
     return thread;
 }
@@ -1382,7 +1390,7 @@ static struct pros_thread *thread_dequeue_pinned(void)
         thread_segment_state_fail_closed();
     }
     runq_flags = thread_runq_lock_acquire();
-    thread = thread_dequeue_locked();
+    thread = thread_dequeue_locked(cpu->logical_id);
     if (thread) {
         if (!thread_registry_contains_locked(thread)) {
             thread_runq_lock_release(runq_flags);
