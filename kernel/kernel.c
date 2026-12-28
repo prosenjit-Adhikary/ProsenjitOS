@@ -69,6 +69,7 @@
 #define VGA_COLUMNS 80u
 #define VGA_ROWS 25u
 #define IDT_ENTRIES 256u
+#define PROS_CPU_LOCAL_TIMER_STATS_BOOT_RETRIES 1000000u
 #define USER_DATA_VA PROSENJIT_USER_TEST_VA
 #define KERNEL_SMP_RUNTIME_STRESS_ROUNDS 4u
 
@@ -1769,8 +1770,8 @@ static int kernel_ap_startup_all(void)
             (void *)&boot_lapic_probe,
             PROS_AP_STARTUP_KERNEL_READY_POLLS);
         struct pros_cpu_local_timer_stats timer_stats;
-        int timer_stats_rc =
-            pros_cpu_local_timer_stats_snapshot(cpu, &timer_stats);
+        int timer_stats_rc = pros_cpu_local_timer_stats_snapshot_retry(
+            cpu, &timer_stats, PROS_CPU_LOCAL_TIMER_STATS_BOOT_RETRIES);
         if (rc != PROS_AP_STARTUP_OK ||
             pros_cpu_runtime_state(&boot_cpu_runtime_state, logical_id) !=
                 PROS_CPU_READY ||
@@ -1881,8 +1882,9 @@ static void kernel_ap_admission_report_failure(
     serial_hex64(__atomic_load_n(&cpu->ap_timer_test_state, __ATOMIC_ACQUIRE));
     {
         struct pros_cpu_local_timer_stats timer_stats;
-        if (pros_cpu_local_timer_stats_snapshot(cpu, &timer_stats) ==
-            PROS_CPU_LOCAL_OK) {
+        if (pros_cpu_local_timer_stats_snapshot_retry(
+                cpu, &timer_stats,
+                PROS_CPU_LOCAL_TIMER_STATS_BOOT_RETRIES) == PROS_CPU_LOCAL_OK) {
             serial_write("; ticks=");
             serial_hex64(timer_stats.ticks);
             serial_write("; eoi=");
@@ -2514,7 +2516,8 @@ static int kernel_ap_admit_ready_cpus(uint32_t expected_process_threads)
         state = pros_cpu_runtime_state(&boot_cpu_runtime_state, i);
         struct pros_cpu_local_timer_stats timer_stats;
         int timer_stats_rc = cpu
-            ? pros_cpu_local_timer_stats_snapshot(cpu, &timer_stats)
+            ? pros_cpu_local_timer_stats_snapshot_retry(
+                cpu, &timer_stats, PROS_CPU_LOCAL_TIMER_STATS_BOOT_RETRIES)
             : PROS_CPU_LOCAL_EINVAL;
         if (!cpu || state != PROS_CPU_READY ||
             cpu->is_bsp != 0u ||
@@ -2577,7 +2580,9 @@ static int kernel_ap_admit_ready_cpus(uint32_t expected_process_threads)
         }
         {
             struct pros_cpu_local_timer_stats timer_stats;
-            if (pros_cpu_local_timer_stats_snapshot(cpu, &timer_stats) !=
+            if (pros_cpu_local_timer_stats_snapshot_retry(
+                    cpu, &timer_stats,
+                    PROS_CPU_LOCAL_TIMER_STATS_BOOT_RETRIES) !=
                 PROS_CPU_LOCAL_OK) {
                 if (saved_flags & (1ULL << 9))
                     __asm__ volatile ("sti" ::: "memory");
@@ -2630,23 +2635,14 @@ static int kernel_ap_admit_ready_cpus(uint32_t expected_process_threads)
 
         {
             struct pros_cpu_local_timer_stats timer_stats;
-            int snapshot_rc = PROS_CPU_LOCAL_EBUSY;
-
             /*
-             * A remote AP's timer ISR may be between the odd/even sequence
-             * updates while the BSP samples its counters. EBUSY is a
-             * transient seqlock observation, not a broken timer invariant:
-             * retry a bounded number of times and fail closed only if no
-             * coherent snapshot is available or the stable pair disagrees.
+             * Use the same bounded seqlock retry policy as AP startup and
+             * pre-ONLINE validation. A transient odd sequence is not itself
+             * a broken timer invariant; a persistent odd/changing sequence
+             * still fails closed after the finite attempt budget.
              */
-            for (uint32_t snapshot_spins = 0u;
-                 snapshot_spins < 1000000u; ++snapshot_spins) {
-                snapshot_rc = pros_cpu_local_timer_stats_snapshot(
-                    cpu, &timer_stats);
-                if (snapshot_rc != PROS_CPU_LOCAL_EBUSY)
-                    break;
-                __asm__ volatile ("pause" ::: "memory");
-            }
+            int snapshot_rc = pros_cpu_local_timer_stats_snapshot_retry(
+                cpu, &timer_stats, PROS_CPU_LOCAL_TIMER_STATS_BOOT_RETRIES);
 
             if (snapshot_rc != PROS_CPU_LOCAL_OK ||
                 timer_stats.eoi_count != timer_stats.ticks) {
