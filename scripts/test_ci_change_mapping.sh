@@ -139,6 +139,21 @@ run_case boot-protocol-wire-abi include/abi/boot.h \
 
 run_case boot-protocol-parser kernel/boot_protocol.c \
   doc_check true kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+run_case storage-root-selector-implementation kernel/storage.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
+run_case storage-root-selector-api kernel/include/storage.h \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
+run_case native-prosenjitfs-probe kernel/prosenjitfs.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
+run_case native-prosenjitfs-api include/prosenjitfs.h \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
+run_case storage-root-selector-host-test tests/storage_root_selector_test.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
 
 run_case rootfs-lifecycle-runtime kernel/rootfs.c \
   doc_check true kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true

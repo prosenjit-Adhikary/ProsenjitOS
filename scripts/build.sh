@@ -70,6 +70,14 @@ gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
 "$BUILD/apic_msr_guard_test"
 "$BUILD/boot_protocol_test"
 
+# Exercise fail-closed native-root candidate policy with an isolated host probe.
+gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
+    -I"$ROOT/include" -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/block.c" "$ROOT/kernel/partition.c" \
+    "$ROOT/kernel/storage.c" "$ROOT/tests/storage_root_selector_test.c" \
+    -Wl,--gc-sections -o "$BUILD/storage_root_selector_test"
+"$BUILD/storage_root_selector_test"
+
 # Translate hostile Multiboot2 memory/module tags into the common Boot v1 ABI.
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" -I"$ROOT/kernel/include" \
     "$ROOT/kernel/boot_protocol.c" "$ROOT/kernel/grub_boot_adapter.c" \
