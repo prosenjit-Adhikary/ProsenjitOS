@@ -519,10 +519,22 @@ jobs:
             cat build/qemu-noapic-serial.log
             exit 1
           fi
-          if ! grep -Fq "ProsenjitOS: APIC MSR access/fault-containment self-test passed" build/qemu-noapic-serial.log; then
-            echo "::error::No-APIC QEMU did not recover IA32_APIC_BASE RDMSR/WRMSR #GP"
+          # CPUID.APIC=0 is rejected by the BSP feature gate before early
+          # kernel entry. Do not expect later APIC-MSR self-tests to run here;
+          # the normal APIC-enabled boot above already requires that marker.
+          if ! grep -Fq "ProsenjitOS: ERROR BSP missing required x86-64/SMP features; mask=0x0000000000000004" build/qemu-noapic-serial.log; then
+            echo "::error::No-APIC QEMU did not fail closed on the missing APIC feature"
             cat build/qemu-noapic-serial.log
-            grep -E "v=0[0-9a-f]|exception|check_exception" build/qemu-noapic-debug.log | tail -n 80 || true
+            exit 1
+          fi
+          if grep -Fq "ProsenjitOS: early kernel entry" build/qemu-noapic-serial.log; then
+            echo "::error::No-APIC QEMU passed the BSP feature gate and entered the kernel"
+            cat build/qemu-noapic-serial.log
+            exit 1
+          fi
+          if grep -Fq "ProsenjitOS: APIC MSR access/fault-containment self-test passed" build/qemu-noapic-serial.log; then
+            echo "::error::No-APIC QEMU unexpectedly reached the APIC-MSR self-test after fail-closed admission"
+            cat build/qemu-noapic-serial.log
             exit 1
           fi
 

@@ -530,6 +530,12 @@ run_case pci-resource-architecture docs/PCI-RESOURCE-ARCHITECTURE.md \
 # diagnostic, and ensure the native EDD fixture runs after earlier test failures.
 WORKFLOW="$ROOT/.github/workflows/build.yml"
 grep -Fq "BSP CPUID MSR/PAE/APIC/LM/NX/x2APIC =" "$WORKFLOW"
+grep -Fq "ERROR BSP missing required x86-64/SMP features; mask=0x0000000000000004" "$WORKFLOW"
+grep -Fq 'grep -Fq "ProsenjitOS: early kernel entry" build/qemu-noapic-serial.log' "$WORKFLOW"
+if grep -Fq 'if ! grep -Fq "ProsenjitOS: APIC MSR access/fault-containment self-test passed" build/qemu-noapic-serial.log' "$WORKFLOW"; then
+  echo "No-APIC test must assert early fail-closed admission, not a post-admission APIC self-test" >&2
+  exit 1
+fi
 grep -Fq "native_build == 'true' && steps.changes.outputs.native_boot == 'true' }}" "$WORKFLOW"
 if grep -Fq "if: steps.changes.outputs.native_build == 'true' && steps.changes.outputs.native_boot == 'true'" "$WORKFLOW"; then
   echo "Stage-2 EDD fixture must not inherit the implicit success() condition" >&2
