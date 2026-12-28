@@ -3279,6 +3279,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         if (grub_adapter_rc != 0) {
             serial_write("ProsenjitOS: ERROR GRUB Multiboot2 to Boot Protocol v1 translation rc=");
             serial_hex64((uint64_t)(int64_t)grub_adapter_rc);
+            if (grub_adapter_rc <= -90 && grub_adapter_rc >= -94) {
+                serial_write("; Multiboot2 mmap validation invariant=");
+                serial_hex64((uint64_t)(int64_t)grub_adapter_rc);
+            }
             if (grub_adapter_rc <= -101 && grub_adapter_rc >= -128) {
                 const struct pros_boot_v1_header *failed_header =
                     (const struct pros_boot_v1_header *)grub_boot_v1_storage;
