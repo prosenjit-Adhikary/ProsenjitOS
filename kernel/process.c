@@ -145,6 +145,32 @@ static int process_register_locked(struct pros_process *process)
     return 0;
 }
 
+/*
+ * Thread publication lock order is process registry -> thread registry.
+ * Keeping this lock across the final CPU-local current-thread commit closes
+ * the CR3/current_process-to-current_thread teardown race.
+ */
+int process_thread_publish_begin(const struct pros_process *process,
+                                 uint64_t *flags_out)
+{
+    uint64_t flags;
+    if (!flags_out)
+        return -1;
+    flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (process &&
+        (!process_is_registered_locked(process) || !process_is_active(process))) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return -1;
+    }
+    *flags_out = flags;
+    return 0;
+}
+
+void process_thread_publish_end(uint64_t flags)
+{
+    pros_ticket_lock_release(&process_registry_lock, flags);
+}
+
 static void process_reap_unclaim(struct pros_process *child)
 {
     if (!child)
