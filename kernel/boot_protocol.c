@@ -71,7 +71,7 @@ static int fixed_ascii_eq(const uint8_t *field, uint32_t width,
                           const char *value)
 {
     uint32_t i = 0u;
-    while (value[i] != '\\0') {
+    while (value[i] != '\0') {
         if (i >= width || field[i] != (uint8_t)value[i]) return 0;
         ++i;
     }
