@@ -6,6 +6,8 @@
 #include "process.h"
 #include "user_segment_state.h"
 
+struct pros_cpu_local;
+
 enum pros_thread_owner_kind {
     PROS_THREAD_OWNER_PROCESS = 0,
     PROS_THREAD_OWNER_KERNEL = 1,
@@ -97,6 +99,8 @@ int thread_set_state(struct pros_thread *thread, uint32_t state);
 int thread_process_is_current(const struct pros_process *process);
 int thread_process_has_live(const struct pros_process *process);
 int thread_process_reapable(const struct pros_process *process);
+/* True only for a registered current process thread with a saved CPL3 frame. */
+int thread_cpu_has_user_process_current(const struct pros_cpu_local *cpu);
 int thread_terminate_process(struct pros_process *process);
 int thread_reap_process(struct pros_process *process);
 int thread_reap_kernel(struct pros_thread *thread);
