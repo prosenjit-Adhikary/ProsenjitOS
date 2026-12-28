@@ -34,6 +34,7 @@ static void thread_registry_lock_release(uint64_t flags)
 }
 /* Used by the production bootstrap-stack park path before its definition. */
 static int thread_pending_release_begin(struct pros_thread *thread);
+static int thread_process_runnable(const struct pros_thread *thread);
 #ifndef PROSENJIT_HOST_TEST
 static int thread_pending_acquire_matches_locked(
     const struct pros_thread *thread);
