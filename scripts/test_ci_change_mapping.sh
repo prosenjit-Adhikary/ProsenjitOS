@@ -28,7 +28,15 @@ run_case() {
     shift 2
   done
   for key in "${keys[@]}"; do
-    assert_value "$output" "$key" "${expected[$key]:-false}"
+    case "$key" in
+      desktop_tests|framebuffer_tests|security_service_tests|ci_mapping_tests|qemu_policy_tests)
+        # Mandatory baseline suites must remain selected even for unrelated paths.
+        assert_value "$output" "$key" true
+        ;;
+      *)
+        assert_value "$output" "$key" "${expected[$key]:-false}"
+        ;;
+    esac
   done
 }
 
