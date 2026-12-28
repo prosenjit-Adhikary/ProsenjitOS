@@ -28,7 +28,15 @@ run_case() {
     shift 2
   done
   for key in "${keys[@]}"; do
-    assert_value "$output" "$key" "${expected[$key]:-false}"
+    case "$key" in
+      desktop_tests|framebuffer_tests|security_service_tests|ci_mapping_tests|qemu_policy_tests)
+        # Mandatory baseline suites must remain selected even for unrelated paths.
+        assert_value "$output" "$key" true
+        ;;
+      *)
+        assert_value "$output" "$key" "${expected[$key]:-false}"
+        ;;
+    esac
   done
 }
 
@@ -204,7 +212,7 @@ run_case qemu-timeout-policy scripts/test_qemu_boot_timeout.sh \
   qemu_policy_tests true kernel_build false iso_boot false
 
 run_case workflow-change .github/workflows/build.yml \
-  ci_mapping_tests true qemu_policy_tests true kernel_build true desktop_tests true framebuffer_tests true security_service_tests true timer_tests true fs_diag true iso_build true iso_boot true native_build true native_boot true
+  doc_check true ci_mapping_tests true qemu_policy_tests true kernel_build true desktop_tests true framebuffer_tests true security_service_tests true timer_tests true fs_diag true iso_build true iso_boot true native_build true native_boot true
 
 echo "ProsenjitOS CI changed-path dependency mapping tests passed."
 
