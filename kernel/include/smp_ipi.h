@@ -28,7 +28,7 @@ struct pros_smp_ipi_send_ops {
 /*
  * Host-testable receive-side state machine. The caller supplies the local
  * INVLPG and LAPIC EOI operations. A TLB request is acknowledged only after
- * the invalidation callback has completed. A request abandoned by its sender
+ * both local invalidation and LAPIC EOI have completed. A request abandoned by its sender
  * transitions busy=1 -> busy=2 after the late acknowledgement; it is never
  * silently reused by the receiver.
  *
