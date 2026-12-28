@@ -213,7 +213,7 @@ for token in ("thread_init(", "PROS_THREAD_READY", "thread_enqueue(",
 for token in ("worker_stack_2_va", "worker_stack_3_va", "0x100u", "0x101u",
               "kernel_smp_prepare_user_worker_thread(", "user_preempt_worker_entry",
               "user_smp_ipc_sender_entry", "smp_ipc_test_handle",
-              "1ULL << 3", "1ULL"):
+              "smp_ipc_sender_cpu_mask", "initial_cpu->logical_id"):
     if token not in kernel_main:
         raise SystemExit(f"multi-AP worker preparation is missing {token}")
 admit_body = body(kernel, "static int kernel_ap_admit_ready_cpus(")
