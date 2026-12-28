@@ -41,6 +41,8 @@ Every boot must emit and validate its expected CPU topology and all applicable r
 - Cross-CPU blocked IPC wakes on a different CPU, retries the syscall from its published USER frame, and resumes successfully.
 - No fatal kernel error, CPU exception, triple fault, missing mandatory marker or unexpected QEMU exit occurs.
 
+Remote AP timer tick/EOI seqlock reads during startup and admission must use a bounded retry policy: transient odd/changing sequence observations may retry, but a persistent unstable sequence or tick/EOI mismatch remains a hard failure. The legacy short snapshot API must remain fail-closed for its caller-defined budget.
+
 The 2-vCPU test must use expected target counts derived from the actual topology; it must not require the 4-vCPU marker constants. The 4-vCPU test must verify all three remote APs, not just the BSP plus a selected pair.
 
 A single failed or incomplete run resets that configuration's consecutive count to zero after the fix. Retrying the same failed artifact and counting a later pass as 50/50 is prohibited. Preserve a per-run serial/debug log, QEMU exit status/intentional marker-stop status, test index and exact source SHA. Once the final CPL3/IPC success marker is emitted, terminate that disposable QEMU instance cleanly instead of idling for the full per-boot timeout. Report the full 50/50 result for each configuration.
