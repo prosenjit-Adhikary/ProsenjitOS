@@ -420,10 +420,16 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
         uint32_t type = read_le32(entry + 16u);
         uint32_t reserved_field = read_le32(entry + 20u);
         uint64_t end;
-        if (reserved_field != 0u || !length ||
-            !add_u64(base, length, &end) || end > physical_limit ||
-            (i != 0u && base < previous_end))
-            return -9;
+        if (reserved_field != 0u)
+            return -90;
+        if (!length)
+            return -91;
+        if (!add_u64(base, length, &end))
+            return -92;
+        if (end > physical_limit)
+            return -93;
+        if (i != 0u && base < previous_end)
+            return -94;
         previous_end = end;
 
         uint32_t output_type;
@@ -523,10 +529,12 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
             output_modules[i] = modules[i];
     }
 
-    if (pros_boot_v1_parse_with_limit(storage, (size_t)total_size,
-                                      storage_phys, physical_limit,
-                                      &parsed) != 0)
-        return -13;
+    {
+        int parser_rc = pros_boot_v1_parse_with_limit(
+            storage, (size_t)total_size, storage_phys, physical_limit, &parsed);
+        if (parser_rc != 0)
+            return -100 + parser_rc;
+    }
     *out = parsed;
     return 0;
 }

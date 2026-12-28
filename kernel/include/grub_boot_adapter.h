@@ -19,6 +19,10 @@
  * The adapter reserves the kernel, output block, and every module in the
  * normalized memory map before asking the common Boot v1 parser to validate
  * the completed handoff. No output view is published on failure.
+ *
+ * Return values -101..-128 encode a common Boot v1 parser error as
+ * (-100 + parser_rc), preserving the exact negative parser result for
+ * early-boot diagnostics. Other negative values are adapter-stage errors.
  */
 int pros_grub_boot_v1_build(const void *multiboot_info,
                             size_t available_bytes,

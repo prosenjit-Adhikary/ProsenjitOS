@@ -2,6 +2,7 @@
 #include "address_space.h"
 #include "memory.h"
 #include "paging.h"
+#include <string.h>
 
 #define ELFCLASS64 2u
 #define ELFDATA2LSB 1u
@@ -291,6 +292,9 @@ int pros_elf_selftest(void)
         struct pros_process process;
         struct pros_elf_load_result loaded;
         uint64_t existing = 0, translated = 0, flags = 0;
+
+        /* process_init must safely construct poisoned, uninitialized storage. */
+        memset(&process, 0xA5, sizeof(process));
         int rc = process_init(&process, 0xE1F2u, PROS_SECURITY_LIMITED);
         if (rc != 0) return -14;
         existing = physical_page_alloc_user();

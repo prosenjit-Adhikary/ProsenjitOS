@@ -4,6 +4,9 @@
 #include <stdint.h>
 
 struct pros_process;
+struct pros_ipc_channel;
+
+void syscall_smp_ipc_test_configure(struct pros_ipc_channel *channel);
 
 /*
  * These buffers are shared with the assembly interrupt return path.

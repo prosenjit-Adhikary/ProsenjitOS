@@ -2341,3 +2341,167 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - This is BSP/PIC timer preemption within one process/address space. It does not establish separate-process scheduling, AP scheduler participation, cross-CPU run-queue safety, or remote TLB shootdown.
 - The build still emits the pre-existing NASM `implicit DEFAULT ABS is deprecated` warning at `boot/entry.asm:154`; no new warning attributable to these CPU/segment changes was found in the recorded build output.
 - This note is a validation snapshot for the listed code heads. The documentation synchronization commit itself must pass fresh exact-head Build/Boot and Security Architecture workflows before PR #888 is marked ready.
+
+
+## 2026-12-26 — current-main ticket-lock prerequisite port
+
+- Audited and selectively reused the lock primitive from stale PR #884; created a new branch from current main rather than merging its 215-commit-behind branch or carrying its unrelated tree.
+- Added `pros_irq_save_disable()` / `pros_irq_restore()` as local maskable-interrupt state helpers and `pros_ticket_lock` as a fair acquire/release FIFO cross-CPU primitive. NMI handlers must not take this lock.
+- Replaced PCI Configuration Mechanism #1's private byte spinlock with the shared ticket lock; the lock scope remains one address/data dword pair and compound transactions keep their existing raw locked path.
+- Added pthread host coverage for IF restoration, ticket FIFO order, unsigned wraparound and contended mutual exclusion; wired the architecture contract and dependency-aware CI mapping.
+- Validation is pending on the exact current-main candidate. This prerequisite does not make scheduler/runqueue, PMM/VMM, process/thread/IPC lifetimes, remote TLB shootdown, or AP scheduling SMP-ready.
+
+
+## 2026-12-26 — refreshed ticket-lock integration validation baseline
+
+- The repository default branch advanced to `57a1f0f179ee8b18da6c7dc6063a45439a986c1b` after the earlier ticket-lock Build/Boot and Security runs. Those earlier runs validated this branch against base `7055396e51aaae575155e7af9d1874d82cceaa5c`.
+- This documentation-only refresh requests a new exact-head Build/Boot + Security validation against the current PR merge candidate before integration. The ticket-lock implementation is unchanged by this refresh.
+- Keep the PR unmerged until both refreshed workflows pass and the merge candidate is confirmed to include the latest default branch. The lock remains only a narrow shared synchronization primitive; AP startup and SMP scheduler/lifetime safety remain gated.
+
+## 2026-12-26 — CPU-local candidate identity and GS_BASE verification
+
+- Replaced the BSP-only current-CPU candidate lookup with a validated registry lookup using the executing processor's CPUID leaf 1 xAPIC ID. AP C-entry can now resolve its offline record before the online publication point.
+- `kernel_cpu_current_local()` now requires both `online == 1` and `IA32_GS_BASE == cpu->self`; stale BSP/global identity or a user-GS window returns NULL (fail-closed).
+- Added a host regression that distinguishes offline candidate lookup from current-online lookup and checks output preservation for reserved ID-register bits and unknown APIC IDs.
+- x2APIC IDs above 255 remain unsupported; topology bootstrap currently requests xAPIC-only candidates. AP startup, AP online publication, SMP scheduler/IPC lifetime, and remote TLB shootdown remain unimplemented.
+- Exact-head Build/Boot and Security workflows, ISO/Native BIOS QEMU, and preserved ProsenjitFS/ATA persistence markers are required before this slice can merge.
+
+
+## 2026-12-26 — SMP current-CPU identity reconciliation and exact-head validation
+
+- Exact source head: `57a513f857f59cc9e12684e33f70842aa3a9d478`.
+- Reconciled the duplicate CPU-local candidate implementations from the overlapping identity branches. Candidate lookup validates the immutable CPU identity tuple (logical/topology index, xAPIC ID, UID, BSP role, self-pointer, reserved fields and duplicate identities) without reading mutable AP descriptor/IDT/IPI/TLB preparation state. The normal current-CPU path still requires acquire-published `online == 1` and validates the selected record's complete descriptor/IDT/TLB invariants.
+- `kernel_cpu_current_local()` also reads `IA32_GS_BASE` and requires it to equal the selected record's `self` pointer. The kernel resolver cross-checks the selected record against the ACPI-derived topology and rejects x2APIC in this 8-bit xAPIC implementation.
+- Host regression coverage verifies that an offline AP candidate can be resolved while its private descriptor preparation is partial, while the online/current accessor rejects that same incomplete record. The CI path-mapping suite explicitly covers the kernel current-CPU resolver.
+- Build/Boot run [51923408157](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51923408157): **PASS**. Exact-head Security Architecture run [51923408147](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51923408147): **PASS**.
+- Build logs confirm: CI changed-path dependency mapping PASS; QEMU timeout policy PASS (ISO, no-APIC ISO and Native BIOS each >=30 seconds); desktop script validation and DML unit tests PASS; Security Control Center service dispatcher tests PASS; timer/IRQ invariants PASS; kernel/ISO/native image builds PASS; ProsenjitFS format/mount/allocation/journal/recovery PASS; ISO QEMU PASS; Native BIOS QEMU PASS; ATA PIO -> MBR -> ProsenjitFS persistent mount PASS. The two-CPL3-thread timer handoff marker remains at exactly two handoffs on ISO and Native BIOS.
+- Safety boundary: this is identity/lookup hardening only. No AP is started, published online or admitted to the scheduler by this change. AP startup, scheduler/registry/thread/process/IPC lifetime synchronization, LAPIC IPI dispatch, active address-space residency, remote TLB shootdown/acknowledgement and deferred reclamation remain separate mandatory gates.
+
+## 2026-12-26 — AP startup protocol and trampoline prerequisite
+
+- Added the AP startup mailbox ABI and callback-driven, bounded INIT/SIPI state machine from the audited historical SMP branch, retaining current-main CPU topology/runtime/CPU-local APIs.
+- Added the low-memory SIPI page selector and the real-mode trampoline plus a separate 32-bit-to-64-bit transition stub. The build enforces a maximum 0xC00-byte trampoline image; mailbox is fixed at page+0xC00.
+- Wired host tests for adversarial low-memory page selection and mailbox transitions into `scripts/build.sh`; the raw trampoline is assembled, embedded read-only, and the transition stub is assembled for the future AP C-entry.
+- Added dependency-aware CI selection for both ISO and Native BIOS build/boot plus filesystem and timer/IRQ checks.
+- No INIT/SIPI command is issued by normal boot. No AP C-entry, AP online state, AP fixed IPI/timer, scheduler participation, remote TLB shootdown, or deferred reclamation is enabled in this prerequisite.
+
+## 2026-12-26 — AP READY lifecycle gate restacked on reconciled CPU identity
+
+- Rebased the CPU lifecycle READY prerequisite onto the reconciled current-main CPU identity branch; the prior lifecycle branch had diverged from its base after seven identity commits and is retained unchanged for audit history.
+- Added the explicit `DISCOVERED -> STARTING -> READY -> ONLINE` lifecycle. `pros_cpu_runtime_mark_ready()` is AP-owned and validates observed xAPIC identity; `pros_cpu_runtime_mark_online()` accepts READY only. READY is not an online CPU and does not contribute to online_count.
+- Failure is allowed only from STARTING or READY using CAS; once ONLINE wins, normal STOPPING/OFFLINE handling is required. BSP lifecycle transitions remain prohibited.
+- Host tests preserve terminal FAILED state in an independent fixture and cover READY gating, APIC identity mismatch, online-count isolation and concurrent start-claim arbitration.
+- CI path mapping now requires the desktop script/DML and Security Control Center service gates for CPU topology/lifecycle changes, in addition to kernel build, ISO/Native BIOS boot, FS diagnostics and timer/IRQ checks. The mapping test asserts both extra gates; changing the selector/test selects the full matrix.
+- This is a lifecycle policy boundary only. It sends no INIT/SIPI, does not execute AP C-entry, does not install AP-private live descriptors/GS, does not publish AP online at boot, and does not enable AP scheduling, IPI delivery, remote TLB shootdown or reclamation.
+
+## 2026-12-26 — shared physical allocator synchronization prerequisite
+
+- Added one IRQ-safe FIFO ticket lock around every public PMM metadata operation: single-page allocation/free, contiguous allocation/free, bounded contiguous allocation, user-page allocation/classification, managed/allocated queries, managed-extent queries, high-memory allocation enablement, and page-count/failure counters.
+- Split public wrappers from lock-held implementation helpers. The PMM self-test acquires the lock once and calls only internal helpers, avoiding recursive ticket-lock acquisition. PMM internals do not call paging; boot memory-map initialization remains boot-only and must complete before any AP can be published online.
+- Added an eight-pthread host stress test (9,600 worker batches; 115,200 single-page allocation/free attempts) with a separate atomic live-page bitmap to detect duplicate simultaneous allocation, plus user-page classification, aligned/bounded contiguous allocation, free-count restoration, and PMM invariant checks.
+- CI path selection for PMM source/header/test/script now requires the concurrency host test, kernel build, ISO build/boot, Native BIOS build/boot and filesystem diagnostics. Because the classifier, mapping test and workflow changed, the full matrix is selected. The required CI mapping/QEMU timeout, Desktop/DML and Security Control Center service steps must remain enabled and are checked on the exact PR head.
+- Locking boundary: this protects PMM allocator metadata only. It does not make page-table mutation concurrent-safe, protect address-space lifetime, pin user pages, or authorize freeing any page that may still be translated/cached by another CPU. Paging/address-space synchronization and TLB shootdown acknowledgements are still mandatory before SMP address-space activation or reclamation.
+
+## 2026-12-26 — shared kernel paging-tree serialization prerequisite
+
+- Added an IRQ-safe FIFO ticket lock around the public kernel paging-tree map/unmap, region map/unmap, translation/query and physical-limit APIs. Region mapping rollback uses an internal leaf-unmap helper while the outer transaction already owns the paging lock; it never recursively enters a public wrapper.
+- The sole nested lock order is `paging_lock -> pmm_lock`: page-table growth obtains PMM pages while the paging lock is held. PMM code never calls back into paging. The page-table root pointer is no longer exported; address-space creation copies the kernel-owned PML4 entries under the paging lock.
+- `paging_init()` remains BSP/boot-only and must finish before AP online publication. It builds the initial tree without concurrent AP access.
+- Added a source-level regression contract for wrapper lock boundaries, rollback helper use, no raw PML4 pointer escape, and the locked root snapshot. This contract is not a hardware SMP/TLB test.
+- Explicitly not solved by this prerequisite: user address-space per-space mutation locks, kernel PML4-root propagation to address spaces created before new root slots appear, active-CPU residency tracking, remote TLB shootdown/IPI acknowledgements, page-table reclamation, scheduler/process/thread/IPC lifetime, or AP startup. Local `INVLPG` only invalidates the current CPU; APs remain offline until remote invalidation is implemented and tested.
+
+
+## 2026-12-26 — paging/address-space lock stack refreshed on AP + READY + PMM base
+
+- Restacked shared kernel paging-tree and per-address-space lock/residency work on the reconciled SMP dependency chain. First parent is PMM head `08767ead51e4470e7deb97cb497710be6b2631b0`, which includes AP startup, READY lifecycle and serialized PMM.
+- This note-only refresh requests exact-head Build/Boot and Security Architecture validation of the combined code, CI selectors, source contracts and both boot paths.
+- Address-space residency and single-CPU mutation gate remain prerequisites only. There is no remote TLB shootdown acknowledgement or multi-vCPU proof; APs stay offline.
+
+## 2026-12-26 — shared kernel PML4 root windows
+
+- Reserved PML4[256] for kernel test/stack mappings, PML4[384] for MMIO, and PML4[416] for firmware aliases during BSP `paging_init()`, before address spaces are copied.
+- Added a boot self-test that creates an address space first, then creates one kernel mapping, one MMIO alias and one firmware alias; the test walks the copied root and verifies all three new PTEs are visible there.
+- The test unmaps all temporary aliases and frees its temporary PMM page. APs remain offline; this does not implement remote TLB invalidation or scheduler/lifetime synchronization.
+
+## 2026-12-26 — process address-space initialization regression
+
+- QEMU ISO boot reached the ELF negative self-test but `pros_elf_selftest()` returned `-14` because `process_init()` called `address_space_create()` on stack storage whose VM root/owned-page fields were uninitialized.
+- Fixed `process_init()` to initialize the fresh `pros_address_space` before creation. Added a deterministic ELF regression that poisons the incoming root, owned-page pointer and active CPU mask before calling `process_init()`.
+- Re-run exact-head Build/Boot and Security checks; do not count the earlier ISO run as passing. Native BIOS QEMU was skipped on that failed run.
+
+## 2026-12-26 — SMP integration CI and constructor reconciliation
+
+- Rebased the shared kernel-root regression work on the latest paging/address-space synchronization parent. Its `process_init()` constructor uses `memset(process, 0, sizeof(*process))` before `address_space_create()`, and the ELF rollback test poisons the complete process object to validate that lock, residency, ownership and reserved fields are initialized deterministically.
+- Build/Boot now always executes CI changed-path mapping, QEMU timeout policy, Desktop/DML and Security Control Center service tests; workflow selectors cannot skip those named gates. Workflow changes force the full implemented validation matrix, including PMM and paging contracts.
+
+
+## 2026-12-26 — read-only BSP LAPIC admission and bounded ICR transport
+
+- Integrated an IF-preserving read-only BSP LAPIC ID/version probe. It checks xAPIC/BSP/base/MADT/CPUID identity and retains PIC/PIT operation on failure.
+- Added a serialized, bounded xAPIC ICR sender with physical unicast only, strict Fixed/INIT/SIPI encodings, high-before-low ordering, pre-send busy refusal and PROS_APIC_EAMBIGUOUS for post-send timeout. The lock acquisition is also bounded.
+- Reserved vectors 0x42/0x43 for future TLB-shootdown/reschedule handlers; they are unavailable to ordinary external-vector/IOAPIC allocation.
+- The IPI sender is deliberately not called by boot. No AP is started or marked online; IPI IDT/EOI, generation acknowledgement, remote TLB quarantine, scheduler/IPC lifetime gates and multi-vCPU tests remain outstanding.
+
+
+### 2026-12-26 — SMP IPI receive contract added (delivery remains disabled)
+
+- Added IDT gates and common paranoid-SWAPGS dispatch for reserved TLB-shootdown (0x42) and reschedule (0x43) vectors.
+- Added a host-testable receive state machine: validate TLB VA, invalidate before ACK, suppress duplicate generations, preserve abandoned requests as late-ACK quarantine, publish reschedule work without scheduling from hard-IPI context, and EOI each received vector exactly once.
+- Added build-time host and assembly source-contract tests. This does not enable LAPIC SVR, invoke IPI sends, integrate address-space generation ownership, or start APs. No SMP readiness claim is made.
+
+
+## 2026-12-27 — xAPIC four-vCPU SMP runtime gate passed on staged PR #948
+
+- Exact code head: `fa83e5caec5f5f834aaf60c7671d3cb2fd215976` on `fix/smp-percpu-rsp0-restacked-20261227`, stacked directly on latest #944 head `95c2c36fea28bd869becf1d021ac49cf30b2579b`.
+- Build/Boot workflow run #18204 (`52148023190`) completed successfully. Security Architecture workflow (`52148023199`) completed successfully. The exact-head test matrix passed the SMP scheduler/CPL3 source contract, architecture/docs contracts, paging-tree/PMM synchronization checks, ISO QEMU boot, UEFI/OVMF four-vCPU AP-startup boot and Native BIOS boot.
+- UEFI runtime evidence: ACPI MADT discovered four CPUs; all three APs completed private C-entry/READY and ONLINE admission; each AP reported local timer ticks matching EOI count; all three APs ran distinct process-owned threads; four serialized reschedule IPI/EOI rounds passed; four remote TLB shootdown/ACK/owned-page-reclaim rounds passed with active mask `0xF`.
+- CPL3 regression: after AP admission, a dedicated spare process worker is queued; a process-local aligned handoff counter at user-data offset +24 (IPC length remains at +16) is incremented by actual same-process CPL3->CPL3 scheduler handoffs. UEFI serial reported `handoffs=2; process handoffs=2`. The kernel completion syscall independently checks both counters and the worker marker. Native BIOS and ISO CPL3 tests also reported successful user-to-user handoffs; Native BIOS did not admit APs and is not treated as AP/SMP evidence.
+- Fixes on this stack: AP RSP0 updates no longer write the BSP's legacy TSS; current-CPU RSP0 validation is used for syscall/thread-stack checks; scheduler handoff counter is atomic; user-preemption test has a spare runnable worker and bounded wait; CI fails closed on a missing handoff or any UEFI kernel error/exception.
+- Scope boundary: x2APIC remains unsupported; Native BIOS has no trusted RSDP handoff; no CPU hot-plug/stop, >4-vCPU stress, physical hardware, or fault-injected delayed/ambiguous TLB-ACK and concurrent process-teardown stress has been validated. The staged PR stack remains unmerged and review-gated; this entry records implementation/test status, not main-branch release completion.
+
+
+## 2026-12-28 — SMP APIC MSR read-back and repeated-boot efficiency follow-up
+
+- Added this candidate on an isolated branch based on #954 head \`2b10f117e8fdab946c2a36a389f4879ea895f495\`; the active #954 branch and its in-flight acceptance run are not modified.
+- The APIC fault-containment self-test now snapshots IA32_APIC_BASE, attempts the reserved-bit write through the exact-site #GP helper, reads the register back, and rejects any read failure or value change. It distinguishes architectural #GP rejection from an emulator-ignored reserved write only when the baseline is preserved.
+- The self-test locally refuses to touch IA32_APIC_BASE when CPUID.APIC is absent; the existing BSP mandatory-feature gate remains the earlier no-APIC rejection point.
+- Added host classification tests for #GP/unchanged, emulator-ignored/unchanged, changed-value failure, baseline/read-back failures, and the no-APIC unavailable outcome. Wired the test into the strict host build and the APIC source contract.
+- Changed the 2/4-vCPU repeated acceptance harness to stop each disposable QEMU after the final CPL3/IPC completion marker while retaining a 90-second hard timeout for a missing marker. This avoids spending the full timeout on successful boots while preserving per-run serial/debug hashes and all marker checks.
+- **Verification pending:** this candidate has not yet completed Build/Boot, Security, or the 50/50 repeated gate. Do not treat the prior #954 run as evidence for this modified source.
+- Integration control: #954 is now 97 commits behind the latest \`main\` snapshot (\`d26e61f6027e2aa675c785d4fd49537b3f3472a6\`). Reconcile latest-main shared-path changes on one integration candidate; do not force-push or rewrite existing PR history.
+
+
+## 2026-12-28 — Multiboot2 handoff parser diagnostic follow-up
+
+- The latest-main integrated #968 candidate passed steps 1–26, but its repeated UEFI acceptance failed at 2-vCPU run 26/50. The serial log reached early kernel entry and returned adapter status `-13`; this was not an AP-startup, APIC, scheduler, IPC or CPL3 marker failure.
+- The adapter previously collapsed every `pros_boot_v1_parse_with_limit()` failure into the same `-13`, obscuring the exact validator invariant. This follow-up encodes the common parser result as `-100 + parser_rc` and prints the final handoff total size, mmap/module offsets/counts/entry sizes, and framebuffer physical range/format on this diagnostic path.
+- No parser validation has been weakened and no framebuffer, ACPI, memory-map or module safety check has been bypassed. The next exact-head repeated run must reproduce or clear the failure with an actionable parser subcode.
+- 2-vCPU runs 1–25 of the failed series are not an acceptance pass: run 26 failed and the complete 2-vCPU consecutive count resets to zero. No 50/50 or 4-vCPU repeated result is claimed.
+- Current integration remains Draft/unmerged pending the diagnostic rerun, full exact-head CI and both complete 50/50 series.
+
+
+## 2026-12-28 — SMP remote LAPIC timer-stat snapshot retry fix
+
+- Exact-head repeated acceptance on diagnostic head `c080a62628052572057d85138a89ce95c9729f50` passed the complete 2-vCPU 50/50 series, then failed at 4-vCPU run 9/50. The AP reached C-entry/runtime/mailbox READY and passed its timer/IPI setup, but the BSP's immediate remote timer seqlock snapshot returned EBUSY (`timer-stats=unstable`), so AP ONLINE/scheduler admission was correctly withheld. No timer/EOI invariant was relaxed.
+- Root-cause candidate: `pros_cpu_local_timer_stats_snapshot()` only retried 128 times. The AP timer ISR is the sole seqlock writer and may be preempted by host TCG vCPU scheduling while its sequence is odd. The BSP startup coordinator made only one short snapshot attempt immediately after READY, while a later post-ONLINE path already had a much larger bounded retry loop. This inconsistency can turn a transient remote seqlock observation into a false AP admission failure.
+- Added `pros_cpu_local_timer_stats_snapshot_retry(cpu, out, max_attempts)`, which preserves the same strict even/matching sequence validation and EOI/tick pair; it retries with PAUSE and fails closed when the explicit finite attempt budget is exhausted. The legacy snapshot API retains its 128-attempt behavior.
+- Applied a 1,000,000-attempt bounded retry at AP startup, failure diagnostics, full-set preflight, pre-ONLINE baseline and final admission snapshot. Stable tick/EOI equality, AP timer-test state, runtime READY, IPI readiness, online publication ordering and post-ONLINE timer progress requirements remain unchanged.
+- Extended `cpu_local_test` for zero-attempt rejection, persistent odd-sequence EBUSY, stable one-attempt success and concurrent writer/reader stress via the retry API. The SMP scheduler contract now requires the bounded retry API to remain wired into the admission path.
+- Fresh exact-head CI and both 50/50 series are required; the previous 2-vCPU 50/50 success on the parent head is not carried forward as evidence for this changed source.
+
+
+## 2026-12-28 — AP entry contract update for bounded remote timer snapshots
+
+- The first CI attempt after adding the bounded snapshot API passed path mapping, SMP harness self-test, paging/PMM, Desktop/DML, framebuffer, Security Control Center and timer/IRQ contracts. The scheduler source contract also passed.
+- Strict build then stopped in `tests/ap_entry_contract_test.sh` because it intentionally expected the old single-shot snapshot function and the earlier outer `snapshot_spins` loop. The production path now uses `pros_cpu_local_timer_stats_snapshot_retry()` with the same named 1,000,000-attempt budget; this is a stale test expectation, not a kernel compiler failure.
+- Updated the AP entry source contract to assert bounded retry at AP startup, preflight, pre-ONLINE baseline and post-ONLINE final timer validation, while preserving the order: coherent baseline before ONLINE, fresh timer/EOI progress after ONLINE.
+- No source/runtime validation was loosened. Exact-head Build/Boot + Security and both repeated series must run again on the next commit.
+
+
+## 2026-12-28 — Separate supplemental eight-vCPU runtime from SMP v1 merge gate
+
+- Latest-main integration Build/Boot run `52341208370` on head `a7efc0d8bc8299542a816936d81a5583d2cdd43a` passed steps 1–23, including the required 2-vCPU UEFI runtime and the entire 4-vCPU runtime workload. Native Stage-2 EDD and Native BIOS tests also passed.
+- The combined step 24 then ran the supplemental 8-vCPU UEFI test and failed during startup of logical CPU 4: APs 1–3 reached READY; CPU 4 returned `PROS_AP_STARTUP_ESTATE (-4)`, mailbox state FAILED, runtime state FAILED, and no AP4 C-entry/ONLINE marker. The seven-AP acceptance marker was therefore missing. The repeated 2/4-vCPU SMP v1 step was skipped after the combined step failure.
+- The 4-vCPU part of this same step emitted all required AP1–AP3 ONLINE, timer/EOI, IPI/EOI, four TLB ACK/reclaim rounds, cross-CPU IPC wake/resume, process/thread teardown and CPL3 preemption markers. The failure was in the appended 8-vCPU portion, not the 4-vCPU v1 topology check.
+- The SMP v1 contract in `docs/SMP-V1-ACCEPTANCE.md` explicitly limits its mandatory topology matrix to 2-vCPU and 4-vCPU UEFI/OVMF. Split the eight-vCPU runtime test into its own supplemental workflow step, retained unchanged, gated to PR #959 or manual dispatch with `smp_8cpu_runtime=true`. The canonical #968 v1 Build/Boot run can now reach the mandatory 2/4-vCPU 50/50 gate without silently ignoring or mislabelling the supplemental 8-vCPU failure.
+- This does **not** claim eight-vCPU acceptance on the latest integration SHA. Keep the AP4 `PROS_AP_STARTUP_ESTATE` failure visible and address it separately in supplemental SMP work. The next exact-head #968 Build/Boot + Security runs must pass, and both 2/4-vCPU 50/50 series must complete before merging.

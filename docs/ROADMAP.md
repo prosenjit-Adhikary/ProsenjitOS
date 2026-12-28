@@ -4,6 +4,14 @@
 
 ProsenjitOS v1.0 ships the native operating-system implementation only. Native kernel/process/memory/scheduler/interrupt, native ProsenjitFS and required filesystem providers, native drivers and hardware services, native executable startup, security enforcement, and native boot/runtime verification define the release scope. Linux and Windows execution/compatibility remain future tracks and are not v1.0 blockers. Keep their plans clearly separated from native acceptance gates. See [Universal Application & Driver Platform](UNIVERSAL-APPLICATION-DRIVER-PLATFORM.md) for the longer-term manager/backend architecture; this document does not change the native-only v1.0 scope.
 
+## 2026-12-28 — SMP staged baseline status
+
+The staged xAPIC SMP series has exact-head Build/Boot and Security Architecture passes through PR #954. UEFI/OVMF four-vCPU validates BSP + three APs, AP-local timer/EOI and scheduler admission, reschedule-IPI fanout, four remote TLB shootdown/ACK/reclaim rounds, and the BSP CPL3 timer-preemption regression. PR #953 adds a real cross-CPU blocked CPL3 IPC wake/resume probe (receiver logical CPU 0, sender logical CPU 1): Build/Boot [52230151948](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/52230151948) and Security [52230151956](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/52230151956) passed on exact head `4bd46adb92b2e45649ec1f1ff99b0436585f31ce`. PR #954 adds a bounded supervisor-initiated process/thread teardown and deferred-stack-reclamation probe with three remote AP targets: Build/Boot [52250451959](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/52250451959) and Security [52250452064](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/52250452064) passed on exact head `5033937028354a0913a168f693de5e3d189bf035`. The #954 Build/Boot run executed CI path-mapping/QEMU-timeout, Desktop/DML, Security Control Center, paging/PMM, timer/IRQ, kernel, filesystem, ISO, UEFI four-vCPU and Native BIOS gates successfully. These are successive staged exact-head results, not an integrated-`main` validation.
+
+Remaining SMP work is ordered dependency integration/review; PR #794 VFS/initramfs function/hunk overlap reconciliation; repeated multi-AP teardown and late-ACK/failure-injection stress; explicit per-page/DMA pinning; and x2APIC, CPU hot-plug/stop, >4-vCPU and physical-hardware validation. Native BIOS QEMU passes boot/storage checks but does not provide the positive AP-startup proof; UEFI/OVMF is the current SMP runtime fixture. Keep all stacked PRs Draft/unmerged until dependency order, integration CI and required review are satisfied.
+
+
+
 ## Filesystem scope gate — 2026-10-25
 
 The owner-confirmed release architecture is native ProsenjitFS as the only filesystem implementation in the kernel core. FAT32, exFAT, EXT/EXT4, NTFS, and future formats are separate providers behind the common VFS interface. **ProsenjitOS 1.0 requires FAT32 and exFAT support**, including end-to-end USB removable-media paths: USB mass storage, block-device registration, partition discovery, filesystem provider mount, VFS file I/O, safe unmount, and media-removal tests. **EXT/EXT4 and NTFS are deferred to later releases**, not 1.0 blockers. None of these compatibility formats is part of native ProsenjitFS.
@@ -132,8 +140,8 @@ The cross-platform compatibility master plan, **sole authoritative dependency or
   - [x] IPC channel queue/waiter concurrency lock
   - [x] Validated kernel user-copy primitives for IPC
   - [x] Fault-recoverable user-copy with page-fault fixup
-  - [ ] Per-CPU usercopy fault state for SMP
-  - [ ] SMP-safe scheduler/run-queue locking
+  - [~] Per-CPU usercopy fault state implemented in staged PR #933; pending ordered merge and broader higher-vCPU/fault-injection validation
+  - [~] IRQ-safe shared run-queue/scheduler admission locking implemented in staged PR #939 and verified by the four-vCPU QEMU gate; pending review/merge and broader lifetime stress
 
 ## Phase 4 — Security foundation
 - [x] Per-process security identity
@@ -335,7 +343,7 @@ The cross-platform compatibility master plan, **sole authoritative dependency or
 
 ## Long-term
 - [ ] USB
-- [ ] SMP/multi-core scheduling
+- [~] xAPIC four-vCPU BSP+three-AP bring-up, scheduler admission, remote TLB reclaim, cross-CPU blocked CPL3 IPC wake/resume, and one three-remote-AP process/thread teardown with deferred stack reclamation verified on staged PRs through #954. Not yet integrated into main; repeated concurrent teardown/failure stress, per-page/DMA pins, x2APIC, hot-plug, >4-vCPU and physical-hardware validation remain pending
 - [ ] Power management
 - [ ] UEFI
 - [ ] Developer SDK

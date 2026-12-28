@@ -2,8 +2,11 @@
 #define PROSENJIT_THREAD_H
 
 #include <stdint.h>
+#include <stdatomic.h>
 #include "process.h"
 #include "user_segment_state.h"
+
+struct pros_cpu_local;
 
 enum pros_thread_owner_kind {
     PROS_THREAD_OWNER_PROCESS = 0,
@@ -52,9 +55,9 @@ _Static_assert(sizeof(struct pros_interrupt_frame) == 160,
 
 struct pros_thread {
     uint64_t tid;
-    struct pros_process *process;
+    _Atomic(struct pros_process *) process;
     uint32_t owner_kind;
-    uint32_t state;
+    _Atomic uint32_t state;
     uint32_t priority;
     uint64_t entry;
     struct pros_cpu_context context;
@@ -62,7 +65,9 @@ struct pros_thread {
     /* Stable per-thread backing for a saved CPL3 IRET frame. */
     struct pros_interrupt_frame user_interrupt_frame_storage;
     uint32_t interrupt_frame_kind;
-    void *wait_channel;
+    _Atomic(void *) wait_channel;
+    /* Holds the IPC channel through wakeup until receive retry or teardown. */
+    struct pros_object *blocked_object;
     uint64_t blocked_syscall;
     struct pros_thread *next;
     struct pros_thread *prev;
@@ -74,7 +79,18 @@ struct pros_thread {
     uint32_t kernel_stack_slot;
     /* User FS_BASE/GS_BASE state is saved/restored with scheduler switches. */
     struct pros_user_segment_state user_segments;
+    /* Zero permits any CPU; otherwise bit N pins scheduling to logical CPU N. */
+    uint64_t cpu_affinity_mask;
 };
+
+_Static_assert(
+    __builtin_offsetof(struct pros_thread, context) +
+        __builtin_offsetof(struct pros_cpu_context, rsp) == 88,
+    "thread_context_switch saved RSP ABI offset changed");
+_Static_assert(__builtin_offsetof(struct pros_thread, kernel_stack_base) == 336,
+               "thread_start_trampoline kernel stack base ABI offset changed");
+_Static_assert(__builtin_offsetof(struct pros_thread, kernel_stack_size) == 344,
+               "thread_start_trampoline kernel stack size ABI offset changed");
 
 #define PROS_THREAD_KERNEL_STACK_SIZE 16384u
 
@@ -89,11 +105,14 @@ int thread_set_state(struct pros_thread *thread, uint32_t state);
 int thread_process_is_current(const struct pros_process *process);
 int thread_process_has_live(const struct pros_process *process);
 int thread_process_reapable(const struct pros_process *process);
+/* True only for a registered current process thread with a saved CPL3 frame. */
+int thread_cpu_has_user_process_current(const struct pros_cpu_local *cpu);
 int thread_terminate_process(struct pros_process *process);
 int thread_reap_process(struct pros_process *process);
 int thread_reap_kernel(struct pros_thread *thread);
 uint32_t thread_state(const struct pros_thread *thread);
 int thread_enqueue(struct pros_thread *thread);
+/* Unpinned compatibility dequeue; only valid during single-CPU bootstrap. */
 struct pros_thread *thread_dequeue(void);
 struct pros_thread *thread_current(void);
 int thread_schedule(void);
@@ -108,11 +127,20 @@ uint64_t thread_blocked_count(void);
 uint64_t thread_dead_count(void);
 /* Count real interrupt-scheduler switches between two CPL3 threads of one process. */
 uint64_t thread_user_user_handoff_count(void);
+/* Publish a process-scoped, user-mapped counter for real CPL3->CPL3 handoffs. */
+int thread_set_user_handoff_probe(struct pros_process *process,
+                                  volatile uint64_t *counter);
 
 /* Save the current IRQ frame and select the next runnable thread frame. */
 struct pros_interrupt_frame *thread_schedule_interrupt(
     struct pros_interrupt_frame *current_frame,
     enum pros_interrupt_frame_kind frame_kind);
+/* IDT-only variant: pins the outgoing thread until the IRET stack switch. */
+struct pros_interrupt_frame *thread_schedule_interrupt_deferred(
+    struct pros_interrupt_frame *current_frame,
+    enum pros_interrupt_frame_kind frame_kind);
+void thread_finish_switch(void);
+uint64_t thread_switch_completion_stack_top(void);
 
 /* Switches CPU execution from prev to next using their saved kernel stacks. */
 void thread_context_switch(struct pros_thread *prev,
