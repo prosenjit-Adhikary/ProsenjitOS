@@ -10,6 +10,7 @@ static struct pros_process parent_process;
 static _Atomic uint32_t terminate_calls;
 static _Atomic uint32_t reap_calls;
 static _Atomic uint32_t destroy_calls;
+static _Atomic int fail_next_thread_reap;
 
 static _Atomic int claim_result;
 static _Atomic int lookup_result;
@@ -71,7 +72,8 @@ int thread_reap_process(struct pros_process *process)
 {
     (void)process;
     atomic_fetch_add_explicit(&reap_calls, 1u, memory_order_relaxed);
-    return 0;
+    return atomic_exchange_explicit(&fail_next_thread_reap, 0,
+                                    memory_order_acq_rel) ? -1 : 0;
 }
 
 int pros_security_monitor_clear(uint64_t pid)
@@ -290,6 +292,22 @@ int main(void)
         fprintf(stderr, "process exit failed after attachment released its pin\\n");
         return 1;
     }
+    /*
+     * A failed thread-stack reap preflight must happen before handle/address
+     * space destruction. The ZOMBIE remains intact and a later wait retries.
+     */
+    uintptr_t child_gate_root = (uintptr_t)child_gate.address_space.root;
+    atomic_store_explicit(&fail_next_thread_reap, 1, memory_order_release);
+    observed = -1;
+    if (process_wait(&parent_process, 2002u, &observed) != -3 ||
+        observed != -1 ||
+        process_state(&child_gate) != PROS_PROCESS_ZOMBIE ||
+        __atomic_load_n(&child_gate.reaping, __ATOMIC_ACQUIRE) != 0u ||
+        (uintptr_t)child_gate.address_space.root != child_gate_root ||
+        __atomic_load_n(&child_gate.object.refcount, __ATOMIC_ACQUIRE) != 1u) {
+        fprintf(stderr, "failed thread reap changed zombie resources or ownership\\n");
+        return 1;
+    }
     observed = -1;
     if (process_wait(&parent_process, 2002u, &observed) != 0 ||
         observed != 77)
@@ -359,7 +377,7 @@ int main(void)
         return 1;
 
     if (atomic_load_explicit(&terminate_calls, memory_order_acquire) != 4u ||
-        atomic_load_explicit(&reap_calls, memory_order_acquire) != 5u ||
+        atomic_load_explicit(&reap_calls, memory_order_acquire) != 6u ||
         atomic_load_explicit(&destroy_calls, memory_order_acquire) != 5u) {
         fprintf(stderr, "resource teardown accounting mismatch\n");
         return 1;
