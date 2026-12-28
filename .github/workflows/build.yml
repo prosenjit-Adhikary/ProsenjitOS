@@ -257,6 +257,8 @@ jobs:
           bash scripts/test_segment_state_assembly.sh
           bash -n scripts/test_kernel_stack_guard.sh
           bash scripts/test_kernel_stack_guard.sh
+          bash -n scripts/test_ticket_lock.sh
+          make ticket-lock-test
 
       - name: Build kernel and only the required boot artifacts
         if: steps.changes.outputs.kernel_build == 'true'
