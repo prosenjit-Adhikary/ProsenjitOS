@@ -205,13 +205,15 @@ if "address_space_map_user_page_owned(" not in map_worker or \
         "physical_page_alloc_user()" not in map_worker:
     raise SystemExit("additional AP workers need owned private user-stack mappings")
 for token in ("thread_init(", "PROS_THREAD_READY", "thread_enqueue(",
-              "user_entry", "user_argument", "frame->rip", "frame->rdi",
+              "user_entry", "user_argument", "cpu_affinity_mask",
+              "frame->rip", "frame->rdi", "thread->cpu_affinity_mask",
               "user_interrupt_frame_storage", "PROS_INTERRUPT_FRAME_USER"):
     if token not in prepare_worker:
         raise SystemExit(f"additional AP worker initialization missing {token}")
 for token in ("worker_stack_2_va", "worker_stack_3_va", "0x100u", "0x101u",
               "kernel_smp_prepare_user_worker_thread(", "user_preempt_worker_entry",
-              "user_smp_ipc_sender_entry", "smp_ipc_test_handle"):
+              "user_smp_ipc_sender_entry", "smp_ipc_test_handle",
+              "1ULL << 3", "1ULL"):
     if token not in kernel_main:
         raise SystemExit(f"multi-AP worker preparation is missing {token}")
 admit_body = body(kernel, "static int kernel_ap_admit_ready_cpus(")
