@@ -153,6 +153,9 @@ static uint32_t pfs_tx_diag_count;
 static uint32_t pfs_tx_diag_count_before_clear;
 static uint32_t pfs_tx_diag_count_after_clear;
 static int pfs_tx_diag_clear_rc;
+static uint32_t pfs_file_write_diag_stage;
+static int pfs_file_write_diag_rc;
+static uint32_t pfs_file_write_diag_line;
 
 /*
  * Deterministic crash injection used only by the native ProsenjitFS
@@ -255,6 +258,17 @@ int prosenjitfs_write_diag_get_read_byte(uint8_t *read_block_byte)
         return PROSENJITFS_ENOENT;
     *read_block_byte = pfs_diag.read_block_byte;
     return PROSENJITFS_OK;
+}
+
+void prosenjitfs_file_write_diag_get(uint32_t *stage, int *result,
+                                     uint32_t *source_line)
+{
+    if (stage)
+        *stage = pfs_file_write_diag_stage;
+    if (result)
+        *result = pfs_file_write_diag_rc;
+    if (source_line)
+        *source_line = pfs_file_write_diag_line;
 }
 
 static uint32_t pfs_crc_update(uint32_t crc, const uint8_t *data,
@@ -1423,8 +1437,12 @@ static int pfs_inode_block_location(const struct pros_prosenjitfs *fs,
     return PROSENJITFS_OK;
 }
 
-static int pfs_file_write_error(uint32_t done, int rc)
+static int pfs_file_write_error_at(uint32_t done, int rc,
+                                      uint32_t source_line)
 {
+    pfs_file_write_diag_stage = 4u;
+    pfs_file_write_diag_rc = rc;
+    pfs_file_write_diag_line = source_line;
     if (done != 0u)
         return (int)done;
     switch (rc) {
@@ -1456,6 +1474,9 @@ static int pfs_file_write_error(uint32_t done, int rc)
         return PROS_VFS_EIO;
     }
 }
+
+#define pfs_file_write_error(done, rc) \
+    pfs_file_write_error_at((done), (rc), (uint32_t)__LINE__)
 
 static int pfs_file_read_unserialized(struct pros_vfs_file *file, uint32_t offset,
                                     uint32_t length, void *buffer)
@@ -1953,6 +1974,15 @@ static int pfs_file_write(struct pros_vfs_file *file, uint32_t offset,
     struct pros_prosenjitfs *fs = 0;
     int rc;
 
+    pfs_file_write_diag_stage = 1u;
+    pfs_file_write_diag_rc = 0;
+    pfs_file_write_diag_line = (uint32_t)__LINE__;
+    pfs_tx_diag_stage = 0u;
+    pfs_tx_diag_count = 0u;
+    pfs_tx_diag_count_before_clear = 0u;
+    pfs_tx_diag_count_after_clear = 0u;
+    pfs_tx_diag_clear_rc = PROSENJITFS_OK;
+
     if (file && file->vnode) {
         data = (struct pfs_vnode_data *)file->vnode->private_data;
         if (data)
@@ -1960,15 +1990,27 @@ static int pfs_file_write(struct pros_vfs_file *file, uint32_t offset,
     }
     if (fs) {
         rc = pfs_io_lock(fs);
-        if (rc != PROSENJITFS_OK)
+        if (rc != PROSENJITFS_OK) {
+            pfs_file_write_diag_stage = 1u;
+            pfs_file_write_diag_rc = rc;
+            pfs_file_write_diag_line = (uint32_t)__LINE__;
             return pfs_vfs_error(rc);
+        }
+        pfs_file_write_diag_stage = 2u;
         rc = pfs_consistency_preflight(fs, 0u, 0u);
         if (rc != PROSENJITFS_OK) {
+            pfs_file_write_diag_rc = rc;
+            pfs_file_write_diag_line = (uint32_t)__LINE__;
             pfs_io_unlock(fs);
             return pfs_vfs_error(rc);
         }
     }
+    pfs_file_write_diag_stage = 3u;
     rc = pfs_file_write_unserialized(file, offset, length, buffer);
+    if (rc < 0 && pfs_file_write_diag_stage == 3u) {
+        pfs_file_write_diag_rc = rc;
+        pfs_file_write_diag_line = (uint32_t)__LINE__;
+    }
     if (fs)
         pfs_io_unlock(fs);
     return rc;
