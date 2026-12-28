@@ -86,6 +86,12 @@ entry = function_body(
 admit = function_body(
     "static int kernel_ap_admit_ready_cpus(",
     "uint64_t kernel_exception_count(")
+startup = function_body(
+    "static int kernel_ap_startup_all(void)",
+    "static void kernel_ap_admission_report_failure(")
+if ("pros_cpu_local_timer_stats_snapshot_retry(" not in startup or
+        "PROS_CPU_LOCAL_TIMER_STATS_BOOT_RETRIES" not in startup):
+    raise SystemExit("AP startup must retry transient remote timer-stat snapshots with a finite bound")
 
 for token in ("!pros_ap_cpu_bootstrap_stack_top_valid(top)",
               'serial_write_hex64_line("ProsenjitOS: AP bootstrap stack validated; top=", top, "\\n")',
@@ -169,22 +175,25 @@ baseline = admit.find("timer_ticks_before[i] =")
 online = admit.find("__atomic_store_n(&cpu->online, 1u, __ATOMIC_RELEASE)")
 progress = admit.find("timer_progress = 1u")
 snapshot = admit.rfind(
-    "pros_cpu_local_timer_stats_snapshot(cpu, &timer_stats)", 0, online)
+    "pros_cpu_local_timer_stats_snapshot_retry(", 0, online)
 if min(baseline, online, progress, snapshot) < 0 or not (
     snapshot < baseline < online < progress
 ):
     raise SystemExit(
         "coherent timer baseline must precede ONLINE; fresh timer/EOI progress must follow it")
+if "PROS_CPU_LOCAL_TIMER_STATS_BOOT_RETRIES" not in admit:
+    raise SystemExit("AP preflight and pre-ONLINE timer snapshots must use the finite retry budget")
 
 final_snapshot = admit.find('"ONLINE-timer-final-snapshot"')
-retry_snapshot = admit.find("snapshot_spins < 1000000u")
+retry_snapshot = admit.find(
+    "pros_cpu_local_timer_stats_snapshot_retry(", online)
 if final_snapshot < 0 or retry_snapshot < 0 or not (
     online < retry_snapshot < final_snapshot
 ):
     raise SystemExit(
         "post-ONLINE final timer snapshot must retry transient EBUSY before failing closed")
-if "snapshot_rc != PROS_CPU_LOCAL_EBUSY" not in admit:
-    raise SystemExit("final timer snapshot retry must stop on non-transient errors")
+if "snapshot_rc != PROS_CPU_LOCAL_OK" not in admit:
+    raise SystemExit("final timer snapshot retry must fail closed on a missing coherent sample")
 PY
 grep -q 'AP C-entry verified and READY; online/scheduler admission withheld' "$KERNEL"
 grep -q 'mailbox_address > 0xA0000u - PROS_AP_STARTUP_MAILBOX_BYTES' "$KERNEL"
