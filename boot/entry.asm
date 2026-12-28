@@ -513,6 +513,15 @@ user_test_entry:
     cmp rax, rcx
     je .user_halt
 
+    ; Release the dedicated capability after the resumed receive has consumed
+    ; its message; the channel's object reference remains protected by kernel
+    ; ownership until the boot test exits.
+    mov rdi, r13
+    mov rax, 3
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+
 .finish_user_test:
     mov rax, 2
     int 0x80
