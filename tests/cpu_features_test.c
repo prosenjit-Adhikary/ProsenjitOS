@@ -38,6 +38,26 @@ int main(void)
     CHECK(pros_cpu_features_required_missing(&f) == PROS_CPU_REQUIRED_LONG_MODE);
     CHECK(pros_cpu_features_decode(1u, 0u, required, 0x80000001u, ext_required, 0) == -1);
     CHECK(pros_cpu_features_required_missing(0) == PROS_CPU_REQUIRED_FEATURES);
-    puts("CPU feature policy tests passed.");
+    {
+        struct pros_cpu_hybrid_info h;
+        CHECK(pros_cpu_hybrid_info_decode(0x1Au, 1u << 15,
+            (PROS_CPU_CORE_TYPE_INTEL_CORE << 24) | 0x00123456u, &h) == 0);
+        CHECK(h.is_hybrid == 1u && h.core_type_valid == 1u);
+        CHECK(h.core_type == PROS_CPU_CORE_TYPE_INTEL_CORE &&
+              h.native_model_id == 0x00123456u);
+        CHECK(pros_cpu_hybrid_info_decode(0x1Au, 1u << 15,
+            (PROS_CPU_CORE_TYPE_INTEL_ATOM << 24) | 0x0000ABCDu, &h) == 0);
+        CHECK(h.is_hybrid == 1u && h.core_type == PROS_CPU_CORE_TYPE_INTEL_ATOM &&
+              h.native_model_id == 0x0000ABCDu);
+        CHECK(pros_cpu_hybrid_info_decode(6u, 0xFFFFFFFFu, 0xFFFFFFFFu, &h) == 0);
+        CHECK(h.is_hybrid == 0u && h.core_type_valid == 0u);
+        CHECK(pros_cpu_hybrid_info_decode(7u, 1u << 15, 0xFFFFFFFFu, &h) == 0);
+        CHECK(h.is_hybrid == 1u && h.core_type_valid == 0u);
+        CHECK(pros_cpu_hybrid_info_decode(0x1Au, 0u,
+            (PROS_CPU_CORE_TYPE_INTEL_CORE << 24) | 0x55u, &h) == 0);
+        CHECK(h.is_hybrid == 0u && h.core_type_valid == 1u);
+        CHECK(pros_cpu_hybrid_info_decode(0x1Au, 0u, 0u, 0) == -1);
+    }
+    puts("CPU feature and hybrid topology tests passed.");
     return 0;
 }

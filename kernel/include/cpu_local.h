@@ -91,6 +91,11 @@ struct pros_cpu_local {
      * Odd means the local timer ISR is publishing one interrupt's counters.
      */
     volatile uint32_t timer_stats_sequence;
+    /* CPUID hybrid metadata is sampled by the executing logical CPU itself. */
+    uint32_t hybrid_part;
+    uint32_t core_type_valid;
+    uint32_t core_type;
+    uint32_t native_model_id;
 } __attribute__((aligned(64)));
 
 struct pros_cpu_local_timer_stats {

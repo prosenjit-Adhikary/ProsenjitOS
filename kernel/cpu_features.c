@@ -24,6 +24,22 @@ int pros_cpu_features_decode(uint32_t max_basic_leaf, uint32_t leaf1_ecx,
     *out = decoded;
     return 0;
 }
+int pros_cpu_hybrid_info_decode(uint32_t max_basic_leaf,
+    uint32_t leaf7_edx, uint32_t leaf1a_eax,
+    struct pros_cpu_hybrid_info *out)
+{
+    struct pros_cpu_hybrid_info decoded = {0u, 0u, 0u, 0u};
+    if (!out) return -1;
+    if (max_basic_leaf >= 7u)
+        decoded.is_hybrid = (leaf7_edx & (1u << 15)) != 0u;
+    if (max_basic_leaf >= 0x1Au && leaf1a_eax != 0u) {
+        decoded.core_type_valid = 1u;
+        decoded.core_type = (leaf1a_eax >> 24) & 0xFFu;
+        decoded.native_model_id = leaf1a_eax & 0x00FFFFFFu;
+    }
+    *out = decoded;
+    return 0;
+}
 uint32_t pros_cpu_features_required_missing(const struct pros_cpu_features *features)
 {
     uint32_t missing = 0u;

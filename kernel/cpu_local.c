@@ -87,6 +87,10 @@ int pros_cpu_local_init(struct pros_cpu_local_registry *registry,
         cpu->pending_thread_release = 0u;
         __atomic_store_n(&cpu->pending_thread_acquire, 0u, __ATOMIC_RELAXED);
         __atomic_store_n(&cpu->timer_stats_sequence, 0u, __ATOMIC_RELAXED);
+        cpu->hybrid_part = 0u;
+        cpu->core_type_valid = 0u;
+        cpu->core_type = 0u;
+        cpu->native_model_id = 0u;
         cpu->arch_state = 0u;
         __atomic_store_n(&cpu->usercopy_fault_active, 0u, __ATOMIC_RELAXED);
         __atomic_store_n(&cpu->usercopy_fault_rip, 0u, __ATOMIC_RELAXED);
@@ -205,7 +209,10 @@ static int pros_cpu_local_validate_record(
     tlb_address = __atomic_load_n(
         &cpu->tlb_ipi_virtual_address, __ATOMIC_ACQUIRE);
 
-    if (cpu->logical_id != i || cpu->topology_index != i ||
+    if (cpu->hybrid_part > 1u || cpu->core_type_valid > 1u ||
+        (!cpu->core_type_valid &&
+         (cpu->core_type != 0u || cpu->native_model_id != 0u)) ||
+        cpu->logical_id != i || cpu->topology_index != i ||
         cpu->is_bsp > 1u || online > 1u || ipi_ready > 1u ||
         (online == 0u && pending_thread_acquire != 0u) ||
         reschedule_pending > 1u ||

@@ -567,6 +567,34 @@ static void acpi_discover_boot_topology(
 }
 
 
+static struct pros_cpu_hybrid_info kernel_cpu_read_hybrid_info(void)
+{
+    uint32_t eax = 0u, ebx = 0u, ecx = 0u, edx = 0u;
+    uint32_t max_basic_leaf = 0u, leaf7_edx = 0u, leaf1a_eax = 0u;
+    struct pros_cpu_hybrid_info info = {0u, 0u, 0u, 0u};
+
+    __asm__ volatile ("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                      : "a"(0u), "c"(0u) : "memory");
+    max_basic_leaf = eax;
+    (void)ebx;
+    if (max_basic_leaf >= 7u) {
+        eax = 7u; ecx = 0u;
+        __asm__ volatile ("cpuid" : "+a"(eax), "=b"(ebx), "+c"(ecx), "=d"(edx)
+                          : : "memory");
+        leaf7_edx = edx;
+    }
+    if (max_basic_leaf >= 0x1Au) {
+        eax = 0x1Au; ecx = 0u;
+        __asm__ volatile ("cpuid" : "+a"(eax), "=b"(ebx), "+c"(ecx), "=d"(edx)
+                          : : "memory");
+        leaf1a_eax = eax;
+    }
+    if (pros_cpu_hybrid_info_decode(max_basic_leaf, leaf7_edx,
+                                    leaf1a_eax, &info) != 0)
+        return (struct pros_cpu_hybrid_info){0u, 0u, 0u, 0u};
+    return info;
+}
+
 static uint32_t kernel_current_xapic_id(void)
 {
     uint32_t eax = 1u, ebx = 0u, ecx = 0u, edx = 0u;
@@ -619,6 +647,19 @@ static int kernel_cpu_bootstrap_local(void)
             (uint64_t)(uintptr_t)boot_cpu_current_local_record ||
         boot_cpu_current_local_record->online != 1u)
         return -3;
+
+    {
+        const struct pros_cpu_hybrid_info hybrid = kernel_cpu_read_hybrid_info();
+        boot_cpu_current_local_record->hybrid_part = hybrid.is_hybrid;
+        boot_cpu_current_local_record->core_type_valid = hybrid.core_type_valid;
+        boot_cpu_current_local_record->core_type = hybrid.core_type;
+        boot_cpu_current_local_record->native_model_id = hybrid.native_model_id;
+        serial_write("ProsenjitOS: BSP hybrid/core-type/model = ");
+        serial_hex64(hybrid.is_hybrid); serial_write("/");
+        serial_hex64(hybrid.core_type_valid); serial_write("/");
+        serial_hex64(hybrid.core_type); serial_write("/");
+        serial_hex64(hybrid.native_model_id); serial_write("\n");
+    }
 
     boot_cpu_current_local_record->kernel_stack_top =
         (uint64_t)(uintptr_t)stack_top;
@@ -1322,6 +1363,14 @@ void pros_ap_kernel_entry(struct pros_ap_startup_mailbox *mailbox,
         __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u ||
         __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 0u)
         kernel_ap_entry_fail(mailbox);
+
+    {
+        const struct pros_cpu_hybrid_info hybrid = kernel_cpu_read_hybrid_info();
+        cpu->hybrid_part = hybrid.is_hybrid;
+        cpu->core_type_valid = hybrid.core_type_valid;
+        cpu->core_type = hybrid.core_type;
+        cpu->native_model_id = hybrid.native_model_id;
+    }
 
     __asm__ volatile ("mov %%cr3, %0" : "=r"(current_cr3) : : "memory");
     if (current_cr3 != mailbox->cr3)
