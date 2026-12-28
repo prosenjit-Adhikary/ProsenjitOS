@@ -132,16 +132,51 @@ static void *lookup_worker(void *unused)
     return 0;
 }
 
+
+struct remote_exit_context {
+    struct pros_process *process;
+};
+
+static void *remote_cpu_release_worker(void *opaque)
+{
+    struct remote_exit_context *context = opaque;
+    struct pros_process *process = context->process;
+
+    for (uint32_t spins = 0u; spins < 10000000u; ++spins) {
+        if (__atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) ==
+            PROS_PROCESS_REAP_ACTIVE)
+            break;
+        sched_yield();
+        if (spins == 9999999u)
+            return (void *)(uintptr_t)1u;
+    }
+
+    if (process_test_set_remote_current(0u, 0) != 0)
+        return (void *)(uintptr_t)2u;
+    /* Keep one remote CPU pin alive briefly: exit must not publish ZOMBIE. */
+    for (uint32_t spins = 0u; spins < 2000u; ++spins)
+        sched_yield();
+    if (process_state(process) == PROS_PROCESS_ZOMBIE ||
+        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) !=
+            PROS_PROCESS_REAP_ACTIVE)
+        return (void *)(uintptr_t)3u;
+    if (process_test_set_remote_current(1u, 0) != 0)
+        return (void *)(uintptr_t)4u;
+    return 0;
+}
+
 int main(void)
 {
     struct pros_process child_external;
     struct pros_process child_gate;
     struct pros_process child_race;
     struct pros_process child_remote;
+    struct pros_process child_timeout;
     struct pros_process duplicate_storage;
     struct pros_process *retained;
     pthread_t claim_thread;
     pthread_t lookup_thread;
+    pthread_t remote_release_thread;
     int32_t observed = -1;
 
     if (setup_parent() != 0) {
@@ -165,55 +200,73 @@ int main(void)
     }
 
     /*
-     * A process must not be torn down while another CPU still owns it as its
-     * current address space. Model two AP current-process slots, then retire
-     * them one at a time and prove that even the final remote slot blocks
-     * teardown when the calling CPU is running the parent.
+     * Two remote AP slots own the child address space while the BSP runs the
+     * parent. process_exit must close admission, terminate its threads, and
+     * wait for both remote CPU references rather than rejecting multi-CPU use.
      */
     if (setup_child(&child_remote, 2004u) != 0)
         return 1;
     process_set_current(&child_remote);
     if (process_test_set_remote_current(0u, &child_remote) != 0 ||
         process_test_set_remote_current(1u, &child_remote) != 0 ||
-        __atomic_load_n(&child_remote.object.refcount, __ATOMIC_ACQUIRE) != 4u ||
-        process_exit(&child_remote, 99) == 0 ||
-        process_state(&child_remote) != PROS_PROCESS_READY ||
-        __atomic_load_n(&child_remote.reaping, __ATOMIC_ACQUIRE) != 0u) {
-        fprintf(stderr, "multi-CPU current-process residency did not block teardown\n");
+        __atomic_load_n(&child_remote.object.refcount, __ATOMIC_ACQUIRE) != 4u)
         return 1;
-    }
-
     process_set_current(&parent_process);
     if (process_current() != &parent_process ||
-        __atomic_load_n(&child_remote.object.refcount, __ATOMIC_ACQUIRE) != 3u ||
-        process_exit(&child_remote, 99) == 0) {
-        fprintf(stderr, "remote AP process references did not block BSP teardown\n");
+        __atomic_load_n(&child_remote.object.refcount, __ATOMIC_ACQUIRE) != 3u)
         return 1;
-    }
 
-    if (process_test_set_remote_current(0u, 0) != 0 ||
-        __atomic_load_n(&child_remote.object.refcount, __ATOMIC_ACQUIRE) != 2u ||
-        process_exit(&child_remote, 99) == 0 ||
-        process_state(&child_remote) != PROS_PROCESS_READY) {
-        fprintf(stderr, "last remote CPU process reference was not respected\n");
+    struct remote_exit_context remote_context = { .process = &child_remote };
+    void *remote_worker_result = 0;
+    if (pthread_create(&remote_release_thread, 0,
+                       remote_cpu_release_worker, &remote_context) != 0)
         return 1;
-    }
-    if (process_test_set_remote_current(1u, 0) != 0 ||
-        __atomic_load_n(&child_remote.object.refcount, __ATOMIC_ACQUIRE) != 1u ||
-        process_exit(&child_remote, 99) != 0) {
-        fprintf(stderr, "process teardown failed after all remote CPUs left\n");
+    if (process_exit(&child_remote, 99) != 0 ||
+        pthread_join(remote_release_thread, &remote_worker_result) != 0 ||
+        remote_worker_result != 0 ||
+        process_state(&child_remote) != PROS_PROCESS_ZOMBIE ||
+        __atomic_load_n(&child_remote.reaping, __ATOMIC_ACQUIRE) !=
+            PROS_PROCESS_REAP_IDLE ||
+        __atomic_load_n(&child_remote.object.refcount, __ATOMIC_ACQUIRE) != 1u) {
+        fprintf(stderr, "multi-CPU process exit did not wait for AP quiescence\n");
         return 1;
     }
     observed = -1;
     if (process_wait(&parent_process, 2004u, &observed) != 0 ||
-        observed != 99) {
+        observed != 99 || child_remote.address_space.root != 0) {
         fprintf(stderr, "process reap after remote CPU release failed\n");
         return 1;
     }
-    /* Restore the original one-CPU fixture precondition for later cases. */
-    process_set_current(0);
-    if (process_current() != 0 ||
-        __atomic_load_n(&parent_process.object.refcount, __ATOMIC_ACQUIRE) != 1u)
+
+    /*
+     * A bounded timeout must leave the process non-runnable and explicitly
+     * retryable. Once the last remote CPU drops its reference, a later exit
+     * request resumes teardown without losing or double-releasing ownership.
+     */
+    if (setup_child(&child_timeout, 2005u) != 0 ||
+        process_test_set_remote_current(2u, &child_timeout) != 0)
+        return 1;
+    if (process_exit(&child_timeout, 100) == 0 ||
+        process_state(&child_timeout) != PROS_PROCESS_READY ||
+        __atomic_load_n(&child_timeout.reaping, __ATOMIC_ACQUIRE) !=
+            PROS_PROCESS_REAP_RETRYABLE ||
+        __atomic_load_n(&child_timeout.object.refcount, __ATOMIC_ACQUIRE) != 2u) {
+        fprintf(stderr, "timed-out process exit did not remain retryably quarantined\n");
+        return 1;
+    }
+    if (process_test_set_remote_current(2u, 0) != 0 ||
+        process_exit(&child_timeout, 100) != 0 ||
+        process_state(&child_timeout) != PROS_PROCESS_ZOMBIE ||
+        __atomic_load_n(&child_timeout.reaping, __ATOMIC_ACQUIRE) !=
+            PROS_PROCESS_REAP_IDLE ||
+        process_wait(&parent_process, 2005u, &observed) != 0 ||
+        observed != 100 || child_timeout.address_space.root != 0) {
+        fprintf(stderr, "retry after remote CPU quiescence timeout failed\n");
+        return 1;
+    }
+
+    if (process_current() != &parent_process ||
+        __atomic_load_n(&parent_process.object.refcount, __ATOMIC_ACQUIRE) != 2u)
         return 1;
 
     /*
@@ -376,9 +429,9 @@ int main(void)
         process_unregister(&parent_process) != 0)
         return 1;
 
-    if (atomic_load_explicit(&terminate_calls, memory_order_acquire) != 4u ||
-        atomic_load_explicit(&reap_calls, memory_order_acquire) != 6u ||
-        atomic_load_explicit(&destroy_calls, memory_order_acquire) != 5u) {
+    if (atomic_load_explicit(&terminate_calls, memory_order_acquire) != 6u ||
+        atomic_load_explicit(&reap_calls, memory_order_acquire) != 7u ||
+        atomic_load_explicit(&destroy_calls, memory_order_acquire) != 6u) {
         fprintf(stderr, "resource teardown accounting mismatch\n");
         return 1;
     }
