@@ -2430,8 +2430,13 @@ static int kernel_ap_admit_ready_cpus(uint32_t expected_process_threads)
                     snapshot_stable = 0u;
                     break;
                 }
-                if (thread_first != 0u && process_first != 0u)
+                if (thread_first != 0u && process_first != 0u) {
+                    if (!thread_cpu_has_user_process_current(cpu)) {
+                        snapshot_stable = 0u;
+                        break;
+                    }
                     ++observed_process_threads;
+                }
             }
 
             if (snapshot_stable &&
@@ -2489,8 +2494,13 @@ static int kernel_ap_admit_ready_cpus(uint32_t expected_process_threads)
             }
 
             if (process_first != 0u) {
+                if (!thread_cpu_has_user_process_current(cpu)) {
+                    kernel_ap_admission_report_failure(
+                        "AP-current-thread-not-validated-CPL3", i, cpu);
+                    return -19;
+                }
                 ++process_thread_count;
-                serial_write("ProsenjitOS: AP periodic timer scheduled a process thread; CPU=");
+                serial_write("ProsenjitOS: AP periodic timer scheduled a CPL3 process thread; CPU=");
             } else {
                 ++kernel_thread_count;
                 serial_write("ProsenjitOS: AP kernel-thread scheduler admission passed; CPU=");
