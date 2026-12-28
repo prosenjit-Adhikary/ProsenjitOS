@@ -290,6 +290,32 @@ grep -Fq 'thread_start_trampoline kernel stack size ABI offset changed' "$TH"
 grep -Fq 'mov rsp, rax' "$ROOT/kernel/context_switch.asm"
 grep -Fq 'mov rax, [r12 + 336]' "$ROOT/kernel/context_switch.asm"
 grep -Fq 'mov rcx, [r12 + 344]' "$ROOT/kernel/context_switch.asm"
+grep -Fq 'frame->rflags = 0x2u;' "$T"
+python3 - "$T" "$ROOT/kernel/context_switch.asm" <<'PY'
+from pathlib import Path
+import sys
+
+thread_source = Path(sys.argv[1]).read_text()
+asm_source = Path(sys.argv[2]).read_text()
+frame_marker = "frame->rip = (uint64_t)(uintptr_t)thread_start_trampoline;"
+frame_at = thread_source.find(frame_marker)
+if frame_at < 0:
+    raise SystemExit("missing interrupt-driven first-run trampoline frame")
+frame_block = thread_source[frame_at:frame_at + 360]
+if "frame->rflags = 0x2u;" not in frame_block:
+    raise SystemExit("CPL0 first-run IRET frame must enter with IF clear")
+
+start = asm_source.find("thread_start_trampoline:")
+end = asm_source.find(".bad_initial_stack:", start)
+if start < 0 or end < 0:
+    raise SystemExit("missing first-run trampoline assembly")
+entry = asm_source[start:end]
+stack = entry.find("mov rsp, rax")
+sti = entry.find("sti")
+call = entry.find("call thread_bootstrap")
+if min(stack, sti, call) < 0 or not stack < sti < call:
+    raise SystemExit("first-run trampoline must install its owned stack before STI/C entry")
+PY
 grep -Fq 'kernel_smp_thread_start_trace' "$ROOT/kernel/context_switch.asm"
 grep -Fq 'extern kernel_smp_thread_start_trace_next' "$ROOT/kernel/context_switch.asm"
 grep -Fq 'jz near .bad_initial_stack' "$ROOT/kernel/context_switch.asm"
