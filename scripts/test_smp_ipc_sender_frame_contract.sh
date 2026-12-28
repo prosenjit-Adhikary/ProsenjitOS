@@ -22,9 +22,11 @@ def function_body(name):
                 return source[opening + 1:index]
     raise SystemExit(f"FAIL: unterminated {name}")
 
+signature = "uint64_t user_stack_top, uint64_t user_entry, uint64_t user_argument)"
+if signature not in source:
+    raise SystemExit("FAIL: sender entry/argument parameters are missing from worker setup")
 body = function_body("kernel_smp_prepare_user_worker_thread")
 required = [
-    "uint64_t user_stack_top, uint64_t user_entry, uint64_t user_argument)",
     "frame->rip = PROSENJIT_USER_CODE_VA + (user_entry - user_text_start);",
     "frame->rdi = user_argument;",
     "thread->interrupt_frame = frame;",
