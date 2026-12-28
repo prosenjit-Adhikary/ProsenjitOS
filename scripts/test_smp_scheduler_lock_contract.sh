@@ -39,6 +39,8 @@ grep -Fq 'PROS_PROCESS_REAP_RETRYABLE' "$P"
 grep -Fq 'pros_smp_ipi_kick_online_cpus()' "$P"
 grep -Fq 'thread_process_reapable(process)' "$P"
 grep -Fq '__atomic_load_n(&process->object.refcount, __ATOMIC_ACQUIRE) == 2u' "$P"
+grep -Fq 'process_thread_publish_begin(const struct pros_process *process' "$P"
+grep -Fq 'process_thread_publish_end(uint64_t flags)' "$P"
 
 # A thread/stack cannot be reclaimed while any CPU still owns its execution,
 # delayed-release slot, or TSS RSP0 mapping.
@@ -134,16 +136,22 @@ for signature in ("int thread_set_state(", "int thread_enqueue("):
         raise SystemExit(f"{signature} must use registry -> pending-check -> runqueue order")
 
 publish = body("static int thread_publish_current(", last=True)
+process_lock = publish.find("process_thread_publish_begin(next->process, &process_flags)")
+thread_lock = publish.find("thread_registry_lock_acquire()")
 acquire = publish.find("thread_pending_acquire_matches_locked(next)")
 state = publish.find("next->state != PROS_THREAD_READY")
 runnable = publish.find("thread_process_runnable(next)")
 switch = publish.find("pros_segment_state_switch(thread_current_local(), next)")
 current = publish.find("thread_set_current_local(next)")
-if min(acquire, state, runnable, switch, current) < 0 or not (
-    publish.find("thread_registry_lock_acquire()") < acquire < state < runnable < switch < current <
-    publish.find("thread_pending_acquire_clear_locked(next)")
+process_unlock = publish.find("process_thread_publish_end(process_flags)")
+if min(process_lock, thread_lock, acquire, state, runnable, switch, current, process_unlock) < 0 or not (
+    process_lock < thread_lock < acquire < state < runnable < switch < current <
+    publish.find("thread_pending_acquire_clear_locked(next)") < thread_lock + 100000 and
+    process_unlock > publish.find("thread_registry_lock_release(registry_flags)")
 ):
-    raise SystemExit("candidate must be revalidated under registry lock before current-thread publication")
+    raise SystemExit("process admission must stay locked across the final thread publication (process -> thread lock order)")
+
+process = Path(sys.argv[0]).parent.parent / "kernel/process.c"
 PY
 grep -Fq 'pending_thread_acquire' "$ROOT/kernel/include/cpu_local.h"
 grep -Fq '_Atomic uint32_t state' "$ROOT/kernel/include/thread.h"
