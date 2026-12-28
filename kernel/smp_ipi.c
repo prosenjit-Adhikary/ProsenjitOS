@@ -10,11 +10,35 @@ static int pros_smp_ipi_address_valid(uint64_t address)
     return sign ? upper == 0xFFFFu : upper == 0u;
 }
 
+struct pros_smp_ipi_tlb_completion {
+    struct pros_cpu_local *cpu;
+    const struct pros_smp_ipi_dispatch_ops *ops;
+    uint8_t eoi_completed;
+};
+
+/*
+ * A TLB generation is not complete until the target has both invalidated the
+ * page and issued LAPIC EOI. Keep EOI inside the request callback so the
+ * release-published ACK cannot let the sender reclaim/reuse state too early.
+ */
+static void pros_smp_ipi_invalidate_and_eoi(void *context,
+                                            uint64_t virtual_address)
+{
+    struct pros_smp_ipi_tlb_completion *completion = context;
+    completion->ops->invalidate_page(completion->ops->context,
+                                     virtual_address);
+    completion->ops->eoi(completion->ops->context);
+    __atomic_fetch_add(&completion->cpu->smp_ipi_eoi_count, 1u,
+                       __ATOMIC_RELAXED);
+    completion->eoi_completed = 1u;
+}
+
 int pros_smp_ipi_dispatch_local(
     struct pros_cpu_local *cpu, uint8_t vector,
     const struct pros_smp_ipi_dispatch_ops *ops)
 {
     int result = PROS_SMP_IPI_EUNSUPPORTED;
+    uint8_t eoi_completed = 0u;
 
     if (!cpu || !ops || !ops->invalidate_page || !ops->eoi)
         return PROS_SMP_IPI_EINVAL;
@@ -42,8 +66,14 @@ int pros_smp_ipi_dispatch_local(
                    !pros_smp_ipi_address_valid(address)) {
             result = PROS_SMP_IPI_EFORMAT;
         } else {
+            struct pros_smp_ipi_tlb_completion completion = {
+                .cpu = cpu,
+                .ops = ops,
+                .eoi_completed = 0u
+            };
             int rc = pros_cpu_local_tlb_request_handle(
-                cpu, ops->invalidate_page, ops->context);
+                cpu, pros_smp_ipi_invalidate_and_eoi, &completion);
+            eoi_completed = completion.eoi_completed;
             result = rc == PROS_CPU_LOCAL_OK ? PROS_SMP_IPI_OK :
                      rc == PROS_CPU_LOCAL_EBUSY ? PROS_SMP_IPI_EALREADY :
                      PROS_SMP_IPI_EFORMAT;
@@ -53,9 +83,14 @@ int pros_smp_ipi_dispatch_local(
         result = PROS_SMP_IPI_OK;
     }
 
-    /* A received fixed IPI must be retired even when its payload is stale. */
-    ops->eoi(ops->context);
-    __atomic_fetch_add(&cpu->smp_ipi_eoi_count, 1u, __ATOMIC_RELAXED);
+    /*
+     * A received fixed IPI must be retired even when its payload is stale or
+     * rejected. The successful TLB owner already EOI'd before publishing ACK.
+     */
+    if (!eoi_completed) {
+        ops->eoi(ops->context);
+        __atomic_fetch_add(&cpu->smp_ipi_eoi_count, 1u, __ATOMIC_RELAXED);
+    }
     return result;
 }
 
