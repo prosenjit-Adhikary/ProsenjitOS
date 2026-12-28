@@ -703,6 +703,17 @@ int process_exit(struct pros_process *process, int32_t exit_code)
             quiesced = 1;
             break;
         }
+
+#ifndef PROSENJIT_HOST_TEST
+        if (spins == 0x000FFFFFu || spins == 0x01312CFFu) {
+            int reapable_diag = thread_process_reapable(process);
+            extern void kernel_smp_teardown_process_exit_diagnostic(
+                struct pros_process *, uint32_t, uint32_t, int, int);
+            kernel_smp_teardown_process_exit_diagnostic(
+                process, spins + 1u, current_cpu_refs,
+                snapshot_valid, reapable_diag);
+        }
+#endif
         __asm__ volatile ("pause" ::: "memory");
     }
 
