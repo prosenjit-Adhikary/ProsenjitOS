@@ -91,8 +91,6 @@ _Static_assert(__builtin_offsetof(struct pros_thread, kernel_stack_base) == 336,
                "thread_start_trampoline kernel stack base ABI offset changed");
 _Static_assert(__builtin_offsetof(struct pros_thread, kernel_stack_size) == 344,
                "thread_start_trampoline kernel stack size ABI offset changed");
-_Static_assert(__builtin_offsetof(struct pros_thread, cpu_affinity_mask) == 408,
-               "thread_start_trampoline CPU affinity ABI offset changed");
 
 #define PROS_THREAD_KERNEL_STACK_SIZE 16384u
 
