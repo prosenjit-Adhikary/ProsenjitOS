@@ -959,7 +959,7 @@ static int xhci_usb_fatfs_persistence_test(struct pros_usb_msc *msc)
             pros_fatfs_provider_get_diagnostics(&provider_site, &provider_result);
             serial_write("ProsenjitOS: USB file-open provider site = ");
             serial_hex64(provider_site);
-            serial_write("; FatFs result = ");
+            serial_write("; provider result = ");
             serial_hex64((uint64_t)(int64_t)provider_result);
             serial_write("; VFS rc = ");
             serial_hex64((uint64_t)(int64_t)rc);
