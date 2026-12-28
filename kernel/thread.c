@@ -1314,9 +1314,8 @@ static struct pros_thread *thread_dequeue_locked(uint32_t logical_id)
 
     /* Never dequeue a thread still executing/on transition slots or pinned elsewhere. */
     while (thread && (thread_is_current_on_any_cpu(thread) ||
-           (thread->cpu_affinity_mask != 0u &&
-            (logical_id >= 64u ||
-             (thread->cpu_affinity_mask & (1ULL << logical_id)) == 0u)))) {
+           !pros_scheduler_thread_cpu_allowed(thread->cpu_affinity_mask,
+                                               logical_id))) {
         previous = thread;
         thread = thread->next;
     }
