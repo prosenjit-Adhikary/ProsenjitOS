@@ -106,6 +106,20 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # CPU-local state and reserved IPI receive logic run in the kernel. Exercise
+  # both boot protocols and the assembly/EOI contract, not only host fixtures.
+  case "$path" in
+    kernel/cpu_local.c|kernel/include/cpu_local.h|kernel/smp_ipi.c|tests/cpu_local_test.c|tests/smp_ipi_test.c|scripts/test_smp_ipi_assembly.sh|scripts/test_tlb_ipi_contract.sh)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      timer_tests=true
+      doc_check=true
+      ;;
+  esac
+
   # CPU feature discovery reuses the boot-captured CPUID snapshot and is
   # shared by native BIOS and Multiboot2 kernel boots.
   case "$path" in
