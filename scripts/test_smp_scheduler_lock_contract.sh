@@ -33,7 +33,12 @@ grep -q '^static struct pros_process \*host_current_process;' "$P"
 ! grep -Eq '^static struct pros_process \*current_process;' "$P"
 grep -q '__atomic_load_n(&cpu->current_process, __ATOMIC_ACQUIRE)' "$P"
 grep -q 'registry->cpus\[i\].current_process' "$P"
-grep -q 'current_cpu_refs > 1u' "$P"
+! grep -Fq 'current_cpu_refs > 1u' "$P"
+grep -Fq 'PROS_PROCESS_REAP_ACTIVE' "$P"
+grep -Fq 'PROS_PROCESS_REAP_RETRYABLE' "$P"
+grep -Fq 'pros_smp_ipi_kick_online_cpus()' "$P"
+grep -Fq 'thread_process_reapable(process)' "$P"
+grep -Fq '__atomic_load_n(&process->object.refcount, __ATOMIC_ACQUIRE) == 2u' "$P"
 
 # A thread/stack cannot be reclaimed while any CPU still owns its execution,
 # delayed-release slot, or TSS RSP0 mapping.
@@ -258,6 +263,12 @@ grep -Fq 'worker_stack_4_va = 0x0000008000010000ULL' "$K"
 grep -Fq 'worker_stack_4_va <' "$K"
 grep -Fq 'CPL3 spare process worker queued after AP admission' "$K"
 grep -Fq 'CPL3 user-visible handoff probe published; process-local counter=0' "$K"
+grep -Fq 'kernel_smp_runtime_process_teardown_verify' "$K"
+grep -Fq 'kernel_smp_teardown_worker_entry' "$K"
+grep -Fq 'SMP multi-CPU process/thread teardown and deferred stack reclamation passed' "$K"
+grep -Fq 'pending_thread_acquire' "$K"
+grep -Fq 'pending_thread_release' "$K"
+grep -Fq 'thread->cpu_affinity_mask = 1ULL << cpu->logical_id' "$K"
 python3 - "$K" <<'PY'
 from pathlib import Path
 import sys
