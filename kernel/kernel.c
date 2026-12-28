@@ -1948,6 +1948,68 @@ static int kernel_smp_prepare_user_worker_thread(
 /* Runs on an AP in the disposable test process until the reschedule IPI
  * switches it away. The process address-space owner is therefore genuinely
  * resident on that AP while the BSP begins teardown. */
+void kernel_smp_teardown_process_exit_diagnostic(
+    struct pros_process *process, uint32_t spins,
+    uint32_t current_cpu_refs, int snapshot_valid, int thread_reapable)
+{
+    struct pros_cpu_local_registry *registry;
+    if (process != &kernel_smp_teardown_process)
+        return;
+    registry = kernel_cpu_local_registry();
+    serial_write("ProsenjitOS: SMP process-exit diagnostic; spins=");
+    serial_hex64(spins);
+    serial_write("; current-CPU-refs=");
+    serial_hex64(current_cpu_refs);
+    serial_write("; snapshot-valid=");
+    serial_hex64((uint64_t)(snapshot_valid != 0));
+    serial_write("; thread-reapable=");
+    serial_hex64((uint64_t)(thread_reapable != 0));
+    serial_write("; process-refcount=");
+    serial_hex64(__atomic_load_n(&process->object.refcount, __ATOMIC_ACQUIRE));
+    serial_write("; process-reaping=");
+    serial_hex64(__atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE));
+    serial_write("; process-state=");
+    serial_hex64(__atomic_load_n(&process->state, __ATOMIC_ACQUIRE));
+    serial_write("\n");
+    if (!registry || registry->count == 0u ||
+        registry->count > PROS_CPU_TOPOLOGY_MAX_CPUS)
+        return;
+    for (uint32_t logical_id = 0u; logical_id < registry->count; ++logical_id) {
+        struct pros_cpu_local *cpu = &registry->cpus[logical_id];
+        struct pros_thread *thread = &kernel_smp_teardown_threads[logical_id];
+        serial_write("ProsenjitOS: SMP process-exit CPU=");
+        serial_hex64(logical_id);
+        serial_write("; online=");
+        serial_hex64(__atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE));
+        serial_write("; ipi-ready=");
+        serial_hex64(__atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE));
+        serial_write("; current-process=");
+        serial_hex64(__atomic_load_n(&cpu->current_process, __ATOMIC_ACQUIRE));
+        serial_write("; current-thread=");
+        serial_hex64(__atomic_load_n(&cpu->current_thread, __ATOMIC_ACQUIRE));
+        serial_write("; pending-acquire=");
+        serial_hex64(__atomic_load_n(&cpu->pending_thread_acquire, __ATOMIC_ACQUIRE));
+        serial_write("; pending-release=");
+        serial_hex64(__atomic_load_n(&cpu->pending_thread_release, __ATOMIC_ACQUIRE));
+        serial_write("; reschedule-pending=");
+        serial_hex64(__atomic_load_n(&cpu->reschedule_pending, __ATOMIC_ACQUIRE));
+        serial_write("; timer-ticks=");
+        serial_hex64(__atomic_load_n(&cpu->timer_local_tick_count, __ATOMIC_ACQUIRE));
+        serial_write("; ipi-entries=");
+        serial_hex64(__atomic_load_n(&cpu->smp_ipi_entry_count, __ATOMIC_ACQUIRE));
+        serial_write("; ipi-eoi=");
+        serial_hex64(__atomic_load_n(&cpu->smp_ipi_eoi_count, __ATOMIC_ACQUIRE));
+        serial_write("; expected-thread=");
+        serial_hex64((uint64_t)(uintptr_t)thread);
+        serial_write("; expected-thread-state=");
+        serial_hex64(thread_state(thread));
+        serial_write("; worker-progress=");
+        serial_hex64(__atomic_load_n(&kernel_smp_teardown_progress[logical_id],
+                                     __ATOMIC_ACQUIRE));
+        serial_write("\n");
+    }
+}
+
 static void kernel_smp_teardown_worker_entry(void)
 {
     struct pros_cpu_local *cpu = kernel_cpu_current_local();
