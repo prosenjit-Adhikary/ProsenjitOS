@@ -13,7 +13,7 @@ mapfile -t timeout_values < <(
 )
 
 eight_vcpu_count=0
-if grep -Fq 'Boot-test AP startup with UEFI/OVMF eight-vCPU QEMU' "$workflow_file"; then
+if grep -Fq -- '-smp 8' "$workflow_file"; then
   eight_vcpu_count=1
 fi
 expected_boot_count=$((5 + eight_vcpu_count))
