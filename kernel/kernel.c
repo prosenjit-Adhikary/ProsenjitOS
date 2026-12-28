@@ -4997,6 +4997,19 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     struct pros_cpu_local *initial_cpu = kernel_cpu_current_local();
+    uint64_t smp_ipc_sender_cpu_mask = 0u;
+    struct pros_cpu_local_registry *smp_cpu_registry =
+        kernel_cpu_local_registry();
+    if (initial_cpu && smp_cpu_registry &&
+        smp_cpu_registry->count <= 64u &&
+        initial_cpu->logical_id < smp_cpu_registry->count) {
+        for (uint32_t cpu_id = 0u; cpu_id < smp_cpu_registry->count; ++cpu_id) {
+            if (cpu_id != initial_cpu->logical_id) {
+                smp_ipc_sender_cpu_mask = 1ULL << cpu_id;
+                break;
+            }
+        }
+    }
     if (!initial_cpu) {
         serial_write("ProsenjitOS: ERROR BSP CPU-local record unavailable before CPL3 entry\n");
         for (;;) __asm__ volatile ("cli; hlt");
@@ -5074,7 +5087,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             (uint64_t)(uintptr_t)__user_text_end,
             worker_stack_3_va + PROSENJIT_PAGE_SIZE,
             (uint64_t)(uintptr_t)user_smp_ipc_sender_entry,
-            smp_ipc_test_handle, 1ULL << 3) != 0) {
+            smp_ipc_test_handle, smp_ipc_sender_cpu_mask) != 0) {
         serial_write("ProsenjitOS: ERROR additional CPL3 process workers could not be prepared\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
@@ -5144,8 +5157,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         } else {
             serial_write("ProsenjitOS: SMP runtime TLB shootdown/reclaim skipped; no AP admitted\n");
         }
-        if (ap_admitted >= 3) {
-            /* worker_thread_3 is admitted on the third AP in the four-vCPU fixture. */
+        if (ap_admitted >= 3 && smp_ipc_sender_cpu_mask != 0u) {
+            /* The sender is pinned to a non-BSP AP selected from this topology. */
             ((volatile uint64_t *)(uintptr_t)user_data_page)[5] =
                 smp_ipc_test_handle;
             serial_write("ProsenjitOS: SMP cross-CPU IPC runtime test armed; three AP workers admitted\n");
@@ -5167,7 +5180,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             (uint64_t)(uintptr_t)__user_text_start,
             (uint64_t)(uintptr_t)__user_text_end,
             worker_stack_4_va + PROSENJIT_PAGE_SIZE,
-            (uint64_t)(uintptr_t)user_preempt_worker_entry, 0u, 1ULL) != 0) {
+            (uint64_t)(uintptr_t)user_preempt_worker_entry, 0u,
+            1ULL << initial_cpu->logical_id) != 0) {
         serial_write("ProsenjitOS: ERROR CPL3 scheduler reserve worker could not be queued\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
