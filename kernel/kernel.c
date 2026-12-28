@@ -91,7 +91,7 @@ static volatile uint32_t exception_dispatch_active;
  * [0]=entry RSP, [1]=thread pointer, [2]=stack base, [3]=stack size,
  * [4]=computed top, [5]=last completed stage.
  */
-volatile uint64_t kernel_smp_thread_start_trace[PROS_CPU_TOPOLOGY_MAX_CPUS][6];
+volatile uint64_t kernel_smp_thread_start_trace[PROS_CPU_TOPOLOGY_MAX_CPUS][7];
 static volatile uint64_t *kernel_user_handoff_probe_counter;
 static volatile uint8_t *kernel_user_handoff_worker_marker;
 
@@ -2904,6 +2904,8 @@ void exception_dispatch(uint64_t *frame) {
             serial_hex64(__atomic_load_n(&record[3], __ATOMIC_RELAXED));
             serial_write("; computed-top=");
             serial_hex64(__atomic_load_n(&record[4], __ATOMIC_RELAXED));
+            serial_write("; active-gs-base=");
+            serial_hex64(__atomic_load_n(&record[6], __ATOMIC_RELAXED));
             serial_write("\n");
         }
     }
