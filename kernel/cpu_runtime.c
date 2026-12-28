@@ -82,29 +82,61 @@ int pros_cpu_runtime_begin_start(struct pros_cpu_runtime *runtime,
         ? PROS_CPU_RUNTIME_OK : PROS_CPU_RUNTIME_ESTATE;
 }
 
-int pros_cpu_runtime_mark_online(struct pros_cpu_runtime *runtime,
-                                 uint32_t index, uint32_t observed_apic_id)
+int pros_cpu_runtime_mark_ready(struct pros_cpu_runtime *runtime,
+                                uint32_t index, uint32_t observed_apic_id)
 {
     uint32_t expected = PROS_CPU_STARTING;
     if (!runtime_valid(runtime) || index >= runtime->topology.count)
         return PROS_CPU_RUNTIME_EINVAL;
+    if (index == runtime->topology.bsp_index)
+        return PROS_CPU_RUNTIME_EBSP;
     if (runtime->topology.cpus[index].apic_id != observed_apic_id)
         return PROS_CPU_RUNTIME_EAPICID;
-    if (!__atomic_compare_exchange_n(&runtime->states[index], &expected,
-            PROS_CPU_ONLINE, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
-        return PROS_CPU_RUNTIME_ESTATE;
-    return PROS_CPU_RUNTIME_OK;
+
+    /* READY proves AP-local C-entry setup completed. It grants no scheduling
+     * rights and does not contribute to the online CPU count. */
+    return __atomic_compare_exchange_n(&runtime->states[index], &expected,
+        PROS_CPU_READY, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)
+        ? PROS_CPU_RUNTIME_OK : PROS_CPU_RUNTIME_ESTATE;
+}
+
+int pros_cpu_runtime_mark_online(struct pros_cpu_runtime *runtime,
+                                 uint32_t index, uint32_t observed_apic_id)
+{
+    uint32_t expected = PROS_CPU_READY;
+    if (!runtime_valid(runtime) || index >= runtime->topology.count)
+        return PROS_CPU_RUNTIME_EINVAL;
+    if (index == runtime->topology.bsp_index)
+        return PROS_CPU_RUNTIME_EBSP;
+    if (runtime->topology.cpus[index].apic_id != observed_apic_id)
+        return PROS_CPU_RUNTIME_EAPICID;
+
+    /* This is the final lifecycle publication point, not AP C-entry. */
+    return __atomic_compare_exchange_n(&runtime->states[index], &expected,
+        PROS_CPU_ONLINE, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)
+        ? PROS_CPU_RUNTIME_OK : PROS_CPU_RUNTIME_ESTATE;
 }
 
 int pros_cpu_runtime_mark_failed(struct pros_cpu_runtime *runtime,
                                  uint32_t index)
 {
-    uint32_t expected = PROS_CPU_STARTING;
+    uint32_t expected;
     if (!runtime_valid(runtime) || index >= runtime->topology.count)
         return PROS_CPU_RUNTIME_EINVAL;
-    return __atomic_compare_exchange_n(&runtime->states[index], &expected,
-        PROS_CPU_FAILED, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)
-        ? PROS_CPU_RUNTIME_OK : PROS_CPU_RUNTIME_ESTATE;
+    if (index == runtime->topology.bsp_index)
+        return PROS_CPU_RUNTIME_EBSP;
+
+    /* A timeout/fault can race with READY publication or the BSP's online
+     * admission. CAS permits failure only while STARTING or READY; once ONLINE
+     * has won, the ordinary stop/offline protocol must be used instead. */
+    expected = __atomic_load_n(&runtime->states[index], __ATOMIC_ACQUIRE);
+    for (;;) {
+        if (expected != PROS_CPU_STARTING && expected != PROS_CPU_READY)
+            return PROS_CPU_RUNTIME_ESTATE;
+        if (__atomic_compare_exchange_n(&runtime->states[index], &expected,
+                PROS_CPU_FAILED, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+            return PROS_CPU_RUNTIME_OK;
+    }
 }
 
 int pros_cpu_runtime_begin_stop(struct pros_cpu_runtime *runtime,

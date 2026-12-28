@@ -57,6 +57,9 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       iso_boot=true
       native_build=true
       native_boot=true
+      # SMP lifecycle changes must retain desktop/DML and SCC regressions too.
+      desktop_tests=true
+      security_service_tests=true
       ;;
   esac
 
@@ -246,15 +249,6 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   esac
   # Shared IRQ/ticket-lock state and PCI config access require the
   # source contract, kernel/ISO integration, and native PCI configuration path.
-  # Current-main PCI BAR rollback/resource API requires docs and native PCI smoke coverage.
-  case "$path" in
-    kernel/pci.c|kernel/include/pci.h)
-      doc_check=true
-      native_build=true
-      native_boot=true
-      ;;
-  esac
-
   case "$path" in
     kernel/include/irq_state.h|kernel/include/ticket_lock.h|kernel/pci.c)
       doc_check=true
@@ -304,6 +298,19 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       # Current-CPU xAPIC identity resolution is shared by BSP and AP entry.
       native_build=true
       native_boot=true
+      ;;
+  esac
+
+  # Current-main PCI BAR rollback/resource API requires architecture docs and
+  # both ISO and native PCI configuration-path coverage.
+  case "$path" in
+    kernel/pci.c|kernel/include/pci.h)
+      doc_check=true
+      native_build=true
+      native_boot=true
+      ;;
+    docs/PCI-RESOURCE-ARCHITECTURE.md)
+      doc_check=true
       ;;
   esac
 
