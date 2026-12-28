@@ -2448,6 +2448,27 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         native_rc = vfs_file_write(&native_file, native_payload,
                                    sizeof(native_payload), &done);
         if (native_rc != PROS_VFS_OK || done != sizeof(native_payload)) {
+            uint32_t write_stage = 0u, write_line = 0u;
+            uint32_t tx_stage = 0u, tx_count = 0u;
+            uint32_t tx_before = 0u, tx_after = 0u;
+            int write_diag_rc = 0, tx_clear_rc = 0;
+            (void)prosenjitfs_file_write_diag_get(
+                &write_stage, &write_diag_rc, &write_line);
+            (void)prosenjitfs_tx_diag_get(
+                &tx_stage, &tx_count, &tx_before, &tx_after, &tx_clear_rc);
+            serial_write("ProsenjitOS: native ProsenjitFS write diagnostic; stage = ");
+            serial_hex64(write_stage);
+            serial_write("; raw rc = ");
+            serial_hex64((uint64_t)(int64_t)write_diag_rc);
+            serial_write("; source line = ");
+            serial_hex64(write_line);
+            serial_write("; tx stage = ");
+            serial_hex64(tx_stage);
+            serial_write("; tx count = ");
+            serial_hex64(tx_count);
+            serial_write("; tx clear rc = ");
+            serial_hex64((uint64_t)(int64_t)tx_clear_rc);
+            serial_write("\\n");
             (void)vfs_file_close(&native_file);
             (void)prosenjitfs_unmount(&native_fs);
             native_storage_fail("native persistence file write", native_rc);
