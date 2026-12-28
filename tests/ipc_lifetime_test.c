@@ -69,6 +69,7 @@ static int ipc_send_cancel_race_test(void)
     for (uint32_t round = 0u; round < 256u; ++round) {
         struct pros_ipc_channel channel;
         struct ipc_race_args args = { .channel = &channel };
+        atomic_init(&args.start, 0);
         pthread_t sender, canceller;
         uint32_t received_length = 0u;
 
