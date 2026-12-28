@@ -284,15 +284,16 @@ source = Path(sys.argv[1]).read_text()
 
 def body(signature: str) -> str:
     search_from = 0
+    definitions = []
     while True:
         start = source.find(signature, search_from)
         if start < 0:
-            raise SystemExit(f"missing SMP wake/dequeue function: {signature}")
+            break
         brace = source.find("{", start)
         semicolon = source.find(";", start)
         if semicolon >= 0 and semicolon < brace:
             search_from = start + len(signature)
-            continue  # Skip a forward declaration and find the definition.
+            continue  # Skip a forward declaration.
         depth = 0
         for pos in range(brace, len(source)):
             if source[pos] == "{":
@@ -300,8 +301,16 @@ def body(signature: str) -> str:
             elif source[pos] == "}":
                 depth -= 1
                 if depth == 0:
-                    return source[brace:pos + 1]
-        raise SystemExit(f"unterminated SMP wake/dequeue function: {signature}")
+                    definitions.append(source[brace:pos + 1])
+                    search_from = pos + 1
+                    break
+        else:
+            raise SystemExit(f"unterminated SMP wake/dequeue function: {signature}")
+    if not definitions:
+        raise SystemExit(f"missing SMP wake/dequeue function: {signature}")
+    # HOST_TEST and freestanding implementations may be separate definitions;
+    # the production implementation is the last conditional definition.
+    return definitions[-1]
 
 current = body("static int thread_is_current_on_any_cpu(")
 for slot in ("current_thread", "pending_thread_release", "pending_thread_acquire"):
