@@ -39,53 +39,28 @@ thread_context_switch:
 
 
 extern thread_bootstrap
-extern kernel_smp_thread_start_trace
-extern kernel_smp_thread_start_trace_next
 thread_start_trampoline:
-    ; First-run entry is CPL0 and may have an interrupt-frame RSP that is
-    ; transient. Disable maskable interrupts and capture RSP/R12 before any
-    ; thread-pointer or GS-relative memory access.
+    ; Interrupt-driven first run enters CPL0 with IF clear. Keep that guard
+    ; until the selected thread's own guarded stack is installed; otherwise
+    ; a pending AP timer could push an interrupt frame onto the transient
+    ; scheduler/IRET stack before the first C entry.
     cli
-    mov eax, 1
-    lock xadd dword [rel kernel_smp_thread_start_trace_next], eax
-    cmp eax, 64
-    jae near .bad_initial_stack
-    imul rcx, rax, 56             ; seven qwords per invocation record
-    lea r8, [rel kernel_smp_thread_start_trace]
-    add r8, rcx
-    mov [r8 + 0], rsp             ; entry RSP
-    mov [r8 + 8], r12             ; raw thread pointer
-    mov qword [r8 + 40], 1        ; entry registers captured
-
-    ; This MSR read does not depend on the active GS segment base.
-    mov ecx, 0xC0000101           ; IA32_GS_BASE
-    rdmsr
-    shl rdx, 32
-    or rax, rdx
-    mov [r8 + 48], rax            ; active GS_BASE
-    mov qword [r8 + 40], 2        ; GS_BASE captured
-
     test r12, r12
     jz near .bad_initial_stack
     mov rax, [r12 + 336]          ; pros_thread.kernel_stack_base
-    mov [r8 + 16], rax
-    mov qword [r8 + 40], 3        ; stack base captured
     test rax, rax
     jz near .bad_initial_stack
     mov rcx, [r12 + 344]          ; pros_thread.kernel_stack_size
-    mov [r8 + 24], rcx
-    mov qword [r8 + 40], 4        ; stack size captured
     test rcx, rcx
     jz near .bad_initial_stack
     add rax, rcx
     jc near .bad_initial_stack
-    mov [r8 + 32], rax
-    mov qword [r8 + 40], 5        ; computed stack top captured
     test rax, 0xF
     jnz near .bad_initial_stack
     mov rsp, rax
-    mov qword [r8 + 40], 6        ; owned aligned RSP installed
     mov rdi, r12
+    ; STI defers maskable interrupt recognition through the following CALL,
+    ; so its return address is first pushed onto the installed thread stack.
     sti
     call thread_bootstrap
     ud2
