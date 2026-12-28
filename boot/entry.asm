@@ -160,10 +160,21 @@ long_mode_entry:
     cpuid
     mov [boot_leaf8_eax], eax
 .maxphyaddr_leaf1:
+    ; Check the standard maximum leaf before consuming CPUID.01H.
+    mov eax, 0
+    xor ecx, ecx
+    cpuid
+    cmp eax, 1
+    jb .no_leaf1
     mov eax, 1
     xor ecx, ecx
     cpuid
     mov [boot_leaf1_edx], edx
+    jmp .leaf1_captured
+.no_leaf1:
+    mov dword [boot_leaf1_edx], 0
+.leaf1_captured:
+    mov edx, [boot_leaf1_edx]
 
     ; MSR support is required by the x86-64 syscall/segment ABI. Start with
     ; deterministic zero FS/GS bases before loading the IDT; firmware may have
@@ -462,16 +473,69 @@ user_test_entry:
     cmp rax, rbx
     jne .user_halt
 
-    ; The second live CPL3 thread sets this shared marker when the timer
-    ; scheduler first hands execution to it. Wait until the kernel has also
-    ; timer-switched back to this thread; the completion syscall checks the
-    ; scheduler's independent USER-to-USER handoff count.
+    ; AP user workers can publish the shared marker before this BSP
+    ; thread resumes. Require both worker startup and two real scheduler-
+    ; counted CPL3->CPL3 handoffs before completing the user-mode test.
+    mov r15d, 0x10000000
 .wait_for_user_preemption:
     cmp byte [r14 + 8], 0xA5
-    jne .wait_for_user_preemption
+    jne .retry_user_preemption
+    cmp qword [r14 + 24], 2
+    jae .complete_user_preemption
+.retry_user_preemption:
+    pause
+    dec r15d
+    jnz .wait_for_user_preemption
+    ; A bounded timeout still enters the kernel's completion gate, which
+    ; emits the observed scheduler/probe counts and fails closed.
+.complete_user_preemption:
+    ; The four-vCPU runtime fixture publishes a second, dedicated IPC
+    ; capability only after three AP workers have been admitted. A zero
+    ; handle means this is a single-/partial-CPU boot and this SMP-only
+    ; scenario is intentionally not entered.
+    mov r13, [r14 + 40]
+    test r13, r13
+    jz .finish_user_test
 
-    ; Ask the kernel to finish the CPL3 test. The kernel validates the
-    ; caller privilege, user mapping, FS/GS state and counted timer handoffs.
+    ; Block on a separate channel. The kernel publishes +48 only after this
+    ; thread is registered as a waiter; the AP sender then wakes this receiver.
+    mov rax, 6
+    mov rdi, r13
+    lea rsi, [r14 + 80]
+    mov rdx, 64
+    lea rcx, [r14 + 88]
+    int 0x80
+    cmp rax, 3
+    jne .user_halt
+    cmp dword [r14 + 88], 3
+    jne .user_halt
+    cmp byte [r14 + 80], 'S'
+    jne .user_halt
+    cmp byte [r14 + 81], 'M'
+    jne .user_halt
+    cmp byte [r14 + 82], 'P'
+    jne .user_halt
+    cmp byte [r14 + 48], 0xA5
+    jne .user_halt
+    mov rax, [r14 + 56]
+    cmp rax, 4
+    jae .user_halt
+    mov rcx, [r14 + 64]
+    cmp rcx, 4
+    jae .user_halt
+    cmp rax, rcx
+    je .user_halt
+
+    ; Release the dedicated capability after the resumed receive has consumed
+    ; its message; the channel's object reference remains protected by kernel
+    ; ownership until the boot test exits.
+    mov rdi, r13
+    mov rax, 3
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+
+.finish_user_test:
     mov rax, 2
     int 0x80
 .user_halt:
@@ -482,11 +546,46 @@ user_test_entry:
 align 16
 global user_preempt_worker_entry
 user_preempt_worker_entry:
+    ; Touch this worker's private CPL3 stack page before publishing progress.
+    ; Each AP worker has a distinct RSP/top mapping; a missing or read-only
+    ; user stack faults here instead of passing only a page-table inspection.
+    push rax
     mov rax, 0x0000008000001008
     mov byte [rax], 0xA5
+    pop rax
 .user_preempt_worker_spin:
     pause
     jmp .user_preempt_worker_spin
+
+; Dedicated AP-side sender for the cross-CPU blocked-receiver acceptance test.
+; RDI is the separately granted write/read capability for the test channel.
+align 16
+global user_smp_ipc_sender_entry
+user_smp_ipc_sender_entry:
+    mov r12, rdi
+    push rax
+    mov rax, 0x0000008000001008
+    mov byte [rax], 0xA5
+    pop rax
+    mov r13, 0x0000008000001000
+    mov byte [r13 + 8], 0xA5
+.wait_for_smp_ipc_receiver:
+    cmp byte [r13 + 48], 0xA5
+    jne .wait_for_smp_ipc_receiver
+    mov byte [r13 + 96], 'S'
+    mov byte [r13 + 97], 'M'
+    mov byte [r13 + 98], 'P'
+.smp_ipc_send_retry:
+    mov rax, 5
+    mov rdi, r12
+    lea rsi, [r13 + 96]
+    mov rdx, 3
+    int 0x80
+    test rax, rax
+    jnz .smp_ipc_send_retry
+.smp_ipc_sender_spin:
+    pause
+    jmp .smp_ipc_sender_spin
 
 section .data
 align 8

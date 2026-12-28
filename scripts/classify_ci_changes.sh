@@ -19,6 +19,8 @@ kernel_build=false
 desktop_tests=false
 framebuffer_tests=false
 security_service_tests=false
+pmm_tests=false
+paging_tests=false
 timer_tests=false
 fs_diag=false
 iso_build=false
@@ -56,6 +58,48 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # PMM metadata is consumed by every kernel memory-management path. Run
+  # cross-thread allocator stress plus both boot integrations for its changes.
+  case "$path" in
+    kernel/memory.c|kernel/include/memory.h|tests/pmm_concurrency_test.c|scripts/test_pmm_concurrency.sh)
+      pmm_tests=true
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      ;;
+  esac
+
+  # Shared kernel mappings and per-process page tables require serialization.
+  # The source contract and both boot paths must remain in the regression matrix.
+  case "$path" in
+    kernel/paging.c|kernel/include/paging.h|kernel/address_space.c|kernel/include/address_space.h|kernel/process.c|kernel/elf_loader.c|scripts/test_paging_lock_contracts.sh)
+      paging_tests=true
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      desktop_tests=true
+      security_service_tests=true
+      timer_tests=true
+      ;;
+  esac
+
+  # Deferred TLB reclamation is a kernel safety boundary. Test-script changes
+  # must select both boot paths and the IRQ/timer integration checks as well.
+  case "$path" in
+    scripts/test_address_space_tlb_reclaim_contract.sh)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      timer_tests=true
+      ;;
+  esac
+
   # CPU topology/lifecycle code is linked into the kernel and must be
   # exercised through both Multiboot2 and native Boot Protocol entry paths.
   # Host fixtures alone cannot validate the native loader/kernel handoff.
@@ -66,6 +110,31 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       iso_boot=true
       native_build=true
       native_boot=true
+      # SMP lifecycle changes must retain desktop/DML and SCC regressions too.
+      desktop_tests=true
+      security_service_tests=true
+      ;;
+  esac
+
+# AP SIPI trampoline, page selection and startup mailbox code are built
+  # and host-tested here, but the normal boot path still does not issue INIT/SIPI.
+  case "$path" in
+    kernel/ap_startup.c|kernel/include/ap_startup.h|kernel/ap_trampoline_page.c|kernel/include/ap_trampoline_page.h|kernel/ap_cpu_prepare.c|kernel/include/ap_cpu_prepare.h|tests/ap_startup_mailbox_test.c|tests/ap_trampoline_page_test.c|tests/ap_cpu_prepare_test.c|tests/ap_entry_contract_test.sh|kernel/kernel.c|kernel/idt.asm|boot/ap_trampoline.asm|boot/ap_long_mode_transition.asm)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      fs_diag=true
+      timer_tests=true
+      ;;
+  esac
+
+  # The AP C-entry contract fixture pins documentation to the implemented
+  # private-descriptor/GS startup boundary as well as its runtime build gates.
+  case "$path" in
+    tests/ap_entry_contract_test.sh)
+      doc_check=true
       ;;
   esac
 
@@ -78,6 +147,35 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       iso_build=true
       iso_boot=true
       timer_tests=true
+      ;;
+  esac
+
+  # CPU-local state and reserved IPI receive logic are kernel runtime changes.
+  # Validate both boot protocols as well as the timer/interrupt entry contract;
+  # host-only fixtures cannot exercise the privileged receive path.
+  case "$path" in
+    kernel/cpu_local.c|kernel/include/cpu_local.h|kernel/smp_ipi.c|tests/cpu_local_test.c|tests/smp_ipi_test.c)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      timer_tests=true
+      doc_check=true
+      ;;
+  esac
+
+  # Usercopy fault recovery is a privileged GS-relative assembly path. Its
+  # state, C helpers, offset ABI and boot order require both boot modes.
+  case "$path" in
+    kernel/usercopy.c|kernel/usercopy.asm|kernel/include/usercopy.h|kernel/include/cpu_local.h|kernel/include/cpu_local_offsets.h|kernel/include/cpu_local_offsets.inc|kernel/cpu_local.c|kernel/kernel.c|tests/usercopy_percpu_test.c|scripts/test_usercopy_percpu_contract.sh)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      timer_tests=true
+      fs_diag=true
       ;;
   esac
 
@@ -101,6 +199,15 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       iso_build=true
       iso_boot=true
       ;;
+    kernel/apic.c|kernel/apic_hw.c|kernel/include/apic.h|kernel/kernel.c|tests/apic_ipi_test.c|scripts/test_lapic_mmio_probe_contract.sh|scripts/test_tlb_ipi_contract.sh)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      fs_diag=true
+      timer_tests=true
+      ;;
   esac
 
   # Changing the selector or any workflow can invalidate the test-selection
@@ -110,6 +217,54 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       full_matrix=true
       ci_mapping_tests=true
       qemu_policy_tests=true
+      ;;
+  esac
+
+  # Object references and per-process handle tables are shared kernel state.
+  # Exercise host contention and both boot protocols, including the in-kernel
+  # object/handle invariant self-test.
+  case "$path" in
+    kernel/ipc.c|kernel/include/ipc.h|kernel/syscall.c|tests/ipc_lifetime_test.c)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      fs_diag=true
+      timer_tests=true
+      paging_tests=true
+      ;;
+  esac
+
+  case "$path" in
+    kernel/process.c|kernel/include/process.h|kernel/thread.c|kernel/include/thread.h|kernel/include/scheduler_cpu_admission.h|tests/process_reap_admission_test.c|tests/scheduler_cpu_admission_test.c|scripts/test_smp_scheduler_lock_contract.sh)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      fs_diag=true
+      timer_tests=true
+      ;;
+  esac
+
+  case "$path" in
+    kernel/object.c|kernel/include/object.h|tests/object_lifetime_test.c)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      timer_tests=true
+      ;;
+  esac
+
+  # Boot framebuffer handoff, driver binding, mapping and pixel conversion
+  # have a dedicated host contract suite; run it for every related source,
+  # ABI, fixture, build target or test-script change.
+  case "$path" in
+    kernel/framebuffer.c|kernel/framebuffer_blit.c|kernel/display.c|kernel/include/framebuffer.h|kernel/include/display.h|include/abi/display.h|tests/framebuffer_test.c|tests/framebuffer_driver_test.c|scripts/test_framebuffer.sh|Makefile)
+      framebuffer_tests=true
       ;;
   esac
 
@@ -141,7 +296,7 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       iso_build=true
       iso_boot=true
       ;;
-    boot/entry.asm|boot/multiboot2_header.asm)
+    boot/entry.asm|boot/ap_trampoline.asm|boot/multiboot2_header.asm)
       kernel_build=true
       iso_build=true
       iso_boot=true
@@ -228,15 +383,6 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
-  # Boot framebuffer handoff, driver binding, mapping and pixel conversion
-  # have a dedicated host contract suite; run it for every related source,
-  # ABI, fixture, build target or test-script change.
-  case "$path" in
-    kernel/framebuffer.c|kernel/framebuffer_blit.c|kernel/display.c|kernel/include/framebuffer.h|kernel/include/display.h|include/abi/display.h|tests/framebuffer_test.c|tests/framebuffer_driver_test.c|scripts/test_framebuffer.sh|Makefile)
-      framebuffer_tests=true
-      ;;
-  esac
-
   # Host-side tests are selected only for the code and fixtures they compile
   # or inspect. The timer/stack scripts also inspect scheduler, IPC, syscall,
   # interrupt-frame and boot-entry source contracts.
@@ -262,6 +408,43 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       qemu_policy_tests=true
       ;;
   esac
+  # Multi-CPU TLB fanout changes require host state-machine, timer/IRQ and
+  # both boot paths even while AP scheduling is deliberately gated.
+  case "$path" in
+    kernel/tlb_shootdown.c|kernel/include/tlb_shootdown.h|tests/tlb_shootdown_test.c|scripts/test_tlb_shootdown_contract.sh)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      timer_tests=true
+      ;;
+  esac
+
+  # Shared synchronization primitives are architecture contracts even
+  # when the change does not touch Markdown. Exercise their source contract.
+  case "$path" in
+    kernel/include/irq_state.h|kernel/include/ticket_lock.h|kernel/pci.c|tests/ticket_lock_test.c|scripts/test_sync_architecture_contracts.py)
+      doc_check=true
+      ;;
+  esac
+
+  # PCI config transactions also require the native BIOS hardware path.
+  case "$path" in
+    kernel/pci.c|kernel/include/irq_state.h|kernel/include/ticket_lock.h)
+      native_build=true
+      native_boot=true
+      ;;
+  esac
+
+  case "$path" in
+    tests/ticket_lock_test.c)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      ;;
+  esac
+
 done < "$changed_paths_file"
 
 # Every kernel boot integration run must exercise the ProsenjitFS block-init
@@ -272,10 +455,13 @@ if [[ "$iso_boot" == true || "$native_boot" == true ]]; then
 fi
 
 if [[ "$full_matrix" == true ]]; then
+  doc_check=true
   kernel_build=true
   desktop_tests=true
   framebuffer_tests=true
   security_service_tests=true
+  pmm_tests=true
+  paging_tests=true
   timer_tests=true
   fs_diag=true
   iso_build=true
@@ -290,6 +476,8 @@ fi
   echo "desktop_tests=$desktop_tests"
   echo "framebuffer_tests=$framebuffer_tests"
   echo "security_service_tests=$security_service_tests"
+  echo "pmm_tests=$pmm_tests"
+  echo "paging_tests=$paging_tests"
   echo "timer_tests=$timer_tests"
   echo "fs_diag=$fs_diag"
   echo "iso_build=$iso_build"

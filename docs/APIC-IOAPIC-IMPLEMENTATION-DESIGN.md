@@ -1,6 +1,6 @@
 # Local APIC and IOAPIC Implementation Design
 
-Status: **Stage A1 implemented in PR #691; APIC MSR discovery and all hardware initialization remain unimplemented**. This document retains the original APIC design audit at PR #689 head `6a0541acda6a94baf3ffe8544c0f6804bff7ac3c`; its ACPI dependency references are updated to PR #831 (bounded discovery/parser) and PR #687 (kernel-path MADT parse). PR #691 adds only the Stage A1 CPU-feature snapshot decoder; APIC MSR access and hardware initialization remain future stages.
+Status: **Stage A1–G provide the xAPIC capability, discovery and bounded IPI foundation; Stage H adds a validated UEFI four-vCPU AP-startup/scheduler/TLB path in the staged SMP PR stack.** The original APIC design audit and stages A–G are retained as design history; the later Stage H section records what is now implemented and tested. The complete stack remains unmerged; x2APIC, IOAPIC GSI routing, MSI/MSI-X, CPU hot-plug and physical-hardware validation remain separate gates.
 
 ## 1. Existing foundations to reuse
 
@@ -107,3 +107,27 @@ Status: **Stage A1 implemented in PR #691; APIC MSR discovery and all hardware i
 9. Only then design MSI/MSI-X programming and xHCI interrupt integration.
 
 At every stage, failure must leave the legacy PIC/PIT boot path intact. If a dependency is missing, stop at that stage rather than adding a partial interrupt path.
+
+
+## Stage G — BSP LAPIC admission and bounded ICR transport (2026-12-26)
+
+- The kernel now attempts a strictly read-only BSP xAPIC probe with local maskable interrupts disabled and restores the caller's IF state exactly. Admission requires a valid IA32_APIC_BASE decode, global APIC enable, xAPIC mode, BSP identity, MADT-address agreement when MADT supplies an address, and exact CPUID xAPIC-ID versus LAPIC ID-register agreement.
+- The probe maps one 4-KiB LAPIC page and reads only ID/version. It does not write IA32_APIC_BASE, SVR, LVT, EOI, ICR, or any AP startup state. Any failure unmaps temporary state and retains the PIC/PIT scheduler clock.
+- Added a host-testable ICR encoder/state machine and a hardware wrapper. It accepts only fixed delivery to the reserved TLB/reschedule vectors, INIT assert/deassert with level trigger, or SIPI with a nonzero page vector. Destinations are physical unicast; APIC ID 0xFF/broadcast and unsupported delivery modes are rejected.
+- ICR sends serialize the high/low register pair, require IF=0, bound lock acquisition and pre/post delivery-status polling, and write destination-high before command-low. A pre-send busy timeout guarantees no write. A post-send timeout returns PROS_APIC_EAMBIGUOUS: hardware may still deliver the command, so a future caller must quarantine the target/resource and must not blindly retry.
+- The TLB-shootdown vector 0x42 and reschedule vector 0x43 are now reserved from the generic vector allocator and IOAPIC routes.
+- At the end of Stage G these paths were not enabled. Stage H below supersedes that historical non-claim for the UEFI xAPIC AP-startup path; it does not enable IOAPIC legacy-GSI routing, MSI/MSI-X or x2APIC.
+
+
+## Stage H — xAPIC AP startup, per-CPU timers and four-vCPU runtime proof (2026-12-27)
+
+Implemented in the staged SMP PR chain (#902–#948):
+
+- The BSP consumes bounded ACPI MADT xAPIC topology, verifies BSP/AP IDs, reserves a firmware-map-validated low SIPI page, and pre-prepares private AP IDT/GDT/TSS plus bootstrap/IST stacks.
+- AP startup uses bounded unicast INIT/SIPI and a versioned generation-tagged mailbox. Each AP validates identity, CR3, private descriptors and C-entry, loads its private GDT/TSS/IDT, establishes kernel GS, initializes the local APIC and verifies timer/EOI before publishing READY.
+- READY is not ONLINE. The BSP admits APs only after all candidates pass preflight and final bootstrap-stack timer/EOI validation. Failed or ambiguous startup fails closed; the legacy PIC/PIT boot path is retained when APIC topology cannot be trusted.
+- Each admitted AP receives a distinct process-owned worker and a local periodic timer. The UEFI four-vCPU fixture verifies all three APs execute process threads, four serialized reschedule-IPI/EOI fanout rounds, and four independent remote TLB shootdown/ACK/owned-page-reclaim rounds with all four CPUs resident.
+- The CPL3 regression reserves an extra user worker after AP admission so the shared queue is not empty, counts actual same-process user-to-user handoffs atomically and through a process-local user-data probe, and fails closed unless at least two handoffs are observed. The exact UEFI run reported two in both counters.
+- Exact code head `fa83e5caec5f5f834aaf60c7671d3cb2fd215976` passed Build/Boot (ISO, UEFI four-vCPU and Native BIOS) and Security Architecture.
+
+**Remaining limits:** x2APIC remains rejected; Native BIOS still lacks a trusted RSDP handoff and is not AP-startup evidence; IOAPIC legacy GSI routing and MSI/MSI-X are not enabled by this stage; no CPU stop/hot-plug, higher-vCPU stress, physical-hardware proof or exhaustive delayed/ambiguous TLB-ACK and concurrent process-teardown fault-injection is claimed. Keep the dependency PRs stacked until reviewed and integrated in order.

@@ -189,3 +189,65 @@ Start Part 2 with a source-first **native process execution and VM integration g
 - Not yet validated: exact-head Build/Boot, Security Architecture, ISO QEMU, Native BIOS QEMU. CPL3 timer preemption remains gated off; AP startup, AP-online scheduler participation, SMP queue/registry/IPC safety, and remote TLB shootdown remain incomplete.
 
 - Scheduler park/error paths now detach FS/GS and the current-thread mirror, update active and prepared RSP0, switch to kernel CR3, then move the actual RSP to the bootstrap stack before STI/HLT. This avoids idling on a blocked/dead thread stack; it is BSP-only and does not complete SMP reclamation or remote TLB quiescence.
+
+
+## 2026-12-26 — ticket-lock foundation status
+
+- Selectively ported the IRQ-state helper and fair ticket-lock primitive to the current-main dependency chain; the prior PR #884 branch was not merged wholesale because its base was substantially stale and GitHub reported the current-main comparison as conflicted.
+- The shared ticket lock combines per-CPU maskable-IRQ exclusion with atomic FIFO ticket ownership. Its contract forbids recursion, sleep, yielding/context switches, blocking I/O and NMI acquisition.
+- PCI Configuration Mechanism #1 now uses the common ticket lock for each address/data dword transaction. Separate public calls are not one atomic multi-register transaction.
+- This narrow prerequisite does not make the scheduler SMP-safe: PMM, paging, address spaces, scheduler queues, thread/process registries, IPC waiter transitions, allocator metadata, and object lifetimes still need complete lock/lifetime protocols. The integrated two-live-CPL3 timer-preemption gate must also be retained and revalidated.
+- APs remain offline. No INIT/SIPI startup, AP scheduler participation, active-CPU address-space tracking, remote TLB shootdown, or deferred reclamation is claimed by this prerequisite.
+- Exact current-main Build/Boot + Security, ticket-lock host contention, ISO QEMU, Native BIOS QEMU and ProsenjitFS/ATA persistence validation are required before merging this slice.
+
+## 2026-12-26 — per-CPU identity and GS_BASE resolution prerequisite
+
+- Replaced the BSP-global current-CPU accessor with lookup from the executing CPU's CPUID.01H xAPIC ID against the validated CPU-local registry. The candidate resolver deliberately accepts an offline AP record during private C-entry setup.
+- The normal `kernel_cpu_current_local()` accessor now additionally requires the record's release-published `online` bit and `IA32_GS_BASE == cpu->self`; it no longer silently returns the BSP record to another processor or through a user-GS window.
+- Added host regressions proving an offline AP candidate can be identified, while the online accessor rejects it; reserved ID-register bits and unknown IDs leave outputs untouched.
+- Current kernel topology bootstrap passes `x2apic_available=0`; this resolver intentionally uses CPUID leaf 1's 8-bit xAPIC ID. x2APIC IDs above 255 remain unsupported and must fail closed until an x2APIC ID-register/MSR path is integrated.
+- This does not start APs or publish any AP online. It does not make scheduler queues, process/thread/IPC lifetime, PMM/VMM, or TLB shootdown SMP-safe. AP admission remains blocked until those gates and multi-vCPU tests pass.
+
+
+## 2026-12-26 — SMP current-CPU identity reconciliation and exact-head validation
+
+- Exact source head: `57a513f857f59cc9e12684e33f70842aa3a9d478`.
+- Reconciled the duplicate CPU-local candidate implementations from the overlapping identity branches. Candidate lookup validates the immutable CPU identity tuple (logical/topology index, xAPIC ID, UID, BSP role, self-pointer, reserved fields and duplicate identities) without reading mutable AP descriptor/IDT/IPI/TLB preparation state. The normal current-CPU path still requires acquire-published `online == 1` and validates the selected record's complete descriptor/IDT/TLB invariants.
+- `kernel_cpu_current_local()` also reads `IA32_GS_BASE` and requires it to equal the selected record's `self` pointer. The kernel resolver cross-checks the selected record against the ACPI-derived topology and rejects x2APIC in this 8-bit xAPIC implementation.
+- Host regression coverage verifies that an offline AP candidate can be resolved while its private descriptor preparation is partial, while the online/current accessor rejects that same incomplete record. The CI path-mapping suite explicitly covers the kernel current-CPU resolver.
+- Build/Boot run [51923408157](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51923408157): **PASS**. Exact-head Security Architecture run [51923408147](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/51923408147): **PASS**.
+- Build logs confirm: CI changed-path dependency mapping PASS; QEMU timeout policy PASS (ISO, no-APIC ISO and Native BIOS each >=30 seconds); desktop script validation and DML unit tests PASS; Security Control Center service dispatcher tests PASS; timer/IRQ invariants PASS; kernel/ISO/native image builds PASS; ProsenjitFS format/mount/allocation/journal/recovery PASS; ISO QEMU PASS; Native BIOS QEMU PASS; ATA PIO -> MBR -> ProsenjitFS persistent mount PASS. The two-CPL3-thread timer handoff marker remains at exactly two handoffs on ISO and Native BIOS.
+- Safety boundary: this is identity/lookup hardening only. No AP is started, published online or admitted to the scheduler by this change. AP startup, scheduler/registry/thread/process/IPC lifetime synchronization, LAPIC IPI dispatch, active address-space residency, remote TLB shootdown/acknowledgement and deferred reclamation remain separate mandatory gates.
+
+## 2026-12-26 — AP startup protocol and trampoline artifacts
+
+- Selectively ported the old AP startup mailbox, bounded INIT/SIPI callback state machine, SIPI-page selector, flat real-mode trampoline, and 32-bit-to-64-bit transition stub onto the current #900 dependency head.
+- Integrated host tests for the reserved low-memory SIPI page and versioned mailbox/state transitions; assembled the trampoline and rejected any image larger than 0xC00 bytes.
+- Embedded the real-mode trampoline blob as read-only kernel data for the next AP C-entry integration. The transition stub is assembled but not linked until its C-entry symbol is added.
+- Normal boot remains unchanged: it does not copy the trampoline to low memory, invoke INIT/SIPI callbacks, publish any AP online, or schedule an AP.
+- This stage is protocol/artifact readiness only. AP private descriptor installation at runtime, real QEMU INIT/SIPI entry, AP-local IPI/NMI/TLB acceptance, online publication, remote TLB quiescence, and AP scheduler admission remain pending.
+
+## 2026-12-26 — AP READY lifecycle gate restacked on reconciled CPU identity
+
+- Rebased the CPU lifecycle READY prerequisite onto the reconciled current-main CPU identity branch; the prior lifecycle branch had diverged from its base after seven identity commits and is retained unchanged for audit history.
+- Added the explicit `DISCOVERED -> STARTING -> READY -> ONLINE` lifecycle. `pros_cpu_runtime_mark_ready()` is AP-owned and validates observed xAPIC identity; `pros_cpu_runtime_mark_online()` accepts READY only. READY is not an online CPU and does not contribute to online_count.
+- Failure is allowed only from STARTING or READY using CAS; once ONLINE wins, normal STOPPING/OFFLINE handling is required. BSP lifecycle transitions remain prohibited.
+- Host tests preserve terminal FAILED state in an independent fixture and cover READY gating, APIC identity mismatch, online-count isolation and concurrent start-claim arbitration.
+- CI path mapping now requires the desktop script/DML and Security Control Center service gates for CPU topology/lifecycle changes, in addition to kernel build, ISO/Native BIOS boot, FS diagnostics and timer/IRQ checks. The mapping test asserts both extra gates; changing the selector/test selects the full matrix.
+- This is a lifecycle policy boundary only. It sends no INIT/SIPI, does not execute AP C-entry, does not install AP-private live descriptors/GS, does not publish AP online at boot, and does not enable AP scheduling, IPI delivery, remote TLB shootdown or reclamation.
+
+## 2026-12-26 — shared physical allocator synchronization prerequisite
+
+- Added one IRQ-safe FIFO ticket lock around every public PMM metadata operation: single-page allocation/free, contiguous allocation/free, bounded contiguous allocation, user-page allocation/classification, managed/allocated queries, managed-extent queries, high-memory allocation enablement, and page-count/failure counters.
+- Split public wrappers from lock-held implementation helpers. The PMM self-test acquires the lock once and calls only internal helpers, avoiding recursive ticket-lock acquisition. PMM internals do not call paging; boot memory-map initialization remains boot-only and must complete before any AP can be published online.
+- Added an eight-pthread host stress test (9,600 worker batches; 115,200 single-page allocation/free attempts) with a separate atomic live-page bitmap to detect duplicate simultaneous allocation, plus user-page classification, aligned/bounded contiguous allocation, free-count restoration, and PMM invariant checks.
+- CI path selection for PMM source/header/test/script now requires the concurrency host test, kernel build, ISO build/boot, Native BIOS build/boot and filesystem diagnostics. Because the classifier, mapping test and workflow changed, the full matrix is selected. The required CI mapping/QEMU timeout, Desktop/DML and Security Control Center service steps must remain enabled and are checked on the exact PR head.
+- Locking boundary: this protects PMM allocator metadata only. It does not make page-table mutation concurrent-safe, protect address-space lifetime, pin user pages, or authorize freeing any page that may still be translated/cached by another CPU. Paging/address-space synchronization and TLB shootdown acknowledgements are still mandatory before SMP address-space activation or reclamation.
+
+## 2026-12-26 — shared kernel paging-tree serialization prerequisite
+
+- Added an IRQ-safe FIFO ticket lock around the public kernel paging-tree map/unmap, region map/unmap, translation/query and physical-limit APIs. Region mapping rollback uses an internal leaf-unmap helper while the outer transaction already owns the paging lock; it never recursively enters a public wrapper.
+- The sole nested lock order is `paging_lock -> pmm_lock`: page-table growth obtains PMM pages while the paging lock is held. PMM code never calls back into paging. The page-table root pointer is no longer exported; address-space creation copies the kernel-owned PML4 entries under the paging lock.
+- `paging_init()` remains BSP/boot-only and must finish before AP online publication. It builds the initial tree without concurrent AP access.
+- Added a source-level regression contract for wrapper lock boundaries, rollback helper use, no raw PML4 pointer escape, and the locked root snapshot. This contract is not a hardware SMP/TLB test.
+- Explicitly not solved by this prerequisite: user address-space per-space mutation locks, kernel PML4-root propagation to address spaces created before new root slots appear, active-CPU residency tracking, remote TLB shootdown/IPI acknowledgements, page-table reclamation, scheduler/process/thread/IPC lifetime, or AP startup. Local `INVLPG` only invalidates the current CPU; APs remain offline until remote invalidation is implemented and tested.

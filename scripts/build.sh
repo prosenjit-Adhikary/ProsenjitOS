@@ -41,6 +41,47 @@ fi
 rm -rf -- "$BUILD"
 mkdir -p "$BUILD/obj"
 
+# Assemble, embed and link the real-mode SIPI trampoline plus the RX long-mode
+# transition stub used by the validated AP C-entry handoff.
+nasm -f bin "$ROOT/boot/ap_trampoline.asm" -o "$BUILD/ap_trampoline.bin"
+nasm -f elf64 "$ROOT/boot/ap_long_mode_transition.asm" \
+    -o "$BUILD/obj/ap_long_mode_transition.o"
+(
+    cd "$BUILD"
+    ld -r -b binary ap_trampoline.bin -o obj/ap_trampoline_blob.o
+)
+objcopy --rename-section .data=.rodata,alloc,load,readonly,data,contents \
+    "$BUILD/obj/ap_trampoline_blob.o"
+AP_TRAMPOLINE_BYTES="$(stat -c '%s' "$BUILD/ap_trampoline.bin")"
+if [[ "$AP_TRAMPOLINE_BYTES" -eq 0 || "$AP_TRAMPOLINE_BYTES" -gt 0xC00 ]]; then
+    echo "AP trampoline image must be 1..3072 bytes; got $AP_TRAMPOLINE_BYTES" >&2
+    exit 1
+fi
+
+# Exercise low-memory SIPI page admission without touching physical memory.
+gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/ap_trampoline_page.c" "$ROOT/tests/ap_trampoline_page_test.c" \
+    -o "$BUILD/ap_trampoline_page_test"
+"$BUILD/ap_trampoline_page_test"
+
+# Exercise the versioned AP mailbox/INIT-SIPI state machine using callback
+# fakes; this never sends a hardware IPI or marks a CPU online.
+gcc -std=c11 -Wall -Wextra -Werror -no-pie -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/ap_startup.c" "$ROOT/kernel/cpu_topology.c" \
+    "$ROOT/kernel/cpu_runtime.c" "$ROOT/kernel/cpu_local.c" \
+    "$ROOT/kernel/cpu_arch.c" "$ROOT/tests/ap_startup_mailbox_test.c" \
+    -o "$BUILD/ap_startup_mailbox_test"
+"$BUILD/ap_startup_mailbox_test"
+
+# Validate private AP IDT/GDT/TSS plus isolated stacks without INIT/SIPI.
+gcc -std=c11 -Wall -Wextra -Werror -no-pie -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/ap_cpu_prepare.c" "$ROOT/kernel/cpu_arch.c" \
+    "$ROOT/kernel/cpu_topology.c" "$ROOT/kernel/cpu_runtime.c" \
+    "$ROOT/kernel/cpu_local.c" "$ROOT/tests/ap_cpu_prepare_test.c" \
+    -o "$BUILD/ap_cpu_prepare_test"
+"$BUILD/ap_cpu_prepare_test"
+bash "$ROOT/tests/ap_entry_contract_test.sh"
+
 # The same freestanding parser is exercised by a native host-side adversarial test.
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" \
     "$ROOT/kernel/boot_protocol.c" "$ROOT/tests/boot_protocol_test.c" \
@@ -57,7 +98,19 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
     "$ROOT/kernel/acpi_madt.c" "$ROOT/kernel/apic.c" \
     "$ROOT/tests/apic_base_test.c" -o "$BUILD/apic_base_test"
 "$BUILD/apic_base_test"
+
+# ICR encoding and bounded send ordering are tested against a fake LAPIC backend.
+gcc -std=c11 -Wall -Wextra -Werror -pedantic -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/apic.c" "$ROOT/tests/apic_ipi_test.c" \
+    -o "$BUILD/apic_ipi_test"
+"$BUILD/apic_ipi_test"
+
+bash "$ROOT/scripts/test_lapic_mmio_probe_contract.sh"
 bash "$ROOT/scripts/test_apic_msr_fault_containment.sh"
+gcc -std=c11 -Wall -Wextra -Werror -pedantic -I"$ROOT/kernel/include" \
+    "$ROOT/tests/apic_msr_probe_test.c" -o "$BUILD/apic_msr_probe_test"
+"$BUILD/apic_msr_probe_test"
+
 bash "$ROOT/scripts/test_native_stage2_memory_map.sh"
 bash "$ROOT/scripts/test_native_stage2_edd.sh"
 
@@ -82,10 +135,10 @@ gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" -I"$ROOT/kernel/include" \
     "$ROOT/kernel/boot_protocol.c" "$ROOT/kernel/grub_boot_adapter.c" \
     "$ROOT/tests/grub_boot_adapter_test.c" -o "$BUILD/grub_boot_adapter_test"
-"$BUILD/grub_boot_adapter_test"
 
 # Validate bounded framebuffer pixel conversion and destination pitch handling.
 bash "$ROOT/scripts/test_framebuffer.sh"
+"$BUILD/grub_boot_adapter_test"
 
 # Validate bounded newc initramfs parsing and path/type rejection.
 gcc -std=c11 -Wall -Wextra -Werror -pedantic \
@@ -121,10 +174,20 @@ gcc -std=c11 -Wall -Wextra -Werror -pthread -I"$ROOT/kernel/include" \
     "$ROOT/tests/cpu_runtime_test.c" -o "$BUILD/cpu_runtime_test"
 
 # Validate per-CPU local records and xAPIC identity lookup without GS/MSR access.
-gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
+gcc -std=c11 -Wall -Wextra -Werror -pthread -I"$ROOT/kernel/include" \
     "$ROOT/kernel/cpu_topology.c" "$ROOT/kernel/cpu_local.c" \
     "$ROOT/tests/cpu_local_test.c" -o "$BUILD/cpu_local_test"
+bash "$ROOT/scripts/test_tlb_ipi_contract.sh"
+bash "$ROOT/scripts/test_tlb_shootdown_contract.sh"
+bash "$ROOT/scripts/test_address_space_tlb_reclaim_contract.sh"
 "$BUILD/cpu_local_test"
+
+# Validate current-CPU fault-state isolation with two independent CPU-local records.
+gcc -std=c11 -Wall -Wextra -Werror -pedantic -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/usercopy.c" "$ROOT/tests/usercopy_percpu_test.c" \
+    -o "$BUILD/usercopy_percpu_test"
+"$BUILD/usercopy_percpu_test"
+bash "$ROOT/scripts/test_usercopy_percpu_contract.sh"
 
 # Validate private GDT/TSS descriptor construction without LGDT/LTR or GS writes.
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
@@ -163,14 +226,18 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" -I"$ROOT/kernel/include" \
 # Exercise the real PMM initializer against a parsed v1 handoff. The host
 # fixture verifies that only usable pages are exposed and all firmware-owned
 # ranges stay unavailable; unused kernel code is discarded at link time.
-gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
+gcc -std=c11 -Wall -Wextra -Werror -DPROSENJIT_HOST_TEST \
+    -ffunction-sections -fdata-sections -g -O1 \
+    -fsanitize=address,undefined -fno-omit-frame-pointer \
     -I"$ROOT/include" -I"$ROOT/kernel/include" \
     "$ROOT/kernel/boot_protocol.c" "$ROOT/kernel/memory.c" \
     "$ROOT/tests/boot_v1_pmm_test.c" \
     -Wl,--gc-sections -Wl,--defsym=__kernel_start=0x100000 \
     -Wl,--defsym=__kernel_end=0x110000 \
     -o "$BUILD/boot_v1_pmm_test"
-"$BUILD/boot_v1_pmm_test"
+ASAN_OPTIONS="${ASAN_OPTIONS:-abort_on_error=1}" \
+UBSAN_OPTIONS="${UBSAN_OPTIONS:-print_stacktrace=1:halt_on_error=1}" \
+    "$BUILD/boot_v1_pmm_test"
 
 # Native input decoder and bounded IRQ-to-consumer queue regression.
 gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \
@@ -185,9 +252,60 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic -I"$ROOT/kernel/include" \
 "$BUILD/network_foundation_test"
 "$BUILD/input_test"
 
+# Exercise the IRQ-safe FIFO ticket lock's IF restore, wraparound and
+# contended mutual exclusion behavior with the production atomic primitive.
+gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \
+    -pthread -I"$ROOT/kernel/include" \
+    "$ROOT/tests/ticket_lock_test.c" -o "$BUILD/ticket_lock_test"
+
+# Exercise reserved LAPIC IPI receive semantics without privileged MMIO/MSR.
+gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \
+    -pthread -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/cpu_local.c" "$ROOT/kernel/smp_ipi.c" \
+    "$ROOT/tests/smp_ipi_test.c" -o "$BUILD/smp_ipi_test"
+"$BUILD/smp_ipi_test"
+
+gcc -std=c11 -Wall -Wextra -Werror -pedantic -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/cpu_local.c" "$ROOT/kernel/tlb_shootdown.c" \
+    "$ROOT/tests/tlb_shootdown_test.c" -o "$BUILD/tlb_shootdown_test"
+"$BUILD/tlb_shootdown_test"
+bash "$ROOT/scripts/test_smp_ipi_assembly.sh"
+
+"$BUILD/ticket_lock_test"
+
+# Validate fail-closed BSP admission and scheduler lock integration.
+gcc -std=c11 -Wall -Wextra -Werror -pedantic -I"$ROOT/kernel/include" \
+    "$ROOT/tests/scheduler_cpu_admission_test.c" -o "$BUILD/scheduler_cpu_admission_test"
+"$BUILD/scheduler_cpu_admission_test"
+bash "$ROOT/scripts/test_smp_scheduler_lock_contract.sh"
+
+gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \
+    -pthread -I"$ROOT/include" -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/object.c" "$ROOT/tests/object_lifetime_test.c" \
+    -o "$BUILD/object_lifetime_test"
+"$BUILD/object_lifetime_test"
+
+# Process registry/reap admission gate: retained lookup, current-process
+# ownership, thread-attach exclusion and deterministic claim-vs-lookup order.
+gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \
+    -DPROS_PROCESS_TEST_HOOKS -DPROS_PROCESS_EXIT_QUIESCE_SPINS=200000u \
+    -ffunction-sections -fdata-sections -pthread \
+    -I"$ROOT/include" -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/object.c" "$ROOT/kernel/process.c" \
+    "$ROOT/tests/process_reap_admission_test.c" \
+    -Wl,--gc-sections -o "$BUILD/process_reap_admission_test"
+"$BUILD/process_reap_admission_test"
+
+# Validate IPC operation pins and independent waiter ownership.
+gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \
+    -pthread -I"$ROOT/include" -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/object.c" "$ROOT/kernel/ipc.c" \
+    "$ROOT/tests/ipc_lifetime_test.c" -o "$BUILD/ipc_lifetime_test"
+"$BUILD/ipc_lifetime_test"
+
 nasm -f elf64 "$ROOT/boot/multiboot2_header.asm" -o "$BUILD/obj/multiboot2_header.o"
 nasm -f elf64 "$ROOT/boot/entry.asm" -o "$BUILD/obj/entry.o"
-nasm -f elf64 "$ROOT/kernel/usercopy.asm" -o "$BUILD/obj/usercopy_asm.o"
+nasm -I"$ROOT/" -f elf64 "$ROOT/kernel/usercopy.asm" -o "$BUILD/obj/usercopy_asm.o"
 nasm -f elf64 "$ROOT/kernel/idt.asm" -o "$BUILD/obj/idt.o"
 nasm -f elf64 "$ROOT/kernel/context_switch.asm" -o "$BUILD/obj/context_switch.o"
 
@@ -199,10 +317,15 @@ gcc "${CFLAGS[@]}" -c "$ROOT/kernel/boot_protocol.c" -o "$BUILD/obj/boot_protoco
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/acpi_memory.c" -o "$BUILD/obj/acpi_memory.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_features.c" -o "$BUILD/obj/cpu_features.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/apic.c" -o "$BUILD/obj/apic.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/smp_ipi.c" -o "$BUILD/obj/smp_ipi.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/tlb_shootdown.c" -o "$BUILD/obj/tlb_shootdown.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_topology.c" -o "$BUILD/obj/cpu_topology.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_runtime.c" -o "$BUILD/obj/cpu_runtime.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_local.c" -o "$BUILD/obj/cpu_local.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_arch.c" -o "$BUILD/obj/cpu_arch.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/ap_trampoline_page.c" -o "$BUILD/obj/ap_trampoline_page.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/ap_startup.c" -o "$BUILD/obj/ap_startup.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/ap_cpu_prepare.c" -o "$BUILD/obj/ap_cpu_prepare.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/segment_state.c" -o "$BUILD/obj/segment_state.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/apic_hw.c" -o "$BUILD/obj/apic_hw.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/grub_boot_adapter.c" -o "$BUILD/obj/grub_boot_adapter.o"
@@ -274,7 +397,30 @@ gcc "${CFLAGS[@]}" -c "$ROOT/kernel/nt_compat.c" -o "$BUILD/obj/nt_compat.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/pe_inspect.c" -o "$BUILD/obj/pe_inspect.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/ata_pio.c" -o "$BUILD/obj/ata_pio.o"
 
-ld -m elf_x86_64 -T "$ROOT/kernel/linker.ld" -nostdlib -o "$BUILD/prosenjit.elf"   "$BUILD/obj/multiboot2_header.o" "$BUILD/obj/entry.o" "$BUILD/obj/idt.o"   "$BUILD/obj/context_switch.o" "$BUILD/obj/kernel.o" "$BUILD/obj/memory.o" "$BUILD/obj/boot_protocol.o" "$BUILD/obj/acpi_memory.o" "$BUILD/obj/cpu_features.o" "$BUILD/obj/apic.o" "$BUILD/obj/cpu_topology.o" "$BUILD/obj/cpu_runtime.o" "$BUILD/obj/cpu_local.o" "$BUILD/obj/cpu_arch.o" "$BUILD/obj/segment_state.o" "$BUILD/obj/apic_hw.o" "$BUILD/obj/grub_boot_adapter.o" "$BUILD/obj/initramfs.o" "$BUILD/obj/acpi_madt.o" "$BUILD/obj/acpi_root.o" "$BUILD/obj/acpi_boot.o"   "$BUILD/obj/paging.o" "$BUILD/obj/heap.o" "$BUILD/obj/address_space.o" "$BUILD/obj/elf_loader.o"   "$BUILD/obj/syscall.o" "$BUILD/obj/object.o" "$BUILD/obj/usercopy.o"   "$BUILD/obj/usercopy_asm.o" "$BUILD/obj/ipc.o" "$BUILD/obj/process.o" "$BUILD/obj/init.o" "$BUILD/obj/service_manager.o"   "$BUILD/obj/thread.o" "$BUILD/obj/timer.o" "$BUILD/obj/intent.o"   "$BUILD/obj/security_file.o" "$BUILD/obj/sha512.o" "$BUILD/obj/ed25519_field.o" "$BUILD/obj/ed25519_point.o" "$BUILD/obj/ed25519_scalar.o" "$BUILD/obj/security_provider.o" "$BUILD/obj/security_signature.o" "$BUILD/obj/security_admission.o"   "$BUILD/obj/security_quarantine.o" "$BUILD/obj/security_exec.o" "$BUILD/obj/security_monitor.o" "$BUILD/obj/security_hardening.o" "$BUILD/obj/pic.o" "$BUILD/obj/input.o"   "$BUILD/obj/block.o" "$BUILD/obj/fatfs_disk.o" "$BUILD/obj/fatfs_provider.o" "$BUILD/obj/fatfs_ff.o" "$BUILD/obj/fatfs_unicode.o" "$BUILD/obj/vfs.o" "$BUILD/obj/vfs_provider.o" "$BUILD/obj/prosenjitfs.o" "$BUILD/obj/partition.o" "$BUILD/obj/storage.o" "$BUILD/obj/fatfs_libc.o" "$BUILD/obj/pci.o" "$BUILD/obj/usb_msc.o" "$BUILD/obj/usb_dma.o" "$BUILD/obj/usb_xhci.o" "$BUILD/obj/usb_xhci_ring.o" "$BUILD/obj/usb_desc.o" "$BUILD/obj/driver.o" "$BUILD/obj/health.o" "$BUILD/obj/crash_record.o" "$BUILD/obj/log.o" "$BUILD/obj/log_persist.o" "$BUILD/obj/driver_class.o" "$BUILD/obj/network.o" "$BUILD/obj/netdev.o" "$BUILD/obj/netproto.o" "$BUILD/obj/driver_bundle.o" "$BUILD/obj/device_broker.o" "$BUILD/obj/display.o" "$BUILD/obj/framebuffer.o" "$BUILD/obj/framebuffer_blit.o" "$BUILD/obj/driver_compat.o" "$BUILD/obj/nt_compat.o" "$BUILD/obj/pe_inspect.o" "$BUILD/obj/ata_pio.o"
+ld -m elf_x86_64 -T "$ROOT/kernel/linker.ld" -nostdlib -o "$BUILD/prosenjit.elf"   "$BUILD/obj/multiboot2_header.o" "$BUILD/obj/entry.o" "$BUILD/obj/idt.o"   "$BUILD/obj/context_switch.o" "$BUILD/obj/ap_long_mode_transition.o" "$BUILD/obj/ap_trampoline_blob.o" "$BUILD/obj/kernel.o" "$BUILD/obj/memory.o" "$BUILD/obj/boot_protocol.o" "$BUILD/obj/acpi_memory.o" "$BUILD/obj/cpu_features.o" "$BUILD/obj/apic.o" "$BUILD/obj/smp_ipi.o" "$BUILD/obj/tlb_shootdown.o" "$BUILD/obj/cpu_topology.o" "$BUILD/obj/cpu_runtime.o" "$BUILD/obj/cpu_local.o" "$BUILD/obj/cpu_arch.o" "$BUILD/obj/ap_trampoline_page.o" "$BUILD/obj/ap_startup.o" "$BUILD/obj/ap_cpu_prepare.o" "$BUILD/obj/segment_state.o" "$BUILD/obj/apic_hw.o" "$BUILD/obj/grub_boot_adapter.o" "$BUILD/obj/initramfs.o" "$BUILD/obj/acpi_madt.o" "$BUILD/obj/acpi_root.o" "$BUILD/obj/acpi_boot.o"   "$BUILD/obj/paging.o" "$BUILD/obj/heap.o" "$BUILD/obj/address_space.o" "$BUILD/obj/elf_loader.o"   "$BUILD/obj/syscall.o" "$BUILD/obj/object.o" "$BUILD/obj/usercopy.o"   "$BUILD/obj/usercopy_asm.o" "$BUILD/obj/ipc.o" "$BUILD/obj/process.o" "$BUILD/obj/init.o" "$BUILD/obj/service_manager.o"   "$BUILD/obj/thread.o" "$BUILD/obj/timer.o" "$BUILD/obj/intent.o"   "$BUILD/obj/security_file.o" "$BUILD/obj/sha512.o" "$BUILD/obj/ed25519_field.o" "$BUILD/obj/ed25519_point.o" "$BUILD/obj/ed25519_scalar.o" "$BUILD/obj/security_provider.o" "$BUILD/obj/security_signature.o" "$BUILD/obj/security_admission.o"   "$BUILD/obj/security_quarantine.o" "$BUILD/obj/security_exec.o" "$BUILD/obj/security_monitor.o" "$BUILD/obj/security_hardening.o" "$BUILD/obj/pic.o" "$BUILD/obj/input.o"   "$BUILD/obj/block.o" "$BUILD/obj/fatfs_disk.o" "$BUILD/obj/fatfs_provider.o" "$BUILD/obj/fatfs_ff.o" "$BUILD/obj/fatfs_unicode.o" "$BUILD/obj/vfs.o" "$BUILD/obj/vfs_provider.o" "$BUILD/obj/prosenjitfs.o" "$BUILD/obj/partition.o" "$BUILD/obj/storage.o" "$BUILD/obj/fatfs_libc.o" "$BUILD/obj/pci.o" "$BUILD/obj/usb_msc.o" "$BUILD/obj/usb_dma.o" "$BUILD/obj/usb_xhci.o" "$BUILD/obj/usb_xhci_ring.o" "$BUILD/obj/usb_desc.o" "$BUILD/obj/driver.o" "$BUILD/obj/health.o" "$BUILD/obj/crash_record.o" "$BUILD/obj/log.o" "$BUILD/obj/log_persist.o" "$BUILD/obj/driver_class.o" "$BUILD/obj/network.o" "$BUILD/obj/netdev.o" "$BUILD/obj/netproto.o" "$BUILD/obj/driver_bundle.o" "$BUILD/obj/device_broker.o" "$BUILD/obj/display.o" "$BUILD/obj/framebuffer.o" "$BUILD/obj/framebuffer_blit.o" "$BUILD/obj/driver_compat.o" "$BUILD/obj/nt_compat.o" "$BUILD/obj/pe_inspect.o" "$BUILD/obj/ata_pio.o"
+
+# Keep a narrow diagnostic for the last known ISO #GP address. This does not
+# affect the image; it makes the exact faulting symbol/instruction visible in
+# CI whenever a boot regression reproduces.
+if command -v nm >/dev/null 2>&1; then
+    echo "===== Kernel symbols surrounding last reported #GP (0x1007c2) ====="
+    nm -n "$BUILD/prosenjit.elf" | awk '
+        $1 ~ /^[0-9a-fA-F]+$/ {
+            address = strtonum("0x" $1)
+            if (address >= 0x100000 && address <= 0x101000)
+                print
+        }' 2>/dev/null || true
+fi
+if command -v objdump >/dev/null 2>&1; then
+    echo "===== Kernel instructions around last reported #GP (0x1007c2) ====="
+    objdump -d --start-address=0x100790 --stop-address=0x100800 \
+        "$BUILD/prosenjit.elf" || true
+fi
+if command -v addr2line >/dev/null 2>&1; then
+    echo "===== Kernel source location for last reported #GP ====="
+    addr2line -e "$BUILD/prosenjit.elf" -f -C 0x1007c2 || true
+fi
+
 
 # Verify the exact Multiboot2 header tag sequence independently of grub-file.
 # The loader requires the memory map and optionally accepts module tags.

@@ -4,6 +4,13 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      smp_v1_repeat:
+        description: "Run the 50/50 UEFI SMP v1 repeated-boot acceptance on main"
+        required: false
+        default: false
+        type: boolean
 
 # Keep only the latest pending build for a pull request/branch. A running
 # build is allowed to finish so its diagnostics are not discarded.
@@ -54,7 +61,7 @@ jobs:
   build:
     needs: select-runner
     runs-on: ${{ fromJSON(needs.select-runner.outputs.labels) }}
-    timeout-minutes: 10
+    timeout-minutes: 240
     env:
       RUNNER_MODE: ${{ needs.select-runner.outputs.mode }}
     defaults:
@@ -99,7 +106,7 @@ jobs:
 
           if [[ -z "$base" || "$base" =~ ^0+$ ]]; then
             echo "::warning::No usable base SHA; selecting the conservative full validation matrix."
-            for output in kernel_build desktop_tests framebuffer_tests security_service_tests timer_tests fs_diag iso_build iso_boot native_build native_boot ci_mapping_tests qemu_policy_tests; do
+            for output in kernel_build desktop_tests framebuffer_tests security_service_tests pmm_tests paging_tests timer_tests fs_diag iso_build iso_boot native_build native_boot ci_mapping_tests qemu_policy_tests; do
               echo "$output=true" >> "$GITHUB_OUTPUT"
             done
             echo "doc_check=false" >> "$GITHUB_OUTPUT"
@@ -112,32 +119,28 @@ jobs:
           cat "$changed_file"
           bash scripts/classify_ci_changes.sh "$changed_file" "$GITHUB_OUTPUT"
 
-      - name: Install only selected build and test dependencies on GitHub-hosted fallback
-        if: env.RUNNER_MODE == 'github-hosted' && (steps.changes.outputs.kernel_build == 'true' || steps.changes.outputs.desktop_tests == 'true' || steps.changes.outputs.security_service_tests == 'true' || steps.changes.outputs.framebuffer_tests == 'true' || steps.changes.outputs.timer_tests == 'true' || steps.changes.outputs.iso_build == 'true' || steps.changes.outputs.native_build == 'true')
+      - name: Install CI toolchain and selected boot dependencies on GitHub-hosted fallback
+        if: env.RUNNER_MODE == 'github-hosted'
         env:
           ISO_BUILD: ${{ steps.changes.outputs.iso_build }}
           ISO_BOOT: ${{ steps.changes.outputs.iso_boot }}
           NATIVE_BOOT: ${{ steps.changes.outputs.native_boot }}
         run: |
           set -euo pipefail
-          packages=(python3)
-          if [[ "${{ steps.changes.outputs.kernel_build }}" == "true" || "${{ steps.changes.outputs.desktop_tests }}" == "true" || "${{ steps.changes.outputs.security_service_tests }}" == "true" || "${{ steps.changes.outputs.framebuffer_tests }}" == "true" || "${{ steps.changes.outputs.timer_tests }}" == "true" ]]; then
-            packages+=(build-essential binutils nasm)
-          fi
+          packages=(python3 build-essential binutils nasm)
           if [[ "$ISO_BUILD" == "true" ]]; then
-            packages+=(grub-common grub-pc-bin mtools xorriso)
+            packages+=(grub-common grub-pc-bin grub-efi-amd64-bin mtools xorriso)
           fi
           if [[ "$ISO_BOOT" == "true" || "$NATIVE_BOOT" == "true" ]]; then
             packages+=(qemu-system-x86)
           fi
           if [[ "$ISO_BOOT" == "true" ]]; then
-            packages+=(exfatprogs)
+            packages+=(exfatprogs ovmf)
           fi
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends "${packages[@]}"
 
-      - name: Verify only the selected build and test dependencies
-        if: steps.changes.outputs.kernel_build == 'true' || steps.changes.outputs.desktop_tests == 'true' || steps.changes.outputs.security_service_tests == 'true' || steps.changes.outputs.framebuffer_tests == 'true' || steps.changes.outputs.timer_tests == 'true' || steps.changes.outputs.iso_build == 'true' || steps.changes.outputs.native_build == 'true'
+      - name: Verify CI toolchain and selected boot dependencies
         run: |
           set -eu
           if [[ "${{ steps.changes.outputs.doc_check }}" == "true" ]]; then
@@ -148,11 +151,9 @@ jobs:
               command -v "$tool" >/dev/null 2>&1 || { echo "::error::Missing QEMU policy test tool: $tool"; exit 1; }
             done
           fi
-          if [[ "${{ steps.changes.outputs.kernel_build }}" == "true" || "${{ steps.changes.outputs.desktop_tests }}" == "true" || "${{ steps.changes.outputs.security_service_tests }}" == "true" || "${{ steps.changes.outputs.framebuffer_tests }}" == "true" || "${{ steps.changes.outputs.timer_tests }}" == "true" ]]; then
-            for tool in awk bash cat cc chmod cmp cp dd gcc grep ld ln make mkdir nasm nm objcopy objdump python3 rm sha256sum stat truncate; do
-              command -v "$tool" >/dev/null 2>&1 || { echo "::error::Missing required build/test tool: $tool"; exit 1; }
-            done
-          fi
+          for tool in awk bash cat cc chmod cmp cp dd gcc grep ld ln make mkdir nasm nm objcopy objdump python3 rm sha256sum sed stat truncate; do
+            command -v "$tool" >/dev/null 2>&1 || { echo "::error::Missing required CI tool: $tool"; exit 1; }
+          done
           if [[ "${{ steps.changes.outputs.iso_build }}" == "true" ]]; then
             for tool in grub-file grub-mkrescue grub-script-check mcopy mformat xorriso; do
               command -v "$tool" >/dev/null 2>&1 || { echo "::error::Missing ISO build tool: $tool"; exit 1; }
@@ -170,6 +171,21 @@ jobs:
             for tool in mkfs.exfat sed tail; do
               command -v "$tool" >/dev/null 2>&1 || { echo "::error::Missing ISO/USB integration-test tool: $tool"; exit 1; }
             done
+            code_found="$(find /usr/share -maxdepth 3 -type f -name 'OVMF_CODE*.fd' -print -quit)"
+            vars_found="$(find /usr/share -maxdepth 3 -type f -name 'OVMF_VARS*.fd' -print -quit)"
+            if [[ -z "$code_found" || -z "$vars_found" ]]; then
+              echo "Installing OVMF and GRUB EFI support for the two-vCPU ACPI boot fixture."
+              sudo -n apt-get update
+              sudo -n apt-get install -y --no-install-recommends ovmf grub-efi-amd64-bin
+            fi
+            find /usr/share -maxdepth 3 -type f -name 'OVMF_CODE*.fd' -print -quit | grep -q . || {
+              echo "::error::OVMF_CODE firmware image is unavailable."
+              exit 1
+            }
+            find /usr/share -maxdepth 3 -type f -name 'OVMF_VARS*.fd' -print -quit | grep -q . || {
+              echo "::error::OVMF_VARS template is unavailable."
+              exit 1
+            }
           fi
           echo "Selected runner toolchain verification passed."
 
@@ -211,28 +227,43 @@ jobs:
                   resolved = (path.parent / destination).resolve()
                   if not resolved.exists():
                       raise SystemExit(f"Broken local Markdown link in {path}: {destination}")
-          print("Changed Markdown files: code fences and local links validated.")
+          print(f"Changed Markdown files checked: {len(paths)}")
           PY
+          python3 scripts/test_sync_architecture_contracts.py
           bash scripts/test_boot_architecture_contract.sh
 
       - name: Run native Paint core regression tests
         run: make paint-unit-test
-
       - name: Test CI path mapping and QEMU timeout policy
-        if: steps.changes.outputs.ci_mapping_tests == 'true' || steps.changes.outputs.qemu_policy_tests == 'true'
         run: |
           set -euo pipefail
           bash -n scripts/classify_ci_changes.sh
           bash -n scripts/test_ci_change_mapping.sh
-          if [[ "${{ steps.changes.outputs.ci_mapping_tests }}" == "true" ]]; then
-            bash scripts/test_ci_change_mapping.sh
-          fi
-          if [[ "${{ steps.changes.outputs.qemu_policy_tests }}" == "true" ]]; then
-            bash scripts/test_qemu_boot_timeout.sh
-          fi
+          bash -n scripts/test_qemu_boot_timeout.sh
+          bash scripts/test_ci_change_mapping.sh
+          bash scripts/test_qemu_boot_timeout.sh
+
+      - name: Validate SMP v1 repeated-boot acceptance harness
+        run: |
+          set -euo pipefail
+          python3 -m py_compile scripts/test_smp_repeated_boots.py
+          python3 scripts/test_smp_repeated_boots.py --self-test
+
+      - name: Validate shared paging-tree lock contracts
+        if: steps.changes.outputs.paging_tests == 'true'
+        run: |
+          set -euo pipefail
+          bash -n scripts/test_paging_lock_contracts.sh
+          make paging-lock-contract-test
+
+      - name: Validate concurrent physical page allocator
+        if: steps.changes.outputs.pmm_tests == 'true'
+        run: |
+          set -euo pipefail
+          bash -n scripts/test_pmm_concurrency.sh
+          make pmm-concurrency-test
 
       - name: Validate desktop scripts and run desktop contract tests
-        if: steps.changes.outputs.desktop_tests == 'true'
         run: |
           set -euo pipefail
           bash -n scripts/desktop_complete.sh
@@ -249,7 +280,6 @@ jobs:
           make framebuffer-unit-test
 
       - name: Validate Security Control Center service
-        if: steps.changes.outputs.security_service_tests == 'true'
         run: |
           set -euo pipefail
           bash -n scripts/test_security_control_center_service.sh
@@ -266,7 +296,17 @@ jobs:
           bash -n scripts/test_kernel_stack_guard.sh
           bash scripts/test_kernel_stack_guard.sh
 
+      - name: Validate SMP scheduler admission and CPL3 handoff contracts
+        if: steps.changes.outputs.kernel_build == 'true'
+        run: |
+          set -euo pipefail
+          bash -n scripts/test_smp_scheduler_lock_contract.sh
+          bash scripts/test_smp_scheduler_lock_contract.sh
+          bash -n scripts/test_smp_ipc_sender_frame_contract.sh
+          bash scripts/test_smp_ipc_sender_frame_contract.sh
+
       - name: Build kernel and only the required boot artifacts
+        id: build_artifacts
         if: steps.changes.outputs.kernel_build == 'true'
         env:
           PROSENJITOS_BUILD_ISO: ${{ steps.changes.outputs.iso_build == 'true' && '1' || '0' }}
@@ -287,7 +327,7 @@ jobs:
           objdump -d -Mintel build/prosenjit.elf | grep -n -B 3 -A 24 '<prosenjitfs_selftest>:' || true
 
       - name: Verify exFAT formatter on selected runner
-        if: steps.changes.outputs.iso_boot == 'true'
+        if: ${{ !cancelled() && steps.changes.outputs.iso_boot == 'true' && steps.build_artifacts.outcome == 'success' }}
         run: |
           set -eu
           # Debian installs administrative utilities in /usr/sbin. The runner
@@ -305,7 +345,7 @@ jobs:
           mkfs.exfat --help >/dev/null 2>&1 || test "$?" -eq 1
 
       - name: Boot-test ISO in QEMU
-        if: steps.changes.outputs.iso_boot == 'true'
+        if: ${{ !cancelled() && steps.changes.outputs.iso_boot == 'true' && steps.build_artifacts.outcome == 'success' }}
         run: |
           set -eu
           echo "Preparing dual-partition FAT32 + exFAT USB MSC image."
@@ -320,6 +360,7 @@ jobs:
           set +e
           timeout -k 2s 30s qemu-system-x86_64 \
             -m 1536M \
+            -smp 2 \
             -boot order=d \
             -cdrom build/prosenjitOS.iso \
             -device qemu-xhci,id=usb \
@@ -366,6 +407,10 @@ jobs:
             fi
           }
 
+          require_log "ProsenjitOS: AP private IDT/GDT/TSS and bootstrap/IST stack preparation validated"
+          if ! grep -Fq "ProsenjitOS: AP C-entry verified and READY; online/scheduler admission withheld" build/qemu-serial.log; then
+            require_log "ProsenjitOS: AP startup skipped; firmware topology has no discovered AP candidates"
+          fi
           require_log "ProsenjitOS: x86-64 long mode active"
           require_log "ProsenjitOS: GRUB Multiboot2 translated to Boot Protocol v1; modules = 0x0000000000000001"
           require_log "ProsenjitOS: GRUB initramfs module metadata accepted"
@@ -453,6 +498,8 @@ jobs:
           require_log "ProsenjitOS: USB FAT32/exFAT partitions tested = 0x0000000000000002"
           require_log "ProsenjitOS: xHCI lifecycle summary; reset = 0x0000000000000001; failures = 0x0000000000000000"
           require_log "ProsenjitOS: ELF64 userspace image loaded, mapped, and stack-validated"
+          require_log "ProsenjitOS: CPL3 user-visible handoff probe published; process-local counter=0"
+          require_log "ProsenjitOS: CPL3 spare process worker queued after AP admission; runnable worker reserve=0x0000000000000001"
           require_log "ProsenjitOS: CPL3 timer-driven user-to-user preemption passed; handoffs="
           require_log "ProsenjitOS: CPL3 user-mode and IPC syscall test passed"
           require_log "ProsenjitOS: high-memory user-page allocation/mapping passed"
@@ -488,29 +535,247 @@ jobs:
             echo "::error::tee failed while recording no-APIC QEMU output: $tee_status"
             exit "$tee_status"
           fi
-          if ! grep -Eq 'boot CPU features MSR/PAE/APIC = 0x[0-9A-F]{16}/0x[0-9A-F]{16}/0x0000000000000000' build/qemu-noapic-serial.log; then
+          if ! grep -Eq 'BSP CPUID MSR/PAE/APIC/LM/NX/x2APIC = 0x[0-9A-F]{16}/0x[0-9A-F]{16}/0x0000000000000000/0x[0-9A-F]{16}/0x[0-9A-F]{16}/0x[0-9A-F]{16}' build/qemu-noapic-serial.log; then
             echo "::error::No-APIC QEMU did not report CPUID.APIC clear"
             cat build/qemu-noapic-serial.log
             exit 1
           fi
-          if ! grep -Fq "ProsenjitOS: APIC MSR access/fault-containment self-test passed" build/qemu-noapic-serial.log; then
-            echo "::error::No-APIC QEMU did not recover IA32_APIC_BASE RDMSR/WRMSR #GP"
+          # CPUID.APIC=0 is rejected by the BSP feature gate before early
+          # kernel entry. Do not expect later APIC-MSR self-tests to run here;
+          # the normal APIC-enabled boot above already requires that marker.
+          if ! grep -Fq "ProsenjitOS: ERROR BSP missing required x86-64/SMP features; mask=0x0000000000000004" build/qemu-noapic-serial.log; then
+            echo "::error::No-APIC QEMU did not fail closed on the missing APIC feature"
             cat build/qemu-noapic-serial.log
-            grep -E "v=0[0-9a-f]|exception|check_exception" build/qemu-noapic-debug.log | tail -n 80 || true
+            exit 1
+          fi
+          if grep -Fq "ProsenjitOS: early kernel entry" build/qemu-noapic-serial.log; then
+            echo "::error::No-APIC QEMU passed the BSP feature gate and entered the kernel"
+            cat build/qemu-noapic-serial.log
+            exit 1
+          fi
+          if grep -Fq "ProsenjitOS: APIC MSR access/fault-containment self-test passed" build/qemu-noapic-serial.log; then
+            echo "::error::No-APIC QEMU unexpectedly reached the APIC-MSR self-test after fail-closed admission"
+            cat build/qemu-noapic-serial.log
             exit 1
           fi
 
+      - name: Boot-test AP startup with UEFI/OVMF two-vCPU QEMU
+        if: ${{ !cancelled() && steps.changes.outputs.iso_boot == 'true' && steps.build_artifacts.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          OVMF_CODE=""
+          OVMF_VARS_TEMPLATE=""
+          for suffix in "" "_4M"; do
+            code="/usr/share/OVMF/OVMF_CODE${suffix}.fd"
+            vars="/usr/share/OVMF/OVMF_VARS${suffix}.fd"
+            if [[ -s "$code" && -s "$vars" ]]; then
+              OVMF_CODE="$code"
+              OVMF_VARS_TEMPLATE="$vars"
+              break
+            fi
+          done
+          if [[ -z "$OVMF_CODE" || -z "$OVMF_VARS_TEMPLATE" ]]; then
+            echo "::error::A matching OVMF_CODE/OVMF_VARS firmware pair is required for the real AP-startup boot test."
+            find /usr/share -maxdepth 3 -iname '*ovmf*' -type f -print || true
+            exit 1
+          fi
+
+          xorriso -indev build/prosenjitOS.iso -report_el_torito plain \
+            > build/uefi-el-torito-report.txt 2>&1
+          if ! grep -Eiq 'UEFI|EFI|0xEF' build/uefi-el-torito-report.txt; then
+            cat build/uefi-el-torito-report.txt
+            echo "::error::The generated ISO has no EFI El Torito boot entry."
+            exit 1
+          fi
+
+          cp "$OVMF_VARS_TEMPLATE" build/OVMF_VARS_2CPU.fd
+          set +e
+          timeout -k 2s 90s qemu-system-x86_64 \
+            -machine q35,accel=tcg \
+            -cpu max \
+            -m 1536M \
+            -smp 2 \
+            -drive if=pflash,format=raw,unit=0,file="$OVMF_CODE",readonly=on \
+            -drive if=pflash,format=raw,unit=1,file=build/OVMF_VARS_2CPU.fd \
+            -boot order=d \
+            -cdrom build/prosenjitOS.iso \
+            -device qemu-xhci,id=usb \
+            -display none \
+            -serial stdio \
+            -no-reboot \
+            -no-shutdown \
+            -d int,guest_errors \
+            -D build/qemu-uefi-2cpu-debug.log 2>&1 | tee build/qemu-uefi-2cpu-serial.log
+          pipeline_status=( "${PIPESTATUS[@]}" )
+          qemu_status=${pipeline_status[0]:-1}
+          tee_status=${pipeline_status[1]:-1}
+          set -e
+
+          if (( qemu_status != 0 && qemu_status != 124 )); then
+            echo "::error::UEFI QEMU exited with unexpected status: $qemu_status"
+            exit "$qemu_status"
+          fi
+          if (( tee_status != 0 )) || [[ ! -s build/qemu-uefi-2cpu-serial.log ]]; then
+            echo "::error::UEFI QEMU serial log is missing or incomplete."
+            exit 1
+          fi
+
+          cat build/qemu-uefi-2cpu-serial.log
+          require_uefi_log() {
+            local marker="$1"
+            if ! grep -Fq "$marker" build/qemu-uefi-2cpu-serial.log; then
+              echo "::error::Missing UEFI AP-startup milestone: $marker"
+              grep -E 'ACPI|CPU topology|AP private|AP bootstrap|AP final|AP runtime|AP mailbox|AP C-entry|AP startup' build/qemu-uefi-2cpu-serial.log || true
+              exit 1
+            fi
+          }
+
+          require_uefi_log "ProsenjitOS: ACPI MADT parsed; CPUs=0x0000000000000002"
+          require_uefi_log "ProsenjitOS: AP private IDT/GDT/TSS and bootstrap/IST stack preparation validated; candidates=0x0000000000000001"
+          require_uefi_log "ProsenjitOS: AP bootstrap stack validated; top="
+          require_uefi_log "ProsenjitOS: AP final bootstrap stack entered; CPU=0x0000000000000001"
+          require_uefi_log "ProsenjitOS: AP runtime READY published; CPU=0x0000000000000001"
+          require_uefi_log "ProsenjitOS: AP mailbox READY published; CPU=0x0000000000000001"
+          require_uefi_log "ProsenjitOS: AP-local LAPIC one-shot and periodic timer setup passed; CPU=0x0000000000000001"
+          require_uefi_log "ProsenjitOS: AP online/scheduler admission passed; CPU=0x0000000000000001"
+          require_uefi_log "ProsenjitOS: AP C-entry verified and READY; online/scheduler admission withheld; READY=0x0000000000000001, ONLINE=0x0000000000000001"
+          require_uefi_log "ProsenjitOS: AP periodic local timer runtime validation passed; ONLINE=0x0000000000000002"
+          require_uefi_log "ProsenjitOS: additional CPL3 process workers and private stacks published; count=0x0000000000000003"
+          require_uefi_log "ProsenjitOS: AP scheduler admission states verified; process threads=0x0000000000000001; idle CPUs=0x0000000000000000; kernel threads=0x0000000000000000"
+          require_uefi_log "ProsenjitOS: SMP runtime reschedule IPI fanout + EOI passed; remote targets=0x0000000000000001"
+          require_uefi_log "ProsenjitOS: SMP runtime TLB shootdown + ACK + owned-page reclaim passed; remote targets=0x0000000000000001; active mask=0x0000000000000003"
+          require_uefi_log "ProsenjitOS: CPL3 syscall per-thread RSP0 and five-word frame validation passed"
+          require_uefi_log "ProsenjitOS: CPL3 user-visible handoff probe published; process-local counter=0"
+          require_uefi_log "ProsenjitOS: CPL3 spare process worker queued after AP admission; runnable worker reserve=0x0000000000000001"
+          require_uefi_log "ProsenjitOS: CPL3 timer-driven user-to-user preemption passed; handoffs="
+          require_uefi_log "ProsenjitOS: SMP cross-CPU blocked IPC wake/resume passed; receiver CPU="
+          require_uefi_log "ProsenjitOS: SMP multi-CPU process/thread teardown and deferred stack reclamation passed; remote targets=0x0000000000000001"
+          if grep -Eq 'ProsenjitOS: ERROR |ProsenjitOS: CPU exception vector|ProsenjitOS: exception error code|ProsenjitOS: triple fault' build/qemu-uefi-2cpu-serial.log; then
+            echo "::error::UEFI SMP runtime emitted a kernel error or CPU exception."
+            grep -En 'ProsenjitOS: ERROR |ProsenjitOS: CPU exception vector|ProsenjitOS: exception error code|ProsenjitOS: triple fault' build/qemu-uefi-2cpu-serial.log || true
+            exit 1
+          fi
+          echo "UEFI/OVMF two-vCPU AP startup, multi-AP scheduling, reschedule IPI/EOI, remote TLB shootdown/ACK/reclaim, cross-CPU IPC wake/resume, multi-CPU process/thread teardown, deferred stack reclamation and post-SMP CPL3 validation passed."
+
+
+      - name: Boot-test AP startup with UEFI/OVMF four-vCPU QEMU
+        if: ${{ !cancelled() && steps.changes.outputs.iso_boot == 'true' && steps.build_artifacts.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          OVMF_CODE=""
+          OVMF_VARS_TEMPLATE=""
+          for suffix in "" "_4M"; do
+            code="/usr/share/OVMF/OVMF_CODE${suffix}.fd"
+            vars="/usr/share/OVMF/OVMF_VARS${suffix}.fd"
+            if [[ -s "$code" && -s "$vars" ]]; then
+              OVMF_CODE="$code"
+              OVMF_VARS_TEMPLATE="$vars"
+              break
+            fi
+          done
+          if [[ -z "$OVMF_CODE" || -z "$OVMF_VARS_TEMPLATE" ]]; then
+            echo "::error::A matching OVMF_CODE/OVMF_VARS firmware pair is required for the real AP-startup boot test."
+            find /usr/share -maxdepth 3 -iname '*ovmf*' -type f -print || true
+            exit 1
+          fi
+
+          xorriso -indev build/prosenjitOS.iso -report_el_torito plain \
+            > build/uefi-el-torito-report.txt 2>&1
+          if ! grep -Eiq 'UEFI|EFI|0xEF' build/uefi-el-torito-report.txt; then
+            cat build/uefi-el-torito-report.txt
+            echo "::error::The generated ISO has no EFI El Torito boot entry."
+            exit 1
+          fi
+
+          cp "$OVMF_VARS_TEMPLATE" build/OVMF_VARS.fd
+          set +e
+          timeout -k 2s 90s qemu-system-x86_64 \
+            -machine q35,accel=tcg \
+            -cpu max \
+            -m 1536M \
+            -smp 4 \
+            -drive if=pflash,format=raw,unit=0,file="$OVMF_CODE",readonly=on \
+            -drive if=pflash,format=raw,unit=1,file=build/OVMF_VARS.fd \
+            -boot order=d \
+            -cdrom build/prosenjitOS.iso \
+            -device qemu-xhci,id=usb \
+            -display none \
+            -serial stdio \
+            -no-reboot \
+            -no-shutdown \
+            -d int,guest_errors \
+            -D build/qemu-uefi-debug.log 2>&1 | tee build/qemu-uefi-serial.log
+          pipeline_status=( "${PIPESTATUS[@]}" )
+          qemu_status=${pipeline_status[0]:-1}
+          tee_status=${pipeline_status[1]:-1}
+          set -e
+
+          if (( qemu_status != 0 && qemu_status != 124 )); then
+            echo "::error::UEFI QEMU exited with unexpected status: $qemu_status"
+            exit "$qemu_status"
+          fi
+          if (( tee_status != 0 )) || [[ ! -s build/qemu-uefi-serial.log ]]; then
+            echo "::error::UEFI QEMU serial log is missing or incomplete."
+            exit 1
+          fi
+
+          cat build/qemu-uefi-serial.log
+          require_uefi_log() {
+            local marker="$1"
+            if ! grep -Fq "$marker" build/qemu-uefi-serial.log; then
+              echo "::error::Missing UEFI AP-startup milestone: $marker"
+              grep -E 'ACPI|CPU topology|AP private|AP bootstrap|AP final|AP runtime|AP mailbox|AP C-entry|AP startup' build/qemu-uefi-serial.log || true
+              exit 1
+            fi
+          }
+
+          require_uefi_log "ProsenjitOS: ACPI MADT parsed; CPUs=0x0000000000000004"
+          require_uefi_log "ProsenjitOS: AP private IDT/GDT/TSS and bootstrap/IST stack preparation validated; candidates=0x0000000000000003"
+          require_uefi_log "ProsenjitOS: AP bootstrap stack validated; top="
+          require_uefi_log "ProsenjitOS: AP final bootstrap stack entered; CPU=0x0000000000000001"
+          require_uefi_log "ProsenjitOS: AP runtime READY published; CPU=0x0000000000000001"
+          require_uefi_log "ProsenjitOS: AP mailbox READY published; CPU=0x0000000000000001"
+          require_uefi_log "ProsenjitOS: AP-local LAPIC one-shot and periodic timer setup passed; CPU=0x0000000000000001"
+          require_uefi_log "ProsenjitOS: AP online/scheduler admission passed; CPU=0x0000000000000001"
+          require_uefi_log "ProsenjitOS: AP final bootstrap stack entered; CPU=0x0000000000000002"
+          require_uefi_log "ProsenjitOS: AP runtime READY published; CPU=0x0000000000000002"
+          require_uefi_log "ProsenjitOS: AP mailbox READY published; CPU=0x0000000000000002"
+          require_uefi_log "ProsenjitOS: AP-local LAPIC one-shot and periodic timer setup passed; CPU=0x0000000000000002"
+          require_uefi_log "ProsenjitOS: AP online/scheduler admission passed; CPU=0x0000000000000002"
+          require_uefi_log "ProsenjitOS: AP final bootstrap stack entered; CPU=0x0000000000000003"
+          require_uefi_log "ProsenjitOS: AP runtime READY published; CPU=0x0000000000000003"
+          require_uefi_log "ProsenjitOS: AP mailbox READY published; CPU=0x0000000000000003"
+          require_uefi_log "ProsenjitOS: AP-local LAPIC one-shot and periodic timer setup passed; CPU=0x0000000000000003"
+          require_uefi_log "ProsenjitOS: AP online/scheduler admission passed; CPU=0x0000000000000003"
+          require_uefi_log "ProsenjitOS: AP C-entry verified and READY; online/scheduler admission withheld; READY=0x0000000000000003, ONLINE=0x0000000000000001"
+          require_uefi_log "ProsenjitOS: AP periodic local timer runtime validation passed; ONLINE=0x0000000000000004"
+          require_uefi_log "ProsenjitOS: additional CPL3 process workers and private stacks published; count=0x0000000000000003"
+          require_uefi_log "ProsenjitOS: AP scheduler admission states verified; process threads=0x0000000000000003; idle CPUs=0x0000000000000000; kernel threads=0x0000000000000000"
+          require_uefi_log "ProsenjitOS: SMP runtime reschedule IPI fanout + EOI passed; remote targets=0x0000000000000003"
+          require_uefi_log "ProsenjitOS: SMP runtime TLB shootdown + ACK + owned-page reclaim passed; remote targets=0x0000000000000003; active mask=0x000000000000000F"
+          require_uefi_log "ProsenjitOS: CPL3 syscall per-thread RSP0 and five-word frame validation passed"
+          require_uefi_log "ProsenjitOS: CPL3 user-visible handoff probe published; process-local counter=0"
+          require_uefi_log "ProsenjitOS: CPL3 spare process worker queued after AP admission; runnable worker reserve=0x0000000000000001"
+          require_uefi_log "ProsenjitOS: CPL3 timer-driven user-to-user preemption passed; handoffs="
+          require_uefi_log "ProsenjitOS: SMP cross-CPU blocked IPC wake/resume passed; receiver CPU="
+          require_uefi_log "ProsenjitOS: SMP multi-CPU process/thread teardown and deferred stack reclamation passed; remote targets="
+          if grep -Eq 'ProsenjitOS: ERROR |ProsenjitOS: CPU exception vector|ProsenjitOS: exception error code|ProsenjitOS: triple fault' build/qemu-uefi-serial.log; then
+            echo "::error::UEFI SMP runtime emitted a kernel error or CPU exception."
+            grep -En 'ProsenjitOS: ERROR |ProsenjitOS: CPU exception vector|ProsenjitOS: exception error code|ProsenjitOS: triple fault' build/qemu-uefi-serial.log || true
+            exit 1
+          fi
+          echo "UEFI/OVMF four-vCPU AP startup, multi-AP scheduling, reschedule IPI/EOI, remote TLB shootdown/ACK/reclaim, cross-CPU IPC wake/resume, multi-CPU process/thread teardown, deferred stack reclamation and post-SMP CPL3 validation passed."
 
       - name: Test native Stage-2 EDD firmware response variants
-        if: steps.changes.outputs.native_build == 'true' && steps.changes.outputs.native_boot == 'true'
+        if: ${{ !cancelled() && steps.changes.outputs.native_build == 'true' && steps.changes.outputs.native_boot == 'true' }}
         run: bash scripts/test_bios_edd_stage2_fixture.sh
-
       - name: Boot-test native BIOS image in QEMU
-        if: steps.changes.outputs.native_boot == 'true'
+        if: ${{ !cancelled() && steps.changes.outputs.native_boot == 'true' && steps.build_artifacts.outcome == 'success' }}
         run: |
           set +e
           timeout -k 2s 30s qemu-system-x86_64 \
             -m 1536M \
+            -smp 2 \
             -drive format=raw,file=build/prosenjit-native-bios.img,if=ide \
             -device qemu-xhci,id=usb \
             -display none \
@@ -567,7 +832,7 @@ jobs:
           fi
 
           require_native_log "ProsenjitOS: ProsenjitOS Boot Protocol v1 validated"
-           require_native_log "ProsenjitOS: BIOS EDD boot-device hint validated (firmware-local only; not a block-device identity)"
+          require_native_log "ProsenjitOS: BIOS EDD boot-device hint validated (firmware-local only; not a block-device identity)"
           require_native_log "ProsenjitOS: ATA PIO real-disk block path self-test passed"
           require_native_log "ProsenjitOS: native filesystem LBA boundary diagnostic passed"
           require_native_log "ProsenjitOS: ATA PIO -> MBR -> ProsenjitFS persistent mount test passed"
@@ -576,6 +841,10 @@ jobs:
           # GRUB/Multiboot2 separately verifies that a reserved RSDT is denied
           # without preventing the rest of the ISO boot from reaching milestones.
           require_native_log "ProsenjitOS: ACPI topology discovery skipped: no boot RSDP"
+          require_native_log "ProsenjitOS: AP private IDT/GDT/TSS and bootstrap/IST stack preparation validated"
+          if ! grep -Fq "ProsenjitOS: AP C-entry verified and READY; online/scheduler admission withheld" build/native-qemu-serial.log; then
+            require_native_log "ProsenjitOS: AP startup skipped; firmware topology has no discovered AP candidates"
+          fi
           require_native_log "ProsenjitOS: x86-64 long mode active"
           require_native_log "ProsenjitOS: TSS RSP0 setter validation passed"
           require_native_log "ProsenjitOS: TSS RSP0 follows cooperative scheduler switches passed"
@@ -591,10 +860,6 @@ jobs:
           require_native_log "ProsenjitOS: ELF validation negative self-test passed"
           require_native_log "ProsenjitOS: /init filesystem-boundary negative self-test passed"
           require_native_log "ProsenjitOS: block storage and registry self-tests passed"
-          require_native_log "ProsenjitOS: network protocol/socket self-test passed"
-          require_native_log "ProsenjitOS: network device lifecycle self-test passed"
-          require_native_log "ProsenjitOS: Ethernet/ARP protocol self-test passed"
-          require_native_log "ProsenjitOS: IPv4 header/checksum self-test passed"
           require_native_log "ProsenjitOS: FatFs block adapter self-test passed"
           require_native_log "ProsenjitOS: VFS 64-bit file I/O self-test passed"
           require_native_log "ProsenjitOS: FAT32/exFAT provider mount/I/O/remount self-test passed"
@@ -626,14 +891,43 @@ jobs:
           require_native_log "ProsenjitOS: device permission broker self-test passed"
           require_native_log "ProsenjitOS: display-device binding self-test passed"
           require_native_log "ProsenjitOS: network protocol/socket self-test passed"
+          require_native_log "ProsenjitOS: network device lifecycle self-test passed"
+          require_native_log "ProsenjitOS: Ethernet/ARP protocol self-test passed"
+          require_native_log "ProsenjitOS: IPv4 header/checksum self-test passed"
           require_native_log "ProsenjitOS: PCI enumeration passed; devices ="
           require_native_log "ProsenjitOS: xHCI capability/register bounds self-test passed"
           require_native_log "ProsenjitOS: xHCI PCI controller probe passed"
           require_native_log "ProsenjitOS: xHCI ownership/SMI/halt-reset passed"
           require_native_log "ProsenjitOS: xHCI lifecycle summary; reset = 0x0000000000000001; failures = 0x0000000000000000"
           require_native_log "ProsenjitOS: ELF64 userspace image loaded, mapped, and stack-validated"
-          require_native_log "ProsenjitOS: CPL3 timer-driven user-to-user preemption passed; handoffs="
+          require_native_log "ProsenjitOS: CPL3 user-visible handoff probe published; process-local counter=0"
+          require_native_log "ProsenjitOS: CPL3 spare process worker queued after AP admission; runnable worker reserve=0x0000000000000001"
+           require_native_log "ProsenjitOS: CPL3 timer-driven user-to-user preemption passed; handoffs="
           require_native_log "ProsenjitOS: CPL3 user-mode and IPC syscall test passed"
+
+      - name: Run SMP v1 50/50 repeated UEFI/OVMF acceptance
+        if: ${{ success() && ((github.event_name == 'pull_request' && (github.event.pull_request.number == 954 || github.event.pull_request.number == 968)) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.smp_v1_repeat)) }}
+        env:
+          EXPECTED_WORKFLOW_SHA: ${{ github.sha }}
+          EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          OVMF_CODE=""
+          OVMF_VARS_TEMPLATE=""
+          for suffix in "" "_4M"; do
+            code="/usr/share/OVMF/OVMF_CODE${suffix}.fd"
+            vars="/usr/share/OVMF/OVMF_VARS${suffix}.fd"
+            if [[ -s "$code" && -s "$vars" ]]; then
+              OVMF_CODE="$code"
+              OVMF_VARS_TEMPLATE="$vars"
+              break
+            fi
+          done
+          if [[ -z "$OVMF_CODE" || -z "$OVMF_VARS_TEMPLATE" ]]; then
+            echo "::error::A matching OVMF_CODE/OVMF_VARS template pair is required for repeated SMP v1 acceptance."
+            exit 1
+          fi
+          python3 scripts/test_smp_repeated_boots.py build/prosenjitOS.iso "$OVMF_CODE" "$OVMF_VARS_TEMPLATE" build/smp-v1-repeat "$EXPECTED_WORKFLOW_SHA" "$EXPECTED_SOURCE_SHA"
 
       # QEMU serial/debug output is already printed in the job log. Skip artifact upload
       # because the GitHub Actions artifact quota is exhausted on this repository.

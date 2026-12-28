@@ -12,6 +12,8 @@ extern int pros_apic_wrmsr_safe(uint32_t msr, uint64_t value);
 #define LAPIC_ESR 0x280u
 #define LAPIC_LVT_CMCI 0x2F0u
 #define LAPIC_LVT_TIMER 0x320u
+#define LAPIC_INITIAL_COUNT 0x380u
+#define LAPIC_DIVIDE_CONFIG 0x3E0u
 #define LAPIC_LVT_THERMAL 0x330u
 #define LAPIC_LVT_PERF 0x340u
 #define LAPIC_LVT_LINT0 0x350u
@@ -84,6 +86,145 @@ int pros_apic_read_base_msr(uint8_t has_msr, uint8_t has_apic,
     return PROS_APIC_OK;
 }
 
+static volatile uint32_t lapic_icr_transaction_lock;
+
+static int lapic_icr_lock_acquire(void)
+{
+    for (uint32_t i = 0u; i < PROS_APIC_ICR_POLL_LIMIT; ++i) {
+        uint32_t expected = 0u;
+        if (__atomic_compare_exchange_n(&lapic_icr_transaction_lock,
+                                        &expected, 1u, 0,
+                                        __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+            return PROS_APIC_OK;
+        __asm__ volatile ("pause" ::: "memory");
+    }
+    return PROS_APIC_EBUSY;
+}
+
+static void lapic_icr_lock_release(void)
+{
+    __atomic_store_n(&lapic_icr_transaction_lock, 0u, __ATOMIC_RELEASE);
+}
+
+static uint32_t lapic_ipi_read32(void *context, uint32_t offset)
+{
+    volatile uint32_t *registers = (volatile uint32_t *)context;
+    return registers[offset / sizeof(uint32_t)];
+}
+
+static void lapic_ipi_write32(void *context, uint32_t offset, uint32_t value)
+{
+    volatile uint32_t *registers = (volatile uint32_t *)context;
+    registers[offset / sizeof(uint32_t)] = value;
+    __asm__ volatile ("" ::: "memory");
+}
+
+static void lapic_ipi_pause(void *context)
+{
+    (void)context;
+    __asm__ volatile ("pause" ::: "memory");
+}
+
+int pros_apic_probe_lapic(uint8_t has_msr, uint8_t has_apic,
+                          uint8_t physical_address_bits,
+                          uint8_t expected_bsp_apic_id,
+                          uint64_t madt_lapic_address,
+                          struct pros_apic_lapic_probe *out)
+{
+    struct pros_apic_base_info base;
+    struct pros_apic_lapic_info info;
+    uint64_t raw_base = 0u;
+    uint64_t mapped = 0u;
+    volatile uint32_t *registers;
+    int rc;
+
+    if (!out)
+        return PROS_APIC_EINVAL;
+    out->physical_address = 0u;
+    out->virtual_address = 0u;
+    out->info.apic_id = 0u;
+    out->info.version = 0u;
+    out->info.max_lvt_entry = 0u;
+
+    if (!interrupts_disabled())
+        return PROS_APIC_EBUSY;
+
+    rc = pros_apic_read_base_msr(has_msr, has_apic, &raw_base);
+    if (rc != PROS_APIC_OK)
+        return rc;
+    rc = pros_apic_decode_base_msr(raw_base, has_msr, has_apic,
+                                   physical_address_bits, &base);
+    if (rc != PROS_APIC_OK)
+        return rc;
+    if (!base.globally_enabled || base.x2apic_enabled || !base.is_bsp)
+        return PROS_APIC_EUNSUPPORTED;
+
+    if (paging_map_mmio_region(base.physical_base, 0x1000u, &mapped) != 0 ||
+        mapped == 0u)
+        return PROS_APIC_ERANGE;
+
+    registers = (volatile uint32_t *)(uintptr_t)mapped;
+    __asm__ volatile ("mfence" ::: "memory");
+    rc = pros_apic_decode_lapic_registers(
+        registers[0x020u / 4u], registers[0x030u / 4u], &info);
+    if (rc == PROS_APIC_OK)
+        rc = pros_apic_validate_lapic_admission(
+            &base, madt_lapic_address, expected_bsp_apic_id, &info);
+    if (rc != PROS_APIC_OK) {
+        paging_unmap_mmio_region(mapped, 0x1000u);
+        return rc;
+    }
+
+    out->physical_address = base.physical_base;
+    out->virtual_address = mapped;
+    out->info = info;
+    return PROS_APIC_OK;
+}
+
+void pros_apic_unmap_lapic(struct pros_apic_lapic_probe *probe)
+{
+    if (!probe || probe->virtual_address == 0u)
+        return;
+    paging_unmap_mmio_region(probe->virtual_address, 0x1000u);
+    probe->physical_address = 0u;
+    probe->virtual_address = 0u;
+    probe->info.apic_id = 0u;
+    probe->info.version = 0u;
+    probe->info.max_lvt_entry = 0u;
+}
+
+int pros_apic_send_ipi(const struct pros_apic_lapic_probe *probe,
+                       uint8_t destination_apic_id, uint8_t delivery_mode,
+                       uint8_t vector, uint8_t level_assert,
+                       uint8_t trigger_level)
+{
+    struct pros_apic_ipi_io io;
+    int rc;
+
+    if (!probe || probe->physical_address == 0u ||
+        (probe->physical_address & 0xFFFu) != 0u ||
+        probe->virtual_address == 0u || probe->info.version == 0u)
+        return PROS_APIC_EINVAL;
+    if (!interrupts_disabled())
+        return PROS_APIC_EBUSY;
+
+    io.context = (void *)(uintptr_t)probe->virtual_address;
+    io.read32 = lapic_ipi_read32;
+    io.write32 = lapic_ipi_write32;
+    io.pause = lapic_ipi_pause;
+
+    /* ICR high/low is one shared hardware transaction. No NMI handler may
+     * call this API; all normal callers enter with local maskable IRQs off. */
+    rc = lapic_icr_lock_acquire();
+    if (rc != PROS_APIC_OK)
+        return rc;
+    rc = pros_apic_send_ipi_with_ops(
+        &io, destination_apic_id, delivery_mode, vector, level_assert,
+        trigger_level, PROS_APIC_ICR_POLL_LIMIT);
+    lapic_icr_lock_release();
+    return rc;
+}
+
 
 int pros_apic_write_base_msr(uint64_t value)
 {
@@ -120,6 +261,98 @@ void pros_apic_lapic_disable_delivery(volatile uint32_t *registers,
     if (max_lvt_entry >= 6u)
         registers[LAPIC_LVT_CMCI / 4u] = LAPIC_LVT_MASK;
     __asm__ volatile ("mfence" ::: "memory");
+}
+
+int pros_apic_lapic_timer_start_periodic(
+    volatile uint32_t *registers, uint8_t max_lvt_entry,
+    uint32_t initial_count)
+{
+    uint32_t svr, lvt_value, divide_value;
+    int rc;
+
+    if (!registers || max_lvt_entry < 1u || max_lvt_entry > 6u ||
+        initial_count == 0u)
+        return PROS_APIC_EINVAL;
+    if (!interrupts_disabled())
+        return PROS_APIC_EBUSY;
+
+    rc = pros_apic_encode_lapic_timer_periodic(
+        PROS_APIC_VECTOR_LAPIC_TIMER, initial_count,
+        &lvt_value, &divide_value);
+    if (rc != PROS_APIC_OK)
+        return rc;
+
+    svr = registers[LAPIC_SVR / 4u];
+    if ((svr & (1u << 8)) != 0u ||
+        (registers[LAPIC_LVT_TIMER / 4u] & LAPIC_LVT_MASK) == 0u)
+        return PROS_APIC_EBUSY;
+
+    registers[LAPIC_INITIAL_COUNT / 4u] = 0u;
+    registers[LAPIC_DIVIDE_CONFIG / 4u] = divide_value;
+    registers[LAPIC_LVT_TIMER / 4u] = lvt_value;
+    registers[LAPIC_INITIAL_COUNT / 4u] = initial_count;
+    __asm__ volatile ("mfence" ::: "memory");
+
+    registers[LAPIC_SVR / 4u] = svr | (1u << 8);
+    __asm__ volatile ("mfence" ::: "memory");
+
+    if ((registers[LAPIC_SVR / 4u] & (1u << 8)) == 0u ||
+        (registers[LAPIC_LVT_TIMER / 4u] & LAPIC_LVT_MASK) != 0u ||
+        (registers[LAPIC_LVT_TIMER / 4u] & 0xFFu) !=
+            PROS_APIC_VECTOR_LAPIC_TIMER ||
+        (registers[LAPIC_LVT_TIMER / 4u] & (3u << 17)) != (1u << 17) ||
+        (registers[LAPIC_DIVIDE_CONFIG / 4u] & 0xBu) != divide_value) {
+        pros_apic_lapic_disable_delivery(registers, max_lvt_entry);
+        return PROS_APIC_EBUSY;
+    }
+    return PROS_APIC_OK;
+}
+
+int pros_apic_lapic_timer_start(volatile uint32_t *registers,
+                                uint8_t max_lvt_entry,
+                                uint32_t initial_count)
+{
+    uint32_t svr, lvt_value, divide_value;
+    int rc;
+
+    if (!registers || max_lvt_entry < 1u || max_lvt_entry > 6u ||
+        initial_count == 0u)
+        return PROS_APIC_EINVAL;
+    if (!interrupts_disabled())
+        return PROS_APIC_EBUSY;
+
+    rc = pros_apic_encode_lapic_timer(
+        PROS_APIC_VECTOR_LAPIC_TIMER, initial_count,
+        &lvt_value, &divide_value);
+    if (rc != PROS_APIC_OK)
+        return rc;
+
+    svr = registers[LAPIC_SVR / 4u];
+    /* This diagnostic is the only transition from disabled delivery. */
+    if ((svr & (1u << 8)) != 0u ||
+        (registers[LAPIC_LVT_TIMER / 4u] & LAPIC_LVT_MASK) == 0u)
+        return PROS_APIC_EBUSY;
+
+    registers[LAPIC_INITIAL_COUNT / 4u] = 0u;
+    registers[LAPIC_DIVIDE_CONFIG / 4u] = divide_value;
+    registers[LAPIC_LVT_TIMER / 4u] = lvt_value;
+    registers[LAPIC_INITIAL_COUNT / 4u] = initial_count;
+    __asm__ volatile ("mfence" ::: "memory");
+
+    /* Preserve the configured spurious vector; only enable SW delivery. */
+    registers[LAPIC_SVR / 4u] = svr | (1u << 8);
+    __asm__ volatile ("mfence" ::: "memory");
+
+    if ((registers[LAPIC_SVR / 4u] & (1u << 8)) == 0u ||
+        (registers[LAPIC_LVT_TIMER / 4u] & LAPIC_LVT_MASK) != 0u ||
+        (registers[LAPIC_LVT_TIMER / 4u] & 0xFFu) !=
+            PROS_APIC_VECTOR_LAPIC_TIMER ||
+        (registers[LAPIC_LVT_TIMER / 4u] & (3u << 17)) != 0u ||
+        (registers[LAPIC_DIVIDE_CONFIG / 4u] & 0xBu) != divide_value) {
+        pros_apic_lapic_disable_delivery(registers, max_lvt_entry);
+        return PROS_APIC_EBUSY;
+    }
+    return PROS_APIC_OK;
 }
 
 int pros_apic_lapic_initialize(volatile uint32_t *registers,

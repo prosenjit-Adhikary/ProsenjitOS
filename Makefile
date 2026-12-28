@@ -6,7 +6,7 @@ AS := nasm
 CFLAGS := -m64 -march=x86-64 -mtune=generic -mno-bmi2 -ffreestanding -fno-pie -fno-stack-protector -mno-red-zone -mno-sse -mno-mmx -Wall -Wextra -Werror -O2
 LDFLAGS := -nostdlib -z max-page-size=0x1000
 
-.PHONY: all iso clean run desktop-unit-test paint-unit-test desktop-abi-test desktop-tests security-service-test framebuffer-unit-test
+.PHONY: all iso clean run desktop-unit-test paint-unit-test desktop-abi-test desktop-tests security-service-test pmm-concurrency-test paging-lock-contract-test framebuffer-unit-test
 
 all: iso
 
@@ -38,6 +38,14 @@ security-service-test:
 # Host-side raster drawing, frontend-controller, and BMP regression tests.
 paint-unit-test:
 	bash scripts/test_paint_core.sh
+
+# Host-side concurrent stress test for the physical page allocator.
+pmm-concurrency-test:
+	bash scripts/test_pmm_concurrency.sh
+
+# Source-level contract check for shared kernel page-table serialization.
+paging-lock-contract-test:
+	bash scripts/test_paging_lock_contracts.sh
 
 # Host-side framebuffer format conversion and bounds regression tests.
 framebuffer-unit-test:

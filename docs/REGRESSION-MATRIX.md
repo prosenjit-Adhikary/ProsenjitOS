@@ -30,6 +30,9 @@ See [CI Validation Policy](CI-VALIDATION-POLICY.md) for the test inventory, depe
 
 | Area | Existing automated test | Scope |
 |---|---|---|
+| Kernel paging tree | `scripts/test_paging_lock_contracts.sh` | Source contract for IRQ-safe serialization of kernel page-table map/unmap/query/translate, region rollback and atomic kernel-root snapshots; remote TLB shootdown remains a separate gate |
+| Shared kernel PML4 roots | `address_space_selftest()` | Creates an address space before kernel/MMIO/firmware mappings and verifies later leaf mappings through its copied root |
+| Physical memory allocator | `scripts/test_pmm_concurrency.sh` | Eight-thread host stress for unique live allocations, user-page metadata, contiguous allocation/free and free-count restoration; does not emulate hardware CPUs or TLBs |
 | Desktop manager | `scripts/test_desktop_manager.sh` | Host unit test for desktop manager |
 | Security Control Center | `scripts/test_security_control_center_service.sh` | Host test for isolated userspace service |
 | Timer/interrupt/scheduler/IPC | `scripts/test_timer_irq_assembly.sh` | Assembly/source invariants for interrupt frame, EOI, scheduler handoff and IPC wakeup |
@@ -92,3 +95,9 @@ A change that affects one subsystem should preserve all unrelated regression mar
 ## Completion principle
 
 A milestone is complete only when its implementation, regression coverage, CI gate, and documentation agree. Deterministic tests must not be described as physical hardware durability validation.
+
+| CI path mapping / QEMU timeout | `scripts/test_ci_change_mapping.sh`, `scripts/test_qemu_boot_timeout.sh` | Always executed by Build/Boot; selector correctness and all three QEMU timeout minima are checked on every candidate |
+| Desktop / DML | `scripts/test_desktop_manager.sh` | Always execute desktop script syntax validation and host DML unit tests on every Build/Boot candidate |
+| Security Control Center service | `scripts/test_security_control_center_service.sh` | Always execute service syntax, functional and ASan/UBSan tests on every Build/Boot candidate |
+
+| LAPIC BSP probe / IPI transport | `scripts/test_lapic_mmio_probe_contract.sh`, `tests/apic_base_test.c`, `tests/apic_ipi_test.c` | Read-only admission, xAPIC ICR encoding/order, pre/post timeout semantics and bounded transaction lock; does not prove IPI handler delivery |

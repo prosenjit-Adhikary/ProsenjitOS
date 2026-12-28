@@ -22,7 +22,7 @@ dispatch="$(line_of 'call timer_dispatch')"
 preempt="$(line_of 'call timer_should_preempt')"
 save_decision="$(line_of 'mov r12d, eax')"
 eoi="$(line_of 'call pic_eoi_master')"
-schedule="$(line_of 'call thread_schedule_interrupt')"
+schedule="$(line_of 'call thread_schedule_interrupt_deferred')"
 frame_kind="$(line_of 'mov esi, 1')"
 frame_kind_test="$(grep -nF 'test qword [rbx + 144], 3' <<<"$isr" | tail -n1 | cut -d: -f1)"
 user_frame_kind="$(line_of 'mov esi, 2')"
@@ -41,12 +41,12 @@ grep -Fq 'validated CPL3 frames' <<<"$isr" || {
     exit 1
 }
 
-syscall_isr="$(sed -n '/^isr128:/,/^isr32:/p' "$ASM")"
+syscall_isr="$(sed -n '/^isr128:/,/^isr64:/p' "$ASM" | sed '$d')"
 grep -Fq 'test qword [rbx + 128], 3' <<<"$syscall_isr" || {
     echo "syscall entry does not derive frame kind from saved CS" >&2
     exit 1
 }
-grep -Fq 'call thread_schedule_interrupt' <<<"$syscall_isr" || {
+grep -Fq 'call thread_schedule_interrupt_deferred' <<<"$syscall_isr" || {
     echo "syscall entry does not use the typed scheduler handoff" >&2
     exit 1
 }
@@ -79,8 +79,8 @@ awk '
 }
 
 alignment_count="$(grep -Fc 'and rsp, -16' <<<"$isr")"
-[[ "$alignment_count" -eq 4 ]] || {
-    echo "expected four explicitly aligned C-call sites in ISR32; found $alignment_count" >&2
+[[ "$alignment_count" -eq 6 ]] || {
+    echo "expected six explicitly aligned C-call sites in ISR32 after deferred switch helpers; found $alignment_count" >&2
     exit 1
 }
 
@@ -112,7 +112,7 @@ assert_aligned_call_and_restore() {
 assert_aligned_call_and_restore timer_dispatch
 assert_aligned_call_and_restore timer_should_preempt
 assert_aligned_call_and_restore pic_eoi_master
-assert_aligned_call_and_restore thread_schedule_interrupt
+assert_aligned_call_and_restore thread_schedule_interrupt_deferred
 
 eoi_count="$(grep -Fc 'call pic_eoi_master' <<<"$isr")"
 [[ "$eoi_count" -eq 1 ]] || {
@@ -247,7 +247,8 @@ for invariant in \
     'frame->user_rsp < 0x0000800000000000ULL' \
     'thread_interrupt_frame_valid(current_frame, frame_kind)' \
     'thread_interrupt_frame_valid(' \
-    'next->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE' \
+    'thread_pending_interrupt_candidate_valid(next)' \
+    'thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE' \
     'thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER' \
     'thread->interrupt_frame, PROS_INTERRUPT_FRAME_USER)' \
     'thread_capture_interrupt_frame(' \
@@ -258,9 +259,22 @@ for invariant in \
     'thread->interrupt_frame->rip = original_rip' \
     'thread->interrupt_frame->rax = original_rax' \
     'thread->state = PROS_THREAD_READY' \
-    'thread->state = PROS_THREAD_BLOCKED'; do
+    'current->state = PROS_THREAD_BLOCKED'; do
     grep -Fq "$invariant" "$THREAD_C" || {
         echo "missing scheduler frame validation/wakeup invariant: $invariant" >&2
+        exit 1
+    }
+done
+
+# Outgoing-thread deferred pins are released only from the reserved bootstrap
+# stack. The selected RSP0 stack can contain a saved CPL3 user-SS word.
+for block in "$syscall_isr" "$(sed -n '/^isr32:/,/^%macro ISR_NO_ERROR/p' "$ASM")"; do
+    grep -Fq 'call thread_switch_completion_stack_top' <<<"$block" || {
+        echo "interrupt scheduler does not select its per-CPU completion stack" >&2
+        exit 1
+    }
+    grep -Fq 'call thread_finish_switch' <<<"$block" || {
+        echo "interrupt scheduler does not release the outgoing pin after stack switch" >&2
         exit 1
     }
 done
@@ -269,7 +283,7 @@ done
 syscall_cs_test="$(grep -nF 'test qword [rbx + 128], 3' <<<"$syscall_isr" | tail -n1 | cut -d: -f1)"
 syscall_kernel_kind="$(grep -nF 'mov esi, 1' <<<"$syscall_isr" | cut -d: -f1)"
 syscall_user_kind="$(grep -nF 'mov esi, 2' <<<"$syscall_isr" | cut -d: -f1)"
-syscall_schedule="$(grep -nF 'call thread_schedule_interrupt' <<<"$syscall_isr" | cut -d: -f1)"
+syscall_schedule="$(grep -nF 'call thread_schedule_interrupt_deferred' <<<"$syscall_isr" | cut -d: -f1)"
 [[ -n "$syscall_cs_test" && -n "$syscall_kernel_kind" && \
    -n "$syscall_user_kind" && -n "$syscall_schedule" ]] || {
     echo "syscall frame-kind dispatch is incomplete" >&2
@@ -325,7 +339,7 @@ grep -Fq 'thread_schedule_interrupt(&scheduler_init_frame, PROS_INTERRUPT_FRAME_
     echo "runtime IPC regression does not exercise the interrupt scheduler handoff" >&2
     exit 1
 }
-grep -Fq 'channel->waiter_count == 0 || channel->count == 0' "$IPC_C" || {
+grep -Eq 'if \((!channel->waiter_count|channel->waiter_count == 0) \|\| (!channel->count|channel->count == 0)\)' "$IPC_C" || {
     echo "IPC wakeup can resume a receiver without a queued message" >&2
     exit 1
 }
@@ -337,7 +351,7 @@ grep -Fq 'if (prev && prev->state == PROS_THREAD_RUNNING)' "$THREAD_C" || {
     echo "scheduler may enqueue an IPC-woken predecessor twice" >&2
     exit 1
 }
-frame_store="$(grep -nF 'prev->interrupt_frame = thread_capture_interrupt_frame(' "$THREAD_C" | head -n1 | cut -d: -f1)"
+frame_store="$(grep -nF '__atomic_store_n(&prev->interrupt_frame, saved_frame, __ATOMIC_RELEASE)' "$THREAD_C" | head -n1 | cut -d: -f1)"
 pending_wake="$(grep -nF 'ipc_channel_wake_one(' "$THREAD_C" | head -n1 | cut -d: -f1)"
 [[ -n "$frame_store" && -n "$pending_wake" ]] && (( frame_store < pending_wake )) || {
     echo "scheduler retries IPC wake before publishing the fresh interrupt frame" >&2
@@ -372,3 +386,34 @@ done
 
 echo "ProsenjitOS: typed CPL0/CPL3 frame ABI and IPC wakeup source invariants passed"
 echo "ProsenjitOS: NMI/double-fault/page-fault IST assignments passed"
+
+# AP vector 0x40: local EOI/accounting, typed scheduler frame and deferred
+# stack-release handoff must all run on the destination CPU's own RSP0.
+lapic_timer_isr="$(sed -n '/^isr64:/,/^isr32:/p' "$ASM")"
+[[ -n "$lapic_timer_isr" ]] || { echo "LAPIC timer ISR64 missing" >&2; exit 1; }
+for invariant in \
+    'call kernel_lapic_timer_dispatch' \
+    'call kernel_lapic_timer_should_preempt' \
+    'call thread_schedule_interrupt_deferred' \
+    'call thread_switch_completion_stack_top' \
+    'call thread_finish_switch' \
+    'jz thread_switch_halt' \
+    'swapgs' \
+    'iretq'; do
+    grep -Fq "$invariant" <<<"$lapic_timer_isr" || {
+        echo "missing AP LAPIC timer ISR invariant: $invariant" >&2
+        exit 1
+    }
+done
+[[ "$(grep -Fc 'and rsp, -16' <<<"$lapic_timer_isr")" -eq 5 ]] || {
+    echo "AP timer ISR must align all five C-call sites" >&2
+    exit 1
+}
+[[ "$(grep -Ec '^[[:space:]]*call[[:space:]]' <<<"$lapic_timer_isr")" -eq 5 ]] || {
+    echo "AP timer ISR must make exactly five C calls" >&2
+    exit 1
+}
+grep -Fq 'idt_set_gate(64, isr64, 0)' "$ROOT/kernel/kernel.c" || {
+    echo "AP LAPIC timer vector is not installed" >&2
+    exit 1
+}

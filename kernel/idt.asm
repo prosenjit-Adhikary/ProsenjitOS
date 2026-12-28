@@ -6,12 +6,19 @@ global isr_common
 global isr128
 global isr32
 global isr33
+global isr64
+extern kernel_lapic_timer_dispatch
+extern kernel_lapic_timer_should_preempt
 extern exception_dispatch
 extern nmi_dispatch
+extern pros_smp_ipi_dispatch
+extern pros_smp_ipi_take_reschedule
 extern syscall_dispatch
 extern timer_dispatch
 extern timer_should_preempt
-extern thread_schedule_interrupt
+extern thread_schedule_interrupt_deferred
+extern thread_finish_switch
+extern thread_switch_completion_stack_top
 extern pic_eoi_master
 extern pros_ps2_keyboard_irq
 extern user_mode_exit_trampoline
@@ -60,7 +67,7 @@ isr128:
     jz .syscall_frame_kind_ready
     mov esi, 2
 .syscall_frame_kind_ready:
-    call thread_schedule_interrupt
+    call thread_schedule_interrupt_deferred
     mov rsp, rbx
     test rax, rax
     jz .syscall_return
@@ -70,7 +77,17 @@ isr128:
     jne .syscall_selected_frame_ready
     mov qword [rax], 0
 .syscall_selected_frame_ready:
+    ; A CPL3 frame may be in thread-owned storage, not on a kernel stack.
+    ; Finish the handoff from the destination CPU-local RSP0 stack.
+    mov r15, rax
+    and rsp, -16
+    call thread_switch_completion_stack_top
+    test rax, rax
+    jz thread_switch_halt
     mov rsp, rax
+    and rsp, -16
+    call thread_finish_switch
+    mov rsp, r15
     jmp .syscall_restore_switched
 
 .syscall_return:
@@ -128,6 +145,114 @@ isr128:
     call paging_switch_kernel
     mov rsp, stack_top
     jmp user_mode_exit_trampoline
+
+isr64:
+    cli
+    cld
+    push r15
+    push r14
+    push r13
+    push r12
+    push r11
+    push r10
+    push r9
+    push r8
+    push rbp
+    push rdi
+    push rsi
+    push rdx
+    push rcx
+    push rbx
+    push rax
+    push qword 0
+    push qword 64
+    mov rbx, rsp
+    ; Vector 0x40 is local to the LAPIC. Preserve GS semantics for CPL3.
+    test qword [rbx + 144], 3
+    jz .lapic_timer_gs_ready
+    swapgs
+.lapic_timer_gs_ready:
+    and rsp, -16
+    call kernel_lapic_timer_dispatch
+    mov rsp, rbx
+    and rsp, -16
+    call kernel_lapic_timer_should_preempt
+    mov rsp, rbx
+    cmp eax, 1
+    jne .lapic_timer_no_switch
+
+    lea rdi, [rbx + 16]
+    mov esi, 1
+    test qword [rbx + 144], 3
+    jz .lapic_timer_frame_kind_ready
+    mov esi, 2
+.lapic_timer_frame_kind_ready:
+    and rsp, -16
+    call thread_schedule_interrupt_deferred
+    mov rsp, rbx
+    test rax, rax
+    jz .lapic_timer_no_switch
+    lea rdx, [rbx + 16]
+    cmp rax, rdx
+    je .lapic_timer_no_switch
+
+    ; The selected frame may be user-frame storage; release the old stack only
+    ; after the RSP has moved to this CPU's dedicated completion stack.
+    mov r15, rax
+    and rsp, -16
+    call thread_switch_completion_stack_top
+    test rax, rax
+    jz thread_switch_halt
+    mov rsp, rax
+    and rsp, -16
+    call thread_finish_switch
+    mov rsp, r15
+    jmp .lapic_timer_restore_switched
+
+.lapic_timer_no_switch:
+    add rsp, 16
+    pop rax
+    pop rbx
+    pop rcx
+    pop rdx
+    pop rsi
+    pop rdi
+    pop rbp
+    pop r8
+    pop r9
+    pop r10
+    pop r11
+    pop r12
+    pop r13
+    pop r14
+    pop r15
+    test qword [rsp + 8], 3
+    jz .lapic_timer_iret
+    swapgs
+.lapic_timer_iret:
+    iretq
+
+.lapic_timer_restore_switched:
+    pop rax
+    pop rbx
+    pop rcx
+    pop rdx
+    pop rsi
+    pop rdi
+    pop rbp
+    pop r8
+    pop r9
+    pop r10
+    pop r11
+    pop r12
+    pop r13
+    pop r14
+    pop r15
+    test qword [rsp + 8], 3
+    jz .lapic_timer_switched_iret
+    swapgs
+.lapic_timer_switched_iret:
+    iretq
 
 isr32:
     cli
@@ -191,7 +316,7 @@ isr32:
     mov esi, 2
 .timer_frame_kind_ready:
     and rsp, -16
-    call thread_schedule_interrupt
+    call thread_schedule_interrupt_deferred
     mov rsp, rbx
     test rax, rax
     jz .timer_no_switch
@@ -205,7 +330,16 @@ isr32:
 
     ; A switched thread supplies a saved pros_interrupt_frame whose layout
     ; is RAX..R15, RIP, CS, RFLAGS. It has no synthetic vector/error pair.
+    ; The selected frame may be user-frame storage; finish from destination RSP0.
+    mov r15, rax
+    and rsp, -16
+    call thread_switch_completion_stack_top
+    test rax, rax
+    jz thread_switch_halt
     mov rsp, rax
+    and rsp, -16
+    call thread_finish_switch
+    mov rsp, r15
     jmp .timer_restore_switched
 
 .timer_no_switch:
@@ -255,6 +389,12 @@ isr32:
 .timer_switched_iret:
     iretq
 
+thread_switch_halt:
+    cli
+thread_switch_halt_loop:
+    hlt
+    jmp thread_switch_halt_loop
+
 
 %macro ISR_NO_ERROR 1
 global isr%1
@@ -303,6 +443,118 @@ ISR_NO_ERROR 28
 ISR_NO_ERROR 29
 ISR_NO_ERROR 30
 ISR_NO_ERROR 31
+ISR_NO_ERROR 66
+
+; LAPIC reschedule IPI. Its frame matches the timer ISR ABI so the ordinary
+; typed interrupt scheduler can capture and replace the interrupted context.
+global isr67
+isr67:
+    cli
+    cld
+    push r15
+    push r14
+    push r13
+    push r12
+    push r11
+    push r10
+    push r9
+    push r8
+    push rbp
+    push rdi
+    push rsi
+    push rdx
+    push rcx
+    push rbx
+    push rax
+    push qword 0
+    push qword 67
+    mov rbx, rsp
+    test qword [rbx + 144], 3
+    jz .resched_gs_ready
+    swapgs
+.resched_gs_ready:
+    and rsp, -16
+    mov rdi, 67
+    call pros_smp_ipi_dispatch
+    mov rsp, rbx
+    and rsp, -16
+    call pros_smp_ipi_take_reschedule
+    mov rsp, rbx
+    cmp eax, 1
+    jne .resched_no_switch
+
+    lea rdi, [rbx + 16]
+    mov esi, 1
+    test qword [rbx + 144], 3
+    jz .resched_frame_kind_ready
+    mov esi, 2
+.resched_frame_kind_ready:
+    and rsp, -16
+    call thread_schedule_interrupt_deferred
+    mov rsp, rbx
+    test rax, rax
+    jz .resched_no_switch
+    lea rdx, [rbx + 16]
+    cmp rax, rdx
+    je .resched_no_switch
+
+    ; The scheduler selected a different thread. Release the previous stack
+    ; only after moving to the new CPU-local RSP0.
+    mov r15, rax
+    and rsp, -16
+    call thread_switch_completion_stack_top
+    test rax, rax
+    jz thread_switch_halt
+    mov rsp, rax
+    and rsp, -16
+    call thread_finish_switch
+    mov rsp, r15
+    jmp .resched_restore_switched
+
+.resched_no_switch:
+    add rsp, 16
+    pop rax
+    pop rbx
+    pop rcx
+    pop rdx
+    pop rsi
+    pop rdi
+    pop rbp
+    pop r8
+    pop r9
+    pop r10
+    pop r11
+    pop r12
+    pop r13
+    pop r14
+    pop r15
+    test qword [rsp + 8], 3
+    jz .resched_iret
+    swapgs
+.resched_iret:
+    iretq
+
+.resched_restore_switched:
+    pop rax
+    pop rbx
+    pop rcx
+    pop rdx
+    pop rsi
+    pop rdi
+    pop rbp
+    pop r8
+    pop r9
+    pop r10
+    pop r11
+    pop r12
+    pop r13
+    pop r14
+    pop r15
+    test qword [rsp + 8], 3
+    jz .resched_switched_iret
+    swapgs
+.resched_switched_iret:
+    iretq
 
 ; PS/2 keyboard IRQ1 (PIC vector 0x21). Preserve the complete interrupted
 ; register state and align the temporary C-call stack independently.
@@ -355,6 +607,25 @@ isr33:
 
 idt_load:
     lidt [rdi]
+    ret
+
+; Install one CPU's private GDT and TSS. The caller loads the matching private
+; IDT immediately after this routine and initializes GS_BASE before admitting
+; any interrupt or scheduler work on that CPU.
+global pros_cpu_arch_load_private
+pros_cpu_arch_load_private:
+    lgdt [rdi]
+    mov ax, 0x10
+    mov ds, ax
+    mov es, ax
+    mov ss, ax
+    push qword 0x08
+    lea rax, [rel .private_cs_loaded]
+    push rax
+    retfq
+.private_cs_loaded:
+    mov ax, si
+    ltr ax
     ret
 
 isr_common:
@@ -413,10 +684,26 @@ isr_common:
 .isr_dispatch:
     lea rdi, [rbx + 120]
     cmp qword [rbx + 120], 2
-    jne .isr_exception_dispatch
+    je .isr_nmi_dispatch
+    ; Keep the APIC vectors ahead of the ordinary exception fallback.
+    cmp qword [rbx + 120], 66
+    je .isr_ipi_dispatch
+    cmp qword [rbx + 120], 67
+    je .isr_ipi_dispatch
+    jmp .isr_exception_dispatch
+
+.isr_nmi_dispatch:
     ; NMI path is deliberately lock-free and non-blocking.
     and rsp, -16
     call nmi_dispatch
+    jmp .isr_restore
+
+    ; Reserved LAPIC IPIs use the same paranoid-SWAPGS entry and must EOI
+    ; before returning. The C dispatcher is deliberately non-blocking.
+.isr_ipi_dispatch:
+    mov rdi, qword [rbx + 120]
+    and rsp, -16
+    call pros_smp_ipi_dispatch
     jmp .isr_restore
 
 .isr_exception_dispatch:
