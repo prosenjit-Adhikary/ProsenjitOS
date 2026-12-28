@@ -89,6 +89,15 @@ static volatile uint8_t exception_dispatch_active;
 static volatile uint64_t *kernel_user_handoff_probe_counter;
 static volatile uint8_t *kernel_user_handoff_worker_marker;
 
+/* Static storage keeps SMP teardown fixtures alive until every AP drops its
+ * current-thread, TSS RSP0 and deferred stack-release ownership. */
+#define KERNEL_SMP_TEARDOWN_TEST_PID 0x534D5001ULL
+#define KERNEL_SMP_TEARDOWN_TEST_TID_BASE 0x534D5100ULL
+#define KERNEL_SMP_TEARDOWN_PROGRESS_MIN 256u
+static struct pros_process kernel_smp_teardown_process;
+static struct pros_thread kernel_smp_teardown_threads[PROS_CPU_TOPOLOGY_MAX_CPUS];
+static volatile uint64_t kernel_smp_teardown_progress[PROS_CPU_TOPOLOGY_MAX_CPUS];
+
 /* Exact fault sites for the narrowly-scoped IA32_APIC_BASE helpers. */
 extern char pros_apic_rdmsr_fault_site[];
 extern char pros_apic_rdmsr_fault_fixup[];
@@ -1932,6 +1941,192 @@ static int kernel_smp_prepare_user_worker_thread(
     if (thread_enqueue(thread) != 0)
         return -5;
     return 0;
+}
+
+
+/* Runs on an AP in the disposable test process until the reschedule IPI
+ * switches it away. The process address-space owner is therefore genuinely
+ * resident on that AP while the BSP begins teardown. */
+static void kernel_smp_teardown_worker_entry(void)
+{
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    if (!cpu || cpu->logical_id >= PROS_CPU_TOPOLOGY_MAX_CPUS) {
+        for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
+    }
+    for (;;) {
+        __atomic_fetch_add(&kernel_smp_teardown_progress[cpu->logical_id],
+                           1u, __ATOMIC_RELAXED);
+        __asm__ volatile ("pause" ::: "memory");
+    }
+}
+
+/*
+ * Runtime acceptance for cross-CPU process teardown:
+ *  - one process-owned kernel worker is pinned to each admitted AP;
+ *  - the BSP verifies each AP is actually executing in that process;
+ *  - process_exit closes admission, sends reschedule IPIs and waits for
+ *    every current_process, pending acquire/release and active RSP0 stack pin;
+ *  - process_wait may reclaim the address space and worker stacks only after
+ *    all APs have left the process.
+ */
+static int kernel_smp_runtime_process_teardown_verify(
+    struct pros_process *parent, uint32_t expected_remote_targets)
+{
+    struct pros_cpu_local_registry *registry = kernel_cpu_local_registry();
+    uint32_t targets[PROS_CPU_TOPOLOGY_MAX_CPUS] = {0};
+    uint32_t target_count = 0u;
+    uint32_t prepared_count = 0u;
+    int preparation_rc = 0;
+    int exit_rc = -1;
+    int wait_rc = -1;
+    int32_t exit_code = -1;
+    uint64_t irq_flags = 0u;
+
+    if (!parent || !registry || registry->count < 2u ||
+        registry->count > PROS_CPU_TOPOLOGY_MAX_CPUS ||
+        expected_remote_targets == 0u ||
+        expected_remote_targets >= registry->count)
+        return -1;
+
+    if (process_create(parent, &kernel_smp_teardown_process,
+                       KERNEL_SMP_TEARDOWN_TEST_PID,
+                       PROS_SECURITY_LIMITED) != 0)
+        return -2;
+
+    for (uint32_t i = 0u; i < PROS_CPU_TOPOLOGY_MAX_CPUS; ++i)
+        __atomic_store_n(&kernel_smp_teardown_progress[i], 0u,
+                         __ATOMIC_RELAXED);
+
+    /* Prepare one separately-affined thread for every ONLINE AP. */
+    for (uint32_t i = 0u; i < registry->count; ++i) {
+        struct pros_cpu_local *cpu = &registry->cpus[i];
+        if (cpu->is_bsp)
+            continue;
+        if (__atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 1u ||
+            __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 1u ||
+            cpu->logical_id >= 64u) {
+            preparation_rc = -3;
+            break;
+        }
+        if (target_count >= expected_remote_targets) {
+            preparation_rc = -4;
+            break;
+        }
+
+        struct pros_thread *thread =
+            &kernel_smp_teardown_threads[cpu->logical_id];
+        uint64_t tid = KERNEL_SMP_TEARDOWN_TEST_TID_BASE + cpu->logical_id;
+        if (thread_init(thread, &kernel_smp_teardown_process, tid,
+                        (uint64_t)(uintptr_t)kernel_smp_teardown_worker_entry) != 0) {
+            preparation_rc = -5;
+            break;
+        }
+        /* Affinity is immutable after queue publication. */
+        thread->cpu_affinity_mask = 1ULL << cpu->logical_id;
+        if (thread_set_state(thread, PROS_THREAD_READY) != 0 ||
+            thread_enqueue(thread) != 0) {
+            preparation_rc = -6;
+            break;
+        }
+        targets[target_count++] = cpu->logical_id;
+        ++prepared_count;
+    }
+
+    if (preparation_rc == 0 && target_count != expected_remote_targets)
+        preparation_rc = -7;
+
+    if (preparation_rc == 0 &&
+        pros_smp_ipi_kick_online_cpus() != PROS_SMP_IPI_OK)
+        preparation_rc = -8;
+
+    if (preparation_rc == 0) {
+        uint8_t all_resident = 0u;
+        for (uint32_t spins = 0u; spins < 100000000u; ++spins) {
+            all_resident = 1u;
+            for (uint32_t n = 0u; n < target_count; ++n) {
+                uint32_t logical_id = targets[n];
+                struct pros_cpu_local *cpu = &registry->cpus[logical_id];
+                struct pros_thread *thread =
+                    &kernel_smp_teardown_threads[logical_id];
+                uint64_t process_before = __atomic_load_n(
+                    &cpu->current_process, __ATOMIC_ACQUIRE);
+                uint64_t thread_before = __atomic_load_n(
+                    &cpu->current_thread, __ATOMIC_ACQUIRE);
+                uint64_t acquire_before = __atomic_load_n(
+                    &cpu->pending_thread_acquire, __ATOMIC_ACQUIRE);
+                uint64_t release_before = __atomic_load_n(
+                    &cpu->pending_thread_release, __ATOMIC_ACQUIRE);
+                uint64_t progress = __atomic_load_n(
+                    &kernel_smp_teardown_progress[logical_id], __ATOMIC_ACQUIRE);
+                uint64_t process_after = __atomic_load_n(
+                    &cpu->current_process, __ATOMIC_ACQUIRE);
+                uint64_t thread_after = __atomic_load_n(
+                    &cpu->current_thread, __ATOMIC_ACQUIRE);
+
+                if (process_before != (uint64_t)(uintptr_t)&kernel_smp_teardown_process ||
+                    process_after != process_before ||
+                    thread_before != (uint64_t)(uintptr_t)thread ||
+                    thread_after != thread_before ||
+                    acquire_before != 0u || release_before != 0u ||
+                    __atomic_load_n(&thread->process, __ATOMIC_ACQUIRE) !=
+                        &kernel_smp_teardown_process ||
+                    thread_state(thread) != PROS_THREAD_RUNNING ||
+                    progress < KERNEL_SMP_TEARDOWN_PROGRESS_MIN) {
+                    all_resident = 0u;
+                    break;
+                }
+            }
+            if (all_resident)
+                break;
+            if ((spins & 0x3FFFu) == 0u)
+                (void)pros_smp_ipi_kick_online_cpus();
+            __asm__ volatile ("pause" ::: "memory");
+        }
+        if (!all_resident)
+            preparation_rc = -9;
+    }
+
+    /* process_exit()/process_wait() require local IRQs masked. AP interrupts
+     * remain enabled and continue servicing the remote reschedule requests. */
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(irq_flags) : : "memory");
+    exit_rc = process_exit(&kernel_smp_teardown_process, 1337);
+    if (exit_rc == 0)
+        wait_rc = process_wait(parent, KERNEL_SMP_TEARDOWN_TEST_PID, &exit_code);
+    if (irq_flags & (1ULL << 9))
+        __asm__ volatile ("sti" : : : "memory");
+
+    if (exit_rc != 0 || wait_rc != 0 || exit_code != 1337 ||
+        kernel_smp_teardown_process.address_space.root != 0u ||
+        __atomic_load_n(&kernel_smp_teardown_process.object.refcount,
+                        __ATOMIC_ACQUIRE) != 0u)
+        return -10;
+
+    /* The final waiter may reclaim only after every AP stopped naming the
+     * process threads and each old TSS RSP0/pending stack slot was retired. */
+    for (uint32_t n = 0u; n < prepared_count; ++n) {
+        uint32_t logical_id = targets[n];
+        struct pros_cpu_local *cpu = &registry->cpus[logical_id];
+        struct pros_thread *thread = &kernel_smp_teardown_threads[logical_id];
+        if (__atomic_load_n(&cpu->current_process, __ATOMIC_ACQUIRE) ==
+                (uint64_t)(uintptr_t)&kernel_smp_teardown_process ||
+            __atomic_load_n(&cpu->current_thread, __ATOMIC_ACQUIRE) ==
+                (uint64_t)(uintptr_t)thread ||
+            __atomic_load_n(&cpu->pending_thread_acquire, __ATOMIC_ACQUIRE) ==
+                (uint64_t)(uintptr_t)thread ||
+            __atomic_load_n(&cpu->pending_thread_release, __ATOMIC_ACQUIRE) ==
+                (uint64_t)(uintptr_t)thread ||
+            thread->kernel_stack_base != 0 || thread->kernel_stack_size != 0u ||
+            thread->registry_next != 0 ||
+            __atomic_load_n(&thread->process, __ATOMIC_ACQUIRE) != 0)
+            return -11;
+    }
+    if (preparation_rc != 0)
+        return preparation_rc;
+
+    serial_write("ProsenjitOS: SMP multi-CPU process/thread teardown and deferred stack reclamation passed; remote targets=");
+    serial_hex64(prepared_count);
+    serial_write("\n");
+    return (int)prepared_count;
 }
 
 static int kernel_smp_runtime_reschedule_ipi_verify(void)
@@ -5131,6 +5326,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             for (;;) __asm__ volatile ("cli; hlt");
         }
         if (ap_admitted > 0) {
+            int teardown_rc = kernel_smp_runtime_process_teardown_verify(
+                &init_process, (uint32_t)ap_admitted);
+            if (teardown_rc <= 0) {
+                serial_write("ProsenjitOS: ERROR SMP multi-CPU process/thread teardown failed; rc=");
+                serial_hex64((uint64_t)(int64_t)teardown_rc);
+                serial_write("\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
             int reschedule_rc =
                 kernel_smp_runtime_reschedule_ipi_verify();
             if (reschedule_rc <= 0) {
