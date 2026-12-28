@@ -84,8 +84,14 @@ static volatile uint64_t health_last_exception_rip;
 static volatile uint64_t health_previous_crash_sequence;
 static volatile uint64_t health_previous_crash_rip;
 static volatile uint8_t health_previous_crash_pending;
-/* Prevent a fault in exception reporting from recursively re-entering it. */
-static volatile uint8_t exception_dispatch_active;
+/* First fatal exception owns the serial diagnostic stream; AP faults must
+ * not interleave their frames or hide the original failing CPU. */
+static volatile uint32_t exception_dispatch_active;
+/* Per-logical-CPU first-run trampoline trace:
+ * [0]=entry RSP, [1]=thread pointer, [2]=stack base, [3]=stack size,
+ * [4]=computed top, [5]=last completed stage.
+ */
+volatile uint64_t kernel_smp_thread_start_trace[PROS_CPU_TOPOLOGY_MAX_CPUS][6];
 static volatile uint64_t *kernel_user_handoff_probe_counter;
 static volatile uint8_t *kernel_user_handoff_worker_marker;
 
@@ -2808,13 +2814,21 @@ void exception_dispatch(uint64_t *frame) {
             return;
         }
     }
-    /* A nested exception means this handler or its reporting path faulted. Stop
-     * immediately rather than recursively corrupting the same exception frame. */
-    if (exception_dispatch_active) {
-        __asm__ volatile ("cli");
-        for (;;) __asm__ volatile ("hlt");
+    /*
+     * One CPU owns fatal exception reporting. A second AP that faults while
+     * the first is printing must stop silently; otherwise byte-wise serial
+     * interleaving destroys the only trustworthy RIP/CR2 evidence.
+     */
+    {
+        uint32_t expected = 0u;
+        if (!__atomic_compare_exchange_n(&exception_dispatch_active,
+                                        &expected, 1u, 0,
+                                        __ATOMIC_ACQ_REL,
+                                        __ATOMIC_ACQUIRE)) {
+            __asm__ volatile ("cli");
+            for (;;) __asm__ volatile ("hlt");
+        }
     }
-    exception_dispatch_active = 1u;
     ++health_exception_count;
     health_last_exception_vector = frame[0];
     health_last_exception_rip = frame[2];
@@ -2863,12 +2877,36 @@ void exception_dispatch(uint64_t *frame) {
         uint64_t fixup_rip = usercopy_fault_rip();
         usercopy_fault_clear();
         frame[2] = fixup_rip;
-        exception_dispatch_active = 0u;
+        __atomic_store_n(&exception_dispatch_active, 0u, __ATOMIC_RELEASE);
         return;
     }
     serial_write("ProsenjitOS: CR2 = ");
     serial_hex64(cr2);
     serial_write("\n");
+    if (vector == 14u) {
+        for (uint32_t cpu = 0u; cpu < PROS_CPU_TOPOLOGY_MAX_CPUS; ++cpu) {
+            uint64_t *record = (uint64_t *)(uintptr_t)
+                &kernel_smp_thread_start_trace[cpu][0];
+            uint64_t stage = __atomic_load_n(&record[5], __ATOMIC_ACQUIRE);
+            if (stage == 0u)
+                continue;
+            serial_write("ProsenjitOS: thread-start trace CPU=");
+            serial_hex64(cpu);
+            serial_write("; stage=");
+            serial_hex64(stage);
+            serial_write("; entry-rsp=");
+            serial_hex64(__atomic_load_n(&record[0], __ATOMIC_RELAXED));
+            serial_write("; thread=");
+            serial_hex64(__atomic_load_n(&record[1], __ATOMIC_RELAXED));
+            serial_write("; stack-base=");
+            serial_hex64(__atomic_load_n(&record[2], __ATOMIC_RELAXED));
+            serial_write("; stack-size=");
+            serial_hex64(__atomic_load_n(&record[3], __ATOMIC_RELAXED));
+            serial_write("; computed-top=");
+            serial_hex64(__atomic_load_n(&record[4], __ATOMIC_RELAXED));
+            serial_write("\n");
+        }
+    }
     if (vector == 128) {
         if (((volatile uint8_t *)(uintptr_t)USER_DATA_VA)[0] != 0x5A) {
             serial_write("ProsenjitOS: ERROR user-mode write verification failed\n");
