@@ -5463,14 +5463,20 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 for (;;) __asm__ volatile ("cli; hlt");
             }
         }
-        if (ap_admitted >= 3 && smp_ipc_sender_cpu_mask != 0u) {
-            /* The sender is pinned to a non-BSP AP selected from this topology. */
+        if (ap_admitted > 0 && smp_ipc_sender_cpu_mask != 0u) {
+            /*
+             * The sender is pinned to the first admitted non-BSP AP. One AP
+             * is sufficient for the 2-vCPU SMP v1 test; 4-vCPU uses the same
+             * receiver/sender CPU separation with the remaining APs active.
+             */
             ((volatile uint64_t *)(uintptr_t)user_data_page)[5] =
                 smp_ipc_test_handle;
-            serial_write("ProsenjitOS: SMP cross-CPU IPC runtime test armed; three AP workers admitted\n");
+            serial_write("ProsenjitOS: SMP cross-CPU IPC runtime test armed; remote AP workers admitted=");
+            serial_hex64((uint64_t)(uint32_t)ap_admitted);
+            serial_write("\n");
         } else {
             ((volatile uint64_t *)(uintptr_t)user_data_page)[5] = 0u;
-            serial_write("ProsenjitOS: SMP cross-CPU IPC runtime test skipped; three AP workers required\n");
+            serial_write("ProsenjitOS: SMP cross-CPU IPC runtime test unavailable; no remote AP admitted\n");
         }
     }
 

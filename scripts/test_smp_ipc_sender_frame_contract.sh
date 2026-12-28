@@ -54,8 +54,10 @@ if "initial_user_thread->cpu_affinity_mask = 1ULL << initial_cpu->logical_id;" n
     raise SystemExit("FAIL: blocked IPC receiver is not pinned to the BSP")
 if not re.search(r"cpu_id != initial_cpu->logical_id.*?smp_ipc_sender_cpu_mask = 1ULL << cpu_id", source, re.S):
     raise SystemExit("FAIL: sender affinity must resolve to a non-BSP CPU from the validated topology")
-if "ap_admitted >= 3 && smp_ipc_sender_cpu_mask != 0u" not in source:
-    raise SystemExit("FAIL: cross-CPU IPC must be armed only with a distinct AP affinity")
+if "ap_admitted > 0 && smp_ipc_sender_cpu_mask != 0u" not in source:
+    raise SystemExit("FAIL: cross-CPU IPC must be armed whenever one distinct AP is admitted")
+if "three AP workers required" in source:
+    raise SystemExit("FAIL: 2-vCPU SMP v1 must not skip cross-CPU IPC")
 
 if "worker_thread_3.user_interrupt_frame_storage" in source:
     raise SystemExit("FAIL: post-enqueue sender-frame mutation remains")
