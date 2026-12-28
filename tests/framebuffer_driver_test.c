@@ -14,6 +14,7 @@ static uint8_t fake_framebuffer[4096];
 static const struct pros_driver *registered_driver;
 static struct pros_driver_device *registered_device;
 static uint32_t next_device_id = 1u;
+static uint32_t registered_device_references;
 static uint32_t map_calls;
 static uint32_t unmap_calls;
 
@@ -59,6 +60,7 @@ int pros_device_register(struct pros_driver_device *device)
     device->state = PROS_DEVICE_DISCOVERED;
     device->driver = 0;
     device->driver_data = 0;
+    registered_device_references = 0u;
     registered_device = device;
     return PROS_DRIVER_OK;
 }
@@ -66,7 +68,8 @@ int pros_device_register(struct pros_driver_device *device)
 int pros_device_unregister(uint32_t id)
 {
     if (!registered_device || registered_device->id != id ||
-        registered_device->state == PROS_DEVICE_BOUND)
+        registered_device->state == PROS_DEVICE_BOUND ||
+        registered_device_references != 0u)
         return PROS_DRIVER_EBUSY;
     registered_device->state = PROS_DEVICE_REMOVED;
     registered_device = 0;
@@ -96,6 +99,8 @@ int pros_driver_unbind(uint32_t id)
     int rc = PROS_DRIVER_OK;
     if (!registered_device || registered_device->id != id)
         return PROS_DRIVER_ENODEV;
+    if (registered_device_references != 0u)
+        return PROS_DRIVER_EBUSY;
     if (registered_device->state == PROS_DEVICE_BOUND &&
         registered_driver && registered_driver->ops &&
         registered_driver->ops->remove)
@@ -104,6 +109,25 @@ int pros_driver_unbind(uint32_t id)
     registered_device->driver_data = 0;
     registered_device->state = PROS_DEVICE_DISCOVERED;
     return rc;
+}
+
+const struct pros_driver_device *pros_device_get_ref(uint32_t id)
+{
+    if (!registered_device || registered_device->id != id ||
+        registered_device_references == UINT32_MAX)
+        return 0;
+    ++registered_device_references;
+    return registered_device;
+}
+
+int pros_device_put(uint32_t id, const struct pros_driver_device *device)
+{
+    if (!registered_device || registered_device->id != id)
+        return PROS_DRIVER_ENODEV;
+    if (device != registered_device || registered_device_references == 0u)
+        return PROS_DRIVER_EINVAL;
+    --registered_device_references;
+    return PROS_DRIVER_OK;
 }
 
 const struct pros_driver_device *pros_device_get(uint32_t id)
