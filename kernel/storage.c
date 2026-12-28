@@ -567,5 +567,36 @@ int pros_storage_selftest(void)
         selected.sector_count != 512u)
         return -11;
 
+
+    /*
+     * Exercise the production mount/publication teardown path with a real
+     * ProsenjitFS image. Keep one root snapshot across the first unmount:
+     * unpublish must close new admissions while the existing snapshot pins
+     * the mount, then permit teardown after that exact token is released.
+     */
+    {
+        uint8_t empty_sector[512] = {0};
+        struct pros_rootfs_snapshot held_snapshot = {0};
+
+        /* Leave exactly one valid native root candidate on the test disk. */
+        if (block_device_write(&device, 513u, 1u, empty_sector) !=
+            PROS_BLOCK_OK)
+            return -12;
+        if (pros_storage_mount_native_root(&device) != PROS_STORAGE_OK)
+            return -13;
+        if (pros_storage_mount_native_root(&device) != PROS_STORAGE_EBUSY)
+            return -14;
+        if (pros_rootfs_snapshot_acquire(&held_snapshot) != PROS_ROOTFS_OK)
+            return -15;
+        if (pros_storage_unmount_native_root() != PROS_STORAGE_EBUSY)
+            return -16;
+        if (pros_rootfs_snapshot_release(&held_snapshot) != PROS_ROOTFS_OK)
+            return -17;
+        if (pros_storage_unmount_native_root() != PROS_STORAGE_OK)
+            return -18;
+        if (pros_rootfs_snapshot_acquire(&held_snapshot) != PROS_ROOTFS_ENOENT)
+            return -19;
+    }
+
     return PROS_STORAGE_OK;
 }
