@@ -5029,6 +5029,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR initial CPL3 thread/process/CPU-local FS/GS state mismatch\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    /* Keep the blocked IPC receiver on the BSP so the sender is truly remote. */
+    initial_user_thread->cpu_affinity_mask = 1ULL << initial_cpu->logical_id;
     if (thread_state(&worker_thread) != PROS_THREAD_READY ||
         worker_thread.process != &init_process ||
         worker_thread.wait_channel != 0 ||
