@@ -51,12 +51,13 @@ minimum architectural capabilities:
 - No Intel product tier, family, model or microarchitecture is hard-coded.
   i5/i7 compatibility is determined by architectural capabilities, not the
   marketing name. QEMU results are not physical-hardware certification.
-- Each logical CPU samples CPUID.07H:EDX[15] and, when advertised,
-  CPUID.1AH:EAX[31:24] plus the 24-bit native model ID. BSP and AP store this
-  metadata in their own CPU-local record; AP metadata is sampled before ONLINE.
-  Intel Core (40H) and Intel Atom (20H) are identification labels, not a
-  performance guarantee or SMT-topology description. Unknown/absent values
-  remain informational and never block boot or AP admission.
+- Each logical CPU first verifies the CPUID vendor string is GenuineIntel,
+  then samples CPUID.07H:EDX[15] and, when advertised, CPUID.1AH:EAX[31:24]
+  plus the 24-bit native model ID. BSP and AP store this metadata in their own
+  CPU-local record; AP metadata is sampled before ONLINE. Intel Core (40H) and
+  Intel Atom (20H) are identification labels, not a performance guarantee or
+  SMT-topology description. Other vendors, unknown core types, and absent
+  leaves remain informational and never block boot or AP admission.
 - The scheduler remains topology-neutral in this slice: it does not yet
   prioritize P-cores, park E-cores, or consume HFI/Thread Director feedback.
   Those are later optional scheduling policies.

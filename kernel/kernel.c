@@ -570,13 +570,16 @@ static void acpi_discover_boot_topology(
 static struct pros_cpu_hybrid_info kernel_cpu_read_hybrid_info(void)
 {
     uint32_t eax = 0u, ebx = 0u, ecx = 0u, edx = 0u;
-    uint32_t max_basic_leaf = 0u, leaf7_edx = 0u, leaf1a_eax = 0u;
+    uint32_t max_basic_leaf = 0u, vendor_ebx = 0u, vendor_edx = 0u;
+    uint32_t vendor_ecx = 0u, leaf7_edx = 0u, leaf1a_eax = 0u;
     struct pros_cpu_hybrid_info info = {0u, 0u, 0u, 0u};
 
     __asm__ volatile ("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
                       : "a"(0u), "c"(0u) : "memory");
     max_basic_leaf = eax;
-    (void)ebx;
+    vendor_ebx = ebx;
+    vendor_edx = edx;
+    vendor_ecx = ecx;
     if (max_basic_leaf >= 7u) {
         eax = 7u; ecx = 0u;
         __asm__ volatile ("cpuid" : "+a"(eax), "=b"(ebx), "+c"(ecx), "=d"(edx)
@@ -589,8 +592,9 @@ static struct pros_cpu_hybrid_info kernel_cpu_read_hybrid_info(void)
                           : : "memory");
         leaf1a_eax = eax;
     }
-    if (pros_cpu_hybrid_info_decode(max_basic_leaf, leaf7_edx,
-                                    leaf1a_eax, &info) != 0)
+    if (pros_cpu_hybrid_info_decode(max_basic_leaf,
+                                    vendor_ebx, vendor_edx, vendor_ecx,
+                                    leaf7_edx, leaf1a_eax, &info) != 0)
         return (struct pros_cpu_hybrid_info){0u, 0u, 0u, 0u};
     return info;
 }

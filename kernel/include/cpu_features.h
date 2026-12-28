@@ -20,6 +20,7 @@ int pros_cpu_features_decode(uint32_t max_basic_leaf, uint32_t leaf1_ecx,
     uint32_t leaf1_edx, uint32_t max_extended_leaf,
     uint32_t extended_leaf1_edx, struct pros_cpu_features *out);
 int pros_cpu_hybrid_info_decode(uint32_t max_basic_leaf,
+    uint32_t vendor_ebx, uint32_t vendor_edx, uint32_t vendor_ecx,
     uint32_t leaf7_edx, uint32_t leaf1a_eax,
     struct pros_cpu_hybrid_info *out);
 uint32_t pros_cpu_features_required_missing(const struct pros_cpu_features *features);

@@ -40,23 +40,32 @@ int main(void)
     CHECK(pros_cpu_features_required_missing(0) == PROS_CPU_REQUIRED_FEATURES);
     {
         struct pros_cpu_hybrid_info h;
-        CHECK(pros_cpu_hybrid_info_decode(0x1Au, 1u << 15,
-            (PROS_CPU_CORE_TYPE_INTEL_CORE << 24) | 0x00123456u, &h) == 0);
+        CHECK(pros_cpu_hybrid_info_decode(0x1Au, 0x756e6547u, 0x49656e69u, 0x6c65746eu,
+            1u << 15, (PROS_CPU_CORE_TYPE_INTEL_CORE << 24) | 0x00123456u, &h) == 0);
         CHECK(h.is_hybrid == 1u && h.core_type_valid == 1u);
         CHECK(h.core_type == PROS_CPU_CORE_TYPE_INTEL_CORE &&
               h.native_model_id == 0x00123456u);
-        CHECK(pros_cpu_hybrid_info_decode(0x1Au, 1u << 15,
-            (PROS_CPU_CORE_TYPE_INTEL_ATOM << 24) | 0x0000ABCDu, &h) == 0);
+        CHECK(pros_cpu_hybrid_info_decode(0x1Au, 0x756e6547u, 0x49656e69u, 0x6c65746eu,
+            1u << 15, (PROS_CPU_CORE_TYPE_INTEL_ATOM << 24) | 0x0000ABCDu, &h) == 0);
         CHECK(h.is_hybrid == 1u && h.core_type == PROS_CPU_CORE_TYPE_INTEL_ATOM &&
               h.native_model_id == 0x0000ABCDu);
-        CHECK(pros_cpu_hybrid_info_decode(6u, 0xFFFFFFFFu, 0xFFFFFFFFu, &h) == 0);
+        CHECK(pros_cpu_hybrid_info_decode(6u, 0x756e6547u, 0x49656e69u, 0x6c65746eu,
+            0xFFFFFFFFu, 0xFFFFFFFFu, &h) == 0);
         CHECK(h.is_hybrid == 0u && h.core_type_valid == 0u);
-        CHECK(pros_cpu_hybrid_info_decode(7u, 1u << 15, 0xFFFFFFFFu, &h) == 0);
+        CHECK(pros_cpu_hybrid_info_decode(7u, 0x756e6547u, 0x49656e69u, 0x6c65746eu,
+            1u << 15, 0xFFFFFFFFu, &h) == 0);
         CHECK(h.is_hybrid == 1u && h.core_type_valid == 0u);
-        CHECK(pros_cpu_hybrid_info_decode(0x1Au, 0u,
-            (PROS_CPU_CORE_TYPE_INTEL_CORE << 24) | 0x55u, &h) == 0);
+        CHECK(pros_cpu_hybrid_info_decode(0x1Au, 0x756e6547u, 0x49656e69u, 0x6c65746eu,
+            0u, (PROS_CPU_CORE_TYPE_INTEL_CORE << 24) | 0x55u, &h) == 0);
         CHECK(h.is_hybrid == 0u && h.core_type_valid == 1u);
-        CHECK(pros_cpu_hybrid_info_decode(0x1Au, 0u, 0u, 0) == -1);
+        CHECK(pros_cpu_hybrid_info_decode(0x1Au, 0x756e6547u, 0x49656e69u, 0x6c65746eu,
+            0u, 0u, 0) == -1);
+        /* AMD vendor must not be classified from Intel-specific CPUID leaves. */
+        CHECK(pros_cpu_hybrid_info_decode(0x1Au, 0x68747541u, 0x69746e65u,
+            0x444D4163u, 1u << 15,
+            (PROS_CPU_CORE_TYPE_INTEL_CORE << 24) | 0x1234u, &h) == 0);
+        CHECK(h.is_hybrid == 0u && h.core_type_valid == 0u &&
+              h.core_type == 0u && h.native_model_id == 0u);
     }
     puts("CPU feature and hybrid topology tests passed.");
     return 0;

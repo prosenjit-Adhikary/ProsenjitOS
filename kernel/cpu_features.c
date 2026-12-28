@@ -25,14 +25,22 @@ int pros_cpu_features_decode(uint32_t max_basic_leaf, uint32_t leaf1_ecx,
     return 0;
 }
 int pros_cpu_hybrid_info_decode(uint32_t max_basic_leaf,
+    uint32_t vendor_ebx, uint32_t vendor_edx, uint32_t vendor_ecx,
     uint32_t leaf7_edx, uint32_t leaf1a_eax,
     struct pros_cpu_hybrid_info *out)
 {
     struct pros_cpu_hybrid_info decoded = {0u, 0u, 0u, 0u};
+    const uint32_t genuine_intel_ebx = 0x756e6547u; /* Genu */
+    const uint32_t genuine_intel_edx = 0x49656e69u; /* ineI */
+    const uint32_t genuine_intel_ecx = 0x6c65746eu; /* ntel */
+    int is_intel;
     if (!out) return -1;
-    if (max_basic_leaf >= 7u)
+    is_intel = vendor_ebx == genuine_intel_ebx &&
+               vendor_edx == genuine_intel_edx &&
+               vendor_ecx == genuine_intel_ecx;
+    if (is_intel && max_basic_leaf >= 7u)
         decoded.is_hybrid = (leaf7_edx & (1u << 15)) != 0u;
-    if (max_basic_leaf >= 0x1Au && leaf1a_eax != 0u) {
+    if (is_intel && max_basic_leaf >= 0x1Au && leaf1a_eax != 0u) {
         decoded.core_type_valid = 1u;
         decoded.core_type = (leaf1a_eax >> 24) & 0xFFu;
         decoded.native_model_id = leaf1a_eax & 0x00FFFFFFu;
