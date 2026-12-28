@@ -39,6 +39,8 @@ static inline void pros_irq_restore(uint64_t flags)
 #else
     if (flags & (1ull << 9))
         __asm__ volatile ("sti" ::: "memory");
+    else
+        __asm__ volatile ("cli" ::: "memory");
 #endif
 }
 
