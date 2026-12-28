@@ -40,7 +40,7 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   esac
 
   case "$path" in
-    kernel/pci.c|kernel/include/pci.h|docs/PCI-RESOURCE-ARCHITECTURE.md)
+    kernel/pci.c|kernel/include/pci.h)
       doc_check=true
       native_build=true
       native_boot=true
