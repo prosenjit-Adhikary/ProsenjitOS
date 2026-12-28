@@ -50,6 +50,8 @@ if not re.search(r"&worker_thread_3,\s*&init_process,\s*0x101u,.*?user_smp_ipc_s
     raise SystemExit("FAIL: sender entry/IPC capability are not pinned to a topology-selected AP")
 if not re.search(r"&worker_thread_4,\s*&init_process,\s*0x102u,.*?user_preempt_worker_entry,\s*0u,\s*1ULL\s*<<\s*initial_cpu->logical_id\)", source, re.S):
     raise SystemExit("FAIL: spare CPL3 worker is not pinned to the BSP")
+if "initial_user_thread->cpu_affinity_mask = 1ULL << initial_cpu->logical_id;" not in source:
+    raise SystemExit("FAIL: blocked IPC receiver is not pinned to the BSP")
 if not re.search(r"cpu_id != initial_cpu->logical_id.*?smp_ipc_sender_cpu_mask = 1ULL << cpu_id", source, re.S):
     raise SystemExit("FAIL: sender affinity must resolve to a non-BSP CPU from the validated topology")
 if "ap_admitted >= 3 && smp_ipc_sender_cpu_mask != 0u" not in source:
