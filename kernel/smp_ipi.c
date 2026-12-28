@@ -41,31 +41,10 @@ int pros_smp_ipi_dispatch_local(
                    !pros_smp_ipi_address_valid(address)) {
             result = PROS_SMP_IPI_EFORMAT;
         } else {
-            /*
-             * Complete the local translation invalidation before publishing
-             * the generation acknowledgement with release ordering.
-             */
-            ops->invalidate_page(ops->context, address);
-            __atomic_store_n(&cpu->tlb_ipi_ack_generation,
-                             generation, __ATOMIC_RELEASE);
-            __atomic_fetch_add(&cpu->tlb_ipi_invalidation_count,
-                               1u, __ATOMIC_RELAXED);
-
-            /*
-             * busy=2 is the durable late-ACK state: the request owner already
-             * abandoned this generation. A later collector must observe the
-             * matching ACK before clearing the quarantine state.
-             *
-             * CAS prevents racing the sender, which may observe the ACK and
-             * clear busy=1 itself before this handler publishes busy=2.
-             */
-            if (abandoned == generation) {
-                uint32_t expected = 1u;
-                (void)__atomic_compare_exchange_n(
-                    &cpu->tlb_ipi_busy, &expected, 2u, 0,
-                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
-            }
-            result = PROS_SMP_IPI_OK;
+            int rc = pros_cpu_local_tlb_request_handle(
+                cpu, ops->invalidate_page, ops->context);
+            result = rc == PROS_CPU_LOCAL_OK
+                ? PROS_SMP_IPI_OK : PROS_SMP_IPI_EFORMAT;
         }
     } else if (vector == PROS_APIC_VECTOR_RESCHEDULE) {
         __atomic_store_n(&cpu->reschedule_pending, 1u, __ATOMIC_RELEASE);

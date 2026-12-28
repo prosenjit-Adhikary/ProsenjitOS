@@ -33,6 +33,9 @@ int main(void)
     struct pros_smp_ipi_dispatch_ops ops;
     memset(&cpu, 0, sizeof(cpu));
     memset(&fake, 0, sizeof(fake));
+    cpu.self = (uint64_t)(uintptr_t)&cpu;
+    cpu.online = 1u;
+    cpu.ipi_ready = 1u;
 
     ops.context = &fake;
     ops.invalidate_page = fake_invalidate;
@@ -51,6 +54,9 @@ int main(void)
     CHECK(cpu.tlb_ipi_ack_generation == 7u);
     CHECK(cpu.tlb_ipi_invalidation_count == 1u);
     CHECK(fake.eois == 1u);
+
+    CHECK(pros_cpu_local_tlb_request_finish(&cpu, 7u, 0u) ==
+          PROS_CPU_LOCAL_OK);
 
     /* Duplicate/stale delivery acknowledges the vector but never repeats
      * the completed generation's INVLPG operation. */
@@ -72,6 +78,8 @@ int main(void)
     CHECK(cpu.tlb_ipi_ack_generation == 8u);
     CHECK(cpu.tlb_ipi_busy == 2u);
     CHECK(cpu.tlb_ipi_abandoned_generation == 8u);
+    CHECK(pros_cpu_local_tlb_request_finish(&cpu, 8u, 1u) ==
+          PROS_CPU_LOCAL_OK);
     CHECK(fake.invalidations == 2u);
     CHECK(fake.invalidated_address == 0x0000000000401000ULL);
     CHECK(fake.eois == 3u);
