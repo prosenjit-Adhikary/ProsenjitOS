@@ -29,6 +29,10 @@ current-platform limitation, not an API assumption for future backends.
 - Allocation IDs are monotonic ownership tokens. Stale copied descriptors
   cannot free a later allocation that reuses the same physical pages.
 
+## Allocator concurrency boundary
+
+The DMA registry lock serializes operations on DMA allocation records only. It does not serialize the underlying physical-page allocator against unrelated page allocations, frees, or allocator queries on another CPU. The current physical-page allocator has no global SMP lock, so this DMA slice must not be treated as safe for concurrent multi-CPU allocation until the PMM synchronization contract is implemented and tested. Callers must externally serialize DMA allocation/free with all other physical-page allocator activity, or keep this path single-CPU. The DMA API remains process-context-only and is not ISR-safe. A future PMM lock must also define interrupt/preemption rules and lock ordering before enabling concurrent AHCI/NVMe use.
+
 ## Current limits and explicit non-claims
 
 - The physical allocator is intentionally capped at the bootstrap 1-GiB

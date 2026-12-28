@@ -68,7 +68,11 @@ int pros_dma_unpin(const struct pros_dma_device *device,
                    struct pros_dma_buffer *buffer);
 
 /* Synchronization requires a live pin and validates the requested byte range.
- * Allocation/pin/sync/free are process-context operations, not ISR-safe. */
+ * Allocation/pin/sync/free are process-context operations, not ISR-safe.
+ * The DMA registry lock does not make the physical-page allocator SMP-safe:
+ * callers must externally serialize these operations against all other PMM
+ * allocation/free activity until the PMM global synchronization contract is
+ * implemented. Do not use concurrently from multiple CPUs yet. */
 int pros_dma_sync_for_device(struct pros_dma_buffer *buffer,
                              uint64_t offset, uint64_t length,
                              enum pros_dma_direction direction);
