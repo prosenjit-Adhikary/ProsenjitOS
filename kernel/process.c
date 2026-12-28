@@ -1,10 +1,12 @@
 #include "process.h"
+#include <string.h>
 #include "../../include/abi/syscall.h"
 #include "paging.h"
 #include "thread.h"
 #include "security_monitor.h"
 #ifndef PROSENJIT_HOST_TEST
 #include "kernel_cpu.h"
+#include "cpu_local.h"
 #endif
 
 extern int paging_switch_kernel(void);
@@ -131,6 +133,14 @@ int process_init(struct pros_process *process,
     if (!process) return -1;
     if (security_level != PROS_SECURITY_LIMITED &&
         security_level != PROS_SECURITY_SUPER) return -1;
+
+    /*
+     * process_init is the constructor for caller-owned storage. Callers
+     * legitimately pass an uninitialized stack object (for example the ELF
+     * rollback self-test), so initialize the complete object before creating
+     * its address space and lock state.
+     */
+    memset(process, 0, sizeof(*process));
     if (address_space_create(&process->address_space) != 0) return -1;
 
     object_init(&process->object, PROS_OBJECT_PROCESS);
@@ -412,28 +422,49 @@ void process_set_current(struct pros_process *process) {
 #ifndef PROSENJIT_HOST_TEST
     uint64_t irq_flags = process_irq_save_disable();
 #endif
+    struct pros_process *old = current_process;
     struct pros_process *next = process_is_active(process) ? process : 0;
-    if (next != current_process) {
+#ifdef PROSENJIT_HOST_TEST
+    /* Host fixtures do not execute privileged CR3 or GS_BASE operations. */
+    current_process = next;
+#else
+    if (next != old) {
+        struct pros_cpu_local *cpu = kernel_cpu_current_local();
+        if (!cpu || cpu->logical_id >= 64u) {
+            process_irq_restore(irq_flags);
+            return;
+        }
+
         if (next) {
-            if (address_space_switch(&next->address_space) != 0) {
-#ifndef PROSENJIT_HOST_TEST
+            if (address_space_cpu_enter(&next->address_space,
+                                        cpu->logical_id) != 0) {
                 process_irq_restore(irq_flags);
-#endif
+                return;
+            }
+            if (address_space_switch(&next->address_space) != 0) {
+                (void)address_space_cpu_leave(&next->address_space,
+                                              cpu->logical_id);
+                process_irq_restore(irq_flags);
                 return;
             }
             current_process = next;
         } else {
             if (paging_switch_kernel() != 0) {
-#ifndef PROSENJIT_HOST_TEST
                 process_irq_restore(irq_flags);
-#endif
                 return;
             }
             current_process = 0;
         }
+
+        /* Old residency is retired only after CR3 has changed on this CPU. */
+        if (old &&
+            (!next || old->address_space.root != next->address_space.root))
+            (void)address_space_cpu_leave(&old->address_space,
+                                          cpu->logical_id);
     }
-#ifndef PROSENJIT_HOST_TEST
     kernel_cpu_set_current_process(current_process);
+#endif
+#ifndef PROSENJIT_HOST_TEST
     process_irq_restore(irq_flags);
 #endif
 }
