@@ -40,6 +40,7 @@ def body(source: str, signature: str) -> str:
 dispatch = body(ipi, "void pros_smp_ipi_dispatch(")
 runtime_reschedule = body(kernel, "static int kernel_smp_runtime_reschedule_ipi_verify(")
 local_dispatch = body(ipi, "int pros_smp_ipi_dispatch_local(")
+completion = body(ipi, "static void pros_smp_ipi_invalidate_and_eoi(")
 registry_cpu = body(ipi, "static int pros_smp_ipi_registry_cpu(")
 send_one = body(ipi, "int pros_smp_ipi_send_reschedule_local(")
 send_all = body(ipi, "int pros_smp_ipi_send_reschedule_all_local(")
@@ -143,6 +144,15 @@ ack = handler.find("tlb_ipi_ack_generation, request")
 release = handler.find("abandoned == request ? 2u : 1u")
 if min(claim, invalidate, ack, release) < 0 or not (claim < invalidate < ack < release):
     raise SystemExit("TLB handler must retain exclusive ownership through ACK publication")
+completion_invalidate = completion.find("completion->ops->invalidate_page(")
+completion_eoi = completion.find("completion->ops->eoi(")
+completion_count = completion.find("smp_ipi_eoi_count")
+completion_ack_path = local_dispatch.find("pros_smp_ipi_invalidate_and_eoi")
+if min(completion_invalidate, completion_eoi, completion_count,
+       completion_ack_path) < 0 or not (
+        completion_invalidate < completion_eoi < completion_count):
+    raise SystemExit(
+        "successful TLB completion must INVLPG, EOI, count EOI, then return to ACK publication")
 if "busy == 3u" not in local_dispatch:
     raise SystemExit("duplicate TLB delivery must be suppressed while a handler owns the generation")
 if "(state != 1u && state != 2u && state != 3u)" not in finish:
