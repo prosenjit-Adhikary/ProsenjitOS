@@ -1335,7 +1335,15 @@ int address_space_selftest(void) {
             (void)address_space_unpin_user_range(&pin_a);
         if (pin_b.active)
             (void)address_space_unpin_user_range(&pin_b);
-        physical_page_free(physical);
+        int still_owned = 0;
+        for (struct pros_owned_page *it = space.owned_pages; it; it = it->next) {
+            if (it->physical_address == physical) {
+                still_owned = 1;
+                break;
+            }
+        }
+        if (!still_owned)
+            physical_page_free(physical);
         (void)address_space_destroy(&space);
         return -6;
     }
