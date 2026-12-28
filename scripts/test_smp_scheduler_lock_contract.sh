@@ -321,12 +321,15 @@ for slot in ("current_thread", "pending_thread_release", "pending_thread_acquire
         raise SystemExit(f"current-CPU exclusion omits {slot}")
 
 dequeue = body("static struct pros_thread *thread_dequeue_locked(")
-if "while (thread && thread_is_current_on_any_cpu(thread))" not in dequeue:
+if "while (thread && (thread_is_current_on_any_cpu(thread) ||" not in dequeue:
     raise SystemExit("run-queue dequeue must skip threads still executing/on transition slots")
+if "pros_scheduler_thread_cpu_allowed(thread->cpu_affinity_mask" not in dequeue:
+    raise SystemExit("run-queue dequeue must enforce the candidate thread CPU-affinity mask")
 if not (dequeue.find("thread_is_current_on_any_cpu(thread)") <
+        dequeue.find("pros_scheduler_thread_cpu_allowed") <
         dequeue.find("runq_head = thread->next") <
         dequeue.find("thread->next = 0")):
-    raise SystemExit("current/transition exclusion must precede queue unlink")
+    raise SystemExit("execution ownership and CPU-affinity exclusions must precede queue unlink")
 
 wake = body("int thread_wake(")
 for token in ("thread_runq_lock_acquire()", "thread_enqueue_locked(thread, 1)",
