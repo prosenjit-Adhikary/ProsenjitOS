@@ -541,6 +541,10 @@ align 16
 global user_smp_ipc_sender_entry
 user_smp_ipc_sender_entry:
     mov r12, rdi
+    push rax
+    mov rax, 0x0000008000001008
+    mov byte [rax], 0xA5
+    pop rax
     mov r13, 0x0000008000001000
     mov byte [r13 + 8], 0xA5
 .wait_for_smp_ipc_receiver:
@@ -549,18 +553,17 @@ user_smp_ipc_sender_entry:
     mov byte [r13 + 96], 'S'
     mov byte [r13 + 97], 'M'
     mov byte [r13 + 98], 'P'
+.smp_ipc_send_retry:
     mov rax, 5
     mov rdi, r12
     lea rsi, [r13 + 96]
     mov rdx, 3
     int 0x80
     test rax, rax
-    jnz .smp_ipc_sender_halt
+    jnz .smp_ipc_send_retry
 .smp_ipc_sender_spin:
     pause
     jmp .smp_ipc_sender_spin
-.smp_ipc_sender_halt:
-    jmp .smp_ipc_sender_halt
 
 section .data
 align 8
