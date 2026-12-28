@@ -141,7 +141,7 @@ run_case desktop-unit user/desktop/desktop_manager.c \
   desktop_tests true kernel_build false iso_boot false
 
 run_case framebuffer-driver-contract kernel/framebuffer.c \
-  framebuffer_tests true kernel_build true iso_build true iso_boot true
+  framebuffer_tests true kernel_build true iso_build true iso_boot true fs_diag true
 
 run_case framebuffer-test-script scripts/test_framebuffer.sh \
   framebuffer_tests true kernel_build false iso_boot false
