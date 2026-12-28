@@ -22,7 +22,7 @@ section() {
 syscall_isr="$(section "$ASM" 'isr128:' 'isr32:')"
 timer_isr="$(section "$ASM" 'isr32:' '%macro ISR_NO_ERROR 1')"
 keyboard_isr="$(section "$ASM" 'isr33:' 'idt_load:')"
-common_isr="$(section "$ASM" 'isr_common:' '; Fault-contained MSR helpers.')"
+common_isr="$(section "$ASM" 'isr_common:' 'global pros_apic_rdmsr_safe')"
 user_entry="$(section "$BOOT" 'enter_user_mode:' 'user_mode_exit_trampoline:')"
 
 grep -Fq 'test qword [rbx + 128], 3' <<<"$syscall_isr"
