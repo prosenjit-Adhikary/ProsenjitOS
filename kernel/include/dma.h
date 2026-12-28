@@ -67,7 +67,8 @@ int pros_dma_pin(const struct pros_dma_device *device,
 int pros_dma_unpin(const struct pros_dma_device *device,
                    struct pros_dma_buffer *buffer);
 
-/* Synchronization requires a live pin and validates the requested byte range. */
+/* Synchronization requires a live pin and validates the requested byte range.
+ * Allocation/pin/sync/free are process-context operations, not ISR-safe. */
 int pros_dma_sync_for_device(struct pros_dma_buffer *buffer,
                              uint64_t offset, uint64_t length,
                              enum pros_dma_direction direction);

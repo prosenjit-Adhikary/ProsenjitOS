@@ -229,7 +229,8 @@ int pros_dma_pin(const struct pros_dma_device *device,
         dma_unlock();
         return PROS_DMA_ESTATE;
     }
-    if (!dma_range_within_mask(buffer->bus_address, buffer->size,
+    if (buffer->size > device->max_segment_size ||
+        !dma_range_within_mask(buffer->bus_address, buffer->size,
                                device->dma_mask) ||
         !dma_range_within_boundary(buffer->bus_address, buffer->size,
                                    device->segment_boundary_mask)) {
@@ -285,9 +286,9 @@ static int dma_sync(struct pros_dma_buffer *buffer, uint64_t offset,
         dma_unlock();
         return PROS_DMA_ESTATE;
     }
-    dma_unlock();
-
+    /* Keep the pin stable until the ordering barrier has completed. */
     dma_memory_fence();
+    dma_unlock();
     return PROS_DMA_OK;
 }
 
