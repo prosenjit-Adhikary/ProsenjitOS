@@ -1337,6 +1337,7 @@ static struct pros_thread *thread_dequeue_locked(uint32_t logical_id)
 struct pros_thread *thread_dequeue(void)
 {
     struct pros_thread *thread;
+    uint32_t logical_id = 0u;
     if (!thread_scheduler_cpu_execution_allowed()) return 0;
 #ifndef PROSENJIT_HOST_TEST
     {
@@ -1347,6 +1348,7 @@ struct pros_thread *thread_dequeue(void)
             registry->count > PROS_CPU_TOPOLOGY_MAX_CPUS ||
             current->logical_id >= registry->count)
             return 0;
+        logical_id = current->logical_id;
         /* This unpinned compatibility API is BSP/bootstrap-only. */
         for (uint32_t i = 0u; i < registry->count; ++i) {
             if (i != current->logical_id &&
@@ -1355,10 +1357,6 @@ struct pros_thread *thread_dequeue(void)
                 return 0;
         }
     }
-#endif
-    uint32_t logical_id = 0u;
-#ifndef PROSENJIT_HOST_TEST
-    logical_id = kernel_cpu_current_local()->logical_id;
 #endif
     uint64_t flags = thread_runq_lock_acquire();
     thread = thread_dequeue_locked(logical_id);
