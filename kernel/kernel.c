@@ -2085,6 +2085,41 @@ static int kernel_smp_runtime_process_teardown_verify(
             }
             if (all_resident)
                 break;
+            if (spins == 0x000FFFFFu || spins == 0x01312CFFu) {
+                serial_write("ProsenjitOS: SMP teardown residency diagnostic; spins=");
+                serial_hex64(spins + 1u);
+                serial_write("\\n");
+                for (uint32_t n = 0u; n < target_count; ++n) {
+                    uint32_t logical_id = targets[n];
+                    struct pros_cpu_local *cpu = &registry->cpus[logical_id];
+                    struct pros_thread *thread =
+                        &kernel_smp_teardown_threads[logical_id];
+                    serial_write("ProsenjitOS: SMP teardown CPU=");
+                    serial_hex64(logical_id);
+                    serial_write("; online=");
+                    serial_hex64(__atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE));
+                    serial_write("; ipi-ready=");
+                    serial_hex64(__atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE));
+                    serial_write("; current-thread=");
+                    serial_hex64(__atomic_load_n(&cpu->current_thread, __ATOMIC_ACQUIRE));
+                    serial_write("; current-process=");
+                    serial_hex64(__atomic_load_n(&cpu->current_process, __ATOMIC_ACQUIRE));
+                    serial_write("; pending-acquire=");
+                    serial_hex64(__atomic_load_n(&cpu->pending_thread_acquire, __ATOMIC_ACQUIRE));
+                    serial_write("; pending-release=");
+                    serial_hex64(__atomic_load_n(&cpu->pending_thread_release, __ATOMIC_ACQUIRE));
+                    serial_write("; expected-thread=");
+                    serial_hex64((uint64_t)(uintptr_t)thread);
+                    serial_write("; progress=");
+                    serial_hex64(__atomic_load_n(&kernel_smp_teardown_progress[logical_id],
+                                                 __ATOMIC_ACQUIRE));
+                    serial_write("; thread-state=");
+                    serial_hex64(thread_state(thread));
+                    serial_write("; reschedule-pending=");
+                    serial_hex64(__atomic_load_n(&cpu->reschedule_pending, __ATOMIC_ACQUIRE));
+                    serial_write("\\n");
+                }
+            }
             if ((spins & 0x3FFFu) == 0u)
                 (void)pros_smp_ipi_kick_online_cpus();
             __asm__ volatile ("pause" ::: "memory");
