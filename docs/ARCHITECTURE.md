@@ -175,6 +175,10 @@ Complex compatibility behavior and non-critical services belong in isolated user
 
 The IRQ-state helper, shared fair ticket lock, PCI configuration-lock consumer, NMI restrictions, and explicit non-claims are maintained in [KERNEL-SYNCHRONIZATION.md](KERNEL-SYNCHRONIZATION.md). Passing the primitive's host tests does not imply scheduler/process/IPC SMP readiness.
 
+## Kernel synchronization contracts
+
+The current IRQ-state and shared ticket-lock primitive, PCI configuration lock usage, NMI restrictions, and explicit SMP non-claims are maintained in [KERNEL-SYNCHRONIZATION.md](KERNEL-SYNCHRONIZATION.md). Passing the primitive's tests does not imply scheduler/process/IPC SMP readiness.
+
 ## Design principles
 1. Security boundaries must be enforced by the kernel, not trusted to applications.
 2. Default permissions should be minimal.

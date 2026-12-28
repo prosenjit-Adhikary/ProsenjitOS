@@ -582,14 +582,13 @@ static int kernel_cpu_bootstrap_local(void)
     return 0;
 }
 
-struct pros_cpu_local *kernel_cpu_current_local(void)
+struct pros_cpu_local *kernel_cpu_current_local_candidate(void)
 {
     struct pros_cpu_local *cpu = kernel_cpu_current_local_candidate();
     uint32_t low, high;
     uint64_t gs_base;
 
     if (!cpu ||
-        __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 1u)
         return 0;
 
     /* Kernel entry paths establish kernel GS with SWAPGS before C dispatch.
@@ -602,10 +601,25 @@ struct pros_cpu_local *kernel_cpu_current_local(void)
     if (gs_base != cpu->self ||
         cpu->self != (uint64_t)(uintptr_t)cpu)
         return 0;
+
+    /*
+     * The kernel currently admits only xAPIC topology. Cross-check the
+     * immutable firmware topology against the CPU-local identity before
+     * allowing early AP code to install GS_BASE or private descriptors.
+     */
+    const struct pros_cpu_topology_entry *topology =
+        &boot_cpu_topology_state.cpus[cpu->logical_id];
+    if (topology->x2apic != 0u ||
+        topology->apic_id != cpu->apic_id ||
+        topology->processor_uid != cpu->processor_uid ||
+        topology->is_bsp != cpu->is_bsp ||
+        cpu->self != (uint64_t)(uintptr_t)cpu)
+        return 0;
+
     return cpu;
 }
 
-struct pros_cpu_local *kernel_cpu_current_local_candidate(void)
+struct pros_cpu_local *kernel_cpu_current_local(void)
 {
     uint32_t id_register;
     struct pros_cpu_local *cpu = 0;

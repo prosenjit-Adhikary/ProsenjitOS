@@ -271,6 +271,48 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # Shared IRQ/ticket-lock state and PCI config access require the
+  # source contract, kernel/ISO integration, and native PCI configuration path.
+  case "$path" in
+    kernel/include/irq_state.h|kernel/include/ticket_lock.h|kernel/pci.c)
+      doc_check=true
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      ;;
+    tests/ticket_lock_test.c)
+      doc_check=true
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      ;;
+    scripts/test_sync_architecture_contracts.py)
+      doc_check=true
+      ;;
+    kernel/kernel.c)
+      # Current-CPU xAPIC identity resolution is shared by BSP and AP entry.
+      native_build=true
+      native_boot=true
+      ;;
+  esac
+
+# AP SIPI trampoline, page selection and startup mailbox code are built
+  # and host-tested here, but the normal boot path still does not issue INIT/SIPI.
+  case "$path" in
+    kernel/ap_startup.c|kernel/include/ap_startup.h|kernel/ap_trampoline_page.c|kernel/include/ap_trampoline_page.h|tests/ap_startup_mailbox_test.c|tests/ap_trampoline_page_test.c|boot/ap_trampoline.asm|boot/ap_long_mode_transition.asm)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      fs_diag=true
+      timer_tests=true
+      ;;
+  esac
+
+
 done < "$changed_paths_file"
 
 # Every kernel boot integration run must exercise the ProsenjitFS block-init
