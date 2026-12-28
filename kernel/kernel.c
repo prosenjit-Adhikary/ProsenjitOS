@@ -837,6 +837,7 @@ extern char stack_top[];
 extern void thread_start_trampoline(void);
 extern void user_test_entry(void);
 extern char user_preempt_worker_entry[];
+extern char user_smp_ipc_sender_entry[];
 
 struct gdtr_snapshot {
     uint16_t limit;
@@ -3309,7 +3310,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     struct pros_ipc_channel user_test_channel;
+    struct pros_ipc_channel smp_ipc_test_channel;
     uint64_t user_test_handle;
+    uint64_t smp_ipc_test_handle;
     if (ipc_channel_init(&user_test_channel) != PROSENJIT_IPC_OK ||
         process_grant_handle(&init_process, &user_test_channel.object,
                              PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE |
@@ -3318,6 +3321,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR initial IPC test handle grant failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    if (ipc_channel_init(&smp_ipc_test_channel) != PROSENJIT_IPC_OK ||
+        process_grant_handle(&init_process, &smp_ipc_test_channel.object,
+                             PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE,
+                             &smp_ipc_test_handle) != 0) {
+        serial_write("ProsenjitOS: ERROR SMP IPC runtime channel grant failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    syscall_smp_ipc_test_configure(&smp_ipc_test_channel);
     process_set_current(&init_process);
     if (syscall_selftest(&init_process) != 0) {
         serial_write("ProsenjitOS: ERROR syscall dispatcher runtime self-test failed\n");
@@ -5063,6 +5074,19 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR additional CPL3 process workers could not be prepared\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    {
+        struct pros_interrupt_frame *sender_frame =
+            &worker_thread_3.user_interrupt_frame_storage;
+        uint64_t sender_entry = (uint64_t)(uintptr_t)user_smp_ipc_sender_entry;
+        if (sender_entry < (uint64_t)(uintptr_t)__user_text_start ||
+            sender_entry >= (uint64_t)(uintptr_t)__user_text_end) {
+            serial_write("ProsenjitOS: ERROR SMP IPC sender entry is outside user text\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        sender_frame->rip = PROSENJIT_USER_CODE_VA +
+            (sender_entry - (uint64_t)(uintptr_t)__user_text_start);
+        sender_frame->rdi = smp_ipc_test_handle;
+    }
     serial_write("ProsenjitOS: second CPL3 thread and private user stack published\n");
     serial_write("ProsenjitOS: additional CPL3 process workers and private stacks published; count=0x0000000000000003\n");
     serial_write("ProsenjitOS: initial CPL3 thread FS/GS state validated\n");
@@ -5128,6 +5152,15 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             }
         } else {
             serial_write("ProsenjitOS: SMP runtime TLB shootdown/reclaim skipped; no AP admitted\n");
+        }
+        if (ap_admitted >= 3) {
+            /* worker_thread_3 is admitted on the third AP in the four-vCPU fixture. */
+            ((volatile uint64_t *)(uintptr_t)user_data_page)[5] =
+                smp_ipc_test_handle;
+            serial_write("ProsenjitOS: SMP cross-CPU IPC runtime test armed; three AP workers admitted\n");
+        } else {
+            ((volatile uint64_t *)(uintptr_t)user_data_page)[5] = 0u;
+            serial_write("ProsenjitOS: SMP cross-CPU IPC runtime test skipped; three AP workers required\n");
         }
     }
 
