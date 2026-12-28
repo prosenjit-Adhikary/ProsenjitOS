@@ -149,10 +149,13 @@ contract.
 
 ## Current hardware implementation boundary
 
-The boot framebuffer backend and ATA PIO block-device provider exist. A
-legacy PS/2 8042 keyboard input path also exists: Set-1 decoding feeds the
-bounded input queue through PIC IRQ1/vector 33. It is currently initialized
-directly by kernel boot code, not registered through the generic driver manager.
+The boot framebuffer backend and ATA PIO block-device provider exist. The
+legacy PS/2 8042 keyboard path now registers as a native platform-bus
+INPUT-class driver (`ps2-8042-keyboard`). It reuses the existing Set-1 decoder,
+bounded input queue, and PIC IRQ1/vector 33 handler. Boot initializes the
+queue first, then the driver manager probes/binds the controller after the
+registry self-test. Probe rollback and remove mask IRQ1 and leave the first
+8042 port disabled.
 The xHCI host-controller work is a separate controller foundation and does not
 imply a complete USB device-class stack. Generic USB HID, native NIC, AHCI/NVMe,
 and GPU acceleration drivers are not yet claimed. There is no vendor Windows
