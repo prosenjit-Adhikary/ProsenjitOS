@@ -38,3 +38,7 @@ security-service-test:
 # Host-side raster drawing, frontend-controller, and BMP regression tests.
 paint-unit-test:
 	bash scripts/test_paint_core.sh
+
+# Host-side concurrent stress test for the physical page allocator.
+pmm-concurrency-test:
+	bash scripts/test_pmm_concurrency.sh
