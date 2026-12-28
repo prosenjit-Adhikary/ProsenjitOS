@@ -10,10 +10,13 @@
 #define PROSENJIT_USER_STACK_TOP 0x0000008000003000ULL
 
 struct pros_owned_page;
+struct pros_tlb_pending_unmap;
 
 struct pros_address_space {
     uint64_t *root;
     struct pros_owned_page *owned_pages;
+    /* Detached frames/tables stay quarantined until all remote TLB ACKs. */
+    struct pros_tlb_pending_unmap *pending_unmaps;
     /* CPUs that may currently execute with this root loaded in CR3. */
     volatile uint64_t active_cpu_mask;
     struct pros_ticket_lock lock;

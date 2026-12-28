@@ -654,6 +654,11 @@ struct pros_cpu_local *kernel_cpu_current_local_candidate(void)
     return cpu;
 }
 
+struct pros_cpu_local_registry *kernel_cpu_local_registry(void)
+{
+    return kernel_cpu_current_local() ? &boot_cpu_local_registry : 0;
+}
+
 extern int cpu_set_kernel_stack(uint64_t stack_top);
 
 void kernel_cpu_set_current_process(struct pros_process *process)

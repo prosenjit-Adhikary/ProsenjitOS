@@ -56,7 +56,7 @@ require "$ADDRESS" 'static int address_space_unmap_user_page_impl('
 require "$ADDRESS" 'static int address_space_destroy_impl('
 require "$ADDRESS" 'static int address_space_translate_user_impl('
 require "$ADDRESS" 'static int address_space_validate_user_range_impl('
-require "$ADDRESS" 'address_space_mutation_allowed_locked(space)'
+require "$ADDRESS" 'address_space_mutation_allowed_locked('
 require "$ADDRESS" 'static int address_space_kernel_mapping_visible('
 require "$ADDRESS" 'static int address_space_shared_kernel_root_selftest('
 require "$ADDRESS" 'address_space_shared_kernel_root_selftest(&space)'
@@ -159,12 +159,12 @@ import sys
 source = pathlib.Path(sys.argv[1]).read_text()
 
 pairs = {
-    "address_space_map_user_page": ("address_space_map_user_page_impl", "space"),
-    "address_space_map_user_page_owned": ("address_space_map_user_page_owned_impl", "space"),
-    "address_space_unmap_user_page": ("address_space_unmap_user_page_impl", "space"),
-    "address_space_destroy": ("address_space_destroy_impl", "space"),
-    "address_space_translate_user": ("address_space_translate_user_impl", "mutable_space"),
-    "address_space_validate_user_range": ("address_space_validate_user_range_impl", "mutable_space"),
+    "address_space_map_user_page": ("address_space_map_user_page_impl", "space", "0u"),
+    "address_space_map_user_page_owned": ("address_space_map_user_page_owned_impl", "space", "0u"),
+    "address_space_unmap_user_page": ("address_space_unmap_user_page_impl", "space", "1u"),
+    "address_space_destroy": ("address_space_destroy_impl", "space", None),
+    "address_space_translate_user": ("address_space_translate_user_impl", "mutable_space", None),
+    "address_space_validate_user_range": ("address_space_validate_user_range_impl", "mutable_space", None),
 }
 
 def body(name: str) -> str:
@@ -184,7 +184,7 @@ def body(name: str) -> str:
                 return source[brace:index + 1]
     raise SystemExit(f"unterminated function: {name}")
 
-for public, (internal, lock_owner) in pairs.items():
+for public, (internal, lock_owner, remote_policy) in pairs.items():
     region = body(public)
     lock_expression = f"&{lock_owner}->lock"
     acquire = region.find(f"pros_ticket_lock_acquire({lock_expression})")
@@ -192,6 +192,10 @@ for public, (internal, lock_owner) in pairs.items():
     release = region.find(f"pros_ticket_lock_release({lock_expression}")
     if min(acquire, call, release) < 0 or not (acquire < call < release):
         raise SystemExit(f"bad address-space lock boundary: {public}")
+    if remote_policy is not None:
+        gate = f"address_space_mutation_allowed_locked(space, {remote_policy})"
+        if gate not in region:
+            raise SystemExit(f"wrong residency policy for {public}: {remote_policy}")
 
 switch = body("address_space_switch")
 if ("active_cpu_mask" not in switch or "mov %0, %%cr3" not in switch):
