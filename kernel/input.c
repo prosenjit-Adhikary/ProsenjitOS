@@ -2,6 +2,10 @@
 #ifndef PROSENJIT_HOST_TEST
 #include "pic.h"
 #include "timer.h"
+#include "object.h"
+#include "process.h"
+static struct pros_object input_object;
+static uint8_t input_object_initialized;
 #endif
 
 _Static_assert(sizeof(struct pros_input_event) == 32u,
@@ -86,7 +90,12 @@ int pros_input_ps2_scancode(uint8_t scancode, uint64_t timestamp)
     return pros_input_submit_key(keycode, (uint8_t)!released, timestamp);
 }
 
-int pros_input_read_events(struct pros_input_event *events,
+/*
+ * The input stream has one authorized consumer (the native compositor/input
+ * service). Peek does not advance the consumer cursor, allowing the syscall
+ * layer to copy into user memory before committing consumption.
+ */
+int pros_input_peek_events(struct pros_input_event *events,
                            uint32_t capacity, uint32_t *count_out)
 {
     uint32_t tail;
@@ -106,11 +115,60 @@ int pros_input_read_events(struct pros_input_event *events,
             event_queue[tail & (PROS_INPUT_QUEUE_CAPACITY - 1u)];
         ++tail;
     }
-    if (count != 0u)
-        __atomic_store_n(&event_tail, tail, __ATOMIC_RELEASE);
     *count_out = count;
     return count == 0u ? PROS_INPUT_ENOENT : PROS_INPUT_OK;
 }
+
+int pros_input_consume_events(uint32_t count)
+{
+    uint32_t tail;
+    uint32_t head;
+
+    if (count == 0u || count > PROS_INPUT_QUEUE_CAPACITY)
+        return PROS_INPUT_EINVAL;
+    tail = __atomic_load_n(&event_tail, __ATOMIC_RELAXED);
+    head = __atomic_load_n(&event_head, __ATOMIC_ACQUIRE);
+    if (count > (uint32_t)(head - tail))
+        return PROS_INPUT_EINVAL;
+    __atomic_store_n(&event_tail, tail + count, __ATOMIC_RELEASE);
+    return PROS_INPUT_OK;
+}
+
+int pros_input_read_events(struct pros_input_event *events,
+                           uint32_t capacity, uint32_t *count_out)
+{
+    int rc = pros_input_peek_events(events, capacity, count_out);
+    if (rc != PROS_INPUT_OK)
+        return rc;
+    if (pros_input_consume_events(*count_out) != PROS_INPUT_OK) {
+        *count_out = 0u;
+        return PROS_INPUT_EIO;
+    }
+    return PROS_INPUT_OK;
+}
+
+#ifndef PROSENJIT_HOST_TEST
+int pros_input_grant(struct pros_process *process, uint64_t *handle_out)
+{
+    if (!process || !handle_out)
+        return PROS_INPUT_EINVAL;
+    if (!input_object_initialized) {
+        object_init(&input_object, PROS_OBJECT_INPUT);
+        input_object_initialized = 1u;
+    }
+    if (process_grant_handle(process, &input_object, PROSENJIT_CAP_READ,
+                             handle_out) != 0)
+        return PROS_INPUT_EIO;
+    return PROS_INPUT_OK;
+}
+#else
+int pros_input_grant(struct pros_process *process, uint64_t *handle_out)
+{
+    (void)process;
+    (void)handle_out;
+    return PROS_INPUT_ENOTSUP;
+}
+#endif
 
 uint64_t pros_input_dropped_count(void)
 {
@@ -165,6 +223,20 @@ int pros_input_selftest(void)
         events[5].flags != PROS_INPUT_FLAG_RELEASE ||
         events[6].value0 != 0x30 ||
         events[6].flags != PROS_INPUT_FLAG_PRESS)
+        return PROS_INPUT_EIO;
+
+    pros_input_init();
+    if (pros_input_submit_key(0x1Eu, 1u, 200u) != PROS_INPUT_OK ||
+        pros_input_peek_events(events, 2u, &count) != PROS_INPUT_OK ||
+        count != 1u || events[0].value0 != 0x1Eu ||
+        pros_input_peek_events(events, 2u, &count) != PROS_INPUT_OK ||
+        count != 1u || events[0].value0 != 0x1Eu ||
+        pros_input_consume_events(2u) != PROS_INPUT_EINVAL ||
+        pros_input_peek_events(events, 2u, &count) != PROS_INPUT_OK ||
+        count != 1u ||
+        pros_input_consume_events(1u) != PROS_INPUT_OK ||
+        pros_input_peek_events(events, 2u, &count) != PROS_INPUT_ENOENT ||
+        count != 0u)
         return PROS_INPUT_EIO;
 
     pros_input_init();
