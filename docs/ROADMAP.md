@@ -4,6 +4,18 @@
 
 ProsenjitOS v1.0 ships the native operating-system implementation only. Native kernel/process/memory/scheduler/interrupt, native ProsenjitFS and required filesystem providers, native drivers and hardware services, native executable startup, security enforcement, and native boot/runtime verification define the release scope. Linux and Windows execution/compatibility remain future tracks and are not v1.0 blockers. Keep their plans clearly separated from native acceptance gates. See [Universal Application & Driver Platform](UNIVERSAL-APPLICATION-DRIVER-PLATFORM.md) for the longer-term manager/backend architecture; this document does not change the native-only v1.0 scope.
 
+## Native application package workstream — `.pxapp` (new)
+
+The native application package target is `.pxapp`, defined by [NATIVE-PXAPP-PACKAGE-FORMAT.md](NATIVE-PXAPP-PACKAGE-FORMAT.md). It is a native ProsenjitOS x86-64/ABI package, separate from Linux Flatpak/AppImage and Windows installers. The specification is documentation only at this stage. Existing DML registry/preflight is not an installer or launcher; general spawn/exec, trusted package admission, dependency resolution, transactional install/update/rollback/uninstall, permission mediation, and a verified desktop runtime remain prerequisites. Folder Sync must receive a native ProsenjitOS build/port; the current Tauri executable must not be relabelled as a native binary.
+
+- [ ] Freeze and test the `.pxapp` manifest/archive contract and canonical signature input.
+- [ ] Implement bounded host inspector/fixture tooling and malformed-package tests.
+- [ ] Implement native package inspection/admission using the existing security signature authority.
+- [ ] Implement native source/dependency resolution and transactional package lifecycle with journal/recovery/rollback.
+- [ ] Integrate successful package activation with DML and general process spawn/exec.
+- [ ] Build and validate a native Folder Sync executable against the supported ProsenjitOS ABI/services.
+- [ ] Pass exact-head build, security, package-malformation, install/update/rollback/uninstall, and QEMU launch/sync tests before calling the package usable.
+
 ## Filesystem scope gate — 2026-10-25
 
 The owner-confirmed release architecture is native ProsenjitFS as the only filesystem implementation in the kernel core. FAT32, exFAT, EXT/EXT4, NTFS, and future formats are separate providers behind the common VFS interface. **ProsenjitOS 1.0 requires FAT32 and exFAT support**, including end-to-end USB removable-media paths: USB mass storage, block-device registration, partition discovery, filesystem provider mount, VFS file I/O, safe unmount, and media-removal tests. **EXT/EXT4 and NTFS are deferred to later releases**, not 1.0 blockers. None of these compatibility formats is part of native ProsenjitFS.

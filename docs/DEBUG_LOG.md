@@ -2341,3 +2341,13 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - This is BSP/PIC timer preemption within one process/address space. It does not establish separate-process scheduling, AP scheduler participation, cross-CPU run-queue safety, or remote TLB shootdown.
 - The build still emits the pre-existing NASM `implicit DEFAULT ABS is deprecated` warning at `boot/entry.asm:154`; no new warning attributable to these CPU/segment changes was found in the recorded build output.
 - This note is a validation snapshot for the listed code heads. The documentation synchronization commit itself must pass fresh exact-head Build/Boot and Security Architecture workflows before PR #888 is marked ready.
+
+ 
+## 2026-12-27 — Native .pxapp format and host tooling foundation
+
+- Added `docs/NATIVE-PXAPP-PACKAGE-FORMAT.md` as the native application package contract. It defines a strict USTAR container, versioned manifest, SHA-256 payload inventory, Ed25519 trust requirements, no-script/no-link extraction policy, transactional lifecycle, DML boundary, and Folder Sync integration gates.
+- Updated the Universal Application & Driver Platform, roadmap, and user-mode documentation to distinguish a native `.pxapp` from Flatpak/AppImage and to record that DML is not an installer/launcher.
+- Added `scripts/pxapp_tool.py` for host-only creation of unsigned development fixtures and bounded package inspection. It rejects malformed paths, duplicate members/JSON keys, unsupported archive entry types, unsupported ELF architecture/type, unsigned packages without explicit developer override, and payload digest mismatches.
+- Added host tests for positive development fixture flow and malformed/traversal/tamper cases. This tool is not the native OS security boundary, does not authenticate publishers, and does not install or launch applications.
+- Folder Sync cannot yet be emitted as a runnable ProsenjitOS package: its current Tauri/WebView executable is not a native ProsenjitOS ABI program. Native app port and general spawn/exec remain separate gates.
+- Verification: not run in this documentation/source checkpoint. Next run `make pxapp-host-tests`, then warnings-as-errors build and relevant package/security/desktop regression suites.

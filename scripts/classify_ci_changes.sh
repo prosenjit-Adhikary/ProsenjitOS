@@ -18,6 +18,7 @@ doc_check=false
 kernel_build=false
 desktop_tests=false
 security_service_tests=false
+pxapp_host_tests=false
 timer_tests=false
 fs_diag=false
 iso_build=false
@@ -200,6 +201,12 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  case "$path" in
+    scripts/pxapp_tool.py|scripts/test_pxapp_tool.py)
+      pxapp_host_tests=true
+      ;;
+  esac
+
   # Host-side tests are selected only for the code and fixtures they compile
   # or inspect. The timer/stack scripts also inspect scheduler, IPC, syscall,
   # interrupt-frame and boot-entry source contracts.
@@ -238,6 +245,7 @@ if [[ "$full_matrix" == true ]]; then
   kernel_build=true
   desktop_tests=true
   security_service_tests=true
+  pxapp_host_tests=true
   timer_tests=true
   fs_diag=true
   iso_build=true
@@ -251,6 +259,7 @@ fi
   echo "kernel_build=$kernel_build"
   echo "desktop_tests=$desktop_tests"
   echo "security_service_tests=$security_service_tests"
+  echo "pxapp_host_tests=$pxapp_host_tests"
   echo "timer_tests=$timer_tests"
   echo "fs_diag=$fs_diag"
   echo "iso_build=$iso_build"
@@ -261,4 +270,4 @@ fi
   echo "qemu_policy_tests=$qemu_policy_tests"
 } >> "$output_file"
 
-echo "Selected checks: docs=$doc_check; kernel build=$kernel_build; desktop=$desktop_tests; security-service=$security_service_tests; timer/IRQ=$timer_tests; filesystem diagnostics=$fs_diag; ISO build/boot=$iso_build/$iso_boot; native BIOS build/boot=$native_build/$native_boot; CI mapping=$ci_mapping_tests; QEMU timeout policy=$qemu_policy_tests"
+echo "Selected checks: docs=$doc_check; kernel build=$kernel_build; desktop=$desktop_tests; security-service=$security_service_tests; pxapp-host=$pxapp_host_tests; timer/IRQ=$timer_tests; filesystem diagnostics=$fs_diag; ISO build/boot=$iso_build/$iso_boot; native BIOS build/boot=$native_build/$native_boot; CI mapping=$ci_mapping_tests; QEMU timeout policy=$qemu_policy_tests"
