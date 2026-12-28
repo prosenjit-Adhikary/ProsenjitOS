@@ -1,6 +1,6 @@
 #include "storage.h"
 #include "vfs_provider.h"
-#include "prosenjitfs.h"
+#include "include/prosenjitfs.h"
 #include "rootfs.h"
 
 static int storage_partition_table(struct pros_block_device *device,
