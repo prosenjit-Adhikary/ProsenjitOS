@@ -17,6 +17,10 @@ struct fake_irq_ops {
     uint32_t sends;
     uint32_t last_apic_id;
     uint32_t last_vector;
+    struct pros_cpu_local *observed_cpu;
+    uint64_t expected_ack_before_eoi;
+    uint8_t verify_ack_before_eoi;
+    uint8_t ack_order_ok;
     uint8_t fail;
 };
 
@@ -30,6 +34,10 @@ static void fake_invalidate(void *context, uint64_t address)
 static void fake_eoi(void *context)
 {
     struct fake_irq_ops *fake = (struct fake_irq_ops *)context;
+    if (fake->verify_ack_before_eoi && fake->observed_cpu &&
+        __atomic_load_n(&fake->observed_cpu->tlb_ipi_ack_generation,
+                        __ATOMIC_ACQUIRE) == fake->expected_ack_before_eoi)
+        fake->ack_order_ok = 1u;
     ++fake->eois;
 }
 
@@ -96,7 +104,10 @@ int main(void)
     ops.invalidate_page = fake_invalidate;
     ops.eoi = fake_eoi;
 
-    /* A pending TLB request is invalidated before its ACK is published. */
+    /* A pending TLB request is invalidated and EOI'd before its ACK. */
+    fake.observed_cpu = &cpu;
+    fake.expected_ack_before_eoi = 6u;
+    fake.verify_ack_before_eoi = 1u;
     cpu.tlb_ipi_busy = 1u;
     cpu.tlb_ipi_request_generation = 7u;
     cpu.tlb_ipi_ack_generation = 6u;
@@ -109,7 +120,9 @@ int main(void)
     CHECK(cpu.tlb_ipi_ack_generation == 7u);
     CHECK(cpu.tlb_ipi_invalidation_count == 1u);
     CHECK(fake.eois == 1u);
+    CHECK(fake.ack_order_ok == 1u);
 
+    fake.verify_ack_before_eoi = 0u;
     CHECK(pros_cpu_local_tlb_request_finish(&cpu, 7u, 0u) ==
           PROS_CPU_LOCAL_OK);
 
