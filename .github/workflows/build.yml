@@ -892,7 +892,6 @@ jobs:
           fi
           echo "UEFI/OVMF eight-vCPU validation passed: all seven APs ONLINE with timer/EOI, all-seven IPI fanout, all-seven process/thread teardown, three-AP TLB/IPC workload, idle-CPU admission and CPL3 preemption."
 
-assed: all seven APs ONLINE with timer/EOI, all-seven IPI fanout, all-seven process/thread teardown, three-AP TLB/IPC workload, idle-CPU admission and CPL3 preemption."
 
       - name: Test native Stage-2 EDD firmware response variants
         if: ${{ !cancelled() && steps.changes.outputs.native_build == 'true' && steps.changes.outputs.native_boot == 'true' }}
