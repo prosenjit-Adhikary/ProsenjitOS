@@ -658,6 +658,94 @@ int address_space_validate_user_range(const struct pros_address_space *space,
 }
 
 
+/*
+ * Walk the supplied address-space root, not the live kernel root. This lets
+ * the boot self-test prove that a kernel mapping created after address-space
+ * creation is visible through the root that was copied earlier.
+ */
+static int address_space_kernel_mapping_visible(
+    const struct pros_address_space *space,
+    uint64_t virtual_address,
+    uint64_t expected_physical)
+{
+    if (!space || !space->root ||
+        (virtual_address & 0xFFFu) != 0u ||
+        (expected_physical & 0xFFFu) != 0u)
+        return 0;
+
+    uint64_t entry = space->root[PML4_INDEX(virtual_address)];
+    if (!(entry & PROSENJIT_PAGE_PRESENT) || (entry & LARGE_PAGE_FLAG))
+        return 0;
+    uint64_t *pdpt = (uint64_t *)(uintptr_t)(entry & PAGE_MASK);
+
+    entry = pdpt[PDPT_INDEX(virtual_address)];
+    if (!(entry & PROSENJIT_PAGE_PRESENT) || (entry & LARGE_PAGE_FLAG))
+        return 0;
+    uint64_t *pd = (uint64_t *)(uintptr_t)(entry & PAGE_MASK);
+
+    entry = pd[PD_INDEX(virtual_address)];
+    if (!(entry & PROSENJIT_PAGE_PRESENT) || (entry & LARGE_PAGE_FLAG))
+        return 0;
+    uint64_t *pt = (uint64_t *)(uintptr_t)(entry & PAGE_MASK);
+
+    entry = pt[PT_INDEX(virtual_address)];
+    return (entry & PROSENJIT_PAGE_PRESENT) != 0u &&
+           (entry & PAGE_MASK) == expected_physical;
+}
+
+/*
+ * A process root is copied before later kernel MMIO/firmware mappings are
+ * requested. Those mappings must land below PDPT pages shared at boot, not
+ * create a new top-level PML4 entry that only the BSP kernel root can see.
+ */
+static int address_space_shared_kernel_root_selftest(
+    struct pros_address_space *space)
+{
+    uint64_t physical = physical_page_alloc();
+    uint64_t kernel_va = PROSENJIT_KERNEL_TEST_VA + 0x3000ULL;
+    uint64_t mmio_va = 0u;
+    uint64_t firmware_va = 0u;
+    int kernel_mapped = 0;
+    int mmio_mapped = 0;
+    int firmware_mapped = 0;
+    int rc = -1;
+
+    if (!physical)
+        return -1;
+
+    if (paging_map_page(kernel_va, physical,
+                        PROSENJIT_PAGE_WRITABLE |
+                        PROSENJIT_PAGE_NX) != 0)
+        goto out;
+    kernel_mapped = 1;
+
+    if (paging_map_mmio_region(physical, PROSENJIT_PAGE_SIZE,
+                               &mmio_va) != 0)
+        goto out;
+    mmio_mapped = 1;
+
+    if (paging_map_ram_region(physical, PROSENJIT_PAGE_SIZE,
+                              &firmware_va) != 0)
+        goto out;
+    firmware_mapped = 1;
+
+    if (!address_space_kernel_mapping_visible(space, kernel_va, physical) ||
+        !address_space_kernel_mapping_visible(space, mmio_va, physical) ||
+        !address_space_kernel_mapping_visible(space, firmware_va, physical))
+        goto out;
+
+    rc = 0;
+out:
+    if (firmware_mapped)
+        paging_unmap_ram_region(firmware_va, PROSENJIT_PAGE_SIZE);
+    if (mmio_mapped)
+        paging_unmap_mmio_region(mmio_va, PROSENJIT_PAGE_SIZE);
+    if (kernel_mapped)
+        paging_unmap_page(kernel_va);
+    physical_page_free(physical);
+    return rc;
+}
+
 int address_space_selftest(void) {
     struct pros_address_space space = { 0 };
     uint64_t physical = 0;
@@ -666,6 +754,11 @@ int address_space_selftest(void) {
 
     if (address_space_create(&space) != 0)
         return -1;
+
+    if (address_space_shared_kernel_root_selftest(&space) != 0) {
+        address_space_destroy(&space);
+        return -10;
+    }
 
     physical = physical_page_alloc_user();
     if (!physical) {
