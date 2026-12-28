@@ -5,6 +5,7 @@
 #include "process.h"
 #include "thread.h"
 #include "kernel_cpu.h"
+#include "cpu_local.h"
 #include "segment_state.h"
 #include "intent.h"
 #include "ipc.h"
@@ -12,6 +13,13 @@
 #include "../include/abi/syscall.h"
 
 #define COM1_PORT 0x3F8u
+ 
+static struct pros_ipc_channel *syscall_smp_ipc_test_channel;
+
+void syscall_smp_ipc_test_configure(struct pros_ipc_channel *channel)
+{
+    __atomic_store_n(&syscall_smp_ipc_test_channel, channel, __ATOMIC_RELEASE);
+}
 
 static inline void syscall_io_out8(uint16_t port, uint8_t value) {
     __asm__ volatile ("outb %0, %1" : : "a"(value), "Nd"(port));
@@ -337,6 +345,17 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
                 registers[0] = PROSENJIT_SYSCALL_EBADF;
                 return;
             }
+
+            struct pros_ipc_channel *smp_test_channel =
+                __atomic_load_n(&syscall_smp_ipc_test_channel, __ATOMIC_ACQUIRE);
+            if (smp_test_channel &&
+                channel_object == &smp_test_channel->object) {
+                struct pros_cpu_local *cpu = kernel_cpu_current_local();
+                uint64_t cpu_id = cpu ? cpu->logical_id : UINT64_MAX;
+                __atomic_store_n(
+                    (volatile uint64_t *)(uintptr_t)(PROSENJIT_USER_TEST_VA + 64u),
+                    cpu_id, __ATOMIC_RELEASE);
+            }
             int rc = ipc_channel_send((struct pros_ipc_channel *)channel_object,
                                       message, (uint32_t)length);
             (void)object_release(channel_object);
@@ -423,6 +442,26 @@ ipc_receive_retry:
                     registers[0] = PROSENJIT_SYSCALL_EPERM;
                     return;
                 }
+                /*
+                 * Publish the test gate only after ipc_channel_wait() has
+                 * linked this thread into the channel waiter queue and
+                 * released the channel lock. The remote CPL3 sender may now
+                 * race the still-unpublished interrupt frame; the scheduler's
+                 * post-frame IPC retry must recover that early wake.
+                 */
+                struct pros_ipc_channel *smp_test_channel =
+                    __atomic_load_n(&syscall_smp_ipc_test_channel, __ATOMIC_ACQUIRE);
+                if (smp_test_channel &&
+                    channel_object == &smp_test_channel->object) {
+                    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+                    uint64_t cpu_id = cpu ? cpu->logical_id : UINT64_MAX;
+                    __atomic_store_n(
+                        (volatile uint64_t *)(uintptr_t)(PROSENJIT_USER_TEST_VA + 56u),
+                        cpu_id, __ATOMIC_RELAXED);
+                    __atomic_store_n(
+                        (volatile uint8_t *)(uintptr_t)(PROSENJIT_USER_TEST_VA + 48u),
+                        0xA5u, __ATOMIC_RELEASE);
+                }
                 /* Wait queue now owns an independent reference to the channel. */
                 (void)object_release(channel_object);
                 (void)object_release(&process->object);
@@ -468,6 +507,38 @@ ipc_receive_retry:
             if (((volatile uint8_t *)(uintptr_t)PROSENJIT_USER_TEST_VA)[0] != 0x5A) {
                 registers[0] = PROSENJIT_SYSCALL_EPERM;
                 return;
+            }
+
+            if (__atomic_load_n(
+                    (volatile uint64_t *)(uintptr_t)(PROSENJIT_USER_TEST_VA + 40u),
+                    __ATOMIC_ACQUIRE) != 0u) {
+                uint64_t receiver_cpu = __atomic_load_n(
+                    (volatile uint64_t *)(uintptr_t)(PROSENJIT_USER_TEST_VA + 56u),
+                    __ATOMIC_ACQUIRE);
+                uint64_t sender_cpu = __atomic_load_n(
+                    (volatile uint64_t *)(uintptr_t)(PROSENJIT_USER_TEST_VA + 64u),
+                    __ATOMIC_ACQUIRE);
+                uint32_t message_length = *(volatile uint32_t *)(uintptr_t)
+                    (PROSENJIT_USER_TEST_VA + 88u);
+                volatile uint8_t *message = (volatile uint8_t *)(uintptr_t)
+                    (PROSENJIT_USER_TEST_VA + 80u);
+                if (__atomic_load_n(
+                        (volatile uint8_t *)(uintptr_t)(PROSENJIT_USER_TEST_VA + 48u),
+                        __ATOMIC_ACQUIRE) != 0xA5u ||
+                    receiver_cpu >= 4u || sender_cpu >= 4u ||
+                    receiver_cpu == sender_cpu || message_length != 3u ||
+                    message[0] != 'S' || message[1] != 'M' || message[2] != 'P') {
+                    syscall_serial_write(
+                        "ProsenjitOS: ERROR SMP cross-CPU blocked IPC wake/resume validation failed\\n");
+                    registers[0] = PROSENJIT_SYSCALL_EPERM;
+                    return;
+                }
+                syscall_serial_write(
+                    "ProsenjitOS: SMP cross-CPU blocked IPC wake/resume passed; receiver CPU=");
+                syscall_serial_hex64(receiver_cpu);
+                syscall_serial_write("; sender CPU=");
+                syscall_serial_hex64(sender_cpu);
+                syscall_serial_write("\\n");
             }
 
             /*
