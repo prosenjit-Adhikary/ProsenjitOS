@@ -2002,8 +2002,9 @@ static int kernel_smp_runtime_process_teardown_verify(
         struct pros_cpu_local *cpu = &registry->cpus[i];
         if (cpu->is_bsp)
             continue;
-        if (__atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 1u ||
-            __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 1u ||
+        if (__atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 1u)
+            continue;
+        if (__atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 1u ||
             cpu->logical_id >= 64u) {
             preparation_rc = -3;
             break;
