@@ -1896,9 +1896,8 @@ static int kernel_smp_map_private_user_stack(
 static int kernel_smp_prepare_user_worker_thread(
     struct pros_thread *thread, struct pros_process *process,
     uint64_t tid, uint64_t user_text_start, uint64_t user_text_end,
-    uint64_t user_stack_top)
+    uint64_t user_stack_top, uint64_t user_entry, uint64_t user_argument)
 {
-    uint64_t user_entry = (uint64_t)(uintptr_t)user_preempt_worker_entry;
     struct pros_interrupt_frame *frame;
 
     if (!thread || !process || tid == 0u ||
@@ -1914,6 +1913,7 @@ static int kernel_smp_prepare_user_worker_thread(
          i < sizeof(*frame) / sizeof(uint64_t); ++i)
         ((uint64_t *)frame)[i] = 0u;
     frame->rip = PROSENJIT_USER_CODE_VA + (user_entry - user_text_start);
+    frame->rdi = user_argument;
     frame->cs = 0x1Bu;
     frame->rflags = 0x202u;
     frame->user_rsp = user_stack_top;
@@ -5065,27 +5065,17 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             &worker_thread_2, &init_process, 0x100u,
             (uint64_t)(uintptr_t)__user_text_start,
             (uint64_t)(uintptr_t)__user_text_end,
-            worker_stack_2_va + PROSENJIT_PAGE_SIZE) != 0 ||
+            worker_stack_2_va + PROSENJIT_PAGE_SIZE,
+            (uint64_t)(uintptr_t)user_preempt_worker_entry, 0u) != 0 ||
         kernel_smp_prepare_user_worker_thread(
             &worker_thread_3, &init_process, 0x101u,
             (uint64_t)(uintptr_t)__user_text_start,
             (uint64_t)(uintptr_t)__user_text_end,
-            worker_stack_3_va + PROSENJIT_PAGE_SIZE) != 0) {
+            worker_stack_3_va + PROSENJIT_PAGE_SIZE,
+            (uint64_t)(uintptr_t)user_smp_ipc_sender_entry,
+            smp_ipc_test_handle) != 0) {
         serial_write("ProsenjitOS: ERROR additional CPL3 process workers could not be prepared\n");
         for (;;) __asm__ volatile ("cli; hlt");
-    }
-    {
-        struct pros_interrupt_frame *sender_frame =
-            &worker_thread_3.user_interrupt_frame_storage;
-        uint64_t sender_entry = (uint64_t)(uintptr_t)user_smp_ipc_sender_entry;
-        if (sender_entry < (uint64_t)(uintptr_t)__user_text_start ||
-            sender_entry >= (uint64_t)(uintptr_t)__user_text_end) {
-            serial_write("ProsenjitOS: ERROR SMP IPC sender entry is outside user text\n");
-            for (;;) __asm__ volatile ("cli; hlt");
-        }
-        sender_frame->rip = PROSENJIT_USER_CODE_VA +
-            (sender_entry - (uint64_t)(uintptr_t)__user_text_start);
-        sender_frame->rdi = smp_ipc_test_handle;
     }
     serial_write("ProsenjitOS: second CPL3 thread and private user stack published\n");
     serial_write("ProsenjitOS: additional CPL3 process workers and private stacks published; count=0x0000000000000003\n");
@@ -5175,7 +5165,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             &worker_thread_4, &init_process, 0x102u,
             (uint64_t)(uintptr_t)__user_text_start,
             (uint64_t)(uintptr_t)__user_text_end,
-            worker_stack_4_va + PROSENJIT_PAGE_SIZE) != 0) {
+            worker_stack_4_va + PROSENJIT_PAGE_SIZE,
+            (uint64_t)(uintptr_t)user_preempt_worker_entry, 0u) != 0) {
         serial_write("ProsenjitOS: ERROR CPL3 scheduler reserve worker could not be queued\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
