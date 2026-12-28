@@ -250,7 +250,7 @@ int main(void)
         return 6;
 
     if (ipc_send_cancel_race_test() != 0) {
-        fprintf(stderr, "IPC send/cancel waiter race failed\\n");
+        fprintf(stderr, "IPC send/cancel waiter race failed\n");
         return 7;
     }
 
