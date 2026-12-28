@@ -2,7 +2,7 @@
 
 ## 2026-12-27 — SMP staged baseline status
 
-The staged SMP branch passes exact-head Build/Boot and Security Architecture. UEFI/OVMF four-vCPU proves AP READY/ONLINE admission, AP-local timer/EOI, reschedule-IPI receipt, remote TLB shootdown/ACK and owned-page reclamation, plus a separate BSP CPL3 preemption regression. The current admission predicate permits validated APs, and current-thread/current-process accessors use CPU-local slots with registry/run-queue synchronization. However, AP C-entry still enters `kernel_ap_idle_wait_loop()` after READY and remains there after ONLINE; AP timer dispatch only records tick/EOI and does not invoke scheduler/context-switch code. The log marker `AP scheduler admission states verified; process threads=3; idle CPUs=0` is not proof of AP execution and must not be described as such. Distinct-CPU process-thread execution, AP idle-thread setup, and timer/reschedule-to-scheduler integration remain release blockers. The implementation is on stacked open PRs and is not integrated into `main`.
+The staged SMP branch passes exact-head Build/Boot and Security Architecture. UEFI/OVMF four-vCPU proves AP READY/ONLINE admission, AP-local timer/EOI, reschedule-IPI receipt, remote TLB shootdown/ACK and owned-page reclamation. The AP idle loop is interruptible: after ONLINE, periodic timer interrupts invoke `thread_schedule_interrupt_deferred()` when preemption is due, and the reschedule-IPI path also invokes the scheduler. The BSP admission test verifies stable per-AP current-thread/current-process snapshots and requires process-owned threads to be resident on all three APs; UEFI logs report the per-CPU worker residency. The separate bounded CPL3 timer-preemption regression verifies user-to-user handoffs on the BSP. Remaining limits include >4-vCPU scalability, physical-hardware validation, broad concurrent teardown stress with multiple CPUs resident, x2APIC and CPU hot-plug/stop. The implementation is on stacked open PRs and is not integrated into `main`.
 
 
 
@@ -337,7 +337,7 @@ The cross-platform compatibility master plan, **sole authoritative dependency or
 
 ## Long-term
 - [ ] USB
-- [~] xAPIC four-vCPU BSP+three-AP bring-up, AP-local timer/EOI, reschedule-IPI receipt and remote TLB reclaim verified in staged PRs #902–#948; BSP CPL3 timer preemption verified separately. AP process-thread scheduling/context switching is not yet wired or runtime-proven; not yet merged to main. Higher-vCPU, hot-plug, physical-hardware and exhaustive race validation remain pending
+- [~] xAPIC four-vCPU BSP+three-AP bring-up and process-thread scheduling verified in staged PRs #902–#948, alongside AP-local timer/EOI, reschedule-IPI receipt, remote TLB reclaim and BSP CPL3 timer preemption. Not yet merged to main; higher-vCPU, hot-plug, physical-hardware and broad concurrent teardown/race validation remain pending
 - [ ] Power management
 - [ ] UEFI
 - [ ] Developer SDK
