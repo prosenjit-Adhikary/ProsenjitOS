@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include "cpu_topology.h"
+#include "cpu_local_offsets.h"
 
 #define PROS_CPU_LOCAL_OK 0
 #define PROS_CPU_LOCAL_EINVAL -1
