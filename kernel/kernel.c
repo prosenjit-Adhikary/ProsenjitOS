@@ -2384,11 +2384,11 @@ static int kernel_ap_admit_ready_cpus(uint32_t expected_process_threads)
     }
 
     /*
-     * Require at least one real timer-driven handoff to a process-owned
-     * thread, but do not require one runnable thread per admitted CPU. CPUs
-     * without a runnable thread are valid while parked on their interruptible
-     * private bootstrap/idle stacks. Sample each CPU-local pair twice and
-     * reject in-flight acquire/release publication before classifying it.
+     * Require the fixture's expected APs to publish a registered,
+     * process-owned thread with a saved CPL3 IRET frame. CPUs without a
+     * process worker are valid only when fewer workers than APs were requested
+     * and they remain on interruptible private bootstrap/idle stacks. Sample
+     * each CPU-local pair twice and reject in-flight ownership transitions.
      */
     {
         uint8_t scheduler_snapshot_ready = 0u;
