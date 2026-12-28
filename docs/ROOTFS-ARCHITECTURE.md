@@ -1,8 +1,10 @@
-# Root filesystem publication and VFS lifetime contract
+# Root filesystem publication and native mount lifecycle
 
 ## Scope
 
-The global root is a published view of an already-mounted VFS root directory. Publishing it does not discover a boot device, select a partition, mount a filesystem, create a process root/current directory, or authorize an init process.
+The kernel has a global root publication layer and a storage-level native-root mount lifecycle. Given an already authenticated boot block device, the storage layer scans its bounded MBR/GPT partition table, selects exactly one valid ProsenjitFS candidate, mounts it, publishes the live root, and proves that an owned root snapshot can resolve `/`.
+
+The storage mount API does not authenticate the boot device. A caller must pass only the uniquely resolved boot device; a BIOS drive number or EDD record alone is not a block-device identity or authorization token.
 
 ## Ownership and lifetime
 
@@ -11,6 +13,14 @@ The global root is a published view of an already-mounted VFS root directory. Pu
 - Each acquired root snapshot owns a vnode reference and carries a nonzero generation.
 - A snapshot must be released exactly once; callers must not copy or reuse an active snapshot token.
 - The VFS mount lifecycle pin prevents mount deactivation while a publisher or unpublisher is operating on the mount object.
+- Native mount state and the partition-device view use stable kernel-owned storage for the complete mount lifetime.
+
+## Mount and rollback
+
+- The selector scans every partition on the supplied device, accepts only a unique valid ProsenjitFS candidate, and fails closed on I/O errors, corruption, or multiple candidates.
+- FAT/exFAT compatibility providers are not considered root candidates.
+- Mount and publication are separate steps. If publication fails, the filesystem mount is rolled back; a failed rollback remains explicitly retryable.
+- A successful mount performs an owned root snapshot and root-directory lookup before returning success.
 
 ## Unpublish and teardown
 
@@ -18,14 +28,29 @@ Unpublish first prevents new snapshots by removing the published pointers under 
 
 A failed or busy unmount is retryable. It must not clear the draining barrier or allow another root to be published prematurely.
 
+## Init-image boundary
+
+The kernel init-image loader acquires an owned snapshot of the published root, validates that its mount and root vnode are still the active directory root, and holds the snapshot while opening, reading, and admitting `/init`. It releases the snapshot before changing the target process address space.
+
+This is not production init authorization or launch. The immutable signing-key trust authority, signed-image policy, process root/cwd ownership, and initial process/thread creation remain separate gates. The loader must not be invoked by normal boot until those gates are complete.
+
 ## Concurrency rules
 
 - Publication, snapshot admission, and unpublish serialize through the rootfs publication lock.
 - The lock is acquired with local interrupts disabled in kernel builds, and must not be held across blocking I/O, callbacks, or scheduler waits.
 - Vnode references are acquired before a snapshot is exposed and released exactly once.
 - Mount lifecycle pins are not substitutes for the external storage lifetime of the mount object; callers must keep the mount allocation alive through completion of unmount.
-- This slice does not claim full SMP production acceptance or prove integration with the process root/cwd model.
+- This lifecycle slice does not claim that process-root ownership or full SMP production acceptance is complete.
 
-## Deferred integration
+## Remaining boot integration
 
-Boot-device discovery, root partition selection, native ProsenjitFS mounting, process root/cwd binding, and `/init` launch remain separate milestones. A published root is not proof that any of those steps have completed.
+The following are still required before a complete native root boot can be claimed:
+
+1. Enumerate supported storage controllers and retain immutable device/port identity.
+2. Resolve the BIOS EDD/EDD3 locator to exactly one enumerated block device; reject missing, mismatched, or ambiguous matches.
+3. Invoke native-root mount only with that resolved device from the real boot path.
+4. Attach process root and cwd using the unified process registry/lifetime protocol; integrate exit/reap and mount draining.
+5. Provision an immutable executable trust authority, verify the signed `/init` image, and launch it through the authorized initial-process path.
+6. Validate native BIOS and UEFI boot, failure rollback, storage I/O faults, SMP lifetime races, and multi-vCPU runtime behavior.
+
+No FAT/exFAT boot-root fallback is permitted.
