@@ -765,98 +765,98 @@ jobs:
             exit 1
           fi
           echo "UEFI/OVMF four-vCPU AP startup, multi-AP scheduling, reschedule IPI/EOI, remote TLB shootdown/ACK/reclaim, cross-CPU IPC wake/resume, multi-CPU process/thread teardown, deferred stack reclamation and post-SMP CPL3 validation passed."
-                    # Exercise CPU topology and lifecycle beyond the original four-vCPU gate.
-                    # The fixture intentionally has three user workers (including the cross-CPU
-                    # IPC sender); every additional AP must still reach ONLINE, receive IPIs,
-                    # and participate in safe process teardown even when its run queue is idle.
-                    cp "$OVMF_VARS_TEMPLATE" build/OVMF_VARS_8CPU.fd
-                    set +e
-                    timeout -k 2s 120s qemu-system-x86_64 \
-                      -machine q35,accel=tcg \
-                      -cpu max \
-                      -m 2048M \
-                      -smp 8 \
-                      -drive if=pflash,format=raw,unit=0,file="$OVMF_CODE",readonly=on \
-                      -drive if=pflash,format=raw,unit=1,file=build/OVMF_VARS_8CPU.fd \
-                      -boot order=d \
-                      -cdrom build/prosenjitOS.iso \
-                      -device qemu-xhci,id=usb \
-                      -display none \
-                      -serial stdio \
-                      -no-reboot \
-                      -no-shutdown \
-                      -d int,guest_errors \
-                      -D build/qemu-uefi-8cpu-debug.log 2>&1 | tee build/qemu-uefi-8cpu-serial.log
-                    pipeline_status=( "${PIPESTATUS[@]}" )
-                    qemu_status=${pipeline_status[0]:-1}
-                    tee_status=${pipeline_status[1]:-1}
-                    set -e
-          
-                    if (( qemu_status != 0 && qemu_status != 124 )); then
-                      echo "::error::Eight-vCPU UEFI QEMU exited with unexpected status: $qemu_status"
-                      exit "$qemu_status"
-                    fi
-                    if (( tee_status != 0 )) || [[ ! -s build/qemu-uefi-8cpu-serial.log ]]; then
-                      echo "::error::Eight-vCPU UEFI QEMU serial log is missing or incomplete."
-                      exit 1
-                    fi
-          
-                    require_uefi_8cpu_log() {
-                      local marker="$1"
-                      if ! grep -Fq "$marker" build/qemu-uefi-8cpu-serial.log; then
-                        echo "::error::Missing eight-vCPU SMP milestone: $marker"
-                        grep -E 'ACPI MADT|AP private|AP online/scheduler|AP periodic local|scheduler admission states|reschedule IPI|TLB shootdown|cross-CPU blocked IPC|process/thread teardown|CPL3 timer' build/qemu-uefi-8cpu-serial.log || true
-                        exit 1
-                      fi
-                    }
-          
-                    require_uefi_8cpu_log "ProsenjitOS: ACPI MADT parsed; CPUs=0x0000000000000008"
-                    require_uefi_8cpu_log "ProsenjitOS: AP private IDT/GDT/TSS and bootstrap/IST stack preparation validated; candidates=0x0000000000000007"
-                    for cpu in 1 2 3 4 5 6 7; do
-                      cpu_hex="$(printf '0x%016x' "$cpu")"
-                      require_uefi_8cpu_log "ProsenjitOS: AP online/scheduler admission passed; CPU=$cpu_hex"
-                    done
-                    require_uefi_8cpu_log "ProsenjitOS: AP periodic local timer runtime validation passed; ONLINE=0x0000000000000008"
-                    require_uefi_8cpu_log "ProsenjitOS: AP scheduler admission states verified; process threads=0x0000000000000003; idle CPUs=0x0000000000000004; kernel threads=0x0000000000000000"
-                    require_uefi_8cpu_log "ProsenjitOS: SMP runtime reschedule IPI fanout + EOI passed; remote targets=0x0000000000000007"
-                    tlb_runtime_line="$(grep -F "ProsenjitOS: SMP runtime TLB shootdown + ACK + owned-page reclaim passed; remote targets=" build/qemu-uefi-8cpu-serial.log | head -n1)"
-                    if [[ -z "$tlb_runtime_line" ]]; then
-                      echo "::error::Eight-vCPU run has no successful remote TLB shootdown/reclaim marker."
-                      exit 1
-                    fi
-                    python3 - "$tlb_runtime_line" <<'PY'
-                    import re
-                    import sys
-          
-                    line = sys.argv[1]
-                    match = re.search(
-                        r"remote targets=0x([0-9A-Fa-f]{16}); active mask=0x([0-9A-Fa-f]{16})",
-                        line,
-                    )
-                    if not match:
-                        raise SystemExit("Malformed eight-vCPU TLB runtime marker: " + line)
-                    remote_targets = int(match.group(1), 16)
-                    active_mask = int(match.group(2), 16)
-                    resident_cpus = active_mask.bit_count()
-                    if remote_targets != 3 or resident_cpus != 4 or not (active_mask & 1):
-                        raise SystemExit(
-                            "Expected BSP + exactly three remote process-resident CPUs; "
-                            f"got remote_targets={remote_targets}, active_mask=0x{active_mask:016X}"
-                        )
-                    print(
-                        "Eight-vCPU TLB residency verified: BSP + three remote active CPUs; "
-                        f"active_mask=0x{active_mask:016X}"
-                    )
-                    PY
-                    require_uefi_8cpu_log "ProsenjitOS: SMP cross-CPU blocked IPC wake/resume passed; receiver CPU="
-                    require_uefi_8cpu_log "ProsenjitOS: SMP multi-CPU process/thread teardown and deferred stack reclamation passed; remote targets=0x0000000000000007"
-                    require_uefi_8cpu_log "ProsenjitOS: CPL3 timer-driven user-to-user preemption passed; handoffs="
-                    if grep -Eq 'ProsenjitOS: ERROR |ProsenjitOS: CPU exception vector|ProsenjitOS: exception error code|ProsenjitOS: triple fault' build/qemu-uefi-8cpu-serial.log; then
-                      echo "::error::Eight-vCPU UEFI SMP runtime emitted a kernel error or CPU exception."
-                      grep -En 'ProsenjitOS: ERROR |ProsenjitOS: CPU exception vector|ProsenjitOS: exception error code|ProsenjitOS: triple fault' build/qemu-uefi-8cpu-serial.log || true
-                      exit 1
-                    fi
-                    echo "UEFI/OVMF eight-vCPU validation passed: all seven APs ONLINE with timer/EOI, all-seven IPI fanout, all-seven process/thread teardown, three-AP TLB/IPC workload, idle-CPU admission and CPL3 preemption."
+          # Exercise CPU topology and lifecycle beyond the original four-vCPU gate.
+          # The fixture intentionally has three user workers (including the cross-CPU
+          # IPC sender); every additional AP must still reach ONLINE, receive IPIs,
+          # and participate in safe process teardown even when its run queue is idle.
+          cp "$OVMF_VARS_TEMPLATE" build/OVMF_VARS_8CPU.fd
+          set +e
+          timeout -k 2s 120s qemu-system-x86_64 \
+            -machine q35,accel=tcg \
+            -cpu max \
+            -m 2048M \
+            -smp 8 \
+            -drive if=pflash,format=raw,unit=0,file="$OVMF_CODE",readonly=on \
+            -drive if=pflash,format=raw,unit=1,file=build/OVMF_VARS_8CPU.fd \
+            -boot order=d \
+            -cdrom build/prosenjitOS.iso \
+            -device qemu-xhci,id=usb \
+            -display none \
+            -serial stdio \
+            -no-reboot \
+            -no-shutdown \
+            -d int,guest_errors \
+            -D build/qemu-uefi-8cpu-debug.log 2>&1 | tee build/qemu-uefi-8cpu-serial.log
+          pipeline_status=( "${PIPESTATUS[@]}" )
+          qemu_status=${pipeline_status[0]:-1}
+          tee_status=${pipeline_status[1]:-1}
+          set -e
+
+          if (( qemu_status != 0 && qemu_status != 124 )); then
+            echo "::error::Eight-vCPU UEFI QEMU exited with unexpected status: $qemu_status"
+            exit "$qemu_status"
+          fi
+          if (( tee_status != 0 )) || [[ ! -s build/qemu-uefi-8cpu-serial.log ]]; then
+            echo "::error::Eight-vCPU UEFI QEMU serial log is missing or incomplete."
+            exit 1
+          fi
+
+          require_uefi_8cpu_log() {
+            local marker="$1"
+            if ! grep -Fq "$marker" build/qemu-uefi-8cpu-serial.log; then
+              echo "::error::Missing eight-vCPU SMP milestone: $marker"
+              grep -E 'ACPI MADT|AP private|AP online/scheduler|AP periodic local|scheduler admission states|reschedule IPI|TLB shootdown|cross-CPU blocked IPC|process/thread teardown|CPL3 timer' build/qemu-uefi-8cpu-serial.log || true
+              exit 1
+            fi
+          }
+
+          require_uefi_8cpu_log "ProsenjitOS: ACPI MADT parsed; CPUs=0x0000000000000008"
+          require_uefi_8cpu_log "ProsenjitOS: AP private IDT/GDT/TSS and bootstrap/IST stack preparation validated; candidates=0x0000000000000007"
+          for cpu in 1 2 3 4 5 6 7; do
+            cpu_hex="$(printf '0x%016x' "$cpu")"
+            require_uefi_8cpu_log "ProsenjitOS: AP online/scheduler admission passed; CPU=$cpu_hex"
+          done
+          require_uefi_8cpu_log "ProsenjitOS: AP periodic local timer runtime validation passed; ONLINE=0x0000000000000008"
+          require_uefi_8cpu_log "ProsenjitOS: AP scheduler admission states verified; process threads=0x0000000000000003; idle CPUs=0x0000000000000004; kernel threads=0x0000000000000000"
+          require_uefi_8cpu_log "ProsenjitOS: SMP runtime reschedule IPI fanout + EOI passed; remote targets=0x0000000000000007"
+          tlb_runtime_line="$(grep -F "ProsenjitOS: SMP runtime TLB shootdown + ACK + owned-page reclaim passed; remote targets=" build/qemu-uefi-8cpu-serial.log | head -n1)"
+          if [[ -z "$tlb_runtime_line" ]]; then
+            echo "::error::Eight-vCPU run has no successful remote TLB shootdown/reclaim marker."
+            exit 1
+          fi
+          python3 - "$tlb_runtime_line" <<'PY'
+          import re
+          import sys
+
+          line = sys.argv[1]
+          match = re.search(
+              r"remote targets=0x([0-9A-Fa-f]{16}); active mask=0x([0-9A-Fa-f]{16})",
+              line,
+          )
+          if not match:
+              raise SystemExit("Malformed eight-vCPU TLB runtime marker: " + line)
+          remote_targets = int(match.group(1), 16)
+          active_mask = int(match.group(2), 16)
+          resident_cpus = active_mask.bit_count()
+          if remote_targets != 3 or resident_cpus != 4 or not (active_mask & 1):
+              raise SystemExit(
+                  "Expected BSP + exactly three remote process-resident CPUs; "
+                  f"got remote_targets={remote_targets}, active_mask=0x{active_mask:016X}"
+              )
+          print(
+              "Eight-vCPU TLB residency verified: BSP + three remote active CPUs; "
+              f"active_mask=0x{active_mask:016X}"
+          )
+          PY
+          require_uefi_8cpu_log "ProsenjitOS: SMP cross-CPU blocked IPC wake/resume passed; receiver CPU="
+          require_uefi_8cpu_log "ProsenjitOS: SMP multi-CPU process/thread teardown and deferred stack reclamation passed; remote targets=0x0000000000000007"
+          require_uefi_8cpu_log "ProsenjitOS: CPL3 timer-driven user-to-user preemption passed; handoffs="
+          if grep -Eq 'ProsenjitOS: ERROR |ProsenjitOS: CPU exception vector|ProsenjitOS: exception error code|ProsenjitOS: triple fault' build/qemu-uefi-8cpu-serial.log; then
+            echo "::error::Eight-vCPU UEFI SMP runtime emitted a kernel error or CPU exception."
+            grep -En 'ProsenjitOS: ERROR |ProsenjitOS: CPU exception vector|ProsenjitOS: exception error code|ProsenjitOS: triple fault' build/qemu-uefi-8cpu-serial.log || true
+            exit 1
+          fi
+          echo "UEFI/OVMF eight-vCPU validation passed: all seven APs ONLINE with timer/EOI, all-seven IPI fanout, all-seven process/thread teardown, three-AP TLB/IPC workload, idle-CPU admission and CPL3 preemption."
 
       - name: Test native Stage-2 EDD firmware response variants
         if: ${{ !cancelled() && steps.changes.outputs.native_build == 'true' && steps.changes.outputs.native_boot == 'true' }}
