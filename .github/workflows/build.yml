@@ -514,7 +514,7 @@ jobs:
             echo "::error::tee failed while recording no-APIC QEMU output: $tee_status"
             exit "$tee_status"
           fi
-          if ! grep -Eq 'boot CPU features MSR/PAE/APIC = 0x[0-9A-F]{16}/0x[0-9A-F]{16}/0x0000000000000000' build/qemu-noapic-serial.log; then
+          if ! grep -Eq 'BSP CPUID MSR/PAE/APIC/LM/NX/x2APIC = 0x[0-9A-F]{16}/0x[0-9A-F]{16}/0x0000000000000000/0x[0-9A-F]{16}/0x[0-9A-F]{16}/0x[0-9A-F]{16}' build/qemu-noapic-serial.log; then
             echo "::error::No-APIC QEMU did not report CPUID.APIC clear"
             cat build/qemu-noapic-serial.log
             exit 1
@@ -734,7 +734,7 @@ jobs:
           echo "UEFI/OVMF four-vCPU AP startup, multi-AP scheduling, reschedule IPI/EOI, remote TLB shootdown/ACK/reclaim, cross-CPU IPC wake/resume, multi-CPU process/thread teardown, deferred stack reclamation and post-SMP CPL3 validation passed."
 
       - name: Test native Stage-2 EDD firmware response variants
-        if: steps.changes.outputs.native_build == 'true' && steps.changes.outputs.native_boot == 'true'
+        if: ${{ !cancelled() && steps.changes.outputs.native_build == 'true' && steps.changes.outputs.native_boot == 'true' }}
         run: bash scripts/test_bios_edd_stage2_fixture.sh
       - name: Boot-test native BIOS image in QEMU
         if: ${{ !cancelled() && steps.changes.outputs.native_boot == 'true' && steps.build_artifacts.outcome == 'success' }}

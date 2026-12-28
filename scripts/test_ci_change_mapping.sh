@@ -526,4 +526,14 @@ run_case pci-bar-api kernel/include/pci.h \
 run_case pci-resource-architecture docs/PCI-RESOURCE-ARCHITECTURE.md \
   doc_check true kernel_build false iso_build false iso_boot false native_build false native_boot false
 
+# Workflow contracts: keep the No-APIC matcher aligned with the current CPUID
+# diagnostic, and ensure the native EDD fixture runs after earlier test failures.
+WORKFLOW="$ROOT/.github/workflows/build.yml"
+grep -Fq "BSP CPUID MSR/PAE/APIC/LM/NX/x2APIC =" "$WORKFLOW"
+grep -Fq "native_build == 'true' && steps.changes.outputs.native_boot == 'true' }}" "$WORKFLOW"
+if grep -Fq "if: steps.changes.outputs.native_build == 'true' && steps.changes.outputs.native_boot == 'true'" "$WORKFLOW"; then
+  echo "Stage-2 EDD fixture must not inherit the implicit success() condition" >&2
+  exit 1
+fi
+
 echo "ProsenjitOS CI changed-path dependency mapping tests passed."
