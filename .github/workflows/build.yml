@@ -277,6 +277,8 @@ jobs:
           set -euo pipefail
           bash -n scripts/test_smp_scheduler_lock_contract.sh
           bash scripts/test_smp_scheduler_lock_contract.sh
+          bash -n scripts/test_smp_ipc_sender_frame_contract.sh
+          bash scripts/test_smp_ipc_sender_frame_contract.sh
 
       - name: Build kernel and only the required boot artifacts
         id: build_artifacts
