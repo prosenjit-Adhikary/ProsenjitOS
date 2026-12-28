@@ -40,9 +40,30 @@ thread_context_switch:
 
 extern thread_bootstrap
 thread_start_trampoline:
-    ; r12 is intentionally reserved as the bootstrap thread pointer.
+    ; r12 is intentionally reserved as the bootstrap thread pointer. A first
+    ; run may arrive from either a cooperative RET frame or an interrupt IRET
+    ; frame. Do not inherit either frame's transient RSP: re-anchor execution
+    ; at the selected thread's own guarded kernel stack before the first CALL.
+    test r12, r12
+    jz .bad_initial_stack
+    mov rax, [r12 + 336]       ; pros_thread.kernel_stack_base
+    test rax, rax
+    jz .bad_initial_stack
+    mov rcx, [r12 + 344]       ; pros_thread.kernel_stack_size
+    test rcx, rcx
+    jz .bad_initial_stack
+    add rax, rcx
+    jc .bad_initial_stack
+    test rax, 0xF
+    jnz .bad_initial_stack
+    mov rsp, rax
     mov rdi, r12
     call thread_bootstrap
     ud2
+.bad_initial_stack:
+    cli
+.halt_bad_initial_stack:
+    hlt
+    jmp .halt_bad_initial_stack
 
 section .note.GNU-stack noalloc noexec nowrite progbits
