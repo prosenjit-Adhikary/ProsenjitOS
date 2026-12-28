@@ -2341,3 +2341,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - This is BSP/PIC timer preemption within one process/address space. It does not establish separate-process scheduling, AP scheduler participation, cross-CPU run-queue safety, or remote TLB shootdown.
 - The build still emits the pre-existing NASM `implicit DEFAULT ABS is deprecated` warning at `boot/entry.asm:154`; no new warning attributable to these CPU/segment changes was found in the recorded build output.
 - This note is a validation snapshot for the listed code heads. The documentation synchronization commit itself must pass fresh exact-head Build/Boot and Security Architecture workflows before PR #888 is marked ready.
+
+
+## 2026-12-28 — Register legacy PS/2 keyboard as a native INPUT driver
+
+- Added a platform-bus identity for the existing 8042 first-port keyboard and registered it as `ps2-8042-keyboard` with the generic driver manager.
+- Preserved the existing Set-1 decoder, bounded event queue, ISR33 save/restore and PIC EOI path; boot now initializes the queue first and binds the keyboard after driver-manager self-test.
+- Probe enables the first controller port, requests keyboard scanning and requires the ACK before unmasking IRQ1. Probe failure calls the ABI-v2 `probe_abort` hook.
+- Remove masks PIC IRQ1, stops scanning best-effort, disables the first PS/2 port and leaves IRQ1 disabled. The unbind fails closed if controller quiescence/configuration cannot be completed.
+- This is a native PS/2 input-driver registration milestone only. No USB HID, mouse, NIC, AHCI or NVMe driver is implied. QEMU boot and source-contract CI are still required on the exact PR head; a boot marker does not prove injected key delivery to a userspace desktop.
