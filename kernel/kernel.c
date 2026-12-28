@@ -2128,12 +2128,30 @@ static int kernel_smp_runtime_process_teardown_verify(
             preparation_rc = -9;
     }
 
+    serial_write("ProsenjitOS: SMP teardown residency gate finished; preparation-rc=");
+    serial_hex64((uint64_t)(int64_t)preparation_rc);
+    serial_write("; prepared=");
+    serial_hex64(prepared_count);
+    serial_write("; expected=");
+    serial_hex64(expected_remote_targets);
+    serial_write("\\n");
+
     /* process_exit()/process_wait() require local IRQs masked. AP interrupts
      * remain enabled and continue servicing the remote reschedule requests. */
+    serial_write("ProsenjitOS: SMP teardown entering process_exit\\n");
     __asm__ volatile ("pushfq; popq %0; cli" : "=r"(irq_flags) : : "memory");
     exit_rc = process_exit(&kernel_smp_teardown_process, 1337);
-    if (exit_rc == 0)
+    serial_write("ProsenjitOS: SMP teardown process_exit returned; rc=");
+    serial_hex64((uint64_t)(int64_t)exit_rc);
+    serial_write("\\n");
+    if (exit_rc == 0) {
         wait_rc = process_wait(parent, KERNEL_SMP_TEARDOWN_TEST_PID, &exit_code);
+        serial_write("ProsenjitOS: SMP teardown process_wait returned; rc=");
+        serial_hex64((uint64_t)(int64_t)wait_rc);
+        serial_write("; exit-code=");
+        serial_hex64((uint64_t)(int64_t)exit_code);
+        serial_write("\\n");
+    }
     if (irq_flags & (1ULL << 9))
         __asm__ volatile ("sti" : : : "memory");
 
