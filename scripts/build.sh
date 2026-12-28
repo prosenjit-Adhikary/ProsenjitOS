@@ -81,6 +81,15 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic \
     -I"$ROOT/kernel/include" \
     "$ROOT/kernel/initramfs.c" "$ROOT/tests/initramfs_test.c" \
     -o "$BUILD/initramfs_test"
+
+# Enforce the global-root/VFS lifecycle architecture contract.
+bash "$ROOT/scripts/test_rootfs_architecture_contract.sh"
+
+# Exercise global root publication, pinned snapshots, and concurrent unpublish.
+gcc -std=c11 -Wall -Wextra -Werror -pthread -DPROS_ROOTFS_HOST_TEST \
+    -I"$ROOT/kernel/include" "$ROOT/kernel/rootfs.c" \
+    "$ROOT/tests/rootfs_lifecycle_test.c" -o "$BUILD/rootfs_lifecycle_test"
+"$BUILD/rootfs_lifecycle_test"
 "$BUILD/initramfs_test"
 
 # Validate bounded ACPI MADT decoding, RSDT/XSDT discovery and Multiboot2 RSDP extraction.

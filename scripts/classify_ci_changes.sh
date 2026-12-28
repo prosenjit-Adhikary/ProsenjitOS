@@ -32,9 +32,9 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   [[ -n "$path" ]] || continue
 
   case "$path" in
-    *.md|*.markdown|boot/native_*|include/abi/boot.h|kernel/boot_protocol.c|kernel/include/boot_protocol.h)
-      # Boot producers, shared wire ABI, and parser changes must be checked
-      # against the documented architecture even when no Markdown changed.
+    *.md|*.markdown|boot/native_*|include/abi/boot.h|kernel/boot_protocol.c|kernel/include/boot_protocol.h|kernel/rootfs.c|kernel/include/rootfs.h|kernel/vfs.c|kernel/include/vfs.h)
+      # Boot and root-filesystem lifecycle changes must be checked against
+      # their documented architecture even when no Markdown changed.
       doc_check=true
       ;;
   esac
