@@ -9,12 +9,15 @@
 
 #define PROS_DISPLAY_MAX_WIDTH 16384u
 #define PROS_DISPLAY_MAX_HEIGHT 16384u
+#define PROS_DISPLAY_FORMAT_XRGB8888 1u
+#define PROS_DISPLAY_FORMAT_RGBX8888 2u
+#define PROS_DISPLAY_FORMAT_BGRX8888 3u
 
 struct pros_display_info {
     uint32_t width;
     uint32_t height;
-    uint32_t pitch;
-    uint32_t format;
+    uint32_t pitch; /* destination row stride in bytes */
+    uint32_t format; /* physical framebuffer pixel layout */
     uint64_t framebuffer;
     uint64_t framebuffer_size;
 };

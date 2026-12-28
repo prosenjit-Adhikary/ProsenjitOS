@@ -43,6 +43,7 @@
 #include "netproto.h"
 #include "device_broker.h"
 #include "display.h"
+#include "framebuffer.h"
 #include "ata_pio.h"
 #include "partition.h"
 #include "storage.h"
@@ -2469,6 +2470,22 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: display-device binding self-test passed\n");
+
+    if (boot_acpi_snapshot_valid &&
+        boot_acpi_snapshot_header.framebuffer_format !=
+            PROSENJIT_BOOT_FRAMEBUFFER_NONE) {
+        int framebuffer_rc =
+            pros_framebuffer_driver_init(&boot_acpi_snapshot_header);
+        if (framebuffer_rc == PROS_DRIVER_OK) {
+            serial_write("ProsenjitOS: boot framebuffer MMIO driver bound\n");
+        } else {
+            serial_write("ProsenjitOS: boot framebuffer unavailable rc=");
+            serial_hex64((uint64_t)(int64_t)framebuffer_rc);
+            serial_write("\n");
+        }
+    } else {
+        serial_write("ProsenjitOS: no boot framebuffer supplied; text console remains active\n");
+    }
 
     {
         int network_selftest_rc = pros_net_selftest();
