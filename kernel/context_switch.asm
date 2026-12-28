@@ -41,42 +41,55 @@ thread_context_switch:
 extern thread_bootstrap
 extern kernel_smp_thread_start_trace
 thread_start_trampoline:
-    ; The GS base is the executing CPU-local record; logical_id is its first
-    ; dword. Keep one independent trace slot per AP so concurrent first-run
-    ; failures can be diagnosed without serial output from interrupt context.
-    mov eax, dword [gs:0]
-    cmp eax, 64
-    jae .bad_initial_stack
-    imul rcx, rax, 48
-    lea rdx, [rel kernel_smp_thread_start_trace]
-    add rdx, rcx
-    mov [rdx + 0], rsp
-    mov [rdx + 8], r12
-    mov qword [rdx + 40], 1       ; entry frame captured
-
-    ; A first run may arrive from either a cooperative RET frame or an
-    ; interrupt IRET frame. Validate and re-anchor execution on its owned
-    ; guarded stack before the first C CALL.
+    ; r12 is the selected thread object. Use its immutable CPU-affinity mask
+    ; to choose a per-CPU trace slot without touching GS before diagnosis.
     test r12, r12
     jz .bad_initial_stack
+    mov rax, [r12 + 408]          ; pros_thread.cpu_affinity_mask
+    test rax, rax
+    jz .trace_cpu_zero
+    bsf rcx, rax
+    jmp .trace_cpu_ready
+.trace_cpu_zero:
+    xor ecx, ecx
+.trace_cpu_ready:
+    cmp rcx, 64
+    jae .bad_initial_stack
+    imul rcx, rcx, 56             ; seven qwords per CPU record
+    lea r8, [rel kernel_smp_thread_start_trace]
+    add r8, rcx
+    mov [r8 + 0], rsp             ; entry RSP
+    mov [r8 + 8], r12             ; thread pointer
+    mov qword [r8 + 40], 1        ; entry frame captured
+
     mov rax, [r12 + 336]          ; pros_thread.kernel_stack_base
-    mov [rdx + 16], rax
-    mov qword [rdx + 40], 2       ; stack base captured
+    mov [r8 + 16], rax
+    mov qword [r8 + 40], 2        ; stack base captured
     test rax, rax
     jz .bad_initial_stack
     mov rcx, [r12 + 344]          ; pros_thread.kernel_stack_size
-    mov [rdx + 24], rcx
-    mov qword [rdx + 40], 3       ; stack size captured
+    mov [r8 + 24], rcx
+    mov qword [r8 + 40], 3        ; stack size captured
     test rcx, rcx
     jz .bad_initial_stack
     add rax, rcx
     jc .bad_initial_stack
-    mov [rdx + 32], rax
-    mov qword [rdx + 40], 4       ; computed stack top captured
+    mov [r8 + 32], rax
+    mov qword [r8 + 40], 4        ; computed stack top captured
+
+    ; Read active kernel GS_BASE without dereferencing GS.
+    mov ecx, 0xC0000101           ; IA32_GS_BASE
+    rdmsr
+    shl rdx, 32
+    or rax, rdx
+    mov [r8 + 48], rax            ; active GS_BASE
+    mov qword [r8 + 40], 5        ; GS_BASE captured
+
+    mov rax, [r8 + 32]
     test rax, 0xF
     jnz .bad_initial_stack
     mov rsp, rax
-    mov qword [rdx + 40], 5       ; owned aligned RSP installed
+    mov qword [r8 + 40], 6        ; owned aligned RSP installed
     mov rdi, r12
     call thread_bootstrap
     ud2
@@ -85,5 +98,4 @@ thread_start_trampoline:
 .halt_bad_initial_stack:
     hlt
     jmp .halt_bad_initial_stack
-
 section .note.GNU-stack noalloc noexec nowrite progbits
