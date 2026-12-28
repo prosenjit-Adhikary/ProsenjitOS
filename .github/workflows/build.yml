@@ -264,12 +264,20 @@ jobs:
         if: steps.changes.outputs.timer_tests == 'true'
         run: |
           set -euo pipefail
+          echo "BEGIN timer IRQ syntax"
           bash -n scripts/test_timer_irq_assembly.sh
+          echo "PASS timer IRQ syntax"
           bash scripts/test_timer_irq_assembly.sh
+          echo "BEGIN segment-state syntax"
           bash -n scripts/test_segment_state_assembly.sh
-          bash scripts/test_segment_state_assembly.sh
+          echo "PASS segment-state syntax"
+          bash -x scripts/test_segment_state_assembly.sh
+          echo "PASS segment-state runtime"
+          echo "BEGIN kernel-stack syntax"
           bash -n scripts/test_kernel_stack_guard.sh
-          bash scripts/test_kernel_stack_guard.sh
+          echo "PASS kernel-stack syntax"
+          bash -x scripts/test_kernel_stack_guard.sh
+          echo "PASS kernel-stack runtime"
 
       - name: Validate SMP scheduler admission and CPL3 handoff contracts
         if: steps.changes.outputs.kernel_build == 'true'
