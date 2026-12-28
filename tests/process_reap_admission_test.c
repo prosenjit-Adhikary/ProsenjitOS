@@ -221,8 +221,9 @@ int main(void)
     if (pthread_create(&remote_release_thread, 0,
                        remote_cpu_release_worker, &remote_context) != 0)
         return 1;
-    if (process_exit(&child_remote, 99) != 0 ||
-        pthread_join(remote_release_thread, &remote_worker_result) != 0 ||
+    int remote_exit_rc = process_exit(&child_remote, 99);
+    int remote_join_rc = pthread_join(remote_release_thread, &remote_worker_result);
+    if (remote_exit_rc != 0 || remote_join_rc != 0 ||
         remote_worker_result != 0 ||
         process_state(&child_remote) != PROS_PROCESS_ZOMBIE ||
         __atomic_load_n(&child_remote.reaping, __ATOMIC_ACQUIRE) !=
