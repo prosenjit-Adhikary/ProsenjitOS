@@ -84,7 +84,7 @@ run_case paging-contract-test scripts/test_paging_lock_contracts.sh \
   paging_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true desktop_tests true security_service_tests true timer_tests true
 
 run_case cpu-local-host-test tests/cpu_local_test.c \
-  kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true timer_tests true
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
 
 run_case cpu-arch-host-test tests/cpu_arch_test.c \
   kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true timer_tests true
@@ -249,13 +249,28 @@ run_case qemu-timeout-policy scripts/test_qemu_boot_timeout.sh \
   qemu_policy_tests true kernel_build false iso_boot false
 
 run_case workflow-change .github/workflows/build.yml \
-  ci_mapping_tests true qemu_policy_tests true kernel_build true desktop_tests true security_service_tests true pmm_tests true paging_tests true timer_tests true fs_diag true iso_build true iso_boot true native_build true native_boot true
+  doc_check true ci_mapping_tests true qemu_policy_tests true kernel_build true desktop_tests true security_service_tests true pmm_tests true paging_tests true timer_tests true fs_diag true iso_build true iso_boot true native_build true native_boot true
 
 run_case cpu-local-identity-registry kernel/cpu_local.c \
-  kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+
+run_case cpu-local-abi kernel/include/cpu_local.h \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+
+run_case smp-ipi-runtime kernel/smp_ipi.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+
+run_case smp-ipi-assembly-contract scripts/test_smp_ipi_assembly.sh \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+
+run_case tlb-ipi-contract scripts/test_tlb_ipi_contract.sh \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+
+run_case smp-ipi-host-test tests/smp_ipi_test.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
 
 run_case cpu-local-offline-candidate tests/cpu_local_test.c \
-  kernel_build true iso_build true iso_boot true native_build false native_boot false timer_tests true fs_diag true
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
 
 run_case ap-current-cpu-resolver kernel/kernel.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
@@ -276,10 +291,10 @@ run_case sync-source-contract scripts/test_sync_architecture_contracts.py \
   doc_check true kernel_build false iso_build false iso_boot false native_build false native_boot false
 
 run_case cpu-local-identity-registry kernel/cpu_local.c \
-  kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
 
 run_case cpu-local-offline-candidate tests/cpu_local_test.c \
-  kernel_build true iso_build true iso_boot true native_build false native_boot false timer_tests true fs_diag true
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
 
 run_case ap-current-cpu-resolver kernel/kernel.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
