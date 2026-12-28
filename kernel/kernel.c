@@ -3254,6 +3254,25 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         if (grub_adapter_rc != 0) {
             serial_write("ProsenjitOS: ERROR GRUB Multiboot2 to Boot Protocol v1 translation rc=");
             serial_hex64((uint64_t)(int64_t)grub_adapter_rc);
+            if (grub_adapter_rc <= -101 && grub_adapter_rc >= -128) {
+                const struct pros_boot_v1_header *failed_header =
+                    (const struct pros_boot_v1_header *)grub_boot_v1_storage;
+                serial_write("; Boot Protocol parser rc=");
+                serial_hex64((uint64_t)(int64_t)(grub_adapter_rc + 100));
+                serial_write("; total/mmap-offset/count/entry=");
+                serial_hex64(failed_header->total_size); serial_write("/");
+                serial_hex64(failed_header->mmap_offset); serial_write("/");
+                serial_hex64(failed_header->mmap_count); serial_write("/");
+                serial_hex64(failed_header->mmap_entry_size);
+                serial_write("; modules-offset/count/entry=");
+                serial_hex64(failed_header->modules_offset); serial_write("/");
+                serial_hex64(failed_header->modules_count); serial_write("/");
+                serial_hex64(failed_header->module_entry_size);
+                serial_write("; framebuffer-phys/size/format=");
+                serial_hex64(failed_header->framebuffer_phys); serial_write("/");
+                serial_hex64(failed_header->framebuffer_size); serial_write("/");
+                serial_hex64(failed_header->framebuffer_format);
+            }
             serial_write("\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
