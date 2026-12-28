@@ -41,22 +41,14 @@ for token in required:
         raise SystemExit(f"FAIL: sender-frame publication contract missing: {token}")
     positions[token] = pos
 
-if not (positions[required[0]] < positions[required[1]] <
-        positions[required[2]] < positions[required[3]] <
-        positions[required[4]]):
+if not all(positions[required[i]] < positions[required[i + 1]]
+           for i in range(len(required) - 1)):
     raise SystemExit("FAIL: user entry/argument are not initialized before runqueue publication")
 
-worker3 = source.find("&worker_thread_3, &init_process, 0x101u,")
-if worker3 < 0:
-    raise SystemExit("FAIL: dedicated sender worker setup is missing")
-worker3_end = source.find(") != 0)", worker3)
-worker3_call = source[worker3:worker3_end if worker3_end >= 0 else worker3 + 800]
-if "user_smp_ipc_sender_entry" not in worker3_call or "smp_ipc_test_handle" not in worker3_call or "1ULL << 3" not in worker3_call:
+import re
+if not re.search(r"&worker_thread_3,\s*&init_process,\s*0x101u,.*?user_smp_ipc_sender_entry,\s*smp_ipc_test_handle,\s*1ULL\s*<<\s*3\)", source, re.S):
     raise SystemExit("FAIL: sender entry/IPC capability are not pinned to AP logical CPU 3")
-worker4 = source.find("&worker_thread_4, &init_process, 0x102u,")
-worker4_end = source.find(") != 0)", worker4)
-worker4_call = source[worker4:worker4_end if worker4_end >= 0 else worker4 + 800]
-if "1ULL" not in worker4_call:
+if not re.search(r"&worker_thread_4,\s*&init_process,\s*0x102u,.*?user_preempt_worker_entry,\s*0u,\s*1ULL\)", source, re.S):
     raise SystemExit("FAIL: spare CPL3 worker is not pinned to BSP logical CPU 0")
 
 if "worker_thread_3.user_interrupt_frame_storage" in source:
