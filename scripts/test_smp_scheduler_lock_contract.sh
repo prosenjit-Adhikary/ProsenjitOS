@@ -145,9 +145,9 @@ state = publish.find("next->state != PROS_THREAD_READY")
 runnable = publish.find("thread_process_runnable(next)")
 switch = publish.find("pros_segment_state_switch(thread_current_local(), next)")
 current = publish.find("thread_set_current_local(next)")
-process_unlock = publish.find("process_thread_publish_end(process_flags)")
+process_unlock = publish.rfind("process_thread_publish_end(process_flags)")
 clear = publish.find("thread_pending_acquire_clear_locked(next)")
-thread_unlock = publish.find("thread_registry_lock_release(registry_flags)")
+thread_unlock = publish.rfind("thread_registry_lock_release(registry_flags)")
 if min(process_lock, thread_lock, acquire, state, runnable, switch, current,
        clear, thread_unlock, process_unlock) < 0 or not (
     process_lock < thread_lock < acquire < state < runnable < switch <
