@@ -111,6 +111,9 @@ uint64_t process_transfer_handle_move(struct pros_process *source,
                                       uint64_t source_handle,
                                       uint64_t requested_rights);
 void process_set_current(struct pros_process *process);
+/* Hold process admission while publishing a CPU-local current thread. */
+int process_thread_publish_begin(const struct pros_process *process, uint64_t *flags_out);
+void process_thread_publish_end(uint64_t flags);
 struct pros_process *process_current(void);
 /* Pins the current process across a syscall or other multi-step operation. */
 struct pros_process *process_current_retain(void);
