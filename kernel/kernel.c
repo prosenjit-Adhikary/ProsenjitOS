@@ -91,7 +91,8 @@ static volatile uint32_t exception_dispatch_active;
  * [0]=entry RSP, [1]=thread pointer, [2]=stack base, [3]=stack size,
  * [4]=computed top, [5]=last completed stage.
  */
-volatile uint64_t kernel_smp_thread_start_trace[PROS_CPU_TOPOLOGY_MAX_CPUS][7];
+volatile uint32_t kernel_smp_thread_start_trace_next;
+volatile uint64_t kernel_smp_thread_start_trace[64][7];
 static volatile uint64_t *kernel_user_handoff_probe_counter;
 static volatile uint8_t *kernel_user_handoff_worker_marker;
 
@@ -2884,14 +2885,18 @@ void exception_dispatch(uint64_t *frame) {
     serial_hex64(cr2);
     serial_write("\n");
     if (vector == 14u) {
-        for (uint32_t cpu = 0u; cpu < PROS_CPU_TOPOLOGY_MAX_CPUS; ++cpu) {
+        uint32_t trace_count = __atomic_load_n(
+            &kernel_smp_thread_start_trace_next, __ATOMIC_ACQUIRE);
+        if (trace_count > 64u)
+            trace_count = 64u;
+        for (uint32_t trace_id = 0u; trace_id < trace_count; ++trace_id) {
             uint64_t *record = (uint64_t *)(uintptr_t)
-                &kernel_smp_thread_start_trace[cpu][0];
+                &kernel_smp_thread_start_trace[trace_id][0];
             uint64_t stage = __atomic_load_n(&record[5], __ATOMIC_ACQUIRE);
             if (stage == 0u)
                 continue;
-            serial_write("ProsenjitOS: thread-start trace CPU=");
-            serial_hex64(cpu);
+            serial_write("ProsenjitOS: thread-start trace slot=");
+            serial_hex64(trace_id);
             serial_write("; stage=");
             serial_hex64(stage);
             serial_write("; entry-rsp=");
