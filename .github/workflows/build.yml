@@ -618,12 +618,13 @@ jobs:
           require_uefi_log "ProsenjitOS: CPL3 spare process worker queued after AP admission; runnable worker reserve=0x0000000000000001"
           require_uefi_log "ProsenjitOS: CPL3 timer-driven user-to-user preemption passed; handoffs="
           require_uefi_log "ProsenjitOS: SMP cross-CPU blocked IPC wake/resume passed; receiver CPU="
+          require_uefi_log "ProsenjitOS: SMP multi-CPU process/thread teardown and deferred stack reclamation passed; remote targets="
           if grep -Eq 'ProsenjitOS: ERROR |ProsenjitOS: CPU exception vector|ProsenjitOS: exception error code|ProsenjitOS: triple fault' build/qemu-uefi-serial.log; then
             echo "::error::UEFI SMP runtime emitted a kernel error or CPU exception."
             grep -En 'ProsenjitOS: ERROR |ProsenjitOS: CPU exception vector|ProsenjitOS: exception error code|ProsenjitOS: triple fault' build/qemu-uefi-serial.log || true
             exit 1
           fi
-          echo "UEFI/OVMF four-vCPU AP startup, multi-AP scheduler, reschedule IPI/EOI, remote TLB shootdown/ACK, owned-page reclamation and post-SMP CPL3 scheduler validation passed."
+          echo "UEFI/OVMF four-vCPU AP startup, multi-AP scheduling, reschedule IPI/EOI, remote TLB shootdown/ACK/reclaim, cross-CPU IPC wake/resume, multi-CPU process/thread teardown, deferred stack reclamation and post-SMP CPL3 validation passed."
 
       - name: Boot-test native BIOS image in QEMU
         if: ${{ !cancelled() && steps.changes.outputs.native_boot == 'true' && steps.build_artifacts.outcome == 'success' }}
