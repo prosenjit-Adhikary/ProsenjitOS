@@ -198,3 +198,9 @@ run_case pci-bar-api kernel/include/pci.h \
 
 run_case pci-resource-architecture docs/PCI-RESOURCE-ARCHITECTURE.md \
   doc_check true kernel_build false iso_build false iso_boot false native_build false native_boot false
+
+run_case ticket-lock-host-test tests/ticket_lock_test.c \\
+  kernel_build true iso_build true iso_boot true timer_tests true fs_diag true
+
+run_case ticket-lock-header kernel/include/ticket_lock.h \\
+  kernel_build true iso_build true iso_boot true timer_tests true fs_diag true
