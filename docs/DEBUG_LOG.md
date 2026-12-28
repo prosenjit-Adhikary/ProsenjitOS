@@ -2488,3 +2488,11 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Applied a 1,000,000-attempt bounded retry at AP startup, failure diagnostics, full-set preflight, pre-ONLINE baseline and final admission snapshot. Stable tick/EOI equality, AP timer-test state, runtime READY, IPI readiness, online publication ordering and post-ONLINE timer progress requirements remain unchanged.
 - Extended `cpu_local_test` for zero-attempt rejection, persistent odd-sequence EBUSY, stable one-attempt success and concurrent writer/reader stress via the retry API. The SMP scheduler contract now requires the bounded retry API to remain wired into the admission path.
 - Fresh exact-head CI and both 50/50 series are required; the previous 2-vCPU 50/50 success on the parent head is not carried forward as evidence for this changed source.
+
+
+## 2026-12-28 — AP entry contract update for bounded remote timer snapshots
+
+- The first CI attempt after adding the bounded snapshot API passed path mapping, SMP harness self-test, paging/PMM, Desktop/DML, framebuffer, Security Control Center and timer/IRQ contracts. The scheduler source contract also passed.
+- Strict build then stopped in `tests/ap_entry_contract_test.sh` because it intentionally expected the old single-shot snapshot function and the earlier outer `snapshot_spins` loop. The production path now uses `pros_cpu_local_timer_stats_snapshot_retry()` with the same named 1,000,000-attempt budget; this is a stale test expectation, not a kernel compiler failure.
+- Updated the AP entry source contract to assert bounded retry at AP startup, preflight, pre-ONLINE baseline and post-ONLINE final timer validation, while preserving the order: coherent baseline before ONLINE, fresh timer/EOI progress after ONLINE.
+- No source/runtime validation was loosened. Exact-head Build/Boot + Security and both repeated series must run again on the next commit.
