@@ -2469,3 +2469,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Changed the 2/4-vCPU repeated acceptance harness to stop each disposable QEMU after the final CPL3/IPC completion marker while retaining a 90-second hard timeout for a missing marker. This avoids spending the full timeout on successful boots while preserving per-run serial/debug hashes and all marker checks.
 - **Verification pending:** this candidate has not yet completed Build/Boot, Security, or the 50/50 repeated gate. Do not treat the prior #954 run as evidence for this modified source.
 - Integration control: #954 is now 97 commits behind the latest \`main\` snapshot (\`d26e61f6027e2aa675c785d4fd49537b3f3472a6\`). Reconcile latest-main shared-path changes on one integration candidate; do not force-push or rewrite existing PR history.
+
+
+## 2026-12-28 — Multiboot2 handoff parser diagnostic follow-up
+
+- The latest-main integrated #968 candidate passed steps 1–26, but its repeated UEFI acceptance failed at 2-vCPU run 26/50. The serial log reached early kernel entry and returned adapter status `-13`; this was not an AP-startup, APIC, scheduler, IPC or CPL3 marker failure.
+- The adapter previously collapsed every `pros_boot_v1_parse_with_limit()` failure into the same `-13`, obscuring the exact validator invariant. This follow-up encodes the common parser result as `-100 + parser_rc` and prints the final handoff total size, mmap/module offsets/counts/entry sizes, and framebuffer physical range/format on this diagnostic path.
+- No parser validation has been weakened and no framebuffer, ACPI, memory-map or module safety check has been bypassed. The next exact-head repeated run must reproduce or clear the failure with an actionable parser subcode.
+- 2-vCPU runs 1–25 of the failed series are not an acceptance pass: run 26 failed and the complete 2-vCPU consecutive count resets to zero. No 50/50 or 4-vCPU repeated result is claimed.
+- Current integration remains Draft/unmerged pending the diagnostic rerun, full exact-head CI and both complete 50/50 series.
