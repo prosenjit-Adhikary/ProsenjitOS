@@ -572,7 +572,10 @@ int paging_query_page(uint64_t virtual_address, uint64_t *flags_out)
 /*
  * Copy the kernel-owned PML4 template while holding the tree lock. Returning
  * the raw root pointer would let address-space creation race root mutation.
- * User slots [1,255] remain zero in the destination and are privately owned.
+ * User slots [1,255] remain private. All kernel-half slots used by the kernel
+ * test/stack, MMIO, and firmware windows already have permanent PDPT pages;
+ * address spaces copy those pointers once and later leaf mappings remain
+ * visible through every copied root.
  */
 int paging_copy_kernel_root_entries(uint64_t *destination)
 {
@@ -589,6 +592,36 @@ int paging_copy_kernel_root_entries(uint64_t *destination)
         destination[i] = kernel_pml4[i];
 
     pros_ticket_lock_release(&paging_lock, irq);
+    return 0;
+}
+
+/*
+ * Address spaces copy the kernel PML4 template once. Reserve every PML4 slot
+ * used by kernel-owned virtual windows before that first copy, so later leaf
+ * mappings are installed below PDPT pages already shared by all roots.
+ *
+ * Keep this list in sync with the kernel test/stack, MMIO, and firmware
+ * windows. A new kernel-half window must reserve its PML4 slot here.
+ */
+static int paging_reserve_shared_kernel_pml4_slots(void)
+{
+    static const uint32_t shared_slots[] = {
+        PML4_INDEX(PROSENJIT_KERNEL_TEST_VA),
+        PML4_INDEX(MMIO_VIRTUAL_BASE),
+        PML4_INDEX(FIRMWARE_VIRTUAL_BASE)
+    };
+
+    for (uint32_t i = 0u;
+         i < sizeof(shared_slots) / sizeof(shared_slots[0]); ++i) {
+        const uint32_t index = shared_slots[i];
+        if (index < 256u || index >= ENTRIES)
+            return -1;
+        uint64_t *pdpt = ensure_table(kernel_pml4, index,
+                                      PROSENJIT_PAGE_WRITABLE);
+        if (!pdpt ||
+            (kernel_pml4[index] & PROSENJIT_PAGE_USER) != 0u)
+            return -1;
+    }
     return 0;
 }
 
@@ -698,6 +731,8 @@ int paging_init(void) {
      */
     if (map_ram_direct_map() != 0)
         return -1;
+    if (paging_reserve_shared_kernel_pml4_slots() != 0)
+        return -1;
     uint64_t kernel_start = (uint64_t)(uintptr_t)__kernel_start;
     uint64_t kernel_end = (uint64_t)(uintptr_t)__kernel_end;
     if (map_identity_range(kernel_start, kernel_end,
@@ -709,9 +744,9 @@ int paging_init(void) {
         return -1;
 
     /*
-     * Thread-stack virtual slots live below PML4[256], PDPT[32]. Establish
-     * this supervisor-only hierarchy before address spaces copy the kernel
-     * PML4[256] entry, so later stack mappings are shared by every process.
+     * Establish the thread-stack PDPT[32] hierarchy beneath the already
+     * reserved, supervisor-only PML4[256] slot. Address spaces will copy the
+     * stable PML4/PDPT pointer, so later stack leaf mappings are shared.
      */
     uint64_t *kernel_high_pdpt =
         ensure_table(kernel_pml4, 256u, PROSENJIT_PAGE_WRITABLE);
