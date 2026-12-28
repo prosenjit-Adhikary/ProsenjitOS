@@ -16,7 +16,7 @@ ProsenjitOS Paint is an original, native-first raster drawing application projec
 ## Build and test
 - The Paint regression test runs as part of the existing native Linux build job through `make paint-unit-test` and `scripts/test_paint_core.sh`, using the same warnings-as-errors C11 configuration. The optional PowerShell wrapper remains available for Windows-hosted local testing; the native OS build does not depend on a separate Windows runner.
 - `make paint-unit-test` tests the drawing core and frontend controller. It is separate from `make iso` and does not add GUI code to the kernel build.
-- `make framebuffer-unit-test` exercises bounded XRGB8888-to-RGBX/BGRX conversion and padded destination rows.
+- `make framebuffer-unit-test` exercises bounded XRGB8888-to-RGBX/BGRX conversion, padded destination rows, native display-driver probe/bind, info/present validation, MMIO-map failure rollback, and unmap lifecycle.
 - The OS ISO/QEMU build remains on the Linux `office` runner; Paint-specific compilation and regression execution must not be moved to that runner.
 
 ## Required integration stages
@@ -24,8 +24,8 @@ ProsenjitOS Paint is an original, native-first raster drawing application projec
 2. Add a permission-checked userspace display-surface/present service over the kernel display backend, including bounded surface ownership and lifecycle.
 3. Route keyboard and pointer events through the userspace input service and bind them to the tested frontend controller.
 4. Add file-picker/save-dialog integration through the permission-brokered VFS API.
-4. Add selection/crop, clipboard, text/font rendering, color picker/palette, zoom, and PNG/JPEG codecs through a reviewed userspace library strategy.
-5. Run host unit tests, warnings-as-errors OS build, QEMU GUI/input tests, file round-trip tests, and native BIOS boot tests.
+5. Add selection/crop, clipboard, text/font rendering, color picker/palette, zoom, and PNG/JPEG codecs through a reviewed userspace library strategy.
+6. Run host unit tests, warnings-as-errors OS build, QEMU GUI/input tests, file round-trip tests, and native BIOS boot tests.
 
 ## Boundary and status
 This milestone is a drawing-core and controller foundation, not a claim that a clickable GUI is already bootable inside ProsenjitOS. The repository does not yet have the complete userspace process-launch/display/input path needed to run it as a native GUI app. Paint remains outside `kernel/` and introduces no direct hardware access. Never load untrusted BMP data into privileged kernel code.
