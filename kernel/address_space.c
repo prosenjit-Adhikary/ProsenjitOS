@@ -164,6 +164,7 @@ int address_space_create(struct pros_address_space *space) {
     space->lock = (struct pros_ticket_lock)PROS_TICKET_LOCK_INITIALIZER;
     __atomic_store_n(&space->active_cpu_mask, 0u, __ATOMIC_RELAXED);
     __atomic_store_n(&space->destroying, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&space->user_range_pins, 0u, __ATOMIC_RELAXED);
     uint64_t *root = alloc_table();
     if (!root) return -1;
 
@@ -742,6 +743,8 @@ static int address_space_destroy_impl(struct pros_address_space *space) {
         return -1;
     if (space->pending_unmaps)
         return -4;
+    if (__atomic_load_n(&space->user_range_pins, __ATOMIC_ACQUIRE) != 0u)
+        return -5;
 
     if (__atomic_load_n(&space->active_cpu_mask, __ATOMIC_ACQUIRE) != 0u)
         return -3;
@@ -1009,7 +1012,8 @@ int address_space_unmap_user_page(struct pros_address_space *space,
      */
     uint64_t caller_irq = pros_irq_save_disable();
     uint64_t irq = pros_ticket_lock_acquire(&space->lock);
-    if (__atomic_load_n(&space->destroying, __ATOMIC_ACQUIRE) == 0u) {
+    if (__atomic_load_n(&space->destroying, __ATOMIC_ACQUIRE) == 0u &&
+        __atomic_load_n(&space->user_range_pins, __ATOMIC_ACQUIRE) == 0u) {
         pending_link = address_space_find_pending_unmap(space,
                                                         virtual_address);
         if (pending_link) {
@@ -1027,6 +1031,9 @@ int address_space_unmap_user_page(struct pros_address_space *space,
                 pending = space->pending_unmaps;
         }
     }
+    if (__atomic_load_n(&space->user_range_pins, __ATOMIC_ACQUIRE) != 0u &&
+        rc == -4)
+        rc = -7;
     pros_ticket_lock_release(&space->lock, irq);
 
     if (pending)
@@ -1057,7 +1064,8 @@ int address_space_destroy(struct pros_address_space *space)
         pros_irq_restore(caller_irq);
         return -1;
     }
-    if (__atomic_load_n(&space->active_cpu_mask, __ATOMIC_ACQUIRE) != 0u) {
+    if (__atomic_load_n(&space->active_cpu_mask, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&space->user_range_pins, __ATOMIC_ACQUIRE) != 0u) {
         pros_ticket_lock_release(&space->lock, irq);
         pros_irq_restore(caller_irq);
         return -3;
@@ -1107,6 +1115,52 @@ int address_space_validate_user_range(const struct pros_address_space *space,
     int rc = address_space_validate_user_range_impl(
         space, virtual_address, size, write_access);
     pros_ticket_lock_release(&mutable_space->lock, irq);
+    return rc;
+}
+
+int address_space_pin_user_range(struct pros_address_space *space,
+                                 uint64_t virtual_address,
+                                 uint64_t size,
+                                 int write_access,
+                                 struct pros_user_range_pin *pin)
+{
+    int rc = -1;
+    if (!space || !pin)
+        return -1;
+    pin->space = 0;
+    pin->active = 0u;
+    uint64_t irq = pros_ticket_lock_acquire(&space->lock);
+    uint32_t pins = __atomic_load_n(&space->user_range_pins, __ATOMIC_RELAXED);
+    if (space->root &&
+        __atomic_load_n(&space->destroying, __ATOMIC_ACQUIRE) == 0u &&
+        pins != UINT32_MAX &&
+        address_space_validate_user_range_impl(
+            space, virtual_address, size, write_access) == 0) {
+        __atomic_store_n(&space->user_range_pins, pins + 1u, __ATOMIC_RELEASE);
+        pin->space = space;
+        pin->active = 1u;
+        rc = 0;
+    }
+    pros_ticket_lock_release(&space->lock, irq);
+    return rc;
+}
+
+int address_space_unpin_user_range(struct pros_user_range_pin *pin)
+{
+    struct pros_address_space *space;
+    int rc = -1;
+    if (!pin || pin->active != 1u || !pin->space)
+        return -1;
+    space = pin->space;
+    uint64_t irq = pros_ticket_lock_acquire(&space->lock);
+    uint32_t pins = __atomic_load_n(&space->user_range_pins, __ATOMIC_ACQUIRE);
+    if (pins != 0u) {
+        __atomic_store_n(&space->user_range_pins, pins - 1u, __ATOMIC_RELEASE);
+        pin->space = 0;
+        pin->active = 0u;
+        rc = 0;
+    }
+    pros_ticket_lock_release(&space->lock, irq);
     return rc;
 }
 
