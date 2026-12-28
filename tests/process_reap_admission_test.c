@@ -305,7 +305,7 @@ int main(void)
         __atomic_load_n(&child_gate.reaping, __ATOMIC_ACQUIRE) != 0u ||
         (uintptr_t)child_gate.address_space.root != child_gate_root ||
         __atomic_load_n(&child_gate.object.refcount, __ATOMIC_ACQUIRE) != 1u) {
-        fprintf(stderr, "failed thread reap changed zombie resources or ownership\\n");
+        fprintf(stderr, "failed thread reap changed zombie resources or ownership\n");
         return 1;
     }
     observed = -1;
