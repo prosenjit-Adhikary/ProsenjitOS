@@ -73,8 +73,8 @@ struct pros_cpu_local {
     /*
      * One outstanding remote TLB invalidation per target CPU:
      * 0 idle, 1 pending, 2 abandoned+ACKed but still owned by its ticket,
-     * 3 target owns the handler through ACK publication so a duplicate IPI
-     * cannot claim the generation. Only the original ticket's finish releases
+     * 3 target owns the handler through local INVLPG, LAPIC EOI and ACK
+     * publication so a duplicate IPI cannot claim the generation. Only the original ticket's finish releases
      * state 2; a different address space must not steal a late ACK.
      */
     volatile uint32_t tlb_ipi_busy;
