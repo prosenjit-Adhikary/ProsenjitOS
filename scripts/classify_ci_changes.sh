@@ -32,7 +32,9 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   [[ -n "$path" ]] || continue
 
   case "$path" in
-    *.md|*.markdown)
+    *.md|*.markdown|boot/native_*|include/abi/boot.h|kernel/boot_protocol.c|kernel/include/boot_protocol.h|kernel/rootfs.c|kernel/include/rootfs.h|kernel/vfs.c|kernel/include/vfs.h)
+      # Boot and root-filesystem lifecycle changes must be checked against
+      # their documented architecture even when no Markdown changed.
       doc_check=true
       ;;
   esac
@@ -55,20 +57,6 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       iso_boot=true
       native_build=true
       native_boot=true
-      ;;
-  esac
-
-# AP SIPI trampoline, page selection and startup mailbox code are built
-  # and host-tested here, but the normal boot path still does not issue INIT/SIPI.
-  case "$path" in
-    kernel/ap_startup.c|kernel/include/ap_startup.h|kernel/ap_trampoline_page.c|kernel/include/ap_trampoline_page.h|tests/ap_startup_mailbox_test.c|tests/ap_trampoline_page_test.c|boot/ap_trampoline.asm|boot/ap_long_mode_transition.asm)
-      kernel_build=true
-      iso_build=true
-      iso_boot=true
-      native_build=true
-      native_boot=true
-      fs_diag=true
-      timer_tests=true
       ;;
   esac
 
@@ -216,7 +204,7 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   # or inspect. The timer/stack scripts also inspect scheduler, IPC, syscall,
   # interrupt-frame and boot-entry source contracts.
   case "$path" in
-    user/desktop/*|tests/desktop_manager_test.c|scripts/desktop_complete.sh|scripts/test_desktop_manager.sh)
+    user/desktop/*|tests/desktop_manager_test.c|scripts/desktop_complete.sh|scripts/test_desktop_manager.sh|include/abi/desktop.h|tests/desktop_abi_test.c|scripts/test_desktop_abi.sh)
       desktop_tests=true
       ;;
     user/security/*|tests/security_control_center_service_test.c|scripts/test_security_control_center_service.sh)
@@ -237,29 +225,47 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       qemu_policy_tests=true
       ;;
   esac
-  # Shared synchronization primitives are architecture contracts even
-  # when the change does not touch Markdown. Exercise their source contract.
+  # Shared IRQ/ticket-lock state and PCI config access require the
+  # source contract, kernel/ISO integration, and native PCI configuration path.
   case "$path" in
-    kernel/include/irq_state.h|kernel/include/ticket_lock.h|kernel/pci.c|tests/ticket_lock_test.c|scripts/test_sync_architecture_contracts.py)
+    kernel/include/irq_state.h|kernel/include/ticket_lock.h|kernel/pci.c)
+      doc_check=true
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      ;;
+    tests/ticket_lock_test.c)
+      doc_check=true
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      ;;
+    scripts/test_sync_architecture_contracts.py)
       doc_check=true
       ;;
-  esac
-
-  # PCI config transactions also require the native BIOS hardware path.
-  case "$path" in
-    kernel/pci.c|kernel/include/irq_state.h|kernel/include/ticket_lock.h)
+    kernel/kernel.c)
+      # Current-CPU xAPIC identity resolution is shared by BSP and AP entry.
       native_build=true
       native_boot=true
       ;;
   esac
 
+# AP SIPI trampoline, page selection and startup mailbox code are built
+  # and host-tested here, but the normal boot path still does not issue INIT/SIPI.
   case "$path" in
-    tests/ticket_lock_test.c)
+    kernel/ap_startup.c|kernel/include/ap_startup.h|kernel/ap_trampoline_page.c|kernel/include/ap_trampoline_page.h|tests/ap_startup_mailbox_test.c|tests/ap_trampoline_page_test.c|boot/ap_trampoline.asm|boot/ap_long_mode_transition.asm)
       kernel_build=true
       iso_build=true
       iso_boot=true
+      native_build=true
+      native_boot=true
+      fs_diag=true
+      timer_tests=true
       ;;
   esac
+
 
 done < "$changed_paths_file"
 
