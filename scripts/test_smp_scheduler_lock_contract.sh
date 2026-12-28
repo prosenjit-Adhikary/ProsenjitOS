@@ -297,7 +297,7 @@ grep -Fq 'rdmsr' "$ROOT/kernel/context_switch.asm"
 grep -Fq 'kernel_smp_thread_start_trace[64][7]' "$K"
 grep -Fq 'kernel_smp_thread_start_trace_next' "$K"
 grep -Fq '__atomic_compare_exchange_n(&exception_dispatch_active' "$K"
-grep -Fq 'thread-start trace CPU=' "$K"
+grep -Fq 'thread-start trace slot=' "$K"
 python3 - "$K" <<'PY'
 from pathlib import Path
 import sys
