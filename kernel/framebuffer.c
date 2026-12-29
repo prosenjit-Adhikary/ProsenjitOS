@@ -102,7 +102,7 @@ static const struct pros_driver_id framebuffer_ids[] = {
 };
 
 static const struct pros_driver_ops framebuffer_ops = {
-    framebuffer_probe, framebuffer_remove, 0, 0
+    framebuffer_probe, framebuffer_remove, 0, 0, 0
 };
 
 static const struct pros_driver framebuffer_driver = {
