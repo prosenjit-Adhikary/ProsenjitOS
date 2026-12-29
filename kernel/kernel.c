@@ -4762,21 +4762,21 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
      * cleared again so no self-test package survives into runtime.
      */
     if (pros_driver_compat_selftest() != PROS_DRIVER_OK) {
-        serial_write("ProsenjitOS: ERROR driver compatibility package self-test failed\\n");
+        serial_write("ProsenjitOS: ERROR driver compatibility package self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: driver compatibility package self-test passed\\n");
+    serial_write("ProsenjitOS: driver compatibility package self-test passed\n");
     if (pros_driver_bundle_selftest() != PROS_DRIVER_OK) {
-        serial_write("ProsenjitOS: ERROR offline driver bundle self-test failed\\n");
+        serial_write("ProsenjitOS: ERROR offline driver bundle self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: offline driver bundle admission/dependency/rollback self-test passed\\n");
+    serial_write("ProsenjitOS: offline driver bundle admission/dependency/rollback self-test passed\n");
     if (pros_driver_bundle_init() != PROS_DRIVER_OK ||
         pros_driver_compat_init() != PROS_DRIVER_OK) {
-        serial_write("ProsenjitOS: ERROR synthetic driver package registry cleanup failed\\n");
+        serial_write("ProsenjitOS: ERROR synthetic driver package registry cleanup failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: synthetic driver package registry cleanup passed\\n");
+    serial_write("ProsenjitOS: synthetic driver package registry cleanup passed\n");
 
     /* Driver-model foundation: discovery, matching, controlled binding and
      * lifecycle are verified independently before real bus drivers consume it. */
