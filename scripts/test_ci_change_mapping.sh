@@ -46,6 +46,18 @@ run_case docs-only docs/UNIFIED-OS-ARCHITECTURE.md \
 run_case kernel-runtime kernel/heap.c \
   kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
 
+run_case acpi-root-table-runtime kernel/acpi_root.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+
+run_case acpi-mcfg-runtime kernel/acpi_mcfg.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+
+run_case acpi-ecam-abi kernel/include/acpi_ecam.h \
+  doc_check true kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+
+run_case acpi-ecam-host-test tests/acpi_ecam_test.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+
 run_case shared-kernel-entry kernel/kernel.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
 

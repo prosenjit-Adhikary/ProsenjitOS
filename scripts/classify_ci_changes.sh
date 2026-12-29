@@ -55,6 +55,15 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # ACPI table discovery and PCIe configuration-space metadata define
+  # firmware/hardware architecture contracts; always validate those contracts
+  # for ACPI implementation, ABI and host-fixture changes.
+  case "$path" in
+    kernel/acpi_*.c|kernel/include/acpi_*.h|tests/acpi_*_test.c)
+      doc_check=true
+      ;;
+  esac
+
   case "$path" in
     kernel/pci.c|kernel/include/pci.h)
       doc_check=true
@@ -64,7 +73,7 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   esac
 
   case "$path" in
-    tests/acpi_madt_test.c|tests/acpi_root_test.c|tests/acpi_boot_test.c|tests/acpi_memory_test.c|tests/grub_boot_adapter_test.c)
+    tests/acpi_madt_test.c|tests/acpi_root_test.c|tests/acpi_boot_test.c|tests/acpi_memory_test.c|tests/acpi_mcfg_test.c|tests/acpi_ecam_test.c|tests/grub_boot_adapter_test.c)
       kernel_build=true
       iso_build=true
       iso_boot=true
