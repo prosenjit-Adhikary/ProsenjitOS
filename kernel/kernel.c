@@ -3463,6 +3463,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR native input queue/decoder self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    serial_write("ProsenjitOS: native input queue/Set-1 decoder self-test passed\n");
     pros_input_init();
     serial_write("ProsenjitOS: IDT loaded; exception and configured device IRQ routes armed\n");
     serial_write("ProsenjitOS: boot handoff address = "); serial_hex64(boot_info); serial_write("\n");
