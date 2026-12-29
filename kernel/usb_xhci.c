@@ -1188,9 +1188,21 @@ static int xhci_sync_command_ring_for_device(
         !resources->command_ring.initialized ||
         !resources->command_ring_dma.virtual_address)
         return PROS_USB_XHCI_EINVAL;
-    return pros_usb_dma_sync_for_device(&resources->command_ring_dma, 0u,
-        resources->command_ring_dma.size, PROS_DMA_TO_DEVICE) ==
-        PROS_USB_DMA_OK ? PROS_USB_XHCI_OK : PROS_USB_XHCI_EIO;
+    /*
+     * A failed hand-off happens after the command TRB was enqueued. Publishing
+     * a later command would also publish that stale TRB and desynchronize
+     * completion ownership, so the shared command path must stay poisoned.
+     */
+    if (__atomic_load_n(&resources->command_ring_poisoned, __ATOMIC_ACQUIRE))
+        return PROS_USB_XHCI_EIO;
+    if (pros_usb_dma_sync_for_device(&resources->command_ring_dma, 0u,
+            resources->command_ring_dma.size, PROS_DMA_TO_DEVICE) !=
+            PROS_USB_DMA_OK) {
+        __atomic_store_n(&resources->command_ring_poisoned, 1u,
+                         __ATOMIC_RELEASE);
+        return PROS_USB_XHCI_EIO;
+    }
+    return PROS_USB_XHCI_OK;
 }
 
 static int xhci_sync_event_ring_for_cpu(
@@ -1757,6 +1769,7 @@ int pros_xhci_interrupter_program_selftest(void)
 int pros_xhci_runtime_access_selftest(void) {
     static uint64_t mmio[128] __attribute__((aligned(8)));
     struct pros_xhci_controller controller = {0};
+    struct pros_xhci_dma_resources dma_resources = {0};
     uint32_t value32 = 0u;
     uint64_t value64 = 0u;
     volatile uint8_t *bytes = (volatile uint8_t *)mmio;
@@ -1767,6 +1780,26 @@ int pros_xhci_runtime_access_selftest(void) {
     controller.bar.size = sizeof(mmio);
     controller.capabilities.runtime_offset = 0x100u;
     controller.capabilities.max_interrupters = 2u;
+
+    /*
+     * A command-ring sync failure occurs after enqueue. Verify it poisons the
+     * shared command path so a later call cannot publish the stale TRB.
+     */
+    dma_resources.initialized = 1u;
+    dma_resources.command_ring.initialized = 1u;
+    dma_resources.command_ring_dma.physical_address = 0x1000u;
+    dma_resources.command_ring_dma.virtual_address = (void *)bytes;
+    dma_resources.command_ring_dma.size = 16u;
+    dma_resources.command_ring_dma.allocation_size = 16u;
+    dma_resources.command_ring_dma.page_count = 1u;
+    dma_resources.command_ring_dma.allocation_id = UINT64_MAX;
+    if (xhci_sync_command_ring_for_device(&dma_resources) !=
+            PROS_USB_XHCI_EIO ||
+        !__atomic_load_n(&dma_resources.command_ring_poisoned,
+                         __ATOMIC_ACQUIRE) ||
+        xhci_sync_command_ring_for_device(&dma_resources) !=
+            PROS_USB_XHCI_EIO)
+        return -7;
 
     xhci_write32(bytes, 0x100u, 0x12345678u); /* MFINDEX */
     xhci_write32(bytes, 0x120u, 0xA5A50001u); /* IMAN, interrupter 0 */
