@@ -6,7 +6,7 @@ AS := nasm
 CFLAGS := -m64 -march=x86-64 -mtune=generic -mno-bmi2 -ffreestanding -fno-pie -fno-stack-protector -mno-red-zone -mno-sse -mno-mmx -Wall -Wextra -Werror -O2
 LDFLAGS := -nostdlib -z max-page-size=0x1000
 
-.PHONY: all iso clean run desktop-unit-test paint-unit-test desktop-abi-test desktop-tests security-service-test pmm-concurrency-test paging-lock-contract-test framebuffer-unit-test
+.PHONY: all iso clean run desktop-unit-test paint-unit-test desktop-abi-test desktop-tests security-service-test pmm-concurrency-test paging-lock-contract-test framebuffer-unit-test driver-registry-concurrency-test
 
 all: iso
 
@@ -50,3 +50,7 @@ paging-lock-contract-test:
 # Host-side framebuffer format conversion and bounds regression tests.
 framebuffer-unit-test:
 	bash scripts/test_framebuffer.sh
+
+# Host-side SMP stress test for driver registry references and device grants.
+driver-registry-concurrency-test:
+	bash scripts/test_driver_registry_concurrency.sh
