@@ -179,3 +179,98 @@ int pros_acpi_find_madt(const void *rsdp, size_t rsdp_bytes,
 
     return PROS_ACPI_ROOT_ENOTFOUND;
 }
+
+int pros_acpi_find_table(const void *rsdp, size_t rsdp_bytes,
+                         pros_acpi_phys_reader reader, void *reader_context,
+                         const char signature[4],
+                         struct pros_acpi_table_result *out)
+{
+    const uint8_t *rsdp_bytes_ptr = (const uint8_t *)rsdp;
+    const uint8_t *root = 0;
+    struct pros_acpi_table_result result = {0};
+    uint64_t root_phys;
+    uint64_t rsdt_phys;
+    uint64_t xsdt_phys = 0u;
+    uint32_t root_length;
+    uint32_t entry_width;
+    uint32_t entry_count;
+    uint8_t use_xsdt = 0u;
+    uint32_t matches = 0u;
+    int rc;
+
+    if (!rsdp_bytes_ptr || !reader || !signature || !out)
+        return PROS_ACPI_ROOT_EINVAL;
+    if (pros_boot_v1_validate_rsdp(rsdp, rsdp_bytes) != 0)
+        return PROS_ACPI_ROOT_EFORMAT;
+
+    rsdt_phys = read_le32(rsdp_bytes_ptr + RSDP_RSDT_OFFSET);
+    if (rsdp_bytes_ptr[RSDP_REVISION_OFFSET] >= 2u)
+        xsdt_phys = read_le64(rsdp_bytes_ptr + RSDP_XSDT_OFFSET);
+
+    if (xsdt_phys != 0u) {
+        root_phys = xsdt_phys;
+        use_xsdt = 1u;
+        rc = validate_root_table(reader, reader_context, root_phys,
+                                 use_xsdt, &root, &root_length,
+                                 &entry_width, &entry_count);
+        if (rc != PROS_ACPI_ROOT_OK && rsdt_phys != 0u) {
+            root_phys = rsdt_phys;
+            use_xsdt = 0u;
+            rc = validate_root_table(reader, reader_context, root_phys,
+                                     use_xsdt, &root, &root_length,
+                                     &entry_width, &entry_count);
+        }
+    } else {
+        root_phys = rsdt_phys;
+        if (root_phys == 0u)
+            return PROS_ACPI_ROOT_EFORMAT;
+        rc = validate_root_table(reader, reader_context, root_phys,
+                                 use_xsdt, &root, &root_length,
+                                 &entry_width, &entry_count);
+    }
+    if (rc != PROS_ACPI_ROOT_OK)
+        return rc;
+
+    for (uint32_t i = 0u; i < entry_count; ++i) {
+        uint64_t candidate_phys;
+        const uint8_t *candidate_header = 0;
+        const uint8_t *candidate = 0;
+        uint32_t candidate_length;
+
+        if (use_xsdt) {
+            candidate_phys = read_le64(root + PROS_ACPI_ROOT_HEADER_SIZE +
+                                       (size_t)i * entry_width);
+        } else {
+            candidate_phys = read_le32(root + PROS_ACPI_ROOT_HEADER_SIZE +
+                                       (size_t)i * entry_width);
+        }
+        if (!candidate_phys)
+            return PROS_ACPI_ROOT_ERANGE;
+        if (reader(reader_context, candidate_phys,
+                   PROS_ACPI_ROOT_HEADER_SIZE, &candidate_header) != 0 ||
+            !candidate_header)
+            return PROS_ACPI_ROOT_ERANGE;
+        if (candidate_header[0] != (uint8_t)signature[0] ||
+            candidate_header[1] != (uint8_t)signature[1] ||
+            candidate_header[2] != (uint8_t)signature[2] ||
+            candidate_header[3] != (uint8_t)signature[3])
+            continue;
+
+        if (++matches > 1u)
+            return PROS_ACPI_ROOT_EDUPLICATE;
+        rc = map_table(reader, reader_context, candidate_phys,
+                       &candidate, &candidate_length);
+        if (rc != PROS_ACPI_ROOT_OK)
+            return rc;
+        result.root_table_phys = root_phys;
+        result.table_phys = candidate_phys;
+        result.root_table_length = root_length;
+        result.table_length = candidate_length;
+        result.used_xsdt = use_xsdt;
+    }
+
+    if (matches == 0u)
+        return PROS_ACPI_ROOT_ENOTFOUND;
+    *out = result;
+    return PROS_ACPI_ROOT_OK;
+}
