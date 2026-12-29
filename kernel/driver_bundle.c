@@ -724,6 +724,16 @@ int pros_driver_bundle_selftest(void) {
             if (imported.content_sha256[i] != package.content_sha256[i])
                 return -10;
 
+        if (!bundle_locator_equal(imported.source_locator,
+                                  "removable:/drivers/offline-import.inf") ||
+            pros_driver_bundle_set_source_locator(
+                imported_id, "removable:/../escape.inf") != PROS_DRIVER_EINVAL ||
+            pros_driver_bundle_set_source_locator(
+                imported_id, "local:/drivers/wrong-source.inf") != PROS_DRIVER_EINVAL ||
+            pros_driver_bundle_set_source_locator(
+                imported_id, "removable:/drivers/replacement.inf") != PROS_DRIVER_EBUSY)
+            return -27;
+
         {
             uint32_t selected = 0;
             int score = 0;
