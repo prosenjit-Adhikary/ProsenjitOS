@@ -4680,7 +4680,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                                               native_drive);
         if (native_rc != PROS_ATA_OK)
             native_storage_fail("EDD3-matched ATA PIO device probe", native_rc);
-        native_rc = partition_read_mbr(&native_ata.block, partitions, 4u,
+        native_rc = partition_read_mbr(&native_root_ata.block, partitions, 4u,
                                        &partition_count);
         if (native_rc != PROS_PARTITION_OK)
             native_storage_fail("MBR partition parse", native_rc);
@@ -4695,7 +4695,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         if (!native_partition)
             native_storage_fail("ProsenjitFS MBR partition missing", -1);
         native_rc = partition_device_init(&native_partition_view,
-                                          &native_ata.block,
+                                          &native_root_ata.block,
                                           native_partition);
         if (native_rc != PROS_PARTITION_OK)
             native_storage_fail("partition block-device setup", native_rc);
@@ -4842,7 +4842,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 vfs_vnode_put(process_root) != PROS_VFS_OK)
                 native_storage_fail("process VFS context reference release", -13);
         }
-        serial_write("ProsenjitOS: production ProsenjitFS root mounted; init root/cwd attached and bounded path lookup passed\\n");
+        serial_write("ProsenjitOS: production ProsenjitFS root mounted; init root/cwd attached and bounded path lookup passed\n");
     }
 
     /* Driver-model foundation: discovery, matching, controlled binding and
