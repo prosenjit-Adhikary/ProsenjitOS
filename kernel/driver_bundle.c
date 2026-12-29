@@ -15,6 +15,73 @@ static void bundle_lock_release(uint64_t irq_flags)
 
 static struct pros_driver_bundle_entry entries[PROS_DRIVER_BUNDLE_MAX_ENTRIES];
 
+int pros_driver_bundle_admit_signed_package(
+    enum pros_compat_package_type type,
+    enum pros_compat_driver_model model,
+    const char *name,
+    const struct pros_driver_id *ids,
+    uint32_t id_count,
+    uint32_t flags,
+    enum pros_driver_bundle_source source,
+    uint32_t major, uint32_t minor, uint32_t patch,
+    const uint8_t *content, uint64_t content_length,
+    enum pros_signature_algorithm algorithm,
+    const uint8_t *signature, uint64_t signature_length,
+    const uint8_t *public_key, uint64_t public_key_length,
+    const struct pros_file_security_metadata *metadata,
+    uint32_t *package_id_out)
+{
+    struct pros_file_admission_record record;
+    struct pros_compat_package package;
+    uint32_t package_id = 0u;
+    int rc;
+
+    if (!(flags & PROS_COMPAT_FLAG_SIGNED) || !name || !ids || !id_count ||
+        !content || !content_length || !signature || !signature_length ||
+        !public_key || !public_key_length || !metadata || !package_id_out ||
+        !valid_source(source))
+        return PROS_DRIVER_EINVAL;
+
+    rc = pros_driver_compat_register_package(
+        type, model, name, ids, id_count, flags, &package_id);
+    if (rc != PROS_DRIVER_OK)
+        return rc;
+
+    rc = pros_driver_compat_set_version(package_id, major, minor, patch);
+    if (rc == PROS_DRIVER_OK)
+        rc = pros_driver_compat_hash_content(package_id, content, content_length);
+    if (rc == PROS_DRIVER_OK)
+        rc = pros_driver_compat_evaluate_signed_admission(
+            package_id, content, content_length, algorithm, signature,
+            signature_length, public_key, public_key_length, metadata, &record);
+    if (rc == PROS_DRIVER_OK)
+        rc = pros_driver_compat_bind_admission(package_id, &record);
+    if (rc == PROS_DRIVER_OK)
+        rc = pros_driver_compat_begin(package_id);
+    if (rc == PROS_DRIVER_OK)
+        rc = pros_driver_compat_verify(package_id);
+    if (rc != PROS_DRIVER_OK) {
+        (void)pros_driver_compat_rollback(package_id);
+        (void)pros_driver_compat_unregister_package(package_id);
+        return rc;
+    }
+
+    rc = pros_driver_compat_get_package(package_id, &package);
+    if (rc == PROS_DRIVER_OK && package.content_sha256_valid)
+        rc = pros_driver_bundle_add(package_id, source, major, minor, patch,
+                                    package.content_sha256);
+    else
+        rc = PROS_DRIVER_EIO;
+    if (rc != PROS_DRIVER_OK) {
+        (void)pros_driver_compat_rollback(package_id);
+        (void)pros_driver_compat_unregister_package(package_id);
+        return rc;
+    }
+
+    *package_id_out = package_id;
+    return PROS_DRIVER_OK;
+}
+
 static int bundle_select_locked(uint32_t package_id,
                                 const struct pros_driver_id *hwid,
                                 uint32_t *selected_package_id,
