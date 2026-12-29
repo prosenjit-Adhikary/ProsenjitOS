@@ -15,6 +15,14 @@ static void bundle_lock_release(uint64_t irq_flags)
 
 static struct pros_driver_bundle_entry entries[PROS_DRIVER_BUNDLE_MAX_ENTRIES];
 
+static int bundle_select_locked(uint32_t package_id,
+                                const struct pros_driver_id *hwid,
+                                uint32_t *selected_package_id,
+                                int *score_out);
+static int bundle_select_best_locked(const struct pros_driver_id *hwid,
+                                     uint32_t *selected_package_id,
+                                     int *score_out);
+
 static int valid_source(enum pros_driver_bundle_source s)
 {
     return s >= PROS_DRIVER_BUNDLE_ISO && s <= PROS_DRIVER_BUNDLE_LOCAL;
