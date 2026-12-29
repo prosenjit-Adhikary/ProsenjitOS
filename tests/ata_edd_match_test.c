@@ -86,6 +86,27 @@ int main(void)
     uint16_t io_base = 0xAAAAu;
     uint8_t drive = 0xAAu;
 
+    /* ISA EDD3 reports the actual legacy task-file base, not a guessed
+     * PCI channel. Both conventional channels must resolve without PCI reads. */
+    make_isa_locator(&locator, 0x1F0u, 0u);
+    CHECK(pros_ata_pio_resolve_edd3_legacy(
+        &locator, 0, 0u, 0, 0, &io_base, &drive) == PROS_ATA_OK);
+    CHECK(io_base == 0x1F0u && drive == 0u);
+    make_isa_locator(&locator, 0x170u, 1u);
+    CHECK(pros_ata_pio_resolve_edd3_legacy(
+        &locator, 0, 0u, 0, 0, &io_base, &drive) == PROS_ATA_OK);
+    CHECK(io_base == 0x170u && drive == 1u);
+    io_base = 0xAAAAu; drive = 0xAAu;
+    make_isa_locator(&locator, 0x1E8u, 0u);
+    CHECK(pros_ata_pio_resolve_edd3_legacy(
+        &locator, 0, 0u, 0, 0, &io_base, &drive) == PROS_ATA_ENOTSUP);
+    CHECK(io_base == 0xAAAAu && drive == 0xAAu);
+    make_isa_locator(&locator, 0x1F0u, 0u);
+    locator.interface_path[7] = 1u;
+    CHECK(pros_ata_pio_resolve_edd3_legacy(
+        &locator, 0, 0u, 0, 0, &io_base, &drive) == PROS_ATA_EINVAL);
+    CHECK(io_base == 0xAAAAu && drive == 0xAAu);
+
     make_device(&devices[0], 0x8Au); /* Compat channels + bus-master capability. */
     make_locator(&locator, 0u, 0u);
     CHECK(pros_ata_pio_resolve_edd3_legacy(
