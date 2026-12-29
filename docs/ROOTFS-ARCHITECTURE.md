@@ -2,9 +2,7 @@
 
 ## Scope
 
-The kernel has a global root publication layer and a storage-level native-root mount lifecycle. Given an already authenticated boot block device, the storage layer scans its bounded MBR/GPT partition table, selects exactly one valid ProsenjitFS candidate, mounts it, publishes the live root, and proves that an owned root snapshot can resolve `/`.
-
-This lifecycle still does not discover a boot device or resolve a BIOS EDD/EDD3 locator. The storage mount API does not authenticate the boot device. A caller must pass only the uniquely resolved boot device; a BIOS drive number or EDD record alone is not a block-device identity or authorization token.
+The kernel has a global root publication layer and a storage-level native-root mount lifecycle. The native BIOS path now resolves a supported EDD3 legacy ATA locator to explicit ISA compatibility ports or a live-matched PCI IDE controller/channel/device, probes that exact ATA device, registers its stable block-device object, selects exactly one valid ProsenjitFS partition, mounts it, and publishes the root. The storage mount API itself does not authenticate a boot device; callers must pass only a device resolved by the firmware-locator matching layer. A BIOS drive number or BED1 EDD record alone is never a block-device identity.
 
 ## Ownership and lifetime
 
@@ -42,8 +40,8 @@ This is not production init authorization or launch. The immutable signing-key t
 - `process_vfs_context_acquire()` returns separately owned root/cwd references for future process-scoped VFS operations. Callers must release both references exactly once.
 - `vfs_process_path_lookup()` resolves absolute paths from the process root and relative paths from cwd. It validates that both directories belong to the active mount and that cwd is beneath the process root.
 - The process-scoped lookup serializes its parent-chain validation and traversal against namespace mutations; `..` is clamped at the process root, and provider lookup results must identify the current directory as their parent.
-- This is a VFS API foundation only. No chdir operation, file-open syscall, user-pointer ABI, or process syscall dispatch is added by this change.
-- These APIs establish ownership but are not yet invoked by the production boot path; no userspace path/chdir ABI is claimed.
+- The kernel now exposes `process_chdir()` for the current process. It resolves the path through the process-root-bounded VFS resolver and commits the new owned cwd only if the process root/cwd snapshot is unchanged.
+- The native BIOS production path now mounts/publishes the root, attaches the initial process root/cwd, and exercises absolute-root, `..` clamp, and chdir-to-root runtime checks. No user-visible file-open/chdir syscall or user-pointer ABI is claimed.
 
 ## Concurrency rules
 
@@ -51,17 +49,15 @@ This is not production init authorization or launch. The immutable signing-key t
 - The lock is acquired with local interrupts disabled in kernel builds, and must not be held across blocking I/O, callbacks, or scheduler waits.
 - Vnode references are acquired before a snapshot is exposed and released exactly once.
 - Mount lifecycle pins are not substitutes for the external storage lifetime of the mount object; callers must keep the mount allocation alive through completion of unmount.
-- Process root/cwd references are owned and reaped, but the production boot path must still attach the initial process after native-root publication. This does not change the completed SMP v1 status.
+- Process root/cwd references are owned and reaped. The native BIOS production path attaches the initial process after native-root publication. This does not change the completed SMP v1 status.
 
 ## Remaining boot integration
 
-The following are still required before a complete native root boot can be claimed:
+The native BIOS legacy-ATA path now resolves and mounts the root, then attaches the initial process. A complete cross-firmware native root boot still requires:
 
-1. Enumerate supported storage controllers and retain immutable device/port identity.
-2. Resolve the BIOS EDD/EDD3 locator to exactly one enumerated block device; reject missing, mismatched, or ambiguous matches.
-3. Invoke native-root mount only with that resolved device from the real boot path.
-4. After publication, call `process_attach_published_root()` for the initial process. Child inheritance and exit/reap release are implemented; process-scoped path/chdir syscall integration remains separate.
-5. Provision an immutable executable trust authority, verify the signed `/init` image, and launch it through the authorized initial-process path.
-6. Validate native BIOS and UEFI boot, failure rollback, storage I/O faults, SMP lifetime races, and multi-vCPU runtime behavior.
+1. Enumerate supported storage controllers for UEFI/GRUB boots and retain immutable device/port identity. The current EDD3 path is a native BIOS locator; unsupported PCI-native IDE, AHCI and NVMe paths must continue to fail closed.
+2. Provision an immutable executable trust authority, read `/init` and its signature metadata from the published root, verify the image with the existing Ed25519 verifier, and launch only after successful authorization. No production public key has been supplied, so this must remain fail-closed.
+3. Add user-visible file-open/chdir syscall ABI and safe user-pointer handling; the current process chdir operation is kernel-internal.
+4. Validate native BIOS and UEFI boot, failure rollback, storage I/O faults, SMP lifetime races, and multi-vCPU runtime behavior on the final integrated revision.
 
 No FAT/exFAT boot-root fallback is permitted.
