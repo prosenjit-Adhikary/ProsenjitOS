@@ -827,6 +827,17 @@ static int ata_edd3_field_eq(const uint8_t *field, uint32_t field_size,
     return 1;
 }
 
+static int ata_edd3_bytes_zero(const uint8_t *bytes, uint32_t length)
+{
+    if (!bytes)
+        return 0;
+    for (uint32_t i = 0u; i < length; ++i) {
+        if (bytes[i] != 0u)
+            return 0;
+    }
+    return 1;
+}
+
 int pros_ata_pio_resolve_edd3_legacy(
     const struct pros_boot_v1_bios_edd_path_locator *locator,
     const struct pros_pci_device *inventory, uint32_t inventory_count,
@@ -854,12 +865,8 @@ int pros_ata_pio_resolve_edd3_legacy(
                           "ISA", 3u)) {
         /* EDD3 ISA path: a 16-bit task-file base, then six reserved zeros.
          * Do not infer a channel from the BIOS drive number. */
-        if (locator->interface_path[2] != 0u ||
-            locator->interface_path[3] != 0u ||
-            locator->interface_path[4] != 0u ||
-            locator->interface_path[5] != 0u ||
-            locator->interface_path[6] != 0u ||
-            locator->interface_path[7] != 0u)
+        if (!ata_edd3_bytes_zero(locator->interface_path + 2u, 6u) ||
+            !ata_edd3_bytes_zero(locator->device_path + 1u, 7u))
             return PROS_ATA_EINVAL;
         resolved_io = (uint16_t)locator->interface_path[0] |
                       (uint16_t)((uint16_t)locator->interface_path[1] << 8);
@@ -877,7 +884,9 @@ int pros_ata_pio_resolve_edd3_legacy(
         return PROS_ATA_EINVAL;
 
     channel = locator->interface_path[3];
-    if (channel > 1u)
+    if (channel > 1u ||
+        !ata_edd3_bytes_zero(locator->interface_path + 4u, 4u) ||
+        !ata_edd3_bytes_zero(locator->device_path + 1u, 7u))
         return PROS_ATA_EINVAL;
     if (locator->interface_path[0] == 0xFFu ||
         locator->interface_path[1] > 31u ||
