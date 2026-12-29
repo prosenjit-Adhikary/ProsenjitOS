@@ -811,6 +811,104 @@ static int ata_legacy_port_pair(uint16_t io_base, uint8_t drive,
     return PROS_ATA_OK;
 }
 
+static int ata_edd3_field_eq(const uint8_t *field, uint32_t field_size,
+                               const char *value, uint32_t value_size)
+{
+    if (!field || !value || value_size > field_size)
+        return 0;
+    for (uint32_t i = 0u; i < value_size; ++i) {
+        if (field[i] != (uint8_t)value[i])
+            return 0;
+    }
+    for (uint32_t i = value_size; i < field_size; ++i) {
+        if (field[i] != 0u)
+            return 0;
+    }
+    return 1;
+}
+
+int pros_ata_pio_resolve_edd3_legacy(
+    const struct pros_boot_v1_bios_edd_path_locator *locator,
+    const struct pros_pci_device *inventory, uint32_t inventory_count,
+    pros_ata_pci_config_read_fn read_config32, void *read_context,
+    uint16_t *io_base, uint8_t *drive)
+{
+    const struct pros_pci_device *matched = 0;
+    uint32_t id_word = 0u, class_word = 0u;
+    uint8_t channel, live_class, live_subclass, live_prog_if;
+    uint16_t resolved_io;
+    uint8_t resolved_drive;
+
+    if (!locator || !inventory || !read_config32 || !io_base || !drive ||
+        inventory_count == 0u || inventory_count > PROS_PCI_MAX_DEVICES)
+        return PROS_ATA_EINVAL;
+    if (!ata_edd3_field_eq(locator->host_bus, sizeof(locator->host_bus),
+                           "PCI", 3u) ||
+        !ata_edd3_field_eq(locator->interface_type,
+                           sizeof(locator->interface_type), "ATA", 3u))
+        return PROS_ATA_ENOTSUP;
+
+    channel = locator->interface_path[3];
+    resolved_drive = locator->device_path[0];
+    if (channel > 1u || resolved_drive > 1u)
+        return PROS_ATA_EINVAL;
+    if (locator->interface_path[0] == 0xFFu ||
+        locator->interface_path[1] > 31u ||
+        locator->interface_path[2] > 7u)
+        return PROS_ATA_EINVAL;
+
+    /* Match the complete BDF, never just a vendor/class or channel number. */
+    for (uint32_t i = 0u; i < inventory_count; ++i) {
+        const struct pros_pci_device *candidate = &inventory[i];
+        if (candidate->bus != locator->interface_path[0] ||
+            candidate->slot != locator->interface_path[1] ||
+            candidate->function != locator->interface_path[2])
+            continue;
+        if (matched)
+            return PROS_ATA_EIO; /* Duplicate BDF in the supposedly unique scan. */
+        matched = candidate;
+    }
+    if (!matched)
+        return PROS_ATA_ENODEV;
+    if (matched->slot >= 32u || matched->function >= 8u ||
+        matched->class_code != 0x01u || matched->subclass != 0x01u)
+        return PROS_ATA_ENOTSUP;
+
+    /* Re-read identity and class/programming interface from live config space.
+     * The earlier inventory is a locator index, not trusted current state. */
+    if (read_config32(read_context, matched->bus, matched->slot,
+                      matched->function, 0x00u, &id_word) != PROS_ATA_OK ||
+        read_config32(read_context, matched->bus, matched->slot,
+                      matched->function, 0x08u, &class_word) != PROS_ATA_OK)
+        return PROS_ATA_EIO;
+    if ((uint16_t)id_word == 0xFFFFu ||
+        (uint16_t)id_word != matched->vendor_id ||
+        (uint16_t)(id_word >> 16) != matched->device_id)
+        return PROS_ATA_ENODEV;
+
+    live_class = (uint8_t)(class_word >> 24);
+    live_subclass = (uint8_t)(class_word >> 16);
+    live_prog_if = (uint8_t)(class_word >> 8);
+    if (live_class != 0x01u || live_subclass != 0x01u)
+        return PROS_ATA_ENOTSUP;
+    if (live_class != matched->class_code ||
+        live_subclass != matched->subclass ||
+        live_prog_if != matched->prog_if)
+        return PROS_ATA_EIO; /* Stale or inconsistent PCI inventory. */
+
+    /* ProgIF bit 0/2 selects native mode for primary/secondary respectively.
+     * Do not switch modes or infer BARs: only compatibility ports are supported.
+     * Bits 1/3 describe switchability; this driver never changes that state. */
+    if ((live_prog_if & 0xF0u) != 0u ||
+        (live_prog_if & (channel == 0u ? 0x01u : 0x04u)) != 0u)
+        return PROS_ATA_ENOTSUP;
+
+    resolved_io = channel == 0u ? ATA_PRIMARY_BASE : 0x170u;
+    *io_base = resolved_io;
+    *drive = resolved_drive;
+    return PROS_ATA_OK;
+}
+
 int pros_ata_pio_probe_legacy(struct pros_ata_pio *ata,
                               uint16_t io_base, uint8_t drive)
 {
