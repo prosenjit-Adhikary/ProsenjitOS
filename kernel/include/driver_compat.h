@@ -72,6 +72,12 @@ enum pros_compat_status {
     PROS_COMPAT_STATUS_REJECTED
 };
 
+struct pros_compat_version {
+    uint32_t major;
+    uint32_t minor;
+    uint32_t patch;
+};
+
 struct pros_compat_package {
     uint32_t id;
     enum pros_compat_package_type type;
@@ -83,6 +89,10 @@ struct pros_compat_package {
     enum pros_compat_tx_state tx_state;
     uint32_t dependency_count;
     uint32_t dependencies[PROS_DRIVER_COMPAT_MAX_DEPS];
+    struct pros_compat_version version;
+    uint32_t version_valid;
+    struct pros_compat_version dependency_min_versions[PROS_DRIVER_COMPAT_MAX_DEPS];
+    uint8_t dependency_min_valid[PROS_DRIVER_COMPAT_MAX_DEPS];
     uint16_t vendor_id;
     uint16_t device_id;
     uint8_t class_code;
@@ -133,12 +143,28 @@ int pros_driver_compat_get_package(uint32_t package_id,
 int pros_driver_compat_unregister_package(uint32_t package_id);
 int pros_driver_compat_get_id(uint32_t package_id, uint32_t index,
                               struct pros_driver_id *out);
+int pros_driver_compat_set_version(uint32_t package_id,
+                                   uint32_t major, uint32_t minor, uint32_t patch);
+int pros_driver_compat_add_dependency_version(
+    uint32_t package_id, uint32_t dependency_id,
+    uint32_t minimum_major, uint32_t minimum_minor, uint32_t minimum_patch);
 int pros_driver_compat_supports_model(enum pros_compat_driver_model model);
 int pros_driver_compat_set_trust(uint32_t package_id, enum pros_compat_trust trust);
 /* CRYPTO_SIGNATURE may only be established by the signature trust authority. */
 int pros_driver_compat_set_trust_evidence(
     uint32_t package_id, enum pros_compat_trust_evidence evidence);
 /* Bind a policy admission result only when its SHA-256 matches package content. */
+int pros_driver_compat_evaluate_admission(
+    uint32_t package_id, const uint8_t *content, uint64_t content_length,
+    const struct pros_file_security_metadata *metadata,
+    struct pros_file_admission_record *record);
+int pros_driver_compat_evaluate_signed_admission(
+    uint32_t package_id, const uint8_t *content, uint64_t content_length,
+    enum pros_signature_algorithm algorithm,
+    const uint8_t *signature, uint64_t signature_length,
+    const uint8_t *public_key, uint64_t public_key_length,
+    const struct pros_file_security_metadata *metadata,
+    struct pros_file_admission_record *record);
 int pros_driver_compat_bind_admission(
     uint32_t package_id, const struct pros_file_admission_record *record);
 int pros_driver_compat_add_dependency(uint32_t package_id, uint32_t dependency_id);
