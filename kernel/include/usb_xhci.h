@@ -126,6 +126,8 @@ struct pros_xhci_dma_resources {
     struct pros_xhci_erst erst;
     uint8_t initialized;
     uint8_t hardware_referenced;
+    /* Set only after HCRST completes and PCI bus mastering reads back clear. */
+    volatile uint32_t dma_quiesced;
     volatile uint32_t event_lock; /* Fail-fast serialization of shared event-ring access. */
     /* ERDP acknowledgement failure makes the shared event ring unusable. */
     volatile uint32_t event_ring_poisoned;
@@ -215,7 +217,10 @@ int pros_xhci_dma_layout_selftest(void);
  * a partial owner is preserved in resources and release may be retried. */
 int pros_xhci_dma_resources_alloc(
     const struct pros_xhci_controller *, struct pros_xhci_dma_resources *);
-/* Release only allocations not yet published to hardware; failure is retryable. */
+/* Stop MSC admission, reset the controller, and prove PCI DMA is disabled. */
+int pros_xhci_controller_quiesce(struct pros_xhci_controller *,
+                                 struct pros_xhci_dma_resources *, uint32_t);
+/* Release only unpublished DMA, or published DMA after controller_quiesce. */
 int pros_xhci_dma_resources_release(struct pros_xhci_dma_resources *);
 int pros_xhci_dma_resources_selftest(void);
 /* Program DCBAA/CRCR and interrupter DMA registers; keep bus mastering and RUN off. */

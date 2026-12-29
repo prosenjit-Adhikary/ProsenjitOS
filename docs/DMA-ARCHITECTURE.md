@@ -145,3 +145,23 @@ the endpoint doorbell. Control payloads are synchronized in the correct
 direction before submission and IN payloads are synchronized for CPU access
 after successful completion. An EP0 synchronization/completion failure latches
 an EP0-poison flag to prevent reuse of uncertain transfer state, including after timeout.
+
+
+## xHCI controller DMA quiescence and release
+
+Published controller/device DMA allocations remain pinned until
+`pros_xhci_controller_quiesce()` succeeds. The operation first closes MSC
+block-I/O admission and refuses to proceed while a callback remains in flight.
+It then excludes the shared xHCI event/command/transfer path, performs a
+bounded controller halt and HCRST sequence, disables PCI bus mastering, reads
+the PCI command register back, and verifies RUN=0 plus HCHalted=1. Any timeout,
+lock contention, or failed readback leaves the DMA owner pinned and retryable;
+no error path treats a partial halt as proof of safety.
+
+After that proof, `pros_xhci_dma_resources_release()` may release the device
+slot's EP0/context/bulk/bounce allocations and the controller's DCBAA, command
+ring, event ring, ERST, and scratchpad allocations. The embedded MSC callback
+object is retained in its owner so a previously obtained block-device pointer
+continues to fail closed after detach instead of dereferencing freed callback
+state. This is controller shutdown/release only; it does not implement a
+hotplug worker, disconnect-event consumer, or reconnect generation protocol.
