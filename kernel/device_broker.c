@@ -171,6 +171,22 @@ int pros_device_check(uint32_t device_id, uint32_t process_id,
     return result;
 }
 
+static int broker_test_probe(struct pros_driver_device *device)
+{
+    if (!device)
+        return PROS_DRIVER_EINVAL;
+    device->driver_data = device->bus_data;
+    return PROS_DRIVER_OK;
+}
+
+static int broker_test_remove(struct pros_driver_device *device)
+{
+    if (!device)
+        return PROS_DRIVER_EINVAL;
+    device->driver_data = 0;
+    return PROS_DRIVER_OK;
+}
+
 int pros_device_broker_selftest(void)
 {
     static const struct pros_driver_id ids[] = {
