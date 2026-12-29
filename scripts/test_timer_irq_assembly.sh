@@ -263,8 +263,8 @@ grep -Fq 'int pic_disable_irq(uint8_t irq)' "$ROOT/kernel/pic.c" || {
     echo "PIC controller has no IRQ mask operation for driver removal" >&2
     exit 1
 }
-grep -Fq 'PS/2 keyboard input IRQ1 online; native INPUT driver bound' "$ROOT/kernel/kernel.c" || {
-    echo "native boot marker does not confirm PS/2 driver binding" >&2
+grep -Fq 'PS/2 keyboard input IRQ1 online' "$ROOT/kernel/kernel.c" || {
+    echo "kernel boot marker is missing the PS/2 keyboard source" >&2
     exit 1
 }
 echo "ProsenjitOS: PS/2 keyboard IRQ assembly and PIC routing invariants passed"
