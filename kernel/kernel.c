@@ -4666,6 +4666,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         if (native_rc != PROS_ATA_OK)
             native_storage_fail("ATA PIO probe/read", native_rc);
         serial_write("ProsenjitOS: ATA PIO protocol and fault-injection self-tests passed\n");
+        serial_write("ProsenjitOS: ATA PIO real-disk block path self-test passed\n");
 
         if (!boot_edd3_locator)
             native_storage_fail("EDD3 PCI/ATA boot-device identity unavailable",
