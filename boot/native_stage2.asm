@@ -477,8 +477,9 @@ collect_bios_edd:
     pop ax
     ret
 
-; Restrict EDP3 publication to PCI + ATA/ATAPI/SCSI, whose fields are fully
-; validated here and again by the kernel. Other paths safely fall back BED1.
+; Restrict EDP3 publication to PCI + ATA/ATAPI/SCSI. Validate the PCI
+; channel byte (0=primary, 1=secondary) as well as BDF/device fields; other
+; paths safely fall back to BED1.
 validate_edd30_path:
     cmp word [edd_params + 30], 0xBEDD
     jne .invalid
