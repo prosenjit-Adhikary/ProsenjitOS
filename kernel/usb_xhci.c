@@ -5817,6 +5817,7 @@ int pros_xhci_dma_resources_selftest(void)
         return -3;
 
     if (!resources.retired ||
+        resources.device_slot.msc.io_state != 0x80000000u ||
         pros_xhci_dma_resources_alloc(&controller, &resources) !=
             PROS_USB_XHCI_EINVAL)
         return -29;

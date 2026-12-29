@@ -173,3 +173,9 @@ instance. Its embedded MSC callback object remains as a tombstone so cached
 block-device pointers cannot become valid again through address reuse. A
 future reconnect path must allocate a fresh owner and use explicit generation
 ownership before reusing any slot or callback storage.
+
+The caller-provided `pros_xhci_dma_resources` storage itself must remain
+alive as a tombstone after published-DMA release. Do not place a retired owner
+on a transient stack frame or reuse its address; allocate a fresh owner for a
+new controller instance. This lifetime rule is necessary because the block
+registry API can hand out cached pointers that outlive unregister.

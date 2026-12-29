@@ -126,7 +126,7 @@ struct pros_xhci_dma_resources {
     struct pros_xhci_erst erst;
     uint8_t initialized;
     uint8_t hardware_referenced;
-    /* Retired owners are never reused; stale block pointers must stay inert. */
+    /* Retired owner storage is a permanent tombstone; never free or reuse it. */
     uint8_t retired;
     /* Set only after HCRST completes and PCI bus mastering reads back clear. */
     volatile uint32_t dma_quiesced;
@@ -220,6 +220,7 @@ int pros_xhci_dma_layout_selftest(void);
 int pros_xhci_dma_resources_alloc(
     const struct pros_xhci_controller *, struct pros_xhci_dma_resources *);
 /* Stop MSC admission, reset the controller, and prove PCI DMA is disabled. */
+/* The resources object must outlive all cached block-device pointers. */
 int pros_xhci_controller_quiesce(struct pros_xhci_controller *,
                                  struct pros_xhci_dma_resources *, uint32_t);
 /* Release only unpublished DMA, or published DMA after controller_quiesce. */
