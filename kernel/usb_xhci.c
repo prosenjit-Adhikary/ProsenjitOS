@@ -5010,6 +5010,52 @@ static int xhci_read_pci_command(const struct pros_pci_device *device,
  * ERSTBA publication because that write may trigger an immediate DMA fetch.
  * A partial register update may already expose DMA addresses to hardware.
  */
+/*
+ * Establish device ownership for every bootstrap DMA object before PCI bus
+ * mastering is enabled. The controller is halted at this point, so it cannot
+ * consume the already-programmed DCBAA/CRCR/ERST pointers until this hand-off
+ * completes. Direction describes the controller's access to each object.
+ */
+static int xhci_sync_bootstrap_dma_buffer(
+    const struct pros_usb_dma_buffer *buffer,
+    enum pros_dma_direction direction)
+{
+    if (!buffer || !buffer->virtual_address || !buffer->physical_address ||
+        !buffer->allocation_id || buffer->size == 0u)
+        return PROS_USB_XHCI_EINVAL;
+    return pros_usb_dma_sync_for_device(buffer, 0u, buffer->size, direction) ==
+           PROS_USB_DMA_OK ? PROS_USB_XHCI_OK : PROS_USB_XHCI_EIO;
+}
+
+static int xhci_sync_bootstrap_dma_resources(
+    const struct pros_xhci_dma_resources *resources)
+{
+    int rc;
+    if (!resources || !resources->initialized ||
+        !resources->command_ring.initialized ||
+        !resources->event_ring.initialized || !resources->erst.initialized)
+        return PROS_USB_XHCI_EINVAL;
+    rc = xhci_sync_bootstrap_dma_buffer(&resources->dcbaa, PROS_DMA_TO_DEVICE);
+    if (rc != PROS_USB_XHCI_OK) return rc;
+    rc = xhci_sync_bootstrap_dma_buffer(&resources->command_ring_dma, PROS_DMA_TO_DEVICE);
+    if (rc != PROS_USB_XHCI_OK) return rc;
+    rc = xhci_sync_bootstrap_dma_buffer(&resources->event_ring_dma, PROS_DMA_FROM_DEVICE);
+    if (rc != PROS_USB_XHCI_OK) return rc;
+    rc = xhci_sync_bootstrap_dma_buffer(&resources->erst_dma, PROS_DMA_TO_DEVICE);
+    if (rc != PROS_USB_XHCI_OK) return rc;
+    if (resources->scratchpads.count != 0u) {
+        if (!resources->scratchpads.initialized)
+            return PROS_USB_XHCI_EINVAL;
+        rc = xhci_sync_bootstrap_dma_buffer(
+            &resources->scratchpads.pointer_array, PROS_DMA_TO_DEVICE);
+        if (rc != PROS_USB_XHCI_OK) return rc;
+        rc = xhci_sync_bootstrap_dma_buffer(
+            &resources->scratchpads.buffer_pool, PROS_DMA_BIDIRECTIONAL);
+        if (rc != PROS_USB_XHCI_OK) return rc;
+    }
+    return PROS_USB_XHCI_OK;
+}
+
 static int xhci_program_dma_resources_disabled_with_reader(
     struct pros_xhci_controller *controller,
     struct pros_xhci_dma_resources *resources, uint16_t interrupter,
@@ -5066,6 +5112,15 @@ static int xhci_program_dma_resources_disabled_with_reader(
     rc = pros_xhci_program_command_path_disabled(controller,
         &resources->dcbaa, &resources->scratchpads,
         &resources->command_ring);
+    if (rc != PROS_USB_XHCI_OK)
+        return rc;
+
+    /*
+     * The controller is halted and PCI bus mastering is still disabled.
+     * Transfer ownership only after initialization writes and before device
+     * access is granted, including structures already named by MMIO pointers.
+     */
+    rc = xhci_sync_bootstrap_dma_resources(resources);
     if (rc != PROS_USB_XHCI_OK)
         return rc;
 
