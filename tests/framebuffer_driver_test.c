@@ -106,6 +106,22 @@ int pros_driver_unbind(uint32_t id)
     return rc;
 }
 
+const struct pros_driver_device *pros_device_get_ref(uint32_t id)
+{
+    return registered_device && registered_device->id == id &&
+           registered_device->state != PROS_DEVICE_BINDING &&
+           registered_device->state != PROS_DEVICE_UNBINDING
+        ? registered_device : 0;
+}
+
+int pros_device_put(uint32_t id, const struct pros_driver_device *device)
+{
+    return registered_device && registered_device->id == id &&
+           registered_device == device
+        ? PROS_DRIVER_OK : PROS_DRIVER_ENODEV;
+}
+
+/* Legacy borrowed lookup retained for older display contracts. */
 const struct pros_driver_device *pros_device_get(uint32_t id)
 {
     return registered_device && registered_device->id == id
