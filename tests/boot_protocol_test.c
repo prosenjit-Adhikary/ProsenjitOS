@@ -16,6 +16,18 @@ static void set_checksum(uint8_t *bytes, size_t length, size_t checksum_offset)
 }
 
 
+static void refresh_edd_path_checksum(
+    struct pros_boot_v1_bios_edd_path_locator *p)
+{
+    uint8_t *path = (uint8_t *)p +
+        offsetof(struct pros_boot_v1_bios_edd_path_locator, path_signature);
+    uint8_t sum = 0u;
+    p->path_checksum = 0u;
+    for (uint32_t i = 0u; i < PROSENJIT_BOOT_BIOS_EDD_PATH_LENGTH; ++i)
+        sum = (uint8_t)(sum + path[i]);
+    p->path_checksum = (uint8_t)(0u - sum);
+}
+
 static void make_valid_edd_path(struct pros_boot_v1_bios_edd_path_locator *p)
 {
     uint8_t *path;
@@ -38,9 +50,9 @@ static void make_valid_edd_path(struct pros_boot_v1_bios_edd_path_locator *p)
     p->interface_path[2] = 7u;
     p->device_path[0] = 1u;
     path = (uint8_t *)p + offsetof(struct pros_boot_v1_bios_edd_path_locator, path_signature);
-    for (uint32_t i = 0u; i < PROSENJIT_BOOT_BIOS_EDD_PATH_LENGTH; ++i)
-        sum = (uint8_t)(sum + path[i]);
-    p->path_checksum = (uint8_t)(0u - sum);
+    (void)path;
+    (void)sum;
+    refresh_edd_path_checksum(p);
 }
 
 static void make_rsdp_v0(uint8_t rsdp[20])
@@ -503,6 +515,19 @@ int main(void)
             CHECK(sizeof(path) == 60u);
             CHECK(pros_boot_v1_decode_bios_edd_path_locator(&path, sizeof(path), &path_out) == 0);
             CHECK(path_out == &path && path_out->interface_path[1] == 31u);
+            /* PCI interface-path byte 3 is the EDD channel: 0 primary,
+             * 1 secondary. Both are valid; larger values are unsupported. */
+            make_valid_edd_path(&path);
+            path.interface_path[3] = 1u;
+            refresh_edd_path_checksum(&path);
+            CHECK(pros_boot_v1_decode_bios_edd_path_locator(
+                      &path, sizeof(path), &path_out) == 0);
+            CHECK(path_out->interface_path[3] == 1u);
+            make_valid_edd_path(&path);
+            path.interface_path[3] = 2u;
+            refresh_edd_path_checksum(&path);
+            CHECK(pros_boot_v1_decode_bios_edd_path_locator(
+                      &path, sizeof(path), &path_out) != 0);
             make_valid_edd_path(&path);
             path.edd_version = 0x21u;
             CHECK(pros_boot_v1_decode_bios_edd_path_locator(&path, sizeof(path), &path_out) != 0);
