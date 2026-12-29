@@ -443,6 +443,19 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # Legacy input/PIC changes affect a hardware IRQ and must run the
+  # source contract plus ISO and native BIOS boot paths.
+  case "$path" in
+    kernel/input.c|kernel/include/input.h|kernel/pic.c|kernel/include/pic.h|kernel/idt.asm|scripts/test_timer_irq_assembly.sh)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      timer_tests=true
+      ;;
+  esac
+
   # PCI config transactions also require the native BIOS hardware path.
   case "$path" in
     kernel/pci.c|kernel/include/irq_state.h|kernel/include/ticket_lock.h)
