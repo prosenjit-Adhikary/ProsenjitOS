@@ -118,7 +118,8 @@ grep -Fq 'timer_ticks_before' <<<"$admit"
 grep -Fq 'timer_eoi_before' <<<"$admit"
 grep -Fq 'timer_progress' <<<"$admit"
 grep -Fq '"post-ONLINE-timer/EOI"' <<<"$admit"
-grep -Fq 'pros_cpu_local_validate(&boot_cpu_local_registry)' <<<"$admit"
+grep -Fq 'pros_cpu_local_validate_retry(' <<<"$admit"
+grep -Fq 'PROS_CPU_LOCAL_TIMER_STATS_BOOT_RETRIES' <<<"$admit"
 if grep -Eq 'pros_apic_write_base_msr|pros_apic_lapic_initialize|registers\[[^]]+\][[:space:]]*=' <<<"$probe"; then
     echo "::error::BSP LAPIC admission probe must remain read-only" >&2
     exit 1
