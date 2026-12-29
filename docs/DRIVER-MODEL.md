@@ -92,6 +92,14 @@ Initial permission classes are intentionally small: READ, WRITE, CONTROL, and
 MAP. Sensitive classes such as network configuration or raw DMA should remain
 separate policy decisions rather than being implied by generic device access.
 
+The legacy i8042/PS/2 keyboard is registered as a native INPUT-class driver.
+Its probe masks IRQ1, reads and saves the controller configuration, disables the
+first port while configuring, requires the keyboard ACK for scan-enable, then
+marks the source active before unmasking IRQ1. Probe failure and remove both
+mask IRQ1 and attempt controller/keyboard rollback. The IRQ vector dispatches to
+the keyboard source only; the input queue/scancode contract remains the
+subsystem boundary. USB HID remains a separate, incomplete driver path.
+
 The kernel permission broker is implemented as a bounded deterministic grant table
 with READ/WRITE/CONTROL/MAP rights and lifecycle revocation. User-facing
 permission prompts, process-capability binding, and complete physical keyboard/
