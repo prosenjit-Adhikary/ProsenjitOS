@@ -323,7 +323,12 @@ int pros_xhci_probe(const struct pros_pci_device *device,
         bar.base > UINT64_MAX - bar.size)
         return PROS_USB_XHCI_EBOUNDS;
 
-    rc = pci_map_mmio_bar(device, 0u, &controller->bar);
+    /*
+     * Reuse the exact BAR sizing snapshot above. pci_map_mmio_bar() would
+     * perform a second destructive size/restore transaction against the same
+     * live BAR, creating an unnecessary hardware-state transition.
+     */
+    rc = pci_map_mmio_bar_resource(device, &bar, &controller->bar);
     if (rc != PROS_PCI_OK)
         return PROS_USB_XHCI_EIO;
     rc = pros_xhci_parse_capabilities(

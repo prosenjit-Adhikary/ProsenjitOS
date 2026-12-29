@@ -63,6 +63,18 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # xHCI consumes the validated PCI BAR resource and must be exercised through
+  # both firmware boot paths, including the native xHCI probe/runtime contract.
+  case "$path" in
+    kernel/usb_xhci.c|kernel/include/usb_xhci.h)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      ;;
+  esac
+
   case "$path" in
     tests/acpi_madt_test.c|tests/acpi_root_test.c|tests/acpi_boot_test.c|tests/acpi_memory_test.c|tests/grub_boot_adapter_test.c)
       kernel_build=true
