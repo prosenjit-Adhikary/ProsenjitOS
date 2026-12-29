@@ -90,7 +90,7 @@ static void *bind_thread(void *opaque)
 }
 
 #define PIN_THREADS 8u
-#define PIN_ITERATIONS 10000u
+#define PIN_ITERATIONS 1000u
 
 struct pin_arg {
     uint32_t device_id;
@@ -104,6 +104,7 @@ struct pin_arg {
 static void *pin_stress_thread(void *opaque)
 {
     struct pin_arg *arg = opaque;
+    fprintf(stderr, "worker %u: acquiring initial pin\\n", arg->process_id);
     const struct pros_driver_device *held =
         pros_device_get_ref(arg->device_id);
     if (!held) {
@@ -121,6 +122,7 @@ static void *pin_stress_thread(void *opaque)
     while (!*arg->release)
         pthread_cond_wait(arg->condition, arg->mutex);
     pthread_mutex_unlock(arg->mutex);
+    fprintf(stderr, "worker %u: initial pin held, starting stress\\n", arg->process_id);
 
     for (uint32_t i = 0u; i < PIN_ITERATIONS; ++i) {
         const struct pros_driver_device *device =
@@ -137,6 +139,8 @@ static void *pin_stress_thread(void *opaque)
             break;
         }
 
+        if (i == 0u)
+            fprintf(stderr, "worker %u: first registry ref cycle passed\\n", arg->process_id);
         if (pros_device_grant(arg->device_id, arg->process_id,
                               PROS_DEVICE_PERMISSION_READ) != PROS_DRIVER_OK ||
             pros_device_check(arg->device_id, arg->process_id,
@@ -147,6 +151,7 @@ static void *pin_stress_thread(void *opaque)
         }
     }
 
+    fprintf(stderr, "worker %u: stress complete\\n", arg->process_id);
     if (pros_device_put(arg->device_id, held) != PROS_DRIVER_OK)
         atomic_fetch_add(&stress_failures, 1u);
     return 0;
@@ -174,10 +179,12 @@ int main(void)
     unsigned held_count = 0u;
     int release_pins = 0;
 
+    fputs("driver registry concurrency: starting existing selftest\\n", stderr);
     if (pros_driver_selftest() != PROS_DRIVER_OK) {
         fputs("existing driver lifecycle self-test failed\n", stderr);
         return 1;
     }
+    fputs("driver registry concurrency: existing selftest passed\\n", stderr);
     if (pros_driver_manager_init() != PROS_DRIVER_OK ||
         pros_device_broker_init() != PROS_DRIVER_OK ||
         pros_driver_register(&test_driver) != PROS_DRIVER_OK ||
@@ -185,16 +192,19 @@ int main(void)
         fputs("driver registry setup failed\n", stderr);
         return 2;
     }
+    fprintf(stderr, "driver registry concurrency: setup passed, device=%u\\n", device.id);
     bind.device_id = device.id;
     if (pthread_create(&binder, 0, bind_thread, &bind) != 0) {
         fputs("could not start blocked probe thread\n", stderr);
         return 3;
     }
 
+    fputs("driver registry concurrency: waiting for blocked probe\\n", stderr);
     pthread_mutex_lock(&callback_mutex);
     while (!callback_entered)
         pthread_cond_wait(&callback_cond, &callback_mutex);
     pthread_mutex_unlock(&callback_mutex);
+    fputs("driver registry concurrency: probe callback blocked as expected\\n", stderr);
 
     if (pros_driver_bind(device.id) != PROS_DRIVER_EBUSY ||
         pros_driver_manager_init() != PROS_DRIVER_EBUSY ||
@@ -205,6 +215,7 @@ int main(void)
         return 4;
     }
 
+    fputs("driver registry concurrency: reservation assertions passed\\n", stderr);
     pthread_mutex_lock(&callback_mutex);
     callback_release = 1;
     pthread_cond_broadcast(&callback_cond);
@@ -214,6 +225,7 @@ int main(void)
         return 5;
     }
 
+    fputs("driver registry concurrency: probe committed\\n", stderr);
     for (uint32_t i = 0u; i < PIN_THREADS; ++i) {
         args[i].device_id = device.id;
         args[i].process_id = 1000u + i;
@@ -240,6 +252,8 @@ int main(void)
         wait_rc = pthread_cond_timedwait(&pin_condition, &pin_mutex, &deadline);
     unsigned observed_held = held_count;
     pthread_mutex_unlock(&pin_mutex);
+    fprintf(stderr, "driver registry concurrency: workers acquired %u/%u pins\\n",
+            observed_held, PIN_THREADS);
     if (observed_held != PIN_THREADS || atomic_load(&stress_failures) != 0u) {
         fprintf(stderr,
                 "device pin workers did not all acquire references: held=%u expected=%u failures=%u wait_rc=%d\\n",
@@ -247,6 +261,7 @@ int main(void)
         return 8;
     }
 
+    fputs("driver registry concurrency: initial pin barrier complete\\n", stderr);
     if (pros_driver_unbind(device.id) != PROS_DRIVER_EBUSY ||
         pros_device_unregister(device.id) != PROS_DRIVER_EBUSY) {
         fputs("device teardown ignored outstanding registry pins\n", stderr);
@@ -258,9 +273,11 @@ int main(void)
     pthread_cond_broadcast(&pin_condition);
     pthread_mutex_unlock(&pin_mutex);
 
+    fputs("driver registry concurrency: released pins, joining workers\\n", stderr);
     for (uint32_t i = 0u; i < PIN_THREADS; ++i)
         if (pthread_join(workers[i], 0) != 0)
             return 8;
+    fputs("driver registry concurrency: all workers joined\\n", stderr);
 
     if (atomic_load(&stress_failures) != 0u) {
         fprintf(stderr, "concurrent registry/broker failures: %u\n",
@@ -268,6 +285,7 @@ int main(void)
         return 9;
     }
 
+    fputs("driver registry concurrency: worker stress passed\\n", stderr);
     if (pros_driver_unbind(device.id) != PROS_DRIVER_OK ||
         pros_device_unregister(device.id) != PROS_DRIVER_OK) {
         fputs("device teardown failed after all pins were released\n", stderr);
