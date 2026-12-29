@@ -58,6 +58,15 @@ int main(void)
     CHECK(pros_acpi_ecam_calculate_address(0, 0u, 0u, 0u,
           0u, 0u, 0u, &address) == PROS_ACPI_MCFG_EINVAL);
     CHECK(address == sentinel);
+    {
+        const struct pros_acpi_mcfg_allocation overflow[] = {
+            { .base_address = 0xFFFFFFFFFFF00000ull, .segment_group = 0u,
+              .start_bus = 0u, .end_bus = 1u }
+        };
+        CHECK(pros_acpi_ecam_calculate_address(overflow, 1u, 0u, 0u,
+              0u, 0u, 0u, &address) == PROS_ACPI_MCFG_EOVERFLOW);
+        CHECK(address == sentinel);
+    }
 
     puts("ACPI ECAM address calculation tests passed.");
     return 0;
