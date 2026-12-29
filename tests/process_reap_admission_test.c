@@ -4,9 +4,13 @@
 #include <stdint.h>
 #include <stdio.h>
 #include "process.h"
+#include "rootfs.h"
+#include "vfs.h"
 #include <string.h>
 
 static struct pros_process parent_process;
+static struct pros_vfs_mount rootfs_test_mount;
+static struct pros_vfs_vnode rootfs_test_root;
 static _Atomic uint32_t terminate_calls;
 static _Atomic uint32_t reap_calls;
 static _Atomic uint32_t destroy_calls;
@@ -17,6 +21,84 @@ static _Atomic int lookup_result;
 static struct pros_process *race_parent;
 static struct pros_process *race_child;
 static uint64_t race_pid;
+
+static void rootfs_test_init(void)
+{
+    memset(&rootfs_test_mount, 0, sizeof(rootfs_test_mount));
+    memset(&rootfs_test_root, 0, sizeof(rootfs_test_root));
+    rootfs_test_mount.active = 1u;
+    rootfs_test_mount.lifecycle_state = 0x80000000u;
+    rootfs_test_mount.root = &rootfs_test_root;
+    rootfs_test_root.mount = &rootfs_test_mount;
+    rootfs_test_root.type = PROS_VFS_NODE_DIRECTORY;
+    rootfs_test_root.initialized = 1u;
+    rootfs_test_root.refcount = 1u;
+}
+
+int vfs_vnode_get(struct pros_vfs_vnode *vnode)
+{
+    uint32_t count;
+    if (!vnode || !vnode->initialized)
+        return PROS_VFS_EINVAL;
+    count = __atomic_load_n(&vnode->refcount, __ATOMIC_ACQUIRE);
+    for (;;) {
+        if (count == 0u)
+            return PROS_VFS_EINVAL;
+        if (count == UINT32_MAX)
+            return PROS_VFS_EOVERFLOW;
+        if (__atomic_compare_exchange_n(&vnode->refcount, &count, count + 1u,
+                                        0, __ATOMIC_ACQ_REL,
+                                        __ATOMIC_ACQUIRE))
+            return PROS_VFS_OK;
+    }
+}
+
+int vfs_vnode_put(struct pros_vfs_vnode *vnode)
+{
+    uint32_t count;
+    if (!vnode || !vnode->initialized)
+        return PROS_VFS_EINVAL;
+    count = __atomic_load_n(&vnode->refcount, __ATOMIC_ACQUIRE);
+    for (;;) {
+        if (count == 0u)
+            return PROS_VFS_EINVAL;
+        if (__atomic_compare_exchange_n(&vnode->refcount, &count, count - 1u,
+                                        0, __ATOMIC_ACQ_REL,
+                                        __ATOMIC_ACQUIRE))
+            break;
+    }
+    if (count == 1u)
+        vnode->initialized = 0u;
+    return PROS_VFS_OK;
+}
+
+int pros_rootfs_snapshot_acquire(struct pros_rootfs_snapshot *snapshot)
+{
+    if (!snapshot || snapshot->active || snapshot->mount || snapshot->root ||
+        !rootfs_test_mount.active ||
+        vfs_vnode_get(&rootfs_test_root) != PROS_VFS_OK)
+        return PROS_ROOTFS_ENOENT;
+    snapshot->mount = &rootfs_test_mount;
+    snapshot->root = &rootfs_test_root;
+    snapshot->generation = 1u;
+    snapshot->active = 1u;
+    snapshot->reserved = 0u;
+    return PROS_ROOTFS_OK;
+}
+
+int pros_rootfs_snapshot_release(struct pros_rootfs_snapshot *snapshot)
+{
+    struct pros_vfs_vnode *root;
+    if (!snapshot || snapshot->active != 1u || !snapshot->root)
+        return PROS_ROOTFS_EINVAL;
+    root = snapshot->root;
+    snapshot->active = 0u;
+    snapshot->mount = 0;
+    snapshot->root = 0;
+    snapshot->generation = 0u;
+    return vfs_vnode_put(root) == PROS_VFS_OK
+        ? PROS_ROOTFS_OK : PROS_ROOTFS_EINVAL;
+}
 
 int paging_switch_kernel(void)
 {
@@ -172,6 +254,8 @@ int main(void)
     struct pros_process child_race;
     struct pros_process child_remote;
     struct pros_process child_timeout;
+    struct pros_process root_owner;
+    struct pros_process root_child;
     struct pros_process duplicate_storage;
     struct pros_process *retained;
     pthread_t claim_thread;
@@ -181,6 +265,65 @@ int main(void)
 
     if (setup_parent() != 0) {
         fprintf(stderr, "process registry setup failed\n");
+        return 1;
+    }
+
+    /* Published native root ownership survives exit until the child is reaped. */
+    rootfs_test_init();
+    if (process_create(&parent_process, &root_owner, 2006u,
+                       PROS_SECURITY_LIMITED) != 0 ||
+        process_attach_published_root(&root_owner) != 0 ||
+        root_owner.root_mount != &rootfs_test_mount ||
+        root_owner.root_vnode != &rootfs_test_root ||
+        root_owner.cwd_vnode != &rootfs_test_root ||
+        rootfs_test_root.refcount != 3u) {
+        fprintf(stderr, "published root attach/ownership failed\\n");
+        return 1;
+    }
+    if (process_attach_published_root(&root_owner) == 0 ||
+        rootfs_test_root.refcount != 3u) {
+        fprintf(stderr, "duplicate process-root attach leaked vnode references\\n");
+        return 1;
+    }
+    {
+        struct pros_vfs_mount *mount = 0;
+        struct pros_vfs_vnode *root = 0;
+        struct pros_vfs_vnode *cwd = 0;
+        if (process_vfs_context_acquire(&root_owner, &mount, &root, &cwd) != 0 ||
+            mount != &rootfs_test_mount || root != &rootfs_test_root ||
+            cwd != &rootfs_test_root || rootfs_test_root.refcount != 5u ||
+            vfs_vnode_put(cwd) != PROS_VFS_OK ||
+            vfs_vnode_put(root) != PROS_VFS_OK ||
+            rootfs_test_root.refcount != 3u) {
+            fprintf(stderr, "owned process VFS context acquisition failed\\n");
+            return 1;
+        }
+    }
+    if (process_create(&root_owner, &root_child, 2007u,
+                       PROS_SECURITY_LIMITED) != 0 ||
+        root_child.root_mount != &rootfs_test_mount ||
+        root_child.root_vnode != &rootfs_test_root ||
+        root_child.cwd_vnode != &rootfs_test_root ||
+        rootfs_test_root.refcount != 5u ||
+        process_exit(&root_child, 71) != 0 ||
+        process_state(&root_child) != PROS_PROCESS_ZOMBIE ||
+        rootfs_test_root.refcount != 5u ||
+        process_vfs_context_acquire(&root_child,
+            &(struct pros_vfs_mount *){0},
+            &(struct pros_vfs_vnode *){0},
+            &(struct pros_vfs_vnode *){0}) == 0 ||
+        process_wait(&root_owner, 2007u, &observed) != 0 || observed != 71 ||
+        rootfs_test_root.refcount != 3u) {
+        fprintf(stderr, "child root inheritance/zombie/reap lifetime failed\\n");
+        return 1;
+    }
+    if (process_exit(&root_owner, 72) != 0 ||
+        process_state(&root_owner) != PROS_PROCESS_ZOMBIE ||
+        rootfs_test_root.refcount != 3u ||
+        process_wait(&parent_process, 2006u, &observed) != 0 || observed != 72 ||
+        rootfs_test_root.refcount != 1u ||
+        root_owner.root_mount || root_owner.root_vnode || root_owner.cwd_vnode) {
+        fprintf(stderr, "process root/cwd teardown on reap failed\\n");
         return 1;
     }
 
@@ -430,9 +573,9 @@ int main(void)
         process_unregister(&parent_process) != 0)
         return 1;
 
-    if (atomic_load_explicit(&terminate_calls, memory_order_acquire) != 6u ||
-        atomic_load_explicit(&reap_calls, memory_order_acquire) != 7u ||
-        atomic_load_explicit(&destroy_calls, memory_order_acquire) != 6u) {
+    if (atomic_load_explicit(&terminate_calls, memory_order_acquire) != 8u ||
+        atomic_load_explicit(&reap_calls, memory_order_acquire) != 9u ||
+        atomic_load_explicit(&destroy_calls, memory_order_acquire) != 8u) {
         fprintf(stderr, "resource teardown accounting mismatch\n");
         return 1;
     }

@@ -32,7 +32,15 @@ A failed or busy unmount is retryable. It must not clear the draining barrier or
 
 The kernel init-image loader acquires an owned snapshot of the published root, validates that its mount and root vnode are still the active directory root, and holds the snapshot while opening, reading, and admitting `/init`. It releases the snapshot before changing the target process address space.
 
-This is not production init authorization or launch. The immutable signing-key trust authority, signed-image policy, process root/cwd ownership, and initial process/thread creation remain separate gates. The loader must not be invoked by normal boot until those gates are complete.
+This is not production init authorization or launch. The immutable signing-key trust authority and signed-image policy remain separate gates. The loader must not be invoked by normal boot until those gates are complete.
+
+## Process root/cwd ownership foundation
+
+- `process_attach_published_root()` acquires an owned root snapshot, validates the active directory root, and gives the process independent root and cwd vnode references.
+- `process_create()` inherits both references from an active parent inside the process-registry publication transaction; partial inheritance rolls back before the child becomes visible.
+- A process keeps its root/cwd references while ZOMBIE. The exclusive wait/reap path releases cwd first, then root, before address-space destruction and registry unlink.
+- `process_vfs_context_acquire()` returns separately owned root/cwd references for future process-scoped VFS operations. Callers must release both references exactly once.
+- These APIs establish ownership but are not yet invoked by the production boot path; no userspace path/chdir ABI is claimed.
 
 ## Concurrency rules
 
@@ -40,7 +48,7 @@ This is not production init authorization or launch. The immutable signing-key t
 - The lock is acquired with local interrupts disabled in kernel builds, and must not be held across blocking I/O, callbacks, or scheduler waits.
 - Vnode references are acquired before a snapshot is exposed and released exactly once.
 - Mount lifecycle pins are not substitutes for the external storage lifetime of the mount object; callers must keep the mount allocation alive through completion of unmount.
-- This lifecycle slice does not claim that process-root ownership or full SMP production acceptance is complete.
+- Process root/cwd references are owned and reaped, but the production boot path must still attach the initial process after native-root publication. This does not change the completed SMP v1 status.
 
 ## Remaining boot integration
 
@@ -49,7 +57,7 @@ The following are still required before a complete native root boot can be claim
 1. Enumerate supported storage controllers and retain immutable device/port identity.
 2. Resolve the BIOS EDD/EDD3 locator to exactly one enumerated block device; reject missing, mismatched, or ambiguous matches.
 3. Invoke native-root mount only with that resolved device from the real boot path.
-4. Attach process root and cwd using the unified process registry/lifetime protocol; integrate exit/reap and mount draining.
+4. After publication, call `process_attach_published_root()` for the initial process. Child inheritance and exit/reap release are implemented; process-scoped path/chdir syscall integration remains separate.
 5. Provision an immutable executable trust authority, verify the signed `/init` image, and launch it through the authorized initial-process path.
 6. Validate native BIOS and UEFI boot, failure rollback, storage I/O faults, SMP lifetime races, and multi-vCPU runtime behavior.
 
