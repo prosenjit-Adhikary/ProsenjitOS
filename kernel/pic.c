@@ -62,6 +62,35 @@ int pic_enable_irq(uint8_t irq) {
     return 0;
 }
 
+int pic_disable_irq(uint8_t irq) {
+    uint8_t mask;
+
+    if (irq >= 16u)
+        return -1;
+    if (irq < 8u) {
+        mask = pic_in8(0x21);
+        pic_out8(0x21, (uint8_t)(mask | (uint8_t)(1u << irq)));
+        return 0;
+    }
+
+    {
+        uint8_t slave_mask = pic_in8(0xA1);
+        uint8_t master_mask;
+
+        slave_mask = (uint8_t)(slave_mask |
+                               (uint8_t)(1u << (irq - 8u)));
+        pic_out8(0xA1, slave_mask);
+        master_mask = pic_in8(0x21);
+        if (slave_mask == 0xFFu)
+            master_mask = (uint8_t)(master_mask | (uint8_t)(1u << 2));
+        else
+            master_mask = (uint8_t)(master_mask & (uint8_t)~(1u << 2));
+        pic_out8(0x21, master_mask);
+    }
+    return 0;
+}
+
+
 void pic_eoi_master(void) {
     pic_out8(0x20, 0x20);
 }
