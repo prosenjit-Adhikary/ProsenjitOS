@@ -108,6 +108,10 @@ static void *pin_stress_thread(void *opaque)
         pros_device_get_ref(arg->device_id);
     if (!held) {
         atomic_fetch_add(&stress_failures, 1u);
+        pthread_mutex_lock(arg->mutex);
+        ++*arg->held_count;
+        pthread_cond_broadcast(arg->condition);
+        pthread_mutex_unlock(arg->mutex);
         return 0;
     }
 
@@ -224,9 +228,24 @@ int main(void)
     }
 
     pthread_mutex_lock(&pin_mutex);
-    while (held_count != PIN_THREADS)
-        pthread_cond_wait(&pin_condition, &pin_mutex);
+    struct timespec deadline;
+    if (clock_gettime(CLOCK_REALTIME, &deadline) != 0) {
+        pthread_mutex_unlock(&pin_mutex);
+        fputs("could not read clock for bounded worker barrier\\n", stderr);
+        return 7;
+    }
+    deadline.tv_sec += 10;
+    int wait_rc = 0;
+    while (held_count != PIN_THREADS && wait_rc == 0)
+        wait_rc = pthread_cond_timedwait(&pin_condition, &pin_mutex, &deadline);
+    unsigned observed_held = held_count;
     pthread_mutex_unlock(&pin_mutex);
+    if (observed_held != PIN_THREADS || atomic_load(&stress_failures) != 0u) {
+        fprintf(stderr,
+                "device pin workers did not all acquire references: held=%u expected=%u failures=%u wait_rc=%d\\n",
+                observed_held, PIN_THREADS, atomic_load(&stress_failures), wait_rc);
+        return 8;
+    }
 
     if (pros_driver_unbind(device.id) != PROS_DRIVER_EBUSY ||
         pros_device_unregister(device.id) != PROS_DRIVER_EBUSY) {
