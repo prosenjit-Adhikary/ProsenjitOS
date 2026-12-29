@@ -1,4 +1,17 @@
 #include "driver_bundle.h"
+#include "ticket_lock.h"
+
+static struct pros_ticket_lock bundle_lock = PROS_TICKET_LOCK_INITIALIZER;
+
+static uint64_t bundle_lock_acquire(void)
+{
+    return pros_ticket_lock_acquire(&bundle_lock);
+}
+
+static void bundle_lock_release(uint64_t irq_flags)
+{
+    pros_ticket_lock_release(&bundle_lock, irq_flags);
+}
 
 static struct pros_driver_bundle_entry entries[PROS_DRIVER_BUNDLE_MAX_ENTRIES];
 
@@ -10,7 +23,7 @@ static struct pros_driver_bundle_entry *find(uint32_t id) {
     for (uint32_t i=0;i<PROS_DRIVER_BUNDLE_MAX_ENTRIES;++i) if(entries[i].package_id==id) return &entries[i];
     return 0;
 }
-int pros_driver_bundle_init(void) {
+static int bundle_init_locked(void) {
     for (uint32_t i = 0u; i < PROS_DRIVER_BUNDLE_MAX_ENTRIES; ++i) {
         entries[i].package_id = 0u;
         entries[i].source = PROS_DRIVER_BUNDLE_ISO;
@@ -23,7 +36,7 @@ int pros_driver_bundle_init(void) {
     }
     return PROS_DRIVER_OK;
 }
-int pros_driver_bundle_add(uint32_t id, enum pros_driver_bundle_source s,uint32_t ma,uint32_t mi,uint32_t pa,const uint8_t *d) {
+static int bundle_add_locked(uint32_t id, enum pros_driver_bundle_source s,uint32_t ma,uint32_t mi,uint32_t pa,const uint8_t *d) {
     if(!id||!valid_source(s)||!d) return PROS_DRIVER_EINVAL;
     struct pros_driver_bundle_entry *e=find(id);
     if(!e) for(uint32_t i=0;i<PROS_DRIVER_BUNDLE_MAX_ENTRIES;++i) if(!entries[i].package_id){e=&entries[i];break;}
@@ -62,7 +75,7 @@ int pros_driver_bundle_add(uint32_t id, enum pros_driver_bundle_source s,uint32_
     e->version[0] = 0;
     return PROS_DRIVER_OK;
 }
-int pros_driver_bundle_find(uint32_t id, struct pros_driver_bundle_entry *out)
+static int bundle_find_locked(uint32_t id, struct pros_driver_bundle_entry *out)
 {
     struct pros_driver_bundle_entry *e;
     if (!id || !out)
@@ -73,7 +86,7 @@ int pros_driver_bundle_find(uint32_t id, struct pros_driver_bundle_entry *out)
     *out = *e;
     return PROS_DRIVER_OK;
 }
-int pros_driver_bundle_remove(uint32_t package_id)
+static int bundle_remove_locked(uint32_t package_id)
 {
     struct pros_driver_bundle_entry *e;
     uint32_t i;
@@ -123,7 +136,7 @@ clear_entry:
     return PROS_DRIVER_OK;
 }
 
-int pros_driver_bundle_retire(uint32_t package_id)
+static int bundle_retire_locked(uint32_t package_id)
 {
     int rc;
     struct pros_driver_bundle_entry entry;
@@ -151,10 +164,10 @@ int pros_driver_bundle_retire(uint32_t package_id)
      * The package is now absent from the registry, so bundle removal becomes
      * a stale-locator cleanup and cannot detach an active package.
      */
-    return pros_driver_bundle_remove(package_id);
+    return bundle_remove_locked(package_id);
 }
 
-int pros_driver_bundle_compare_version(uint32_t a, uint32_t b, int *out)
+static int bundle_compare_version_locked(uint32_t a, uint32_t b, int *out)
 {
     struct pros_driver_bundle_entry *x;
     struct pros_driver_bundle_entry *y;
@@ -179,6 +192,81 @@ int pros_driver_bundle_compare_version(uint32_t a, uint32_t b, int *out)
     *out = 0;
     return PROS_DRIVER_OK;
 }
+
+int pros_driver_bundle_init(void)
+{
+    uint64_t flags = bundle_lock_acquire();
+    int rc = bundle_init_locked();
+    bundle_lock_release(flags);
+    return rc;
+}
+
+int pros_driver_bundle_add(uint32_t package_id,
+                           enum pros_driver_bundle_source source,
+                           uint32_t major, uint32_t minor, uint32_t patch,
+                           const uint8_t *digest)
+{
+    uint64_t flags = bundle_lock_acquire();
+    int rc = bundle_add_locked(package_id, source, major, minor, patch, digest);
+    bundle_lock_release(flags);
+    return rc;
+}
+
+int pros_driver_bundle_find(uint32_t package_id,
+                            struct pros_driver_bundle_entry *out)
+{
+    uint64_t flags = bundle_lock_acquire();
+    int rc = bundle_find_locked(package_id, out);
+    bundle_lock_release(flags);
+    return rc;
+}
+
+int pros_driver_bundle_remove(uint32_t package_id)
+{
+    uint64_t flags = bundle_lock_acquire();
+    int rc = bundle_remove_locked(package_id);
+    bundle_lock_release(flags);
+    return rc;
+}
+
+int pros_driver_bundle_retire(uint32_t package_id)
+{
+    uint64_t flags = bundle_lock_acquire();
+    int rc = bundle_retire_locked(package_id);
+    bundle_lock_release(flags);
+    return rc;
+}
+
+int pros_driver_bundle_compare_version(uint32_t package_id_a,
+                                       uint32_t package_id_b,
+                                       int *comparison_out)
+{
+    uint64_t flags = bundle_lock_acquire();
+    int rc = bundle_compare_version_locked(package_id_a, package_id_b,
+                                            comparison_out);
+    bundle_lock_release(flags);
+    return rc;
+}
+
+int pros_driver_bundle_select(uint32_t package_id,
+                              const struct pros_driver_id *hwid,
+                              uint32_t *selected_package_id, int *score_out)
+{
+    uint64_t flags = bundle_lock_acquire();
+    int rc = bundle_select_locked(package_id, hwid, selected_package_id, score_out);
+    bundle_lock_release(flags);
+    return rc;
+}
+
+int pros_driver_bundle_select_best(const struct pros_driver_id *hwid,
+                                   uint32_t *selected_package_id, int *score_out)
+{
+    uint64_t flags = bundle_lock_acquire();
+    int rc = bundle_select_best_locked(hwid, selected_package_id, score_out);
+    bundle_lock_release(flags);
+    return rc;
+}
+
 int pros_driver_bundle_admit_package(
     enum pros_compat_package_type type,
     enum pros_compat_driver_model model,
@@ -249,7 +337,7 @@ int pros_driver_bundle_admit_package(
     return PROS_DRIVER_OK;
 }
 
-int pros_driver_bundle_select(uint32_t package_id, const struct pros_driver_id *hwid,
+static int bundle_select_locked(uint32_t package_id, const struct pros_driver_id *hwid,
                               uint32_t *selected_package_id, int *score_out)
 {
     if (!package_id || !hwid || !selected_package_id || !score_out)
@@ -292,7 +380,7 @@ int pros_driver_bundle_select(uint32_t package_id, const struct pros_driver_id *
     return PROS_DRIVER_OK;
 }
 
-int pros_driver_bundle_select_best(const struct pros_driver_id *hwid,
+static int bundle_select_best_locked(const struct pros_driver_id *hwid,
                                    uint32_t *selected_package_id, int *score_out)
 {
     uint32_t best = 0;
