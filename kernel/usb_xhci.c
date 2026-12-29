@@ -5004,13 +5004,6 @@ static int xhci_read_pci_command(const struct pros_pci_device *device,
 }
 
 /*
- * Publish the controller DMA set while it remains halted. Validate and
- * pin every DMA allocation before the first MMIO write; program DCBAA/CRCR
- * with bus mastering disabled, then enable bus mastering immediately before
- * ERSTBA publication because that write may trigger an immediate DMA fetch.
- * A partial register update may already expose DMA addresses to hardware.
- */
-/*
  * Establish device ownership for every bootstrap DMA object before PCI bus
  * mastering is enabled. The controller is halted at this point, so it cannot
  * consume the already-programmed DCBAA/CRCR/ERST pointers until this hand-off
@@ -5056,6 +5049,13 @@ static int xhci_sync_bootstrap_dma_resources(
     return PROS_USB_XHCI_OK;
 }
 
+/*
+ * Publish the controller DMA set while it remains halted. Validate and
+ * pin every DMA allocation before the first MMIO write; program DCBAA/CRCR
+ * with bus mastering disabled, then enable bus mastering immediately before
+ * ERSTBA publication because that write may trigger an immediate DMA fetch.
+ * A partial register update may already expose DMA addresses to hardware.
+ */
 static int xhci_program_dma_resources_disabled_with_reader(
     struct pros_xhci_controller *controller,
     struct pros_xhci_dma_resources *resources, uint16_t interrupter,
