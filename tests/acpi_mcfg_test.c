@@ -103,7 +103,7 @@ int main(void)
     put64(fixture + 44u, 0xE0001000u);
     checksum(fixture, sizeof(fixture));
     CHECK(pros_acpi_mcfg_parse(fixture, sizeof(fixture), out, 2u, &count) ==
-          PROS_ACPI_MCFG_EOVERFLOW);
+          PROS_ACPI_MCFG_EFORMAT);
     put64(fixture + 44u, 0xE0000000u);
 
     /* Same-segment overlapping bus ranges are ambiguous. */
