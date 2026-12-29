@@ -471,6 +471,19 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # USB MSC/HID descriptor parsing is a boot-critical driver boundary.
+  # Run its host regression plus ISO and native BIOS runtime gates.
+  case "$path" in
+    kernel/usb_desc.c|kernel/include/usb_desc.h|tests/usb_desc_test.c)
+      doc_check=true
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      ;;
+  esac
+
   # PS/2 and PIC routing changes require IRQ source contracts and both boot paths.
   case "$path" in
     kernel/input.c|kernel/include/input.h|kernel/pic.c|kernel/include/pic.h|kernel/idt.asm|kernel/kernel.c|scripts/test_timer_irq_assembly.sh)
