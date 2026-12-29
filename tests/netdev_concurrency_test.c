@@ -207,11 +207,26 @@ int main(void)
     if (atomic_load_explicit(&failures, memory_order_relaxed) != 0u)
         return 14;
 
-    if (pros_netdev_get_stats(device.id, &stats) != PROS_NETDEV_OK ||
-        stats.tx_packets != 2u + atomic_load_explicit(&successes, memory_order_relaxed) ||
-        stats.tx_bytes != stats.tx_packets * FRAME_BYTES ||
-        stats.tx_errors != 0u)
+    if (pros_netdev_get_stats(device.id, &stats) != PROS_NETDEV_OK)
         return 15;
+    {
+        uint64_t expected_packets =
+            1u + atomic_load_explicit(&successes, memory_order_relaxed);
+        if (stats.tx_packets != expected_packets ||
+            stats.tx_bytes != stats.tx_packets * FRAME_BYTES ||
+            stats.tx_errors != 0u ||
+            stats.tx_packets != atomic_load_explicit(&ctx.transmissions,
+                                                      memory_order_relaxed)) {
+            fprintf(stderr,
+                    "netdev stats mismatch: packets=%llu expected=%llu bytes=%llu errors=%llu callbacks=%u\\n",
+                    (unsigned long long)stats.tx_packets,
+                    (unsigned long long)expected_packets,
+                    (unsigned long long)stats.tx_bytes,
+                    (unsigned long long)stats.tx_errors,
+                    atomic_load_explicit(&ctx.transmissions, memory_order_relaxed));
+            return 16;
+        }
+    }
 
     /* Unregister of a running interface must stop it outside the registry lock. */
     if (pros_netdev_unregister(device.id) != PROS_NETDEV_OK ||
