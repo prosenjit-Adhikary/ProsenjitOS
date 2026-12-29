@@ -396,6 +396,8 @@ static int compat_init_locked(void)
     uint32_t i;
     package_count = 0;
     for (i = 0; i < PROS_DRIVER_COMPAT_MAX_PACKAGES; ++i) {
+        packages[i] = (struct pros_compat_package){0};
+        admission_tickets[i] = (struct compat_admission_ticket){0};
         packages[i].id = 0;
         packages[i].status = PROS_COMPAT_STATUS_EMPTY;
         compat_zero_digest(packages[i].content_sha256);
@@ -464,6 +466,13 @@ static int compat_register_package_locked(
         PROS_COMPAT_TRUST_UNKNOWN : PROS_COMPAT_TRUST_UNSIGNED;
     pkg->trust_evidence = PROS_COMPAT_EVIDENCE_NONE;
     pkg->dependency_count = 0;
+    pkg->version = (struct pros_compat_version){0};
+    pkg->version_valid = 0u;
+    admission_tickets[package_count] = (struct compat_admission_ticket){0};
+    for (i = 0; i < PROS_DRIVER_COMPAT_MAX_DEPS; ++i) {
+        pkg->dependency_min_versions[i] = (struct pros_compat_version){0};
+        pkg->dependency_min_valid[i] = 0u;
+    }
     pkg->vendor_id = ids[0].vendor_id;
     pkg->device_id = ids[0].device_id;
     pkg->class_code = ids[0].class_code;
@@ -508,10 +517,8 @@ static int compat_hash_content_locked(
 
     pkg = &packages[package_id - 1u];
 
-    /*
-     * Re-hashing is a new content identity.  Never leave trust or an
-     * admission decision attached to the previous bytes.
-     */
+    /* Re-hashing invalidates any outstanding one-shot admission ticket. */
+    admission_tickets[package_id - 1u] = (struct compat_admission_ticket){0};
     pros_sha256(data, length, digest);
 
     if (pkg->content_sha256_valid) {
@@ -580,6 +587,7 @@ static int compat_unregister_package_locked(uint32_t package_id)
      * into a later package registration that reuses the slot.
      */
     *pkg = (struct pros_compat_package){0};
+    admission_tickets[package_id - 1u] = (struct compat_admission_ticket){0};
     for (d = 0u; d < PROS_DRIVER_COMPAT_MAX_IDS; ++d)
         package_ids[package_id - 1u][d] = (struct pros_driver_id){0};
 
