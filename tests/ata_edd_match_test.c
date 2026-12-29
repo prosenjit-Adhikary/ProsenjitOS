@@ -163,6 +163,6 @@ int main(void)
     CHECK(pros_ata_pio_resolve_edd3_legacy(
         &locator, devices, 1u, fake_read32, &fake, &io_base, &drive) == PROS_ATA_ENOTSUP);
 
-    puts("EDD3 PCI IDE legacy resolver tests passed");
+    puts("EDD3 ISA/PCI ATA legacy resolver tests passed");
     return 0;
 }
