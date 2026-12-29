@@ -215,6 +215,14 @@ grep -Fq 'pic_out8(0x21, 0xFEu)' "$ROOT/kernel/pic.c" || {
     exit 1
 }
 
+# PIC mask read-modify-write must be serialized across SMP callers.
+pic_lock_acquires="$(grep -Fc 'pros_ticket_lock_acquire(&pic_mask_lock)' "$ROOT/kernel/pic.c")"
+pic_lock_releases="$(grep -Fc 'pros_ticket_lock_release(&pic_mask_lock, irq_flags)' "$ROOT/kernel/pic.c")"
+[[ "$pic_lock_acquires" -eq 3 && "$pic_lock_releases" -eq 3 ]] || {
+    echo "PIC init/enable/disable must all protect mask state with the PIC ticket lock" >&2
+    exit 1
+}
+
 # The legacy 8042 device is registered through the generic INPUT driver model.
 # Boot may initialize the event queue early, but must not probe the controller
 # until the manager and its self-tests have completed.
