@@ -308,7 +308,9 @@ int pros_usb_dma_selftest(void)
         pros_usb_dma_sync_for_cpu(&buffer, 0u, buffer.size,
             PROS_DMA_FROM_DEVICE) != PROS_USB_DMA_OK ||
         pros_usb_dma_sync_for_device(&buffer, buffer.size - 1u, 2u,
-            PROS_DMA_TO_DEVICE) != PROS_USB_DMA_EINVAL)
+            PROS_DMA_TO_DEVICE) != PROS_USB_DMA_EINVAL ||
+        pros_usb_dma_sync_for_cpu(&buffer, 0u, 1u,
+            (enum pros_dma_direction)0) != PROS_USB_DMA_EINVAL)
         return -17;
 
     stale = buffer;
