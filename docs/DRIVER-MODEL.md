@@ -107,11 +107,44 @@ executable code. That code/module must remain resident while registered and
 while any callback can run. No module loader, code pin, dynamic unload, or
 asynchronous callback drain is implemented.
 
-**Concurrency limitation:** callback-depth guards and device reference counts
-are designed for the current single-CPU registry execution model. They do not
-make registry mutation, reference acquisition/release, or broker grant tables
-SMP-safe. Do not use this registry concurrently from multiple CPUs until a
-separate lock/atomic-lifecycle change is implemented.
+## SMP synchronization and callback lifetime
+
+Registry slots, descriptor copies, ID assignment, lifecycle state and driver/
+device reference counts are protected by a fair ticket lock. The lock is held
+only for bounded metadata operations. Driver `probe`, `probe_abort`, and
+`remove` callbacks execute without the registry lock.
+
+Before dropping the lock for a callback, bind publishes `BINDING`, unbind
+publishes `UNBINDING`, and the registry marks a callback reservation active.
+Mutating registry APIs fail closed with EBUSY until the callback and any probe
+rollback have completed. This first SMP-safe implementation deliberately
+serializes lifecycle callbacks; it does not assume arbitrary driver callbacks
+are re-entrant or safe to run in parallel.
+
+A driver descriptor can also be pinned with
+`pros_driver_find_ref()` / `pros_driver_put_ref()`. A device or driver cannot
+be unregistered while a corresponding reference remains. The legacy
+`pros_driver_find()` and `pros_device_get()` functions return borrowed
+pointers only; do not retain them across concurrent teardown. External callback
+code and opaque bus/driver contexts still require their owning modules to remain
+resident.
+
+The permission broker protects its grant table with a separate ticket lock.
+Broker operations pin the device before taking that lock and release the broker
+lock before dropping the device pin. Unbind/device removal drops all grants.
+The lock-order rule is strict: do not acquire the registry lock while holding
+the broker lock, and never call a driver callback while either lock is held.
+
+The PIC mask registers also use a ticket lock for read-modify-write updates.
+This prevents two CPUs from losing unrelated IRQ mask changes. PIC EOI remains
+an interrupt-context operation and does not acquire the mask lock.
+
+`make driver-registry-concurrency-test` runs a host pthread stress test covering
+callback re-entry/reservation, driver/device pin and put, teardown refusal while
+pinned, and concurrent grant/check/revoke. Kernel changes select this test plus
+ISO and native BIOS boot verification. These locks protect registry/broker/PIC
+metadata only: they do not make arbitrary driver internals, MMIO, DMA buffers,
+interrupt handlers, or callback code automatically SMP-safe.
 
 ## Security boundary
 
