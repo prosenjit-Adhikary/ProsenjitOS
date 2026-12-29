@@ -996,7 +996,6 @@ int pros_xhci_event_ring_ack_selftest(void)
     controller.ownership_claimed = 1u;
     controller.legacy_smi_disabled = 1u;
     controller.reset_complete = 1u;
-    dma_resources.controller_owner = &controller;
     controller.bar.virtual_address = (uint64_t)(uintptr_t)bytes;
     controller.bar.size = sizeof(mmio);
     controller.capabilities.runtime_offset = 0x100u;
@@ -1781,6 +1780,7 @@ int pros_xhci_runtime_access_selftest(void) {
     controller.ownership_claimed = 1u;
     controller.legacy_smi_disabled = 1u;
     controller.reset_complete = 1u;
+    dma_resources.controller_owner = &controller;
     controller.bar.virtual_address = (uint64_t)(uintptr_t)bytes;
     controller.bar.size = sizeof(mmio);
     controller.capabilities.runtime_offset = 0x100u;
