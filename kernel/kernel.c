@@ -43,6 +43,7 @@
 #include "usb_xhci.h"
 #include "usb_xhci_ring.h"
 #include "usb_desc.h"
+#include "usb_hid.h"
 #include "driver.h"
 #include "driver_class.h"
 #include "network.h"
@@ -4906,7 +4907,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR USB descriptor self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: USB MSC descriptor self-test passed\n");
+    serial_write("ProsenjitOS: USB descriptor self-test passed\n");
+    if (pros_usb_hid_selftest() != PROS_USB_HID_OK) {
+        serial_write("ProsenjitOS: ERROR USB HID boot-report self-test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: USB HID boot keyboard/mouse decoder self-test passed\n");
     {
         uint32_t pci_count = 0u;
         if (pci_scan(pci_inventory, PROS_PCI_MAX_DEVICES, &pci_count) != PROS_PCI_OK) {

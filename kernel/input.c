@@ -308,6 +308,38 @@ int pros_input_selftest(void)
         return PROS_INPUT_EIO;
 
     pros_input_init();
+    {
+        struct pros_input_event reserved[2];
+        struct pros_input_batch batch;
+        uint32_t reserved_count = 0u;
+        if (pros_input_submit_key(0x1Eu, 1u, 200u) != PROS_INPUT_OK ||
+            pros_input_reserve_events(reserved, 2u, &batch) != PROS_INPUT_OK ||
+            batch.count != 1u ||
+            pros_input_reserve_events(reserved, 2u, &batch) != PROS_INPUT_EBUSY) {
+            pros_input_cancel_events(&batch);
+            return PROS_INPUT_EIO;
+        }
+        pros_input_cancel_events(&batch);
+        if (pros_input_read_events(reserved, 2u, &reserved_count) !=
+                PROS_INPUT_OK || reserved_count != 1u ||
+            reserved[0].value0 != 0x1Eu ||
+            reserved[0].flags != PROS_INPUT_FLAG_PRESS)
+            return PROS_INPUT_EIO;
+    }
+    if (pros_input_submit_pointer(-3, 7, 5u, 201u) != PROS_INPUT_OK)
+        return PROS_INPUT_EIO;
+    {
+        struct pros_input_event pointer_event;
+        uint32_t pointer_count = 0u;
+        if (pros_input_read_events(&pointer_event, 1u, &pointer_count) !=
+                PROS_INPUT_OK || pointer_count != 1u ||
+            pointer_event.type != PROS_INPUT_POINTER ||
+            pointer_event.value0 != -3 || pointer_event.value1 != 7 ||
+            pointer_event.flags != (PROS_INPUT_FLAG_RELATIVE |
+                PROS_INPUT_FLAG_BUTTON1 | PROS_INPUT_FLAG_BUTTON3))
+            return PROS_INPUT_EIO;
+    }
+    pros_input_init();
     return PROS_INPUT_OK;
 }
 
