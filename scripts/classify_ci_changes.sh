@@ -458,6 +458,31 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # Driver registry, broker and display lifetime changes require host
+  # contention plus ISO and native BIOS kernel boot verification.
+  case "$path" in
+    kernel/driver.c|kernel/device_broker.c|kernel/display.c|kernel/include/driver.h|kernel/include/device_broker.h|tests/driver_registry_concurrency_test.c|scripts/test_driver_registry_concurrency.sh)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      doc_check=true
+      ;;
+  esac
+
+  # PS/2 and PIC routing changes require IRQ source contracts and both boot paths.
+  case "$path" in
+    kernel/input.c|kernel/include/input.h|kernel/pic.c|kernel/include/pic.h|kernel/idt.asm|kernel/kernel.c|scripts/test_timer_irq_assembly.sh)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      timer_tests=true
+      ;;
+  esac
+
 done < "$changed_paths_file"
 
 # Every kernel boot integration run must exercise the ProsenjitFS block-init
