@@ -129,6 +129,8 @@ struct pros_xhci_dma_resources {
     volatile uint32_t event_lock; /* Fail-fast serialization of shared event-ring access. */
     /* ERDP acknowledgement failure makes the shared event ring unusable. */
     volatile uint32_t event_ring_poisoned;
+    /* A failed command-ring DMA hand-off leaves an unpublished TRB; never reuse. */
+    volatile uint32_t command_ring_poisoned;
     /* Snapshot captured before timeout recovery changes controller state. */
     uint32_t diagnostic_usbcmd;
     uint32_t diagnostic_usbsts;
