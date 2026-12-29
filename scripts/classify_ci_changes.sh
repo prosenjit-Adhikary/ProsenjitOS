@@ -284,7 +284,7 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   # Generic DMA ownership, mask, and synchronization contracts are boot-tested
   # through both loader paths before any storage controller may consume them.
   case "$path" in
-    kernel/dma.c|kernel/include/dma.h)
+    kernel/dma.c|kernel/include/dma.h|kernel/usb_dma.c|kernel/include/usb_dma.h)
       doc_check=true
       kernel_build=true
       iso_build=true
