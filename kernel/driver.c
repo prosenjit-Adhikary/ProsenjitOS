@@ -1157,6 +1157,16 @@ int pros_driver_selftest(void)
             return -6;
     }
     {
+        const struct pros_driver *pinned_driver =
+            pros_driver_find_ref(&driver.ids[0], PROS_DEVICE_CLASS_DISPLAY);
+        if (!pinned_driver ||
+            !driver_string_equal(pinned_driver->name, driver.name) ||
+            pros_driver_unregister(&driver) != PROS_DRIVER_EBUSY ||
+            pros_driver_put_ref(pinned_driver) != PROS_DRIVER_OK ||
+            pros_driver_put_ref(pinned_driver) != PROS_DRIVER_EINVAL)
+            return -28;
+    }
+    {
         const struct pros_driver_device *pinned = pros_device_get_ref(device.id);
         if (!pinned || pinned == &device ||
             pros_device_unregister(device.id) != PROS_DRIVER_EBUSY ||
