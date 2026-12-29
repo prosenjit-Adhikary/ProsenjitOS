@@ -226,9 +226,21 @@ mock_int13:
     mov byte [si + 32], 0x24
     mov word [si + 33], 0
     mov byte [si + 35], 0
-    mov dword [si + 36], 0x00494350
     mov dword [si + 40], 0x00415441
     mov dword [si + 44], 0
+%if EDD_TEST_CASE = 17 || EDD_TEST_CASE = 18 || EDD_TEST_CASE = 19
+    mov dword [si + 36], 0x00415349
+%if EDD_TEST_CASE = 18
+    mov word [si + 48], 0x0170
+%elif EDD_TEST_CASE = 19
+    mov word [si + 48], 0x01E8
+%else
+    mov word [si + 48], 0x01F0
+%endif
+    mov dword [si + 50], 0
+    mov word [si + 54], 0
+%else
+    mov dword [si + 36], 0x00494350
     mov byte [si + 48], 0
     mov byte [si + 49], 2
     mov byte [si + 50], 1
@@ -239,6 +251,7 @@ mock_int13:
     mov byte [si + 51], 2
 %endif
     mov dword [si + 55], 0
+%endif
     mov byte [si + 59], 0
     mov dword [si + 60], 0
     mov byte [si + 64], 0
