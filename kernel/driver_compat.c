@@ -24,8 +24,43 @@ static struct pros_driver_id package_ids[PROS_DRIVER_COMPAT_MAX_PACKAGES]
                                          [PROS_DRIVER_COMPAT_MAX_IDS];
 static uint32_t package_count;
 
+struct compat_admission_ticket {
+    struct pros_file_admission_record record;
+    enum pros_compat_trust_evidence evidence;
+    uint8_t valid;
+};
+static struct compat_admission_ticket admission_tickets[PROS_DRIVER_COMPAT_MAX_PACKAGES];
+
 /* Dependency verification is used by the transaction verifier below. */
 static int compat_dependency_check_locked(uint32_t package_id);
+
+static int compat_digest_equal(const uint8_t *a, const uint8_t *b)
+{
+    uint8_t difference = 0u;
+    for (uint32_t i = 0u; i < PROS_FILE_SHA256_BYTES; ++i)
+        difference |= (uint8_t)(a[i] ^ b[i]);
+    return difference == 0u;
+}
+
+static int compat_admission_record_equal(
+    const struct pros_file_admission_record *a,
+    const struct pros_file_admission_record *b)
+{
+    return a && b &&
+           compat_digest_equal(a->sha256, b->sha256) &&
+           a->security.state == b->security.state &&
+           a->security.action == b->security.action &&
+           a->security.evidence == b->security.evidence;
+}
+
+static int compat_version_compare(const struct pros_compat_version *a,
+                                  const struct pros_compat_version *b)
+{
+    if (a->major != b->major) return a->major > b->major ? 1 : -1;
+    if (a->minor != b->minor) return a->minor > b->minor ? 1 : -1;
+    if (a->patch != b->patch) return a->patch > b->patch ? 1 : -1;
+    return 0;
+}
 
 static int hex_value(char c)
 {
