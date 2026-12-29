@@ -18,6 +18,11 @@ static void broker_lock_release(uint64_t irq_flags)
 int pros_device_broker_init(void)
 {
     uint64_t irq_flags = broker_lock_acquire();
+    /* Boot initialization is idempotent and must never erase live grants. */
+    if (broker_ready) {
+        broker_lock_release(irq_flags);
+        return PROS_DRIVER_OK;
+    }
     for (uint32_t i = 0u; i < PROS_DEVICE_BROKER_MAX_GRANTS; ++i) {
         grants[i].device_id = 0u;
         grants[i].process_id = 0u;
