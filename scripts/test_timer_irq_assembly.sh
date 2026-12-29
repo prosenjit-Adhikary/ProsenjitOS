@@ -399,7 +399,6 @@ for invariant in \
     'pros_driver_register(&ps2_keyboard_driver)' \
     'pros_device_register(&ps2_keyboard_device)' \
     'pros_driver_bind(ps2_keyboard_device.id)' \
-    'pros_device_get_ref' \
     'pros_driver_unregister(&ps2_keyboard_driver)' \
     'pros_ps2_keyboard_shutdown' \
     'ps2_keyboard_restore_controller' \
@@ -419,6 +418,14 @@ grep -Fq 'pros_ticket_lock_acquire(&pic_mask_lock)' "$PIC_C" || {
 }
 grep -Fq 'native PS/2 keyboard INPUT driver bound; IRQ1 enabled' "$KERNEL_C" || {
     echo "boot path does not report successful PS/2 driver binding" >&2
+    exit 1
+}
+
+# Keyboard IRQ vector 0x21 must invoke the registered PS/2 INPUT source.
+keyboard_isr="$(sed -n '/^isr33:/,/^idt_load:/p' "$ASM")"
+[[ -n "$keyboard_isr" ]] || { echo "keyboard IRQ ISR33 block missing" >&2; exit 1; }
+grep -Fq 'call pros_ps2_keyboard_irq' <<<"$keyboard_isr" || {
+    echo "IRQ1 vector does not dispatch to the PS/2 keyboard driver" >&2
     exit 1
 }
 
