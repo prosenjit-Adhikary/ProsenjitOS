@@ -44,6 +44,7 @@
 #include "usb_xhci_ring.h"
 #include "usb_desc.h"
 #include "driver.h"
+#include "driver_class.h"
 #include "network.h"
 #include "netdev.h"
 #include "netproto.h"
@@ -4760,6 +4761,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR driver model self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    if (pros_driver_hwid_selftest() != PROS_DRIVER_OK) {
+        serial_write("ProsenjitOS: ERROR hardware-ID capability catalogue self-test failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: hardware-ID capability catalogue self-test passed\\n");
     if (service_manager_selftest() != PROS_SERVICE_OK) {
         serial_write("ProsenjitOS: ERROR service manager self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
