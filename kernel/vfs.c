@@ -1226,7 +1226,9 @@ static int vfs_next_component(const char **cursor, char *component)
 
 static int vfs_path_lookup_impl(struct pros_vfs_mount *mount, const char *path,
                                struct pros_vfs_vnode **result,
-                               const struct pros_vfs_credentials *auth)
+                               const struct pros_vfs_credentials *auth,
+                               struct pros_vfs_vnode *start,
+                               struct pros_vfs_vnode *boundary)
 {
     struct pros_vfs_vnode *current;
     const char *cursor;
@@ -1235,7 +1237,10 @@ static int vfs_path_lookup_impl(struct pros_vfs_mount *mount, const char *path,
     uint32_t path_length = 0u;
 
     if (!mount || !path || !result || !mount->active || !mount->root ||
-        path[0] == '\0')
+        !start || !boundary || start->mount != mount ||
+        boundary->mount != mount || !start->initialized ||
+        !boundary->initialized || start->type != PROS_VFS_NODE_DIRECTORY ||
+        boundary->type != PROS_VFS_NODE_DIRECTORY || path[0] == '\0')
         return PROS_VFS_EINVAL;
     if (vfs_auth_context_validate(auth) != PROS_VFS_OK)
         return PROS_VFS_EPERM;
@@ -1251,7 +1256,7 @@ static int vfs_path_lookup_impl(struct pros_vfs_mount *mount, const char *path,
     if (path_length >= PROS_VFS_PATH_MAX)
         return PROS_VFS_EOVERFLOW;
 
-    current = mount->root;
+    current = start;
     if (vfs_vnode_get(current) != PROS_VFS_OK)
         return PROS_VFS_EINVAL;
     {
@@ -1294,7 +1299,8 @@ static int vfs_path_lookup_impl(struct pros_vfs_mount *mount, const char *path,
         if (component[0] == '.' && component[1] == '.' &&
             component[2] == '\0') {
             struct pros_vfs_vnode *parent =
-                current->parent ? current->parent : current;
+                current == boundary || !current->parent
+                    ? current : current->parent;
             if (parent != current && vfs_vnode_get(parent) != PROS_VFS_OK) {
                 vfs_vnode_put(current);
                 return PROS_VFS_EINVAL;
@@ -1319,7 +1325,8 @@ static int vfs_path_lookup_impl(struct pros_vfs_mount *mount, const char *path,
             vfs_vnode_put(current);
             return lookup_rc;
         }
-        if (!next || !next->initialized || next->mount != mount) {
+        if (!next || !next->initialized || next->mount != mount ||
+            next->parent != current) {
             /*
              * Success transfers exactly one owned reference, even when the
              * returned pointer aliases current. Drop the transferred result
@@ -1351,7 +1358,8 @@ static int vfs_path_lookup_ctx(struct pros_vfs_mount *mount, const char *path,
     int rc = vfs_mount_operation_enter(mount);
     if (rc != PROS_VFS_OK)
         return rc;
-    rc = vfs_path_lookup_impl(mount, path, result, auth);
+    rc = vfs_path_lookup_impl(mount, path, result, auth,
+                                  mount->root, mount->root);
     vfs_mount_operation_leave(mount);
     return rc;
 }
@@ -1370,6 +1378,78 @@ int vfs_kernel_path_lookup(struct pros_vfs_mount *mount, const char *path,
                            struct pros_vfs_vnode **result)
 {
     return vfs_path_lookup_ctx(mount, path, result, &vfs_kernel_credentials);
+}
+
+/*
+ * Parent links may change during rename. Serialize this bounded ancestry check
+ * with namespace mutations, then retain the mount for the complete walk.
+ */
+static int vfs_vnode_within_root(struct pros_vfs_vnode *root,
+                                 struct pros_vfs_vnode *candidate)
+{
+    struct pros_vfs_vnode *cursor = candidate;
+    uint32_t depth = 0u;
+
+    if (!root || !candidate || !root->initialized ||
+        !candidate->initialized || root->mount != candidate->mount ||
+        root->type != PROS_VFS_NODE_DIRECTORY ||
+        candidate->type != PROS_VFS_NODE_DIRECTORY)
+        return PROS_VFS_EINVAL;
+
+    while (cursor && cursor != root &&
+           depth++ < PROS_VFS_PATH_MAX / 2u)
+        cursor = cursor->parent;
+    return cursor == root ? PROS_VFS_OK : PROS_VFS_EPERM;
+}
+
+static int vfs_process_path_lookup_ctx(
+    struct pros_vfs_mount *mount,
+    struct pros_vfs_vnode *process_root,
+    struct pros_vfs_vnode *process_cwd,
+    const char *path,
+    struct pros_vfs_vnode **result,
+    const struct pros_vfs_credentials *auth)
+{
+    struct pros_vfs_vnode *start;
+    int rc;
+
+    if (!mount || !process_root || !process_cwd || !path || !result ||
+        !auth || path[0] == '\0')
+        return PROS_VFS_EINVAL;
+
+    rc = vfs_namespace_operation_enter(mount);
+    if (rc != PROS_VFS_OK)
+        return rc;
+
+    if (!mount->active || !mount->root ||
+        process_root->mount != mount || process_cwd->mount != mount ||
+        vfs_vnode_within_root(mount->root, process_root) != PROS_VFS_OK ||
+        vfs_vnode_within_root(process_root, process_cwd) != PROS_VFS_OK) {
+        rc = PROS_VFS_EPERM;
+    } else {
+        start = path[0] == '/' ? process_root : process_cwd;
+        rc = vfs_path_lookup_impl(mount, path, result, auth,
+                                  start, process_root);
+    }
+
+    vfs_namespace_operation_leave(mount);
+    return rc;
+}
+
+int vfs_process_path_lookup(struct pros_vfs_mount *mount,
+                            struct pros_vfs_vnode *process_root,
+                            struct pros_vfs_vnode *process_cwd,
+                            const char *path,
+                            struct pros_vfs_vnode **result)
+{
+    struct pros_vfs_credentials auth;
+    int rc;
+
+    rc = vfs_get_current_credentials(&auth);
+    if (rc != PROS_VFS_OK)
+        return rc;
+    return vfs_process_path_lookup_ctx(mount, process_root, process_cwd,
+                                       path, result, &auth);
 }
 
 static int vfs_unlink_ctx(struct pros_vfs_mount *mount, const char *path,
@@ -2489,7 +2569,9 @@ static int vfs_vnode_api_selftest(void)
     static const uint8_t hello[] = "hello-vfs";
     static const uint8_t config[] = "config";
     static struct pros_vfs_vnode root, hello_node, etc_node, config_node;
+    static struct pros_vfs_vnode nested_node, nested_file_node;
     static struct vfs_selftest_node root_data, hello_data, etc_data, config_data;
+    static struct vfs_selftest_node nested_data, nested_file_data;
     /* Hardened init APIs require caller-owned objects to start zeroed. */
     struct pros_block_device device = {0};
     struct pros_vfs_mount mount = {0};
@@ -2513,11 +2595,19 @@ static int vfs_vnode_api_selftest(void)
         1001u, 1001u, 0640u
     };
     etc_data = (struct vfs_selftest_node){
-        "etc", PROS_VFS_NODE_DIRECTORY, 0, 0, &config_node, 0,
+        "etc", PROS_VFS_NODE_DIRECTORY, 0, 0, &config_node, &nested_node,
         0u, 1001u, 0710u
     };
     config_data = (struct vfs_selftest_node){
         "config", PROS_VFS_NODE_FILE, config, sizeof(config) - 1u, 0, 0,
+        1001u, 1001u, 0640u
+    };
+    nested_data = (struct vfs_selftest_node){
+        "nested", PROS_VFS_NODE_DIRECTORY, 0, 0, &nested_file_node, 0,
+        0u, 1001u, 0710u
+    };
+    nested_file_data = (struct vfs_selftest_node){
+        "inside.txt", PROS_VFS_NODE_FILE, config, sizeof(config) - 1u, 0, 0,
         1001u, 1001u, 0640u
     };
 
@@ -2554,6 +2644,13 @@ static int vfs_vnode_api_selftest(void)
         vfs_selftest_vnode_init_child(&config_node, &mount, &etc_node, PROS_VFS_NODE_FILE,
                        &vfs_selftest_vnode_ops, &vfs_selftest_file_ops,
                        &config_data, sizeof(config) - 1u) != PROS_VFS_OK ||
+        vfs_selftest_vnode_init_child(&nested_node, &mount, &etc_node,
+                       PROS_VFS_NODE_DIRECTORY, &vfs_selftest_vnode_ops, 0,
+                       &nested_data, 0u) != PROS_VFS_OK ||
+        vfs_selftest_vnode_init_child(&nested_file_node, &mount, &nested_node,
+                       PROS_VFS_NODE_FILE, &vfs_selftest_vnode_ops,
+                       &vfs_selftest_file_ops, &nested_file_data,
+                       sizeof(config) - 1u) != PROS_VFS_OK ||
         vfs_mount_set_root(&mount, &root) != PROS_VFS_OK)
         return -103;
 
@@ -2608,6 +2705,44 @@ static int vfs_vnode_api_selftest(void)
     vfs_vnode_put(&root);
     if (vfs_mount_activate(&mount) != PROS_VFS_OK)
         return -104;
+
+    /*
+     * Process paths are rooted independently from the mount root. Absolute
+     * paths start at the process root; relative paths start at cwd; '..' is
+     * clamped at the process root, and a cwd outside that root is rejected.
+     */
+    found = 0;
+    if (vfs_process_path_lookup_ctx(&mount, &etc_node, &nested_node,
+                                    "/config", &found,
+                                    &vfs_kernel_credentials) != PROS_VFS_OK ||
+        found != &config_node)
+        return -1047;
+    vfs_vnode_put(found);
+    found = 0;
+    if (vfs_process_path_lookup_ctx(&mount, &etc_node, &nested_node,
+                                    "../config", &found,
+                                    &vfs_kernel_credentials) != PROS_VFS_OK ||
+        found != &config_node)
+        return -1048;
+    vfs_vnode_put(found);
+    found = 0;
+    if (vfs_process_path_lookup_ctx(&mount, &etc_node, &nested_node,
+                                    "../../config", &found,
+                                    &vfs_kernel_credentials) != PROS_VFS_OK ||
+        found != &config_node)
+        return -1049;
+    vfs_vnode_put(found);
+    found = &hello_node;
+    if (vfs_process_path_lookup_ctx(&mount, &etc_node, &nested_node,
+                                    "../../hello.txt", &found,
+                                    &vfs_kernel_credentials) !=
+            PROS_VFS_ENOENT || found != &hello_node)
+        return -10491;
+    if (vfs_process_path_lookup_ctx(&mount, &etc_node, &root,
+                                    "/config", &found,
+                                    &vfs_kernel_credentials) !=
+            PROS_VFS_EPERM || found != &hello_node)
+        return -10492;
 
     /*
      * A path lookup pins the mount lifecycle word. Unmount must refuse to
@@ -2887,7 +3022,13 @@ static int vfs_vnode_api_selftest(void)
         return -1072;
     }
     vfs_selftest_dir_probe = 0;
-    if (vfs_dir_read(&dir, &entry) != PROS_VFS_ENOENT ||
+    if (vfs_dir_read(&dir, &entry) != PROS_VFS_OK ||
+        entry.type != PROS_VFS_NODE_DIRECTORY ||
+        entry.name[0] != 'n' || entry.name[1] != 'e' ||
+        entry.name[2] != 's' || entry.name[3] != 't' ||
+        entry.name[4] != 'e' || entry.name[5] != 'd' ||
+        entry.name[6] != '\0' ||
+        vfs_dir_read(&dir, &entry) != PROS_VFS_ENOENT ||
         vfs_dir_read(&dir, &entry) != PROS_VFS_ENOENT ||
         vfs_dir_close(&dir) != PROS_VFS_OK ||
         vfs_dir_read(&dir, &entry) != PROS_VFS_EINVAL ||
@@ -3169,6 +3310,8 @@ permission_actor_out:
      * a parent reference, so the mount cannot be deactivated until these are
      * released as well as the open file handle.
      */
+    vfs_vnode_put(&nested_file_node);
+    vfs_vnode_put(&nested_node);
     vfs_vnode_put(&config_node);
     vfs_vnode_put(&etc_node);
     vfs_vnode_put(&hello_node);

@@ -38,7 +38,7 @@ full_matrix=false
 
 while IFS= read -r path || [[ -n "$path" ]]; do
   case "$path" in
-    kernel/rootfs.c|kernel/include/rootfs.h|kernel/storage.c|kernel/include/storage.h|kernel/init.c|kernel/include/init.h|tests/storage_root_selector_test.c)
+    kernel/rootfs.c|kernel/include/rootfs.h|kernel/storage.c|kernel/include/storage.h|kernel/init.c|kernel/include/init.h|kernel/vfs.c|kernel/include/vfs.h|tests/storage_root_selector_test.c)
       pmm_tests=true
       paging_tests=true
       timer_tests=true

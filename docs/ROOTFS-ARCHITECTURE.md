@@ -40,6 +40,9 @@ This is not production init authorization or launch. The immutable signing-key t
 - `process_create()` inherits both references from an active parent inside the process-registry publication transaction; partial inheritance rolls back before the child becomes visible.
 - A process keeps its root/cwd references while ZOMBIE. The exclusive wait/reap path releases cwd first, then root, before address-space destruction and registry unlink.
 - `process_vfs_context_acquire()` returns separately owned root/cwd references for future process-scoped VFS operations. Callers must release both references exactly once.
+- `vfs_process_path_lookup()` resolves absolute paths from the process root and relative paths from cwd. It validates that both directories belong to the active mount and that cwd is beneath the process root.
+- The process-scoped lookup serializes its parent-chain validation and traversal against namespace mutations; `..` is clamped at the process root, and provider lookup results must identify the current directory as their parent.
+- This is a VFS API foundation only. No chdir operation, file-open syscall, user-pointer ABI, or process syscall dispatch is added by this change.
 - These APIs establish ownership but are not yet invoked by the production boot path; no userspace path/chdir ABI is claimed.
 
 ## Concurrency rules
