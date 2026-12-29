@@ -106,6 +106,10 @@ int main(void)
     CHECK(pros_ata_pio_resolve_edd3_legacy(
         &locator, 0, 0u, 0, 0, &io_base, &drive) == PROS_ATA_EINVAL);
     CHECK(io_base == 0xAAAAu && drive == 0xAAu);
+    make_isa_locator(&locator, 0x1F0u, 0u);
+    locator.device_path[7] = 1u;
+    CHECK(pros_ata_pio_resolve_edd3_legacy(
+        &locator, 0, 0u, 0, 0, &io_base, &drive) == PROS_ATA_EINVAL);
 
     make_device(&devices[0], 0x8Au); /* Compat channels + bus-master capability. */
     make_locator(&locator, 0u, 0u);
@@ -118,6 +122,14 @@ int main(void)
     CHECK(pros_ata_pio_resolve_edd3_legacy(
         &locator, devices, 1u, fake_read32, &fake, &io_base, &drive) == PROS_ATA_OK);
     CHECK(io_base == 0x170u && drive == 1u && fake.reads == 2u);
+    locator.interface_path[7] = 1u;
+    CHECK(pros_ata_pio_resolve_edd3_legacy(
+        &locator, devices, 1u, fake_read32, &fake, &io_base, &drive) == PROS_ATA_EINVAL);
+    make_locator(&locator, 1u, 1u);
+    locator.device_path[1] = 1u;
+    CHECK(pros_ata_pio_resolve_edd3_legacy(
+        &locator, devices, 1u, fake_read32, &fake, &io_base, &drive) == PROS_ATA_EINVAL);
+    make_locator(&locator, 1u, 1u);
 
     /* A native-mode channel is never silently redirected to compatibility I/O. */
     fake.class_word = 0x01010E00u;
