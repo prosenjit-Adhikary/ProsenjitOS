@@ -1,9 +1,22 @@
 #include "driver_compat.h"
+#include "ticket_lock.h"
 
 static void compat_zero_digest(uint8_t digest[PROS_FILE_SHA256_BYTES])
 {
     uint32_t i;
     for (i = 0; i < PROS_FILE_SHA256_BYTES; ++i) digest[i] = 0;
+}
+
+static struct pros_ticket_lock compat_registry_lock = PROS_TICKET_LOCK_INITIALIZER;
+
+static uint64_t compat_lock_acquire(void)
+{
+    return pros_ticket_lock_acquire(&compat_registry_lock);
+}
+
+static void compat_lock_release(uint64_t irq_flags)
+{
+    pros_ticket_lock_release(&compat_registry_lock, irq_flags);
 }
 
 static struct pros_compat_package packages[PROS_DRIVER_COMPAT_MAX_PACKAGES];
@@ -340,7 +353,7 @@ static int valid_type(enum pros_compat_package_type type)
            type <= PROS_COMPAT_PACKAGE_EXE;
 }
 
-int pros_driver_compat_init(void)
+static int compat_init_locked(void)
 {
     uint32_t i;
     package_count = 0;
@@ -379,7 +392,7 @@ int pros_driver_compat_supports_model(enum pros_compat_driver_model model)
     return valid_model(model) ? PROS_DRIVER_ENOTSUP : PROS_DRIVER_EINVAL;
 }
 
-int pros_driver_compat_register_package(
+static int compat_register_package_locked(
     enum pros_compat_package_type type,
     enum pros_compat_driver_model model,
     const char *name,
@@ -444,7 +457,7 @@ int pros_driver_compat_register_package(
     return PROS_DRIVER_OK;
 }
 
-int pros_driver_compat_hash_content(
+static int compat_hash_content_locked(
     uint32_t package_id, const uint8_t *data, uint64_t length)
 {
     struct pros_compat_package *pkg;
@@ -482,7 +495,7 @@ int pros_driver_compat_hash_content(
     return PROS_DRIVER_OK;
 }
 
-int pros_driver_compat_get_package(uint32_t package_id,
+static int compat_get_package_locked(uint32_t package_id,
                                    struct pros_compat_package *out)
 {
     if (!out || package_id == 0u)
@@ -499,7 +512,7 @@ int pros_driver_compat_get_package(uint32_t package_id,
     return PROS_DRIVER_OK;
 }
 
-int pros_driver_compat_unregister_package(uint32_t package_id)
+static int compat_unregister_package_locked(uint32_t package_id)
 {
     struct pros_compat_package *pkg;
     uint32_t i, d;
@@ -537,7 +550,7 @@ int pros_driver_compat_unregister_package(uint32_t package_id)
     return PROS_DRIVER_OK;
 }
 
-int pros_driver_compat_inspect_inf(const char *name, const char *text,
+static int compat_inspect_inf_locked(const char *name, const char *text,
                                     uint32_t text_len, uint32_t *package_id_out)
 {
     struct pros_driver_id ids[PROS_DRIVER_COMPAT_MAX_IDS];
@@ -569,7 +582,7 @@ int pros_driver_compat_inspect_inf(const char *name, const char *text,
     }
     if (!count) return PROS_DRIVER_ENODEV;
     model = detect_model(text, text_len);
-    int rc = pros_driver_compat_register_package(
+    int rc = compat_register_package_locked(
         PROS_COMPAT_PACKAGE_INF, model, name, ids, count, 0, package_id_out);
     if (rc != PROS_DRIVER_OK) return rc;
     {
@@ -607,7 +620,7 @@ int pros_driver_compat_inspect_inf(const char *name, const char *text,
     return PROS_DRIVER_OK;
 }
 
-int pros_driver_compat_set_trust(uint32_t package_id, enum pros_compat_trust trust)
+static int compat_set_trust_locked(uint32_t package_id, enum pros_compat_trust trust)
 {
     struct pros_compat_package *pkg;
 
@@ -651,7 +664,7 @@ int pros_driver_compat_set_trust(uint32_t package_id, enum pros_compat_trust tru
     return PROS_DRIVER_OK;
 }
 
-int pros_driver_compat_set_trust_evidence(
+static int compat_set_trust_evidence_locked(
     uint32_t package_id, enum pros_compat_trust_evidence evidence)
 {
     if (package_id == 0 || package_id > package_count)
@@ -687,7 +700,7 @@ int pros_driver_compat_set_trust_evidence(
     return PROS_DRIVER_OK;
 }
 
-int pros_driver_compat_bind_admission(
+static int compat_bind_admission_locked(
     uint32_t package_id, const struct pros_file_admission_record *record)
 {
     uint32_t i;
@@ -722,7 +735,7 @@ int pros_driver_compat_bind_admission(
     return PROS_DRIVER_OK;
 }
 
-int pros_driver_compat_add_dependency(uint32_t package_id, uint32_t dependency_id)
+static int compat_add_dependency_locked(uint32_t package_id, uint32_t dependency_id)
 {
     struct pros_compat_package *pkg;
     uint32_t i;
@@ -751,7 +764,7 @@ int pros_driver_compat_add_dependency(uint32_t package_id, uint32_t dependency_i
     return PROS_DRIVER_OK;
 }
 
-int pros_driver_compat_begin(uint32_t package_id)
+static int compat_begin_locked(uint32_t package_id)
 {
     if (package_id == 0 || package_id > package_count) return PROS_DRIVER_EINVAL;
     if (packages[package_id - 1u].status == PROS_COMPAT_STATUS_REJECTED)
@@ -809,7 +822,7 @@ static int compat_dependency_trust_check(uint32_t package_id)
     return PROS_DRIVER_OK;
 }
 
-int pros_driver_compat_verify(uint32_t package_id)
+static int compat_verify_locked(uint32_t package_id)
 {
     struct pros_compat_package *p;
     if (package_id == 0 || package_id > package_count) return PROS_DRIVER_EINVAL;
@@ -821,7 +834,7 @@ int pros_driver_compat_verify(uint32_t package_id)
     if (p->trust != PROS_COMPAT_TRUST_VERIFIED) return PROS_DRIVER_EPERM;
     if (p->trust_evidence == PROS_COMPAT_EVIDENCE_NONE)
         return PROS_DRIVER_EPERM;
-    if (pros_driver_compat_dependency_check(package_id) != PROS_DRIVER_OK)
+    if (compat_dependency_check_locked(package_id) != PROS_DRIVER_OK)
         return PROS_DRIVER_EIO;
     if (compat_dependency_trust_check(package_id) != PROS_DRIVER_OK)
         return PROS_DRIVER_EPERM;
@@ -829,7 +842,7 @@ int pros_driver_compat_verify(uint32_t package_id)
     return PROS_DRIVER_OK;
 }
 
-int pros_driver_compat_stage(uint32_t package_id)
+static int compat_stage_locked(uint32_t package_id)
 {
     if (package_id == 0 || package_id > package_count) return PROS_DRIVER_EINVAL;
     if (packages[package_id - 1u].tx_state != PROS_COMPAT_TX_VERIFIED)
@@ -838,7 +851,7 @@ int pros_driver_compat_stage(uint32_t package_id)
     return PROS_DRIVER_OK;
 }
 
-int pros_driver_compat_health_check(uint32_t package_id)
+static int compat_health_check_locked(uint32_t package_id)
 {
     if (package_id == 0 || package_id > package_count) return PROS_DRIVER_EINVAL;
     if (packages[package_id - 1u].tx_state != PROS_COMPAT_TX_STAGED)
@@ -847,7 +860,7 @@ int pros_driver_compat_health_check(uint32_t package_id)
     return PROS_DRIVER_ENOTSUP;
 }
 
-int pros_driver_compat_commit(uint32_t package_id)
+static int compat_commit_locked(uint32_t package_id)
 {
     if (package_id == 0 || package_id > package_count) return PROS_DRIVER_EINVAL;
     if (packages[package_id - 1u].tx_state != PROS_COMPAT_TX_HEALTHY)
@@ -857,7 +870,7 @@ int pros_driver_compat_commit(uint32_t package_id)
     return PROS_DRIVER_OK;
 }
 
-int pros_driver_compat_rollback(uint32_t package_id)
+static int compat_rollback_locked(uint32_t package_id)
 {
     struct pros_compat_package *pkg;
 
@@ -878,7 +891,7 @@ int pros_driver_compat_rollback(uint32_t package_id)
     return PROS_DRIVER_OK;
 }
 
-int pros_driver_compat_dependency_check(uint32_t package_id)
+static int compat_dependency_check_locked(uint32_t package_id)
 {
     struct pros_dep_frame {
         uint32_t id;
@@ -933,7 +946,7 @@ int pros_driver_compat_dependency_check(uint32_t package_id)
     return PROS_DRIVER_OK;
 }
 
-int pros_driver_compat_match(uint32_t package_id,
+static int compat_match_locked(uint32_t package_id,
                              const struct pros_driver_id *hwid,
                              int *score_out)
 {
@@ -989,7 +1002,7 @@ int pros_driver_compat_match(uint32_t package_id,
     return PROS_DRIVER_OK;
 }
 
-int pros_driver_compat_get_id(uint32_t package_id, uint32_t index,
+static int compat_get_id_locked(uint32_t package_id, uint32_t index,
                               struct pros_driver_id *out)
 {
     if (!out || package_id == 0 || package_id > package_count)
@@ -998,6 +1011,175 @@ int pros_driver_compat_get_id(uint32_t package_id, uint32_t index,
         return PROS_DRIVER_ENODEV;
     *out = package_ids[package_id - 1u][index];
     return PROS_DRIVER_OK;
+}
+
+
+int pros_driver_compat_init(void)
+{
+    uint64_t flags = compat_lock_acquire();
+    int rc = compat_init_locked();
+    compat_lock_release(flags);
+    return rc;
+}
+
+int pros_driver_compat_register_package(
+    enum pros_compat_package_type type,
+    enum pros_compat_driver_model model,
+    const char *name,
+    const struct pros_driver_id *ids,
+    uint32_t id_count,
+    uint32_t flags,
+    uint32_t *package_id_out)
+{
+    uint64_t irq_flags = compat_lock_acquire();
+    int rc = compat_register_package_locked(type, model, name, ids,
+                                            id_count, flags, package_id_out);
+    compat_lock_release(irq_flags);
+    return rc;
+}
+
+int pros_driver_compat_hash_content(uint32_t package_id,
+                                    const uint8_t *data, uint64_t length)
+{
+    uint64_t flags = compat_lock_acquire();
+    int rc = compat_hash_content_locked(package_id, data, length);
+    compat_lock_release(flags);
+    return rc;
+}
+
+int pros_driver_compat_get_package(uint32_t package_id,
+                                   struct pros_compat_package *out)
+{
+    uint64_t flags = compat_lock_acquire();
+    int rc = compat_get_package_locked(package_id, out);
+    compat_lock_release(flags);
+    return rc;
+}
+
+int pros_driver_compat_unregister_package(uint32_t package_id)
+{
+    uint64_t flags = compat_lock_acquire();
+    int rc = compat_unregister_package_locked(package_id);
+    compat_lock_release(flags);
+    return rc;
+}
+
+int pros_driver_compat_inspect_inf(const char *name, const char *text,
+                                   uint32_t text_len, uint32_t *package_id_out)
+{
+    uint64_t flags = compat_lock_acquire();
+    int rc = compat_inspect_inf_locked(name, text, text_len, package_id_out);
+    compat_lock_release(flags);
+    return rc;
+}
+
+int pros_driver_compat_set_trust(uint32_t package_id, enum pros_compat_trust trust)
+{
+    uint64_t flags = compat_lock_acquire();
+    int rc = compat_set_trust_locked(package_id, trust);
+    compat_lock_release(flags);
+    return rc;
+}
+
+int pros_driver_compat_set_trust_evidence(
+    uint32_t package_id, enum pros_compat_trust_evidence evidence)
+{
+    uint64_t flags = compat_lock_acquire();
+    int rc = compat_set_trust_evidence_locked(package_id, evidence);
+    compat_lock_release(flags);
+    return rc;
+}
+
+int pros_driver_compat_bind_admission(
+    uint32_t package_id, const struct pros_file_admission_record *record)
+{
+    uint64_t flags = compat_lock_acquire();
+    int rc = compat_bind_admission_locked(package_id, record);
+    compat_lock_release(flags);
+    return rc;
+}
+
+int pros_driver_compat_add_dependency(uint32_t package_id, uint32_t dependency_id)
+{
+    uint64_t flags = compat_lock_acquire();
+    int rc = compat_add_dependency_locked(package_id, dependency_id);
+    compat_lock_release(flags);
+    return rc;
+}
+
+int pros_driver_compat_begin(uint32_t package_id)
+{
+    uint64_t flags = compat_lock_acquire();
+    int rc = compat_begin_locked(package_id);
+    compat_lock_release(flags);
+    return rc;
+}
+
+int pros_driver_compat_verify(uint32_t package_id)
+{
+    uint64_t flags = compat_lock_acquire();
+    int rc = compat_verify_locked(package_id);
+    compat_lock_release(flags);
+    return rc;
+}
+
+int pros_driver_compat_stage(uint32_t package_id)
+{
+    uint64_t flags = compat_lock_acquire();
+    int rc = compat_stage_locked(package_id);
+    compat_lock_release(flags);
+    return rc;
+}
+
+int pros_driver_compat_health_check(uint32_t package_id)
+{
+    uint64_t flags = compat_lock_acquire();
+    int rc = compat_health_check_locked(package_id);
+    compat_lock_release(flags);
+    return rc;
+}
+
+int pros_driver_compat_commit(uint32_t package_id)
+{
+    uint64_t flags = compat_lock_acquire();
+    int rc = compat_commit_locked(package_id);
+    compat_lock_release(flags);
+    return rc;
+}
+
+int pros_driver_compat_rollback(uint32_t package_id)
+{
+    uint64_t flags = compat_lock_acquire();
+    int rc = compat_rollback_locked(package_id);
+    compat_lock_release(flags);
+    return rc;
+}
+
+int pros_driver_compat_dependency_check(uint32_t package_id)
+{
+    uint64_t flags = compat_lock_acquire();
+    int rc = compat_dependency_check_locked(package_id);
+    compat_lock_release(flags);
+    return rc;
+}
+
+int pros_driver_compat_match(uint32_t package_id,
+                             const struct pros_driver_id *hwid,
+                             int *score_out)
+{
+    uint64_t flags = compat_lock_acquire();
+    int rc = compat_match_locked(package_id, hwid, score_out);
+    compat_lock_release(flags);
+    return rc;
+}
+
+int pros_driver_compat_get_id(uint32_t package_id, uint32_t index,
+                              struct pros_driver_id *out)
+{
+    uint64_t flags = compat_lock_acquire();
+    int rc = compat_get_id_locked(package_id, index, out);
+    compat_lock_release(flags);
+    return rc;
 }
 
 static int compat_selftest_admit(uint32_t package_id,
