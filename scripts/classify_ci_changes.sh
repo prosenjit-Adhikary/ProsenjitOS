@@ -430,6 +430,19 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # Driver registry and permission-broker state are shared by all CPUs.
+  # Exercise host concurrency plus both real boot paths for every affected change.
+  case "$path" in
+    kernel/driver.c|kernel/device_broker.c|kernel/display.c|kernel/include/driver.h|kernel/include/device_broker.h|tests/driver_registry_concurrency_test.c|scripts/test_driver_registry_concurrency.sh)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      doc_check=true
+      ;;
+  esac
+
   # PCI config transactions also require the native BIOS hardware path.
   case "$path" in
     kernel/pci.c|kernel/include/irq_state.h|kernel/include/ticket_lock.h)
