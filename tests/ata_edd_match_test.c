@@ -137,7 +137,7 @@ int main(void)
     fake.class_word = 0x01028A00u;
     CHECK(pros_ata_pio_resolve_edd3_legacy(
         &locator, devices, 1u, fake_read32, &fake, &io_base, &drive) == PROS_ATA_ENOTSUP);
-    fake.class_word = 0x01010A00u;
+    fake.class_word = 0x01018A00u;
 
     /* Missing BDF, duplicate BDF, and identity changes fail closed. */
     CHECK(pros_ata_pio_resolve_edd3_legacy(
