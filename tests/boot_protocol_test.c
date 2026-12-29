@@ -550,7 +550,13 @@ int main(void)
             CHECK(pros_boot_v1_decode_bios_edd_path_locator(
                       &path, sizeof(path), &path_out) != 0);
             make_valid_edd_path(&path);
+            path.edd_version = 0x23u;
+            refresh_edd_path_checksum(&path);
+            CHECK(pros_boot_v1_decode_bios_edd_path_locator(&path, sizeof(path), &path_out) == 0);
+            make_valid_edd_path(&path);
             path.edd_version = 0x21u;
+            path.edd_features = 1u;
+            refresh_edd_path_checksum(&path);
             CHECK(pros_boot_v1_decode_bios_edd_path_locator(&path, sizeof(path), &path_out) != 0);
             make_valid_edd_path(&path);
             path.edd_features = 1u;
