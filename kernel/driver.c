@@ -465,35 +465,6 @@ int pros_device_unregister(uint32_t id)
     return rc;
 }
 
-int pros_device_unregister(uint32_t id)
-{
-    if (!manager_ready || id == 0u)
-        return PROS_DRIVER_EINVAL;
-
-    for (uint32_t i = 0u; i < PROS_DEVICE_MAX; ++i) {
-        if (!devices[i].used || devices[i].device->id != id)
-            continue;
-        if (devices[i].device->driver ||
-            devices[i].device->state == PROS_DEVICE_BINDING ||
-            devices[i].references != 0u)
-            return PROS_DRIVER_EBUSY;
-        pros_device_broker_drop_device(id);
-        if (devices[i].device->class_id == PROS_DEVICE_CLASS_NETWORK)
-            (void)pros_health_record_network(id,
-                                             PROS_HEALTH_NETWORK_DEVICE_REMOVED,
-                                             0u);
-        devices[i].device->state = PROS_DEVICE_REMOVED;
-        devices[i].device->name = 0;
-        devices[i].device->driver = 0;
-        devices[i].device->driver_data = 0;
-        devices[i].device->bus_data = 0;
-        devices[i].device = 0;
-        devices[i].name[0] = '\0';
-        devices[i].used = 0u;
-        return PROS_DRIVER_OK;
-    }
-    return PROS_DRIVER_ENODEV;
-}
 
 static int driver_match_score(const struct pros_driver *driver,
                               const struct pros_driver_id *id,
@@ -585,14 +556,25 @@ const struct pros_driver *pros_driver_find_ref(const struct pros_driver_id *hwid
 }
 int pros_driver_put_ref(const struct pros_driver *driver)
 {
- uint64_t flags=driver_registry_acquire(); int rc=PROS_DRIVER_ENODEV;
- if(driver) for(uint32_t i=0;i<PROS_DRIVER_MAX;++i)
-  if(drivers[i].used && &drivers[i].descriptor==driver) {
-   if(!drivers[i].references)rc=PROS_DRIVER_EINVAL;
-   else{--drivers[i].references;rc=PROS_DRIVER_OK;} break;
-  }
- else rc=PROS_DRIVER_EINVAL;
- driver_registry_release(flags); return rc;
+    uint64_t flags = driver_registry_acquire();
+    int rc = driver ? PROS_DRIVER_ENODEV : PROS_DRIVER_EINVAL;
+
+    if (driver) {
+        for (uint32_t i = 0u; i < PROS_DRIVER_MAX; ++i) {
+            if (!drivers[i].used || &drivers[i].descriptor != driver)
+                continue;
+            if (drivers[i].references == 0u)
+                rc = PROS_DRIVER_EINVAL;
+            else {
+                --drivers[i].references;
+                rc = PROS_DRIVER_OK;
+            }
+            break;
+        }
+    }
+
+    driver_registry_release(flags);
+    return rc;
 }
 
 int pros_driver_bind(uint32_t device_id)
