@@ -192,13 +192,21 @@ INPUT-class driver (`ps2-8042-keyboard`). It reuses the existing Set-1 decoder,
 bounded input queue, and PIC IRQ1/vector 33 handler. Boot initializes the
 queue first, then the driver manager probes/binds the controller after the
 registry self-test. Probe rollback and remove mask IRQ1 and leave the first
-8042 port disabled. The event queue remains kernel-internal: a process-facing
-input API and delivery into the native desktop/application event loop are not
-implemented by this milestone. The native BIOS QEMU marker proves driver bind,
-not physical key-injection delivery.
-The xHCI host-controller work is a separate controller foundation and does not
-imply a complete USB device-class stack. Generic USB HID, native NIC, AHCI/NVMe,
-and GPU acceleration drivers are not yet claimed. There is no vendor Windows
+8042 port disabled. A privileged PROSENJIT_SYS_INPUT_READ syscall can reserve,
+copy and commit event batches to user memory; the default syscall policy denies
+this syscall to ordinary processes and requires an explicit authorized grant.
+A native desktop/application event consumer and physical keyboard injection
+acceptance are not implemented by this milestone. The native BIOS QEMU marker
+proves PS/2 driver bind, not physical key-injection delivery.
+
+The USB configuration-descriptor layer can identify one boot-keyboard or
+boot-mouse HID interface, and a separate bounded report decoder plus host tests
+cover key/button/motion transitions. These are parsing/decoder foundations,
+not a live USB HID driver: xHCI does not yet configure HID interfaces, schedule
+interrupt-IN transfers, route reports into the input queue, or prove attach /
+detach / reconnect. The xHCI MSC path is separate and must not be described as
+generic HID support. Native NIC, AHCI/NVMe, audio and GPU acceleration drivers
+are not yet claimed. There is no vendor Windows
 or Linux kernel-driver binary execution. Every new driver must add an exact
 hardware match, resource/interrupt/DMA ownership, lifecycle rollback/teardown,
 and emulated or physical-device regression tests.
