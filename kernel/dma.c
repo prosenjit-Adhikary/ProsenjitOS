@@ -125,7 +125,7 @@ int pros_dma_alloc(const struct pros_dma_device *device,
                    struct pros_dma_buffer *buffer)
 {
     uint64_t page_count, alignment_pages, allocation_size, physical, limit;
-    uint64_t id, irq_flags;
+    uint64_t boundary_size, id, irq_flags;
     uint32_t slot = PROS_DMA_MAX_ALLOCATIONS;
 
     if (!buffer)
@@ -144,6 +144,23 @@ int pros_dma_alloc(const struct pros_dma_device *device,
     page_count = (size + PROSENJIT_PAGE_SIZE - 1u) /
                  PROSENJIT_PAGE_SIZE;
     alignment_pages = alignment / PROSENJIT_PAGE_SIZE;
+    if (device->segment_boundary_mask != 0u &&
+        device->segment_boundary_mask != UINT64_MAX) {
+        boundary_size = device->segment_boundary_mask + 1u;
+        if (size > boundary_size)
+            return PROS_DMA_EINVAL;
+        /*
+         * Align the allocation to the segment window when that window is
+         * page-sized and fits the low-memory DMA aperture. This avoids a
+         * needless allocation failure when a valid aligned window exists.
+         */
+        if (boundary_size > PROSENJIT_PAGE_SIZE &&
+            boundary_size <= DMA_PHYSICAL_LIMIT) {
+            uint64_t boundary_pages = boundary_size / PROSENJIT_PAGE_SIZE;
+            if (alignment_pages < boundary_pages)
+                alignment_pages = boundary_pages;
+        }
+    }
     if (page_count == 0u ||
         page_count > DMA_PHYSICAL_LIMIT / PROSENJIT_PAGE_SIZE ||
         page_count > UINT64_MAX / PROSENJIT_PAGE_SIZE)
@@ -359,7 +376,10 @@ int pros_dma_selftest(void)
     struct pros_dma_device wrong_device = {
         0x444D4142u, UINT64_MAX, 0u, 0x10000u
     };
-    struct pros_dma_buffer buffer, stale, wide;
+    struct pros_dma_device boundary_device = {
+        0x444D4143u, 0xFFFFFFFFu, 0xFFFFu, 0x10000u
+    };
+    struct pros_dma_buffer buffer, stale, wide, bounded;
     uint64_t free_before = physical_memory_free_pages();
     volatile uint8_t *bytes;
 
@@ -417,19 +437,34 @@ int pros_dma_selftest(void)
         pros_dma_free(&wide) != PROS_DMA_OK)
         return -7;
 
+    if (pros_dma_alloc(&boundary_device, 6000u, 4096u, &bounded) !=
+            PROS_DMA_OK ||
+        (bounded.bus_address & ~boundary_device.segment_boundary_mask) !=
+            ((bounded.bus_address + bounded.size - 1u) &
+             ~boundary_device.segment_boundary_mask) ||
+        (bounded.bus_address & 0xFFFFu) != 0u ||
+        pros_dma_pin(&boundary_device, &bounded) != PROS_DMA_OK ||
+        pros_dma_unpin(&boundary_device, &bounded) != PROS_DMA_OK ||
+        pros_dma_free(&bounded) != PROS_DMA_OK)
+        return -8;
+
     {
         struct pros_dma_device invalid = device32;
         invalid.segment_boundary_mask = 0xFFFEu;
         if (pros_dma_alloc(&invalid, 4096u, 4096u, &wide) !=
                 PROS_DMA_EINVAL || wide.allocation_id != 0u)
-            return -8;
+            return -9;
         invalid = device32;
         invalid.max_segment_size = 1024u;
         if (pros_dma_alloc(&invalid, 2048u, 4096u, &wide) !=
                 PROS_DMA_EINVAL || wide.allocation_id != 0u)
-            return -9;
+            return -10;
+        invalid = boundary_device;
+        if (pros_dma_alloc(&invalid, 65537u, 4096u, &wide) !=
+                PROS_DMA_EINVAL || wide.allocation_id != 0u)
+            return -11;
     }
 
     return physical_memory_free_pages() == free_before ?
-           PROS_DMA_OK : -10;
+           PROS_DMA_OK : -12;
 }
