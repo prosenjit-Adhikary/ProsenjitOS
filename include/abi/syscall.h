@@ -47,4 +47,9 @@ enum pros_syscall_number {
      PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_HANDLE_TRANSFER) | \
      PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_INPUT_READ))
 
+/* Input is a privileged event stream; ordinary processes do not receive it by default. */
+#define PROSENJIT_SYSCALL_POLICY_DEFAULT \
+    (PROSENJIT_SYSCALL_POLICY_ALL & \
+     ~PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_INPUT_READ))
+
 #endif

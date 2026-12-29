@@ -152,15 +152,14 @@ int pros_input_reserve_events(struct pros_input_event *events,
     if (!events || !batch || capacity == 0u ||
         capacity > PROS_INPUT_QUEUE_CAPACITY)
         return PROS_INPUT_EINVAL;
-    batch->tail = 0u;
-    batch->count = 0u;
-    batch->active = 0u;
-
     irq_flags = pros_ticket_lock_acquire(&input_queue_lock);
     if (input_consumer_reserved) {
         pros_ticket_lock_release(&input_queue_lock, irq_flags);
         return PROS_INPUT_EBUSY;
     }
+    batch->tail = 0u;
+    batch->count = 0u;
+    batch->active = 0u;
     available = (uint32_t)(event_head - event_tail);
     if (available > PROS_INPUT_QUEUE_CAPACITY) {
         pros_ticket_lock_release(&input_queue_lock, irq_flags);
@@ -310,12 +309,13 @@ int pros_input_selftest(void)
     pros_input_init();
     {
         struct pros_input_event reserved[2];
-        struct pros_input_batch batch;
+        struct pros_input_batch batch = {0};
+        struct pros_input_batch second_batch = {0};
         uint32_t reserved_count = 0u;
         if (pros_input_submit_key(0x1Eu, 1u, 200u) != PROS_INPUT_OK ||
             pros_input_reserve_events(reserved, 2u, &batch) != PROS_INPUT_OK ||
             batch.count != 1u ||
-            pros_input_reserve_events(reserved, 2u, &batch) != PROS_INPUT_EBUSY) {
+            pros_input_reserve_events(reserved, 2u, &second_batch) != PROS_INPUT_EBUSY) {
             pros_input_cancel_events(&batch);
             return PROS_INPUT_EIO;
         }
