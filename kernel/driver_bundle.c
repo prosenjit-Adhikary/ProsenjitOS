@@ -231,7 +231,7 @@ static int bundle_retire_locked(uint32_t package_id)
      * Retirement is a bundle operation.  Preflight the locator so a
      * registry-only package is never reclaimed and then reported as ENODEV.
      */
-    if (pros_driver_bundle_find(package_id, &entry) != PROS_DRIVER_OK)
+    if (bundle_find_locked(package_id, &entry) != PROS_DRIVER_OK)
         return PROS_DRIVER_ENODEV;
 
     /*
@@ -342,7 +342,15 @@ int pros_driver_bundle_select(uint32_t package_id,
 }
 
 int pros_driver_bundle_select_best(const struct pros_driver_id *hwid,
-                     int pros_driver_bundle_admit_package(
+                                   uint32_t *selected_package_id, int *score_out)
+{
+    uint64_t flags = bundle_lock_acquire();
+    int rc = bundle_select_best_locked(hwid, selected_package_id, score_out);
+    bundle_lock_release(flags);
+    return rc;
+}
+
+int pros_driver_bundle_admit_package(
     enum pros_compat_package_type type,
     enum pros_compat_driver_model model,
     const char *name,
@@ -365,11 +373,7 @@ int pros_driver_bundle_select_best(const struct pros_driver_id *hwid,
         !policy_hint || !package_id_out || !valid_source(source))
         return PROS_DRIVER_EINVAL;
 
-    /*
-     * This legacy policy-import entrypoint deliberately refuses to accept
-     * caller-asserted cryptographic-signature evidence. Signed packages must
-     * use the verifier-backed signed admission API.
-     */
+    /* Caller-supplied signature claims cannot create cryptographic trust. */
     if (policy_hint->security.evidence & PROS_FILE_EVIDENCE_SIGNATURE_VALID)
         return PROS_DRIVER_EPERM;
 
@@ -410,36 +414,16 @@ int pros_driver_bundle_select_best(const struct pros_driver_id *hwid,
             package_id, content, content_length, &metadata, &verified_record);
     if (rc == PROS_DRIVER_OK)
         rc = pros_driver_compat_bind_admission(package_id, &verified_record);
-    if (rc != PROS_DRIVER_OK) {
-        (void)pros_driver_compat_unregister_package(package_id);
-        return rc;
-    }
+    if (rc == PROS_DRIVER_OK)
+        rc = pros_driver_bundle_add(
+            package_id, source, major, minor, patch, package.content_sha256);
+    if (rc == PROS_DRIVER_OK)
+        rc = pros_driver_compat_begin(package_id);
+    if (rc == PROS_DRIVER_OK)
+        rc = pros_driver_compat_verify(package_id);
 
-    rc = pros_driver_compat_begin(package_id);
     if (rc != PROS_DRIVER_OK) {
-        (void)pros_driver_compat_rollback(package_id);
-        (void)pros_driver_compat_unregister_package(package_id);
-        return rc;
-    }
-
-    rc = pros_driver_compat_verify(package_id);
-    if (rc != PROS_DRIVER_OK) {
-        (void)pros_driver_compat_rollback(package_id);
-        return rc;
-    }
-
-    rc = pros_driver_bundle_add(
-        package_id, source, major, minor, patch, package.content_sha256);
-    if (rc != PROS_DRIVER_OK) {
-        (void)pros_driver_compat_rollback(package_id);
-        (void)pros_driver_compat_unregister_package(package_id);
-        return rc;
-    }
-
-    *package_id_out = package_id;
-    return PROS_DRIVER_OK;
-}
- (rc != PROS_DRIVER_OK) {
+        (void)pros_driver_bundle_remove(package_id);
         (void)pros_driver_compat_rollback(package_id);
         (void)pros_driver_compat_unregister_package(package_id);
         return rc;
