@@ -2,6 +2,7 @@
 #define PROSENJIT_USB_DMA_H
 
 #include <stdint.h>
+#include "dma.h"
 
 #define PROS_USB_DMA_OK 0
 #define PROS_USB_DMA_EINVAL -1
@@ -28,6 +29,13 @@ struct pros_usb_dma_buffer {
 int pros_usb_dma_alloc(uint64_t size, uint64_t alignment,
                        struct pros_usb_dma_buffer *buffer);
 int pros_usb_dma_free(struct pros_usb_dma_buffer *buffer);
+/* Range-checked ownership barriers; require a live pinned allocation. */
+int pros_usb_dma_sync_for_device(const struct pros_usb_dma_buffer *buffer,
+                                 uint64_t offset, uint64_t length,
+                                 enum pros_dma_direction direction);
+int pros_usb_dma_sync_for_cpu(const struct pros_usb_dma_buffer *buffer,
+                              uint64_t offset, uint64_t length,
+                              enum pros_dma_direction direction);
 /* One-shot fault injection for deterministic caller cleanup regression tests. */
 int pros_usb_dma_test_fail_next_free(const struct pros_usb_dma_buffer *buffer);
 int pros_usb_dma_test_fail_alloc_after(uint32_t successful_allocations);
