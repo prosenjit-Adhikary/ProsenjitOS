@@ -482,9 +482,9 @@ collect_bios_edd:
     pop ax
     ret
 
-; Restrict EDP3 publication to PCI + ATA/ATAPI/SCSI. Validate the PCI
-; channel byte (0=primary, 1=secondary) as well as BDF/device fields; other
-; paths safely fall back to BED1.
+; Publish only EDD3 paths that this kernel can resolve without guessing.
+; PCI IDE uses BDF + channel; ISA ATA uses its explicit task-file base.
+; Other host/interface combinations safely fall back to the firmware-local BED1.
 validate_edd30_path:
     cmp word [edd_params + 30], 0xBEDD
     jne .invalid
@@ -505,13 +505,31 @@ validate_edd30_path:
     loop .checksum
     test al, al
     jnz .invalid
+
     cmp dword [edd_params + 36], 0x00494350
+    je .pci
+    cmp dword [edd_params + 36], 0x00415349
     jne .invalid
+    ; ISA interface path contains a 16-bit I/O base followed by six zeros.
+    ; Accept only the conventional primary/secondary ATA task-file bases.
+    cmp dword [edd_params + 40], 0x00415441
+    jne .invalid
+    cmp word [edd_params + 48], 0x01F0
+    je .isa_base_valid
+    cmp word [edd_params + 48], 0x0170
+    jne .invalid
+.isa_base_valid:
+    cmp dword [edd_params + 50], 0
+    jne .invalid
+    cmp word [edd_params + 54], 0
+    jne .invalid
+    jmp .ata
+
+.pci:
+    ; PCI interface path: bus, slot, function, channel, then four reserved bytes.
     cmp byte [edd_params + 51], 1
     ja .invalid
     cmp dword [edd_params + 52], 0
-    jne .invalid
-    cmp byte [edd_params + 55], 0
     jne .invalid
     cmp byte [edd_params + 49], 31
     ja .invalid
