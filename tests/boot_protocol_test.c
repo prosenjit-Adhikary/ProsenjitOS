@@ -526,6 +526,7 @@ int main(void)
             /* ISA interface path stores the explicit 16-bit I/O base. */
             make_valid_edd_path(&path);
             memcpy(path.host_bus, "ISA", 4u);
+            memset(path.interface_path, 0, sizeof(path.interface_path));
             path.interface_path[0] = 0xF0u;
             path.interface_path[1] = 0x01u;
             refresh_edd_path_checksum(&path);
@@ -533,6 +534,7 @@ int main(void)
                       &path, sizeof(path), &path_out) == 0);
             make_valid_edd_path(&path);
             memcpy(path.host_bus, "ISA", 4u);
+            memset(path.interface_path, 0, sizeof(path.interface_path));
             path.interface_path[0] = 0x70u;
             path.interface_path[1] = 0x01u;
             refresh_edd_path_checksum(&path);
@@ -540,6 +542,7 @@ int main(void)
                       &path, sizeof(path), &path_out) == 0);
             make_valid_edd_path(&path);
             memcpy(path.host_bus, "ISA", 4u);
+            memset(path.interface_path, 0, sizeof(path.interface_path));
             path.interface_path[0] = 0xF0u;
             path.interface_path[1] = 0x01u;
             path.interface_path[2] = 1u;
