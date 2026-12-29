@@ -554,6 +554,11 @@ if grep -Fq 'if ! grep -Fq "ProsenjitOS: APIC MSR access/fault-containment self-
   exit 1
 fi
 grep -Fq "native_build == 'true' && steps.changes.outputs.native_boot == 'true' }}" "$WORKFLOW"
+if grep -Fq 'if: ${{ success() && ((github.event_name == '\''pull_request'\'' && (github.event.pull_request.number == 954' "$WORKFLOW"; then
+  echo "Repeated SMP acceptance must not be silently skipped after an earlier boot failure" >&2
+  exit 1
+fi
+grep -Fq "steps.changes.outputs.iso_boot == 'true' && steps.build_artifacts.outcome == 'success'" "$WORKFLOW"
 if grep -Fq "if: steps.changes.outputs.native_build == 'true' && steps.changes.outputs.native_boot == 'true'" "$WORKFLOW"; then
   echo "Stage-2 EDD fixture must not inherit the implicit success() condition" >&2
   exit 1
