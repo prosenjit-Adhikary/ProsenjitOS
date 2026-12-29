@@ -4843,7 +4843,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 vfs_vnode_put(process_root) != PROS_VFS_OK)
                 native_storage_fail("process VFS context reference release", -13);
         }
-        serial_write("ProsenjitOS: production ProsenjitFS root mounted; init root/cwd attached and bounded path lookup passed\n");
+        if (process_chdir(&init_process, "/") != 0)
+            native_storage_fail("initial process root-bounded chdir", -14);
+        serial_write("ProsenjitOS: production ProsenjitFS root mounted; init root/cwd attached, bounded lookup and chdir passed\n");
     }
 
     /* Driver-model foundation: discovery, matching, controlled binding and
