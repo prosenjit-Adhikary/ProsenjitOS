@@ -22,8 +22,11 @@ int pros_input_read_events(struct pros_input_event *events,
 uint64_t pros_input_dropped_count(void);
 int pros_input_selftest(void);
 
-/* Optional legacy 8042/PS/2 keyboard source. */
+/* Optional legacy 8042/PS/2 keyboard source and driver-model lifecycle. */
 int pros_ps2_keyboard_init(void);
+int pros_ps2_keyboard_shutdown(void);
+int pros_ps2_keyboard_driver_register(void);
+int pros_ps2_keyboard_driver_unregister(void);
 void pros_ps2_keyboard_irq(void);
 
 #endif
