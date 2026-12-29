@@ -95,6 +95,8 @@ struct pros_xhci_device_slot {
     uint8_t bulk_cleanup_pending;
     uint8_t bulk_endpoints_configured;
     /* Set when a posted bulk TD cannot be proven complete; DMA stays pinned. */
+    /* Set when an EP0 transfer's DMA ownership becomes uncertain. */
+    uint8_t ep0_io_poisoned;
     uint8_t bulk_io_poisoned;
     uint8_t bulk_in_halted;
     uint8_t bulk_out_halted;
