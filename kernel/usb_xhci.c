@@ -5021,7 +5021,7 @@ static int xhci_resource_scratchpads_disjoint(
     return 1;
 }
 
-/* Refuse release after any DMA address has been published to hardware. */
+/* Release published DMA only after an explicit controller-quiescence proof. */
 
 
 /*
@@ -5781,8 +5781,10 @@ int pros_xhci_dma_resources_selftest(void)
             pros_usb_dma_alloc(4096u, PROSENJIT_PAGE_SIZE, &slot->control_data) != PROS_USB_DMA_OK ||
             pros_usb_dma_alloc(4096u, PROSENJIT_PAGE_SIZE, &slot->bulk_in_ring_dma) != PROS_USB_DMA_OK ||
             pros_usb_dma_alloc(4096u, PROSENJIT_PAGE_SIZE, &slot->bulk_out_ring_dma) != PROS_USB_DMA_OK ||
-            pros_usb_dma_alloc(4096u, PROSENJIT_PAGE_SIZE, &slot->bulk_bounce) != PROS_USB_DMA_OK)
+            pros_usb_dma_alloc(4096u, PROSENJIT_PAGE_SIZE, &slot->bulk_bounce) != PROS_USB_DMA_OK) {
+            (void)pros_xhci_dma_resources_release(&resources);
             return -27;
+        }
     }
     resources.hardware_referenced = 1u;
     resources.dma_quiesced = 0u;
@@ -5790,8 +5792,15 @@ int pros_xhci_dma_resources_selftest(void)
         !resources.initialized || resources.dcbaa.physical_address == 0u ||
         resources.device_slot.output_context.physical_address == 0u)
         return -2;
-    /* A positive quiescence proof is the only path that unlocks published DMA. */
+    /* Release still refuses a live MSC owner even after controller quiescence. */
     resources.dma_quiesced = 1u;
+    resources.device_slot.msc.initialized = 1u;
+    if (pros_xhci_dma_resources_release(&resources) != PROS_USB_XHCI_EIO ||
+        resources.device_slot.output_context.physical_address == 0u)
+        return -28;
+    resources.device_slot.msc.initialized = 0u;
+    resources.device_slot.msc.io_state = 0x80000000u;
+    /* A positive quiescence proof plus detached MSC unlocks published DMA. */
     if (pros_xhci_dma_resources_release(&resources) != PROS_USB_XHCI_OK ||
         resources.initialized || resources.dcbaa.physical_address != 0u ||
         resources.command_ring_dma.physical_address != 0u ||
