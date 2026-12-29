@@ -207,6 +207,8 @@ int pros_driver_manager_init(void)
 
 int pros_driver_register(const struct pros_driver *driver)
 {
+    if (driver_callback_depth != 0u)
+        return PROS_DRIVER_EBUSY;
     if (!manager_ready || !driver || !driver_string_valid(driver->name) ||
         !driver_string_valid(driver->version) ||
         driver->abi_version != PROS_DRIVER_ABI_VERSION ||
@@ -289,6 +291,8 @@ int pros_driver_register(const struct pros_driver *driver)
 
 int pros_driver_unregister(const struct pros_driver *driver)
 {
+    if (driver_callback_depth != 0u)
+        return PROS_DRIVER_EBUSY;
     if (!manager_ready || !driver)
         return PROS_DRIVER_EINVAL;
 
@@ -315,6 +319,8 @@ int pros_driver_unregister(const struct pros_driver *driver)
 
 int pros_device_register(struct pros_driver_device *device)
 {
+    if (driver_callback_depth != 0u)
+        return PROS_DRIVER_EBUSY;
     if (!manager_ready || !device || device->state == PROS_DEVICE_REMOVED) {
         (void)pros_health_record(PROS_HEALTH_ERROR, PROS_HEALTH_DRIVER, device ? device->id : 0u,
                                  PROS_DRIVER_HEALTH_DEVICE_REGISTER_FAILURE, PROS_DRIVER_EINVAL);
@@ -377,6 +383,8 @@ int pros_driver_register_pci_device(uint8_t bus, uint8_t slot, uint8_t function,
                                     uint8_t prog_if, void *bus_data,
                                     const char *name, uint32_t *device_id_out)
 {
+    if (driver_callback_depth != 0u)
+        return PROS_DRIVER_EBUSY;
     struct pros_driver_device *device = 0;
     (void)bus;
 
@@ -457,6 +465,8 @@ int pros_driver_register_pci_device(uint8_t bus, uint8_t slot, uint8_t function,
 
 int pros_device_unregister(uint32_t id)
 {
+    if (driver_callback_depth != 0u)
+        return PROS_DRIVER_EBUSY;
     if (!manager_ready || id == 0u)
         return PROS_DRIVER_EINVAL;
 
@@ -559,6 +569,8 @@ const struct pros_driver *pros_driver_find(const struct pros_driver_id *hwid,
 
 int pros_driver_bind(uint32_t device_id)
 {
+    if (driver_callback_depth != 0u)
+        return PROS_DRIVER_EBUSY;
     struct pros_driver_device *device = 0;
     const struct pros_driver *driver = 0;
 
@@ -665,6 +677,8 @@ int pros_driver_class_is_supported(enum pros_device_class class_id)
 
 int pros_driver_bind_all(void)
 {
+    if (driver_callback_depth != 0u)
+        return PROS_DRIVER_EBUSY;
     int failures = 0;
     for (uint32_t i = 0u; i < PROS_DEVICE_MAX; ++i) {
         if (!devices[i].used || devices[i].device->driver)
@@ -677,6 +691,8 @@ int pros_driver_bind_all(void)
 
 int pros_driver_unbind(uint32_t device_id)
 {
+    if (driver_callback_depth != 0u)
+        return PROS_DRIVER_EBUSY;
     struct pros_driver_device *device = 0;
     struct device_slot *slot = 0;
     const struct pros_driver *driver;
@@ -807,6 +823,27 @@ static int driver_selftest_probe(struct pros_driver_device *device)
             driver_selftest_probe_guard_mask |= 4u;
         if (pros_driver_manager_init() == PROS_DRIVER_EBUSY)
             driver_selftest_probe_guard_mask |= 8u;
+
+        /* Re-entry must be rejected even when it targets unrelated entries. */
+        struct pros_driver unrelated_driver = *driver_selftest_probe_owner;
+        unrelated_driver.name = "reentrant-unrelated-driver";
+        int register_rc = pros_driver_register(&unrelated_driver);
+        if (register_rc == PROS_DRIVER_EBUSY)
+            driver_selftest_probe_guard_mask |= 16u;
+        else if (register_rc == PROS_DRIVER_OK)
+            (void)pros_driver_unregister(&unrelated_driver);
+
+        struct pros_driver_device unrelated_device = *device;
+        unrelated_device.id = 0u;
+        unrelated_device.name = "reentrant-unrelated-device";
+        unrelated_device.driver = 0;
+        unrelated_device.driver_data = 0;
+        unrelated_device.state = PROS_DEVICE_DISCOVERED;
+        int device_rc = pros_device_register(&unrelated_device);
+        if (device_rc == PROS_DRIVER_EBUSY)
+            driver_selftest_probe_guard_mask |= 32u;
+        else if (device_rc == PROS_DRIVER_OK)
+            (void)pros_device_unregister(unrelated_device.id);
     }
     device->driver_data = device->bus_data;
     return driver_selftest_force_probe_failure ? PROS_DRIVER_EIO : PROS_DRIVER_OK;
@@ -957,7 +994,7 @@ int pros_driver_selftest(void)
     int initial_bind_rc = pros_driver_bind(device.id);
     driver_selftest_probe_owner = 0;
     if (initial_bind_rc != PROS_DRIVER_OK ||
-        driver_selftest_probe_guard_mask != 0x0Fu)
+        driver_selftest_probe_guard_mask != 0x3Fu)
         return -7;
     {
         const struct pros_driver_device *stored = pros_device_get_ref(device.id);
