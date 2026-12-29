@@ -24,6 +24,9 @@ static struct pros_driver_id package_ids[PROS_DRIVER_COMPAT_MAX_PACKAGES]
                                          [PROS_DRIVER_COMPAT_MAX_IDS];
 static uint32_t package_count;
 
+/* Dependency verification is used by the transaction verifier below. */
+static int compat_dependency_check_locked(uint32_t package_id);
+
 static int hex_value(char c)
 {
     if (c >= '0' && c <= '9') return (int)(c - '0');
