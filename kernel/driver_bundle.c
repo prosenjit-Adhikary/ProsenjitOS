@@ -23,6 +23,14 @@ static int bundle_select_best_locked(const struct pros_driver_id *hwid,
                                      uint32_t *selected_package_id,
                                      int *score_out);
 
+static int bundle_digest_equal(const uint8_t *a, const uint8_t *b)
+{
+    uint8_t difference = 0u;
+    for (uint32_t i = 0u; i < PROS_FILE_SHA256_BYTES; ++i)
+        difference |= (uint8_t)(a[i] ^ b[i]);
+    return difference == 0u;
+}
+
 static int valid_source(enum pros_driver_bundle_source s)
 {
     return s >= PROS_DRIVER_BUNDLE_ISO && s <= PROS_DRIVER_BUNDLE_LOCAL;
@@ -267,15 +275,7 @@ int pros_driver_bundle_select(uint32_t package_id,
 }
 
 int pros_driver_bundle_select_best(const struct pros_driver_id *hwid,
-                                   uint32_t *selected_package_id, int *score_out)
-{
-    uint64_t flags = bundle_lock_acquire();
-    int rc = bundle_select_best_locked(hwid, selected_package_id, score_out);
-    bundle_lock_release(flags);
-    return rc;
-}
-
-int pros_driver_bundle_admit_package(
+                     int pros_driver_bundle_admit_package(
     enum pros_compat_package_type type,
     enum pros_compat_driver_model model,
     const char *name,
@@ -285,28 +285,64 @@ int pros_driver_bundle_admit_package(
     enum pros_driver_bundle_source source,
     uint32_t major, uint32_t minor, uint32_t patch,
     const uint8_t *content, uint64_t content_length,
-    const struct pros_file_admission_record *admission,
+    const struct pros_file_admission_record *policy_hint,
     uint32_t *package_id_out)
 {
-    uint32_t package_id = 0;
+    struct pros_file_security_metadata metadata;
+    struct pros_file_admission_record verified_record;
+    struct pros_compat_package package;
+    uint32_t package_id = 0u;
     int rc;
 
     if (!name || !ids || !id_count || !content || !content_length ||
-        !admission || !package_id_out || !valid_source(source))
+        !policy_hint || !package_id_out || !valid_source(source))
         return PROS_DRIVER_EINVAL;
+
+    /*
+     * This legacy policy-import entrypoint deliberately refuses to accept
+     * caller-asserted cryptographic-signature evidence. Signed packages must
+     * use the verifier-backed signed admission API.
+     */
+    if (policy_hint->security.evidence & PROS_FILE_EVIDENCE_SIGNATURE_VALID)
+        return PROS_DRIVER_EPERM;
+
+    metadata.format_valid =
+        (policy_hint->security.evidence & PROS_FILE_EVIDENCE_FORMAT_VALID) ? 1u : 0u;
+    metadata.signature_valid = 0u;
+    metadata.signature_present = 0u;
+    metadata.local_trusted =
+        (policy_hint->security.evidence & PROS_FILE_EVIDENCE_LOCAL_TRUST) ? 1u : 0u;
+    metadata.local_denied =
+        (policy_hint->security.evidence & PROS_FILE_EVIDENCE_LOCAL_DENY) ? 1u : 0u;
+    metadata.provenance_known =
+        (policy_hint->security.evidence & PROS_FILE_EVIDENCE_PROVENANCE_KNOWN) ? 1u : 0u;
+    if (policy_hint->security.evidence & PROS_FILE_EVIDENCE_REPUTATION_MALICIOUS)
+        metadata.reputation = PROS_FILE_REPUTATION_MALICIOUS;
+    else if (policy_hint->security.evidence & PROS_FILE_EVIDENCE_REPUTATION_SUSPICIOUS)
+        metadata.reputation = PROS_FILE_REPUTATION_SUSPICIOUS;
+    else if (policy_hint->security.evidence & PROS_FILE_EVIDENCE_REPUTATION_CLEAN)
+        metadata.reputation = PROS_FILE_REPUTATION_CLEAN;
+    else
+        metadata.reputation = PROS_FILE_REPUTATION_UNAVAILABLE;
 
     rc = pros_driver_compat_register_package(
         type, model, name, ids, id_count, flags, &package_id);
     if (rc != PROS_DRIVER_OK)
         return rc;
 
-    rc = pros_driver_compat_hash_content(package_id, content, content_length);
-    if (rc != PROS_DRIVER_OK) {
-        (void)pros_driver_compat_unregister_package(package_id);
-        return rc;
-    }
-
-    rc = pros_driver_compat_bind_admission(package_id, admission);
+    rc = pros_driver_compat_set_version(package_id, major, minor, patch);
+    if (rc == PROS_DRIVER_OK)
+        rc = pros_driver_compat_hash_content(package_id, content, content_length);
+    if (rc == PROS_DRIVER_OK)
+        rc = pros_driver_compat_get_package(package_id, &package);
+    if (rc == PROS_DRIVER_OK &&
+        !bundle_digest_equal(package.content_sha256, policy_hint->sha256))
+        rc = PROS_DRIVER_EPERM;
+    if (rc == PROS_DRIVER_OK)
+        rc = pros_driver_compat_evaluate_admission(
+            package_id, content, content_length, &metadata, &verified_record);
+    if (rc == PROS_DRIVER_OK)
+        rc = pros_driver_compat_bind_admission(package_id, &verified_record);
     if (rc != PROS_DRIVER_OK) {
         (void)pros_driver_compat_unregister_package(package_id);
         return rc;
@@ -314,6 +350,7 @@ int pros_driver_bundle_admit_package(
 
     rc = pros_driver_compat_begin(package_id);
     if (rc != PROS_DRIVER_OK) {
+        (void)pros_driver_compat_rollback(package_id);
         (void)pros_driver_compat_unregister_package(package_id);
         return rc;
     }
@@ -324,18 +361,18 @@ int pros_driver_bundle_admit_package(
         return rc;
     }
 
-    {
-        struct pros_compat_package package;
-        if (pros_driver_compat_get_package(package_id, &package) != PROS_DRIVER_OK ||
-            !package.content_sha256_valid) {
-            (void)pros_driver_compat_rollback(package_id);
-            (void)pros_driver_compat_unregister_package(package_id);
-            return PROS_DRIVER_EIO;
-        }
-        rc = pros_driver_bundle_add(
-            package_id, source, major, minor, patch, package.content_sha256);
-    }
+    rc = pros_driver_bundle_add(
+        package_id, source, major, minor, patch, package.content_sha256);
     if (rc != PROS_DRIVER_OK) {
+        (void)pros_driver_compat_rollback(package_id);
+        (void)pros_driver_compat_unregister_package(package_id);
+        return rc;
+    }
+
+    *package_id_out = package_id;
+    return PROS_DRIVER_OK;
+}
+ (rc != PROS_DRIVER_OK) {
         (void)pros_driver_compat_rollback(package_id);
         (void)pros_driver_compat_unregister_package(package_id);
         return rc;
