@@ -297,7 +297,7 @@ int pros_ps2_keyboard_init(void)
         return PROS_INPUT_OK;
     if (ps2_controller_config_saved || ps2_first_port_enabled ||
         ps2_keyboard_scanning_enabled)
-        return PROS_INPUT_EBUSY;
+        return PROS_INPUT_EIO;
 
     /* Keep IRQ1 masked until the device and controller are fully configured. */
     if (pic_disable_irq(1u) != 0)
