@@ -749,35 +749,94 @@ static int compat_set_trust_evidence_locked(
 static int compat_bind_admission_locked(
     uint32_t package_id, const struct pros_file_admission_record *record)
 {
-    uint32_t i;
+    struct compat_admission_ticket *ticket;
+    struct pros_compat_package *package;
 
-    if (package_id == 0 || package_id > package_count || !record)
+    if (package_id == 0u || package_id > package_count || !record)
         return PROS_DRIVER_EINVAL;
-    if (!packages[package_id - 1u].content_sha256_valid)
+    package = &packages[package_id - 1u];
+    ticket = &admission_tickets[package_id - 1u];
+    if (!ticket->valid || !package->content_sha256_valid)
         return PROS_DRIVER_EPERM;
-    if (packages[package_id - 1u].status == PROS_COMPAT_STATUS_REJECTED)
+    if (package->status == PROS_COMPAT_STATUS_REJECTED)
         return PROS_DRIVER_EPERM;
-    if (packages[package_id - 1u].tx_state != PROS_COMPAT_TX_IDLE &&
-        packages[package_id - 1u].tx_state != PROS_COMPAT_TX_ROLLED_BACK)
+    if (package->tx_state != PROS_COMPAT_TX_IDLE &&
+        package->tx_state != PROS_COMPAT_TX_ROLLED_BACK)
         return PROS_DRIVER_EBUSY;
-    if (record->security.action != PROS_FILE_ALLOW)
+    if (record->security.action != PROS_FILE_ALLOW ||
+        !compat_admission_record_equal(record, &ticket->record) ||
+        !compat_digest_equal(package->content_sha256, ticket->record.sha256))
         return PROS_DRIVER_EPERM;
 
-    /*
-     * Admission is bound to the exact package bytes by SHA-256.  This is
-     * policy/admission evidence only; it does not turn caller-provided
-     * signature metadata into cryptographic signature verification.
-     */
-    for (i = 0; i < PROS_FILE_SHA256_BYTES; ++i) {
-        if (packages[package_id - 1u].content_sha256[i] != record->sha256[i])
+    package->trust = PROS_COMPAT_TRUST_VERIFIED;
+    package->trust_evidence = ticket->evidence;
+    package->tx_state = PROS_COMPAT_TX_IDLE;
+    package->status = PROS_COMPAT_STATUS_INSPECTED;
+    *ticket = (struct compat_admission_ticket){0};
+    return PROS_DRIVER_OK;
+}
+
+static int compat_evaluate_admission_locked(
+    uint32_t package_id, const uint8_t *content, uint64_t content_length,
+    const struct pros_file_security_metadata *metadata,
+    struct pros_file_admission_record *record, int signed_admission,
+    enum pros_signature_algorithm algorithm,
+    const uint8_t *signature, uint64_t signature_length,
+    const uint8_t *public_key, uint64_t public_key_length)
+{
+    struct pros_compat_package *package;
+    uint8_t digest[PROS_FILE_SHA256_BYTES];
+    int rc;
+
+    if (package_id == 0u || package_id > package_count || !metadata ||
+        !record || (content_length != 0u && !content))
+        return PROS_DRIVER_EINVAL;
+    package = &packages[package_id - 1u];
+    admission_tickets[package_id - 1u] = (struct compat_admission_ticket){0};
+
+    if (!package->content_sha256_valid ||
+        package->status == PROS_COMPAT_STATUS_REJECTED)
+        return PROS_DRIVER_EPERM;
+    if (package->tx_state != PROS_COMPAT_TX_IDLE &&
+        package->tx_state != PROS_COMPAT_TX_ROLLED_BACK)
+        return PROS_DRIVER_EBUSY;
+    if ((package->flags & PROS_COMPAT_FLAG_SIGNED) && !signed_admission)
+        return PROS_DRIVER_EPERM;
+
+    pros_sha256(content, content_length, digest);
+    if (!compat_digest_equal(package->content_sha256, digest))
+        return PROS_DRIVER_EPERM;
+
+    if (signed_admission) {
+        rc = pros_file_admission_evaluate_signed(
+            content, content_length, algorithm, signature, signature_length,
+            public_key, public_key_length, metadata, record);
+    } else {
+        struct pros_file_admission_input input;
+        input.data = content;
+        input.length = content_length;
+        input.metadata = *metadata;
+        rc = pros_file_admission_evaluate(&input, record);
+    }
+    if (rc != 0 || record->security.action != PROS_FILE_ALLOW ||
+        !compat_digest_equal(package->content_sha256, record->sha256))
+        return PROS_DRIVER_EPERM;
+
+    if (signed_admission) {
+        if ((record->security.evidence & PROS_FILE_EVIDENCE_SIGNATURE_VALID) == 0u)
             return PROS_DRIVER_EPERM;
+        admission_tickets[package_id - 1u].evidence =
+            PROS_COMPAT_EVIDENCE_CRYPTO_SIGNATURE;
+    } else {
+        /* Generic policy admission cannot mint cryptographic-signature trust. */
+        if ((record->security.evidence & PROS_FILE_EVIDENCE_SIGNATURE_VALID) != 0u)
+            return PROS_DRIVER_EPERM;
+        admission_tickets[package_id - 1u].evidence =
+            PROS_COMPAT_EVIDENCE_ADMISSION_POLICY;
     }
 
-    packages[package_id - 1u].trust = PROS_COMPAT_TRUST_VERIFIED;
-    packages[package_id - 1u].trust_evidence =
-        PROS_COMPAT_EVIDENCE_ADMISSION_POLICY;
-    packages[package_id - 1u].tx_state = PROS_COMPAT_TX_IDLE;
-    packages[package_id - 1u].status = PROS_COMPAT_STATUS_INSPECTED;
+    admission_tickets[package_id - 1u].record = *record;
+    admission_tickets[package_id - 1u].valid = 1u;
     return PROS_DRIVER_OK;
 }
 
