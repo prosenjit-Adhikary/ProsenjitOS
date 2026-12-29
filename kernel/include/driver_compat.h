@@ -181,5 +181,7 @@ int pros_driver_compat_health_check(uint32_t package_id);
 int pros_driver_compat_commit(uint32_t package_id);
 int pros_driver_compat_rollback(uint32_t package_id);
 int pros_driver_compat_selftest(void);
+/* Diagnostic stage from the most recent boot-time compatibility self-test. */
+uint32_t pros_driver_compat_selftest_last_stage(void);
 
 #endif
