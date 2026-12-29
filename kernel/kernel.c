@@ -4795,6 +4795,17 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     serial_write("ProsenjitOS: display-device binding self-test passed\n");
 
+    {
+        int input_driver_rc = pros_ps2_keyboard_driver_register();
+        if (input_driver_rc == PROS_DRIVER_OK) {
+            serial_write("ProsenjitOS: native PS/2 keyboard INPUT driver bound; IRQ1 enabled\n");
+        } else {
+            serial_write("ProsenjitOS: PS/2 keyboard unavailable rc=");
+            serial_hex64((uint64_t)(int64_t)input_driver_rc);
+            serial_write("; input remains available to other providers\n");
+        }
+    }
+
     if (boot_acpi_snapshot_valid &&
         boot_acpi_snapshot_header.framebuffer_format !=
             PROSENJIT_BOOT_FRAMEBUFFER_NONE) {
