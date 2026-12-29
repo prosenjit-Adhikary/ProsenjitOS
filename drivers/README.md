@@ -44,11 +44,11 @@ grant/check/revoke concurrency, and teardown refusal while references remain.
 | Storage | ATA PIO block path; native MBR and ProsenjitFS persistence test | AHCI and NVMe drivers are not complete |
 | Display | Firmware boot-framebuffer MMIO driver and display backend contract | No accelerated GPU driver |
 | USB | xHCI probe/ownership/halt-reset, persistent DMA setup, No-op command; USB MSC BOT/SCSI protocol code | No complete generic USB enumeration, HID keyboard/mouse, or broad hot-plug stack |
-| Input | PS/2 controller/scancode implementation exists in kernel input code | Native driver-model registration and fully verified boot/IRQ integration remain separate |
+| Input | Native i8042/PS/2 keyboard INPUT driver is registered and bound through probe/remove; IRQ1 remains masked until keyboard ACK; PIC mask updates are SMP-serialized | USB HID keyboard/mouse enumeration and hot-plug remain incomplete |
 | Network | netdev lifecycle plus ARP/IPv4 and socket/protocol self-tests | No production physical NIC driver; no end-to-end DHCP/TCP/UDP claim |
 | Audio | Device class and ABI boundary | No complete hardware audio driver |
 
-Native ATA PIO and boot framebuffer are real backend paths. Protocol and
+Native ATA PIO, boot framebuffer and legacy PS/2 keyboard IRQ1 input are real hardware-backed paths. Protocol and
 controller self-tests must not be mistaken for a physical NIC, generic USB HID,
 AHCI, NVMe, or GPU-acceleration implementation.
 
