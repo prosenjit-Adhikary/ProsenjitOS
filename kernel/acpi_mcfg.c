@@ -81,7 +81,7 @@ int pros_acpi_mcfg_parse(const void *table, size_t available_bytes,
     if (available_bytes < PROS_ACPI_MCFG_HEADER_SIZE)
         return PROS_ACPI_MCFG_EBOUNDS;
     if (bytes[0] != 'M' || bytes[1] != 'C' ||
-        bytes[2] != 'F' || bytes[3] != 'G')
+        bytes[2] != 'F' || bytes[3] != 'G' || bytes[8] != 1u)
         return PROS_ACPI_MCFG_EFORMAT;
 
     length = read_le32(bytes + 4u);
