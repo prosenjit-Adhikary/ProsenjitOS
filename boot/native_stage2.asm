@@ -233,6 +233,11 @@ mock_int13:
     mov byte [si + 49], 2
     mov byte [si + 50], 1
     mov dword [si + 51], 0
+%if EDD_TEST_CASE = 15
+    mov byte [si + 51], 1
+%elif EDD_TEST_CASE = 16
+    mov byte [si + 51], 2
+%endif
     mov dword [si + 55], 0
     mov byte [si + 59], 0
     mov dword [si + 60], 0
