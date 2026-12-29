@@ -47,6 +47,10 @@ int pros_ata_pio_trace_find(const struct pros_ata_pio *ata, uint64_t lba,
                             uint8_t write, uint64_t *trace_lba,
                             uint32_t *trace_count);
 
+/* Probe a BIOS EDD-matched legacy ATA channel and master/slave unit. */
+int pros_ata_pio_probe_legacy(struct pros_ata_pio *ata,
+                              uint16_t io_base, uint8_t drive);
+/* Compatibility probe: primary-channel master. */
 int pros_ata_pio_probe(struct pros_ata_pio *ata);
 int pros_ata_pio_selftest(void);
 
