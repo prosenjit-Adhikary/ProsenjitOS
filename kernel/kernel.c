@@ -3462,16 +3462,6 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     pros_input_init();
-    {
-        int keyboard_rc = pros_ps2_keyboard_init();
-        if (keyboard_rc == PROS_INPUT_OK) {
-            serial_write("ProsenjitOS: PS/2 keyboard input IRQ1 online\n");
-        } else {
-            serial_write("ProsenjitOS: PS/2 keyboard unavailable rc=");
-            serial_hex64((uint64_t)(int64_t)keyboard_rc);
-            serial_write("\n");
-        }
-    }
     serial_write("ProsenjitOS: IDT loaded; exception and configured device IRQ routes armed\n");
     serial_write("ProsenjitOS: boot handoff address = "); serial_hex64(boot_info); serial_write("\n");
     serial_write("ProsenjitOS: x86-64 long mode active\n");
