@@ -25,8 +25,11 @@ struct pros_driver_bundle_entry {
     uint8_t content_sha256[PROS_FILE_SHA256_BYTES];
     uint32_t content_sha256_valid;
     char version[PROS_DRIVER_BUNDLE_MAX_VERSION];
-    /* Validated offline source identifier; this is a locator, not copied storage. */
+    /* Validated origin locator and persistent content-addressed rootfs copy. */
     char source_locator[PROS_DRIVER_BUNDLE_MAX_SOURCE];
+    char staged_path[PROS_DRIVER_BUNDLE_MAX_SOURCE];
+    uint8_t staging;
+    uint8_t staged;
 };
 
 int pros_driver_bundle_init(void);
@@ -38,6 +41,14 @@ int pros_driver_bundle_find(uint32_t package_id,
                             struct pros_driver_bundle_entry *out);
 int pros_driver_bundle_set_source_locator(uint32_t package_id,
                                          const char *source_locator);
+/*
+ * Persist the exact verified package bytes under a SHA-256 content-addressed
+ * path in the published root filesystem. The operation is atomic and
+ * idempotent; source_locator remains the original ISO/removable/local origin.
+ */
+int pros_driver_bundle_stage_content(uint32_t package_id,
+                                     const uint8_t *content,
+                                     uint64_t content_length);
 int pros_driver_bundle_remove(uint32_t package_id);
 /* Reclaim a package first; on success, remove its stale bundle locator. */
 int pros_driver_bundle_retire(uint32_t package_id);
