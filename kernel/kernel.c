@@ -114,6 +114,8 @@ extern int pros_apic_wrmsr_safe(uint32_t msr, uint64_t value);
 
 /* PCI bus_data pointers retained by the driver model must outlive this scope. */
 static struct pros_pci_device pci_inventory[PROS_PCI_MAX_DEVICES];
+/* Native root disk and ATA I/O state outlive the published root mount. */
+static struct pros_ata_pio native_root_ata;
 
 /* xHCI controller and DMA owners must outlive every published hardware address. */
 #define PROS_XHCI_MAX_ATTACHED 8u
@@ -4643,7 +4645,6 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_hex64(pci_count);
     serial_write("\n");
     if (native_storage_boot) {
-        struct pros_ata_pio native_ata;
         uint16_t native_io_base = 0u;
         uint8_t native_drive = 0u;
         struct pros_partition partitions[4];
@@ -4675,7 +4676,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             &native_io_base, &native_drive);
         if (native_rc != PROS_ATA_OK)
             native_storage_fail("EDD3 PCI IDE controller match", native_rc);
-        native_rc = pros_ata_pio_probe_legacy(&native_ata, native_io_base,
+        native_rc = pros_ata_pio_probe_legacy(&native_root_ata, native_io_base,
                                               native_drive);
         if (native_rc != PROS_ATA_OK)
             native_storage_fail("EDD3-matched ATA PIO device probe", native_rc);
@@ -4786,6 +4787,62 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             native_storage_fail("native filesystem final unmount", -8);
         }
         serial_write("ProsenjitOS: ATA PIO -> MBR -> ProsenjitFS persistent mount test passed\n");
+
+        /*
+         * Keep the exact firmware-identified disk alive for the production
+         * root mount. The earlier diagnostic mount is deliberately unmounted;
+         * this mount publishes the persistent ProsenjitFS root only after the
+         * real-disk write/read/flush test has completed successfully.
+         */
+        if (block_device_register(&native_root_ata.block) != PROS_BLOCK_OK)
+            native_storage_fail("native root block-device registration", -9);
+        native_rc = pros_storage_mount_native_root(&native_root_ata.block);
+        if (native_rc != PROS_STORAGE_OK)
+            native_storage_fail("production ProsenjitFS root mount", native_rc);
+        if (process_attach_published_root(&init_process) != 0)
+            native_storage_fail("initial process root/cwd attachment", -10);
+
+        {
+            struct pros_vfs_mount *process_mount = 0;
+            struct pros_vfs_vnode *process_root = 0;
+            struct pros_vfs_vnode *process_cwd = 0;
+            struct pros_vfs_vnode *resolved = 0;
+            int lookup_rc = process_vfs_context_acquire(
+                &init_process, &process_mount, &process_root, &process_cwd);
+            if (lookup_rc != 0 || !process_mount || !process_root ||
+                !process_cwd) {
+                if (process_cwd) (void)vfs_vnode_put(process_cwd);
+                if (process_root) (void)vfs_vnode_put(process_root);
+                native_storage_fail("initial process VFS context acquisition", -11);
+            }
+            lookup_rc = vfs_process_path_lookup(
+                process_mount, process_root, process_cwd, "/", &resolved);
+            if (lookup_rc != PROS_VFS_OK || resolved != process_root) {
+                if (resolved) (void)vfs_vnode_put(resolved);
+                (void)vfs_vnode_put(process_cwd);
+                (void)vfs_vnode_put(process_root);
+                native_storage_fail("process-root absolute path resolution", lookup_rc);
+            }
+            if (vfs_vnode_put(resolved) != PROS_VFS_OK) {
+                (void)vfs_vnode_put(process_cwd);
+                (void)vfs_vnode_put(process_root);
+                native_storage_fail("process-root lookup reference release", -12);
+            }
+            resolved = 0;
+            lookup_rc = vfs_process_path_lookup(
+                process_mount, process_root, process_cwd, "../../", &resolved);
+            if (lookup_rc != PROS_VFS_OK || resolved != process_root) {
+                if (resolved) (void)vfs_vnode_put(resolved);
+                (void)vfs_vnode_put(process_cwd);
+                (void)vfs_vnode_put(process_root);
+                native_storage_fail("process-root parent traversal clamp", lookup_rc);
+            }
+            if (vfs_vnode_put(resolved) != PROS_VFS_OK ||
+                vfs_vnode_put(process_cwd) != PROS_VFS_OK ||
+                vfs_vnode_put(process_root) != PROS_VFS_OK)
+                native_storage_fail("process VFS context reference release", -13);
+        }
+        serial_write("ProsenjitOS: production ProsenjitFS root mounted; init root/cwd attached and bounded path lookup passed\\n");
     }
 
     /* Driver-model foundation: discovery, matching, controlled binding and
