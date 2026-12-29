@@ -387,6 +387,46 @@ done
 echo "ProsenjitOS: typed CPL0/CPL3 frame ABI and IPC wakeup source invariants passed"
 echo "ProsenjitOS: NMI/double-fault/page-fault IST assignments passed"
 
+# Legacy PS/2 keyboard binding must use a real driver-model lifecycle. Hardware
+# setup masks IRQ1 until ACK, and every failure/remove path masks before restore.
+INPUT_C="$ROOT/kernel/input.c"
+PIC_C="$ROOT/kernel/pic.c"
+PIC_H="$ROOT/kernel/include/pic.h"
+for invariant in \
+    'PROS_DEVICE_CLASS_INPUT' \
+    'ps2_keyboard_probe' \
+    'ps2_keyboard_remove' \
+    'pros_driver_register(&ps2_keyboard_driver)' \
+    'pros_device_register(&ps2_keyboard_device)' \
+    'pros_driver_bind(ps2_keyboard_device.id)' \
+    'pros_driver_unregister(&ps2_keyboard_driver)' \
+    'pros_ps2_keyboard_shutdown' \
+    'ps2_keyboard_restore_controller' \
+    'pic_disable_irq(1u)'; do
+    grep -Fq "$invariant" "$INPUT_C" || {
+        echo "missing PS/2 driver lifecycle invariant: $invariant" >&2
+        exit 1
+    }
+done
+grep -Fq 'int pic_disable_irq(uint8_t irq)' "$PIC_H" || {
+    echo "PIC IRQ masking API is missing" >&2
+    exit 1
+}
+grep -Fq 'pros_ticket_lock_acquire(&pic_mask_lock)' "$PIC_C" || {
+    echo "PIC mask read-modify-write is not serialized across CPUs" >&2
+    exit 1
+}
+grep -Fq 'native PS/2 keyboard INPUT driver bound; IRQ1 enabled' "$KERNEL_C" || {
+    echo "boot path does not report successful PS/2 driver binding" >&2
+    exit 1
+}
+
+# The kernel's IRQ1 dispatcher must forward vector 0x21 to the PS/2 source.
+grep -Fq 'pros_ps2_keyboard_irq();' "$KERNEL_C" || {
+    echo "IRQ1 dispatcher does not invoke the PS/2 keyboard source" >&2
+    exit 1
+}
+
 # AP vector 0x40: local EOI/accounting, typed scheduler frame and deferred
 # stack-release handoff must all run on the destination CPU's own RSP0.
 lapic_timer_isr="$(sed -n '/^isr64:/,/^isr32:/p' "$ASM")"

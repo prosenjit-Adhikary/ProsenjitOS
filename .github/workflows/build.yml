@@ -299,6 +299,12 @@ jobs:
           bash -n scripts/test_security_control_center_service.sh
           make security-service-test
 
+      - name: Stress SMP driver registry and device permission broker
+        if: ${{ steps.changes.outputs.kernel_build == 'true' }}
+        run: |
+          set -euo pipefail
+          make driver-registry-concurrency-test
+
       - name: Verify timer IRQ assembly frame and EOI invariants
         if: steps.changes.outputs.timer_tests == 'true'
         run: |
@@ -1017,6 +1023,7 @@ jobs:
           require_native_log "ProsenjitOS: driver model registry/lifecycle self-test passed"
           require_native_log "ProsenjitOS: device permission broker self-test passed"
           require_native_log "ProsenjitOS: display-device binding self-test passed"
+          require_native_log "ProsenjitOS: native PS/2 keyboard INPUT driver bound; IRQ1 enabled"
           require_native_log "ProsenjitOS: network protocol/socket self-test passed"
           require_native_log "ProsenjitOS: network device lifecycle self-test passed"
           require_native_log "ProsenjitOS: Ethernet/ARP protocol self-test passed"

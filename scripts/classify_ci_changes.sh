@@ -442,6 +442,32 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # Driver registry and permission-broker state are shared by all CPUs.
+  # Exercise host concurrency plus both real boot paths for every affected change.
+  case "$path" in
+    kernel/driver.c|kernel/device_broker.c|kernel/display.c|kernel/include/driver.h|kernel/include/device_broker.h|tests/driver_registry_concurrency_test.c|scripts/test_driver_registry_concurrency.sh)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      doc_check=true
+      ;;
+  esac
+
+  # Legacy input/PIC changes affect a hardware IRQ and must run the
+  # source contract plus ISO and native BIOS boot paths.
+  case "$path" in
+    kernel/input.c|kernel/include/input.h|kernel/pic.c|kernel/include/pic.h|kernel/idt.asm|kernel/kernel.c|scripts/test_timer_irq_assembly.sh)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      timer_tests=true
+      ;;
+  esac
+
   # PCI config transactions also require the native BIOS hardware path.
   case "$path" in
     kernel/pci.c|kernel/include/irq_state.h|kernel/include/ticket_lock.h)

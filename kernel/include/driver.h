@@ -48,7 +48,9 @@ enum pros_device_state {
     PROS_DEVICE_BINDING,
     PROS_DEVICE_BOUND,
     PROS_DEVICE_FAILED,
-    PROS_DEVICE_REMOVED
+    PROS_DEVICE_REMOVED,
+    /* Appended to preserve the numeric values of the original ABI states. */
+    PROS_DEVICE_UNBINDING
 };
 
 enum pros_driver_origin {
@@ -132,6 +134,16 @@ int pros_driver_bind(uint32_t device_id);
 int pros_driver_bind_all(void);
 int pros_driver_class_is_supported(enum pros_device_class class_id);
 int pros_driver_unbind(uint32_t device_id);
+/*
+ * Pinned references protect registry entries from teardown. Pair each
+ * successful get_ref/find_ref with exactly one put_ref/put. The older
+ * get/find functions return borrowed pointers and must not cross teardown.
+ */
+const struct pros_driver_device *pros_device_get_ref(uint32_t id);
+int pros_device_put(uint32_t id, const struct pros_driver_device *device);
+const struct pros_driver *pros_driver_find_ref(const struct pros_driver_id *,
+                                               enum pros_device_class);
+int pros_driver_put_ref(const struct pros_driver *);
 const struct pros_driver_device *pros_device_get(uint32_t id);
 const struct pros_driver *pros_driver_find(const struct pros_driver_id *,
                                            enum pros_device_class);
