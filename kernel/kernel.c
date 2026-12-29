@@ -4761,9 +4761,16 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
      * any live driver/device registry entries. These synthetic registries are
      * cleared again so no self-test package survives into runtime.
      */
-    if (pros_driver_compat_selftest() != PROS_DRIVER_OK) {
-        serial_write("ProsenjitOS: ERROR driver compatibility package self-test failed\n");
-        for (;;) __asm__ volatile ("cli; hlt");
+    {
+        int compat_test_rc = pros_driver_compat_selftest();
+        if (compat_test_rc != PROS_DRIVER_OK) {
+            serial_write("ProsenjitOS: ERROR driver compatibility package self-test failed rc=");
+            serial_hex64((uint64_t)(int64_t)compat_test_rc);
+            serial_write("; stage=");
+            serial_hex64(pros_driver_compat_selftest_last_stage());
+            serial_write("\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
     }
     serial_write("ProsenjitOS: driver compatibility package self-test passed\n");
     if (pros_driver_bundle_selftest() != PROS_DRIVER_OK) {
