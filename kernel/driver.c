@@ -196,8 +196,10 @@ int pros_driver_manager_init(void)
      * callers must unregister them through their lifecycle paths first.
      * This also preserves device-broker grants and PCI bridge ownership.
      */
-    if (manager_ready && driver_manager_has_live_entries())
+    if (manager_ready && driver_manager_has_live_entries()) {
+        driver_registry_release(irq_flags);
         return PROS_DRIVER_EBUSY;
+    }
     for (uint32_t i = 0u; i < PROS_DRIVER_MAX; ++i) {
         drivers[i].registration = 0;
         drivers[i].descriptor.name = 0;
@@ -689,6 +691,7 @@ int pros_driver_bind(uint32_t device_id)
 {
     struct pros_driver_device *device = 0;
     const struct pros_driver *driver = 0;
+    enum pros_device_class device_class = PROS_DEVICE_CLASS_OTHER;
     uint64_t irq_flags = driver_registry_acquire();
 
     if (!manager_ready || device_id == 0u) {
@@ -702,6 +705,7 @@ int pros_driver_bind(uint32_t device_id)
     for (uint32_t i = 0u; i < PROS_DEVICE_MAX; ++i) {
         if (devices[i].used && devices[i].device->id == device_id) {
             device = devices[i].device;
+            device_class = device->class_id;
             break;
         }
     }
@@ -762,9 +766,9 @@ int pros_driver_bind(uint32_t device_id)
         device->driver_data = 0;
         driver_registry_release(irq_flags);
         (void)pros_health_record(PROS_HEALTH_ERROR, PROS_HEALTH_DRIVER,
-                                 device->id, 3u, (uint64_t)device->class_id);
-        if (device->class_id == PROS_DEVICE_CLASS_NETWORK)
-            (void)pros_health_record_network(device->id,
+                                 device_id, 3u, (uint64_t)device_class);
+        if (device_class == PROS_DEVICE_CLASS_NETWORK)
+            (void)pros_health_record_network(device_id,
                                              PROS_HEALTH_NETWORK_PROBE_FAILED,
                                              (uint64_t)(uint32_t)PROS_DRIVER_EIO);
         return PROS_DRIVER_EIO;
@@ -774,9 +778,9 @@ int pros_driver_bind(uint32_t device_id)
     device->state = PROS_DEVICE_BOUND;
     driver_registry_release(irq_flags);
     (void)pros_health_record(PROS_HEALTH_INFO, PROS_HEALTH_DRIVER,
-                             device->id, 2u, (uint64_t)device->class_id);
-    if (device->class_id == PROS_DEVICE_CLASS_NETWORK)
-        (void)pros_health_record_network(device->id,
+                             device_id, 2u, (uint64_t)device_class);
+    if (device_class == PROS_DEVICE_CLASS_NETWORK)
+        (void)pros_health_record_network(device_id,
                                          PROS_HEALTH_NETWORK_DRIVER_BOUND, 1u);
     return PROS_DRIVER_OK;
 }
@@ -828,6 +832,7 @@ int pros_driver_unbind(uint32_t device_id)
     struct pros_driver_device *device = 0;
     struct device_slot *slot = 0;
     const struct pros_driver *driver = 0;
+    enum pros_device_class device_class = PROS_DEVICE_CLASS_OTHER;
     uint64_t irq_flags = driver_registry_acquire();
 
     if (!manager_ready || device_id == 0u) {
@@ -842,6 +847,7 @@ int pros_driver_unbind(uint32_t device_id)
         if (devices[i].used && devices[i].device->id == device_id) {
             slot = &devices[i];
             device = devices[i].device;
+            device_class = device->class_id;
             break;
         }
     }
@@ -881,8 +887,8 @@ int pros_driver_unbind(uint32_t device_id)
         device->state = PROS_DEVICE_BOUND;
         driver_registry_release(irq_flags);
         (void)pros_health_record(PROS_HEALTH_ERROR, PROS_HEALTH_DRIVER,
-                                 device->id, PROS_DRIVER_HEALTH_REMOVE_FAILURE,
-                                 (uint64_t)device->class_id);
+                                 device_id, PROS_DRIVER_HEALTH_REMOVE_FAILURE,
+                                 (uint64_t)device_class);
         return PROS_DRIVER_EBUSY;
     }
 
@@ -891,8 +897,8 @@ int pros_driver_unbind(uint32_t device_id)
     device->state = PROS_DEVICE_DISCOVERED;
     driver_registry_release(irq_flags);
     (void)pros_health_record(PROS_HEALTH_INFO, PROS_HEALTH_DRIVER,
-                             device_id, 4u, (uint64_t)device->class_id);
-    if (device->class_id == PROS_DEVICE_CLASS_NETWORK)
+                             device_id, 4u, (uint64_t)device_class);
+    if (device_class == PROS_DEVICE_CLASS_NETWORK)
         (void)pros_health_record_network(device_id,
                                          PROS_HEALTH_NETWORK_DRIVER_UNBOUND, 0u);
     return PROS_DRIVER_OK;
