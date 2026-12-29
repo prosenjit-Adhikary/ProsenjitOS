@@ -533,6 +533,15 @@ run_case pci-bar-api kernel/include/pci.h \
 
 run_case pci-resource-architecture docs/PCI-RESOURCE-ARCHITECTURE.md \
   doc_check true kernel_build false iso_build false iso_boot false native_build false native_boot false
+run_case usb-descriptor-parser kernel/usb_desc.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
+run_case usb-descriptor-api kernel/include/usb_desc.h \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
+run_case usb-descriptor-host-test tests/usb_desc_test.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
 
 # Workflow contracts: keep the No-APIC matcher aligned with the current CPUID
 # diagnostic, and ensure the native EDD fixture runs after earlier test failures.
