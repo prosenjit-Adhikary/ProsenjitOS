@@ -275,10 +275,8 @@ static int ps2_keyboard_restore_controller(void)
     }
 
     if (ps2_controller_config_saved) {
-        uint8_t safe_config = (uint8_t)
-            ((ps2_saved_controller_config | 0x10u) & (uint8_t)~0x01u);
         if (ps2_command(0x60u) != PROS_INPUT_OK ||
-            ps2_data_write(safe_config) != PROS_INPUT_OK) {
+            ps2_data_write(ps2_saved_controller_config) != PROS_INPUT_OK) {
             result = PROS_INPUT_EIO;
         } else {
             ps2_controller_config_saved = 0u;
@@ -303,8 +301,7 @@ int pros_ps2_keyboard_init(void)
     if (pic_disable_irq(1u) != 0)
         return PROS_INPUT_EIO;
 
-    if (ps2_command(0xADu) != PROS_INPUT_OK)
-        return PROS_INPUT_ENOTSUP;
+    /* Drain stale keystrokes before asking the controller for its config. */
     for (uint32_t i = 0u; i < 32u &&
          (ps2_in8(0x64u) & 0x01u) != 0u; ++i)
         (void)ps2_in8(0x60u);
@@ -315,6 +312,15 @@ int pros_ps2_keyboard_init(void)
 
     ps2_saved_controller_config = config;
     ps2_controller_config_saved = 1u;
+
+    if (ps2_command(0xADu) != PROS_INPUT_OK) {
+        (void)ps2_keyboard_restore_controller();
+        return PROS_INPUT_EIO;
+    }
+    for (uint32_t i = 0u; i < 32u &&
+         (ps2_in8(0x64u) & 0x01u) != 0u; ++i)
+        (void)ps2_in8(0x60u);
+
     config = (uint8_t)((config | 0x41u) & (uint8_t)~0x10u);
     if (ps2_command(0x60u) != PROS_INPUT_OK ||
         ps2_data_write(config) != PROS_INPUT_OK ||
@@ -335,11 +341,12 @@ int pros_ps2_keyboard_init(void)
         return PROS_INPUT_EIO;
     }
 
+    ps2_keyboard_active = 1u;
     if (pic_enable_irq(1u) != 0) {
+        ps2_keyboard_active = 0u;
         (void)ps2_keyboard_restore_controller();
         return PROS_INPUT_EIO;
     }
-    ps2_keyboard_active = 1u;
     return PROS_INPUT_OK;
 }
 
