@@ -839,18 +839,45 @@ int pros_ata_pio_resolve_edd3_legacy(
     uint16_t resolved_io;
     uint8_t resolved_drive;
 
-    if (!locator || !inventory || !read_config32 || !io_base || !drive ||
-        inventory_count == 0u || inventory_count > PROS_PCI_MAX_DEVICES)
+    if (!locator || !io_base || !drive ||
+        inventory_count > PROS_PCI_MAX_DEVICES)
         return PROS_ATA_EINVAL;
-    if (!ata_edd3_field_eq(locator->host_bus, sizeof(locator->host_bus),
-                           "PCI", 3u) ||
-        !ata_edd3_field_eq(locator->interface_type,
+    if (!ata_edd3_field_eq(locator->interface_type,
                            sizeof(locator->interface_type), "ATA", 3u))
         return PROS_ATA_ENOTSUP;
 
-    channel = locator->interface_path[3];
     resolved_drive = locator->device_path[0];
-    if (channel > 1u || resolved_drive > 1u)
+    if (resolved_drive > 1u)
+        return PROS_ATA_EINVAL;
+
+    if (ata_edd3_field_eq(locator->host_bus, sizeof(locator->host_bus),
+                          "ISA", 3u)) {
+        /* EDD3 ISA path: a 16-bit task-file base, then six reserved zeros.
+         * Do not infer a channel from the BIOS drive number. */
+        if (locator->interface_path[2] != 0u ||
+            locator->interface_path[3] != 0u ||
+            locator->interface_path[4] != 0u ||
+            locator->interface_path[5] != 0u ||
+            locator->interface_path[6] != 0u ||
+            locator->interface_path[7] != 0u)
+            return PROS_ATA_EINVAL;
+        resolved_io = (uint16_t)locator->interface_path[0] |
+                      (uint16_t)((uint16_t)locator->interface_path[1] << 8);
+        if (resolved_io != ATA_PRIMARY_BASE && resolved_io != 0x170u)
+            return PROS_ATA_ENOTSUP;
+        *io_base = resolved_io;
+        *drive = resolved_drive;
+        return PROS_ATA_OK;
+    }
+
+    if (!ata_edd3_field_eq(locator->host_bus, sizeof(locator->host_bus),
+                           "PCI", 3u))
+        return PROS_ATA_ENOTSUP;
+    if (!inventory || !read_config32 || inventory_count == 0u)
+        return PROS_ATA_EINVAL;
+
+    channel = locator->interface_path[3];
+    if (channel > 1u)
         return PROS_ATA_EINVAL;
     if (locator->interface_path[0] == 0xFFu ||
         locator->interface_path[1] > 31u ||
