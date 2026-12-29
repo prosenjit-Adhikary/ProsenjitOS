@@ -1,10 +1,28 @@
 #include "device_broker.h"
+#include "ticket_lock.h"
 
 static struct pros_device_grant grants[PROS_DEVICE_BROKER_MAX_GRANTS];
 static uint8_t broker_ready;
+static struct pros_ticket_lock broker_lock = PROS_TICKET_LOCK_INITIALIZER;
+
+static uint64_t broker_lock_acquire(void)
+{
+    return pros_ticket_lock_acquire(&broker_lock);
+}
+
+static void broker_lock_release(uint64_t irq_flags)
+{
+    pros_ticket_lock_release(&broker_lock, irq_flags);
+}
 
 int pros_device_broker_init(void)
 {
+    uint64_t flags = broker_lock_acquire();
+    /* Idempotent: a repeated init must not erase live process grants. */
+    if (broker_ready) {
+        broker_lock_release(flags);
+        return PROS_DRIVER_OK;
+    }
     for (uint32_t i = 0u; i < PROS_DEVICE_BROKER_MAX_GRANTS; ++i) {
         grants[i].device_id = 0u;
         grants[i].process_id = 0u;
@@ -12,22 +30,26 @@ int pros_device_broker_init(void)
         grants[i].active = 0u;
     }
     broker_ready = 1u;
+    broker_lock_release(flags);
     return PROS_DRIVER_OK;
 }
 
 void pros_device_broker_drop_device(uint32_t device_id)
 {
-    if (!broker_ready || device_id == 0u)
+    if (device_id == 0u)
         return;
-
-    for (uint32_t i = 0u; i < PROS_DEVICE_BROKER_MAX_GRANTS; ++i) {
-        if (grants[i].active && grants[i].device_id == device_id) {
-            grants[i].device_id = 0u;
-            grants[i].process_id = 0u;
-            grants[i].permissions = 0u;
-            grants[i].active = 0u;
+    uint64_t flags = broker_lock_acquire();
+    if (broker_ready) {
+        for (uint32_t i = 0u; i < PROS_DEVICE_BROKER_MAX_GRANTS; ++i) {
+            if (grants[i].active && grants[i].device_id == device_id) {
+                grants[i].device_id = 0u;
+                grants[i].process_id = 0u;
+                grants[i].permissions = 0u;
+                grants[i].active = 0u;
+            }
         }
     }
+    broker_lock_release(flags);
 }
 
 static int valid_permission(uint32_t permissions)
@@ -42,13 +64,11 @@ static int valid_permission(uint32_t permissions)
 int pros_device_grant(uint32_t device_id, uint32_t process_id,
                       uint32_t permissions)
 {
-    const struct pros_driver_device *device;
-
-    if (!broker_ready || device_id == 0u || process_id == 0u ||
-        !valid_permission(permissions))
+    if (device_id == 0u || process_id == 0u || !valid_permission(permissions))
         return PROS_DRIVER_EINVAL;
 
-    device = pros_device_get_ref(device_id);
+    /* Pin first; never acquire the registry lock while holding broker_lock. */
+    const struct pros_driver_device *device = pros_device_get_ref(device_id);
     if (!device)
         return PROS_DRIVER_ENODEV;
     if (device->state != PROS_DEVICE_BOUND) {
@@ -56,47 +76,60 @@ int pros_device_grant(uint32_t device_id, uint32_t process_id,
         return PROS_DRIVER_ENODEV;
     }
 
-    for (uint32_t i = 0u; i < PROS_DEVICE_BROKER_MAX_GRANTS; ++i) {
-        if (grants[i].active && grants[i].device_id == device_id &&
-            grants[i].process_id == process_id) {
-            grants[i].permissions |= permissions;
-            (void)pros_device_put(device_id, device);
-            return PROS_DRIVER_OK;
+    uint64_t flags = broker_lock_acquire();
+    int result = broker_ready ? PROS_DRIVER_ENOSPC : PROS_DRIVER_ENODEV;
+    if (broker_ready) {
+        for (uint32_t i = 0u; i < PROS_DEVICE_BROKER_MAX_GRANTS; ++i) {
+            if (grants[i].active && grants[i].device_id == device_id &&
+                grants[i].process_id == process_id) {
+                grants[i].permissions |= permissions;
+                result = PROS_DRIVER_OK;
+                break;
+            }
+        }
+        if (result == PROS_DRIVER_ENOSPC) {
+            for (uint32_t i = 0u; i < PROS_DEVICE_BROKER_MAX_GRANTS; ++i) {
+                if (!grants[i].active) {
+                    grants[i].device_id = device_id;
+                    grants[i].process_id = process_id;
+                    grants[i].permissions = permissions;
+                    grants[i].active = 1u;
+                    result = PROS_DRIVER_OK;
+                    break;
+                }
+            }
         }
     }
-
-    for (uint32_t i = 0u; i < PROS_DEVICE_BROKER_MAX_GRANTS; ++i) {
-        if (!grants[i].active) {
-            grants[i].device_id = device_id;
-            grants[i].process_id = process_id;
-            grants[i].permissions = permissions;
-            grants[i].active = 1u;
-            (void)pros_device_put(device_id, device);
-            return PROS_DRIVER_OK;
-        }
-    }
+    broker_lock_release(flags);
     (void)pros_device_put(device_id, device);
-    return PROS_DRIVER_ENOSPC;
+    return result;
 }
 
 int pros_device_revoke(uint32_t device_id, uint32_t process_id)
 {
-    if (!broker_ready || device_id == 0u || process_id == 0u)
+    if (device_id == 0u || process_id == 0u)
         return PROS_DRIVER_EINVAL;
 
     const struct pros_driver_device *device = pros_device_get_ref(device_id);
     if (!device)
         return PROS_DRIVER_ENODEV;
-    int result = PROS_DRIVER_EPERM;
-    for (uint32_t i = 0u; i < PROS_DEVICE_BROKER_MAX_GRANTS; ++i) {
-        if (grants[i].active && grants[i].device_id == device_id &&
-            grants[i].process_id == process_id) {
-            grants[i].active = 0u;
-            grants[i].permissions = 0u;
-            result = PROS_DRIVER_OK;
-            break;
+
+    uint64_t flags = broker_lock_acquire();
+    int result = broker_ready ? PROS_DRIVER_EPERM : PROS_DRIVER_ENODEV;
+    if (broker_ready) {
+        for (uint32_t i = 0u; i < PROS_DEVICE_BROKER_MAX_GRANTS; ++i) {
+            if (grants[i].active && grants[i].device_id == device_id &&
+                grants[i].process_id == process_id) {
+                grants[i].active = 0u;
+                grants[i].permissions = 0u;
+                grants[i].device_id = 0u;
+                grants[i].process_id = 0u;
+                result = PROS_DRIVER_OK;
+                break;
+            }
         }
     }
+    broker_lock_release(flags);
     (void)pros_device_put(device_id, device);
     return result;
 }
@@ -104,21 +137,27 @@ int pros_device_revoke(uint32_t device_id, uint32_t process_id)
 int pros_device_check(uint32_t device_id, uint32_t process_id,
                       uint32_t permission)
 {
-    if (!broker_ready || device_id == 0u || process_id == 0u ||
+    if (device_id == 0u || process_id == 0u ||
         !valid_permission(permission) || (permission & (permission - 1u)) != 0u)
         return PROS_DRIVER_EINVAL;
+
     const struct pros_driver_device *device = pros_device_get_ref(device_id);
     if (!device)
         return PROS_DRIVER_ENODEV;
-    int result = PROS_DRIVER_EPERM;
-    for (uint32_t i = 0u; i < PROS_DEVICE_BROKER_MAX_GRANTS; ++i) {
-        if (grants[i].active && grants[i].device_id == device_id &&
-            grants[i].process_id == process_id &&
-            (grants[i].permissions & permission) == permission) {
-            result = PROS_DRIVER_OK;
-            break;
+
+    uint64_t flags = broker_lock_acquire();
+    int result = broker_ready ? PROS_DRIVER_EPERM : PROS_DRIVER_ENODEV;
+    if (broker_ready) {
+        for (uint32_t i = 0u; i < PROS_DEVICE_BROKER_MAX_GRANTS; ++i) {
+            if (grants[i].active && grants[i].device_id == device_id &&
+                grants[i].process_id == process_id &&
+                (grants[i].permissions & permission) == permission) {
+                result = PROS_DRIVER_OK;
+                break;
+            }
         }
     }
+    broker_lock_release(flags);
     (void)pros_device_put(device_id, device);
     return result;
 }
@@ -168,7 +207,7 @@ int pros_device_broker_selftest(void)
         .bus_data = (void *)(uintptr_t)0xC0DEu
     };
 
-    if (!broker_ready && pros_device_broker_init() != PROS_DRIVER_OK)
+    if (pros_device_broker_init() != PROS_DRIVER_OK)
         return -1;
     if (pros_device_grant(1u, 1u, PROS_DEVICE_PERMISSION_READ) !=
         PROS_DRIVER_ENODEV)
