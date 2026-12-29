@@ -4634,14 +4634,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             for (;;) __asm__ volatile ("cli; hlt");
         }
     }
-    serial_write("ProsenjitOS: ProsenjitFS format/mount/allocation/journal/recovery self-test passed\\n");
+    serial_write("ProsenjitOS: ProsenjitFS format/mount/allocation/journal/recovery self-test passed\n");
     if (pci_scan(pci_inventory, PROS_PCI_MAX_DEVICES, &pci_count) != PROS_PCI_OK) {
-        serial_write("ProsenjitOS: ERROR early PCI enumeration failed\\n");
+        serial_write("ProsenjitOS: ERROR early PCI enumeration failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: early PCI inventory ready; devices = ");
     serial_hex64(pci_count);
-    serial_write("\\n");
+    serial_write("\n");
     if (native_storage_boot) {
         struct pros_ata_pio native_ata;
         uint16_t native_io_base = 0u;
