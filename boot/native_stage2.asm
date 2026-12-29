@@ -502,8 +502,8 @@ validate_edd30_path:
     jnz .invalid
     cmp dword [edd_params + 36], 0x00494350
     jne .invalid
-    cmp byte [edd_params + 51], 0
-    jne .invalid
+    cmp byte [edd_params + 51], 1
+    ja .invalid
     cmp dword [edd_params + 52], 0
     jne .invalid
     cmp byte [edd_params + 55], 0
