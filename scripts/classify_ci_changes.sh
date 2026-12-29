@@ -484,6 +484,30 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # Network-device metadata and callback lifetimes require host contention and both boot paths.
+  case "$path" in
+    kernel/netdev.c|kernel/include/netdev.h|tests/network_foundation_test.c|tests/netdev_concurrency_test.c|scripts/test_netdev_concurrency.sh)
+      doc_check=true
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      ;;
+  esac
+
+  # xHCI PCI resource snapshots must be reused without a second BAR sizing transaction.
+  case "$path" in
+    kernel/usb_xhci.c|kernel/include/usb_xhci.h)
+      doc_check=true
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      ;;
+  esac
+
   # PS/2 and PIC routing changes require IRQ source contracts and both boot paths.
   case "$path" in
     kernel/input.c|kernel/include/input.h|kernel/pic.c|kernel/include/pic.h|kernel/idt.asm|kernel/kernel.c|scripts/test_timer_irq_assembly.sh)

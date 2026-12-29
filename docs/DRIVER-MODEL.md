@@ -146,6 +146,21 @@ ISO and native BIOS boot verification. These locks protect registry/broker/PIC
 metadata only: they do not make arbitrary driver internals, MMIO, DMA buffers,
 interrupt handlers, or callback code automatically SMP-safe.
 
+## Network-device registry
+
+The generic network-device registry is SMP-safe independently of the driver
+manager. It copies interface names and callback tables into registry-owned
+storage, assigns stable IDs, serializes metadata with a ticket lock, and returns
+value snapshots through `pros_netdev_get_info()` rather than borrowed pointers.
+Start, stop and transmit callbacks run outside the lock under per-device
+transition/active-callback reservations. Concurrent transmit callbacks are
+serialized; stop/unregister return EBUSY while a callback is active. The opaque
+driver context remains driver-owned and must outlive registration.
+
+This registry does not create a physical Ethernet adapter. A production NIC,
+interrupt/RX queue, DMA ownership and hardware-backed packet acceptance remain
+open work.
+
 ## Security boundary
 
 The registry and broker do not automatically grant applications hardware

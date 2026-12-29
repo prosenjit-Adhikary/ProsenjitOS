@@ -542,6 +542,21 @@ run_case usb-descriptor-api kernel/include/usb_desc.h \
 run_case usb-descriptor-host-test tests/usb_desc_test.c \
   doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
 
+run_case netdev-registry-kernel kernel/netdev.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
+run_case netdev-registry-api kernel/include/netdev.h \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
+run_case netdev-registry-host-stress tests/netdev_concurrency_test.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
+run_case netdev-registry-test-script scripts/test_netdev_concurrency.sh \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
+run_case xhci-pci-bar-snapshot kernel/usb_xhci.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
 
 # Workflow contracts: keep the No-APIC matcher aligned with the current CPUID
 # diagnostic, and ensure the native EDD fixture runs after earlier test failures.

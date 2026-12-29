@@ -633,9 +633,9 @@ int pros_driver_class_is_supported(enum pros_device_class class_id)
 {
     switch (class_id) {
     case PROS_DEVICE_CLASS_STORAGE:
-        return PROS_DRIVER_OK;
     case PROS_DEVICE_CLASS_INPUT:
     case PROS_DEVICE_CLASS_DISPLAY:
+        return PROS_DRIVER_OK;
     case PROS_DEVICE_CLASS_NETWORK:
         (void)pros_health_record_network(0u,
                                          PROS_HEALTH_NETWORK_STACK_UNAVAILABLE,
@@ -1102,5 +1102,11 @@ int pros_driver_selftest(void)
             pros_driver_unregister(&base_copy) != PROS_DRIVER_OK)
             return -26;
     }
+    if (pros_driver_class_is_supported(PROS_DEVICE_CLASS_STORAGE) != PROS_DRIVER_OK ||
+        pros_driver_class_is_supported(PROS_DEVICE_CLASS_INPUT) != PROS_DRIVER_OK ||
+        pros_driver_class_is_supported(PROS_DEVICE_CLASS_DISPLAY) != PROS_DRIVER_OK)
+        return -27;
+    if (pros_driver_class_is_supported(PROS_DEVICE_CLASS_NETWORK) != PROS_DRIVER_ENOTSUP)
+        return -28;
     return PROS_DRIVER_OK;
 }

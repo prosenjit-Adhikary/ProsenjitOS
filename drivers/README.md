@@ -70,6 +70,12 @@ arbitrary driver internals, callbacks, interrupt handlers, MMIO or DMA buffers
 automatically SMP-safe. Callback code and opaque bus/driver contexts still
 require their owning modules to remain resident.
 
+The generic network-device registry also serializes metadata with a ticket lock,
+copies interface names and callback tables, exposes value snapshots instead of
+borrowed slot pointers, and reserves start/stop/transmit callbacks outside the
+lock. Stop/unregister fail with EBUSY while a transmit callback is in flight.
+This is a lifecycle-safe network backend primitive, not a physical NIC driver.
+
 ## Remaining hardware and platform work
 
 Live generic USB HID enumeration/transfer delivery, a production physical NIC, AHCI, NVMe,
