@@ -245,12 +245,19 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \
     "$ROOT/kernel/input.c" "$ROOT/kernel/usb_hid.c" \
     "$ROOT/tests/input_test.c" -o "$BUILD/input_test"
 
+# Host-side USB MSC/HID configuration-descriptor parser regression.
+gcc -std=c11 -Wall -Wextra -Werror -pedantic -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/usb_desc.c" "$ROOT/tests/usb_desc_test.c" \
+    -o "$BUILD/usb_desc_test"
+"$BUILD/usb_desc_test"
+
 # Host-side regression tests for native Ethernet/ARP/IPv4 and network-device primitives.
 gcc -std=c11 -Wall -Wextra -Werror -pedantic -I"$ROOT/kernel/include" \
     "$ROOT/kernel/netdev.c" "$ROOT/kernel/netproto.c" \
     "$ROOT/tests/network_foundation_test.c" -o "$BUILD/network_foundation_test"
 "$BUILD/network_foundation_test"
 "$BUILD/input_test"
+"$BUILD/usb_desc_test"
 
 # Exercise the IRQ-safe FIFO ticket lock's IF restore, wraparound and
 # contended mutual exclusion behavior with the production atomic primitive.
