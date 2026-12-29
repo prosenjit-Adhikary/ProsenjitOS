@@ -183,6 +183,50 @@ int pros_cpu_local_timer_stats_snapshot(
     return pros_cpu_local_timer_stats_snapshot_retry(cpu, out, 128u);
 }
 
+/*
+ * Validate only the CPU-local identity tuple. These fields are initialized
+ * once before AP startup and never change afterwards. Deliberately do not
+ * sample online/ipi/timer/descriptor state here: an AP timer ISR may be
+ * publishing its seqlock counters while the BSP prepares a sibling AP.
+ */
+int pros_cpu_local_validate_identity(
+    const struct pros_cpu_local_registry *registry)
+{
+    if (!registry || ((uintptr_t)registry & 63u) != 0u ||
+        registry->count == 0u ||
+        registry->count > PROS_CPU_TOPOLOGY_MAX_CPUS ||
+        registry->bsp_index >= registry->count)
+        return PROS_CPU_LOCAL_EINVAL;
+
+    for (uint32_t i = 0u; i < registry->count; ++i) {
+        const struct pros_cpu_local *cpu = &registry->cpus[i];
+        if (cpu->logical_id != i || cpu->topology_index != i ||
+            cpu->apic_id > 0xFFu || cpu->is_bsp > 1u ||
+            cpu->self != (uint64_t)(uintptr_t)cpu ||
+            cpu->reserved0 != 0u || cpu->reserved1 != 0u ||
+            cpu->reserved2 != 0u || cpu->reserved3 != 0u ||
+            ((i == registry->bsp_index) != (cpu->is_bsp != 0u)))
+            return PROS_CPU_LOCAL_EFORMAT;
+
+        for (uint32_t j = 0u; j < i; ++j) {
+            if (registry->cpus[j].apic_id == cpu->apic_id ||
+                registry->cpus[j].processor_uid == cpu->processor_uid)
+                return PROS_CPU_LOCAL_EDUPLICATE;
+        }
+    }
+    return PROS_CPU_LOCAL_OK;
+}
+
+struct pros_cpu_local *pros_cpu_local_candidate_by_id(
+    struct pros_cpu_local_registry *registry, uint32_t logical_id)
+{
+    if (!registry || logical_id >= PROS_CPU_TOPOLOGY_MAX_CPUS ||
+        pros_cpu_local_validate_identity(registry) != PROS_CPU_LOCAL_OK ||
+        logical_id >= registry->count)
+        return 0;
+    return &registry->cpus[logical_id];
+}
+
 static int pros_cpu_local_validate_record(
     const struct pros_cpu_local_registry *registry, uint32_t i)
 {

@@ -1733,7 +1733,7 @@ static int kernel_ap_startup_all(void)
         struct pros_cpu_local *cpu;
         if (logical_id == boot_cpu_topology_state.bsp_index)
             continue;
-        cpu = pros_cpu_local_by_id(&boot_cpu_local_registry, logical_id);
+        cpu = pros_cpu_local_candidate_by_id(&boot_cpu_local_registry, logical_id);
         if (!cpu || cpu->is_bsp != 0u ||
             __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u ||
             __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 0u) {
@@ -1869,7 +1869,7 @@ static void kernel_ap_admission_report_failure(
     serial_write("; runtime-online=");
     serial_hex64(pros_cpu_runtime_online_count(&boot_cpu_runtime_state));
     serial_write("; local-registry=");
-    serial_hex64((uint64_t)(int64_t)pros_cpu_local_validate(
+    serial_hex64((uint64_t)(int64_t)pros_cpu_local_validate_identity(
         &boot_cpu_local_registry));
     if (!cpu)
         return;
@@ -2514,7 +2514,7 @@ static int kernel_ap_admit_ready_cpus(uint32_t expected_process_threads)
         uint32_t state;
         if (i == boot_cpu_topology_state.bsp_index)
             continue;
-        cpu = pros_cpu_local_by_id(&boot_cpu_local_registry, i);
+        cpu = pros_cpu_local_candidate_by_id(&boot_cpu_local_registry, i);
         state = pros_cpu_runtime_state(&boot_cpu_runtime_state, i);
         struct pros_cpu_local_timer_stats timer_stats;
         int timer_stats_rc = cpu
@@ -2553,7 +2553,7 @@ static int kernel_ap_admit_ready_cpus(uint32_t expected_process_threads)
         struct pros_cpu_local *cpu;
         if (i == boot_cpu_topology_state.bsp_index)
             continue;
-        cpu = pros_cpu_local_by_id(&boot_cpu_local_registry, i);
+        cpu = pros_cpu_local_candidate_by_id(&boot_cpu_local_registry, i);
         if (!cpu ||
             pros_cpu_runtime_mark_online(
                 &boot_cpu_runtime_state, i, cpu->apic_id) !=
@@ -2573,7 +2573,7 @@ static int kernel_ap_admit_ready_cpus(uint32_t expected_process_threads)
         struct pros_cpu_local *cpu;
         if (i == boot_cpu_topology_state.bsp_index)
             continue;
-        cpu = pros_cpu_local_by_id(&boot_cpu_local_registry, i);
+        cpu = pros_cpu_local_candidate_by_id(&boot_cpu_local_registry, i);
         if (!cpu) {
             if (saved_flags & (1ULL << 9))
                 __asm__ volatile ("sti" ::: "memory");
