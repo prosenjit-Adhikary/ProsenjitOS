@@ -443,6 +443,9 @@ static int device_unregister_locked(uint32_t id)
            devices[i].device->state==PROS_DEVICE_BINDING ||
            devices[i].device->state==PROS_DEVICE_UNBINDING ||
            devices[i].references) return PROS_DRIVER_EBUSY;
+        /* Revoke grants before releasing the registry lock so an explicit
+           device-ID reuse cannot inherit permissions from the old device. */
+        pros_device_broker_drop_device(id);
         if(devices[i].device->class_id==PROS_DEVICE_CLASS_NETWORK)
             (void)pros_health_record_network(id,PROS_HEALTH_NETWORK_DEVICE_REMOVED,0u);
         devices[i].device->state=PROS_DEVICE_REMOVED;
@@ -459,7 +462,6 @@ int pros_device_unregister(uint32_t id)
     uint64_t flags=driver_registry_acquire();
     int rc=driver_callbacks_active?PROS_DRIVER_EBUSY:device_unregister_locked(id);
     driver_registry_release(flags);
-    if(rc==PROS_DRIVER_OK) pros_device_broker_drop_device(id);
     return rc;
 }
 
