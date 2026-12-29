@@ -34,20 +34,20 @@ static int bytes_are_zero(const uint8_t *bytes, size_t length)
     return 1;
 }
 
-static int allocation_valid(const struct pros_acpi_mcfg_allocation *entry)
+static int allocation_validate(const struct pros_acpi_mcfg_allocation *entry)
 {
     uint64_t bus_count;
     uint64_t extent;
     if (!entry || entry->base_address == 0u ||
         (entry->base_address & (PROS_ACPI_MCFG_ECAM_BUS_SIZE - 1u)) != 0u ||
         entry->start_bus > entry->end_bus)
-        return 0;
+        return PROS_ACPI_MCFG_EFORMAT;
 
     bus_count = (uint64_t)entry->end_bus - entry->start_bus + 1u;
     extent = bus_count * PROS_ACPI_MCFG_ECAM_BUS_SIZE;
     if (entry->base_address > UINT64_MAX - extent)
-        return 0;
-    return 1;
+        return PROS_ACPI_MCFG_EOVERFLOW;
+    return PROS_ACPI_MCFG_OK;
 }
 
 static int allocations_overlap(
@@ -118,9 +118,11 @@ int pros_acpi_mcfg_parse(const void *table, size_t available_bytes,
         if (!bytes_are_zero(raw + ACPI_MCFG_ENTRY_RESERVED_OFFSET,
                             ACPI_MCFG_ENTRY_RESERVED_SIZE))
             return PROS_ACPI_MCFG_EFORMAT;
-        if (!allocation_valid(&entry))
-            return (entry.start_bus > entry.end_bus) ?
-                   PROS_ACPI_MCFG_EFORMAT : PROS_ACPI_MCFG_EOVERFLOW;
+        {
+            int rc = allocation_validate(&entry);
+            if (rc != PROS_ACPI_MCFG_OK)
+                return rc;
+        }
         for (size_t j = 0u; j < i; ++j) {
             if (allocations_overlap(&entry, &parsed[j]))
                 return PROS_ACPI_MCFG_EDUPLICATE;
