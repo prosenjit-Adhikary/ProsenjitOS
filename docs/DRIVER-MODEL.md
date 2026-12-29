@@ -1,6 +1,6 @@
 # ProsenjitOS Driver Model
 
-Status: foundational driver architecture implemented on 2026-09-30.
+Status: foundational driver architecture implemented on 2026-09-30; SMP registry and broker hardening is in the 2026-12-29 integration candidate.
 
 ## Purpose
 
@@ -34,6 +34,42 @@ A removed device becomes REMOVED and cannot be rebound.
 
 A driver cannot be unregistered while it owns a device.
 
+## SMP concurrency and lifetime rules
+
+The registry's shared driver slots, device slots, lifecycle states, and reference
+counts are protected by a fair ticket lock. The lock is held only for bounded
+metadata operations. Driver `probe` and `remove` callbacks are never invoked
+while the registry lock is held.
+
+Binding and unbinding publish `BINDING` or `UNBINDING` reservations before
+dropping the lock. While a lifecycle callback is in flight, registry mutations
+fail closed with `PROS_DRIVER_EBUSY`; this first SMP-safe implementation
+serializes callbacks rather than assuming every driver callback is re-entrant.
+Callback completion commits or rolls back the lifecycle state under the lock.
+
+Consumers that retain a registry object must use the pinned APIs:
+
+- `pros_device_get_ref(id)` / `pros_device_put(id, device)`
+- `pros_driver_find_ref(hwid, class)` / `pros_driver_put_ref(driver)`
+
+Every successful pin must be released exactly once. Unregister/unbind refuses
+to proceed while references are held. The legacy `pros_device_get()` and
+`pros_driver_find()` calls return borrowed pointers; callers must not retain
+those pointers across concurrent teardown. Registered driver descriptors,
+callback tables, device descriptors, and driver callback code must remain
+resident until successful unregister.
+
+The device permission broker protects its grant table with a separate ticket
+lock. Broker operations pin the device before taking the broker lock, release
+the broker lock before dropping the device pin, and therefore do not nest the
+registry and broker locks in opposite orders. Device teardown drops all grants.
+
+The host regression target `make driver-registry-concurrency-test` stress-tests
+callback reservation/re-entry, concurrent device/driver pin/put, grant/check/
+revoke, and teardown refusal while references remain outstanding. Kernel
+registry changes select this host test plus ISO and native BIOS build/boot
+verification in CI.
+
 ## Device permission broker contract
 
 The driver registry deliberately does not grant device authority to applications.
@@ -56,9 +92,10 @@ Initial permission classes are intentionally small: READ, WRITE, CONTROL, and
 MAP. Sensitive classes such as network configuration or raw DMA should remain
 separate policy decisions rather than being implied by generic device access.
 
-The first implementation target is a deterministic kernel policy primitive and
-self-test; user-facing permission prompts and actual keyboard/display/network
-drivers remain separate milestones.
+The kernel permission broker is implemented as a bounded deterministic grant table
+with READ/WRITE/CONTROL/MAP rights and lifecycle revocation. User-facing
+permission prompts, process-capability binding, and complete physical keyboard/
+network drivers remain separate milestones.
 
 ## Native vs compatibility
 
@@ -112,9 +149,13 @@ PCI enumeration can create device records using vendor, device, class, subclass
 and programming-interface fields. Platform and virtual devices can use the same
 registry without pretending to be PCI devices.
 
-The current ATA PIO implementation remains the real block-device provider. It can
-later be wrapped by this model without changing the pros_block_device filesystem
-contract.
+The current ATA PIO path remains the real block-device provider and is exercised
+through the native persistent ProsenjitFS boot test. The boot framebuffer has a
+native display-driver binding. xHCI controller probing, halted-controller DMA
+resource setup, and USB Mass Storage BOT/SCSI protocol components exist, but they
+do not yet amount to a complete USB device/HID stack or generic host-controller
+hot-plug. Network protocol/netdev contracts and self-tests exist without a
+shipped physical NIC driver.
 
 ## Deliberate non-goals
 
