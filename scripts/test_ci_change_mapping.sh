@@ -439,16 +439,16 @@ run_case object-reference-host-test tests/object_lifetime_test.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
 
 run_case process-registry-source kernel/process.c \
-  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true paging_tests true desktop_tests true security_service_tests true
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true paging_tests true desktop_tests true security_service_tests true pmm_tests true
 
 run_case process-registry-header kernel/include/process.h \
-  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true pmm_tests true
 
 run_case process-thread-admission kernel/thread.c \
-  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true pmm_tests true
 
 run_case process-reap-host-test tests/process_reap_admission_test.c \
-  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true pmm_tests true
 
 run_case ipc-channel-source kernel/ipc.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true paging_tests true
