@@ -3175,6 +3175,14 @@ static int apic_msr_fault_containment_selftest(void)
     return 0;
 }
 
+static int ata_edd3_pci_read_config32(void *context, uint8_t bus,
+                                          uint8_t slot, uint8_t function,
+                                          uint8_t offset, uint32_t *value)
+{
+    (void)context;
+    return pci_config_read32(bus, slot, function, offset, value);
+}
+
 void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                  uint32_t max_extended_leaf, uint32_t leaf8_eax,
                  uint32_t leaf1_edx) {
@@ -3253,6 +3261,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("ProsenjitOS: boot magic = "); serial_hex64(boot_magic); serial_write("\n");
     vga_clear();
     struct pros_boot_v1_view boot_v1_view;
+    const struct pros_boot_v1_bios_edd_path_locator *boot_edd3_locator = 0;
+    uint32_t pci_count = 0u;
     if (boot_magic == MULTIBOOT2_BOOT_MAGIC) {
         uintptr_t adapter_storage = (uintptr_t)grub_boot_v1_storage;
         serial_write("ProsenjitOS: GRUB info phys = ");
@@ -3346,15 +3356,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             serial_write("ProsenjitOS: BIOS EDD boot-device hint validated (firmware-local only; not a block-device identity)\n");
         } else if (boot_v1_view.header->boot_device_kind ==
                    PROSENJIT_BOOT_DEVICE_BIOS_EDD_PATH_V1) {
-            const struct pros_boot_v1_bios_edd_path_locator *locator = 0;
             if (pros_boot_v1_decode_bios_edd_path_locator(
                     boot_v1_view.boot_device,
-                    boot_v1_view.header->boot_device_size, &locator) != 0) {
+                    boot_v1_view.header->boot_device_size,
+                    &boot_edd3_locator) != 0) {
                 serial_write("ProsenjitOS: ERROR invalid BIOS EDD 3.0 path locator\n");
                 for (;;) __asm__ volatile ("cli; hlt");
             }
-            (void)locator;
-            serial_write("ProsenjitOS: BIOS EDD 3.0 path hint validated (firmware-local only; not a block-device identity)\n");
+            serial_write("ProsenjitOS: BIOS EDD 3.0 path hint validated; live PCI match deferred\n");
         }
         acpi_capture_boot_rsdp(original_boot_magic, original_boot_info,
                                &boot_v1_view);
@@ -4625,9 +4634,18 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             for (;;) __asm__ volatile ("cli; hlt");
         }
     }
-    serial_write("ProsenjitOS: ProsenjitFS format/mount/allocation/journal/recovery self-test passed\n");
+    serial_write("ProsenjitOS: ProsenjitFS format/mount/allocation/journal/recovery self-test passed\\n");
+    if (pci_scan(pci_inventory, PROS_PCI_MAX_DEVICES, &pci_count) != PROS_PCI_OK) {
+        serial_write("ProsenjitOS: ERROR early PCI enumeration failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: early PCI inventory ready; devices = ");
+    serial_hex64(pci_count);
+    serial_write("\\n");
     if (native_storage_boot) {
         struct pros_ata_pio native_ata;
+        uint16_t native_io_base = 0u;
+        uint8_t native_drive = 0u;
         struct pros_partition partitions[4];
         struct pros_partition_device native_partition_view;
         struct pros_prosenjitfs native_fs;
@@ -4648,9 +4666,19 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             native_storage_fail("ATA PIO probe/read", native_rc);
         serial_write("ProsenjitOS: ATA PIO real-disk block path self-test passed\n");
 
-        native_rc = pros_ata_pio_probe(&native_ata);
+        if (!boot_edd3_locator)
+            native_storage_fail("EDD3 PCI/ATA boot-device identity unavailable",
+                                PROS_ATA_ENOTSUP);
+        native_rc = pros_ata_pio_resolve_edd3_legacy(
+            boot_edd3_locator, pci_inventory, pci_count,
+            ata_edd3_pci_read_config32, 0,
+            &native_io_base, &native_drive);
         if (native_rc != PROS_ATA_OK)
-            native_storage_fail("ATA PIO device probe", native_rc);
+            native_storage_fail("EDD3 PCI IDE controller match", native_rc);
+        native_rc = pros_ata_pio_probe_legacy(&native_ata, native_io_base,
+                                              native_drive);
+        if (native_rc != PROS_ATA_OK)
+            native_storage_fail("EDD3-matched ATA PIO device probe", native_rc);
         native_rc = partition_read_mbr(&native_ata.block, partitions, 4u,
                                        &partition_count);
         if (native_rc != PROS_PARTITION_OK)
@@ -4901,11 +4929,6 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     serial_write("ProsenjitOS: USB MSC descriptor self-test passed\n");
     {
-        uint32_t pci_count = 0u;
-        if (pci_scan(pci_inventory, PROS_PCI_MAX_DEVICES, &pci_count) != PROS_PCI_OK) {
-            serial_write("ProsenjitOS: ERROR PCI enumeration failed\n");
-            for (;;) __asm__ volatile ("cli; hlt");
-        }
         serial_write("ProsenjitOS: PCI enumeration passed; devices = ");
         serial_hex64(pci_count);
         serial_write("\n");
