@@ -598,6 +598,10 @@ int pros_driver_bind(uint32_t device_id)
     }
     for (uint32_t i = 0u; i < PROS_DEVICE_MAX; ++i) {
         if (devices[i].used && devices[i].device->id == device_id) {
+            if (devices[i].references != 0u) {
+                driver_registry_release(irq_flags);
+                return PROS_DRIVER_EBUSY;
+            }
             device = devices[i].device;
             device_class = device->class_id;
             break;
