@@ -207,6 +207,8 @@ int pros_driver_manager_init(void)
 
 int pros_driver_register(const struct pros_driver *driver)
 {
+    if (driver_callback_depth != 0u)
+        return PROS_DRIVER_EBUSY;
     if (!manager_ready || !driver || !driver_string_valid(driver->name) ||
         !driver_string_valid(driver->version) ||
         driver->abi_version != PROS_DRIVER_ABI_VERSION ||
@@ -289,6 +291,8 @@ int pros_driver_register(const struct pros_driver *driver)
 
 int pros_driver_unregister(const struct pros_driver *driver)
 {
+    if (driver_callback_depth != 0u)
+        return PROS_DRIVER_EBUSY;
     if (!manager_ready || !driver)
         return PROS_DRIVER_EINVAL;
 
@@ -315,6 +319,8 @@ int pros_driver_unregister(const struct pros_driver *driver)
 
 int pros_device_register(struct pros_driver_device *device)
 {
+    if (driver_callback_depth != 0u)
+        return PROS_DRIVER_EBUSY;
     if (!manager_ready || !device || device->state == PROS_DEVICE_REMOVED) {
         (void)pros_health_record(PROS_HEALTH_ERROR, PROS_HEALTH_DRIVER, device ? device->id : 0u,
                                  PROS_DRIVER_HEALTH_DEVICE_REGISTER_FAILURE, PROS_DRIVER_EINVAL);
@@ -457,6 +463,8 @@ int pros_driver_register_pci_device(uint8_t bus, uint8_t slot, uint8_t function,
 
 int pros_device_unregister(uint32_t id)
 {
+    if (driver_callback_depth != 0u)
+        return PROS_DRIVER_EBUSY;
     if (!manager_ready || id == 0u)
         return PROS_DRIVER_EINVAL;
 
@@ -559,6 +567,8 @@ const struct pros_driver *pros_driver_find(const struct pros_driver_id *hwid,
 
 int pros_driver_bind(uint32_t device_id)
 {
+    if (driver_callback_depth != 0u)
+        return PROS_DRIVER_EBUSY;
     struct pros_driver_device *device = 0;
     const struct pros_driver *driver = 0;
 
@@ -665,6 +675,8 @@ int pros_driver_class_is_supported(enum pros_device_class class_id)
 
 int pros_driver_bind_all(void)
 {
+    if (driver_callback_depth != 0u)
+        return PROS_DRIVER_EBUSY;
     int failures = 0;
     for (uint32_t i = 0u; i < PROS_DEVICE_MAX; ++i) {
         if (!devices[i].used || devices[i].device->driver)
@@ -677,6 +689,8 @@ int pros_driver_bind_all(void)
 
 int pros_driver_unbind(uint32_t device_id)
 {
+    if (driver_callback_depth != 0u)
+        return PROS_DRIVER_EBUSY;
     struct pros_driver_device *device = 0;
     struct device_slot *slot = 0;
     const struct pros_driver *driver;
