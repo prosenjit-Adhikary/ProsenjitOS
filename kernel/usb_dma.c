@@ -144,7 +144,16 @@ int pros_usb_dma_free(struct pros_usb_dma_buffer *buffer)
     uint32_t slot;
     int rc;
 
-    if (!buffer)
+    if (!buffer || buffer->physical_address == 0u ||
+        !buffer->virtual_address || buffer->size == 0u ||
+        buffer->allocation_size == 0u || buffer->page_count == 0u ||
+        buffer->allocation_id == 0u ||
+        buffer->page_count > UINT64_MAX / PROSENJIT_PAGE_SIZE ||
+        buffer->allocation_size !=
+            buffer->page_count * PROSENJIT_PAGE_SIZE ||
+        buffer->size > buffer->allocation_size ||
+        buffer->virtual_address !=
+            (void *)(uintptr_t)buffer->physical_address)
         return PROS_USB_DMA_EINVAL;
 
     irq_flags = pros_ticket_lock_acquire(&usb_dma_lock);
