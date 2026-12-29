@@ -899,7 +899,7 @@ int pros_ata_pio_resolve_edd3_legacy(
     /* ProgIF bit 0/2 selects native mode for primary/secondary respectively.
      * Do not switch modes or infer BARs: only compatibility ports are supported.
      * Bits 1/3 describe switchability; this driver never changes that state. */
-    if ((live_prog_if & 0xF0u) != 0u ||
+    if ((live_prog_if & 0x70u) != 0u ||
         (live_prog_if & (channel == 0u ? 0x01u : 0x04u)) != 0u)
         return PROS_ATA_ENOTSUP;
 
