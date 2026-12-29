@@ -251,6 +251,9 @@ while IFS= read -r path || [[ -n "$path" ]]; do
 
   case "$path" in
     kernel/process.c|kernel/include/process.h|kernel/thread.c|kernel/include/thread.h|kernel/include/scheduler_cpu_admission.h|tests/process_reap_admission_test.c|tests/scheduler_cpu_admission_test.c|scripts/test_smp_scheduler_lock_contract.sh)
+      # Process reap tears down address spaces and returns their pages to PMM.
+      # Keep allocator concurrency coverage in the process-lifetime regression set.
+      pmm_tests=true
       kernel_build=true
       iso_build=true
       iso_boot=true
