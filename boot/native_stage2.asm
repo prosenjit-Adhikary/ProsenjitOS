@@ -482,6 +482,15 @@ collect_bios_edd:
 
     jmp .done
 .path_rejected:
+    ; Preserve the real SeaBIOS EDD3 response for diagnosis. The fixture
+    ; suite validates synthetic paths; this trace records the firmware's
+    ; actual length, bus/interface, channel/base, device unit and checksum.
+    DEBUG_CHAR 'R'
+%assign edd_diag_offset 30
+%rep 36
+    DEBUG_HEX [edd_params + edd_diag_offset]
+%assign edd_diag_offset edd_diag_offset + 1
+%endrep
 
 .done:
     pop es
