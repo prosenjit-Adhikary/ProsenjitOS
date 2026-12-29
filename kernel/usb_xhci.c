@@ -3276,6 +3276,12 @@ static int xhci_bulk_transfer_one(struct pros_xhci_device_slot *slot,
 
     for (poll = 0u; poll < slot->completion_polls; ++poll) {
         uint64_t event_address;
+        rc = pros_usb_dma_sync_for_cpu(&resources->event_ring_dma, 0u,
+            resources->event_ring_dma.size, PROS_DMA_FROM_DEVICE);
+        if (rc != PROS_USB_DMA_OK) {
+            slot->bulk_io_poisoned = 1u;
+            return PROS_USB_MSC_EIO;
+        }
         rc = pros_xhci_event_ring_dequeue(&resources->event_ring, &event,
                                           &event_address);
         if (rc == PROS_XHCI_RING_EEMPTY) {
@@ -3328,9 +3334,15 @@ static int xhci_bulk_transfer_one(struct pros_xhci_device_slot *slot,
             return PROS_USB_MSC_EIO;
         if (!data_in && *actual_length != length)
             return PROS_USB_MSC_EIO;
-        if (data_in && *actual_length != 0u)
+        if (data_in && *actual_length != 0u) {
+            if (pros_usb_dma_sync_for_cpu(&slot->bulk_bounce, 0u,
+                    *actual_length, PROS_DMA_FROM_DEVICE) != PROS_USB_DMA_OK) {
+                slot->bulk_io_poisoned = 1u;
+                return PROS_USB_MSC_EIO;
+            }
             xhci_copy_bytes(buffer, slot->bulk_bounce.virtual_address,
                             *actual_length);
+        }
         return PROS_USB_MSC_OK;
     }
     /* The controller may still own the posted TRB/bounce buffer after timeout. */
