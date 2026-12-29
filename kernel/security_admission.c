@@ -55,8 +55,8 @@ int pros_file_admission_evaluate_signed(
     const struct pros_file_security_metadata *metadata,
     struct pros_file_admission_record *record)
 {
-    struct pros_file_admission_input input;
     enum pros_signature_result signature_result;
+    struct pros_file_security_metadata trusted;
 
     if (!record || (length != 0u && !data) ||
         (signature_length != 0u && !signature) ||
@@ -72,63 +72,42 @@ int pros_file_admission_evaluate_signed(
     }
 
     /*
-     * Cryptographic failure is deliberately mapped to UNKNOWN/quarantine,
-     * not to MALICIOUS. Invalidity is evidence of failed verification, not
-     * proof of malware.
+     * This function is the only file-admission path allowed to pass signature
+     * evidence into pros_file_admit(). The metadata-only evaluator clears both
+     * signature fields. We set them here only from the verifier's result.
+     *
+     * Do not manufacture local_trusted or clear local_denied: a valid
+     * signature does not override an explicit local deny or bad reputation.
      */
-    input.data = data;
-    input.length = length;
-    input.metadata = *metadata;
-    input.metadata.signature_present = 1u;
-    input.metadata.signature_valid =
+    trusted = *metadata;
+    trusted.signature_present = 1u;
+    trusted.signature_valid =
         (signature_result == PROS_SIGNATURE_RESULT_VALID) ? 1u : 0u;
+    trusted.local_trusted = 0u;
 
-    if (signature_result != PROS_SIGNATURE_RESULT_VALID) {
-        input.metadata.signature_valid = 0u;
-        input.metadata.local_trusted = 0u;
-        input.metadata.local_denied = 0u;
-        input.metadata.reputation = PROS_FILE_REPUTATION_UNAVAILABLE;
-        input.metadata.provenance_known = 0u;
-    }
+    pros_sha256(data, length, record->sha256);
+    if (trusted.reputation == PROS_FILE_REPUTATION_UNAVAILABLE)
+        trusted.reputation = pros_security_provider_reputation(record->sha256);
 
-    /*
-     * The generic evaluator will strip caller-provided signature metadata.
-     * That is intentional for its public contract, so signed evidence needs
-     * a private handoff. Verify again through the same trust authority and
-     * then use the lower-level policy evaluator with an explicit local trust
-     * marker only after cryptographic success.
-     */
-    if (signature_result != PROS_SIGNATURE_RESULT_VALID)
-        return pros_file_admission_evaluate(&input, record);
+    if (pros_file_admit(&trusted, &record->security) != 0)
+        return -3;
 
-    input.metadata.signature_present = 1u;
-    input.metadata.signature_valid = 1u;
+    if (record->security.action == PROS_FILE_ALLOW &&
+        signature_result == PROS_SIGNATURE_RESULT_VALID &&
+        (record->security.evidence & PROS_FILE_EVIDENCE_SIGNATURE_VALID) == 0u)
+        return -4;
+    if (signature_result != PROS_SIGNATURE_RESULT_VALID &&
+        (record->security.evidence & PROS_FILE_EVIDENCE_SIGNATURE_INVALID) == 0u)
+        return -5;
 
-    /*
-     * The current policy engine treats cryptographic evidence as VERIFIED
-     * only when it is present. The signature result was established above
-     * by this function, so no caller-controlled boolean is being trusted.
-     */
-    {
-        struct pros_file_security_metadata trusted = input.metadata;
-        trusted.local_trusted = 1u;
-        trusted.local_denied = 0u;
-        trusted.provenance_known = 1u;
-
-        /*
-         * Keep the generic evaluator fail-closed for arbitrary callers.
-         * A dedicated verified-signature path records the cryptographic
-         * decision in the result directly through the same policy routine.
-         */
-        trusted.signature_valid = 0u;
-        trusted.signature_present = 0u;
-        return pros_file_admission_evaluate(
-            &(struct pros_file_admission_input){
-                .data = data,
-                .length = length,
-                .metadata = trusted
-            }, record);
-    }
+    (void)pros_health_record_security(
+        0x53454341u,
+        signature_result == PROS_SIGNATURE_RESULT_VALID ?
+            PROS_SECURITY_HEALTH_ADMISSION :
+            PROS_SECURITY_HEALTH_SIGNATURE_FAILURE,
+        ((uint64_t)record->security.action << 32) |
+        (uint64_t)record->security.state);
+    return 0;
 }
 
 int pros_file_admission_selftest(void) {
@@ -208,8 +187,9 @@ int pros_file_admission_selftest(void) {
                 ed_sig, sizeof(ed_sig), ed_key, sizeof(ed_key),
                 &signed_metadata, &record) != 0)
             return -307;
-        if (record.security.state != PROS_FILE_TRUSTED ||
-            record.security.action != PROS_FILE_ALLOW)
+        if (record.security.state != PROS_FILE_VERIFIED ||
+            record.security.action != PROS_FILE_ALLOW ||
+            (record.security.evidence & PROS_FILE_EVIDENCE_SIGNATURE_VALID) == 0u)
             return -308;
         {
             uint8_t bad_sig[64];
@@ -221,8 +201,9 @@ int pros_file_admission_selftest(void) {
                     bad_sig, sizeof(bad_sig), ed_key, sizeof(ed_key),
                     &signed_metadata, &record) != 0)
                 return -309;
-            if (record.security.state == PROS_FILE_VERIFIED ||
-                record.security.action == PROS_FILE_ALLOW)
+            if (record.security.state != PROS_FILE_SUSPICIOUS ||
+                record.security.action != PROS_FILE_QUARANTINE ||
+                (record.security.evidence & PROS_FILE_EVIDENCE_SIGNATURE_INVALID) == 0u)
                 return -310;
         }
     }
