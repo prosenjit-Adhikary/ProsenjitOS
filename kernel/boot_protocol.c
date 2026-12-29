@@ -437,8 +437,11 @@ int pros_boot_v1_decode_bios_edd_path_locator(
         locator->size != sizeof(*locator) || locator->version != 1u ||
         locator->source != PROSENJIT_BOOT_DEVICE_SOURCE_BIOS_EDD)
         return -2;
-    if (locator->edd_version < 0x30u ||
-        (locator->edd_features & 0x0005u) != 0x0005u)
+    /* Trust the explicit AH=41h path-information capability, not a
+     * version-number threshold: some firmware reports 2.3 while returning
+     * a complete EDD3 path. Signature, declared length, reserved bytes and
+     * checksum below remain mandatory before the locator is accepted. */
+    if ((locator->edd_features & 0x0005u) != 0x0005u)
         return -3;
     if (locator->bytes_per_sector < 512u ||
         locator->bytes_per_sector > 4096u ||
