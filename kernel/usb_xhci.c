@@ -996,6 +996,7 @@ int pros_xhci_event_ring_ack_selftest(void)
     controller.ownership_claimed = 1u;
     controller.legacy_smi_disabled = 1u;
     controller.reset_complete = 1u;
+    dma_resources.controller_owner = &controller;
     controller.bar.virtual_address = (uint64_t)(uintptr_t)bytes;
     controller.bar.size = sizeof(mmio);
     controller.capabilities.runtime_offset = 0x100u;
@@ -4149,16 +4150,23 @@ int pros_xhci_pin_controller_owner(struct pros_xhci_dma_resources *resources,
     if (!resources || !temporary || !persistent)
         return PROS_USB_XHCI_EINVAL;
     slot = &resources->device_slot;
-    if (!slot->controller)
-        return PROS_USB_XHCI_OK;
-    if (slot->resources != resources)
+
+    /* Validate both ownership links before changing either one. */
+    if (resources->controller_owner &&
+        resources->controller_owner != temporary &&
+        resources->controller_owner != persistent)
         return PROS_USB_XHCI_EIO;
-    if (slot->controller == temporary) {
+    if (slot->controller &&
+        (slot->resources != resources ||
+         (slot->controller != temporary &&
+          slot->controller != persistent)))
+        return PROS_USB_XHCI_EIO;
+
+    if (resources->controller_owner == temporary)
+        resources->controller_owner = persistent;
+    if (slot->controller == temporary)
         slot->controller = persistent;
-        return PROS_USB_XHCI_OK;
-    }
-    return slot->controller == persistent ?
-        PROS_USB_XHCI_OK : PROS_USB_XHCI_EIO;
+    return PROS_USB_XHCI_OK;
 }
 
 int pros_xhci_controller_owner_selftest(void)
@@ -4168,9 +4176,11 @@ int pros_xhci_controller_owner_selftest(void)
     struct pros_xhci_controller persistent = {0};
     struct pros_xhci_controller foreign = {0};
 
-    /* No MSC transport has been published: the null owner is valid. */
+    /* The root DMA owner must be rebound even before an MSC slot exists. */
+    resources.controller_owner = &temporary;
     if (pros_xhci_pin_controller_owner(&resources, &temporary,
-                                       &persistent) != PROS_USB_XHCI_OK)
+                                       &persistent) != PROS_USB_XHCI_OK ||
+        resources.controller_owner != &persistent)
         return -1;
 
     resources.device_slot.resources = &resources;
@@ -5125,10 +5135,14 @@ int pros_xhci_controller_quiesce(
     if (!controller || !resources || max_polls == 0u ||
         !controller->initialized || !controller->ownership_claimed ||
         !controller->legacy_smi_disabled || !controller->bar.virtual_address ||
-        controller->bar.size == 0u || !resources->initialized)
+        controller->bar.size == 0u || !resources->initialized ||
+        resources->controller_owner != controller)
         return PROS_USB_XHCI_EINVAL;
 
     slot = &resources->device_slot;
+    if ((slot->controller && slot->controller != controller) ||
+        (slot->initialized && slot->resources != resources))
+        return PROS_USB_XHCI_EIO;
     if (slot->msc.initialized) {
         rc = pros_usb_msc_detach(&slot->msc);
         if (rc != PROS_USB_MSC_OK)
@@ -5244,6 +5258,7 @@ int pros_xhci_dma_resources_release(struct pros_xhci_dma_resources *resources)
         resources->retired = 1u;
     resources->hardware_referenced = 0u;
     __atomic_store_n(&resources->dma_quiesced, 0u, __ATOMIC_RELEASE);
+    resources->controller_owner = 0;
     resources->initialized = 0u;
 out:
     xhci_event_unlock(resources);
@@ -5286,6 +5301,7 @@ static int xhci_dma_resources_alloc_with_scratchpad_allocator(
         return PROS_USB_XHCI_EIO;
 
     *resources = (struct pros_xhci_dma_resources){0};
+    resources->controller_owner = controller;
     dcbaa_size = ((uint64_t)controller->capabilities.max_slots + 1u) *
                  sizeof(uint64_t);
     resources->diagnostic_command_control = 1u;

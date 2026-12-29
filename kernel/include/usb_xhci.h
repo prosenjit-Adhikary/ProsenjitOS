@@ -130,6 +130,8 @@ struct pros_xhci_dma_resources {
     uint8_t retired;
     /* Set only after HCRST completes and PCI bus mastering reads back clear. */
     volatile uint32_t dma_quiesced;
+    /* Controller identity owning this DMA set; rebound before probe stack exits. */
+    const struct pros_xhci_controller *controller_owner;
     volatile uint32_t event_lock; /* Fail-fast serialization of shared event-ring access. */
     /* ERDP acknowledgement failure makes the shared event ring unusable. */
     volatile uint32_t event_ring_poisoned;
