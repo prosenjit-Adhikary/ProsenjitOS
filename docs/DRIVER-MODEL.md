@@ -154,7 +154,11 @@ class-specific device capabilities, safe DMA/IOMMU mapping, interrupt and MMIO
 mediation, and process-facing permission APIs remain future work.
 
 Signed-driver enforcement is represented as policy metadata (SIGNED_REQ), while
-cryptographic package verification remains a separate package/security milestone.
+cryptographic package verification and durable content-addressed package staging
+remain separate package/security milestones. The current compatibility bundle
+indexes an origin locator, version, hardware-ID match and verified content
+SHA-256; it does not yet persist package bytes into the published rootfs or
+install/activate runtime drivers. Track that lifecycle work in Issue #16.
 
 The file-admission policy also distinguishes explicit local trust from
 cryptographic signature verification: a locally trusted, valid package may be

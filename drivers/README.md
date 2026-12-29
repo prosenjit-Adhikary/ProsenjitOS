@@ -70,8 +70,11 @@ require their owning modules to remain resident.
 Generic USB HID enumeration/input, a production physical NIC, AHCI, NVMe,
 hardware audio, GPU acceleration, generic DMA/IOMMU mediation, dynamic driver
 module loading/unloading and isolated user-mode drivers remain separate
-hardware/security workstreams. Driver package staging/admission is not the same
-as runtime hardware-driver support.
+hardware/security workstreams. The offline compatibility bundle currently
+records an origin locator, version, hardware-ID match and verified content
+digest. It does not yet persist package bytes into a content-addressed rootfs
+store or install/activate runtime drivers; that package-lifecycle work remains
+tracked separately in Issue #16.
 
 Do not add a vendor-specific driver just to satisfy a roadmap checkbox. Every
 new driver must have an exact hardware match, resource/interrupt/DMA ownership,
