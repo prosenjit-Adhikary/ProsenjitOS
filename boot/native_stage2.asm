@@ -102,7 +102,7 @@ start:
     mov dword [E820_BUFFER + 24], 1
     call build_boot_v1_info
     jc test_fail
-%if EDD_TEST_CASE = 0 || EDD_TEST_CASE = 15 || EDD_TEST_CASE = 17 || EDD_TEST_CASE = 18
+%if EDD_TEST_CASE = 0 || EDD_TEST_CASE = 15 || EDD_TEST_CASE = 17 || EDD_TEST_CASE = 18 || EDD_TEST_CASE = 20
     cmp dword [BOOT_V1_BUFFER + 92], BOOT_V1_DEVICE_OFFSET
     jne test_fail
     cmp dword [BOOT_V1_BUFFER + 96], 60
@@ -195,6 +195,8 @@ mock_int13:
     mov ah, 0x20
 %elif EDD_TEST_CASE = 14
     mov ah, 0x21
+%elif EDD_TEST_CASE = 20
+    mov ah, 0x23
 %else
     mov ah, 0x30
 %endif
@@ -432,17 +434,13 @@ collect_bios_edd:
     mov [edd_version], ah
     mov [edd_features], cx
     mov word [edd_params], 0x001E
-    cmp byte [edd_version], 0x30
-    jb .old_edd
+    ; The firmware's explicit path-information capability bit is authoritative.
+    ; Some SeaBIOS builds report EDD 2.3 while still returning a complete,
+    ; checksummed EDD3 path block from AH=48h. Validate its signature/length/checksum
+    ; before publishing it; never infer a device from the legacy BED1 hint.
     test word [edd_features], 0x0004
-    jz .no_path_feature
-
+    jz .request_params
     mov word [edd_params], 0x0042
-    jmp .request_params
-.old_edd:
-
-    jmp .request_params
-.no_path_feature:
 
 .request_params:
     mov dl, [boot_drive]
