@@ -30,8 +30,6 @@ static void refresh_edd_path_checksum(
 
 static void make_valid_edd_path(struct pros_boot_v1_bios_edd_path_locator *p)
 {
-    uint8_t *path;
-    uint8_t sum = 0u;
     memset(p, 0, sizeof(*p));
     p->magic = PROSENJIT_BOOT_BIOS_EDD_PATH_MAGIC;
     p->size = sizeof(*p);
@@ -49,9 +47,6 @@ static void make_valid_edd_path(struct pros_boot_v1_bios_edd_path_locator *p)
     p->interface_path[1] = 31u;
     p->interface_path[2] = 7u;
     p->device_path[0] = 1u;
-    path = (uint8_t *)p + offsetof(struct pros_boot_v1_bios_edd_path_locator, path_signature);
-    (void)path;
-    (void)sum;
     refresh_edd_path_checksum(p);
 }
 
