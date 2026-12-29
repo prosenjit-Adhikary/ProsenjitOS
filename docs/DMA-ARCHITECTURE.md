@@ -98,3 +98,18 @@ copied to the caller. These operations currently provide x86 ordering barriers
 on coherent memory; they do not imply non-coherent cache maintenance. Other
 xHCI command/control paths still require a complete call-site migration before
 this synchronization contract can be considered universal.
+
+
+## xHCI bootstrap DMA hand-off
+
+Before PCI bus mastering is enabled, the halted-controller bootstrap path now
+synchronizes the complete initial DMA resource set: DCBAA and command ring for
+device reads, event ring for device writes, ERST for device reads, scratchpad
+pointer array for device reads, and scratchpad pages bidirectionally. This
+occurs after initialization writes and before the controller can access the
+structures, including structures already named by MMIO pointers.
+
+Per-command command-ring updates, Address Device / Configure Endpoint input
+contexts, output-context reads, EP0 control rings and payloads, and subsequent
+event-ring polling still require synchronization at each runtime ownership
+transition. This bootstrap hand-off does not claim those paths are complete.
