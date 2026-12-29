@@ -10,15 +10,31 @@
 #define PROS_INPUT_ENOENT  -3
 #define PROS_INPUT_ENOTSUP -4
 #define PROS_INPUT_EIO     -5
+#define PROS_INPUT_EBUSY   -6
 
 #define PROS_INPUT_QUEUE_CAPACITY 32u
+
+struct pros_input_batch {
+    uint32_t tail;
+    uint32_t count;
+    uint32_t active;
+};
 
 void pros_input_init(void);
 int pros_input_submit_key(uint16_t keycode, uint8_t pressed,
                           uint64_t timestamp);
+int pros_input_submit_pointer(int16_t delta_x, int16_t delta_y,
+                              uint8_t buttons, uint64_t timestamp);
+int pros_input_submit_batch(const struct pros_input_event *events,
+                            uint32_t count);
 int pros_input_ps2_scancode(uint8_t scancode, uint64_t timestamp);
 int pros_input_read_events(struct pros_input_event *events,
                            uint32_t capacity, uint32_t *count_out);
+int pros_input_reserve_events(struct pros_input_event *events,
+                              uint32_t capacity,
+                              struct pros_input_batch *batch);
+int pros_input_commit_events(struct pros_input_batch *batch);
+void pros_input_cancel_events(struct pros_input_batch *batch);
 uint64_t pros_input_dropped_count(void);
 int pros_input_selftest(void);
 

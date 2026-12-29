@@ -1,5 +1,6 @@
 #include "input.h"
 #include "driver.h"
+#include "ticket_lock.h"
 #ifndef PROSENJIT_HOST_TEST
 #include "pic.h"
 #include "timer.h"
@@ -12,44 +13,98 @@ static struct pros_input_event event_queue[PROS_INPUT_QUEUE_CAPACITY];
 static volatile uint32_t event_head;
 static volatile uint32_t event_tail;
 static volatile uint64_t event_dropped;
+static struct pros_ticket_lock input_queue_lock = PROS_TICKET_LOCK_INITIALIZER;
+static uint8_t input_consumer_reserved;
 static uint8_t ps2_extended_prefix;
 static uint8_t ps2_pause_remaining;
 
 void pros_input_init(void)
 {
-    __atomic_store_n(&event_head, 0u, __ATOMIC_RELEASE);
-    __atomic_store_n(&event_tail, 0u, __ATOMIC_RELEASE);
-    __atomic_store_n(&event_dropped, 0u, __ATOMIC_RELEASE);
+    uint64_t irq_flags = pros_ticket_lock_acquire(&input_queue_lock);
+    event_head = 0u;
+    event_tail = 0u;
+    event_dropped = 0u;
+    input_consumer_reserved = 0u;
+    pros_ticket_lock_release(&input_queue_lock, irq_flags);
     ps2_extended_prefix = 0u;
     ps2_pause_remaining = 0u;
+}
+
+static int pros_input_event_valid(const struct pros_input_event *event)
+{
+    if (!event || event->version != PROSENJIT_INPUT_ABI_VERSION)
+        return 0;
+    if (event->type == PROS_INPUT_KEY)
+        return event->value0 > 0 && event->value0 <= 0x1FF &&
+               (event->flags == PROS_INPUT_FLAG_PRESS ||
+                event->flags == PROS_INPUT_FLAG_RELEASE);
+    if (event->type == PROS_INPUT_POINTER)
+        return (event->flags & PROS_INPUT_FLAG_RELATIVE) != 0u &&
+               (event->flags & ~(PROS_INPUT_FLAG_RELATIVE |
+                   PROS_INPUT_FLAG_BUTTON1 | PROS_INPUT_FLAG_BUTTON2 |
+                   PROS_INPUT_FLAG_BUTTON3)) == 0u;
+    return 0;
+}
+
+int pros_input_submit_batch(const struct pros_input_event *events,
+                            uint32_t count)
+{
+    uint64_t irq_flags;
+    uint32_t used;
+
+    if (!events || count == 0u || count > PROS_INPUT_QUEUE_CAPACITY)
+        return PROS_INPUT_EINVAL;
+    for (uint32_t i = 0u; i < count; ++i)
+        if (!pros_input_event_valid(&events[i]))
+            return PROS_INPUT_EINVAL;
+
+    irq_flags = pros_ticket_lock_acquire(&input_queue_lock);
+    used = (uint32_t)(event_head - event_tail);
+    if (used > PROS_INPUT_QUEUE_CAPACITY ||
+        count > PROS_INPUT_QUEUE_CAPACITY - used) {
+        event_dropped += count;
+        pros_ticket_lock_release(&input_queue_lock, irq_flags);
+        return PROS_INPUT_ENOSPC;
+    }
+    for (uint32_t i = 0u; i < count; ++i)
+        event_queue[(event_head + i) & (PROS_INPUT_QUEUE_CAPACITY - 1u)] =
+            events[i];
+    event_head += count;
+    pros_ticket_lock_release(&input_queue_lock, irq_flags);
+    return PROS_INPUT_OK;
 }
 
 int pros_input_submit_key(uint16_t keycode, uint8_t pressed,
                           uint64_t timestamp)
 {
-    uint32_t head;
-    uint32_t tail;
     struct pros_input_event event;
-
     if (keycode == 0u || keycode > 0x1FFu || pressed > 1u)
         return PROS_INPUT_EINVAL;
-
-    head = __atomic_load_n(&event_head, __ATOMIC_RELAXED);
-    tail = __atomic_load_n(&event_tail, __ATOMIC_ACQUIRE);
-    if ((uint32_t)(head - tail) >= PROS_INPUT_QUEUE_CAPACITY) {
-        (void)__atomic_add_fetch(&event_dropped, 1u, __ATOMIC_RELAXED);
-        return PROS_INPUT_ENOSPC;
-    }
-
     event.version = PROSENJIT_INPUT_ABI_VERSION;
     event.type = PROS_INPUT_KEY;
     event.timestamp = timestamp;
     event.value0 = (int32_t)keycode;
     event.value1 = 0;
     event.flags = pressed ? PROS_INPUT_FLAG_PRESS : PROS_INPUT_FLAG_RELEASE;
-    event_queue[head & (PROS_INPUT_QUEUE_CAPACITY - 1u)] = event;
-    __atomic_store_n(&event_head, head + 1u, __ATOMIC_RELEASE);
-    return PROS_INPUT_OK;
+    return pros_input_submit_batch(&event, 1u);
+}
+
+int pros_input_submit_pointer(int16_t delta_x, int16_t delta_y,
+                              uint8_t buttons, uint64_t timestamp)
+{
+    struct pros_input_event event;
+    if ((buttons & (uint8_t)~0x07u) != 0u)
+        return PROS_INPUT_EINVAL;
+    event.version = PROSENJIT_INPUT_ABI_VERSION;
+    event.type = PROS_INPUT_POINTER;
+    event.timestamp = timestamp;
+    event.value0 = delta_x;
+    event.value1 = delta_y;
+    event.flags = PROS_INPUT_FLAG_RELATIVE |
+        ((buttons & 0x01u) ? PROS_INPUT_FLAG_BUTTON1 : 0u) |
+        ((buttons & 0x02u) ? PROS_INPUT_FLAG_BUTTON2 : 0u) |
+        ((buttons & 0x04u) ? PROS_INPUT_FLAG_BUTTON3 : 0u);
+    return pros_input_submit_batch(&event, 1u);
 }
 
 int pros_input_ps2_scancode(uint8_t scancode, uint64_t timestamp)
@@ -87,35 +142,102 @@ int pros_input_ps2_scancode(uint8_t scancode, uint64_t timestamp)
     return pros_input_submit_key(keycode, (uint8_t)!released, timestamp);
 }
 
+int pros_input_reserve_events(struct pros_input_event *events,
+                              uint32_t capacity,
+                              struct pros_input_batch *batch)
+{
+    uint64_t irq_flags;
+    uint32_t available, count;
+
+    if (!events || !batch || capacity == 0u ||
+        capacity > PROS_INPUT_QUEUE_CAPACITY)
+        return PROS_INPUT_EINVAL;
+    batch->tail = 0u;
+    batch->count = 0u;
+    batch->active = 0u;
+
+    irq_flags = pros_ticket_lock_acquire(&input_queue_lock);
+    if (input_consumer_reserved) {
+        pros_ticket_lock_release(&input_queue_lock, irq_flags);
+        return PROS_INPUT_EBUSY;
+    }
+    available = (uint32_t)(event_head - event_tail);
+    if (available > PROS_INPUT_QUEUE_CAPACITY) {
+        pros_ticket_lock_release(&input_queue_lock, irq_flags);
+        return PROS_INPUT_EIO;
+    }
+    count = available < capacity ? available : capacity;
+    if (count == 0u) {
+        pros_ticket_lock_release(&input_queue_lock, irq_flags);
+        return PROS_INPUT_ENOENT;
+    }
+    for (uint32_t i = 0u; i < count; ++i)
+        events[i] = event_queue[(event_tail + i) &
+                                (PROS_INPUT_QUEUE_CAPACITY - 1u)];
+    input_consumer_reserved = 1u;
+    batch->tail = event_tail;
+    batch->count = count;
+    batch->active = 1u;
+    pros_ticket_lock_release(&input_queue_lock, irq_flags);
+    return PROS_INPUT_OK;
+}
+
+int pros_input_commit_events(struct pros_input_batch *batch)
+{
+    uint64_t irq_flags;
+    int rc = PROS_INPUT_EIO;
+
+    if (!batch || !batch->active || batch->count == 0u)
+        return PROS_INPUT_EINVAL;
+    irq_flags = pros_ticket_lock_acquire(&input_queue_lock);
+    if (input_consumer_reserved && event_tail == batch->tail &&
+        batch->count <= (uint32_t)(event_head - event_tail)) {
+        event_tail += batch->count;
+        input_consumer_reserved = 0u;
+        rc = PROS_INPUT_OK;
+    }
+    pros_ticket_lock_release(&input_queue_lock, irq_flags);
+    batch->active = 0u;
+    return rc;
+}
+
+void pros_input_cancel_events(struct pros_input_batch *batch)
+{
+    uint64_t irq_flags;
+    if (!batch || !batch->active)
+        return;
+    irq_flags = pros_ticket_lock_acquire(&input_queue_lock);
+    if (input_consumer_reserved && event_tail == batch->tail)
+        input_consumer_reserved = 0u;
+    pros_ticket_lock_release(&input_queue_lock, irq_flags);
+    batch->active = 0u;
+}
+
 int pros_input_read_events(struct pros_input_event *events,
                            uint32_t capacity, uint32_t *count_out)
 {
-    uint32_t tail;
-    uint32_t head;
-    uint32_t count = 0u;
-
+    struct pros_input_batch batch;
+    int rc;
     if (count_out)
         *count_out = 0u;
-    if (!events || !count_out || capacity == 0u ||
-        capacity > PROS_INPUT_QUEUE_CAPACITY)
+    if (!events || !count_out)
         return PROS_INPUT_EINVAL;
-
-    tail = __atomic_load_n(&event_tail, __ATOMIC_RELAXED);
-    head = __atomic_load_n(&event_head, __ATOMIC_ACQUIRE);
-    while (tail != head && count < capacity) {
-        events[count++] =
-            event_queue[tail & (PROS_INPUT_QUEUE_CAPACITY - 1u)];
-        ++tail;
-    }
-    if (count != 0u)
-        __atomic_store_n(&event_tail, tail, __ATOMIC_RELEASE);
-    *count_out = count;
-    return count == 0u ? PROS_INPUT_ENOENT : PROS_INPUT_OK;
+    rc = pros_input_reserve_events(events, capacity, &batch);
+    if (rc != PROS_INPUT_OK)
+        return rc;
+    *count_out = batch.count;
+    rc = pros_input_commit_events(&batch);
+    if (rc != PROS_INPUT_OK)
+        *count_out = 0u;
+    return rc;
 }
 
 uint64_t pros_input_dropped_count(void)
 {
-    return __atomic_load_n(&event_dropped, __ATOMIC_ACQUIRE);
+    uint64_t irq_flags = pros_ticket_lock_acquire(&input_queue_lock);
+    uint64_t dropped = event_dropped;
+    pros_ticket_lock_release(&input_queue_lock, irq_flags);
+    return dropped;
 }
 
 int pros_input_selftest(void)
