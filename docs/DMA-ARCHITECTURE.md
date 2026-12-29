@@ -144,4 +144,4 @@ EP0 control transfers synchronize setup/data TRBs in the endpoint ring before
 the endpoint doorbell. Control payloads are synchronized in the correct
 direction before submission and IN payloads are synchronized for CPU access
 after successful completion. An EP0 synchronization/completion failure latches
-an EP0-poison flag to prevent reuse of uncertain transfer state.
+an EP0-poison flag to prevent reuse of uncertain transfer state, including after timeout.
