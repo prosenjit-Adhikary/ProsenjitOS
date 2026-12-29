@@ -446,7 +446,7 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   # Legacy input/PIC changes affect a hardware IRQ and must run the
   # source contract plus ISO and native BIOS boot paths.
   case "$path" in
-    kernel/input.c|kernel/include/input.h|kernel/pic.c|kernel/include/pic.h|kernel/idt.asm|scripts/test_timer_irq_assembly.sh)
+    kernel/input.c|kernel/include/input.h|kernel/pic.c|kernel/include/pic.h|kernel/idt.asm|kernel/kernel.c|scripts/test_timer_irq_assembly.sh)
       kernel_build=true
       iso_build=true
       iso_boot=true
