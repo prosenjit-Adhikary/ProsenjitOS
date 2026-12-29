@@ -467,9 +467,17 @@ int pros_boot_v1_decode_bios_edd_path_locator(
         !(type_ata || type_atapi || type_scsi || type_usb || type_1394 || type_fibre))
         return -7;
     if (host_pci) {
-        if (locator->interface_path[1] > 31u ||
+        /*
+         * EDD 3.0 PCI interface path: bus, slot, function, channel.
+         * Channel 0/1 identifies primary/secondary IDE interfaces on the
+         * same controller BDF. This kernel's legacy PIO path supports only
+         * those two channels; the remaining four bytes are reserved.
+         */
+        if (locator->interface_path[0] == 0xFFu ||
+            locator->interface_path[1] > 31u ||
             locator->interface_path[2] > 7u ||
-            !all_zero(locator->interface_path + 3u, 5u))
+            locator->interface_path[3] > 1u ||
+            !all_zero(locator->interface_path + 4u, 4u))
             return -8;
     } else if ((locator->interface_path[0] == 0u &&
                 locator->interface_path[1] == 0u) ||
