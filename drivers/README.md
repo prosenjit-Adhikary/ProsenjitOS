@@ -38,13 +38,18 @@ as native ProsenjitOS kernel drivers.
   platform-bus INPUT driver. It reuses the Set-1 decoder, bounded input-event
   queue, IRQ1 handler and PIC EOI path. Probe requires controller setup and
   keyboard ACK; rollback/remove mask IRQ1 and leave the first port disabled.
-- xHCI controller discovery/ownership and USB MSC pieces exist, but they do not
-  constitute a complete USB device/HID stack.
+- xHCI controller discovery/ownership, USB MSC pieces, a bounded USB HID boot
+  interface descriptor parser, and boot keyboard/mouse report decoders exist.
+  Their host tests validate parsing/decoding only; live HID interface
+  configuration, interrupt-IN transfer scheduling and delivery from xHCI into
+  the input queue are not integrated.
 
-The PS/2 event queue is currently kernel-internal. A process-facing input API
-and delivery into the native desktop/application event loop are not implemented
-or claimed by this driver milestone. The QEMU boot check proves the native
-driver binds; it is not a physical keyboard key-injection acceptance test.
+The input event queue has a privileged PROSENJIT_SYS_INPUT_READ syscall. The
+default syscall policy denies it to ordinary processes; an authorized policy
+must explicitly grant access. A native desktop/application event consumer and
+physical keyboard/mouse injection acceptance are not implemented. The QEMU
+boot check proves the PS/2 native driver binds; it does not prove live USB HID
+delivery.
 
 ## SMP and lifetime boundary
 
@@ -67,7 +72,7 @@ require their owning modules to remain resident.
 
 ## Remaining hardware and platform work
 
-Generic USB HID enumeration/input, a production physical NIC, AHCI, NVMe,
+Live generic USB HID enumeration/transfer delivery, a production physical NIC, AHCI, NVMe,
 hardware audio, GPU acceleration, generic DMA/IOMMU mediation, dynamic driver
 module loading/unloading and isolated user-mode drivers remain separate
 hardware/security workstreams. The offline compatibility bundle currently
