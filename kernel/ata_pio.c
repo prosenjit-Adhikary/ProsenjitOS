@@ -952,8 +952,6 @@ int pros_ata_pio_probe(struct pros_ata_pio *ata)
 int pros_ata_pio_selftest(void)
 {
     uint16_t ctrl_base = 0u;
-    struct pros_ata_pio ata;
-    uint8_t sector[512];
     struct pros_ata_pio lock_probe = {0};
     uint64_t trace_lba = 0u;
     uint32_t trace_count = 0u;
@@ -1003,18 +1001,10 @@ int pros_ata_pio_selftest(void)
         ata_drq_terminal_status(ATA_SR_DRQ | ATA_SR_RDY) != PROS_ATA_OK)
         return PROS_ATA_EIO;
 
-    int rc = pros_ata_pio_probe(&ata);
-    if (rc != PROS_ATA_OK)
-        return rc;
-
-    if (block_device_read(&ata.block, 0u, 1u, sector) != PROS_BLOCK_OK)
-        return PROS_ATA_EIO;
-
-    /* A real disk read must provide the conventional MBR signature or a
-     * non-partitioned volume may be present. Do not guess a filesystem. */
-    if ((sector[510] != 0x55u || sector[511] != 0xAAu) &&
-        !(sector[0] == 0u && sector[1] == 0u))
-        return PROS_ATA_EIO;
+    /* Hardware access is deliberately excluded from this self-test. The
+     * caller probes only after resolving the firmware EDD locator to a live
+     * controller/channel/unit; probing primary-master here would bypass that
+     * identity check and could touch an unrelated disk. */
 
     return PROS_ATA_OK;
 }
