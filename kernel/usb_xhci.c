@@ -1777,6 +1777,8 @@ int pros_xhci_runtime_access_selftest(void) {
     volatile uint8_t *bytes = (volatile uint8_t *)mmio;
 
     controller.initialized = 1u;
+    controller.ownership_claimed = 1u;
+    controller.legacy_smi_disabled = 1u;
     controller.reset_complete = 1u;
     controller.bar.virtual_address = (uint64_t)(uintptr_t)bytes;
     controller.bar.size = sizeof(mmio);
