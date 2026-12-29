@@ -791,18 +791,43 @@ static int ata_multi_sector_fault_selftest(void)
     return PROS_ATA_OK;
 }
 
-int pros_ata_pio_probe(struct pros_ata_pio *ata)
+/*
+ * BIOS EDD 3.0 ISA/ATA paths identify the task-file base and unit. Only the
+ * two architecturally conventional legacy channels are supported here;
+ * native-mode PCI IDE and non-ATA transports require their own controller
+ * discovery and are deliberately not guessed from these port numbers.
+ */
+static int ata_legacy_port_pair(uint16_t io_base, uint8_t drive,
+                                uint16_t *ctrl_base)
 {
+    if (!ctrl_base || drive > 1u)
+        return PROS_ATA_EINVAL;
+    if (io_base == ATA_PRIMARY_BASE)
+        *ctrl_base = ATA_PRIMARY_CTRL;
+    else if (io_base == 0x170u)
+        *ctrl_base = 0x376u;
+    else
+        return PROS_ATA_ENOTSUP;
+    return PROS_ATA_OK;
+}
+
+int pros_ata_pio_probe_legacy(struct pros_ata_pio *ata,
+                              uint16_t io_base, uint8_t drive)
+{
+    uint16_t ctrl_base;
     int rc;
     if (!ata)
         return PROS_ATA_EINVAL;
+    rc = ata_legacy_port_pair(io_base, drive, &ctrl_base);
+    if (rc != PROS_ATA_OK)
+        return rc;
 
     /* Probe always selects native port I/O; injected ops are test-only. */
     ata->io_ops = 0;
     ata->io_context = 0;
-    ata->io_base = ATA_PRIMARY_BASE;
-    ata->ctrl_base = ATA_PRIMARY_CTRL;
-    ata->drive = 0u;
+    ata->io_base = io_base;
+    ata->ctrl_base = ctrl_base;
+    ata->drive = drive;
     ata->lba48 = 0u;
     ata->flush_command = 0u;
     __atomic_store_n(&ata->io_lock, 0u, __ATOMIC_RELAXED);
@@ -821,13 +846,32 @@ int pros_ata_pio_probe(struct pros_ata_pio *ata)
         ? PROS_ATA_OK : PROS_ATA_EIO;
 }
 
+int pros_ata_pio_probe(struct pros_ata_pio *ata)
+{
+    return pros_ata_pio_probe_legacy(ata, ATA_PRIMARY_BASE, 0u);
+}
+
 int pros_ata_pio_selftest(void)
 {
+    uint16_t ctrl_base = 0u;
     struct pros_ata_pio ata;
     uint8_t sector[512];
     struct pros_ata_pio lock_probe = {0};
     uint64_t trace_lba = 0u;
     uint32_t trace_count = 0u;
+
+    if (ata_legacy_port_pair(ATA_PRIMARY_BASE, 0u, &ctrl_base) != PROS_ATA_OK ||
+        ctrl_base != ATA_PRIMARY_CTRL ||
+        ata_legacy_port_pair(ATA_PRIMARY_BASE, 1u, &ctrl_base) != PROS_ATA_OK ||
+        ctrl_base != ATA_PRIMARY_CTRL ||
+        ata_legacy_port_pair(0x170u, 0u, &ctrl_base) != PROS_ATA_OK ||
+        ctrl_base != 0x376u ||
+        ata_legacy_port_pair(0x170u, 1u, &ctrl_base) != PROS_ATA_OK ||
+        ctrl_base != 0x376u ||
+        ata_legacy_port_pair(0x1E8u, 0u, &ctrl_base) != PROS_ATA_ENOTSUP ||
+        ata_legacy_port_pair(ATA_PRIMARY_BASE, 2u, &ctrl_base) != PROS_ATA_EINVAL ||
+        ata_legacy_port_pair(ATA_PRIMARY_BASE, 0u, 0) != PROS_ATA_EINVAL)
+        return PROS_ATA_EIO;
 
     if (!ata_io_try_lock(&lock_probe) || ata_io_try_lock(&lock_probe))
         return PROS_ATA_EIO;
