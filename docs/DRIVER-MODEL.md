@@ -188,7 +188,10 @@ INPUT-class driver (`ps2-8042-keyboard`). It reuses the existing Set-1 decoder,
 bounded input queue, and PIC IRQ1/vector 33 handler. Boot initializes the
 queue first, then the driver manager probes/binds the controller after the
 registry self-test. Probe rollback and remove mask IRQ1 and leave the first
-8042 port disabled.
+8042 port disabled. The event queue remains kernel-internal: a process-facing
+input API and delivery into the native desktop/application event loop are not
+implemented by this milestone. The native BIOS QEMU marker proves driver bind,
+not physical key-injection delivery.
 The xHCI host-controller work is a separate controller foundation and does not
 imply a complete USB device-class stack. Generic USB HID, native NIC, AHCI/NVMe,
 and GPU acceleration drivers are not yet claimed. There is no vendor Windows

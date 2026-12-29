@@ -26,33 +26,54 @@ Bus discovery
 -> generic subsystem contract
 
 Native drivers are the primary path. Compatibility drivers must use an explicit
-adapter boundary; vendor Windows .sys binaries are never treated as native
-ProsenjitOS kernel drivers.
+adapter boundary; vendor Windows .sys and Linux .ko binaries are never treated
+as native ProsenjitOS kernel drivers.
 
-The current ATA PIO implementation remains a block-device provider; the boot
-framebuffer backend is a native display driver. The legacy PS/2 8042 keyboard
-path is now registered as a native platform-bus INPUT driver and reuses the
-existing Set-1 decoder and PIC IRQ1 route. The xHCI controller foundation is
-not a claim of complete USB HID support. Generic USB HID, native NIC, AHCI and
-NVMe driver support remain future work.
+## Implemented hardware paths
 
-Do not add a vendor-specific driver just to satisfy a roadmap checkbox. A driver
-must have a defined hardware match, lifecycle, security boundary and regression
-test.
+- ATA PIO is the implemented block-device provider and is covered by the native
+  BIOS persistence test.
+- The boot framebuffer backend is the native display path.
+- The legacy i8042/PS/2 first-port keyboard is registered through the native
+  platform-bus INPUT driver. It reuses the Set-1 decoder, bounded input-event
+  queue, IRQ1 handler and PIC EOI path. Probe requires controller setup and
+  keyboard ACK; rollback/remove mask IRQ1 and leave the first port disabled.
+- xHCI controller discovery/ownership and USB MSC pieces exist, but they do not
+  constitute a complete USB device/HID stack.
 
-## Registry ownership rules
+The PS/2 event queue is currently kernel-internal. A process-facing input API
+and delivery into the native desktop/application event loop are not implemented
+or claimed by this driver milestone. The QEMU boot check proves the native
+driver binds; it is not a physical keyboard key-injection acceptance test.
 
-Driver metadata and device descriptors are copied into registry-owned slots.
-Use `pros_device_get_ref()` / `pros_device_put()` for retained device access.
+## SMP and lifetime boundary
+
+The driver/device registry metadata, driver/device reference counts, device
+permission-broker grant table and PIC mask read-modify-write state are protected
+by fair ticket locks. Lifecycle callbacks execute outside the registry lock
+under BINDING/UNBINDING reservations; registry mutations fail closed while a
+callback is active.
+
+Use `pros_device_get_ref()` / `pros_device_put()` and
+`pros_driver_find_ref()` / `pros_driver_put_ref()` for retained registry
+objects. Unbind/unregister must refuse while references are outstanding.
 Resource-owning drivers must implement `probe_abort` to undo partial probe
-failure. Opaque bus/driver contexts and callback code retain their external
-owner-lifetime requirements. The current registry remains single-CPU only; it
-must not be treated as SMP-safe until a dedicated synchronization layer lands.
+failure.
 
-## Immediate driver work
+These locks protect registry/broker/PIC metadata only. They do not make
+arbitrary driver internals, callbacks, interrupt handlers, MMIO or DMA buffers
+automatically SMP-safe. Callback code and opaque bus/driver contexts still
+require their owning modules to remain resident.
 
-The first registered PS/2 input driver is in progress on the stacked driver
-branch. Next, add a generic USB HID class driver only after xHCI interrupt,
-transfer-ring, endpoint cancellation and device-removal quiescence are
-validated. A native NIC (starting with a clearly emulated PCI model) and
-AHCI/NVMe storage remain separate hardware-tested workstreams.
+## Remaining hardware and platform work
+
+Generic USB HID enumeration/input, a production physical NIC, AHCI, NVMe,
+hardware audio, GPU acceleration, generic DMA/IOMMU mediation, dynamic driver
+module loading/unloading and isolated user-mode drivers remain separate
+hardware/security workstreams. Driver package staging/admission is not the same
+as runtime hardware-driver support.
+
+Do not add a vendor-specific driver just to satisfy a roadmap checkbox. Every
+new driver must have an exact hardware match, resource/interrupt/DMA ownership,
+lifecycle rollback/teardown, a defined security boundary and emulated or
+physical-device regression tests.

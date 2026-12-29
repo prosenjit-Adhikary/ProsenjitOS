@@ -4762,10 +4762,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     if (pros_driver_hwid_selftest() != PROS_DRIVER_OK) {
-        serial_write("ProsenjitOS: ERROR hardware-ID capability catalogue self-test failed\\n");
+        serial_write("ProsenjitOS: ERROR hardware-ID capability catalogue self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: hardware-ID capability catalogue self-test passed\\n");
+    serial_write("ProsenjitOS: hardware-ID capability catalogue self-test passed\n");
     if (service_manager_selftest() != PROS_SERVICE_OK) {
         serial_write("ProsenjitOS: ERROR service manager self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
@@ -4789,16 +4789,16 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR display-device binding self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: display-device binding self-test passed\\n");
+    serial_write("ProsenjitOS: display-device binding self-test passed\n");
 
     {
         int keyboard_rc = pros_ps2_keyboard_driver_register();
         if (keyboard_rc == PROS_DRIVER_OK) {
-            serial_write("ProsenjitOS: PS/2 keyboard input IRQ1 online; native INPUT driver bound\\n");
+            serial_write("ProsenjitOS: PS/2 keyboard input IRQ1 online; native INPUT driver bound\n");
         } else {
             serial_write("ProsenjitOS: PS/2 keyboard unavailable rc=");
             serial_hex64((uint64_t)(int64_t)keyboard_rc);
-            serial_write("\\n");
+            serial_write("\n");
         }
     }
 
