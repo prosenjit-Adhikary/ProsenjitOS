@@ -123,6 +123,13 @@ gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
 "$BUILD/apic_msr_guard_test"
 "$BUILD/boot_protocol_test"
 
+# Exercise EDD3 PCI BDF/channel/unit matching with live config-space snapshots.
+gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
+    -I"$ROOT/include" -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/ata_pio.c" "$ROOT/tests/ata_edd_match_test.c" \
+    -Wl,--gc-sections -o "$BUILD/ata_edd_match_test"
+"$BUILD/ata_edd_match_test"
+
 # Exercise fail-closed native-root candidate policy with an isolated host probe.
 gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
     -I"$ROOT/include" -I"$ROOT/kernel/include" \
