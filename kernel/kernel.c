@@ -1867,6 +1867,14 @@ static void kernel_ap_admission_report_failure(
     serial_hex64(logical_id);
     serial_write("; runtime-online=");
     serial_hex64(pros_cpu_runtime_online_count(&boot_cpu_runtime_state));
+    serial_write("; registry-address=");
+    serial_hex64((uint64_t)(uintptr_t)&boot_cpu_local_registry);
+    serial_write("; registry-alignment=");
+    serial_hex64((uint64_t)((uintptr_t)&boot_cpu_local_registry & 63u));
+    serial_write("; registry-count=");
+    serial_hex64(boot_cpu_local_registry.count);
+    serial_write("; registry-bsp-index=");
+    serial_hex64(boot_cpu_local_registry.bsp_index);
     serial_write("; local-registry=");
     serial_hex64((uint64_t)(int64_t)pros_cpu_local_validate(
         &boot_cpu_local_registry));
