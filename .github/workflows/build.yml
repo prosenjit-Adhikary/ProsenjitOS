@@ -959,10 +959,14 @@ jobs:
           fi
 
           require_native_log "ProsenjitOS: ProsenjitOS Boot Protocol v1 validated"
-          require_native_log "ProsenjitOS: BIOS EDD boot-device hint validated (firmware-local only; not a block-device identity)"
+          if ! grep -Fq "ProsenjitOS: BIOS EDD boot-device hint validated (firmware-local only; not a block-device identity)" build/native-qemu-serial.log && ! grep -Fq "ProsenjitOS: BIOS EDD 3.0 path hint validated; live PCI match deferred" build/native-qemu-serial.log; then
+            echo "::error::Native BIOS handoff did not publish a validated EDD1 or EDD3 firmware locator"
+            exit 1
+          fi
           require_native_log "ProsenjitOS: ATA PIO real-disk block path self-test passed"
           require_native_log "ProsenjitOS: native filesystem LBA boundary diagnostic passed"
           require_native_log "ProsenjitOS: ATA PIO -> MBR -> ProsenjitFS persistent mount test passed"
+          require_native_log "ProsenjitOS: production ProsenjitFS root mounted; init root/cwd attached and bounded path lookup passed"
           # Native stage-2 currently supplies no RSDP in Boot Protocol v1;
           # the kernel must safely skip optional ACPI discovery on this path.
           # GRUB/Multiboot2 separately verifies that a reserved RSDT is denied
