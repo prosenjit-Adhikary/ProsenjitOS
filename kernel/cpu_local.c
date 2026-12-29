@@ -184,7 +184,8 @@ int pros_cpu_local_timer_stats_snapshot(
 }
 
 static int pros_cpu_local_validate_record(
-    const struct pros_cpu_local_registry *registry, uint32_t i)
+    const struct pros_cpu_local_registry *registry, uint32_t i,
+    uint32_t timer_stats_max_attempts)
 {
     const struct pros_cpu_local *cpu;
     uint32_t online;
@@ -203,7 +204,8 @@ static int pros_cpu_local_validate_record(
         return PROS_CPU_LOCAL_EINVAL;
 
     cpu = &registry->cpus[i];
-    timer_stats_rc = pros_cpu_local_timer_stats_snapshot(cpu, &timer_stats);
+    timer_stats_rc = pros_cpu_local_timer_stats_snapshot_retry(
+        cpu, &timer_stats, timer_stats_max_attempts);
     if (timer_stats_rc != PROS_CPU_LOCAL_OK)
         return timer_stats_rc;
     online = __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE);
@@ -295,7 +297,9 @@ static int pros_cpu_local_validate_record(
     return PROS_CPU_LOCAL_OK;
 }
 
-int pros_cpu_local_validate(const struct pros_cpu_local_registry *registry)
+int pros_cpu_local_validate_retry(
+    const struct pros_cpu_local_registry *registry,
+    uint32_t timer_stats_max_attempts)
 {
     uint32_t online_count = 0u;
     uint32_t bsp_count = 0u;
@@ -303,14 +307,16 @@ int pros_cpu_local_validate(const struct pros_cpu_local_registry *registry)
     if (!registry || ((uintptr_t)registry & 63u) != 0u ||
         registry->count == 0u ||
         registry->count > PROS_CPU_TOPOLOGY_MAX_CPUS ||
-        registry->bsp_index >= registry->count)
+        registry->bsp_index >= registry->count ||
+        timer_stats_max_attempts == 0u)
         return PROS_CPU_LOCAL_EINVAL;
 
     for (uint32_t i = 0u; i < registry->count; ++i) {
         const struct pros_cpu_local *cpu = &registry->cpus[i];
         const uint32_t online =
             __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE);
-        const int record_rc = pros_cpu_local_validate_record(registry, i);
+        const int record_rc = pros_cpu_local_validate_record(
+            registry, i, timer_stats_max_attempts);
 
         if (record_rc != PROS_CPU_LOCAL_OK)
             return record_rc;
@@ -330,6 +336,13 @@ int pros_cpu_local_validate(const struct pros_cpu_local_registry *registry)
     if (bsp_count != 1u || online_count == 0u)
         return PROS_CPU_LOCAL_EFORMAT;
     return PROS_CPU_LOCAL_OK;
+}
+
+int pros_cpu_local_validate(const struct pros_cpu_local_registry *registry)
+{
+    /* Keep ordinary lookups bounded and fail-fast. Boot admission can opt in
+     * to the longer retry window used by the AP startup/timer gates. */
+    return pros_cpu_local_validate_retry(registry, 128u);
 }
 
 int pros_cpu_local_find_apic_id(
@@ -462,7 +475,7 @@ int pros_cpu_local_current_xapic(
      * startup fields belonging to other offline APs. This preserves fail-closed
      * admission while allowing sibling APs to initialize private state.
      */
-    rc = pros_cpu_local_validate_record(registry, cpu->logical_id);
+    rc = pros_cpu_local_validate_record(registry, cpu->logical_id, 128u);
     if (rc != PROS_CPU_LOCAL_OK)
         return rc;
 
