@@ -15,7 +15,6 @@ for expected in \
     'cmp bx, 0xAA55' \
     'test cx, 0x0001' \
     'cmp ah, 0x21' \
-    'cmp byte [edd_version], 0x30' \
     'test word [edd_features], 0x0004' \
     'mov word [edd_params], 0x0042' \
     'mov ah, 0x48' \
@@ -71,4 +70,4 @@ for expected in \
     }
 done
 
-echo "ProsenjitOS: native Stage-2 EDD 1.1/3.0 probe, path validation, and BED1/EDP3 handoff source invariants passed"
+echo "ProsenjitOS: native Stage-2 EDD 1.1/2.3+ capability probe, path validation, and BED1/EDP3 handoff source invariants passed"
