@@ -513,8 +513,6 @@ collect_bios_edd:
     jz .done
 
     mov byte [edd_valid], 1
-    cmp byte [edd_version], 0x30
-    jb .done
     test word [edd_features], 0x0004
     jz .done
     cmp word [edd_params], 0x0042
