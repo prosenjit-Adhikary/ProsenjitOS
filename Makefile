@@ -69,7 +69,5 @@ netdev-concurrency-test:
 # Host-side Set-1 input queue and USB HID boot-report decoder regression tests.
 input-unit-test:
 	mkdir -p $(BUILD_DIR)
-	$(CC) -DPROSENJIT_HOST_TEST -std=c11 -Wall -Wextra -Werror -pedantic -O2 -g \\
-		-Ikernel/include -Iinclude \\
-		kernel/input.c kernel/usb_hid.c tests/input_test.c -o $(BUILD_DIR)/input_test
+	$(CC) -DPROSENJIT_HOST_TEST -std=c11 -Wall -Wextra -Werror -pedantic -O2 -g -Ikernel/include -Iinclude kernel/input.c kernel/usb_hid.c tests/input_test.c -o $(BUILD_DIR)/input_test
 	$(BUILD_DIR)/input_test
