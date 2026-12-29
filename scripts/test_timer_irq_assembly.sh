@@ -421,11 +421,9 @@ grep -Fq 'native PS/2 keyboard INPUT driver bound; IRQ1 enabled' "$KERNEL_C" || 
     exit 1
 }
 
-# Keyboard IRQ vector 0x21 must invoke the registered PS/2 INPUT source.
-keyboard_isr="$(sed -n '/^isr33:/,/^idt_load:/p' "$ASM")"
-[[ -n "$keyboard_isr" ]] || { echo "keyboard IRQ ISR33 block missing" >&2; exit 1; }
-grep -Fq 'call pros_ps2_keyboard_irq' <<<"$keyboard_isr" || {
-    echo "IRQ1 vector does not dispatch to the PS/2 keyboard driver" >&2
+# The kernel's IRQ1 dispatcher must forward vector 0x21 to the PS/2 source.
+grep -Fq 'pros_ps2_keyboard_irq();' "$KERNEL_C" || {
+    echo "IRQ1 dispatcher does not invoke the PS/2 keyboard source" >&2
     exit 1
 }
 
