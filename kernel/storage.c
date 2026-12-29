@@ -578,10 +578,23 @@ int pros_storage_selftest(void)
         uint8_t empty_sector[512] = {0};
         struct pros_rootfs_snapshot held_snapshot = {0};
 
-        /* Leave exactly one valid native root candidate on the test disk. */
+        /*
+         * Formatting the second partition writes redundant superblocks at
+         * partition-relative blocks 0 and 1 (device LBAs 513 and 514).
+         * Clear both copies: a valid backup-only copy is intentionally
+         * sufficient for ProsenjitFS discovery and would otherwise leave a
+         * second root candidate, making the mount test ambiguous.
+         */
         if (block_device_write(&device, 513u, 1u, empty_sector) !=
-            PROS_BLOCK_OK)
+                PROS_BLOCK_OK ||
+            block_device_write(&device, 514u, 1u, empty_sector) !=
+                PROS_BLOCK_OK)
             return -12;
+        if (pros_storage_select_native_root(&device, &selected) !=
+                PROS_STORAGE_OK ||
+            selected.first_lba != 1u ||
+            selected.sector_count != 512u)
+            return -20;
         if (pros_storage_mount_native_root(&device) != PROS_STORAGE_OK)
             return -13;
         if (pros_storage_mount_native_root(&device) != PROS_STORAGE_EBUSY)
