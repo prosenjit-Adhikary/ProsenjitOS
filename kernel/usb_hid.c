@@ -143,8 +143,14 @@ int pros_usb_hid_decode_boot_keyboard(
     if (rc != PROS_USB_HID_OK)
         return rc;
 
-    for (uint8_t i = 0u; i < decoder->previous_key_count; ++i) {
-        uint16_t key = decoder->previous_keycodes[i];
+    /*
+     * Release ordinary keys before modifier keys. The boot report stores
+     * modifiers first, followed by the six-key array; walking it backwards
+     * prevents a consumer from observing Shift-up before the final key-up
+     * for a chord such as Shift+A.
+     */
+    for (uint8_t i = decoder->previous_key_count; i > 0u; --i) {
+        uint16_t key = decoder->previous_keycodes[i - 1u];
         if (!hid_key_present(current, current_count, key)) {
             events[event_count++] = (struct pros_input_event) {
                 PROSENJIT_INPUT_ABI_VERSION, PROS_INPUT_KEY, timestamp,
