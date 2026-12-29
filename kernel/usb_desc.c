@@ -521,7 +521,7 @@ int pros_usb_desc_selftest(void) {
         return -20;
     for (uint32_t i = 0u; i < sizeof(keyboard); ++i)
         bad_hid[i] = keyboard[i];
-    bad_hid[23] = 0u;
+    bad_hid[23] = 0x08u;
     if (pros_usb_hid_select_interface(bad_hid, sizeof(bad_hid), &hid) !=
             PROS_USB_DESC_EFORMAT)
         return -21;
