@@ -69,13 +69,13 @@ int main(void)
     struct fake_pci_config fake = {
         .bus = 2u, .slot = 3u, .function = 1u,
         .id_word = 0x70108086u,
-        .class_word = 0x01018A00u,
+        .class_word = 0x01010A00u,
         .fail_offset = 0xFFFFFFFFu
     };
     uint16_t io_base = 0xAAAAu;
     uint8_t drive = 0xAAu;
 
-    make_device(&devices[0], 0x8Au); /* Both channels in compatibility mode. */
+    make_device(&devices[0], 0x0Au); /* Both channels in compatibility mode. */
     make_locator(&locator, 0u, 0u);
     CHECK(pros_ata_pio_resolve_edd3_legacy(
         &locator, devices, 1u, fake_read32, &fake, &io_base, &drive) == PROS_ATA_OK);
@@ -88,8 +88,8 @@ int main(void)
     CHECK(io_base == 0x170u && drive == 1u && fake.reads == 2u);
 
     /* A native-mode channel is never silently redirected to compatibility I/O. */
-    fake.class_word = 0x01018B00u;
-    devices[0].prog_if = 0x8Bu;
+    fake.class_word = 0x01010E00u;
+    devices[0].prog_if = 0x0Eu;
     make_locator(&locator, 1u, 0u);
     io_base = 0xAAAAu; drive = 0xAAu;
     CHECK(pros_ata_pio_resolve_edd3_legacy(
@@ -97,15 +97,15 @@ int main(void)
     CHECK(io_base == 0xAAAAu && drive == 0xAAu);
 
     /* Stale inventory and wrong live class are rejected. */
-    fake.class_word = 0x01018A00u;
-    devices[0].prog_if = 0x89u;
+    fake.class_word = 0x01010A00u;
+    devices[0].prog_if = 0x09u;
     CHECK(pros_ata_pio_resolve_edd3_legacy(
         &locator, devices, 1u, fake_read32, &fake, &io_base, &drive) == PROS_ATA_EIO);
-    devices[0].prog_if = 0x8Au;
+    devices[0].prog_if = 0x0Au;
     fake.class_word = 0x01028A00u;
     CHECK(pros_ata_pio_resolve_edd3_legacy(
         &locator, devices, 1u, fake_read32, &fake, &io_base, &drive) == PROS_ATA_ENOTSUP);
-    fake.class_word = 0x01018A00u;
+    fake.class_word = 0x01010A00u;
 
     /* Missing BDF, duplicate BDF, and identity changes fail closed. */
     CHECK(pros_ata_pio_resolve_edd3_legacy(
