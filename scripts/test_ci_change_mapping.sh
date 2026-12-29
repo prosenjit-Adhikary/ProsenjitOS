@@ -529,7 +529,7 @@ run_case generic-dma-implementation kernel/dma.c \
   doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
 
 run_case generic-dma-api kernel/include/dma.h \
-  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
 
 run_case usb-generic-dma-bridge kernel/usb_dma.c \
   doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
