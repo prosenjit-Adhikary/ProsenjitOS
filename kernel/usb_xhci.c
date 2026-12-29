@@ -3157,7 +3157,6 @@ int pros_xhci_port_event_poll_selftest(void)
 {
     static uint64_t mmio[128] __attribute__((aligned(64)));
     struct pros_usb_dma_buffer table_dma = {0}, event_dma = {0};
-    struct pros_xhci_erst_entry *table;
     struct pros_xhci_trb *event_trbs;
     struct pros_xhci_erst erst;
     struct pros_xhci_dma_resources resources = {0};
@@ -3182,7 +3181,6 @@ int pros_xhci_port_event_poll_selftest(void)
         result = -2;
         goto out;
     }
-    table = (struct pros_xhci_erst_entry *)table_dma.virtual_address;
     event_trbs = (struct pros_xhci_trb *)event_dma.virtual_address;
 
     controller.initialized = 1u;
