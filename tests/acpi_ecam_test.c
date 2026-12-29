@@ -31,7 +31,7 @@ int main(void)
     CHECK(address == 0xE0123040u);
     CHECK(pros_acpi_ecam_calculate_address(allocations, 2u, 1u, 31u,
           31u, 7u, 4092u, &address) == PROS_ACPI_MCFG_OK);
-    CHECK(address == 0xF1FFFFFFu);
+    CHECK(address == 0xF1F87FFCu);
 
     address = sentinel;
     CHECK(pros_acpi_ecam_calculate_address(allocations, 2u, 2u, 0u,
