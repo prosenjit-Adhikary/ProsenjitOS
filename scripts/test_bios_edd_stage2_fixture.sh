@@ -128,4 +128,4 @@ for case_id in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19; do
     echo "Stage-2 EDD firmware fixture case $case_id passed."
 done
 
-echo "Native Stage-2 EDD INT 13h firmware fixture suite passed (17 cases)."
+echo "Native Stage-2 EDD INT 13h firmware fixture suite passed (20 cases)."
