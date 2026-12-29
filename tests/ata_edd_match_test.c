@@ -45,6 +45,17 @@ static void make_locator(struct pros_boot_v1_bios_edd_path_locator *locator,
     locator->device_path[0] = drive;
 }
 
+static void make_isa_locator(struct pros_boot_v1_bios_edd_path_locator *locator,
+                              uint16_t io_base, uint8_t drive)
+{
+    memset(locator, 0, sizeof(*locator));
+    memcpy(locator->host_bus, "ISA", 4u);
+    memcpy(locator->interface_type, "ATA", 4u);
+    locator->interface_path[0] = (uint8_t)io_base;
+    locator->interface_path[1] = (uint8_t)(io_base >> 8);
+    locator->device_path[0] = drive;
+}
+
 static void make_device(struct pros_pci_device *device, uint8_t prog_if)
 {
     memset(device, 0, sizeof(*device));
