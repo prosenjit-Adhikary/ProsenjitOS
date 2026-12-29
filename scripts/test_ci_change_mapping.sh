@@ -9,7 +9,7 @@ trap 'rm -rf "$TMP"' EXIT
 assert_value() {
   local output_file="$1" key="$2" expected="$3"
   if ! grep -Fxq "$key=$expected" "$output_file"; then
-    echo "::error::Expected $key=$expected; got: $(grep -E "^$key=" "$output_file" || echo missing)" >&2
+    echo "::error::Mapping case '$CURRENT_CASE' (path '$CURRENT_PATH'): expected $key=$expected; got: $(grep -E "^$key=" "$output_file" || echo missing)" >&2
     return 1
   fi
 }
@@ -17,6 +17,9 @@ assert_value() {
 run_case() {
   local name="$1" path="$2"
   shift 2
+  CURRENT_CASE="$name"
+  CURRENT_PATH="$path"
+  echo "Checking CI mapping case: $CURRENT_CASE ($CURRENT_PATH)"
   local paths="$TMP/$name.paths" output="$TMP/$name.output"
   local -A expected=()
   local -a keys=(doc_check kernel_build desktop_tests framebuffer_tests security_service_tests pmm_tests paging_tests timer_tests fs_diag iso_build iso_boot native_build native_boot ci_mapping_tests qemu_policy_tests)
@@ -45,6 +48,18 @@ run_case docs-only docs/UNIFIED-OS-ARCHITECTURE.md \
 
 run_case kernel-runtime kernel/heap.c \
   kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+
+run_case acpi-root-table-runtime kernel/acpi_root.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+
+run_case acpi-mcfg-runtime kernel/acpi_mcfg.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+
+run_case acpi-ecam-abi kernel/include/acpi_ecam.h \
+  doc_check true kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+
+run_case acpi-ecam-host-test tests/acpi_ecam_test.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
 
 run_case shared-kernel-entry kernel/kernel.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
@@ -83,7 +98,7 @@ run_case address-space-header kernel/include/address_space.h \
   paging_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true desktop_tests true security_service_tests true timer_tests true
 
 run_case process-cr3-residency kernel/process.c \
-  paging_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true desktop_tests true security_service_tests true timer_tests true
+  doc_check true paging_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true desktop_tests true security_service_tests true timer_tests true
 
 run_case elf-process-constructor kernel/elf_loader.c \
   paging_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true desktop_tests true security_service_tests true timer_tests true
@@ -122,7 +137,7 @@ run_case gs-segment-state-source kernel/segment_state.c \
   kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true timer_tests true
 
 run_case gs-process-context kernel/process.c \
-  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true desktop_tests true security_service_tests true paging_tests true timer_tests true
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true desktop_tests true security_service_tests true paging_tests true timer_tests true
 
 run_case gs-segment-state-header kernel/include/user_segment_state.h \
   kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true timer_tests true
@@ -134,7 +149,7 @@ run_case gs-kernel-cpu-api kernel/include/kernel_cpu.h \
   kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true timer_tests true
 
 run_case gs-thread-state-header kernel/include/thread.h \
-  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
 
 run_case gs-segment-state-assembly scripts/test_segment_state_assembly.sh \
   kernel_build false iso_build false iso_boot false native_build false native_boot false fs_diag false timer_tests true
@@ -164,19 +179,19 @@ run_case lapic-probe-contract scripts/test_lapic_mmio_probe_contract.sh \
   kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
 
 run_case acpi-madt-host-test tests/acpi_madt_test.c \
-  kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+  doc_check true kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
 
 run_case acpi-root-host-test tests/acpi_root_test.c \
-  kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+  doc_check true kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
 
 run_case acpi-memory-host-test tests/acpi_memory_test.c \
-  kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+  doc_check true kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
 
 run_case grub-adapter-memory-types tests/grub_boot_adapter_test.c \
   kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
 
 run_case acpi-multiboot2-rsdp-test tests/acpi_boot_test.c \
-  kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+  doc_check true kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
 
 run_case linker-layout kernel/linker.ld \
   kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
@@ -268,16 +283,16 @@ run_case pci-lock-runtime kernel/pci.c \
 run_case ticket-lock-kernel-header kernel/include/ticket_lock.h \
   doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
 run_case scheduler-admission-header kernel/include/scheduler_cpu_admission.h \
-  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
 
 run_case scheduler-admission-host-test tests/scheduler_cpu_admission_test.c \
-  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
 
 run_case scheduler-runqueue-lock kernel/thread.c \
-  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
 
 run_case scheduler-lock-contract scripts/test_smp_scheduler_lock_contract.sh \
-  doc_check false kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
 
 run_case irq-state-architecture-contract kernel/include/irq_state.h \
   doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
@@ -310,7 +325,7 @@ run_case gs-segment-state-source kernel/segment_state.c \
   kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true timer_tests true
 
 run_case gs-process-context kernel/process.c \
-  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true desktop_tests true security_service_tests true paging_tests true timer_tests true
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true desktop_tests true security_service_tests true paging_tests true timer_tests true
 
 run_case gs-segment-state-header kernel/include/user_segment_state.h \
   kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true timer_tests true
@@ -322,7 +337,7 @@ run_case gs-kernel-cpu-api kernel/include/kernel_cpu.h \
   kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true timer_tests true
 
 run_case gs-thread-state-header kernel/include/thread.h \
-  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
 
 run_case gs-segment-state-assembly scripts/test_segment_state_assembly.sh \
   kernel_build false iso_build false iso_boot false native_build false native_boot false fs_diag false timer_tests true
@@ -334,19 +349,19 @@ run_case apic-base-host-test tests/apic_base_test.c \
   kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
 
 run_case acpi-madt-host-test tests/acpi_madt_test.c \
-  kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+  doc_check true kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
 
 run_case acpi-root-host-test tests/acpi_root_test.c \
-  kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+  doc_check true kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
 
 run_case acpi-memory-host-test tests/acpi_memory_test.c \
-  kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+  doc_check true kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
 
 run_case grub-adapter-memory-types tests/grub_boot_adapter_test.c \
   kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
 
 run_case acpi-multiboot2-rsdp-test tests/acpi_boot_test.c \
-  kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
+  doc_check true kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
 
 run_case linker-layout kernel/linker.ld \
   kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
@@ -439,16 +454,16 @@ run_case object-reference-host-test tests/object_lifetime_test.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
 
 run_case process-registry-source kernel/process.c \
-  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true paging_tests true desktop_tests true security_service_tests true
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true paging_tests true desktop_tests true security_service_tests true
 
 run_case process-registry-header kernel/include/process.h \
-  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
 
 run_case process-thread-admission kernel/thread.c \
-  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
 
 run_case process-reap-host-test tests/process_reap_admission_test.c \
-  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
 
 run_case ipc-channel-source kernel/ipc.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true paging_tests true

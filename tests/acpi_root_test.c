@@ -136,6 +136,37 @@ static int read_large_phys(void *context, uint64_t physical, size_t length,
     return -1;
 }
 
+static int test_duplicate_signature_rejected(void)
+{
+    struct memory memory = {0};
+    struct pros_acpi_table_result result;
+    struct pros_acpi_table_result sentinel;
+    uint8_t rsdp[36];
+
+    memory.count = 3u;
+    memory.regions[0].base = 0x1000u;
+    memory.regions[0].size = 52u;
+    init_sdt(memory.regions[0].bytes, "XSDT", 52u);
+    put64(memory.regions[0].bytes + 36u, 0x2000u);
+    put64(memory.regions[0].bytes + 44u, 0x3000u);
+    checksum(memory.regions[0].bytes, 52u, 9u);
+    memory.regions[1].base = 0x2000u;
+    memory.regions[1].size = 44u;
+    init_sdt(memory.regions[1].bytes, "APIC", 44u);
+    memory.regions[2].base = 0x3000u;
+    memory.regions[2].size = 44u;
+    init_sdt(memory.regions[2].bytes, "APIC", 44u);
+    init_rsdp2(rsdp, 0x1000u);
+
+    memset(&result, 0xA5, sizeof(result));
+    sentinel = result;
+    CHECK(pros_acpi_find_table(rsdp, sizeof(rsdp), read_phys, &memory,
+                               "APIC", &result) ==
+          PROS_ACPI_ROOT_EDUPLICATE);
+    CHECK(memcmp(&result, &sentinel, sizeof(result)) == 0);
+    return 0;
+}
+
 static int test_madt_at_last_root_entry(void)
 {
     uint8_t rsdp[36];
@@ -229,6 +260,22 @@ int main(void)
     CHECK(result.root_table_length == 44u && result.madt_length == 44u);
     CHECK(result.used_xsdt == 1u);
 
+    struct pros_acpi_table_result table_result = {0};
+    CHECK(pros_acpi_find_table(rsdp, sizeof(rsdp), read_admitted_phys,
+                               &admitted, "APIC", &table_result) ==
+          PROS_ACPI_ROOT_OK);
+    CHECK(table_result.root_table_phys == 0x1000u &&
+          table_result.table_phys == 0x2000u &&
+          table_result.table_length == 44u && table_result.used_xsdt == 1u);
+    struct pros_acpi_table_result table_sentinel;
+    memset(&table_result, 0x5A, sizeof(table_result));
+    table_sentinel = table_result;
+    CHECK(pros_acpi_find_table(rsdp, sizeof(rsdp), read_admitted_phys,
+                               &admitted, "MCFG", &table_result) ==
+          PROS_ACPI_ROOT_ENOTFOUND);
+    CHECK(memcmp(&table_result, &table_sentinel,
+                 sizeof(table_result)) == 0);
+
     sentinel = result;
     rsdp[8] ^= 1u;
     CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_admitted_phys,
@@ -285,6 +332,7 @@ int main(void)
                               &admitted, 0) == PROS_ACPI_ROOT_EINVAL);
 
     CHECK(test_madt_at_last_root_entry() == 0);
+    CHECK(test_duplicate_signature_rejected() == 0);
 
     /* ACPI root/candidate physical pointers are byte-addressed. Verify
      * unaligned firmware table locations are accepted by the bounded reader,
