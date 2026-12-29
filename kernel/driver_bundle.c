@@ -25,6 +25,7 @@ int pros_driver_bundle_admit_signed_package(
     enum pros_driver_bundle_source source,
     uint32_t major, uint32_t minor, uint32_t patch,
     const uint8_t *content, uint64_t content_length,
+    const char *source_locator,
     enum pros_signature_algorithm algorithm,
     const uint8_t *signature, uint64_t signature_length,
     const uint8_t *public_key, uint64_t public_key_length,
@@ -37,9 +38,10 @@ int pros_driver_bundle_admit_signed_package(
     int rc;
 
     if (!(flags & PROS_COMPAT_FLAG_SIGNED) || !name || !ids || !id_count ||
-        !content || !content_length || !signature || !signature_length ||
-        !public_key || !public_key_length || !metadata || !package_id_out ||
-        !valid_source(source))
+        !content || !content_length || !source_locator ||
+        !signature || !signature_length || !public_key || !public_key_length ||
+        !metadata || !package_id_out || !valid_source(source) ||
+        !bundle_locator_valid(source, source_locator, 0)
         return PROS_DRIVER_EINVAL;
 
     rc = pros_driver_compat_register_package(
@@ -57,22 +59,20 @@ int pros_driver_bundle_admit_signed_package(
     if (rc == PROS_DRIVER_OK)
         rc = pros_driver_compat_bind_admission(package_id, &record);
     if (rc == PROS_DRIVER_OK)
+        rc = pros_driver_compat_get_package(package_id, &package);
+    if (rc == PROS_DRIVER_OK && package.content_sha256_valid)
+        rc = pros_driver_bundle_add(package_id, source, major, minor, patch,
+                                    package.content_sha256);
+    else if (rc == PROS_DRIVER_OK)
+        rc = PROS_DRIVER_EIO;
+    if (rc == PROS_DRIVER_OK)
+        rc = pros_driver_bundle_set_source_locator(package_id, source_locator);
+    if (rc == PROS_DRIVER_OK)
         rc = pros_driver_compat_begin(package_id);
     if (rc == PROS_DRIVER_OK)
         rc = pros_driver_compat_verify(package_id);
     if (rc != PROS_DRIVER_OK) {
-        (void)pros_driver_compat_rollback(package_id);
-        (void)pros_driver_compat_unregister_package(package_id);
-        return rc;
-    }
-
-    rc = pros_driver_compat_get_package(package_id, &package);
-    if (rc == PROS_DRIVER_OK && package.content_sha256_valid)
-        rc = pros_driver_bundle_add(package_id, source, major, minor, patch,
-                                    package.content_sha256);
-    else
-        rc = PROS_DRIVER_EIO;
-    if (rc != PROS_DRIVER_OK) {
+        (void)pros_driver_bundle_remove(package_id);
         (void)pros_driver_compat_rollback(package_id);
         (void)pros_driver_compat_unregister_package(package_id);
         return rc;
@@ -467,6 +467,7 @@ int pros_driver_bundle_admit_package(
     enum pros_driver_bundle_source source,
     uint32_t major, uint32_t minor, uint32_t patch,
     const uint8_t *content, uint64_t content_length,
+    const char *source_locator,
     const struct pros_file_admission_record *policy_hint,
     uint32_t *package_id_out)
 {
@@ -477,7 +478,8 @@ int pros_driver_bundle_admit_package(
     int rc;
 
     if (!name || !ids || !id_count || !content || !content_length ||
-        !policy_hint || !package_id_out || !valid_source(source))
+        !source_locator || !policy_hint || !package_id_out ||
+        !valid_source(source) || !bundle_locator_valid(source, source_locator, 0))
         return PROS_DRIVER_EINVAL;
 
     /* Caller-supplied signature claims cannot create cryptographic trust. */
@@ -524,6 +526,8 @@ int pros_driver_bundle_admit_package(
     if (rc == PROS_DRIVER_OK)
         rc = pros_driver_bundle_add(
             package_id, source, major, minor, patch, package.content_sha256);
+    if (rc == PROS_DRIVER_OK)
+        rc = pros_driver_bundle_set_source_locator(package_id, source_locator);
     if (rc == PROS_DRIVER_OK)
         rc = pros_driver_compat_begin(package_id);
     if (rc == PROS_DRIVER_OK)
@@ -701,8 +705,8 @@ int pros_driver_bundle_selftest(void) {
                 PROS_COMPAT_PACKAGE_INF, PROS_COMPAT_MODEL_WDM,
                 "offline-import.inf", &import_id, 1u, 0u,
                 PROS_DRIVER_BUNDLE_REMOVABLE, 2u, 1u, 0u,
-                import_bytes, sizeof(import_bytes) - 1u, &record,
-                &imported_id) != PROS_DRIVER_OK ||
+                import_bytes, sizeof(import_bytes) - 1u,
+                "removable:/drivers/offline-import.inf", &record, &imported_id) != PROS_DRIVER_OK ||
             pros_driver_compat_get_package(imported_id, &package) !=
                 PROS_DRIVER_OK ||
             package.tx_state != PROS_COMPAT_TX_VERIFIED ||
@@ -753,7 +757,8 @@ int pros_driver_bundle_selftest(void) {
                     "offline-import-v2.inf", &import_id, 1u, 0u,
                     PROS_DRIVER_BUNDLE_LOCAL, 3u, 0u, 0u,
                     import_bytes_v2, sizeof(import_bytes_v2) - 1u,
-                    &record_v2, &package_v2_id) != PROS_DRIVER_OK ||
+                    "local:/packages/offline-import-v2.inf", &record_v2,
+                    &package_v2_id) != PROS_DRIVER_OK ||
                 pros_driver_compat_get_package(package_v2_id, &package_v2) !=
                     PROS_DRIVER_OK ||
                 package_v2.tx_state != PROS_COMPAT_TX_VERIFIED ||
@@ -821,7 +826,8 @@ int pros_driver_bundle_selftest(void) {
                         "offline-import-v3.inf", &import_id, 1u, 0u,
                         PROS_DRIVER_BUNDLE_ISO, 3u, 0u, 0u,
                         import_bytes_v3, sizeof(import_bytes_v3) - 1u,
-                        &record_v3, &package_v3_id) != PROS_DRIVER_OK ||
+                        "iso:/drivers/offline-import-v3.inf", &record_v3,
+                        &package_v3_id) != PROS_DRIVER_OK ||
                     pros_driver_compat_get_package(package_v3_id, &package_v3) !=
                         PROS_DRIVER_OK ||
                     package_v3.tx_state != PROS_COMPAT_TX_VERIFIED ||
@@ -861,7 +867,8 @@ int pros_driver_bundle_selftest(void) {
                             "offline-import-v4.inf", &import_id, 1u, 0u,
                             PROS_DRIVER_BUNDLE_ISO, 3u, 0u, 0u,
                             import_bytes_v4, sizeof(import_bytes_v4) - 1u,
-                            &record_v4, &package_v4_id) != PROS_DRIVER_OK ||
+                            "iso:/drivers/offline-import-v4.inf", &record_v4,
+                            &package_v4_id) != PROS_DRIVER_OK ||
                         package_v4_id <= package_v3_id ||
                         pros_driver_bundle_select_best(
                             &import_id, &selected_v4, &score_v4) !=
@@ -880,7 +887,8 @@ int pros_driver_bundle_selftest(void) {
                     PROS_COMPAT_PACKAGE_INF, PROS_COMPAT_MODEL_WDM,
                     "offline-import-bad.inf", &import_id, 1u, 0u,
                     PROS_DRIVER_BUNDLE_REMOVABLE, 2u, 1u, 1u,
-                    import_bytes, sizeof(import_bytes) - 1u, &bad,
+                    import_bytes, sizeof(import_bytes) - 1u,
+                    "removable:/drivers/offline-import-bad.inf", &bad,
                     &imported_id) == PROS_DRIVER_OK)
                 return -12;
 
