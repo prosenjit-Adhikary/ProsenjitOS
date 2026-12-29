@@ -306,6 +306,20 @@ jobs:
           bash -n scripts/test_driver_registry_concurrency.sh
           make driver-registry-concurrency-test
 
+      - name: Run native input and USB descriptor host regressions
+        if: steps.changes.outputs.kernel_build == 'true'
+        run: |
+          set -euo pipefail
+          make input-unit-test
+          make usb-descriptor-test
+
+      - name: Stress SMP network-device lifecycle
+        if: steps.changes.outputs.kernel_build == 'true'
+        run: |
+          set -euo pipefail
+          bash -n scripts/test_netdev_concurrency.sh
+          make netdev-concurrency-test
+
       - name: Verify timer IRQ assembly frame and EOI invariants
         if: steps.changes.outputs.timer_tests == 'true'
         run: |
@@ -1023,8 +1037,17 @@ jobs:
           require_native_log "ProsenjitOS: storage volume discovery self-test passed"
           require_native_log "ProsenjitOS: ProsenjitFS format/mount/allocation/journal/recovery self-test passed"
           require_native_log "ProsenjitOS: service manager dependency/lifecycle self-test passed"
+          require_native_log "ProsenjitOS: native input queue/Set-1 decoder self-test passed"
           require_native_log "ProsenjitOS: driver model registry/lifecycle self-test passed"
           require_native_log "ProsenjitOS: device permission broker self-test passed"
+          require_native_log "ProsenjitOS: USB DMA buffer self-test passed"
+          require_native_log "ProsenjitOS: USB Mass Storage BOT/SCSI protocol self-test passed"
+          require_native_log "ProsenjitOS: xHCI capability/register bounds self-test passed"
+          require_native_log "ProsenjitOS: xHCI persistent DMA resource self-test passed"
+          require_native_log "ProsenjitOS: xHCI disabled DMA programming self-test passed"
+          require_native_log "ProsenjitOS: xHCI command/event ring self-test passed"
+          require_native_log "ProsenjitOS: USB descriptor self-test passed"
+          require_native_log "ProsenjitOS: USB HID boot keyboard/mouse decoder self-test passed"
           require_native_log "ProsenjitOS: display-device binding self-test passed"
           require_native_log "ProsenjitOS: PS/2 keyboard input IRQ1 online; native INPUT driver bound"
           require_native_log "ProsenjitOS: network protocol/socket self-test passed"
