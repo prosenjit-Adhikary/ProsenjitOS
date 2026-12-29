@@ -257,65 +257,87 @@ static void inspect_manufacturer_sections(const char *text, uint32_t len,
                 while (pos < len && (text[pos] == '\r' || text[pos] == '\n')) ++pos;
                 continue;
             }
+
+            /*
+             * INF Manufacturer syntax is:
+             *   %Mfg%=ModelsSection[,TargetOSVersion...]
+             * Only the first RHS token names a model section. The remaining
+             * comma-separated tokens qualify the target OS; they are not
+             * additional model-section names.
+             */
             uint32_t eq = content_start;
             while (eq < line_end && text[eq] != '=') ++eq;
             if (eq < line_end &&
                 pkg->model_map_count < PROS_DRIVER_COMPAT_MAX_MODEL_MAPS) {
                 uint32_t rhs = trim_start(text, eq + 1u, line_end);
-                while (rhs < line_end &&
-                       pkg->model_map_count < PROS_DRIVER_COMPAT_MAX_MODEL_MAPS) {
-                    uint32_t comma = rhs;
-                    uint32_t e;
-                    uint32_t i;
-                    int duplicate = 0;
-                    while (comma < line_end && text[comma] != ',') ++comma;
-                    e = trim_end(text, rhs, comma);
-                    if (rhs < e) {
-                        for (i = 0; i < pkg->model_map_count; ++i) {
-                            if (ci_cstr_equal_range(pkg->model_sections[i],
-                                                    text + rhs, e - rhs)) {
-                                duplicate = 1;
-                                break;
-                            }
-                        }
-                        if (!duplicate) {
-                            copy_range(pkg->model_sections[pkg->model_map_count],
-                                       PROS_DRIVER_COMPAT_MAX_SECTION,
-                                       text, rhs, e);
-                            pkg->model_id_counts[pkg->model_map_count] = 0;
-                            ++pkg->model_map_count;
+                uint32_t comma = rhs;
+                uint32_t e;
+                uint32_t i;
+                int duplicate = 0;
+
+                while (comma < line_end && text[comma] != ',') ++comma;
+                e = trim_end(text, rhs, comma);
+                if (rhs < e &&
+                    e - rhs < PROS_DRIVER_COMPAT_MAX_SECTION) {
+                    for (i = 0; i < pkg->model_map_count; ++i) {
+                        if (ci_cstr_equal_range(pkg->model_sections[i],
+                                                text + rhs, e - rhs)) {
+                            duplicate = 1;
+                            break;
                         }
                     }
-                    if (comma >= line_end) break;
-                    rhs = trim_start(text, comma + 1u, line_end);
+                    if (!duplicate) {
+                        copy_range(pkg->model_sections[pkg->model_map_count],
+                                   PROS_DRIVER_COMPAT_MAX_SECTION,
+                                   text, rhs, e);
+                        pkg->model_id_counts[pkg->model_map_count] = 0u;
+                        ++pkg->model_map_count;
+                    }
                 }
             }
         }
         while (pos < len && (text[pos] == '\r' || text[pos] == '\n')) ++pos;
     }
 
-    pkg->manufacturer_valid = found_manufacturer ? 1u : pkg->manufacturer_valid;
-    if (pkg->model_map_count) pkg->metadata_valid = 1u;
+    pkg->manufacturer_valid = found_manufacturer ? 1u : 0u;
+    if (pkg->model_map_count)
+        pkg->metadata_valid = 1u;
 }
 
-static void inspect_model_sections(const char *text, uint32_t len,
-                                   struct pros_compat_package *pkg)
+static int inspect_model_sections(const char *text, uint32_t len,
+                                  struct pros_compat_package *pkg,
+                                  struct pros_driver_id *ids,
+                                  uint32_t ids_capacity)
 {
-    uint32_t pos = 0;
+    uint16_t section_vendor[PROS_DRIVER_COMPAT_MAX_MODEL_MAPS]
+                           [PROS_DRIVER_COMPAT_MAX_IDS] = {{0u}};
+    uint16_t section_device[PROS_DRIVER_COMPAT_MAX_MODEL_MAPS]
+                           [PROS_DRIVER_COMPAT_MAX_IDS] = {{0u}};
+    uint32_t section_count[PROS_DRIVER_COMPAT_MAX_MODEL_MAPS] = {0u};
+    uint32_t pos = 0u;
+    uint32_t count = 0u;
     int active = -1;
 
+    if (!text || !pkg || !ids || !ids_capacity)
+        return -1;
+
+    for (uint32_t i = 0u; i < PROS_DRIVER_COMPAT_MAX_MODEL_MAPS; ++i)
+        pkg->model_id_counts[i] = 0u;
+
     while (pos < len) {
-        uint32_t line_start = pos, line_end;
-        while (pos < len && text[pos] != '\r' && text[pos] != '\n') ++pos;
+        uint32_t line_start = pos;
+        uint32_t line_end;
+
+        while (pos < len && text[pos] != '\r' && text[pos] != '\n')
+            ++pos;
         line_end = pos;
 
         if (line_start < line_end && text[line_start] == '[' &&
             text[line_end - 1u] == ']') {
             uint32_t s = trim_start(text, line_start + 1u, line_end - 1u);
             uint32_t e = trim_end(text, s, line_end - 1u);
-            uint32_t i;
             active = -1;
-            for (i = 0; i < pkg->model_map_count; ++i) {
+            for (uint32_t i = 0u; i < pkg->model_map_count; ++i) {
                 if (ci_equal_range(text, s, e, pkg->model_sections[i])) {
                     active = (int)i;
                     break;
@@ -324,24 +346,76 @@ static void inspect_model_sections(const char *text, uint32_t len,
         } else if (active >= 0) {
             uint32_t scan = trim_start(text, line_start, line_end);
             if (scan < line_end && text[scan] == ';') {
-                while (pos < len && (text[pos] == '\r' || text[pos] == '\n')) ++pos;
+                while (pos < len && (text[pos] == '\r' || text[pos] == '\n'))
+                    ++pos;
                 continue;
             }
+
             while (scan < line_end) {
-                if (ci_contains(&text[scan], line_end - scan, "PCI\\VEN_") &&
-                    pci_hwid_at(text, line_end, scan) &&
-                    !line_is_comment_at(text, scan)) {
-                    if (pkg->model_id_counts[active] < 255u)
-                        ++pkg->model_id_counts[active];
-                    scan += 21u;
+                uint16_t vendor;
+                uint16_t device;
+                uint32_t i;
+                int section_duplicate = 0;
+                int package_duplicate = 0;
+
+                if (!ci_contains(&text[scan], line_end - scan, "PCI\\VEN_") ||
+                    !pci_hwid_at(text, line_end, scan) ||
+                    line_is_comment_at(text, scan)) {
+                    ++scan;
                     continue;
                 }
-                ++scan;
+                if (!parse_hex4(&text[scan + 8u], &vendor) ||
+                    !parse_hex4(&text[scan + 17u], &device)) {
+                    ++scan;
+                    continue;
+                }
+
+                for (i = 0u; i < section_count[active]; ++i) {
+                    if (section_vendor[active][i] == vendor &&
+                        section_device[active][i] == device) {
+                        section_duplicate = 1;
+                        break;
+                    }
+                }
+                if (!section_duplicate) {
+                    if (section_count[active] >= PROS_DRIVER_COMPAT_MAX_IDS)
+                        return -1;
+                    section_vendor[active][section_count[active]] = vendor;
+                    section_device[active][section_count[active]] = device;
+                    ++section_count[active];
+                    pkg->model_id_counts[active] =
+                        (uint8_t)section_count[active];
+                }
+
+                for (i = 0u; i < count; ++i) {
+                    if (ids[i].bus == PROS_DRIVER_BUS_PCI &&
+                        ids[i].vendor_id == vendor &&
+                        ids[i].device_id == device) {
+                        package_duplicate = 1;
+                        break;
+                    }
+                }
+                if (!package_duplicate) {
+                    if (count >= ids_capacity)
+                        return -1;
+                    ids[count].bus = PROS_DRIVER_BUS_PCI;
+                    ids[count].vendor_id = vendor;
+                    ids[count].device_id = device;
+                    ids[count].class_code = 0u;
+                    ids[count].subclass = 0u;
+                    ids[count].prog_if = 0u;
+                    ++count;
+                }
+
+                scan += 21u;
             }
         }
 
-        while (pos < len && (text[pos] == '\r' || text[pos] == '\n')) ++pos;
+        while (pos < len && (text[pos] == '\r' || text[pos] == '\n'))
+            ++pos;
     }
+
+    return (int)count;
 }
 
 
@@ -600,38 +674,39 @@ static int compat_unregister_package_locked(uint32_t package_id)
 static int compat_inspect_inf_locked(const char *name, const char *text,
                                     uint32_t text_len, uint32_t *package_id_out)
 {
+    struct pros_compat_package parsed = {0};
     struct pros_driver_id ids[PROS_DRIVER_COMPAT_MAX_IDS];
-    uint32_t count = 0, i;
+    uint32_t count;
+    uint32_t i;
     enum pros_compat_driver_model model;
+    int rc;
 
     if (!name || !text || !text_len || !package_id_out)
         return PROS_DRIVER_EINVAL;
 
-    for (i = 0; i <= text_len && text_len - i >= 21u && count < PROS_DRIVER_COMPAT_MAX_IDS; ++i) {
-        uint16_t vendor, device;
-        uint32_t j;
-        if (!pci_hwid_at(text, text_len, i) ||
-            line_is_comment_at(text, i)) continue;
-        if (!parse_hex4(&text[i + 8u], &vendor) ||
-            !parse_hex4(&text[i + 17u], &device))
-            continue;
-        for (j = 0; j < count; ++j)
-            if (ids[j].vendor_id == vendor && ids[j].device_id == device)
-                break;
-        if (j < count) continue;
-        ids[count].bus = PROS_DRIVER_BUS_PCI;
-        ids[count].vendor_id = vendor;
-        ids[count].device_id = device;
-        ids[count].class_code = 0;
-        ids[count].subclass = 0;
-        ids[count].prog_if = 0;
-        ++count;
-    }
-    if (!count) return PROS_DRIVER_ENODEV;
+    /*
+     * Hardware IDs are admitted only from model sections named by the
+     * Manufacturer mapping. Arbitrary sections (including OS-decoration
+     * names and comments) must not silently enlarge a package's match set.
+     */
+    inspect_manufacturer_sections(text, text_len, &parsed);
+    if (!parsed.manufacturer_valid || !parsed.model_map_count)
+        return PROS_DRIVER_ENODEV;
+
+    rc = inspect_model_sections(text, text_len, &parsed, ids,
+                                PROS_DRIVER_COMPAT_MAX_IDS);
+    if (rc < 0)
+        return PROS_DRIVER_ENOSPC;
+    count = (uint32_t)rc;
+    if (!count)
+        return PROS_DRIVER_ENODEV;
+
     model = detect_model(text, text_len);
-    int rc = compat_register_package_locked(
+    rc = compat_register_package_locked(
         PROS_COMPAT_PACKAGE_INF, model, name, ids, count, 0, package_id_out);
-    if (rc != PROS_DRIVER_OK) return rc;
+    if (rc != PROS_DRIVER_OK)
+        return rc;
+
     {
         struct pros_compat_package *pkg = &packages[*package_id_out - 1u];
         uint32_t cn = line_value(text, text_len, "Class",
@@ -640,29 +715,42 @@ static int compat_inspect_inf_locked(const char *name, const char *text,
                                  pkg->provider, sizeof(pkg->provider));
         uint32_t vn = line_value(text, text_len, "DriverVer",
                                  pkg->driver_ver, sizeof(pkg->driver_ver));
-        for (i = 0; i <= text_len && text_len - i >= 16u; ++i) {
-            if (ci_match4(&text[i], "SUBS") && text[i + 4u] == '_') {
-                uint32_t v;
-                if (parse_hex8(&text[i + 5u], &v)) {
-                    pkg->subsys_id = v;
+
+        for (i = 0u; i < text_len; ++i) {
+            if (text_len - i >= 13u &&
+                ci_match4(&text[i], "SUBS") && text[i + 4u] == '_') {
+                uint32_t value;
+                if (parse_hex8(&text[i + 5u], &value)) {
+                    pkg->subsys_id = value;
                     pkg->subsys_valid = 1u;
                     break;
                 }
             }
         }
-        for (i = 0; i <= text_len && text_len - i >= 6u; ++i) {
-            if (ci_match4(&text[i], "REV_")) {
-                uint8_t v;
-                if (parse_hex2(&text[i + 4u], &v)) {
-                    pkg->revision = v;
+        for (i = 0u; i < text_len; ++i) {
+            if (text_len - i >= 6u && ci_match4(&text[i], "REV_")) {
+                uint8_t value;
+                if (parse_hex2(&text[i + 4u], &value)) {
+                    pkg->revision = value;
                     pkg->revision_valid = 1u;
                     break;
                 }
             }
         }
-        pkg->metadata_valid = (cn || pn || vn || pkg->subsys_valid || pkg->revision_valid) ? 1u : 0u;
-        inspect_manufacturer_sections(text, text_len, pkg);
-        inspect_model_sections(text, text_len, pkg);
+
+        pkg->manufacturer_valid = parsed.manufacturer_valid;
+        pkg->model_map_count = parsed.model_map_count;
+        for (i = 0u; i < PROS_DRIVER_COMPAT_MAX_SECTION; ++i)
+            pkg->manufacturer_section[i] = parsed.manufacturer_section[i];
+        for (i = 0u; i < PROS_DRIVER_COMPAT_MAX_MODEL_MAPS; ++i) {
+            uint32_t j;
+            pkg->model_id_counts[i] = parsed.model_id_counts[i];
+            for (j = 0u; j < PROS_DRIVER_COMPAT_MAX_SECTION; ++j)
+                pkg->model_sections[i][j] = parsed.model_sections[i][j];
+        }
+        pkg->metadata_valid = (cn || pn || vn ||
+            pkg->subsys_valid || pkg->revision_valid ||
+            parsed.metadata_valid) ? 1u : 0u;
     }
     return PROS_DRIVER_OK;
 }
@@ -1491,9 +1579,11 @@ int pros_driver_compat_selftest(void)
         pkg.vendor_id != 0x1234 || pkg.device_id != 0x5678 ||
         pkg.model != PROS_COMPAT_MODEL_NDIS ||
         pkg.provider[0] == 0 || pkg.driver_ver[0] == 0 || pkg.class_name[0] == 0 ||
-        !pkg.manufacturer_valid || pkg.model_map_count != 3u ||
+        !pkg.manufacturer_valid || pkg.model_map_count != 2u ||
         pkg.model_sections[0][0] == 0 || pkg.model_sections[1][0] == 0 ||
-        pkg.model_id_counts[0] != 3u || pkg.model_id_counts[1] != 0u || pkg.model_id_counts[2] != 1u ||
+        pkg.model_sections[2][0] != 0 ||
+        pkg.model_id_counts[0] != 3u || pkg.model_id_counts[1] != 0u ||
+        pkg.model_id_counts[2] != 0u ||
         !pkg.subsys_valid || pkg.subsys_id != 0x11223344u ||
         !pkg.revision_valid || pkg.revision != 0x02u)
         return PROS_DRIVER_EIO;
@@ -1544,6 +1634,10 @@ int pros_driver_compat_selftest(void)
     compat_selftest_stage = 5u;
     if (pros_driver_compat_get_id(package_id, 1u, &id) != PROS_DRIVER_OK ||
         id.vendor_id != 0xabce || id.device_id != 0x0002)
+        return PROS_DRIVER_EIO;
+    if (pros_driver_compat_get_id(package_id, 2u, &id) != PROS_DRIVER_OK ||
+        id.vendor_id != 0xabcd || id.device_id != 0x0001 ||
+        pros_driver_compat_get_id(package_id, 3u, &id) != PROS_DRIVER_ENODEV)
         return PROS_DRIVER_EIO;
     if (pros_driver_compat_supports_model(PROS_COMPAT_MODEL_WDM)
         != PROS_DRIVER_ENOTSUP)
