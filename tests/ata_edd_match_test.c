@@ -69,13 +69,13 @@ int main(void)
     struct fake_pci_config fake = {
         .bus = 2u, .slot = 3u, .function = 1u,
         .id_word = 0x70108086u,
-        .class_word = 0x01010A00u,
+        .class_word = 0x01018A00u,
         .fail_offset = 0xFFFFFFFFu
     };
     uint16_t io_base = 0xAAAAu;
     uint8_t drive = 0xAAu;
 
-    make_device(&devices[0], 0x0Au); /* Both channels in compatibility mode. */
+    make_device(&devices[0], 0x8Au); /* Compat channels + bus-master capability. */
     make_locator(&locator, 0u, 0u);
     CHECK(pros_ata_pio_resolve_edd3_legacy(
         &locator, devices, 1u, fake_read32, &fake, &io_base, &drive) == PROS_ATA_OK);
@@ -97,11 +97,11 @@ int main(void)
     CHECK(io_base == 0xAAAAu && drive == 0xAAu);
 
     /* Stale inventory and wrong live class are rejected. */
-    fake.class_word = 0x01010A00u;
-    devices[0].prog_if = 0x09u;
+    fake.class_word = 0x01018A00u;
+    devices[0].prog_if = 0x89u;
     CHECK(pros_ata_pio_resolve_edd3_legacy(
         &locator, devices, 1u, fake_read32, &fake, &io_base, &drive) == PROS_ATA_EIO);
-    devices[0].prog_if = 0x0Au;
+    devices[0].prog_if = 0x8Au;
     fake.class_word = 0x01028A00u;
     CHECK(pros_ata_pio_resolve_edd3_legacy(
         &locator, devices, 1u, fake_read32, &fake, &io_base, &drive) == PROS_ATA_ENOTSUP);
