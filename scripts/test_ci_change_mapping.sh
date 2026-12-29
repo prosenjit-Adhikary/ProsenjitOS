@@ -531,6 +531,9 @@ run_case pci-bar-transaction kernel/pci.c \
 run_case pci-bar-api kernel/include/pci.h \
   doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
 
+run_case xhci-pci-bar-runtime kernel/usb_xhci.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
 run_case pci-resource-architecture docs/PCI-RESOURCE-ARCHITECTURE.md \
   doc_check true kernel_build false iso_build false iso_boot false native_build false native_boot false
 
