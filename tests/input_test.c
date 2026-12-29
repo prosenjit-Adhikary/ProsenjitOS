@@ -15,7 +15,7 @@ int main(void)
         return 1;
     }
     if (pros_usb_hid_selftest() != PROS_USB_HID_OK) {
-        fputs("USB HID boot-report decoder tests failed\\n", stderr);
+        fputs("USB HID boot-report decoder tests failed\n", stderr);
         return 1;
     }
     puts("native input and USB HID decoder tests passed");
