@@ -119,7 +119,7 @@ int main(void)
           PROS_ACPI_MCFG_EDUPLICATE);
 
     set_entry(fixture + 60u, 0xF0000000u, 1u, 0u, 31u);
-    put64(fixture + 44u, UINT64_MAX - 0x7FFFFFu + 1u);
+    put64(fixture + 44u, UINT64_MAX - 0xFFFFFu);
     checksum(fixture, sizeof(fixture));
     CHECK(pros_acpi_mcfg_parse(fixture, sizeof(fixture), out, 2u, &count) ==
           PROS_ACPI_MCFG_EOVERFLOW);
