@@ -188,6 +188,48 @@ int pros_usb_dma_free(struct pros_usb_dma_buffer *buffer)
     return PROS_USB_DMA_OK;
 }
 
+static int usb_dma_sync(const struct pros_usb_dma_buffer *buffer,
+                         uint64_t offset, uint64_t length,
+                         enum pros_dma_direction direction, uint8_t for_device)
+{
+    uint64_t irq_flags;
+    uint32_t slot;
+    int rc;
+
+    if (!buffer || length == 0u || offset > buffer->size ||
+        length > buffer->size - offset)
+        return PROS_USB_DMA_EINVAL;
+    irq_flags = pros_ticket_lock_acquire(&usb_dma_lock);
+    slot = usb_dma_find_locked(buffer);
+    if (slot == USB_DMA_MAX_ALLOCS) {
+        pros_ticket_lock_release(&usb_dma_lock, irq_flags);
+        return PROS_USB_DMA_ESTATE;
+    }
+    /* Preserve lock order: USB registry -> generic DMA registry -> PMM. */
+    rc = for_device ?
+        pros_dma_sync_for_device(&usb_dma_records[slot].backing,
+                                 offset, length, direction) :
+        pros_dma_sync_for_cpu(&usb_dma_records[slot].backing,
+                              offset, length, direction);
+    pros_ticket_lock_release(&usb_dma_lock, irq_flags);
+    if (rc == PROS_DMA_OK) return PROS_USB_DMA_OK;
+    return rc == PROS_DMA_EINVAL ? PROS_USB_DMA_EINVAL : PROS_USB_DMA_ESTATE;
+}
+
+int pros_usb_dma_sync_for_device(const struct pros_usb_dma_buffer *buffer,
+                                 uint64_t offset, uint64_t length,
+                                 enum pros_dma_direction direction)
+{
+    return usb_dma_sync(buffer, offset, length, direction, 1u);
+}
+
+int pros_usb_dma_sync_for_cpu(const struct pros_usb_dma_buffer *buffer,
+                              uint64_t offset, uint64_t length,
+                              enum pros_dma_direction direction)
+{
+    return usb_dma_sync(buffer, offset, length, direction, 0u);
+}
+
 int pros_usb_dma_test_fail_next_free(
     const struct pros_usb_dma_buffer *buffer)
 {
@@ -261,6 +303,14 @@ int pros_usb_dma_selftest(void)
     if (bytes[0] != 0xA5u || bytes[buffer.size - 1u] != 0x5Au)
         return -4;
 
+    if (pros_usb_dma_sync_for_device(&buffer, 0u, buffer.size,
+            PROS_DMA_TO_DEVICE) != PROS_USB_DMA_OK ||
+        pros_usb_dma_sync_for_cpu(&buffer, 0u, buffer.size,
+            PROS_DMA_FROM_DEVICE) != PROS_USB_DMA_OK ||
+        pros_usb_dma_sync_for_device(&buffer, buffer.size - 1u, 2u,
+            PROS_DMA_TO_DEVICE) != PROS_USB_DMA_EINVAL)
+        return -17;
+
     stale = buffer;
     if (pros_usb_dma_free(&buffer) != PROS_USB_DMA_OK ||
         buffer.physical_address != 0u || buffer.virtual_address != 0 ||
@@ -271,7 +321,9 @@ int pros_usb_dma_selftest(void)
         return -6;
     if (pros_usb_dma_alloc(4096u, 4096u, &replacement) != PROS_USB_DMA_OK)
         return -7;
-    if (pros_usb_dma_free(&stale) != PROS_USB_DMA_ESTATE)
+    if (pros_usb_dma_sync_for_cpu(&stale, 0u, 1u,
+            PROS_DMA_FROM_DEVICE) != PROS_USB_DMA_ESTATE ||
+        pros_usb_dma_free(&stale) != PROS_USB_DMA_ESTATE)
         return -8;
     if (pros_usb_dma_free(&replacement) != PROS_USB_DMA_OK)
         return -9;
