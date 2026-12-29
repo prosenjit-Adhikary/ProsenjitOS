@@ -2480,6 +2480,12 @@ static int pros_xhci_address_device_unlocked(struct pros_xhci_controller *contro
         goto alloc_failed;
     }
     dcbaa[slot_id] = slot->output_context.physical_address;
+    if (pros_usb_dma_sync_for_device(&resources->dcbaa,
+            (uint64_t)slot_id * sizeof(uint64_t), sizeof(uint64_t),
+            PROS_DMA_TO_DEVICE) != PROS_USB_DMA_OK) {
+        dcbaa[slot_id] = 0u;
+        return PROS_USB_XHCI_EIO;
+    }
     __atomic_thread_fence(__ATOMIC_RELEASE);
 
     slot->slot_id = slot_id;
@@ -2488,6 +2494,13 @@ static int pros_xhci_address_device_unlocked(struct pros_xhci_controller *contro
     slot->ep0_max_packet_size = ep0_packet_size;
     slot->initialized = 1u;
 
+    if (pros_usb_dma_sync_for_device(&slot->output_context, 0u,
+            slot->output_context.size, PROS_DMA_FROM_DEVICE) !=
+            PROS_USB_DMA_OK)
+        return PROS_USB_XHCI_EIO;
+    if (pros_usb_dma_sync_for_device(&slot->input_context, 0u,
+            slot->input_context.size, PROS_DMA_TO_DEVICE) != PROS_USB_DMA_OK)
+        return PROS_USB_XHCI_EIO;
     rc = pros_xhci_command_ring_enqueue(&resources->command_ring,
         slot->input_context.physical_address, 0u,
         (XHCI_TRB_TYPE_ADDRESS_DEVICE << PROS_XHCI_TRB_TYPE_SHIFT) |
@@ -2543,6 +2556,10 @@ static int pros_xhci_address_device_unlocked(struct pros_xhci_controller *contro
         if (returned_slot != slot_id)
             return PROS_USB_XHCI_EIO;
         if (completion_code != 1u)
+            return PROS_USB_XHCI_EIO;
+        if (pros_usb_dma_sync_for_cpu(&slot->output_context, 0u,
+                slot->output_context.size, PROS_DMA_FROM_DEVICE) !=
+                PROS_USB_DMA_OK)
             return PROS_USB_XHCI_EIO;
         slot->addressed = 1u;
         return PROS_USB_XHCI_OK;
@@ -2601,6 +2618,7 @@ static int xhci_ep0_control_transfer_unlocked(
         !resources->device_slot.initialized ||
         !resources->device_slot.addressed ||
         !resources->device_slot.control_data.virtual_address ||
+        resources->device_slot.ep0_io_poisoned ||
         !resources->device_slot.ep0_ring.initialized ||
         resources->device_slot.ep0_ring.outstanding_count != 0u ||
         !resources->event_ring.initialized || !resources->erst.initialized ||
@@ -2627,12 +2645,24 @@ static int xhci_ep0_control_transfer_unlocked(
     if (rc != PROS_PCI_OK || (status & (1u << 2)) == 0u)
         return PROS_USB_XHCI_EIO;
 
+    if (data_length != 0u &&
+        pros_usb_dma_sync_for_device(&slot->control_data, 0u, data_length,
+            data_in ? PROS_DMA_FROM_DEVICE : PROS_DMA_TO_DEVICE) !=
+            PROS_USB_DMA_OK) {
+        slot->ep0_io_poisoned = 1u;
+        return PROS_USB_XHCI_EIO;
+    }
     rc = pros_xhci_transfer_ring_enqueue_control(&slot->ep0_ring, setup,
         data_length ? &slot->control_data : 0, data_length, data_in,
         &first_trb, &last_trb);
     if (rc != PROS_XHCI_RING_OK)
         return PROS_USB_XHCI_EIO;
     (void)first_trb;
+    if (pros_usb_dma_sync_for_device(&slot->ep0_ring_dma, 0u,
+            slot->ep0_ring_dma.size, PROS_DMA_TO_DEVICE) != PROS_USB_DMA_OK) {
+        slot->ep0_io_poisoned = 1u;
+        return PROS_USB_XHCI_EIO;
+    }
     __atomic_thread_fence(__ATOMIC_RELEASE);
     /* Doorbell index is Slot ID; target endpoint DCI 1 is EP0. */
     xhci_write32(bar, (uint32_t)doorbell_offset, 1u);
@@ -2651,6 +2681,7 @@ static int xhci_ep0_control_transfer_unlocked(
             return PROS_USB_XHCI_EIO;
         if (pros_xhci_event_type(&event, &event_type) != PROS_XHCI_RING_OK) {
             (void)xhci_acknowledge_event_ring_owned(controller, resources, interrupter);
+            slot->ep0_io_poisoned = 1u;
             return PROS_USB_XHCI_EIO;
         }
         if (event_type == XHCI_TRB_TYPE_PORT_STATUS_CHANGE) {
@@ -2664,16 +2695,27 @@ static int xhci_ep0_control_transfer_unlocked(
         }
         if (event_type != 32u) {
             (void)xhci_acknowledge_event_ring_owned(controller, resources, interrupter);
+            slot->ep0_io_poisoned = 1u;
             return PROS_USB_XHCI_EUNSUPPORTED;
         }
         rc = pros_xhci_transfer_ring_handle_td_event(&slot->ep0_ring,
             &event, slot->slot_id, 1u, &completion_code);
         if (xhci_acknowledge_event_ring_owned(controller, resources, interrupter) != PROS_USB_XHCI_OK)
             return PROS_USB_XHCI_EIO;
-        if (rc != PROS_XHCI_RING_OK || event.parameter != last_trb)
+        if (rc != PROS_XHCI_RING_OK || event.parameter != last_trb) {
+            slot->ep0_io_poisoned = 1u;
             return PROS_USB_XHCI_EIO;
-        if (completion_code != 1u || (event.status & 0x00FFFFFFu) != 0u)
+        }
+        if (completion_code != 1u || (event.status & 0x00FFFFFFu) != 0u) {
+            slot->ep0_io_poisoned = 1u;
             return PROS_USB_XHCI_EIO;
+        }
+        if (data_length != 0u && data_in &&
+            pros_usb_dma_sync_for_cpu(&slot->control_data, 0u, data_length,
+                PROS_DMA_FROM_DEVICE) != PROS_USB_DMA_OK) {
+            slot->ep0_io_poisoned = 1u;
+            return PROS_USB_XHCI_EIO;
+        }
         return PROS_USB_XHCI_OK;
     }
     return PROS_USB_XHCI_ECOMPLETION;
@@ -2905,6 +2947,14 @@ static int pros_xhci_configure_bulk_endpoints_unlocked(
     if (rc != PROS_USB_XHCI_OK)
         return rc;
 
+    /* Refresh device-written output context before copying it to input. */
+    if (pros_usb_dma_sync_for_cpu(&slot->output_context, 0u,
+            slot->output_context.size, PROS_DMA_FROM_DEVICE) !=
+            PROS_USB_DMA_OK) {
+        rc = PROS_USB_XHCI_EIO;
+        goto alloc_failed;
+    }
+
     /* Rebuild the input context from the live output Slot Context. */
     {
         uint8_t *input = (uint8_t *)slot->input_context.virtual_address;
@@ -2973,6 +3023,13 @@ static int pros_xhci_configure_bulk_endpoints_unlocked(
         goto alloc_failed;
     }
 
+    if (pros_usb_dma_sync_for_device(&slot->output_context, 0u,
+            slot->output_context.size, PROS_DMA_FROM_DEVICE) !=
+            PROS_USB_DMA_OK)
+        goto alloc_failed;
+    if (pros_usb_dma_sync_for_device(&slot->input_context, 0u,
+            slot->input_context.size, PROS_DMA_TO_DEVICE) != PROS_USB_DMA_OK)
+        goto alloc_failed;
     rc = pros_xhci_command_ring_enqueue(&resources->command_ring,
         slot->input_context.physical_address, 0u,
         (XHCI_TRB_TYPE_CONFIGURE_ENDPOINT << PROS_XHCI_TRB_TYPE_SHIFT) |
@@ -3024,6 +3081,10 @@ static int pros_xhci_configure_bulk_endpoints_unlocked(
             return PROS_USB_XHCI_EIO;
         if ((uint8_t)(event.control >> XHCI_TRB_SLOT_ID_SHIFT) != slot->slot_id ||
             completion_code != 1u)
+            return PROS_USB_XHCI_EIO;
+        if (pros_usb_dma_sync_for_cpu(&slot->output_context, 0u,
+                slot->output_context.size, PROS_DMA_FROM_DEVICE) !=
+                PROS_USB_DMA_OK)
             return PROS_USB_XHCI_EIO;
         slot->bulk_in_dci = (uint8_t)dci_in;
         slot->bulk_out_dci = (uint8_t)dci_out;
