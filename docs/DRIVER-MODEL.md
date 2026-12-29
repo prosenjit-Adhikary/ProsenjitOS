@@ -1,6 +1,6 @@
 # ProsenjitOS Driver Model
 
-Status: foundational driver architecture implemented on 2026-09-30.
+Status: driver registry foundation and lifecycle/ownership hardening implemented on 2026-12-28. Concrete hardware-driver coverage remains incomplete.
 
 ## Purpose
 
@@ -27,38 +27,35 @@ identity. Zero or all-ones ID fields are wildcards.
 
 ## Lifecycle
 
-DISCOVERED -> BINDING -> BOUND is the normal path.
-A failed probe becomes FAILED.
-BOUND -> DISCOVERED is the normal unbind path.
-A removed device becomes REMOVED and cannot be rebound.
+The supported state sequence is:
 
-A driver cannot be unregistered while it owns a device.
+`DISCOVERED -> BINDING -> BOUND -> UNBINDING -> DISCOVERED`
 
-## Device permission broker contract
+A failed probe invokes the optional `probe_abort(device)` callback while the
+device remains in BINDING, then clears driver-owned state and publishes FAILED.
+This gives a resource-owning driver one explicit opportunity to undo partial
+probe work. A failed remove restores BOUND; successful remove returns to
+DISCOVERED. A removed device becomes REMOVED and cannot be rebound.
 
-The driver registry deliberately does not grant device authority to applications.
-The next security layer is a small capability-oriented device permission broker
-between a process and a discovered device.
+Registry callback re-entry is guarded. Duplicate driver names are rejected,
+registered dependants prevent their dependency from being unregistered, and
+manager initialization refuses to reset live entries. A driver cannot be
+unregistered while it owns a device or a callback is in progress.
 
-The broker contract should enforce these invariants:
+## Device permission broker
 
-1. A device must exist and be in a usable state before access can be granted.
-2. The requested device class must match the class authority being requested.
-3. A process receives no implicit device authority from knowing a device ID/name.
-4. Grants are explicit and bounded to a device, process, and permission mask.
-5. Unsupported or malformed requests fail closed.
-6. Revocation must invalidate future access without modifying driver state.
-7. The broker must not bypass existing process capability/permission checks.
-8. Audit/reason information should identify the device and requested authority
-   without exposing unnecessary hardware metadata.
+A deterministic kernel policy primitive is implemented in
+`kernel/device_broker.c`. It supports explicit, revocable grants bound to a
+registered device ID, process ID, and permission mask. The current permission
+bits are READ, WRITE, CONTROL, and MAP. Grants are accepted only while the
+device is BOUND; unknown devices, malformed permissions and absent grants fail
+closed. Device unbind/removal drops grants for that device.
 
-Initial permission classes are intentionally small: READ, WRITE, CONTROL, and
-MAP. Sensitive classes such as network configuration or raw DMA should remain
-separate policy decisions rather than being implied by generic device access.
-
-The first implementation target is a deterministic kernel policy primitive and
-self-test; user-facing permission prompts and actual keyboard/display/network
-drivers remain separate milestones.
+This is not yet a complete user-facing security boundary. The broker is not a
+permission prompt, does not itself provide an application syscall/API for raw
+hardware access, and does not imply that generic port-I/O, MMIO, interrupt or DMA
+authority exists. Device-class-specific policy and audit integration remain
+separate work.
 
 ## Native vs compatibility
 
@@ -83,11 +80,45 @@ The native ProsenjitOS driver ABI remains the preferred hardware path. A compati
 
 See [COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md](COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md) for the staged Linux/Windows driver roadmap and mandatory acceptance gates.
 
+## Registry ownership and lifetime
+
+On successful driver registration, the registry copies the bounded driver
+descriptor, name/version strings, hardware-ID array, dependency names and
+callback table. The original descriptor address is retained only as the token
+required by `pros_driver_unregister()`; it is not dereferenced as the live
+descriptor. `pros_driver_find()` returns the registry-owned descriptor, valid
+only until that driver is unregistered.
+
+On successful device registration, the registry copies the device descriptor
+and optional name into its own slot and writes back only the assigned ID to the
+input descriptor. Lookups and callbacks use the registry-owned copy. Opaque
+`bus_data` remains bus-owned; `driver_data` remains bound-driver-owned. Those
+objects are not deep-copied or freed by the registry and their owners must keep
+them valid for all callbacks and outstanding users.
+
+New consumers should acquire a device with `pros_device_get_ref()` and release
+exactly once with `pros_device_put()`. Unregister and unbind fail with EBUSY
+while a reference is outstanding. The older `pros_device_get()` remains as an
+unpinned compatibility lookup and must not be retained across unregister-capable
+operations.
+
+The callback table is copied, but its function pointers still refer to external
+executable code. That code/module must remain resident while registered and
+while any callback can run. No module loader, code pin, dynamic unload, or
+asynchronous callback drain is implemented.
+
+**Concurrency limitation:** callback-depth guards and device reference counts
+are designed for the current single-CPU registry execution model. They do not
+make registry mutation, reference acquisition/release, or broker grant tables
+SMP-safe. Do not use this registry concurrently from multiple CPUs until a
+separate lock/atomic-lifecycle change is implemented.
+
 ## Security boundary
 
-The registry does not itself grant applications access to hardware. Applications
-must reach devices through a future capability/device-broker policy. Driver code
-remains kernel-trusted until user-mode driver isolation is available.
+The registry and broker do not automatically grant applications hardware
+access. Kernel drivers remain trusted kernel code. User-mode driver isolation,
+class-specific device capabilities, safe DMA/IOMMU mapping, interrupt and MMIO
+mediation, and process-facing permission APIs remain future work.
 
 Signed-driver enforcement is represented as policy metadata (SIGNED_REQ), while
 cryptographic package verification remains a separate package/security milestone.
@@ -116,17 +147,31 @@ The current ATA PIO implementation remains the real block-device provider. It ca
 later be wrapped by this model without changing the pros_block_device filesystem
 contract.
 
-## Deliberate non-goals
+## Current hardware implementation boundary
 
-This milestone does not claim that keyboard, display, network, AHCI, NVMe, USB, or
-vendor Windows drivers are implemented. Those are consumers of this model. No
-vendor driver is invented merely to make the architecture appear complete.
+The boot framebuffer backend and ATA PIO block-device provider exist. The
+legacy PS/2 8042 keyboard path now registers as a native platform-bus
+INPUT-class driver (`ps2-8042-keyboard`). It reuses the existing Set-1 decoder,
+bounded input queue, and PIC IRQ1/vector 33 handler. Boot initializes the
+queue first, then the driver manager probes/binds the controller after the
+registry self-test. Probe rollback and remove mask IRQ1 and leave the first
+8042 port disabled.
+The xHCI host-controller work is a separate controller foundation and does not
+imply a complete USB device-class stack. Generic USB HID, native NIC, AHCI/NVMe,
+and GPU acceleration drivers are not yet claimed. There is no vendor Windows
+or Linux kernel-driver binary execution. Every new driver must add an exact
+hardware match, resource/interrupt/DMA ownership, lifecycle rollback/teardown,
+and emulated or physical-device regression tests.
 
 ## Verification
 
-pros_driver_selftest() covers manager initialization, ABI validation, hardware-ID
-matching, device registration and stable ID allocation, controlled probe/bind,
-driver private-state handoff, unbind/remove, and lifecycle cleanup.
+`pros_driver_selftest()` additionally covers duplicate names, callback re-entry,
+manager-reset rejection while entries are live, dependency-aware unregister,
+device reference acquire/release and double-put rejection, driver/device
+descriptor ownership, metadata mutation after registration, and failed-probe
+rollback. The device broker and display self-tests exercise balanced pinned
+lookups. These checks are part of the kernel self-test path; exact-head Build,
+QEMU and Security CI must pass before this change is treated as integrated.
 
 ## User-mode driver isolation and compatibility-host target
 
