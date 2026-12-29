@@ -113,3 +113,19 @@ Per-command command-ring updates, Address Device / Configure Endpoint input
 contexts, output-context reads, EP0 control rings and payloads, and subsequent
 event-ring polling still require synchronization at each runtime ownership
 transition. This bootstrap hand-off does not claim those paths are complete.
+
+
+## xHCI runtime command/event ring ownership
+
+Runtime command submission synchronizes the complete command ring for device
+access after each CPU enqueue and before the command doorbell. Runtime event
+consumers synchronize the event ring for CPU access before dequeue or peek,
+including command completion, slot/address/configuration commands,
+control-transfer completion polling, bulk-transfer completion polling, and
+port-event polling. A failed event-ring synchronization poisons the shared
+event path; a failed command-ring synchronization prevents the doorbell.
+
+These transitions cover the shared command and event rings only. Input/output
+contexts, EP0 transfer rings and payload buffers still need their own
+direction-aware ownership transitions before their respective command or
+endpoint doorbells, and after device completion.
