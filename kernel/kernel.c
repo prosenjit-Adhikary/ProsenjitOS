@@ -4903,9 +4903,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
     }
     serial_write("ProsenjitOS: xHCI command/event ring self-test passed\n");
-    if (pros_usb_desc_selftest() != PROS_USB_DESC_OK) {
-        serial_write("ProsenjitOS: ERROR USB descriptor self-test failed\n");
-        for (;;) __asm__ volatile ("cli; hlt");
+    {
+        int usb_desc_rc = pros_usb_desc_selftest();
+        if (usb_desc_rc != PROS_USB_DESC_OK) {
+            serial_write("ProsenjitOS: ERROR USB descriptor self-test failed rc=");
+            serial_hex64((uint64_t)(int64_t)usb_desc_rc);
+            serial_write("\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
     }
     serial_write("ProsenjitOS: USB descriptor self-test passed\n");
     if (pros_usb_hid_selftest() != PROS_USB_HID_OK) {
