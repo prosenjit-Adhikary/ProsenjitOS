@@ -980,6 +980,54 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code)
     return 0;
 }
 
+/*
+ * Resolve a process-relative/absolute directory and atomically replace its
+ * owned cwd reference. The resolver enforces the process root boundary;
+ * commit rechecks that the root and cwd snapshot did not change meanwhile.
+ */
+int process_chdir(struct pros_process *process, const char *path)
+{
+    struct pros_vfs_mount *mount = 0;
+    struct pros_vfs_vnode *root = 0;
+    struct pros_vfs_vnode *cwd = 0;
+    struct pros_vfs_vnode *target = 0;
+    struct pros_vfs_vnode *old_owned_cwd = 0;
+    uint64_t flags;
+    int rc = -1;
+
+    if (!process || !path || process_current() != process ||
+        process_vfs_context_acquire(process, &mount, &root, &cwd) != 0)
+        return -1;
+
+    if (vfs_process_path_lookup(mount, root, cwd, path, &target) != PROS_VFS_OK ||
+        !target || target->type != PROS_VFS_NODE_DIRECTORY)
+        goto out;
+
+    flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (process_is_registered_locked(process) && process_is_active(process) &&
+        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) == 0u &&
+        process->root_mount == mount && process->root_vnode == root &&
+        process->cwd_vnode == cwd) {
+        old_owned_cwd = process->cwd_vnode;
+        process->cwd_vnode = target;
+        target = 0; /* Transfer the lookup's owned vnode reference to process. */
+        rc = 0;
+    }
+    pros_ticket_lock_release(&process_registry_lock, flags);
+
+    if (old_owned_cwd && vfs_vnode_put(old_owned_cwd) != PROS_VFS_OK)
+        rc = -1;
+
+out:
+    if (target)
+        (void)vfs_vnode_put(target);
+    if (cwd)
+        (void)vfs_vnode_put(cwd);
+    if (root)
+        (void)vfs_vnode_put(root);
+    return rc;
+}
+
 int process_set_state(struct pros_process *process, uint32_t state)
 {
     if (!process || state > PROS_PROCESS_DEAD || !process_registry_cpu_allowed())
