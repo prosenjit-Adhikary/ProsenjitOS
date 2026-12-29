@@ -24,6 +24,10 @@ pmm_tests=false
 paging_tests=false
 timer_tests=false
 fs_diag=false
+
+# Native root publication changes share kernel lifetime, mapping and interrupt
+# boundaries. Keep the paging-lock, concurrent-PMM and timer/IRQ regression
+# contracts in the validation matrix for every native-root lifecycle change.
 iso_build=false
 iso_boot=false
 native_build=false
@@ -33,6 +37,14 @@ qemu_policy_tests=true
 full_matrix=false
 
 while IFS= read -r path || [[ -n "$path" ]]; do
+  case "$path" in
+    kernel/rootfs.c|kernel/include/rootfs.h|kernel/storage.c|kernel/include/storage.h|kernel/init.c|kernel/include/init.h|tests/storage_root_selector_test.c)
+      pmm_tests=true
+      paging_tests=true
+      timer_tests=true
+      ;;
+  esac
+
   [[ -n "$path" ]] || continue
 
   case "$path" in
