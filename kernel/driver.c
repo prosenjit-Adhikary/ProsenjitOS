@@ -451,7 +451,7 @@ static int device_unregister_locked(uint32_t id)
         devices[i].device->state=PROS_DEVICE_REMOVED;
         devices[i].device->name=0; devices[i].device->driver=0;
         devices[i].device->driver_data=0; devices[i].device->bus_data=0;
-        devices[i].device=0; devices[i].name[0]='\\0';
+        devices[i].device=0; devices[i].name[0]='\0';
         devices[i].references=0; devices[i].used=0u;
         return PROS_DRIVER_OK;
     }
