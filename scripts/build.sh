@@ -212,6 +212,11 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" -I"$ROOT/kernel/include" \
     -o "$BUILD/acpi_root_test"
 "$BUILD/acpi_root_test"
 
+gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/acpi_mcfg.c" "$ROOT/tests/acpi_mcfg_test.c" \
+    -o "$BUILD/acpi_mcfg_test"
+"$BUILD/acpi_mcfg_test"
+
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" -I"$ROOT/kernel/include" \
     "$ROOT/kernel/acpi_memory.c" "$ROOT/tests/acpi_memory_test.c" \
     -o "$BUILD/acpi_memory_test"
@@ -332,6 +337,7 @@ gcc "${CFLAGS[@]}" -c "$ROOT/kernel/grub_boot_adapter.c" -o "$BUILD/obj/grub_boo
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/initramfs.c" -o "$BUILD/obj/initramfs.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/acpi_madt.c" -o "$BUILD/obj/acpi_madt.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/acpi_root.c" -o "$BUILD/obj/acpi_root.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/acpi_mcfg.c" -o "$BUILD/obj/acpi_mcfg.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/acpi_boot.c" -o "$BUILD/obj/acpi_boot.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/paging.c" -o "$BUILD/obj/paging.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/heap.c" -o "$BUILD/obj/heap.o"
