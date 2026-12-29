@@ -408,6 +408,12 @@ collect_bios_edd:
     mov bx, 0x55AA
     mov ah, 0x41
     BIOS_INT13
+    ; Capture the actual EDD capability response from the active SeaBIOS
+    ; instance. AH=41h bit 2 controls whether AH=48h may return EDD3 paths.
+    DEBUG_CHAR '1'
+    DEBUG_HEX ah
+    DEBUG_HEX cl
+    DEBUG_HEX ch
     jc .done
     cmp bx, 0xAA55
     jne .done
@@ -443,6 +449,47 @@ collect_bios_edd:
     mov si, edd_params
     mov ah, 0x48
     BIOS_INT13
+    ; Record returned parameter length and the 36-byte EDD3 device path
+    ; region before validation, even when firmware returns only EDD1 data.
+    DEBUG_CHAR '8'
+    DEBUG_HEX ah
+    DEBUG_HEX byte [edd_params]
+    DEBUG_HEX byte [edd_params + 1]
+    DEBUG_HEX byte [edd_params + 30]
+    DEBUG_HEX byte [edd_params + 31]
+    DEBUG_HEX byte [edd_params + 32]
+    DEBUG_HEX byte [edd_params + 33]
+    DEBUG_HEX byte [edd_params + 34]
+    DEBUG_HEX byte [edd_params + 35]
+    DEBUG_HEX byte [edd_params + 36]
+    DEBUG_HEX byte [edd_params + 37]
+    DEBUG_HEX byte [edd_params + 38]
+    DEBUG_HEX byte [edd_params + 39]
+    DEBUG_HEX byte [edd_params + 40]
+    DEBUG_HEX byte [edd_params + 41]
+    DEBUG_HEX byte [edd_params + 42]
+    DEBUG_HEX byte [edd_params + 43]
+    DEBUG_HEX byte [edd_params + 44]
+    DEBUG_HEX byte [edd_params + 45]
+    DEBUG_HEX byte [edd_params + 46]
+    DEBUG_HEX byte [edd_params + 47]
+    DEBUG_HEX byte [edd_params + 48]
+    DEBUG_HEX byte [edd_params + 49]
+    DEBUG_HEX byte [edd_params + 50]
+    DEBUG_HEX byte [edd_params + 51]
+    DEBUG_HEX byte [edd_params + 52]
+    DEBUG_HEX byte [edd_params + 53]
+    DEBUG_HEX byte [edd_params + 54]
+    DEBUG_HEX byte [edd_params + 55]
+    DEBUG_HEX byte [edd_params + 56]
+    DEBUG_HEX byte [edd_params + 57]
+    DEBUG_HEX byte [edd_params + 58]
+    DEBUG_HEX byte [edd_params + 59]
+    DEBUG_HEX byte [edd_params + 60]
+    DEBUG_HEX byte [edd_params + 61]
+    DEBUG_HEX byte [edd_params + 62]
+    DEBUG_HEX byte [edd_params + 63]
+    DEBUG_HEX byte [edd_params + 64]
     jc .done
     push ax
     xor ax, ax
