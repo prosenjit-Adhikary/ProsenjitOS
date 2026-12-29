@@ -28,7 +28,7 @@ int main(void)
     CHECK(address == 0xE0000000u);
     CHECK(pros_acpi_ecam_calculate_address(allocations, 2u, 0u, 1u,
           2u, 3u, 0x40u, &address) == PROS_ACPI_MCFG_OK);
-    CHECK(address == 0xE0123040u);
+    CHECK(address == 0xE0113040u);
     CHECK(pros_acpi_ecam_calculate_address(allocations, 2u, 1u, 31u,
           31u, 7u, 4092u, &address) == PROS_ACPI_MCFG_OK);
     CHECK(address == 0xF1F87FFCu);
