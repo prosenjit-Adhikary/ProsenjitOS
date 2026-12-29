@@ -160,9 +160,15 @@ int pros_driver_bind(uint32_t device_id);
 int pros_driver_bind_all(void);
 int pros_driver_class_is_supported(enum pros_device_class class_id);
 int pros_driver_unbind(uint32_t device_id);
-/* Returns a registry-owned descriptor valid until that driver is unregistered. */
+/*
+ * Legacy borrowed lookup. Do not retain across concurrent unregister.
+ * New consumers must pair find_ref() with exactly one put_ref().
+ */
 const struct pros_driver *pros_driver_find(const struct pros_driver_id *,
                                            enum pros_device_class);
+const struct pros_driver *pros_driver_find_ref(const struct pros_driver_id *,
+                                               enum pros_device_class);
+int pros_driver_put_ref(const struct pros_driver *);
 int pros_driver_selftest(void);
 
 #endif
