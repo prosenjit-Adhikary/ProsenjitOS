@@ -126,6 +126,8 @@ struct pros_xhci_dma_resources {
     struct pros_xhci_erst erst;
     uint8_t initialized;
     uint8_t hardware_referenced;
+    /* Retired owners are never reused; stale block pointers must stay inert. */
+    uint8_t retired;
     /* Set only after HCRST completes and PCI bus mastering reads back clear. */
     volatile uint32_t dma_quiesced;
     volatile uint32_t event_lock; /* Fail-fast serialization of shared event-ring access. */

@@ -5235,6 +5235,8 @@ int pros_xhci_dma_resources_release(struct pros_xhci_dma_resources *resources)
     resources->command_ring = (struct pros_xhci_command_ring){0};
     resources->event_ring = (struct pros_xhci_event_ring){0};
     resources->erst = (struct pros_xhci_erst){0};
+    if (resources->hardware_referenced)
+        resources->retired = 1u;
     resources->hardware_referenced = 0u;
     __atomic_store_n(&resources->dma_quiesced, 0u, __ATOMIC_RELEASE);
     resources->initialized = 0u;
@@ -5262,7 +5264,7 @@ static int xhci_dma_resources_alloc_with_scratchpad_allocator(
         controller->bar.virtual_address == 0u ||
         controller->capabilities.max_slots == 0u)
         return PROS_USB_XHCI_EINVAL;
-    if (resources->initialized || resources->hardware_referenced ||
+    if (resources->retired || resources->initialized || resources->hardware_referenced ||
         resources->dcbaa.physical_address != 0u ||
         resources->command_ring_dma.physical_address != 0u ||
         resources->event_ring_dma.physical_address != 0u ||
@@ -5697,6 +5699,7 @@ int pros_xhci_dma_resources_selftest(void)
     static uint64_t mmio[64] __attribute__((aligned(64)));
     struct pros_xhci_controller controller = {0};
     struct pros_xhci_dma_resources resources = {0};
+    struct pros_xhci_dma_resources retry_resources = {0};
     volatile uint8_t *bar = (volatile uint8_t *)mmio;
     uint64_t free_before = physical_memory_free_pages();
 
@@ -5810,8 +5813,12 @@ int pros_xhci_dma_resources_selftest(void)
         physical_memory_free_pages() != free_before)
         return -3;
 
+    if (!resources.retired ||
+        pros_xhci_dma_resources_alloc(&controller, &resources) !=
+            PROS_USB_XHCI_EINVAL)
+        return -29;
     xhci_write32(bar, 0x44u, 0u);
-    if (pros_xhci_dma_resources_alloc(&controller, &resources) !=
+    if (pros_xhci_dma_resources_alloc(&controller, &retry_resources) !=
         PROS_USB_XHCI_EIO)
         return -4;
     return physical_memory_free_pages() == free_before ?

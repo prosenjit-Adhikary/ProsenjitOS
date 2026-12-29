@@ -165,3 +165,11 @@ object is retained in its owner so a previously obtained block-device pointer
 continues to fail closed after detach instead of dereferencing freed callback
 state. This is controller shutdown/release only; it does not implement a
 hotplug worker, disconnect-event consumer, or reconnect generation protocol.
+
+
+A resources owner that has released hardware-published DMA is marked
+`retired` and must not be zeroed or reused for a later controller/device
+instance. Its embedded MSC callback object remains as a tombstone so cached
+block-device pointers cannot become valid again through address reuse. A
+future reconnect path must allocate a fresh owner and use explicit generation
+ownership before reusing any slot or callback storage.
