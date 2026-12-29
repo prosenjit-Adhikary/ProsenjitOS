@@ -4908,7 +4908,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         if (usb_desc_rc != PROS_USB_DESC_OK) {
             serial_write("ProsenjitOS: ERROR USB descriptor self-test failed rc=");
             serial_hex64((uint64_t)(int64_t)usb_desc_rc);
-            serial_write("\\n");
+            serial_write("\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
     }
