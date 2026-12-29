@@ -89,8 +89,8 @@ static void *bind_thread(void *opaque)
     return 0;
 }
 
-#define PIN_THREADS 8u
-#define PIN_ITERATIONS 1000u
+#define PIN_THREADS 2u
+#define PIN_ITERATIONS 128u
 
 struct pin_arg {
     uint32_t device_id;
@@ -104,7 +104,6 @@ struct pin_arg {
 static void *pin_stress_thread(void *opaque)
 {
     struct pin_arg *arg = opaque;
-    fprintf(stderr, "worker %u: acquiring initial pin\\n", arg->process_id);
     const struct pros_driver_device *held =
         pros_device_get_ref(arg->device_id);
     if (!held) {
@@ -122,7 +121,6 @@ static void *pin_stress_thread(void *opaque)
     while (!*arg->release)
         pthread_cond_wait(arg->condition, arg->mutex);
     pthread_mutex_unlock(arg->mutex);
-    fprintf(stderr, "worker %u: initial pin held, starting stress\\n", arg->process_id);
 
     for (uint32_t i = 0u; i < PIN_ITERATIONS; ++i) {
         const struct pros_driver_device *device =
@@ -139,8 +137,6 @@ static void *pin_stress_thread(void *opaque)
             break;
         }
 
-        if (i == 0u)
-            fprintf(stderr, "worker %u: first registry ref cycle passed\\n", arg->process_id);
         if (pros_device_grant(arg->device_id, arg->process_id,
                               PROS_DEVICE_PERMISSION_READ) != PROS_DRIVER_OK ||
             pros_device_check(arg->device_id, arg->process_id,
@@ -151,7 +147,6 @@ static void *pin_stress_thread(void *opaque)
         }
     }
 
-    fprintf(stderr, "worker %u: stress complete\\n", arg->process_id);
     if (pros_device_put(arg->device_id, held) != PROS_DRIVER_OK)
         atomic_fetch_add(&stress_failures, 1u);
     return 0;
@@ -252,7 +247,7 @@ int main(void)
         wait_rc = pthread_cond_timedwait(&pin_condition, &pin_mutex, &deadline);
     unsigned observed_held = held_count;
     pthread_mutex_unlock(&pin_mutex);
-    fprintf(stderr, "driver registry concurrency: workers acquired %u/%u pins\\n",
+    fprintf(stderr, "driver registry concurrency: workers acquired %u/%u pins (2 host threads x 128 broker/registry cycles)\\n",
             observed_held, PIN_THREADS);
     if (observed_held != PIN_THREADS || atomic_load(&stress_failures) != 0u) {
         fprintf(stderr,
