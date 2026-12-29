@@ -3244,6 +3244,12 @@ static int xhci_bulk_transfer_one(struct pros_xhci_device_slot *slot,
     if (!data_in)
         xhci_copy_bytes(slot->bulk_bounce.virtual_address, buffer, length);
 
+    /* Publish payload bytes to the device before the transfer TRB/doorbell. */
+    rc = pros_usb_dma_sync_for_device(&slot->bulk_bounce, 0u, length,
+        data_in ? PROS_DMA_FROM_DEVICE : PROS_DMA_TO_DEVICE);
+    if (rc != PROS_USB_DMA_OK)
+        return PROS_USB_MSC_EIO;
+
     controller = slot->controller;
     resources = slot->resources;
     doorbell_offset = (uint64_t)controller->capabilities.doorbell_offset +
