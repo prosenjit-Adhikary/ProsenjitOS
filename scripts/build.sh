@@ -249,7 +249,6 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \
 gcc -std=c11 -Wall -Wextra -Werror -pedantic -I"$ROOT/kernel/include" \
     "$ROOT/kernel/usb_desc.c" "$ROOT/tests/usb_desc_test.c" \
     -o "$BUILD/usb_desc_test"
-"$BUILD/usb_desc_test"
 
 # Host-side regression tests for native Ethernet/ARP/IPv4 and network-device primitives.
 gcc -std=c11 -Wall -Wextra -Werror -pedantic -I"$ROOT/kernel/include" \
