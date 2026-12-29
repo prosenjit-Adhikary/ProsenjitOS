@@ -102,7 +102,7 @@ start:
     mov dword [E820_BUFFER + 24], 1
     call build_boot_v1_info
     jc test_fail
-%if EDD_TEST_CASE = 0 || EDD_TEST_CASE = 15
+%if EDD_TEST_CASE = 0 || EDD_TEST_CASE = 15 || EDD_TEST_CASE = 17 || EDD_TEST_CASE = 18
     cmp dword [BOOT_V1_BUFFER + 92], BOOT_V1_DEVICE_OFFSET
     jne test_fail
     cmp dword [BOOT_V1_BUFFER + 96], 60
