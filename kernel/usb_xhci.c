@@ -2751,6 +2751,11 @@ static int xhci_ep0_control_transfer_unlocked(
         }
         return PROS_USB_XHCI_OK;
     }
+    /*
+     * A timeout leaves the controller's ownership of the EP0 TD and payload
+     * uncertain. Do not allow any later EP0 request to reuse either object.
+     */
+    slot->ep0_io_poisoned = 1u;
     return PROS_USB_XHCI_ECOMPLETION;
 }
 
