@@ -1,0 +1,136 @@
+#include "ata_pio.h"
+
+#include <stdio.h>
+#include <string.h>
+
+struct fake_pci_config {
+    uint8_t bus, slot, function;
+    uint32_t id_word;
+    uint32_t class_word;
+    uint32_t fail_offset;
+    uint32_t reads;
+};
+
+static int fake_read32(void *context, uint8_t bus, uint8_t slot,
+                       uint8_t function, uint8_t offset, uint32_t *value)
+{
+    struct fake_pci_config *fake = (struct fake_pci_config *)context;
+    if (!fake || !value || bus != fake->bus || slot != fake->slot ||
+        function != fake->function)
+        return PROS_PCI_ENODEV;
+    ++fake->reads;
+    if (offset == fake->fail_offset)
+        return PROS_PCI_EIO;
+    if (offset == 0x00u) {
+        *value = fake->id_word;
+        return PROS_PCI_OK;
+    }
+    if (offset == 0x08u) {
+        *value = fake->class_word;
+        return PROS_PCI_OK;
+    }
+    return PROS_PCI_EINVAL;
+}
+
+static void make_locator(struct pros_boot_v1_bios_edd_path_locator *locator,
+                         uint8_t channel, uint8_t drive)
+{
+    memset(locator, 0, sizeof(*locator));
+    memcpy(locator->host_bus, "PCI", 4u);
+    memcpy(locator->interface_type, "ATA", 4u);
+    locator->interface_path[0] = 2u;
+    locator->interface_path[1] = 3u;
+    locator->interface_path[2] = 1u;
+    locator->interface_path[3] = channel;
+    locator->device_path[0] = drive;
+}
+
+static void make_device(struct pros_pci_device *device, uint8_t prog_if)
+{
+    memset(device, 0, sizeof(*device));
+    device->bus = 2u;
+    device->slot = 3u;
+    device->function = 1u;
+    device->vendor_id = 0x8086u;
+    device->device_id = 0x7010u;
+    device->class_code = 0x01u;
+    device->subclass = 0x01u;
+    device->prog_if = prog_if;
+}
+
+#define CHECK(expr) do { if (!(expr)) { \
+    fprintf(stderr, "FAIL %s:%d: %s\\n", __FILE__, __LINE__, #expr); return 1; \
+} } while (0)
+
+int main(void)
+{
+    struct pros_boot_v1_bios_edd_path_locator locator;
+    struct pros_pci_device devices[2];
+    struct fake_pci_config fake = {
+        .bus = 2u, .slot = 3u, .function = 1u,
+        .id_word = 0x70108086u,
+        .class_word = 0x01018A00u,
+        .fail_offset = 0xFFFFFFFFu
+    };
+    uint16_t io_base = 0xAAAAu;
+    uint8_t drive = 0xAAu;
+
+    make_device(&devices[0], 0x8Au); /* Both channels in compatibility mode. */
+    make_locator(&locator, 0u, 0u);
+    CHECK(pros_ata_pio_resolve_edd3_legacy(
+        &locator, devices, 1u, fake_read32, &fake, &io_base, &drive) == PROS_ATA_OK);
+    CHECK(io_base == 0x1F0u && drive == 0u && fake.reads == 2u);
+
+    fake.reads = 0u;
+    make_locator(&locator, 1u, 1u);
+    CHECK(pros_ata_pio_resolve_edd3_legacy(
+        &locator, devices, 1u, fake_read32, &fake, &io_base, &drive) == PROS_ATA_OK);
+    CHECK(io_base == 0x170u && drive == 1u && fake.reads == 2u);
+
+    /* A native-mode channel is never silently redirected to compatibility I/O. */
+    fake.class_word = 0x01018B00u;
+    devices[0].prog_if = 0x8Bu;
+    make_locator(&locator, 1u, 0u);
+    io_base = 0xAAAAu; drive = 0xAAu;
+    CHECK(pros_ata_pio_resolve_edd3_legacy(
+        &locator, devices, 1u, fake_read32, &fake, &io_base, &drive) == PROS_ATA_ENOTSUP);
+    CHECK(io_base == 0xAAAAu && drive == 0xAAu);
+
+    /* Stale inventory and wrong live class are rejected. */
+    fake.class_word = 0x01018A00u;
+    devices[0].prog_if = 0x89u;
+    CHECK(pros_ata_pio_resolve_edd3_legacy(
+        &locator, devices, 1u, fake_read32, &fake, &io_base, &drive) == PROS_ATA_EIO);
+    devices[0].prog_if = 0x8Au;
+    fake.class_word = 0x01028A00u;
+    CHECK(pros_ata_pio_resolve_edd3_legacy(
+        &locator, devices, 1u, fake_read32, &fake, &io_base, &drive) == PROS_ATA_ENOTSUP);
+    fake.class_word = 0x01018A00u;
+
+    /* Missing BDF, duplicate BDF, and identity changes fail closed. */
+    CHECK(pros_ata_pio_resolve_edd3_legacy(
+        &locator, devices, 0u, fake_read32, &fake, &io_base, &drive) == PROS_ATA_EINVAL);
+    devices[1] = devices[0];
+    CHECK(pros_ata_pio_resolve_edd3_legacy(
+        &locator, devices, 2u, fake_read32, &fake, &io_base, &drive) == PROS_ATA_EIO);
+    fake.id_word = 0x70118086u;
+    CHECK(pros_ata_pio_resolve_edd3_legacy(
+        &locator, devices, 1u, fake_read32, &fake, &io_base, &drive) == PROS_ATA_ENODEV);
+    fake.id_word = 0x70108086u;
+
+    /* PCI config read failure and malformed path data preserve outputs. */
+    fake.fail_offset = 0x08u;
+    CHECK(pros_ata_pio_resolve_edd3_legacy(
+        &locator, devices, 1u, fake_read32, &fake, &io_base, &drive) == PROS_ATA_EIO);
+    fake.fail_offset = 0xFFFFFFFFu;
+    locator.interface_path[3] = 2u;
+    CHECK(pros_ata_pio_resolve_edd3_legacy(
+        &locator, devices, 1u, fake_read32, &fake, &io_base, &drive) == PROS_ATA_EINVAL);
+    locator.interface_path[3] = 0u;
+    memcpy(locator.interface_type, "AHCI", 4u);
+    CHECK(pros_ata_pio_resolve_edd3_legacy(
+        &locator, devices, 1u, fake_read32, &fake, &io_base, &drive) == PROS_ATA_ENOTSUP);
+
+    puts("EDD3 PCI IDE legacy resolver tests passed");
+    return 0;
+}
