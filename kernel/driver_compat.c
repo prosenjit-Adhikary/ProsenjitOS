@@ -1824,5 +1824,45 @@ int pros_driver_compat_selftest(void)
             reclaimed_package_data.content_sha256_valid != 0u)
             return PROS_DRIVER_EIO;
     }
+    /*
+     * Semantic-version dependency constraints reject a package that is
+     * present but older than the declared minimum, then accept the upgraded
+     * dependency without weakening the graph/cycle checks.
+     */
+    {
+        static const struct pros_driver_id version_id = {
+            PROS_DRIVER_BUS_PCI, 0x7711u, 0x0020u, 0u, 0u, 0u
+        };
+        uint32_t provider_id = 0u;
+        uint32_t consumer_id = 0u;
+        struct pros_compat_package provider;
+
+        if (pros_driver_compat_register_package(
+                PROS_COMPAT_PACKAGE_INF, PROS_COMPAT_MODEL_WDM,
+                "version-provider.inf", &version_id, 1u, 0u,
+                &provider_id) != PROS_DRIVER_OK ||
+            pros_driver_compat_register_package(
+                PROS_COMPAT_PACKAGE_INF, PROS_COMPAT_MODEL_WDM,
+                "version-consumer.inf", &version_id, 1u, 0u,
+                &consumer_id) != PROS_DRIVER_OK ||
+            pros_driver_compat_set_version(provider_id, 1u, 9u, 99u) !=
+                PROS_DRIVER_OK ||
+            pros_driver_compat_set_version(consumer_id, 1u, 0u, 0u) !=
+                PROS_DRIVER_OK ||
+            pros_driver_compat_add_dependency_version(
+                consumer_id, provider_id, 2u, 0u, 0u) != PROS_DRIVER_OK ||
+            pros_driver_compat_dependency_check(consumer_id) !=
+                PROS_DRIVER_ENOTSUP ||
+            pros_driver_compat_get_package(provider_id, &provider) !=
+                PROS_DRIVER_OK ||
+            !provider.version_valid || provider.version.major != 1u ||
+            provider.version.minor != 9u ||
+            pros_driver_compat_set_version(provider_id, 2u, 0u, 0u) !=
+                PROS_DRIVER_OK ||
+            pros_driver_compat_dependency_check(consumer_id) !=
+                PROS_DRIVER_OK)
+            return PROS_DRIVER_EIO;
+    }
+
     return PROS_DRIVER_OK;
 }
