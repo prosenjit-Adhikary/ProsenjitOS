@@ -993,6 +993,8 @@ int pros_xhci_event_ring_ack_selftest(void)
     volatile uint64_t *erdp = (volatile uint64_t *)(volatile void *)(bytes + 0x158u);
 
     controller.initialized = 1u;
+    controller.ownership_claimed = 1u;
+    controller.legacy_smi_disabled = 1u;
     controller.reset_complete = 1u;
     controller.bar.virtual_address = (uint64_t)(uintptr_t)bytes;
     controller.bar.size = sizeof(mmio);
@@ -5119,7 +5121,8 @@ int pros_xhci_controller_quiesce(
     int rc;
 
     if (!controller || !resources || max_polls == 0u ||
-        !controller->initialized || !controller->bar.virtual_address ||
+        !controller->initialized || !controller->ownership_claimed ||
+        !controller->legacy_smi_disabled || !controller->bar.virtual_address ||
         controller->bar.size == 0u || !resources->initialized)
         return PROS_USB_XHCI_EINVAL;
 
