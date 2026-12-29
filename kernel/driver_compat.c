@@ -858,7 +858,11 @@ static int compat_add_dependency_locked(uint32_t package_id, uint32_t dependency
     for (i = 0; i < pkg->dependency_count; ++i)
         if (pkg->dependencies[i] == dependency_id)
             return PROS_DRIVER_OK;
-    pkg->dependencies[pkg->dependency_count++] = dependency_id;
+    pkg->dependencies[pkg->dependency_count] = dependency_id;
+    pkg->dependency_min_versions[pkg->dependency_count] =
+        (struct pros_compat_version){0};
+    pkg->dependency_min_valid[pkg->dependency_count] = 0u;
+    ++pkg->dependency_count;
 
     /* Dependency metadata changes invalidate prior trust/transaction state. */
     pkg->trust = PROS_COMPAT_TRUST_UNKNOWN;
@@ -1036,6 +1040,14 @@ static int compat_dependency_check_locked(uint32_t package_id)
                 return PROS_DRIVER_EPERM;
             if (packages[dep - 1u].status == PROS_COMPAT_STATUS_EMPTY)
                 return PROS_DRIVER_ENODEV;
+            if (pkg->dependency_min_valid[frame->next_dep - 1u]) {
+                const struct pros_compat_version *minimum =
+                    &pkg->dependency_min_versions[frame->next_dep - 1u];
+                if (!packages[dep - 1u].version_valid ||
+                    compat_version_compare(&packages[dep - 1u].version,
+                                           minimum) < 0)
+                    return PROS_DRIVER_ENOTSUP;
+            }
             if (state[dep - 1u] == 1u)
                 return PROS_DRIVER_EIO;
             if (state[dep - 1u] == 2u)
@@ -1104,6 +1116,67 @@ static int compat_match_locked(uint32_t package_id,
         if (best_score < 0) return PROS_DRIVER_ENODEV;
         *score_out = best_score;
     }
+    return PROS_DRIVER_OK;
+}
+
+static int compat_set_version_locked(
+    uint32_t package_id, uint32_t major, uint32_t minor, uint32_t patch)
+{
+    struct pros_compat_package *package;
+    struct pros_compat_version version = {major, minor, patch};
+    if (package_id == 0u || package_id > package_count)
+        return PROS_DRIVER_EINVAL;
+    package = &packages[package_id - 1u];
+    if (package->status == PROS_COMPAT_STATUS_REJECTED)
+        return PROS_DRIVER_EPERM;
+    if (package->tx_state != PROS_COMPAT_TX_IDLE &&
+        package->tx_state != PROS_COMPAT_TX_ROLLED_BACK)
+        return PROS_DRIVER_EBUSY;
+    if (package->version_valid &&
+        compat_version_compare(&package->version, &version) == 0)
+        return PROS_DRIVER_OK;
+
+    package->version = version;
+    package->version_valid = 1u;
+    package->trust = (package->flags & PROS_COMPAT_FLAG_SIGNED) ?
+        PROS_COMPAT_TRUST_UNKNOWN : PROS_COMPAT_TRUST_UNSIGNED;
+    package->trust_evidence = PROS_COMPAT_EVIDENCE_NONE;
+    package->tx_state = PROS_COMPAT_TX_IDLE;
+    package->status = PROS_COMPAT_STATUS_INSPECTED;
+    admission_tickets[package_id - 1u] = (struct compat_admission_ticket){0};
+    return PROS_DRIVER_OK;
+}
+
+static int compat_add_dependency_version_locked(
+    uint32_t package_id, uint32_t dependency_id,
+    uint32_t minimum_major, uint32_t minimum_minor, uint32_t minimum_patch)
+{
+    struct pros_compat_package *package;
+    struct pros_compat_version minimum = {
+        minimum_major, minimum_minor, minimum_patch
+    };
+    uint32_t index;
+    int rc = compat_add_dependency_locked(package_id, dependency_id);
+    if (rc != PROS_DRIVER_OK)
+        return rc;
+    package = &packages[package_id - 1u];
+    for (index = 0u; index < package->dependency_count; ++index)
+        if (package->dependencies[index] == dependency_id)
+            break;
+    if (index >= package->dependency_count)
+        return PROS_DRIVER_EIO;
+    if (package->dependency_min_valid[index] &&
+        compat_version_compare(&package->dependency_min_versions[index],
+                               &minimum) == 0)
+        return PROS_DRIVER_OK;
+
+    package->dependency_min_versions[index] = minimum;
+    package->dependency_min_valid[index] = 1u;
+    package->trust = PROS_COMPAT_TRUST_UNKNOWN;
+    package->trust_evidence = PROS_COMPAT_EVIDENCE_NONE;
+    package->tx_state = PROS_COMPAT_TX_IDLE;
+    package->status = PROS_COMPAT_STATUS_INSPECTED;
+    admission_tickets[package_id - 1u] = (struct compat_admission_ticket){0};
     return PROS_DRIVER_OK;
 }
 
