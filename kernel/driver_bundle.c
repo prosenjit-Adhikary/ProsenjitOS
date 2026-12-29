@@ -102,6 +102,70 @@ static int valid_source(enum pros_driver_bundle_source s)
 {
     return s >= PROS_DRIVER_BUNDLE_ISO && s <= PROS_DRIVER_BUNDLE_LOCAL;
 }
+static int bundle_locator_equal(const char *a, const char *b)
+{
+    uint32_t i = 0u;
+    if (!a || !b)
+        return 0;
+    while (a[i] && b[i] && a[i] == b[i])
+        ++i;
+    return a[i] == 0 && b[i] == 0;
+}
+
+static int bundle_locator_valid(enum pros_driver_bundle_source source,
+                                 const char *locator, uint32_t *length_out)
+{
+    const char *prefix;
+    uint32_t prefix_length = 0u;
+    uint32_t length = 0u;
+    uint32_t component_length = 0u;
+    uint32_t component_dots = 0u;
+
+    switch (source) {
+    case PROS_DRIVER_BUNDLE_ISO: prefix = "iso:/"; break;
+    case PROS_DRIVER_BUNDLE_REMOVABLE: prefix = "removable:/"; break;
+    case PROS_DRIVER_BUNDLE_LOCAL: prefix = "local:/"; break;
+    default: return 0;
+    }
+    while (prefix[prefix_length])
+        ++prefix_length;
+    if (!locator)
+        return 0;
+    while (locator[length] && length < PROS_DRIVER_BUNDLE_MAX_SOURCE)
+        ++length;
+    if (length == 0u || length >= PROS_DRIVER_BUNDLE_MAX_SOURCE ||
+        length <= prefix_length)
+        return 0;
+    for (uint32_t i = 0u; i < prefix_length; ++i)
+        if (locator[i] != prefix[i])
+            return 0;
+
+    /* Require a non-empty relative path after the canonical source prefix. */
+    for (uint32_t i = prefix_length; i <= length; ++i) {
+        char c = locator[i];
+        if (c == '/' || c == 0) {
+            if (component_length == 0u ||
+                (component_length == 1u && component_dots == 1u) ||
+                (component_length == 2u && component_dots == 2u))
+                return 0;
+            component_length = 0u;
+            component_dots = 0u;
+            continue;
+        }
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.'))
+            return 0;
+        ++component_length;
+        if (c == '.')
+            ++component_dots;
+        else
+            component_dots = 0u;
+    }
+    if (length_out)
+        *length_out = length;
+    return 1;
+}
+
 static struct pros_driver_bundle_entry *find(uint32_t id) {
     for (uint32_t i=0;i<PROS_DRIVER_BUNDLE_MAX_ENTRIES;++i) if(entries[i].package_id==id) return &entries[i];
     return 0;
@@ -114,6 +178,7 @@ static int bundle_init_locked(void) {
         entries[i].version_major = entries[i].version_minor =
             entries[i].version_patch = 0u;
         entries[i].version[0] = 0;
+        entries[i].source_locator[0] = 0;
         for (uint32_t d = 0u; d < PROS_FILE_SHA256_BYTES; ++d)
             entries[i].content_sha256[d] = 0u;
     }
@@ -152,12 +217,17 @@ static int bundle_add_locked(uint32_t id, enum pros_driver_bundle_source s,uint3
         }
     }
 
+    if (!e->package_id || e->source != s ||
+        e->version_major != ma || e->version_minor != mi ||
+        e->version_patch != pa || !bundle_digest_equal(e->content_sha256, d))
+        e->source_locator[0] = 0;
     e->package_id=id;e->source=s;e->version_major=ma;e->version_minor=mi;e->version_patch=pa;
     for(uint32_t i=0;i<PROS_FILE_SHA256_BYTES;++i)e->content_sha256[i]=d[i];
     e->content_sha256_valid=1u;
     e->version[0] = 0;
     return PROS_DRIVER_OK;
 }
+
 static int bundle_find_locked(uint32_t id, struct pros_driver_bundle_entry *out)
 {
     struct pros_driver_bundle_entry *e;
@@ -169,6 +239,33 @@ static int bundle_find_locked(uint32_t id, struct pros_driver_bundle_entry *out)
     *out = *e;
     return PROS_DRIVER_OK;
 }
+static int bundle_set_source_locator_locked(uint32_t package_id,
+                                             const char *source_locator)
+{
+    struct pros_driver_bundle_entry *entry;
+    struct pros_compat_package package;
+    uint32_t length;
+
+    if (package_id == 0u || !source_locator)
+        return PROS_DRIVER_EINVAL;
+    entry = find(package_id);
+    if (!entry)
+        return PROS_DRIVER_ENODEV;
+    if (!bundle_locator_valid(entry->source, source_locator, &length))
+        return PROS_DRIVER_EINVAL;
+    if (pros_driver_compat_get_package(package_id, &package) != PROS_DRIVER_OK)
+        return PROS_DRIVER_ENODEV;
+    if (package.tx_state != PROS_COMPAT_TX_IDLE &&
+        package.tx_state != PROS_COMPAT_TX_ROLLED_BACK)
+        return PROS_DRIVER_EBUSY;
+    if (bundle_locator_equal(entry->source_locator, source_locator))
+        return PROS_DRIVER_OK;
+
+    for (uint32_t i = 0u; i <= length; ++i)
+        entry->source_locator[i] = source_locator[i];
+    return PROS_DRIVER_OK;
+}
+
 static int bundle_remove_locked(uint32_t package_id)
 {
     struct pros_driver_bundle_entry *e;
@@ -216,6 +313,7 @@ clear_entry:
     for (i = 0u; i < PROS_FILE_SHA256_BYTES; ++i)
         e->content_sha256[i] = 0u;
     e->version[0] = 0;
+    e->source_locator[0] = 0;
     return PROS_DRIVER_OK;
 }
 
@@ -300,6 +398,15 @@ int pros_driver_bundle_find(uint32_t package_id,
 {
     uint64_t flags = bundle_lock_acquire();
     int rc = bundle_find_locked(package_id, out);
+    bundle_lock_release(flags);
+    return rc;
+}
+
+int pros_driver_bundle_set_source_locator(uint32_t package_id,
+                                         const char *source_locator)
+{
+    uint64_t flags = bundle_lock_acquire();
+    int rc = bundle_set_source_locator_locked(package_id, source_locator);
     bundle_lock_release(flags);
     return rc;
 }
