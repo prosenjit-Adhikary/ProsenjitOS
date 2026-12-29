@@ -82,6 +82,8 @@ int process_create(struct pros_process *parent,
 /* Attach the currently published native root to an active process. */
 int process_attach_published_root(struct pros_process *process);
 /* Return owned root/cwd vnode references; caller must put both exactly once. */
+/* Change cwd using the current process identity and its root-bounded VFS view. */
+int process_chdir(struct pros_process *process, const char *path);
 int process_vfs_context_acquire(struct pros_process *process,
                                 struct pros_vfs_mount **mount_out,
                                 struct pros_vfs_vnode **root_out,
