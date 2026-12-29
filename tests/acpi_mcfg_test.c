@@ -87,6 +87,13 @@ int main(void)
           PROS_ACPI_MCFG_ECHECKSUM);
     fixture[9] ^= 1u;
 
+    fixture[8] = 2u;
+    checksum(fixture, sizeof(fixture));
+    CHECK(pros_acpi_mcfg_parse(fixture, sizeof(fixture), out, 2u, &count) ==
+          PROS_ACPI_MCFG_EFORMAT);
+    fixture[8] = 1u;
+    checksum(fixture, sizeof(fixture));
+
     fixture[36] = 1u;
     checksum(fixture, sizeof(fixture));
     CHECK(pros_acpi_mcfg_parse(fixture, sizeof(fixture), out, 2u, &count) ==
