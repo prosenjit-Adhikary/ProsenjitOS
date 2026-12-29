@@ -1044,7 +1044,7 @@ jobs:
 
       # PR #979 also runs the canonical repeated 2/4-vCPU SMP v1 acceptance.
       - name: Run SMP v1 50/50 repeated UEFI/OVMF acceptance
-        if: ${{ success() && ((github.event_name == 'pull_request' && (github.event.pull_request.number == 954 || github.event.pull_request.number == 968 || github.event.pull_request.number == 973 || github.event.pull_request.number == 979)) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.smp_v1_repeat)) }}
+        if: ${{ !cancelled() && steps.changes.outputs.iso_boot == 'true' && steps.build_artifacts.outcome == 'success' && ((github.event_name == 'pull_request' && (github.event.pull_request.number == 954 || github.event.pull_request.number == 968 || github.event.pull_request.number == 973 || github.event.pull_request.number == 979)) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.smp_v1_repeat)) }}
         env:
           EXPECTED_WORKFLOW_SHA: ${{ github.sha }}
           EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
