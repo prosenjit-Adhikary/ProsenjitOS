@@ -23,6 +23,7 @@ static struct pros_compat_package packages[PROS_DRIVER_COMPAT_MAX_PACKAGES];
 static struct pros_driver_id package_ids[PROS_DRIVER_COMPAT_MAX_PACKAGES]
                                          [PROS_DRIVER_COMPAT_MAX_IDS];
 static uint32_t package_count;
+static uint32_t compat_selftest_stage;
 
 struct compat_admission_ticket {
     struct pros_file_admission_record record;
@@ -1438,6 +1439,7 @@ static int compat_selftest_admit(uint32_t package_id,
 
 int pros_driver_compat_selftest(void)
 {
+    compat_selftest_stage = 1u;
     static const char inf[] =
         "[Version]\r\n"
         "Class=Net\r\n"
@@ -1460,6 +1462,7 @@ int pros_driver_compat_selftest(void)
 
     if (pros_driver_compat_init() != PROS_DRIVER_OK)
         return PROS_DRIVER_EIO;
+    compat_selftest_stage = 2u;
     /*
      * Signature metadata must remain fail-closed until a real verifier
      * establishes cryptographic evidence.
@@ -1476,6 +1479,7 @@ int pros_driver_compat_selftest(void)
             sig_result != PROS_SIGNATURE_RESULT_INVALID)
             return PROS_DRIVER_EIO;
     }
+    compat_selftest_stage = 3u;
     if (pros_driver_compat_inspect_inf(
             "compat-selftest.inf", inf, (uint32_t)(sizeof(inf) - 1u),
             &package_id) != PROS_DRIVER_OK)
@@ -1494,6 +1498,7 @@ int pros_driver_compat_selftest(void)
         !pkg.revision_valid || pkg.revision != 0x02u)
         return PROS_DRIVER_EIO;
 
+    compat_selftest_stage = 4u;
     /*
      * Package digest is identity/integrity metadata.  Compute it from the
      * inspected package bytes so the self-test does not trust an arbitrary
@@ -1536,6 +1541,7 @@ int pros_driver_compat_selftest(void)
                 return PROS_DRIVER_EIO;
         }
     }
+    compat_selftest_stage = 5u;
     if (pros_driver_compat_get_id(package_id, 1u, &id) != PROS_DRIVER_OK ||
         id.vendor_id != 0xabce || id.device_id != 0x0002)
         return PROS_DRIVER_EIO;
@@ -1543,6 +1549,7 @@ int pros_driver_compat_selftest(void)
         != PROS_DRIVER_ENOTSUP)
         return PROS_DRIVER_EIO;
 
+    compat_selftest_stage = 6u;
     {
         struct pros_file_admission_input admission_input;
         struct pros_file_admission_record admission_record;
@@ -1567,6 +1574,7 @@ int pros_driver_compat_selftest(void)
     if (pros_driver_compat_verify(package_id) != PROS_DRIVER_OK)
         return PROS_DRIVER_EIO;
 
+    compat_selftest_stage = 7u;
     /* A content change must revoke the previous admission/trust decision. */
     {
         static const uint8_t changed_inf[] = "changed";
@@ -1584,6 +1592,7 @@ int pros_driver_compat_selftest(void)
             return PROS_DRIVER_EIO;
     }
 
+    compat_selftest_stage = 8u;
     /*
      * The content change revoked the old admission, so a fresh admission and
      * transaction are required before staging.
@@ -1612,6 +1621,7 @@ int pros_driver_compat_selftest(void)
             pros_driver_compat_verify(package_id) != PROS_DRIVER_OK)
             return PROS_DRIVER_EIO;
     }
+    compat_selftest_stage = 9u;
     if (pros_driver_compat_stage(package_id) != PROS_DRIVER_OK)
         return PROS_DRIVER_EIO;
     if (pros_driver_compat_health_check(package_id) != PROS_DRIVER_ENOTSUP)
@@ -1619,6 +1629,7 @@ int pros_driver_compat_selftest(void)
     if (pros_driver_compat_rollback(package_id) != PROS_DRIVER_OK)
         return PROS_DRIVER_EIO;
 
+    compat_selftest_stage = 10u;
     /*
      * Trust cannot be promoted without evidence, and changing evidence
      * invalidates a previously established trust decision.
@@ -1668,6 +1679,7 @@ int pros_driver_compat_selftest(void)
         return PROS_DRIVER_EIO;
     if (pros_driver_compat_rollback(package_id) != PROS_DRIVER_OK)
         return PROS_DRIVER_EIO;
+    compat_selftest_stage = 11u;
     /*
      * Re-establish a real admission-backed transaction for the positive
      * selection test.  The earlier TEST_ONLY evidence intentionally revoked
@@ -1700,6 +1712,7 @@ int pros_driver_compat_selftest(void)
         != PROS_DRIVER_ENODEV)
         return PROS_DRIVER_EIO;
 
+    compat_selftest_stage = 12u;
     {
         static const struct pros_driver_id dep_id = {
             PROS_DRIVER_BUS_PCI, 0x4321u, 0x1000u, 0, 0, 0
@@ -1787,6 +1800,7 @@ int pros_driver_compat_selftest(void)
             return PROS_DRIVER_EIO;
     }
 
+    compat_selftest_stage = 13u;
     /*
      * Reclaimed package IDs are absent, not malformed input.  This keeps
      * stale bundle locators distinguishable from caller argument errors.
@@ -1824,6 +1838,7 @@ int pros_driver_compat_selftest(void)
             reclaimed_package_data.content_sha256_valid != 0u)
             return PROS_DRIVER_EIO;
     }
+    compat_selftest_stage = 14u;
     /*
      * Semantic-version dependency constraints reject a package that is
      * present but older than the declared minimum, then accept the upgraded
@@ -1865,4 +1880,8 @@ int pros_driver_compat_selftest(void)
     }
 
     return PROS_DRIVER_OK;
+}
+uint32_t pros_driver_compat_selftest_last_stage(void)
+{
+    return __atomic_load_n(&compat_selftest_stage, __ATOMIC_ACQUIRE);
 }
