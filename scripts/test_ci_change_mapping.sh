@@ -9,7 +9,7 @@ trap 'rm -rf "$TMP"' EXIT
 assert_value() {
   local output_file="$1" key="$2" expected="$3"
   if ! grep -Fxq "$key=$expected" "$output_file"; then
-    echo "::error::Expected $key=$expected; got: $(grep -E "^$key=" "$output_file" || echo missing)" >&2
+    echo "::error::Mapping case '$CURRENT_CASE' (path '$CURRENT_PATH'): expected $key=$expected; got: $(grep -E "^$key=" "$output_file" || echo missing)" >&2
     return 1
   fi
 }
@@ -17,6 +17,9 @@ assert_value() {
 run_case() {
   local name="$1" path="$2"
   shift 2
+  CURRENT_CASE="$name"
+  CURRENT_PATH="$path"
+  echo "Checking CI mapping case: $CURRENT_CASE ($CURRENT_PATH)"
   local paths="$TMP/$name.paths" output="$TMP/$name.output"
   local -A expected=()
   local -a keys=(doc_check kernel_build desktop_tests framebuffer_tests security_service_tests pmm_tests paging_tests timer_tests fs_diag iso_build iso_boot native_build native_boot ci_mapping_tests qemu_policy_tests)
