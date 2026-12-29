@@ -1277,6 +1277,55 @@ int pros_driver_compat_bind_admission(
     return rc;
 }
 
+int pros_driver_compat_evaluate_admission(
+    uint32_t package_id, const uint8_t *content, uint64_t content_length,
+    const struct pros_file_security_metadata *metadata,
+    struct pros_file_admission_record *record)
+{
+    uint64_t flags = compat_lock_acquire();
+    int rc = compat_evaluate_admission_locked(package_id, content,
+        content_length, metadata, record, 0, PROS_SIGNATURE_ALGORITHM_NONE,
+        0, 0u, 0, 0u);
+    compat_lock_release(flags);
+    return rc;
+}
+
+int pros_driver_compat_evaluate_signed_admission(
+    uint32_t package_id, const uint8_t *content, uint64_t content_length,
+    enum pros_signature_algorithm algorithm,
+    const uint8_t *signature, uint64_t signature_length,
+    const uint8_t *public_key, uint64_t public_key_length,
+    const struct pros_file_security_metadata *metadata,
+    struct pros_file_admission_record *record)
+{
+    uint64_t flags = compat_lock_acquire();
+    int rc = compat_evaluate_admission_locked(package_id, content,
+        content_length, metadata, record, 1, algorithm, signature,
+        signature_length, public_key, public_key_length);
+    compat_lock_release(flags);
+    return rc;
+}
+
+int pros_driver_compat_set_version(uint32_t package_id,
+                                   uint32_t major, uint32_t minor, uint32_t patch)
+{
+    uint64_t flags = compat_lock_acquire();
+    int rc = compat_set_version_locked(package_id, major, minor, patch);
+    compat_lock_release(flags);
+    return rc;
+}
+
+int pros_driver_compat_add_dependency_version(
+    uint32_t package_id, uint32_t dependency_id,
+    uint32_t minimum_major, uint32_t minimum_minor, uint32_t minimum_patch)
+{
+    uint64_t flags = compat_lock_acquire();
+    int rc = compat_add_dependency_version_locked(package_id, dependency_id,
+        minimum_major, minimum_minor, minimum_patch);
+    compat_lock_release(flags);
+    return rc;
+}
+
 int pros_driver_compat_add_dependency(uint32_t package_id, uint32_t dependency_id)
 {
     uint64_t flags = compat_lock_acquire();
@@ -1378,7 +1427,9 @@ static int compat_selftest_admit(uint32_t package_id,
 
     if (pros_driver_compat_hash_content(package_id, data, length)
             != PROS_DRIVER_OK ||
-        pros_file_admission_evaluate(&input, &record) != 0 ||
+        pros_driver_compat_evaluate_admission(package_id, data, length,
+                                               &input.metadata, &record)
+            != PROS_DRIVER_OK ||
         pros_driver_compat_bind_admission(package_id, &record)
             != PROS_DRIVER_OK)
         return PROS_DRIVER_EIO;
