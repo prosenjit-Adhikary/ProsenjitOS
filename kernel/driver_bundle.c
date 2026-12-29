@@ -15,6 +15,10 @@ static void bundle_lock_release(uint64_t irq_flags)
 
 static struct pros_driver_bundle_entry entries[PROS_DRIVER_BUNDLE_MAX_ENTRIES];
 
+static int valid_source(enum pros_driver_bundle_source source);
+static int bundle_locator_valid(enum pros_driver_bundle_source source,
+                                const char *locator, uint32_t *length_out);
+
 int pros_driver_bundle_admit_signed_package(
     enum pros_compat_package_type type,
     enum pros_compat_driver_model model,
@@ -41,7 +45,7 @@ int pros_driver_bundle_admit_signed_package(
         !content || !content_length || !source_locator ||
         !signature || !signature_length || !public_key || !public_key_length ||
         !metadata || !package_id_out || !valid_source(source) ||
-        !bundle_locator_valid(source, source_locator, 0)
+        !bundle_locator_valid(source, source_locator, 0))
         return PROS_DRIVER_EINVAL;
 
     rc = pros_driver_compat_register_package(
