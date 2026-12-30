@@ -520,6 +520,19 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # Generic DMA ownership, mask, and synchronization contracts are boot-tested
+  # through both loader paths before any storage controller may consume them.
+  case "$path" in
+    kernel/dma.c|kernel/include/dma.h)
+      doc_check=true
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      ;;
+  esac
+
 done < "$changed_paths_file"
 
 # Every kernel boot integration run must exercise the ProsenjitFS block-init
