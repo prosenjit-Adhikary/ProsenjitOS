@@ -493,8 +493,11 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
         uint64_t end;
         if (reserved_field != 0u)
             return -90;
+        /* Empty E820/Multiboot2 ranges describe no physical memory. Some
+         * firmware/GRUB combinations expose them; ignore them rather than
+         * rejecting an otherwise valid map. Validate reserved bits first. */
         if (!length)
-            return -91;
+            continue;
         if (!add_u64(base, length, &end))
             return -92;
         if (end > physical_limit)
