@@ -89,6 +89,8 @@ int main(void)
     /* ISA EDD3 reports the actual legacy task-file base, not a guessed
      * PCI channel. Both conventional channels must resolve without PCI reads. */
     make_isa_locator(&locator, 0x1F0u, 0u);
+    locator.host_bus[3] = (uint8_t)' ';
+    locator.interface_type[3] = (uint8_t)' ';
     CHECK(pros_ata_pio_resolve_edd3_legacy(
         &locator, 0, 0u, 0, 0, &io_base, &drive) == PROS_ATA_OK);
     CHECK(io_base == 0x1F0u && drive == 0u);
@@ -117,6 +119,12 @@ int main(void)
         &locator, devices, 1u, fake_read32, &fake, &io_base, &drive) == PROS_ATA_OK);
     CHECK(io_base == 0x1F0u && drive == 0u && fake.reads == 2u);
 
+    /* SeaBIOS uses space-padded fixed-width EDD3 identifiers. */
+    locator.host_bus[3] = (uint8_t)' ';
+    locator.interface_type[3] = (uint8_t)' ';
+    CHECK(pros_ata_pio_resolve_edd3_legacy(
+        &locator, devices, 1u, fake_read32, &fake, &io_base, &drive) == PROS_ATA_OK);
+    CHECK(io_base == 0x1F0u && drive == 0u);
     fake.reads = 0u;
     make_locator(&locator, 1u, 1u);
     CHECK(pros_ata_pio_resolve_edd3_legacy(
