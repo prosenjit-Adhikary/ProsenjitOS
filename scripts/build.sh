@@ -248,6 +248,11 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic -I"$ROOT/kernel/include" \
     "$ROOT/tests/pci_dma_identity_test.c" -o "$BUILD/pci_dma_identity_test"
 "$BUILD/pci_dma_identity_test"
 
+# Verify Intel VT-d context-entry bit layout before touching hardware.
+gcc -std=c11 -Wall -Wextra -Werror -pedantic -I"$ROOT/kernel/include" \
+    "$ROOT/tests/iommu_vtd_context_test.c" -o "$BUILD/iommu_vtd_context_test"
+"$BUILD/iommu_vtd_context_test"
+
 # Verify per-requester IOVA allocation, rollback and stale-unmap rejection.
 gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST -I"$ROOT/kernel/include" \
     "$ROOT/kernel/iommu.c" "$ROOT/tests/iommu_iova_test.c" \
