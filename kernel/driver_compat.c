@@ -730,10 +730,16 @@ static int compat_inspect_inf_locked(const char *name, const char *text,
                                  pkg->driver_ver, sizeof(pkg->driver_ver));
 
         for (i = 0u; i < text_len; ++i) {
-            if (text_len - i >= 13u &&
-                ci_match4(&text[i], "SUBS") && text[i + 4u] == '_') {
+            /*
+             * INF hardware IDs spell this token SUBSYS_ (six letters),
+             * followed by exactly eight hexadecimal subsystem-ID digits.
+             */
+            if (text_len - i >= 15u &&
+                ci_match3(&text[i], "SUB") &&
+                ci_match3(&text[i + 3u], "SYS") &&
+                text[i + 6u] == '_') {
                 uint32_t value;
-                if (parse_hex8(&text[i + 5u], &value)) {
+                if (parse_hex8(&text[i + 7u], &value)) {
                     pkg->subsys_id = value;
                     pkg->subsys_valid = 1u;
                     break;
