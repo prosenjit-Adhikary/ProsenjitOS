@@ -74,6 +74,14 @@ class ManifestToolTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(self.output.exists())
 
+    def test_rejects_unsupported_abi_versions(self):
+        for args in (("--abi-major", "2"), ("--abi-minor", "1")):
+            with self.subTest(args=args):
+                result = self.run_tool(*args)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("supports ABI 1.0 only", result.stderr)
+                self.assertFalse(self.output.exists())
+
     def test_rejects_key_id_not_bound_to_public_key(self):
         wrong_id = "00112233445566778899aabbccddeeff"
         if wrong_id == self.key_id:
