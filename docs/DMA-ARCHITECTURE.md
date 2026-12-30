@@ -85,3 +85,103 @@ This is a transitional bridge, not per-controller isolation: the old API has
 no controller identity parameter, so it uses one kernel-owned USB DMA identity.
 The xHCI driver must migrate to explicit controller-specific DMA devices and
 completion-aware pin/unpin operations before the bridge can be removed.
+
+
+## xHCI bulk synchronization bridge
+
+The legacy USB DMA wrapper exposes range-checked CPU/device synchronization
+operations backed by the generic DMA registry. The current xHCI bulk path
+orders the bounce payload and transfer-ring descriptors before ringing the
+endpoint doorbell, and synchronizes the event ring before CPU consumption. A
+successful bulk-IN completion synchronizes the received payload before it is
+copied to the caller. These operations currently provide x86 ordering barriers
+on coherent memory; they do not imply non-coherent cache maintenance. Other
+xHCI command/control paths still require a complete call-site migration before
+this synchronization contract can be considered universal.
+
+
+## xHCI bootstrap DMA hand-off
+
+Before PCI bus mastering is enabled, the halted-controller bootstrap path now
+synchronizes the complete initial DMA resource set: DCBAA and command ring for
+device reads, event ring for device writes, ERST for device reads, scratchpad
+pointer array for device reads, and scratchpad pages bidirectionally. This
+occurs after initialization writes and before the controller can access the
+structures, including structures already named by MMIO pointers.
+
+Per-command command-ring updates, Address Device / Configure Endpoint input
+contexts, output-context reads, EP0 control rings and payloads, and subsequent
+event-ring polling still require synchronization at each runtime ownership
+transition. This bootstrap hand-off does not claim those paths are complete.
+
+
+## xHCI runtime command/event ring ownership
+
+Runtime command submission synchronizes the complete command ring for device
+access after each CPU enqueue and before the command doorbell. Runtime event
+consumers synchronize the event ring for CPU access before dequeue or peek,
+including command completion, slot/address/configuration commands,
+control-transfer completion polling, bulk-transfer completion polling, and
+port-event polling. A failed event-ring synchronization poisons the shared
+event path; a failed command-ring synchronization prevents the doorbell.
+
+These transitions cover the shared command and event rings only. Input/output
+contexts, EP0 transfer rings and payload buffers still need their own
+direction-aware ownership transitions before their respective command or
+endpoint doorbells, and after device completion.
+
+
+## xHCI device-context and EP0 DMA ownership
+
+Address Device synchronizes the newly published DCBAA slot entry and input
+context for device access before command submission, hands the output context
+to the controller for device writes, and synchronizes it for CPU access after
+completion. Configure Endpoint refreshes the output context before copying it,
+hands output and input contexts to the device before submission, and reclaims
+the output context for CPU access after completion.
+
+EP0 control transfers synchronize setup/data TRBs in the endpoint ring before
+the endpoint doorbell. Control payloads are synchronized in the correct
+direction before submission and IN payloads are synchronized for CPU access
+after successful completion. An EP0 synchronization/completion failure latches
+an EP0-poison flag to prevent reuse of uncertain transfer state, including after timeout.
+
+
+## xHCI controller DMA quiescence and release
+
+Published controller/device DMA allocations remain pinned until
+`pros_xhci_controller_quiesce()` succeeds. The operation first closes MSC
+block-I/O admission and refuses to proceed while a callback remains in flight.
+It then excludes the shared xHCI event/command/transfer path, performs a
+bounded controller halt and HCRST sequence, disables PCI bus mastering, reads
+the PCI command register back, and verifies RUN=0 plus HCHalted=1. Any timeout,
+lock contention, or failed readback leaves the DMA owner pinned and retryable;
+no error path treats a partial halt as proof of safety.
+
+After that proof, `pros_xhci_dma_resources_release()` may release the device
+slot's EP0/context/bulk/bounce allocations and the controller's DCBAA, command
+ring, event ring, ERST, and scratchpad allocations. The embedded MSC callback
+object is retained in its owner so a previously obtained block-device pointer
+continues to fail closed after detach instead of dereferencing freed callback
+state. This is controller shutdown/release only; it does not implement a
+hotplug worker, disconnect-event consumer, or reconnect generation protocol.
+
+
+A resources owner that has released hardware-published DMA is marked
+`retired` and must not be zeroed or reused for a later controller/device
+instance. Its embedded MSC callback object remains as a tombstone so cached
+block-device pointers cannot become valid again through address reuse. A
+future reconnect path must allocate a fresh owner and use explicit generation
+ownership before reusing any slot or callback storage.
+
+The caller-provided `pros_xhci_dma_resources` storage itself must remain
+alive as a tombstone after published-DMA release. Do not place a retired owner
+on a transient stack frame or reuse its address; allocate a fresh owner for a
+new controller instance. This lifetime rule is necessary because the block
+registry API can hand out cached pointers that outlive unregister.
+
+
+The public `pros_xhci_controller_shutdown()` entry point composes the
+quiescence proof and resource release. It is safe to retry after a release
+failure: a completed proof is retained while any remaining DMA owner stays
+pinned, and the retry skips controller restart/reset and resumes release.
