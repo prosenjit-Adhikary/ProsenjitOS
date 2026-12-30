@@ -62,6 +62,29 @@ static int syscall_rights_valid(uint64_t rights) {
            (rights & ~PROSENJIT_CAP_RIGHTS_ALL) == 0;
 }
 
+static uint64_t syscall_map_vfs_error(int rc)
+{
+    switch (rc) {
+        case PROS_VFS_EINVAL: return PROSENJIT_SYSCALL_EINVAL;
+        case PROS_VFS_ENOENT: return PROSENJIT_SYSCALL_ENOENT;
+        case PROS_VFS_EISDIR: return PROSENJIT_SYSCALL_EISDIR;
+        case PROS_VFS_ENOTDIR: return PROSENJIT_SYSCALL_ENOTDIR;
+        case PROS_VFS_ENOSYS: return PROSENJIT_SYSCALL_ENOSYS;
+        case PROS_VFS_EIO: return PROSENJIT_SYSCALL_EIO;
+        case PROS_VFS_ENOMEM: return PROSENJIT_SYSCALL_ENOMEM;
+        case PROS_VFS_ENOSPC: return PROSENJIT_SYSCALL_ENOSPC;
+        case PROS_VFS_EBUSY: return PROSENJIT_SYSCALL_EBUSY;
+        case PROS_VFS_EOVERFLOW: return PROSENJIT_SYSCALL_EOVERFLOW;
+        case PROS_VFS_EPERM: return PROSENJIT_SYSCALL_EPERM;
+        default: return PROSENJIT_SYSCALL_EIO;
+    }
+}
+
+_Static_assert(PROSENJIT_OPEN_READ == PROS_VFS_O_READ,
+               "user READ flag must match the VFS ABI bit");
+_Static_assert(PROSENJIT_OPEN_WRITE == PROS_VFS_O_WRITE,
+               "user WRITE flag must match the VFS ABI bit");
+
 static int syscall_copy_user_path(struct pros_process *process,
                                   uint64_t user_path,
                                   char path[PROS_VFS_PATH_MAX + 1u])
@@ -639,10 +662,7 @@ ipc_receive_retry:
             rc = pros_file_object_create(process, path, flags, &file);
             if (rc != PROS_VFS_OK) {
                 (void)object_release(&process->object);
-                registers[0] = rc == PROS_VFS_EINVAL
-                    ? PROSENJIT_SYSCALL_EINVAL
-                    : (rc == PROS_VFS_EIO ? PROSENJIT_SYSCALL_EIO
-                                          : PROSENJIT_SYSCALL_EPERM);
+                registers[0] = syscall_map_vfs_error(rc);
                 return;
             }
             if ((flags & PROSENJIT_OPEN_READ) != 0u)
@@ -734,10 +754,7 @@ ipc_receive_retry:
             (void)object_release(object);
             (void)object_release(&process->object);
             if (rc != PROS_VFS_OK) {
-                registers[0] = rc == PROS_VFS_EINVAL
-                    ? PROSENJIT_SYSCALL_EINVAL
-                    : (rc == PROS_VFS_EIO ? PROSENJIT_SYSCALL_EIO
-                                          : PROSENJIT_SYSCALL_EPERM);
+                registers[0] = syscall_map_vfs_error(rc);
             } else {
                 registers[0] = transferred;
             }
