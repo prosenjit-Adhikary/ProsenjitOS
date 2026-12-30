@@ -600,13 +600,18 @@ ipc_receive_retry:
             char path[PROS_VFS_PATH_MAX + 1u];
             uint64_t handle = PROSENJIT_HANDLE_INVALID;
             uint64_t rights = 0u;
-            uint32_t flags = (uint32_t)registers[4];
+            uint32_t flags;
             int copy_rc, rc;
 
             if ((cpu_frame[1] & 3u) != 3u) {
                 registers[0] = PROSENJIT_SYSCALL_EPERM;
                 return;
             }
+            if ((registers[4] >> 32) != 0u) {
+                registers[0] = PROSENJIT_SYSCALL_EINVAL;
+                return;
+            }
+            flags = (uint32_t)registers[4];
             if ((flags & ~(PROSENJIT_OPEN_READ | PROSENJIT_OPEN_WRITE)) != 0u ||
                 (flags & (PROSENJIT_OPEN_READ | PROSENJIT_OPEN_WRITE)) == 0u) {
                 registers[0] = PROSENJIT_SYSCALL_EINVAL;
