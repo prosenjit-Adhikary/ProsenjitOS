@@ -68,6 +68,12 @@ int pros_directory_object_create(struct pros_process *process,
     return PROS_VFS_OK;
 }
 
+struct pros_object *pros_directory_object_base(
+    struct pros_directory_object *directory)
+{
+    return directory ? &directory->object : 0;
+}
+
 struct pros_vfs_dir *pros_directory_object_vfs(
     struct pros_directory_object *directory)
 {
