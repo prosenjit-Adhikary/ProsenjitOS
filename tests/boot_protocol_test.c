@@ -510,6 +510,20 @@ int main(void)
             CHECK(sizeof(path) == 60u);
             CHECK(pros_boot_v1_decode_bios_edd_path_locator(&path, sizeof(path), &path_out) == 0);
             CHECK(path_out == &path && path_out->interface_path[1] == 31u);
+            /* SeaBIOS emits the fixed-width EDD3 host/interface identifiers
+             * space-padded ("PCI " / "ATA "), not necessarily NUL-padded. */
+            make_valid_edd_path(&path);
+            memcpy(path.host_bus, "PCI ", 4u);
+            memcpy(path.interface_type, "ATA ", 4u);
+            refresh_edd_path_checksum(&path);
+            CHECK(pros_boot_v1_decode_bios_edd_path_locator(
+                      &path, sizeof(path), &path_out) == 0);
+            make_valid_edd_path(&path);
+            memcpy(path.host_bus, "PCI ", 4u);
+            memcpy(path.interface_type, "ATAx", 4u);
+            refresh_edd_path_checksum(&path);
+            CHECK(pros_boot_v1_decode_bios_edd_path_locator(
+                      &path, sizeof(path), &path_out) != 0);
             /* PCI interface-path byte 3 is the EDD channel: 0 primary,
              * 1 secondary. Both are valid; larger values are unsupported. */
             make_valid_edd_path(&path);
