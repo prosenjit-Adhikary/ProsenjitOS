@@ -1,12 +1,11 @@
 #include "init_trust_store.h"
 
 /*
- * Entries in this table must be immutable kernel-owned public keys, added
- * only after the project owner provisions an audited production trust anchor.
+ * This table contains the single owner-provisioned immutable Ed25519 init
+ * public key. Only public verification material is compiled into the kernel.
  *
- * Keep one zero sentinel so freestanding C never relies on a zero-length
- * array. The explicit count remains zero: the sentinel is not a trust key.
- * Never add development, RFC-vector, CI, or private-key material here.
+ * Keep the zero sentinel for freestanding C. Never add development, RFC-vector,
+ * CI, or private-key material here.
  */
 struct pros_init_trust_key {
     uint8_t key_id[PROS_INIT_MANIFEST_KEY_ID_BYTES];
