@@ -35,6 +35,7 @@
 #define VTD_IOTLB_DR            (1ULL << 49)
 #define VTD_IOTLB_DW            (1ULL << 48)
 #define VTD_CAP_DWD             (1ULL << 54)
+#define VTD_CAP_ESRTPS          (1ULL << 63)
 #define VTD_CAP_DRD             (1ULL << 55)
 #define VTD_CAP_RWBF            (1ULL << 4)
 #define VTD_CONTEXT_AW_48      (2ULL << 4)
@@ -430,12 +431,24 @@ static int vtd_map(void *context, uint64_t device_id, uint64_t iova,
     for (uint64_t offset = 0u; offset < length; offset += 4096u) {
         uint64_t *pte = vtd_get_pte(domain, iova + offset, 1);
         if (!pte || (*pte & VTD_PTE_PRESENT) != 0u) {
+            int rollback_failed = 0;
+            int unexpected_collision =
+                (pte != 0 && (*pte & VTD_PTE_PRESENT) != 0u);
             for (uint64_t undo = 0u; undo < offset; undo += 4096u) {
                 uint64_t *old = vtd_get_pte(domain, iova + undo, 0);
-                if (old) *old = 0u;
+                if (old)
+                    *old = 0u;
+                else
+                    rollback_failed = 1;
+            }
+            if (offset != 0u && vtd_invalidate_iotlb() != 0)
+                rollback_failed = 1;
+            if (rollback_failed || unexpected_collision) {
+                domain->poisoned = 1u;
+                vtd_poisoned = 1u;
             }
             pros_ticket_lock_release(&vtd_lock, flags);
-            return -1;
+            return rollback_failed ? PROS_IOMMU_EQUARANTINED : -1;
         }
         *pte = ((physical + offset) & VTD_ADDR_MASK) | pte_flags;
     }
@@ -540,7 +553,7 @@ static int vtd_backend_enable(void *context)
         vtd_mmio_va = 0u;
         return PROS_IOMMU_ENOTSUP;
     }
-    if (vtd_version_major > 5u ||
+    if (vtd_version_major == 0u || vtd_version_major > 5u ||
         (vtd_version_major == 1u &&
          (cap & (VTD_CAP_DRD | VTD_CAP_DWD)) !=
              (VTD_CAP_DRD | VTD_CAP_DWD)) ||
@@ -587,8 +600,9 @@ static int vtd_backend_enable(void *context)
                        VTD_GSTS_RTPS) != 0)
             return -1;
     }
-    /* Required after SRTP on implementations without enhanced SRTP support. */
-    if (vtd_invalidate_context_and_iotlb() != 0)
+    /* Legacy implementations require software invalidation after SRTP. */
+    if ((vtd_cap & VTD_CAP_ESRTPS) == 0u &&
+        vtd_invalidate_context_and_iotlb() != 0)
         return -1;
     vtd_write32(VTD_REG_GCMD, vtd_gcmd_status() | VTD_GCMD_TE);
     if (vtd_wait32(VTD_REG_GSTS, VTD_GSTS_TES, VTD_GSTS_TES) != 0) {

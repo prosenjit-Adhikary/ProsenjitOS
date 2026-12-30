@@ -15,6 +15,7 @@ struct dma_allocation_record {
     uint64_t device_id;
     uint32_t pin_count;
     uint8_t iommu_mapped;
+    uint8_t quarantined;
     uint8_t active;
 };
 
@@ -202,6 +203,21 @@ int pros_dma_alloc(const struct pros_dma_device *device,
         int iommu_rc = pros_iommu_map(
             device->device_id, physical, allocation_size, iova_alignment,
             PROS_IOMMU_READ | PROS_IOMMU_WRITE, &bus);
+        if (iommu_rc == PROS_IOMMU_EQUARANTINED) {
+            dma_records[slot].physical_address = physical;
+            dma_records[slot].bus_address = bus;
+            dma_records[slot].size = size;
+            dma_records[slot].allocation_size = allocation_size;
+            dma_records[slot].page_count = page_count;
+            dma_records[slot].allocation_id = 0u;
+            dma_records[slot].device_id = device->device_id;
+            dma_records[slot].pin_count = 1u;
+            dma_records[slot].iommu_mapped = 1u;
+            dma_records[slot].quarantined = 1u;
+            dma_records[slot].active = 1u;
+            dma_unlock(irq_flags);
+            return PROS_DMA_ESTATE;
+        }
         if (iommu_rc != PROS_IOMMU_OK) {
             (void)physical_page_free_contiguous(physical, page_count);
             dma_unlock(irq_flags);
@@ -226,6 +242,7 @@ int pros_dma_alloc(const struct pros_dma_device *device,
             dma_records[slot].device_id = device->device_id;
             dma_records[slot].pin_count = 1u;
             dma_records[slot].iommu_mapped = 1u;
+            dma_records[slot].quarantined = 1u;
             dma_records[slot].active = 1u;
             dma_unlock(irq_flags);
             return PROS_DMA_ESTATE;
@@ -250,6 +267,7 @@ int pros_dma_alloc(const struct pros_dma_device *device,
             dma_records[slot].device_id = device->device_id;
             dma_records[slot].pin_count = 1u;
             dma_records[slot].iommu_mapped = 1u;
+            dma_records[slot].quarantined = 1u;
             dma_records[slot].active = 1u;
             dma_unlock(irq_flags);
             return PROS_DMA_ESTATE;
@@ -269,6 +287,7 @@ int pros_dma_alloc(const struct pros_dma_device *device,
     dma_records[slot].device_id = device->device_id;
     dma_records[slot].pin_count = 0u;
     dma_records[slot].iommu_mapped = iommu_mapped;
+    dma_records[slot].quarantined = 0u;
     dma_records[slot].active = 1u;
 
     buffer->physical_address = physical;

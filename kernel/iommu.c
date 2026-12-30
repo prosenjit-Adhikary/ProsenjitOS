@@ -6,6 +6,7 @@ struct iommu_mapping {
     uint64_t physical;
     uint64_t length;
     uint8_t active;
+    uint8_t quarantined;
 };
 
 struct iommu_domain {
@@ -82,9 +83,14 @@ int pros_iommu_register_backend(const struct pros_iommu_backend *backend)
 
     flags = iommu_lock_acquire();
     iommu_initializing = 0u;
-    if (rc != 0 || iommu_backend || iommu_enabled) {
+    if (rc != 0) {
         iommu_lock_release(flags);
-        return PROS_IOMMU_EIO;
+        return rc == PROS_IOMMU_ENOTSUP ? PROS_IOMMU_ENOTSUP :
+                                          PROS_IOMMU_EIO;
+    }
+    if (iommu_backend || iommu_enabled) {
+        iommu_lock_release(flags);
+        return PROS_IOMMU_ESTATE;
     }
     iommu_backend = backend;
     __atomic_store_n(&iommu_enabled, 1u, __ATOMIC_RELEASE);
@@ -204,6 +210,18 @@ int pros_iommu_map(uint64_t device_id, uint64_t physical, uint64_t length,
 
     rc = iommu_backend->map(iommu_backend->context, device_id, iova,
                             physical, length, permissions);
+    if (rc == PROS_IOMMU_EQUARANTINED) {
+        struct iommu_mapping *m =
+            &iommu_domains[domain_index].mappings[mapping_slot];
+        m->iova = iova;
+        m->physical = physical;
+        m->length = length;
+        m->active = 1u;
+        m->quarantined = 1u;
+        *iova_out = iova;
+        iommu_lock_release(flags);
+        return PROS_IOMMU_EQUARANTINED;
+    }
     if (rc != 0) {
         iommu_lock_release(flags);
         return rc == PROS_IOMMU_ENOTSUP ? PROS_IOMMU_ENOTSUP :
@@ -242,7 +260,8 @@ int pros_iommu_unmap(uint64_t device_id, uint64_t iova,
         struct iommu_mapping *m = &iommu_domains[domain_index].mappings[i];
         if (!m->active || m->iova != iova)
             continue;
-        if (m->physical != physical || m->length != length) {
+        if (m->physical != physical || m->length != length ||
+            m->quarantined) {
             iommu_lock_release(flags);
             return PROS_IOMMU_ESTATE;
         }

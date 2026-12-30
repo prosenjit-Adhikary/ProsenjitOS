@@ -4,13 +4,15 @@
 
 struct fake_backend {
     uint32_t enables, attaches, maps, unmaps;
-    uint32_t fail_map, fail_unmap;
+    uint32_t fail_map, fail_unmap, quarantine_map;
+    int enable_result;
     uint64_t last_iova, last_physical, last_device;
 };
-static int fake_enable(void *ctx){((struct fake_backend*)ctx)->enables++;return 0;}
+static int fake_enable(void *ctx){struct fake_backend*f=ctx;f->enables++;return f->enable_result;}
 static int fake_attach(void *ctx,uint64_t id){struct fake_backend*f=ctx;f->attaches++;f->last_device=id;return 0;}
 static int fake_map(void *ctx,uint64_t id,uint64_t iova,uint64_t phys,uint64_t len,uint32_t flags){
     struct fake_backend*f=ctx;(void)len;(void)flags;f->maps++;f->last_device=id;f->last_iova=iova;f->last_physical=phys;
+    if(f->quarantine_map){f->quarantine_map=0;return PROS_IOMMU_EQUARANTINED;}
     if(f->fail_map){f->fail_map=0;return -1;}return 0;
 }
 static int fake_unmap(void *ctx,uint64_t id,uint64_t iova,uint64_t phys,uint64_t len){
@@ -19,11 +21,15 @@ static int fake_unmap(void *ctx,uint64_t id,uint64_t iova,uint64_t phys,uint64_t
 }
 #define CHECK(x) do{if(!(x)){fprintf(stderr,"FAIL %s:%d: %s\n",__FILE__,__LINE__,#x);return 1;}}while(0)
 int main(void){
-    struct fake_backend f={0};
+    struct fake_backend f={0}, unsupported={0};
     struct pros_iommu_backend b={"fake-test",fake_enable,fake_attach,fake_map,fake_unmap,&f};
-    uint64_t a=0,bus_b=0,bus_c=0,retry=0;
+    struct pros_iommu_backend ub={"unsupported-test",fake_enable,fake_attach,fake_map,fake_unmap,&unsupported};
+    uint64_t a=0,bus_b=0,bus_c=0,retry=0,quarantined=0,after_quarantine=0;
     CHECK(!pros_iommu_isolation_active());
     CHECK(pros_iommu_map(1,0x200000,4096,4096,PROS_IOMMU_READ|PROS_IOMMU_WRITE,&a)==PROS_IOMMU_ENOTSUP);
+    unsupported.enable_result=PROS_IOMMU_ENOTSUP;
+    CHECK(pros_iommu_register_backend(&ub)==PROS_IOMMU_ENOTSUP);
+    CHECK(!pros_iommu_isolation_active()&&unsupported.enables==1u);
     CHECK(pros_iommu_register_backend(&b)==PROS_IOMMU_OK);
     CHECK(pros_iommu_isolation_active()&&f.enables==1);
     CHECK(pros_iommu_backend_name()[0]=='f');
@@ -45,5 +51,12 @@ int main(void){
     CHECK(bus_b!=retry);
     CHECK(pros_iommu_unmap(0x1000,retry,0x500000,4096)==PROS_IOMMU_OK);
     CHECK(pros_iommu_unmap(0x1000,retry,0x500000,4096)==PROS_IOMMU_ESTATE);
+    f.quarantine_map=1u;
+    CHECK(pros_iommu_map(0x1000,0x700000,4096,4096,3,&quarantined)==PROS_IOMMU_EQUARANTINED);
+    CHECK(quarantined!=0u);
+    CHECK(pros_iommu_unmap(0x1000,quarantined,0x700000,4096)==PROS_IOMMU_ESTATE);
+    CHECK(pros_iommu_map(0x1000,0x800000,4096,4096,3,&after_quarantine)==PROS_IOMMU_OK);
+    CHECK(after_quarantine!=quarantined);
+    CHECK(pros_iommu_domain_count()==2u);
     puts("IOMMU IOVA allocator tests passed");return 0;
 }
