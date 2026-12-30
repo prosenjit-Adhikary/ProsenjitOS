@@ -143,7 +143,6 @@ int pros_acpi_find_madt(const void *rsdp, size_t rsdp_bytes,
     {
         uint8_t found_madt = 0u;
         uint8_t found_dmar = 0u;
-        uint8_t found_ivrs = 0u;
         for (uint32_t i = 0u; i < entry_count; ++i) {
             uint64_t candidate_phys;
             const uint8_t *candidate_header = 0;
@@ -177,7 +176,7 @@ int pros_acpi_find_madt(const void *rsdp, size_t rsdp_bytes,
             if (!is_madt && !is_dmar && !is_ivrs)
                 continue;
             if ((is_madt && found_madt) || (is_dmar && found_dmar) ||
-                (is_ivrs && found_ivrs))
+                (is_ivrs && result.ivrs_phys != 0u))
                 return PROS_ACPI_ROOT_EFORMAT;
 
             rc = map_table(reader, reader_context, candidate_phys,
@@ -200,7 +199,6 @@ int pros_acpi_find_madt(const void *rsdp, size_t rsdp_bytes,
             } else {
                 result.ivrs_phys = candidate_phys;
                 result.ivrs_length = candidate_length;
-                found_ivrs = 1u;
             }
         }
         if (!found_madt)
