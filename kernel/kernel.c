@@ -4773,9 +4773,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
     }
     serial_write("ProsenjitOS: driver compatibility package self-test passed\n");
-    if (pros_driver_bundle_selftest() != PROS_DRIVER_OK) {
-        serial_write("ProsenjitOS: ERROR offline driver bundle self-test failed\n");
-        for (;;) __asm__ volatile ("cli; hlt");
+    {
+        int bundle_test_rc = pros_driver_bundle_selftest();
+        if (bundle_test_rc != PROS_DRIVER_OK) {
+            serial_write("ProsenjitOS: ERROR offline driver bundle self-test failed rc=");
+            serial_hex64((uint64_t)(int64_t)bundle_test_rc);
+            serial_write("\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
     }
     serial_write("ProsenjitOS: offline driver bundle admission/dependency/rollback self-test passed\n");
     if (pros_driver_bundle_init() != PROS_DRIVER_OK ||
