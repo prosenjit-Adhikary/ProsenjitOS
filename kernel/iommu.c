@@ -195,7 +195,8 @@ int pros_iommu_map(uint64_t device_id, uint64_t physical, uint64_t length,
                             physical, length, permissions);
     if (rc != 0) {
         iommu_lock_release(flags);
-        return PROS_IOMMU_EIO;
+        return rc == PROS_IOMMU_ENOTSUP ? PROS_IOMMU_ENOTSUP :
+                                          PROS_IOMMU_EIO;
     }
     iommu_domains[domain_index].mappings[mapping_slot].iova = iova;
     iommu_domains[domain_index].mappings[mapping_slot].physical = physical;
