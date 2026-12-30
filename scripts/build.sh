@@ -10,9 +10,10 @@ ISO="$BUILD/prosenjitOS.iso"
 # incomplete. Keep this list aligned with every external command used below.
 BUILD_ISO="${PROSENJITOS_BUILD_ISO:-1}"
 BUILD_NATIVE_BIOS="${PROSENJITOS_BUILD_NATIVE_BIOS:-1}"
-for value in "$BUILD_ISO" "$BUILD_NATIVE_BIOS"; do
+TEST_BOOT="${PROSENJITOS_TEST_BOOT:-0}"
+for value in "$BUILD_ISO" "$BUILD_NATIVE_BIOS" "$TEST_BOOT"; do
     if [[ "$value" != "0" && "$value" != "1" ]]; then
-        echo "PROSENJITOS_BUILD_ISO and PROSENJITOS_BUILD_NATIVE_BIOS must be 0 or 1" >&2
+        echo "PROSENJITOS_BUILD_ISO, PROSENJITOS_BUILD_NATIVE_BIOS and PROSENJITOS_TEST_BOOT must be 0 or 1" >&2
         exit 2
     fi
 done
