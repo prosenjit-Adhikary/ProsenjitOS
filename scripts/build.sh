@@ -319,7 +319,6 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \
 "$BUILD/object_lifetime_test"
 bash "$ROOT/scripts/test_file_object_lifetime.sh"
 bash "$ROOT/scripts/test_directory_object_lifetime.sh"
-bash "$ROOT/scripts/test_directory_object_lifetime.sh"
 
 # Process registry/reap admission gate: retained lookup, current-process
 # ownership, thread-attach exclusion and deterministic claim-vs-lookup order.
