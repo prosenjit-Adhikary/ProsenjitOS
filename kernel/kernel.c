@@ -2513,8 +2513,17 @@ static int kernel_ap_admit_ready_cpus(uint32_t expected_process_threads)
 #else
         || (expected_process_threads == 0u &&
             (!native_storage_boot || thread_current() != 0 ||
-             process_current() != 0 || !thread_is_queued(&native_init_thread) ||
+             process_current() != 0 ||
+             process_state(&native_init_process) != PROS_PROCESS_READY ||
+             !thread_is_queued(&native_init_thread) ||
              thread_state(&native_init_thread) != PROS_THREAD_READY ||
+             native_init_thread.owner_kind != PROS_THREAD_OWNER_PROCESS ||
+             atomic_load_explicit(&native_init_thread.process,
+                                  memory_order_acquire) != &native_init_process ||
+             native_init_thread.interrupt_frame_kind !=
+                 PROS_INTERRUPT_FRAME_USER ||
+             native_init_thread.interrupt_frame !=
+                 &native_init_thread.user_interrupt_frame_storage ||
              thread_runnable_count() != 1u))
 #endif
         ) {
@@ -2877,8 +2886,15 @@ int kernel_native_init_admit_idle_aps(void)
 
     if (!native_storage_boot || !boot_cpu || boot_cpu->logical_id >= 64u ||
         thread_current() != 0 || process_current() != 0 ||
+        process_state(&native_init_process) != PROS_PROCESS_READY ||
         !thread_is_queued(&native_init_thread) ||
         thread_state(&native_init_thread) != PROS_THREAD_READY ||
+        native_init_thread.owner_kind != PROS_THREAD_OWNER_PROCESS ||
+        atomic_load_explicit(&native_init_thread.process,
+                             memory_order_acquire) != &native_init_process ||
+        native_init_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
+        native_init_thread.interrupt_frame !=
+            &native_init_thread.user_interrupt_frame_storage ||
         native_init_thread.cpu_affinity_mask !=
             (1ULL << boot_cpu->logical_id) ||
         thread_runnable_count() != 1u) {

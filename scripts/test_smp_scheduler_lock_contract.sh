@@ -284,6 +284,49 @@ awk '
     echo "AP runtime transitions/ONLINE publication are not fully ordered" >&2
     exit 1
 }
+# Production native-root idle handoff must admit APs only with the exact
+# authenticated init process/thread and a real CPL3 return frame. The test
+# boot and host builds must not acquire this production-only callback.
+grep -Fq 'process_state(&native_init_process) != PROS_PROCESS_READY' "$K"
+grep -Fq 'native_init_thread.owner_kind != PROS_THREAD_OWNER_PROCESS' "$K"
+grep -Fq 'atomic_load_explicit(&native_init_thread.process' "$K"
+grep -Fq 'native_init_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER' "$K"
+grep -Fq '&native_init_thread.user_interrupt_frame_storage' "$K"
+grep -Fq 'int kernel_native_init_admit_idle_aps(void)' "$K"
+python3 - "$K" "$T" <<'PY'
+from pathlib import Path
+import sys
+kernel = Path(sys.argv[1]).read_text()
+thread = Path(sys.argv[2]).read_text()
+for signature in ("static int kernel_ap_admit_ready_cpus(",
+                  "int kernel_native_init_admit_idle_aps(void)"):
+    start = kernel.find(signature)
+    if start < 0:
+        raise SystemExit(f"missing production AP handoff function: {signature}")
+    brace = kernel.find("{", start)
+    depth = 0
+    for pos in range(brace, len(kernel)):
+        if kernel[pos] == "{": depth += 1
+        elif kernel[pos] == "}":
+            depth -= 1
+            if depth == 0:
+                body = kernel[brace:pos + 1]
+                break
+    else:
+        raise SystemExit(f"unterminated function: {signature}")
+    for invariant in ("process_state(&native_init_process)",
+                      "native_init_thread.owner_kind",
+                      "native_init_thread.process",
+                      "PROS_INTERRUPT_FRAME_USER",
+                      "user_interrupt_frame_storage"):
+        if invariant not in body:
+            raise SystemExit(f"{signature} misses authenticated init invariant: {invariant}")
+start = thread.find("void thread_finish_switch(void)")
+body = thread[start:]
+if "#if !defined(PROSENJIT_HOST_TEST) && !defined(PROSENJIT_TEST_BOOT)" not in body:
+    raise SystemExit("production idle-AP handoff is not excluded from host/test builds")
+PY
+
 # The AP scheduler admission consumes one process worker on each admitted AP.
 # A distinct, already-mapped spare CPL3 worker must be enqueued only after that
 # admission completes, otherwise all CPUs can own one user thread and leave the
