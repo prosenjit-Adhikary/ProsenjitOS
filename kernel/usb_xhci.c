@@ -4535,11 +4535,22 @@ static int xhci_slot_bulk_allocation_exhaustion_selftest(void)
     const uint64_t output_bytes = 32u * 32u;
     const uint64_t input_bytes = 33u * 32u;
     struct pros_xhci_device_slot slot;
+    struct pros_xhci_controller controller = {0};
     uint64_t free_before;
     int rc;
 
+    /* Bulk DMA now requires an explicit PCI requester owner. Keep this
+     * allocator-failure regression attached to a deterministic synthetic
+     * xHCI controller instead of exercising the removed shared identity. */
+    controller.pci.bus = 0u;
+    controller.pci.slot = 20u;
+    controller.pci.function = 0u;
+    controller.pci.vendor_id = 0x8086u;
+    controller.pci.device_id = 0x1E31u;
+
     for (uint32_t fail_after = 0u; fail_after < 4u; ++fail_after) {
         slot = (struct pros_xhci_device_slot){0};
+        slot.controller = &controller;
         free_before = physical_memory_free_pages();
         if (pros_usb_dma_test_fail_alloc_after(fail_after) != PROS_USB_DMA_OK)
             return -1;
@@ -4586,6 +4597,7 @@ static int xhci_slot_bulk_allocation_exhaustion_selftest(void)
     }
 
     slot = (struct pros_xhci_device_slot){0};
+    slot.controller = &controller;
     free_before = physical_memory_free_pages();
     if (xhci_allocate_unpublished_bulk_dma(&slot) != PROS_USB_XHCI_OK ||
         !slot.bulk_in_ring_dma.physical_address ||
