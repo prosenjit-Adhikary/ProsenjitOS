@@ -4705,12 +4705,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     if (native_storage_boot) {
         uint16_t native_io_base = 0u;
         uint8_t native_drive = 0u;
-        struct pros_partition partitions[4];
+        struct pros_partition native_partition;
         struct pros_partition_device native_partition_view;
         struct pros_prosenjitfs native_fs;
         struct pros_vfs_file native_file;
-        const struct pros_partition *native_partition = 0;
-        uint32_t partition_count = 0u;
         uint32_t done = 0u;
         uint64_t translated_lba = 0u;
         uint32_t trace_count = 0u;
@@ -4739,33 +4737,20 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                                               native_drive);
         if (native_rc != PROS_ATA_OK)
             native_storage_fail("EDD3-matched ATA PIO device probe", native_rc);
-        native_rc = partition_read_mbr(&native_root_ata.block, partitions, 4u,
-                                       &partition_count);
-        if (native_rc != PROS_PARTITION_OK)
-            native_storage_fail("MBR partition parse", native_rc);
-        {
-            uint32_t root_candidate_count = 0u;
-            for (uint32_t i = 0u; i < partition_count; ++i) {
-                if (partitions[i].mbr_type != 0xDAu)
-                    continue;
-                native_partition = &partitions[i];
-                ++root_candidate_count;
-            }
-            if (root_candidate_count == 0u)
-                native_storage_fail("ProsenjitFS MBR root partition missing", -1);
-            if (root_candidate_count != 1u)
-                native_storage_fail("ambiguous ProsenjitFS MBR root candidates",
-                                    (int)root_candidate_count);
-        }
         /*
-         * Partition type 0xDA is the ProsenjitFS MBR type. Discover its
-         * geometry from the partition table; do not bind bootability to the
-         * CI fixture's LBA 2048 / 512-sector layout. The filesystem probe
-         * validates the candidate's actual on-disk superblock before mount.
+         * Use the same MBR/GPT-aware native-filesystem selector as the
+         * production root publisher. It probes every bounded partition,
+         * rejects corrupt native signatures and refuses ambiguous roots.
+         * Do not bind bootability to an MBR type byte or fixture geometry.
          */
+        native_rc = pros_storage_select_native_root(&native_root_ata.block,
+                                                    &native_partition);
+        if (native_rc != PROS_STORAGE_OK)
+            native_storage_fail("unique native ProsenjitFS partition discovery",
+                                native_rc);
         native_rc = partition_device_init(&native_partition_view,
                                           &native_root_ata.block,
-                                          native_partition);
+                                          &native_partition);
         if (native_rc != PROS_PARTITION_OK)
             native_storage_fail("ProsenjitFS partition bounds/setup", native_rc);
         if (prosenjitfs_probe(&native_partition_view.device) != PROSENJITFS_OK)
@@ -4857,7 +4842,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             prosenjitfs_unmount(&native_fs) != PROSENJITFS_OK) {
             native_storage_fail("native filesystem final unmount", -8);
         }
-        serial_write("ProsenjitOS: ATA PIO -> MBR -> ProsenjitFS persistent mount test passed\n");
+        serial_write("ProsenjitOS: ATA PIO -> partition table -> ProsenjitFS persistent mount test passed\n");
 
         /*
          * Keep the exact firmware-identified disk alive for the production
