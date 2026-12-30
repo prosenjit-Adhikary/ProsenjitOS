@@ -18,6 +18,19 @@
 #define PROS_PCI_USB_EHCI 3u
 #define PROS_PCI_USB_XHCI 4u
 
+/* Segment-zero PCI requester identity for DMA ownership (legacy CF8/CFC path). */
+static inline uint64_t pros_pci_dma_identity(const struct pros_pci_device *device)
+{
+    if (!device || device->slot >= 32u || device->function >= 8u)
+        return 0u;
+    return 0x5848434900000000ULL |
+           ((uint64_t)device->vendor_id << 32) |
+           ((uint64_t)device->device_id << 16) |
+           ((uint64_t)device->bus << 8) |
+           ((uint64_t)device->slot << 3) |
+           (uint64_t)device->function;
+}
+
 struct pros_pci_device {
     uint8_t bus;
     uint8_t slot;
