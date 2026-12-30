@@ -11,6 +11,7 @@
 #include "ipc.h"
 #include "usercopy.h"
 #include "input.h"
+#include "vfs.h"
 #include "../include/abi/syscall.h"
 
 #define COM1_PORT 0x3F8u
@@ -62,7 +63,7 @@ static int syscall_rights_valid(uint64_t rights) {
 
 static int syscall_copy_user_path(struct pros_process *process,
                                   uint64_t user_path,
-                                  char path[4097])
+                                  char path[PROS_VFS_PATH_MAX + 1u])
 {
     if (!process || user_path == 0u || !path)
         return -1;
@@ -73,7 +74,7 @@ static int syscall_copy_user_path(struct pros_process *process,
      * invalid or concurrently unmapped user address fails closed without
      * directly dereferencing caller-controlled memory in the kernel.
      */
-    for (uint32_t i = 0u; i < 4096u; ++i) {
+    for (uint32_t i = 0u; i < PROS_VFS_PATH_MAX; ++i) {
         if (user_path > UINT64_MAX - (uint64_t)i)
             return -1;
         if (copy_from_user(&process->address_space, &path[i],
@@ -82,7 +83,7 @@ static int syscall_copy_user_path(struct pros_process *process,
         if (path[i] == '\0')
             return 0;
     }
-    path[4096] = '\0';
+    path[PROS_VFS_PATH_MAX] = '\0';
     return 1;
 }
 
@@ -590,7 +591,7 @@ ipc_receive_retry:
 
         case PROSENJIT_SYS_CHDIR: {
             struct pros_process *process;
-            char path[4097];
+            char path[PROS_VFS_PATH_MAX + 1u];
             int copy_rc;
 
             if ((cpu_frame[1] & 3u) != 3u) {
