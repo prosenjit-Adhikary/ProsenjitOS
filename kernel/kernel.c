@@ -2507,12 +2507,17 @@ static int kernel_ap_admit_ready_cpus(uint32_t expected_process_threads)
     if (boot_ap_ready_count == 0u)
         return 0;
     if (expected_process_threads > boot_ap_ready_count ||
-        boot_ap_ready_count + 1u != boot_cpu_topology_state.count ||
-        (expected_process_threads == 0u &&
-         (!native_storage_boot || thread_current() != 0 ||
-          process_current() != 0 || !thread_is_queued(&native_init_thread) ||
-          thread_state(&native_init_thread) != PROS_THREAD_READY ||
-          thread_runnable_count() != 1u))) {
+        boot_ap_ready_count + 1u != boot_cpu_topology_state.count
+#ifdef PROSENJIT_TEST_BOOT
+        || expected_process_threads == 0u
+#else
+        || (expected_process_threads == 0u &&
+            (!native_storage_boot || thread_current() != 0 ||
+             process_current() != 0 || !thread_is_queued(&native_init_thread) ||
+             thread_state(&native_init_thread) != PROS_THREAD_READY ||
+             thread_runnable_count() != 1u))
+#endif
+        ) {
         kernel_ap_admission_report_failure("READY-count", UINT32_MAX, 0);
         return -10;
     }
