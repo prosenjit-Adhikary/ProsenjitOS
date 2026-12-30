@@ -30,6 +30,8 @@ static void xhci_event_unlock(struct pros_xhci_dma_resources *resources);
 /* One-shot deterministic MMIO acknowledgement fault used by the in-file
  * event-ring self-test. The production path leaves this disarmed. */
 static uint8_t xhci_test_fail_next_event_ack;
+/* One-shot event-ring sync fault: fail on the Nth subsequent sync call. */
+static uint32_t xhci_test_fail_event_sync_after;
 
 /* One-shot recovery-stage faults used only by the in-file self-test. */
 enum {
@@ -1225,6 +1227,12 @@ static int xhci_sync_event_ring_for_cpu(
         !resources->event_ring_dma.virtual_address ||
         __atomic_load_n(&resources->event_ring_poisoned, __ATOMIC_ACQUIRE))
         return PROS_USB_XHCI_EIO;
+    if (xhci_test_fail_event_sync_after != 0u &&
+        --xhci_test_fail_event_sync_after == 0u) {
+        __atomic_store_n(&resources->event_ring_poisoned, 1u,
+                         __ATOMIC_RELEASE);
+        return PROS_USB_XHCI_EIO;
+    }
     if (pros_usb_dma_sync_for_cpu(&resources->event_ring_dma, 0u,
             resources->event_ring_dma.size, PROS_DMA_FROM_DEVICE) !=
             PROS_USB_DMA_OK) {
@@ -3279,8 +3287,10 @@ int pros_xhci_poll_port_events(
             rc = PROS_USB_XHCI_EUNSUPPORTED;
             break;
         }
-        if (xhci_sync_event_ring_for_cpu(resources) != PROS_USB_XHCI_OK)
-            return PROS_USB_XHCI_EIO;
+        if (xhci_sync_event_ring_for_cpu(resources) != PROS_USB_XHCI_OK) {
+            rc = PROS_USB_XHCI_EIO;
+            break;
+        }
         rc = pros_xhci_event_ring_dequeue(&resources->event_ring, &event,
                                           &event_address);
         if (rc != PROS_XHCI_RING_OK) {
@@ -3413,7 +3423,26 @@ int pros_xhci_port_event_poll_selftest(void)
     }
     resources.event_lock = 0u;
 
+    /* A second sync failure after peek must poison the ring but release lock. */
+    event_trbs[1].parameter = (uint64_t)4u << XHCI_TRB_PORT_ID_SHIFT;
+    event_trbs[1].status = 0u;
+    event_trbs[1].control = ((uint32_t)XHCI_TRB_TYPE_PORT_STATUS_CHANGE << 10) |
+                            1u;
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    xhci_test_fail_event_sync_after = 2u;
+    processed = 99u;
+    if (pros_xhci_poll_port_events(&controller, &resources, 1u, 4u,
+                                  &processed) != PROS_USB_XHCI_EIO ||
+        processed != 0u || resources.event_lock != 0u ||
+        resources.event_ring_poisoned != 1u ||
+        xhci_test_fail_event_sync_after != 0u) {
+        result = -9;
+        goto out;
+    }
+    resources.event_ring_poisoned = 0u;
+
 out:
+    xhci_test_fail_event_sync_after = 0u;
     if (event_dma.allocation_id != 0u &&
         pros_usb_dma_free(&event_dma) != PROS_USB_DMA_OK)
         result = -9;
