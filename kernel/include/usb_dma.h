@@ -10,11 +10,12 @@
 #define PROS_USB_DMA_ESTATE -3
 
 /*
- * DMA buffers are physically contiguous, page-backed, and identity-mapped.
- * The current physical allocator limits them to the first 1 GiB, so their
- * bus addresses fit in 32 bits. This is a memory primitive only: it does not
- * enable PCI bus mastering or establish an IOMMU mapping. The caller must
- * quiesce the device before freeing a buffer; this allocator is not ISR-safe.
+ * DMA backing pages are physically contiguous. The CPU virtual address is
+ * the kernel direct-map address for cpu_physical_address; bus_address is the
+ * device-visible address and may be an IOVA when an IOMMU domain is active.
+ * The physical allocator currently limits backing pages to the first 1 GiB.
+ * This API does not enable PCI bus mastering. The caller must quiesce the
+ * device before freeing a buffer; this allocator is not ISR-safe.
  */
 struct pros_usb_dma_buffer {
     /* Legacy physical_address name aliases the device-visible bus address. */

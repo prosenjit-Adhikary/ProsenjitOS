@@ -992,10 +992,24 @@ int pros_xhci_event_ring_ack_selftest(void)
     static struct pros_xhci_erst_entry table[1] __attribute__((aligned(64)));
     static struct pros_xhci_trb event_trbs[8] __attribute__((aligned(64)));
     struct pros_usb_dma_buffer table_dma = {
-        0xB00000u, table, sizeof(table), sizeof(table), 1u, 11u
+        .bus_address = 0xB00000u,
+        .cpu_physical_address = 0xB00000u,
+        .virtual_address = table,
+        .size = sizeof(table),
+        .allocation_size = sizeof(table),
+        .page_count = 1u,
+        .allocation_id = 11u,
+        .device_id = 1u
     };
     struct pros_usb_dma_buffer event_dma = {
-        0xC00000u, event_trbs, sizeof(event_trbs), sizeof(event_trbs), 1u, 12u
+        .bus_address = 0xC00000u,
+        .cpu_physical_address = 0xC00000u,
+        .virtual_address = event_trbs,
+        .size = sizeof(event_trbs),
+        .allocation_size = sizeof(event_trbs),
+        .page_count = 1u,
+        .allocation_id = 12u,
+        .device_id = 1u
     };
     struct pros_xhci_erst erst;
     struct pros_xhci_event_ring events;
@@ -1539,15 +1553,34 @@ int pros_xhci_dma_layout_selftest(void)
     static struct pros_xhci_erst_entry erst_entries[1] __attribute__((aligned(64)));
     static struct pros_xhci_trb event_trbs[8] __attribute__((aligned(64)));
     struct pros_usb_dma_buffer dcbaa_dma = {
-        0x1000000u, dcbaa, sizeof(dcbaa), sizeof(dcbaa), 1u, 21u
+        .bus_address = 0x1000000u,
+        .cpu_physical_address = 0x1000000u,
+        .virtual_address = dcbaa,
+        .size = sizeof(dcbaa),
+        .allocation_size = sizeof(dcbaa),
+        .page_count = 1u,
+        .allocation_id = 21u,
+        .device_id = 1u
     };
     struct pros_usb_dma_buffer command_dma = {
-        0x1100000u, command_trbs, sizeof(command_trbs),
-        sizeof(command_trbs), 1u, 22u
+        .bus_address = 0x1100000u,
+        .cpu_physical_address = 0x1100000u,
+        .virtual_address = command_trbs,
+        .size = sizeof(command_trbs),
+        .allocation_size = sizeof(command_trbs),
+        .page_count = 1u,
+        .allocation_id = 22u,
+        .device_id = 1u
     };
     struct pros_usb_dma_buffer event_dma = {
-        0x1300000u, event_trbs, sizeof(event_trbs),
-        sizeof(event_trbs), 1u, 23u
+        .bus_address = 0x1300000u,
+        .cpu_physical_address = 0x1300000u,
+        .virtual_address = event_trbs,
+        .size = sizeof(event_trbs),
+        .allocation_size = sizeof(event_trbs),
+        .page_count = 1u,
+        .allocation_id = 23u,
+        .device_id = 1u
     };
     struct pros_xhci_command_ring command;
     struct pros_xhci_erst erst;
@@ -1562,8 +1595,14 @@ int pros_xhci_dma_layout_selftest(void)
             PROS_XHCI_RING_OK ||
         pros_xhci_erst_init(&erst,
             &(struct pros_usb_dma_buffer){
-                0x1200000u, erst_entries, sizeof(erst_entries),
-                sizeof(erst_entries), 1u, 24u
+                .bus_address = 0x1200000u,
+                .cpu_physical_address = 0x1200000u,
+                .virtual_address = erst_entries,
+                .size = sizeof(erst_entries),
+                .allocation_size = sizeof(erst_entries),
+                .page_count = 1u,
+                .allocation_id = 24u,
+                .device_id = 1u
             }, &event_dma, 8u) != PROS_XHCI_RING_OK ||
         pros_xhci_validate_dma_layout(&controller, &dcbaa_dma, &command,
                                       &erst, &events) != PROS_USB_XHCI_OK)
@@ -1619,11 +1658,24 @@ int pros_xhci_command_path_setup_selftest(void)
     static uint64_t dcbaa[32] __attribute__((aligned(64)));
     static struct pros_xhci_trb command_trbs[8] __attribute__((aligned(64)));
     struct pros_usb_dma_buffer dcbaa_dma = {
-        0xD00000u, dcbaa, sizeof(dcbaa), sizeof(dcbaa), 1u, 13u
+        .bus_address = 0xD00000u,
+        .cpu_physical_address = 0xD00000u,
+        .virtual_address = dcbaa,
+        .size = sizeof(dcbaa),
+        .allocation_size = sizeof(dcbaa),
+        .page_count = 1u,
+        .allocation_id = 13u,
+        .device_id = 1u
     };
     struct pros_usb_dma_buffer command_dma = {
-        0xE00000u, command_trbs, sizeof(command_trbs),
-        sizeof(command_trbs), 1u, 14u
+        .bus_address = 0xE00000u,
+        .cpu_physical_address = 0xE00000u,
+        .virtual_address = command_trbs,
+        .size = sizeof(command_trbs),
+        .allocation_size = sizeof(command_trbs),
+        .page_count = 1u,
+        .allocation_id = 14u,
+        .device_id = 1u
     };
     struct pros_xhci_command_ring command_ring;
     struct pros_xhci_scratchpad_set scratchpads = {0};
@@ -1715,10 +1767,24 @@ int pros_xhci_interrupter_program_selftest(void)
     static struct pros_xhci_erst_entry table[1] __attribute__((aligned(64)));
     static struct pros_xhci_trb event_trbs[8] __attribute__((aligned(64)));
     struct pros_usb_dma_buffer table_dma = {
-        0x500000u, table, sizeof(table), sizeof(table), 1u, 5u
+        .bus_address = 0x500000u,
+        .cpu_physical_address = 0x500000u,
+        .virtual_address = table,
+        .size = sizeof(table),
+        .allocation_size = sizeof(table),
+        .page_count = 1u,
+        .allocation_id = 5u,
+        .device_id = 1u
     };
     struct pros_usb_dma_buffer event_dma = {
-        0x600000u, event_trbs, sizeof(event_trbs), sizeof(event_trbs), 1u, 6u
+        .bus_address = 0x600000u,
+        .cpu_physical_address = 0x600000u,
+        .virtual_address = event_trbs,
+        .size = sizeof(event_trbs),
+        .allocation_size = sizeof(event_trbs),
+        .page_count = 1u,
+        .allocation_id = 6u,
+        .device_id = 1u
     };
     struct pros_xhci_erst erst;
     struct pros_xhci_event_ring events;
@@ -5081,6 +5147,37 @@ int pros_xhci_scratchpad_selftest(void)
         set.buffer_pool.size != 3u * XHCI_SCRATCHPAD_PAGE_SIZE)
         return -1;
 
+    {
+        uint64_t old_pointer_bus = set.pointer_array.bus_address;
+        uint64_t old_pool_bus = set.buffer_pool.bus_address;
+        uint64_t *entries = (uint64_t *)set.pointer_array.virtual_address;
+        uint64_t delta = 0x10000000u;
+        uint64_t pointer_iova = set.pointer_array.cpu_physical_address ^ delta;
+        uint64_t pool_iova = set.buffer_pool.cpu_physical_address ^ delta;
+        if (xhci_dma_spans_overlap(pointer_iova,
+                set.pointer_array.allocation_size, pool_iova,
+                set.buffer_pool.allocation_size))
+            return -10;
+        set.pointer_array.bus_address = pointer_iova;
+        set.buffer_pool.bus_address = pool_iova;
+        for (uint32_t i = 0u; i < set.count; ++i)
+            entries[i] = pool_iova +
+                (uint64_t)i * XHCI_SCRATCHPAD_PAGE_SIZE;
+        if (pros_xhci_scratchpad_validate(&capabilities, &set) !=
+            PROS_USB_XHCI_OK) {
+            set.pointer_array.bus_address = old_pointer_bus;
+            set.buffer_pool.bus_address = old_pool_bus;
+            for (uint32_t i = 0u; i < set.count; ++i)
+                entries[i] = old_pool_bus +
+                    (uint64_t)i * XHCI_SCRATCHPAD_PAGE_SIZE;
+            return -11;
+        }
+        set.pointer_array.bus_address = old_pointer_bus;
+        set.buffer_pool.bus_address = old_pool_bus;
+        for (uint32_t i = 0u; i < set.count; ++i)
+            entries[i] = old_pool_bus +
+                (uint64_t)i * XHCI_SCRATCHPAD_PAGE_SIZE;
+    }
     {
         uint64_t *entries = (uint64_t *)set.pointer_array.virtual_address;
         uint64_t saved = entries[1];
