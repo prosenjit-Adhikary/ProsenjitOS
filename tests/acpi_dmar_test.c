@@ -35,6 +35,12 @@ int main(void){
  CHECK(pros_acpi_dmar_parse(table,n,&info)==PROS_DMAR_EFORMAT);
  n=fixture(table);put32(table+4,0xFFFFFFFFu);
  CHECK(pros_acpi_dmar_parse(table,n,&info)==PROS_DMAR_EFORMAT);
+ n=fixture(table);table[58]=1;sum(table,n);
+ CHECK(pros_acpi_dmar_parse(table,n,&info)==PROS_DMAR_EFORMAT);
+ n=fixture(table);put32(table+4,80);put16(table+42,40);table[57]=24;
+ for(size_t i=0;i<9u;i++){table[62u+i*2u]=1u;table[63u+i*2u]=0u;}
+ sum(table,80u);
+ CHECK(pros_acpi_dmar_parse(table,80u,&info)==PROS_DMAR_EFORMAT);
  n=fixture(table);struct mem m={table,n};const unsigned char *mapped=0;
  CHECK(pros_acpi_dmar_discover(0x1000,read_mem,&m,&info)==PROS_DMAR_OK);
  CHECK(pros_acpi_dmar_discover(0,read_mem,&m,&info)==PROS_DMAR_EINVAL);

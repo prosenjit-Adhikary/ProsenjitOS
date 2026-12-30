@@ -2,6 +2,7 @@
 #include "dma.h"
 #include "memory.h"
 #include "ticket_lock.h"
+#include "iommu.h"
 
 #define USB_DMA_MAX_ALLOCS PROS_DMA_MAX_ALLOCATIONS
 #define USB_DMA_PHYS_LIMIT (1ULL << 30)
@@ -149,6 +150,9 @@ int pros_usb_dma_alloc_for_device(uint64_t device_id, uint64_t size,
 int pros_usb_dma_alloc(uint64_t size, uint64_t alignment,
                        struct pros_usb_dma_buffer *buffer)
 {
+    /* Shared requester identity is restricted to pre-IOMMU software tests. */
+    if (pros_iommu_isolation_active())
+        return PROS_USB_DMA_ESTATE;
     return pros_usb_dma_alloc_for_device(usb_dma_test_device_id, size,
                                          alignment, buffer);
 }

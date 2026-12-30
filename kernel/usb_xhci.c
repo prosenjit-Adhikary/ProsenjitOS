@@ -5006,9 +5006,9 @@ int pros_xhci_scratchpad_validate(
         set->buffer_pool.size < pool_bytes ||
         set->buffer_pool.allocation_size < pool_bytes ||
         set->pointer_array.virtual_address !=
-            (void *)(uintptr_t)set->pointer_array.physical_address ||
+            (void *)(uintptr_t)set->pointer_array.cpu_physical_address ||
         set->buffer_pool.virtual_address !=
-            (void *)(uintptr_t)set->buffer_pool.physical_address ||
+            (void *)(uintptr_t)set->buffer_pool.cpu_physical_address ||
         (set->pointer_array.physical_address & 63u) != 0u ||
         (set->buffer_pool.physical_address &
             (XHCI_SCRATCHPAD_PAGE_SIZE - 1u)) != 0u ||

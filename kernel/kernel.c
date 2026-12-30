@@ -3338,6 +3338,11 @@ static int kernel_xhci_iommu_dma_selftest(
     device_id = pros_pci_dma_identity(&controller->pci);
     if (!device_id || pros_iommu_domain_count() == 0u)
         return -1;
+    for (uint32_t i = 0u; i < xhci_attached_count; ++i) {
+        if (pros_pci_dma_identity(&xhci_attached_controllers[i].pci) ==
+            device_id)
+            return -1;
+    }
 
     buffers[count++] = &resources->dcbaa;
     buffers[count++] = &resources->command_ring_dma;
@@ -5744,11 +5749,15 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 serial_write("ProsenjitOS: FATAL xHCI controllers do not have independent IOMMU domains\n");
                 for (;;) __asm__ volatile ("cli; hlt");
             }
-            serial_write("ProsenjitOS: per-controller IOMMU DMA isolation self-test passed; domains = ");
-            serial_hex64(domains);
-            serial_write("; controllers = ");
-            serial_hex64(xhci_dma_programmed);
-            serial_write("\n");
+            if (xhci_dma_programmed == 0u) {
+                serial_write("ProsenjitOS: Intel VT-d is active, but no xHCI controller completed DMA programming; isolation runtime test not exercised\n");
+            } else {
+                serial_write("ProsenjitOS: per-controller IOMMU DMA isolation self-test passed; domains = ");
+                serial_hex64(domains);
+                serial_write("; controllers = ");
+                serial_hex64(xhci_dma_programmed);
+                serial_write("\n");
+            }
         }
         serial_write("ProsenjitOS: xHCI persistent DMA summary; programmed = ");
         serial_hex64(xhci_dma_programmed);

@@ -15,7 +15,7 @@
 #define PROS_ACPI_ROOT_HEADER_SIZE 36u
 #define PROS_ACPI_ROOT_MAX_LENGTH (1024u * 1024u)
 #define PROS_ACPI_ROOT_MAX_ENTRIES 4096u
-/* Root table mapping pairs, all candidate headers, MADT and optional DMAR. */
+/* Root table mapping pairs, candidate headers, MADT and optional DMAR/IVRS. */
 #define PROS_ACPI_ROOT_MAX_READER_MAPPINGS (PROS_ACPI_ROOT_MAX_ENTRIES + 8u)
 
 /* The platform supplies a bounded physical-memory reader. It must not return

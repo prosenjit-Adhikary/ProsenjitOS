@@ -1,7 +1,6 @@
 #include "acpi_dmar.h"
 
 #define ACPI_HEADER_SIZE 36u
-#define DMAR_FIXED_SIZE  48u
 #define DMAR_HEADER_SIZE 40u
 #define DMAR_DRHD 0u
 #define DMAR_RMRR 1u
@@ -44,6 +43,7 @@ static int parse_scopes(const uint8_t *p, size_t length,
         n = p[off + 1u];
         if (n < DMAR_SCOPE_HEADER || n > length - off ||
             ((n - DMAR_SCOPE_HEADER) & 1u) != 0u ||
+            p[off + 2u] != 0u || p[off + 3u] != 0u ||
             info->scope_count >= PROS_DMAR_MAX_SCOPES)
             return PROS_DMAR_EFORMAT;
         scope.type = p[off];
@@ -51,7 +51,7 @@ static int parse_scopes(const uint8_t *p, size_t length,
         scope.start_bus = p[off + 5u];
         scope.path_count = (uint8_t)((n - DMAR_SCOPE_HEADER) / 2u);
         if (scope.type < 1u || scope.type > 5u ||
-            scope.path_count > sizeof(scope.path))
+            scope.path_count > (sizeof(scope.path) / 2u))
             return PROS_DMAR_EFORMAT;
         for (uint8_t i = 0u; i < scope.path_count; ++i) {
             uint8_t dev = p[off + DMAR_SCOPE_HEADER + (size_t)i * 2u];
@@ -87,6 +87,8 @@ int pros_acpi_dmar_parse(const void *table, size_t available,
         return PROS_DMAR_EFORMAT;
     if (!checksum_ok(p, length))
         return PROS_DMAR_ECHECKSUM;
+    if ((p[37u] & 0xFCu) != 0u || p[38u] != 0u || p[39u] != 0u)
+        return PROS_DMAR_EFORMAT;
     result.host_address_width = p[36u];
     result.interrupt_remapping = (uint8_t)((p[37u] >> 0) & 1u);
     result.x2apic_opt_out = (uint8_t)((p[37u] >> 1) & 1u);
@@ -104,8 +106,12 @@ int pros_acpi_dmar_parse(const void *table, size_t available,
             return PROS_DMAR_EFORMAT;
         if (type == DMAR_DRHD) {
             struct pros_dmar_unit unit = {0};
-            if (n < 16u || result.unit_count >= PROS_DMAR_MAX_UNITS)
+            if (n < 16u)
+                return PROS_DMAR_EFORMAT;
+            if (result.unit_count >= PROS_DMAR_MAX_UNITS)
                 return PROS_DMAR_ENOSPC;
+            if ((entry[4u] & 0xFEu) != 0u || entry[5u] != 0u)
+                return PROS_DMAR_EFORMAT;
             unit.include_all = (uint8_t)(entry[4u] & 1u);
             unit.segment = rd16(entry + 6u);
             unit.register_base = rd64(entry + 8u);
@@ -127,8 +133,12 @@ int pros_acpi_dmar_parse(const void *table, size_t available,
             result.units[result.unit_count++] = unit;
         } else if (type == DMAR_RMRR) {
             struct pros_dmar_rmrr rmrr = {0};
-            if (n < 24u || result.rmrr_count >= PROS_DMAR_MAX_RMRR)
+            if (n < 24u)
+                return PROS_DMAR_EFORMAT;
+            if (result.rmrr_count >= PROS_DMAR_MAX_RMRR)
                 return PROS_DMAR_ENOSPC;
+            if (entry[4u] != 0u || entry[5u] != 0u)
+                return PROS_DMAR_EFORMAT;
             rmrr.segment = rd16(entry + 6u);
             rmrr.base = rd64(entry + 8u);
             rmrr.limit = rd64(entry + 16u);
