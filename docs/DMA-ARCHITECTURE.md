@@ -113,3 +113,14 @@ Per-command command-ring updates, Address Device / Configure Endpoint input
 contexts, output-context reads, EP0 control rings and payloads, and subsequent
 event-ring polling still require synchronization at each runtime ownership
 transition. This bootstrap hand-off does not claim those paths are complete.
+
+
+## Address Device, EP0 and Configure Endpoint DMA hand-off
+
+Address Device synchronizes the DCBAA slot entry and the input/output
+contexts before ringing the command doorbell, then acquires the device-written
+output context after completion. EP0 payloads and transfer rings are handed
+off with direction-aware synchronization, and bulk endpoint configuration
+refreshes the output context before copying it and publishes the new input
+context before Configure Endpoint. Uncertain EP0 completion poisons the EP0
+path so its ring or payload cannot be reused before controller recovery.
