@@ -328,6 +328,10 @@ jobs:
         env:
           PROSENJITOS_BUILD_ISO: ${{ steps.changes.outputs.iso_build == 'true' && '1' || '0' }}
           PROSENJITOS_BUILD_NATIVE_BIOS: ${{ steps.changes.outputs.native_build == 'true' && '1' || '0' }}
+          # CI QEMU fixtures intentionally omit a release /init image. Only
+          # these validation artifacts use the embedded test harness; release
+          # builds leave PROSENJITOS_TEST_BOOT unset (fail-closed production).
+          PROSENJITOS_TEST_BOOT: '1'
         run: |
           bash -n scripts/build.sh
           chmod +x scripts/build.sh
