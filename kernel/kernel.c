@@ -574,9 +574,10 @@ static void acpi_discover_boot_topology(
             serial_hex64(boot_acpi_dmar.rmrr_count);
             serial_write("\n");
         } else {
-            serial_write("ProsenjitOS: ACPI DMAR rejected; DMA isolation remains unavailable rc=");
+            serial_write("ProsenjitOS: FATAL ACPI DMAR is present but failed validation; refusing DMA-capable device startup rc=");
             serial_hex64((uint64_t)(int64_t)rc);
             serial_write("\n");
+            for (;;) __asm__ volatile ("cli; hlt");
         }
     } else {
         serial_write("ProsenjitOS: ACPI DMAR not present; DMA identity fallback only\n");
