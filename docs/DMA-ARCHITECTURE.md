@@ -70,3 +70,18 @@ segment-boundary constraints, pin ownership, wrong-device rejection, range
 validation, synchronization ordering entry points, busy-free rejection,
 stale descriptor rejection, and PMM free-page accounting. Generic DMA changes
 select kernel build plus ISO QEMU and native BIOS QEMU boot tests.
+
+
+## Legacy xHCI compatibility bridge
+
+The legacy `pros_usb_dma_*` API is now backed by the generic DMA registry.
+Every returned USB buffer is pinned before its address is exposed, and free
+releases that pin only when the caller reaches its existing controller
+quiescence/teardown point. This keeps the current xHCI call-site ABI stable
+while bringing allocation ownership, stale-token rejection, PMM serialization,
+and zero-before-free behavior under the generic DMA implementation.
+
+This is a transitional bridge, not per-controller isolation: the old API has
+no controller identity parameter, so it uses one kernel-owned USB DMA identity.
+The xHCI driver must migrate to explicit controller-specific DMA devices and
+completion-aware pin/unpin operations before the bridge can be removed.
