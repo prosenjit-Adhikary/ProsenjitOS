@@ -703,6 +703,56 @@ jobs:
           echo "UEFI/OVMF two-vCPU AP startup, multi-AP scheduling, reschedule IPI/EOI, remote TLB shootdown/ACK/reclaim, cross-CPU IPC wake/resume, multi-CPU process/thread teardown, deferred stack reclamation and post-SMP CPL3 validation passed."
 
 
+      - name: Boot-test Intel VT-d per-controller IOVA isolation with two xHCI controllers
+        if: ${{ !cancelled() && steps.changes.outputs.iso_boot == 'true' && steps.build_artifacts.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          OVMF_CODE="$(find /usr/share -maxdepth 3 -type f -name 'OVMF_CODE*.fd' -print -quit)"
+          OVMF_VARS_TEMPLATE="$(find /usr/share -maxdepth 3 -type f -name 'OVMF_VARS*.fd' -print -quit)"
+          if [[ -z "$OVMF_CODE" || -z "$OVMF_VARS_TEMPLATE" ]]; then
+            echo "::error::OVMF firmware is required for the VT-d boot test."
+            exit 1
+          fi
+          cp "$OVMF_VARS_TEMPLATE" build/OVMF_VARS_VTD.fd
+          set +e
+          timeout -k 2s 90s qemu-system-x86_64 \
+            -machine q35,accel=tcg \
+            -cpu max -m 1536M -smp 2 \
+            -drive if=pflash,format=raw,unit=0,readonly=on,file="$OVMF_CODE" \
+            -drive if=pflash,format=raw,unit=1,file=build/OVMF_VARS_VTD.fd \
+            -device intel-iommu,intremap=off,caching-mode=off,aw-bits=48,dma-drain=on \
+            -device qemu-xhci,id=usb1 \
+            -device qemu-xhci,id=usb2 \
+            -drive if=none,id=usb_msc_test,file=build/usb-msc-test.img,format=raw \
+            -device usb-storage,bus=usb1.0,drive=usb_msc_test \
+            -cdrom build/prosenjitOS.iso -boot order=d \
+            -display none -serial stdio -monitor none \
+            -no-reboot -no-shutdown \
+            -d int,guest_errors -D build/qemu-vtd-debug.log \
+            2>&1 | tee build/qemu-vtd-serial.log
+          qemu_status=${PIPESTATUS[0]}
+          set -e
+          if [[ "$qemu_status" -ne 0 && "$qemu_status" -ne 124 && "$qemu_status" -ne 137 ]]; then
+            echo "::error::VT-d QEMU boot exited unexpectedly: $qemu_status"
+            exit 1
+          fi
+          grep -Fq "Intel VT-d enabled; per-requester IOVA domains active" build/qemu-vtd-serial.log || {
+            echo "::error::Intel VT-d did not become active."
+            exit 1
+          }
+          grep -Fq "per-controller IOMMU DMA isolation self-test passed; domains =" build/qemu-vtd-serial.log || {
+            echo "::error::Per-controller IOVA isolation self-test did not pass."
+            exit 1
+          }
+          programmed="$(grep -cF "xHCI persistent DMA resources programmed; BDF" build/qemu-vtd-serial.log || true)"
+          if [[ "$programmed" -lt 2 ]]; then
+            echo "::error::Expected two independently programmed xHCI controllers, observed $programmed."
+            exit 1
+          fi
+          if grep -Eq "FATAL|ERROR xHCI per-controller IOMMU" build/qemu-vtd-serial.log; then
+            echo "::error::Kernel reported an IOMMU/xHCI fatal error."
+            exit 1
+          fi
       - name: Boot-test AP startup with UEFI/OVMF four-vCPU QEMU
         if: ${{ !cancelled() && steps.changes.outputs.iso_boot == 'true' && steps.build_artifacts.outcome == 'success' }}
         run: |
