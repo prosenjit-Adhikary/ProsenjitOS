@@ -585,7 +585,7 @@ run_case netdev-registry-test-script scripts/test_netdev_concurrency.sh \
   doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
 
 run_case xhci-pci-bar-snapshot kernel/usb_xhci.c \
-  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true pmm_tests true paging_tests true
 
 
 # Workflow contracts: keep the No-APIC matcher aligned with the current CPUID
