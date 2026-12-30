@@ -2837,7 +2837,7 @@ static int kernel_ap_admit_ready_cpus(uint32_t expected_process_threads)
             serial_hex64((uint64_t)admitted + 1u);
             serial_write("; local-validation=");
             serial_hex64((uint64_t)(int64_t)local_validation);
-            serial_write("\\n");
+            serial_write("\n");
             kernel_ap_admission_report_failure("final-registry-validation",
                                                UINT32_MAX, 0);
             return -16;
@@ -5481,19 +5481,19 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
      * before any of that ordinary queued work.
      */
     if (!native_storage_boot) {
-        serial_write("ProsenjitOS: ERROR production boot requires native ProsenjitFS root discovery\\n");
+        serial_write("ProsenjitOS: ERROR production boot requires native ProsenjitFS root discovery\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     {
         struct pros_cpu_local *boot_cpu = kernel_cpu_current_local();
         int init_rc;
         if (!boot_cpu || boot_cpu->logical_id >= 64u) {
-            serial_write("ProsenjitOS: ERROR BSP logical CPU identity unavailable for native init admission\\n");
+            serial_write("ProsenjitOS: ERROR BSP logical CPU identity unavailable for native init admission\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
         if (process_create(&init_process, &native_init_process, 0x1A170000ULL,
                            PROS_SECURITY_LIMITED) != 0) {
-            serial_write("ProsenjitOS: ERROR could not create native init process\\n");
+            serial_write("ProsenjitOS: ERROR could not create native init process\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
         init_rc = pros_init_start(&native_init_process,
@@ -5504,11 +5504,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         if (init_rc != PROS_INIT_OK) {
             serial_write("ProsenjitOS: ERROR signed native /init startup failed rc=");
             serial_hex64((uint64_t)(int64_t)init_rc);
-            serial_write("\\n");
+            serial_write("\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
-        serial_write("ProsenjitOS: trusted native /init published as BSP-first runnable task\\n");
-        serial_write("ProsenjitOS: entering interrupt-driven native init scheduler\\n");
+        serial_write("ProsenjitOS: trusted native /init published as BSP-first runnable task\n");
+        serial_write("ProsenjitOS: entering interrupt-driven native init scheduler\n");
         thread_scheduler_idle();
     }
 #endif
@@ -5907,10 +5907,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("ProsenjitOS: entering two-thread CPL3 timer-preemption test\n");
 
 #ifdef PROSENJIT_TEST_BOOT
-    serial_write("ProsenjitOS: TEST BOOT — embedded CPL3 acceptance harness only; native /init intentionally not launched\\n");
+    serial_write("ProsenjitOS: TEST BOOT — embedded CPL3 acceptance harness only; native /init intentionally not launched\n");
 #else
     /* Production builds must have transferred to thread_scheduler_idle(). */
-    serial_write("ProsenjitOS: ERROR production boot escaped native init scheduler handoff\\n");
+    serial_write("ProsenjitOS: ERROR production boot escaped native init scheduler handoff\n");
     for (;;) __asm__ volatile ("cli; hlt");
 #endif
 
