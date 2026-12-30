@@ -36,6 +36,7 @@ struct pros_iommu_backend {
 /* Called once after ACPI and PCI admission; backend must fail closed. */
 int pros_iommu_register_backend(const struct pros_iommu_backend *backend);
 int pros_iommu_isolation_active(void);
+uint32_t pros_iommu_domain_count(void);
 const char *pros_iommu_backend_name(void);
 
 /* One independent IOVA namespace per requester identity. */
