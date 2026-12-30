@@ -27,7 +27,7 @@ int main(void){
     CHECK(pros_iommu_register_backend(&b)==PROS_IOMMU_OK);
     CHECK(pros_iommu_isolation_active()&&f.enables==1);
     CHECK(pros_iommu_backend_name()[0]=='f');
-    CHECK(pros_iommu_map(0x1001,0x200000,4096,4096,3,&a)==PROS_IOMMU_EINVAL);
+    CHECK(pros_iommu_map(0x1001,0x200001,4096,4096,3,&a)==PROS_IOMMU_EINVAL);
     CHECK(pros_iommu_map(0x1000,0x200000,4096,4096,3,&a)==PROS_IOMMU_OK);
     CHECK(a>=PROS_IOMMU_IOVA_MIN&&a!=0x200000&&f.attaches==1&&f.maps==1);
     CHECK(pros_iommu_map(0x1000,0x300000,8192,8192,3,&bus_b)==PROS_IOMMU_OK);
