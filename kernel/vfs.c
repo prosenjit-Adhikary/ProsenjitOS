@@ -2201,8 +2201,8 @@ int vfs_process_file_open(struct pros_vfs_mount *mount,
         return vnode ? PROS_VFS_EISDIR : PROS_VFS_EIO;
     }
     if (!vnode->file_ops ||
-        (!vnode->file_ops->read && !vnode->file_ops->read64 &&
-         !vnode->file_ops->write && !vnode->file_ops->write64)) {
+        (!vnode->file_ops->read && !vnode->file_ops->read64) ||
+        !vnode->file_ops->close) {
         (void)vfs_vnode_put(vnode);
         return PROS_VFS_ENOSYS;
     }
