@@ -5838,6 +5838,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         static const char syscall_path[] = "rootfs-syscall-test.txt";
         static const char syscall_create_path[] = "rootfs-syscall-created.txt";
         static const char syscall_chdir[] = "/";
+        static const char syscall_dir_path[] = "/";
         static const char syscall_original[] = "rootfs";
         static const char syscall_suffix[] = "-io";
         static const char syscall_create_payload[] = "new";
@@ -5855,6 +5856,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             fixture[224u + i] = (uint8_t)syscall_create_path[i];
         for (uint32_t i = 0u; i < sizeof(syscall_create_payload); ++i)
             fixture[256u + i] = (uint8_t)syscall_create_payload[i];
+        for (uint32_t i = 0u; i < sizeof(syscall_dir_path); ++i)
+            fixture[300u + i] = (uint8_t)syscall_dir_path[i];
     }
 
     if (address_space_map_user_page_owned(&init_process.address_space,
