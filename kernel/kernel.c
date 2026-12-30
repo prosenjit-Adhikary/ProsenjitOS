@@ -5513,6 +5513,13 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             for (;;) __asm__ volatile ("cli; hlt");
         }
         serial_write("ProsenjitOS: trusted native /init published as BSP-first runnable task\n");
+        if (!thread_is_queued(&native_init_thread) ||
+            native_init_thread.cpu_affinity_mask !=
+                (1ULL << boot_cpu->logical_id) ||
+            thread_state(&native_init_thread) != PROS_THREAD_READY) {
+            serial_write("ProsenjitOS: ERROR native /init BSP queue admission invariant failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
         /*
          * The boot-time scheduler self-tests deliberately clear process_current
          * after their isolated VFS/process fixtures. Restore the bootstrap
