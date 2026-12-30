@@ -9,6 +9,7 @@
 struct pros_file_object {
     struct pros_object object;
     struct pros_vfs_file vfs;
+    _Atomic uint32_t operation_busy;
     struct pros_file_object *deferred_next;
 };
 
@@ -106,4 +107,22 @@ void pros_file_object_reap_deferred(void)
         return;
     }
     file_object_defer(file);
+}
+
+int pros_file_object_io_enter(struct pros_file_object *file)
+{
+    uint32_t expected = 0u;
+    if (!file)
+        return PROS_VFS_EINVAL;
+    if (!__atomic_compare_exchange_n(&file->operation_busy, &expected,
+                                     1u, 0, __ATOMIC_ACQUIRE,
+                                     __ATOMIC_RELAXED))
+        return PROS_VFS_EBUSY;
+    return PROS_VFS_OK;
+}
+
+void pros_file_object_io_leave(struct pros_file_object *file)
+{
+    if (file)
+        __atomic_store_n(&file->operation_busy, 0u, __ATOMIC_RELEASE);
 }
