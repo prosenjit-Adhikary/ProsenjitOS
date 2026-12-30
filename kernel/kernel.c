@@ -5471,6 +5471,48 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("\n");
     }
 
+#ifndef PROSENJIT_TEST_BOOT
+    /*
+     * A production native-root boot must not execute the embedded CPL3
+     * acceptance program. Start only the manifest-authenticated ProsenjitFS
+     * /init and enter the interrupt-driven scheduler from the bootstrap stack.
+     * Test workers may exist in the run queue from earlier kernel self-tests;
+     * the pinned first-task publication guarantees the BSP selects native init
+     * before any of that ordinary queued work.
+     */
+    if (!native_storage_boot) {
+        serial_write("ProsenjitOS: ERROR production boot requires native ProsenjitFS root discovery\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    {
+        struct pros_cpu_local *boot_cpu = kernel_cpu_current_local();
+        int init_rc;
+        if (!boot_cpu || boot_cpu->logical_id >= 64u) {
+            serial_write("ProsenjitOS: ERROR BSP logical CPU identity unavailable for native init admission\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        if (process_create(&init_process, &native_init_process, 0x1A170000ULL,
+                           PROS_SECURITY_LIMITED) != 0) {
+            serial_write("ProsenjitOS: ERROR could not create native init process\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        init_rc = pros_init_start(&native_init_process,
+                                  &native_init_result,
+                                  &native_init_thread,
+                                  0x1A170001ULL,
+                                  1ULL << boot_cpu->logical_id);
+        if (init_rc != PROS_INIT_OK) {
+            serial_write("ProsenjitOS: ERROR signed native /init startup failed rc=");
+            serial_hex64((uint64_t)(int64_t)init_rc);
+            serial_write("\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        serial_write("ProsenjitOS: trusted native /init published as BSP-first runnable task\\n");
+        serial_write("ProsenjitOS: entering interrupt-driven native init scheduler\\n");
+        thread_scheduler_idle();
+    }
+#endif
+
     /*
      * Build the real CPL3 test address space from the already initialized
      * init process. The user entry point lives in .user_text in the kernel
@@ -5864,55 +5906,13 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("ProsenjitOS: CPL3 spare process worker queued after AP admission; runnable worker reserve=0x0000000000000001\n");
     serial_write("ProsenjitOS: entering two-thread CPL3 timer-preemption test\n");
 
-    /*
-     * Production native boot must start only the manifest-authenticated
-     * ProsenjitFS /init. The embedded CPL3 program remains a test harness,
-     * never a production fallback.
-     */
-    if (!native_storage_boot) {
-#ifndef PROSENJIT_TEST_BOOT
-        serial_write("ProsenjitOS: ERROR native ProsenjitFS root discovery is unavailable for this boot path\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-#endif
-    } else {
-        struct pros_vfs_file init_probe = {0};
-        int probe_rc = vfs_kernel_file_open(
-            init_process.root_mount, "/init", PROS_VFS_O_READ, &init_probe);
-        if (probe_rc == PROS_VFS_OK) {
-            if (vfs_file_close(&init_probe) != PROS_VFS_OK) {
-                serial_write("ProsenjitOS: ERROR could not close native /init probe\n");
-                for (;;) __asm__ volatile ("cli; hlt");
-            }
-            if (process_create(&init_process, &native_init_process, 0x1A170000ULL,
-                               PROS_SECURITY_LIMITED) != 0) {
-                serial_write("ProsenjitOS: ERROR could not create native init process\n");
-                for (;;) __asm__ volatile ("cli; hlt");
-            }
-            int init_rc = pros_init_start(&native_init_process,
-                                          &native_init_result,
-                                          &native_init_thread,
-                                          0x1A170001ULL);
-            if (init_rc != PROS_INIT_OK) {
-                serial_write("ProsenjitOS: ERROR signed native /init startup failed rc=");
-                serial_hex64((uint64_t)(int64_t)init_rc);
-                serial_write("\n");
-                for (;;) __asm__ volatile ("cli; hlt");
-            }
-            serial_write("ProsenjitOS: trusted native /init CPL3 thread published\n");
-        } else if (probe_rc == PROS_VFS_ENOENT) {
 #ifdef PROSENJIT_TEST_BOOT
-            serial_write("ProsenjitOS: TEST BOOT — no /init image; embedded CPL3 acceptance harness only\n");
+    serial_write("ProsenjitOS: TEST BOOT — embedded CPL3 acceptance harness only; native /init intentionally not launched\\n");
 #else
-            serial_write("ProsenjitOS: ERROR native root is missing /init; refusing unsigned boot\n");
-            for (;;) __asm__ volatile ("cli; hlt");
+    /* Production builds must have transferred to thread_scheduler_idle(). */
+    serial_write("ProsenjitOS: ERROR production boot escaped native init scheduler handoff\\n");
+    for (;;) __asm__ volatile ("cli; hlt");
 #endif
-        } else {
-            serial_write("ProsenjitOS: ERROR native /init probe failed rc=");
-            serial_hex64((uint64_t)(int64_t)probe_rc);
-            serial_write("\n");
-            for (;;) __asm__ volatile ("cli; hlt");
-        }
-    }
 
     enter_user_mode(elf_result.entry, elf_result.stack_top, user_test_handle);
 }
