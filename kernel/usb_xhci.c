@@ -71,6 +71,10 @@ static int xhci_dma_spans_overlap(uint64_t a, uint64_t a_size,
 typedef uint32_t (*xhci_register_read_fn)(void *context, uint32_t offset);
 typedef void (*xhci_register_write_fn)(void *context, uint32_t offset,
                                        uint32_t value);
+typedef int (*xhci_pci_disable_bus_master_fn)(
+    const struct pros_pci_device *device);
+typedef int (*xhci_pci_read_command_fn)(
+    const struct pros_pci_device *device, uint32_t *command);
 
 static uint32_t xhci_mmio_context_read(void *context, uint32_t offset) {
     return xhci_read32((volatile uint8_t *)context, offset);
@@ -157,10 +161,16 @@ static int xhci_halt_reset_sequence(void *context,
 struct xhci_test_register_model {
     uint32_t command;
     uint32_t status;
+    uint32_t run_clear_writes;
+    uint32_t reset_writes;
     uint8_t auto_halt;
     uint8_t auto_reset;
     uint8_t auto_ready;
+    uint8_t force_run_after_reset;
+    uint8_t force_not_halted_after_reset;
+    uint8_t reset_complete;
 };
+static struct xhci_test_register_model *xhci_test_quiesce_register_model;
 
 static uint32_t xhci_test_model_read(void *context, uint32_t offset) {
     struct xhci_test_register_model *model =
@@ -178,6 +188,11 @@ static void xhci_test_model_write(void *context, uint32_t offset,
         (struct xhci_test_register_model *)context;
     if (offset != XHCI_USBCMD_OFFSET)
         return;
+    if ((model->command & XHCI_USBCMD_RUN) != 0u &&
+        (value & XHCI_USBCMD_RUN) == 0u)
+        ++model->run_clear_writes;
+    if ((value & XHCI_USBCMD_HCRST) != 0u)
+        ++model->reset_writes;
     model->command = value;
     if ((value & XHCI_USBCMD_RUN) == 0u && model->auto_halt)
         model->status |= XHCI_USBSTS_HCHALTED;
@@ -186,6 +201,11 @@ static void xhci_test_model_write(void *context, uint32_t offset,
         if (model->auto_ready)
             model->status &= ~XHCI_USBSTS_CNR;
         model->status |= XHCI_USBSTS_HCHALTED;
+        if (model->force_run_after_reset)
+            model->command |= XHCI_USBCMD_RUN;
+        if (model->force_not_halted_after_reset)
+            model->status &= ~XHCI_USBSTS_HCHALTED;
+        model->reset_complete = 1u;
     }
 }
 
@@ -5198,10 +5218,14 @@ static int xhci_release_device_slot_dma(struct pros_xhci_dma_resources *resource
  * the PCI command register back, and verifies RUN=0 plus HCHalted=1.
  * Any uncertainty leaves every DMA owner pinned.
  */
-int pros_xhci_controller_quiesce(
+static int xhci_controller_quiesce_with_ops(
     struct pros_xhci_controller *controller,
     struct pros_xhci_dma_resources *resources,
-    uint32_t max_polls)
+    uint32_t max_polls,
+    xhci_register_read_fn read_register,
+    xhci_register_write_fn write_register,
+    xhci_pci_disable_bus_master_fn disable_bus_master,
+    xhci_pci_read_command_fn read_pci_command)
 {
     struct pros_xhci_device_slot *slot;
     volatile uint8_t *bar;
@@ -5210,7 +5234,8 @@ int pros_xhci_controller_quiesce(
     int rc;
 
     if (!controller || !resources || max_polls == 0u ||
-        !resources->initialized ||
+        !read_register || !write_register || !disable_bus_master ||
+        !read_pci_command || !resources->initialized ||
         resources->controller_owner != controller)
         return PROS_USB_XHCI_EINVAL;
     /* A completed proof is idempotent even though the controller is now
@@ -5249,22 +5274,22 @@ int pros_xhci_controller_quiesce(
     }
     bar = (volatile uint8_t *)(uintptr_t)controller->bar.virtual_address;
     rc = xhci_halt_reset_sequence((void *)(bar + op),
-        xhci_mmio_context_read, xhci_mmio_context_write, max_polls);
+        read_register, write_register, max_polls);
     if (rc != PROS_USB_XHCI_OK) {
         xhci_event_unlock(resources);
         return rc;
     }
 
     /* HCRST has completed; now revoke future PCI transactions and read back. */
-    rc = pci_disable_bus_master(&controller->pci);
+    rc = disable_bus_master(&controller->pci);
     if (rc != PROS_PCI_OK ||
-        xhci_read_pci_command(&controller->pci, &pci_command) != PROS_PCI_OK ||
+        read_pci_command(&controller->pci, &pci_command) != PROS_PCI_OK ||
         (pci_command & (1u << 2)) != 0u) {
         xhci_event_unlock(resources);
         return PROS_USB_XHCI_EIO;
     }
-    usbcmd = xhci_read32(bar, (uint32_t)op);
-    usbsts = xhci_read32(bar, (uint32_t)(op + 4u));
+    usbcmd = read_register((void *)(bar + op), XHCI_USBCMD_OFFSET);
+    usbsts = read_register((void *)(bar + op), XHCI_USBSTS_OFFSET);
     if ((usbcmd & XHCI_USBCMD_RUN) != 0u ||
         (usbsts & XHCI_USBSTS_HCHALTED) == 0u) {
         xhci_event_unlock(resources);
@@ -5277,6 +5302,17 @@ int pros_xhci_controller_quiesce(
     __atomic_store_n(&resources->dma_quiesced, 1u, __ATOMIC_RELEASE);
     xhci_event_unlock(resources);
     return PROS_USB_XHCI_OK;
+}
+
+int pros_xhci_controller_quiesce(
+    struct pros_xhci_controller *controller,
+    struct pros_xhci_dma_resources *resources,
+    uint32_t max_polls)
+{
+    return xhci_controller_quiesce_with_ops(
+        controller, resources, max_polls,
+        xhci_mmio_context_read, xhci_mmio_context_write,
+        pci_disable_bus_master, xhci_read_pci_command);
 }
 
 int pros_xhci_dma_resources_release(struct pros_xhci_dma_resources *resources)
@@ -5656,8 +5692,11 @@ struct xhci_test_pci_command {
     uint32_t command;
     uint32_t reads;
     uint32_t enables;
+    uint32_t disables;
     uint32_t fail_read_at;
     uint8_t fail_enable;
+    uint8_t fail_disable;
+    uint8_t keep_bus_master_enabled;
 };
 
 static struct xhci_test_pci_command *xhci_test_pci_command_model;
@@ -5687,6 +5726,139 @@ static int xhci_test_enable_bus_master(const struct pros_pci_device *device)
         return PROS_PCI_EIO;
     xhci_test_pci_command_model->command |= (1u << 2);
     return PROS_PCI_OK;
+}
+
+static int xhci_test_disable_bus_master(const struct pros_pci_device *device)
+{
+    (void)device;
+    if (!xhci_test_pci_command_model || !xhci_test_quiesce_register_model)
+        return PROS_PCI_EINVAL;
+    ++xhci_test_pci_command_model->disables;
+    if (xhci_test_pci_command_model->fail_disable)
+        return PROS_PCI_EIO;
+    /* The PCI revoke cannot precede a completed halt/reset proof. */
+    if (!xhci_test_quiesce_register_model->reset_complete)
+        return PROS_PCI_EIO;
+    if (!xhci_test_pci_command_model->keep_bus_master_enabled)
+        xhci_test_pci_command_model->command &= ~(1u << 2);
+    return PROS_PCI_OK;
+}
+
+static void xhci_test_quiesce_setup(
+    struct xhci_test_register_model *register_model,
+    struct xhci_test_pci_command *pci_model,
+    struct pros_xhci_controller *controller,
+    struct pros_xhci_dma_resources *resources)
+{
+    *register_model = (struct xhci_test_register_model){0};
+    *pci_model = (struct xhci_test_pci_command){0};
+    *controller = (struct pros_xhci_controller){0};
+    *resources = (struct pros_xhci_dma_resources){0};
+    register_model->command = XHCI_USBCMD_RUN;
+    register_model->status = XHCI_USBSTS_CNR;
+    register_model->auto_halt = 1u;
+    register_model->auto_reset = 1u;
+    register_model->auto_ready = 1u;
+    pci_model->command = 1u << 2;
+    controller->initialized = 1u;
+    controller->ownership_claimed = 1u;
+    controller->legacy_smi_disabled = 1u;
+    controller->bar.virtual_address = (uint64_t)(uintptr_t)register_model;
+    controller->bar.size = sizeof(*register_model);
+    controller->capabilities.operational_offset = 0u;
+    resources->initialized = 1u;
+    resources->hardware_referenced = 1u;
+    resources->controller_owner = controller;
+    xhci_test_pci_command_model = pci_model;
+    xhci_test_quiesce_register_model = register_model;
+}
+
+static int xhci_test_quiesce_failure_case(
+    uint8_t auto_halt, uint8_t auto_reset, uint8_t fail_disable,
+    uint32_t fail_read_at, uint8_t keep_bus_master_enabled,
+    uint8_t force_run_after_reset, uint8_t force_not_halted_after_reset)
+{
+    struct xhci_test_register_model register_model;
+    struct xhci_test_pci_command pci_model;
+    struct pros_xhci_controller controller;
+    struct pros_xhci_dma_resources resources;
+    const uint64_t protected_dma_address = 0x12345000u;
+    xhci_test_quiesce_setup(&register_model, &pci_model, &controller, &resources);
+    register_model.auto_halt = auto_halt;
+    register_model.auto_reset = auto_reset;
+    register_model.force_run_after_reset = force_run_after_reset;
+    register_model.force_not_halted_after_reset = force_not_halted_after_reset;
+    pci_model.fail_disable = fail_disable;
+    pci_model.fail_read_at = fail_read_at;
+    pci_model.keep_bus_master_enabled = keep_bus_master_enabled;
+    resources.dcbaa.physical_address = protected_dma_address;
+    if (xhci_controller_quiesce_with_ops(
+            &controller, &resources, 2u,
+            xhci_test_model_read, xhci_test_model_write,
+            xhci_test_disable_bus_master, xhci_test_read_pci_command) ==
+            PROS_USB_XHCI_OK ||
+        resources.dma_quiesced != 0u ||
+        resources.hardware_referenced == 0u ||
+        !resources.initialized ||
+        resources.dcbaa.physical_address != protected_dma_address ||
+        resources.event_lock != 0u)
+        return PROS_USB_XHCI_EIO;
+    return PROS_USB_XHCI_OK;
+}
+
+int pros_xhci_controller_quiesce_selftest(void)
+{
+    struct xhci_test_register_model register_model;
+    struct xhci_test_pci_command pci_model;
+    struct pros_xhci_controller controller;
+    struct pros_xhci_dma_resources resources;
+
+    xhci_test_quiesce_setup(&register_model, &pci_model, &controller, &resources);
+    if (xhci_controller_quiesce_with_ops(
+            &controller, &resources, 4u,
+            xhci_test_model_read, xhci_test_model_write,
+            xhci_test_disable_bus_master, xhci_test_read_pci_command) !=
+            PROS_USB_XHCI_OK ||
+        register_model.run_clear_writes != 1u ||
+        register_model.reset_writes != 1u ||
+        !register_model.reset_complete ||
+        pci_model.disables != 1u || pci_model.reads != 1u ||
+        (pci_model.command & (1u << 2)) != 0u ||
+        (register_model.command & XHCI_USBCMD_RUN) != 0u ||
+        (register_model.status & XHCI_USBSTS_HCHALTED) == 0u ||
+        resources.dma_quiesced == 0u || controller.initialized != 0u ||
+        controller.reset_complete == 0u)
+        return -1;
+    if (pros_xhci_controller_quiesce_with_ops(
+            &controller, &resources, 4u,
+            xhci_test_model_read, xhci_test_model_write,
+            xhci_test_disable_bus_master, xhci_test_read_pci_command) !=
+            PROS_USB_XHCI_OK)
+        return -2;
+    if (pros_xhci_dma_resources_release(&resources) != PROS_USB_XHCI_OK ||
+        resources.retired == 0u || resources.hardware_referenced != 0u ||
+        resources.initialized != 0u || resources.controller_owner != 0)
+        return -3;
+
+    /* Every uncertain boundary must leave the published DMA owner retained. */
+    if (xhci_test_quiesce_failure_case(0u, 1u, 0u, 0u, 0u, 0u, 0u) !=
+            PROS_USB_XHCI_OK ||
+        xhci_test_quiesce_failure_case(1u, 0u, 0u, 0u, 0u, 0u, 0u) !=
+            PROS_USB_XHCI_OK ||
+        xhci_test_quiesce_failure_case(1u, 1u, 1u, 0u, 0u, 0u, 0u) !=
+            PROS_USB_XHCI_OK ||
+        xhci_test_quiesce_failure_case(1u, 1u, 0u, 1u, 0u, 0u, 0u) !=
+            PROS_USB_XHCI_OK ||
+        xhci_test_quiesce_failure_case(1u, 1u, 0u, 0u, 1u, 0u, 0u) !=
+            PROS_USB_XHCI_OK ||
+        xhci_test_quiesce_failure_case(1u, 1u, 0u, 0u, 0u, 1u, 0u) !=
+            PROS_USB_XHCI_OK ||
+        xhci_test_quiesce_failure_case(1u, 1u, 0u, 0u, 0u, 0u, 1u) !=
+            PROS_USB_XHCI_OK)
+        return -4;
+    xhci_test_pci_command_model = 0;
+    xhci_test_quiesce_register_model = 0;
+    return PROS_USB_XHCI_OK;
 }
 
 int pros_xhci_program_dma_resources_selftest(void)
