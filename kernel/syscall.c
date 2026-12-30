@@ -748,7 +748,7 @@ ipc_receive_retry:
             struct pros_process *process;
             struct pros_object *object = 0;
             struct pros_vfs_dir *directory;
-            struct pros_vfs_dirent entry;
+            struct pros_vfs_dirent entry = {0};
             struct prosenjit_dirent user_entry;
             uint64_t handle = registers[5];
             uint64_t user_buffer = registers[4];
