@@ -38,7 +38,6 @@
 #define VTD_CAP_ESRTPS          (1ULL << 63)
 #define VTD_CAP_DRD             (1ULL << 55)
 #define VTD_CAP_RWBF            (1ULL << 4)
-#define VTD_CONTEXT_AW_48      (2ULL << 4)
 #define VTD_CAP_SAGAW_SHIFT     8u
 #define VTD_CAP_MGAW_SHIFT      16u
 #define VTD_ECAP_IRO_SHIFT      8u
@@ -90,7 +89,7 @@ static uint64_t vtd_cap;
 static uint32_t vtd_iotlb_offset;
 static uint8_t vtd_enabled;
 static uint8_t vtd_poisoned;
-static uint8_t vtd_version_major;
+static uint8_t vtd_version_major;\nstatic uint32_t vtd_domain_capacity;
 
 static uint32_t vtd_read32(uint32_t offset)
 {
@@ -286,7 +285,7 @@ static struct vtd_domain *vtd_find_domain(uint64_t device_id)
 
 static struct vtd_domain *vtd_free_domain(void)
 {
-    for (uint32_t i = 0u; i < VTD_MAX_DOMAINS; ++i) {
+    for (uint32_t i = 0u; i < vtd_domain_capacity; ++i) {
         if (!vtd_domains[i].active && !vtd_domains[i].poisoned)
             return &vtd_domains[i];
     }
@@ -298,7 +297,7 @@ static int vtd_attach(void *context, uint64_t device_id)
     struct vtd_domain *domain;
     struct vtd_context_entry *entry;
     uint32_t bdf, bus, slot, function, context_index;
-    uint64_t flags;
+    uint64_t flags, context_low, context_high;
     (void)context;
 
     if (!vtd_enabled || vtd_poisoned || !vtd_device_id_valid(device_id))
@@ -344,12 +343,21 @@ static int vtd_attach(void *context, uint64_t device_id)
         pros_ticket_lock_release(&vtd_lock, flags);
         return -1;
     }
-    entry->low = 1u | VTD_CONTEXT_AW_48 |
-                 ((uint64_t)domain->domain_id << 8);
-    entry->high = domain->root_phys & VTD_ADDR_MASK;
+    if (pros_iommu_vtd_context_entry_encode(domain->root_phys,
+            domain->domain_id, &context_low, &context_high) != 0) {
+        domain->poisoned = 1u;
+        pros_ticket_lock_release(&vtd_lock, flags);
+        return -1;
+    }
+    /* Publish all non-present fields first; set P only after both words. */
+    entry->high = context_high;
+    entry->low = context_low & ~PROS_IOMMU_VTD_CONTEXT_PRESENT;
+    __asm__ volatile ("mfence" ::: "memory");
+    entry->low = context_low;
     __asm__ volatile ("mfence" ::: "memory");
     if (vtd_invalidate_context_and_iotlb() != 0) {
-        entry->low = 0u;
+        entry->low = 0u; /* Clear P before changing the rest of the entry. */
+        __asm__ volatile ("mfence" ::: "memory");
         entry->high = 0u;
         domain->poisoned = 1u;
         (void)vtd_invalidate_context_and_iotlb();
@@ -566,6 +574,23 @@ static int vtd_backend_enable(void *context)
         vtd_regs = 0;
         vtd_mmio_va = 0u;
         return PROS_IOMMU_ENOTSUP;
+    }
+    {
+        uint32_t nd = (uint32_t)(cap & 7u);
+        uint32_t supported_domains;
+        if (nd == 7u) {
+            paging_unmap_mmio_region(vtd_mmio_va, VTD_MMIO_BYTES);
+            vtd_regs = 0;
+            vtd_mmio_va = 0u;
+            return PROS_IOMMU_ENOTSUP;
+        }
+        supported_domains = 1u << (4u + 2u * nd);
+        /* DID zero is reserved; cap software domains to the hardware width. */
+        vtd_domain_capacity = supported_domains - 1u;
+        if (vtd_domain_capacity > VTD_MAX_DOMAINS)
+            vtd_domain_capacity = VTD_MAX_DOMAINS;
+        if (vtd_domain_capacity == 0u)
+            return PROS_IOMMU_ENOTSUP;
     }
     vtd_cap = cap;
     vtd_iotlb_offset = (uint32_t)((ecap >> VTD_ECAP_IRO_SHIFT) & 0x3FFu) * 16u;
