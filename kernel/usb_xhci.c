@@ -5156,8 +5156,10 @@ int pros_xhci_scratchpad_selftest(void)
         uint64_t pool_iova = set.buffer_pool.cpu_physical_address ^ delta;
         if (xhci_dma_spans_overlap(pointer_iova,
                 set.pointer_array.allocation_size, pool_iova,
-                set.buffer_pool.allocation_size))
+                set.buffer_pool.allocation_size)) {
+            (void)pros_xhci_scratchpad_release(&set);
             return -10;
+        }
         set.pointer_array.bus_address = pointer_iova;
         set.buffer_pool.bus_address = pool_iova;
         for (uint32_t i = 0u; i < set.count; ++i)
@@ -5170,6 +5172,7 @@ int pros_xhci_scratchpad_selftest(void)
             for (uint32_t i = 0u; i < set.count; ++i)
                 entries[i] = old_pool_bus +
                     (uint64_t)i * XHCI_SCRATCHPAD_PAGE_SIZE;
+            (void)pros_xhci_scratchpad_release(&set);
             return -11;
         }
         set.pointer_array.bus_address = old_pointer_bus;
