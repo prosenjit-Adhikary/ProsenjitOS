@@ -17,7 +17,12 @@
  * quiesce the device before freeing a buffer; this allocator is not ISR-safe.
  */
 struct pros_usb_dma_buffer {
-    uint64_t physical_address;
+    /* Legacy physical_address name aliases the device-visible bus address. */
+    union {
+        uint64_t physical_address;
+        uint64_t bus_address;
+    };
+    uint64_t cpu_physical_address;
     void *virtual_address;
     uint64_t size;
     uint64_t allocation_size;
