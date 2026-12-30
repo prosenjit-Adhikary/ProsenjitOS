@@ -231,6 +231,7 @@ int pros_xhci_dma_resources_release(struct pros_xhci_dma_resources *);
 int pros_xhci_controller_shutdown(struct pros_xhci_controller *,
                                   struct pros_xhci_dma_resources *, uint32_t);
 int pros_xhci_dma_resources_selftest(void);
+int pros_xhci_controller_quiesce_selftest(void);
 /* Program DCBAA/CRCR and interrupter DMA registers; keep bus mastering and RUN off. */
 int pros_xhci_program_dma_resources_disabled(
     struct pros_xhci_controller *, struct pros_xhci_dma_resources *, uint16_t);
