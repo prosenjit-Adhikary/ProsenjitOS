@@ -692,7 +692,7 @@ ipc_receive_retry:
                 return;
             }
             /* The process handle table now owns the file object. */
-            (void)object_release(&file->object);
+            (void)object_release(pros_file_object_base(file));
             (void)object_release(&process->object);
             registers[0] = handle;
             return;
