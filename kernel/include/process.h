@@ -6,6 +6,9 @@
 #include "object.h"
 #include "address_space.h"
 
+struct pros_vfs_mount;
+struct pros_vfs_vnode;
+
 /* RETRYABLE keeps process admission closed after a bounded CPU-quiescence timeout. */
 enum pros_process_reap_state {
     PROS_PROCESS_REAP_IDLE = 0,
@@ -47,7 +50,13 @@ struct pros_process {
     uint64_t syscall_policy;
     _Atomic uint8_t quarantined;
     uint8_t quarantine_previous_state;
-    uint8_t security_reserved[6];
+    /* One-shot authority produced only by the signed init-image loader. */
+    uint8_t exec_authorized;
+    uint8_t security_reserved[5];
+    /* Process-owned VFS context; root/cwd vnode refs pin the mount lifetime. */
+    struct pros_vfs_mount *root_mount;
+    struct pros_vfs_vnode *root_vnode;
+    struct pros_vfs_vnode *cwd_vnode;
     struct pros_address_space address_space;
     uint64_t user_entry;
     uint64_t user_stack_top;
@@ -63,6 +72,8 @@ int process_manager_init(void);
 struct pros_process *process_lookup(uint64_t pid);
 /* Returned process owns one object reference; caller must object_release(). */
 struct pros_process *process_lookup_retain(uint64_t pid);
+/* Retain an exact registered process for a one-shot init authorization. */
+int process_authorization_retain(struct pros_process *process);
 int process_register(struct pros_process *process);
 int process_unregister(struct pros_process *process);
 int process_exit(struct pros_process *process, int32_t exit_code);
@@ -72,6 +83,15 @@ int process_create(struct pros_process *parent,
                    struct pros_process *child,
                    uint64_t pid,
                    uint32_t security_level);
+/* Attach the currently published native root to an active process. */
+int process_attach_published_root(struct pros_process *process);
+/* Return owned root/cwd vnode references; caller must put both exactly once. */
+/* Change cwd using the current process identity and its root-bounded VFS view. */
+int process_chdir(struct pros_process *process, const char *path);
+int process_vfs_context_acquire(struct pros_process *process,
+                                struct pros_vfs_mount **mount_out,
+                                struct pros_vfs_vnode **root_out,
+                                struct pros_vfs_vnode **cwd_out);
 int process_set_state(struct pros_process *process, uint32_t state);
 uint32_t process_state(const struct pros_process *process);
 uint64_t process_allowed_capabilities(const struct pros_process *process);

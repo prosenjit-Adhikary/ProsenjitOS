@@ -2545,3 +2545,14 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Changed-file cross-check: every changed path from source PR #990 (6/6) and source PR #997 (60/60) is present in the combined PR #1000 diff. No source files from either source PR were omitted.
 - Scope boundary: this is hosted-QEMU and host-test validation, not physical-hardware certification. It does not claim live xHCI HID interrupt-IN/hotplug or a complete catalogue of physical device drivers.
 - Control: PR #1000 remains Draft/unmerged. The immediately following repository update is documentation-only and records this exact tested source SHA; it does not change the tested kernel/driver/boot sources. Do not treat the documentation commit's SHA as a new full boot-matrix test SHA.
+
+
+## 2026-12-30 — Signed native-root + native-driver/xHCI/SMP integration candidate
+
+- Combined validation candidate source parents: PR #1000 `28932e6b5e1ed30823fb46075cd579f56a122c89` and latest PR #996 `ff89a0976cdda6a1f916c24724246ae2605cdae0`; main baseline `07a5938d75676f37471fae89cdfe430feca1e242`.
+- Six overlapping source paths were reconciled against the common main baseline. The bounded CPU-local AP identity retry from #1000 is retained alongside #996 native-root and signed-init integration.
+- Native BIOS acceptance retains the explicit ISA IDE EDD3 disk and attaches a PCI QEMU xHCI controller. It requires the production ProsenjitFS root/cwd marker and positive xHCI probe, controller lifecycle, and persistent-DMA markers in the same run.
+- Native-root ATA/EDD3/manifest/ELF/process/VFS/thread changes and associated host tests are explicitly mapped to both ISO and Native BIOS, FS, PMM, paging, timer, and scheduler checks.
+- Bootstrap retirement serializes a permanent thread-admission tombstone with the thread registry lock. The quiescence scan also checks CPU-local current-process ownership before reclaiming retired stacks.
+- This candidate remains Draft until its exact-head Build/Boot and Security workflows pass with no required skipped steps. These results are not claimed before they complete.
+- Remaining release limits: no owner-signed release `/init.manifest` or private key is committed; no fake release manifest is created. Production native-root discovery remains BIOS EDD3 legacy ATA only; UEFI native-root discovery and AHCI/NVMe remain unsupported. Verified userspace `/init` and userland launch services, persistent anti-rollback, hardware HID interrupt-IN/hotplug, and physical hardware certification are not claimed.

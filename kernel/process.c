@@ -6,6 +6,8 @@
 #include "security_monitor.h"
 #include "ticket_lock.h"
 #include "scheduler_cpu_admission.h"
+#include "rootfs.h"
+#include "vfs.h"
 #ifndef PROSENJIT_HOST_TEST
 #include "kernel_cpu.h"
 #include "cpu_local.h"
@@ -220,7 +222,8 @@ static int process_unregister_internal(struct pros_process *process,
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
     if (!process_is_registered_locked(process) ||
         __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) != PROS_PROCESS_DEAD ||
-        process->address_space.root != 0 ||
+        process->address_space.root != 0 || process->root_mount ||
+        process->root_vnode || process->cwd_vnode ||
         __atomic_load_n(&process->object.refcount, __ATOMIC_ACQUIRE) != expected_refs ||
         (reap_owner
              ? __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 1u
@@ -249,7 +252,8 @@ static int process_unregister_internal(struct pros_process *process,
         link = &(*link)->next;
     if (!*link ||
         __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) != PROS_PROCESS_DEAD ||
-        process->address_space.root != 0 ||
+        process->address_space.root != 0 || process->root_mount ||
+        process->root_vnode || process->cwd_vnode ||
         __atomic_load_n(&process->object.refcount, __ATOMIC_ACQUIRE) != expected_refs ||
         __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 1u ||
         process_has_children(process) ||
@@ -323,6 +327,26 @@ struct pros_process *process_lookup_retain(uint64_t pid)
         process = 0;
     pros_ticket_lock_release(&process_registry_lock, flags);
     return process;
+}
+
+int process_authorization_retain(struct pros_process *process)
+{
+    struct pros_process *retained;
+    if (!process)
+        return -1;
+    retained = process_lookup_retain(process->pid);
+    if (retained != process) {
+        if (retained)
+            (void)object_release(&retained->object);
+        return -1;
+    }
+    if (retained->state == PROS_PROCESS_DEAD ||
+        retained->state == PROS_PROCESS_ZOMBIE ||
+        retained->reaping != 0u) {
+        (void)object_release(&retained->object);
+        return -1;
+    }
+    return 0;
 }
 
 int process_register(struct pros_process *process)
@@ -474,8 +498,22 @@ static int process_has_children(const struct pros_process *process) {
 }
 
 static int process_release_resources(struct pros_process *process) {
+    struct pros_vfs_vnode *vnode;
     if (!process) return -1;
     if (handle_table_close_all(&process->handles) != 0) return -1;
+
+    /* Reap admission is exclusive here; drop each owned reference once. */
+    vnode = process->cwd_vnode;
+    if (vnode) {
+        if (vfs_vnode_put(vnode) != PROS_VFS_OK) return -1;
+        process->cwd_vnode = 0;
+    }
+    vnode = process->root_vnode;
+    if (vnode) {
+        if (vfs_vnode_put(vnode) != PROS_VFS_OK) return -1;
+        process->root_vnode = 0;
+    }
+    process->root_mount = 0;
     return address_space_destroy(&process->address_space);
 }
 
@@ -536,12 +574,125 @@ int process_init(struct pros_process *process,
     return 0;
 }
 
+int process_attach_published_root(struct pros_process *process)
+{
+    struct pros_rootfs_snapshot snapshot = {0};
+    struct pros_vfs_vnode *root = 0;
+    struct pros_vfs_vnode *cwd = 0;
+    uint64_t flags;
+    int rc = -1;
+
+    if (!process || !process_registry_cpu_allowed())
+        return -2;
+    if (pros_rootfs_snapshot_acquire(&snapshot) != PROS_ROOTFS_OK)
+        return -3;
+
+    if (!snapshot.mount || !snapshot.root || snapshot.generation == 0u ||
+        snapshot.active != 1u || snapshot.mount->active != 1u ||
+        snapshot.mount->root != snapshot.root ||
+        !snapshot.root->initialized || snapshot.root->mount != snapshot.mount ||
+        snapshot.root->type != PROS_VFS_NODE_DIRECTORY) {
+        rc = -4;
+        goto out;
+    }
+
+    if (vfs_vnode_get(snapshot.root) != PROS_VFS_OK) {
+        rc = -5;
+        goto out;
+    }
+    root = snapshot.root;
+    if (vfs_vnode_get(snapshot.root) != PROS_VFS_OK) {
+        rc = -6;
+        goto out;
+    }
+    cwd = snapshot.root;
+
+    /* The private references are acquired before releasing the global token. */
+    if (pros_rootfs_snapshot_release(&snapshot) != PROS_ROOTFS_OK) {
+        rc = -7;
+        goto out;
+    }
+
+    flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (!process_is_registered_locked(process)) {
+        rc = -8;
+    } else if (!process_is_active(process)) {
+        rc = -9;
+    } else if (process->root_mount || process->root_vnode || process->cwd_vnode) {
+        rc = -10;
+    } else {
+        process->root_mount = root->mount;
+        process->root_vnode = root;
+        process->cwd_vnode = cwd;
+        root = 0;
+        cwd = 0;
+        rc = 0;
+    }
+    pros_ticket_lock_release(&process_registry_lock, flags);
+
+out:
+    if (snapshot.active != 0u)
+        (void)pros_rootfs_snapshot_release(&snapshot);
+    if (cwd)
+        (void)vfs_vnode_put(cwd);
+    if (root)
+        (void)vfs_vnode_put(root);
+    return rc;
+}
+
+int process_vfs_context_acquire(struct pros_process *process,
+                                struct pros_vfs_mount **mount_out,
+                                struct pros_vfs_vnode **root_out,
+                                struct pros_vfs_vnode **cwd_out)
+{
+    struct pros_vfs_vnode *root = 0;
+    struct pros_vfs_vnode *cwd = 0;
+    uint64_t flags;
+    int rc = -1;
+
+    if (!process || !mount_out || !root_out || !cwd_out ||
+        !process_registry_cpu_allowed())
+        return -1;
+    *mount_out = 0;
+    *root_out = 0;
+    *cwd_out = 0;
+
+    flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (process_is_registered_locked(process) && process_is_active(process) &&
+        process->root_mount && process->root_mount->active == 1u &&
+        process->root_vnode && process->cwd_vnode &&
+        process->root_vnode->mount == process->root_mount &&
+        process->cwd_vnode->mount == process->root_mount &&
+        process->root_vnode->type == PROS_VFS_NODE_DIRECTORY &&
+        process->cwd_vnode->type == PROS_VFS_NODE_DIRECTORY &&
+        vfs_vnode_get(process->root_vnode) == PROS_VFS_OK) {
+        root = process->root_vnode;
+        if (vfs_vnode_get(process->cwd_vnode) == PROS_VFS_OK) {
+            cwd = process->cwd_vnode;
+            *mount_out = process->root_mount;
+            *root_out = root;
+            *cwd_out = cwd;
+            root = 0;
+            cwd = 0;
+            rc = 0;
+        }
+    }
+    pros_ticket_lock_release(&process_registry_lock, flags);
+
+    if (cwd)
+        (void)vfs_vnode_put(cwd);
+    if (root)
+        (void)vfs_vnode_put(root);
+    return rc;
+}
+
 int process_create(struct pros_process *parent,
                    struct pros_process *child,
                    uint64_t pid,
                    uint32_t security_level)
 {
     int rc;
+    struct pros_vfs_vnode *release_inherited_root = 0;
     if (!child || pid == 0 || !process_registry_cpu_allowed())
         return -1;
 
@@ -578,15 +729,38 @@ int process_create(struct pros_process *parent,
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
     if (parent && (!process_is_registered_locked(parent) ||
                    !process_is_active(parent) ||
-                   __atomic_load_n(&parent->reaping, __ATOMIC_ACQUIRE) != 0u))
+                   __atomic_load_n(&parent->reaping, __ATOMIC_ACQUIRE) != 0u)) {
         rc = -1;
-    else {
+    } else {
         child->parent = parent;
         child->parent_pid = parent ? parent->pid : 0u;
-        rc = process_register_locked(child);
+        rc = 0;
+        if (parent && (parent->root_mount || parent->root_vnode ||
+                       parent->cwd_vnode)) {
+            if (!parent->root_mount || !parent->root_vnode ||
+                !parent->cwd_vnode || parent->root_mount->active != 1u ||
+                parent->root_vnode->mount != parent->root_mount ||
+                parent->cwd_vnode->mount != parent->root_mount ||
+                parent->root_vnode->type != PROS_VFS_NODE_DIRECTORY ||
+                parent->cwd_vnode->type != PROS_VFS_NODE_DIRECTORY ||
+                vfs_vnode_get(parent->root_vnode) != PROS_VFS_OK) {
+                rc = -1;
+            } else if (vfs_vnode_get(parent->cwd_vnode) != PROS_VFS_OK) {
+                release_inherited_root = parent->root_vnode;
+                rc = -1;
+            } else {
+                child->root_mount = parent->root_mount;
+                child->root_vnode = parent->root_vnode;
+                child->cwd_vnode = parent->cwd_vnode;
+            }
+        }
+        if (rc == 0)
+            rc = process_register_locked(child);
     }
     pros_ticket_lock_release(&process_registry_lock, flags);
 
+    if (release_inherited_root)
+        (void)vfs_vnode_put(release_inherited_root);
     if (rc != 0) {
         child->parent = 0;
         child->parent_pid = 0u;
@@ -735,6 +909,7 @@ int process_exit(struct pros_process *process, int32_t exit_code)
     }
 
     process->exit_code = exit_code;
+    process->exec_authorized = 0u;
     atomic_store_explicit(&process->quarantined, 0u, memory_order_release);
     process->quarantine_previous_state = 0u;
     __atomic_store_n(&process->state, PROS_PROCESS_ZOMBIE, __ATOMIC_RELEASE);
@@ -790,6 +965,29 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code)
         return -3;
     }
 
+    /*
+     * Preflight every remaining owner before the first irreversible release.
+     * Reaping blocks new process activity; the address-space preflight also
+     * proves no CPU, user-range pin, pending TLB unmap, or current CR3 still
+     * references the address space.
+     */
+    if (handle_table_validate(&child->handles, PROSENJIT_CAP_RIGHTS_ALL) != 0 ||
+        address_space_can_destroy(&child->address_space) != 0 ||
+        ((child->root_vnode == NULL) != (child->cwd_vnode == NULL)) ||
+        (child->root_vnode &&
+         (!child->root_vnode->initialized || !child->root_vnode->ops ||
+          child->root_vnode->mount != child->root_mount ||
+          __atomic_load_n(&child->root_vnode->refcount, __ATOMIC_ACQUIRE) == 0u)) ||
+        (child->cwd_vnode &&
+         (!child->cwd_vnode->initialized || !child->cwd_vnode->ops ||
+          child->cwd_vnode->mount != child->root_mount ||
+          __atomic_load_n(&child->cwd_vnode->refcount, __ATOMIC_ACQUIRE) == 0u))) {
+        process_reap_unclaim(child);
+        (void)object_release(&child->object);
+        (void)object_release(&parent->object);
+        return -3;
+    }
+
     if (!thread_process_reapable(child) || thread_reap_process(child) != 0) {
         process_reap_unclaim(child);
         (void)object_release(&child->object);
@@ -838,6 +1036,54 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code)
     (void)object_release(&child->object);
     (void)object_release(&parent->object);
     return 0;
+}
+
+/*
+ * Resolve a process-relative/absolute directory and atomically replace its
+ * owned cwd reference. The resolver enforces the process root boundary;
+ * commit rechecks that the root and cwd snapshot did not change meanwhile.
+ */
+int process_chdir(struct pros_process *process, const char *path)
+{
+    struct pros_vfs_mount *mount = 0;
+    struct pros_vfs_vnode *root = 0;
+    struct pros_vfs_vnode *cwd = 0;
+    struct pros_vfs_vnode *target = 0;
+    struct pros_vfs_vnode *old_owned_cwd = 0;
+    uint64_t flags;
+    int rc = -1;
+
+    if (!process || !path || process_current() != process ||
+        process_vfs_context_acquire(process, &mount, &root, &cwd) != 0)
+        return -1;
+
+    if (vfs_process_path_lookup(mount, root, cwd, path, &target) != PROS_VFS_OK ||
+        !target || target->type != PROS_VFS_NODE_DIRECTORY)
+        goto out;
+
+    flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (process_is_registered_locked(process) && process_is_active(process) &&
+        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) == 0u &&
+        process->root_mount == mount && process->root_vnode == root &&
+        process->cwd_vnode == cwd) {
+        old_owned_cwd = process->cwd_vnode;
+        process->cwd_vnode = target;
+        target = 0; /* Transfer the lookup's owned vnode reference to process. */
+        rc = 0;
+    }
+    pros_ticket_lock_release(&process_registry_lock, flags);
+
+    if (old_owned_cwd && vfs_vnode_put(old_owned_cwd) != PROS_VFS_OK)
+        rc = -1;
+
+out:
+    if (target)
+        (void)vfs_vnode_put(target);
+    if (cwd)
+        (void)vfs_vnode_put(cwd);
+    if (root)
+        (void)vfs_vnode_put(root);
+    return rc;
 }
 
 int process_set_state(struct pros_process *process, uint32_t state)

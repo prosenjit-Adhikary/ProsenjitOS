@@ -21,6 +21,10 @@ extern int cpu_set_kernel_stack(uint64_t stack_top);
 
 static struct pros_thread *runq_head;
 static struct pros_thread *runq_tail;
+static struct pros_thread *thread_registry;
+/* One-shot stack reaper claim and permanent bootstrap-process admission tombstone. */
+static struct pros_process *thread_bootstrap_reap_process;
+static struct pros_process *thread_bootstrap_retired_process;
 /* Protects run-queue links/state transitions, not current-thread lifetime. */
 static struct pros_ticket_lock thread_runq_lock = PROS_TICKET_LOCK_INITIALIZER;
 /* Protects thread_registry links and the lifetime of records being traversed. */
@@ -32,6 +36,15 @@ static uint64_t thread_registry_lock_acquire(void)
 static void thread_registry_lock_release(uint64_t flags)
 {
     pros_ticket_lock_release(&thread_registry_lock, flags);
+}
+
+/* Caller holds thread_registry_lock. */
+static int thread_bootstrap_admission_closed_locked(
+    const struct pros_process *process)
+{
+    return process &&
+        __atomic_load_n(&thread_bootstrap_retired_process, __ATOMIC_ACQUIRE) ==
+            process;
 }
 /* Used by the production bootstrap-stack park path before its definition. */
 static int thread_pending_release_begin(struct pros_thread *thread);
@@ -143,7 +156,8 @@ static int thread_process_current_on_any_cpu(
 #ifdef PROSENJIT_HOST_TEST
     {
         struct pros_thread *current = thread_current_local();
-        found = current && current->process == process;
+        found = (current && current->process == process) ||
+                process_current() == process;
     }
 #else
     struct pros_cpu_local_registry *registry = kernel_cpu_local_registry();
@@ -160,8 +174,11 @@ static int thread_process_current_on_any_cpu(
                 &registry->cpus[i].pending_thread_acquire, __ATOMIC_ACQUIRE);
             struct pros_thread *pending =
                 (struct pros_thread *)(uintptr_t)pending_raw;
+            uint64_t current_process = __atomic_load_n(
+                &registry->cpus[i].current_process, __ATOMIC_ACQUIRE);
             if ((current && current->process == process) ||
-                (pending && pending->process == process)) {
+                (pending && pending->process == process) ||
+                current_process == (uint64_t)(uintptr_t)process) {
                 found = 1;
                 break;
             }
@@ -348,12 +365,12 @@ void thread_finish_switch(void)
 #ifdef PROSENJIT_HOST_TEST
     uint64_t pending = __atomic_load_n(&host_pending_thread_release,
                                        __ATOMIC_ACQUIRE);
-    if (pending == 0u)
-        return;
-    if (pending == (uint64_t)(uintptr_t)thread_current_local())
-        thread_segment_state_fail_closed();
-    thread_pending_release_cancel(
-        (struct pros_thread *)(uintptr_t)pending);
+    if (pending != 0u) {
+        if (pending == (uint64_t)(uintptr_t)thread_current_local())
+            thread_segment_state_fail_closed();
+        thread_pending_release_cancel(
+            (struct pros_thread *)(uintptr_t)pending);
+    }
 #else
     struct pros_cpu_local *cpu = kernel_cpu_current_local();
     uint64_t pending;
@@ -362,16 +379,57 @@ void thread_finish_switch(void)
         thread_segment_state_fail_closed();
     pending = __atomic_load_n(&cpu->pending_thread_release,
                               __ATOMIC_ACQUIRE);
-    if (pending == 0u)
-        return;
-    current = __atomic_load_n(&cpu->current_thread, __ATOMIC_ACQUIRE);
-    if (current == pending)
-        thread_segment_state_fail_closed();
-    if (!__atomic_compare_exchange_n(&cpu->pending_thread_release,
-                                     &pending, 0u, 0, __ATOMIC_RELEASE,
-                                     __ATOMIC_ACQUIRE))
-        thread_segment_state_fail_closed();
+    if (pending != 0u) {
+        current = __atomic_load_n(&cpu->current_thread, __ATOMIC_ACQUIRE);
+        if (current == pending)
+            thread_segment_state_fail_closed();
+        if (!__atomic_compare_exchange_n(&cpu->pending_thread_release,
+                                         &pending, 0u, 0, __ATOMIC_RELEASE,
+                                         __ATOMIC_ACQUIRE))
+            thread_segment_state_fail_closed();
+    }
 #endif
+
+    /*
+     * This one-shot cleanup runs only after RSP is on the bootstrap stack and
+     * the outgoing stack pin has been cleared. Reap all retired self-test
+     * threads without tearing down their still-live parent process.
+     */
+#ifndef PROSENJIT_HOST_TEST
+    struct pros_process *reap_process = 0;
+    /*
+     * The drain/reap operation may block while peers leave the retiring
+     * process. Run it only from an idle bootstrap stack (no current thread or
+     * process), never from a destination thread's stack in context_switch.asm.
+     */
+    if (!thread_current_local() && process_current() == 0)
+        reap_process = __atomic_exchange_n(&thread_bootstrap_reap_process, 0,
+                                           __ATOMIC_ACQ_REL);
+    if (reap_process) {
+        int quiesced = 0;
+
+        /*
+         * thread_terminate_process() removes queued tasks and marks every
+         * owned thread DEAD, but unlike process_exit() it does not perform
+         * the remote-CPU drain (the bootstrap parent remains alive because
+         * it owns the newly admitted native /init child). Kick every online
+         * peer and wait until no CPU/current/pending slot still references
+         * this process before reclaiming any of its stacks.
+         */
+        (void)pros_smp_ipi_kick_online_cpus();
+        for (uint32_t spins = 0u; spins < 100000000u; ++spins) {
+            if (thread_process_reapable(reap_process)) {
+                quiesced = 1;
+                break;
+            }
+            if ((spins & 0x3FFFu) == 0u)
+                (void)pros_smp_ipi_kick_online_cpus();
+            __asm__ volatile ("pause" ::: "memory");
+        }
+        if (!quiesced || thread_reap_process(reap_process) != 0)
+            thread_segment_state_fail_closed();
+    }
+#endif /* !PROSENJIT_HOST_TEST */
 }
 
 /*
@@ -395,7 +453,6 @@ uint64_t thread_switch_completion_stack_top(void)
 #endif
 }
 
-static struct pros_thread *thread_registry;
 static volatile uint64_t user_user_handoff_count;
 static struct pros_process *user_handoff_probe_process;
 static volatile uint64_t *user_handoff_probe_counter;
@@ -688,6 +745,53 @@ static __attribute__((noreturn)) void thread_park_on_bootstrap_stack(void)
 #endif
 }
 
+/*
+ * Enter the interruptible scheduler idle loop from the boot CPU. The bootstrap
+ * kernel_main thread is a test/bootstrap context, not a production task: retire
+ * it before clearing the CPU-local current-thread publication. The first timer
+ * interrupt then schedules a queued thread from a NULL predecessor state.
+ */
+__attribute__((noreturn)) void thread_scheduler_idle(void)
+{
+    struct pros_thread *current;
+    struct pros_process *retire_process;
+
+    if (!thread_scheduler_cpu_execution_allowed())
+        thread_segment_state_fail_closed();
+
+    (void)thread_irq_save_disable();
+    current = thread_current_local();
+    if (!current || current->state != PROS_THREAD_RUNNING ||
+        current->owner_kind != PROS_THREAD_OWNER_PROCESS ||
+        !current->process)
+        thread_segment_state_fail_closed();
+
+    /*
+     * Production boot follows a kernel self-test phase. Retire and reclaim
+     * every bootstrap/test thread belonging to that process, not merely the
+     * currently executing one, so no embedded worker can run after /init.
+     */
+    retire_process = current->process;
+    {
+        uint64_t registry_flags = thread_registry_lock_acquire();
+        if (__atomic_load_n(&thread_bootstrap_retired_process,
+                            __ATOMIC_ACQUIRE) != 0u)
+            thread_segment_state_fail_closed();
+        /* Serialize this permanent admission fence with thread_initialize(). */
+        __atomic_store_n(&thread_bootstrap_retired_process, retire_process,
+                         __ATOMIC_RELEASE);
+        __atomic_store_n(&thread_bootstrap_reap_process, retire_process,
+                         __ATOMIC_RELEASE);
+        thread_registry_lock_release(registry_flags);
+    }
+    if (thread_terminate_process(retire_process) != 0)
+        thread_segment_state_fail_closed();
+
+    /* thread_terminate_process parks when it retires the current thread. */
+    thread_segment_state_fail_closed();
+    __builtin_unreachable();
+}
+
 static void thread_restore_kernel_stack(const struct pros_thread *thread) {
     if (thread) {
         if (thread_activate_kernel_stack(thread) != 0)
@@ -703,7 +807,7 @@ static int thread_is_queued_locked(const struct pros_thread *thread)
 {
     return thread && (thread == runq_head || thread->next || thread->prev);
 }
-static int thread_is_queued(const struct pros_thread *thread)
+int thread_is_queued(const struct pros_thread *thread)
 {
     uint64_t flags = thread_runq_lock_acquire();
     int queued = thread_is_queued_locked(thread);
@@ -811,6 +915,8 @@ int thread_manager_init(void) {
     {
         uint64_t flags = thread_registry_lock_acquire();
         thread_registry = 0;
+        __atomic_store_n(&thread_bootstrap_reap_process, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&thread_bootstrap_retired_process, 0, __ATOMIC_RELEASE);
         thread_registry_lock_release(flags);
     }
     user_user_handoff_count = 0u;
@@ -855,8 +961,12 @@ static int thread_initialize(struct pros_thread *thread,
     }
 
     registry_flags = thread_registry_lock_acquire();
-    for (struct pros_thread *existing = thread_registry; existing;
-         existing = existing->registry_next) {
+    /* The bootstrap parent remains alive for native /init, but must not
+     * admit new self-test threads after its retirement has started. */
+    if (thread_bootstrap_admission_closed_locked(process))
+        duplicate = 1;
+    for (struct pros_thread *existing = thread_registry;
+         existing && !duplicate; existing = existing->registry_next) {
         /* Registry nodes are embedded in caller-owned thread objects. */
         if (existing == thread ||
             (existing->tid == tid && existing->state != PROS_THREAD_DEAD)) {
@@ -968,6 +1078,53 @@ int thread_init(struct pros_thread *thread, struct pros_process *process,
                 uint64_t tid, uint64_t entry) {
     return thread_initialize(thread, process, PROS_THREAD_OWNER_PROCESS,
                              tid, entry);
+}
+
+int thread_init_user(struct pros_thread *thread, struct pros_process *process,
+                     uint64_t tid)
+{
+    uint64_t entry_physical = 0u, entry_flags = 0u;
+    uint64_t stack_physical = 0u, stack_flags = 0u;
+
+    if (!thread || !process || process->exec_authorized != 1u ||
+        process_state(process) != PROS_PROCESS_READY ||
+        process->user_entry == 0u || process->user_stack_top == 0u ||
+        process->user_stack_top >= 0x0000800000000000ULL ||
+        (process->user_stack_top & 0xFULL) != 0u)
+        return -1;
+
+    if (address_space_translate_user(&process->address_space,
+            process->user_entry, &entry_physical, &entry_flags) != 0 ||
+        !(entry_flags & PROSENJIT_PAGE_USER) ||
+        (entry_flags & (PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX)) != 0u)
+        return -1;
+
+    if (address_space_translate_user(&process->address_space,
+            process->user_stack_top - 1u, &stack_physical,
+            &stack_flags) != 0 ||
+        !(stack_flags & PROSENJIT_PAGE_USER) ||
+        !(stack_flags & PROSENJIT_PAGE_WRITABLE) ||
+        !(stack_flags & PROSENJIT_PAGE_NX) ||
+        address_space_validate_user_range(&process->address_space,
+            process->user_stack_top - 1u, 1u, 1) != 0)
+        return -1;
+
+    if (thread_initialize(thread, process, PROS_THREAD_OWNER_PROCESS,
+                          tid, process->user_entry) != 0)
+        return -1;
+
+    struct pros_interrupt_frame *frame =
+        &thread->user_interrupt_frame_storage;
+    *frame = (struct pros_interrupt_frame){0};
+    frame->rip = process->user_entry;
+    frame->cs = 0x1Bu;
+    frame->rflags = 0x202u;
+    frame->user_rsp = process->user_stack_top;
+    frame->user_ss = 0x23u;
+    thread->interrupt_frame = frame;
+    thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
+    process->exec_authorized = 0u;
+    return 0;
 }
 
 int thread_init_kernel(struct pros_thread *thread, uint64_t tid,
@@ -1325,6 +1482,45 @@ int thread_enqueue(struct pros_thread *thread) {
     }
     runq_flags = thread_runq_lock_acquire();
     rc = thread_enqueue_locked(thread, 0);
+    thread_runq_lock_release(runq_flags);
+    thread_registry_lock_release(registry_flags);
+    return rc;
+}
+
+/*
+ * Publish a pinned bootstrap task at the head of the shared queue. The
+ * registry->runqueue lock order and pending-acquire exclusion are identical
+ * to thread_enqueue(); affinity is checked by each CPU during dequeue.
+ */
+int thread_enqueue_first(struct pros_thread *thread)
+{
+    uint64_t registry_flags;
+    uint64_t runq_flags;
+    int rc;
+
+    if (!thread_scheduler_cpu_execution_allowed() || !thread ||
+        thread->cpu_affinity_mask == 0u)
+        return -1;
+
+    registry_flags = thread_registry_lock_acquire();
+    if (thread_pending_acquire_on_any_cpu_locked(thread)) {
+        thread_registry_lock_release(registry_flags);
+        return -1;
+    }
+    runq_flags = thread_runq_lock_acquire();
+    rc = thread_enqueue_locked(thread, 0);
+    if (rc == 0 && runq_head != thread) {
+        if (thread->prev)
+            thread->prev->next = thread->next;
+        if (thread->next)
+            thread->next->prev = thread->prev;
+        if (runq_tail == thread)
+            runq_tail = thread->prev;
+        thread->prev = 0;
+        thread->next = runq_head;
+        runq_head->prev = thread;
+        runq_head = thread;
+    }
     thread_runq_lock_release(runq_flags);
     thread_registry_lock_release(registry_flags);
     return rc;
@@ -1961,9 +2157,61 @@ int thread_kernel_selftest(void) {
         probe.state != PROS_THREAD_NEW ||
         !thread_kernel_stack_valid(&probe))
         return -3;
+
+    /*
+     * The trusted native init path must win the BSP's first dequeue even when
+     * ordinary bootstrap work is already queued. Exercise head insertion and
+     * the affinity filter before any AP is admitted.
+     */
+    {
+        static struct pros_thread first_probe;
+        static struct pros_thread tail_probe;
+        struct pros_cpu_local *cpu = kernel_cpu_current_local();
+        struct pros_thread *first, *tail;
+        if (!cpu || cpu->logical_id >= 64u ||
+            first_probe.registry_next || first_probe.kernel_stack_base ||
+            tail_probe.registry_next || tail_probe.kernel_stack_base)
+            return -9;
+        if (thread_init_kernel(&tail_probe, UINT64_MAX - 10u,
+                (uint64_t)(uintptr_t)thread_kernel_selftest_entry) != 0 ||
+            thread_init_kernel(&first_probe, UINT64_MAX - 11u,
+                (uint64_t)(uintptr_t)thread_kernel_selftest_entry) != 0)
+            return -9;
+        first_probe.cpu_affinity_mask = 1ULL << cpu->logical_id;
+        if (thread_enqueue(&tail_probe) != 0 ||
+            thread_enqueue_first(&first_probe) != 0)
+            return -9;
+        first = thread_dequeue();
+        tail = thread_dequeue();
+        if (first != &first_probe || tail != &tail_probe ||
+            thread_is_queued(&first_probe) || thread_is_queued(&tail_probe))
+            return -9;
+        first_probe.state = PROS_THREAD_DEAD;
+        tail_probe.state = PROS_THREAD_DEAD;
+        if (thread_reap_kernel(&first_probe) != 0 ||
+            thread_reap_kernel(&tail_probe) != 0)
+            return -9;
+    }
+
     /* Reject owner/process mismatches before they can enter the run queue. */
     struct pros_process *saved_process = process_current();
     if (!saved_process) return -4;
+    {
+        uint64_t flags = thread_registry_lock_acquire();
+        if (__atomic_load_n(&thread_bootstrap_retired_process,
+                            __ATOMIC_ACQUIRE) != 0u) {
+            thread_registry_lock_release(flags);
+            return -10;
+        }
+        __atomic_store_n(&thread_bootstrap_retired_process, saved_process,
+                         __ATOMIC_RELEASE);
+        int closed = thread_bootstrap_admission_closed_locked(saved_process);
+        __atomic_store_n(&thread_bootstrap_retired_process, 0, __ATOMIC_RELEASE);
+        thread_registry_lock_release(flags);
+        if (!closed ||
+            thread_bootstrap_admission_closed_locked(saved_process))
+            return -10;
+    }
     probe.process = saved_process;
     if (thread_process_runnable(&probe)) return -4;
     probe.process = 0;

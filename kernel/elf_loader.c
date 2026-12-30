@@ -1,5 +1,7 @@
 #include "elf_loader.h"
 #include "address_space.h"
+#include "init_manifest.h"
+#include "thread.h"
 #include "memory.h"
 #include "paging.h"
 #include <string.h>
@@ -203,6 +205,93 @@ static void rollback_user_pages(struct pros_process *process,
                                           &physical) == 0)
             physical_page_free(physical);
     }
+}
+
+
+int pros_elf_unload(struct pros_process *process,
+                    struct pros_elf_load_result *result)
+{
+    uint64_t image_pages = 0u;
+    uint64_t physical = 0u;
+    uint64_t flags = 0u;
+
+    if (!process || !result || !process->address_space.root ||
+        (process->state != PROS_PROCESS_NEW &&
+         process->state != PROS_PROCESS_READY) ||
+        process->reaping || thread_process_has_live(process) ||
+        result->image_start < ELF_PAGE ||
+        result->image_start >= result->image_end ||
+        (result->image_start & (ELF_PAGE - 1u)) != 0u ||
+        (result->image_end & (ELF_PAGE - 1u)) != 0u ||
+        result->image_end > ELF_USER_MAX ||
+        result->stack_top < PROSENJIT_USER_STACK_VA ||
+        result->stack_top > PROSENJIT_USER_STACK_TOP ||
+        (result->stack_top & 0xFULL) != 0u ||
+        result->entry == 0u || process->user_entry != result->entry ||
+        process->user_stack_top != result->stack_top ||
+        result->mapped_pages < 2u ||
+        address_space_can_destroy(&process->address_space) != 0)
+        return PROS_ELF_EINVAL;
+
+    for (uint64_t va = result->image_start; va < result->image_end;
+         va += ELF_PAGE) {
+        if (address_space_translate_user(&process->address_space, va,
+                                         &physical, &flags) == 0) {
+            if (!(flags & PROSENJIT_PAGE_USER) ||
+                (physical & (ELF_PAGE - 1u)) != 0u)
+                return PROS_ELF_EINVAL;
+            ++image_pages;
+        }
+    }
+    if (image_pages == 0u ||
+        image_pages + 1u != result->mapped_pages ||
+        address_space_translate_user(&process->address_space,
+            PROSENJIT_USER_STACK_VA, &physical, &flags) != 0 ||
+        !(flags & PROSENJIT_PAGE_USER) ||
+        !(flags & PROSENJIT_PAGE_WRITABLE) ||
+        !(flags & PROSENJIT_PAGE_NX) ||
+        (physical & (ELF_PAGE - 1u)) != 0u)
+        return PROS_ELF_EINVAL;
+
+    /* Validate the complete owned mapping set before the first unmap. */
+    for (uint64_t va = result->image_start; va < result->image_end;
+         va += ELF_PAGE) {
+        if (address_space_translate_user(&process->address_space, va,
+                                         &physical, &flags) == 0) {
+            if (address_space_unmap_user_page(&process->address_space, va,
+                                              &physical) != 0)
+                return PROS_ELF_EINVAL;
+            physical_page_free(physical);
+        }
+    }
+    if (address_space_unmap_user_page(&process->address_space,
+                                      PROSENJIT_USER_STACK_VA,
+                                      &physical) != 0)
+        return PROS_ELF_EINVAL;
+    physical_page_free(physical);
+
+    process->user_entry = 0u;
+    process->user_stack_top = 0u;
+    process->exec_authorized = 0u;
+    *result = (struct pros_elf_load_result){0};
+    return PROS_ELF_OK;
+}
+
+int pros_elf_load_init_authorized(
+    struct pros_process *process, const uint8_t *image, uint64_t size,
+    struct pros_init_authorization *authorization,
+    struct pros_elf_load_result *result)
+{
+    if (!process ||
+        !pros_init_authorization_consume(authorization, process, image, size))
+        return PROS_ELF_EPERM;
+
+    /* The consumed token pins this exact process through the complete load. */
+    int rc = pros_elf_load(process, image, size, result);
+    if (rc == PROS_ELF_OK)
+        process->exec_authorized = 1u;
+    (void)object_release(&process->object);
+    return rc;
 }
 
 int pros_elf_selftest(void)

@@ -38,7 +38,7 @@ full_matrix=false
 
 while IFS= read -r path || [[ -n "$path" ]]; do
   case "$path" in
-    kernel/rootfs.c|kernel/include/rootfs.h|kernel/storage.c|kernel/include/storage.h|kernel/init.c|kernel/include/init.h|tests/storage_root_selector_test.c)
+    kernel/rootfs.c|kernel/include/rootfs.h|kernel/storage.c|kernel/include/storage.h|kernel/init.c|kernel/include/init.h|kernel/vfs.c|kernel/include/vfs.h|tests/storage_root_selector_test.c)
       pmm_tests=true
       paging_tests=true
       timer_tests=true
@@ -251,6 +251,9 @@ while IFS= read -r path || [[ -n "$path" ]]; do
 
   case "$path" in
     kernel/process.c|kernel/include/process.h|kernel/thread.c|kernel/include/thread.h|kernel/include/scheduler_cpu_admission.h|tests/process_reap_admission_test.c|tests/scheduler_cpu_admission_test.c|scripts/test_smp_scheduler_lock_contract.sh)
+      # Process reap tears down address spaces and returns their pages to PMM.
+      # Keep allocator concurrency coverage in the process-lifetime regression set.
+      pmm_tests=true
       kernel_build=true
       iso_build=true
       iso_boot=true
@@ -540,6 +543,26 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       iso_boot=true
       native_build=true
       native_boot=true
+      ;;
+  esac
+
+
+  # Native-root boot depends on EDD3 identity, signed manifest admission,
+  # ELF/process/VFS ownership and bootstrap scheduler teardown. Every change
+  # to this boundary requires both ISO and Native BIOS acceptance plus memory
+  # and lifecycle contracts; do not let a native-only change skip this path.
+  case "$path" in
+    boot/native_stage2.asm|kernel/ata_pio.c|kernel/include/ata_pio.h|kernel/boot_protocol.c|kernel/init.c|kernel/include/init.h|kernel/init_manifest.c|kernel/include/init_manifest.h|kernel/init_trust_store.c|kernel/include/init_trust_store.h|kernel/kernel.c|kernel/address_space.c|kernel/elf_loader.c|kernel/include/elf_loader.h|kernel/process.c|kernel/include/process.h|kernel/thread.c|kernel/include/thread.h|kernel/vfs.c|kernel/include/vfs.h|kernel/storage.c|kernel/prosenjitfs.c|scripts/create_init_manifest.py|scripts/test_bios_edd_stage2_fixture.sh|scripts/test_native_stage2_edd.sh|tests/ata_edd_match_test.c|tests/boot_protocol_test.c|tests/init_manifest_test.c|tests/init_trust_store_test.c|tests/process_reap_admission_test.c|tests/test_create_init_manifest.py)
+      doc_check=true
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      fs_diag=true
+      pmm_tests=true
+      paging_tests=true
+      timer_tests=true
       ;;
   esac
 

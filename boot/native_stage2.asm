@@ -102,7 +102,7 @@ start:
     mov dword [E820_BUFFER + 24], 1
     call build_boot_v1_info
     jc test_fail
-%if EDD_TEST_CASE = 0
+%if EDD_TEST_CASE = 0 || EDD_TEST_CASE = 1 || EDD_TEST_CASE = 15 || EDD_TEST_CASE = 17 || EDD_TEST_CASE = 18 || EDD_TEST_CASE = 20 || EDD_TEST_CASE = 21 || EDD_TEST_CASE = 22
     cmp dword [BOOT_V1_BUFFER + 92], BOOT_V1_DEVICE_OFFSET
     jne test_fail
     cmp dword [BOOT_V1_BUFFER + 96], 60
@@ -195,6 +195,8 @@ mock_int13:
     mov ah, 0x20
 %elif EDD_TEST_CASE = 14
     mov ah, 0x21
+%elif EDD_TEST_CASE = 20
+    mov ah, 0x23
 %else
     mov ah, 0x30
 %endif
@@ -226,21 +228,54 @@ mock_int13:
     mov byte [si + 32], 0x24
     mov word [si + 33], 0
     mov byte [si + 35], 0
-    mov dword [si + 36], 0x00494350
+%if EDD_TEST_CASE = 21 || EDD_TEST_CASE = 22
+    mov dword [si + 40], 0x20415441
+%else
     mov dword [si + 40], 0x00415441
+%endif
     mov dword [si + 44], 0
+%if EDD_TEST_CASE = 21 || EDD_TEST_CASE = 22
+    mov dword [si + 44], 0x20202020
+%endif
+%if EDD_TEST_CASE = 17 || EDD_TEST_CASE = 18 || EDD_TEST_CASE = 19 || EDD_TEST_CASE = 22
+%if EDD_TEST_CASE = 22
+    mov dword [si + 36], 0x20415349
+%else
+    mov dword [si + 36], 0x00415349
+%endif
+%if EDD_TEST_CASE = 18
+    mov word [si + 48], 0x0170
+%elif EDD_TEST_CASE = 19
+    mov word [si + 48], 0x01E8
+%else
+    mov word [si + 48], 0x01F0
+%endif
+    mov dword [si + 50], 0
+    mov word [si + 54], 0
+%else
+%if EDD_TEST_CASE = 21
+    mov dword [si + 36], 0x20494350
+%else
+    mov dword [si + 36], 0x00494350
+%endif
     mov byte [si + 48], 0
     mov byte [si + 49], 2
     mov byte [si + 50], 1
     mov dword [si + 51], 0
+%if EDD_TEST_CASE = 15
+    mov byte [si + 51], 1
+%elif EDD_TEST_CASE = 16
+    mov byte [si + 51], 2
+%endif
     mov dword [si + 55], 0
+%endif
     mov byte [si + 59], 0
     mov dword [si + 60], 0
     mov byte [si + 64], 0
 %if EDD_TEST_CASE = 3
     mov byte [si + 49], 32
 %endif
-%if EDD_TEST_CASE = 7
+%if EDD_TEST_CASE = 7 || EDD_TEST_CASE = 23
     mov word [si + 30], 0x1234
 %endif
     push si
@@ -390,6 +425,12 @@ collect_bios_edd:
     mov bx, 0x55AA
     mov ah, 0x41
     BIOS_INT13
+    ; Capture the actual EDD capability response from the active SeaBIOS
+    ; instance. AH=41h bit 2 controls whether AH=48h may return EDD3 paths.
+    DEBUG_CHAR '1'
+    DEBUG_HEX ah
+    DEBUG_HEX cl
+    DEBUG_HEX ch
     jc .done
     cmp bx, 0xAA55
     jne .done
@@ -402,29 +443,68 @@ collect_bios_edd:
     mov ds, ax
     pop cx
     pop ax
+    ; EDD 2.0+ can still provide the legacy parameter table (BED1).
+    ; Only EDD 2.3+ is eligible for the EDD3 path extension.
     cmp ah, 0x21
     jb .done
 
     mov [edd_version], ah
     mov [edd_features], cx
     mov word [edd_params], 0x001E
-    cmp byte [edd_version], 0x30
-    jb .old_edd
+    ; The firmware's explicit path-information capability bit is authoritative.
+    ; Some SeaBIOS builds report EDD 2.3 while still returning a complete,
+    ; checksummed EDD3 path block from AH=48h. Validate its signature/length/checksum
+    ; before publishing it; never infer a device from the legacy BED1 hint.
     test word [edd_features], 0x0004
-    jz .no_path_feature
-
+    jz .request_params
     mov word [edd_params], 0x0042
-    jmp .request_params
-.old_edd:
-
-    jmp .request_params
-.no_path_feature:
 
 .request_params:
     mov dl, [boot_drive]
     mov si, edd_params
     mov ah, 0x48
     BIOS_INT13
+    ; Record returned parameter length and the 36-byte EDD3 device path
+    ; region before validation, even when firmware returns only EDD1 data.
+    DEBUG_CHAR '8'
+    DEBUG_HEX ah
+    DEBUG_HEX byte [edd_params]
+    DEBUG_HEX byte [edd_params + 1]
+    DEBUG_HEX byte [edd_params + 30]
+    DEBUG_HEX byte [edd_params + 31]
+    DEBUG_HEX byte [edd_params + 32]
+    DEBUG_HEX byte [edd_params + 33]
+    DEBUG_HEX byte [edd_params + 34]
+    DEBUG_HEX byte [edd_params + 35]
+    DEBUG_HEX byte [edd_params + 36]
+    DEBUG_HEX byte [edd_params + 37]
+    DEBUG_HEX byte [edd_params + 38]
+    DEBUG_HEX byte [edd_params + 39]
+    DEBUG_HEX byte [edd_params + 40]
+    DEBUG_HEX byte [edd_params + 41]
+    DEBUG_HEX byte [edd_params + 42]
+    DEBUG_HEX byte [edd_params + 43]
+    DEBUG_HEX byte [edd_params + 44]
+    DEBUG_HEX byte [edd_params + 45]
+    DEBUG_HEX byte [edd_params + 46]
+    DEBUG_HEX byte [edd_params + 47]
+    DEBUG_HEX byte [edd_params + 48]
+    DEBUG_HEX byte [edd_params + 49]
+    DEBUG_HEX byte [edd_params + 50]
+    DEBUG_HEX byte [edd_params + 51]
+    DEBUG_HEX byte [edd_params + 52]
+    DEBUG_HEX byte [edd_params + 53]
+    DEBUG_HEX byte [edd_params + 54]
+    DEBUG_HEX byte [edd_params + 55]
+    DEBUG_HEX byte [edd_params + 56]
+    DEBUG_HEX byte [edd_params + 57]
+    DEBUG_HEX byte [edd_params + 58]
+    DEBUG_HEX byte [edd_params + 59]
+    DEBUG_HEX byte [edd_params + 60]
+    DEBUG_HEX byte [edd_params + 61]
+    DEBUG_HEX byte [edd_params + 62]
+    DEBUG_HEX byte [edd_params + 63]
+    DEBUG_HEX byte [edd_params + 64]
     jc .done
     push ax
     xor ax, ax
@@ -450,13 +530,16 @@ collect_bios_edd:
     jz .done
 
     mov byte [edd_valid], 1
-    cmp byte [edd_version], 0x30
+    cmp byte [edd_version], 0x23
     jb .done
     test word [edd_features], 0x0004
     jz .done
-    cmp word [edd_params], 0x0042
+    ; AH=48h may report only the 0x001E base-table length even when
+    ; the caller supplied 0x0042 bytes and firmware populated EDD3 at +0x1E.
+    ; The EDD3 signature, declared path length, reserved bytes and checksum
+    ; below validate the extension independently of this returned base size.
+    cmp word [edd_params], 0x001E
     jb .done
-
 
     call validate_edd30_path
     cmp byte [edd_path_valid], 1
@@ -464,6 +547,15 @@ collect_bios_edd:
 
     jmp .done
 .path_rejected:
+    ; Preserve the real SeaBIOS EDD3 response for diagnosis. The fixture
+    ; suite validates synthetic paths; this trace records the firmware's
+    ; actual length, bus/interface, channel/base, device unit and checksum.
+    DEBUG_CHAR 'R'
+%assign edd_diag_offset 30
+%rep 36
+    DEBUG_HEX [edd_params + edd_diag_offset]
+%assign edd_diag_offset edd_diag_offset + 1
+%endrep
 
 .done:
     pop es
@@ -477,8 +569,9 @@ collect_bios_edd:
     pop ax
     ret
 
-; Restrict EDP3 publication to PCI + ATA/ATAPI/SCSI, whose fields are fully
-; validated here and again by the kernel. Other paths safely fall back BED1.
+; Publish only EDD3 paths that this kernel can resolve without guessing.
+; PCI IDE uses BDF + channel; ISA ATA uses its explicit task-file base.
+; Other host/interface combinations safely fall back to the firmware-local BED1.
 validate_edd30_path:
     cmp word [edd_params + 30], 0xBEDD
     jne .invalid
@@ -499,19 +592,47 @@ validate_edd30_path:
     loop .checksum
     test al, al
     jnz .invalid
+
     cmp dword [edd_params + 36], 0x00494350
+    je .pci
+    cmp dword [edd_params + 36], 0x20494350
+    je .pci
+    cmp dword [edd_params + 36], 0x00415349
+    je .isa
+    cmp dword [edd_params + 36], 0x20415349
     jne .invalid
-    cmp byte [edd_params + 51], 0
+.isa:
+    ; ISA interface path contains a 16-bit I/O base followed by six zeros.
+    ; Accept only the conventional primary/secondary ATA task-file bases.
+    cmp dword [edd_params + 40], 0x00415441
+    je .isa_ata
+    cmp dword [edd_params + 40], 0x20415441
     jne .invalid
+.isa_ata:
+    cmp word [edd_params + 48], 0x01F0
+    je .isa_base_valid
+    cmp word [edd_params + 48], 0x0170
+    jne .invalid
+.isa_base_valid:
+    cmp dword [edd_params + 50], 0
+    jne .invalid
+    cmp word [edd_params + 54], 0
+    jne .invalid
+    jmp .ata
+
+.pci:
+    ; PCI interface path: bus, slot, function, channel, then four reserved bytes.
+    cmp byte [edd_params + 51], 1
+    ja .invalid
     cmp dword [edd_params + 52], 0
-    jne .invalid
-    cmp byte [edd_params + 55], 0
     jne .invalid
     cmp byte [edd_params + 49], 31
     ja .invalid
     cmp byte [edd_params + 50], 7
     ja .invalid
     cmp dword [edd_params + 40], 0x00415441
+    je .ata
+    cmp dword [edd_params + 40], 0x20415441
     je .ata
     cmp dword [edd_params + 40], 0x50415441
     je .maybe_atapi
@@ -520,7 +641,10 @@ validate_edd30_path:
     jmp .invalid
 .maybe_atapi:
     cmp dword [edd_params + 44], 0x00000049
+    je .atapi_fields_valid
+    cmp dword [edd_params + 44], 0x20202049
     jne .invalid
+.atapi_fields_valid:
     cmp byte [edd_params + 56], 1
     ja .invalid
     cmp dword [edd_params + 58], 0
@@ -530,7 +654,10 @@ validate_edd30_path:
     jmp .valid
 .ata:
     cmp dword [edd_params + 44], 0
+    je .ata_fields_valid
+    cmp dword [edd_params + 44], 0x20202020
     jne .invalid
+.ata_fields_valid:
     cmp byte [edd_params + 56], 1
     ja .invalid
     cmp dword [edd_params + 57], 0
@@ -542,7 +669,10 @@ validate_edd30_path:
     jmp .valid
 .scsi:
     cmp dword [edd_params + 44], 0
+    je .scsi_fields_valid
+    cmp dword [edd_params + 44], 0x20202020
     jne .invalid
+.scsi_fields_valid:
     cmp dword [edd_params + 57], 0
     jne .invalid
     cmp word [edd_params + 61], 0

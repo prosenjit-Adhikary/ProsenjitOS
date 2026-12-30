@@ -449,3 +449,9 @@ print("smp_wake_dequeue_lifetime_contract: PASS")
 PY
 
 echo "smp_scheduler_lock_contract: PASS"
+
+# Production bootstrap retirement closes owner-thread admission before stacks are reclaimed.
+grep -Fq 'thread_bootstrap_admission_closed_locked(process)' "$T"
+grep -Fq 'thread_bootstrap_retired_process, retire_process' "$T"
+grep -Fq 'current_process == (uint64_t)(uintptr_t)process' "$T"
+grep -Fq 'thread_bootstrap_admission_closed_locked(saved_process)' "$T"
