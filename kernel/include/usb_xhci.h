@@ -94,6 +94,8 @@ struct pros_xhci_device_slot {
     /* Set only when an unpublished bulk-ring rollback needs a free retry. */
     uint8_t bulk_cleanup_pending;
     uint8_t bulk_endpoints_configured;
+    /* Set when an EP0 transfer's DMA ownership becomes uncertain. */
+    uint8_t ep0_io_poisoned;
     /* Set when a posted bulk TD cannot be proven complete; DMA stays pinned. */
     uint8_t bulk_io_poisoned;
     uint8_t bulk_in_halted;
@@ -124,9 +126,17 @@ struct pros_xhci_dma_resources {
     struct pros_xhci_erst erst;
     uint8_t initialized;
     uint8_t hardware_referenced;
+    /* Retired owner storage is a permanent tombstone; never free or reuse it. */
+    uint8_t retired;
+    /* Set only after HCRST completes and PCI bus mastering reads back clear. */
+    volatile uint32_t dma_quiesced;
+    /* Controller identity owning this DMA set; rebound before probe stack exits. */
+    const struct pros_xhci_controller *controller_owner;
     volatile uint32_t event_lock; /* Fail-fast serialization of shared event-ring access. */
     /* ERDP acknowledgement failure makes the shared event ring unusable. */
     volatile uint32_t event_ring_poisoned;
+    /* A failed command-ring DMA hand-off leaves an unpublished TRB; never reuse. */
+    volatile uint32_t command_ring_poisoned;
     /* Snapshot captured before timeout recovery changes controller state. */
     uint32_t diagnostic_usbcmd;
     uint32_t diagnostic_usbsts;
@@ -211,8 +221,15 @@ int pros_xhci_dma_layout_selftest(void);
  * a partial owner is preserved in resources and release may be retried. */
 int pros_xhci_dma_resources_alloc(
     const struct pros_xhci_controller *, struct pros_xhci_dma_resources *);
-/* Release only allocations not yet published to hardware; failure is retryable. */
+/* Stop MSC admission, reset the controller, and prove PCI DMA is disabled. */
+/* The resources object must outlive all cached block-device pointers. */
+int pros_xhci_controller_quiesce(struct pros_xhci_controller *,
+                                 struct pros_xhci_dma_resources *, uint32_t);
+/* Release only unpublished DMA, or published DMA after controller_quiesce. */
 int pros_xhci_dma_resources_release(struct pros_xhci_dma_resources *);
+/* Combined retryable controller halt/reset, PCI DMA revocation and DMA release. */
+int pros_xhci_controller_shutdown(struct pros_xhci_controller *,
+                                  struct pros_xhci_dma_resources *, uint32_t);
 int pros_xhci_dma_resources_selftest(void);
 /* Program DCBAA/CRCR and interrupter DMA registers; keep bus mastering and RUN off. */
 int pros_xhci_program_dma_resources_disabled(
