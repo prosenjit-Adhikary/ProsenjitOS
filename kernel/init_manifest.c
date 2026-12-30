@@ -163,6 +163,10 @@ int pros_init_manifest_verify(const struct pros_init_manifest *manifest,
     if (pros_init_manifest_parse(manifest->canonical_bytes, PROS_INIT_MANIFEST_BYTES,
                                  &verified) != PROS_INIT_MANIFEST_OK)
         return PROS_INIT_MANIFEST_EINVAL;
+    /* A valid signature cannot authorize an ABI this kernel does not implement. */
+    if (verified.abi_major != PROS_INIT_ABI_MAJOR ||
+        verified.abi_minor > PROS_INIT_ABI_MINOR)
+        return PROS_INIT_MANIFEST_EABI_UNSUPPORTED;
     if (!pros_init_manifest_matches_image(&verified, image, image_length))
         return PROS_INIT_MANIFEST_EIMAGE_MISMATCH;
     int trust_rc = pros_init_trust_key_lookup(verified.key_id,
