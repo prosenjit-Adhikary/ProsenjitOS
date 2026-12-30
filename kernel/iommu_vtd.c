@@ -579,6 +579,8 @@ static int vtd_backend_enable(void *context)
         uint32_t nd = (uint32_t)(cap & 7u);
         uint32_t supported_domains;
         if (nd == 7u) {
+            if (vtd_disable_translation() != 0)
+                return -1;
             paging_unmap_mmio_region(vtd_mmio_va, VTD_MMIO_BYTES);
             vtd_regs = 0;
             vtd_mmio_va = 0u;
