@@ -20,8 +20,8 @@ enum pros_init_trust_result {
 /*
  * Returns a pointer to immutable kernel-owned Ed25519 verification bytes.
  * The returned key is never copied from a manifest or caller buffer.
- * The initial production table is intentionally empty and therefore
- * returns UNKNOWN for every syntactically valid key identifier.
+ * The production table contains only the owner-provisioned Ed25519 init key;
+ * all unknown identifiers and wrong purposes fail closed.
  */
 int pros_init_trust_key_lookup(
     const uint8_t key_id[PROS_INIT_MANIFEST_KEY_ID_BYTES],
