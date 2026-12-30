@@ -67,9 +67,9 @@ static uint32_t usb_dma_find_locked(
  * address is returned to a controller. The xHCI teardown path must still
  * stop/quiesce the controller before calling free.
  *
- * This transitional bridge uses one kernel-owned USB DMA identity because
- * the legacy API has no controller argument. Controller-specific identities
- * and independent isolation are introduced when xHCI call sites migrate.
+ * Each allocation records its PCI requester identity; the legacy wrapper
+ * below is reserved for isolated self-tests and must not be used by a live
+ * controller path.
  *
  * Lock order: USB compatibility registry -> generic DMA registry -> PMM.
  */
