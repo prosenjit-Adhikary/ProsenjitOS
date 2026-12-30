@@ -698,6 +698,46 @@ user_test_entry:
     test rax, rax
     jnz .user_halt
 
+    ; Open a directory through the same process-root view. A file path
+    ; must be rejected, and a bad user output pointer must not consume an entry.
+    mov rax, 13                 ; PROSENJIT_SYS_DIR_OPEN
+    lea rdi, [r14 + 128]
+    int 0x80
+    cmp rax, -20                ; PROSENJIT_SYSCALL_ENOTDIR
+    jne .user_halt
+
+    mov rax, 13
+    lea rdi, [r14 + 300]
+    int 0x80
+    test rax, rax
+    jz .user_halt
+    mov r13, rax
+    mov rax, 14                 ; PROSENJIT_SYS_DIR_READ
+    mov rdi, r13
+    xor rsi, rsi
+    int 0x80
+    cmp rax, -14
+    jne .user_halt
+    mov rax, 14
+    mov rdi, r13
+    lea rsi, [r14 + 320]
+    int 0x80
+    cmp rax, 1
+    jne .user_halt
+    cmp byte [r14 + 320], 0
+    je .user_halt
+    mov eax, [r14 + 576]        ; prosenjit_dirent.type
+    cmp eax, 1
+    je .directory_type_valid
+    cmp eax, 2
+    jne .user_halt
+.directory_type_valid:
+    mov rax, 3
+    mov rdi, r13
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+
 .skip_rootfs_file_syscalls:
     ; AP user workers can publish the shared marker before this BSP
     ; thread resumes. Require both worker startup and two real scheduler-
