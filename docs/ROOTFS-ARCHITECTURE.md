@@ -30,7 +30,7 @@ A failed or busy unmount is retryable. It must not clear the draining barrier or
 
 The production init loader acquires owned process-root/cwd references, reads `/init` and the fixed-size `/init.manifest`, verifies the image digest and domain-separated Ed25519 signature against the immutable kernel trust store, then consumes a one-shot authorization bound to the exact process and image before ELF loading. The authorization is consumed before CPL3 thread initialization and scheduler publication. Missing or invalid metadata fails closed.
 
-The loader and first-thread publication path are implemented. A release-specific manifest signed with the owner's matching private key and positive native BIOS/QEMU acceptance are still required before this gate is considered production-validated.
+The loader and first-thread publication path are implemented. A release-specific manifest signed with the owner's matching private key and positive native BIOS/QEMU acceptance are still required before this gate is considered production-validated. The signed release-sequence field is authenticated, but persistent anti-rollback state is not implemented; do not treat the sequence field as rollback protection.
 
 ## Process root/cwd ownership foundation
 
