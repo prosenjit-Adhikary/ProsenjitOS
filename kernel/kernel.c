@@ -557,6 +557,10 @@ static void acpi_discover_boot_topology(
         serial_write("\n");
         return;
     }
+    if (boot_acpi_topology.ivrs_phys != 0u) {
+        serial_write("ProsenjitOS: FATAL AMD IVRS is present but AMD-Vi backend is not available; refusing DMA-capable device startup\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
     boot_acpi_dmar_valid = 0u;
     if (boot_acpi_topology.dmar_phys != 0u) {
         const uint8_t *dmar_bytes = 0;
