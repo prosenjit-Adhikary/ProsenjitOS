@@ -12,6 +12,19 @@ A configuration write that reports an error is ambiguous: the device may still h
 
 Only a separately validated `struct pros_pci_bar` snapshot containing both base and extent may be passed to `pci_map_mmio_bar_resource()`. Mapping validates power-of-two size, base alignment and overflow, maps exactly that snapshot, and does not re-size the BAR. The compatibility `pci_map_mmio_bar()` helper performs one sizing transaction and then maps that exact result.
 
+## PCI requester identity and DMA admission
+
+DMA requester identities are segment-zero PCI identities tagged independently of
+any controller family and include the verified vendor ID, device ID, and BDF.
+The VT-d backend re-reads PCI configuration space before attaching a domain and
+admits only the standard xHCI, AHCI, and NVMe programming-interface class codes.
+Each accepted requester receives its own context entry, domain ID, and IOVA
+space; equal IOVA values across different devices do not imply shared physical
+mappings. xHCI is the current production consumer. AHCI and NVMe class admission
+is only the isolation foundation: their drivers must still establish BAR
+ownership, quiescence, DMA-buffer lifetime, and block-device integration before
+bus mastering can be enabled.
+
 ## Storage-controller boundary
 
 AHCI and NVMe drivers must not infer a BAR extent from its assigned base or use an arbitrary fixed mapping window. A future controller bootstrap path must first establish an independently justified aperture and ownership/quiescence contract. Device DMA remains separately gated by bus-master state and the generic DMA contract.
