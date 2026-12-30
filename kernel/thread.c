@@ -21,6 +21,9 @@ extern int cpu_set_kernel_stack(uint64_t stack_top);
 
 static struct pros_thread *runq_head;
 static struct pros_thread *runq_tail;
+static struct pros_thread *thread_registry;
+/* Set once when production boot retires the bootstrap/test process. */
+static struct pros_process *thread_bootstrap_reap_process;
 /* Protects run-queue links/state transitions, not current-thread lifetime. */
 static struct pros_ticket_lock thread_runq_lock = PROS_TICKET_LOCK_INITIALIZER;
 /* Protects thread_registry links and the lifetime of records being traversed. */
@@ -434,9 +437,6 @@ uint64_t thread_switch_completion_stack_top(void)
 #endif
 }
 
-static struct pros_thread *thread_registry;
-/* Process whose bootstrap-only test threads must be reclaimed after stack handoff. */
-static struct pros_process *thread_bootstrap_reap_process;
 static volatile uint64_t user_user_handoff_count;
 static struct pros_process *user_handoff_probe_process;
 static volatile uint64_t *user_handoff_probe_counter;
@@ -763,6 +763,7 @@ __attribute__((noreturn)) void thread_scheduler_idle(void)
 
     /* thread_terminate_process parks when it retires the current thread. */
     thread_segment_state_fail_closed();
+    __builtin_unreachable();
 }
 
 static void thread_restore_kernel_stack(const struct pros_thread *thread) {
