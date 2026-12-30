@@ -178,6 +178,13 @@ int main(void)
         CHECK(kernel_reserved && module_reserved);
     }
 
+    /* A zero-length Multiboot2 E820 entry contributes no memory range. */
+    size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
+    put64(info + 8u + 16u + 8u, 0u);
+    CHECK(build(size, &view) == 0);
+    CHECK(view.header->mmap_count >= 4u);
+    CHECK(view.mmap[0].length != 0u);
+
     /* No module is a valid handoff and preserves the zeroed module fields. */
     size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
     CHECK(build(size, &view) == 0);
