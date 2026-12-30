@@ -172,11 +172,13 @@ out:
 int pros_init_start(struct pros_process *process,
                     struct pros_elf_load_result *result,
                     struct pros_thread *thread,
-                    uint64_t tid)
+                    uint64_t tid,
+                    uint64_t cpu_affinity_mask)
 {
     int rc;
 
-    if (!process || !result || !thread || tid == 0u)
+    if (!process || !result || !thread || tid == 0u ||
+        cpu_affinity_mask == 0u)
         return PROS_INIT_EINVAL;
 
     rc = pros_init_load(process, result);
@@ -188,7 +190,10 @@ int pros_init_start(struct pros_process *process,
         return PROS_INIT_EIO;
     }
 
-    if (thread_enqueue(thread) != 0) {
+    /* The authenticated init task is pinned before queue publication. */
+    thread->cpu_affinity_mask = cpu_affinity_mask;
+
+    if (thread_enqueue_first(thread) != 0) {
         /*
          * Enqueue may reject a fully initialized READY thread. Mark every
          * process thread dead and remove any partial queue publication before
@@ -209,7 +214,7 @@ int pros_init_selftest(void)
     struct pros_elf_load_result result = {0};
     if (pros_init_load(0, &result) != PROS_INIT_EINVAL)
         return -1;
-    if (pros_init_start(0, &result, 0, 0u) != PROS_INIT_EINVAL)
+    if (pros_init_start(0, &result, 0, 0u, 0u) != PROS_INIT_EINVAL)
         return -2;
     return PROS_INIT_OK;
 }
