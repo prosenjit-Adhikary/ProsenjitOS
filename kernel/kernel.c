@@ -4724,9 +4724,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
 
         native_rc = pros_ata_pio_selftest();
         if (native_rc != PROS_ATA_OK)
-            native_storage_fail("ATA PIO probe/read", native_rc);
+            native_storage_fail("ATA PIO protocol self-test", native_rc);
         serial_write("ProsenjitOS: ATA PIO protocol and fault-injection self-tests passed\n");
-        serial_write("ProsenjitOS: ATA PIO device probe passed\n");
 
         if (!boot_edd3_locator)
             native_storage_fail("EDD3 PCI/ATA boot-device identity unavailable",
@@ -4741,6 +4740,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                                               native_drive);
         if (native_rc != PROS_ATA_OK)
             native_storage_fail("EDD3-matched ATA PIO device probe", native_rc);
+        serial_write("ProsenjitOS: ATA PIO device probe passed\n");
 #ifdef PROSENJIT_TEST_BOOT
         /*
          * Use the same MBR/GPT-aware native-filesystem selector as the
