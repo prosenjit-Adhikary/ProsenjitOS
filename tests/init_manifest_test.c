@@ -94,6 +94,10 @@ int main(void)
             PROS_INIT_MANIFEST_ESIGNATURE)
             return 29;
     }
+    /* Rebind parsed to the long-lived original buffer; trusted_bytes was scoped above. */
+    if (pros_init_manifest_parse(bytes, sizeof(bytes), &parsed) !=
+        PROS_INIT_MANIFEST_OK)
+        return 30;
     { uint8_t changed[sizeof(image)]; for (uint32_t i=0;i<sizeof(image);++i) changed[i]=image[i]; changed[0]^=1u;
       if (pros_init_manifest_verify(&parsed, changed, sizeof(changed)) != PROS_INIT_MANIFEST_EIMAGE_MISMATCH) return 26; }
     { struct pros_init_manifest bad=parsed; bad.canonical_length--;
