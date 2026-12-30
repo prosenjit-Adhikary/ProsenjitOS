@@ -24,8 +24,13 @@ struct pros_usb_dma_buffer {
     uint64_t page_count;
     /* Monotonic ownership token prevents stale copied descriptors freeing reuse. */
     uint64_t allocation_id;
+    uint64_t device_id; /* PCI requester identity owning this allocation. */
 };
 
+int pros_usb_dma_alloc_for_device(uint64_t device_id, uint64_t size,
+                                  uint64_t alignment,
+                                  struct pros_usb_dma_buffer *buffer);
+/* Test/legacy-only identity; production controller paths must use _for_device. */
 int pros_usb_dma_alloc(uint64_t size, uint64_t alignment,
                        struct pros_usb_dma_buffer *buffer);
 int pros_usb_dma_free(struct pros_usb_dma_buffer *buffer);
