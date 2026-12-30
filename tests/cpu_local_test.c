@@ -164,6 +164,8 @@ int main(void)
     CHECK(pros_cpu_local_init(&registry, &topology) == PROS_CPU_LOCAL_OK);
     CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_OK);
     CHECK(pros_cpu_local_validate_identity(&registry) == PROS_CPU_LOCAL_OK);
+    CHECK(pros_cpu_local_validate_retry(&registry, 1000000u) ==
+          PROS_CPU_LOCAL_OK);
     CHECK(registry.count == 3u && registry.bsp_index == 1u);
     /*
      * A remote AP timer ISR may hold an odd stats sequence while the BSP
@@ -296,6 +298,10 @@ int main(void)
         CHECK(pros_cpu_local_timer_stats_snapshot_retry(cpu, &stats, 512u) ==
               PROS_CPU_LOCAL_EBUSY);
         CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_EBUSY);
+        CHECK(pros_cpu_local_validate_retry(&registry, 512u) ==
+              PROS_CPU_LOCAL_EBUSY);
+        CHECK(pros_cpu_local_validate_retry(&registry, 0u) ==
+              PROS_CPU_LOCAL_EINVAL);
 
         /* A stable even sequence returns one complete tick/EOI pair. */
         __atomic_store_n(&cpu->lapic_timer_eoi_count, 1u, __ATOMIC_RELAXED);
