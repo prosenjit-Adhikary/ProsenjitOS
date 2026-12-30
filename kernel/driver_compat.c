@@ -578,20 +578,32 @@ static int compat_register_package_locked(
 {
     struct pros_compat_package *pkg;
     uint32_t i;
+    uint32_t slot;
 
     if (!valid_type(type) || !valid_model(model) || !name ||
         !ids || id_count == 0 || id_count > PROS_DRIVER_COMPAT_MAX_IDS ||
         !package_id_out) {
         return PROS_DRIVER_EINVAL;
     }
-    if (package_count >= PROS_DRIVER_COMPAT_MAX_PACKAGES) {
-        return PROS_DRIVER_ENOSPC;
+
+    /*
+     * Reuse reclaimed holes before growing the registry high-water mark.
+     * Package IDs remain slot-derived and stable; live entries are never
+     * moved, so dependency references and external handles remain valid.
+     */
+    for (slot = 0u; slot < package_count; ++slot)
+        if (packages[slot].id == 0u)
+            break;
+    if (slot == package_count) {
+        if (package_count >= PROS_DRIVER_COMPAT_MAX_PACKAGES)
+            return PROS_DRIVER_ENOSPC;
+        ++package_count;
     }
 
-    pkg = &packages[package_count];
+    pkg = &packages[slot];
     compat_zero_digest(pkg->content_sha256);
     pkg->content_sha256_valid = 0;
-    pkg->id = package_count + 1u;
+    pkg->id = slot + 1u;
     pkg->type = type;
     pkg->model = model;
     pkg->status = PROS_COMPAT_STATUS_INSPECTED;
@@ -603,7 +615,7 @@ static int compat_register_package_locked(
     pkg->dependency_count = 0;
     pkg->version = (struct pros_compat_version){0};
     pkg->version_valid = 0u;
-    admission_tickets[package_count] = (struct compat_admission_ticket){0};
+    admission_tickets[slot] = (struct compat_admission_ticket){0};
     for (i = 0; i < PROS_DRIVER_COMPAT_MAX_DEPS; ++i) {
         pkg->dependency_min_versions[i] = (struct pros_compat_version){0};
         pkg->dependency_min_valid[i] = 0u;
@@ -632,9 +644,8 @@ static int compat_register_package_locked(
     }
 
     for (i = 0; i < id_count; ++i)
-        package_ids[package_count][i] = ids[i];
+        package_ids[slot][i] = ids[i];
 
-    ++package_count;
     *package_id_out = pkg->id;
     return PROS_DRIVER_OK;
 }
