@@ -3331,6 +3331,61 @@ static int ata_edd3_pci_read_config32(void *context, uint8_t bus,
     return pci_config_read32(bus, slot, function, offset, value);
 }
 
+static int kernel_xhci_iommu_dma_selftest(
+    const struct pros_xhci_controller *controller,
+    const struct pros_xhci_dma_resources *resources)
+{
+    const struct pros_usb_dma_buffer *buffers[6];
+    uint32_t count = 0u;
+    uint64_t device_id, first_iova = 0u;
+    struct pros_usb_dma_buffer probe = {0};
+
+    if (!pros_iommu_isolation_active())
+        return 0;
+    if (!controller || !resources)
+        return -1;
+    device_id = pros_pci_dma_identity(&controller->pci);
+    if (!device_id || pros_iommu_domain_count() == 0u)
+        return -1;
+
+    buffers[count++] = &resources->dcbaa;
+    buffers[count++] = &resources->command_ring_dma;
+    buffers[count++] = &resources->event_ring_dma;
+    buffers[count++] = &resources->erst_dma;
+    if (resources->scratchpads.pointer_array.size)
+        buffers[count++] = &resources->scratchpads.pointer_array;
+    if (resources->scratchpads.buffer_pool.size)
+        buffers[count++] = &resources->scratchpads.buffer_pool;
+
+    for (uint32_t i = 0u; i < count; ++i) {
+        const struct pros_usb_dma_buffer *buffer = buffers[i];
+        if (buffer->device_id != device_id ||
+            buffer->bus_address == 0u ||
+            buffer->bus_address == buffer->cpu_physical_address)
+            return -1;
+    }
+
+    if (pros_usb_dma_alloc_for_device(device_id, PROSENJIT_PAGE_SIZE,
+                                      PROSENJIT_PAGE_SIZE, &probe) !=
+        PROS_USB_DMA_OK)
+        return -1;
+    first_iova = probe.bus_address;
+    if (first_iova == probe.cpu_physical_address ||
+        probe.device_id != device_id ||
+        pros_usb_dma_free(&probe) != PROS_USB_DMA_OK)
+        return -1;
+
+    if (pros_usb_dma_alloc_for_device(device_id, PROSENJIT_PAGE_SIZE,
+                                      PROSENJIT_PAGE_SIZE, &probe) !=
+        PROS_USB_DMA_OK)
+        return -1;
+    if (probe.bus_address != first_iova ||
+        probe.device_id != device_id ||
+        pros_usb_dma_free(&probe) != PROS_USB_DMA_OK)
+        return -1;
+    return 0;
+}
+
 void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                  uint32_t max_extended_leaf, uint32_t leaf8_eax,
                  uint32_t leaf1_edx) {
@@ -5395,6 +5450,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 struct pros_xhci_dma_resources *resources =
                     &xhci_attached_dma[owner_index];
                 rc = pros_xhci_dma_resources_alloc(&controller, resources);
+                if (rc == PROS_USB_XHCI_OK &&
+                    kernel_xhci_iommu_dma_selftest(&controller, resources) != 0) {
+                    serial_write("ProsenjitOS: ERROR xHCI per-controller IOMMU DMA self-test failed\n");
+                    for (;;) __asm__ volatile ("cli; hlt");
+                }
                 if (rc == PROS_USB_XHCI_OK)
                     rc = pros_xhci_program_dma_resources_disabled(
                         &controller, resources, 0u);
@@ -5667,6 +5727,18 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("; failures = ");
         serial_hex64(xhci_lifecycle_failures);
         serial_write("\n");
+        if (pros_iommu_isolation_active()) {
+            uint32_t domains = pros_iommu_domain_count();
+            if (domains < xhci_dma_programmed) {
+                serial_write("ProsenjitOS: FATAL xHCI controllers do not have independent IOMMU domains\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+            serial_write("ProsenjitOS: per-controller IOMMU DMA isolation self-test passed; domains = ");
+            serial_hex64(domains);
+            serial_write("; controllers = ");
+            serial_hex64(xhci_dma_programmed);
+            serial_write("\n");
+        }
         serial_write("ProsenjitOS: xHCI persistent DMA summary; programmed = ");
         serial_hex64(xhci_dma_programmed);
         serial_write("; failures = ");
