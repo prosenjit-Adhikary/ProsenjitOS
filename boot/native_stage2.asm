@@ -443,7 +443,7 @@ collect_bios_edd:
     mov ds, ax
     pop cx
     pop ax
-    cmp ah, 0x21
+    cmp ah, 0x23
     jb .done
 
     mov [edd_version], ah
