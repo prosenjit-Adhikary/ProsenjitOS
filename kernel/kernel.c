@@ -118,9 +118,11 @@ static struct pros_pci_device pci_inventory[PROS_PCI_MAX_DEVICES];
 /* Native root disk and ATA I/O state outlive the published root mount. */
 static struct pros_ata_pio native_root_ata;
 /* The first signed native process and its thread outlive kernel_main's stack. */
+#ifndef PROSENJIT_TEST_BOOT
 static struct pros_process native_init_process;
 static struct pros_thread native_init_thread;
 static struct pros_elf_load_result native_init_result;
+#endif
 
 /* xHCI controller and DMA owners must outlive every published hardware address. */
 #define PROS_XHCI_MAX_ATTACHED 8u
