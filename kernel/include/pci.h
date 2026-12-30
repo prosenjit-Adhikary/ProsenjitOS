@@ -35,7 +35,7 @@ static inline uint64_t pros_pci_dma_identity(const struct pros_pci_device *devic
 {
     if (!device || device->slot >= 32u || device->function >= 8u)
         return 0u;
-    return 0x5848434900000000ULL |
+    return 0x5848000000000000ULL |
            ((uint64_t)device->vendor_id << 32) |
            ((uint64_t)device->device_id << 16) |
            ((uint64_t)device->bus << 8) |
