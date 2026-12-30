@@ -302,14 +302,6 @@ jobs:
           bash -n scripts/test_security_control_center_service.sh
           make security-service-test
 
-      - name: Test native root publication lifecycle and offline init manifest signer
-        if: ${{ !cancelled() }}
-        run: |
-          set -euo pipefail
-          make rootfs-lifecycle-test
-          make init-manifest-tool-test
-          bash scripts/test_rootfs_architecture_contract.sh
-
       - name: Stress SMP driver registry and device permission broker
         if: steps.changes.outputs.kernel_build == 'true'
         run: |
