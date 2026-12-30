@@ -224,6 +224,7 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
     /* Retry deferred provider closes only after entry/segment validation. */
     pros_file_object_reap_deferred();
     pros_directory_object_reap_deferred();
+    pros_directory_object_reap_deferred();
 
     struct pros_process *policy_process = process_current();
     uint64_t syscall_number = registers[0];
@@ -731,7 +732,7 @@ ipc_receive_retry:
             if (process_grant_handle(process, pros_directory_object_base(directory),
                                      PROSENJIT_CAP_READ, &handle) != 0 ||
                 handle == PROSENJIT_HANDLE_INVALID) {
-                (void)object_release(&directory->object);
+                (void)object_release(pros_directory_object_base(directory));
                 (void)object_release(&process->object);
                 registers[0] = PROSENJIT_SYSCALL_EPERM;
                 return;
