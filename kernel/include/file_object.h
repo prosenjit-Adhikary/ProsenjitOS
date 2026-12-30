@@ -8,9 +8,8 @@ struct pros_file_object;
 struct pros_vfs_file;
 
 /* Allocate and open an existing file in the supplied current process context. */
-struct pros_file_object *pros_file_object_create(struct pros_process *process,
-                                                  const char *path,
-                                                  uint32_t flags);
+int pros_file_object_create(struct pros_process *process, const char *path,
+                             uint32_t flags, struct pros_file_object **out);
 /* Return the embedded VFS handle while the caller owns an object reference. */
 struct pros_vfs_file *pros_file_object_vfs(struct pros_file_object *file);
 int pros_file_object_close(struct pros_file_object *file);
