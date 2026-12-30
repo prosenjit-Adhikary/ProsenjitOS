@@ -74,6 +74,8 @@ static int syscall_copy_user_path(struct pros_process *process,
      * directly dereferencing caller-controlled memory in the kernel.
      */
     for (uint32_t i = 0u; i < 4096u; ++i) {
+        if (user_path > UINT64_MAX - (uint64_t)i)
+            return -1;
         if (copy_from_user(&process->address_space, &path[i],
                            user_path + i, 1u) != 0)
             return -1;
