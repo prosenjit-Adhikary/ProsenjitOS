@@ -102,7 +102,7 @@ start:
     mov dword [E820_BUFFER + 24], 1
     call build_boot_v1_info
     jc test_fail
-%if EDD_TEST_CASE = 0 || EDD_TEST_CASE = 15 || EDD_TEST_CASE = 17 || EDD_TEST_CASE = 18 || EDD_TEST_CASE = 20
+%if EDD_TEST_CASE = 0 || EDD_TEST_CASE = 15 || EDD_TEST_CASE = 17 || EDD_TEST_CASE = 18 || EDD_TEST_CASE = 20 || EDD_TEST_CASE = 21 || EDD_TEST_CASE = 22
     cmp dword [BOOT_V1_BUFFER + 92], BOOT_V1_DEVICE_OFFSET
     jne test_fail
     cmp dword [BOOT_V1_BUFFER + 96], 60
@@ -228,10 +228,18 @@ mock_int13:
     mov byte [si + 32], 0x24
     mov word [si + 33], 0
     mov byte [si + 35], 0
+%if EDD_TEST_CASE = 21 || EDD_TEST_CASE = 22
+    mov dword [si + 40], 0x20415441
+%else
     mov dword [si + 40], 0x00415441
+%endif
     mov dword [si + 44], 0
-%if EDD_TEST_CASE = 17 || EDD_TEST_CASE = 18 || EDD_TEST_CASE = 19
+%if EDD_TEST_CASE = 17 || EDD_TEST_CASE = 18 || EDD_TEST_CASE = 19 || EDD_TEST_CASE = 22
+%if EDD_TEST_CASE = 22
+    mov dword [si + 36], 0x20415349
+%else
     mov dword [si + 36], 0x00415349
+%endif
 %if EDD_TEST_CASE = 18
     mov word [si + 48], 0x0170
 %elif EDD_TEST_CASE = 19
@@ -242,7 +250,11 @@ mock_int13:
     mov dword [si + 50], 0
     mov word [si + 54], 0
 %else
+%if EDD_TEST_CASE = 21
+    mov dword [si + 36], 0x20494350
+%else
     mov dword [si + 36], 0x00494350
+%endif
     mov byte [si + 48], 0
     mov byte [si + 49], 2
     mov byte [si + 50], 1
@@ -573,12 +585,20 @@ validate_edd30_path:
 
     cmp dword [edd_params + 36], 0x00494350
     je .pci
+    cmp dword [edd_params + 36], 0x20494350
+    je .pci
     cmp dword [edd_params + 36], 0x00415349
+    je .isa
+    cmp dword [edd_params + 36], 0x20415349
     jne .invalid
+.isa:
     ; ISA interface path contains a 16-bit I/O base followed by six zeros.
     ; Accept only the conventional primary/secondary ATA task-file bases.
     cmp dword [edd_params + 40], 0x00415441
+    je .isa_ata
+    cmp dword [edd_params + 40], 0x20415441
     jne .invalid
+.isa_ata:
     cmp word [edd_params + 48], 0x01F0
     je .isa_base_valid
     cmp word [edd_params + 48], 0x0170
@@ -601,6 +621,8 @@ validate_edd30_path:
     cmp byte [edd_params + 50], 7
     ja .invalid
     cmp dword [edd_params + 40], 0x00415441
+    je .ata
+    cmp dword [edd_params + 40], 0x20415441
     je .ata
     cmp dword [edd_params + 40], 0x50415441
     je .maybe_atapi
