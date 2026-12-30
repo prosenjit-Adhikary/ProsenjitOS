@@ -4,43 +4,28 @@
 #include "thread.h"
 #include "vfs.h"
 
-static int init_read_regular_file(struct pros_vfs_mount *mount,
-                                  const char *path,
-                                  uint8_t *buffer,
-                                  uint64_t expected_length,
-                                  uint64_t maximum_length)
+static int init_read_open_file(struct pros_vfs_file *file,
+                                uint8_t *buffer,
+                                uint64_t expected_length,
+                                uint64_t maximum_length)
 {
-    struct pros_vfs_file file = {0};
     uint64_t total = 0u;
 
-    if (!mount || !path || !buffer || expected_length == 0u ||
-        expected_length > maximum_length || expected_length > UINT32_MAX)
+    if (!file || !file->vnode || !buffer || expected_length == 0u ||
+        expected_length > maximum_length || expected_length > UINT32_MAX ||
+        file->vnode->type != PROS_VFS_NODE_FILE ||
+        file->vnode->size != expected_length)
         return PROS_INIT_EINVAL;
-
-    if (vfs_kernel_file_open(mount, path, PROS_VFS_O_READ, &file) !=
-        PROS_VFS_OK)
-        return PROS_INIT_ENOENT;
-
-    if (!file.vnode || file.vnode->type != PROS_VFS_NODE_FILE ||
-        file.vnode->size != expected_length) {
-        (void)vfs_file_close(&file);
-        return PROS_INIT_EFORMAT;
-    }
 
     while (total < expected_length) {
         uint32_t want = (uint32_t)((expected_length - total) > 65536u
                                    ? 65536u : expected_length - total);
         uint32_t got = 0u;
-        int read_rc = vfs_file_read(&file, buffer + total, want, &got);
-        if (read_rc != PROS_VFS_OK || got == 0u || got > want) {
-            (void)vfs_file_close(&file);
+        int read_rc = vfs_file_read(file, buffer + total, want, &got);
+        if (read_rc != PROS_VFS_OK || got == 0u || got > want)
             return PROS_INIT_EIO;
-        }
         total += got;
     }
-
-    if (vfs_file_close(&file) != PROS_VFS_OK)
-        return PROS_INIT_EIO;
     return PROS_INIT_OK;
 }
 
@@ -134,18 +119,17 @@ int pros_init_load(struct pros_process *process,
         goto out;
     }
     manifest_length = manifest_file.vnode->size;
+    if (init_read_open_file(&manifest_file, manifest_bytes, manifest_length,
+                            PROS_INIT_MANIFEST_BYTES) != PROS_INIT_OK) {
+        rc = PROS_INIT_EIO;
+        goto out;
+    }
     if (vfs_file_close(&manifest_file) != PROS_VFS_OK) {
         manifest_open = 0;
         rc = PROS_INIT_EIO;
         goto out;
     }
     manifest_open = 0;
-    if (init_read_regular_file(mount, "/init.manifest", manifest_bytes,
-                               manifest_length,
-                               PROS_INIT_MANIFEST_BYTES) != PROS_INIT_OK) {
-        rc = PROS_INIT_EIO;
-        goto out;
-    }
 
     if (pros_init_manifest_parse(manifest_bytes, sizeof(manifest_bytes),
                                  &manifest) != PROS_INIT_MANIFEST_OK) {
