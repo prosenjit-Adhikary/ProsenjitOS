@@ -681,7 +681,7 @@ ipc_receive_retry:
                 rights |= PROSENJIT_CAP_READ;
             if ((flags & PROSENJIT_OPEN_WRITE) != 0u)
                 rights |= PROSENJIT_CAP_WRITE;
-            if (process_grant_handle(process, &file->object, rights,
+            if (process_grant_handle(process, pros_file_object_base(file), rights,
                                      &handle) != 0 ||
                 handle == PROSENJIT_HANDLE_INVALID) {
                 (void)object_release(&file->object);
@@ -728,7 +728,7 @@ ipc_receive_retry:
                 registers[0] = syscall_map_vfs_error(rc);
                 return;
             }
-            if (process_grant_handle(process, &directory->object,
+            if (process_grant_handle(process, pros_directory_object_base(directory),
                                      PROSENJIT_CAP_READ, &handle) != 0 ||
                 handle == PROSENJIT_HANDLE_INVALID) {
                 (void)object_release(&directory->object);
