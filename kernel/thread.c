@@ -380,8 +380,30 @@ void thread_finish_switch(void)
      */
     struct pros_process *reap_process = __atomic_exchange_n(
         &thread_bootstrap_reap_process, 0, __ATOMIC_ACQ_REL);
-    if (reap_process && thread_reap_process(reap_process) != 0)
-        thread_segment_state_fail_closed();
+    if (reap_process) {
+        int quiesced = 0;
+
+        /*
+         * thread_terminate_process() removes queued tasks and marks every
+         * owned thread DEAD, but unlike process_exit() it does not perform
+         * the remote-CPU drain (the bootstrap parent remains alive because
+         * it owns the newly admitted native /init child). Kick every online
+         * peer and wait until no CPU/current/pending slot still references
+         * this process before reclaiming any of its stacks.
+         */
+        (void)pros_smp_ipi_kick_online_cpus();
+        for (uint32_t spins = 0u; spins < 100000000u; ++spins) {
+            if (thread_process_reapable(reap_process)) {
+                quiesced = 1;
+                break;
+            }
+            if ((spins & 0x3FFFu) == 0u)
+                (void)pros_smp_ipi_kick_online_cpus();
+            __asm__ volatile ("pause" ::: "memory");
+        }
+        if (!quiesced || thread_reap_process(reap_process) != 0)
+            thread_segment_state_fail_closed();
+    }
 }
 
 /*
