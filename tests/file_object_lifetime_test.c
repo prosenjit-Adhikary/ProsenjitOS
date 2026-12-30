@@ -60,6 +60,11 @@ int main(void)
     assert(file != 0);
     vfs = pros_file_object_vfs(file);
     assert(vfs != 0 && vfs->open == 1u);
+    assert(pros_file_object_io_enter(file) == PROS_VFS_OK);
+    assert(pros_file_object_io_enter(file) == PROS_VFS_EBUSY);
+    pros_file_object_io_leave(file);
+    assert(pros_file_object_io_enter(file) == PROS_VFS_OK);
+    pros_file_object_io_leave(file);
     assert(object_retain((struct pros_object *)file) == 0);
 
     close_failures = 1u;
