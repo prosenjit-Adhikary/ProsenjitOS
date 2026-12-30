@@ -5537,7 +5537,7 @@ int pros_xhci_dma_resources_alloc(
     struct pros_xhci_dma_resources *resources)
 {
     return xhci_dma_resources_alloc_with_scratchpad_allocator(
-        controller, resources, pros_xhci_scratchpad_alloc);
+        controller, resources, pros_xhci_scratchpad_alloc_for_device);
 }
 
 
