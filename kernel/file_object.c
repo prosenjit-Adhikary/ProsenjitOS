@@ -46,25 +46,29 @@ static void file_object_destroy(struct pros_object *object)
     kfree(file);
 }
 
-struct pros_file_object *pros_file_object_create(struct pros_process *process,
-                                                  const char *path,
-                                                  uint32_t flags)
+int pros_file_object_create(struct pros_process *process, const char *path,
+                             uint32_t flags, struct pros_file_object **out)
 {
     struct pros_file_object *file;
 
-    if (!process || !path)
-        return 0;
+    int rc;
+
+    if (!process || !path || !out)
+        return PROS_VFS_EINVAL;
+    *out = 0;
     file = (struct pros_file_object *)kmalloc(sizeof(*file));
     if (!file)
-        return 0;
+        return PROS_VFS_EIO;
     memset(file, 0, sizeof(*file));
     object_init_with_destructor(&file->object, PROS_OBJECT_FILE,
                                 file_object_destroy);
-    if (process_file_open(process, path, flags, &file->vfs) != 0) {
+    rc = process_file_open(process, path, flags, &file->vfs);
+    if (rc != 0) {
         (void)object_release(&file->object);
-        return 0;
+        return rc;
     }
-    return file;
+    *out = file;
+    return PROS_VFS_OK;
 }
 
 struct pros_vfs_file *pros_file_object_vfs(struct pros_file_object *file)
