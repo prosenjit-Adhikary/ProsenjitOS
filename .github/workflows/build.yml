@@ -900,14 +900,17 @@ jobs:
         if: ${{ !cancelled() && steps.changes.outputs.native_boot == 'true' && steps.build_artifacts.outcome == 'success' }}
         run: |
           set +e
+          # Use an ISA-only PC so SeaBIOS reports the explicit legacy ATA
+          # channel as EDD3 ISA/ATA rather than a synthetic PCI locator.
+          # This fixture validates the supported 0x1F0/0x170 path; PCI IDE
+          # identity matching is covered separately by resolver tests.
           timeout -k 2s 30s qemu-system-x86_64 \
-            -machine pc \
+            -machine isapc \
             -m 1536M \
-            -smp 2 \
+            -smp 1 \
             -drive if=none,id=nativeboot,format=raw,file=build/prosenjit-native-bios.img \
             -device isa-ide,id=legacyide \
             -device ide-hd,drive=nativeboot,bus=legacyide.0,bootindex=0 \
-            -device qemu-xhci,id=usb \
             -display none \
             -serial stdio \
             -debugcon file:build/native-qemu-debugcon.log \
