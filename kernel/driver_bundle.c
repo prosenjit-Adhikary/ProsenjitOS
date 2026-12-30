@@ -325,6 +325,7 @@ static int bundle_retire_locked(uint32_t package_id)
 {
     int rc;
     struct pros_driver_bundle_entry entry;
+    struct pros_compat_package package;
 
     if (!package_id)
         return PROS_DRIVER_EINVAL;
@@ -335,6 +336,29 @@ static int bundle_retire_locked(uint32_t package_id)
      */
     if (bundle_find_locked(package_id, &entry) != PROS_DRIVER_OK)
         return PROS_DRIVER_ENODEV;
+
+    rc = pros_driver_compat_get_package(package_id, &package);
+    if (rc == PROS_DRIVER_ENODEV)
+        return bundle_remove_locked(package_id);
+    if (rc != PROS_DRIVER_OK)
+        return rc;
+
+    /*
+     * Package IDs are slot-derived and reclaimed slots can be reused.  A
+     * leftover locator from a previously unregistered package must never
+     * retire a new package that happens to receive the same numeric ID.
+     * Treat a missing or changed content identity (and a changed explicit
+     * version) as a stale locator: remove only the locator, not the package.
+     */
+    if (!entry.content_sha256_valid || !package.content_sha256_valid ||
+        !bundle_digest_equal(entry.content_sha256, package.content_sha256) ||
+        (package.version_valid &&
+         (package.version.major != entry.version_major ||
+          package.version.minor != entry.version_minor ||
+          package.version.patch != entry.version_patch))) {
+        rc = bundle_remove_locked(package_id);
+        return rc == PROS_DRIVER_OK ? PROS_DRIVER_ENODEV : rc;
+    }
 
     /*
      * Reclaim the compatibility package first.  If dependency or lifecycle
@@ -936,30 +960,48 @@ int pros_driver_bundle_selftest(void) {
     }
 
     /*
-     * A reclaimed compatibility package must not leave an unremovable
-     * bundle locator behind.
+     * A reclaimed slot can be reused while its former bundle locator still
+     * exists. Retirement must clear that stale locator without deleting the
+     * new registry-only package that inherited the numeric ID.
      */
     {
         static const struct pros_driver_id stale_id = {
             PROS_DRIVER_BUS_PCI, 0xCAFEu, 0xBEEFu, 0, 0, 0
         };
-        uint8_t stale_digest[PROS_FILE_SHA256_BYTES];
-        uint32_t stale_package = 0;
-        for (uint32_t d = 0u; d < PROS_FILE_SHA256_BYTES; ++d)
-            stale_digest[d] = (uint8_t)(0x30u + d);
+        static const uint8_t stale_bytes[] = "stale-locator-content";
+        struct pros_compat_package stale_package_data;
+        uint32_t stale_package = 0u;
+        uint32_t reused_package = 0u;
 
         if (pros_driver_compat_register_package(
                 PROS_COMPAT_PACKAGE_INF, PROS_COMPAT_MODEL_WDM,
                 "stale-locator.inf", &stale_id, 1u, 0u,
                 &stale_package) != PROS_DRIVER_OK ||
+            pros_driver_compat_hash_content(
+                stale_package, stale_bytes, sizeof(stale_bytes) - 1u) !=
+                PROS_DRIVER_OK ||
+            pros_driver_compat_get_package(
+                stale_package, &stale_package_data) != PROS_DRIVER_OK ||
+            !stale_package_data.content_sha256_valid ||
             pros_driver_bundle_add(
                 stale_package, PROS_DRIVER_BUNDLE_LOCAL,
-                1u, 0u, 0u, stale_digest) != PROS_DRIVER_OK ||
+                1u, 0u, 0u, stale_package_data.content_sha256) !=
+                PROS_DRIVER_OK ||
             pros_driver_compat_unregister_package(stale_package) !=
                 PROS_DRIVER_OK ||
-            pros_driver_bundle_remove(stale_package) != PROS_DRIVER_OK ||
-            pros_driver_bundle_find(stale_package, &entry_v2) !=
-                PROS_DRIVER_ENODEV)
+            pros_driver_compat_register_package(
+                PROS_COMPAT_PACKAGE_INF, PROS_COMPAT_MODEL_WDM,
+                "registry-only-reused.inf", &stale_id, 1u, 0u,
+                &reused_package) != PROS_DRIVER_OK ||
+            reused_package != stale_package ||
+            pros_driver_bundle_retire(reused_package) != PROS_DRIVER_ENODEV ||
+            pros_driver_bundle_find(reused_package, &entry_v2) !=
+                PROS_DRIVER_ENODEV ||
+            pros_driver_compat_get_package(
+                reused_package, &stale_package_data) != PROS_DRIVER_OK ||
+            stale_package_data.content_sha256_valid ||
+            pros_driver_compat_unregister_package(reused_package) !=
+                PROS_DRIVER_OK)
             return -19;
     }
 
@@ -971,7 +1013,7 @@ int pros_driver_bundle_selftest(void) {
         static const struct pros_driver_id retire_id = {
             PROS_DRIVER_BUS_PCI, 0xD00Du, 0x0001u, 0, 0, 0
         };
-        static const uint8_t retire_digest[PROS_FILE_SHA256_BYTES] = { 0x5Au };
+        static const uint8_t retire_bytes[] = "retire-selftest-content";
         uint32_t retire_package = 0u;
         struct pros_compat_package retire_package_data;
 
@@ -979,9 +1021,15 @@ int pros_driver_bundle_selftest(void) {
                 PROS_COMPAT_PACKAGE_INF, PROS_COMPAT_MODEL_WDM,
                 "retire-selftest.inf", &retire_id, 1u, 0u,
                 &retire_package) != PROS_DRIVER_OK ||
+            pros_driver_compat_hash_content(
+                retire_package, retire_bytes, sizeof(retire_bytes) - 1u) !=
+                PROS_DRIVER_OK ||
+            pros_driver_compat_get_package(
+                retire_package, &retire_package_data) != PROS_DRIVER_OK ||
             pros_driver_bundle_add(
                 retire_package, PROS_DRIVER_BUNDLE_LOCAL,
-                1u, 0u, 0u, retire_digest) != PROS_DRIVER_OK ||
+                1u, 0u, 0u, retire_package_data.content_sha256) !=
+                PROS_DRIVER_OK ||
             pros_driver_bundle_retire(retire_package) != PROS_DRIVER_OK ||
             pros_driver_bundle_find(
                 retire_package, &entry_v2) != PROS_DRIVER_ENODEV ||
@@ -1001,8 +1049,10 @@ int pros_driver_bundle_selftest(void) {
         static const struct pros_driver_id child_id = {
             PROS_DRIVER_BUS_PCI, 0xD00Du, 0x0003u, 0, 0, 0
         };
-        static const uint8_t parent_digest[PROS_FILE_SHA256_BYTES] = { 0x6Au };
-        static const uint8_t child_digest[PROS_FILE_SHA256_BYTES] = { 0x6Bu };
+        static const uint8_t parent_bytes[] = "retire-parent-content";
+        static const uint8_t child_bytes[] = "retire-child-content";
+        struct pros_compat_package parent_data;
+        struct pros_compat_package child_data;
         uint32_t parent_package = 0u;
         uint32_t child_package = 0u;
 
@@ -1014,22 +1064,41 @@ int pros_driver_bundle_selftest(void) {
                 PROS_COMPAT_PACKAGE_INF, PROS_COMPAT_MODEL_WDM,
                 "retire-child.inf", &child_id, 1u, 0u,
                 &child_package) != PROS_DRIVER_OK ||
+            pros_driver_compat_hash_content(
+                parent_package, parent_bytes, sizeof(parent_bytes) - 1u) !=
+                PROS_DRIVER_OK ||
+            pros_driver_compat_hash_content(
+                child_package, child_bytes, sizeof(child_bytes) - 1u) !=
+                PROS_DRIVER_OK ||
+            pros_driver_compat_get_package(parent_package, &parent_data) !=
+                PROS_DRIVER_OK ||
+            pros_driver_compat_get_package(child_package, &child_data) !=
+                PROS_DRIVER_OK ||
             pros_driver_compat_add_dependency(
                 child_package, parent_package) != PROS_DRIVER_OK ||
             pros_driver_bundle_add(
                 child_package, PROS_DRIVER_BUNDLE_LOCAL,
-                1u, 0u, 0u, child_digest) != PROS_DRIVER_OK ||
+                1u, 0u, 0u, child_data.content_sha256) != PROS_DRIVER_OK ||
             pros_driver_bundle_add(
                 parent_package, PROS_DRIVER_BUNDLE_LOCAL,
-                1u, 0u, 0u, parent_digest) != PROS_DRIVER_OK ||
+                1u, 0u, 0u, parent_data.content_sha256) != PROS_DRIVER_OK ||
             pros_driver_bundle_retire(parent_package) != PROS_DRIVER_EBUSY ||
             pros_driver_bundle_find(parent_package, &entry_v2) !=
                 PROS_DRIVER_OK)
             return -24;
 
-        (void)pros_driver_bundle_remove(parent_package);
-        (void)pros_driver_compat_unregister_package(child_package);
-        (void)pros_driver_compat_unregister_package(parent_package);
+        /*
+         * Removing the dependent package first makes parent retirement safe
+         * and must clear both bundle locators without leaving an ID-reuse
+         * collision behind.
+         */
+        if (pros_driver_bundle_retire(child_package) != PROS_DRIVER_OK ||
+            pros_driver_bundle_retire(parent_package) != PROS_DRIVER_OK ||
+            pros_driver_bundle_find(child_package, &entry_v2) !=
+                PROS_DRIVER_ENODEV ||
+            pros_driver_bundle_find(parent_package, &entry_v2) !=
+                PROS_DRIVER_ENODEV)
+            return -24;
     }
 
     /*
