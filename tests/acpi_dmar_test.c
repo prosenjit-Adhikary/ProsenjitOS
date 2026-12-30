@@ -14,7 +14,7 @@ static size_t fixture(unsigned char *p){
  sum(p,64);return 64;
 }
 struct mem { unsigned char *p; size_t n; };
-static int read_mem(void *ctx,unsigned long long phys,size_t n,const unsigned char **out){
+static int read_mem(void *ctx,uint64_t phys,size_t n,const uint8_t **out){
  struct mem *m=(struct mem*)ctx;if(phys!=0x1000||n>m->n)return -1;*out=m->p;return 0;
 }
 int main(void){
@@ -36,8 +36,8 @@ int main(void){
  n=fixture(table);put32(table+4,0xFFFFFFFFu);
  CHECK(pros_acpi_dmar_parse(table,n,&info)==PROS_DMAR_EFORMAT);
  n=fixture(table);struct mem m={table,n};const unsigned char *mapped=0;
- CHECK(pros_acpi_dmar_discover(0x1000,(pros_dmar_phys_reader)read_mem,&m,&info)==PROS_DMAR_OK);
- CHECK(pros_acpi_dmar_discover(0,(pros_dmar_phys_reader)read_mem,&m,&info)==PROS_DMAR_EINVAL);
+ CHECK(pros_acpi_dmar_discover(0x1000,read_mem,&m,&info)==PROS_DMAR_OK);
+ CHECK(pros_acpi_dmar_discover(0,read_mem,&m,&info)==PROS_DMAR_EINVAL);
  (void)mapped;
  puts("ACPI DMAR parser tests passed");return 0;
 }
