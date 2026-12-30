@@ -105,6 +105,7 @@ static int parse_hex2(const char *p, uint8_t *out)
     return 1;
 }
 static int ci_match4(const char *p, const char *tag);
+static int ci_match3(const char *p, const char *tag);
 
 static int line_is_comment_at(const char *text, uint32_t pos)
 {
