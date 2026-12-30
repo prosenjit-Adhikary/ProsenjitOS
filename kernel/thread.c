@@ -348,12 +348,12 @@ void thread_finish_switch(void)
 #ifdef PROSENJIT_HOST_TEST
     uint64_t pending = __atomic_load_n(&host_pending_thread_release,
                                        __ATOMIC_ACQUIRE);
-    if (pending == 0u)
-        return;
-    if (pending == (uint64_t)(uintptr_t)thread_current_local())
-        thread_segment_state_fail_closed();
-    thread_pending_release_cancel(
-        (struct pros_thread *)(uintptr_t)pending);
+    if (pending != 0u) {
+        if (pending == (uint64_t)(uintptr_t)thread_current_local())
+            thread_segment_state_fail_closed();
+        thread_pending_release_cancel(
+            (struct pros_thread *)(uintptr_t)pending);
+    }
 #else
     struct pros_cpu_local *cpu = kernel_cpu_current_local();
     uint64_t pending;
@@ -362,16 +362,26 @@ void thread_finish_switch(void)
         thread_segment_state_fail_closed();
     pending = __atomic_load_n(&cpu->pending_thread_release,
                               __ATOMIC_ACQUIRE);
-    if (pending == 0u)
-        return;
-    current = __atomic_load_n(&cpu->current_thread, __ATOMIC_ACQUIRE);
-    if (current == pending)
-        thread_segment_state_fail_closed();
-    if (!__atomic_compare_exchange_n(&cpu->pending_thread_release,
-                                     &pending, 0u, 0, __ATOMIC_RELEASE,
-                                     __ATOMIC_ACQUIRE))
-        thread_segment_state_fail_closed();
+    if (pending != 0u) {
+        current = __atomic_load_n(&cpu->current_thread, __ATOMIC_ACQUIRE);
+        if (current == pending)
+            thread_segment_state_fail_closed();
+        if (!__atomic_compare_exchange_n(&cpu->pending_thread_release,
+                                         &pending, 0u, 0, __ATOMIC_RELEASE,
+                                         __ATOMIC_ACQUIRE))
+            thread_segment_state_fail_closed();
+    }
 #endif
+
+    /*
+     * This one-shot cleanup runs only after RSP is on the bootstrap stack and
+     * the outgoing stack pin has been cleared. Reap all retired self-test
+     * threads without tearing down their still-live parent process.
+     */
+    struct pros_process *reap_process = __atomic_exchange_n(
+        &thread_bootstrap_reap_process, 0, __ATOMIC_ACQ_REL);
+    if (reap_process && thread_reap_process(reap_process) != 0)
+        thread_segment_state_fail_closed();
 }
 
 /*
@@ -396,6 +406,8 @@ uint64_t thread_switch_completion_stack_top(void)
 }
 
 static struct pros_thread *thread_registry;
+/* Process whose bootstrap-only test threads must be reclaimed after stack handoff. */
+static struct pros_process *thread_bootstrap_reap_process;
 static volatile uint64_t user_user_handoff_count;
 static struct pros_process *user_handoff_probe_process;
 static volatile uint64_t *user_handoff_probe_counter;
@@ -697,18 +709,31 @@ static __attribute__((noreturn)) void thread_park_on_bootstrap_stack(void)
 __attribute__((noreturn)) void thread_scheduler_idle(void)
 {
     struct pros_thread *current;
+    struct pros_process *retire_process;
+
     if (!thread_scheduler_cpu_execution_allowed())
         thread_segment_state_fail_closed();
 
     (void)thread_irq_save_disable();
     current = thread_current_local();
-    if (current) {
-        if (current->state != PROS_THREAD_RUNNING)
-            thread_segment_state_fail_closed();
-        current->state = PROS_THREAD_DEAD;
-    }
-    thread_clear_current_segment_state();
-    thread_park_on_bootstrap_stack();
+    if (!current || current->state != PROS_THREAD_RUNNING ||
+        current->owner_kind != PROS_THREAD_OWNER_PROCESS ||
+        !current->process)
+        thread_segment_state_fail_closed();
+
+    /*
+     * Production boot follows a kernel self-test phase. Retire and reclaim
+     * every bootstrap/test thread belonging to that process, not merely the
+     * currently executing one, so no embedded worker can run after /init.
+     */
+    retire_process = current->process;
+    __atomic_store_n(&thread_bootstrap_reap_process, retire_process,
+                     __ATOMIC_RELEASE);
+    if (thread_terminate_process(retire_process) != 0)
+        thread_segment_state_fail_closed();
+
+    /* thread_terminate_process parks when it retires the current thread. */
+    thread_segment_state_fail_closed();
 }
 
 static void thread_restore_kernel_stack(const struct pros_thread *thread) {
