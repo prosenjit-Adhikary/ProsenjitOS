@@ -172,6 +172,77 @@ static int append_map_entry(struct pros_boot_v1_mmap_entry *entries,
     return 0;
 }
 
+/*
+ * Firmware maps may omit holes which nevertheless contain a live object
+ * already loaded by the boot chain (the kernel image, normalized handoff,
+ * framebuffer aperture, or a module). Such gaps are never allocator RAM:
+ * represent just those occupied gaps as RESERVED so the v1 parser can prove
+ * ownership without inventing any usable memory.
+ *
+ * Only the original firmware-derived output entries are scanned here; the
+ * reservation intervals were normalized to be disjoint before this pass.
+ */
+static int append_missing_reserved_map_ranges(
+    struct pros_boot_v1_mmap_entry *entries, uint32_t *count,
+    uint32_t firmware_count, uint64_t start, uint64_t end)
+{
+    uint64_t cursor = start;
+
+    if (!entries || !count || start >= end ||
+        firmware_count > *count)
+        return -1;
+
+    for (uint32_t i = 0u; i < firmware_count && cursor < end; ++i) {
+        uint64_t entry_end;
+
+        if (!add_u64(entries[i].base, entries[i].length, &entry_end))
+            return -1;
+        if (entry_end <= cursor)
+            continue;
+        if (entries[i].base >= end)
+            break;
+
+        if (entries[i].base > cursor) {
+            uint64_t gap_end = entries[i].base < end
+                ? entries[i].base : end;
+            if (append_map_entry(entries, count, cursor,
+                                 gap_end - cursor,
+                                 PROSENJIT_BOOT_MEMORY_RESERVED) != 0)
+                return -1;
+            cursor = gap_end;
+        }
+
+        if (entry_end > cursor) {
+            uint64_t overlap_end = entry_end < end ? entry_end : end;
+            /* The primary split pass must already have removed every
+             * usable overlap with a live reservation. Fail closed otherwise. */
+            if (entries[i].type == PROSENJIT_BOOT_MEMORY_USABLE)
+                return -1;
+            cursor = overlap_end;
+        }
+    }
+
+    if (cursor < end &&
+        append_map_entry(entries, count, cursor, end - cursor,
+                         PROSENJIT_BOOT_MEMORY_RESERVED) != 0)
+        return -1;
+    return 0;
+}
+
+static void sort_boot_map_by_base(struct pros_boot_v1_mmap_entry *entries,
+                                  uint32_t count)
+{
+    for (uint32_t i = 1u; i < count; ++i) {
+        struct pros_boot_v1_mmap_entry value = entries[i];
+        uint32_t j = i;
+        while (j != 0u && entries[j - 1u].base > value.base) {
+            entries[j] = entries[j - 1u];
+            --j;
+        }
+        entries[j] = value;
+    }
+}
+
 int pros_grub_boot_v1_build(const void *multiboot_info,
                             size_t available_bytes,
                             uint64_t multiboot_info_phys,
@@ -483,6 +554,25 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
 
     if (output_count == 0u)
         return -11;
+
+    /*
+     * The raw firmware map is authoritative for usable RAM, but it need not
+     * describe every gap occupied by an already-loaded object. Add only those
+     * uncovered reservation fragments, then restore canonical base ordering.
+     * This is especially important when GRUB's map has holes across the
+     * kernel image: its in-kernel handoff buffer must still be explicitly
+     * classified RESERVED rather than rejected or exposed to PMM.
+     */
+    {
+        uint32_t firmware_map_count = output_count;
+        for (uint32_t r = 0u; r < reserved_count; ++r) {
+            if (append_missing_reserved_map_ranges(
+                    output_map, &output_count, firmware_map_count,
+                    reserved[r].start, reserved[r].end) != 0)
+                return -10;
+        }
+        sort_boot_map_by_base(output_map, output_count);
+    }
 
     uint64_t mmap_bytes = (uint64_t)output_count *
                           sizeof(struct pros_boot_v1_mmap_entry);
