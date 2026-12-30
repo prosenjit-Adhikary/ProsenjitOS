@@ -134,8 +134,6 @@ static int syscall_validate_entry_stack(
 void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame) {
     if (!registers || !cpu_frame) return;
 
-    /* Retry provider closes that previously failed during final object release. */
-    pros_file_object_reap_deferred();
 
     {
         int stack_rc = syscall_validate_entry_stack(cpu_frame);
@@ -191,6 +189,9 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
         syscall_entry_stack_verified = 1;
         syscall_serial_write("ProsenjitOS: CPL3 syscall per-thread RSP0 and five-word frame validation passed\n");
     }
+
+    /* Retry deferred provider closes only after entry/segment validation. */
+    pros_file_object_reap_deferred();
 
     struct pros_process *policy_process = process_current();
     uint64_t syscall_number = registers[0];
@@ -719,8 +720,12 @@ ipc_receive_retry:
                 : vfs_file_write(file, buffer, (uint32_t)requested, &transferred);
             if (rc == PROS_VFS_OK && is_read && transferred != 0u &&
                 copy_to_user(&process->address_space, user_buffer, buffer,
-                             transferred) != 0)
-                rc = PROS_VFS_EIO;
+                             transferred) != 0) {
+                (void)object_release(object);
+                (void)object_release(&process->object);
+                registers[0] = PROSENJIT_SYSCALL_EFAULT;
+                return;
+            }
             (void)object_release(object);
             (void)object_release(&process->object);
             if (rc != PROS_VFS_OK) {
