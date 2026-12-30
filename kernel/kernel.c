@@ -4955,6 +4955,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: xHCI capability/register bounds self-test passed\n");
+    if (pros_xhci_controller_owner_selftest() != PROS_USB_XHCI_OK) {
+        serial_write("ProsenjitOS: ERROR xHCI controller owner/detach gate self-test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: xHCI controller owner/detach gate self-test passed\n");
     {
         int xhci_resource_rc = pros_xhci_dma_resources_selftest();
         if (xhci_resource_rc != PROS_USB_XHCI_OK) {
@@ -5333,11 +5338,23 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                             &controller,
                             &xhci_attached_controllers[owner_index]) !=
                             PROS_USB_XHCI_OK) {
-                        int detach_rc = pros_usb_msc_detach(
-                            &resources->device_slot.msc);
-                        serial_write("ProsenjitOS: ERROR xHCI MSC controller owner rebinding failed; block publication revoked; detach rc = ");
-                        serial_hex64((uint64_t)(int64_t)detach_rc);
-                        serial_write("; DMA owner retained\n");
+                        int quiesce_rc = pros_xhci_controller_quiesce(
+                            &controller, resources, 1000000u);
+                        int release_rc = quiesce_rc == PROS_USB_XHCI_OK ?
+                            pros_xhci_dma_resources_release(resources) :
+                            quiesce_rc;
+                        if (release_rc == PROS_USB_XHCI_OK) {
+                            /* No callback can outlive the retired owner; unmap only after DMA release. */
+                            pros_xhci_detach(&controller);
+                            xhci_attached_controllers[owner_index] =
+                                (struct pros_xhci_controller){0};
+                            serial_write("ProsenjitOS: xHCI owner rebinding failed; controller quiesced and DMA safely released\n");
+                        } else {
+                            /* Preserve the BAR and every DMA allocation on uncertainty. */
+                            serial_write("ProsenjitOS: ERROR xHCI owner rebinding failed; quiesce/release rc = ");
+                            serial_hex64((uint64_t)(int64_t)release_rc);
+                            serial_write("; DMA owner retained\n");
+                        }
                     }
                     ++xhci_attached_count;
                     if (rc == PROS_USB_XHCI_OK) {
