@@ -16,7 +16,7 @@
 #define PROS_ACPI_ROOT_MAX_LENGTH (1024u * 1024u)
 #define PROS_ACPI_ROOT_MAX_ENTRIES 4096u
 /* Root table mapping pairs, all candidate headers, MADT and optional DMAR. */
-#define PROS_ACPI_ROOT_MAX_READER_MAPPINGS (PROS_ACPI_ROOT_MAX_ENTRIES + 7u)
+#define PROS_ACPI_ROOT_MAX_READER_MAPPINGS (PROS_ACPI_ROOT_MAX_ENTRIES + 8u)
 
 /* The platform supplies a bounded physical-memory reader. It must not return
  * a pointer unless the entire requested physical range is safely accessible.
@@ -28,9 +28,11 @@ struct pros_acpi_root_result {
     uint64_t root_table_phys;
     uint64_t madt_phys;
     uint64_t dmar_phys;
+    uint64_t ivrs_phys;
     uint32_t root_table_length;
     uint32_t madt_length;
     uint32_t dmar_length;
+    uint32_t ivrs_length;
     uint8_t used_xsdt;
 };
 
