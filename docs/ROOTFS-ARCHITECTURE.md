@@ -72,10 +72,12 @@ The v1 syscall numbers are stable in `include/abi/syscall.h`:
 | `FILE_OPEN` | 10 | `RDI=path, RSI=flags` | capability handle |
 | `FILE_READ` | 11 | `RDI=handle, RSI=buffer, RDX=count` | bytes read |
 | `FILE_WRITE` | 12 | `RDI=handle, RSI=buffer, RDX=count` | bytes written |
+| `DIR_OPEN` | 13 | `RDI=path` | directory capability handle |
+| `DIR_READ` | 14 | `RDI=handle, RSI=dirent_buffer` | 1 entry, 0 at end |
 
 Open flags are `PROSENJIT_OPEN_READ`, `PROSENJIT_OPEN_WRITE`, `PROSENJIT_OPEN_CREATE`, and `PROSENJIT_OPEN_APPEND`. `CREATE` creates only the final regular-file component beneath the process root when it does not already exist; it never falls back to the mount root. `APPEND` requires `WRITE` and is resolved by the native filesystem against the inode's authoritative EOF under its write transaction. File handles carry only the corresponding read/write capability rights. The existing `HANDLE_CLOSE` syscall closes a file handle; duplicated handles share the same open-file description and the underlying VFS file closes only after the final object reference is released. A provider close failure retains the wrapper and VFS state in a deferred retry queue rather than freeing live provider memory.
 
-Each file I/O syscall is bounded to 4096 bytes. The kernel validates the complete user range and copies through the address-space-aware usercopy helpers; it never passes a user pointer directly to a filesystem provider. Process opens resolve absolute names from the process root and relative names from cwd. Creation resolves the parent through that same process-rooted view and holds the namespace transaction across lookup, create, and open. `O_DIRECTORY` is not part of this v1 ABI and fails closed.
+Each file I/O syscall is bounded to 4096 bytes. The kernel validates the complete user range and copies through the address-space-aware usercopy helpers; it never passes a user pointer directly to a filesystem provider. Process opens resolve absolute names from the process root and relative names from cwd. Creation resolves the parent through that same process-rooted view and holds the namespace transaction across lookup, create, and open. Directory handles are opened and enumerated through the process-rooted view; each `DIR_READ` returns one fixed-size ABI dirent, with 0 indicating end-of-directory. `O_DIRECTORY` remains unsupported on `FILE_OPEN`; use `DIR_OPEN`.
 
 ## Immutable signed-init trust
 
