@@ -59,6 +59,7 @@ int pros_file_object_create(struct pros_process *process, const char *path,
     if (!file)
         return PROS_VFS_ENOMEM;
     memset(file, 0, sizeof(*file));
+    atomic_init(&file->operation_busy, 0u);
     object_init_with_destructor(&file->object, PROS_OBJECT_FILE,
                                 file_object_destroy);
     rc = process_file_open(process, path, flags, &file->vfs);
