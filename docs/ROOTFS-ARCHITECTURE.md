@@ -57,10 +57,25 @@ The native BIOS legacy-ATA path now resolves and mounts the root, then attaches 
 
 1. Enumerate supported storage controllers for UEFI/GRUB boots and retain immutable device/port identity. The current EDD3 path is a native BIOS locator; unsupported PCI-native IDE, AHCI and NVMe paths must continue to fail closed.
 2. Generate and install the fixed v1 `/init.manifest` for the release's exact `/init` bytes using the owner's matching private key. Kernel verification, immutable key lookup, one-shot authorization, BSP-pinned first CPL3 thread publication, and production scheduler handoff are implemented; a real release manifest and positive signed-init boot acceptance remain required.
-3. Add user-visible file-open/chdir syscall ABI and safe user-pointer handling; the current process chdir operation is kernel-internal.
+3. The v1 user-visible CHDIR, FILE_OPEN, FILE_READ, and FILE_WRITE syscall ABI is now implemented with CPL3 checks, bounded user-path copying, process-root/cwd resolution, retained file objects, capability-gated handles, and validated user buffers. HANDLE_CLOSE closes file handles when their final duplicated/transfer reference is released. File open currently supports existing regular files only; create, directory handles, append, and I/O requests larger than 4096 bytes are intentionally rejected. Positive CPL3 filesystem QEMU acceptance remains required.
 4. Validate native BIOS and UEFI boot, failure rollback, storage I/O faults, SMP lifetime races, and multi-vCPU runtime behavior on the final integrated revision.
 
 No FAT/exFAT boot-root fallback is permitted.
+
+## User file syscall contract
+
+The v1 syscall numbers are stable in `include/abi/syscall.h`:
+
+| Syscall | Number | Arguments | Result |
+| --- | ---: | --- | --- |
+| `CHDIR` | 9 | `RDI=path` | 0 on success |
+| `FILE_OPEN` | 10 | `RDI=path, RSI=flags` | capability handle |
+| `FILE_READ` | 11 | `RDI=handle, RSI=buffer, RDX=count` | bytes read |
+| `FILE_WRITE` | 12 | `RDI=handle, RSI=buffer, RDX=count` | bytes written |
+
+Open flags are `PROSENJIT_OPEN_READ` and `PROSENJIT_OPEN_WRITE`. File handles carry only the corresponding read/write capability rights. The existing `HANDLE_CLOSE` syscall closes a file handle; duplicated handles share the same open-file description and the underlying VFS file closes only after the final object reference is released. A provider close failure retains the wrapper and VFS state in a deferred retry queue rather than freeing live provider memory.
+
+Each file I/O syscall is bounded to 4096 bytes. The kernel validates the complete user range and copies through the address-space-aware usercopy helpers; it never passes a user pointer directly to a filesystem provider. Process opens resolve absolute names from the process root and relative names from cwd. `O_CREATE`, `O_DIRECTORY`, and `O_APPEND` are not part of this v1 ABI and fail closed.
 
 ## Immutable signed-init trust
 
