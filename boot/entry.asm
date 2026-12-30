@@ -842,7 +842,7 @@ user_test_entry:
     lea rsi, [r14 + 176]
     mov rdx, 3
     int 0x80
-    cmp rax, -13
+    cmp rax, -9                  ; Capability mismatch is reported as EBADF.
     jne .user_halt
     mov rax, 3
     mov rdi, r15
