@@ -6,7 +6,7 @@ AS := nasm
 CFLAGS := -m64 -march=x86-64 -mtune=generic -mno-bmi2 -ffreestanding -fno-pie -fno-stack-protector -mno-red-zone -mno-sse -mno-mmx -Wall -Wextra -Werror -O2
 LDFLAGS := -nostdlib -z max-page-size=0x1000
 
-.PHONY: all iso clean run desktop-unit-test paint-unit-test desktop-abi-test desktop-tests security-service-test pmm-concurrency-test paging-lock-contract-test framebuffer-unit-test driver-registry-concurrency-test usb-descriptor-test netdev-concurrency-test input-unit-test rootfs-lifecycle-test init-manifest-tool-test
+.PHONY: all iso clean run desktop-unit-test paint-unit-test desktop-abi-test desktop-tests security-service-test pmm-concurrency-test paging-lock-contract-test framebuffer-unit-test driver-registry-concurrency-test usb-descriptor-test netdev-concurrency-test input-unit-test rootfs-lifecycle-test init-manifest-tool-test rootfs-host-tests
 
 all: iso
 
@@ -81,3 +81,7 @@ rootfs-lifecycle-test:
 # Offline Ed25519 manifest signer tests use ephemeral test keys only; no owner key is needed.
 init-manifest-tool-test:
 	python3 tests/test_create_init_manifest.py
+
+# Focused native-root host regressions; the full build script also runs these suites.
+rootfs-host-tests: rootfs-lifecycle-test init-manifest-tool-test
+	bash scripts/test_rootfs_architecture_contract.sh
