@@ -2304,8 +2304,7 @@ static int vfs_process_file_open_ctx(struct pros_vfs_mount *mount,
         if (rc != PROS_VFS_OK)
             goto out;
         if (!created || !created->initialized || created->mount != mount ||
-            created->type != PROS_VFS_NODE_FILE ||
-            vfs_vnode_within_root(process_root, created) != PROS_VFS_OK) {
+            created->type != PROS_VFS_NODE_FILE || created->parent != parent) {
             rc = PROS_VFS_EIO;
             goto out;
         }
@@ -2597,6 +2596,15 @@ struct vfs_selftest_node {
     uint16_t mode;
 };
 
+static struct pros_vfs_vnode vfs_selftest_created_node;
+static struct vfs_selftest_node vfs_selftest_created_node_data;
+static char vfs_selftest_created_node_name[PROS_VFS_NAME_MAX + 1u];
+static struct pros_vfs_vnode *vfs_selftest_last_create_parent;
+
+static int vfs_selftest_create(struct pros_vfs_vnode *parent, const char *name,
+                               struct pros_vfs_vnode **result,
+                               const struct pros_vfs_credentials *auth);
+
 static int vfs_selftest_lookup(struct pros_vfs_vnode *parent, const char *name,
                                struct pros_vfs_vnode **result)
 {
@@ -2817,6 +2825,7 @@ static int vfs_selftest_vnode_init_child(
 static const struct pros_vfs_vnode_ops vfs_selftest_vnode_ops = {
     .lookup = vfs_selftest_lookup,
     .readdir = vfs_selftest_readdir,
+    .create = vfs_selftest_create,
     .release = vfs_selftest_vnode_release,
     .get_metadata = vfs_selftest_get_metadata,
     .set_metadata = vfs_selftest_set_metadata
@@ -2833,6 +2842,58 @@ static const struct pros_vfs_file_ops vfs_selftest_read_error_ops = {
     .read = vfs_selftest_read_error_file,
     .close = vfs_selftest_close_file
 };
+
+static int vfs_selftest_create(struct pros_vfs_vnode *parent,
+                               const char *name,
+                               struct pros_vfs_vnode **result,
+                               const struct pros_vfs_credentials *auth)
+{
+    struct vfs_selftest_node *directory;
+    uint32_t length = 0u;
+    struct pros_vfs_vnode **slot;
+    static const uint8_t empty_data[] = "";
+
+    if (!parent || !name || !result || !auth ||
+        parent->type != PROS_VFS_NODE_DIRECTORY ||
+        !parent->private_data)
+        return PROS_VFS_EINVAL;
+    *result = 0;
+    vfs_selftest_last_create_parent = parent;
+    directory = (struct vfs_selftest_node *)parent->private_data;
+    while (length <= PROS_VFS_NAME_MAX && name[length] != '\0')
+        ++length;
+    if (length == 0u || length > PROS_VFS_NAME_MAX)
+        return PROS_VFS_EINVAL;
+    if (directory->child0 && directory->child1)
+        return PROS_VFS_ENOSPC;
+    slot = directory->child0 ? &directory->child1 : &directory->child0;
+    for (uint32_t i = 0u; i < length; ++i)
+        vfs_selftest_created_node_name[i] = name[i];
+    vfs_selftest_created_node_name[length] = '\0';
+    vfs_selftest_created_node_data = (struct vfs_selftest_node){
+        vfs_selftest_created_node_name, PROS_VFS_NODE_FILE,
+        empty_data, 0u, 0, 0, auth->uid, auth->gid, 0600u
+    };
+    if (vfs_selftest_vnode_init_child(
+            &vfs_selftest_created_node, parent->mount, parent,
+            PROS_VFS_NODE_FILE, &vfs_selftest_vnode_ops,
+            &vfs_selftest_file_ops, &vfs_selftest_created_node_data, 0u) !=
+        PROS_VFS_OK)
+        return PROS_VFS_EIO;
+    if (vfs_vnode_set_metadata(&vfs_selftest_created_node, 0600u,
+                               auth->uid, auth->gid) != PROS_VFS_OK) {
+        (void)vfs_vnode_put(&vfs_selftest_created_node);
+        return PROS_VFS_EIO;
+    }
+    *slot = &vfs_selftest_created_node; /* Directory owns the initial ref. */
+    if (vfs_vnode_get(&vfs_selftest_created_node) != PROS_VFS_OK) {
+        *slot = 0;
+        (void)vfs_vnode_put(&vfs_selftest_created_node);
+        return PROS_VFS_EINVAL;
+    }
+    *result = &vfs_selftest_created_node; /* Caller owns a second ref. */
+    return PROS_VFS_OK;
+}
 
 static int vfs_vnode_api_selftest(void)
 {
@@ -3043,13 +3104,36 @@ static int vfs_vnode_api_selftest(void)
             PROS_VFS_OK ||
         vfs_file_close(&file) != PROS_VFS_OK)
         return -10496;
-    /* A missing file may only be created through the process-rooted parent. */
+    /* A missing file is created beneath the process cwd, not mount root. */
+    vfs_selftest_last_create_parent = 0;
     if (vfs_process_file_open_ctx(&mount, &etc_node, &nested_node,
                                   "new-file", PROS_VFS_O_WRITE |
                                   PROS_VFS_O_CREATE,
                                   &vfs_kernel_credentials, &file) !=
-            PROS_VFS_ENOSYS)
+            PROS_VFS_OK ||
+        file.vnode != &vfs_selftest_created_node ||
+        vfs_selftest_last_create_parent != &nested_node ||
+        vfs_selftest_created_node.parent != &nested_node ||
+        vfs_file_close(&file) != PROS_VFS_OK)
         return -10497;
+    /* Reopening an existing name with CREATE must not replace its inode. */
+    if (vfs_process_file_open_ctx(&mount, &etc_node, &nested_node,
+                                  "new-file", PROS_VFS_O_READ |
+                                  PROS_VFS_O_CREATE,
+                                  &vfs_kernel_credentials, &file) !=
+            PROS_VFS_OK ||
+        file.vnode != &vfs_selftest_created_node ||
+        vfs_file_close(&file) != PROS_VFS_OK)
+        return -104971;
+    /* Excess parent traversal clamps at the process root, never mount root. */
+    vfs_selftest_last_create_parent = 0;
+    if (vfs_process_file_open_ctx(&mount, &etc_node, &nested_node,
+                                  "../../../outside", PROS_VFS_O_WRITE |
+                                  PROS_VFS_O_CREATE,
+                                  &vfs_kernel_credentials, &file) !=
+            PROS_VFS_ENOSPC ||
+        vfs_selftest_last_create_parent != &etc_node)
+        return -104972;
     /* Append is a write-only extension and must not be accepted for read-only opens. */
     if (vfs_process_file_open_ctx(&mount, &etc_node, &nested_node, "/config",
                                   PROS_VFS_O_READ | PROS_VFS_O_APPEND,
@@ -3623,6 +3707,10 @@ permission_actor_out:
      * a parent reference, so the mount cannot be deactivated until these are
      * released as well as the open file handle.
      */
+    if (vfs_selftest_created_node.initialized) {
+        nested_data.child1 = 0;
+        (void)vfs_vnode_put(&vfs_selftest_created_node);
+    }
     vfs_vnode_put(&nested_file_node);
     vfs_vnode_put(&nested_node);
     vfs_vnode_put(&config_node);
