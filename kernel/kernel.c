@@ -4962,11 +4962,15 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         {
             static const uint8_t syscall_seed[] = { 'r', 'o', 'o', 't', 'f', 's' };
             if (!init_process.fs_identity_valid ||
+                vfs_kernel_chown(init_process.root_mount, "/",
+                    init_process.fs_uid, init_process.fs_gid) != PROS_VFS_OK ||
+                vfs_kernel_chmod(init_process.root_mount, "/", 0700u) !=
+                    PROS_VFS_OK ||
                 vfs_kernel_file_open(init_process.root_mount,
                     "/rootfs-syscall-test.txt",
                     PROS_VFS_O_WRITE | PROS_VFS_O_CREATE,
                     &native_file) != PROS_VFS_OK) {
-                native_storage_fail("RootFS syscall acceptance fixture open", -31);
+                native_storage_fail("RootFS syscall acceptance fixture root permissions/open", -31);
             }
             done = 0u;
             native_rc = vfs_file_write(&native_file, syscall_seed,
