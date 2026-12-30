@@ -8,10 +8,23 @@ int main(void)
         .vendor_id = 0x8086u, .device_id = 0x1E31u
     };
     struct pros_pci_device b = a;
+    struct pros_pci_device nvme = a;
+    struct pros_pci_device ahci = a;
     uint64_t ia = pros_pci_dma_identity(&a);
     uint64_t ib;
     b.function = 1u;
     ib = pros_pci_dma_identity(&b);
+    /* Requester identity is independent of PCI class: NVMe and AHCI
+     * controllers use the same generic BDF/vendor/device encoding. */
+    nvme.class_code = 0x01u;
+    nvme.subclass = 0x08u;
+    nvme.prog_if = 0x02u;
+    ahci.class_code = 0x01u;
+    ahci.subclass = 0x06u;
+    ahci.prog_if = 0x01u;
+    if (pros_pci_dma_identity(&nvme) != ia ||
+        pros_pci_dma_identity(&ahci) != ia)
+        return 5;
     if (ia == 0u || ib == 0u || ia == ib) {
         fprintf(stderr, "PCI DMA requester identity collision\n");
         return 1;
@@ -28,6 +41,6 @@ int main(void)
     b.function = 8u;
     if (pros_pci_dma_identity(&b) != 0u)
         return 4;
-    puts("PCI DMA requester identity tests passed");
+    puts("Generic PCI DMA requester identity tests passed");
     return 0;
 }
