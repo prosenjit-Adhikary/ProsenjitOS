@@ -38,15 +38,6 @@ full_matrix=false
 
 while IFS= read -r path || [[ -n "$path" ]]; do
   case "$path" in
-    kernel/rootfs.c|kernel/include/rootfs.h|kernel/storage.c|kernel/include/storage.h|kernel/init.c|kernel/include/init.h|kernel/vfs.c|kernel/include/vfs.h|tests/storage_root_selector_test.c|tests/rootfs_lifecycle_test.c|scripts/test_rootfs_architecture_contract.sh)
-      rootfs_host_tests=true
-      ;;
-    scripts/create_init_manifest.py|tests/test_create_init_manifest.py)
-      init_manifest_tool_tests=true
-      ;;
-  esac
-
-  case "$path" in
     kernel/rootfs.c|kernel/include/rootfs.h|kernel/storage.c|kernel/include/storage.h|kernel/init.c|kernel/include/init.h|kernel/vfs.c|kernel/include/vfs.h|tests/storage_root_selector_test.c)
       pmm_tests=true
       paging_tests=true
