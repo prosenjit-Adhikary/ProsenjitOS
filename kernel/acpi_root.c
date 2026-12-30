@@ -143,12 +143,13 @@ int pros_acpi_find_madt(const void *rsdp, size_t rsdp_bytes,
     {
         uint8_t found_madt = 0u;
         uint8_t found_dmar = 0u;
+        uint8_t found_ivrs = 0u;
         for (uint32_t i = 0u; i < entry_count; ++i) {
             uint64_t candidate_phys;
             const uint8_t *candidate_header = 0;
             const uint8_t *candidate = 0;
             uint32_t candidate_length;
-            uint8_t is_madt, is_dmar;
+            uint8_t is_madt, is_dmar, is_ivrs;
 
             if (use_xsdt) {
                 candidate_phys = read_le64(root + PROS_ACPI_ROOT_HEADER_SIZE +
@@ -170,9 +171,13 @@ int pros_acpi_find_madt(const void *rsdp, size_t rsdp_bytes,
             is_dmar = (uint8_t)(candidate_header[0] == 'D' &&
                 candidate_header[1] == 'M' && candidate_header[2] == 'A' &&
                 candidate_header[3] == 'R');
-            if (!is_madt && !is_dmar)
+            is_ivrs = (uint8_t)(candidate_header[0] == 'I' &&
+                candidate_header[1] == 'V' && candidate_header[2] == 'R' &&
+                candidate_header[3] == 'S');
+            if (!is_madt && !is_dmar && !is_ivrs)
                 continue;
-            if ((is_madt && found_madt) || (is_dmar && found_dmar))
+            if ((is_madt && found_madt) || (is_dmar && found_dmar) ||
+                (is_ivrs && found_ivrs))
                 return PROS_ACPI_ROOT_EFORMAT;
 
             rc = map_table(reader, reader_context, candidate_phys,
@@ -180,17 +185,22 @@ int pros_acpi_find_madt(const void *rsdp, size_t rsdp_bytes,
             if (rc != PROS_ACPI_ROOT_OK)
                 return rc;
             if ((is_madt && candidate_length < 44u) ||
-                (is_dmar && candidate_length < 40u))
+                (is_dmar && candidate_length < 40u) ||
+                (is_ivrs && candidate_length < PROS_ACPI_ROOT_HEADER_SIZE))
                 return PROS_ACPI_ROOT_EFORMAT;
 
             if (is_madt) {
                 result.madt_phys = candidate_phys;
                 result.madt_length = candidate_length;
                 found_madt = 1u;
-            } else {
+            } else if (is_dmar) {
                 result.dmar_phys = candidate_phys;
                 result.dmar_length = candidate_length;
                 found_dmar = 1u;
+            } else {
+                result.ivrs_phys = candidate_phys;
+                result.ivrs_length = candidate_length;
+                found_ivrs = 1u;
             }
         }
         if (!found_madt)
