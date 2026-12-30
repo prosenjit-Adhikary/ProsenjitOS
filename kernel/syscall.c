@@ -686,7 +686,7 @@ ipc_receive_retry:
             if (process_grant_handle(process, pros_file_object_base(file), rights,
                                      &handle) != 0 ||
                 handle == PROSENJIT_HANDLE_INVALID) {
-                (void)object_release(&file->object);
+                (void)object_release(pros_file_object_base(file));
                 (void)object_release(&process->object);
                 registers[0] = PROSENJIT_SYSCALL_EPERM;
                 return;
