@@ -4761,7 +4761,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             partition_trace_find(&native_partition_view, 0u, 0u,
                                  &translated_lba, &trace_count) !=
                 PROS_PARTITION_OK ||
-            translated_lba != native_partition->first_lba ||
+            translated_lba != native_partition.first_lba ||
             block_device_read(&native_partition_view.device,
                               native_partition_view.device.sector_count,
                               1u, sector) != PROS_BLOCK_EINVAL) {
