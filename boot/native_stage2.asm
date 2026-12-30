@@ -530,9 +530,12 @@ collect_bios_edd:
     mov byte [edd_valid], 1
     test word [edd_features], 0x0004
     jz .done
-    cmp word [edd_params], 0x0042
+    ; AH=48h may report only the 0x001E base-table length even when
+    ; the caller supplied 0x0042 bytes and firmware populated EDD3 at +0x1E.
+    ; The EDD3 signature, declared path length, reserved bytes and checksum
+    ; below validate the extension independently of this returned base size.
+    cmp word [edd_params], 0x001E
     jb .done
-
 
     call validate_edd30_path
     cmp byte [edd_path_valid], 1
