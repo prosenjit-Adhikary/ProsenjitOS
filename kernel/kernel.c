@@ -4952,6 +4952,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: xHCI capability/register bounds self-test passed\n");
+    if (pros_xhci_controller_owner_selftest() != PROS_USB_XHCI_OK) {
+        serial_write("ProsenjitOS: ERROR xHCI controller owner/detach gate self-test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: xHCI controller owner/detach gate self-test passed\n");
     {
         int xhci_resource_rc = pros_xhci_dma_resources_selftest();
         if (xhci_resource_rc != PROS_USB_XHCI_OK) {
