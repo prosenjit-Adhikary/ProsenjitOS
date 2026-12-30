@@ -775,7 +775,7 @@ __attribute__((noreturn)) void thread_scheduler_idle(void)
     {
         uint64_t registry_flags = thread_registry_lock_acquire();
         if (__atomic_load_n(&thread_bootstrap_retired_process,
-                            __ATOMIC_ACQUIRE) != 0u)
+                            __ATOMIC_ACQUIRE) != NULL)
             thread_segment_state_fail_closed();
         /* Serialize this permanent admission fence with thread_initialize(). */
         __atomic_store_n(&thread_bootstrap_retired_process, retire_process,
@@ -2206,7 +2206,7 @@ int thread_kernel_selftest(void) {
     {
         uint64_t flags = thread_registry_lock_acquire();
         if (__atomic_load_n(&thread_bootstrap_retired_process,
-                            __ATOMIC_ACQUIRE) != 0u) {
+                            __ATOMIC_ACQUIRE) != NULL) {
             thread_registry_lock_release(flags);
             return -10;
         }
