@@ -61,6 +61,11 @@ int main(void)
     assert(pros_directory_object_base(directory) != 0);
     vfs = pros_directory_object_vfs(directory);
     assert(vfs != 0 && vfs->open == 1u);
+    assert(pros_directory_object_io_enter(directory) == PROS_VFS_OK);
+    assert(pros_directory_object_io_enter(directory) == PROS_VFS_EBUSY);
+    pros_directory_object_io_leave(directory);
+    assert(pros_directory_object_io_enter(directory) == PROS_VFS_OK);
+    pros_directory_object_io_leave(directory);
     assert(object_retain(pros_directory_object_base(directory)) == 0);
 
     close_failures = 1u;
