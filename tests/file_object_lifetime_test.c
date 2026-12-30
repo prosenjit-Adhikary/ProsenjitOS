@@ -65,12 +65,12 @@ int main(void)
     pros_file_object_io_leave(file);
     assert(pros_file_object_io_enter(file) == PROS_VFS_OK);
     pros_file_object_io_leave(file);
-    assert(object_retain((struct pros_object *)file) == 0);
+    assert(object_retain(pros_file_object_base(file)) == 0);
 
     close_failures = 1u;
-    assert(object_release((struct pros_object *)file) == 0);
+    assert(object_release(pros_file_object_base(file)) == 0);
     assert(free_calls == 0u);
-    assert(object_release((struct pros_object *)file) == 0);
+    assert(object_release(pros_file_object_base(file)) == 0);
     assert(close_calls == 1u && free_calls == 0u);
 
     /* A transient provider close failure must retain the wrapper for retry. */
@@ -80,7 +80,7 @@ int main(void)
     close_failures = 0u;
     assert(pros_file_object_create(&process, "/inside", PROS_VFS_O_READ,
                                    &file) == PROS_VFS_OK);
-    assert(object_release((struct pros_object *)file) == 0);
+    assert(object_release(pros_file_object_base(file)) == 0);
     assert(close_calls == 3u && free_calls == 2u);
 
     open_result = PROS_VFS_EPERM;
