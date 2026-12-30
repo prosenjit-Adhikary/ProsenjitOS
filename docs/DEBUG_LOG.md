@@ -2531,3 +2531,20 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Runner note: the workflow selected GitHub-hosted Ubuntu rather than the self-hosted office runner because `RUNNER_STATUS_TOKEN` was empty/unavailable. All recorded checks above ran on the hosted runner; no claim is made that the office runner executed this matrix.
 - Integration control: PR #979 shares files with older #971/#972/#977 branches but their commit graphs diverge; do not merge those PRs independently without content-level reconciliation. PR #980 contains the same `pci_map_mmio_bar_resource()` xHCI BAR-snapshot call already present in #979; avoid duplicating that implementation. The DMA/xHCI chain (#981/#982/#984–#990) has its own exact-head Build/Security evidence and dependency order; it remains a separate stack.
 - Scope boundary remains unchanged: passing QEMU/host tests validates the native SMP-safe driver registry/input foundation, not a complete physical hardware driver catalogue. USB HID decoding is tested, but live xHCI HID interrupt-IN delivery/hotplug is not yet implemented; no production physical NIC, AHCI/NVMe, GPU, audio or Windows/Linux binary driver loading is claimed.
+
+
+## 2026-12-30 — Generic DMA + native driver/SMP integration baseline
+
+- Temporary integration branch: `integration/native-driver-dma-20261230`; validated source head for this baseline: `5b4940fef58894d3281eba9edd3271e0bcdbddf2` (PR #994). This is a non-main integration PR; PR #979 and PR #981 source branches remain unchanged.
+- Build/Boot workflow [run 52708066418](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/52708066418): SUCCESS, 33/33 steps, zero failures, zero skipped. Security Architecture [run 52708066438](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/52708066438): SUCCESS.
+- Exact repeated SMP evidence: `SMP_REPEAT_SERIES_PASS vcpus=2 passed=50 failed=0 candidate=831cd8fc631a458bba08fc83d3dd72236b1affcd`; `SMP_REPEAT_SERIES_PASS vcpus=4 passed=50 failed=0 candidate=831cd8fc631a458bba08fc83d3dd72236b1affcd`; final `SMP_V1_REPEAT_ACCEPTANCE_PASS candidate=831cd8fc631a458bba08fc83d3dd72236b1affcd source=5b4940fef58894d3281eba9edd3271e0bcdbddf2 iso_sha=a40f3fa926053bd6666c6e6392fda18847de8a71f3886b470731699085684046 2-vcpu=50/50 4-vcpu=50/50`.
+- Generic DMA ownership/mask/sync in-kernel self-test passed, including 32/64-bit masks, segment boundaries, pin/unpin, stale descriptor rejection, busy-free refusal, range checks and PMM free-page accounting.
+- Native BIOS ATA PIO → MBR → ProsenjitFS persistent mount passed; driver compatibility package and offline driver-bundle admission/dependency/rollback boot self-tests passed.
+- ISO QEMU, UEFI 2-vCPU, UEFI 4-vCPU, supplemental 8-vCPU, Stage-2 EDD and native BIOS QEMU gates all completed successfully on the same tested source SHA. The Build/Boot run had no skipped steps.
+- Runner note: the workflow selected GitHub-hosted Ubuntu because the self-hosted runner status token was unavailable; no claim that the office runner executed this matrix.
+- Next integration slice: PR #982's generic-DMA-backed legacy USB allocation bridge plus CPU-local timer-seqlock retry is now being reconciled on this same temporary branch. It is not covered by the above run yet; a fresh Build/Boot + Security run is required before proceeding to xHCI call-site synchronization.
+
+## 2026-12-30 — PR #979 documentation-head repeat confirmation
+
+- PR #979 documentation-only tested head: `10e46ad6fce3045d6c5f34c2644741120ede149f`; Build/Boot [run 52705973913](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/52705973913) completed SUCCESS with 33/33 steps, no failures and no skips; Security on the same head passed.
+- Exact repeat marker: candidate `3aa28830799dc0ddd205990f4f09ce373b0c9b85`, source `10e46ad6fce3045d6c5f34c2644741120ede149f`, ISO SHA-256 `47f3bb0012d2082f691034ac26e94d1a91a911af3e989231651b5aa43b6a8184`, with 2-vCPU 50/50 and 4-vCPU 50/50.
