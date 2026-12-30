@@ -584,6 +584,55 @@ user_test_entry:
     cmp rax, -14
     jne .user_halt
 
+    ; A read-only handle cannot authorize writes; a write-only handle
+    ; cannot authorize reads. Invalid user output buffers fail before VFS I/O.
+    mov rax, 10
+    lea rdi, [r14 + 128]
+    mov rsi, 1                  ; read-only
+    int 0x80
+    test rax, rax
+    jz .user_halt
+    mov r13, rax
+    mov rax, 12
+    mov rdi, r13
+    lea rsi, [r14 + 176]
+    mov rdx, 1
+    int 0x80
+    cmp rax, -10                ; PROSENJIT_SYSCALL_EBADF
+    jne .user_halt
+    mov rax, 11
+    mov rdi, r13
+    xor rsi, rsi
+    mov rdx, 1
+    int 0x80
+    cmp rax, -14                ; PROSENJIT_SYSCALL_EFAULT
+    jne .user_halt
+    mov rax, 3
+    mov rdi, r13
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+
+    mov rax, 10
+    lea rdi, [r14 + 128]
+    mov rsi, 2                  ; write-only
+    int 0x80
+    test rax, rax
+    jz .user_halt
+    mov r13, rax
+    mov rax, 11
+    mov rdi, r13
+    lea rsi, [r14 + 176]
+    mov rdx, 1
+    int 0x80
+    cmp rax, -10                ; PROSENJIT_SYSCALL_EBADF
+    jne .user_halt
+    mov rax, 3
+    mov rdi, r13
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+
 .skip_rootfs_file_syscalls:
     ; AP user workers can publish the shared marker before this BSP
     ; thread resumes. Require both worker startup and two real scheduler-
