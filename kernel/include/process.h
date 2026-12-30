@@ -50,7 +50,9 @@ struct pros_process {
     uint64_t syscall_policy;
     _Atomic uint8_t quarantined;
     uint8_t quarantine_previous_state;
-    uint8_t security_reserved[6];
+    /* One-shot authority produced only by the signed init-image loader. */
+    uint8_t exec_authorized;
+    uint8_t security_reserved[5];
     /* Process-owned VFS context; root/cwd vnode refs pin the mount lifetime. */
     struct pros_vfs_mount *root_mount;
     struct pros_vfs_vnode *root_vnode;
@@ -70,6 +72,8 @@ int process_manager_init(void);
 struct pros_process *process_lookup(uint64_t pid);
 /* Returned process owns one object reference; caller must object_release(). */
 struct pros_process *process_lookup_retain(uint64_t pid);
+/* Retain an exact registered process for a one-shot init authorization. */
+int process_authorization_retain(struct pros_process *process);
 int process_register(struct pros_process *process);
 int process_unregister(struct pros_process *process);
 int process_exit(struct pros_process *process, int32_t exit_code);
