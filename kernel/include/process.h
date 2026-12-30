@@ -89,6 +89,10 @@ int process_attach_published_root(struct pros_process *process);
 /* Return owned root/cwd vnode references; caller must put both exactly once. */
 /* Change cwd using the current process identity and its root-bounded VFS view. */
 int process_chdir(struct pros_process *process, const char *path);
+/* Open a directory in the current process root/cwd; caller owns dir storage. */
+struct pros_vfs_dir;
+int process_dir_open(struct pros_process *process, const char *path,
+                     struct pros_vfs_dir *dir);
 /* Open an existing file in the current process root/cwd; caller owns file storage. */
 int process_file_open(struct pros_process *process, const char *path,
                       uint32_t flags, struct pros_vfs_file *file);
