@@ -84,6 +84,10 @@ _Static_assert(PROSENJIT_OPEN_READ == PROS_VFS_O_READ,
                "user READ flag must match the VFS ABI bit");
 _Static_assert(PROSENJIT_OPEN_WRITE == PROS_VFS_O_WRITE,
                "user WRITE flag must match the VFS ABI bit");
+_Static_assert(PROSENJIT_OPEN_CREATE == PROS_VFS_O_CREATE,
+               "user CREATE flag must match the VFS ABI bit");
+_Static_assert(PROSENJIT_OPEN_APPEND == PROS_VFS_O_APPEND,
+               "user APPEND flag must match the VFS ABI bit");
 
 static int syscall_copy_user_path(struct pros_process *process,
                                   uint64_t user_path,
@@ -635,8 +639,11 @@ ipc_receive_retry:
                 return;
             }
             flags = (uint32_t)registers[4];
-            if ((flags & ~(PROSENJIT_OPEN_READ | PROSENJIT_OPEN_WRITE)) != 0u ||
-                (flags & (PROSENJIT_OPEN_READ | PROSENJIT_OPEN_WRITE)) == 0u) {
+            if ((flags & ~(PROSENJIT_OPEN_READ | PROSENJIT_OPEN_WRITE |
+                              PROSENJIT_OPEN_CREATE | PROSENJIT_OPEN_APPEND)) != 0u ||
+                (flags & (PROSENJIT_OPEN_READ | PROSENJIT_OPEN_WRITE)) == 0u ||
+                ((flags & PROSENJIT_OPEN_APPEND) != 0u &&
+                 (flags & PROSENJIT_OPEN_WRITE) == 0u)) {
                 registers[0] = PROSENJIT_SYSCALL_EINVAL;
                 return;
             }
