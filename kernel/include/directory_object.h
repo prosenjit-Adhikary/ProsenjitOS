@@ -16,5 +16,7 @@ struct pros_object *pros_directory_object_base(
 struct pros_vfs_dir *pros_directory_object_vfs(
     struct pros_directory_object *directory);
 void pros_directory_object_reap_deferred(void);
+int pros_directory_object_io_enter(struct pros_directory_object *directory);
+void pros_directory_object_io_leave(struct pros_directory_object *directory);
 
 #endif
