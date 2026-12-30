@@ -85,3 +85,16 @@ This remains a transitional kernel-owned USB DMA identity, not per-controller
 isolation. The legacy API has no controller argument. Controller-specific DMA
 devices and completion-aware pin/unpin ownership still need to be integrated
 before the bridge can be retired.
+
+
+## xHCI bulk synchronization bridge
+
+The legacy USB DMA wrapper exposes range-checked CPU/device synchronization
+operations backed by the generic DMA registry. The current xHCI bulk path
+orders the bounce payload and transfer-ring descriptors before ringing the
+endpoint doorbell, and synchronizes the event ring before CPU consumption. A
+successful bulk-IN completion synchronizes the received payload before it is
+copied to the caller. These operations currently provide x86 ordering barriers
+on coherent memory; they do not imply non-coherent cache maintenance. Other
+xHCI command/control paths still require a complete call-site migration before
+this synchronization contract can be considered universal.
