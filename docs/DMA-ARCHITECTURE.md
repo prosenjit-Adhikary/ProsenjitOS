@@ -145,3 +145,43 @@ the endpoint doorbell. Control payloads are synchronized in the correct
 direction before submission and IN payloads are synchronized for CPU access
 after successful completion. An EP0 synchronization/completion failure latches
 an EP0-poison flag to prevent reuse of uncertain transfer state, including after timeout.
+
+
+## xHCI controller DMA quiescence and release
+
+Published controller/device DMA allocations remain pinned until
+`pros_xhci_controller_quiesce()` succeeds. The operation first closes MSC
+block-I/O admission and refuses to proceed while a callback remains in flight.
+It then excludes the shared xHCI event/command/transfer path, performs a
+bounded controller halt and HCRST sequence, disables PCI bus mastering, reads
+the PCI command register back, and verifies RUN=0 plus HCHalted=1. Any timeout,
+lock contention, or failed readback leaves the DMA owner pinned and retryable;
+no error path treats a partial halt as proof of safety.
+
+After that proof, `pros_xhci_dma_resources_release()` may release the device
+slot's EP0/context/bulk/bounce allocations and the controller's DCBAA, command
+ring, event ring, ERST, and scratchpad allocations. The embedded MSC callback
+object is retained in its owner so a previously obtained block-device pointer
+continues to fail closed after detach instead of dereferencing freed callback
+state. This is controller shutdown/release only; it does not implement a
+hotplug worker, disconnect-event consumer, or reconnect generation protocol.
+
+
+A resources owner that has released hardware-published DMA is marked
+`retired` and must not be zeroed or reused for a later controller/device
+instance. Its embedded MSC callback object remains as a tombstone so cached
+block-device pointers cannot become valid again through address reuse. A
+future reconnect path must allocate a fresh owner and use explicit generation
+ownership before reusing any slot or callback storage.
+
+The caller-provided `pros_xhci_dma_resources` storage itself must remain
+alive as a tombstone after published-DMA release. Do not place a retired owner
+on a transient stack frame or reuse its address; allocate a fresh owner for a
+new controller instance. This lifetime rule is necessary because the block
+registry API can hand out cached pointers that outlive unregister.
+
+
+The public `pros_xhci_controller_shutdown()` entry point composes the
+quiescence proof and resource release. It is safe to retry after a release
+failure: a completed proof is retained while any remaining DMA owner stays
+pinned, and the retry skips controller restart/reset and resumes release.

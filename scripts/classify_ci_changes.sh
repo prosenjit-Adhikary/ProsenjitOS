@@ -281,6 +281,16 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # xHCI/MSC DMA ownership is exercised by both boot protocols. A change to
+  # controller teardown must run native BIOS QEMU as well as the ISO runtime.
+  case "$path" in
+    kernel/usb_xhci.c|kernel/include/usb_xhci.h|kernel/usb_msc.c|kernel/include/usb_msc.h)
+      doc_check=true
+      native_build=true
+      native_boot=true
+      ;;
+  esac
+
   # Generic DMA ownership, mask, and synchronization contracts are boot-tested
   # through both loader paths before any storage controller may consume them.
   case "$path" in
