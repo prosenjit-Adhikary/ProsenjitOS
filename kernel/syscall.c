@@ -225,7 +225,6 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
     /* Retry deferred provider closes only after entry/segment validation. */
     pros_file_object_reap_deferred();
     pros_directory_object_reap_deferred();
-    pros_directory_object_reap_deferred();
 
     struct pros_process *policy_process = process_current();
     uint64_t syscall_number = registers[0];
