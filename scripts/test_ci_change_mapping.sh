@@ -263,7 +263,7 @@ run_case ticket-lock-host-test tests/ticket_lock_test.c \
   doc_check true kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
 
 run_case pci-lock-runtime kernel/pci.c \
-  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true pmm_tests true paging_tests true
 
 run_case ticket-lock-kernel-header kernel/include/ticket_lock.h \
   doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
@@ -465,7 +465,7 @@ run_case ipc-channel-host-test tests/ipc_lifetime_test.c \
 
 
 run_case pci-lock-runtime kernel/pci.c \
-  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true pmm_tests true paging_tests true
 
 run_case ticket-lock-kernel-header kernel/include/ticket_lock.h \
   doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
