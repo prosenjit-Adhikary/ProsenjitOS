@@ -275,18 +275,10 @@ static int vtd_device_id_valid(uint64_t device_id)
      * forthcoming native block drivers and still cannot bus-master until
      * they explicitly map buffers through this backend.
      */
-    {
-        uint8_t class_code = (uint8_t)(class_reg >> 24);
-        uint8_t subclass = (uint8_t)(class_reg >> 16);
-        uint8_t prog_if = (uint8_t)(class_reg >> 8);
-        int xhci = class_code == 0x0Cu && subclass == 0x03u &&
-                   prog_if == 0x30u;
-        int ahci = class_code == 0x01u && subclass == 0x06u &&
-                   prog_if == 0x01u;
-        int nvme = class_code == 0x01u && subclass == 0x08u &&
-                   prog_if == 0x02u;
-        return xhci || ahci || nvme;
-    }
+    return pros_pci_dma_class_supported(
+        (uint8_t)(class_reg >> 24),
+        (uint8_t)(class_reg >> 16),
+        (uint8_t)(class_reg >> 8));
 }
 
 static struct vtd_domain *vtd_find_domain(uint64_t device_id)
