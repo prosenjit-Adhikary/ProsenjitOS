@@ -15,7 +15,6 @@ struct pros_file_object {
 static struct pros_ticket_lock deferred_lock = PROS_TICKET_LOCK_INITIALIZER;
 static struct pros_file_object *deferred_head;
 static struct pros_file_object *deferred_tail;
-static uint64_t deferred_close_failures;
 
 static void file_object_defer(struct pros_file_object *file)
 {
@@ -26,7 +25,6 @@ static void file_object_defer(struct pros_file_object *file)
     else
         deferred_head = file;
     deferred_tail = file;
-    ++deferred_close_failures;
     pros_ticket_lock_release(&deferred_lock, flags);
 }
 
