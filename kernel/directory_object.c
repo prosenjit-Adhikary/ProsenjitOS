@@ -57,6 +57,7 @@ int pros_directory_object_create(struct pros_process *process,
     if (!directory)
         return PROS_VFS_ENOMEM;
     memset(directory, 0, sizeof(*directory));
+    atomic_init(&directory->operation_busy, 0u);
     object_init_with_destructor(&directory->object,
                                 PROS_OBJECT_DIRECTORY,
                                 directory_object_destroy);
