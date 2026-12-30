@@ -2,6 +2,7 @@
 #include "heap.h"
 #include "security_exec.h"
 #include "init_manifest.h"
+#include "init_trust_store.h"
 #include "thread.h"
 
 static int init_read_exact_file(struct pros_vfs_mount *mount,
@@ -273,5 +274,7 @@ int pros_init_selftest(void)
     if (pros_init_start(0, &result, &thread, 1u) != PROS_INIT_EINVAL ||
         thread.kernel_stack_base || thread.registry_next)
         return -2;
+    if (pros_init_trust_store_selftest() != 0)
+        return -3;
     return PROS_INIT_OK;
 }
