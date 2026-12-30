@@ -1632,22 +1632,50 @@ int pros_driver_compat_selftest(void)
             return PROS_DRIVER_EIO;
         }
     }
-    compat_selftest_stage = 320u;
-    if (pkg.status != PROS_COMPAT_STATUS_INSPECTED ||
-        pkg.id_count != 3u ||
-        pkg.vendor_id != 0x1234 || pkg.device_id != 0x5678 ||
-        pkg.model != PROS_COMPAT_MODEL_NDIS ||
-        pkg.provider[0] == 0 || pkg.driver_ver[0] == 0 || pkg.class_name[0] == 0 ||
-        !pkg.manufacturer_valid || pkg.model_map_count != 2u ||
-        pkg.model_sections[0][0] == 0 || pkg.model_sections[1][0] == 0 ||
-        pkg.model_sections[2][0] != 0 ||
-        pkg.model_id_counts[0] != 3u || pkg.model_id_counts[1] != 0u ||
-        pkg.model_id_counts[2] != 0u ||
-        !pkg.subsys_valid || pkg.subsys_id != 0x11223344u ||
-        !pkg.revision_valid || pkg.revision != 0x02u) {
+    if (pkg.status != PROS_COMPAT_STATUS_INSPECTED) {
         compat_selftest_stage = 321u;
         return PROS_DRIVER_EIO;
     }
+    if (pkg.id_count != 3u) {
+        compat_selftest_stage = 322u;
+        return PROS_DRIVER_EIO;
+    }
+    if (pkg.vendor_id != 0x1234 || pkg.device_id != 0x5678) {
+        compat_selftest_stage = 323u;
+        return PROS_DRIVER_EIO;
+    }
+    if (pkg.model != PROS_COMPAT_MODEL_NDIS) {
+        compat_selftest_stage = 324u;
+        return PROS_DRIVER_EIO;
+    }
+    if (pkg.provider[0] == 0 || pkg.driver_ver[0] == 0 ||
+        pkg.class_name[0] == 0) {
+        compat_selftest_stage = 325u;
+        return PROS_DRIVER_EIO;
+    }
+    if (!pkg.manufacturer_valid || pkg.model_map_count != 2u) {
+        compat_selftest_stage = 326u;
+        return PROS_DRIVER_EIO;
+    }
+    if (pkg.model_sections[0][0] == 0 ||
+        pkg.model_sections[1][0] == 0 || pkg.model_sections[2][0] != 0) {
+        compat_selftest_stage = 327u;
+        return PROS_DRIVER_EIO;
+    }
+    if (pkg.model_id_counts[0] != 3u ||
+        pkg.model_id_counts[1] != 0u || pkg.model_id_counts[2] != 0u) {
+        compat_selftest_stage = 328u;
+        return PROS_DRIVER_EIO;
+    }
+    if (!pkg.subsys_valid || pkg.subsys_id != 0x11223344u) {
+        compat_selftest_stage = 329u;
+        return PROS_DRIVER_EIO;
+    }
+    if (!pkg.revision_valid || pkg.revision != 0x02u) {
+        compat_selftest_stage = 330u;
+        return PROS_DRIVER_EIO;
+    }
+    compat_selftest_stage = 320u;
 
     compat_selftest_stage = 4u;
     /*
