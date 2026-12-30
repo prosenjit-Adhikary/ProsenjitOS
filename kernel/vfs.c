@@ -613,8 +613,12 @@ int vfs_file_init(struct pros_vfs_file *file,
                   const struct pros_vfs_file_ops *ops,
                   void *private_data, uint32_t flags)
 {
-    if (!file || !mount || !mount->active || !ops ||
-        (!ops->read && !ops->read64) || !ops->close)
+    if (!file || !mount || !mount->active || !ops || !ops->close ||
+        (flags & (PROS_VFS_O_READ | PROS_VFS_O_WRITE)) == 0u ||
+        ((flags & PROS_VFS_O_READ) != 0u &&
+         !ops->read && !ops->read64) ||
+        ((flags & PROS_VFS_O_WRITE) != 0u &&
+         !ops->write && !ops->write64))
         return PROS_VFS_EINVAL;
     file->mount = mount;
     file->vnode = 0;
@@ -2199,9 +2203,11 @@ int vfs_process_file_open(struct pros_vfs_mount *mount,
             (void)vfs_vnode_put(vnode);
         return vnode ? PROS_VFS_EISDIR : PROS_VFS_EIO;
     }
-    if (!vnode->file_ops ||
-        (!vnode->file_ops->read && !vnode->file_ops->read64) ||
-        !vnode->file_ops->close) {
+    if (!vnode->file_ops || !vnode->file_ops->close ||
+        ((flags & PROS_VFS_O_READ) != 0u &&
+         !vnode->file_ops->read && !vnode->file_ops->read64) ||
+        ((flags & PROS_VFS_O_WRITE) != 0u &&
+         !vnode->file_ops->write && !vnode->file_ops->write64)) {
         (void)vfs_vnode_put(vnode);
         return PROS_VFS_ENOSYS;
     }
