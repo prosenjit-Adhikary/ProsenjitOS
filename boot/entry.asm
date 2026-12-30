@@ -593,6 +593,13 @@ user_test_entry:
     cmp rax, -14
     jne .user_halt
 
+    mov rax, 10
+    lea rdi, [r14 + 128]
+    mov rsi, 17                 ; READ | APPEND is invalid without WRITE
+    int 0x80
+    cmp rax, -22
+    jne .user_halt
+
     ; A read-only handle cannot authorize writes; a write-only handle
     ; cannot authorize reads. Invalid user output buffers fail before VFS I/O.
     mov rax, 10
