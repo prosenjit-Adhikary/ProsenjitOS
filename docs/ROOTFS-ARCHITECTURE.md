@@ -28,9 +28,9 @@ A failed or busy unmount is retryable. It must not clear the draining barrier or
 
 ## Init-image boundary
 
-The kernel init-image loader acquires an owned snapshot of the published root, validates that its mount and root vnode are still the active directory root, and holds the snapshot while opening, reading, and admitting `/init`. It releases the snapshot before changing the target process address space.
+The production init loader acquires owned process-root/cwd references, reads `/init` and the fixed-size `/init.manifest`, verifies the image digest and domain-separated Ed25519 signature against the immutable kernel trust store, then consumes a one-shot authorization bound to the exact process and image before ELF loading. The authorization is consumed before CPL3 thread initialization and scheduler publication. Missing or invalid metadata fails closed.
 
-This is not production init authorization or launch. The immutable signing-key trust authority and signed-image policy remain separate gates. The loader must not be invoked by normal boot until those gates are complete.
+The loader and first-thread publication path are implemented. A release-specific manifest signed with the owner's matching private key and positive native BIOS/QEMU acceptance are still required before this gate is considered production-validated.
 
 ## Process root/cwd ownership foundation
 
@@ -56,7 +56,7 @@ This is not production init authorization or launch. The immutable signing-key t
 The native BIOS legacy-ATA path now resolves and mounts the root, then attaches the initial process. A complete cross-firmware native root boot still requires:
 
 1. Enumerate supported storage controllers for UEFI/GRUB boots and retain immutable device/port identity. The current EDD3 path is a native BIOS locator; unsupported PCI-native IDE, AHCI and NVMe paths must continue to fail closed.
-2. Provision an immutable executable trust authority, read `/init` and its signature metadata from the published root, verify the image with the existing Ed25519 verifier, and launch only after successful authorization. No production public key has been supplied, so this must remain fail-closed.
+2. Generate and install the fixed v1 `/init.manifest` for the release's exact `/init` bytes using the owner's matching private key. Kernel verification, immutable key lookup, one-shot authorization, and first CPL3 thread publication are implemented; a real release manifest and positive signed-init boot acceptance remain required.
 3. Add user-visible file-open/chdir syscall ABI and safe user-pointer handling; the current process chdir operation is kernel-internal.
 4. Validate native BIOS and UEFI boot, failure rollback, storage I/O faults, SMP lifetime races, and multi-vCPU runtime behavior on the final integrated revision.
 
