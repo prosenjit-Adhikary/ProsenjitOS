@@ -2195,42 +2195,137 @@ static int vfs_process_file_open_ctx(struct pros_vfs_mount *mount,
                           struct pros_vfs_file *file)
 {
     struct pros_vfs_vnode *vnode = 0;
+    struct pros_vfs_vnode *parent = 0;
+    struct pros_vfs_vnode *created = 0;
+    struct pros_vfs_vnode *start;
     uint32_t access = 0u;
+    uint32_t length = 0u, last_slash = UINT32_MAX;
+    char parent_path[PROS_VFS_PATH_MAX + 1u];
+    char name[PROS_VFS_NAME_MAX + 1u];
+    uint8_t namespace_locked = 0u;
     int rc;
 
-    /*
-     * Process opens deliberately do not implement O_CREATE yet. Creation
-     * needs a separate root-confined parent/name transaction; silently
-     * falling back to the mount-root open path would escape process roots.
-     */
     if (!mount || !process_root || !process_cwd || !path || !auth || !file ||
         (flags & ~(PROS_VFS_O_READ | PROS_VFS_O_WRITE |
-                   PROS_VFS_O_DIRECTORY | PROS_VFS_O_CREATE)) != 0u ||
+                   PROS_VFS_O_CREATE | PROS_VFS_O_APPEND)) != 0u ||
         (flags & (PROS_VFS_O_READ | PROS_VFS_O_WRITE)) == 0u ||
-        (flags & (PROS_VFS_O_DIRECTORY | PROS_VFS_O_CREATE)) != 0u)
+        ((flags & PROS_VFS_O_APPEND) != 0u &&
+         (flags & PROS_VFS_O_WRITE) == 0u))
         return PROS_VFS_EINVAL;
-    if (mount->read_only && (flags & PROS_VFS_O_WRITE) != 0u)
+    if (mount->read_only && (flags & (PROS_VFS_O_WRITE |
+                                      PROS_VFS_O_CREATE)) != 0u)
         return PROS_VFS_EPERM;
-
     if (vfs_auth_context_validate(auth) != PROS_VFS_OK)
         return PROS_VFS_EPERM;
 
-    rc = vfs_process_path_lookup_ctx(mount, process_root, process_cwd,
-                                     path, &vnode, auth);
+    /*
+     * Keep lookup, optional parent creation, and open under one namespace
+     * transaction. Calling vfs_process_path_lookup_ctx() here would acquire
+     * the same non-recursive namespace gate twice and is intentionally avoided.
+     */
+    rc = vfs_namespace_operation_enter(mount);
     if (rc != PROS_VFS_OK)
         return rc;
+    namespace_locked = 1u;
+
+    if (!mount->active || !mount->root ||
+        process_root->mount != mount || process_cwd->mount != mount ||
+        vfs_vnode_within_root(mount->root, process_root) != PROS_VFS_OK ||
+        vfs_vnode_within_root(process_root, process_cwd) != PROS_VFS_OK) {
+        rc = PROS_VFS_EPERM;
+        goto out;
+    }
+
+    start = path[0] == '/' ? process_root : process_cwd;
+    rc = vfs_path_lookup_impl(mount, path, &vnode, auth, start, process_root);
+    if (rc == PROS_VFS_ENOENT && (flags & PROS_VFS_O_CREATE) != 0u) {
+        /* Split only the final component; parent resolution remains rooted. */
+        while (length < PROS_VFS_PATH_MAX && path[length] != '\0') {
+            if (path[length] == '/')
+                last_slash = length;
+            ++length;
+        }
+        if (length == 0u || length == PROS_VFS_PATH_MAX ||
+            path[length - 1u] == '/' ||
+            (last_slash != UINT32_MAX && last_slash + 1u == length)) {
+            rc = PROS_VFS_EINVAL;
+            goto out;
+        }
+        {
+            uint32_t name_length = length -
+                (last_slash == UINT32_MAX ? 0u : last_slash + 1u);
+            uint32_t name_start = last_slash == UINT32_MAX ? 0u : last_slash + 1u;
+            if (name_length == 0u || name_length > PROS_VFS_NAME_MAX) {
+                rc = PROS_VFS_EOVERFLOW;
+                goto out;
+            }
+            for (uint32_t i = 0u; i < name_length; ++i) {
+                name[i] = path[name_start + i];
+                if (name[i] == '/') {
+                    rc = PROS_VFS_EINVAL;
+                    goto out;
+                }
+            }
+            name[name_length] = '\0';
+            if ((name_length == 1u && name[0] == '.') ||
+                (name_length == 2u && name[0] == '.' && name[1] == '.')) {
+                rc = PROS_VFS_EINVAL;
+                goto out;
+            }
+        }
+        if (last_slash == UINT32_MAX) {
+            parent_path[0] = '.';
+            parent_path[1] = '\0';
+        } else if (last_slash == 0u) {
+            parent_path[0] = '/';
+            parent_path[1] = '\0';
+        } else {
+            for (uint32_t i = 0u; i < last_slash; ++i)
+                parent_path[i] = path[i];
+            parent_path[last_slash] = '\0';
+        }
+
+        rc = vfs_path_lookup_impl(mount, parent_path, &parent, auth,
+                                  start, process_root);
+        if (rc != PROS_VFS_OK)
+            goto out;
+        if (!parent || parent->type != PROS_VFS_NODE_DIRECTORY ||
+            !parent->ops || !parent->ops->create) {
+            rc = PROS_VFS_ENOSYS;
+            goto out;
+        }
+        rc = vfs_vnode_authorize(parent, auth, PROS_VFS_ACCESS_WRITE |
+                                               PROS_VFS_ACCESS_EXECUTE);
+        if (rc != PROS_VFS_OK) {
+            vfs_health_error(rc);
+            goto out;
+        }
+        rc = parent->ops->create(parent, name, &created, auth);
+        if (rc != PROS_VFS_OK)
+            goto out;
+        if (!created || !created->initialized || created->mount != mount ||
+            created->type != PROS_VFS_NODE_FILE ||
+            vfs_vnode_within_root(process_root, created) != PROS_VFS_OK) {
+            rc = PROS_VFS_EIO;
+            goto out;
+        }
+        vnode = created;
+        created = 0;
+    } else if (rc != PROS_VFS_OK) {
+        goto out;
+    }
+
     if (!vnode || vnode->type != PROS_VFS_NODE_FILE) {
-        if (vnode)
-            (void)vfs_vnode_put(vnode);
-        return vnode ? PROS_VFS_EISDIR : PROS_VFS_EIO;
+        rc = vnode ? PROS_VFS_EISDIR : PROS_VFS_EIO;
+        goto out;
     }
     if (!vnode->file_ops || !vnode->file_ops->close ||
         ((flags & PROS_VFS_O_READ) != 0u &&
          !vnode->file_ops->read && !vnode->file_ops->read64) ||
         ((flags & PROS_VFS_O_WRITE) != 0u &&
          !vnode->file_ops->write && !vnode->file_ops->write64)) {
-        (void)vfs_vnode_put(vnode);
-        return PROS_VFS_ENOSYS;
+        rc = PROS_VFS_ENOSYS;
+        goto out;
     }
     if ((flags & PROS_VFS_O_READ) != 0u)
         access |= PROS_VFS_ACCESS_READ;
@@ -2239,31 +2334,41 @@ static int vfs_process_file_open_ctx(struct pros_vfs_mount *mount,
     rc = vfs_vnode_authorize(vnode, auth, (uint8_t)access);
     if (rc != PROS_VFS_OK) {
         vfs_health_error(rc);
-        (void)vfs_vnode_put(vnode);
-        return rc;
+        goto out;
     }
     rc = vfs_file_init(file, mount, vnode->file_ops,
                        vnode->private_data, flags);
-    if (rc != PROS_VFS_OK) {
-        (void)vfs_vnode_put(vnode);
-        return rc;
-    }
+    if (rc != PROS_VFS_OK)
+        goto out;
     file->vnode = vnode;
     file->auth = *auth;
+    vnode = 0; /* The open file now owns the vnode reference. */
     if (file->ops->open) {
         rc = file->ops->open(file);
         if (rc != PROS_VFS_OK) {
+            struct pros_vfs_vnode *opened_vnode = file->vnode;
             /* Provider open callbacks own rollback of partial setup. */
             file->open = 0u;
             file->vnode = 0;
             file->mount = 0;
             file->ops = 0;
             file->private_data = 0;
-            (void)vfs_vnode_put(vnode);
-            return rc < 0 ? rc : PROS_VFS_EIO;
+            if (opened_vnode)
+                (void)vfs_vnode_put(opened_vnode);
+            rc = rc < 0 ? rc : PROS_VFS_EIO;
         }
     }
-    return PROS_VFS_OK;
+
+out:
+    if (created)
+        (void)vfs_vnode_put(created);
+    if (parent)
+        (void)vfs_vnode_put(parent);
+    if (vnode)
+        (void)vfs_vnode_put(vnode);
+    if (namespace_locked)
+        vfs_namespace_operation_leave(mount);
+    return rc;
 }
 
 int vfs_process_file_open(struct pros_vfs_mount *mount,
