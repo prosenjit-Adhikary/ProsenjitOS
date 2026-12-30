@@ -100,6 +100,7 @@ static volatile uint8_t health_previous_crash_pending;
 static volatile uint32_t exception_dispatch_active;
 static volatile uint64_t *kernel_user_handoff_probe_counter;
 static volatile uint8_t *kernel_user_handoff_worker_marker;
+static volatile uint8_t *kernel_rootfs_syscall_marker;
 
 /* Static storage keeps SMP teardown fixtures alive until every AP drops its
  * current-thread, TSS RSP0 and deferred stack-release ownership. */
@@ -3088,6 +3089,18 @@ void user_mode_test_complete(void) {
     serial_write("ProsenjitOS: CPL3 exit restored kernel GS/FS state; user entry count = ");
     serial_hex64(pros_segment_state_user_entry_count());
     serial_write("\n");
+    if (native_rootfs_syscall_fixture_ready) {
+        uint8_t stage = kernel_rootfs_syscall_marker
+            ? __atomic_load_n(kernel_rootfs_syscall_marker, __ATOMIC_ACQUIRE)
+            : 0u;
+        if (stage != 0xA5u) {
+            serial_write("ProsenjitOS: ERROR CPL3 persistent RootFS syscall acceptance failed at stage=");
+            serial_hex64(stage);
+            serial_write("\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        serial_write("ProsenjitOS: CPL3 persistent ProsenjitFS file/create/append/directory syscall acceptance passed\n");
+    }
     serial_write("ProsenjitOS: CPL3 user-mode and IPC syscall test passed\n");
     vga_write("ProsenjitOS: CPL3 user mode online", 0x0F);
     for (;;) __asm__ volatile ("cli; hlt");
@@ -5919,6 +5932,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     kernel_user_handoff_probe_counter = user_handoff_counter;
     kernel_user_handoff_worker_marker =
         (volatile uint8_t *)(uintptr_t)user_data_page + 8u;
+    kernel_rootfs_syscall_marker =
+        (volatile uint8_t *)(uintptr_t)user_data_page + 120u;
     __atomic_store_n(user_handoff_counter, 0u, __ATOMIC_RELEASE);
     if (thread_set_user_handoff_probe(
             &init_process, user_handoff_counter) != 0) {
