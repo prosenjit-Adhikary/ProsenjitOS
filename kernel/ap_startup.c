@@ -631,6 +631,34 @@ int pros_ap_startup_fail(
 }
 
 
+/*
+ * A READY publication can race the BSP's bounded wait callback returning
+ * an error. Treat READY as success only when the lifecycle and CPU-local
+ * interrupt admission agree; a mailbox bit alone is never sufficient.
+ */
+static int ap_startup_ready_publication_valid(
+    const struct pros_ap_startup_mailbox *mailbox,
+    const struct pros_cpu_runtime *runtime,
+    struct pros_cpu_local_registry *local_registry)
+{
+    struct pros_cpu_local *cpu;
+    uint32_t logical_id;
+
+    if (!mailbox || !runtime || !local_registry ||
+        ((uintptr_t)mailbox & 63u) != 0u ||
+        mailbox->logical_id >= runtime->topology.count ||
+        __atomic_load_n(&mailbox->state, __ATOMIC_ACQUIRE) !=
+            PROS_AP_STARTUP_STATE_READY)
+        return 0;
+    logical_id = mailbox->logical_id;
+    if (pros_cpu_runtime_state(runtime, logical_id) != PROS_CPU_READY)
+        return 0;
+    cpu = pros_cpu_local_by_id(local_registry, logical_id);
+    return cpu &&
+        __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) == 0u &&
+        __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) == 1u;
+}
+
 int pros_ap_startup_start_validated(
     struct pros_ap_startup_mailbox *mailbox,
     uint64_t mailbox_physical, uint64_t trampoline_page,
@@ -657,40 +685,28 @@ int pros_ap_startup_start_validated(
         local_registry, arch_storage, expected_entry,
         send_init, send_sipi, wait_us, context);
     if (rc != PROS_AP_STARTUP_OK) {
-        if (mailbox && ((uintptr_t)mailbox & 63u) == 0u &&
-            __atomic_load_n(&mailbox->state, __ATOMIC_ACQUIRE) ==
-                PROS_AP_STARTUP_STATE_READY &&
-            mailbox->logical_id < runtime->topology.count &&
-            pros_cpu_runtime_state(runtime, mailbox->logical_id) ==
-                PROS_CPU_READY) {
-            struct pros_cpu_local *ready_cpu =
-                pros_cpu_local_by_id(local_registry, mailbox->logical_id);
-            if (ready_cpu &&
-                __atomic_load_n(&ready_cpu->online, __ATOMIC_ACQUIRE) == 0u &&
-                __atomic_load_n(&ready_cpu->ipi_ready, __ATOMIC_ACQUIRE) == 1u)
-                return PROS_AP_STARTUP_OK;
-        }
+        if (ap_startup_ready_publication_valid(
+                mailbox, runtime, local_registry))
+            return PROS_AP_STARTUP_OK;
         (void)pros_ap_startup_fail(mailbox, runtime);
+        /* Recheck after the failure CAS: READY may have won concurrently. */
+        if (ap_startup_ready_publication_valid(
+                mailbox, runtime, local_registry))
+            return PROS_AP_STARTUP_OK;
         return rc;
     }
 
     rc = pros_ap_startup_wait_for_ready(
         mailbox, wait_us, context, max_ready_polls);
     if (rc != PROS_AP_STARTUP_OK) {
-        if (mailbox && ((uintptr_t)mailbox & 63u) == 0u &&
-            __atomic_load_n(&mailbox->state, __ATOMIC_ACQUIRE) ==
-                PROS_AP_STARTUP_STATE_READY &&
-            mailbox->logical_id < runtime->topology.count &&
-            pros_cpu_runtime_state(runtime, mailbox->logical_id) ==
-                PROS_CPU_READY) {
-            struct pros_cpu_local *ready_cpu =
-                pros_cpu_local_by_id(local_registry, mailbox->logical_id);
-            if (ready_cpu &&
-                __atomic_load_n(&ready_cpu->online, __ATOMIC_ACQUIRE) == 0u &&
-                __atomic_load_n(&ready_cpu->ipi_ready, __ATOMIC_ACQUIRE) == 1u)
-                return PROS_AP_STARTUP_OK;
-        }
+        if (ap_startup_ready_publication_valid(
+                mailbox, runtime, local_registry))
+            return PROS_AP_STARTUP_OK;
         (void)pros_ap_startup_fail(mailbox, runtime);
+        /* Recheck after the failure CAS: READY may have won concurrently. */
+        if (ap_startup_ready_publication_valid(
+                mailbox, runtime, local_registry))
+            return PROS_AP_STARTUP_OK;
         return rc;
     }
 
