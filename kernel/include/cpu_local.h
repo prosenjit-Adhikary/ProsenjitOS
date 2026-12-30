@@ -113,6 +113,10 @@ struct pros_cpu_local_registry {
 int pros_cpu_local_init(struct pros_cpu_local_registry *registry,
                         const struct pros_cpu_topology *topology);
 int pros_cpu_local_validate(const struct pros_cpu_local_registry *registry);
+/* Full state validation retries transient timer-seqlock updates up to a bounded budget. */
+int pros_cpu_local_validate_retry(
+    const struct pros_cpu_local_registry *registry,
+    uint32_t timer_stats_max_attempts);
 /* Validate immutable CPU identity only; safe while AP timer state changes. */
 int pros_cpu_local_validate_identity(
     const struct pros_cpu_local_registry *registry);
