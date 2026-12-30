@@ -22,6 +22,7 @@ static uint8_t usb_dma_test_alloc_failure_armed;
 static void usb_dma_clear_descriptor(struct pros_usb_dma_buffer *buffer)
 {
     buffer->physical_address = 0u;
+    buffer->cpu_physical_address = 0u;
     buffer->virtual_address = 0;
     buffer->size = 0u;
     buffer->allocation_size = 0u;
@@ -35,7 +36,8 @@ static int usb_dma_descriptor_matches(
     const struct pros_dma_buffer *backing)
 {
     return buffer && backing &&
-        buffer->physical_address == backing->physical_address &&
+        buffer->physical_address == backing->bus_address &&
+        buffer->cpu_physical_address == backing->physical_address &&
         buffer->virtual_address == backing->virtual_address &&
         buffer->size == backing->size &&
         buffer->allocation_size == backing->allocation_size &&
@@ -132,7 +134,8 @@ int pros_usb_dma_alloc_for_device(uint64_t device_id, uint64_t size,
     usb_dma_records[slot].backing = backing;
     usb_dma_records[slot].device = device;
     usb_dma_records[slot].active = 1u;
-    buffer->physical_address = backing.physical_address;
+    buffer->physical_address = backing.bus_address;
+    buffer->cpu_physical_address = backing.physical_address;
     buffer->virtual_address = backing.virtual_address;
     buffer->size = backing.size;
     buffer->allocation_size = backing.allocation_size;
@@ -164,8 +167,9 @@ int pros_usb_dma_free(struct pros_usb_dma_buffer *buffer)
         buffer->allocation_size !=
             buffer->page_count * PROSENJIT_PAGE_SIZE ||
         buffer->size > buffer->allocation_size ||
+        buffer->cpu_physical_address == 0u ||
         buffer->virtual_address !=
-            (void *)(uintptr_t)buffer->physical_address)
+            (void *)(uintptr_t)buffer->cpu_physical_address)
         return PROS_USB_DMA_EINVAL;
 
     irq_flags = pros_ticket_lock_acquire(&usb_dma_lock);
@@ -305,7 +309,10 @@ int pros_usb_dma_selftest(void)
         (buffer.physical_address & 8191u) != 0u ||
         buffer.size != 6000u || buffer.allocation_size != 8192u ||
         buffer.page_count != 2u || buffer.allocation_id == 0u ||
-        buffer.virtual_address != (void *)(uintptr_t)buffer.physical_address)
+        buffer.virtual_address != (void *)(uintptr_t)buffer.cpu_physical_address ||
+        (pros_iommu_isolation_active() ?
+            buffer.physical_address == buffer.cpu_physical_address :
+            buffer.physical_address != buffer.cpu_physical_address))
         return -2;
 
     bytes = (volatile uint8_t *)buffer.virtual_address;
@@ -331,10 +338,10 @@ int pros_usb_dma_selftest(void)
     stale = buffer;
     if (pros_usb_dma_free(&buffer) != PROS_USB_DMA_OK ||
         buffer.physical_address != 0u || buffer.virtual_address != 0 ||
-        buffer.page_count != 0u || buffer.allocation_id != 0u ||
+        buffer.cpu_physical_address != 0u || buffer.page_count != 0u || buffer.allocation_id != 0u ||
         physical_memory_free_pages() != free_before)
         return -5;
-    if (((volatile uint8_t *)(uintptr_t)stale.physical_address)[0] != 0u)
+    if (((volatile uint8_t *)(uintptr_t)stale.cpu_physical_address)[0] != 0u)
         return -6;
     if (pros_usb_dma_alloc(4096u, 4096u, &replacement) != PROS_USB_DMA_OK)
         return -7;
