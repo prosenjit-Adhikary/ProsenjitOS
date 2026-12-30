@@ -18,6 +18,7 @@ static struct pros_ticket_lock iommu_lock = PROS_TICKET_LOCK_INITIALIZER;
 static const struct pros_iommu_backend *iommu_backend;
 static struct iommu_domain iommu_domains[PROS_IOMMU_MAX_DOMAINS];
 static uint8_t iommu_enabled;
+static uint8_t iommu_initializing;
 
 static int iommu_power_of_two(uint64_t value)
 {
@@ -70,20 +71,20 @@ int pros_iommu_register_backend(const struct pros_iommu_backend *backend)
         return PROS_IOMMU_EINVAL;
 
     flags = iommu_lock_acquire();
-    if (iommu_backend || iommu_enabled) {
+    if (iommu_backend || iommu_enabled || iommu_initializing) {
         iommu_lock_release(flags);
         return PROS_IOMMU_ESTATE;
     }
+    iommu_initializing = 1u;
     /* Keep the backend invisible until hardware reports translation enabled. */
     iommu_lock_release(flags);
     rc = backend->enable(backend->context);
-    if (rc != 0)
-        return PROS_IOMMU_EIO;
 
     flags = iommu_lock_acquire();
-    if (iommu_backend || iommu_enabled) {
+    iommu_initializing = 0u;
+    if (rc != 0 || iommu_backend || iommu_enabled) {
         iommu_lock_release(flags);
-        return PROS_IOMMU_ESTATE;
+        return PROS_IOMMU_EIO;
     }
     iommu_backend = backend;
     iommu_enabled = 1u;
@@ -110,7 +111,8 @@ static int iommu_allocate_iova(const struct iommu_domain *domain,
                                uint64_t *out)
 {
     uint64_t candidate;
-    if (!iommu_align_up(PROS_IOMMU_IOVA_MIN, alignment, &candidate))
+    if (length > PROS_IOMMU_IOVA_MAX - PROS_IOMMU_IOVA_MIN ||
+        !iommu_align_up(PROS_IOMMU_IOVA_MIN, alignment, &candidate))
         return 0;
     for (;;) {
         uint64_t end;
@@ -148,6 +150,7 @@ int pros_iommu_map(uint64_t device_id, uint64_t physical, uint64_t length,
     uint32_t domain_index, free_domain, mapping_slot = PROS_IOMMU_MAX_MAPPINGS;
     int rc;
     if (!device_id || !iova_out || !length ||
+        physical > UINT64_MAX - length ||
         (physical & 0xFFFu) != 0u || (length & 0xFFFu) != 0u ||
         (permissions & ~(PROS_IOMMU_READ | PROS_IOMMU_WRITE)) != 0u ||
         permissions == 0u || alignment < 4096u ||
