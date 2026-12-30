@@ -688,6 +688,29 @@ static __attribute__((noreturn)) void thread_park_on_bootstrap_stack(void)
 #endif
 }
 
+/*
+ * Enter the interruptible scheduler idle loop from the boot CPU. The bootstrap
+ * kernel_main thread is a test/bootstrap context, not a production task: retire
+ * it before clearing the CPU-local current-thread publication. The first timer
+ * interrupt then schedules a queued thread from a NULL predecessor state.
+ */
+__attribute__((noreturn)) void thread_scheduler_idle(void)
+{
+    struct pros_thread *current;
+    if (!thread_scheduler_cpu_execution_allowed())
+        thread_segment_state_fail_closed();
+
+    (void)thread_irq_save_disable();
+    current = thread_current_local();
+    if (current) {
+        if (current->state != PROS_THREAD_RUNNING)
+            thread_segment_state_fail_closed();
+        current->state = PROS_THREAD_DEAD;
+    }
+    thread_clear_current_segment_state();
+    thread_park_on_bootstrap_stack();
+}
+
 static void thread_restore_kernel_stack(const struct pros_thread *thread) {
     if (thread) {
         if (thread_activate_kernel_stack(thread) != 0)
@@ -1372,6 +1395,45 @@ int thread_enqueue(struct pros_thread *thread) {
     }
     runq_flags = thread_runq_lock_acquire();
     rc = thread_enqueue_locked(thread, 0);
+    thread_runq_lock_release(runq_flags);
+    thread_registry_lock_release(registry_flags);
+    return rc;
+}
+
+/*
+ * Publish a pinned bootstrap task at the head of the shared queue. The
+ * registry->runqueue lock order and pending-acquire exclusion are identical
+ * to thread_enqueue(); affinity is checked by each CPU during dequeue.
+ */
+int thread_enqueue_first(struct pros_thread *thread)
+{
+    uint64_t registry_flags;
+    uint64_t runq_flags;
+    int rc;
+
+    if (!thread_scheduler_cpu_execution_allowed() || !thread ||
+        thread->cpu_affinity_mask == 0u)
+        return -1;
+
+    registry_flags = thread_registry_lock_acquire();
+    if (thread_pending_acquire_on_any_cpu_locked(thread)) {
+        thread_registry_lock_release(registry_flags);
+        return -1;
+    }
+    runq_flags = thread_runq_lock_acquire();
+    rc = thread_enqueue_locked(thread, 0);
+    if (rc == 0 && runq_head != thread) {
+        if (thread->prev)
+            thread->prev->next = thread->next;
+        if (thread->next)
+            thread->next->prev = thread->prev;
+        if (runq_tail == thread)
+            runq_tail = thread->prev;
+        thread->prev = 0;
+        thread->next = runq_head;
+        runq_head->prev = thread;
+        runq_head = thread;
+    }
     thread_runq_lock_release(runq_flags);
     thread_registry_lock_release(registry_flags);
     return rc;
