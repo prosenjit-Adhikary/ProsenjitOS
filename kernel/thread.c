@@ -381,6 +381,7 @@ void thread_finish_switch(void)
      * the outgoing stack pin has been cleared. Reap all retired self-test
      * threads without tearing down their still-live parent process.
      */
+#ifndef PROSENJIT_HOST_TEST
     struct pros_process *reap_process = 0;
     /*
      * The drain/reap operation may block while peers leave the retiring
@@ -414,6 +415,7 @@ void thread_finish_switch(void)
         if (!quiesced || thread_reap_process(reap_process) != 0)
             thread_segment_state_fail_closed();
     }
+#endif /* !PROSENJIT_HOST_TEST */
 }
 
 /*
