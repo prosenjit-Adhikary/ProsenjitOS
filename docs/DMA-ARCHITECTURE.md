@@ -129,3 +129,19 @@ These transitions cover the shared command and event rings only. Input/output
 contexts, EP0 transfer rings and payload buffers still need their own
 direction-aware ownership transitions before their respective command or
 endpoint doorbells, and after device completion.
+
+
+## xHCI device-context and EP0 DMA ownership
+
+Address Device synchronizes the newly published DCBAA slot entry and input
+context for device access before command submission, hands the output context
+to the controller for device writes, and synchronizes it for CPU access after
+completion. Configure Endpoint refreshes the output context before copying it,
+hands output and input contexts to the device before submission, and reclaims
+the output context for CPU access after completion.
+
+EP0 control transfers synchronize setup/data TRBs in the endpoint ring before
+the endpoint doorbell. Control payloads are synchronized in the correct
+direction before submission and IN payloads are synchronized for CPU access
+after successful completion. An EP0 synchronization/completion failure latches
+an EP0-poison flag to prevent reuse of uncertain transfer state, including after timeout.

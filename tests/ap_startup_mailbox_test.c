@@ -697,6 +697,32 @@ int main(void)
                               __ATOMIC_ACQUIRE) == 0u);
     }
 
+    /*
+     * The AP can publish READY after the first failure-side snapshot but
+     * before the BSP's fail CAS. The post-CAS validation must accept that
+     * winning READY edge only when runtime and ipi_ready agree.
+     */
+    CHECK(topology_valid() == PROS_CPU_RUNTIME_OK);
+    CHECK(pros_cpu_runtime_begin_start(&runtime, 1u) == PROS_CPU_RUNTIME_OK);
+    mailbox_valid();
+    {
+        struct startup_trace trace = {0};
+        trace.mailbox = &mailbox;
+        trace.ready_on_wait_number = 3u;
+        trace.fail_wait_on_number = 3u;
+        CHECK(pros_ap_startup_start_validated(
+                  &mailbox, physical, page, &runtime, &local_registry,
+                  arch_storage, expected_entry, trace_send_init,
+                  trace_send_sipi, trace_wait, &trace, 2u) ==
+              PROS_AP_STARTUP_OK);
+        CHECK(mailbox.state == PROS_AP_STARTUP_STATE_READY);
+        CHECK(pros_cpu_runtime_state(&runtime, 1u) == PROS_CPU_READY);
+        CHECK(__atomic_load_n(&local_registry.cpus[1].ipi_ready,
+                              __ATOMIC_ACQUIRE) == 1u);
+        CHECK(__atomic_load_n(&local_registry.cpus[1].online,
+                              __ATOMIC_ACQUIRE) == 0u);
+    }
+
     /* A mailbox READY edge without runtime READY must never be accepted. */
     CHECK(topology_valid() == PROS_CPU_RUNTIME_OK);
     CHECK(pros_cpu_runtime_begin_start(&runtime, 1u) == PROS_CPU_RUNTIME_OK);
