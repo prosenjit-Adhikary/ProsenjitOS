@@ -13,6 +13,7 @@
 #include "input.h"
 #include "vfs.h"
 #include "file_object.h"
+#include "directory_object.h"
 #include "../include/abi/syscall.h"
 
 #define COM1_PORT 0x3F8u
@@ -88,6 +89,9 @@ _Static_assert(PROSENJIT_OPEN_CREATE == PROS_VFS_O_CREATE,
                "user CREATE flag must match the VFS ABI bit");
 _Static_assert(PROSENJIT_OPEN_APPEND == PROS_VFS_O_APPEND,
                "user APPEND flag must match the VFS ABI bit");
+_Static_assert(sizeof(struct prosenjit_dirent) ==
+               sizeof(struct pros_vfs_dirent),
+               "user directory-entry ABI must match the VFS record size");
 
 static int syscall_copy_user_path(struct pros_process *process,
                                   uint64_t user_path,
@@ -219,6 +223,7 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
 
     /* Retry deferred provider closes only after entry/segment validation. */
     pros_file_object_reap_deferred();
+    pros_directory_object_reap_deferred();
 
     struct pros_process *policy_process = process_current();
     uint64_t syscall_number = registers[0];
@@ -688,6 +693,112 @@ ipc_receive_retry:
             (void)object_release(&file->object);
             (void)object_release(&process->object);
             registers[0] = handle;
+            return;
+        }
+
+
+        case PROSENJIT_SYS_DIR_OPEN: {
+            struct pros_process *process;
+            struct pros_directory_object *directory = 0;
+            char path[PROS_VFS_PATH_MAX + 1u];
+            uint64_t handle = PROSENJIT_HANDLE_INVALID;
+            int copy_rc, rc;
+
+            if ((cpu_frame[1] & 3u) != 3u) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            process = process_current_retain();
+            if (!process) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            copy_rc = syscall_copy_user_path(process, registers[5], path);
+            if (copy_rc != 0 || path[0] == '\0') {
+                (void)object_release(&process->object);
+                registers[0] = copy_rc > 0
+                    ? PROSENJIT_SYSCALL_ENAMETOOLONG
+                    : (copy_rc < 0 ? PROSENJIT_SYSCALL_EFAULT
+                                   : PROSENJIT_SYSCALL_EINVAL);
+                return;
+            }
+            rc = pros_directory_object_create(process, path, &directory);
+            if (rc != PROS_VFS_OK) {
+                (void)object_release(&process->object);
+                registers[0] = syscall_map_vfs_error(rc);
+                return;
+            }
+            if (process_grant_handle(process, &directory->object,
+                                     PROSENJIT_CAP_READ, &handle) != 0 ||
+                handle == PROSENJIT_HANDLE_INVALID) {
+                (void)object_release(&directory->object);
+                (void)object_release(&process->object);
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            (void)object_release(&directory->object);
+            (void)object_release(&process->object);
+            registers[0] = handle;
+            return;
+        }
+
+        case PROSENJIT_SYS_DIR_READ: {
+            struct pros_process *process;
+            struct pros_object *object = 0;
+            struct pros_vfs_dir *directory;
+            struct pros_vfs_dirent entry;
+            struct prosenjit_dirent user_entry;
+            uint64_t handle = registers[5];
+            uint64_t user_buffer = registers[4];
+            int rc;
+
+            if ((cpu_frame[1] & 3u) != 3u) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            process = process_current_retain();
+            if (!process) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            if (address_space_validate_user_range(&process->address_space,
+                    user_buffer, sizeof(user_entry), 1) != 0) {
+                (void)object_release(&process->object);
+                registers[0] = PROSENJIT_SYSCALL_EFAULT;
+                return;
+            }
+            if (process_acquire_handle(process, handle, PROSENJIT_CAP_READ,
+                                       PROS_OBJECT_DIRECTORY, &object) != 0) {
+                (void)object_release(&process->object);
+                registers[0] = PROSENJIT_SYSCALL_EBADF;
+                return;
+            }
+            directory = pros_directory_object_vfs(
+                (struct pros_directory_object *)object);
+            if (!directory) {
+                (void)object_release(object);
+                (void)object_release(&process->object);
+                registers[0] = PROSENJIT_SYSCALL_EBADF;
+                return;
+            }
+            rc = vfs_dir_read(directory, &entry);
+            if (rc == PROS_VFS_ENOENT) {
+                registers[0] = 0u; /* End of directory. */
+            } else if (rc != PROS_VFS_OK) {
+                registers[0] = syscall_map_vfs_error(rc);
+            } else {
+                memset(&user_entry, 0, sizeof(user_entry));
+                memcpy(user_entry.name, entry.name, sizeof(user_entry.name));
+                user_entry.type = (uint32_t)entry.type;
+                user_entry.size = entry.size;
+                if (copy_to_user(&process->address_space, user_buffer,
+                                 &user_entry, sizeof(user_entry)) != 0)
+                    registers[0] = PROSENJIT_SYSCALL_EFAULT;
+                else
+                    registers[0] = 1u;
+            }
+            (void)object_release(object);
+            (void)object_release(&process->object);
             return;
         }
 
