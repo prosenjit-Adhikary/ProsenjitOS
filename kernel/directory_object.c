@@ -9,6 +9,7 @@
 struct pros_directory_object {
     struct pros_object object;
     struct pros_vfs_dir vfs;
+    _Atomic uint32_t operation_busy;
     struct pros_directory_object *deferred_next;
 };
 
@@ -100,4 +101,22 @@ void pros_directory_object_reap_deferred(void)
         return;
     }
     directory_object_defer(directory);
+}
+
+int pros_directory_object_io_enter(struct pros_directory_object *directory)
+{
+    uint32_t expected = 0u;
+    if (!directory)
+        return PROS_VFS_EINVAL;
+    if (!__atomic_compare_exchange_n(&directory->operation_busy, &expected,
+                                     1u, 0, __ATOMIC_ACQUIRE,
+                                     __ATOMIC_RELAXED))
+        return PROS_VFS_EBUSY;
+    return PROS_VFS_OK;
+}
+
+void pros_directory_object_io_leave(struct pros_directory_object *directory)
+{
+    if (directory)
+        __atomic_store_n(&directory->operation_busy, 0u, __ATOMIC_RELEASE);
 }
