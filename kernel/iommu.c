@@ -97,6 +97,17 @@ int pros_iommu_isolation_active(void)
     return __atomic_load_n(&iommu_enabled, __ATOMIC_ACQUIRE) != 0u;
 }
 
+uint32_t pros_iommu_domain_count(void)
+{
+    uint32_t count = 0u;
+    uint64_t flags = iommu_lock_acquire();
+    for (uint32_t i = 0u; i < PROS_IOMMU_MAX_DOMAINS; ++i)
+        if (iommu_domains[i].attached)
+            ++count;
+    iommu_lock_release(flags);
+    return count;
+}
+
 const char *pros_iommu_backend_name(void)
 {
     const struct pros_iommu_backend *backend;
