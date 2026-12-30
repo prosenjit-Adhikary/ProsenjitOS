@@ -32,7 +32,12 @@
 #define VTD_CCMD_CIRG_GLOBAL    (1ULL << 61)
 #define VTD_IOTLB_IVT           (1ULL << 63)
 #define VTD_IOTLB_IIRG_GLOBAL   (1ULL << 60)
+#define VTD_IOTLB_DR            (1ULL << 49)
+#define VTD_IOTLB_DW            (1ULL << 48)
+#define VTD_CAP_DWD             (1ULL << 54)
+#define VTD_CAP_DRD             (1ULL << 55)
 #define VTD_CAP_RWBF            (1ULL << 4)
+#define VTD_CONTEXT_AW_48      (2ULL << 4)
 #define VTD_CAP_SAGAW_SHIFT     8u
 #define VTD_CAP_MGAW_SHIFT      16u
 #define VTD_ECAP_IRO_SHIFT      8u
@@ -84,6 +89,7 @@ static uint64_t vtd_cap;
 static uint32_t vtd_iotlb_offset;
 static uint8_t vtd_enabled;
 static uint8_t vtd_poisoned;
+static uint8_t vtd_version_major;
 
 static uint32_t vtd_read32(uint32_t offset)
 {
@@ -174,7 +180,7 @@ static int vtd_flush_write_buffer(void)
     uint32_t command;
     if ((vtd_cap & VTD_CAP_RWBF) == 0u)
         return 0;
-    command = vtd_gcmd_status() | VTD_GCMD_TE | VTD_GCMD_WBF;
+    command = vtd_gcmd_status() | VTD_GCMD_WBF;
     vtd_write32(VTD_REG_GCMD, command);
     return vtd_wait32(VTD_REG_GSTS, VTD_GSTS_WBFS, 0u);
 }
@@ -185,7 +191,12 @@ static int vtd_invalidate_iotlb(void)
     if (vtd_flush_write_buffer() != 0 ||
         command_offset > VTD_MMIO_BYTES - sizeof(uint64_t))
         return -1;
-    vtd_write64(command_offset, VTD_IOTLB_IVT | VTD_IOTLB_IIRG_GLOBAL);
+    {
+        uint64_t command = VTD_IOTLB_IVT | VTD_IOTLB_IIRG_GLOBAL;
+        if (vtd_cap & VTD_CAP_DRD) command |= VTD_IOTLB_DR;
+        if (vtd_cap & VTD_CAP_DWD) command |= VTD_IOTLB_DW;
+        vtd_write64(command_offset, command);
+    }
     return vtd_wait64_clear(command_offset, VTD_IOTLB_IVT);
 }
 
@@ -298,7 +309,8 @@ static int vtd_attach(void *context, uint64_t device_id)
         pros_ticket_lock_release(&vtd_lock, flags);
         return -1;
     }
-    entry->low = 1u | ((uint64_t)domain->domain_id << 8);
+    entry->low = 1u | VTD_CONTEXT_AW_48 |
+                 ((uint64_t)domain->domain_id << 8);
     entry->high = domain->root_phys & VTD_ADDR_MASK;
     __asm__ volatile ("mfence" ::: "memory");
     if (vtd_invalidate_context_and_iotlb() != 0) {
@@ -482,9 +494,13 @@ static int vtd_backend_enable(void *context)
         return -1;
     vtd_regs = (volatile uint8_t *)(uintptr_t)vtd_mmio_va;
     version = vtd_read32(VTD_REG_VER);
+    vtd_version_major = (uint8_t)((version >> VTD_VER_MAJOR_SHIFT) & 0xFu);
     cap = vtd_read64(VTD_REG_CAP);
     ecap = vtd_read64(VTD_REG_ECAP);
-    if (((version >> VTD_VER_MAJOR_SHIFT) & 0xFu) > 5u ||
+    if (vtd_version_major > 5u ||
+        (vtd_version_major == 1u &&
+         (cap & (VTD_CAP_DRD | VTD_CAP_DWD)) !=
+             (VTD_CAP_DRD | VTD_CAP_DWD)) ||
         (((cap >> VTD_CAP_SAGAW_SHIFT) & 0x1Fu) & (1u << 2)) == 0u ||
         ((cap >> VTD_CAP_MGAW_SHIFT) & 0x3Fu) < 47u ||
         (cap & (1ULL << 7)) != 0u) {
@@ -539,6 +555,9 @@ static int vtd_backend_enable(void *context)
                        VTD_GSTS_RTPS) != 0)
             return -1;
     }
+    /* Required after SRTP on implementations without enhanced SRTP support. */
+    if (vtd_invalidate_context_and_iotlb() != 0)
+        return -1;
     vtd_write32(VTD_REG_GCMD, vtd_gcmd_status() | VTD_GCMD_TE);
     if (vtd_wait32(VTD_REG_GSTS, VTD_GSTS_TES, VTD_GSTS_TES) != 0) {
         vtd_write32(VTD_REG_GCMD, vtd_gcmd_status() & ~VTD_GCMD_TE);
