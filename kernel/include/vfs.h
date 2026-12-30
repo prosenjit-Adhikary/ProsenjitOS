@@ -221,7 +221,7 @@ int vfs_process_dir_open(struct pros_vfs_mount *,
                           struct pros_vfs_vnode *process_root,
                           struct pros_vfs_vnode *process_cwd,
                           const char *, struct pros_vfs_dir *);
-/* Open an existing regular file relative to a process root/cwd. O_CREATE is rejected. */
+/* Open a regular file relative to process root/cwd; O_CREATE is confined to that view. */
 int vfs_process_file_open(struct pros_vfs_mount *,
                           struct pros_vfs_vnode *process_root,
                           struct pros_vfs_vnode *process_cwd,
