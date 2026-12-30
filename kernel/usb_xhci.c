@@ -4568,6 +4568,7 @@ static int xhci_slot_bulk_allocation_exhaustion_selftest(void)
     }
 
     slot = (struct pros_xhci_device_slot){0};
+    slot.controller = &controller;
     free_before = physical_memory_free_pages();
     if (xhci_allocate_unpublished_slot_dma(&slot, output_bytes,
                                             input_bytes) != PROS_USB_XHCI_OK ||
@@ -4582,6 +4583,7 @@ static int xhci_slot_bulk_allocation_exhaustion_selftest(void)
 
     for (uint32_t fail_after = 0u; fail_after < 2u; ++fail_after) {
         slot = (struct pros_xhci_device_slot){0};
+        slot.controller = &controller;
         free_before = physical_memory_free_pages();
         if (pros_usb_dma_test_fail_alloc_after(fail_after) != PROS_USB_DMA_OK)
             return -8;
