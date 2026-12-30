@@ -1352,8 +1352,10 @@ static int pros_xhci_noop_command_unlocked(struct pros_xhci_controller *controll
     xhci_write32(bar, (uint32_t)doorbell, 0u);
 
     for (poll = 0u; poll < completion_polls; ++poll) {
-        if (xhci_sync_event_ring_for_cpu(resources) != PROS_USB_XHCI_OK)
-            return PROS_USB_XHCI_EIO;
+        if (xhci_sync_event_ring_for_cpu(resources) != PROS_USB_XHCI_OK) {
+            rc = PROS_USB_XHCI_EIO;
+            break;
+        }
         rc = pros_xhci_event_ring_dequeue(&resources->event_ring, &event,
                                           &event_address);
         if (rc == PROS_XHCI_RING_EEMPTY) {
@@ -2178,10 +2180,8 @@ static int xhci_submit_command_unlocked(
     __atomic_thread_fence(__ATOMIC_RELEASE);
     xhci_write32(bar, (uint32_t)doorbell_offset, 0u);
     for (poll = 0u; poll < completion_polls; ++poll) {
-        if (xhci_sync_event_ring_for_cpu(resources) != PROS_USB_XHCI_OK) {
-            rc = PROS_USB_XHCI_EIO;
-            break;
-        }
+        if (xhci_sync_event_ring_for_cpu(resources) != PROS_USB_XHCI_OK)
+            return PROS_USB_XHCI_EIO;
         rc = pros_xhci_event_ring_dequeue(&resources->event_ring, &event,
                                           &event_address);
         if (rc == PROS_XHCI_RING_EEMPTY) {
