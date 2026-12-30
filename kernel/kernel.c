@@ -4825,8 +4825,27 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         native_rc = pros_storage_mount_native_root(&native_root_ata.block);
         if (native_rc != PROS_STORAGE_OK)
             native_storage_fail("production ProsenjitFS root mount", native_rc);
-        if (process_attach_published_root(&init_process) != 0)
-            native_storage_fail("initial process root/cwd attachment", -10);
+        {
+            int attach_rc;
+            serial_write("ProsenjitOS: init VFS fields before root attach; process=");
+            serial_hex64((uint64_t)(uintptr_t)&init_process);
+            serial_write(" root_mount=");
+            serial_hex64((uint64_t)(uintptr_t)init_process.root_mount);
+            serial_write(" root_vnode=");
+            serial_hex64((uint64_t)(uintptr_t)init_process.root_vnode);
+            serial_write(" cwd_vnode=");
+            serial_hex64((uint64_t)(uintptr_t)init_process.cwd_vnode);
+            serial_write(" state=");
+            serial_hex64((uint64_t)process_state(&init_process));
+            serial_write("\n");
+            attach_rc = process_attach_published_root(&init_process);
+            if (attach_rc != 0) {
+                serial_write("ProsenjitOS: process root attach exact rc=");
+                serial_hex64((uint64_t)(int64_t)attach_rc);
+                serial_write("\n");
+                native_storage_fail("initial process root/cwd attachment", attach_rc);
+            }
+        }
 
         {
             struct pros_vfs_mount *process_mount = 0;
