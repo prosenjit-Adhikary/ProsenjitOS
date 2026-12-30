@@ -14,6 +14,14 @@ int main(void)
         fprintf(stderr, "PCI requester identity lacks the generic PCI tag\\n");
         return 1;
     }
+    if (!pros_pci_dma_class_supported(0x0Cu, 0x03u, 0x30u) ||
+        !pros_pci_dma_class_supported(0x01u, 0x06u, 0x01u) ||
+        !pros_pci_dma_class_supported(0x01u, 0x08u, 0x02u) ||
+        pros_pci_dma_class_supported(0x01u, 0x01u, 0x00u) ||
+        pros_pci_dma_class_supported(0x02u, 0x00u, 0x00u)) {
+        fprintf(stderr, "PCI DMA class admission policy mismatch\\n");
+        return 5;
+    }
     b.function = 1u;
     ib = pros_pci_dma_identity(&b);
     if (ia == 0u || ib == 0u || ia == ib) {
