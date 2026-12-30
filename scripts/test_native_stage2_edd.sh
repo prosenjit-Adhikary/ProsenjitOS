@@ -19,7 +19,7 @@ for expected in \
     'mov word [edd_params], 0x0042' \
     'mov ah, 0x48' \
     'cmp word [edd_params], 0x001A' \
-    'cmp word [edd_params], 0x0042' \
+    'cmp word [edd_params], 0x001E' \
     'call validate_edd30_path' \
     'cmp byte [edd_path_valid], 1' \
     'cmp ax, 512' \
