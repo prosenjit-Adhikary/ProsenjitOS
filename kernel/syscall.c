@@ -1046,6 +1046,19 @@ int syscall_selftest(struct pros_process *process) {
             return -8;
         }
 
+        regs[0] = PROSENJIT_SYS_DIR_OPEN;
+        syscall_dispatch(regs, frame);
+        if (regs[0] != PROSENJIT_SYSCALL_EPERM) {
+            process->syscall_policy = saved_policy;
+            return -9;
+        }
+        regs[0] = PROSENJIT_SYS_DIR_READ;
+        syscall_dispatch(regs, frame);
+        if (regs[0] != PROSENJIT_SYSCALL_EPERM) {
+            process->syscall_policy = saved_policy;
+            return -10;
+        }
+
         /* The newly published RootFS chdir ABI must obey the same sandbox. */
         regs[0] = PROSENJIT_SYS_CHDIR;
         syscall_dispatch(regs, frame);
