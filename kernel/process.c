@@ -594,8 +594,13 @@ int process_attach_published_root(struct pros_process *process)
     }
 
     flags = pros_ticket_lock_acquire(&process_registry_lock);
-    if (process_is_registered_locked(process) && process_is_active(process) &&
-        !process->root_mount && !process->root_vnode && !process->cwd_vnode) {
+    if (!process_is_registered_locked(process)) {
+        rc = -8;
+    } else if (!process_is_active(process)) {
+        rc = -9;
+    } else if (process->root_mount || process->root_vnode || process->cwd_vnode) {
+        rc = -10;
+    } else {
         process->root_mount = root->mount;
         process->root_vnode = root;
         process->cwd_vnode = cwd;
@@ -603,8 +608,6 @@ int process_attach_published_root(struct pros_process *process)
         cwd = 0;
         rc = 0;
     }
-    if (rc != 0)
-        rc = -8;
     pros_ticket_lock_release(&process_registry_lock, flags);
 
 out:
