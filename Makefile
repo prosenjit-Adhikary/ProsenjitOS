@@ -6,7 +6,7 @@ AS := nasm
 CFLAGS := -m64 -march=x86-64 -mtune=generic -mno-bmi2 -ffreestanding -fno-pie -fno-stack-protector -mno-red-zone -mno-sse -mno-mmx -Wall -Wextra -Werror -O2
 LDFLAGS := -nostdlib -z max-page-size=0x1000
 
-.PHONY: all iso clean run desktop-unit-test paint-unit-test desktop-abi-test desktop-tests security-service-test pmm-concurrency-test paging-lock-contract-test framebuffer-unit-test driver-registry-concurrency-test usb-descriptor-test netdev-concurrency-test input-unit-test
+.PHONY: all iso clean run desktop-unit-test paint-unit-test desktop-abi-test desktop-tests security-service-test pmm-concurrency-test paging-lock-contract-test framebuffer-unit-test driver-registry-concurrency-test usb-descriptor-test netdev-concurrency-test input-unit-test rootfs-lifecycle-test init-manifest-tool-test
 
 all: iso
 
@@ -71,3 +71,13 @@ input-unit-test:
 	mkdir -p $(BUILD_DIR)
 	$(CC) -DPROSENJIT_HOST_TEST -std=c11 -Wall -Wextra -Werror -pedantic -O2 -g -Ikernel/include -Iinclude kernel/input.c kernel/usb_hid.c tests/input_test.c -o $(BUILD_DIR)/input_test
 	$(BUILD_DIR)/input_test
+
+# Host pthread stress for global native-root publication, snapshots and drain/unmount.
+rootfs-lifecycle-test:
+	mkdir -p $(BUILD_DIR)
+	$(CC) -DPROS_ROOTFS_HOST_TEST -std=c11 -Wall -Wextra -Werror -pedantic -O2 -g -pthread -Ikernel/include kernel/rootfs.c tests/rootfs_lifecycle_test.c -o $(BUILD_DIR)/rootfs_lifecycle_test
+	$(BUILD_DIR)/rootfs_lifecycle_test
+
+# Offline Ed25519 manifest signer tests use ephemeral test keys only; no owner key is needed.
+init-manifest-tool-test:
+	python3 tests/test_create_init_manifest.py
