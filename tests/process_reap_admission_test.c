@@ -11,6 +11,10 @@
 static struct pros_process parent_process;
 static struct pros_vfs_mount rootfs_test_mount;
 static struct pros_vfs_vnode rootfs_test_root;
+/* The synthetic published root must satisfy the same non-NULL provider-ops
+ * invariant as a real initialized VFS vnode; this lifetime test never calls
+ * filesystem operations through the table. */
+static const struct pros_vfs_vnode_ops rootfs_test_ops = {0};
 static _Atomic uint32_t terminate_calls;
 static _Atomic uint32_t reap_calls;
 static _Atomic uint32_t destroy_calls;
@@ -30,6 +34,7 @@ static void rootfs_test_init(void)
     rootfs_test_mount.lifecycle_state = 0x80000000u;
     rootfs_test_mount.root = &rootfs_test_root;
     rootfs_test_root.mount = &rootfs_test_mount;
+    rootfs_test_root.ops = &rootfs_test_ops;
     rootfs_test_root.type = PROS_VFS_NODE_DIRECTORY;
     rootfs_test_root.initialized = 1u;
     rootfs_test_root.refcount = 1u;
