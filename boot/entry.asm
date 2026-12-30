@@ -890,7 +890,9 @@ user_test_entry:
     int 0x80
     cmp rax, 9
     jne .user_halt
-    cmp qword [r14 + 336], 0x6F6F742D7366746F ; "rootfs-"
+    cmp dword [r14 + 336], 0x746F6F72 ; "root"
+    jne .user_halt
+    cmp dword [r14 + 340], 0x692D7366 ; "fs-i"
     jne .user_halt
     cmp byte [r14 + 344], 'o'
     jne .user_halt
