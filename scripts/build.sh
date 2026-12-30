@@ -316,8 +316,8 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST \
     -pthread -I"$ROOT/include" -I"$ROOT/kernel/include" \
     "$ROOT/kernel/object.c" "$ROOT/tests/object_lifetime_test.c" \
     -o "$BUILD/object_lifetime_test"
-bash "$ROOT/scripts/test_file_object_lifetime.sh"
 "$BUILD/object_lifetime_test"
+bash "$ROOT/scripts/test_file_object_lifetime.sh"
 
 # Process registry/reap admission gate: retained lookup, current-process
 # ownership, thread-attach exclusion and deterministic claim-vs-lookup order.
