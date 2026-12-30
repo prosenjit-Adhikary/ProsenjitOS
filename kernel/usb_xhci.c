@@ -2396,20 +2396,28 @@ static int xhci_allocate_unpublished_slot_dma(
         slot->control_data.physical_address != 0u)
         return PROS_USB_XHCI_EINVAL;
 
-    rc = pros_usb_dma_alloc(output_bytes, PROSENJIT_PAGE_SIZE,
-                            &slot->output_context);
+    if (!slot->controller ||
+        pros_pci_dma_identity(&slot->controller->pci) == 0u)
+        return PROS_USB_XHCI_EINVAL;
+    rc = pros_usb_dma_alloc_for_device(
+        pros_pci_dma_identity(&slot->controller->pci), output_bytes,
+        PROSENJIT_PAGE_SIZE, &slot->output_context);
     if (rc != PROS_USB_DMA_OK)
         goto fail;
-    rc = pros_usb_dma_alloc(input_bytes, PROSENJIT_PAGE_SIZE,
-                            &slot->input_context);
+    rc = pros_usb_dma_alloc_for_device(
+        pros_pci_dma_identity(&slot->controller->pci), input_bytes,
+        PROSENJIT_PAGE_SIZE, &slot->input_context);
     if (rc != PROS_USB_DMA_OK)
         goto fail;
-    rc = pros_usb_dma_alloc(256u * PROS_XHCI_TRB_SIZE,
-                            PROSENJIT_PAGE_SIZE, &slot->ep0_ring_dma);
+    rc = pros_usb_dma_alloc_for_device(
+        pros_pci_dma_identity(&slot->controller->pci),
+        256u * PROS_XHCI_TRB_SIZE, PROSENJIT_PAGE_SIZE,
+        &slot->ep0_ring_dma);
     if (rc != PROS_USB_DMA_OK)
         goto fail;
-    rc = pros_usb_dma_alloc(4096u, PROSENJIT_PAGE_SIZE,
-                            &slot->control_data);
+    rc = pros_usb_dma_alloc_for_device(
+        pros_pci_dma_identity(&slot->controller->pci), 4096u,
+        PROSENJIT_PAGE_SIZE, &slot->control_data);
     if (rc != PROS_USB_DMA_OK)
         goto fail;
     rc = pros_xhci_transfer_ring_init(&slot->ep0_ring,
@@ -2435,12 +2443,22 @@ static int xhci_allocate_unpublished_bulk_dma(
         slot->bulk_rings_allocated || slot->bulk_cleanup_pending)
         return PROS_USB_XHCI_EINVAL;
 
-    rc = pros_usb_dma_alloc(256u * PROS_XHCI_TRB_SIZE,
-                            PROSENJIT_PAGE_SIZE, &slot->bulk_in_ring_dma);
+    rc = slot->controller ?
+        pros_usb_dma_alloc_for_device(
+            pros_pci_dma_identity(&slot->controller->pci),
+            256u * PROS_XHCI_TRB_SIZE, PROSENJIT_PAGE_SIZE,
+            &slot->bulk_in_ring_dma) :
+        pros_usb_dma_alloc(256u * PROS_XHCI_TRB_SIZE,
+                           PROSENJIT_PAGE_SIZE, &slot->bulk_in_ring_dma);
     if (rc != PROS_USB_DMA_OK)
         goto fail;
-    rc = pros_usb_dma_alloc(256u * PROS_XHCI_TRB_SIZE,
-                            PROSENJIT_PAGE_SIZE, &slot->bulk_out_ring_dma);
+    rc = slot->controller ?
+        pros_usb_dma_alloc_for_device(
+            pros_pci_dma_identity(&slot->controller->pci),
+            256u * PROS_XHCI_TRB_SIZE, PROSENJIT_PAGE_SIZE,
+            &slot->bulk_out_ring_dma) :
+        pros_usb_dma_alloc(256u * PROS_XHCI_TRB_SIZE,
+                           PROSENJIT_PAGE_SIZE, &slot->bulk_out_ring_dma);
     if (rc != PROS_USB_DMA_OK)
         goto fail;
     rc = pros_xhci_transfer_ring_init(&slot->bulk_in_ring,
@@ -2508,6 +2526,8 @@ static int pros_xhci_address_device_unlocked(struct pros_xhci_controller *contro
         return PROS_USB_XHCI_EBOUNDS;
 
     slot = &resources->device_slot;
+    slot->controller = controller;
+    slot->resources = resources;
     /* A prior rollback may have failed to return pages; retry before reuse. */
     if (xhci_release_unpublished_slot_dma(slot) != PROS_USB_XHCI_OK)
         return PROS_USB_XHCI_EIO;
@@ -3027,6 +3047,8 @@ static int pros_xhci_configure_bulk_endpoints_unlocked(
         ((uintptr_t)slot->output_context.virtual_address & 63u) != 0u)
         return PROS_USB_XHCI_EBOUNDS;
 
+    slot->controller = controller;
+    slot->resources = resources;
     rc = xhci_allocate_unpublished_bulk_dma(slot);
     if (rc != PROS_USB_XHCI_OK)
         return rc;
@@ -3993,8 +4015,11 @@ int pros_xhci_init_mass_storage(struct pros_xhci_controller *controller,
         interrupter >= controller->capabilities.max_interrupters)
         return PROS_USB_XHCI_EINVAL;
     slot = &resources->device_slot;
-    rc = pros_usb_dma_alloc(65536u, PROSENJIT_PAGE_SIZE,
-                            &slot->bulk_bounce);
+    slot->controller = controller;
+    slot->resources = resources;
+    rc = pros_usb_dma_alloc_for_device(
+        pros_pci_dma_identity(&controller->pci), 65536u,
+        PROSENJIT_PAGE_SIZE, &slot->bulk_bounce);
     if (rc != PROS_USB_DMA_OK)
         return PROS_USB_XHCI_EIO;
     slot->controller = controller;
@@ -4827,9 +4852,9 @@ int pros_xhci_selftest(void) {
  * touched here. The caller must keep PCI bus mastering disabled until all
  * DMA objects are validated and must quiesce the controller before release.
  */
-int pros_xhci_scratchpad_alloc(
+int pros_xhci_scratchpad_alloc_for_device(
     const struct pros_xhci_capabilities *capabilities,
-    struct pros_xhci_scratchpad_set *set)
+    struct pros_xhci_scratchpad_set *set, uint64_t device_id)
 {
     uint64_t pointer_bytes, pool_bytes;
     int rc;
@@ -4861,13 +4886,15 @@ int pros_xhci_scratchpad_alloc(
         pool_bytes > UINT64_MAX - (XHCI_SCRATCHPAD_PAGE_SIZE - 1u))
         return PROS_USB_XHCI_EBOUNDS;
 
-    rc = pros_usb_dma_alloc(pointer_bytes, XHCI_SCRATCHPAD_PAGE_SIZE,
-                            &set->pointer_array);
+    rc = pros_usb_dma_alloc_for_device(device_id, pointer_bytes,
+                                       XHCI_SCRATCHPAD_PAGE_SIZE,
+                                       &set->pointer_array);
     if (rc != PROS_USB_DMA_OK)
         return PROS_USB_XHCI_EIO;
 
-    rc = pros_usb_dma_alloc(pool_bytes, XHCI_SCRATCHPAD_PAGE_SIZE,
-                            &set->buffer_pool);
+    rc = pros_usb_dma_alloc_for_device(device_id, pool_bytes,
+                                       XHCI_SCRATCHPAD_PAGE_SIZE,
+                                       &set->buffer_pool);
     if (rc != PROS_USB_DMA_OK) {
         if (pros_usb_dma_free(&set->pointer_array) != PROS_USB_DMA_OK)
             set->initialized = 1u; /* Preserve a retryable partial owner. */
@@ -4933,6 +4960,14 @@ int pros_xhci_scratchpad_alloc(
         return rc;
     }
     return PROS_USB_XHCI_OK;
+}
+
+int pros_xhci_scratchpad_alloc(
+    const struct pros_xhci_capabilities *capabilities,
+    struct pros_xhci_scratchpad_set *set)
+{
+    return pros_xhci_scratchpad_alloc_for_device(
+        capabilities, set, 0x5848434954455354ULL);
 }
 
 /* Validate the exact pointer-array contents and the two DMA allocations. */
@@ -5378,7 +5413,7 @@ int pros_xhci_controller_shutdown(
 
 typedef int (*xhci_scratchpad_alloc_fn)(
     const struct pros_xhci_capabilities *,
-    struct pros_xhci_scratchpad_set *);
+    struct pros_xhci_scratchpad_set *, uint64_t);
 
 static int xhci_dma_resources_alloc_with_scratchpad_allocator(
     const struct pros_xhci_controller *controller,
@@ -5391,6 +5426,7 @@ static int xhci_dma_resources_alloc_with_scratchpad_allocator(
     int rc;
 
     if (!controller || !resources || !scratchpad_alloc ||
+        pros_pci_dma_identity(&controller->pci) == 0u ||
         !controller->initialized || !controller->reset_complete ||
         controller->bar.virtual_address == 0u ||
         controller->capabilities.max_slots == 0u)
@@ -5416,27 +5452,36 @@ static int xhci_dma_resources_alloc_with_scratchpad_allocator(
     dcbaa_size = ((uint64_t)controller->capabilities.max_slots + 1u) *
                  sizeof(uint64_t);
     resources->diagnostic_command_control = 1u;
-    rc = pros_usb_dma_alloc(dcbaa_size, PROSENJIT_PAGE_SIZE, &resources->dcbaa);
+    rc = pros_usb_dma_alloc_for_device(
+        pros_pci_dma_identity(&controller->pci), dcbaa_size,
+        PROSENJIT_PAGE_SIZE, &resources->dcbaa);
     if (rc != PROS_USB_DMA_OK)
         goto fail;
     resources->diagnostic_command_control = 2u;
-    rc = pros_usb_dma_alloc(256u * PROS_XHCI_TRB_SIZE, PROSENJIT_PAGE_SIZE,
-                            &resources->command_ring_dma);
+    rc = pros_usb_dma_alloc_for_device(
+        pros_pci_dma_identity(&controller->pci),
+        256u * PROS_XHCI_TRB_SIZE, PROSENJIT_PAGE_SIZE,
+        &resources->command_ring_dma);
     if (rc != PROS_USB_DMA_OK)
         goto fail;
     resources->diagnostic_command_control = 3u;
-    rc = pros_usb_dma_alloc(256u * PROS_XHCI_TRB_SIZE, PROSENJIT_PAGE_SIZE,
-                            &resources->event_ring_dma);
+    rc = pros_usb_dma_alloc_for_device(
+        pros_pci_dma_identity(&controller->pci),
+        256u * PROS_XHCI_TRB_SIZE, PROSENJIT_PAGE_SIZE,
+        &resources->event_ring_dma);
     if (rc != PROS_USB_DMA_OK)
         goto fail;
     resources->diagnostic_command_control = 4u;
-    rc = pros_usb_dma_alloc(sizeof(struct pros_xhci_erst_entry), PROSENJIT_PAGE_SIZE,
-                            &resources->erst_dma);
+    rc = pros_usb_dma_alloc_for_device(
+        pros_pci_dma_identity(&controller->pci),
+        sizeof(struct pros_xhci_erst_entry), PROSENJIT_PAGE_SIZE,
+        &resources->erst_dma);
     if (rc != PROS_USB_DMA_OK)
         goto fail;
     resources->diagnostic_command_control = 5u;
     rc = scratchpad_alloc(&controller->capabilities,
-                          &resources->scratchpads);
+                          &resources->scratchpads,
+                          pros_pci_dma_identity(&controller->pci));
     if (rc != PROS_USB_XHCI_OK)
         goto fail;
     rc = pros_xhci_command_ring_init(&resources->command_ring,
@@ -5478,10 +5523,11 @@ static volatile uint32_t xhci_test_scratchpad_alloc_calls;
 
 static int xhci_test_reject_scratchpad_alloc(
     const struct pros_xhci_capabilities *capabilities,
-    struct pros_xhci_scratchpad_set *set)
+    struct pros_xhci_scratchpad_set *set, uint64_t device_id)
 {
     (void)capabilities;
     (void)set;
+    (void)device_id;
     __atomic_add_fetch(&xhci_test_scratchpad_alloc_calls, 1u, __ATOMIC_RELAXED);
     return -99;
 }
