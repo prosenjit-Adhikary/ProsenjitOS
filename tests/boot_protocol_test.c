@@ -514,7 +514,7 @@ int main(void)
              * space-padded ("PCI " / "ATA "), not necessarily NUL-padded. */
             make_valid_edd_path(&path);
             memcpy(path.host_bus, "PCI ", 4u);
-            memcpy(path.interface_type, "ATA ", 4u);
+            memcpy(path.interface_type, "ATA     ", 8u);
             refresh_edd_path_checksum(&path);
             CHECK(pros_boot_v1_decode_bios_edd_path_locator(
                       &path, sizeof(path), &path_out) == 0);
