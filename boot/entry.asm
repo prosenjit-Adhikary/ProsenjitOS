@@ -801,6 +801,199 @@ user_test_entry:
     test rax, rax
     jnz .user_halt
 
+    ; Persistent native-root fixture: exercise the filesystem ABI from
+    ; CPL3 only when TEST_BOOT seeded the process-owned file on ProsenjitFS.
+    cmp byte [r14 + 112], 1
+    jne .finish_user_test
+
+    ; CHDIR to the process root, then open the seeded file by relative path.
+    mov rax, 9
+    lea rdi, [r14 + 192]
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+
+    mov rax, 10
+    lea rdi, [r14 + 128]
+    mov rsi, 1                  ; PROSENJIT_OPEN_READ
+    int 0x80
+    mov rcx, rax
+    shr rcx, 32
+    test ecx, ecx
+    jnz .user_halt
+    mov r15, rax
+
+    ; Read the exact seeded bytes and compare the contents.
+    mov rax, 11
+    mov rdi, r15
+    lea rsi, [r14 + 320]
+    mov rdx, 6
+    int 0x80
+    cmp rax, 6
+    jne .user_halt
+    cmp dword [r14 + 320], 0x746F6F72 ; "root"
+    jne .user_halt
+    cmp word [r14 + 324], 0x7366     ; "fs"
+    jne .user_halt
+
+    ; A read-only handle must not grant write authority.
+    mov rax, 12
+    mov rdi, r15
+    lea rsi, [r14 + 176]
+    mov rdx, 3
+    int 0x80
+    cmp rax, -13
+    jne .user_halt
+    mov rax, 3
+    mov rdi, r15
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+
+    ; Append "-io" through an append-only write-capable open.
+    mov rax, 10
+    lea rdi, [r14 + 128]
+    mov rsi, 18                 ; WRITE | APPEND
+    int 0x80
+    mov rcx, rax
+    shr rcx, 32
+    test ecx, ecx
+    jnz .user_halt
+    mov r15, rax
+    mov rax, 12
+    mov rdi, r15
+    lea rsi, [r14 + 176]
+    mov rdx, 3
+    int 0x80
+    cmp rax, 3
+    jne .user_halt
+    mov rax, 3
+    mov rdi, r15
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+
+    ; Reopen and verify the full nine-byte result, including append ordering.
+    mov rax, 10
+    lea rdi, [r14 + 128]
+    mov rsi, 1                  ; READ
+    int 0x80
+    mov rcx, rax
+    shr rcx, 32
+    test ecx, ecx
+    jnz .user_halt
+    mov r15, rax
+    mov rax, 11
+    mov rdi, r15
+    lea rsi, [r14 + 336]
+    mov rdx, 9
+    int 0x80
+    cmp rax, 9
+    jne .user_halt
+    cmp qword [r14 + 336], 0x6F6F742D7366746F ; "rootfs-"
+    jne .user_halt
+    cmp byte [r14 + 344], 'o'
+    jne .user_halt
+    mov rax, 3
+    mov rdi, r15
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+
+    ; Create a new process-root-relative file, write it, and read it back.
+    mov rax, 10
+    lea rdi, [r14 + 224]
+    mov rsi, 10                 ; WRITE | CREATE
+    int 0x80
+    mov rcx, rax
+    shr rcx, 32
+    test ecx, ecx
+    jnz .user_halt
+    mov r15, rax
+    mov rax, 12
+    mov rdi, r15
+    lea rsi, [r14 + 256]
+    mov rdx, 3
+    int 0x80
+    cmp rax, 3
+    jne .user_halt
+    mov rax, 3
+    mov rdi, r15
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+
+    mov rax, 10
+    lea rdi, [r14 + 224]
+    mov rsi, 1                  ; READ
+    int 0x80
+    mov rcx, rax
+    shr rcx, 32
+    test ecx, ecx
+    jnz .user_halt
+    mov r15, rax
+    mov rax, 11
+    mov rdi, r15
+    lea rsi, [r14 + 352]
+    mov rdx, 3
+    int 0x80
+    cmp rax, 3
+    jne .user_halt
+    cmp dword [r14 + 352], 0x0077656E ; "new"
+    jne .user_halt
+    mov rax, 3
+    mov rdi, r15
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+
+    ; Enumerate the process root. A failed user copy must not consume a dirent.
+    mov rax, 13
+    lea rdi, [r14 + 300]
+    int 0x80
+    mov rcx, rax
+    shr rcx, 32
+    test ecx, ecx
+    jnz .user_halt
+    mov r15, rax
+    mov rax, 14
+    mov rdi, r15
+    xor rsi, rsi
+    int 0x80
+    cmp rax, -14               ; NULL dirent pointer -> EFAULT
+    jne .user_halt
+    mov rax, 14
+    mov rdi, r15
+    lea rsi, [r14 + 512]
+    int 0x80
+    cmp rax, 1
+    jne .user_halt
+    mov eax, [r14 + 512 + 256]
+    cmp eax, 1
+    je .rootfs_dirent_type_valid
+    cmp eax, 2
+    jne .user_halt
+.rootfs_dirent_type_valid:
+    mov rax, 3
+    mov rdi, r15
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+
+    ; Invalid open flags and NULL user pointers fail with ABI errno values.
+    mov rax, 10
+    lea rdi, [r14 + 128]
+    xor esi, esi
+    int 0x80
+    cmp rax, -22
+    jne .user_halt
+    mov rax, 10
+    xor edi, edi
+    mov esi, 1
+    int 0x80
+    cmp rax, -14
+    jne .user_halt
+
 .finish_user_test:
     mov rax, 2
     int 0x80
