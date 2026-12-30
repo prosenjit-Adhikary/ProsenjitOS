@@ -965,6 +965,29 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code)
         return -3;
     }
 
+    /*
+     * Preflight every remaining owner before the first irreversible release.
+     * Reaping blocks new process activity; the address-space preflight also
+     * proves no CPU, user-range pin, pending TLB unmap, or current CR3 still
+     * references the address space.
+     */
+    if (handle_table_validate(&child->handles, PROSENJIT_CAP_RIGHTS_ALL) != 0 ||
+        address_space_can_destroy(&child->address_space) != 0 ||
+        ((child->root_vnode == 0u) != (child->cwd_vnode == 0u)) ||
+        (child->root_vnode &&
+         (!child->root_vnode->initialized || !child->root_vnode->ops ||
+          child->root_vnode->mount != child->root_mount ||
+          __atomic_load_n(&child->root_vnode->refcount, __ATOMIC_ACQUIRE) == 0u)) ||
+        (child->cwd_vnode &&
+         (!child->cwd_vnode->initialized || !child->cwd_vnode->ops ||
+          child->cwd_vnode->mount != child->root_mount ||
+          __atomic_load_n(&child->cwd_vnode->refcount, __ATOMIC_ACQUIRE) == 0u))) {
+        process_reap_unclaim(child);
+        (void)object_release(&child->object);
+        (void)object_release(&parent->object);
+        return -3;
+    }
+
     if (!thread_process_reapable(child) || thread_reap_process(child) != 0) {
         process_reap_unclaim(child);
         (void)object_release(&child->object);
