@@ -388,7 +388,9 @@ gcc "${CFLAGS[@]}" -c "$ROOT/kernel/address_space.c" -o "$BUILD/obj/address_spac
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/elf_loader.c" -o "$BUILD/obj/elf_loader.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/syscall.c" -o "$BUILD/obj/syscall.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/object.c" -o "$BUILD/obj/object.o"
-gcc "${CFLAGS[@]}" -c "$ROOT/kernel/file_object.c" -o "$BUILD/obj/file_object.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/file_object.c" -o "$BUILD/obj/file_object.o \
+    $BUILD/obj/directory_object.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/directory_object.c" -o "$BUILD/obj/directory_object.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/usercopy.c" -o "$BUILD/obj/usercopy.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/ipc.c" -o "$BUILD/obj/ipc.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/process.c" -o "$BUILD/obj/process.o"
