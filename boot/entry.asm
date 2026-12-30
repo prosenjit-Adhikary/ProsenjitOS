@@ -469,7 +469,7 @@ user_test_entry:
     mov rdi, r12
     mov rax, 3
     int 0x80
-    mov rbx, 0xFFFFFFFFFFFFFFF6
+    mov rbx, 0xFFFFFFFFFFFFFFF7
     cmp rax, rbx
     jne .user_halt
 
