@@ -60,6 +60,30 @@ static int syscall_rights_valid(uint64_t rights) {
            (rights & ~PROSENJIT_CAP_RIGHTS_ALL) == 0;
 }
 
+static int syscall_copy_user_path(struct pros_process *process,
+                                  uint64_t user_path,
+                                  char path[4097])
+{
+    if (!process || user_path == 0u || !path)
+        return -1;
+
+    /*
+     * Copy only bytes that are actually needed, stopping at the first NUL.
+     * Each byte is independently range-pinned by copy_from_user(), so an
+     * invalid or concurrently unmapped user address fails closed without
+     * directly dereferencing caller-controlled memory in the kernel.
+     */
+    for (uint32_t i = 0u; i < 4096u; ++i) {
+        if (copy_from_user(&process->address_space, &path[i],
+                           user_path + i, 1u) != 0)
+            return -1;
+        if (path[i] == '\0')
+            return 0;
+    }
+    path[4096] = '\0';
+    return 1;
+}
+
 extern void user_mode_exit_trampoline(void);
 static int syscall_entry_stack_verified;
 
@@ -559,6 +583,41 @@ ipc_receive_retry:
             (void)object_release(&process->object);
             registers[0] = rc == PROS_INPUT_OK
                 ? PROSENJIT_SYSCALL_OK : PROSENJIT_SYSCALL_EPERM;
+            return;
+        }
+
+        case PROSENJIT_SYS_CHDIR: {
+            struct pros_process *process;
+            char path[4097];
+            int copy_rc;
+
+            if ((cpu_frame[1] & 3u) != 3u) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            process = process_current_retain();
+            if (!process) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+
+            copy_rc = syscall_copy_user_path(process, registers[5], path);
+            if (copy_rc != 0) {
+                (void)object_release(&process->object);
+                registers[0] = copy_rc > 0
+                    ? PROSENJIT_SYSCALL_ENAMETOOLONG
+                    : PROSENJIT_SYSCALL_EFAULT;
+                return;
+            }
+            if (path[0] == '\0') {
+                (void)object_release(&process->object);
+                registers[0] = PROSENJIT_SYSCALL_EINVAL;
+                return;
+            }
+
+            registers[0] = process_chdir(process, path) == 0
+                ? PROSENJIT_SYSCALL_OK : PROSENJIT_SYSCALL_EPERM;
+            (void)object_release(&process->object);
             return;
         }
 
