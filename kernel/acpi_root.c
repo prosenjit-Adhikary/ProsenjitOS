@@ -137,45 +137,65 @@ int pros_acpi_find_madt(const void *rsdp, size_t rsdp_bytes,
     if (rc != PROS_ACPI_ROOT_OK)
         return rc;
 
-    for (uint32_t i = 0u; i < entry_count; ++i) {
-        uint64_t candidate_phys;
-        const uint8_t *candidate_header = 0;
-        const uint8_t *candidate = 0;
-        uint32_t candidate_length;
+    result.root_table_phys = root_phys;
+    result.root_table_length = root_length;
+    result.used_xsdt = use_xsdt;
+    {
+        uint8_t found_madt = 0u;
+        uint8_t found_dmar = 0u;
+        for (uint32_t i = 0u; i < entry_count; ++i) {
+            uint64_t candidate_phys;
+            const uint8_t *candidate_header = 0;
+            const uint8_t *candidate = 0;
+            uint32_t candidate_length;
+            uint8_t is_madt, is_dmar;
 
-        if (use_xsdt) {
-            candidate_phys = read_le64(root + PROS_ACPI_ROOT_HEADER_SIZE +
-                                       (size_t)i * entry_width);
-        } else {
-            candidate_phys = read_le32(root + PROS_ACPI_ROOT_HEADER_SIZE +
-                                       (size_t)i * entry_width);
+            if (use_xsdt) {
+                candidate_phys = read_le64(root + PROS_ACPI_ROOT_HEADER_SIZE +
+                                           (size_t)i * entry_width);
+            } else {
+                candidate_phys = read_le32(root + PROS_ACPI_ROOT_HEADER_SIZE +
+                                           (size_t)i * entry_width);
+            }
+            if (!candidate_phys)
+                return PROS_ACPI_ROOT_ERANGE;
+            if (reader(reader_context, candidate_phys,
+                       PROS_ACPI_ROOT_HEADER_SIZE, &candidate_header) != 0 ||
+                !candidate_header)
+                return PROS_ACPI_ROOT_ERANGE;
+
+            is_madt = (uint8_t)(candidate_header[0] == 'A' &&
+                candidate_header[1] == 'P' && candidate_header[2] == 'I' &&
+                candidate_header[3] == 'C');
+            is_dmar = (uint8_t)(candidate_header[0] == 'D' &&
+                candidate_header[1] == 'M' && candidate_header[2] == 'A' &&
+                candidate_header[3] == 'R');
+            if (!is_madt && !is_dmar)
+                continue;
+            if ((is_madt && found_madt) || (is_dmar && found_dmar))
+                return PROS_ACPI_ROOT_EFORMAT;
+
+            rc = map_table(reader, reader_context, candidate_phys,
+                           &candidate, &candidate_length);
+            if (rc != PROS_ACPI_ROOT_OK)
+                return rc;
+            if ((is_madt && candidate_length < 44u) ||
+                (is_dmar && candidate_length < 40u))
+                return PROS_ACPI_ROOT_EFORMAT;
+
+            if (is_madt) {
+                result.madt_phys = candidate_phys;
+                result.madt_length = candidate_length;
+                found_madt = 1u;
+            } else {
+                result.dmar_phys = candidate_phys;
+                result.dmar_length = candidate_length;
+                found_dmar = 1u;
+            }
         }
-        if (!candidate_phys)
-            return PROS_ACPI_ROOT_ERANGE;
-        if (reader(reader_context, candidate_phys,
-                   PROS_ACPI_ROOT_HEADER_SIZE, &candidate_header) != 0 ||
-            !candidate_header)
-            return PROS_ACPI_ROOT_ERANGE;
-
-        if (candidate_header[0] != 'A' || candidate_header[1] != 'P' ||
-            candidate_header[2] != 'I' || candidate_header[3] != 'C')
-            continue;
-
-        rc = map_table(reader, reader_context, candidate_phys,
-                       &candidate, &candidate_length);
-        if (rc != PROS_ACPI_ROOT_OK)
-            return rc;
-        if (candidate_length < 44u)
-            return PROS_ACPI_ROOT_EFORMAT;
-
-        result.root_table_phys = root_phys;
-        result.madt_phys = candidate_phys;
-        result.root_table_length = root_length;
-        result.madt_length = candidate_length;
-        result.used_xsdt = use_xsdt;
-        *out = result;
-        return PROS_ACPI_ROOT_OK;
+        if (!found_madt)
+            return PROS_ACPI_ROOT_ENOTFOUND;
     }
-
-    return PROS_ACPI_ROOT_ENOTFOUND;
+    *out = result;
+    return PROS_ACPI_ROOT_OK;
 }
