@@ -970,6 +970,53 @@ int thread_init(struct pros_thread *thread, struct pros_process *process,
                              tid, entry);
 }
 
+int thread_init_user(struct pros_thread *thread, struct pros_process *process,
+                     uint64_t tid)
+{
+    uint64_t entry_physical = 0u, entry_flags = 0u;
+    uint64_t stack_physical = 0u, stack_flags = 0u;
+
+    if (!thread || !process || process->exec_authorized != 1u ||
+        process_state(process) != PROS_PROCESS_READY ||
+        process->user_entry == 0u || process->user_stack_top == 0u ||
+        process->user_stack_top >= 0x0000800000000000ULL ||
+        (process->user_stack_top & 0xFULL) != 0u)
+        return -1;
+
+    if (address_space_translate_user(&process->address_space,
+            process->user_entry, &entry_physical, &entry_flags) != 0 ||
+        !(entry_flags & PROSENJIT_PAGE_USER) ||
+        (entry_flags & (PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX)) != 0u)
+        return -1;
+
+    if (address_space_translate_user(&process->address_space,
+            process->user_stack_top - 1u, &stack_physical,
+            &stack_flags) != 0 ||
+        !(stack_flags & PROSENJIT_PAGE_USER) ||
+        !(stack_flags & PROSENJIT_PAGE_WRITABLE) ||
+        !(stack_flags & PROSENJIT_PAGE_NX) ||
+        address_space_validate_user_range(&process->address_space,
+            process->user_stack_top - 1u, 1u, 1) != 0)
+        return -1;
+
+    if (thread_initialize(thread, process, PROS_THREAD_OWNER_PROCESS,
+                          tid, process->user_entry) != 0)
+        return -1;
+
+    struct pros_interrupt_frame *frame =
+        &thread->user_interrupt_frame_storage;
+    *frame = (struct pros_interrupt_frame){0};
+    frame->rip = process->user_entry;
+    frame->cs = 0x1Bu;
+    frame->rflags = 0x202u;
+    frame->user_rsp = process->user_stack_top;
+    frame->user_ss = 0x23u;
+    thread->interrupt_frame = frame;
+    thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
+    process->exec_authorized = 0u;
+    return 0;
+}
+
 int thread_init_kernel(struct pros_thread *thread, uint64_t tid,
                        uint64_t entry) {
     return thread_initialize(thread, 0, PROS_THREAD_OWNER_KERNEL, tid, entry);
