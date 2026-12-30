@@ -19,6 +19,10 @@ extern int cpu_set_kernel_stack(uint64_t stack_top);
 #include "smp_ipi.h"
 #endif
 
+#if !defined(PROSENJIT_HOST_TEST) && !defined(PROSENJIT_TEST_BOOT)
+extern int kernel_native_init_admit_idle_aps(void);
+#endif
+
 static struct pros_thread *runq_head;
 static struct pros_thread *runq_tail;
 static struct pros_thread *thread_registry;
@@ -428,6 +432,16 @@ void thread_finish_switch(void)
         }
         if (!quiesced || thread_reap_process(reap_process) != 0)
             thread_segment_state_fail_closed();
+
+        /*
+         * Native boot's APs are admitted only after every bootstrap/test
+         * thread stack is reclaimed. The callback proves the BSP-pinned init
+         * task is the sole runnable task before publishing any AP ONLINE.
+         */
+#if !defined(PROSENJIT_HOST_TEST) && !defined(PROSENJIT_TEST_BOOT)
+        if (kernel_native_init_admit_idle_aps() < 0)
+            thread_segment_state_fail_closed();
+#endif
     }
 #endif /* !PROSENJIT_HOST_TEST */
 }

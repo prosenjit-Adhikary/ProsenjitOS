@@ -2556,3 +2556,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Bootstrap retirement serializes a permanent thread-admission tombstone with the thread registry lock. The quiescence scan also checks CPU-local current-process ownership before reclaiming retired stacks.
 - This candidate remains Draft until its exact-head Build/Boot and Security workflows pass with no required skipped steps. These results are not claimed before they complete.
 - Remaining release limits: no owner-signed release `/init.manifest` or private key is committed; no fake release manifest is created. Production native-root discovery remains BIOS EDD3 legacy ATA only; UEFI native-root discovery and AHCI/NVMe remain unsupported. Verified userspace `/init` and userland launch services, persistent anti-rollback, hardware HID interrupt-IN/hotplug, and physical hardware certification are not claimed.
+
+
+## 2026-12-30 — Latest signed-root BSP-first init and idle-AP handoff reconciled
+
+- Source PR #996 exact head integrated: `8f5359c99adc56c757f54b80ea6585cbba5f236a`; driver/xHCI/SMP source PR #1000 exact head: `28932e6b5e1ed30823fb46075cd579f56a122c89`.
+- Keeps `native_init_thread` as the sole runnable BSP-pinned task before bootstrap cleanup; after `thread_reap_process()` proves quiescence and releases test/bootstrap stacks, production thread-switch completion invokes `kernel_native_init_admit_idle_aps()`.
+- AP idle admission preflight checks the ready native process, queued BSP affinity-pinned user-frame thread, and sole runnable-task invariant before publishing eligible APs ONLINE. The bounded CPU-local identity retry from #1000 remains.
+- Thread retirement tombstone is serialized with registry admission. New owner-thread registration is blocked at preflight and rechecked under the registry lock at final publication; quiescence also checks per-CPU current-process slots.
+- This update records source integration only. Exact #1002 Build/Boot and Security results must be re-run on the new head; no PASS is claimed here.

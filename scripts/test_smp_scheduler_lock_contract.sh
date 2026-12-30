@@ -204,16 +204,16 @@ BUILD="$ROOT/scripts/build.sh"
 
 # LAPIC tick/EOI diagnostics are a coherent per-CPU snapshot, not unrelated
 # atomic loads that may observe opposite sides of one timer interrupt update.
-grep -Fq 'timer_stats_sequence, 1u, __ATOMIC_ACQ_REL' "$K"
-grep -Fq 'timer_stats_sequence, 1u, __ATOMIC_RELEASE' "$K"
+grep -Fq 'timer_stats_sequence, 1u, __ATOMIC_ACQ_REL' "$KERNEL"
+grep -Fq 'timer_stats_sequence, 1u, __ATOMIC_RELEASE' "$KERNEL"
 grep -Fq 'pros_cpu_local_timer_stats_snapshot_retry(' "$C"
 grep -Fq 'timer_stats_max_attempts' "$C"
 grep -Fq 'pros_cpu_local_validate_retry(' "$C"
 grep -Fq 'pros_cpu_local_validate_retry(&registry, 512u)' "$CPU_TEST"
 grep -Fq 'pros_cpu_local_validate_retry(&registry, 0u)' "$CPU_TEST"
-grep -Fq 'pros_cpu_local_validate_retry(' "$K"
-grep -Fq 'PROS_CPU_LOCAL_TIMER_STATS_BOOT_RETRIES' "$K"
-python3 - "$K" <<'PY'
+grep -Fq 'pros_cpu_local_validate_retry(' "$KERNEL"
+grep -Fq 'PROS_CPU_LOCAL_TIMER_STATS_BOOT_RETRIES' "$KERNEL"
+python3 - "$KERNEL" <<'PY'
 from pathlib import Path
 import sys
 
@@ -247,7 +247,7 @@ grep -Fq 'timer_stats_concurrency_test()' "$CPU_TEST"
 grep -Fq 'pthread_create(&reader' "$CPU_TEST"
 grep -Fq 'gcc -std=c11 -Wall -Wextra -Werror -pthread' "$BUILD"
 
-ap_admission="$(sed -n '/^static int kernel_ap_admit_ready_cpus(/,/^uint64_t kernel_exception_count/p' "$K")"
+ap_admission="$(sed -n '/^static int kernel_ap_admit_ready_cpus(/,/^uint64_t kernel_exception_count/p' "$KERNEL")"
 [[ -n "$ap_admission" ]] || {
     echo "AP admission function not found" >&2
     exit 1
@@ -290,21 +290,64 @@ awk '
     echo "AP runtime transitions/ONLINE publication are not fully ordered" >&2
     exit 1
 }
+# Production native-root idle handoff must admit APs only with the exact
+# authenticated init process/thread and a real CPL3 return frame. The test
+# boot and host builds must not acquire this production-only callback.
+grep -Fq 'process_state(&native_init_process) != PROS_PROCESS_READY' "$KERNEL"
+grep -Fq 'native_init_thread.owner_kind != PROS_THREAD_OWNER_PROCESS' "$KERNEL"
+grep -Fq 'atomic_load_explicit(&native_init_thread.process' "$KERNEL"
+grep -Fq 'native_init_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER' "$KERNEL"
+grep -Fq '&native_init_thread.user_interrupt_frame_storage' "$KERNEL"
+grep -Fq 'int kernel_native_init_admit_idle_aps(void)' "$KERNEL"
+python3 - "$KERNEL" "$T" <<'PY'
+from pathlib import Path
+import sys
+kernel = Path(sys.argv[1]).read_text()
+thread = Path(sys.argv[2]).read_text()
+for signature in ("static int kernel_ap_admit_ready_cpus(",
+                  "int kernel_native_init_admit_idle_aps(void)"):
+    start = kernel.find(signature)
+    if start < 0:
+        raise SystemExit(f"missing production AP handoff function: {signature}")
+    brace = kernel.find("{", start)
+    depth = 0
+    for pos in range(brace, len(kernel)):
+        if kernel[pos] == "{": depth += 1
+        elif kernel[pos] == "}":
+            depth -= 1
+            if depth == 0:
+                body = kernel[brace:pos + 1]
+                break
+    else:
+        raise SystemExit(f"unterminated function: {signature}")
+    for invariant in ("process_state(&native_init_process)",
+                      "native_init_thread.owner_kind",
+                      "native_init_thread.process",
+                      "PROS_INTERRUPT_FRAME_USER",
+                      "user_interrupt_frame_storage"):
+        if invariant not in body:
+            raise SystemExit(f"{signature} misses authenticated init invariant: {invariant}")
+start = thread.find("void thread_finish_switch(void)")
+body = thread[start:]
+if "#if !defined(PROSENJIT_HOST_TEST) && !defined(PROSENJIT_TEST_BOOT)" not in body:
+    raise SystemExit("production idle-AP handoff is not excluded from host/test builds")
+PY
+
 # The AP scheduler admission consumes one process worker on each admitted AP.
 # A distinct, already-mapped spare CPL3 worker must be enqueued only after that
 # admission completes, otherwise all CPUs can own one user thread and leave the
 # shared run queue empty before the timer-preemption regression begins.
-grep -Fq 'worker_thread_4' "$K"
-grep -Fq 'worker_stack_4_va = 0x0000008000010000ULL' "$K"
-grep -Fq 'worker_stack_4_va <' "$K"
-grep -Fq 'CPL3 spare process worker queued after AP admission' "$K"
-grep -Fq 'CPL3 user-visible handoff probe published; process-local counter=0' "$K"
-grep -Fq 'kernel_smp_runtime_process_teardown_verify' "$K"
-grep -Fq 'kernel_smp_teardown_worker_entry' "$K"
-grep -Fq 'SMP multi-CPU process/thread teardown and deferred stack reclamation passed' "$K"
-grep -Fq 'pending_thread_acquire' "$K"
-grep -Fq 'pending_thread_release' "$K"
-grep -Fq 'thread->cpu_affinity_mask = 1ULL << cpu->logical_id' "$K"
+grep -Fq 'worker_thread_4' "$KERNEL"
+grep -Fq 'worker_stack_4_va = 0x0000008000010000ULL' "$KERNEL"
+grep -Fq 'worker_stack_4_va <' "$KERNEL"
+grep -Fq 'CPL3 spare process worker queued after AP admission' "$KERNEL"
+grep -Fq 'CPL3 user-visible handoff probe published; process-local counter=0' "$KERNEL"
+grep -Fq 'kernel_smp_runtime_process_teardown_verify' "$KERNEL"
+grep -Fq 'kernel_smp_teardown_worker_entry' "$KERNEL"
+grep -Fq 'SMP multi-CPU process/thread teardown and deferred stack reclamation passed' "$KERNEL"
+grep -Fq 'pending_thread_acquire' "$KERNEL"
+grep -Fq 'pending_thread_release' "$KERNEL"
+grep -Fq 'thread->cpu_affinity_mask = 1ULL << cpu->logical_id' "$KERNEL"
 grep -Fq 'thread_start_trampoline kernel stack base ABI offset changed' "$TH"
 grep -Fq 'thread_start_trampoline kernel stack size ABI offset changed' "$TH"
 grep -Fq 'mov rsp, rax' "$ROOT/kernel/context_switch.asm"
@@ -337,10 +380,10 @@ if min(stack, sti, call) < 0 or not stack < sti < call:
     raise SystemExit("first-run trampoline must install its owned stack before STI/C entry")
 PY
 ! grep -Fq 'kernel_smp_thread_start_trace' "$ROOT/kernel/context_switch.asm"
-! grep -Fq 'kernel_smp_thread_start_trace_next' "$K"
+! grep -Fq 'kernel_smp_thread_start_trace_next' "$KERNEL"
 grep -Fq 'cli' "$ROOT/kernel/context_switch.asm"
-grep -Fq '__atomic_compare_exchange_n(&exception_dispatch_active' "$K"
-python3 - "$K" <<'PY'
+grep -Fq '__atomic_compare_exchange_n(&exception_dispatch_active' "$KERNEL"
+python3 - "$KERNEL" <<'PY'
 from pathlib import Path
 import sys
 
@@ -457,4 +500,10 @@ grep -Fq 'current_process == (uint64_t)(uintptr_t)process' "$T"
 grep -Fq 'thread_bootstrap_admission_closed_locked(saved_process)' "$T"
 
 # The final thread-registry publication must recheck the retirement fence.
+test "$(grep -c 'thread_bootstrap_admission_closed_locked(process)' "$T")" -ge 2
+
+# Latest native-root scheduler admission keeps /init on the BSP and admits APs
+# only after bootstrap/test stacks are reclaimed.
+grep -Fq 'kernel_native_init_admit_idle_aps()' "$T"
+grep -Fq 'native_init_thread.cpu_affinity_mask' "$KERNEL"
 test "$(grep -c 'thread_bootstrap_admission_closed_locked(process)' "$T")" -ge 2

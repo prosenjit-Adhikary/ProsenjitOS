@@ -122,6 +122,8 @@ extern int pros_apic_wrmsr_safe(uint32_t msr, uint64_t value);
 static struct pros_pci_device pci_inventory[PROS_PCI_MAX_DEVICES];
 /* Native root disk and ATA I/O state outlive the published root mount. */
 static struct pros_ata_pio native_root_ata;
+/* Published after boot-protocol validation; used by the post-bootstrap SMP handoff. */
+static uint8_t native_storage_boot;
 /* The first signed native process and its thread outlive kernel_main's stack. */
 #ifndef PROSENJIT_TEST_BOOT
 static struct pros_process native_init_process;
@@ -2520,9 +2522,27 @@ static int kernel_ap_admit_ready_cpus(uint32_t expected_process_threads)
 
     if (boot_ap_ready_count == 0u)
         return 0;
-    if (expected_process_threads == 0u ||
-        expected_process_threads > boot_ap_ready_count ||
-        boot_ap_ready_count + 1u != boot_cpu_topology_state.count) {
+    if (expected_process_threads > boot_ap_ready_count ||
+        boot_ap_ready_count + 1u != boot_cpu_topology_state.count
+#ifdef PROSENJIT_TEST_BOOT
+        || expected_process_threads == 0u
+#else
+        || (expected_process_threads == 0u &&
+            (!native_storage_boot || thread_current() != 0 ||
+             process_current() != 0 ||
+             process_state(&native_init_process) != PROS_PROCESS_READY ||
+             !thread_is_queued(&native_init_thread) ||
+             thread_state(&native_init_thread) != PROS_THREAD_READY ||
+             native_init_thread.owner_kind != PROS_THREAD_OWNER_PROCESS ||
+             atomic_load_explicit(&native_init_thread.process,
+                                  memory_order_acquire) != &native_init_process ||
+             native_init_thread.interrupt_frame_kind !=
+                 PROS_INTERRUPT_FRAME_USER ||
+             native_init_thread.interrupt_frame !=
+                 &native_init_thread.user_interrupt_frame_storage ||
+             thread_runnable_count() != 1u))
+#endif
+        ) {
         kernel_ap_admission_report_failure("READY-count", UINT32_MAX, 0);
         return -10;
     }
@@ -2866,6 +2886,47 @@ static int kernel_ap_admit_ready_cpus(uint32_t expected_process_threads)
     serial_write("\n");
     return (int)admitted;
 }
+
+#ifndef PROSENJIT_TEST_BOOT
+/*
+ * Called only after thread_finish_switch() has moved to the BSP bootstrap
+ * stack and reclaimed the bootstrap/test process. The native init thread is
+ * deliberately BSP-pinned, so every AP must be admitted as an idle scheduler
+ * CPU; no ordinary test worker may remain runnable at this boundary.
+ */
+int kernel_native_init_admit_idle_aps(void)
+{
+    struct pros_cpu_local *boot_cpu = kernel_cpu_current_local();
+    int admitted;
+
+    if (!native_storage_boot || !boot_cpu || boot_cpu->logical_id >= 64u ||
+        thread_current() != 0 || process_current() != 0 ||
+        process_state(&native_init_process) != PROS_PROCESS_READY ||
+        !thread_is_queued(&native_init_thread) ||
+        thread_state(&native_init_thread) != PROS_THREAD_READY ||
+        native_init_thread.owner_kind != PROS_THREAD_OWNER_PROCESS ||
+        atomic_load_explicit(&native_init_thread.process,
+                             memory_order_acquire) != &native_init_process ||
+        native_init_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
+        native_init_thread.interrupt_frame !=
+            &native_init_thread.user_interrupt_frame_storage ||
+        native_init_thread.cpu_affinity_mask !=
+            (1ULL << boot_cpu->logical_id) ||
+        thread_runnable_count() != 1u) {
+        serial_write("ProsenjitOS: ERROR native-init idle-AP handoff preflight failed\n");
+        return -1;
+    }
+
+    admitted = kernel_ap_admit_ready_cpus(0u);
+    if (admitted < 0)
+        return admitted;
+
+    serial_write("ProsenjitOS: production native-init idle-AP admission passed; ONLINE=");
+    serial_hex64((uint64_t)admitted);
+    serial_write("; BSP-pinned /init remains the only runnable task\n");
+    return admitted;
+}
+#endif
 
 uint64_t kernel_exception_count(void) { return health_exception_count; }
 uint64_t kernel_page_fault_count(void) { return health_page_fault_count; }
@@ -3233,7 +3294,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     uint64_t physical_limit = 0u;
     uint32_t original_boot_magic = boot_magic;
     uint32_t original_boot_info = boot_info;
-    uint8_t native_storage_boot =
+    native_storage_boot =
         (boot_magic == PROSENJIT_NATIVE_BOOT_MAGIC ||
          boot_magic == PROSENJIT_BOOT_V1_MAGIC) ? 1u : 0u;
 
