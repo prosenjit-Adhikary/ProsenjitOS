@@ -75,8 +75,16 @@ static int fixed_ascii_eq(const uint8_t *field, uint32_t width,
         if (i >= width || field[i] != (uint8_t)value[i]) return 0;
         ++i;
     }
-    if (i >= width || field[i] != 0u) return 0;
-    return all_zero(field + i + 1u, width - i - 1u);
+    if (i >= width) return 0;
+    /* EDD3 fixed-width ASCII fields may be NUL-padded or space-padded.
+     * Require one consistent padding form; mixed/trailing data is rejected. */
+    if (field[i] == 0u)
+        return all_zero(field + i + 1u, width - i - 1u);
+    if (field[i] != (uint8_t)' ')
+        return 0;
+    for (++i; i < width; ++i)
+        if (field[i] != (uint8_t)' ') return 0;
+    return 1;
 }
 
 int pros_boot_v1_parse_with_limit(const void *allocation, size_t available_bytes,
