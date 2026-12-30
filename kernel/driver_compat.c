@@ -118,6 +118,51 @@ static int line_is_comment_at(const char *text, uint32_t pos)
     return start < pos && text[start] == ';';
 }
 
+static void inspect_pci_hwid_suffix(
+    const char *text, uint32_t line_end, uint32_t hwid_pos,
+    struct pros_compat_package *pkg)
+{
+    uint32_t suffix_start = hwid_pos + 21u;
+    uint32_t suffix_end = suffix_start;
+
+    if (!text || !pkg || suffix_start > line_end)
+        return;
+
+    /* A comma starts the next INF hardware-ID token, not this ID's suffix. */
+    while (suffix_end < line_end && text[suffix_end] != ',' &&
+           text[suffix_end] != ' ' && text[suffix_end] != '\t' &&
+           text[suffix_end] != ';')
+        ++suffix_end;
+
+    for (uint32_t pos = suffix_start; pos < suffix_end; ++pos) {
+        if (text[pos] != '&')
+            continue;
+        ++pos;
+
+        if (!pkg->subsys_valid && suffix_end - pos >= 15u &&
+            ci_match3(&text[pos], "SUB") &&
+            ci_match3(&text[pos + 3u], "SYS") &&
+            text[pos + 6u] == '_') {
+            uint32_t value;
+            if (parse_hex8(&text[pos + 7u], &value) &&
+                (pos + 15u == suffix_end || text[pos + 15u] == '&')) {
+                pkg->subsys_id = value;
+                pkg->subsys_valid = 1u;
+            }
+        }
+
+        if (!pkg->revision_valid && suffix_end - pos >= 6u &&
+            ci_match4(&text[pos], "REV_")) {
+            uint8_t value;
+            if (parse_hex2(&text[pos + 4u], &value) &&
+                (pos + 6u == suffix_end || text[pos + 6u] == '&')) {
+                pkg->revision = value;
+                pkg->revision_valid = 1u;
+            }
+        }
+    }
+}
+
 static int pci_hwid_at(const char *text, uint32_t len, uint32_t pos)
 {
     uint16_t vendor, device;
@@ -382,6 +427,8 @@ static int inspect_model_sections(const char *text, uint32_t len,
                     ++scan;
                     continue;
                 }
+
+                inspect_pci_hwid_suffix(text, line_end, scan, pkg);
 
                 for (i = 0u; i < section_count[active]; ++i) {
                     if (section_vendor[active][i] == vendor &&
@@ -728,34 +775,6 @@ static int compat_inspect_inf_locked(const char *name, const char *text,
                                  pkg->provider, sizeof(pkg->provider));
         uint32_t vn = line_value(text, text_len, "DriverVer",
                                  pkg->driver_ver, sizeof(pkg->driver_ver));
-
-        for (i = 0u; i < text_len; ++i) {
-            /*
-             * INF hardware IDs spell this token SUBSYS_ (six letters),
-             * followed by exactly eight hexadecimal subsystem-ID digits.
-             */
-            if (text_len - i >= 15u &&
-                ci_match3(&text[i], "SUB") &&
-                ci_match3(&text[i + 3u], "SYS") &&
-                text[i + 6u] == '_') {
-                uint32_t value;
-                if (parse_hex8(&text[i + 7u], &value)) {
-                    pkg->subsys_id = value;
-                    pkg->subsys_valid = 1u;
-                    break;
-                }
-            }
-        }
-        for (i = 0u; i < text_len; ++i) {
-            if (text_len - i >= 6u && ci_match4(&text[i], "REV_")) {
-                uint8_t value;
-                if (parse_hex2(&text[i + 4u], &value)) {
-                    pkg->revision = value;
-                    pkg->revision_valid = 1u;
-                    break;
-                }
-            }
-        }
 
         pkg->manufacturer_valid = parsed.manufacturer_valid;
         pkg->model_map_count = parsed.model_map_count;
@@ -1556,7 +1575,7 @@ int pros_driver_compat_selftest(void)
         "%Mfg%=ProsenjitModels\r\n"
         "%Mfg%=BrokenModel, Models.NTamd64\r\n"
         "[ProsenjitModels]\r\n"
-        "; PCI\\VEN_DEAD&DEV_BEEF should be ignored as a comment\r\n"
+        "; PCI\\VEN_DEAD&DEV_BEEF SUBSYS_DEADBEEF REV_FF should be ignored as a comment\r\n"
         "PCI\\VEN_1234&DEV_56789 should be rejected as malformed\r\n"
         "%Mfg%=Install, PCI\\VEN_1234&DEV_5678&SUBSYS_11223344&REV_02, pci\\ven_abce&dev_0002\r\n"
         "%Mfg%=Install, PCI\\VEN_ABCD&DEV_0001&REV_03\r\n""%Mfg%=Install, pci\\ven_1234&dev_5678\r\n"
