@@ -2159,6 +2159,87 @@ static int vfs_file_open_ctx(struct pros_vfs_mount *mount, const char *path,
     return PROS_VFS_OK;
 }
 
+int vfs_process_file_open(struct pros_vfs_mount *mount,
+                          struct pros_vfs_vnode *process_root,
+                          struct pros_vfs_vnode *process_cwd,
+                          const char *path, uint32_t flags,
+                          struct pros_vfs_file *file)
+{
+    struct pros_vfs_credentials auth;
+    struct pros_vfs_vnode *vnode = 0;
+    uint32_t access = 0u;
+    int rc;
+
+    /*
+     * Process opens deliberately do not implement O_CREATE yet. Creation
+     * needs a separate root-confined parent/name transaction; silently
+     * falling back to the mount-root open path would escape process roots.
+     */
+    if (!mount || !process_root || !process_cwd || !path || !file ||
+        (flags & ~(PROS_VFS_O_READ | PROS_VFS_O_WRITE |
+                   PROS_VFS_O_DIRECTORY | PROS_VFS_O_CREATE |
+                   PROS_VFS_O_APPEND)) != 0u ||
+        (flags & (PROS_VFS_O_READ | PROS_VFS_O_WRITE)) == 0u ||
+        (flags & (PROS_VFS_O_DIRECTORY | PROS_VFS_O_CREATE)) != 0u)
+        return PROS_VFS_EINVAL;
+    if (mount->read_only && (flags & PROS_VFS_O_WRITE) != 0u)
+        return PROS_VFS_EPERM;
+
+    rc = vfs_get_current_credentials(&auth);
+    if (rc != PROS_VFS_OK)
+        return rc;
+    if (vfs_auth_context_validate(&auth) != PROS_VFS_OK)
+        return PROS_VFS_EPERM;
+
+    rc = vfs_process_path_lookup(mount, process_root, process_cwd,
+                                 path, &vnode);
+    if (rc != PROS_VFS_OK)
+        return rc;
+    if (!vnode || vnode->type != PROS_VFS_NODE_FILE) {
+        if (vnode)
+            (void)vfs_vnode_put(vnode);
+        return vnode ? PROS_VFS_EISDIR : PROS_VFS_EIO;
+    }
+    if (!vnode->file_ops ||
+        (!vnode->file_ops->read && !vnode->file_ops->read64 &&
+         !vnode->file_ops->write && !vnode->file_ops->write64)) {
+        (void)vfs_vnode_put(vnode);
+        return PROS_VFS_ENOSYS;
+    }
+    if ((flags & PROS_VFS_O_READ) != 0u)
+        access |= PROS_VFS_ACCESS_READ;
+    if ((flags & PROS_VFS_O_WRITE) != 0u)
+        access |= PROS_VFS_ACCESS_WRITE;
+    rc = vfs_vnode_authorize(vnode, &auth, (uint8_t)access);
+    if (rc != PROS_VFS_OK) {
+        vfs_health_error(rc);
+        (void)vfs_vnode_put(vnode);
+        return rc;
+    }
+    rc = vfs_file_init(file, mount, vnode->file_ops,
+                       vnode->private_data, flags);
+    if (rc != PROS_VFS_OK) {
+        (void)vfs_vnode_put(vnode);
+        return rc;
+    }
+    file->vnode = vnode;
+    file->auth = auth;
+    if (file->ops->open) {
+        rc = file->ops->open(file);
+        if (rc != PROS_VFS_OK) {
+            /* Provider open callbacks own rollback of partial setup. */
+            file->open = 0u;
+            file->vnode = 0;
+            file->mount = 0;
+            file->ops = 0;
+            file->private_data = 0;
+            (void)vfs_vnode_put(vnode);
+            return rc < 0 ? rc : PROS_VFS_EIO;
+        }
+    }
+    return PROS_VFS_OK;
+}
+
 int vfs_file_open(struct pros_vfs_mount *mount, const char *path,
                   uint32_t flags, struct pros_vfs_file *file)
 {
