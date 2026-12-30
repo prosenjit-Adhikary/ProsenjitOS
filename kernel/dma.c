@@ -1,4 +1,5 @@
 #include "dma.h"
+#include "iommu.h"
 #include "memory.h"
 #include "ticket_lock.h"
 
@@ -13,6 +14,7 @@ struct dma_allocation_record {
     uint64_t allocation_id;
     uint64_t device_id;
     uint32_t pin_count;
+    uint8_t iommu_mapped;
     uint8_t active;
 };
 
@@ -124,8 +126,9 @@ int pros_dma_alloc(const struct pros_dma_device *device,
                    uint64_t size, uint64_t alignment,
                    struct pros_dma_buffer *buffer)
 {
-    uint64_t page_count, alignment_pages, allocation_size, physical, limit;
-    uint64_t boundary_size, id, irq_flags;
+    uint64_t page_count, alignment_pages, allocation_size, physical, bus;
+    uint64_t limit, boundary_size, id, irq_flags;
+    uint8_t iommu_mapped = 0u;
     uint32_t slot = PROS_DMA_MAX_ALLOCATIONS;
 
     if (!buffer)
@@ -168,7 +171,8 @@ int pros_dma_alloc(const struct pros_dma_device *device,
     allocation_size = page_count * PROSENJIT_PAGE_SIZE;
 
     limit = DMA_PHYSICAL_LIMIT;
-    if (device->dma_mask < DMA_PHYSICAL_LIMIT - 1u)
+    if (!pros_iommu_isolation_active() &&
+        device->dma_mask < DMA_PHYSICAL_LIMIT - 1u)
         limit = device->dma_mask + 1u;
     if (allocation_size > limit)
         return PROS_DMA_ENOMEM;
@@ -192,10 +196,25 @@ int pros_dma_alloc(const struct pros_dma_device *device,
         return PROS_DMA_ENOMEM;
     }
 
-    /* No IOMMU is active: bus and physical addresses are equal by contract. */
-    if (!dma_range_within_mask(physical, allocation_size, device->dma_mask) ||
-        !dma_range_within_boundary(physical, size,
+    bus = physical;
+    if (pros_iommu_isolation_active()) {
+        uint64_t iova_alignment = alignment_pages * PROSENJIT_PAGE_SIZE;
+        int iommu_rc = pros_iommu_map(
+            device->device_id, physical, allocation_size, iova_alignment,
+            PROS_IOMMU_READ | PROS_IOMMU_WRITE, &bus);
+        if (iommu_rc != PROS_IOMMU_OK) {
+            (void)physical_page_free_contiguous(physical, page_count);
+            dma_unlock(irq_flags);
+            return PROS_DMA_ENOMEM;
+        }
+        iommu_mapped = 1u;
+    }
+    if (!dma_range_within_mask(bus, allocation_size, device->dma_mask) ||
+        !dma_range_within_boundary(bus, size,
                                    device->segment_boundary_mask)) {
+        if (iommu_mapped)
+            (void)pros_iommu_unmap(device->device_id, bus, physical,
+                                   allocation_size);
         (void)physical_page_free_contiguous(physical, page_count);
         dma_unlock(irq_flags);
         return PROS_DMA_ENOMEM;
@@ -204,6 +223,9 @@ int pros_dma_alloc(const struct pros_dma_device *device,
     dma_zero((void *)(uintptr_t)physical, allocation_size);
     id = dma_next_allocation_id;
     if (id == 0u) {
+        if (iommu_mapped)
+            (void)pros_iommu_unmap(device->device_id, bus, physical,
+                                   allocation_size);
         (void)physical_page_free_contiguous(physical, page_count);
         dma_unlock(irq_flags);
         return PROS_DMA_ESTATE;
@@ -211,17 +233,18 @@ int pros_dma_alloc(const struct pros_dma_device *device,
     dma_next_allocation_id = (id == UINT64_MAX) ? 0u : id + 1u;
 
     dma_records[slot].physical_address = physical;
-    dma_records[slot].bus_address = physical;
+    dma_records[slot].bus_address = bus;
     dma_records[slot].size = size;
     dma_records[slot].allocation_size = allocation_size;
     dma_records[slot].page_count = page_count;
     dma_records[slot].allocation_id = id;
     dma_records[slot].device_id = device->device_id;
     dma_records[slot].pin_count = 0u;
+    dma_records[slot].iommu_mapped = iommu_mapped;
     dma_records[slot].active = 1u;
 
     buffer->physical_address = physical;
-    buffer->bus_address = physical;
+    buffer->bus_address = bus;
     buffer->virtual_address = (void *)(uintptr_t)physical;
     buffer->size = size;
     buffer->allocation_size = allocation_size;
@@ -345,6 +368,14 @@ int pros_dma_free(struct pros_dma_buffer *buffer)
         return PROS_DMA_EBUSY;
     }
 
+    if (dma_records[slot].iommu_mapped &&
+        pros_iommu_unmap(dma_records[slot].device_id,
+                         dma_records[slot].bus_address,
+                         dma_records[slot].physical_address,
+                         dma_records[slot].allocation_size) != PROS_IOMMU_OK) {
+        dma_unlock(irq_flags);
+        return PROS_DMA_ESTATE;
+    }
     dma_zero(buffer->virtual_address, buffer->allocation_size);
     if (physical_page_free_contiguous(buffer->physical_address,
                                       buffer->page_count) != 0) {
@@ -360,6 +391,7 @@ int pros_dma_free(struct pros_dma_buffer *buffer)
     dma_records[slot].allocation_id = 0u;
     dma_records[slot].device_id = 0u;
     dma_records[slot].pin_count = 0u;
+    dma_records[slot].iommu_mapped = 0u;
     dma_clear_buffer(buffer);
     dma_unlock(irq_flags);
     return PROS_DMA_OK;
@@ -387,7 +419,9 @@ int pros_dma_selftest(void)
         return -1;
     if (buffer.physical_address == 0u ||
         buffer.physical_address >= DMA_PHYSICAL_LIMIT ||
-        buffer.bus_address != buffer.physical_address ||
+        (pros_iommu_isolation_active() ?
+            buffer.bus_address == buffer.physical_address :
+            buffer.bus_address != buffer.physical_address) ||
         buffer.bus_address > device32.dma_mask ||
         (buffer.physical_address & 8191u) != 0u ||
         buffer.size != 6000u || buffer.allocation_size != 8192u ||
