@@ -162,6 +162,22 @@ int main(void)
     }
     CHECK(view.header->self_phys == 0x180000u);
 
+    /* The kernel/output block and module are all reserved in the new map. */
+    {
+        uint32_t kernel_reserved = 0u, module_reserved = 0u;
+        for (uint32_t i = 0u; i < view.header->mmap_count; ++i) {
+            uint64_t start = view.mmap[i].base;
+            uint64_t end = start + view.mmap[i].length;
+            if (start <= 0x180000u && end >= 0x199800u &&
+                view.mmap[i].type != PROSENJIT_BOOT_MEMORY_USABLE)
+                kernel_reserved = 1u;
+            if (start <= 0x400000u && end >= 0x401000u &&
+                view.mmap[i].type != PROSENJIT_BOOT_MEMORY_USABLE)
+                module_reserved = 1u;
+        }
+        CHECK(kernel_reserved && module_reserved);
+    }
+
     /*
      * Firmware may omit a physical-map hole even though the loaded kernel
      * spans it. The adapter must synthesize RESERVED coverage for that
@@ -186,22 +202,6 @@ int main(void)
             cursor = entry_end < kernel_end ? entry_end : kernel_end;
         }
         CHECK(cursor == kernel_end);
-    }
-
-    /* The kernel/output block and module are all reserved in the new map. */
-    {
-        uint32_t kernel_reserved = 0u, module_reserved = 0u;
-        for (uint32_t i = 0u; i < view.header->mmap_count; ++i) {
-            uint64_t start = view.mmap[i].base;
-            uint64_t end = start + view.mmap[i].length;
-            if (start <= 0x180000u && end >= 0x199800u &&
-                view.mmap[i].type != PROSENJIT_BOOT_MEMORY_USABLE)
-                kernel_reserved = 1u;
-            if (start <= 0x400000u && end >= 0x401000u &&
-                view.mmap[i].type != PROSENJIT_BOOT_MEMORY_USABLE)
-                module_reserved = 1u;
-        }
-        CHECK(kernel_reserved && module_reserved);
     }
 
     /* No module is a valid handoff and preserves the zeroed module fields. */
