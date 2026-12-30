@@ -25,6 +25,8 @@
 #define VTD_GCMD_WBF            (1u << 27)
 #define VTD_GSTS_TES            (1u << 31)
 #define VTD_GSTS_RTPS           (1u << 30)
+#define VTD_GSTS_QIES           (1u << 26)
+#define VTD_GSTS_IRES           (1u << 25)
 #define VTD_GSTS_WBFS           (1u << 27)
 #define VTD_CCMD_ICC            (1ULL << 63)
 #define VTD_CCMD_CIRG_GLOBAL    (1ULL << 61)
@@ -161,11 +163,19 @@ static uint64_t vtd_alloc_domain_page(struct vtd_domain *domain)
     return physical;
 }
 
+static uint32_t vtd_gcmd_status(void)
+{
+    /* Intel specifies this mask to preserve level bits and clear one-shots. */
+    return vtd_read32(VTD_REG_GSTS) & 0x96FFFFFFu;
+}
+
 static int vtd_flush_write_buffer(void)
 {
+    uint32_t command;
     if ((vtd_cap & VTD_CAP_RWBF) == 0u)
         return 0;
-    vtd_write32(VTD_REG_GCMD, VTD_GCMD_TE | VTD_GCMD_WBF);
+    command = vtd_gcmd_status() | VTD_GCMD_TE | VTD_GCMD_WBF;
+    vtd_write32(VTD_REG_GCMD, command);
     return vtd_wait32(VTD_REG_GSTS, VTD_GSTS_WBFS, 0u);
 }
 
@@ -476,7 +486,7 @@ static int vtd_backend_enable(void *context)
     ecap = vtd_read64(VTD_REG_ECAP);
     if (((version >> VTD_VER_MAJOR_SHIFT) & 0xFu) > 5u ||
         (((cap >> VTD_CAP_SAGAW_SHIFT) & 0x1Fu) & (1u << 2)) == 0u ||
-        ((cap >> VTD_CAP_MGAW_SHIFT) & 0x3Fu) < 48u ||
+        ((cap >> VTD_CAP_MGAW_SHIFT) & 0x3Fu) < 47u ||
         (cap & (1ULL << 7)) != 0u) {
         paging_unmap_mmio_region(vtd_mmio_va, VTD_MMIO_BYTES);
         vtd_regs = 0;
@@ -492,6 +502,22 @@ static int vtd_backend_enable(void *context)
         return -1;
     }
 
+    {
+        uint32_t status = vtd_read32(VTD_REG_GSTS);
+        if ((status & (VTD_GSTS_QIES | VTD_GSTS_IRES)) != 0u) {
+            paging_unmap_mmio_region(vtd_mmio_va, VTD_MMIO_BYTES);
+            vtd_regs = 0;
+            vtd_mmio_va = 0u;
+            return PROS_IOMMU_ENOTSUP;
+        }
+        if ((status & VTD_GSTS_TES) != 0u) {
+            uint32_t command = vtd_gcmd_status() & ~VTD_GCMD_TE;
+            vtd_write32(VTD_REG_GCMD, command);
+            if (vtd_wait32(VTD_REG_GSTS, VTD_GSTS_TES, 0u) != 0)
+                return -1;
+        }
+    }
+
     vtd_root_phys = vtd_alloc_page();
     if (!vtd_root_phys) {
         paging_unmap_mmio_region(vtd_mmio_va, VTD_MMIO_BYTES);
@@ -502,12 +528,20 @@ static int vtd_backend_enable(void *context)
     vtd_root = (struct vtd_root_entry *)(uintptr_t)vtd_root_phys;
 
     vtd_write64(VTD_REG_RTADDR, vtd_root_phys & VTD_ADDR_MASK);
-    vtd_write32(VTD_REG_GCMD, VTD_GCMD_SRTP);
-    if (vtd_wait32(VTD_REG_GSTS, VTD_GSTS_RTPS, VTD_GSTS_RTPS) != 0)
-        return -1;
-    vtd_write32(VTD_REG_GCMD, VTD_GCMD_TE);
+    {
+        uint32_t old_status = vtd_read32(VTD_REG_GSTS);
+        uint32_t command = vtd_gcmd_status() | VTD_GCMD_SRTP;
+        vtd_write32(VTD_REG_GCMD, command);
+        if ((old_status & VTD_GSTS_RTPS) != 0u &&
+            vtd_wait32(VTD_REG_GSTS, VTD_GSTS_RTPS, 0u) != 0)
+            return -1;
+        if (vtd_wait32(VTD_REG_GSTS, VTD_GSTS_RTPS,
+                       VTD_GSTS_RTPS) != 0)
+            return -1;
+    }
+    vtd_write32(VTD_REG_GCMD, vtd_gcmd_status() | VTD_GCMD_TE);
     if (vtd_wait32(VTD_REG_GSTS, VTD_GSTS_TES, VTD_GSTS_TES) != 0) {
-        vtd_write32(VTD_REG_GCMD, 0u);
+        vtd_write32(VTD_REG_GCMD, vtd_gcmd_status() & ~VTD_GCMD_TE);
         if (vtd_wait32(VTD_REG_GSTS, VTD_GSTS_TES, 0u) != 0)
             vtd_poisoned = 1u;
         return -1;
