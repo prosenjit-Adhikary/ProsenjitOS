@@ -329,6 +329,26 @@ struct pros_process *process_lookup_retain(uint64_t pid)
     return process;
 }
 
+int process_authorization_retain(struct pros_process *process)
+{
+    struct pros_process *retained;
+    if (!process)
+        return -1;
+    retained = process_lookup_retain(process->pid);
+    if (retained != process) {
+        if (retained)
+            (void)object_release(&retained->object);
+        return -1;
+    }
+    if (retained->state == PROS_PROCESS_DEAD ||
+        retained->state == PROS_PROCESS_ZOMBIE ||
+        retained->reaping != 0u) {
+        (void)object_release(&retained->object);
+        return -1;
+    }
+    return 0;
+}
+
 int process_register(struct pros_process *process)
 {
     int rc;
@@ -889,6 +909,7 @@ int process_exit(struct pros_process *process, int32_t exit_code)
     }
 
     process->exit_code = exit_code;
+    process->exec_authorized = 0u;
     atomic_store_explicit(&process->quarantined, 0u, memory_order_release);
     process->quarantine_previous_state = 0u;
     __atomic_store_n(&process->state, PROS_PROCESS_ZOMBIE, __ATOMIC_RELEASE);
