@@ -3115,9 +3115,16 @@ static int vfs_vnode_api_selftest(void)
     if (vfs_process_file_open_ctx(&mount, &etc_node, &nested_node, "/config",
                                   PROS_VFS_O_READ | PROS_VFS_O_CREATE,
                                   &vfs_kernel_credentials, &file) !=
-            PROS_VFS_OK ||
-        vfs_file_close(&file) != PROS_VFS_OK)
+            PROS_VFS_OK)
         return -10496;
+    memset(output, 0, sizeof(output));
+    done = 0u;
+    if (vfs_file_read(&file, output, sizeof(config) - 1u, &done) !=
+            PROS_VFS_OK ||
+        done != sizeof(config) - 1u ||
+        memcmp(output, config, sizeof(config) - 1u) != 0 ||
+        vfs_file_close(&file) != PROS_VFS_OK)
+        return -104962;
     /* A missing target on a read-only mount must not call the provider. */
     vfs_selftest_last_create_parent = 0;
     if (vfs_process_file_open_ctx(&mount, &etc_node, &nested_node,
