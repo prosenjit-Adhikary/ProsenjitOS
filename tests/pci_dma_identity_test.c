@@ -10,6 +10,10 @@ int main(void)
     struct pros_pci_device b = a;
     uint64_t ia = pros_pci_dma_identity(&a);
     uint64_t ib;
+    if ((ia >> 48) != 0x5043u) {
+        fprintf(stderr, "PCI requester identity lacks the generic PCI tag\\n");
+        return 1;
+    }
     b.function = 1u;
     ib = pros_pci_dma_identity(&b);
     if (ia == 0u || ib == 0u || ia == ib) {
