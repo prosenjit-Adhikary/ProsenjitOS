@@ -100,7 +100,7 @@ int pros_init_load(struct pros_process *process,
         }
     }
     if (vfs_file_close(&image_file) != PROS_VFS_OK) {
-        image_open = 0;
+        /* Keep ownership marked so the common cleanup path retries close. */
         rc = PROS_INIT_EIO;
         goto out;
     }
@@ -125,7 +125,7 @@ int pros_init_load(struct pros_process *process,
         goto out;
     }
     if (vfs_file_close(&manifest_file) != PROS_VFS_OK) {
-        manifest_open = 0;
+        /* Keep ownership marked so the common cleanup path retries close. */
         rc = PROS_INIT_EIO;
         goto out;
     }
