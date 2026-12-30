@@ -243,6 +243,11 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic -I"$ROOT/kernel/include" \
     -o "$BUILD/acpi_dmar_test"
 "$BUILD/acpi_dmar_test"
 
+# Verify that distinct PCI requester BDFs produce distinct DMA ownership keys.
+gcc -std=c11 -Wall -Wextra -Werror -pedantic -I"$ROOT/kernel/include" \
+    "$ROOT/tests/pci_dma_identity_test.c" -o "$BUILD/pci_dma_identity_test"
+"$BUILD/pci_dma_identity_test"
+
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" -I"$ROOT/kernel/include" \
     "$ROOT/kernel/acpi_memory.c" "$ROOT/tests/acpi_memory_test.c" \
     -o "$BUILD/acpi_memory_test"
