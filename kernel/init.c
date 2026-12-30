@@ -134,29 +134,31 @@ int pros_init_load(struct pros_process *process,
         goto out;
     }
     manifest_length = manifest_file.vnode->size;
-    if (init_read_regular_file(mount, "/init.manifest", manifest_bytes,
-                               manifest_length,
-                               PROS_INIT_MANIFEST_BYTES) != PROS_INIT_OK) {
-        rc = PROS_INIT_EIO;
-        goto out;
-    }
     if (vfs_file_close(&manifest_file) != PROS_VFS_OK) {
         manifest_open = 0;
         rc = PROS_INIT_EIO;
         goto out;
     }
     manifest_open = 0;
-
-    if (pros_init_manifest_parse(manifest_bytes, sizeof(manifest_bytes),
-                                 &manifest) != PROS_INIT_MANIFEST_OK ||
-        pros_init_manifest_authorize(&manifest, process, image, image_length,
-                                     &authorization) != PROS_INIT_MANIFEST_OK) {
-        rc = PROS_INIT_ESECURITY;
+    if (init_read_regular_file(mount, "/init.manifest", manifest_bytes,
+                               manifest_length,
+                               PROS_INIT_MANIFEST_BYTES) != PROS_INIT_OK) {
+        rc = PROS_INIT_EIO;
         goto out;
     }
 
+    if (pros_init_manifest_parse(manifest_bytes, sizeof(manifest_bytes),
+                                 &manifest) != PROS_INIT_MANIFEST_OK) {
+        rc = PROS_INIT_ESECURITY;
+        goto out;
+    }
     if (pros_elf_validate(image, image_length) != PROS_ELF_OK) {
         rc = PROS_INIT_EFORMAT;
+        goto out;
+    }
+    if (pros_init_manifest_authorize(&manifest, process, image, image_length,
+                                     &authorization) != PROS_INIT_MANIFEST_OK) {
+        rc = PROS_INIT_ESECURITY;
         goto out;
     }
 
@@ -170,9 +172,6 @@ int pros_init_load(struct pros_process *process,
     }
 
 out:
-    if (authorization.id != 0u)
-        (void)pros_init_authorization_consume(&authorization, process,
-                                             image, image_length);
     if (image_open)
         (void)vfs_file_close(&image_file);
     if (manifest_open)
