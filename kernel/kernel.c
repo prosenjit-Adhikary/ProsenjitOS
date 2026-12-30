@@ -5349,7 +5349,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             }
             if (rc != PROS_DRIVER_OK || registered_id == 0u) {
                 serial_write("ProsenjitOS: PCI device registration skipped; rc = ");
-                serial_hex64((uint64_t)(int64_t)iommu_rc);
+                serial_hex64((uint64_t)(int64_t)rc);
                 serial_write("\n");
                 continue;
             }
@@ -5372,7 +5372,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 serial_write("ProsenjitOS: Intel VT-d topology/capability unsupported; DMA identity fallback is not isolated\n");
             } else {
                 serial_write("ProsenjitOS: FATAL Intel VT-d initialization failed; refusing to continue with uncertain DMA state rc=");
-                serial_hex64((uint64_t)(int64_t)rc);
+                serial_hex64((uint64_t)(int64_t)iommu_rc);
                 serial_write("\n");
                 for (;;) __asm__ volatile ("cli; hlt");
             }
