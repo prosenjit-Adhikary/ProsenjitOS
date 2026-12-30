@@ -716,7 +716,7 @@ jobs:
           cp "$OVMF_VARS_TEMPLATE" build/OVMF_VARS_VTD.fd
           set +e
           timeout -k 2s 90s qemu-system-x86_64 \
-            -machine q35,accel=tcg \
+            -machine q35,accel=tcg,usb=off \
             -cpu max -m 1536M -smp 2 \
             -drive if=pflash,format=raw,unit=0,readonly=on,file="$OVMF_CODE" \
             -drive if=pflash,format=raw,unit=1,file=build/OVMF_VARS_VTD.fd \
