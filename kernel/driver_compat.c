@@ -1581,12 +1581,24 @@ int pros_driver_compat_selftest(void)
             return PROS_DRIVER_EIO;
     }
     compat_selftest_stage = 3u;
-    if (pros_driver_compat_inspect_inf(
+    {
+        int inspect_rc = pros_driver_compat_inspect_inf(
             "compat-selftest.inf", inf, (uint32_t)(sizeof(inf) - 1u),
-            &package_id) != PROS_DRIVER_OK)
-        return PROS_DRIVER_EIO;
-    if (pros_driver_compat_get_package(package_id, &pkg) != PROS_DRIVER_OK)
-        return PROS_DRIVER_EIO;
+            &package_id);
+        if (inspect_rc != PROS_DRIVER_OK) {
+            /* Preserve the exact parser error in the boot diagnostic stage. */
+            compat_selftest_stage = 300u + (uint32_t)(-inspect_rc);
+            return PROS_DRIVER_EIO;
+        }
+    }
+    {
+        int package_rc = pros_driver_compat_get_package(package_id, &pkg);
+        if (package_rc != PROS_DRIVER_OK) {
+            compat_selftest_stage = 310u + (uint32_t)(-package_rc);
+            return PROS_DRIVER_EIO;
+        }
+    }
+    compat_selftest_stage = 320u;
     if (pkg.status != PROS_COMPAT_STATUS_INSPECTED ||
         pkg.id_count != 3u ||
         pkg.vendor_id != 0x1234 || pkg.device_id != 0x5678 ||
@@ -1598,8 +1610,10 @@ int pros_driver_compat_selftest(void)
         pkg.model_id_counts[0] != 3u || pkg.model_id_counts[1] != 0u ||
         pkg.model_id_counts[2] != 0u ||
         !pkg.subsys_valid || pkg.subsys_id != 0x11223344u ||
-        !pkg.revision_valid || pkg.revision != 0x02u)
+        !pkg.revision_valid || pkg.revision != 0x02u) {
+        compat_selftest_stage = 321u;
         return PROS_DRIVER_EIO;
+    }
 
     compat_selftest_stage = 4u;
     /*
