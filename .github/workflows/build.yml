@@ -980,7 +980,7 @@ jobs:
           fi
           require_native_log "ProsenjitOS: ATA PIO real-disk block path self-test passed"
           require_native_log "ProsenjitOS: native filesystem LBA boundary diagnostic passed"
-          require_native_log "ProsenjitOS: ATA PIO -> MBR -> ProsenjitFS persistent mount test passed"
+          require_native_log "ProsenjitOS: ATA PIO -> partition table -> ProsenjitFS persistent mount test passed"
           require_native_log "ProsenjitOS: production ProsenjitFS root mounted; init root/cwd attached, bounded lookup and chdir passed"
           # Native stage-2 currently supplies no RSDP in Boot Protocol v1;
           # the kernel must safely skip optional ACPI discovery on this path.
