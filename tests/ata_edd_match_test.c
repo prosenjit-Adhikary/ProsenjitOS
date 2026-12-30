@@ -90,7 +90,7 @@ int main(void)
      * PCI channel. Both conventional channels must resolve without PCI reads. */
     make_isa_locator(&locator, 0x1F0u, 0u);
     locator.host_bus[3] = (uint8_t)' ';
-    locator.interface_type[3] = (uint8_t)' ';
+    memset(locator.interface_type + 3u, ' ', 5u);
     CHECK(pros_ata_pio_resolve_edd3_legacy(
         &locator, 0, 0u, 0, 0, &io_base, &drive) == PROS_ATA_OK);
     CHECK(io_base == 0x1F0u && drive == 0u);
