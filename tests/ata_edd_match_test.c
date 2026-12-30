@@ -121,7 +121,7 @@ int main(void)
 
     /* SeaBIOS uses space-padded fixed-width EDD3 identifiers. */
     locator.host_bus[3] = (uint8_t)' ';
-    locator.interface_type[3] = (uint8_t)' ';
+    memset(locator.interface_type + 3u, ' ', 5u);
     CHECK(pros_ata_pio_resolve_edd3_legacy(
         &locator, devices, 1u, fake_read32, &fake, &io_base, &drive) == PROS_ATA_OK);
     CHECK(io_base == 0x1F0u && drive == 0u);
