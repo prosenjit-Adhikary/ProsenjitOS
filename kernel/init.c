@@ -222,8 +222,15 @@ int pros_init_start(struct pros_process *process,
                     struct pros_thread *thread,
                     uint64_t tid)
 {
-    if (!process || !result || !thread || tid == 0u ||
-        !process->root_mount || !process->root_vnode ||
+    int rc = PROS_INIT_EINVAL;
+
+    if (!process || !result || !thread || tid == 0u)
+        return PROS_INIT_EINVAL;
+    /* Keep the exact registered process alive across load, frame setup and enqueue. */
+    if (process_authorization_retain(process) != 0)
+        return PROS_INIT_EINVAL;
+
+    if (!process->root_mount || !process->root_vnode ||
         process->root_mount->active != 1u ||
         process_state(process) != PROS_PROCESS_READY ||
         process->quarantined || process->reaping ||
@@ -236,33 +243,39 @@ int pros_init_start(struct pros_process *process,
         thread->interrupt_frame || thread->wait_channel ||
         thread->blocked_object || thread->blocked_syscall ||
         thread->owner_kind != 0u || thread->state != PROS_THREAD_NEW)
-        return PROS_INIT_EINVAL;
+        goto out;
 
-    int rc = pros_init_load(process, result);
+    rc = pros_init_load(process, result);
     if (rc != PROS_INIT_OK)
-        return rc;
+        goto out;
     if (process->exec_authorized != 1u) {
-        if (pros_elf_unload(process, result) != PROS_ELF_OK)
-            return PROS_INIT_EIO;
-        return PROS_INIT_ESECURITY;
+        rc = pros_elf_unload(process, result) == PROS_ELF_OK
+            ? PROS_INIT_ESECURITY : PROS_INIT_EIO;
+        goto out;
     }
 
     if (thread_init_user(thread, process, tid) != 0) {
         process->exec_authorized = 0u;
-        if (pros_elf_unload(process, result) != PROS_ELF_OK)
-            return PROS_INIT_EIO;
-        return PROS_INIT_EIO;
+        rc = pros_elf_unload(process, result) == PROS_ELF_OK
+            ? PROS_INIT_EIO : PROS_INIT_EIO;
+        goto out;
     }
     if (thread_enqueue(thread) != 0) {
         if (thread_set_state(thread, PROS_THREAD_DEAD) != 0 ||
-            thread_reap_process(process) != 0)
-            return PROS_INIT_EIO;
+            thread_reap_process(process) != 0) {
+            rc = PROS_INIT_EIO;
+            goto out;
+        }
         *thread = (struct pros_thread){0};
-        if (pros_elf_unload(process, result) != PROS_ELF_OK)
-            return PROS_INIT_EIO;
-        return PROS_INIT_EIO;
+        rc = pros_elf_unload(process, result) == PROS_ELF_OK
+            ? PROS_INIT_EIO : PROS_INIT_EIO;
+        goto out;
     }
-    return PROS_INIT_OK;
+    rc = PROS_INIT_OK;
+
+out:
+    (void)object_release(&process->object);
+    return rc;
 }
 
 int pros_init_selftest(void)
