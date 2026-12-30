@@ -29,6 +29,7 @@ struct startup_trace {
     uint32_t enter_on_wait_number;
     uint32_t ready_on_wait_number;
     uint8_t ready_without_runtime;
+    uint8_t odd_timer_sequence_on_ready;
     uint32_t fail_wait_on_number;
 };
 
@@ -69,6 +70,10 @@ static int trace_wait(void *opaque, uint32_t microseconds)
                 &runtime, trace->mailbox->logical_id,
                 trace->mailbox->target_apic_id);
         /* A READY AP has completed private interrupt/timer setup. */
+        if (trace->odd_timer_sequence_on_ready)
+            __atomic_store_n(
+                &local_registry.cpus[trace->mailbox->logical_id].timer_stats_sequence,
+                1u, __ATOMIC_RELEASE);
         __atomic_store_n(
             &local_registry.cpus[trace->mailbox->logical_id].ipi_ready,
             1u, __ATOMIC_RELEASE);
@@ -695,6 +700,38 @@ int main(void)
                               __ATOMIC_ACQUIRE) == 1u);
         CHECK(__atomic_load_n(&local_registry.cpus[1].online,
                               __ATOMIC_ACQUIRE) == 0u);
+    }
+
+    /*
+     * A READY publication may win while the AP timer ISR owns its seqlock.
+     * The BSP must resolve immutable identity rather than reject READY due
+     * to a transient odd timer sequence.
+     */
+    CHECK(topology_valid() == PROS_CPU_RUNTIME_OK);
+    CHECK(pros_cpu_runtime_begin_start(&runtime, 1u) == PROS_CPU_RUNTIME_OK);
+    mailbox_valid();
+    {
+        struct startup_trace trace = {0};
+        trace.mailbox = &mailbox;
+        trace.ready_on_wait_number = 4u;
+        trace.fail_wait_on_number = 4u;
+        trace.odd_timer_sequence_on_ready = 1u;
+        CHECK(pros_ap_startup_start_validated(
+                  &mailbox, physical, page, &runtime, &local_registry,
+                  arch_storage, expected_entry, trace_send_init,
+                  trace_send_sipi, trace_wait, &trace, 2u) ==
+              PROS_AP_STARTUP_OK);
+        CHECK(mailbox.state == PROS_AP_STARTUP_STATE_READY);
+        CHECK(pros_cpu_runtime_state(&runtime, 1u) == PROS_CPU_READY);
+        CHECK(__atomic_load_n(&local_registry.cpus[1].ipi_ready,
+                              __ATOMIC_ACQUIRE) == 1u);
+        CHECK(__atomic_load_n(&local_registry.cpus[1].online,
+                              __ATOMIC_ACQUIRE) == 0u);
+        CHECK(__atomic_load_n(
+                  &local_registry.cpus[1].timer_stats_sequence,
+                  __ATOMIC_ACQUIRE) == 1u);
+        __atomic_store_n(&local_registry.cpus[1].timer_stats_sequence,
+                         0u, __ATOMIC_RELEASE);
     }
 
     /* A mailbox READY edge without runtime READY must never be accepted. */
