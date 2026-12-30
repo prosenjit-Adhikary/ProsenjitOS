@@ -18,6 +18,18 @@
 #define PROS_PCI_USB_EHCI 3u
 #define PROS_PCI_USB_XHCI 4u
 
+struct pros_pci_device {
+    uint8_t bus;
+    uint8_t slot;
+    uint8_t function;
+    uint16_t vendor_id;
+    uint16_t device_id;
+    uint8_t class_code;
+    uint8_t subclass;
+    uint8_t prog_if;
+    uint8_t header_type;
+};
+
 /* Segment-zero PCI requester identity for DMA ownership (legacy CF8/CFC path). */
 static inline uint64_t pros_pci_dma_identity(const struct pros_pci_device *device)
 {
@@ -31,17 +43,6 @@ static inline uint64_t pros_pci_dma_identity(const struct pros_pci_device *devic
            (uint64_t)device->function;
 }
 
-struct pros_pci_device {
-    uint8_t bus;
-    uint8_t slot;
-    uint8_t function;
-    uint16_t vendor_id;
-    uint16_t device_id;
-    uint8_t class_code;
-    uint8_t subclass;
-    uint8_t prog_if;
-    uint8_t header_type;
-};
 
 struct pros_pci_bar {
     uint64_t base;
