@@ -1791,17 +1791,43 @@ int pros_xhci_runtime_access_selftest(void) {
     volatile uint8_t *bytes = (volatile uint8_t *)mmio;
 
     controller.initialized = 1u;
+    controller.ownership_claimed = 1u;
+    controller.legacy_smi_disabled = 1u;
     controller.reset_complete = 1u;
+    dma_resources.controller_owner = &controller;
     controller.bar.virtual_address = (uint64_t)(uintptr_t)bytes;
     controller.bar.size = sizeof(mmio);
     controller.capabilities.runtime_offset = 0x100u;
     controller.capabilities.max_interrupters = 2u;
 
+    /* Quiescence refuses an in-flight MSC callback before touching hardware. */
+    dma_resources.initialized = 1u;
+    dma_resources.device_slot.msc.io_state = 1u;
+    if (pros_xhci_controller_quiesce(&controller, &dma_resources, 1u) !=
+            PROS_USB_XHCI_EIO || dma_resources.dma_quiesced != 0u)
+        return -8;
+    dma_resources.device_slot.msc.io_state = 0u;
+    /* Shared event-ring contention also fails closed before any MMIO access. */
+    dma_resources.event_lock = 1u;
+    if (pros_xhci_controller_quiesce(&controller, &dma_resources, 1u) !=
+            PROS_USB_XHCI_EIO || dma_resources.dma_quiesced != 0u)
+        return -9;
+    xhci_event_unlock(&dma_resources);
+
+    /* Teardown must acquire exclusive ownership even after event poison. */
+    dma_resources.event_ring_poisoned = 1u;
+    controller.capabilities.operational_offset = 0x3FCu;
+    if (pros_xhci_controller_quiesce(&controller, &dma_resources, 1u) !=
+            PROS_USB_XHCI_EBOUNDS ||
+        dma_resources.event_lock != 0u || dma_resources.dma_quiesced != 0u)
+        return -10;
+    dma_resources.event_ring_poisoned = 0u;
+    controller.capabilities.operational_offset = 0x100u;
+
     /*
      * A command-ring sync failure occurs after enqueue. Verify it poisons the
      * shared command path so a later call cannot publish the stale TRB.
      */
-    dma_resources.initialized = 1u;
     dma_resources.command_ring.initialized = 1u;
     dma_resources.command_ring_dma.physical_address = 0x1000u;
     dma_resources.command_ring_dma.virtual_address = (void *)bytes;
@@ -3445,6 +3471,14 @@ static int xhci_event_lock_selftest(void)
     xhci_event_unlock(&resources);
     if (!xhci_event_try_lock(&resources)) return PROS_USB_XHCI_EIO;
     xhci_event_unlock(&resources);
+
+    /* A poisoned ring denies new work but must not strand teardown forever. */
+    resources.event_ring_poisoned = 1u;
+    if (xhci_event_try_lock(&resources) ||
+        !xhci_event_try_lock_teardown(&resources))
+        return PROS_USB_XHCI_EIO;
+    xhci_event_unlock(&resources);
+    resources.event_ring_poisoned = 0u;
     return PROS_USB_XHCI_OK;
 }
 
@@ -5784,6 +5818,7 @@ int pros_xhci_dma_resources_selftest(void)
     static uint64_t mmio[64] __attribute__((aligned(64)));
     struct pros_xhci_controller controller = {0};
     struct pros_xhci_dma_resources resources = {0};
+    struct pros_xhci_dma_resources retry_resources = {0};
     volatile uint8_t *bar = (volatile uint8_t *)mmio;
     uint64_t free_before = physical_memory_free_pages();
 
@@ -5859,11 +5894,37 @@ int pros_xhci_dma_resources_selftest(void)
     if (!xhci_resource_scratchpads_disjoint(&resources))
         return -26;
 
+    /* Allocate every device-slot DMA class to exercise quiesced teardown. */
+    {
+        struct pros_xhci_device_slot *slot = &resources.device_slot;
+        if (pros_usb_dma_alloc(4096u, PROSENJIT_PAGE_SIZE, &slot->output_context) != PROS_USB_DMA_OK ||
+            pros_usb_dma_alloc(4096u, PROSENJIT_PAGE_SIZE, &slot->input_context) != PROS_USB_DMA_OK ||
+            pros_usb_dma_alloc(4096u, PROSENJIT_PAGE_SIZE, &slot->ep0_ring_dma) != PROS_USB_DMA_OK ||
+            pros_usb_dma_alloc(4096u, PROSENJIT_PAGE_SIZE, &slot->control_data) != PROS_USB_DMA_OK ||
+            pros_usb_dma_alloc(4096u, PROSENJIT_PAGE_SIZE, &slot->bulk_in_ring_dma) != PROS_USB_DMA_OK ||
+            pros_usb_dma_alloc(4096u, PROSENJIT_PAGE_SIZE, &slot->bulk_out_ring_dma) != PROS_USB_DMA_OK ||
+            pros_usb_dma_alloc(4096u, PROSENJIT_PAGE_SIZE, &slot->bulk_bounce) != PROS_USB_DMA_OK) {
+            (void)pros_xhci_dma_resources_release(&resources);
+            return -27;
+        }
+    }
     resources.hardware_referenced = 1u;
+    resources.dma_quiesced = 0u;
     if (pros_xhci_dma_resources_release(&resources) != PROS_USB_XHCI_EIO ||
-        !resources.initialized || resources.dcbaa.physical_address == 0u)
+        !resources.initialized || resources.dcbaa.physical_address == 0u ||
+        resources.device_slot.output_context.physical_address == 0u)
         return -2;
-    resources.hardware_referenced = 0u;
+    /* Release still refuses a live MSC owner even after controller quiescence. */
+    resources.dma_quiesced = 1u;
+    resources.device_slot.msc.initialized = 1u;
+    if (pros_xhci_dma_resources_release(&resources) != PROS_USB_XHCI_EIO ||
+        resources.device_slot.output_context.physical_address == 0u)
+        return -28;
+    resources.device_slot.msc.initialized = 0u;
+    resources.device_slot.msc.io_state = 0x80000000u;
+    /* Poisoned event rings must not strand already-quiesced DMA release. */
+    resources.event_ring_poisoned = 1u;
+    /* A positive quiescence proof plus detached MSC unlocks published DMA. */
     if (pros_xhci_dma_resources_release(&resources) != PROS_USB_XHCI_OK ||
         resources.initialized || resources.dcbaa.physical_address != 0u ||
         resources.command_ring_dma.physical_address != 0u ||
@@ -5873,8 +5934,13 @@ int pros_xhci_dma_resources_selftest(void)
         physical_memory_free_pages() != free_before)
         return -3;
 
+    if (!resources.retired ||
+        resources.device_slot.msc.io_state != 0x80000000u ||
+        pros_xhci_dma_resources_alloc(&controller, &resources) !=
+            PROS_USB_XHCI_EINVAL)
+        return -29;
     xhci_write32(bar, 0x44u, 0u);
-    if (pros_xhci_dma_resources_alloc(&controller, &resources) !=
+    if (pros_xhci_dma_resources_alloc(&controller, &retry_resources) !=
         PROS_USB_XHCI_EIO)
         return -4;
     return physical_memory_free_pages() == free_before ?
