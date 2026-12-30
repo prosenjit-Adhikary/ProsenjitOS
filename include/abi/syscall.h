@@ -24,6 +24,8 @@ enum pros_syscall_number {
     PROSENJIT_SYS_FILE_OPEN = 10,
     PROSENJIT_SYS_FILE_READ = 11,
     PROSENJIT_SYS_FILE_WRITE = 12,
+    PROSENJIT_SYS_DIR_OPEN = 13,
+    PROSENJIT_SYS_DIR_READ = 14,
 };
 
 #define PROSENJIT_SYSCALL_OK        0ULL
@@ -48,6 +50,16 @@ enum pros_syscall_number {
 #define PROSENJIT_OPEN_CREATE (1u << 3)
 #define PROSENJIT_OPEN_APPEND (1u << 4)
 
+#define PROSENJIT_DIRENT_NAME_MAX 255u
+#define PROSENJIT_DIRENT_FILE 1u
+#define PROSENJIT_DIRENT_DIRECTORY 2u
+struct prosenjit_dirent {
+    char name[PROSENJIT_DIRENT_NAME_MAX + 1u];
+    uint32_t type;
+    uint32_t reserved;
+    uint64_t size;
+};
+
 /*
  * Internal kernel-only dispatcher result. It is deliberately outside the
  * public errno-style ABI range and is consumed by the assembly syscall exit
@@ -70,7 +82,9 @@ enum pros_syscall_number {
      PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_CHDIR) | \
      PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_FILE_OPEN) | \
      PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_FILE_READ) | \
-     PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_FILE_WRITE))
+     PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_FILE_WRITE) | \
+     PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_DIR_OPEN) | \
+     PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_DIR_READ))
 
 /* Input is a privileged event stream; ordinary processes do not receive it by default. */
 #define PROSENJIT_SYSCALL_POLICY_DEFAULT \
