@@ -2993,11 +2993,26 @@ static int vfs_vnode_api_selftest(void)
                                   &vfs_kernel_credentials, &file) !=
             PROS_VFS_ENOENT)
         return -10495;
+    /* O_CREATE opens an existing file without replacing its contents. */
     if (vfs_process_file_open_ctx(&mount, &etc_node, &nested_node, "/config",
                                   PROS_VFS_O_READ | PROS_VFS_O_CREATE,
                                   &vfs_kernel_credentials, &file) !=
-            PROS_VFS_EINVAL)
+            PROS_VFS_OK ||
+        vfs_file_close(&file) != PROS_VFS_OK)
         return -10496;
+    /* A missing file may only be created through the process-rooted parent. */
+    if (vfs_process_file_open_ctx(&mount, &etc_node, &nested_node,
+                                  "new-file", PROS_VFS_O_WRITE |
+                                  PROS_VFS_O_CREATE,
+                                  &vfs_kernel_credentials, &file) !=
+            PROS_VFS_ENOSYS)
+        return -10497;
+    /* Append is a write-only extension and must not be accepted for read-only opens. */
+    if (vfs_process_file_open_ctx(&mount, &etc_node, &nested_node, "/config",
+                                  PROS_VFS_O_READ | PROS_VFS_O_APPEND,
+                                  &vfs_kernel_credentials, &file) !=
+            PROS_VFS_EINVAL)
+        return -10498;
 
     /*
      * A path lookup pins the mount lifecycle word. Unmount must refuse to
