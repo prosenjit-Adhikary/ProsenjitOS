@@ -162,6 +162,32 @@ int main(void)
     }
     CHECK(view.header->self_phys == 0x180000u);
 
+    /*
+     * Firmware may omit a physical-map hole even though the loaded kernel
+     * spans it. The adapter must synthesize RESERVED coverage for that
+     * occupied interval, never expose it as usable or reject its own handoff.
+     */
+    size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
+    put64(info + 56u, 0x80000u);   /* usable RAM ends at 1.5 MiB */
+    put64(info + 72u, 0x200000u);  /* next firmware range starts at 2 MiB */
+    put64(info + 80u, 0xE00000u);
+    put32(info + 88u, 1u);         /* next range is usable RAM */
+    CHECK(build(size, &view) == 0);
+    {
+        uint64_t cursor = 0x100000u;
+        const uint64_t kernel_end = 0x200000u;
+        for (uint32_t i = 0u; i < view.header->mmap_count &&
+             cursor < kernel_end; ++i) {
+            uint64_t entry_end = view.mmap[i].base + view.mmap[i].length;
+            if (entry_end <= cursor)
+                continue;
+            CHECK(view.mmap[i].base <= cursor);
+            CHECK(view.mmap[i].type != PROSENJIT_BOOT_MEMORY_USABLE);
+            cursor = entry_end < kernel_end ? entry_end : kernel_end;
+        }
+        CHECK(cursor == kernel_end);
+    }
+
     /* The kernel/output block and module are all reserved in the new map. */
     {
         uint32_t kernel_reserved = 0u, module_reserved = 0u;
