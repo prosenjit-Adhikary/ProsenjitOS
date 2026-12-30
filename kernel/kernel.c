@@ -3746,6 +3746,15 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR process manager initialization failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    serial_write("ProsenjitOS: init process VFS baseline; address=");
+    serial_hex64((uint64_t)(uintptr_t)&init_process);
+    serial_write(" root_mount=");
+    serial_hex64((uint64_t)(uintptr_t)init_process.root_mount);
+    serial_write(" root_vnode=");
+    serial_hex64((uint64_t)(uintptr_t)init_process.root_vnode);
+    serial_write(" cwd_vnode=");
+    serial_hex64((uint64_t)(uintptr_t)init_process.cwd_vnode);
+    serial_write("\n");
     struct pros_ipc_channel user_test_channel;
     struct pros_ipc_channel smp_ipc_test_channel;
     uint64_t user_test_handle;
