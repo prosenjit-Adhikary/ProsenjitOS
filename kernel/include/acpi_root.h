@@ -15,10 +15,8 @@
 #define PROS_ACPI_ROOT_HEADER_SIZE 36u
 #define PROS_ACPI_ROOT_MAX_LENGTH (1024u * 1024u)
 #define PROS_ACPI_ROOT_MAX_ENTRIES 4096u
-/* Root header + full root table + candidate header/full mapping budget. */
-/* Includes one attempted XSDT root pair, RSDT fallback root pair,
- * and the worst-case candidate-header/full-MADT mapping sequence. */
-#define PROS_ACPI_ROOT_MAX_READER_MAPPINGS (PROS_ACPI_ROOT_MAX_ENTRIES + 5u)
+/* Root table mapping pairs, all candidate headers, MADT and optional DMAR. */
+#define PROS_ACPI_ROOT_MAX_READER_MAPPINGS (PROS_ACPI_ROOT_MAX_ENTRIES + 7u)
 
 /* The platform supplies a bounded physical-memory reader. It must not return
  * a pointer unless the entire requested physical range is safely accessible.
@@ -29,8 +27,10 @@ typedef int (*pros_acpi_phys_reader)(void *context, uint64_t physical,
 struct pros_acpi_root_result {
     uint64_t root_table_phys;
     uint64_t madt_phys;
+    uint64_t dmar_phys;
     uint32_t root_table_length;
     uint32_t madt_length;
+    uint32_t dmar_length;
     uint8_t used_xsdt;
 };
 
