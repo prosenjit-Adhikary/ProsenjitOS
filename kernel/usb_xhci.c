@@ -1799,6 +1799,17 @@ int pros_xhci_runtime_access_selftest(void) {
             PROS_USB_XHCI_EIO || dma_resources.dma_quiesced != 0u)
         return -9;
     xhci_event_unlock(&dma_resources);
+
+    /* Teardown must acquire exclusive ownership even after event poison. */
+    dma_resources.event_ring_poisoned = 1u;
+    controller.capabilities.operational_offset = 0x3FCu;
+    if (pros_xhci_controller_quiesce(&controller, &dma_resources, 1u) !=
+            PROS_USB_XHCI_EBOUNDS ||
+        dma_resources.event_lock != 0u || dma_resources.dma_quiesced != 0u)
+        return -10;
+    dma_resources.event_ring_poisoned = 0u;
+    controller.capabilities.operational_offset = 0x100u;
+
     /*
      * A command-ring sync failure occurs after enqueue. Verify it poisons the
      * shared command path so a later call cannot publish the stale TRB.
@@ -5851,6 +5862,8 @@ int pros_xhci_dma_resources_selftest(void)
         return -28;
     resources.device_slot.msc.initialized = 0u;
     resources.device_slot.msc.io_state = 0x80000000u;
+    /* Poisoned event rings must not strand already-quiesced DMA release. */
+    resources.event_ring_poisoned = 1u;
     /* A positive quiescence proof plus detached MSC unlocks published DMA. */
     if (pros_xhci_dma_resources_release(&resources) != PROS_USB_XHCI_OK ||
         resources.initialized || resources.dcbaa.physical_address != 0u ||
