@@ -864,8 +864,16 @@ ipc_receive_retry:
                 registers[0] = PROSENJIT_SYSCALL_EBADF;
                 return;
             }
+            if (pros_file_object_io_enter(
+                    (struct pros_file_object *)object) != PROS_VFS_OK) {
+                (void)object_release(object);
+                (void)object_release(&process->object);
+                registers[0] = PROSENJIT_SYSCALL_EBUSY;
+                return;
+            }
             file = pros_file_object_vfs((struct pros_file_object *)object);
             if (!file) {
+                pros_file_object_io_leave((struct pros_file_object *)object);
                 (void)object_release(object);
                 (void)object_release(&process->object);
                 registers[0] = PROSENJIT_SYSCALL_EBADF;
@@ -874,22 +882,26 @@ ipc_receive_retry:
             if (!is_read && requested != 0u &&
                 copy_from_user(&process->address_space, buffer, user_buffer,
                                requested) != 0) {
+                pros_file_object_io_leave((struct pros_file_object *)object);
                 (void)object_release(object);
                 (void)object_release(&process->object);
                 registers[0] = PROSENJIT_SYSCALL_EFAULT;
                 return;
             }
-            rc = is_read
-                ? vfs_file_read(file, buffer, (uint32_t)requested, &transferred)
-                : vfs_file_write(file, buffer, (uint32_t)requested, &transferred);
-            if (rc == PROS_VFS_OK && is_read && transferred != 0u &&
-                copy_to_user(&process->address_space, user_buffer, buffer,
-                             transferred) != 0) {
-                (void)object_release(object);
-                (void)object_release(&process->object);
-                registers[0] = PROSENJIT_SYSCALL_EFAULT;
-                return;
+            {
+                uint64_t saved_position = file->position;
+                rc = is_read
+                    ? vfs_file_read(file, buffer, (uint32_t)requested, &transferred)
+                    : vfs_file_write(file, buffer, (uint32_t)requested, &transferred);
+                if (rc == PROS_VFS_OK && is_read && transferred != 0u &&
+                    copy_to_user(&process->address_space, user_buffer, buffer,
+                                 transferred) != 0) {
+                    /* A failed user copy must not consume the open-file offset. */
+                    file->position = saved_position;
+                    rc = PROS_VFS_EFAULT;
+                }
             }
+            pros_file_object_io_leave((struct pros_file_object *)object);
             (void)object_release(object);
             (void)object_release(&process->object);
             if (rc != PROS_VFS_OK) {
