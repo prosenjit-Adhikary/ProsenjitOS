@@ -29,7 +29,8 @@ int pros_init_load(struct pros_process *process,
 int pros_init_start(struct pros_process *process,
                     struct pros_elf_load_result *result,
                     struct pros_thread *thread,
-                    uint64_t tid);
+                    uint64_t tid,
+                    uint64_t cpu_affinity_mask);
 int pros_init_selftest(void);
 
 #endif
