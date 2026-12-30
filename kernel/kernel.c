@@ -2854,12 +2854,11 @@ static int kernel_ap_admit_ready_cpus(uint32_t expected_process_threads)
             serial_hex64(runtime_online);
             serial_write("; local-validation-rc=");
             serial_hex64((uint64_t)(int64_t)local_validation_rc);
-            serial_write("\\n");
+            serial_write("\n");
             kernel_ap_admission_report_failure("final-registry-validation",
                                                UINT32_MAX, 0);
             return -16;
         }
-    }
     }
 
     serial_write("ProsenjitOS: AP periodic local timer runtime validation passed; ONLINE=");
