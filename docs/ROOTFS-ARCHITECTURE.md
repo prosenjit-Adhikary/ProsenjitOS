@@ -61,38 +61,3 @@ The native BIOS legacy-ATA path now resolves and mounts the root, then attaches 
 4. Validate native BIOS and UEFI boot, failure rollback, storage I/O faults, SMP lifetime races, and multi-vCPU runtime behavior on the final integrated revision.
 
 No FAT/exFAT boot-root fallback is permitted.
-
-## User file syscall contract
-
-The v1 syscall numbers are stable in `include/abi/syscall.h`:
-
-| Syscall | Number | Arguments | Result |
-| --- | ---: | --- | --- |
-| `CHDIR` | 9 | `RDI=path` | 0 on success |
-| `FILE_OPEN` | 10 | `RDI=path, RSI=flags` | capability handle |
-| `FILE_READ` | 11 | `RDI=handle, RSI=buffer, RDX=count` | bytes read |
-| `FILE_WRITE` | 12 | `RDI=handle, RSI=buffer, RDX=count` | bytes written |
-| `DIR_OPEN` | 13 | `RDI=path` | directory capability handle |
-| `DIR_READ` | 14 | `RDI=handle, RSI=dirent_buffer` | 1 entry, 0 at end |
-
-Open flags are `PROSENJIT_OPEN_READ`, `PROSENJIT_OPEN_WRITE`, `PROSENJIT_OPEN_CREATE`, and `PROSENJIT_OPEN_APPEND`. `CREATE` creates only the final regular-file component beneath the process root when it does not already exist; it never falls back to the mount root. `APPEND` requires `WRITE` and is resolved by the native filesystem against the inode's authoritative EOF under its write transaction. File handles carry only the corresponding read/write capability rights. The existing `HANDLE_CLOSE` syscall retires file and directory handles; the underlying VFS object closes only after its final object reference is released. A provider close failure retains the wrapper and VFS state in a deferred retry queue rather than freeing live provider memory.
-
-Each file I/O syscall is bounded to 4096 bytes. The kernel validates the complete user range and copies through the address-space-aware usercopy helpers; it never passes a user pointer directly to a filesystem provider. File-object operations serialize across the complete syscall copy phase, and FILE_READ restores the open-file offset if copyout fails. Process opens resolve absolute names from the process root and relative names from cwd. Creation resolves the parent through that same process-rooted view and holds the namespace transaction across lookup, create, and open. Directory handles are opened and enumerated through the process-rooted view; each `DIR_READ` returns one fixed-size ABI dirent, with 0 indicating end-of-directory. `O_DIRECTORY` remains unsupported on `FILE_OPEN`; use `DIR_OPEN`.
-
-Directory enumeration uses a fixed ABI record: a 256-byte NUL-terminated name, 32-bit type (`PROSENJIT_DIRENT_FILE` or `PROSENJIT_DIRENT_DIRECTORY`), zero reserved field, and 64-bit size. Directory handles carry read-only capability rights. The kernel serializes reads across user copyout and restores the directory cookie if copying an entry to userspace fails, so a bad user buffer does not silently consume an entry.
-
-## Immutable signed-init trust
-
-The kernel trust store now contains the owner-supplied Ed25519 public key as immutable kernel-owned verification material. The key identifier is the first 16 bytes of SHA-256(raw public key), and the trust entry is restricted to the init-image purpose. No caller, manifest, or filesystem metadata can override the key.
-
-The root volume must contain:
-- `/init`: the bounded ELF image (maximum 16 MiB);
-- `/init.manifest`: exactly 160 bytes in the fixed v1 format, binding the image size, SHA-256 digest, ABI version, monotonic release sequence, key ID, and Ed25519 signature.
-
-The manifest signature is domain-separated and covers the canonical first 96 bytes. Missing, malformed, wrong-key, revoked/disabled-key, digest-mismatched, or tampered manifests fail closed and quarantine/block the candidate; no unsigned initramfs fallback is allowed for the persistent root path.
-
-The offline signing utility is `scripts/create_init_manifest.py`. It accepts the owner's private key only as a local file, validates that its derived public key matches the compiled key ID, signs and locally verifies the manifest, and atomically publishes the 160-byte output. The private key must remain on the owner's machine and must never be committed, uploaded, or sent in chat.
-
-The kernel now exposes `pros_init_start()`, which performs manifest-backed admission, consumes a one-shot authorization bound to the exact process/image/digest, creates a privilege-correct CPL3 first-thread frame, and publishes the thread to the scheduler. Failed thread construction/publication must roll back the image and leave no reusable authorization.
-
-**Production boot invocation is implemented; end-to-end positive signed-init QEMU acceptance remains pending.** The production path rejects non-native-root boot, verifies `/init` and its fixed 160-byte manifest, publishes the trusted first CPL3 thread on the BSP ahead of queued bootstrap work, reaps the bootstrap self-test threads after switching to the bootstrap stack, and waits for the timer-driven scheduler to enter `/init`. The AP ONLINE admission path is not yet integrated into this production handoff, so this path currently begins on the BSP only. The current native root production path is BIOS EDD3 legacy ATA only. UEFI/GRUB native controller-to-ProsenjitFS discovery, PCI-native IDE, AHCI and NVMe remain unsupported and must fail closed. A real `/init.manifest` for the actual release image must be generated locally using the matching private key before positive launch validation can pass.
