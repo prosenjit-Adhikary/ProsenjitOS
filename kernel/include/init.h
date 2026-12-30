@@ -3,7 +3,6 @@
 
 #include <stdint.h>
 #include "elf_loader.h"
-#include "security_admission.h"
 #include "rootfs.h"
 
 #define PROS_INIT_OK 0
@@ -16,12 +15,10 @@
 #define PROS_INIT_EOVERFLOW -7
 
 #define PROS_INIT_IMAGE_MAX (16ULL * 1024ULL * 1024ULL)
+#define PROS_INIT_SIGNATURE_BYTES 64u
 
-/* Kernel-only loader. It acquires an owned snapshot of the published root
- * for the complete file-read/admission window. Production boot must remain
- * fail-closed until an immutable signing-key trust store is provisioned. */
+/* Kernel-only loader: immutable Ed25519 key + raw 64-byte /init.sig. */
 int pros_init_load(struct pros_process *process,
-                   const struct pros_file_security_metadata *metadata,
                    struct pros_elf_load_result *result);
 int pros_init_selftest(void);
 
