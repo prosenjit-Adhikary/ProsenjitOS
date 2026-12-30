@@ -256,22 +256,24 @@ static int vtd_device_id_valid(uint64_t device_id)
     uint8_t bus = (uint8_t)(bdf >> 8);
     uint8_t slot = (uint8_t)((bdf >> 3) & 0x1Fu);
     uint8_t function = (uint8_t)(bdf & 7u);
-    uint32_t id_reg = 0u, class_reg = 0u;
+    uint32_t id_reg = 0u;
     uint16_t vendor, device;
     if ((uint16_t)(device_id >> 48) != VTD_IDENTITY_PREFIX)
         return 0;
-    if (pci_config_read32(bus, slot, function, 0u, &id_reg) != PROS_PCI_OK ||
-        pci_config_read32(bus, slot, function, 8u, &class_reg) != PROS_PCI_OK)
+    /*
+     * The requester identity is a PCI segment-zero BDF plus vendor/device
+     * tuple, not an xHCI class tag. The DMA/IOMMU layer is generic: storage,
+     * network, USB, and other PCI bus masters must receive their own domains.
+     * The selected backend topology is include-all, so every validated BDF
+     * is covered by this remapping unit.
+     */
+    if (pci_config_read32(bus, slot, function, 0u, &id_reg) != PROS_PCI_OK)
         return 0;
     vendor = (uint16_t)(id_reg & 0xFFFFu);
     device = (uint16_t)(id_reg >> 16);
-    if (vendor == 0xFFFFu || vendor != (uint16_t)(device_id >> 32) ||
-        device != (uint16_t)(device_id >> 16))
-        return 0;
-    /* Only xHCI requester identities may enter this backend. */
-    return ((class_reg >> 24) == 0x0Cu) &&
-           (((class_reg >> 16) & 0xFFu) == 0x03u) &&
-           (((class_reg >> 8) & 0xFFu) == 0x30u);
+    return vendor != 0xFFFFu &&
+           vendor == (uint16_t)(device_id >> 32) &&
+           device == (uint16_t)(device_id >> 16);
 }
 
 static struct vtd_domain *vtd_find_domain(uint64_t device_id)
