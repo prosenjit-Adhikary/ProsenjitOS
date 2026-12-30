@@ -56,7 +56,7 @@ int pros_file_object_create(struct pros_process *process, const char *path,
     *out = 0;
     file = (struct pros_file_object *)kmalloc(sizeof(*file));
     if (!file)
-        return PROS_VFS_EIO;
+        return PROS_VFS_ENOMEM;
     memset(file, 0, sizeof(*file));
     object_init_with_destructor(&file->object, PROS_OBJECT_FILE,
                                 file_object_destroy);
