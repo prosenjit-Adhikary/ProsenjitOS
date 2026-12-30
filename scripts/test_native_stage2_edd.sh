@@ -14,7 +14,7 @@ for expected in \
     'mov ah, 0x41' \
     'cmp bx, 0xAA55' \
     'test cx, 0x0001' \
-    'cmp ah, 0x20' \
+    'cmp ah, 0x21' \
     'cmp byte [edd_version], 0x23' \
     'test word [edd_features], 0x0004' \
     'mov word [edd_params], 0x0042' \
