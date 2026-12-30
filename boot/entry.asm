@@ -909,7 +909,6 @@ user_test_entry:
 
     mov byte [r14 + 120], 6 ; stage 6: create/write file
     ; Create a new process-root-relative file, write it, and read it back.
-    mov byte [r14 + 120], 7 ; stage 7: verify created file
     mov rax, 10
     lea rdi, [r14 + 224]
     mov rsi, 10                 ; WRITE | CREATE
@@ -932,6 +931,7 @@ user_test_entry:
     test rax, rax
     jnz .rootfs_syscall_fail
 
+    mov byte [r14 + 120], 7 ; stage 7: verify created file
     mov rax, 10
     lea rdi, [r14 + 224]
     mov rsi, 1                  ; READ
