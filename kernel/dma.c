@@ -368,13 +368,15 @@ int pros_dma_free(struct pros_dma_buffer *buffer)
         return PROS_DMA_EBUSY;
     }
 
-    if (dma_records[slot].iommu_mapped &&
-        pros_iommu_unmap(dma_records[slot].device_id,
-                         dma_records[slot].bus_address,
-                         dma_records[slot].physical_address,
-                         dma_records[slot].allocation_size) != PROS_IOMMU_OK) {
-        dma_unlock(irq_flags);
-        return PROS_DMA_ESTATE;
+    if (dma_records[slot].iommu_mapped) {
+        if (pros_iommu_unmap(dma_records[slot].device_id,
+                             dma_records[slot].bus_address,
+                             dma_records[slot].physical_address,
+                             dma_records[slot].allocation_size) != PROS_IOMMU_OK) {
+            dma_unlock(irq_flags);
+            return PROS_DMA_ESTATE;
+        }
+        dma_records[slot].iommu_mapped = 0u;
     }
     dma_zero(buffer->virtual_address, buffer->allocation_size);
     if (physical_page_free_contiguous(buffer->physical_address,
