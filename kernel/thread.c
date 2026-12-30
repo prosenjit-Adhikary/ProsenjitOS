@@ -378,8 +378,15 @@ void thread_finish_switch(void)
      * the outgoing stack pin has been cleared. Reap all retired self-test
      * threads without tearing down their still-live parent process.
      */
-    struct pros_process *reap_process = __atomic_exchange_n(
-        &thread_bootstrap_reap_process, 0, __ATOMIC_ACQ_REL);
+    struct pros_process *reap_process = 0;
+    /*
+     * The drain/reap operation may block while peers leave the retiring
+     * process. Run it only from an idle bootstrap stack (no current thread or
+     * process), never from a destination thread's stack in context_switch.asm.
+     */
+    if (!thread_current_local() && process_current() == 0)
+        reap_process = __atomic_exchange_n(&thread_bootstrap_reap_process, 0,
+                                           __ATOMIC_ACQ_REL);
     if (reap_process) {
         int quiesced = 0;
 
