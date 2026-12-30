@@ -443,7 +443,9 @@ collect_bios_edd:
     mov ds, ax
     pop cx
     pop ax
-    cmp ah, 0x23
+    ; EDD 2.0+ can still provide the legacy parameter table (BED1).
+    ; Only EDD 2.3+ is eligible for the EDD3 path extension.
+    cmp ah, 0x20
     jb .done
 
     mov [edd_version], ah
@@ -528,6 +530,8 @@ collect_bios_edd:
     jz .done
 
     mov byte [edd_valid], 1
+    cmp byte [edd_version], 0x23
+    jb .done
     test word [edd_features], 0x0004
     jz .done
     ; AH=48h may report only the 0x001E base-table length even when
