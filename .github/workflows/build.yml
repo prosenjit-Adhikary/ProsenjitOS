@@ -307,7 +307,7 @@ jobs:
         run: |
           set -euo pipefail
           make rootfs-lifecycle-test
-          python3 tests/test_create_init_manifest.py
+          make init-manifest-tool-test
           bash scripts/test_rootfs_architecture_contract.sh
 
       - name: Stress SMP driver registry and device permission broker
