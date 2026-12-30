@@ -135,6 +135,7 @@ jobs:
 
       - name: Install CI toolchain and selected boot dependencies on GitHub-hosted fallback
         if: env.RUNNER_MODE == 'github-hosted'
+        timeout-minutes: 15
         env:
           ISO_BUILD: ${{ steps.changes.outputs.iso_build }}
           ISO_BOOT: ${{ steps.changes.outputs.iso_boot }}
@@ -151,8 +152,10 @@ jobs:
           if [[ "$ISO_BOOT" == "true" ]]; then
             packages+=(exfatprogs ovmf)
           fi
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends "${packages[@]}"
+          # Bound package-manager network stalls so the workflow fails
+          # with a useful step result instead of occupying a runner for hours.
+          timeout -k 30s 7m sudo apt-get -o Acquire::Retries=2 update
+          timeout -k 30s 7m sudo apt-get install -y --no-install-recommends "${packages[@]}"
 
       - name: Verify CI toolchain and selected boot dependencies
         run: |
