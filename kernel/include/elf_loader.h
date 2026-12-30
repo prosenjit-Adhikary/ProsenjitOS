@@ -14,6 +14,8 @@
 #define PROS_ELF_ECONFLICT -7
 #define PROS_ELF_ENOTSUP -8
 
+struct pros_init_authorization;
+
 struct pros_elf_load_result {
     uint64_t entry;
     uint64_t image_start;
@@ -36,5 +38,13 @@ int pros_elf_load(struct pros_process *process,
                   const uint8_t *image,
                   uint64_t size,
                   struct pros_elf_load_result *result);
+/* Roll back a validated but not-yet-launched image. */
+int pros_elf_unload(struct pros_process *process,
+                    struct pros_elf_load_result *result);
+/* Consume a one-shot manifest authorization before loading the init image. */
+int pros_elf_load_init_authorized(
+    struct pros_process *process, const uint8_t *image, uint64_t size,
+    struct pros_init_authorization *authorization,
+    struct pros_elf_load_result *result);
 
 #endif
