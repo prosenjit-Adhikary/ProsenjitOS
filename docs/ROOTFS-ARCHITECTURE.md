@@ -64,13 +64,16 @@ No FAT/exFAT boot-root fallback is permitted.
 
 ## Immutable signed-init trust
 
-The dormant native `/init` loader now uses the kernel-owned Ed25519 trust anchor supplied in `prosenjitos-init-public.pem`. Only the fixed 32-byte Ed25519 public-key payload is compiled into kernel read-only data. Callers and filesystem metadata cannot replace the key.
+The kernel trust store now contains the owner-supplied Ed25519 public key as immutable kernel-owned verification material. The key identifier is the first 16 bytes of SHA-256(raw public key), and the trust entry is restricted to the init-image purpose. No caller, manifest, or filesystem metadata can override the key.
 
 The root volume must contain:
 - `/init`: the bounded ELF image (maximum 16 MiB);
-- `/init.sig`: exactly 64 raw Ed25519 signature bytes over the exact `/init` file bytes.
+- `/init.manifest`: exactly 160 bytes in the fixed v1 format, binding the image size, SHA-256 digest, ABI version, monotonic release sequence, key ID, and Ed25519 signature.
 
-Missing, malformed, wrong-key, or tampered signatures fail closed before ELF loading. The private signing key remains on the owner's machine; it is never stored in the repository or kernel. Generate `/init.sig` locally with the corresponding Ed25519 private key (OpenSSL supports `pkeyutl -sign -rawin`) and install only the resulting 64-byte signature on the root volume.
+The manifest signature is domain-separated and covers the canonical first 96 bytes. Missing, malformed, wrong-key, revoked/disabled-key, digest-mismatched, or tampered manifests fail closed and quarantine/block the candidate; no unsigned initramfs fallback is allowed for the persistent root path.
 
-This implements the immutable-key verification boundary, not the full production launch path. The native spawn contract still requires a first-user-thread CPL3 frame/publication transaction and an end-to-end scheduler-created user launch test. UEFI/GRUB boot still lacks native controller-to-ProsenjitFS root discovery; the current native root production path is BIOS EDD3 legacy ATA only. Neither limitation may be reported as complete or bypassed with an unsigned initramfs.
+The offline signing utility is `scripts/create_init_manifest.py`. It accepts the owner's private key only as a local file, validates that its derived public key matches the compiled key ID, signs and locally verifies the manifest, and atomically publishes the 160-byte output. The private key must remain on the owner's machine and must never be committed, uploaded, or sent in chat.
 
+The kernel now exposes `pros_init_start()`, which performs manifest-backed admission, consumes a one-shot authorization bound to the exact process/image/digest, creates a privilege-correct CPL3 first-thread frame, and publishes the thread to the scheduler. Failed thread construction/publication must roll back the image and leave no reusable authorization.
+
+**Production boot invocation and end-to-end positive signed-init QEMU acceptance remain pending.** The current native root production path is BIOS EDD3 legacy ATA only. UEFI/GRUB native controller-to-ProsenjitFS discovery, PCI-native IDE, AHCI and NVMe remain unsupported and must fail closed. A real `/init.manifest` for the actual release image must be generated locally using the matching private key before positive launch validation can pass.
