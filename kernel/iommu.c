@@ -87,7 +87,7 @@ int pros_iommu_register_backend(const struct pros_iommu_backend *backend)
         return PROS_IOMMU_EIO;
     }
     iommu_backend = backend;
-    iommu_enabled = 1u;
+    __atomic_store_n(&iommu_enabled, 1u, __ATOMIC_RELEASE);
     iommu_lock_release(flags);
     return PROS_IOMMU_OK;
 }
