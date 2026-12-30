@@ -4973,14 +4973,17 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                                        sizeof(syscall_seed), &done);
             if (native_rc != PROS_VFS_OK || done != sizeof(syscall_seed) ||
                 vfs_file_truncate(&native_file, sizeof(syscall_seed)) !=
-                    PROS_VFS_OK ||
-                vfs_file_close(&native_file) != PROS_VFS_OK ||
+                    PROS_VFS_OK) {
+                (void)vfs_file_close(&native_file);
+                native_storage_fail("RootFS syscall acceptance fixture seed", -32);
+            }
+            if (vfs_file_close(&native_file) != PROS_VFS_OK ||
                 vfs_kernel_chown(init_process.root_mount,
                     "/rootfs-syscall-test.txt", init_process.fs_uid,
                     init_process.fs_gid) != PROS_VFS_OK ||
                 vfs_kernel_chmod(init_process.root_mount,
                     "/rootfs-syscall-test.txt", 0600u) != PROS_VFS_OK) {
-                native_storage_fail("RootFS syscall acceptance fixture seed/metadata", -32);
+                native_storage_fail("RootFS syscall acceptance fixture metadata", -33);
             }
             native_rootfs_syscall_fixture_ready = 1u;
         }
