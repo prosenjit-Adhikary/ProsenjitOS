@@ -45,6 +45,8 @@ enum pros_syscall_number {
 /* File-open flags; values intentionally match the native VFS flag bits. */
 #define PROSENJIT_OPEN_READ  (1u << 0)
 #define PROSENJIT_OPEN_WRITE (1u << 1)
+#define PROSENJIT_OPEN_CREATE (1u << 3)
+#define PROSENJIT_OPEN_APPEND (1u << 4)
 
 /*
  * Internal kernel-only dispatcher result. It is deliberately outside the
