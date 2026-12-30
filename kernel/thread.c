@@ -2095,6 +2095,42 @@ int thread_kernel_selftest(void) {
         probe.state != PROS_THREAD_NEW ||
         !thread_kernel_stack_valid(&probe))
         return -3;
+
+    /*
+     * The trusted native init path must win the BSP's first dequeue even when
+     * ordinary bootstrap work is already queued. Exercise head insertion and
+     * the affinity filter before any AP is admitted.
+     */
+    {
+        static struct pros_thread first_probe;
+        static struct pros_thread tail_probe;
+        struct pros_cpu_local *cpu = kernel_cpu_current_local();
+        struct pros_thread *first, *tail;
+        if (!cpu || cpu->logical_id >= 64u ||
+            first_probe.registry_next || first_probe.kernel_stack_base ||
+            tail_probe.registry_next || tail_probe.kernel_stack_base)
+            return -9;
+        if (thread_init_kernel(&tail_probe, UINT64_MAX - 10u,
+                (uint64_t)(uintptr_t)thread_kernel_selftest_entry) != 0 ||
+            thread_init_kernel(&first_probe, UINT64_MAX - 11u,
+                (uint64_t)(uintptr_t)thread_kernel_selftest_entry) != 0)
+            return -9;
+        first_probe.cpu_affinity_mask = 1ULL << cpu->logical_id;
+        if (thread_enqueue(&tail_probe) != 0 ||
+            thread_enqueue_first(&first_probe) != 0)
+            return -9;
+        first = thread_dequeue();
+        tail = thread_dequeue();
+        if (first != &first_probe || tail != &tail_probe ||
+            thread_is_queued(&first_probe) || thread_is_queued(&tail_probe))
+            return -9;
+        first_probe.state = PROS_THREAD_DEAD;
+        tail_probe.state = PROS_THREAD_DEAD;
+        if (thread_reap_kernel(&first_probe) != 0 ||
+            thread_reap_kernel(&tail_probe) != 0)
+            return -9;
+    }
+
     /* Reject owner/process mismatches before they can enter the run queue. */
     struct pros_process *saved_process = process_current();
     if (!saved_process) return -4;
