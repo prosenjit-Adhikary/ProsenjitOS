@@ -485,16 +485,14 @@ user_test_entry:
     test rax, rax
     jnz .user_halt
 
-    ; Open relative to the process cwd with both read and write authority.
+    ; Read the seeded six-byte file with a read-only handle.
     mov rax, 10                 ; PROSENJIT_SYS_FILE_OPEN
     lea rdi, [r14 + 128]
-    mov rsi, 3                  ; PROSENJIT_OPEN_READ | PROSENJIT_OPEN_WRITE
+    mov rsi, 1                  ; PROSENJIT_OPEN_READ
     int 0x80
     test rax, rax
     jz .user_halt
     mov r13, rax
-
-    ; Read the seeded six-byte file.
     mov rax, 11                 ; PROSENJIT_SYS_FILE_READ
     mov rdi, r13
     lea rsi, [r14 + 160]
@@ -514,8 +512,21 @@ user_test_entry:
     jne .user_halt
     cmp byte [r14 + 165], 's'
     jne .user_halt
+    mov rax, 3
+    mov rdi, r13
+    int 0x80
+    test rax, rax
+    jnz .user_halt
 
-    ; Append three bytes at the current open-file position.
+    ; Append through a distinct write-only handle. The provider must choose
+    ; the inode's authoritative EOF, not a cached vnode size or caller offset.
+    mov rax, 10
+    lea rdi, [r14 + 128]
+    mov rsi, 18                 ; PROSENJIT_OPEN_WRITE | PROSENJIT_OPEN_APPEND
+    int 0x80
+    test rax, rax
+    jz .user_halt
+    mov r13, rax
     mov rax, 12                 ; PROSENJIT_SYS_FILE_WRITE
     mov rdi, r13
     lea rsi, [r14 + 176]
@@ -523,18 +534,16 @@ user_test_entry:
     int 0x80
     cmp rax, 3
     jne .user_halt
-
-    ; HANDLE_CLOSE retires this reference-counted file object.
     mov rax, 3
     mov rdi, r13
     int 0x80
     test rax, rax
     jnz .user_halt
 
-    ; Reopen read-only and verify the persisted write through the same ABI.
+    ; Reopen read-only and verify the append persisted as "rootfs-io".
     mov rax, 10
     lea rdi, [r14 + 128]
-    mov rsi, 1                  ; PROSENJIT_OPEN_READ
+    mov rsi, 1
     int 0x80
     test rax, rax
     jz .user_halt
@@ -626,6 +635,55 @@ user_test_entry:
     mov rdx, 1
     int 0x80
     cmp rax, -10                ; PROSENJIT_SYSCALL_EBADF
+    jne .user_halt
+    mov rax, 3
+    mov rdi, r13
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+
+    ; CREATE must resolve the parent under the process cwd/root and
+    ; publish a file handle only after the provider returns a child vnode.
+    mov rax, 10
+    lea rdi, [r14 + 224]
+    mov rsi, 10                 ; PROSENJIT_OPEN_WRITE | PROSENJIT_OPEN_CREATE
+    int 0x80
+    test rax, rax
+    jz .user_halt
+    mov r13, rax
+    mov rax, 12
+    mov rdi, r13
+    lea rsi, [r14 + 256]
+    mov rdx, 3
+    int 0x80
+    cmp rax, 3
+    jne .user_halt
+    mov rax, 3
+    mov rdi, r13
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+
+    ; Verify the process-created file can be reopened and read.
+    mov rax, 10
+    lea rdi, [r14 + 224]
+    mov rsi, 1
+    int 0x80
+    test rax, rax
+    jz .user_halt
+    mov r13, rax
+    mov rax, 11
+    mov rdi, r13
+    lea rsi, [r14 + 264]
+    mov rdx, 3
+    int 0x80
+    cmp rax, 3
+    jne .user_halt
+    cmp byte [r14 + 264], 'n'
+    jne .user_halt
+    cmp byte [r14 + 265], 'e'
+    jne .user_halt
+    cmp byte [r14 + 266], 'w'
     jne .user_halt
     mov rax, 3
     mov rdi, r13
