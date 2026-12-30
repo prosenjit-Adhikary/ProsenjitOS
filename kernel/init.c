@@ -10,7 +10,6 @@ static const uint8_t pros_init_trusted_ed25519_key[32] = {
     0x6d, 0x85, 0x66, 0xb1, 0x72, 0x29, 0xb5, 0xd5
 };
 
-#define PROS_INIT_SIGNATURE_BYTES 64u
 
 static int init_open_regular_file(struct pros_vfs_mount *mount,
                                   const char *path,
@@ -133,7 +132,6 @@ int pros_init_load(struct pros_process *process,
     if (rc != PROS_INIT_OK)
         goto out;
     if (vfs_file_close(&image_file) != PROS_VFS_OK) {
-        image_open = 0;
         rc = PROS_INIT_EIO;
         goto out;
     }
@@ -152,7 +150,6 @@ int pros_init_load(struct pros_process *process,
     if (rc != PROS_INIT_OK)
         goto out;
     if (vfs_file_close(&signature_file) != PROS_VFS_OK) {
-        signature_open = 0;
         rc = PROS_INIT_EIO;
         goto out;
     }
