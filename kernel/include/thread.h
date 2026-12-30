@@ -97,6 +97,9 @@ _Static_assert(__builtin_offsetof(struct pros_thread, kernel_stack_size) == 344,
 int thread_manager_init(void);
 int thread_init(struct pros_thread *thread, struct pros_process *process,
                 uint64_t tid, uint64_t entry);
+/* Consume one-shot init authorization and seed a privilege-correct CPL3 IRET frame. */
+int thread_init_user(struct pros_thread *thread, struct pros_process *process,
+                     uint64_t tid);
 /* Create a supervisor-only thread with no process/address-space owner. */
 int thread_init_kernel(struct pros_thread *thread, uint64_t tid, uint64_t entry);
 /* Validate kernel-thread ownership, queue admission, and stack cleanup. */
