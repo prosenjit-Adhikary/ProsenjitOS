@@ -3181,12 +3181,23 @@ static void xhci_copy_bytes(void *destination, const void *source,
     for (uint32_t i = 0u; i < length; ++i)
         dst[i] = src[i];
 }
+/* Acquire the shared transaction lock even when the event ring is poisoned.
+ * Only teardown may use this path: ordinary command/transfer consumers must
+ * remain denied, while reset/release still needs exclusive ownership. */
+static int xhci_event_try_lock_teardown(
+    struct pros_xhci_dma_resources *resources)
+{
+    return resources &&
+        __atomic_exchange_n(&resources->event_lock, 1u,
+                            __ATOMIC_ACQUIRE) == 0u;
+}
+
 static int xhci_event_try_lock(struct pros_xhci_dma_resources *resources)
 {
     if (!resources ||
         __atomic_load_n(&resources->event_ring_poisoned, __ATOMIC_ACQUIRE))
         return 0;
-    if (__atomic_exchange_n(&resources->event_lock, 1u, __ATOMIC_ACQUIRE) != 0u)
+    if (!xhci_event_try_lock_teardown(resources))
         return 0;
     if (__atomic_load_n(&resources->event_ring_poisoned, __ATOMIC_ACQUIRE)) {
         xhci_event_unlock(resources);
@@ -3411,6 +3422,14 @@ static int xhci_event_lock_selftest(void)
     xhci_event_unlock(&resources);
     if (!xhci_event_try_lock(&resources)) return PROS_USB_XHCI_EIO;
     xhci_event_unlock(&resources);
+
+    /* A poisoned ring denies new work but must not strand teardown forever. */
+    resources.event_ring_poisoned = 1u;
+    if (xhci_event_try_lock(&resources) ||
+        !xhci_event_try_lock_teardown(&resources))
+        return PROS_USB_XHCI_EIO;
+    xhci_event_unlock(&resources);
+    resources.event_ring_poisoned = 0u;
     return PROS_USB_XHCI_OK;
 }
 
@@ -5152,7 +5171,7 @@ int pros_xhci_controller_quiesce(
     if ((io_state & 0x7FFFFFFFu) != 0u)
         return PROS_USB_XHCI_EIO;
 
-    if (!xhci_event_try_lock(resources))
+    if (!xhci_event_try_lock_teardown(resources))
         return PROS_USB_XHCI_EIO;
     if (__atomic_load_n(&resources->dma_quiesced, __ATOMIC_ACQUIRE)) {
         xhci_event_unlock(resources);
@@ -5205,7 +5224,7 @@ int pros_xhci_dma_resources_release(struct pros_xhci_dma_resources *resources)
      * lock and then freeing without owning it would allow a transfer to race
      * DMA-buffer release. Fail fast rather than waiting on a preempted caller.
      */
-    if (!xhci_event_try_lock(resources)) {
+    if (!xhci_event_try_lock_teardown(resources)) {
         resources->diagnostic_command_control = 0xA1u;
         return PROS_USB_XHCI_EIO;
     }
