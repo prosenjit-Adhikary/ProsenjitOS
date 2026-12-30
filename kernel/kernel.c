@@ -608,20 +608,6 @@ static void acpi_discover_boot_topology(
             return;
         }
     }
-    if (boot_acpi_dmar_valid) {
-        rc = pros_iommu_vtd_init(&boot_acpi_dmar);
-        if (rc == PROS_IOMMU_OK) {
-            serial_write("ProsenjitOS: Intel VT-d enabled; per-requester IOVA domains active\n");
-        } else if (rc == PROS_IOMMU_ENOTSUP) {
-            serial_write("ProsenjitOS: Intel VT-d topology/capability unsupported; DMA identity fallback is not isolated\n");
-        } else {
-            serial_write("ProsenjitOS: FATAL Intel VT-d initialization failed; refusing to continue with uncertain DMA state rc=");
-            serial_hex64((uint64_t)(int64_t)rc);
-            serial_write("\n");
-            for (;;) __asm__ volatile ("cli; hlt");
-        }
-    }
-
     serial_write("ProsenjitOS: ACPI MADT parsed; CPUs=");
     serial_hex64(boot_acpi_madt.cpu_count);
     serial_write("; IOAPICs=");
@@ -5366,6 +5352,25 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: PCI devices registered with driver model = ");
         serial_hex64(registered_count);
         serial_write("\n");
+
+        /*
+         * All software-only DMA/xHCI self-tests have completed. Enable VT-d
+         * only now, immediately before probing real controllers, so synthetic
+         * self-test requester IDs never enter a hardware IOMMU domain.
+         */
+        if (boot_acpi_dmar_valid) {
+            rc = pros_iommu_vtd_init(&boot_acpi_dmar);
+            if (rc == PROS_IOMMU_OK) {
+                serial_write("ProsenjitOS: Intel VT-d enabled; per-requester IOVA domains active\n");
+            } else if (rc == PROS_IOMMU_ENOTSUP) {
+                serial_write("ProsenjitOS: Intel VT-d topology/capability unsupported; DMA identity fallback is not isolated\n");
+            } else {
+                serial_write("ProsenjitOS: FATAL Intel VT-d initialization failed; refusing to continue with uncertain DMA state rc=");
+                serial_hex64((uint64_t)(int64_t)rc);
+                serial_write("\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+        }
 
         /*
          * Exercise the real PCI -> xHCI BAR -> capability-register probe on
