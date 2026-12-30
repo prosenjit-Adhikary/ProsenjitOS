@@ -5508,6 +5508,22 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             for (;;) __asm__ volatile ("cli; hlt");
         }
         serial_write("ProsenjitOS: trusted native /init published as BSP-first runnable task\n");
+        /*
+         * The boot-time scheduler self-tests deliberately clear process_current
+         * after their isolated VFS/process fixtures. Restore the bootstrap
+         * thread's owning process before detaching its FS/GS state and parking.
+         */
+        if (!thread_current() ||
+            thread_current()->process != &init_process ||
+            thread_state(thread_current()) != PROS_THREAD_RUNNING) {
+            serial_write("ProsenjitOS: ERROR bootstrap scheduler thread ownership is inconsistent\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        process_set_current(&init_process);
+        if (process_current() != &init_process) {
+            serial_write("ProsenjitOS: ERROR bootstrap process context restore failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
         serial_write("ProsenjitOS: entering interrupt-driven native init scheduler\n");
         thread_scheduler_idle();
     }
