@@ -77,6 +77,23 @@ int main(void)
         return 4;
 
     if (pros_init_manifest_verify(&parsed, image, sizeof(image)) != PROS_INIT_MANIFEST_EKEY_UNKNOWN) return 25;
+    {
+        static const uint8_t project_key_id[PROS_INIT_MANIFEST_KEY_ID_BYTES] = {
+            0x94u, 0x9eu, 0xcfu, 0x90u, 0x9fu, 0x6cu, 0x48u, 0x64u,
+            0x79u, 0xecu, 0x9fu, 0x3bu, 0xc1u, 0x06u, 0x58u, 0xd2u
+        };
+        uint8_t trusted_bytes[PROS_INIT_MANIFEST_BYTES];
+        for (uint32_t i = 0u; i < sizeof(bytes); ++i)
+            trusted_bytes[i] = bytes[i];
+        for (uint32_t i = 0u; i < sizeof(project_key_id); ++i)
+            trusted_bytes[44u + i] = project_key_id[i];
+        if (pros_init_manifest_parse(trusted_bytes, sizeof(trusted_bytes),
+                                     &parsed) != PROS_INIT_MANIFEST_OK)
+            return 28;
+        if (pros_init_manifest_verify(&parsed, image, sizeof(image)) !=
+            PROS_INIT_MANIFEST_ESIGNATURE)
+            return 29;
+    }
     { uint8_t changed[sizeof(image)]; for (uint32_t i=0;i<sizeof(image);++i) changed[i]=image[i]; changed[0]^=1u;
       if (pros_init_manifest_verify(&parsed, changed, sizeof(changed)) != PROS_INIT_MANIFEST_EIMAGE_MISMATCH) return 26; }
     { struct pros_init_manifest bad=parsed; bad.canonical_length--;
