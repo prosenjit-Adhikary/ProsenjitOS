@@ -1,0 +1,43 @@
+#include "acpi_dmar.h"
+#include <stdio.h>
+#include <string.h>
+
+#define CHECK(x) do { if (!(x)) { fprintf(stderr,"FAIL %s:%d: %s\n",__FILE__,__LINE__,#x); return 1; } } while (0)
+static void put16(unsigned char *p, unsigned v){p[0]=(unsigned char)v;p[1]=(unsigned char)(v>>8);}
+static void put32(unsigned char *p, unsigned v){p[0]=(unsigned char)v;p[1]=(unsigned char)(v>>8);p[2]=(unsigned char)(v>>16);p[3]=(unsigned char)(v>>24);}
+static void put64(unsigned char *p, unsigned long long v){put32(p,(unsigned)v);put32(p+4,(unsigned)(v>>32));}
+static void sum(unsigned char *p,size_t n){unsigned char s=0;p[9]=0;for(size_t i=0;i<n;i++)s=(unsigned char)(s+p[i]);p[9]=(unsigned char)(0u-s);}
+static size_t fixture(unsigned char *p){
+ memset(p,0,128);memcpy(p,"DMAR",4);put32(p+4,64);p[8]=1;memcpy(p+10,"PROSENJIT",9);p[36]=47;p[37]=3;
+ put16(p+40,0);put16(p+42,24);p[44]=1;put16(p+46,0);put64(p+48,0xFED90000ULL);
+ p[56]=1;p[57]=8;p[60]=1;p[61]=0; /* endpoint scope, bus 1, device 1 function 0 */
+ sum(p,64);return 64;
+}
+struct mem { unsigned char *p; size_t n; };
+static int read_mem(void *ctx,unsigned long long phys,size_t n,const unsigned char **out){
+ struct mem *m=(struct mem*)ctx;if(phys!=0x1000||n>m->n)return -1;*out=m->p;return 0;
+}
+int main(void){
+ unsigned char table[128];struct pros_dmar_info info, sentinel;size_t n=fixture(table);
+ memset(&info,0xA5,sizeof(info));
+ CHECK(pros_acpi_dmar_parse(table,n,&info)==PROS_DMAR_OK);
+ CHECK(info.host_address_width==47&&info.interrupt_remapping==1&&info.x2apic_opt_out==1);
+ CHECK(info.unit_count==1&&info.units[0].register_base==0xFED90000ULL);
+ CHECK(info.units[0].include_all==1&&info.scope_count==1);
+ CHECK(info.scopes[0].type==1&&info.scopes[0].start_bus==1&&info.scopes[0].path_count==1);
+ sentinel=info;
+ table[63]^=1;
+ CHECK(pros_acpi_dmar_parse(table,n,&info)==PROS_DMAR_ECHECKSUM);
+ CHECK(memcmp(&info,&sentinel,sizeof(info))==0);
+ n=fixture(table);put16(table+42,3);sum(table,64);
+ CHECK(pros_acpi_dmar_parse(table,64,&info)==PROS_DMAR_EFORMAT);
+ n=fixture(table);put64(table+48,0xFED90001ULL);sum(table,n);
+ CHECK(pros_acpi_dmar_parse(table,n,&info)==PROS_DMAR_EFORMAT);
+ n=fixture(table);put32(table+4,0xFFFFFFFFu);
+ CHECK(pros_acpi_dmar_parse(table,n,&info)==PROS_DMAR_EFORMAT);
+ n=fixture(table);struct mem m={table,n};const unsigned char *mapped=0;
+ CHECK(pros_acpi_dmar_discover(0x1000,(pros_dmar_phys_reader)read_mem,&m,&info)==PROS_DMAR_OK);
+ CHECK(pros_acpi_dmar_discover(0,(pros_dmar_phys_reader)read_mem,&m,&info)==PROS_DMAR_EINVAL);
+ (void)mapped;
+ puts("ACPI DMAR parser tests passed");return 0;
+}
