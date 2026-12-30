@@ -3118,6 +3118,19 @@ static int vfs_vnode_api_selftest(void)
             PROS_VFS_OK ||
         vfs_file_close(&file) != PROS_VFS_OK)
         return -10496;
+    /* A missing target on a read-only mount must not call the provider. */
+    vfs_selftest_last_create_parent = 0;
+    if (vfs_process_file_open_ctx(&mount, &etc_node, &nested_node,
+                                  "read-only-create", PROS_VFS_O_WRITE |
+                                  PROS_VFS_O_CREATE,
+                                  &vfs_kernel_credentials, &file) !=
+            PROS_VFS_EPERM ||
+        vfs_selftest_last_create_parent != 0)
+        return -104961;
+
+    /* Switch the fixture to writable mode for positive create/append cases. */
+    mount.read_only = 0u;
+
     /* A missing file is created beneath the process cwd, not mount root. */
     vfs_selftest_last_create_parent = 0;
     if (vfs_process_file_open_ctx(&mount, &etc_node, &nested_node,
