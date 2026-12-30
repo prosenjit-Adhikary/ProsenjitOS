@@ -526,7 +526,7 @@ run_case ap-entry-contract-test tests/ap_entry_contract_test.sh \
 
 
 run_case generic-dma-implementation kernel/dma.c \
-  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true pmm_tests true paging_tests true
 
 run_case iommu-dmar-parser kernel/acpi_dmar.c \
   doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true pmm_tests true paging_tests true
@@ -544,22 +544,22 @@ run_case iommu-dmar-regression tests/acpi_dmar_test.c \
   doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true pmm_tests true paging_tests true
 
 run_case xhci-controller-runtime kernel/usb_xhci.c \
-  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true pmm_tests true paging_tests true
 
 run_case xhci-controller-header kernel/include/usb_xhci.h \
-  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true pmm_tests true paging_tests true
 
 run_case generic-dma-api kernel/include/dma.h \
-  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true pmm_tests true paging_tests true
 
 run_case usb-generic-dma-bridge kernel/usb_dma.c \
-  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true pmm_tests true paging_tests true
 
 run_case pci-bar-transaction kernel/pci.c \
-  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true pmm_tests true paging_tests true
 
 run_case pci-bar-api kernel/include/pci.h \
-  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true pmm_tests true paging_tests true
 
 run_case pci-resource-architecture docs/PCI-RESOURCE-ARCHITECTURE.md \
   doc_check true kernel_build false iso_build false iso_boot false native_build false native_boot false
