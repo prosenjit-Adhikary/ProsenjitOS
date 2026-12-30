@@ -806,13 +806,15 @@ user_test_entry:
     cmp byte [r14 + 112], 1
     jne .finish_user_test
 
+    mov byte [r14 + 120], 1 ; stage 1: chdir
     ; CHDIR to the process root, then open the seeded file by relative path.
     mov rax, 9
     lea rdi, [r14 + 192]
     int 0x80
     test rax, rax
-    jnz .user_halt
+    jnz .rootfs_syscall_fail
 
+    mov byte [r14 + 120], 2 ; stage 2: open/read seeded file
     mov rax, 10
     lea rdi, [r14 + 128]
     mov rsi, 1                  ; PROSENJIT_OPEN_READ
@@ -820,7 +822,7 @@ user_test_entry:
     mov rcx, rax
     shr rcx, 32
     test ecx, ecx
-    jnz .user_halt
+    jnz .rootfs_syscall_fail
     mov r15, rax
 
     ; Read the exact seeded bytes and compare the contents.
@@ -830,12 +832,13 @@ user_test_entry:
     mov rdx, 6
     int 0x80
     cmp rax, 6
-    jne .user_halt
+    jne .rootfs_syscall_fail
     cmp dword [r14 + 320], 0x746F6F72 ; "root"
-    jne .user_halt
+    jne .rootfs_syscall_fail
     cmp word [r14 + 324], 0x7366     ; "fs"
-    jne .user_halt
+    jne .rootfs_syscall_fail
 
+    mov byte [r14 + 120], 3 ; stage 3: enforce read-only handle rights
     ; A read-only handle must not grant write authority.
     mov rax, 12
     mov rdi, r15
@@ -843,13 +846,14 @@ user_test_entry:
     mov rdx, 3
     int 0x80
     cmp rax, -9                  ; Capability mismatch is reported as EBADF.
-    jne .user_halt
+    jne .rootfs_syscall_fail
     mov rax, 3
     mov rdi, r15
     int 0x80
     test rax, rax
-    jnz .user_halt
+    jnz .rootfs_syscall_fail
 
+    mov byte [r14 + 120], 4 ; stage 4: append
     ; Append "-io" through an append-only write-capable open.
     mov rax, 10
     lea rdi, [r14 + 128]
@@ -858,7 +862,7 @@ user_test_entry:
     mov rcx, rax
     shr rcx, 32
     test ecx, ecx
-    jnz .user_halt
+    jnz .rootfs_syscall_fail
     mov r15, rax
     mov rax, 12
     mov rdi, r15
@@ -866,13 +870,14 @@ user_test_entry:
     mov rdx, 3
     int 0x80
     cmp rax, 3
-    jne .user_halt
+    jne .rootfs_syscall_fail
     mov rax, 3
     mov rdi, r15
     int 0x80
     test rax, rax
-    jnz .user_halt
+    jnz .rootfs_syscall_fail
 
+    mov byte [r14 + 120], 5 ; stage 5: verify append contents
     ; Reopen and verify the full nine-byte result, including append ordering.
     mov rax, 10
     lea rdi, [r14 + 128]
@@ -881,7 +886,7 @@ user_test_entry:
     mov rcx, rax
     shr rcx, 32
     test ecx, ecx
-    jnz .user_halt
+    jnz .rootfs_syscall_fail
     mov r15, rax
     mov rax, 11
     mov rdi, r15
@@ -889,20 +894,22 @@ user_test_entry:
     mov rdx, 9
     int 0x80
     cmp rax, 9
-    jne .user_halt
+    jne .rootfs_syscall_fail
     cmp dword [r14 + 336], 0x746F6F72 ; "root"
-    jne .user_halt
+    jne .rootfs_syscall_fail
     cmp dword [r14 + 340], 0x692D7366 ; "fs-i"
-    jne .user_halt
+    jne .rootfs_syscall_fail
     cmp byte [r14 + 344], 'o'
-    jne .user_halt
+    jne .rootfs_syscall_fail
     mov rax, 3
     mov rdi, r15
     int 0x80
     test rax, rax
-    jnz .user_halt
+    jnz .rootfs_syscall_fail
 
+    mov byte [r14 + 120], 6 ; stage 6: create/write file
     ; Create a new process-root-relative file, write it, and read it back.
+    mov byte [r14 + 120], 7 ; stage 7: verify created file
     mov rax, 10
     lea rdi, [r14 + 224]
     mov rsi, 10                 ; WRITE | CREATE
@@ -910,7 +917,7 @@ user_test_entry:
     mov rcx, rax
     shr rcx, 32
     test ecx, ecx
-    jnz .user_halt
+    jnz .rootfs_syscall_fail
     mov r15, rax
     mov rax, 12
     mov rdi, r15
@@ -918,12 +925,12 @@ user_test_entry:
     mov rdx, 3
     int 0x80
     cmp rax, 3
-    jne .user_halt
+    jne .rootfs_syscall_fail
     mov rax, 3
     mov rdi, r15
     int 0x80
     test rax, rax
-    jnz .user_halt
+    jnz .rootfs_syscall_fail
 
     mov rax, 10
     lea rdi, [r14 + 224]
@@ -932,7 +939,7 @@ user_test_entry:
     mov rcx, rax
     shr rcx, 32
     test ecx, ecx
-    jnz .user_halt
+    jnz .rootfs_syscall_fail
     mov r15, rax
     mov rax, 11
     mov rdi, r15
@@ -940,15 +947,16 @@ user_test_entry:
     mov rdx, 3
     int 0x80
     cmp rax, 3
-    jne .user_halt
+    jne .rootfs_syscall_fail
     cmp dword [r14 + 352], 0x0077656E ; "new"
-    jne .user_halt
+    jne .rootfs_syscall_fail
     mov rax, 3
     mov rdi, r15
     int 0x80
     test rax, rax
-    jnz .user_halt
+    jnz .rootfs_syscall_fail
 
+    mov byte [r14 + 120], 8 ; stage 8: enumerate root directory
     ; Enumerate the process root. A failed user copy must not consume a dirent.
     mov rax, 13
     lea rdi, [r14 + 300]
@@ -956,45 +964,50 @@ user_test_entry:
     mov rcx, rax
     shr rcx, 32
     test ecx, ecx
-    jnz .user_halt
+    jnz .rootfs_syscall_fail
     mov r15, rax
     mov rax, 14
     mov rdi, r15
     xor rsi, rsi
     int 0x80
     cmp rax, -14               ; NULL dirent pointer -> EFAULT
-    jne .user_halt
+    jne .rootfs_syscall_fail
     mov rax, 14
     mov rdi, r15
     lea rsi, [r14 + 512]
     int 0x80
     cmp rax, 1
-    jne .user_halt
+    jne .rootfs_syscall_fail
     mov eax, [r14 + 512 + 256]
     cmp eax, 1
     je .rootfs_dirent_type_valid
     cmp eax, 2
-    jne .user_halt
+    jne .rootfs_syscall_fail
 .rootfs_dirent_type_valid:
     mov rax, 3
     mov rdi, r15
     int 0x80
     test rax, rax
-    jnz .user_halt
+    jnz .rootfs_syscall_fail
 
+    mov byte [r14 + 120], 9 ; stage 9: invalid flags/pointers
     ; Invalid open flags and NULL user pointers fail with ABI errno values.
     mov rax, 10
     lea rdi, [r14 + 128]
     xor esi, esi
     int 0x80
     cmp rax, -22
-    jne .user_halt
+    jne .rootfs_syscall_fail
     mov rax, 10
     xor edi, edi
     mov esi, 1
     int 0x80
     cmp rax, -14
-    jne .user_halt
+    jne .rootfs_syscall_fail
+
+    mov byte [r14 + 120], 0xA5 ; all persistent-root syscall checks passed
+.rootfs_syscall_fail:
+    jmp .finish_user_test
 
 .finish_user_test:
     mov rax, 2
