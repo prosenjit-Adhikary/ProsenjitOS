@@ -5430,6 +5430,30 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             serial_write("\n");
 
             /*
+             * Do not touch controller ownership or allocate/program DMA when
+             * no verified requester-isolating IOMMU backend is active. The
+             * generic DMA layer has an identity-address fallback for devices
+             * whose platform contract explicitly permits it, but xHCI is not
+             * admitted through that fallback: controller DMA would otherwise
+             * be able to address arbitrary host physical memory.
+             *
+             * Keep the capability probe above read-only and leave PCI bus
+             * mastering disabled. This is a deliberate fail-closed boundary
+             * for missing DMAR, unsupported VT-d topology, and unsupported
+             * IOMMU hardware until a safe backend is available.
+             */
+            if (!pros_iommu_isolation_active()) {
+                ++xhci_dma_failures;
+                serial_write("ProsenjitOS: xHCI DMA bring-up refused; no verified per-requester IOMMU isolation; BDF = ");
+                serial_hex64(((uint64_t)pci_inventory[i].bus << 16) |
+                             ((uint64_t)pci_inventory[i].slot << 8) |
+                             pci_inventory[i].function);
+                serial_write("\n");
+                pros_xhci_detach(&controller);
+                continue;
+            }
+
+            /*
              * Advance through ownership -> SMI shutdown -> halt/reset, then
              * allocate and publish the complete DMA set while halted. The
              * persistent arrays above own both the BAR mapping and every DMA
