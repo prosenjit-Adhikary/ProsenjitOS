@@ -5152,10 +5152,16 @@ int pros_xhci_controller_quiesce(
     int rc;
 
     if (!controller || !resources || max_polls == 0u ||
-        !controller->initialized || !controller->ownership_claimed ||
-        !controller->legacy_smi_disabled || !controller->bar.virtual_address ||
-        controller->bar.size == 0u || !resources->initialized ||
+        !resources->initialized ||
         resources->controller_owner != controller)
+        return PROS_USB_XHCI_EINVAL;
+    /* A completed proof is idempotent even though the controller is now
+     * marked unavailable, preventing a second quiesce or a later restart. */
+    if (__atomic_load_n(&resources->dma_quiesced, __ATOMIC_ACQUIRE))
+        return PROS_USB_XHCI_OK;
+    if (!controller->initialized || !controller->ownership_claimed ||
+        !controller->legacy_smi_disabled || !controller->bar.virtual_address ||
+        controller->bar.size == 0u)
         return PROS_USB_XHCI_EINVAL;
 
     slot = &resources->device_slot;
@@ -5208,6 +5214,8 @@ int pros_xhci_controller_quiesce(
     }
 
     controller->reset_complete = 1u;
+    /* Do not allow a caller to restart bus mastering after the proof. */
+    controller->initialized = 0u;
     __atomic_store_n(&resources->dma_quiesced, 1u, __ATOMIC_RELEASE);
     xhci_event_unlock(resources);
     return PROS_USB_XHCI_OK;
