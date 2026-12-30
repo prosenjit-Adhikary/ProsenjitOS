@@ -187,10 +187,11 @@ int main(void)
     struct memory memory = {0};
     struct pros_acpi_memory_map admitted_map = {0};
     struct pros_boot_v1_header boot_header = {0};
-    struct pros_boot_v1_mmap_entry boot_entries[3] = {
+    struct pros_boot_v1_mmap_entry boot_entries[4] = {
         {0x1000u, 0x1000u, PROSENJIT_BOOT_MEMORY_USABLE, 0u},
         {0x2000u, 0x1000u, PROSENJIT_BOOT_MEMORY_ACPI_RECLAIM, 0u},
-        {0x3000u, 0x1000u, PROSENJIT_BOOT_MEMORY_RESERVED, 0u}
+        {0x3000u, 0x1000u, PROSENJIT_BOOT_MEMORY_RESERVED, 0u},
+        {0x4000u, 0x1000u, PROSENJIT_BOOT_MEMORY_ACPI_RECLAIM, 0u}
     };
     struct pros_boot_v1_view boot_view = {0};
     struct admitted_memory admitted = {0};
@@ -198,7 +199,7 @@ int main(void)
     struct pros_acpi_root_result sentinel;
     uint8_t rsdp[36];
 
-    boot_header.mmap_count = 3u;
+    boot_header.mmap_count = 4u;
     boot_view.header = &boot_header;
     boot_view.mmap = boot_entries;
     CHECK(pros_acpi_memory_map_from_boot_v1(&boot_view, &admitted_map) ==
@@ -209,16 +210,21 @@ int main(void)
     CHECK(pros_acpi_memory_range_allowed(&admitted_map, 0x2000u, 44u));
     CHECK(!pros_acpi_memory_range_allowed(&admitted_map, 0x3000u, 44u));
 
-    memory.count = 2u;
+    memory.count = 3u;
     memory.regions[0].base = 0x1000u;
-    memory.regions[0].size = 44u;
-    init_sdt(memory.regions[0].bytes, "XSDT", 44u);
+    memory.regions[0].size = 52u;
+    init_sdt(memory.regions[0].bytes, "XSDT", 52u);
     put64(memory.regions[0].bytes + 36u, 0x2000u);
-    checksum(memory.regions[0].bytes, 44u, 9u);
+    put64(memory.regions[0].bytes + 44u, 0x4000u);
+    checksum(memory.regions[0].bytes, 52u, 9u);
 
     memory.regions[1].base = 0x2000u;
     memory.regions[1].size = 44u;
     init_sdt(memory.regions[1].bytes, "APIC", 44u);
+
+    memory.regions[2].base = 0x4000u;
+    memory.regions[2].size = 40u;
+    init_sdt(memory.regions[2].bytes, "DMAR", 40u);
     init_rsdp2(rsdp, 0x1000u);
 
     memset(&result, 0xA5, sizeof(result));
@@ -226,7 +232,8 @@ int main(void)
                               &admitted, &result) == PROS_ACPI_ROOT_OK);
     CHECK(result.root_table_phys == 0x1000u);
     CHECK(result.madt_phys == 0x2000u);
-    CHECK(result.root_table_length == 44u && result.madt_length == 44u);
+    CHECK(result.root_table_length == 52u && result.madt_length == 44u);
+    CHECK(result.dmar_phys == 0x4000u && result.dmar_length == 40u);
     CHECK(result.used_xsdt == 1u);
 
     sentinel = result;
