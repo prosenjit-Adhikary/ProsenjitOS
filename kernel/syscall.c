@@ -738,7 +738,7 @@ ipc_receive_retry:
                 registers[0] = PROSENJIT_SYSCALL_EPERM;
                 return;
             }
-            (void)object_release(&directory->object);
+            (void)object_release(pros_directory_object_base(directory));
             (void)object_release(&process->object);
             registers[0] = handle;
             return;
