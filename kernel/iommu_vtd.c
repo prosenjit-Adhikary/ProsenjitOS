@@ -76,11 +76,9 @@ static volatile uint8_t *vtd_regs;
 static uint64_t vtd_mmio_va;
 static uint64_t vtd_root_phys;
 static struct vtd_root_entry *vtd_root;
-static uint64_t vtd_context_phys[256];
 static struct vtd_context_entry *vtd_context[256];
 static struct vtd_domain vtd_domains[VTD_MAX_DOMAINS];
 static uint64_t vtd_cap;
-static uint64_t vtd_ecap;
 static uint32_t vtd_iotlb_offset;
 static uint8_t vtd_enabled;
 static uint8_t vtd_poisoned;
@@ -174,7 +172,8 @@ static int vtd_flush_write_buffer(void)
 static int vtd_invalidate_iotlb(void)
 {
     uint32_t command_offset = vtd_iotlb_offset + 8u;
-    if (command_offset > VTD_MMIO_BYTES - sizeof(uint64_t))
+    if (vtd_flush_write_buffer() != 0 ||
+        command_offset > VTD_MMIO_BYTES - sizeof(uint64_t))
         return -1;
     vtd_write64(command_offset, VTD_IOTLB_IVT | VTD_IOTLB_IIRG_GLOBAL);
     return vtd_wait64_clear(command_offset, VTD_IOTLB_IVT);
@@ -182,6 +181,8 @@ static int vtd_invalidate_iotlb(void)
 
 static int vtd_invalidate_context_and_iotlb(void)
 {
+    if (vtd_flush_write_buffer() != 0)
+        return -1;
     vtd_write64(VTD_REG_CCMD, VTD_CCMD_ICC | VTD_CCMD_CIRG_GLOBAL);
     if (vtd_wait64_clear(VTD_REG_CCMD, VTD_CCMD_ICC) != 0)
         return -1;
@@ -268,7 +269,6 @@ static int vtd_attach(void *context, uint64_t device_id)
             pros_ticket_lock_release(&vtd_lock, flags);
             return -1;
         }
-        vtd_context_phys[bus] = context_phys;
         vtd_context[bus] = (struct vtd_context_entry *)(uintptr_t)context_phys;
         vtd_root[bus].low = context_phys | 1u;
         vtd_root[bus].high = 0u;
@@ -476,14 +476,14 @@ static int vtd_backend_enable(void *context)
     ecap = vtd_read64(VTD_REG_ECAP);
     if (((version >> VTD_VER_MAJOR_SHIFT) & 0xFu) > 5u ||
         (((cap >> VTD_CAP_SAGAW_SHIFT) & 0x1Fu) & (1u << 2)) == 0u ||
-        ((cap >> VTD_CAP_MGAW_SHIFT) & 0x3Fu) < 48u) {
+        ((cap >> VTD_CAP_MGAW_SHIFT) & 0x3Fu) < 48u ||
+        (cap & (1ULL << 7)) != 0u) {
         paging_unmap_mmio_region(vtd_mmio_va, VTD_MMIO_BYTES);
         vtd_regs = 0;
         vtd_mmio_va = 0u;
-        return -1;
+        return PROS_IOMMU_ENOTSUP;
     }
     vtd_cap = cap;
-    vtd_ecap = ecap;
     vtd_iotlb_offset = (uint32_t)((ecap >> VTD_ECAP_IRO_SHIFT) & 0x3FFu) * 16u;
     if (vtd_iotlb_offset > VTD_MMIO_BYTES - 16u) {
         paging_unmap_mmio_region(vtd_mmio_va, VTD_MMIO_BYTES);
@@ -506,8 +506,12 @@ static int vtd_backend_enable(void *context)
     if (vtd_wait32(VTD_REG_GSTS, VTD_GSTS_RTPS, VTD_GSTS_RTPS) != 0)
         return -1;
     vtd_write32(VTD_REG_GCMD, VTD_GCMD_TE);
-    if (vtd_wait32(VTD_REG_GSTS, VTD_GSTS_TES, VTD_GSTS_TES) != 0)
+    if (vtd_wait32(VTD_REG_GSTS, VTD_GSTS_TES, VTD_GSTS_TES) != 0) {
+        vtd_write32(VTD_REG_GCMD, 0u);
+        if (vtd_wait32(VTD_REG_GSTS, VTD_GSTS_TES, 0u) != 0)
+            vtd_poisoned = 1u;
         return -1;
+    }
 
     flags = pros_ticket_lock_acquire(&vtd_lock);
     vtd_enabled = 1u;
