@@ -933,9 +933,10 @@ jobs:
         if: ${{ !cancelled() && steps.changes.outputs.native_boot == 'true' && steps.build_artifacts.outcome == 'success' }}
         run: |
           set +e
-          # Keep the standard PC chipset/modern x86-64 CPU, but remove
-          # default PCI devices (including PIIX PCI IDE). SeaBIOS then uses
-          # the explicit ISA IDE channel and reports an EDD3 ISA/ATA path.
+          # Suppress default PCI devices (notably PIIX PCI IDE) so SeaBIOS
+          # boots the disk through the explicit ISA IDE EDD3 path. Re-add
+          # qemu-xhci explicitly: this fixture must still validate PCI xHCI
+          # discovery, controller lifecycle, and persistent DMA ownership.
           # PCI IDE identity matching is covered separately by resolver tests.
           timeout -k 2s 30s qemu-system-x86_64 \
             -machine pc \
@@ -944,6 +945,7 @@ jobs:
             -m 1536M \
             -smp 1 \
             -drive if=none,id=nativeboot,format=raw,file=build/prosenjit-native-bios.img \
+            -device qemu-xhci,id=usb \
             -device isa-ide,id=legacyide \
             -device ide-hd,drive=nativeboot,bus=legacyide.0,bootindex=0 \
             -display none \
@@ -1081,9 +1083,9 @@ jobs:
           require_native_log "ProsenjitOS: IPv4 header/checksum self-test passed"
           require_native_log "ProsenjitOS: PCI enumeration passed; devices ="
           require_native_log "ProsenjitOS: xHCI capability/register bounds self-test passed"
-          # This ISA-only storage fixture intentionally has no PCI xHCI
-          # controller. The ISO QEMU fixture above retains full xHCI/USB MSC
-          # hardware coverage; here require a clean zero-device probe instead.
+          # The boot disk is on ISA IDE to exercise the EDD3 legacy path;
+          # the explicitly attached PCI xHCI controller remains present and
+          # must complete its probe, halt/reset, and persistent-DMA checks.
           require_native_log "ProsenjitOS: xHCI PCI controller probe passed"
           require_native_log "ProsenjitOS: xHCI ownership/SMI/halt-reset passed"
           require_native_log "ProsenjitOS: xHCI PCI probe summary; detected = 0x0000000000000001; failures = 0x0000000000000000"
