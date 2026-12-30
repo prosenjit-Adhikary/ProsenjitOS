@@ -614,7 +614,7 @@ user_test_entry:
     lea rsi, [r14 + 176]
     mov rdx, 1
     int 0x80
-    cmp rax, -10                ; PROSENJIT_SYSCALL_EBADF
+    cmp rax, -9                 ; PROSENJIT_SYSCALL_EBADF
     jne .user_halt
     mov rax, 11
     mov rdi, r13
@@ -641,7 +641,7 @@ user_test_entry:
     lea rsi, [r14 + 176]
     mov rdx, 1
     int 0x80
-    cmp rax, -10                ; PROSENJIT_SYSCALL_EBADF
+    cmp rax, -9                 ; PROSENJIT_SYSCALL_EBADF
     jne .user_halt
     mov rax, 3
     mov rdi, r13
