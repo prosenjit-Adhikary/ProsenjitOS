@@ -20,6 +20,7 @@
 #include "initramfs.h"
 #include "acpi_boot.h"
 #include "acpi_root.h"
+#include "acpi_dmar.h"
 #include "acpi_memory.h"
 #include "acpi_madt.h"
 #include "apic.h"
@@ -147,6 +148,8 @@ static size_t boot_acpi_rsdp_size;
 static struct pros_acpi_root_result boot_acpi_topology;
 static struct pros_acpi_memory_map boot_acpi_memory_map;
 static struct pros_acpi_madt_info boot_acpi_madt;
+static struct pros_dmar_info boot_acpi_dmar;
+static uint8_t boot_acpi_dmar_valid;
 
 /*
  * Native Boot Protocol v1 lives in a reserved low-memory allocation (0x6000
@@ -552,6 +555,31 @@ static void acpi_discover_boot_topology(
         serial_write("\n");
         return;
     }
+    boot_acpi_dmar_valid = 0u;
+    if (boot_acpi_topology.dmar_phys != 0u) {
+        const uint8_t *dmar_bytes = 0;
+        rc = acpi_phys_reader(&reader, boot_acpi_topology.dmar_phys,
+                              boot_acpi_topology.dmar_length, &dmar_bytes);
+        if (rc == 0)
+            rc = pros_acpi_dmar_parse(dmar_bytes,
+                                      boot_acpi_topology.dmar_length,
+                                      &boot_acpi_dmar);
+        if (rc == PROS_DMAR_OK) {
+            boot_acpi_dmar_valid = 1u;
+            serial_write("ProsenjitOS: ACPI DMAR parsed; remapping units=");
+            serial_hex64(boot_acpi_dmar.unit_count);
+            serial_write("; RMRRs=");
+            serial_hex64(boot_acpi_dmar.rmrr_count);
+            serial_write("\n");
+        } else {
+            serial_write("ProsenjitOS: ACPI DMAR rejected; DMA isolation remains unavailable rc=");
+            serial_hex64((uint64_t)(int64_t)rc);
+            serial_write("\n");
+        }
+    } else {
+        serial_write("ProsenjitOS: ACPI DMAR not present; DMA identity fallback only\n");
+    }
+
     serial_write("ProsenjitOS: ACPI MADT discovered; physical address=");
     serial_hex64(boot_acpi_topology.madt_phys);
     serial_write("; bytes=");
