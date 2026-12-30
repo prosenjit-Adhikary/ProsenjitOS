@@ -836,6 +836,7 @@ ipc_receive_retry:
             uint64_t required = registers[0] == PROSENJIT_SYS_FILE_READ
                 ? PROSENJIT_CAP_READ : PROSENJIT_CAP_WRITE;
             int is_read = registers[0] == PROSENJIT_SYS_FILE_READ;
+            int copy_fault = 0;
             int rc;
 
             if ((cpu_frame[1] & 3u) != 3u) {
@@ -898,13 +899,15 @@ ipc_receive_retry:
                                  transferred) != 0) {
                     /* A failed user copy must not consume the open-file offset. */
                     file->position = saved_position;
-                    rc = PROS_VFS_EFAULT;
+                    copy_fault = 1;
                 }
             }
             pros_file_object_io_leave((struct pros_file_object *)object);
             (void)object_release(object);
             (void)object_release(&process->object);
-            if (rc != PROS_VFS_OK) {
+            if (copy_fault) {
+                registers[0] = PROSENJIT_SYSCALL_EFAULT;
+            } else if (rc != PROS_VFS_OK) {
                 registers[0] = syscall_map_vfs_error(rc);
             } else {
                 registers[0] = transferred;
