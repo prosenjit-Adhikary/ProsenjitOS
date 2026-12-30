@@ -130,6 +130,7 @@ def run_until_completion_marker(command: list[str], serial: Path,
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
+        boot_error = ""
         while process.poll() is None:
             if serial.exists():
                 try:
@@ -139,17 +140,23 @@ def run_until_completion_marker(command: list[str], serial: Path,
                 if marker in tail:
                     stopped_after_marker = True
                     break
+                error_match = ERROR_RE.search(tail)
+                if error_match:
+                    boot_error = tail[error_match.start():].splitlines()[0]
+                    break
             if time.monotonic() - started >= timeout:
                 timed_out = True
                 break
             time.sleep(0.05)
 
-        if stopped_after_marker or timed_out:
+        if stopped_after_marker or timed_out or boot_error:
             stop_process_group(process)
         else:
             process.wait()
 
     final_text = serial.read_text(errors="replace")
+    if boot_error:
+        raise RuntimeError(f"QEMU emitted an early kernel error: {boot_error}; serial={serial}")
     if timed_out and marker not in final_text:
         raise TimeoutError(
             f"QEMU did not emit final completion marker within {timeout}s; serial={serial}"

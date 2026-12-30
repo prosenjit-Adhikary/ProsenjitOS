@@ -38,7 +38,7 @@ full_matrix=false
 
 while IFS= read -r path || [[ -n "$path" ]]; do
   case "$path" in
-    kernel/rootfs.c|kernel/include/rootfs.h|kernel/storage.c|kernel/include/storage.h|kernel/init.c|kernel/include/init.h|tests/storage_root_selector_test.c)
+    kernel/rootfs.c|kernel/include/rootfs.h|kernel/storage.c|kernel/include/storage.h|kernel/init.c|kernel/include/init.h|kernel/vfs.c|kernel/include/vfs.h|tests/storage_root_selector_test.c)
       pmm_tests=true
       paging_tests=true
       timer_tests=true
@@ -251,6 +251,9 @@ while IFS= read -r path || [[ -n "$path" ]]; do
 
   case "$path" in
     kernel/process.c|kernel/include/process.h|kernel/thread.c|kernel/include/thread.h|kernel/include/scheduler_cpu_admission.h|tests/process_reap_admission_test.c|tests/scheduler_cpu_admission_test.c|scripts/test_smp_scheduler_lock_contract.sh)
+      # Process reap tears down address spaces and returns their pages to PMM.
+      # Keep allocator concurrency coverage in the process-lifetime regression set.
+      pmm_tests=true
       kernel_build=true
       iso_build=true
       iso_boot=true
@@ -278,6 +281,16 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   case "$path" in
     kernel/framebuffer.c|kernel/framebuffer_blit.c|kernel/display.c|kernel/include/framebuffer.h|kernel/include/display.h|include/abi/display.h|tests/framebuffer_test.c|tests/framebuffer_driver_test.c|scripts/test_framebuffer.sh|Makefile)
       framebuffer_tests=true
+      ;;
+  esac
+
+  # xHCI/MSC DMA ownership is exercised by both boot protocols. A change to
+  # controller teardown must run native BIOS QEMU as well as the ISO runtime.
+  case "$path" in
+    kernel/usb_xhci.c|kernel/include/usb_xhci.h|kernel/usb_msc.c|kernel/include/usb_msc.h)
+      doc_check=true
+      native_build=true
+      native_boot=true
       ;;
   esac
 
@@ -455,6 +468,101 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       kernel_build=true
       iso_build=true
       iso_boot=true
+      ;;
+  esac
+
+  # Driver registry, broker and display lifetime changes require host
+  # contention plus ISO and native BIOS kernel boot verification.
+  case "$path" in
+    kernel/driver.c|kernel/device_broker.c|kernel/display.c|kernel/include/driver.h|kernel/include/device_broker.h|tests/driver_registry_concurrency_test.c|scripts/test_driver_registry_concurrency.sh)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      doc_check=true
+      ;;
+  esac
+
+  # USB MSC/HID descriptor parsing is a boot-critical driver boundary.
+  # Run its host regression plus ISO and native BIOS runtime gates.
+  case "$path" in
+    kernel/usb_desc.c|kernel/include/usb_desc.h|tests/usb_desc_test.c)
+      doc_check=true
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      ;;
+  esac
+
+  # Network-device metadata and callback lifetimes require host contention and both boot paths.
+  case "$path" in
+    kernel/netdev.c|kernel/include/netdev.h|tests/network_foundation_test.c|tests/netdev_concurrency_test.c|scripts/test_netdev_concurrency.sh)
+      doc_check=true
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      ;;
+  esac
+
+  # xHCI PCI resource snapshots must be reused without a second BAR sizing transaction.
+  case "$path" in
+    kernel/usb_xhci.c|kernel/include/usb_xhci.h)
+      doc_check=true
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      ;;
+  esac
+
+  # PS/2 and PIC routing changes require IRQ source contracts and both boot paths.
+  case "$path" in
+    kernel/input.c|kernel/include/input.h|kernel/pic.c|kernel/include/pic.h|kernel/idt.asm|kernel/kernel.c|scripts/test_timer_irq_assembly.sh)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      timer_tests=true
+      ;;
+  esac
+
+  # Generic DMA ownership, mask, and synchronization contracts are boot-tested
+  # through both loader paths before any storage controller may consume them.
+  case "$path" in
+    kernel/dma.c|kernel/include/dma.h|kernel/usb_dma.c|kernel/include/usb_dma.h)
+      doc_check=true
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      ;;
+  esac
+
+
+  # Native-root boot depends on EDD3 identity, signed manifest admission,
+  # ELF/process/VFS ownership and bootstrap scheduler teardown. Every change
+  # to this boundary requires both ISO and Native BIOS acceptance plus memory
+  # and lifecycle contracts; do not let a native-only change skip this path.
+  case "$path" in
+    boot/native_stage2.asm|kernel/ata_pio.c|kernel/include/ata_pio.h|kernel/boot_protocol.c|kernel/init.c|kernel/include/init.h|kernel/init_manifest.c|kernel/include/init_manifest.h|kernel/init_trust_store.c|kernel/include/init_trust_store.h|kernel/kernel.c|kernel/address_space.c|kernel/elf_loader.c|kernel/include/elf_loader.h|kernel/process.c|kernel/include/process.h|kernel/thread.c|kernel/include/thread.h|kernel/vfs.c|kernel/include/vfs.h|kernel/storage.c|kernel/prosenjitfs.c|scripts/create_init_manifest.py|scripts/test_bios_edd_stage2_fixture.sh|scripts/test_native_stage2_edd.sh|tests/ata_edd_match_test.c|tests/boot_protocol_test.c|tests/init_manifest_test.c|tests/init_trust_store_test.c|tests/process_reap_admission_test.c|tests/test_create_init_manifest.py)
+      doc_check=true
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      fs_diag=true
+      pmm_tests=true
+      paging_tests=true
+      timer_tests=true
       ;;
   esac
 

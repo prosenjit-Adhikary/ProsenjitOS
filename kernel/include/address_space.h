@@ -46,6 +46,8 @@ int address_space_unmap_user_page(struct pros_address_space *space,
                                   uint64_t virtual_address,
                                   uint64_t *physical_address_out);
 int address_space_destroy(struct pros_address_space *space);
+/* Non-mutating full residency/pin preflight for transactional teardown. */
+int address_space_can_destroy(const struct pros_address_space *space);
 int address_space_switch(struct pros_address_space *space);
 /* Publish/retire CPU residency around a CR3 switch. Only the owning CPU
  * may retire its bit, and only after it has loaded a different CR3. */

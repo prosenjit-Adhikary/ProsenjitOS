@@ -7,4 +7,7 @@ struct pros_input_event { uint32_t version,type; uint64_t timestamp; int32_t val
 #define PROS_INPUT_FLAG_PRESS 0x0001u
 #define PROS_INPUT_FLAG_RELEASE 0x0002u
 #define PROS_INPUT_FLAG_RELATIVE 0x0004u
+#define PROS_INPUT_FLAG_BUTTON1 0x0008u
+#define PROS_INPUT_FLAG_BUTTON2 0x0010u
+#define PROS_INPUT_FLAG_BUTTON3 0x0020u
 #endif

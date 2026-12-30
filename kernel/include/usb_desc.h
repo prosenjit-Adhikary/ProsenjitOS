@@ -27,6 +27,24 @@ struct pros_usb_msc_interface {
 int pros_usb_msc_select_interface(const uint8_t *descriptors,
                                   uint32_t descriptor_length,
                                   struct pros_usb_msc_interface *out);
+enum pros_usb_hid_boot_protocol {
+    PROS_USB_HID_BOOT_KEYBOARD = 1,
+    PROS_USB_HID_BOOT_MOUSE = 2
+};
+
+struct pros_usb_hid_interface {
+    uint8_t interface_number;
+    uint8_t alternate_setting;
+    uint8_t endpoint_in;
+    uint16_t max_packet_in;
+    uint8_t interval;
+    uint8_t configuration_value;
+    enum pros_usb_hid_boot_protocol protocol;
+};
+
+int pros_usb_hid_select_interface(const uint8_t *descriptors,
+                                  uint32_t descriptor_length,
+                                  struct pros_usb_hid_interface *out);
 int pros_usb_desc_selftest(void);
 
 #endif

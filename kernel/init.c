@@ -1,147 +1,220 @@
 #include "init.h"
 #include "heap.h"
-#include "security_exec.h"
+#include "init_manifest.h"
+#include "thread.h"
+#include "vfs.h"
 
-int pros_init_load(struct pros_process *process,
-                   const struct pros_file_security_metadata *metadata,
-                   struct pros_elf_load_result *result)
+static int init_read_open_file(struct pros_vfs_file *file,
+                                uint8_t *buffer,
+                                uint64_t expected_length,
+                                uint64_t maximum_length)
 {
-    struct pros_rootfs_snapshot snapshot = {0};
-    struct pros_vfs_file file = {0};
-    struct pros_file_admission_record admission;
-    struct pros_vfs_mount *mount;
-    uint8_t *image = 0;
-    uint64_t length;
-    uint32_t total = 0u;
-    int file_open = 0;
-    int rc = PROS_INIT_EINVAL;
+    uint64_t total = 0u;
 
-    if (!process || !metadata || !result)
+    if (!file || !file->vnode || !buffer || expected_length == 0u ||
+        expected_length > maximum_length || expected_length > UINT32_MAX ||
+        file->vnode->type != PROS_VFS_NODE_FILE ||
+        file->vnode->size != expected_length)
         return PROS_INIT_EINVAL;
 
-    if (pros_rootfs_snapshot_acquire(&snapshot) != PROS_ROOTFS_OK)
-        return PROS_INIT_ENOENT;
+    while (total < expected_length) {
+        uint32_t want = (uint32_t)((expected_length - total) > 65536u
+                                   ? 65536u : expected_length - total);
+        uint32_t got = 0u;
+        int read_rc = vfs_file_read(file, buffer + total, want, &got);
+        if (read_rc != PROS_VFS_OK || got == 0u || got > want)
+            return PROS_INIT_EIO;
+        total += got;
+    }
+    return PROS_INIT_OK;
+}
 
-    mount = snapshot.mount;
-    if (snapshot.active != 1u || !mount || !snapshot.root ||
-        mount->active != 1u || mount->root != snapshot.root ||
-        snapshot.root->mount != mount ||
-        snapshot.root->type != PROS_VFS_NODE_DIRECTORY ||
-        !snapshot.root->initialized) {
+int pros_init_load(struct pros_process *process,
+                   struct pros_elf_load_result *result)
+{
+    struct pros_vfs_mount *mount = 0;
+    struct pros_vfs_vnode *root = 0;
+    struct pros_vfs_vnode *cwd = 0;
+    struct pros_vfs_file image_file = {0};
+    struct pros_vfs_file manifest_file = {0};
+    struct pros_init_manifest manifest = {0};
+    struct pros_init_authorization authorization = {0};
+    uint8_t manifest_bytes[PROS_INIT_MANIFEST_BYTES];
+    uint8_t *image = 0;
+    uint64_t image_length = 0u;
+    uint64_t manifest_length = 0u;
+    int image_open = 0;
+    int manifest_open = 0;
+    int rc = PROS_INIT_EINVAL;
+
+    if (!process || !result || process_state(process) != PROS_PROCESS_READY)
+        return PROS_INIT_EINVAL;
+
+    if (process_vfs_context_acquire(process, &mount, &root, &cwd) != 0)
+        return PROS_INIT_ENOENT;
+    if (!mount || mount->active != 1u || !root || !cwd ||
+        root->mount != mount || cwd->mount != mount ||
+        root->type != PROS_VFS_NODE_DIRECTORY ||
+        cwd->type != PROS_VFS_NODE_DIRECTORY) {
         rc = PROS_INIT_EIO;
         goto out;
     }
 
-    if (vfs_kernel_file_open(mount, "/init", PROS_VFS_O_READ, &file) !=
-        PROS_VFS_OK) {
+    if (vfs_kernel_file_open(mount, "/init", PROS_VFS_O_READ,
+                             &image_file) != PROS_VFS_OK) {
         rc = PROS_INIT_ENOENT;
         goto out;
     }
-    file_open = 1;
-
-    if (!file.vnode || file.vnode->type != PROS_VFS_NODE_FILE) {
+    image_open = 1;
+    if (!image_file.vnode ||
+        image_file.vnode->type != PROS_VFS_NODE_FILE) {
         rc = PROS_INIT_EFORMAT;
         goto out;
     }
-
-    length = file.vnode->size;
-    if (length == 0u || length > PROS_INIT_IMAGE_MAX ||
-        length > UINT32_MAX) {
-        rc = length > PROS_INIT_IMAGE_MAX ? PROS_INIT_EOVERFLOW
-                                           : PROS_INIT_EFORMAT;
+    image_length = image_file.vnode->size;
+    if (image_length == 0u || image_length > PROS_INIT_IMAGE_MAX ||
+        image_length > PROS_INIT_MANIFEST_MAX_IMAGE_BYTES ||
+        image_length > UINT32_MAX) {
+        rc = image_length > PROS_INIT_IMAGE_MAX ? PROS_INIT_EOVERFLOW
+                                                : PROS_INIT_EFORMAT;
         goto out;
     }
 
-    image = (uint8_t *)kmalloc(length);
+    image = (uint8_t *)kmalloc(image_length);
     if (!image) {
         rc = PROS_INIT_ENOMEM;
         goto out;
     }
-
-    while ((uint64_t)total < length) {
-        uint32_t want = (uint32_t)((length - total) > 65536u
-                                   ? 65536u : (length - total));
-        uint32_t got = 0u;
-        int read_rc = vfs_file_read(&file, image + total, want, &got);
-        if (read_rc != PROS_VFS_OK || got == 0u || got > want) {
-            rc = PROS_INIT_EIO;
-            goto out;
+    {
+        uint64_t total = 0u;
+        while (total < image_length) {
+            uint32_t want = (uint32_t)((image_length - total) > 65536u
+                                       ? 65536u : image_length - total);
+            uint32_t got = 0u;
+            if (vfs_file_read(&image_file, image + total, want, &got) !=
+                    PROS_VFS_OK || got == 0u || got > want) {
+                rc = PROS_INIT_EIO;
+                goto out;
+            }
+            total += got;
         }
-        total += got;
     }
-
-    if (vfs_file_close(&file) != PROS_VFS_OK) {
+    if (vfs_file_close(&image_file) != PROS_VFS_OK) {
+        /* Keep ownership marked so the common cleanup path retries close. */
         rc = PROS_INIT_EIO;
         goto out;
     }
-    file_open = 0;
+    image_open = 0;
 
-    if (vfs_file_admit(mount, image, length, metadata, &admission) !=
-        PROS_VFS_OK) {
+    if (vfs_kernel_file_open(mount, "/init.manifest", PROS_VFS_O_READ,
+                             &manifest_file) != PROS_VFS_OK) {
+        rc = PROS_INIT_ESECURITY;
+        goto out;
+    }
+    manifest_open = 1;
+    if (!manifest_file.vnode ||
+        manifest_file.vnode->type != PROS_VFS_NODE_FILE ||
+        manifest_file.vnode->size != PROS_INIT_MANIFEST_BYTES) {
+        rc = PROS_INIT_ESECURITY;
+        goto out;
+    }
+    manifest_length = manifest_file.vnode->size;
+    if (init_read_open_file(&manifest_file, manifest_bytes, manifest_length,
+                            PROS_INIT_MANIFEST_BYTES) != PROS_INIT_OK) {
+        rc = PROS_INIT_EIO;
+        goto out;
+    }
+    if (vfs_file_close(&manifest_file) != PROS_VFS_OK) {
+        /* Keep ownership marked so the common cleanup path retries close. */
+        rc = PROS_INIT_EIO;
+        goto out;
+    }
+    manifest_open = 0;
+
+    if (pros_init_manifest_parse(manifest_bytes, sizeof(manifest_bytes),
+                                 &manifest) != PROS_INIT_MANIFEST_OK) {
+        rc = PROS_INIT_ESECURITY;
+        goto out;
+    }
+    if (pros_elf_validate(image, image_length) != PROS_ELF_OK) {
+        rc = PROS_INIT_EFORMAT;
+        goto out;
+    }
+    if (pros_init_manifest_authorize(&manifest, process, image, image_length,
+                                     &authorization) != PROS_INIT_MANIFEST_OK) {
         rc = PROS_INIT_ESECURITY;
         goto out;
     }
 
-    /*
-     * Filesystem-backed execution must cross the same execution-security
-     * boundary as every other executable. The caller-supplied metadata is
-     * kernel-owned policy input, not user-controlled syscall data. Production
-     * boot must not call this path until the immutable signing-key trust store
-     * is provisioned and the metadata is derived from that authority.
-     */
+    /* The manifest token is one-shot and pins this exact process during load. */
     {
-        uint64_t quarantine_id = 0u;
-        int exec_rc = pros_security_exec_admit(
-            process, &admission, 0u, &quarantine_id);
-        if (exec_rc != PROS_SECURITY_EXEC_ALLOW) {
-            rc = PROS_INIT_ESECURITY;
-            goto out;
-        }
-    }
-
-    if (pros_elf_validate(image, length) != PROS_ELF_OK) {
-        rc = PROS_INIT_EFORMAT;
-        goto out;
-    }
-
-    /*
-     * Drop the owned root snapshot before mutating the process address space.
-     * A failed vnode release must not leave a successfully loaded image behind
-     * while the caller is told that startup failed.
-     */
-    if (pros_rootfs_snapshot_release(&snapshot) != PROS_ROOTFS_OK) {
-        rc = PROS_INIT_EIO;
-        goto out;
-    }
-
-    {
-        int load_rc = pros_elf_load(process, image, length, result);
+        int load_rc = pros_elf_load_init_authorized(
+            process, image, image_length, &authorization, result);
         rc = load_rc == PROS_ELF_OK ? PROS_INIT_OK :
              (load_rc == PROS_ELF_ENOMEM ? PROS_INIT_ENOMEM :
-                                           PROS_INIT_EFORMAT);
+                                           PROS_INIT_ESECURITY);
     }
 
 out:
-    if (file_open)
-        (void)vfs_file_close(&file);
+    if (image_open)
+        (void)vfs_file_close(&image_file);
+    if (manifest_open)
+        (void)vfs_file_close(&manifest_file);
     if (image)
         kfree(image);
-    if (snapshot.active != 0u)
-        (void)pros_rootfs_snapshot_release(&snapshot);
+    if (cwd)
+        (void)vfs_vnode_put(cwd);
+    if (root)
+        (void)vfs_vnode_put(root);
     return rc;
+}
+
+int pros_init_start(struct pros_process *process,
+                    struct pros_elf_load_result *result,
+                    struct pros_thread *thread,
+                    uint64_t tid,
+                    uint64_t cpu_affinity_mask)
+{
+    int rc;
+
+    if (!process || !result || !thread || tid == 0u ||
+        cpu_affinity_mask == 0u)
+        return PROS_INIT_EINVAL;
+
+    rc = pros_init_load(process, result);
+    if (rc != PROS_INIT_OK)
+        return rc;
+
+    if (thread_init_user(thread, process, tid) != 0) {
+        (void)pros_elf_unload(process, result);
+        return PROS_INIT_EIO;
+    }
+
+    /* The authenticated init task is pinned before queue publication. */
+    thread->cpu_affinity_mask = cpu_affinity_mask;
+
+    if (thread_enqueue_first(thread) != 0) {
+        /*
+         * Enqueue may reject a fully initialized READY thread. Mark every
+         * process thread dead and remove any partial queue publication before
+         * attempting to release its user image. Never unload an address space
+         * while a registered thread can still reference its user mappings.
+         */
+        if (thread_terminate_process(process) == 0 &&
+            thread_reap_process(process) == 0)
+            (void)pros_elf_unload(process, result);
+        return PROS_INIT_EIO;
+    }
+
+    return PROS_INIT_OK;
 }
 
 int pros_init_selftest(void)
 {
-    struct pros_file_security_metadata metadata = {0};
     struct pros_elf_load_result result = {0};
-
-    /*
-     * This self-test runs before native storage discovery publishes the root.
-     * Exercise argument rejection only; root snapshot lifecycle is tested by
-     * the dedicated rootfs host test and the later native-BIOS boot milestone.
-     */
-    if (pros_init_load(0, &metadata, &result) != PROS_INIT_EINVAL)
+    if (pros_init_load(0, &result) != PROS_INIT_EINVAL)
         return -1;
+    if (pros_init_start(0, &result, 0, 0u, 0u) != PROS_INIT_EINVAL)
+        return -2;
     return PROS_INIT_OK;
 }

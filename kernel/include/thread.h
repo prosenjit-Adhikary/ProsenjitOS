@@ -97,6 +97,9 @@ _Static_assert(__builtin_offsetof(struct pros_thread, kernel_stack_size) == 344,
 int thread_manager_init(void);
 int thread_init(struct pros_thread *thread, struct pros_process *process,
                 uint64_t tid, uint64_t entry);
+/* Consume one-shot init authorization and seed a privilege-correct CPL3 IRET frame. */
+int thread_init_user(struct pros_thread *thread, struct pros_process *process,
+                     uint64_t tid);
 /* Create a supervisor-only thread with no process/address-space owner. */
 int thread_init_kernel(struct pros_thread *thread, uint64_t tid, uint64_t entry);
 /* Validate kernel-thread ownership, queue admission, and stack cleanup. */
@@ -112,6 +115,11 @@ int thread_reap_process(struct pros_process *process);
 int thread_reap_kernel(struct pros_thread *thread);
 uint32_t thread_state(const struct pros_thread *thread);
 int thread_enqueue(struct pros_thread *thread);
+/* Publish a CPU-pinned bootstrap task ahead of ordinary runnable work. */
+int thread_enqueue_first(struct pros_thread *thread);
+int thread_is_queued(const struct pros_thread *thread);
+/* Retire the bootstrap context and idle until an interrupt schedules a task. */
+__attribute__((noreturn)) void thread_scheduler_idle(void);
 /* Unpinned compatibility dequeue; only valid during single-CPU bootstrap. */
 struct pros_thread *thread_dequeue(void);
 struct pros_thread *thread_current(void);

@@ -75,8 +75,16 @@ static int fixed_ascii_eq(const uint8_t *field, uint32_t width,
         if (i >= width || field[i] != (uint8_t)value[i]) return 0;
         ++i;
     }
-    if (i >= width || field[i] != 0u) return 0;
-    return all_zero(field + i + 1u, width - i - 1u);
+    if (i >= width) return 0;
+    /* EDD3 fixed-width ASCII fields may be NUL-padded or space-padded.
+     * Require one consistent padding form; mixed/trailing data is rejected. */
+    if (field[i] == 0u)
+        return all_zero(field + i + 1u, width - i - 1u);
+    if (field[i] != (uint8_t)' ')
+        return 0;
+    for (++i; i < width; ++i)
+        if (field[i] != (uint8_t)' ') return 0;
+    return 1;
 }
 
 int pros_boot_v1_parse_with_limit(const void *allocation, size_t available_bytes,
@@ -437,8 +445,11 @@ int pros_boot_v1_decode_bios_edd_path_locator(
         locator->size != sizeof(*locator) || locator->version != 1u ||
         locator->source != PROSENJIT_BOOT_DEVICE_SOURCE_BIOS_EDD)
         return -2;
-    if (locator->edd_version < 0x30u ||
-        (locator->edd_features & 0x0005u) != 0x0005u)
+    /* Trust the explicit AH=41h path-information capability, not a
+     * version-number threshold: some firmware reports 2.3 while returning
+     * a complete EDD3 path. Signature, declared length, reserved bytes and
+     * checksum below remain mandatory before the locator is accepted. */
+    if ((locator->edd_features & 0x0005u) != 0x0005u)
         return -3;
     if (locator->bytes_per_sector < 512u ||
         locator->bytes_per_sector > 4096u ||
@@ -467,9 +478,17 @@ int pros_boot_v1_decode_bios_edd_path_locator(
         !(type_ata || type_atapi || type_scsi || type_usb || type_1394 || type_fibre))
         return -7;
     if (host_pci) {
-        if (locator->interface_path[1] > 31u ||
+        /*
+         * EDD 3.0 PCI interface path: bus, slot, function, channel.
+         * Channel 0/1 identifies primary/secondary IDE interfaces on the
+         * same controller BDF. This kernel's legacy PIO path supports only
+         * those two channels; the remaining four bytes are reserved.
+         */
+        if (locator->interface_path[0] == 0xFFu ||
+            locator->interface_path[1] > 31u ||
             locator->interface_path[2] > 7u ||
-            !all_zero(locator->interface_path + 3u, 5u))
+            locator->interface_path[3] > 1u ||
+            !all_zero(locator->interface_path + 4u, 4u))
             return -8;
     } else if ((locator->interface_path[0] == 0u &&
                 locator->interface_path[1] == 0u) ||

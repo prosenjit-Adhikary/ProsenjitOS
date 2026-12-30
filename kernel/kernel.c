@@ -8,6 +8,7 @@
 #include "address_space.h"
 #include "elf_loader.h"
 #include "init.h"
+#include "init_trust_store.h"
 #include "service_manager.h"
 #include "usercopy.h"
 #include "object.h"
@@ -40,10 +41,15 @@
 #include "pci.h"
 #include "usb_msc.h"
 #include "usb_dma.h"
+#include "dma.h"
 #include "usb_xhci.h"
 #include "usb_xhci_ring.h"
 #include "usb_desc.h"
+#include "usb_hid.h"
 #include "driver.h"
+#include "driver_class.h"
+#include "driver_bundle.h"
+#include "driver_compat.h"
 #include "network.h"
 #include "netdev.h"
 #include "netproto.h"
@@ -114,6 +120,16 @@ extern int pros_apic_wrmsr_safe(uint32_t msr, uint64_t value);
 
 /* PCI bus_data pointers retained by the driver model must outlive this scope. */
 static struct pros_pci_device pci_inventory[PROS_PCI_MAX_DEVICES];
+/* Native root disk and ATA I/O state outlive the published root mount. */
+static struct pros_ata_pio native_root_ata;
+/* Published after boot-protocol validation; used by the post-bootstrap SMP handoff. */
+static uint8_t native_storage_boot;
+/* The first signed native process and its thread outlive kernel_main's stack. */
+#ifndef PROSENJIT_TEST_BOOT
+static struct pros_process native_init_process;
+static struct pros_thread native_init_thread;
+static struct pros_elf_load_result native_init_result;
+#endif
 
 /* xHCI controller and DMA owners must outlive every published hardware address. */
 #define PROS_XHCI_MAX_ATTACHED 8u
@@ -144,6 +160,8 @@ static struct pros_boot_v1_mmap_entry
 static struct pros_boot_v1_module_entry
     boot_acpi_snapshot_modules[PROSENJIT_BOOT_V1_MAX_MODULES];
 static struct pros_boot_v1_view boot_acpi_snapshot_view;
+/* EDD3 bytes are borrowed from the low-memory handoff; retain an owned copy before paging drops that identity map. */
+static struct pros_boot_v1_bios_edd_path_locator boot_edd3_locator_snapshot;
 static uint8_t boot_acpi_snapshot_valid;
 static struct pros_cpu_features boot_cpu_features;
 static uint8_t boot_cpu_physical_bits;
@@ -1731,7 +1749,7 @@ static int kernel_ap_startup_all(void)
         struct pros_cpu_local *cpu;
         if (logical_id == boot_cpu_topology_state.bsp_index)
             continue;
-        cpu = pros_cpu_local_by_id(&boot_cpu_local_registry, logical_id);
+        cpu = pros_cpu_local_candidate_by_id(&boot_cpu_local_registry, logical_id);
         if (!cpu || cpu->is_bsp != 0u ||
             __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u ||
             __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 0u) {
@@ -1866,7 +1884,18 @@ static void kernel_ap_admission_report_failure(
     serial_hex64(logical_id);
     serial_write("; runtime-online=");
     serial_hex64(pros_cpu_runtime_online_count(&boot_cpu_runtime_state));
-    serial_write("; local-registry=");
+    serial_write("; registry-address=");
+    serial_hex64((uint64_t)(uintptr_t)&boot_cpu_local_registry);
+    serial_write("; registry-alignment=");
+    serial_hex64((uint64_t)((uintptr_t)&boot_cpu_local_registry & 63u));
+    serial_write("; registry-count=");
+    serial_hex64(boot_cpu_local_registry.count);
+    serial_write("; registry-bsp-index=");
+    serial_hex64(boot_cpu_local_registry.bsp_index);
+    serial_write("; local-registry-identity=");
+    serial_hex64((uint64_t)(int64_t)pros_cpu_local_validate_identity(
+        &boot_cpu_local_registry));
+    serial_write("; local-registry-state=");
     serial_hex64((uint64_t)(int64_t)pros_cpu_local_validate(
         &boot_cpu_local_registry));
     if (!cpu)
@@ -2493,9 +2522,27 @@ static int kernel_ap_admit_ready_cpus(uint32_t expected_process_threads)
 
     if (boot_ap_ready_count == 0u)
         return 0;
-    if (expected_process_threads == 0u ||
-        expected_process_threads > boot_ap_ready_count ||
-        boot_ap_ready_count + 1u != boot_cpu_topology_state.count) {
+    if (expected_process_threads > boot_ap_ready_count ||
+        boot_ap_ready_count + 1u != boot_cpu_topology_state.count
+#ifdef PROSENJIT_TEST_BOOT
+        || expected_process_threads == 0u
+#else
+        || (expected_process_threads == 0u &&
+            (!native_storage_boot || thread_current() != 0 ||
+             process_current() != 0 ||
+             process_state(&native_init_process) != PROS_PROCESS_READY ||
+             !thread_is_queued(&native_init_thread) ||
+             thread_state(&native_init_thread) != PROS_THREAD_READY ||
+             native_init_thread.owner_kind != PROS_THREAD_OWNER_PROCESS ||
+             atomic_load_explicit(&native_init_thread.process,
+                                  memory_order_acquire) != &native_init_process ||
+             native_init_thread.interrupt_frame_kind !=
+                 PROS_INTERRUPT_FRAME_USER ||
+             native_init_thread.interrupt_frame !=
+                 &native_init_thread.user_interrupt_frame_storage ||
+             thread_runnable_count() != 1u))
+#endif
+        ) {
         kernel_ap_admission_report_failure("READY-count", UINT32_MAX, 0);
         return -10;
     }
@@ -2512,7 +2559,7 @@ static int kernel_ap_admit_ready_cpus(uint32_t expected_process_threads)
         uint32_t state;
         if (i == boot_cpu_topology_state.bsp_index)
             continue;
-        cpu = pros_cpu_local_by_id(&boot_cpu_local_registry, i);
+        cpu = pros_cpu_local_candidate_by_id(&boot_cpu_local_registry, i);
         state = pros_cpu_runtime_state(&boot_cpu_runtime_state, i);
         struct pros_cpu_local_timer_stats timer_stats;
         int timer_stats_rc = cpu
@@ -2551,7 +2598,7 @@ static int kernel_ap_admit_ready_cpus(uint32_t expected_process_threads)
         struct pros_cpu_local *cpu;
         if (i == boot_cpu_topology_state.bsp_index)
             continue;
-        cpu = pros_cpu_local_by_id(&boot_cpu_local_registry, i);
+        cpu = pros_cpu_local_candidate_by_id(&boot_cpu_local_registry, i);
         if (!cpu ||
             pros_cpu_runtime_mark_online(
                 &boot_cpu_runtime_state, i, cpu->apic_id) !=
@@ -2571,7 +2618,7 @@ static int kernel_ap_admit_ready_cpus(uint32_t expected_process_threads)
         struct pros_cpu_local *cpu;
         if (i == boot_cpu_topology_state.bsp_index)
             continue;
-        cpu = pros_cpu_local_by_id(&boot_cpu_local_registry, i);
+        cpu = pros_cpu_local_candidate_by_id(&boot_cpu_local_registry, i);
         if (!cpu) {
             if (saved_flags & (1ULL << 9))
                 __asm__ volatile ("sti" ::: "memory");
@@ -2810,12 +2857,28 @@ static int kernel_ap_admit_ready_cpus(uint32_t expected_process_threads)
         serial_write("\n");
     }
 
-    if (admitted != boot_ap_ready_count ||
-        pros_cpu_runtime_online_count(&boot_cpu_runtime_state) != admitted + 1u ||
-        pros_cpu_local_validate(&boot_cpu_local_registry) != PROS_CPU_LOCAL_OK) {
-        kernel_ap_admission_report_failure("final-registry-validation",
-                                           UINT32_MAX, 0);
-        return -16;
+    {
+        uint32_t runtime_online =
+            pros_cpu_runtime_online_count(&boot_cpu_runtime_state);
+        int local_validation_rc = pros_cpu_local_validate_retry(
+            &boot_cpu_local_registry,
+            PROS_CPU_LOCAL_TIMER_STATS_BOOT_RETRIES);
+        if (admitted != boot_ap_ready_count ||
+            runtime_online != admitted + 1u ||
+            local_validation_rc != PROS_CPU_LOCAL_OK) {
+            serial_write("ProsenjitOS: AP final registry validation rejected; admitted=");
+            serial_hex64(admitted);
+            serial_write("; ready=");
+            serial_hex64(boot_ap_ready_count);
+            serial_write("; runtime-online=");
+            serial_hex64(runtime_online);
+            serial_write("; local-validation-rc=");
+            serial_hex64((uint64_t)(int64_t)local_validation_rc);
+            serial_write("\n");
+            kernel_ap_admission_report_failure("final-registry-validation",
+                                               UINT32_MAX, 0);
+            return -16;
+        }
     }
 
     serial_write("ProsenjitOS: AP periodic local timer runtime validation passed; ONLINE=");
@@ -2823,6 +2886,47 @@ static int kernel_ap_admit_ready_cpus(uint32_t expected_process_threads)
     serial_write("\n");
     return (int)admitted;
 }
+
+#ifndef PROSENJIT_TEST_BOOT
+/*
+ * Called only after thread_finish_switch() has moved to the BSP bootstrap
+ * stack and reclaimed the bootstrap/test process. The native init thread is
+ * deliberately BSP-pinned, so every AP must be admitted as an idle scheduler
+ * CPU; no ordinary test worker may remain runnable at this boundary.
+ */
+int kernel_native_init_admit_idle_aps(void)
+{
+    struct pros_cpu_local *boot_cpu = kernel_cpu_current_local();
+    int admitted;
+
+    if (!native_storage_boot || !boot_cpu || boot_cpu->logical_id >= 64u ||
+        thread_current() != 0 || process_current() != 0 ||
+        process_state(&native_init_process) != PROS_PROCESS_READY ||
+        !thread_is_queued(&native_init_thread) ||
+        thread_state(&native_init_thread) != PROS_THREAD_READY ||
+        native_init_thread.owner_kind != PROS_THREAD_OWNER_PROCESS ||
+        atomic_load_explicit(&native_init_thread.process,
+                             memory_order_acquire) != &native_init_process ||
+        native_init_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
+        native_init_thread.interrupt_frame !=
+            &native_init_thread.user_interrupt_frame_storage ||
+        native_init_thread.cpu_affinity_mask !=
+            (1ULL << boot_cpu->logical_id) ||
+        thread_runnable_count() != 1u) {
+        serial_write("ProsenjitOS: ERROR native-init idle-AP handoff preflight failed\n");
+        return -1;
+    }
+
+    admitted = kernel_ap_admit_ready_cpus(0u);
+    if (admitted < 0)
+        return admitted;
+
+    serial_write("ProsenjitOS: production native-init idle-AP admission passed; ONLINE=");
+    serial_hex64((uint64_t)admitted);
+    serial_write("; BSP-pinned /init remains the only runnable task\n");
+    return admitted;
+}
+#endif
 
 uint64_t kernel_exception_count(void) { return health_exception_count; }
 uint64_t kernel_page_fault_count(void) { return health_page_fault_count; }
@@ -3175,6 +3279,14 @@ static int apic_msr_fault_containment_selftest(void)
     return 0;
 }
 
+static int ata_edd3_pci_read_config32(void *context, uint8_t bus,
+                                          uint8_t slot, uint8_t function,
+                                          uint8_t offset, uint32_t *value)
+{
+    (void)context;
+    return pci_config_read32(bus, slot, function, offset, value);
+}
+
 void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                  uint32_t max_extended_leaf, uint32_t leaf8_eax,
                  uint32_t leaf1_edx) {
@@ -3182,7 +3294,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     uint64_t physical_limit = 0u;
     uint32_t original_boot_magic = boot_magic;
     uint32_t original_boot_info = boot_info;
-    uint8_t native_storage_boot =
+    native_storage_boot =
         (boot_magic == PROSENJIT_NATIVE_BOOT_MAGIC ||
          boot_magic == PROSENJIT_BOOT_V1_MAGIC) ? 1u : 0u;
 
@@ -3253,6 +3365,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("ProsenjitOS: boot magic = "); serial_hex64(boot_magic); serial_write("\n");
     vga_clear();
     struct pros_boot_v1_view boot_v1_view;
+    const struct pros_boot_v1_bios_edd_path_locator *boot_edd3_locator = 0;
+    uint32_t pci_count = 0u;
     if (boot_magic == MULTIBOOT2_BOOT_MAGIC) {
         uintptr_t adapter_storage = (uintptr_t)grub_boot_v1_storage;
         serial_write("ProsenjitOS: GRUB info phys = ");
@@ -3346,15 +3460,20 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             serial_write("ProsenjitOS: BIOS EDD boot-device hint validated (firmware-local only; not a block-device identity)\n");
         } else if (boot_v1_view.header->boot_device_kind ==
                    PROSENJIT_BOOT_DEVICE_BIOS_EDD_PATH_V1) {
-            const struct pros_boot_v1_bios_edd_path_locator *locator = 0;
             if (pros_boot_v1_decode_bios_edd_path_locator(
                     boot_v1_view.boot_device,
-                    boot_v1_view.header->boot_device_size, &locator) != 0) {
+                    boot_v1_view.header->boot_device_size,
+                    &boot_edd3_locator) != 0) {
                 serial_write("ProsenjitOS: ERROR invalid BIOS EDD 3.0 path locator\n");
                 for (;;) __asm__ volatile ("cli; hlt");
             }
-            (void)locator;
-            serial_write("ProsenjitOS: BIOS EDD 3.0 path hint validated (firmware-local only; not a block-device identity)\n");
+            /* The Boot Protocol view borrows its payload at 0x6000. paging_init()
+             * removes that low-memory identity mapping, but native storage
+             * resolves this locator later. Retain the fully validated bytes
+             * in kernel-owned storage before the handoff mapping disappears. */
+            boot_edd3_locator_snapshot = *boot_edd3_locator;
+            boot_edd3_locator = &boot_edd3_locator_snapshot;
+            serial_write("ProsenjitOS: BIOS EDD 3.0 path hint validated; live PCI match deferred\n");
         }
         acpi_capture_boot_rsdp(original_boot_magic, original_boot_info,
                                &boot_v1_view);
@@ -3461,17 +3580,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR native input queue/decoder self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    serial_write("ProsenjitOS: native input queue/Set-1 decoder self-test passed\n");
     pros_input_init();
-    {
-        int keyboard_rc = pros_ps2_keyboard_init();
-        if (keyboard_rc == PROS_INPUT_OK) {
-            serial_write("ProsenjitOS: PS/2 keyboard input IRQ1 online\n");
-        } else {
-            serial_write("ProsenjitOS: PS/2 keyboard unavailable rc=");
-            serial_hex64((uint64_t)(int64_t)keyboard_rc);
-            serial_write("\n");
-        }
-    }
     serial_write("ProsenjitOS: IDT loaded; exception and configured device IRQ routes armed\n");
     serial_write("ProsenjitOS: boot handoff address = "); serial_hex64(boot_info); serial_write("\n");
     serial_write("ProsenjitOS: x86-64 long mode active\n");
@@ -3678,6 +3788,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: /init filesystem-boundary negative self-test passed\n");
+    if (pros_init_trust_store_selftest() != 0) {
+        serial_write("ProsenjitOS: ERROR immutable init trust-store self-test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: immutable init trust-store self-test passed\n");
 
     if (block_device_selftest() != PROS_BLOCK_OK) {
         serial_write("ProsenjitOS: ERROR block storage health self-test failed\n");
@@ -3710,6 +3825,15 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR process manager initialization failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    serial_write("ProsenjitOS: init process VFS baseline; address=");
+    serial_hex64((uint64_t)(uintptr_t)&init_process);
+    serial_write(" root_mount=");
+    serial_hex64((uint64_t)(uintptr_t)init_process.root_mount);
+    serial_write(" root_vnode=");
+    serial_hex64((uint64_t)(uintptr_t)init_process.root_vnode);
+    serial_write(" cwd_vnode=");
+    serial_hex64((uint64_t)(uintptr_t)init_process.cwd_vnode);
+    serial_write("\n");
     struct pros_ipc_channel user_test_channel;
     struct pros_ipc_channel smp_ipc_test_channel;
     uint64_t user_test_handle;
@@ -4570,6 +4694,20 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
     }
     serial_write("ProsenjitOS: process lifecycle self-test passed\n");
+    /*
+     * process_selftest() resets the process registry for isolated fixtures.
+     * Restore the boot process immediately: native RootFS attachment and
+     * subsequent kernel services require registry membership before CPL3.
+     */
+    {
+        struct pros_process *registered = process_lookup(init_process.pid);
+        if (registered != &init_process &&
+            (registered || process_register(&init_process) != 0 ||
+             process_lookup(init_process.pid) != &init_process)) {
+            serial_write("ProsenjitOS: ERROR could not restore init process registry after lifecycle self-test\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
     if (vfs_security_selftest() != 0) {
         serial_write("ProsenjitOS: ERROR VFS permission/security self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
@@ -4626,14 +4764,23 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
     }
     serial_write("ProsenjitOS: ProsenjitFS format/mount/allocation/journal/recovery self-test passed\n");
+    if (pci_scan(pci_inventory, PROS_PCI_MAX_DEVICES, &pci_count) != PROS_PCI_OK) {
+        serial_write("ProsenjitOS: ERROR early PCI enumeration failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: early PCI inventory ready; devices = ");
+    serial_hex64(pci_count);
+    serial_write("\n");
     if (native_storage_boot) {
-        struct pros_ata_pio native_ata;
-        struct pros_partition partitions[4];
+        uint16_t native_io_base = 0u;
+        uint8_t native_drive = 0u;
+        int native_rc;
+#ifdef PROSENJIT_TEST_BOOT
+        /* Destructive/read-write persistence diagnostics are QEMU-test only. */
+        struct pros_partition native_partition;
         struct pros_partition_device native_partition_view;
         struct pros_prosenjitfs native_fs;
         struct pros_vfs_file native_file;
-        const struct pros_partition *native_partition = 0;
-        uint32_t partition_count = 0u;
         uint32_t done = 0u;
         uint64_t translated_lba = 0u;
         uint32_t trace_count = 0u;
@@ -4642,41 +4789,53 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             'N', 'A', 'T', 'I', 'V', 'E', '-', 'P', 'F', 'S', 0xA5u
         };
         uint8_t native_readback[sizeof(native_payload)];
+#endif
 
-        int native_rc = pros_ata_pio_selftest();
+        native_rc = pros_ata_pio_selftest();
         if (native_rc != PROS_ATA_OK)
-            native_storage_fail("ATA PIO probe/read", native_rc);
-        serial_write("ProsenjitOS: ATA PIO real-disk block path self-test passed\n");
+            native_storage_fail("ATA PIO protocol self-test", native_rc);
+        serial_write("ProsenjitOS: ATA PIO protocol and fault-injection self-tests passed\n");
 
-        native_rc = pros_ata_pio_probe(&native_ata);
+        if (!boot_edd3_locator)
+            native_storage_fail("EDD3 PCI/ATA boot-device identity unavailable",
+                                PROS_ATA_ENOTSUP);
+        native_rc = pros_ata_pio_resolve_edd3_legacy(
+            boot_edd3_locator, pci_inventory, pci_count,
+            ata_edd3_pci_read_config32, 0,
+            &native_io_base, &native_drive);
         if (native_rc != PROS_ATA_OK)
-            native_storage_fail("ATA PIO device probe", native_rc);
-        native_rc = partition_read_mbr(&native_ata.block, partitions, 4u,
-                                       &partition_count);
-        if (native_rc != PROS_PARTITION_OK)
-            native_storage_fail("MBR partition parse", native_rc);
-        for (uint32_t i = 0u; i < partition_count; ++i) {
-            if (partitions[i].mbr_type == 0xDAu &&
-                partitions[i].first_lba == 2048u &&
-                partitions[i].sector_count == 512u) {
-                native_partition = &partitions[i];
-                break;
-            }
-        }
-        if (!native_partition)
-            native_storage_fail("ProsenjitFS MBR partition missing", -1);
+            native_storage_fail("EDD3 PCI IDE controller match", native_rc);
+        native_rc = pros_ata_pio_probe_legacy(&native_root_ata, native_io_base,
+                                              native_drive);
+        if (native_rc != PROS_ATA_OK)
+            native_storage_fail("EDD3-matched ATA PIO device probe", native_rc);
+        serial_write("ProsenjitOS: ATA PIO device probe passed\n");
+#ifdef PROSENJIT_TEST_BOOT
+        /*
+         * Use the same MBR/GPT-aware native-filesystem selector as the
+         * production root publisher. It probes every bounded partition,
+         * rejects corrupt native signatures and refuses ambiguous roots.
+         * Do not bind bootability to an MBR type byte or fixture geometry.
+         */
+        native_rc = pros_storage_select_native_root(&native_root_ata.block,
+                                                    &native_partition);
+        if (native_rc != PROS_STORAGE_OK)
+            native_storage_fail("unique native ProsenjitFS partition discovery",
+                                native_rc);
         native_rc = partition_device_init(&native_partition_view,
-                                          &native_ata.block,
-                                          native_partition);
+                                          &native_root_ata.block,
+                                          &native_partition);
         if (native_rc != PROS_PARTITION_OK)
-            native_storage_fail("partition block-device setup", native_rc);
+            native_storage_fail("ProsenjitFS partition bounds/setup", native_rc);
+        if (prosenjitfs_probe(&native_partition_view.device) != PROSENJITFS_OK)
+            native_storage_fail("ProsenjitFS root candidate superblock probe", -3);
 
         if (block_device_read(&native_partition_view.device, 0u, 1u,
                               sector) != PROS_BLOCK_OK ||
             partition_trace_find(&native_partition_view, 0u, 0u,
                                  &translated_lba, &trace_count) !=
                 PROS_PARTITION_OK ||
-            translated_lba != native_partition->first_lba ||
+            translated_lba != native_partition.first_lba ||
             block_device_read(&native_partition_view.device,
                               native_partition_view.device.sector_count,
                               1u, sector) != PROS_BLOCK_EINVAL) {
@@ -4757,8 +4916,136 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             prosenjitfs_unmount(&native_fs) != PROSENJITFS_OK) {
             native_storage_fail("native filesystem final unmount", -8);
         }
-        serial_write("ProsenjitOS: ATA PIO -> MBR -> ProsenjitFS persistent mount test passed\n");
+        serial_write("ProsenjitOS: ATA PIO -> partition table -> ProsenjitFS persistent mount test passed\n");
+#endif /* PROSENJIT_TEST_BOOT */
+
+        /*
+         * Keep the exact firmware-identified disk alive for the production
+         * root mount. The earlier diagnostic mount is deliberately unmounted;
+         * this mount publishes the persistent ProsenjitFS root only after the
+         * real-disk write/read/flush test has completed successfully.
+         */
+        if (block_device_register(&native_root_ata.block) != PROS_BLOCK_OK)
+            native_storage_fail("native root block-device registration", -9);
+        native_rc = pros_storage_mount_native_root(&native_root_ata.block);
+        if (native_rc != PROS_STORAGE_OK)
+            native_storage_fail("production ProsenjitFS root mount", native_rc);
+        {
+            int attach_rc;
+            serial_write("ProsenjitOS: init VFS fields before root attach; process=");
+            serial_hex64((uint64_t)(uintptr_t)&init_process);
+            serial_write(" root_mount=");
+            serial_hex64((uint64_t)(uintptr_t)init_process.root_mount);
+            serial_write(" root_vnode=");
+            serial_hex64((uint64_t)(uintptr_t)init_process.root_vnode);
+            serial_write(" cwd_vnode=");
+            serial_hex64((uint64_t)(uintptr_t)init_process.cwd_vnode);
+            serial_write(" state=");
+            serial_hex64((uint64_t)process_state(&init_process));
+            serial_write("\n");
+            attach_rc = process_attach_published_root(&init_process);
+            if (attach_rc != 0) {
+                serial_write("ProsenjitOS: process root attach exact rc=");
+                serial_hex64((uint64_t)(int64_t)attach_rc);
+                serial_write("\n");
+                native_storage_fail("initial process root/cwd attachment", attach_rc);
+            }
+        }
+
+        {
+            struct pros_vfs_mount *process_mount = 0;
+            struct pros_vfs_vnode *process_root = 0;
+            struct pros_vfs_vnode *process_cwd = 0;
+            struct pros_vfs_vnode *resolved = 0;
+            int lookup_rc = process_vfs_context_acquire(
+                &init_process, &process_mount, &process_root, &process_cwd);
+            if (lookup_rc != 0 || !process_mount || !process_root ||
+                !process_cwd) {
+                if (process_cwd) (void)vfs_vnode_put(process_cwd);
+                if (process_root) (void)vfs_vnode_put(process_root);
+                native_storage_fail("initial process VFS context acquisition", -11);
+            }
+            /*
+             * process_selftest() also clears the CPU-current process slot.
+             * Process-scoped VFS authorization deliberately does not infer a
+             * kernel identity, so publish init_process as current only for
+             * this process-context lookup/chdir validation.
+             */
+            process_set_current(&init_process);
+            if (process_current() != &init_process) {
+                (void)vfs_vnode_put(process_cwd);
+                (void)vfs_vnode_put(process_root);
+                native_storage_fail("initial process current-context publication", -15);
+            }
+            lookup_rc = vfs_process_path_lookup(
+                process_mount, process_root, process_cwd, "/", &resolved);
+            if (lookup_rc != PROS_VFS_OK || resolved != process_root) {
+                if (resolved) (void)vfs_vnode_put(resolved);
+                (void)vfs_vnode_put(process_cwd);
+                (void)vfs_vnode_put(process_root);
+                native_storage_fail("process-root absolute path resolution", lookup_rc);
+            }
+            if (vfs_vnode_put(resolved) != PROS_VFS_OK) {
+                (void)vfs_vnode_put(process_cwd);
+                (void)vfs_vnode_put(process_root);
+                native_storage_fail("process-root lookup reference release", -12);
+            }
+            resolved = 0;
+            lookup_rc = vfs_process_path_lookup(
+                process_mount, process_root, process_cwd, "../../", &resolved);
+            if (lookup_rc != PROS_VFS_OK || resolved != process_root) {
+                if (resolved) (void)vfs_vnode_put(resolved);
+                (void)vfs_vnode_put(process_cwd);
+                (void)vfs_vnode_put(process_root);
+                native_storage_fail("process-root parent traversal clamp", lookup_rc);
+            }
+            if (vfs_vnode_put(resolved) != PROS_VFS_OK ||
+                vfs_vnode_put(process_cwd) != PROS_VFS_OK ||
+                vfs_vnode_put(process_root) != PROS_VFS_OK)
+                native_storage_fail("process VFS context reference release", -13);
+        }
+        if (process_chdir(&init_process, "/") != 0)
+            native_storage_fail("initial process root-bounded chdir", -14);
+        process_set_current(0);
+        if (process_current() != 0)
+            native_storage_fail("initial process current-context release", -16);
+        serial_write("ProsenjitOS: production ProsenjitFS root mounted; init root/cwd attached, bounded lookup and chdir passed\n");
     }
+
+    /*
+     * Validate package metadata, signed-admission boundaries, dependency and
+     * version policy, offline bundle selection, and rollback before publishing
+     * any live driver/device registry entries. These synthetic registries are
+     * cleared again so no self-test package survives into runtime.
+     */
+    {
+        int compat_test_rc = pros_driver_compat_selftest();
+        if (compat_test_rc != PROS_DRIVER_OK) {
+            serial_write("ProsenjitOS: ERROR driver compatibility package self-test failed rc=");
+            serial_hex64((uint64_t)(int64_t)compat_test_rc);
+            serial_write("; stage=");
+            serial_hex64(pros_driver_compat_selftest_last_stage());
+            serial_write("\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    serial_write("ProsenjitOS: driver compatibility package self-test passed\n");
+    {
+        int bundle_test_rc = pros_driver_bundle_selftest();
+        if (bundle_test_rc != PROS_DRIVER_OK) {
+            serial_write("ProsenjitOS: ERROR offline driver bundle self-test failed rc=");
+            serial_hex64((uint64_t)(int64_t)bundle_test_rc);
+            serial_write("\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    serial_write("ProsenjitOS: offline driver bundle admission/dependency/rollback self-test passed\n");
+    if (pros_driver_bundle_init() != PROS_DRIVER_OK ||
+        pros_driver_compat_init() != PROS_DRIVER_OK) {
+        serial_write("ProsenjitOS: ERROR synthetic driver package registry cleanup failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: synthetic driver package registry cleanup passed\n");
 
     /* Driver-model foundation: discovery, matching, controlled binding and
      * lifecycle are verified independently before real bus drivers consume it. */
@@ -4770,6 +5057,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR driver model self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    if (pros_driver_hwid_selftest() != PROS_DRIVER_OK) {
+        serial_write("ProsenjitOS: ERROR hardware-ID capability catalogue self-test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: hardware-ID capability catalogue self-test passed\n");
     if (service_manager_selftest() != PROS_SERVICE_OK) {
         serial_write("ProsenjitOS: ERROR service manager self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
@@ -4794,6 +5086,17 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: display-device binding self-test passed\n");
+
+    {
+        int keyboard_rc = pros_ps2_keyboard_driver_register();
+        if (keyboard_rc == PROS_DRIVER_OK) {
+            serial_write("ProsenjitOS: PS/2 keyboard input IRQ1 online; native INPUT driver bound\n");
+        } else {
+            serial_write("ProsenjitOS: PS/2 keyboard unavailable rc=");
+            serial_hex64((uint64_t)(int64_t)keyboard_rc);
+            serial_write("\n");
+        }
+    }
 
     if (boot_acpi_snapshot_valid &&
         boot_acpi_snapshot_header.framebuffer_format !=
@@ -4844,6 +5147,17 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
      * later driver work can build on this inventory without claiming device
      * ownership yet.
      */
+    {
+        int dma_selftest_rc = pros_dma_selftest();
+        if (dma_selftest_rc != PROS_DMA_OK) {
+            serial_write("ProsenjitOS: ERROR generic DMA self-test failed rc=");
+            serial_hex64((uint64_t)(int64_t)dma_selftest_rc);
+            serial_write("\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    serial_write("ProsenjitOS: generic DMA ownership/mask/sync self-test passed\n");
+
     if (pros_usb_dma_selftest() != PROS_USB_DMA_OK) {
         serial_write("ProsenjitOS: ERROR USB DMA buffer self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
@@ -4870,6 +5184,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: xHCI capability/register bounds self-test passed\n");
+    if (pros_xhci_controller_owner_selftest() != PROS_USB_XHCI_OK) {
+        serial_write("ProsenjitOS: ERROR xHCI controller owner/detach gate self-test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: xHCI controller owner/detach gate self-test passed\n");
     {
         int xhci_resource_rc = pros_xhci_dma_resources_selftest();
         if (xhci_resource_rc != PROS_USB_XHCI_OK) {
@@ -4895,17 +5214,22 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
     }
     serial_write("ProsenjitOS: xHCI command/event ring self-test passed\n");
-    if (pros_usb_desc_selftest() != PROS_USB_DESC_OK) {
-        serial_write("ProsenjitOS: ERROR USB descriptor self-test failed\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
-    serial_write("ProsenjitOS: USB MSC descriptor self-test passed\n");
     {
-        uint32_t pci_count = 0u;
-        if (pci_scan(pci_inventory, PROS_PCI_MAX_DEVICES, &pci_count) != PROS_PCI_OK) {
-            serial_write("ProsenjitOS: ERROR PCI enumeration failed\n");
+        int usb_desc_rc = pros_usb_desc_selftest();
+        if (usb_desc_rc != PROS_USB_DESC_OK) {
+            serial_write("ProsenjitOS: ERROR USB descriptor self-test failed rc=");
+            serial_hex64((uint64_t)(int64_t)usb_desc_rc);
+            serial_write("\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
+    }
+    serial_write("ProsenjitOS: USB descriptor self-test passed\n");
+    if (pros_usb_hid_selftest() != PROS_USB_HID_OK) {
+        serial_write("ProsenjitOS: ERROR USB HID boot-report self-test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: USB HID boot keyboard/mouse decoder self-test passed\n");
+    {
         serial_write("ProsenjitOS: PCI enumeration passed; devices = ");
         serial_hex64(pci_count);
         serial_write("\n");
@@ -5238,11 +5562,23 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                             &controller,
                             &xhci_attached_controllers[owner_index]) !=
                             PROS_USB_XHCI_OK) {
-                        int detach_rc = pros_usb_msc_detach(
-                            &resources->device_slot.msc);
-                        serial_write("ProsenjitOS: ERROR xHCI MSC controller owner rebinding failed; block publication revoked; detach rc = ");
-                        serial_hex64((uint64_t)(int64_t)detach_rc);
-                        serial_write("; DMA owner retained\n");
+                        int quiesce_rc = pros_xhci_controller_quiesce(
+                            &controller, resources, 1000000u);
+                        int release_rc = quiesce_rc == PROS_USB_XHCI_OK ?
+                            pros_xhci_dma_resources_release(resources) :
+                            quiesce_rc;
+                        if (release_rc == PROS_USB_XHCI_OK) {
+                            /* No callback can outlive the retired owner; unmap only after DMA release. */
+                            pros_xhci_detach(&controller);
+                            xhci_attached_controllers[owner_index] =
+                                (struct pros_xhci_controller){0};
+                            serial_write("ProsenjitOS: xHCI owner rebinding failed; controller quiesced and DMA safely released\n");
+                        } else {
+                            /* Preserve the BAR and every DMA allocation on uncertainty. */
+                            serial_write("ProsenjitOS: ERROR xHCI owner rebinding failed; quiesce/release rc = ");
+                            serial_hex64((uint64_t)(int64_t)release_rc);
+                            serial_write("; DMA owner retained\n");
+                        }
                     }
                     ++xhci_attached_count;
                     if (rc == PROS_USB_XHCI_OK) {
@@ -5295,6 +5631,64 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_hex64(xhci_attached_count);
         serial_write("\n");
     }
+
+#ifndef PROSENJIT_TEST_BOOT
+    /*
+     * A production native-root boot must not execute the embedded CPL3
+     * acceptance program. Start only the manifest-authenticated ProsenjitFS
+     * /init and enter the interrupt-driven scheduler from the bootstrap stack.
+     * Test workers may exist in the run queue from earlier kernel self-tests;
+     * the pinned first-task publication guarantees the BSP selects native init
+     * before any of that ordinary queued work.
+     */
+    if (!native_storage_boot) {
+        serial_write("ProsenjitOS: ERROR production boot requires native ProsenjitFS root discovery\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    {
+        struct pros_cpu_local *boot_cpu = kernel_cpu_current_local();
+        int init_rc;
+        if (!boot_cpu || boot_cpu->logical_id >= 64u) {
+            serial_write("ProsenjitOS: ERROR BSP logical CPU identity unavailable for native init admission\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        if (process_create(&init_process, &native_init_process, 0x1A170000ULL,
+                           PROS_SECURITY_LIMITED) != 0) {
+            serial_write("ProsenjitOS: ERROR could not create native init process\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        init_rc = pros_init_start(&native_init_process,
+                                  &native_init_result,
+                                  &native_init_thread,
+                                  0x1A170001ULL,
+                                  1ULL << boot_cpu->logical_id);
+        if (init_rc != PROS_INIT_OK) {
+            serial_write("ProsenjitOS: ERROR signed native /init startup failed rc=");
+            serial_hex64((uint64_t)(int64_t)init_rc);
+            serial_write("\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        serial_write("ProsenjitOS: trusted native /init published as BSP-first runnable task\n");
+        /*
+         * The boot-time scheduler self-tests deliberately clear process_current
+         * after their isolated VFS/process fixtures. Restore the bootstrap
+         * thread's owning process before detaching its FS/GS state and parking.
+         */
+        if (!thread_current() ||
+            thread_current()->process != &init_process ||
+            thread_state(thread_current()) != PROS_THREAD_RUNNING) {
+            serial_write("ProsenjitOS: ERROR bootstrap scheduler thread ownership is inconsistent\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        process_set_current(&init_process);
+        if (process_current() != &init_process) {
+            serial_write("ProsenjitOS: ERROR bootstrap process context restore failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        serial_write("ProsenjitOS: entering interrupt-driven native init scheduler\n");
+        thread_scheduler_idle();
+    }
+#endif
 
     /*
      * Build the real CPL3 test address space from the already initialized
@@ -5467,18 +5861,6 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("ProsenjitOS: CPL3 user-visible handoff probe published; process-local counter=0\n");
 
     serial_write("ProsenjitOS: switching to CPL3 user address space\n");
-    /*
-     * process_selftest() resets the registry for isolated lifecycle checks.
-     * Re-publish the boot process before entering user mode.
-     */
-    {
-        struct pros_process *registered = process_lookup(init_process.pid);
-        if ((registered && registered != &init_process) ||
-            (!registered && process_register(&init_process) != 0)) {
-            serial_write("ProsenjitOS: ERROR could not restore init process registry membership\n");
-            for (;;) __asm__ volatile ("cli; hlt");
-        }
-    }
     /*
      * Keep the process-context identity synchronized with CR3. The syscall
      * dispatcher resolves capabilities through process_current(); switching
@@ -5700,5 +6082,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     serial_write("ProsenjitOS: CPL3 spare process worker queued after AP admission; runnable worker reserve=0x0000000000000001\n");
     serial_write("ProsenjitOS: entering two-thread CPL3 timer-preemption test\n");
+
+#ifdef PROSENJIT_TEST_BOOT
+    serial_write("ProsenjitOS: TEST BOOT — embedded CPL3 acceptance harness only; native /init intentionally not launched\n");
+#else
+    /* Production builds must have transferred to thread_scheduler_idle(). */
+    serial_write("ProsenjitOS: ERROR production boot escaped native init scheduler handoff\n");
+    for (;;) __asm__ volatile ("cli; hlt");
+#endif
+
     enter_user_mode(elf_result.entry, elf_result.stack_top, user_test_handle);
 }

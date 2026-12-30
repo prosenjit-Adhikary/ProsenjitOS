@@ -8,6 +8,7 @@
 #define PROS_NETDEV_ENOSPC  -2
 #define PROS_NETDEV_ENODEV  -3
 #define PROS_NETDEV_EPERM   -4
+#define PROS_NETDEV_EBUSY   -5
 
 #define PROS_NETDEV_MAX 8u
 #define PROS_NETDEV_NAME_MAX 31u
@@ -27,6 +28,10 @@ struct pros_netdev_ops {
     int (*transmit)(void *ctx, const void *frame, uint32_t length);
 };
 
+/*
+ * Registration input. The manager copies name and ops into registry-owned
+ * storage. ctx remains caller-owned and must stay valid until unregister.
+ */
 struct pros_netdev {
     uint32_t id;
     const char *name;
@@ -37,10 +42,20 @@ struct pros_netdev {
     uint8_t running;
 };
 
+/* Stable value snapshot; never returns an unpinned pointer into the registry. */
+struct pros_netdev_info {
+    uint32_t id;
+    char name[PROS_NETDEV_NAME_MAX + 1u];
+    struct pros_netdev_stats stats;
+    uint8_t registered;
+    uint8_t running;
+    uint8_t transitioning;
+};
+
 int pros_netdev_init(void);
 int pros_netdev_register(struct pros_netdev *);
 int pros_netdev_unregister(uint32_t id);
-const struct pros_netdev *pros_netdev_get(uint32_t id);
+int pros_netdev_get_info(uint32_t id, struct pros_netdev_info *);
 int pros_netdev_start(uint32_t id);
 int pros_netdev_stop(uint32_t id);
 int pros_netdev_transmit(uint32_t id, const void *frame, uint32_t length);

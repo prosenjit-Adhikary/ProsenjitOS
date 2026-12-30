@@ -25,6 +25,8 @@ struct pros_driver_bundle_entry {
     uint8_t content_sha256[PROS_FILE_SHA256_BYTES];
     uint32_t content_sha256_valid;
     char version[PROS_DRIVER_BUNDLE_MAX_VERSION];
+    /* Validated offline source identifier; this is a locator, not copied storage. */
+    char source_locator[PROS_DRIVER_BUNDLE_MAX_SOURCE];
 };
 
 int pros_driver_bundle_init(void);
@@ -34,6 +36,8 @@ int pros_driver_bundle_add(uint32_t package_id,
                            const uint8_t *digest);
 int pros_driver_bundle_find(uint32_t package_id,
                             struct pros_driver_bundle_entry *out);
+int pros_driver_bundle_set_source_locator(uint32_t package_id,
+                                         const char *source_locator);
 int pros_driver_bundle_remove(uint32_t package_id);
 /* Reclaim a package first; on success, remove its stale bundle locator. */
 int pros_driver_bundle_retire(uint32_t package_id);
@@ -55,8 +59,30 @@ int pros_driver_bundle_admit_package(
     enum pros_driver_bundle_source source,
     uint32_t major, uint32_t minor, uint32_t patch,
     const uint8_t *content, uint64_t content_length,
+    const char *source_locator,
     const struct pros_file_admission_record *admission,
     uint32_t *package_id_out);
+/*
+ * Cryptographic package admission: the signature is verified against the
+ * exact package bytes before the bundle can become selectable.
+ */
+int pros_driver_bundle_admit_signed_package(
+    enum pros_compat_package_type type,
+    enum pros_compat_driver_model model,
+    const char *name,
+    const struct pros_driver_id *ids,
+    uint32_t id_count,
+    uint32_t flags,
+    enum pros_driver_bundle_source source,
+    uint32_t major, uint32_t minor, uint32_t patch,
+    const uint8_t *content, uint64_t content_length,
+    const char *source_locator,
+    enum pros_signature_algorithm algorithm,
+    const uint8_t *signature, uint64_t signature_length,
+    const uint8_t *public_key, uint64_t public_key_length,
+    const struct pros_file_security_metadata *metadata,
+    uint32_t *package_id_out);
+
 int pros_driver_bundle_selftest(void);
 
 #endif

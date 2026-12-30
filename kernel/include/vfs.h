@@ -209,6 +209,12 @@ int vfs_vnode_get(struct pros_vfs_vnode *);
 int vfs_vnode_put(struct pros_vfs_vnode *);
 int vfs_path_lookup(struct pros_vfs_mount *, const char *,
                     struct pros_vfs_vnode **);
+/* Resolve absolute paths from process_root and relative paths from process_cwd.
+ * Both vnode arguments are borrowed live references owned by the caller. */
+int vfs_process_path_lookup(struct pros_vfs_mount *,
+                            struct pros_vfs_vnode *process_root,
+                            struct pros_vfs_vnode *process_cwd,
+                            const char *, struct pros_vfs_vnode **);
 /* Ordinary callers use a kernel-owned process identity; NULL is never root. */
 int vfs_get_current_credentials(struct pros_vfs_credentials *);
 int vfs_auth_context_validate(const struct pros_vfs_credentials *);
