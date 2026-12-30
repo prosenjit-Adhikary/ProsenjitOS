@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 #include "elf_loader.h"
-#include "rootfs.h"
+#include "process.h"
 
 #define PROS_INIT_OK 0
 #define PROS_INIT_EINVAL -1
@@ -15,11 +15,21 @@
 #define PROS_INIT_EOVERFLOW -7
 
 #define PROS_INIT_IMAGE_MAX (16ULL * 1024ULL * 1024ULL)
-#define PROS_INIT_SIGNATURE_BYTES 64u
 
-/* Kernel-only loader: immutable Ed25519 key + raw 64-byte /init.sig. */
+struct pros_thread;
+
+/*
+ * Load only a manifest-authenticated /init from the process-owned native root.
+ * Caller metadata is not a trust source; the kernel trust store is authoritative.
+ */
 int pros_init_load(struct pros_process *process,
                    struct pros_elf_load_result *result);
+
+/* Perform the first-user-thread frame construction and run-queue publication. */
+int pros_init_start(struct pros_process *process,
+                    struct pros_elf_load_result *result,
+                    struct pros_thread *thread,
+                    uint64_t tid);
 int pros_init_selftest(void);
 
 #endif
