@@ -212,9 +212,24 @@ int pros_dma_alloc(const struct pros_dma_device *device,
     if (!dma_range_within_mask(bus, allocation_size, device->dma_mask) ||
         !dma_range_within_boundary(bus, size,
                                    device->segment_boundary_mask)) {
-        if (iommu_mapped)
-            (void)pros_iommu_unmap(device->device_id, bus, physical,
-                                   allocation_size);
+        if (iommu_mapped &&
+            pros_iommu_unmap(device->device_id, bus, physical,
+                             allocation_size) != PROS_IOMMU_OK) {
+            /* Hardware may retain a translation: quarantine the pages and
+             * IOVA permanently rather than returning live DMA memory to PMM. */
+            dma_records[slot].physical_address = physical;
+            dma_records[slot].bus_address = bus;
+            dma_records[slot].size = size;
+            dma_records[slot].allocation_size = allocation_size;
+            dma_records[slot].page_count = page_count;
+            dma_records[slot].allocation_id = 0u;
+            dma_records[slot].device_id = device->device_id;
+            dma_records[slot].pin_count = 1u;
+            dma_records[slot].iommu_mapped = 1u;
+            dma_records[slot].active = 1u;
+            dma_unlock(irq_flags);
+            return PROS_DMA_ESTATE;
+        }
         (void)physical_page_free_contiguous(physical, page_count);
         dma_unlock(irq_flags);
         return PROS_DMA_ENOMEM;
@@ -223,9 +238,22 @@ int pros_dma_alloc(const struct pros_dma_device *device,
     dma_zero((void *)(uintptr_t)physical, allocation_size);
     id = dma_next_allocation_id;
     if (id == 0u) {
-        if (iommu_mapped)
-            (void)pros_iommu_unmap(device->device_id, bus, physical,
-                                   allocation_size);
+        if (iommu_mapped &&
+            pros_iommu_unmap(device->device_id, bus, physical,
+                             allocation_size) != PROS_IOMMU_OK) {
+            dma_records[slot].physical_address = physical;
+            dma_records[slot].bus_address = bus;
+            dma_records[slot].size = size;
+            dma_records[slot].allocation_size = allocation_size;
+            dma_records[slot].page_count = page_count;
+            dma_records[slot].allocation_id = 0u;
+            dma_records[slot].device_id = device->device_id;
+            dma_records[slot].pin_count = 1u;
+            dma_records[slot].iommu_mapped = 1u;
+            dma_records[slot].active = 1u;
+            dma_unlock(irq_flags);
+            return PROS_DMA_ESTATE;
+        }
         (void)physical_page_free_contiguous(physical, page_count);
         dma_unlock(irq_flags);
         return PROS_DMA_ESTATE;
