@@ -46,7 +46,7 @@
 #define VTD_PTE_WRITE           (1ULL << 1)
 #define VTD_PTE_PRESENT         (VTD_PTE_READ | VTD_PTE_WRITE)
 #define VTD_POLL_LIMIT          1000000u
-#define VTD_IDENTITY_PREFIX     0x5848u
+#define VTD_IDENTITY_PREFIX     0x5043u
 
 struct vtd_root_entry {
     uint64_t low;
@@ -268,10 +268,25 @@ static int vtd_device_id_valid(uint64_t device_id)
     if (vendor == 0xFFFFu || vendor != (uint16_t)(device_id >> 32) ||
         device != (uint16_t)(device_id >> 16))
         return 0;
-    /* Only xHCI requester identities may enter this backend. */
-    return ((class_reg >> 24) == 0x0Cu) &&
-           (((class_reg >> 16) & 0xFFu) == 0x03u) &&
-           (((class_reg >> 8) & 0xFFu) == 0x30u);
+    /*
+     * Admit only standard PCI classes for which the kernel's DMA contract
+     * defines a controller-owned requester domain. xHCI is the currently
+     * active consumer; AHCI and NVMe identities are reserved for their
+     * forthcoming native block drivers and still cannot bus-master until
+     * they explicitly map buffers through this backend.
+     */
+    {
+        uint8_t class_code = (uint8_t)(class_reg >> 24);
+        uint8_t subclass = (uint8_t)(class_reg >> 16);
+        uint8_t prog_if = (uint8_t)(class_reg >> 8);
+        int xhci = class_code == 0x0Cu && subclass == 0x03u &&
+                   prog_if == 0x30u;
+        int ahci = class_code == 0x01u && subclass == 0x06u &&
+                   prog_if == 0x01u;
+        int nvme = class_code == 0x01u && subclass == 0x08u &&
+                   prog_if == 0x02u;
+        return xhci || ahci || nvme;
+    }
 }
 
 static struct vtd_domain *vtd_find_domain(uint64_t device_id)
