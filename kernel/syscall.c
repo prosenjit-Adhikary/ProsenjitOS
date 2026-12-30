@@ -10,6 +10,7 @@
 #include "intent.h"
 #include "ipc.h"
 #include "usercopy.h"
+#include "input.h"
 #include "../include/abi/syscall.h"
 
 #define COM1_PORT 0x3F8u
@@ -496,6 +497,68 @@ ipc_receive_retry:
             (void)object_release(channel_object);
             (void)object_release(&process->object);
             registers[0] = received;
+            return;
+        }
+
+        case PROSENJIT_SYS_INPUT_READ: {
+            struct pros_process *process = process_current_retain();
+            struct pros_input_event events[PROS_INPUT_QUEUE_CAPACITY];
+            struct pros_input_batch batch;
+            uint64_t user_buffer = registers[5];
+            uint64_t capacity = registers[4];
+            uint64_t user_count = registers[3];
+            uint32_t count = 0u;
+            int rc;
+
+            if ((cpu_frame[1] & 3u) != 3u || !process ||
+                capacity == 0u || capacity > PROS_INPUT_QUEUE_CAPACITY ||
+                address_space_validate_user_range(
+                    &process->address_space, user_buffer,
+                    capacity * sizeof(struct pros_input_event), 1) != 0 ||
+                address_space_validate_user_range(
+                    &process->address_space, user_count,
+                    sizeof(count), 1) != 0) {
+                if (process)
+                    (void)object_release(&process->object);
+                registers[0] = PROSENJIT_SYSCALL_EBADF;
+                return;
+            }
+
+            rc = pros_input_reserve_events(events, (uint32_t)capacity,
+                                           &batch);
+            if (rc == PROS_INPUT_ENOENT) {
+                if (copy_to_user(&process->address_space, user_count,
+                                 &count, sizeof(count)) != 0) {
+                    (void)object_release(&process->object);
+                    registers[0] = PROSENJIT_SYSCALL_EBADF;
+                    return;
+                }
+                (void)object_release(&process->object);
+                registers[0] = PROSENJIT_SYSCALL_OK;
+                return;
+            }
+            if (rc != PROS_INPUT_OK) {
+                (void)object_release(&process->object);
+                registers[0] = rc == PROS_INPUT_EBUSY
+                    ? PROSENJIT_SYSCALL_EPERM : PROSENJIT_SYSCALL_EBADF;
+                return;
+            }
+
+            count = batch.count;
+            if (copy_to_user(&process->address_space, user_buffer, events,
+                    (uint64_t)count * sizeof(struct pros_input_event)) != 0 ||
+                copy_to_user(&process->address_space, user_count,
+                    &count, sizeof(count)) != 0) {
+                pros_input_cancel_events(&batch);
+                (void)object_release(&process->object);
+                registers[0] = PROSENJIT_SYSCALL_EBADF;
+                return;
+            }
+
+            rc = pros_input_commit_events(&batch);
+            (void)object_release(&process->object);
+            registers[0] = rc == PROS_INPUT_OK
+                ? PROSENJIT_SYSCALL_OK : PROSENJIT_SYSCALL_EPERM;
             return;
         }
 

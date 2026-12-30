@@ -525,6 +525,15 @@ run_case ap-entry-contract-test tests/ap_entry_contract_test.sh \
   doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
 
 
+run_case generic-dma-implementation kernel/dma.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
+run_case generic-dma-api kernel/include/dma.h \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
+run_case usb-generic-dma-bridge kernel/usb_dma.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
 run_case pci-bar-transaction kernel/pci.c \
   doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
 
@@ -533,6 +542,30 @@ run_case pci-bar-api kernel/include/pci.h \
 
 run_case pci-resource-architecture docs/PCI-RESOURCE-ARCHITECTURE.md \
   doc_check true kernel_build false iso_build false iso_boot false native_build false native_boot false
+run_case usb-descriptor-parser kernel/usb_desc.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
+run_case usb-descriptor-api kernel/include/usb_desc.h \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
+run_case usb-descriptor-host-test tests/usb_desc_test.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
+run_case netdev-registry-kernel kernel/netdev.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
+run_case netdev-registry-api kernel/include/netdev.h \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
+run_case netdev-registry-host-stress tests/netdev_concurrency_test.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
+run_case netdev-registry-test-script scripts/test_netdev_concurrency.sh \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
+run_case xhci-pci-bar-snapshot kernel/usb_xhci.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
+
 
 # Workflow contracts: keep the No-APIC matcher aligned with the current CPUID
 # diagnostic, and ensure the native EDD fixture runs after earlier test failures.
@@ -545,6 +578,11 @@ if grep -Fq 'if ! grep -Fq "ProsenjitOS: APIC MSR access/fault-containment self-
   exit 1
 fi
 grep -Fq "native_build == 'true' && steps.changes.outputs.native_boot == 'true' }}" "$WORKFLOW"
+if grep -Fq 'if: ${{ success() && ((github.event_name == '\''pull_request'\'' && (github.event.pull_request.number == 954' "$WORKFLOW"; then
+  echo "Repeated SMP acceptance must not be silently skipped after an earlier boot failure" >&2
+  exit 1
+fi
+grep -Fq "steps.changes.outputs.iso_boot == 'true' && steps.build_artifacts.outcome == 'success'" "$WORKFLOW"
 if grep -Fq "if: steps.changes.outputs.native_build == 'true' && steps.changes.outputs.native_boot == 'true'" "$WORKFLOW"; then
   echo "Stage-2 EDD fixture must not inherit the implicit success() condition" >&2
   exit 1

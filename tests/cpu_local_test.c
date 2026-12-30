@@ -163,7 +163,24 @@ int main(void)
 
     CHECK(pros_cpu_local_init(&registry, &topology) == PROS_CPU_LOCAL_OK);
     CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_OK);
+    CHECK(pros_cpu_local_validate_retry(&registry, 1000000u) ==
+          PROS_CPU_LOCAL_OK);
+    CHECK(pros_cpu_local_validate_identity(&registry) == PROS_CPU_LOCAL_OK);
     CHECK(registry.count == 3u && registry.bsp_index == 1u);
+    /*
+     * A remote AP timer ISR may hold an odd stats sequence while the BSP
+     * looks up a different startup candidate. Identity lookup must remain
+     * available; the full-state accessor must fail closed on the same sample.
+     */
+    __atomic_store_n(&registry.cpus[0].timer_stats_sequence, 1u,
+                     __ATOMIC_RELEASE);
+    CHECK(pros_cpu_local_candidate_by_id(&registry, 2u) ==
+          &registry.cpus[2]);
+    CHECK(pros_cpu_local_validate_identity(&registry) == PROS_CPU_LOCAL_OK);
+    CHECK(pros_cpu_local_by_id(&registry, 2u) == NULL);
+    __atomic_store_n(&registry.cpus[0].timer_stats_sequence, 2u,
+                     __ATOMIC_RELEASE);
+    CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_OK);
     CHECK(((uintptr_t)&registry.cpus[0] & 63u) == 0u);
     CHECK(((uintptr_t)&registry.cpus[1] & 63u) == 0u);
     CHECK(registry.cpus[0].logical_id == 0u);
@@ -281,6 +298,10 @@ int main(void)
         CHECK(pros_cpu_local_timer_stats_snapshot_retry(cpu, &stats, 512u) ==
               PROS_CPU_LOCAL_EBUSY);
         CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_EBUSY);
+        CHECK(pros_cpu_local_validate_retry(&registry, 512u) ==
+              PROS_CPU_LOCAL_EBUSY);
+        CHECK(pros_cpu_local_validate_retry(&registry, 0u) ==
+              PROS_CPU_LOCAL_EINVAL);
 
         /* A stable even sequence returns one complete tick/EOI pair. */
         __atomic_store_n(&cpu->lapic_timer_eoi_count, 1u, __ATOMIC_RELAXED);

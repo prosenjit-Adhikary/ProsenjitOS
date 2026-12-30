@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include "driver_class.h"
 #include "input.h"
+#include "usb_hid.h"
 
 _Static_assert(sizeof(struct pros_input_event) == 32u,
                "versioned userspace input event ABI changed");
@@ -13,6 +14,10 @@ int main(void)
         fputs("native input decoder/queue tests failed\n", stderr);
         return 1;
     }
-    puts("native input decoder/queue tests passed");
+    if (pros_usb_hid_selftest() != PROS_USB_HID_OK) {
+        fputs("USB HID boot-report decoder tests failed\n", stderr);
+        return 1;
+    }
+    puts("native input and USB HID decoder tests passed");
     return 0;
 }
