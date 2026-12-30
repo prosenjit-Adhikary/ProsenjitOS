@@ -74,6 +74,11 @@ struct pros_vfs_file *pros_file_object_vfs(struct pros_file_object *file)
     return file ? &file->vfs : 0;
 }
 
+struct pros_object *pros_file_object_base(struct pros_file_object *file)
+{
+    return file ? &file->object : 0;
+}
+
 int pros_file_object_close(struct pros_file_object *file)
 {
     if (!file)
