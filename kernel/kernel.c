@@ -3457,6 +3457,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     struct pros_boot_v1_view boot_v1_view;
     const struct pros_boot_v1_bios_edd_path_locator *boot_edd3_locator = 0;
     uint32_t pci_count = 0u;
+    int iommu_rc = PROS_IOMMU_OK;
     if (boot_magic == MULTIBOOT2_BOOT_MAGIC) {
         uintptr_t adapter_storage = (uintptr_t)grub_boot_v1_storage;
         serial_write("ProsenjitOS: GRUB info phys = ");
@@ -5348,7 +5349,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             }
             if (rc != PROS_DRIVER_OK || registered_id == 0u) {
                 serial_write("ProsenjitOS: PCI device registration skipped; rc = ");
-                serial_hex64((uint64_t)(int64_t)rc);
+                serial_hex64((uint64_t)(int64_t)iommu_rc);
                 serial_write("\n");
                 continue;
             }
@@ -5364,10 +5365,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
          * self-test requester IDs never enter a hardware IOMMU domain.
          */
         if (boot_acpi_dmar_valid) {
-            rc = pros_iommu_vtd_init(&boot_acpi_dmar);
-            if (rc == PROS_IOMMU_OK) {
+            iommu_rc = pros_iommu_vtd_init(&boot_acpi_dmar);
+            if (iommu_rc == PROS_IOMMU_OK) {
                 serial_write("ProsenjitOS: Intel VT-d enabled; per-requester IOVA domains active\n");
-            } else if (rc == PROS_IOMMU_ENOTSUP) {
+            } else if (iommu_rc == PROS_IOMMU_ENOTSUP) {
                 serial_write("ProsenjitOS: Intel VT-d topology/capability unsupported; DMA identity fallback is not isolated\n");
             } else {
                 serial_write("ProsenjitOS: FATAL Intel VT-d initialization failed; refusing to continue with uncertain DMA state rc=");
