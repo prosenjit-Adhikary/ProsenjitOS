@@ -12,7 +12,7 @@ With a verified Intel VT-d backend active, the device bus address is an IOVA all
 
 ## Requester identity and domains
 
-The xHCI driver derives a stable requester identity from the controller's PCI vendor/device identifiers and PCI BDF. Every live xHCI DMA allocation, including DCBAA, command/event rings, ERST, scratchpads, slot contexts, and transfer buffers, uses that controller identity. A controller does not inherit a shared USB compatibility-layer identity.
+PCI DMA devices derive a stable requester identity from PCI vendor/device identifiers and BDF. The VT-d backend validates the BDF and vendor/device tuple but does not restrict domains to the xHCI class; storage, network, USB, and other PCI bus masters can use the generic DMA API. The live xHCI path uses its controller identity for DCBAA, command/event rings, ERST, scratchpads, slot contexts, and transfer buffers. A controller does not inherit a shared USB compatibility-layer identity.
 
 Each requester receives a separate VT-d context entry, domain ID, second-level page-table root, and IOVA namespace. Equal IOVA values in two controllers' domains therefore resolve through different page tables.
 
