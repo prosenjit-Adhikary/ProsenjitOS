@@ -1,40 +1,31 @@
 #include "usb_dma.h"
+#include "dma.h"
 #include "memory.h"
+#include "ticket_lock.h"
 
+#define USB_DMA_MAX_ALLOCS PROS_DMA_MAX_ALLOCATIONS
+#define USB_DMA_DEVICE_ID 0x555342444D410001ULL
 #define USB_DMA_PHYS_LIMIT (1ULL << 30)
-#define USB_DMA_MAX_ALLOCS 64u
 
 struct usb_dma_record {
-    uint64_t physical_address;
-    uint64_t page_count;
-    uint64_t allocation_id;
+    struct pros_dma_buffer backing;
     uint8_t active;
 };
 
 static struct usb_dma_record usb_dma_records[USB_DMA_MAX_ALLOCS];
-static uint64_t usb_dma_next_id = 1u;
-static volatile uint32_t usb_dma_lock_word;
-/* Targeted one-shot fault injection used only by the DMA allocator self-test. */
+static struct pros_ticket_lock usb_dma_lock = PROS_TICKET_LOCK_INITIALIZER;
+static const struct pros_dma_device usb_dma_device = {
+    USB_DMA_DEVICE_ID,
+    USB_DMA_PHYS_LIMIT - 1u,
+    0u,
+    USB_DMA_PHYS_LIMIT
+};
 static uint64_t usb_dma_test_fail_free_id;
 static uint32_t usb_dma_test_alloc_fail_after;
 static uint8_t usb_dma_test_alloc_failure_armed;
 
-static void usb_dma_lock(void) {
-    while (__atomic_exchange_n(&usb_dma_lock_word, 1u, __ATOMIC_ACQUIRE) != 0u)
-        __asm__ volatile ("pause");
-}
-static void usb_dma_unlock(void) {
-    __atomic_store_n(&usb_dma_lock_word, 0u, __ATOMIC_RELEASE);
-}
-static int usb_dma_is_power_of_two(uint64_t value) {
-    return value != 0u && (value & (value - 1u)) == 0u;
-}
-static void usb_dma_zero(void *address, uint64_t length) {
-    volatile uint8_t *bytes = (volatile uint8_t *)address;
-    for (uint64_t i = 0u; i < length; ++i)
-        bytes[i] = 0u;
-}
-static void usb_dma_clear_descriptor(struct pros_usb_dma_buffer *buffer) {
+static void usb_dma_clear_descriptor(struct pros_usb_dma_buffer *buffer)
+{
     buffer->physical_address = 0u;
     buffer->virtual_address = 0;
     buffer->size = 0u;
@@ -43,34 +34,69 @@ static void usb_dma_clear_descriptor(struct pros_usb_dma_buffer *buffer) {
     buffer->allocation_id = 0u;
 }
 
+static int usb_dma_descriptor_matches(
+    const struct pros_usb_dma_buffer *buffer,
+    const struct pros_dma_buffer *backing)
+{
+    return buffer && backing &&
+        buffer->physical_address == backing->physical_address &&
+        buffer->virtual_address == backing->virtual_address &&
+        buffer->size == backing->size &&
+        buffer->allocation_size == backing->allocation_size &&
+        buffer->page_count == backing->page_count &&
+        buffer->allocation_id == backing->allocation_id;
+}
+
+static uint32_t usb_dma_find_locked(
+    const struct pros_usb_dma_buffer *buffer)
+{
+    if (!buffer || buffer->physical_address == 0u ||
+        !buffer->virtual_address || buffer->size == 0u ||
+        buffer->allocation_size == 0u || buffer->page_count == 0u ||
+        buffer->allocation_id == 0u)
+        return USB_DMA_MAX_ALLOCS;
+
+    for (uint32_t i = 0u; i < USB_DMA_MAX_ALLOCS; ++i) {
+        if (usb_dma_records[i].active &&
+            usb_dma_descriptor_matches(buffer, &usb_dma_records[i].backing))
+            return i;
+    }
+    return USB_DMA_MAX_ALLOCS;
+}
+
+/*
+ * Compatibility bridge for the existing xHCI code. Each legacy USB
+ * allocation is backed by the generic DMA registry and pinned before its
+ * address is returned to a controller. The xHCI teardown path must still
+ * stop/quiesce the controller before calling free.
+ *
+ * This transitional bridge uses one kernel-owned USB DMA identity because
+ * the legacy API has no controller argument. Controller-specific identities
+ * and independent isolation are introduced when xHCI call sites migrate.
+ *
+ * Lock order: USB compatibility registry -> generic DMA registry -> PMM.
+ */
 int pros_usb_dma_alloc(uint64_t size, uint64_t alignment,
-                       struct pros_usb_dma_buffer *buffer) {
-    uint64_t page_count, alignment_pages, allocation_size, physical, id;
+                       struct pros_usb_dma_buffer *buffer)
+{
+    struct pros_dma_buffer backing;
+    uint64_t irq_flags;
     uint32_t slot = USB_DMA_MAX_ALLOCS;
+    int rc;
 
     if (!buffer)
         return PROS_USB_DMA_EINVAL;
     usb_dma_clear_descriptor(buffer);
-    if (size == 0u || alignment < PROSENJIT_PAGE_SIZE ||
-        !usb_dma_is_power_of_two(alignment) ||
-        (alignment & (PROSENJIT_PAGE_SIZE - 1u)) != 0u ||
-        size > UINT64_MAX - (PROSENJIT_PAGE_SIZE - 1u))
+    if (size == 0u || size >= USB_DMA_PHYS_LIMIT ||
+        alignment < PROSENJIT_PAGE_SIZE ||
+        alignment > USB_DMA_PHYS_LIMIT)
         return PROS_USB_DMA_EINVAL;
 
-    page_count = (size + PROSENJIT_PAGE_SIZE - 1u) /
-                 PROSENJIT_PAGE_SIZE;
-    alignment_pages = alignment / PROSENJIT_PAGE_SIZE;
-    if (page_count == 0u || page_count > USB_DMA_PHYS_LIMIT /
-                                           PROSENJIT_PAGE_SIZE ||
-        page_count > UINT64_MAX / PROSENJIT_PAGE_SIZE)
-        return PROS_USB_DMA_EINVAL;
-    allocation_size = page_count * PROSENJIT_PAGE_SIZE;
-
-    usb_dma_lock();
+    irq_flags = pros_ticket_lock_acquire(&usb_dma_lock);
     if (usb_dma_test_alloc_failure_armed) {
         if (usb_dma_test_alloc_fail_after == 0u) {
             usb_dma_test_alloc_failure_armed = 0u;
-            usb_dma_unlock();
+            pros_ticket_lock_release(&usb_dma_lock, irq_flags);
             return PROS_USB_DMA_ENOMEM;
         }
         --usb_dma_test_alloc_fail_after;
@@ -82,50 +108,42 @@ int pros_usb_dma_alloc(uint64_t size, uint64_t alignment,
         }
     }
     if (slot == USB_DMA_MAX_ALLOCS) {
-        usb_dma_unlock();
+        pros_ticket_lock_release(&usb_dma_lock, irq_flags);
         return PROS_USB_DMA_ENOMEM;
     }
 
-    physical = physical_page_alloc_contiguous_below(page_count, alignment_pages,
-                                                    USB_DMA_PHYS_LIMIT);
-    if (physical == 0u) {
-        usb_dma_unlock();
-        return PROS_USB_DMA_ENOMEM;
+    rc = pros_dma_alloc(&usb_dma_device, size, alignment, &backing);
+    if (rc != PROS_DMA_OK) {
+        pros_ticket_lock_release(&usb_dma_lock, irq_flags);
+        return rc == PROS_DMA_ENOMEM ? PROS_USB_DMA_ENOMEM :
+                                       PROS_USB_DMA_EINVAL;
     }
-    if (physical >= USB_DMA_PHYS_LIMIT ||
-        allocation_size > USB_DMA_PHYS_LIMIT - physical ||
-        (physical & (alignment - 1u)) != 0u) {
-        (void)physical_page_free_contiguous(physical, page_count);
-        usb_dma_unlock();
+    /* Pin before exposing a DMA address to any controller. */
+    rc = pros_dma_pin(&usb_dma_device, &backing);
+    if (rc != PROS_DMA_OK) {
+        (void)pros_dma_free(&backing);
+        pros_ticket_lock_release(&usb_dma_lock, irq_flags);
         return PROS_USB_DMA_ESTATE;
     }
 
-    /* DMA remains restricted to the legacy low 1-GiB bus-address window. */
-    usb_dma_zero((void *)(uintptr_t)physical, allocation_size);
-    id = usb_dma_next_id;
-    if (id == 0u) {
-        (void)physical_page_free_contiguous(physical, page_count);
-        usb_dma_unlock();
-        return PROS_USB_DMA_ESTATE;
-    }
-    /* Never wrap/reuse an ownership token: exhaustion permanently fails closed. */
-    usb_dma_next_id = (id == UINT64_MAX) ? 0u : id + 1u;
-    usb_dma_records[slot].physical_address = physical;
-    usb_dma_records[slot].page_count = page_count;
-    usb_dma_records[slot].allocation_id = id;
+    usb_dma_records[slot].backing = backing;
     usb_dma_records[slot].active = 1u;
-    buffer->physical_address = physical;
-    buffer->virtual_address = (void *)(uintptr_t)physical;
-    buffer->size = size;
-    buffer->allocation_size = allocation_size;
-    buffer->page_count = page_count;
-    buffer->allocation_id = id;
-    usb_dma_unlock();
+    buffer->physical_address = backing.physical_address;
+    buffer->virtual_address = backing.virtual_address;
+    buffer->size = backing.size;
+    buffer->allocation_size = backing.allocation_size;
+    buffer->page_count = backing.page_count;
+    buffer->allocation_id = backing.allocation_id;
+    pros_ticket_lock_release(&usb_dma_lock, irq_flags);
     return PROS_USB_DMA_OK;
 }
 
-int pros_usb_dma_free(struct pros_usb_dma_buffer *buffer) {
-    uint32_t slot = USB_DMA_MAX_ALLOCS;
+int pros_usb_dma_free(struct pros_usb_dma_buffer *buffer)
+{
+    uint64_t irq_flags;
+    uint32_t slot;
+    int rc;
+
     if (!buffer || buffer->physical_address == 0u ||
         !buffer->virtual_address || buffer->size == 0u ||
         buffer->allocation_size == 0u || buffer->page_count == 0u ||
@@ -138,108 +156,87 @@ int pros_usb_dma_free(struct pros_usb_dma_buffer *buffer) {
             (void *)(uintptr_t)buffer->physical_address)
         return PROS_USB_DMA_EINVAL;
 
-    usb_dma_lock();
-    for (uint32_t i = 0u; i < USB_DMA_MAX_ALLOCS; ++i) {
-        if (usb_dma_records[i].active &&
-            usb_dma_records[i].physical_address == buffer->physical_address &&
-            usb_dma_records[i].page_count == buffer->page_count &&
-            usb_dma_records[i].allocation_id == buffer->allocation_id) {
-            slot = i;
-            break;
-        }
-    }
+    irq_flags = pros_ticket_lock_acquire(&usb_dma_lock);
+    slot = usb_dma_find_locked(buffer);
     if (slot == USB_DMA_MAX_ALLOCS) {
-        usb_dma_unlock();
+        pros_ticket_lock_release(&usb_dma_lock, irq_flags);
         return PROS_USB_DMA_ESTATE;
     }
-
-    /* Deterministically exercise the retry contract without freeing the pages. */
     if (__atomic_load_n(&usb_dma_test_fail_free_id, __ATOMIC_ACQUIRE) ==
         buffer->allocation_id) {
         __atomic_store_n(&usb_dma_test_fail_free_id, 0u, __ATOMIC_RELEASE);
-        usb_dma_unlock();
+        pros_ticket_lock_release(&usb_dma_lock, irq_flags);
         return PROS_USB_DMA_ESTATE;
     }
 
-    /* Scrub the full rounded allocation before returning pages to the allocator. */
-    usb_dma_zero(buffer->virtual_address, buffer->allocation_size);
-    if (physical_page_free_contiguous(buffer->physical_address,
-                                      buffer->page_count) != 0) {
-        usb_dma_unlock();
+    rc = pros_dma_unpin(&usb_dma_device, &usb_dma_records[slot].backing);
+    if (rc != PROS_DMA_OK) {
+        pros_ticket_lock_release(&usb_dma_lock, irq_flags);
         return PROS_USB_DMA_ESTATE;
     }
+    rc = pros_dma_free(&usb_dma_records[slot].backing);
+    if (rc != PROS_DMA_OK) {
+        /* Preserve the legacy retry contract if PMM refuses to return pages. */
+        (void)pros_dma_pin(&usb_dma_device, &usb_dma_records[slot].backing);
+        pros_ticket_lock_release(&usb_dma_lock, irq_flags);
+        return PROS_USB_DMA_ESTATE;
+    }
+
     usb_dma_records[slot].active = 0u;
-    usb_dma_records[slot].physical_address = 0u;
-    usb_dma_records[slot].page_count = 0u;
-    usb_dma_records[slot].allocation_id = 0u;
     usb_dma_clear_descriptor(buffer);
-    usb_dma_unlock();
+    pros_ticket_lock_release(&usb_dma_lock, irq_flags);
     return PROS_USB_DMA_OK;
 }
 
-
-/*
- * Arm one deterministic free failure for an active allocation. This test seam
- * validates the complete ownership token while holding the allocator lock;
- * the failure is consumed by the next matching pros_usb_dma_free() call.
- */
 int pros_usb_dma_test_fail_next_free(
-    const struct pros_usb_dma_buffer *buffer) {
-    uint32_t slot = USB_DMA_MAX_ALLOCS;
+    const struct pros_usb_dma_buffer *buffer)
+{
+    uint64_t irq_flags;
+    uint32_t slot;
 
     if (!buffer || buffer->physical_address == 0u ||
         buffer->allocation_id == 0u)
         return PROS_USB_DMA_EINVAL;
 
-    usb_dma_lock();
+    irq_flags = pros_ticket_lock_acquire(&usb_dma_lock);
     if (__atomic_load_n(&usb_dma_test_fail_free_id, __ATOMIC_ACQUIRE) != 0u) {
-        usb_dma_unlock();
+        pros_ticket_lock_release(&usb_dma_lock, irq_flags);
         return PROS_USB_DMA_ESTATE;
     }
-    for (uint32_t i = 0u; i < USB_DMA_MAX_ALLOCS; ++i) {
-        if (usb_dma_records[i].active &&
-            usb_dma_records[i].physical_address == buffer->physical_address &&
-            usb_dma_records[i].page_count == buffer->page_count &&
-            usb_dma_records[i].allocation_id == buffer->allocation_id) {
-            slot = i;
-            break;
-        }
-    }
+    slot = usb_dma_find_locked(buffer);
     if (slot == USB_DMA_MAX_ALLOCS) {
-        usb_dma_unlock();
+        pros_ticket_lock_release(&usb_dma_lock, irq_flags);
         return PROS_USB_DMA_ESTATE;
     }
     __atomic_store_n(&usb_dma_test_fail_free_id, buffer->allocation_id,
                      __ATOMIC_RELEASE);
-    usb_dma_unlock();
+    pros_ticket_lock_release(&usb_dma_lock, irq_flags);
     return PROS_USB_DMA_OK;
 }
 
-/*
- * One-shot allocation exhaustion seam. The counter counts allocation calls
- * allowed through before the next call returns ENOMEM; it is protected by
- * the same allocator lock as the allocation registry.
- */
-int pros_usb_dma_test_fail_alloc_after(uint32_t successful_allocations) {
-    usb_dma_lock();
+int pros_usb_dma_test_fail_alloc_after(uint32_t successful_allocations)
+{
+    uint64_t irq_flags = pros_ticket_lock_acquire(&usb_dma_lock);
     if (usb_dma_test_alloc_failure_armed) {
-        usb_dma_unlock();
+        pros_ticket_lock_release(&usb_dma_lock, irq_flags);
         return PROS_USB_DMA_ESTATE;
     }
     usb_dma_test_alloc_fail_after = successful_allocations;
     usb_dma_test_alloc_failure_armed = 1u;
-    usb_dma_unlock();
+    pros_ticket_lock_release(&usb_dma_lock, irq_flags);
     return PROS_USB_DMA_OK;
 }
 
-void pros_usb_dma_test_clear_alloc_failure(void) {
-    usb_dma_lock();
+void pros_usb_dma_test_clear_alloc_failure(void)
+{
+    uint64_t irq_flags = pros_ticket_lock_acquire(&usb_dma_lock);
     usb_dma_test_alloc_fail_after = 0u;
     usb_dma_test_alloc_failure_armed = 0u;
-    usb_dma_unlock();
+    pros_ticket_lock_release(&usb_dma_lock, irq_flags);
 }
 
-int pros_usb_dma_selftest(void) {
+int pros_usb_dma_selftest(void)
+{
     struct pros_usb_dma_buffer buffer, stale, replacement, retry;
     volatile uint8_t *bytes;
     uint64_t free_before = physical_memory_free_pages();
@@ -288,15 +285,20 @@ int pros_usb_dma_selftest(void) {
 
     if (pros_usb_dma_alloc(4096u, 4096u, &retry) != PROS_USB_DMA_OK)
         return -12;
-    __atomic_store_n(&usb_dma_test_fail_free_id, retry.allocation_id,
-                     __ATOMIC_RELEASE);
-    if (pros_usb_dma_free(&retry) != PROS_USB_DMA_ESTATE ||
+    if (pros_usb_dma_test_fail_next_free(&retry) != PROS_USB_DMA_OK ||
+        pros_usb_dma_free(&retry) != PROS_USB_DMA_ESTATE ||
         retry.physical_address == 0u || retry.allocation_id == 0u)
         return -13;
     if (pros_usb_dma_free(&retry) != PROS_USB_DMA_OK ||
         retry.physical_address != 0u || retry.allocation_id != 0u)
         return -14;
 
+    if (pros_usb_dma_test_fail_alloc_after(0u) != PROS_USB_DMA_OK ||
+        pros_usb_dma_alloc(4096u, 4096u, &retry) != PROS_USB_DMA_ENOMEM ||
+        retry.physical_address != 0u)
+        return -15;
+    pros_usb_dma_test_clear_alloc_failure();
+
     return physical_memory_free_pages() == free_before ?
-           PROS_USB_DMA_OK : -15;
+           PROS_USB_DMA_OK : -16;
 }
