@@ -347,6 +347,26 @@ int pros_usb_dma_selftest(void)
     if (pros_usb_dma_free(&buffer) != PROS_USB_DMA_EINVAL)
         return -10;
 
+    {
+        struct pros_usb_dma_buffer controller_a, controller_b, forged;
+        const uint64_t id_a = 0x5848434900010001ULL;
+        const uint64_t id_b = 0x5848434900010002ULL;
+        if (pros_usb_dma_alloc_for_device(id_a, 4096u, 4096u,
+                                          &controller_a) != PROS_USB_DMA_OK ||
+            pros_usb_dma_alloc_for_device(id_b, 4096u, 4096u,
+                                          &controller_b) != PROS_USB_DMA_OK ||
+            controller_a.device_id != id_a ||
+            controller_b.device_id != id_b ||
+            controller_a.device_id == controller_b.device_id)
+            return -18;
+        forged = controller_a;
+        forged.device_id = id_b;
+        if (pros_usb_dma_free(&forged) != PROS_USB_DMA_ESTATE ||
+            pros_usb_dma_free(&controller_a) != PROS_USB_DMA_OK ||
+            pros_usb_dma_free(&controller_b) != PROS_USB_DMA_OK)
+            return -19;
+    }
+
     if (pros_usb_dma_alloc(0u, 4096u, &buffer) != PROS_USB_DMA_EINVAL ||
         pros_usb_dma_alloc(4096u, 3000u, &buffer) != PROS_USB_DMA_EINVAL ||
         pros_usb_dma_alloc(UINT64_MAX, 4096u, &buffer) != PROS_USB_DMA_EINVAL)
