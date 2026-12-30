@@ -901,9 +901,12 @@ jobs:
         run: |
           set +e
           timeout -k 2s 30s qemu-system-x86_64 \
+            -machine pc \
             -m 1536M \
             -smp 2 \
-            -drive format=raw,file=build/prosenjit-native-bios.img,if=ide \
+            -drive if=none,id=nativeboot,format=raw,file=build/prosenjit-native-bios.img \
+            -device isa-ide,id=legacyide \
+            -device ide-hd,drive=nativeboot,bus=legacyide.0,bootindex=0 \
             -device qemu-xhci,id=usb \
             -display none \
             -serial stdio \
