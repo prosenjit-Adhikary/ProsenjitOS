@@ -4883,6 +4883,18 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 if (process_root) (void)vfs_vnode_put(process_root);
                 native_storage_fail("initial process VFS context acquisition", -11);
             }
+            /*
+             * process_selftest() also clears the CPU-current process slot.
+             * Process-scoped VFS authorization deliberately does not infer a
+             * kernel identity, so publish init_process as current only for
+             * this process-context lookup/chdir validation.
+             */
+            process_set_current(&init_process);
+            if (process_current() != &init_process) {
+                (void)vfs_vnode_put(process_cwd);
+                (void)vfs_vnode_put(process_root);
+                native_storage_fail("initial process current-context publication", -15);
+            }
             lookup_rc = vfs_process_path_lookup(
                 process_mount, process_root, process_cwd, "/", &resolved);
             if (lookup_rc != PROS_VFS_OK || resolved != process_root) {
@@ -4912,6 +4924,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
         if (process_chdir(&init_process, "/") != 0)
             native_storage_fail("initial process root-bounded chdir", -14);
+        process_set_current(0);
+        if (process_current() != 0)
+            native_storage_fail("initial process current-context release", -16);
         serial_write("ProsenjitOS: production ProsenjitFS root mounted; init root/cwd attached, bounded lookup and chdir passed\n");
     }
 
