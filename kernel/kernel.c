@@ -124,6 +124,8 @@ static struct pros_pci_device pci_inventory[PROS_PCI_MAX_DEVICES];
 static struct pros_ata_pio native_root_ata;
 /* Published after boot-protocol validation; used by the post-bootstrap SMP handoff. */
 static uint8_t native_storage_boot;
+/* TEST_BOOT sets this only after a persistent-root file fixture is seeded. */
+static uint8_t native_rootfs_syscall_fixture_ready;
 /* The first signed native process and its thread outlive kernel_main's stack. */
 #ifndef PROSENJIT_TEST_BOOT
 static struct pros_process native_init_process;
@@ -4951,6 +4953,38 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 native_storage_fail("initial process root/cwd attachment", attach_rc);
             }
         }
+#ifdef PROSENJIT_TEST_BOOT
+        /*
+         * Seed a process-owned file on the real persistent ProsenjitFS root.
+         * The CPL3 fixture below consumes it through the public syscall ABI;
+         * ISO/initramfs boots deliberately leave the feature flag clear.
+         */
+        {
+            static const uint8_t syscall_seed[] = { 'r', 'o', 'o', 't', 'f', 's' };
+            if (!init_process.fs_identity_valid ||
+                vfs_kernel_file_open(init_process.root_mount,
+                    "/rootfs-syscall-test.txt",
+                    PROS_VFS_O_WRITE | PROS_VFS_O_CREATE,
+                    &native_file) != PROS_VFS_OK) {
+                native_storage_fail("RootFS syscall acceptance fixture open", -31);
+            }
+            done = 0u;
+            native_rc = vfs_file_write(&native_file, syscall_seed,
+                                       sizeof(syscall_seed), &done);
+            if (native_rc != PROS_VFS_OK || done != sizeof(syscall_seed) ||
+                vfs_file_truncate(&native_file, sizeof(syscall_seed)) !=
+                    PROS_VFS_OK ||
+                vfs_file_close(&native_file) != PROS_VFS_OK ||
+                vfs_kernel_chown(init_process.root_mount,
+                    "/rootfs-syscall-test.txt", init_process.fs_uid,
+                    init_process.fs_gid) != PROS_VFS_OK ||
+                vfs_kernel_chmod(init_process.root_mount,
+                    "/rootfs-syscall-test.txt", 0600u) != PROS_VFS_OK) {
+                native_storage_fail("RootFS syscall acceptance fixture seed/metadata", -32);
+            }
+            native_rootfs_syscall_fixture_ready = 1u;
+        }
+#endif
 
         {
             struct pros_vfs_mount *process_mount = 0;
@@ -5796,6 +5830,23 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
 
     for (uint64_t i = 0; i < PROSENJIT_PAGE_SIZE; ++i)
         ((uint8_t *)(uintptr_t)user_data_page)[i] = 0;
+
+    if (native_rootfs_syscall_fixture_ready) {
+        static const char syscall_path[] = "rootfs-syscall-test.txt";
+        static const char syscall_chdir[] = "/";
+        static const char syscall_original[] = "rootfs";
+        static const char syscall_suffix[] = "-io";
+        volatile uint8_t *fixture = (volatile uint8_t *)(uintptr_t)user_data_page;
+        fixture[112] = 1u;
+        for (uint32_t i = 0u; i < sizeof(syscall_path); ++i)
+            fixture[128u + i] = (uint8_t)syscall_path[i];
+        for (uint32_t i = 0u; i < sizeof(syscall_original); ++i)
+            fixture[160u + i] = (uint8_t)syscall_original[i];
+        for (uint32_t i = 0u; i < sizeof(syscall_suffix); ++i)
+            fixture[176u + i] = (uint8_t)syscall_suffix[i];
+        for (uint32_t i = 0u; i < sizeof(syscall_chdir); ++i)
+            fixture[192u + i] = (uint8_t)syscall_chdir[i];
+    }
 
     if (address_space_map_user_page_owned(&init_process.address_space,
                                           PROSENJIT_USER_TEST_VA,
