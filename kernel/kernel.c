@@ -146,6 +146,8 @@ static struct pros_boot_v1_mmap_entry
 static struct pros_boot_v1_module_entry
     boot_acpi_snapshot_modules[PROSENJIT_BOOT_V1_MAX_MODULES];
 static struct pros_boot_v1_view boot_acpi_snapshot_view;
+/* EDD3 bytes are borrowed from the low-memory handoff; retain an owned copy before paging drops that identity map. */
+static struct pros_boot_v1_bios_edd_path_locator boot_edd3_locator_snapshot;
 static uint8_t boot_acpi_snapshot_valid;
 static struct pros_cpu_features boot_cpu_features;
 static uint8_t boot_cpu_physical_bits;
@@ -3382,6 +3384,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 serial_write("ProsenjitOS: ERROR invalid BIOS EDD 3.0 path locator\n");
                 for (;;) __asm__ volatile ("cli; hlt");
             }
+            /* The Boot Protocol view borrows its payload at 0x6000. paging_init()
+             * removes that low-memory identity mapping, but native storage
+             * resolves this locator later. Retain the fully validated bytes
+             * in kernel-owned storage before the handoff mapping disappears. */
+            boot_edd3_locator_snapshot = *boot_edd3_locator;
+            boot_edd3_locator = &boot_edd3_locator_snapshot;
             serial_write("ProsenjitOS: BIOS EDD 3.0 path hint validated; live PCI match deferred\n");
         }
         acpi_capture_boot_rsdp(original_boot_magic, original_boot_info,
