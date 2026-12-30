@@ -783,7 +783,7 @@ static int thread_is_queued_locked(const struct pros_thread *thread)
 {
     return thread && (thread == runq_head || thread->next || thread->prev);
 }
-static int thread_is_queued(const struct pros_thread *thread)
+int thread_is_queued(const struct pros_thread *thread)
 {
     uint64_t flags = thread_runq_lock_acquire();
     int queued = thread_is_queued_locked(thread);
