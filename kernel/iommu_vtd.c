@@ -175,6 +175,40 @@ static uint32_t vtd_gcmd_status(void)
     return vtd_read32(VTD_REG_GSTS) & 0x96FFFFFFu;
 }
 
+static int vtd_disable_translation(void)
+{
+    if ((vtd_read32(VTD_REG_GSTS) & VTD_GSTS_TES) == 0u)
+        return 0;
+    vtd_write32(VTD_REG_GCMD, vtd_gcmd_status() & ~VTD_GCMD_TE);
+    return vtd_wait32(VTD_REG_GSTS, VTD_GSTS_TES, 0u);
+}
+
+static int vtd_disable_all_units(const struct pros_dmar_info *dmar)
+{
+    struct pros_pci_device devices[PROS_PCI_MAX_DEVICES];
+    uint32_t device_count = 0u;
+    if (!dmar || dmar->unit_count == 0u)
+        return -1;
+    if (pci_scan(devices, PROS_PCI_MAX_DEVICES, &device_count) != PROS_PCI_OK)
+        return -1;
+    for (uint32_t i = 0u; i < device_count; ++i)
+        if (pci_disable_bus_master(&devices[i]) != PROS_PCI_OK)
+            return -1;
+
+    for (uint32_t i = 0u; i < dmar->unit_count; ++i) {
+        uint64_t va = 0u;
+        if (paging_map_mmio_region(dmar->units[i].register_base,
+                                   VTD_MMIO_BYTES, &va) != 0)
+            return -1;
+        vtd_regs = (volatile uint8_t *)(uintptr_t)va;
+        if (vtd_disable_translation() != 0)
+            return -1;
+        paging_unmap_mmio_region(va, VTD_MMIO_BYTES);
+        vtd_regs = 0;
+    }
+    return 0;
+}
+
 static int vtd_flush_write_buffer(void)
 {
     uint32_t command;
@@ -497,6 +531,15 @@ static int vtd_backend_enable(void *context)
     vtd_version_major = (uint8_t)((version >> VTD_VER_MAJOR_SHIFT) & 0xFu);
     cap = vtd_read64(VTD_REG_CAP);
     ecap = vtd_read64(VTD_REG_ECAP);
+    if ((vtd_read32(VTD_REG_GSTS) &
+         (VTD_GSTS_QIES | VTD_GSTS_IRES)) != 0u) {
+        if (vtd_disable_translation() != 0)
+            return -1;
+        paging_unmap_mmio_region(vtd_mmio_va, VTD_MMIO_BYTES);
+        vtd_regs = 0;
+        vtd_mmio_va = 0u;
+        return PROS_IOMMU_ENOTSUP;
+    }
     if (vtd_version_major > 5u ||
         (vtd_version_major == 1u &&
          (cap & (VTD_CAP_DRD | VTD_CAP_DWD)) !=
@@ -504,6 +547,8 @@ static int vtd_backend_enable(void *context)
         (((cap >> VTD_CAP_SAGAW_SHIFT) & 0x1Fu) & (1u << 2)) == 0u ||
         ((cap >> VTD_CAP_MGAW_SHIFT) & 0x3Fu) < 47u ||
         (cap & (1ULL << 7)) != 0u) {
+        if (vtd_disable_translation() != 0)
+            return -1;
         paging_unmap_mmio_region(vtd_mmio_va, VTD_MMIO_BYTES);
         vtd_regs = 0;
         vtd_mmio_va = 0u;
@@ -518,21 +563,8 @@ static int vtd_backend_enable(void *context)
         return -1;
     }
 
-    {
-        uint32_t status = vtd_read32(VTD_REG_GSTS);
-        if ((status & (VTD_GSTS_QIES | VTD_GSTS_IRES)) != 0u) {
-            paging_unmap_mmio_region(vtd_mmio_va, VTD_MMIO_BYTES);
-            vtd_regs = 0;
-            vtd_mmio_va = 0u;
-            return PROS_IOMMU_ENOTSUP;
-        }
-        if ((status & VTD_GSTS_TES) != 0u) {
-            uint32_t command = vtd_gcmd_status() & ~VTD_GCMD_TE;
-            vtd_write32(VTD_REG_GCMD, command);
-            if (vtd_wait32(VTD_REG_GSTS, VTD_GSTS_TES, 0u) != 0)
-                return -1;
-        }
-    }
+    if (vtd_disable_translation() != 0)
+        return -1;
 
     vtd_root_phys = vtd_alloc_page();
     if (!vtd_root_phys) {
@@ -584,9 +616,13 @@ static const struct pros_iommu_backend vtd_backend = {
 
 int pros_iommu_vtd_init(const struct pros_dmar_info *dmar)
 {
-    if (!dmar || dmar->unit_count != 1u || dmar->rmrr_count != 0u ||
-        !dmar->units[0].include_all || dmar->units[0].segment != 0u)
-        return PROS_IOMMU_ENOTSUP;
+    if (!dmar)
+        return PROS_IOMMU_EINVAL;
+    if (dmar->unit_count != 1u || dmar->rmrr_count != 0u ||
+        !dmar->units[0].include_all || dmar->units[0].segment != 0u) {
+        return vtd_disable_all_units(dmar) == 0 ?
+            PROS_IOMMU_ENOTSUP : PROS_IOMMU_EIO;
+    }
     vtd_dmar = *dmar;
     return pros_iommu_register_backend(&vtd_backend);
 }
