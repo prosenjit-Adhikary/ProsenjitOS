@@ -117,6 +117,7 @@ uint32_t thread_state(const struct pros_thread *thread);
 int thread_enqueue(struct pros_thread *thread);
 /* Publish a CPU-pinned bootstrap task ahead of ordinary runnable work. */
 int thread_enqueue_first(struct pros_thread *thread);
+int thread_is_queued(const struct pros_thread *thread);
 /* Retire the bootstrap context and idle until an interrupt schedules a task. */
 __attribute__((noreturn)) void thread_scheduler_idle(void);
 /* Unpinned compatibility dequeue; only valid during single-CPU bootstrap. */
