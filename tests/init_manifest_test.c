@@ -93,6 +93,24 @@ int main(void)
         if (pros_init_manifest_verify(&parsed, image, sizeof(image)) !=
             PROS_INIT_MANIFEST_ESIGNATURE)
             return 29;
+
+        /* Even a trusted signer cannot select an ABI the kernel does not implement. */
+        put_le32(trusted_bytes + 28u, PROS_INIT_ABI_MAJOR + 1u);
+        if (pros_init_manifest_parse(trusted_bytes, sizeof(trusted_bytes),
+                                     &parsed) != PROS_INIT_MANIFEST_OK ||
+            pros_init_manifest_verify(&parsed, image, sizeof(image)) !=
+                PROS_INIT_MANIFEST_EABI_UNSUPPORTED)
+            return 31;
+        for (uint32_t i = 0u; i < sizeof(bytes); ++i)
+            trusted_bytes[i] = bytes[i];
+        for (uint32_t i = 0u; i < sizeof(project_key_id); ++i)
+            trusted_bytes[44u + i] = project_key_id[i];
+        put_le32(trusted_bytes + 32u, PROS_INIT_ABI_MINOR + 1u);
+        if (pros_init_manifest_parse(trusted_bytes, sizeof(trusted_bytes),
+                                     &parsed) != PROS_INIT_MANIFEST_OK ||
+            pros_init_manifest_verify(&parsed, image, sizeof(image)) !=
+                PROS_INIT_MANIFEST_EABI_UNSUPPORTED)
+            return 32;
     }
     /* Rebind parsed to the long-lived original buffer; trusted_bytes was scoped above. */
     if (pros_init_manifest_parse(bytes, sizeof(bytes), &parsed) !=
