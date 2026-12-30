@@ -455,3 +455,6 @@ grep -Fq 'thread_bootstrap_admission_closed_locked(process)' "$T"
 grep -Fq 'thread_bootstrap_retired_process, retire_process' "$T"
 grep -Fq 'current_process == (uint64_t)(uintptr_t)process' "$T"
 grep -Fq 'thread_bootstrap_admission_closed_locked(saved_process)' "$T"
+
+# The final thread-registry publication must recheck the retirement fence.
+test "$(grep -c 'thread_bootstrap_admission_closed_locked(process)' "$T")" -ge 2

@@ -1039,8 +1039,15 @@ static int thread_initialize(struct pros_thread *thread,
 
     duplicate = 0;
     registry_flags = thread_registry_lock_acquire();
-    for (struct pros_thread *existing = thread_registry; existing;
-         existing = existing->registry_next) {
+    /*
+     * Recheck at the publication point. Retirement may have published its
+     * tombstone while this thread was allocating its stack; a preflight-only
+     * check would allow a late process-thread registration after quiescence.
+     */
+    if (thread_bootstrap_admission_closed_locked(process))
+        duplicate = 1;
+    for (struct pros_thread *existing = thread_registry;
+         existing && !duplicate; existing = existing->registry_next) {
         if (existing == thread ||
             (existing->tid == tid && existing->state != PROS_THREAD_DEAD)) {
             duplicate = 1;
