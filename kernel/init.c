@@ -205,8 +205,15 @@ int pros_init_start(struct pros_process *process,
     }
 
     if (thread_enqueue(thread) != 0) {
-        (void)thread_reap_process(process);
-        (void)pros_elf_unload(process, result);
+        /*
+         * Enqueue may reject a fully initialized READY thread. Mark every
+         * process thread dead and remove any partial queue publication before
+         * attempting to release its user image. Never unload an address space
+         * while a registered thread can still reference its user mappings.
+         */
+        if (thread_terminate_process(process) == 0 &&
+            thread_reap_process(process) == 0)
+            (void)pros_elf_unload(process, result);
         return PROS_INIT_EIO;
     }
 
