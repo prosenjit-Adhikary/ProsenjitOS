@@ -40,10 +40,8 @@ def make_prefix(image: bytes, key_id: bytes, major: int,
         raise ValueError("image must be 1 byte to 16 MiB")
     if len(key_id) != 16 or not any(key_id):
         raise ValueError("key ID must be 16 nonzero bytes")
-    if not 1 <= major <= 0xFFFFFFFF:
-        raise ValueError("ABI major must be nonzero uint32")
-    if not 0 <= minor <= 0xFFFFFFFF:
-        raise ValueError("ABI minor must be uint32")
+    if major != 1 or minor != 0:
+        raise ValueError("unsupported init ABI; this kernel supports ABI 1.0 only")
     if not 1 <= sequence <= 0xFFFFFFFFFFFFFFFF:
         raise ValueError("release sequence must be nonzero uint64")
 
