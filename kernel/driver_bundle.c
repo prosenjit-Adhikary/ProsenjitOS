@@ -693,6 +693,7 @@ int pros_driver_bundle_selftest(void) {
         struct pros_compat_package package;
         struct pros_driver_bundle_entry imported;
         uint32_t imported_id = 0;
+        uint32_t expected_reclaimed_tail_id = 0u;
 
         input.data = import_bytes;
         input.length = sizeof(import_bytes) - 1u;
@@ -890,6 +891,12 @@ int pros_driver_bundle_selftest(void) {
                         selected_v4 != package_v3_id ||
                         score_v4 < 100)
                         return -16;
+                    /*
+                     * The next failed import allocates the following tail
+                     * slot. Its rollback must reclaim that exact slot, while
+                     * the earlier verified imported_id remains live.
+                     */
+                    expected_reclaimed_tail_id = package_v4_id + 1u;
                 }
             }
         }
@@ -912,11 +919,15 @@ int pros_driver_bundle_selftest(void) {
          */
         {
             uint32_t reclaimed_id = 0;
-            if (pros_driver_compat_register_package(
+            if (expected_reclaimed_tail_id == 0u ||
+                pros_driver_compat_register_package(
                     PROS_COMPAT_PACKAGE_INF, PROS_COMPAT_MODEL_WDM,
                     "offline-reclaim.inf", &import_id, 1u, 0u,
                     &reclaimed_id) != PROS_DRIVER_OK ||
-                reclaimed_id != imported_id ||
+                reclaimed_id != expected_reclaimed_tail_id ||
+                pros_driver_compat_get_package(imported_id, &package) !=
+                    PROS_DRIVER_OK ||
+                package.tx_state != PROS_COMPAT_TX_VERIFIED ||
                 pros_driver_compat_unregister_package(reclaimed_id) !=
                     PROS_DRIVER_OK)
                 return -13;
