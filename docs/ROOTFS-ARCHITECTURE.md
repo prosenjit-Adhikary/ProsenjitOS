@@ -79,6 +79,8 @@ Open flags are `PROSENJIT_OPEN_READ`, `PROSENJIT_OPEN_WRITE`, `PROSENJIT_OPEN_CR
 
 Each file I/O syscall is bounded to 4096 bytes. The kernel validates the complete user range and copies through the address-space-aware usercopy helpers; it never passes a user pointer directly to a filesystem provider. Process opens resolve absolute names from the process root and relative names from cwd. Creation resolves the parent through that same process-rooted view and holds the namespace transaction across lookup, create, and open. Directory handles are opened and enumerated through the process-rooted view; each `DIR_READ` returns one fixed-size ABI dirent, with 0 indicating end-of-directory. `O_DIRECTORY` remains unsupported on `FILE_OPEN`; use `DIR_OPEN`.
 
+Directory enumeration uses a fixed ABI record: a 256-byte NUL-terminated name, 32-bit type (`PROSENJIT_DIRENT_FILE` or `PROSENJIT_DIRENT_DIRECTORY`), zero reserved field, and 64-bit size. Directory handles carry read-only capability rights. The kernel serializes reads across user copyout and restores the directory cookie if copying an entry to userspace fails, so a bad user buffer does not silently consume an entry.
+
 ## Immutable signed-init trust
 
 The kernel trust store now contains the owner-supplied Ed25519 public key as immutable kernel-owned verification material. The key identifier is the first 16 bytes of SHA-256(raw public key), and the trust entry is restricted to the init-image purpose. No caller, manifest, or filesystem metadata can override the key.
