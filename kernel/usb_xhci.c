@@ -5151,10 +5151,21 @@ int pros_xhci_scratchpad_selftest(void)
         uint64_t old_pointer_bus = set.pointer_array.bus_address;
         uint64_t old_pool_bus = set.buffer_pool.bus_address;
         uint64_t *entries = (uint64_t *)set.pointer_array.virtual_address;
-        uint64_t delta = 0x10000000u;
-        uint64_t pointer_iova = set.pointer_array.cpu_physical_address ^ delta;
-        uint64_t pool_iova = set.buffer_pool.cpu_physical_address ^ delta;
-        if (xhci_dma_spans_overlap(pointer_iova,
+        /* Choose a deterministic, page-aligned IOVA pair independent of PMM. */
+        uint64_t pointer_iova = 0x1000u;
+        uint64_t pool_iova = pointer_iova + XHCI_SCRATCHPAD_PAGE_SIZE;
+        while (pointer_iova < XHCI_DMA_PHYS_LIMIT -
+                   4u * XHCI_SCRATCHPAD_PAGE_SIZE &&
+               (pointer_iova == set.pointer_array.cpu_physical_address ||
+                pool_iova == set.buffer_pool.cpu_physical_address)) {
+            pointer_iova += 0x10000u;
+            pool_iova = pointer_iova + XHCI_SCRATCHPAD_PAGE_SIZE;
+        }
+        if (pointer_iova >= XHCI_DMA_PHYS_LIMIT -
+                4u * XHCI_SCRATCHPAD_PAGE_SIZE ||
+            pointer_iova == set.pointer_array.cpu_physical_address ||
+            pool_iova == set.buffer_pool.cpu_physical_address ||
+            xhci_dma_spans_overlap(pointer_iova,
                 set.pointer_array.allocation_size, pool_iova,
                 set.buffer_pool.allocation_size)) {
             (void)pros_xhci_scratchpad_release(&set);
