@@ -562,27 +562,36 @@ int process_attach_published_root(struct pros_process *process)
     uint64_t flags;
     int rc = -1;
 
-    if (!process || !process_registry_cpu_allowed() ||
-        pros_rootfs_snapshot_acquire(&snapshot) != PROS_ROOTFS_OK)
-        return -1;
+    if (!process || !process_registry_cpu_allowed())
+        return -2;
+    if (pros_rootfs_snapshot_acquire(&snapshot) != PROS_ROOTFS_OK)
+        return -3;
 
     if (!snapshot.mount || !snapshot.root || snapshot.generation == 0u ||
         snapshot.active != 1u || snapshot.mount->active != 1u ||
         snapshot.mount->root != snapshot.root ||
         !snapshot.root->initialized || snapshot.root->mount != snapshot.mount ||
-        snapshot.root->type != PROS_VFS_NODE_DIRECTORY)
+        snapshot.root->type != PROS_VFS_NODE_DIRECTORY) {
+        rc = -4;
         goto out;
+    }
 
-    if (vfs_vnode_get(snapshot.root) != PROS_VFS_OK)
+    if (vfs_vnode_get(snapshot.root) != PROS_VFS_OK) {
+        rc = -5;
         goto out;
+    }
     root = snapshot.root;
-    if (vfs_vnode_get(snapshot.root) != PROS_VFS_OK)
+    if (vfs_vnode_get(snapshot.root) != PROS_VFS_OK) {
+        rc = -6;
         goto out;
+    }
     cwd = snapshot.root;
 
     /* The private references are acquired before releasing the global token. */
-    if (pros_rootfs_snapshot_release(&snapshot) != PROS_ROOTFS_OK)
+    if (pros_rootfs_snapshot_release(&snapshot) != PROS_ROOTFS_OK) {
+        rc = -7;
         goto out;
+    }
 
     flags = pros_ticket_lock_acquire(&process_registry_lock);
     if (process_is_registered_locked(process) && process_is_active(process) &&
@@ -594,6 +603,8 @@ int process_attach_published_root(struct pros_process *process)
         cwd = 0;
         rc = 0;
     }
+    if (rc != 0)
+        rc = -8;
     pros_ticket_lock_release(&process_registry_lock, flags);
 
 out:
