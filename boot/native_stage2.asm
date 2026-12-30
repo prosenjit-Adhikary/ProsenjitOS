@@ -102,7 +102,7 @@ start:
     mov dword [E820_BUFFER + 24], 1
     call build_boot_v1_info
     jc test_fail
-%if EDD_TEST_CASE = 0 || EDD_TEST_CASE = 15 || EDD_TEST_CASE = 17 || EDD_TEST_CASE = 18 || EDD_TEST_CASE = 20 || EDD_TEST_CASE = 21 || EDD_TEST_CASE = 22
+%if EDD_TEST_CASE = 0 || EDD_TEST_CASE = 1 || EDD_TEST_CASE = 15 || EDD_TEST_CASE = 17 || EDD_TEST_CASE = 18 || EDD_TEST_CASE = 20 || EDD_TEST_CASE = 21 || EDD_TEST_CASE = 22
     cmp dword [BOOT_V1_BUFFER + 92], BOOT_V1_DEVICE_OFFSET
     jne test_fail
     cmp dword [BOOT_V1_BUFFER + 96], 60
@@ -275,7 +275,7 @@ mock_int13:
 %if EDD_TEST_CASE = 3
     mov byte [si + 49], 32
 %endif
-%if EDD_TEST_CASE = 7
+%if EDD_TEST_CASE = 7 || EDD_TEST_CASE = 23
     mov word [si + 30], 0x1234
 %endif
     push si
