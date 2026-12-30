@@ -978,7 +978,7 @@ jobs:
             echo "::error::Native BIOS handoff did not publish a validated EDD1 or EDD3 firmware locator"
             exit 1
           fi
-          require_native_log "ProsenjitOS: ATA PIO real-disk block path self-test passed"
+          require_native_log "ProsenjitOS: ATA PIO device probe passed"
           require_native_log "ProsenjitOS: native filesystem LBA boundary diagnostic passed"
           require_native_log "ProsenjitOS: ATA PIO -> partition table -> ProsenjitFS persistent mount test passed"
           require_native_log "ProsenjitOS: production ProsenjitFS root mounted; init root/cwd attached, bounded lookup and chdir passed"
