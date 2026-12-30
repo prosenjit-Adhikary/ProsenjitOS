@@ -251,11 +251,11 @@ int main(void)
 
     /* A generic E820 type-2 reserved pointer is denied by the admission gate. */
     put64(memory.regions[0].bytes + 36u, 0x3000u);
-    checksum(memory.regions[0].bytes, 44u, 9u);
+    checksum(memory.regions[0].bytes, 52u, 9u);
     CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_admitted_phys,
                               &admitted, &result) == PROS_ACPI_ROOT_ERANGE);
     put64(memory.regions[0].bytes + 36u, 0x2000u);
-    checksum(memory.regions[0].bytes, 44u, 9u);
+    checksum(memory.regions[0].bytes, 52u, 9u);
 
     /* A present but inaccessible XSDT falls back to a valid RSDT. */
     memory.regions[0].size = 40u;
