@@ -281,6 +281,21 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # xHCI controller ownership and teardown requires both ISO and native BIOS
+  # integration boots; host parser tests alone cannot prove PCI/DMA release.
+  case "$path" in
+    kernel/usb_xhci.c|kernel/include/usb_xhci.h|kernel/usb_msc.c|kernel/include/usb_msc.h)
+      doc_check=true
+      native_build=true
+      native_boot=true
+      ;;
+    kernel/grub_boot_adapter.c|tests/grub_boot_adapter_test.c)
+      doc_check=true
+      native_build=true
+      native_boot=true
+      ;;
+  esac
+
   # Every kernel translation unit, kernel-private header, shared ABI header,
   # and vendored FatFs source/header is compiled into or consumed by the kernel.
   # The ISO QEMU integration boot exercises the broad kernel self-test suite.
