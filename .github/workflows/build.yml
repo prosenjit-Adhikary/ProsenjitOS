@@ -759,6 +759,18 @@ jobs:
             echo "::error::Kernel reported an IOMMU/xHCI fatal error."
             exit 1
           fi
+          grep -Fq "xHCI USB MSC BOT/SCSI INQUIRY and READ CAPACITY passed; sectors =" build/qemu-vtd-serial.log || {
+            echo "::error::VT-d boot did not complete real USB mass-storage discovery."
+            exit 1
+          }
+          grep -Fq "USB filesystem write/flush/unmount/remount/readback passed; partition =" build/qemu-vtd-serial.log || {
+            echo "::error::VT-d boot did not complete persistent USB filesystem I/O."
+            exit 1
+          }
+          grep -Fq "USB FAT32/exFAT partitions tested = 0x0000000000000002" build/qemu-vtd-serial.log || {
+            echo "::error::VT-d boot did not verify both USB filesystem partitions."
+            exit 1
+          }
       - name: Boot-test AP startup with UEFI/OVMF four-vCPU QEMU
         if: ${{ !cancelled() && steps.changes.outputs.iso_boot == 'true' && steps.build_artifacts.outcome == 'success' }}
         run: |
