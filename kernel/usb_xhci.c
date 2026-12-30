@@ -1222,17 +1222,17 @@ static int xhci_sync_command_ring_for_device(
 static int xhci_sync_event_ring_for_cpu(
     struct pros_xhci_dma_resources *resources)
 {
+    if (!resources || !resources->initialized ||
+        !resources->event_ring.initialized ||
+        !resources->event_ring_dma.virtual_address ||
+        __atomic_load_n(&resources->event_ring_poisoned, __ATOMIC_ACQUIRE))
+        return PROS_USB_XHCI_EIO;
     if (xhci_test_fail_event_sync_after != 0u &&
         --xhci_test_fail_event_sync_after == 0u) {
         __atomic_store_n(&resources->event_ring_poisoned, 1u,
                          __ATOMIC_RELEASE);
         return PROS_USB_XHCI_EIO;
     }
-    if (!resources || !resources->initialized ||
-        !resources->event_ring.initialized ||
-        !resources->event_ring_dma.virtual_address ||
-        __atomic_load_n(&resources->event_ring_poisoned, __ATOMIC_ACQUIRE))
-        return PROS_USB_XHCI_EIO;
     if (pros_usb_dma_sync_for_cpu(&resources->event_ring_dma, 0u,
             resources->event_ring_dma.size, PROS_DMA_FROM_DEVICE) !=
             PROS_USB_DMA_OK) {
@@ -1352,10 +1352,8 @@ static int pros_xhci_noop_command_unlocked(struct pros_xhci_controller *controll
     xhci_write32(bar, (uint32_t)doorbell, 0u);
 
     for (poll = 0u; poll < completion_polls; ++poll) {
-        if (xhci_sync_event_ring_for_cpu(resources) != PROS_USB_XHCI_OK) {
-            rc = PROS_USB_XHCI_EIO;
-            break;
-        }
+        if (xhci_sync_event_ring_for_cpu(resources) != PROS_USB_XHCI_OK)
+            return PROS_USB_XHCI_EIO;
         rc = pros_xhci_event_ring_dequeue(&resources->event_ring, &event,
                                           &event_address);
         if (rc == PROS_XHCI_RING_EEMPTY) {
@@ -3289,8 +3287,10 @@ int pros_xhci_poll_port_events(
             rc = PROS_USB_XHCI_EUNSUPPORTED;
             break;
         }
-        if (xhci_sync_event_ring_for_cpu(resources) != PROS_USB_XHCI_OK)
-            return PROS_USB_XHCI_EIO;
+        if (xhci_sync_event_ring_for_cpu(resources) != PROS_USB_XHCI_OK) {
+            rc = PROS_USB_XHCI_EIO;
+            break;
+        }
         rc = pros_xhci_event_ring_dequeue(&resources->event_ring, &event,
                                           &event_address);
         if (rc != PROS_XHCI_RING_OK) {
