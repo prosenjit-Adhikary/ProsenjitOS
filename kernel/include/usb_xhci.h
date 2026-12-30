@@ -227,6 +227,9 @@ int pros_xhci_controller_quiesce(struct pros_xhci_controller *,
                                  struct pros_xhci_dma_resources *, uint32_t);
 /* Release only unpublished DMA, or published DMA after controller_quiesce. */
 int pros_xhci_dma_resources_release(struct pros_xhci_dma_resources *);
+/* Combined retryable controller halt/reset, PCI DMA revocation and DMA release. */
+int pros_xhci_controller_shutdown(struct pros_xhci_controller *,
+                                  struct pros_xhci_dma_resources *, uint32_t);
 int pros_xhci_dma_resources_selftest(void);
 /* Program DCBAA/CRCR and interrupter DMA registers; keep bus mastering and RUN off. */
 int pros_xhci_program_dma_resources_disabled(

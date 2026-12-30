@@ -5303,6 +5303,19 @@ out:
     return rc;
 }
 
+/* One retryable shutdown entry point: close MSC admission, prove the
+ * controller cannot DMA, then release every controller/device DMA owner. */
+int pros_xhci_controller_shutdown(
+    struct pros_xhci_controller *controller,
+    struct pros_xhci_dma_resources *resources,
+    uint32_t max_polls)
+{
+    int rc = pros_xhci_controller_quiesce(controller, resources, max_polls);
+    if (rc != PROS_USB_XHCI_OK)
+        return rc;
+    return pros_xhci_dma_resources_release(resources);
+}
+
 typedef int (*xhci_scratchpad_alloc_fn)(
     const struct pros_xhci_capabilities *,
     struct pros_xhci_scratchpad_set *);

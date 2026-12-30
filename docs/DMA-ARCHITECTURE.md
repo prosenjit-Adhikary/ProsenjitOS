@@ -179,3 +179,9 @@ alive as a tombstone after published-DMA release. Do not place a retired owner
 on a transient stack frame or reuse its address; allocate a fresh owner for a
 new controller instance. This lifetime rule is necessary because the block
 registry API can hand out cached pointers that outlive unregister.
+
+
+The public `pros_xhci_controller_shutdown()` entry point composes the
+quiescence proof and resource release. It is safe to retry after a release
+failure: a completed proof is retained while any remaining DMA owner stays
+pinned, and the retry skips controller restart/reset and resumes release.
