@@ -274,7 +274,7 @@ run_case scheduler-admission-host-test tests/scheduler_cpu_admission_test.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true pmm_tests true
 
 run_case scheduler-runqueue-lock kernel/thread.c \
-  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true pmm_tests true
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true pmm_tests true
 
 run_case scheduler-lock-contract scripts/test_smp_scheduler_lock_contract.sh \
   doc_check false kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true pmm_tests true
