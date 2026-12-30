@@ -4778,7 +4778,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         if (bundle_test_rc != PROS_DRIVER_OK) {
             serial_write("ProsenjitOS: ERROR offline driver bundle self-test failed rc=");
             serial_hex64((uint64_t)(int64_t)bundle_test_rc);
-            serial_write("\\n");
+            serial_write("\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
     }
