@@ -321,11 +321,23 @@ int main(void)
         process_vfs_context_acquire(&root_child,
             &(struct pros_vfs_mount *){0},
             &(struct pros_vfs_vnode *){0},
-            &(struct pros_vfs_vnode *){0}) == 0 ||
-        process_wait(&root_owner, 2007u, &observed) != 0 || observed != 71 ||
-        rootfs_test_root.refcount != 3u) {
-        fprintf(stderr, "child root inheritance/zombie/reap lifetime failed\\n");
+            &(struct pros_vfs_vnode *){0}) == 0) {
+        fprintf(stderr, "child root inheritance/zombie pre-reap failed\\n");
         return 1;
+    }
+    {
+        int wait_rc = process_wait(&root_owner, 2007u, &observed);
+        if (wait_rc != 0 || observed != 71 ||
+            rootfs_test_root.refcount != 3u) {
+            fprintf(stderr,
+                "child root reap failed: wait=%d exit=%d refs=%u state=%u reap=%u root=%p cwd=%p as=%p\\n",
+                wait_rc, observed, rootfs_test_root.refcount,
+                process_state(&root_child),
+                __atomic_load_n(&root_child.reaping, __ATOMIC_ACQUIRE),
+                (void *)root_child.root_vnode, (void *)root_child.cwd_vnode,
+                (void *)root_child.address_space.root);
+            return 1;
+        }
     }
     if (process_exit(&root_owner, 72) != 0 ||
         process_state(&root_owner) != PROS_PROCESS_ZOMBIE ||
