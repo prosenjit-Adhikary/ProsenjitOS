@@ -89,7 +89,8 @@ static uint64_t vtd_cap;
 static uint32_t vtd_iotlb_offset;
 static uint8_t vtd_enabled;
 static uint8_t vtd_poisoned;
-static uint8_t vtd_version_major;\nstatic uint32_t vtd_domain_capacity;
+static uint8_t vtd_version_major;
+static uint32_t vtd_domain_capacity;
 
 static uint32_t vtd_read32(uint32_t offset)
 {
