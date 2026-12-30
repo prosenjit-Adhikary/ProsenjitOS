@@ -1,3 +1,4 @@
+#include <string.h>
 #include "syscall.h"
 #include "address_space.h"
 #include "paging.h"
@@ -774,30 +775,49 @@ ipc_receive_retry:
                 registers[0] = PROSENJIT_SYSCALL_EBADF;
                 return;
             }
+            if (pros_directory_object_io_enter(
+                    (struct pros_directory_object *)object) != PROS_VFS_OK) {
+                (void)object_release(object);
+                (void)object_release(&process->object);
+                registers[0] = PROSENJIT_SYSCALL_EBUSY;
+                return;
+            }
             directory = pros_directory_object_vfs(
                 (struct pros_directory_object *)object);
             if (!directory) {
+                pros_directory_object_io_leave(
+                    (struct pros_directory_object *)object);
                 (void)object_release(object);
                 (void)object_release(&process->object);
                 registers[0] = PROSENJIT_SYSCALL_EBADF;
                 return;
             }
-            rc = vfs_dir_read(directory, &entry);
-            if (rc == PROS_VFS_ENOENT) {
-                registers[0] = 0u; /* End of directory. */
-            } else if (rc != PROS_VFS_OK) {
-                registers[0] = syscall_map_vfs_error(rc);
-            } else {
-                memset(&user_entry, 0, sizeof(user_entry));
-                memcpy(user_entry.name, entry.name, sizeof(user_entry.name));
-                user_entry.type = (uint32_t)entry.type;
-                user_entry.size = entry.size;
-                if (copy_to_user(&process->address_space, user_buffer,
-                                 &user_entry, sizeof(user_entry)) != 0)
-                    registers[0] = PROSENJIT_SYSCALL_EFAULT;
-                else
-                    registers[0] = 1u;
+            {
+                uint64_t saved_cookie = directory->cookie;
+                rc = vfs_dir_read(directory, &entry);
+                if (rc == PROS_VFS_ENOENT) {
+                    directory->cookie = saved_cookie;
+                    registers[0] = 0u; /* End of directory. */
+                } else if (rc != PROS_VFS_OK) {
+                    directory->cookie = saved_cookie;
+                    registers[0] = syscall_map_vfs_error(rc);
+                } else {
+                    memset(&user_entry, 0, sizeof(user_entry));
+                    memcpy(user_entry.name, entry.name, sizeof(user_entry.name));
+                    user_entry.type = (uint32_t)entry.type;
+                    user_entry.size = entry.size;
+                    if (copy_to_user(&process->address_space, user_buffer,
+                                     &user_entry, sizeof(user_entry)) != 0) {
+                        /* Do not consume a dirent when the user copy faults. */
+                        directory->cookie = saved_cookie;
+                        registers[0] = PROSENJIT_SYSCALL_EFAULT;
+                    } else {
+                        registers[0] = 1u;
+                    }
+                }
             }
+            pros_directory_object_io_leave(
+                (struct pros_directory_object *)object);
             (void)object_release(object);
             (void)object_release(&process->object);
             return;
