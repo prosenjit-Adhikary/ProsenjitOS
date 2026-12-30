@@ -178,6 +178,13 @@ int main(void)
         CHECK(kernel_reserved && module_reserved);
     }
 
+    /* Zero-length Multiboot2 map entries describe no range and are ignored. */
+    size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
+    put64(info + 8u + 16u + 8u, 0u); /* first E820 length */
+    CHECK(build(size, &view) == 0);
+    CHECK(view.header->mmap_count >= 4u);
+    CHECK(view.mmap[0].length != 0u);
+
     /* No module is a valid handoff and preserves the zeroed module fields. */
     size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
     CHECK(build(size, &view) == 0);
