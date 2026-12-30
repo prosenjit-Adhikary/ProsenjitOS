@@ -525,7 +525,7 @@ int pros_cpu_local_current_xapic(
      * startup fields belonging to other offline APs. This preserves fail-closed
      * admission while allowing sibling APs to initialize private state.
      */
-    rc = pros_cpu_local_validate_record(registry, cpu->logical_id);
+    rc = pros_cpu_local_validate_record(registry, cpu->logical_id, 128u);
     if (rc != PROS_CPU_LOCAL_OK)
         return rc;
 
