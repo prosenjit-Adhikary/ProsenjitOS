@@ -1978,6 +1978,14 @@ int pros_driver_compat_selftest(void)
         }
         if (pros_driver_compat_dependency_check(dep_a) != PROS_DRIVER_OK)
             return PROS_DRIVER_EIO;
+        /*
+         * Admission establishes package trust, but does not make a package
+         * selectable until its transaction reaches VERIFIED.  Verify the
+         * shared leaf dependency before exercising the positive match path.
+         */
+        if (pros_driver_compat_begin(dep_d) != PROS_DRIVER_OK ||
+            pros_driver_compat_verify(dep_d) != PROS_DRIVER_OK)
+            return PROS_DRIVER_EIO;
         if (pros_driver_compat_match(dep_d, &dep_id, &dep_score)
             != PROS_DRIVER_OK || dep_score < 100)
             return PROS_DRIVER_EIO;
