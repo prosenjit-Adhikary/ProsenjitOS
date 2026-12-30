@@ -1,0 +1,100 @@
+#ifndef PROSENJIT_INIT_MANIFEST_H
+#define PROSENJIT_INIT_MANIFEST_H
+
+#include <stdint.h>
+
+/*
+ * Fixed-width v1 init manifest. All integer fields are little-endian.
+ * Parsing establishes structural validity only; it does not authenticate
+ * the signer or authorize execution.
+ */
+#define PROS_INIT_MANIFEST_VERSION 1u
+#define PROS_INIT_MANIFEST_ALGORITHM_ED25519 1u
+#define PROS_INIT_MANIFEST_KEY_ID_BYTES 16u
+#define PROS_INIT_MANIFEST_SIGNATURE_BYTES 64u
+#define PROS_INIT_MANIFEST_SIGNATURE_OFFSET 96u
+#define PROS_INIT_MANIFEST_BYTES 160u
+#define PROS_INIT_MANIFEST_MAX_IMAGE_BYTES (64u * 1024u * 1024u)
+#define PROS_INIT_MANIFEST_SIGNATURE_MESSAGE_MAX 125u
+
+enum pros_init_manifest_result {
+    PROS_INIT_MANIFEST_OK = 0,
+    PROS_INIT_MANIFEST_EINVAL = -1,
+    PROS_INIT_MANIFEST_ETRUNCATED = -2,
+    PROS_INIT_MANIFEST_ETRAILING = -3,
+    PROS_INIT_MANIFEST_EMAGIC = -4,
+    PROS_INIT_MANIFEST_EVERSION = -5,
+    PROS_INIT_MANIFEST_ELENGTH = -6,
+    PROS_INIT_MANIFEST_EALGORITHM = -7,
+    PROS_INIT_MANIFEST_ERESERVED = -8,
+    PROS_INIT_MANIFEST_EIMAGE_SIZE = -9,
+    PROS_INIT_MANIFEST_EIDENTITY = -10,
+    PROS_INIT_MANIFEST_EKEY_ID = -11,
+    PROS_INIT_MANIFEST_EOUTPUT = -12,
+    PROS_INIT_MANIFEST_EKEY_UNKNOWN = -13,
+    PROS_INIT_MANIFEST_EKEY_POLICY = -14,
+    PROS_INIT_MANIFEST_ESIGNATURE = -15,
+    PROS_INIT_MANIFEST_ECRYPTO = -16,
+    PROS_INIT_MANIFEST_EIMAGE_MISMATCH = -17
+};
+
+/* Kernel-private single-use handle; zero-initialize before first authorization. */
+struct pros_init_authorization { uint64_t id; };
+
+struct pros_process;
+
+struct pros_init_manifest {
+    uint16_t version;
+    uint16_t algorithm;
+    uint64_t image_bytes;
+    uint32_t abi_major;
+    uint32_t abi_minor;
+    uint64_t release_sequence;
+    const uint8_t *key_id;
+    const uint8_t *image_sha256;
+    const uint8_t *signature;
+    const uint8_t *canonical_bytes;
+    uint32_t canonical_length;
+};
+
+int pros_init_manifest_parse(const uint8_t *bytes, uint64_t length,
+                             struct pros_init_manifest *manifest);
+
+/* Returns 1 only when the complete image length and SHA-256 both match. */
+int pros_init_manifest_matches_image(
+    const struct pros_init_manifest *manifest,
+    const uint8_t *image, uint64_t image_length);
+
+/*
+ * Builds domain-tag || canonical manifest bytes before the signature field.
+ * This is a message-construction helper only; it does not verify a signature.
+ */
+int pros_init_manifest_signature_message(
+    const struct pros_init_manifest *manifest,
+    uint8_t *output, uint32_t output_capacity,
+    uint32_t *output_length);
+
+int pros_init_manifest_verify(const struct pros_init_manifest *manifest,
+                              const uint8_t *image, uint64_t image_length);
+
+/*
+ * The caller must keep image bytes allocated and immutable until the
+ * authorization is consumed or cleared. The authorization registry pins the
+ * target process; successful consume transfers that process reference to the
+ * authorized loader, which releases it after loading completes.
+ */
+int pros_init_manifest_authorize(
+    const struct pros_init_manifest *manifest, struct pros_process *target_process,
+    const uint8_t *image, uint64_t image_length,
+    struct pros_init_authorization *authorization);
+/*
+ * On success, transfers the registry-held process reference to the caller.
+ * The caller must object_release(&target_process->object) after its protected
+ * operation (currently the authorized ELF load) has completely returned.
+ */
+int pros_init_authorization_consume(
+    struct pros_init_authorization *authorization,
+    const struct pros_process *target_process,
+    const uint8_t *image, uint64_t image_length);
+
+#endif
