@@ -88,7 +88,7 @@ if [[ "$(stat -c%s "$BUILD_DIR/boot.bin")" -ne 512 ]]; then
     exit 1
 fi
 
-for case_id in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+for case_id in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22; do
     nasm -O0 -f bin -DEDD_TEST_HARNESS=1 -DEDD_TEST_CASE="$case_id" \
         -dKERNEL_ENTRY_OFFSET=0 -dKERNEL_MEMORY_BYTES=0 \
         "$ROOT/boot/native_stage2.asm" -o "$BUILD_DIR/stage2-$case_id.bin"
@@ -128,4 +128,4 @@ for case_id in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
     echo "Stage-2 EDD firmware fixture case $case_id passed."
 done
 
-echo "Native Stage-2 EDD INT 13h firmware fixture suite passed (21 cases)."
+echo "Native Stage-2 EDD INT 13h firmware fixture suite passed (23 cases)."
