@@ -2178,7 +2178,7 @@ int vfs_process_file_open(struct pros_vfs_mount *mount,
     if (!mount || !process_root || !process_cwd || !path || !file ||
         (flags & ~(PROS_VFS_O_READ | PROS_VFS_O_WRITE |
                    PROS_VFS_O_DIRECTORY | PROS_VFS_O_CREATE |
-                   PROS_VFS_O_APPEND)) != 0u ||
+                   /* append is not supported by process opens */)) != 0u ||
         (flags & (PROS_VFS_O_READ | PROS_VFS_O_WRITE)) == 0u ||
         (flags & (PROS_VFS_O_DIRECTORY | PROS_VFS_O_CREATE)) != 0u)
         return PROS_VFS_EINVAL;
