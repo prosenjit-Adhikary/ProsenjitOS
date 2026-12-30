@@ -8,7 +8,7 @@ The DMA API keeps three address domains distinct:
 - CPU physical address: the page-frame address returned by the physical allocator.
 - Device bus address: the address programmed into a controller.
 
-With a verified Intel VT-d backend active, the device bus address is an IOVA allocated from that controller's requester domain. Without an active IOMMU backend, the kernel uses a bounded identity mapping and explicitly reports that device isolation is unavailable.
+With a verified Intel VT-d backend active, the device bus address is an IOVA allocated from that controller's requester domain. The generic DMA compatibility path may use a bounded identity mapping only for devices whose driver/platform policy explicitly permits non-isolated DMA; this is not an isolation guarantee. xHCI is fail-closed: if requester isolation is unavailable (missing DMAR, unsupported VT-d topology/capabilities, or no active backend), the kernel may perform the read-only PCI capability probe but refuses controller ownership/reset and DMA resource programming, leaving bus mastering disabled.
 
 ## Requester identity and domains
 
