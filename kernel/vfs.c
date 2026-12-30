@@ -2214,8 +2214,10 @@ static int vfs_process_file_open_ctx(struct pros_vfs_mount *mount,
         ((flags & PROS_VFS_O_APPEND) != 0u &&
          (flags & PROS_VFS_O_WRITE) == 0u))
         return PROS_VFS_EINVAL;
-    if (mount->read_only && (flags & (PROS_VFS_O_WRITE |
-                                      PROS_VFS_O_CREATE)) != 0u)
+    /* O_CREATE is non-mutating when the path already exists. A
+     * read-only mount rejects only an actual create attempt below, after
+     * lookup has established that the target is absent. */
+    if (mount->read_only && (flags & PROS_VFS_O_WRITE) != 0u)
         return PROS_VFS_EPERM;
     if (vfs_auth_context_validate(auth) != PROS_VFS_OK)
         return PROS_VFS_EPERM;
@@ -2241,6 +2243,12 @@ static int vfs_process_file_open_ctx(struct pros_vfs_mount *mount,
     start = path[0] == '/' ? process_root : process_cwd;
     rc = vfs_path_lookup_impl(mount, path, &vnode, auth, start, process_root);
     if (rc == PROS_VFS_ENOENT && (flags & PROS_VFS_O_CREATE) != 0u) {
+        /* A missing target would mutate the namespace; reject before
+         * resolving or invoking the provider's create callback. */
+        if (mount->read_only) {
+            rc = PROS_VFS_EPERM;
+            goto out;
+        }
         /* Split only the final component; parent resolution remains rooted. */
         while (length < PROS_VFS_PATH_MAX && path[length] != '\0') {
             if (path[length] == '/')
