@@ -528,6 +528,21 @@ run_case ap-entry-contract-test tests/ap_entry_contract_test.sh \
 run_case generic-dma-implementation kernel/dma.c \
   doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
 
+run_case iommu-dmar-parser kernel/acpi_dmar.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true pmm_tests true paging_tests true
+
+run_case iommu-vtd-backend kernel/iommu_vtd.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true pmm_tests true paging_tests true
+
+run_case iommu-generic-api kernel/include/iommu.h \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true pmm_tests true paging_tests true
+
+run_case iommu-iova-regression tests/iommu_iova_test.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true pmm_tests true paging_tests true
+
+run_case iommu-dmar-regression tests/acpi_dmar_test.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true pmm_tests true paging_tests true
+
 run_case xhci-controller-runtime kernel/usb_xhci.c \
   doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
 
