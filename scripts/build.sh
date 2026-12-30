@@ -249,7 +249,7 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic -I"$ROOT/kernel/include" \
 "$BUILD/pci_dma_identity_test"
 
 # Verify per-requester IOVA allocation, rollback and stale-unmap rejection.
-gcc -std=c11 -Wall -Wextra -Werror -pedantic -I"$ROOT/kernel/include" \
+gcc -std=c11 -Wall -Wextra -Werror -pedantic -DPROSENJIT_HOST_TEST -I"$ROOT/kernel/include" \
     "$ROOT/kernel/iommu.c" "$ROOT/tests/iommu_iova_test.c" \
     -o "$BUILD/iommu_iova_test"
 "$BUILD/iommu_iova_test"
