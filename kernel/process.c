@@ -1086,6 +1086,33 @@ out:
     return rc;
 }
 
+
+int process_dir_open(struct pros_process *process, const char *path,
+                     struct pros_vfs_dir *dir)
+{
+    struct pros_vfs_mount *mount = 0;
+    struct pros_vfs_vnode *root = 0;
+    struct pros_vfs_vnode *cwd = 0;
+    int rc;
+
+    if (!process || !path || !dir || process_current() != process)
+        return -1;
+    rc = process_vfs_context_acquire(process, &mount, &root, &cwd);
+    if (rc != 0)
+        return rc;
+
+    rc = vfs_process_dir_open(mount, root, cwd, path, dir);
+    if (vfs_vnode_put(cwd) != PROS_VFS_OK && rc == PROS_VFS_OK) {
+        (void)vfs_dir_close(dir);
+        rc = -1;
+    }
+    if (vfs_vnode_put(root) != PROS_VFS_OK && rc == PROS_VFS_OK) {
+        (void)vfs_dir_close(dir);
+        rc = -1;
+    }
+    return rc;
+}
+
 int process_file_open(struct pros_process *process, const char *path,
                       uint32_t flags, struct pros_vfs_file *file)
 {
