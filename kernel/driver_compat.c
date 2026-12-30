@@ -776,6 +776,15 @@ static int compat_inspect_inf_locked(const char *name, const char *text,
         uint32_t vn = line_value(text, text_len, "DriverVer",
                                  pkg->driver_ver, sizeof(pkg->driver_ver));
 
+        /*
+         * Hardware-ID suffix metadata is parsed while walking only the
+         * Manufacturer-mapped model sections. Preserve those validated
+         * values in the registered package record.
+         */
+        pkg->subsys_id = parsed.subsys_id;
+        pkg->subsys_valid = parsed.subsys_valid;
+        pkg->revision = parsed.revision;
+        pkg->revision_valid = parsed.revision_valid;
         pkg->manufacturer_valid = parsed.manufacturer_valid;
         pkg->model_map_count = parsed.model_map_count;
         for (i = 0u; i < PROS_DRIVER_COMPAT_MAX_SECTION; ++i)
