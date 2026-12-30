@@ -1871,6 +1871,14 @@ static void kernel_ap_admission_report_failure(
     serial_hex64(logical_id);
     serial_write("; runtime-online=");
     serial_hex64(pros_cpu_runtime_online_count(&boot_cpu_runtime_state));
+    serial_write("; registry-address=");
+    serial_hex64((uint64_t)(uintptr_t)&boot_cpu_local_registry);
+    serial_write("; registry-alignment=");
+    serial_hex64((uint64_t)((uintptr_t)&boot_cpu_local_registry & 63u));
+    serial_write("; registry-count=");
+    serial_hex64(boot_cpu_local_registry.count);
+    serial_write("; registry-bsp-index=");
+    serial_hex64(boot_cpu_local_registry.bsp_index);
     serial_write("; local-registry=");
     serial_hex64((uint64_t)(int64_t)pros_cpu_local_validate_identity(
         &boot_cpu_local_registry));
@@ -2815,12 +2823,28 @@ static int kernel_ap_admit_ready_cpus(uint32_t expected_process_threads)
         serial_write("\n");
     }
 
-    if (admitted != boot_ap_ready_count ||
-        pros_cpu_runtime_online_count(&boot_cpu_runtime_state) != admitted + 1u ||
-        pros_cpu_local_validate(&boot_cpu_local_registry) != PROS_CPU_LOCAL_OK) {
-        kernel_ap_admission_report_failure("final-registry-validation",
-                                           UINT32_MAX, 0);
-        return -16;
+    {
+        uint32_t runtime_online =
+            pros_cpu_runtime_online_count(&boot_cpu_runtime_state);
+        int local_validation_rc = pros_cpu_local_validate_retry(
+            &boot_cpu_local_registry,
+            PROS_CPU_LOCAL_TIMER_STATS_BOOT_RETRIES);
+        if (admitted != boot_ap_ready_count ||
+            runtime_online != admitted + 1u ||
+            local_validation_rc != PROS_CPU_LOCAL_OK) {
+            serial_write("ProsenjitOS: AP final registry validation rejected; admitted=");
+            serial_hex64(admitted);
+            serial_write("; ready=");
+            serial_hex64(boot_ap_ready_count);
+            serial_write("; runtime-online=");
+            serial_hex64(runtime_online);
+            serial_write("; local-validation-rc=");
+            serial_hex64((uint64_t)(int64_t)local_validation_rc);
+            serial_write("\n");
+            kernel_ap_admission_report_failure("final-registry-validation",
+                                               UINT32_MAX, 0);
+            return -16;
+        }
     }
 
     serial_write("ProsenjitOS: AP periodic local timer runtime validation passed; ONLINE=");
