@@ -4705,6 +4705,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     if (native_storage_boot) {
         uint16_t native_io_base = 0u;
         uint8_t native_drive = 0u;
+        int native_rc;
+#ifdef PROSENJIT_TEST_BOOT
+        /* Destructive/read-write persistence diagnostics are QEMU-test only. */
         struct pros_partition native_partition;
         struct pros_partition_device native_partition_view;
         struct pros_prosenjitfs native_fs;
@@ -4717,12 +4720,13 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             'N', 'A', 'T', 'I', 'V', 'E', '-', 'P', 'F', 'S', 0xA5u
         };
         uint8_t native_readback[sizeof(native_payload)];
+#endif
 
-        int native_rc = pros_ata_pio_selftest();
+        native_rc = pros_ata_pio_selftest();
         if (native_rc != PROS_ATA_OK)
             native_storage_fail("ATA PIO probe/read", native_rc);
         serial_write("ProsenjitOS: ATA PIO protocol and fault-injection self-tests passed\n");
-        serial_write("ProsenjitOS: ATA PIO real-disk block path self-test passed\n");
+        serial_write("ProsenjitOS: ATA PIO device probe passed\n");
 
         if (!boot_edd3_locator)
             native_storage_fail("EDD3 PCI/ATA boot-device identity unavailable",
@@ -4737,6 +4741,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                                               native_drive);
         if (native_rc != PROS_ATA_OK)
             native_storage_fail("EDD3-matched ATA PIO device probe", native_rc);
+#ifdef PROSENJIT_TEST_BOOT
         /*
          * Use the same MBR/GPT-aware native-filesystem selector as the
          * production root publisher. It probes every bounded partition,
@@ -4843,6 +4848,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             native_storage_fail("native filesystem final unmount", -8);
         }
         serial_write("ProsenjitOS: ATA PIO -> partition table -> ProsenjitFS persistent mount test passed\n");
+#endif /* PROSENJIT_TEST_BOOT */
 
         /*
          * Keep the exact firmware-identified disk alive for the production
