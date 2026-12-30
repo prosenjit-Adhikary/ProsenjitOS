@@ -299,6 +299,27 @@ jobs:
           bash -n scripts/test_security_control_center_service.sh
           make security-service-test
 
+      - name: Stress SMP driver registry and device permission broker
+        if: steps.changes.outputs.kernel_build == 'true'
+        run: |
+          set -euo pipefail
+          bash -n scripts/test_driver_registry_concurrency.sh
+          make driver-registry-concurrency-test
+
+      - name: Run native input and USB descriptor host regressions
+        if: steps.changes.outputs.kernel_build == 'true'
+        run: |
+          set -euo pipefail
+          make input-unit-test
+          make usb-descriptor-test
+
+      - name: Stress SMP network-device lifecycle
+        if: steps.changes.outputs.kernel_build == 'true'
+        run: |
+          set -euo pipefail
+          bash -n scripts/test_netdev_concurrency.sh
+          make netdev-concurrency-test
+
       - name: Verify timer IRQ assembly frame and EOI invariants
         if: steps.changes.outputs.timer_tests == 'true'
         run: |
@@ -488,6 +509,9 @@ jobs:
           require_log "ProsenjitOS: storage volume discovery self-test passed"
           require_log "ProsenjitOS: ProsenjitFS format/mount/allocation/journal/recovery self-test passed"
           require_log "ProsenjitOS: service manager dependency/lifecycle self-test passed"
+          require_log "ProsenjitOS: driver compatibility package self-test passed"
+          require_log "ProsenjitOS: offline driver bundle admission/dependency/rollback self-test passed"
+          require_log "ProsenjitOS: synthetic driver package registry cleanup passed"
           require_log "ProsenjitOS: driver model registry/lifecycle self-test passed"
           require_log "ProsenjitOS: device permission broker self-test passed"
           require_log "ProsenjitOS: display-device binding self-test passed"
@@ -780,8 +804,10 @@ jobs:
           fi
           echo "UEFI/OVMF four-vCPU AP startup, multi-AP scheduling, reschedule IPI/EOI, remote TLB shootdown/ACK/reclaim, cross-CPU IPC wake/resume, multi-CPU process/thread teardown, deferred stack reclamation and post-SMP CPL3 validation passed."
 
+      # PR #979 adds SMP-shared driver-registry, broker and PIC metadata locks.
+      # Keep its supplemental eight-vCPU gate enabled alongside the 2/4-vCPU matrix.
       - name: Supplemental eight-vCPU UEFI runtime validation
-        if: ${{ !cancelled() && steps.changes.outputs.iso_boot == 'true' && steps.build_artifacts.outcome == 'success' && ((github.event_name == 'pull_request' && (github.event.pull_request.number == 959 || github.event.pull_request.number == 968 || github.event.pull_request.number == 973)) || (github.event_name == 'workflow_dispatch' && inputs.smp_8cpu_runtime)) }}
+        if: ${{ !cancelled() && steps.changes.outputs.iso_boot == 'true' && steps.build_artifacts.outcome == 'success' && ((github.event_name == 'pull_request' && (github.event.pull_request.number == 959 || github.event.pull_request.number == 968 || github.event.pull_request.number == 973 || github.event.pull_request.number == 979 || github.event.pull_request.number == 994)) || (github.event_name == 'workflow_dispatch' && inputs.smp_8cpu_runtime)) }}
         run: |
           set -euo pipefail
           OVMF_CODE=""
@@ -1014,9 +1040,22 @@ jobs:
           require_native_log "ProsenjitOS: storage volume discovery self-test passed"
           require_native_log "ProsenjitOS: ProsenjitFS format/mount/allocation/journal/recovery self-test passed"
           require_native_log "ProsenjitOS: service manager dependency/lifecycle self-test passed"
+          require_native_log "ProsenjitOS: native input queue/Set-1 decoder self-test passed"
+          require_native_log "ProsenjitOS: driver compatibility package self-test passed"
+          require_native_log "ProsenjitOS: offline driver bundle admission/dependency/rollback self-test passed"
+          require_native_log "ProsenjitOS: synthetic driver package registry cleanup passed"
           require_native_log "ProsenjitOS: driver model registry/lifecycle self-test passed"
           require_native_log "ProsenjitOS: device permission broker self-test passed"
+          require_native_log "ProsenjitOS: USB DMA buffer self-test passed"
+          require_native_log "ProsenjitOS: USB Mass Storage BOT/SCSI protocol self-test passed"
+          require_native_log "ProsenjitOS: xHCI capability/register bounds self-test passed"
+          require_native_log "ProsenjitOS: xHCI persistent DMA resource self-test passed"
+          require_native_log "ProsenjitOS: xHCI disabled DMA programming self-test passed"
+          require_native_log "ProsenjitOS: xHCI command/event ring self-test passed"
+          require_native_log "ProsenjitOS: USB descriptor self-test passed"
+          require_native_log "ProsenjitOS: USB HID boot keyboard/mouse decoder self-test passed"
           require_native_log "ProsenjitOS: display-device binding self-test passed"
+          require_native_log "ProsenjitOS: PS/2 keyboard input IRQ1 online; native INPUT driver bound"
           require_native_log "ProsenjitOS: network protocol/socket self-test passed"
           require_native_log "ProsenjitOS: network device lifecycle self-test passed"
           require_native_log "ProsenjitOS: Ethernet/ARP protocol self-test passed"
@@ -1032,8 +1071,9 @@ jobs:
            require_native_log "ProsenjitOS: CPL3 timer-driven user-to-user preemption passed; handoffs="
           require_native_log "ProsenjitOS: CPL3 user-mode and IPC syscall test passed"
 
+      # PR #979 also runs the canonical repeated 2/4-vCPU SMP v1 acceptance.
       - name: Run SMP v1 50/50 repeated UEFI/OVMF acceptance
-        if: ${{ success() && ((github.event_name == 'pull_request' && (github.event.pull_request.number == 954 || github.event.pull_request.number == 968 || github.event.pull_request.number == 973)) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.smp_v1_repeat)) }}
+        if: ${{ !cancelled() && steps.changes.outputs.iso_boot == 'true' && steps.build_artifacts.outcome == 'success' && ((github.event_name == 'pull_request' && (github.event.pull_request.number == 954 || github.event.pull_request.number == 968 || github.event.pull_request.number == 973 || github.event.pull_request.number == 979 || github.event.pull_request.number == 994)) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.smp_v1_repeat)) }}
         env:
           EXPECTED_WORKFLOW_SHA: ${{ github.sha }}
           EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}

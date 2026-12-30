@@ -46,6 +46,27 @@ struct pros_network_ops {
     int (*receive)(struct pros_driver_device *, uint8_t *, uint32_t, uint32_t *);
 };
 
+enum pros_driver_hwid_support {
+    PROS_DRIVER_HWID_NATIVE = 0,
+    PROS_DRIVER_HWID_PARTIAL,
+    PROS_DRIVER_HWID_CLASS_ONLY
+};
+
+struct pros_driver_hwid_entry {
+    const char *name;
+    const char *coverage;
+    struct pros_driver_id match;
+    enum pros_device_class class_id;
+    enum pros_driver_hwid_support support;
+};
+
+/* Read-only hardware-ID capability catalogue; it does not bind a driver. */
+uint32_t pros_driver_hwid_count(void);
+int pros_driver_hwid_get(uint32_t index, struct pros_driver_hwid_entry *out);
+int pros_driver_hwid_lookup(const struct pros_driver_id *hwid,
+                            struct pros_driver_hwid_entry *out);
+int pros_driver_hwid_selftest(void);
+
 int pros_driver_class_validate(enum pros_device_class class_id);
 int pros_driver_class_has_contract(enum pros_device_class class_id);
 

@@ -206,7 +206,13 @@ BUILD="$ROOT/scripts/build.sh"
 # atomic loads that may observe opposite sides of one timer interrupt update.
 grep -Fq 'timer_stats_sequence, 1u, __ATOMIC_ACQ_REL' "$K"
 grep -Fq 'timer_stats_sequence, 1u, __ATOMIC_RELEASE' "$K"
-grep -Fq 'pros_cpu_local_timer_stats_snapshot(cpu, &timer_stats)' "$C"
+grep -Fq 'pros_cpu_local_timer_stats_snapshot_retry(' "$C"
+grep -Fq 'timer_stats_max_attempts' "$C"
+grep -Fq 'pros_cpu_local_validate_retry(' "$C"
+grep -Fq 'pros_cpu_local_validate_retry(&registry, 512u)' "$CPU_TEST"
+grep -Fq 'pros_cpu_local_validate_retry(&registry, 0u)' "$CPU_TEST"
+grep -Fq 'pros_cpu_local_validate_retry(' "$K"
+grep -Fq 'PROS_CPU_LOCAL_TIMER_STATS_BOOT_RETRIES' "$K"
 python3 - "$K" <<'PY'
 from pathlib import Path
 import sys

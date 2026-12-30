@@ -531,7 +531,7 @@ int process_init(struct pros_process *process,
     process->capability_policy = (security_level == PROS_SECURITY_SUPER)
         ? PROSENJIT_CAP_RIGHTS_ALL
         : (PROSENJIT_CAP_RIGHTS_ALL & ~PROSENJIT_CAP_ADMIN);
-    process->syscall_policy = PROSENJIT_SYSCALL_POLICY_ALL;
+    process->syscall_policy = PROSENJIT_SYSCALL_POLICY_DEFAULT;
     handle_table_init(&process->handles);
     return 0;
 }

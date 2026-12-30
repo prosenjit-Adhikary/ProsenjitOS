@@ -40,10 +40,15 @@
 #include "pci.h"
 #include "usb_msc.h"
 #include "usb_dma.h"
+#include "dma.h"
 #include "usb_xhci.h"
 #include "usb_xhci_ring.h"
 #include "usb_desc.h"
+#include "usb_hid.h"
 #include "driver.h"
+#include "driver_class.h"
+#include "driver_bundle.h"
+#include "driver_compat.h"
 #include "network.h"
 #include "netdev.h"
 #include "netproto.h"
@@ -1731,7 +1736,7 @@ static int kernel_ap_startup_all(void)
         struct pros_cpu_local *cpu;
         if (logical_id == boot_cpu_topology_state.bsp_index)
             continue;
-        cpu = pros_cpu_local_by_id(&boot_cpu_local_registry, logical_id);
+        cpu = pros_cpu_local_candidate_by_id(&boot_cpu_local_registry, logical_id);
         if (!cpu || cpu->is_bsp != 0u ||
             __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u ||
             __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 0u) {
@@ -1867,7 +1872,7 @@ static void kernel_ap_admission_report_failure(
     serial_write("; runtime-online=");
     serial_hex64(pros_cpu_runtime_online_count(&boot_cpu_runtime_state));
     serial_write("; local-registry=");
-    serial_hex64((uint64_t)(int64_t)pros_cpu_local_validate(
+    serial_hex64((uint64_t)(int64_t)pros_cpu_local_validate_identity(
         &boot_cpu_local_registry));
     if (!cpu)
         return;
@@ -2512,7 +2517,7 @@ static int kernel_ap_admit_ready_cpus(uint32_t expected_process_threads)
         uint32_t state;
         if (i == boot_cpu_topology_state.bsp_index)
             continue;
-        cpu = pros_cpu_local_by_id(&boot_cpu_local_registry, i);
+        cpu = pros_cpu_local_candidate_by_id(&boot_cpu_local_registry, i);
         state = pros_cpu_runtime_state(&boot_cpu_runtime_state, i);
         struct pros_cpu_local_timer_stats timer_stats;
         int timer_stats_rc = cpu
@@ -2551,7 +2556,7 @@ static int kernel_ap_admit_ready_cpus(uint32_t expected_process_threads)
         struct pros_cpu_local *cpu;
         if (i == boot_cpu_topology_state.bsp_index)
             continue;
-        cpu = pros_cpu_local_by_id(&boot_cpu_local_registry, i);
+        cpu = pros_cpu_local_candidate_by_id(&boot_cpu_local_registry, i);
         if (!cpu ||
             pros_cpu_runtime_mark_online(
                 &boot_cpu_runtime_state, i, cpu->apic_id) !=
@@ -2571,7 +2576,7 @@ static int kernel_ap_admit_ready_cpus(uint32_t expected_process_threads)
         struct pros_cpu_local *cpu;
         if (i == boot_cpu_topology_state.bsp_index)
             continue;
-        cpu = pros_cpu_local_by_id(&boot_cpu_local_registry, i);
+        cpu = pros_cpu_local_candidate_by_id(&boot_cpu_local_registry, i);
         if (!cpu) {
             if (saved_flags & (1ULL << 9))
                 __asm__ volatile ("sti" ::: "memory");
@@ -2810,12 +2815,28 @@ static int kernel_ap_admit_ready_cpus(uint32_t expected_process_threads)
         serial_write("\n");
     }
 
-    if (admitted != boot_ap_ready_count ||
-        pros_cpu_runtime_online_count(&boot_cpu_runtime_state) != admitted + 1u ||
-        pros_cpu_local_validate(&boot_cpu_local_registry) != PROS_CPU_LOCAL_OK) {
-        kernel_ap_admission_report_failure("final-registry-validation",
-                                           UINT32_MAX, 0);
-        return -16;
+    {
+        uint32_t runtime_online =
+            pros_cpu_runtime_online_count(&boot_cpu_runtime_state);
+        int local_validation_rc = pros_cpu_local_validate_retry(
+            &boot_cpu_local_registry,
+            PROS_CPU_LOCAL_TIMER_STATS_BOOT_RETRIES);
+        if (admitted != boot_ap_ready_count ||
+            runtime_online != admitted + 1u ||
+            local_validation_rc != PROS_CPU_LOCAL_OK) {
+            serial_write("ProsenjitOS: AP final registry validation rejected; admitted=");
+            serial_hex64(admitted);
+            serial_write("; ready=");
+            serial_hex64(boot_ap_ready_count);
+            serial_write("; runtime-online=");
+            serial_hex64(runtime_online);
+            serial_write("; local-validation-rc=");
+            serial_hex64((uint64_t)(int64_t)local_validation_rc);
+            serial_write("\n");
+            kernel_ap_admission_report_failure("final-registry-validation",
+                                               UINT32_MAX, 0);
+            return -16;
+        }
     }
 
     serial_write("ProsenjitOS: AP periodic local timer runtime validation passed; ONLINE=");
@@ -3461,17 +3482,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR native input queue/decoder self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    serial_write("ProsenjitOS: native input queue/Set-1 decoder self-test passed\n");
     pros_input_init();
-    {
-        int keyboard_rc = pros_ps2_keyboard_init();
-        if (keyboard_rc == PROS_INPUT_OK) {
-            serial_write("ProsenjitOS: PS/2 keyboard input IRQ1 online\n");
-        } else {
-            serial_write("ProsenjitOS: PS/2 keyboard unavailable rc=");
-            serial_hex64((uint64_t)(int64_t)keyboard_rc);
-            serial_write("\n");
-        }
-    }
     serial_write("ProsenjitOS: IDT loaded; exception and configured device IRQ routes armed\n");
     serial_write("ProsenjitOS: boot handoff address = "); serial_hex64(boot_info); serial_write("\n");
     serial_write("ProsenjitOS: x86-64 long mode active\n");
@@ -4760,6 +4772,41 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ATA PIO -> MBR -> ProsenjitFS persistent mount test passed\n");
     }
 
+    /*
+     * Validate package metadata, signed-admission boundaries, dependency and
+     * version policy, offline bundle selection, and rollback before publishing
+     * any live driver/device registry entries. These synthetic registries are
+     * cleared again so no self-test package survives into runtime.
+     */
+    {
+        int compat_test_rc = pros_driver_compat_selftest();
+        if (compat_test_rc != PROS_DRIVER_OK) {
+            serial_write("ProsenjitOS: ERROR driver compatibility package self-test failed rc=");
+            serial_hex64((uint64_t)(int64_t)compat_test_rc);
+            serial_write("; stage=");
+            serial_hex64(pros_driver_compat_selftest_last_stage());
+            serial_write("\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    serial_write("ProsenjitOS: driver compatibility package self-test passed\n");
+    {
+        int bundle_test_rc = pros_driver_bundle_selftest();
+        if (bundle_test_rc != PROS_DRIVER_OK) {
+            serial_write("ProsenjitOS: ERROR offline driver bundle self-test failed rc=");
+            serial_hex64((uint64_t)(int64_t)bundle_test_rc);
+            serial_write("\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    serial_write("ProsenjitOS: offline driver bundle admission/dependency/rollback self-test passed\n");
+    if (pros_driver_bundle_init() != PROS_DRIVER_OK ||
+        pros_driver_compat_init() != PROS_DRIVER_OK) {
+        serial_write("ProsenjitOS: ERROR synthetic driver package registry cleanup failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: synthetic driver package registry cleanup passed\n");
+
     /* Driver-model foundation: discovery, matching, controlled binding and
      * lifecycle are verified independently before real bus drivers consume it. */
     if (pros_driver_manager_init() != PROS_DRIVER_OK) {
@@ -4770,6 +4817,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR driver model self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    if (pros_driver_hwid_selftest() != PROS_DRIVER_OK) {
+        serial_write("ProsenjitOS: ERROR hardware-ID capability catalogue self-test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: hardware-ID capability catalogue self-test passed\n");
     if (service_manager_selftest() != PROS_SERVICE_OK) {
         serial_write("ProsenjitOS: ERROR service manager self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
@@ -4794,6 +4846,17 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: display-device binding self-test passed\n");
+
+    {
+        int keyboard_rc = pros_ps2_keyboard_driver_register();
+        if (keyboard_rc == PROS_DRIVER_OK) {
+            serial_write("ProsenjitOS: PS/2 keyboard input IRQ1 online; native INPUT driver bound\n");
+        } else {
+            serial_write("ProsenjitOS: PS/2 keyboard unavailable rc=");
+            serial_hex64((uint64_t)(int64_t)keyboard_rc);
+            serial_write("\n");
+        }
+    }
 
     if (boot_acpi_snapshot_valid &&
         boot_acpi_snapshot_header.framebuffer_format !=
@@ -4844,6 +4907,17 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
      * later driver work can build on this inventory without claiming device
      * ownership yet.
      */
+    {
+        int dma_selftest_rc = pros_dma_selftest();
+        if (dma_selftest_rc != PROS_DMA_OK) {
+            serial_write("ProsenjitOS: ERROR generic DMA self-test failed rc=");
+            serial_hex64((uint64_t)(int64_t)dma_selftest_rc);
+            serial_write("\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    serial_write("ProsenjitOS: generic DMA ownership/mask/sync self-test passed\n");
+
     if (pros_usb_dma_selftest() != PROS_USB_DMA_OK) {
         serial_write("ProsenjitOS: ERROR USB DMA buffer self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
@@ -4895,11 +4969,21 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
     }
     serial_write("ProsenjitOS: xHCI command/event ring self-test passed\n");
-    if (pros_usb_desc_selftest() != PROS_USB_DESC_OK) {
-        serial_write("ProsenjitOS: ERROR USB descriptor self-test failed\n");
+    {
+        int usb_desc_rc = pros_usb_desc_selftest();
+        if (usb_desc_rc != PROS_USB_DESC_OK) {
+            serial_write("ProsenjitOS: ERROR USB descriptor self-test failed rc=");
+            serial_hex64((uint64_t)(int64_t)usb_desc_rc);
+            serial_write("\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    serial_write("ProsenjitOS: USB descriptor self-test passed\n");
+    if (pros_usb_hid_selftest() != PROS_USB_HID_OK) {
+        serial_write("ProsenjitOS: ERROR USB HID boot-report self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: USB MSC descriptor self-test passed\n");
+    serial_write("ProsenjitOS: USB HID boot keyboard/mouse decoder self-test passed\n");
     {
         uint32_t pci_count = 0u;
         if (pci_scan(pci_inventory, PROS_PCI_MAX_DEVICES, &pci_count) != PROS_PCI_OK) {
