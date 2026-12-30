@@ -2555,7 +2555,11 @@ int vfs_dir_close(struct pros_vfs_dir *dir)
         vfs_dir_operation_leave(dir);
         return PROS_VFS_EINVAL;
     }
-    (void)vfs_vnode_put(dir->vnode);
+    rc = vfs_vnode_put(dir->vnode);
+    if (rc != PROS_VFS_OK) {
+        vfs_dir_operation_leave(dir);
+        return rc;
+    }
     dir->vnode = 0;
     dir->cookie = 0;
     dir->open = 0;
