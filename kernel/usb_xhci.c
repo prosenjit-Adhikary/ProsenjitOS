@@ -30,6 +30,8 @@ static void xhci_event_unlock(struct pros_xhci_dma_resources *resources);
 /* One-shot deterministic MMIO acknowledgement fault used by the in-file
  * event-ring self-test. The production path leaves this disarmed. */
 static uint8_t xhci_test_fail_next_event_ack;
+/* One-shot event-ring sync fault: fail on the Nth subsequent sync call. */
+static uint32_t xhci_test_fail_event_sync_after;
 
 /* One-shot recovery-stage faults used only by the in-file self-test. */
 enum {
@@ -547,6 +549,14 @@ int pros_xhci_halt_reset(struct pros_xhci_controller *controller,
     return PROS_USB_XHCI_OK;
 }
 
+static int xhci_detach_can_inspect_bar(
+    const struct pros_xhci_controller *controller)
+{
+    /* Quiesce retains reset_complete and BAR after clearing initialized. */
+    return controller && controller->bar.size != 0u &&
+           (controller->initialized || controller->reset_complete);
+}
+
 /*
  * Unmapping a live controller BAR is unsafe: a controller may still be
  * issuing DMA or another path may still be polling its operational registers.
@@ -569,7 +579,7 @@ void pros_xhci_detach(struct pros_xhci_controller *controller) {
     if (!controller)
         return;
     if (controller->bar.virtual_address != 0u) {
-        if (!controller->initialized || controller->bar.size == 0u)
+        if (!xhci_detach_can_inspect_bar(controller))
             return;
         op = controller->capabilities.operational_offset;
         if ((op & 3u) != 0u ||
@@ -1213,6 +1223,12 @@ static int xhci_sync_event_ring_for_cpu(
         !resources->event_ring_dma.virtual_address ||
         __atomic_load_n(&resources->event_ring_poisoned, __ATOMIC_ACQUIRE))
         return PROS_USB_XHCI_EIO;
+    if (xhci_test_fail_event_sync_after != 0u &&
+        --xhci_test_fail_event_sync_after == 0u) {
+        __atomic_store_n(&resources->event_ring_poisoned, 1u,
+                         __ATOMIC_RELEASE);
+        return PROS_USB_XHCI_EIO;
+    }
     if (pros_usb_dma_sync_for_cpu(&resources->event_ring_dma, 0u,
             resources->event_ring_dma.size, PROS_DMA_FROM_DEVICE) !=
             PROS_USB_DMA_OK) {
@@ -3380,7 +3396,26 @@ int pros_xhci_port_event_poll_selftest(void)
     }
     resources.event_lock = 0u;
 
+    /* Fail the second ownership sync after peek; dequeue must not proceed. */
+    event_trbs[1].parameter = (uint64_t)4u << XHCI_TRB_PORT_ID_SHIFT;
+    event_trbs[1].status = 0u;
+    event_trbs[1].control = ((uint32_t)XHCI_TRB_TYPE_PORT_STATUS_CHANGE << 10) |
+                            1u;
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    xhci_test_fail_event_sync_after = 2u;
+    processed = 99u;
+    if (pros_xhci_poll_port_events(&controller, &resources, 1u, 4u,
+                                  &processed) != PROS_USB_XHCI_EIO ||
+        processed != 0u || resources.event_lock != 0u ||
+        resources.event_ring_poisoned != 1u ||
+        xhci_test_fail_event_sync_after != 0u) {
+        result = -9;
+        goto out;
+    }
+    resources.event_ring_poisoned = 0u;
+
 out:
+    xhci_test_fail_event_sync_after = 0u;
     if (event_dma.allocation_id != 0u &&
         pros_usb_dma_free(&event_dma) != PROS_USB_DMA_OK)
         result = -9;
@@ -4168,8 +4203,29 @@ int pros_xhci_pin_controller_owner(struct pros_xhci_dma_resources *resources,
     return PROS_USB_XHCI_OK;
 }
 
+static int xhci_detach_gate_selftest(void)
+{
+    struct pros_xhci_controller controller = {0};
+    controller.bar.size = 0x1000u;
+    if (xhci_detach_can_inspect_bar(&controller))
+        return -1;
+    controller.reset_complete = 1u;
+    if (!xhci_detach_can_inspect_bar(&controller))
+        return -2;
+    controller.reset_complete = 0u;
+    controller.initialized = 1u;
+    if (!xhci_detach_can_inspect_bar(&controller))
+        return -3;
+    controller.bar.size = 0u;
+    if (xhci_detach_can_inspect_bar(&controller))
+        return -4;
+    return 0;
+}
+
 int pros_xhci_controller_owner_selftest(void)
 {
+    if (xhci_detach_gate_selftest() != 0)
+        return -2;
     struct pros_xhci_dma_resources resources = {0};
     struct pros_xhci_controller temporary = {0};
     struct pros_xhci_controller persistent = {0};
