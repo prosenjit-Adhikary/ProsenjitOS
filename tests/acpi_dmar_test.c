@@ -10,7 +10,7 @@ static void sum(unsigned char *p,size_t n){unsigned char s=0;p[9]=0;for(size_t i
 static size_t fixture(unsigned char *p){
  memset(p,0,128);memcpy(p,"DMAR",4);put32(p+4,64);p[8]=1;memcpy(p+10,"PROSENJIT",9);p[36]=47;p[37]=3;
  put16(p+40,0);put16(p+42,24);p[44]=1;put16(p+46,0);put64(p+48,0xFED90000ULL);
- p[56]=1;p[57]=8;p[60]=1;p[61]=0; /* endpoint scope, bus 1, device 1 function 0 */
+ p[56]=1;p[57]=8;p[60]=1;p[61]=1;p[62]=1;p[63]=0; /* endpoint scope, bus 1, device 1 function 0 */
  sum(p,64);return 64;
 }
 struct mem { unsigned char *p; size_t n; };
