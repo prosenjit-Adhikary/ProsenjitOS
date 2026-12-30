@@ -234,6 +234,9 @@ mock_int13:
     mov dword [si + 40], 0x00415441
 %endif
     mov dword [si + 44], 0
+%if EDD_TEST_CASE = 21 || EDD_TEST_CASE = 22
+    mov dword [si + 44], 0x20202020
+%endif
 %if EDD_TEST_CASE = 17 || EDD_TEST_CASE = 18 || EDD_TEST_CASE = 19 || EDD_TEST_CASE = 22
 %if EDD_TEST_CASE = 22
     mov dword [si + 36], 0x20415349
@@ -631,7 +634,10 @@ validate_edd30_path:
     jmp .invalid
 .maybe_atapi:
     cmp dword [edd_params + 44], 0x00000049
+    je .atapi_fields_valid
+    cmp dword [edd_params + 44], 0x20202049
     jne .invalid
+.atapi_fields_valid:
     cmp byte [edd_params + 56], 1
     ja .invalid
     cmp dword [edd_params + 58], 0
@@ -641,7 +647,10 @@ validate_edd30_path:
     jmp .valid
 .ata:
     cmp dword [edd_params + 44], 0
+    je .ata_fields_valid
+    cmp dword [edd_params + 44], 0x20202020
     jne .invalid
+.ata_fields_valid:
     cmp byte [edd_params + 56], 1
     ja .invalid
     cmp dword [edd_params + 57], 0
@@ -653,7 +662,10 @@ validate_edd30_path:
     jmp .valid
 .scsi:
     cmp dword [edd_params + 44], 0
+    je .scsi_fields_valid
+    cmp dword [edd_params + 44], 0x20202020
     jne .invalid
+.scsi_fields_valid:
     cmp dword [edd_params + 57], 0
     jne .invalid
     cmp word [edd_params + 61], 0
