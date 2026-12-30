@@ -9,6 +9,8 @@
  * the signer or authorize execution.
  */
 #define PROS_INIT_MANIFEST_VERSION 1u
+#define PROS_INIT_ABI_MAJOR 1u
+#define PROS_INIT_ABI_MINOR 0u
 #define PROS_INIT_MANIFEST_ALGORITHM_ED25519 1u
 #define PROS_INIT_MANIFEST_KEY_ID_BYTES 16u
 #define PROS_INIT_MANIFEST_SIGNATURE_BYTES 64u
@@ -35,7 +37,8 @@ enum pros_init_manifest_result {
     PROS_INIT_MANIFEST_EKEY_POLICY = -14,
     PROS_INIT_MANIFEST_ESIGNATURE = -15,
     PROS_INIT_MANIFEST_ECRYPTO = -16,
-    PROS_INIT_MANIFEST_EIMAGE_MISMATCH = -17
+    PROS_INIT_MANIFEST_EIMAGE_MISMATCH = -17,
+    PROS_INIT_MANIFEST_EABI_UNSUPPORTED = -18
 };
 
 /* Kernel-private single-use handle; zero-initialize before first authorization. */
