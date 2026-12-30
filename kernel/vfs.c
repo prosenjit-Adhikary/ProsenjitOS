@@ -961,6 +961,17 @@ static int vfs_64bit_test_close(struct pros_vfs_file *file)
     return file ? PROS_VFS_OK : PROS_VFS_EINVAL;
 }
 
+static int vfs_64bit_test_write(struct pros_vfs_file *file,
+                                uint32_t offset, uint32_t length,
+                                const void *buffer)
+{
+    (void)offset;
+    (void)length;
+    (void)buffer;
+    return file ? 0 : PROS_VFS_EINVAL;
+}
+
+
 int vfs_file_64bit_selftest(void)
 {
     static const struct pros_vfs_file_ops wide_ops = {
@@ -969,6 +980,10 @@ int vfs_file_64bit_selftest(void)
     };
     static const struct pros_vfs_file_ops legacy_ops = {
         .read = vfs_64bit_test_read,
+        .close = vfs_64bit_test_close
+    };
+    static const struct pros_vfs_file_ops write_only_ops = {
+        .write = vfs_64bit_test_write,
         .close = vfs_64bit_test_close
     };
     static const struct pros_vfs_vnode_ops vnode_ops = {0};
@@ -1005,6 +1020,15 @@ int vfs_file_64bit_selftest(void)
     if (vfs_file_seek(&file, offset) != PROS_VFS_EOVERFLOW ||
         vfs_file_close(&file) != PROS_VFS_OK)
         return -4;
+
+    /* Write-only descriptors require a write callback, not a read callback. */
+    if (vfs_file_init(&file, &mount, &write_only_ops, 0,
+                      PROS_VFS_O_WRITE) != PROS_VFS_OK ||
+        vfs_file_close(&file) != PROS_VFS_OK)
+        return -5;
+    if (vfs_file_init(&file, &mount, &legacy_ops, 0,
+                      PROS_VFS_O_WRITE) != PROS_VFS_EINVAL)
+        return -6;
     return PROS_VFS_OK;
 }
 
@@ -2841,6 +2865,34 @@ static int vfs_vnode_api_selftest(void)
                                     &vfs_kernel_credentials) !=
             PROS_VFS_EPERM || found != &hello_node)
         return -10492;
+
+    /*
+     * Process-root file opens use the same bounded resolver as chdir. The
+     * positive case opens /etc/config from a nested cwd; an attempted escape
+     * to the mount-root hello.txt must remain outside this process view.
+     */
+    if (vfs_process_file_open_ctx(&mount, &etc_node, &nested_node, "/config",
+                                  PROS_VFS_O_READ, &vfs_kernel_credentials,
+                                  &file) != PROS_VFS_OK)
+        return -10493;
+    memset(output, 0, sizeof(output));
+    done = 0u;
+    if (vfs_file_read(&file, output, sizeof(config) - 1u, &done) !=
+            PROS_VFS_OK ||
+        done != sizeof(config) - 1u ||
+        memcmp(output, config, sizeof(config) - 1u) != 0 ||
+        vfs_file_close(&file) != PROS_VFS_OK)
+        return -10494;
+    if (vfs_process_file_open_ctx(&mount, &etc_node, &nested_node,
+                                  "../../hello.txt", PROS_VFS_O_READ,
+                                  &vfs_kernel_credentials, &file) !=
+            PROS_VFS_ENOENT)
+        return -10495;
+    if (vfs_process_file_open_ctx(&mount, &etc_node, &nested_node, "/config",
+                                  PROS_VFS_O_READ | PROS_VFS_O_CREATE,
+                                  &vfs_kernel_credentials, &file) !=
+            PROS_VFS_EINVAL)
+        return -10496;
 
     /*
      * A path lookup pins the mount lifecycle word. Unmount must refuse to
