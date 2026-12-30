@@ -344,6 +344,13 @@ if [[ "$TEST_BOOT" == "1" ]]; then
 fi
 
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/kernel.c" -o "$BUILD/obj/kernel.o"
+# CI test images define PROSENJIT_TEST_BOOT to exercise the embedded acceptance
+# harness. Also compile the production branch with that macro explicitly
+# undefined so native signed-/init scheduler handoff cannot silently rot.
+if [[ "$TEST_BOOT" == "1" ]]; then
+    gcc "${CFLAGS[@]}" -U PROSENJIT_TEST_BOOT -c "$ROOT/kernel/kernel.c" \
+        -o "$BUILD/obj/kernel-production-check.o"
+fi
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/memory.c" -o "$BUILD/obj/memory.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/boot_protocol.c" -o "$BUILD/obj/boot_protocol.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/acpi_memory.c" -o "$BUILD/obj/acpi_memory.o"
