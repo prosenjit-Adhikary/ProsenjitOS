@@ -15,6 +15,8 @@ int pros_file_object_create(struct pros_process *process, const char *path,
 struct pros_vfs_file *pros_file_object_vfs(struct pros_file_object *file);
 struct pros_object *pros_file_object_base(struct pros_file_object *file);
 int pros_file_object_close(struct pros_file_object *file);
+int pros_file_object_io_enter(struct pros_file_object *file);
+void pros_file_object_io_leave(struct pros_file_object *file);
 /* Retry one deferred provider close; safe to call from ordinary syscall context. */
 void pros_file_object_reap_deferred(void);
 
