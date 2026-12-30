@@ -124,3 +124,28 @@ off with direction-aware synchronization, and bulk endpoint configuration
 refreshes the output context before copying it and publishes the new input
 context before Configure Endpoint. Uncertain EP0 completion poisons the EP0
 path so its ring or payload cannot be reused before controller recovery.
+
+
+## xHCI controller DMA quiescence and release
+
+Published controller/device DMA allocations remain pinned until
+`pros_xhci_controller_quiesce()` succeeds. The operation first closes MSC
+block-I/O admission and refuses to proceed while a callback remains in flight.
+It then excludes the shared xHCI event/command/transfer path, performs a
+bounded controller halt and HCRST sequence, disables PCI bus mastering, reads
+the PCI command register back, and verifies RUN=0 plus HCHalted=1. Any timeout,
+lock contention, or failed readback leaves the DMA owner pinned and retryable.
+
+After that proof, `pros_xhci_dma_resources_release()` may release the device
+slot's EP0/context/bulk/bounce allocations and the controller's DCBAA, command
+ring, event ring, ERST and scratchpad allocations. The embedded MSC callback
+object remains a tombstone so a cached block-device pointer fails closed after
+detach. A released hardware-published owner is marked retired and must never
+be zeroed or reused; the resources storage itself must outlive cached callback
+pointers. Retry after partial release resumes only the remaining allocations.
+
+`pros_xhci_controller_shutdown()` composes the proof and release. A completed
+proof is retained across release retries; shutdown does not restart the
+controller while any remaining DMA owner is still pinned. BAR unmap is allowed
+only after the PCI command register reads back with bus mastering disabled and
+RUN=0/HCHalted=1.
