@@ -5,6 +5,8 @@
 #include "health.h"
 #include "process.h"
 
+#include <string.h>
+
 #define PROS_VFS_PROBE_SECTOR_MAX 4096u
 
 static uint64_t health_mount_count;
