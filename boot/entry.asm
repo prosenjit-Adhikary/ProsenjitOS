@@ -473,6 +473,118 @@ user_test_entry:
     cmp rax, rbx
     jne .user_halt
 
+    ; On native BIOS test boots, exercise the real process-rooted VFS
+    ; syscalls against a file seeded on the persistent ProsenjitFS volume.
+    ; ISO/initramfs boots leave the fixture flag clear and skip this block.
+    cmp byte [r14 + 112], 1
+    jne .skip_rootfs_file_syscalls
+
+    mov rax, 9                  ; PROSENJIT_SYS_CHDIR
+    lea rdi, [r14 + 192]
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+
+    ; Open relative to the process cwd with both read and write authority.
+    mov rax, 10                 ; PROSENJIT_SYS_FILE_OPEN
+    lea rdi, [r14 + 128]
+    mov rsi, 3                  ; PROSENJIT_OPEN_READ | PROSENJIT_OPEN_WRITE
+    int 0x80
+    test rax, rax
+    jz .user_halt
+    mov r13, rax
+
+    ; Read the seeded six-byte file.
+    mov rax, 11                 ; PROSENJIT_SYS_FILE_READ
+    mov rdi, r13
+    lea rsi, [r14 + 160]
+    mov rdx, 6
+    int 0x80
+    cmp rax, 6
+    jne .user_halt
+    cmp byte [r14 + 160], 'r'
+    jne .user_halt
+    cmp byte [r14 + 161], 'o'
+    jne .user_halt
+    cmp byte [r14 + 162], 'o'
+    jne .user_halt
+    cmp byte [r14 + 163], 't'
+    jne .user_halt
+    cmp byte [r14 + 164], 'f'
+    jne .user_halt
+    cmp byte [r14 + 165], 's'
+    jne .user_halt
+
+    ; Append three bytes at the current open-file position.
+    mov rax, 12                 ; PROSENJIT_SYS_FILE_WRITE
+    mov rdi, r13
+    lea rsi, [r14 + 176]
+    mov rdx, 3
+    int 0x80
+    cmp rax, 3
+    jne .user_halt
+
+    ; HANDLE_CLOSE retires this reference-counted file object.
+    mov rax, 3
+    mov rdi, r13
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+
+    ; Reopen read-only and verify the persisted write through the same ABI.
+    mov rax, 10
+    lea rdi, [r14 + 128]
+    mov rsi, 1                  ; PROSENJIT_OPEN_READ
+    int 0x80
+    test rax, rax
+    jz .user_halt
+    mov r13, rax
+    mov rax, 11
+    mov rdi, r13
+    lea rsi, [r14 + 184]
+    mov rdx, 9
+    int 0x80
+    cmp rax, 9
+    jne .user_halt
+    cmp byte [r14 + 184], 'r'
+    jne .user_halt
+    cmp byte [r14 + 185], 'o'
+    jne .user_halt
+    cmp byte [r14 + 186], 'o'
+    jne .user_halt
+    cmp byte [r14 + 187], 't'
+    jne .user_halt
+    cmp byte [r14 + 188], 'f'
+    jne .user_halt
+    cmp byte [r14 + 189], 's'
+    jne .user_halt
+    cmp byte [r14 + 190], '-'
+    jne .user_halt
+    cmp byte [r14 + 191], 'i'
+    jne .user_halt
+    cmp byte [r14 + 192], 'o'
+    jne .user_halt
+    mov rax, 3
+    mov rdi, r13
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+
+    ; Invalid open flags and a NULL user path must fail with EINVAL/EFAULT.
+    mov rax, 10
+    lea rdi, [r14 + 128]
+    xor rsi, rsi
+    int 0x80
+    cmp rax, -22
+    jne .user_halt
+    mov rax, 10
+    xor rdi, rdi
+    mov rsi, 1
+    int 0x80
+    cmp rax, -14
+    jne .user_halt
+
+.skip_rootfs_file_syscalls:
     ; AP user workers can publish the shared marker before this BSP
     ; thread resumes. Require both worker startup and two real scheduler-
     ; counted CPL3->CPL3 handoffs before completing the user-mode test.
