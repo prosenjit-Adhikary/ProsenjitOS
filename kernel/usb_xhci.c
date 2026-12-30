@@ -562,6 +562,16 @@ static int xhci_detach_state_is_quiescent(uint32_t pci_command,
            (usbsts & XHCI_USBSTS_HCHALTED) != 0u;
 }
 
+static int xhci_detach_can_inspect_bar(
+    const struct pros_xhci_controller *controller)
+{
+    /* A successful quiesce deliberately clears initialized but retains
+     * reset_complete and the BAR until detach verifies PCI bus mastering,
+     * RUN, and HCHalted before unmapping it. */
+    return controller && controller->bar.size != 0u &&
+           (controller->initialized || controller->reset_complete);
+}
+
 void pros_xhci_detach(struct pros_xhci_controller *controller) {
     uint32_t pci_command, usbcmd, usbsts;
     volatile uint8_t *bar;
@@ -569,7 +579,7 @@ void pros_xhci_detach(struct pros_xhci_controller *controller) {
     if (!controller)
         return;
     if (controller->bar.virtual_address != 0u) {
-        if (!controller->initialized || controller->bar.size == 0u)
+        if (!xhci_detach_can_inspect_bar(controller))
             return;
         op = controller->capabilities.operational_offset;
         if ((op & 3u) != 0u ||
@@ -4199,8 +4209,29 @@ int pros_xhci_pin_controller_owner(struct pros_xhci_dma_resources *resources,
     return PROS_USB_XHCI_OK;
 }
 
+static int xhci_detach_gate_selftest(void)
+{
+    struct pros_xhci_controller controller = {0};
+    controller.bar.size = 0x1000u;
+    if (xhci_detach_can_inspect_bar(&controller))
+        return -1;
+    controller.reset_complete = 1u;
+    if (!xhci_detach_can_inspect_bar(&controller))
+        return -2;
+    controller.reset_complete = 0u;
+    controller.initialized = 1u;
+    if (!xhci_detach_can_inspect_bar(&controller))
+        return -3;
+    controller.bar.size = 0u;
+    if (xhci_detach_can_inspect_bar(&controller))
+        return -4;
+    return 0;
+}
+
 int pros_xhci_controller_owner_selftest(void)
 {
+    if (xhci_detach_gate_selftest() != 0)
+        return -2;
     struct pros_xhci_dma_resources resources = {0};
     struct pros_xhci_controller temporary = {0};
     struct pros_xhci_controller persistent = {0};
