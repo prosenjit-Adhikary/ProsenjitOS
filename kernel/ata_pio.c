@@ -820,10 +820,19 @@ static int ata_edd3_field_eq(const uint8_t *field, uint32_t field_size,
         if (field[i] != (uint8_t)value[i])
             return 0;
     }
-    for (uint32_t i = value_size; i < field_size; ++i) {
-        if (field[i] != 0u)
-            return 0;
+    if (value_size == field_size)
+        return 1;
+    if (field[value_size] == 0u) {
+        for (uint32_t i = value_size + 1u; i < field_size; ++i)
+            if (field[i] != 0u)
+                return 0;
+        return 1;
     }
+    if (field[value_size] != (uint8_t)' ')
+        return 0;
+    for (uint32_t i = value_size + 1u; i < field_size; ++i)
+        if (field[i] != (uint8_t)' ')
+            return 0;
     return 1;
 }
 
