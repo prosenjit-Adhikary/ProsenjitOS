@@ -125,6 +125,11 @@ int address_space_destroy(struct pros_address_space *space)
     return 0;
 }
 
+int address_space_can_destroy(const struct pros_address_space *space)
+{
+    return (space && space->root) ? 0 : -1;
+}
+
 int thread_process_has_live(const struct pros_process *process)
 {
     (void)process;
