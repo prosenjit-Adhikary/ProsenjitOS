@@ -61,3 +61,16 @@ The native BIOS legacy-ATA path now resolves and mounts the root, then attaches 
 4. Validate native BIOS and UEFI boot, failure rollback, storage I/O faults, SMP lifetime races, and multi-vCPU runtime behavior on the final integrated revision.
 
 No FAT/exFAT boot-root fallback is permitted.
+
+## Immutable signed-init trust
+
+The dormant native `/init` loader now uses the kernel-owned Ed25519 trust anchor supplied in `prosenjitos-init-public.pem`. Only the fixed 32-byte Ed25519 public-key payload is compiled into kernel read-only data. Callers and filesystem metadata cannot replace the key.
+
+The root volume must contain:
+- `/init`: the bounded ELF image (maximum 16 MiB);
+- `/init.sig`: exactly 64 raw Ed25519 signature bytes over the exact `/init` file bytes.
+
+Missing, malformed, wrong-key, or tampered signatures fail closed before ELF loading. The private signing key remains on the owner's machine; it is never stored in the repository or kernel. Generate `/init.sig` locally with the corresponding Ed25519 private key (OpenSSL supports `pkeyutl -sign -rawin`) and install only the resulting 64-byte signature on the root volume.
+
+This implements the immutable-key verification boundary, not the full production launch path. The native spawn contract still requires a first-user-thread CPL3 frame/publication transaction and an end-to-end scheduler-created user launch test. UEFI/GRUB boot still lacks native controller-to-ProsenjitFS root discovery; the current native root production path is BIOS EDD3 legacy ATA only. Neither limitation may be reported as complete or bypassed with an unsigned initramfs.
+
