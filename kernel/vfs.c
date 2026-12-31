@@ -1473,6 +1473,18 @@ int vfs_kernel_path_lookup(struct pros_vfs_mount *mount, const char *path,
  * Parent links may change during rename. Serialize this bounded ancestry check
  * with namespace mutations, then retain the mount for the complete walk.
  */
+static int vfs_vnode_same_object(const struct pros_vfs_vnode *left,
+                                 const struct pros_vfs_vnode *right)
+{
+    if (left == right)
+        return left != 0;
+    if (!left || !right || !left->initialized || !right->initialized ||
+        left->mount != right->mount || left->ops != right->ops ||
+        !left->ops || !left->ops->same_node)
+        return 0;
+    return left->ops->same_node(left, right) != 0;
+}
+
 static int vfs_vnode_within_root(struct pros_vfs_vnode *root,
                                  struct pros_vfs_vnode *candidate)
 {
@@ -1485,10 +1497,11 @@ static int vfs_vnode_within_root(struct pros_vfs_vnode *root,
         candidate->type != PROS_VFS_NODE_DIRECTORY)
         return PROS_VFS_EINVAL;
 
-    while (cursor && cursor != root &&
+    while (cursor && !vfs_vnode_same_object(cursor, root) &&
            depth++ < PROS_VFS_PATH_MAX / 2u)
         cursor = cursor->parent;
-    return cursor == root ? PROS_VFS_OK : PROS_VFS_EPERM;
+    return vfs_vnode_same_object(cursor, root)
+         ? PROS_VFS_OK : PROS_VFS_EPERM;
 }
 
 static int vfs_process_path_lookup_ctx(
@@ -1688,7 +1701,7 @@ static int vfs_process_namespace_mutate(
         goto out;
     }
 
-    if (target == process_root) {
+    if (vfs_vnode_same_object(target, process_root)) {
         rc = PROS_VFS_EPERM;
         goto out;
     }
