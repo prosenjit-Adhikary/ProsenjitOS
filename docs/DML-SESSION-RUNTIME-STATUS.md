@@ -14,6 +14,7 @@ This is a userspace DML milestone ported selectively from the historical session
 - An atomic nonblocking gate around public runtime operations; concurrent calls and callback re-entry fail closed with ESTATE.
 - An immutable target catalog, ordered with Xfce first, KDE Plasma second, and a Windows-compatible shell research profile third. Every profile remains PLANNED.
 - Host tests for registry, dependency ordering, session rollback/retry, malformed runtime state, callback re-entry, concurrency and stale session references.
+- A userspace US-QWERTY Set-1 translator with shift/caps/control/alt state and malformed-event rejection, host-tested against the current input ABI. It is a library only; no userspace seat/input event loop currently calls it.
 
 ## Hard boundary: no production launcher
 
