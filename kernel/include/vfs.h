@@ -304,6 +304,8 @@ int vfs_spawn_path_scheduler_test_prepare(
     const char *const *envp, uint32_t envc, uint64_t *pid_out);
 int vfs_spawn_path_scheduler_test_cleanup(void);
 int vfs_spawn_path_scheduler_test_adjust_thread_slots(int32_t delta);
+/* Test-only: make the next trusted-fixture provider close fail once. */
+int vfs_spawn_path_scheduler_test_fail_close_once(void);
 
 /* Filesystem/VFS observability counters consumed by the health monitor. */
 uint64_t vfs_health_mount_count(void);
