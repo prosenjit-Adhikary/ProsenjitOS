@@ -721,7 +721,8 @@ static int vfs_operation_authorize(
 }
 
 static int vfs_file_read_impl(struct pros_vfs_file *file, void *buffer,
-                  uint32_t length, uint32_t *bytes_read)
+                             uint32_t length, uint32_t *bytes_read,
+                             int require_current_identity)
 {
     int rc;
     /*
@@ -738,20 +739,31 @@ static int vfs_file_read_impl(struct pros_vfs_file *file, void *buffer,
         return PROS_VFS_EINVAL;
     if ((file->flags & PROS_VFS_O_READ) == 0u)
         return PROS_VFS_EPERM;
+
     /*
-     * Open-time authorization already checked this handle's read permission.
-     * For a zero-length no-op, revalidate only the bound actor identity: do
-     * not call vnode get_metadata(), which may itself issue block I/O.
+     * Ordinary callers must be the process identity captured when the handle
+     * was opened. The signed-init kernel loader has a separate trusted entry
+     * point which supplies that exact captured identity explicitly because
+     * the not-yet-scheduled init process cannot safely become process_current.
      */
-    if (length == 0u) {
-        rc = vfs_operation_identity_validate(&file->auth);
-        if (rc != PROS_VFS_OK)
-            vfs_health_error(rc);
+    rc = require_current_identity
+        ? vfs_operation_identity_validate(&file->auth)
+        : vfs_auth_context_validate(&file->auth);
+    if (rc != PROS_VFS_OK) {
+        vfs_health_error(rc);
         return rc;
     }
 
-    rc = vfs_operation_authorize(file->vnode, &file->auth,
-                                 PROS_VFS_ACCESS_READ);
+    /*
+     * Open-time authorization checked read access. Recheck against the bound
+     * credentials so chmod/revocation after open is observed. For zero-length
+     * reads, identity validation above is sufficient and no provider metadata
+     * or data-device I/O is performed.
+     */
+    if (length == 0u)
+        return PROS_VFS_OK;
+    rc = vfs_vnode_authorize(file->vnode, &file->auth,
+                             PROS_VFS_ACCESS_READ);
     if (rc != PROS_VFS_OK) {
         vfs_health_error(rc);
         return rc;
@@ -901,9 +913,41 @@ int vfs_file_read(struct pros_vfs_file *file, void *buffer,
                   uint32_t length, uint32_t *bytes_read)
 {
     int rc = vfs_file_operation_enter(file);
+    if (rc != PROS_VFS_OK) {
+        if (bytes_read)
+            *bytes_read = 0u;
+        return rc;
+    }
+    rc = vfs_file_read_impl(file, buffer, length, bytes_read, 1);
+    vfs_file_operation_leave(file);
+    return rc;
+}
+
+/*
+ * Kernel-only read for a trusted loader operating on a file opened with an
+ * explicit process identity before that process has a scheduled thread.
+ * The supplied credentials must exactly match the credentials bound to the
+ * open handle; user syscalls must continue using vfs_file_read().
+ */
+int vfs_file_read_as(struct pros_vfs_file *file, void *buffer,
+                     uint32_t length, uint32_t *bytes_read,
+                     const struct pros_vfs_credentials *auth)
+{
+    int rc = vfs_file_operation_enter(file);
+    if (bytes_read)
+        *bytes_read = 0u;
     if (rc != PROS_VFS_OK)
         return rc;
-    rc = vfs_file_read_impl(file, buffer, length, bytes_read);
+    if (!auth || vfs_auth_context_validate(auth) != PROS_VFS_OK ||
+        !file->auth.valid || file->auth.uid != auth->uid ||
+        file->auth.gid != auth->gid ||
+        file->auth.privileged != auth->privileged ||
+        file->auth.reserved[0] != auth->reserved[0] ||
+        file->auth.reserved[1] != auth->reserved[1]) {
+        rc = PROS_VFS_EPERM;
+    } else {
+        rc = vfs_file_read_impl(file, buffer, length, bytes_read, 0);
+    }
     vfs_file_operation_leave(file);
     return rc;
 }
