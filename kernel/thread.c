@@ -1199,6 +1199,9 @@ int thread_process_reapable(const struct pros_process *process) {
             continue;
         if (thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
             __atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE) != 0 ||
+            atomic_load_explicit(&thread->blocked_wait_kind, memory_order_acquire) !=
+                PROS_THREAD_WAIT_NONE ||
+            atomic_load_explicit(&thread->wait_wake_pending, memory_order_acquire) != 0u ||
             thread_is_queued(thread) ||
             thread_stack_active_on_any_cpu(thread)) {
             reapable = 0;
@@ -1346,6 +1349,9 @@ int thread_reap_process(struct pros_process *process) {
         uint64_t stack_base = (uint64_t)(uintptr_t)thread->kernel_stack_base;
         if (thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
             __atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE) != 0 ||
+            atomic_load_explicit(&thread->blocked_wait_kind, memory_order_acquire) !=
+                PROS_THREAD_WAIT_NONE ||
+            atomic_load_explicit(&thread->wait_wake_pending, memory_order_acquire) != 0u ||
             thread_is_queued_locked(thread) ||
             thread_stack_active_on_any_cpu(thread)) {
             valid = 0;
@@ -1928,8 +1934,19 @@ static struct pros_interrupt_frame *thread_schedule_interrupt_internal(
             prev->blocked_syscall != 0 &&
             prev->wait_channel != 0 &&
             frame_kind == PROS_INTERRUPT_FRAME_USER) {
-            (void)ipc_channel_wake_one(
-                (struct pros_ipc_channel *)prev->wait_channel);
+            uint32_t wait_kind = atomic_load_explicit(
+                &prev->blocked_wait_kind, memory_order_acquire);
+            if (atomic_load_explicit(&prev->wait_wake_pending,
+                                     memory_order_acquire) != 0u) {
+                (void)thread_wake(prev);
+            } else if (wait_kind == PROS_THREAD_WAIT_IPC) {
+                (void)ipc_channel_wake_one(
+                    (struct pros_ipc_channel *)prev->wait_channel);
+            } else if (wait_kind == PROS_THREAD_WAIT_CHILD &&
+                       process_state((struct pros_process *)prev->wait_channel) ==
+                           PROS_PROCESS_ZOMBIE) {
+                (void)thread_wake(prev);
+            }
         }
     }
     struct pros_thread *next;
@@ -2124,6 +2141,7 @@ int thread_block(void *wait_channel) {
         thread_runq_lock_release(flags);
         return -1;
     }
+    atomic_store_explicit(&current->wait_wake_pending, 0u, memory_order_release);
     current->wait_channel = wait_channel;
     current->state = PROS_THREAD_BLOCKED;
     thread_runq_lock_release(flags);
@@ -2142,8 +2160,14 @@ int thread_wake(struct pros_thread *thread) {
         (thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
          !thread_interrupt_frame_valid(thread->interrupt_frame, PROS_INTERRUPT_FRAME_USER) ||
          thread->interrupt_frame->rip < 2u)) {
+        /*
+         * A wake can race the interrupt stub while it is replacing the old
+         * saved frame. Remember the wake instead of losing it; the scheduler
+         * retries only after publishing the new CPL3 frame.
+         */
+        atomic_store_explicit(&thread->wait_wake_pending, 1u, memory_order_release);
         thread_runq_lock_release(flags);
-        return -1;
+        return 0;
     }
     uint64_t blocked_syscall = thread->blocked_syscall;
     uint64_t original_rax = 0;
@@ -2164,12 +2188,11 @@ int thread_wake(struct pros_thread *thread) {
     }
     if (blocked_syscall != 0) thread->blocked_syscall = 0;
     thread->wait_channel = 0;
+    atomic_store_explicit(&thread->blocked_wait_kind, PROS_THREAD_WAIT_NONE,
+                          memory_order_release);
+    atomic_store_explicit(&thread->wait_wake_pending, 0u, memory_order_release);
     thread_runq_lock_release(flags);
 #ifndef PROSENJIT_HOST_TEST
-    /*
-     * The runnable item is visible before peers are notified. If an IPI send
-     * is ambiguous, its per-CPU pending bit remains published for retry.
-     */
     (void)pros_smp_ipi_kick_online_cpus();
 #endif
     return 0;
