@@ -185,6 +185,14 @@ int pros_boot_v1_parse_with_limit(const void *allocation, size_t available_bytes
             return -15;
     }
 
+    if (h->boot_device_kind == PROSENJIT_BOOT_DEVICE_UEFI_PATH_V1) {
+        const struct pros_boot_v1_uefi_path_locator *uefi_path;
+        if (pros_boot_v1_decode_uefi_path_locator(
+                bytes + device_region.offset, device_region.size,
+                &uefi_path) != 0)
+            return -29;
+    }
+
     if (regions_overlap(header_region, mmap_region)) return -16;
 
     if (h->framebuffer_format == PROSENJIT_BOOT_FRAMEBUFFER_NONE) {
