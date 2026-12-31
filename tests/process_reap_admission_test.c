@@ -412,7 +412,7 @@ int main(void)
         fprintf(stderr, "corrupt handle preflight released process resources\\n");
         return 1;
     }
-    __atomic_store_n(&root_child_handle_object.refcount, 2u, __ATOMIC_RELEASE);
+    __atomic_store_n(&root_child_handle_object.refcount, 3u, __ATOMIC_RELEASE);
 
     /* root_vnode == cwd_vnode owns two references, not merely one. */
     uint32_t saved_root_refs = __atomic_load_n(&rootfs_test_root.refcount,
