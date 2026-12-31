@@ -47,7 +47,7 @@ run_case kernel-runtime kernel/heap.c \
   kernel_build true iso_build true iso_boot true native_build false native_boot false fs_diag true
 
 run_case shared-kernel-entry kernel/kernel.c \
-  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true fs_diag true fs_diag true fs_diag true timer_tests true fs_diag true pmm_tests true paging_tests true \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true pmm_tests true paging_tests true \
 
 run_case cpu-feature-runtime kernel/cpu_features.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
@@ -439,16 +439,16 @@ run_case object-reference-host-test tests/object_lifetime_test.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
 
 run_case rootfs-file-object-source kernel/file_object.c \
-  kernel_build true native_build true native_boot true
+  kernel_build true native_build true native_boot true fs_diag true
 
 run_case rootfs-directory-object-source kernel/directory_object.c \
-  kernel_build true native_build true native_boot true
+  kernel_build true native_build true native_boot true fs_diag true
 
 run_case rootfs-file-object-host-test tests/file_object_lifetime_test.c \
-  kernel_build true native_build true native_boot true
+  kernel_build true native_build true native_boot true fs_diag true
 
 run_case rootfs-directory-object-host-test tests/directory_object_lifetime_test.c \
-  kernel_build true native_build true native_boot true
+  kernel_build true native_build true native_boot true fs_diag true
 
 run_case process-registry-source kernel/process.c \
   doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true paging_tests true desktop_tests true security_service_tests true pmm_tests true
