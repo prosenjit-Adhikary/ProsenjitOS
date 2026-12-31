@@ -283,3 +283,31 @@ A release can be described as **verified for a specific configuration** only whe
 8. Make small, reviewable commits. For every migration, preserve unrelated functionality, run focused checks, run relevant regressions, and keep a rollback path.
 9. If the Debian/QEMU environment is unavailable, continue source/documentation work but leave runtime, hardware, and performance gates explicitly pending.
 
+
+
+## 2026-12-31 — current-main DML/session reconciliation
+
+The current-main DML registry has been extended with deterministic dependency-first resolution, explicit session states, rollback/retry orchestration, generation-bound session references, and a nonblocking atomic gate for public runtime operations. These facilities use a mock start/stop adapter in host tests only; they are not a production process launcher. The target catalog lists Xfce first, KDE Plasma second, and a Windows-compatible shell research profile third, with all three still marked PLANNED.
+
+The exact current-main source audit confirms that the public syscall ABI currently exposes only IDs 1–8 and has no userspace process-spawn/wait/terminate contract. The signed native /init path starts the bootstrap process but is not a general desktop-session launcher. Likewise, current-main display/framebuffer and keyboard/input foundations do not yet constitute a userspace display server, seat/input service, Xorg/Wayland runtime, or boot-to-Xfce session. Do not wire the mock runtime into boot or mark any desktop profile supported until the process, IPC, display, input, session-start, and end-to-end GUI acceptance gates pass.
+
+
+## 2026-12-31 — userspace keymap foundation
+
+The historical userspace US-QWERTY Set-1 translator has been reconciled with the current input event ABI and its malformed-event/modifier regression suite is included in the desktop host test gate. This is only an input translation library. The complete userspace input service/seat, event delivery to a running window system, layout selection/configuration, and physical keyboard/pointer GUI acceptance remain open.
+
+
+## Current implementation update — 2026-12-31
+
+The current integration branch reuses the current-main DML implementation rather than replacing it: bounded manifest registry, dependency-first resolution, session-state transitions, rollback/retry lifecycle, generation-bound session references, the immutable desktop catalog, and the userspace Set-1 keymap remain in place.
+
+The ZIP-sourced window-manager core is now accompanied by a userspace service adapter for authenticated client IDs, validated window/input requests, input delivery callbacks, and XRGB8888 presentation callbacks. A host integration test composes the DML runtime with the service lifecycle to verify dependency-first startup and reverse-order shutdown.
+
+This does **not** complete the production GUI path. The service still requires a real process/IPC backend, a kernel-authorized framebuffer presentation provider, a userspace seat/input event source, and a supported Xorg/X11 or Wayland stack. The public process spawn/wait/terminate ABI, userspace init/service bootstrap, and boot-to-Xfce acceptance remain outstanding. No planned profile is promoted from PLANNED by this update.
+
+
+## Kernel input routing bridge update — 2026-12-31
+
+The userspace input integration now has a source-level adapter from copied kernel `pros_input_event` batches to the shared Desktop input event ABI. It reuses the existing US-QWERTY Set-1 keymap, preserves raw scan codes for non-text keys, keeps printable key press/release codes paired, and converts pointer button levels into desktop press/release edges. The bridge is single-owner-thread code and is included in the window-manager service + DML host integration suite.
+
+This is not yet a running privileged seat service. The kernel's INPUT_READ syscall is denied by default to ordinary processes; a future least-privilege supervisor/seat must hold the appropriate input-read authority, copy events through the syscall's validated user buffer, and call this bridge. No boot-started service, IPC endpoint, public spawn/wait/terminate ABI, display framebuffer user mapping, Xorg/Wayland server, or Xfce session is claimed.

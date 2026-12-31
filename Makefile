@@ -6,7 +6,7 @@ AS := nasm
 CFLAGS := -m64 -march=x86-64 -mtune=generic -mno-bmi2 -ffreestanding -fno-pie -fno-stack-protector -mno-red-zone -mno-sse -mno-mmx -Wall -Wextra -Werror -O2
 LDFLAGS := -nostdlib -z max-page-size=0x1000
 
-.PHONY: all iso clean run desktop-unit-test paint-unit-test desktop-abi-test desktop-tests security-service-test pmm-concurrency-test paging-lock-contract-test framebuffer-unit-test driver-registry-concurrency-test usb-descriptor-test netdev-concurrency-test input-unit-test
+.PHONY: all iso clean run desktop-unit-test paint-unit-test desktop-abi-test desktop-tests security-service-test pmm-concurrency-test paging-lock-contract-test framebuffer-unit-test driver-registry-concurrency-test usb-descriptor-test netdev-concurrency-test input-unit-test desktop-wm-test desktop-wm-service-test
 
 all: iso
 
@@ -29,7 +29,7 @@ desktop-abi-test:
 	bash scripts/test_desktop_abi.sh
 
 # Run all isolated desktop contract suites; neither target boots the OS.
-desktop-tests: desktop-unit-test desktop-abi-test
+desktop-tests: desktop-unit-test desktop-abi-test desktop-wm-test desktop-wm-service-test
 
 # Host-side tests for the isolated Security Control Center dispatcher.
 security-service-test:
@@ -71,3 +71,10 @@ input-unit-test:
 	mkdir -p $(BUILD_DIR)
 	$(CC) -DPROSENJIT_HOST_TEST -std=c11 -Wall -Wextra -Werror -pedantic -O2 -g -Ikernel/include -Iinclude kernel/input.c kernel/usb_hid.c tests/input_test.c -o $(BUILD_DIR)/input_test
 	$(BUILD_DIR)/input_test
+
+# Host-side tests for the window-manager service adapter composed with DML.
+desktop-wm-test:
+	bash scripts/test_window_manager.sh
+
+desktop-wm-service-test:
+	bash scripts/test_window_manager_service.sh
