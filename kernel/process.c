@@ -8,6 +8,9 @@
 #include "scheduler_cpu_admission.h"
 #include "rootfs.h"
 #include "vfs.h"
+#include "elf_loader.h"
+#include "application_manifest.h"
+#include "heap.h"
 #ifndef PROSENJIT_HOST_TEST
 #include "kernel_cpu.h"
 #include "cpu_local.h"
