@@ -2,7 +2,114 @@
 
 #include <stdio.h>
 #include <string.h>
+
+#if defined(_WIN32)
+/*
+ * The OfficeWindows runner uses the native Windows threading primitives.
+ * Keep the existing pthread-shaped test calls so the exact same concurrency
+ * interleaving is exercised on Linux and Windows.
+ */
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+typedef HANDLE pthread_t;
+typedef SRWLOCK pthread_mutex_t;
+typedef CONDITION_VARIABLE pthread_cond_t;
+#define PTHREAD_MUTEX_INITIALIZER {0}
+#define PTHREAD_COND_INITIALIZER {0}
+
+struct test_thread_start {
+    void *(*entry)(void *);
+    void *argument;
+};
+
+static DWORD WINAPI test_thread_trampoline(LPVOID opaque)
+{
+    struct test_thread_start *start = (struct test_thread_start *)opaque;
+    void *(*entry)(void *) = start->entry;
+    void *argument = start->argument;
+    (void)HeapFree(GetProcessHeap(), 0u, start);
+    (void)entry(argument);
+    return 0u;
+}
+
+static int pthread_create(pthread_t *thread, const void *attributes,
+                          void *(*entry)(void *), void *argument)
+{
+    struct test_thread_start *start;
+    HANDLE handle;
+    (void)attributes;
+    if (!thread || !entry)
+        return -1;
+    start = (struct test_thread_start *)HeapAlloc(
+        GetProcessHeap(), 0u, sizeof(*start));
+    if (!start)
+        return -1;
+    start->entry = entry;
+    start->argument = argument;
+    handle = CreateThread(0, 0u, test_thread_trampoline, start, 0u, 0);
+    if (!handle) {
+        (void)HeapFree(GetProcessHeap(), 0u, start);
+        return -1;
+    }
+    *thread = handle;
+    return 0;
+}
+
+static int pthread_join(pthread_t thread, void **result)
+{
+    DWORD wait_result;
+    (void)result;
+    if (!thread)
+        return -1;
+    wait_result = WaitForSingleObject(thread, INFINITE);
+    (void)CloseHandle(thread);
+    return wait_result == WAIT_OBJECT_0 ? 0 : -1;
+}
+
+static int pthread_mutex_lock(pthread_mutex_t *mutex)
+{
+    if (!mutex)
+        return -1;
+    AcquireSRWLockExclusive(mutex);
+    return 0;
+}
+
+static int pthread_mutex_unlock(pthread_mutex_t *mutex)
+{
+    if (!mutex)
+        return -1;
+    ReleaseSRWLockExclusive(mutex);
+    return 0;
+}
+
+static int pthread_mutex_destroy(pthread_mutex_t *mutex)
+{
+    return mutex ? 0 : -1;
+}
+
+static int pthread_cond_wait(pthread_cond_t *condition,
+                             pthread_mutex_t *mutex)
+{
+    if (!condition || !mutex)
+        return -1;
+    return SleepConditionVariableSRW(condition, mutex, INFINITE, 0u) ? 0 : -1;
+}
+
+static int pthread_cond_broadcast(pthread_cond_t *condition)
+{
+    if (!condition)
+        return -1;
+    WakeAllConditionVariable(condition);
+    return 0;
+}
+
+static int pthread_cond_destroy(pthread_cond_t *condition)
+{
+    return condition ? 0 : -1;
+}
+#else
 #include <pthread.h>
+#endif
 
 #define CHECK(condition, code) do { \
     if (!(condition)) { \
