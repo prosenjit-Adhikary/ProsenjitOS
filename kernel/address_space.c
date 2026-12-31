@@ -1590,6 +1590,17 @@ int address_space_selftest(void) {
             physical_page_free(reserve_physical);
         return -9;
     }
+
+    /* Reservation admission must reject pre-existing CPU residency. */
+    __atomic_store_n(&space.active_cpu_mask, 1u, __ATOMIC_RELEASE);
+    if (address_space_destroy_reserve(&space) != -3 ||
+        __atomic_load_n(&space.destroying, __ATOMIC_ACQUIRE) != 0u) {
+        __atomic_store_n(&space.active_cpu_mask, 0u, __ATOMIC_RELEASE);
+        (void)address_space_destroy(&space);
+        physical_page_free(reserve_physical);
+        return -9;
+    }
+    __atomic_store_n(&space.active_cpu_mask, 0u, __ATOMIC_RELEASE);
     physical_page_free(reserve_physical);
 
     uint64_t reserve_probe_physical = physical_page_alloc_user();
