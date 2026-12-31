@@ -276,6 +276,9 @@ int pros_xhci_init_mass_storage(struct pros_xhci_controller *,
 /* Allocate and validate scratchpad DMA storage; does not program MMIO. */
 int pros_xhci_scratchpad_alloc(
     const struct pros_xhci_capabilities *, struct pros_xhci_scratchpad_set *);
+int pros_xhci_scratchpad_alloc_for_device(
+    const struct pros_xhci_capabilities *, struct pros_xhci_scratchpad_set *,
+    uint64_t device_id);
 int pros_xhci_scratchpad_validate(
     const struct pros_xhci_capabilities *,
     const struct pros_xhci_scratchpad_set *);

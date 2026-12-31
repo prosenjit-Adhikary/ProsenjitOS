@@ -20,6 +20,9 @@
 #include "initramfs.h"
 #include "acpi_boot.h"
 #include "acpi_root.h"
+#include "acpi_dmar.h"
+#include "iommu_vtd.h"
+#include "iommu.h"
 #include "acpi_memory.h"
 #include "acpi_madt.h"
 #include "apic.h"
@@ -147,6 +150,8 @@ static size_t boot_acpi_rsdp_size;
 static struct pros_acpi_root_result boot_acpi_topology;
 static struct pros_acpi_memory_map boot_acpi_memory_map;
 static struct pros_acpi_madt_info boot_acpi_madt;
+static struct pros_dmar_info boot_acpi_dmar;
+static uint8_t boot_acpi_dmar_valid;
 
 /*
  * Native Boot Protocol v1 lives in a reserved low-memory allocation (0x6000
@@ -552,6 +557,36 @@ static void acpi_discover_boot_topology(
         serial_write("\n");
         return;
     }
+    if (boot_acpi_topology.ivrs_phys != 0u) {
+        serial_write("ProsenjitOS: FATAL AMD IVRS is present but AMD-Vi backend is not available; refusing DMA-capable device startup\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    boot_acpi_dmar_valid = 0u;
+    if (boot_acpi_topology.dmar_phys != 0u) {
+        const uint8_t *dmar_bytes = 0;
+        rc = acpi_phys_reader(&reader, boot_acpi_topology.dmar_phys,
+                              boot_acpi_topology.dmar_length, &dmar_bytes);
+        if (rc == 0)
+            rc = pros_acpi_dmar_parse(dmar_bytes,
+                                      boot_acpi_topology.dmar_length,
+                                      &boot_acpi_dmar);
+        if (rc == PROS_DMAR_OK) {
+            boot_acpi_dmar_valid = 1u;
+            serial_write("ProsenjitOS: ACPI DMAR parsed; remapping units=");
+            serial_hex64(boot_acpi_dmar.unit_count);
+            serial_write("; RMRRs=");
+            serial_hex64(boot_acpi_dmar.rmrr_count);
+            serial_write("\n");
+        } else {
+            serial_write("ProsenjitOS: FATAL ACPI DMAR is present but failed validation; refusing DMA-capable device startup rc=");
+            serial_hex64((uint64_t)(int64_t)rc);
+            serial_write("\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    } else {
+        serial_write("ProsenjitOS: ACPI DMAR not present; DMA identity fallback only\n");
+    }
+
     serial_write("ProsenjitOS: ACPI MADT discovered; physical address=");
     serial_hex64(boot_acpi_topology.madt_phys);
     serial_write("; bytes=");
@@ -3287,6 +3322,66 @@ static int ata_edd3_pci_read_config32(void *context, uint8_t bus,
     return pci_config_read32(bus, slot, function, offset, value);
 }
 
+static int kernel_xhci_iommu_dma_selftest(
+    const struct pros_xhci_controller *controller,
+    const struct pros_xhci_dma_resources *resources)
+{
+    const struct pros_usb_dma_buffer *buffers[6];
+    uint32_t count = 0u;
+    uint64_t device_id, first_iova = 0u;
+    struct pros_usb_dma_buffer probe = {0};
+
+    if (!pros_iommu_isolation_active())
+        return 0;
+    if (!controller || !resources)
+        return -1;
+    device_id = pros_pci_dma_identity(&controller->pci);
+    if (!device_id || pros_iommu_domain_count() == 0u)
+        return -1;
+    for (uint32_t i = 0u; i < xhci_attached_count; ++i) {
+        if (pros_pci_dma_identity(&xhci_attached_controllers[i].pci) ==
+            device_id)
+            return -1;
+    }
+
+    buffers[count++] = &resources->dcbaa;
+    buffers[count++] = &resources->command_ring_dma;
+    buffers[count++] = &resources->event_ring_dma;
+    buffers[count++] = &resources->erst_dma;
+    if (resources->scratchpads.pointer_array.size)
+        buffers[count++] = &resources->scratchpads.pointer_array;
+    if (resources->scratchpads.buffer_pool.size)
+        buffers[count++] = &resources->scratchpads.buffer_pool;
+
+    for (uint32_t i = 0u; i < count; ++i) {
+        const struct pros_usb_dma_buffer *buffer = buffers[i];
+        if (buffer->device_id != device_id ||
+            buffer->bus_address == 0u ||
+            buffer->bus_address == buffer->cpu_physical_address)
+            return -1;
+    }
+
+    if (pros_usb_dma_alloc_for_device(device_id, PROSENJIT_PAGE_SIZE,
+                                      PROSENJIT_PAGE_SIZE, &probe) !=
+        PROS_USB_DMA_OK)
+        return -1;
+    first_iova = probe.bus_address;
+    if (first_iova == probe.cpu_physical_address ||
+        probe.device_id != device_id ||
+        pros_usb_dma_free(&probe) != PROS_USB_DMA_OK)
+        return -1;
+
+    if (pros_usb_dma_alloc_for_device(device_id, PROSENJIT_PAGE_SIZE,
+                                      PROSENJIT_PAGE_SIZE, &probe) !=
+        PROS_USB_DMA_OK)
+        return -1;
+    if (probe.bus_address != first_iova ||
+        probe.device_id != device_id ||
+        pros_usb_dma_free(&probe) != PROS_USB_DMA_OK)
+        return -1;
+    return 0;
+}
+
 void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                  uint32_t max_extended_leaf, uint32_t leaf8_eax,
                  uint32_t leaf1_edx) {
@@ -3367,6 +3462,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     struct pros_boot_v1_view boot_v1_view;
     const struct pros_boot_v1_bios_edd_path_locator *boot_edd3_locator = 0;
     uint32_t pci_count = 0u;
+    int iommu_rc = PROS_IOMMU_OK;
     if (boot_magic == MULTIBOOT2_BOOT_MAGIC) {
         uintptr_t adapter_storage = (uintptr_t)grub_boot_v1_storage;
         serial_write("ProsenjitOS: GRUB info phys = ");
@@ -5179,9 +5275,15 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR PCI configuration self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    if (pros_xhci_selftest() != PROS_USB_XHCI_OK) {
-        serial_write("ProsenjitOS: ERROR xHCI capability self-test failed\n");
-        for (;;) __asm__ volatile ("cli; hlt");
+    {
+        int xhci_selftest_rc = pros_xhci_selftest();
+        if (xhci_selftest_rc != PROS_USB_XHCI_OK) {
+            serial_write_hex64_line(
+                "ProsenjitOS: xHCI self-test failure code=",
+                (uint64_t)(uint32_t)(-xhci_selftest_rc), "\n");
+            serial_write("ProsenjitOS: ERROR xHCI capability self-test failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
     }
     serial_write("ProsenjitOS: xHCI capability/register bounds self-test passed\n");
     if (pros_xhci_controller_owner_selftest() != PROS_USB_XHCI_OK) {
@@ -5269,6 +5371,25 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("\n");
 
         /*
+         * All software-only DMA/xHCI self-tests have completed. Enable VT-d
+         * only now, immediately before probing real controllers, so synthetic
+         * self-test requester IDs never enter a hardware IOMMU domain.
+         */
+        if (boot_acpi_dmar_valid) {
+            iommu_rc = pros_iommu_vtd_init(&boot_acpi_dmar);
+            if (iommu_rc == PROS_IOMMU_OK) {
+                serial_write("ProsenjitOS: Intel VT-d enabled; per-requester IOVA domains active\n");
+            } else if (iommu_rc == PROS_IOMMU_ENOTSUP) {
+                serial_write("ProsenjitOS: Intel VT-d topology/capability unsupported; DMA identity fallback is not isolated\n");
+            } else {
+                serial_write("ProsenjitOS: FATAL Intel VT-d initialization failed; refusing to continue with uncertain DMA state rc=");
+                serial_hex64((uint64_t)(int64_t)iommu_rc);
+                serial_write("\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+        }
+
+        /*
          * Exercise the real PCI -> xHCI BAR -> capability-register probe on
          * discovered xHCI controllers. This stage is deliberately read-only
          * with respect to controller ownership and DMA: pros_xhci_probe()
@@ -5307,6 +5428,30 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             serial_write("; ports = ");
             serial_hex64(controller.capabilities.max_ports);
             serial_write("\n");
+
+            /*
+             * Do not touch controller ownership or allocate/program DMA when
+             * no verified requester-isolating IOMMU backend is active. The
+             * generic DMA layer has an identity-address fallback for devices
+             * whose platform contract explicitly permits it, but xHCI is not
+             * admitted through that fallback: controller DMA would otherwise
+             * be able to address arbitrary host physical memory.
+             *
+             * Keep the capability probe above read-only and leave PCI bus
+             * mastering disabled. This is a deliberate fail-closed boundary
+             * for missing DMAR, unsupported VT-d topology, and unsupported
+             * IOMMU hardware until a safe backend is available.
+             */
+            if (!pros_iommu_isolation_active()) {
+                ++xhci_dma_failures;
+                serial_write("ProsenjitOS: xHCI DMA bring-up refused; no verified per-requester IOMMU isolation; BDF = ");
+                serial_hex64(((uint64_t)pci_inventory[i].bus << 16) |
+                             ((uint64_t)pci_inventory[i].slot << 8) |
+                             pci_inventory[i].function);
+                serial_write("\n");
+                pros_xhci_detach(&controller);
+                continue;
+            }
 
             /*
              * Advance through ownership -> SMI shutdown -> halt/reset, then
@@ -5351,6 +5496,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 struct pros_xhci_dma_resources *resources =
                     &xhci_attached_dma[owner_index];
                 rc = pros_xhci_dma_resources_alloc(&controller, resources);
+                if (rc == PROS_USB_XHCI_OK &&
+                    kernel_xhci_iommu_dma_selftest(&controller, resources) != 0) {
+                    serial_write("ProsenjitOS: ERROR xHCI per-controller IOMMU DMA self-test failed\n");
+                    for (;;) __asm__ volatile ("cli; hlt");
+                }
                 if (rc == PROS_USB_XHCI_OK)
                     rc = pros_xhci_program_dma_resources_disabled(
                         &controller, resources, 0u);
@@ -5623,6 +5773,22 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("; failures = ");
         serial_hex64(xhci_lifecycle_failures);
         serial_write("\n");
+        if (pros_iommu_isolation_active()) {
+            uint32_t domains = pros_iommu_domain_count();
+            if (domains < xhci_dma_programmed) {
+                serial_write("ProsenjitOS: FATAL xHCI controllers do not have independent IOMMU domains\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+            if (xhci_dma_programmed == 0u) {
+                serial_write("ProsenjitOS: Intel VT-d is active, but no xHCI controller completed DMA programming; isolation runtime test not exercised\n");
+            } else {
+                serial_write("ProsenjitOS: per-controller IOMMU DMA isolation self-test passed; domains = ");
+                serial_hex64(domains);
+                serial_write("; controllers = ");
+                serial_hex64(xhci_dma_programmed);
+                serial_write("\n");
+            }
+        }
         serial_write("ProsenjitOS: xHCI persistent DMA summary; programmed = ");
         serial_hex64(xhci_dma_programmed);
         serial_write("; failures = ");

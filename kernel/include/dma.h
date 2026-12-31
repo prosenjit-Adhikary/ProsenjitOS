@@ -16,9 +16,10 @@
  * an encoded PCI BDF plus a controller instance generation). It is an
  * ownership key, not a security credential.
  *
- * The current x86 backend has no IOMMU/IOVA translation: bus addresses equal
- * physical addresses. The allocator therefore uses the bootstrap 1-GiB
- * identity-mapped aperture even when a device advertises a wider DMA mask.
+ * When a verified IOMMU backend is active, bus_address is an IOVA in a
+ * per-requester domain. Otherwise the allocator uses a validated identity
+ * mapping inside the bootstrap 1-GiB physical aperture; this fallback does
+ * not provide device isolation.
  */
 struct pros_dma_device {
     uint64_t device_id;
@@ -31,8 +32,8 @@ struct pros_dma_device {
 };
 
 /*
- * CPU virtual, physical, and device bus addresses are separate domains even
- * though the current identity-mapped backend gives them equal numeric values.
+ * CPU virtual, physical, and device bus addresses are separate domains. The
+ * identity fallback may make the numeric physical and bus addresses equal.
  * allocation_id is a monotonic ownership token: copying this descriptor does
  * not create a second allocation owner. Do not modify descriptor fields.
  */

@@ -30,6 +30,30 @@ struct pros_pci_device {
     uint8_t header_type;
 };
 
+/* PCI classes admitted by the kernel's per-requester DMA isolation policy. */
+static inline int pros_pci_dma_class_supported(uint8_t class_code,
+                                               uint8_t subclass,
+                                               uint8_t prog_if)
+{
+    return (class_code == 0x0Cu && subclass == 0x03u && prog_if == 0x30u) ||
+           (class_code == 0x01u && subclass == 0x06u && prog_if == 0x01u) ||
+           (class_code == 0x01u && subclass == 0x08u && prog_if == 0x02u);
+}
+
+/* Segment-zero PCI requester identity for DMA ownership (legacy CF8/CFC path). */
+static inline uint64_t pros_pci_dma_identity(const struct pros_pci_device *device)
+{
+    if (!device || device->slot >= 32u || device->function >= 8u)
+        return 0u;
+    return 0x5043000000000000ULL |
+           ((uint64_t)device->vendor_id << 32) |
+           ((uint64_t)device->device_id << 16) |
+           ((uint64_t)device->bus << 8) |
+           ((uint64_t)device->slot << 3) |
+           (uint64_t)device->function;
+}
+
+
 struct pros_pci_bar {
     uint64_t base;
     uint64_t size;

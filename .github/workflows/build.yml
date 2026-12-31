@@ -529,19 +529,12 @@ jobs:
           require_log "ProsenjitOS: PCI enumeration passed; devices ="
           require_log "ProsenjitOS: xHCI capability/register bounds self-test passed"
           require_log "ProsenjitOS: xHCI PCI controller probe passed"
-          require_log "ProsenjitOS: xHCI ownership/SMI/halt-reset passed"
-          require_log "ProsenjitOS: xHCI polling No-op command completion passed"
-          require_log "ProsenjitOS: xHCI port reset passed; port ="
-          require_log "ProsenjitOS: xHCI Enable Slot command passed; slot ="
-          require_log "ProsenjitOS: xHCI Address Device command passed; slot ="
-          require_log "ProsenjitOS: xHCI full device descriptor passed; VID ="
-          require_log "ProsenjitOS: xHCI MSC interface configured; interface ="
-          require_log "ProsenjitOS: xHCI bulk endpoint contexts configured; IN DCI ="
-          require_log "ProsenjitOS: USB MSC block-device registered in kernel registry; count ="
-          require_log "ProsenjitOS: xHCI USB MSC BOT/SCSI INQUIRY and READ CAPACITY passed; sectors ="
-          require_log "ProsenjitOS: USB filesystem write/flush/unmount/remount/readback passed; partition ="
-          require_log "ProsenjitOS: USB FAT32/exFAT partitions tested = 0x0000000000000002"
-          require_log "ProsenjitOS: xHCI lifecycle summary; reset = 0x0000000000000001; failures = 0x0000000000000000"
+          # This SeaBIOS fixture deliberately has no validated DMAR table.
+          # xHCI must remain unclaimed and bus mastering disabled rather than
+          # falling back to unrestricted identity DMA. The separate OVMF
+          # VT-d test below exercises real controller DMA and USB MSC I/O.
+          require_log "ProsenjitOS: xHCI DMA bring-up refused; no verified per-requester IOMMU isolation"
+          require_log "ProsenjitOS: xHCI persistent DMA summary; programmed = 0x0000000000000000; failures = 0x0000000000000001; retained controllers = 0x0000000000000000"
           require_log "ProsenjitOS: ELF64 userspace image loaded, mapped, and stack-validated"
           require_log "ProsenjitOS: CPL3 user-visible handoff probe published; process-local counter=0"
           require_log "ProsenjitOS: CPL3 spare process worker queued after AP admission; runnable worker reserve=0x0000000000000001"
@@ -703,6 +696,81 @@ jobs:
           echo "UEFI/OVMF two-vCPU AP startup, multi-AP scheduling, reschedule IPI/EOI, remote TLB shootdown/ACK/reclaim, cross-CPU IPC wake/resume, multi-CPU process/thread teardown, deferred stack reclamation and post-SMP CPL3 validation passed."
 
 
+      - name: Boot-test Intel VT-d per-controller IOVA isolation with two xHCI controllers
+        if: ${{ !cancelled() && steps.changes.outputs.iso_boot == 'true' && steps.build_artifacts.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          OVMF_CODE=""
+          OVMF_VARS_TEMPLATE=""
+          # Debian's canonical OVMF_CODE.fd/OVMF_VARS.fd may be symlinks;
+          # test the known matched pairs directly instead of find -type f,
+          # which silently ignores those symlinks.
+          for suffix in "" "_4M"; do
+            code="/usr/share/OVMF/OVMF_CODE${suffix}.fd"
+            vars="/usr/share/OVMF/OVMF_VARS${suffix}.fd"
+            if [[ -s "$code" && -s "$vars" ]]; then
+              OVMF_CODE="$code"
+              OVMF_VARS_TEMPLATE="$vars"
+              break
+            fi
+          done
+          if [[ -z "$OVMF_CODE" || -z "$OVMF_VARS_TEMPLATE" ]]; then
+            echo "::error::A matching OVMF_CODE/OVMF_VARS pair is required for the VT-d boot test."
+            ls -la /usr/share/OVMF || true
+            exit 1
+          fi
+          cp "$OVMF_VARS_TEMPLATE" build/OVMF_VARS_VTD.fd
+          set +e
+          timeout -k 2s 90s qemu-system-x86_64 \
+            -machine q35,accel=tcg,usb=off \
+            -cpu max -m 1536M -smp 2 \
+            -drive if=pflash,format=raw,unit=0,readonly=on,file="$OVMF_CODE" \
+            -drive if=pflash,format=raw,unit=1,file=build/OVMF_VARS_VTD.fd \
+            -device intel-iommu,intremap=off,caching-mode=off,aw-bits=48,dma-drain=on \
+            -device qemu-xhci,id=usb1 \
+            -device qemu-xhci,id=usb2 \
+            -drive if=none,id=usb_msc_test,file=build/usb-msc-test.img,format=raw \
+            -device usb-storage,bus=usb1.0,drive=usb_msc_test \
+            -cdrom build/prosenjitOS.iso -boot order=d \
+            -display none -serial stdio -monitor none \
+            -no-reboot -no-shutdown \
+            -d int,guest_errors -D build/qemu-vtd-debug.log \
+            2>&1 | tee build/qemu-vtd-serial.log
+          qemu_status=${PIPESTATUS[0]}
+          set -e
+          if [[ "$qemu_status" -ne 0 && "$qemu_status" -ne 124 && "$qemu_status" -ne 137 ]]; then
+            echo "::error::VT-d QEMU boot exited unexpectedly: $qemu_status"
+            exit 1
+          fi
+          grep -Fq "Intel VT-d enabled; per-requester IOVA domains active" build/qemu-vtd-serial.log || {
+            echo "::error::Intel VT-d did not become active."
+            exit 1
+          }
+          grep -Fq "per-controller IOMMU DMA isolation self-test passed; domains =" build/qemu-vtd-serial.log || {
+            echo "::error::Per-controller IOVA isolation self-test did not pass."
+            exit 1
+          }
+          programmed="$(grep -cF "xHCI persistent DMA resources programmed; BDF" build/qemu-vtd-serial.log || true)"
+          if [[ "$programmed" -lt 2 ]]; then
+            echo "::error::Expected two independently programmed xHCI controllers, observed $programmed."
+            exit 1
+          fi
+          if grep -Eq "FATAL|ERROR xHCI per-controller IOMMU" build/qemu-vtd-serial.log; then
+            echo "::error::Kernel reported an IOMMU/xHCI fatal error."
+            exit 1
+          fi
+          grep -Fq "xHCI USB MSC BOT/SCSI INQUIRY and READ CAPACITY passed; sectors =" build/qemu-vtd-serial.log || {
+            echo "::error::VT-d boot did not complete real USB mass-storage discovery."
+            exit 1
+          }
+          grep -Fq "USB filesystem write/flush/unmount/remount/readback passed; partition =" build/qemu-vtd-serial.log || {
+            echo "::error::VT-d boot did not complete persistent USB filesystem I/O."
+            exit 1
+          }
+          grep -Fq "USB FAT32/exFAT partitions tested = 0x0000000000000002" build/qemu-vtd-serial.log || {
+            echo "::error::VT-d boot did not verify both USB filesystem partitions."
+            exit 1
+          }
       - name: Boot-test AP startup with UEFI/OVMF four-vCPU QEMU
         if: ${{ !cancelled() && steps.changes.outputs.iso_boot == 'true' && steps.build_artifacts.outcome == 'success' }}
         run: |
@@ -1083,14 +1151,12 @@ jobs:
           require_native_log "ProsenjitOS: IPv4 header/checksum self-test passed"
           require_native_log "ProsenjitOS: PCI enumeration passed; devices ="
           require_native_log "ProsenjitOS: xHCI capability/register bounds self-test passed"
-          # The boot disk is on ISA IDE to exercise the EDD3 legacy path;
-          # the explicitly attached PCI xHCI controller remains present and
-          # must complete its probe, halt/reset, and persistent-DMA checks.
+          # Native Stage-2 does not yet hand off a validated ACPI RSDP/DMAR
+          # table. Probe xHCI read-only, then fail closed before ownership or DMA.
           require_native_log "ProsenjitOS: xHCI PCI controller probe passed"
-          require_native_log "ProsenjitOS: xHCI ownership/SMI/halt-reset passed"
+          require_native_log "ProsenjitOS: xHCI DMA bring-up refused; no verified per-requester IOMMU isolation"
           require_native_log "ProsenjitOS: xHCI PCI probe summary; detected = 0x0000000000000001; failures = 0x0000000000000000"
-          require_native_log "ProsenjitOS: xHCI lifecycle summary; reset = 0x0000000000000001; failures = 0x0000000000000000"
-          require_native_log "ProsenjitOS: xHCI persistent DMA summary; programmed = 0x0000000000000001; failures = 0x0000000000000000; retained controllers = 0x0000000000000001"
+          require_native_log "ProsenjitOS: xHCI persistent DMA summary; programmed = 0x0000000000000000; failures = 0x0000000000000001; retained controllers = 0x0000000000000000"
           require_native_log "ProsenjitOS: ELF64 userspace image loaded, mapped, and stack-validated"
           require_native_log "ProsenjitOS: CPL3 user-visible handoff probe published; process-local counter=0"
           require_native_log "ProsenjitOS: CPL3 spare process worker queued after AP admission; runnable worker reserve=0x0000000000000001"

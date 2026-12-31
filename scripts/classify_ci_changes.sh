@@ -546,6 +546,23 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # IOMMU translation, ACPI remapping discovery and requester identity are
+  # security-critical DMA boundaries. Any isolated edit must retain both boot
+  # protocols plus allocator, paging and source-contract regressions.
+  case "$path" in
+    kernel/acpi_dmar.c|kernel/include/acpi_dmar.h|kernel/iommu.c|kernel/iommu_vtd.c|kernel/include/iommu.h|kernel/include/iommu_vtd.h|kernel/acpi_root.c|kernel/include/acpi_root.h|kernel/acpi_boot.c|kernel/include/acpi_boot.h|kernel/pci.c|kernel/include/pci.h|kernel/dma.c|kernel/include/dma.h|kernel/usb_dma.c|kernel/include/usb_dma.h|kernel/usb_xhci.c|kernel/include/usb_xhci.h|tests/acpi_dmar_test.c|tests/iommu_iova_test.c|tests/iommu_vtd_context_test.c|tests/pci_dma_identity_test.c)
+      doc_check=true
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      fs_diag=true
+      pmm_tests=true
+      paging_tests=true
+      ;;
+  esac
+
 
   # Native-root boot depends on EDD3 identity, signed manifest admission,
   # ELF/process/VFS ownership and bootstrap scheduler teardown. Every change
