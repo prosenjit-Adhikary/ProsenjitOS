@@ -218,11 +218,15 @@ int vfs_process_path_lookup(struct pros_vfs_mount *,
                             struct pros_vfs_vnode *process_root,
                             struct pros_vfs_vnode *process_cwd,
                             const char *, struct pros_vfs_vnode **);
-/* Resolve a process-root/cwd path for chdir; final vnode must be searchable. */
+/*
+ * Resolve a process-root/cwd chdir target and keep the mount namespace gate
+ * held on success until the caller commits cwd and calls lookup_end().
+ */
 int vfs_process_chdir_lookup(struct pros_vfs_mount *,
                              struct pros_vfs_vnode *process_root,
                              struct pros_vfs_vnode *process_cwd,
                              const char *, struct pros_vfs_vnode **);
+void vfs_process_chdir_lookup_end(struct pros_vfs_mount *);
 /* Open a directory through a process-root/cwd view; caller owns dir storage. */
 int vfs_process_dir_open(struct pros_vfs_mount *,
                           struct pros_vfs_vnode *process_root,
