@@ -83,7 +83,7 @@ int process_create(struct pros_process *parent,
                    struct pros_process *child,
                    uint64_t pid,
                    uint32_t security_level);
-/* Hidden NEW process construction; commit publishes READY, abort reclaims it. */
+/* Hidden NEW construction; commit requires a prepared first thread, abort reclaims it. */
 int process_create_staged(struct pros_process *parent,
                           struct pros_process *child,
                           uint64_t pid,
