@@ -153,6 +153,19 @@ int pros_init_load(struct pros_process *process,
         rc = load_rc == PROS_ELF_OK ? PROS_INIT_OK :
              (load_rc == PROS_ELF_ENOMEM ? PROS_INIT_ENOMEM :
                                            PROS_INIT_ESECURITY);
+        if (rc == PROS_INIT_OK) {
+            /* Only the authenticated root supervisor receives child-spawn authority. */
+            if (process->parent == 0 && process->parent_pid == 0u &&
+                process->security_level == PROS_SECURITY_SUPER) {
+                process->spawn_authorized = 1u;
+                process->syscall_policy |=
+                    PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_PROCESS_SPAWN) |
+                    PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_PROCESS_WAIT) |
+                    PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY) |
+                    PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_PROCESS_TERMINATE) |
+                    PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_IPC_CREATE);
+            }
+        }
     }
 
 out:
