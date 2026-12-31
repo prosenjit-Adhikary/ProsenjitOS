@@ -2068,6 +2068,8 @@ static int vfs_file_open_ctx(struct pros_vfs_mount *mount, const char *path,
                             PROS_VFS_O_APPEND | PROS_VFS_O_EXEC)) != 0u ||
         (flags & (PROS_VFS_O_READ | PROS_VFS_O_WRITE |
                   PROS_VFS_O_EXEC)) == 0u ||
+        ((flags & PROS_VFS_O_EXEC) != 0u &&
+         (flags & PROS_VFS_O_READ) == 0u) ||
         (flags & PROS_VFS_O_DIRECTORY) != 0u)
         return PROS_VFS_EINVAL;
     if (vfs_auth_context_validate(auth) != PROS_VFS_OK)
