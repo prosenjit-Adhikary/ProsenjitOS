@@ -87,6 +87,7 @@ int process_register(struct pros_process *process);
 int process_unregister(struct pros_process *process);
 int process_exit(struct pros_process *process, int32_t exit_code);
 int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code);
+void process_cancel_child_wait(struct pros_thread *thread);
 int process_spawn_path(struct pros_process *parent,
                        const char *image_path,
                        const char *manifest_path,
