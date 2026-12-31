@@ -118,16 +118,51 @@ int address_space_create(struct pros_address_space *space)
     space->owned_pages = 0;
     space->pending_unmaps = 0;
     space->active_cpu_mask = 0u;
+    space->destroying = 0u;
+    space->user_range_pins = 0u;
+    return 0;
+}
+
+int address_space_can_reserve_destroy(const struct pros_address_space *space)
+{
+    return (space && space->root && !space->destroying &&
+            !space->active_cpu_mask && !space->user_range_pins) ? 0 : -1;
+}
+
+int address_space_destroy_reserve(struct pros_address_space *space)
+{
+    if (address_space_can_reserve_destroy(space) != 0)
+        return -1;
+    space->destroying = 1u;
+    return 0;
+}
+
+int address_space_destroy_reserved(struct pros_address_space *space)
+{
+    if (!space || !space->root || !space->destroying)
+        return -1;
+    space->root = 0;
+    atomic_fetch_add_explicit(&destroy_calls, 1u, memory_order_relaxed);
+    return 0;
+}
+
+int address_space_destroy_abort(struct pros_address_space *space)
+{
+    if (!space || !space->root || !space->destroying)
+        return -1;
+    space->destroying = 0u;
     return 0;
 }
 
 int address_space_destroy(struct pros_address_space *space)
 {
-    if (!space || !space->root)
-        return -1;
-    space->root = 0;
-    atomic_fetch_add_explicit(&destroy_calls, 1u, memory_order_relaxed);
-    return 0;
+    int rc = address_space_destroy_reserve(space);
+    if (rc != 0)
+        return rc;
+    rc = address_space_destroy_reserved(space);
+    if (rc != 0)
+        (void)address_space_destroy_abort(space);
+    return rc;
 }
 
 int address_space_can_destroy(const struct pros_address_space *space)
