@@ -1344,10 +1344,16 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
      * PROCESS_SPAWN bit so the CPL3 ABI path can be exercised.
      */
     cpl3_spawn_parent->syscall_policy |=
-        PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_PROCESS_SPAWN);
+        PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_PROCESS_SPAWN) |
+        PROSENJIT_SYSCALL_POLICY(
+            PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY);
+    const uint64_t spawn_test_policy =
+        PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_PROCESS_SPAWN) |
+        PROSENJIT_SYSCALL_POLICY(
+            PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY);
     if ((process_allowed_syscalls(cpl3_spawn_parent) &
-         PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_PROCESS_SPAWN)) == 0u) {
-        serial_write("ProsenjitOS: ERROR test-only PROCESS_SPAWN policy grant failed\\n");
+         spawn_test_policy) != spawn_test_policy) {
+        serial_write("ProsenjitOS: ERROR test-only PROCESS_SPAWN/CLEANUP_RETRY policy grant failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     if (process_current() != &init_process) {
