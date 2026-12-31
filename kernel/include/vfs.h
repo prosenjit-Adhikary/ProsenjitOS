@@ -30,6 +30,8 @@
 #define PROS_VFS_O_DIRECTORY (1u << 2)
 #define PROS_VFS_O_CREATE    (1u << 3)
 #define PROS_VFS_O_APPEND    (1u << 4)
+/* Require execute permission at open; pair with O_READ when staging image bytes. */
+#define PROS_VFS_O_EXEC      (1u << 5)
 
 enum pros_filesystem_type {
     PROS_FS_UNKNOWN = 0,
