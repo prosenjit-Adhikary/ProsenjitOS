@@ -3317,17 +3317,42 @@ static int vfs_vnode_api_selftest(void)
                 return -104995;
             }
         }
+        /*
+         * Keep the read, byte-count, data and close assertions separate. A
+         * boot-time security-manager failure must identify the exact VFS
+         * contract that regressed instead of collapsing every failure into
+         * the historical -10499 result.
+         */
         memset(output, 0, sizeof(output));
         done = 0u;
-        if (vfs_file_read_as(&file, output, sizeof(config) - 1u, &done,
-                             &exec_auth) != PROS_VFS_OK ||
-            done != sizeof(config) - 1u ||
-            memcmp(output, config, sizeof(config) - 1u) != 0 ||
-            vfs_file_close(&file) != PROS_VFS_OK) {
+        {
+            int read_rc = vfs_file_read_as(&file, output,
+                                           sizeof(config) - 1u, &done,
+                                           &exec_auth);
+            if (read_rc != PROS_VFS_OK) {
+                config_data.mode = 0640u;
+                if (file.open)
+                    (void)vfs_file_close(&file);
+                return -105001;
+            }
+        }
+        if (done != sizeof(config) - 1u) {
             config_data.mode = 0640u;
             if (file.open)
                 (void)vfs_file_close(&file);
-            return -10499;
+            return -105002;
+        }
+        if (memcmp(output, config, sizeof(config) - 1u) != 0) {
+            config_data.mode = 0640u;
+            if (file.open)
+                (void)vfs_file_close(&file);
+            return -105003;
+        }
+        if (vfs_file_close(&file) != PROS_VFS_OK) {
+            config_data.mode = 0640u;
+            if (file.open)
+                (void)vfs_file_close(&file);
+            return -105004;
         }
         config_data.mode = 0640u;
         if (vfs_process_file_open_as(&mount, &etc_node, &nested_node, "/config",
