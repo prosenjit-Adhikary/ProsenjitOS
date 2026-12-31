@@ -1,4 +1,11 @@
 #include <assert.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include "file_object.h"
+#include "process.h"
+#include "vfs.h"
+
 #include <pthread.h>
 #include <sched.h>
 #include <stdatomic.h>
@@ -60,12 +67,6 @@ static int run_concurrent_file_object_test(struct pros_file_object *file)
     return 0;
 }
 
-#include <stdint.h>
-#include <stdlib.h>
-#include <string.h>
-#include "file_object.h"
-#include "process.h"
-#include "vfs.h"
 
 static uint32_t close_failures;
 static uint32_t close_calls;
