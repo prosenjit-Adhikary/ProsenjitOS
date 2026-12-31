@@ -18,6 +18,11 @@
 #include "../include/abi/syscall.h"
 
 #define COM1_PORT 0x3F8u
+
+_Static_assert(sizeof(struct prosenjit_stat) == 24u,
+               "SYS_STAT ABI result must remain 24 bytes");
+_Static_assert(sizeof(struct prosenjit_stat) == sizeof(struct pros_vfs_stat),
+               "SYS_STAT and VFS stat layouts must match");
  
 static struct pros_ipc_channel *syscall_smp_ipc_test_channel;
 
