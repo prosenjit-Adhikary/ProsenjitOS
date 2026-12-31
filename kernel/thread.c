@@ -1312,10 +1312,22 @@ int thread_terminate_process(struct pros_process *process) {
     /* Cancel IPC pins without holding the run-queue lock. */
     for (struct pros_thread *thread = thread_registry; thread;
          thread = thread->registry_next) {
-        if (thread->process == process &&
-            (thread->wait_channel ||
-             __atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE) != 0))
-            thread_cancel_ipc_wait(thread);
+        if (thread->process == process) {
+            if (atomic_load_explicit(&thread->blocked_wait_kind,
+                                     memory_order_acquire) ==
+                    PROS_THREAD_WAIT_CHILD)
+                process_cancel_child_wait(thread);
+            if (__atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE) != 0)
+                thread_cancel_ipc_wait(thread);
+            else {
+                thread->wait_channel = 0;
+                thread->blocked_syscall = 0;
+                atomic_store_explicit(&thread->blocked_wait_kind,
+                                      PROS_THREAD_WAIT_NONE, memory_order_release);
+                atomic_store_explicit(&thread->wait_wake_pending, 0u,
+                                      memory_order_release);
+            }
+        }
     }
     thread_registry_lock_release(registry_flags);
 
@@ -1885,10 +1897,18 @@ static struct pros_interrupt_frame *thread_schedule_interrupt_internal(
          * privilege stack until another eligible thread can be scheduled.
          */
         if (prev) {
-            if (prev->wait_channel ||
-                __atomic_load_n(&prev->blocked_object, __ATOMIC_ACQUIRE) != 0)
+            if (atomic_load_explicit(&prev->blocked_wait_kind,
+                                      memory_order_acquire) ==
+                    PROS_THREAD_WAIT_CHILD)
+                process_cancel_child_wait(prev);
+            if (__atomic_load_n(&prev->blocked_object, __ATOMIC_ACQUIRE) != 0)
                 thread_cancel_ipc_wait(prev);
+            prev->wait_channel = 0;
             prev->blocked_syscall = 0;
+            atomic_store_explicit(&prev->blocked_wait_kind,
+                                  PROS_THREAD_WAIT_NONE, memory_order_release);
+            atomic_store_explicit(&prev->wait_wake_pending, 0u,
+                                  memory_order_release);
             __atomic_store_n(&prev->interrupt_frame, 0, __ATOMIC_RELEASE);
             __atomic_store_n(&prev->interrupt_frame_kind, PROS_INTERRUPT_FRAME_NONE, __ATOMIC_RELEASE);
             prev->state = PROS_THREAD_DEAD;
