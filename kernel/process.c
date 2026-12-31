@@ -566,6 +566,7 @@ int process_init(struct pros_process *process,
     process->fs_identity_reserved[2] = 0u;
     atomic_init(&process->state, PROS_PROCESS_NEW);
     atomic_init(&process->reaping, 0u);
+    atomic_init(&process->address_space_reap_reserved, 0u);
     process->exit_code = 0;
     atomic_init(&process->quarantined, 0u);
     process->quarantine_previous_state = 0;
@@ -974,9 +975,9 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code)
 
     /*
      * Preflight every remaining owner before the first irreversible release.
-     * Reaping blocks new process activity; the address-space preflight also
-     * proves no CPU, user-range pin, pending TLB unmap, or current CR3 still
-     * references the address space.
+     * Reaping blocks new process activity; the reservation preflight proves
+     * no CPU, user-range pin, or current CR3 still references the address
+     * space. Existing pending TLB unmaps are drained after reservation.
      */
     if (handle_table_validate(&child->handles, PROSENJIT_CAP_RIGHTS_ALL) != 0 ||
         ((__atomic_load_n(&child->address_space_reap_reserved,
