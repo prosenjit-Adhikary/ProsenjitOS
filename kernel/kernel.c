@@ -4076,19 +4076,20 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         uint64_t slot_base = stack_base - PROSENJIT_PAGE_SIZE;
         uint64_t flags = 0u;
         int stack_pages_valid = 1;
-        for (uint32_t page = 0; page < 4u; ++page) {
+        for (uint32_t page = 0; page < 8u; ++page) {
             if (paging_translate(stack_base + (uint64_t)page * PROSENJIT_PAGE_SIZE) !=
                 guard_thread->kernel_stack_pages[page]) stack_pages_valid = 0;
         }
         if (!stack_pages_valid || paging_translate(slot_base) != 0u ||
             paging_translate(stack_base + guard_thread->kernel_stack_size) != 0u ||
+            paging_translate(slot_base + 9u * PROSENJIT_PAGE_SIZE) != 0u ||
             paging_query_page(stack_base, &flags) != 0 ||
             !(flags & PROSENJIT_PAGE_PRESENT) ||
             !(flags & PROSENJIT_PAGE_WRITABLE) ||
             !(flags & PROSENJIT_PAGE_NX) ||
             (flags & PROSENJIT_PAGE_USER) != 0u ||
             paging_translate(stack_base + guard_thread->kernel_stack_size -
-                             PROSENJIT_PAGE_SIZE) != guard_thread->kernel_stack_pages[3]) {
+                             PROSENJIT_PAGE_SIZE) != guard_thread->kernel_stack_pages[7]) {
             serial_write("ProsenjitOS: ERROR kernel stack guard-page mapping failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
