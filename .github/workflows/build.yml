@@ -302,6 +302,11 @@ jobs:
           bash -n scripts/test_security_control_center_service.sh
           make security-service-test
 
+      - name: Run native-root lifecycle and signed-init host regressions
+        run: |
+          set -euo pipefail
+          make rootfs-host-tests
+
       - name: Stress SMP driver registry and device permission broker
         if: steps.changes.outputs.kernel_build == 'true'
         run: |
