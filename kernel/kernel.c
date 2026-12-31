@@ -5874,6 +5874,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         static const char syscall_mutation_rel_file[] = "child.txt";
         static const char syscall_mutation_renamed_file[] = "child-renamed.txt";
         static const char syscall_mutation_moved_dir[] = "/rootfs-syscall-moved-dir";
+        static const char syscall_mutation_cycle_dir[] = "/rootfs-syscall-cycle";
+        static const char syscall_mutation_cycle_child[] = "/rootfs-syscall-cycle/child";
+        static const char syscall_mutation_cycle_dest[] = "/rootfs-syscall-cycle/child/moved";
         volatile uint8_t *fixture = (volatile uint8_t *)(uintptr_t)user_data_page;
         fixture[112] = 1u;
         for (uint32_t i = 0u; i < sizeof(syscall_path); ++i)
@@ -5906,6 +5909,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             fixture[1152u + i] = (uint8_t)syscall_mutation_renamed_file[i];
         for (uint32_t i = 0u; i < sizeof(syscall_mutation_moved_dir); ++i)
             fixture[1184u + i] = (uint8_t)syscall_mutation_moved_dir[i];
+        for (uint32_t i = 0u; i < sizeof(syscall_mutation_cycle_dir); ++i)
+            fixture[1408u + i] = (uint8_t)syscall_mutation_cycle_dir[i];
+        for (uint32_t i = 0u; i < sizeof(syscall_mutation_cycle_child); ++i)
+            fixture[1440u + i] = (uint8_t)syscall_mutation_cycle_child[i];
+        for (uint32_t i = 0u; i < sizeof(syscall_mutation_cycle_dest); ++i)
+            fixture[1472u + i] = (uint8_t)syscall_mutation_cycle_dest[i];
     }
 
     if (address_space_map_user_page_owned(&init_process.address_space,
