@@ -83,6 +83,31 @@ static int process_reap_resources_valid(struct pros_process *child);
 static int process_has_children(const struct pros_process *process);
 static struct pros_process *process_list;
 static uint64_t next_pid = 1;
+
+#define PROS_PROCESS_SPAWN_SLOT_COUNT 8u
+#define PROS_PROCESS_SPAWN_CLEANUP_TOKEN_BASE 0x50524F5300000000ULL
+struct pros_process_spawn_slot {
+    struct pros_process process;
+    struct pros_thread thread;
+    struct pros_vfs_file image_file;
+    struct pros_vfs_file manifest_file;
+    struct pros_vfs_exec_snapshot image_snapshot;
+    uint64_t owner_pid;
+    uint64_t pid;
+    uint64_t cleanup_token;
+    uint8_t used;
+    uint8_t process_initialized;
+    uint8_t process_registered;
+    uint8_t thread_initialized;
+    uint8_t image_open;
+    uint8_t manifest_open;
+    uint8_t cleanup_pending;
+    uint8_t reserved;
+};
+static struct pros_process_spawn_slot process_spawn_slots[
+    PROS_PROCESS_SPAWN_SLOT_COUNT];
+static uint64_t process_spawn_next_token = 1u;
+
 static struct pros_ticket_lock process_registry_lock =
     PROS_TICKET_LOCK_INITIALIZER;
 
@@ -502,6 +527,14 @@ static int process_is_active(const struct pros_process *process)
         __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) == 0u;
 }
 
+static int process_spawn_staged(const struct pros_process *process)
+{
+    return process_is_live(process) &&
+        __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_NEW &&
+        __atomic_load_n(&process->spawn_staged, __ATOMIC_ACQUIRE) == 1u &&
+        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) == 0u;
+}
+
 static int process_has_children(const struct pros_process *process) {
     if (!process) return 0;
     for (struct pros_process *child = process_list; child; child = child->next)
@@ -601,6 +634,10 @@ int process_init(struct pros_process *process,
     process->exit_code = 0;
     atomic_init(&process->quarantined, 0u);
     process->quarantine_previous_state = 0;
+    process->exec_authorized = 0u;
+    process->application_exec_authorized = 0u;
+    atomic_init(&process->spawn_staged, 0u);
+    process->waiter_thread = 0;
     process->user_entry = 0;
     process->user_stack_top = 0;
     process->parent = 0;
