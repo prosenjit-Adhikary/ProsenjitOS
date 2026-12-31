@@ -1058,6 +1058,24 @@ static int thread_initialize(struct pros_thread *thread,
     thread->prev = 0;
 
     /*
+     * A user interrupt frame is part of the thread object before registry
+     * insertion. PUBLISHING closes scheduler admission until the lifecycle
+     * commit, but registry readers must never observe an incomplete CPL3 frame.
+     */
+    if (user_publication) {
+        struct pros_interrupt_frame *frame =
+            &thread->user_interrupt_frame_storage;
+        *frame = (struct pros_interrupt_frame){0};
+        frame->rip = entry;
+        frame->cs = 0x1Bu;
+        frame->rflags = 0x202u;
+        frame->user_rsp = process->user_stack_top;
+        frame->user_ss = 0x23u;
+        thread->interrupt_frame = frame;
+        thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
+    }
+
+    /*
      * Process-owned publication is a two-phase transaction. The process gate
      * is held only for the final validation + registry insertion, never while
      * allocating or freeing the guarded stack pages.
@@ -1160,16 +1178,6 @@ int thread_init_user(struct pros_thread *thread, struct pros_process *process,
                           tid, process->user_entry, 1) != 0)
         goto spent;
 
-    struct pros_interrupt_frame *frame =
-        &thread->user_interrupt_frame_storage;
-    *frame = (struct pros_interrupt_frame){0};
-    frame->rip = process->user_entry;
-    frame->cs = 0x1Bu;
-    frame->rflags = 0x202u;
-    frame->user_rsp = process->user_stack_top;
-    frame->user_ss = 0x23u;
-    thread->interrupt_frame = frame;
-    thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
     rc = 0;
 
 spent:

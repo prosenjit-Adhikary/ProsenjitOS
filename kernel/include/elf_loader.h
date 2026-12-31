@@ -26,8 +26,8 @@ struct pros_elf_load_result {
 };
 
 int pros_elf_validate(const uint8_t *image, uint64_t size);
-int pros_elf_selftest(void);
 #if defined(PROSENJIT_TEST_BOOT)
+int pros_elf_selftest(void);
 /* Inject one rollback-unmap failure in the embedded test image only. */
 void pros_elf_test_fail_next_rollback_unmap(void);
 void pros_elf_test_fail_page_alloc_after(uint32_t successful_allocations);
@@ -46,6 +46,7 @@ int pros_elf_load(struct pros_process *process,
                   const uint8_t *image,
                   uint64_t size,
                   struct pros_elf_load_result *result);
+#endif
 /* Roll back a validated but not-yet-launched image. */
 int pros_elf_unload(struct pros_process *process,
                     struct pros_elf_load_result *result);

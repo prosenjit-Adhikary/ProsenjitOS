@@ -194,15 +194,9 @@ extern char ist1_stack_top[];
 extern char ist2_stack_top[];
 extern char ist3_stack_top[];
 
+#if defined(PROSENJIT_TEST_BOOT)
 #define BOOT_ELF_IMAGE_CAP 65536u
 static uint8_t boot_user_elf[BOOT_ELF_IMAGE_CAP] __attribute__((aligned(16)));
-static uint8_t grub_boot_v1_storage[PROS_GRUB_BOOT_V1_STORAGE_SIZE]
-    __attribute__((aligned(8)));
-static struct pros_initramfs boot_initramfs;
-extern char __kernel_start[];
-extern char __kernel_end[];
-extern char __kernel_text_end[];
-
 struct boot_elf_header {
     uint8_t ident[16];
     uint16_t type, machine;
@@ -215,6 +209,14 @@ struct boot_elf_phdr {
     uint32_t type, flags;
     uint64_t offset, vaddr, paddr, filesz, memsz, align;
 } __attribute__((packed));
+#endif
+
+static uint8_t grub_boot_v1_storage[PROS_GRUB_BOOT_V1_STORAGE_SIZE]
+    __attribute__((aligned(8)));
+static struct pros_initramfs boot_initramfs;
+extern char __kernel_start[];
+extern char __kernel_end[];
+extern char __kernel_text_end[];
 
 static void scheduler_test_init_entry(void) {
     for (;;) {
@@ -3776,6 +3778,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: persistent crash record self-test passed\n");
+#if defined(PROSENJIT_TEST_BOOT)
     int elf_selftest_rc = pros_elf_selftest();
     if (elf_selftest_rc != PROS_ELF_OK) {
         serial_write("ProsenjitOS: ERROR ELF validation negative self-test rc = ");
@@ -3784,6 +3787,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: ELF validation negative self-test passed\n");
+#endif
     if (pros_init_selftest() != PROS_INIT_OK) {
         serial_write("ProsenjitOS: ERROR /init filesystem-boundary self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
@@ -5719,6 +5723,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
 #endif
 
+#if defined(PROSENJIT_TEST_BOOT)
     /*
      * Build the real CPL3 test address space from the already initialized
      * init process. The user entry point lives in .user_text in the kernel
@@ -6121,4 +6126,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
 #endif
 
     enter_user_mode(elf_result.entry, elf_result.stack_top, user_test_handle);
+#else
+    /* The native init scheduler handoff above must never return. */
+    for (;;) __asm__ volatile ("cli; hlt");
+#endif
 }

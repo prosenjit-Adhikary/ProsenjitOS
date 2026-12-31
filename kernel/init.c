@@ -163,7 +163,8 @@ int pros_init_load(struct pros_process *process,
             result);
         rc = load_rc == PROS_ELF_OK ? PROS_INIT_OK :
              (load_rc == PROS_ELF_ENOMEM ? PROS_INIT_ENOMEM :
-                                           PROS_INIT_ESECURITY);
+              (load_rc == PROS_ELF_EROLLBACK ? PROS_INIT_EROLLBACK :
+                                               PROS_INIT_ESECURITY));
     }
 
 out:

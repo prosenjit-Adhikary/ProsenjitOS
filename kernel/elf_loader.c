@@ -192,6 +192,10 @@ int pros_elf_validate(const uint8_t *image, uint64_t size)
     return validate_load_segments(image, size, 0, 0, 0);
 }
 
+static int pros_elf_load_unchecked(struct pros_process *process,
+                                   const uint8_t *image, uint64_t size,
+                                   struct pros_elf_load_result *result);
+
 static int page_mapped(const struct pros_address_space *space, uint64_t va)
 {
     return address_space_validate_user_range(space, va, ELF_PAGE, 0) == 0;
@@ -400,7 +404,8 @@ int pros_elf_load_init_authorized(
         (void)object_release(&process->object);
         return PROS_ELF_EPERM;
     }
-    int rc = pros_elf_load(process, verified_image, verified_size, result);
+    int rc = pros_elf_load_unchecked(process, verified_image,
+                                     verified_size, result);
     if (rc == PROS_ELF_EROLLBACK) {
         if (process_exec_load_poison(process) != 0)
             rc = PROS_ELF_EPERM;
@@ -510,6 +515,7 @@ int pros_elf_authorized_snapshot_selftest(struct pros_process *process)
 }
 #endif
 
+#if defined(PROSENJIT_TEST_BOOT)
 int pros_elf_selftest(void)
 {
     uint8_t image[ELF_PAGE + 16u] = {0};
@@ -764,7 +770,9 @@ int pros_elf_selftest(void)
 
     return PROS_ELF_OK;
 }
+#endif
 
+#if defined(PROSENJIT_TEST_BOOT)
 static int build_initial_stack(struct pros_process *process,
                                   const char *const *argv, uint32_t argc,
                                   const char *const *envp, uint32_t envc) {
@@ -857,7 +865,9 @@ static int build_initial_stack(struct pros_process *process,
     process->user_stack_top = sp;
     return PROS_ELF_OK;
 }
+#endif
 
+#if defined(PROSENJIT_TEST_BOOT)
 int pros_elf_load_with_args(struct pros_process *process,
                              const uint8_t *image,
                              uint64_t size,
@@ -868,7 +878,7 @@ int pros_elf_load_with_args(struct pros_process *process,
                              struct pros_elf_load_result *result) {
     if (argc > 64u || envc > 64u || (argc && !argv) || (envc && !envp))
         return PROS_ELF_EINVAL;
-    int rc = pros_elf_load(process, image, size, result);
+    int rc = pros_elf_load_unchecked(process, image, size, result);
     if (rc != PROS_ELF_OK) return rc;
     rc = build_initial_stack(process, argv, argc, envp, envc);
     if (rc != PROS_ELF_OK) {
@@ -895,9 +905,11 @@ int pros_elf_load_with_args(struct pros_process *process,
     result->stack_top = process->user_stack_top;
     return PROS_ELF_OK;
 }
+#endif
 
-int pros_elf_load(struct pros_process *process, const uint8_t *image,
-                  uint64_t size, struct pros_elf_load_result *result)
+static int pros_elf_load_unchecked(struct pros_process *process,
+                                   const uint8_t *image, uint64_t size,
+                                   struct pros_elf_load_result *result)
 {
     const struct elf64_ehdr *eh;
     uint64_t start, end, entry;
@@ -1045,3 +1057,11 @@ int pros_elf_load(struct pros_process *process, const uint8_t *image,
     result->mapped_pages = mapped;
     return PROS_ELF_OK;
 }
+
+#if defined(PROSENJIT_TEST_BOOT)
+int pros_elf_load(struct pros_process *process, const uint8_t *image,
+                  uint64_t size, struct pros_elf_load_result *result)
+{
+    return pros_elf_load_unchecked(process, image, size, result);
+}
+#endif

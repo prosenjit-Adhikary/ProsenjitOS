@@ -259,7 +259,7 @@ int process_exec_unload_finish(struct pros_process *process, int success)
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
     if (process_exec_state(process) == PROS_EXEC_UNLOADING) {
         __atomic_store_n(&process->exec_state,
-                         success ? PROS_EXEC_SPENT : PROS_EXEC_POISONED,
+                         success ? PROS_EXEC_EMPTY : PROS_EXEC_POISONED,
                          __ATOMIC_RELEASE);
         rc = 0;
     }
@@ -525,11 +525,7 @@ static int process_thread_attach_begin_internal(
     if (process_is_registered_locked(process) && process_is_active(process) &&
         __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) == 0u &&
         (user_publication ? exec_state == PROS_EXEC_PUBLISHING :
-         (exec_state != PROS_EXEC_LOADING &&
-          exec_state != PROS_EXEC_AUTHORIZED &&
-          exec_state != PROS_EXEC_PUBLISHING &&
-          exec_state != PROS_EXEC_UNLOADING &&
-          exec_state != PROS_EXEC_POISONED)) &&
+         (exec_state == PROS_EXEC_EMPTY || exec_state == PROS_EXEC_SPENT)) &&
         __atomic_load_n(&process->quarantined, __ATOMIC_ACQUIRE) == 0u &&
         object_retain(&process->object) == 0)
         rc = 0;
@@ -549,11 +545,7 @@ static int process_thread_attach_lock_internal(
     if (!process_is_registered_locked(process) || !process_is_active(process) ||
         __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u ||
         (user_publication ? exec_state != PROS_EXEC_PUBLISHING :
-         (exec_state == PROS_EXEC_LOADING ||
-          exec_state == PROS_EXEC_AUTHORIZED ||
-          exec_state == PROS_EXEC_PUBLISHING ||
-          exec_state == PROS_EXEC_UNLOADING ||
-          exec_state == PROS_EXEC_POISONED)) ||
+         (exec_state != PROS_EXEC_EMPTY && exec_state != PROS_EXEC_SPENT)) ||
         __atomic_load_n(&process->quarantined, __ATOMIC_ACQUIRE) != 0u) {
         pros_ticket_lock_release(&process_registry_lock, flags);
         return -1;
@@ -1131,7 +1123,7 @@ int process_exit(struct pros_process *process, int32_t exit_code)
         (void)object_release(&process->object);
         return -2;
     }
-    __atomic_store_n(&process->exec_state, PROS_EXEC_SPENT, __ATOMIC_RELEASE);
+    __atomic_store_n(&process->exec_state, PROS_EXEC_EMPTY, __ATOMIC_RELEASE);
     process->exit_code = exit_code;
     atomic_store_explicit(&process->quarantined, 0u, memory_order_release);
     process->quarantine_previous_state = 0u;
@@ -1317,10 +1309,7 @@ int process_set_state(struct pros_process *process, uint32_t state)
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
     exec_state = process_exec_state(process);
     if (!process_is_live(process) ||
-        exec_state == PROS_EXEC_LOADING ||
-        exec_state == PROS_EXEC_PUBLISHING ||
-        exec_state == PROS_EXEC_UNLOADING ||
-        exec_state == PROS_EXEC_POISONED ||
+        (exec_state != PROS_EXEC_EMPTY && exec_state != PROS_EXEC_SPENT) ||
         state == PROS_PROCESS_ZOMBIE ||
         (state == PROS_PROCESS_DEAD && exec_state != PROS_EXEC_EMPTY) ||
         __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u ||
@@ -1687,7 +1676,7 @@ static int process_selftest_run(void)
         process_exec_state(&child) != PROS_EXEC_UNLOADING ||
         process_set_state(&child, PROS_PROCESS_DEAD) == 0 ||
         process_exec_unload_finish(&child, 1) != 0 ||
-        process_exec_state(&child) != PROS_EXEC_SPENT)
+        process_exec_state(&child) != PROS_EXEC_EMPTY)
         return -62;
 
     /* Incomplete rollback is terminal and blocks both retry and process exit. */
