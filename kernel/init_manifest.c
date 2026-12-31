@@ -3,6 +3,7 @@
 #include "init_trust_store.h"
 #include "security_signature.h"
 #include "process.h"
+#include "application_manifest.h"
 
 static const uint8_t manifest_magic[8] = {
     'P', 'R', 'O', 'S', 'I', 'N', 'I', 'T'
