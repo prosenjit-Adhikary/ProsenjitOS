@@ -457,8 +457,10 @@ int pros_init_manifest_snapshot_selftest(struct pros_process *target_process)
 
     if (init_auth_issue(&authorization, target_process, source_image,
             snapshot, sizeof(source_image), digest, 1u,
-            PROS_INIT_ABI_MAJOR, PROS_INIT_ABI_MINOR) != 0)
+            PROS_INIT_ABI_MAJOR, PROS_INIT_ABI_MINOR) != 0) {
+        init_auth_snapshot_free(snapshot, sizeof(source_image));
         return -3;
+    }
 
     /* Alter the original after verification/token issue. Mapping must not see it. */
     source_image[0] ^= 0xFFu;
@@ -513,8 +515,10 @@ int pros_init_manifest_snapshot_selftest(struct pros_process *target_process)
     pros_sha256(second_snapshot, sizeof(second_source), digest);
     if (init_auth_issue(&authorization, target_process, second_source,
             second_snapshot, sizeof(second_source), digest, 2u,
-            PROS_INIT_ABI_MAJOR, PROS_INIT_ABI_MINOR) != 0)
+            PROS_INIT_ABI_MAJOR, PROS_INIT_ABI_MINOR) != 0) {
+        init_auth_snapshot_free(second_snapshot, sizeof(second_source));
         return -9;
+    }
     verified_image = 0;
     verified_length = 0u;
     if (pros_init_authorization_consume(&authorization, target_process,
