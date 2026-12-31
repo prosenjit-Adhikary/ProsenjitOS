@@ -87,3 +87,6 @@ STAT and RENAME accept paths up to the VFS path limit, so the two RENAME path co
 
 
 RENAME also splits the caller-owned old/new path buffers in place after copying final names into bounded name buffers. It therefore does not allocate a second pair of 4097-byte parent-path arrays inside the VFS call chain. These buffers are no longer needed in full-path form after the split, and remain owned by the calling thread until syscall completion.
+
+
+The VFS now separates the ordinary provider `get_metadata` callback from `get_metadata_fresh`. Permission checks retain the existing provider one-shot metadata cache under the ProsenjitFS I/O lock; `STAT` selects the fresh callback to reread and validate the current inode and refresh the vnode size. This keeps repeated permission traversal from needlessly adding the 4-KiB inode-read stack frame while preserving fresh STAT results.
