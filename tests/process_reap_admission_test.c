@@ -323,6 +323,8 @@ int main(void)
     struct pros_process root_owner;
     struct pros_process root_child;
     struct pros_process duplicate_storage;
+    struct pros_object root_child_handle_object;
+    uint64_t root_child_handle = PROSENJIT_HANDLE_INVALID;
     struct pros_process *retained;
     pthread_t claim_thread;
     pthread_t lookup_thread;
@@ -381,6 +383,32 @@ int main(void)
         fprintf(stderr, "child root inheritance/zombie pre-reap failed\\n");
         return 1;
     }
+    /*
+     * Corrupt handle ownership must be rejected before thread/VFS teardown.
+     * Restore the synthetic reference count and let the later wait close it.
+     */
+    object_init(&root_child_handle_object, PROS_OBJECT_FILE);
+    root_child_handle = handle_alloc(&root_child.handles,
+                                     &root_child_handle_object,
+                                     PROSENJIT_CAP_READ);
+    if (root_child_handle == PROSENJIT_HANDLE_INVALID ||
+        __atomic_load_n(&root_child_handle_object.refcount,
+                        __ATOMIC_ACQUIRE) != 2u)
+        return 1;
+    __atomic_store_n(&root_child_handle_object.refcount, 1u, __ATOMIC_RELEASE);
+    if (process_wait(&root_owner, 2007u, &observed) != -3 ||
+        process_state(&root_child) != PROS_PROCESS_ZOMBIE ||
+        __atomic_load_n(&root_child.address_space_reap_reserved,
+                        __ATOMIC_ACQUIRE) != 0u ||
+        root_child.root_vnode != &rootfs_test_root ||
+        root_child.cwd_vnode != &rootfs_test_root ||
+        root_child.address_space.root == 0 ||
+        rootfs_test_root.refcount != 5u) {
+        fprintf(stderr, "corrupt handle preflight released process resources\\n");
+        return 1;
+    }
+    __atomic_store_n(&root_child_handle_object.refcount, 2u, __ATOMIC_RELEASE);
+
     {
         /* A reservation race must not release handles or process VFS refs. */
         atomic_store_explicit(&fail_next_address_space_reserve, 1,
@@ -438,7 +466,10 @@ int main(void)
         if (wait_rc != 0 || observed != 71 ||
             rootfs_test_root.refcount != 3u ||
             root_child.address_space_reap_reserved != 0u ||
-            root_child.reap_resources_released != 1u) {
+            root_child.reap_resources_released != 1u ||
+            __atomic_load_n(&root_child_handle_object.refcount,
+                            __ATOMIC_ACQUIRE) != 1u ||
+            object_release(&root_child_handle_object) != 0) {
             fprintf(stderr,
                 "child root reap retry failed: wait=%d exit=%d refs=%u state=%u reap=%u root=%p cwd=%p as=%p\\n",
                 wait_rc, observed, rootfs_test_root.refcount,
