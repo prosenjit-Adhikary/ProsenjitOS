@@ -10,34 +10,35 @@
 #include <sched.h>
 #include <stdatomic.h>
 
+
 #define OBJECT_WORKERS 4u
 #define OBJECT_ITERATIONS 10000u
 
-static struct pros_file_object *concurrent_file;
+static struct pros_file_object *concurrent_object;
 static _Atomic uint32_t concurrent_errors;
 static _Atomic uint32_t concurrent_busy;
 static _Atomic uint32_t concurrent_success;
 
-static void *file_object_worker(void *unused)
+static void *object_worker(void *unused)
 {
     (void)unused;
     for (uint32_t i = 0u; i < OBJECT_ITERATIONS; ++i) {
         int rc;
-        if (object_retain(pros_file_object_base(concurrent_file)) != 0) {
+        if (object_retain(pros_file_object_base(concurrent_object)) != 0) {
             atomic_fetch_add_explicit(&concurrent_errors, 1u, memory_order_relaxed);
             return (void *)1;
         }
-        rc = pros_file_object_io_enter(concurrent_file);
+        rc = pros_file_object_io_enter(concurrent_object);
         if (rc == PROS_VFS_OK) {
             atomic_fetch_add_explicit(&concurrent_success, 1u, memory_order_relaxed);
             sched_yield();
-            pros_file_object_io_leave(concurrent_file);
+            pros_file_object_io_leave(concurrent_object);
         } else if (rc == PROS_VFS_EBUSY) {
             atomic_fetch_add_explicit(&concurrent_busy, 1u, memory_order_relaxed);
         } else {
             atomic_fetch_add_explicit(&concurrent_errors, 1u, memory_order_relaxed);
         }
-        if (object_release(pros_file_object_base(concurrent_file)) != 0) {
+        if (object_release(pros_file_object_base(concurrent_object)) != 0) {
             atomic_fetch_add_explicit(&concurrent_errors, 1u, memory_order_relaxed);
             return (void *)1;
         }
@@ -45,24 +46,47 @@ static void *file_object_worker(void *unused)
     return 0;
 }
 
-static int run_concurrent_file_object_test(struct pros_file_object *file)
+static int run_object_workers(void)
 {
     pthread_t workers[OBJECT_WORKERS];
-    concurrent_file = file;
-    atomic_store(&concurrent_errors, 0u);
-    atomic_store(&concurrent_busy, 0u);
-    atomic_store(&concurrent_success, 0u);
     for (uint32_t i = 0u; i < OBJECT_WORKERS; ++i)
-        if (pthread_create(&workers[i], 0, file_object_worker, 0) != 0)
+        if (pthread_create(&workers[i], 0, object_worker, 0) != 0)
             return -1;
     for (uint32_t i = 0u; i < OBJECT_WORKERS; ++i) {
         void *result = 0;
         if (pthread_join(workers[i], &result) != 0 || result != 0)
             return -1;
     }
+    return 0;
+}
+
+static int run_concurrent_file_object_test(struct pros_file_object *object)
+{
+    concurrent_object = object;
+    atomic_store(&concurrent_errors, 0u);
+    atomic_store(&concurrent_busy, 0u);
+    atomic_store(&concurrent_success, 0u);
+
+    /* Hold the I/O guard while workers retain/release and contend. This makes
+     * the EBUSY path deterministic instead of relying on scheduler timing. */
+    if (pros_file_object_io_enter(object) != PROS_VFS_OK)
+        return -1;
+    if (run_object_workers() != 0) {
+        pros_file_object_io_leave(object);
+        return -1;
+    }
+    pros_file_object_io_leave(object);
     if (atomic_load_explicit(&concurrent_errors, memory_order_acquire) != 0u ||
-        atomic_load_explicit(&concurrent_success, memory_order_acquire) == 0u ||
-        atomic_load_explicit(&concurrent_busy, memory_order_acquire) == 0u)
+        atomic_load_explicit(&concurrent_busy, memory_order_acquire) !=
+            OBJECT_WORKERS * OBJECT_ITERATIONS)
+        return -1;
+
+    atomic_store(&concurrent_errors, 0u);
+    atomic_store(&concurrent_busy, 0u);
+    atomic_store(&concurrent_success, 0u);
+    if (run_object_workers() != 0 ||
+        atomic_load_explicit(&concurrent_errors, memory_order_acquire) != 0u ||
+        atomic_load_explicit(&concurrent_success, memory_order_acquire) == 0u)
         return -1;
     return 0;
 }
@@ -127,6 +151,7 @@ int main(void)
     pros_file_object_io_leave(file);
     assert(pros_file_object_io_enter(file) == PROS_VFS_OK);
     pros_file_object_io_leave(file);
+    assert(run_concurrent_file_object_test(file) == 0);
     assert(object_retain(pros_file_object_base(file)) == 0);
 
     close_failures = 1u;
