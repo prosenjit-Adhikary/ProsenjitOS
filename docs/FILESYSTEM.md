@@ -3557,15 +3557,19 @@ This section records the integration beyond the earlier native-root candidate-se
 - PR #1007 adds the user ABI calls CHDIR (9), FILE_OPEN/READ/WRITE (10–12), and DIR_OPEN/READ (13–14). Paths are copied through bounded usercopy; file/directory handles carry object type and attenuated READ/WRITE rights. Per-object references protect in-flight operations from handle close; same-handle operations fail fast with EBUSY; failed provider close keeps the wrapper alive on a deferred retry queue. File offset and directory cookie are restored when copyout faults.
 - The native BIOS TEST_BOOT CPL3 fixture exercises process-rooted chdir, permission and type denials, file read, append, create/write/read, directory enumeration and handle close. PR #1007 now makes the final persistent-ProsenjitFS CPL3 success marker a required Native BIOS workflow milestone; a generic CPL3/SMP marker is not accepted as a substitute.
 
-### Verification state — do not overstate
+### Verification state — exact source head
 
-- PR #1007 exact source head `08bd8c1a3d2aa7ba72bcba928b0b31f86c335f50`: Security Architecture workflow `52916900865` **SUCCESS**.
-- Build/Boot workflow `52916900913` was **PENDING with no build job assigned** at this documentation checkpoint. Therefore the persistent native-root CPL3 syscall fixture is **not yet verified on this exact head**.
-- Earlier head `3000bfa7d016cdbcf4be354b0da1126b6882f367` failed during `security_manager_init()` with wrapped VFS self-test code `-10499`, before ATA/root mount or CPL3 RootFS acceptance. The assertion was split into distinct read-result, byte-count, data-content and close failure codes in PR #1007 commit `08bd8c1a3d2aa7ba72bcba928b0b31f86c335f50` (`-105001` through `-105004`); this is diagnostic-only and does not make the test pass.
-- The prior PR #1008 exact-head Build/Boot and Security runs `52911894872` / `52911894835` passed its mount-rollback test branch. That is separate-branch evidence and does **not** prove PR #1007's CPL3 file syscalls pass.
-- The latest previously completed #1007 Build/Boot run on head `0653ef0ebd819d6e45ba81a56ed01544d568c67a` failed because Native BIOS serial output lacked the required ATA PIO device-probe milestone. It did not reach persistent RootFS mount or CPL3 acceptance.
+- Source head `d0487fa0402f957a7beaf2daa04f13d878cbda00` (PR #1007, base `c8df220a8652356612c3ff6fe4fa100db6c67117`).
+- Security Architecture run [52931879039](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/52931879039): **PASS** on this exact source head.
+- Build/Boot run [52931879061](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/52931879061): in progress at this update. Kernel/artifact build, RootFS host regressions, ProsenjitFS block-init diagnostic, exFAT, ISO QEMU, UEFI 2/4/8-vCPU runtime checks, 24-case EDD firmware fixture and Native BIOS QEMU all passed. The only active step is the separate repeated UEFI SMP v1 test (50/50 at 2-vCPU and 50/50 at 4-vCPU); do not report it as passed until the workflow completes.
+- Native BIOS QEMU requires the marker `CPL3 persistent ProsenjitFS file/create/append/directory syscall acceptance passed`. The exact-head Native BIOS step passed, so the process-rooted user file/directory fixture reached its success marker on the persistent ProsenjitFS root.
+- The same Native BIOS path runs `pros_storage_selftest()` before boot-device discovery and halts on any self-test error. The self-test now injects a read fault after candidate selection during the actual ProsenjitFS mount, requires no root snapshot to be published, then clears the fault and requires a clean mount retry. Native BIOS QEMU passed on this exact head.
+- The bounded root publication/snapshot lifecycle host regression and concurrent file/directory object lifetime stress passed. The rootfs architecture contract and signed-init host tests run through `scripts/build.sh` as part of the kernel/artifact build step.
+- No Build/Boot step had failed or been skipped at this checkpoint; the final repeated-SMP step was still running.
 
 ### Explicit boundaries
+
+
 
 - Persistent native-root discovery under UEFI/GRUB, plus AHCI/NVMe block-device support, is not implemented by this slice. A UEFI boot that uses the embedded test image is not evidence of a persistent native ProsenjitFS root.
 - A release `/init` and matching owner-signed `/init.manifest` are not available in the repository. Never add a private signing key or invent a signed release fixture. Positive production signed-`/init` boot remains unverified.
