@@ -566,6 +566,19 @@ int main(void)
     if (process_exec_user_finish(&child_gate) != 0 ||
         process_exec_state(&child_gate) != PROS_EXEC_SPENT)
         return 1;
+
+    /* Incomplete load rollback is terminal and closes process-exit admission. */
+    atomic_store_explicit(&child_gate.exec_state, PROS_EXEC_EMPTY,
+                          memory_order_release);
+    if (process_exec_load_begin(&child_gate) != 0 ||
+        process_exec_load_poison(&child_gate) != 0 ||
+        process_exec_state(&child_gate) != PROS_EXEC_POISONED ||
+        process_exit(&child_gate, 76) == 0 ||
+        process_state(&child_gate) != PROS_PROCESS_READY) {
+        fprintf(stderr, "poisoned execution state did not block process exit\\n");
+        return 1;
+    }
+    /* Reset only this host fixture after verifying terminal admission. */
     atomic_store_explicit(&child_gate.exec_state, PROS_EXEC_EMPTY,
                           memory_order_release);
     if (process_thread_attach_begin(&child_gate) != 0)
