@@ -976,7 +976,8 @@ static int process_reap_resources_valid(struct pros_process *child)
     if (reserved == 0u) {
         if (address_space_can_reserve_destroy(&child->address_space) != 0)
             return -1;
-        if ((child->root_vnode == NULL) != (child->cwd_vnode == NULL))
+        if ((child->root_vnode == NULL) != (child->cwd_vnode == NULL) ||
+            (child->root_mount == NULL) != (child->root_vnode == NULL))
             return -1;
     } else if (!child->address_space.root ||
                __atomic_load_n(&child->address_space.destroying,
