@@ -3820,10 +3820,18 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     struct pros_process init_process;
     if (process_manager_init() != 0 ||
         process_init(&init_process, 1, PROS_SECURITY_LIMITED) != 0 ||
-        process_register(&init_process) != 0 ||
-        process_set_state(&init_process, PROS_PROCESS_READY) != 0 ||
-        process_lookup(1) != &init_process) {
+        process_register(&init_process) != 0) {
         serial_write("ProsenjitOS: ERROR process manager initialization failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    /*
+     * A registered NEW process reserves its PID but is intentionally hidden
+     * from ordinary PID lookup until its first task is fully prepared.
+     * Registration success is the kernel-owned publication check; do not
+     * promote this bootstrap process to READY just to test public lookup.
+     */
+    if (process_lookup(1u) != 0) {
+        serial_write("ProsenjitOS: ERROR staged init process became externally visible\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: init process VFS baseline; address=");
@@ -3863,7 +3871,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("ProsenjitOS: syscall dispatcher ABI/policy self-test passed\n");
     if (process_state(&init_process) != PROS_PROCESS_NEW ||
         process_set_state(&init_process, PROS_PROCESS_RUNNING) != 0 ||
-        process_state(&init_process) != PROS_PROCESS_RUNNING) {
+        process_state(&init_process) != PROS_PROCESS_RUNNING ||
+        process_set_state(&init_process, PROS_PROCESS_NEW) != 0 ||
+        process_state(&init_process) != PROS_PROCESS_NEW ||
+        process_lookup(1u) != 0) {
         serial_write("ProsenjitOS: ERROR initial process lifecycle test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
