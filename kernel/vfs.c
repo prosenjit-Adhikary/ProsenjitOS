@@ -3287,14 +3287,29 @@ static int vfs_vnode_api_selftest(void)
                                     &exec_auth, &file) != PROS_VFS_OK ||
             !file.open)
             return -10498;
+        {
+            struct pros_vfs_credentials wrong_auth = exec_auth;
+            wrong_auth.uid += 1u;
+            memset(output, 0, sizeof(output));
+            done = UINT32_MAX;
+            if (vfs_file_read_as(&file, output, sizeof(config) - 1u, &done,
+                                 &wrong_auth) != PROS_VFS_EPERM ||
+                done != 0u || file.position != 0u) {
+                config_data.mode = 0640u;
+                (void)vfs_file_close(&file);
+                return -104995;
+            }
+        }
         memset(output, 0, sizeof(output));
         done = 0u;
-        if (vfs_file_read(&file, output, sizeof(config) - 1u, &done) !=
-                PROS_VFS_OK ||
+        if (vfs_file_read_as(&file, output, sizeof(config) - 1u, &done,
+                             &exec_auth) != PROS_VFS_OK ||
             done != sizeof(config) - 1u ||
             memcmp(output, config, sizeof(config) - 1u) != 0 ||
             vfs_file_close(&file) != PROS_VFS_OK) {
             config_data.mode = 0640u;
+            if (file.open)
+                (void)vfs_file_close(&file);
             return -10499;
         }
         config_data.mode = 0640u;
