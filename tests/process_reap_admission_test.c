@@ -257,6 +257,50 @@ static void *remote_cpu_release_worker(void *opaque)
     return 0;
 }
 
+
+struct root_context_race {
+    struct pros_process *process;
+    _Atomic uint32_t *ready;
+    _Atomic int *release;
+    _Atomic uint32_t *errors;
+};
+
+static void *root_context_race_worker(void *opaque)
+{
+    struct root_context_race *race = opaque;
+    struct pros_vfs_mount *mount = 0;
+    struct pros_vfs_vnode *root = 0;
+    struct pros_vfs_vnode *cwd = 0;
+
+    if (process_vfs_context_acquire(race->process, &mount, &root, &cwd) != 0 ||
+        mount != &rootfs_test_mount || root != &rootfs_test_root ||
+        cwd != &rootfs_test_root) {
+        atomic_fetch_add_explicit(race->errors, 1u, memory_order_relaxed);
+        return 0;
+    }
+
+    atomic_fetch_add_explicit(race->ready, 1u, memory_order_release);
+    while (!atomic_load_explicit(race->release, memory_order_acquire))
+        sched_yield();
+
+    /* Once exit closes admission, no new process-rooted context may be issued. */
+    {
+        struct pros_vfs_mount *new_mount = 0;
+        struct pros_vfs_vnode *new_root = 0;
+        struct pros_vfs_vnode *new_cwd = 0;
+        if (process_vfs_context_acquire(race->process, &new_mount,
+                                        &new_root, &new_cwd) == 0) {
+            atomic_fetch_add_explicit(race->errors, 1u, memory_order_relaxed);
+            if (new_cwd) (void)vfs_vnode_put(new_cwd);
+            if (new_root) (void)vfs_vnode_put(new_root);
+        }
+    }
+    if (vfs_vnode_put(cwd) != PROS_VFS_OK ||
+        vfs_vnode_put(root) != PROS_VFS_OK)
+        atomic_fetch_add_explicit(race->errors, 1u, memory_order_relaxed);
+    return 0;
+}
+
 int main(void)
 {
     struct pros_process child_external;
@@ -267,6 +311,8 @@ int main(void)
     struct pros_process root_owner;
     struct pros_process root_child;
     struct pros_process duplicate_storage;
+    struct pros_process root_race_owner;
+    struct pros_process root_race_child;
     struct pros_process *retained;
     pthread_t claim_thread;
     pthread_t lookup_thread;
@@ -347,6 +393,64 @@ int main(void)
         root_owner.root_mount || root_owner.root_vnode || root_owner.cwd_vnode) {
         fprintf(stderr, "process root/cwd teardown on reap failed\\n");
         return 1;
+    }
+
+
+    /*
+     * Race process exit against retained root/cwd vnode contexts. Existing
+     * references must remain valid through zombie publication; admission
+     * must reject new contexts after exit closes the process.
+     */
+    {
+        pthread_t workers[4];
+        struct root_context_race contexts[4];
+        _Atomic uint32_t ready;
+        _Atomic uint32_t errors;
+        _Atomic int release;
+        atomic_init(&ready, 0u);
+        atomic_init(&errors, 0u);
+        atomic_init(&release, 0);
+
+        if (process_create(&parent_process, &root_race_owner, 2008u,
+                           PROS_SECURITY_LIMITED) != 0 ||
+            process_attach_published_root(&root_race_owner) != 0 ||
+            process_create(&root_race_owner, &root_race_child, 2009u,
+                           PROS_SECURITY_LIMITED) != 0)
+            return 1;
+
+        for (uint32_t i = 0u; i < 4u; ++i) {
+            contexts[i].process = &root_race_child;
+            contexts[i].ready = &ready;
+            contexts[i].release = &release;
+            contexts[i].errors = &errors;
+            if (pthread_create(&workers[i], 0,
+                               root_context_race_worker, &contexts[i]) != 0)
+                return 1;
+        }
+        for (uint32_t spins = 0u;
+             atomic_load_explicit(&ready, memory_order_acquire) != 4u &&
+             spins < 10000000u; ++spins)
+            sched_yield();
+        if (atomic_load_explicit(&ready, memory_order_acquire) != 4u ||
+            rootfs_test_root.refcount != 13u ||
+            process_exit(&root_race_child, 73) != 0 ||
+            process_state(&root_race_child) != PROS_PROCESS_ZOMBIE)
+            return 1;
+
+        atomic_store_explicit(&release, 1, memory_order_release);
+        for (uint32_t i = 0u; i < 4u; ++i)
+            if (pthread_join(workers[i], 0) != 0)
+                return 1;
+        if (atomic_load_explicit(&errors, memory_order_acquire) != 0u ||
+            rootfs_test_root.refcount != 5u ||
+            process_wait(&root_race_owner, 2009u, &observed) != 0 ||
+            observed != 73 || rootfs_test_root.refcount != 3u ||
+            process_exit(&root_race_owner, 74) != 0 ||
+            process_wait(&parent_process, 2008u, &observed) != 0 ||
+            observed != 74 || rootfs_test_root.refcount != 1u) {
+            fprintf(stderr, "concurrent process-root context/exit lifetime failed\n");
+            return 1;
+        }
     }
 
     /* The CPU-current slot and explicit current lookup each own a reference. */
