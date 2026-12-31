@@ -935,7 +935,7 @@ ipc_receive_retry:
             }
             process = process_current_retain();
             if (!process) {
-                syscall_serial_write("ProsenjitOS: CPL3 CHDIR no current process\\n");
+                syscall_serial_write("ProsenjitOS: CPL3 CHDIR no current process\n");
                 registers[0] = PROSENJIT_SYSCALL_EPERM;
                 return;
             }
@@ -946,7 +946,7 @@ ipc_receive_retry:
                 syscall_serial_hex64((uint64_t)(int64_t)copy_rc);
                 syscall_serial_write("; user-path=");
                 syscall_serial_hex64(registers[5]);
-                syscall_serial_write("\\n");
+                syscall_serial_write("\n");
                 (void)object_release(&process->object);
                 registers[0] = copy_rc > 0
                     ? PROSENJIT_SYSCALL_ENAMETOOLONG
@@ -954,7 +954,7 @@ ipc_receive_retry:
                 return;
             }
             if (path[0] == '\0') {
-                syscall_serial_write("ProsenjitOS: CPL3 CHDIR empty path\\n");
+                syscall_serial_write("ProsenjitOS: CPL3 CHDIR empty path\n");
                 (void)object_release(&process->object);
                 registers[0] = PROSENJIT_SYSCALL_EINVAL;
                 return;
