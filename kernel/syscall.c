@@ -84,6 +84,7 @@ static uint64_t syscall_map_vfs_error(int rc)
         case PROS_VFS_EOVERFLOW: return PROSENJIT_SYSCALL_EOVERFLOW;
         case PROS_VFS_EEXIST: return PROSENJIT_SYSCALL_EEXIST;
         case PROS_VFS_ENOTEMPTY: return PROSENJIT_SYSCALL_ENOTEMPTY;
+        case PROS_VFS_ENOTSUP: return PROSENJIT_SYSCALL_ENOTSUP;
         case PROS_VFS_EPERM: return PROSENJIT_SYSCALL_EPERM;
         default: return PROSENJIT_SYSCALL_EIO;
     }
