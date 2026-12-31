@@ -45,7 +45,10 @@ destroy_impl = body(source, "static int address_space_destroy_impl(")
 map_public = body(source, "int address_space_map_user_page(")
 map_owned_public = body(source, "int address_space_map_user_page_owned(")
 unmap_public = body(source, "int address_space_unmap_user_page(")
-destroy_public = body(source, "int address_space_destroy(")
+destroy_public = body(source, "int address_space_destroy_reserved(")
+destroy_reserve = body(source, "int address_space_destroy_reserve(")
+destroy_abort = body(source, "int address_space_destroy_abort(")
+destroy_wrapper = body(source, "int address_space_destroy(")
 cpu_enter = body(source, "int address_space_cpu_enter(")
 cpu_leave = body(source, "int address_space_cpu_leave(")
 switch = body(source, "int address_space_switch(")
@@ -116,12 +119,16 @@ destroy_reacquire = destroy_public.rfind("pros_ticket_lock_acquire(&space->lock)
 if min(destroy_release, destroy_reap, destroy_reacquire) < 0 or not (
         destroy_release < destroy_reap < destroy_reacquire):
     raise SystemExit("destroy must release space->lock around pending TLB ACK waits")
-if "space->destroying, 1u" not in destroy_public or "space->destroying, 0u" not in destroy_public:
-    raise SystemExit("destroy must publish and clear the new-residency gate")
-if "active_cpu_mask" not in destroy_public:
-    raise SystemExit("destroy must refuse teardown while CPUs remain resident")
+if "space->destroying, 1u" not in destroy_reserve:
+    raise SystemExit("destroy reservation must publish the new-residency gate")
+if "space->destroying, 0u" not in destroy_abort:
+    raise SystemExit("explicit destroy abort must reopen admission only for a live root")
+if "destroying, __ATOMIC_ACQUIRE" not in destroy_public or "active_cpu_mask" not in destroy_public:
+    raise SystemExit("reserved destroy must retain the gate and refuse active CPU residency")
 if "pros_irq_save_disable()" not in destroy_public or "pros_irq_restore(caller_irq)" not in destroy_public:
-    raise SystemExit("destroy must pin its coordinator CPU with IF disabled across remote ACK wait")
+    raise SystemExit("reserved destroy must pin its coordinator CPU with IF disabled across remote ACK wait")
+if "address_space_destroy_reserve(space)" not in destroy_wrapper or "address_space_destroy_reserved(space)" not in destroy_wrapper:
+    raise SystemExit("compatibility destroy wrapper must delegate through reserve and reserved commit")
 
 reap_release = reap.find("pros_ticket_lock_release(&space->lock, irq)")
 reap_progress = reap.find("address_space_tlb_shootdown_progress(space, pending)")
