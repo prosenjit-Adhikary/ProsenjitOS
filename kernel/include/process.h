@@ -58,6 +58,8 @@ struct pros_process {
     struct pros_vfs_vnode *root_vnode;
     struct pros_vfs_vnode *cwd_vnode;
     struct pros_address_space address_space;
+    /* Retained across retryable wait/reap failures after destroy reservation. */
+    _Atomic uint8_t address_space_reap_reserved;
     uint64_t user_entry;
     uint64_t user_stack_top;
     struct pros_handle_table handles;
