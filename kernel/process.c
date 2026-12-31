@@ -852,16 +852,22 @@ int process_create(struct pros_process *parent,
  * remains closed, but a later supervisor retry can finish the same teardown
  * after the missing CPU/operation reference has drained.
  */
-static void process_exit_mark_retryable(struct pros_process *process)
+static void process_exit_mark_retryable(struct pros_process *process,
+                                          uint8_t previous_exec_state)
 {
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
     if (process_is_registered_locked(process) &&
         __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) != PROS_PROCESS_DEAD &&
         __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) != PROS_PROCESS_ZOMBIE &&
         __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) ==
-            PROS_PROCESS_REAP_ACTIVE)
+            PROS_PROCESS_REAP_ACTIVE) {
+        /* Restore the exact pre-exit execution state before reopening retry. */
+        if (process_exec_state(process) == PROS_EXEC_UNLOADING)
+            __atomic_store_n(&process->exec_state, previous_exec_state,
+                             __ATOMIC_RELEASE);
         __atomic_store_n(&process->reaping, PROS_PROCESS_REAP_RETRYABLE,
                          __ATOMIC_RELEASE);
+    }
     pros_ticket_lock_release(&process_registry_lock, flags);
 }
 
@@ -870,6 +876,7 @@ int process_exit(struct pros_process *process, int32_t exit_code)
     uint64_t flags;
     uint32_t current_cpu_refs = 0u;
     uint32_t reap_state;
+    uint8_t previous_exec_state = PROS_EXEC_EMPTY;
     int quiesced = 0;
 
     if (!process || !process_registry_cpu_allowed())
@@ -910,6 +917,17 @@ int process_exit(struct pros_process *process, int32_t exit_code)
         pros_ticket_lock_release(&process_registry_lock, flags);
         return -1;
     }
+    previous_exec_state = process_exec_state(process);
+    if (previous_exec_state != PROS_EXEC_EMPTY &&
+        previous_exec_state != PROS_EXEC_AUTHORIZED &&
+        previous_exec_state != PROS_EXEC_SPENT) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        (void)object_release(&process->object);
+        return -1;
+    }
+    /* Claim unload and close execution admission in the same registry epoch. */
+    __atomic_store_n(&process->exec_state, PROS_EXEC_UNLOADING,
+                     __ATOMIC_RELEASE);
     __atomic_store_n(&process->reaping, PROS_PROCESS_REAP_ACTIVE,
                      __ATOMIC_RELEASE);
     pros_ticket_lock_release(&process_registry_lock, flags);
@@ -986,6 +1004,14 @@ int process_exit(struct pros_process *process, int32_t exit_code)
         return -2;
     }
 
+    if (process_exec_state(process) != PROS_EXEC_UNLOADING) {
+        __atomic_store_n(&process->reaping, PROS_PROCESS_REAP_RETRYABLE,
+                         __ATOMIC_RELEASE);
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        (void)object_release(&process->object);
+        return -2;
+    }
+    __atomic_store_n(&process->exec_state, PROS_EXEC_SPENT, __ATOMIC_RELEASE);
     process->exit_code = exit_code;
     atomic_store_explicit(&process->quarantined, 0u, memory_order_release);
     process->quarantine_previous_state = 0u;
@@ -996,7 +1022,7 @@ int process_exit(struct pros_process *process, int32_t exit_code)
     return 0;
 
 retryable:
-    process_exit_mark_retryable(process);
+    process_exit_mark_retryable(process, previous_exec_state);
     (void)object_release(&process->object);
     return -2;
 }
