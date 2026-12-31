@@ -766,10 +766,11 @@ int process_vfs_context_acquire(struct pros_process *process,
     return rc;
 }
 
-int process_create(struct pros_process *parent,
+static int process_create_internal(struct pros_process *parent,
                    struct pros_process *child,
                    uint64_t pid,
-                   uint32_t security_level)
+                   uint32_t security_level,
+                   int staged)
 {
     int rc;
     struct pros_vfs_vnode *release_inherited_root = 0;
@@ -797,7 +798,9 @@ int process_create(struct pros_process *parent,
 
     child->parent_pid = 0u;
     child->parent = 0;
-    __atomic_store_n(&child->state, PROS_PROCESS_READY, __ATOMIC_RELEASE);
+    __atomic_store_n(&child->state,
+                     staged ? PROS_PROCESS_NEW : PROS_PROCESS_READY,
+                     __ATOMIC_RELEASE);
 
     /*
      * Parent admission and child publication share one registry transaction.
@@ -849,6 +852,66 @@ int process_create(struct pros_process *parent,
     /* Clear stale PID-keyed security state before the new lifetime is visible. */
     (void)pros_security_monitor_clear(child->pid);
     return 0;
+}
+
+int process_create(struct pros_process *parent, struct pros_process *child,
+                   uint64_t pid, uint32_t security_level)
+{
+    return process_create_internal(parent, child, pid, security_level, 0);
+}
+
+int process_create_staged(struct pros_process *parent,
+                          struct pros_process *child,
+                          uint64_t pid, uint32_t security_level)
+{
+    return process_create_internal(parent, child, pid, security_level, 1);
+}
+
+/* Commit is the sole transition that makes a staged child visible to PID lookup. */
+int process_commit_staged(struct pros_process *child)
+{
+    int rc = -1;
+    if (!child || !process_registry_cpu_allowed())
+        return -1;
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (process_is_registered_locked(child) &&
+        __atomic_load_n(&child->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_NEW &&
+        __atomic_load_n(&child->reaping, __ATOMIC_ACQUIRE) == 0u &&
+        __atomic_load_n(&child->quarantined, __ATOMIC_ACQUIRE) == 0u &&
+        !thread_process_has_live(child) &&
+        !thread_process_is_current(child)) {
+        __atomic_store_n(&child->state, PROS_PROCESS_READY, __ATOMIC_RELEASE);
+        rc = 0;
+    }
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    return rc;
+}
+
+/*
+ * Abort is retryable: mark the hidden NEW object DEAD first, release each
+ * owned resource using the existing idempotent teardown progress, then unlink
+ * only after the address space, handles, and VFS references are gone.
+ */
+int process_abort_staged(struct pros_process *child)
+{
+    if (!child || !process_registry_cpu_allowed())
+        return -1;
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (!process_is_registered_locked(child) ||
+        (__atomic_load_n(&child->state, __ATOMIC_ACQUIRE) != PROS_PROCESS_NEW &&
+         __atomic_load_n(&child->state, __ATOMIC_ACQUIRE) != PROS_PROCESS_DEAD) ||
+        __atomic_load_n(&child->reaping, __ATOMIC_ACQUIRE) != 0u ||
+        process_has_children(child) || thread_process_has_live(child) ||
+        thread_process_is_current(child)) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return -1;
+    }
+    __atomic_store_n(&child->state, PROS_PROCESS_DEAD, __ATOMIC_RELEASE);
+    pros_ticket_lock_release(&process_registry_lock, flags);
+
+    if (process_release_resources(child) != 0)
+        return -1;
+    return process_unregister(child);
 }
 
 /*
