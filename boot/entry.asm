@@ -878,8 +878,94 @@ user_test_entry:
     test rax, rax
     jnz .rootfs_syscall_fail
 
-    mov rax, 18                  ; UNLINK child.txt relative to cwd
-    lea rdi, [r14 + 1120]
+    ; RENAME is confined to the process root and serialized with namespace
+    ; mutations. Rename the just-truncated file relative to cwd.
+    mov byte [r14 + 120], 12 ; stage 12: process-rooted STAT and RENAME
+    mov rax, 21
+    lea rdi, [r14 + 1120]        ; child.txt
+    lea rsi, [r14 + 1152]        ; child-renamed.txt
+    int 0x80
+    test rax, rax
+    jnz .rootfs_syscall_fail
+
+    ; STAT returns a fixed-width snapshot; verify exact size and file type.
+    mov rax, 20
+    lea rdi, [r14 + 1152]
+    lea rsi, [r14 + 1280]
+    int 0x80
+    test rax, rax
+    jnz .rootfs_syscall_fail
+    cmp qword [r14 + 1280], 2
+    jne .rootfs_syscall_fail
+    cmp word [r14 + 1298], 1    ; PROSENJIT_STAT_FILE
+    jne .rootfs_syscall_fail
+
+    ; STAT of the process root must report a directory; a missing path and
+    ; an invalid output pointer must fail without changing namespace state.
+    mov rax, 20
+    lea rdi, [r14 + 192]        ; "/"
+    lea rsi, [r14 + 1320]
+    int 0x80
+    test rax, rax
+    jnz .rootfs_syscall_fail
+    cmp word [r14 + 1338], 2    ; PROSENJIT_STAT_DIRECTORY
+    jne .rootfs_syscall_fail
+    mov rax, 20
+    lea rdi, [r14 + 384]        ; missing path
+    lea rsi, [r14 + 1320]
+    int 0x80
+    cmp rax, -2                 ; ENOENT
+    jne .rootfs_syscall_fail
+    mov rax, 20
+    lea rdi, [r14 + 1152]
+    xor esi, esi
+    int 0x80
+    cmp rax, -14                ; EFAULT
+    jne .rootfs_syscall_fail
+
+    ; The source directory cannot be moved while it contains cwd.
+    mov rax, 21
+    lea rdi, [r14 + 1056]       ; /rootfs-syscall-dir
+    lea rsi, [r14 + 1184]       ; /rootfs-syscall-moved-dir
+    int 0x80
+    cmp rax, -16                ; EBUSY
+    jne .rootfs_syscall_fail
+
+    ; A missing source must not be treated as a successful no-op.
+    mov rax, 21
+    lea rdi, [r14 + 384]
+    lea rsi, [r14 + 1152]
+    int 0x80
+    cmp rax, -2                 ; ENOENT
+    jne .rootfs_syscall_fail
+
+    ; Reopen the renamed file and confirm the persisted contents are intact.
+    mov rax, 10
+    lea rdi, [r14 + 1152]
+    mov rsi, 1                  ; READ
+    int 0x80
+    mov rcx, rax
+    shr rcx, 32
+    test ecx, ecx
+    jnz .rootfs_syscall_fail
+    mov r15, rax
+    mov rax, 11
+    mov rdi, r15
+    lea rsi, [r14 + 1200]
+    mov rdx, 2
+    int 0x80
+    cmp rax, 2
+    jne .rootfs_syscall_fail
+    cmp word [r14 + 1200], 0x656E ; "ne"
+    jne .rootfs_syscall_fail
+    mov rax, 3
+    mov rdi, r15
+    int 0x80
+    test rax, rax
+    jnz .rootfs_syscall_fail
+
+    mov rax, 18                  ; UNLINK renamed file relative to cwd
+    lea rdi, [r14 + 1152]
     int 0x80
     test rax, rax
     jnz .rootfs_syscall_fail
