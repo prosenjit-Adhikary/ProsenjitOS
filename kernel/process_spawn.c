@@ -158,7 +158,7 @@ static int spawn_request_parse(
 
     if (version == PROSENJIT_PROCESS_SPAWN_ABI_VERSION) {
         header_bytes = sizeof(*v1);
-        if (blob_bytes != header_bytes)
+        if (blob_bytes < header_bytes)
             return PROS_PROCESS_SPAWN_EINVAL;
         parsed->control_to_child_handle = 0u;
         parsed->control_from_child_handle = 0u;
@@ -166,7 +166,7 @@ static int spawn_request_parse(
         const struct prosenjit_process_spawn_request_v2 *v2 =
             (const struct prosenjit_process_spawn_request_v2 *)(const void *)blob;
         header_bytes = sizeof(*v2);
-        if (blob_bytes != header_bytes ||
+        if (blob_bytes < header_bytes ||
             v2->reserved_alignment != 0u ||
             !bytes_zero((const uint8_t *)v2->reserved_v2,
                         sizeof(v2->reserved_v2)) ||
@@ -404,7 +404,9 @@ int pros_process_spawn_user_blob(
     if (cleanup_token_out)
         *cleanup_token_out = 0u;
     if (!parent || !blob || !pid_out || !cleanup_token_out ||
-        process_current() != parent || process_state(parent) != PROS_PROCESS_RUNNING ||
+        process_current() != parent ||
+        (process_state(parent) != PROS_PROCESS_RUNNING &&
+         process_state(parent) != PROS_PROCESS_READY) ||
         parent->security_level != PROS_SECURITY_SUPER ||
         parent->spawn_authorized != 1u ||
         (parent->syscall_policy &
@@ -573,7 +575,9 @@ int pros_process_spawn_cleanup_retry(
     int32_t exit_code = PROS_PROCESS_SPAWN_EXIT_ROLLBACK;
 
     if (!parent || cleanup_token == 0u ||
-        process_current() != parent || process_state(parent) != PROS_PROCESS_RUNNING)
+        process_current() != parent ||
+        (process_state(parent) != PROS_PROCESS_RUNNING &&
+         process_state(parent) != PROS_PROCESS_READY))
         return PROS_PROCESS_SPAWN_EPERM;
 
     uint64_t flags = pros_ticket_lock_acquire(&spawn_slots_lock);
