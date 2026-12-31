@@ -486,7 +486,7 @@ int pros_init_manifest_snapshot_selftest(struct pros_process *target_process)
         return -4;
     }
 
-    int snapshot_matches = verified_image != 0u &&
+    int snapshot_matches = verified_image != 0 &&
         verified_length == sizeof(expected_image);
     if (snapshot_matches) {
         for (uint32_t i = 0u; i < sizeof(expected_image); ++i) {
