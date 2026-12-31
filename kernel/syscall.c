@@ -230,6 +230,16 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
     uint64_t syscall_number = registers[0];
     if (policy_process && syscall_number >= 1 && syscall_number <= 64 &&
         (process_allowed_syscalls(policy_process) & (1ULL << (syscall_number - 1U))) == 0) {
+        if (syscall_number >= PROSENJIT_SYS_CHDIR &&
+            syscall_number <= PROSENJIT_SYS_DIR_READ) {
+            syscall_serial_write("ProsenjitOS: CPL3 RootFS syscall denied by policy nr=");
+            syscall_serial_hex64(syscall_number);
+            syscall_serial_write("; process=");
+            syscall_serial_hex64((uint64_t)(uintptr_t)policy_process);
+            syscall_serial_write("; policy=");
+            syscall_serial_hex64(process_allowed_syscalls(policy_process));
+            syscall_serial_write("\n");
+        }
         registers[0] = PROSENJIT_SYSCALL_EPERM;
         return;
     }
@@ -925,12 +935,18 @@ ipc_receive_retry:
             }
             process = process_current_retain();
             if (!process) {
+                syscall_serial_write("ProsenjitOS: CPL3 CHDIR no current process\\n");
                 registers[0] = PROSENJIT_SYSCALL_EPERM;
                 return;
             }
 
             copy_rc = syscall_copy_user_path(process, registers[5], path);
             if (copy_rc != 0) {
+                syscall_serial_write("ProsenjitOS: CPL3 CHDIR user path copy failed rc=");
+                syscall_serial_hex64((uint64_t)(int64_t)copy_rc);
+                syscall_serial_write("; user-path=");
+                syscall_serial_hex64(registers[5]);
+                syscall_serial_write("\\n");
                 (void)object_release(&process->object);
                 registers[0] = copy_rc > 0
                     ? PROSENJIT_SYSCALL_ENAMETOOLONG
@@ -938,6 +954,7 @@ ipc_receive_retry:
                 return;
             }
             if (path[0] == '\0') {
+                syscall_serial_write("ProsenjitOS: CPL3 CHDIR empty path\\n");
                 (void)object_release(&process->object);
                 registers[0] = PROSENJIT_SYSCALL_EINVAL;
                 return;
