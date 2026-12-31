@@ -42,6 +42,11 @@ enum pros_filesystem_type {
 
 struct pros_vfs_file;
 struct pros_vfs_vnode;
+
+struct pros_vfs_exec_snapshot {
+    uint8_t *data;
+    uint64_t size;
+};
 struct pros_vfs_dir;
 struct pros_vfs_provider;
 
@@ -119,6 +124,13 @@ struct pros_vfs_file_ops {
     int (*open)(struct pros_vfs_file *);
     int (*read64)(struct pros_vfs_file *, uint64_t, uint32_t, void *);
     int (*write64)(struct pros_vfs_file *, uint64_t, uint32_t, const void *);
+    /*
+     * Atomically copy a complete executable image while the provider
+     * excludes concurrent writes/truncates. On error, outputs stay NULL/zero.
+     * The returned buffer must be allocated from the kernel heap.
+     */
+    int (*exec_snapshot)(struct pros_vfs_file *, uint64_t,
+                         uint8_t **, uint64_t *);
 };
 
 struct pros_vfs_vnode {
@@ -274,6 +286,11 @@ int vfs_file_write(struct pros_vfs_file *, const void *, uint32_t, uint32_t *);
 int vfs_file_truncate(struct pros_vfs_file *, uint64_t);
 int vfs_file_seek(struct pros_vfs_file *, uint64_t);
 int vfs_file_close(struct pros_vfs_file *);
+/* Bounded, provider-serialized executable snapshot; release always zeroizes. */
+#define PROS_VFS_EXEC_SNAPSHOT_MAX (64ULL * 1024ULL * 1024ULL)
+int vfs_file_exec_snapshot(struct pros_vfs_file *, uint64_t,
+                           struct pros_vfs_exec_snapshot *);
+void vfs_exec_snapshot_release(struct pros_vfs_exec_snapshot *);
 int vfs_file_64bit_selftest(void);
 
 /*
