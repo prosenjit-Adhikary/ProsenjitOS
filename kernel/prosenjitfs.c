@@ -18099,20 +18099,20 @@ pfs_auth_cleanup:
          * boolean expression hid which operation left the mount busy and
          * made subsequent boot failures look like unrelated AP failures.
          */
+        /*
+         * After remount, the volatile reservation registry is intentionally
+         * empty. Reclaim the entire original contiguous orphan reservation in
+         * one transaction: freeing only its first block would leave the
+         * adjacent orphan visible to the consistency preflight, which must
+         * fail closed rather than silently ignore an unrelated allocation.
+         */
         int reservation_rc = prosenjitfs_free_blocks(
-            &fs, allocated_block, 1u);
+            &fs, allocated_block, 2u);
         if (reservation_rc != PROSENJITFS_OK)
             return pfs_selftest_fail(__LINE__, reservation_rc);
         if (pfs_block_reservation_registered(&fs, allocated_block) ||
-            !pfs_block_reservation_registered(&fs, allocated_block + 1u))
+            pfs_block_reservation_registered(&fs, allocated_block + 1u))
             return pfs_selftest_fail(__LINE__, -151);
-
-        reservation_rc = prosenjitfs_free_blocks(
-            &fs, allocated_block + 1u, 1u);
-        if (reservation_rc != PROSENJITFS_OK)
-            return pfs_selftest_fail(__LINE__, reservation_rc);
-        if (pfs_block_reservation_registered(&fs, allocated_block + 1u))
-            return pfs_selftest_fail(__LINE__, -152);
 
         reservation_rc = pfs_inode_bitmap_update(&fs, allocated_inode, 0u);
         if (reservation_rc != PROSENJITFS_OK)
