@@ -1762,6 +1762,85 @@ release_vnode:
     goto out;
 }
 
+
+/* Root-confined read-only metadata open; this does not grant execute authority. */
+int vfs_process_file_open(struct pros_vfs_mount *mount,
+                          struct pros_vfs_vnode *process_root,
+                          struct pros_vfs_vnode *process_cwd,
+                          const char *path,
+                          struct pros_vfs_file *file)
+{
+    struct pros_vfs_vnode *vnode = 0;
+    struct pros_vfs_vnode *start;
+    struct pros_vfs_credentials auth;
+    int rc = vfs_get_current_credentials(&auth);
+    if (rc != PROS_VFS_OK)
+        return rc;
+    if (!mount || !process_root || !process_cwd || !path || !file ||
+        path[0] == '\0' || vfs_auth_context_validate(&auth) != PROS_VFS_OK)
+        return PROS_VFS_EINVAL;
+
+    rc = vfs_namespace_operation_enter(mount);
+    if (rc != PROS_VFS_OK)
+        return rc;
+    if (!mount->active || !mount->root ||
+        process_root->mount != mount || process_cwd->mount != mount ||
+        vfs_vnode_within_root(mount->root, process_root) != PROS_VFS_OK ||
+        vfs_vnode_within_root(process_root, process_cwd) != PROS_VFS_OK) {
+        rc = PROS_VFS_EPERM;
+        goto out;
+    }
+    start = path[0] == '/' ? process_root : process_cwd;
+    rc = vfs_path_lookup_impl(mount, path, &vnode, &auth, start, process_root);
+    if (rc != PROS_VFS_OK)
+        goto out;
+    if (!vnode || vnode->type != PROS_VFS_NODE_FILE || !vnode->file_ops ||
+        (!vnode->file_ops->read && !vnode->file_ops->read64) ||
+        !vnode->file_ops->close) {
+        rc = PROS_VFS_EISDIR;
+        goto release_vnode;
+    }
+    rc = vfs_vnode_authorize(vnode, &auth, PROS_VFS_ACCESS_READ);
+    if (rc != PROS_VFS_OK)
+        goto release_vnode;
+    rc = vfs_file_init(file, mount, vnode->file_ops, vnode->private_data,
+                       PROS_VFS_O_READ);
+    if (rc != PROS_VFS_OK)
+        goto release_vnode;
+    file->vnode = vnode;
+    file->auth = auth;
+    if (file->ops->open) {
+        rc = file->ops->open(file);
+        if (rc != PROS_VFS_OK) {
+            file->open = 0u;
+            file->vnode = 0;
+            file->mount = 0;
+            file->ops = 0;
+            file->private_data = 0;
+            file->auth.uid = UINT32_MAX;
+            file->auth.gid = UINT32_MAX;
+            file->auth.valid = 0u;
+            file->auth.privileged = 0u;
+            file->auth.reserved[0] = 0u;
+            file->auth.reserved[1] = 0u;
+            rc = rc < 0 ? rc : PROS_VFS_EIO;
+            goto release_vnode;
+        }
+    }
+    vnode = 0;
+    goto out;
+
+release_vnode:
+    if (vnode)
+        (void)vfs_vnode_put(vnode);
+    vnode = 0;
+out:
+    if (vnode)
+        (void)vfs_vnode_put(vnode);
+    vfs_namespace_operation_leave(mount);
+    return rc;
+}
+
 int vfs_process_exec_open(struct pros_vfs_mount *mount,
                           struct pros_vfs_vnode *process_root,
                           struct pros_vfs_vnode *process_cwd,
