@@ -1029,11 +1029,20 @@ static int pfs_vnode_get_metadata(struct pros_vfs_vnode *vnode,
     struct pros_prosenjitfs_inode inode;
     int rc;
 
-    if (!vnode || !metadata || !vnode->private_data)
+    if (!vnode || !vnode->initialized || !metadata || !vnode->private_data)
         return PROS_VFS_EINVAL;
     data = (struct pfs_vnode_data *)vnode->private_data;
     if (!data->fs)
         return PROS_VFS_EINVAL;
+
+    /*
+     * The one-shot metadata cache and the inode refresh share the filesystem
+     * serialization domain. Reading/clearing the cache outside this lock
+     * races concurrent authorization and STAT calls on a shared vnode.
+     */
+    rc = pfs_io_lock(data->fs);
+    if (rc != PROSENJITFS_OK)
+        return pfs_vfs_error(rc);
     if (data->metadata_cache_valid) {
         metadata->uid = data->metadata_uid;
         metadata->gid = data->metadata_gid;
@@ -1041,22 +1050,21 @@ static int pfs_vnode_get_metadata(struct pros_vfs_vnode *vnode,
         metadata->reserved[0] = 0u;
         metadata->reserved[1] = 0u;
         data->metadata_cache_valid = 0u;
+        pfs_io_unlock(data->fs);
         return PROS_VFS_OK;
     }
-    rc = pfs_io_lock(data->fs);
-    if (rc != PROSENJITFS_OK)
-        return pfs_vfs_error(rc);
-    rc = pfs_vnode_validate_inode(data, &inode);
-    pfs_io_unlock(data->fs);
-    if (rc != PROSENJITFS_OK)
-        return pfs_vfs_error(rc);
 
-    metadata->uid = inode.uid;
-    metadata->gid = inode.gid;
-    metadata->mode = inode.mode;
-    metadata->reserved[0] = 0u;
-    metadata->reserved[1] = 0u;
-    return PROS_VFS_OK;
+    rc = pfs_vnode_validate_inode(data, &inode);
+    if (rc == PROSENJITFS_OK) {
+        metadata->uid = inode.uid;
+        metadata->gid = inode.gid;
+        metadata->mode = inode.mode;
+        metadata->reserved[0] = 0u;
+        metadata->reserved[1] = 0u;
+        vnode->size = inode.size;
+    }
+    pfs_io_unlock(data->fs);
+    return rc == PROSENJITFS_OK ? PROS_VFS_OK : pfs_vfs_error(rc);
 }
 
 static int pfs_vnode_set_metadata(struct pros_vfs_vnode *vnode,
