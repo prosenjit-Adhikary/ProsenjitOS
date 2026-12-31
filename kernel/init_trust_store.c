@@ -93,6 +93,19 @@ int pros_init_trust_store_selftest(void)
         return -1;
     if (public_key != 0)
         return -2;
+
+    /* The previously provisioned owner key must no longer authorize /init. */
+    static const uint8_t retired_key_id[PROS_INIT_MANIFEST_KEY_ID_BYTES] = {
+        0x94u, 0x9eu, 0xcfu, 0x90u, 0x9fu, 0x6cu, 0x48u, 0x64u,
+        0x79u, 0xecu, 0x9fu, 0x3bu, 0xc1u, 0x06u, 0x58u, 0xd2u
+    };
+    if (pros_init_trust_key_lookup(
+            retired_key_id, PROS_INIT_KEY_PURPOSE_INIT_IMAGE,
+            &public_key) != PROS_INIT_TRUST_KEY_UNKNOWN)
+        return -8;
+    if (public_key != 0)
+        return -9;
+
     if (pros_init_trust_key_lookup(
             0, PROS_INIT_KEY_PURPOSE_INIT_IMAGE,
             &public_key) != PROS_INIT_TRUST_KEY_EINVAL)
