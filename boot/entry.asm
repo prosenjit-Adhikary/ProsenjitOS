@@ -761,7 +761,7 @@ user_test_entry:
     ; scenario is intentionally not entered.
     mov r13, [r14 + 40]
     test r13, r13
-    jz .finish_user_test
+    jz .skip_smp_ipc_test
 
     ; Block on a separate channel. The kernel publishes +48 only after this
     ; thread is registered as a waiter; the AP sender then wakes this receiver.
@@ -801,6 +801,7 @@ user_test_entry:
     test rax, rax
     jnz .user_halt
 
+.skip_smp_ipc_test:
     ; Persistent native-root fixture: exercise the filesystem ABI from
     ; CPL3 only when TEST_BOOT seeded the process-owned file on ProsenjitFS.
     cmp byte [r14 + 112], 1
