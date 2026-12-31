@@ -637,6 +637,7 @@ int process_init(struct pros_process *process,
     process->exec_authorized = 0u;
     process->application_exec_authorized = 0u;
     atomic_init(&process->spawn_staged, 0u);
+    process->termination_requested = 0u;
     process->waiter_thread = 0;
     process->user_entry = 0;
     process->user_stack_top = 0;
@@ -867,7 +868,8 @@ static void process_exit_mark_retryable(struct pros_process *process)
     pros_ticket_lock_release(&process_registry_lock, flags);
 }
 
-int process_exit(struct pros_process *process, int32_t exit_code)
+static int process_exit_internal(struct pros_process *process, int32_t exit_code,
+                                 uint8_t terminate_owner)
 {
     uint64_t flags;
     struct pros_thread *waiter_to_wake = 0;
@@ -901,6 +903,10 @@ int process_exit(struct pros_process *process, int32_t exit_code)
         __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_ZOMBIE ||
         (reap_state != PROS_PROCESS_REAP_IDLE &&
          reap_state != PROS_PROCESS_REAP_RETRYABLE) ||
+        (__atomic_load_n(&process->termination_requested, __ATOMIC_ACQUIRE) != 0u &&
+         terminate_owner == 0u) ||
+        (terminate_owner != 0u &&
+         __atomic_load_n(&process->termination_requested, __ATOMIC_ACQUIRE) == 0u) ||
         process_has_children(process) ||
         process_current_count_locked(process, &current_cpu_refs) != 0 ||
         __atomic_load_n(&process->object.refcount, __ATOMIC_ACQUIRE) !=
@@ -1004,6 +1010,39 @@ retryable:
     return -2;
 }
 
+int process_exit(struct pros_process *process, int32_t exit_code)
+{
+    return process_exit_internal(process, exit_code, 0u);
+}
+
+int process_terminate_child(struct pros_process *parent,
+                            uint64_t pid, int32_t exit_code)
+{
+    struct pros_process *child;
+    if (!parent || pid == 0u || !process_registry_cpu_allowed())
+        return -1;
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (!process_is_registered_locked(parent) || !process_is_active(parent) ||
+        __atomic_load_n(&parent->reaping, __ATOMIC_ACQUIRE) != 0u) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return -1;
+    }
+    child = process_lookup_locked(pid);
+    if (!child || child == parent || child->parent != parent ||
+        __atomic_load_n(&child->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_ZOMBIE ||
+        __atomic_load_n(&child->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_DEAD ||
+        (__atomic_load_n(&child->reaping, __ATOMIC_ACQUIRE) !=
+             PROS_PROCESS_REAP_IDLE &&
+         __atomic_load_n(&child->reaping, __ATOMIC_ACQUIRE) !=
+             PROS_PROCESS_REAP_RETRYABLE)) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return -1;
+    }
+    __atomic_store_n(&child->termination_requested, 1u, __ATOMIC_RELEASE);
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    return process_exit_internal(child, exit_code, 1u);
+}
+
 static int process_reap_resources_valid(struct pros_process *child)
 {
     uint8_t reserved;
@@ -1062,6 +1101,70 @@ static int process_reap_resources_valid(struct pros_process *child)
     return 0;
 }
 
+
+int process_wait_block_current(struct pros_process *parent, uint64_t pid,
+                               struct pros_thread *thread,
+                               int32_t *exit_code, uint8_t *blocked_out)
+{
+    struct pros_process *child;
+    uint64_t flags;
+    if (!parent || !thread || !exit_code || !blocked_out || pid == 0u ||
+        thread_current() != thread || !process_registry_cpu_allowed())
+        return -1;
+    *blocked_out = 0u;
+    flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (!process_is_registered_locked(parent) || !process_is_active(parent) ||
+        __atomic_load_n(&parent->reaping, __ATOMIC_ACQUIRE) != 0u) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return -1;
+    }
+    child = process_lookup_locked(pid);
+    if (!child || child == parent || child->parent != parent ||
+        __atomic_load_n(&child->termination_requested, __ATOMIC_ACQUIRE) > 1u) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return -1;
+    }
+    if (__atomic_load_n(&child->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_ZOMBIE) {
+        if (child->waiter_thread && child->waiter_thread != thread) {
+            pros_ticket_lock_release(&process_registry_lock, flags);
+            return -2;
+        }
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return process_wait(parent, pid, exit_code);
+    }
+    if (!process_is_active(child) ||
+        (child->waiter_thread && child->waiter_thread != thread) ||
+        thread->state != PROS_THREAD_RUNNING || thread->wait_channel ||
+        thread->blocked_syscall != 0u ||
+        __atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE) != 0u ||
+        atomic_load_explicit(&thread->blocked_wait_kind, memory_order_acquire) !=
+            PROS_THREAD_WAIT_NONE) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return -2;
+    }
+
+    /*
+     * Publish the exclusive child waiter and BLOCKED state under the same
+     * process-registry admission lock used by process_exit(). Child exit can
+     * therefore only happen before this check (seen as ZOMBIE) or after the
+     * wait channel and scheduler block are fully published.
+     */
+    child->waiter_thread = thread;
+    thread->blocked_syscall = PROSENJIT_SYS_PROCESS_WAIT;
+    atomic_store_explicit(&thread->blocked_wait_kind, PROS_THREAD_WAIT_CHILD,
+                          memory_order_release);
+    if (thread_block(child) != 0) {
+        child->waiter_thread = 0;
+        thread->blocked_syscall = 0u;
+        atomic_store_explicit(&thread->blocked_wait_kind, PROS_THREAD_WAIT_NONE,
+                              memory_order_release);
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return -2;
+    }
+    *blocked_out = 1u;
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    return 0;
+}
 
 void process_cancel_child_wait(struct pros_thread *thread)
 {
