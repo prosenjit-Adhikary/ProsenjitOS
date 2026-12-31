@@ -110,6 +110,22 @@ static struct pros_process_spawn_slot process_spawn_slots[
     PROS_PROCESS_SPAWN_SLOT_COUNT];
 static uint64_t process_spawn_next_token = 1u;
 
+#define PROS_PROCESS_EXIT_QUEUE_CAPACITY 16u
+struct pros_process_exit_job {
+    struct pros_process *process;
+    int32_t exit_code;
+};
+static struct pros_process_exit_job process_exit_queue[
+    PROS_PROCESS_EXIT_QUEUE_CAPACITY];
+static uint32_t process_exit_queue_head;
+static uint32_t process_exit_queue_tail;
+static uint32_t process_exit_queue_count;
+static struct pros_ticket_lock process_exit_queue_lock =
+    PROS_TICKET_LOCK_INITIALIZER;
+static struct pros_thread process_exit_worker_thread;
+static uint8_t process_exit_worker_initialized;
+
+static void process_exit_worker_entry(void);
 static struct pros_ticket_lock process_registry_lock =
     PROS_TICKET_LOCK_INITIALIZER;
 
@@ -640,6 +656,7 @@ int process_init(struct pros_process *process,
     process->application_exec_authorized = 0u;
     atomic_init(&process->spawn_staged, 0u);
     process->termination_requested = 0u;
+    process->exit_work_queued = 0u;
     process->waiter_thread = 0;
     process->user_entry = 0;
     process->user_stack_top = 0;
@@ -1002,6 +1019,7 @@ static int process_exit_internal(struct pros_process *process, int32_t exit_code
     atomic_store_explicit(&process->quarantined, 0u, memory_order_release);
     process->quarantine_previous_state = 0u;
     __atomic_store_n(&process->state, PROS_PROCESS_ZOMBIE, __ATOMIC_RELEASE);
+    __atomic_store_n(&process->exit_work_queued, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&process->reaping, PROS_PROCESS_REAP_IDLE, __ATOMIC_RELEASE);
     waiter_to_wake = process->waiter_thread;
     pros_ticket_lock_release(&process_registry_lock, flags);
@@ -1054,6 +1072,125 @@ int process_terminate_child(struct pros_process *parent,
     __atomic_store_n(&child->termination_requested, 1u, __ATOMIC_RELEASE);
     pros_ticket_lock_release(&process_registry_lock, flags);
     return process_exit_internal(child, exit_code, 1u);
+}
+
+int process_loader_worker_init(void)
+{
+    if (process_exit_worker_initialized)
+        return 0;
+    if (thread_init_kernel(&process_exit_worker_thread,
+            0x50524F5300000001ULL,
+            (uint64_t)(uintptr_t)process_exit_worker_entry) != 0)
+        return -1;
+    if (thread_enqueue(&process_exit_worker_thread) != 0) {
+        (void)thread_reap_kernel(&process_exit_worker_thread);
+        return -1;
+    }
+    process_exit_worker_initialized = 1u;
+    return 0;
+}
+
+static void process_exit_worker_entry(void)
+{
+    for (;;) {
+        struct pros_process_exit_job job = {0};
+        uint64_t flags = pros_ticket_lock_acquire(&process_exit_queue_lock);
+        if (process_exit_queue_count == 0u) {
+            if (thread_block(&process_exit_queue) != 0) {
+                pros_ticket_lock_release(&process_exit_queue_lock, flags);
+                (void)thread_schedule();
+                continue;
+            }
+            pros_ticket_lock_release(&process_exit_queue_lock, flags);
+            (void)thread_schedule();
+            continue;
+        }
+        job = process_exit_queue[process_exit_queue_head];
+        process_exit_queue[process_exit_queue_head] =
+            (struct pros_process_exit_job){0};
+        process_exit_queue_head =
+            (process_exit_queue_head + 1u) % PROS_PROCESS_EXIT_QUEUE_CAPACITY;
+        --process_exit_queue_count;
+        pros_ticket_lock_release(&process_exit_queue_lock, flags);
+
+        if (!job.process)
+            continue;
+        for (;;) {
+            int rc;
+            __asm__ volatile ("cli" ::: "memory");
+            rc = process_exit(job.process, job.exit_code);
+            __asm__ volatile ("sti" ::: "memory");
+            if (rc == 0 ||
+                __atomic_load_n(&job.process->state, __ATOMIC_ACQUIRE) ==
+                    PROS_PROCESS_ZOMBIE)
+                break;
+            /*
+             * A CPU/TLB quiescence timeout is retryable. Run other work and
+             * retry from this kernel-owned stack; never return to the dead
+             * CPL3 thread or release its stack while it is still active.
+             */
+            (void)thread_schedule();
+        }
+    }
+}
+
+int process_request_user_exit(struct pros_process *process, int32_t exit_code)
+{
+    struct pros_thread *current;
+    uint64_t registry_flags, queue_flags;
+    uint8_t wake_worker = 0u;
+    if (!process || !process_exit_worker_initialized ||
+        !process_registry_cpu_allowed())
+        return -1;
+    current = thread_current();
+    if (!current || current->process != process ||
+        current->state != PROS_THREAD_RUNNING)
+        return -1;
+
+    registry_flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (!process_is_registered_locked(process) ||
+        process_current_local() != process ||
+        !process_is_active(process) ||
+        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) !=
+            PROS_PROCESS_REAP_IDLE ||
+        __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) ==
+            PROS_PROCESS_EXITING ||
+        process_has_children(process) ||
+        __atomic_load_n(&process->exit_work_queued, __ATOMIC_ACQUIRE) != 0u) {
+        pros_ticket_lock_release(&process_registry_lock, registry_flags);
+        return -1;
+    }
+
+    queue_flags = pros_ticket_lock_acquire(&process_exit_queue_lock);
+    if (process_exit_queue_count >= PROS_PROCESS_EXIT_QUEUE_CAPACITY) {
+        pros_ticket_lock_release(&process_exit_queue_lock, queue_flags);
+        pros_ticket_lock_release(&process_registry_lock, registry_flags);
+        return -2;
+    }
+
+    process->exit_code = exit_code;
+    __atomic_store_n(&process->state, PROS_PROCESS_EXITING, __ATOMIC_RELEASE);
+    __atomic_store_n(&process->exit_work_queued, 1u, __ATOMIC_RELEASE);
+    if (thread_set_state(current, PROS_THREAD_DEAD) != 0) {
+        __atomic_store_n(&process->exit_work_queued, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&process->state, PROS_PROCESS_READY, __ATOMIC_RELEASE);
+        pros_ticket_lock_release(&process_exit_queue_lock, queue_flags);
+        pros_ticket_lock_release(&process_registry_lock, registry_flags);
+        return -3;
+    }
+
+    process_exit_queue[process_exit_queue_tail].process = process;
+    process_exit_queue[process_exit_queue_tail].exit_code = exit_code;
+    process_exit_queue_tail =
+        (process_exit_queue_tail + 1u) % PROS_PROCESS_EXIT_QUEUE_CAPACITY;
+    ++process_exit_queue_count;
+    wake_worker = process_exit_worker_thread.state == PROS_THREAD_BLOCKED;
+    pros_ticket_lock_release(&process_exit_queue_lock, queue_flags);
+    pros_ticket_lock_release(&process_registry_lock, registry_flags);
+
+    if (wake_worker)
+        (void)thread_wake(&process_exit_worker_thread);
+    return 0;
 }
 
 static int process_reap_resources_valid(struct pros_process *child)
