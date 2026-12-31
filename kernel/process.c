@@ -1461,6 +1461,53 @@ static int process_selftest_run(void)
         return -1;
 
     /*
+     * Deterministically exercise the reservation window that exists while
+     * process_init() runs outside the registry lock. A second creator must
+     * fail on both the reserved PID and the already-reserved storage address
+     * without modifying caller-owned candidate bytes.
+     */
+    {
+        struct pros_process reserved_storage;
+        struct pros_process competing_storage;
+        memset(&competing_storage, 0xA5, sizeof(competing_storage));
+        uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+        int first = process_create_reserve_locked(&reserved_storage, 999u);
+        int duplicate_pid = process_create_reserve_locked(&competing_storage,
+                                                          999u);
+        int duplicate_storage = process_create_reserve_locked(
+            &reserved_storage, 998u);
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        if (first != 0 || duplicate_pid == 0 || duplicate_storage == 0) {
+            flags = pros_ticket_lock_acquire(&process_registry_lock);
+            process_create_unreserve_locked(&reserved_storage, 999u);
+            if (duplicate_storage == 0)
+                process_create_unreserve_locked(&reserved_storage, 998u);
+            if (duplicate_pid == 0)
+                process_create_unreserve_locked(&competing_storage, 999u);
+            pros_ticket_lock_release(&process_registry_lock, flags);
+            return -19;
+        }
+        if (process_create(0, &competing_storage, 999u,
+                           PROS_SECURITY_LIMITED) == 0) {
+            flags = pros_ticket_lock_acquire(&process_registry_lock);
+            process_create_unreserve_locked(&reserved_storage, 999u);
+            pros_ticket_lock_release(&process_registry_lock, flags);
+            return -19;
+        }
+        for (size_t i = 0u; i < sizeof(competing_storage); ++i) {
+            if (((const unsigned char *)&competing_storage)[i] != 0xA5u) {
+                flags = pros_ticket_lock_acquire(&process_registry_lock);
+                process_create_unreserve_locked(&reserved_storage, 999u);
+                pros_ticket_lock_release(&process_registry_lock, flags);
+                return -19;
+            }
+        }
+        flags = pros_ticket_lock_acquire(&process_registry_lock);
+        process_create_unreserve_locked(&reserved_storage, 999u);
+        pros_ticket_lock_release(&process_registry_lock, flags);
+    }
+
+    /*
      * A staged NEW process reserves its PID but is not visible to normal
      * lookup callers. Exercise borrowed and retained lookup, then attempt a
      * duplicate process_create. Its PID preflight must reject before it
