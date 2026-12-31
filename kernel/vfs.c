@@ -1462,13 +1462,16 @@ int vfs_process_file_open(struct pros_vfs_mount *mount,
                           struct pros_vfs_vnode *process_root,
                           struct pros_vfs_vnode *process_cwd,
                           const char *path,
+                          uint8_t required_access,
                           struct pros_vfs_file *file)
 {
     struct pros_vfs_credentials auth;
     struct pros_vfs_vnode *vnode = 0;
     int rc;
 
-    if (!file || !path || path[0] == '\0')
+    if (!file || !path || path[0] == '\0' ||
+        (required_access & ~(PROS_VFS_ACCESS_READ | PROS_VFS_ACCESS_EXECUTE)) != 0u ||
+        (required_access & PROS_VFS_ACCESS_READ) == 0u)
         return PROS_VFS_EINVAL;
     rc = vfs_get_current_credentials(&auth);
     if (rc != PROS_VFS_OK)
@@ -1485,7 +1488,7 @@ int vfs_process_file_open(struct pros_vfs_mount *mount,
             (void)vfs_vnode_put(vnode);
         return PROS_VFS_EISDIR;
     }
-    rc = vfs_vnode_authorize(vnode, &auth, PROS_VFS_ACCESS_READ);
+    rc = vfs_vnode_authorize(vnode, &auth, required_access);
     if (rc != PROS_VFS_OK) {
         vfs_health_error(rc);
         (void)vfs_vnode_put(vnode);
