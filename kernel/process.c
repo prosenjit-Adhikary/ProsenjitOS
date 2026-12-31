@@ -1051,16 +1051,24 @@ int process_chdir(struct pros_process *process, const char *path)
     struct pros_vfs_vnode *target = 0;
     struct pros_vfs_vnode *old_owned_cwd = 0;
     uint64_t flags;
-    int rc = -1;
+    int rc;
 
-    if (!process || !path || process_current() != process ||
-        process_vfs_context_acquire(process, &mount, &root, &cwd) != 0)
-        return -1;
+    if (!process || !path)
+        return PROS_VFS_EINVAL;
+    if (process_current() != process)
+        return PROS_VFS_EPERM;
+    if (process_vfs_context_acquire(process, &mount, &root, &cwd) != 0)
+        return PROS_VFS_EPERM;
 
-    if (vfs_process_path_lookup(mount, root, cwd, path, &target) != PROS_VFS_OK ||
-        !target || target->type != PROS_VFS_NODE_DIRECTORY)
+    /*
+     * This resolver preserves ENOENT/ENOTDIR and checks execute/search on the
+     * final directory while the VFS namespace mutation gate is still held.
+     */
+    rc = vfs_process_chdir_lookup(mount, root, cwd, path, &target);
+    if (rc != PROS_VFS_OK)
         goto out;
 
+    rc = PROS_VFS_EBUSY;
     flags = pros_ticket_lock_acquire(&process_registry_lock);
     if (process_is_registered_locked(process) && process_is_active(process) &&
         __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) == 0u &&
@@ -1069,20 +1077,20 @@ int process_chdir(struct pros_process *process, const char *path)
         old_owned_cwd = process->cwd_vnode;
         process->cwd_vnode = target;
         target = 0; /* Transfer the lookup's owned vnode reference to process. */
-        rc = 0;
+        rc = PROS_VFS_OK;
     }
     pros_ticket_lock_release(&process_registry_lock, flags);
 
     if (old_owned_cwd && vfs_vnode_put(old_owned_cwd) != PROS_VFS_OK)
-        rc = -1;
+        rc = PROS_VFS_EIO;
 
 out:
-    if (target)
-        (void)vfs_vnode_put(target);
-    if (cwd)
-        (void)vfs_vnode_put(cwd);
-    if (root)
-        (void)vfs_vnode_put(root);
+    if (target && vfs_vnode_put(target) != PROS_VFS_OK && rc == PROS_VFS_OK)
+        rc = PROS_VFS_EIO;
+    if (cwd && vfs_vnode_put(cwd) != PROS_VFS_OK && rc == PROS_VFS_OK)
+        rc = PROS_VFS_EIO;
+    if (root && vfs_vnode_put(root) != PROS_VFS_OK && rc == PROS_VFS_OK)
+        rc = PROS_VFS_EIO;
     return rc;
 }
 
