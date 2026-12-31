@@ -43,6 +43,12 @@ The loader, first-thread publication, and production boot handoff are implemente
 - The kernel now exposes `process_chdir()` for the current process. It resolves the path through the process-root-bounded VFS resolver and commits the new owned cwd only if the process root/cwd snapshot is unchanged.
 - The native BIOS production path mounts/publishes the root, attaches the initial process root/cwd, and exercises absolute-root, `..` clamp, and chdir-to-root runtime checks. The user ABI now exposes CHDIR, FILE_OPEN/READ/WRITE, and DIR_OPEN/READ with bounded usercopy and capability handles; native BIOS CPL3 acceptance is wired into TEST_BOOT and awaits exact-head QEMU CI.
 
+## Execute authorization and cwd commit
+
+- The process file-open path accepts PROS_VFS_O_EXEC only together with PROS_VFS_O_READ; VFS authorization checks the file's execute bit separately from read permission. Providers accept the flag as VFS policy metadata and do not reinterpret it as a device access mode.
+- The signed native-init loader opens /init through the process-root-bounded file API using a non-privileged credential record copied from the kernel-owned fs_uid/fs_gid fields of the validated process. Invalid identities fail closed; the loader does not use the privileged kernel file-open path to bypass filesystem execute permission.
+- process_chdir() preserves VFS error results such as ENOENT and ENOTDIR, checks execute/search permission on the final directory, and retains namespace admission from path traversal until the process registry commits the new cwd reference. Rename/chmod/unmount therefore cannot invalidate the checked target between lookup and commit.
+- VFS and ProsenjitFS self-tests cover execute-without-read rejection, executable/non-executable modes, process-rooted execute-open, final-directory search denial, and namespace mutation rejection while a chdir commit is pending. The native BIOS TEST_BOOT CPL3 fixture separately asserts successful and denied chdir results. Exact-head Build/Boot CI is required before runtime acceptance is claimed.
 ## Concurrency rules
 
 - Publication, snapshot admission, and unpublish serialize through the rootfs publication lock.
