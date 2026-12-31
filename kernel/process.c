@@ -75,6 +75,7 @@ static int process_current_count_locked(const struct pros_process *process,
 static int process_is_live(const struct pros_process *process);
 static int process_is_active(const struct pros_process *process);
 static int process_release_resources(struct pros_process *process);
+static int process_reap_resources_valid(struct pros_process *child);
 static int process_has_children(const struct pros_process *process);
 static struct pros_process *process_list;
 static uint64_t next_pid = 1;
@@ -500,6 +501,24 @@ static int process_has_children(const struct pros_process *process) {
 static int process_release_resources(struct pros_process *process) {
     struct pros_vfs_vnode *vnode;
     if (!process) return -1;
+    if (__atomic_load_n(&process->reap_resources_released,
+                        __ATOMIC_ACQUIRE) == 1u)
+        return 0;
+    if (process_reap_resources_valid(process) != 0)
+        return -1;
+    /*
+     * process_wait() reserves before releasing anything. Private construction
+     * rollback and the in-kernel lifecycle selftest also use this helper while
+     * the process is unpublished and exclusively owned, so acquire the same
+     * reservation here when no caller has already done so.
+     */
+    if (__atomic_load_n(&process->address_space_reap_reserved,
+                        __ATOMIC_ACQUIRE) == 0u) {
+        if (address_space_destroy_reserve(&process->address_space) != 0)
+            return -1;
+        __atomic_store_n(&process->address_space_reap_reserved, 1u,
+                         __ATOMIC_RELEASE);
+    }
     if (handle_table_close_all(&process->handles) != 0) return -1;
 
     /* Reap admission is exclusive here; drop each owned reference once. */
@@ -514,7 +533,13 @@ static int process_release_resources(struct pros_process *process) {
         process->root_vnode = 0;
     }
     process->root_mount = 0;
-    return address_space_destroy(&process->address_space);
+    if (address_space_destroy_reserved(&process->address_space) != 0)
+        return -1;
+    __atomic_store_n(&process->reap_resources_released, 1u,
+                     __ATOMIC_RELEASE);
+    __atomic_store_n(&process->address_space_reap_reserved, 0u,
+                     __ATOMIC_RELEASE);
+    return 0;
 }
 
 int process_init(struct pros_process *process,
@@ -559,6 +584,8 @@ int process_init(struct pros_process *process,
     process->fs_identity_reserved[2] = 0u;
     atomic_init(&process->state, PROS_PROCESS_NEW);
     atomic_init(&process->reaping, 0u);
+    atomic_init(&process->address_space_reap_reserved, 0u);
+    atomic_init(&process->reap_resources_released, 0u);
     process->exit_code = 0;
     atomic_init(&process->quarantined, 0u);
     process->quarantine_previous_state = 0;
@@ -924,6 +951,64 @@ retryable:
     return -2;
 }
 
+static int process_reap_resources_valid(struct pros_process *child)
+{
+    uint8_t reserved;
+    uint8_t released;
+
+    if (!child ||
+        handle_table_validate(&child->handles, PROSENJIT_CAP_RIGHTS_ALL) != 0)
+        return -1;
+
+    reserved = __atomic_load_n(&child->address_space_reap_reserved,
+                               __ATOMIC_ACQUIRE);
+    released = __atomic_load_n(&child->reap_resources_released,
+                               __ATOMIC_ACQUIRE);
+
+    if (reserved > 1u || released > 1u)
+        return -1;
+    if (released == 1u) {
+        return (reserved == 0u && !child->address_space.root &&
+                !child->root_mount && !child->root_vnode &&
+                !child->cwd_vnode) ? 0 : -1;
+    }
+
+    if (reserved == 0u) {
+        if (address_space_can_reserve_destroy(&child->address_space) != 0)
+            return -1;
+        if ((child->root_vnode == NULL) != (child->cwd_vnode == NULL) ||
+            (child->root_mount == NULL) != (child->root_vnode == NULL))
+            return -1;
+    } else if (!child->address_space.root ||
+               __atomic_load_n(&child->address_space.destroying,
+                               __ATOMIC_ACQUIRE) == 0u) {
+        return -1;
+    }
+
+    /*
+     * A shared root/cwd vnode represents two independently owned references.
+     * Validate the combined minimum before the first put, otherwise the cwd
+     * put could destroy the vnode and make the root put permanently unretryable.
+     */
+    if (child->root_vnode && child->root_vnode == child->cwd_vnode &&
+        __atomic_load_n(&child->root_vnode->refcount, __ATOMIC_ACQUIRE) < 2u)
+        return -1;
+
+    if (child->root_vnode &&
+        (!child->root_vnode->initialized || !child->root_vnode->ops ||
+         child->root_vnode->mount != child->root_mount ||
+         __atomic_load_n(&child->root_vnode->refcount, __ATOMIC_ACQUIRE) == 0u))
+        return -1;
+
+    if (child->cwd_vnode &&
+        (!child->cwd_vnode->initialized || !child->cwd_vnode->ops ||
+         child->cwd_vnode->mount != child->root_mount ||
+         __atomic_load_n(&child->cwd_vnode->refcount, __ATOMIC_ACQUIRE) == 0u))
+        return -1;
+
+    return 0;
+}
+
 int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code)
 {
     struct pros_process *child;
@@ -967,21 +1052,11 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code)
 
     /*
      * Preflight every remaining owner before the first irreversible release.
-     * Reaping blocks new process activity; the address-space preflight also
-     * proves no CPU, user-range pin, pending TLB unmap, or current CR3 still
-     * references the address space.
+     * Reaping blocks new process activity; the reservation preflight proves
+     * no CPU, user-range pin, or current CR3 still references the address
+     * space. Existing pending TLB unmaps are drained after reservation.
      */
-    if (handle_table_validate(&child->handles, PROSENJIT_CAP_RIGHTS_ALL) != 0 ||
-        address_space_can_destroy(&child->address_space) != 0 ||
-        ((child->root_vnode == NULL) != (child->cwd_vnode == NULL)) ||
-        (child->root_vnode &&
-         (!child->root_vnode->initialized || !child->root_vnode->ops ||
-          child->root_vnode->mount != child->root_mount ||
-          __atomic_load_n(&child->root_vnode->refcount, __ATOMIC_ACQUIRE) == 0u)) ||
-        (child->cwd_vnode &&
-         (!child->cwd_vnode->initialized || !child->cwd_vnode->ops ||
-          child->cwd_vnode->mount != child->root_mount ||
-          __atomic_load_n(&child->cwd_vnode->refcount, __ATOMIC_ACQUIRE) == 0u))) {
+    if (process_reap_resources_valid(child) != 0){
         process_reap_unclaim(child);
         (void)object_release(&child->object);
         (void)object_release(&parent->object);
@@ -995,12 +1070,33 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code)
         return -3;
     }
 
-    /* Stack teardown precedes address-space destruction and runs outside locks. */
-    if (process_release_resources(child) != 0) {
-        process_reap_unclaim(child);
-        (void)object_release(&child->object);
-        (void)object_release(&parent->object);
-        return -4;
+    /*
+     * Thread stack teardown must run before the address-space gate is closed,
+     * because it unmaps the owned kernel stacks. Once every thread is gone,
+     * reserve destruction before the first handle/VFS release. A failed later
+     * cleanup keeps this reservation for the next wait/reap attempt.
+     */
+    if (__atomic_load_n(&child->reap_resources_released,
+                        __ATOMIC_ACQUIRE) == 0u) {
+        if (__atomic_load_n(&child->address_space_reap_reserved,
+                            __ATOMIC_ACQUIRE) == 0u) {
+            if (address_space_destroy_reserve(&child->address_space) != 0) {
+                process_reap_unclaim(child);
+                (void)object_release(&child->object);
+                (void)object_release(&parent->object);
+                return -3;
+            }
+            __atomic_store_n(&child->address_space_reap_reserved, 1u,
+                             __ATOMIC_RELEASE);
+        }
+
+        /* Stack teardown precedes address-space destruction and runs outside locks. */
+        if (process_release_resources(child) != 0) {
+            process_reap_unclaim(child);
+            (void)object_release(&child->object);
+            (void)object_release(&parent->object);
+            return -4;
+        }
     }
 
     flags = pros_ticket_lock_acquire(&process_registry_lock);
