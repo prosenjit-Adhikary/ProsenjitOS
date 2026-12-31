@@ -177,3 +177,10 @@ this integration can be considered verified.
 The #777 descendant now exercises the full positive CPL3 launch lifecycle through syscall ID 17, not merely request rejection or child publication. The test launches the exact VFS-backed ELF through the public ABI, returns to the kernel, lets the scheduler execute that syscall-created child at CPL3, validates argc/argv/envp byte-for-byte, requires child exit status 37, and reaps it through the direct-child wait path. ISO QEMU and Native BIOS QEMU now require a dedicated marker for this end-to-end case.
 
 This remains a synthetic trusted-provider fixture. Production publisher-key provisioning, a verified app package trust source, ProsenjitFS/FatFs executable trust, SMP-safe process publication/reap, and a complete userspace application manager remain separate gates. The init-purpose Ed25519 trust key is not reused for application publishers.
+
+
+## CPL3 spawn cleanup retry acceptance — 2026-12-31
+
+The public PROCESS_SPAWN ID 17 path now has a CPL3 close-failure recovery test: a one-shot provider-close failure must return EIO with a nonzero owner-bound cleanup token and no child PID; the caller must release the retained VFS snapshot/mount state through PROCESS_SPAWN_CLEANUP_RETRY ID 18; only then may the same request be retried and publish a runnable child. The final child still executes its ELF entry at CPL3, verifies argv/envp, exits with status 37, and is reaped. Both ISO QEMU and Native BIOS QEMU require the cleanup-retry marker.
+
+This remains a synthetic trusted-provider regression, not production application trust provisioning.
