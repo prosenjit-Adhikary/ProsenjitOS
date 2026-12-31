@@ -94,6 +94,11 @@ int process_create(struct pros_process *parent,
                    struct pros_process *child,
                    uint64_t pid,
                    uint32_t security_level);
+/* Allocate a unique monotonically increasing PID and publish a child. */
+int process_create_auto(struct pros_process *parent,
+                        struct pros_process *child,
+                        uint32_t security_level,
+                        uint64_t *pid_out);
 /* Attach the currently published native root to an active process. */
 int process_attach_published_root(struct pros_process *process);
 /* Return owned root/cwd vnode references; caller must put both exactly once. */
