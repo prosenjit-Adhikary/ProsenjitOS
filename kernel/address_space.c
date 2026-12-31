@@ -1586,6 +1586,8 @@ int address_space_selftest(void) {
             (void)address_space_unpin_user_range(&pin_a);
         (void)address_space_destroy_abort(&space);
         (void)address_space_destroy(&space);
+        if (reserve_physical)
+            physical_page_free(reserve_physical);
         return -9;
     }
     physical_page_free(reserve_physical);
