@@ -276,7 +276,8 @@ int process_exec_user_claim(struct pros_process *process)
     if (process_is_registered_locked(process) && process_is_active(process) &&
         __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) ==
             PROS_PROCESS_READY &&
-        process_exec_state(process) == PROS_EXEC_AUTHORIZED) {
+        process_exec_state(process) == PROS_EXEC_AUTHORIZED &&
+        thread_process_has_live(process) == 0) {
         __atomic_store_n(&process->exec_state, PROS_EXEC_PUBLISHING,
                          __ATOMIC_RELEASE);
         rc = 0;
