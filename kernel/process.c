@@ -1434,6 +1434,7 @@ static int process_selftest_run(void)
     struct pros_process duplicate_candidate;
     struct pros_process parent;
     struct pros_process child;
+    struct pros_process_create_reservation test_reservation;
     int32_t exit_code = 0;
     int staged_registered = 0;
     int duplicate_created = 0;
@@ -1441,6 +1442,41 @@ static int process_selftest_run(void)
 
     if (process_manager_init() != 0)
         return -1;
+
+    /*
+     * Deterministically model an in-flight creator. Both a duplicate PID and
+     * duplicate caller storage must be rejected before process_init() can
+     * memset the candidate. This exercises the same registry reservation
+     * list used by concurrent process_create() calls without timing races.
+     */
+    memset(&duplicate_candidate, 0x5Au, sizeof(duplicate_candidate));
+    test_reservation.pid = 998u;
+    test_reservation.storage = &duplicate_candidate;
+    test_reservation.next = 0;
+    uint64_t reservation_flags =
+        pros_ticket_lock_acquire(&process_registry_lock);
+    test_reservation.next = process_create_reservations;
+    process_create_reservations = &test_reservation;
+    pros_ticket_lock_release(&process_registry_lock, reservation_flags);
+
+    int reserved_pid_rc = process_create(0, &duplicate_candidate, 998u,
+                                         PROS_SECURITY_LIMITED);
+    int reserved_storage_rc = process_create(0, &duplicate_candidate, 997u,
+                                             PROS_SECURITY_LIMITED);
+    for (size_t i = 0; i < sizeof(duplicate_candidate); ++i) {
+        if (((const unsigned char *)&duplicate_candidate)[i] != 0x5Au) {
+            reservation_flags =
+                pros_ticket_lock_acquire(&process_registry_lock);
+            process_create_reservation_remove_locked(&test_reservation);
+            pros_ticket_lock_release(&process_registry_lock, reservation_flags);
+            return -19;
+        }
+    }
+    reservation_flags = pros_ticket_lock_acquire(&process_registry_lock);
+    process_create_reservation_remove_locked(&test_reservation);
+    pros_ticket_lock_release(&process_registry_lock, reservation_flags);
+    if (reserved_pid_rc == 0 || reserved_storage_rc == 0)
+        return -18;
 
     /*
      * A staged NEW process reserves its PID but is not visible to normal
