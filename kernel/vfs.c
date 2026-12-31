@@ -1851,8 +1851,11 @@ static int vfs_process_split_final_path(const char *path,
             last_slash = length;
         ++length;
     }
-    if (length == 0u || length >= PROS_VFS_PATH_MAX ||
-        path[length - 1u] == '/')
+    if (length == 0u)
+        return PROS_VFS_EINVAL;
+    if (length >= PROS_VFS_PATH_MAX)
+        return PROS_VFS_EOVERFLOW;
+    if (path[length - 1u] == '/')
         return PROS_VFS_EINVAL;
 
     name_start = last_slash == UINT32_MAX ? 0u : last_slash + 1u;
@@ -1861,7 +1864,7 @@ static int vfs_process_split_final_path(const char *path,
         return PROS_VFS_EOVERFLOW;
     for (uint32_t i = 0u; i < name_length; ++i) {
         char ch = path[name_start + i];
-        if (ch == '/' || ch == '\\')
+        if (ch == '/')
             return PROS_VFS_EINVAL;
         name[i] = ch;
     }
