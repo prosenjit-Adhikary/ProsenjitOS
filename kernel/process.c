@@ -1614,12 +1614,31 @@ static int process_selftest_run(void)
         return -60;
     if (process_exec_load_begin(&child) != 0 ||
         process_exec_load_finish(&child, 1) != 0 ||
-        process_exec_state(&child) != PROS_EXEC_AUTHORIZED ||
-        process_exec_user_claim(&child) != 0 ||
-        process_exec_state(&child) != PROS_EXEC_PUBLISHING ||
-        process_exec_user_finish(&child) != 0 ||
-        process_exec_state(&child) != PROS_EXEC_SPENT)
+        process_exec_state(&child) != PROS_EXEC_AUTHORIZED)
         return -61;
+    /* Ordinary process threads cannot attach before the one-shot claim. */
+    if (process_thread_attach_begin(&child) == 0)
+        return -63;
+    if (process_exec_user_claim(&child) != 0 ||
+        process_exec_state(&child) != PROS_EXEC_PUBLISHING)
+        return -64;
+    /* PUBLISHING is reserved to the dedicated first-user-thread path. */
+    if (process_thread_attach_begin(&child) == 0 ||
+        process_thread_attach_lock(&child, &(uint64_t){0}) == 0)
+        return -65;
+    {
+        uint64_t attach_flags = 0u;
+        if (process_thread_attach_begin_user(&child) != 0)
+            return -66;
+        if (object_release(&child.object) != 0)
+            return -67;
+        if (process_thread_attach_lock_user(&child, &attach_flags) != 0)
+            return -68;
+        process_thread_attach_unlock(attach_flags);
+    }
+    if (process_exec_user_finish(&child) != 0 ||
+        process_exec_state(&child) != PROS_EXEC_SPENT)
+        return -69;
     if (process_exec_unload_begin(&child) != 0 ||
         process_exec_state(&child) != PROS_EXEC_UNLOADING ||
         process_exec_unload_finish(&child, 1) != 0 ||
