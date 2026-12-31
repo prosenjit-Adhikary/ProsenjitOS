@@ -30,8 +30,8 @@ int main(void){
  table[63]^=1;
  CHECK(pros_acpi_dmar_parse(table,n,&info)==PROS_DMAR_ECHECKSUM);
  CHECK(memcmp(&info,&sentinel,sizeof(info))==0);
- n=fixture(table);put16(table+50,3);sum(table,64);
- CHECK(pros_acpi_dmar_parse(table,64,&info)==PROS_DMAR_EFORMAT);
+ n=fixture(table);put16(table+50,3);sum(table,n);
+ CHECK(pros_acpi_dmar_parse(table,n,&info)==PROS_DMAR_EFORMAT);
  n=fixture(table);put64(table+56,0xFED90001ULL);sum(table,n);
  CHECK(pros_acpi_dmar_parse(table,n,&info)==PROS_DMAR_EFORMAT);
  n=fixture(table);put32(table+4,0xFFFFFFFFu);
