@@ -5908,7 +5908,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (uint32_t i = 0u; i < sizeof(syscall_mutation_renamed_file); ++i)
             fixture[1152u + i] = (uint8_t)syscall_mutation_renamed_file[i];
         for (uint32_t i = 0u; i < sizeof(syscall_mutation_moved_dir); ++i)
-            fixture[1184u + i] = (uint8_t)syscall_mutation_moved_dir[i];
+            fixture[1536u + i] = (uint8_t)syscall_mutation_moved_dir[i];
         for (uint32_t i = 0u; i < sizeof(syscall_mutation_cycle_dir); ++i)
             fixture[1408u + i] = (uint8_t)syscall_mutation_cycle_dir[i];
         for (uint32_t i = 0u; i < sizeof(syscall_mutation_cycle_child); ++i)
