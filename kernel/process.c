@@ -1652,6 +1652,18 @@ static int process_selftest_run(void)
         process_exec_state(&child) != PROS_EXEC_SPENT)
         return -62;
 
+    /* Incomplete rollback is terminal and blocks both retry and process exit. */
+    __atomic_store_n(&child.exec_state, PROS_EXEC_EMPTY, __ATOMIC_RELEASE);
+    if (process_exec_load_begin(&child) != 0 ||
+        process_exec_load_poison(&child) != 0 ||
+        process_exec_state(&child) != PROS_EXEC_POISONED ||
+        process_exec_load_begin(&child) == 0 ||
+        process_exec_user_claim(&child) == 0 ||
+        process_exit(&child, 43) == 0)
+        return -70;
+    /* Restore this self-test fixture so the normal exit/reap tests can run. */
+    __atomic_store_n(&child.exec_state, PROS_EXEC_SPENT, __ATOMIC_RELEASE);
+
     /* Quarantine must prevent an ordinary state transition from escaping
      * the security-enforced BLOCKED state. */
     child.quarantined = 1u;
