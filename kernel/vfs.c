@@ -1467,6 +1467,115 @@ int vfs_process_path_lookup(struct pros_vfs_mount *mount,
                                        path, result, &auth);
 }
 
+/*
+ * Root-confined executable open. Keep namespace admission held from ancestry
+ * validation through path resolution and execute authorization so rename or
+ * chmod cannot change the object between those checks and the open.
+ */
+static int vfs_process_exec_open_ctx(
+    struct pros_vfs_mount *mount,
+    struct pros_vfs_vnode *process_root,
+    struct pros_vfs_vnode *process_cwd,
+    const char *path,
+    struct pros_vfs_file *file,
+    const struct pros_vfs_credentials *auth)
+{
+    struct pros_vfs_vnode *vnode = 0;
+    struct pros_vfs_vnode *start;
+    int rc;
+
+    if (!mount || !process_root || !process_cwd || !path || !file ||
+        !auth || path[0] == '\0')
+        return PROS_VFS_EINVAL;
+    if (vfs_auth_context_validate(auth) != PROS_VFS_OK)
+        return PROS_VFS_EPERM;
+
+    rc = vfs_namespace_operation_enter(mount);
+    if (rc != PROS_VFS_OK)
+        return rc;
+
+    if (!mount->active || !mount->root ||
+        process_root->mount != mount || process_cwd->mount != mount ||
+        vfs_vnode_within_root(mount->root, process_root) != PROS_VFS_OK ||
+        vfs_vnode_within_root(process_root, process_cwd) != PROS_VFS_OK) {
+        rc = PROS_VFS_EPERM;
+        goto out;
+    }
+
+    start = path[0] == '/' ? process_root : process_cwd;
+    rc = vfs_path_lookup_impl(mount, path, &vnode, auth,
+                              start, process_root);
+    if (rc != PROS_VFS_OK)
+        goto out;
+    if (!vnode || vnode->type != PROS_VFS_NODE_FILE ||
+        !vnode->file_ops || (!vnode->file_ops->read &&
+                             !vnode->file_ops->read64) ||
+        !vnode->file_ops->close) {
+        rc = PROS_VFS_EISDIR;
+        goto release_vnode;
+    }
+
+    rc = vfs_vnode_authorize(vnode, auth,
+                             PROS_VFS_ACCESS_READ |
+                             PROS_VFS_ACCESS_EXECUTE);
+    if (rc != PROS_VFS_OK) {
+        vfs_health_error(rc);
+        goto release_vnode;
+    }
+
+    rc = vfs_file_init(file, mount, vnode->file_ops, vnode->private_data,
+                       PROS_VFS_O_READ | PROS_VFS_O_EXEC);
+    if (rc != PROS_VFS_OK)
+        goto release_vnode;
+    file->vnode = vnode;
+    file->auth = *auth;
+    if (file->ops->open) {
+        rc = file->ops->open(file);
+        if (rc != PROS_VFS_OK) {
+            file->open = 0u;
+            file->vnode = 0;
+            file->mount = 0;
+            file->ops = 0;
+            file->private_data = 0;
+            file->auth.uid = UINT32_MAX;
+            file->auth.gid = UINT32_MAX;
+            file->auth.valid = 0u;
+            file->auth.privileged = 0u;
+            file->auth.reserved[0] = 0u;
+            file->auth.reserved[1] = 0u;
+            rc = rc < 0 ? rc : PROS_VFS_EIO;
+            goto release_vnode;
+        }
+    }
+    vnode = 0; /* ownership transferred to the open file */
+
+out:
+    if (vnode)
+        (void)vfs_vnode_put(vnode);
+    vfs_namespace_operation_leave(mount);
+    return rc;
+
+release_vnode:
+    if (vnode)
+        (void)vfs_vnode_put(vnode);
+    vnode = 0;
+    goto out;
+}
+
+int vfs_process_exec_open(struct pros_vfs_mount *mount,
+                          struct pros_vfs_vnode *process_root,
+                          struct pros_vfs_vnode *process_cwd,
+                          const char *path,
+                          struct pros_vfs_file *file)
+{
+    struct pros_vfs_credentials auth;
+    int rc = vfs_get_current_credentials(&auth);
+    if (rc != PROS_VFS_OK)
+        return rc;
+    return vfs_process_exec_open_ctx(mount, process_root, process_cwd,
+                                     path, file, &auth);
+}
+
 static int vfs_unlink_ctx(struct pros_vfs_mount *mount, const char *path,
                           const struct pros_vfs_credentials *auth)
 {
@@ -2758,6 +2867,53 @@ static int vfs_vnode_api_selftest(void)
                                     &vfs_kernel_credentials) !=
             PROS_VFS_ENOENT || found != &hello_node)
         return -10491;
+    /*
+     * Executable open must resolve inside the process root, use cwd for
+     * relative names, and authorize READ|EXEC on the final inode.
+     */
+    if (vfs_vnode_set_metadata(&config_node, 0750u, 1001u, 1001u) !=
+            PROS_VFS_OK)
+        return -10493;
+    if (vfs_process_exec_open_ctx(&mount, &etc_node, &nested_node,
+                                  "/config", &file,
+                                  &vfs_kernel_credentials) != PROS_VFS_OK ||
+        !file.open || file.vnode != &config_node ||
+        file.flags != (PROS_VFS_O_READ | PROS_VFS_O_EXEC))
+        return -10494;
+    done = 0u;
+    if (vfs_file_read(&file, output, sizeof(config) - 1u, &done) !=
+            PROS_VFS_OK || done != sizeof(config) - 1u ||
+        vfs_file_close(&file) != PROS_VFS_OK)
+        return -10495;
+    for (uint32_t i = 0u; i < sizeof(config) - 1u; ++i)
+        if (output[i] != config[i])
+            return -10496;
+
+    if (vfs_process_exec_open_ctx(&mount, &etc_node, &nested_node,
+                                  "/hello.txt", &file,
+                                  &vfs_kernel_credentials) !=
+            PROS_VFS_ENOENT || file.open)
+        return -10497;
+    if (vfs_process_exec_open_ctx(&mount, &etc_node, &root,
+                                  "/config", &file,
+                                  &vfs_kernel_credentials) !=
+            PROS_VFS_EPERM || file.open)
+        return -10498;
+    if (vfs_vnode_set_metadata(&config_node, 0640u, 1001u, 1001u) !=
+            PROS_VFS_OK ||
+        vfs_process_exec_open_ctx(&mount, &etc_node, &nested_node,
+                                  "../config", &file,
+                                  &vfs_kernel_credentials) !=
+            PROS_VFS_EPERM || file.open)
+        return -10499;
+    if (vfs_vnode_set_metadata(&config_node, 0750u, 1001u, 1001u) !=
+            PROS_VFS_OK ||
+        vfs_process_exec_open_ctx(&mount, &etc_node, &nested_node,
+                                  "../config", &file,
+                                  &vfs_kernel_credentials) != PROS_VFS_OK ||
+        !file.open || file.vnode != &config_node ||
+        vfs_file_close(&file) != PROS_VFS_OK)
+        return -10500;
     if (vfs_process_path_lookup_ctx(&mount, &etc_node, &root,
                                     "/config", &found,
                                     &vfs_kernel_credentials) !=
