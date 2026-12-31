@@ -1022,8 +1022,10 @@ static int pfs_vnode_validate_inode(struct pfs_vnode_data *data,
     return PROSENJITFS_OK;
 }
 
-static int pfs_vnode_get_metadata(struct pros_vfs_vnode *vnode,
-                                  struct pros_vfs_metadata *metadata)
+static int pfs_vnode_get_metadata_common(
+    struct pros_vfs_vnode *vnode,
+    struct pros_vfs_metadata *metadata,
+    int force_refresh)
 {
     struct pfs_vnode_data *data;
     struct pros_prosenjitfs_inode inode;
@@ -1036,20 +1038,27 @@ static int pfs_vnode_get_metadata(struct pros_vfs_vnode *vnode,
         return PROS_VFS_EINVAL;
 
     /*
-     * The one-shot metadata cache and the inode refresh share the filesystem
-     * serialization domain. Reading/clearing the cache outside this lock
-     * races concurrent authorization and STAT calls on a shared vnode.
+     * Authorization uses the inode snapshot installed by pfs_make_vnode()
+     * once, just as before the STAT extension. STAT alone requests a forced
+     * refresh so unrelated permission checks do not add a 4-KiB inode-read
+     * frame to every path traversal.
      */
     rc = pfs_io_lock(data->fs);
     if (rc != PROSENJITFS_OK)
         return pfs_vfs_error(rc);
+    if (!force_refresh && data->metadata_cache_valid) {
+        metadata->uid = data->metadata_uid;
+        metadata->gid = data->metadata_gid;
+        metadata->mode = data->metadata_mode;
+        metadata->reserved[0] = 0u;
+        metadata->reserved[1] = 0u;
+        data->metadata_cache_valid = 0u;
+        pfs_io_unlock(data->fs);
+        return PROS_VFS_OK;
+    }
+
     rc = pfs_vnode_validate_inode(data, &inode);
     if (rc == PROSENJITFS_OK) {
-        /*
-         * Read the authoritative inode even when the metadata cache is warm:
-         * another open vnode for this inode may have extended or truncated
-         * the file since this vnode's last operation.
-         */
         metadata->uid = inode.uid;
         metadata->gid = inode.gid;
         metadata->mode = inode.mode;
@@ -1060,6 +1069,18 @@ static int pfs_vnode_get_metadata(struct pros_vfs_vnode *vnode,
     }
     pfs_io_unlock(data->fs);
     return rc == PROSENJITFS_OK ? PROS_VFS_OK : pfs_vfs_error(rc);
+}
+
+static int pfs_vnode_get_metadata(struct pros_vfs_vnode *vnode,
+                                  struct pros_vfs_metadata *metadata)
+{
+    return pfs_vnode_get_metadata_common(vnode, metadata, 0);
+}
+
+static int pfs_vnode_get_metadata_fresh(struct pros_vfs_vnode *vnode,
+                                        struct pros_vfs_metadata *metadata)
+{
+    return pfs_vnode_get_metadata_common(vnode, metadata, 1);
 }
 
 static int pfs_vnode_set_metadata(struct pros_vfs_vnode *vnode,
@@ -1257,6 +1278,8 @@ static int pfs_vnode_readdir(struct pros_vfs_vnode *directory, uint64_t *cookie,
 static void pfs_vnode_release(struct pros_vfs_vnode *vnode);
 static int pfs_vnode_get_metadata(struct pros_vfs_vnode *,
                                   struct pros_vfs_metadata *);
+static int pfs_vnode_get_metadata_fresh(struct pros_vfs_vnode *,
+                                        struct pros_vfs_metadata *);
 static int pfs_vnode_set_metadata(struct pros_vfs_vnode *,
                                   const struct pros_vfs_metadata *, uint8_t);
 
@@ -1270,6 +1293,7 @@ static const struct pros_vfs_vnode_ops pfs_vnode_ops = {
     .rename = pfs_vnode_rename,
     .release = pfs_vnode_release,
     .get_metadata = pfs_vnode_get_metadata,
+    .get_metadata_fresh = pfs_vnode_get_metadata_fresh,
     .set_metadata = pfs_vnode_set_metadata,
     .same_node = pfs_vnode_same_node
 };
