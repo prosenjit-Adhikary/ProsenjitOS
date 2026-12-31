@@ -1,5 +1,10 @@
 #include "dml_runtime.h"
 
+#if defined(_MSC_VER)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+
 /*
  * One nonblocking gate serializes every public DML runtime operation. It is
  * global because manager/runtime storage is caller-owned and may be shared;
@@ -8,6 +13,20 @@
  * This is serialized control-plane safety, not concurrent multi-session
  * support. Catalog/manager mutation remains forbidden while a runtime exists.
  */
+#if defined(_MSC_VER)
+/* Interlocked operations provide the same acquire/release exclusion on MSVC. */
+static volatile LONG runtime_operation_active;
+
+static int runtime_enter(void)
+{
+    return InterlockedCompareExchange(&runtime_operation_active, 1, 0) == 0;
+}
+
+static void runtime_leave(void)
+{
+    (void)InterlockedExchange(&runtime_operation_active, 0);
+}
+#else
 static uint32_t runtime_operation_active;
 
 static int runtime_enter(void)
@@ -21,6 +40,7 @@ static void runtime_leave(void)
 {
     __atomic_store_n(&runtime_operation_active, 0u, __ATOMIC_RELEASE);
 }
+#endif
 
 /* Monotonic runtime identity; allocation is serialized by runtime_enter(). */
 static uint64_t runtime_instance_sequence;
