@@ -61,7 +61,7 @@ Do not call final process unregister while the address-space root exists, a thre
 
 ## Additional current-main lifecycle hardening gate
 
-`process_wait()` currently performs a read-only `thread_process_reapable()` check, releases the process handles/address space, then reaches `thread_reap_process()` through `process_unregister()`. The latter performs additional kernel-stack/TSS/RSP validation not included in the earlier read-only check. Move the complete stack/TSS validation into a non-mutating preflight before irreversible address-space teardown, and test that a failed preflight leaves a retryable ZOMBIE with all resources intact.
+The earlier description in this section is stale for main `c8df220a8652356612c3ff6fe4fa100db6c67117`: current `process_wait()` calls `thread_reap_process()` before `process_release_resources()`. The thread reaper performs the per-thread stack/TSS/current-RSP checks before releasing owned stacks. The remaining ordering hazard is narrower: handles and VFS references are released before the address-space destroy gate is acquired. Draft PR #1012 stages that gate before handle/VFS release and records retry progress. This work remains unvalidated until exact-head Build/Boot, host regression, and QEMU checks complete.
 
 ### Expanded wait/reap preflight and partial-release hazards
 
