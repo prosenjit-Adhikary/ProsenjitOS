@@ -1171,8 +1171,12 @@ int thread_process_is_current(const struct pros_process *process) {
 int thread_process_has_live(const struct pros_process *process) {
     int live = 0;
     uint64_t registry_flags;
+    /*
+     * Return ERROR/UNKNOWN as -1, never as "no live thread". Destructive
+     * unload/reap callers treat every nonzero result as a hard stop.
+     */
     if (!thread_scheduler_cpu_execution_allowed() || !process)
-        return 0;
+        return -1;
     registry_flags = thread_registry_lock_acquire();
     for (struct pros_thread *thread = thread_registry; thread;
          thread = thread->registry_next) {
