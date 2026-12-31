@@ -2565,3 +2565,11 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - AP idle admission preflight checks the ready native process, queued BSP affinity-pinned user-frame thread, and sole runnable-task invariant before publishing eligible APs ONLINE. The bounded CPU-local identity retry from #1000 remains.
 - Thread retirement tombstone is serialized with registry admission. New owner-thread registration is blocked at preflight and rechecked under the registry lock at final publication; quiescence also checks per-CPU current-process slots.
 - This update records source integration only. Exact #1002 Build/Boot and Security results must be re-run on the new head; no PASS is claimed here.
+
+
+## 2026-12-31 — Windows compatibility reference hardening (documentation only)
+
+- Updated `docs/COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md` with architecture lessons from AnotherOS, DuetOS and dean-plude/NovaOS: explicit guest ABI boundaries, separate PE32+/PE32 profiles, one native syscall/service authority, process-local versus session-global state, hardened DLL resolution, distinct SEH requirements, unchanged-binary vertical-slice evidence, and installer/driver scope separation.
+- Updated `docs/V2-UNIFIED-APPLICATION-RUNTIME.md` with PE32 compatibility-mode prerequisites, supervised session-service isolation, DLL/API-set resolver requirements and a staged unchanged-binary compatibility corpus.
+- References: https://anotheros.org/docs/win32-subsystem ; https://github.com/Krilliac/DuetOS ; https://github.com/dean-plude/NovaOS
+- No runtime code, kernel ABI, native application loader, driver implementation, build, or test was changed or validated by this documentation-only work. External project claims are treated as design/test references, not as proof of ProsenjitOS support. Third-party code reuse remains prohibited until exact commit, license and provenance review is recorded.
