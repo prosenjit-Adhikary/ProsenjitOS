@@ -1816,11 +1816,31 @@ int vfs_process_stat(struct pros_vfs_mount *mount,
 
     if (rc == PROS_VFS_OK) {
         snapshot.size = vnode->size;
-        if (vnode->metadata_valid) {
-            snapshot.uid = vnode->uid;
-            snapshot.gid = vnode->gid;
-            snapshot.mode = vnode->mode;
-            snapshot.flags = PROS_VFS_STAT_METADATA_VALID;
+        if (vnode->ops && vnode->ops->get_metadata) {
+            struct pros_vfs_metadata metadata = {0};
+            rc = vnode->ops->get_metadata(vnode, &metadata);
+            if (rc != PROS_VFS_OK) {
+                if (rc > 0)
+                    rc = PROS_VFS_EIO;
+            } else if (metadata.reserved[0] != 0u ||
+                       metadata.reserved[1] != 0u ||
+                       (metadata.mode & (uint16_t)~0777u) != 0u) {
+                rc = PROS_VFS_ECORRUPT;
+            } else {
+                snapshot.uid = metadata.uid;
+                snapshot.gid = metadata.gid;
+                snapshot.mode = metadata.mode;
+                snapshot.flags = PROS_VFS_STAT_METADATA_VALID;
+            }
+        } else if (vnode->metadata_valid) {
+            if ((vnode->mode & (uint16_t)~0777u) != 0u) {
+                rc = PROS_VFS_ECORRUPT;
+            } else {
+                snapshot.uid = vnode->uid;
+                snapshot.gid = vnode->gid;
+                snapshot.mode = vnode->mode;
+                snapshot.flags = PROS_VFS_STAT_METADATA_VALID;
+            }
         }
     }
 
@@ -1918,9 +1938,6 @@ int vfs_process_rename(struct pros_vfs_mount *mount,
     rc = vfs_process_split_final_path(new_path, new_parent_path, new_name);
     if (rc != PROS_VFS_OK)
         return rc;
-    if (strcmp(old_path, new_path) == 0)
-        return PROS_VFS_OK;
-
     rc = vfs_namespace_operation_enter(mount);
     if (rc != PROS_VFS_OK)
         return rc;
