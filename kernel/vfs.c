@@ -3283,6 +3283,7 @@ static int vfs_vnode_api_selftest(void)
                                     &vfs_kernel_credentials, 1, 1) !=
             PROS_VFS_OK ||
         found != &nested_node || mount.namespace_busy != 1u ||
+        vfs_mount_deactivate(&mount) != PROS_VFS_EBUSY ||
         vfs_kernel_rename(&mount, "/etc/nested", "/etc/moved") !=
             PROS_VFS_EBUSY) {
         if (found)
