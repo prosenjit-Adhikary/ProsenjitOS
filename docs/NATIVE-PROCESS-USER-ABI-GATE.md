@@ -171,3 +171,8 @@ The ELF validation self-test now checks explicit fail-closed rejection of PT_DYN
 ## CPL3 cleanup retry syscall policy correction — 2026-12-31
 
 The ISO QEMU trace exposed that the test-only CPL3 parent was granted PROCESS_SPAWN (ID 17) but not PROCESS_SPAWN_CLEANUP_RETRY (ID 18). That caused the retry syscall to be rejected by the generic syscall policy gate before owner-token validation. The test fixture now grants exactly IDs 17 and 18 and verifies both bits are present; this is a kernel-owned boot-test policy grant, not a general userspace privilege expansion.
+
+
+## Cleanup-token replay regression — 2026-12-31
+
+The CPL3 fixture now retries a successfully consumed ID 18 token a second time and requires EINVAL (stale token). The same request is then retried through ID 17 and must publish the runnable child. ISO and Native BIOS QEMU both require a dedicated token-replay rejection marker. Kernel self-tests separately cover owner-mismatch EPERM.
