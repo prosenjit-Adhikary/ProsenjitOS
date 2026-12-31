@@ -4027,9 +4027,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("ProsenjitOS: parent/child lifetime ordering regression passed\n");
 
     /*
-     * Keep PID 1 NEW/hidden until a real task is ready. Production scheduler
-     * policy tests use a distinct READY child process; the test-boot image
-     * publishes PID 1 only after both bootstrap fixture threads are prepared.
+     * Build both scheduler fixture thread objects before publishing their
+     * owner process. thread_set_state(READY) requires an active/READY owner,
+     * so the process transition must occur after thread_init() but before the
+     * threads are made runnable.
      */
     struct pros_process *scheduler_test_owner = &init_process;
 #ifndef PROSENJIT_TEST_BOOT
@@ -4051,10 +4052,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         thread_init(&init_thread, scheduler_test_owner, 1,
                     (uint64_t)(uintptr_t)scheduler_test_init_entry) != 0 ||
         thread_init(&worker_thread, scheduler_test_owner, 2,
-                    (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0 ||
-        thread_set_state(&init_thread, PROS_THREAD_READY) != 0 ||
-        thread_set_state(&worker_thread, PROS_THREAD_READY) != 0) {
-        serial_write("ProsenjitOS: ERROR thread scheduler task setup failed\n");
+                    (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0) {
+        serial_write("ProsenjitOS: ERROR thread scheduler task construction failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
 #ifdef PROSENJIT_TEST_BOOT
@@ -4071,6 +4070,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
 #endif
+    if (thread_set_state(&init_thread, PROS_THREAD_READY) != 0 ||
+        thread_set_state(&worker_thread, PROS_THREAD_READY) != 0) {
+        serial_write("ProsenjitOS: ERROR thread scheduler task readiness failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
     if (thread_enqueue(&init_thread) != 0 ||
         thread_enqueue(&worker_thread) != 0 ||
         /* Regression: changing a queued thread to BLOCKED must not leave a
