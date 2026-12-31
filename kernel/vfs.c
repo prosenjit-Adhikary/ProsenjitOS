@@ -2622,31 +2622,48 @@ int vfs_process_dir_open(struct pros_vfs_mount *mount,
     rc = vfs_get_current_credentials(&auth);
     if (rc != PROS_VFS_OK)
         return rc;
+
+    /*
+     * Keep the namespace transaction from root-bounded lookup through
+     * publication of the directory handle. Otherwise a concurrent rename
+     * could move the resolved vnode outside process_root after lookup drops
+     * namespace_busy but before the caller receives its handle.
+     *
+     * Match process_chdir_lookup(): the successful lookup deliberately
+     * retains both the namespace and mount operation gates until this routine
+     * either commits the open handle or rolls back.
+     */
     rc = vfs_process_path_lookup_ctx(mount, process_root, process_cwd,
-                                     path, &vnode, &auth, 0, 0);
+                                     path, &vnode, &auth, 0, 1);
     if (rc != PROS_VFS_OK)
         return rc;
     if (!vnode || vnode->type != PROS_VFS_NODE_DIRECTORY) {
+        vfs_namespace_operation_leave(mount);
         if (vnode)
             (void)vfs_vnode_put(vnode);
         return vnode ? PROS_VFS_ENOTDIR : PROS_VFS_EIO;
     }
     if (!vnode->ops || !vnode->ops->readdir) {
+        vfs_namespace_operation_leave(mount);
         (void)vfs_vnode_put(vnode);
         return PROS_VFS_ENOSYS;
     }
     rc = vfs_vnode_authorize(vnode, &auth, PROS_VFS_ACCESS_READ);
     if (rc != PROS_VFS_OK) {
         vfs_health_error(rc);
+        vfs_namespace_operation_leave(mount);
         (void)vfs_vnode_put(vnode);
         return rc;
     }
+
+    /* Publish the owned vnode before allowing namespace mutation again. */
     dir->vnode = vnode;
     dir->cookie = 0u;
     dir->open = 1u;
     dir->operation_busy = 0u;
     dir->auth = auth;
     ++health_dir_open_count;
+    vfs_namespace_operation_leave(mount);
     return PROS_VFS_OK;
 }
 
