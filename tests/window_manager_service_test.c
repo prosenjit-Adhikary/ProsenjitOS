@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "window_manager_service.h"
+#include "window_manager_input_bridge.h"
 #include "desktop_manager.h"
 #include "dml_runtime.h"
 
@@ -20,6 +21,7 @@ struct fixture {
     int32_t last_y;
     uint32_t last_input_type;
     uint32_t last_input_flags;
+    uint32_t last_input_code;
     uint32_t start_count;
     uint32_t stop_count;
     char start_order[4][PROS_DML_ID_MAX];
@@ -51,6 +53,7 @@ static int deliver_input(uint64_t authenticated_client,
     f->last_y = event->y;
     f->last_input_type = event->header.type;
     f->last_input_flags = event->input_flags;
+    f->last_input_code = event->code;
     ++f->input_calls;
     return f->input_fails ? -1 : 0;
 }
@@ -104,6 +107,7 @@ static void test_service_boundary_and_composition(void)
     };
     struct pros_desktop_window_request request;
     struct pros_desktop_input_event event;
+    struct pros_wm_input_bridge input_bridge;
     uint64_t window_id = UINT64_MAX;
 
     assert(pros_wm_service_init(&f.service, 8u, 8u, f.frame, 63u,
@@ -188,6 +192,75 @@ static void test_service_boundary_and_composition(void)
     assert(pros_wm_service_present(&f.service, 0u) ==
            PROS_WM_SERVICE_EBACKEND);
     f.present_fails = 0u;
+
+
+    /* The existing US-QWERTY keymap is now on the actual WM input path. */
+    assert(pros_wm_input_bridge_init(&input_bridge, &f.service) ==
+           PROS_WM_INPUT_BRIDGE_OK);
+    {
+        struct pros_input_event raw;
+        uint32_t processed = 0u;
+
+        raw = (struct pros_input_event) {
+            PROSENJIT_INPUT_ABI_VERSION, PROS_INPUT_KEY, 10u,
+            0x2Au, 0, PROS_INPUT_FLAG_PRESS
+        };
+        assert(pros_wm_input_bridge_process_batch(
+            &input_bridge, &raw, 1u, &processed) == PROS_WM_INPUT_BRIDGE_OK);
+        assert(processed == 1u &&
+               f.last_input_code == (PROS_WM_INPUT_RAW_KEY_FLAG | 0x2Au));
+
+        raw.timestamp++;
+        raw.value0 = 0x1Eu;
+        assert(pros_wm_input_bridge_process_batch(
+            &input_bridge, &raw, 1u, &processed) == PROS_WM_INPUT_BRIDGE_OK);
+        assert(processed == 1u && f.last_input_code == 'A');
+
+        raw.timestamp++;
+        raw.flags = PROS_INPUT_FLAG_RELEASE;
+        assert(pros_wm_input_bridge_process_batch(
+            &input_bridge, &raw, 1u, &processed) == PROS_WM_INPUT_BRIDGE_OK);
+        assert(processed == 1u && f.last_input_code == 'A');
+
+        raw.timestamp++;
+        raw.value0 = 0x2Au;
+        assert(pros_wm_input_bridge_process_batch(
+            &input_bridge, &raw, 1u, &processed) == PROS_WM_INPUT_BRIDGE_OK);
+        assert(processed == 1u &&
+               f.last_input_code == (PROS_WM_INPUT_RAW_KEY_FLAG | 0x2Au));
+
+        /* Kernel pointer button levels become desktop press/release edges. */
+        raw = (struct pros_input_event) {
+            PROSENJIT_INPUT_ABI_VERSION, PROS_INPUT_POINTER, 20u,
+            -6, -6,
+            PROS_INPUT_FLAG_RELATIVE | PROS_INPUT_FLAG_BUTTON1
+        };
+        assert(pros_wm_input_bridge_process_batch(
+            &input_bridge, &raw, 1u, &processed) == PROS_WM_INPUT_BRIDGE_OK);
+        assert(processed == 1u && f.last_client == 41u &&
+               f.last_target == window_id && f.last_x == 0 && f.last_y == 0 &&
+               f.last_input_flags ==
+                   (PROS_DESKTOP_INPUT_RELATIVE | PROS_DESKTOP_INPUT_PRESS) &&
+               f.last_input_code == PROS_INPUT_FLAG_BUTTON1);
+
+        raw.timestamp++;
+        raw.value0 = 0;
+        raw.value1 = 0;
+        raw.flags = PROS_INPUT_FLAG_RELATIVE;
+        assert(pros_wm_input_bridge_process_batch(
+            &input_bridge, &raw, 1u, &processed) == PROS_WM_INPUT_BRIDGE_OK);
+        assert(processed == 1u &&
+               f.last_input_flags ==
+                   (PROS_DESKTOP_INPUT_RELATIVE | PROS_DESKTOP_INPUT_RELEASE));
+
+        raw.value0 = -1;
+        raw.flags = PROS_INPUT_FLAG_PRESS;
+        assert(pros_wm_input_bridge_process_batch(
+            &input_bridge, &raw, 1u, &processed) ==
+               PROS_WM_INPUT_BRIDGE_EINVAL);
+        assert(processed == 0u);
+        assert(input_bridge.delivery_failures == 0u);
+    }
 
     pros_wm_service_client_gone(&f.service, 41u);
     assert(f.service.manager.count == 0u);
