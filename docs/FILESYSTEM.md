@@ -3577,7 +3577,7 @@ This section records the integration beyond the earlier native-root candidate-se
 - The public ABI remains intentionally basic and is not a complete POSIX filesystem API. Process-rooted STAT (20) and RENAME (21) are now implemented in the additive follow-up branch; retain their exact-head CI and CPL3 runtime acceptance as merge gates.
 - Preserve the documented FS-13 VFS/provider lifetime contract: the current contract does not claim arbitrary SMP-safe concurrent close/free or physical-device durability. FS-14 physical power-cut validation remains a separate hardware-only gate.
 
-**Status:** native BIOS RootFS publication and process-rooted file/directory operations, including seek/truncate and core namespace mutation calls, are implemented on PR #1007. The latest syscall-extension Build/Boot run is queued and those added calls are not yet QEMU-validated. UEFI native-root discovery, owner-signed release init, anti-rollback, persistent-root AP I/O acceptance, and physical power-loss durability remain open.
+**Status:** native BIOS RootFS publication and process-rooted file/directory operations, including seek/truncate and core namespace mutation calls, are implemented on PR #1007. PR #1007 exact-head Build/Boot run 52949692960 and Security Architecture run 52949692975 both completed successfully on head 986eccce4911abf3f03f9557bbfbbaa840a923aa; its syscall IDs 9–19 and persistent native BIOS CPL3 fixture are therefore validated. UEFI native-root discovery, owner-signed release init, anti-rollback, persistent-root AP I/O acceptance, and physical power-loss durability remain open.
 
 
 ### Additive process-rooted STAT/RENAME ABI extension — 2026-12-31
