@@ -3,6 +3,7 @@
 #include "init_manifest.h"
 #include "thread.h"
 #include "memory.h"
+#include "heap.h"
 #include "paging.h"
 #include <string.h>
 
