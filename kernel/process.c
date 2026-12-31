@@ -1605,6 +1605,9 @@ static int process_selftest_run(void)
         return -31;
     if (child.parent != &parent || child.parent_pid != parent.pid)
         return -5;
+    if (process_set_state(&child, PROS_PROCESS_ZOMBIE) == 0 ||
+        process_state(&child) != PROS_PROCESS_READY)
+        return -32;
     if (process_create(&parent, &child, 1002u, PROS_SECURITY_LIMITED) == 0 ||
         child.parent != &parent || child.parent_pid != parent.pid ||
         process_lookup(child.pid) != &child ||
