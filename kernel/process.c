@@ -1377,6 +1377,7 @@ struct pros_process *process_current_retain(void)
 static int process_selftest_run(void)
 {
     struct pros_process staged;
+    struct pros_process duplicate_pid;
     struct pros_process parent;
     struct pros_process child;
     int32_t exit_code = 0;
@@ -1397,6 +1398,20 @@ static int process_selftest_run(void)
         process_lookup(staged.pid) != 0 ||
         process_lookup_retain(staged.pid) != 0)
         return -21;
+
+    /* The hidden staged node must still reserve its PID against reuse. */
+    if (process_init(&duplicate_pid, staged.pid,
+                     PROS_SECURITY_LIMITED) != 0)
+        return -22;
+    if (process_register(&duplicate_pid) == 0) {
+        duplicate_pid.state = PROS_PROCESS_DEAD;
+        (void)process_release_resources(&duplicate_pid);
+        (void)process_unregister(&duplicate_pid);
+        return -23;
+    }
+    if (process_release_resources(&duplicate_pid) != 0)
+        return -24;
+
     staged.state = PROS_PROCESS_DEAD;
     if (process_release_resources(&staged) != 0 ||
         process_unregister(&staged) != 0)
