@@ -1293,10 +1293,18 @@ out:
 
 int process_set_state(struct pros_process *process, uint32_t state)
 {
+    uint8_t exec_state;
     if (!process || state > PROS_PROCESS_DEAD || !process_registry_cpu_allowed())
         return -1;
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    exec_state = process_exec_state(process);
     if (!process_is_live(process) ||
+        exec_state == PROS_EXEC_LOADING ||
+        exec_state == PROS_EXEC_PUBLISHING ||
+        exec_state == PROS_EXEC_UNLOADING ||
+        exec_state == PROS_EXEC_POISONED ||
+        ((state == PROS_PROCESS_DEAD || state == PROS_PROCESS_ZOMBIE) &&
+         exec_state != PROS_EXEC_EMPTY) ||
         __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u ||
         (__atomic_load_n(&process->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_DEAD &&
          state != PROS_PROCESS_DEAD) ||
