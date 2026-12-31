@@ -434,6 +434,24 @@ void thread_finish_switch(void)
             thread_segment_state_fail_closed();
 
         /*
+         * Production scheduler-policy tests run under a short-lived READY
+         * child process so the real bootstrap PID 1 can remain NEW/hidden.
+         * Once that child's last thread stack is reclaimed, finish its normal
+         * exit/wait lifecycle from the bootstrap stack. The original PID 1
+         * bootstrap process has no parent and remains alive for native /init.
+         */
+        if (reap_process->parent) {
+            struct pros_process *retired_parent = reap_process->parent;
+            uint64_t retired_pid = reap_process->pid;
+            int32_t retired_exit_code = -1;
+            if (process_exit(reap_process, 0) != 0 ||
+                process_wait(retired_parent, retired_pid,
+                             &retired_exit_code) != 0 ||
+                retired_exit_code != 0)
+                thread_segment_state_fail_closed();
+        }
+
+        /*
          * Native boot's APs are admitted only after every bootstrap/test
          * thread stack is reclaimed. The callback proves the BSP-pinned init
          * task is the sole runnable task before publishing any AP ONLINE.
