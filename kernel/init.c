@@ -39,6 +39,7 @@ int pros_init_load(struct pros_process *process,
     struct pros_vfs_file manifest_file = {0};
     struct pros_init_manifest manifest = {0};
     struct pros_init_authorization authorization = {0};
+    struct pros_vfs_credentials image_auth = {0};
     uint8_t manifest_bytes[PROS_INIT_MANIFEST_BYTES];
     uint8_t *image = 0;
     uint64_t image_length = 0u;
@@ -60,10 +61,40 @@ int pros_init_load(struct pros_process *process,
         goto out;
     }
 
-    if (vfs_kernel_file_open(mount, "/init", PROS_VFS_O_READ,
-                             &image_file) != PROS_VFS_OK) {
-        rc = PROS_INIT_ENOENT;
+    /*
+     * The signed-image loader still observes the filesystem execute bit.
+     * Build credentials only from the validated kernel-owned process identity;
+     * do not use kernel-privileged open, which intentionally bypasses DAC.
+     */
+    if (!process->fs_identity_valid ||
+        process->fs_uid == UINT32_MAX || process->fs_gid == UINT32_MAX ||
+        process->fs_identity_reserved[0] != 0u ||
+        process->fs_identity_reserved[1] != 0u ||
+        process->fs_identity_reserved[2] != 0u) {
+        rc = PROS_INIT_ESECURITY;
         goto out;
+    }
+    image_auth.uid = process->fs_uid;
+    image_auth.gid = process->fs_gid;
+    image_auth.valid = 1u;
+    image_auth.privileged = 0u;
+    image_auth.reserved[0] = 0u;
+    image_auth.reserved[1] = 0u;
+    if (vfs_auth_context_validate(&image_auth) != PROS_VFS_OK) {
+        rc = PROS_INIT_ESECURITY;
+        goto out;
+    }
+
+    {
+        int open_rc = vfs_process_file_open_as(
+            mount, root, cwd, "/init", PROS_VFS_O_READ | PROS_VFS_O_EXEC,
+            &image_auth, &image_file);
+        if (open_rc != PROS_VFS_OK) {
+            rc = open_rc == PROS_VFS_ENOENT ? PROS_INIT_ENOENT :
+                 open_rc == PROS_VFS_EPERM ? PROS_INIT_ESECURITY :
+                                             PROS_INIT_EIO;
+            goto out;
+        }
     }
     image_open = 1;
     if (!image_file.vnode ||
