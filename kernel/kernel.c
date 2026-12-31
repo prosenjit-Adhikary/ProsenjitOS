@@ -5872,7 +5872,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         static const char syscall_mutation_abs_dir[] = "/rootfs-syscall-dir";
         static const char syscall_mutation_file[] = "rootfs-syscall-dir/child.txt";
         static const char syscall_mutation_rel_file[] = "child.txt";
-        static const char syscall_mutation_renamed_file[] = "child-renamed.txt";
+        static const char syscall_mutation_renamed_file[] = "/rootfs-syscall-dir/child-renamed.txt";
         static const char syscall_mutation_moved_dir[] = "/rootfs-syscall-moved-dir";
         static const char syscall_mutation_cycle_dir[] = "/rootfs-syscall-cycle";
         static const char syscall_mutation_cycle_child[] = "/rootfs-syscall-cycle/child";
