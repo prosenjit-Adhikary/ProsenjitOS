@@ -409,6 +409,24 @@ int main(void)
     }
     __atomic_store_n(&root_child_handle_object.refcount, 2u, __ATOMIC_RELEASE);
 
+    /* root_vnode == cwd_vnode owns two references, not merely one. */
+    uint32_t saved_root_refs = __atomic_load_n(&rootfs_test_root.refcount,
+                                               __ATOMIC_ACQUIRE);
+    __atomic_store_n(&rootfs_test_root.refcount, 1u, __ATOMIC_RELEASE);
+    if (process_wait(&root_owner, 2007u, &observed) != -3 ||
+        process_state(&root_child) != PROS_PROCESS_ZOMBIE ||
+        __atomic_load_n(&root_child.address_space_reap_reserved,
+                        __ATOMIC_ACQUIRE) != 0u ||
+        root_child.root_vnode != &rootfs_test_root ||
+        root_child.cwd_vnode != &rootfs_test_root ||
+        !rootfs_test_root.initialized ||
+        root_child.address_space.root == 0) {
+        fprintf(stderr, "aliased root/cwd reference preflight failed\\n");
+        return 1;
+    }
+    __atomic_store_n(&rootfs_test_root.refcount, saved_root_refs,
+                     __ATOMIC_RELEASE);
+
     {
         /* A reservation race must not release handles or process VFS refs. */
         atomic_store_explicit(&fail_next_address_space_reserve, 1,
