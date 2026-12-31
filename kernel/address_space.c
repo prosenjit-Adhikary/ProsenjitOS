@@ -1188,7 +1188,10 @@ int address_space_destroy_reserved(struct pros_address_space *space)
     rc = address_space_reap_all_pending(space);
 
     irq = pros_ticket_lock_acquire(&space->lock);
-    if (rc == 0)
+    if (__atomic_load_n(&space->destroying, __ATOMIC_ACQUIRE) == 0u ||
+        !space->root)
+        rc = -1;
+    else if (rc == 0)
         rc = address_space_destroy_impl(space);
     else
         rc = -4;
