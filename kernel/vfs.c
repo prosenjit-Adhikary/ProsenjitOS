@@ -202,6 +202,21 @@ static int vfs_permission_policy_selftest(void)
                                   PROS_VFS_ACCESS_EXECUTE) != PROS_VFS_EPERM)
         return -1;
 
+    /* Execute permission is independent from read permission. */
+    metadata.mode = 0750u;
+    credentials.uid = 1002u;
+    credentials.gid = 20u;
+    if (vfs_check_metadata_access(&credentials, &metadata,
+                                  PROS_VFS_ACCESS_EXECUTE) != PROS_VFS_OK ||
+        vfs_check_metadata_access(&credentials, &metadata,
+                                  PROS_VFS_ACCESS_READ |
+                                  PROS_VFS_ACCESS_EXECUTE) != PROS_VFS_OK)
+        return -7;
+    metadata.mode = 0640u;
+    if (vfs_check_metadata_access(&credentials, &metadata,
+                                  PROS_VFS_ACCESS_EXECUTE) != PROS_VFS_EPERM)
+        return -8;
+
     credentials.uid = 1002u;
     credentials.gid = 20u;
     if (vfs_check_metadata_access(&credentials, &metadata,
