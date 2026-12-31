@@ -3584,3 +3584,8 @@ This section records the integration beyond the earlier native-root candidate-se
 
 - Added ABI IDs 20 (STAT) and 21 (RENAME); IDs 1–19 remain stable. STAT returns a fixed-width, pointer-free snapshot of type/size and validated trusted metadata. RENAME applies process-root/cwd path resolution, parent WRITE+EXECUTE checks, one namespace transaction across provider rename, cwd-ancestor protection, and directory-cycle rejection.
 - The native BIOS CPL3 fixture checks file/directory STAT, ENOENT and EFAULT handling, file rename plus content preservation, missing-source rejection, cwd-ancestor rename denial, and refusal to move a directory into its own descendant (EINVAL). Exact-head workflow results are pending; source presence alone is not acceptance.
+
+
+### STAT/RENAME syscall stack correction
+
+Native BIOS Build/Boot run 52957814879 reached the new kernel path but faulted in pfs_read_inode_unlocked at RIP 0x1592c7, with CR2 0xffff800800000648, while the CPL3 syscall was executing. The fault was a supervisor-stack guard-page access, not a ProsenjitFS metadata or rename error. STAT/RENAME's bounded user path copies have therefore been moved from local syscall stack arrays into per-thread scratch indexed by the reserved kernel-stack slot. The scratch is not heap allocated and is not shared between live threads. This correction requires a fresh exact-head kernel build and Native BIOS/QEMU run; no pass is claimed until then.
