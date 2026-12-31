@@ -19,6 +19,7 @@ static _Atomic uint32_t terminate_calls;
 static _Atomic uint32_t reap_calls;
 static _Atomic uint32_t destroy_calls;
 static _Atomic int fail_next_thread_reap;
+static _Atomic int fail_vnode_put_countdown;
 
 static _Atomic int claim_result;
 static _Atomic int lookup_result;
@@ -61,8 +62,20 @@ int vfs_vnode_get(struct pros_vfs_vnode *vnode)
 int vfs_vnode_put(struct pros_vfs_vnode *vnode)
 {
     uint32_t count;
+    int countdown;
     if (!vnode || !vnode->initialized)
         return PROS_VFS_EINVAL;
+    countdown = atomic_load_explicit(&fail_vnode_put_countdown,
+                                     memory_order_acquire);
+    while (countdown > 0) {
+        if (atomic_compare_exchange_weak_explicit(
+                &fail_vnode_put_countdown, &countdown, countdown - 1,
+                memory_order_acq_rel, memory_order_acquire)) {
+            if (countdown == 1)
+                return PROS_VFS_EINVAL;
+            break;
+        }
+    }
     count = __atomic_load_n(&vnode->refcount, __ATOMIC_ACQUIRE);
     for (;;) {
         if (count == 0u)
@@ -118,16 +131,51 @@ int address_space_create(struct pros_address_space *space)
     space->owned_pages = 0;
     space->pending_unmaps = 0;
     space->active_cpu_mask = 0u;
+    space->destroying = 0u;
+    space->user_range_pins = 0u;
+    return 0;
+}
+
+int address_space_can_reserve_destroy(const struct pros_address_space *space)
+{
+    return (space && space->root && !space->destroying &&
+            !space->active_cpu_mask && !space->user_range_pins) ? 0 : -1;
+}
+
+int address_space_destroy_reserve(struct pros_address_space *space)
+{
+    if (address_space_can_reserve_destroy(space) != 0)
+        return -1;
+    space->destroying = 1u;
+    return 0;
+}
+
+int address_space_destroy_reserved(struct pros_address_space *space)
+{
+    if (!space || !space->root || !space->destroying)
+        return -1;
+    space->root = 0;
+    atomic_fetch_add_explicit(&destroy_calls, 1u, memory_order_relaxed);
+    return 0;
+}
+
+int address_space_destroy_abort(struct pros_address_space *space)
+{
+    if (!space || !space->root || !space->destroying)
+        return -1;
+    space->destroying = 0u;
     return 0;
 }
 
 int address_space_destroy(struct pros_address_space *space)
 {
-    if (!space || !space->root)
-        return -1;
-    space->root = 0;
-    atomic_fetch_add_explicit(&destroy_calls, 1u, memory_order_relaxed);
-    return 0;
+    int rc = address_space_destroy_reserve(space);
+    if (rc != 0)
+        return rc;
+    rc = address_space_destroy_reserved(space);
+    if (rc != 0)
+        (void)address_space_destroy_abort(space);
+    return rc;
 }
 
 int address_space_can_destroy(const struct pros_address_space *space)
@@ -326,11 +374,31 @@ int main(void)
         return 1;
     }
     {
+        /*
+         * Fail the second vnode put: cwd release succeeds, root release fails.
+         * The next wait must accept the intentional partial vnode state and
+         * resume under the still-held address-space destroy reservation.
+         */
+        atomic_store_explicit(&fail_vnode_put_countdown, 2,
+                              memory_order_release);
         int wait_rc = process_wait(&root_owner, 2007u, &observed);
+        if (wait_rc != -4 || observed != -1 ||
+            process_state(&root_child) != PROS_PROCESS_ZOMBIE ||
+            __atomic_load_n(&root_child.address_space_reap_reserved,
+                            __ATOMIC_ACQUIRE) != 1u ||
+            root_child.root_vnode != &rootfs_test_root ||
+            root_child.cwd_vnode != 0 ||
+            root_child.address_space.root == 0 ||
+            rootfs_test_root.refcount != 4u) {
+            fprintf(stderr, "partial vnode release did not retain retry state\\n");
+            return 1;
+        }
+        wait_rc = process_wait(&root_owner, 2007u, &observed);
         if (wait_rc != 0 || observed != 71 ||
-            rootfs_test_root.refcount != 3u) {
+            rootfs_test_root.refcount != 3u ||
+            root_child.address_space_reap_reserved != 0u) {
             fprintf(stderr,
-                "child root reap failed: wait=%d exit=%d refs=%u state=%u reap=%u root=%p cwd=%p as=%p\\n",
+                "child root reap retry failed: wait=%d exit=%d refs=%u state=%u reap=%u root=%p cwd=%p as=%p\\n",
                 wait_rc, observed, rootfs_test_root.refcount,
                 process_state(&root_child),
                 __atomic_load_n(&root_child.reaping, __ATOMIC_ACQUIRE),
@@ -596,7 +664,7 @@ int main(void)
         return 1;
 
     if (atomic_load_explicit(&terminate_calls, memory_order_acquire) != 8u ||
-        atomic_load_explicit(&reap_calls, memory_order_acquire) != 9u ||
+        atomic_load_explicit(&reap_calls, memory_order_acquire) != 10u ||
         atomic_load_explicit(&destroy_calls, memory_order_acquire) != 8u) {
         fprintf(stderr, "resource teardown accounting mismatch\n");
         return 1;

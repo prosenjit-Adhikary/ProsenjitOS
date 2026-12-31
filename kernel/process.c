@@ -500,6 +500,9 @@ static int process_has_children(const struct pros_process *process) {
 static int process_release_resources(struct pros_process *process) {
     struct pros_vfs_vnode *vnode;
     if (!process) return -1;
+    if (__atomic_load_n(&process->address_space_reap_reserved,
+                         __ATOMIC_ACQUIRE) != 1u)
+        return -1;
     if (handle_table_close_all(&process->handles) != 0) return -1;
 
     /* Reap admission is exclusive here; drop each owned reference once. */
@@ -514,7 +517,11 @@ static int process_release_resources(struct pros_process *process) {
         process->root_vnode = 0;
     }
     process->root_mount = 0;
-    return address_space_destroy(&process->address_space);
+    if (address_space_destroy_reserved(&process->address_space) != 0)
+        return -1;
+    __atomic_store_n(&process->address_space_reap_reserved, 0u,
+                     __ATOMIC_RELEASE);
+    return 0;
 }
 
 int process_init(struct pros_process *process,
@@ -559,6 +566,7 @@ int process_init(struct pros_process *process,
     process->fs_identity_reserved[2] = 0u;
     atomic_init(&process->state, PROS_PROCESS_NEW);
     atomic_init(&process->reaping, 0u);
+    atomic_init(&process->address_space_reap_reserved, 0u);
     process->exit_code = 0;
     atomic_init(&process->quarantined, 0u);
     process->quarantine_previous_state = 0;
@@ -967,13 +975,22 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code)
 
     /*
      * Preflight every remaining owner before the first irreversible release.
-     * Reaping blocks new process activity; the address-space preflight also
-     * proves no CPU, user-range pin, pending TLB unmap, or current CR3 still
-     * references the address space.
+     * Reaping blocks new process activity; the reservation preflight proves
+     * no CPU, user-range pin, or current CR3 still references the address
+     * space. Existing pending TLB unmaps are drained after reservation.
      */
     if (handle_table_validate(&child->handles, PROSENJIT_CAP_RIGHTS_ALL) != 0 ||
-        address_space_can_destroy(&child->address_space) != 0 ||
-        ((child->root_vnode == NULL) != (child->cwd_vnode == NULL)) ||
+        ((__atomic_load_n(&child->address_space_reap_reserved,
+                           __ATOMIC_ACQUIRE) == 0u &&
+          address_space_can_reserve_destroy(&child->address_space) != 0) ||
+         (__atomic_load_n(&child->address_space_reap_reserved,
+                          __ATOMIC_ACQUIRE) != 0u &&
+          (!child->address_space.root ||
+           __atomic_load_n(&child->address_space.destroying,
+                           __ATOMIC_ACQUIRE) == 0u))) ||
+        (__atomic_load_n(&child->address_space_reap_reserved,
+                          __ATOMIC_ACQUIRE) == 0u &&
+         ((child->root_vnode == NULL) != (child->cwd_vnode == NULL))) ||
         (child->root_vnode &&
          (!child->root_vnode->initialized || !child->root_vnode->ops ||
           child->root_vnode->mount != child->root_mount ||
@@ -993,6 +1010,24 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code)
         (void)object_release(&child->object);
         (void)object_release(&parent->object);
         return -3;
+    }
+
+    /*
+     * Thread stack teardown must run before the address-space gate is closed,
+     * because it unmaps the owned kernel stacks. Once every thread is gone,
+     * reserve destruction before the first handle/VFS release. A failed later
+     * cleanup keeps this reservation for the next wait/reap attempt.
+     */
+    if (__atomic_load_n(&child->address_space_reap_reserved,
+                        __ATOMIC_ACQUIRE) == 0u) {
+        if (address_space_destroy_reserve(&child->address_space) != 0) {
+            process_reap_unclaim(child);
+            (void)object_release(&child->object);
+            (void)object_release(&parent->object);
+            return -3;
+        }
+        __atomic_store_n(&child->address_space_reap_reserved, 1u,
+                         __ATOMIC_RELEASE);
     }
 
     /* Stack teardown precedes address-space destruction and runs outside locks. */

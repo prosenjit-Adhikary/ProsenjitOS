@@ -1079,23 +1079,100 @@ int address_space_can_destroy(const struct pros_address_space *space)
     return rc;
 }
 
-int address_space_destroy(struct pros_address_space *space)
+/*
+ * Reserve teardown before releasing any process-owned resource. The gate is
+ * published under the same lock used by map/unmap/pin/CPU-entry operations.
+ * Pending unmaps are allowed: the reservation prevents new mutations while
+ * the existing TLB acknowledgements are drained by the commit operation.
+ */
+/*
+ * Read-only admission check for a future destroy reservation. Existing
+ * pending unmaps are permitted because the reserved commit drains them; all
+ * new map/pin/CPU-entry operations are blocked only once reserve succeeds.
+ */
+int address_space_can_reserve_destroy(const struct pros_address_space *space)
+{
+    struct pros_address_space *mutable_space =
+        (struct pros_address_space *)space;
+    uint64_t irq;
+    uint64_t caller_irq;
+    int rc = 0;
+
+    if (!space)
+        return -1;
+    caller_irq = pros_irq_save_disable();
+    irq = pros_ticket_lock_acquire(&mutable_space->lock);
+    if (!space->root ||
+        __atomic_load_n(&space->destroying, __ATOMIC_ACQUIRE) != 0u)
+        rc = -1;
+    else if (__atomic_load_n(&space->active_cpu_mask, __ATOMIC_ACQUIRE) != 0u ||
+             __atomic_load_n(&space->user_range_pins, __ATOMIC_ACQUIRE) != 0u)
+        rc = -3;
+#ifndef PROSENJIT_HOST_TEST
+    else {
+        uint64_t current_cr3;
+        __asm__ volatile ("mov %%cr3, %0" : "=r"(current_cr3) : : "memory");
+        if ((current_cr3 & PAGE_MASK) ==
+            ((uint64_t)(uintptr_t)space->root & PAGE_MASK))
+            rc = -2;
+    }
+#endif
+    pros_ticket_lock_release(&mutable_space->lock, irq);
+    pros_irq_restore(caller_irq);
+    return rc;
+}
+
+int address_space_destroy_reserve(struct pros_address_space *space)
+{
+    uint64_t irq;
+    uint64_t caller_irq;
+    int rc = 0;
+
+    if (!space)
+        return -1;
+
+    caller_irq = pros_irq_save_disable();
+    irq = pros_ticket_lock_acquire(&space->lock);
+    if (!space->root ||
+        __atomic_load_n(&space->destroying, __ATOMIC_ACQUIRE) != 0u)
+        rc = -1;
+    else if (__atomic_load_n(&space->active_cpu_mask, __ATOMIC_ACQUIRE) != 0u ||
+             __atomic_load_n(&space->user_range_pins, __ATOMIC_ACQUIRE) != 0u)
+        rc = -3;
+#ifndef PROSENJIT_HOST_TEST
+    else {
+        uint64_t current_cr3;
+        __asm__ volatile ("mov %%cr3, %0" : "=r"(current_cr3) : : "memory");
+        if ((current_cr3 & PAGE_MASK) ==
+            ((uint64_t)(uintptr_t)space->root & PAGE_MASK))
+            rc = -2;
+    }
+#endif
+    if (rc == 0)
+        __atomic_store_n(&space->destroying, 1u, __ATOMIC_RELEASE);
+    pros_ticket_lock_release(&space->lock, irq);
+    pros_irq_restore(caller_irq);
+    return rc;
+}
+
+/*
+ * Commit a previously reserved destroy. On failure the reservation remains
+ * held so the owner can retry after a transient TLB-progress failure or
+ * explicitly abort without losing the address-space object.
+ */
+int address_space_destroy_reserved(struct pros_address_space *space)
 {
     int rc;
     uint64_t irq;
     uint64_t caller_irq;
+
     if (!space)
         return -1;
 
-    /*
-     * The teardown gate is published while holding space->lock, then the lock
-     * is released around remote ACK waits. Keep IF clear so ICR sends remain
-     * valid and this coordinator cannot migrate away from its TLB ticket.
-     */
     caller_irq = pros_irq_save_disable();
     irq = pros_ticket_lock_acquire(&space->lock);
     if (!space->root ||
-        __atomic_load_n(&space->destroying, __ATOMIC_ACQUIRE) != 0u) {
+        __atomic_load_n(&space->destroying, __ATOMIC_ACQUIRE) == 0u) {
         pros_ticket_lock_release(&space->lock, irq);
         pros_irq_restore(caller_irq);
         return -1;
@@ -1106,19 +1183,55 @@ int address_space_destroy(struct pros_address_space *space)
         pros_irq_restore(caller_irq);
         return -3;
     }
-    __atomic_store_n(&space->destroying, 1u, __ATOMIC_RELEASE);
     pros_ticket_lock_release(&space->lock, irq);
 
     rc = address_space_reap_all_pending(space);
 
     irq = pros_ticket_lock_acquire(&space->lock);
-    if (rc == 0)
+    if (__atomic_load_n(&space->destroying, __ATOMIC_ACQUIRE) == 0u ||
+        !space->root)
+        rc = -1;
+    else if (rc == 0)
         rc = address_space_destroy_impl(space);
     else
         rc = -4;
+    /* Keep destroying set on both success and failure: a dead or reserved
+     * object must never reopen admission to map/pin/CPU-entry operations. */
+    pros_ticket_lock_release(&space->lock, irq);
+    pros_irq_restore(caller_irq);
+    return rc;
+}
+
+int address_space_destroy_abort(struct pros_address_space *space)
+{
+    uint64_t irq;
+    uint64_t caller_irq;
+
+    if (!space)
+        return -1;
+    caller_irq = pros_irq_save_disable();
+    irq = pros_ticket_lock_acquire(&space->lock);
+    if (!space->root ||
+        __atomic_load_n(&space->destroying, __ATOMIC_ACQUIRE) == 0u) {
+        pros_ticket_lock_release(&space->lock, irq);
+        pros_irq_restore(caller_irq);
+        return -1;
+    }
     __atomic_store_n(&space->destroying, 0u, __ATOMIC_RELEASE);
     pros_ticket_lock_release(&space->lock, irq);
     pros_irq_restore(caller_irq);
+    return 0;
+}
+
+/* Compatibility wrapper for callers that do not need a staged reservation. */
+int address_space_destroy(struct pros_address_space *space)
+{
+    int rc = address_space_destroy_reserve(space);
+    if (rc != 0)
+        return rc;
+    rc = address_space_destroy_reserved(space);
+    if (rc != 0)
+        (void)address_space_destroy_abort(space);
     return rc;
 }
 
@@ -1449,9 +1562,51 @@ int address_space_selftest(void) {
         return -7;
     }
 
-    if (address_space_destroy(&space) != 0 || space.root != 0 ||
-        space.owned_pages != 0)
+    /*
+     * A reserved destroy must close every admission path atomically. Aborting
+     * the reservation reopens the still-live address space without losing
+     * mappings; a successful reserved commit leaves the dead object closed.
+     */
+    uint64_t reserve_physical = physical_page_alloc_user();
+    if (!reserve_physical ||
+        address_space_map_user_page(&space, PROSENJIT_USER_TEST_VA,
+                                    reserve_physical, PROSENJIT_PAGE_NX) != 0 ||
+        address_space_can_reserve_destroy(&space) != 0 ||
+        address_space_destroy_reserve(&space) != 0 ||
+        address_space_can_reserve_destroy(&space) == 0 ||
+        address_space_map_user_page(&space, PROSENJIT_USER_TEST_VA + 0x1000ULL,
+                                    reserve_physical, PROSENJIT_PAGE_NX) == 0 ||
+        address_space_pin_user_range(&space, PROSENJIT_USER_TEST_VA,
+                                     PROSENJIT_PAGE_SIZE, 0, &pin_a) == 0 ||
+        address_space_destroy_abort(&space) != 0 ||
+        address_space_unmap_user_page(&space, PROSENJIT_USER_TEST_VA,
+                                      &translated) != 0 ||
+        translated != reserve_physical) {
+        if (pin_a.active)
+            (void)address_space_unpin_user_range(&pin_a);
+        (void)address_space_destroy_abort(&space);
+        (void)address_space_destroy(&space);
         return -9;
+    }
+    physical_page_free(reserve_physical);
+
+    if (address_space_destroy_reserve(&space) != 0)
+        return -10;
+    /* A late residency conflict must retain the reservation for retry. */
+    __atomic_store_n(&space.active_cpu_mask, 1u, __ATOMIC_RELEASE);
+    if (address_space_destroy_reserved(&space) != -3 ||
+        __atomic_load_n(&space.destroying, __ATOMIC_ACQUIRE) != 1u ||
+        address_space_map_user_page(&space, PROSENJIT_USER_TEST_VA,
+                                    reserve_physical, PROSENJIT_PAGE_NX) == 0) {
+        __atomic_store_n(&space.active_cpu_mask, 0u, __ATOMIC_RELEASE);
+        (void)address_space_destroy_abort(&space);
+        return -10;
+    }
+    __atomic_store_n(&space.active_cpu_mask, 0u, __ATOMIC_RELEASE);
+    if (address_space_destroy_reserved(&space) != 0 ||
+        space.root != 0 || space.owned_pages != 0 ||
+        address_space_destroy_abort(&space) == 0)
+        return -11;
 
     return 0;
 }
