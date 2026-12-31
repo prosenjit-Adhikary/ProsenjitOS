@@ -73,7 +73,8 @@ function Invoke-CProgram {
     } else {
         $arguments = @('-std=c11', '-Wall', '-Wextra', '-Werror', '-pedantic',
                        '-O2', ("-I" + $include), ("-I" + $desktop))
-        if ($UsesThreads) { $arguments += '-pthread' }
+        # The DML test supplies Win32 thread wrappers on Windows; no pthread
+        # runtime or compiler-specific thread library is needed here.
         $arguments += $Sources
         $arguments += @('-o', $output)
     }
