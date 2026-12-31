@@ -1,4 +1,12 @@
 #include <assert.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include "directory_object.h"
+#include "object.h"
+#include "process.h"
+#include "vfs.h"
+
 #include <pthread.h>
 #include <sched.h>
 #include <stdatomic.h>
@@ -60,13 +68,6 @@ static int run_concurrent_directory_object_test(struct pros_directory_object *di
     return 0;
 }
 
-#include <stdint.h>
-#include <stdlib.h>
-#include <string.h>
-#include "directory_object.h"
-#include "object.h"
-#include "process.h"
-#include "vfs.h"
 
 static uint32_t close_failures;
 static uint32_t close_calls;
