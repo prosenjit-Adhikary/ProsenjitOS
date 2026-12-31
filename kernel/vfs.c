@@ -1452,6 +1452,69 @@ int vfs_process_path_lookup(struct pros_vfs_mount *mount,
                                        path, result, &auth);
 }
 
+/*
+ * Open a read-only regular file from a process's namespace. This deliberately
+ * shares the root-bounded resolver rather than calling vfs_file_open(), whose
+ * public pathname starts at the global mount root. The returned file owns the
+ * vnode reference until vfs_file_close() succeeds.
+ */
+int vfs_process_file_open(struct pros_vfs_mount *mount,
+                          struct pros_vfs_vnode *process_root,
+                          struct pros_vfs_vnode *process_cwd,
+                          const char *path,
+                          struct pros_vfs_file *file)
+{
+    struct pros_vfs_credentials auth;
+    struct pros_vfs_vnode *vnode = 0;
+    int rc;
+
+    if (!file || !path || path[0] == '\0')
+        return PROS_VFS_EINVAL;
+    rc = vfs_get_current_credentials(&auth);
+    if (rc != PROS_VFS_OK)
+        return rc;
+    rc = vfs_process_path_lookup_ctx(mount, process_root, process_cwd,
+                                     path, &vnode, &auth);
+    if (rc != PROS_VFS_OK)
+        return rc;
+    if (!vnode || vnode->type != PROS_VFS_NODE_FILE ||
+        !vnode->file_ops ||
+        (!vnode->file_ops->read && !vnode->file_ops->read64) ||
+        !vnode->file_ops->close) {
+        if (vnode)
+            (void)vfs_vnode_put(vnode);
+        return PROS_VFS_EISDIR;
+    }
+    rc = vfs_vnode_authorize(vnode, &auth, PROS_VFS_ACCESS_READ);
+    if (rc != PROS_VFS_OK) {
+        vfs_health_error(rc);
+        (void)vfs_vnode_put(vnode);
+        return rc;
+    }
+    rc = vfs_file_init(file, mount, vnode->file_ops, vnode->private_data,
+                       PROS_VFS_O_READ);
+    if (rc != PROS_VFS_OK) {
+        (void)vfs_vnode_put(vnode);
+        return rc;
+    }
+    file->vnode = vnode;
+    file->auth = auth;
+    if (file->ops->open) {
+        rc = file->ops->open(file);
+        if (rc != PROS_VFS_OK) {
+            /* Provider open must undo its partial state before returning failure. */
+            file->open = 0u;
+            file->vnode = 0;
+            file->mount = 0;
+            file->ops = 0;
+            file->private_data = 0;
+            (void)vfs_vnode_put(vnode);
+            return rc < 0 ? rc : PROS_VFS_EIO;
+        }
+    }
+    return PROS_VFS_OK;
+}
+
 static int vfs_unlink_ctx(struct pros_vfs_mount *mount, const char *path,
                           const struct pros_vfs_credentials *auth)
 {
