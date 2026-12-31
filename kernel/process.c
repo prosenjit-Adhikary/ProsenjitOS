@@ -1246,6 +1246,24 @@ static int process_spawn_close_files(struct pros_process_spawn_slot *slot)
     return first_error;
 }
 
+static void process_spawn_slot_reaped(struct pros_process *child)
+{
+    uint64_t flags;
+    if (!child)
+        return;
+    flags = pros_ticket_lock_acquire(&process_registry_lock);
+    for (uint32_t i = 0u; i < PROS_PROCESS_SPAWN_SLOT_COUNT; ++i) {
+        struct pros_process_spawn_slot *slot = &process_spawn_slots[i];
+        if (slot->used && &slot->process == child) {
+            slot->process_registered = 0u;
+            slot->process_initialized = 0u;
+            memset(slot, 0, sizeof(*slot));
+            break;
+        }
+    }
+    pros_ticket_lock_release(&process_registry_lock, flags);
+}
+
 static void process_spawn_slot_clear(struct pros_process_spawn_slot *slot)
 {
     if (!slot) return;
@@ -1748,6 +1766,7 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code)
     *exit_code = child_exit_code;
     /* The registry reference was dropped by unregister; this is the wait pin. */
     (void)object_release(&child->object);
+    process_spawn_slot_reaped(child);
     (void)object_release(&parent->object);
     return 0;
 }
