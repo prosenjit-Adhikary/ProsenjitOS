@@ -227,12 +227,10 @@ int pros_elf_unload(struct pros_process *process,
     uint64_t physical = 0u;
     uint64_t flags = 0u;
 
+    uint8_t expected_exec_state;
     if (!process || !result || !process->address_space.root ||
         (process->state != PROS_PROCESS_NEW &&
          process->state != PROS_PROCESS_READY) ||
-        (process_exec_state(process) != PROS_EXEC_EMPTY &&
-         process_exec_state(process) != PROS_EXEC_AUTHORIZED &&
-         process_exec_state(process) != PROS_EXEC_SPENT) ||
         process->reaping || thread_process_has_live(process) ||
         result->image_start < ELF_PAGE ||
         result->image_start >= result->image_end ||
@@ -246,6 +244,21 @@ int pros_elf_unload(struct pros_process *process,
         process->user_stack_top != result->stack_top ||
         result->mapped_pages < 2u ||
         address_space_can_destroy(&process->address_space) != 0)
+        return PROS_ELF_EINVAL;
+
+    /*
+     * Race the one-shot publication and process-exit claims atomically. The
+     * state transition closes both paths before the first page is unmapped.
+     */
+    expected_exec_state = process_exec_state(process);
+    if (expected_exec_state != PROS_EXEC_EMPTY &&
+        expected_exec_state != PROS_EXEC_AUTHORIZED &&
+        expected_exec_state != PROS_EXEC_SPENT)
+        return PROS_ELF_EINVAL;
+    if (!__atomic_compare_exchange_n(&process->exec_state,
+                                     &expected_exec_state,
+                                     PROS_EXEC_UNLOADING, 0,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
         return PROS_ELF_EINVAL;
 
     for (uint64_t va = result->image_start; va < result->image_end;
@@ -274,15 +287,21 @@ int pros_elf_unload(struct pros_process *process,
         if (address_space_translate_user(&process->address_space, va,
                                          &physical, &flags) == 0) {
             if (address_space_unmap_user_page(&process->address_space, va,
-                                              &physical) != 0)
+                                              &physical) != 0) {
+                __atomic_store_n(&process->exec_state, PROS_EXEC_POISONED,
+                                 __ATOMIC_RELEASE);
                 return PROS_ELF_EINVAL;
+            }
             physical_page_free(physical);
         }
     }
     if (address_space_unmap_user_page(&process->address_space,
                                       PROSENJIT_USER_STACK_VA,
-                                      &physical) != 0)
+                                      &physical) != 0) {
+        __atomic_store_n(&process->exec_state, PROS_EXEC_POISONED,
+                         __ATOMIC_RELEASE);
         return PROS_ELF_EINVAL;
+    }
     physical_page_free(physical);
 
     process->user_entry = 0u;
