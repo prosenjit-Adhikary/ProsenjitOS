@@ -18100,25 +18100,30 @@ pfs_auth_cleanup:
          * made subsequent boot failures look like unrelated AP failures.
          */
         /*
-         * After remount, the volatile reservation registry is intentionally
-         * empty. Reclaim the entire original contiguous orphan reservation in
-         * one transaction: freeing only its first block would leave the
-         * adjacent orphan visible to the consistency preflight, which must
-         * fail closed rather than silently ignore an unrelated allocation.
+         * Remount clears both volatile reservation registries. The orphan
+         * inode bit must be reclaimed first: the strict block-free preflight
+         * correctly rejects a filesystem that still contains an orphan inode.
+         * Clearing this one known test allocation does not bypass journal
+         * commit or weaken global consistency validation.
          */
-        int reservation_rc = prosenjitfs_free_blocks(
+        int reservation_rc = pfs_inode_bitmap_update(&fs, allocated_inode, 0u);
+        if (reservation_rc != PROSENJITFS_OK)
+            return pfs_selftest_fail(__LINE__, reservation_rc);
+        if (pfs_inode_reservation_registered(&fs, allocated_inode))
+            return pfs_selftest_fail(__LINE__, -153);
+
+        /*
+         * Reclaim the entire contiguous two-block orphan reservation in one
+         * transaction. Freeing only its first block would leave the adjacent
+         * orphan visible to the consistency preflight, which must fail closed.
+         */
+        reservation_rc = prosenjitfs_free_blocks(
             &fs, allocated_block, 2u);
         if (reservation_rc != PROSENJITFS_OK)
             return pfs_selftest_fail(__LINE__, reservation_rc);
         if (pfs_block_reservation_registered(&fs, allocated_block) ||
             pfs_block_reservation_registered(&fs, allocated_block + 1u))
             return pfs_selftest_fail(__LINE__, -151);
-
-        reservation_rc = pfs_inode_bitmap_update(&fs, allocated_inode, 0u);
-        if (reservation_rc != PROSENJITFS_OK)
-            return pfs_selftest_fail(__LINE__, reservation_rc);
-        if (pfs_inode_reservation_registered(&fs, allocated_inode))
-            return pfs_selftest_fail(__LINE__, -153);
 
         reservation_rc = pfs_inode_reservation_add(&fs, allocated_inode);
         if (reservation_rc != PROSENJITFS_OK)
