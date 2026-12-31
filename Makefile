@@ -6,7 +6,7 @@ AS := nasm
 CFLAGS := -m64 -march=x86-64 -mtune=generic -mno-bmi2 -ffreestanding -fno-pie -fno-stack-protector -mno-red-zone -mno-sse -mno-mmx -Wall -Wextra -Werror -O2
 LDFLAGS := -nostdlib -z max-page-size=0x1000
 
-.PHONY: all iso clean run desktop-unit-test paint-unit-test desktop-abi-test desktop-tests security-service-test pmm-concurrency-test paging-lock-contract-test framebuffer-unit-test driver-registry-concurrency-test usb-descriptor-test netdev-concurrency-test input-unit-test
+.PHONY: all iso clean run desktop-unit-test paint-unit-test desktop-abi-test desktop-tests security-service-test pmm-concurrency-test paging-lock-contract-test framebuffer-unit-test driver-registry-concurrency-test usb-descriptor-test netdev-concurrency-test input-unit-test rootfs-lifecycle-test
 
 all: iso
 
@@ -19,6 +19,12 @@ clean:
 
 run: iso
 	qemu-system-x86_64 -cdrom $(BUILD_DIR)/prosenjitOS.iso
+
+# Host pthread stress for concurrent root snapshot admission and unpublish.
+rootfs-lifecycle-test:
+	mkdir -p $(BUILD_DIR)
+	$(CC) -DPROS_ROOTFS_HOST_TEST -std=c11 -Wall -Wextra -Werror -pedantic -O2 -g -Ikernel/include kernel/rootfs.c tests/rootfs_lifecycle_test.c -pthread -o $(BUILD_DIR)/rootfs_lifecycle_test
+	$(BUILD_DIR)/rootfs_lifecycle_test
 
 # Host-side unit tests for the userspace DML registry; does not boot the OS.
 desktop-unit-test:
