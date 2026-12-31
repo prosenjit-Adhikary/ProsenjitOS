@@ -152,3 +152,12 @@ blocking wait, or userspace termination exists.
 - The Build/Boot workflow now requires the explicit successful public-spawn child execution + argv/envp + exit/wait/reap marker in both ISO QEMU and Native BIOS QEMU.
 - This is still a synthetic kernel-owned trusted VFS provider regression. It does not provision a production application publisher key or authorize FatFs/ProsenjitFS UNKNOWN metadata. Process lifecycle remains UP-only; CPL3 timer preemption and SMP launch safety are not claimed.
 - Exact-head Build/Boot and Security Architecture results must be checked after this source change; no pass is claimed by this commit alone.
+
+
+## CPL3 PROCESS_SPAWN cleanup-token retry — 2026-12-31
+
+- The synthetic kernel-owned trusted VFS provider now injects exactly one close failure immediately before CPL3 enters its spawn test.
+- The first valid public PROCESS_SPAWN ID 17 request must return EIO, no PID, and a nonzero opaque cleanup token in RDX. The parent then invokes PROCESS_SPAWN_CLEANUP_RETRY ID 18 with that token and requires success.
+- The exact same request is retried only after ID 18 releases the retained provider snapshot and mount reference. The second ID 17 call must return a valid PID and a zero cleanup token; that child then executes at CPL3, validates argv/envp, exits 37, and is waited/reaped.
+- ISO and Native BIOS QEMU now require a dedicated ID 18 cleanup-token retry marker as well as the end-to-end child execution marker.
+- This test does not authorize a production provider or create an application trust root. The fixture remains synthetic; production publisher trust and SMP lifecycle safety remain separate gates. Exact-head CI is required before claiming runtime acceptance.
