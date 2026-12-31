@@ -866,6 +866,7 @@ static int thread_process_runnable(const struct pros_thread *thread) {
     if (__atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u ||
         atomic_load_explicit(&process->quarantined,
                              memory_order_acquire) != 0u ||
+        exec_state == PROS_EXEC_PUBLISHING ||
         exec_state == PROS_EXEC_POISONED ||
         (state != PROS_PROCESS_READY && state != PROS_PROCESS_RUNNING))
         return 0;
@@ -881,7 +882,8 @@ static uint32_t thread_ineligible_state(const struct pros_thread *thread) {
         !thread->process)
         return PROS_THREAD_DEAD;
     uint32_t state = process_state(thread->process);
-    if (process_exec_state(thread->process) == PROS_EXEC_POISONED ||
+    if (process_exec_state(thread->process) == PROS_EXEC_PUBLISHING ||
+        process_exec_state(thread->process) == PROS_EXEC_POISONED ||
         state == PROS_PROCESS_DEAD || state == PROS_PROCESS_ZOMBIE)
         return PROS_THREAD_DEAD;
     return (atomic_load_explicit(&thread->process->quarantined,
@@ -953,7 +955,8 @@ int thread_manager_init(void) {
 static int thread_initialize(struct pros_thread *thread,
                               struct pros_process *process,
                               uint32_t owner_kind,
-                              uint64_t tid, uint64_t entry)
+                              uint64_t tid, uint64_t entry,
+                              int user_publication)
 {
     uint64_t attach_flags = 0u;
     int process_reference = 0;
@@ -976,7 +979,10 @@ static int thread_initialize(struct pros_thread *thread,
      * the commit gate below will reject publication if reaping won the race.
      */
     if (process) {
-        if (process_thread_attach_begin(process) != 0)
+        int attach_rc = user_publication
+            ? process_thread_attach_begin_user(process)
+            : process_thread_attach_begin(process);
+        if (attach_rc != 0)
             return -1;
         process_reference = 1;
     }
@@ -1053,7 +1059,10 @@ static int thread_initialize(struct pros_thread *thread,
      * allocating or freeing the guarded stack pages.
      */
     if (process) {
-        if (process_thread_attach_lock(process, &attach_flags) != 0)
+        int attach_rc = user_publication
+            ? process_thread_attach_lock_user(process, &attach_flags)
+            : process_thread_attach_lock(process, &attach_flags);
+        if (attach_rc != 0)
             goto fail;
         attach_locked = 1;
     }
@@ -1105,7 +1114,7 @@ fail:
 int thread_init(struct pros_thread *thread, struct pros_process *process,
                 uint64_t tid, uint64_t entry) {
     return thread_initialize(thread, process, PROS_THREAD_OWNER_PROCESS,
-                             tid, entry);
+                             tid, entry, 0);
 }
 
 int thread_init_user(struct pros_thread *thread, struct pros_process *process,
@@ -1144,7 +1153,7 @@ int thread_init_user(struct pros_thread *thread, struct pros_process *process,
         goto spent;
 
     if (thread_initialize(thread, process, PROS_THREAD_OWNER_PROCESS,
-                          tid, process->user_entry) != 0)
+                          tid, process->user_entry, 1) != 0)
         goto spent;
 
     struct pros_interrupt_frame *frame =
@@ -1167,7 +1176,7 @@ spent:
 
 int thread_init_kernel(struct pros_thread *thread, uint64_t tid,
                        uint64_t entry) {
-    return thread_initialize(thread, 0, PROS_THREAD_OWNER_KERNEL, tid, entry);
+    return thread_initialize(thread, 0, PROS_THREAD_OWNER_KERNEL, tid, entry, 0);
 }
 
 int thread_process_is_current(const struct pros_process *process) {
