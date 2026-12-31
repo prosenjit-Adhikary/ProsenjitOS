@@ -1206,6 +1206,50 @@ int process_rmdir(struct pros_process *process, const char *path)
     return process_rooted_namespace_mutate(process, path, 3u);
 }
 
+int process_stat(struct pros_process *process, const char *path,
+                 struct pros_vfs_stat *result)
+{
+    struct pros_vfs_mount *mount = 0;
+    struct pros_vfs_vnode *root = 0;
+    struct pros_vfs_vnode *cwd = 0;
+    int rc;
+
+    if (!process || !path || !result || process_current() != process)
+        return PROS_VFS_EINVAL;
+    rc = process_vfs_context_acquire(process, &mount, &root, &cwd);
+    if (rc != PROS_VFS_OK)
+        return rc;
+
+    rc = vfs_process_stat(mount, root, cwd, path, result);
+    if (vfs_vnode_put(cwd) != PROS_VFS_OK && rc == PROS_VFS_OK)
+        rc = PROS_VFS_EIO;
+    if (vfs_vnode_put(root) != PROS_VFS_OK && rc == PROS_VFS_OK)
+        rc = PROS_VFS_EIO;
+    return rc;
+}
+
+int process_rename(struct pros_process *process, const char *old_path,
+                   const char *new_path)
+{
+    struct pros_vfs_mount *mount = 0;
+    struct pros_vfs_vnode *root = 0;
+    struct pros_vfs_vnode *cwd = 0;
+    int rc;
+
+    if (!process || !old_path || !new_path || process_current() != process)
+        return PROS_VFS_EINVAL;
+    rc = process_vfs_context_acquire(process, &mount, &root, &cwd);
+    if (rc != PROS_VFS_OK)
+        return rc;
+
+    rc = vfs_process_rename(mount, root, cwd, old_path, new_path);
+    if (vfs_vnode_put(cwd) != PROS_VFS_OK && rc == PROS_VFS_OK)
+        rc = PROS_VFS_EIO;
+    if (vfs_vnode_put(root) != PROS_VFS_OK && rc == PROS_VFS_OK)
+        rc = PROS_VFS_EIO;
+    return rc;
+}
+
 int process_set_state(struct pros_process *process, uint32_t state)
 {
     if (!process || state > PROS_PROCESS_DEAD || !process_registry_cpu_allowed())
