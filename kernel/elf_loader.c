@@ -227,7 +227,6 @@ int pros_elf_unload(struct pros_process *process,
     uint64_t physical = 0u;
     uint64_t flags = 0u;
 
-    uint8_t expected_exec_state;
     if (!process || !result || !process->address_space.root ||
         (process->state != PROS_PROCESS_NEW &&
          process->state != PROS_PROCESS_READY) ||
@@ -250,15 +249,7 @@ int pros_elf_unload(struct pros_process *process,
      * Race the one-shot publication and process-exit claims atomically. The
      * state transition closes both paths before the first page is unmapped.
      */
-    expected_exec_state = process_exec_state(process);
-    if (expected_exec_state != PROS_EXEC_EMPTY &&
-        expected_exec_state != PROS_EXEC_AUTHORIZED &&
-        expected_exec_state != PROS_EXEC_SPENT)
-        return PROS_ELF_EINVAL;
-    if (!__atomic_compare_exchange_n(&process->exec_state,
-                                     &expected_exec_state,
-                                     PROS_EXEC_UNLOADING, 0,
-                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+    if (process_exec_unload_begin(process) != 0)
         return PROS_ELF_EINVAL;
 
     for (uint64_t va = result->image_start; va < result->image_end;
@@ -288,8 +279,7 @@ int pros_elf_unload(struct pros_process *process,
                                          &physical, &flags) == 0) {
             if (address_space_unmap_user_page(&process->address_space, va,
                                               &physical) != 0) {
-                __atomic_store_n(&process->exec_state, PROS_EXEC_POISONED,
-                                 __ATOMIC_RELEASE);
+                (void)process_exec_unload_finish(process, 0);
                 return PROS_ELF_EINVAL;
             }
             physical_page_free(physical);
@@ -298,15 +288,15 @@ int pros_elf_unload(struct pros_process *process,
     if (address_space_unmap_user_page(&process->address_space,
                                       PROSENJIT_USER_STACK_VA,
                                       &physical) != 0) {
-        __atomic_store_n(&process->exec_state, PROS_EXEC_POISONED,
-                         __ATOMIC_RELEASE);
+        (void)process_exec_unload_finish(process, 0);
         return PROS_ELF_EINVAL;
     }
     physical_page_free(physical);
 
     process->user_entry = 0u;
     process->user_stack_top = 0u;
-    __atomic_store_n(&process->exec_state, PROS_EXEC_SPENT,\n                     __ATOMIC_RELEASE);
+    if (process_exec_unload_finish(process, 1) != 0)
+        return PROS_ELF_EINVAL;
     *result = (struct pros_elf_load_result){0};
     return PROS_ELF_OK;
 }
