@@ -565,7 +565,8 @@ static int process_is_active(const struct pros_process *process)
     if (!process_is_live(process))
         return 0;
     state = __atomic_load_n(&process->state, __ATOMIC_ACQUIRE);
-    return state != PROS_PROCESS_ZOMBIE && state != PROS_PROCESS_DEAD &&
+    return state != PROS_PROCESS_NEW &&
+        state != PROS_PROCESS_ZOMBIE && state != PROS_PROCESS_DEAD &&
         __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) == 0u;
 }
 
@@ -878,7 +879,6 @@ int process_commit_staged(struct pros_process *child)
         __atomic_load_n(&child->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_NEW &&
         __atomic_load_n(&child->reaping, __ATOMIC_ACQUIRE) == 0u &&
         __atomic_load_n(&child->quarantined, __ATOMIC_ACQUIRE) == 0u &&
-        !thread_process_has_live(child) &&
         !thread_process_is_current(child)) {
         __atomic_store_n(&child->state, PROS_PROCESS_READY, __ATOMIC_RELEASE);
         rc = 0;
