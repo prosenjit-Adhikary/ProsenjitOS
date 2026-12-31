@@ -295,3 +295,12 @@ The exact current-main source audit confirms that the public syscall ABI current
 ## 2026-12-31 — userspace keymap foundation
 
 The historical userspace US-QWERTY Set-1 translator has been reconciled with the current input event ABI and its malformed-event/modifier regression suite is included in the desktop host test gate. This is only an input translation library. The complete userspace input service/seat, event delivery to a running window system, layout selection/configuration, and physical keyboard/pointer GUI acceptance remain open.
+
+
+## Current implementation update — 2026-12-31
+
+The current integration branch reuses the current-main DML implementation rather than replacing it: bounded manifest registry, dependency-first resolution, session-state transitions, rollback/retry lifecycle, generation-bound session references, the immutable desktop catalog, and the userspace Set-1 keymap remain in place.
+
+The ZIP-sourced window-manager core is now accompanied by a userspace service adapter for authenticated client IDs, validated window/input requests, input delivery callbacks, and XRGB8888 presentation callbacks. A host integration test composes the DML runtime with the service lifecycle to verify dependency-first startup and reverse-order shutdown.
+
+This does **not** complete the production GUI path. The service still requires a real process/IPC backend, a kernel-authorized framebuffer presentation provider, a userspace seat/input event source, and a supported Xorg/X11 or Wayland stack. The public process spawn/wait/terminate ABI, userspace init/service bootstrap, and boot-to-Xfce acceptance remain outstanding. No planned profile is promoted from PLANNED by this update.
