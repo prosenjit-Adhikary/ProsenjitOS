@@ -863,11 +863,15 @@ static int thread_process_runnable(const struct pros_thread *thread) {
      * process-owned thread, even while the process state remains RUNNING.
      * POISONED is terminal: incomplete executable rollback must never leave
      * an already-queued process thread eligible for CPL3 execution. */
+    /*
+     * Only EMPTY (ordinary setup) and SPENT (the already-published one-shot
+     * image) are scheduler-admissible. Every in-flight, unauthorized,
+     * poisoned, and unknown lifecycle state fails closed.
+     */
     if (__atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u ||
         atomic_load_explicit(&process->quarantined,
                              memory_order_acquire) != 0u ||
-        exec_state == PROS_EXEC_PUBLISHING ||
-        exec_state == PROS_EXEC_POISONED ||
+        (exec_state != PROS_EXEC_EMPTY && exec_state != PROS_EXEC_SPENT) ||
         (state != PROS_PROCESS_READY && state != PROS_PROCESS_RUNNING))
         return 0;
     return 1;
@@ -882,8 +886,8 @@ static uint32_t thread_ineligible_state(const struct pros_thread *thread) {
         !thread->process)
         return PROS_THREAD_DEAD;
     uint32_t state = process_state(thread->process);
-    if (process_exec_state(thread->process) == PROS_EXEC_PUBLISHING ||
-        process_exec_state(thread->process) == PROS_EXEC_POISONED ||
+    uint8_t exec_state = process_exec_state(thread->process);
+    if ((exec_state != PROS_EXEC_EMPTY && exec_state != PROS_EXEC_SPENT) ||
         state == PROS_PROCESS_DEAD || state == PROS_PROCESS_ZOMBIE)
         return PROS_THREAD_DEAD;
     return (atomic_load_explicit(&thread->process->quarantined,
@@ -2267,34 +2271,44 @@ int thread_kernel_selftest(void) {
     if (thread_process_runnable(&probe)) return -4;
 
     /*
-     * A failed ELF rollback poisons its process permanently. Verify scheduler
-     * admission rejects even an otherwise RUNNING process and retires its
-     * queued-thread eligibility instead of allowing a CPL3 handoff.
+     * Only EMPTY and SPENT are scheduler-admissible execution states.
+     * Exercise every in-flight/denied state and an unknown future value so a
+     * new enum value cannot become runnable by default.
      */
     {
-        static struct pros_process poisoned_process;
-        atomic_store_explicit(&poisoned_process.state, PROS_PROCESS_RUNNING,
+        static struct pros_process lifecycle_probe;
+        static const uint8_t denied_exec_states[] = {
+            PROS_EXEC_LOADING, PROS_EXEC_AUTHORIZED, PROS_EXEC_PUBLISHING,
+            PROS_EXEC_UNLOADING, PROS_EXEC_POISONED, UINT8_MAX
+        };
+        atomic_store_explicit(&lifecycle_probe.state, PROS_PROCESS_RUNNING,
                               memory_order_release);
-        atomic_store_explicit(&poisoned_process.reaping, 0u,
+        atomic_store_explicit(&lifecycle_probe.reaping, 0u,
                               memory_order_release);
-        atomic_store_explicit(&poisoned_process.quarantined, 0u,
+        atomic_store_explicit(&lifecycle_probe.quarantined, 0u,
                               memory_order_release);
-        probe.process = &poisoned_process;
+        probe.process = &lifecycle_probe;
         probe.owner_kind = PROS_THREAD_OWNER_PROCESS;
 
-        /* A thread cannot run while the one-shot first-thread commit is open. */
-        atomic_store_explicit(&poisoned_process.exec_state,
-                              PROS_EXEC_PUBLISHING, memory_order_release);
-        if (thread_process_runnable(&probe) ||
-            thread_ineligible_state(&probe) != PROS_THREAD_DEAD)
-            return -11;
+        for (uint32_t i = 0u;
+             i < sizeof(denied_exec_states) / sizeof(denied_exec_states[0]);
+             ++i) {
+            atomic_store_explicit(&lifecycle_probe.exec_state,
+                                  denied_exec_states[i], memory_order_release);
+            if (thread_process_runnable(&probe) ||
+                thread_ineligible_state(&probe) != PROS_THREAD_DEAD)
+                return -11;
+        }
 
-        /* A failed ELF rollback poisons the process permanently. */
-        atomic_store_explicit(&poisoned_process.exec_state, PROS_EXEC_POISONED,
+        atomic_store_explicit(&lifecycle_probe.exec_state, PROS_EXEC_EMPTY,
                               memory_order_release);
-        if (thread_process_runnable(&probe) ||
-            thread_ineligible_state(&probe) != PROS_THREAD_DEAD)
+        if (!thread_process_runnable(&probe))
             return -12;
+        atomic_store_explicit(&lifecycle_probe.exec_state, PROS_EXEC_SPENT,
+                              memory_order_release);
+        if (!thread_process_runnable(&probe))
+            return -13;
+
         probe.process = saved_process;
         probe.owner_kind = PROS_THREAD_OWNER_KERNEL;
     }
