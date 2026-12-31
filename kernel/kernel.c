@@ -4999,8 +4999,15 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                     "/rootfs-syscall-test.txt", init_process.fs_uid,
                     init_process.fs_gid) != PROS_VFS_OK ||
                 vfs_kernel_chmod(init_process.root_mount,
-                    "/rootfs-syscall-test.txt", 0600u) != PROS_VFS_OK) {
-                native_storage_fail("RootFS syscall acceptance fixture metadata", -33);
+                    "/rootfs-syscall-test.txt", 0600u) != PROS_VFS_OK ||
+                vfs_kernel_mkdir(init_process.root_mount,
+                    "/rootfs-no-search") != PROS_VFS_OK ||
+                vfs_kernel_chown(init_process.root_mount,
+                    "/rootfs-no-search", init_process.fs_uid,
+                    init_process.fs_gid) != PROS_VFS_OK ||
+                vfs_kernel_chmod(init_process.root_mount,
+                    "/rootfs-no-search", 0600u) != PROS_VFS_OK) {
+                native_storage_fail("RootFS syscall acceptance fixture metadata/search denial", -33);
             }
             native_rootfs_syscall_fixture_ready = 1u;
         }
@@ -5859,6 +5866,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         static const char syscall_original[] = "rootfs";
         static const char syscall_suffix[] = "-io";
         static const char syscall_create_payload[] = "new";
+        static const char syscall_missing_path[] = "rootfs-syscall-missing.txt";
+        static const char syscall_no_search_path[] = "rootfs-no-search";
         volatile uint8_t *fixture = (volatile uint8_t *)(uintptr_t)user_data_page;
         fixture[112] = 1u;
         for (uint32_t i = 0u; i < sizeof(syscall_path); ++i)
@@ -5875,6 +5884,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             fixture[256u + i] = (uint8_t)syscall_create_payload[i];
         for (uint32_t i = 0u; i < sizeof(syscall_dir_path); ++i)
             fixture[300u + i] = (uint8_t)syscall_dir_path[i];
+        for (uint32_t i = 0u; i < sizeof(syscall_missing_path); ++i)
+            fixture[384u + i] = (uint8_t)syscall_missing_path[i];
+        for (uint32_t i = 0u; i < sizeof(syscall_no_search_path); ++i)
+            fixture[416u + i] = (uint8_t)syscall_no_search_path[i];
     }
 
     if (address_space_map_user_page_owned(&init_process.address_space,
