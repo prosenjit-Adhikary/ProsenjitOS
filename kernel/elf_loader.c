@@ -354,27 +354,53 @@ int pros_elf_unload(struct pros_process *process,
     return PROS_ELF_OK;
 }
 
+static void pros_elf_verified_snapshot_release(
+    const uint8_t *snapshot, uint64_t length)
+{
+    if (!snapshot)
+        return;
+    uint8_t *owned = (uint8_t *)(uintptr_t)snapshot;
+    for (uint64_t i = 0u; i < length; ++i)
+        owned[i] = 0u;
+    kfree(owned);
+}
+
 int pros_elf_load_init_authorized(
     struct pros_process *process, const uint8_t *image, uint64_t size,
     struct pros_init_authorization *authorization,
     struct pros_elf_load_result *result)
 {
-    if (!process ||
-        !pros_init_authorization_consume(authorization, process, image, size))
-        return PROS_ELF_EPERM;
+    const uint8_t *verified_image = 0;
+    uint64_t verified_size = 0u;
 
-    /* The consumed token pins this process; LOADING excludes exit/publication. */
-    if (process_exec_load_begin(process) != 0) {
+    if (!process ||
+        !pros_init_authorization_consume(authorization, process, image, size,
+                                         &verified_image, &verified_size))
+        return PROS_ELF_EPERM;
+    if (!verified_image || verified_size != size) {
+        pros_elf_verified_snapshot_release(verified_image, verified_size);
         (void)object_release(&process->object);
         return PROS_ELF_EPERM;
     }
-    int rc = pros_elf_load(process, image, size, result);
+
+    /*
+     * The token transfers an immutable kernel-owned verified snapshot. Map
+     * only that snapshot; never return to the caller-owned staging buffer.
+     * The consumed token also pins this exact process until loading returns.
+     */
+    if (process_exec_load_begin(process) != 0) {
+        pros_elf_verified_snapshot_release(verified_image, verified_size);
+        (void)object_release(&process->object);
+        return PROS_ELF_EPERM;
+    }
+    int rc = pros_elf_load(process, verified_image, verified_size, result);
     if (rc == PROS_ELF_EROLLBACK) {
         if (process_exec_load_poison(process) != 0)
             rc = PROS_ELF_EPERM;
     } else if (process_exec_load_finish(process, rc == PROS_ELF_OK) != 0) {
         rc = PROS_ELF_EPERM;
     }
+    pros_elf_verified_snapshot_release(verified_image, verified_size);
     (void)object_release(&process->object);
     return rc;
 }
