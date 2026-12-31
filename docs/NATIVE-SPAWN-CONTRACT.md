@@ -82,7 +82,7 @@ Required correction before relying on wait/reap as a transactional primitive:
 6. Add fault-injection tests at each preflight and teardown boundary. For every rejected preflight, assert the process remains ZOMBIE and resources remain intact. For staged teardown, assert retry resumes without double-free, lost references, or stale PID visibility.
 7. Do not claim SMP safety for process lifecycle until concurrent lifecycle admission and ownership are independently synchronized.
 
-The staged reservation/process-progress implementation is being prepared on `feat/address-space-destroy-reservation-20261231`; it is not validated or merged yet. These are source-confirmed requirements, not proof that a normal execution currently fails.
+The staged reservation/process-progress implementation is implemented in Draft PR #1012 on `feat/address-space-destroy-reservation-clean-20261231`; exact-head validation is pending and it is not merged. These are source-confirmed requirements, not proof that a normal execution currently fails.
 
 ## Required lifecycle semantics
 
