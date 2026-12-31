@@ -8,6 +8,8 @@ CC_BIN="${CC:-cc}"
 SOURCES=(
   "$ROOT/user/desktop/window_manager.c"
   "$ROOT/user/desktop/window_manager_service.c"
+  "$ROOT/user/desktop/window_manager_input_bridge.c"
+  "$ROOT/user/desktop/keymap.c"
   "$ROOT/user/desktop/desktop_manager.c"
   "$ROOT/user/desktop/dml_runtime.c"
   "$ROOT/tests/window_manager_service_test.c"
