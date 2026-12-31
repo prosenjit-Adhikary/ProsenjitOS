@@ -184,3 +184,6 @@ This remains a synthetic trusted-provider fixture. Production publisher-key prov
 The public PROCESS_SPAWN ID 17 path now has a CPL3 close-failure recovery test: a one-shot provider-close failure must return EIO with a nonzero owner-bound cleanup token and no child PID; the caller must first prove a forged token is rejected with EPERM without consuming the real token, then release the retained VFS snapshot/mount state through PROCESS_SPAWN_CLEANUP_RETRY ID 18; only then may the same request be retried and publish a runnable child. The final child still executes its ELF entry at CPL3, verifies argv/envp, exits with status 37, and is reaped. Both ISO QEMU and Native BIOS QEMU require the cleanup-retry marker.
 
 This remains a synthetic trusted-provider regression, not production application trust provisioning.
+
+
+ELF validation regression coverage explicitly rejects PT_DYNAMIC, PT_INTERP, and PT_TLS as unsupported. The supported executable profile remains static ELF64 ET_EXEC; PIE, dynamic relocations, interpreter loading, TLS, and shared libraries are not supported.
