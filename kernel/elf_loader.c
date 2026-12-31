@@ -406,6 +406,102 @@ int pros_elf_load_init_authorized(
     return rc;
 }
 
+#if defined(PROSENJIT_TEST_BOOT)
+int pros_elf_authorized_snapshot_selftest(struct pros_process *process)
+{
+    uint8_t image[ELF_PAGE + 2u] = {0};
+    const uint64_t image_size = sizeof(image);
+    struct elf64_ehdr *eh = (struct elf64_ehdr *)image;
+    struct elf64_phdr *ph =
+        (struct elf64_phdr *)(image + sizeof(*eh));
+    struct pros_init_authorization authorization = {0};
+    struct pros_elf_load_result loaded = {0};
+    uint8_t *snapshot = 0;
+    uint64_t physical = 0u, flags = 0u;
+    int rc;
+
+    if (!process || process_state(process) != PROS_PROCESS_READY ||
+        process_exec_state(process) != PROS_EXEC_EMPTY ||
+        thread_process_has_live(process) != 0)
+        return -1;
+
+    eh->ident[0] = 0x7Fu;
+    eh->ident[1] = 'E';
+    eh->ident[2] = 'L';
+    eh->ident[3] = 'F';
+    eh->ident[4] = ELFCLASS64;
+    eh->ident[5] = ELFDATA2LSB;
+    eh->ident[6] = EV_CURRENT;
+    eh->ident[7] = ELFOSABI_SYSV;
+    eh->type = ET_EXEC;
+    eh->machine = EM_X86_64;
+    eh->version = EV_CURRENT;
+    eh->entry = ELF_TEST_CODE_VA;
+    eh->phoff = sizeof(*eh);
+    eh->ehsize = sizeof(*eh);
+    eh->phentsize = sizeof(*ph);
+    eh->phnum = 1u;
+
+    ph->type = PT_LOAD;
+    ph->flags = PF_R | PF_X;
+    ph->offset = ELF_PAGE;
+    ph->vaddr = ELF_TEST_CODE_VA;
+    ph->filesz = 2u;
+    ph->memsz = ELF_PAGE;
+    ph->align = ELF_PAGE;
+    image[ELF_PAGE] = 0x90u;
+    image[ELF_PAGE + 1u] = 0xC3u;
+
+    if (pros_elf_validate(image, image_size) != PROS_ELF_OK)
+        return -2;
+
+    snapshot = (uint8_t *)kmalloc(image_size);
+    if (!snapshot)
+        return -3;
+    for (uint64_t i = 0u; i < image_size; ++i)
+        snapshot[i] = image[i];
+
+    rc = pros_init_manifest_test_issue_snapshot(
+        &authorization, process, image, snapshot, image_size);
+    if (rc != 0) {
+        pros_elf_verified_snapshot_release(snapshot, image_size);
+        return -4;
+    }
+
+    /*
+     * The source staging bytes are changed after token issue. Successful
+     * authorized mapping must still contain the exact verified snapshot.
+     */
+    image[ELF_PAGE] = 0xCCu;
+    image[ELF_PAGE + 1u] = 0xCCu;
+    rc = pros_elf_load_init_authorized(process, image, image_size,
+                                       &authorization, &loaded);
+    if (rc != PROS_ELF_OK)
+        return -5;
+    if (process_exec_state(process) != PROS_EXEC_AUTHORIZED ||
+        address_space_translate_user(&process->address_space,
+            ELF_TEST_CODE_VA, &physical, &flags) != 0 ||
+        !(flags & PROSENJIT_PAGE_USER) ||
+        (flags & (PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX)) != 0u ||
+        ((const uint8_t *)(uintptr_t)physical)[0] != 0x90u ||
+        ((const uint8_t *)(uintptr_t)physical)[1] != 0xC3u ||
+        ((const uint8_t *)(uintptr_t)physical)[0] == image[ELF_PAGE])
+        return -6;
+
+    rc = pros_elf_unload(process, &loaded);
+    if (rc != PROS_ELF_OK ||
+        process_exec_state(process) != PROS_EXEC_SPENT ||
+        process->user_entry != 0u || process->user_stack_top != 0u ||
+        address_space_translate_user(&process->address_space,
+            ELF_TEST_CODE_VA, &physical, &flags) == 0 ||
+        address_space_translate_user(&process->address_space,
+            PROSENJIT_USER_STACK_VA, &physical, &flags) == 0)
+        return -7;
+
+    return 0;
+}
+#endif
+
 int pros_elf_selftest(void)
 {
     uint8_t image[ELF_PAGE + 16u] = {0};
