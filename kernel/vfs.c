@@ -1447,7 +1447,6 @@ static int vfs_process_path_lookup_ctx(
     if (!mount || !process_root || !process_cwd || !path || !result ||
         !auth || path[0] == '\0')
         return PROS_VFS_EINVAL;
-    *result = 0;
 
     rc = vfs_namespace_operation_enter(mount);
     if (rc != PROS_VFS_OK)
@@ -2518,7 +2517,7 @@ int vfs_process_dir_open(struct pros_vfs_mount *mount,
     if (rc != PROS_VFS_OK)
         return rc;
     rc = vfs_process_path_lookup_ctx(mount, process_root, process_cwd,
-                                     path, &vnode, &auth);
+                                     path, &vnode, &auth, 0);
     if (rc != PROS_VFS_OK)
         return rc;
     if (!vnode || vnode->type != PROS_VFS_NODE_DIRECTORY) {
@@ -3094,33 +3093,33 @@ static int vfs_vnode_api_selftest(void)
     found = 0;
     if (vfs_process_path_lookup_ctx(&mount, &etc_node, &nested_node,
                                     "/config", &found,
-                                    &vfs_kernel_credentials) != PROS_VFS_OK ||
+                                    &vfs_kernel_credentials, 0) != PROS_VFS_OK ||
         found != &config_node)
         return -1047;
     vfs_vnode_put(found);
     found = 0;
     if (vfs_process_path_lookup_ctx(&mount, &etc_node, &nested_node,
                                     "../config", &found,
-                                    &vfs_kernel_credentials) != PROS_VFS_OK ||
+                                    &vfs_kernel_credentials, 0) != PROS_VFS_OK ||
         found != &config_node)
         return -1048;
     vfs_vnode_put(found);
     found = 0;
     if (vfs_process_path_lookup_ctx(&mount, &etc_node, &nested_node,
                                     "../../config", &found,
-                                    &vfs_kernel_credentials) != PROS_VFS_OK ||
+                                    &vfs_kernel_credentials, 0) != PROS_VFS_OK ||
         found != &config_node)
         return -1049;
     vfs_vnode_put(found);
     found = &hello_node;
     if (vfs_process_path_lookup_ctx(&mount, &etc_node, &nested_node,
                                     "../../hello.txt", &found,
-                                    &vfs_kernel_credentials) !=
+                                    &vfs_kernel_credentials, 0) !=
             PROS_VFS_ENOENT || found != &hello_node)
         return -10491;
     if (vfs_process_path_lookup_ctx(&mount, &etc_node, &root,
                                     "/config", &found,
-                                    &vfs_kernel_credentials) !=
+                                    &vfs_kernel_credentials, 0) !=
             PROS_VFS_EPERM || found != &hello_node)
         return -10492;
 
