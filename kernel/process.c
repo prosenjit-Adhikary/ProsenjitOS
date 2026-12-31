@@ -1051,6 +1051,7 @@ int process_chdir(struct pros_process *process, const char *path)
     struct pros_vfs_vnode *target = 0;
     struct pros_vfs_vnode *old_owned_cwd = 0;
     uint64_t flags;
+    uint8_t namespace_locked = 0u;
     int rc;
 
     if (!process || !path)
@@ -1067,7 +1068,13 @@ int process_chdir(struct pros_process *process, const char *path)
     rc = vfs_process_chdir_lookup(mount, root, cwd, path, &target);
     if (rc != PROS_VFS_OK)
         goto out;
+    namespace_locked = 1u;
 
+    /*
+     * Keep namespace admission through the process-registry commit. This
+     * serializes the final root/permission validation with rename/chmod and
+     * prevents the resolved directory moving outside process_root pre-commit.
+     */
     rc = PROS_VFS_EBUSY;
     flags = pros_ticket_lock_acquire(&process_registry_lock);
     if (process_is_registered_locked(process) && process_is_active(process) &&
@@ -1081,10 +1088,14 @@ int process_chdir(struct pros_process *process, const char *path)
     }
     pros_ticket_lock_release(&process_registry_lock, flags);
 
+    vfs_process_chdir_lookup_end(mount);
+    namespace_locked = 0u;
     if (old_owned_cwd && vfs_vnode_put(old_owned_cwd) != PROS_VFS_OK)
         rc = PROS_VFS_EIO;
 
 out:
+    if (namespace_locked)
+        vfs_process_chdir_lookup_end(mount);
     if (target && vfs_vnode_put(target) != PROS_VFS_OK && rc == PROS_VFS_OK)
         rc = PROS_VFS_EIO;
     if (cwd && vfs_vnode_put(cwd) != PROS_VFS_OK && rc == PROS_VFS_OK)
