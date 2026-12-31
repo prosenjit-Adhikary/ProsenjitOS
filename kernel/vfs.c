@@ -1545,6 +1545,226 @@ static int vfs_process_path_lookup_ctx(
     return rc;
 }
 
+
+enum vfs_process_namespace_operation {
+    VFS_PROCESS_MKDIR = 1,
+    VFS_PROCESS_UNLINK = 2,
+    VFS_PROCESS_RMDIR = 3,
+};
+
+/*
+ * Resolve and mutate a single child of a process-rooted directory. Parent
+ * lookup deliberately retains namespace_busy until the provider callback
+ * commits, so rename/unlink cannot move the checked parent between lookup
+ * and mutation. Absolute paths begin at process_root; relative paths begin
+ * at process_cwd. The root itself and the cwd ancestry are never removable.
+ */
+static int vfs_process_namespace_mutate(
+    struct pros_vfs_mount *mount,
+    struct pros_vfs_vnode *process_root,
+    struct pros_vfs_vnode *process_cwd,
+    const char *path,
+    enum vfs_process_namespace_operation operation)
+{
+    struct pros_vfs_credentials auth;
+    struct pros_vfs_vnode *parent = 0;
+    struct pros_vfs_vnode *target = 0;
+    struct pros_vfs_vnode *created = 0;
+    char parent_path[PROS_VFS_PATH_MAX + 1u];
+    char name[PROS_VFS_NAME_MAX + 1u];
+    uint32_t length = 0u;
+    uint32_t last_slash = UINT32_MAX;
+    uint32_t name_start;
+    uint32_t name_length;
+    int namespace_locked = 0;
+    int rc;
+
+    if (!mount || !process_root || !process_cwd || !path ||
+        (operation != VFS_PROCESS_MKDIR &&
+         operation != VFS_PROCESS_UNLINK &&
+         operation != VFS_PROCESS_RMDIR))
+        return PROS_VFS_EINVAL;
+    if (mount->read_only)
+        return PROS_VFS_EPERM;
+    rc = vfs_get_current_credentials(&auth);
+    if (rc != PROS_VFS_OK)
+        return rc;
+
+    while (length < PROS_VFS_PATH_MAX && path[length] != '\0') {
+        if (path[length] == '/')
+            last_slash = length;
+        ++length;
+    }
+    if (length == 0u)
+        return PROS_VFS_EINVAL;
+    if (length == PROS_VFS_PATH_MAX)
+        return PROS_VFS_EOVERFLOW;
+    if (path[length - 1u] == '/')
+        return PROS_VFS_EINVAL;
+
+    name_start = last_slash == UINT32_MAX ? 0u : last_slash + 1u;
+    name_length = length - name_start;
+    if (name_length == 0u)
+        return PROS_VFS_EINVAL;
+    if (name_length > PROS_VFS_NAME_MAX)
+        return PROS_VFS_EOVERFLOW;
+    for (uint32_t i = 0u; i < name_length; ++i) {
+        char ch = path[name_start + i];
+        if (ch == '/')
+            return PROS_VFS_EINVAL;
+        name[i] = ch;
+    }
+    name[name_length] = '\0';
+    if ((name_length == 1u && name[0] == '.') ||
+        (name_length == 2u && name[0] == '.' && name[1] == '.'))
+        return PROS_VFS_EINVAL;
+
+    if (last_slash == UINT32_MAX) {
+        parent_path[0] = '.';
+        parent_path[1] = '\0';
+    } else if (last_slash == 0u) {
+        parent_path[0] = '/';
+        parent_path[1] = '\0';
+    } else {
+        for (uint32_t i = 0u; i < last_slash; ++i)
+            parent_path[i] = path[i];
+        parent_path[last_slash] = '\0';
+    }
+
+    rc = vfs_process_path_lookup_ctx(mount, process_root, process_cwd,
+                                     parent_path, &parent, &auth, 1, 1);
+    if (rc != PROS_VFS_OK)
+        return rc;
+    namespace_locked = 1;
+
+    if (!parent || parent->type != PROS_VFS_NODE_DIRECTORY ||
+        !parent->ops) {
+        rc = PROS_VFS_ENOTDIR;
+        goto out;
+    }
+    rc = vfs_vnode_authorize(parent, &auth,
+                             PROS_VFS_ACCESS_WRITE |
+                             PROS_VFS_ACCESS_EXECUTE);
+    if (rc != PROS_VFS_OK)
+        goto out;
+
+    if (operation == VFS_PROCESS_MKDIR) {
+        if (!parent->ops->mkdir) {
+            rc = PROS_VFS_ENOSYS;
+            goto out;
+        }
+        rc = parent->ops->mkdir(parent, name, &created, &auth);
+        if (rc == PROS_VFS_OK &&
+            (!created || !created->initialized ||
+             created->mount != mount ||
+             created->type != PROS_VFS_NODE_DIRECTORY ||
+             created->parent != parent))
+            rc = PROS_VFS_EIO;
+        if (created) {
+            (void)vfs_vnode_put(created);
+            created = 0;
+        }
+        if (rc == PROS_VFS_OK)
+            ++health_mkdir_count;
+        goto out;
+    }
+
+    if (!parent->ops->lookup) {
+        rc = PROS_VFS_ENOSYS;
+        goto out;
+    }
+    rc = parent->ops->lookup(parent, name, &target);
+    if (rc != PROS_VFS_OK)
+        goto out;
+    if (!target || !target->initialized || target->mount != mount ||
+        target->parent != parent) {
+        if (target && target->initialized)
+            (void)vfs_vnode_put(target);
+        target = 0;
+        rc = PROS_VFS_EIO;
+        goto out;
+    }
+
+    if (target == process_root) {
+        rc = PROS_VFS_EPERM;
+        goto out;
+    }
+    if (operation == VFS_PROCESS_UNLINK) {
+        if (target->type == PROS_VFS_NODE_DIRECTORY) {
+            rc = PROS_VFS_EISDIR;
+            goto out;
+        }
+        if (target->type != PROS_VFS_NODE_FILE) {
+            rc = PROS_VFS_EINVAL;
+            goto out;
+        }
+        if (!parent->ops->unlink) {
+            rc = PROS_VFS_ENOSYS;
+            goto out;
+        }
+        rc = parent->ops->unlink(parent, name, &auth);
+        if (rc == PROS_VFS_OK)
+            ++health_unlink_count;
+    } else {
+        if (target->type != PROS_VFS_NODE_DIRECTORY) {
+            rc = PROS_VFS_ENOTDIR;
+            goto out;
+        }
+        /* A directory containing cwd (including cwd itself) cannot be removed. */
+        if (vfs_vnode_within_root(target, process_cwd) == PROS_VFS_OK) {
+            rc = PROS_VFS_EBUSY;
+            goto out;
+        }
+        if (!parent->ops->rmdir) {
+            rc = PROS_VFS_ENOSYS;
+            goto out;
+        }
+        rc = parent->ops->rmdir(parent, name, &auth);
+        if (rc == PROS_VFS_OK)
+            ++health_rmdir_count;
+    }
+
+out:
+    if (target)
+        (void)vfs_vnode_put(target);
+    if (created)
+        (void)vfs_vnode_put(created);
+    if (parent)
+        (void)vfs_vnode_put(parent);
+    if (namespace_locked)
+        vfs_process_chdir_lookup_end(mount);
+    if (rc != PROS_VFS_OK)
+        vfs_health_error(rc);
+    return rc;
+}
+
+int vfs_process_mkdir(struct pros_vfs_mount *mount,
+                      struct pros_vfs_vnode *process_root,
+                      struct pros_vfs_vnode *process_cwd,
+                      const char *path)
+{
+    return vfs_process_namespace_mutate(mount, process_root, process_cwd,
+                                        path, VFS_PROCESS_MKDIR);
+}
+
+int vfs_process_unlink(struct pros_vfs_mount *mount,
+                       struct pros_vfs_vnode *process_root,
+                       struct pros_vfs_vnode *process_cwd,
+                       const char *path)
+{
+    return vfs_process_namespace_mutate(mount, process_root, process_cwd,
+                                        path, VFS_PROCESS_UNLINK);
+}
+
+int vfs_process_rmdir(struct pros_vfs_mount *mount,
+                      struct pros_vfs_vnode *process_root,
+                      struct pros_vfs_vnode *process_cwd,
+                      const char *path)
+{
+    return vfs_process_namespace_mutate(mount, process_root, process_cwd,
+                                        path, VFS_PROCESS_RMDIR);
+}
+
 int vfs_process_path_lookup(struct pros_vfs_mount *mount,
                             struct pros_vfs_vnode *process_root,
                             struct pros_vfs_vnode *process_cwd,
