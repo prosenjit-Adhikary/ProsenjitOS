@@ -975,7 +975,7 @@ int pros_elf_load_with_args(struct pros_process *process,
         uint64_t physical = 0u, flags = 0u;
         for (uint32_t i = 0u; i < sizeof(oversized_arg); ++i)
             oversized_arg[i] = 'A';
-        oversized_arg[sizeof(oversized_arg) - 1u] = '\\0';
+        oversized_arg[sizeof(oversized_arg) - 1u] = '\0';
         if (process_init(&process, 0xE1F5u, PROS_SECURITY_LIMITED) != 0)
             return -23;
         int rc = pros_elf_load_with_args(&process, image, data_off + 2u,
