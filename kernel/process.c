@@ -1228,8 +1228,8 @@ int process_stat(struct pros_process *process, const char *path,
     return rc;
 }
 
-int process_rename(struct pros_process *process, const char *old_path,
-                   const char *new_path)
+int process_rename(struct pros_process *process, char *old_path,
+                   char *new_path)
 {
     struct pros_vfs_mount *mount = 0;
     struct pros_vfs_vnode *root = 0;
