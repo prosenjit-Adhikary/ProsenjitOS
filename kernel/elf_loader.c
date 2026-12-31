@@ -230,6 +230,9 @@ int pros_elf_unload(struct pros_process *process,
     if (!process || !result || !process->address_space.root ||
         (process->state != PROS_PROCESS_NEW &&
          process->state != PROS_PROCESS_READY) ||
+        (process_exec_state(process) != PROS_EXEC_EMPTY &&
+         process_exec_state(process) != PROS_EXEC_AUTHORIZED &&
+         process_exec_state(process) != PROS_EXEC_SPENT) ||
         process->reaping || thread_process_has_live(process) ||
         result->image_start < ELF_PAGE ||
         result->image_start >= result->image_end ||
@@ -284,7 +287,7 @@ int pros_elf_unload(struct pros_process *process,
 
     process->user_entry = 0u;
     process->user_stack_top = 0u;
-    process->exec_authorized = 0u;
+    __atomic_store_n(&process->exec_state, PROS_EXEC_SPENT,\n                     __ATOMIC_RELEASE);
     *result = (struct pros_elf_load_result){0};
     return PROS_ELF_OK;
 }
