@@ -96,6 +96,9 @@ int process_dir_open(struct pros_process *process, const char *path,
 /* Open an existing file in the current process root/cwd; caller owns file storage. */
 int process_file_open(struct pros_process *process, const char *path,
                       uint32_t flags, struct pros_vfs_file *file);
+int process_mkdir(struct pros_process *process, const char *path);
+int process_unlink(struct pros_process *process, const char *path);
+int process_rmdir(struct pros_process *process, const char *path);
 int process_vfs_context_acquire(struct pros_process *process,
                                 struct pros_vfs_mount **mount_out,
                                 struct pros_vfs_vnode **root_out,
