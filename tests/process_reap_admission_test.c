@@ -718,11 +718,11 @@ int main(void)
         process_unregister(&parent_process) != 0)
         return 1;
 
-    /* Four additional root-context lifecycle cases above each add one
-     * successful exit, wait/reap, and address-space destruction. */
-    if (atomic_load_explicit(&terminate_calls, memory_order_acquire) != 12u ||
-        atomic_load_explicit(&reap_calls, memory_order_acquire) != 13u ||
-        atomic_load_explicit(&destroy_calls, memory_order_acquire) != 12u) {
+    /* The complete fixture has ten successful process teardowns. The
+     * injected thread-reap failure is retried once, so reap is +1. */
+    if (atomic_load_explicit(&terminate_calls, memory_order_acquire) != 10u ||
+        atomic_load_explicit(&reap_calls, memory_order_acquire) != 11u ||
+        atomic_load_explicit(&destroy_calls, memory_order_acquire) != 10u) {
         fprintf(stderr,
                 "resource teardown accounting mismatch: terminate=%u reap=%u destroy=%u\n",
                 atomic_load_explicit(&terminate_calls, memory_order_acquire),
