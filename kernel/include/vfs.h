@@ -264,7 +264,7 @@ int vfs_process_stat(struct pros_vfs_mount *, struct pros_vfs_vnode *,
                      struct pros_vfs_vnode *, const char *,
                      struct pros_vfs_stat *);
 int vfs_process_rename(struct pros_vfs_mount *, struct pros_vfs_vnode *,
-                       struct pros_vfs_vnode *, const char *, const char *);
+                       struct pros_vfs_vnode *, char *, char *);
 /*
  * Kernel-internal process open with identity copied from a validated process
  * object. Never pass credentials originating in user memory.
