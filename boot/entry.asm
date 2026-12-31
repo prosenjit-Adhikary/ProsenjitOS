@@ -550,7 +550,29 @@ user_test_entry:
     test rax, rax
     jnz .rootfs_syscall_fail
 
-    mov byte [r14 + 120], 2 ; stage 2: open/read seeded file
+    ; A regular file cannot become the process cwd.
+    mov byte [r14 + 120], 2 ; stage 2: reject non-directory cwd
+    mov rax, 9
+    lea rdi, [r14 + 128]
+    int 0x80
+    cmp rax, -20                 ; PROSENJIT_SYSCALL_ENOTDIR
+    jne .rootfs_syscall_fail
+
+    ; A missing path preserves ENOENT instead of collapsing to EPERM.
+    mov rax, 9
+    lea rdi, [r14 + 384]
+    int 0x80
+    cmp rax, -2                  ; PROSENJIT_SYSCALL_ENOENT
+    jne .rootfs_syscall_fail
+
+    ; A directory without execute/search permission cannot become cwd.
+    mov rax, 9
+    lea rdi, [r14 + 416]
+    int 0x80
+    cmp rax, -13                 ; PROSENJIT_SYSCALL_EPERM
+    jne .rootfs_syscall_fail
+
+    mov byte [r14 + 120], 3 ; stage 3: open/read seeded file
     mov rax, 10
     lea rdi, [r14 + 128]
     mov rsi, 1                  ; PROSENJIT_OPEN_READ
