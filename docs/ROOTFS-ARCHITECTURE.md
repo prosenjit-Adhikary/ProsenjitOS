@@ -84,3 +84,6 @@ The additive CPL3 syscalls are `STAT (20)` and `RENAME (21)`. Existing syscall n
 ### Kernel-stack bounded syscall paths
 
 STAT and RENAME accept paths up to the VFS path limit, so the two RENAME path copies must not live in the already-bounded 32-KiB supervisor syscall stack. Two 4097-byte buffers are reserved in a static scratch pool indexed by each thread's unique kernel-stack slot. The access helper validates that the thread owns a live stack slot before exposing either buffer. A thread keeps its slot for its lifetime; a different live thread cannot share it, including when work migrates between CPUs. The scratch pool is static storage, not a heap allocation, and is reused only after the prior thread's stack slot is safely released.
+
+
+RENAME also splits the caller-owned old/new path buffers in place after copying final names into bounded name buffers. It therefore does not allocate a second pair of 4097-byte parent-path arrays inside the VFS call chain. These buffers are no longer needed in full-path form after the split, and remain owned by the calling thread until syscall completion.
