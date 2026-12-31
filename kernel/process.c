@@ -975,6 +975,15 @@ static int process_reap_resources_valid(struct pros_process *child)
         return -1;
     }
 
+    /*
+     * A shared root/cwd vnode represents two independently owned references.
+     * Validate the combined minimum before the first put, otherwise the cwd
+     * put could destroy the vnode and make the root put permanently unretryable.
+     */
+    if (child->root_vnode && child->root_vnode == child->cwd_vnode &&
+        __atomic_load_n(&child->root_vnode->refcount, __ATOMIC_ACQUIRE) < 2u)
+        return -1;
+
     if (child->root_vnode &&
         (!child->root_vnode->initialized || !child->root_vnode->ops ||
          child->root_vnode->mount != child->root_mount ||
