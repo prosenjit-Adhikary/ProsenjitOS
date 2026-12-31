@@ -857,12 +857,16 @@ static int thread_process_runnable(const struct pros_thread *thread) {
 
     const struct pros_process *process = thread->process;
     uint32_t state = process_state(process);
+    uint8_t exec_state = process_exec_state(process);
 
     /* Reaping closes scheduler admission before another CPU can pick a
-     * process-owned thread, even while the process state remains RUNNING. */
+     * process-owned thread, even while the process state remains RUNNING.
+     * POISONED is terminal: incomplete executable rollback must never leave
+     * an already-queued process thread eligible for CPL3 execution. */
     if (__atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u ||
         atomic_load_explicit(&process->quarantined,
                              memory_order_acquire) != 0u ||
+        exec_state == PROS_EXEC_POISONED ||
         (state != PROS_PROCESS_READY && state != PROS_PROCESS_RUNNING))
         return 0;
     return 1;
@@ -877,6 +881,9 @@ static uint32_t thread_ineligible_state(const struct pros_thread *thread) {
         !thread->process)
         return PROS_THREAD_DEAD;
     uint32_t state = process_state(thread->process);
+    if (process_exec_state(thread->process) == PROS_EXEC_POISONED ||
+        state == PROS_PROCESS_DEAD || state == PROS_PROCESS_ZOMBIE)
+        return PROS_THREAD_DEAD;
     return (atomic_load_explicit(&thread->process->quarantined,
                                  memory_order_acquire) != 0u ||
             state == PROS_PROCESS_BLOCKED)
