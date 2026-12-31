@@ -42,6 +42,7 @@ enum pros_filesystem_type {
 
 struct pros_vfs_file;
 struct pros_vfs_vnode;
+struct pros_process;
 
 struct pros_vfs_exec_snapshot {
     uint8_t *data;
