@@ -1382,6 +1382,7 @@ static int process_selftest_run(void)
     struct pros_process child;
     int32_t exit_code = 0;
     int staged_registered = 0;
+    int duplicate_created = 0;
     int staged_error = 0;
 
     if (process_manager_init() != 0)
@@ -1408,8 +1409,12 @@ static int process_selftest_run(void)
     }
 
     if (process_create(0, &duplicate_candidate, staged.pid,
-                      PROS_SECURITY_LIMITED) == 0 ||
-        process_state(&staged) != PROS_PROCESS_NEW ||
+                       PROS_SECURITY_LIMITED) == 0) {
+        duplicate_created = 1;
+        staged_error = -23;
+        goto staged_cleanup;
+    }
+    if (process_state(&staged) != PROS_PROCESS_NEW ||
         process_lookup(staged.pid) != 0 ||
         staged.address_space.root == 0) {
         staged_error = -23;
@@ -1426,6 +1431,11 @@ static int process_selftest_run(void)
     goto staged_complete;
 
 staged_cleanup:
+    if (duplicate_created) {
+        duplicate_candidate.state = PROS_PROCESS_DEAD;
+        if (process_release_resources(&duplicate_candidate) == 0)
+            (void)process_unregister(&duplicate_candidate);
+    }
     if (staged_registered) {
         staged.state = PROS_PROCESS_DEAD;
         if (process_release_resources(&staged) == 0)
