@@ -49,7 +49,7 @@ class ManifestToolTests(unittest.TestCase):
         self.assertEqual(len(manifest), 160)
         self.assertEqual(manifest[:8], b"PROSINIT")
         self.assertEqual(struct.unpack_from("<HHIHH", manifest, 8),
-                         (1, 160, 160, 1, 0))
+                         (2, 160, 160, 1, 1))
         self.assertEqual(struct.unpack_from("<QIIQ", manifest, 20),
                          (len(self.payload), 1, 0, 7))
         self.assertEqual(manifest[44:60], bytes.fromhex(self.key_id))
@@ -61,7 +61,9 @@ class ManifestToolTests(unittest.TestCase):
         message = self.root / "message"
         signature = self.root / "signature"
         public = self.root / "public.pem"
-        message.write_bytes(b"ProsenjitOS:init-manifest:v1\0" + manifest[:96])
+        message.write_bytes(
+            b"ProsenjitOS:execution-manifest:v2:INIT_IMAGE\0" + manifest[:96]
+        )
         signature.write_bytes(manifest[96:])
         subprocess.run(["openssl", "pkey", "-in", str(self.key),
                         "-pubout", "-out", str(public)], check=True, capture_output=True)

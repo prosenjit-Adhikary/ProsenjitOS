@@ -39,6 +39,7 @@ static void make_manifest(uint8_t bytes[PROS_INIT_MANIFEST_BYTES],
     put_le16(bytes + 10u, PROS_INIT_MANIFEST_BYTES);
     put_le32(bytes + 12u, PROS_INIT_MANIFEST_BYTES);
     put_le16(bytes + 16u, PROS_INIT_MANIFEST_ALGORITHM_ED25519);
+    put_le16(bytes + 18u, PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE);
     put_le64(bytes + 20u, image_length);
     put_le32(bytes + 28u, 1u);
     put_le32(bytes + 32u, 0u);
@@ -67,7 +68,8 @@ int main(void)
     if (pros_init_manifest_parse(bytes, sizeof(bytes), &parsed) !=
         PROS_INIT_MANIFEST_OK)
         return 1;
-    if (parsed.image_bytes != sizeof(image) || parsed.abi_major != 1u ||
+    if (parsed.purpose != PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE ||
+        parsed.image_bytes != sizeof(image) || parsed.abi_major != 1u ||
         parsed.abi_minor != 0u || parsed.release_sequence != 1u ||
         parsed.canonical_length != PROS_INIT_MANIFEST_SIGNATURE_OFFSET)
         return 2;
@@ -112,6 +114,23 @@ int main(void)
                 PROS_INIT_MANIFEST_EABI_UNSUPPORTED)
             return 32;
     }
+    /* Only INIT_IMAGE is enabled here; all known other purposes deny. */
+    {
+        uint8_t other_purpose[PROS_INIT_MANIFEST_BYTES];
+        for (uint32_t i = 0u; i < sizeof(bytes); ++i)
+            other_purpose[i] = bytes[i];
+        put_le16(other_purpose + 18u, PROS_INIT_MANIFEST_PURPOSE_NATIVE_APP);
+        if (pros_init_manifest_parse(other_purpose, sizeof(other_purpose),
+                                     &parsed) != PROS_INIT_MANIFEST_OK ||
+            pros_init_manifest_verify(&parsed, image, sizeof(image)) !=
+                PROS_INIT_MANIFEST_EKEY_POLICY)
+            return 33;
+        put_le16(other_purpose + 18u, 0xFFFFu);
+        if (!expect_error(other_purpose, sizeof(other_purpose),
+                          PROS_INIT_MANIFEST_EPURPOSE))
+            return 34;
+    }
+
     /* Rebind parsed to the long-lived original buffer; trusted_bytes was scoped above. */
     if (pros_init_manifest_parse(bytes, sizeof(bytes), &parsed) !=
         PROS_INIT_MANIFEST_OK)
@@ -127,7 +146,7 @@ int main(void)
         return 5;
     {
         static const uint8_t expected_domain[] =
-            "ProsenjitOS:init-manifest:v1";
+            "ProsenjitOS:execution-manifest:v2:INIT_IMAGE";
         const uint32_t domain_length = (uint32_t)sizeof(expected_domain);
         if (message_length != PROS_INIT_MANIFEST_SIGNATURE_MESSAGE_MAX ||
             message_length != domain_length +
@@ -163,7 +182,7 @@ int main(void)
         bad[0] ^= 1u;
         if (!expect_error(bad, sizeof(bad), PROS_INIT_MANIFEST_EMAGIC)) return 11;
         for (uint32_t i = 0u; i < sizeof(bytes); ++i) bad[i] = bytes[i];
-        put_le16(bad + 8u, 2u);
+        put_le16(bad + 8u, 1u);
         if (!expect_error(bad, sizeof(bad), PROS_INIT_MANIFEST_EVERSION)) return 12;
         for (uint32_t i = 0u; i < sizeof(bytes); ++i) bad[i] = bytes[i];
         put_le16(bad + 10u, 159u);
@@ -175,8 +194,8 @@ int main(void)
         put_le16(bad + 16u, 2u);
         if (!expect_error(bad, sizeof(bad), PROS_INIT_MANIFEST_EALGORITHM)) return 15;
         for (uint32_t i = 0u; i < sizeof(bytes); ++i) bad[i] = bytes[i];
-        bad[18] = 1u;
-        if (!expect_error(bad, sizeof(bad), PROS_INIT_MANIFEST_ERESERVED)) return 16;
+        put_le16(bad + 18u, 0u);
+        if (!expect_error(bad, sizeof(bad), PROS_INIT_MANIFEST_EPURPOSE)) return 16;
         for (uint32_t i = 0u; i < sizeof(bytes); ++i) bad[i] = bytes[i];
         bad[92] = 1u;
         if (!expect_error(bad, sizeof(bad), PROS_INIT_MANIFEST_ERESERVED)) return 17;

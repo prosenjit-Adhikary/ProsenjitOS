@@ -4,11 +4,17 @@
 #include <stdint.h>
 
 /*
- * Fixed-width v1 init manifest. All integer fields are little-endian.
+ * Fixed-width v2 execution manifest. All integer fields are little-endian.
  * Parsing establishes structural validity only; it does not authenticate
  * the signer or authorize execution.
  */
-#define PROS_INIT_MANIFEST_VERSION 1u
+#define PROS_INIT_MANIFEST_VERSION 2u
+#define PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE 1u
+#define PROS_INIT_MANIFEST_PURPOSE_NATIVE_APP 2u
+#define PROS_INIT_MANIFEST_PURPOSE_DRIVER 3u
+#define PROS_INIT_MANIFEST_PURPOSE_PACKAGE 4u
+/* Raise only alongside an owner-signed release artifact. */
+#define PROS_INIT_MANIFEST_MIN_RELEASE_SEQUENCE_INIT_IMAGE 1u
 #define PROS_INIT_ABI_MAJOR 1u
 #define PROS_INIT_ABI_MINOR 0u
 #define PROS_INIT_MANIFEST_ALGORITHM_ED25519 1u
@@ -17,7 +23,7 @@
 #define PROS_INIT_MANIFEST_SIGNATURE_OFFSET 96u
 #define PROS_INIT_MANIFEST_BYTES 160u
 #define PROS_INIT_MANIFEST_MAX_IMAGE_BYTES (64u * 1024u * 1024u)
-#define PROS_INIT_MANIFEST_SIGNATURE_MESSAGE_MAX 125u
+#define PROS_INIT_MANIFEST_SIGNATURE_MESSAGE_MAX 141u
 
 enum pros_init_manifest_result {
     PROS_INIT_MANIFEST_OK = 0,
@@ -39,7 +45,9 @@ enum pros_init_manifest_result {
     PROS_INIT_MANIFEST_ECRYPTO = -16,
     PROS_INIT_MANIFEST_EIMAGE_MISMATCH = -17,
     PROS_INIT_MANIFEST_EABI_UNSUPPORTED = -18,
-    PROS_INIT_MANIFEST_ENOMEM = -19
+    PROS_INIT_MANIFEST_ENOMEM = -19,
+    PROS_INIT_MANIFEST_EPURPOSE = -20,
+    PROS_INIT_MANIFEST_EANTIROLLBACK = -21
 };
 
 /* Kernel-private single-use handle; zero-initialize before first authorization. */
@@ -50,6 +58,7 @@ struct pros_process;
 struct pros_init_manifest {
     uint16_t version;
     uint16_t algorithm;
+    uint16_t purpose;
     uint64_t image_bytes;
     uint32_t abi_major;
     uint32_t abi_minor;
@@ -102,6 +111,7 @@ int pros_init_authorization_consume(
     struct pros_init_authorization *authorization,
     const struct pros_process *target_process,
     const uint8_t *source_image, uint64_t image_length,
+    uint16_t expected_purpose,
     const uint8_t **verified_image_out,
     uint64_t *verified_length_out);
 
