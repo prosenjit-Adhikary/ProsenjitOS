@@ -952,14 +952,22 @@ ipc_receive_retry:
         }
 
         case PROSENJIT_SYS_STAT: {
+            struct pros_thread *thread;
             struct pros_process *process;
             struct pros_vfs_stat stat_result = {0};
             struct prosenjit_stat user_result = {0};
-            char path[PROS_VFS_PATH_MAX + 1u];
+            char *path;
             int copy_rc;
             int rc;
 
             if ((cpu_frame[1] & 3u) != 3u) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            thread = thread_current();
+            path = thread_syscall_path_buffer(thread, 0u);
+            if (!path || !thread ||
+                thread->owner_kind != PROS_THREAD_OWNER_PROCESS) {
                 registers[0] = PROSENJIT_SYSCALL_EPERM;
                 return;
             }
@@ -968,6 +976,12 @@ ipc_receive_retry:
                 registers[0] = PROSENJIT_SYSCALL_EPERM;
                 return;
             }
+            if (thread->process != process) {
+                (void)object_release(&process->object);
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            path[0] = '\0';
             copy_rc = syscall_copy_user_path(process, registers[5], path);
             if (copy_rc != 0 || path[0] == '\0') {
                 (void)object_release(&process->object);
@@ -1013,9 +1027,10 @@ ipc_receive_retry:
         }
 
         case PROSENJIT_SYS_RENAME: {
+            struct pros_thread *thread;
             struct pros_process *process;
-            char old_path[PROS_VFS_PATH_MAX + 1u];
-            char new_path[PROS_VFS_PATH_MAX + 1u];
+            char *old_path;
+            char *new_path;
             int old_copy_rc;
             int new_copy_rc;
             int rc;
@@ -1024,11 +1039,26 @@ ipc_receive_retry:
                 registers[0] = PROSENJIT_SYSCALL_EPERM;
                 return;
             }
+            thread = thread_current();
+            old_path = thread_syscall_path_buffer(thread, 0u);
+            new_path = thread_syscall_path_buffer(thread, 1u);
+            if (!old_path || !new_path || !thread ||
+                thread->owner_kind != PROS_THREAD_OWNER_PROCESS) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
             process = process_current_retain();
             if (!process) {
                 registers[0] = PROSENJIT_SYSCALL_EPERM;
                 return;
             }
+            if (thread->process != process) {
+                (void)object_release(&process->object);
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            old_path[0] = '\0';
+            new_path[0] = '\0';
             old_copy_rc = syscall_copy_user_path(process, registers[5],
                                                  old_path);
             new_copy_rc = old_copy_rc == 0
