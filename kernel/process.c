@@ -1053,8 +1053,8 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code)
 
         /* Stack teardown precedes address-space destruction and runs outside locks. */
         if (process_release_resources(child) != 0) {
-        process_reap_unclaim(child);
-        (void)object_release(&child->object);
+            process_reap_unclaim(child);
+            (void)object_release(&child->object);
             (void)object_release(&parent->object);
             return -4;
         }
