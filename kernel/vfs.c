@@ -1815,9 +1815,15 @@ int vfs_process_stat(struct pros_vfs_mount *mount,
     }
 
     if (rc == PROS_VFS_OK) {
-        if (vnode->ops && vnode->ops->get_metadata) {
+        if (vnode->ops &&
+            (vnode->ops->get_metadata_fresh || vnode->ops->get_metadata)) {
             struct pros_vfs_metadata metadata = {0};
-            rc = vnode->ops->get_metadata(vnode, &metadata);
+            int (*get_metadata)(struct pros_vfs_vnode *,
+                                struct pros_vfs_metadata *) =
+                vnode->ops->get_metadata_fresh
+                    ? vnode->ops->get_metadata_fresh
+                    : vnode->ops->get_metadata;
+            rc = get_metadata(vnode, &metadata);
             if (rc != PROS_VFS_OK) {
                 if (rc > 0)
                     rc = PROS_VFS_EIO;
