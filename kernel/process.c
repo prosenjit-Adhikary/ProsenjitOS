@@ -1408,9 +1408,21 @@ static int process_selftest_run(void)
         goto staged_cleanup;
     }
 
-    if (process_create(0, &duplicate_candidate, staged.pid,
-                       PROS_SECURITY_LIMITED) == 0) {
+    /* process_create() must reject the reserved PID before process_init()
+     * can clear caller-owned storage. A return-code-only assertion would miss
+     * an implementation that initializes the candidate and rejects it later. */
+    memset(&duplicate_candidate, 0xA5, sizeof(duplicate_candidate));
+    int duplicate_rc = process_create(0, &duplicate_candidate, staged.pid,
+                                      PROS_SECURITY_LIMITED);
+    if (duplicate_rc == 0)
         duplicate_created = 1;
+    for (size_t i = 0; i < sizeof(duplicate_candidate); ++i) {
+        if (((const unsigned char *)&duplicate_candidate)[i] != 0xA5u) {
+            staged_error = -24;
+            goto staged_cleanup;
+        }
+    }
+    if (duplicate_created) {
         staged_error = -23;
         goto staged_cleanup;
     }
