@@ -808,7 +808,7 @@ user_test_entry:
     lea rdi, [r14 + 1408]       ; source directory
     lea rsi, [r14 + 1088]       ; destination under /rootfs-syscall-dir
     int 0x80
-    cmp rax, -8                 ; ENOTSUP: stale cwd ancestry must not be possible
+    cmp rax, -95                ; ENOTSUP: stale cwd ancestry must not be possible
     jne .rootfs_syscall_fail
 
     mov rax, 21
