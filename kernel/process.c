@@ -117,8 +117,14 @@ static int process_is_registered_locked(const struct pros_process *process)
 static struct pros_process *process_lookup_locked(uint64_t pid)
 {
     for (struct pros_process *it = process_list; it; it = it->next) {
-        if (it->pid == pid &&
-            __atomic_load_n(&it->state, __ATOMIC_ACQUIRE) != PROS_PROCESS_DEAD &&
+        uint32_t state = __atomic_load_n(&it->state, __ATOMIC_ACQUIRE);
+        /*
+         * NEW processes may be registered while a native image and its first
+         * CPL3 thread are being prepared. Reserve their PID internally, but
+         * do not expose the incomplete process through ordinary PID lookup.
+         */
+        if (it->pid == pid && state != PROS_PROCESS_NEW &&
+            state != PROS_PROCESS_DEAD &&
             __atomic_load_n(&it->reaping, __ATOMIC_ACQUIRE) == 0u)
             return it;
     }
@@ -1370,12 +1376,32 @@ struct pros_process *process_current_retain(void)
 
 static int process_selftest_run(void)
 {
+    struct pros_process staged;
     struct pros_process parent;
     struct pros_process child;
     int32_t exit_code = 0;
 
     if (process_manager_init() != 0)
         return -1;
+
+    /*
+     * A staged NEW process reserves its PID but is not visible to normal
+     * lookup callers. Exercise both borrowed and retained lookup paths, then
+     * tear the fixture down through the ordinary dead-process unregister
+     * contract so the registry reference is proven to be released.
+     */
+    if (process_init(&staged, 1000u, PROS_SECURITY_LIMITED) != 0 ||
+        process_register(&staged) != 0)
+        return -20;
+    if (process_state(&staged) != PROS_PROCESS_NEW ||
+        process_lookup(staged.pid) != 0 ||
+        process_lookup_retain(staged.pid) != 0)
+        return -21;
+    staged.state = PROS_PROCESS_DEAD;
+    if (process_release_resources(&staged) != 0 ||
+        process_unregister(&staged) != 0)
+        return -22;
+
     if (process_create(0, &parent, 1001u, PROS_SECURITY_SUPER) != 0)
         return -2;
     if (parent.state != PROS_PROCESS_READY ||
