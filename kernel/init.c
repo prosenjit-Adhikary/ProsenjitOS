@@ -37,10 +37,11 @@ int pros_init_load(struct pros_process *process,
     struct pros_vfs_vnode *cwd = 0;
     struct pros_vfs_file image_file = {0};
     struct pros_vfs_file manifest_file = {0};
+    struct pros_vfs_exec_snapshot image_snapshot = {0};
     struct pros_init_manifest manifest = {0};
     struct pros_init_authorization authorization = {0};
     uint8_t manifest_bytes[PROS_INIT_MANIFEST_BYTES];
-    uint8_t *image = 0;
+    const uint8_t *image = 0;
     uint64_t image_length = 0u;
     uint64_t manifest_length = 0u;
     int image_open = 0;
@@ -60,8 +61,13 @@ int pros_init_load(struct pros_process *process,
         goto out;
     }
 
-    if (vfs_kernel_file_open(mount, "/init", PROS_VFS_O_READ,
-                             &image_file) != PROS_VFS_OK) {
+    /*
+     * Resolve /init within this process's root and use its own kernel-derived
+     * filesystem identity. The provider snapshot serializes the complete read
+     * against writes/truncates; these exact bytes are then verified and loaded.
+     */
+    if (vfs_process_exec_open_for_process(process, mount, root, cwd, "/init",
+                                          &image_file) != PROS_VFS_OK) {
         rc = PROS_INIT_ENOENT;
         goto out;
     }
@@ -79,26 +85,13 @@ int pros_init_load(struct pros_process *process,
                                                 : PROS_INIT_EFORMAT;
         goto out;
     }
-
-    image = (uint8_t *)kmalloc(image_length);
-    if (!image) {
-        rc = PROS_INIT_ENOMEM;
+    if (vfs_file_exec_snapshot(&image_file, PROS_INIT_IMAGE_MAX,
+                               &image_snapshot) != PROS_VFS_OK ||
+        !image_snapshot.data || image_snapshot.size != image_length) {
+        rc = PROS_INIT_EIO;
         goto out;
     }
-    {
-        uint64_t total = 0u;
-        while (total < image_length) {
-            uint32_t want = (uint32_t)((image_length - total) > 65536u
-                                       ? 65536u : image_length - total);
-            uint32_t got = 0u;
-            if (vfs_file_read(&image_file, image + total, want, &got) !=
-                    PROS_VFS_OK || got == 0u || got > want) {
-                rc = PROS_INIT_EIO;
-                goto out;
-            }
-            total += got;
-        }
-    }
+    image = image_snapshot.data;
     if (vfs_file_close(&image_file) != PROS_VFS_OK) {
         /* Keep ownership marked so the common cleanup path retries close. */
         rc = PROS_INIT_EIO;
@@ -160,8 +153,7 @@ out:
         (void)vfs_file_close(&image_file);
     if (manifest_open)
         (void)vfs_file_close(&manifest_file);
-    if (image)
-        kfree(image);
+    vfs_exec_snapshot_release(&image_snapshot);
     if (cwd)
         (void)vfs_vnode_put(cwd);
     if (root)

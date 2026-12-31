@@ -1776,6 +1776,48 @@ int vfs_process_exec_open(struct pros_vfs_mount *mount,
                                      path, file, &auth);
 }
 
+/*
+ * Kernel launchers may load a child before it is the CPU-current process.
+ * Derive credentials from that exact, live process rather than temporarily
+ * changing the CPU-local current-process/CR3 state or borrowing the parent.
+ */
+int vfs_process_exec_open_for_process(
+    struct pros_process *process,
+    struct pros_vfs_mount *mount,
+    struct pros_vfs_vnode *process_root,
+    struct pros_vfs_vnode *process_cwd,
+    const char *path,
+    struct pros_vfs_file *file)
+{
+    struct pros_vfs_credentials auth;
+    uint32_t state;
+
+    if (!process || !mount || !process_root || !process_cwd)
+        return PROS_VFS_EPERM;
+
+    state = process_state(process);
+    if (process->root_mount != mount || process->root_vnode != process_root ||
+        process->cwd_vnode != process_cwd ||
+        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&process->quarantined, __ATOMIC_ACQUIRE) != 0u ||
+        (state != PROS_PROCESS_READY && state != PROS_PROCESS_RUNNING) ||
+        !process->fs_identity_valid ||
+        process->fs_uid == UINT32_MAX || process->fs_gid == UINT32_MAX)
+        return PROS_VFS_EPERM;
+
+    auth.uid = process->fs_uid;
+    auth.gid = process->fs_gid;
+    auth.valid = 1u;
+    auth.privileged = 0u;
+    auth.reserved[0] = 0u;
+    auth.reserved[1] = 0u;
+    if (vfs_auth_context_validate(&auth) != PROS_VFS_OK)
+        return PROS_VFS_EPERM;
+
+    return vfs_process_exec_open_ctx(mount, process_root, process_cwd,
+                                     path, file, &auth);
+}
+
 static int vfs_unlink_ctx(struct pros_vfs_mount *mount, const char *path,
                           const struct pros_vfs_credentials *auth)
 {
