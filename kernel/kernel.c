@@ -101,6 +101,7 @@ static volatile uint32_t exception_dispatch_active;
 static volatile uint64_t *kernel_user_handoff_probe_counter;
 static volatile uint8_t *kernel_user_handoff_worker_marker;
 static volatile uint8_t *kernel_rootfs_syscall_marker;
+static volatile uint64_t *kernel_rootfs_syscall_error;
 
 /* Static storage keeps SMP teardown fixtures alive until every AP drops its
  * current-thread, TSS RSP0 and deferred stack-release ownership. */
@@ -3094,8 +3095,13 @@ void user_mode_test_complete(void) {
             ? __atomic_load_n(kernel_rootfs_syscall_marker, __ATOMIC_ACQUIRE)
             : 0u;
         if (stage != 0xA5u) {
+            uint64_t syscall_rc = kernel_rootfs_syscall_error
+                ? __atomic_load_n(kernel_rootfs_syscall_error, __ATOMIC_ACQUIRE)
+                : 0u;
             serial_write("ProsenjitOS: ERROR CPL3 persistent RootFS syscall acceptance failed at stage=");
             serial_hex64(stage);
+            serial_write(" rc=");
+            serial_hex64(syscall_rc);
             serial_write("\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
@@ -5977,7 +5983,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         (volatile uint8_t *)(uintptr_t)user_data_page + 8u;
     kernel_rootfs_syscall_marker =
         (volatile uint8_t *)(uintptr_t)user_data_page + 120u;
+    kernel_rootfs_syscall_error =
+        (volatile uint64_t *)(uintptr_t)(user_data_page + 4000u);
     __atomic_store_n(user_handoff_counter, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(kernel_rootfs_syscall_error, 0u, __ATOMIC_RELEASE);
     if (thread_set_user_handoff_probe(
             &init_process, user_handoff_counter) != 0) {
         serial_write("ProsenjitOS: ERROR CPL3 user handoff probe publication failed\n");
