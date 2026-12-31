@@ -21,6 +21,7 @@ static _Atomic uint32_t destroy_calls;
 static _Atomic int fail_next_thread_reap;
 static _Atomic int fail_vnode_put_countdown;
 static _Atomic int fail_next_address_space_destroy;
+static _Atomic int fail_next_address_space_reserve;
 
 static _Atomic int claim_result;
 static _Atomic int lookup_result;
@@ -145,6 +146,9 @@ int address_space_can_reserve_destroy(const struct pros_address_space *space)
 
 int address_space_destroy_reserve(struct pros_address_space *space)
 {
+    if (atomic_exchange_explicit(&fail_next_address_space_reserve, 0,
+                                 memory_order_acq_rel))
+        return -1;
     if (address_space_can_reserve_destroy(space) != 0)
         return -1;
     space->destroying = 1u;
@@ -376,6 +380,23 @@ int main(void)
             &(struct pros_vfs_vnode *){0}) == 0) {
         fprintf(stderr, "child root inheritance/zombie pre-reap failed\\n");
         return 1;
+    }
+    {
+        /* A reservation race must not release handles or process VFS refs. */
+        atomic_store_explicit(&fail_next_address_space_reserve, 1,
+                              memory_order_release);
+        int wait_rc = process_wait(&root_owner, 2007u, &observed);
+        if (wait_rc != -3 || observed != -1 ||
+            process_state(&root_child) != PROS_PROCESS_ZOMBIE ||
+            __atomic_load_n(&root_child.address_space_reap_reserved,
+                            __ATOMIC_ACQUIRE) != 0u ||
+            root_child.root_vnode != &rootfs_test_root ||
+            root_child.cwd_vnode != &rootfs_test_root ||
+            root_child.address_space.root == 0 ||
+            rootfs_test_root.refcount != 5u) {
+            fprintf(stderr, "failed destroy reservation released process resources\\n");
+            return 1;
+        }
     }
     {
         /*
