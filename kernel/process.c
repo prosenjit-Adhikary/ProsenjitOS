@@ -1261,7 +1261,7 @@ static void process_spawn_slot_clear(struct pros_process_spawn_slot *slot)
 }
 
 static int process_spawn_cleanup_defer(struct pros_process_spawn_slot *slot,
-                                       uint64_t *token_out)
+                                       uint64_t *token_out, uint8_t cleanup_mode)
 {
     uint64_t flags;
     if (!slot || !token_out) return -1;
@@ -1275,6 +1275,7 @@ static int process_spawn_cleanup_defer(struct pros_process_spawn_slot *slot,
     slot->cleanup_token = PROS_PROCESS_SPAWN_CLEANUP_TOKEN_BASE |
                           process_spawn_next_token++;
     slot->cleanup_pending = 1u;
+    slot->cleanup_mode = cleanup_mode;
     *token_out = slot->cleanup_token;
     pros_ticket_lock_release(&process_registry_lock, flags);
     return 0;
@@ -1311,6 +1312,23 @@ int process_spawn_cleanup_retry(struct pros_process *parent, uint64_t token)
     if (!slot) {
         (void)object_release(&parent->object);
         return -1;
+    }
+    uint8_t cleanup_mode = slot->cleanup_mode;
+    if (cleanup_mode == 2u && slot->process_registered) {
+        if (process_state(&slot->process) != PROS_PROCESS_ZOMBIE) {
+            rc = process_exit(&slot->process, -1);
+            if (rc != 0 && process_state(&slot->process) != PROS_PROCESS_ZOMBIE) {
+                flags = pros_ticket_lock_acquire(&process_registry_lock);
+                slot->cleanup_busy = 0u;
+                pros_ticket_lock_release(&process_registry_lock, flags);
+                (void)object_release(&parent->object);
+                return -2;
+            }
+        }
+        int32_t ignored = 0;
+        rc = process_wait(parent, slot->pid, &ignored);
+        (void)object_release(&parent->object);
+        return rc == 0 ? 0 : -2;
     }
     rc = process_spawn_close_files(slot);
     if (rc == 0) {
@@ -1486,7 +1504,7 @@ spawn_finish:
     if (rc != PROS_VFS_OK) {
         int close_rc = process_spawn_close_files(slot);
         if (close_rc != 0) {
-            if (process_spawn_cleanup_defer(slot, cleanup_token_out) != 0) {
+            if (process_spawn_cleanup_defer(slot, cleanup_token_out, 1u) != 0) {
                 (void)object_release(&parent->object);
                 return -4;
             }
