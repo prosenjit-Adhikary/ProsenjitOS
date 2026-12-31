@@ -233,7 +233,7 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
     if (policy_process && syscall_number >= 1 && syscall_number <= 64 &&
         (process_allowed_syscalls(policy_process) & (1ULL << (syscall_number - 1U))) == 0) {
         if (syscall_number >= PROSENJIT_SYS_CHDIR &&
-            syscall_number <= PROSENJIT_SYS_DIR_READ) {
+            syscall_number <= PROSENJIT_SYS_RMDIR) {
             syscall_serial_write("ProsenjitOS: CPL3 RootFS syscall denied by policy nr=");
             syscall_serial_hex64(syscall_number);
             syscall_serial_write("; process=");
@@ -1225,6 +1225,26 @@ int syscall_selftest(struct pros_process *process) {
         if (regs[0] != PROSENJIT_SYSCALL_EPERM) {
             process->syscall_policy = saved_policy;
             return -5;
+        }
+
+        {
+            static const uint64_t rooted_extension_syscalls[] = {
+                PROSENJIT_SYS_FILE_SEEK,
+                PROSENJIT_SYS_FILE_TRUNCATE,
+                PROSENJIT_SYS_MKDIR,
+                PROSENJIT_SYS_UNLINK,
+                PROSENJIT_SYS_RMDIR
+            };
+            for (uint32_t i = 0u;
+                 i < sizeof(rooted_extension_syscalls) /
+                     sizeof(rooted_extension_syscalls[0]); ++i) {
+                regs[0] = rooted_extension_syscalls[i];
+                syscall_dispatch(regs, frame);
+                if (regs[0] != PROSENJIT_SYSCALL_EPERM) {
+                    process->syscall_policy = saved_policy;
+                    return -11 - (int)i;
+                }
+            }
         }
 
         process->syscall_policy = saved_policy;
