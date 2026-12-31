@@ -119,6 +119,8 @@ struct pros_vfs_vnode_ops {
     void (*release)(struct pros_vfs_vnode *);
     /* Persistent owner/group/mode from the authoritative filesystem inode. */
     int (*get_metadata)(struct pros_vfs_vnode *, struct pros_vfs_metadata *);
+    /* Refresh metadata and size from the authoritative inode for STAT. */
+    int (*get_metadata_fresh)(struct pros_vfs_vnode *, struct pros_vfs_metadata *);
     /* Persist a validated metadata update; unsupported providers leave it NULL. */
     int (*set_metadata)(struct pros_vfs_vnode *, const struct pros_vfs_metadata *,
                         uint8_t fields);
