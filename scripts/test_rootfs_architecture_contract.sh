@@ -97,6 +97,8 @@ grep -Fq 'vfs_file_seek(file, value)' "$SYSCALL"
 grep -Fq 'vfs_file_truncate(file, value)' "$SYSCALL"
 grep -Fq 'PROSENJIT_SYSCALL_EEXIST' "$SYSCALL"
 grep -Fq 'PROSENJIT_SYSCALL_ENOTEMPTY' "$SYSCALL"
+grep -Fq 'PROSENJIT_SYSCALL_ENOTSUP' "$USER_ABI"
+grep -Fq 'case PROS_VFS_ENOTSUP: return PROSENJIT_SYSCALL_ENOTSUP;' "$SYSCALL"
 grep -Fq 'syscall_number <= PROSENJIT_SYS_RENAME' "$SYSCALL"
 grep -Fq 'PROSENJIT_SYS_STAT' "$SYSCALL"
 grep -Fq 'PROSENJIT_SYS_RENAME' "$SYSCALL"
@@ -106,7 +108,7 @@ grep -Fq 'rooted_extension_syscalls' "$SYSCALL"
 # calls, including process-relative paths and cwd removal protection.
 for marker in 'mov rax, 15' 'mov rax, 16' 'mov rax, 17' \
               'mov rax, 18' 'mov rax, 19' 'mov rax, 20' 'mov rax, 21' \
-              'cmp rax, -39' 'cmp rax, -16' 'cmp rax, -22' 'cmp rax, -8'; do
+              'cmp rax, -39' 'cmp rax, -16' 'cmp rax, -22' 'cmp rax, -95'; do
   grep -Fq "$marker" "$ENTRY" || {
     echo "RootFS CPL3 fixture is missing: $marker" >&2
     exit 1
