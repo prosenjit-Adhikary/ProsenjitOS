@@ -1114,6 +1114,8 @@ user_test_entry:
 
     mov byte [r14 + 120], 0xA5 ; all persistent-root syscall checks passed
 .rootfs_syscall_fail:
+    ; Preserve the exact failing CPL3 syscall result for kernel serial diagnostics.
+    mov [r14 + 4000], rax
     jmp .finish_user_test
 
 .finish_user_test:
