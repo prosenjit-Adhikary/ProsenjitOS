@@ -959,6 +959,25 @@ struct pfs_vnode_data {
     uint8_t metadata_cache_valid;
 };
 
+static int pfs_vnode_same_node(const struct pros_vfs_vnode *left,
+                               const struct pros_vfs_vnode *right)
+{
+    const struct pfs_vnode_data *a;
+    const struct pfs_vnode_data *b;
+
+    if (!left || !right || !left->initialized || !right->initialized ||
+        left->mount != right->mount || left->ops != &pfs_vnode_ops ||
+        right->ops != &pfs_vnode_ops ||
+        !left->private_data || !right->private_data)
+        return 0;
+    a = (const struct pfs_vnode_data *)left->private_data;
+    b = (const struct pfs_vnode_data *)right->private_data;
+    return a->fs == b->fs &&
+           a->inode_number == b->inode_number &&
+           a->generation == b->generation;
+}
+
+
 /*
  * Provider callbacks can run in a preemptible context. Never spin while
  * holding an open-file operation gate: a preempted owner may need this CPU to
@@ -1249,7 +1268,8 @@ static const struct pros_vfs_vnode_ops pfs_vnode_ops = {
     .rename = pfs_vnode_rename,
     .release = pfs_vnode_release,
     .get_metadata = pfs_vnode_get_metadata,
-    .set_metadata = pfs_vnode_set_metadata
+    .set_metadata = pfs_vnode_set_metadata,
+    .same_node = pfs_vnode_same_node
 };
 
 static int pfs_file_read(struct pros_vfs_file *, uint32_t, uint32_t, void *);
