@@ -2235,8 +2235,13 @@ static int vfs_file_open_ctx(struct pros_vfs_mount *mount, const char *path,
             return rc;
         }
     }
+    /*
+     * O_EXEC is a VFS authorization request, not a provider/open-mode flag.
+     * Enforce execute permission above, then keep it out of the provider
+     * handle so every filesystem backend sees only ordinary read/write modes.
+     */
     if (vfs_file_init(file, mount, vnode->file_ops, vnode->private_data,
-                      flags) != PROS_VFS_OK) {
+                      flags & ~PROS_VFS_O_EXEC) != PROS_VFS_OK) {
         vfs_vnode_put(vnode); return PROS_VFS_EINVAL;
     }
     file->vnode = vnode;
@@ -2419,8 +2424,12 @@ static int vfs_process_file_open_ctx(struct pros_vfs_mount *mount,
         vfs_health_error(rc);
         goto out;
     }
+    /*
+     * O_EXEC has already been checked by vfs_vnode_authorize(); it is not a
+     * backend capability and must never leak into filesystem provider state.
+     */
     rc = vfs_file_init(file, mount, vnode->file_ops,
-                       vnode->private_data, flags);
+                       vnode->private_data, flags & ~PROS_VFS_O_EXEC);
     if (rc != PROS_VFS_OK)
         goto out;
     file->vnode = vnode;
