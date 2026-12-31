@@ -249,9 +249,6 @@ int pros_elf_unload(struct pros_process *process,
      * Race the one-shot publication and process-exit claims atomically. The
      * state transition closes both paths before the first page is unmapped.
      */
-    if (process_exec_unload_begin(process) != 0)
-        return PROS_ELF_EINVAL;
-
     for (uint64_t va = result->image_start; va < result->image_end;
          va += ELF_PAGE) {
         if (address_space_translate_user(&process->address_space, va,
@@ -270,6 +267,10 @@ int pros_elf_unload(struct pros_process *process,
         !(flags & PROSENJIT_PAGE_WRITABLE) ||
         !(flags & PROSENJIT_PAGE_NX) ||
         (physical & (ELF_PAGE - 1u)) != 0u)
+        return PROS_ELF_EINVAL;
+
+    /* Claim the teardown only after all ownership checks have succeeded. */
+    if (process_exec_unload_begin(process) != 0)
         return PROS_ELF_EINVAL;
 
     /* Validate the complete owned mapping set before the first unmap. */
