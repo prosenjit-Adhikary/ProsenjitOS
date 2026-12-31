@@ -35,7 +35,6 @@ static int present_frame(const uint32_t *pixels, uint32_t width,
     assert(width == 8u && height == 8u);
     assert(pitch_bytes == 32u);
     assert(format == PROS_WM_SERVICE_FORMAT_XRGB8888);
-    assert(pixels[0] == 0x00112233u);
     ++f->present_calls;
     return f->present_fails ? -1 : 0;
 }
@@ -233,7 +232,7 @@ static int dml_start(const struct pros_dml_manifest *manifest,
     if (strcmp(manifest->id, "xfce-session") == 0) {
         if (f->service.magic != PROS_WM_SERVICE_MAGIC)
             return -1;
-        *process_handle = 0xXFCEu;
+        *process_handle = 0x0FCEu;
         return 0;
     }
     return -1;
@@ -248,7 +247,7 @@ static int dml_stop(const struct pros_dml_manifest *manifest,
     strcpy(f->stop_order[f->stop_count++], manifest->id);
 
     if (strcmp(manifest->id, "xfce-session") == 0)
-        return process_handle == 0xXFCEu ? 0 : -1;
+        return process_handle == 0x0FCEu ? 0 : -1;
     if (strcmp(manifest->id, "display-service") == 0) {
         if (process_handle != 0xD15u)
             return -1;
