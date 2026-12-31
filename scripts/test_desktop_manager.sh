@@ -28,3 +28,7 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 # Catalog consistency remains part of the same desktop-only CI entry point.
 bash -n "$ROOT/scripts/test_desktop_catalog.sh"
 bash "$ROOT/scripts/test_desktop_catalog.sh"
+
+# Userspace US-QWERTY translation remains independent of the device service.
+bash -n "$ROOT/scripts/test_keymap.sh"
+bash "$ROOT/scripts/test_keymap.sh"
