@@ -704,6 +704,10 @@ int main(void)
         fprintf(stderr, "N-18b publication-first ordering failed\\n");
         return 1;
     }
+    if (process_exit(&child_exec_claim_unload, 82) != 0 ||
+        process_wait(&parent_process, 2008u, &observed) != 0 ||
+        observed != 82)
+        return 1;
 
     /* N-18b unload wins: first-thread publication must be denied. */
     if (setup_child(&child_exec_unload_claim, 2009u) != 0)
@@ -724,6 +728,10 @@ int main(void)
         fprintf(stderr, "N-18b unload-first ordering failed\\n");
         return 1;
     }
+    if (process_exit(&child_exec_unload_claim, 83) != 0 ||
+        process_wait(&parent_process, 2009u, &observed) != 0 ||
+        observed != 83)
+        return 1;
 
     /* N-18c publication wins: process exit cannot cross PUBLISHING. */
     if (setup_child(&child_exec_publish_exit, 2010u) != 0)
@@ -836,9 +844,9 @@ int main(void)
         process_unregister(&parent_process) != 0)
         return 1;
 
-    if (atomic_load_explicit(&terminate_calls, memory_order_acquire) != 10u ||
-        atomic_load_explicit(&reap_calls, memory_order_acquire) != 11u ||
-        atomic_load_explicit(&destroy_calls, memory_order_acquire) != 10u) {
+    if (atomic_load_explicit(&terminate_calls, memory_order_acquire) != 12u ||
+        atomic_load_explicit(&reap_calls, memory_order_acquire) != 13u ||
+        atomic_load_explicit(&destroy_calls, memory_order_acquire) != 12u) {
         fprintf(stderr, "resource teardown accounting mismatch\n");
         return 1;
     }
