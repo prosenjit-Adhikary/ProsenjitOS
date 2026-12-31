@@ -11,6 +11,10 @@
 #include "ipc.h"
 #include "usercopy.h"
 #include "input.h"
+#include "process_spawn.h"
+#include "heap.h"
+#include "timer.h"
+#include "../include/abi/process.h"
 #include "../include/abi/syscall.h"
 
 #define COM1_PORT 0x3F8u
@@ -423,12 +427,13 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
                 return;
             }
 
-            uint8_t message[PROSENJIT_IPC_MESSAGE_MAX];
+            struct pros_ipc_receive_reservation reservation = {0};
             uint32_t received = 0u;
 ipc_receive_retry:
             ;
-            int rc = ipc_channel_receive((struct pros_ipc_channel *)channel_object,
-                                         message, (uint32_t)capacity, &received);
+            int rc = ipc_channel_reserve_receive(
+                (struct pros_ipc_channel *)channel_object,
+                (uint32_t)capacity, &reservation);
             if (rc == PROSENJIT_IPC_EEMPTY) {
                 if (!current || !thread_has_runnable()) {
                     (void)object_release(channel_object);
@@ -482,21 +487,32 @@ ipc_receive_retry:
                 (void)object_release(channel_object);
                 (void)object_release(&process->object);
                 registers[0] = rc == PROSENJIT_IPC_EMSGSIZE
-                    ? PROSENJIT_SYSCALL_EPERM : PROSENJIT_SYSCALL_EBADF;
+                    ? PROSENJIT_SYSCALL_E2BIG :
+                    (rc == PROSENJIT_IPC_EBUSY ? PROSENJIT_SYSCALL_EAGAIN :
+                                                 PROSENJIT_SYSCALL_EBADF);
                 return;
             }
+            received = reservation.length;
             if ((received && copy_to_user(&process->address_space, buffer,
-                                          message, received) != 0) ||
+                                          reservation.data, received) != 0) ||
                 copy_to_user(&process->address_space, length_out,
                              &received, sizeof(received)) != 0) {
+                ipc_channel_cancel_receive(
+                    (struct pros_ipc_channel *)channel_object, &reservation);
                 (void)object_release(channel_object);
                 (void)object_release(&process->object);
-                registers[0] = PROSENJIT_SYSCALL_EBADF;
+                registers[0] = PROSENJIT_SYSCALL_EFAULT;
                 return;
             }
+            rc = ipc_channel_commit_receive(
+                (struct pros_ipc_channel *)channel_object, &reservation);
+            if (rc != PROSENJIT_IPC_OK)
+                ipc_channel_cancel_receive(
+                    (struct pros_ipc_channel *)channel_object, &reservation);
             (void)object_release(channel_object);
             (void)object_release(&process->object);
-            registers[0] = received;
+            registers[0] = rc == PROSENJIT_IPC_OK
+                ? PROSENJIT_SYSCALL_OK : PROSENJIT_SYSCALL_EAGAIN;
             return;
         }
 
@@ -561,6 +577,272 @@ ipc_receive_retry:
                 ? PROSENJIT_SYSCALL_OK : PROSENJIT_SYSCALL_EPERM;
             return;
         }
+
+        case PROSENJIT_SYS_PROCESS_EXIT: {
+            struct pros_process *process = process_current();
+            int32_t exit_code = (int32_t)registers[5];
+            if ((cpu_frame[1] & 3u) != 3u || !process) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            if (process_exit(process, exit_code) != 0) {
+                registers[0] = PROSENJIT_SYSCALL_EBUSY;
+                return;
+            }
+            /* The syscall assembly switches to the next runnable thread. */
+            registers[0] = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
+            return;
+        }
+
+        case PROSENJIT_SYS_PROCESS_WAIT: {
+            struct pros_process *parent = process_current_retain();
+            uint64_t pid = registers[5];
+            uint64_t status_out = registers[4];
+            int32_t exit_code = 0;
+            int status;
+
+            if ((cpu_frame[1] & 3u) != 3u || !parent || pid == 0u ||
+                address_space_validate_user_range(
+                    &parent->address_space, status_out, sizeof(exit_code), 1) != 0) {
+                if (parent) (void)object_release(&parent->object);
+                registers[0] = PROSENJIT_SYSCALL_EFAULT;
+                return;
+            }
+            status = process_child_wait_status(parent, pid, &exit_code);
+            if (status == 0) {
+                (void)object_release(&parent->object);
+                registers[0] = PROSENJIT_SYSCALL_EAGAIN;
+                return;
+            }
+            if (status < 0) {
+                (void)object_release(&parent->object);
+                registers[0] = PROSENJIT_SYSCALL_ENOENT;
+                return;
+            }
+            if (process_wait(parent, pid, &exit_code) != 0) {
+                (void)object_release(&parent->object);
+                registers[0] = PROSENJIT_SYSCALL_EAGAIN;
+                return;
+            }
+            pros_process_spawn_note_reaped(parent, pid);
+            if (copy_to_user(&parent->address_space, status_out,
+                             &exit_code, sizeof(exit_code)) != 0) {
+                (void)object_release(&parent->object);
+                registers[0] = PROSENJIT_SYSCALL_EFAULT;
+                return;
+            }
+            (void)object_release(&parent->object);
+            registers[0] = PROSENJIT_SYSCALL_OK;
+            return;
+        }
+
+        case PROSENJIT_SYS_PROCESS_SPAWN: {
+            struct pros_process *parent = process_current_retain();
+            uint64_t user_blob = registers[5];
+            uint64_t blob_bytes = registers[4];
+            uint64_t child_pid = 0u;
+            uint64_t cleanup_token = 0u;
+            uint8_t *blob;
+            int rc;
+
+            registers[3] = 0u; /* RDX is the rollback token on failure. */
+            if ((cpu_frame[1] & 3u) != 3u || !parent ||
+                blob_bytes < sizeof(struct prosenjit_process_spawn_request_v1) ||
+                blob_bytes > PROSENJIT_PROCESS_SPAWN_MAX_REQUEST_BYTES ||
+                address_space_validate_user_range(
+                    &parent->address_space, user_blob, blob_bytes, 0) != 0) {
+                if (parent) (void)object_release(&parent->object);
+                registers[0] = PROSENJIT_SYSCALL_EFAULT;
+                return;
+            }
+            blob = (uint8_t *)kmalloc(blob_bytes);
+            if (!blob) {
+                (void)object_release(&parent->object);
+                registers[0] = PROSENJIT_SYSCALL_ENOMEM;
+                return;
+            }
+            if (copy_from_user(&parent->address_space, blob,
+                               user_blob, blob_bytes) != 0) {
+                kfree(blob);
+                (void)object_release(&parent->object);
+                registers[0] = PROSENJIT_SYSCALL_EFAULT;
+                return;
+            }
+            rc = pros_process_spawn_user_blob(
+                parent, blob, (uint32_t)blob_bytes,
+                &child_pid, &cleanup_token);
+            kfree(blob);
+            (void)object_release(&parent->object);
+            registers[3] = cleanup_token;
+            if (rc == PROS_PROCESS_SPAWN_OK) {
+                registers[0] = child_pid;
+            } else if (rc == PROS_PROCESS_SPAWN_ENOMEM) {
+                registers[0] = PROSENJIT_SYSCALL_ENOMEM;
+            } else if (rc == PROS_PROCESS_SPAWN_E2BIG) {
+                registers[0] = PROSENJIT_SYSCALL_E2BIG;
+            } else if (rc == PROS_PROCESS_SPAWN_EBUSY ||
+                       rc == PROS_PROCESS_SPAWN_ECLEANUP) {
+                registers[0] = rc == PROS_PROCESS_SPAWN_ECLEANUP
+                    ? PROSENJIT_SYSCALL_EIO : PROSENJIT_SYSCALL_EBUSY;
+            } else if (rc == PROS_PROCESS_SPAWN_ESECURITY ||
+                       rc == PROS_PROCESS_SPAWN_EPERM) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+            } else if (rc == PROS_PROCESS_SPAWN_ENOENT) {
+                registers[0] = PROSENJIT_SYSCALL_ENOENT;
+            } else if (rc == PROS_PROCESS_SPAWN_EFORMAT ||
+                       rc == PROS_PROCESS_SPAWN_EINVAL) {
+                registers[0] = PROSENJIT_SYSCALL_EINVAL;
+            } else {
+                registers[0] = PROSENJIT_SYSCALL_EIO;
+            }
+            return;
+        }
+
+        case PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY: {
+            struct pros_process *parent = process_current_retain();
+            int rc;
+            if ((cpu_frame[1] & 3u) != 3u || !parent) {
+                if (parent) (void)object_release(&parent->object);
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            rc = pros_process_spawn_cleanup_retry(parent, registers[5]);
+            (void)object_release(&parent->object);
+            registers[0] = rc == PROS_PROCESS_SPAWN_OK
+                ? PROSENJIT_SYSCALL_OK :
+                (rc == PROS_PROCESS_SPAWN_EBUSY
+                    ? PROSENJIT_SYSCALL_EAGAIN :
+                     PROSENJIT_SYSCALL_EPERM);
+            return;
+        }
+
+        case PROSENJIT_SYS_PROCESS_TERMINATE: {
+            struct pros_process *parent = process_current_retain();
+            int rc;
+            if ((cpu_frame[1] & 3u) != 3u || !parent) {
+                if (parent) (void)object_release(&parent->object);
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            rc = process_terminate_child(
+                parent, registers[5], (int32_t)registers[4]);
+            (void)object_release(&parent->object);
+            registers[0] = rc == 0 ? PROSENJIT_SYSCALL_OK :
+                (rc == -2 ? PROSENJIT_SYSCALL_EAGAIN :
+                            PROSENJIT_SYSCALL_EPERM);
+            return;
+        }
+
+        case PROSENJIT_SYS_IPC_CREATE: {
+            struct pros_process *process = process_current_retain();
+            uint64_t send_handle = PROSENJIT_HANDLE_INVALID;
+            uint64_t receive_handle = PROSENJIT_HANDLE_INVALID;
+            int rc;
+            if ((cpu_frame[1] & 3u) != 3u || !process) {
+                if (process) (void)object_release(&process->object);
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            rc = ipc_channel_create_pair(process, &send_handle, &receive_handle);
+            (void)object_release(&process->object);
+            if (rc != PROSENJIT_IPC_OK) {
+                registers[0] = rc == PROSENJIT_IPC_EFULL
+                    ? PROSENJIT_SYSCALL_ENOMEM : PROSENJIT_SYSCALL_EIO;
+                registers[3] = 0u;
+                return;
+            }
+            registers[0] = send_handle;
+            registers[3] = receive_handle;
+            return;
+        }
+
+        case PROSENJIT_SYS_IPC_TRY_RECEIVE: {
+            struct pros_process *process = process_current_retain();
+            struct pros_object *channel_object = 0;
+            uint64_t handle = registers[5], buffer = registers[4];
+            uint64_t capacity = registers[3], length_out = registers[2];
+            struct pros_intent intent;
+            struct pros_thread *current = thread_current();
+            uint64_t tid = current ? current->tid : 0u;
+            uint64_t reason = PROS_REASON_NONE;
+            struct pros_ipc_receive_reservation reservation = {0};
+            uint32_t received = 0u;
+            int rc;
+
+            if ((cpu_frame[1] & 3u) != 3u || !process ||
+                capacity == 0u || capacity > PROSENJIT_IPC_MESSAGE_MAX ||
+                address_space_validate_user_range(
+                    &process->address_space, buffer, capacity, 1) != 0 ||
+                address_space_validate_user_range(
+                    &process->address_space, length_out, sizeof(received), 1) != 0 ||
+                process_acquire_handle(process, handle, PROSENJIT_CAP_READ,
+                    PROS_OBJECT_IPC, &channel_object) != 0 ||
+                security_make_intent(&intent, PROS_INTENT_READ, PROS_OBJECT_IPC,
+                    handle, PROSENJIT_CAP_READ) != 0 ||
+                security_authorize(process, &intent, tid, &reason) !=
+                    PROS_DECISION_ALLOW) {
+                if (channel_object) (void)object_release(channel_object);
+                if (process) (void)object_release(&process->object);
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+
+            rc = ipc_channel_reserve_receive(
+                (struct pros_ipc_channel *)channel_object,
+                (uint32_t)capacity, &reservation);
+            if (rc == PROSENJIT_IPC_EEMPTY) {
+                if (copy_to_user(&process->address_space, length_out,
+                                 &received, sizeof(received)) != 0)
+                    rc = PROSENJIT_IPC_EINVAL;
+                else
+                    rc = PROSENJIT_IPC_EEMPTY;
+            } else if (rc == PROSENJIT_IPC_OK) {
+                received = reservation.length;
+                if ((received && copy_to_user(&process->address_space, buffer,
+                                              reservation.data, received) != 0) ||
+                    copy_to_user(&process->address_space, length_out,
+                                 &received, sizeof(received)) != 0) {
+                    ipc_channel_cancel_receive(
+                        (struct pros_ipc_channel *)channel_object, &reservation);
+                    rc = PROSENJIT_IPC_EINVAL;
+                } else {
+                    rc = ipc_channel_commit_receive(
+                        (struct pros_ipc_channel *)channel_object, &reservation);
+                    if (rc != PROSENJIT_IPC_OK)
+                        ipc_channel_cancel_receive(
+                            (struct pros_ipc_channel *)channel_object, &reservation);
+                }
+            }
+            (void)object_release(channel_object);
+            (void)object_release(&process->object);
+
+            if (rc == PROSENJIT_IPC_OK)
+                registers[0] = PROSENJIT_SYSCALL_OK;
+            else if (rc == PROSENJIT_IPC_EEMPTY || rc == PROSENJIT_IPC_EBUSY)
+                registers[0] = PROSENJIT_SYSCALL_EAGAIN;
+            else if (rc == PROSENJIT_IPC_EMSGSIZE)
+                registers[0] = PROSENJIT_SYSCALL_E2BIG;
+            else
+                registers[0] = PROSENJIT_SYSCALL_EFAULT;
+            return;
+        }
+
+        case PROSENJIT_SYS_SCHED_YIELD:
+            if ((cpu_frame[1] & 3u) != 3u) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            registers[0] = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
+            return;
+
+        case PROSENJIT_SYS_CLOCK_MONOTONIC:
+            if ((cpu_frame[1] & 3u) != 3u) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            registers[0] = timer_ticks();
+            registers[3] = timer_frequency_hz();
+            return;
 
         case PROSENJIT_SYS_USER_TEST_COMPLETE: {
             struct pros_process *process = process_current();
