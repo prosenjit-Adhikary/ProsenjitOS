@@ -127,6 +127,28 @@ If a prerequisite is missing or unstable, work on that prerequisite or document 
 - **Registry Engine:** treat the registry as a distinct compatibility subsystem, not as ordinary files. Specify hive/key/value types, per-user and per-application views, WOW64 views where supported, transaction/flush/recovery behavior, access-control mapping, handle lifetime, enumeration order/limits and deterministic error mapping. Store persistent data through authorized native storage/VFS services; do not expose raw host paths.
 - **System DLL policy:** supported Windows system DLL names resolve to ProsenjitOS-owned modules/API-set contracts. App-private and third-party DLLs are dependency inputs governed by provenance, architecture, version, sandboxed search paths and explicit support status.
 
+
+#### Windows execution architecture lessons from external OS references
+
+These are architecture and test-method references, not code to copy and not evidence that ProsenjitOS already implements the features:
+
+- **AnotherOS Win32 subsystem:** documents 32-bit x86 user code on a 64-bit kernel, a same-process 64-bit Win32 host reached through a controlled user-mode transition (Heaven's Gate), and separation of per-app crash fate from session-global window-station, clipboard, atom-table, registry and handle-namespace services.
+- **DuetOS:** demonstrates PE applications importing OS-owned Win32 translator DLLs that call the same native syscall/service surface as native applications. Its per-export status and unchanged third-party PE tests are useful evidence practices.
+- **NovaOS (dean-plude/NovaOS):** demonstrates a broad API/DLL inventory, 32/64-bit runtime separation, an application corpus, install-and-drive tests and screenshot comparisons. Treat project-reported compatibility as a test-strategy reference, not independent proof of complete Windows compatibility.
+
+Apply these lessons without changing the single-kernel/single-desktop architecture:
+
+1. **Explicit guest ABI boundary:** Windows PE processes need their own architecture, calling convention, startup state, PEB/TEB view, TLS, exception model and Windows error semantics. Do not route them through the native ELF/native-ABI entry path.
+2. **Separate PE32+ and PE32 profiles:** PE32+ executes as x86-64 user code with Windows ABI adapters. PE32 compatibility is separately gated on verified CPU compatibility mode, GDT selectors, transition/thunk ABI, per-thread state, stack/TLS rules, exception-context transitions and tests. Heaven's Gate is optional, not proof of full WoW64.
+3. **One native syscall/service authority:** Win32/NT modules translate Windows contracts into validated native syscalls or shared user-space services. Never map Windows syscall numbers directly to native syscall numbers or create a parallel Windows kernel, VFS, network stack or compositor.
+4. **Process-local versus session-global state:** address space, PEB/TEB, DLL map, TLS, exception state and process handles are process-local. Clipboard, atom table, window-station/session objects, registry coordination and shared namespaces belong in supervised user-space services with versioned IPC, capability checks, restart policy and bounded resources. An app fault must not take down the desktop or shared services.
+5. **Hardened DLL resolution:** specify API-set contracts, forwarded exports, dependency-cycle detection, architecture matching, module identity, safe search order, app-local dependency policy, version conflicts, reference counts and unload rules. Never search writable current directories ahead of trusted runtime modules or globally replace native libraries.
+6. **Separate exception subsystem:** kernel trap capture and safe context delivery are prerequisites; Windows SEH dispatch and x64 unwind metadata validation are separate work. Recoverable CPU faults do not prove SEH compatibility.
+7. **Unchanged-binary vertical slices:** maintain a versioned matrix of application, PE architecture, imported DLL/export set, required API semantics, expected/observed result, failure class and exact test artifact. Start with console/CRT, then process/thread/synchronization and file/registry, then GUI/message/input, then selected frameworks and installers.
+8. **Keep installers and drivers out of the initial app-runtime gate:** MSI custom actions are arbitrary code and need a separate sandbox/transaction model. Windows .sys compatibility remains a later, separately approved driver project.
+
+No reference project is a runtime dependency. Before source reuse, record exact upstream commit, license, provenance, notices, security review and architecture compatibility. If source or license has not been verified, use the project only as a conceptual reference.
+
 ### Layer C — Shared resource and namespace services
 
 These are common native services with separate compatibility adapters. Do not erase semantic differences between Windows, Linux and ProsenjitOS.
