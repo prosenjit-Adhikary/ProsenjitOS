@@ -2565,3 +2565,10 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - AP idle admission preflight checks the ready native process, queued BSP affinity-pinned user-frame thread, and sole runnable-task invariant before publishing eligible APs ONLINE. The bounded CPU-local identity retry from #1000 remains.
 - Thread retirement tombstone is serialized with registry admission. New owner-thread registration is blocked at preflight and rechecked under the registry lock at final publication; quiescence also checks per-CPU current-process slots.
 - This update records source integration only. Exact #1002 Build/Boot and Security results must be re-run on the new head; no PASS is claimed here.
+
+
+### Process teardown source-order correction — 2026-12-31
+
+Rechecked main `c8df220a8652356612c3ff6fe4fa100db6c67117`: current `process_wait()` invokes `thread_reap_process()` before `process_release_resources()`. The older note above describing late stack/TSS/RSP validation after handle/address-space teardown is stale for this source revision. The thread reaper performs its full per-thread stack/TSS/current-RSP validation before removing each thread record.
+
+The current remaining gap is that the address-space destroy gate is acquired only after handles and VFS vnode references are released. A staged reservation plus retryable process cleanup is implemented in Draft PR #1012 on `feat/address-space-destroy-reservation-clean-20261231`. Exact-head Build/Boot and Security Architecture workflows are running; no PASS is claimed yet.
