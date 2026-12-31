@@ -1122,5 +1122,27 @@ jobs:
           fi
           python3 scripts/test_smp_repeated_boots.py build/prosenjitOS.iso "$OVMF_CODE" "$OVMF_VARS_TEMPLATE" build/smp-v1-repeat "$EXPECTED_WORKFLOW_SHA" "$EXPECTED_SOURCE_SHA"
 
+      # Build a separately linked production kernel with the test selector off.
+      # This is a compile/link gate only; it is not a signed release boot test.
+      - name: Link production kernel with test selector disabled
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.number == 1015 && steps.build_artifacts.outcome == 'success' }}
+        env:
+          PROSENJITOS_BUILD_DIR: ${{ github.workspace }}/build-production
+          PROSENJITOS_BUILD_ISO: '0'
+          PROSENJITOS_BUILD_NATIVE_BIOS: '0'
+          PROSENJITOS_TEST_BOOT: '0'
+        run: |
+          set -euo pipefail
+          bash -n scripts/build.sh
+          ./scripts/build.sh
+          test -s build-production/prosenjit.elf
+          printf '#include "abi/syscall.h"\\nint main(void) { return 0; }\\n' | \\
+            gcc -std=c11 -Wall -Wextra -Werror -Iinclude -x c -c -o build-production/syscall-policy.o -
+          if nm build-production/prosenjit.elf | grep -Eq 'pros_elf_selftest|pros_elf_authorized_snapshot_selftest|pros_init_manifest_snapshot_selftest'; then
+            echo "::error::Test-only loader self-test symbols leaked into the production kernel"
+            exit 1
+          fi
+          echo "Production kernel linked with PROSENJIT_TEST_BOOT=0; test-only loader symbols absent."
+
       # QEMU serial/debug output is already printed in the job log. Skip artifact upload
       # because the GitHub Actions artifact quota is exhausted on this repository.
