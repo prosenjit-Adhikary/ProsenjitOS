@@ -240,7 +240,8 @@ int process_thread_publish_begin(const struct pros_process *process,
         return -1;
     flags = pros_ticket_lock_acquire(&process_registry_lock);
     if (process &&
-        (!process_is_registered_locked(process) || !process_is_active(process))) {
+        (!process_is_registered_locked(process) || !process_is_active(process) ||
+         __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_NEW)) {
         pros_ticket_lock_release(&process_registry_lock, flags);
         return -1;
     }
@@ -565,8 +566,7 @@ static int process_is_active(const struct pros_process *process)
     if (!process_is_live(process))
         return 0;
     state = __atomic_load_n(&process->state, __ATOMIC_ACQUIRE);
-    return state != PROS_PROCESS_NEW &&
-        state != PROS_PROCESS_ZOMBIE && state != PROS_PROCESS_DEAD &&
+    return state != PROS_PROCESS_ZOMBIE && state != PROS_PROCESS_DEAD &&
         __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) == 0u;
 }
 
