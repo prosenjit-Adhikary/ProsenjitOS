@@ -493,8 +493,43 @@ int main(void)
      * refuse to seal/reap while that pin exists; the attachment may then
      * commit, release its temporary pin, and exit can safely proceed.
      */
-    if (setup_child(&child_gate, 2002u) != 0 ||
-        process_thread_attach_begin(&child_gate) != 0)
+    if (setup_child(&child_gate, 2002u) != 0)
+        return 1;
+
+    /* Execution publication is exclusive to the one-shot user-thread path. */
+    atomic_store_explicit(&child_gate.exec_state, PROS_EXEC_AUTHORIZED,
+                          memory_order_release);
+    if (process_thread_attach_begin(&child_gate) == 0) {
+        (void)object_release(&child_gate.object);
+        fprintf(stderr, "ordinary thread attach bypassed AUTHORIZED state\\n");
+        return 1;
+    }
+    atomic_store_explicit(&child_gate.exec_state, PROS_EXEC_PUBLISHING,
+                          memory_order_release);
+    if (process_thread_attach_begin(&child_gate) == 0) {
+        (void)object_release(&child_gate.object);
+        fprintf(stderr, "ordinary thread attach bypassed PUBLISHING state\\n");
+        return 1;
+    }
+    {
+        uint64_t user_attach_flags = 0u;
+        if (process_thread_attach_begin_user(&child_gate) != 0 ||
+            process_thread_attach_lock(&child_gate, &user_attach_flags) == 0) {
+            fprintf(stderr, "user publication did not enforce attach ownership\\n");
+            return 1;
+        }
+        if (process_thread_attach_lock_user(&child_gate,
+                                            &user_attach_flags) != 0) {
+            (void)object_release(&child_gate.object);
+            fprintf(stderr, "authorized user publication attach was rejected\\n");
+            return 1;
+        }
+        process_thread_attach_unlock(user_attach_flags);
+        (void)object_release(&child_gate.object);
+    }
+    atomic_store_explicit(&child_gate.exec_state, PROS_EXEC_EMPTY,
+                          memory_order_release);
+    if (process_thread_attach_begin(&child_gate) != 0)
         return 1;
     if (process_exit(&child_gate, 77) == 0) {
         fprintf(stderr, "process exit raced an in-flight thread attachment\\n");
