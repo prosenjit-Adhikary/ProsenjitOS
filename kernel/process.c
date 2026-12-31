@@ -833,6 +833,7 @@ static void process_exit_mark_retryable(struct pros_process *process)
 int process_exit(struct pros_process *process, int32_t exit_code)
 {
     uint64_t flags;
+    struct pros_thread *waiter_to_wake = 0;
     uint32_t current_cpu_refs = 0u;
     uint32_t reap_state;
     int quiesced = 0;
@@ -953,7 +954,10 @@ int process_exit(struct pros_process *process, int32_t exit_code)
     process->quarantine_previous_state = 0u;
     __atomic_store_n(&process->state, PROS_PROCESS_ZOMBIE, __ATOMIC_RELEASE);
     __atomic_store_n(&process->reaping, PROS_PROCESS_REAP_IDLE, __ATOMIC_RELEASE);
+    waiter_to_wake = process->waiter_thread;
     pros_ticket_lock_release(&process_registry_lock, flags);
+    if (waiter_to_wake)
+        (void)thread_wake(waiter_to_wake);
     (void)object_release(&process->object);
     return 0;
 
@@ -1021,6 +1025,21 @@ static int process_reap_resources_valid(struct pros_process *child)
     return 0;
 }
 
+
+void process_cancel_child_wait(struct pros_thread *thread)
+{
+    if (!thread || !process_registry_cpu_allowed())
+        return;
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    for (struct pros_process *child = process_list; child; child = child->next) {
+        if (child->waiter_thread == thread) {
+            child->waiter_thread = 0;
+            break;
+        }
+    }
+    pros_ticket_lock_release(&process_registry_lock, flags);
+}
+
 int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code)
 {
     struct pros_process *child;
@@ -1042,6 +1061,7 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code)
     }
     child = process_lookup_locked(pid);
     if (!child || child == parent || child->parent != parent ||
+        (child->waiter_thread && child->waiter_thread != thread_current()) ||
         __atomic_load_n(&child->state, __ATOMIC_ACQUIRE) != PROS_PROCESS_ZOMBIE ||
         object_retain(&child->object) != 0) {
         pros_ticket_lock_release(&process_registry_lock, flags);
