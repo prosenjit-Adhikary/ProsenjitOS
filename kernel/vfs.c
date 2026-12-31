@@ -1027,18 +1027,20 @@ int vfs_file_exec_snapshot(struct pros_vfs_file *file, uint64_t max_size,
 
 invalid_snapshot:
     /*
-     * A successful provider callback transfers a kernel-heap buffer. Clamp
-     * zeroization to the caller's accepted bound before releasing malformed
-     * output; the provider must never return a larger allocation.
+     * A successful provider callback transfers a kernel-heap buffer, but an
+     * invalid reported length is not a trustworthy wipe bound. In particular,
+     * clamping an oversized length to max_size can still overrun a smaller
+     * allocation if the provider misreported its capacity. Wipe only when the
+     * reported size is nonzero and within the accepted bound; otherwise free
+     * the transferred allocation without dereferencing an untrusted range.
      */
     if (snapshot->data) {
-        uint64_t wipe = snapshot->size;
-        if (wipe > max_size)
-            wipe = max_size;
-        volatile uint8_t *bytes = snapshot->data;
-        for (uint64_t i = 0u; i < wipe; ++i)
-            bytes[i] = 0u;
-        __asm__ volatile ("" : : "r"(snapshot->data) : "memory");
+        if (snapshot->size != 0u && snapshot->size <= max_size) {
+            volatile uint8_t *bytes = snapshot->data;
+            for (uint64_t i = 0u; i < snapshot->size; ++i)
+                bytes[i] = 0u;
+            __asm__ volatile ("" : : "r"(snapshot->data) : "memory");
+        }
         kfree(snapshot->data);
         snapshot->data = 0;
         snapshot->size = 0u;
