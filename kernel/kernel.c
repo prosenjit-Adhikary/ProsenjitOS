@@ -5868,6 +5868,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         static const char syscall_create_payload[] = "new";
         static const char syscall_missing_path[] = "rootfs-syscall-missing.txt";
         static const char syscall_no_search_path[] = "rootfs-no-search";
+        static const char syscall_mutation_dir[] = "rootfs-syscall-dir";
+        static const char syscall_mutation_abs_dir[] = "/rootfs-syscall-dir";
+        static const char syscall_mutation_file[] = "rootfs-syscall-dir/child.txt";
+        static const char syscall_mutation_rel_file[] = "child.txt";
         volatile uint8_t *fixture = (volatile uint8_t *)(uintptr_t)user_data_page;
         fixture[112] = 1u;
         for (uint32_t i = 0u; i < sizeof(syscall_path); ++i)
@@ -5888,6 +5892,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             fixture[384u + i] = (uint8_t)syscall_missing_path[i];
         for (uint32_t i = 0u; i < sizeof(syscall_no_search_path); ++i)
             fixture[416u + i] = (uint8_t)syscall_no_search_path[i];
+        for (uint32_t i = 0u; i < sizeof(syscall_mutation_dir); ++i)
+            fixture[1024u + i] = (uint8_t)syscall_mutation_dir[i];
+        for (uint32_t i = 0u; i < sizeof(syscall_mutation_abs_dir); ++i)
+            fixture[1056u + i] = (uint8_t)syscall_mutation_abs_dir[i];
+        for (uint32_t i = 0u; i < sizeof(syscall_mutation_file); ++i)
+            fixture[1088u + i] = (uint8_t)syscall_mutation_file[i];
+        for (uint32_t i = 0u; i < sizeof(syscall_mutation_rel_file); ++i)
+            fixture[1120u + i] = (uint8_t)syscall_mutation_rel_file[i];
     }
 
     if (address_space_map_user_page_owned(&init_process.address_space,
