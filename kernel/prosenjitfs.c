@@ -18047,21 +18047,39 @@ pfs_auth_cleanup:
                 return pfs_selftest_fail(__LINE__, -15);
         }
 
-        if (prosenjitfs_free_blocks(&fs, allocated_block, 1u) !=
-                PROSENJITFS_OK ||
-            pfs_block_reservation_registered(&fs, allocated_block) ||
-            !pfs_block_reservation_registered(&fs, allocated_block + 1u) ||
-            prosenjitfs_free_blocks(&fs, allocated_block + 1u, 1u) !=
-                PROSENJITFS_OK ||
-            pfs_block_reservation_registered(&fs, allocated_block + 1u) ||
-            pfs_inode_bitmap_update(&fs, allocated_inode, 0u) !=
-                PROSENJITFS_OK ||
-            pfs_inode_reservation_registered(&fs, allocated_inode) ||
-            pfs_inode_reservation_add(&fs, allocated_inode) !=
-                PROSENJITFS_OK ||
-            pfs_consistency_preflight(&fs, 0u, 0u) !=
-                PROSENJITFS_ECORRUPT)
-            return pfs_selftest_fail(__LINE__, -15);
+        /*
+         * Keep each destructive step independently diagnosed. A compound
+         * boolean expression hid which operation left the mount busy and
+         * made subsequent boot failures look like unrelated AP failures.
+         */
+        int reservation_rc = prosenjitfs_free_blocks(
+            &fs, allocated_block, 1u);
+        if (reservation_rc != PROSENJITFS_OK)
+            return pfs_selftest_fail(__LINE__, reservation_rc);
+        if (pfs_block_reservation_registered(&fs, allocated_block) ||
+            !pfs_block_reservation_registered(&fs, allocated_block + 1u))
+            return pfs_selftest_fail(__LINE__, -151);
+
+        reservation_rc = prosenjitfs_free_blocks(
+            &fs, allocated_block + 1u, 1u);
+        if (reservation_rc != PROSENJITFS_OK)
+            return pfs_selftest_fail(__LINE__, reservation_rc);
+        if (pfs_block_reservation_registered(&fs, allocated_block + 1u))
+            return pfs_selftest_fail(__LINE__, -152);
+
+        reservation_rc = pfs_inode_bitmap_update(&fs, allocated_inode, 0u);
+        if (reservation_rc != PROSENJITFS_OK)
+            return pfs_selftest_fail(__LINE__, reservation_rc);
+        if (pfs_inode_reservation_registered(&fs, allocated_inode))
+            return pfs_selftest_fail(__LINE__, -153);
+
+        reservation_rc = pfs_inode_reservation_add(&fs, allocated_inode);
+        if (reservation_rc != PROSENJITFS_OK)
+            return pfs_selftest_fail(__LINE__, reservation_rc);
+        reservation_rc = pfs_consistency_preflight(&fs, 0u, 0u);
+        if (reservation_rc != PROSENJITFS_ECORRUPT)
+            return pfs_selftest_fail(__LINE__,
+                reservation_rc == PROSENJITFS_OK ? -154 : reservation_rc);
         {
             uint64_t free_candidate = UINT64_MAX;
             if (pfs_find_free_inode(&fs, &free_candidate) !=
