@@ -1,4 +1,5 @@
 #include "vfs.h"
+#include "heap.h"
 #include "vfs_provider.h"
 #include "partition.h"
 #include "prosenjitfs.h"
@@ -943,6 +944,106 @@ int vfs_file_close(struct pros_vfs_file *file)
     return rc;
 }
 
+
+/*
+ * Snapshot release is intentionally destructive: executable bytes are
+ * sensitive kernel-owned staging material and must not survive reuse.
+ */
+void vfs_exec_snapshot_release(struct pros_vfs_exec_snapshot *snapshot)
+{
+    if (!snapshot)
+        return;
+    if (snapshot->data) {
+        volatile uint8_t *bytes = snapshot->data;
+        uint64_t length = snapshot->size;
+        for (uint64_t i = 0u; i < length; ++i)
+            bytes[i] = 0u;
+        __asm__ volatile ("" : : "r"(snapshot->data) : "memory");
+        kfree(snapshot->data);
+    }
+    snapshot->data = 0;
+    snapshot->size = 0u;
+}
+
+/*
+ * Provider snapshot callbacks serialize the complete read against that
+ * filesystem's write/truncate path. The per-handle gate also excludes close
+ * and cursor operations while the callback consumes the open vnode.
+ */
+int vfs_file_exec_snapshot(struct pros_vfs_file *file, uint64_t max_size,
+                           struct pros_vfs_exec_snapshot *snapshot)
+{
+    int rc;
+
+    if (!snapshot)
+        return PROS_VFS_EINVAL;
+    snapshot->data = 0;
+    snapshot->size = 0u;
+    if (max_size == 0u || max_size > PROS_VFS_EXEC_SNAPSHOT_MAX)
+        return PROS_VFS_EINVAL;
+
+    rc = vfs_file_operation_enter(file);
+    if (rc != PROS_VFS_OK)
+        return rc;
+    if (!file->open || !file->mount || !file->mount->active ||
+        !file->vnode || file->vnode->type != PROS_VFS_NODE_FILE ||
+        !file->ops || !file->ops->exec_snapshot ||
+        (file->flags & (PROS_VFS_O_READ | PROS_VFS_O_EXEC)) !=
+            (PROS_VFS_O_READ | PROS_VFS_O_EXEC)) {
+        rc = PROS_VFS_EPERM;
+        goto done;
+    }
+    rc = vfs_operation_authorize(file->vnode, &file->auth,
+                                 PROS_VFS_ACCESS_READ |
+                                 PROS_VFS_ACCESS_EXECUTE);
+    if (rc != PROS_VFS_OK)
+        goto done;
+
+    rc = file->ops->exec_snapshot(file, max_size,
+                                  &snapshot->data, &snapshot->size);
+    if (rc != PROS_VFS_OK) {
+        if (snapshot->data || snapshot->size != 0u) {
+            /*
+             * Provider contract violation: do not attempt to free a pointer
+             * returned on error because ownership was not transferred.
+             */
+            snapshot->data = 0;
+            snapshot->size = 0u;
+            rc = PROS_VFS_EIO;
+        }
+        goto done;
+    }
+    if (!snapshot->data || snapshot->size == 0u ||
+        snapshot->size > max_size || snapshot->size > PROS_VFS_EXEC_SNAPSHOT_MAX) {
+        rc = PROS_VFS_EIO;
+        goto invalid_snapshot;
+    }
+    goto done;
+
+invalid_snapshot:
+    /*
+     * A successful provider callback transfers a kernel-heap buffer. Clamp
+     * zeroization to the caller's accepted bound before releasing malformed
+     * output; the provider must never return a larger allocation.
+     */
+    if (snapshot->data) {
+        uint64_t wipe = snapshot->size;
+        if (wipe > max_size)
+            wipe = max_size;
+        volatile uint8_t *bytes = snapshot->data;
+        for (uint64_t i = 0u; i < wipe; ++i)
+            bytes[i] = 0u;
+        __asm__ volatile ("" : : "r"(snapshot->data) : "memory");
+        kfree(snapshot->data);
+        snapshot->data = 0;
+        snapshot->size = 0u;
+    }
+done:
+    vfs_file_operation_leave(file);
+    if (rc != PROS_VFS_OK)
+        vfs_health_error(rc);
+    return rc;
+}
 
 static uint64_t vfs_64bit_test_offset;
 
