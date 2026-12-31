@@ -1138,6 +1138,11 @@ int thread_init_user(struct pros_thread *thread, struct pros_process *process,
         &thread->user_interrupt_frame_storage;
     *frame = (struct pros_interrupt_frame){0};
     frame->rip = process->user_entry;
+    /* Kernel-installed capability handles, never caller-chosen registers. */
+    frame->rdi = process->initial_user_rdi;
+    frame->rsi = process->initial_user_rsi;
+    process->initial_user_rdi = 0u;
+    process->initial_user_rsi = 0u;
     frame->cs = 0x1Bu;
     frame->rflags = 0x202u;
     frame->user_rsp = process->user_stack_top;
