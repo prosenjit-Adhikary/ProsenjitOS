@@ -411,7 +411,9 @@ int pros_elf_load_init_authorized(
 #if defined(PROSENJIT_TEST_BOOT)
 int pros_elf_authorized_snapshot_selftest(struct pros_process *process)
 {
-    uint8_t image[ELF_PAGE + 2u] = {0};
+    /* A PT_LOAD fixture is page-sized; keep it out of the small boot stack. */
+    static uint8_t image[ELF_PAGE + 2u];
+    memset(image, 0, sizeof(image));
     const uint64_t image_size = sizeof(image);
     struct elf64_ehdr *eh = (struct elf64_ehdr *)image;
     struct elf64_phdr *ph =
