@@ -996,15 +996,21 @@ int process_exit(struct pros_process *process, int32_t exit_code)
         __atomic_load_n(&process->object.refcount, __ATOMIC_ACQUIRE) != 2u) {
         if (process_is_registered_locked(process) &&
             __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) ==
-                PROS_PROCESS_REAP_ACTIVE)
+                PROS_PROCESS_REAP_ACTIVE) {
+            if (process_exec_state(process) == PROS_EXEC_UNLOADING)
+                __atomic_store_n(&process->exec_state, previous_exec_state,
+                                 __ATOMIC_RELEASE);
             __atomic_store_n(&process->reaping, PROS_PROCESS_REAP_RETRYABLE,
                              __ATOMIC_RELEASE);
+        }
         pros_ticket_lock_release(&process_registry_lock, flags);
         (void)object_release(&process->object);
         return -2;
     }
 
     if (process_exec_state(process) != PROS_EXEC_UNLOADING) {
+        __atomic_store_n(&process->exec_state, previous_exec_state,
+                         __ATOMIC_RELEASE);
         __atomic_store_n(&process->reaping, PROS_PROCESS_REAP_RETRYABLE,
                          __ATOMIC_RELEASE);
         pros_ticket_lock_release(&process_registry_lock, flags);
