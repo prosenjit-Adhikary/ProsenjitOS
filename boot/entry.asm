@@ -782,6 +782,35 @@ user_test_entry:
     cmp rax, -21                 ; EISDIR
     jne .rootfs_syscall_fail
 
+    ; Exercise directory-cycle prevention on a separate tree that does not
+    ; contain cwd, so EINVAL proves the descendant check rather than EBUSY.
+    mov rax, 17
+    lea rdi, [r14 + 1408]       ; /rootfs-syscall-cycle
+    int 0x80
+    test rax, rax
+    jnz .rootfs_syscall_fail
+    mov rax, 17
+    lea rdi, [r14 + 1440]       ; /rootfs-syscall-cycle/child
+    int 0x80
+    test rax, rax
+    jnz .rootfs_syscall_fail
+    mov rax, 21
+    lea rdi, [r14 + 1408]       ; source directory
+    lea rsi, [r14 + 1472]       ; destination beneath source
+    int 0x80
+    cmp rax, -22                ; EINVAL: refuse directory cycle
+    jne .rootfs_syscall_fail
+    mov rax, 19
+    lea rdi, [r14 + 1440]
+    int 0x80
+    test rax, rax
+    jnz .rootfs_syscall_fail
+    mov rax, 19
+    lea rdi, [r14 + 1408]
+    int 0x80
+    test rax, rax
+    jnz .rootfs_syscall_fail
+
     ; Create a nested file from the process root and verify non-empty rmdir.
     mov rax, 10
     lea rdi, [r14 + 1088]        ; rootfs-syscall-dir/child.txt
