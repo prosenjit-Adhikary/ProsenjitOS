@@ -1129,6 +1129,7 @@ jobs:
           require_native_log "ProsenjitOS: CPL3 user-visible handoff probe published; process-local counter=0"
           require_native_log "ProsenjitOS: CPL3 spare process worker queued after AP admission; runnable worker reserve=0x0000000000000001"
            require_native_log "ProsenjitOS: CPL3 timer-driven user-to-user preemption passed; handoffs="
+          require_native_log "ProsenjitOS: CPL3 persistent ProsenjitFS file/create/append/directory syscall acceptance passed"
           require_native_log "ProsenjitOS: CPL3 user-mode and IPC syscall test passed"
 
       # PR #979 also runs the canonical repeated 2/4-vCPU SMP v1 acceptance.
