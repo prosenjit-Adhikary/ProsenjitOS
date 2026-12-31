@@ -4027,21 +4027,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("ProsenjitOS: parent/child lifetime ordering regression passed\n");
 
     /*
-     * Build both scheduler fixture thread objects before publishing their
-     * owner process. thread_set_state(READY) requires an active/READY owner,
-     * so the process transition must occur after thread_init() but before the
-     * threads are made runnable.
+     * The bootstrap process owns the first kernel scheduler task. Construct
+     * both thread objects while PID 1 is NEW/hidden, then publish PID 1 only
+     * after its initial task exists and immediately before READY queue admission.
+     * This preserves process_current() identity throughout the boot self-tests.
      */
     struct pros_process *scheduler_test_owner = &init_process;
-#ifndef PROSENJIT_TEST_BOOT
-    struct pros_process scheduler_test_process;
-    if (process_create(&init_process, &scheduler_test_process, 0xB102u,
-                       PROS_SECURITY_LIMITED) != 0) {
-        serial_write("ProsenjitOS: ERROR scheduler test owner process creation failed\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
-    scheduler_test_owner = &scheduler_test_process;
-#endif
     struct pros_thread init_thread;
     struct pros_thread worker_thread;
     struct pros_thread worker_thread_2;
@@ -4056,20 +4047,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR thread scheduler task construction failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-#ifdef PROSENJIT_TEST_BOOT
     if (process_state(&init_process) != PROS_PROCESS_NEW ||
         process_set_state(&init_process, PROS_PROCESS_READY) != 0 ||
         process_lookup(init_process.pid) != &init_process) {
         serial_write("ProsenjitOS: ERROR staged init publication after task preparation failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-#else
-    if (process_state(scheduler_test_owner) != PROS_PROCESS_READY ||
-        process_lookup(scheduler_test_owner->pid) != scheduler_test_owner) {
-        serial_write("ProsenjitOS: ERROR READY scheduler test process publication failed\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
-#endif
     if (thread_set_state(&init_thread, PROS_THREAD_READY) != 0 ||
         thread_set_state(&worker_thread, PROS_THREAD_READY) != 0) {
         serial_write("ProsenjitOS: ERROR thread scheduler task readiness failed\n");
