@@ -3543,3 +3543,34 @@ Keep these validations pending until real hardware and recorded evidence are ava
 - Partitions below the public ProsenjitFS v1 minimum geometry are ineligible. Partition type and filesystem-provider registration are not evidence of native-root eligibility.
 - Host policy tests cover provider-before-native ordering, blank/FAT-only media, multiple candidates, corruption, I/O failure, and unchanged output on failure. The kernel storage self-test exercises the production ProsenjitFS formatter and probe for positive, corrupt, I/O-failure, and ambiguous cases.
 - **Boundary:** this selector does not authenticate the device, mount or publish the root, bind process root/cwd, or launch `/init`. Those remain separate integration gates. Root publication must continue using the lifetime-safe API already merged in PR #955.
+
+
+## Process-rooted native RootFS and CPL3 file ABI — 2026-12-31
+
+This section records the integration beyond the earlier native-root candidate-selector boundary above.
+
+### Implemented foundation and user ABI
+
+- The existing native-root lifecycle uses the trusted boot-device locator path, selects exactly one valid ProsenjitFS partition, mounts and publishes it, and attaches owned root/cwd vnode references to the initial process. Snapshot references and mount lifecycle pins prevent unpublish/unmount from reclaiming an in-use root; failed publication rollback and draining teardown remain retryable.
+- The current production native-storage discovery path is **BIOS EDD3 legacy ATA PIO only**. The storage selector accepts a caller-resolved block device; it does not turn a firmware drive number into device identity. The mount path fails closed on missing, corrupt, ambiguous, or unreadable native candidates.
+- Process-scoped absolute paths start at the process root; relative paths start at cwd; `..` is clamped at the process root. Process root/cwd references are inherited and released through process lifecycle/reap, rather than borrowed raw vnode pointers.
+- PR #1007 adds the user ABI calls CHDIR (9), FILE_OPEN/READ/WRITE (10–12), and DIR_OPEN/READ (13–14). Paths are copied through bounded usercopy; file/directory handles carry object type and attenuated READ/WRITE rights. Per-object references protect in-flight operations from handle close; same-handle operations fail fast with EBUSY; failed provider close keeps the wrapper alive on a deferred retry queue. File offset and directory cookie are restored when copyout faults.
+- The native BIOS TEST_BOOT CPL3 fixture exercises process-rooted chdir, permission and type denials, file read, append, create/write/read, directory enumeration and handle close. PR #1007 now makes the final persistent-ProsenjitFS CPL3 success marker a required Native BIOS workflow milestone; a generic CPL3/SMP marker is not accepted as a substitute.
+
+### Verification state — do not overstate
+
+- PR #1007 exact source head `08bd8c1a3d2aa7ba72bcba928b0b31f86c335f50`: Security Architecture workflow `52916900865` **SUCCESS**.
+- Build/Boot workflow `52916900913` was **PENDING with no build job assigned** at this documentation checkpoint. Therefore the persistent native-root CPL3 syscall fixture is **not yet verified on this exact head**.
+- Earlier head `3000bfa7d016cdbcf4be354b0da1126b6882f367` failed during `security_manager_init()` with wrapped VFS self-test code `-10499`, before ATA/root mount or CPL3 RootFS acceptance. The assertion was split into distinct read-result, byte-count, data-content and close failure codes in PR #1007 commit `08bd8c1a3d2aa7ba72bcba928b0b31f86c335f50` (`-105001` through `-105004`); this is diagnostic-only and does not make the test pass.
+- The prior PR #1008 exact-head Build/Boot and Security runs `52911894872` / `52911894835` passed its mount-rollback test branch. That is separate-branch evidence and does **not** prove PR #1007's CPL3 file syscalls pass.
+- The latest previously completed #1007 Build/Boot run on head `0653ef0ebd819d6e45ba81a56ed01544d568c67a` failed because Native BIOS serial output lacked the required ATA PIO device-probe milestone. It did not reach persistent RootFS mount or CPL3 acceptance.
+
+### Explicit boundaries
+
+- Persistent native-root discovery under UEFI/GRUB, plus AHCI/NVMe block-device support, is not implemented by this slice. A UEFI boot that uses the embedded test image is not evidence of a persistent native ProsenjitFS root.
+- A release `/init` and matching owner-signed `/init.manifest` are not available in the repository. Never add a private signing key or invent a signed release fixture. Positive production signed-`/init` boot remains unverified.
+- The manifest sequence is authenticated but persistent anti-rollback state is not implemented.
+- The public ABI in this slice is intentionally basic: no FILE_SEEK/STAT or MKDIR/UNLINK syscall is exposed here. Do not claim a complete POSIX filesystem API.
+- Preserve the documented FS-13 VFS/provider lifetime contract: the current contract does not claim arbitrary SMP-safe concurrent close/free or physical-device durability. FS-14 physical power-cut validation remains a separate hardware-only gate.
+
+**Status:** native BIOS RootFS publication and process-rooted basic file/directory operations are implemented in the current integration branch; PR #1007 remains unmerged and its exact-head Build/Boot/CPL3 acceptance is still pending. This section supersedes only the earlier candidate-selector statement that mount/publication, process root/cwd, and init handoff were all separate future integration gates; the firmware, signed-release, anti-rollback, and physical boundaries above remain open.
