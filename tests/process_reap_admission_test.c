@@ -718,9 +718,11 @@ int main(void)
         process_unregister(&parent_process) != 0)
         return 1;
 
-    if (atomic_load_explicit(&terminate_calls, memory_order_acquire) != 8u ||
-        atomic_load_explicit(&reap_calls, memory_order_acquire) != 9u ||
-        atomic_load_explicit(&destroy_calls, memory_order_acquire) != 8u) {
+    /* Four additional root-context lifecycle cases above each add one
+     * successful exit, wait/reap, and address-space destruction. */
+    if (atomic_load_explicit(&terminate_calls, memory_order_acquire) != 12u ||
+        atomic_load_explicit(&reap_calls, memory_order_acquire) != 13u ||
+        atomic_load_explicit(&destroy_calls, memory_order_acquire) != 12u) {
         fprintf(stderr, "resource teardown accounting mismatch\n");
         return 1;
     }
