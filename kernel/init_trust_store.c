@@ -1,8 +1,10 @@
 #include "init_trust_store.h"
 
 /*
- * This table contains the single owner-provisioned immutable Ed25519 init
- * public key. Only public verification material is compiled into the kernel.
+ * This table contains the owner-provisioned immutable Ed25519 project public
+ * key. Only public verification material is compiled into the kernel. The
+ * key is explicitly scoped for the separately domain-separated init and
+ * native-process manifests.
  *
  * Keep the zero sentinel for freestanding C. Never add development, RFC-vector,
  * CI, or private-key material here.
@@ -10,7 +12,7 @@
 struct pros_init_trust_key {
     uint8_t key_id[PROS_INIT_MANIFEST_KEY_ID_BYTES];
     uint8_t public_key[32];
-    uint32_t purpose;
+    uint32_t purpose_mask;
     uint32_t enabled;
     uint32_t revoked;
 };
@@ -24,7 +26,7 @@ static const struct pros_init_trust_key kernel_trust_keys[] = {
         0x9bu, 0x9cu, 0x82u, 0x4au, 0xddu, 0xc1u, 0x9au, 0xe2u,
         0x12u, 0x67u, 0x16u, 0x03u, 0x43u, 0xe9u, 0x18u, 0xc7u,
         0x6du, 0x85u, 0x66u, 0xb1u, 0x72u, 0x29u, 0xb5u, 0xd5u
-    }, PROS_INIT_KEY_PURPOSE_INIT_IMAGE, 1u, 0u},
+    }, PROS_INIT_KEY_PURPOSE_INIT_IMAGE | PROS_INIT_KEY_PURPOSE_PROCESS_IMAGE, 1u, 0u},
     {{0u}, {0u}, 0u, 0u, 0u}
 };
 
@@ -53,7 +55,8 @@ int pros_init_trust_key_lookup(
     const uint8_t **public_key)
 {
     if (!key_id || !public_key ||
-        purpose != PROS_INIT_KEY_PURPOSE_INIT_IMAGE ||
+        (purpose != PROS_INIT_KEY_PURPOSE_INIT_IMAGE &&
+         purpose != PROS_INIT_KEY_PURPOSE_PROCESS_IMAGE) ||
         bytes_are_zero(key_id, PROS_INIT_MANIFEST_KEY_ID_BYTES))
         return PROS_INIT_TRUST_KEY_EINVAL;
 
@@ -64,7 +67,7 @@ int pros_init_trust_key_lookup(
         if (!bytes_equal(key_id, entry->key_id,
                          PROS_INIT_MANIFEST_KEY_ID_BYTES))
             continue;
-        if (entry->purpose != (uint32_t)purpose)
+        if ((entry->purpose_mask & (uint32_t)purpose) == 0u)
             return PROS_INIT_TRUST_KEY_WRONG_PURPOSE;
         if (entry->revoked)
             return PROS_INIT_TRUST_KEY_REVOKED;
@@ -123,5 +126,16 @@ int pros_init_trust_store_selftest(void)
     if (!project_key ||
         !bytes_equal(project_key, project_public_key, sizeof(project_public_key)))
         return -7;
+    {
+        const uint8_t *process_key = 0;
+        if (pros_init_trust_key_lookup(
+                project_key_id, PROS_INIT_KEY_PURPOSE_PROCESS_IMAGE,
+                &process_key) != PROS_INIT_TRUST_KEY_OK)
+            return -8;
+        if (process_key != project_key ||
+            !bytes_equal(process_key, project_public_key,
+                         sizeof(project_public_key)))
+            return -9;
+    }
     return 0;
 }
