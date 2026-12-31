@@ -945,7 +945,7 @@ retryable:
     return -2;
 }
 
-static int process_reap_resources_valid(const struct pros_process *child)
+static int process_reap_resources_valid(struct pros_process *child)
 {
     uint8_t reserved;
     uint8_t released;
