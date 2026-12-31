@@ -31,6 +31,8 @@
 #define PROS_VFS_O_DIRECTORY (1u << 2)
 #define PROS_VFS_O_CREATE    (1u << 3)
 #define PROS_VFS_O_APPEND    (1u << 4)
+/* Require execute permission at open; pair with O_READ when staging image bytes. */
+#define PROS_VFS_O_EXEC      (1u << 5)
 
 enum pros_filesystem_type {
     PROS_FS_UNKNOWN = 0,
@@ -231,6 +233,16 @@ int vfs_process_file_open(struct pros_vfs_mount *,
                           struct pros_vfs_vnode *process_root,
                           struct pros_vfs_vnode *process_cwd,
                           const char *, uint32_t, struct pros_vfs_file *);
+/*
+ * Kernel-internal process open with identity copied from a validated process
+ * object. Never pass credentials originating in user memory.
+ */
+int vfs_process_file_open_as(struct pros_vfs_mount *,
+                             struct pros_vfs_vnode *process_root,
+                             struct pros_vfs_vnode *process_cwd,
+                             const char *, uint32_t,
+                             const struct pros_vfs_credentials *,
+                             struct pros_vfs_file *);
 /* Ordinary callers use a kernel-owned process identity; NULL is never root. */
 int vfs_get_current_credentials(struct pros_vfs_credentials *);
 int vfs_auth_context_validate(const struct pros_vfs_credentials *);
