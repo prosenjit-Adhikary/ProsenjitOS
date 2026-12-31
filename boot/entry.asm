@@ -483,6 +483,15 @@ user_test_entry:
     test rax, rax
     jnz .user_halt
 
+    ; Cleanup tokens are single-use. Replaying the consumed token must fail
+    ; stale and must not disturb the parent's now-clean staging state.
+    mov rax, 18                 ; PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY
+    mov rdi, r15
+    int 0x80
+    mov rbx, 0xFFFFFFFFFFFFFFEA ; PROSENJIT_SYSCALL_EINVAL (stale token)
+    cmp rax, rbx
+    jne .user_halt
+
     ; Retry after ID 18 released the retained snapshot and mount reference.
     ; This attempt must now publish a runnable child with no cleanup token.
     lea rdi, [r14 + 512]
