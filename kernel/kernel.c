@@ -3902,7 +3902,31 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             serial_write("\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
-        serial_write("ProsenjitOS: authorized ELF loader mapped only verified snapshot and unloaded to SPENT\n");
+        serial_write("ProsenjitOS: authorized ELF loader mapped only verified snapshot and unloaded to EMPTY\n");
+    }
+#endif
+#if defined(PROSENJIT_TEST_BOOT)
+    /*
+     * N-16: a failed first-thread attempt consumes AUTHORIZED permanently.
+     * The retry is denied and the process can only proceed through explicit
+     * unload cleanup back to EMPTY; no half-built thread enters the registry.
+     */
+    {
+        struct pros_thread failed_user_thread = {0};
+        if (process_exec_load_begin(&child_process) != 0 ||
+            process_exec_load_finish(&child_process, 1) != 0 ||
+            thread_init_user(&failed_user_thread, &child_process, 0xE1F5u) == 0 ||
+            process_exec_state(&child_process) != PROS_EXEC_SPENT ||
+            thread_process_has_live(&child_process) != 0 ||
+            thread_init_user(&failed_user_thread, &child_process, 0xE1F5u) == 0 ||
+            process_exec_state(&child_process) != PROS_EXEC_SPENT ||
+            process_exec_unload_begin(&child_process) != 0 ||
+            process_exec_unload_finish(&child_process, 1) != 0 ||
+            process_exec_state(&child_process) != PROS_EXEC_EMPTY) {
+            serial_write("ProsenjitOS: ERROR N-16 one-shot thread-init retry rejection failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        serial_write("ProsenjitOS: N-16 failed first-thread attempt consumed; retry denied\n");
     }
 #endif
     if (process_set_state(&child_process, PROS_PROCESS_RUNNING) != 0 ||

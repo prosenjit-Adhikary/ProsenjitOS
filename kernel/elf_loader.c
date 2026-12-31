@@ -505,7 +505,7 @@ int pros_elf_authorized_snapshot_selftest(struct pros_process *process)
 
     rc = pros_elf_unload(process, &loaded);
     if (rc != PROS_ELF_OK ||
-        process_exec_state(process) != PROS_EXEC_SPENT ||
+        process_exec_state(process) != PROS_EXEC_EMPTY ||
         process->user_entry != 0u || process->user_stack_top != 0u ||
         address_space_translate_user(&process->address_space,
             ELF_TEST_CODE_VA, &physical, &flags) == 0 ||
