@@ -1623,17 +1623,24 @@ static int process_selftest_run(void)
         process_exec_state(&child) != PROS_EXEC_PUBLISHING)
         return -64;
     /* PUBLISHING is reserved to the dedicated first-user-thread path. */
-    if (process_thread_attach_begin(&child) == 0 ||
-        process_thread_attach_lock(&child, &(uint64_t){0}) == 0)
-        return -65;
     {
         uint64_t attach_flags = 0u;
-        if (process_thread_attach_begin_user(&child) != 0)
+        int attach_rc = process_thread_attach_begin(&child);
+        if (attach_rc == 0) {
+            (void)object_release(&child.object);
+            return -65;
+        }
+        attach_rc = process_thread_attach_lock(&child, &attach_flags);
+        if (attach_rc == 0) {
+            process_thread_attach_unlock(attach_flags);
             return -66;
-        if (object_release(&child.object) != 0)
+        }
+        if (process_thread_attach_begin_user(&child) != 0)
             return -67;
-        if (process_thread_attach_lock_user(&child, &attach_flags) != 0)
+        if (object_release(&child.object) != 0)
             return -68;
+        if (process_thread_attach_lock_user(&child, &attach_flags) != 0)
+            return -69;
         process_thread_attach_unlock(attach_flags);
     }
     if (process_exec_user_finish(&child) != 0 ||
