@@ -3,6 +3,7 @@
 #include "init_trust_store.h"
 #include "security_signature.h"
 #include "process.h"
+#include "heap.h"
 #include "memory.h"
 
 static const uint8_t manifest_magic[8] = {
