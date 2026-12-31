@@ -97,7 +97,7 @@ grep -Fq 'rooted_extension_syscalls' "$SYSCALL"
 # calls, including process-relative paths and cwd removal protection.
 for marker in 'mov rax, 15' 'mov rax, 16' 'mov rax, 17' \
               'mov rax, 18' 'mov rax, 19' 'mov rax, 20' 'mov rax, 21' \
-              'cmp rax, -39' 'cmp rax, -16'; do
+              'cmp rax, -39' 'cmp rax, -16' 'cmp rax, -22'; do
   grep -Fq "$marker" "$ENTRY" || {
     echo "RootFS CPL3 fixture is missing: $marker" >&2
     exit 1
@@ -107,5 +107,8 @@ grep -Fq 'syscall_mutation_dir' "$KERNEL"
 grep -Fq 'syscall_mutation_rel_file' "$KERNEL"
 grep -Fq 'syscall_mutation_renamed_file' "$KERNEL"
 grep -Fq 'syscall_mutation_moved_dir' "$KERNEL"
+grep -Fq 'syscall_mutation_cycle_dir' "$KERNEL"
+grep -Fq 'syscall_mutation_cycle_child' "$KERNEL"
+grep -Fq 'syscall_mutation_cycle_dest' "$KERNEL"
 
 echo "ProsenjitOS: rootfs/VFS architecture contract passed"
