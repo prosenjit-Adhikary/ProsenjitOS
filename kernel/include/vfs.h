@@ -215,6 +215,11 @@ int vfs_process_path_lookup(struct pros_vfs_mount *,
                             struct pros_vfs_vnode *process_root,
                             struct pros_vfs_vnode *process_cwd,
                             const char *, struct pros_vfs_vnode **);
+/* Read-only open using the same process-root/cwd boundary and actor identity. */
+int vfs_process_file_open(struct pros_vfs_mount *,
+                          struct pros_vfs_vnode *process_root,
+                          struct pros_vfs_vnode *process_cwd,
+                          const char *, struct pros_vfs_file *);
 /* Ordinary callers use a kernel-owned process identity; NULL is never root. */
 int vfs_get_current_credentials(struct pros_vfs_credentials *);
 int vfs_auth_context_validate(const struct pros_vfs_credentials *);
