@@ -122,8 +122,9 @@ int pros_init_load(struct pros_process *process,
             uint32_t want = (uint32_t)((image_length - total) > 65536u
                                        ? 65536u : image_length - total);
             uint32_t got = 0u;
-            if (vfs_file_read(&image_file, image + total, want, &got) !=
-                    PROS_VFS_OK || got == 0u || got > want) {
+            if (vfs_file_read_as(&image_file, image + total, want, &got,
+                                 &image_auth) != PROS_VFS_OK ||
+                got == 0u || got > want) {
                 rc = PROS_INIT_EIO;
                 goto out;
             }
