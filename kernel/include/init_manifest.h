@@ -82,14 +82,15 @@ int pros_init_manifest_verify(const struct pros_init_manifest *manifest,
                               const uint8_t *image, uint64_t image_length);
 
 /*
- * The caller must keep image bytes allocated and immutable until the
- * authorization is consumed or cleared. The authorization registry pins the
- * target process; successful consume transfers that process reference to the
- * authorized loader, which releases it after loading completes.
+ * The input must be a kernel-owned heap buffer. On success, exclusive buffer
+ * ownership transfers to the authorization token; the caller must not read,
+ * write, or free it. On failure, ownership remains with the caller. Consuming
+ * the token transfers the image buffer and retained process reference to the
+ * authorized loader, which releases both after loading completes.
  */
 int pros_init_manifest_authorize(
     const struct pros_init_manifest *manifest, struct pros_process *target_process,
-    const uint8_t *image, uint64_t image_length,
+    uint8_t *image, uint64_t image_length,
     struct pros_init_authorization *authorization);
 /*
  * Consume the one-shot authorization and transfer both the retained process
