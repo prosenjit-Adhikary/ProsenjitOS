@@ -4,6 +4,7 @@
  * This table contains the single owner-provisioned immutable Ed25519 init
  * public key. Only public verification material is compiled into the kernel.
  *
+ * The key ID is the first 16 bytes of SHA-256 over the raw 32-byte public key.
  * Keep the zero sentinel for freestanding C. Never add development, RFC-vector,
  * CI, or private-key material here.
  */
@@ -17,11 +18,11 @@ struct pros_init_trust_key {
 
 static const struct pros_init_trust_key kernel_trust_keys[] = {
     {{
-        0x94u, 0x9eu, 0xcfu, 0x90u, 0x9fu, 0x6cu, 0x48u, 0x64u,
-        0x79u, 0xecu, 0x9fu, 0x3bu, 0xc1u, 0x06u, 0x58u, 0xd2u
+        0xe2u, 0xdbu, 0xb2u, 0x71u, 0x4fu, 0x05u, 0x2eu, 0x67u,
+        0x42u, 0xb8u, 0xf0u, 0x0fu, 0x02u, 0x60u, 0x56u, 0xe5u
     }, {
         0x4du, 0xe6u, 0x6au, 0x78u, 0xf1u, 0x0fu, 0x70u, 0xb3u,
-        0x9bu, 0x9cu, 0x82u, 0x4au, 0xddu, 0xc1u, 0x9au, 0xe2u,
+        0x9bu, 0x9eu, 0x52u, 0x4au, 0xddu, 0xc1u, 0x9au, 0xe2u,
         0x12u, 0x67u, 0x16u, 0x03u, 0x43u, 0xe9u, 0x18u, 0xc7u,
         0x6du, 0x85u, 0x66u, 0xb1u, 0x72u, 0x29u, 0xb5u, 0xd5u
     }, PROS_INIT_KEY_PURPOSE_INIT_IMAGE, 1u, 0u},
@@ -92,26 +93,42 @@ int pros_init_trust_store_selftest(void)
         return -1;
     if (public_key != 0)
         return -2;
-    if (pros_init_trust_key_lookup(
-            0, PROS_INIT_KEY_PURPOSE_INIT_IMAGE,
-            &public_key) != PROS_INIT_TRUST_KEY_EINVAL)
-        return -3;
-    if (pros_init_trust_key_lookup(
-            unknown_key_id, (enum pros_init_key_purpose)0u,
-            &public_key) != PROS_INIT_TRUST_KEY_EINVAL)
-        return -4;
-    if (pros_init_trust_key_lookup(
-            unknown_key_id, PROS_INIT_KEY_PURPOSE_INIT_IMAGE,
-            0) != PROS_INIT_TRUST_KEY_EINVAL)
-        return -5;
-
-    static const uint8_t project_key_id[PROS_INIT_MANIFEST_KEY_ID_BYTES] = {
+    static const uint8_t retired_key_id[PROS_INIT_MANIFEST_KEY_ID_BYTES] = {
         0x94u, 0x9eu, 0xcfu, 0x90u, 0x9fu, 0x6cu, 0x48u, 0x64u,
         0x79u, 0xecu, 0x9fu, 0x3bu, 0xc1u, 0x06u, 0x58u, 0xd2u
     };
+    static const uint8_t malformed_candidate_id[PROS_INIT_MANIFEST_KEY_ID_BYTES] = {
+        0xa9u, 0x65u, 0xe0u, 0x3fu, 0x7du, 0x0au, 0xeeu, 0xe4u,
+        0x12u, 0x4du, 0xbfu, 0xbfu, 0x3fu, 0xf1u, 0xc3u, 0xe9u
+    };
+    if (pros_init_trust_key_lookup(
+            retired_key_id, PROS_INIT_KEY_PURPOSE_INIT_IMAGE,
+            &public_key) != PROS_INIT_TRUST_KEY_UNKNOWN || public_key != 0)
+        return -3;
+    if (pros_init_trust_key_lookup(
+            malformed_candidate_id, PROS_INIT_KEY_PURPOSE_INIT_IMAGE,
+            &public_key) != PROS_INIT_TRUST_KEY_UNKNOWN || public_key != 0)
+        return -4;
+    if (pros_init_trust_key_lookup(
+            0, PROS_INIT_KEY_PURPOSE_INIT_IMAGE,
+            &public_key) != PROS_INIT_TRUST_KEY_EINVAL)
+        return -5;
+    if (pros_init_trust_key_lookup(
+            unknown_key_id, (enum pros_init_key_purpose)0u,
+            &public_key) != PROS_INIT_TRUST_KEY_EINVAL)
+        return -6;
+    if (pros_init_trust_key_lookup(
+            unknown_key_id, PROS_INIT_KEY_PURPOSE_INIT_IMAGE,
+            0) != PROS_INIT_TRUST_KEY_EINVAL)
+        return -7;
+
+    static const uint8_t project_key_id[PROS_INIT_MANIFEST_KEY_ID_BYTES] = {
+        0xe2u, 0xdbu, 0xb2u, 0x71u, 0x4fu, 0x05u, 0x2eu, 0x67u,
+        0x42u, 0xb8u, 0xf0u, 0x0fu, 0x02u, 0x60u, 0x56u, 0xe5u
+    };
     static const uint8_t project_public_key[32] = {
         0x4du, 0xe6u, 0x6au, 0x78u, 0xf1u, 0x0fu, 0x70u, 0xb3u,
-        0x9bu, 0x9cu, 0x82u, 0x4au, 0xddu, 0xc1u, 0x9au, 0xe2u,
+        0x9bu, 0x9eu, 0x52u, 0x4au, 0xddu, 0xc1u, 0x9au, 0xe2u,
         0x12u, 0x67u, 0x16u, 0x03u, 0x43u, 0xe9u, 0x18u, 0xc7u,
         0x6du, 0x85u, 0x66u, 0xb1u, 0x72u, 0x29u, 0xb5u, 0xd5u
     };
@@ -119,9 +136,9 @@ int pros_init_trust_store_selftest(void)
     if (pros_init_trust_key_lookup(
             project_key_id, PROS_INIT_KEY_PURPOSE_INIT_IMAGE,
             &project_key) != PROS_INIT_TRUST_KEY_OK)
-        return -6;
+        return -8;
     if (!project_key ||
         !bytes_equal(project_key, project_public_key, sizeof(project_public_key)))
-        return -7;
+        return -9;
     return 0;
 }
