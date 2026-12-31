@@ -156,6 +156,8 @@ try {
     Invoke-CProgram 'window_manager_service_test' @(
         (Join-Path $desktop 'window_manager.c'),
         (Join-Path $desktop 'window_manager_service.c'),
+        (Join-Path $desktop 'window_manager_input_bridge.c'),
+        (Join-Path $desktop 'keymap.c'),
         (Join-Path $desktop 'desktop_manager.c'),
         (Join-Path $desktop 'dml_runtime.c'),
         (Join-Path $tests 'window_manager_service_test.c')
