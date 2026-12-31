@@ -1303,8 +1303,8 @@ int process_set_state(struct pros_process *process, uint32_t state)
         exec_state == PROS_EXEC_PUBLISHING ||
         exec_state == PROS_EXEC_UNLOADING ||
         exec_state == PROS_EXEC_POISONED ||
-        ((state == PROS_PROCESS_DEAD || state == PROS_PROCESS_ZOMBIE) &&
-         exec_state != PROS_EXEC_EMPTY) ||
+        state == PROS_PROCESS_ZOMBIE ||
+        (state == PROS_PROCESS_DEAD && exec_state != PROS_EXEC_EMPTY) ||
         __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u ||
         (__atomic_load_n(&process->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_DEAD &&
          state != PROS_PROCESS_DEAD) ||
