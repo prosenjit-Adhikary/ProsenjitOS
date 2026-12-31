@@ -992,8 +992,9 @@ jobs:
           # This keeps a failed native BIOS acceptance actionable without relying
           # on downloadable artifacts (the repository artifact quota is exhausted).
           if [[ -s build/prosenjit.elf && -s build/native-qemu-debug.log ]]; then
-            fault_rip="$(sed -nE 's/.*IP=[^:[:space:]]+:([[:xdigit:]]+).*/0x\1/p' build/native-qemu-debug.log | tail -n 1)"
-            fault_cr2="$(sed -nE 's/.*CR2=([[:xdigit:]]+).*/0x\1/p' build/native-qemu-debug.log | tail -n 1)"
+            page_fault_line="$(grep -E 'v=0e .*IP=' build/native-qemu-debug.log | tail -n 1 || true)"
+            fault_rip="$(sed -nE 's/.*IP=[^:[:space:]]+:([[:xdigit:]]+).*/0x\1/p' <<<"$page_fault_line")"
+            fault_cr2="$(sed -nE 's/.*CR2=([[:xdigit:]]+).*/0x\1/p' <<<"$page_fault_line")"
             if [[ -n "$fault_rip" ]]; then
               echo "===== Native BIOS guest fault symbolization ====="
               echo "Fault RIP: $fault_rip"
