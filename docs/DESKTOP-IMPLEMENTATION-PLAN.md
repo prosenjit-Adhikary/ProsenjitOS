@@ -304,3 +304,10 @@ The current integration branch reuses the current-main DML implementation rather
 The ZIP-sourced window-manager core is now accompanied by a userspace service adapter for authenticated client IDs, validated window/input requests, input delivery callbacks, and XRGB8888 presentation callbacks. A host integration test composes the DML runtime with the service lifecycle to verify dependency-first startup and reverse-order shutdown.
 
 This does **not** complete the production GUI path. The service still requires a real process/IPC backend, a kernel-authorized framebuffer presentation provider, a userspace seat/input event source, and a supported Xorg/X11 or Wayland stack. The public process spawn/wait/terminate ABI, userspace init/service bootstrap, and boot-to-Xfce acceptance remain outstanding. No planned profile is promoted from PLANNED by this update.
+
+
+## Kernel input routing bridge update — 2026-12-31
+
+The userspace input integration now has a source-level adapter from copied kernel `pros_input_event` batches to the shared Desktop input event ABI. It reuses the existing US-QWERTY Set-1 keymap, preserves raw scan codes for non-text keys, keeps printable key press/release codes paired, and converts pointer button levels into desktop press/release edges. The bridge is single-owner-thread code and is included in the window-manager service + DML host integration suite.
+
+This is not yet a running privileged seat service. The kernel's INPUT_READ syscall is denied by default to ordinary processes; a future least-privilege supervisor/seat must hold the appropriate input-read authority, copy events through the syscall's validated user buffer, and call this bridge. No boot-started service, IPC endpoint, public spawn/wait/terminate ABI, display framebuffer user mapping, Xorg/Wayland server, or Xfce session is claimed.
