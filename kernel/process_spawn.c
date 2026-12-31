@@ -12,6 +12,7 @@
 #include "ticket_lock.h"
 #include "../../include/abi/process.h"
 #include "../../include/abi/capability.h"
+#include "../include/abi/syscall.h"
 
 #define PROS_PROCESS_SPAWN_SLOTS 16u
 #define PROS_PROCESS_SPAWN_PATH_MAX 256u
