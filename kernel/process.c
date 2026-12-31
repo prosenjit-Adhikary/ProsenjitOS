@@ -213,6 +213,22 @@ int process_exec_load_finish(struct pros_process *process, int success)
     return rc;
 }
 
+int process_exec_load_poison(struct pros_process *process)
+{
+    int rc = -1;
+    if (!process || !process_registry_cpu_allowed())
+        return -1;
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (process_is_registered_locked(process) &&
+        process_exec_state(process) == PROS_EXEC_LOADING) {
+        __atomic_store_n(&process->exec_state, PROS_EXEC_POISONED,
+                         __ATOMIC_RELEASE);
+        rc = 0;
+    }
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    return rc;
+}
+
 int process_exec_user_claim(struct pros_process *process)
 {
     int rc = -1;
