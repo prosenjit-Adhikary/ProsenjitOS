@@ -454,17 +454,34 @@ user_test_entry:
     cmp rax, rbx
     jne .user_halt
 
-    ; Spawn a trusted VFS-backed child through the public CPL3 ABI.
-    ; Keep it runnable: USER_TEST_COMPLETE returns to the kernel trampoline,
-    ; which queues the reaper worker. The scheduler must then execute this
-    ; exact syscall-created child at CPL3 before the worker can reap it.
+    ; First valid spawn deliberately encounters one provider-close failure.
+    ; It must publish no PID, return EIO plus a parent-owned cleanup token,
+    ; and be fully cleaned by syscall ID 18 before the request is retried.
+    lea rdi, [r14 + 512]
+    mov rax, 17                 ; PROSENJIT_SYS_PROCESS_SPAWN
+    int 0x80
+    mov rbx, 0xFFFFFFFFFFFFFFFB ; PROSENJIT_SYSCALL_EIO
+    cmp rax, rbx
+    jne .user_halt
+    test rdx, rdx
+    jz .user_halt
+    mov r15, rdx
+
+    mov rax, 18                 ; PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY
+    mov rdi, r15
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+
+    ; Retry after ID 18 released the retained snapshot and mount reference.
+    ; This attempt must now publish a runnable child with no cleanup token.
     lea rdi, [r14 + 512]
     mov rax, 17                 ; PROSENJIT_SYS_PROCESS_SPAWN
     int 0x80
     test rax, rax
     jz .user_halt
-    js .user_halt               ; reject negative errno returns
-    test rdx, rdx               ; no outstanding spawn cleanup token
+    js .user_halt
+    test rdx, rdx
     jnz .user_halt
     mov [r14 + 160], rax
 
