@@ -13,7 +13,7 @@ Architecture boundary: native ELF applications use the Native Subsystem; Windows
 - The spawn transaction constructs the address space, loads ELF and argv/envp, allocates an owned kernel stack, builds the stable per-thread CPL3 IRET frame, enqueues the thread, and registers the process as the final publication step under the current UP IRQ-exclusion model. Failures before publication use `process_spawn_abort()`.
 - The first user frame is stored in `thread->user_interrupt_frame_storage`. The long-mode interrupt-frame ABI is 20 qwords (160 bytes): 15 GPRs followed by RIP, CS, RFLAGS, saved RSP and saved SS. A scheduler-created native child has now entered CPL3 under QEMU, validated argc/argv, exited through `PROSENJIT_SYS_PROCESS_EXIT`, and been waited/reaped by a kernel worker.
 - `process_wait()` now performs read-only preflight of process/object state, child ownership, thread/stack ownership (including checked stack range, stack slot/mappings/pages, active TSS RSP0 and current RSP), inactive CR3, and the complete handle table before destructive teardown. Thread stacks are reaped before handles/address-space resources; a later process-resource teardown rejection leaves a registered ZOMBIE that can be retried without those thread records.
-- The public syscall ABI includes process exit (ID 8) and a **nonblocking direct-child wait/reap** (ID 9). Wait takes the child PID in RDI and a writable `int32_t` exit-code pointer in RSI; it returns `EAGAIN` while the child is not yet a ZOMBIE. The kernel validates and copies the exit status before destructive reap, so an invalid output pointer leaves the zombie registered and retryable. This is polling wait, not a blocking wait queue. No public spawn syscall exists. `enter_user_mode()` remains a boot-time handoff, not the production spawn interface.
+- The public syscall ABI includes process exit (ID 8) and a **nonblocking direct-child wait/reap** (ID 16). Wait takes the child PID in RDI and a writable `int32_t` exit-code pointer in RSI; it returns `EAGAIN` while the child is not yet a ZOMBIE. The kernel validates and copies the exit status before destructive reap, so an invalid output pointer leaves the zombie registered and retryable. This is polling wait, not a blocking wait queue. No public spawn syscall exists. `enter_user_mode()` remains a boot-time handoff, not the production spawn interface.
 - The ELF loader accepts bounded ELF64 x86-64 `ET_EXEC` images with validated `PT_LOAD` segments and rejects `PT_DYNAMIC`, `PT_INTERP`, and `PT_TLS`. Dynamic linking, interpreters, TLS, relocations and a general dynamic linker are not supported or claimed.
 - CPL3 timer preemption remains disabled. The tested child launch is selected by the scheduler while the bootstrap kernel is in CPL0; IRQ0 preemption is not used to preempt a CPL3 user thread. The lifecycle synchronization model is UP-only, not SMP-safe.
 
@@ -43,7 +43,7 @@ The PMM hook permits the child page-table root allocation and then fails the nex
 ## Remaining work after the Phase 1 hosted software gate
 
 1. **Authenticated production trust provisioning:** `process_spawn_path_owned()` now performs exact-byte VFS admission, but the kernel trust table is volatile and no authenticated boot/install/package trust source provisions it. FatFs and ProsenjitFS still report UNKNOWN local trust and remain fail-closed. Do not add a blanket provider trust flag or path-based trust shortcut.
-2. **User-facing launch ABI:** public nonblocking direct-child wait/reap is now syscall ID 9; no public spawn syscall or blocking process-wait queue exists. A future versioned spawn ABI must copy and validate all user pointers, define PID/handle return semantics, bound argv/envp counts and bytes, and validate caller policy. Do not expose kernel pointers.
+2. **User-facing launch ABI:** public nonblocking direct-child wait/reap is now syscall ID 16; no public spawn syscall or blocking process-wait queue exists. A future versioned spawn ABI must copy and validate all user pointers, define PID/handle return semantics, bound argv/envp counts and bytes, and validate caller policy. Do not expose kernel pointers.
 3. **Process/thread identity and capacity policy:** the kernel-owned slot wrappers remove caller-owned storage from the current launch path, but fixed slot capacity, PID/TID exhaustion/reuse, and long-running resource-pressure policy need explicit documented behavior and tests before a general launch service.
 4. **Limits and concurrency:** SMP scheduler/process/handle synchronization, concurrent spawn/exit/wait, and CPL3 timer preemption remain out of scope. Do not claim them until independently implemented and tested.
 5. **ELF expansion:** dynamic linking, interpreters, TLS and relocations remain unsupported; add them only as separately designed loader/runtime work with their own tests.
@@ -152,7 +152,7 @@ This contract does not implement a Windows PE/.exe runtime, MSI installation, dy
 
 ## Public nonblocking process-wait ABI — 2026-12-09
 
-Syscall ID 9 is now integrated on this VFS-backed launch branch. Its stable register
+Syscall ID 16 is now integrated on this VFS-backed launch branch. Its stable register
 contract is RDI=direct-child PID and RSI=writable `int32_t` exit-status pointer. It is
 CPL3-only and included in the per-process syscall policy mask. A live child returns
 `EAGAIN`; a zombie's status is copied before destructive teardown; a failed/invalid
@@ -170,3 +170,26 @@ cancellation. See `docs/PROCESS-BLOCKING-WAIT-DESIGN.md`.
 Focused self-tests cover the live-child EAGAIN path, invalid status destination preserving
 the zombie, and CPL0 rejection of the public syscall. Exact-head CI is required before
 this integration can be considered verified.
+
+
+## Native application launch through the public ABI — 2026-12-31
+
+The #777 descendant now exercises the full positive CPL3 launch lifecycle through syscall ID 17, not merely request rejection or child publication. The test launches the exact VFS-backed ELF through the public ABI, returns to the kernel, lets the scheduler execute that syscall-created child at CPL3, validates argc/argv/envp byte-for-byte, requires child exit status 37, and reaps it through the direct-child wait path. ISO QEMU and Native BIOS QEMU now require a dedicated marker for this end-to-end case.
+
+This remains a synthetic trusted-provider fixture. Production publisher-key provisioning, a verified app package trust source, ProsenjitFS/FatFs executable trust, SMP-safe process publication/reap, and a complete userspace application manager remain separate gates. The init-purpose Ed25519 trust key is not reused for application publishers.
+
+
+## CPL3 spawn cleanup retry acceptance — 2026-12-31
+
+The public PROCESS_SPAWN ID 17 path now has a CPL3 close-failure recovery test: a one-shot provider-close failure must return EIO with a nonzero owner-bound cleanup token and no child PID; the caller must first prove an unknown/stale token is rejected with EINVAL without consuming the real token, then release the retained VFS snapshot/mount state through PROCESS_SPAWN_CLEANUP_RETRY ID 18; owner-mismatch EPERM remains covered by the kernel lifecycle self-test. only then may the same request be retried and publish a runnable child. The final child still executes its ELF entry at CPL3, verifies argv/envp, exits with status 37, and is reaped. Both ISO QEMU and Native BIOS QEMU require the cleanup-retry marker.
+
+This remains a synthetic trusted-provider regression, not production application trust provisioning.
+
+
+ELF validation regression coverage explicitly rejects PT_DYNAMIC, PT_INTERP, and PT_TLS as unsupported. The supported executable profile remains static ELF64 ET_EXEC; PIE, dynamic relocations, interpreter loading, TLS, and shared libraries are not supported.
+
+
+The CPL3 boot-test parent is granted only the two syscall capabilities required by the recovery scenario: PROCESS_SPAWN (17) and PROCESS_SPAWN_CLEANUP_RETRY (18). The fixture asserts both bits; production process policy remains separately controlled.
+
+
+Cleanup-token replay is rejected: after a successful ID 18 cleanup, a second use of the same token must return EINVAL (ESTALE mapping). The CPL3 regression verifies this before reissuing the same spawn request. Owner-mismatch EPERM remains covered separately.

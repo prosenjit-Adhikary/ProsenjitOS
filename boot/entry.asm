@@ -437,6 +437,94 @@ user_test_entry:
     cmp rax, rbx
     jne .user_halt
 
+    ; Exercise public PROCESS_SPAWN ID 17 from CPL3. The first request has
+    ; a valid bounded blob but a deliberately wrong ABI version; the second
+    ; pointer is nonzero but outside the user address space.
+    lea rdi, [r14 + 256]
+    mov rax, 17                 ; PROSENJIT_SYS_PROCESS_SPAWN
+    int 0x80
+    mov rbx, 0xFFFFFFFFFFFFFFEA ; PROSENJIT_SYSCALL_EINVAL
+    cmp rax, rbx
+    jne .user_halt
+
+    mov rdi, 0xFFFFFFFFFFFFF000
+    mov rax, 17
+    int 0x80
+    mov rbx, 0xFFFFFFFFFFFFFFF2 ; PROSENJIT_SYSCALL_EFAULT
+    cmp rax, rbx
+    jne .user_halt
+
+    ; First valid spawn deliberately encounters one provider-close failure.
+    ; It must publish no PID, return EIO plus a parent-owned cleanup token,
+    ; and be fully cleaned by syscall ID 18 before the request is retried.
+    lea rdi, [r14 + 512]
+    mov rax, 17                 ; PROSENJIT_SYS_PROCESS_SPAWN
+    int 0x80
+    mov rbx, 0xFFFFFFFFFFFFFFFB ; PROSENJIT_SYSCALL_EIO
+    cmp rax, rbx
+    jne .user_halt
+    test rdx, rdx
+    jz .user_halt
+    mov r15, rdx
+
+    ; A forged token must not release the retained snapshot/mount reference.
+    ; Rejection must leave the real owner-bound token usable for retry.
+    mov rdi, r15
+    xor rdi, 1
+    mov rax, 18                 ; PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY
+    int 0x80
+    mov rbx, 0xFFFFFFFFFFFFFFEA ; PROSENJIT_SYSCALL_EINVAL (stale token)
+    cmp rax, rbx
+    jne .user_halt
+
+    mov rax, 18                 ; PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY
+    mov rdi, r15
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+
+    ; Cleanup tokens are single-use. Replaying the consumed token must fail
+    ; stale and must not disturb the parent's now-clean staging state.
+    mov rax, 18                 ; PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY
+    mov rdi, r15
+    int 0x80
+    mov rbx, 0xFFFFFFFFFFFFFFEA ; PROSENJIT_SYSCALL_EINVAL (stale token)
+    cmp rax, rbx
+    jne .user_halt
+
+    ; Retry after ID 18 released the retained snapshot and mount reference.
+    ; This attempt must now publish a runnable child with no cleanup token.
+    lea rdi, [r14 + 512]
+    mov rax, 17                 ; PROSENJIT_SYS_PROCESS_SPAWN
+    int 0x80
+    test rax, rax
+    jz .user_halt
+    js .user_halt
+    test rdx, rdx
+    jnz .user_halt
+    mov [r14 + 160], rax
+
+    ; The kernel queued a READY direct child and published its PID in our
+    ; private test page. Terminate it through the public CPL3 ABI, then reap
+    ; it and verify that the kernel copied the requested exit status.
+    mov rdi, [r14 + 128]
+    test rdi, rdi
+    jz .user_halt
+    mov rax, 19                 ; PROSENJIT_SYS_PROCESS_TERMINATE
+    mov rsi, 73
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+
+    mov rax, 16                 ; PROSENJIT_SYS_PROCESS_WAIT
+    mov rdi, [r14 + 128]
+    lea rsi, [r14 + 136]
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+    cmp dword [r14 + 136], 73
+    jne .user_halt
+
     ; Ask the kernel to finish the CPL3 test. The kernel validates the
     ; caller privilege and user mapping before returning to its trampoline.
     mov rax, 2
@@ -444,8 +532,9 @@ user_test_entry:
 .user_halt:
     jmp .user_halt
 
-; A separate finite native process used by the Phase 1 scheduler lifecycle test.
-; It validates the initial RDI argument and argc/argv stack, then exits by syscall.
+; A finite native application used by both the kernel VFS path and
+; public CPL3 PROCESS_SPAWN regressions. Validate the complete initial
+; argc/argv/envp layout and exact strings before reporting success.
 align 16
 global user_spawn_lifecycle_test_entry
 user_spawn_lifecycle_test_entry:
@@ -453,12 +542,106 @@ user_spawn_lifecycle_test_entry:
     jnz .spawn_lifecycle_fail
     cmp qword [rsp], 2
     jne .spawn_lifecycle_fail
-    mov rax, [rsp + 8]
-    test rax, rax
+    cmp qword [rsp + 24], 0
+    jne .spawn_lifecycle_fail
+    cmp qword [rsp + 40], 0
+    jne .spawn_lifecycle_fail
+
+    mov rbx, [rsp + 8]
+    test rbx, rbx
     jz .spawn_lifecycle_fail
-    mov rax, [rsp + 16]
-    test rax, rax
+    cmp byte [rbx + 0], '/'
+    jne .spawn_lifecycle_fail
+    cmp byte [rbx + 1], 'p'
+    jne .spawn_lifecycle_fail
+    cmp byte [rbx + 2], 'h'
+    jne .spawn_lifecycle_fail
+    cmp byte [rbx + 3], 'a'
+    jne .spawn_lifecycle_fail
+    cmp byte [rbx + 4], 's'
+    jne .spawn_lifecycle_fail
+    cmp byte [rbx + 5], 'e'
+    jne .spawn_lifecycle_fail
+    cmp byte [rbx + 6], '1'
+    jne .spawn_lifecycle_fail
+    cmp byte [rbx + 7], '-'
+    jne .spawn_lifecycle_fail
+    cmp byte [rbx + 8], 's'
+    jne .spawn_lifecycle_fail
+    cmp byte [rbx + 9], 'p'
+    jne .spawn_lifecycle_fail
+    cmp byte [rbx + 10], 'a'
+    jne .spawn_lifecycle_fail
+    cmp byte [rbx + 11], 'w'
+    jne .spawn_lifecycle_fail
+    cmp byte [rbx + 12], 'n'
+    jne .spawn_lifecycle_fail
+    cmp byte [rbx + 13], 0
+    jne .spawn_lifecycle_fail
+
+    mov rbx, [rsp + 16]
+    test rbx, rbx
     jz .spawn_lifecycle_fail
+    cmp byte [rbx + 0], 'c'
+    jne .spawn_lifecycle_fail
+    cmp byte [rbx + 1], 'p'
+    jne .spawn_lifecycle_fail
+    cmp byte [rbx + 2], 'l'
+    jne .spawn_lifecycle_fail
+    cmp byte [rbx + 3], '3'
+    jne .spawn_lifecycle_fail
+    cmp byte [rbx + 4], '-'
+    jne .spawn_lifecycle_fail
+    cmp byte [rbx + 5], 'p'
+    jne .spawn_lifecycle_fail
+    cmp byte [rbx + 6], 'o'
+    jne .spawn_lifecycle_fail
+    cmp byte [rbx + 7], 's'
+    jne .spawn_lifecycle_fail
+    cmp byte [rbx + 8], 'i'
+    jne .spawn_lifecycle_fail
+    cmp byte [rbx + 9], 't'
+    jne .spawn_lifecycle_fail
+    cmp byte [rbx + 10], 'i'
+    jne .spawn_lifecycle_fail
+    cmp byte [rbx + 11], 'v'
+    jne .spawn_lifecycle_fail
+    cmp byte [rbx + 12], 'e'
+    jne .spawn_lifecycle_fail
+    cmp byte [rbx + 13], 0
+    jne .spawn_lifecycle_fail
+
+    mov rbx, [rsp + 32]
+    test rbx, rbx
+    jz .spawn_lifecycle_fail
+    cmp byte [rbx + 0], 'P'
+    jne .spawn_lifecycle_fail
+    cmp byte [rbx + 1], 'R'
+    jne .spawn_lifecycle_fail
+    cmp byte [rbx + 2], 'O'
+    jne .spawn_lifecycle_fail
+    cmp byte [rbx + 3], 'S'
+    jne .spawn_lifecycle_fail
+    cmp byte [rbx + 4], '_'
+    jne .spawn_lifecycle_fail
+    cmp byte [rbx + 5], 'P'
+    jne .spawn_lifecycle_fail
+    cmp byte [rbx + 6], 'H'
+    jne .spawn_lifecycle_fail
+    cmp byte [rbx + 7], 'A'
+    jne .spawn_lifecycle_fail
+    cmp byte [rbx + 8], 'S'
+    jne .spawn_lifecycle_fail
+    cmp byte [rbx + 9], 'E'
+    jne .spawn_lifecycle_fail
+    cmp byte [rbx + 10], '1'
+    jne .spawn_lifecycle_fail
+    cmp byte [rbx + 11], '='
+    jne .spawn_lifecycle_fail
+    cmp byte [rbx + 12], '1'
+    jne .spawn_lifecycle_fail
+    cmp byte [rbx + 13], 0
+    jne .spawn_lifecycle_fail
 
     mov rax, 8                  ; PROSENJIT_SYS_PROCESS_EXIT
     mov rdi, 37

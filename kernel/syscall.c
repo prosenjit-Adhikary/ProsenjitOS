@@ -584,6 +584,23 @@ ipc_receive_retry: ;
             return;
         }
 
+        case PROSENJIT_SYS_PROCESS_TERMINATE: {
+            struct pros_process *process = process_current();
+            struct pros_thread *current = thread_current();
+            if ((cpu_frame[1] & 3ULL) != 3ULL || !process || !current ||
+                current->process != process ||
+                current->state != PROS_THREAD_RUNNING) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            int terminate_rc = process_terminate_child(
+                process, registers[5], (int32_t)registers[4]);
+            registers[0] = terminate_rc == PROS_VFS_OK
+                ? PROSENJIT_SYSCALL_OK
+                : syscall_process_spawn_error(terminate_rc);
+            return;
+        }
+
         case PROSENJIT_SYS_PROCESS_EXIT: {
             struct pros_process *process = process_current();
             struct pros_thread *current = thread_current();
@@ -619,6 +636,12 @@ ipc_receive_retry: ;
 
             if (((volatile uint8_t *)(uintptr_t)PROSENJIT_USER_TEST_VA)[0] != 0x5A) {
                 registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+
+            if (syscall_capture_user_test_results(process) != 0) {
+                syscall_serial_write("ProsenjitOS: ERROR USER_TEST_COMPLETE result capture failed\\n");
+                registers[0] = PROSENJIT_SYSCALL_EFAULT;
                 return;
             }
 
@@ -674,6 +697,12 @@ int syscall_selftest(struct pros_process *process) {
             process->syscall_policy = saved_policy;
             return -7;
         }
+        regs[0] = PROSENJIT_SYS_PROCESS_TERMINATE;
+        syscall_dispatch(regs, frame);
+        if (regs[0] != PROSENJIT_SYSCALL_EPERM) {
+            process->syscall_policy = saved_policy;
+            return -10;
+        }
 
         process->syscall_policy = saved_policy;
 
@@ -694,6 +723,12 @@ int syscall_selftest(struct pros_process *process) {
         syscall_dispatch(regs, frame);
         if (regs[0] != PROSENJIT_SYSCALL_EPERM)
             return -9;
+        regs[0] = PROSENJIT_SYS_PROCESS_TERMINATE;
+        regs[5] = 1u;
+        regs[4] = 0u;
+        syscall_dispatch(regs, frame);
+        if (regs[0] != PROSENJIT_SYSCALL_EPERM)
+            return -11;
 
         regs[0] = 0xFFFFFFFFULL;
         syscall_dispatch(regs, frame);
