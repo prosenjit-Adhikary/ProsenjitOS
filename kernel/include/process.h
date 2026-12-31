@@ -52,7 +52,12 @@ struct pros_process {
     uint8_t quarantine_previous_state;
     /* One-shot authority produced only by the signed init-image loader. */
     uint8_t exec_authorized;
-    uint8_t security_reserved[5];
+    /* Only signed root /init receives v1 child-spawn authority. */
+    uint8_t spawn_authorized;
+    uint8_t security_reserved[3];
+    /* First CPL3 register arguments used by the signed process spawn ABI. */
+    uint64_t initial_user_rdi;
+    uint64_t initial_user_rsi;
     /* Process-owned VFS context; root/cwd vnode refs pin the mount lifetime. */
     struct pros_vfs_mount *root_mount;
     struct pros_vfs_vnode *root_vnode;
@@ -78,6 +83,12 @@ int process_register(struct pros_process *process);
 int process_unregister(struct pros_process *process);
 int process_exit(struct pros_process *process, int32_t exit_code);
 int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code);
+/* Query direct-child readiness without consuming/reaping the zombie. */
+int process_child_wait_status(struct pros_process *parent, uint64_t pid,
+                              int32_t *exit_code);
+/* Terminate a direct child through the SMP-safe process_exit quiescence path. */
+int process_terminate_child(struct pros_process *parent, uint64_t pid,
+                            int32_t exit_code);
 
 int process_create(struct pros_process *parent,
                    struct pros_process *child,
