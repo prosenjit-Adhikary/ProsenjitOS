@@ -1644,7 +1644,6 @@ static int process_selftest_run(void)
         uint64_t attach_flags = 0u;
         int attach_rc = process_thread_attach_begin(&child);
         if (attach_rc == 0) {
-            process_thread_attach_unlock(attach_flags);
             (void)object_release(&child.object);
             return -65;
         }
