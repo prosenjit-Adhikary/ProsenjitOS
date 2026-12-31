@@ -132,6 +132,12 @@ static int validate_load_segments(const uint8_t *image, uint64_t size,
             seg_end > PROSENJIT_USER_STACK_GUARD_VA)
             return PROS_ELF_ECONFLICT;
 
+        page_start = ph->vaddr & ~(ELF_PAGE - 1);
+        if (seg_end > UINT64_MAX - (ELF_PAGE - 1))
+            return PROS_ELF_EOVERFLOW;
+        page_end = (seg_end + ELF_PAGE - 1) & ~(ELF_PAGE - 1);
+        if (page_end > ELF_USER_MAX)
+            return PROS_ELF_EBOUNDS;
         /* Loadable virtual ranges must not overlap. Overlap would make
          * page permissions ambiguous and could cause one segment to overwrite
          * another during loading. */
@@ -155,12 +161,6 @@ static int validate_load_segments(const uint8_t *image, uint64_t size,
                 return PROS_ELF_ECONFLICT;
         }
 
-        page_start = ph->vaddr & ~(ELF_PAGE - 1);
-        if (seg_end > UINT64_MAX - (ELF_PAGE - 1))
-            return PROS_ELF_EOVERFLOW;
-        page_end = (seg_end + ELF_PAGE - 1) & ~(ELF_PAGE - 1);
-        if (page_end > ELF_USER_MAX)
-            return PROS_ELF_EBOUNDS;
         uint64_t segment_pages = (page_end - page_start) / ELF_PAGE;
         if (segment_pages == 0u ||
             segment_pages > ELF_MAX_MAPPED_PAGES - total_pages)
