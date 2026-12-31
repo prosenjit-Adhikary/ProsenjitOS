@@ -266,6 +266,9 @@ jobs:
           python3 -m py_compile scripts/test_smp_repeated_boots.py
           python3 scripts/test_smp_repeated_boots.py --self-test
 
+      - name: Stress concurrent rootfs snapshot and unpublish lifetime
+        run: make rootfs-lifecycle-test
+
       - name: Validate shared paging-tree lock contracts
         if: steps.changes.outputs.paging_tests == 'true'
         run: |
