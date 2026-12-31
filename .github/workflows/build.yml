@@ -988,6 +988,30 @@ jobs:
           echo "===== Native QEMU exception diagnostics (tail) ====="
           tail -n 200 build/native-qemu-debug.log || true
 
+          # Resolve the guest fault against the exact ELF produced in this job.
+          # This keeps a failed native BIOS acceptance actionable without relying
+          # on downloadable artifacts (the repository artifact quota is exhausted).
+          if [[ -s build/prosenjit.elf && -s build/native-qemu-debug.log ]]; then
+            fault_rip="$(sed -nE 's/.*IP=[^:[:space:]]+:([[:xdigit:]]+).*/0x\1/p' build/native-qemu-debug.log | tail -n 1)"
+            fault_cr2="$(sed -nE 's/.*CR2=([[:xdigit:]]+).*/0x\1/p' build/native-qemu-debug.log | tail -n 1)"
+            if [[ -n "$fault_rip" ]]; then
+              echo "===== Native BIOS guest fault symbolization ====="
+              echo "Fault RIP: $fault_rip"
+              echo "Fault CR2: ${fault_cr2:-unavailable}"
+              if command -v addr2line >/dev/null 2>&1; then
+                addr2line -f -C -e build/prosenjit.elf "$fault_rip" || true
+              else
+                echo "::warning::addr2line unavailable; binutils symbolization skipped."
+              fi
+              fault_addr=$((fault_rip))
+              objdump -d -Mintel --start-address="$fault_addr" --stop-address="$((fault_addr + 96))" build/prosenjit.elf || true
+            else
+              echo "No guest RIP found in native QEMU interrupt trace."
+            fi
+          else
+            echo "Kernel ELF or native QEMU debug trace unavailable for symbolization."
+          fi
+
           require_native_log() {
             local marker="$1"
             if ! grep -Fq "$marker" build/native-qemu-serial.log; then
