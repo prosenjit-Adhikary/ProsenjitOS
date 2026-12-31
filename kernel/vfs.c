@@ -1454,7 +1454,8 @@ static int vfs_process_path_lookup_ctx(
     const char *path,
     struct pros_vfs_vnode **result,
     const struct pros_vfs_credentials *auth,
-    int require_directory_search)
+    int require_directory_search,
+    int retain_namespace_on_success)
 {
     struct pros_vfs_vnode *start;
     int rc;
@@ -1495,7 +1496,8 @@ static int vfs_process_path_lookup_ctx(
         }
     }
 
-    vfs_namespace_operation_leave(mount);
+    if (rc != PROS_VFS_OK || !retain_namespace_on_success)
+        vfs_namespace_operation_leave(mount);
     return rc;
 }
 
@@ -1512,7 +1514,7 @@ int vfs_process_path_lookup(struct pros_vfs_mount *mount,
     if (rc != PROS_VFS_OK)
         return rc;
     return vfs_process_path_lookup_ctx(mount, process_root, process_cwd,
-                                       path, result, &auth, 0);
+                                       path, result, &auth, 0, 0);
 }
 
 int vfs_process_chdir_lookup(struct pros_vfs_mount *mount,
@@ -1528,7 +1530,7 @@ int vfs_process_chdir_lookup(struct pros_vfs_mount *mount,
     if (rc != PROS_VFS_OK)
         return rc;
     return vfs_process_path_lookup_ctx(mount, process_root, process_cwd,
-                                       path, result, &auth, 1);
+                                       path, result, &auth, 1, 0);
 }
 
 static int vfs_unlink_ctx(struct pros_vfs_mount *mount, const char *path,
@@ -2556,7 +2558,7 @@ int vfs_process_dir_open(struct pros_vfs_mount *mount,
     if (rc != PROS_VFS_OK)
         return rc;
     rc = vfs_process_path_lookup_ctx(mount, process_root, process_cwd,
-                                     path, &vnode, &auth, 0);
+                                     path, &vnode, &auth, 0, 0);
     if (rc != PROS_VFS_OK)
         return rc;
     if (!vnode || vnode->type != PROS_VFS_NODE_DIRECTORY) {
@@ -3132,33 +3134,33 @@ static int vfs_vnode_api_selftest(void)
     found = 0;
     if (vfs_process_path_lookup_ctx(&mount, &etc_node, &nested_node,
                                     "/config", &found,
-                                    &vfs_kernel_credentials, 0) != PROS_VFS_OK ||
+                                    &vfs_kernel_credentials, 0, 0) != PROS_VFS_OK ||
         found != &config_node)
         return -1047;
     vfs_vnode_put(found);
     found = 0;
     if (vfs_process_path_lookup_ctx(&mount, &etc_node, &nested_node,
                                     "../config", &found,
-                                    &vfs_kernel_credentials, 0) != PROS_VFS_OK ||
+                                    &vfs_kernel_credentials, 0, 0) != PROS_VFS_OK ||
         found != &config_node)
         return -1048;
     vfs_vnode_put(found);
     found = 0;
     if (vfs_process_path_lookup_ctx(&mount, &etc_node, &nested_node,
                                     "../../config", &found,
-                                    &vfs_kernel_credentials, 0) != PROS_VFS_OK ||
+                                    &vfs_kernel_credentials, 0, 0) != PROS_VFS_OK ||
         found != &config_node)
         return -1049;
     vfs_vnode_put(found);
     found = &hello_node;
     if (vfs_process_path_lookup_ctx(&mount, &etc_node, &nested_node,
                                     "../../hello.txt", &found,
-                                    &vfs_kernel_credentials, 0) !=
+                                    &vfs_kernel_credentials, 0, 0) !=
             PROS_VFS_ENOENT || found != &hello_node)
         return -10491;
     if (vfs_process_path_lookup_ctx(&mount, &etc_node, &root,
                                     "/config", &found,
-                                    &vfs_kernel_credentials, 0) !=
+                                    &vfs_kernel_credentials, 0, 0) !=
             PROS_VFS_EPERM || found != &hello_node)
         return -10492;
 
@@ -3248,7 +3250,7 @@ static int vfs_vnode_api_selftest(void)
         nested_data.mode = 0600u;
         found = 0;
         if (vfs_process_path_lookup_ctx(&mount, &etc_node, &etc_node,
-                                        "nested", &found, &no_search_auth, 1) !=
+                                        "nested", &found, &no_search_auth, 1, 0) !=
                 PROS_VFS_EPERM ||
             found != 0) {
             etc_data.mode = 0710u;
