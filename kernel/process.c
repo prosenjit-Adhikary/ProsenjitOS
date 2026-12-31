@@ -790,6 +790,10 @@ int process_create(struct pros_process *parent,
             break;
         }
     }
+    for (uint32_t i = 0u; i < PROS_PROCESS_SPAWN_SLOT_COUNT && !pid_reserved; ++i) {
+        if (process_spawn_slots[i].used && process_spawn_slots[i].pid == pid)
+            pid_reserved = 1;
+    }
     pros_ticket_lock_release(&process_registry_lock, admission_flags);
     if (storage_registered || pid_reserved)
         return -1;
@@ -1029,8 +1033,15 @@ int process_terminate_child(struct pros_process *parent,
         pros_ticket_lock_release(&process_registry_lock, flags);
         return -1;
     }
-    child = process_lookup_locked(pid);
-    if (!child || child == parent || child->parent != parent ||
+    child = 0;
+    for (struct pros_process *candidate = process_list; candidate;
+         candidate = candidate->next) {
+        if (candidate->pid == pid && candidate->parent == parent) {
+            child = candidate;
+            break;
+        }
+    }
+    if (!child || child == parent ||
         __atomic_load_n(&child->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_ZOMBIE ||
         __atomic_load_n(&child->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_DEAD ||
         (__atomic_load_n(&child->reaping, __ATOMIC_ACQUIRE) !=
