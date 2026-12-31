@@ -797,8 +797,20 @@ int process_create_auto(struct pros_process *parent,
     next_pid = pid + 1u;
     pros_ticket_lock_release(&process_registry_lock, flags);
 
-    if (process_create(parent, child, pid, security_level) != 0)
+    if (process_create(parent, child, pid, security_level) != 0) {
+        /*
+         * process_create() unwinds VFS/address-space resources on a late
+         * publication failure. Retire the constructor reference only when
+         * process_init actually completed; pre-init failures leave type NONE.
+         */
+        if (__atomic_load_n(&child->object.type, __ATOMIC_ACQUIRE) ==
+                PROS_OBJECT_PROCESS &&
+            __atomic_load_n(&child->object.refcount, __ATOMIC_ACQUIRE) == 1u) {
+            __atomic_store_n(&child->state, PROS_PROCESS_DEAD, __ATOMIC_RELEASE);
+            (void)object_release(&child->object);
+        }
         return -1;
+    }
     *pid_out = pid;
     return 0;
 }
