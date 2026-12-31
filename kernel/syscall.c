@@ -973,8 +973,9 @@ ipc_receive_retry:
                     syscall_serial_write(path);
                     syscall_serial_write("\n");
                 }
-                registers[0] = chdir_rc == 0
-                    ? PROSENJIT_SYSCALL_OK : PROSENJIT_SYSCALL_EPERM;
+                registers[0] = chdir_rc == PROS_VFS_OK
+                    ? PROSENJIT_SYSCALL_OK
+                    : syscall_map_vfs_error(chdir_rc);
             }
             (void)object_release(&process->object);
             return;
