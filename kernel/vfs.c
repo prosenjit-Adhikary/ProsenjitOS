@@ -2003,13 +2003,24 @@ int vfs_process_rename(struct pros_vfs_mount *mount,
         goto out;
     }
     if (source->type == PROS_VFS_NODE_DIRECTORY) {
-        if (vfs_vnode_within_root(source, process_cwd) == PROS_VFS_OK) {
+        int ancestry_rc = vfs_vnode_within_root(source, process_cwd);
+        if (ancestry_rc == PROS_VFS_OK) {
             rc = PROS_VFS_EBUSY;
             goto out;
         }
+        if (ancestry_rc != PROS_VFS_EPERM) {
+            rc = ancestry_rc;
+            goto out;
+        }
+
         /* Never move a directory beneath itself or one of its descendants. */
-        if (vfs_vnode_within_root(source, new_parent) == PROS_VFS_OK) {
+        ancestry_rc = vfs_vnode_within_root(source, new_parent);
+        if (ancestry_rc == PROS_VFS_OK) {
             rc = PROS_VFS_EINVAL;
+            goto out;
+        }
+        if (ancestry_rc != PROS_VFS_EPERM) {
+            rc = ancestry_rc;
             goto out;
         }
     }
