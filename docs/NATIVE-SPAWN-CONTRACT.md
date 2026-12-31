@@ -187,3 +187,6 @@ This remains a synthetic trusted-provider regression, not production application
 
 
 ELF validation regression coverage explicitly rejects PT_DYNAMIC, PT_INTERP, and PT_TLS as unsupported. The supported executable profile remains static ELF64 ET_EXEC; PIE, dynamic relocations, interpreter loading, TLS, and shared libraries are not supported.
+
+
+The CPL3 boot-test parent is granted only the two syscall capabilities required by the recovery scenario: PROCESS_SPAWN (17) and PROCESS_SPAWN_CLEANUP_RETRY (18). The fixture asserts both bits; production process policy remains separately controlled.
