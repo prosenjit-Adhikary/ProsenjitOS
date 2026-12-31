@@ -5,6 +5,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CLASSIFIER="$ROOT/scripts/classify_ci_changes.sh"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
+declared_run_case_count="$(grep -c '^run_case ' "$0")"
+run_case_invocations=0
 
 assert_value() {
   local output_file="$1" key="$2" expected="$3"
@@ -15,6 +17,7 @@ assert_value() {
 }
 
 run_case() {
+  run_case_invocations=$((run_case_invocations + 1))
   local name="$1" path="$2"
   shift 2
   local paths="$TMP/$name.paths" output="$TMP/$name.output"
@@ -694,4 +697,8 @@ if grep -Fq "if: steps.changes.outputs.native_build == 'true' && steps.changes.o
   exit 1
 fi
 
-echo "ProsenjitOS CI changed-path dependency mapping tests passed."
+if [[ "$run_case_invocations" -ne "$declared_run_case_count" ]]; then
+  echo "::error::Executed $run_case_invocations of $declared_run_case_count declared CI path-mapping cases" >&2
+  exit 1
+fi
+echo "ProsenjitOS CI changed-path dependency mapping tests passed ($run_case_invocations independent cases)."
