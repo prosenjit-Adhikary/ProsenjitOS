@@ -448,7 +448,7 @@ static void cpl3_bootstrap_user_thread_entry(void) {
      */
     {
         static const char *const spawn_argv[] = {
-            "/phase1-spawn", "scheduler-lifecycle"
+            "/phase1-spawn", "cpl3-positive"
         };
         static const char *const spawn_envp[] = { "PROS_PHASE1=1" };
         struct pros_process *saved_process = process_current();
@@ -595,13 +595,16 @@ static void cpl3_bootstrap_user_thread_entry(void) {
 
 static void cpl3_spawn_reap_worker_entry(void) {
     int32_t exit_code = -1;
+    int wait_rc;
     if (!cpl3_spawn_parent || !cpl3_spawn_child_pid ||
+        !cpl3_user_spawn_pid ||
+        cpl3_user_spawn_pid == cpl3_spawn_child_pid ||
         process_current() != 0) {
         serial_write("ProsenjitOS: ERROR native spawn reap worker context invalid\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
-    int wait_rc;
+    /* Reap the independent kernel-internal VFS-path fixture first. */
     do {
         wait_rc = process_wait(cpl3_spawn_parent, cpl3_spawn_child_pid,
                                &exit_code);
@@ -624,12 +627,36 @@ static void cpl3_spawn_reap_worker_entry(void) {
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
+    /* The child created by CPL3 PROCESS_SPAWN must itself execute and exit. */
+    exit_code = -1;
+    do {
+        wait_rc = process_wait(cpl3_spawn_parent, cpl3_user_spawn_pid,
+                               &exit_code);
+        if (wait_rc == -2)
+            __asm__ volatile ("pause");
+    } while (wait_rc == -2);
+
+    if (wait_rc != 0 || exit_code != 37 ||
+        process_lookup(cpl3_user_spawn_pid) != 0 ||
+        process_owned_thread_lookup(cpl3_user_spawn_pid) != 0) {
+        serial_write("ProsenjitOS: ERROR CPL3 PROCESS_SPAWN child execution/wait/reap failed rc=");
+        serial_hex64((uint64_t)(int64_t)wait_rc);
+        serial_write(" pid=");
+        serial_hex64(cpl3_user_spawn_pid);
+        serial_write(" exit=");
+        serial_hex64((uint64_t)(int64_t)exit_code);
+        serial_write("\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    cpl3_user_spawn_exit_code = exit_code;
+
     if (vfs_spawn_path_scheduler_test_cleanup() != PROS_VFS_OK) {
         serial_write("ProsenjitOS: ERROR VFS path-spawn fixture mount/provider cleanup failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: VFS-backed path spawn entered CPL3 and validated argc/argv\n");
     serial_write("ProsenjitOS: CPL3 process-exit syscall returned status 37\n");
+    serial_write("ProsenjitOS: CPL3 PROCESS_SPAWN child executed argv/envp and exited 37; PROCESS_WAIT/REAP passed\n");
     serial_write("ProsenjitOS: Phase 1 native process exit/wait/reap lifecycle passed\n");
     vga_write("ProsenjitOS: Phase 1 native CPL3 lifecycle passed", 0x0F);
     for (;;) __asm__ volatile ("cli; hlt");
@@ -638,23 +665,20 @@ static void cpl3_spawn_reap_worker_entry(void) {
 int syscall_capture_user_test_results(struct pros_process *process)
 {
     uint64_t spawned_pid = 0u;
-    int32_t spawned_exit_code = -1;
 
     if (!process || process != cpl3_spawn_parent)
         return -1;
     /*
-     * Capture user-owned results while syscall entry still has the caller's
-     * address space active. The later kernel trampoline must not dereference
-     * user virtual addresses after dispatch context changes.
+     * Capture the PID while the caller's address space is still active.
+     * The child remains runnable; its exit status is obtained by the kernel
+     * reaper only after the scheduler has actually executed it at CPL3.
      */
     if (copy_from_user(&process->address_space, &spawned_pid,
-                       USER_DATA_VA + 160u, sizeof(spawned_pid)) != 0 ||
-        copy_from_user(&process->address_space, &spawned_exit_code,
-                       USER_DATA_VA + 168u, sizeof(spawned_exit_code)) != 0)
+                       USER_DATA_VA + 160u, sizeof(spawned_pid)) != 0)
         return -1;
 
     cpl3_user_spawn_pid = spawned_pid;
-    cpl3_user_spawn_exit_code = spawned_exit_code;
+    cpl3_user_spawn_exit_code = -1;
     return 0;
 }
 
@@ -670,27 +694,21 @@ void user_mode_test_complete(void) {
             process_lookup(cpl3_user_spawn_pid);
         struct pros_thread *spawned_thread =
             process_owned_thread_lookup(cpl3_user_spawn_pid);
-        if (cpl3_user_spawn_pid == 0u || cpl3_user_spawn_exit_code != 37 ||
-            spawned_process != 0 || spawned_thread != 0) {
-            serial_write("ProsenjitOS: CPL3 positive spawn reap diagnostic pid=");
-            serial_hex64(cpl3_user_spawn_pid);
-            serial_write(" exit=");
-            serial_hex64((uint64_t)(int64_t)cpl3_user_spawn_exit_code);
-            serial_write(" process=");
-            serial_hex64((uint64_t)(uintptr_t)spawned_process);
-            serial_write(" process_state=");
-            serial_hex64(spawned_process ?
-                process_state(spawned_process) : UINT64_MAX);
-            serial_write(" thread=");
-            serial_hex64((uint64_t)(uintptr_t)spawned_thread);
-            serial_write(" thread_state=");
-            serial_hex64(spawned_thread ?
-                thread_state(spawned_thread) : UINT64_MAX);
-            serial_write("\n");
-            serial_write("ProsenjitOS: ERROR CPL3 positive PROCESS_SPAWN + terminate/wait/reap failed\n");
+        if (cpl3_user_spawn_pid == 0u ||
+            cpl3_user_spawn_pid == cpl3_spawn_child_pid ||
+            !spawned_process || !spawned_thread ||
+            spawned_process->parent != cpl3_spawn_parent ||
+            spawned_process->state != PROS_PROCESS_READY ||
+            spawned_thread->process != spawned_process ||
+            spawned_thread->state != PROS_THREAD_READY ||
+            spawned_thread->interrupt_frame_kind !=
+                PROS_INTERRUPT_FRAME_USER ||
+            spawned_thread->interrupt_frame !=
+                &spawned_thread->user_interrupt_frame_storage) {
+            serial_write("ProsenjitOS: ERROR CPL3 positive PROCESS_SPAWN child was not published as a valid CPL3 task\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
-        serial_write("ProsenjitOS: CPL3 positive VFS PROCESS_SPAWN + PROCESS_TERMINATE + PROCESS_WAIT + REAP passed\n");
+        serial_write("ProsenjitOS: CPL3 positive VFS PROCESS_SPAWN published a runnable child\n");
     }
     serial_write("ProsenjitOS: CPL3 PROCESS_SPAWN validation syscall passed\n");
     serial_write("ProsenjitOS: CPL3 PROCESS_TERMINATE + PROCESS_WAIT + REAP syscalls passed\n");
