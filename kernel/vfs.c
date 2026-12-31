@@ -1045,6 +1045,27 @@ done:
     return rc;
 }
 
+static int vfs_64bit_test_exec_snapshot(struct pros_vfs_file *file,
+                                             uint64_t max_size,
+                                             uint8_t **data_out,
+                                             uint64_t *size_out)
+{
+    static const uint8_t expected[4] = { 0x45u, 0x4Cu, 0x46u, 0x21u };
+    uint8_t *copy;
+    if (!file || !data_out || !size_out || max_size < sizeof(expected))
+        return PROS_VFS_EINVAL;
+    *data_out = 0;
+    *size_out = 0u;
+    copy = (uint8_t *)kmalloc(sizeof(expected));
+    if (!copy)
+        return PROS_VFS_EIO;
+    for (uint32_t i = 0u; i < sizeof(expected); ++i)
+        copy[i] = expected[i];
+    *data_out = copy;
+    *size_out = sizeof(expected);
+    return PROS_VFS_OK;
+}
+
 static uint64_t vfs_64bit_test_offset;
 
 static int vfs_64bit_test_read(struct pros_vfs_file *file, uint32_t offset,
@@ -1083,6 +1104,11 @@ int vfs_file_64bit_selftest(void)
         .read = vfs_64bit_test_read,
         .close = vfs_64bit_test_close
     };
+    static const struct pros_vfs_file_ops snapshot_ops = {
+        .read = vfs_64bit_test_read,
+        .close = vfs_64bit_test_close,
+        .exec_snapshot = vfs_64bit_test_exec_snapshot
+    };
     static const struct pros_vfs_vnode_ops vnode_ops = {0};
     struct pros_vfs_mount mount = {0};
     struct pros_vfs_vnode vnode;
@@ -1117,6 +1143,29 @@ int vfs_file_64bit_selftest(void)
     if (vfs_file_seek(&file, offset) != PROS_VFS_EOVERFLOW ||
         vfs_file_close(&file) != PROS_VFS_OK)
         return -4;
+
+    struct pros_vfs_exec_snapshot snapshot = { 0 };
+    if (vfs_vnode_init(&vnode, &mount, 0, PROS_VFS_NODE_FILE,
+                       &vnode_ops, &snapshot_ops, 0, 4u) != PROS_VFS_OK ||
+        vfs_vnode_set_metadata(&vnode, 0500u, 0u, 0u) != PROS_VFS_OK ||
+        vfs_file_init(&file, &mount, &snapshot_ops, 0,
+                      PROS_VFS_O_READ | PROS_VFS_O_EXEC) != PROS_VFS_OK)
+        return -5;
+    file.vnode = &vnode;
+    file.auth.uid = 0u;
+    file.auth.gid = 0u;
+    file.auth.valid = 1u;
+    file.auth.privileged = 1u;
+    if (vfs_file_exec_snapshot(&file, PROS_VFS_EXEC_SNAPSHOT_MAX,
+                               &snapshot) != PROS_VFS_OK ||
+        !snapshot.data || snapshot.size != 4u ||
+        snapshot.data[0] != 0x45u || snapshot.data[1] != 0x4Cu ||
+        snapshot.data[2] != 0x46u || snapshot.data[3] != 0x21u)
+        return -6;
+    vfs_exec_snapshot_release(&snapshot);
+    if (snapshot.data || snapshot.size != 0u ||
+        vfs_file_close(&file) != PROS_VFS_OK)
+        return -7;
     return PROS_VFS_OK;
 }
 
