@@ -67,3 +67,13 @@ Reviewed Part 1's `docs/FOUNDATION-AUDIT.md` and `docs/FOUNDATION-AUDIT-LOG.md`,
 - `pros_interrupt_frame` still represents the CPL0 three-word IRET tail; user RSP/SS are not yet part of the scheduler frame contract.
 - No scheduler-created CPL3 thread, general spawn/exec syscall, CPL3 timer preemption, SMP scheduler locking, or Windows/Linux application compatibility is implemented by this change.
 - Next: design and test a stable per-thread syscall/exception entry frame, move user syscall entry from shared IST1 to a per-thread entry stack only after bootstrap handoff is safe, then add CPL3 RSP/SS save/restore and a scheduler-owned first-user-entry frame. Keep CPL3 timer preemption disabled until those invariants pass.
+
+
+## 2026-12-31 — Native Application Loader foundation started
+
+- Created feature branch `feat/native-application-loader-foundation-20261231` from the current `main` head `c8df220a8652356612c3ff6fe4fa100db6c67117`; no changes were made directly to `main`.
+- Re-fetched and inspected the current ELF loader/header, process constructor/registry publication, thread user-entry API, init authorization path, syscall ABI/dispatcher, process lifecycle contract, rootfs architecture, and current user-mode status.
+- Confirmed the existing ELF64 loader already supports bounded static `ET_EXEC` mapping and argv/envp stack construction, but rejects `PT_DYNAMIC`, `PT_INTERP`, and `PT_TLS`. Existing `pros_init_start()` is a signed-init-only launch path, not a general application launcher.
+- Confirmed `process_create()` publishes a READY child before image/thread setup, `thread_init_user()` consumes init-specific one-shot authority, and the public syscall ABI has no general spawn/exec/wait interface. These are the main architectural seams to address; do not bypass them or reuse the init-purpose trust anchor for application publishers.
+- Updated the canonical `docs/NATIVE-SPAWN-CONTRACT.md` with the Native Application Loader v1 scope, staged publication order, trust boundary, feature limits, and acceptance gates.
+- This checkpoint is source/documentation audit only. No loader/process/syscall source changed, no tests were run, and no implementation or runtime pass is claimed yet. Next code slice: implement the staged child-construction/commit primitive and separate one-shot application-execution authorization, with fault-injection rollback tests before exposing any syscall.
