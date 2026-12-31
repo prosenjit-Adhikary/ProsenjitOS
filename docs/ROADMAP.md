@@ -414,3 +414,8 @@ ProsenjitOS is an independent project and does not contain Microsoft proprietary
 - [ ] Add primary-failure/fallback and no-fallback regression tests for each actually supported backend.
 
 **Roadmap sequencing rule:** [COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md](COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md) owns the one authoritative Phase 0–10 dependency order. This section records additional subsystem requirements only. Do not parallelize dependent milestones as if their prerequisites were complete.
+
+
+## External OS architecture research — documentation-only
+
+The living comparison register is [docs/EXTERNAL-OS-ARCHITECTURE-RESEARCH.md](EXTERNAL-OS-ARCHITECTURE-RESEARCH.md). It tracks Fuchsia/Zircon, MINIX 3, Genode, seL4, Redox, SerenityOS, ReactOS, Wine, and Box64 as references for future architecture evaluation. This work is not a v1.0 deliverable or blocker. Updates are restricted to documentation; no kernel, driver, filesystem, loader, build, CI, or release-gate changes are authorized by this research. Windows/Linux compatibility remains future-release work.
