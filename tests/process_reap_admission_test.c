@@ -22,6 +22,9 @@ static _Atomic int fail_next_thread_reap;
 
 static _Atomic int claim_result;
 static _Atomic int lookup_result;
+static _Atomic uint32_t exec_claim_successes;
+static _Atomic uint32_t exec_claim_failures;
+static struct pros_process *exec_claim_target;
 static struct pros_process *race_parent;
 static struct pros_process *race_child;
 static uint64_t race_pid;
@@ -211,6 +214,18 @@ static void *claim_worker(void *unused)
     return 0;
 }
 
+static void *exec_claim_worker(void *unused)
+{
+    (void)unused;
+    if (process_exec_user_claim(exec_claim_target) == 0)
+        atomic_fetch_add_explicit(&exec_claim_successes, 1u,
+                                  memory_order_relaxed);
+    else
+        atomic_fetch_add_explicit(&exec_claim_failures, 1u,
+                                  memory_order_relaxed);
+    return 0;
+}
+
 static void *lookup_worker(void *unused)
 {
     (void)unused;
@@ -270,6 +285,8 @@ int main(void)
     struct pros_process *retained;
     pthread_t claim_thread;
     pthread_t lookup_thread;
+    pthread_t exec_claim_thread_a;
+    pthread_t exec_claim_thread_b;
     pthread_t remote_release_thread;
     int32_t observed = -1;
 
@@ -504,8 +521,22 @@ int main(void)
         fprintf(stderr, "ordinary thread attach bypassed AUTHORIZED state\\n");
         return 1;
     }
-    atomic_store_explicit(&child_gate.exec_state, PROS_EXEC_PUBLISHING,
-                          memory_order_release);
+
+    /* Concurrent one-shot claims must have exactly one winner. */
+    exec_claim_target = &child_gate;
+    atomic_store_explicit(&exec_claim_successes, 0u, memory_order_relaxed);
+    atomic_store_explicit(&exec_claim_failures, 0u, memory_order_relaxed);
+    if (pthread_create(&exec_claim_thread_a, 0, exec_claim_worker, 0) != 0 ||
+        pthread_create(&exec_claim_thread_b, 0, exec_claim_worker, 0) != 0 ||
+        pthread_join(exec_claim_thread_a, 0) != 0 ||
+        pthread_join(exec_claim_thread_b, 0) != 0 ||
+        atomic_load_explicit(&exec_claim_successes, memory_order_acquire) != 1u ||
+        atomic_load_explicit(&exec_claim_failures, memory_order_acquire) != 1u ||
+        process_exec_state(&child_gate) != PROS_EXEC_PUBLISHING) {
+        fprintf(stderr, "concurrent execution claim was not one-shot\\n");
+        return 1;
+    }
+
     if (process_thread_attach_begin(&child_gate) == 0) {
         (void)object_release(&child_gate.object);
         fprintf(stderr, "ordinary thread attach bypassed PUBLISHING state\\n");
@@ -532,6 +563,9 @@ int main(void)
         process_thread_attach_unlock(user_attach_flags);
         (void)object_release(&child_gate.object);
     }
+    if (process_exec_user_finish(&child_gate) != 0 ||
+        process_exec_state(&child_gate) != PROS_EXEC_SPENT)
+        return 1;
     atomic_store_explicit(&child_gate.exec_state, PROS_EXEC_EMPTY,
                           memory_order_release);
     if (process_thread_attach_begin(&child_gate) != 0)
