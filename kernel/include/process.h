@@ -147,6 +147,8 @@ void process_thread_publish_end(uint64_t flags);
 /* Serialized execution lifecycle claims; no registry lock is held on return. */
 int process_exec_load_begin(struct pros_process *process);
 int process_exec_load_finish(struct pros_process *process, int success);
+/* Fail closed when a load rollback cannot prove complete cleanup. */
+int process_exec_load_poison(struct pros_process *process);
 int process_exec_user_claim(struct pros_process *process);
 int process_exec_user_finish(struct pros_process *process);
 uint8_t process_exec_state(const struct pros_process *process);
