@@ -6,8 +6,13 @@ DOC="$ROOT/docs/ROOTFS-ARCHITECTURE.md"
 API="$ROOT/kernel/include/rootfs.h"
 IMPL="$ROOT/kernel/rootfs.c"
 VFS="$ROOT/kernel/vfs.c"
+PROCESS="$ROOT/kernel/process.c"
+SYSCALL="$ROOT/kernel/syscall.c"
+USER_ABI="$ROOT/include/abi/syscall.h"
+ENTRY="$ROOT/boot/entry.asm"
+KERNEL="$ROOT/kernel/kernel.c"
 
-for file in "$DOC" "$API" "$IMPL" "$VFS"; do
+for file in "$DOC" "$API" "$IMPL" "$VFS" "$PROCESS" "$SYSCALL" "$USER_ABI" "$ENTRY" "$KERNEL"; do
   [[ -s "$file" ]] || { echo "Missing rootfs architecture contract input: $file" >&2; exit 1; }
 done
 
@@ -36,5 +41,49 @@ dir_open_body="$(awk '/^int vfs_process_dir_open\(/ { inside = 1 } inside { prin
 grep -Fq 'path, &vnode, &auth, 0, 1' <<<"$dir_open_body"
 grep -Fq 'vfs_namespace_operation_leave(mount)' <<<"$dir_open_body"
 grep -Fq 'dir->vnode = vnode' <<<"$dir_open_body"
+
+grep -Fq 'vfs_process_namespace_mutate' "$VFS"
+grep -Fq 'vfs_process_path_lookup_ctx(mount, process_root, process_cwd' "$VFS"
+grep -Fq 'vfs_vnode_within_root(target, process_cwd)' "$VFS"
+grep -Fq 'parent->ops->mkdir' "$VFS"
+grep -Fq 'parent->ops->unlink' "$VFS"
+grep -Fq 'parent->ops->rmdir' "$VFS"
+grep -Fq 'process_rooted_namespace_mutate' "$PROCESS"
+grep -Fq 'vfs_process_mkdir' "$PROCESS"
+grep -Fq 'vfs_process_unlink' "$PROCESS"
+grep -Fq 'vfs_process_rmdir' "$PROCESS"
+
+for syscall in \
+  'PROSENJIT_SYS_FILE_SEEK = 15' \
+  'PROSENJIT_SYS_FILE_TRUNCATE = 16' \
+  'PROSENJIT_SYS_MKDIR = 17' \
+  'PROSENJIT_SYS_UNLINK = 18' \
+  'PROSENJIT_SYS_RMDIR = 19'; do
+  grep -Fq "$syscall" "$USER_ABI" || {
+    echo "RootFS syscall ABI is missing: $syscall" >&2
+    exit 1
+  }
+done
+grep -Fq 'case PROSENJIT_SYS_FILE_SEEK' "$SYSCALL"
+grep -Fq 'case PROSENJIT_SYS_FILE_TRUNCATE' "$SYSCALL"
+grep -Fq 'case PROSENJIT_SYS_MKDIR' "$SYSCALL"
+grep -Fq 'case PROSENJIT_SYS_UNLINK' "$SYSCALL"
+grep -Fq 'case PROSENJIT_SYS_RMDIR' "$SYSCALL"
+grep -Fq 'vfs_file_seek(file, value)' "$SYSCALL"
+grep -Fq 'vfs_file_truncate(file, value)' "$SYSCALL"
+grep -Fq 'PROSENJIT_SYSCALL_EEXIST' "$SYSCALL"
+grep -Fq 'PROSENJIT_SYSCALL_ENOTEMPTY' "$SYSCALL"
+
+# The native persistent-root CPL3 acceptance fixture must exercise all new
+# calls, including process-relative paths and cwd removal protection.
+for marker in 'mov rax, 15' 'mov rax, 16' 'mov rax, 17' \
+              'mov rax, 18' 'mov rax, 19' 'cmp rax, -39' 'cmp rax, -16'; do
+  grep -Fq "$marker" "$ENTRY" || {
+    echo "RootFS CPL3 fixture is missing: $marker" >&2
+    exit 1
+  }
+done
+grep -Fq 'syscall_mutation_dir' "$KERNEL"
+grep -Fq 'syscall_mutation_rel_file' "$KERNEL"
 
 echo "ProsenjitOS: rootfs/VFS architecture contract passed"
