@@ -1515,6 +1515,8 @@ static int process_selftest_run(void)
     struct pros_process duplicate_candidate;
     struct pros_process parent;
     struct pros_process child;
+    struct pros_process transactional_child;
+    struct pros_process aborted_child;
     int32_t exit_code = 0;
     int staged_registered = 0;
     int duplicate_created = 0;
@@ -1644,6 +1646,34 @@ staged_complete:
     if (parent.state != PROS_PROCESS_READY ||
         process_lookup(1001u) != &parent)
         return -3;
+
+    /* Transactional child remains hidden until the explicit commit point. */
+    if (process_create_staged(&parent, &transactional_child, 1003u,
+                              PROS_SECURITY_LIMITED) != 0 ||
+        process_state(&transactional_child) != PROS_PROCESS_NEW ||
+        process_lookup(1003u) != 0 ||
+        process_lookup_retain(1003u) != 0)
+        return -32;
+    if (process_commit_staged(&transactional_child) != 0 ||
+        process_state(&transactional_child) != PROS_PROCESS_READY ||
+        process_lookup(1003u) != &transactional_child)
+        return -33;
+    if (process_exit(&transactional_child, 33) != 0 ||
+        process_wait(&parent, 1003u, &exit_code) != 0 || exit_code != 33)
+        return -34;
+
+    /* Abort closes visibility, releases the PID, and permits safe reuse. */
+    if (process_create_staged(&parent, &aborted_child, 1004u,
+                              PROS_SECURITY_LIMITED) != 0 ||
+        process_lookup(1004u) != 0 ||
+        process_abort_staged(&aborted_child) != 0 ||
+        process_lookup(1004u) != 0 ||
+        aborted_child.address_space.root != 0)
+        return -35;
+    if (process_create_staged(&parent, &aborted_child, 1004u,
+                              PROS_SECURITY_LIMITED) != 0 ||
+        process_abort_staged(&aborted_child) != 0)
+        return -36;
     if (process_create(&parent, &child, 1002u, PROS_SECURITY_LIMITED) != 0)
         return -4;
     if (parent.uid != 0u || parent.gid != 0u ||
