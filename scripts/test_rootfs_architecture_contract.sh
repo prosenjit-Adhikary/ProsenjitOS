@@ -78,6 +78,8 @@ grep -Fq 'vfs_file_seek(file, value)' "$SYSCALL"
 grep -Fq 'vfs_file_truncate(file, value)' "$SYSCALL"
 grep -Fq 'PROSENJIT_SYSCALL_EEXIST' "$SYSCALL"
 grep -Fq 'PROSENJIT_SYSCALL_ENOTEMPTY' "$SYSCALL"
+grep -Fq 'syscall_number <= PROSENJIT_SYS_RMDIR' "$SYSCALL"
+grep -Fq 'rooted_extension_syscalls' "$SYSCALL"
 
 # The native persistent-root CPL3 acceptance fixture must exercise all new
 # calls, including process-relative paths and cwd removal protection.
