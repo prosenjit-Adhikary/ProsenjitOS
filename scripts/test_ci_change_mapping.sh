@@ -439,10 +439,10 @@ run_case object-reference-host-test tests/object_lifetime_test.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
 
 run_case rootfs-file-object-source kernel/file_object.c \
-  kernel_build true native_build true native_boot true fs_diag true
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
 
 run_case rootfs-directory-object-source kernel/directory_object.c \
-  kernel_build true native_build true native_boot true fs_diag true
+  kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
 
 run_case rootfs-file-object-host-test tests/file_object_lifetime_test.c \
   kernel_build true native_build true native_boot true fs_diag true
