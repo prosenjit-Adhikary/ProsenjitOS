@@ -25,6 +25,16 @@ int main(void){
  CHECK(info.host_address_width==47&&info.interrupt_remapping==1&&info.x2apic_opt_out==1);
  CHECK(info.unit_count==1&&info.units[0].register_base==0xFED90000ULL);
  CHECK(info.units[0].include_all==1&&info.scope_count==1);
+ /* The parser retains multiple scoped DRHDs without flattening their scopes. */
+ n=fixture(table);table[52]=0u;put32(table+4,96u);
+ put16(table+72,0u);put16(table+74,24u);table[76]=1u;
+ put16(table+78,0u);put64(table+80,0xFEDA0000ULL);
+ table[88]=1u;table[89]=8u;table[92]=2u;table[93]=2u;table[94]=3u;
+ sum(table,96u);
+ CHECK(pros_acpi_dmar_parse(table,96u,&info)==PROS_DMAR_OK);
+ CHECK(info.unit_count==2u&&info.units[0].include_all==0u&&
+       info.units[1].include_all==1u&&info.units[1].register_base==0xFEDA0000ULL);
+ n=fixture(table);
  CHECK(info.scopes[0].type==1&&info.scopes[0].start_bus==1&&info.scopes[0].path_count==1);
  sentinel=info;
  table[63]^=1;
