@@ -66,4 +66,13 @@ enum pros_syscall_number {
      ~PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_HANDLE_TRANSFER))
 #endif
 
+_Static_assert((PROSENJIT_SYSCALL_POLICY_DEFAULT &
+                PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_HANDLE_TRANSFER)) == 0u,
+               "handle transfer must not be enabled by default");
+#if !defined(PROSENJIT_TEST_BOOT)
+_Static_assert((PROSENJIT_SYSCALL_POLICY_DEFAULT &
+                PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_USER_TEST_COMPLETE)) == 0u,
+               "test completion syscall must be absent from production policy");
+#endif
+
 #endif
