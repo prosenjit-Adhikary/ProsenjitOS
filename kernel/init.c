@@ -140,9 +140,11 @@ int pros_init_load(struct pros_process *process,
         rc = PROS_INIT_EFORMAT;
         goto out;
     }
-    if (pros_init_manifest_authorize(&manifest, process, image, image_length,
-                                     &authorization) != PROS_INIT_MANIFEST_OK) {
-        rc = PROS_INIT_ESECURITY;
+    int authorize_rc = pros_init_manifest_authorize(
+        &manifest, process, image, image_length, &authorization);
+    if (authorize_rc != PROS_INIT_MANIFEST_OK) {
+        rc = authorize_rc == PROS_INIT_MANIFEST_ENOMEM
+            ? PROS_INIT_ENOMEM : PROS_INIT_ESECURITY;
         goto out;
     }
 
