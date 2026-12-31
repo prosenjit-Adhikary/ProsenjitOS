@@ -1,4 +1,5 @@
 #include "vfs.h"
+#include "heap.h"
 #include "vfs_provider.h"
 #include "partition.h"
 #include "prosenjitfs.h"
@@ -944,6 +945,156 @@ int vfs_file_close(struct pros_vfs_file *file)
 }
 
 
+/*
+ * Snapshot release is intentionally destructive: executable bytes are
+ * sensitive kernel-owned staging material and must not survive reuse.
+ */
+void vfs_exec_snapshot_release(struct pros_vfs_exec_snapshot *snapshot)
+{
+    if (!snapshot)
+        return;
+    if (snapshot->data) {
+        volatile uint8_t *bytes = snapshot->data;
+        uint64_t length = snapshot->size;
+        for (uint64_t i = 0u; i < length; ++i)
+            bytes[i] = 0u;
+        __asm__ volatile ("" : : "r"(snapshot->data) : "memory");
+        kfree(snapshot->data);
+    }
+    snapshot->data = 0;
+    snapshot->size = 0u;
+}
+
+/*
+ * Provider snapshot callbacks serialize the complete read against that
+ * filesystem's write/truncate path. The per-handle gate also excludes close
+ * and cursor operations while the callback consumes the open vnode.
+ */
+int vfs_file_exec_snapshot(struct pros_vfs_file *file, uint64_t max_size,
+                           struct pros_vfs_exec_snapshot *snapshot)
+{
+    int rc;
+
+    if (!snapshot)
+        return PROS_VFS_EINVAL;
+    snapshot->data = 0;
+    snapshot->size = 0u;
+    if (max_size == 0u || max_size > PROS_VFS_EXEC_SNAPSHOT_MAX)
+        return PROS_VFS_EINVAL;
+
+    rc = vfs_file_operation_enter(file);
+    if (rc != PROS_VFS_OK)
+        return rc;
+    if (!file->open || !file->mount || !file->mount->active ||
+        !file->vnode || file->vnode->mount != file->mount ||
+        file->vnode->type != PROS_VFS_NODE_FILE || !file->ops ||
+        (file->flags & (PROS_VFS_O_READ | PROS_VFS_O_EXEC)) !=
+            (PROS_VFS_O_READ | PROS_VFS_O_EXEC) ||
+        (file->flags & PROS_VFS_O_WRITE) != 0u) {
+        rc = PROS_VFS_EPERM;
+        goto done;
+    }
+    if (!file->ops->exec_snapshot) {
+        rc = PROS_VFS_ENOTSUP;
+        goto done;
+    }
+    rc = vfs_operation_authorize(file->vnode, &file->auth,
+                                 PROS_VFS_ACCESS_READ |
+                                 PROS_VFS_ACCESS_EXECUTE);
+    if (rc != PROS_VFS_OK)
+        goto done;
+
+    rc = file->ops->exec_snapshot(file, max_size,
+                                  &snapshot->data, &snapshot->size);
+    if (rc != PROS_VFS_OK) {
+        if (snapshot->data || snapshot->size != 0u) {
+            /*
+             * Provider contract violation: do not attempt to free a pointer
+             * returned on error because ownership was not transferred.
+             */
+            snapshot->data = 0;
+            snapshot->size = 0u;
+            rc = PROS_VFS_EIO;
+        }
+        goto done;
+    }
+    if (!snapshot->data || snapshot->size == 0u ||
+        snapshot->size > max_size || snapshot->size > PROS_VFS_EXEC_SNAPSHOT_MAX) {
+        rc = PROS_VFS_EIO;
+        goto invalid_snapshot;
+    }
+    goto done;
+
+invalid_snapshot:
+    /*
+     * A successful provider callback transfers a kernel-heap buffer, but an
+     * invalid reported length is not a trustworthy wipe bound. In particular,
+     * clamping an oversized length to max_size can still overrun a smaller
+     * allocation if the provider misreported its capacity. Wipe only when the
+     * reported size is nonzero and within the accepted bound; otherwise free
+     * the transferred allocation without dereferencing an untrusted range.
+     */
+    if (snapshot->data) {
+        if (snapshot->size != 0u && snapshot->size <= max_size) {
+            volatile uint8_t *bytes = snapshot->data;
+            for (uint64_t i = 0u; i < snapshot->size; ++i)
+                bytes[i] = 0u;
+            __asm__ volatile ("" : : "r"(snapshot->data) : "memory");
+        }
+        kfree(snapshot->data);
+        snapshot->data = 0;
+        snapshot->size = 0u;
+    }
+done:
+    vfs_file_operation_leave(file);
+    if (rc != PROS_VFS_OK)
+        vfs_health_error(rc);
+    return rc;
+}
+
+static int vfs_64bit_test_exec_snapshot(struct pros_vfs_file *file,
+                                             uint64_t max_size,
+                                             uint8_t **data_out,
+                                             uint64_t *size_out)
+{
+    static const uint8_t expected[4] = { 0x45u, 0x4Cu, 0x46u, 0x21u };
+    uint8_t *copy;
+    if (!file || !data_out || !size_out || max_size < sizeof(expected))
+        return PROS_VFS_EINVAL;
+    *data_out = 0;
+    *size_out = 0u;
+    copy = (uint8_t *)kmalloc(sizeof(expected));
+    if (!copy)
+        return PROS_VFS_EIO;
+    for (uint32_t i = 0u; i < sizeof(expected); ++i)
+        copy[i] = expected[i];
+    *data_out = copy;
+    *size_out = sizeof(expected);
+    return PROS_VFS_OK;
+}
+
+static int vfs_64bit_test_exec_snapshot_bad_length(
+    struct pros_vfs_file *file, uint64_t max_size,
+    uint8_t **data_out, uint64_t *size_out)
+{
+    uint8_t *copy;
+    if (!file || !data_out || !size_out || max_size == UINT64_MAX)
+        return PROS_VFS_EINVAL;
+    *data_out = 0;
+    *size_out = 0u;
+    copy = (uint8_t *)kmalloc(4u);
+    if (!copy)
+        return PROS_VFS_EIO;
+    copy[0] = 0x45u;
+    copy[1] = 0x4Cu;
+    copy[2] = 0x46u;
+    copy[3] = 0x21u;
+    *data_out = copy;
+    /* Deliberately lie about capacity to exercise malformed-provider cleanup. */
+    *size_out = max_size + 1u;
+    return PROS_VFS_OK;
+}
+
 static uint64_t vfs_64bit_test_offset;
 
 static int vfs_64bit_test_read(struct pros_vfs_file *file, uint32_t offset,
@@ -982,6 +1133,16 @@ int vfs_file_64bit_selftest(void)
         .read = vfs_64bit_test_read,
         .close = vfs_64bit_test_close
     };
+    static const struct pros_vfs_file_ops snapshot_ops = {
+        .read = vfs_64bit_test_read,
+        .close = vfs_64bit_test_close,
+        .exec_snapshot = vfs_64bit_test_exec_snapshot
+    };
+    static const struct pros_vfs_file_ops malformed_snapshot_ops = {
+        .read = vfs_64bit_test_read,
+        .close = vfs_64bit_test_close,
+        .exec_snapshot = vfs_64bit_test_exec_snapshot_bad_length
+    };
     static const struct pros_vfs_vnode_ops vnode_ops = {0};
     struct pros_vfs_mount mount = {0};
     struct pros_vfs_vnode vnode;
@@ -1016,6 +1177,45 @@ int vfs_file_64bit_selftest(void)
     if (vfs_file_seek(&file, offset) != PROS_VFS_EOVERFLOW ||
         vfs_file_close(&file) != PROS_VFS_OK)
         return -4;
+
+    struct pros_vfs_exec_snapshot snapshot = { 0 };
+    if (vfs_vnode_init(&vnode, &mount, 0, PROS_VFS_NODE_FILE,
+                       &vnode_ops, &snapshot_ops, 0, 4u) != PROS_VFS_OK ||
+        vfs_vnode_set_metadata(&vnode, 0500u, 0u, 0u) != PROS_VFS_OK ||
+        vfs_file_init(&file, &mount, &snapshot_ops, 0,
+                      PROS_VFS_O_READ | PROS_VFS_O_EXEC) != PROS_VFS_OK)
+        return -5;
+    file.vnode = &vnode;
+    file.auth.uid = 0u;
+    file.auth.gid = 0u;
+    file.auth.valid = 1u;
+    file.auth.privileged = 1u;
+    if (vfs_file_exec_snapshot(&file, PROS_VFS_EXEC_SNAPSHOT_MAX,
+                               &snapshot) != PROS_VFS_OK ||
+        !snapshot.data || snapshot.size != 4u ||
+        snapshot.data[0] != 0x45u || snapshot.data[1] != 0x4Cu ||
+        snapshot.data[2] != 0x46u || snapshot.data[3] != 0x21u)
+        return -6;
+    vfs_exec_snapshot_release(&snapshot);
+    if (snapshot.data || snapshot.size != 0u ||
+        vfs_file_close(&file) != PROS_VFS_OK)
+        return -7;
+
+    if (vfs_vnode_init(&vnode, &mount, 0, PROS_VFS_NODE_FILE,
+                       &vnode_ops, &malformed_snapshot_ops, 0, 4u) != PROS_VFS_OK ||
+        vfs_vnode_set_metadata(&vnode, 0500u, 0u, 0u) != PROS_VFS_OK ||
+        vfs_file_init(&file, &mount, &malformed_snapshot_ops, 0,
+                      PROS_VFS_O_READ | PROS_VFS_O_EXEC) != PROS_VFS_OK)
+        return -8;
+    file.vnode = &vnode;
+    file.auth.uid = 0u;
+    file.auth.gid = 0u;
+    file.auth.valid = 1u;
+    file.auth.privileged = 1u;
+    if (vfs_file_exec_snapshot(&file, 4u, &snapshot) != PROS_VFS_EIO ||
+        snapshot.data || snapshot.size != 0u ||
+        vfs_file_close(&file) != PROS_VFS_OK)
+        return -9;
     return PROS_VFS_OK;
 }
 
