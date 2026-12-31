@@ -3821,6 +3821,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     if (process_manager_init() != 0 ||
         process_init(&init_process, 1, PROS_SECURITY_LIMITED) != 0 ||
         process_register(&init_process) != 0 ||
+        process_set_state(&init_process, PROS_PROCESS_READY) != 0 ||
         process_lookup(1) != &init_process) {
         serial_write("ProsenjitOS: ERROR process manager initialization failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
