@@ -473,7 +473,7 @@ user_test_entry:
     xor rdi, 1
     mov rax, 18                 ; PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY
     int 0x80
-    mov rbx, 0xFFFFFFFFFFFFFFF3 ; PROSENJIT_SYSCALL_EPERM
+    mov rbx, 0xFFFFFFFFFFFFFFEA ; PROSENJIT_SYSCALL_EINVAL (stale token)
     cmp rax, rbx
     jne .user_halt
 
