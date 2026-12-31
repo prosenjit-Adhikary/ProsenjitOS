@@ -4038,13 +4038,34 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     struct pros_thread worker_thread_2;
     struct pros_thread worker_thread_3;
     struct pros_thread worker_thread_4;
-    if (thread_manager_init() != 0 ||
-        thread_kernel_selftest() != 0 ||
-        thread_init(&init_thread, scheduler_test_owner, 1,
-                    (uint64_t)(uintptr_t)scheduler_test_init_entry) != 0 ||
-        thread_init(&worker_thread, scheduler_test_owner, 2,
-                    (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0) {
-        serial_write("ProsenjitOS: ERROR thread scheduler task construction failed\n");
+    int scheduler_manager_rc = thread_manager_init();
+    if (scheduler_manager_rc != 0) {
+        serial_write("ProsenjitOS: ERROR thread_manager_init rc=");
+        serial_hex64((uint64_t)(int64_t)scheduler_manager_rc);
+        serial_write("\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    int scheduler_selftest_rc = thread_kernel_selftest();
+    if (scheduler_selftest_rc != 0) {
+        serial_write("ProsenjitOS: ERROR thread_kernel_selftest rc=");
+        serial_hex64((uint64_t)(int64_t)scheduler_selftest_rc);
+        serial_write("\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    int init_thread_rc = thread_init(&init_thread, scheduler_test_owner, 1,
+                    (uint64_t)(uintptr_t)scheduler_test_init_entry);
+    if (init_thread_rc != 0) {
+        serial_write("ProsenjitOS: ERROR init scheduler thread_init rc=");
+        serial_hex64((uint64_t)(int64_t)init_thread_rc);
+        serial_write("\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    int worker_thread_rc = thread_init(&worker_thread, scheduler_test_owner, 2,
+                    (uint64_t)(uintptr_t)scheduler_test_worker_entry);
+    if (worker_thread_rc != 0) {
+        serial_write("ProsenjitOS: ERROR worker scheduler thread_init rc=");
+        serial_hex64((uint64_t)(int64_t)worker_thread_rc);
+        serial_write("\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     if (process_state(&init_process) != PROS_PROCESS_NEW ||
