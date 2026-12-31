@@ -277,6 +277,7 @@ int ipc_channel_commit_receive(
         channel->receive_reserved_length = 0u;
         reservation->token = 0u;
         reservation->length = 0u;
+        ipc_channel_wake_one_locked(channel);
         rc = PROSENJIT_IPC_OK;
     }
     ipc_unlock(channel, flags);
@@ -294,6 +295,7 @@ void ipc_channel_cancel_receive(
     if (channel->receive_token == reservation->token) {
         channel->receive_token = 0u;
         channel->receive_reserved_length = 0u;
+        ipc_channel_wake_one_locked(channel);
     }
     ipc_unlock(channel, flags);
     for (uint32_t i = 0u; i < reservation->length &&
@@ -301,6 +303,19 @@ void ipc_channel_cancel_receive(
         reservation->data[i] = 0u;
     reservation->token = 0u;
     reservation->length = 0u;
+}
+
+/* Caller holds channel->lock. */
+static void ipc_channel_wake_one_locked(struct pros_ipc_channel *channel)
+{
+    if (!channel->waiter_count || !channel->count ||
+        channel->receive_token != 0u)
+        return;
+    if (thread_wake(channel->waiters[0]) == 0) {
+        for (uint32_t i = 1u; i < channel->waiter_count; ++i)
+            channel->waiters[i - 1u] = channel->waiters[i];
+        channel->waiters[--channel->waiter_count] = 0;
+    }
 }
 
 int ipc_channel_send(struct pros_ipc_channel *channel,
@@ -324,19 +339,7 @@ int ipc_channel_send(struct pros_ipc_channel *channel,
         message->data[i] = ((const uint8_t *)data)[i];
     channel->tail = (channel->tail + 1u) % PROSENJIT_IPC_CAPACITY;
     ++channel->count;
-    if (channel->waiter_count) {
-        struct pros_thread *waiter = channel->waiters[0];
-        if (thread_wake(waiter) == 0) {
-            for (uint32_t i = 1u; i < channel->waiter_count; ++i)
-                channel->waiters[i - 1u] = channel->waiters[i];
-            channel->waiters[--channel->waiter_count] = 0;
-            /*
-             * Keep the waiter's channel reference in thread->blocked_object.
-             * The receiver releases it only after the resumed receive retry,
-             * or teardown cancels it if the process exits first.
-             */
-        }
-    }
+    ipc_channel_wake_one_locked(channel);
     ipc_unlock(channel, flags);
     return PROSENJIT_IPC_OK;
 }
@@ -344,49 +347,24 @@ int ipc_channel_send(struct pros_ipc_channel *channel,
 int ipc_channel_receive(struct pros_ipc_channel *channel,
                         void *data, uint32_t capacity, uint32_t *length_out)
 {
-    struct pros_thread *current;
-    int release_waiter_pin = 0;
-    int rc = PROSENJIT_IPC_OK;
-    if (!ipc_channel_valid(channel) || !length_out)
-        return PROSENJIT_IPC_EINVAL;
-    current = thread_current();
-    uint64_t flags = ipc_lock(channel);
-    if (!ipc_channel_state_valid_locked(channel)) {
-        ipc_unlock(channel, flags);
-        return PROSENJIT_IPC_EINVAL;
-    }
-    if (!channel->count) {
-        rc = PROSENJIT_IPC_EEMPTY;
-    } else {
-        struct pros_ipc_message *message = &channel->messages[channel->head];
-        if (message->length > capacity) {
-            rc = PROSENJIT_IPC_EMSGSIZE;
-        } else if (message->length && !data) {
-            rc = PROSENJIT_IPC_EINVAL;
-        } else {
-            for (uint32_t i = 0u; i < message->length; ++i)
-                ((uint8_t *)data)[i] = message->data[i];
-            *length_out = message->length;
-            message->length = 0u;
-            channel->head = (channel->head + 1u) % PROSENJIT_IPC_CAPACITY;
-            --channel->count;
-        }
-    }
+    struct pros_ipc_receive_reservation reservation = {0};
+    int rc;
 
-    /*
-     * A woken receiver can be descheduled before retrying this operation.
-     * Retire its waiter pin only now, after it has safely touched the channel;
-     * release it on every terminal receive result (including EEMPTY/EMSGSIZE).
-     */
-    if (current &&
-        __atomic_load_n(&current->blocked_object, __ATOMIC_ACQUIRE) ==
-            &channel->object) {
-        __atomic_store_n(&current->blocked_object, 0, __ATOMIC_RELEASE);
-        release_waiter_pin = 1;
-    }
-    ipc_unlock(channel, flags);
-    if (release_waiter_pin && object_release(&channel->object) != 0)
+    if (!length_out || (capacity != 0u && !data))
         return PROSENJIT_IPC_EINVAL;
+    *length_out = 0u;
+    rc = ipc_channel_reserve_receive(channel, capacity, &reservation);
+    if (rc != PROSENJIT_IPC_OK)
+        return rc;
+    if (reservation.length != 0u)
+        for (uint32_t i = 0u; i < reservation.length; ++i)
+            ((uint8_t *)data)[i] = reservation.data[i];
+    *length_out = reservation.length;
+    rc = ipc_channel_commit_receive(channel, &reservation);
+    if (rc != PROSENJIT_IPC_OK) {
+        *length_out = 0u;
+        ipc_channel_cancel_receive(channel, &reservation);
+    }
     return rc;
 }
 
