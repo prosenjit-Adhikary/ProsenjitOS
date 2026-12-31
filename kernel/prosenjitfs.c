@@ -10126,6 +10126,12 @@ pfs_permission_test_cleanup:
         if (denied_dir.open && vfs_dir_close(&denied_dir) != PROS_VFS_OK &&
             test_rc == 0u)
             test_rc = 40u;
+        if (exec_snapshot.data)
+            vfs_exec_snapshot_release(&exec_snapshot);
+        if (snapshot_write_file.open &&
+            vfs_file_close(&snapshot_write_file) != PROS_VFS_OK &&
+            test_rc == 0u)
+            test_rc = 6505u;
         if (exec_file.open && vfs_file_close(&exec_file) != PROS_VFS_OK &&
             test_rc == 0u)
             test_rc = 16u;
