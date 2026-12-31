@@ -1384,6 +1384,216 @@ static int process_spawn_register_staged(struct pros_process_spawn_slot *slot,
     return 0;
 }
 
+int process_spawn_path(struct pros_process *parent,
+                       const char *image_path, const char *manifest_path,
+                       const char *const *argv, uint32_t argc,
+                       const char *const *envp, uint32_t envc,
+                       uint64_t *pid_out, uint64_t *cleanup_token_out)
+{
+    struct pros_process_spawn_slot *slot = 0;
+    struct pros_vfs_mount *mount = 0;
+    struct pros_vfs_vnode *root = 0, *cwd = 0;
+    struct pros_app_manifest manifest;
+    struct pros_elf_load_result load_result;
+    uint32_t image_path_length, manifest_path_length;
+    uint64_t aggregate;
+    int rc = -1;
+    if (!parent || !pid_out || !cleanup_token_out ||
+        (argc && !argv) || (envc && !envp) ||
+        argc > PROSENJIT_PROCESS_SPAWN_MAX_ARGS ||
+        envc > PROSENJIT_PROCESS_SPAWN_MAX_ENVS)
+        return -1;
+    *pid_out = 0u;
+    *cleanup_token_out = 0u;
+    image_path_length = process_spawn_string_length(image_path, PROS_VFS_PATH_MAX);
+    manifest_path_length = process_spawn_string_length(manifest_path, PROS_VFS_PATH_MAX);
+    if (image_path_length == 0u || image_path_length == UINT32_MAX ||
+        manifest_path_length == 0u || manifest_path_length == UINT32_MAX)
+        return -1;
+    aggregate = (uint64_t)image_path_length + manifest_path_length + 2u;
+    for (uint32_t i = 0u; i < argc; ++i) {
+        uint32_t n = process_spawn_string_length(argv[i],
+            PROSENJIT_PROCESS_SPAWN_MAX_STRING);
+        if (n == UINT32_MAX || aggregate + (uint64_t)n + 1u >
+                PROSENJIT_PROCESS_SPAWN_REQUEST_MAX)
+            return -1;
+        aggregate += (uint64_t)n + 1u;
+    }
+    for (uint32_t i = 0u; i < envc; ++i) {
+        uint32_t n = process_spawn_string_length(envp[i],
+            PROSENJIT_PROCESS_SPAWN_MAX_STRING);
+        if (n == UINT32_MAX || aggregate + (uint64_t)n + 1u >
+                PROSENJIT_PROCESS_SPAWN_REQUEST_MAX)
+            return -1;
+        aggregate += (uint64_t)n + 1u;
+    }
+    if (process_authorization_retain(parent) != 0)
+        return -1;
+    if (process_spawn_slot_reserve(parent, &slot) != 0) {
+        (void)object_release(&parent->object);
+        return -2;
+    }
+
+    if (process_vfs_context_acquire(parent, &mount, &root, &cwd) != 0) {
+        rc = -3;
+        goto spawn_finish;
+    }
+    rc = vfs_process_exec_open(mount, root, cwd, image_path, &slot->image_file);
+    if (rc != PROS_VFS_OK)
+        goto spawn_finish;
+    slot->image_open = 1u;
+    rc = vfs_file_exec_snapshot(&slot->image_file,
+        PROS_APP_MANIFEST_MAX_IMAGE_BYTES, &slot->image_snapshot);
+    if (rc != PROS_VFS_OK)
+        goto spawn_finish;
+
+    rc = vfs_process_file_open(mount, root, cwd, manifest_path,
+                               &slot->manifest_file);
+    if (rc != PROS_VFS_OK)
+        goto spawn_finish;
+    slot->manifest_open = 1u;
+    {
+        uint32_t total = 0u;
+        while (total < sizeof(slot->manifest_bytes)) {
+            uint32_t got = 0u;
+            rc = vfs_file_read(&slot->manifest_file,
+                slot->manifest_bytes + total,
+                (uint32_t)sizeof(slot->manifest_bytes) - total, &got);
+            if (rc != PROS_VFS_OK)
+                goto spawn_finish;
+            if (got == 0u)
+                break;
+            if (got > sizeof(slot->manifest_bytes) - total) {
+                rc = PROS_VFS_EIO;
+                goto spawn_finish;
+            }
+            total += got;
+        }
+        slot->manifest_length = total;
+    }
+
+spawn_finish:
+    if (cwd) {
+        int put_rc = vfs_vnode_put(cwd);
+        cwd = 0;
+        if (put_rc != PROS_VFS_OK && rc == PROS_VFS_OK) rc = put_rc;
+    }
+    if (root) {
+        int put_rc = vfs_vnode_put(root);
+        root = 0;
+        if (put_rc != PROS_VFS_OK && rc == PROS_VFS_OK) rc = put_rc;
+    }
+    if (rc != PROS_VFS_OK) {
+        int close_rc = process_spawn_close_files(slot);
+        if (close_rc != 0) {
+            if (process_spawn_cleanup_defer(slot, cleanup_token_out) != 0) {
+                (void)object_release(&parent->object);
+                return -4;
+            }
+            (void)object_release(&parent->object);
+            return -5;
+        }
+        process_spawn_slot_clear(slot);
+        (void)object_release(&parent->object);
+        return rc;
+    }
+
+    if (process_spawn_close_files(slot) != 0) {
+        if (process_spawn_cleanup_defer(slot, cleanup_token_out) != 0) {
+            (void)object_release(&parent->object);
+            return -4;
+        }
+        (void)object_release(&parent->object);
+        return -5;
+    }
+    rc = pros_app_manifest_parse(slot->manifest_bytes, slot->manifest_length,
+                                 &manifest);
+    if (rc == PROS_APP_MANIFEST_OK)
+        rc = pros_app_manifest_verify(&manifest, slot->image_snapshot.data,
+                                      slot->image_snapshot.size);
+    if (rc != PROS_APP_MANIFEST_OK) {
+        process_spawn_slot_clear(slot);
+        (void)object_release(&parent->object);
+        return rc;
+    }
+
+    /* Only a trusted exact image/manifest pair may reserve a child PID. */
+    if (process_spawn_register_staged(slot, parent) != 0) {
+        process_spawn_slot_clear(slot);
+        (void)object_release(&parent->object);
+        return -6;
+    }
+    if (pros_elf_load_with_args(&slot->process, slot->image_snapshot.data,
+            slot->image_snapshot.size, argv, argc, envp, envc,
+            &load_result) != PROS_ELF_OK) {
+        rc = -7;
+        goto rollback_spawn;
+    }
+    if (thread_init_user(&slot->thread, &slot->process,
+            0x8000000000000000ULL | slot->pid) != 0) {
+        rc = -8;
+        goto rollback_spawn;
+    }
+    slot->thread_initialized = 1u;
+
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (!process_is_registered_locked(&slot->process) ||
+        !process_spawn_staged(&slot->process) || !process_is_active(parent) ||
+        slot->process.application_exec_authorized != 0u) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        rc = -9;
+        goto rollback_spawn;
+    }
+    atomic_store_explicit(&slot->process.spawn_staged, 0u, memory_order_release);
+    __atomic_store_n(&slot->process.state, PROS_PROCESS_READY, __ATOMIC_RELEASE);
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    if (thread_enqueue(&slot->thread) != 0) {
+        rc = -10;
+        goto rollback_spawn;
+    }
+
+    *pid_out = slot->pid;
+    vfs_exec_snapshot_release(&slot->image_snapshot);
+    (void)object_release(&parent->object);
+    return 0;
+
+rollback_spawn:
+    if (slot->process_registered) {
+        if (process_exit(&slot->process, -1) == 0) {
+            int32_t ignored_status = 0;
+            if (process_wait(parent, slot->pid, &ignored_status) == 0)
+                return rc;
+        }
+        /* Preserve any still-owned child state for an explicit cleanup retry. */
+        if (process_spawn_cleanup_defer(slot, cleanup_token_out) == 0) {
+            (void)object_release(&parent->object);
+            return -11;
+        }
+        (void)object_release(&parent->object);
+        return -12;
+    }
+    if (slot->process_initialized)
+        (void)process_release_resources(&slot->process);
+    process_spawn_slot_clear(slot);
+    (void)object_release(&parent->object);
+    return rc;
+}
+
+int process_loader_selftest(void)
+{
+    if (pros_app_manifest_selftest() != 0)
+        return -1;
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    for (uint32_t i = 0u; i < PROS_PROCESS_SPAWN_SLOT_COUNT; ++i) {
+        if (process_spawn_slots[i].used) {
+            pros_ticket_lock_release(&process_registry_lock, flags);
+            return -2;
+        }
+    }
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    return 0;
+}
+
 void process_cancel_child_wait(struct pros_thread *thread)
 {
     if (!thread || !process_registry_cpu_allowed())
