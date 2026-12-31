@@ -102,6 +102,35 @@ Before marking spawn implemented:
 
 Do not run broad smoke-test matrices for every documentation change. Run only the checks justified by changed source; run full build/QEMU and security gates when executable kernel code or ABI behavior changes.
 
+
+## Native Application Loader v1 — source-audited implementation gate (2026-12-31)
+
+This milestone is the **general native application launch path**, not another implementation of the special boot-time `/init` path. It targets ProsenjitOS-native x86-64 ELF64 `ET_EXEC` images and the native ProsenjitOS ABI only. Linux/POSIX ELF compatibility and Windows PE execution remain separate later runtimes.
+
+### Verified current-main boundary
+
+- `pros_elf_validate()` and `pros_elf_load_with_args()` already provide bounded ELF64 validation, PT_LOAD mapping, W^X-oriented page permissions, an initial user stack, and argv/envp construction. The loader explicitly rejects PT_DYNAMIC, PT_INTERP and PT_TLS; dynamic linking/relocations are not supported.
+- `pros_elf_unload()` provides a preflighted rollback primitive for an image that has not become runnable.
+- `thread_init_user()` constructs a CPL3 first-thread frame, but its current authority check is tied to the one-shot signed-`/init` authorization on the process. It must not be weakened or bypassed for ordinary applications.
+- `pros_init_load()` / `pros_init_start()` are intentionally init-specific: fixed `/init` and `/init.manifest`, immutable init-purpose trust, and BSP-first boot publication. They are not a general application launcher.
+- `process_create()` currently initializes and publishes a READY process before an image and first user thread are installed. A general launcher therefore needs a staged, unpublished child-construction/commit path; it must not expose a half-built READY child.
+- The public syscall ABI has no general process spawn/exec or wait interface. The existing kernel ELF loader and boot-time CPL3 path do not constitute a user-visible application launch workflow.
+
+### v1 implementation scope and ordering
+
+1. Add a distinct application-execution authorization object. It must be issued only after the application/package trust policy has verified the exact executable bytes and publisher authority. The immutable init-purpose public key is not an application publisher key and must never be reused or caller-overridden.
+2. Add a staged child-process lifecycle: reserve PID and parent/root/cwd ownership without registry visibility; initialize the address space and least-privilege policy; keep the child non-runnable until the image, user stack, first CPL3 thread and all ownership records are valid.
+3. Add a general native launch routine that resolves an executable within the caller's process-root VFS namespace, retains the file while reading, bounds image/argv/envp sizes, performs executable admission before mapping, calls the existing ELF loader, and consumes the application authorization exactly once.
+4. Commit process/thread publication as one ordered transaction. No PID lookup or run-queue observer may see a partially initialized child. If any step fails, rollback must leave no registry entry, runnable thread, mapped user page, kernel stack, handle, VFS reference, or reusable authorization.
+5. Add a stable versioned syscall only after the kernel launch transaction and user-copy ABI are proven. Define spawn/wait ownership, errors, PID/handle semantics, policy bits and user-output behavior; do not guess or reuse syscall numbers.
+6. Add deterministic host/boot regressions for positive CPL3 entry and argv/envp, invalid/untrusted image rejection, malformed ELF, path traversal, oversized vectors, allocation/PID exhaustion, every rollback boundary, child wait/reap, and concurrent/SMP lifetime behavior. Run the exact-head Build/Boot and Security gates with no required skipped tests.
+
+### Trust and feature limits
+
+The application publisher trust policy is a separate prerequisite and must be explicitly provisioned; no general application trust root is inferred from the init key, a self-signed manifest, a filename, or caller-supplied metadata. Until that policy exists, general application execution must fail closed. v1 initially supports static ELF64 `ET_EXEC`; PIE, dynamic linking, relocations, TLS, shared libraries, interpreters, Linux syscall emulation, and Windows PE are not implied.
+
+This section records the source-audited implementation order. It does not claim that the general Native Application Loader is implemented or runtime-verified.
+
 ## Explicit non-goals
 
 This contract does not implement a Windows PE/.exe runtime, MSI installation, dynamic linker, display server, input service, compositor, XFCE session, or general package manager. Those depend on the native launch contract and separate subsystem interfaces.
