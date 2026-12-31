@@ -239,6 +239,7 @@ int process_exec_unload_begin(struct pros_process *process)
     int registered = process_is_registered_locked(process);
     if ((!registered || process_is_active(process)) &&
         __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) == 0u &&
+        thread_process_has_live(process) == 0 &&
         (state == PROS_EXEC_EMPTY || state == PROS_EXEC_AUTHORIZED ||
          state == PROS_EXEC_SPENT)) {
         __atomic_store_n(&process->exec_state, PROS_EXEC_UNLOADING,
