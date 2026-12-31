@@ -149,6 +149,8 @@ int process_exec_load_begin(struct pros_process *process);
 int process_exec_load_finish(struct pros_process *process, int success);
 /* Fail closed when a load rollback cannot prove complete cleanup. */
 int process_exec_load_poison(struct pros_process *process);
+/* Permanently quarantine a live process after any uncertain execution cleanup. */
+int process_exec_poison(struct pros_process *process);
 int process_exec_unload_begin(struct pros_process *process);
 int process_exec_unload_finish(struct pros_process *process, int success);
 int process_exec_user_claim(struct pros_process *process);
