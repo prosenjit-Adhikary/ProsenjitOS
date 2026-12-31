@@ -3198,6 +3198,67 @@ static int vfs_vnode_api_selftest(void)
         memcmp(output, config, sizeof(config) - 1u) != 0 ||
         vfs_file_close(&file) != PROS_VFS_OK)
         return -104962;
+
+    /*
+     * The signed-init loader uses this process-rooted kernel API with a
+     * trusted identity captured from the target process object. Verify that
+     * it enforces execute bits rather than silently inheriting kernel DAC.
+     */
+    {
+        struct pros_vfs_credentials exec_auth = {
+            .uid = 1001u, .gid = 1001u, .valid = 1u, .privileged = 0u,
+            .reserved = {0u, 0u}
+        };
+        if (vfs_process_file_open_as(&mount, &etc_node, &nested_node, "/config",
+                                    PROS_VFS_O_READ | PROS_VFS_O_EXEC,
+                                    &exec_auth, &file) != PROS_VFS_EPERM ||
+            file.open)
+            return -10497;
+        config_data.mode = 0740u;
+        if (vfs_process_file_open_as(&mount, &etc_node, &nested_node, "/config",
+                                    PROS_VFS_O_READ | PROS_VFS_O_EXEC,
+                                    &exec_auth, &file) != PROS_VFS_OK ||
+            !file.open)
+            return -10498;
+        memset(output, 0, sizeof(output));
+        done = 0u;
+        if (vfs_file_read(&file, output, sizeof(config) - 1u, &done) !=
+                PROS_VFS_OK ||
+            done != sizeof(config) - 1u ||
+            memcmp(output, config, sizeof(config) - 1u) != 0 ||
+            vfs_file_close(&file) != PROS_VFS_OK) {
+            config_data.mode = 0640u;
+            return -10499;
+        }
+        config_data.mode = 0640u;
+        if (vfs_process_file_open_as(&mount, &etc_node, &nested_node, "/config",
+                                    PROS_VFS_O_EXEC, &exec_auth, &file) !=
+                PROS_VFS_EINVAL ||
+            file.open)
+            return -104991;
+    }
+
+    /* Final chdir target also needs search permission, not only its parent. */
+    {
+        struct pros_vfs_credentials no_search_auth = {
+            .uid = 2000u, .gid = 2000u, .valid = 1u, .privileged = 0u,
+            .reserved = {0u, 0u}
+        };
+        etc_data.mode = 0755u;
+        nested_data.mode = 0600u;
+        found = 0;
+        if (vfs_process_path_lookup_ctx(&mount, &etc_node, &etc_node,
+                                        "nested", &found, &no_search_auth, 1) !=
+                PROS_VFS_EPERM ||
+            found != 0) {
+            etc_data.mode = 0710u;
+            nested_data.mode = 0710u;
+            return -104992;
+        }
+        etc_data.mode = 0710u;
+        nested_data.mode = 0710u;
+    }
+
     /* A missing target on a read-only mount must not call the provider. */
     vfs_selftest_last_create_parent = 0;
     if (vfs_process_file_open_ctx(&mount, &etc_node, &nested_node,
