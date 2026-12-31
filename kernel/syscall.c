@@ -943,8 +943,22 @@ ipc_receive_retry:
                 return;
             }
 
-            registers[0] = process_chdir(process, path) == 0
-                ? PROSENJIT_SYSCALL_OK : PROSENJIT_SYSCALL_EPERM;
+            {
+                int chdir_rc = process_chdir(process, path);
+                if (chdir_rc != 0) {
+                    syscall_serial_write("ProsenjitOS: CPL3 CHDIR failed rc=");
+                    syscall_serial_hex64((uint64_t)(int64_t)chdir_rc);
+                    syscall_serial_write("; process=");
+                    syscall_serial_hex64((uint64_t)(uintptr_t)process);
+                    syscall_serial_write("; current=");
+                    syscall_serial_hex64((uint64_t)(uintptr_t)process_current());
+                    syscall_serial_write("; path=");
+                    syscall_serial_write(path);
+                    syscall_serial_write("\\n");
+                }
+                registers[0] = chdir_rc == 0
+                    ? PROSENJIT_SYSCALL_OK : PROSENJIT_SYSCALL_EPERM;
+            }
             (void)object_release(&process->object);
             return;
         }
