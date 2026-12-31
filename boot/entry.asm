@@ -794,6 +794,16 @@ user_test_entry:
     int 0x80
     test rax, rax
     jnz .rootfs_syscall_fail
+
+    ; Cross-parent directory moves are deliberately rejected until VFS can
+    ; update every live vnode-parent alias without weakening process-root checks.
+    mov rax, 21
+    lea rdi, [r14 + 1408]       ; source directory
+    lea rsi, [r14 + 1088]       ; destination under /rootfs-syscall-dir
+    int 0x80
+    cmp rax, -8                 ; ENOTSUP: stale cwd ancestry must not be possible
+    jne .rootfs_syscall_fail
+
     mov rax, 21
     lea rdi, [r14 + 1408]       ; source directory
     lea rsi, [r14 + 1472]       ; destination beneath source
