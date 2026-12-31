@@ -2713,6 +2713,9 @@ static int vfs_vnode_api_selftest(void)
     struct pros_vfs_vnode *found = 0;
     uint8_t output[16];
     uint32_t done;
+    struct pros_vfs_credentials exec_test_auth = {
+        1001u, 1001u, 1u, 0u, {0u, 0u}
+    };
     uint32_t root_refs_before_lookup;
 
     root_data = (struct vfs_selftest_node){
@@ -2876,7 +2879,7 @@ static int vfs_vnode_api_selftest(void)
         return -10493;
     if (vfs_process_exec_open_ctx(&mount, &etc_node, &nested_node,
                                   "/config", &file,
-                                  &vfs_kernel_credentials) != PROS_VFS_OK ||
+                                  &exec_test_auth) != PROS_VFS_OK ||
         !file.open || file.vnode != &config_node ||
         file.flags != (PROS_VFS_O_READ | PROS_VFS_O_EXEC))
         return -10494;
@@ -2891,32 +2894,32 @@ static int vfs_vnode_api_selftest(void)
 
     if (vfs_process_exec_open_ctx(&mount, &etc_node, &nested_node,
                                   "/hello.txt", &file,
-                                  &vfs_kernel_credentials) !=
+                                  &exec_test_auth) !=
             PROS_VFS_ENOENT || file.open)
         return -10497;
     if (vfs_process_exec_open_ctx(&mount, &etc_node, &root,
                                   "/config", &file,
-                                  &vfs_kernel_credentials) !=
+                                  &exec_test_auth) !=
             PROS_VFS_EPERM || file.open)
         return -10498;
     if (vfs_vnode_set_metadata(&config_node, 0640u, 1001u, 1001u) !=
             PROS_VFS_OK ||
         vfs_process_exec_open_ctx(&mount, &etc_node, &nested_node,
                                   "../config", &file,
-                                  &vfs_kernel_credentials) !=
+                                  &exec_test_auth) !=
             PROS_VFS_EPERM || file.open)
         return -10499;
     if (vfs_vnode_set_metadata(&config_node, 0750u, 1001u, 1001u) !=
             PROS_VFS_OK ||
         vfs_process_exec_open_ctx(&mount, &etc_node, &nested_node,
                                   "../config", &file,
-                                  &vfs_kernel_credentials) != PROS_VFS_OK ||
+                                  &exec_test_auth) != PROS_VFS_OK ||
         !file.open || file.vnode != &config_node ||
         vfs_file_close(&file) != PROS_VFS_OK)
         return -10500;
     if (vfs_process_path_lookup_ctx(&mount, &etc_node, &root,
                                     "/config", &found,
-                                    &vfs_kernel_credentials) !=
+                                    &exec_test_auth) !=
             PROS_VFS_EPERM || found != &hello_node)
         return -10492;
 
