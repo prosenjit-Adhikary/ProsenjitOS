@@ -52,6 +52,26 @@ The native BIOS Stage-2 may publish a typed BIOS Enhanced Disk Drive (EDD) locat
 
 CI must run the boot architecture contract check whenever native Stage-2, the shared boot ABI, or its kernel parser changes, even if no Markdown file changed. A deterministic 15-case QEMU firmware fixture exercises valid EDP3 publication, malformed path/checksum rejection, BED1 fallback, and unsupported or malformed EDD responses against the production Stage-2 routines.
 
+## UEFI device-path handoff payload
+
+Boot Protocol v1 kind `PROSENJIT_BOOT_DEVICE_UEFI_PATH_V1` carries a copied,
+bounded UEFI Device Path instance. The payload is not an EFI handle and contains
+no firmware-owned pointer. Its 16-byte `UEP1` header declares the exact payload
+size and path-byte count; the path is capped at 1024 bytes. The kernel validates
+every node length and requires exactly one terminal End Entire node at the end.
+End Instance is rejected because this locator represents one boot-device path.
+The path remains an opaque firmware hint: kernel PCI/controller enumeration
+must independently match it to exactly one live block device. A valid path does
+not prove a disk is present, select a partition, mount ProsenjitFS, or authorize
+the init image.
+
+A UEFI loader must copy the complete device path while Boot Services are active,
+then publish the copy in the Boot Protocol allocation before
+`ExitBootServices()`. No EFI protocol pointer may be dereferenced after that
+transition. The loader must retry memory-map acquisition and
+`ExitBootServices()` using the current map key; this ABI addition does not
+implement or claim that loader.
+
 ## Boot protocol boundary
 
 The bootloader and kernel will communicate through a **stable ProsenjitOS Boot Protocol** rather than tightly coupling the kernel to one bootloader implementation.
