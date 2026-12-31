@@ -1644,6 +1644,7 @@ static int process_selftest_run(void)
         uint64_t attach_flags = 0u;
         int attach_rc = process_thread_attach_begin(&child);
         if (attach_rc == 0) {
+            process_thread_attach_unlock(attach_flags);
             (void)object_release(&child.object);
             return -65;
         }
@@ -1654,15 +1655,17 @@ static int process_selftest_run(void)
         }
         if (process_thread_attach_begin_user(&child) != 0)
             return -67;
-        if (object_release(&child.object) != 0)
+        if (process_thread_attach_lock_user(&child, &attach_flags) != 0) {
+            (void)object_release(&child.object);
             return -68;
-        if (process_thread_attach_lock_user(&child, &attach_flags) != 0)
-            return -69;
+        }
         process_thread_attach_unlock(attach_flags);
+        if (object_release(&child.object) != 0)
+            return -69;
     }
     if (process_exec_user_finish(&child) != 0 ||
         process_exec_state(&child) != PROS_EXEC_SPENT)
-        return -69;
+        return -70;
     if (process_exec_unload_begin(&child) != 0 ||
         process_exec_state(&child) != PROS_EXEC_UNLOADING ||
         process_set_state(&child, PROS_PROCESS_DEAD) == 0 ||
