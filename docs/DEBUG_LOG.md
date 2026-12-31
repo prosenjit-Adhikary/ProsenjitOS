@@ -1,3 +1,12 @@
+## 2026-12-31 — UEFI device-path handoff validation scope
+
+- PR #1011 adds a bounded Boot Protocol v1 UEFI device-path locator and parser validation. It does not add a PE/COFF EFI loader, `GetMemoryMap()`/`ExitBootServices()` lifecycle, dedicated EFI kernel entry, PCI controller discovery, GPT partition selection, or native UEFI root mounting.
+- The exact-head Build/Boot workflow for PR #1011 passed ISO QEMU, UEFI/OVMF 2-vCPU and 4-vCPU AP-startup validation, and native BIOS QEMU. Supplemental 8-vCPU UEFI runtime and repeated UEFI SMP 50/50 acceptance were skipped because PR #1011 was not in their explicit PR allowlists.
+- Added PR #1011 to both existing supplemental acceptance allowlists. This reuses the existing test implementations rather than creating duplicate SMP fixtures. The next exact-head workflow must execute both steps; no result is claimed for the updated workflow yet.
+- Updated `boot/README.md` to distinguish the validated handoff ABI from a complete UEFI loader and to record the required firmware lifecycle, copied-data, dedicated-entry, and root-device stages.
+- No EFI loader or kernel UEFI entry implementation was added in this checkpoint. No local compiler, firmware, or QEMU test was run for these documentation/workflow changes. Exact-head CI is pending.
+- The existing BIOS entry path remains unchanged. Do not infer UEFI root-device support from the presence of an EFI El Torito boot entry in the GRUB ISO.
+
 ## 2026-12-23 — Local APIC / IOAPIC staged implementation design
 
 - Corrected the APIC design's dependency references: PR #831 is the canonical integrated ACPI discovery/parser foundation superseding closed PR #684; PR #687 is the incremental kernel-path MADT parse connection. This avoids treating the superseded standalone PR as the active foundation.
