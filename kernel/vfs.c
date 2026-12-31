@@ -1674,8 +1674,11 @@ static int vfs_process_namespace_mutate(
         goto out;
     }
     rc = parent->ops->lookup(parent, name, &target);
-    if (rc != PROS_VFS_OK)
+    if (rc != PROS_VFS_OK) {
+        /* Provider lookup errors transfer no output reference by contract. */
+        target = 0;
         goto out;
+    }
     if (!target || !target->initialized || target->mount != mount ||
         target->parent != parent) {
         if (target && target->initialized)
