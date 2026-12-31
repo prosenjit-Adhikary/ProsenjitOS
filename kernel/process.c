@@ -81,6 +81,59 @@ static uint64_t next_pid = 1;
 static struct pros_ticket_lock process_registry_lock =
     PROS_TICKET_LOCK_INITIALIZER;
 
+/*
+ * process_create() initializes caller-owned storage outside the registry
+ * lock. Reserve both PID and storage address first so concurrent creators
+ * cannot initialize the same object or publish duplicate PIDs.
+ */
+#define PROS_PROCESS_CREATE_RESERVATIONS 128u
+struct pros_process_create_reservation {
+    struct pros_process *storage;
+    uint64_t pid;
+};
+static struct pros_process_create_reservation
+    process_create_reservations[PROS_PROCESS_CREATE_RESERVATIONS];
+
+static int process_create_reserve_locked(struct pros_process *storage,
+                                         uint64_t pid)
+{
+    uint32_t free_slot = PROS_PROCESS_CREATE_RESERVATIONS;
+    for (uint32_t i = 0u; i < PROS_PROCESS_CREATE_RESERVATIONS; ++i) {
+        struct pros_process_create_reservation *r =
+            &process_create_reservations[i];
+        struct pros_process *owner =
+            __atomic_load_n(&r->storage, __ATOMIC_ACQUIRE);
+        if (owner && (owner == storage || r->pid == pid))
+            return -1;
+        if (!owner && free_slot == PROS_PROCESS_CREATE_RESERVATIONS)
+            free_slot = i;
+    }
+    for (struct pros_process *it = process_list; it; it = it->next)
+        if (it == storage || it->pid == pid)
+            return -1;
+    if (free_slot == PROS_PROCESS_CREATE_RESERVATIONS)
+        return -1;
+    process_create_reservations[free_slot].pid = pid;
+    __atomic_store_n(&process_create_reservations[free_slot].storage,
+                     storage, __ATOMIC_RELEASE);
+    return 0;
+}
+
+static void process_create_unreserve_locked(struct pros_process *storage,
+                                            uint64_t pid)
+{
+    for (uint32_t i = 0u; i < PROS_PROCESS_CREATE_RESERVATIONS; ++i) {
+        struct pros_process_create_reservation *r =
+            &process_create_reservations[i];
+        if (__atomic_load_n(&r->storage, __ATOMIC_ACQUIRE) == storage &&
+            r->pid == pid) {
+            __atomic_store_n(&r->storage, 0, __ATOMIC_RELEASE);
+            r->pid = 0u;
+            return;
+        }
+    }
+}
+
 #ifndef PROSENJIT_HOST_TEST
 static uint64_t process_irq_save_disable(void)
 {
@@ -117,18 +170,45 @@ static int process_is_registered_locked(const struct pros_process *process)
 static struct pros_process *process_lookup_locked(uint64_t pid)
 {
     for (struct pros_process *it = process_list; it; it = it->next) {
-        if (it->pid == pid &&
-            __atomic_load_n(&it->state, __ATOMIC_ACQUIRE) != PROS_PROCESS_DEAD &&
+        uint32_t state = __atomic_load_n(&it->state, __ATOMIC_ACQUIRE);
+        /*
+         * NEW processes may be registered while a native image and its first
+         * CPL3 thread are being prepared. Reserve their PID internally, but
+         * do not expose the incomplete process through ordinary PID lookup.
+         */
+        if (it->pid == pid && state != PROS_PROCESS_NEW &&
+            state != PROS_PROCESS_DEAD &&
             __atomic_load_n(&it->reaping, __ATOMIC_ACQUIRE) == 0u)
             return it;
     }
     return 0;
 }
 
-static int process_register_locked(struct pros_process *process)
+static int process_register_locked(struct pros_process *process,
+                                   int allow_create_reservation)
 {
     if (!process_is_live(process) || process->pid == 0 ||
         process_is_registered_locked(process))
+        return -1;
+
+    /*
+     * Public registration cannot consume an in-flight create reservation.
+     * The create path may consume it only when both storage and PID match.
+     */
+    int owns_reservation = 0;
+    for (uint32_t i = 0u; i < PROS_PROCESS_CREATE_RESERVATIONS; ++i) {
+        struct pros_process_create_reservation *r =
+            &process_create_reservations[i];
+        struct pros_process *owner =
+            __atomic_load_n(&r->storage, __ATOMIC_ACQUIRE);
+        if (owner && (owner == process || r->pid == process->pid)) {
+            if (!allow_create_reservation || owner != process ||
+                r->pid != process->pid)
+                return -1;
+            owns_reservation = 1;
+        }
+    }
+    if (allow_create_reservation && !owns_reservation)
         return -1;
 
     /* A PID remains reserved until its old registry node is actually unlinked. */
@@ -160,7 +240,8 @@ int process_thread_publish_begin(const struct pros_process *process,
         return -1;
     flags = pros_ticket_lock_acquire(&process_registry_lock);
     if (process &&
-        (!process_is_registered_locked(process) || !process_is_active(process))) {
+        (!process_is_registered_locked(process) || !process_is_active(process) ||
+         __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_NEW)) {
         pros_ticket_lock_release(&process_registry_lock, flags);
         return -1;
     }
@@ -355,7 +436,7 @@ int process_register(struct pros_process *process)
     if (!process_registry_cpu_allowed())
         return -1;
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
-    rc = process_register_locked(process);
+    rc = process_register_locked(process, 0);
     pros_ticket_lock_release(&process_registry_lock, flags);
     return rc;
 }
@@ -686,10 +767,11 @@ int process_vfs_context_acquire(struct pros_process *process,
     return rc;
 }
 
-int process_create(struct pros_process *parent,
+static int process_create_internal(struct pros_process *parent,
                    struct pros_process *child,
                    uint64_t pid,
-                   uint32_t security_level)
+                   uint32_t security_level,
+                   int staged)
 {
     int rc;
     struct pros_vfs_vnode *release_inherited_root = 0;
@@ -697,34 +779,33 @@ int process_create(struct pros_process *parent,
         return -1;
 
     /*
-     * Reject an already-published storage address or reserved PID before
-     * process_init() clears caller memory. In particular, a duplicate-PID
-     * attempt must never memset the live registry node it is trying to reject.
+     * Reserve both identities atomically before process_init() can memset
+     * caller storage. This closes the check-then-initialize race between
+     * concurrent process_create() callers.
      */
     uint64_t admission_flags =
         pros_ticket_lock_acquire(&process_registry_lock);
-    int storage_registered = process_is_registered_locked(child);
-    int pid_reserved = 0;
-    for (struct pros_process *it = process_list; it; it = it->next) {
-        if (it->pid == pid) {
-            pid_reserved = 1;
-            break;
-        }
-    }
+    rc = process_create_reserve_locked(child, pid);
     pros_ticket_lock_release(&process_registry_lock, admission_flags);
-    if (storage_registered || pid_reserved)
+    if (rc != 0)
         return -1;
 
-    if (process_init(child, pid, security_level) != 0)
+    if (process_init(child, pid, security_level) != 0) {
+        admission_flags = pros_ticket_lock_acquire(&process_registry_lock);
+        process_create_unreserve_locked(child, pid);
+        pros_ticket_lock_release(&process_registry_lock, admission_flags);
         return -1;
+    }
 
     child->parent_pid = 0u;
     child->parent = 0;
-    __atomic_store_n(&child->state, PROS_PROCESS_READY, __ATOMIC_RELEASE);
+    __atomic_store_n(&child->state,
+                     staged ? PROS_PROCESS_NEW : PROS_PROCESS_READY,
+                     __ATOMIC_RELEASE);
 
     /*
      * Parent admission and child publication share one registry transaction.
-     * Read parent metadata only after the registry proves its lifetime.
+     * The reservation remains held until registration commits or aborts.
      */
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
     if (parent && (!process_is_registered_locked(parent) ||
@@ -755,8 +836,9 @@ int process_create(struct pros_process *parent,
             }
         }
         if (rc == 0)
-            rc = process_register_locked(child);
+            rc = process_register_locked(child, 1);
     }
+    process_create_unreserve_locked(child, pid);
     pros_ticket_lock_release(&process_registry_lock, flags);
 
     if (release_inherited_root)
@@ -771,6 +853,66 @@ int process_create(struct pros_process *parent,
     /* Clear stale PID-keyed security state before the new lifetime is visible. */
     (void)pros_security_monitor_clear(child->pid);
     return 0;
+}
+
+int process_create(struct pros_process *parent, struct pros_process *child,
+                   uint64_t pid, uint32_t security_level)
+{
+    return process_create_internal(parent, child, pid, security_level, 0);
+}
+
+int process_create_staged(struct pros_process *parent,
+                          struct pros_process *child,
+                          uint64_t pid, uint32_t security_level)
+{
+    return process_create_internal(parent, child, pid, security_level, 1);
+}
+
+/* Commit is the sole transition that makes a staged child visible to PID lookup. */
+int process_commit_staged(struct pros_process *child)
+{
+    int rc = -1;
+    if (!child || !process_registry_cpu_allowed())
+        return -1;
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (process_is_registered_locked(child) &&
+        __atomic_load_n(&child->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_NEW &&
+        __atomic_load_n(&child->reaping, __ATOMIC_ACQUIRE) == 0u &&
+        __atomic_load_n(&child->quarantined, __ATOMIC_ACQUIRE) == 0u &&
+        thread_process_has_live(child) != 0 &&
+        !thread_process_is_current(child)) {
+        __atomic_store_n(&child->state, PROS_PROCESS_READY, __ATOMIC_RELEASE);
+        rc = 0;
+    }
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    return rc;
+}
+
+/*
+ * Abort is retryable: mark the hidden NEW object DEAD first, release each
+ * owned resource using the existing idempotent teardown progress, then unlink
+ * only after the address space, handles, and VFS references are gone.
+ */
+int process_abort_staged(struct pros_process *child)
+{
+    if (!child || !process_registry_cpu_allowed())
+        return -1;
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (!process_is_registered_locked(child) ||
+        (__atomic_load_n(&child->state, __ATOMIC_ACQUIRE) != PROS_PROCESS_NEW &&
+         __atomic_load_n(&child->state, __ATOMIC_ACQUIRE) != PROS_PROCESS_DEAD) ||
+        __atomic_load_n(&child->reaping, __ATOMIC_ACQUIRE) != 0u ||
+        process_has_children(child) || thread_process_has_live(child) ||
+        thread_process_is_current(child)) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return -1;
+    }
+    __atomic_store_n(&child->state, PROS_PROCESS_DEAD, __ATOMIC_RELEASE);
+    pros_ticket_lock_release(&process_registry_lock, flags);
+
+    if (process_release_resources(child) != 0)
+        return -1;
+    return process_unregister(child);
 }
 
 /*
@@ -1370,17 +1512,172 @@ struct pros_process *process_current_retain(void)
 
 static int process_selftest_run(void)
 {
+    struct pros_process staged;
+    struct pros_process duplicate_candidate;
     struct pros_process parent;
     struct pros_process child;
+    struct pros_process transactional_child;
+    struct pros_process aborted_child;
+    struct pros_thread transactional_thread;
     int32_t exit_code = 0;
+    int staged_registered = 0;
+    int duplicate_created = 0;
+    int staged_error = 0;
 
     if (process_manager_init() != 0)
         return -1;
+
+    /*
+     * Deterministically exercise the reservation window that exists while
+     * process_init() runs outside the registry lock. A second creator must
+     * fail on both the reserved PID and the already-reserved storage address
+     * without modifying caller-owned candidate bytes.
+     */
+    {
+        struct pros_process reserved_storage;
+        struct pros_process competing_storage;
+        memset(&competing_storage, 0xA5, sizeof(competing_storage));
+        uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+        int first = process_create_reserve_locked(&reserved_storage, 999u);
+        int duplicate_pid = process_create_reserve_locked(&competing_storage,
+                                                          999u);
+        int duplicate_storage = process_create_reserve_locked(
+            &reserved_storage, 998u);
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        if (first != 0 || duplicate_pid == 0 || duplicate_storage == 0) {
+            flags = pros_ticket_lock_acquire(&process_registry_lock);
+            process_create_unreserve_locked(&reserved_storage, 999u);
+            if (duplicate_storage == 0)
+                process_create_unreserve_locked(&reserved_storage, 998u);
+            if (duplicate_pid == 0)
+                process_create_unreserve_locked(&competing_storage, 999u);
+            pros_ticket_lock_release(&process_registry_lock, flags);
+            return -19;
+        }
+        if (process_create(0, &competing_storage, 999u,
+                           PROS_SECURITY_LIMITED) == 0) {
+            flags = pros_ticket_lock_acquire(&process_registry_lock);
+            process_create_unreserve_locked(&reserved_storage, 999u);
+            pros_ticket_lock_release(&process_registry_lock, flags);
+            return -19;
+        }
+        for (size_t i = 0u; i < sizeof(competing_storage); ++i) {
+            if (((const unsigned char *)&competing_storage)[i] != 0xA5u) {
+                flags = pros_ticket_lock_acquire(&process_registry_lock);
+                process_create_unreserve_locked(&reserved_storage, 999u);
+                pros_ticket_lock_release(&process_registry_lock, flags);
+                return -19;
+            }
+        }
+        flags = pros_ticket_lock_acquire(&process_registry_lock);
+        process_create_unreserve_locked(&reserved_storage, 999u);
+        pros_ticket_lock_release(&process_registry_lock, flags);
+    }
+
+    /*
+     * A staged NEW process reserves its PID but is not visible to normal
+     * lookup callers. Exercise borrowed and retained lookup, then attempt a
+     * duplicate process_create. Its PID preflight must reject before it
+     * initializes (and therefore overwrites) the caller's candidate storage.
+     */
+    if (process_init(&staged, 1000u, PROS_SECURITY_LIMITED) != 0)
+        return -20;
+    if (process_register(&staged) != 0) {
+        (void)process_release_resources(&staged);
+        return -20;
+    }
+    staged_registered = 1;
+    if (process_state(&staged) != PROS_PROCESS_NEW ||
+        process_lookup(staged.pid) != 0 ||
+        process_lookup_retain(staged.pid) != 0) {
+        staged_error = -21;
+        goto staged_cleanup;
+    }
+
+    /* process_create() must reject the reserved PID before process_init()
+     * can clear caller-owned storage. A return-code-only assertion would miss
+     * an implementation that initializes the candidate and rejects it later. */
+    memset(&duplicate_candidate, 0xA5, sizeof(duplicate_candidate));
+    int duplicate_rc = process_create(0, &duplicate_candidate, staged.pid,
+                                      PROS_SECURITY_LIMITED);
+    if (duplicate_rc == 0)
+        duplicate_created = 1;
+    for (size_t i = 0; i < sizeof(duplicate_candidate); ++i) {
+        if (((const unsigned char *)&duplicate_candidate)[i] != 0xA5u) {
+            staged_error = -24;
+            goto staged_cleanup;
+        }
+    }
+    if (duplicate_created) {
+        staged_error = -23;
+        goto staged_cleanup;
+    }
+    if (process_state(&staged) != PROS_PROCESS_NEW ||
+        process_lookup(staged.pid) != 0 ||
+        staged.address_space.root == 0) {
+        staged_error = -23;
+        goto staged_cleanup;
+    }
+
+    staged.state = PROS_PROCESS_DEAD;
+    if (process_release_resources(&staged) != 0 ||
+        process_unregister(&staged) != 0) {
+        staged_error = -22;
+        goto staged_cleanup;
+    }
+    staged_registered = 0;
+    goto staged_complete;
+
+staged_cleanup:
+    if (duplicate_created) {
+        duplicate_candidate.state = PROS_PROCESS_DEAD;
+        if (process_release_resources(&duplicate_candidate) == 0)
+            (void)process_unregister(&duplicate_candidate);
+    }
+    if (staged_registered) {
+        staged.state = PROS_PROCESS_DEAD;
+        if (process_release_resources(&staged) == 0)
+            (void)process_unregister(&staged);
+    }
+    return staged_error;
+
+staged_complete:
+
     if (process_create(0, &parent, 1001u, PROS_SECURITY_SUPER) != 0)
         return -2;
     if (parent.state != PROS_PROCESS_READY ||
         process_lookup(1001u) != &parent)
         return -3;
+
+    /* Transactional child remains hidden until the explicit commit point. */
+    if (process_create_staged(&parent, &transactional_child, 1003u,
+                              PROS_SECURITY_LIMITED) != 0 ||
+        process_state(&transactional_child) != PROS_PROCESS_NEW ||
+        process_lookup(1003u) != 0 ||
+        process_lookup_retain(1003u) != 0)
+        return -32;
+    if (thread_init(&transactional_thread, &transactional_child,
+                    0x1003u, 1u) != 0 ||
+        process_commit_staged(&transactional_child) != 0 ||
+        process_state(&transactional_child) != PROS_PROCESS_READY ||
+        process_lookup(1003u) != &transactional_child)
+        return -33;
+    if (process_exit(&transactional_child, 33) != 0 ||
+        process_wait(&parent, 1003u, &exit_code) != 0 || exit_code != 33)
+        return -34;
+
+    /* Abort closes visibility, releases the PID, and permits safe reuse. */
+    if (process_create_staged(&parent, &aborted_child, 1004u,
+                              PROS_SECURITY_LIMITED) != 0 ||
+        process_lookup(1004u) != 0 ||
+        process_abort_staged(&aborted_child) != 0 ||
+        process_lookup(1004u) != 0 ||
+        aborted_child.address_space.root != 0)
+        return -35;
+    if (process_create_staged(&parent, &aborted_child, 1004u,
+                              PROS_SECURITY_LIMITED) != 0 ||
+        process_abort_staged(&aborted_child) != 0)
+        return -36;
     if (process_create(&parent, &child, 1002u, PROS_SECURITY_LIMITED) != 0)
         return -4;
     if (parent.uid != 0u || parent.gid != 0u ||

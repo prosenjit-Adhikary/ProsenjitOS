@@ -83,6 +83,13 @@ int process_create(struct pros_process *parent,
                    struct pros_process *child,
                    uint64_t pid,
                    uint32_t security_level);
+/* Hidden NEW construction; commit requires a prepared first thread, abort reclaims it. */
+int process_create_staged(struct pros_process *parent,
+                          struct pros_process *child,
+                          uint64_t pid,
+                          uint32_t security_level);
+int process_commit_staged(struct pros_process *child);
+int process_abort_staged(struct pros_process *child);
 /* Attach the currently published native root to an active process. */
 int process_attach_published_root(struct pros_process *process);
 /* Return owned root/cwd vnode references; caller must put both exactly once. */
