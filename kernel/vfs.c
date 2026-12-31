@@ -1530,7 +1530,19 @@ int vfs_process_chdir_lookup(struct pros_vfs_mount *mount,
     if (rc != PROS_VFS_OK)
         return rc;
     return vfs_process_path_lookup_ctx(mount, process_root, process_cwd,
-                                       path, result, &auth, 1, 0);
+                                       path, result, &auth, 1, 1);
+}
+
+/*
+ * Complete the process cwd commit begun by vfs_process_chdir_lookup().
+ * Success from that lookup deliberately keeps the mount namespace gate held
+ * so rename/chmod/unmount cannot invalidate the checked target before the
+ * process registry atomically replaces cwd.
+ */
+void vfs_process_chdir_lookup_end(struct pros_vfs_mount *mount)
+{
+    if (mount)
+        vfs_namespace_operation_leave(mount);
 }
 
 static int vfs_unlink_ctx(struct pros_vfs_mount *mount, const char *path,
@@ -3260,6 +3272,29 @@ static int vfs_vnode_api_selftest(void)
         etc_data.mode = 0710u;
         nested_data.mode = 0710u;
     }
+
+    /*
+     * The chdir lookup keeps namespace admission until the process commits
+     * cwd. No concurrent rename may detach the checked directory in between.
+     */
+    found = 0;
+    if (vfs_process_path_lookup_ctx(&mount, &etc_node, &etc_node,
+                                    "nested", &found,
+                                    &vfs_kernel_credentials, 1, 1) !=
+            PROS_VFS_OK ||
+        found != &nested_node || mount.namespace_busy != 1u ||
+        vfs_kernel_rename(&mount, "/etc/nested", "/etc/moved") !=
+            PROS_VFS_EBUSY) {
+        if (found)
+            (void)vfs_vnode_put(found);
+        if (mount.namespace_busy == 1u)
+            vfs_namespace_operation_leave(&mount);
+        return -104993;
+    }
+    vfs_process_chdir_lookup_end(&mount);
+    if (mount.namespace_busy != 0u || !found ||
+        vfs_vnode_put(found) != PROS_VFS_OK)
+        return -104994;
 
     /* A missing target on a read-only mount must not call the provider. */
     vfs_selftest_last_create_parent = 0;
