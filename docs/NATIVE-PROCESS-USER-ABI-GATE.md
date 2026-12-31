@@ -161,3 +161,8 @@ blocking wait, or userspace termination exists.
 - The exact same request is retried only after ID 18 releases the retained provider snapshot and mount reference. The second ID 17 call must return a valid PID and a zero cleanup token; that child then executes at CPL3, validates argv/envp, exits 37, and is waited/reaped.
 - ISO and Native BIOS QEMU now require a dedicated ID 18 cleanup-token retry marker as well as the end-to-end child execution marker.
 - This test does not authorize a production provider or create an application trust root. The fixture remains synthetic; production publisher trust and SMP lifecycle safety remain separate gates. Exact-head CI is required before claiming runtime acceptance.
+
+
+## Static ELF unsupported-segment regression coverage — 2026-12-31
+
+The ELF validation self-test now checks explicit fail-closed rejection of PT_DYNAMIC, PT_INTERP, and PT_TLS with PROS_ELF_ENOTSUP. This protects the documented static ELF64 ET_EXEC-only loader boundary; it does not imply dynamic linking, an interpreter, or TLS support.
