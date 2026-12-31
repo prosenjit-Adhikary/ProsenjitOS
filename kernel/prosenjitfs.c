@@ -1043,25 +1043,20 @@ static int pfs_vnode_get_metadata(struct pros_vfs_vnode *vnode,
     rc = pfs_io_lock(data->fs);
     if (rc != PROSENJITFS_OK)
         return pfs_vfs_error(rc);
-    if (data->metadata_cache_valid) {
-        metadata->uid = data->metadata_uid;
-        metadata->gid = data->metadata_gid;
-        metadata->mode = data->metadata_mode;
-        metadata->reserved[0] = 0u;
-        metadata->reserved[1] = 0u;
-        data->metadata_cache_valid = 0u;
-        pfs_io_unlock(data->fs);
-        return PROS_VFS_OK;
-    }
-
     rc = pfs_vnode_validate_inode(data, &inode);
     if (rc == PROSENJITFS_OK) {
+        /*
+         * Read the authoritative inode even when the metadata cache is warm:
+         * another open vnode for this inode may have extended or truncated
+         * the file since this vnode's last operation.
+         */
         metadata->uid = inode.uid;
         metadata->gid = inode.gid;
         metadata->mode = inode.mode;
         metadata->reserved[0] = 0u;
         metadata->reserved[1] = 0u;
         vnode->size = inode.size;
+        data->metadata_cache_valid = 0u;
     }
     pfs_io_unlock(data->fs);
     return rc == PROSENJITFS_OK ? PROS_VFS_OK : pfs_vfs_error(rc);
