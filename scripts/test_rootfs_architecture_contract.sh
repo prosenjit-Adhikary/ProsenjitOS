@@ -32,7 +32,7 @@ grep -Fq 'draining_mount' "$IMPL"
 # root-bounded path lookup through publication of the owned directory handle.
 # This prevents rename/unlink from moving the target outside process_root
 # in the lookup-to-open window. Every post-lookup path must release the gate.
-dir_open_body="$(awk '/^int vfs_process_dir_open\\(/ { inside = 1 } inside { print } /^static int vfs_dir_read_impl/ { exit }' "$VFS")"
+dir_open_body="$(awk '/^int vfs_process_dir_open\(/ { inside = 1 } inside { print } /^static int vfs_dir_read_impl/ { exit }' "$VFS")"
 grep -Fq 'path, &vnode, &auth, 0, 1' <<<"$dir_open_body"
 grep -Fq 'vfs_namespace_operation_leave(mount)' <<<"$dir_open_body"
 grep -Fq 'dir->vnode = vnode' <<<"$dir_open_body"
