@@ -232,6 +232,11 @@ int vfs_process_path_lookup(struct pros_vfs_mount *,
 /* Open a READ|EXEC file resolved strictly within the supplied process root.
  * The caller must retain live references to process_root and process_cwd for
  * the duration of the call; the returned open file owns the resolved vnode. */
+int vfs_process_file_open(struct pros_vfs_mount *,
+                          struct pros_vfs_vnode *process_root,
+                          struct pros_vfs_vnode *process_cwd,
+                          const char *, struct pros_vfs_file *);
+/* Open a READ|EXEC file resolved strictly within the supplied process root. */
 int vfs_process_exec_open(struct pros_vfs_mount *,
                           struct pros_vfs_vnode *process_root,
                           struct pros_vfs_vnode *process_cwd,
