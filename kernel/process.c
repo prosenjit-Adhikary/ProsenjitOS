@@ -1617,19 +1617,24 @@ static int process_selftest_run(void)
     if (process_exec_load_begin(&child) != 0 ||
         process_exec_state(&child) != PROS_EXEC_LOADING ||
         process_exit(&child, 41) == 0 ||
+        process_set_state(&child, PROS_PROCESS_DEAD) == 0 ||
+        process_state(&child) != PROS_PROCESS_READY ||
         process_exec_state(&child) != PROS_EXEC_LOADING ||
         process_exec_load_finish(&child, 0) != 0 ||
         process_exec_state(&child) != PROS_EXEC_EMPTY)
         return -60;
     if (process_exec_load_begin(&child) != 0 ||
         process_exec_load_finish(&child, 1) != 0 ||
-        process_exec_state(&child) != PROS_EXEC_AUTHORIZED)
+        process_exec_state(&child) != PROS_EXEC_AUTHORIZED ||
+        process_set_state(&child, PROS_PROCESS_DEAD) == 0)
         return -61;
     /* Ordinary process threads cannot attach before the one-shot claim. */
     if (process_thread_attach_begin(&child) == 0)
         return -63;
     if (process_exec_user_claim(&child) != 0 ||
-        process_exec_state(&child) != PROS_EXEC_PUBLISHING)
+        process_exec_state(&child) != PROS_EXEC_PUBLISHING ||
+        process_set_state(&child, PROS_PROCESS_BLOCKED) == 0 ||
+        process_state(&child) != PROS_PROCESS_READY)
         return -64;
     /* PUBLISHING is reserved to the dedicated first-user-thread path. */
     {
@@ -1657,6 +1662,7 @@ static int process_selftest_run(void)
         return -69;
     if (process_exec_unload_begin(&child) != 0 ||
         process_exec_state(&child) != PROS_EXEC_UNLOADING ||
+        process_set_state(&child, PROS_PROCESS_DEAD) == 0 ||
         process_exec_unload_finish(&child, 1) != 0 ||
         process_exec_state(&child) != PROS_EXEC_SPENT)
         return -62;
@@ -1666,6 +1672,7 @@ static int process_selftest_run(void)
     if (process_exec_load_begin(&child) != 0 ||
         process_exec_load_poison(&child) != 0 ||
         process_exec_state(&child) != PROS_EXEC_POISONED ||
+        process_set_state(&child, PROS_PROCESS_DEAD) == 0 ||
         process_exec_load_begin(&child) == 0 ||
         process_exec_user_claim(&child) == 0 ||
         process_exit(&child, 43) == 0)
