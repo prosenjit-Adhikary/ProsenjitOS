@@ -38,7 +38,8 @@ enum pros_init_manifest_result {
     PROS_INIT_MANIFEST_ESIGNATURE = -15,
     PROS_INIT_MANIFEST_ECRYPTO = -16,
     PROS_INIT_MANIFEST_EIMAGE_MISMATCH = -17,
-    PROS_INIT_MANIFEST_EABI_UNSUPPORTED = -18
+    PROS_INIT_MANIFEST_EABI_UNSUPPORTED = -18,
+    PROS_INIT_MANIFEST_ENOMEM = -19
 };
 
 /* Kernel-private single-use handle; zero-initialize before first authorization. */
@@ -91,13 +92,16 @@ int pros_init_manifest_authorize(
     const uint8_t *image, uint64_t image_length,
     struct pros_init_authorization *authorization);
 /*
- * On success, transfers the registry-held process reference to the caller.
- * The caller must object_release(&target_process->object) after its protected
- * operation (currently the authorized ELF load) has completely returned.
+ * Consume the one-shot authorization and transfer both the retained process
+ * reference and the private verified-image snapshot to the caller. The caller
+ * maps only verified_image_out, then frees that buffer and releases the
+ * process object after loading has completely returned.
  */
 int pros_init_authorization_consume(
     struct pros_init_authorization *authorization,
     const struct pros_process *target_process,
-    const uint8_t *image, uint64_t image_length);
+    const uint8_t *source_image, uint64_t image_length,
+    const uint8_t **verified_image_out,
+    uint64_t *verified_length_out);
 
 #endif
