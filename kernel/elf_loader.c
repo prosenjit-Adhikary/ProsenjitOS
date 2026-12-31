@@ -163,7 +163,7 @@ static int validate_load_segments(const uint8_t *image, uint64_t size,
 
         uint64_t segment_pages = (page_end - page_start) / ELF_PAGE;
         if (segment_pages == 0u ||
-            segment_pages > ELF_MAX_MAPPED_PAGES - total_pages)
+            segment_pages > (ELF_MAX_MAPPED_PAGES - 1u) - total_pages)
             return PROS_ELF_EBOUNDS;
         total_pages += segment_pages;
 
@@ -568,6 +568,9 @@ int pros_elf_selftest(void)
     ph[0].memsz = ELF_MAX_SEGMENT_MEMORY + 1u;
     if (pros_elf_validate(image, data_off + 4) != PROS_ELF_EBOUNDS)
         return -101;
+    ph[0].memsz = ELF_MAX_SEGMENT_MEMORY;
+    if (pros_elf_validate(image, data_off + 4) != PROS_ELF_EBOUNDS)
+        return -104; /* image pages plus the initial stack must fit the total cap */
     ph[0].memsz = ELF_PAGE;
     ph[0].vaddr = PROSENJIT_USER_STACK_GUARD_VA;
     if (pros_elf_validate(image, data_off + 4) != PROS_ELF_ECONFLICT)
