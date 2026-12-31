@@ -156,7 +156,7 @@ static void *deferred_create_worker(void *opaque)
 {
     struct pros_process *process = (struct pros_process *)opaque;
     for (uint32_t i = 0u; i < DEFERRED_OBJECTS_PER_WORKER; ++i) {
-        struct pros_directory_object *file = 0;
+        struct pros_directory_object *directory = 0;
         if (pros_directory_object_create(process, "/",
                                     &directory) != PROS_VFS_OK ||
             !directory) {
