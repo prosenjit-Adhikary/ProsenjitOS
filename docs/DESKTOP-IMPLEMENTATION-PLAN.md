@@ -283,3 +283,10 @@ A release can be described as **verified for a specific configuration** only whe
 8. Make small, reviewable commits. For every migration, preserve unrelated functionality, run focused checks, run relevant regressions, and keep a rollback path.
 9. If the Debian/QEMU environment is unavailable, continue source/documentation work but leave runtime, hardware, and performance gates explicitly pending.
 
+
+
+## 2026-12-31 — current-main DML/session reconciliation
+
+The current-main DML registry has been extended with deterministic dependency-first resolution, explicit session states, rollback/retry orchestration, generation-bound session references, and a nonblocking atomic gate for public runtime operations. These facilities use a mock start/stop adapter in host tests only; they are not a production process launcher. The target catalog lists Xfce first, KDE Plasma second, and a Windows-compatible shell research profile third, with all three still marked PLANNED.
+
+The exact current-main source audit confirms that the public syscall ABI currently exposes only IDs 1–8 and has no userspace process-spawn/wait/terminate contract. The signed native /init path starts the bootstrap process but is not a general desktop-session launcher. Likewise, current-main display/framebuffer and keyboard/input foundations do not yet constitute a userspace display server, seat/input service, Xorg/Wayland runtime, or boot-to-Xfce session. Do not wire the mock runtime into boot or mark any desktop profile supported until the process, IPC, display, input, session-start, and end-to-end GUI acceptance gates pass.
