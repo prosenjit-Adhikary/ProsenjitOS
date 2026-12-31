@@ -42,6 +42,20 @@ int main(void){
  for(size_t i=0;i<9u;i++){table[70u+i*2u]=1u;table[71u+i*2u]=0u;}
  sum(table,88u);
  CHECK(pros_acpi_dmar_parse(table,88u,&info)==PROS_DMAR_EFORMAT);
+ /* All ten reserved bytes in the specification's 48-byte DMAR header reject. */
+ for(size_t reserved=38u;reserved<48u;reserved++){
+  n=fixture(table);table[reserved]=1u;sum(table,n);
+  CHECK(pros_acpi_dmar_parse(table,n,&info)==PROS_DMAR_EFORMAT);
+ }
+ /* Parse a scoped RMRR and preserve its inclusive page-aligned bounds. */
+ n=fixture(table);put32(table+4,104u);
+ put16(table+72,1u);put16(table+74,32u);put16(table+78,0u);
+ put64(table+80,0x00100000ULL);put64(table+88,0x00100FFFULL);
+ table[96]=1u;table[97]=8u;table[100]=1u;table[101]=1u;table[102]=1u;
+ sum(table,104u);
+ CHECK(pros_acpi_dmar_parse(table,104u,&info)==PROS_DMAR_OK);
+ CHECK(info.rmrr_count==1u&&info.rmrr[0].base==0x00100000ULL&&
+       info.rmrr[0].limit==0x00100FFFULL&&info.rmrr[0].scope_count==1u);
  n=fixture(table);struct mem m={table,n};const unsigned char *mapped=0;
  CHECK(pros_acpi_dmar_discover(0x1000,read_mem,&m,&info)==PROS_DMAR_OK);
  CHECK(pros_acpi_dmar_discover(0,read_mem,&m,&info)==PROS_DMAR_EINVAL);
