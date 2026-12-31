@@ -190,3 +190,6 @@ ELF validation regression coverage explicitly rejects PT_DYNAMIC, PT_INTERP, and
 
 
 The CPL3 boot-test parent is granted only the two syscall capabilities required by the recovery scenario: PROCESS_SPAWN (17) and PROCESS_SPAWN_CLEANUP_RETRY (18). The fixture asserts both bits; production process policy remains separately controlled.
+
+
+Cleanup-token replay is rejected: after a successful ID 18 cleanup, a second use of the same token must return EINVAL (ESTALE mapping). The CPL3 regression verifies this before reissuing the same spawn request. Owner-mismatch EPERM remains covered separately.
