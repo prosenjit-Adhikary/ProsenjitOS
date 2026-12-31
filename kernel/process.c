@@ -494,17 +494,23 @@ int process_unregister(struct pros_process *process)
     return process_unregister_internal(process, 0);
 }
 
-int process_thread_attach_begin(struct pros_process *process)
+static int process_thread_attach_begin_internal(
+    struct pros_process *process, int user_publication)
 {
     int rc = -1;
+    uint8_t exec_state;
     if (!process || !process_registry_cpu_allowed())
         return -1;
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    exec_state = process_exec_state(process);
     if (process_is_registered_locked(process) && process_is_active(process) &&
         __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) == 0u &&
-        process_exec_state(process) != PROS_EXEC_LOADING &&
-        process_exec_state(process) != PROS_EXEC_UNLOADING &&
-        process_exec_state(process) != PROS_EXEC_POISONED &&
+        (user_publication ? exec_state == PROS_EXEC_PUBLISHING :
+         (exec_state != PROS_EXEC_LOADING &&
+          exec_state != PROS_EXEC_AUTHORIZED &&
+          exec_state != PROS_EXEC_PUBLISHING &&
+          exec_state != PROS_EXEC_UNLOADING &&
+          exec_state != PROS_EXEC_POISONED)) &&
         __atomic_load_n(&process->quarantined, __ATOMIC_ACQUIRE) == 0u &&
         object_retain(&process->object) == 0)
         rc = 0;
@@ -512,23 +518,51 @@ int process_thread_attach_begin(struct pros_process *process)
     return rc;
 }
 
-int process_thread_attach_lock(struct pros_process *process,
-                               uint64_t *irq_flags_out)
+static int process_thread_attach_lock_internal(
+    struct pros_process *process, uint64_t *irq_flags_out,
+    int user_publication)
 {
+    uint8_t exec_state;
     if (!process || !irq_flags_out || !process_registry_cpu_allowed())
         return -1;
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    exec_state = process_exec_state(process);
     if (!process_is_registered_locked(process) || !process_is_active(process) ||
         __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u ||
-        process_exec_state(process) == PROS_EXEC_LOADING ||
-        process_exec_state(process) == PROS_EXEC_UNLOADING ||
-        process_exec_state(process) == PROS_EXEC_POISONED ||
+        (user_publication ? exec_state != PROS_EXEC_PUBLISHING :
+         (exec_state == PROS_EXEC_LOADING ||
+          exec_state == PROS_EXEC_AUTHORIZED ||
+          exec_state == PROS_EXEC_PUBLISHING ||
+          exec_state == PROS_EXEC_UNLOADING ||
+          exec_state == PROS_EXEC_POISONED)) ||
         __atomic_load_n(&process->quarantined, __ATOMIC_ACQUIRE) != 0u) {
         pros_ticket_lock_release(&process_registry_lock, flags);
         return -1;
     }
     *irq_flags_out = flags;
     return 0; /* Caller owns process_registry_lock until attach_unlock(). */
+}
+
+int process_thread_attach_begin(struct pros_process *process)
+{
+    return process_thread_attach_begin_internal(process, 0);
+}
+
+int process_thread_attach_begin_user(struct pros_process *process)
+{
+    return process_thread_attach_begin_internal(process, 1);
+}
+
+int process_thread_attach_lock(struct pros_process *process,
+                               uint64_t *irq_flags_out)
+{
+    return process_thread_attach_lock_internal(process, irq_flags_out, 0);
+}
+
+int process_thread_attach_lock_user(struct pros_process *process,
+                                    uint64_t *irq_flags_out)
+{
+    return process_thread_attach_lock_internal(process, irq_flags_out, 1);
 }
 
 void process_thread_attach_unlock(uint64_t irq_flags)
