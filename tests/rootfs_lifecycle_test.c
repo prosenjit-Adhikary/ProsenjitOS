@@ -184,6 +184,7 @@ int main(void)
         if (pthread_join(workers[i], 0) != 0)
             return 12;
     if (atomic_load_explicit(&worker_errors, memory_order_relaxed) != 0u ||
+        atomic_load_explicit(&worker_acquires, memory_order_relaxed) < 100u ||
         root.refcount != 1u)
         return 13;
     if (finish_fake_unmount(&mount, &root) != 0)
