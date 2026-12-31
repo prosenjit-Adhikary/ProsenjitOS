@@ -30,6 +30,7 @@ int pros_elf_selftest(void);
 #if defined(PROSENJIT_TEST_BOOT)
 /* Inject one rollback-unmap failure in the embedded test image only. */
 void pros_elf_test_fail_next_rollback_unmap(void);
+void pros_elf_test_fail_page_alloc_after(uint32_t successful_allocations);
 #endif
 int pros_elf_load_with_args(struct pros_process *process,
                              const uint8_t *image,
