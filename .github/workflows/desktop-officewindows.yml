@@ -1,0 +1,56 @@
+name: Desktop host tests - OfficeWindows
+
+on:
+  pull_request:
+    paths:
+      - "user/desktop/**"
+      - "include/abi/desktop.h"
+      - "include/abi/input.h"
+      - "tests/desktop_*.c"
+      - "tests/keymap_test.c"
+      - "tests/window_manager*.c"
+      - "scripts/test_desktop_windows.ps1"
+      - ".github/workflows/desktop-officewindows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prosenjitos-desktop-officewindows-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  desktop-tests:
+    name: Verify desktop contracts on OfficeWindows
+    runs-on: [self-hosted, windows, x64]
+    timeout-minutes: 40
+    steps:
+      - name: Verify designated OfficeWindows runner
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_NAME -ne 'OfficeWindows') {
+            throw "Desktop tests must run on OfficeWindows; actual runner is '$env:RUNNER_NAME'."
+          }
+          Write-Host "Verified runner: $env:RUNNER_NAME"
+
+      - name: Checkout exact PR head
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.ref }}
+          fetch-depth: 1
+
+      - name: Verify exact source revision
+        shell: pwsh
+        env:
+          EXPECTED_PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          $actual = (git rev-parse HEAD).Trim()
+          Write-Host "OfficeWindows source HEAD: $actual"
+          if ($env:EXPECTED_PR_HEAD -and $actual -ne $env:EXPECTED_PR_HEAD) {
+            throw "OfficeWindows checked out $actual instead of PR head $env:EXPECTED_PR_HEAD."
+          }
+
+      - name: Run complete desktop host contract suite
+        shell: pwsh
+        run: ./scripts/test_desktop_windows.ps1
