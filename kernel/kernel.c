@@ -5874,6 +5874,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         static const char syscall_mutation_rel_file[] = "child.txt";
         static const char syscall_mutation_renamed_file[] = "/rootfs-syscall-dir/child-renamed.txt";
         static const char syscall_mutation_moved_dir[] = "/rootfs-syscall-moved-dir";
+        static const char syscall_mutation_moved_file[] = "/rootfs-syscall-moved-dir/child.txt";
         static const char syscall_mutation_cycle_dir[] = "/rootfs-syscall-cycle";
         static const char syscall_mutation_cycle_child[] = "/rootfs-syscall-cycle/child";
         static const char syscall_mutation_cycle_dest[] = "/rootfs-syscall-cycle/child/moved";
@@ -5909,6 +5910,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             fixture[1152u + i] = (uint8_t)syscall_mutation_renamed_file[i];
         for (uint32_t i = 0u; i < sizeof(syscall_mutation_moved_dir); ++i)
             fixture[1536u + i] = (uint8_t)syscall_mutation_moved_dir[i];
+        for (uint32_t i = 0u; i < sizeof(syscall_mutation_moved_file); ++i)
+            fixture[1568u + i] = (uint8_t)syscall_mutation_moved_file[i];
         for (uint32_t i = 0u; i < sizeof(syscall_mutation_cycle_dir); ++i)
             fixture[1408u + i] = (uint8_t)syscall_mutation_cycle_dir[i];
         for (uint32_t i = 0u; i < sizeof(syscall_mutation_cycle_child); ++i)
