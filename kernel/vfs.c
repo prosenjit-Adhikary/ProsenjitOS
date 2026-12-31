@@ -3868,6 +3868,36 @@ static int vfs_vnode_api_selftest(void)
         actor.fs_gid = 1001u;
 
         /*
+         * Process-rooted directory opens keep the namespace transaction
+         * through handle publication, and release it on both success and
+         * post-lookup failure.
+         */
+        if (vfs_process_dir_open(&mount, &root, &root, "/", &actor_dir) !=
+                PROS_VFS_OK ||
+            !actor_dir.open || mount.namespace_busy != 0u) {
+            if (actor_dir.open)
+                (void)vfs_dir_close(&actor_dir);
+            actor_rc = -144;
+            goto permission_actor_restore;
+        }
+        if (vfs_dir_read(&actor_dir, &entry) != PROS_VFS_OK ||
+            vfs_dir_close(&actor_dir) != PROS_VFS_OK ||
+            mount.namespace_busy != 0u) {
+            if (actor_dir.open)
+                (void)vfs_dir_close(&actor_dir);
+            actor_rc = -145;
+            goto permission_actor_restore;
+        }
+        if (vfs_process_dir_open(&mount, &root, &root, "/hello.txt",
+                                 &actor_dir) != PROS_VFS_ENOTDIR ||
+            actor_dir.open || mount.namespace_busy != 0u) {
+            if (actor_dir.open)
+                (void)vfs_dir_close(&actor_dir);
+            actor_rc = -146;
+            goto permission_actor_restore;
+        }
+
+        /*
          * Read permission is also revalidated on an existing handle. Denial
          * must clear the output count and happen before the provider callback.
          */
