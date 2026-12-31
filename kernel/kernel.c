@@ -8,6 +8,7 @@
 #include "address_space.h"
 #include "elf_loader.h"
 #include "init.h"
+#include "init_manifest.h"
 #include "init_trust_store.h"
 #include "service_manager.h"
 #include "usercopy.h"
@@ -3866,6 +3867,18 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR initial process lifecycle test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+#if defined(PROSENJIT_TEST_BOOT)
+    {
+        int snapshot_rc = pros_init_manifest_snapshot_selftest(&init_process);
+        if (snapshot_rc != 0) {
+            serial_write("ProsenjitOS: ERROR immutable verified-image snapshot self-test rc=");
+            serial_hex64((uint64_t)(int64_t)snapshot_rc);
+            serial_write("\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        serial_write("ProsenjitOS: immutable verified-image snapshot/one-shot token self-test passed\n");
+    }
+#endif
 
     struct pros_process child_process;
     if (process_create(&init_process, &child_process, 2,
