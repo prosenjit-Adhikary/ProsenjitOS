@@ -385,8 +385,10 @@ int pros_elf_load_init_authorized(
     uint64_t verified_size = 0u;
 
     if (!process ||
-        !pros_init_authorization_consume(authorization, process, image, size,
-                                         &verified_image, &verified_size))
+        !pros_init_authorization_consume(
+            authorization, process, image, size,
+            PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE,
+            &verified_image, &verified_size))
         return PROS_ELF_EPERM;
     if (!verified_image || verified_size != size) {
         pros_elf_verified_snapshot_release(verified_image, verified_size);
