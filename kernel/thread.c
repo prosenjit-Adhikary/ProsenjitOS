@@ -1106,19 +1106,25 @@ int thread_init_user(struct pros_thread *thread, struct pros_process *process,
 {
     uint64_t entry_physical = 0u, entry_flags = 0u;
     uint64_t stack_physical = 0u, stack_flags = 0u;
+    int rc = -1;
 
-    if (!thread || !process || process->exec_authorized != 1u ||
-        process_state(process) != PROS_PROCESS_READY ||
-        process->user_entry == 0u || process->user_stack_top == 0u ||
+    /* Basic pointer checks precede the irreversible one-shot claim. */
+    if (!thread || !process)
+        return -1;
+    if (process_exec_user_claim(process) != 0)
+        return -1;
+
+    /* Every failure after AUTHORIZED -> PUBLISHING consumes the authority. */
+    if (process->user_entry == 0u || process->user_stack_top == 0u ||
         process->user_stack_top >= 0x0000800000000000ULL ||
         (process->user_stack_top & 0xFULL) != 0u)
-        return -1;
+        goto spent;
 
     if (address_space_translate_user(&process->address_space,
             process->user_entry, &entry_physical, &entry_flags) != 0 ||
         !(entry_flags & PROSENJIT_PAGE_USER) ||
         (entry_flags & (PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX)) != 0u)
-        return -1;
+        goto spent;
 
     if (address_space_translate_user(&process->address_space,
             process->user_stack_top - 1u, &stack_physical,
@@ -1128,11 +1134,11 @@ int thread_init_user(struct pros_thread *thread, struct pros_process *process,
         !(stack_flags & PROSENJIT_PAGE_NX) ||
         address_space_validate_user_range(&process->address_space,
             process->user_stack_top - 1u, 1u, 1) != 0)
-        return -1;
+        goto spent;
 
     if (thread_initialize(thread, process, PROS_THREAD_OWNER_PROCESS,
                           tid, process->user_entry) != 0)
-        return -1;
+        goto spent;
 
     struct pros_interrupt_frame *frame =
         &thread->user_interrupt_frame_storage;
@@ -1144,8 +1150,12 @@ int thread_init_user(struct pros_thread *thread, struct pros_process *process,
     frame->user_ss = 0x23u;
     thread->interrupt_frame = frame;
     thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
-    process->exec_authorized = 0u;
-    return 0;
+    rc = 0;
+
+spent:
+    if (process_exec_user_finish(process) != 0)
+        return -1;
+    return rc;
 }
 
 int thread_init_kernel(struct pros_thread *thread, uint64_t tid,

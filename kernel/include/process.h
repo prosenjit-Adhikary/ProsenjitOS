@@ -16,6 +16,16 @@ enum pros_process_reap_state {
     PROS_PROCESS_REAP_RETRYABLE = 2,
 };
 
+enum pros_exec_state {
+    PROS_EXEC_EMPTY = 0,
+    PROS_EXEC_LOADING = 1,
+    PROS_EXEC_AUTHORIZED = 2,
+    PROS_EXEC_PUBLISHING = 3,
+    PROS_EXEC_SPENT = 4,
+    PROS_EXEC_UNLOADING = 5,
+    PROS_EXEC_POISONED = 6,
+};
+
 enum pros_process_state {
     PROS_PROCESS_NEW = 0,
     PROS_PROCESS_READY = 1,
@@ -50,8 +60,8 @@ struct pros_process {
     uint64_t syscall_policy;
     _Atomic uint8_t quarantined;
     uint8_t quarantine_previous_state;
-    /* One-shot authority produced only by the signed init-image loader. */
-    uint8_t exec_authorized;
+    /* Single atomic execution lifecycle state; EMPTY is the zero-init state. */
+    _Atomic uint8_t exec_state;
     uint8_t security_reserved[5];
     /* Process-owned VFS context; root/cwd vnode refs pin the mount lifetime. */
     struct pros_vfs_mount *root_mount;
@@ -134,6 +144,12 @@ void process_set_current(struct pros_process *process);
 /* Hold process admission while publishing a CPU-local current thread. */
 int process_thread_publish_begin(const struct pros_process *process, uint64_t *flags_out);
 void process_thread_publish_end(uint64_t flags);
+/* Serialized execution lifecycle claims; no registry lock is held on return. */
+int process_exec_load_begin(struct pros_process *process);
+int process_exec_load_finish(struct pros_process *process, int success);
+int process_exec_user_claim(struct pros_process *process);
+int process_exec_user_finish(struct pros_process *process);
+uint8_t process_exec_state(const struct pros_process *process);
 struct pros_process *process_current(void);
 /* Pins the current process across a syscall or other multi-step operation. */
 struct pros_process *process_current_retain(void);

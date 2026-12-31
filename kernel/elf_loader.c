@@ -286,10 +286,14 @@ int pros_elf_load_init_authorized(
         !pros_init_authorization_consume(authorization, process, image, size))
         return PROS_ELF_EPERM;
 
-    /* The consumed token pins this exact process through the complete load. */
+    /* The consumed token pins this process; LOADING excludes exit/publication. */
+    if (process_exec_load_begin(process) != 0) {
+        (void)object_release(&process->object);
+        return PROS_ELF_EPERM;
+    }
     int rc = pros_elf_load(process, image, size, result);
-    if (rc == PROS_ELF_OK)
-        process->exec_authorized = 1u;
+    if (process_exec_load_finish(process, rc == PROS_ELF_OK) != 0)
+        rc = PROS_ELF_EPERM;
     (void)object_release(&process->object);
     return rc;
 }
