@@ -2256,6 +2256,31 @@ int thread_kernel_selftest(void) {
     }
     probe.process = saved_process;
     if (thread_process_runnable(&probe)) return -4;
+
+    /*
+     * A failed ELF rollback poisons its process permanently. Verify scheduler
+     * admission rejects even an otherwise RUNNING process and retires its
+     * queued-thread eligibility instead of allowing a CPL3 handoff.
+     */
+    {
+        static struct pros_process poisoned_process;
+        atomic_store_explicit(&poisoned_process.state, PROS_PROCESS_RUNNING,
+                              memory_order_release);
+        atomic_store_explicit(&poisoned_process.reaping, 0u,
+                              memory_order_release);
+        atomic_store_explicit(&poisoned_process.quarantined, 0u,
+                              memory_order_release);
+        atomic_store_explicit(&poisoned_process.exec_state, PROS_EXEC_POISONED,
+                              memory_order_release);
+        probe.process = &poisoned_process;
+        probe.owner_kind = PROS_THREAD_OWNER_PROCESS;
+        if (thread_process_runnable(&probe) ||
+            thread_ineligible_state(&probe) != PROS_THREAD_DEAD)
+            return -11;
+        probe.process = saved_process;
+        probe.owner_kind = PROS_THREAD_OWNER_KERNEL;
+    }
+
     probe.process = 0;
     probe.owner_kind = UINT32_MAX;
     if (thread_process_runnable(&probe)) return -4;
