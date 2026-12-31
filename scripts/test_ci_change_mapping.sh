@@ -244,6 +244,24 @@ run_case vfs-mount-lifecycle kernel/vfs.c \
 run_case vfs-mount-lifecycle-header kernel/include/vfs.h \
   doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true pmm_tests true paging_tests true timer_tests true
 
+run_case rootfs-process-namespace-vfs kernel/vfs.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true pmm_tests true paging_tests true timer_tests true
+
+run_case rootfs-process-namespace-api kernel/include/vfs.h \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true pmm_tests true paging_tests true timer_tests true
+
+run_case rootfs-process-namespace-syscall kernel/syscall.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true pmm_tests true paging_tests true timer_tests true
+
+run_case rootfs-process-namespace-abi include/abi/syscall.h \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true pmm_tests true paging_tests true timer_tests true
+
+run_case rootfs-cpl3-fixture boot/entry.asm \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true pmm_tests true paging_tests true timer_tests true
+
+run_case rootfs-contract-script scripts/test_rootfs_architecture_contract.sh \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true pmm_tests true paging_tests true timer_tests true
+
 run_case native-stage2-acpi-memory-map-test scripts/test_native_stage2_memory_map.sh \
   kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true
 
