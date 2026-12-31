@@ -60,6 +60,8 @@ struct pros_process {
     struct pros_address_space address_space;
     /* Retained across retryable wait/reap failures after destroy reservation. */
     _Atomic uint8_t address_space_reap_reserved;
+    /* All process-owned handles, VFS refs, and address space were released. */
+    _Atomic uint8_t reap_resources_released;
     uint64_t user_entry;
     uint64_t user_stack_top;
     struct pros_handle_table handles;
