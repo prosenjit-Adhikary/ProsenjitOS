@@ -3265,6 +3265,8 @@ static int vfs_vnode_api_selftest(void)
     }
     __atomic_store_n(&mount.namespace_busy, 0u, __ATOMIC_RELEASE);
 
+    /* Restore the read-only fixture after the O_CREATE writable-path tests. */
+    mount.read_only = 1u;
     /* Metadata mutation must reject read-only mounts before provider calls. */
     if (vfs_kernel_chmod(&mount, "/hello.txt", 0600u) != PROS_VFS_EPERM ||
         vfs_kernel_chown(&mount, "/hello.txt", 200u, UINT32_MAX) != PROS_VFS_EPERM ||
