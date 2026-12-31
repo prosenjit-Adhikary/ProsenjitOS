@@ -205,7 +205,12 @@ static int rollback_user_pages(struct pros_process *process,
         if (address_space_unmap_user_page(&process->address_space, va,
                                           &physical) == 0) {
             physical_page_free(physical);
-        } else if (page_mapped(&process->address_space, va)) {
+        } else {
+            /*
+             * A failed unmap may already have detached the leaf while its
+             * TLB-shootdown record still owns quarantined frames/tables.
+             * page_mapped()==false is therefore not proof of full rollback.
+             */
             failed = 1;
         }
     }
@@ -627,8 +632,9 @@ int pros_elf_load_with_args(struct pros_process *process,
                                           PROSENJIT_USER_STACK_VA,
                                           &physical) == 0) {
             physical_page_free(physical);
-        } else if (page_mapped(&process->address_space,
-                               PROSENJIT_USER_STACK_VA)) {
+        } else {
+            /* Detached-but-unacknowledged pages remain owned by pending TLB
+             * cleanup; never report a complete rollback in that state. */
             rollback_failed = 1;
         }
         if (rollback_failed)
