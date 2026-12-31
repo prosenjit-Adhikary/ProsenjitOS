@@ -414,6 +414,19 @@ int main(void)
     }
     __atomic_store_n(&root_child_handle_object.refcount, 3u, __ATOMIC_RELEASE);
 
+    /* A vnode pair without its owning mount is invalid before any release. */
+    struct pros_vfs_mount *saved_root_mount = root_child.root_mount;
+    root_child.root_mount = 0;
+    if (process_wait(&root_owner, 2007u, &observed) != -3 ||
+        process_state(&root_child) != PROS_PROCESS_ZOMBIE ||
+        root_child.root_vnode != &rootfs_test_root ||
+        root_child.cwd_vnode != &rootfs_test_root ||
+        rootfs_test_root.refcount != 5u) {
+        fprintf(stderr, "missing root mount preflight released resources\\n");
+        return 1;
+    }
+    root_child.root_mount = saved_root_mount;
+
     /* root_vnode == cwd_vnode owns two references, not merely one. */
     uint32_t saved_root_refs = __atomic_load_n(&rootfs_test_root.refcount,
                                                __ATOMIC_ACQUIRE);
