@@ -64,3 +64,10 @@ The ZIP-sourced window-manager core is retained and hardened under `user/desktop
 The service object is single-owner-thread state. It does not read device registers, map framebuffer memory, accept raw user pointers, implement IPC transport, or own a kernel process. The service callbacks must be supplied by a future process/IPC/device adapter; they are not wired to boot.
 
 The test suite composes the current DML runtime with this service adapter. It verifies dependency-first service startup and reverse-order shutdown, in addition to event routing and frame submission. The DML start/stop callbacks in that host fixture are test adapters, not production process launchers.
+
+
+## Kernel input event bridge — 2026-12-31
+
+`window_manager_input_bridge.c` now joins the current kernel `pros_input_event` ABI, the previously ported `pros_keymap_translate()` library, and `pros_wm_service_route_input()`. The bridge accepts only copied events from the privileged input-read boundary; it does not call the syscall itself. It bounds input batches, rejects malformed scan codes/flags, tracks translated key-down codes so key release carries the same ASCII value, marks non-text keys with an explicit raw-Set-1 code bit, and converts kernel pointer button-level state changes into desktop pointer press/release edges. Relative deltas are applied only once when a batch record changes several buttons. Callback delivery failures are counted and the failed raw record is reported as consumed because the manager may already have advanced pointer/focus/grab state; retrying a relative event would double-apply its delta.
+
+This bridge is now part of both the Linux/GCC host integration test and the OfficeWindows desktop host suite. It still requires a real userspace seat to invoke it with events copied from the permission-checked kernel syscall; it is not yet a boot-started service.
