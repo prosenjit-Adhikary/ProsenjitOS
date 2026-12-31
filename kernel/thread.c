@@ -2279,13 +2279,22 @@ int thread_kernel_selftest(void) {
                               memory_order_release);
         atomic_store_explicit(&poisoned_process.quarantined, 0u,
                               memory_order_release);
-        atomic_store_explicit(&poisoned_process.exec_state, PROS_EXEC_POISONED,
-                              memory_order_release);
         probe.process = &poisoned_process;
         probe.owner_kind = PROS_THREAD_OWNER_PROCESS;
+
+        /* A thread cannot run while the one-shot first-thread commit is open. */
+        atomic_store_explicit(&poisoned_process.exec_state,
+                              PROS_EXEC_PUBLISHING, memory_order_release);
         if (thread_process_runnable(&probe) ||
             thread_ineligible_state(&probe) != PROS_THREAD_DEAD)
             return -11;
+
+        /* A failed ELF rollback poisons the process permanently. */
+        atomic_store_explicit(&poisoned_process.exec_state, PROS_EXEC_POISONED,
+                              memory_order_release);
+        if (thread_process_runnable(&probe) ||
+            thread_ineligible_state(&probe) != PROS_THREAD_DEAD)
+            return -12;
         probe.process = saved_process;
         probe.owner_kind = PROS_THREAD_OWNER_KERNEL;
     }
