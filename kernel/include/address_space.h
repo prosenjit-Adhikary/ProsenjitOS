@@ -48,6 +48,7 @@ int address_space_unmap_user_page(struct pros_address_space *space,
 int address_space_destroy(struct pros_address_space *space);
 /* Staged teardown: reserve before releasing dependent process resources.
  * A failed reserved commit retains the gate for retry or explicit abort. */
+int address_space_can_reserve_destroy(const struct pros_address_space *space);
 int address_space_destroy_reserve(struct pros_address_space *space);
 int address_space_destroy_reserved(struct pros_address_space *space);
 int address_space_destroy_abort(struct pros_address_space *space);
