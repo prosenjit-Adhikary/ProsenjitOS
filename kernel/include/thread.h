@@ -75,8 +75,6 @@ struct pros_thread {
     /* Holds the IPC channel through wakeup until receive retry or teardown. */
     struct pros_object *blocked_object;
     uint64_t blocked_syscall;
-    _Atomic uint32_t blocked_wait_kind;
-    _Atomic uint32_t wait_wake_pending;
     struct pros_thread *next;
     struct pros_thread *prev;
     struct pros_thread *registry_next;
@@ -89,6 +87,9 @@ struct pros_thread {
     struct pros_user_segment_state user_segments;
     /* Zero permits any CPU; otherwise bit N pins scheduling to logical CPU N. */
     uint64_t cpu_affinity_mask;
+    /* Retry a wake that races the publication of the fresh user IRET frame. */
+    _Atomic uint32_t blocked_wait_kind;
+    _Atomic uint32_t wait_wake_pending;
 };
 
 _Static_assert(
