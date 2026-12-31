@@ -104,4 +104,9 @@ int pros_init_authorization_consume(
     const uint8_t **verified_image_out,
     uint64_t *verified_length_out);
 
+#if defined(PROSENJIT_TEST_BOOT)
+/* Exercise immutable snapshot transfer and one-shot token rejection. */
+int pros_init_manifest_snapshot_selftest(struct pros_process *target_process);
+#endif
+
 #endif
