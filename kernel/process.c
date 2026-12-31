@@ -75,6 +75,7 @@ static int process_current_count_locked(const struct pros_process *process,
 static int process_is_live(const struct pros_process *process);
 static int process_is_active(const struct pros_process *process);
 static int process_release_resources(struct pros_process *process);
+static int process_reap_resources_valid(struct pros_process *child);
 static int process_has_children(const struct pros_process *process);
 static struct pros_process *process_list;
 static uint64_t next_pid = 1;
@@ -500,6 +501,11 @@ static int process_has_children(const struct pros_process *process) {
 static int process_release_resources(struct pros_process *process) {
     struct pros_vfs_vnode *vnode;
     if (!process) return -1;
+    if (__atomic_load_n(&process->reap_resources_released,
+                        __ATOMIC_ACQUIRE) == 1u)
+        return 0;
+    if (process_reap_resources_valid(process) != 0)
+        return -1;
     /*
      * process_wait() reserves before releasing anything. Private construction
      * rollback and the in-kernel lifecycle selftest also use this helper while
@@ -959,9 +965,12 @@ static int process_reap_resources_valid(struct pros_process *child)
     released = __atomic_load_n(&child->reap_resources_released,
                                __ATOMIC_ACQUIRE);
 
-    if (released != 0u) {
-        return (!child->address_space.root && !child->root_mount &&
-                !child->root_vnode && !child->cwd_vnode) ? 0 : -1;
+    if (reserved > 1u || released > 1u)
+        return -1;
+    if (released == 1u) {
+        return (reserved == 0u && !child->address_space.root &&
+                !child->root_mount && !child->root_vnode &&
+                !child->cwd_vnode) ? 0 : -1;
     }
 
     if (reserved == 0u) {
