@@ -829,8 +829,8 @@ static int build_initial_stack(struct pros_process *process,
             const char *str = list[i];
             if (!str) return PROS_ELF_EINVAL;
             uint64_t len = 0;
-            while (len <= 4096u && str[len] != '\0') ++len;
-            if (len > 4096u) return PROS_ELF_EBOUNDS;
+            while (len <= ELF_MAX_ARG_STRING_BYTES && str[len] != '\0') ++len;
+            if (len > ELF_MAX_ARG_STRING_BYTES) return PROS_ELF_EBOUNDS;
             if (len == UINT64_MAX || string_bytes > UINT64_MAX - (len + 1u))
                 return PROS_ELF_EOVERFLOW;
             string_bytes += len + 1u;
@@ -865,7 +865,7 @@ static int build_initial_stack(struct pros_process *process,
         for (uint32_t i = count; i > 0u; --i) {
             const char *str = list[i - 1u];
             uint64_t len = 0;
-            while (len <= 4096u && str[len] != '\0') ++len;
+            while (len <= ELF_MAX_ARG_STRING_BYTES && str[len] != '\0') ++len;
             sp -= len + 1u;
             uint64_t off = sp - PROSENJIT_USER_STACK_VA;
             for (uint64_t j = 0; j <= len; ++j)
