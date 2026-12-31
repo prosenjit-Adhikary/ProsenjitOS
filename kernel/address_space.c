@@ -1568,7 +1568,9 @@ int address_space_selftest(void) {
     if (!reserve_physical ||
         address_space_map_user_page(&space, PROSENJIT_USER_TEST_VA,
                                     reserve_physical, PROSENJIT_PAGE_NX) != 0 ||
+        address_space_can_reserve_destroy(&space) != 0 ||
         address_space_destroy_reserve(&space) != 0 ||
+        address_space_can_reserve_destroy(&space) == 0 ||
         address_space_map_user_page(&space, PROSENJIT_USER_TEST_VA + 0x1000ULL,
                                     reserve_physical, PROSENJIT_PAGE_NX) == 0 ||
         address_space_pin_user_range(&space, PROSENJIT_USER_TEST_VA,
@@ -1585,11 +1587,23 @@ int address_space_selftest(void) {
     }
     physical_page_free(reserve_physical);
 
-    if (address_space_destroy_reserve(&space) != 0 ||
-        address_space_destroy_reserved(&space) != 0 ||
+    if (address_space_destroy_reserve(&space) != 0)
+        return -10;
+    /* A late residency conflict must retain the reservation for retry. */
+    __atomic_store_n(&space.active_cpu_mask, 1u, __ATOMIC_RELEASE);
+    if (address_space_destroy_reserved(&space) != -3 ||
+        __atomic_load_n(&space.destroying, __ATOMIC_ACQUIRE) != 1u ||
+        address_space_map_user_page(&space, PROSENJIT_USER_TEST_VA,
+                                    reserve_physical, PROSENJIT_PAGE_NX) == 0) {
+        __atomic_store_n(&space.active_cpu_mask, 0u, __ATOMIC_RELEASE);
+        (void)address_space_destroy_abort(&space);
+        return -10;
+    }
+    __atomic_store_n(&space.active_cpu_mask, 0u, __ATOMIC_RELEASE);
+    if (address_space_destroy_reserved(&space) != 0 ||
         space.root != 0 || space.owned_pages != 0 ||
         address_space_destroy_abort(&space) == 0)
-        return -10;
+        return -11;
 
     return 0;
 }
