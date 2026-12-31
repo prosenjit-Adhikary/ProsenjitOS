@@ -18,6 +18,7 @@ The kernel has a global root publication layer and a storage-level native-root m
 - The selector scans every partition on the supplied device, accepts only a unique valid ProsenjitFS candidate, and fails closed on I/O errors, corruption, or multiple candidates.
 - FAT/exFAT compatibility providers are not considered root candidates.
 - Mount and publication are separate steps. If publication fails, the filesystem mount is rolled back; a failed rollback remains explicitly retryable.
+- The storage self-test injects a read failure after a unique candidate has been selected, during the actual ProsenjitFS mount. It requires the mount to return an I/O error, verifies that no global root snapshot was published, clears the fault and requires a successful retry.
 - A successful mount performs an owned root snapshot and root-directory lookup before returning success.
 
 ## Unpublish and teardown
@@ -41,21 +42,22 @@ The loader, first-thread publication, and production boot handoff are implemente
 - `vfs_process_path_lookup()` resolves absolute paths from the process root and relative paths from cwd. It validates that both directories belong to the active mount and that cwd is beneath the process root.
 - The process-scoped lookup serializes its parent-chain validation and traversal against namespace mutations; `..` is clamped at the process root, and provider lookup results must identify the current directory as their parent.
 - The kernel now exposes `process_chdir()` for the current process. It resolves the path through the process-root-bounded VFS resolver and commits the new owned cwd only if the process root/cwd snapshot is unchanged.
-- The native BIOS production path mounts/publishes the root, attaches the initial process root/cwd, and exercises absolute-root, `..` clamp, and chdir-to-root runtime checks. The user ABI now exposes CHDIR, FILE_OPEN/READ/WRITE, and DIR_OPEN/READ with bounded usercopy and capability handles; native BIOS CPL3 acceptance is wired into TEST_BOOT and awaits exact-head QEMU CI.
+- The native BIOS production path mounts/publishes the root, attaches the initial process root/cwd, and exercises absolute-root, `..` clamp, and chdir-to-root runtime checks. The user ABI now exposes CHDIR, FILE_OPEN/READ/WRITE, and DIR_OPEN/READ with bounded usercopy and capability handles. Exact source head `d0487fa0402f957a7beaf2daa04f13d878cbda00` passed the required Native BIOS QEMU step in Build/Boot run `52931879061`, including the persistent-ProsenjitFS CPL3 file/create/append/directory success marker. The complete workflow's repeated SMP v1 acceptance was still running at the documentation update.
 
 ## Execute authorization and cwd commit
 
 - The process file-open path accepts PROS_VFS_O_EXEC only together with PROS_VFS_O_READ; VFS authorization checks the file's execute bit separately from read permission, then strips O_EXEC before invoking provider open callbacks. Filesystem providers receive only ordinary read/write access flags.
 - The signed native-init loader opens /init through the process-root-bounded file API using a non-privileged credential record copied from the kernel-owned fs_uid/fs_gid fields of the validated process. It reads the not-yet-scheduled image with the kernel-only vfs_file_read_as() API, which requires an exact match with the identity already captured in that open handle; ordinary vfs_file_read() continues to require the current process identity. Invalid or mismatched identities fail closed.
 - process_chdir() preserves VFS error results such as ENOENT and ENOTDIR, checks execute/search permission on the final directory, and retains namespace admission from path traversal until the process registry commits the new cwd reference. Rename/chmod/unmount therefore cannot invalidate the checked target between lookup and commit.
-- VFS and ProsenjitFS self-tests cover execute-without-read rejection, executable/non-executable modes, process-rooted execute-open, final-directory search denial, and namespace mutation rejection while a chdir commit is pending. The native BIOS TEST_BOOT CPL3 fixture separately asserts successful and denied chdir results. Exact-head Build/Boot CI is required before runtime acceptance is claimed.
+- VFS and ProsenjitFS self-tests cover execute-without-read rejection, executable/non-executable modes, process-rooted execute-open, final-directory search denial, and namespace mutation rejection while a chdir commit is pending. The native BIOS TEST_BOOT CPL3 fixture separately asserts successful and denied chdir results. Exact source head `d0487fa0402f957a7beaf2daa04f13d878cbda00` passed the required Native BIOS QEMU step in Build/Boot run `52931879061`.
 ## Concurrency rules
 
 - Publication, snapshot admission, and unpublish serialize through the rootfs publication lock.
 - The lock is acquired with local interrupts disabled in kernel builds, and must not be held across blocking I/O, callbacks, or scheduler waits.
 - Vnode references are acquired before a snapshot is exposed and released exactly once.
 - Mount lifecycle pins are not substitutes for the external storage lifetime of the mount object; callers must keep the mount allocation alive through completion of unmount.
-- Process root/cwd references are owned and reaped. The native BIOS production path attaches the initial process after native-root publication. This does not change the completed SMP v1 status.
+- Process root/cwd references are owned and reaped. The native BIOS production path attaches the initial process after native-root publication.
+- The exact-head UEFI SMP 2/4/8-vCPU runtime tests validate AP startup, scheduling, TLB/IPC and process teardown. They do **not** run the persistent native BIOS RootFS I/O fixture on those APs; multi-vCPU lifetime/I/O against an attached persistent native root remains a separate acceptance gate.
 
 ## Remaining boot integration
 
@@ -64,6 +66,6 @@ The native BIOS legacy-ATA path now resolves and mounts the root, then attaches 
 1. Enumerate supported storage controllers for UEFI/GRUB boots and retain immutable device/port identity. The current EDD3 path is a native BIOS locator; unsupported PCI-native IDE, AHCI and NVMe paths must continue to fail closed.
 2. Generate and install the fixed v1 `/init.manifest` for the release's exact `/init` bytes using the owner's matching private key. Kernel verification, immutable key lookup, one-shot authorization, BSP-pinned first CPL3 thread publication, and production scheduler handoff are implemented; a real release manifest and positive signed-init boot acceptance remain required.
 3. The v1 user-visible CHDIR, FILE_OPEN, FILE_READ, FILE_WRITE, DIR_OPEN, and DIR_READ syscall ABI is implemented with CPL3 checks, bounded user-path copying, process-root/cwd resolution, retained file/directory objects, capability-gated handles, and validated user buffers. FILE_OPEN supports existing regular files, process-root-confined create-on-missing, and provider-aware APPEND; append requires write access. HANDLE_CLOSE retires file and directory handles. File I/O requests larger than 4096 bytes are rejected. The native BIOS TEST_BOOT path seeds a persistent-root fixture and exercises CHDIR, file open/read/write/append/create, directory open/read, handle close, capability denial, invalid flags, and invalid user pointers from the embedded CPL3 test program. ISO/initramfs boots skip this persistent-root-only case. Exact-head native BIOS QEMU CI must pass before runtime validation is claimed.
-4. Validate native BIOS and UEFI boot, failure rollback, storage I/O faults, SMP lifetime races, and multi-vCPU runtime behavior on the final integrated revision.
+4. Native BIOS persistent-root, mount-failure rollback, and CPL3 file/directory runtime acceptance have passed on source head `d0487fa0402f957a7beaf2daa04f13d878cbda00` (Build/Boot run `52931879061`, Native BIOS step successful). UEFI native-root discovery, persistent-root SMP/I/O acceptance, release-signed init, anti-rollback, and hardware power-loss durability remain separate gates.
 
 No FAT/exFAT boot-root fallback is permitted.
