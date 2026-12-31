@@ -432,6 +432,22 @@ int pros_init_manifest_authorize(const struct pros_init_manifest *manifest,
  * and token substitution are deterministic.
  */
 #if defined(PROSENJIT_TEST_BOOT)
+int pros_init_manifest_test_issue_snapshot(
+    struct pros_init_authorization *authorization,
+    struct pros_process *target_process,
+    const uint8_t *source_image, uint8_t *verified_snapshot,
+    uint64_t image_length)
+{
+    uint8_t digest[PROS_FILE_SHA256_BYTES];
+    if (!authorization || !target_process || !source_image ||
+        !verified_snapshot || image_length == 0u)
+        return -1;
+    pros_sha256(verified_snapshot, image_length, digest);
+    return init_auth_issue(authorization, target_process, source_image,
+        verified_snapshot, image_length, digest, 1u,
+        PROS_INIT_ABI_MAJOR, PROS_INIT_ABI_MINOR);
+}
+
 int pros_init_manifest_snapshot_selftest(struct pros_process *target_process)
 {
     static const uint8_t expected_image[] = {
