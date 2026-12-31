@@ -277,6 +277,10 @@ static void *root_context_race_worker(void *opaque)
     if (!acquired || mount != &rootfs_test_mount ||
         root != &rootfs_test_root || cwd != &rootfs_test_root) {
         atomic_fetch_add_explicit(race->errors, 1u, memory_order_relaxed);
+        if (acquired) {
+            if (cwd) (void)vfs_vnode_put(cwd);
+            if (root) (void)vfs_vnode_put(root);
+        }
         acquired = 0;
     }
 
