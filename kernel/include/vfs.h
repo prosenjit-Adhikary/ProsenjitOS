@@ -293,6 +293,9 @@ struct pros_vfs_dir {
 int vfs_file_init(struct pros_vfs_file *, struct pros_vfs_mount *,
                   const struct pros_vfs_file_ops *, void *, uint32_t);
 int vfs_file_read(struct pros_vfs_file *, void *, uint32_t, uint32_t *);
+/* Trusted kernel read for a handle opened with the same captured identity. */
+int vfs_file_read_as(struct pros_vfs_file *, void *, uint32_t, uint32_t *,
+                     const struct pros_vfs_credentials *);
 int vfs_file_write(struct pros_vfs_file *, const void *, uint32_t, uint32_t *);
 int vfs_file_truncate(struct pros_vfs_file *, uint64_t);
 int vfs_file_seek(struct pros_vfs_file *, uint64_t);
