@@ -161,3 +161,37 @@ The historical gaps recorded above are superseded only for the bounded scenarios
 - Define explicit user-page lifetime/pinning for asynchronous I/O/DMA and deferred users; the address-space-wide synchronous user-range pin is not a per-page or DMA pin API.
 - x2APIC, CPU hot-plug/stop, more than four vCPUs, Native BIOS AP startup and physical-hardware SMP remain unverified/out of scope. The positive SMP runtime fixture is UEFI/OVMF xAPIC with four vCPUs.
 - No general production userspace process-spawn/exit service is claimed by this staged kernel-worker/supervisor teardown probe.
+
+
+## Execution authorization lifecycle lock-order addendum — 2026-12-31
+
+**Status:** design audit/reference only; no code change or runtime test is claimed by this addendum.  
+**Reviewed source base:** \`c8df220a8652356612c3ff6fe4fa100db6c67117\`.  
+**Canonical implementation plan:** [\`docs/EXECUTION-TRUST-SPEC.md\`](EXECUTION-TRUST-SPEC.md).
+
+### Existing lock edges relevant to execution lifecycle
+
+- The established address-space nesting remains **address-space lock -> kernel paging lock -> PMM lock**. Do not call allocation/free, page-table mutation, TLB shootdown/wait, or address-space destruction while holding process/thread registry admission locks.
+- The process/thread publication path has the established **process_registry_lock -> thread_registry_lock** order. Preserve it; do not introduce the reverse edge.
+- Existing two-phase thread attachment pins the process, performs stack allocation outside the admission lock, then revalidates process admission before registry publication. Execution-state admission must integrate with this protocol rather than bypass it.
+- Existing final CPU-local thread publication uses process admission before the thread-registry lock. The execution authorization's final publish must compose with this path without adding a lock held over context switch or memory-management work.
+
+### Required execution-state implementation strategy
+
+- Use a single atomic per-process \`exec_state\`; remove \`exec_authorized\` rather than keeping two sources of truth.
+- Use \`process_registry_lock\` for short state claims and commits. Release it for allocation, ELF mapping, address-space operations, unmapping, TLB shootdown, and other long work. The intermediate state (\`LOADING\`, \`PUBLISHING\`, or \`UNLOADING\`) excludes competing lifecycle operations.
+- Reacquire admission and revalidate the process/state before commit. A stale state, failed CPU-admission check, or unknown ownership result must fail closed.
+- This is not permission for uncoordinated direct map/unmap calls. Audit every address-space mutation/destroy caller and either route it through lifecycle ownership or prove it cannot touch the executable mapping.
+- \`thread_process_has_live()\` currently returns an integer and can report zero when scheduler CPU admission fails. Replace this ambiguous result with an explicit NONE/LIVE/ERROR (or equivalent) result. LIVE and ERROR/UNKNOWN both prohibit destructive unload.
+- Process exit/reap and \`process_release_resources()\` are part of the same lifecycle boundary. Resolve the preflight/partial-release hazards already recorded in \`docs/NATIVE-SPAWN-CONTRACT.md\`; do not claim exit serialization complete while teardown can partially release resources before a later check fails.
+- POISONED is permanent for the process lifetime: scheduler admission, both process-thread attachment entry points, thread publication, and process exit/resource cleanup must not treat the process as runnable or as safely cleaned. Retain references/ownership for mappings that could not be unmapped.
+
+### Deterministic validation gates
+
+- N-16: after the process claims \`AUTHORIZED -> PUBLISHING\`, inject a failure at every later validation/initialization boundary; verify terminal SPENT, no runnable thread, and retry denied.
+- N-18a: two CPUs compete for the same first-thread claim; exactly one claim/publication.
+- N-18b: force both thread-init/unload winner orders with barriers; no thread can publish against unmapped image/stack pages.
+- N-18c: force both thread-init/process-exit winner orders; exit cannot release resources during PUBLISHING and a reaping/dead process cannot publish.
+- Include unmap-failure injection and verify POISONED plus retained ownership. Host tests are useful but do not replace real multi-vCPU QEMU verification.
+
+The detailed frozen requirements, state machine, negative tests N-01..N-18, positive CPL3 acceptance, implementation phases, and completion checklist are maintained in \`docs/EXECUTION-TRUST-SPEC.md\`.
