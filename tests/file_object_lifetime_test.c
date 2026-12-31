@@ -13,6 +13,10 @@
 
 #define OBJECT_WORKERS 4u
 #define OBJECT_ITERATIONS 10000u
+#define DEFERRED_WORKERS 4u
+#define DEFERRED_OBJECTS_PER_WORKER 256u
+#define DEFERRED_OBJECT_TOTAL (DEFERRED_WORKERS * DEFERRED_OBJECTS_PER_WORKER)
+
 
 static struct pros_file_object *concurrent_object;
 static _Atomic uint32_t concurrent_errors;
@@ -92,9 +96,10 @@ static int run_concurrent_file_object_test(struct pros_file_object *object)
 }
 
 
-static uint32_t close_failures;
-static uint32_t close_calls;
-static uint32_t free_calls;
+static _Atomic uint32_t close_failures;
+static _Atomic uint32_t close_calls;
+static _Atomic uint32_t free_calls;
+static _Atomic uint32_t deferred_errors;
 static int open_result;
 
 void *kmalloc(uint64_t size)
@@ -105,7 +110,7 @@ void *kmalloc(uint64_t size)
 void kfree(void *address)
 {
     if (address)
-        ++free_calls;
+        atomic_fetch_add_explicit(&free_calls, 1u, memory_order_relaxed);
     free(address);
 }
 
@@ -122,17 +127,121 @@ int process_file_open(struct pros_process *process, const char *path,
     return PROS_VFS_OK;
 }
 
+static int consume_close_failure(void)
+{
+    uint32_t remaining =
+        atomic_load_explicit(&close_failures, memory_order_relaxed);
+
+    while (remaining != 0u) {
+        if (atomic_compare_exchange_weak_explicit(
+                &close_failures, &remaining, remaining - 1u,
+                memory_order_acq_rel, memory_order_relaxed))
+            return 1;
+    }
+    return 0;
+}
+
 int vfs_file_close(struct pros_vfs_file *file)
 {
-    ++close_calls;
-    if (close_failures != 0u) {
-        --close_failures;
+    atomic_fetch_add_explicit(&close_calls, 1u, memory_order_relaxed);
+    if (consume_close_failure())
         return PROS_VFS_EIO;
-    }
     if (!file || !file->open)
         return PROS_VFS_EINVAL;
     file->open = 0u;
     return PROS_VFS_OK;
+}
+
+static void *deferred_create_worker(void *opaque)
+{
+    struct pros_process *process = (struct pros_process *)opaque;
+    for (uint32_t i = 0u; i < DEFERRED_OBJECTS_PER_WORKER; ++i) {
+        struct pros_file_object *file = 0;
+        if (pros_file_object_create(process, "/deferred",
+                                    PROS_VFS_O_READ, &file) != PROS_VFS_OK ||
+            !file) {
+            atomic_fetch_add_explicit(&deferred_errors, 1u,
+                                      memory_order_relaxed);
+            return (void *)1;
+        }
+        if (object_release(pros_file_object_base(file)) != 0) {
+            atomic_fetch_add_explicit(&deferred_errors, 1u,
+                                      memory_order_relaxed);
+            return (void *)1;
+        }
+    }
+    return 0;
+}
+
+static void *deferred_reap_worker(void *unused)
+{
+    (void)unused;
+    for (uint32_t i = 0u; i < DEFERRED_OBJECTS_PER_WORKER; ++i)
+        pros_file_object_reap_deferred();
+    return 0;
+}
+
+static int run_concurrent_deferred_queue_test(struct pros_process *process)
+{
+    pthread_t producers[DEFERRED_WORKERS];
+    pthread_t reapers[DEFERRED_WORKERS];
+    uint32_t producers_started = 0u;
+    uint32_t reapers_started = 0u;
+    uint32_t close_before =
+        atomic_load_explicit(&close_calls, memory_order_acquire);
+    uint32_t free_before =
+        atomic_load_explicit(&free_calls, memory_order_acquire);
+    int failed = 0;
+
+    atomic_store_explicit(&deferred_errors, 0u, memory_order_release);
+    atomic_store_explicit(&close_failures, DEFERRED_OBJECT_TOTAL,
+                          memory_order_release);
+    for (; producers_started < DEFERRED_WORKERS; ++producers_started) {
+        if (pthread_create(&producers[producers_started], 0,
+                           deferred_create_worker, process) != 0) {
+            failed = 1;
+            break;
+        }
+    }
+    for (uint32_t i = 0u; i < producers_started; ++i) {
+        void *result = 0;
+        if (pthread_join(producers[i], &result) != 0 || result != 0)
+            failed = 1;
+    }
+    if (failed || producers_started != DEFERRED_WORKERS ||
+        atomic_load_explicit(&deferred_errors, memory_order_acquire) != 0u ||
+        atomic_load_explicit(&close_failures, memory_order_acquire) != 0u ||
+        atomic_load_explicit(&close_calls, memory_order_acquire) !=
+            close_before + DEFERRED_OBJECT_TOTAL) {
+        atomic_store_explicit(&close_failures, 0u, memory_order_release);
+        for (uint32_t i = 0u; i < DEFERRED_OBJECT_TOTAL; ++i)
+            pros_file_object_reap_deferred();
+        return -1;
+    }
+
+    for (; reapers_started < DEFERRED_WORKERS; ++reapers_started) {
+        if (pthread_create(&reapers[reapers_started], 0,
+                           deferred_reap_worker, 0) != 0) {
+            failed = 1;
+            break;
+        }
+    }
+    for (uint32_t i = 0u; i < reapers_started; ++i) {
+        void *result = 0;
+        if (pthread_join(reapers[i], &result) != 0 || result != 0)
+            failed = 1;
+    }
+    if (failed || reapers_started != DEFERRED_WORKERS) {
+        for (uint32_t i = 0u; i < DEFERRED_OBJECT_TOTAL; ++i)
+            pros_file_object_reap_deferred();
+        return -1;
+    }
+    if (atomic_load_explicit(&close_calls, memory_order_acquire) !=
+            close_before + (2u * DEFERRED_OBJECT_TOTAL) ||
+        atomic_load_explicit(&free_calls, memory_order_acquire) !=
+            free_before + DEFERRED_OBJECT_TOTAL)
+        return -1;
+    return 0;
 }
 
 int main(void)
@@ -154,26 +263,28 @@ int main(void)
     assert(run_concurrent_file_object_test(file) == 0);
     assert(object_retain(pros_file_object_base(file)) == 0);
 
-    close_failures = 1u;
+    atomic_store(&close_failures, 1u);
     assert(object_release(pros_file_object_base(file)) == 0);
-    assert(free_calls == 0u);
+    assert(atomic_load(&free_calls) == 0u);
     assert(object_release(pros_file_object_base(file)) == 0);
-    assert(close_calls == 1u && free_calls == 0u);
+    assert(atomic_load(&close_calls) == 1u && atomic_load(&free_calls) == 0u);
 
     /* A transient provider close failure must retain the wrapper for retry. */
     pros_file_object_reap_deferred();
-    assert(close_calls == 2u && free_calls == 1u);
+    assert(atomic_load(&close_calls) == 2u && atomic_load(&free_calls) == 1u);
 
-    close_failures = 0u;
+    atomic_store(&close_failures, 0u);
     assert(pros_file_object_create(&process, "/inside", PROS_VFS_O_READ,
                                    &file) == PROS_VFS_OK);
     assert(object_release(pros_file_object_base(file)) == 0);
-    assert(close_calls == 3u && free_calls == 2u);
+    assert(atomic_load(&close_calls) == 3u && atomic_load(&free_calls) == 2u);
 
     open_result = PROS_VFS_EPERM;
     file = 0;
     assert(pros_file_object_create(&process, "/denied", PROS_VFS_O_READ,
                                    &file) == PROS_VFS_EPERM);
-    assert(file == 0 && free_calls == 3u);
+    assert(file == 0 && atomic_load(&free_calls) == 3u);
+    open_result = 0;
+    assert(run_concurrent_deferred_queue_test(&process) == 0);
     return 0;
 }

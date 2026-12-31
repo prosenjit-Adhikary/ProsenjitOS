@@ -265,6 +265,14 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   esac
 
   case "$path" in
+    kernel/file_object.c|kernel/directory_object.c|kernel/include/file_object.h|kernel/include/directory_object.h|kernel/syscall.c|include/abi/syscall.h|tests/file_object_lifetime_test.c|tests/directory_object_lifetime_test.c|scripts/test_file_object_lifetime.sh|scripts/test_directory_object_lifetime.sh)
+      kernel_build=true
+      native_build=true
+      native_boot=true
+      ;;
+  esac
+
+  case "$path" in
     kernel/object.c|kernel/include/object.h|tests/object_lifetime_test.c)
       kernel_build=true
       iso_build=true
