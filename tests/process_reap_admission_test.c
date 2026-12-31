@@ -513,9 +513,14 @@ int main(void)
     }
     {
         uint64_t user_attach_flags = 0u;
-        if (process_thread_attach_begin_user(&child_gate) != 0 ||
-            process_thread_attach_lock(&child_gate, &user_attach_flags) == 0) {
-            fprintf(stderr, "user publication did not enforce attach ownership\\n");
+        if (process_thread_attach_begin_user(&child_gate) != 0) {
+            fprintf(stderr, "authorized user publication begin was rejected\\n");
+            return 1;
+        }
+        if (process_thread_attach_lock(&child_gate, &user_attach_flags) == 0) {
+            process_thread_attach_unlock(user_attach_flags);
+            (void)object_release(&child_gate.object);
+            fprintf(stderr, "ordinary attach lock bypassed PUBLISHING state\\n");
             return 1;
         }
         if (process_thread_attach_lock_user(&child_gate,
