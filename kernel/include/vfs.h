@@ -109,6 +109,9 @@ struct pros_vfs_vnode_ops {
     /* Persist a validated metadata update; unsupported providers leave it NULL. */
     int (*set_metadata)(struct pros_vfs_vnode *, const struct pros_vfs_metadata *,
                         uint8_t fields);
+    /* Return nonzero when two live vnodes identify the same provider object. */
+    int (*same_node)(const struct pros_vfs_vnode *,
+                     const struct pros_vfs_vnode *);
 };
 
 struct pros_vfs_file_ops {
