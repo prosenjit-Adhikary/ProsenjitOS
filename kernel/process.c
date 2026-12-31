@@ -1517,7 +1517,7 @@ spawn_finish:
     }
 
     if (process_spawn_close_files(slot) != 0) {
-        if (process_spawn_cleanup_defer(slot, cleanup_token_out) != 0) {
+        if (process_spawn_cleanup_defer(slot, cleanup_token_out, 1u) != 0) {
             (void)object_release(&parent->object);
             return -4;
         }
@@ -1583,7 +1583,7 @@ rollback_spawn:
                 return rc;
         }
         /* Preserve any still-owned child state for an explicit cleanup retry. */
-        if (process_spawn_cleanup_defer(slot, cleanup_token_out) == 0) {
+        if (process_spawn_cleanup_defer(slot, cleanup_token_out, 2u) == 0) {
             (void)object_release(&parent->object);
             return -11;
         }
