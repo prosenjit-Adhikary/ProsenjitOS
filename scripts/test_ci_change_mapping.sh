@@ -197,7 +197,7 @@ run_case build-orchestration scripts/build.sh \
   kernel_build true iso_build true native_build true iso_boot false native_boot false
 
 run_case shared-entry boot/entry.asm \
-  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true pmm_tests true paging_tests true timer_tests true
 
 run_case ap-trampoline-entry boot/ap_trampoline.asm \
   kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
@@ -385,7 +385,7 @@ run_case build-orchestration scripts/build.sh \
   kernel_build true iso_build true native_build true iso_boot false native_boot false
 
 run_case shared-entry boot/entry.asm \
-  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true pmm_tests true paging_tests true timer_tests true
 
 run_case native-loader boot/native_stage2.asm \
   doc_check true kernel_build true native_build true native_boot true iso_build true iso_boot true fs_diag true pmm_tests true paging_tests true timer_tests true \
