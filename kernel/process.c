@@ -730,6 +730,7 @@ int process_init(struct pros_process *process,
     atomic_init(&process->reaping, 0u);
     process->exit_code = 0;
     atomic_init(&process->quarantined, 0u);
+    atomic_init(&process->exec_state, PROS_EXEC_EMPTY);
     process->quarantine_previous_state = 0;
     process->user_entry = 0;
     process->user_stack_top = 0;
