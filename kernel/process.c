@@ -945,6 +945,51 @@ retryable:
     return -2;
 }
 
+static int process_reap_resources_valid(const struct pros_process *child)
+{
+    uint8_t reserved;
+    uint8_t released;
+
+    if (!child ||
+        handle_table_validate(&child->handles, PROSENJIT_CAP_RIGHTS_ALL) != 0)
+        return -1;
+
+    reserved = __atomic_load_n(&child->address_space_reap_reserved,
+                               __ATOMIC_ACQUIRE);
+    released = __atomic_load_n(&child->reap_resources_released,
+                               __ATOMIC_ACQUIRE);
+
+    if (released != 0u) {
+        return (!child->address_space.root && !child->root_mount &&
+                !child->root_vnode && !child->cwd_vnode) ? 0 : -1;
+    }
+
+    if (reserved == 0u) {
+        if (address_space_can_reserve_destroy(&child->address_space) != 0)
+            return -1;
+        if ((child->root_vnode == NULL) != (child->cwd_vnode == NULL))
+            return -1;
+    } else if (!child->address_space.root ||
+               __atomic_load_n(&child->address_space.destroying,
+                               __ATOMIC_ACQUIRE) == 0u) {
+        return -1;
+    }
+
+    if (child->root_vnode &&
+        (!child->root_vnode->initialized || !child->root_vnode->ops ||
+         child->root_vnode->mount != child->root_mount ||
+         __atomic_load_n(&child->root_vnode->refcount, __ATOMIC_ACQUIRE) == 0u))
+        return -1;
+
+    if (child->cwd_vnode &&
+        (!child->cwd_vnode->initialized || !child->cwd_vnode->ops ||
+         child->cwd_vnode->mount != child->root_mount ||
+         __atomic_load_n(&child->cwd_vnode->refcount, __ATOMIC_ACQUIRE) == 0u))
+        return -1;
+
+    return 0;
+}
+
 int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code)
 {
     struct pros_process *child;
@@ -992,32 +1037,7 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code)
      * no CPU, user-range pin, or current CR3 still references the address
      * space. Existing pending TLB unmaps are drained after reservation.
      */
-    if (handle_table_validate(&child->handles, PROSENJIT_CAP_RIGHTS_ALL) != 0 ||
-        (__atomic_load_n(&child->reap_resources_released,
-                         __ATOMIC_ACQUIRE) == 0u &&
-         ((__atomic_load_n(&child->address_space_reap_reserved,
-                            __ATOMIC_ACQUIRE) == 0u &&
-           address_space_can_reserve_destroy(&child->address_space) != 0) ||
-          (__atomic_load_n(&child->address_space_reap_reserved,
-                           __ATOMIC_ACQUIRE) != 0u &&
-           (!child->address_space.root ||
-            __atomic_load_n(&child->address_space.destroying,
-                            __ATOMIC_ACQUIRE) == 0u)) ||
-          (__atomic_load_n(&child->address_space_reap_reserved,
-                            __ATOMIC_ACQUIRE) == 0u &&
-           ((child->root_vnode == NULL) != (child->cwd_vnode == NULL))) ||
-          (child->root_vnode &&
-           (!child->root_vnode->initialized || !child->root_vnode->ops ||
-            child->root_vnode->mount != child->root_mount ||
-            __atomic_load_n(&child->root_vnode->refcount, __ATOMIC_ACQUIRE) == 0u)) ||
-          (child->cwd_vnode &&
-           (!child->cwd_vnode->initialized || !child->cwd_vnode->ops ||
-            child->cwd_vnode->mount != child->root_mount ||
-            __atomic_load_n(&child->cwd_vnode->refcount, __ATOMIC_ACQUIRE) == 0u))) ||
-        (__atomic_load_n(&child->reap_resources_released,
-                         __ATOMIC_ACQUIRE) != 0u &&
-         (child->address_space.root || child->root_mount ||
-          child->root_vnode || child->cwd_vnode))) {
+    if (process_reap_resources_valid(child) != 0){
         process_reap_unclaim(child);
         (void)object_release(&child->object);
         (void)object_release(&parent->object);
