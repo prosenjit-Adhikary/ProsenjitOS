@@ -3,6 +3,7 @@
 #include "init_trust_store.h"
 #include "security_signature.h"
 #include "process.h"
+#include "memory.h"
 
 static const uint8_t manifest_magic[8] = {
     'P', 'R', 'O', 'S', 'I', 'N', 'I', 'T'
@@ -429,3 +430,105 @@ int pros_init_manifest_authorize(const struct pros_init_manifest *manifest,
         return PROS_INIT_MANIFEST_ECRYPTO;
     return PROS_INIT_MANIFEST_OK;
 }
+
+/*
+ * TEST_BOOT regression for the verified-snapshot ownership boundary.
+ * The signature path is not bypassed in production; this test exercises the
+ * private token primitive with a known digest so that source-buffer mutation
+ * and token substitution are deterministic.
+ */
+#if defined(PROSENJIT_TEST_BOOT)
+int pros_init_manifest_snapshot_selftest(struct pros_process *target_process)
+{
+    static const uint8_t expected_image[] = {
+        0x7Fu, 'E', 'L', 'F', 0x02u, 0x01u, 0x03u, 0x04u
+    };
+    uint8_t source_image[sizeof(expected_image)];
+    uint8_t digest[PROS_FILE_SHA256_BYTES];
+    struct pros_init_authorization authorization = {0};
+    const uint8_t *verified_image = 0;
+    uint64_t verified_length = 0u;
+
+    if (!target_process)
+        return -1;
+    for (uint32_t i = 0u; i < sizeof(expected_image); ++i)
+        source_image[i] = expected_image[i];
+
+    uint8_t *snapshot = (uint8_t *)kmalloc(sizeof(source_image));
+    if (!snapshot)
+        return -2;
+    for (uint32_t i = 0u; i < sizeof(source_image); ++i)
+        snapshot[i] = source_image[i];
+    pros_sha256(snapshot, sizeof(source_image), digest);
+
+    if (init_auth_issue(&authorization, target_process, source_image,
+            snapshot, sizeof(source_image), digest, 1u,
+            PROS_INIT_ABI_MAJOR, PROS_INIT_ABI_MINOR) != 0)
+        return -3;
+
+    /* Alter the original after verification/token issue. Mapping must not see it. */
+    source_image[0] ^= 0xFFu;
+    if (!pros_init_authorization_consume(&authorization, target_process,
+            source_image, sizeof(source_image), &verified_image,
+            &verified_length)) {
+        return -4;
+    }
+
+    int snapshot_matches = verified_image != 0u &&
+        verified_length == sizeof(expected_image);
+    if (snapshot_matches) {
+        for (uint32_t i = 0u; i < sizeof(expected_image); ++i) {
+            if (verified_image[i] != expected_image[i]) {
+                snapshot_matches = 0;
+                break;
+            }
+        }
+    }
+
+    /* Consume transfers the process pin and snapshot to this test caller. */
+    init_auth_snapshot_free((uint8_t *)(uintptr_t)verified_image,
+                            verified_length);
+    if (object_release(&target_process->object) != 0)
+        return -5;
+    if (!snapshot_matches)
+        return -6;
+
+    /* A second consume of the same token is denied and returns no ownership. */
+    verified_image = (const uint8_t *)(uintptr_t)1u;
+    verified_length = UINT64_MAX;
+    if (pros_init_authorization_consume(&authorization, target_process,
+            source_image, sizeof(source_image), &verified_image,
+            &verified_length) != 0 ||
+        verified_image != 0 || verified_length != 0u)
+        return -7;
+
+    /*
+     * A different caller buffer cannot consume a token, even when its bytes
+     * are identical. Failure retires the snapshot and process reference.
+     */
+    uint8_t second_source[sizeof(expected_image)];
+    uint8_t second_other[sizeof(expected_image)];
+    uint8_t *second_snapshot = (uint8_t *)kmalloc(sizeof(second_source));
+    if (!second_snapshot)
+        return -8;
+    for (uint32_t i = 0u; i < sizeof(expected_image); ++i) {
+        second_source[i] = expected_image[i];
+        second_other[i] = expected_image[i];
+        second_snapshot[i] = expected_image[i];
+    }
+    pros_sha256(second_snapshot, sizeof(second_source), digest);
+    if (init_auth_issue(&authorization, target_process, second_source,
+            second_snapshot, sizeof(second_source), digest, 2u,
+            PROS_INIT_ABI_MAJOR, PROS_INIT_ABI_MINOR) != 0)
+        return -9;
+    verified_image = 0;
+    verified_length = 0u;
+    if (pros_init_authorization_consume(&authorization, target_process,
+            second_other, sizeof(second_other), &verified_image,
+            &verified_length) != 0 ||
+        verified_image != 0 || verified_length != 0u)
+        return -10;
+
+    return 0;
+}
+#endif
