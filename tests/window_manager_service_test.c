@@ -229,6 +229,22 @@ static void test_service_boundary_and_composition(void)
         assert(processed == 1u &&
                f.last_input_code == (PROS_WM_INPUT_RAW_KEY_FLAG | 0x2Au));
 
+        /* A failed downstream delivery consumes the stateful raw record once. */
+        raw.timestamp++;
+        raw.value0 = 0x30u;
+        raw.flags = PROS_INPUT_FLAG_PRESS;
+        f.input_fails = 1u;
+        assert(pros_wm_input_bridge_process_batch(
+            &input_bridge, &raw, 1u, &processed) ==
+               PROS_WM_INPUT_BRIDGE_EBACKEND);
+        assert(processed == 1u && input_bridge.delivery_failures == 1u);
+        f.input_fails = 0u;
+        raw.timestamp++;
+        raw.flags = PROS_INPUT_FLAG_RELEASE;
+        assert(pros_wm_input_bridge_process_batch(
+            &input_bridge, &raw, 1u, &processed) == PROS_WM_INPUT_BRIDGE_OK);
+        assert(processed == 1u && f.last_input_code == 'b');
+
         /* Kernel pointer button levels become desktop press/release edges. */
         raw = (struct pros_input_event) {
             PROSENJIT_INPUT_ABI_VERSION, PROS_INPUT_POINTER, 20u,
@@ -259,7 +275,7 @@ static void test_service_boundary_and_composition(void)
             &input_bridge, &raw, 1u, &processed) ==
                PROS_WM_INPUT_BRIDGE_EINVAL);
         assert(processed == 0u);
-        assert(input_bridge.delivery_failures == 0u);
+        assert(input_bridge.delivery_failures == 1u);
     }
 
     pros_wm_service_client_gone(&f.service, 41u);
