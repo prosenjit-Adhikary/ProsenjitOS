@@ -182,7 +182,11 @@ int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *threa
     }
     __atomic_store_n(&thread->blocked_object, &channel->object,
                      __ATOMIC_RELEASE);
+    atomic_store_explicit(&thread->blocked_wait_kind, PROS_THREAD_WAIT_IPC,
+                          memory_order_release);
     if (thread_block(channel) != 0) {
+        atomic_store_explicit(&thread->blocked_wait_kind, PROS_THREAD_WAIT_NONE,
+                              memory_order_release);
         __atomic_store_n(&thread->blocked_object, 0, __ATOMIC_RELEASE);
         ipc_unlock(channel, flags);
         (void)object_release(&channel->object);
@@ -223,6 +227,9 @@ int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
      * by a successful wake: its pin remains until receive retry or teardown.
      */
     __atomic_store_n(&thread->blocked_object, 0, __ATOMIC_RELEASE);
+    atomic_store_explicit(&thread->blocked_wait_kind, PROS_THREAD_WAIT_NONE,
+                          memory_order_release);
+    atomic_store_explicit(&thread->wait_wake_pending, 0u, memory_order_release);
     release_waiter_pin = 1;
     ipc_unlock(channel, flags);
     if (!removed && !release_waiter_pin) return PROSENJIT_IPC_EEMPTY;
