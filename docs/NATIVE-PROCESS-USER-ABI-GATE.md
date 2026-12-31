@@ -141,3 +141,14 @@ blocking wait, or userspace termination exists.
 - It then calls ID 17 with a nonzero pointer outside the user address space and requires EFAULT, proving the syscall's bounded usercopy failure path.
 - Exact-head Build/Boot run `48376849531` and Security Architecture run `48376849783` passed at `557311383dd9ecbaf462a5b676b6c644a175e187`. ISO QEMU and Native BIOS QEMU both emitted the CPL3 spawn-validation marker and the terminate/wait/reap marker before their configured timeout.
 - This is negative ABI/usercopy validation only. It does not prove successful VFS-backed CPL3 spawn, provider cleanup retry ID 18, executable trust provisioning, or DML desktop launch.
+
+
+## CPL3 execution of the public VFS PROCESS_SPAWN child — 2026-12-31
+
+- Extended the existing #777 descendant test rather than adding another spawn implementation. The public CPL3 PROCESS_SPAWN ID 17 child is no longer immediately terminated before it runs.
+- The parent stores the returned PID, completes the CPL3 ABI checks, and returns through USER_TEST_COMPLETE. The kernel completion path verifies the child is still a published READY process with its own READY user-frame thread.
+- The queued child is then selected by the scheduler and executes the actual ELF entry at CPL3. Its entry validates the initial register/stack contract, argc, both argv strings, argv terminator, envp string and envp terminator before exiting with status 37. Any mismatch exits with status 99 and fails the worker assertion.
+- The kernel reaper waits for and reaps both the existing kernel-internal VFS-path child and the distinct public-ABI-spawned child. It verifies status 37, PID/thread registry removal, and then releases the VFS fixture mount/provider.
+- The Build/Boot workflow now requires the explicit successful public-spawn child execution + argv/envp + exit/wait/reap marker in both ISO QEMU and Native BIOS QEMU.
+- This is still a synthetic kernel-owned trusted VFS provider regression. It does not provision a production application publisher key or authorize FatFs/ProsenjitFS UNKNOWN metadata. Process lifecycle remains UP-only; CPL3 timer preemption and SMP launch safety are not claimed.
+- Exact-head Build/Boot and Security Architecture results must be checked after this source change; no pass is claimed by this commit alone.
