@@ -3583,7 +3583,7 @@ This section records the integration beyond the earlier native-root candidate-se
 ### Additive process-rooted STAT/RENAME ABI extension — 2026-12-31
 
 - Added ABI IDs 20 (STAT) and 21 (RENAME); IDs 1–19 remain stable. STAT returns a fixed-width, pointer-free snapshot of type/size and validated trusted metadata. RENAME applies process-root/cwd path resolution, parent WRITE+EXECUTE checks, one namespace transaction across provider rename, cwd-ancestor protection, and directory-cycle rejection. Regular files may be renamed across parent directories; directory renames are currently restricted to the same parent and cross-parent directory moves return ENOTSUP. This avoids stale per-vnode parent aliases that could otherwise invalidate another process's cwd/root ancestry after a move.
-- The native BIOS CPL3 fixture checks file/directory STAT, ENOENT and EFAULT handling, file rename plus content preservation, missing-source rejection, cwd-ancestor rename denial, and refusal to move a directory into its own descendant (EINVAL). Exact-head workflow results are pending; source presence alone is not acceptance.
+- The native BIOS CPL3 fixture checks file/directory STAT, ENOENT and EFAULT handling, same-logical-parent rename across distinct vnode aliases, cross-parent regular-file rename with STAT and readback followed by restoration, missing-source rejection, cwd-ancestor rename denial, rejection of cross-parent directory moves (ENOTSUP), and refusal to move a directory into its own descendant (EINVAL). Exact-head workflow results are pending; source presence alone is not acceptance.
 
 
 ### STAT/RENAME syscall stack correction
