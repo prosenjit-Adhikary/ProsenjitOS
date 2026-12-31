@@ -3589,3 +3589,5 @@ This section records the integration beyond the earlier native-root candidate-se
 ### STAT/RENAME syscall stack correction
 
 Native BIOS Build/Boot run 52957814879 reached the new kernel path but faulted in pfs_read_inode_unlocked at RIP 0x1592c7, with CR2 0xffff800800000648, while the CPL3 syscall was executing. The fault was a supervisor-stack guard-page access, not a ProsenjitFS metadata or rename error. STAT/RENAME's bounded user path copies have therefore been moved from local syscall stack arrays into per-thread scratch indexed by the reserved kernel-stack slot. The scratch is not heap allocated and is not shared between live threads. This correction requires a fresh exact-head kernel build and Native BIOS/QEMU run; no pass is claimed until then.
+
+The VFS RENAME layer also reuses the caller-owned path buffers in place for parent resolution after extracting the final components; it no longer creates another pair of 4097-byte parent-path stack arrays. This keeps the entire syscall-to-provider chain within the fixed kernel-stack budget.
