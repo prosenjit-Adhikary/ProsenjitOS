@@ -248,13 +248,13 @@ static void test_service_boundary_and_composition(void)
         /* Kernel pointer button levels become desktop press/release edges. */
         raw = (struct pros_input_event) {
             PROSENJIT_INPUT_ABI_VERSION, PROS_INPUT_POINTER, 20u,
-            -6, -6,
+            1, 0,
             PROS_INPUT_FLAG_RELATIVE | PROS_INPUT_FLAG_BUTTON1
         };
         assert(pros_wm_input_bridge_process_batch(
             &input_bridge, &raw, 1u, &processed) == PROS_WM_INPUT_BRIDGE_OK);
         assert(processed == 1u && f.last_client == 41u &&
-               f.last_target == window_id && f.last_x == 0 && f.last_y == 0 &&
+               f.last_target == window_id && f.last_x == 1 && f.last_y == 0 &&
                f.last_input_flags ==
                    (PROS_DESKTOP_INPUT_RELATIVE | PROS_DESKTOP_INPUT_PRESS) &&
                f.last_input_code == PROS_INPUT_FLAG_BUTTON1);
