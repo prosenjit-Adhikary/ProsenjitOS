@@ -879,6 +879,7 @@ int process_commit_staged(struct pros_process *child)
         __atomic_load_n(&child->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_NEW &&
         __atomic_load_n(&child->reaping, __ATOMIC_ACQUIRE) == 0u &&
         __atomic_load_n(&child->quarantined, __ATOMIC_ACQUIRE) == 0u &&
+        thread_process_has_live(child) != 0 &&
         !thread_process_is_current(child)) {
         __atomic_store_n(&child->state, PROS_PROCESS_READY, __ATOMIC_RELEASE);
         rc = 0;
@@ -1517,6 +1518,7 @@ static int process_selftest_run(void)
     struct pros_process child;
     struct pros_process transactional_child;
     struct pros_process aborted_child;
+    struct pros_thread transactional_thread;
     int32_t exit_code = 0;
     int staged_registered = 0;
     int duplicate_created = 0;
@@ -1654,7 +1656,9 @@ staged_complete:
         process_lookup(1003u) != 0 ||
         process_lookup_retain(1003u) != 0)
         return -32;
-    if (process_commit_staged(&transactional_child) != 0 ||
+    if (thread_init(&transactional_thread, &transactional_child,
+                    0x1003u, 1u) != 0 ||
+        process_commit_staged(&transactional_child) != 0 ||
         process_state(&transactional_child) != PROS_PROCESS_READY ||
         process_lookup(1003u) != &transactional_child)
         return -33;
