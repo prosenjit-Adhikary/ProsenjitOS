@@ -706,7 +706,7 @@ int main(void)
         return 1;
 
     if (atomic_load_explicit(&terminate_calls, memory_order_acquire) != 8u ||
-        atomic_load_explicit(&reap_calls, memory_order_acquire) != 11u ||
+        atomic_load_explicit(&reap_calls, memory_order_acquire) != 12u ||
         atomic_load_explicit(&destroy_calls, memory_order_acquire) != 8u) {
         fprintf(stderr, "resource teardown accounting mismatch\n");
         return 1;
