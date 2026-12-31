@@ -1085,6 +1085,43 @@ int address_space_can_destroy(const struct pros_address_space *space)
  * Pending unmaps are allowed: the reservation prevents new mutations while
  * the existing TLB acknowledgements are drained by the commit operation.
  */
+/*
+ * Read-only admission check for a future destroy reservation. Existing
+ * pending unmaps are permitted because the reserved commit drains them; all
+ * new map/pin/CPU-entry operations are blocked only once reserve succeeds.
+ */
+int address_space_can_reserve_destroy(const struct pros_address_space *space)
+{
+    struct pros_address_space *mutable_space =
+        (struct pros_address_space *)space;
+    uint64_t irq;
+    uint64_t caller_irq;
+    int rc = 0;
+
+    if (!space)
+        return -1;
+    caller_irq = pros_irq_save_disable();
+    irq = pros_ticket_lock_acquire(&mutable_space->lock);
+    if (!space->root ||
+        __atomic_load_n(&space->destroying, __ATOMIC_ACQUIRE) != 0u)
+        rc = -1;
+    else if (__atomic_load_n(&space->active_cpu_mask, __ATOMIC_ACQUIRE) != 0u ||
+             __atomic_load_n(&space->user_range_pins, __ATOMIC_ACQUIRE) != 0u)
+        rc = -3;
+#ifndef PROSENJIT_HOST_TEST
+    else {
+        uint64_t current_cr3;
+        __asm__ volatile ("mov %%cr3, %0" : "=r"(current_cr3) : : "memory");
+        if ((current_cr3 & PAGE_MASK) ==
+            ((uint64_t)(uintptr_t)space->root & PAGE_MASK))
+            rc = -2;
+    }
+#endif
+    pros_ticket_lock_release(&mutable_space->lock, irq);
+    pros_irq_restore(caller_irq);
+    return rc;
+}
+
 int address_space_destroy_reserve(struct pros_address_space *space)
 {
     uint64_t irq;
