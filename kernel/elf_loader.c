@@ -256,6 +256,10 @@ int pros_elf_selftest(void)
 
     ph[0].type = PT_DYNAMIC;
     if (pros_elf_validate(image, data_off + 4) != PROS_ELF_ENOTSUP) return -5;
+    ph[0].type = PT_INTERP;
+    if (pros_elf_validate(image, data_off + 4) != PROS_ELF_ENOTSUP) return -16;
+    ph[0].type = PT_TLS;
+    if (pros_elf_validate(image, data_off + 4) != PROS_ELF_ENOTSUP) return -17;
     ph[0].type = PT_LOAD;
 
     ph[0].vaddr = PROSENJIT_USER_STACK_VA;
