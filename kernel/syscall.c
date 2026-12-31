@@ -992,18 +992,18 @@ ipc_receive_retry:
                 user_result.flags =
                     (stat_result.flags & PROS_VFS_STAT_METADATA_VALID)
                         ? PROSENJIT_STAT_METADATA_VALID : 0u;
-                if (user_result.type == 0u ||
-                    copy_to_user(&process->address_space, registers[4],
-                                 &user_result, sizeof(user_result)) != 0)
+                if (user_result.type == 0u)
                     rc = PROS_VFS_EIO;
+                else if (copy_to_user(&process->address_space, registers[4],
+                                      &user_result, sizeof(user_result)) != 0) {
+                    (void)object_release(&process->object);
+                    registers[0] = PROSENJIT_SYSCALL_EFAULT;
+                    return;
+                }
             }
             (void)object_release(&process->object);
             registers[0] = rc == PROS_VFS_OK
                 ? PROSENJIT_SYSCALL_OK : syscall_map_vfs_error(rc);
-            if (rc == PROS_VFS_EIO &&
-                address_space_validate_user_range(&process->address_space,
-                    registers[4], sizeof(user_result), 1) != 0)
-                registers[0] = PROSENJIT_SYSCALL_EFAULT;
             return;
         }
 
