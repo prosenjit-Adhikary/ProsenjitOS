@@ -333,8 +333,9 @@ int pros_elf_unload(struct pros_process *process,
                                          &physical, &flags) == 0) {
             if (address_space_unmap_user_page(&process->address_space, va,
                                               &physical) != 0) {
-                (void)process_exec_unload_finish(process, 0);
-                return PROS_ELF_EINVAL;
+                if (process_exec_unload_finish(process, 0) != 0)
+                    (void)process_exec_poison(process);
+                return PROS_ELF_EROLLBACK;
             }
             physical_page_free(physical);
         }
@@ -342,15 +343,18 @@ int pros_elf_unload(struct pros_process *process,
     if (address_space_unmap_user_page(&process->address_space,
                                       PROSENJIT_USER_STACK_VA,
                                       &physical) != 0) {
-        (void)process_exec_unload_finish(process, 0);
-        return PROS_ELF_EINVAL;
+        if (process_exec_unload_finish(process, 0) != 0)
+            (void)process_exec_poison(process);
+        return PROS_ELF_EROLLBACK;
     }
     physical_page_free(physical);
 
     process->user_entry = 0u;
     process->user_stack_top = 0u;
-    if (process_exec_unload_finish(process, 1) != 0)
-        return PROS_ELF_EINVAL;
+    if (process_exec_unload_finish(process, 1) != 0) {
+        (void)process_exec_poison(process);
+        return PROS_ELF_EROLLBACK;
+    }
     *result = (struct pros_elf_load_result){0};
     return PROS_ELF_OK;
 }
