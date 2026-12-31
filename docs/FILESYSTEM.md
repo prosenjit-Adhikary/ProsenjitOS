@@ -3574,7 +3574,13 @@ This section records the integration beyond the earlier native-root candidate-se
 - Persistent native-root discovery under UEFI/GRUB, plus AHCI/NVMe block-device support, is not implemented by this slice. A UEFI boot that uses the embedded test image is not evidence of a persistent native ProsenjitFS root.
 - A release `/init` and matching owner-signed `/init.manifest` are not available in the repository. Never add a private signing key or invent a signed release fixture. Positive production signed-`/init` boot remains unverified.
 - The manifest sequence is authenticated but persistent anti-rollback state is not implemented.
-- The public ABI remains intentionally basic: STAT and RENAME are not exposed yet, and this is not a complete POSIX filesystem API.
+- The public ABI remains intentionally basic and is not a complete POSIX filesystem API. Process-rooted STAT (20) and RENAME (21) are now implemented in the additive follow-up branch; retain their exact-head CI and CPL3 runtime acceptance as merge gates.
 - Preserve the documented FS-13 VFS/provider lifetime contract: the current contract does not claim arbitrary SMP-safe concurrent close/free or physical-device durability. FS-14 physical power-cut validation remains a separate hardware-only gate.
 
 **Status:** native BIOS RootFS publication and process-rooted file/directory operations, including seek/truncate and core namespace mutation calls, are implemented on PR #1007. The latest syscall-extension Build/Boot run is queued and those added calls are not yet QEMU-validated. UEFI native-root discovery, owner-signed release init, anti-rollback, persistent-root AP I/O acceptance, and physical power-loss durability remain open.
+
+
+### Additive process-rooted STAT/RENAME ABI extension — 2026-12-31
+
+- Added ABI IDs 20 (STAT) and 21 (RENAME); IDs 1–19 remain stable. STAT returns a fixed-width, pointer-free snapshot of type/size and validated trusted metadata. RENAME applies process-root/cwd path resolution, parent WRITE+EXECUTE checks, one namespace transaction across provider rename, cwd-ancestor protection, and directory-cycle rejection.
+- The native BIOS CPL3 fixture checks file/directory STAT, ENOENT and EFAULT handling, file rename plus content preservation, missing-source rejection, and cwd-ancestor rename denial. Exact-head workflow results are pending; source presence alone is not acceptance.
