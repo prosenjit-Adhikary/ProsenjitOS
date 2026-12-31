@@ -17989,30 +17989,77 @@ pfs_auth_cleanup:
         {
             uint8_t reservation_probe = 0x5Au;
             uint32_t reservation_written = 0u;
-            if (vfs_kernel_file_open(&fs.mount, "/reservation-probe.bin",
-                    PROS_VFS_O_WRITE | PROS_VFS_O_CREATE, &file) !=
-                    PROS_VFS_OK)
-                return pfs_selftest_fail(__LINE__, -15);
-            if (vfs_file_write(&file, &reservation_probe, 1u,
-                               &reservation_written) != PROS_VFS_OK ||
-                reservation_written != 1u ||
-                vfs_file_truncate(&file, 0u) != PROS_VFS_OK ||
-                vfs_file_close(&file) != PROS_VFS_OK ||
-                vfs_kernel_unlink(&fs.mount, "/reservation-probe.bin") !=
-                    PROS_VFS_OK ||
-                vfs_kernel_mkdir(&fs.mount, "/reservation-probe-dir") !=
-                    PROS_VFS_OK ||
-                vfs_kernel_rename(&fs.mount, "/reservation-probe-dir",
-                                  "/reservation-probe-renamed") !=
-                    PROS_VFS_OK ||
-                vfs_kernel_rmdir(&fs.mount, "/reservation-probe-renamed") !=
-                    PROS_VFS_OK ||
-                !pfs_block_reservation_registered(&fs, allocated_block) ||
+            int reservation_rc = vfs_kernel_file_open(
+                &fs.mount, "/reservation-probe.bin",
+                PROS_VFS_O_WRITE | PROS_VFS_O_CREATE, &file);
+            if (reservation_rc != PROS_VFS_OK)
+                return pfs_selftest_fail(__LINE__, reservation_rc);
+            if (__atomic_load_n(&fs.io_lock, __ATOMIC_ACQUIRE) != 0u)
+                return pfs_selftest_fail(__LINE__, -155);
+
+            reservation_rc = vfs_file_write(&file, &reservation_probe, 1u,
+                                            &reservation_written);
+            if (reservation_rc != PROS_VFS_OK || reservation_written != 1u) {
+                (void)vfs_file_close(&file);
+                return pfs_selftest_fail(__LINE__,
+                    reservation_rc != PROS_VFS_OK ? reservation_rc : -156);
+            }
+            if (__atomic_load_n(&fs.io_lock, __ATOMIC_ACQUIRE) != 0u) {
+                (void)vfs_file_close(&file);
+                return pfs_selftest_fail(__LINE__, -157);
+            }
+
+            reservation_rc = vfs_file_truncate(&file, 0u);
+            if (reservation_rc != PROS_VFS_OK) {
+                (void)vfs_file_close(&file);
+                return pfs_selftest_fail(__LINE__, reservation_rc);
+            }
+            if (__atomic_load_n(&fs.io_lock, __ATOMIC_ACQUIRE) != 0u) {
+                (void)vfs_file_close(&file);
+                return pfs_selftest_fail(__LINE__, -158);
+            }
+
+            reservation_rc = vfs_file_close(&file);
+            if (reservation_rc != PROS_VFS_OK)
+                return pfs_selftest_fail(__LINE__, reservation_rc);
+            if (__atomic_load_n(&fs.io_lock, __ATOMIC_ACQUIRE) != 0u)
+                return pfs_selftest_fail(__LINE__, -159);
+
+            reservation_rc = vfs_kernel_unlink(
+                &fs.mount, "/reservation-probe.bin");
+            if (reservation_rc != PROS_VFS_OK)
+                return pfs_selftest_fail(__LINE__, reservation_rc);
+            if (__atomic_load_n(&fs.io_lock, __ATOMIC_ACQUIRE) != 0u)
+                return pfs_selftest_fail(__LINE__, -160);
+
+            reservation_rc = vfs_kernel_mkdir(
+                &fs.mount, "/reservation-probe-dir");
+            if (reservation_rc != PROS_VFS_OK)
+                return pfs_selftest_fail(__LINE__, reservation_rc);
+            if (__atomic_load_n(&fs.io_lock, __ATOMIC_ACQUIRE) != 0u)
+                return pfs_selftest_fail(__LINE__, -161);
+
+            reservation_rc = vfs_kernel_rename(
+                &fs.mount, "/reservation-probe-dir",
+                "/reservation-probe-renamed");
+            if (reservation_rc != PROS_VFS_OK)
+                return pfs_selftest_fail(__LINE__, reservation_rc);
+            if (__atomic_load_n(&fs.io_lock, __ATOMIC_ACQUIRE) != 0u)
+                return pfs_selftest_fail(__LINE__, -162);
+
+            reservation_rc = vfs_kernel_rmdir(
+                &fs.mount, "/reservation-probe-renamed");
+            if (reservation_rc != PROS_VFS_OK)
+                return pfs_selftest_fail(__LINE__, reservation_rc);
+            if (__atomic_load_n(&fs.io_lock, __ATOMIC_ACQUIRE) != 0u)
+                return pfs_selftest_fail(__LINE__, -163);
+
+            if (!pfs_block_reservation_registered(&fs, allocated_block) ||
                 !pfs_block_reservation_registered(&fs, allocated_block + 1u) ||
                 pfs_allocator_range_state(&fs, allocated_block, 2u, 1u) !=
                     PROSENJITFS_OK ||
                 pfs_consistency_preflight(&fs, 0u, 0u) != PROSENJITFS_OK)
-                return pfs_selftest_fail(__LINE__, -15);
+                return pfs_selftest_fail(__LINE__, -164);
         }
 
         /* An allocated FREE inode without its exact registry bit is corruption. */
