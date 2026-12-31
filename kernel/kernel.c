@@ -715,6 +715,7 @@ void user_mode_test_complete(void) {
         }
         serial_write("ProsenjitOS: CPL3 positive VFS PROCESS_SPAWN published a runnable child\n");
         serial_write("ProsenjitOS: CPL3 PROCESS_SPAWN cleanup-token ID18 retry passed\n");
+        serial_write("ProsenjitOS: CPL3 PROCESS_SPAWN cleanup-token replay rejected\n");
     }
     serial_write("ProsenjitOS: CPL3 PROCESS_SPAWN validation syscall passed\n");
     serial_write("ProsenjitOS: CPL3 PROCESS_TERMINATE + PROCESS_WAIT + REAP syscalls passed\n");
