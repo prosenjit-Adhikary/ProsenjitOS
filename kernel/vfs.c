@@ -1790,14 +1790,17 @@ int vfs_process_exec_open_for_process(
     struct pros_vfs_file *file)
 {
     struct pros_vfs_credentials auth;
+    uint32_t state;
 
-    if (!process || !mount || !process_root || !process_cwd ||
-        process->root_mount != mount || process->root_vnode != process_root ||
+    if (!process || !mount || !process_root || !process_cwd)
+        return PROS_VFS_EPERM;
+
+    state = process_state(process);
+    if (process->root_mount != mount || process->root_vnode != process_root ||
         process->cwd_vnode != process_cwd ||
         __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u ||
         __atomic_load_n(&process->quarantined, __ATOMIC_ACQUIRE) != 0u ||
-        (process_state(process) != PROS_PROCESS_READY &&
-         process_state(process) != PROS_PROCESS_RUNNING) ||
+        (state != PROS_PROCESS_READY && state != PROS_PROCESS_RUNNING) ||
         !process->fs_identity_valid ||
         process->fs_uid == UINT32_MAX || process->fs_gid == UINT32_MAX)
         return PROS_VFS_EPERM;
