@@ -70,6 +70,52 @@ Build as a modular user-space runtime, not as one monolithic kernel feature. Can
 
 The initial target should be a small, controlled Windows console program. GUI applications follow only after loader, process, memory, API, and security tests are stable.
 
+
+#### 4.2.1 Execution profiles and 32-bit compatibility boundary
+
+Keep Windows execution profiles explicit and independent from the native application ABI:
+
+- **PE32+ profile:** 64-bit x86 Windows applications execute as 64-bit user code. The runtime supplies Windows startup state, calling conventions, PEB/TEB-compatible views, TLS, DLL/API-set resolution, exception/unwind behavior and Windows error semantics.
+- **PE32 profile:** 32-bit x86 applications on an x86-64 kernel require a separately validated compatibility-mode path. AnotherOS documents a WOW64-like model in which 32-bit code transitions to a 64-bit per-process host through a user-mode far transfer (Heaven's Gate). This is a design option only. Before adopting it, prove GDT selector availability, privilege level, per-thread transition state, stack and calling-convention thunks, TLS/TEB/PEB layout, syscall gateway, exception/context transitions, interrupt-return safety and W^X-safe thunk generation.
+- Do not claim WoW64 compatibility from CPU compatibility mode alone. PE32 support is gated on real 32-bit Windows binaries, mixed-mode transition tests, thread concurrency, exception/unwind tests and process teardown tests.
+
+The native application loader and Windows PE loader remain separate ABI entry paths. Shared native process, VMM, object, VFS and IPC primitives do not make their executable formats or startup contracts interchangeable.
+
+#### 4.2.2 Process isolation and session services
+
+Follow the NT-style separation demonstrated by AnotherOS:
+
+- Keep image mappings, DLL state, PEB/TEB, TLS, thread state, exception state and process-local HANDLE values inside the application process/runtime.
+- Put session-global clipboard, atom table, window-station/session coordination, registry coordination and shared namespace state behind supervised user-space services.
+- Define versioned IPC messages, capability-scoped operations, client identity, resource quotas, cancellation, restart/reconnect behavior and deterministic failure responses.
+- A Windows application fault must terminate only that application. It must not corrupt the compositor, launcher, registry service or other applications.
+- Keep the kernel responsible for trap capture, memory protection, process lifecycle and capability enforcement; do not move privileged policy into an untrusted Win32 host.
+
+#### 4.2.3 DLL/API-set resolver contract
+
+The resolver must be a per-process dependency graph, not a global DLL-name substitution table. Its contract includes:
+
+- PE32/PE32+ architecture and machine-type matching for every module;
+- API-set contract-to-host resolution and forwarded-export resolution with bounded recursion;
+- deterministic trusted system-module search, then explicitly permitted application-private locations;
+- rejection of path traversal, writable-directory search hijacking, ambiguous duplicate modules and unsupported architecture mixing;
+- dependency-cycle detection, load-order rules, reference ownership, LoadLibrary/FreeLibrary lifetime and process-exit rollback;
+- version/manifest and side-by-side policy for the supported subset;
+- exact missing-module/missing-export errors and diagnostics; no success-only fallback stubs.
+
+#### 4.2.4 Vertical-slice compatibility evidence
+
+Use the test discipline demonstrated by DuetOS and NovaOS without treating their project status as proof for ProsenjitOS. Every supported application entry must record:
+
+- source/provenance and hash of the unchanged test binary;
+- PE architecture, subsystem, entry point and imported DLL/export inventory;
+- required API contracts and their semantic implementation class;
+- expected behavior, observed behavior, exit status, output and (for GUI) screenshot/reference comparison;
+- exact ProsenjitOS commit, test command, environment and CI run;
+- unsupported imports, known limitations and regression result.
+
+Progress through bounded slices: (1) freestanding console PE, (2) CRT and file I/O, (3) process/thread/synchronization, (4) registry and runtime dependencies, (5) window creation/message loop/input/GDI, (6) selected framework applications, and (7) EXE/MSI installation workflows. A slice is not complete merely because the loader reaches the entry point or imports resolve.
+
 ### 4.3 Shared desktop and graphics bridge
 
 Windows applications should appear as normal ProsenjitOS application windows. The runtime must connect to the selected userspace display/window system instead of introducing a separate desktop.
