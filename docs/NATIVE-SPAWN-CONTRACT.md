@@ -67,19 +67,22 @@ Do not call final process unregister while the address-space root exists, a thre
 
 The current ordering has more than one destructive boundary that must be covered by a single read-only preflight or an explicitly retryable staged teardown:
 
-- `thread_process_reapable()` checks that the process is not current, has no live threads, and has no matching non-dead, waiting, or queued thread. It does **not** validate each owned kernel stack's slot/mapping/physical-page ownership, stack-range arithmetic, the active TSS `RSP0`, or whether the current kernel `RSP` lies inside a stack scheduled for release.
-- `thread_reap_process()` performs those stack/TSS/RSP checks only after `process_wait()` has already called `process_release_resources()`. A late failure therefore can leave a visible ZOMBIE whose handles and address space have already been destroyed.
-- `process_release_resources()` calls `handle_table_close_all()` before `address_space_destroy()`. The close-all loop continues after an individual close error and can leave a partially drained handle table. In addition, address-space destruction can reject the active CR3 after handles have already been closed. Neither path currently supplies rollback of the earlier releases.
+- `thread_process_reapable()` is a read-only first pass: it rejects a current process, live/waiting/queued threads, blocked objects, and stacks active on any CPU.
+- `process_wait()` then calls `thread_reap_process()` **before** `process_release_resources()`. The reaper revalidates under the thread registry/run-queue locks and checks stack-range overflow, active TSS `RSP0`, current kernel `RSP`, and `thread_kernel_stack_valid()` before removing thread records and releasing their stacks. The old claim that this stronger validation happens only after handle/address-space teardown was stale.
+- `handle_table_close_all()` validates the table before closing entries; the old claim that it blindly continues after an individual close error was not supported by the current implementation.
+- `process_release_resources()` closes handles, then releases cwd/root vnode references, then destroys the address space. Vnode pointers are cleared only after each successful put, which gives those two releases retry progress. Address-space destruction, however, previously acquired its `destroying` gate only after these earlier resources had already been released.
 
 Required correction before relying on wait/reap as a transactional primitive:
 
-1. Add a non-mutating, complete reap preflight that validates every matching thread record and owned stack, including checked base+size arithmetic, stack-slot ownership, all guard/stack mappings, physical-page allocation/identity, active TSS `RSP0`, and current `RSP` exclusion.
-2. Preflight address-space destruction, including proving that the target root is not the active CR3, before closing any handle or freeing any resource.
-3. Validate every handle-table entry and referenced object's type/refcount/generation invariants before the first close. Define how corrupted entries are quarantined or repaired; do not silently drop a reference.
-4. Make the destructive commit phase non-failing after preflight under the current single-CPU execution model, or introduce explicit per-resource teardown progress so every failure remains safely retryable. Do not claim SMP safety; add synchronization before concurrent lifecycle operations are enabled.
-5. Add fault-injection tests at each preflight and teardown boundary. For every rejected preflight, assert the process remains ZOMBIE and all handles, address-space mappings, thread registry entries, kernel stacks, TSS state, and exit status remain intact. For staged teardown, assert a retry resumes from recorded progress without double-free, lost references, or stale PID visibility.
+1. Keep the full thread-stack/TSS/RSP preflight and thread-stack teardown before the address-space destroy gate, because stack release itself must unmap stack pages.
+2. Add a read-only address-space reservation preflight that checks root existence, no active CPU, no user-range pins, and no local active CR3 while allowing already-pending TLB unmaps to be drained.
+3. Atomically reserve address-space destruction under the address-space lock before the first handle/VFS release. The reservation must block new map/pin/CPU-entry operations and remain held across retryable cleanup failures.
+4. Track reservation ownership/progress in the process so a subsequent `wait` can resume after a partial handle or vnode release without attempting a second reservation or rejecting the intentionally partial vnode state.
+5. The reserved commit must drain pending TLB work and retain the gate on transient failure; explicit abort is permitted only while the address-space root remains live and the process still owns the reservation.
+6. Add fault-injection tests at each preflight and teardown boundary. For every rejected preflight, assert the process remains ZOMBIE and resources remain intact. For staged teardown, assert retry resumes without double-free, lost references, or stale PID visibility.
+7. Do not claim SMP safety for process lifecycle until concurrent lifecycle admission and ownership are independently synchronized.
 
-These are source-confirmed ordering hazards, not evidence that a particular normal execution currently fails. The implementation PR must reproduce the rejection paths with deterministic tests before changing the lifecycle code.
+The staged reservation/process-progress implementation is being prepared on `feat/address-space-destroy-reservation-20261231`; it is not validated or merged yet. These are source-confirmed requirements, not proof that a normal execution currently fails.
 
 ## Required lifecycle semantics
 
