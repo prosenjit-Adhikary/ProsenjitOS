@@ -986,10 +986,11 @@ int vfs_file_exec_snapshot(struct pros_vfs_file *file, uint64_t max_size,
     if (rc != PROS_VFS_OK)
         return rc;
     if (!file->open || !file->mount || !file->mount->active ||
-        !file->vnode || file->vnode->type != PROS_VFS_NODE_FILE ||
-        !file->ops ||
+        !file->vnode || file->vnode->mount != file->mount ||
+        file->vnode->type != PROS_VFS_NODE_FILE || !file->ops ||
         (file->flags & (PROS_VFS_O_READ | PROS_VFS_O_EXEC)) !=
-            (PROS_VFS_O_READ | PROS_VFS_O_EXEC)) {
+            (PROS_VFS_O_READ | PROS_VFS_O_EXEC) ||
+        (file->flags & PROS_VFS_O_WRITE) != 0u) {
         rc = PROS_VFS_EPERM;
         goto done;
     }
