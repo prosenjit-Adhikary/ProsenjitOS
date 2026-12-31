@@ -4033,15 +4033,6 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
      * This preserves process_current() identity throughout the boot self-tests.
      */
     struct pros_process *scheduler_test_owner = &init_process;
-    /* The following scheduler fixture owns kernel threads. Promote the
-     * bootstrap process only after the staged-NEW visibility checks above;
-     * process-owned runnable threads are intentionally ineligible while
-     * their owner remains NEW. */
-    if (process_set_state(&init_process, PROS_PROCESS_READY) != 0) {
-        serial_write("ProsenjitOS: ERROR scheduler fixture process admission failed\\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
-
     struct pros_thread init_thread;
     struct pros_thread worker_thread;
     struct pros_thread worker_thread_2;
