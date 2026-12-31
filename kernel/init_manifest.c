@@ -242,9 +242,14 @@ static void init_auth_snapshot_free(uint8_t *snapshot, uint64_t length)
 {
     if (!snapshot)
         return;
-    /* The buffer is kernel-owned and may contain executable image material. */
+    /*
+     * Volatile stores prevent the compiler from eliding the wipe before the
+     * allocation is returned to the kernel heap.
+     */
+    volatile uint8_t *bytes = (volatile uint8_t *)snapshot;
     for (uint64_t i = 0u; i < length; ++i)
-        snapshot[i] = 0u;
+        bytes[i] = 0u;
+    __asm__ volatile ("" : : "r"(snapshot) : "memory");
     kfree(snapshot);
 }
 
