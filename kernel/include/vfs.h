@@ -237,6 +237,13 @@ int vfs_process_file_open(struct pros_vfs_mount *,
                           struct pros_vfs_vnode *process_root,
                           struct pros_vfs_vnode *process_cwd,
                           const char *, uint32_t, struct pros_vfs_file *);
+/* Process-root-confined namespace mutations; paths are absolute to root or relative to cwd. */
+int vfs_process_mkdir(struct pros_vfs_mount *, struct pros_vfs_vnode *,
+                      struct pros_vfs_vnode *, const char *);
+int vfs_process_unlink(struct pros_vfs_mount *, struct pros_vfs_vnode *,
+                       struct pros_vfs_vnode *, const char *);
+int vfs_process_rmdir(struct pros_vfs_mount *, struct pros_vfs_vnode *,
+                      struct pros_vfs_vnode *, const char *);
 /*
  * Kernel-internal process open with identity copied from a validated process
  * object. Never pass credentials originating in user memory.
