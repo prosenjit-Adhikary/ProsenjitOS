@@ -763,6 +763,148 @@ user_test_entry:
     cmp rax, -14
     jne .rootfs_syscall_fail
 
+
+    ; Exercise mkdir/unlink/rmdir using a separate process-rooted directory.
+    mov byte [r14 + 120], 10 ; stage 10: namespace create and type checks
+    mov rax, 17
+    lea rdi, [r14 + 1024]        ; rootfs-syscall-dir
+    int 0x80
+    test rax, rax
+    jnz .rootfs_syscall_fail
+    mov rax, 17
+    lea rdi, [r14 + 1024]
+    int 0x80
+    cmp rax, -17                 ; EEXIST
+    jne .rootfs_syscall_fail
+    mov rax, 18
+    lea rdi, [r14 + 1024]
+    int 0x80
+    cmp rax, -21                 ; EISDIR
+    jne .rootfs_syscall_fail
+
+    ; Create a nested file from the process root and verify non-empty rmdir.
+    mov rax, 10
+    lea rdi, [r14 + 1088]        ; rootfs-syscall-dir/child.txt
+    mov rsi, 10                  ; WRITE | CREATE
+    int 0x80
+    mov rcx, rax
+    shr rcx, 32
+    test ecx, ecx
+    jnz .rootfs_syscall_fail
+    mov r15, rax
+    mov rax, 12
+    mov rdi, r15
+    lea rsi, [r14 + 256]         ; "new"
+    mov rdx, 3
+    int 0x80
+    cmp rax, 3
+    jne .rootfs_syscall_fail
+    mov rax, 3
+    mov rdi, r15
+    int 0x80
+    test rax, rax
+    jnz .rootfs_syscall_fail
+    mov rax, 19
+    lea rdi, [r14 + 1024]
+    int 0x80
+    cmp rax, -39                 ; ENOTEMPTY
+    jne .rootfs_syscall_fail
+
+    ; Switch cwd into the new directory; all subsequent child paths are relative.
+    mov byte [r14 + 120], 11 ; stage 11: relative path, seek and truncate
+    mov rax, 9
+    lea rdi, [r14 + 1024]
+    int 0x80
+    test rax, rax
+    jnz .rootfs_syscall_fail
+
+    ; The current directory (and its ancestor) cannot be removed while it is cwd.
+    mov rax, 19
+    lea rdi, [r14 + 1056]        ; /rootfs-syscall-dir
+    int 0x80
+    cmp rax, -16                 ; EBUSY
+    jne .rootfs_syscall_fail
+
+    mov rax, 10
+    lea rdi, [r14 + 1120]        ; child.txt relative to cwd
+    mov rsi, 3                   ; READ | WRITE
+    int 0x80
+    mov rcx, rax
+    shr rcx, 32
+    test ecx, ecx
+    jnz .rootfs_syscall_fail
+    mov r15, rax
+
+    mov rax, 15                  ; FILE_SEEK(handle, absolute offset)
+    mov rdi, r15
+    xor esi, esi
+    int 0x80
+    test rax, rax
+    jnz .rootfs_syscall_fail
+    mov rax, 11
+    mov rdi, r15
+    lea rsi, [r14 + 1200]
+    mov rdx, 3
+    int 0x80
+    cmp rax, 3
+    jne .rootfs_syscall_fail
+    cmp dword [r14 + 1200], 0x0077656E ; "new"
+    jne .rootfs_syscall_fail
+
+    mov rax, 16                  ; FILE_TRUNCATE(handle, size=2)
+    mov rdi, r15
+    mov esi, 2
+    int 0x80
+    test rax, rax
+    jnz .rootfs_syscall_fail
+    mov rax, 15
+    mov rdi, r15
+    xor esi, esi
+    int 0x80
+    test rax, rax
+    jnz .rootfs_syscall_fail
+    mov rax, 11
+    mov rdi, r15
+    lea rsi, [r14 + 1200]
+    mov rdx, 3
+    int 0x80
+    cmp rax, 2
+    jne .rootfs_syscall_fail
+    cmp word [r14 + 1200], 0x656E ; "ne"
+    jne .rootfs_syscall_fail
+    mov rax, 3
+    mov rdi, r15
+    int 0x80
+    test rax, rax
+    jnz .rootfs_syscall_fail
+
+    mov rax, 18                  ; UNLINK child.txt relative to cwd
+    lea rdi, [r14 + 1120]
+    int 0x80
+    test rax, rax
+    jnz .rootfs_syscall_fail
+    mov rax, 19                  ; still cannot remove current cwd
+    lea rdi, [r14 + 1056]
+    int 0x80
+    cmp rax, -16                 ; EBUSY
+    jne .rootfs_syscall_fail
+
+    mov rax, 9                   ; return to process root
+    lea rdi, [r14 + 192]
+    int 0x80
+    test rax, rax
+    jnz .rootfs_syscall_fail
+    mov rax, 19                  ; RMDIR rootfs-syscall-dir
+    lea rdi, [r14 + 1024]
+    int 0x80
+    test rax, rax
+    jnz .rootfs_syscall_fail
+    mov rax, 19
+    lea rdi, [r14 + 1024]
+    int 0x80
+    cmp rax, -2                  ; ENOENT after successful removal
+    jne .rootfs_syscall_fail
+
     mov byte [r14 + 120], 0xA5 ; all persistent-root syscall checks passed
 .rootfs_syscall_fail:
     jmp .finish_user_test
