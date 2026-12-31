@@ -55,7 +55,8 @@ struct pros_process {
     uint8_t exec_authorized;
     uint8_t application_exec_authorized;
     uint8_t spawn_staged;
-    uint8_t security_reserved[3];
+    uint8_t termination_requested;
+    uint8_t security_reserved[2];
     /* Process-owned VFS context; root/cwd vnode refs pin the mount lifetime. */
     struct pros_vfs_mount *root_mount;
     struct pros_vfs_vnode *root_vnode;
@@ -86,7 +87,11 @@ int process_authorization_retain(struct pros_process *process);
 int process_register(struct pros_process *process);
 int process_unregister(struct pros_process *process);
 int process_exit(struct pros_process *process, int32_t exit_code);
+#define PROS_PROCESS_WAIT_BLOCKED 1
 int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code);
+int process_wait_block_current(struct pros_process *parent, uint64_t pid,
+                               struct pros_thread *thread,
+                               int32_t *exit_code, uint8_t *blocked_out);
 void process_cancel_child_wait(struct pros_thread *thread);
 int process_spawn_path(struct pros_process *parent,
                        const char *image_path,
