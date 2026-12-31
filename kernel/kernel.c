@@ -587,6 +587,11 @@ static void cpl3_bootstrap_user_thread_entry(void) {
         }
     }
 
+    if (vfs_spawn_path_scheduler_test_fail_close_once() != PROS_VFS_OK) {
+        serial_write("ProsenjitOS: ERROR CPL3 spawn cleanup retry fault injection setup failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
     enter_user_mode(cpl3_bootstrap_user_entry,
                     cpl3_bootstrap_user_stack_top,
                     cpl3_bootstrap_user_handle);
@@ -709,6 +714,7 @@ void user_mode_test_complete(void) {
             for (;;) __asm__ volatile ("cli; hlt");
         }
         serial_write("ProsenjitOS: CPL3 positive VFS PROCESS_SPAWN published a runnable child\n");
+        serial_write("ProsenjitOS: CPL3 PROCESS_SPAWN cleanup-token ID18 retry passed\n");
     }
     serial_write("ProsenjitOS: CPL3 PROCESS_SPAWN validation syscall passed\n");
     serial_write("ProsenjitOS: CPL3 PROCESS_TERMINATE + PROCESS_WAIT + REAP syscalls passed\n");
