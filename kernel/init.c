@@ -148,10 +148,19 @@ int pros_init_load(struct pros_process *process,
         goto out;
     }
 
+    /*
+     * Authorization has taken exclusive ownership of the heap image buffer.
+     * Keep only its pointer value as the token identity; from this point the
+     * init path must not inspect, modify, or free the buffer.
+     */
+    const uint8_t *authorized_image_cookie = image;
+    image = 0;
+
     /* The manifest token is one-shot and pins this exact process during load. */
     {
         int load_rc = pros_elf_load_init_authorized(
-            process, image, image_length, &authorization, result);
+            process, authorized_image_cookie, image_length, &authorization,
+            result);
         rc = load_rc == PROS_ELF_OK ? PROS_INIT_OK :
              (load_rc == PROS_ELF_ENOMEM ? PROS_INIT_ENOMEM :
                                            PROS_INIT_ESECURITY);
