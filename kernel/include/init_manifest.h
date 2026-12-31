@@ -106,6 +106,12 @@ int pros_init_authorization_consume(
     uint64_t *verified_length_out);
 
 #if defined(PROSENJIT_TEST_BOOT)
+/* Test-only private token issuer for the authorized ELF runtime fixture. */
+int pros_init_manifest_test_issue_snapshot(
+    struct pros_init_authorization *authorization,
+    struct pros_process *target_process,
+    const uint8_t *source_image, uint8_t *verified_snapshot,
+    uint64_t image_length);
 /* Exercise immutable snapshot transfer and one-shot token rejection. */
 int pros_init_manifest_snapshot_selftest(struct pros_process *target_process);
 #endif
