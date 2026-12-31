@@ -791,7 +791,9 @@ static void process_exit_mark_retryable(struct pros_process *process)
     pros_ticket_lock_release(&process_registry_lock, flags);
 }
 
-int process_exit(struct pros_process *process, int32_t exit_code)
+static int process_exit_internal(struct pros_process *process,
+                                 int32_t exit_code,
+                                 uint32_t caller_reference)
 {
     uint64_t flags;
     uint32_t current_cpu_refs = 0u;
@@ -827,7 +829,7 @@ int process_exit(struct pros_process *process, int32_t exit_code)
         process_has_children(process) ||
         process_current_count_locked(process, &current_cpu_refs) != 0 ||
         __atomic_load_n(&process->object.refcount, __ATOMIC_ACQUIRE) !=
-            1u + current_cpu_refs ||
+            1u + current_cpu_refs + caller_reference ||
         object_retain(&process->object) != 0) {
         pros_ticket_lock_release(&process_registry_lock, flags);
         return -1;
@@ -869,7 +871,8 @@ int process_exit(struct pros_process *process, int32_t exit_code)
                 PROS_PROCESS_REAP_ACTIVE &&
             __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) != PROS_PROCESS_DEAD &&
             process_current_count_locked(process, &current_cpu_refs) == 0 &&
-            __atomic_load_n(&process->object.refcount, __ATOMIC_ACQUIRE) == 2u;
+            __atomic_load_n(&process->object.refcount, __ATOMIC_ACQUIRE) ==
+                2u + caller_reference;
         pros_ticket_lock_release(&process_registry_lock, flags);
 
         if (snapshot_valid && current_cpu_refs == 0u &&
@@ -897,7 +900,8 @@ int process_exit(struct pros_process *process, int32_t exit_code)
         __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_DEAD ||
         process_current_count_locked(process, &current_cpu_refs) != 0 ||
         current_cpu_refs != 0u ||
-        __atomic_load_n(&process->object.refcount, __ATOMIC_ACQUIRE) != 2u) {
+        __atomic_load_n(&process->object.refcount, __ATOMIC_ACQUIRE) !=
+            2u + caller_reference) {
         if (process_is_registered_locked(process) &&
             __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) ==
                 PROS_PROCESS_REAP_ACTIVE)
@@ -922,6 +926,78 @@ retryable:
     process_exit_mark_retryable(process);
     (void)object_release(&process->object);
     return -2;
+}
+
+int process_exit(struct pros_process *process, int32_t exit_code)
+{
+    return process_exit_internal(process, exit_code, 0u);
+}
+
+/*
+ * A supervisor force-stop owns a temporary child object reference throughout
+ * quiescence. process_exit_internal accounts for that reference while it
+ * removes current-CPU and registry activity, so the final object refcount
+ * checks remain exact instead of treating the caller pin as corruption.
+ */
+int process_terminate_child(struct pros_process *parent, uint64_t pid,
+                            int32_t exit_code)
+{
+    struct pros_process *child;
+    uint64_t flags;
+    int rc;
+
+    if (!parent || pid == 0u || !process_registry_cpu_allowed())
+        return -1;
+
+    flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (!process_is_registered_locked(parent) || !process_is_active(parent) ||
+        __atomic_load_n(&parent->reaping, __ATOMIC_ACQUIRE) != 0u) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return -1;
+    }
+    child = process_lookup_locked(pid);
+    if (!child || child == parent || child->parent != parent ||
+        __atomic_load_n(&child->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_ZOMBIE ||
+        __atomic_load_n(&child->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_DEAD ||
+        object_retain(&child->object) != 0) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return -1;
+    }
+    pros_ticket_lock_release(&process_registry_lock, flags);
+
+    rc = process_exit_internal(child, exit_code, 1u);
+    (void)object_release(&child->object);
+    return rc;
+}
+
+/* Non-consuming direct-child status poll used by PROCESS_WAIT. */
+int process_child_wait_status(struct pros_process *parent, uint64_t pid,
+                              int32_t *exit_code)
+{
+    struct pros_process *child;
+    uint64_t flags;
+    int rc = -1;
+
+    if (!parent || pid == 0u || !exit_code || !process_registry_cpu_allowed())
+        return -1;
+    flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (process_is_registered_locked(parent) && process_is_active(parent) &&
+        __atomic_load_n(&parent->reaping, __ATOMIC_ACQUIRE) == 0u) {
+        child = process_lookup_locked(pid);
+        if (child && child != parent && child->parent == parent) {
+            uint32_t state = __atomic_load_n(&child->state, __ATOMIC_ACQUIRE);
+            if (state == PROS_PROCESS_ZOMBIE) {
+                *exit_code = child->exit_code;
+                rc = 1;
+            } else if (state == PROS_PROCESS_READY ||
+                       state == PROS_PROCESS_RUNNING ||
+                       state == PROS_PROCESS_BLOCKED) {
+                rc = 0;
+            }
+        }
+    }
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    return rc;
 }
 
 int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code)
