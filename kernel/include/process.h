@@ -8,6 +8,7 @@
 
 struct pros_vfs_mount;
 struct pros_vfs_vnode;
+struct pros_thread;
 
 /* RETRYABLE keeps process admission closed after a bounded CPU-quiescence timeout. */
 enum pros_process_reap_state {
@@ -50,9 +51,11 @@ struct pros_process {
     uint64_t syscall_policy;
     _Atomic uint8_t quarantined;
     uint8_t quarantine_previous_state;
-    /* One-shot authority produced only by the signed init-image loader. */
+    /* Init and application launch authority are separate one-shot domains. */
     uint8_t exec_authorized;
-    uint8_t security_reserved[5];
+    uint8_t application_exec_authorized;
+    uint8_t spawn_staged;
+    uint8_t security_reserved[3];
     /* Process-owned VFS context; root/cwd vnode refs pin the mount lifetime. */
     struct pros_vfs_mount *root_mount;
     struct pros_vfs_vnode *root_vnode;
@@ -67,6 +70,8 @@ struct pros_process {
     struct pros_handle_table handles;
     struct pros_process *parent;
     struct pros_process *next;
+    /* At most one thread may own a blocking wait for this direct child. */
+    struct pros_thread *waiter_thread;
 };
 
 int process_init(struct pros_process *process,
@@ -82,6 +87,15 @@ int process_register(struct pros_process *process);
 int process_unregister(struct pros_process *process);
 int process_exit(struct pros_process *process, int32_t exit_code);
 int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code);
+int process_spawn_path(struct pros_process *parent,
+                       const char *image_path,
+                       const char *manifest_path,
+                       const char *const *argv, uint32_t argc,
+                       const char *const *envp, uint32_t envc,
+                       uint64_t *pid_out);
+int process_terminate_child(struct pros_process *parent,
+                            uint64_t pid, int32_t exit_code);
+int process_loader_selftest(void);
 
 int process_create(struct pros_process *parent,
                    struct pros_process *child,
