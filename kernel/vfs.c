@@ -2874,8 +2874,7 @@ static int vfs_vnode_api_selftest(void)
      * Executable open must resolve inside the process root, use cwd for
      * relative names, and authorize READ|EXEC on the final inode.
      */
-    if ((config_data.mode = 0750u, 0) != 0)
-        return -10493;
+    config_data.mode = 0750u;
     if (vfs_process_exec_open_ctx(&mount, &etc_node, &nested_node,
                                   "/config", &file,
                                   &vfs_kernel_credentials) != PROS_VFS_OK ||
@@ -2901,14 +2900,14 @@ static int vfs_vnode_api_selftest(void)
                                   &vfs_kernel_credentials) !=
             PROS_VFS_EPERM || file.open)
         return -10498;
-    if ((config_data.mode = 0640u, 0) != 0 ||
-        vfs_process_exec_open_ctx(&mount, &etc_node, &nested_node,
+    config_data.mode = 0640u;
+    if (vfs_process_exec_open_ctx(&mount, &etc_node, &nested_node,
                                   "../config", &file,
                                   &exec_test_auth) !=
             PROS_VFS_EPERM || file.open)
         return -10499;
-    if ((config_data.mode = 0750u, 0) != 0 ||
-        vfs_process_exec_open_ctx(&mount, &etc_node, &nested_node,
+    config_data.mode = 0750u;
+    if (vfs_process_exec_open_ctx(&mount, &etc_node, &nested_node,
                                   "../config", &file,
                                   &vfs_kernel_credentials) != PROS_VFS_OK ||
         !file.open || file.vnode != &config_node ||
