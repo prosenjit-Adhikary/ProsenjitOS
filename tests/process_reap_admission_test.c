@@ -272,32 +272,36 @@ static void *root_context_race_worker(void *opaque)
     struct pros_vfs_vnode *root = 0;
     struct pros_vfs_vnode *cwd = 0;
 
-    if (process_vfs_context_acquire(race->process, &mount, &root, &cwd) != 0 ||
-        mount != &rootfs_test_mount || root != &rootfs_test_root ||
-        cwd != &rootfs_test_root) {
+    int acquired =
+        process_vfs_context_acquire(race->process, &mount, &root, &cwd) == 0;
+    if (!acquired || mount != &rootfs_test_mount ||
+        root != &rootfs_test_root || cwd != &rootfs_test_root) {
         atomic_fetch_add_explicit(race->errors, 1u, memory_order_relaxed);
-        return 0;
+        acquired = 0;
     }
 
+    /* Always join the barrier, including on an acquisition failure. */
     atomic_fetch_add_explicit(race->ready, 1u, memory_order_release);
     while (!atomic_load_explicit(race->release, memory_order_acquire))
         sched_yield();
 
-    /* Once exit closes admission, no new process-rooted context may be issued. */
-    {
-        struct pros_vfs_mount *new_mount = 0;
-        struct pros_vfs_vnode *new_root = 0;
-        struct pros_vfs_vnode *new_cwd = 0;
-        if (process_vfs_context_acquire(race->process, &new_mount,
-                                        &new_root, &new_cwd) == 0) {
-            atomic_fetch_add_explicit(race->errors, 1u, memory_order_relaxed);
-            if (new_cwd) (void)vfs_vnode_put(new_cwd);
-            if (new_root) (void)vfs_vnode_put(new_root);
+    if (acquired) {
+        /* Once exit closes admission, no new process-rooted context may issue. */
+        {
+            struct pros_vfs_mount *new_mount = 0;
+            struct pros_vfs_vnode *new_root = 0;
+            struct pros_vfs_vnode *new_cwd = 0;
+            if (process_vfs_context_acquire(race->process, &new_mount,
+                                            &new_root, &new_cwd) == 0) {
+                atomic_fetch_add_explicit(race->errors, 1u, memory_order_relaxed);
+                if (new_cwd) (void)vfs_vnode_put(new_cwd);
+                if (new_root) (void)vfs_vnode_put(new_root);
+            }
         }
+        if (vfs_vnode_put(cwd) != PROS_VFS_OK ||
+            vfs_vnode_put(root) != PROS_VFS_OK)
+            atomic_fetch_add_explicit(race->errors, 1u, memory_order_relaxed);
     }
-    if (vfs_vnode_put(cwd) != PROS_VFS_OK ||
-        vfs_vnode_put(root) != PROS_VFS_OK)
-        atomic_fetch_add_explicit(race->errors, 1u, memory_order_relaxed);
     return 0;
 }
 
@@ -418,29 +422,40 @@ int main(void)
                            PROS_SECURITY_LIMITED) != 0)
             return 1;
 
-        for (uint32_t i = 0u; i < 4u; ++i) {
-            contexts[i].process = &root_race_child;
-            contexts[i].ready = &ready;
-            contexts[i].release = &release;
-            contexts[i].errors = &errors;
-            if (pthread_create(&workers[i], 0,
-                               root_context_race_worker, &contexts[i]) != 0)
-                return 1;
+        uint32_t created = 0u;
+        for (; created < 4u; ++created) {
+            contexts[created].process = &root_race_child;
+            contexts[created].ready = &ready;
+            contexts[created].release = &release;
+            contexts[created].errors = &errors;
+            if (pthread_create(&workers[created], 0,
+                               root_context_race_worker,
+                               &contexts[created]) != 0)
+                break;
         }
+        if (created != 4u) {
+            atomic_store_explicit(&release, 1, memory_order_release);
+            for (uint32_t i = 0u; i < created; ++i)
+                (void)pthread_join(workers[i], 0);
+            return 1;
+        }
+
         for (uint32_t spins = 0u;
              atomic_load_explicit(&ready, memory_order_acquire) != 4u &&
              spins < 10000000u; ++spins)
             sched_yield();
-        if (atomic_load_explicit(&ready, memory_order_acquire) != 4u ||
-            rootfs_test_root.refcount != 13u ||
-            process_exit(&root_race_child, 73) != 0 ||
-            process_state(&root_race_child) != PROS_PROCESS_ZOMBIE)
-            return 1;
+        int ready_ok =
+            atomic_load_explicit(&ready, memory_order_acquire) == 4u;
+        int refs_ok = ready_ok && rootfs_test_root.refcount == 13u;
+        int exit_ok = refs_ok && process_exit(&root_race_child, 73) == 0 &&
+            process_state(&root_race_child) == PROS_PROCESS_ZOMBIE;
 
         atomic_store_explicit(&release, 1, memory_order_release);
         for (uint32_t i = 0u; i < 4u; ++i)
             if (pthread_join(workers[i], 0) != 0)
                 return 1;
+        if (!exit_ok)
+            return 1;
         if (atomic_load_explicit(&errors, memory_order_acquire) != 0u ||
             rootfs_test_root.refcount != 5u ||
             process_wait(&root_race_owner, 2009u, &observed) != 0 ||
