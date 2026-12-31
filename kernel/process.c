@@ -77,6 +77,7 @@ static int process_current_count_locked(const struct pros_process *process,
 }
 static int process_is_live(const struct pros_process *process);
 static int process_is_active(const struct pros_process *process);
+static int process_spawn_staged(const struct pros_process *process);
 static int process_release_resources(struct pros_process *process);
 static int process_reap_resources_valid(struct pros_process *child);
 static int process_has_children(const struct pros_process *process);
@@ -382,7 +383,8 @@ int process_thread_attach_begin(struct pros_process *process)
     if (!process || !process_registry_cpu_allowed())
         return -1;
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
-    if (process_is_registered_locked(process) && process_is_active(process) &&
+    if (process_is_registered_locked(process) &&
+        (process_is_active(process) || process_spawn_staged(process)) &&
         __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) == 0u &&
         __atomic_load_n(&process->quarantined, __ATOMIC_ACQUIRE) == 0u &&
         object_retain(&process->object) == 0)
@@ -397,7 +399,8 @@ int process_thread_attach_lock(struct pros_process *process,
     if (!process || !irq_flags_out || !process_registry_cpu_allowed())
         return -1;
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
-    if (!process_is_registered_locked(process) || !process_is_active(process) ||
+    if (!process_is_registered_locked(process) ||
+        (!process_is_active(process) && !process_spawn_staged(process)) ||
         __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u ||
         __atomic_load_n(&process->quarantined, __ATOMIC_ACQUIRE) != 0u) {
         pros_ticket_lock_release(&process_registry_lock, flags);
