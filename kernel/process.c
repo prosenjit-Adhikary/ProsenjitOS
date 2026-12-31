@@ -184,21 +184,32 @@ static struct pros_process *process_lookup_locked(uint64_t pid)
     return 0;
 }
 
-static int process_register_locked(struct pros_process *process)
+static int process_register_locked(struct pros_process *process,
+                                   int allow_create_reservation)
 {
     if (!process_is_live(process) || process->pid == 0 ||
         process_is_registered_locked(process))
         return -1;
 
-    /* A creator may publish only its own reservation. */
+    /*
+     * Public registration cannot consume an in-flight create reservation.
+     * The create path may consume it only when both storage and PID match.
+     */
+    int owns_reservation = 0;
     for (uint32_t i = 0u; i < PROS_PROCESS_CREATE_RESERVATIONS; ++i) {
         struct pros_process_create_reservation *r =
             &process_create_reservations[i];
         struct pros_process *owner =
             __atomic_load_n(&r->storage, __ATOMIC_ACQUIRE);
-        if (owner && owner != process && r->pid == process->pid)
-            return -1;
+        if (owner && (owner == process || r->pid == process->pid)) {
+            if (!allow_create_reservation || owner != process ||
+                r->pid != process->pid)
+                return -1;
+            owns_reservation = 1;
+        }
     }
+    if (allow_create_reservation && !owns_reservation)
+        return -1;
 
     /* A PID remains reserved until its old registry node is actually unlinked. */
     for (struct pros_process *it = process_list; it; it = it->next)
@@ -424,7 +435,7 @@ int process_register(struct pros_process *process)
     if (!process_registry_cpu_allowed())
         return -1;
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
-    rc = process_register_locked(process);
+    rc = process_register_locked(process, 0);
     pros_ticket_lock_release(&process_registry_lock, flags);
     return rc;
 }
@@ -821,7 +832,7 @@ int process_create(struct pros_process *parent,
             }
         }
         if (rc == 0)
-            rc = process_register_locked(child);
+            rc = process_register_locked(child, 1);
     }
     process_create_unreserve_locked(child, pid);
     pros_ticket_lock_release(&process_registry_lock, flags);
