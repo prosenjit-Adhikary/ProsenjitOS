@@ -26,6 +26,11 @@
 #define ELF_MAX_PHNUM 128u
 #define ELF_MAX_IMAGE 0x02000000ULL
 #define ELF_MAX_ALIGN 0x10000000ULL
+#define ELF_MAX_SEGMENT_MEMORY (16ULL * 1024ULL * 1024ULL)
+#define ELF_MAX_MAPPED_PAGES 4096ULL
+#define ELF_MAX_VIRTUAL_SPAN (64ULL * 1024ULL * 1024ULL)
+#define ELF_MAX_ARG_ENV_BYTES 2048ULL
+#define ELF_MAX_ARG_STRING_BYTES 1024ULL
 
 struct elf64_ehdr {
     uint8_t ident[16];
@@ -74,6 +79,7 @@ static int validate_load_segments(const uint8_t *image, uint64_t size,
     uint64_t start = UINT64_MAX, end = 0;
     int entry_exec = 0;
     uint32_t loads = 0;
+    uint64_t total_pages = 0u;
 
     if (!phdr_table_ok(eh, size))
         return PROS_ELF_EBOUNDS;
@@ -96,6 +102,8 @@ static int validate_load_segments(const uint8_t *image, uint64_t size,
             return PROS_ELF_EBOUNDS;
         if (ph->memsz == 0)
             return PROS_ELF_EFORMAT;
+        if (ph->memsz > ELF_MAX_SEGMENT_MEMORY)
+            return PROS_ELF_EBOUNDS;
         if (ph->vaddr < PROSENJIT_USER_CODE_VA ||
             ph->vaddr > ELF_USER_MAX ||
             !range_ok(ph->vaddr, ph->memsz, ELF_USER_MAX, &seg_end) ||
@@ -118,8 +126,10 @@ static int validate_load_segments(const uint8_t *image, uint64_t size,
             ((ph->vaddr & (ph->align - 1)) !=
              (ph->offset & (ph->align - 1))))
             return PROS_ELF_EFORMAT;
+        /* Keep both the one-page initial stack and its unmapped guard page
+         * outside every PT_LOAD segment. */
         if (ph->vaddr < PROSENJIT_USER_STACK_TOP &&
-            seg_end > PROSENJIT_USER_STACK_VA)
+            seg_end > PROSENJIT_USER_STACK_GUARD_VA)
             return PROS_ELF_ECONFLICT;
 
         /* Loadable virtual ranges must not overlap. Overlap would make
@@ -136,6 +146,13 @@ static int validate_load_segments(const uint8_t *image, uint64_t size,
                 return PROS_ELF_EBOUNDS;
             if (ph->vaddr < prev_end && prev->vaddr < seg_end)
                 return PROS_ELF_ECONFLICT;
+            uint64_t prev_page_start = prev->vaddr & ~(ELF_PAGE - 1ULL);
+            if (prev_end > UINT64_MAX - (ELF_PAGE - 1ULL))
+                return PROS_ELF_EOVERFLOW;
+            uint64_t prev_page_end =
+                (prev_end + ELF_PAGE - 1ULL) & ~(ELF_PAGE - 1ULL);
+            if (page_start < prev_page_end && prev_page_start < page_end)
+                return PROS_ELF_ECONFLICT;
         }
 
         page_start = ph->vaddr & ~(ELF_PAGE - 1);
@@ -144,6 +161,11 @@ static int validate_load_segments(const uint8_t *image, uint64_t size,
         page_end = (seg_end + ELF_PAGE - 1) & ~(ELF_PAGE - 1);
         if (page_end > ELF_USER_MAX)
             return PROS_ELF_EBOUNDS;
+        uint64_t segment_pages = (page_end - page_start) / ELF_PAGE;
+        if (segment_pages == 0u ||
+            segment_pages > ELF_MAX_MAPPED_PAGES - total_pages)
+            return PROS_ELF_EBOUNDS;
+        total_pages += segment_pages;
 
         if (eh->entry >= ph->vaddr && eh->entry < seg_end &&
             (ph->flags & PF_X))
@@ -154,6 +176,9 @@ static int validate_load_segments(const uint8_t *image, uint64_t size,
 
     if (loads == 0 || !entry_exec)
         return PROS_ELF_EFORMAT;
+    if (end <= start || end - start > ELF_MAX_VIRTUAL_SPAN ||
+        total_pages > ELF_MAX_MAPPED_PAGES)
+        return PROS_ELF_EBOUNDS;
     if (!canonical_user(eh->entry) || eh->entry < PROSENJIT_USER_CODE_VA)
         return PROS_ELF_EBOUNDS;
     if (entry_out) *entry_out = eh->entry;
@@ -318,6 +343,8 @@ int pros_elf_unload(struct pros_process *process,
     }
     if (image_pages == 0u ||
         image_pages + 1u != result->mapped_pages ||
+        address_space_translate_user(&process->address_space,
+            PROSENJIT_USER_STACK_GUARD_VA, &physical, &flags) == 0 ||
         address_space_translate_user(&process->address_space,
             PROSENJIT_USER_STACK_VA, &physical, &flags) != 0 ||
         !(flags & PROSENJIT_PAGE_USER) ||
@@ -807,6 +834,8 @@ static int build_initial_stack(struct pros_process *process,
             if (len == UINT64_MAX || string_bytes > UINT64_MAX - (len + 1u))
                 return PROS_ELF_EOVERFLOW;
             string_bytes += len + 1u;
+            if (string_bytes > ELF_MAX_ARG_ENV_BYTES)
+                return PROS_ELF_EBOUNDS;
         }
     }
 
@@ -1029,7 +1058,8 @@ static int pros_elf_load_unchecked(struct pros_process *process,
      * this page after constructing argv/env; the loader itself never trusts
      * caller-supplied stack addresses.
      */
-    if (page_mapped(&process->address_space, PROSENJIT_USER_STACK_VA)) {
+    if (page_mapped(&process->address_space, PROSENJIT_USER_STACK_GUARD_VA) ||
+        page_mapped(&process->address_space, PROSENJIT_USER_STACK_VA)) {
         return rollback_or_error(process, start, end, PROS_ELF_ECONFLICT);
     }
     {
