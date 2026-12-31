@@ -954,7 +954,7 @@ ipc_receive_retry:
                     syscall_serial_hex64((uint64_t)(uintptr_t)process_current());
                     syscall_serial_write("; path=");
                     syscall_serial_write(path);
-                    syscall_serial_write("\\n");
+                    syscall_serial_write("\n");
                 }
                 registers[0] = chdir_rc == 0
                     ? PROSENJIT_SYSCALL_OK : PROSENJIT_SYSCALL_EPERM;
