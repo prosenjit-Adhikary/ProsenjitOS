@@ -2007,6 +2007,19 @@ int vfs_process_rename(struct pros_vfs_mount *mount,
         goto out;
     }
     if (source->type == PROS_VFS_NODE_DIRECTORY) {
+        /*
+         * Directory vnodes carry parent links per live vnode instance. The
+         * current VFS has no global vnode-alias registry with which to update
+         * every process cwd/open-directory alias after a cross-parent move.
+         * Such a move could leave another process with a stale cwd ancestry
+         * and invalidate its process-root confinement. Keep directory renames
+         * within the same parent until parent-link publication is global.
+         */
+        if (!vfs_vnode_same_object(old_parent, new_parent)) {
+            rc = PROS_VFS_ENOTSUP;
+            goto out;
+        }
+
         int ancestry_rc = vfs_vnode_within_root(source, process_cwd);
         if (ancestry_rc == PROS_VFS_OK) {
             rc = PROS_VFS_EBUSY;
