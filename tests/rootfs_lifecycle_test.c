@@ -171,14 +171,20 @@ int main(void)
     for (uint32_t i = 0u; i < 4u; ++i)
         if (pthread_create(&workers[i], 0, snapshot_worker, 0) != 0)
             return 10;
-    while (atomic_load_explicit(&worker_acquires, memory_order_relaxed) < 100u)
+    /* Bound the stress barrier so a regression cannot hang CI forever. */
+    for (uint32_t spin = 0u; spin < 10000000u; ++spin) {
+        if (atomic_load_explicit(&worker_acquires, memory_order_relaxed) >= 100u ||
+            atomic_load_explicit(&worker_errors, memory_order_relaxed) != 0u)
+            break;
         sched_yield();
+    }
     if (pros_rootfs_unpublish(&mount) != PROS_ROOTFS_OK)
         return 11;
     for (uint32_t i = 0u; i < 4u; ++i)
         if (pthread_join(workers[i], 0) != 0)
             return 12;
     if (atomic_load_explicit(&worker_errors, memory_order_relaxed) != 0u ||
+        atomic_load_explicit(&worker_acquires, memory_order_relaxed) < 100u ||
         root.refcount != 1u)
         return 13;
     if (finish_fake_unmount(&mount, &root) != 0)
