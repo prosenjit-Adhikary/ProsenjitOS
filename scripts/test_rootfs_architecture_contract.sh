@@ -66,6 +66,7 @@ grep -Fq 'process_stat' "$PROCESS"
 grep -Fq 'process_rename' "$PROCESS"
 grep -Fq 'vfs_vnode_within_root(source, new_parent)' "$VFS"
 grep -Fq 'old_parent->ops->rename' "$VFS"
+grep -Fq 'pfs_vnode_same_node(old_parent, new_parent)' "$ROOT/kernel/prosenjitfs.c"
 grep -Fq "path[last_slash] = '\\0'" "$VFS"
 grep -Fq 'const char *old_parent_path = 0' "$VFS"
 
