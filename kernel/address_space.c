@@ -1608,6 +1608,8 @@ int address_space_selftest(void) {
                                     reserve_probe_physical, PROSENJIT_PAGE_NX) == 0) {
         __atomic_store_n(&space.active_cpu_mask, 0u, __ATOMIC_RELEASE);
         (void)address_space_destroy_abort(&space);
+        physical_page_free(reserve_probe_physical);
+        (void)address_space_destroy(&space);
         return -10;
     }
     __atomic_store_n(&space.active_cpu_mask, 0u, __ATOMIC_RELEASE);
