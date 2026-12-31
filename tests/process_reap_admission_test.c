@@ -391,10 +391,15 @@ int main(void)
     root_child_handle = handle_alloc(&root_child.handles,
                                      &root_child_handle_object,
                                      PROSENJIT_CAP_READ);
+    uint64_t root_child_second_handle =
+        handle_alloc(&root_child.handles, &root_child_handle_object,
+                     PROSENJIT_CAP_READ);
     if (root_child_handle == PROSENJIT_HANDLE_INVALID ||
+        root_child_second_handle == PROSENJIT_HANDLE_INVALID ||
         __atomic_load_n(&root_child_handle_object.refcount,
-                        __ATOMIC_ACQUIRE) != 2u)
+                        __ATOMIC_ACQUIRE) != 3u)
         return 1;
+    /* Two table slots claim two references; refcount=1 must fail preflight. */
     __atomic_store_n(&root_child_handle_object.refcount, 1u, __ATOMIC_RELEASE);
     if (process_wait(&root_owner, 2007u, &observed) != -3 ||
         process_state(&root_child) != PROS_PROCESS_ZOMBIE ||
