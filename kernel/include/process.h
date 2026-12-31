@@ -102,8 +102,8 @@ int process_unlink(struct pros_process *process, const char *path);
 int process_rmdir(struct pros_process *process, const char *path);
 int process_stat(struct pros_process *process, const char *path,
                  struct pros_vfs_stat *result);
-int process_rename(struct pros_process *process, const char *old_path,
-                   const char *new_path);
+int process_rename(struct pros_process *process, char *old_path,
+                   char *new_path);
 int process_vfs_context_acquire(struct pros_process *process,
                                 struct pros_vfs_mount **mount_out,
                                 struct pros_vfs_vnode **root_out,
