@@ -325,8 +325,7 @@ static void init_auth_handle_clear(struct pros_init_authorization *a)
     uint64_t snapshot_length = 0u;
     if (!a)
         return;
-    uint64_t id = a->id;
-    a->id = 0u;
+    uint64_t id = __atomic_exchange_n(&a->id, 0u, __ATOMIC_ACQ_REL);
     if (!id)
         return;
     init_auth_lock_acquire();
@@ -397,7 +396,7 @@ static int init_auth_issue(struct pros_init_authorization *a,
     r->abi_major = abi_major;
     r->abi_minor = abi_minor;
     r->active = 1u;
-    a->id = id;
+    __atomic_store_n(&a->id, id, __ATOMIC_RELEASE);
     init_auth_lock_release();
     return 0;
 }
@@ -416,8 +415,7 @@ int pros_init_authorization_consume(struct pros_init_authorization *a,
         *verified_length_out = 0u;
     if (!a || !verified_image_out || !verified_length_out)
         return 0;
-    uint64_t id = a->id;
-    a->id = 0u;
+    uint64_t id = __atomic_exchange_n(&a->id, 0u, __ATOMIC_ACQ_REL);
     if (!id)
         return 0;
 
