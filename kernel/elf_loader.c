@@ -361,8 +361,10 @@ static void pros_elf_verified_snapshot_release(
     if (!snapshot)
         return;
     uint8_t *owned = (uint8_t *)(uintptr_t)snapshot;
+    volatile uint8_t *bytes = (volatile uint8_t *)owned;
     for (uint64_t i = 0u; i < length; ++i)
-        owned[i] = 0u;
+        bytes[i] = 0u;
+    __asm__ volatile ("" : : "r"(owned) : "memory");
     kfree(owned);
 }
 
