@@ -1815,7 +1815,6 @@ int vfs_process_stat(struct pros_vfs_mount *mount,
     }
 
     if (rc == PROS_VFS_OK) {
-        snapshot.size = vnode->size;
         if (vnode->ops && vnode->ops->get_metadata) {
             struct pros_vfs_metadata metadata = {0};
             rc = vnode->ops->get_metadata(vnode, &metadata);
@@ -1842,6 +1841,9 @@ int vfs_process_stat(struct pros_vfs_mount *mount,
                 snapshot.flags = PROS_VFS_STAT_METADATA_VALID;
             }
         }
+        /* Providers may refresh vnode->size while reading authoritative inode metadata. */
+        if (rc == PROS_VFS_OK)
+            snapshot.size = vnode->size;
     }
 
     if (vnode && vfs_vnode_put(vnode) != PROS_VFS_OK && rc == PROS_VFS_OK)
