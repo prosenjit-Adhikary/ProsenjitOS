@@ -305,6 +305,10 @@ jobs:
       - name: Run native-root lifecycle and signed-init host regressions
         run: |
           set -euo pipefail
+          command -v openssl >/dev/null 2>&1 || {
+            echo "::error::OpenSSL is required; signed-init host tests must not be skipped."
+            exit 1
+          }
           make rootfs-host-tests
 
       - name: Stress SMP driver registry and device permission broker
