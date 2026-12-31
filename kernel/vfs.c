@@ -3068,6 +3068,19 @@ int vfs_spawn_path_scheduler_test_adjust_thread_slots(int32_t delta)
     return PROS_VFS_OK;
 }
 
+int vfs_spawn_path_scheduler_test_fail_close_once(void)
+{
+    if (!vfs_spawn_sched_fixture_active ||
+        !vfs_spawn_sched_provider_pinned ||
+        vfs_spawn_sched_mount.provider != &vfs_spawn_test_trust_provider ||
+        vfs_spawn_test_snapshot_active ||
+        vfs_spawn_test_close_failures != 0u)
+        return PROS_VFS_EBUSY;
+
+    vfs_spawn_test_close_failures = 1u;
+    return PROS_VFS_OK;
+}
+
 int vfs_spawn_path_scheduler_test_cleanup(void)
 {
     int rc;
