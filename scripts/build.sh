@@ -3,7 +3,7 @@ set -euo pipefail
 trap 'status=$?; printf "Build failed at line %s: %s (exit %s)\\n" "${BASH_LINENO[0]:-unknown}" "$BASH_COMMAND" "$status" >&2; exit "$status"' ERR
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BUILD="$ROOT/build"
+BUILD="${PROSENJITOS_BUILD_DIR:-$ROOT/build}"
 ISO="$BUILD/prosenjitOS.iso"
 
 # Fail before deleting any previous build output when the host toolchain is
@@ -34,7 +34,14 @@ for tool in "${required_tools[@]}"; do
     fi
 done
 
-if [[ -z "$ROOT" || "$BUILD" != "$ROOT/build" || "$BUILD" == "/" ]]; then
+case "$BUILD" in
+    "$ROOT/build"|"$ROOT/build-production") ;;
+    *)
+        echo "Refusing unsafe build directory: $BUILD" >&2
+        exit 2
+        ;;
+esac
+if [[ -z "$ROOT" || "$BUILD" == "/" ]]; then
     echo "Refusing unsafe build directory: $BUILD" >&2
     exit 2
 fi
