@@ -4026,6 +4026,21 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     serial_write("ProsenjitOS: parent/child lifetime ordering regression passed\n");
 
+    /*
+     * Keep PID 1 NEW/hidden until a real task is ready. Production scheduler
+     * policy tests use a distinct READY child process; the test-boot image
+     * publishes PID 1 only after both bootstrap fixture threads are prepared.
+     */
+    struct pros_process *scheduler_test_owner = &init_process;
+#ifndef PROSENJIT_TEST_BOOT
+    struct pros_process scheduler_test_process;
+    if (process_create(&init_process, &scheduler_test_process, 0xB102u,
+                       PROS_SECURITY_LIMITED) != 0) {
+        serial_write("ProsenjitOS: ERROR scheduler test owner process creation failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    scheduler_test_owner = &scheduler_test_process;
+#endif
     struct pros_thread init_thread;
     struct pros_thread worker_thread;
     struct pros_thread worker_thread_2;
@@ -4033,13 +4048,30 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     struct pros_thread worker_thread_4;
     if (thread_manager_init() != 0 ||
         thread_kernel_selftest() != 0 ||
-        thread_init(&init_thread, &init_process, 1,
+        thread_init(&init_thread, scheduler_test_owner, 1,
                     (uint64_t)(uintptr_t)scheduler_test_init_entry) != 0 ||
-        thread_init(&worker_thread, &init_process, 2,
+        thread_init(&worker_thread, scheduler_test_owner, 2,
                     (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0 ||
         thread_set_state(&init_thread, PROS_THREAD_READY) != 0 ||
-        thread_set_state(&worker_thread, PROS_THREAD_READY) != 0 ||
-        thread_enqueue(&init_thread) != 0 ||
+        thread_set_state(&worker_thread, PROS_THREAD_READY) != 0) {
+        serial_write("ProsenjitOS: ERROR thread scheduler task setup failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+#ifdef PROSENJIT_TEST_BOOT
+    if (process_state(&init_process) != PROS_PROCESS_NEW ||
+        process_set_state(&init_process, PROS_PROCESS_READY) != 0 ||
+        process_lookup(init_process.pid) != &init_process) {
+        serial_write("ProsenjitOS: ERROR staged init publication after task preparation failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+#else
+    if (process_state(scheduler_test_owner) != PROS_PROCESS_READY ||
+        process_lookup(scheduler_test_owner->pid) != scheduler_test_owner) {
+        serial_write("ProsenjitOS: ERROR READY scheduler test process publication failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+#endif
+    if (thread_enqueue(&init_thread) != 0 ||
         thread_enqueue(&worker_thread) != 0 ||
         /* Regression: changing a queued thread to BLOCKED must not leave a
          * blocked entry linked into the runnable queue. */
@@ -4096,7 +4128,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
 
     /* Reinitializing an object already linked into the registry must fail
      * without changing its scheduler state or registry linkage. */
-    if (thread_init(&init_thread, &init_process, 99,
+    if (thread_init(&init_thread, scheduler_test_owner, 99,
                     (uint64_t)(uintptr_t)scheduler_test_init_entry) == 0 ||
         thread_current() != &init_thread ||
         thread_state(&init_thread) != PROS_THREAD_RUNNING ||
@@ -4150,7 +4182,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
-    worker_thread.process = &init_process;
+    worker_thread.process = scheduler_test_owner;
     worker_thread.state = PROS_THREAD_READY;
     if (thread_enqueue(&worker_thread) != 0 ||
         thread_schedule() != 0 ||
@@ -4575,7 +4607,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("\n");
         if (stage_rc == 0 || thread_current() != &worker_thread ||
             thread_state(&worker_thread) != PROS_THREAD_RUNNING ||
-            process_current() != &init_process ||
+            process_current() != scheduler_test_owner ||
             thread_state(&switch_failure_thread) != PROS_THREAD_READY ||
             cpu_get_kernel_stack() !=
                 (uint64_t)(uintptr_t)worker_thread.kernel_stack_base +
@@ -5687,13 +5719,13 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
          * thread's owning process before detaching its FS/GS state and parking.
          */
         if (!thread_current() ||
-            thread_current()->process != &init_process ||
+            thread_current()->process != scheduler_test_owner ||
             thread_state(thread_current()) != PROS_THREAD_RUNNING) {
             serial_write("ProsenjitOS: ERROR bootstrap scheduler thread ownership is inconsistent\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
-        process_set_current(&init_process);
-        if (process_current() != &init_process) {
+        process_set_current(scheduler_test_owner);
+        if (process_current() != scheduler_test_owner) {
             serial_write("ProsenjitOS: ERROR bootstrap process context restore failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
