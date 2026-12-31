@@ -1857,8 +1857,8 @@ int vfs_process_stat(struct pros_vfs_mount *mount,
     return rc;
 }
 
-static int vfs_process_split_final_path(const char *path,
-                                        char parent_path[PROS_VFS_PATH_MAX + 1u],
+static int vfs_process_split_final_path(char *path,
+                                        const char **parent_path_out,
                                         char name[PROS_VFS_NAME_MAX + 1u])
 {
     uint32_t length = 0u;
@@ -1866,7 +1866,7 @@ static int vfs_process_split_final_path(const char *path,
     uint32_t name_start;
     uint32_t name_length;
 
-    if (!path || !parent_path || !name || path[0] == '\0')
+    if (!path || !parent_path_out || !name || path[0] == '\0')
         return PROS_VFS_EINVAL;
     while (length < PROS_VFS_PATH_MAX && path[length] != '\0') {
         if (path[length] == '/')
@@ -1896,15 +1896,13 @@ static int vfs_process_split_final_path(const char *path,
         return PROS_VFS_EINVAL;
 
     if (last_slash == UINT32_MAX) {
-        parent_path[0] = '.';
-        parent_path[1] = '\0';
+        *parent_path_out = ".";
     } else if (last_slash == 0u) {
-        parent_path[0] = '/';
-        parent_path[1] = '\0';
+        *parent_path_out = "/";
     } else {
-        for (uint32_t i = 0u; i < last_slash; ++i)
-            parent_path[i] = path[i];
-        parent_path[last_slash] = '\0';
+        /* Final component is copied to name; split the owned path in place. */
+        path[last_slash] = '\0';
+        *parent_path_out = path;
     }
     return PROS_VFS_OK;
 }
@@ -1912,14 +1910,14 @@ static int vfs_process_split_final_path(const char *path,
 int vfs_process_rename(struct pros_vfs_mount *mount,
                        struct pros_vfs_vnode *process_root,
                        struct pros_vfs_vnode *process_cwd,
-                       const char *old_path, const char *new_path)
+                       char *old_path, char *new_path)
 {
     struct pros_vfs_credentials auth;
     struct pros_vfs_vnode *old_parent = 0;
     struct pros_vfs_vnode *new_parent = 0;
     struct pros_vfs_vnode *source = 0;
-    char old_parent_path[PROS_VFS_PATH_MAX + 1u];
-    char new_parent_path[PROS_VFS_PATH_MAX + 1u];
+    const char *old_parent_path = 0;
+    const char *new_parent_path = 0;
     char old_name[PROS_VFS_NAME_MAX + 1u];
     char new_name[PROS_VFS_NAME_MAX + 1u];
     struct pros_vfs_vnode *old_start;
@@ -1934,10 +1932,10 @@ int vfs_process_rename(struct pros_vfs_mount *mount,
     rc = vfs_get_current_credentials(&auth);
     if (rc != PROS_VFS_OK)
         return rc;
-    rc = vfs_process_split_final_path(old_path, old_parent_path, old_name);
+    rc = vfs_process_split_final_path(old_path, &old_parent_path, old_name);
     if (rc != PROS_VFS_OK)
         return rc;
-    rc = vfs_process_split_final_path(new_path, new_parent_path, new_name);
+    rc = vfs_process_split_final_path(new_path, &new_parent_path, new_name);
     if (rc != PROS_VFS_OK)
         return rc;
     rc = vfs_namespace_operation_enter(mount);
