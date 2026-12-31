@@ -34,6 +34,7 @@ void pros_elf_test_fail_page_alloc_after(uint32_t successful_allocations);
 /* Exercise token consumption, immutable image mapping, and authorized unload. */
 int pros_elf_authorized_snapshot_selftest(struct pros_process *process);
 #endif
+#if defined(PROSENJIT_TEST_BOOT)
 int pros_elf_load_with_args(struct pros_process *process,
                              const uint8_t *image,
                              uint64_t size,
