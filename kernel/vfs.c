@@ -1438,7 +1438,8 @@ static int vfs_process_path_lookup_ctx(
     struct pros_vfs_vnode *process_cwd,
     const char *path,
     struct pros_vfs_vnode **result,
-    const struct pros_vfs_credentials *auth)
+    const struct pros_vfs_credentials *auth,
+    int require_directory_search)
 {
     struct pros_vfs_vnode *start;
     int rc;
@@ -1446,6 +1447,7 @@ static int vfs_process_path_lookup_ctx(
     if (!mount || !process_root || !process_cwd || !path || !result ||
         !auth || path[0] == '\0')
         return PROS_VFS_EINVAL;
+    *result = 0;
 
     rc = vfs_namespace_operation_enter(mount);
     if (rc != PROS_VFS_OK)
@@ -1460,6 +1462,23 @@ static int vfs_process_path_lookup_ctx(
         start = path[0] == '/' ? process_root : process_cwd;
         rc = vfs_path_lookup_impl(mount, path, result, auth,
                                   start, process_root);
+        /*
+         * Path traversal checks execute/search on each parent. chdir also
+         * requires search permission on the final directory itself; keep
+         * this check under the namespace gate so chmod/rename cannot race it.
+         */
+        if (rc == PROS_VFS_OK && require_directory_search) {
+            if (!*result || (*result)->type != PROS_VFS_NODE_DIRECTORY) {
+                rc = PROS_VFS_ENOTDIR;
+            } else {
+                rc = vfs_vnode_authorize(*result, auth,
+                                         PROS_VFS_ACCESS_EXECUTE);
+            }
+            if (rc != PROS_VFS_OK && *result) {
+                (void)vfs_vnode_put(*result);
+                *result = 0;
+            }
+        }
     }
 
     vfs_namespace_operation_leave(mount);
@@ -1479,7 +1498,23 @@ int vfs_process_path_lookup(struct pros_vfs_mount *mount,
     if (rc != PROS_VFS_OK)
         return rc;
     return vfs_process_path_lookup_ctx(mount, process_root, process_cwd,
-                                       path, result, &auth);
+                                       path, result, &auth, 0);
+}
+
+int vfs_process_chdir_lookup(struct pros_vfs_mount *mount,
+                             struct pros_vfs_vnode *process_root,
+                             struct pros_vfs_vnode *process_cwd,
+                             const char *path,
+                             struct pros_vfs_vnode **result)
+{
+    struct pros_vfs_credentials auth;
+    int rc;
+
+    rc = vfs_get_current_credentials(&auth);
+    if (rc != PROS_VFS_OK)
+        return rc;
+    return vfs_process_path_lookup_ctx(mount, process_root, process_cwd,
+                                       path, result, &auth, 1);
 }
 
 static int vfs_unlink_ctx(struct pros_vfs_mount *mount, const char *path,
