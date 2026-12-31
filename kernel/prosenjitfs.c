@@ -9415,6 +9415,7 @@ int prosenjitfs_selftest(void)
         static struct pros_process actor;
         struct pros_process *previous = process_current();
         struct pros_vfs_file setup_file = {0};
+        struct pros_vfs_file exec_file = {0};
         struct pros_vfs_file held_file = {0};
         struct pros_vfs_file held_read_file = {0};
         struct pros_vfs_file denied_file = {0};
@@ -9467,9 +9468,45 @@ int prosenjitfs_selftest(void)
          */
         process_set_current(0);
         if (pfs_selftest_set_access(&fs, "permission-target",
-                                    actor.fs_uid, actor.fs_gid, 0600u) !=
+                                    actor.fs_uid, actor.fs_gid, 0750u) !=
                 PROSENJITFS_OK) {
             test_rc = 65u;
+            goto pfs_permission_test_cleanup;
+        }
+        process_set_current(&actor);
+        /* Execute access is independent from ordinary read access. */
+        if (vfs_file_open(&fs.mount, "/permission-target",
+                          PROS_VFS_O_READ | PROS_VFS_O_EXEC,
+                          &exec_file) != PROS_VFS_OK || !exec_file.open ||
+            vfs_file_close(&exec_file) != PROS_VFS_OK) {
+            test_rc = 651u;
+            goto pfs_permission_test_cleanup;
+        }
+        if (vfs_file_open(&fs.mount, "/permission-target",
+                          PROS_VFS_O_EXEC, &exec_file) != PROS_VFS_EINVAL ||
+            exec_file.open) {
+            test_rc = 652u;
+            goto pfs_permission_test_cleanup;
+        }
+        process_set_current(0);
+        if (pfs_selftest_set_access(&fs, "permission-target",
+                                    actor.fs_uid, actor.fs_gid, 0640u) !=
+                PROSENJITFS_OK) {
+            test_rc = 653u;
+            goto pfs_permission_test_cleanup;
+        }
+        process_set_current(&actor);
+        if (vfs_file_open(&fs.mount, "/permission-target",
+                          PROS_VFS_O_READ | PROS_VFS_O_EXEC,
+                          &exec_file) != PROS_VFS_EPERM || exec_file.open) {
+            test_rc = 654u;
+            goto pfs_permission_test_cleanup;
+        }
+        process_set_current(0);
+        if (pfs_selftest_set_access(&fs, "permission-target",
+                                    actor.fs_uid, actor.fs_gid, 0600u) !=
+                PROSENJITFS_OK) {
+            test_rc = 655u;
             goto pfs_permission_test_cleanup;
         }
         process_set_current(&actor);
@@ -9957,6 +9994,9 @@ pfs_permission_test_cleanup:
         if (denied_dir.open && vfs_dir_close(&denied_dir) != PROS_VFS_OK &&
             test_rc == 0u)
             test_rc = 40u;
+        if (exec_file.open && vfs_file_close(&exec_file) != PROS_VFS_OK &&
+            test_rc == 0u)
+            test_rc = 16u;
         if (held_file.open && vfs_file_close(&held_file) != PROS_VFS_OK &&
             test_rc == 0u)
             test_rc = 17u;
