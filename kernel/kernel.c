@@ -3884,10 +3884,26 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     if (process_create(&init_process, &child_process, 2,
                        PROS_SECURITY_LIMITED) != 0 ||
         child_process.parent_pid != init_process.pid ||
-        process_state(&child_process) != PROS_PROCESS_READY ||
-        process_set_state(&child_process, PROS_PROCESS_RUNNING) != 0 ||
+        process_state(&child_process) != PROS_PROCESS_READY) {
+        serial_write("ProsenjitOS: ERROR child process lifecycle test setup failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+#if defined(PROSENJIT_TEST_BOOT)
+    {
+        int authorized_snapshot_rc =
+            pros_elf_authorized_snapshot_selftest(&child_process);
+        if (authorized_snapshot_rc != 0) {
+            serial_write("ProsenjitOS: ERROR authorized ELF verified-snapshot load/unload self-test rc=");
+            serial_hex64((uint64_t)(int64_t)authorized_snapshot_rc);
+            serial_write("\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        serial_write("ProsenjitOS: authorized ELF loader mapped only verified snapshot and unloaded to SPENT\n");
+    }
+#endif
+    if (process_set_state(&child_process, PROS_PROCESS_RUNNING) != 0 ||
         process_state(&child_process) != PROS_PROCESS_RUNNING) {
-        serial_write("ProsenjitOS: ERROR child process lifecycle test failed\n");
+        serial_write("ProsenjitOS: ERROR child process lifecycle publication failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     if (process_exit(&child_process, 42) != 0 ||
