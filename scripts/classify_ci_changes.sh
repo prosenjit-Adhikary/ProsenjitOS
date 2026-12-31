@@ -37,6 +37,24 @@ qemu_policy_tests=true
 full_matrix=false
 
 while IFS= read -r path || [[ -n "$path" ]]; do
+  # Process-rooted filesystem syscall changes need architecture contracts,
+  # both boot paths, and the persistent-root acceptance fixture. Keep this
+  # dependency explicit so a new ABI number cannot silently skip Native BIOS.
+  case "$path" in
+    kernel/syscall.c|kernel/include/syscall.h|include/abi/syscall.h|boot/entry.asm|kernel/kernel.c|scripts/test_rootfs_architecture_contract.sh)
+      doc_check=true
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      fs_diag=true
+      pmm_tests=true
+      paging_tests=true
+      timer_tests=true
+      ;;
+  esac
+
   case "$path" in
     kernel/rootfs.c|kernel/include/rootfs.h|kernel/storage.c|kernel/include/storage.h|kernel/init.c|kernel/include/init.h|kernel/vfs.c|kernel/include/vfs.h|tests/storage_root_selector_test.c)
       pmm_tests=true
