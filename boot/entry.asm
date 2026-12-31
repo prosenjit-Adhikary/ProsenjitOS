@@ -782,6 +782,13 @@ user_test_entry:
     cmp rax, -21                 ; EISDIR
     jne .rootfs_syscall_fail
 
+    ; Prepare a separate parent for cross-directory regular-file rename.
+    mov rax, 17
+    lea rdi, [r14 + 1536]       ; /rootfs-syscall-moved-dir
+    int 0x80
+    test rax, rax
+    jnz .rootfs_syscall_fail
+
     ; Exercise directory-cycle prevention on a separate tree that does not
     ; contain cwd, so EINVAL proves the descendant check rather than EBUSY.
     mov rax, 17
@@ -843,6 +850,68 @@ user_test_entry:
     int 0x80
     test rax, rax
     jnz .rootfs_syscall_fail
+
+    ; Move the regular file to a different parent, check fresh STAT metadata,
+    ; reopen/read its bytes, then move it back before continuing cwd tests.
+    mov byte [r14 + 120], 21 ; stage 21: cross-parent file rename
+    mov rax, 21
+    lea rdi, [r14 + 1088]       ; rootfs-syscall-dir/child.txt
+    lea rsi, [r14 + 1568]       ; /rootfs-syscall-moved-dir/child.txt
+    int 0x80
+    test rax, rax
+    jnz .rootfs_syscall_fail
+
+    mov byte [r14 + 120], 22 ; stage 22: STAT after cross-parent move
+    mov rax, 20
+    lea rdi, [r14 + 1568]
+    lea rsi, [r14 + 1280]
+    int 0x80
+    test rax, rax
+    jnz .rootfs_syscall_fail
+    cmp qword [r14 + 1280], 3
+    jne .rootfs_syscall_fail
+    cmp word [r14 + 1298], 1
+    jne .rootfs_syscall_fail
+
+    mov byte [r14 + 120], 23 ; stage 23: read after cross-parent move
+    mov rax, 10
+    lea rdi, [r14 + 1568]
+    mov rsi, 1
+    int 0x80
+    mov rcx, rax
+    shr rcx, 32
+    test ecx, ecx
+    jnz .rootfs_syscall_fail
+    mov r15, rax
+    mov rax, 11
+    mov rdi, r15
+    lea rsi, [r14 + 1200]
+    mov rdx, 3
+    int 0x80
+    cmp rax, 3
+    jne .rootfs_syscall_fail
+    cmp dword [r14 + 1200], 0x0077656E ; "new"
+    jne .rootfs_syscall_fail
+    mov rax, 3
+    mov rdi, r15
+    int 0x80
+    test rax, rax
+    jnz .rootfs_syscall_fail
+
+    mov byte [r14 + 120], 24 ; stage 24: restore original parent
+    mov rax, 21
+    lea rdi, [r14 + 1568]
+    lea rsi, [r14 + 1088]
+    int 0x80
+    test rax, rax
+    jnz .rootfs_syscall_fail
+    mov byte [r14 + 120], 25 ; stage 25: remove temporary parent
+    mov rax, 19
+    lea rdi, [r14 + 1536]
+    int 0x80
+    test rax, rax
+    jnz .rootfs_syscall_fail
+
     mov rax, 19
     lea rdi, [r14 + 1024]
     int 0x80
@@ -932,7 +1001,7 @@ user_test_entry:
 
     ; RENAME is confined to the process root and serialized with namespace
     ; mutations. Rename the just-truncated file relative to cwd.
-    mov byte [r14 + 120], 21 ; stage 21: process-rooted STAT and RENAME
+    mov byte [r14 + 120], 26 ; stage 26: process-rooted STAT and RENAME
     mov rax, 21
     lea rdi, [r14 + 1120]        ; child.txt
     lea rsi, [r14 + 1152]        ; child-renamed.txt
