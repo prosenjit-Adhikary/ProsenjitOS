@@ -214,6 +214,21 @@ static int vfs_permission_policy_selftest(void)
                                   PROS_VFS_ACCESS_READ) != PROS_VFS_EPERM)
         return -3;
 
+    /* Execute permission is independent from read permission. */
+    metadata.mode = 0750u;
+    credentials.uid = 1002u;
+    credentials.gid = 20u;
+    if (vfs_check_metadata_access(&credentials, &metadata,
+                                  PROS_VFS_ACCESS_EXECUTE) != PROS_VFS_OK ||
+        vfs_check_metadata_access(&credentials, &metadata,
+                                  PROS_VFS_ACCESS_READ |
+                                  PROS_VFS_ACCESS_EXECUTE) != PROS_VFS_OK)
+        return -7;
+    metadata.mode = 0640u;
+    if (vfs_check_metadata_access(&credentials, &metadata,
+                                  PROS_VFS_ACCESS_EXECUTE) != PROS_VFS_EPERM)
+        return -8;
+
     credentials.uid = UINT32_MAX;
     credentials.gid = UINT32_MAX;
     credentials.valid = 0u;
@@ -2050,8 +2065,11 @@ static int vfs_file_open_ctx(struct pros_vfs_mount *mount, const char *path,
     int rc;
     if (!file || (flags & ~(PROS_VFS_O_READ | PROS_VFS_O_WRITE |
                             PROS_VFS_O_DIRECTORY | PROS_VFS_O_CREATE |
-                            PROS_VFS_O_APPEND)) != 0u ||
-        (flags & (PROS_VFS_O_READ | PROS_VFS_O_WRITE)) == 0u ||
+                            PROS_VFS_O_APPEND | PROS_VFS_O_EXEC)) != 0u ||
+        (flags & (PROS_VFS_O_READ | PROS_VFS_O_WRITE |
+                  PROS_VFS_O_EXEC)) == 0u ||
+        ((flags & PROS_VFS_O_EXEC) != 0u &&
+         (flags & PROS_VFS_O_READ) == 0u) ||
         (flags & PROS_VFS_O_DIRECTORY) != 0u)
         return PROS_VFS_EINVAL;
     if (vfs_auth_context_validate(auth) != PROS_VFS_OK)
@@ -2130,6 +2148,8 @@ static int vfs_file_open_ctx(struct pros_vfs_mount *mount, const char *path,
             access |= PROS_VFS_ACCESS_READ;
         if ((flags & PROS_VFS_O_WRITE) != 0u)
             access |= PROS_VFS_ACCESS_WRITE;
+        if ((flags & PROS_VFS_O_EXEC) != 0u)
+            access |= PROS_VFS_ACCESS_EXECUTE;
         rc = vfs_vnode_authorize(vnode, auth, (uint8_t)access);
         if (rc != PROS_VFS_OK) {
             vfs_health_error(rc);
