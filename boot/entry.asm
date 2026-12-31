@@ -467,6 +467,16 @@ user_test_entry:
     jz .user_halt
     mov r15, rdx
 
+    ; A forged token must not release the retained snapshot/mount reference.
+    ; Rejection must leave the real owner-bound token usable for retry.
+    mov rdi, r15
+    xor rdi, 1
+    mov rax, 18                 ; PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY
+    int 0x80
+    mov rbx, 0xFFFFFFFFFFFFFFF3 ; PROSENJIT_SYSCALL_EPERM
+    cmp rax, rbx
+    jne .user_halt
+
     mov rax, 18                 ; PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY
     mov rdi, r15
     int 0x80
