@@ -196,12 +196,28 @@ static int page_mapped(const struct pros_address_space *space, uint64_t va)
     return address_space_validate_user_range(space, va, ELF_PAGE, 0) == 0;
 }
 
+#if defined(PROSENJIT_TEST_BOOT)
+static volatile uint32_t elf_test_fail_rollback_unmap;
+
+void pros_elf_test_fail_next_rollback_unmap(void)
+{
+    __atomic_store_n(&elf_test_fail_rollback_unmap, 1u, __ATOMIC_RELEASE);
+}
+#endif
+
 static int rollback_user_pages(struct pros_process *process,
                                 uint64_t start, uint64_t end)
 {
     int failed = 0;
     for (uint64_t va = start; va < end; va += ELF_PAGE) {
         uint64_t physical = 0;
+#if defined(PROSENJIT_TEST_BOOT)
+        if (__atomic_exchange_n(&elf_test_fail_rollback_unmap, 0u,
+                                __ATOMIC_ACQ_REL) != 0u) {
+            failed = 1;
+            continue;
+        }
+#endif
         if (address_space_unmap_user_page(&process->address_space, va,
                                           &physical) == 0) {
             physical_page_free(physical);
@@ -457,6 +473,47 @@ int pros_elf_selftest(void)
             object_release(&process.object) != 0)
             return -13;
     }
+
+#if defined(PROSENJIT_TEST_BOOT)
+    /*
+     * N-17 regression: force the first rollback unmap to fail after a PT_LOAD
+     * page has been mapped. The loader must report incomplete rollback and
+     * leave the still-owned mapping intact for terminal process quarantine.
+     */
+    {
+        struct pros_process process;
+        struct pros_elf_load_result loaded = {0};
+        uint64_t stack_page = 0u, translated = 0u, flags = 0u;
+        int rc = process_init(&process, 0xE1F3u, PROS_SECURITY_LIMITED);
+        if (rc != 0)
+            return -16;
+        stack_page = physical_page_alloc_user();
+        if (!stack_page ||
+            address_space_map_user_page_owned(&process.address_space,
+                PROSENJIT_USER_STACK_VA, stack_page,
+                PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0) {
+            if (stack_page)
+                physical_page_free(stack_page);
+            (void)address_space_destroy(&process.address_space);
+            (void)object_release(&process.object);
+            return -17;
+        }
+        pros_elf_test_fail_next_rollback_unmap();
+        rc = pros_elf_load(&process, image, data_off + 2u, &loaded);
+        if (rc != PROS_ELF_EROLLBACK ||
+            address_space_translate_user(&process.address_space,
+                ELF_TEST_CODE_VA, &translated, &flags) != 0 ||
+            !(flags & PROSENJIT_PAGE_USER) ||
+            process.user_entry != 0u || process.user_stack_top != 0u) {
+            (void)address_space_destroy(&process.address_space);
+            (void)object_release(&process.object);
+            return -18;
+        }
+        if (address_space_destroy(&process.address_space) != 0 ||
+            object_release(&process.object) != 0)
+            return -19;
+    }
+#endif
 
     /* Positive mapping test: verify PT_LOAD bytes, zero-filled BSS, stack
      * construction, entry publication, and owned-page teardown. */
