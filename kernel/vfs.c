@@ -1073,6 +1073,28 @@ static int vfs_64bit_test_exec_snapshot(struct pros_vfs_file *file,
     return PROS_VFS_OK;
 }
 
+static int vfs_64bit_test_exec_snapshot_bad_length(
+    struct pros_vfs_file *file, uint64_t max_size,
+    uint8_t **data_out, uint64_t *size_out)
+{
+    uint8_t *copy;
+    if (!file || !data_out || !size_out || max_size == UINT64_MAX)
+        return PROS_VFS_EINVAL;
+    *data_out = 0;
+    *size_out = 0u;
+    copy = (uint8_t *)kmalloc(4u);
+    if (!copy)
+        return PROS_VFS_EIO;
+    copy[0] = 0x45u;
+    copy[1] = 0x4Cu;
+    copy[2] = 0x46u;
+    copy[3] = 0x21u;
+    *data_out = copy;
+    /* Deliberately lie about capacity to exercise malformed-provider cleanup. */
+    *size_out = max_size + 1u;
+    return PROS_VFS_OK;
+}
+
 static uint64_t vfs_64bit_test_offset;
 
 static int vfs_64bit_test_read(struct pros_vfs_file *file, uint32_t offset,
@@ -1115,6 +1137,11 @@ int vfs_file_64bit_selftest(void)
         .read = vfs_64bit_test_read,
         .close = vfs_64bit_test_close,
         .exec_snapshot = vfs_64bit_test_exec_snapshot
+    };
+    static const struct pros_vfs_file_ops malformed_snapshot_ops = {
+        .read = vfs_64bit_test_read,
+        .close = vfs_64bit_test_close,
+        .exec_snapshot = vfs_64bit_test_exec_snapshot_bad_length
     };
     static const struct pros_vfs_vnode_ops vnode_ops = {0};
     struct pros_vfs_mount mount = {0};
@@ -1173,6 +1200,22 @@ int vfs_file_64bit_selftest(void)
     if (snapshot.data || snapshot.size != 0u ||
         vfs_file_close(&file) != PROS_VFS_OK)
         return -7;
+
+    if (vfs_vnode_init(&vnode, &mount, 0, PROS_VFS_NODE_FILE,
+                       &vnode_ops, &malformed_snapshot_ops, 0, 4u) != PROS_VFS_OK ||
+        vfs_vnode_set_metadata(&vnode, 0500u, 0u, 0u) != PROS_VFS_OK ||
+        vfs_file_init(&file, &mount, &malformed_snapshot_ops, 0,
+                      PROS_VFS_O_READ | PROS_VFS_O_EXEC) != PROS_VFS_OK)
+        return -8;
+    file.vnode = &vnode;
+    file.auth.uid = 0u;
+    file.auth.gid = 0u;
+    file.auth.valid = 1u;
+    file.auth.privileged = 1u;
+    if (vfs_file_exec_snapshot(&file, 4u, &snapshot) != PROS_VFS_EIO ||
+        snapshot.data || snapshot.size != 0u ||
+        vfs_file_close(&file) != PROS_VFS_OK)
+        return -9;
     return PROS_VFS_OK;
 }
 
