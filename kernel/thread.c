@@ -1014,6 +1014,8 @@ static int thread_initialize(struct pros_thread *thread,
     atomic_init(&thread->wait_channel, NULL);
     thread->blocked_object = 0;
     thread->blocked_syscall = 0;
+    atomic_init(&thread->blocked_wait_kind, PROS_THREAD_WAIT_NONE);
+    atomic_init(&thread->wait_wake_pending, 0u);
     thread->context.r15 = 0;
     thread->context.r14 = 0;
     thread->context.r13 = 0;
@@ -1107,8 +1109,13 @@ int thread_init_user(struct pros_thread *thread, struct pros_process *process,
     uint64_t entry_physical = 0u, entry_flags = 0u;
     uint64_t stack_physical = 0u, stack_flags = 0u;
 
-    if (!thread || !process || process->exec_authorized != 1u ||
-        process_state(process) != PROS_PROCESS_READY ||
+    int init_authorized = process && process->exec_authorized == 1u &&
+        process_state(process) == PROS_PROCESS_READY;
+    int app_authorized = process &&
+        process->application_exec_authorized == 1u &&
+        process->spawn_staged == 1u &&
+        process_state(process) == PROS_PROCESS_NEW;
+    if (!thread || !process || (!init_authorized && !app_authorized) ||
         process->user_entry == 0u || process->user_stack_top == 0u ||
         process->user_stack_top >= 0x0000800000000000ULL ||
         (process->user_stack_top & 0xFULL) != 0u)
@@ -1144,7 +1151,10 @@ int thread_init_user(struct pros_thread *thread, struct pros_process *process,
     frame->user_ss = 0x23u;
     thread->interrupt_frame = frame;
     thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
-    process->exec_authorized = 0u;
+    if (init_authorized)
+        process->exec_authorized = 0u;
+    if (app_authorized)
+        process->application_exec_authorized = 0u;
     return 0;
 }
 
