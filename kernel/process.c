@@ -118,8 +118,14 @@ static int process_is_registered_locked(const struct pros_process *process)
 static struct pros_process *process_lookup_locked(uint64_t pid)
 {
     for (struct pros_process *it = process_list; it; it = it->next) {
-        if (it->pid == pid &&
-            __atomic_load_n(&it->state, __ATOMIC_ACQUIRE) != PROS_PROCESS_DEAD &&
+        uint32_t state = __atomic_load_n(&it->state, __ATOMIC_ACQUIRE);
+        /*
+         * NEW processes reserve their PID while the image and initial CPL3
+         * thread are constructed. Do not expose those incomplete processes
+         * through borrowed or retained PID lookup.
+         */
+        if (it->pid == pid && state != PROS_PROCESS_NEW &&
+            state != PROS_PROCESS_DEAD &&
             __atomic_load_n(&it->reaping, __ATOMIC_ACQUIRE) == 0u)
             return it;
     }
@@ -1466,12 +1472,87 @@ struct pros_process *process_current_retain(void)
 
 static int process_selftest_run(void)
 {
+    struct pros_process staged;
+    struct pros_process duplicate_candidate;
     struct pros_process parent;
     struct pros_process child;
     int32_t exit_code = 0;
+    int staged_registered = 0;
+    int duplicate_created = 0;
+    int staged_error = 0;
 
     if (process_manager_init() != 0)
         return -1;
+
+    /*
+     * A staged NEW process reserves its PID but is not visible to normal
+     * lookup callers. Exercise borrowed and retained lookup, then attempt a
+     * duplicate process_create. Its PID preflight must reject before it
+     * initializes (and therefore overwrites) the caller's candidate storage.
+     */
+    if (process_init(&staged, 1000u, PROS_SECURITY_LIMITED) != 0)
+        return -20;
+    if (process_register(&staged) != 0) {
+        (void)process_release_resources(&staged);
+        return -20;
+    }
+    staged_registered = 1;
+    if (process_state(&staged) != PROS_PROCESS_NEW ||
+        process_lookup(staged.pid) != 0 ||
+        process_lookup_retain(staged.pid) != 0) {
+        staged_error = -21;
+        goto staged_cleanup;
+    }
+
+    /* process_create() must reject the reserved PID before process_init()
+     * can clear caller-owned storage. A return-code-only assertion would miss
+     * an implementation that initializes the candidate and rejects it later. */
+    memset(&duplicate_candidate, 0xA5, sizeof(duplicate_candidate));
+    int duplicate_rc = process_create(0, &duplicate_candidate, staged.pid,
+                                      PROS_SECURITY_LIMITED);
+    if (duplicate_rc == 0)
+        duplicate_created = 1;
+    for (size_t i = 0; i < sizeof(duplicate_candidate); ++i) {
+        if (((const unsigned char *)&duplicate_candidate)[i] != 0xA5u) {
+            staged_error = -24;
+            goto staged_cleanup;
+        }
+    }
+    if (duplicate_created) {
+        staged_error = -23;
+        goto staged_cleanup;
+    }
+    if (process_state(&staged) != PROS_PROCESS_NEW ||
+        process_lookup(staged.pid) != 0 ||
+        staged.address_space.root == 0) {
+        staged_error = -23;
+        goto staged_cleanup;
+    }
+
+    staged.state = PROS_PROCESS_DEAD;
+    if (process_release_resources(&staged) != 0 ||
+        process_unregister(&staged) != 0) {
+        staged_error = -22;
+        goto staged_cleanup;
+    }
+    staged_registered = 0;
+    goto staged_complete;
+
+staged_cleanup:
+    if (duplicate_created) {
+        duplicate_candidate.state = PROS_PROCESS_DEAD;
+        if (process_release_resources(&duplicate_candidate) == 0)
+            (void)process_unregister(&duplicate_candidate);
+    }
+    if (staged_registered) {
+        staged.state = PROS_PROCESS_DEAD;
+        if (process_release_resources(&staged) == 0)
+            (void)process_unregister(&staged);
+    }
+    return staged_error;
+
+staged_complete:
+
     if (process_create(0, &parent, 1001u, PROS_SECURITY_SUPER) != 0)
         return -2;
     if (parent.state != PROS_PROCESS_READY ||
