@@ -9486,6 +9486,8 @@ int prosenjitfs_selftest(void)
         struct pros_process *previous = process_current();
         struct pros_vfs_file setup_file = {0};
         struct pros_vfs_file exec_file = {0};
+        struct pros_vfs_file snapshot_write_file = {0};
+        struct pros_vfs_exec_snapshot exec_snapshot = {0};
         struct pros_vfs_file held_file = {0};
         struct pros_vfs_file held_read_file = {0};
         struct pros_vfs_file denied_file = {0};
@@ -9544,6 +9546,65 @@ int prosenjitfs_selftest(void)
             goto pfs_permission_test_cleanup;
         }
         process_set_current(&actor);
+        /*
+         * Exercise the real ProsenjitFS snapshot callback, not only the VFS
+         * fake provider. The detached image must remain stable after the
+         * backing inode is overwritten through a second open handle.
+         */
+        {
+            static const uint8_t original_image[] = {
+                0x7Fu, 0x45u, 0x4Cu, 0x46u, 0x01u, 0x02u, 0x03u, 0x04u
+            };
+            static const uint8_t replacement_image[] = {
+                0xAAu, 0xBBu, 0xCCu, 0xDDu, 0x10u, 0x20u, 0x30u, 0x40u
+            };
+            uint32_t image_written = 0u;
+            uint32_t replacement_written = 0u;
+
+            if (vfs_file_open(&fs.mount, "/permission-target",
+                              PROS_VFS_O_WRITE, &snapshot_write_file) !=
+                    PROS_VFS_OK ||
+                vfs_file_write(&snapshot_write_file, original_image,
+                               sizeof(original_image), &image_written) !=
+                    PROS_VFS_OK ||
+                image_written != sizeof(original_image) ||
+                vfs_file_close(&snapshot_write_file) != PROS_VFS_OK) {
+                test_rc = 6501u;
+                goto pfs_permission_test_cleanup;
+            }
+            if (vfs_file_open(&fs.mount, "/permission-target",
+                              PROS_VFS_O_READ | PROS_VFS_O_EXEC,
+                              &exec_file) != PROS_VFS_OK ||
+                vfs_file_exec_snapshot(&exec_file,
+                                       PROS_VFS_EXEC_SNAPSHOT_MAX,
+                                       &exec_snapshot) != PROS_VFS_OK ||
+                !exec_snapshot.data ||
+                exec_snapshot.size != sizeof(original_image) ||
+                memcmp(exec_snapshot.data, original_image,
+                       sizeof(original_image)) != 0) {
+                test_rc = 6502u;
+                goto pfs_permission_test_cleanup;
+            }
+            if (vfs_file_open(&fs.mount, "/permission-target",
+                              PROS_VFS_O_WRITE, &snapshot_write_file) !=
+                    PROS_VFS_OK ||
+                vfs_file_write(&snapshot_write_file, replacement_image,
+                               sizeof(replacement_image),
+                               &replacement_written) != PROS_VFS_OK ||
+                replacement_written != sizeof(replacement_image) ||
+                vfs_file_close(&snapshot_write_file) != PROS_VFS_OK ||
+                memcmp(exec_snapshot.data, original_image,
+                       sizeof(original_image)) != 0) {
+                test_rc = 6503u;
+                goto pfs_permission_test_cleanup;
+            }
+            vfs_exec_snapshot_release(&exec_snapshot);
+            if (exec_snapshot.data || exec_snapshot.size != 0u ||
+                vfs_file_close(&exec_file) != PROS_VFS_OK) {
+                test_rc = 6504u;
+                goto pfs_permission_test_cleanup;
+            }
+        }
         /* A real ProsenjitFS vnode must authorize READ|EXEC for its owner. */
         if (vfs_file_open(&fs.mount, "/permission-target",
                           PROS_VFS_O_READ | PROS_VFS_O_EXEC,
