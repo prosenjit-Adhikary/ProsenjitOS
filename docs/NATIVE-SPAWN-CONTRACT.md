@@ -170,3 +170,10 @@ cancellation. See `docs/PROCESS-BLOCKING-WAIT-DESIGN.md`.
 Focused self-tests cover the live-child EAGAIN path, invalid status destination preserving
 the zombie, and CPL0 rejection of the public syscall. Exact-head CI is required before
 this integration can be considered verified.
+
+
+## Native application launch through the public ABI — 2026-12-31
+
+The #777 descendant now exercises the full positive CPL3 launch lifecycle through syscall ID 17, not merely request rejection or child publication. The test launches the exact VFS-backed ELF through the public ABI, returns to the kernel, lets the scheduler execute that syscall-created child at CPL3, validates argc/argv/envp byte-for-byte, requires child exit status 37, and reaps it through the direct-child wait path. ISO QEMU and Native BIOS QEMU now require a dedicated marker for this end-to-end case.
+
+This remains a synthetic trusted-provider fixture. Production publisher-key provisioning, a verified app package trust source, ProsenjitFS/FatFs executable trust, SMP-safe process publication/reap, and a complete userspace application manager remain separate gates. The init-purpose Ed25519 trust key is not reused for application publishers.
