@@ -20,6 +20,7 @@ static _Atomic uint32_t reap_calls;
 static _Atomic uint32_t destroy_calls;
 static _Atomic int fail_next_thread_reap;
 static _Atomic int fail_vnode_put_countdown;
+static _Atomic int fail_next_address_space_destroy;
 
 static _Atomic int claim_result;
 static _Atomic int lookup_result;
@@ -153,6 +154,9 @@ int address_space_destroy_reserve(struct pros_address_space *space)
 int address_space_destroy_reserved(struct pros_address_space *space)
 {
     if (!space || !space->root || !space->destroying)
+        return -1;
+    if (atomic_exchange_explicit(&fail_next_address_space_destroy, 0,
+                                 memory_order_acq_rel))
         return -1;
     space->root = 0;
     atomic_fetch_add_explicit(&destroy_calls, 1u, memory_order_relaxed);
@@ -393,10 +397,27 @@ int main(void)
             fprintf(stderr, "partial vnode release did not retain retry state\\n");
             return 1;
         }
+        atomic_store_explicit(&fail_next_address_space_destroy, 1,
+                              memory_order_release);
+        wait_rc = process_wait(&root_owner, 2007u, &observed);
+        if (wait_rc != -4 || observed != -1 ||
+            process_state(&root_child) != PROS_PROCESS_ZOMBIE ||
+            __atomic_load_n(&root_child.address_space_reap_reserved,
+                            __ATOMIC_ACQUIRE) != 1u ||
+            __atomic_load_n(&root_child.reap_resources_released,
+                            __ATOMIC_ACQUIRE) != 0u ||
+            root_child.root_vnode || root_child.cwd_vnode ||
+            root_child.root_mount ||
+            root_child.address_space.root == 0 ||
+            rootfs_test_root.refcount != 3u) {
+            fprintf(stderr, "destroy failure did not retain retryable process state\\n");
+            return 1;
+        }
         wait_rc = process_wait(&root_owner, 2007u, &observed);
         if (wait_rc != 0 || observed != 71 ||
             rootfs_test_root.refcount != 3u ||
-            root_child.address_space_reap_reserved != 0u) {
+            root_child.address_space_reap_reserved != 0u ||
+            root_child.reap_resources_released != 1u) {
             fprintf(stderr,
                 "child root reap retry failed: wait=%d exit=%d refs=%u state=%u reap=%u root=%p cwd=%p as=%p\\n",
                 wait_rc, observed, rootfs_test_root.refcount,
@@ -664,7 +685,7 @@ int main(void)
         return 1;
 
     if (atomic_load_explicit(&terminate_calls, memory_order_acquire) != 8u ||
-        atomic_load_explicit(&reap_calls, memory_order_acquire) != 10u ||
+        atomic_load_explicit(&reap_calls, memory_order_acquire) != 11u ||
         atomic_load_explicit(&destroy_calls, memory_order_acquire) != 8u) {
         fprintf(stderr, "resource teardown accounting mismatch\n");
         return 1;
