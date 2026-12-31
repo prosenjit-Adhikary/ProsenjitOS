@@ -773,6 +773,36 @@ int process_create(struct pros_process *parent,
     return 0;
 }
 
+int process_create_auto(struct pros_process *parent,
+                        struct pros_process *child,
+                        uint32_t security_level,
+                        uint64_t *pid_out)
+{
+    uint64_t pid;
+    if (pid_out)
+        *pid_out = 0u;
+    if (!child || !pid_out || !process_registry_cpu_allowed())
+        return -1;
+
+    /*
+     * Reserve a monotonically increasing PID under the registry lock before
+     * allocating the child. Failed launches may leave gaps; reuse is forbidden.
+     */
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    pid = next_pid;
+    if (pid == 0u || pid == UINT64_MAX) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return -1;
+    }
+    next_pid = pid + 1u;
+    pros_ticket_lock_release(&process_registry_lock, flags);
+
+    if (process_create(parent, child, pid, security_level) != 0)
+        return -1;
+    *pid_out = pid;
+    return 0;
+}
+
 /*
  * Keep a timed-out process in RETRYABLE reaping state. Its run-queue admission
  * remains closed, but a later supervisor retry can finish the same teardown
