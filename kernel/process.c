@@ -981,7 +981,7 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code)
     if (handle_table_validate(&child->handles, PROSENJIT_CAP_RIGHTS_ALL) != 0 ||
         ((__atomic_load_n(&child->address_space_reap_reserved,
                            __ATOMIC_ACQUIRE) == 0u &&
-          address_space_can_destroy(&child->address_space) != 0) ||
+          address_space_can_reserve_destroy(&child->address_space) != 0) ||
          (__atomic_load_n(&child->address_space_reap_reserved,
                           __ATOMIC_ACQUIRE) != 0u &&
           (!child->address_space.root ||
