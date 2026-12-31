@@ -92,6 +92,8 @@ struct pros_process_spawn_slot {
     struct pros_vfs_file image_file;
     struct pros_vfs_file manifest_file;
     struct pros_vfs_exec_snapshot image_snapshot;
+    uint8_t manifest_bytes[PROS_APP_MANIFEST_BYTES + 1u];
+    uint32_t manifest_length;
     uint64_t owner_pid;
     uint64_t pid;
     uint64_t cleanup_token;
