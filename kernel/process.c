@@ -987,7 +987,9 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code)
           (!child->address_space.root ||
            __atomic_load_n(&child->address_space.destroying,
                            __ATOMIC_ACQUIRE) == 0u))) ||
-        ((child->root_vnode == NULL) != (child->cwd_vnode == NULL)) ||
+        (__atomic_load_n(&child->address_space_reap_reserved,
+                          __ATOMIC_ACQUIRE) == 0u &&
+         ((child->root_vnode == NULL) != (child->cwd_vnode == NULL))) ||
         (child->root_vnode &&
          (!child->root_vnode->initialized || !child->root_vnode->ops ||
           child->root_vnode->mount != child->root_mount ||
