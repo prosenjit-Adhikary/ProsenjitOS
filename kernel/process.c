@@ -1168,6 +1168,222 @@ int process_wait_block_current(struct pros_process *parent, uint64_t pid,
     return 0;
 }
 
+static uint32_t process_spawn_string_length(const char *value, uint32_t maximum)
+{
+    if (!value) return UINT32_MAX;
+    for (uint32_t i = 0u; i <= maximum; ++i)
+        if (value[i] == '\0') return i;
+    return UINT32_MAX;
+}
+
+/* Caller holds process_registry_lock. */
+static int process_spawn_pid_in_use_locked(uint64_t pid)
+{
+    for (struct pros_process *it = process_list; it; it = it->next)
+        if (it->pid == pid) return 1;
+    for (uint32_t i = 0u; i < PROS_PROCESS_SPAWN_SLOT_COUNT; ++i)
+        if (process_spawn_slots[i].used && process_spawn_slots[i].pid == pid)
+            return 1;
+    return 0;
+}
+
+static int process_spawn_slot_reserve(struct pros_process *parent,
+                                      struct pros_process_spawn_slot **slot_out)
+{
+    struct pros_process_spawn_slot *slot = 0;
+    uint64_t flags;
+    if (!parent || !slot_out) return -1;
+    *slot_out = 0;
+    flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (!process_is_registered_locked(parent) || !process_is_active(parent) ||
+        __atomic_load_n(&parent->reaping, __ATOMIC_ACQUIRE) != 0u ||
+        parent != process_current()) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return -1;
+    }
+    for (uint32_t i = 0u; i < PROS_PROCESS_SPAWN_SLOT_COUNT; ++i)
+        if (!process_spawn_slots[i].used) { slot = &process_spawn_slots[i]; break; }
+    if (!slot || next_pid == 0u || next_pid == UINT64_MAX) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return -1;
+    }
+    uint64_t pid = next_pid;
+    while (process_spawn_pid_in_use_locked(pid)) {
+        if (pid >= UINT64_MAX - 1u) {
+            pros_ticket_lock_release(&process_registry_lock, flags);
+            return -1;
+        }
+        ++pid;
+    }
+    if (pid >= UINT64_MAX - 1u) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return -1;
+    }
+    memset(slot, 0, sizeof(*slot));
+    slot->used = 1u;
+    slot->owner_pid = parent->pid;
+    slot->pid = pid;
+    next_pid = pid + 1u;
+    *slot_out = slot;
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    return 0;
+}
+
+static int process_spawn_close_files(struct pros_process_spawn_slot *slot)
+{
+    int first_error = 0;
+    if (!slot) return -1;
+    if (slot->manifest_open) {
+        int rc = vfs_file_close(&slot->manifest_file);
+        if (rc == PROS_VFS_OK) slot->manifest_open = 0u;
+        else first_error = rc;
+    }
+    if (slot->image_open) {
+        int rc = vfs_file_close(&slot->image_file);
+        if (rc == PROS_VFS_OK) slot->image_open = 0u;
+        else if (!first_error) first_error = rc;
+    }
+    return first_error;
+}
+
+static void process_spawn_slot_clear(struct pros_process_spawn_slot *slot)
+{
+    if (!slot) return;
+    vfs_exec_snapshot_release(&slot->image_snapshot);
+    volatile uint8_t *manifest = slot->manifest_bytes;
+    for (uint32_t i = 0u; i < sizeof(slot->manifest_bytes); ++i)
+        manifest[i] = 0u;
+    __asm__ volatile ("" : : "r"(slot) : "memory");
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (!slot->process_registered && !slot->cleanup_busy)
+        memset(slot, 0, sizeof(*slot));
+    pros_ticket_lock_release(&process_registry_lock, flags);
+}
+
+static int process_spawn_cleanup_defer(struct pros_process_spawn_slot *slot,
+                                       uint64_t *token_out)
+{
+    uint64_t flags;
+    if (!slot || !token_out) return -1;
+    *token_out = 0u;
+    flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (!slot->used || slot->cleanup_pending || slot->cleanup_busy ||
+        process_spawn_next_token == 0u || process_spawn_next_token >= 0xFFFFFFFFULL) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        return -1;
+    }
+    slot->cleanup_token = PROS_PROCESS_SPAWN_CLEANUP_TOKEN_BASE |
+                          process_spawn_next_token++;
+    slot->cleanup_pending = 1u;
+    *token_out = slot->cleanup_token;
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    return 0;
+}
+
+int process_spawn_cleanup_retry(struct pros_process *parent, uint64_t token)
+{
+    struct pros_process_spawn_slot *slot = 0;
+    uint64_t flags;
+    int rc;
+    if (!parent || !token || !process_registry_cpu_allowed() ||
+        process_authorization_retain(parent) != 0) return -1;
+    flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (parent != process_current()) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        (void)object_release(&parent->object);
+        return -1;
+    }
+    for (uint32_t i = 0u; i < PROS_PROCESS_SPAWN_SLOT_COUNT; ++i) {
+        struct pros_process_spawn_slot *candidate = &process_spawn_slots[i];
+        if (candidate->used && candidate->cleanup_pending &&
+            candidate->cleanup_token == token && candidate->owner_pid == parent->pid) {
+            if (candidate->cleanup_busy) {
+                pros_ticket_lock_release(&process_registry_lock, flags);
+                (void)object_release(&parent->object);
+                return -2;
+            }
+            candidate->cleanup_busy = 1u;
+            slot = candidate;
+            break;
+        }
+    }
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    if (!slot) {
+        (void)object_release(&parent->object);
+        return -1;
+    }
+    rc = process_spawn_close_files(slot);
+    if (rc == 0) {
+        vfs_exec_snapshot_release(&slot->image_snapshot);
+        volatile uint8_t *bytes = slot->manifest_bytes;
+        for (uint32_t i = 0u; i < sizeof(slot->manifest_bytes); ++i) bytes[i] = 0u;
+    }
+    flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (rc == 0) memset(slot, 0, sizeof(*slot));
+    else slot->cleanup_busy = 0u;
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    (void)object_release(&parent->object);
+    return rc == 0 ? 0 : -2;
+}
+
+static int process_spawn_register_staged(struct pros_process_spawn_slot *slot,
+                                         struct pros_process *parent)
+{
+    struct pros_process *child;
+    struct pros_vfs_vnode *undo_root = 0;
+    uint64_t flags;
+    int rc = -1;
+    if (!slot || !parent || !slot->used || !slot->pid) return -1;
+    child = &slot->process;
+    if (process_init(child, slot->pid, PROS_SECURITY_LIMITED) != 0) return -1;
+    slot->process_initialized = 1u;
+    child->uid = parent->uid;
+    child->gid = parent->gid;
+    child->fs_uid = parent->fs_uid;
+    child->fs_gid = parent->fs_gid;
+    child->fs_identity_valid = parent->fs_identity_valid;
+    child->parent = parent;
+    child->parent_pid = parent->pid;
+    atomic_store_explicit(&child->spawn_staged, 1u, memory_order_release);
+    child->application_exec_authorized = 1u;
+    flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (!process_is_registered_locked(parent) || !process_is_active(parent) ||
+        __atomic_load_n(&parent->reaping, __ATOMIC_ACQUIRE) != 0u ||
+        !parent->root_mount || !parent->root_mount->active ||
+        !parent->root_vnode || !parent->cwd_vnode ||
+        parent->root_vnode->mount != parent->root_mount ||
+        parent->cwd_vnode->mount != parent->root_mount ||
+        parent->root_vnode->type != PROS_VFS_NODE_DIRECTORY ||
+        parent->cwd_vnode->type != PROS_VFS_NODE_DIRECTORY ||
+        vfs_vnode_get(parent->root_vnode) != PROS_VFS_OK) {
+        rc = -1;
+    } else if (vfs_vnode_get(parent->cwd_vnode) != PROS_VFS_OK) {
+        undo_root = parent->root_vnode;
+        rc = -1;
+    } else {
+        child->root_mount = parent->root_mount;
+        child->root_vnode = parent->root_vnode;
+        child->cwd_vnode = parent->cwd_vnode;
+        rc = process_register_locked(child);
+        if (rc == 0) slot->process_registered = 1u;
+        else {
+            child->root_mount = 0;
+            child->root_vnode = 0;
+            child->cwd_vnode = 0;
+            undo_root = parent->root_vnode;
+            (void)vfs_vnode_put(parent->cwd_vnode);
+        }
+    }
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    if (undo_root) (void)vfs_vnode_put(undo_root);
+    if (rc != 0) {
+        (void)process_release_resources(child);
+        slot->process_initialized = 0u;
+        return -1;
+    }
+    return 0;
+}
+
 void process_cancel_child_wait(struct pros_thread *thread)
 {
     if (!thread || !process_registry_cpu_allowed())
