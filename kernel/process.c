@@ -1566,6 +1566,28 @@ static int process_selftest_run(void)
         __atomic_load_n(&child.object.refcount, __ATOMIC_ACQUIRE) != 1u)
         return -6;
 
+    /* Exercise the serialized execution lifecycle and its unload gate. */
+    if (process_exec_load_begin(&child) != 0 ||
+        process_exec_state(&child) != PROS_EXEC_LOADING ||
+        process_exit(&child, 41) == 0 ||
+        process_exec_state(&child) != PROS_EXEC_LOADING ||
+        process_exec_load_finish(&child, 0) != 0 ||
+        process_exec_state(&child) != PROS_EXEC_EMPTY)
+        return -60;
+    if (process_exec_load_begin(&child) != 0 ||
+        process_exec_load_finish(&child, 1) != 0 ||
+        process_exec_state(&child) != PROS_EXEC_AUTHORIZED ||
+        process_exec_user_claim(&child) != 0 ||
+        process_exec_state(&child) != PROS_EXEC_PUBLISHING ||
+        process_exec_user_finish(&child) != 0 ||
+        process_exec_state(&child) != PROS_EXEC_SPENT)
+        return -61;
+    if (process_exec_unload_begin(&child) != 0 ||
+        process_exec_state(&child) != PROS_EXEC_UNLOADING ||
+        process_exec_unload_finish(&child, 1) != 0 ||
+        process_exec_state(&child) != PROS_EXEC_SPENT)
+        return -62;
+
     /* Quarantine must prevent an ordinary state transition from escaping
      * the security-enforced BLOCKED state. */
     child.quarantined = 1u;
