@@ -27,6 +27,12 @@ enum pros_interrupt_frame_kind {
     PROS_INTERRUPT_FRAME_USER = 2,
 };
 
+enum pros_thread_wait_kind {
+    PROS_THREAD_WAIT_NONE = 0,
+    PROS_THREAD_WAIT_IPC = 1,
+    PROS_THREAD_WAIT_CHILD = 2,
+};
+
 struct pros_cpu_context {
     uint64_t r15, r14, r13, r12;
     uint64_t rbx, rbp;
@@ -69,6 +75,8 @@ struct pros_thread {
     /* Holds the IPC channel through wakeup until receive retry or teardown. */
     struct pros_object *blocked_object;
     uint64_t blocked_syscall;
+    _Atomic uint32_t blocked_wait_kind;
+    _Atomic uint32_t wait_wake_pending;
     struct pros_thread *next;
     struct pros_thread *prev;
     struct pros_thread *registry_next;
