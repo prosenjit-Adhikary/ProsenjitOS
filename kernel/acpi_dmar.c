@@ -1,7 +1,7 @@
 #include "acpi_dmar.h"
 
 #define ACPI_HEADER_SIZE 36u
-#define DMAR_HEADER_SIZE 40u
+#define DMAR_HEADER_SIZE 48u
 #define DMAR_DRHD 0u
 #define DMAR_RMRR 1u
 #define DMAR_SCOPE_HEADER 6u
@@ -87,8 +87,12 @@ int pros_acpi_dmar_parse(const void *table, size_t available,
         return PROS_DMAR_EFORMAT;
     if (!checksum_ok(p, length))
         return PROS_DMAR_ECHECKSUM;
-    if ((p[37u] & 0xFCu) != 0u || p[38u] != 0u || p[39u] != 0u)
+    if ((p[37u] & 0xFCu) != 0u)
         return PROS_DMAR_EFORMAT;
+    /* ACPI DMAR has ten reserved bytes after Host Address Width and Flags. */
+    for (size_t i = 38u; i < DMAR_HEADER_SIZE; ++i)
+        if (p[i] != 0u)
+            return PROS_DMAR_EFORMAT;
     result.host_address_width = p[36u];
     result.interrupt_remapping = (uint8_t)((p[37u] >> 0) & 1u);
     result.x2apic_opt_out = (uint8_t)((p[37u] >> 1) & 1u);
