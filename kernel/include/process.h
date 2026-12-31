@@ -24,6 +24,7 @@ enum pros_process_state {
     PROS_PROCESS_BLOCKED = 3,
     PROS_PROCESS_ZOMBIE = 4,
     PROS_PROCESS_DEAD = 5,
+    PROS_PROCESS_EXITING = 6,
 };
 
 enum pros_security_level {
@@ -56,7 +57,8 @@ struct pros_process {
     uint8_t application_exec_authorized;
     uint8_t spawn_staged;
     uint8_t termination_requested;
-    uint8_t security_reserved[2];
+    uint8_t exit_work_queued;
+    uint8_t security_reserved[1];
     /* Process-owned VFS context; root/cwd vnode refs pin the mount lifetime. */
     struct pros_vfs_mount *root_mount;
     struct pros_vfs_vnode *root_vnode;
@@ -98,10 +100,12 @@ int process_spawn_path(struct pros_process *parent,
                        const char *manifest_path,
                        const char *const *argv, uint32_t argc,
                        const char *const *envp, uint32_t envc,
-                       uint64_t *pid_out);
+                       uint64_t *pid_out, uint64_t *cleanup_token_out);
 int process_terminate_child(struct pros_process *parent,
                             uint64_t pid, int32_t exit_code);
 int process_loader_selftest(void);
+int process_loader_worker_init(void);
+int process_request_user_exit(struct pros_process *process, int32_t exit_code);
 
 int process_create(struct pros_process *parent,
                    struct pros_process *child,
