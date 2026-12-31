@@ -564,6 +564,32 @@ int pros_elf_selftest(void)
 
     if (pros_elf_validate(image, data_off + 4) != PROS_ELF_OK) return -1;
 
+    /* Segment memory and aggregate mapped-page ceilings are hard limits. */
+    ph[0].memsz = ELF_MAX_SEGMENT_MEMORY + 1u;
+    if (pros_elf_validate(image, data_off + 4) != PROS_ELF_EBOUNDS)
+        return -101;
+    ph[0].memsz = ELF_PAGE;
+    ph[0].vaddr = PROSENJIT_USER_STACK_GUARD_VA;
+    if (pros_elf_validate(image, data_off + 4) != PROS_ELF_ECONFLICT)
+        return -102;
+    ph[0].vaddr = ELF_TEST_CODE_VA;
+
+    /* A sparse image cannot reserve an unbounded virtual address span. */
+    eh->phnum = 2u;
+    ph[1] = ph[0];
+    ph[1].vaddr = ELF_TEST_CODE_VA + ELF_MAX_VIRTUAL_SPAN + ELF_PAGE;
+    ph[1].offset = data_off;
+    ph[1].filesz = 0u;
+    ph[1].memsz = ELF_PAGE;
+    ph[1].align = 0u;
+    if (pros_elf_validate(image, data_off + 4) != PROS_ELF_EBOUNDS)
+        return -103;
+    eh->phnum = 1u;
+    ph[0].vaddr = ELF_TEST_CODE_VA;
+    ph[0].filesz = 4u;
+    ph[0].memsz = ELF_PAGE;
+    ph[0].align = ELF_PAGE;
+
     /* PT_LOAD page-congruence regression: p_align=1 does not waive the
      * mandatory p_vaddr/p_offset congruence modulo page size. */
     ph[0].align = 1;
