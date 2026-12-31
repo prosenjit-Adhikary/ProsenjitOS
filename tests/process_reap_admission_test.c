@@ -24,6 +24,9 @@ static _Atomic int claim_result;
 static _Atomic int lookup_result;
 static _Atomic uint32_t exec_claim_successes;
 static _Atomic uint32_t exec_claim_failures;
+static _Atomic int exec_unload_result;
+static _Atomic int exec_exit_result;
+static int exec_exit_code;
 static struct pros_process *exec_claim_target;
 static struct pros_process *race_parent;
 static struct pros_process *race_child;
@@ -226,6 +229,62 @@ static void *exec_claim_worker(void *unused)
     return 0;
 }
 
+static void *exec_unload_worker(void *unused)
+{
+    (void)unused;
+    atomic_store_explicit(&exec_unload_result,
+                          process_exec_unload_begin(exec_claim_target),
+                          memory_order_release);
+    return 0;
+}
+
+static void *exec_exit_worker(void *unused)
+{
+    (void)unused;
+    atomic_store_explicit(&exec_exit_result,
+                          process_exit(exec_claim_target, exec_exit_code),
+                          memory_order_release);
+    return 0;
+}
+
+/* Queue both competitors behind a held registry ticket in the requested
+ * order. Waiting for two then three tickets proves the order is established
+ * before the owner unlocks; this is a deterministic interleaving, not stress.
+ */
+static int run_exec_ordered_pair(
+    struct pros_process *target,
+    void *(*first_worker)(void *),
+    void *(*second_worker)(void *))
+{
+    pthread_t first;
+    pthread_t second;
+    int first_created = 0;
+    int second_created = 0;
+    int rc = -1;
+    uint64_t flags;
+
+    exec_claim_target = target;
+    flags = process_test_registry_lock();
+    if (pthread_create(&first, 0, first_worker, 0) != 0)
+        goto out;
+    first_created = 1;
+    if (wait_for_waiters(2u) != 0)
+        goto out;
+    if (pthread_create(&second, 0, second_worker, 0) != 0)
+        goto out;
+    second_created = 1;
+    if (wait_for_waiters(3u) != 0)
+        goto out;
+    rc = 0;
+out:
+    process_test_registry_unlock(flags);
+    if (first_created && pthread_join(first, 0) != 0)
+        rc = -1;
+    if (second_created && pthread_join(second, 0) != 0)
+        rc = -1;
+    return rc;
+}
+
 static void *lookup_worker(void *unused)
 {
     (void)unused;
@@ -276,6 +335,10 @@ int main(void)
 {
     struct pros_process child_external;
     struct pros_process child_gate;
+    struct pros_process child_exec_claim_unload;
+    struct pros_process child_exec_unload_claim;
+    struct pros_process child_exec_publish_exit;
+    struct pros_process child_exec_exit_publish;
     struct pros_process child_race;
     struct pros_process child_remote;
     struct pros_process child_timeout;
@@ -619,6 +682,97 @@ int main(void)
         observed != 77)
         return 1;
 
+    /* N-18b publication wins: unload must lose while PUBLISHING is active. */
+    if (setup_child(&child_exec_claim_unload, 2008u) != 0)
+        return 1;
+    atomic_store_explicit(&child_exec_claim_unload.exec_state,
+                          PROS_EXEC_AUTHORIZED, memory_order_release);
+    atomic_store_explicit(&exec_claim_successes, 0u, memory_order_relaxed);
+    atomic_store_explicit(&exec_claim_failures, 0u, memory_order_relaxed);
+    atomic_store_explicit(&exec_unload_result, -99, memory_order_relaxed);
+    if (run_exec_ordered_pair(&child_exec_claim_unload,
+                              exec_claim_worker, exec_unload_worker) != 0 ||
+        atomic_load_explicit(&exec_claim_successes, memory_order_acquire) != 1u ||
+        atomic_load_explicit(&exec_claim_failures, memory_order_acquire) != 0u ||
+        atomic_load_explicit(&exec_unload_result, memory_order_acquire) == 0 ||
+        process_exec_state(&child_exec_claim_unload) != PROS_EXEC_PUBLISHING ||
+        process_exec_user_finish(&child_exec_claim_unload) != 0 ||
+        process_exec_state(&child_exec_claim_unload) != PROS_EXEC_SPENT ||
+        process_exec_unload_begin(&child_exec_claim_unload) != 0 ||
+        process_exec_unload_finish(&child_exec_claim_unload, 1) != 0 ||
+        process_exec_state(&child_exec_claim_unload) != PROS_EXEC_EMPTY) {
+        fprintf(stderr, "N-18b publication-first ordering failed\\n");
+        return 1;
+    }
+
+    /* N-18b unload wins: first-thread publication must be denied. */
+    if (setup_child(&child_exec_unload_claim, 2009u) != 0)
+        return 1;
+    atomic_store_explicit(&child_exec_unload_claim.exec_state,
+                          PROS_EXEC_AUTHORIZED, memory_order_release);
+    atomic_store_explicit(&exec_claim_successes, 0u, memory_order_relaxed);
+    atomic_store_explicit(&exec_claim_failures, 0u, memory_order_relaxed);
+    atomic_store_explicit(&exec_unload_result, -99, memory_order_relaxed);
+    if (run_exec_ordered_pair(&child_exec_unload_claim,
+                              exec_unload_worker, exec_claim_worker) != 0 ||
+        atomic_load_explicit(&exec_unload_result, memory_order_acquire) != 0 ||
+        atomic_load_explicit(&exec_claim_successes, memory_order_acquire) != 0u ||
+        atomic_load_explicit(&exec_claim_failures, memory_order_acquire) != 1u ||
+        process_exec_state(&child_exec_unload_claim) != PROS_EXEC_UNLOADING ||
+        process_exec_unload_finish(&child_exec_unload_claim, 1) != 0 ||
+        process_exec_state(&child_exec_unload_claim) != PROS_EXEC_EMPTY) {
+        fprintf(stderr, "N-18b unload-first ordering failed\\n");
+        return 1;
+    }
+
+    /* N-18c publication wins: process exit cannot cross PUBLISHING. */
+    if (setup_child(&child_exec_publish_exit, 2010u) != 0)
+        return 1;
+    atomic_store_explicit(&child_exec_publish_exit.exec_state,
+                          PROS_EXEC_AUTHORIZED, memory_order_release);
+    atomic_store_explicit(&exec_claim_successes, 0u, memory_order_relaxed);
+    atomic_store_explicit(&exec_claim_failures, 0u, memory_order_relaxed);
+    atomic_store_explicit(&exec_exit_result, -99, memory_order_relaxed);
+    exec_exit_code = 80;
+    if (run_exec_ordered_pair(&child_exec_publish_exit,
+                              exec_claim_worker, exec_exit_worker) != 0 ||
+        atomic_load_explicit(&exec_claim_successes, memory_order_acquire) != 1u ||
+        atomic_load_explicit(&exec_claim_failures, memory_order_acquire) != 0u ||
+        atomic_load_explicit(&exec_exit_result, memory_order_acquire) == 0 ||
+        process_exec_state(&child_exec_publish_exit) != PROS_EXEC_PUBLISHING ||
+        process_exec_user_finish(&child_exec_publish_exit) != 0 ||
+        process_exec_state(&child_exec_publish_exit) != PROS_EXEC_SPENT ||
+        process_exit(&child_exec_publish_exit, 80) != 0 ||
+        process_state(&child_exec_publish_exit) != PROS_PROCESS_ZOMBIE ||
+        process_exec_state(&child_exec_publish_exit) != PROS_EXEC_EMPTY ||
+        process_wait(&parent_process, 2010u, &observed) != 0 ||
+        observed != 80) {
+        fprintf(stderr, "N-18c publication-first ordering failed\\n");
+        return 1;
+    }
+
+    /* N-18c exit wins: a zombie process can never claim first-thread setup. */
+    if (setup_child(&child_exec_exit_publish, 2011u) != 0)
+        return 1;
+    atomic_store_explicit(&child_exec_exit_publish.exec_state,
+                          PROS_EXEC_AUTHORIZED, memory_order_release);
+    atomic_store_explicit(&exec_claim_successes, 0u, memory_order_relaxed);
+    atomic_store_explicit(&exec_claim_failures, 0u, memory_order_relaxed);
+    atomic_store_explicit(&exec_exit_result, -99, memory_order_relaxed);
+    exec_exit_code = 81;
+    if (run_exec_ordered_pair(&child_exec_exit_publish,
+                              exec_exit_worker, exec_claim_worker) != 0 ||
+        atomic_load_explicit(&exec_exit_result, memory_order_acquire) != 0 ||
+        atomic_load_explicit(&exec_claim_successes, memory_order_acquire) != 0u ||
+        atomic_load_explicit(&exec_claim_failures, memory_order_acquire) != 1u ||
+        process_state(&child_exec_exit_publish) != PROS_PROCESS_ZOMBIE ||
+        process_exec_state(&child_exec_exit_publish) != PROS_EXEC_EMPTY ||
+        process_wait(&parent_process, 2011u, &observed) != 0 ||
+        observed != 81) {
+        fprintf(stderr, "N-18c exit-first ordering failed\\n");
+        return 1;
+    }
+
     /*
      * Ticket order is deterministic: the claim waiter is queued first and
      * must publish reaping before the later retained lookup can enter.
@@ -682,9 +836,9 @@ int main(void)
         process_unregister(&parent_process) != 0)
         return 1;
 
-    if (atomic_load_explicit(&terminate_calls, memory_order_acquire) != 8u ||
-        atomic_load_explicit(&reap_calls, memory_order_acquire) != 9u ||
-        atomic_load_explicit(&destroy_calls, memory_order_acquire) != 8u) {
+    if (atomic_load_explicit(&terminate_calls, memory_order_acquire) != 10u ||
+        atomic_load_explicit(&reap_calls, memory_order_acquire) != 11u ||
+        atomic_load_explicit(&destroy_calls, memory_order_acquire) != 10u) {
         fprintf(stderr, "resource teardown accounting mismatch\n");
         return 1;
     }
