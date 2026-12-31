@@ -282,16 +282,16 @@ static int init_auth_issue(struct pros_init_authorization *a,
     uint32_t abi_major, uint32_t abi_minor)
 {
     if (!a || !target_process || !source_image || !verified_snapshot ||
-        !length || !digest || !sequence || !abi_major) {
-        init_auth_snapshot_free(verified_snapshot, length);
+        !length || !digest || !sequence || !abi_major)
         return -1;
-    }
     init_auth_handle_clear(a);
-    /* Pin the process object until this one-shot authorization is consumed or cleared. */
-    if (process_authorization_retain((struct pros_process *)target_process) != 0) {
-        init_auth_snapshot_free(verified_snapshot, length);
+    /*
+     * The caller retains snapshot ownership unless this function publishes a
+     * token successfully. Once active, the registry owns it until consume or
+     * explicit clear; the snapshot is never freed on an unsuccessful issue.
+     */
+    if (process_authorization_retain((struct pros_process *)target_process) != 0)
         return -3;
-    }
     init_auth_lock_acquire();
     uint32_t slot = PROS_INIT_AUTH_SLOTS;
     for (uint32_t i = 0u; i < PROS_INIT_AUTH_SLOTS; ++i) {
@@ -304,7 +304,6 @@ static int init_auth_issue(struct pros_init_authorization *a,
         init_auth_next_id == 0u || init_auth_next_id == UINT64_MAX) {
         init_auth_lock_release();
         (void)object_release((struct pros_object *)&target_process->object);
-        init_auth_snapshot_free(verified_snapshot, length);
         return -2;
     }
     uint64_t id = init_auth_next_id++;
@@ -385,12 +384,11 @@ int pros_init_authorization_consume(struct pros_init_authorization *a,
 }
 
 int pros_init_manifest_authorize(const struct pros_init_manifest *manifest,
-    struct pros_process *target_process, const uint8_t *image,
+    struct pros_process *target_process, uint8_t *image,
     uint64_t image_length, struct pros_init_authorization *authorization)
 {
     struct pros_init_manifest verified;
     uint8_t manifest_snapshot[PROS_INIT_MANIFEST_BYTES];
-    uint8_t *image_snapshot = 0;
 
     if (authorization)
         init_auth_handle_clear(authorization);
@@ -402,8 +400,12 @@ int pros_init_manifest_authorize(const struct pros_init_manifest *manifest,
         return PROS_INIT_MANIFEST_EINVAL;
 
     /*
-     * Parse and verify private copies. The manifest is fixed-size and the
-     * image snapshot is retained by the one-shot token until mapping finishes.
+     * The image arrived in a kernel-owned staging allocation. Verify it in
+     * place, then transfer its exclusive ownership into the one-shot token.
+     * The caller must not read, write, or free it after success. This avoids a
+     * second image-sized heap allocation while preserving the exact-byte
+     * evidence boundary: only this verifier can issue the token, and the
+     * caller relinquishes its sole image pointer before the loader maps it.
      */
     for (uint32_t i = 0u; i < PROS_INIT_MANIFEST_BYTES; ++i)
         manifest_snapshot[i] = manifest->canonical_bytes[i];
@@ -412,20 +414,11 @@ int pros_init_manifest_authorize(const struct pros_init_manifest *manifest,
     if (rc != PROS_INIT_MANIFEST_OK)
         return rc;
 
-    image_snapshot = (uint8_t *)kmalloc(image_length);
-    if (!image_snapshot)
-        return PROS_INIT_MANIFEST_ENOMEM;
-    for (uint64_t i = 0u; i < image_length; ++i)
-        image_snapshot[i] = image[i];
-
-    /* The exact bytes retained for mapping must be the bytes authenticated. */
-    rc = pros_init_manifest_verify(&verified, image_snapshot, image_length);
-    if (rc != PROS_INIT_MANIFEST_OK) {
-        init_auth_snapshot_free(image_snapshot, image_length);
+    rc = pros_init_manifest_verify(&verified, image, image_length);
+    if (rc != PROS_INIT_MANIFEST_OK)
         return rc;
-    }
 
-    if (init_auth_issue(authorization, target_process, image, image_snapshot,
+    if (init_auth_issue(authorization, target_process, image, image,
             image_length, verified.image_sha256, verified.release_sequence,
             verified.abi_major, verified.abi_minor) != 0)
         return PROS_INIT_MANIFEST_ECRYPTO;
