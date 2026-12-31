@@ -500,9 +500,19 @@ static int process_has_children(const struct pros_process *process) {
 static int process_release_resources(struct pros_process *process) {
     struct pros_vfs_vnode *vnode;
     if (!process) return -1;
+    /*
+     * process_wait() reserves before releasing anything. Private construction
+     * rollback and the in-kernel lifecycle selftest also use this helper while
+     * the process is unpublished and exclusively owned, so acquire the same
+     * reservation here when no caller has already done so.
+     */
     if (__atomic_load_n(&process->address_space_reap_reserved,
-                         __ATOMIC_ACQUIRE) != 1u)
-        return -1;
+                        __ATOMIC_ACQUIRE) == 0u) {
+        if (address_space_destroy_reserve(&process->address_space) != 0)
+            return -1;
+        __atomic_store_n(&process->address_space_reap_reserved, 1u,
+                         __ATOMIC_RELEASE);
+    }
     if (handle_table_close_all(&process->handles) != 0) return -1;
 
     /* Reap admission is exclusive here; drop each owned reference once. */
