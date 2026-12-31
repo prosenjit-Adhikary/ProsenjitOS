@@ -966,8 +966,7 @@ static int pfs_vnode_same_node(const struct pros_vfs_vnode *left,
     const struct pfs_vnode_data *b;
 
     if (!left || !right || !left->initialized || !right->initialized ||
-        left->mount != right->mount || left->ops != &pfs_vnode_ops ||
-        right->ops != &pfs_vnode_ops ||
+        left->mount != right->mount || left->ops != right->ops ||
         !left->private_data || !right->private_data)
         return 0;
     a = (const struct pfs_vnode_data *)left->private_data;
