@@ -1377,13 +1377,11 @@ struct pros_process *process_current_retain(void)
 static int process_selftest_run(void)
 {
     struct pros_process staged;
-    struct pros_process duplicate_pid;
+    struct pros_process duplicate_candidate;
     struct pros_process parent;
     struct pros_process child;
     int32_t exit_code = 0;
     int staged_registered = 0;
-    int duplicate_initialized = 0;
-    int duplicate_registered = 0;
     int staged_error = 0;
 
     if (process_manager_init() != 0)
@@ -1391,9 +1389,9 @@ static int process_selftest_run(void)
 
     /*
      * A staged NEW process reserves its PID but is not visible to normal
-     * lookup callers. Exercise both borrowed and retained lookup paths, then
-     * tear the fixture down through the ordinary dead-process unregister
-     * contract so the registry reference is proven to be released.
+     * lookup callers. Exercise borrowed and retained lookup, then attempt a
+     * duplicate process_create. Its PID preflight must reject before it
+     * initializes (and therefore overwrites) the caller's candidate storage.
      */
     if (process_init(&staged, 1000u, PROS_SECURITY_LIMITED) != 0)
         return -20;
@@ -1409,23 +1407,14 @@ static int process_selftest_run(void)
         goto staged_cleanup;
     }
 
-    /* The hidden staged node must still reserve its PID against reuse. */
-    if (process_init(&duplicate_pid, staged.pid,
-                     PROS_SECURITY_LIMITED) != 0) {
-        staged_error = -22;
-        goto staged_cleanup;
-    }
-    duplicate_initialized = 1;
-    if (process_register(&duplicate_pid) == 0) {
-        duplicate_registered = 1;
+    if (process_create(0, &duplicate_candidate, staged.pid,
+                      PROS_SECURITY_LIMITED) == 0 ||
+        process_state(&staged) != PROS_PROCESS_NEW ||
+        process_lookup(staged.pid) != 0 ||
+        staged.address_space.root == 0) {
         staged_error = -23;
         goto staged_cleanup;
     }
-    if (process_release_resources(&duplicate_pid) != 0) {
-        staged_error = -24;
-        goto staged_cleanup;
-    }
-    duplicate_initialized = 0;
 
     staged.state = PROS_PROCESS_DEAD;
     if (process_release_resources(&staged) != 0 ||
@@ -1437,13 +1426,6 @@ static int process_selftest_run(void)
     goto staged_complete;
 
 staged_cleanup:
-    if (duplicate_registered) {
-        duplicate_pid.state = PROS_PROCESS_DEAD;
-        if (process_release_resources(&duplicate_pid) == 0)
-            (void)process_unregister(&duplicate_pid);
-    } else if (duplicate_initialized) {
-        (void)process_release_resources(&duplicate_pid);
-    }
     if (staged_registered) {
         staged.state = PROS_PROCESS_DEAD;
         if (process_release_resources(&staged) == 0)
