@@ -388,7 +388,8 @@ static int init_auth_issue(struct pros_init_authorization *a,
 {
     if (!a || !target_process || !source_image || !verified_snapshot ||
         !length || !digest || !sequence ||
-        purpose != PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE ||
+        (purpose != PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE &&
+         purpose != PROS_INIT_MANIFEST_PURPOSE_NATIVE_APP) ||
         !key_id || bytes_are_zero(key_id, PROS_INIT_MANIFEST_KEY_ID_BYTES) ||
         !artifact_id || bytes_are_zero(artifact_id, PROS_INIT_MANIFEST_ARTIFACT_ID_BYTES) ||
         !abi_major)
@@ -482,7 +483,8 @@ int pros_init_authorization_consume(struct pros_init_authorization *a,
         source_image && copy.source_image == source_image &&
         copy.image_length == length && length != 0u &&
         copy.verified_snapshot != 0 &&
-        expected_purpose == PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE &&
+        (expected_purpose == PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE ||
+         expected_purpose == PROS_INIT_MANIFEST_PURPOSE_NATIVE_APP) &&
         copy.purpose == expected_purpose &&
         !bytes_are_zero(copy.key_id, PROS_INIT_MANIFEST_KEY_ID_BYTES) &&
         !bytes_are_zero(copy.artifact_id, PROS_INIT_MANIFEST_ARTIFACT_ID_BYTES) &&
@@ -695,6 +697,55 @@ int pros_init_manifest_snapshot_selftest(struct pros_process *target_process)
         return -5;
     if (!snapshot_matches)
         return -6;
+
+    /*
+     * NATIVE_APP uses the same one-shot snapshot lifetime primitive, but its
+     * purpose is distinct and must never be accepted as INIT_IMAGE (or vice
+     * versa). This fixture exercises the token boundary without provisioning
+     * an application publisher key in the production trust store.
+     */
+    {
+        uint8_t app_source[sizeof(expected_image)];
+        uint8_t *app_snapshot = (uint8_t *)kmalloc(sizeof(app_source));
+        if (!app_snapshot)
+            return -18;
+        for (uint32_t i = 0u; i < sizeof(expected_image); ++i) {
+            app_source[i] = expected_image[i];
+            app_snapshot[i] = expected_image[i];
+        }
+        pros_sha256(app_snapshot, sizeof(app_source), digest);
+        if (init_auth_issue(&authorization, target_process, app_source,
+                app_snapshot, sizeof(app_source), digest, 4u,
+                PROS_INIT_MANIFEST_PURPOSE_NATIVE_APP, init_auth_test_key_id,
+                init_auth_test_artifact_id, PROS_INIT_ABI_MAJOR,
+                PROS_INIT_ABI_MINOR) != 0) {
+            init_auth_snapshot_free(app_snapshot, sizeof(app_source));
+            return -19;
+        }
+        verified_image = 0;
+        verified_length = 0u;
+        if (!pros_init_authorization_consume(&authorization, target_process,
+                app_source, sizeof(app_source),
+                PROS_INIT_MANIFEST_PURPOSE_NATIVE_APP,
+                &verified_image, &verified_length)) {
+            return -20;
+        }
+        int app_snapshot_matches = verified_image != 0 &&
+            verified_length == sizeof(expected_image);
+        if (app_snapshot_matches) {
+            for (uint32_t i = 0u; i < sizeof(expected_image); ++i) {
+                if (verified_image[i] != expected_image[i]) {
+                    app_snapshot_matches = 0;
+                    break;
+                }
+            }
+        }
+        init_auth_snapshot_free((uint8_t *)(uintptr_t)verified_image,
+                                verified_length);
+        if (object_release(&target_process->object) != 0 ||
+            !app_snapshot_matches)
+            return -21;
+    }
 
     /* A second consume of the same token is denied and returns no ownership. */
     verified_image = (const uint8_t *)(uintptr_t)1u;
