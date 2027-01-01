@@ -2205,6 +2205,10 @@ static int process_selftest_run(void)
         partial_release_child.root_mount != &partial_release_mount ||
         partial_release_child.root_vnode != &partial_release_root ||
         partial_release_child.cwd_vnode != 0 ||
+        __atomic_load_n(&partial_release_child.resource_cleanup_state,
+                        __ATOMIC_ACQUIRE) !=
+            (PROS_PROCESS_RESOURCE_HANDLES_RELEASED |
+             PROS_PROCESS_RESOURCE_CWD_RELEASED) ||
         partial_release_root.refcount != 1u ||
         partial_release_cwd.initialized != 0u ||
         partial_release_child.address_space.root == 0)
@@ -2216,6 +2220,12 @@ static int process_selftest_run(void)
         partial_release_child.root_mount != 0 ||
         partial_release_child.root_vnode != 0 ||
         partial_release_child.cwd_vnode != 0 ||
+        __atomic_load_n(&partial_release_child.resource_cleanup_state,
+                        __ATOMIC_ACQUIRE) !=
+            (PROS_PROCESS_RESOURCE_HANDLES_RELEASED |
+             PROS_PROCESS_RESOURCE_CWD_RELEASED |
+             PROS_PROCESS_RESOURCE_ROOT_RELEASED |
+             PROS_PROCESS_RESOURCE_MOUNT_RELEASED) ||
         partial_release_child.address_space.root == 0 ||
         partial_release_root.initialized != 0u ||
         partial_release_root.refcount != 0u)
@@ -2225,7 +2235,10 @@ static int process_selftest_run(void)
         partial_release_child.root_mount != 0 ||
         partial_release_child.root_vnode != 0 ||
         partial_release_child.cwd_vnode != 0 ||
-        partial_release_child.address_space.root != 0)
+        partial_release_child.address_space.root != 0 ||
+        __atomic_load_n(&partial_release_child.resource_cleanup_state,
+                        __ATOMIC_ACQUIRE) !=
+            PROS_PROCESS_RESOURCE_ALL_RELEASED)
         return -79;
     if (process_create(&parent, &corrupt_handle_child, 1006u,
                        PROS_SECURITY_LIMITED) != 0)
