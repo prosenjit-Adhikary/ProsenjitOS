@@ -39,8 +39,6 @@ class ManifestToolTests(unittest.TestCase):
         return subprocess.run(
             [sys.executable, str(SCRIPT), "--image", str(self.image),
              "--private-key", str(self.key), "--key-id", self.key_id,
-             "--artifact-id", "50524f53454e4a49544f53494e495401",
-             "--held-capabilities", "0x03", "--syscalls", "0x09",
              "--release-sequence", "7",
              "--output", str(self.output), *extra],
             text=True, capture_output=True, check=check,
@@ -49,27 +47,25 @@ class ManifestToolTests(unittest.TestCase):
     def test_sign_and_verify(self):
         result = self.run_tool(check=True)
         manifest = self.output.read_bytes()
-        self.assertEqual(len(manifest), 192)
+        self.assertEqual(len(manifest), 160)
         self.assertEqual(manifest[:8], b"PROSINIT")
         self.assertEqual(struct.unpack_from("<HHIHH", manifest, 8),
-                         (2, 192, 192, 1, 1))
+                         (2, 160, 160, 1, 1))
         self.assertEqual(struct.unpack_from("<QIIQ", manifest, 20),
                          (len(self.payload), 1, 0, 7))
         self.assertEqual(manifest[44:60], bytes.fromhex(self.key_id))
         self.assertEqual(manifest[60:92], hashlib.sha256(self.payload).digest())
-        self.assertEqual(manifest[92:108], bytes.fromhex("50524f53454e4a49544f53494e495401"))
-        self.assertEqual(struct.unpack_from("<QQ", manifest, 108), (0x03, 0x09))
-        self.assertEqual(manifest[124:128], b"\0" * 4)
-        self.assertEqual(len(manifest[128:]), 64)
+        self.assertEqual(manifest[92:96], b"\0" * 4)
+        self.assertEqual(len(manifest[96:]), 64)
         self.assertIn("locally verified", result.stdout)
 
         message = self.root / "message"
         signature = self.root / "signature"
         public = self.root / "public.pem"
         message.write_bytes(
-            b"ProsenjitOS:execution-manifest:v2:INIT_IMAGE\0" + manifest[:128]
+            b"ProsenjitOS:execution-manifest:v2:INIT_IMAGE\0" + manifest[:96]
         )
-        signature.write_bytes(manifest[128:])
+        signature.write_bytes(manifest[96:])
         subprocess.run(["openssl", "pkey", "-in", str(self.key),
                         "-pubout", "-out", str(public)], check=True, capture_output=True)
         subprocess.run(["openssl", "pkeyutl", "-verify", "-rawin", "-pubin",
@@ -78,8 +74,8 @@ class ManifestToolTests(unittest.TestCase):
 
         # N-04: changing any signed authority field invalidates the signature.
         tampered_message = self.root / "tampered-message"
-        tampered_prefix = bytearray(manifest[:128])
-        tampered_prefix[108] ^= 0x01
+        tampered_prefix = bytearray(manifest[:96])
+        tampered_prefix[60] ^= 0x01
         tampered_message.write_bytes(
             b"ProsenjitOS:execution-manifest:v2:INIT_IMAGE\\0" +
             bytes(tampered_prefix)
@@ -92,7 +88,7 @@ class ManifestToolTests(unittest.TestCase):
         self.assertNotEqual(tampered.returncode, 0)
 
         tampered_signature = self.root / "tampered-signature"
-        damaged = bytearray(manifest[128:])
+        damaged = bytearray(manifest[96:])
         damaged[0] ^= 0x80
         tampered_signature.write_bytes(damaged)
         tampered = subprocess.run(
@@ -101,19 +97,6 @@ class ManifestToolTests(unittest.TestCase):
              "-sigfile", str(tampered_signature)], capture_output=True,
         )
         self.assertNotEqual(tampered.returncode, 0)
-
-    def test_rejects_zero_artifact_id(self):
-        result = self.run_tool("--artifact-id", "00" * 16)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertFalse(self.output.exists())
-
-    def test_rejects_unknown_authority_bits(self):
-        for option, value in (("--held-capabilities", "0x40"),
-                              ("--syscalls", "0x100")):
-            with self.subTest(option=option):
-                result = self.run_tool(option, value)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertFalse(self.output.exists())
 
     def test_rejects_zero_key_id(self):
         result = self.run_tool("--key-id", "00" * 16)
@@ -144,7 +127,7 @@ class ManifestToolTests(unittest.TestCase):
         result = self.run_tool()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(fixed_tmp.read_bytes(), sentinel)
-        self.assertEqual(len(self.output.read_bytes()), 192)
+        self.assertEqual(len(self.output.read_bytes()), 160)
 
     def test_no_force_never_overwrites_racing_or_existing_output(self):
         original = b"existing output must remain intact"
@@ -157,7 +140,7 @@ class ManifestToolTests(unittest.TestCase):
         self.output.write_bytes(b"old")
         result = self.run_tool("--force")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len(self.output.read_bytes()), 192)
+        self.assertEqual(len(self.output.read_bytes()), 160)
 
 
 if __name__ == "__main__":
