@@ -12663,6 +12663,7 @@ pfs_permission_test_cleanup:
         {
             static struct pros_process auth_actor;
             struct pros_process *previous_process = process_current();
+            struct pros_process *auth_parent = 0;
             struct pros_vfs_file auth_file = {0};
             uint8_t auth_byte = 0u;
             uint32_t auth_done = 0u;
@@ -12690,16 +12691,23 @@ pfs_permission_test_cleanup:
             }
             file_fixture_created = 1u;
 
-            if (process_init(&auth_actor, 500u, PROS_SECURITY_LIMITED) != 0) {
+            /*
+             * Register this test identity as a real child of the retained
+             * supervisor. Direct process_init/process_register leaves no
+             * parent relationship, so process_wait() cannot reap it and
+             * process_unregister() would bypass the monotonic cleanup ledger.
+             */
+            auth_parent = process_lookup_retain(1u);
+            if (!auth_parent ||
+                process_create(auth_parent, &auth_actor, 500u,
+                               PROS_SECURITY_LIMITED) != 0) {
+                if (__atomic_load_n(&auth_actor.object.type, __ATOMIC_ACQUIRE) ==
+                        PROS_OBJECT_PROCESS)
+                    actor_initialized = 1u;
                 auth_rc = -182;
                 goto pfs_auth_cleanup;
             }
             actor_initialized = 1u;
-            auth_actor.state = PROS_PROCESS_READY;
-            if (process_register(&auth_actor) != 0) {
-                auth_rc = -182;
-                goto pfs_auth_cleanup;
-            }
             actor_registered = 1u;
             process_set_current(&auth_actor);
             if (process_current() != &auth_actor) {
@@ -12836,24 +12844,40 @@ pfs_auth_cleanup:
                 if (process_current() != 0 && auth_rc == 0)
                     auth_rc = -191;
             }
-            if (actor_initialized) {
-                if (handle_table_close_all(&auth_actor.handles) != 0 &&
-                    auth_rc == 0)
-                    auth_rc = -192;
-                if (address_space_destroy(&auth_actor.address_space) != 0 &&
-                    auth_rc == 0)
-                    auth_rc = -193;
-                if (actor_registered) {
-                    if (process_set_state(&auth_actor, PROS_PROCESS_DEAD) != 0 &&
-                        auth_rc == 0)
-                        auth_rc = -196;
-                    if (process_unregister(&auth_actor) != 0 && auth_rc == 0)
+            if (actor_registered) {
+                int32_t actor_exit_code = 0;
+                int teardown_rc;
+#ifndef PROSENJIT_HOST_TEST
+                uint64_t saved_irq_flags;
+                __asm__ volatile ("pushfq; popq %0; cli"
+                                  : "=r"(saved_irq_flags) :: "memory");
+#endif
+                teardown_rc = process_exit(&auth_actor, 0);
+                if (teardown_rc == 0)
+                    teardown_rc = process_wait(auth_parent, auth_actor.pid,
+                                                &actor_exit_code);
+#ifndef PROSENJIT_HOST_TEST
+                if (saved_irq_flags & (1ULL << 9))
+                    __asm__ volatile ("sti" ::: "memory");
+#endif
+                if (teardown_rc != 0 || actor_exit_code != 0) {
+                    if (auth_rc == 0)
                         auth_rc = -197;
-                } else if (object_release(&auth_actor.object) != 0 &&
-                           auth_rc == 0) {
-                    auth_rc = -198;
+                } else {
+                    actor_registered = 0u;
+                    actor_initialized = 0u;
+                }
+            } else if (actor_initialized) {
+                if (object_release(&auth_actor.object) != 0) {
+                    if (auth_rc == 0)
+                        auth_rc = -198;
+                } else {
+                    actor_initialized = 0u;
                 }
             }
+            if (auth_parent && object_release(&auth_parent->object) != 0 &&
+                auth_rc == 0)
+                auth_rc = -199;
             if (file_fixture_created &&
                 vfs_kernel_unlink(&fs.mount, "/auth-denied-file.bin") !=
                     PROS_VFS_OK && auth_rc == 0)
