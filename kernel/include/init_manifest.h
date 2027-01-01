@@ -4,11 +4,11 @@
 #include <stdint.h>
 
 /*
- * Fixed-width v2 execution manifest. All integer fields are little-endian.
+ * Fixed-width v3 execution manifest. All integer fields are little-endian.
  * Parsing establishes structural validity only; it does not authenticate
  * the signer or authorize execution.
  */
-#define PROS_INIT_MANIFEST_VERSION 2u
+#define PROS_INIT_MANIFEST_VERSION 3u
 #define PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE 1u
 #define PROS_INIT_MANIFEST_PURPOSE_NATIVE_APP 2u
 #define PROS_INIT_MANIFEST_PURPOSE_DRIVER 3u
@@ -21,7 +21,7 @@
 #define PROS_INIT_MANIFEST_KEY_ID_BYTES 16u
 #define PROS_INIT_MANIFEST_SIGNATURE_BYTES 64u
 /*
- * v2 canonical prefix layout:
+ * v3 canonical prefix layout:
  *   0..91   common identity, image digest, ABI, release sequence and signer
  *   92..107 immutable 16-byte artifact identity
  *   108..115 requested held capability bits (u64)
