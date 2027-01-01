@@ -3,6 +3,7 @@
 #include "init_trust_store.h"
 #include "security_signature.h"
 #include "process.h"
+#include "heap.h"
 #include "application_manifest.h"
 #include "security_admission.h"
 #include "security_exec.h"
