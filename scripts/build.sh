@@ -29,7 +29,7 @@ if [[ "$BUILD_NATIVE_BIOS" == "1" ]]; then
     required_tools+=(mkfifo)
 fi
 if [[ "$BUILD_UEFI" == "1" ]]; then
-    required_tools+=(objdump mcopy mmd mformat)
+    required_tools+=(objdump mcopy mmd mdir mformat)
 fi
 for tool in "${required_tools[@]}"; do
     if ! command -v "$tool" >/dev/null 2>&1; then
@@ -905,7 +905,7 @@ gcc -std=c11 -D_POSIX_C_SOURCE=200809L -O2 -Wall -Wextra -Werror \
     -ffunction-sections -fdata-sections -fno-builtin \
     -I"$ROOT/kernel/include" -I"$ROOT/include" \
     "$ROOT/tools/mkprosenjitfs.c" "$ROOT/kernel/prosenjitfs.c" \
-    -Wl,--gc-sections -o "$BUILD/mkprosenjitfs"
+    "$ROOT/kernel/partition.c" -Wl,--gc-sections -o "$BUILD/mkprosenjitfs"
 "$BUILD/mkprosenjitfs" "$NATIVE_DISK"
 
 # Refuse special files and malformed regular files before any sector writes.
@@ -1047,40 +1047,78 @@ echo "Native ProsenjitFS partition: LBA $NATIVE_PFS_START_LBA + $NATIVE_PFS_SECT
 fi
 
 if [[ "$BUILD_UEFI" == "1" ]]; then
-    # Disposable UEFI disk: the exact native ProsenjitFS partition remains at
-    # LBA 2048, while a separate FAT32 EFI System Partition carries the
-    # firmware fallback loader path and linked kernel ELF.
+    # Standard GPT + EFI System Partition GUID for UEFI firmware fallback discovery.
+    # The native BIOS test disk above deliberately remains MBR/0xDA.
     UEFI_DISK="$BUILD/prosenjit-native-uefi.img"
     UEFI_PFS_LBA=2048
     UEFI_PFS_SECTORS=512
     UEFI_ESP_LBA=4096
     UEFI_ESP_SECTORS=131072
-    UEFI_TOTAL_SECTORS=$((UEFI_ESP_LBA + UEFI_ESP_SECTORS))
+    UEFI_TOTAL_SECTORS=$((UEFI_ESP_LBA + UEFI_ESP_SECTORS + 64))
+    UEFI_BACKUP_HEADER_LBA=$((UEFI_TOTAL_SECTORS - 1))
+    UEFI_BACKUP_ENTRIES_LBA=$((UEFI_BACKUP_HEADER_LBA - 32))
+    UEFI_FIRST_USABLE_LBA=34
+    UEFI_LAST_USABLE_LBA=$((UEFI_BACKUP_ENTRIES_LBA - 1))
     UEFI_ESP_OFFSET=$((UEFI_ESP_LBA * 512))
     truncate -s $((UEFI_TOTAL_SECTORS * 512)) "$UEFI_DISK"
-    python3 - "$UEFI_DISK" "$UEFI_PFS_LBA" "$UEFI_PFS_SECTORS" \
-        "$UEFI_ESP_LBA" "$UEFI_ESP_SECTORS" <<'PY'
-import pathlib
-import struct
-import sys
-
-path, pfs_lba, pfs_sectors, esp_lba, esp_sectors = sys.argv[1:]
-pfs_lba, pfs_sectors = int(pfs_lba), int(pfs_sectors)
-esp_lba, esp_sectors = int(esp_lba), int(esp_sectors)
-image = bytearray(512)
-
-def entry(index, status, kind, start, count):
-    offset = 446 + index * 16
-    image[offset] = status
-    image[offset + 4] = kind
-    struct.pack_into("<II", image, offset + 8, start, count)
-
-entry(0, 0x80, 0xDA, pfs_lba, pfs_sectors)
-entry(1, 0x00, 0xEF, esp_lba, esp_sectors)
-image[510:512] = b"\x55\xaa"
-with open(path, "r+b") as output:
-    output.write(image)
-print("Created UEFI test MBR: native PFS + EFI System Partition.")
+    python3 - "$UEFI_DISK" "$UEFI_TOTAL_SECTORS" \
+        "$UEFI_PFS_LBA" "$UEFI_PFS_SECTORS" "$UEFI_ESP_LBA" "$UEFI_ESP_SECTORS" \
+        "$UEFI_BACKUP_HEADER_LBA" "$UEFI_BACKUP_ENTRIES_LBA" \
+        "$UEFI_FIRST_USABLE_LBA" "$UEFI_LAST_USABLE_LBA" <<'PY'
+import struct, sys, uuid, zlib
+(path, total, pfs_lba, pfs_count, esp_lba, esp_count,
+ backup_header_lba, backup_entries_lba, first_usable, last_usable) = sys.argv[1:]
+total, pfs_lba, pfs_count, esp_lba, esp_count, backup_header_lba, \
+ backup_entries_lba, first_usable, last_usable = map(int, (
+    total, pfs_lba, pfs_count, esp_lba, esp_count, backup_header_lba,
+    backup_entries_lba, first_usable, last_usable))
+COUNT, SIZE = 128, 128
+ARRAY_BYTES, ARRAY_SECTORS = COUNT * SIZE, 32
+PFS_TYPE = uuid.UUID("2A5CE317-91C8-4D77-A1CE-63F02D8B4410")
+ESP_TYPE = uuid.UUID("C12A7328-F81F-11D2-BA4B-00A0C93EC93B")
+DISK_GUID = uuid.UUID("D5E52C1B-06A7-4581-8443-12FE8FB96FD7")
+PFS_UNIQUE = uuid.UUID("6A3D7B21-4A9F-41C3-8B52-029AA1DCE772")
+ESP_UNIQUE = uuid.UUID("8F5A6C10-2D34-4C7A-941E-A7F1B2C3D4E5")
+if (backup_header_lba != total - 1 or backup_entries_lba != backup_header_lba - ARRAY_SECTORS or
+    first_usable != 2 + ARRAY_SECTORS or last_usable != backup_entries_lba - 1 or
+    pfs_lba < first_usable or pfs_lba + pfs_count - 1 > last_usable or
+    esp_lba < first_usable or esp_lba + esp_count - 1 > last_usable or
+    pfs_lba + pfs_count > esp_lba or esp_lba + esp_count > last_usable + 1):
+    raise SystemExit("UEFI GPT image geometry is inconsistent")
+def make_entry(kind, unique, first, count, name):
+    if not count or first < first_usable or first + count - 1 > last_usable:
+        raise SystemExit("GPT partition extent outside usable LBAs")
+    e = bytearray(SIZE)
+    e[:16], e[16:32] = kind.bytes_le, unique.bytes_le
+    struct.pack_into("<QQQ", e, 32, first, first + count - 1, 0)
+    encoded = name.encode("utf-16le")
+    if len(encoded) > 72: raise SystemExit("GPT partition name too long")
+    e[56:56+len(encoded)] = encoded
+    return e
+entries = bytearray(ARRAY_BYTES)
+entries[:SIZE] = make_entry(PFS_TYPE, PFS_UNIQUE, pfs_lba, pfs_count, "ProsenjitFS")
+entries[SIZE:2*SIZE] = make_entry(ESP_TYPE, ESP_UNIQUE, esp_lba, esp_count, "EFI System")
+entries_crc = zlib.crc32(entries) & 0xFFFFFFFF
+def make_header(current, alternate, entries_lba):
+    h = bytearray(512)
+    h[:8] = b"EFI PART"
+    struct.pack_into("<IIII", h, 8, 0x00010000, 92, 0, 0)
+    struct.pack_into("<QQQQ", h, 24, current, alternate, first_usable, last_usable)
+    h[56:72] = DISK_GUID.bytes_le
+    struct.pack_into("<QIII", h, 72, entries_lba, COUNT, SIZE, entries_crc)
+    struct.pack_into("<I", h, 16, zlib.crc32(h[:92]) & 0xFFFFFFFF)
+    return h
+mbr = bytearray(512)
+mbr[450] = 0xEE
+struct.pack_into("<II", mbr, 454, 1, min(total - 1, 0xFFFFFFFF))
+mbr[510:512] = b"\x55\xaa"
+with open(path, "r+b") as f:
+    f.seek(0); f.write(mbr)
+    f.seek(512); f.write(make_header(1, backup_header_lba, 2))
+    f.seek(2*512); f.write(entries)
+    f.seek(backup_entries_lba*512); f.write(entries)
+    f.seek(backup_header_lba*512); f.write(make_header(backup_header_lba, 1, backup_entries_lba))
+print("Created protective MBR and primary/backup GPT with standard EFI System Partition GUID.")
 PY
 
     if [[ ! -x "$BUILD/mkprosenjitfs" ]]; then
@@ -1088,9 +1126,9 @@ PY
             -ffunction-sections -fdata-sections -fno-builtin \
             -I"$ROOT/kernel/include" -I"$ROOT/include" \
             "$ROOT/tools/mkprosenjitfs.c" "$ROOT/kernel/prosenjitfs.c" \
-            -Wl,--gc-sections -o "$BUILD/mkprosenjitfs"
+            "$ROOT/kernel/partition.c" -Wl,--gc-sections -o "$BUILD/mkprosenjitfs"
     fi
-    "$BUILD/mkprosenjitfs" "$UEFI_DISK"
+    "$BUILD/mkprosenjitfs" --gpt "$UEFI_DISK"
 
     mformat -i "$UEFI_DISK@@$UEFI_ESP_OFFSET" -F ::
     mmd -i "$UEFI_DISK@@$UEFI_ESP_OFFSET" ::/EFI
@@ -1100,6 +1138,8 @@ PY
         ::/EFI/BOOT/BOOTX64.EFI
     mcopy -i "$UEFI_DISK@@$UEFI_ESP_OFFSET" "$BUILD/prosenjit.elf" \
         ::/EFI/PROSENJIT/KERNEL.ELF
+    mdir -i "$UEFI_DISK@@$UEFI_ESP_OFFSET" ::/EFI/BOOT
+    mdir -i "$UEFI_DISK@@$UEFI_ESP_OFFSET" ::/EFI/PROSENJIT
     mcopy -i "$UEFI_DISK@@$UEFI_ESP_OFFSET" ::/EFI/BOOT/BOOTX64.EFI \
         "$BUILD/uefi-bootx64-readback.efi"
     mcopy -i "$UEFI_DISK@@$UEFI_ESP_OFFSET" ::/EFI/PROSENJIT/KERNEL.ELF \
@@ -1112,31 +1152,69 @@ PY
         echo "UEFI kernel ELF ESP readback mismatch" >&2
         exit 1
     }
-    python3 - "$UEFI_DISK" "$UEFI_TOTAL_SECTORS" "$UEFI_PFS_LBA" \
-        "$UEFI_PFS_SECTORS" "$UEFI_ESP_LBA" "$UEFI_ESP_SECTORS" <<'PY'
-import pathlib
-import struct
-import sys
-
-path, total, pfs_lba, pfs_count, esp_lba, esp_count = sys.argv[1:]
-total, pfs_lba, pfs_count, esp_lba, esp_count = map(
-    int, (total, pfs_lba, pfs_count, esp_lba, esp_count)
-)
+    python3 - "$UEFI_DISK" "$UEFI_TOTAL_SECTORS" \
+        "$UEFI_PFS_LBA" "$UEFI_PFS_SECTORS" "$UEFI_ESP_LBA" "$UEFI_ESP_SECTORS" \
+        "$UEFI_BACKUP_HEADER_LBA" "$UEFI_BACKUP_ENTRIES_LBA" \
+        "$UEFI_FIRST_USABLE_LBA" "$UEFI_LAST_USABLE_LBA" <<'PY'
+import pathlib, struct, sys, uuid, zlib
+(path, total, pfs_lba, pfs_count, esp_lba, esp_count,
+ backup_header_lba, backup_entries_lba, first_usable, last_usable) = sys.argv[1:]
+total, pfs_lba, pfs_count, esp_lba, esp_count, backup_header_lba, \
+ backup_entries_lba, first_usable, last_usable = map(int, (
+    total, pfs_lba, pfs_count, esp_lba, esp_count, backup_header_lba,
+    backup_entries_lba, first_usable, last_usable))
 image = pathlib.Path(path).read_bytes()
-if len(image) != total * 512 or image[510:512] != b"\x55\xaa":
-    raise SystemExit("UEFI test disk MBR/geometry verification failed")
-entries = []
-for index in range(2):
-    off = 446 + index * 16
-    entries.append((image[off], image[off + 4],
-                    *struct.unpack_from("<II", image, off + 8)))
-if entries[0] != (0x80, 0xDA, pfs_lba, pfs_count):
-    raise SystemExit("UEFI test disk ProsenjitFS partition mismatch")
-if entries[1] != (0x00, 0xEF, esp_lba, esp_count):
-    raise SystemExit("UEFI test disk EFI System Partition mismatch")
-if pfs_lba + pfs_count > esp_lba:
-    raise SystemExit("UEFI ESP overlaps the native root partition")
-print("UEFI test disk MBR, ESP/PFS partition bounds and image geometry passed.")
+if len(image) != total*512 or image[510:512] != b"\x55\xaa":
+    raise SystemExit("UEFI GPT disk geometry/protective MBR signature mismatch")
+mbr = image[:512]
+protective = mbr[446:462]
+if (protective[0] != 0 or protective[4] != 0xEE or
+    struct.unpack_from("<II",protective,8) != (1,min(total-1,0xFFFFFFFF)) or
+    any(mbr[462:510])):
+    raise SystemExit("UEFI protective MBR is invalid")
+COUNT, SIZE = 128, 128
+ARRAY_BYTES = COUNT * SIZE
+PFS = uuid.UUID("2A5CE317-91C8-4D77-A1CE-63F02D8B4410").bytes_le
+ESP = uuid.UUID("C12A7328-F81F-11D2-BA4B-00A0C93EC93B").bytes_le
+def read_header(lba):
+    h=image[lba*512:(lba+1)*512]
+    if h[:8] != b"EFI PART": raise SystemExit("GPT signature mismatch")
+    revision, size, crc, reserved=struct.unpack_from("<IIII",h,8)
+    if revision != 0x10000 or size != 92 or reserved:
+        raise SystemExit("GPT header fields invalid")
+    tmp=bytearray(h[:size]); struct.pack_into("<I",tmp,16,0)
+    if zlib.crc32(tmp)&0xFFFFFFFF != crc: raise SystemExit("GPT header CRC invalid")
+    current, alt, first, last=struct.unpack_from("<QQQQ",h,24)
+    entries_lba, count, entry_size, entries_crc=struct.unpack_from("<QIII",h,72)
+    if not any(h[56:72]) or count != COUNT or entry_size != SIZE:
+        raise SystemExit("GPT disk GUID/entry geometry invalid")
+    return current,alt,first,last,h[56:72],entries_lba,entries_crc
+primary=read_header(1); backup=read_header(backup_header_lba)
+if primary[:4] != (1,backup_header_lba,first_usable,last_usable) or \
+   backup[:4] != (backup_header_lba,1,first_usable,last_usable) or \
+   primary[4] != backup[4] or primary[5] != 2 or backup[5] != backup_entries_lba:
+    raise SystemExit("GPT primary/backup header linkage invalid")
+a=image[primary[5]*512:primary[5]*512+ARRAY_BYTES]
+b=image[backup[5]*512:backup[5]*512+ARRAY_BYTES]
+if a != b or zlib.crc32(a)&0xFFFFFFFF != primary[6] or zlib.crc32(b)&0xFFFFFFFF != backup[6]:
+    raise SystemExit("GPT primary/backup array CRC or content mismatch")
+parts=[]
+for i in range(COUNT):
+    e=a[i*SIZE:(i+1)*SIZE]
+    if e[:16] == bytes(16):
+        if any(e): raise SystemExit("GPT empty entry contains nonzero bytes")
+        continue
+    first,last=struct.unpack_from("<QQ",e,32)
+    if first>last or first<first_usable or last>last_usable:
+        raise SystemExit("GPT partition extent invalid")
+    parts.append((e[:16],first,last,e[16:32]))
+pfs=[x for x in parts if x[0]==PFS]; esp=[x for x in parts if x[0]==ESP]
+if len(parts)!=2 or len(pfs)!=1 or len(esp)!=1 or \
+   pfs[0][1:3]!=(pfs_lba,pfs_lba+pfs_count-1) or \
+   esp[0][1:3]!=(esp_lba,esp_lba+esp_count-1) or \
+   not any(pfs[0][3]) or not any(esp[0][3]) or pfs[0][3]==esp[0][3]:
+    raise SystemExit("GPT ProsenjitFS/EFI System identity or geometry invalid")
+print("UEFI GPT protective MBR, primary/backup headers, CRCs, ESP GUID and ProsenjitFS layout passed.")
 PY
     echo "Built UEFI test disk with BootX64.EFI and KERNEL.ELF: $UEFI_DISK"
 fi
