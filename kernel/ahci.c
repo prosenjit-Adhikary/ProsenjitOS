@@ -926,6 +926,57 @@ fail_stop:
     return rc;
 }
 
+int pros_ahci_discover_uefi_boot_device(
+    const void *device_path, uint32_t device_path_size,
+    const struct pros_pci_device *inventory, uint32_t inventory_count,
+    pros_ahci_pci_config_read_fn read_config32, void *read_context,
+    struct pros_ahci_controller *controller,
+    struct pros_block_device **block_device)
+{
+    struct pros_ahci_location location;
+    const struct pros_pci_device *matched = 0;
+    struct pros_block_device *selected = 0;
+    int rc;
+
+    if (!controller || !block_device || !inventory)
+        return PROS_AHCI_EINVAL;
+    *block_device = 0;
+    rc = pros_ahci_resolve_uefi_sata_path(
+        device_path, device_path_size, inventory, inventory_count,
+        read_config32, read_context, &location);
+    if (rc != PROS_AHCI_OK)
+        return rc;
+
+    for (uint32_t i = 0u; i < inventory_count; ++i) {
+        if (inventory[i].bus == location.bus &&
+            inventory[i].slot == location.slot &&
+            inventory[i].function == location.function) {
+            if (matched)
+                return PROS_AHCI_EIO;
+            matched = &inventory[i];
+        }
+    }
+    if (!matched)
+        return PROS_AHCI_ENODEV;
+
+    rc = pros_ahci_controller_init(controller, matched);
+    if (rc != PROS_AHCI_OK)
+        return rc;
+    rc = pros_ahci_probe_port(controller, location.port, &selected);
+    if (rc != PROS_AHCI_OK) {
+        (void)pros_ahci_controller_shutdown(controller);
+        return rc;
+    }
+    rc = block_device_register(selected);
+    if (rc != PROS_BLOCK_OK) {
+        (void)pros_ahci_controller_shutdown(controller);
+        return rc == PROS_BLOCK_ENOSPC ? PROS_AHCI_ENOMEM :
+                                         PROS_AHCI_EBUSY;
+    }
+    *block_device = selected;
+    return PROS_AHCI_OK;
+}
+
 int pros_ahci_controller_shutdown(struct pros_ahci_controller *controller)
 {
     if (!controller || !controller->ready)
