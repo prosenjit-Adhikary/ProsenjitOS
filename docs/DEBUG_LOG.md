@@ -2646,3 +2646,10 @@ The current remaining gap is that the address-space destroy gate is acquired onl
 - The related v2 manifest branch exposed a boot failure in security_manager_init(): stage -10002 mapped to pros_security_exec_selftest() returning -2 because the synthetic process was unregistered and process_set_state() correctly refused it.
 - Updated this branch's same self-test to register its READY and ZOMBIE fixtures, use direct test-state publication without weakening production state-transition rules, and unregister/destroy fixtures on all terminal paths.
 - Exact-head Build/Boot validation is required before claiming the boot gate passes.
+
+## 2027-01-01 — Deferred IPC wake host regression
+
+- Added an explicit host lifetime regression in which the first waiter wake returns the scheduler's deferred result (1), simulating the CPL3 interrupt-frame publication window.
+- The test verifies that send leaves the waiter at the FIFO head, retains its channel object pin, and does not prematurely mark the receiver READY; a later retry then removes the waiter exactly once while preserving the pin until receive.
+- Simplified cancellation's pin-release path by removing an unreachable condition: release_waiter_pin was always set after the matching blocked-object check.
+- Commits: 90b2fe2 (regression), bf16848 (cancellation cleanup). Exact-head host and full Build/Boot checks are required; no pass is claimed yet.
