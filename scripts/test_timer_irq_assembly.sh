@@ -325,7 +325,7 @@ grep -Fq 'thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER' "$THREAD_C"
     echo "blocked syscall wake accepts a non-user interrupt frame" >&2
     exit 1
 }
-grep -Eq 'thread_interrupt_frame_valid\\(thread->interrupt_frame,[[:space:]]*PROS_INTERRUPT_FRAME_USER\\)' "$THREAD_C" || {
+grep -Eq 'thread_interrupt_frame_valid\(thread->interrupt_frame,[[:space:]]*PROS_INTERRUPT_FRAME_USER\)' "$THREAD_C" || {
     echo "blocked syscall wake does not validate the complete CPL3 frame" >&2
     exit 1
 }
