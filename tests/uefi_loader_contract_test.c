@@ -65,8 +65,8 @@ static int test_boot_v1_normalization(void)
 {
     static uint8_t boot_storage[UEFI_BOOTINFO_PAGES * EFI_PAGE_SIZE]
         __attribute__((aligned(4096)));
-    static struct efi_memory_descriptor descriptors[5];
-    static uint8_t extended_map[5u * 48u];
+    static struct efi_memory_descriptor descriptors[6];
+    static uint8_t extended_map[6u * 48u];
     struct efi_context context = {0};
     struct pros_boot_v1_header *header;
     struct pros_boot_v1_uefi_path_locator *locator;
@@ -76,6 +76,9 @@ static int test_boot_v1_normalization(void)
     make_desc(&descriptors[2], EFI_LOADER_DATA, 0x2000000u, 1u, 0u);
     make_desc(&descriptors[3], 11u, 0x3000000u, 512u, 0u);
     make_desc(&descriptors[4], EFI_CONVENTIONAL_MEMORY, 0x4000000u, 4096u, 0u);
+    /* Firmware overlap: conventional memory must never override this
+     * reserved loader-code interval. The normalized map uses reserved-wins. */
+    make_desc(&descriptors[5], EFI_CONVENTIONAL_MEMORY, 0x100000u, 2u, 0u);
 
     context.map_buffer = descriptors;
     context.map_capacity = sizeof(descriptors);
@@ -108,6 +111,19 @@ static int test_boot_v1_normalization(void)
     CHECK(header->self_phys == context.boot_info_phys);
     CHECK(header->mmap_count == 5u);
     CHECK(header->mmap_entry_size == sizeof(struct pros_boot_v1_mmap_entry));
+    {
+        struct pros_boot_v1_mmap_entry *entries =
+            (struct pros_boot_v1_mmap_entry *)(boot_storage +
+                PROSENJIT_BOOT_V1_HEADER_SIZE);
+        uint8_t found_kernel_reserved = 0u;
+        for (uint32_t i = 0u; i < header->mmap_count; ++i) {
+            if (entries[i].base == 0x100000u &&
+                entries[i].length == 16u * EFI_PAGE_SIZE &&
+                entries[i].type == PROSENJIT_BOOT_MEMORY_RESERVED)
+                found_kernel_reserved = 1u;
+        }
+        CHECK(found_kernel_reserved);
+    }
     CHECK(header->boot_device_kind == PROSENJIT_BOOT_DEVICE_UEFI_PATH_V1);
     CHECK(header->framebuffer_phys == context.fb_phys);
     CHECK(header->acpi_rsdp_phys == context.rsdp_phys);
@@ -120,7 +136,7 @@ static int test_boot_v1_normalization(void)
 
     /* UEFI 2.x descriptor stride can extend the stable 40-byte prefix. */
     memset(extended_map, 0xA5, sizeof(extended_map));
-    for (uint32_t i = 0u; i < 5u; ++i)
+    for (uint32_t i = 0u; i < 6u; ++i)
         mem_copy(extended_map + i * 48u, &descriptors[i],
                  sizeof(struct efi_memory_descriptor));
     context.map_buffer = extended_map;
@@ -135,13 +151,14 @@ static int test_boot_v1_normalization(void)
     CHECK(!build_v1(&context, sizeof(extended_map) - 1u, 48u,
                     EFI_MEMORY_DESCRIPTOR_VERSION));
 
-    /* Any overlap between descriptors is ambiguous and fails closed. */
-    make_desc(&descriptors[1], EFI_LOADER_CODE, 0x6000u, 16u, 0u);
-    context.map_buffer = descriptors;
-    CHECK(!build_v1(&context, sizeof(descriptors),
-                    sizeof(struct efi_memory_descriptor),
-                    EFI_MEMORY_DESCRIPTOR_VERSION));
+    /* Overlap is normalized, not dropped or misclassified: a reserved
+     * firmware interval wins over the overlapping conventional descriptor. */
     make_desc(&descriptors[1], EFI_LOADER_CODE, 0x100000u, 16u, 0u);
+    make_desc(&descriptors[5], EFI_CONVENTIONAL_MEMORY, 0x100000u, 2u, 0u);
+    context.map_buffer = descriptors;
+    CHECK(build_v1(&context, sizeof(descriptors),
+                   sizeof(struct efi_memory_descriptor),
+                   EFI_MEMORY_DESCRIPTOR_VERSION));
 
     /* A zero-page descriptor cannot become a Boot v1 range. */
     make_desc(&descriptors[2], EFI_LOADER_DATA, 0x2000000u, 0u, 0u);
