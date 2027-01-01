@@ -488,10 +488,34 @@ if struct.unpack_from("<H", image, optional)[0] != 0x20B:
     raise SystemExit("UEFI loader optional header is not PE32+")
 if struct.unpack_from("<H", image, optional + 68)[0] != 10:
     raise SystemExit("UEFI loader subsystem is not EFI application")
+entry_rva = struct.unpack_from("<I", image, optional + 16)[0]
+image_base = struct.unpack_from("<Q", image, optional + 24)[0]
+if entry_rva == 0 or entry_rva >= len(image):
+    raise SystemExit("UEFI loader entry RVA is missing or outside the image")
+section_table = optional + optional_size
+entry_is_executable = False
+for index in range(sections):
+    off = section_table + index * 40
+    if off > len(image) - 40:
+        raise SystemExit("UEFI loader section table is truncated")
+    virtual_size, virtual_address, raw_size, raw_offset = struct.unpack_from(
+        "<IIII", image, off + 8
+    )
+    characteristics = struct.unpack_from("<I", image, off + 36)[0]
+    span = max(virtual_size, raw_size)
+    if virtual_address <= entry_rva < virtual_address + span:
+        if characteristics & 0x20000000:
+            entry_is_executable = True
+if not entry_is_executable:
+    raise SystemExit("UEFI loader entry RVA is not inside an executable PE section")
 reloc = struct.unpack_from("<II", image, optional + 112 + 5 * 8)
-if not sections or not reloc[0] or not reloc[1]:
+if not reloc[0] or not reloc[1]:
     raise SystemExit("UEFI loader has no base-relocation directory")
-print("Native PE32+ EFI application header and relocation directory verified.")
+print(
+    "Native PE32+ EFI application header, executable entry RVA "
+    f"0x{entry_rva:x} (image base 0x{image_base:x}), and relocation "
+    "directory verified."
+)
 PY
     gcc -std=c11 -Wall -Wextra -Werror -no-pie \
         -I"$ROOT/include" -I"$ROOT/kernel/include" \
