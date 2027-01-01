@@ -4,6 +4,9 @@
 #include "security_signature.h"
 #include "process.h"
 #include "application_manifest.h"
+#include "security_admission.h"
+#include "security_exec.h"
+#include "security_provider.h"
 
 static const uint8_t manifest_magic[8] = {
     'P', 'R', 'O', 'S', 'I', 'N', 'I', 'T'
@@ -476,6 +479,70 @@ int pros_app_manifest_verify(const struct pros_app_manifest *manifest,
         return PROS_APP_MANIFEST_ECRYPTO;
     return signature_result == PROS_SIGNATURE_RESULT_VALID
         ? PROS_APP_MANIFEST_OK : PROS_APP_MANIFEST_ESIGNATURE;
+}
+
+
+int pros_app_manifest_admit(const struct pros_app_manifest *manifest,
+                            const uint8_t *image, uint64_t image_length,
+                            struct pros_process *process, uint64_t timestamp,
+                            uint64_t *quarantine_id)
+{
+    struct pros_app_manifest parsed;
+    struct pros_file_security_metadata metadata = {0};
+    struct pros_file_admission_record record;
+    const uint8_t *public_key = 0;
+    uint8_t message[sizeof("ProsenjitOS:application-manifest:v1") +
+                    PROS_APP_MANIFEST_SIGNATURE_OFFSET];
+    static const uint8_t domain[] = "ProsenjitOS:application-manifest:v1";
+
+    if (!manifest || !image || !process)
+        return PROS_APP_MANIFEST_EINVAL;
+    if (pros_app_manifest_verify(manifest, image, image_length) !=
+        PROS_APP_MANIFEST_OK)
+        return PROS_APP_MANIFEST_ESIGNATURE;
+    if (pros_app_manifest_parse(manifest->canonical_bytes,
+            PROS_APP_MANIFEST_BYTES, &parsed) != PROS_APP_MANIFEST_OK)
+        return PROS_APP_MANIFEST_EINVAL;
+    if (application_trust_key_lookup(parsed.key_id, &public_key) !=
+            PROS_APP_MANIFEST_OK || !public_key)
+        return PROS_APP_MANIFEST_EKEY_UNKNOWN;
+
+    uint32_t message_length = (uint32_t)sizeof(domain) +
+                              PROS_APP_MANIFEST_SIGNATURE_OFFSET;
+    for (uint32_t i = 0u; i < sizeof(domain); ++i)
+        message[i] = domain[i];
+    for (uint32_t i = 0u; i < PROS_APP_MANIFEST_SIGNATURE_OFFSET; ++i)
+        message[sizeof(domain) + i] = parsed.canonical_bytes[i];
+
+    /*
+     * Reputation is queried against the exact executable image digest, not
+     * the detached signature message. Mark it checked even when unavailable
+     * so the generic signed-admission layer does not query a different digest.
+     */
+    metadata.format_valid = 1u;
+    metadata.reputation = pros_security_provider_reputation(parsed.image_sha256);
+    metadata.provenance_known = 1u;
+    metadata.reputation_checked = 1u;
+
+    int rc = pros_file_admission_evaluate_signed(
+        message, message_length, PROS_SIGNATURE_ALGORITHM_ED25519,
+        parsed.signature, PROS_APP_MANIFEST_SIGNATURE_BYTES,
+        public_key, 32u, &metadata, &record);
+    if (rc != 0)
+        return PROS_APP_MANIFEST_ECRYPTO;
+
+    /* Quarantine/audit records identify the executable, not its manifest. */
+    for (uint32_t i = 0u; i < PROS_FILE_SHA256_BYTES; ++i)
+        record.sha256[i] = parsed.image_sha256[i];
+
+    rc = pros_security_exec_admit(process, &record, timestamp, quarantine_id);
+    if (rc == PROS_SECURITY_EXEC_ALLOW)
+        return PROS_APP_MANIFEST_OK;
+    if (rc == PROS_SECURITY_EXEC_QUARANTINE)
+        return PROS_APP_MANIFEST_EQUARANTINED;
+    if (rc == PROS_SECURITY_EXEC_BLOCK)
+        return PROS_APP_MANIFEST_EADMISSION;
+    return PROS_APP_MANIFEST_EADMISSION;
 }
 
 int pros_app_manifest_selftest(void)
