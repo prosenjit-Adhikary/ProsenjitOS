@@ -196,6 +196,12 @@ run_case usb-fixture-builder scripts/create_usb_dual_fs_image.py \
 run_case build-orchestration scripts/build.sh \
   kernel_build true iso_build true native_build true iso_boot false native_boot false
 
+run_case native-uefi-loader-source boot/uefi_loader.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+
+run_case native-uefi-loader-contract-test tests/uefi_loader_contract_test.c \
+  doc_check true kernel_build true iso_build true iso_boot true native_build true native_boot true fs_diag true timer_tests true
+
 run_case shared-entry boot/entry.asm \
   kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true fs_diag true
 
