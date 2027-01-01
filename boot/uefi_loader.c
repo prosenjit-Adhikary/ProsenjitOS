@@ -1,0 +1,668 @@
+/*
+ * Native ProsenjitOS x86-64 UEFI application.
+ *
+ * The application reads a bounded ELF64 kernel from the ESP, loads only
+ * validated PT_LOAD ranges at their linked physical addresses, copies the
+ * firmware-owned boot metadata, and exits Boot Services with a normalized
+ * Boot Protocol v1 allocation. Firmware interfaces are never retained by
+ * the kernel.
+ */
+#include <stddef.h>
+#include <stdint.h>
+#include "../include/abi/boot.h"
+
+#define EFIAPI __attribute__((ms_abi))
+#define SYSV __attribute__((sysv_abi))
+#define EFI_STATUS uint64_t
+#define EFI_UINTN uint64_t
+#define EFI_HANDLE void *
+#define EFI_SUCCESS 0ULL
+#define EFI_ERROR_BIT (1ULL << 63)
+#define EFI_LOAD_ERROR (EFI_ERROR_BIT | 1ULL)
+#define EFI_INVALID_PARAMETER (EFI_ERROR_BIT | 2ULL)
+#define EFI_UNSUPPORTED (EFI_ERROR_BIT | 3ULL)
+#define EFI_BUFFER_TOO_SMALL (EFI_ERROR_BIT | 5ULL)
+#define EFI_OUT_OF_RESOURCES (EFI_ERROR_BIT | 9ULL)
+#define EFI_OPEN_MODE_READ 1ULL
+#define EFI_ALLOCATE_MAX_ADDRESS 1u
+#define EFI_ALLOCATE_ADDRESS 2u
+#define EFI_LOADER_CODE 1u
+#define EFI_LOADER_DATA 2u
+#define EFI_PAGE_SIZE 4096ULL
+#define EFI_MEMORY_RUNTIME (1ULL << 63)
+#define EFI_CONVENTIONAL_MEMORY 7u
+#define EFI_ACPI_RECLAIM_MEMORY 9u
+#define EFI_ACPI_MEMORY_NVS 10u
+#define EFI_MEMORY_DESCRIPTOR_VERSION 1u
+#define EFI_MEMORY_DESCRIPTOR_MIN_SIZE 40u
+#define EFI_MAP_BUFFER_BYTES (2u * 1024u * 1024u)
+#define EFI_KERNEL_FILE_MAX (64u * 1024u * 1024u)
+#define EFI_KERNEL_SEGMENT_MAX 32u
+#define EFI_EXIT_RETRIES 8u
+#define EFI_EARLY_LIMIT 0x40000000ULL
+#define EFI_RSDP_MAX 4096u
+#define EFI_BOOTINFO_PAGES \
+    ((PROSENJIT_BOOT_V1_HEADER_SIZE + \
+      PROSENJIT_BOOT_V1_MAX_MMAP_ENTRIES * \
+          sizeof(struct pros_boot_v1_mmap_entry) + \
+      sizeof(struct pros_boot_v1_uefi_path_locator) + \
+      PROSENJIT_BOOT_UEFI_PATH_MAX + EFI_PAGE_SIZE - 1u) / EFI_PAGE_SIZE)
+
+struct efi_guid { uint32_t a; uint16_t b, c; uint8_t d[8]; };
+struct efi_table_header {
+    uint64_t signature;
+    uint32_t revision, header_size, crc32, reserved;
+};
+struct efi_configuration_table {
+    struct efi_guid guid;
+    void *table;
+};
+struct efi_text_output {
+    void *reset;
+    EFI_STATUS (EFIAPI *output_string)(struct efi_text_output *, uint16_t *);
+};
+struct efi_system_table {
+    struct efi_table_header header;
+    uint16_t *firmware_vendor;
+    uint32_t firmware_revision, pad0;
+    EFI_HANDLE console_in_handle;
+    void *con_in;
+    EFI_HANDLE console_out_handle;
+    struct efi_text_output *con_out;
+    EFI_HANDLE stderr_handle;
+    void *std_err;
+    void *runtime_services;
+    void *boot_services;
+    EFI_UINTN config_count;
+    struct efi_configuration_table *configuration_table;
+};
+struct efi_boot_services {
+    struct efi_table_header header;
+    void *slot[44];
+};
+struct efi_loaded_image {
+    uint32_t revision, pad0;
+    EFI_HANDLE parent_handle;
+    struct efi_system_table *system_table;
+    EFI_HANDLE device_handle;
+    void *file_path;
+    void *reserved;
+    uint32_t load_options_size, pad1;
+    uint16_t *load_options;
+    void *image_base;
+    uint64_t image_size;
+    uint32_t image_code_type, image_data_type;
+    void *unload;
+};
+struct efi_file;
+struct efi_simple_fs {
+    uint64_t revision;
+    EFI_STATUS (EFIAPI *open_volume)(struct efi_simple_fs *, struct efi_file **);
+};
+struct efi_file {
+    uint64_t revision;
+    EFI_STATUS (EFIAPI *open)(struct efi_file *, struct efi_file **,
+                              uint16_t *, uint64_t, uint64_t);
+    EFI_STATUS (EFIAPI *close)(struct efi_file *);
+    void *delete_file;
+    EFI_STATUS (EFIAPI *read)(struct efi_file *, EFI_UINTN *, void *);
+    void *write, *get_position, *set_position;
+    EFI_STATUS (EFIAPI *get_info)(struct efi_file *, struct efi_guid *,
+                                  EFI_UINTN *, void *);
+    void *set_info, *flush, *open_ex, *read_ex, *write_ex, *flush_ex;
+};
+struct efi_file_info_prefix { uint64_t size, file_size, physical_size; };
+struct efi_device_path_node { uint8_t type, subtype, length[2]; };
+struct efi_gop_info {
+    uint32_t version, width, height, pixel_format;
+    uint8_t pixel_information[16];
+    uint32_t pixels_per_scan_line;
+};
+struct efi_gop_mode {
+    uint32_t max_mode, mode;
+    struct efi_gop_info *info;
+    EFI_UINTN info_size;
+    uint64_t framebuffer_base, framebuffer_size;
+};
+struct efi_gop {
+    void *query_mode, *set_mode, *blt;
+    struct efi_gop_mode *mode;
+};
+struct efi_memory_descriptor {
+    uint32_t type, pad;
+    uint64_t physical_start, virtual_start, pages, attributes;
+};
+
+struct elf64_header {
+    uint8_t ident[16];
+    uint16_t type, machine;
+    uint32_t version;
+    uint64_t entry, phoff, shoff;
+    uint32_t flags;
+    uint16_t ehsize, phentsize, phnum, shentsize, shnum, shstrndx;
+};
+struct elf64_phdr {
+    uint32_t type, flags;
+    uint64_t offset, vaddr, paddr, filesz, memsz, align;
+};
+struct elf64_shdr {
+    uint32_t name, type;
+    uint64_t flags, address, offset, size;
+    uint32_t link, info;
+    uint64_t alignment, entsize;
+};
+struct elf64_sym {
+    uint32_t name;
+    uint8_t info, other;
+    uint16_t shndx;
+    uint64_t value, size;
+};
+
+typedef EFI_STATUS (EFIAPI *efi_handle_protocol_fn)(EFI_HANDLE, struct efi_guid *, void **);
+typedef EFI_STATUS (EFIAPI *efi_locate_protocol_fn)(struct efi_guid *, void *, void **);
+typedef EFI_STATUS (EFIAPI *efi_allocate_pool_fn)(uint32_t, EFI_UINTN, void **);
+typedef EFI_STATUS (EFIAPI *efi_free_pool_fn)(void *);
+typedef EFI_STATUS (EFIAPI *efi_allocate_pages_fn)(uint32_t, uint32_t, EFI_UINTN, uint64_t *);
+typedef EFI_STATUS (EFIAPI *efi_free_pages_fn)(uint64_t, EFI_UINTN);
+typedef EFI_STATUS (EFIAPI *efi_get_map_fn)(EFI_UINTN *, void *, EFI_UINTN *, EFI_UINTN *, uint32_t *);
+typedef EFI_STATUS (EFIAPI *efi_exit_boot_fn)(EFI_HANDLE, EFI_UINTN);
+
+struct efi_context {
+    EFI_HANDLE image;
+    struct efi_system_table *st;
+    struct efi_boot_services *bs;
+    efi_handle_protocol_fn handle_protocol;
+    efi_locate_protocol_fn locate_protocol;
+    efi_allocate_pool_fn allocate_pool;
+    efi_free_pool_fn free_pool;
+    efi_allocate_pages_fn allocate_pages;
+    efi_free_pages_fn free_pages;
+    efi_get_map_fn get_map;
+    efi_exit_boot_fn exit_boot;
+    void *map_buffer;
+    uint64_t map_capacity;
+    void *boot_info;
+    uint64_t boot_info_phys;
+    uint64_t rsdp_phys;
+    uint32_t rsdp_size;
+    uint64_t fb_phys, fb_size;
+    uint32_t fb_width, fb_height, fb_pitch, fb_format;
+    uint8_t device_path[PROSENJIT_BOOT_UEFI_PATH_MAX];
+    uint32_t device_path_size;
+    uint64_t physical_limit;
+    uint64_t segment_start[EFI_KERNEL_SEGMENT_MAX];
+    uint64_t segment_size[EFI_KERNEL_SEGMENT_MAX];
+    uint32_t segment_count;
+};
+
+static const struct efi_guid GUID_LOADED_IMAGE =
+    {0x5b1b31a1u,0x9562u,0x11d2u,{0x8e,0x3f,0x00,0xa0,0xc9,0x69,0x72,0x3b}};
+static const struct efi_guid GUID_SIMPLE_FS =
+    {0x964e5b22u,0x6459u,0x11d2u,{0x8e,0x39,0x00,0xa0,0xc9,0x69,0x72,0x3b}};
+static const struct efi_guid GUID_FILE_INFO =
+    {0x09576e92u,0x6d3fu,0x11d2u,{0x8e,0x39,0x00,0xa0,0xc9,0x69,0x72,0x3b}};
+static const struct efi_guid GUID_DEVICE_PATH =
+    {0x09576e91u,0x6d3fu,0x11d2u,{0x8e,0x39,0x00,0xa0,0xc9,0x69,0x72,0x3b}};
+static const struct efi_guid GUID_GOP =
+    {0x9042a9deu,0x23dcu,0x4a38u,{0x96,0xfb,0x7a,0xde,0xd0,0x80,0x51,0x6a}};
+static const struct efi_guid GUID_ACPI20 =
+    {0x8868e871u,0xe4f1u,0x11d3u,{0xbc,0x22,0x00,0x80,0xc7,0x3c,0x88,0x81}};
+static const struct efi_guid GUID_ACPI10 =
+    {0xeb9d2d30u,0x2d88u,0x11d3u,{0x9a,0x16,0x00,0x90,0x27,0x3f,0xc1,0x4d}};
+
+static void mem_copy(void *dst, const void *src, uint64_t n)
+{
+    uint8_t *d = (uint8_t *)dst;
+    const uint8_t *s = (const uint8_t *)src;
+    for (uint64_t i = 0; i < n; ++i) d[i] = s[i];
+}
+static void mem_zero(void *dst, uint64_t n)
+{
+    uint8_t *d = (uint8_t *)dst;
+    for (uint64_t i = 0; i < n; ++i) d[i] = 0;
+}
+static int add64(uint64_t a, uint64_t b, uint64_t *out)
+{
+    if (!out || a > UINT64_MAX - b) return 0;
+    *out = a + b;
+    return 1;
+}
+static int align_up64(uint64_t v, uint64_t a, uint64_t *out)
+{
+    uint64_t t;
+    if (!a || (a & (a - 1u)) || !add64(v, a - 1u, &t)) return 0;
+    *out = t & ~(a - 1u);
+    return 1;
+}
+static int guid_equal(const struct efi_guid *a, const struct efi_guid *b)
+{
+    if (!a || !b || a->a != b->a || a->b != b->b || a->c != b->c) return 0;
+    for (uint32_t i = 0; i < 8; ++i) if (a->d[i] != b->d[i]) return 0;
+    return 1;
+}
+static void console_ascii(struct efi_system_table *st, const char *s)
+{
+    uint16_t wide[128];
+    uint32_t n = 0;
+    if (!st || !st->con_out || !st->con_out->output_string || !s) return;
+    while (s[n] && n < 126u) { wide[n] = (uint8_t)s[n]; ++n; }
+    wide[n++] = 13u; wide[n++] = 10u; wide[n] = 0u;
+    (void)st->con_out->output_string(st->con_out, wide);
+}
+static EFI_STATUS fail(struct efi_system_table *st, const char *s)
+{
+    console_ascii(st, s);
+    return EFI_LOAD_ERROR;
+}
+static uint64_t detect_physical_limit(void)
+{
+    uint32_t a,b,c,d, bits=0;
+    __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(0x80000000u),"c"(0));
+    if (a >= 0x80000008u) {
+        __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(0x80000008u),"c"(0));
+        bits = a & 0xffu;
+    } else {
+        __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(1u),"c"(0));
+        if (d & (1u<<6)) bits=36u;
+    }
+    return bits >= 32u && bits <= 52u ? (1ULL<<bits) : 0u;
+}
+static EFI_STATUS init_context(EFI_HANDLE image, struct efi_system_table *st,
+                               struct efi_context *c)
+{
+    uintptr_t *slots;
+    const uint64_t need = sizeof(struct efi_table_header) + 44u*sizeof(void *);
+    if (!st || !c || st->header.signature != 0x5453595320494249ULL ||
+        st->header.revision < 0x00020000u || st->header.header_size < sizeof(st->header) ||
+        (st->config_count && !st->configuration_table) || !st->boot_services)
+        return EFI_LOAD_ERROR;
+    c->image=image; c->st=st; c->bs=(struct efi_boot_services *)st->boot_services;
+    if (c->bs->header.signature != 0x56524553544f4f42ULL ||
+        c->bs->header.header_size < need) return EFI_LOAD_ERROR;
+    slots=(uintptr_t *)c->bs->slot;
+    c->allocate_pages=(efi_allocate_pages_fn)slots[2];
+    c->free_pages=(efi_free_pages_fn)slots[3];
+    c->get_map=(efi_get_map_fn)slots[4];
+    c->allocate_pool=(efi_allocate_pool_fn)slots[5];
+    c->free_pool=(efi_free_pool_fn)slots[6];
+    c->handle_protocol=(efi_handle_protocol_fn)slots[16];
+    c->exit_boot=(efi_exit_boot_fn)slots[26];
+    c->locate_protocol=(efi_locate_protocol_fn)slots[37];
+    c->physical_limit=detect_physical_limit();
+    if (!c->allocate_pages || !c->free_pages || !c->get_map ||
+        !c->allocate_pool || !c->free_pool || !c->handle_protocol ||
+        !c->exit_boot || !c->locate_protocol || !c->physical_limit)
+        return EFI_UNSUPPORTED;
+    return EFI_SUCCESS;
+}
+static EFI_STATUS alloc_low_pages(struct efi_context *c, uint32_t type,
+                                  uint64_t bytes, uint64_t *phys, void **ptr)
+{
+    uint64_t rounded, pages, address=EFI_EARLY_PHYS_LIMIT-1u;
+    EFI_STATUS s;
+    if (!bytes || !phys || !ptr || !align_up64(bytes,EFI_PAGE_SIZE,&rounded))
+        return EFI_INVALID_PARAMETER;
+    pages=rounded/EFI_PAGE_SIZE;
+    s=c->allocate_pages(EFI_ALLOCATE_MAX_ADDRESS,type,pages,&address);
+    if (s!=EFI_SUCCESS) return s;
+    if ((address&(EFI_PAGE_SIZE-1u)) || address>=EFI_EARLY_PHYS_LIMIT ||
+        rounded>EFI_EARLY_PHYS_LIMIT-address) {
+        (void)c->free_pages(address,pages); return EFI_INVALID_PARAMETER;
+    }
+    *phys=address; *ptr=(void *)(uintptr_t)address; mem_zero(*ptr,rounded);
+    return EFI_SUCCESS;
+}
+static EFI_STATUS read_kernel_file(struct efi_context *c,
+                                   struct efi_loaded_image *image,
+                                   void **bytes_out,uint64_t *size_out)
+{
+    struct efi_simple_fs { uint64_t revision;
+        EFI_STATUS (EFIAPI *open_volume)(struct efi_simple_fs *,struct efi_file **); };
+    struct efi_simple_fs *fs=0;
+    struct efi_file *volume=0,*file=0;
+    struct efi_file_info_prefix { uint64_t size,file_size,physical_size; } *info=0;
+    void *info_mem=0,*file_mem=0;
+    EFI_UINTN info_size=0;
+    EFI_STATUS s;
+    static uint16_t file_path[]={'\\','E','F','I','\\','P','R','O','S','E','N','J','I','T','\\',
+                                  'K','E','R','N','E','L','.','E','L','F',0};
+    if (!image || !image->device_handle || !bytes_out || !size_out) return EFI_INVALID_PARAMETER;
+    s=c->handle_protocol(image->device_handle,(struct efi_guid *)(uintptr_t)&GUID_SIMPLE_FS,(void **)&fs);
+    if (s!=EFI_SUCCESS || !fs || !fs->open_volume) return EFI_UNSUPPORTED;
+    s=fs->open_volume(fs,&volume);
+    if (s!=EFI_SUCCESS || !volume) return s ? s : EFI_LOAD_ERROR;
+    s=volume->open(volume,&file,file_path,EFI_OPEN_MODE_READ,0);
+    if (s!=EFI_SUCCESS || !file) { (void)volume->close(volume); return s ? s : EFI_LOAD_ERROR; }
+    s=file->get_info(file,(struct efi_guid *)(uintptr_t)&GUID_FILE_INFO,&info_size,0);
+    if (s!=EFI_BUFFER_TOO_SMALL || info_size<sizeof(*info)) {
+        (void)file->close(file); (void)volume->close(volume); return EFI_LOAD_ERROR;
+    }
+    s=c->allocate_pool(EFI_LOADER_DATA,info_size,&info_mem);
+    if (s!=EFI_SUCCESS || !info_mem) {
+        (void)file->close(file); (void)volume->close(volume); return s ? s : EFI_OUT_OF_RESOURCES;
+    }
+    s=file->get_info(file,(struct efi_guid *)(uintptr_t)&GUID_FILE_INFO,&info_size,info_mem);
+    if (s!=EFI_SUCCESS) {
+        (void)c->free_pool(info_mem); (void)file->close(file); (void)volume->close(volume); return s;
+    }
+    info=(struct efi_file_info_prefix *)info_mem;
+    uint64_t file_size=info->file_size;
+    (void)c->free_pool(info_mem);
+    if (!file_size || file_size>EFI_KERNEL_FILE_MAX) {
+        (void)file->close(file); (void)volume->close(volume); return EFI_UNSUPPORTED;
+    }
+    s=c->allocate_pool(EFI_LOADER_DATA,file_size,&file_mem);
+    if (s!=EFI_SUCCESS || !file_mem) {
+        (void)file->close(file); (void)volume->close(volume); return s ? s : EFI_OUT_OF_RESOURCES;
+    }
+    uint64_t total=0;
+    while (total<file_size) {
+        EFI_UINTN chunk=file_size-total;
+        s=file->read(file,&chunk,(uint8_t *)file_mem+total);
+        if (s!=EFI_SUCCESS || !chunk || chunk>file_size-total) {
+            (void)c->free_pool(file_mem); (void)file->close(file);
+            (void)volume->close(volume); return s ? s : EFI_LOAD_ERROR;
+        }
+        total+=chunk;
+    }
+    (void)file->close(file); (void)volume->close(volume);
+    *bytes_out=file_mem; *size_out=file_size; return EFI_SUCCESS;
+}
+static int find_uefi_entry(const uint8_t *bytes,uint64_t size,
+                           const struct elf64_header *h,uint64_t *entry)
+{
+    const struct elf64_shdr *sh;
+    if (!h->shnum || h->shentsize!=sizeof(struct elf64_shdr) ||
+        h->shstrndx>=h->shnum || h->shoff>size ||
+        (uint64_t)h->shnum*h->shentsize>size-h->shoff) return 0;
+    sh=(const struct elf64_shdr *)(const void *)(bytes+h->shoff);
+    for (uint32_t i=0;i<h->shnum;i++) {
+        const struct elf64_shdr *sym=&sh[i];
+        if (sym->type!=2u || sym->entsize!=sizeof(struct elf64_sym) ||
+            sym->link>=h->shnum || sym->offset>size || sym->size>size-sym->offset ||
+            sym->size%sizeof(struct elf64_sym)) continue;
+        const struct elf64_shdr *str=&sh[sym->link];
+        if (str->type!=3u || str->offset>size || str->size>size-str->offset) continue;
+        const char *names=(const char *)(bytes+str->offset);
+        const struct elf64_sym *syms=(const struct elf64_sym *)(const void *)(bytes+sym->offset);
+        for (uint64_t n=0;n<sym->size/sizeof(*syms);n++) {
+            static const char wanted[]="uefi_enter_legacy32";
+            if (syms[n].name>=str->size || syms[n].shndx==0u ||
+                (syms[n].info&0x0fu)!=2u) continue;
+            const char *name=names+syms[n].name;
+            uint64_t remain=str->size-syms[n].name;
+            uint32_t j=0;
+            while (j<sizeof(wanted) && j<remain && name[j]==wanted[j]) j++;
+            if (j==sizeof(wanted)) { *entry=syms[n].value; return 1; }
+        }
+    }
+    return 0;
+}
+static EFI_STATUS load_kernel(struct efi_context *c,const uint8_t *bytes,
+                              uint64_t size,uint64_t *entry_out)
+{
+    const struct elf64_header *h=(const struct elf64_header *)(const void *)bytes;
+    uint64_t entry=0, ranges[EFI_KERNEL_SEGMENT_MAX][2];
+    uint32_t count=0; uint8_t entry_ok=0;
+    if (size<sizeof(*h) || h->ident[0]!=0x7f || h->ident[1]!='E' ||
+        h->ident[2]!='L' || h->ident[3]!='F' || h->ident[4]!=2 ||
+        h->ident[5]!=1 || h->ident[6]!=1 || h->type!=2 || h->machine!=0x3e ||
+        h->version!=1 || h->ehsize!=sizeof(*h) ||
+        h->phentsize!=sizeof(struct elf64_phdr) || !h->phnum || h->phnum>128 ||
+        h->phoff>size || (uint64_t)h->phnum*h->phentsize>size-h->phoff ||
+        !find_uefi_entry(bytes,size,h,&entry))
+        return EFI_LOAD_ERROR;
+    const struct elf64_phdr *ph=(const struct elf64_phdr *)(const void *)(bytes+h->phoff);
+    for (uint32_t i=0;i<h->phnum;i++) {
+        uint64_t end,rounded,page_start,page_end,pages,address;
+        if (ph[i].type!=1u || !ph[i].memsz) continue;
+        if (count>=EFI_KERNEL_SEGMENT_MAX || ph[i].filesz>ph[i].memsz ||
+            ph[i].offset>size || ph[i].filesz>size-ph[i].offset ||
+            !ph[i].paddr || ph[i].vaddr!=ph[i].paddr ||
+            ph[i].paddr>=EFI_EARLY_LIMIT ||
+            !add64(ph[i].paddr,ph[i].memsz,&end) || end>EFI_EARLY_LIMIT ||
+            (ph[i].align>1u && ((ph[i].align&(ph[i].align-1u)) ||
+              ph[i].vaddr%ph[i].align!=ph[i].offset%ph[i].align)) ||
+            ((ph[i].flags&1u)&&(ph[i].flags&2u)) ||
+            !align_up64(end,EFI_PAGE_SIZE,&rounded))
+            return EFI_LOAD_ERROR;
+        page_start=ph[i].paddr&~(EFI_PAGE_SIZE-1u); page_end=rounded;
+        for (uint32_t j=0;j<count;j++)
+            if (page_start<ranges[j][1] && ranges[j][0]<page_end) return EFI_LOAD_ERROR;
+        pages=(page_end-page_start)/EFI_PAGE_SIZE; address=page_start;
+        EFI_STATUS s=c->allocate_pages(EFI_ALLOCATE_ADDRESS,
+            (ph[i].flags&1u)?EFI_LOADER_CODE:EFI_LOADER_DATA,pages,&address);
+        if (s!=EFI_SUCCESS || address!=page_start) return s ? s : EFI_LOAD_ERROR;
+        mem_zero((void *)(uintptr_t)page_start,page_end-page_start);
+        mem_copy((void *)(uintptr_t)ph[i].paddr,bytes+ph[i].offset,ph[i].filesz);
+        ranges[count][0]=page_start; ranges[count][1]=page_end;
+        c->segment_start[count]=page_start; c->segment_size[count]=page_end-page_start;
+        count++;
+        if ((ph[i].flags&1u) && entry>=ph[i].paddr && entry<end) entry_ok=1;
+    }
+    if (!count || !entry_ok || entry>=EFI_EARLY_LIMIT) return EFI_LOAD_ERROR;
+    c->segment_count=count; *entry_out=entry; return EFI_SUCCESS;
+}
+static int capture_device_path(struct efi_context *c,struct efi_loaded_image *image)
+{
+    struct efi_device_path_node *node=0;
+    EFI_STATUS s=c->handle_protocol(image->device_handle,
+        (struct efi_guid *)(uintptr_t)&GUID_DEVICE_PATH,(void **)&node);
+    if (s!=EFI_SUCCESS || !node) return 0;
+    uint32_t off=0; uint8_t end=0;
+    while (off<PROSENJIT_BOOT_UEFI_PATH_MAX) {
+        uint16_t len=(uint16_t)node->length[0]|((uint16_t)node->length[1]<<8);
+        if (len<4u || len>PROSENJIT_BOOT_UEFI_PATH_MAX-off) return 0;
+        mem_copy(c->device_path+off,node,len); off+=len;
+        if (node->type==0x7fu) {
+            if (node->subtype!=0xffu || len!=4u) return 0;
+            end=1; break;
+        }
+        node=(struct efi_device_path_node *)((uint8_t *)node+len);
+    }
+    if (!end || off<4u) return 0;
+    c->device_path_size=off; return 1;
+}
+static void capture_gop(struct efi_context *c)
+{
+    struct efi_gop *gop=0;
+    if (c->locate_protocol((struct efi_guid *)(uintptr_t)&GUID_GOP,0,(void **)&gop)!=EFI_SUCCESS ||
+        !gop || !gop->mode || !gop->mode->info) return;
+    struct efi_gop_info *i=gop->mode->info;
+    uint64_t minpitch=(uint64_t)i->width*4u;
+    uint64_t needed=(uint64_t)i->pixels_per_scan_line*4u*i->height;
+    if ((i->pixel_format!=0u && i->pixel_format!=1u) || !i->width || !i->height ||
+        (uint64_t)i->pixels_per_scan_line*4u<minpitch ||
+        gop->mode->framebuffer_size<needed || !gop->mode->framebuffer_base ||
+        gop->mode->framebuffer_base>=c->physical_limit ||
+        gop->mode->framebuffer_size>c->physical_limit-gop->mode->framebuffer_base)
+        return;
+    c->fb_phys=gop->mode->framebuffer_base; c->fb_size=gop->mode->framebuffer_size;
+    c->fb_width=i->width; c->fb_height=i->height;
+    c->fb_pitch=i->pixels_per_scan_line*4u;
+    c->fb_format=i->pixel_format==0u?PROSENJIT_BOOT_FRAMEBUFFER_RGBX8888:
+                                      PROSENJIT_BOOT_FRAMEBUFFER_BGRX8888;
+}
+static uint8_t checksum(const uint8_t *p,uint32_t n)
+{
+    uint8_t s=0; for (uint32_t i=0;i<n;i++) s=(uint8_t)(s+p[i]); return s;
+}
+static void capture_rsdp(struct efi_context *c)
+{
+    const uint8_t *rsdp=0; uint32_t length=0;
+    for (EFI_UINTN i=0;i<c->st->config_count;i++)
+        if (guid_equal(&c->st->configuration_table[i].guid,&GUID_ACPI20)) {
+            rsdp=(const uint8_t *)c->st->configuration_table[i].table; break;
+        }
+    if (!rsdp)
+        for (EFI_UINTN i=0;i<c->st->config_count;i++)
+            if (guid_equal(&c->st->configuration_table[i].guid,&GUID_ACPI10)) {
+                rsdp=(const uint8_t *)c->st->configuration_table[i].table; break;
+            }
+    static const uint8_t sig[8]={'R','S','D',' ','P','T','R',' '};
+    if (!rsdp) return;
+    for (uint32_t i=0;i<8;i++) if (rsdp[i]!=sig[i]) return;
+    if (checksum(rsdp,20u)!=0u) return;
+    if (rsdp[15]==0u) length=20u;
+    else {
+        if (rsdp[15]==1u) return;
+        length=(uint32_t)rsdp[20]|((uint32_t)rsdp[21]<<8)|
+               ((uint32_t)rsdp[22]<<16)|((uint32_t)rsdp[23]<<24);
+        if (length<36u || length>EFI_RSDP_MAX || checksum(rsdp,length)!=0u) return;
+    }
+    uint64_t phys=0; void *copy=0;
+    if (alloc_low_pages(c,EFI_LOADER_DATA,length,&phys,&copy)!=EFI_SUCCESS) return;
+    mem_copy(copy,rsdp,length); c->rsdp_phys=phys; c->rsdp_size=length;
+}
+static void sort_map(struct pros_boot_v1_mmap_entry *e,uint32_t n)
+{
+    for (uint32_t i=1;i<n;i++) {
+        struct pros_boot_v1_mmap_entry x=e[i]; uint32_t j=i;
+        while (j && e[j-1].base>x.base) { e[j]=e[j-1]; j--; }
+        e[j]=x;
+    }
+}
+static int reserved_range(const struct pros_boot_v1_mmap_entry *e,uint32_t n,
+                          uint64_t base,uint64_t len)
+{
+    uint64_t end,cursor=base;
+    if (!len || !add64(base,len,&end)) return 0;
+    for (uint32_t i=0;i<n && cursor<end;i++) {
+        uint64_t ee;
+        if (!add64(e[i].base,e[i].length,&ee)) return 0;
+        if (e[i].base<=cursor && ee>cursor) {
+            if (e[i].type==PROSENJIT_BOOT_MEMORY_USABLE) return 0;
+            cursor=ee<end?ee:end;
+        }
+    }
+    return cursor==end;
+}
+static int descriptor_type(const struct efi_memory_descriptor *d,uint32_t *out)
+{
+    if (d->attributes&EFI_MEMORY_RUNTIME) { *out=PROSENJIT_BOOT_MEMORY_RESERVED; return 1; }
+    if (d->type==EFI_CONVENTIONAL_MEMORY) *out=PROSENJIT_BOOT_MEMORY_USABLE;
+    else if (d->type==EFI_ACPI_RECLAIM_MEMORY) *out=PROSENJIT_BOOT_MEMORY_ACPI_RECLAIM;
+    else if (d->type==EFI_ACPI_MEMORY_NVS) *out=PROSENJIT_BOOT_MEMORY_ACPI_NVS;
+    else *out=PROSENJIT_BOOT_MEMORY_RESERVED;
+    return 1;
+}
+static int build_v1(struct efi_context *c,EFI_UINTN map_size,
+                    EFI_UINTN stride,uint32_t version)
+{
+    if (version!=EFI_MEMORY_DESCRIPTOR_VERSION ||
+        stride<EFI_MEMORY_DESCRIPTOR_MIN_SIZE || (stride&7u) ||
+        !map_size || map_size%stride) return 0;
+    uint64_t n64=map_size/stride;
+    if (!n64 || n64>PROSENJIT_BOOT_V1_MAX_MMAP_ENTRIES) return 0;
+    uint32_t n=(uint32_t)n64;
+    struct pros_boot_v1_header *h=(struct pros_boot_v1_header *)c->boot_info;
+    struct pros_boot_v1_mmap_entry *e=(struct pros_boot_v1_mmap_entry *)
+        ((uint8_t *)c->boot_info+PROSENJIT_BOOT_V1_HEADER_SIZE);
+    const uint8_t *raw=(const uint8_t *)c->map_buffer;
+    mem_zero(e,(uint64_t)n*sizeof(*e));
+    for (uint32_t i=0;i<n;i++) {
+        const struct efi_memory_descriptor *d=(const struct efi_memory_descriptor *)(const void *)(raw+(uint64_t)i*stride);
+        uint64_t len,end; uint32_t type;
+        if (!d->pages || d->pages>UINT64_MAX/EFI_PAGE_SIZE) return 0;
+        len=d->pages*EFI_PAGE_SIZE;
+        if ((d->physical_start&(EFI_PAGE_SIZE-1u)) ||
+            d->physical_start>=c->physical_limit ||
+            !add64(d->physical_start,len,&end) || end>c->physical_limit ||
+            !descriptor_type(d,&type)) return 0;
+        e[i].base=d->physical_start; e[i].length=len; e[i].type=type; e[i].attributes=0;
+    }
+    sort_map(e,n);
+    uint64_t prev=0; uint8_t usable=0;
+    for (uint32_t i=0;i<n;i++) {
+        uint64_t end;
+        if (e[i].base<prev || !add64(e[i].base,e[i].length,&end)) return 0;
+        prev=end; if (e[i].type==PROSENJIT_BOOT_MEMORY_USABLE) usable=1;
+    }
+    uint64_t dev_off=PROSENJIT_BOOT_V1_HEADER_SIZE+(uint64_t)n*sizeof(*e);
+    uint64_t dev_size=sizeof(struct pros_boot_v1_uefi_path_locator)+c->device_path_size;
+    uint64_t raw_total,total;
+    if (!usable || !add64(dev_off,dev_size,&raw_total) ||
+        !align_up64(raw_total,8u,&total) ||
+        total>PROSENJIT_BOOT_V1_MAX_SIZE ||
+        total>(uint64_t)UEFI_BOOTINFO_PAGES*EFI_PAGE_SIZE ||
+        !reserved_range(e,n,c->boot_info_phys,(uint64_t)UEFI_BOOTINFO_PAGES*EFI_PAGE_SIZE) ||
+        (c->rsdp_size && !reserved_range(e,n,c->rsdp_phys,c->rsdp_size)))
+        return 0;
+    for (uint32_t i=0;i<c->segment_count;i++)
+        if (!reserved_range(e,n,c->segment_start[i],c->segment_size[i])) return 0;
+
+    h->magic=PROSENJIT_BOOT_V1_MAGIC; h->version=PROSENJIT_BOOT_V1_VERSION;
+    h->header_size=PROSENJIT_BOOT_V1_HEADER_SIZE; h->total_size=(uint32_t)total;
+    h->flags=0; h->self_phys=c->boot_info_phys;
+    h->mmap_offset=PROSENJIT_BOOT_V1_HEADER_SIZE; h->mmap_count=n;
+    h->mmap_entry_size=sizeof(*e);
+    h->modules_offset=0; h->modules_count=0; h->module_entry_size=0;
+    h->framebuffer_phys=c->fb_phys; h->framebuffer_size=c->fb_size;
+    h->framebuffer_width=c->fb_width; h->framebuffer_height=c->fb_height;
+    h->framebuffer_pitch=c->fb_pitch; h->framebuffer_format=c->fb_format;
+    h->acpi_rsdp_phys=c->rsdp_phys; h->acpi_rsdp_size=c->rsdp_size;
+    h->boot_device_offset=(uint32_t)dev_off; h->boot_device_size=(uint32_t)dev_size;
+    h->boot_device_kind=PROSENJIT_BOOT_DEVICE_UEFI_PATH_V1;
+    struct pros_boot_v1_uefi_path_locator *p=(struct pros_boot_v1_uefi_path_locator *)
+        ((uint8_t *)c->boot_info+dev_off);
+    p->magic=PROSENJIT_BOOT_UEFI_PATH_MAGIC; p->size=(uint16_t)dev_size;
+    p->version=1; p->source=PROSENJIT_BOOT_DEVICE_SOURCE_UEFI;
+    p->path_size=(uint16_t)c->device_path_size; p->reserved=0; p->flags=0;
+    mem_copy(p->path_bytes,c->device_path,c->device_path_size);
+    mem_zero((uint8_t *)c->boot_info+raw_total,total-raw_total);
+    return 1;
+}
+static EFI_STATUS leave_boot_services(struct efi_context *c)
+{
+    for (uint32_t attempt=0;attempt<EFI_EXIT_RETRIES;attempt++) {
+        EFI_UINTN size=c->map_capacity,key=0,stride=0; uint32_t version=0;
+        EFI_STATUS s=c->get_map(&size,c->map_buffer,&key,&stride,&version);
+        if (s!=EFI_SUCCESS) return s;
+        if (!build_v1(c,size,stride,version)) return EFI_LOAD_ERROR;
+        /* GetMemoryMap -> ExitBootServices: no intervening boot-service call. */
+        s=c->exit_boot(c->image,key);
+        if (s==EFI_SUCCESS) return EFI_SUCCESS;
+        if (s!=EFI_INVALID_PARAMETER) return s;
+    }
+    return EFI_INVALID_PARAMETER;
+}
+
+EFI_STATUS EFIAPI efi_main(EFI_HANDLE image,struct efi_system_table *st)
+{
+    struct efi_context c={0};
+    struct efi_loaded_image *loaded=0;
+    void *kernel_file=0,*boot_info=0;
+    uint64_t kernel_size=0,kernel_entry=0,info_phys=0;
+    EFI_STATUS s=init_context(image,st,&c);
+    if (s!=EFI_SUCCESS) return fail(st,"ProsenjitOS: invalid UEFI system/Boot Services table");
+    s=c.handle_protocol(image,(struct efi_guid *)(uintptr_t)&GUID_LOADED_IMAGE,(void **)&loaded);
+    if (s!=EFI_SUCCESS || !loaded) return fail(st,"ProsenjitOS: loaded-image protocol unavailable");
+    s=read_kernel_file(&c,loaded,&kernel_file,&kernel_size);
+    if (s!=EFI_SUCCESS) return fail(st,"ProsenjitOS: EFI System Partition kernel read failed");
+    s=load_kernel(&c,(const uint8_t *)kernel_file,kernel_size,&kernel_entry);
+    (void)c.free_pool(kernel_file); kernel_file=0;
+    if (s!=EFI_SUCCESS) return fail(st,"ProsenjitOS: kernel ELF admission/loading failed");
+
+    s=alloc_low_pages(&c,EFI_LOADER_DATA,
+        (uint64_t)UEFI_BOOTINFO_PAGES*EFI_PAGE_SIZE,&info_phys,&boot_info);
+    if (s!=EFI_SUCCESS) return fail(st,"ProsenjitOS: Boot Protocol v1 allocation failed");
+    c.boot_info_phys=info_phys; c.boot_info=boot_info;
+    if (!capture_device_path(&c,loaded))
+        return fail(st,"ProsenjitOS: UEFI device-path validation failed");
+    capture_rsdp(&c);
+    capture_gop(&c);
+    s=c.allocate_pool(EFI_LOADER_DATA,EFI_MAP_BUFFER_BYTES,&c.map_buffer);
+    if (s!=EFI_SUCCESS || !c.map_buffer)
+        return fail(st,"ProsenjitOS: final UEFI memory-map buffer allocation failed");
+    c.map_capacity=EFI_MAP_BUFFER_BYTES;
+
+    s=leave_boot_services(&c);
+    if (s!=EFI_SUCCESS)
+        return EFI_LOAD_ERROR;
+
+    /* No Boot Service or Runtime Service call is permitted after success. */
+    typedef void (SYSV *kernel_handoff_fn)(uint32_t,uint32_t);
+    ((kernel_handoff_fn)(uintptr_t)kernel_entry)(
+        PROSENJIT_BOOT_V1_MAGIC,(uint32_t)c.boot_info_phys);
+    for (;;) __asm__ volatile("cli; hlt");
+}
