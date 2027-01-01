@@ -2604,3 +2604,10 @@ The current remaining gap is that the address-space destroy gate is acquired onl
 - The failure was not a scheduler self-test failure. `thread_initialize()` pins process-owned threads through `process_thread_attach_begin()` and the final `process_thread_attach_lock()`; both correctly reject a registered NEW process unless its `spawn_staged` bit is set. Native child creation already uses this two-phase staged-admission contract.
 - PID 1 was registered and hidden while NEW, but the bootstrap path had not set `spawn_staged`, so its first process-owned thread was correctly refused. The fix sets PID 1 staged before constructing its initial threads, transitions it to READY only after both threads are built, then clears staged admission before public PID lookup. This preserves hidden-until-complete publication and reuses the existing process attach gate; it does not weaken admission checks.
 - Commit `06941a003118936dd6cd62a6f51322c4d6336a2b` contains the correction. Exact-head Build/Boot and Security checks must be rerun; no boot PASS is claimed yet.
+
+## 2027-01-01 — Native loader scheduler self-test admission regression
+
+- Exact-head Build/Boot run `53115474770` reached the ISO, UEFI 2/4/8-vCPU, native BIOS, and repeated-SMP runtime checks, but each boot path stopped at `thread_kernel_selftest rc=-6`.
+- Root cause: the scheduler self-test had been moved until after PID 1 was published READY (required so the test has a valid current process), while one legacy assertion still expected that live init process to remain NEW. This was a stale test fixture assumption, not a production scheduler admission failure.
+- Fix: the NEW-process wake rejection test now uses a dedicated isolated static process-state fixture. It verifies that `thread_wake()` leaves a blocked process-owned thread and its saved user syscall frame unchanged while the fixture is NEW, without mutating the live READY init process.
+- Production state transitions, process publication, scheduler admission, and trust boundaries are unchanged. Exact-head Build/Boot and Security Architecture reruns are required before acceptance.
