@@ -2611,3 +2611,11 @@ The current remaining gap is that the address-space destroy gate is acquired onl
 - Root cause: the scheduler self-test had been moved until after PID 1 was published READY (required so the test has a valid current process), while one legacy assertion still expected that live init process to remain NEW. This was a stale test fixture assumption, not a production scheduler admission failure.
 - Fix: the NEW-process wake rejection test now uses a dedicated isolated static process-state fixture. It verifies that `thread_wake()` leaves a blocked process-owned thread and its saved user syscall frame unchanged while the fixture is NEW, without mutating the live READY init process.
 - Production state transitions, process publication, scheduler admission, and trust boundaries are unchanged. Exact-head Build/Boot and Security Architecture reruns are required before acceptance.
+
+
+## 2027-01-01 — Scheduler wake self-test must respect process registry visibility
+
+- Exact-head Build/Boot on commit `bd9249e10d50cb1392d10bf1f8dc23ae5917e1da` still stopped at `thread_kernel_selftest rc=-6`.
+- The isolated static process fixture was not registered. The public `process_state()` accessor intentionally reports unregistered process objects as `PROS_PROCESS_DEAD`, so asserting that the fixture reads back as `PROS_PROCESS_NEW` was invalid even though its raw state field was initialized to NEW.
+- Updated the self-test to assert the documented unregistered-object view (`DEAD`) and verify `thread_wake()` rejects the unregistered process-owned thread without queueing it or modifying the saved user syscall frame. Registered NEW-process staged admission remains covered by process registry tests; no production admission policy was changed.
+- This is a test-fixture contract correction. The new exact-head Build/Boot and Security Architecture runs must pass before PR acceptance; no boot PASS is claimed at this point.
