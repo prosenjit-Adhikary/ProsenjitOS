@@ -164,7 +164,7 @@ gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
     "$ROOT/kernel/ed25519_point.c" "$ROOT/kernel/ed25519_scalar.c" \
     "$ROOT/tests/init_manifest_test.c" -Wl,--gc-sections \
     -o "$BUILD/init_manifest_test"
-gcc -DPROSENJIT_TEST_BOOT -std=c11 -Wall -Wextra -Werror -pedantic \
+gcc -DPROSENJIT_TRUST_STORE_TEST -std=c11 -Wall -Wextra -Werror -pedantic \
     -I"$ROOT/kernel/include" \
     "$ROOT/kernel/init_trust_store.c" "$ROOT/tests/init_trust_store_test.c" \
     -o "$BUILD/init_trust_store_test"
