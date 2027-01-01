@@ -16,7 +16,7 @@ static struct efi_memory_descriptor exit_test_descriptors[2];
 static uint32_t mock_map_calls;
 static uint32_t mock_exit_calls;
 static uint32_t mock_exit_invalid_remaining;
-static EFI_UINTN mock_exit_keys[UEFI_EXIT_RETRIES];
+static EFI_UINTN mock_exit_keys[EFI_EXIT_RETRIES];
 
 static EFI_STATUS EFIAPI mock_get_memory_map(
     EFI_UINTN *size, void *buffer, EFI_UINTN *key,
@@ -40,7 +40,7 @@ static EFI_STATUS EFIAPI mock_get_memory_map(
 static EFI_STATUS EFIAPI mock_exit_boot_services(EFI_HANDLE image, EFI_UINTN key)
 {
     (void)image;
-    if (mock_exit_calls < UEFI_EXIT_RETRIES)
+    if (mock_exit_calls < EFI_EXIT_RETRIES)
         mock_exit_keys[mock_exit_calls] = key;
     ++mock_exit_calls;
     if (mock_exit_invalid_remaining) {
@@ -100,7 +100,7 @@ static int test_descriptor_classification(void)
 
 static int test_boot_v1_normalization(void)
 {
-    static uint8_t boot_storage[UEFI_BOOTINFO_PAGES * EFI_PAGE_SIZE]
+    static uint8_t boot_storage[EFI_BOOTINFO_PAGES * EFI_PAGE_SIZE]
         __attribute__((aligned(4096)));
     static struct efi_memory_descriptor descriptors[6];
     static uint8_t extended_map[6u * 48u];
@@ -108,7 +108,7 @@ static int test_boot_v1_normalization(void)
     struct pros_boot_v1_header *header;
     struct pros_boot_v1_uefi_path_locator *locator;
 
-    make_desc(&descriptors[0], 2u, 0x6000u, UEFI_BOOTINFO_PAGES, 0u);
+    make_desc(&descriptors[0], 2u, 0x6000u, EFI_BOOTINFO_PAGES, 0u);
     make_desc(&descriptors[1], EFI_LOADER_CODE, 0x100000u, 16u, 0u);
     make_desc(&descriptors[2], EFI_LOADER_DATA, 0x2000000u, 1u, 0u);
     make_desc(&descriptors[3], 11u, 0x3000000u, 512u, 0u);
@@ -222,17 +222,17 @@ static int test_boot_v1_normalization(void)
 static int test_exit_boot_services_retries(void)
 {
     static uint8_t map_buffer[2u * sizeof(struct efi_memory_descriptor)];
-    static uint8_t boot_storage[UEFI_BOOTINFO_PAGES * EFI_PAGE_SIZE]
+    static uint8_t boot_storage[EFI_BOOTINFO_PAGES * EFI_PAGE_SIZE]
         __attribute__((aligned(4096)));
     struct efi_context context = {0};
 
     make_desc(&exit_test_descriptors[0], EFI_LOADER_DATA, 0x6000u,
-              UEFI_BOOTINFO_PAGES, 0u);
+              EFI_BOOTINFO_PAGES, 0u);
     make_desc(&exit_test_descriptors[1], EFI_CONVENTIONAL_MEMORY,
               0x4000000u, 4096u, 0u);
     context.image = (EFI_HANDLE)(uintptr_t)1u;
     context.get_map = mock_get_memory_map;
-    context.exit_boot = mock_exit_boot;
+    context.exit_boot = mock_exit_boot_services;
     context.map_buffer = map_buffer;
     context.map_capacity = sizeof(map_buffer);
     context.boot_info = boot_storage;
@@ -248,19 +248,19 @@ static int test_exit_boot_services_retries(void)
     mock_exit_calls = 0u;
     mock_exit_invalid_remaining = 1u;
     memset(mock_exit_keys, 0, sizeof(mock_exit_keys));
-    CHECK(efi_exit_firmware(&context) == EFI_SUCCESS);
+    CHECK(leave_boot_services(&context) == EFI_SUCCESS);
     CHECK(mock_map_calls == 2u && mock_exit_calls == 2u);
     CHECK(mock_exit_keys[0] == 1u && mock_exit_keys[1] == 2u);
     CHECK(mock_exit_keys[0] != mock_exit_keys[1]);
 
     mock_map_calls = 0u;
     mock_exit_calls = 0u;
-    mock_exit_invalid_remaining = UEFI_EXIT_RETRIES;
+    mock_exit_invalid_remaining = EFI_EXIT_RETRIES;
     memset(mock_exit_keys, 0, sizeof(mock_exit_keys));
-    CHECK(efi_exit_firmware(&context) == EFI_INVALID_PARAMETER);
-    CHECK(mock_map_calls == UEFI_EXIT_RETRIES &&
-          mock_exit_calls == UEFI_EXIT_RETRIES);
-    for (uint32_t i = 0u; i < UEFI_EXIT_RETRIES; ++i)
+    CHECK(leave_boot_services(&context) == EFI_INVALID_PARAMETER);
+    CHECK(mock_map_calls == EFI_EXIT_RETRIES &&
+          mock_exit_calls == EFI_EXIT_RETRIES);
+    for (uint32_t i = 0u; i < EFI_EXIT_RETRIES; ++i)
         CHECK(mock_exit_keys[i] == i + 1u);
 
     return 0;
@@ -287,12 +287,12 @@ static int test_device_path_copy(void)
     context.handle_protocol = mock_handle_protocol;
     image.device_handle = &handle_marker;
     mock_device_path = path;
-    CHECK(efi_capture_device_path(&context, &image));
+    CHECK(capture_device_path(&context, &image));
     CHECK(context.device_path_size == sizeof(path));
     CHECK(memcmp(context.device_path, path, sizeof(path)) == 0);
 
     mock_device_path = malformed_end;
-    CHECK(!efi_capture_device_path(&context, &image));
+    CHECK(!capture_device_path(&context, &image));
 
     /* Unterminated path beyond the bounded maximum is never copied. */
     static uint8_t too_long[PROSENJIT_BOOT_UEFI_PATH_MAX + 8u];
@@ -301,7 +301,7 @@ static int test_device_path_copy(void)
         too_long[i + 2u] = 4u; too_long[i + 3u] = 0u;
     }
     mock_device_path = too_long;
-    CHECK(!efi_capture_device_path(&context, &image));
+    CHECK(!capture_device_path(&context, &image));
     return 0;
 }
 
