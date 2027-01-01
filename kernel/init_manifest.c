@@ -344,7 +344,6 @@ int pros_init_manifest_authorize(const struct pros_init_manifest *manifest,
  * provisioned, so this table is empty and every publisher fails closed.
  * The init-purpose key above must never be copied into this trust domain.
  */
-static const uint32_t application_trust_key_count = 0u;
 #if PROS_APP_TRUST_KEY_COUNT > 0u
 static const uint8_t application_trust_keys[][PROS_INIT_MANIFEST_KEY_ID_BYTES + 32u] = {
     /* Public publisher key entries are added only after owner approval. */
@@ -370,7 +369,7 @@ static int application_trust_key_lookup(
      */
     return PROS_APP_MANIFEST_EKEY_UNKNOWN;
 #else
-    for (uint32_t i = 0u; i < application_trust_key_count; ++i) {
+    for (uint32_t i = 0u; i < PROS_APP_TRUST_KEY_COUNT; ++i) {
         if (bytes_equal(key_id, application_trust_keys[i],
                         PROS_APP_MANIFEST_KEY_ID_BYTES)) {
             *public_key = application_trust_keys[i] + PROS_APP_MANIFEST_KEY_ID_BYTES;
