@@ -205,6 +205,10 @@ static int setup_child(struct pros_process *child, uint64_t pid)
     if (process_create(&parent_process, child, pid,
                        PROS_SECURITY_LIMITED) != 0)
         return -1;
+    if (__atomic_load_n(&child->resource_cleanup_state, __ATOMIC_ACQUIRE) != 0u) {
+        fprintf(stderr, "new process cleanup progress was not initialized to zero\\n");
+        return -1;
+    }
     return 0;
 }
 

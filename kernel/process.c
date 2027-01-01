@@ -985,6 +985,7 @@ int process_init(struct pros_process *process,
     atomic_init(&process->state, PROS_PROCESS_NEW);
     atomic_init(&process->reaping, 0u);
     atomic_init(&process->thread_reap_claim, 0u);
+    atomic_init(&process->resource_cleanup_state, 0u);
     process->exit_code = 0;
     atomic_init(&process->quarantined, 0u);
     atomic_init(&process->exec_state, PROS_EXEC_EMPTY);
