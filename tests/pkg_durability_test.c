@@ -68,14 +68,35 @@ static int ndirty(void)
     return n;
 }
 
-/* keep[k] = 0 lost, otherwise persist a version (1 newest, 2 random older). */
+/*
+ * keep[k]: 0 = lost, 1 = newest whole sector, 2 = an older whole-sector
+ * version, 3 = first-half tear, 4 = alternating 32-byte tear stripes.
+ *
+ * Torn variants preserve only selected bytes from the latest in-flight sector
+ * write; the other bytes retain the previously durable sector contents.
+ */
 static void power_loss(const uint8_t *keep, int n)
 {
     for (int k = 0; k < n; ++k) {
-        int count = 0, pick;
+        int count = 0, pick, latest = -1;
         if (!keep[k]) continue;
-        for (int i = 0; i < npend; ++i) count += pend[i].lba == dirty_list[k];
+        for (int i = 0; i < npend; ++i) {
+            if (pend[i].lba != dirty_list[k]) continue;
+            ++count;
+            latest = i;
+        }
         if (!count) continue;
+        if (keep[k] == 3 || keep[k] == 4) {
+            uint8_t *durable = media.data + 512u * dirty_list[k];
+            const uint8_t *newest = pend[latest].bytes;
+            for (uint32_t byte = 0; byte < 512u; ++byte) {
+                int copy_new = keep[k] == 3
+                    ? byte < 256u
+                    : ((byte / 32u) & 1u) == 0u;
+                if (copy_new) durable[byte] = newest[byte];
+            }
+            continue;
+        }
         pick = keep[k] == 1 ? count - 1 : (int)(rnd() % (uint32_t)count);
         for (int i = 0; i < npend; ++i)
             if (pend[i].lba == dirty_list[k] && !pick--) {
@@ -259,7 +280,7 @@ int main(int argc, char **argv)
         if (flush_mode == 1) continue;
 
         for (long k = 0; k < n_events; ++k) {
-            int n, variants, exhaustive;
+            int n, variants, exhaustive, extra;
             /* First pass at this point only learns how much is unflushed. */
             restore_and_mount();
             crash_at = k;
@@ -267,8 +288,9 @@ int main(int argc, char **argv)
             n = ndirty();
             exhaustive = n <= 5;
             variants = exhaustive ? 1 << n : 2 + 2 * n + 8;
+            extra = n ? n + 3 : 0; /* tear every dirty sector once, then mixed tears */
             dead = 1; power_loss(keep, 0);
-            for (int v = 0; v < variants + (n ? 4 : 0); ++v) {
+            for (int v = 0; v < variants + extra; ++v) {
                 uint32_t sector;
                 char kind;
                 long w, fl;
@@ -278,12 +300,21 @@ int main(int argc, char **argv)
                 sector = crash_lba; kind = crash_kind; w = writes_seen; fl = flushes_seen;
                 n = ndirty();
                 for (int i = 0; i < n; ++i) {
-                    if (v >= variants) keep[i] = (uint8_t)(rnd() % 3);      /* older versions */
-                    else if (exhaustive) keep[i] = (uint8_t)((v >> i) & 1);
-                    else if (v < 2) keep[i] = (uint8_t)v;                   /* none, all */
-                    else if (v < 2 + n) keep[i] = i == v - 2;               /* only one */
-                    else if (v < 2 + 2 * n) keep[i] = i != v - 2 - n;       /* all but one */
-                    else keep[i] = (uint8_t)(rnd() & 1);
+                    if (v < variants) {
+                        if (exhaustive) keep[i] = (uint8_t)((v >> i) & 1);
+                        else if (v < 2) keep[i] = (uint8_t)v;               /* none, all */
+                        else if (v < 2 + n) keep[i] = i == v - 2;           /* only one */
+                        else if (v < 2 + 2 * n) keep[i] = i != v - 2 - n;   /* all but one */
+                        else keep[i] = (uint8_t)(rnd() & 1);
+                    } else if (v < variants + n) {
+                        keep[i] = i == (v - variants) ? 3u : 0u;            /* one torn sector */
+                    } else if (v == variants + n) {
+                        keep[i] = 3u;                                       /* all half-torn */
+                    } else if (v == variants + n + 1) {
+                        keep[i] = (uint8_t)((i & 1) ? 4u : 3u);              /* mixed tear patterns */
+                    } else {
+                        keep[i] = (uint8_t)(rnd() % 5u);                    /* lost/new/old/torn */
+                    }
                 }
                 power_loss(keep, n);
                 dead = 0;
