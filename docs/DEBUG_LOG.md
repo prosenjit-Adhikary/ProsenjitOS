@@ -2590,3 +2590,10 @@ The current remaining gap is that the address-space destroy gate is acquired onl
 - Added the application manifest API include and wired `pros_app_manifest_selftest()` under `PROSENJIT_TEST_BOOT` immediately after the immutable INIT trust-store self-test. The boot test now asserts an unknown NATIVE_APP publisher key is rejected and a truncated canonical manifest is rejected, then emits a dedicated PASS marker. The production selector-off kernel does not run this fixture.
 - The previous PR #1039 head had Build/Boot failure on the unused publisher-key-count object; exact-head Build/Boot and Security runs must be checked again for this new commit. No end-to-end NATIVE_APP child launch is claimed because the publisher keyring is still intentionally unprovisioned.
 - PR #1039 still uses INIT manifest v1 (160 bytes) in the same `kernel/init_manifest.h` and `kernel/init_manifest.c` files where PR #1038 introduces execution manifest v2 (192 bytes). Reconcile/rebase this app integration only after the v2 execution-trust base is accepted; do not merge the two divergent manifest implementations directly.
+
+## 2027-01-01 — Thread scheduler self-test requires a published current process
+
+- Exact-head Build/Boot run on the pre-fix loader commit reached the scheduler bootstrap and stopped at `thread_kernel_selftest rc=-4`.
+- The return path was traced to `thread_kernel_selftest()`: it intentionally requires a non-null `process_current()` before validating process-owned versus kernel-owned thread admission. The boot sequence invoked it immediately after `thread_manager_init()`, before PID 1 had been published READY.
+- Moved the self-test to the point after init thread preparation, READY publication, and `process_set_current(&init_process)`. The syscall dispatcher self-test then runs with the same valid current-process context; the bootstrap regression suite restores the kernel address space/current-process slot immediately afterward.
+- This is an ordering correction, not a relaxation of the self-test. Exact-head Build/Boot and Security Architecture reruns are required; no boot PASS is claimed until they finish.
