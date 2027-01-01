@@ -3,11 +3,12 @@
 
 #include <stddef.h>
 #include <stdint.h>
-#include "../../../include/abi/boot.h"
+#include "../../include/abi/boot.h"
 
 #define PROS_EFI_MEMORY_DESCRIPTOR_VERSION 1u
 #define PROS_EFI_MEMORY_DESCRIPTOR_MIN_SIZE 40u
 #define PROS_EFI_MEMORY_DESCRIPTOR_MAX_COUNT 4096u
+#define PROS_EFI_RESERVED_RANGE_MAX_COUNT 256u
 #define PROS_EFI_PAGE_SIZE 4096u
 #define PROS_EFI_MEMORY_RUNTIME_ATTRIBUTE (1ULL << 63)
 
