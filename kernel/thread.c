@@ -2389,9 +2389,9 @@ int thread_kernel_selftest(void) {
      * outgoing user process context. Restore the original process afterwards.
      */
     process_set_current(0);
-    if (process_current() != 0) return -6;
+    if (process_current() != 0) return -61;
     process_set_current(saved_process);
-    if (process_current() != saved_process) return -6;
+    if (process_current() != saved_process) return -62;
 
     probe.state = PROS_THREAD_DEAD;
     if (thread_active_kernel_stack_top() ==
