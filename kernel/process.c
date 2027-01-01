@@ -1454,7 +1454,8 @@ static void process_spawn_slot_reaped(struct pros_process *child)
     if (slot->used && &slot->process == child) {
         slot->process_registered = 0u;
         slot->process_initialized = 0u;
-        memset(slot, 0, sizeof(*slot));
+        if (!slot->cleanup_busy)
+            memset(slot, 0, sizeof(*slot));
     }
     pros_ticket_lock_release(&process_registry_lock, flags);
 }
@@ -1541,11 +1542,17 @@ int process_spawn_cleanup_retry(struct pros_process *parent, uint64_t token)
         }
         int32_t ignored = 0;
         rc = process_wait(parent, slot->pid, &ignored);
-        if (rc != 0) {
-            flags = pros_ticket_lock_acquire(&process_registry_lock);
+        flags = pros_ticket_lock_acquire(&process_registry_lock);
+        if (rc == 0 ||
+            (slot->used && !slot->process_registered &&
+             !slot->process_initialized)) {
+            if (slot->used)
+                memset(slot, 0, sizeof(*slot));
+            rc = 0;
+        } else {
             slot->cleanup_busy = 0u;
-            pros_ticket_lock_release(&process_registry_lock, flags);
         }
+        pros_ticket_lock_release(&process_registry_lock, flags);
         (void)object_release(&parent->object);
         return rc == 0 ? 0 : -2;
     }
@@ -2021,6 +2028,7 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code)
         (void)object_release(&parent->object);
         return -5;
     }
+    child->waiter_thread = 0;
     __atomic_store_n(&child->state, PROS_PROCESS_DEAD, __ATOMIC_RELEASE);
     pros_ticket_lock_release(&process_registry_lock, flags);
 
