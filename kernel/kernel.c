@@ -3827,13 +3827,6 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR process manager initialization failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-#if defined(PROSENJIT_TEST_BOOT)
-    if (pros_init_manifest_snapshot_selftest(&init_process) != 0) {
-        serial_write("ProsenjitOS: ERROR one-shot init authorization snapshot self-test failed\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
-    serial_write("ProsenjitOS: one-shot init authorization snapshot self-test passed\n");
-#endif
     /*
      * A registered NEW process reserves its PID but is intentionally hidden
      * from ordinary PID lookup until its first task is fully prepared.
@@ -4082,6 +4075,13 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR staged init publication after task preparation failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+#if defined(PROSENJIT_TEST_BOOT)
+    if (pros_init_manifest_snapshot_selftest(&init_process) != 0) {
+        serial_write("ProsenjitOS: ERROR one-shot init authorization snapshot self-test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: one-shot init authorization snapshot self-test passed\n");
+#endif
     if (thread_set_state(&init_thread, PROS_THREAD_READY) != 0 ||
         thread_set_state(&worker_thread, PROS_THREAD_READY) != 0) {
         serial_write("ProsenjitOS: ERROR thread scheduler task readiness failed\n");
