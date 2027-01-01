@@ -632,7 +632,7 @@ jobs:
           timeout -k 2s 90s qemu-system-x86_64 \
             -machine pc \
             -m 1536M \
-            -smp 2 \
+            -smp 4 \
             -boot order=c,strict=on \
             -drive if=pflash,format=raw,unit=0,file="$OVMF_CODE",readonly=on \
             -drive if=pflash,format=raw,unit=1,file=build/OVMF_VARS_NATIVE_UEFI.fd \
@@ -687,6 +687,7 @@ jobs:
           require_uefi_log "ProsenjitOS: ATA PIO device probe passed"
           require_uefi_log "ProsenjitOS: ATA PIO -> partition table -> ProsenjitFS persistent mount test passed"
           require_uefi_log "ProsenjitOS: production ProsenjitFS root mounted; init root/cwd attached, bounded lookup and chdir passed"
+          require_uefi_log "ProsenjitOS: SMP multi-CPU persistent ProsenjitFS root I/O passed"
           require_uefi_log "ProsenjitOS: ProsenjitOS Boot Protocol v1 validated"
           require_uefi_log "ProsenjitOS: system health monitor initialized"
           require_uefi_log "ProsenjitOS: ProsenjitFS format/mount/allocation/journal/recovery self-test passed"
