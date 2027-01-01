@@ -825,6 +825,8 @@ gcc -std=c11 -D_POSIX_C_SOURCE=200809L -O2 -Wall -Wextra -Werror \
     -Wl,--gc-sections -Wl,-u,process_current -o "$BUILD/install_prosenjit_init"
 bash "$ROOT/scripts/test_install_prosenjit_init.sh" \
     "$BUILD/install_prosenjit_init" "$NATIVE_DISK" "$BUILD"
+bash "$ROOT/scripts/test_install_prosenjit_init_positive.sh" \
+    "$ROOT/tools/install_prosenjit_init.c" "$NATIVE_DISK" "$BUILD"
 
 # Refuse special files and malformed regular files before any sector writes.
 # These tests use /dev/null and disposable files created inside BUILD only.
