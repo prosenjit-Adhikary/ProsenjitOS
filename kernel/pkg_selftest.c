@@ -1,7 +1,10 @@
 /*
- * Runs the package manager core over the real VFS and ProsenjitFS, including
- * power loss during install, upgrade, rollback and removal. Linked only into
- * PROSENJIT_TEST_BOOT images; the package manager is not a kernel service.
+ * Separately exercises the freestanding package core through a test-only VFS
+ * adapter on a scratch ProsenjitFS volume, including injected write loss
+ * during install, upgrade, rollback and removal. This is not the production
+ * package-service test: kernel/package_manager.c also runs a test-boot-only
+ * lifecycle check against the actually published native RootFS.
+ * Both paths are linked only into PROSENJIT_TEST_BOOT images.
  */
 #include "block.h"
 #include "heap.h"
