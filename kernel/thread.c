@@ -2174,18 +2174,30 @@ int thread_wake(struct pros_thread *thread) {
         thread_runq_lock_release(flags);
         return -1;
     }
-    if (thread->blocked_syscall != 0 &&
-        (thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
-         !thread_interrupt_frame_valid(thread->interrupt_frame, PROS_INTERRUPT_FRAME_USER) ||
-         thread->interrupt_frame->rip < 2u)) {
+    if (thread->blocked_syscall != 0) {
+        if (thread->interrupt_frame_kind == PROS_INTERRUPT_FRAME_NONE) {
+            /*
+             * Only NONE represents the interrupt-entry window in which the
+             * syscall frame has not yet been published. Defer this wake; the
+             * scheduler retries after publishing a valid CPL3 frame.
+             */
+            atomic_store_explicit(&thread->wait_wake_pending, 1u,
+                                  memory_order_release);
+            thread_runq_lock_release(flags);
+            return 0;
+        }
         /*
-         * A wake can race the interrupt stub while it is replacing the old
-         * saved frame. Remember the wake instead of losing it; the scheduler
-         * retries only after publishing the new CPL3 frame.
+         * A blocked syscall may resume only from a validated CPL3 frame.
+         * In particular, a kernel interrupt frame must never be rewritten
+         * with a user syscall return value or returned through IRET to CPL3.
          */
-        atomic_store_explicit(&thread->wait_wake_pending, 1u, memory_order_release);
-        thread_runq_lock_release(flags);
-        return 0;
+        if (thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
+            !thread_interrupt_frame_valid(thread->interrupt_frame,
+                                          PROS_INTERRUPT_FRAME_USER) ||
+            thread->interrupt_frame->rip < 2u) {
+            thread_runq_lock_release(flags);
+            return -1;
+        }
     }
     uint64_t blocked_syscall = thread->blocked_syscall;
     uint64_t original_rax = 0;
