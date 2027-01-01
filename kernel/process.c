@@ -1373,7 +1373,9 @@ int process_set_execution_authority(struct pros_process *process,
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
     int valid = process_is_registered_locked(process) &&
         process_is_active(process) && process->pid == PROS_INIT_SUPERVISOR_PID &&
-        process->parent_pid == 1u &&
+        process->parent_pid == 1u && process->parent != 0 &&
+        process->parent->pid == 1u &&
+        process->security_level == PROS_SECURITY_LIMITED &&
         __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) ==
             PROS_PROCESS_READY &&
         process_exec_state(process) == PROS_EXEC_EMPTY &&
