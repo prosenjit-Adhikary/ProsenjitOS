@@ -213,7 +213,7 @@ int main(void)
         uefi_path, uefi_path_size, devices, 1u, fake_read32, &fake,
         &io_base, &drive) == PROS_ATA_EIO);
     devices[0].prog_if = 0x8Au;
-    fake.class_word = 0x01018Bu; /* Primary channel in native mode. */
+    fake.class_word = 0x01018B00u; /* Primary channel in native mode. */
     CHECK(pros_ata_pio_resolve_uefi_atapi_path(
         uefi_path, uefi_path_size, devices, 1u, fake_read32, &fake,
         &io_base, &drive) == PROS_ATA_ENOTSUP);
