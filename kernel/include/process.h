@@ -116,6 +116,8 @@ int process_vfs_context_acquire(struct pros_process *process,
                                 struct pros_vfs_vnode **root_out,
                                 struct pros_vfs_vnode **cwd_out);
 int process_set_state(struct pros_process *process, uint32_t state);
+/* Atomic quarantine transition serialized with process execution admission. */
+int process_set_quarantined(struct pros_process *process, int quarantined);
 uint32_t process_state(const struct pros_process *process);
 uint64_t process_allowed_capabilities(const struct pros_process *process);
 uint64_t process_allowed_syscalls(const struct pros_process *process);
