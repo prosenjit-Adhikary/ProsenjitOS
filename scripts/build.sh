@@ -154,7 +154,7 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic \
     "$ROOT/kernel/initramfs.c" "$ROOT/tests/initramfs_test.c" \
     -o "$BUILD/initramfs_test"
 
-# Exercise canonical init manifests, exact image binding, and the kernel-owned keyring.
+# Exercise canonical init/app manifests, exact image binding, and isolated publisher keyrings.
 gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
     -I"$ROOT/kernel/include" \
     "$ROOT/kernel/init_manifest.c" "$ROOT/kernel/init_trust_store.c" \
