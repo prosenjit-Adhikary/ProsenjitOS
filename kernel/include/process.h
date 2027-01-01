@@ -101,6 +101,9 @@ int process_thread_reap_begin(struct pros_process *process,
                               uint32_t *previous_reap_state);
 void process_thread_reap_end(struct pros_process *process,
                              uint32_t previous_reap_state);
+#if defined(PROSENJIT_TEST_BOOT)
+void process_test_fail_next_root_vnode_put(void);
+#endif
 
 int process_create(struct pros_process *parent,
                    struct pros_process *child,
