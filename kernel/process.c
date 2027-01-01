@@ -4,6 +4,8 @@
 #include "../../include/abi/process.h"
 #include "paging.h"
 #include "thread.h"
+#include "intent.h"
+#include "timer.h"
 #include "security_monitor.h"
 #include "ticket_lock.h"
 #include "scheduler_cpu_admission.h"
