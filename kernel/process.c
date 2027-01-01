@@ -359,8 +359,9 @@ int process_exec_user_claim(struct pros_process *process)
     if (process_is_registered_locked(process) && process_is_active(process) &&
         (__atomic_load_n(&process->state, __ATOMIC_ACQUIRE) ==
              PROS_PROCESS_READY ||
-         __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) ==
-             PROS_PROCESS_NEW) &&
+         (__atomic_load_n(&process->state, __ATOMIC_ACQUIRE) ==
+              PROS_PROCESS_NEW &&
+          __atomic_load_n(&process->staged, __ATOMIC_ACQUIRE) == 1u)) &&
         process_exec_state(process) == PROS_EXEC_AUTHORIZED &&
         thread_process_has_live(process) == 0) {
         __atomic_store_n(&process->exec_state, PROS_EXEC_PUBLISHING,
@@ -963,6 +964,7 @@ static int process_create_internal(struct pros_process *parent,
 
     child->parent_pid = 0u;
     child->parent = 0;
+    __atomic_store_n(&child->staged, staged ? 1u : 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&child->state,
                      staged ? PROS_PROCESS_NEW : PROS_PROCESS_READY,
                      __ATOMIC_RELEASE);
@@ -1033,10 +1035,12 @@ int process_commit_staged(struct pros_process *child)
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
     if (process_is_registered_locked(child) &&
         __atomic_load_n(&child->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_NEW &&
+        __atomic_load_n(&child->staged, __ATOMIC_ACQUIRE) == 1u &&
         __atomic_load_n(&child->reaping, __ATOMIC_ACQUIRE) == 0u &&
         __atomic_load_n(&child->quarantined, __ATOMIC_ACQUIRE) == 0u &&
         thread_process_has_live(child) != 0 &&
         !thread_process_is_current(child)) {
+        __atomic_store_n(&child->staged, 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&child->state, PROS_PROCESS_READY, __ATOMIC_RELEASE);
         rc = 0;
     }
@@ -1540,6 +1544,7 @@ int process_set_child_execution_authority(struct pros_process *parent,
         process_is_registered_locked(child) && child->parent == parent &&
         child->parent_pid == parent->pid &&
         __atomic_load_n(&child->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_NEW &&
+        __atomic_load_n(&child->staged, __ATOMIC_ACQUIRE) == 1u &&
         process_exec_state(child) == PROS_EXEC_EMPTY &&
         __atomic_load_n(&child->reaping, __ATOMIC_ACQUIRE) == 0u &&
         __atomic_load_n(&child->execution_authority_valid, __ATOMIC_ACQUIRE) == 0u &&
