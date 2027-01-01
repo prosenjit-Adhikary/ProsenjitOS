@@ -210,6 +210,45 @@ long_mode_entry:
     hlt
     jmp .halt
 
+; EFI applications execute in 64-bit mode. The native kernel bootstrap is
+; deliberately shared with BIOS/GRUB: switch to 32-bit compatibility mode,
+; leave IA-32e paging, then enter the existing _start with the Boot v1 magic
+; and physical handoff address in EAX/EBX. No firmware pointer crosses this
+; boundary and the kernel rebuilds its own page tables before C.
+global uefi_enter_legacy32
+uefi_enter_legacy32:
+    cli
+    cld
+    mov [uefi_magic_scratch], edi
+    mov [uefi_info_scratch], esi
+    lgdt [gdt64.pointer]
+    ; First leave the 64-bit submode while paging/IA-32e are still active.
+    jmp 0x38:.uefi_compat32
+BITS 32
+.uefi_compat32:
+    ; Disable paging in compatibility mode, then leave IA-32e mode. The next
+    ; instruction fetch remains identity-addressed at the loaded kernel base.
+    mov eax, cr0
+    and eax, 0x7FFFFFFF
+    mov cr0, eax
+    mov eax, cr4
+    and eax, 0xFFFFEFFF       ; clear CR4.LA57 for the kernel's four-level tables
+    mov cr4, eax
+    mov ecx, 0xC0000080       ; IA32_EFER
+    rdmsr
+    and eax, 0xFFFFFEFF       ; clear LME while CR0.PG is already clear
+    wrmsr
+    mov ax, gdt64.data
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+    mov ss, ax
+    mov eax, [uefi_magic_scratch]
+    mov ebx, [uefi_info_scratch]
+    jmp _start
+BITS 64
+
 enter_user_mode:
     cli
     ; RDI=entry, RSI=stack_top, RDX=initial capability handle.
@@ -603,9 +642,15 @@ gdt64:
     dq 0
 .tss_high equ $ - gdt64
     dq 0
+.protected_code equ $ - gdt64
+    ; 32-bit present ring-0 code descriptor used only by the EFI handoff.
+    dq 0x00CF9A000000FFFF
 .pointer:
     dw $ - gdt64 - 1
     dq gdt64
+align 4
+uefi_magic_scratch: dd 0
+uefi_info_scratch:  dd 0
 
 section .bss
 align 4096
