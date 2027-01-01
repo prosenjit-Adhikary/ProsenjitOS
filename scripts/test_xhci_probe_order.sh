@@ -173,4 +173,31 @@ kernel_dma="$(grep -nF 'pros_xhci_dma_resources_alloc(&controller, resources)' <
     exit 1
 }
 
+# Audit destructive BAR-sizing call sites across production kernel C sources.
+# pci.c owns the transaction/wrapper and its fault-injection selftests; the only
+# production driver caller is the post-halt xHCI finalizer.
+while IFS= read -r source; do
+    case "$source" in
+        "$ROOT/kernel/pci.c"|"$ROOT/kernel/usb_xhci.c") ;;
+        *)
+            echo "unexpected pci_get_bar() caller outside the audited PCI/xHCI boundary: $source" >&2
+            exit 1
+            ;;
+    esac
+done < <(grep -RIl --include='*.c' 'pci_get_bar[[:space:]]*(' "$ROOT/kernel")
+
+xhci_sizing_calls="$(grep -Ec 'pci_get_bar[[:space:]]*\\(' "$XHCI")"
+[[ "$xhci_sizing_calls" -eq 1 ]] || {
+    echo "xHCI must have exactly one sizing call, in its post-halt finalizer" >&2
+    exit 1
+}
+# The legacy convenience wrapper must not be used outside its PCI implementation.
+while IFS= read -r source; do
+    [[ "$source" == "$ROOT/kernel/pci.c" ]] || {
+        echo "pci_map_mmio_bar() convenience wrapper used outside pci.c: $source" >&2
+        exit 1
+    }
+done < <(grep -RIl --include='*.c' 'pci_map_mmio_bar[[:space:]]*(' "$ROOT/kernel")
+
+echo "ProsenjitOS: destructive BAR caller audit passed (only post-halt xHCI finalization)"
 echo "ProsenjitOS: xHCI bootstrap mapping, post-halt single BAR sizing, and lifecycle order passed"
