@@ -606,6 +606,9 @@ static int thread_kernel_stack_allocate(struct pros_thread *thread) {
     thread->kernel_stack_base = (void *)(uintptr_t)stack_base;
     thread->kernel_stack_size = PROS_THREAD_KERNEL_STACK_SIZE;
     thread->kernel_stack_slot = slot;
+    thread->kernel_stack_unmapped_mask = 0u;
+    thread->kernel_stack_tlb_ticket =
+        (struct pros_tlb_shootdown_ticket){0};
     for (uint32_t i = 0; i < PROS_THREAD_STACK_PAGE_COUNT; ++i)
         thread->kernel_stack_pages[i] = pages[i];
     return 0;
@@ -640,15 +643,230 @@ static int thread_kernel_stack_valid(const struct pros_thread *thread) {
         paging_translate(slot_base + 5u * PROSENJIT_PAGE_SIZE) != 0u)
         return 0;
 
+    if ((thread->kernel_stack_unmapped_mask &
+         ~((1u << PROS_THREAD_STACK_PAGE_COUNT) - 1u)) != 0u)
+        return 0;
     for (uint32_t i = 0; i < PROS_THREAD_STACK_PAGE_COUNT; ++i) {
         uint64_t va = expected_base + (uint64_t)i * PROSENJIT_PAGE_SIZE;
-        if (!thread->kernel_stack_pages[i] ||
-            paging_translate(va) != thread->kernel_stack_pages[i] ||
-            !physical_page_is_allocated(thread->kernel_stack_pages[i]))
+        uint64_t physical = thread->kernel_stack_pages[i];
+        uint64_t mapped = paging_translate(va);
+        uint32_t bit = 1u << i;
+        if (physical == 0u) {
+            if (mapped != 0u ||
+                (thread->kernel_stack_unmapped_mask & bit) != 0u)
+                return 0;
+            continue;
+        }
+        if (!physical_page_is_allocated(physical))
+            return 0;
+        if (thread->kernel_stack_unmapped_mask & bit) {
+            if (mapped != 0u)
+                return 0;
+        } else if (mapped != physical) {
+            return 0;
+        }
+    }
+    if (thread->kernel_stack_tlb_ticket.magic != 0u) {
+        uint64_t pending_va = thread->kernel_stack_tlb_ticket.virtual_address;
+        if (thread->kernel_stack_tlb_ticket.magic !=
+                PROS_TLB_SHOOTDOWN_TICKET_MAGIC ||
+            pending_va < expected_base ||
+            pending_va >= expected_base +
+                PROS_THREAD_STACK_PAGE_COUNT * PROSENJIT_PAGE_SIZE ||
+            ((pending_va - expected_base) & (PROSENJIT_PAGE_SIZE - 1u)) != 0u ||
+            !(thread->kernel_stack_unmapped_mask &
+              (1u << ((pending_va - expected_base) / PROSENJIT_PAGE_SIZE))))
             return 0;
     }
     return 1;
 }
+
+#ifndef PROSENJIT_HOST_TEST
+#define THREAD_STACK_TLB_POLL_LIMIT 100000u
+static int thread_stack_tlb_send_fixed_ipi(
+    void *context, uint8_t destination_apic_id, uint8_t vector)
+{
+    const struct pros_apic_lapic_probe *probe = context;
+    if (!probe || vector != PROS_APIC_VECTOR_TLB_SHOOTDOWN)
+        return PROS_APIC_EUNSUPPORTED;
+    return pros_apic_send_ipi(probe, destination_apic_id,
+                              PROS_APIC_IPI_FIXED, vector, 1u, 0u);
+}
+
+static void thread_stack_tlb_pause(void *context)
+{
+    (void)context;
+    __asm__ volatile ("pause" ::: "memory");
+}
+
+static void thread_stack_tlb_invalidate_local(void *context,
+                                               uint64_t virtual_address)
+{
+    (void)context;
+    __asm__ volatile ("invlpg (%0)" :
+                      : "r"((void *)(uintptr_t)virtual_address) : "memory");
+}
+
+static int thread_stack_tlb_service_local_target(
+    struct pros_cpu_local *current,
+    struct pros_tlb_shootdown_ticket *ticket)
+{
+    uint32_t cpu_id;
+    uint64_t bit, generation, acknowledged;
+    int rc;
+    if (!current || !ticket ||
+        current->logical_id >= PROS_CPU_TOPOLOGY_MAX_CPUS)
+        return PROS_TLB_SHOOTDOWN_ESTATE;
+    cpu_id = current->logical_id;
+    bit = 1ULL << cpu_id;
+    if (!(ticket->pending_mask & bit))
+        return PROS_TLB_SHOOTDOWN_OK;
+    generation = ticket->generation[cpu_id];
+    if (generation == 0u)
+        return PROS_TLB_SHOOTDOWN_ESTATE;
+    acknowledged = __atomic_load_n(&current->tlb_ipi_ack_generation,
+                                   __ATOMIC_ACQUIRE);
+    if (acknowledged == generation)
+        return PROS_TLB_SHOOTDOWN_OK;
+    if (__atomic_load_n(&current->tlb_ipi_request_generation,
+                        __ATOMIC_ACQUIRE) != generation)
+        return PROS_TLB_SHOOTDOWN_ESTATE;
+    rc = pros_cpu_local_tlb_request_handle(
+        current, thread_stack_tlb_invalidate_local, 0);
+    if (rc != PROS_CPU_LOCAL_OK &&
+        __atomic_load_n(&current->tlb_ipi_ack_generation,
+                        __ATOMIC_ACQUIRE) != generation)
+        return PROS_TLB_SHOOTDOWN_ESTATE;
+    return __atomic_load_n(&current->tlb_ipi_ack_generation,
+                           __ATOMIC_ACQUIRE) == generation
+        ? PROS_TLB_SHOOTDOWN_OK : PROS_TLB_SHOOTDOWN_ESTATE;
+}
+#endif
+
+static int thread_kernel_stack_tlb_progress(
+    struct pros_thread *thread, uint64_t virtual_address)
+{
+#ifdef PROSENJIT_HOST_TEST
+    (void)thread;
+    (void)virtual_address;
+    return 0; /* Host fixtures model one CPU and have no remote TLBs. */
+#else
+    struct pros_cpu_local *current = kernel_cpu_current_local();
+    struct pros_cpu_local_registry *registry = kernel_cpu_local_registry();
+    const struct pros_apic_lapic_probe *probe = kernel_cpu_lapic_probe();
+    struct pros_tlb_shootdown_ticket *ticket;
+    struct pros_tlb_shootdown_ops ops;
+    uint64_t active_mask;
+    uint32_t initiator;
+    int start_rc = PROS_TLB_SHOOTDOWN_ESTATE;
+    int wait_rc;
+    uint64_t irq_flags;
+
+    if (!thread || !current || !registry ||
+        registry->count == 0u ||
+        registry->count > PROS_CPU_TOPOLOGY_MAX_CPUS ||
+        current->logical_id >= registry->count ||
+        __atomic_load_n(&current->online, __ATOMIC_ACQUIRE) != 1u ||
+        __atomic_load_n(&current->ipi_ready, __ATOMIC_ACQUIRE) != 1u)
+        return -1;
+    ticket = &thread->kernel_stack_tlb_ticket;
+    if (ticket->magic == 0u) {
+        active_mask = 0u;
+        for (uint32_t i = 0u; i < registry->count; ++i) {
+            struct pros_cpu_local *cpu = &registry->cpus[i];
+            if (__atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 1u)
+                continue;
+            if (__atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 1u)
+                return -1;
+            active_mask |= 1ULL << i;
+        }
+        initiator = current->logical_id;
+        if (!(active_mask & (1ULL << initiator)))
+            return -1;
+        *ticket = (struct pros_tlb_shootdown_ticket){0};
+    } else {
+        if (ticket->magic != PROS_TLB_SHOOTDOWN_TICKET_MAGIC ||
+            ticket->virtual_address != virtual_address ||
+            ticket->initiator_cpu_id >= registry->count)
+            return -1;
+        initiator = ticket->initiator_cpu_id;
+        active_mask = ticket->target_mask | (1ULL << initiator);
+    }
+
+    for (uint32_t attempt = 0u; attempt < 4u; ++attempt) {
+        start_rc = pros_tlb_shootdown_start(
+            registry, active_mask, initiator, virtual_address, ticket);
+        if (start_rc == PROS_TLB_SHOOTDOWN_OK)
+            break;
+        if (start_rc != PROS_TLB_SHOOTDOWN_EBUSY ||
+            ticket->pending_mask == 0u)
+            return -1;
+        if (probe) {
+            ops.context = (void *)probe;
+            ops.send_fixed_ipi = thread_stack_tlb_send_fixed_ipi;
+            ops.pause = thread_stack_tlb_pause;
+            if (thread_stack_tlb_service_local_target(current, ticket) !=
+                    PROS_TLB_SHOOTDOWN_OK)
+                return -1;
+            irq_flags = thread_irq_save_disable();
+            wait_rc = pros_tlb_shootdown_wait(
+                registry, ticket, &ops, THREAD_STACK_TLB_POLL_LIMIT);
+            thread_irq_restore(irq_flags);
+            if (wait_rc == PROS_TLB_SHOOTDOWN_ETIMEOUT ||
+                wait_rc == PROS_TLB_SHOOTDOWN_ETRANSPORT ||
+                wait_rc == PROS_TLB_SHOOTDOWN_ESTATE ||
+                ticket->pending_mask != 0u)
+                return -1;
+        } else {
+            return -1;
+        }
+    }
+    if (start_rc != PROS_TLB_SHOOTDOWN_OK)
+        return -1;
+    if (ticket->pending_mask == 0u) {
+        *ticket = (struct pros_tlb_shootdown_ticket){0};
+        return 0;
+    }
+    if (!probe)
+        return -1;
+    ops.context = (void *)probe;
+    ops.send_fixed_ipi = thread_stack_tlb_send_fixed_ipi;
+    ops.pause = thread_stack_tlb_pause;
+    if (thread_stack_tlb_service_local_target(current, ticket) !=
+            PROS_TLB_SHOOTDOWN_OK)
+        return -1;
+    irq_flags = thread_irq_save_disable();
+    wait_rc = pros_tlb_shootdown_wait(
+        registry, ticket, &ops, THREAD_STACK_TLB_POLL_LIMIT);
+    thread_irq_restore(irq_flags);
+    if (wait_rc != PROS_TLB_SHOOTDOWN_OK || ticket->pending_mask != 0u)
+        return -1;
+    *ticket = (struct pros_tlb_shootdown_ticket){0};
+    return 0;
+#endif
+}
+
+#if defined(PROSENJIT_TEST_BOOT)
+static volatile uint32_t thread_test_stack_unmap_fail_page = UINT32_MAX;
+static void thread_test_fail_stack_unmap_once(uint32_t page_index)
+{
+    __atomic_store_n(&thread_test_stack_unmap_fail_page, page_index,
+                     __ATOMIC_RELEASE);
+}
+static int thread_test_stack_unmap_should_fail(uint32_t page_index)
+{
+    uint32_t expected = page_index;
+    return __atomic_compare_exchange_n(
+        &thread_test_stack_unmap_fail_page, &expected, UINT32_MAX, 0,
+        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
+#else
+static int thread_test_stack_unmap_should_fail(uint32_t page_index)
+{
+    (void)page_index;
+    return 0;
+}
+#endif
 
 static int thread_kernel_stack_release(struct pros_thread *thread) {
     if (!thread_kernel_stack_valid(thread)) return -1;
@@ -657,14 +875,49 @@ static int thread_kernel_stack_release(struct pros_thread *thread) {
 
     for (uint32_t i = 0; i < PROS_THREAD_STACK_PAGE_COUNT; ++i) {
         uint64_t va = stack_base + (uint64_t)i * PROSENJIT_PAGE_SIZE;
-        paging_unmap_page(va);
-        physical_page_free(thread->kernel_stack_pages[i]);
+        uint64_t physical = thread->kernel_stack_pages[i];
+        uint32_t bit = 1u << i;
+        uint64_t mapped;
+        if (physical == 0u) {
+            if (paging_translate(va) != 0u)
+                return -1;
+            continue;
+        }
+        if (!physical_page_is_allocated(physical))
+            return -1;
+        mapped = paging_translate(va);
+        if (!(thread->kernel_stack_unmapped_mask & bit)) {
+            if (mapped == physical) {
+                if (thread_test_stack_unmap_should_fail(i) ||
+                    paging_unmap_page_checked(va) != 0)
+                    return -1;
+            } else if (mapped != 0u) {
+                return -1;
+            }
+            __atomic_fetch_or(&thread->kernel_stack_unmapped_mask, bit,
+                              __ATOMIC_RELEASE);
+        } else if (mapped != 0u) {
+            return -1;
+        }
+
+        if (thread_kernel_stack_tlb_progress(thread, va) != 0)
+            return -1;
+        if (physical_page_free_checked(physical) != 0)
+            return -1;
         thread->kernel_stack_pages[i] = 0u;
+        __atomic_fetch_and(&thread->kernel_stack_unmapped_mask, ~bit,
+                           __ATOMIC_RELEASE);
+        thread->kernel_stack_tlb_ticket =
+            (struct pros_tlb_shootdown_ticket){0};
     }
+
     thread_stack_slot_release(slot);
     thread->kernel_stack_base = 0;
     thread->kernel_stack_size = 0;
     thread->kernel_stack_slot = PROS_THREAD_STACK_SLOT_COUNT;
+    thread->kernel_stack_unmapped_mask = 0u;
+    thread->kernel_stack_tlb_ticket =
+        (struct pros_tlb_shootdown_ticket){0};
     return 0;
 }
 
