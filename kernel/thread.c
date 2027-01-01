@@ -2295,6 +2295,7 @@ int thread_kernel_selftest(void) {
          * Use a separate READY fixture to test the execution-state predicate
          * without weakening the production NEW-process admission rule.
          */
+        object_init(&runnable_probe_process.object, PROS_OBJECT_PROCESS);
         atomic_store_explicit(&runnable_probe_process.state,
                               PROS_PROCESS_READY, memory_order_release);
         atomic_store_explicit(&runnable_probe_process.reaping, 0u,
