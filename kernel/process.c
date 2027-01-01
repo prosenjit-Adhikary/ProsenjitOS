@@ -538,11 +538,12 @@ static int process_is_live(const struct pros_process *process)
 static int process_is_active(const struct pros_process *process)
 {
     uint32_t state;
-    if (!process_is_live(process))
+    if (!process_is_live(process) ||
+        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u)
         return 0;
     state = __atomic_load_n(&process->state, __ATOMIC_ACQUIRE);
-    return state != PROS_PROCESS_ZOMBIE && state != PROS_PROCESS_DEAD &&
-        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) == 0u;
+    return state == PROS_PROCESS_READY || state == PROS_PROCESS_RUNNING ||
+           state == PROS_PROCESS_BLOCKED;
 }
 
 static int process_spawn_staged(const struct pros_process *process)
@@ -1102,7 +1103,7 @@ static void process_exit_worker_entry(void)
                 continue;
             }
             pros_ticket_lock_release(&process_exit_queue_lock, flags);
-            (void)thread_schedule();
+            __asm__ volatile ("sti; hlt; cli" ::: "memory");
             continue;
         }
         job = process_exit_queue[process_exit_queue_head];
@@ -1129,7 +1130,7 @@ static void process_exit_worker_entry(void)
              * retry from this kernel-owned stack; never return to the dead
              * CPL3 thread or release its stack while it is still active.
              */
-            (void)thread_schedule();
+            __asm__ volatile ("sti; hlt; cli" ::: "memory");
         }
     }
 }
