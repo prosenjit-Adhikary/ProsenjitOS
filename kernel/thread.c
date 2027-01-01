@@ -753,6 +753,24 @@ static int thread_stack_tlb_service_local_target(
 }
 #endif
 
+#if defined(PROSENJIT_TEST_BOOT)
+static volatile uint32_t thread_test_stack_tlb_wait_fail;
+void thread_test_fail_next_stack_tlb_wait(void)
+{
+    __atomic_store_n(&thread_test_stack_tlb_wait_fail, 1u, __ATOMIC_RELEASE);
+}
+static int thread_test_stack_tlb_wait_should_fail(void)
+{
+    return __atomic_exchange_n(&thread_test_stack_tlb_wait_fail, 0u,
+                               __ATOMIC_ACQ_REL) != 0u;
+}
+#else
+static int thread_test_stack_tlb_wait_should_fail(void)
+{
+    return 0;
+}
+#endif
+
 static int thread_kernel_stack_tlb_progress(
     struct pros_thread *thread, uint64_t virtual_address)
 {
@@ -837,6 +855,14 @@ static int thread_kernel_stack_tlb_progress(
         }
     }
     if (start_rc != PROS_TLB_SHOOTDOWN_OK)
+        return -1;
+    /*
+     * N-17: after PTE detach and publication of the remote generations, inject
+     * a one-shot retryable wait failure. Keep the exact ticket and frame-owned
+     * thread record intact so the next reaper resumes those same generations.
+     */
+    if (ticket->pending_mask != 0u &&
+        thread_test_stack_tlb_wait_should_fail())
         return -1;
     if (ticket->pending_mask == 0u) {
         *ticket = (struct pros_tlb_shootdown_ticket){0};
