@@ -210,7 +210,7 @@ int pros_init_artifact_derive_child_authority(
     return PROS_INIT_EXECUTION_POLICY_OK;
 }
 
-#if defined(PROSENJIT_TEST_BOOT)
+#if defined(PROSENJIT_TEST_BOOT) || defined(PROSENJIT_ENABLE_TRUST_STORE_SELFTEST)
 int pros_init_trust_store_selftest(void)
 {
     static const uint8_t unknown_key_id[PROS_INIT_MANIFEST_KEY_ID_BYTES] = {
