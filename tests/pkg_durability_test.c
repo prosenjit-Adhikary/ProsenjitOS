@@ -206,8 +206,12 @@ static const char *check_torn_state(int a, int b, char *got, int *rc_out)
         *rc_out = rc;
         return "unexpected torn-sector mount error";
     }
-    ++torn_sector_recovered;
-    return check_mounted_state(a, b, got, rc_out);
+    {
+        const char *why = check_mounted_state(a, b, got, rc_out);
+        if (!why)
+            ++torn_sector_recovered;
+        return why;
+    }
 }
 
 static uint8_t base[sizeof(media.data)], pre[4][sizeof(media.data)];
