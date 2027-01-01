@@ -198,10 +198,10 @@ int main(void)
         put_le16(bad + 8u, 1u);
         if (!expect_error(bad, sizeof(bad), PROS_INIT_MANIFEST_EVERSION)) return 12;
         for (uint32_t i = 0u; i < sizeof(bytes); ++i) bad[i] = bytes[i];
-        put_le16(bad + 10u, 159u);
+        put_le16(bad + 10u, 191u);
         if (!expect_error(bad, sizeof(bad), PROS_INIT_MANIFEST_ELENGTH)) return 13;
         for (uint32_t i = 0u; i < sizeof(bytes); ++i) bad[i] = bytes[i];
-        put_le32(bad + 12u, 161u);
+        put_le32(bad + 12u, 193u);
         if (!expect_error(bad, sizeof(bad), PROS_INIT_MANIFEST_ELENGTH)) return 14;
         for (uint32_t i = 0u; i < sizeof(bytes); ++i) bad[i] = bytes[i];
         put_le16(bad + 16u, 2u);
