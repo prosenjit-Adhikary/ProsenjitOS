@@ -8,6 +8,7 @@
 #include "address_space.h"
 #include "elf_loader.h"
 #include "init.h"
+#include "init_manifest.h"
 #include "init_trust_store.h"
 #include "service_manager.h"
 #include "usercopy.h"
@@ -3794,6 +3795,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: immutable init trust-store self-test passed\n");
+    if (pros_init_manifest_snapshot_selftest(&init_process) != 0) {
+        serial_write("ProsenjitOS: ERROR one-shot init authorization snapshot self-test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: one-shot init authorization snapshot self-test passed\n");
 #endif
 
     if (block_device_selftest() != PROS_BLOCK_OK) {
