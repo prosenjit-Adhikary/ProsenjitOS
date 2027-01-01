@@ -47,7 +47,7 @@ static int pkg_path_valid(const char *p) {
     part=PKG_STORE_ROOT_LEN+1u;
     for(i=part;i<=n;++i) {
         char c=p[i];
-        if(c=='\\' || (uint8_t)c<0x20u) return 0;
+        if(c=='\\' || (c!='\\0' && (uint8_t)c<0x20u)) return 0;
         if(c=='/' || c=='\0') {
             uint64_t z=i-part;
             if(!z || (z==1u && p[part]=='.') ||
