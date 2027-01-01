@@ -920,6 +920,41 @@ int pros_elf_selftest(void)
             return -13;
     }
 
+    /*
+     * Oversized argv strings must be rejected before stack writes and the
+     * just-mapped image/stack must be completely rolled back.
+     */
+    {
+        struct pros_process process;
+        struct pros_elf_load_result loaded = {0};
+        static char oversized_arg[ELF_MAX_ARG_STRING_BYTES + 2u];
+        const char *argv[] = {oversized_arg};
+        uint64_t physical = 0u, flags = 0u;
+        for (uint32_t i = 0u; i < sizeof(oversized_arg); ++i)
+            oversized_arg[i] = 'A';
+        oversized_arg[sizeof(oversized_arg) - 1u] = '\0';
+        if (process_init(&process, 0xE1F5u, PROS_SECURITY_LIMITED) != 0)
+            return -23;
+        int rc = pros_elf_load_with_args(&process, image, data_off + 2u,
+                                         argv, 1u, 0, 0u, &loaded);
+        if (rc != PROS_ELF_EBOUNDS ||
+            address_space_translate_user(&process.address_space,
+                ELF_TEST_CODE_VA, &physical, &flags) == 0 ||
+            address_space_translate_user(&process.address_space,
+                PROSENJIT_USER_STACK_VA, &physical, &flags) == 0 ||
+            address_space_translate_user(&process.address_space,
+                PROSENJIT_USER_STACK_GUARD_VA, &physical, &flags) == 0 ||
+            process.user_entry != 0u || process.user_stack_top != 0u ||
+            loaded.mapped_pages != 0u) {
+            (void)address_space_destroy(&process.address_space);
+            (void)object_release(&process.object);
+            return -24;
+        }
+        if (address_space_destroy(&process.address_space) != 0 ||
+            object_release(&process.object) != 0)
+            return -25;
+    }
+
     return PROS_ELF_OK;
 }
 #endif
@@ -1057,41 +1092,6 @@ int pros_elf_load_with_args(struct pros_process *process,
         return rc;
     }
     result->stack_top = process->user_stack_top;
-    /*
-     * Oversized argv strings must be rejected before stack writes and the
-     * just-mapped image/stack must be completely rolled back.
-     */
-    {
-        struct pros_process process;
-        struct pros_elf_load_result loaded = {0};
-        static char oversized_arg[ELF_MAX_ARG_STRING_BYTES + 2u];
-        const char *argv[] = {oversized_arg};
-        uint64_t physical = 0u, flags = 0u;
-        for (uint32_t i = 0u; i < sizeof(oversized_arg); ++i)
-            oversized_arg[i] = 'A';
-        oversized_arg[sizeof(oversized_arg) - 1u] = '\0';
-        if (process_init(&process, 0xE1F5u, PROS_SECURITY_LIMITED) != 0)
-            return -23;
-        int rc = pros_elf_load_with_args(&process, image, data_off + 2u,
-                                         argv, 1u, 0, 0u, &loaded);
-        if (rc != PROS_ELF_EBOUNDS ||
-            address_space_translate_user(&process.address_space,
-                ELF_TEST_CODE_VA, &physical, &flags) == 0 ||
-            address_space_translate_user(&process.address_space,
-                PROSENJIT_USER_STACK_VA, &physical, &flags) == 0 ||
-            address_space_translate_user(&process.address_space,
-                PROSENJIT_USER_STACK_GUARD_VA, &physical, &flags) == 0 ||
-            process.user_entry != 0u || process.user_stack_top != 0u ||
-            loaded.mapped_pages != 0u) {
-            (void)address_space_destroy(&process.address_space);
-            (void)object_release(&process.object);
-            return -24;
-        }
-        if (address_space_destroy(&process.address_space) != 0 ||
-            object_release(&process.object) != 0)
-            return -25;
-    }
-
     return PROS_ELF_OK;
 }
 #endif
