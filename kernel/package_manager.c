@@ -3,6 +3,9 @@
 #include "rootfs.h"
 #include "vfs.h"
 #include "../user/pkg/pkg.h"
+#ifdef PROSENJIT_TEST_BOOT
+#include "pkg_fixtures.h"
+#endif
 
 #define PKG_STORE_ROOT "/var/lib/prosenjit/packages"
 #define PKG_STORE_ROOT_LEN (sizeof(PKG_STORE_ROOT) - 1u)
@@ -19,6 +22,9 @@ struct pkg_service {
 };
 static struct pkg_service package_service;
 static struct pros_pkg_workspace package_workspace;
+#ifdef PROSENJIT_TEST_BOOT
+static struct pros_pkg_key package_service_test_key;
+#endif
 static volatile uint32_t package_service_state;
 static volatile uint32_t package_service_failure_stage;
 static volatile int32_t package_service_failure_rc;
@@ -252,9 +258,24 @@ int pros_pkg_service_init(void) {
     package_service.fs.mkdir=pkg_mkdir;
     package_service.fs.remove=pkg_remove; package_service.fs.sync=pkg_sync;
     package_service.fs.lock=pkg_lock; package_service.fs.unlock=pkg_unlock;
-    /* Package-purpose trust is absent. INIT_IMAGE keys are never reused. */
-    package_service.policy.keys=0; package_service.policy.key_count=0u;
-    package_service.policy.allow_unsigned_development=0;
+    /*
+     * Production has no package publisher provisioned and remains fail-closed.
+     * The deterministic com.test.* publisher exists only in PROSENJIT_TEST_BOOT
+     * images so QEMU can exercise this service against the published RootFS.
+     * It is unrelated to, and never derived from, the INIT_IMAGE trust key.
+     */
+#ifdef PROSENJIT_TEST_BOOT
+    for (uint32_t i = 0u; i < 32u; ++i)
+        package_service_test_key.public_key[i] = pkg_fixture_pub[i];
+    package_service_test_key.id_prefix = "com.test.";
+    package_service_test_key.revoked = 0;
+    package_service.policy.keys = &package_service_test_key;
+    package_service.policy.key_count = 1u;
+#else
+    package_service.policy.keys = 0;
+    package_service.policy.key_count = 0u;
+#endif
+    package_service.policy.allow_unsigned_development = 0;
     package_service.manager.fs=&package_service.fs;
     package_service.manager.policy=&package_service.policy;
     package_service.manager.ws=&package_workspace;
@@ -311,3 +332,48 @@ int pros_pkg_service_verify(const char *id) {
 int pros_pkg_service_resolve_entry(const char *id,char *path,uint64_t capacity) {
     return pkg_service_ready()?pros_pkg_resolve_entry(&package_service.manager,id,path,capacity):PROS_PKG_SERVICE_ESTATE;
 }
+
+#ifdef PROSENJIT_TEST_BOOT
+int pros_pkg_service_selftest(void)
+{
+    char entry[PROS_PKG_FSPATH_LEN];
+    int rc;
+
+    if (!pkg_service_ready())
+        return -1;
+
+    rc = pros_pkg_service_remove("com.test.app");
+    if (rc != PROS_PKG_OK && rc != PROS_PKG_ENOTFOUND)
+        return -2;
+
+    if (pros_pkg_service_inspect_image(pkg_fixture_v1,
+                                       sizeof(pkg_fixture_v1)) != PROS_PKG_OK)
+        return -3;
+    if (pros_pkg_service_install_image(pkg_fixture_v1,
+                                       sizeof(pkg_fixture_v1)) != PROS_PKG_OK)
+        return -4;
+    if (pros_pkg_service_verify("com.test.app") != PROS_PKG_OK)
+        return -5;
+    if (pros_pkg_service_resolve_entry("com.test.app", entry,
+                                       sizeof(entry)) != PROS_PKG_OK)
+        return -6;
+    if (!pkg_path_valid(entry))
+        return -7;
+
+    if (pros_pkg_service_install_image(pkg_fixture_v2,
+                                       sizeof(pkg_fixture_v2)) != PROS_PKG_OK)
+        return -8;
+    if (pros_pkg_service_verify("com.test.app") != PROS_PKG_OK)
+        return -9;
+    if (pros_pkg_service_rollback("com.test.app") != PROS_PKG_OK)
+        return -10;
+    if (pros_pkg_service_verify("com.test.app") != PROS_PKG_OK)
+        return -11;
+    if (pros_pkg_service_remove("com.test.app") != PROS_PKG_OK)
+        return -12;
+    if (pros_pkg_service_verify("com.test.app") != PROS_PKG_ENOTFOUND)
+        return -13;
+
+    return 0;
+}
+#endif
