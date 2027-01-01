@@ -110,6 +110,14 @@ static struct pros_process kernel_smp_teardown_process;
 static struct pros_thread kernel_smp_teardown_threads[PROS_CPU_TOPOLOGY_MAX_CPUS];
 static volatile uint64_t kernel_smp_teardown_progress[PROS_CPU_TOPOLOGY_MAX_CPUS];
 
+#define KERNEL_SMP_ROOTFS_IO_ITERATIONS 4u
+static volatile uint32_t kernel_smp_teardown_rootfs_io_enabled;
+static volatile uint32_t kernel_smp_teardown_rootfs_io_go;
+static volatile uint32_t kernel_smp_teardown_rootfs_io_abort;
+static volatile uint32_t kernel_smp_teardown_rootfs_io_ready[PROS_CPU_TOPOLOGY_MAX_CPUS];
+static volatile uint32_t kernel_smp_teardown_rootfs_io_passed[PROS_CPU_TOPOLOGY_MAX_CPUS];
+static volatile int32_t kernel_smp_teardown_rootfs_io_error[PROS_CPU_TOPOLOGY_MAX_CPUS];
+
 /* Exact fault sites for the narrowly-scoped IA32_APIC_BASE helpers. */
 extern char pros_apic_rdmsr_fault_site[];
 extern char pros_apic_rdmsr_fault_fixup[];
@@ -2033,17 +2041,115 @@ static int kernel_smp_prepare_user_worker_thread(
 }
 
 
-/* Runs on an AP in the disposable test process until the reschedule IPI
- * switches it away. The process address-space owner is therefore genuinely
- * resident on that AP while the BSP begins teardown. */
+/*
+ * Each online AP owns a distinct file and handle. The first worker pass
+ * creates the file; later passes overwrite it from offset zero, explicitly
+ * flush the mounted partition device, and read the committed bytes back.
+ * Independent handles make the provider/block-device locks—not a shared file
+ * position—the serialization boundary under test.
+ */
+static int kernel_smp_teardown_rootfs_io_verify(uint32_t logical_id)
+{
+    struct pros_vfs_mount *mount = kernel_smp_teardown_process.root_mount;
+    char path[] = "/smp-rootio-00.bin";
+
+    if (!mount || !mount->active || !mount->device || logical_id >= 100u)
+        return -1;
+    path[12] = (char)('0' + logical_id / 10u);
+    path[13] = (char)('0' + logical_id % 10u);
+
+    for (uint32_t iteration = 0u;
+         iteration < KERNEL_SMP_ROOTFS_IO_ITERATIONS; ++iteration) {
+        const uint8_t expected[] = {
+            'S', 'M', 'P', '-', 'R', 'O', 'O', 'T', 'F', 'S',
+            (uint8_t)logical_id, (uint8_t)(0xA0u + iteration)
+        };
+        uint8_t actual[sizeof(expected)] = {0};
+        struct pros_vfs_file file = {0};
+        uint32_t done = 0u;
+        int rc;
+
+        rc = vfs_kernel_file_open(
+            mount, path,
+            iteration == 0u
+                ? (PROS_VFS_O_WRITE | PROS_VFS_O_CREATE)
+                : PROS_VFS_O_WRITE,
+            &file);
+        if (rc != PROS_VFS_OK)
+            return -2;
+        if (iteration != 0u &&
+            vfs_file_seek(&file, 0u) != PROS_VFS_OK) {
+            (void)vfs_file_close(&file);
+            return -3;
+        }
+        rc = vfs_file_write(&file, expected, (uint32_t)sizeof(expected),
+                            &done);
+        if (rc != PROS_VFS_OK || done != sizeof(expected)) {
+            (void)vfs_file_close(&file);
+            return -4;
+        }
+        if (vfs_file_close(&file) != PROS_VFS_OK)
+            return -5;
+
+        /* Force the backing ATA/partition flush before opening a read handle. */
+        if (block_device_flush(mount->device) != PROS_BLOCK_OK)
+            return -6;
+
+        done = 0u;
+        rc = vfs_kernel_file_open(mount, path, PROS_VFS_O_READ, &file);
+        if (rc != PROS_VFS_OK)
+            return -7;
+        rc = vfs_file_read(&file, actual, (uint32_t)sizeof(actual), &done);
+        if (vfs_file_close(&file) != PROS_VFS_OK)
+            return -8;
+        if (rc != PROS_VFS_OK || done != sizeof(expected))
+            return -9;
+        for (uint32_t i = 0u; i < sizeof(expected); ++i)
+            if (actual[i] != expected[i])
+                return -10;
+    }
+    return 0;
+}
+
+/* AP workers rendezvous only after being observed resident. If the BSP
+ * aborts admission, the barrier releases them without starting any VFS I/O. */
 static void kernel_smp_teardown_worker_entry(void)
 {
     struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    uint32_t logical_id;
+
     if (!cpu || cpu->logical_id >= PROS_CPU_TOPOLOGY_MAX_CPUS) {
         for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
     }
+    logical_id = cpu->logical_id;
+
+    if (__atomic_load_n(&kernel_smp_teardown_rootfs_io_enabled,
+                        __ATOMIC_ACQUIRE) != 0u) {
+        __atomic_store_n(&kernel_smp_teardown_rootfs_io_ready[logical_id],
+                         1u, __ATOMIC_RELEASE);
+        while (__atomic_load_n(&kernel_smp_teardown_rootfs_io_go,
+                               __ATOMIC_ACQUIRE) == 0u) {
+            __atomic_fetch_add(&kernel_smp_teardown_progress[logical_id],
+                               1u, __ATOMIC_RELAXED);
+            __asm__ volatile ("pause" ::: "memory");
+        }
+        if (__atomic_load_n(&kernel_smp_teardown_rootfs_io_abort,
+                            __ATOMIC_ACQUIRE) == 0u) {
+            int rc = kernel_smp_teardown_rootfs_io_verify(logical_id);
+            if (rc == 0) {
+                __atomic_store_n(
+                    &kernel_smp_teardown_rootfs_io_passed[logical_id],
+                    1u, __ATOMIC_RELEASE);
+            } else {
+                __atomic_store_n(
+                    &kernel_smp_teardown_rootfs_io_error[logical_id],
+                    (int32_t)rc, __ATOMIC_RELEASE);
+            }
+        }
+    }
+
     for (;;) {
-        __atomic_fetch_add(&kernel_smp_teardown_progress[cpu->logical_id],
+        __atomic_fetch_add(&kernel_smp_teardown_progress[logical_id],
                            1u, __ATOMIC_RELAXED);
         __asm__ volatile ("pause" ::: "memory");
     }
@@ -2070,6 +2176,8 @@ static int kernel_smp_runtime_process_teardown_verify(
     int wait_rc = -1;
     int32_t exit_code = -1;
     uint64_t irq_flags = 0u;
+    uint8_t all_resident = 0u;
+    uint8_t rootfs_io_verified = 0u;
 
     if (!parent || !registry || registry->count < 2u ||
         registry->count > PROS_CPU_TOPOLOGY_MAX_CPUS ||
@@ -2077,14 +2185,32 @@ static int kernel_smp_runtime_process_teardown_verify(
         expected_remote_targets >= registry->count)
         return -1;
 
-    if (process_create(parent, &kernel_smp_teardown_process,
-                       KERNEL_SMP_TEARDOWN_TEST_PID,
-                       PROS_SECURITY_LIMITED) != 0)
-        return -2;
-
-    for (uint32_t i = 0u; i < PROS_CPU_TOPOLOGY_MAX_CPUS; ++i)
+    __atomic_store_n(&kernel_smp_teardown_rootfs_io_enabled,
+                     (parent->root_mount && parent->root_mount->active &&
+                      parent->root_mount->device && parent->root_vnode)
+                         ? 1u : 0u,
+                     __ATOMIC_RELEASE);
+    __atomic_store_n(&kernel_smp_teardown_rootfs_io_go, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&kernel_smp_teardown_rootfs_io_abort, 0u,
+                     __ATOMIC_RELAXED);
+    for (uint32_t i = 0u; i < PROS_CPU_TOPOLOGY_MAX_CPUS; ++i) {
         __atomic_store_n(&kernel_smp_teardown_progress[i], 0u,
                          __ATOMIC_RELAXED);
+        __atomic_store_n(&kernel_smp_teardown_rootfs_io_ready[i], 0u,
+                         __ATOMIC_RELAXED);
+        __atomic_store_n(&kernel_smp_teardown_rootfs_io_passed[i], 0u,
+                         __ATOMIC_RELAXED);
+        __atomic_store_n(&kernel_smp_teardown_rootfs_io_error[i], 0,
+                         __ATOMIC_RELAXED);
+    }
+
+    if (process_create(parent, &kernel_smp_teardown_process,
+                       KERNEL_SMP_TEARDOWN_TEST_PID,
+                       PROS_SECURITY_LIMITED) != 0) {
+        __atomic_store_n(&kernel_smp_teardown_rootfs_io_enabled, 0u,
+                         __ATOMIC_RELEASE);
+        return -2;
+    }
 
     /* Prepare one separately-affined thread for every ONLINE AP. */
     for (uint32_t i = 0u; i < registry->count; ++i) {
@@ -2130,7 +2256,6 @@ static int kernel_smp_runtime_process_teardown_verify(
         preparation_rc = -8;
 
     if (preparation_rc == 0) {
-        uint8_t all_resident = 0u;
         for (uint32_t spins = 0u; spins < 100000000u; ++spins) {
             all_resident = 1u;
             for (uint32_t n = 0u; n < target_count; ++n) {
@@ -2166,7 +2291,12 @@ static int kernel_smp_runtime_process_teardown_verify(
                     __atomic_load_n(&thread->process, __ATOMIC_ACQUIRE) !=
                         &kernel_smp_teardown_process ||
                     thread_state(thread) != PROS_THREAD_RUNNING ||
-                    progress < KERNEL_SMP_TEARDOWN_PROGRESS_MIN) {
+                    progress < KERNEL_SMP_TEARDOWN_PROGRESS_MIN ||
+                    (__atomic_load_n(&kernel_smp_teardown_rootfs_io_enabled,
+                                     __ATOMIC_ACQUIRE) != 0u &&
+                     __atomic_load_n(
+                         &kernel_smp_teardown_rootfs_io_ready[logical_id],
+                         __ATOMIC_ACQUIRE) != 1u)) {
                     all_resident = 0u;
                     break;
                 }
@@ -2179,6 +2309,50 @@ static int kernel_smp_runtime_process_teardown_verify(
         }
         if (!all_resident)
             preparation_rc = -9;
+    }
+
+    if (__atomic_load_n(&kernel_smp_teardown_rootfs_io_enabled,
+                        __ATOMIC_ACQUIRE) != 0u) {
+        if (preparation_rc == 0 && all_resident) {
+            uint8_t all_io_passed = 0u;
+            __atomic_store_n(&kernel_smp_teardown_rootfs_io_go, 1u,
+                             __ATOMIC_RELEASE);
+            for (uint32_t spins = 0u; spins < 100000000u; ++spins) {
+                all_io_passed = 1u;
+                for (uint32_t n = 0u; n < target_count; ++n) {
+                    uint32_t logical_id = targets[n];
+                    int32_t io_error = __atomic_load_n(
+                        &kernel_smp_teardown_rootfs_io_error[logical_id],
+                        __ATOMIC_ACQUIRE);
+                    uint32_t io_passed = __atomic_load_n(
+                        &kernel_smp_teardown_rootfs_io_passed[logical_id],
+                        __ATOMIC_ACQUIRE);
+                    if (io_error != 0) {
+                        preparation_rc = -12;
+                        all_io_passed = 0u;
+                        break;
+                    }
+                    if (io_passed != 1u) {
+                        all_io_passed = 0u;
+                        break;
+                    }
+                }
+                if (preparation_rc != 0 || all_io_passed)
+                    break;
+                __asm__ volatile ("pause" ::: "memory");
+            }
+            if (preparation_rc == 0 && !all_io_passed)
+                preparation_rc = -13;
+            if (preparation_rc == 0)
+                rootfs_io_verified = 1u;
+        } else {
+            /* Release APs from the rendezvous without starting I/O on a
+             * partially admitted set or after a failed residency check. */
+            __atomic_store_n(&kernel_smp_teardown_rootfs_io_abort, 1u,
+                             __ATOMIC_RELEASE);
+            __atomic_store_n(&kernel_smp_teardown_rootfs_io_go, 1u,
+                             __ATOMIC_RELEASE);
+        }
     }
 
     /* process_exit()/process_wait() require local IRQs masked. AP interrupts
@@ -2218,6 +2392,13 @@ static int kernel_smp_runtime_process_teardown_verify(
     if (preparation_rc != 0)
         return preparation_rc;
 
+    if (rootfs_io_verified) {
+        serial_write("ProsenjitOS: SMP multi-CPU persistent ProsenjitFS root I/O passed; AP writers=");
+        serial_hex64(prepared_count);
+        serial_write("; write/flush/read rounds per AP=");
+        serial_hex64(KERNEL_SMP_ROOTFS_IO_ITERATIONS);
+        serial_write("\n");
+    }
     serial_write("ProsenjitOS: SMP multi-CPU process/thread teardown and deferred stack reclamation passed; remote targets=");
     serial_hex64(prepared_count);
     serial_write("\n");
