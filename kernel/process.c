@@ -177,6 +177,7 @@ static struct pros_process *process_lookup_locked(uint64_t pid)
          */
         if (it->pid == pid && state != PROS_PROCESS_NEW &&
             state != PROS_PROCESS_DEAD &&
+            __atomic_load_n(&it->spawn_staged, __ATOMIC_ACQUIRE) == 0u &&
             __atomic_load_n(&it->reaping, __ATOMIC_ACQUIRE) == 0u)
             return it;
     }
@@ -558,10 +559,13 @@ static int process_is_active(const struct pros_process *process)
 
 static int process_spawn_staged(const struct pros_process *process)
 {
-    return process_is_live(process) &&
-        __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_NEW &&
-        __atomic_load_n(&process->spawn_staged, __ATOMIC_ACQUIRE) == 1u &&
-        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) == 0u;
+    uint32_t state;
+    if (!process_is_live(process) ||
+        __atomic_load_n(&process->spawn_staged, __ATOMIC_ACQUIRE) != 1u ||
+        __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u)
+        return 0;
+    state = __atomic_load_n(&process->state, __ATOMIC_ACQUIRE);
+    return state != PROS_PROCESS_ZOMBIE && state != PROS_PROCESS_DEAD;
 }
 
 static int process_has_children(const struct pros_process *process) {
@@ -1862,16 +1866,37 @@ spawn_finish:
         rc = -9;
         goto rollback_spawn;
     }
+    /* Security admission needs a schedulable state, but the staged bit keeps
+     * the process and PID hidden until admission and queue insertion finish. */
+    __atomic_store_n(&slot->process.state, PROS_PROCESS_READY, __ATOMIC_RELEASE);
+    pros_ticket_lock_release(&process_registry_lock, flags);
+
+    uint64_t quarantine_id = 0u;
+    rc = pros_app_manifest_admit(&manifest, slot->image_snapshot.data,
+        slot->image_snapshot.size, &slot->process, timer_ticks(), &quarantine_id);
+    if (rc != PROS_APP_MANIFEST_OK) {
+        rc = rc == PROS_APP_MANIFEST_EQUARANTINED ? -14 : -15;
+        goto rollback_spawn;
+    }
+
+    flags = pros_ticket_lock_acquire(&process_registry_lock);
+    if (!process_is_registered_locked(&slot->process) ||
+        !process_spawn_staged(&slot->process) ||
+        process_state(&slot->process) != PROS_PROCESS_READY ||
+        security_is_quarantined(&slot->process) ||
+        !process_is_active(parent)) {
+        pros_ticket_lock_release(&process_registry_lock, flags);
+        rc = -16;
+        goto rollback_spawn;
+    }
     /*
-     * Publication and run-queue admission are one registry transaction.
-     * A competing PID lookup or scheduler process-current commit cannot
-     * observe READY until enqueue has succeeded.
+     * The process becomes PID-visible only in the same transaction that
+     * successfully publishes its initial CPL3 thread to the shared run queue.
      */
     atomic_store_explicit(&slot->process.spawn_staged, 0u, memory_order_release);
-    __atomic_store_n(&slot->process.state, PROS_PROCESS_READY, __ATOMIC_RELEASE);
     if (thread_enqueue(&slot->thread) != 0) {
-        __atomic_store_n(&slot->process.state, PROS_PROCESS_NEW, __ATOMIC_RELEASE);
         atomic_store_explicit(&slot->process.spawn_staged, 1u, memory_order_release);
+        __atomic_store_n(&slot->process.state, PROS_PROCESS_NEW, __ATOMIC_RELEASE);
         pros_ticket_lock_release(&process_registry_lock, flags);
         rc = -10;
         goto rollback_spawn;
@@ -1963,8 +1988,20 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code)
         pros_ticket_lock_release(&process_registry_lock, flags);
         return -1;
     }
-    child = process_lookup_locked(pid);
-    if (!child || child == parent || child->parent != parent ||
+    child = 0;
+    /*
+     * A failed, unpublished spawn remains hidden from general PID lookup,
+     * but its direct parent must still be able to reap its zombie during
+     * rollback/cleanup-token retry.
+     */
+    for (struct pros_process *candidate = process_list; candidate;
+         candidate = candidate->next) {
+        if (candidate->pid == pid && candidate->parent == parent) {
+            child = candidate;
+            break;
+        }
+    }
+    if (!child || child == parent ||
         (child->waiter_thread && child->waiter_thread != thread_current()) ||
         __atomic_load_n(&child->state, __ATOMIC_ACQUIRE) != PROS_PROCESS_ZOMBIE ||
         object_retain(&child->object) != 0) {
