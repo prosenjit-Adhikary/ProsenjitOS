@@ -1322,7 +1322,7 @@ int process_wait_block_current(struct pros_process *parent, uint64_t pid,
         (child->waiter_thread && child->waiter_thread != thread) ||
         thread->state != PROS_THREAD_RUNNING || thread->wait_channel ||
         thread->blocked_syscall != 0u ||
-        __atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE) != 0 ||
         atomic_load_explicit(&thread->blocked_wait_kind, memory_order_acquire) !=
             PROS_THREAD_WAIT_NONE) {
         pros_ticket_lock_release(&process_registry_lock, flags);
