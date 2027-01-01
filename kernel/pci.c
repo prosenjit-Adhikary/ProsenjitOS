@@ -1358,6 +1358,96 @@ static int pci_bar_transaction_selftest(void)
         }
     }
 
+    /*
+     * xHCI bootstrap mapping is permitted only after bus mastering reads back
+     * clear. It maps exactly one page from a read-only BAR assignment and
+     * must not write/probe BAR0 while the controller is still running.
+     */
+    {
+        struct pros_pci_bar_assignment assignment = {0};
+        struct pci_test_mmio_map mapper = {0xFEBF0000u, 0x1000u, 0u};
+
+        pci_test_config_init(&model, 0u, 0u, 0u);
+        rc = pci_read_bar_assignment(&device, 0u, &assignment);
+        if (rc != PROS_PCI_OK ||
+            (assignment.command & PCI_COMMAND_MASTER) == 0u) {
+            result = -34;
+            goto out;
+        }
+        pci_test_mmio_mapper = &mapper;
+        rc = pci_map_mmio_bar_bootstrap_page(&device, &assignment, &mapped);
+        pci_test_mmio_mapper = 0;
+        if (rc != PROS_PCI_EIO || mapper.calls != 0u ||
+            mapped.physical_address != 0u ||
+            mapped.virtual_address != 0u || mapped.size != 0u) {
+            result = -35;
+            goto out;
+        }
+
+        pci_test_config_init(&model, 0u, 0u, 0u);
+        rc = pci_disable_bus_master(&device);
+        if (rc != PROS_PCI_OK) {
+            result = -36;
+            goto out;
+        }
+        rc = pci_read_bar_assignment(&device, 0u, &assignment);
+        if (rc != PROS_PCI_OK ||
+            (assignment.command & PCI_COMMAND_MASTER) != 0u ||
+            assignment.base != 0xFEBF0000u) {
+            result = -37;
+            goto out;
+        }
+        mapper.calls = 0u;
+        pci_test_mmio_mapper = &mapper;
+        rc = pci_map_mmio_bar_bootstrap_page(&device, &assignment, &mapped);
+        pci_test_mmio_mapper = 0;
+        if (rc != PROS_PCI_OK || mapper.calls != 1u ||
+            mapped.physical_address != assignment.base ||
+            mapped.virtual_address != 0xFFFF800000010000ULL ||
+            mapped.size != 0x1000u) {
+            result = -38;
+            goto out;
+        }
+        {
+            struct pros_pci_bar_assignment verify = {0};
+            if (pci_read_bar_assignment(&device, 0u, &verify) != PROS_PCI_OK ||
+                (verify.command & PCI_COMMAND_MASTER) != 0u ||
+                (verify.command & PCI_COMMAND_MEMORY) == 0u) {
+                result = -39;
+                goto out;
+            }
+        }
+        for (uint32_t i = 0u; i < model.operation_count; ++i) {
+            if (model.operation_write[i] != 0u &&
+                (model.operation_offset[i] == 0x10u ||
+                 model.operation_offset[i] == 0x14u)) {
+                result = -40;
+                goto out;
+            }
+        }
+        mapped.physical_address = 0u;
+        mapped.virtual_address = 0u;
+        mapped.size = 0u;
+
+        /* A changed assignment invalidates the snapshot before any mapping. */
+        pci_test_config_init(&model, 0u, 0u, 0u);
+        if (pci_disable_bus_master(&device) != PROS_PCI_OK ||
+            pci_read_bar_assignment(&device, 0u, &assignment) != PROS_PCI_OK) {
+            result = -41;
+            goto out;
+        }
+        model.registers[4] = 0xFED00008u;
+        mapper.calls = 0u;
+        pci_test_mmio_mapper = &mapper;
+        rc = pci_map_mmio_bar_bootstrap_page(&device, &assignment, &mapped);
+        pci_test_mmio_mapper = 0;
+        if (rc != PROS_PCI_EIO || mapper.calls != 0u ||
+            mapped.virtual_address != 0u || mapped.size != 0u) {
+            result = -42;
+            goto out;
+        }
+    }
+
     /* Baseline 32-bit BAR transaction: 12 serialized config-space operations. */
     pci_test_config_init(&model, 0u, 0u, 0u);
     rc = pci_get_bar(&device, 0u, &bar);
