@@ -70,6 +70,42 @@ static void make_desc(struct efi_memory_descriptor *d, uint32_t type,
     };
 }
 
+static int test_elf_entry_admission(void)
+{
+    struct elf64_header header = {0};
+    struct elf64_phdr ph[2] = {0};
+
+    header.entry = 0x00100100u;
+    ph[0].type = 1u;
+    ph[0].flags = 5u; /* Read + execute. */
+    ph[0].paddr = 0x00100000u;
+    ph[0].vaddr = 0x00100000u;
+    ph[0].memsz = 0x2000u;
+    ph[1].type = 1u;
+    ph[1].flags = 6u; /* Read + write, not executable. */
+    ph[1].paddr = 0x00200000u;
+    ph[1].vaddr = 0x00200000u;
+    ph[1].memsz = 0x1000u;
+
+    CHECK(elf_entry_is_executable(&header, ph, 2u));
+    header.entry = 0x00200010u;
+    CHECK(!elf_entry_is_executable(&header, ph, 2u));
+    header.entry = 0x00102000u; /* Exclusive end of executable segment. */
+    CHECK(!elf_entry_is_executable(&header, ph, 2u));
+    header.entry = 0x40000000u; /* Outside the early identity window. */
+    CHECK(!elf_entry_is_executable(&header, ph, 2u));
+    header.entry = 0x00100100u;
+    ph[0].vaddr++;
+    CHECK(!elf_entry_is_executable(&header, ph, 2u));
+    ph[0].vaddr = ph[0].paddr;
+    ph[0].paddr = UINT64_MAX - 0x100u;
+    ph[0].vaddr = ph[0].paddr;
+    ph[0].memsz = 0x200u; /* Physical range overflow. */
+    CHECK(!elf_entry_is_executable(&header, ph, 2u));
+    CHECK(!elf_entry_is_executable(&header, ph, 129u));
+    return 0;
+}
+
 static int test_descriptor_classification(void)
 {
     struct efi_memory_descriptor d = {0};
@@ -307,6 +343,7 @@ static int test_device_path_copy(void)
 
 int main(void)
 {
+    CHECK(test_elf_entry_admission() == 0);
     CHECK(test_descriptor_classification() == 0);
     CHECK(test_boot_v1_normalization() == 0);
     CHECK(test_device_path_copy() == 0);
