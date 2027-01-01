@@ -105,6 +105,37 @@ static int test_elf_entry_admission(void)
     CHECK(!elf_entry_is_executable(&header, ph, 129u));
     return 0;
 }
+static int test_elf_loader_image_overlap(void)
+{
+    struct elf64_phdr ph[2] = {0};
+
+    ph[0].type = 1u;
+    ph[0].paddr = 0x00100000u;
+    ph[0].memsz = 0x2000u;
+    ph[1].type = 1u;
+    ph[1].paddr = 0x00200000u;
+    ph[1].memsz = 0x1000u;
+
+    /* The relocated EFI application is well outside the kernel load pages. */
+    CHECK(elf_load_ranges_avoid_image(ph, 2u, 0x20000000u, 0x18000u));
+
+    /* Exact and page-rounded partial overlap with the kernel is rejected. */
+    CHECK(!elf_load_ranges_avoid_image(ph, 2u, 0x00100000u, 0x1000u));
+    CHECK(!elf_load_ranges_avoid_image(ph, 2u, 0x00102fffu, 0x1000u));
+
+    /* Adjacent, non-overlapping page ranges remain valid. */
+    CHECK(elf_load_ranges_avoid_image(ph, 2u, 0x00103000u, 0x1000u));
+    CHECK(elf_load_ranges_avoid_image(ph, 2u, 0x00104000u, 0x1000u));
+
+    CHECK(!elf_load_ranges_avoid_image(ph, 2u, 0u, 0x1000u));
+    CHECK(!elf_load_ranges_avoid_image(ph, 2u, 0x20000000u, 0u));
+    CHECK(!elf_load_ranges_avoid_image(ph, 2u, UINT64_MAX - 0x100u, 0x200u));
+    CHECK(!elf_load_ranges_avoid_image(ph, 129u, 0x20000000u, 0x1000u));
+    ph[0].paddr = UINT64_MAX - 0x100u;
+    ph[0].memsz = 0x200u;
+    CHECK(!elf_load_ranges_avoid_image(ph, 2u, 0x20000000u, 0x1000u));
+    return 0;
+}
 
 static int test_descriptor_classification(void)
 {
@@ -344,6 +375,7 @@ static int test_device_path_copy(void)
 int main(void)
 {
     CHECK(test_elf_entry_admission() == 0);
+    CHECK(test_elf_loader_image_overlap() == 0);
     CHECK(test_descriptor_classification() == 0);
     CHECK(test_boot_v1_normalization() == 0);
     CHECK(test_device_path_copy() == 0);
