@@ -210,7 +210,7 @@ int main(int argc, char **argv)
     fclose(f);
     key.id_prefix = "com.test.";
     snprintf(path, sizeof(path), "%s/failures%d.log", argv[1], flush_mode);
-    logf = fopen(path, "w");
+    logf = fopen(path, "w+");
     static struct pros_pkg_fs nosync; nosync = ops; if (getenv("PKG_NOSYNC")) nosync.sync = sync_nothing;
     manager.fs = &nosync; manager.policy = &policy; manager.root = "/pkg";
     manager.ws = calloc(1, sizeof(*manager.ws));
