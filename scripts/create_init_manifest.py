@@ -23,7 +23,7 @@ PURPOSES = {
     "DRIVER": 3,
     "PACKAGE": 4,
 }
-DOMAIN_PREFIX = b"ProsenjitOS:execution-manifest:v2:"
+DOMAIN_PREFIX = b"ProsenjitOS:execution-manifest:v3:"
 ED25519_SPKI_PREFIX = bytes.fromhex("302a300506032b6570032100")
 
 
@@ -172,7 +172,7 @@ def create(args: argparse.Namespace) -> None:
             raise ValueError("internal manifest length invariant failed")
         publish_manifest(output, manifest, args.force)
 
-    print("Created and locally verified 192-byte v2 execution manifest: " + str(output))
+    print("Created and locally verified 192-byte v3 execution manifest: " + str(output))
     print("Artifact ID: " + artifact_id.hex())
     print("Held capabilities: 0x%08x" % args.held_capabilities)
     print("Requested syscalls: 0x%016x" % args.syscalls)
