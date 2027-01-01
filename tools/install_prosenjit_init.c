@@ -15,6 +15,7 @@
 #include "heap.h"
 #include "init_manifest.h"
 #include "prosenjitfs.h"
+#include "process.h"
 #include "security_file.h"
 #include "vfs.h"
 
@@ -61,6 +62,17 @@ void *kmalloc(uint64_t size)
 void kfree(void *address)
 {
     free(address);
+}
+
+/*
+ * Host installer policy: ordinary process-context VFS entry points have no
+ * current process and must fail closed. All installer operations use the
+ * explicit vfs_kernel_* entry points with kernel-owned credentials instead.
+ * This stub is linked only into the host utility, never into the kernel.
+ */
+struct pros_process *process_current(void)
+{
+    return 0;
 }
 
 static uint32_t read_le32(const uint8_t *p)
