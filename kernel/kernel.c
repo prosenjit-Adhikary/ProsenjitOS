@@ -3494,7 +3494,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             boot_uefi_locator =
                 (const struct pros_boot_v1_uefi_path_locator *)(const void *)
                     boot_uefi_locator_storage;
-            serial_write("ProsenjitOS: UEFI boot-device path hint copied; kernel PCI/ATAPI match deferred\n");
+            serial_write("ProsenjitOS: UEFI boot-device path hint copied; kernel PCI IDE match deferred\n");
         }
         acpi_capture_boot_rsdp(original_boot_magic, original_boot_info,
                                &boot_v1_view);
@@ -4824,7 +4824,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 &native_io_base, &native_drive);
             if (native_rc != PROS_ATA_OK)
                 native_storage_fail("EDD3 PCI IDE controller match", native_rc);
-            serial_write("ProsenjitOS: BIOS EDD3 ATA device identity matched\\n");
+            serial_write("ProsenjitOS: BIOS EDD3 ATA device identity matched\n");
         } else if (boot_uefi_locator) {
             native_rc = pros_ata_pio_resolve_uefi_ide(
                 boot_uefi_locator, pci_inventory, pci_count,
@@ -4832,7 +4832,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 &native_io_base, &native_drive);
             if (native_rc != PROS_ATA_OK)
                 native_storage_fail("UEFI PCI IDE ATA/ATAPI device-path match", native_rc);
-            serial_write("ProsenjitOS: UEFI PCI IDE/ATAPI device identity matched\\n");
+            serial_write("ProsenjitOS: UEFI PCI IDE/ATA device identity matched\n");
         } else {
             native_storage_fail("native boot-device identity unavailable",
                                 PROS_ATA_ENOTSUP);
