@@ -1936,6 +1936,9 @@ static int process_selftest_run(void)
             __atomic_load_n(&supervisor.execution_authority_valid,
                             __ATOMIC_ACQUIRE) != 1u)
             return -35;
+        /* Model the already-running /init supervisor for delegation tests. */
+        __atomic_store_n(&supervisor.exec_state, PROS_EXEC_SPENT,
+                         __ATOMIC_RELEASE);
         if (process_set_execution_authority(
                 &supervisor, 0u, 0u, 0u, 0u) == 0)
             return -36; /* One-shot policy cannot be widened/replaced. */
