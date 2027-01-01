@@ -493,6 +493,11 @@ if not sections or not reloc[0] or not reloc[1]:
     raise SystemExit("UEFI loader has no base-relocation directory")
 print("Native PE32+ EFI application header and relocation directory verified.")
 PY
+    gcc -std=c11 -Wall -Wextra -Werror -no-pie \
+        -I"$ROOT/include" -I"$ROOT/kernel/include" \
+        "$ROOT/tests/uefi_loader_contract_test.c" \
+        -o "$BUILD/uefi_loader_contract_test"
+    "$BUILD/uefi_loader_contract_test"
 fi
 
 # Keep a narrow diagnostic for the last known ISO #GP address. This does not
