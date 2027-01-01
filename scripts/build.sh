@@ -464,17 +464,23 @@ if [[ "$BUILD_UEFI" == "1" ]]; then
         -I"$ROOT/include" -Wall -Wextra -Werror -O2)
     gcc "${UEFI_CFLAGS[@]}" -c "$ROOT/boot/uefi_loader.c" \
         -o "$BUILD/obj/uefi_loader.o"
-    ld -mi386pep --subsystem 10 --entry efi_main --image-base 0x100000 \
+    # Keep the preferred EFI image range away from the kernel's fixed
+    # 1-MiB PT_LOAD region. The loader also checks LoadedImage.ImageBase at
+    # runtime because firmware may relocate the application.
+    ld -mi386pep --subsystem 10 --entry efi_main --image-base 0x20000000 \
         --enable-reloc-section -Bsymbolic \
         -o "$BUILD/BOOTX64.EFI" "$BUILD/obj/uefi_loader.o"
-    python3 - "$BUILD/BOOTX64.EFI" <<'PY'
+    python3 - "$BUILD/BOOTX64.EFI" "$BUILD/prosenjit.elf" <<'PY'
 import pathlib
 import struct
 import sys
 
 image = pathlib.Path(sys.argv[1]).read_bytes()
+kernel = pathlib.Path(sys.argv[2]).read_bytes()
 if len(image) < 0x100 or image[:2] != b"MZ":
     raise SystemExit("UEFI loader is not a DOS/PE image")
+if len(kernel) < 64 or kernel[:4] != b"\\x7fELF" or kernel[4] != 2 or kernel[5] != 1:
+    raise SystemExit("UEFI kernel input is not a little-endian ELF64 image")
 pe = struct.unpack_from("<I", image, 0x3C)[0]
 if pe > len(image) - 24 or image[pe:pe + 4] != b"PE\0\0":
     raise SystemExit("UEFI loader has no valid PE signature")
@@ -493,6 +499,39 @@ image_base = struct.unpack_from("<Q", image, optional + 24)[0]
 image_size = struct.unpack_from("<I", image, optional + 56)[0]
 if entry_rva == 0 or image_size == 0 or entry_rva >= image_size:
     raise SystemExit("UEFI loader entry RVA is missing or outside SizeOfImage")
+early_limit = 0x40000000
+if image_base == 0 or image_base >= early_limit or image_size > early_limit - image_base:
+    raise SystemExit("UEFI loader preferred image range is outside the early physical window")
+loader_page_start = image_base & ~0xFFF
+loader_page_end = (image_base + image_size + 0xFFF) & ~0xFFF
+if loader_page_end <= loader_page_start:
+    raise SystemExit("UEFI loader preferred image page range is invalid")
+
+# The kernel uses fixed physical PT_LOAD addresses beginning at 1 MiB.
+# Ensure the PE's preferred range cannot occupy any of those pages.
+kernel_phoff = struct.unpack_from("<Q", kernel, 32)[0]
+kernel_phentsize = struct.unpack_from("<H", kernel, 54)[0]
+kernel_phnum = struct.unpack_from("<H", kernel, 56)[0]
+if kernel_phentsize != 56 or kernel_phnum == 0 or kernel_phnum > 128:
+    raise SystemExit("UEFI kernel ELF program-header table is invalid")
+if kernel_phoff > len(kernel) or kernel_phnum * kernel_phentsize > len(kernel) - kernel_phoff:
+    raise SystemExit("UEFI kernel ELF program-header table is truncated")
+for index in range(kernel_phnum):
+    ph = struct.unpack_from("<IIQQQQQQ", kernel, kernel_phoff + index * kernel_phentsize)
+    p_type, _, _, _, paddr, _, memsz, _ = ph
+    if p_type != 1:
+        continue
+    if memsz == 0 or paddr >= early_limit or memsz > early_limit - paddr:
+        raise SystemExit("UEFI kernel PT_LOAD range is malformed or outside early memory")
+    segment_page_start = paddr & ~0xFFF
+    segment_page_end = (paddr + memsz + 0xFFF) & ~0xFFF
+    if segment_page_start < loader_page_end and loader_page_start < segment_page_end:
+        raise SystemExit(
+            "UEFI preferred image range overlaps fixed kernel PT_LOAD pages: "
+            f"loader=[0x{loader_page_start:x},0x{loader_page_end:x}) "
+            f"kernel=[0x{segment_page_start:x},0x{segment_page_end:x})"
+        )
+
 section_table = optional + optional_size
 entry_is_executable = False
 for index in range(sections):
