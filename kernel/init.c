@@ -33,6 +33,8 @@ static int pros_native_load(struct pros_process *process,
                              const char *image_path,
                              const char *manifest_path,
                              uint16_t expected_purpose,
+                             const char *const *argv, uint32_t argc,
+                             const char *const *envp, uint32_t envc,
                              struct pros_elf_load_result *result)
 {
     struct pros_vfs_mount *mount = 0;
@@ -175,9 +177,9 @@ static int pros_native_load(struct pros_process *process,
 
     /* The manifest token is one-shot and pins this exact process during load. */
     {
-        int load_rc = pros_elf_load_authorized(
+        int load_rc = pros_elf_load_authorized_with_args(
             process, image, image_length, expected_purpose,
-            &authorization, result);
+            &authorization, argv, argc, envp, envc, result);
         rc = load_rc == PROS_ELF_OK ? PROS_INIT_OK :
              (load_rc == PROS_ELF_ENOMEM ? PROS_INIT_ENOMEM :
                                            PROS_INIT_ESECURITY);
@@ -201,7 +203,7 @@ int pros_init_load(struct pros_process *process,
                    struct pros_elf_load_result *result)
 {
     return pros_native_load(process, "/init", "/init.manifest",
-        PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE, result);
+        PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE, 0, 0u, 0, 0u, result);
 }
 
 /*
@@ -266,6 +268,8 @@ int pros_native_spawn(struct pros_process *parent,
                       struct pros_process *child,
                       const char *image_path,
                       const char *manifest_path,
+                      const char *const *argv, uint32_t argc,
+                      const char *const *envp, uint32_t envc,
                       struct pros_elf_load_result *result,
                       struct pros_thread *thread,
                       uint64_t tid,
@@ -273,6 +277,8 @@ int pros_native_spawn(struct pros_process *parent,
 {
     if (!parent || !child || !image_path || !manifest_path || !result ||
         !thread || tid == 0u || cpu_affinity_mask == 0u ||
+        argc > 64u || envc > 64u ||
+        (argc != 0u && !argv) || (envc != 0u && !envp) ||
         process_lookup(PROS_INIT_SUPERVISOR_PID) != parent ||
         process_state(parent) == PROS_PROCESS_DEAD ||
         __atomic_load_n(&parent->execution_authority_valid,
@@ -286,7 +292,8 @@ int pros_native_spawn(struct pros_process *parent,
         return PROS_INIT_EIO;
 
     int rc = pros_native_load(child, image_path, manifest_path,
-                              PROS_INIT_MANIFEST_PURPOSE_NATIVE_APP, result);
+                              PROS_INIT_MANIFEST_PURPOSE_NATIVE_APP,
+                              argv, argc, envp, envc, result);
     if (rc != PROS_INIT_OK) {
         if (process_exec_state(child) == PROS_EXEC_POISONED)
             return PROS_INIT_EROLLBACK; /* Keep hidden ownership quarantined. */
