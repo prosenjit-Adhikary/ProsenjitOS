@@ -355,12 +355,15 @@ static int ahci_dma_release_one(const struct pros_dma_device *device,
     int rc;
     if (!buffer || buffer->allocation_id == 0u)
         return PROS_AHCI_OK;
-    rc = pros_dma_unpin(device, buffer);
-    if (rc != PROS_DMA_OK)
-        return PROS_AHCI_EIO;
+    if (buffer->pin_count != 0u) {
+        rc = pros_dma_unpin(device, buffer);
+        if (rc != PROS_DMA_OK)
+            return PROS_AHCI_EIO;
+    }
     rc = pros_dma_free(buffer);
     if (rc != PROS_DMA_OK) {
-        (void)pros_dma_pin(device, buffer);
+        if (buffer->pin_count == 0u)
+            (void)pros_dma_pin(device, buffer);
         return PROS_AHCI_EIO;
     }
     return PROS_AHCI_OK;
