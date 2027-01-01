@@ -3872,6 +3872,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     syscall_smp_ipc_test_configure(&smp_ipc_test_channel);
     process_set_current(&init_process);
+    /* Thread admission self-tests require the published active init owner. */
+    int scheduler_selftest_rc = thread_kernel_selftest();
+    if (scheduler_selftest_rc != 0) {
+        serial_write("ProsenjitOS: ERROR thread_kernel_selftest rc=");
+        serial_hex64((uint64_t)(int64_t)scheduler_selftest_rc);
+        serial_write("\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
     if (process_state(&init_process) != PROS_PROCESS_NEW ||
         process_set_state(&init_process, PROS_PROCESS_RUNNING) != 0 ||
         process_state(&init_process) != PROS_PROCESS_RUNNING ||
@@ -3899,13 +3907,6 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     if (scheduler_manager_rc != 0) {
         serial_write("ProsenjitOS: ERROR thread_manager_init rc=");
         serial_hex64((uint64_t)(int64_t)scheduler_manager_rc);
-        serial_write("\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
-    int scheduler_selftest_rc = thread_kernel_selftest();
-    if (scheduler_selftest_rc != 0) {
-        serial_write("ProsenjitOS: ERROR thread_kernel_selftest rc=");
-        serial_hex64((uint64_t)(int64_t)scheduler_selftest_rc);
         serial_write("\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
