@@ -2299,6 +2299,15 @@ static int process_selftest_run(void)
     if (process_exec_user_finish(&child) != 0 ||
         process_exec_state(&child) != PROS_EXEC_SPENT)
         return -70;
+    /*
+     * The next staged-child case is a second execution lifecycle on the same
+     * fixture. Retire the completed image explicitly; load_begin must never
+     * accept SPENT as though it were a fresh EMPTY image.
+     */
+    if (process_exec_unload_begin(&child) != 0 ||
+        process_exec_unload_finish(&child, 1) != 0 ||
+        process_exec_state(&child) != PROS_EXEC_EMPTY)
+        return -86;
 
     /*
      * Staged children must build their first CPL3 thread while still NEW.
