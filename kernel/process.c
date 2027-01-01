@@ -1853,6 +1853,7 @@ static int process_selftest_run(void)
      * omit it, in which case the ordinary-child denial below still runs.
      */
     struct pros_process supervisor;
+    struct pros_process delegated_child;
     struct pros_process root_fixture;
     struct pros_process *root_process = process_lookup(1u);
     int root_fixture_owned = 0;
@@ -1890,6 +1891,23 @@ static int process_selftest_run(void)
         if (process_set_execution_authority(
                 &supervisor, 0u, 0u, 0u, 0u) == 0)
             return -36; /* One-shot policy cannot be widened/replaced. */
+        if (process_create_staged(&supervisor, &delegated_child,
+                                  0x1A170001u, PROS_SECURITY_LIMITED) != 0 ||
+            process_set_child_execution_authority(
+                &supervisor, &delegated_child, PROSENJIT_CAP_WRITE, 0u) == 0 ||
+            __atomic_load_n(&delegated_child.execution_authority_valid,
+                            __ATOMIC_ACQUIRE) != 0u)
+            return -41; /* N-24: child cannot request non-delegated WRITE. */
+        if (process_set_child_execution_authority(
+                &supervisor, &delegated_child,
+                delegated_caps, delegated_syscalls) != 0 ||
+            process_allowed_capabilities(&delegated_child) != delegated_caps ||
+            process_allowed_syscalls(&delegated_child) != delegated_syscalls ||
+            process_allowed_delegable_capabilities(&delegated_child) != 0u ||
+            process_allowed_delegable_syscalls(&delegated_child) != 0u)
+            return -42; /* N-26: child has no onward delegation. */
+        if (process_abort_staged(&delegated_child) != 0)
+            return -43;
         struct pros_object delegated_only_object = {0};
         uint64_t delegated_only_handle = 0u;
         if (process_grant_handle(&supervisor, &delegated_only_object,
