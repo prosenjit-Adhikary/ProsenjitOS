@@ -216,7 +216,7 @@ static const struct efi_guid GUID_ACPI10 =
  * away from its preferred ImageBase. Keep this symbol in .data so the PE
  * linker emits a valid relocation directory for firmware image rebasing.
  */
-static EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, struct efi_system_table *st);
+EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, struct efi_system_table *st);
 __attribute__((used, section(".data")))
 static uintptr_t uefi_relocation_anchor = (uintptr_t)&efi_main;
 
