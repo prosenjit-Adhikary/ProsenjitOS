@@ -142,7 +142,18 @@ int main(void)
             return 34;
     }
 
-    /* Rebind parsed to the long-lived original buffer; trusted_bytes was scoped above. */
+    /*
+     * Rebind to a policy-authorized signer before checking image-digest
+     * mismatch; otherwise signer denial correctly takes precedence.
+     */
+    {
+        static const uint8_t project_key_id[PROS_INIT_MANIFEST_KEY_ID_BYTES] = {
+            0xe2u, 0xdbu, 0xb2u, 0x71u, 0x4fu, 0x05u, 0x2eu, 0x67u,
+            0x42u, 0xb8u, 0xf0u, 0x0fu, 0x02u, 0x60u, 0x56u, 0xe5u
+        };
+        for (uint32_t i = 0u; i < sizeof(project_key_id); ++i)
+            bytes[44u + i] = project_key_id[i];
+    }
     if (pros_init_manifest_parse(bytes, sizeof(bytes), &parsed) !=
         PROS_INIT_MANIFEST_OK)
         return 30;
