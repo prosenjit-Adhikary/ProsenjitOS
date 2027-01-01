@@ -2660,3 +2660,14 @@ The current remaining gap is that the address-space destroy gate is acquired onl
 - Guarded both the self-test invocation and its PASS log with PROSENJIT_TEST_BOOT. Production trust lookup remains present; the test fixture is excluded from production objects.
 - The same run confirmed the host IPC lifetime suite, including the new deferred-wake test, passed before the production-link failure.
 - Fix commit: d5cbebc. Exact-head Build/Boot and production-link reruns are required.
+
+
+## Spawn cleanup finalization must run outside the process registry lock
+
+The retry path for an initialized child that failed before registry publication
+now keeps its bounded spawn slot claimed with `cleanup_busy`, releases
+`process_registry_lock`, performs the final process-object release, then
+reacquires the registry lock to clear the slot. Object finalizers can release
+nested kernel resources and must not execute while the process registry lock is
+held. The retry token and slot ownership are revalidated before the slot is
+made reusable.
