@@ -1685,6 +1685,48 @@ static int process_selftest_run(void)
 
     if (process_manager_init() != 0)
         return -1;
+
+    /*
+     * Positive A-3.1 root-authority test. The boot fixture already registered
+     * PID 1 before running process_selftest; host-only isolated fixtures may
+     * omit it, in which case the ordinary-child denial below still runs.
+     */
+    struct pros_process supervisor;
+    struct pros_process *root_process = process_lookup(1u);
+    if (root_process) {
+        int32_t supervisor_exit = -1;
+        const uint64_t held_caps = PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE;
+        const uint64_t delegated_caps =
+            PROSENJIT_CAP_READ | PROSENJIT_CAP_EXECUTE;
+        const uint64_t held_syscalls =
+            PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_GET_VERSION);
+        const uint64_t delegated_syscalls =
+            PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_GET_VERSION) |
+            PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_HANDLE_CLOSE);
+        if (process_create(root_process, &supervisor,
+                PROS_INIT_SUPERVISOR_PID, PROS_SECURITY_LIMITED) != 0)
+            return -34;
+        if (process_set_execution_authority(
+                &supervisor, held_caps, delegated_caps,
+                held_syscalls, delegated_syscalls) != 0 ||
+            process_allowed_capabilities(&supervisor) != held_caps ||
+            process_allowed_delegable_capabilities(&supervisor) !=
+                delegated_caps ||
+            process_allowed_syscalls(&supervisor) != held_syscalls ||
+            process_allowed_delegable_syscalls(&supervisor) !=
+                delegated_syscalls ||
+            __atomic_load_n(&supervisor.execution_authority_valid,
+                            __ATOMIC_ACQUIRE) != 1u)
+            return -35;
+        if (process_set_execution_authority(
+                &supervisor, 0u, 0u, 0u, 0u) == 0)
+            return -36; /* One-shot policy cannot be widened/replaced. */
+        if (process_exit(&supervisor, 0) != 0 ||
+            process_wait(root_process, supervisor.pid, &supervisor_exit) != 0 ||
+            supervisor_exit != 0)
+            return -37;
+    }
+
     if (process_create(0, &parent, 1001u, PROS_SECURITY_SUPER) != 0)
         return -2;
     if (parent.state != PROS_PROCESS_READY ||
