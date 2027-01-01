@@ -1,6 +1,8 @@
 #include "elf_loader.h"
 #include "address_space.h"
 #include "init_manifest.h"
+#include "application_manifest.h"
+#include "heap.h"
 #include "thread.h"
 #include "memory.h"
 #include "paging.h"
@@ -275,6 +277,47 @@ int pros_elf_unload(struct pros_process *process,
     process->exec_authorized = 0u;
     *result = (struct pros_elf_load_result){0};
     return PROS_ELF_OK;
+}
+
+int pros_elf_load_app_authorized_with_args(
+    struct pros_process *process, const uint8_t *image, uint64_t size,
+    struct pros_app_authorization *authorization,
+    const char *const *argv, uint32_t argc,
+    const char *const *envp, uint32_t envc,
+    struct pros_elf_load_result *result)
+{
+    const uint8_t *verified_image = 0;
+    uint64_t verified_size = 0u;
+    if (!process || !result || argc > 64u || envc > 64u ||
+        (argc != 0u && !argv) || (envc != 0u && !envp) ||
+        !pros_app_authorization_consume(authorization, process, image, size,
+            &verified_image, &verified_size))
+        return PROS_ELF_EPERM;
+    if (!verified_image || verified_size != size) {
+        if (verified_image) {
+            volatile uint8_t *bytes = (volatile uint8_t *)verified_image;
+            for (uint64_t i = 0u; i < verified_size; ++i)
+                bytes[i] = 0u;
+            __asm__ volatile ("" : : "r"(verified_image) : "memory");
+            kfree((void *)(uintptr_t)verified_image);
+        }
+        (void)object_release(&process->object);
+        return PROS_ELF_EPERM;
+    }
+
+    /*
+     * Map only the immutable image snapshot transferred by the one-shot
+     * authorization. The caller-owned VFS staging buffer is never executed.
+     */
+    int rc = pros_elf_load_with_args(process, verified_image, verified_size,
+        argv, argc, envp, envc, result);
+    volatile uint8_t *bytes = (volatile uint8_t *)verified_image;
+    for (uint64_t i = 0u; i < verified_size; ++i)
+        bytes[i] = 0u;
+    __asm__ volatile ("" : : "r"(verified_image) : "memory");
+    kfree((void *)(uintptr_t)verified_image);
+    (void)object_release(&process->object);
+    return rc;
 }
 
 int pros_elf_load_init_authorized(
