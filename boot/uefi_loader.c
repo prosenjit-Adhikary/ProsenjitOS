@@ -306,15 +306,15 @@ static EFI_STATUS init_context(EFI_HANDLE image, struct efi_system_table *st,
 static EFI_STATUS alloc_low_pages(struct efi_context *c, uint32_t type,
                                   uint64_t bytes, uint64_t *phys, void **ptr)
 {
-    uint64_t rounded, pages, address=EFI_EARLY_PHYS_LIMIT-1u;
+    uint64_t rounded, pages, address=EFI_EARLY_LIMIT-1u;
     EFI_STATUS s;
     if (!bytes || !phys || !ptr || !align_up64(bytes,EFI_PAGE_SIZE,&rounded))
         return EFI_INVALID_PARAMETER;
     pages=rounded/EFI_PAGE_SIZE;
     s=c->allocate_pages(EFI_ALLOCATE_MAX_ADDRESS,type,pages,&address);
     if (s!=EFI_SUCCESS) return s;
-    if ((address&(EFI_PAGE_SIZE-1u)) || address>=EFI_EARLY_PHYS_LIMIT ||
-        rounded>EFI_EARLY_PHYS_LIMIT-address) {
+    if ((address&(EFI_PAGE_SIZE-1u)) || address>=EFI_EARLY_LIMIT ||
+        rounded>EFI_EARLY_LIMIT-address) {
         (void)c->free_pages(address,pages); return EFI_INVALID_PARAMETER;
     }
     *phys=address; *ptr=(void *)(uintptr_t)address; mem_zero(*ptr,rounded);
@@ -707,8 +707,8 @@ static int build_v1(struct efi_context *c,EFI_UINTN map_size,
     if (!usable || !add64(dev_off,dev_size,&raw_total) ||
         !align_up64(raw_total,8u,&total) ||
         total>PROSENJIT_BOOT_V1_MAX_SIZE ||
-        total>(uint64_t)UEFI_BOOTINFO_PAGES*EFI_PAGE_SIZE ||
-        !reserved_range(e,n,c->boot_info_phys,(uint64_t)UEFI_BOOTINFO_PAGES*EFI_PAGE_SIZE) ||
+        total>(uint64_t)EFI_BOOTINFO_PAGES*EFI_PAGE_SIZE ||
+        !reserved_range(e,n,c->boot_info_phys,(uint64_t)EFI_BOOTINFO_PAGES*EFI_PAGE_SIZE) ||
         (c->rsdp_size && !reserved_range(e,n,c->rsdp_phys,c->rsdp_size)))
         return 0;
     for (uint32_t i=0;i<c->segment_count;i++) {
@@ -790,7 +790,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image,struct efi_system_table *st)
     if (s!=EFI_SUCCESS) return fail(st,"ProsenjitOS: kernel ELF admission/loading failed");
 
     s=alloc_low_pages(&c,EFI_LOADER_DATA,
-        (uint64_t)UEFI_BOOTINFO_PAGES*EFI_PAGE_SIZE,&info_phys,&boot_info);
+        (uint64_t)EFI_BOOTINFO_PAGES*EFI_PAGE_SIZE,&info_phys,&boot_info);
     if (s!=EFI_SUCCESS) return fail(st,"ProsenjitOS: Boot Protocol v1 allocation failed");
     c.boot_info_phys=info_phys; c.boot_info=boot_info;
     if (!capture_device_path(&c,loaded))
