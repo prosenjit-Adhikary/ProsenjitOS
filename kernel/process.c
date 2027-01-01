@@ -2568,12 +2568,12 @@ static int process_selftest_run(void)
      * while ordinary PID lookup must continue to hide it.
      */
     if (process_authorization_retain(&staged) != 0) {
-        staged_error = -25;
+        staged_error = -251;
         goto staged_cleanup;
     }
     if (__atomic_load_n(&staged.object.refcount, __ATOMIC_ACQUIRE) != 2u) {
         (void)object_release(&staged.object);
-        staged_error = -25;
+        staged_error = -252;
         goto staged_cleanup;
     }
     if (object_release(&staged.object) != 0 ||
