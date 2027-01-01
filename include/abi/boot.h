@@ -28,7 +28,11 @@
 #define PROSENJIT_BOOT_DEVICE_OPAQUE_V1 1u
 #define PROSENJIT_BOOT_DEVICE_BIOS_EDD_V1 2u
 #define PROSENJIT_BOOT_DEVICE_BIOS_EDD_PATH_V1 3u
+#define PROSENJIT_BOOT_DEVICE_UEFI_PATH_V1 4u
 #define PROSENJIT_BOOT_DEVICE_SOURCE_BIOS_EDD 1u
+#define PROSENJIT_BOOT_DEVICE_SOURCE_UEFI 2u
+#define PROSENJIT_BOOT_UEFI_PATH_MAGIC 0x31504555u /* UEP1 */
+#define PROSENJIT_BOOT_UEFI_PATH_MAX 1024u
 #define PROSENJIT_BOOT_BIOS_EDD_MAGIC 0x31444542u /* BED1 */
 #define PROSENJIT_BOOT_BIOS_EDD_PATH_MAGIC 0x33504445u /* EDP3 */
 #define PROSENJIT_BOOT_BIOS_EDD_PATH_SIGNATURE 0xBEDDu
@@ -120,6 +124,20 @@ struct pros_boot_v1_bios_edd_path_locator {
     uint8_t path_checksum;
 } PROSENJIT_BOOT_PACKED;
 
+/* UEFI device paths are copied byte-for-byte by the loader before
+ * ExitBootServices. No EFI_HANDLE or firmware protocol pointer crosses
+ * the handoff. path_bytes contains one complete Device Path instance. */
+struct pros_boot_v1_uefi_path_locator {
+    uint32_t magic;
+    uint16_t size;
+    uint8_t version;
+    uint8_t source;
+    uint16_t path_size;
+    uint16_t reserved;
+    uint32_t flags;
+    uint8_t path_bytes[];
+} PROSENJIT_BOOT_PACKED;
+
 /* Parsed views borrow bytes from the caller; they never own or copy the block. */
 struct pros_boot_v1_view {
     const struct pros_boot_v1_header *header;
@@ -142,6 +160,8 @@ _Static_assert(offsetof(struct pros_boot_v1_bios_edd_locator, total_sectors) == 
 _Static_assert(sizeof(struct pros_boot_v1_bios_edd_path_locator) == 60, "BIOS EDD path locator size");
 _Static_assert(offsetof(struct pros_boot_v1_bios_edd_path_locator, host_bus) == 30, "BIOS EDD host-bus offset");
 _Static_assert(offsetof(struct pros_boot_v1_bios_edd_path_locator, path_checksum) == 59, "BIOS EDD path checksum offset");
+_Static_assert(sizeof(struct pros_boot_v1_uefi_path_locator) == 16, "UEFI path locator header size");
+_Static_assert(offsetof(struct pros_boot_v1_uefi_path_locator, path_bytes) == 16, "UEFI path bytes offset");
 #endif
 
 /* Returns zero only after the complete in-allocation structure is validated.
@@ -159,6 +179,9 @@ int pros_boot_v1_decode_bios_edd_locator(
 int pros_boot_v1_decode_bios_edd_path_locator(
     const void *payload, size_t payload_size,
     const struct pros_boot_v1_bios_edd_path_locator **out);
+int pros_boot_v1_decode_uefi_path_locator(
+    const void *payload, size_t payload_size,
+    const struct pros_boot_v1_uefi_path_locator **out);
 
 /* Decode the boot CPU's effective MAXPHYADDR from captured CPUID values.
  * If leaf 0x80000008 is unavailable, require PAE and use the 36-bit
