@@ -125,6 +125,8 @@ struct pros_thread *thread_dequeue(void);
 struct pros_thread *thread_current(void);
 /* Gate a CPL3 syscall IRET against the scheduler's process-admission predicate. */
 int thread_current_user_return_allowed(void);
+/* Park instead of falling through to an ineligible CPL3 frame after a failed switch. */
+void thread_park_current_if_user_return_denied(void);
 int thread_schedule(void);
 int thread_schedule_preempt(void);
 int thread_block(void *wait_channel);
