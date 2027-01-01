@@ -2581,6 +2581,7 @@ static int process_selftest_run(void)
         staged_error = -26;
         goto staged_cleanup;
     }
+    atomic_store_explicit(&staged.spawn_staged, 0u, memory_order_release);
 
     /* process_create() must reject the reserved PID before process_init()
      * can clear caller-owned storage. A return-code-only assertion would miss
@@ -2617,6 +2618,7 @@ static int process_selftest_run(void)
     goto staged_complete;
 
 staged_cleanup:
+    atomic_store_explicit(&staged.spawn_staged, 0u, memory_order_release);
     if (duplicate_created) {
         duplicate_candidate.state = PROS_PROCESS_DEAD;
         if (process_release_resources(&duplicate_candidate) == 0)
