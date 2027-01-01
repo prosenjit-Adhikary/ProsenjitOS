@@ -60,6 +60,7 @@ PR #1046 adds a native PE32+ UEFI application and the first UEFI-to-ProsenjitFS 
 - The kernel retains the copied locator, matches its direct-root PCI IDE BDF against the live PCI inventory, and re-reads vendor/device/class/programming-interface identity from PCI configuration space. It accepts only a unique bus-0 legacy-compatibility IDE controller and an ATAPI Device Path node for a supported primary/secondary master/slave target (LUN 0). An optional Hard Drive media node is accepted, but partition selection remains a separate kernel operation.
 - After the device match, native ATA PIO probes the resolved controller/drive. The bounded MBR/GPT selector scans for exactly one valid ProsenjitFS candidate, rejects absent/corrupt/ambiguous candidates and I/O failures, mounts it, and publishes the owned VFS root. FAT32/exFAT are never root candidates or fallback filesystems.
 - The OVMF/PIIX compatibility-path fixture uses the firmware-observed `PciRoot(0)/Pci(1,1)/Ata(Primary,Master,0)` topology. Host regression coverage checks exact live-BDF matching and fail-closed rejection of a mismatched BDF.
+- The native UEFI OVMF root-boot gate now runs with four virtual CPUs. After the persistent root is published and APs are admitted, one CPU-pinned worker per online AP uses an independent VFS handle to create/update its own `/smp-rootio-NN.bin`, flush the partition-backed block device, and read back four committed rounds. The BSP releases workers only after all APs are concurrently resident and requires every AP's readback result before process teardown; the QEMU gate requires the resulting SMP RootFS I/O marker. This is an acceptance test, not a claim of generic AHCI/NVMe support.
 
 **Supported transport boundary:** this UEFI path currently supports direct PCI IDE in legacy compatibility mode through ATA PIO. SATA/AHCI, NVMe, USB/SCSI, PCI IDE native mode, PCI bridges, nonzero PCI-root UIDs and ambiguous paths remain unsupported and fail closed. The repository does not yet contain native AHCI or NVMe block drivers. GRUB/Multiboot2 boot-device-to-native-root discovery remains a separate integration path.
 
@@ -69,7 +70,7 @@ PR #1046 adds a native PE32+ UEFI application and the first UEFI-to-ProsenjitFS 
 
 - Generate and install the fixed v1 `/init.manifest` for the release's exact `/init` bytes using the owner's matching private key. Kernel verification, immutable key lookup, one-shot authorization, BSP-pinned first CPL3 thread publication, and production scheduler handoff are implemented; a real release manifest and positive signed-init boot acceptance remain required.
 - Add user-visible file-open/chdir syscall ABI and safe user-pointer handling; the current process chdir operation is kernel-internal.
-- Validate failure rollback, storage I/O faults, SMP lifetime races, and concurrent persistent-root I/O on APs on the final integrated revision.
+- Complete exact-head OVMF/QEMU validation of the four-vCPU AP RootFS I/O gate; retain separate failure-rollback, storage-fault, and SMP lifetime-race hardening.
 
 No FAT/exFAT boot-root fallback is permitted.
 
