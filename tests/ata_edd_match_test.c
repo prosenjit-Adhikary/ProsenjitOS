@@ -250,6 +250,8 @@ int main(void)
 
         make_device(&uefi_device, 0x8Au);
         uefi_device.bus = 0u;
+        uefi_device.slot = 1u;
+        uefi_device.function = 1u;
         uefi = make_uefi_locator(storage, sizeof(storage), 0u, 1u, 1u);
         CHECK(pros_ata_pio_resolve_uefi_ide(
             uefi, &uefi_device, 1u, fake_read32, &uefi_fake,
