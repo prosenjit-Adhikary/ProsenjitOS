@@ -1,6 +1,6 @@
 #include "init_trust_store.h"
-#include "abi/capability.h"
-#include "abi/syscall.h"
+#include "../../include/abi/capability.h"
+#include "../../include/abi/syscall.h"
 
 /*
  * This table contains the single owner-provisioned immutable Ed25519 init
