@@ -32,6 +32,30 @@ static int ipc_channel_state_valid_locked(const struct pros_ipc_channel *channel
         channel->waiter_count <= PROSENJIT_IPC_CAPACITY;
 }
 
+/*
+ * Caller holds channel->lock. Skip stale/rejected waiters so one dead waiter
+ * cannot indefinitely hide a later live receiver. A deferred wake (1) is
+ * different: it remains the FIFO head until its CPL3 frame is published.
+ * A successful wake (0) transfers the waiter out of the channel queue, while
+ * its blocked_object pin remains owned by the receiver until receive retry.
+ */
+static int ipc_channel_wake_one_locked(struct pros_ipc_channel *channel)
+{
+    for (uint32_t i = 0u; i < channel->waiter_count; ++i) {
+        int rc = thread_wake(channel->waiters[i]);
+        if (rc > 0)
+            return 1;
+        if (rc < 0)
+            continue;
+
+        for (uint32_t j = i + 1u; j < channel->waiter_count; ++j)
+            channel->waiters[j - 1u] = channel->waiters[j];
+        channel->waiters[--channel->waiter_count] = 0;
+        return 0;
+    }
+    return -1;
+}
+
 int ipc_channel_init(struct pros_ipc_channel *channel)
 {
     if (!channel) return PROSENJIT_IPC_EINVAL;
@@ -68,20 +92,15 @@ int ipc_channel_send(struct pros_ipc_channel *channel,
     channel->tail = (channel->tail + 1u) % PROSENJIT_IPC_CAPACITY;
     ++channel->count;
     if (channel->waiter_count) {
-        struct pros_thread *waiter = channel->waiters[0];
-        int wake_rc = thread_wake(waiter);
-        if (wake_rc == 0) {
-            for (uint32_t i = 1u; i < channel->waiter_count; ++i)
-                channel->waiters[i - 1u] = channel->waiters[i];
-            channel->waiters[--channel->waiter_count] = 0;
-            /*
-             * Keep the waiter's channel reference in thread->blocked_object.
-             * The receiver releases it only after the resumed receive retry,
-             * or teardown cancels it if the process exits first.
-             */
-        } else if (wake_rc < 0) {
-            /* A rejected wake leaves the registered waiter untouched. */
-        } /* wake_rc == 1: deferred until a valid CPL3 frame is published. */
+        /*
+         * A stale waiter must not head-of-line block a later live receiver.
+         * Deferred frame publication remains FIFO and retains the queue head.
+         */
+        (void)ipc_channel_wake_one_locked(channel);
+        /*
+         * A successfully woken receiver keeps its channel reference in
+         * thread->blocked_object until receive retry or teardown.
+         */
     }
     ipc_unlock(channel, flags);
     return PROSENJIT_IPC_OK;
@@ -253,17 +272,12 @@ int ipc_channel_wake_one(struct pros_ipc_channel *channel)
         ipc_unlock(channel, flags);
         return PROSENJIT_IPC_EEMPTY;
     }
-    rc = thread_wake(channel->waiters[0]);
-    if (rc == 0) {
-        for (uint32_t i = 1u; i < channel->waiter_count; ++i)
-            channel->waiters[i - 1u] = channel->waiters[i];
-        channel->waiters[--channel->waiter_count] = 0;
-    }
+    rc = ipc_channel_wake_one_locked(channel);
     ipc_unlock(channel, flags);
     if (rc < 0) return PROSENJIT_IPC_EINVAL;
     /*
-     * rc == 1 means the wake is safely deferred until syscall-frame
-     * publication; retain the waiter in the channel for scheduler retry.
+     * rc == 1 means the FIFO head is safely deferred until syscall-frame
+     * publication; rc == 0 means one live waiter was queued.
      */
     return PROSENJIT_IPC_OK;
 }
