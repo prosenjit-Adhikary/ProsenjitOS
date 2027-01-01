@@ -366,7 +366,7 @@ int main(void)
      * A registered NEW process may receive only kernel-staged handles. It must
      * remain hidden from PID lookup and normal handle checks until publication.
      */
-    if (process_init(&staged_process, 2010u, PROS_SECURITY_LIMITED) != 0)
+    if (process_init(&staged_process, 1u, PROS_SECURITY_LIMITED) != 0)
         return 1;
     object_init(&staged_object, PROS_OBJECT_IPC);
     if (process_grant_handle_staged(&staged_process, &staged_object,
@@ -380,18 +380,18 @@ int main(void)
                                     PROSENJIT_CAP_READ | PROSENJIT_CAP_ADMIN,
                                     &staged_handle) == 0 ||
         staged_handle != PROSENJIT_HANDLE_INVALID ||
-        process_lookup(2010u) != 0 ||
+        process_lookup(1u) != 0 ||
         process_grant_handle_staged(&staged_process, &staged_object,
                                     PROSENJIT_CAP_READ, &staged_handle) != 0 ||
         staged_handle == PROSENJIT_HANDLE_INVALID ||
-        process_lookup(2010u) != 0 ||
+        process_lookup(1u) != 0 ||
         process_check_handle(&staged_process, staged_handle,
                              PROSENJIT_CAP_READ, PROS_OBJECT_IPC) == 0) {
         fprintf(stderr, "staged NEW-process handle grant/visibility checks failed\n");
         return 1;
     }
     if (process_set_state(&staged_process, PROS_PROCESS_READY) != 0 ||
-        process_lookup(2010u) != &staged_process ||
+        process_lookup(1u) != &staged_process ||
         process_check_handle(&staged_process, staged_handle,
                              PROSENJIT_CAP_READ, PROS_OBJECT_IPC) != 0 ||
         process_close_handle(&staged_process, staged_handle) != 0 ||
