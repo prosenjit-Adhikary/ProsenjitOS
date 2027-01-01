@@ -4958,7 +4958,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 } else {
                     serial_write("ProsenjitOS: native package service disabled; stage=");
                     serial_hex64(pros_pkg_service_failure_stage());
-                    serial_write("; rc=");
+                    serial_write("; raw rc=");
+                    serial_hex64((uint64_t)(int64_t)pros_pkg_service_failure_rc());
+                    serial_write("; service rc=");
                     serial_hex64((uint64_t)(int64_t)package_rc);
                     serial_write("\n");
                 }

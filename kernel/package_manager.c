@@ -21,6 +21,7 @@ static struct pkg_service package_service;
 static struct pros_pkg_workspace package_workspace;
 static volatile uint32_t package_service_state;
 static volatile uint32_t package_service_failure_stage;
+static volatile int32_t package_service_failure_rc;
 
 static void pkg_zero(void *dst, uint64_t n) {
     uint8_t *p=(uint8_t *)dst;
@@ -173,6 +174,7 @@ int pros_pkg_service_init(void) {
     }
     pkg_zero(&package_service,sizeof(package_service));
     __atomic_store_n(&package_service_failure_stage,0u,__ATOMIC_RELEASE);
+    __atomic_store_n(&package_service_failure_rc,0,__ATOMIC_RELEASE);
     pkg_zero(&package_workspace,sizeof(package_workspace));
     __atomic_store_n(&package_service_failure_stage,1u,__ATOMIC_RELEASE);
     rc=pros_rootfs_snapshot_acquire(&package_service.snapshot);
@@ -209,6 +211,7 @@ int pros_pkg_service_init(void) {
     __atomic_store_n(&package_service_state,PKG_SERVICE_READY,__ATOMIC_RELEASE);
     return PROS_PKG_SERVICE_OK;
 fail:
+    __atomic_store_n(&package_service_failure_rc,(int32_t)rc,__ATOMIC_RELEASE);
     package_service.initialized=0u;
     if(package_service.scratch) { kfree(package_service.scratch); package_service.scratch=0; }
     if(package_service.snapshot.active) (void)pros_rootfs_snapshot_release(&package_service.snapshot);
@@ -216,6 +219,7 @@ fail:
     return rc==PROS_PKG_SERVICE_ENOTSUP?PROS_PKG_SERVICE_ENOTSUP:PROS_PKG_SERVICE_EIO;
 }
 uint32_t pros_pkg_service_failure_stage(void) { return __atomic_load_n(&package_service_failure_stage,__ATOMIC_ACQUIRE); }
+int32_t pros_pkg_service_failure_rc(void) { return __atomic_load_n(&package_service_failure_rc,__ATOMIC_ACQUIRE); }
 int pros_pkg_service_status(void) {
     uint32_t s=__atomic_load_n(&package_service_state,__ATOMIC_ACQUIRE);
     return s==PKG_SERVICE_READY?PROS_PKG_SERVICE_OK:
