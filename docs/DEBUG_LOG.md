@@ -2619,3 +2619,10 @@ The current remaining gap is that the address-space destroy gate is acquired onl
 - The isolated static process fixture was not registered. The public `process_state()` accessor intentionally reports unregistered process objects as `PROS_PROCESS_DEAD`, so asserting that the fixture reads back as `PROS_PROCESS_NEW` was invalid even though its raw state field was initialized to NEW.
 - Updated the self-test to assert the documented unregistered-object view (`DEAD`) and verify `thread_wake()` rejects the unregistered process-owned thread without queueing it or modifying the saved user syscall frame. Registered NEW-process staged admission remains covered by process registry tests; no production admission policy was changed.
 - This is a test-fixture contract correction. The new exact-head Build/Boot and Security Architecture runs must pass before PR acceptance; no boot PASS is claimed at this point.
+
+
+### Scheduler self-test diagnostic split — 2027-01-01
+
+- The unregistered process fixture now checks the documented public `DEAD` view and verifies that wake rejection leaves the blocked thread and saved user frame unchanged.
+- The remaining `process_set_current(0)` and restore checks previously shared return code `-6` with that fixture. They now report distinct `-61` and `-62` codes so the next exact-head QEMU run identifies which process-context transition failed. This is diagnostic isolation only; no production process-switch policy was changed.
+- Commit: `0b1f5d1502fbadbdd59699080fc2032d4307ed88`. Security Architecture passed on this source head; Build/Boot is pending. No QEMU pass is claimed.
