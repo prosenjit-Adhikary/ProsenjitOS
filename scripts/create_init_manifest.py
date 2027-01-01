@@ -11,12 +11,9 @@ import tempfile
 from pathlib import Path
 
 MAGIC = b"PROSINIT"
-PREFIX_BYTES = 128
-MANIFEST_BYTES = 192
-ARTIFACT_ID_BYTES = 16
-CAPABILITY_RIGHTS_ALL = 0x3F
-SYSCALL_POLICY_ALL = 0xFF
-MAX_IMAGE_BYTES = 64 * 1024 * 1024
+PREFIX_BYTES = 96
+MANIFEST_BYTES = 160
+MAX_IMAGE_BYTES = 16 * 1024 * 1024
 PURPOSES = {
     "INIT_IMAGE": 1,
     "NATIVE_APP": 2,
@@ -43,21 +40,12 @@ def openssl(*args: str) -> None:
         raise ValueError("OpenSSL failed" + (": " + detail if detail else "")) from exc
 
 
-def make_prefix(image: bytes, key_id: bytes, artifact_id: bytes,
-                held_capabilities: int, syscalls: int,
-                major: int, minor: int, sequence: int, purpose: int) -> bytes:
+def make_prefix(image: bytes, key_id: bytes, major: int,
+                minor: int, sequence: int, purpose: int) -> bytes:
     if not image or len(image) > MAX_IMAGE_BYTES:
-        raise ValueError("image must be 1 byte to 64 MiB")
+        raise ValueError("image must be 1 byte to 16 MiB")
     if len(key_id) != 16 or not any(key_id):
         raise ValueError("key ID must be 16 nonzero bytes")
-    if len(artifact_id) != ARTIFACT_ID_BYTES or not any(artifact_id):
-        raise ValueError("artifact ID must be 16 nonzero bytes")
-    if not 0 <= held_capabilities <= 0xFFFFFFFFFFFFFFFF or (
-            held_capabilities & ~CAPABILITY_RIGHTS_ALL):
-        raise ValueError("held capability request contains unknown bits")
-    if not 0 <= syscalls <= 0xFFFFFFFFFFFFFFFF or (
-            syscalls & ~SYSCALL_POLICY_ALL):
-        raise ValueError("syscall request contains unknown bits")
     if major != 1 or minor != 0:
         raise ValueError("unsupported init ABI; this kernel supports ABI 1.0 only")
     if not 1 <= sequence <= 0xFFFFFFFFFFFFFFFF:
@@ -72,9 +60,7 @@ def make_prefix(image: bytes, key_id: bytes, artifact_id: bytes,
     struct.pack_into("<QIIQ", prefix, 20, len(image), major, minor, sequence)
     prefix[44:60] = key_id
     prefix[60:92] = hashlib.sha256(image).digest()
-    prefix[92:108] = artifact_id
-    struct.pack_into("<QQ", prefix, 108, held_capabilities, syscalls)
-    # Bytes 124..127 are reserved and remain zero.
+    # Bytes 92..95 are reserved and remain zero.
     return bytes(prefix)
 
 
@@ -122,10 +108,8 @@ def create(args: argparse.Namespace) -> None:
         raise ValueError("private key file does not exist")
     key_id = bytes.fromhex(args.key_id)
     purpose = PURPOSES[args.purpose]
-    artifact_id = bytes.fromhex(args.artifact_id)
     prefix = make_prefix(
-        image, key_id, artifact_id, args.held_capabilities,
-        args.syscalls, args.abi_major, args.abi_minor,
+        image, key_id, args.abi_major, args.abi_minor,
         args.release_sequence, purpose
     )
     domain = DOMAIN_PREFIX + args.purpose.encode("ascii") + b"\0"
@@ -172,10 +156,7 @@ def create(args: argparse.Namespace) -> None:
             raise ValueError("internal manifest length invariant failed")
         publish_manifest(output, manifest, args.force)
 
-    print("Created and locally verified 192-byte v2 execution manifest: " + str(output))
-    print("Artifact ID: " + artifact_id.hex())
-    print("Held capabilities: 0x%08x" % args.held_capabilities)
-    print("Requested syscalls: 0x%016x" % args.syscalls)
+    print("Created and locally verified 160-byte v2 execution manifest: " + str(output))
     print("Image SHA-256: " + hashlib.sha256(image).hexdigest())
     print("Key ID: " + key_id.hex())
     print("Ed25519 public key (raw 32-byte hex): " + public_raw.hex())
@@ -189,12 +170,6 @@ def main() -> int:
                         help="offline owner-controlled Ed25519 PEM key")
     parser.add_argument("--key-id", required=True,
                         help="32 hex characters (16 bytes)")
-    parser.add_argument("--artifact-id", required=True,
-                        help="32 hex characters (immutable 16-byte artifact identity)")
-    parser.add_argument("--held-capabilities", type=lambda value: int(value, 0),
-                        default=0, help="requested held capability mask (default: none)")
-    parser.add_argument("--syscalls", type=lambda value: int(value, 0),
-                        default=0, help="requested syscall mask (default: none)")
     parser.add_argument("--release-sequence", required=True, type=int)
     parser.add_argument("--purpose", choices=tuple(PURPOSES), default="INIT_IMAGE")
     parser.add_argument("--abi-major", type=int, default=1)
