@@ -2693,19 +2693,45 @@ static int kernel_smp_runtime_exec_trust_race_verify(
     __atomic_store_n(&kernel_exec_race_mode, KERNEL_EXEC_RACE_MODE_IDLE,
                      __ATOMIC_RELEASE);
     __atomic_store_n(&kernel_exec_race_worker_stop, 1u, __ATOMIC_RELEASE);
+    uint64_t worker_stack_top =
+        (uint64_t)(uintptr_t)kernel_exec_race_worker.kernel_stack_base +
+        kernel_exec_race_worker.kernel_stack_size;
     uint8_t worker_retired = 0u;
     for (uint32_t spins = 0u; spins < KERNEL_EXEC_RACE_TEST_SPINS; ++spins) {
-        if (thread_state(&kernel_exec_race_worker) == PROS_THREAD_DEAD &&
-            __atomic_load_n(&target_cpu->current_thread, __ATOMIC_ACQUIRE) !=
-                (uint64_t)(uintptr_t)&kernel_exec_race_worker) {
-            worker_retired = 1u;
-            break;
+        worker_retired =
+            thread_state(&kernel_exec_race_worker) == PROS_THREAD_DEAD;
+        for (uint32_t i = 0u; worker_retired && i < registry->count; ++i) {
+            const struct pros_cpu_local *cpu = &registry->cpus[i];
+            if (__atomic_load_n(&cpu->current_thread, __ATOMIC_ACQUIRE) ==
+                    (uint64_t)(uintptr_t)&kernel_exec_race_worker ||
+                __atomic_load_n(&cpu->pending_thread_release, __ATOMIC_ACQUIRE) ==
+                    (uint64_t)(uintptr_t)&kernel_exec_race_worker ||
+                __atomic_load_n(&cpu->pending_thread_acquire, __ATOMIC_ACQUIRE) ==
+                    (uint64_t)(uintptr_t)&kernel_exec_race_worker ||
+                __atomic_load_n(&cpu->kernel_stack_top, __ATOMIC_ACQUIRE) ==
+                    worker_stack_top)
+                worker_retired = 0u;
         }
+        if (worker_retired)
+            break;
         __asm__ volatile ("pause" ::: "memory");
     }
-    if (!worker_retired || thread_reap_kernel(&kernel_exec_race_worker) != 0 ||
-        __atomic_load_n(&kernel_exec_race_error, __ATOMIC_ACQUIRE) != 0u)
+    if (!worker_retired) {
+        serial_write("ProsenjitOS: ERROR N-18 AP worker retirement barrier timed out; state=");
+        serial_hex64(thread_state(&kernel_exec_race_worker));
+        serial_write("\\n");
         return -25;
+    }
+    if (thread_reap_kernel(&kernel_exec_race_worker) != 0) {
+        serial_write("ProsenjitOS: ERROR N-18 AP worker kernel-stack reaper rejected a retired worker; base=");
+        serial_hex64((uint64_t)(uintptr_t)kernel_exec_race_worker.kernel_stack_base);
+        serial_write("; top=");
+        serial_hex64(worker_stack_top);
+        serial_write("\\n");
+        return -26;
+    }
+    if (__atomic_load_n(&kernel_exec_race_error, __ATOMIC_ACQUIRE) != 0u)
+        return -27;
 
     serial_write("ProsenjitOS: SMP execution-trust N-18b/c real multi-CPU winner-order race tests passed; worker CPU=");
     serial_hex64(target_id);
