@@ -105,6 +105,9 @@ int process_create_staged(struct pros_process *parent,
                           struct pros_process *child,
                           uint64_t pid,
                           uint32_t security_level);
+int process_create_staged_auto(struct pros_process *parent,
+                               struct pros_process *child,
+                               uint32_t security_level);
 int process_commit_staged(struct pros_process *child);
 int process_abort_staged(struct pros_process *child);
 /* Attach the currently published native root to an active process. */
