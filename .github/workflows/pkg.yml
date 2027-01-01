@@ -1,126 +1,47 @@
-name: Package manager tests and source import
+name: Package manager tests
 
 on:
   push:
     paths:
-      - "artifacts/pkgmgr-import/**"
-      - ".github/workflows/pkg.yml"
       - "user/pkg/**"
       - "tools/pxpkg.c"
       - "tests/pkg_test.c"
       - "scripts/test_pkg.sh"
       - "scripts/pxpkg_build.py"
+      - "kernel/security_file.c"
+      - "kernel/security_signature.c"
+      - "kernel/sha512.c"
+      - "kernel/ed25519_*.c"
+      - "kernel/include/**"
+      - ".github/workflows/pkg.yml"
+  pull_request:
+    paths:
+      - "user/pkg/**"
+      - "tools/pxpkg.c"
+      - "tests/pkg_test.c"
+      - "scripts/test_pkg.sh"
+      - "scripts/pxpkg_build.py"
+      - "kernel/security_file.c"
+      - "kernel/security_signature.c"
+      - "kernel/sha512.c"
+      - "kernel/ed25519_*.c"
+      - "kernel/include/**"
+      - ".github/workflows/pkg.yml"
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-          persist-credentials: true
-
-      - name: Rebuild and verify the exact source bundle
-        env:
-          EXPECTED_SHA256: 404d1dfaac6dea9d251aff488661f9fbece1e936f7f3424acc0c3b2c7ab3cab0
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          from pathlib import Path, PurePosixPath
-          import base64
-          import hashlib
-          import stat
-          import zipfile
-
-          encoded_dir = Path("artifacts/pkgmgr-import")
-          parts = sorted(encoded_dir.glob("[0-9][0-9].b64"))
-          if len(parts) != 14 or [p.name for p in parts] != [f"{i:02}.b64" for i in range(14)]:
-              raise SystemExit("package-manager import chunks incomplete or misnamed")
-
-          encoded = "".join(p.read_text(encoding="ascii").strip() for p in parts)
-          raw = base64.b64decode(encoded, validate=True)
-          expected_sha = "404d1dfaac6dea9d251aff488661f9fbece1e936f7f3424acc0c3b2c7ab3cab0"
-          actual_sha = hashlib.sha256(raw).hexdigest()
-          if actual_sha != expected_sha:
-              raise SystemExit(f"package-manager archive SHA-256 mismatch: {actual_sha}")
-
-          archive = Path("/tmp/ProsenjitOS-package-manager-hardened.zip")
-          archive.write_bytes(raw)
-          expected = {
-              ".github/workflows/pkg.yml",
-              "docs/PACKAGE-MANAGER.md",
-              "scripts/pxpkg_build.py",
-              "scripts/test_pkg.sh",
-              "tests/pkg_test.c",
-              "tools/pxpkg.c",
-              "user/pkg/pkg_format.c",
-              "user/pkg/pkg_store.c",
-              "user/pkg/pkg_internal.h",
-              "user/pkg/pkg.h",
-          }
-          with zipfile.ZipFile(archive) as bundle:
-              infos = bundle.infolist()
-              names = [entry.filename for entry in infos]
-              if len(names) != len(set(names)) or set(names) != expected:
-                  raise SystemExit("package-manager archive member inventory mismatch")
-              if sum(entry.file_size for entry in infos) > 200_000:
-                  raise SystemExit("package-manager archive expanded-size limit exceeded")
-
-              for entry in infos:
-                  rel = PurePosixPath(entry.filename)
-                  mode = entry.external_attr >> 16
-                  if rel.is_absolute() or ".." in rel.parts or entry.is_dir():
-                      raise SystemExit(f"unsafe archive path: {entry.filename}")
-                  if stat.S_ISLNK(mode) or entry.file_size > 100_000:
-                      raise SystemExit(f"unsafe archive member metadata: {entry.filename}")
-                  data = bundle.read(entry)
-                  if len(data) != entry.file_size:
-                      raise SystemExit(f"archive member size mismatch: {entry.filename}")
-                  if entry.filename == ".github/workflows/pkg.yml":
-                      continue
-                  target = Path.cwd().joinpath(*rel.parts)
-                  if target.exists():
-                      if not target.is_file() or target.read_bytes() != data:
-                          raise SystemExit(f"refusing to overwrite existing file: {entry.filename}")
-                      continue
-                  target.parent.mkdir(parents=True, exist_ok=True)
-                  target.write_bytes(data)
-          print(f"Verified source archive SHA-256: {actual_sha}")
-          PY
-
-      - name: Create source commit locally
-        run: |
-          set -euo pipefail
-          git add docs/PACKAGE-MANAGER.md \
-            scripts/pxpkg_build.py scripts/test_pkg.sh \
-            tests/pkg_test.c tools/pxpkg.c user/pkg/pkg_format.c \
-            user/pkg/pkg_store.c user/pkg/pkg_internal.h user/pkg/pkg.h
-          git diff --cached --check
-          if ! git diff --cached --quiet; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git commit -m "feat(pkg): import hardened native package manager core"
-          fi
-          echo "Exact package source commit under test: $(git rev-parse HEAD)"
-
-      - name: Run strict host, crypto, fault-injection, and CLI tests
+      - name: Validate Python builder and shell script
         run: |
           set -euo pipefail
           python3 -m py_compile scripts/pxpkg_build.py
           bash -n scripts/test_pkg.sh
-          bash scripts/test_pkg.sh
-
-      - name: Push tested source commit to the same feature branch
-        if: github.event_name == 'push' && github.ref_name == 'feature/native-pkg-manager-core-20270101'
-        env:
-          TARGET_BRANCH: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          git push origin "HEAD:refs/heads/$TARGET_BRANCH"
-
-# Run source import and verification from the committed base64 chunks.
+      - name: Strict host, kernel crypto, fault-injection and CLI tests
+        run: bash scripts/test_pkg.sh
