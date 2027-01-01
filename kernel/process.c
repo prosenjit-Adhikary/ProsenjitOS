@@ -1398,38 +1398,50 @@ int process_set_execution_authority(struct pros_process *process,
 }
 
 int process_set_syscall_policy(struct pros_process *process, uint64_t policy) {
-    if (!process_registry_cpu_allowed() || !process_is_active(process) ||
-        (policy & ~PROSENJIT_SYSCALL_POLICY_ALL) != 0)
+    if (!process || !process_registry_cpu_allowed() ||
+        (policy & ~PROSENJIT_SYSCALL_POLICY_ALL) != 0u)
         return -1;
-    /* Only a Super process may tighten its own policy at this layer. */
-    if (process->security_level != PROS_SECURITY_SUPER)
-        return -1;
-    if (__atomic_load_n(&process->execution_authority_valid,
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    int valid = process_is_registered_locked(process) &&
+        process_is_active(process) &&
+        process->security_level == PROS_SECURITY_SUPER;
+    if (valid &&
+        __atomic_load_n(&process->execution_authority_valid,
                         __ATOMIC_ACQUIRE) != 0u &&
         (policy & ~process->syscall_policy) != 0u)
-        return -1; /* Artifact-held syscall rights may only be narrowed. */
-    process->syscall_policy = policy;
-    return 0;
+        valid = 0; /* Artifact-held syscall rights may only be narrowed. */
+    if (valid)
+        process->syscall_policy = policy;
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    return valid ? 0 : -1;
 }
 
 int process_apply_syscall_policy(struct pros_process *actor,
                                  struct pros_process *target,
                                  uint64_t policy) {
-    if (!process_registry_cpu_allowed() ||
-        !process_is_active(actor) || !process_is_active(target) ||
-        (policy & ~PROSENJIT_SYSCALL_POLICY_ALL) != 0 ||
-        actor->security_level != PROS_SECURITY_SUPER)
+    if (!actor || !target || !process_registry_cpu_allowed() ||
+        (policy & ~PROSENJIT_SYSCALL_POLICY_ALL) != 0u)
         return -1;
-    if (__atomic_load_n(&actor->execution_authority_valid,
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    int valid = process_is_registered_locked(actor) &&
+        process_is_active(actor) &&
+        process_is_registered_locked(target) &&
+        process_is_active(target) &&
+        actor->security_level == PROS_SECURITY_SUPER;
+    if (valid &&
+        __atomic_load_n(&actor->execution_authority_valid,
                         __ATOMIC_ACQUIRE) != 0u &&
         (policy & ~actor->delegable_syscall_policy) != 0u)
-        return -1; /* A parent cannot grant beyond its delegable ceiling. */
-    if (__atomic_load_n(&target->execution_authority_valid,
+        valid = 0; /* A parent cannot grant beyond its delegable ceiling. */
+    if (valid &&
+        __atomic_load_n(&target->execution_authority_valid,
                         __ATOMIC_ACQUIRE) != 0u &&
         (policy & ~target->syscall_policy) != 0u)
-        return -1; /* A target artifact's held ceiling is immutable. */
-    target->syscall_policy = policy;
-    return 0;
+        valid = 0; /* A target artifact's held ceiling is immutable. */
+    if (valid)
+        target->syscall_policy = policy;
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    return valid ? 0 : -1;
 }
 
 int process_grant_handle(struct pros_process *process,
