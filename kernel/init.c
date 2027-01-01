@@ -161,6 +161,31 @@ out:
     return rc;
 }
 
+/*
+ * Abort a partially published init thread before releasing its executable
+ * mappings. Every cleanup result is authoritative: if thread teardown or
+ * image unmap cannot be proven complete, leave all surviving ownership in
+ * place and permanently remove the process from executable admission.
+ */
+static int pros_init_start_rollback(struct pros_process *process,
+                                    struct pros_elf_load_result *result,
+                                    int original_error)
+{
+    if (thread_terminate_process(process) != 0 ||
+        thread_reap_process(process) != 0) {
+        (void)process_exec_poison(process);
+        return PROS_INIT_EROLLBACK;
+    }
+
+    int unload_rc = pros_elf_unload(process, result);
+    if (unload_rc != PROS_ELF_OK) {
+        (void)process_exec_poison(process);
+        return PROS_INIT_EROLLBACK;
+    }
+    return original_error;
+}
+
+
 int pros_init_start(struct pros_process *process,
                     struct pros_elf_load_result *result,
                     struct pros_thread *thread,
@@ -177,26 +202,14 @@ int pros_init_start(struct pros_process *process,
     if (rc != PROS_INIT_OK)
         return rc;
 
-    if (thread_init_user(thread, process, tid) != 0) {
-        (void)pros_elf_unload(process, result);
-        return PROS_INIT_EIO;
-    }
+    if (thread_init_user(thread, process, tid) != 0)
+        return pros_init_start_rollback(process, result, PROS_INIT_EIO);
 
     /* The authenticated init task is pinned before queue publication. */
     thread->cpu_affinity_mask = cpu_affinity_mask;
 
-    if (thread_enqueue_first(thread) != 0) {
-        /*
-         * Enqueue may reject a fully initialized READY thread. Mark every
-         * process thread dead and remove any partial queue publication before
-         * attempting to release its user image. Never unload an address space
-         * while a registered thread can still reference its user mappings.
-         */
-        if (thread_terminate_process(process) == 0 &&
-            thread_reap_process(process) == 0)
-            (void)pros_elf_unload(process, result);
-        return PROS_INIT_EIO;
-    }
+    if (thread_enqueue_first(thread) != 0)
+        return pros_init_start_rollback(process, result, PROS_INIT_EIO);
 
     return PROS_INIT_OK;
 }
