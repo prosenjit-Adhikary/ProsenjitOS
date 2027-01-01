@@ -1793,7 +1793,7 @@ int process_spawn_path(struct pros_process *parent,
      */
     if (!slot->manifest_file.vnode ||
         slot->manifest_file.vnode->type != PROS_VFS_NODE_FILE ||
-        slot->manifest_file.vnode->size != sizeof(slot->manifest_bytes)) {
+        slot->manifest_file.vnode->size != PROS_APP_MANIFEST_BYTES) {
         rc = PROS_VFS_EIO;
         goto spawn_finish;
     }
