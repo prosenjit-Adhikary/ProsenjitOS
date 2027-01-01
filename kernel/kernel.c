@@ -3938,6 +3938,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: syscall dispatcher ABI/policy self-test passed\n");
+    /* The bootstrap regression suite must continue on the kernel address space. */
+    process_set_current(0);
+    if (process_current() != 0) {
+        serial_write("ProsenjitOS: ERROR could not restore kernel process context after syscall self-test\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
 
     struct pros_process child_process;
     if (process_create(&init_process, &child_process, 2,
