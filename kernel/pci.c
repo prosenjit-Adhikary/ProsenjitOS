@@ -23,26 +23,6 @@ struct pci_config_io_backend {
 static const struct pci_config_io_backend *pci_config_test_backend;
 #ifdef PROSENJIT_HOST_TEST
 static struct pci_config_io_backend pci_host_test_backend_storage;
-int pci_host_test_set_config_backend(
-    const struct pros_pci_config_test_backend *backend)
-{
-    uint64_t flags = pci_config_lock();
-    if (!backend) {
-        pci_config_test_backend = 0;
-        pci_config_unlock(flags);
-        return PROS_PCI_OK;
-    }
-    if (!backend->read32 || !backend->write32) {
-        pci_config_unlock(flags);
-        return PROS_PCI_EINVAL;
-    }
-    pci_host_test_backend_storage.read32 = backend->read32;
-    pci_host_test_backend_storage.write32 = backend->write32;
-    pci_host_test_backend_storage.context = backend->context;
-    pci_config_test_backend = &pci_host_test_backend_storage;
-    pci_config_unlock(flags);
-    return PROS_PCI_OK;
-}
 #endif
 
 /* Test-only MMIO mapping hook; NULL selects the real paging mapper. */
@@ -135,6 +115,29 @@ static void pci_config_unlock(uint64_t flags)
 {
     pros_ticket_lock_release(&pci_config_lock_state, flags);
 }
+
+#ifdef PROSENJIT_HOST_TEST
+int pci_host_test_set_config_backend(
+    const struct pros_pci_config_test_backend *backend)
+{
+    uint64_t flags = pci_config_lock();
+    if (!backend) {
+        pci_config_test_backend = 0;
+        pci_config_unlock(flags);
+        return PROS_PCI_OK;
+    }
+    if (!backend->read32 || !backend->write32) {
+        pci_config_unlock(flags);
+        return PROS_PCI_EINVAL;
+    }
+    pci_host_test_backend_storage.read32 = backend->read32;
+    pci_host_test_backend_storage.write32 = backend->write32;
+    pci_host_test_backend_storage.context = backend->context;
+    pci_config_test_backend = &pci_host_test_backend_storage;
+    pci_config_unlock(flags);
+    return PROS_PCI_OK;
+}
+#endif
 static int pci_config_read32_raw(uint8_t bus, uint8_t slot, uint8_t function,
                                  uint8_t offset, uint32_t *value)
 {
