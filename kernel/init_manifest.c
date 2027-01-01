@@ -702,7 +702,8 @@ int pros_init_manifest_snapshot_selftest(struct pros_process *target_process)
     if (init_auth_issue(&authorization, target_process, second_source,
             second_snapshot, sizeof(second_source), digest, 2u,
             PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE, init_auth_test_key_id,
-            PROS_INIT_ABI_MAJOR, PROS_INIT_ABI_MINOR) != 0) {
+            init_auth_test_artifact_id, PROS_INIT_ABI_MAJOR,
+            PROS_INIT_ABI_MINOR) != 0) {
         init_auth_snapshot_free(second_snapshot, sizeof(second_source));
         return -9;
     }
