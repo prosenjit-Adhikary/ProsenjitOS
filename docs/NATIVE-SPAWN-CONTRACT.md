@@ -6,7 +6,7 @@ Draft PR #1039 implements the kernel-side native application launch path, proces
 
 This document records the implemented contract and the remaining release gates. It does not claim a userspace runtime, dynamic linker, package manager, or application signing/release pipeline.
 
-Architecture boundary: native ELF applications use the Native Subsystem; Windows executables use the separate Windows Subsystem. Both may later integrate with the Shared Desktop Integration Layer. This contract does not put desktop/session logic in kernel-core.
+Architecture boundary: native ELF applications use the Native Subsystem and may later integrate with the Shared Desktop Integration Layer. This contract does not put desktop/session logic in kernel-core.
 
 ## Current source facts
 
@@ -111,7 +111,7 @@ Do not run broad smoke-test matrices for every documentation change. Run only th
 
 ## Explicit non-goals
 
-This contract does not implement a Windows PE/.exe runtime, MSI installation, dynamic linker, display server, input service, compositor, XFCE session, or general package manager. Those depend on the native launch contract and separate subsystem interfaces.
+This contract does not implement a dynamic linker, display server, input service, compositor, XFCE session, or general package manager. Those depend on the native launch contract and separate subsystem interfaces.
 
 
 ## Implemented application spawn ABI in Draft PR #1039
