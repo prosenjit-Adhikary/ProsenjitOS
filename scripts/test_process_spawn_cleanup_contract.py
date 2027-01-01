@@ -8,7 +8,6 @@ end = source.index("\n    rc = process_spawn_close_files(slot);", start)
 body = source[start:end]
 
 required = [
-    "slot->cleanup_busy = 1u",
     "process_spawn_close_files(slot)",
     "process_release_resources(&slot->process)",
     "pros_ticket_lock_release(&process_registry_lock, flags)",
@@ -19,6 +18,10 @@ required = [
     "slot->cleanup_token == token",
     "memset(slot, 0, sizeof(*slot))",
 ]
+function_start = source.index("int process_spawn_cleanup_retry(")
+if "candidate->cleanup_busy = 1u" not in source[function_start:start]:
+    raise SystemExit("cleanup slot is not exclusively claimed before retry")
+
 for fragment in required:
     if fragment not in body:
         raise SystemExit(f"missing spawn cleanup contract fragment: {fragment}")
