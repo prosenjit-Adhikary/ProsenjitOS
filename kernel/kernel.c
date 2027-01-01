@@ -5330,7 +5330,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("\n");
 
         /*
-         * Exercise the real PCI -> xHCI BAR -> capability-register probe on
+         * Exercise the real PCI -> xHCI bootstrap-page probe on
          * discovered xHCI controllers. This stage is deliberately read-only
          * with respect to controller ownership and DMA: pros_xhci_probe()
          * does not set PCI bus mastering, reset the controller, or start it.
