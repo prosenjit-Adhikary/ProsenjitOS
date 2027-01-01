@@ -2156,6 +2156,17 @@ static int process_selftest_run(void)
                      __ATOMIC_RELEASE);
 
     /*
+     * Pending TLB unmaps are intentionally accepted by the teardown-start
+     * preflight; address_space_destroy() must drain them during the retryable
+     * resource-release phase rather than deadlocking admission here.
+     */
+    aborted_child.address_space.pending_unmaps =
+        (struct pros_tlb_pending_unmap *)(uintptr_t)1u;
+    if (address_space_teardown_preflight(&aborted_child.address_space) != 0)
+        return -80;
+    aborted_child.address_space.pending_unmaps = 0;
+
+    /*
      * Simulate a first abort owner after it has published DEAD. A concurrent
      * abort must not enter resource teardown while REAP_ACTIVE is held.
      * Once that owner records RETRYABLE, a later call may safely resume.
