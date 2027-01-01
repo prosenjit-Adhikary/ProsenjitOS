@@ -13,6 +13,8 @@ int pros_pkg_service_init(void);
 int pros_pkg_service_status(void);
 uint32_t pros_pkg_service_failure_stage(void);
 int32_t pros_pkg_service_failure_rc(void);
+uint32_t pros_pkg_service_failure_detail_stage(void);
+int32_t pros_pkg_service_failure_detail_rc(void);
 int pros_pkg_service_install_image(const uint8_t *, uint64_t);
 int pros_pkg_service_inspect_image(const uint8_t *, uint64_t);
 int pros_pkg_service_remove(const char *);

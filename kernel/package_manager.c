@@ -22,7 +22,14 @@ static struct pros_pkg_workspace package_workspace;
 static volatile uint32_t package_service_state;
 static volatile uint32_t package_service_failure_stage;
 static volatile int32_t package_service_failure_rc;
+static volatile uint32_t package_service_failure_detail_stage;
+static volatile int32_t package_service_failure_detail_rc;
 
+static void pkg_note_failure(uint32_t stage, int32_t rc)
+{
+    __atomic_store_n(&package_service_failure_detail_rc, rc, __ATOMIC_RELEASE);
+    __atomic_store_n(&package_service_failure_detail_stage, stage, __ATOMIC_RELEASE);
+}
 static void pkg_zero(void *dst, uint64_t n) {
     uint8_t *p=(uint8_t *)dst;
     while(n--) *p++=0u;
@@ -51,28 +58,51 @@ static int pkg_path_valid(const char *p) {
     return 1;
 }
 static int pkg_read(void *ctx,const char *path,uint8_t *buf,uint64_t cap,uint64_t *out) {
-    struct pkg_service *s=(struct pkg_service *)ctx; struct pros_vfs_file f;
-    uint64_t pos=0u; int rc;
-    if(!s || !s->initialized || !pkg_path_valid(path) || !buf || !out) return PROS_PKG_FS_ERROR;
+    struct pkg_service *s=(struct pkg_service *)ctx;
+    struct pros_vfs_file f;
+    uint64_t pos=0u;
+    int rc;
+
+    if(!s || !s->initialized || !path || !buf || !out) {
+        pkg_note_failure(41u, PROS_VFS_EINVAL);
+        return PROS_PKG_FS_ERROR;
+    }
+    if(!pkg_path_valid(path)) {
+        pkg_note_failure(42u, PROS_VFS_EINVAL);
+        return PROS_PKG_FS_ERROR;
+    }
     *out=0u;
     rc=vfs_kernel_file_open(s->snapshot.mount,path,PROS_VFS_O_READ,&f);
-    if(rc!=PROS_VFS_OK) return rc==PROS_VFS_ENOENT?PROS_PKG_FS_NOENT:PROS_PKG_FS_ERROR;
+    if(rc!=PROS_VFS_OK) {
+        if(rc==PROS_VFS_ENOENT) return PROS_PKG_FS_NOENT;
+        pkg_note_failure(43u, (int32_t)rc);
+        return PROS_PKG_FS_ERROR;
+    }
     if(!f.vnode || f.vnode->type!=PROS_VFS_NODE_FILE || f.vnode->size>cap) {
-        (void)vfs_file_close(&f); return PROS_PKG_FS_ERROR;
+        pkg_note_failure(44u, PROS_VFS_EIO);
+        (void)vfs_file_close(&f);
+        return PROS_PKG_FS_ERROR;
     }
     while(pos<f.vnode->size) {
         uint64_t remain=f.vnode->size-pos;
         uint32_t want=remain>65536u?65536u:(uint32_t)remain,got=0u;
         rc=vfs_file_read(&f,buf+pos,want,&got);
         if(rc!=PROS_VFS_OK || !got || got>want) {
-            (void)vfs_file_close(&f); return PROS_PKG_FS_ERROR;
+            pkg_note_failure(45u, rc!=PROS_VFS_OK?(int32_t)rc:PROS_VFS_EIO);
+            (void)vfs_file_close(&f);
+            return PROS_PKG_FS_ERROR;
         }
         pos+=got;
     }
     rc=vfs_file_close(&f);
-    if(rc!=PROS_VFS_OK) return PROS_PKG_FS_ERROR;
-    *out=pos; return PROS_PKG_FS_OK;
+    if(rc!=PROS_VFS_OK) {
+        pkg_note_failure(46u, (int32_t)rc);
+        return PROS_PKG_FS_ERROR;
+    }
+    *out=pos;
+    return PROS_PKG_FS_OK;
 }
+
 static int pkg_write(void *ctx,const char *path,const uint8_t *buf,uint64_t len,int exec) {
     struct pkg_service *s=(struct pkg_service *)ctx; struct pros_vfs_file f;
     uint64_t pos=0u; int rc,close_rc;
@@ -181,6 +211,8 @@ int pros_pkg_service_init(void) {
     pkg_zero(&package_service,sizeof(package_service));
     __atomic_store_n(&package_service_failure_stage,0u,__ATOMIC_RELEASE);
     __atomic_store_n(&package_service_failure_rc,0,__ATOMIC_RELEASE);
+    __atomic_store_n(&package_service_failure_detail_stage,0u,__ATOMIC_RELEASE);
+    __atomic_store_n(&package_service_failure_detail_rc,0,__ATOMIC_RELEASE);
     pkg_zero(&package_workspace,sizeof(package_workspace));
     __atomic_store_n(&package_service_failure_stage,1u,__ATOMIC_RELEASE);
     rc=pros_rootfs_snapshot_acquire(&package_service.snapshot);
@@ -226,6 +258,8 @@ fail:
 }
 uint32_t pros_pkg_service_failure_stage(void) { return __atomic_load_n(&package_service_failure_stage,__ATOMIC_ACQUIRE); }
 int32_t pros_pkg_service_failure_rc(void) { return __atomic_load_n(&package_service_failure_rc,__ATOMIC_ACQUIRE); }
+uint32_t pros_pkg_service_failure_detail_stage(void) { return __atomic_load_n(&package_service_failure_detail_stage,__ATOMIC_ACQUIRE); }
+int32_t pros_pkg_service_failure_detail_rc(void) { return __atomic_load_n(&package_service_failure_detail_rc,__ATOMIC_ACQUIRE); }
 int pros_pkg_service_status(void) {
     uint32_t s=__atomic_load_n(&package_service_state,__ATOMIC_ACQUIRE);
     return s==PKG_SERVICE_READY?PROS_PKG_SERVICE_OK:

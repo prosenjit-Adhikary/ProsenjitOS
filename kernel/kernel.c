@@ -4962,6 +4962,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                     serial_hex64((uint64_t)(int64_t)pros_pkg_service_failure_rc());
                     serial_write("; service rc=");
                     serial_hex64((uint64_t)(int64_t)package_rc);
+                    serial_write("; detail stage=");
+                    serial_hex64(pros_pkg_service_failure_detail_stage());
+                    serial_write("; detail rc=");
+                    serial_hex64((uint64_t)(int64_t)pros_pkg_service_failure_detail_rc());
                     serial_write("\n");
                 }
             }
