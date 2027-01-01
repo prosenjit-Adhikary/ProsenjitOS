@@ -896,9 +896,19 @@ int main(void)
         return 1;
 
     /* No child remains; release all process resources before final unlink. */
-    if (handle_table_close_all(&parent_process.handles) != 0 ||
-        address_space_destroy(&parent_process.address_space) != 0 ||
+    /*
+     * A null CR3 root alone is not proof that all process resources passed
+     * through the owner cleanup transaction. Final unlink must reject the
+     * incomplete ledger, then accept the owner-recorded completed state.
+     */
+    if (address_space_destroy(&parent_process.address_space) != 0 ||
         process_set_state(&parent_process, PROS_PROCESS_DEAD) != 0 ||
+        process_unregister(&parent_process) == 0 ||
+        __atomic_load_n(&parent_process.resource_cleanup_state,
+                        __ATOMIC_ACQUIRE) != 0u ||
+        process_release_resources(&parent_process) != 0 ||
+        __atomic_load_n(&parent_process.resource_cleanup_state,
+                        __ATOMIC_ACQUIRE) != PROS_PROCESS_RESOURCE_ALL_RELEASED ||
         process_unregister(&parent_process) != 0)
         return 1;
 

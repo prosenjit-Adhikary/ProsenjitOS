@@ -527,6 +527,8 @@ static int process_unregister_internal(struct pros_process *process,
         __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) != PROS_PROCESS_DEAD ||
         process->address_space.root != 0 || process->root_mount ||
         process->root_vnode || process->cwd_vnode ||
+        __atomic_load_n(&process->resource_cleanup_state, __ATOMIC_ACQUIRE) !=
+            PROS_PROCESS_RESOURCE_ALL_RELEASED ||
         __atomic_load_n(&process->object.refcount, __ATOMIC_ACQUIRE) != expected_refs ||
         (reap_owner
              ? __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 1u
@@ -557,6 +559,8 @@ static int process_unregister_internal(struct pros_process *process,
         __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) != PROS_PROCESS_DEAD ||
         process->address_space.root != 0 || process->root_mount ||
         process->root_vnode || process->cwd_vnode ||
+        __atomic_load_n(&process->resource_cleanup_state, __ATOMIC_ACQUIRE) !=
+            PROS_PROCESS_RESOURCE_ALL_RELEASED ||
         __atomic_load_n(&process->object.refcount, __ATOMIC_ACQUIRE) != expected_refs ||
         __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 1u ||
         process_has_children(process) ||
