@@ -1,0 +1,41 @@
+name: Package manager tests
+
+on:
+  push:
+    paths:
+      - "user/pkg/**"
+      - "tools/pxpkg.c"
+      - "tests/pkg_test.c"
+      - "scripts/test_pkg.sh"
+      - "scripts/pxpkg_build.py"
+      - "kernel/security_file.c"
+      - "kernel/security_signature.c"
+      - "kernel/sha512.c"
+      - "kernel/ed25519_*.c"
+      - "kernel/include/**"
+      - ".github/workflows/pkg.yml"
+  pull_request:
+    paths:
+      - "user/pkg/**"
+      - "tools/pxpkg.c"
+      - "tests/pkg_test.c"
+      - "scripts/test_pkg.sh"
+      - "scripts/pxpkg_build.py"
+      - "kernel/security_file.c"
+      - "kernel/security_signature.c"
+      - "kernel/sha512.c"
+      - "kernel/ed25519_*.c"
+      - "kernel/include/**"
+      - ".github/workflows/pkg.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - run: bash scripts/test_pkg.sh
