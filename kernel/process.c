@@ -1,6 +1,7 @@
 #include "process.h"
 #include <string.h>
 #include "../../include/abi/syscall.h"
+#include "../../include/abi/process.h"
 #include "paging.h"
 #include "thread.h"
 #include "security_monitor.h"
@@ -1515,6 +1516,7 @@ int process_spawn_cleanup_retry(struct pros_process *parent, uint64_t token)
         rc = process_release_resources(&slot->process);
         flags = pros_ticket_lock_acquire(&process_registry_lock);
         if (rc == 0) {
+            (void)object_release(&slot->process.object);
             slot->process_initialized = 0u;
             memset(slot, 0, sizeof(*slot));
         } else {
@@ -1589,8 +1591,10 @@ static int process_spawn_register_staged(struct pros_process_spawn_slot *slot,
     pros_ticket_lock_release(&process_registry_lock, flags);
     if (undo_root) (void)vfs_vnode_put(undo_root);
     if (rc != 0) {
-        if (process_release_resources(child) == 0)
+        if (process_release_resources(child) == 0) {
+            (void)object_release(&child->object);
             slot->process_initialized = 0u;
+        }
         return -1;
     }
     return 0;
@@ -1793,8 +1797,10 @@ rollback_spawn:
         return -12;
     }
     if (slot->process_initialized &&
-        process_release_resources(&slot->process) == 0)
+        process_release_resources(&slot->process) == 0) {
+        (void)object_release(&slot->process.object);
         slot->process_initialized = 0u;
+    }
     if (slot->process_initialized &&
         process_spawn_cleanup_defer(slot, cleanup_token_out, 3u) == 0) {
         (void)object_release(&parent->object);
