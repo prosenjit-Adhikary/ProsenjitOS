@@ -440,6 +440,7 @@ int pros_elf_load_authorized_with_args(
         return PROS_ELF_EPERM;
     }
 
+    *result = (struct pros_elf_load_result){0};
     int rc = pros_elf_load_unchecked(process, verified_image,
                                      verified_size, result);
     if (rc == PROS_ELF_OK)
