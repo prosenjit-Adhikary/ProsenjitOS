@@ -251,11 +251,14 @@ int process_exec_load_begin(struct pros_process *process)
     if (!process || !process_registry_cpu_allowed())
         return -1;
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
-    uint32_t process_state_now =
-        __atomic_load_n(&process->state, __ATOMIC_ACQUIRE);
-    int staged_load = process_state_now == PROS_PROCESS_NEW &&
+    int registered = process_is_registered_locked(process);
+    uint32_t process_state_now = registered
+        ? __atomic_load_n(&process->state, __ATOMIC_ACQUIRE)
+        : PROS_PROCESS_DEAD;
+    int staged_load = registered &&
+        process_state_now == PROS_PROCESS_NEW &&
         __atomic_load_n(&process->staged, __ATOMIC_ACQUIRE) == 1u;
-    if (process_is_registered_locked(process) && process_is_active(process) &&
+    if (registered && process_is_active(process) &&
         (process_state_now == PROS_PROCESS_READY || staged_load) &&
         process_exec_state(process) == PROS_EXEC_EMPTY &&
         thread_process_has_live(process) == 0) {
