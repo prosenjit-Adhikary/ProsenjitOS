@@ -111,8 +111,6 @@ static int append_entry(struct pros_boot_v1_mmap_entry *output,
             return -1;
         if (last_end == base && last->type == type &&
             last->attributes == 0u) {
-            if (end - last->base > UINT64_MAX)
-                return -1;
             last->length = end - last->base;
             return 0;
         }
@@ -149,6 +147,7 @@ int pros_efi_memory_map_normalize(
         ((uintptr_t)raw_map & 7u) != 0u ||
         raw_map_bytes % descriptor_size != 0u ||
         physical_limit < (1ULL << 32) ||
+        reserved_count > PROS_EFI_RESERVED_RANGE_MAX_COUNT ||
         (reserved_count != 0u && !reserved))
         return -1;
 
