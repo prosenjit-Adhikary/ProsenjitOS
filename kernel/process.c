@@ -1185,12 +1185,12 @@ int process_request_user_exit(struct pros_process *process, int32_t exit_code)
     process_exit_queue_tail =
         (process_exit_queue_tail + 1u) % PROS_PROCESS_EXIT_QUEUE_CAPACITY;
     ++process_exit_queue_count;
-    wake_worker = process_exit_worker_thread.state == PROS_THREAD_BLOCKED;
+    wake_worker = 1u;
     pros_ticket_lock_release(&process_exit_queue_lock, queue_flags);
     pros_ticket_lock_release(&process_registry_lock, registry_flags);
 
-    if (wake_worker)
-        (void)thread_wake(&process_exit_worker_thread);
+    (void)wake_worker;
+    (void)thread_wake(&process_exit_worker_thread);
     return 0;
 }
 
@@ -1422,7 +1422,8 @@ static void process_spawn_slot_clear(struct pros_process_spawn_slot *slot)
         manifest[i] = 0u;
     __asm__ volatile ("" : : "r"(slot) : "memory");
     uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
-    if (!slot->process_registered && !slot->cleanup_busy)
+    if (!slot->process_registered && !slot->process_initialized &&
+        !slot->cleanup_busy)
         memset(slot, 0, sizeof(*slot));
     pros_ticket_lock_release(&process_registry_lock, flags);
 }
@@ -1494,6 +1495,25 @@ int process_spawn_cleanup_retry(struct pros_process *parent, uint64_t token)
         }
         int32_t ignored = 0;
         rc = process_wait(parent, slot->pid, &ignored);
+        if (rc != 0) {
+            flags = pros_ticket_lock_acquire(&process_registry_lock);
+            slot->cleanup_busy = 0u;
+            pros_ticket_lock_release(&process_registry_lock, flags);
+        }
+        (void)object_release(&parent->object);
+        return rc == 0 ? 0 : -2;
+    }
+    if (cleanup_mode == 3u && slot->process_initialized &&
+        !slot->process_registered) {
+        rc = process_release_resources(&slot->process);
+        flags = pros_ticket_lock_acquire(&process_registry_lock);
+        if (rc == 0) {
+            slot->process_initialized = 0u;
+            memset(slot, 0, sizeof(*slot));
+        } else {
+            slot->cleanup_busy = 0u;
+        }
+        pros_ticket_lock_release(&process_registry_lock, flags);
         (void)object_release(&parent->object);
         return rc == 0 ? 0 : -2;
     }
@@ -1562,8 +1582,8 @@ static int process_spawn_register_staged(struct pros_process_spawn_slot *slot,
     pros_ticket_lock_release(&process_registry_lock, flags);
     if (undo_root) (void)vfs_vnode_put(undo_root);
     if (rc != 0) {
-        (void)process_release_resources(child);
-        slot->process_initialized = 0u;
+        if (process_release_resources(child) == 0)
+            slot->process_initialized = 0u;
         return -1;
     }
     return 0;
@@ -1704,6 +1724,14 @@ spawn_finish:
 
     /* Only a trusted exact image/manifest pair may reserve a child PID. */
     if (process_spawn_register_staged(slot, parent) != 0) {
+        if (slot->process_initialized) {
+            if (process_spawn_cleanup_defer(slot, cleanup_token_out, 3u) != 0) {
+                (void)object_release(&parent->object);
+                return -12;
+            }
+            (void)object_release(&parent->object);
+            return -13;
+        }
         process_spawn_slot_clear(slot);
         (void)object_release(&parent->object);
         return -6;
