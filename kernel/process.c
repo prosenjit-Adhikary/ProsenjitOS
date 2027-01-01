@@ -2102,11 +2102,14 @@ static int process_selftest_run(void)
 
     /* Staged child is hidden until its first thread has been prepared. */
     if (process_create_staged(&parent, &staged_child, 1003u,
-                              PROS_SECURITY_LIMITED) != 0 ||
-        process_state(&staged_child) != PROS_PROCESS_NEW ||
-        process_lookup(1003u) != 0 ||
-        process_lookup_retain(1003u) != 0)
-        return -71;
+                              PROS_SECURITY_LIMITED) != 0)
+        return -171;
+    if (process_state(&staged_child) != PROS_PROCESS_NEW)
+        return -172;
+    if (process_lookup(1003u) != 0)
+        return -173;
+    if (process_lookup_retain(1003u) != 0)
+        return -174;
     if (thread_init(&staged_thread, &staged_child, 0x1003u, 1u) != 0 ||
         process_commit_staged(&staged_child) != 0 ||
         process_state(&staged_child) != PROS_PROCESS_READY ||
