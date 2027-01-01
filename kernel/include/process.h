@@ -65,7 +65,8 @@ struct pros_process {
     /* Single atomic execution lifecycle state; EMPTY is the zero-init state. */
     _Atomic uint8_t exec_state;
     _Atomic uint8_t execution_authority_valid;
-    uint8_t security_reserved[4];
+    _Atomic uint8_t staged;
+    uint8_t security_reserved[3];
     /* Root artifact delegation ceilings are distinct from rights held by init. */
     uint64_t delegable_capability_policy;
     uint64_t delegable_syscall_policy;
