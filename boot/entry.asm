@@ -231,6 +231,13 @@ uefi_enter_legacy32:
     retfq
 BITS 32
 .uefi_compat32:
+    ; CR4.PCIDE must be clear before CR0.PG is cleared. Intel specifies that
+    ; clearing paging with PCIDE=1 raises #GP even from compatibility mode.
+    ; Clear only PCIDE here; the remaining mode-dependent bits stay untouched.
+    mov eax, cr4
+    and eax, 0xFFFDFFFF       ; clear CR4.PCIDE (bit 17) while paging is enabled
+    mov cr4, eax
+
     ; Disable paging in compatibility mode, then leave IA-32e mode. The next
     ; instruction fetch remains identity-addressed at the loaded kernel base.
     mov eax, cr0
