@@ -1336,25 +1336,29 @@ uint32_t process_state(const struct pros_process *process) {
 
 uint64_t process_allowed_capabilities(const struct pros_process *process) {
     if (!process_registry_cpu_allowed()) return 0u;
-    return process_is_live(process) ? process->capability_policy : 0;
+    return process_is_live(process) ?
+        __atomic_load_n(&process->capability_policy, __ATOMIC_ACQUIRE) : 0u;
 }
 
 uint64_t process_allowed_syscalls(const struct pros_process *process) {
     if (!process_registry_cpu_allowed()) return 0u;
-    return process_is_live(process) ? process->syscall_policy : 0;
+    return process_is_live(process) ?
+        __atomic_load_n(&process->syscall_policy, __ATOMIC_ACQUIRE) : 0u;
 }
 
 uint64_t process_allowed_delegable_capabilities(
     const struct pros_process *process)
 {
     if (!process_registry_cpu_allowed()) return 0u;
-    return process_is_live(process) ? process->delegable_capability_policy : 0u;
+    return process_is_live(process) ?
+        __atomic_load_n(&process->delegable_capability_policy, __ATOMIC_ACQUIRE) : 0u;
 }
 
 uint64_t process_allowed_delegable_syscalls(const struct pros_process *process)
 {
     if (!process_registry_cpu_allowed()) return 0u;
-    return process_is_live(process) ? process->delegable_syscall_policy : 0u;
+    return process_is_live(process) ?
+        __atomic_load_n(&process->delegable_syscall_policy, __ATOMIC_ACQUIRE) : 0u;
 }
 
 int process_set_execution_authority(struct pros_process *process,
@@ -1386,10 +1390,14 @@ int process_set_execution_authority(struct pros_process *process,
         __atomic_load_n(&process->execution_authority_valid,
                         __ATOMIC_ACQUIRE) == 0u;
     if (valid) {
-        process->capability_policy = held_capabilities;
-        process->delegable_capability_policy = delegable_capabilities;
-        process->syscall_policy = held_syscalls;
-        process->delegable_syscall_policy = delegable_syscalls;
+        __atomic_store_n(&process->capability_policy, held_capabilities,
+                         __ATOMIC_RELEASE);
+        __atomic_store_n(&process->delegable_capability_policy,
+                         delegable_capabilities, __ATOMIC_RELEASE);
+        __atomic_store_n(&process->syscall_policy, held_syscalls,
+                         __ATOMIC_RELEASE);
+        __atomic_store_n(&process->delegable_syscall_policy,
+                         delegable_syscalls, __ATOMIC_RELEASE);
         __atomic_store_n(&process->execution_authority_valid, 1u,
                          __ATOMIC_RELEASE);
     }
@@ -1408,10 +1416,10 @@ int process_set_syscall_policy(struct pros_process *process, uint64_t policy) {
     if (valid &&
         __atomic_load_n(&process->execution_authority_valid,
                         __ATOMIC_ACQUIRE) != 0u &&
-        (policy & ~process->syscall_policy) != 0u)
+        (policy & ~__atomic_load_n(&process->syscall_policy, __ATOMIC_ACQUIRE)) != 0u)
         valid = 0; /* Artifact-held syscall rights may only be narrowed. */
     if (valid)
-        process->syscall_policy = policy;
+        __atomic_store_n(&process->syscall_policy, policy, __ATOMIC_RELEASE);
     pros_ticket_lock_release(&process_registry_lock, flags);
     return valid ? 0 : -1;
 }
@@ -1431,15 +1439,15 @@ int process_apply_syscall_policy(struct pros_process *actor,
     if (valid &&
         __atomic_load_n(&actor->execution_authority_valid,
                         __ATOMIC_ACQUIRE) != 0u &&
-        (policy & ~actor->delegable_syscall_policy) != 0u)
+        (policy & ~__atomic_load_n(&actor->delegable_syscall_policy, __ATOMIC_ACQUIRE)) != 0u)
         valid = 0; /* A parent cannot grant beyond its delegable ceiling. */
     if (valid &&
         __atomic_load_n(&target->execution_authority_valid,
                         __ATOMIC_ACQUIRE) != 0u &&
-        (policy & ~target->syscall_policy) != 0u)
+        (policy & ~__atomic_load_n(&target->syscall_policy, __ATOMIC_ACQUIRE)) != 0u)
         valid = 0; /* A target artifact's held ceiling is immutable. */
     if (valid)
-        target->syscall_policy = policy;
+        __atomic_store_n(&target->syscall_policy, policy, __ATOMIC_RELEASE);
     pros_ticket_lock_release(&process_registry_lock, flags);
     return valid ? 0 : -1;
 }
