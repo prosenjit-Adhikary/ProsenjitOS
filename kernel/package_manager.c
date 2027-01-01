@@ -155,16 +155,22 @@ static int pkg_ensure_dir(struct pros_vfs_mount *m,const char *path,uint16_t mod
     return PROS_VFS_OK;
 }
 static int pkg_prepare_store(struct pros_vfs_mount *m, volatile uint32_t *stage_out) {
-    static const struct { const char *path; uint16_t mode; } dirs[]={
+    static const struct { const char *p; uint16_t mode; } d[]={
         {"/var",0755u},{"/var/lib",0755u},{"/var/lib/prosenjit",0755u},
         {PKG_STORE_ROOT,0700u}
     };
-    for(uint32_t i=0;i<sizeof(dirs)/sizeof(dirs[0]);++i) {
-        int rc=pkg_ensure_dir(m,dirs[i].path,dirs[i].mode);
+    for(uint32_t i=0;i<sizeof(d)/sizeof(d[0]);++i) {
+        int rc;
+        if(stage_out)
+            __atomic_store_n(stage_out,10u+i,__ATOMIC_RELEASE);
+        rc=pkg_ensure_dir(m,d[i].p,d[i].mode);
         if(rc!=PROS_VFS_OK) return rc;
     }
+    if(stage_out)
+        __atomic_store_n(stage_out,20u,__ATOMIC_RELEASE);
     return vfs_kernel_sync(m);
 }
+
 int pros_pkg_service_init(void) {
     uint32_t expected=PKG_SERVICE_UNINITIALIZED; struct pros_vfs_mount *m; int rc;
     if(!__atomic_compare_exchange_n(&package_service_state,&expected,PKG_SERVICE_INITIALIZING,
