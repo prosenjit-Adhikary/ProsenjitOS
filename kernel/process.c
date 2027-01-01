@@ -1092,6 +1092,7 @@ int process_abort_staged(struct pros_process *child)
         : PROS_PROCESS_DEAD;
     if (!registered ||
         (state != PROS_PROCESS_NEW && state != PROS_PROCESS_DEAD) ||
+        __atomic_load_n(&child->staged, __ATOMIC_ACQUIRE) != 1u ||
         process_exec_state(child) != PROS_EXEC_EMPTY ||
         __atomic_load_n(&child->reaping, __ATOMIC_ACQUIRE) != 0u ||
         process_has_children(child) || thread_process_has_live(child) ||
