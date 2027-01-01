@@ -397,6 +397,7 @@ int pros_xhci_probe(const struct pros_pci_device *device,
 int pros_xhci_finalize_bar(struct pros_xhci_controller *controller)
 {
     struct pros_pci_bar bar = {0};
+    struct pros_pci_quiesce_proof proof = {0};
     struct pros_pci_mmio_bar mapped = {0};
     struct pros_xhci_capabilities capabilities = {0};
     uint64_t expected_base;
@@ -416,12 +417,22 @@ int pros_xhci_finalize_bar(struct pros_xhci_controller *controller)
         return PROS_USB_XHCI_EINVAL;
 
     expected_base = controller->bootstrap_bar_base;
+    /* Revoke DMA permission and read it back immediately before BAR sizing. */
+    rc = pci_disable_bus_master(&controller->pci);
+    if (rc != PROS_PCI_OK)
+        return PROS_USB_XHCI_EIO;
+    proof.bus = controller->pci.bus;
+    proof.slot = controller->pci.slot;
+    proof.function = controller->pci.function;
+    proof.ownership_claimed = controller->ownership_claimed;
+    proof.bus_master_disabled = 1u;
+    proof.device_halted = controller->reset_complete;
     /* HCHalted + bus-master-off makes it safe to remove the bootstrap alias. */
     pci_unmap_mmio_bar(&controller->bar);
     controller->bootstrap_active = 0u;
     controller->bootstrap_bar_base = 0u;
 
-    rc = pci_get_bar(&controller->pci, 0u, &bar);
+    rc = pci_get_bar_quiesced(&controller->pci, 0u, &proof, &bar);
     if (rc != PROS_PCI_OK)
         return PROS_USB_XHCI_EIO;
     if (bar.is_io || bar.base != expected_base ||
