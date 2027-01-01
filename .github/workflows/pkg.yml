@@ -122,3 +122,5 @@ jobs:
         run: |
           set -euo pipefail
           git push origin "HEAD:refs/heads/$TARGET_BRANCH"
+
+# Run source import and verification from the committed base64 chunks.
