@@ -5,7 +5,10 @@
 #include "init_manifest.h"
 
 enum pros_init_key_purpose {
-    PROS_INIT_KEY_PURPOSE_INIT_IMAGE = 1u
+    PROS_INIT_KEY_PURPOSE_INIT_IMAGE = 1u,
+    PROS_INIT_KEY_PURPOSE_NATIVE_APP = 2u,
+    PROS_INIT_KEY_PURPOSE_DRIVER = 3u,
+    PROS_INIT_KEY_PURPOSE_PACKAGE = 4u
 };
 
 enum pros_init_trust_result {
