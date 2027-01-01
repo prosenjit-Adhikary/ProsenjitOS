@@ -380,6 +380,16 @@ static void uefi_debug_serial_hex(const char *label, uint64_t value)
     buffer[n] = 0;
     uefi_debug_serial(buffer);
 }
+static EFI_STATUS kernel_elf_reject(uint32_t stage,
+                                       uint64_t detail0,
+                                       uint64_t detail1)
+{
+    uefi_debug_serial_hex("UEFI: kernel ELF reject stage ", stage);
+    uefi_debug_serial_hex("UEFI: kernel ELF reject detail0 ", detail0);
+    uefi_debug_serial_hex("UEFI: kernel ELF reject detail1 ", detail1);
+    return EFI_LOAD_ERROR;
+}
+
 static EFI_STATUS fail(struct efi_system_table *st, const char *s)
 {
     uefi_debug_serial(s);
@@ -547,24 +557,36 @@ static EFI_STATUS load_kernel(struct efi_context *c,const uint8_t *bytes,
     const struct elf64_header *h=(const struct elf64_header *)(const void *)bytes;
     uint64_t entry=0, ranges[EFI_KERNEL_SEGMENT_MAX][2];
     uint32_t count=0; uint8_t entry_ok=0;
-    if (size<sizeof(*h) || h->ident[0]!=0x7f || h->ident[1]!='E' ||
-        h->ident[2]!='L' || h->ident[3]!='F' || h->ident[4]!=2 ||
-        h->ident[5]!=1 || h->ident[6]!=1 || h->type!=2 || h->machine!=0x3e ||
-        h->version!=1 || h->ehsize!=sizeof(*h) ||
-        h->phentsize!=sizeof(struct elf64_phdr) || !h->phnum || h->phnum>128 ||
-        h->phoff>size || (uint64_t)h->phnum*h->phentsize>size-h->phoff ||
-        !find_uefi_entry(bytes,size,h,&entry))
-        return EFI_LOAD_ERROR;
+
+    if (size < sizeof(*h))
+        return kernel_elf_reject(1u, size, sizeof(*h));
+    if (h->ident[0]!=0x7f || h->ident[1]!='E' || h->ident[2]!='L' ||
+        h->ident[3]!='F' || h->ident[4]!=2 || h->ident[5]!=1 ||
+        h->ident[6]!=1 || h->type!=2 || h->machine!=0x3e ||
+        h->version!=1 || h->ehsize!=sizeof(*h))
+        return kernel_elf_reject(2u,
+            ((uint64_t)h->ident[4] << 32) | ((uint64_t)h->type << 16) |
+                h->machine,
+            ((uint64_t)h->version << 32) | h->ehsize);
+    if (h->phentsize!=sizeof(struct elf64_phdr) || !h->phnum ||
+        h->phnum>128 || h->phoff>size ||
+        (uint64_t)h->phnum*h->phentsize>size-h->phoff)
+        return kernel_elf_reject(3u, h->phoff,
+            ((uint64_t)h->phnum << 32) | h->phentsize);
+    if (!find_uefi_entry(bytes,size,h,&entry))
+        return kernel_elf_reject(4u, h->shoff,
+            ((uint64_t)h->shnum << 32) | h->shentsize);
+
     const struct elf64_phdr *ph=(const struct elf64_phdr *)(const void *)(bytes+h->phoff);
     /* The ELF-declared entry and the private EFI transition symbol are
      * separate control-flow boundaries. Both must land in executable,
      * identity-addressed PT_LOAD memory before any page is allocated. */
     if (!elf_entry_is_executable(h, ph, h->phnum))
-        return EFI_LOAD_ERROR;
+        return kernel_elf_reject(20u, h->entry, h->phnum);
     if (!elf_load_ranges_avoid_image(ph, h->phnum,
                                      loader_image_base, loader_image_size)) {
         uefi_debug_serial("UEFI: kernel PT_LOAD overlaps EFI image or image range is invalid");
-        return EFI_LOAD_ERROR;
+        return kernel_elf_reject(21u, loader_image_base, loader_image_size);
     }
     for (uint32_t i=0;i<h->phnum;i++) {
         uint64_t end,rounded,page_start,page_end,pages,address;
@@ -579,15 +601,29 @@ static EFI_STATUS load_kernel(struct efi_context *c,const uint8_t *bytes,
             (ph[i].align>1u && ((ph[i].align&(ph[i].align-1u)) ||
               ph[i].vaddr%ph[i].align!=ph[i].offset%ph[i].align)) ||
             ((ph[i].flags&1u)&&(ph[i].flags&2u)) ||
-            !align_up64(end,EFI_PAGE_SIZE,&rounded))
-            return EFI_LOAD_ERROR;
+            !align_up64(end,EFI_PAGE_SIZE,&rounded)) {
+            uefi_debug_serial_hex("UEFI: kernel ELF rejected PT_LOAD index ", i);
+            uefi_debug_serial_hex("UEFI: PT_LOAD paddr ", ph[i].paddr);
+            uefi_debug_serial_hex("UEFI: PT_LOAD vaddr ", ph[i].vaddr);
+            uefi_debug_serial_hex("UEFI: PT_LOAD file offset ", ph[i].offset);
+            uefi_debug_serial_hex("UEFI: PT_LOAD filesz ", ph[i].filesz);
+            uefi_debug_serial_hex("UEFI: PT_LOAD memsz ", ph[i].memsz);
+            uefi_debug_serial_hex("UEFI: PT_LOAD flags ", ph[i].flags);
+            uefi_debug_serial_hex("UEFI: PT_LOAD align ", ph[i].align);
+            return kernel_elf_reject(30u, i, ph[i].paddr);
+        }
         page_start=ph[i].paddr&~(EFI_PAGE_SIZE-1u); page_end=rounded;
-        for (uint32_t j=0;j<count;j++)
-            if (page_start<ranges[j][1] && ranges[j][0]<page_end) return EFI_LOAD_ERROR;
+        for (uint32_t j=0;j<count;j++) {
+            if (page_start<ranges[j][1] && ranges[j][0]<page_end)
+                return kernel_elf_reject(50u+i, page_start, page_end);
+        }
         pages=(page_end-page_start)/EFI_PAGE_SIZE; address=page_start;
         EFI_STATUS s=c->allocate_pages(EFI_ALLOCATE_ADDRESS,
             (ph[i].flags&1u)?EFI_LOADER_CODE:EFI_LOADER_DATA,pages,&address);
-        if (s!=EFI_SUCCESS || address!=page_start) return s ? s : EFI_LOAD_ERROR;
+        if (s!=EFI_SUCCESS)
+            return kernel_elf_reject(100u+i, (uint64_t)s, address);
+        if (address!=page_start)
+            return kernel_elf_reject(140u+i, address, page_start);
         mem_zero((void *)(uintptr_t)page_start,page_end-page_start);
         mem_copy((void *)(uintptr_t)ph[i].paddr,bytes+ph[i].offset,ph[i].filesz);
         ranges[count][0]=page_start; ranges[count][1]=page_end;
@@ -595,7 +631,9 @@ static EFI_STATUS load_kernel(struct efi_context *c,const uint8_t *bytes,
         count++;
         if ((ph[i].flags&1u) && entry>=ph[i].paddr && entry<end) entry_ok=1;
     }
-    if (!count || !entry_ok || entry>=EFI_EARLY_LIMIT) return EFI_LOAD_ERROR;
+    if (!count || !entry_ok || entry>=EFI_EARLY_LIMIT)
+        return kernel_elf_reject(200u,
+            ((uint64_t)count << 32) | (uint64_t)entry_ok, entry);
     c->segment_count=count; *entry_out=entry; return EFI_SUCCESS;
 }
 static int capture_device_path(struct efi_context *c,struct efi_loaded_image *image)
