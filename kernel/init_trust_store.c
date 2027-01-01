@@ -79,15 +79,6 @@ static const struct pros_init_trust_key kernel_trust_keys[] = {
 #define INIT_POLICY_DELEGABLE_SYSCALLS \
     (INIT_ARTIFACT_DELEGABLE_SYSCALLS & INIT_SYSTEM_DELEGATION_SYSCALLS)
 
-/*
- * Stable v1 identity for the root supervisor artifact: "PROSENJITOSINIT" + 1.
- * New artifacts require a kernel policy entry; unknown IDs are denied.
- */
-static const uint8_t init_artifact_id_v1[PROS_INIT_MANIFEST_ARTIFACT_ID_BYTES] = {
-    0x50u, 0x52u, 0x4fu, 0x53u, 0x45u, 0x4eu, 0x4au, 0x49u,
-    0x54u, 0x4fu, 0x53u, 0x49u, 0x4eu, 0x49u, 0x54u, 0x01u
-};
-
 static int bytes_equal(const uint8_t *a, const uint8_t *b,
                        uint32_t length)
 {
@@ -136,59 +127,43 @@ int pros_init_trust_key_lookup(
     return PROS_INIT_TRUST_KEY_UNKNOWN;
 }
 
-int pros_init_artifact_release_sequence_check(uint64_t minimum_release_sequence,
+int pros_init_execution_release_sequence_check(uint64_t minimum_release_sequence,
                                               uint64_t release_sequence)
 {
     if (minimum_release_sequence == 0u || release_sequence == 0u)
-        return PROS_INIT_ARTIFACT_POLICY_EINVAL;
+        return PROS_INIT_EXECUTION_POLICY_EINVAL;
     return release_sequence < minimum_release_sequence
-        ? PROS_INIT_ARTIFACT_POLICY_ROLLBACK
-        : PROS_INIT_ARTIFACT_POLICY_OK;
+        ? PROS_INIT_EXECUTION_POLICY_ROLLBACK
+        : PROS_INIT_EXECUTION_POLICY_OK;
 }
 
-int pros_init_artifact_policy_lookup(
-    const uint8_t artifact_id[PROS_INIT_MANIFEST_ARTIFACT_ID_BYTES],
+int pros_init_execution_policy_lookup(
     const uint8_t key_id[PROS_INIT_MANIFEST_KEY_ID_BYTES],
     uint16_t purpose, uint64_t release_sequence,
-    uint64_t requested_held_capabilities,
-    uint64_t requested_syscalls,
-    struct pros_init_artifact_policy *policy_out)
+    struct pros_init_execution_policy *policy_out)
 {
-    static const uint8_t init_key_id[PROS_INIT_MANIFEST_KEY_ID_BYTES] = {
-        0xe2u, 0xdbu, 0xb2u, 0x71u, 0x4fu, 0x05u, 0x2eu, 0x67u,
-        0x42u, 0xb8u, 0xf0u, 0x0fu, 0x02u, 0x60u, 0x56u, 0xe5u
-    };
-    if (!artifact_id || !key_id || !policy_out || release_sequence == 0u)
-        return PROS_INIT_ARTIFACT_POLICY_EINVAL;
-    *policy_out = (struct pros_init_artifact_policy){0};
-    if (!bytes_equal(artifact_id, init_artifact_id_v1,
-                     PROS_INIT_MANIFEST_ARTIFACT_ID_BYTES))
-        return PROS_INIT_ARTIFACT_POLICY_UNKNOWN;
-    if (!bytes_equal(key_id, init_key_id, PROS_INIT_MANIFEST_KEY_ID_BYTES))
-        return PROS_INIT_ARTIFACT_POLICY_KEY;
+    if (!key_id || !policy_out || release_sequence == 0u)
+        return PROS_INIT_EXECUTION_POLICY_EINVAL;
+    *policy_out = (struct pros_init_execution_policy){0};
     if (purpose != PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE)
-        return PROS_INIT_ARTIFACT_POLICY_PURPOSE;
+        return PROS_INIT_EXECUTION_POLICY_PURPOSE;
 
     const uint8_t *public_key = 0;
     int key_rc = pros_init_trust_key_lookup(
         key_id, PROS_INIT_KEY_PURPOSE_INIT_IMAGE, &public_key);
     if (key_rc == PROS_INIT_TRUST_KEY_DISABLED)
-        return PROS_INIT_ARTIFACT_POLICY_DISABLED;
+        return PROS_INIT_EXECUTION_POLICY_DISABLED;
     if (key_rc == PROS_INIT_TRUST_KEY_REVOKED)
-        return PROS_INIT_ARTIFACT_POLICY_REVOKED;
+        return PROS_INIT_EXECUTION_POLICY_REVOKED;
     if (key_rc != PROS_INIT_TRUST_KEY_OK || !public_key)
-        return PROS_INIT_ARTIFACT_POLICY_KEY;
+        return PROS_INIT_EXECUTION_POLICY_KEY;
 
     const uint64_t minimum_release_sequence =
         PROS_INIT_MANIFEST_MIN_RELEASE_SEQUENCE_INIT_IMAGE;
-    int release_rc = pros_init_artifact_release_sequence_check(
+    int release_rc = pros_init_execution_release_sequence_check(
         minimum_release_sequence, release_sequence);
-    if (release_rc != PROS_INIT_ARTIFACT_POLICY_OK)
+    if (release_rc != PROS_INIT_EXECUTION_POLICY_OK)
         return release_rc;
-    if ((requested_held_capabilities & ~INIT_POLICY_HELD_CAPS) != 0u)
-        return PROS_INIT_ARTIFACT_POLICY_CAPS;
-    if ((requested_syscalls & ~INIT_POLICY_HELD_SYSCALLS) != 0u)
-        return PROS_INIT_ARTIFACT_POLICY_SYSCALLS;
 
     policy_out->minimum_release_sequence = minimum_release_sequence;
     policy_out->held_capability_ceiling = INIT_POLICY_HELD_CAPS;
@@ -196,11 +171,11 @@ int pros_init_artifact_policy_lookup(
     policy_out->held_syscall_ceiling = INIT_POLICY_HELD_SYSCALLS;
     policy_out->delegable_syscall_ceiling = INIT_POLICY_DELEGABLE_SYSCALLS;
     policy_out->public_key = public_key;
-    return PROS_INIT_ARTIFACT_POLICY_OK;
+    return PROS_INIT_EXECUTION_POLICY_OK;
 }
 
 int pros_init_artifact_derive_child_authority(
-    const struct pros_init_artifact_policy *child_policy,
+    const struct pros_init_execution_policy *child_policy,
     uint64_t parent_delegable_capabilities,
     uint64_t parent_delegable_syscalls,
     uint64_t requested_held_capabilities,
@@ -210,13 +185,13 @@ int pros_init_artifact_derive_child_authority(
     if (!child_policy || !authority_out ||
         child_policy->minimum_release_sequence == 0u ||
         !child_policy->public_key)
-        return PROS_INIT_ARTIFACT_POLICY_EINVAL;
+        return PROS_INIT_EXECUTION_POLICY_EINVAL;
     *authority_out = (struct pros_init_child_authority){0};
     if ((requested_held_capabilities &
          ~child_policy->held_capability_ceiling) != 0u)
-        return PROS_INIT_ARTIFACT_POLICY_CAPS;
+        return PROS_INIT_EXECUTION_POLICY_CAPS;
     if ((requested_syscalls & ~child_policy->held_syscall_ceiling) != 0u)
-        return PROS_INIT_ARTIFACT_POLICY_SYSCALLS;
+        return PROS_INIT_EXECUTION_POLICY_SYSCALLS;
 
     /*
      * N-24: the child receives only requested rights that are both allowed by
@@ -232,7 +207,7 @@ int pros_init_artifact_derive_child_authority(
         parent_delegable_syscalls;
     authority_out->delegable_capabilities = 0u;
     authority_out->delegable_syscalls = 0u;
-    return PROS_INIT_ARTIFACT_POLICY_OK;
+    return PROS_INIT_EXECUTION_POLICY_OK;
 }
 
 int pros_init_trust_store_selftest(void)
@@ -297,47 +272,35 @@ int pros_init_trust_store_selftest(void)
         !bytes_equal(project_key, project_public_key, sizeof(project_public_key)))
         return -9;
 
-    static const uint8_t init_artifact_id[PROS_INIT_MANIFEST_ARTIFACT_ID_BYTES] = {
-        0x50u, 0x52u, 0x4fu, 0x53u, 0x45u, 0x4eu, 0x4au, 0x49u,
-        0x54u, 0x4fu, 0x53u, 0x49u, 0x4eu, 0x49u, 0x54u, 0x01u
-    };
-    struct pros_init_artifact_policy policy;
-    if (pros_init_artifact_policy_lookup(
-            init_artifact_id, project_key_id,
-            PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE, 1u,
-            0x03u, 0x09u, &policy) !=
-            PROS_INIT_ARTIFACT_POLICY_OK ||
+    struct pros_init_execution_policy policy;
+    if (pros_init_execution_policy_lookup(
+            project_key_id, PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE,
+            1u, &policy) != PROS_INIT_EXECUTION_POLICY_OK ||
+        policy.minimum_release_sequence !=
+            PROS_INIT_MANIFEST_MIN_RELEASE_SEQUENCE_INIT_IMAGE ||
         policy.held_capability_ceiling != INIT_POLICY_HELD_CAPS ||
         policy.delegable_capability_ceiling != INIT_POLICY_DELEGABLE_CAPS ||
         policy.held_syscall_ceiling != INIT_POLICY_HELD_SYSCALLS ||
         policy.delegable_syscall_ceiling != INIT_POLICY_DELEGABLE_SYSCALLS ||
         policy.public_key != project_key)
         return -10;
-    if (pros_init_artifact_policy_lookup(
-            unknown_key_id, project_key_id,
-            PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE, 1u,
-            0u, 0u, &policy) != PROS_INIT_ARTIFACT_POLICY_UNKNOWN)
+    if (pros_init_execution_policy_lookup(
+            unknown_key_id, PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE,
+            1u, &policy) != PROS_INIT_EXECUTION_POLICY_KEY)
         return -11;
-    if (pros_init_artifact_policy_lookup(
-            init_artifact_id, project_key_id,
-            PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE, 1u,
-            0x20u, 0u, &policy) != PROS_INIT_ARTIFACT_POLICY_CAPS)
+    if (pros_init_execution_policy_lookup(
+            project_key_id, PROS_INIT_MANIFEST_PURPOSE_NATIVE_APP,
+            1u, &policy) != PROS_INIT_EXECUTION_POLICY_PURPOSE)
         return -12;
-    if (pros_init_artifact_policy_lookup(
-            init_artifact_id, project_key_id,
-            PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE, 1u,
-            0u, 0x40u, &policy) != PROS_INIT_ARTIFACT_POLICY_SYSCALLS)
-        return -13;
-
-    if (pros_init_artifact_release_sequence_check(7u, 6u) !=
-            PROS_INIT_ARTIFACT_POLICY_ROLLBACK ||
-        pros_init_artifact_release_sequence_check(7u, 7u) !=
-            PROS_INIT_ARTIFACT_POLICY_OK ||
-        pros_init_artifact_release_sequence_check(7u, 0u) !=
-            PROS_INIT_ARTIFACT_POLICY_EINVAL)
+    if (pros_init_execution_release_sequence_check(7u, 6u) !=
+            PROS_INIT_EXECUTION_POLICY_ROLLBACK ||
+        pros_init_execution_release_sequence_check(7u, 7u) !=
+            PROS_INIT_EXECUTION_POLICY_OK ||
+        pros_init_execution_release_sequence_check(7u, 0u) !=
+            PROS_INIT_EXECUTION_POLICY_EINVAL)
         return -18;
 
-    struct pros_init_artifact_policy child_policy = {
+    struct pros_init_execution_policy child_policy = {
         .minimum_release_sequence = 1u,
         .held_capability_ceiling = 0x07u,
         .delegable_capability_ceiling = 0x07u,
@@ -348,17 +311,12 @@ int pros_init_trust_store_selftest(void)
     struct pros_init_child_authority child_authority;
     if (pros_init_artifact_derive_child_authority(
             &child_policy, 0x03u, 0x05u, 0x07u, 0x0fu,
-            &child_authority) != PROS_INIT_ARTIFACT_POLICY_OK ||
+            &child_authority) != PROS_INIT_EXECUTION_POLICY_OK ||
         child_authority.held_capabilities != 0x03u ||
         child_authority.held_syscalls != 0x05u ||
         child_authority.delegable_capabilities != 0u ||
         child_authority.delegable_syscalls != 0u)
         return -17;
-    if (pros_init_artifact_policy_lookup(
-            init_artifact_id, unknown_key_id,
-            PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE, 1u,
-            0u, 0u, &policy) != PROS_INIT_ARTIFACT_POLICY_KEY)
-        return -15;
 #if defined(PROSENJIT_TEST_BOOT)
     static const uint8_t disabled_key_id[PROS_INIT_MANIFEST_KEY_ID_BYTES] = {
         0xa1u, 0xa2u, 0xa3u, 0xa4u, 0xa5u, 0xa6u, 0xa7u, 0xa8u,
