@@ -1,4 +1,6 @@
 #include "init_trust_store.h"
+#include "abi/capability.h"
+#include "abi/syscall.h"
 
 /*
  * This table contains the single owner-provisioned immutable Ed25519 init
@@ -30,6 +32,27 @@ static const struct pros_init_trust_key kernel_trust_keys[] = {
 };
 
 #define PROS_INIT_TRUST_KEY_COUNT 1u
+
+#define INIT_POLICY_HELD_CAPS \
+    (PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE | \
+     PROSENJIT_CAP_EXECUTE | PROSENJIT_CAP_DUPLICATE)
+#define INIT_POLICY_DELEGABLE_CAPS \
+    (PROSENJIT_CAP_READ | PROSENJIT_CAP_EXECUTE)
+#define INIT_POLICY_SYSCALLS \
+    (PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_GET_VERSION) | \
+     PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_HANDLE_CLOSE) | \
+     PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_HANDLE_DUP) | \
+     PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_IPC_SEND) | \
+     PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_IPC_RECEIVE))
+
+/*
+ * Stable v1 identity for the root supervisor artifact: "PROSENJITOSINIT" + 1.
+ * New artifacts require a kernel policy entry; unknown IDs are denied.
+ */
+static const uint8_t init_artifact_id_v1[PROS_INIT_MANIFEST_ARTIFACT_ID_BYTES] = {
+    0x50u, 0x52u, 0x4fu, 0x53u, 0x45u, 0x4eu, 0x4au, 0x49u,
+    0x54u, 0x4fu, 0x53u, 0x49u, 0x4eu, 0x49u, 0x54u, 0x01u
+};
 
 static int bytes_equal(const uint8_t *a, const uint8_t *b,
                        uint32_t length)
@@ -77,6 +100,61 @@ int pros_init_trust_key_lookup(
     }
 
     return PROS_INIT_TRUST_KEY_UNKNOWN;
+}
+
+int pros_init_artifact_policy_lookup(
+    const uint8_t artifact_id[PROS_INIT_MANIFEST_ARTIFACT_ID_BYTES],
+    const uint8_t key_id[PROS_INIT_MANIFEST_KEY_ID_BYTES],
+    uint16_t purpose, uint64_t release_sequence,
+    uint32_t requested_held_capabilities,
+    uint32_t requested_delegable_capabilities,
+    uint32_t requested_syscalls,
+    struct pros_init_artifact_policy *policy_out)
+{
+    static const uint8_t init_key_id[PROS_INIT_MANIFEST_KEY_ID_BYTES] = {
+        0xe2u, 0xdbu, 0xb2u, 0x71u, 0x4fu, 0x05u, 0x2eu, 0x67u,
+        0x42u, 0xb8u, 0xf0u, 0x0fu, 0x02u, 0x60u, 0x56u, 0xe5u
+    };
+    if (!artifact_id || !key_id || !policy_out || release_sequence == 0u)
+        return PROS_INIT_ARTIFACT_POLICY_EINVAL;
+    *policy_out = (struct pros_init_artifact_policy){0};
+    if (!bytes_equal(artifact_id, init_artifact_id_v1,
+                     PROS_INIT_MANIFEST_ARTIFACT_ID_BYTES))
+        return PROS_INIT_ARTIFACT_POLICY_UNKNOWN;
+    if (!bytes_equal(key_id, init_key_id, PROS_INIT_MANIFEST_KEY_ID_BYTES))
+        return PROS_INIT_ARTIFACT_POLICY_KEY;
+    if (purpose != PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE)
+        return PROS_INIT_ARTIFACT_POLICY_PURPOSE;
+
+    const uint8_t *public_key = 0;
+    int key_rc = pros_init_trust_key_lookup(
+        key_id, PROS_INIT_KEY_PURPOSE_INIT_IMAGE, &public_key);
+    if (key_rc == PROS_INIT_TRUST_KEY_DISABLED)
+        return PROS_INIT_ARTIFACT_POLICY_DISABLED;
+    if (key_rc == PROS_INIT_TRUST_KEY_REVOKED)
+        return PROS_INIT_ARTIFACT_POLICY_REVOKED;
+    if (key_rc != PROS_INIT_TRUST_KEY_OK || !public_key)
+        return PROS_INIT_ARTIFACT_POLICY_KEY;
+
+    const uint64_t minimum_release_sequence =
+        PROS_INIT_MANIFEST_MIN_RELEASE_SEQUENCE_INIT_IMAGE;
+    if (release_sequence < minimum_release_sequence)
+        return PROS_INIT_ARTIFACT_POLICY_ROLLBACK;
+    if (((uint64_t)requested_held_capabilities &
+         ~INIT_POLICY_HELD_CAPS) != 0u ||
+        ((uint64_t)requested_delegable_capabilities &
+         ~INIT_POLICY_DELEGABLE_CAPS) != 0u)
+        return PROS_INIT_ARTIFACT_POLICY_CAPS;
+    if (((uint64_t)requested_syscalls & ~INIT_POLICY_SYSCALLS) != 0u)
+        return PROS_INIT_ARTIFACT_POLICY_SYSCALLS;
+
+    policy_out->minimum_release_sequence = minimum_release_sequence;
+    policy_out->held_capability_ceiling = INIT_POLICY_HELD_CAPS;
+    policy_out->delegable_capability_ceiling = INIT_POLICY_DELEGABLE_CAPS;
+    policy_out->held_syscall_ceiling = INIT_POLICY_SYSCALLS;
+    policy_out->delegable_syscall_ceiling = INIT_POLICY_SYSCALLS;
+    policy_out->public_key = public_key;
+    return PROS_INIT_ARTIFACT_POLICY_OK;
 }
 
 int pros_init_trust_store_selftest(void)
