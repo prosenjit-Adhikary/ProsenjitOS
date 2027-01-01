@@ -2,6 +2,7 @@ BITS 32
 
 section .text
 global _start
+global efi_kernel_entry
 global enter_user_mode
 global user_mode_exit_trampoline
 global cpu_load_tss
@@ -132,6 +133,51 @@ bss_contract_failure:
     jmp .bss_contract_halt
 
 BITS 64
+; UEFI enters the x86-64 kernel directly with SysV arguments:
+; EDI=Boot Protocol v1 magic, ESI=low-1GiB physical handoff address.
+; The UEFI loader has already zeroed every PT_LOAD BSS range and verified
+; the ELF image; this path builds the same 0..1GiB identity map as BIOS _start.
+efi_kernel_entry:
+    cli
+    cld
+    mov [rel boot_magic], edi
+    mov [rel boot_info], esi
+
+    ; Replace firmware GDT and install the kernel's bootstrap stack before
+    ; switching CR3. All kernel load segments are identity-mapped below 1GiB.
+    lgdt [rel gdt64.pointer]
+    mov ax, gdt64.data
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+    mov ss, ax
+    mov rsp, stack_top
+
+    lea rax, [rel pdpt]
+    or rax, 0x003
+    mov [rel pml4], rax
+
+    lea rax, [rel page_directory]
+    or rax, 0x003
+    mov [rel pdpt], rax
+
+    lea rdi, [rel page_directory]
+    mov eax, 0x00000083
+    mov ecx, 512
+.uefi_fill_pd:
+    mov [rdi], eax
+    add eax, 0x00200000
+    add rdi, 8
+    loop .uefi_fill_pd
+
+    mov rax, cr4
+    or rax, (1 << 5)
+    mov cr4, rax
+    lea rax, [rel pml4]
+    mov cr3, rax
+    jmp long_mode_entry
+
 long_mode_entry:
     mov ax, gdt64.data
     mov ds, ax
