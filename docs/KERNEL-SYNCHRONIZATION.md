@@ -50,3 +50,25 @@ Those remain separate dependency gates. Do not enable production AP scheduling o
 ## Review rule
 
 Any new shared kernel structure must name its protecting lock, lock ordering, interrupt/NMI context constraints, lifetime protocol, and teardown behavior. A local interrupt mask is not an acceptable substitute for cross-CPU ownership. Tests must exercise the production primitive or production call path; source-pattern tests alone are not runtime proof.
+
+
+## IPC channel and scheduler lock order
+
+IPC channel operations may acquire the channel spin lock and then enter the
+scheduler's run-queue critical section through `thread_block()` or
+`thread_wake()`. The permitted order is therefore:
+
+`IPC channel lock -> scheduler run-queue lock`.
+
+The reverse order is forbidden. In particular, the interrupt scheduler must
+publish the saved interrupt-frame pointer and its USER-frame kind before it
+calls `ipc_channel_wake_one()`; it must not hold the run-queue lock while that
+call acquires the channel lock. Teardown cancellation enters the channel lock
+without retaining the run-queue lock.
+
+A deferred wake (`thread_wake() == 1`) keeps the FIFO head registered until
+the CPL3 frame is published. A rejected/stale waiter (`< 0`) is skipped when
+selecting a wake target so it cannot indefinitely block a later live receiver.
+Only a successful enqueue (`== 0`) removes the waiter from the channel queue;
+the receiver's object pin remains until receive retry or teardown cancellation.
+The SMP scheduler contract script checks these ordering and ownership rules.
