@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include "process.h"
 #include "rootfs.h"
+#include "thread.h"
 #include "vfs.h"
 #include <string.h>
 
@@ -189,6 +190,15 @@ int address_space_destroy(struct pros_address_space *space)
 int address_space_can_destroy(const struct pros_address_space *space)
 {
     return (space && space->root) ? 0 : -1;
+}
+
+/*
+ * Host reap tests have no scheduled waiter thread: each synthetic child
+ * retains waiter_thread == NULL. Keep the process_wait thread API explicit.
+ */
+struct pros_thread *thread_current(void)
+{
+    return 0;
 }
 
 int thread_process_has_live(const struct pros_process *process)
