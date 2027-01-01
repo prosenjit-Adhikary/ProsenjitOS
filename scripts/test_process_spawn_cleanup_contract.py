@@ -54,4 +54,21 @@ clear = body.index("memset(slot, 0, sizeof(*slot))")
 if not (unlock < snapshot < wipe < finalize < relock < revalidate < clear):
     raise SystemExit("spawn cleanup ownership/lock ordering is invalid")
 
+# Application spawn must use a process-bound one-shot authorization and
+# the immutable snapshot loader. Keep staged process state unprivileged.
+spawn_end = source.index("int process_loader_selftest(", spawn_start)
+spawn_body = source[spawn_start:spawn_end]
+for fragment in (
+    "pros_app_manifest_authorize(&manifest, &slot->process",
+    "pros_elf_load_app_authorized_with_args(",
+    "pros_app_authorization_clear(&app_authorization)",
+    "pros_app_authorization_clear(&app_authorization);\n    if (slot->process_registered)",
+):
+    if fragment not in spawn_body:
+        raise SystemExit(f"missing one-shot application authorization contract: {fragment}")
+if "pros_elf_load_with_args(&slot->process" in spawn_body:
+    raise SystemExit("staged application spawn bypasses one-shot authorization")
+if "child->application_exec_authorized = 1u;" in source:
+    raise SystemExit("staged child is marked executable before manifest authorization")
+
 print("Native spawn cleanup contract passed (retry ownership, snapshot wipe, finalizer outside registry lock).")
