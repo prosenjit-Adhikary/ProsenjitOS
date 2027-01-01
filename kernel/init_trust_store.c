@@ -218,5 +218,47 @@ int pros_init_trust_store_selftest(void)
     if (!project_key ||
         !bytes_equal(project_key, project_public_key, sizeof(project_public_key)))
         return -9;
+
+    static const uint8_t init_artifact_id[PROS_INIT_MANIFEST_ARTIFACT_ID_BYTES] = {
+        0x50u, 0x52u, 0x4fu, 0x53u, 0x45u, 0x4eu, 0x4au, 0x49u,
+        0x54u, 0x4fu, 0x53u, 0x49u, 0x4eu, 0x49u, 0x54u, 0x01u
+    };
+    struct pros_init_artifact_policy policy;
+    if (pros_init_artifact_policy_lookup(
+            init_artifact_id, project_key_id,
+            PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE, 1u,
+            0x03u, 0x04u, 0x09u, &policy) !=
+            PROS_INIT_ARTIFACT_POLICY_OK ||
+        policy.held_capability_ceiling != INIT_POLICY_HELD_CAPS ||
+        policy.delegable_capability_ceiling != INIT_POLICY_DELEGABLE_CAPS ||
+        policy.held_syscall_ceiling != INIT_POLICY_SYSCALLS ||
+        policy.delegable_syscall_ceiling != INIT_POLICY_SYSCALLS ||
+        policy.public_key != project_key)
+        return -10;
+    if (pros_init_artifact_policy_lookup(
+            unknown_key_id, project_key_id,
+            PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE, 1u,
+            0u, 0u, 0u, &policy) != PROS_INIT_ARTIFACT_POLICY_UNKNOWN)
+        return -11;
+    if (pros_init_artifact_policy_lookup(
+            init_artifact_id, project_key_id,
+            PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE, 1u,
+            0x20u, 0u, 0u, &policy) != PROS_INIT_ARTIFACT_POLICY_CAPS)
+        return -12;
+    if (pros_init_artifact_policy_lookup(
+            init_artifact_id, project_key_id,
+            PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE, 1u,
+            0u, 0x02u, 0u, &policy) != PROS_INIT_ARTIFACT_POLICY_CAPS)
+        return -13;
+    if (pros_init_artifact_policy_lookup(
+            init_artifact_id, project_key_id,
+            PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE, 1u,
+            0u, 0u, 0x40u, &policy) != PROS_INIT_ARTIFACT_POLICY_SYSCALLS)
+        return -14;
+    if (pros_init_artifact_policy_lookup(
+            init_artifact_id, unknown_key_id,
+            PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE, 1u,
+            0u, 0u, 0u, &policy) != PROS_INIT_ARTIFACT_POLICY_KEY)
+        return -15;
     return 0;
 }
