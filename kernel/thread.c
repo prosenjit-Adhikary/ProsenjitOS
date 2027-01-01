@@ -776,8 +776,7 @@ static int thread_kernel_stack_tlb_progress(
         registry->count == 0u ||
         registry->count > PROS_CPU_TOPOLOGY_MAX_CPUS ||
         current->logical_id >= registry->count ||
-        __atomic_load_n(&current->online, __ATOMIC_ACQUIRE) != 1u ||
-        __atomic_load_n(&current->ipi_ready, __ATOMIC_ACQUIRE) != 1u)
+        __atomic_load_n(&current->online, __ATOMIC_ACQUIRE) != 1u)
         return -1;
     ticket = &thread->kernel_stack_tlb_ticket;
     if (ticket->magic == 0u) {
@@ -786,7 +785,10 @@ static int thread_kernel_stack_tlb_progress(
             struct pros_cpu_local *cpu = &registry->cpus[i];
             if (__atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 1u)
                 continue;
-            if (__atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 1u)
+            /* The initiator performs its own INVLPG; every remote target must
+             * already be able to receive and retire the dedicated IPI vector. */
+            if (i != current->logical_id &&
+                __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 1u)
                 return -1;
             active_mask |= 1ULL << i;
         }
@@ -801,6 +803,9 @@ static int thread_kernel_stack_tlb_progress(
             return -1;
         initiator = ticket->initiator_cpu_id;
         active_mask = ticket->target_mask | (1ULL << initiator);
+        if (current->logical_id != initiator &&
+            __atomic_load_n(&current->ipi_ready, __ATOMIC_ACQUIRE) != 1u)
+            return -1;
     }
 
     for (uint32_t attempt = 0u; attempt < 4u; ++attempt) {
