@@ -105,8 +105,9 @@ int main(void)
 
     if (pthread_create(&second, 0, single_reader, 0) != 0)
         return 3;
-    while (!atomic_load_explicit(&context.second_started, memory_order_acquire))
-        ;
+    while (!atomic_load_explicit(&context.second_started, memory_order_acquire)) {
+        /* Wait until the second CPU has entered its config-read path. */
+    }
     nanosleep(&delay, 0);
 
     pthread_mutex_lock(&context.mutex);
