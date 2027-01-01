@@ -3,6 +3,8 @@
 
 #include <stdint.h>
 
+struct pros_process;
+
 #define PROS_APP_MANIFEST_VERSION 1u
 #define PROS_APP_ABI_MAJOR 1u
 #define PROS_APP_ABI_MINOR 0u
@@ -53,6 +55,11 @@ int pros_app_manifest_parse(const uint8_t *bytes, uint64_t length,
                             struct pros_app_manifest *manifest);
 int pros_app_manifest_verify(const struct pros_app_manifest *manifest,
                              const uint8_t *image, uint64_t image_length);
+/* Apply signed-file reputation/admission to an unpublished, initialized process. */
+int pros_app_manifest_admit(const struct pros_app_manifest *manifest,
+                            const uint8_t *image, uint64_t image_length,
+                            struct pros_process *process, uint64_t timestamp,
+                            uint64_t *quarantine_id);
 int pros_app_manifest_selftest(void);
 
 #endif
