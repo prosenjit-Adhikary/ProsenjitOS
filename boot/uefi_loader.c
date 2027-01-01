@@ -210,6 +210,16 @@ static const struct efi_guid GUID_ACPI20 =
 static const struct efi_guid GUID_ACPI10 =
     {0xeb9d2d30u,0x2d88u,0x11d3u,{0x9a,0x16,0x00,0x90,0x27,0x3f,0xc1,0x4d}};
 
+/*
+ * Force one DIR64 base-relocation entry into the PE32+ image. The rest of
+ * the loader is PIC/RIP-relative, but firmware may load this EFI application
+ * away from its preferred ImageBase. Keep this symbol in .data so the PE
+ * linker emits a valid relocation directory for firmware image rebasing.
+ */
+static EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, struct efi_system_table *st);
+__attribute__((used, section(".data")))
+static uintptr_t uefi_relocation_anchor = (uintptr_t)&efi_main;
+
 static void mem_copy(void *dst, const void *src, uint64_t n)
 {
     uint8_t *d = (uint8_t *)dst;
