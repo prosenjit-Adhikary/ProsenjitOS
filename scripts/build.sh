@@ -811,6 +811,23 @@ gcc -std=c11 -D_POSIX_C_SOURCE=200809L -O2 -Wall -Wextra -Werror \
     -Wl,--gc-sections -o "$BUILD/mkprosenjitfs"
 "$BUILD/mkprosenjitfs" "$NATIVE_DISK"
 
+# Build the offline signed-/init installer against the real kernel VFS,
+# ProsenjitFS, immutable trust store and Ed25519 verifier.
+gcc -std=c11 -D_POSIX_C_SOURCE=200809L -O2 -Wall -Wextra -Werror \
+    -ffunction-sections -fdata-sections -fno-builtin \
+    -I"$ROOT/kernel/include" -I"$ROOT/include" \
+    "$ROOT/tools/install_prosenjit_init.c" \
+    "$ROOT/kernel/vfs.c" "$ROOT/kernel/prosenjitfs.c" \
+    "$ROOT/kernel/init_manifest.c" "$ROOT/kernel/init_trust_store.c" \
+    "$ROOT/kernel/security_file.c" "$ROOT/kernel/security_signature.c" \
+    "$ROOT/kernel/sha512.c" "$ROOT/kernel/ed25519_field.c" \
+    "$ROOT/kernel/ed25519_point.c" "$ROOT/kernel/ed25519_scalar.c" \
+    -Wl,--gc-sections -Wl,-u,process_current -o "$BUILD/install_prosenjit_init"
+bash "$ROOT/scripts/test_install_prosenjit_init.sh" \
+    "$BUILD/install_prosenjit_init" "$NATIVE_DISK" "$BUILD"
+bash "$ROOT/scripts/test_install_prosenjit_init_positive.sh" \
+    "$ROOT/tools/install_prosenjit_init.c" "$NATIVE_DISK" "$BUILD"
+
 # Refuse special files and malformed regular files before any sector writes.
 # These tests use /dev/null and disposable files created inside BUILD only.
 NATIVE_DISK_SHA_BEFORE="$(sha256sum "$NATIVE_DISK" | awk '{print $1}')"
