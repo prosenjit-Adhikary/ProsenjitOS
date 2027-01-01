@@ -2142,17 +2142,19 @@ static int kernel_smp_teardown_rootfs_io_verify(uint32_t logical_id)
             return -2;
         if (iteration != 0u &&
             vfs_file_seek(&file, 0u) != PROS_VFS_OK) {
-            (void)vfs_file_close(&file);
+            if (kernel_smp_rootfs_close_retry(&file) != PROS_VFS_OK)
+                return -50; /* Do not reap a worker with a live stack handle. */
             return -3;
         }
         rc = kernel_smp_rootfs_write_retry(
             &file, expected, (uint32_t)sizeof(expected), &done);
         if (rc != PROS_VFS_OK || done != sizeof(expected)) {
-            (void)vfs_file_close(&file);
+            if (kernel_smp_rootfs_close_retry(&file) != PROS_VFS_OK)
+                return -50; /* Keep the owning worker alive on close failure. */
             return -4;
         }
         if (kernel_smp_rootfs_close_retry(&file) != PROS_VFS_OK)
-            return -5;
+            return -50;
 
         done = 0u;
         rc = kernel_smp_rootfs_open_retry(
@@ -2162,7 +2164,7 @@ static int kernel_smp_teardown_rootfs_io_verify(uint32_t logical_id)
         rc = kernel_smp_rootfs_read_retry(
             &file, actual, (uint32_t)sizeof(actual), &done);
         if (kernel_smp_rootfs_close_retry(&file) != PROS_VFS_OK)
-            return -8;
+            return -50;
         if (rc != PROS_VFS_OK || done != sizeof(expected))
             return -9;
         for (uint32_t i = 0u; i < sizeof(expected); ++i)
@@ -2394,6 +2396,12 @@ static int kernel_smp_runtime_process_teardown_verify(
                         serial_write("; stage=");
                         serial_hex64((uint64_t)(int64_t)io_error);
                         serial_write("\n");
+                        if (io_error == -50) {
+                            /* This AP still owns a stack-local VFS handle.
+                             * Do not terminate or reclaim its worker stack. */
+                            serial_write("ProsenjitOS: ERROR AP VFS handle close failed; refusing unsafe process teardown\n");
+                            for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
+                        }
                         preparation_rc = -12;
                         all_io_passed = 0u;
                         break;
