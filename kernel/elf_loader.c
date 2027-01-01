@@ -540,6 +540,76 @@ int pros_elf_authorized_snapshot_selftest(struct pros_process *process)
             PROSENJIT_USER_STACK_VA, &physical, &flags) == 0)
         return -7;
 
+    /*
+     * N-17 end-to-end: inject rollback-unmap failure through the authorized
+     * loader. It must poison the registered child, reject a second load, and
+     * retain the still-owned image mapping until the parent reaps the child.
+     */
+    {
+        struct pros_process poison_child;
+        struct pros_init_authorization poison_auth = {0};
+        struct pros_elf_load_result poison_result = {0};
+        uint8_t *poison_snapshot = 0;
+        uint64_t poison_stack = 0u, poison_physical = 0u, poison_flags = 0u;
+        int32_t poison_exit = -1;
+        static const uint64_t poison_pid = 0xE1F6u;
+
+        if (process_create(process, &poison_child, poison_pid,
+                           PROS_SECURITY_LIMITED) != 0)
+            return -8;
+        poison_stack = physical_page_alloc_user();
+        if (!poison_stack ||
+            address_space_map_user_page_owned(&poison_child.address_space,
+                PROSENJIT_USER_STACK_VA, poison_stack,
+                PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0) {
+            if (poison_stack)
+                physical_page_free(poison_stack);
+            (void)process_exit(&poison_child, -8);
+            (void)process_wait(process, poison_pid, &poison_exit);
+            return -9;
+        }
+        image[ELF_PAGE] = 0x90u;
+        image[ELF_PAGE + 1u] = 0xC3u;
+        poison_snapshot = (uint8_t *)kmalloc(image_size);
+        if (!poison_snapshot) {
+            (void)process_exit(&poison_child, -9);
+            (void)process_wait(process, poison_pid, &poison_exit);
+            return -10;
+        }
+        for (uint64_t i = 0u; i < image_size; ++i)
+            poison_snapshot[i] = image[i];
+        if (pros_init_manifest_test_issue_snapshot(
+                &poison_auth, &poison_child, image, poison_snapshot,
+                image_size) != 0) {
+            pros_elf_verified_snapshot_release(poison_snapshot, image_size);
+            (void)process_exit(&poison_child, -10);
+            (void)process_wait(process, poison_pid, &poison_exit);
+            return -11;
+        }
+        pros_elf_test_fail_next_rollback_unmap();
+        rc = pros_elf_load_init_authorized(&poison_child, image, image_size,
+                                           &poison_auth, &poison_result);
+        if (rc != PROS_ELF_EROLLBACK ||
+            process_exec_state(&poison_child) != PROS_EXEC_POISONED ||
+            process_exec_load_begin(&poison_child) == 0 ||
+            address_space_translate_user(&poison_child.address_space,
+                ELF_TEST_CODE_VA, &poison_physical, &poison_flags) != 0 ||
+            !(poison_flags & PROSENJIT_PAGE_USER)) {
+            __atomic_store_n(&poison_child.exec_state, PROS_EXEC_EMPTY,
+                             __ATOMIC_RELEASE);
+            (void)process_exit(&poison_child, -11);
+            (void)process_wait(process, poison_pid, &poison_exit);
+            return -12;
+        }
+        /* Test-only reset permits ordinary reap; production POISONED is terminal. */
+        __atomic_store_n(&poison_child.exec_state, PROS_EXEC_EMPTY,
+                         __ATOMIC_RELEASE);
+        if (process_exit(&poison_child, 0) != 0 ||
+            process_wait(process, poison_pid, &poison_exit) != 0 ||
+            poison_exit != 0)
+            return -13;
+    }
+
     return 0;
 }
 #endif
