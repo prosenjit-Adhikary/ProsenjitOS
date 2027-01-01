@@ -251,6 +251,28 @@ static int align_up64(uint64_t v, uint64_t a, uint64_t *out)
     *out = t & ~(a - 1u);
     return 1;
 }
+static int elf_entry_is_executable(
+    const struct elf64_header *header,
+    const struct elf64_phdr *program_headers,
+    uint32_t program_count)
+{
+    if (!header || !program_headers || !header->entry ||
+        header->entry >= EFI_EARLY_LIMIT || !program_count ||
+        program_count > 128u)
+        return 0;
+
+    for (uint32_t i = 0u; i < program_count; ++i) {
+        const struct elf64_phdr *ph = &program_headers[i];
+        uint64_t end;
+        if (ph->type != 1u || !(ph->flags & 1u) || !ph->memsz ||
+            ph->vaddr != ph->paddr || ph->paddr >= EFI_EARLY_LIMIT ||
+            !add64(ph->paddr, ph->memsz, &end) || end > EFI_EARLY_LIMIT)
+            continue;
+        if (header->entry >= ph->paddr && header->entry < end)
+            return 1;
+    }
+    return 0;
+}
 static int guid_equal(const struct efi_guid *a, const struct efi_guid *b)
 {
     if (!a || !b || a->a != b->a || a->b != b->b || a->c != b->c) return 0;
@@ -440,6 +462,11 @@ static EFI_STATUS load_kernel(struct efi_context *c,const uint8_t *bytes,
         !find_uefi_entry(bytes,size,h,&entry))
         return EFI_LOAD_ERROR;
     const struct elf64_phdr *ph=(const struct elf64_phdr *)(const void *)(bytes+h->phoff);
+    /* The ELF-declared entry and the private EFI transition symbol are
+     * separate control-flow boundaries. Both must land in executable,
+     * identity-addressed PT_LOAD memory before any page is allocated. */
+    if (!elf_entry_is_executable(h, ph, h->phnum))
+        return EFI_LOAD_ERROR;
     for (uint32_t i=0;i<h->phnum;i++) {
         uint64_t end,rounded,page_start,page_end,pages,address;
         if (ph[i].type!=1u)
