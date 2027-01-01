@@ -20,6 +20,7 @@ struct pkg_service {
 static struct pkg_service package_service;
 static struct pros_pkg_workspace package_workspace;
 static volatile uint32_t package_service_state;
+static volatile uint32_t package_service_failure_stage;
 
 static void pkg_zero(void *dst, uint64_t n) {
     uint8_t *p=(uint8_t *)dst;
@@ -152,7 +153,7 @@ static int pkg_ensure_dir(struct pros_vfs_mount *m,const char *path,uint16_t mod
        vfs_kernel_chmod(m,path,mode)!=PROS_VFS_OK) return PROS_VFS_EPERM;
     return PROS_VFS_OK;
 }
-static int pkg_prepare_store(struct pros_vfs_mount *m) {
+static int pkg_prepare_store(struct pros_vfs_mount *m, volatile uint32_t *stage_out) {
     static const struct { const char *path; uint16_t mode; } dirs[]={
         {"/var",0755u},{"/var/lib",0755u},{"/var/lib/prosenjit",0755u},
         {PKG_STORE_ROOT,0700u}
@@ -171,14 +172,19 @@ int pros_pkg_service_init(void) {
         return expected==PKG_SERVICE_INITIALIZING?PROS_PKG_SERVICE_ESTATE:PROS_PKG_SERVICE_EIO;
     }
     pkg_zero(&package_service,sizeof(package_service));
+    __atomic_store_n(&package_service_failure_stage,0u,__ATOMIC_RELEASE);
     pkg_zero(&package_workspace,sizeof(package_workspace));
+    __atomic_store_n(&package_service_failure_stage,1u,__ATOMIC_RELEASE);
     rc=pros_rootfs_snapshot_acquire(&package_service.snapshot);
     if(rc!=PROS_ROOTFS_OK) goto fail;
     m=package_service.snapshot.mount;
     if(!m || m->type!=PROS_FS_PROSENJIT || m->read_only || !m->device || !m->device->flush) {
+        __atomic_store_n(&package_service_failure_stage,2u,__ATOMIC_RELEASE);
         rc=PROS_PKG_SERVICE_ENOTSUP; goto fail;
     }
-    rc=pkg_prepare_store(m); if(rc!=PROS_VFS_OK) goto fail;
+    rc=pkg_prepare_store(m,&package_service_failure_stage);
+    if(rc!=PROS_VFS_OK) goto fail;
+    __atomic_store_n(&package_service_failure_stage,30u,__ATOMIC_RELEASE);
     package_service.scratch=kmalloc(PROS_PKG_SERVICE_FILE_MAX);
     if(!package_service.scratch) { rc=PROS_PKG_SERVICE_EIO; goto fail; }
     package_workspace.scratch=package_service.scratch;
@@ -196,8 +202,10 @@ int pros_pkg_service_init(void) {
     package_service.manager.ws=&package_workspace;
     package_service.manager.root=PKG_STORE_ROOT;
     package_service.initialized=1u;
+    __atomic_store_n(&package_service_failure_stage,40u,__ATOMIC_RELEASE);
     rc=pros_pkg_recover(&package_service.manager);
     if(rc!=PROS_PKG_OK) goto fail;
+    __atomic_store_n(&package_service_failure_stage,0u,__ATOMIC_RELEASE);
     __atomic_store_n(&package_service_state,PKG_SERVICE_READY,__ATOMIC_RELEASE);
     return PROS_PKG_SERVICE_OK;
 fail:
@@ -207,6 +215,7 @@ fail:
     __atomic_store_n(&package_service_state,PKG_SERVICE_FAILED,__ATOMIC_RELEASE);
     return rc==PROS_PKG_SERVICE_ENOTSUP?PROS_PKG_SERVICE_ENOTSUP:PROS_PKG_SERVICE_EIO;
 }
+uint32_t pros_pkg_service_failure_stage(void) { return __atomic_load_n(&package_service_failure_stage,__ATOMIC_ACQUIRE); }
 int pros_pkg_service_status(void) {
     uint32_t s=__atomic_load_n(&package_service_state,__ATOMIC_ACQUIRE);
     return s==PKG_SERVICE_READY?PROS_PKG_SERVICE_OK:

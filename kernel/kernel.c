@@ -4956,7 +4956,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 if (package_rc == PROS_PKG_SERVICE_OK) {
                     serial_write("ProsenjitOS: native package VFS store ready; publisher trust is fail-closed until provisioned\n");
                 } else {
-                    serial_write("ProsenjitOS: native package service disabled; rc=");
+                    serial_write("ProsenjitOS: native package service disabled; stage=");
+                    serial_hex64(pros_pkg_service_failure_stage());
+                    serial_write("; rc=");
                     serial_hex64((uint64_t)(int64_t)package_rc);
                     serial_write("\n");
                 }
