@@ -522,6 +522,203 @@ int pros_app_manifest_verify(const struct pros_app_manifest *manifest,
         ? PROS_APP_MANIFEST_OK : PROS_APP_MANIFEST_ESIGNATURE;
 }
 
+#define PROS_APP_AUTH_SLOTS 8u
+struct pros_app_auth_record {
+    uint64_t id;
+    const struct pros_process *process;
+    const uint8_t *source_image;
+    uint8_t *verified_snapshot;
+    uint64_t image_length;
+    uint8_t digest[PROS_FILE_SHA256_BYTES];
+    uint32_t active;
+};
+static struct pros_app_auth_record pros_app_auth_records[PROS_APP_AUTH_SLOTS];
+static volatile uint32_t pros_app_auth_lock;
+static uint64_t pros_app_auth_next_id = 1u;
+
+static void pros_app_auth_lock_acquire(void)
+{
+    while (__atomic_exchange_n(&pros_app_auth_lock, 1u, __ATOMIC_ACQUIRE) != 0u) {
+        while (__atomic_load_n(&pros_app_auth_lock, __ATOMIC_RELAXED) != 0u) { }
+    }
+}
+static void pros_app_auth_lock_release(void)
+{
+    __atomic_store_n(&pros_app_auth_lock, 0u, __ATOMIC_RELEASE);
+}
+static void pros_app_auth_record_clear(struct pros_app_auth_record *record)
+{
+    record->id = 0u;
+    record->process = 0;
+    record->source_image = 0;
+    record->verified_snapshot = 0;
+    record->image_length = 0u;
+    for (uint32_t i = 0u; i < PROS_FILE_SHA256_BYTES; ++i)
+        record->digest[i] = 0u;
+    record->active = 0u;
+}
+static void pros_app_auth_snapshot_free(uint8_t *snapshot, uint64_t length)
+{
+    if (!snapshot)
+        return;
+    volatile uint8_t *bytes = (volatile uint8_t *)snapshot;
+    for (uint64_t i = 0u; i < length; ++i)
+        bytes[i] = 0u;
+    __asm__ volatile ("" : : "r"(snapshot) : "memory");
+    kfree(snapshot);
+}
+
+void pros_app_authorization_clear(
+    struct pros_app_authorization *authorization)
+{
+    const struct pros_process *retained_process = 0;
+    uint8_t *snapshot = 0;
+    uint64_t snapshot_length = 0u;
+    if (!authorization)
+        return;
+    uint64_t id = __atomic_exchange_n(&authorization->id, 0u, __ATOMIC_ACQ_REL);
+    if (!id)
+        return;
+    pros_app_auth_lock_acquire();
+    for (uint32_t i = 0u; i < PROS_APP_AUTH_SLOTS; ++i) {
+        struct pros_app_auth_record *record = &pros_app_auth_records[i];
+        if (record->active && record->id == id) {
+            retained_process = record->process;
+            snapshot = record->verified_snapshot;
+            snapshot_length = record->image_length;
+            pros_app_auth_record_clear(record);
+            break;
+        }
+    }
+    pros_app_auth_lock_release();
+    /* Never free or release an object while the authorization lock is held. */
+    pros_app_auth_snapshot_free(snapshot, snapshot_length);
+    if (retained_process)
+        (void)object_release((struct pros_object *)&retained_process->object);
+}
+
+int pros_app_manifest_authorize(
+    const struct pros_app_manifest *manifest, struct pros_process *process,
+    const uint8_t *image, uint64_t image_length,
+    struct pros_app_authorization *authorization)
+{
+    struct pros_app_manifest verified;
+    uint8_t *snapshot;
+    uint8_t digest[PROS_FILE_SHA256_BYTES];
+    if (!authorization || !process || !image || image_length == 0u ||
+        image_length > PROS_APP_MANIFEST_MAX_IMAGE_BYTES)
+        return PROS_APP_MANIFEST_EINVAL;
+    pros_app_authorization_clear(authorization);
+
+    int rc = pros_app_manifest_verify(manifest, image, image_length);
+    if (rc != PROS_APP_MANIFEST_OK)
+        return rc;
+    if (!manifest->canonical_bytes ||
+        pros_app_manifest_parse(manifest->canonical_bytes,
+            PROS_APP_MANIFEST_BYTES, &verified) != PROS_APP_MANIFEST_OK)
+        return PROS_APP_MANIFEST_EINVAL;
+
+    snapshot = (uint8_t *)kmalloc(image_length);
+    if (!snapshot)
+        return PROS_APP_MANIFEST_EADMISSION;
+    for (uint64_t i = 0u; i < image_length; ++i)
+        snapshot[i] = image[i];
+    pros_sha256(snapshot, image_length, digest);
+
+    if (process_authorization_retain(process) != 0) {
+        pros_app_auth_snapshot_free(snapshot, image_length);
+        return PROS_APP_MANIFEST_EADMISSION;
+    }
+
+    pros_app_auth_lock_acquire();
+    uint32_t slot = PROS_APP_AUTH_SLOTS;
+    for (uint32_t i = 0u; i < PROS_APP_AUTH_SLOTS; ++i) {
+        if (!pros_app_auth_records[i].active) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot == PROS_APP_AUTH_SLOTS || pros_app_auth_next_id == 0u ||
+        pros_app_auth_next_id == UINT64_MAX) {
+        pros_app_auth_lock_release();
+        (void)object_release(&process->object);
+        pros_app_auth_snapshot_free(snapshot, image_length);
+        return PROS_APP_MANIFEST_EADMISSION;
+    }
+
+    uint64_t id = pros_app_auth_next_id++;
+    struct pros_app_auth_record *record = &pros_app_auth_records[slot];
+    record->id = id;
+    record->process = process;
+    record->source_image = image;
+    record->verified_snapshot = snapshot;
+    record->image_length = image_length;
+    for (uint32_t i = 0u; i < PROS_FILE_SHA256_BYTES; ++i)
+        record->digest[i] = digest[i];
+    record->active = 1u;
+    __atomic_store_n(&authorization->id, id, __ATOMIC_RELEASE);
+    pros_app_auth_lock_release();
+    return PROS_APP_MANIFEST_OK;
+}
+
+int pros_app_authorization_consume(
+    struct pros_app_authorization *authorization,
+    const struct pros_process *process, const uint8_t *source_image,
+    uint64_t image_length, const uint8_t **verified_image_out,
+    uint64_t *verified_length_out)
+{
+    struct pros_app_auth_record copy = {0};
+    if (verified_image_out)
+        *verified_image_out = 0;
+    if (verified_length_out)
+        *verified_length_out = 0u;
+    if (!authorization || !verified_image_out || !verified_length_out)
+        return 0;
+
+    uint64_t id = __atomic_exchange_n(&authorization->id, 0u, __ATOMIC_ACQ_REL);
+    if (!id)
+        return 0;
+    int found = 0;
+    pros_app_auth_lock_acquire();
+    for (uint32_t i = 0u; i < PROS_APP_AUTH_SLOTS; ++i) {
+        if (pros_app_auth_records[i].active &&
+            pros_app_auth_records[i].id == id) {
+            copy = pros_app_auth_records[i];
+            pros_app_auth_record_clear(&pros_app_auth_records[i]);
+            found = 1;
+            break;
+        }
+    }
+    pros_app_auth_lock_release();
+    if (!found)
+        return 0;
+
+    int valid = process && copy.process == process &&
+        source_image && copy.source_image == source_image &&
+        image_length != 0u && copy.image_length == image_length &&
+        copy.verified_snapshot != 0;
+    if (valid) {
+        uint8_t source_digest[PROS_FILE_SHA256_BYTES];
+        uint8_t snapshot_digest[PROS_FILE_SHA256_BYTES];
+        pros_sha256(source_image, image_length, source_digest);
+        pros_sha256(copy.verified_snapshot, image_length, snapshot_digest);
+        valid = bytes_equal(source_digest, copy.digest, sizeof(source_digest)) &&
+                bytes_equal(snapshot_digest, copy.digest, sizeof(snapshot_digest));
+    }
+
+    if (!valid) {
+        pros_app_auth_snapshot_free(copy.verified_snapshot, copy.image_length);
+        if (copy.process)
+            (void)object_release((struct pros_object *)&copy.process->object);
+        return 0;
+    }
+
+    /* The caller owns both the verified snapshot and retained process ref. */
+    *verified_image_out = copy.verified_snapshot;
+    *verified_length_out = copy.image_length;
+    return 1;
+}
+
 int pros_app_manifest_admit(const struct pros_app_manifest *manifest,
                             const uint8_t *image, uint64_t image_length,
                             struct pros_process *process, uint64_t timestamp,
