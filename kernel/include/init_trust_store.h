@@ -28,6 +28,8 @@ int pros_init_trust_key_lookup(
     enum pros_init_key_purpose purpose,
     const uint8_t **public_key);
 
+#if defined(PROSENJIT_TEST_BOOT)
 int pros_init_trust_store_selftest(void);
+#endif
 
 #endif
