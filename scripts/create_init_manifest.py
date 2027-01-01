@@ -1,49 +1,30 @@
 #!/usr/bin/env python3
-"""Create and locally verify a ProsenjitOS v2 INIT_IMAGE execution manifest."""
+"""Create and locally verify a ProsenjitOS v2 Ed25519 execution manifest."""
 from __future__ import annotations
 
 import argparse
 import hashlib
 import os
-import re
 import struct
 import subprocess
 import tempfile
 from pathlib import Path
 
 MAGIC = b"PROSINIT"
-VERSION = 2
-PURPOSE_INIT_IMAGE = 1
-ALGORITHM_ED25519 = 1
 PREFIX_BYTES = 128
 MANIFEST_BYTES = 192
-MAX_IMAGE_BYTES = 64 * 1024 * 1024
-DOMAIN = b"ProsenjitOS:execution-manifest:v2:INIT_IMAGE\0"
-KEY_ID_BYTES = 16
 ARTIFACT_ID_BYTES = 16
-U64_MAX = (1 << 64) - 1
+CAPABILITY_RIGHTS_ALL = 0x3F
+SYSCALL_POLICY_ALL = 0xFF
+MAX_IMAGE_BYTES = 64 * 1024 * 1024
+PURPOSES = {
+    "INIT_IMAGE": 1,
+    "NATIVE_APP": 2,
+    "DRIVER": 3,
+    "PACKAGE": 4,
+}
+DOMAIN_PREFIX = b"ProsenjitOS:execution-manifest:v2:"
 ED25519_SPKI_PREFIX = bytes.fromhex("302a300506032b6570032100")
-
-
-def parse_u64(value: str) -> int:
-    """Parse a decimal or 0x-prefixed unsigned 64-bit mask/sequence."""
-    try:
-        parsed = int(value, 0)
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError("expected a decimal or 0x-prefixed integer") from exc
-    if not 0 <= parsed <= U64_MAX:
-        raise argparse.ArgumentTypeError("value must fit an unsigned 64-bit integer")
-    return parsed
-
-
-def parse_fixed_hex(value: str, length: int, label: str) -> bytes:
-    if not re.fullmatch(r"[0-9a-fA-F]{%d}" % (length * 2), value):
-        raise ValueError("%s must be exactly %d hexadecimal characters" %
-                         (label, length * 2))
-    raw = bytes.fromhex(value)
-    if not any(raw):
-        raise ValueError("%s must not be all zero" % label)
-    return raw
 
 
 def openssl(*args: str) -> None:
@@ -64,32 +45,36 @@ def openssl(*args: str) -> None:
 
 def make_prefix(image: bytes, key_id: bytes, artifact_id: bytes,
                 held_capabilities: int, syscalls: int,
-                major: int, minor: int, sequence: int) -> bytes:
+                major: int, minor: int, sequence: int, purpose: int) -> bytes:
     if not image or len(image) > MAX_IMAGE_BYTES:
         raise ValueError("image must be 1 byte to 64 MiB")
-    if len(key_id) != KEY_ID_BYTES or not any(key_id):
+    if len(key_id) != 16 or not any(key_id):
         raise ValueError("key ID must be 16 nonzero bytes")
     if len(artifact_id) != ARTIFACT_ID_BYTES or not any(artifact_id):
         raise ValueError("artifact ID must be 16 nonzero bytes")
-    for label, value in (("held capabilities", held_capabilities),
-                         ("syscalls", syscalls), ("release sequence", sequence)):
-        if not isinstance(value, int) or not 0 <= value <= U64_MAX:
-            raise ValueError("%s must fit an unsigned 64-bit integer" % label)
+    if not 0 <= held_capabilities <= 0xFFFFFFFFFFFFFFFF or (
+            held_capabilities & ~CAPABILITY_RIGHTS_ALL):
+        raise ValueError("held capability request contains unknown bits")
+    if not 0 <= syscalls <= 0xFFFFFFFFFFFFFFFF or (
+            syscalls & ~SYSCALL_POLICY_ALL):
+        raise ValueError("syscall request contains unknown bits")
     if major != 1 or minor != 0:
         raise ValueError("unsupported init ABI; this kernel supports ABI 1.0 only")
-    if sequence == 0:
-        raise ValueError("release sequence must be nonzero")
+    if not 1 <= sequence <= 0xFFFFFFFFFFFFFFFF:
+        raise ValueError("release sequence must be nonzero uint64")
+    if purpose not in PURPOSES.values():
+        raise ValueError("unsupported execution purpose")
 
     prefix = bytearray(PREFIX_BYTES)
     prefix[:8] = MAGIC
-    struct.pack_into("<HHIHH", prefix, 8, VERSION, MANIFEST_BYTES,
-                     MANIFEST_BYTES, ALGORITHM_ED25519, PURPOSE_INIT_IMAGE)
+    struct.pack_into("<HHIHH", prefix, 8, 2, MANIFEST_BYTES,
+                     MANIFEST_BYTES, 1, purpose)
     struct.pack_into("<QIIQ", prefix, 20, len(image), major, minor, sequence)
     prefix[44:60] = key_id
     prefix[60:92] = hashlib.sha256(image).digest()
     prefix[92:108] = artifact_id
     struct.pack_into("<QQ", prefix, 108, held_capabilities, syscalls)
-    # Bytes 124..127 are reserved and remain canonical zeroes.
+    # Bytes 124..127 are reserved and remain zero.
     return bytes(prefix)
 
 
@@ -135,14 +120,15 @@ def create(args: argparse.Namespace) -> None:
     key = Path(args.private_key)
     if not key.is_file():
         raise ValueError("private key file does not exist")
-
-    key_id = parse_fixed_hex(args.key_id, KEY_ID_BYTES, "key ID")
-    artifact_id = parse_fixed_hex(args.artifact_id, ARTIFACT_ID_BYTES,
-                                  "artifact ID")
+    key_id = bytes.fromhex(args.key_id)
+    purpose = PURPOSES[args.purpose]
+    artifact_id = bytes.fromhex(args.artifact_id)
     prefix = make_prefix(
-        image, key_id, artifact_id, args.held_capabilities, args.syscalls,
-        args.abi_major, args.abi_minor, args.release_sequence,
+        image, key_id, artifact_id, args.held_capabilities,
+        args.syscalls, args.abi_major, args.abi_minor,
+        args.release_sequence, purpose
     )
+    domain = DOMAIN_PREFIX + args.purpose.encode("ascii") + b"\0"
 
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -155,29 +141,27 @@ def create(args: argparse.Namespace) -> None:
         signature_file = work / "signature"
         public_pem_file = work / "public.pem"
         public_der_file = work / "public.der"
+        message_file.write_bytes(domain + prefix)
 
-        # Derive and bind the public key before using the private key to sign.
-        openssl("pkey", "-in", str(key), "-pubout", "-out", str(public_pem_file))
-        openssl("pkey", "-in", str(key), "-pubout", "-outform", "DER",
-                "-out", str(public_der_file))
-        public_der = public_der_file.read_bytes()
-        if (len(public_der) != len(ED25519_SPKI_PREFIX) + 32 or
-                not public_der.startswith(ED25519_SPKI_PREFIX)):
-            raise ValueError("private key is not an Ed25519 key")
-        public_raw = public_der[len(ED25519_SPKI_PREFIX):]
-        expected_key_id = hashlib.sha256(public_raw).digest()[:KEY_ID_BYTES]
-        if key_id != expected_key_id:
-            raise ValueError(
-                "key ID must equal the first 16 bytes of SHA-256(public key): "
-                + expected_key_id.hex()
-            )
-
-        message_file.write_bytes(DOMAIN + prefix)
         openssl("pkeyutl", "-sign", "-rawin", "-inkey", str(key),
                 "-in", str(message_file), "-out", str(signature_file))
         signature = signature_file.read_bytes()
         if len(signature) != 64:
             raise ValueError("key did not produce a 64-byte Ed25519 signature")
+
+        openssl("pkey", "-in", str(key), "-pubout", "-out", str(public_pem_file))
+        openssl("pkey", "-in", str(key), "-pubout", "-outform", "DER",
+                "-out", str(public_der_file))
+        public_der = public_der_file.read_bytes()
+        if len(public_der) != len(ED25519_SPKI_PREFIX) + 32 or not public_der.startswith(ED25519_SPKI_PREFIX):
+            raise ValueError("private key is not an Ed25519 key")
+        public_raw = public_der[len(ED25519_SPKI_PREFIX):]
+        expected_key_id = hashlib.sha256(public_raw).digest()[:16]
+        if key_id != expected_key_id:
+            raise ValueError(
+                "key ID must equal the first 16 bytes of SHA-256(public key): "
+                + expected_key_id.hex()
+            )
 
         openssl("pkeyutl", "-verify", "-rawin", "-pubin", "-inkey",
                 str(public_pem_file), "-in", str(message_file),
@@ -188,12 +172,13 @@ def create(args: argparse.Namespace) -> None:
             raise ValueError("internal manifest length invariant failed")
         publish_manifest(output, manifest, args.force)
 
-    print("Created and locally verified 192-byte v2 init.manifest: " + str(output))
-    print("Image SHA-256: " + hashlib.sha256(image).hexdigest())
+    print("Created and locally verified 192-byte v2 execution manifest: " + str(output))
     print("Artifact ID: " + artifact_id.hex())
+    print("Held capabilities: 0x%08x" % args.held_capabilities)
+    print("Requested syscalls: 0x%016x" % args.syscalls)
+    print("Image SHA-256: " + hashlib.sha256(image).hexdigest())
     print("Key ID: " + key_id.hex())
-    print("Held capability request: 0x%016x" % args.held_capabilities)
-    print("Syscall request: 0x%016x" % args.syscalls)
+    print("Ed25519 public key (raw 32-byte hex): " + public_raw.hex())
     print("Keep the private key offline; only public key and key ID may be provisioned.")
 
 
@@ -203,14 +188,15 @@ def main() -> int:
     parser.add_argument("--private-key", required=True,
                         help="offline owner-controlled Ed25519 PEM key")
     parser.add_argument("--key-id", required=True,
-                        help="32 hex characters (SHA-256 of raw public key, truncated)")
+                        help="32 hex characters (16 bytes)")
     parser.add_argument("--artifact-id", required=True,
-                        help="32 hex characters naming a kernel-authorized artifact")
-    parser.add_argument("--held-capabilities", type=parse_u64, default=0,
-                        help="requested held capability mask (decimal or 0x hex; default 0)")
-    parser.add_argument("--syscalls", type=parse_u64, default=0,
-                        help="requested syscall mask (decimal or 0x hex; default 0)")
-    parser.add_argument("--release-sequence", required=True, type=parse_u64)
+                        help="32 hex characters (immutable 16-byte artifact identity)")
+    parser.add_argument("--held-capabilities", type=lambda value: int(value, 0),
+                        default=0, help="requested held capability mask (default: none)")
+    parser.add_argument("--syscalls", type=lambda value: int(value, 0),
+                        default=0, help="requested syscall mask (default: none)")
+    parser.add_argument("--release-sequence", required=True, type=int)
+    parser.add_argument("--purpose", choices=tuple(PURPOSES), default="INIT_IMAGE")
     parser.add_argument("--abi-major", type=int, default=1)
     parser.add_argument("--abi-minor", type=int, default=0)
     parser.add_argument("--output", default="init.manifest")
