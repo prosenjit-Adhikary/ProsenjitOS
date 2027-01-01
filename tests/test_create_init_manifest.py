@@ -67,7 +67,7 @@ class ManifestToolTests(unittest.TestCase):
         message.write_bytes(
             b"ProsenjitOS:execution-manifest:v2:INIT_IMAGE\0" + manifest[:128]
         )
-        signature.write_bytes(manifest[96:])
+        signature.write_bytes(manifest[128:])
         subprocess.run(["openssl", "pkey", "-in", str(self.key),
                         "-pubout", "-out", str(public)], check=True, capture_output=True)
         subprocess.run(["openssl", "pkeyutl", "-verify", "-rawin", "-pubin",
