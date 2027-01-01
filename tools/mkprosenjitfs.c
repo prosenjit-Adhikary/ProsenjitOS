@@ -341,12 +341,12 @@ int main(int argc, char **argv)
     }
 
     struct pros_prosenjitfs_superblock sb;
-    if (block_device_read(&partition, 0u, 1u, mbr) != PROS_BLOCK_OK) {
+    if (block_device_read(&partition, 0u, 1u, sector) != PROS_BLOCK_OK) {
         fprintf(stderr, "cannot read formatted ProsenjitFS superblock\n");
         close(fd);
         return 1;
     }
-    memcpy(&sb, mbr, sizeof(sb));
+    memcpy(&sb, sector, sizeof(sb));
     if (memcmp(sb.magic, PROSENJITFS_MAGIC, PROSENJITFS_MAGIC_LEN) != 0 ||
         sb.version != PROSENJITFS_VERSION ||
         sb.block_size != SECTOR_SIZE ||
