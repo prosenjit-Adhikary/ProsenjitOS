@@ -6618,7 +6618,8 @@ int prosenjitfs_write_inode(struct pros_prosenjitfs *fs,
 {
     int rc;
 
-    if (!fs || !inode)
+    /* Reject corrupt geometry before the global consistency preflight. */
+    if (!fs || !inode || !pfs_block_size_valid(fs->sb.block_size))
         return PROSENJITFS_EINVAL;
     rc = pfs_io_lock(fs);
     if (rc != PROSENJITFS_OK)
