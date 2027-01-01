@@ -447,6 +447,7 @@ static int install_files(struct pros_prosenjitfs *fs,
 {
     int final_init = 0, final_manifest = 0;
     int temp_init = 0, temp_manifest = 0;
+    int published_manifest = 0;
     enum pros_vfs_node_type type = PROS_VFS_NODE_UNKNOWN;
     int rc;
 
@@ -526,13 +527,16 @@ static int install_files(struct pros_prosenjitfs *fs,
             return rc;
         temp_manifest = 0;
         final_manifest = 1;
+        published_manifest = 1;
     }
     if (temp_init) {
         rc = vfs_kernel_rename(&fs->mount, INIT_STAGING_PATH, INIT_PATH);
         if (rc != PROS_VFS_OK) {
-            int rollback_rc = cleanup_vfs_path(fs, MANIFEST_PATH);
+            int rollback_rc = PROS_VFS_OK;
+            if (published_manifest)
+                rollback_rc = cleanup_vfs_path(fs, MANIFEST_PATH);
             fprintf(stderr,
-                    "failed to publish /init (%d); manifest rollback=%d\n",
+                    "failed to publish /init (%d); newly-published manifest rollback=%d\n",
                     rc, rollback_rc);
             return rc;
         }
