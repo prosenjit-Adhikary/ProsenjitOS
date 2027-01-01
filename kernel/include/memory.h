@@ -32,6 +32,8 @@ int physical_memory_extent_managed_pages(uint64_t physical_base,
                                          uint64_t *managed_count);
 int physical_page_is_user_mappable(uint64_t physical_address);
 void physical_page_free(uint64_t physical_address);
+/* Checked variant for teardown paths that must retain ownership on failure. */
+int physical_page_free_checked(uint64_t physical_address);
 uint64_t physical_memory_total_pages(void);
 uint64_t physical_memory_free_pages(void);
 uint64_t physical_memory_failed_allocations(void);

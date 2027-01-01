@@ -7,6 +7,7 @@ HEADER="$ROOT/kernel/include/paging.h"
 ADDRESS="$ROOT/kernel/address_space.c"
 ADDRESS_HEADER="$ROOT/kernel/include/address_space.h"
 PROCESS="$ROOT/kernel/process.c"
+MEMORY="$ROOT/kernel/memory.c"
 
 require() {
   local file="$1" needle="$2"
@@ -26,8 +27,11 @@ reject() {
 
 require "$PAGING" 'static struct pros_ticket_lock paging_lock = PROS_TICKET_LOCK_INITIALIZER;'
 require "$PAGING" 'paging_lock -> pmm_lock'
-require "$PAGING" 'static void paging_unmap_page_internal(uint64_t virtual_address);'
-require "$PAGING" 'static void paging_unmap_page_internal(uint64_t virtual_address) {'
+require "$PAGING" 'static int paging_unmap_page_internal(uint64_t virtual_address);'
+require "$PAGING" 'static int paging_unmap_page_internal(uint64_t virtual_address) {'
+require "$PAGING" 'int paging_unmap_page_checked(uint64_t virtual_address)'
+require "$MEMORY" 'static struct pros_ticket_lock pmm_lock = PROS_TICKET_LOCK_INITIALIZER;'
+require "$MEMORY" 'int physical_page_free_checked(uint64_t physical_address)'
 require "$PAGING" 'pros_ticket_lock_acquire(&paging_lock)'
 require "$PAGING" 'pros_ticket_lock_release(&paging_lock, irq)'
 require "$PAGING" 'static int paging_map_page_impl('
@@ -90,6 +94,7 @@ pairs = {
     "paging_map_firmware_reserved_region": "paging_map_firmware_reserved_region_impl",
     "paging_translate": "paging_translate_impl",
     "paging_query_page": "paging_query_page_impl",
+    "paging_unmap_page_checked": "paging_unmap_page_internal",
 }
 
 def function_body(name: str) -> str:
@@ -223,4 +228,41 @@ if "active_cpu_mask" not in destroy:
     raise SystemExit("address-space destroy does not reject active CPUs")
 
 print("Per-address-space lock/residency contracts passed.")
+PY
+
+python3 - "$MEMORY" <<'PY'
+import pathlib
+import sys
+
+source = pathlib.Path(sys.argv[1]).read_text()
+
+def body(name: str) -> str:
+    pos = source.find(name + "(")
+    if pos < 0:
+        raise SystemExit(f"missing PMM checked wrapper: {name}")
+    brace = source.find("{", pos)
+    if brace < 0:
+        raise SystemExit(f"missing PMM checked wrapper body: {name}")
+    depth = 0
+    for index in range(brace, len(source)):
+        if source[index] == "{":
+            depth += 1
+        elif source[index] == "}":
+            depth -= 1
+            if depth == 0:
+                return source[brace:index + 1]
+    raise SystemExit(f"unterminated PMM checked wrapper: {name}")
+
+free = body("physical_page_free_checked")
+acquire = free.find("pros_ticket_lock_acquire(&pmm_lock)")
+call = free.find("physical_page_free_impl(")
+release = free.find("pros_ticket_lock_release(&pmm_lock")
+if min(acquire, call, release) < 0 or not (acquire < call < release):
+    raise SystemExit("physical_page_free_checked must hold pmm_lock around the checked implementation")
+
+legacy = body("physical_page_free")
+if "(void)physical_page_free_checked(physical_address)" not in legacy:
+    raise SystemExit("legacy physical_page_free must delegate to the checked API")
+
+print("Checked PMM free lock contract passed.")
 PY

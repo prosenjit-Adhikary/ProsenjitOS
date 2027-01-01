@@ -24,6 +24,7 @@ def check_log(vcpus: int, path: Path) -> None:
         "ProsenjitOS: paging deep invariant self-test passed",
         "ProsenjitOS: process lifecycle/parent/exit-wait test passed",
         "ProsenjitOS: process-exit IPC waiter cleanup regression passed",
+        "ProsenjitOS: SMP execution-trust N-18b/c real multi-CPU winner-order race tests passed",
         "ProsenjitOS: IPC wait-queue block/wakeup test passed",
         "ProsenjitOS: IPC waiter cancellation and wake recovery regression passed",
         "ProsenjitOS: security runtime verification passed (process policy + kernel W^X/NX)",
@@ -41,6 +42,7 @@ def check_log(vcpus: int, path: Path) -> None:
         "ProsenjitOS: CPL3 user-visible handoff probe published; process-local counter=0",
         "ProsenjitOS: CPL3 spare process worker queued after AP admission; runnable worker reserve=0x0000000000000001",
         f"ProsenjitOS: SMP multi-CPU process/thread teardown and deferred stack reclamation passed; remote targets={aps}",
+        "ProsenjitOS: SMP TLB stack-reap late-ACK timeout, EOI, frame quarantine and same-generation retry passed; CPU=",
         "ProsenjitOS: CPL3 user-mode and IPC syscall test passed",
     )
     for marker in required:
@@ -184,6 +186,7 @@ def fixture(vcpus: int, path: Path) -> None:
         "ProsenjitOS: paging deep invariant self-test passed",
         "ProsenjitOS: process lifecycle/parent/exit-wait test passed",
         "ProsenjitOS: process-exit IPC waiter cleanup regression passed",
+        "ProsenjitOS: SMP execution-trust N-18b/c real multi-CPU winner-order race tests passed",
         "ProsenjitOS: IPC wait-queue block/wakeup test passed",
         "ProsenjitOS: IPC waiter cancellation and wake recovery regression passed",
         "ProsenjitOS: security runtime verification passed (process policy + kernel W^X/NX)",
@@ -202,6 +205,7 @@ def fixture(vcpus: int, path: Path) -> None:
         "ProsenjitOS: CPL3 spare process worker queued after AP admission; runnable worker reserve=0x0000000000000001",
         "ProsenjitOS: CPL3 timer-driven user-to-user preemption passed; handoffs=0x0000000000000001; process handoffs=0x0000000000000001",
         f"ProsenjitOS: SMP multi-CPU process/thread teardown and deferred stack reclamation passed; remote targets={aps}",
+        "ProsenjitOS: SMP TLB stack-reap late-ACK timeout, EOI, frame quarantine and same-generation retry passed; CPU=0x0000000000000001",
         "ProsenjitOS: SMP cross-CPU blocked IPC wake/resume passed; receiver CPU=0x0000000000000000; sender CPU=0x0000000000000001",
         "ProsenjitOS: CPL3 user-mode and IPC syscall test passed",
     ]
@@ -244,6 +248,19 @@ def self_test() -> None:
                 pass
             else:
                 raise AssertionError("incomplete TLB ACK fixture was accepted")
+            missing_late_ack = root / f"{vcpus}cpu-missing-late-ack.log"
+            missing_late_ack.write_text(
+                positive.read_text().replace(
+                    "ProsenjitOS: SMP TLB stack-reap late-ACK timeout, EOI, frame quarantine and same-generation retry passed; CPU=0x0000000000000001",
+                    ""
+                )
+            )
+            try:
+                check_log(vcpus, missing_late_ack)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("missing N-17 late-ACK retry marker was accepted")
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         probe = root / "early-stop.serial.log"

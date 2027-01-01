@@ -53,6 +53,7 @@ static int thread_bootstrap_admission_closed_locked(
 /* Used by the production bootstrap-stack park path before its definition. */
 static int thread_pending_release_begin(struct pros_thread *thread);
 static int thread_process_runnable(const struct pros_thread *thread);
+static uint32_t thread_ineligible_state(const struct pros_thread *thread);
 #ifndef PROSENJIT_HOST_TEST
 static int thread_pending_acquire_matches_locked(
     const struct pros_thread *thread);
@@ -605,18 +606,31 @@ static int thread_kernel_stack_allocate(struct pros_thread *thread) {
     thread->kernel_stack_base = (void *)(uintptr_t)stack_base;
     thread->kernel_stack_size = PROS_THREAD_KERNEL_STACK_SIZE;
     thread->kernel_stack_slot = slot;
+    thread->kernel_stack_unmapped_mask = 0u;
+    thread->kernel_stack_tlb_ticket =
+        (struct pros_tlb_shootdown_ticket){0};
     for (uint32_t i = 0; i < PROS_THREAD_STACK_PAGE_COUNT; ++i)
         thread->kernel_stack_pages[i] = pages[i];
     return 0;
 
 rollback:
-    while (mapped != 0u) {
-        --mapped;
-        paging_unmap_page(stack_base + (uint64_t)mapped * PROSENJIT_PAGE_SIZE);
+    /*
+     * Publish every allocated frame into caller-owned cleanup state before
+     * returning. Successfully mapped pages remain mapped; allocated pages
+     * after the failed map are tagged as already-unmapped. The caller then
+     * uses the same checked/TLB-safe release path as ordinary stack reaping.
+     */
+    thread->kernel_stack_base = (void *)(uintptr_t)stack_base;
+    thread->kernel_stack_size = PROS_THREAD_KERNEL_STACK_SIZE;
+    thread->kernel_stack_slot = slot;
+    thread->kernel_stack_unmapped_mask = 0u;
+    thread->kernel_stack_tlb_ticket =
+        (struct pros_tlb_shootdown_ticket){0};
+    for (uint32_t i = 0; i < PROS_THREAD_STACK_PAGE_COUNT; ++i) {
+        thread->kernel_stack_pages[i] = pages[i];
+        if (pages[i] && i >= mapped)
+            thread->kernel_stack_unmapped_mask |= 1u << i;
     }
-    for (uint32_t i = 0; i < PROS_THREAD_STACK_PAGE_COUNT; ++i)
-        if (pages[i]) physical_page_free(pages[i]);
-    thread_stack_slot_release(slot);
     return -1;
 }
 
@@ -639,15 +653,261 @@ static int thread_kernel_stack_valid(const struct pros_thread *thread) {
         paging_translate(slot_base + 5u * PROSENJIT_PAGE_SIZE) != 0u)
         return 0;
 
+    if ((thread->kernel_stack_unmapped_mask &
+         ~((1u << PROS_THREAD_STACK_PAGE_COUNT) - 1u)) != 0u)
+        return 0;
     for (uint32_t i = 0; i < PROS_THREAD_STACK_PAGE_COUNT; ++i) {
         uint64_t va = expected_base + (uint64_t)i * PROSENJIT_PAGE_SIZE;
-        if (!thread->kernel_stack_pages[i] ||
-            paging_translate(va) != thread->kernel_stack_pages[i] ||
-            !physical_page_is_allocated(thread->kernel_stack_pages[i]))
+        uint64_t physical = thread->kernel_stack_pages[i];
+        uint64_t mapped = paging_translate(va);
+        uint32_t bit = 1u << i;
+        if (physical == 0u) {
+            if (mapped != 0u ||
+                (thread->kernel_stack_unmapped_mask & bit) != 0u)
+                return 0;
+            continue;
+        }
+        if (!physical_page_is_allocated(physical))
+            return 0;
+        if (thread->kernel_stack_unmapped_mask & bit) {
+            if (mapped != 0u)
+                return 0;
+        } else if (mapped != physical) {
+            return 0;
+        }
+    }
+    if (thread->kernel_stack_tlb_ticket.magic != 0u) {
+        uint64_t pending_va = thread->kernel_stack_tlb_ticket.virtual_address;
+        if (thread->kernel_stack_tlb_ticket.magic !=
+                PROS_TLB_SHOOTDOWN_TICKET_MAGIC ||
+            pending_va < expected_base ||
+            pending_va >= expected_base +
+                PROS_THREAD_STACK_PAGE_COUNT * PROSENJIT_PAGE_SIZE ||
+            ((pending_va - expected_base) & (PROSENJIT_PAGE_SIZE - 1u)) != 0u ||
+            !(thread->kernel_stack_unmapped_mask &
+              (1u << ((pending_va - expected_base) / PROSENJIT_PAGE_SIZE))))
             return 0;
     }
     return 1;
 }
+
+#ifndef PROSENJIT_HOST_TEST
+#define THREAD_STACK_TLB_POLL_LIMIT 100000u
+static int thread_stack_tlb_send_fixed_ipi(
+    void *context, uint8_t destination_apic_id, uint8_t vector)
+{
+    const struct pros_apic_lapic_probe *probe = context;
+    if (!probe || vector != PROS_APIC_VECTOR_TLB_SHOOTDOWN)
+        return PROS_APIC_EUNSUPPORTED;
+    return pros_apic_send_ipi(probe, destination_apic_id,
+                              PROS_APIC_IPI_FIXED, vector, 1u, 0u);
+}
+
+static void thread_stack_tlb_pause(void *context)
+{
+    (void)context;
+    __asm__ volatile ("pause" ::: "memory");
+}
+
+static void thread_stack_tlb_invalidate_local(void *context,
+                                               uint64_t virtual_address)
+{
+    (void)context;
+    __asm__ volatile ("invlpg (%0)" :
+                      : "r"((void *)(uintptr_t)virtual_address) : "memory");
+}
+
+static int thread_stack_tlb_service_local_target(
+    struct pros_cpu_local *current,
+    struct pros_tlb_shootdown_ticket *ticket)
+{
+    uint32_t cpu_id;
+    uint64_t bit, generation, acknowledged;
+    int rc;
+    if (!current || !ticket ||
+        current->logical_id >= PROS_CPU_TOPOLOGY_MAX_CPUS)
+        return PROS_TLB_SHOOTDOWN_ESTATE;
+    cpu_id = current->logical_id;
+    bit = 1ULL << cpu_id;
+    if (!(ticket->pending_mask & bit))
+        return PROS_TLB_SHOOTDOWN_OK;
+    generation = ticket->generation[cpu_id];
+    if (generation == 0u)
+        return PROS_TLB_SHOOTDOWN_ESTATE;
+    acknowledged = __atomic_load_n(&current->tlb_ipi_ack_generation,
+                                   __ATOMIC_ACQUIRE);
+    if (acknowledged == generation)
+        return PROS_TLB_SHOOTDOWN_OK;
+    if (__atomic_load_n(&current->tlb_ipi_request_generation,
+                        __ATOMIC_ACQUIRE) != generation)
+        return PROS_TLB_SHOOTDOWN_ESTATE;
+    rc = pros_cpu_local_tlb_request_handle(
+        current, thread_stack_tlb_invalidate_local, 0);
+    if (rc != PROS_CPU_LOCAL_OK &&
+        __atomic_load_n(&current->tlb_ipi_ack_generation,
+                        __ATOMIC_ACQUIRE) != generation)
+        return PROS_TLB_SHOOTDOWN_ESTATE;
+    return __atomic_load_n(&current->tlb_ipi_ack_generation,
+                           __ATOMIC_ACQUIRE) == generation
+        ? PROS_TLB_SHOOTDOWN_OK : PROS_TLB_SHOOTDOWN_ESTATE;
+}
+#endif
+
+#if defined(PROSENJIT_TEST_BOOT)
+static volatile uint32_t thread_test_stack_tlb_wait_fail;
+void thread_test_fail_next_stack_tlb_wait(void)
+{
+    __atomic_store_n(&thread_test_stack_tlb_wait_fail, 1u, __ATOMIC_RELEASE);
+}
+static int thread_test_stack_tlb_wait_should_fail(void)
+{
+    return __atomic_exchange_n(&thread_test_stack_tlb_wait_fail, 0u,
+                               __ATOMIC_ACQ_REL) != 0u;
+}
+#else
+static int thread_test_stack_tlb_wait_should_fail(void)
+{
+    return 0;
+}
+#endif
+
+static int thread_kernel_stack_tlb_progress(
+    struct pros_thread *thread, uint64_t virtual_address)
+{
+#ifdef PROSENJIT_HOST_TEST
+    (void)thread;
+    (void)virtual_address;
+    return 0; /* Host fixtures model one CPU and have no remote TLBs. */
+#else
+    struct pros_cpu_local *current = kernel_cpu_current_local();
+    struct pros_cpu_local_registry *registry = kernel_cpu_local_registry();
+    const struct pros_apic_lapic_probe *probe = kernel_cpu_lapic_probe();
+    struct pros_tlb_shootdown_ticket *ticket;
+    struct pros_tlb_shootdown_ops ops;
+    uint64_t active_mask;
+    uint32_t initiator;
+    int start_rc = PROS_TLB_SHOOTDOWN_ESTATE;
+    int wait_rc;
+    uint64_t irq_flags;
+
+    if (!thread || !current || !registry ||
+        registry->count == 0u ||
+        registry->count > PROS_CPU_TOPOLOGY_MAX_CPUS ||
+        current->logical_id >= registry->count ||
+        __atomic_load_n(&current->online, __ATOMIC_ACQUIRE) != 1u)
+        return -1;
+    ticket = &thread->kernel_stack_tlb_ticket;
+    if (ticket->magic == 0u) {
+        active_mask = 0u;
+        for (uint32_t i = 0u; i < registry->count; ++i) {
+            struct pros_cpu_local *cpu = &registry->cpus[i];
+            if (__atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 1u)
+                continue;
+            /* The initiator performs its own INVLPG; every remote target must
+             * already be able to receive and retire the dedicated IPI vector. */
+            if (i != current->logical_id &&
+                __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 1u)
+                return -1;
+            active_mask |= 1ULL << i;
+        }
+        initiator = current->logical_id;
+        if (!(active_mask & (1ULL << initiator)))
+            return -1;
+        *ticket = (struct pros_tlb_shootdown_ticket){0};
+    } else {
+        if (ticket->magic != PROS_TLB_SHOOTDOWN_TICKET_MAGIC ||
+            ticket->virtual_address != virtual_address ||
+            ticket->initiator_cpu_id >= registry->count)
+            return -1;
+        initiator = ticket->initiator_cpu_id;
+        active_mask = ticket->target_mask | (1ULL << initiator);
+        if (current->logical_id != initiator &&
+            __atomic_load_n(&current->ipi_ready, __ATOMIC_ACQUIRE) != 1u)
+            return -1;
+    }
+
+    for (uint32_t attempt = 0u; attempt < 4u; ++attempt) {
+        start_rc = pros_tlb_shootdown_start(
+            registry, active_mask, initiator, virtual_address, ticket);
+        if (start_rc == PROS_TLB_SHOOTDOWN_OK)
+            break;
+        if (start_rc != PROS_TLB_SHOOTDOWN_EBUSY ||
+            ticket->pending_mask == 0u)
+            return -1;
+        if (probe) {
+            ops.context = (void *)probe;
+            ops.send_fixed_ipi = thread_stack_tlb_send_fixed_ipi;
+            ops.pause = thread_stack_tlb_pause;
+            if (thread_stack_tlb_service_local_target(current, ticket) !=
+                    PROS_TLB_SHOOTDOWN_OK)
+                return -1;
+            irq_flags = thread_irq_save_disable();
+            wait_rc = pros_tlb_shootdown_wait(
+                registry, ticket, &ops, THREAD_STACK_TLB_POLL_LIMIT);
+            thread_irq_restore(irq_flags);
+            if (wait_rc == PROS_TLB_SHOOTDOWN_ETIMEOUT ||
+                wait_rc == PROS_TLB_SHOOTDOWN_ETRANSPORT ||
+                wait_rc == PROS_TLB_SHOOTDOWN_ESTATE ||
+                ticket->pending_mask != 0u)
+                return -1;
+        } else {
+            return -1;
+        }
+    }
+    if (start_rc != PROS_TLB_SHOOTDOWN_OK)
+        return -1;
+    /*
+     * N-17: after PTE detach and publication of the remote generations, inject
+     * a one-shot retryable wait failure. Keep the exact ticket and frame-owned
+     * thread record intact so the next reaper resumes those same generations.
+     */
+    if (ticket->pending_mask != 0u &&
+        thread_test_stack_tlb_wait_should_fail())
+        return -1;
+    if (ticket->pending_mask == 0u) {
+        *ticket = (struct pros_tlb_shootdown_ticket){0};
+        return 0;
+    }
+    if (!probe)
+        return -1;
+    ops.context = (void *)probe;
+    ops.send_fixed_ipi = thread_stack_tlb_send_fixed_ipi;
+    ops.pause = thread_stack_tlb_pause;
+    if (thread_stack_tlb_service_local_target(current, ticket) !=
+            PROS_TLB_SHOOTDOWN_OK)
+        return -1;
+    irq_flags = thread_irq_save_disable();
+    wait_rc = pros_tlb_shootdown_wait(
+        registry, ticket, &ops, THREAD_STACK_TLB_POLL_LIMIT);
+    thread_irq_restore(irq_flags);
+    if (wait_rc != PROS_TLB_SHOOTDOWN_OK || ticket->pending_mask != 0u)
+        return -1;
+    *ticket = (struct pros_tlb_shootdown_ticket){0};
+    return 0;
+#endif
+}
+
+#if defined(PROSENJIT_TEST_BOOT)
+static volatile uint32_t thread_test_stack_unmap_fail_page = UINT32_MAX;
+static void thread_test_fail_stack_unmap_once(uint32_t page_index)
+{
+    __atomic_store_n(&thread_test_stack_unmap_fail_page, page_index,
+                     __ATOMIC_RELEASE);
+}
+static int thread_test_stack_unmap_should_fail(uint32_t page_index)
+{
+    uint32_t expected = page_index;
+    return __atomic_compare_exchange_n(
+        &thread_test_stack_unmap_fail_page, &expected, UINT32_MAX, 0,
+        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
+#else
+static int thread_test_stack_unmap_should_fail(uint32_t page_index)
+{
+    (void)page_index;
+    return 0;
+}
+#endif
 
 static int thread_kernel_stack_release(struct pros_thread *thread) {
     if (!thread_kernel_stack_valid(thread)) return -1;
@@ -656,14 +916,49 @@ static int thread_kernel_stack_release(struct pros_thread *thread) {
 
     for (uint32_t i = 0; i < PROS_THREAD_STACK_PAGE_COUNT; ++i) {
         uint64_t va = stack_base + (uint64_t)i * PROSENJIT_PAGE_SIZE;
-        paging_unmap_page(va);
-        physical_page_free(thread->kernel_stack_pages[i]);
+        uint64_t physical = thread->kernel_stack_pages[i];
+        uint32_t bit = 1u << i;
+        uint64_t mapped;
+        if (physical == 0u) {
+            if (paging_translate(va) != 0u)
+                return -1;
+            continue;
+        }
+        if (!physical_page_is_allocated(physical))
+            return -1;
+        mapped = paging_translate(va);
+        if (!(thread->kernel_stack_unmapped_mask & bit)) {
+            if (mapped == physical) {
+                if (thread_test_stack_unmap_should_fail(i) ||
+                    paging_unmap_page_checked(va) != 0)
+                    return -1;
+            } else if (mapped != 0u) {
+                return -1;
+            }
+            __atomic_fetch_or(&thread->kernel_stack_unmapped_mask, bit,
+                              __ATOMIC_RELEASE);
+        } else if (mapped != 0u) {
+            return -1;
+        }
+
+        if (thread_kernel_stack_tlb_progress(thread, va) != 0)
+            return -1;
+        if (physical_page_free_checked(physical) != 0)
+            return -1;
         thread->kernel_stack_pages[i] = 0u;
+        __atomic_fetch_and(&thread->kernel_stack_unmapped_mask, ~bit,
+                           __ATOMIC_RELEASE);
+        thread->kernel_stack_tlb_ticket =
+            (struct pros_tlb_shootdown_ticket){0};
     }
+
     thread_stack_slot_release(slot);
     thread->kernel_stack_base = 0;
     thread->kernel_stack_size = 0;
     thread->kernel_stack_slot = PROS_THREAD_STACK_SLOT_COUNT;
+    thread->kernel_stack_unmapped_mask = 0u;
+    thread->kernel_stack_tlb_ticket =
+        (struct pros_tlb_shootdown_ticket){0};
     return 0;
 }
 
@@ -857,15 +1152,56 @@ static int thread_process_runnable(const struct pros_thread *thread) {
 
     const struct pros_process *process = thread->process;
     uint32_t state = process_state(process);
+    uint8_t exec_state = process_exec_state(process);
 
     /* Reaping closes scheduler admission before another CPU can pick a
-     * process-owned thread, even while the process state remains RUNNING. */
+     * process-owned thread, even while the process state remains RUNNING.
+     * POISONED is terminal: incomplete executable rollback must never leave
+     * an already-queued process thread eligible for CPL3 execution. */
+    /*
+     * Only EMPTY (ordinary setup) and SPENT (the already-published one-shot
+     * image) are scheduler-admissible. Every in-flight, unauthorized,
+     * poisoned, and unknown lifecycle state fails closed.
+     */
     if (__atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u ||
         atomic_load_explicit(&process->quarantined,
                              memory_order_acquire) != 0u ||
+        (exec_state != PROS_EXEC_EMPTY && exec_state != PROS_EXEC_SPENT) ||
         (state != PROS_PROCESS_READY && state != PROS_PROCESS_RUNNING))
         return 0;
     return 1;
+}
+
+/*
+ * The syscall IRET path must use the same fail-closed predicate as every
+ * scheduler selection. A quarantined or poisoned current user process may
+ * not return to CPL3 merely because the syscall itself returned normally.
+ */
+int thread_current_user_return_allowed(void)
+{
+    struct pros_thread *current = thread_current_local();
+    return current &&
+           current->owner_kind == PROS_THREAD_OWNER_PROCESS &&
+           current->process &&
+           __atomic_load_n(&current->state, __ATOMIC_ACQUIRE) ==
+               PROS_THREAD_RUNNING &&
+           thread_process_runnable(current);
+}
+
+/*
+ * The syscall assembly invokes this after scheduling and before restoring a
+ * selected CPL3 frame. A failed/aborted switch must never fall through to the
+ * old quarantined frame merely because the selector returned a non-NULL frame.
+ */
+void thread_park_current_if_user_return_denied(void)
+{
+    struct pros_thread *current = thread_current_local();
+    if (thread_current_user_return_allowed())
+        return;
+    if (current && current->state == PROS_THREAD_RUNNING)
+        current->state = thread_ineligible_state(current);
+    thread_clear_current_segment_state();
+    thread_park_on_bootstrap_stack();
 }
 
 /* Preserve a kernel worker's BLOCKED state so a later wake can requeue it. */
@@ -877,6 +1213,10 @@ static uint32_t thread_ineligible_state(const struct pros_thread *thread) {
         !thread->process)
         return PROS_THREAD_DEAD;
     uint32_t state = process_state(thread->process);
+    uint8_t exec_state = process_exec_state(thread->process);
+    if ((exec_state != PROS_EXEC_EMPTY && exec_state != PROS_EXEC_SPENT) ||
+        state == PROS_PROCESS_DEAD || state == PROS_PROCESS_ZOMBIE)
+        return PROS_THREAD_DEAD;
     return (atomic_load_explicit(&thread->process->quarantined,
                                  memory_order_acquire) != 0u ||
             state == PROS_PROCESS_BLOCKED)
@@ -946,7 +1286,8 @@ int thread_manager_init(void) {
 static int thread_initialize(struct pros_thread *thread,
                               struct pros_process *process,
                               uint32_t owner_kind,
-                              uint64_t tid, uint64_t entry)
+                              uint64_t tid, uint64_t entry,
+                              int user_publication)
 {
     uint64_t attach_flags = 0u;
     int process_reference = 0;
@@ -969,7 +1310,10 @@ static int thread_initialize(struct pros_thread *thread,
      * the commit gate below will reject publication if reaping won the race.
      */
     if (process) {
-        if (process_thread_attach_begin(process) != 0)
+        int attach_rc = user_publication
+            ? process_thread_attach_begin_user(process)
+            : process_thread_attach_begin(process);
+        if (attach_rc != 0)
             return -1;
         process_reference = 1;
     }
@@ -992,8 +1336,12 @@ static int thread_initialize(struct pros_thread *thread,
     if (duplicate)
         goto fail;
 
-    if (thread_kernel_stack_allocate(thread) != 0)
+    if (thread_kernel_stack_allocate(thread) != 0) {
+        if (thread->kernel_stack_base &&
+            thread_kernel_stack_release(thread) != 0)
+            thread_segment_state_fail_closed();
         goto fail;
+    }
     stack_allocated = 1;
 
     uint64_t stack_top = (uint64_t)(uintptr_t)thread->kernel_stack_base +
@@ -1041,12 +1389,33 @@ static int thread_initialize(struct pros_thread *thread,
     thread->prev = 0;
 
     /*
+     * A user interrupt frame is part of the thread object before registry
+     * insertion. PUBLISHING closes scheduler admission until the lifecycle
+     * commit, but registry readers must never observe an incomplete CPL3 frame.
+     */
+    if (user_publication) {
+        struct pros_interrupt_frame *frame =
+            &thread->user_interrupt_frame_storage;
+        *frame = (struct pros_interrupt_frame){0};
+        frame->rip = entry;
+        frame->cs = 0x1Bu;
+        frame->rflags = 0x202u;
+        frame->user_rsp = process->user_stack_top;
+        frame->user_ss = 0x23u;
+        thread->interrupt_frame = frame;
+        thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
+    }
+
+    /*
      * Process-owned publication is a two-phase transaction. The process gate
      * is held only for the final validation + registry insertion, never while
      * allocating or freeing the guarded stack pages.
      */
     if (process) {
-        if (process_thread_attach_lock(process, &attach_flags) != 0)
+        int attach_rc = user_publication
+            ? process_thread_attach_lock_user(process, &attach_flags)
+            : process_thread_attach_lock(process, &attach_flags);
+        if (attach_rc != 0)
             goto fail;
         attach_locked = 1;
     }
@@ -1098,7 +1467,7 @@ fail:
 int thread_init(struct pros_thread *thread, struct pros_process *process,
                 uint64_t tid, uint64_t entry) {
     return thread_initialize(thread, process, PROS_THREAD_OWNER_PROCESS,
-                             tid, entry);
+                             tid, entry, 0);
 }
 
 int thread_init_user(struct pros_thread *thread, struct pros_process *process,
@@ -1106,19 +1475,29 @@ int thread_init_user(struct pros_thread *thread, struct pros_process *process,
 {
     uint64_t entry_physical = 0u, entry_flags = 0u;
     uint64_t stack_physical = 0u, stack_flags = 0u;
+    int rc = -1;
 
-    if (!thread || !process || process->exec_authorized != 1u ||
-        process_state(process) != PROS_PROCESS_READY ||
-        process->user_entry == 0u || process->user_stack_top == 0u ||
+    /* Basic pointer checks precede the irreversible one-shot claim. */
+    if (!thread || !process)
+        return -1;
+    if (process_exec_user_claim(process) != 0)
+        return -1;
+#if defined(PROSENJIT_TEST_BOOT)
+    /* Pause after the real PUBLISHING claim so the BSP can race unload/exit. */
+    kernel_exec_race_after_user_claim(process);
+#endif
+
+    /* Every failure after AUTHORIZED -> PUBLISHING consumes the authority. */
+    if (process->user_entry == 0u || process->user_stack_top == 0u ||
         process->user_stack_top >= 0x0000800000000000ULL ||
         (process->user_stack_top & 0xFULL) != 0u)
-        return -1;
+        goto spent;
 
     if (address_space_translate_user(&process->address_space,
             process->user_entry, &entry_physical, &entry_flags) != 0 ||
         !(entry_flags & PROSENJIT_PAGE_USER) ||
         (entry_flags & (PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX)) != 0u)
-        return -1;
+        goto spent;
 
     if (address_space_translate_user(&process->address_space,
             process->user_stack_top - 1u, &stack_physical,
@@ -1128,29 +1507,23 @@ int thread_init_user(struct pros_thread *thread, struct pros_process *process,
         !(stack_flags & PROSENJIT_PAGE_NX) ||
         address_space_validate_user_range(&process->address_space,
             process->user_stack_top - 1u, 1u, 1) != 0)
-        return -1;
+        goto spent;
 
     if (thread_initialize(thread, process, PROS_THREAD_OWNER_PROCESS,
-                          tid, process->user_entry) != 0)
-        return -1;
+                          tid, process->user_entry, 1) != 0)
+        goto spent;
 
-    struct pros_interrupt_frame *frame =
-        &thread->user_interrupt_frame_storage;
-    *frame = (struct pros_interrupt_frame){0};
-    frame->rip = process->user_entry;
-    frame->cs = 0x1Bu;
-    frame->rflags = 0x202u;
-    frame->user_rsp = process->user_stack_top;
-    frame->user_ss = 0x23u;
-    thread->interrupt_frame = frame;
-    thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
-    process->exec_authorized = 0u;
-    return 0;
+    rc = 0;
+
+spent:
+    if (process_exec_user_finish(process) != 0)
+        return -1;
+    return rc;
 }
 
 int thread_init_kernel(struct pros_thread *thread, uint64_t tid,
                        uint64_t entry) {
-    return thread_initialize(thread, 0, PROS_THREAD_OWNER_KERNEL, tid, entry);
+    return thread_initialize(thread, 0, PROS_THREAD_OWNER_KERNEL, tid, entry, 0);
 }
 
 int thread_process_is_current(const struct pros_process *process) {
@@ -1161,8 +1534,12 @@ int thread_process_is_current(const struct pros_process *process) {
 int thread_process_has_live(const struct pros_process *process) {
     int live = 0;
     uint64_t registry_flags;
+    /*
+     * Return ERROR/UNKNOWN as -1, never as "no live thread". Destructive
+     * unload/reap callers treat every nonzero result as a hard stop.
+     */
     if (!thread_scheduler_cpu_execution_allowed() || !process)
-        return 0;
+        return -1;
     registry_flags = thread_registry_lock_acquire();
     for (struct pros_thread *thread = thread_registry; thread;
          thread = thread->registry_next) {
@@ -1316,19 +1693,40 @@ int thread_terminate_process(struct pros_process *process) {
     return 0;
 }
 
-int thread_reap_process(struct pros_process *process) {
+static void thread_reinsert_reap_list(struct pros_thread *list)
+{
+    uint64_t registry_flags = thread_registry_lock_acquire();
+    while (list) {
+        struct pros_thread *next = list->registry_next;
+        list->registry_next = thread_registry;
+        thread_registry = list;
+        list = next;
+    }
+    thread_registry_lock_release(registry_flags);
+}
+
+int thread_reap_process(struct pros_process *process)
+{
+    struct pros_thread *reap_list = 0;
     uint64_t registry_flags;
     uint64_t runq_flags;
+    uint32_t previous_reap_state = PROS_PROCESS_REAP_IDLE;
     int valid = 1;
-    if (!thread_scheduler_cpu_execution_allowed()) return -1;
-    if (!thread_process_reapable(process)) return -1;
+    if (!thread_scheduler_cpu_execution_allowed() || !process ||
+        process_thread_reap_begin(process, &previous_reap_state) != 0)
+        return -1;
+    if (!thread_process_reapable(process)) {
+        process_thread_reap_end(process, previous_reap_state);
+        return -1;
+    }
+
     uint64_t rsp;
     __asm__ volatile ("mov %%rsp, %0" : "=r"(rsp));
     uint64_t active_tss_stack = thread_active_kernel_stack_top();
 
     registry_flags = thread_registry_lock_acquire();
     runq_flags = thread_runq_lock_acquire();
-    /* Revalidate under both locks before changing any registry membership. */
+    /* Revalidate under both admission locks before detaching registry nodes. */
     for (struct pros_thread *thread = thread_registry; thread;
          thread = thread->registry_next) {
         if (thread->process != process)
@@ -1348,19 +1746,35 @@ int thread_reap_process(struct pros_process *process) {
             }
             uint64_t stack_top = stack_base + thread->kernel_stack_size;
             if (active_tss_stack == stack_top ||
-                (rsp >= stack_base && rsp < stack_top) ||
-                !thread_kernel_stack_valid(thread)) {
+                (rsp >= stack_base && rsp < stack_top)) {
                 valid = 0;
                 break;
             }
+        } else if (thread->kernel_stack_size != 0u ||
+                   thread->kernel_stack_slot != PROS_THREAD_STACK_SLOT_COUNT ||
+                   thread->kernel_stack_unmapped_mask != 0u ||
+                   thread->kernel_stack_tlb_ticket.magic != 0u ||
+                   thread->kernel_stack_pages[0] ||
+                   thread->kernel_stack_pages[1] ||
+                   thread->kernel_stack_pages[2] ||
+                   thread->kernel_stack_pages[3]) {
+            valid = 0;
+            break;
         }
     }
     thread_runq_lock_release(runq_flags);
     if (!valid) {
         thread_registry_lock_release(registry_flags);
+        process_thread_reap_end(process, previous_reap_state);
         return -1;
     }
 
+    /*
+     * Detach the dead records while holding only the registry lock. The
+     * process reaping claim has closed new attach/publication; reclaim the
+     * kernel stacks after dropping both registry locks, with ownership
+     * retained in each detached record until every TLB ACK and PMM free passes.
+     */
     struct pros_thread **link = &thread_registry;
     while (*link) {
         struct pros_thread *thread = *link;
@@ -1368,12 +1782,25 @@ int thread_reap_process(struct pros_process *process) {
             link = &thread->registry_next;
             continue;
         }
+        *link = thread->registry_next;
+        thread->registry_next = reap_list;
+        reap_list = thread;
+    }
+    thread_registry_lock_release(registry_flags);
+
+    for (struct pros_thread *thread = reap_list; thread;
+         thread = thread->registry_next) {
         if (thread->kernel_stack_base &&
             thread_kernel_stack_release(thread) != 0) {
-            thread_registry_lock_release(registry_flags);
+            thread_reinsert_reap_list(reap_list);
+            process_thread_reap_end(process, previous_reap_state);
             return -1;
         }
-        *link = thread->registry_next;
+    }
+
+    while (reap_list) {
+        struct pros_thread *thread = reap_list;
+        reap_list = thread->registry_next;
         thread->registry_next = 0;
         thread->process = 0;
         thread->interrupt_frame = 0;
@@ -1382,21 +1809,25 @@ int thread_reap_process(struct pros_process *process) {
         thread->blocked_object = 0;
         thread->blocked_syscall = 0;
     }
-    thread_registry_lock_release(registry_flags);
+    process_thread_reap_end(process, previous_reap_state);
     return 0;
 }
-int thread_reap_kernel(struct pros_thread *thread) {
+
+int thread_reap_kernel(struct pros_thread *thread)
+{
     uint64_t registry_flags;
     uint64_t runq_flags;
-    if (!thread_scheduler_cpu_execution_allowed()) return -1;
-    if (!thread)
+    uint64_t rsp;
+    struct pros_thread **link;
+    if (!thread_scheduler_cpu_execution_allowed() || !thread)
         return -1;
 
-    uint64_t rsp;
     __asm__ volatile ("mov %%rsp, %0" : "=r"(rsp));
-    uint64_t stack_base = (uint64_t)(uintptr_t)thread->kernel_stack_base;
-    if (stack_base > UINT64_MAX - thread->kernel_stack_size)
+    if (!thread->kernel_stack_base ||
+        (uint64_t)(uintptr_t)thread->kernel_stack_base >
+            UINT64_MAX - thread->kernel_stack_size)
         return -1;
+    uint64_t stack_base = (uint64_t)(uintptr_t)thread->kernel_stack_base;
     uint64_t stack_top = stack_base + thread->kernel_stack_size;
     if (thread_active_kernel_stack_top() == stack_top ||
         (rsp >= stack_base && rsp < stack_top))
@@ -1409,33 +1840,36 @@ int thread_reap_kernel(struct pros_thread *thread) {
         thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
         __atomic_load_n(&thread->blocked_object, __ATOMIC_ACQUIRE) != 0 ||
         thread_is_queued_locked(thread) ||
-        thread_stack_active_on_any_cpu(thread) ||
-        !thread_kernel_stack_valid(thread)) {
+        thread_stack_active_on_any_cpu(thread)) {
         thread_runq_lock_release(runq_flags);
         thread_registry_lock_release(registry_flags);
         return -1;
     }
 
-    struct pros_thread **link = &thread_registry;
-    while (*link && *link != thread) link = &(*link)->registry_next;
+    link = &thread_registry;
+    while (*link && *link != thread)
+        link = &(*link)->registry_next;
     if (!*link) {
         thread_runq_lock_release(runq_flags);
         thread_registry_lock_release(registry_flags);
         return -1;
     }
-    thread_runq_lock_release(runq_flags);
-    if (thread_kernel_stack_release(thread) != 0) {
-        thread_registry_lock_release(registry_flags);
-        return -1;
-    }
     *link = thread->registry_next;
     thread->registry_next = 0;
+    thread_runq_lock_release(runq_flags);
+    thread_registry_lock_release(registry_flags);
+
+    /* No registry lock is held while paging, remote TLB, or PMM work runs. */
+    if (thread_kernel_stack_release(thread) != 0) {
+        thread_reinsert_reap_list(thread);
+        return -1;
+    }
+
     thread->interrupt_frame = 0;
     thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     thread->wait_channel = 0;
     thread->blocked_object = 0;
     thread->blocked_syscall = 0;
-    thread_registry_lock_release(registry_flags);
     return 0;
 }
 
@@ -2179,6 +2613,54 @@ int thread_kernel_selftest(void) {
         !thread_kernel_stack_valid(&probe))
         return -3;
 
+#if defined(PROSENJIT_TEST_BOOT)
+    /*
+     * N-17 regression: a stack-page unmap failure after one page has already
+     * been safely invalidated/freed must retain the thread record and every
+     * remaining frame. A later retry must finish without double-free.
+     */
+    {
+        static struct pros_thread partial_probe;
+        uint64_t stack_base, first_page, second_page;
+        int registered = 0;
+        uint64_t registry_flags;
+        if (partial_probe.registry_next || partial_probe.kernel_stack_base ||
+            thread_init_kernel(&partial_probe, UINT64_MAX - 12u,
+                (uint64_t)(uintptr_t)thread_kernel_selftest_entry) != 0)
+            return -15;
+        stack_base = (uint64_t)(uintptr_t)partial_probe.kernel_stack_base;
+        first_page = partial_probe.kernel_stack_pages[0];
+        second_page = partial_probe.kernel_stack_pages[1];
+        partial_probe.state = PROS_THREAD_DEAD;
+        thread_test_fail_stack_unmap_once(1u);
+        if (thread_reap_kernel(&partial_probe) == 0)
+            return -16;
+        registry_flags = thread_registry_lock_acquire();
+        for (struct pros_thread *it = thread_registry; it;
+             it = it->registry_next)
+            if (it == &partial_probe) {
+                registered = 1;
+                break;
+            }
+        thread_registry_lock_release(registry_flags);
+        if (!registered || !partial_probe.kernel_stack_base ||
+            partial_probe.kernel_stack_pages[0] != 0u ||
+            partial_probe.kernel_stack_pages[1] != second_page ||
+            paging_translate(stack_base) != 0u ||
+            paging_translate(stack_base + PROSENJIT_PAGE_SIZE) != second_page ||
+            physical_page_is_allocated(first_page) ||
+            !physical_page_is_allocated(second_page) ||
+            partial_probe.kernel_stack_unmapped_mask != 0u ||
+            partial_probe.kernel_stack_tlb_ticket.magic != 0u)
+            return -17;
+        if (thread_reap_kernel(&partial_probe) != 0 ||
+            partial_probe.kernel_stack_base ||
+            partial_probe.kernel_stack_size ||
+            partial_probe.registry_next)
+            return -18;
+    }
+#endif
+
     /*
      * The trusted native init path must win the BSP's first dequeue even when
      * ordinary bootstrap work is already queued. Exercise head insertion and
@@ -2235,6 +2717,77 @@ int thread_kernel_selftest(void) {
     }
     probe.process = saved_process;
     if (thread_process_runnable(&probe)) return -4;
+
+    /*
+     * Only EMPTY and SPENT are scheduler-admissible execution states.
+     * Exercise every in-flight/denied state and an unknown future value so a
+     * new enum value cannot become runnable by default.
+     */
+    {
+        static struct pros_process runnable_probe_process;
+        static const uint8_t denied_exec_states[] = {
+            PROS_EXEC_LOADING, PROS_EXEC_AUTHORIZED, PROS_EXEC_PUBLISHING,
+            PROS_EXEC_UNLOADING, PROS_EXEC_POISONED, UINT8_MAX
+        };
+
+        /*
+         * The real bootstrap init process is intentionally NEW at this point.
+         * Use a separate READY fixture to test the execution-state predicate
+         * without weakening the production NEW-process admission rule.
+         */
+        object_init(&runnable_probe_process.object, PROS_OBJECT_PROCESS);
+        atomic_store_explicit(&runnable_probe_process.state,
+                              PROS_PROCESS_READY, memory_order_release);
+        atomic_store_explicit(&runnable_probe_process.reaping, 0u,
+                              memory_order_release);
+        atomic_store_explicit(&runnable_probe_process.quarantined, 0u,
+                              memory_order_release);
+        atomic_store_explicit(&runnable_probe_process.exec_state,
+                              PROS_EXEC_EMPTY, memory_order_release);
+        probe.process = &runnable_probe_process;
+        probe.owner_kind = PROS_THREAD_OWNER_PROCESS;
+
+        for (uint32_t i = 0u;
+             i < sizeof(denied_exec_states) / sizeof(denied_exec_states[0]);
+             ++i) {
+            atomic_store_explicit(&runnable_probe_process.exec_state,
+                                  denied_exec_states[i], memory_order_release);
+            if (thread_process_runnable(&probe) ||
+                thread_ineligible_state(&probe) != PROS_THREAD_DEAD) {
+                atomic_store_explicit(&runnable_probe_process.exec_state,
+                                      PROS_EXEC_EMPTY, memory_order_release);
+                return -11;
+            }
+        }
+
+        atomic_store_explicit(&runnable_probe_process.exec_state,
+                              PROS_EXEC_EMPTY, memory_order_release);
+        if (!thread_process_runnable(&probe))
+            return -12;
+
+        atomic_store_explicit(&runnable_probe_process.exec_state,
+                              PROS_EXEC_SPENT, memory_order_release);
+        if (!thread_process_runnable(&probe)) {
+            atomic_store_explicit(&runnable_probe_process.exec_state,
+                                  PROS_EXEC_EMPTY, memory_order_release);
+            return -13;
+        }
+
+        atomic_store_explicit(&runnable_probe_process.exec_state,
+                              PROS_EXEC_EMPTY, memory_order_release);
+        atomic_store_explicit(&runnable_probe_process.quarantined, 1u,
+                              memory_order_release);
+        if (thread_process_runnable(&probe) ||
+            thread_ineligible_state(&probe) != PROS_THREAD_BLOCKED) {
+            atomic_store_explicit(&runnable_probe_process.quarantined, 0u,
+                                  memory_order_release);
+            return -14;
+        }
+        atomic_store_explicit(&runnable_probe_process.quarantined, 0u,
+                              memory_order_release);
+        probe.owner_kind = PROS_THREAD_OWNER_KERNEL;
+    }
+
     probe.process = 0;
     probe.owner_kind = UINT32_MAX;
     if (thread_process_runnable(&probe)) return -4;
@@ -2285,8 +2838,9 @@ int thread_kernel_selftest(void) {
         return -5;
 
     /*
-     * A blocked user syscall must be repaired before queue publication, and
-     * an enqueue rejection must restore the original continuation exactly.
+     * The bootstrap init process remains NEW while its scheduler tasks are
+     * prepared. A process-owned user thread must not be woken/enqueued until
+     * the process's READY publication point.
      */
     static struct pros_interrupt_frame wake_frame;
     probe.owner_kind = PROS_THREAD_OWNER_PROCESS;
@@ -2303,23 +2857,14 @@ int thread_kernel_selftest(void) {
     wake_frame.user_rsp = 0x70000000u;
     wake_frame.user_ss = 0x23u;
     wake_frame.rax = 0xDEADBEEFu;
-    probe.next = &probe; /* Force thread_enqueue() to reject this attempt. */
-    if (thread_wake(&probe) == 0 ||
+    if (process_state(saved_process) != PROS_PROCESS_NEW ||
+        thread_wake(&probe) == 0 ||
         probe.state != PROS_THREAD_BLOCKED ||
         probe.blocked_syscall != 0x55u ||
         wake_frame.rax != 0xDEADBEEFu ||
         wake_frame.rip != 0x1002u ||
-        probe.wait_channel != &probe)
-        return -6;
-    probe.next = 0;
-    if (thread_wake(&probe) != 0 ||
-        probe.state != PROS_THREAD_READY ||
-        probe.blocked_syscall != 0 ||
-        wake_frame.rax != 0x55u ||
-        wake_frame.rip != 0x1000u ||
-        probe.wait_channel != 0 ||
-        !thread_is_queued(&probe) ||
-        thread_remove_queued(&probe) != 0)
+        probe.wait_channel != &probe ||
+        probe.next || probe.prev || thread_is_queued(&probe))
         return -6;
     probe.owner_kind = PROS_THREAD_OWNER_KERNEL;
     probe.process = 0;

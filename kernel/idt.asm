@@ -14,6 +14,8 @@ extern nmi_dispatch
 extern pros_smp_ipi_dispatch
 extern pros_smp_ipi_take_reschedule
 extern syscall_dispatch
+extern thread_current_user_return_allowed
+extern thread_park_current_if_user_return_denied
 extern timer_dispatch
 extern timer_should_preempt
 extern thread_schedule_interrupt_deferred
@@ -56,6 +58,17 @@ isr128:
     lea rsi, [rbx + 120]
     call syscall_dispatch
     mov rsp, rbx
+    ; A syscall can itself trigger quarantine. Before a CPL3 IRET, apply the
+    ; scheduler's exact runnable predicate and force a deferred schedule-out.
+    test qword [rsp + 128], 3
+    jz .syscall_return_admission_done
+    and rsp, -16
+    call thread_current_user_return_allowed
+    mov rsp, rbx
+    test eax, eax
+    jnz .syscall_return_admission_done
+    mov qword [rsp], 0xFFFFFFFFFFFFFF01
+.syscall_return_admission_done:
     cmp qword [rsp], 0xFFFFFFFFFFFFFF01
     jne .syscall_return
     and rsp, -16
@@ -71,6 +84,16 @@ isr128:
     mov rsp, rbx
     test rax, rax
     jz .syscall_return
+    ; If scheduling returned a CPL3 frame, prove it belongs to a currently
+    ; admissible process. A failed switch may return the old frame pointer.
+    mov r15, rax
+    test qword [r15 + 128], 3
+    jz .syscall_selected_frame_admitted
+    and rsp, -16
+    call thread_park_current_if_user_return_denied
+    mov rsp, rbx
+    mov rax, r15
+.syscall_selected_frame_admitted:
     ; The internal YIELD sentinel is not a user-visible RAX result. Clear it
     ; in whichever saved USER frame the scheduler selected (including self).
     cmp qword [rax], 0xFFFFFFFFFFFFFF01

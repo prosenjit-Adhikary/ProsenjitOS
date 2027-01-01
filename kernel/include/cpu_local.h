@@ -165,5 +165,11 @@ int pros_cpu_local_tlb_request_handle(
     struct pros_cpu_local *cpu,
     pros_cpu_local_tlb_invalidate_fn invalidate,
     void *context);
+#if defined(PROSENJIT_TEST_BOOT)
+/* Hold one real target-CPU TLB handler after INVLPG+EOI but before ACK. */
+int pros_cpu_local_test_hold_next_tlb_ack(uint32_t logical_cpu_id);
+uint32_t pros_cpu_local_test_tlb_ack_hold_entered(void);
+void pros_cpu_local_test_release_tlb_ack(void);
+#endif
 
 #endif

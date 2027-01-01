@@ -9414,6 +9414,12 @@ int prosenjitfs_selftest(void)
     {
         static struct pros_process actor;
         struct pros_process *previous = process_current();
+        /*
+         * The permissions fixture runs with process_current()==NULL for
+         * trusted kernel setup/cleanup operations. Keep a lifetime pin on
+         * the registered /init supervisor as the synthetic actor's parent.
+         */
+        struct pros_process *actor_parent = process_lookup_retain(1u);
         struct pros_vfs_file setup_file = {0};
         struct pros_vfs_file held_file = {0};
         struct pros_vfs_file held_read_file = {0};
@@ -9440,19 +9446,23 @@ int prosenjitfs_selftest(void)
                           &setup_file) != PROS_VFS_OK) { test_rc = 106u; goto pfs_permission_test_cleanup; }
         if (vfs_file_close(&setup_file) != PROS_VFS_OK) { test_rc = 107u; goto pfs_permission_test_cleanup; }
 
-        pfs_zero(&actor, (uint32_t)sizeof(actor));
-        if (process_init(&actor, 1002u, PROS_SECURITY_LIMITED) != 0) {
+        if (!actor_parent) {
             test_rc = 2u;
             goto pfs_permission_test_cleanup;
         }
-        actor_initialized = 1u;
-        actor.state = PROS_PROCESS_READY;
-        actor.gid = 1002u; /* deterministic primary-group credential */
-        if (process_register(&actor) != 0) {
+        if (process_create(actor_parent, &actor, 1002u,
+                           PROS_SECURITY_LIMITED) != 0) {
+            /* process_create() may have initialized caller storage before a
+             * later admission failure; finalise that unregistered object. */
+            if (__atomic_load_n(&actor.object.type, __ATOMIC_ACQUIRE) ==
+                    PROS_OBJECT_PROCESS)
+                actor_initialized = 1u;
             test_rc = 3u;
             goto pfs_permission_test_cleanup;
         }
+        actor_initialized = 1u;
         actor_registered = 1u;
+        actor.gid = 1002u; /* deterministic primary-group credential */
         process_set_current(&actor);
         if (process_current() != &actor) {
             test_rc = 3u;
@@ -9939,21 +9949,11 @@ int prosenjitfs_selftest(void)
 
 pfs_permission_test_cleanup:
         process_set_current(0);
-        if (actor_initialized) {
-            if (handle_table_close_all(&actor.handles) != 0 && test_rc == 0u)
-                test_rc = 15u;
-            if (address_space_destroy(&actor.address_space) != 0 && test_rc == 0u)
-                test_rc = 16u;
-            if (actor_registered) {
-                if (process_set_state(&actor, PROS_PROCESS_DEAD) != 0 &&
-                    test_rc == 0u)
-                    test_rc = 17u;
-                if (process_unregister(&actor) != 0 && test_rc == 0u)
-                    test_rc = 18u;
-            } else if (object_release(&actor.object) != 0 && test_rc == 0u) {
-                test_rc = 19u;
-            }
-        }
+        /*
+         * These VFS objects are local to the test fixture, not process handle
+         * table entries. Close them before the process reaper releases the
+         * process-owned resource ledger.
+         */
         if (denied_dir.open && vfs_dir_close(&denied_dir) != PROS_VFS_OK &&
             test_rc == 0u)
             test_rc = 40u;
@@ -9982,6 +9982,38 @@ pfs_permission_test_cleanup:
         if (vfs_kernel_rmdir(&fs.mount, "/permission-empty") != PROS_VFS_OK &&
             test_rc == 0u)
             test_rc = 19u;
+
+        if (actor_registered) {
+            int32_t actor_exit_code = 0;
+            int teardown_rc;
+#ifndef PROSENJIT_HOST_TEST
+            uint64_t saved_irq_flags;
+            __asm__ volatile ("pushfq; popq %0; cli"
+                              : "=r"(saved_irq_flags) :: "memory");
+#endif
+            teardown_rc = process_exit(&actor, 0);
+            if (teardown_rc == 0)
+                teardown_rc = process_wait(actor_parent, actor.pid,
+                                            &actor_exit_code);
+#ifndef PROSENJIT_HOST_TEST
+            if (saved_irq_flags & (1ULL << 9))
+                __asm__ volatile ("sti" ::: "memory");
+#endif
+            if (teardown_rc != 0 || actor_exit_code != 0) {
+                if (test_rc == 0u)
+                    test_rc = 18u;
+            } else {
+                actor_registered = 0u;
+            }
+        } else if (actor_initialized) {
+            if (object_release(&actor.object) != 0 && test_rc == 0u)
+                test_rc = 19u;
+            actor_initialized = 0u;
+        }
+        if (actor_parent &&
+            object_release(&actor_parent->object) != 0 && test_rc == 0u)
+            test_rc = 76u;
+
         process_set_current(previous);
         if (process_current() != previous && test_rc == 0u)
             test_rc = 20u;
@@ -12631,6 +12663,7 @@ pfs_permission_test_cleanup:
         {
             static struct pros_process auth_actor;
             struct pros_process *previous_process = process_current();
+            struct pros_process *auth_parent = 0;
             struct pros_vfs_file auth_file = {0};
             uint8_t auth_byte = 0u;
             uint32_t auth_done = 0u;
@@ -12658,16 +12691,23 @@ pfs_permission_test_cleanup:
             }
             file_fixture_created = 1u;
 
-            if (process_init(&auth_actor, 500u, PROS_SECURITY_LIMITED) != 0) {
+            /*
+             * Register this test identity as a real child of the retained
+             * supervisor. Direct process_init/process_register leaves no
+             * parent relationship, so process_wait() cannot reap it and
+             * process_unregister() would bypass the monotonic cleanup ledger.
+             */
+            auth_parent = process_lookup_retain(1u);
+            if (!auth_parent ||
+                process_create(auth_parent, &auth_actor, 500u,
+                               PROS_SECURITY_LIMITED) != 0) {
+                if (__atomic_load_n(&auth_actor.object.type, __ATOMIC_ACQUIRE) ==
+                        PROS_OBJECT_PROCESS)
+                    actor_initialized = 1u;
                 auth_rc = -182;
                 goto pfs_auth_cleanup;
             }
             actor_initialized = 1u;
-            auth_actor.state = PROS_PROCESS_READY;
-            if (process_register(&auth_actor) != 0) {
-                auth_rc = -182;
-                goto pfs_auth_cleanup;
-            }
             actor_registered = 1u;
             process_set_current(&auth_actor);
             if (process_current() != &auth_actor) {
@@ -12804,24 +12844,40 @@ pfs_auth_cleanup:
                 if (process_current() != 0 && auth_rc == 0)
                     auth_rc = -191;
             }
-            if (actor_initialized) {
-                if (handle_table_close_all(&auth_actor.handles) != 0 &&
-                    auth_rc == 0)
-                    auth_rc = -192;
-                if (address_space_destroy(&auth_actor.address_space) != 0 &&
-                    auth_rc == 0)
-                    auth_rc = -193;
-                if (actor_registered) {
-                    if (process_set_state(&auth_actor, PROS_PROCESS_DEAD) != 0 &&
-                        auth_rc == 0)
-                        auth_rc = -196;
-                    if (process_unregister(&auth_actor) != 0 && auth_rc == 0)
+            if (actor_registered) {
+                int32_t actor_exit_code = 0;
+                int teardown_rc;
+#ifndef PROSENJIT_HOST_TEST
+                uint64_t saved_irq_flags;
+                __asm__ volatile ("pushfq; popq %0; cli"
+                                  : "=r"(saved_irq_flags) :: "memory");
+#endif
+                teardown_rc = process_exit(&auth_actor, 0);
+                if (teardown_rc == 0)
+                    teardown_rc = process_wait(auth_parent, auth_actor.pid,
+                                                &actor_exit_code);
+#ifndef PROSENJIT_HOST_TEST
+                if (saved_irq_flags & (1ULL << 9))
+                    __asm__ volatile ("sti" ::: "memory");
+#endif
+                if (teardown_rc != 0 || actor_exit_code != 0) {
+                    if (auth_rc == 0)
                         auth_rc = -197;
-                } else if (object_release(&auth_actor.object) != 0 &&
-                           auth_rc == 0) {
-                    auth_rc = -198;
+                } else {
+                    actor_registered = 0u;
+                    actor_initialized = 0u;
+                }
+            } else if (actor_initialized) {
+                if (object_release(&auth_actor.object) != 0) {
+                    if (auth_rc == 0)
+                        auth_rc = -198;
+                } else {
+                    actor_initialized = 0u;
                 }
             }
+            if (auth_parent && object_release(&auth_parent->object) != 0 &&
+                auth_rc == 0)
+                auth_rc = -199;
             if (file_fixture_created &&
                 vfs_kernel_unlink(&fs.mount, "/auth-denied-file.bin") !=
                     PROS_VFS_OK && auth_rc == 0)

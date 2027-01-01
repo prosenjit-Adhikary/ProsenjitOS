@@ -17,11 +17,11 @@ on:
         default: false
         type: boolean
 
-# Keep only the latest pending build for a pull request/branch. A running
-# build is allowed to finish so its diagnostics are not discarded.
+# Keep only the latest build for a pull request/branch. New commits cancel
+# superseded runs; success()-gated steps stop downstream tests after a failure.
 concurrency:
   group: prosenjitos-build-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 permissions:
   actions: read
@@ -369,7 +369,7 @@ jobs:
           objdump -d -Mintel build/prosenjit.elf | grep -n -B 3 -A 24 '<prosenjitfs_selftest>:' || true
 
       - name: Verify exFAT formatter on selected runner
-        if: ${{ !cancelled() && steps.changes.outputs.iso_boot == 'true' && steps.build_artifacts.outcome == 'success' }}
+        if: ${{ success() && steps.changes.outputs.iso_boot == 'true' && steps.build_artifacts.outcome == 'success' }}
         run: |
           set -eu
           # Debian installs administrative utilities in /usr/sbin. The runner
@@ -387,7 +387,7 @@ jobs:
           mkfs.exfat --help >/dev/null 2>&1 || test "$?" -eq 1
 
       - name: Boot-test ISO in QEMU
-        if: ${{ !cancelled() && steps.changes.outputs.iso_boot == 'true' && steps.build_artifacts.outcome == 'success' }}
+        if: ${{ success() && steps.changes.outputs.iso_boot == 'true' && steps.build_artifacts.outcome == 'success' }}
         run: |
           set -eu
           echo "Preparing dual-partition FAT32 + exFAT USB MSC image."
@@ -452,6 +452,9 @@ jobs:
           require_log "ProsenjitOS: AP private IDT/GDT/TSS and bootstrap/IST stack preparation validated"
           if ! grep -Fq "ProsenjitOS: AP C-entry verified and READY; online/scheduler admission withheld" build/qemu-serial.log; then
             require_log "ProsenjitOS: AP startup skipped; firmware topology has no discovered AP candidates"
+            require_log "ProsenjitOS: SMP execution-trust N-18b/c real multi-CPU race skipped; BIOS ISO fixture has no AP candidates"
+          else
+            require_log "ProsenjitOS: SMP execution-trust N-18b/c real multi-CPU winner-order race tests passed"
           fi
           require_log "ProsenjitOS: x86-64 long mode active"
           require_log "ProsenjitOS: GRUB Multiboot2 translated to Boot Protocol v1; modules = 0x0000000000000001"
@@ -605,7 +608,7 @@ jobs:
           fi
 
       - name: Boot-test AP startup with UEFI/OVMF two-vCPU QEMU
-        if: ${{ !cancelled() && steps.changes.outputs.iso_boot == 'true' && steps.build_artifacts.outcome == 'success' }}
+        if: ${{ success() && steps.changes.outputs.iso_boot == 'true' && steps.build_artifacts.outcome == 'success' }}
         run: |
           set -euo pipefail
           OVMF_CODE=""
@@ -695,6 +698,8 @@ jobs:
           require_uefi_log "ProsenjitOS: CPL3 timer-driven user-to-user preemption passed; handoffs="
           require_uefi_log "ProsenjitOS: SMP cross-CPU blocked IPC wake/resume passed; receiver CPU="
           require_uefi_log "ProsenjitOS: SMP multi-CPU process/thread teardown and deferred stack reclamation passed; remote targets=0x0000000000000001"
+          require_uefi_log "ProsenjitOS: SMP execution-trust N-18b/c real multi-CPU winner-order race tests passed; worker CPU="
+          require_uefi_log "ProsenjitOS: SMP TLB stack-reap late-ACK timeout, EOI, frame quarantine and same-generation retry passed; CPU="
           if grep -Eq 'ProsenjitOS: ERROR |ProsenjitOS: CPU exception vector|ProsenjitOS: exception error code|ProsenjitOS: triple fault' build/qemu-uefi-2cpu-serial.log; then
             echo "::error::UEFI SMP runtime emitted a kernel error or CPU exception."
             grep -En 'ProsenjitOS: ERROR |ProsenjitOS: CPU exception vector|ProsenjitOS: exception error code|ProsenjitOS: triple fault' build/qemu-uefi-2cpu-serial.log || true
@@ -704,7 +709,7 @@ jobs:
 
 
       - name: Boot-test AP startup with UEFI/OVMF four-vCPU QEMU
-        if: ${{ !cancelled() && steps.changes.outputs.iso_boot == 'true' && steps.build_artifacts.outcome == 'success' }}
+        if: ${{ success() && steps.changes.outputs.iso_boot == 'true' && steps.build_artifacts.outcome == 'success' }}
         run: |
           set -euo pipefail
           OVMF_CODE=""
@@ -804,6 +809,8 @@ jobs:
           require_uefi_log "ProsenjitOS: CPL3 timer-driven user-to-user preemption passed; handoffs="
           require_uefi_log "ProsenjitOS: SMP cross-CPU blocked IPC wake/resume passed; receiver CPU="
           require_uefi_log "ProsenjitOS: SMP multi-CPU process/thread teardown and deferred stack reclamation passed; remote targets="
+          require_uefi_log "ProsenjitOS: SMP execution-trust N-18b/c real multi-CPU winner-order race tests passed; worker CPU="
+          require_uefi_log "ProsenjitOS: SMP TLB stack-reap late-ACK timeout, EOI, frame quarantine and same-generation retry passed; CPU="
           if grep -Eq 'ProsenjitOS: ERROR |ProsenjitOS: CPU exception vector|ProsenjitOS: exception error code|ProsenjitOS: triple fault' build/qemu-uefi-serial.log; then
             echo "::error::UEFI SMP runtime emitted a kernel error or CPU exception."
             grep -En 'ProsenjitOS: ERROR |ProsenjitOS: CPU exception vector|ProsenjitOS: exception error code|ProsenjitOS: triple fault' build/qemu-uefi-serial.log || true
@@ -814,7 +821,7 @@ jobs:
       # PR #979 adds SMP-shared driver-registry, broker and PIC metadata locks.
       # Keep its supplemental eight-vCPU gate enabled alongside the 2/4-vCPU matrix.
       - name: Supplemental eight-vCPU UEFI runtime validation
-        if: ${{ !cancelled() && steps.changes.outputs.iso_boot == 'true' && steps.build_artifacts.outcome == 'success' && ((github.event_name == 'pull_request' && (github.event.pull_request.number == 959 || github.event.pull_request.number == 968 || github.event.pull_request.number == 973 || github.event.pull_request.number == 976 || github.event.pull_request.number == 978 || github.event.pull_request.number == 979 || github.event.pull_request.number == 981 || github.event.pull_request.number == 982 || github.event.pull_request.number == 983 || github.event.pull_request.number == 984 || github.event.pull_request.number == 985 || github.event.pull_request.number == 986 || github.event.pull_request.number == 987 || github.event.pull_request.number == 988 || github.event.pull_request.number == 989 || github.event.pull_request.number == 990 || github.event.pull_request.number == 991 || github.event.pull_request.number == 992 || github.event.pull_request.number == 994 || github.event.pull_request.number == 995 || github.event.pull_request.number == 996 || github.event.pull_request.number == 997 || github.event.pull_request.number == 1000 || github.event.pull_request.number == 1001 || github.event.pull_request.number == 1002)) || (github.event_name == 'workflow_dispatch' && inputs.smp_8cpu_runtime)) }}
+        if: ${{ success() && steps.changes.outputs.iso_boot == 'true' && steps.build_artifacts.outcome == 'success' && ((github.event_name == 'pull_request' && (github.event.pull_request.number == 959 || github.event.pull_request.number == 968 || github.event.pull_request.number == 973 || github.event.pull_request.number == 976 || github.event.pull_request.number == 978 || github.event.pull_request.number == 979 || github.event.pull_request.number == 981 || github.event.pull_request.number == 982 || github.event.pull_request.number == 983 || github.event.pull_request.number == 984 || github.event.pull_request.number == 985 || github.event.pull_request.number == 986 || github.event.pull_request.number == 987 || github.event.pull_request.number == 988 || github.event.pull_request.number == 989 || github.event.pull_request.number == 990 || github.event.pull_request.number == 991 || github.event.pull_request.number == 992 || github.event.pull_request.number == 994 || github.event.pull_request.number == 995 || github.event.pull_request.number == 996 || github.event.pull_request.number == 997 || github.event.pull_request.number == 1000 || github.event.pull_request.number == 1001 || github.event.pull_request.number == 1002 || github.event.pull_request.number == 1015)) || (github.event_name == 'workflow_dispatch' && inputs.smp_8cpu_runtime)) }}
         run: |
           set -euo pipefail
           OVMF_CODE=""
@@ -917,6 +924,8 @@ jobs:
           PY
           require_uefi_8cpu_log "ProsenjitOS: SMP cross-CPU blocked IPC wake/resume passed; receiver CPU="
           require_uefi_8cpu_log "ProsenjitOS: SMP multi-CPU process/thread teardown and deferred stack reclamation passed; remote targets=0x0000000000000007"
+          require_uefi_8cpu_log "ProsenjitOS: SMP execution-trust N-18b/c real multi-CPU winner-order race tests passed; worker CPU="
+          require_uefi_8cpu_log "ProsenjitOS: SMP TLB stack-reap late-ACK timeout, EOI, frame quarantine and same-generation retry passed; CPU="
           require_uefi_8cpu_log "ProsenjitOS: CPL3 timer-driven user-to-user preemption passed; handoffs="
           if grep -Eq 'ProsenjitOS: ERROR |ProsenjitOS: CPU exception vector|ProsenjitOS: exception error code|ProsenjitOS: triple fault' build/qemu-uefi-8cpu-serial.log; then
             echo "::error::Eight-vCPU UEFI SMP runtime emitted a kernel error or CPU exception."
@@ -927,10 +936,10 @@ jobs:
 
 
       - name: Test native Stage-2 EDD firmware response variants
-        if: ${{ !cancelled() && steps.changes.outputs.native_build == 'true' && steps.changes.outputs.native_boot == 'true' }}
+        if: ${{ success() && steps.changes.outputs.native_build == 'true' && steps.changes.outputs.native_boot == 'true' }}
         run: bash scripts/test_bios_edd_stage2_fixture.sh
       - name: Boot-test native BIOS image in QEMU
-        if: ${{ !cancelled() && steps.changes.outputs.native_boot == 'true' && steps.build_artifacts.outcome == 'success' }}
+        if: ${{ success() && steps.changes.outputs.native_boot == 'true' && steps.build_artifacts.outcome == 'success' }}
         run: |
           set +e
           # Suppress default PCI devices (notably PIIX PCI IDE) so SeaBIOS
@@ -1099,7 +1108,7 @@ jobs:
 
       # PR #979 also runs the canonical repeated 2/4-vCPU SMP v1 acceptance.
       - name: Run SMP v1 50/50 repeated UEFI/OVMF acceptance
-        if: ${{ !cancelled() && steps.changes.outputs.iso_boot == 'true' && steps.build_artifacts.outcome == 'success' && ((github.event_name == 'pull_request' && (github.event.pull_request.number == 954 || github.event.pull_request.number == 968 || github.event.pull_request.number == 973 || github.event.pull_request.number == 976 || github.event.pull_request.number == 978 || github.event.pull_request.number == 979 || github.event.pull_request.number == 981 || github.event.pull_request.number == 982 || github.event.pull_request.number == 983 || github.event.pull_request.number == 984 || github.event.pull_request.number == 985 || github.event.pull_request.number == 986 || github.event.pull_request.number == 987 || github.event.pull_request.number == 988 || github.event.pull_request.number == 989 || github.event.pull_request.number == 990 || github.event.pull_request.number == 991 || github.event.pull_request.number == 992 || github.event.pull_request.number == 994 || github.event.pull_request.number == 995 || github.event.pull_request.number == 996 || github.event.pull_request.number == 997 || github.event.pull_request.number == 1000 || github.event.pull_request.number == 1001 || github.event.pull_request.number == 1002)) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.smp_v1_repeat)) }}
+        if: ${{ success() && steps.changes.outputs.iso_boot == 'true' && steps.build_artifacts.outcome == 'success' && ((github.event_name == 'pull_request' && (github.event.pull_request.number == 954 || github.event.pull_request.number == 968 || github.event.pull_request.number == 973 || github.event.pull_request.number == 976 || github.event.pull_request.number == 978 || github.event.pull_request.number == 979 || github.event.pull_request.number == 981 || github.event.pull_request.number == 982 || github.event.pull_request.number == 983 || github.event.pull_request.number == 984 || github.event.pull_request.number == 985 || github.event.pull_request.number == 986 || github.event.pull_request.number == 987 || github.event.pull_request.number == 988 || github.event.pull_request.number == 989 || github.event.pull_request.number == 990 || github.event.pull_request.number == 991 || github.event.pull_request.number == 992 || github.event.pull_request.number == 994 || github.event.pull_request.number == 995 || github.event.pull_request.number == 996 || github.event.pull_request.number == 997 || github.event.pull_request.number == 1000 || github.event.pull_request.number == 1001 || github.event.pull_request.number == 1002 || github.event.pull_request.number == 1015)) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.smp_v1_repeat)) }}
         env:
           EXPECTED_WORKFLOW_SHA: ${{ github.sha }}
           EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -1121,6 +1130,27 @@ jobs:
             exit 1
           fi
           python3 scripts/test_smp_repeated_boots.py build/prosenjitOS.iso "$OVMF_CODE" "$OVMF_VARS_TEMPLATE" build/smp-v1-repeat "$EXPECTED_WORKFLOW_SHA" "$EXPECTED_SOURCE_SHA"
+
+      # Build a separately linked production kernel with the test selector off.
+      # This is a compile/link gate only; it is not a signed release boot test.
+      - name: Link production kernel with test selector disabled
+        if: ${{ success() && github.event_name == 'pull_request' && github.event.pull_request.number == 1015 && steps.build_artifacts.outcome == 'success' }}
+        env:
+          PROSENJITOS_BUILD_DIR: ${{ github.workspace }}/build-production
+          PROSENJITOS_BUILD_ISO: '0'
+          PROSENJITOS_BUILD_NATIVE_BIOS: '0'
+          PROSENJITOS_TEST_BOOT: '0'
+        run: |
+          set -euo pipefail
+          bash -n scripts/build.sh
+          ./scripts/build.sh
+          test -s build-production/prosenjit.elf
+          printf '%s\n' '#include "abi/syscall.h"' 'int main(void) { return 0; }' | gcc -std=c11 -Wall -Wextra -Werror -Iinclude -x c -c -o build-production/syscall-policy.o -
+          if nm build-production/prosenjit.elf | grep -Eq 'pros_elf_selftest|pros_elf_authorized_snapshot_selftest|pros_init_manifest_snapshot_selftest|pros_init_manifest_test_issue_snapshot|pros_init_trust_store_selftest|pros_elf_test_fail_page_alloc_after|pros_elf_test_fail_next_rollback_unmap'; then
+            echo "::error::Test-only loader self-test symbols leaked into the production kernel"
+            exit 1
+          fi
+          echo "Production kernel linked with PROSENJIT_TEST_BOOT=0; test-only loader symbols absent."
 
       # QEMU serial/debug output is already printed in the job log. Skip artifact upload
       # because the GitHub Actions artifact quota is exhausted on this repository.

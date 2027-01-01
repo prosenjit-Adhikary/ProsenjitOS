@@ -18,7 +18,11 @@ grep -Fq 'paging_translate(slot_base) != 0u' "$THREAD_C"
 grep -Fq 'paging_translate(slot_base + 5u * PROSENJIT_PAGE_SIZE) != 0u' "$THREAD_C"
 grep -Fq 'thread_kernel_stack_valid(thread)' "$THREAD_C"
 grep -Fq 'thread_kernel_stack_release(thread)' "$THREAD_C"
-grep -Fq 'physical_page_free(thread->kernel_stack_pages[i])' "$THREAD_C"
+grep -Fq 'physical_page_free_checked(physical)' "$THREAD_C"
+grep -Fq 'paging_unmap_page_checked(va)' "$THREAD_C"
+grep -Fq 'kernel_stack_unmapped_mask' "$THREAD_H"
+grep -Fq 'kernel_stack_tlb_ticket' "$THREAD_H"
+grep -Fq 'thread_kernel_stack_tlb_progress(thread, va)' "$THREAD_C"
 if grep -Fq 'kmalloc(PROS_THREAD_KERNEL_STACK_SIZE)' "$THREAD_C"; then
     echo "thread kernel stacks must not use the general heap" >&2
     exit 1

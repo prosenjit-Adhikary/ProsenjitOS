@@ -36,7 +36,7 @@ static uint64_t paging_physical_limit;
 static struct pros_ticket_lock paging_lock = PROS_TICKET_LOCK_INITIALIZER;
 
 /* Internal helper used by region rollback while paging_lock is already held. */
-static void paging_unmap_page_internal(uint64_t virtual_address);
+static int paging_unmap_page_internal(uint64_t virtual_address);
 
 static uint64_t *kernel_pml4;
 
@@ -396,21 +396,22 @@ static void paging_unmap_mmio_region_impl(uint64_t virtual_address, uint64_t len
         paging_unmap_page_internal(virtual_base + offset_pages);
 }
 
-static void paging_unmap_page_internal(uint64_t virtual_address) {
+static int paging_unmap_page_internal(uint64_t virtual_address) {
     if (!kernel_pml4 || (virtual_address & 0xFFFULL) ||
-        !canonical_address(virtual_address)) return;
+        !canonical_address(virtual_address)) return -1;
     uint64_t pml4e = kernel_pml4[PML4_INDEX(virtual_address)];
-    if (!(pml4e & PROSENJIT_PAGE_PRESENT) || (pml4e & LARGE_PAGE_FLAG)) return;
+    if (!(pml4e & PROSENJIT_PAGE_PRESENT) || (pml4e & LARGE_PAGE_FLAG)) return -1;
     uint64_t *pdpt = (uint64_t *)(pml4e & PAGE_MASK);
     uint64_t pdpte = pdpt[PDPT_INDEX(virtual_address)];
-    if (!(pdpte & PROSENJIT_PAGE_PRESENT) || (pdpte & LARGE_PAGE_FLAG)) return;
+    if (!(pdpte & PROSENJIT_PAGE_PRESENT) || (pdpte & LARGE_PAGE_FLAG)) return -1;
     uint64_t *pd = (uint64_t *)(pdpte & PAGE_MASK);
     uint64_t pde = pd[PD_INDEX(virtual_address)];
-    if (!(pde & PROSENJIT_PAGE_PRESENT) || (pde & LARGE_PAGE_FLAG)) return;
+    if (!(pde & PROSENJIT_PAGE_PRESENT) || (pde & LARGE_PAGE_FLAG)) return -1;
     uint64_t *pt = (uint64_t *)(pde & PAGE_MASK);
-    if (!(pt[PT_INDEX(virtual_address)] & PROSENJIT_PAGE_PRESENT)) return;
+    if (!(pt[PT_INDEX(virtual_address)] & PROSENJIT_PAGE_PRESENT)) return -1;
     pt[PT_INDEX(virtual_address)] = 0;
     __asm__ volatile ("invlpg (%0)" : : "r"(virtual_address) : "memory");
+    return 0;
 }
 
 static uint64_t paging_translate_impl(uint64_t virtual_address) {
@@ -546,11 +547,17 @@ void paging_unmap_mmio_region(uint64_t virtual_address, uint64_t length)
     pros_ticket_lock_release(&paging_lock, irq);
 }
 
-void paging_unmap_page(uint64_t virtual_address)
+int paging_unmap_page_checked(uint64_t virtual_address)
 {
     uint64_t irq = pros_ticket_lock_acquire(&paging_lock);
-    paging_unmap_page_internal(virtual_address);
+    int rc = paging_unmap_page_internal(virtual_address);
     pros_ticket_lock_release(&paging_lock, irq);
+    return rc;
+}
+
+void paging_unmap_page(uint64_t virtual_address)
+{
+    (void)paging_unmap_page_checked(virtual_address);
 }
 
 uint64_t paging_translate(uint64_t virtual_address)

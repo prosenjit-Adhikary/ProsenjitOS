@@ -5,6 +5,7 @@
 #include <stdatomic.h>
 #include "process.h"
 #include "user_segment_state.h"
+#include "tlb_shootdown.h"
 
 struct pros_cpu_local;
 
@@ -77,6 +78,9 @@ struct pros_thread {
     uint64_t kernel_stack_size;
     uint64_t kernel_stack_pages[4];
     uint32_t kernel_stack_slot;
+    /* Per-page teardown progress; physical frames stay owned until all TLB ACKs. */
+    uint32_t kernel_stack_unmapped_mask;
+    struct pros_tlb_shootdown_ticket kernel_stack_tlb_ticket;
     /* User FS_BASE/GS_BASE state is saved/restored with scheduler switches. */
     struct pros_user_segment_state user_segments;
     /* Zero permits any CPU; otherwise bit N pins scheduling to logical CPU N. */
@@ -123,6 +127,14 @@ __attribute__((noreturn)) void thread_scheduler_idle(void);
 /* Unpinned compatibility dequeue; only valid during single-CPU bootstrap. */
 struct pros_thread *thread_dequeue(void);
 struct pros_thread *thread_current(void);
+/* Gate a CPL3 syscall IRET against the scheduler's process-admission predicate. */
+int thread_current_user_return_allowed(void);
+/* Park instead of falling through to an ineligible CPL3 frame after a failed switch. */
+void thread_park_current_if_user_return_denied(void);
+#if defined(PROSENJIT_TEST_BOOT)
+/* One-shot N-17 fault injection: fail after a remote TLB generation is published. */
+void thread_test_fail_next_stack_tlb_wait(void);
+#endif
 int thread_schedule(void);
 int thread_schedule_preempt(void);
 int thread_block(void *wait_channel);

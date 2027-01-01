@@ -106,9 +106,38 @@ static volatile uint8_t *kernel_user_handoff_worker_marker;
 #define KERNEL_SMP_TEARDOWN_TEST_PID 0x534D5001ULL
 #define KERNEL_SMP_TEARDOWN_TEST_TID_BASE 0x534D5100ULL
 #define KERNEL_SMP_TEARDOWN_PROGRESS_MIN 256u
+#define KERNEL_SMP_TEARDOWN_ACK_HOLD_SPINS 100000000u
+#ifdef PROSENJIT_TEST_BOOT
 static struct pros_process kernel_smp_teardown_process;
 static struct pros_thread kernel_smp_teardown_threads[PROS_CPU_TOPOLOGY_MAX_CPUS];
 static volatile uint64_t kernel_smp_teardown_progress[PROS_CPU_TOPOLOGY_MAX_CPUS];
+
+#define KERNEL_EXEC_RACE_TEST_PID_BASE 0x534D5200ULL
+#define KERNEL_EXEC_RACE_TEST_TID_BASE 0x534D5300ULL
+#define KERNEL_EXEC_RACE_TEST_SPINS 100000000u
+#define KERNEL_EXEC_RACE_MODE_IDLE 0u
+#define KERNEL_EXEC_RACE_MODE_USER_WINS_UNLOAD 1u
+#define KERNEL_EXEC_RACE_MODE_UNLOAD_WINS 2u
+#define KERNEL_EXEC_RACE_MODE_USER_WINS_EXIT 3u
+#define KERNEL_EXEC_RACE_MODE_EXIT_WINS 4u
+
+static struct pros_process kernel_exec_race_processes[4];
+static struct pros_thread kernel_exec_race_user_threads[4];
+static struct pros_thread kernel_exec_race_worker;
+static volatile uint32_t kernel_exec_race_request_sequence;
+static volatile uint32_t kernel_exec_race_completed_sequence;
+static volatile uint32_t kernel_exec_race_worker_online;
+static volatile uint32_t kernel_exec_race_worker_stop;
+static volatile uint32_t kernel_exec_race_pause_user_claim;
+static volatile uint32_t kernel_exec_race_user_claim_paused;
+static volatile uint32_t kernel_exec_race_release_user_claim;
+static volatile uint32_t kernel_exec_race_error;
+static volatile int32_t kernel_exec_race_worker_result;
+static uint32_t kernel_exec_race_mode;
+static struct pros_process *kernel_exec_race_target_process;
+static struct pros_thread *kernel_exec_race_target_thread;
+static uint64_t kernel_exec_race_target_tid;
+#endif
 
 /* Exact fault sites for the narrowly-scoped IA32_APIC_BASE helpers. */
 extern char pros_apic_rdmsr_fault_site[];
@@ -194,7 +223,9 @@ extern char ist2_stack_top[];
 extern char ist3_stack_top[];
 
 #define BOOT_ELF_IMAGE_CAP 65536u
+#if defined(PROSENJIT_TEST_BOOT)
 static uint8_t boot_user_elf[BOOT_ELF_IMAGE_CAP] __attribute__((aligned(16)));
+#endif
 static uint8_t grub_boot_v1_storage[PROS_GRUB_BOOT_V1_STORAGE_SIZE]
     __attribute__((aligned(8)));
 static struct pros_initramfs boot_initramfs;
@@ -1935,6 +1966,7 @@ static void kernel_ap_admission_report_failure(
     serial_write("\n");
 }
 
+#ifdef PROSENJIT_TEST_BOOT
 /*
  * Exercise the production address-space reclamation path with a mapping that
  * is installed while only the BSP is resident, then removed after AP ONLINE.
@@ -2181,8 +2213,155 @@ static int kernel_smp_runtime_process_teardown_verify(
      * remain enabled and continue servicing the remote reschedule requests. */
     __asm__ volatile ("pushfq; popq %0; cli" : "=r"(irq_flags) : : "memory");
     exit_rc = process_exit(&kernel_smp_teardown_process, 1337);
-    if (exit_rc == 0)
+    if (exit_rc == 0) {
+#if defined(PROSENJIT_TEST_BOOT)
+        /*
+         * N-17 late-ACK acceptance: the target AP performs INVLPG and LAPIC
+         * EOI, then holds the same production IPI handler before ACK publish.
+         * The BSP must time out and abandon that exact generation without
+         * freeing its frame; after the late ACK, a second wait retires the
+         * original ticket and only then reclaims the stack page.
+         */
+        const uint32_t held_cpu_id = targets[0];
+        struct pros_cpu_local *held_cpu = &registry->cpus[held_cpu_id];
+        uint64_t request_before = __atomic_load_n(
+            &held_cpu->tlb_ipi_request_generation, __ATOMIC_ACQUIRE);
+        uint64_t ack_before = __atomic_load_n(
+            &held_cpu->tlb_ipi_ack_generation, __ATOMIC_ACQUIRE);
+        uint64_t eoi_before = __atomic_load_n(
+            &held_cpu->smp_ipi_eoi_count, __ATOMIC_ACQUIRE);
+        uint64_t invalidations_before = __atomic_load_n(
+            &held_cpu->tlb_ipi_invalidation_count, __ATOMIC_ACQUIRE);
+        int first_wait_rc = -1;
+        int gate_entered = 0;
+        int retained_ticket = 0;
+        int gate_state_valid = 0;
+        struct pros_thread *ticket_owner = 0;
+        uint64_t held_generation = 0u;
+        uint64_t held_virtual_address = 0u;
+        uint64_t held_physical_page = 0u;
+
+        if (pros_cpu_local_test_hold_next_tlb_ack(held_cpu_id) == 0) {
+            first_wait_rc = process_wait(
+                parent, KERNEL_SMP_TEARDOWN_TEST_PID, &exit_code);
+
+            for (uint32_t spins = 0u;
+                 spins < KERNEL_SMP_TEARDOWN_ACK_HOLD_SPINS; ++spins) {
+                if (pros_cpu_local_test_tlb_ack_hold_entered() != 0u) {
+                    gate_entered = 1;
+                    break;
+                }
+                __asm__ volatile ("pause" ::: "memory");
+            }
+
+            for (uint32_t n = 0u; n < prepared_count; ++n) {
+                struct pros_thread *thread =
+                    &kernel_smp_teardown_threads[targets[n]];
+                uint64_t bit = 1ULL << held_cpu_id;
+                if (thread->kernel_stack_base &&
+                    thread->kernel_stack_tlb_ticket.magic ==
+                        PROS_TLB_SHOOTDOWN_TICKET_MAGIC &&
+                    (thread->kernel_stack_tlb_ticket.pending_mask & bit) != 0u &&
+                    thread->kernel_stack_unmapped_mask != 0u) {
+                    ticket_owner = thread;
+                    held_generation =
+                        thread->kernel_stack_tlb_ticket.generation[held_cpu_id];
+                    held_virtual_address =
+                        thread->kernel_stack_tlb_ticket.virtual_address;
+                    if (held_virtual_address >=
+                            (uint64_t)(uintptr_t)thread->kernel_stack_base &&
+                        held_virtual_address <
+                            (uint64_t)(uintptr_t)thread->kernel_stack_base +
+                                thread->kernel_stack_size &&
+                        ((held_virtual_address -
+                          (uint64_t)(uintptr_t)thread->kernel_stack_base) &
+                         (PROSENJIT_PAGE_SIZE - 1u)) == 0u) {
+                        uint64_t page_index =
+                            (held_virtual_address -
+                             (uint64_t)(uintptr_t)thread->kernel_stack_base) /
+                            PROSENJIT_PAGE_SIZE;
+                        if (page_index < 4u)
+                            held_physical_page = thread->kernel_stack_pages[page_index];
+                    }
+                    retained_ticket = 1;
+                    break;
+                }
+            }
+
+            uint64_t request = __atomic_load_n(
+                &held_cpu->tlb_ipi_request_generation, __ATOMIC_ACQUIRE);
+            uint64_t acknowledged = __atomic_load_n(
+                &held_cpu->tlb_ipi_ack_generation, __ATOMIC_ACQUIRE);
+            uint64_t abandoned = __atomic_load_n(
+                &held_cpu->tlb_ipi_abandoned_generation, __ATOMIC_ACQUIRE);
+            uint32_t busy = __atomic_load_n(
+                &held_cpu->tlb_ipi_busy, __ATOMIC_ACQUIRE);
+            uint64_t eois = __atomic_load_n(
+                &held_cpu->smp_ipi_eoi_count, __ATOMIC_ACQUIRE);
+
+            gate_state_valid =
+                first_wait_rc != 0 &&
+                process_state(&kernel_smp_teardown_process) ==
+                    PROS_PROCESS_ZOMBIE &&
+                gate_entered && retained_ticket && ticket_owner != 0 &&
+                held_generation != 0u && held_physical_page != 0u &&
+                held_virtual_address != 0u &&
+                request > request_before && request == held_generation &&
+                acknowledged == ack_before && acknowledged != request &&
+                abandoned == request && busy == 3u && eois > eoi_before &&
+                paging_translate(held_virtual_address) == 0u &&
+                physical_page_is_allocated(held_physical_page) != 0;
+
+            /* Always release a held AP before taking any failure path. */
+            pros_cpu_local_test_release_tlb_ack();
+            if (gate_state_valid) {
+                uint8_t late_ack_seen = 0u;
+                for (uint32_t spins = 0u;
+                     spins < KERNEL_SMP_TEARDOWN_ACK_HOLD_SPINS; ++spins) {
+                    uint64_t ack = __atomic_load_n(
+                        &held_cpu->tlb_ipi_ack_generation, __ATOMIC_ACQUIRE);
+                    uint32_t state = __atomic_load_n(
+                        &held_cpu->tlb_ipi_busy, __ATOMIC_ACQUIRE);
+                    uint64_t abandoned_now = __atomic_load_n(
+                        &held_cpu->tlb_ipi_abandoned_generation,
+                        __ATOMIC_ACQUIRE);
+                    if (ack == held_generation && state == 2u &&
+                        abandoned_now == held_generation) {
+                        late_ack_seen = 1u;
+                        break;
+                    }
+                    __asm__ volatile ("pause" ::: "memory");
+                }
+                gate_state_valid = late_ack_seen &&
+                    __atomic_load_n(&held_cpu->tlb_ipi_invalidation_count,
+                                    __ATOMIC_ACQUIRE) > invalidations_before &&
+                    __atomic_load_n(&held_cpu->smp_ipi_eoi_count,
+                                    __ATOMIC_ACQUIRE) > eoi_before &&
+                    physical_page_is_allocated(held_physical_page) != 0;
+            }
+        }
+
+        if (!gate_state_valid) {
+            pros_cpu_local_test_release_tlb_ack();
+            wait_rc = -20;
+        } else {
+            wait_rc = process_wait(
+                parent, KERNEL_SMP_TEARDOWN_TEST_PID, &exit_code);
+            if (wait_rc == 0 &&
+                (ticket_owner->kernel_stack_base != 0 ||
+                 ticket_owner->kernel_stack_tlb_ticket.magic != 0u ||
+                 physical_page_is_allocated(held_physical_page) != 0))
+                wait_rc = -21;
+            if (wait_rc == 0) {
+                serial_write("ProsenjitOS: SMP TLB stack-reap late-ACK timeout, EOI, frame quarantine and same-generation retry passed; CPU=");
+                serial_hex64(held_cpu_id);
+                serial_write("\n");
+            }
+        }
+#else
         wait_rc = process_wait(parent, KERNEL_SMP_TEARDOWN_TEST_PID, &exit_code);
+#endif
+    }
     if (irq_flags & (1ULL << 9))
         __asm__ volatile ("sti" : : : "memory");
 
@@ -2218,6 +2397,466 @@ static int kernel_smp_runtime_process_teardown_verify(
     serial_hex64(prepared_count);
     serial_write("\n");
     return (int)prepared_count;
+}
+
+/*
+ * Real SMP execution-trust race harness. A processless kernel worker is pinned
+ * to an admitted AP. The BSP publishes one target at a time and synchronizes
+ * at the exact production claim boundary; the hooks below never hold a
+ * process/thread registry lock while waiting for the remote CPU.
+ */
+static uint32_t kernel_exec_race_submit_worker_request(void)
+{
+    uint32_t sequence =
+        __atomic_load_n(&kernel_exec_race_request_sequence,
+                        __ATOMIC_RELAXED) + 1u;
+    if (sequence == 0u)
+        return 0u;
+    __atomic_store_n(&kernel_exec_race_worker_result, (-2147483647 - 1),
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&kernel_exec_race_request_sequence, sequence,
+                     __ATOMIC_RELEASE);
+    return sequence;
+}
+
+static int kernel_exec_race_wait_worker(uint32_t sequence)
+{
+    for (uint32_t spins = 0u; spins < KERNEL_EXEC_RACE_TEST_SPINS; ++spins) {
+        if (__atomic_load_n(&kernel_exec_race_completed_sequence,
+                            __ATOMIC_ACQUIRE) == sequence)
+            return 0;
+        __asm__ volatile ("pause" ::: "memory");
+    }
+    __atomic_store_n(&kernel_exec_race_error, 1u, __ATOMIC_RELEASE);
+    return -1;
+}
+
+static int kernel_exec_race_dispatch_worker(struct pros_process *process)
+{
+    uint32_t previous, sequence;
+    if (!process || process != kernel_exec_race_target_process)
+        return -1;
+    previous = __atomic_load_n(&kernel_exec_race_request_sequence,
+                               __ATOMIC_ACQUIRE);
+    if (__atomic_load_n(&kernel_exec_race_completed_sequence,
+                        __ATOMIC_ACQUIRE) != previous)
+        return -1;
+    sequence = kernel_exec_race_submit_worker_request();
+    if (sequence == 0u || kernel_exec_race_wait_worker(sequence) != 0)
+        return -1;
+    return 0;
+}
+
+void kernel_exec_race_after_user_claim(struct pros_process *process)
+{
+    uint32_t mode;
+    if (!process || process != kernel_exec_race_target_process)
+        return;
+    mode = __atomic_load_n(&kernel_exec_race_mode, __ATOMIC_ACQUIRE);
+    if ((mode != KERNEL_EXEC_RACE_MODE_USER_WINS_UNLOAD &&
+         mode != KERNEL_EXEC_RACE_MODE_USER_WINS_EXIT) ||
+        __atomic_load_n(&kernel_exec_race_pause_user_claim,
+                        __ATOMIC_ACQUIRE) == 0u)
+        return;
+    __atomic_store_n(&kernel_exec_race_user_claim_paused, 1u,
+                     __ATOMIC_RELEASE);
+    for (uint32_t spins = 0u; spins < KERNEL_EXEC_RACE_TEST_SPINS; ++spins) {
+        if (__atomic_load_n(&kernel_exec_race_release_user_claim,
+                            __ATOMIC_ACQUIRE) != 0u)
+            return;
+        __asm__ volatile ("pause" ::: "memory");
+    }
+    __atomic_store_n(&kernel_exec_race_error, 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&kernel_exec_race_release_user_claim, 1u,
+                     __ATOMIC_RELEASE);
+}
+
+void kernel_exec_race_after_unload_claim(struct pros_process *process)
+{
+    if (process != kernel_exec_race_target_process ||
+        __atomic_load_n(&kernel_exec_race_mode, __ATOMIC_ACQUIRE) !=
+            KERNEL_EXEC_RACE_MODE_UNLOAD_WINS)
+        return;
+    if (kernel_exec_race_dispatch_worker(process) != 0)
+        __atomic_store_n(&kernel_exec_race_error, 1u, __ATOMIC_RELEASE);
+}
+
+void kernel_exec_race_after_exit_claim(struct pros_process *process)
+{
+    if (process != kernel_exec_race_target_process ||
+        __atomic_load_n(&kernel_exec_race_mode, __ATOMIC_ACQUIRE) !=
+            KERNEL_EXEC_RACE_MODE_EXIT_WINS)
+        return;
+    if (kernel_exec_race_dispatch_worker(process) != 0)
+        __atomic_store_n(&kernel_exec_race_error, 1u, __ATOMIC_RELEASE);
+}
+
+static void kernel_exec_race_worker_entry(void)
+{
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    if (!cpu || cpu->is_bsp ||
+        cpu->logical_id >= PROS_CPU_TOPOLOGY_MAX_CPUS) {
+        __atomic_store_n(&kernel_exec_race_error, 1u, __ATOMIC_RELEASE);
+        return;
+    }
+    __atomic_store_n(&kernel_exec_race_worker_online, 1u, __ATOMIC_RELEASE);
+    uint32_t handled = 0u;
+    for (;;) {
+        uint32_t request = __atomic_load_n(
+            &kernel_exec_race_request_sequence, __ATOMIC_ACQUIRE);
+        if (request != handled) {
+            struct pros_process *process = kernel_exec_race_target_process;
+            struct pros_thread *thread = kernel_exec_race_target_thread;
+            uint64_t tid = kernel_exec_race_target_tid;
+            int rc = (!process || !thread || tid == 0u)
+                ? -1 : thread_init_user(thread, process, tid);
+            __atomic_store_n(&kernel_exec_race_worker_result, rc,
+                             __ATOMIC_RELEASE);
+            handled = request;
+            __atomic_store_n(&kernel_exec_race_completed_sequence, handled,
+                             __ATOMIC_RELEASE);
+            continue;
+        }
+        if (__atomic_load_n(&kernel_exec_race_worker_stop,
+                            __ATOMIC_ACQUIRE) != 0u)
+            return;
+        __asm__ volatile ("pause" ::: "memory");
+    }
+}
+
+static int kernel_exec_race_arm_target(
+    struct pros_process *process, struct pros_thread *thread,
+    uint64_t tid, uint32_t mode, int pause_after_claim)
+{
+    uint32_t requested = __atomic_load_n(
+        &kernel_exec_race_request_sequence, __ATOMIC_ACQUIRE);
+    uint32_t completed = __atomic_load_n(
+        &kernel_exec_race_completed_sequence, __ATOMIC_ACQUIRE);
+    if (!process || !thread || tid == 0u || requested != completed ||
+        __atomic_load_n(&kernel_exec_race_error, __ATOMIC_ACQUIRE) != 0u)
+        return -1;
+    kernel_exec_race_target_process = process;
+    kernel_exec_race_target_thread = thread;
+    kernel_exec_race_target_tid = tid;
+    __atomic_store_n(&kernel_exec_race_user_claim_paused, 0u,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&kernel_exec_race_release_user_claim, 0u,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&kernel_exec_race_pause_user_claim,
+                     pause_after_claim ? 1u : 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&kernel_exec_race_mode, mode, __ATOMIC_RELEASE);
+    return 0;
+}
+
+static int kernel_exec_race_request_user_init(int wait_for_claim,
+                                               uint32_t *sequence_out)
+{
+    uint32_t sequence;
+    if (!sequence_out)
+        return -1;
+    sequence = kernel_exec_race_submit_worker_request();
+    if (sequence == 0u)
+        return -1;
+    *sequence_out = sequence;
+    if (!wait_for_claim)
+        return kernel_exec_race_wait_worker(sequence);
+    for (uint32_t spins = 0u; spins < KERNEL_EXEC_RACE_TEST_SPINS; ++spins) {
+        if (__atomic_load_n(&kernel_exec_race_user_claim_paused,
+                            __ATOMIC_ACQUIRE) != 0u)
+            return 0;
+        __asm__ volatile ("pause" ::: "memory");
+    }
+    __atomic_store_n(&kernel_exec_race_error, 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&kernel_exec_race_release_user_claim, 1u,
+                     __ATOMIC_RELEASE);
+    return -1;
+}
+
+static int kernel_exec_race_prepare_child(
+    struct pros_process *parent, struct pros_process *child, uint64_t pid,
+    const uint8_t *image, uint64_t image_size,
+    struct pros_elf_load_result *loaded)
+{
+    if (!parent || !child || !image || !image_size || !loaded ||
+        process_create(parent, child, pid, PROS_SECURITY_LIMITED) != 0)
+        return -1;
+    *loaded = (struct pros_elf_load_result){0};
+    if (pros_elf_load(child, image, image_size, loaded) != PROS_ELF_OK ||
+        process_exec_load_begin(child) != 0 ||
+        process_exec_load_finish(child, 1) != 0 ||
+        process_exec_state(child) != PROS_EXEC_AUTHORIZED ||
+        !child->user_entry || !child->user_stack_top)
+        return -2;
+    return 0;
+}
+
+static int kernel_exec_race_reap_child(
+    struct pros_process *parent, struct pros_process *child,
+    uint64_t pid, int32_t exit_code)
+{
+    uint64_t irq_flags;
+    int32_t observed = (-2147483647 - 1);
+    int rc = 0;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(irq_flags) : : "memory");
+    if (process_state(child) != PROS_PROCESS_ZOMBIE &&
+        process_exit(child, exit_code) != 0)
+        rc = -1;
+    if (rc == 0 && process_wait(parent, pid, &observed) != 0)
+        rc = -2;
+    if (irq_flags & (1ULL << 9))
+        __asm__ volatile ("sti" : : : "memory");
+    if (rc != 0 || observed != exit_code)
+        return -3;
+    return 0;
+}
+
+static int kernel_smp_runtime_exec_trust_race_verify(
+    struct pros_process *parent, const uint8_t *image, uint64_t image_size)
+{
+    struct pros_cpu_local_registry *registry = kernel_cpu_local_registry();
+    struct pros_cpu_local *target_cpu = 0;
+    uint32_t target_id = UINT32_MAX;
+    if (!parent || !image || !image_size || !registry ||
+        registry->count < 2u || registry->count > PROS_CPU_TOPOLOGY_MAX_CPUS)
+        return -1;
+
+    for (uint32_t i = 0u; i < registry->count; ++i) {
+        struct pros_cpu_local *cpu = &registry->cpus[i];
+        if (cpu->is_bsp ||
+            __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 1u ||
+            __atomic_load_n(&cpu->ipi_ready, __ATOMIC_ACQUIRE) != 1u ||
+            cpu->logical_id >= 64u)
+            continue;
+        target_cpu = cpu;
+        target_id = cpu->logical_id;
+        break;
+    }
+    if (!target_cpu || target_id >= 64u)
+        return -2;
+
+    __atomic_store_n(&kernel_exec_race_request_sequence, 0u,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&kernel_exec_race_completed_sequence, 0u,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&kernel_exec_race_worker_online, 0u,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&kernel_exec_race_worker_stop, 0u,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&kernel_exec_race_error, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&kernel_exec_race_mode, KERNEL_EXEC_RACE_MODE_IDLE,
+                     __ATOMIC_RELAXED);
+    if (kernel_exec_race_worker.kernel_stack_base ||
+        kernel_exec_race_worker.registry_next ||
+        thread_init_kernel(&kernel_exec_race_worker, 0x534D53FFu,
+            (uint64_t)(uintptr_t)kernel_exec_race_worker_entry) != 0)
+        return -3;
+    kernel_exec_race_worker.cpu_affinity_mask = 1ULL << target_id;
+    if (thread_set_state(&kernel_exec_race_worker, PROS_THREAD_READY) != 0 ||
+        thread_enqueue_first(&kernel_exec_race_worker) != 0 ||
+        pros_smp_ipi_kick_online_cpus() != PROS_SMP_IPI_OK)
+        return -4;
+    uint8_t worker_ready = 0u;
+    for (uint32_t spins = 0u; spins < KERNEL_EXEC_RACE_TEST_SPINS; ++spins) {
+        if (__atomic_load_n(&kernel_exec_race_worker_online,
+                            __ATOMIC_ACQUIRE) == 1u &&
+            __atomic_load_n(&target_cpu->current_thread, __ATOMIC_ACQUIRE) ==
+                (uint64_t)(uintptr_t)&kernel_exec_race_worker) {
+            worker_ready = 1u;
+            break;
+        }
+        __asm__ volatile ("pause" ::: "memory");
+    }
+    if (!worker_ready)
+        return -5;
+
+    struct pros_process *child = &kernel_exec_race_processes[0];
+    struct pros_thread *user_thread = &kernel_exec_race_user_threads[0];
+    struct pros_elf_load_result loaded = {0};
+    uint32_t sequence = 0u;
+    uint32_t previous_sequence = 0u, dispatch_sequence = 0u;
+    int rc = kernel_exec_race_prepare_child(
+        parent, child, KERNEL_EXEC_RACE_TEST_PID_BASE + 1u,
+        image, image_size, &loaded);
+    if (rc != 0)
+        return -10;
+    if (kernel_exec_race_arm_target(
+            child, user_thread, KERNEL_EXEC_RACE_TEST_TID_BASE + 1u,
+            KERNEL_EXEC_RACE_MODE_USER_WINS_UNLOAD, 1) != 0 ||
+        kernel_exec_race_request_user_init(1, &sequence) != 0)
+        return -11;
+    int unload_rc = pros_elf_unload(child, &loaded);
+    if (unload_rc == PROS_ELF_OK ||
+        process_exec_state(child) != PROS_EXEC_PUBLISHING ||
+        process_state(child) != PROS_PROCESS_READY)
+        return -12;
+    __atomic_store_n(&kernel_exec_race_release_user_claim, 1u,
+                     __ATOMIC_RELEASE);
+    if (kernel_exec_race_wait_worker(sequence) != 0 ||
+        __atomic_load_n(&kernel_exec_race_worker_result, __ATOMIC_ACQUIRE) != 0 ||
+        process_exec_state(child) != PROS_EXEC_SPENT ||
+        __atomic_load_n(&user_thread->process, __ATOMIC_ACQUIRE) != child ||
+        thread_state(user_thread) != PROS_THREAD_NEW ||
+        user_thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
+        thread_is_queued(user_thread))
+        return -13;
+    __atomic_store_n(&kernel_exec_race_mode, KERNEL_EXEC_RACE_MODE_IDLE,
+                     __ATOMIC_RELEASE);
+    if (kernel_exec_race_reap_child(parent, child,
+            KERNEL_EXEC_RACE_TEST_PID_BASE + 1u, 201) != 0)
+        return -14;
+    if (user_thread->kernel_stack_base || user_thread->registry_next ||
+        __atomic_load_n(&user_thread->process, __ATOMIC_ACQUIRE) != 0)
+        return -15;
+
+    child = &kernel_exec_race_processes[1];
+    user_thread = &kernel_exec_race_user_threads[1];
+    loaded = (struct pros_elf_load_result){0};
+    rc = kernel_exec_race_prepare_child(
+        parent, child, KERNEL_EXEC_RACE_TEST_PID_BASE + 2u,
+        image, image_size, &loaded);
+    if (rc != 0 ||
+        kernel_exec_race_arm_target(
+            child, user_thread, KERNEL_EXEC_RACE_TEST_TID_BASE + 2u,
+            KERNEL_EXEC_RACE_MODE_USER_WINS_EXIT, 1) != 0 ||
+        kernel_exec_race_request_user_init(1, &sequence) != 0)
+        return -16;
+    uint64_t irq_flags;
+    int competing_exit_rc;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(irq_flags) : : "memory");
+    competing_exit_rc = process_exit(child, 202);
+    if (competing_exit_rc == 0 ||
+        process_exec_state(child) != PROS_EXEC_PUBLISHING ||
+        process_state(child) != PROS_PROCESS_READY ||
+        __atomic_load_n(&child->reaping, __ATOMIC_ACQUIRE) !=
+            PROS_PROCESS_REAP_IDLE) {
+        if (irq_flags & (1ULL << 9))
+            __asm__ volatile ("sti" : : : "memory");
+        return -17;
+    }
+    __atomic_store_n(&kernel_exec_race_release_user_claim, 1u,
+                     __ATOMIC_RELEASE);
+    int user_init_rc = kernel_exec_race_wait_worker(sequence);
+    if (irq_flags & (1ULL << 9))
+        __asm__ volatile ("sti" : : : "memory");
+    if (user_init_rc != 0 ||
+        __atomic_load_n(&kernel_exec_race_worker_result, __ATOMIC_ACQUIRE) != 0 ||
+        process_exec_state(child) != PROS_EXEC_SPENT ||
+        __atomic_load_n(&user_thread->process, __ATOMIC_ACQUIRE) != child ||
+        thread_state(user_thread) != PROS_THREAD_NEW)
+        return -18;
+    __atomic_store_n(&kernel_exec_race_mode, KERNEL_EXEC_RACE_MODE_IDLE,
+                     __ATOMIC_RELEASE);
+    if (kernel_exec_race_reap_child(parent, child,
+            KERNEL_EXEC_RACE_TEST_PID_BASE + 2u, 202) != 0)
+        return -19;
+
+    child = &kernel_exec_race_processes[2];
+    user_thread = &kernel_exec_race_user_threads[2];
+    loaded = (struct pros_elf_load_result){0};
+    rc = kernel_exec_race_prepare_child(
+        parent, child, KERNEL_EXEC_RACE_TEST_PID_BASE + 3u,
+        image, image_size, &loaded);
+    if (rc != 0 ||
+        kernel_exec_race_arm_target(
+            child, user_thread, KERNEL_EXEC_RACE_TEST_TID_BASE + 3u,
+            KERNEL_EXEC_RACE_MODE_UNLOAD_WINS, 0) != 0)
+        return -20;
+    previous_sequence = __atomic_load_n(
+        &kernel_exec_race_request_sequence, __ATOMIC_ACQUIRE);
+    unload_rc = pros_elf_unload(child, &loaded);
+    dispatch_sequence = __atomic_load_n(
+        &kernel_exec_race_request_sequence, __ATOMIC_ACQUIRE);
+    if (unload_rc != PROS_ELF_OK ||
+        dispatch_sequence != previous_sequence + 1u ||
+        __atomic_load_n(&kernel_exec_race_completed_sequence,
+                        __ATOMIC_ACQUIRE) != dispatch_sequence ||
+        kernel_exec_race_wait_worker(dispatch_sequence) != 0 ||
+        __atomic_load_n(&kernel_exec_race_worker_result, __ATOMIC_ACQUIRE) == 0 ||
+        process_exec_state(child) != PROS_EXEC_EMPTY ||
+        child->user_entry != 0u || child->user_stack_top != 0u ||
+        user_thread->registry_next || user_thread->kernel_stack_base ||
+        __atomic_load_n(&user_thread->process, __ATOMIC_ACQUIRE) != 0)
+        return -21;
+    __atomic_store_n(&kernel_exec_race_mode, KERNEL_EXEC_RACE_MODE_IDLE,
+                     __ATOMIC_RELEASE);
+    if (kernel_exec_race_reap_child(parent, child,
+            KERNEL_EXEC_RACE_TEST_PID_BASE + 3u, 203) != 0)
+        return -22;
+
+    child = &kernel_exec_race_processes[3];
+    user_thread = &kernel_exec_race_user_threads[3];
+    loaded = (struct pros_elf_load_result){0};
+    rc = kernel_exec_race_prepare_child(
+        parent, child, KERNEL_EXEC_RACE_TEST_PID_BASE + 4u,
+        image, image_size, &loaded);
+    if (rc != 0 ||
+        kernel_exec_race_arm_target(
+            child, user_thread, KERNEL_EXEC_RACE_TEST_TID_BASE + 4u,
+            KERNEL_EXEC_RACE_MODE_EXIT_WINS, 0) != 0)
+        return -23;
+    previous_sequence = __atomic_load_n(
+        &kernel_exec_race_request_sequence, __ATOMIC_ACQUIRE);
+    if (kernel_exec_race_reap_child(parent, child,
+            KERNEL_EXEC_RACE_TEST_PID_BASE + 4u, 204) != 0)
+        return -24;
+    dispatch_sequence = __atomic_load_n(
+        &kernel_exec_race_request_sequence, __ATOMIC_ACQUIRE);
+    if (dispatch_sequence != previous_sequence + 1u ||
+        __atomic_load_n(&kernel_exec_race_completed_sequence,
+                        __ATOMIC_ACQUIRE) != dispatch_sequence ||
+        kernel_exec_race_wait_worker(dispatch_sequence) != 0 ||
+        __atomic_load_n(&kernel_exec_race_worker_result, __ATOMIC_ACQUIRE) == 0 ||
+        user_thread->registry_next || user_thread->kernel_stack_base ||
+        __atomic_load_n(&user_thread->process, __ATOMIC_ACQUIRE) != 0)
+        return -24;
+
+    __atomic_store_n(&kernel_exec_race_mode, KERNEL_EXEC_RACE_MODE_IDLE,
+                     __ATOMIC_RELEASE);
+    __atomic_store_n(&kernel_exec_race_worker_stop, 1u, __ATOMIC_RELEASE);
+    uint64_t worker_stack_top =
+        (uint64_t)(uintptr_t)kernel_exec_race_worker.kernel_stack_base +
+        kernel_exec_race_worker.kernel_stack_size;
+    uint8_t worker_retired = 0u;
+    for (uint32_t spins = 0u; spins < KERNEL_EXEC_RACE_TEST_SPINS; ++spins) {
+        worker_retired =
+            thread_state(&kernel_exec_race_worker) == PROS_THREAD_DEAD;
+        for (uint32_t i = 0u; worker_retired && i < registry->count; ++i) {
+            const struct pros_cpu_local *cpu = &registry->cpus[i];
+            if (__atomic_load_n(&cpu->current_thread, __ATOMIC_ACQUIRE) ==
+                    (uint64_t)(uintptr_t)&kernel_exec_race_worker ||
+                __atomic_load_n(&cpu->pending_thread_release, __ATOMIC_ACQUIRE) ==
+                    (uint64_t)(uintptr_t)&kernel_exec_race_worker ||
+                __atomic_load_n(&cpu->pending_thread_acquire, __ATOMIC_ACQUIRE) ==
+                    (uint64_t)(uintptr_t)&kernel_exec_race_worker ||
+                __atomic_load_n(&cpu->kernel_stack_top, __ATOMIC_ACQUIRE) ==
+                    worker_stack_top)
+                worker_retired = 0u;
+        }
+        if (worker_retired)
+            break;
+        __asm__ volatile ("pause" ::: "memory");
+    }
+    if (!worker_retired) {
+        serial_write("ProsenjitOS: ERROR N-18 AP worker retirement barrier timed out; state=");
+        serial_hex64(thread_state(&kernel_exec_race_worker));
+        serial_write("\\n");
+        return -25;
+    }
+    if (thread_reap_kernel(&kernel_exec_race_worker) != 0) {
+        serial_write("ProsenjitOS: ERROR N-18 AP worker kernel-stack reaper rejected a retired worker; base=");
+        serial_hex64((uint64_t)(uintptr_t)kernel_exec_race_worker.kernel_stack_base);
+        serial_write("; top=");
+        serial_hex64(worker_stack_top);
+        serial_write("\\n");
+        return -26;
+    }
+    if (__atomic_load_n(&kernel_exec_race_error, __ATOMIC_ACQUIRE) != 0u)
+        return -27;
+
+    serial_write("ProsenjitOS: SMP execution-trust N-18b/c real multi-CPU winner-order race tests passed; worker CPU=");
+    serial_hex64(target_id);
+    serial_write("\n");
+    return (int)target_id + 1;
 }
 
 static int kernel_smp_runtime_reschedule_ipi_verify(void)
@@ -2512,6 +3151,24 @@ static int kernel_smp_runtime_tlb_reclaim_verify(
     serial_write("\n");
     return (int)remote_targets;
 }
+
+#endif /* PROSENJIT_TEST_BOOT: embedded SMP acceptance helpers */
+
+#ifndef PROSENJIT_TEST_BOOT
+/* These no-op hooks keep the production-link check independent of test code. */
+void kernel_exec_race_after_user_claim(struct pros_process *process)
+{
+    (void)process;
+}
+void kernel_exec_race_after_unload_claim(struct pros_process *process)
+{
+    (void)process;
+}
+void kernel_exec_race_after_exit_claim(struct pros_process *process)
+{
+    (void)process;
+}
+#endif
 
 static int kernel_ap_admit_ready_cpus(uint32_t expected_process_threads)
 {
@@ -3775,6 +4432,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: persistent crash record self-test passed\n");
+#if defined(PROSENJIT_TEST_BOOT)
     int elf_selftest_rc = pros_elf_selftest();
     if (elf_selftest_rc != PROS_ELF_OK) {
         serial_write("ProsenjitOS: ERROR ELF validation negative self-test rc = ");
@@ -3783,16 +4441,19 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: ELF validation negative self-test passed\n");
+#endif
     if (pros_init_selftest() != PROS_INIT_OK) {
         serial_write("ProsenjitOS: ERROR /init filesystem-boundary self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: /init filesystem-boundary negative self-test passed\n");
+#if defined(PROSENJIT_TEST_BOOT)
     if (pros_init_trust_store_selftest() != 0) {
         serial_write("ProsenjitOS: ERROR immutable init trust-store self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: immutable init trust-store self-test passed\n");
+#endif
 
     if (block_device_selftest() != PROS_BLOCK_OK) {
         serial_write("ProsenjitOS: ERROR block storage health self-test failed\n");
@@ -3820,9 +4481,18 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     struct pros_process init_process;
     if (process_manager_init() != 0 ||
         process_init(&init_process, 1, PROS_SECURITY_LIMITED) != 0 ||
-        process_register(&init_process) != 0 ||
-        process_lookup(1) != &init_process) {
+        process_register(&init_process) != 0) {
         serial_write("ProsenjitOS: ERROR process manager initialization failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    /*
+     * A registered NEW process reserves its PID but is intentionally hidden
+     * from ordinary PID lookup until its first task is fully prepared.
+     * Registration success is the kernel-owned publication check; do not
+     * promote this bootstrap process to READY just to test public lookup.
+     */
+    if (process_lookup(1u) != 0) {
+        serial_write("ProsenjitOS: ERROR staged init process became externally visible\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: init process VFS baseline; address=");
@@ -3862,7 +4532,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("ProsenjitOS: syscall dispatcher ABI/policy self-test passed\n");
     if (process_state(&init_process) != PROS_PROCESS_NEW ||
         process_set_state(&init_process, PROS_PROCESS_RUNNING) != 0 ||
-        process_state(&init_process) != PROS_PROCESS_RUNNING) {
+        process_state(&init_process) != PROS_PROCESS_RUNNING ||
+        process_set_state(&init_process, PROS_PROCESS_NEW) != 0 ||
+        process_state(&init_process) != PROS_PROCESS_NEW ||
+        process_lookup(1u) != 0) {
         serial_write("ProsenjitOS: ERROR initial process lifecycle test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
@@ -4014,20 +4687,62 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     serial_write("ProsenjitOS: parent/child lifetime ordering regression passed\n");
 
+    /*
+     * The bootstrap process owns the first kernel scheduler task. Construct
+     * both thread objects while PID 1 is NEW/hidden, then publish PID 1 only
+     * after its initial task exists and immediately before READY queue admission.
+     * This preserves process_current() identity throughout the boot self-tests.
+     */
+    struct pros_process *scheduler_test_owner = &init_process;
     struct pros_thread init_thread;
     struct pros_thread worker_thread;
+#if defined(PROSENJIT_TEST_BOOT)
     struct pros_thread worker_thread_2;
     struct pros_thread worker_thread_3;
     struct pros_thread worker_thread_4;
-    if (thread_manager_init() != 0 ||
-        thread_kernel_selftest() != 0 ||
-        thread_init(&init_thread, &init_process, 1,
-                    (uint64_t)(uintptr_t)scheduler_test_init_entry) != 0 ||
-        thread_init(&worker_thread, &init_process, 2,
-                    (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0 ||
-        thread_set_state(&init_thread, PROS_THREAD_READY) != 0 ||
-        thread_set_state(&worker_thread, PROS_THREAD_READY) != 0 ||
-        thread_enqueue(&init_thread) != 0 ||
+#endif
+    int scheduler_manager_rc = thread_manager_init();
+    if (scheduler_manager_rc != 0) {
+        serial_write("ProsenjitOS: ERROR thread_manager_init rc=");
+        serial_hex64((uint64_t)(int64_t)scheduler_manager_rc);
+        serial_write("\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    int scheduler_selftest_rc = thread_kernel_selftest();
+    if (scheduler_selftest_rc != 0) {
+        serial_write("ProsenjitOS: ERROR thread_kernel_selftest rc=");
+        serial_hex64((uint64_t)(int64_t)scheduler_selftest_rc);
+        serial_write("\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    int init_thread_rc = thread_init(&init_thread, scheduler_test_owner, 1,
+                    (uint64_t)(uintptr_t)scheduler_test_init_entry);
+    if (init_thread_rc != 0) {
+        serial_write("ProsenjitOS: ERROR init scheduler thread_init rc=");
+        serial_hex64((uint64_t)(int64_t)init_thread_rc);
+        serial_write("\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    int worker_thread_rc = thread_init(&worker_thread, scheduler_test_owner, 2,
+                    (uint64_t)(uintptr_t)scheduler_test_worker_entry);
+    if (worker_thread_rc != 0) {
+        serial_write("ProsenjitOS: ERROR worker scheduler thread_init rc=");
+        serial_hex64((uint64_t)(int64_t)worker_thread_rc);
+        serial_write("\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (process_state(&init_process) != PROS_PROCESS_NEW ||
+        process_set_state(&init_process, PROS_PROCESS_READY) != 0 ||
+        process_lookup(init_process.pid) != &init_process) {
+        serial_write("ProsenjitOS: ERROR staged init publication after task preparation failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_set_state(&init_thread, PROS_THREAD_READY) != 0 ||
+        thread_set_state(&worker_thread, PROS_THREAD_READY) != 0) {
+        serial_write("ProsenjitOS: ERROR thread scheduler task readiness failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_enqueue(&init_thread) != 0 ||
         thread_enqueue(&worker_thread) != 0 ||
         /* Regression: changing a queued thread to BLOCKED must not leave a
          * blocked entry linked into the runnable queue. */
@@ -4084,7 +4799,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
 
     /* Reinitializing an object already linked into the registry must fail
      * without changing its scheduler state or registry linkage. */
-    if (thread_init(&init_thread, &init_process, 99,
+    if (thread_init(&init_thread, scheduler_test_owner, 99,
                     (uint64_t)(uintptr_t)scheduler_test_init_entry) == 0 ||
         thread_current() != &init_thread ||
         thread_state(&init_thread) != PROS_THREAD_RUNNING ||
@@ -4138,7 +4853,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
-    worker_thread.process = &init_process;
+    worker_thread.process = scheduler_test_owner;
     worker_thread.state = PROS_THREAD_READY;
     if (thread_enqueue(&worker_thread) != 0 ||
         thread_schedule() != 0 ||
@@ -4563,7 +5278,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("\n");
         if (stage_rc == 0 || thread_current() != &worker_thread ||
             thread_state(&worker_thread) != PROS_THREAD_RUNNING ||
-            process_current() != &init_process ||
+            process_current() != scheduler_test_owner ||
             thread_state(&switch_failure_thread) != PROS_THREAD_READY ||
             cpu_get_kernel_stack() !=
                 (uint64_t)(uintptr_t)worker_thread.kernel_stack_base +
@@ -5675,13 +6390,13 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
          * thread's owning process before detaching its FS/GS state and parking.
          */
         if (!thread_current() ||
-            thread_current()->process != &init_process ||
+            thread_current()->process != scheduler_test_owner ||
             thread_state(thread_current()) != PROS_THREAD_RUNNING) {
             serial_write("ProsenjitOS: ERROR bootstrap scheduler thread ownership is inconsistent\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
-        process_set_current(&init_process);
-        if (process_current() != &init_process) {
+        process_set_current(scheduler_test_owner);
+        if (process_current() != scheduler_test_owner) {
             serial_write("ProsenjitOS: ERROR bootstrap process context restore failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
@@ -5690,6 +6405,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
 #endif
 
+#if defined(PROSENJIT_TEST_BOOT)
     /*
      * Build the real CPL3 test address space from the already initialized
      * init process. The user entry point lives in .user_text in the kernel
@@ -6061,6 +6777,30 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             ((volatile uint64_t *)(uintptr_t)user_data_page)[5] = 0u;
             serial_write("ProsenjitOS: SMP cross-CPU IPC runtime test unavailable; no remote AP admitted\n");
         }
+#ifdef PROSENJIT_TEST_BOOT
+        if (ap_admitted > 0) {
+            int race_rc = kernel_smp_runtime_exec_trust_race_verify(
+                &init_process, boot_user_elf,
+                boot_elf_offset + user_text_size);
+            if (race_rc <= 0) {
+                serial_write("ProsenjitOS: ERROR SMP execution-trust N-18b/c real multi-CPU race failed; rc=");
+                serial_hex64((uint64_t)(int64_t)race_rc);
+                serial_write("\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+        } else if (boot_ap_ready_count == 0u) {
+            /*
+             * The legacy SeaBIOS ISO fixture deliberately rejects its
+             * untrusted ACPI table and therefore has no admitted AP to run a
+             * cross-CPU race. This is an explicit fixture-only skip; the
+             * 2/4-vCPU UEFI repeated-boot gate still requires the PASS marker.
+             */
+            serial_write("ProsenjitOS: SMP execution-trust N-18b/c real multi-CPU race skipped; BIOS ISO fixture has no AP candidates\n");
+        } else {
+            serial_write("ProsenjitOS: ERROR SMP execution-trust N-18b/c race had READY AP candidates but none were admitted\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+#endif
     }
 
     /*
@@ -6083,13 +6823,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("ProsenjitOS: CPL3 spare process worker queued after AP admission; runnable worker reserve=0x0000000000000001\n");
     serial_write("ProsenjitOS: entering two-thread CPL3 timer-preemption test\n");
 
-#ifdef PROSENJIT_TEST_BOOT
     serial_write("ProsenjitOS: TEST BOOT — embedded CPL3 acceptance harness only; native /init intentionally not launched\n");
+
+    enter_user_mode(elf_result.entry, elf_result.stack_top, user_test_handle);
 #else
-    /* Production builds must have transferred to thread_scheduler_idle(). */
+    /* Production must never fall through into the embedded unsigned test loader. */
     serial_write("ProsenjitOS: ERROR production boot escaped native init scheduler handoff\n");
     for (;;) __asm__ volatile ("cli; hlt");
 #endif
-
-    enter_user_mode(elf_result.entry, elf_result.stack_top, user_test_handle);
 }

@@ -34,6 +34,8 @@ int paging_map_firmware_reserved_region(uint64_t physical_address,
                                          uint64_t length,
                                          uint64_t *virtual_address);
 void paging_unmap_page(uint64_t virtual_address);
+/* Checked variant for ownership teardown; returns nonzero if no PTE was detached. */
+int paging_unmap_page_checked(uint64_t virtual_address);
 uint64_t paging_translate(uint64_t virtual_address);
 int paging_query_page(uint64_t virtual_address, uint64_t *flags_out);
 /* Copy the kernel PML4 template atomically under the paging-tree lock. */

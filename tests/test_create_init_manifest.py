@@ -39,7 +39,8 @@ class ManifestToolTests(unittest.TestCase):
         return subprocess.run(
             [sys.executable, str(SCRIPT), "--image", str(self.image),
              "--private-key", str(self.key), "--key-id", self.key_id,
-             "--release-sequence", "7", "--output", str(self.output), *extra],
+             "--release-sequence", "7",
+             "--output", str(self.output), *extra],
             text=True, capture_output=True, check=check,
         )
 
@@ -49,7 +50,7 @@ class ManifestToolTests(unittest.TestCase):
         self.assertEqual(len(manifest), 160)
         self.assertEqual(manifest[:8], b"PROSINIT")
         self.assertEqual(struct.unpack_from("<HHIHH", manifest, 8),
-                         (1, 160, 160, 1, 0))
+                         (2, 160, 160, 1, 1))
         self.assertEqual(struct.unpack_from("<QIIQ", manifest, 20),
                          (len(self.payload), 1, 0, 7))
         self.assertEqual(manifest[44:60], bytes.fromhex(self.key_id))
@@ -61,13 +62,41 @@ class ManifestToolTests(unittest.TestCase):
         message = self.root / "message"
         signature = self.root / "signature"
         public = self.root / "public.pem"
-        message.write_bytes(b"ProsenjitOS:init-manifest:v1\0" + manifest[:96])
+        message.write_bytes(
+            b"ProsenjitOS:execution-manifest:v2:INIT_IMAGE\0" + manifest[:96]
+        )
         signature.write_bytes(manifest[96:])
         subprocess.run(["openssl", "pkey", "-in", str(self.key),
                         "-pubout", "-out", str(public)], check=True, capture_output=True)
         subprocess.run(["openssl", "pkeyutl", "-verify", "-rawin", "-pubin",
                         "-inkey", str(public), "-in", str(message),
                         "-sigfile", str(signature)], check=True, capture_output=True)
+
+        # N-04: changing any signed authority field invalidates the signature.
+        tampered_message = self.root / "tampered-message"
+        tampered_prefix = bytearray(manifest[:96])
+        tampered_prefix[60] ^= 0x01
+        tampered_message.write_bytes(
+            b"ProsenjitOS:execution-manifest:v2:INIT_IMAGE\\0" +
+            bytes(tampered_prefix)
+        )
+        tampered = subprocess.run(
+            ["openssl", "pkeyutl", "-verify", "-rawin", "-pubin",
+             "-inkey", str(public), "-in", str(tampered_message),
+             "-sigfile", str(signature)], capture_output=True,
+        )
+        self.assertNotEqual(tampered.returncode, 0)
+
+        tampered_signature = self.root / "tampered-signature"
+        damaged = bytearray(manifest[96:])
+        damaged[0] ^= 0x80
+        tampered_signature.write_bytes(damaged)
+        tampered = subprocess.run(
+            ["openssl", "pkeyutl", "-verify", "-rawin", "-pubin",
+             "-inkey", str(public), "-in", str(message),
+             "-sigfile", str(tampered_signature)], capture_output=True,
+        )
+        self.assertNotEqual(tampered.returncode, 0)
 
     def test_rejects_zero_key_id(self):
         result = self.run_tool("--key-id", "00" * 16)
@@ -83,7 +112,7 @@ class ManifestToolTests(unittest.TestCase):
                 self.assertFalse(self.output.exists())
 
     def test_rejects_key_id_not_bound_to_public_key(self):
-        wrong_id = "00112233445566778899aabbccddeeff"
+        wrong_id = "50524f53454e4a49544f53494e495401"
         if wrong_id == self.key_id:
             wrong_id = "ffeeddccbbaa99887766554433221100"
         result = self.run_tool("--key-id", wrong_id)

@@ -3,7 +3,7 @@ set -euo pipefail
 trap 'status=$?; printf "Build failed at line %s: %s (exit %s)\\n" "${BASH_LINENO[0]:-unknown}" "$BASH_COMMAND" "$status" >&2; exit "$status"' ERR
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BUILD="$ROOT/build"
+BUILD="${PROSENJITOS_BUILD_DIR:-$ROOT/build}"
 ISO="$BUILD/prosenjitOS.iso"
 
 # Fail before deleting any previous build output when the host toolchain is
@@ -34,7 +34,14 @@ for tool in "${required_tools[@]}"; do
     fi
 done
 
-if [[ -z "$ROOT" || "$BUILD" != "$ROOT/build" || "$BUILD" == "/" ]]; then
+case "$BUILD" in
+    "$ROOT/build"|"$ROOT/build-production") ;;
+    *)
+        echo "Refusing unsafe build directory: $BUILD" >&2
+        exit 2
+        ;;
+esac
+if [[ -z "$ROOT" || "$BUILD" == "/" ]]; then
     echo "Refusing unsafe build directory: $BUILD" >&2
     exit 2
 fi
@@ -163,12 +170,21 @@ gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
     "$ROOT/kernel/ed25519_point.c" "$ROOT/kernel/ed25519_scalar.c" \
     "$ROOT/tests/init_manifest_test.c" -Wl,--gc-sections \
     -o "$BUILD/init_manifest_test"
-gcc -std=c11 -Wall -Wextra -Werror -pedantic \
+gcc -DPROSENJIT_ENABLE_TRUST_STORE_SELFTEST=1 -std=c11 -Wall -Wextra -Werror -pedantic \
     -I"$ROOT/kernel/include" \
     "$ROOT/kernel/init_trust_store.c" "$ROOT/tests/init_trust_store_test.c" \
     -o "$BUILD/init_trust_store_test"
 "$BUILD/init_trust_store_test"
 "$BUILD/init_manifest_test"
+
+# Race one private authorization token from two pinned host CPUs. Exactly one
+# consumer may claim it; the other must observe an empty one-shot handle.
+gcc -std=c11 -Wall -Wextra -Werror -pthread -DPROSENJIT_TEST_BOOT \
+    -ffunction-sections -fdata-sections -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/init_manifest.c" "$ROOT/kernel/security_file.c" \
+    "$ROOT/tests/init_authorization_race_test.c" -Wl,--gc-sections \
+    -o "$BUILD/init_authorization_race_test"
+"$BUILD/init_authorization_race_test"
 python3 "$ROOT/tests/test_create_init_manifest.py"
 
 # Enforce the global-root/VFS lifecycle architecture contract.

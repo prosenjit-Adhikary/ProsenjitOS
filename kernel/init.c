@@ -140,19 +140,31 @@ int pros_init_load(struct pros_process *process,
         rc = PROS_INIT_EFORMAT;
         goto out;
     }
-    if (pros_init_manifest_authorize(&manifest, process, image, image_length,
-                                     &authorization) != PROS_INIT_MANIFEST_OK) {
-        rc = PROS_INIT_ESECURITY;
+    int authorize_rc = pros_init_manifest_authorize(
+        &manifest, process, image, image_length, &authorization);
+    if (authorize_rc != PROS_INIT_MANIFEST_OK) {
+        rc = authorize_rc == PROS_INIT_MANIFEST_ENOMEM
+            ? PROS_INIT_ENOMEM : PROS_INIT_ESECURITY;
         goto out;
     }
+
+    /*
+     * Authorization has taken exclusive ownership of the heap image buffer.
+     * Keep only its pointer value as the token identity; from this point the
+     * init path must not inspect, modify, or free the buffer.
+     */
+    const uint8_t *authorized_image_cookie = image;
+    image = 0;
 
     /* The manifest token is one-shot and pins this exact process during load. */
     {
         int load_rc = pros_elf_load_init_authorized(
-            process, image, image_length, &authorization, result);
+            process, authorized_image_cookie, image_length, &authorization,
+            result);
         rc = load_rc == PROS_ELF_OK ? PROS_INIT_OK :
              (load_rc == PROS_ELF_ENOMEM ? PROS_INIT_ENOMEM :
-                                           PROS_INIT_ESECURITY);
+              (load_rc == PROS_ELF_EROLLBACK ? PROS_INIT_EROLLBACK :
+                                               PROS_INIT_ESECURITY));
     }
 
 out:
@@ -167,6 +179,30 @@ out:
     if (root)
         (void)vfs_vnode_put(root);
     return rc;
+}
+
+/*
+ * Abort a partially published init thread before releasing its executable
+ * mappings. Every cleanup result is authoritative: if thread teardown or
+ * image unmap cannot be proven complete, leave all surviving ownership in
+ * place and permanently remove the process from executable admission.
+ */
+static int pros_init_start_rollback(struct pros_process *process,
+                                    struct pros_elf_load_result *result,
+                                    int original_error)
+{
+    if (thread_terminate_process(process) != 0 ||
+        thread_reap_process(process) != 0) {
+        (void)process_exec_poison(process);
+        return PROS_INIT_EROLLBACK;
+    }
+
+    int unload_rc = pros_elf_unload(process, result);
+    if (unload_rc != PROS_ELF_OK) {
+        (void)process_exec_poison(process);
+        return PROS_INIT_EROLLBACK;
+    }
+    return original_error;
 }
 
 int pros_init_start(struct pros_process *process,
@@ -185,26 +221,14 @@ int pros_init_start(struct pros_process *process,
     if (rc != PROS_INIT_OK)
         return rc;
 
-    if (thread_init_user(thread, process, tid) != 0) {
-        (void)pros_elf_unload(process, result);
-        return PROS_INIT_EIO;
-    }
+    if (thread_init_user(thread, process, tid) != 0)
+        return pros_init_start_rollback(process, result, PROS_INIT_EIO);
 
     /* The authenticated init task is pinned before queue publication. */
     thread->cpu_affinity_mask = cpu_affinity_mask;
 
-    if (thread_enqueue_first(thread) != 0) {
-        /*
-         * Enqueue may reject a fully initialized READY thread. Mark every
-         * process thread dead and remove any partial queue publication before
-         * attempting to release its user image. Never unload an address space
-         * while a registered thread can still reference its user mappings.
-         */
-        if (thread_terminate_process(process) == 0 &&
-            thread_reap_process(process) == 0)
-            (void)pros_elf_unload(process, result);
-        return PROS_INIT_EIO;
-    }
+    if (thread_enqueue_first(thread) != 0)
+        return pros_init_start_rollback(process, result, PROS_INIT_EIO);
 
     return PROS_INIT_OK;
 }

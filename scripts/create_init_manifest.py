@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create and locally verify a ProsenjitOS v1 Ed25519 /init manifest."""
+"""Create and locally verify a ProsenjitOS v2 Ed25519 execution manifest."""
 from __future__ import annotations
 
 import argparse
@@ -14,7 +14,13 @@ MAGIC = b"PROSINIT"
 PREFIX_BYTES = 96
 MANIFEST_BYTES = 160
 MAX_IMAGE_BYTES = 16 * 1024 * 1024
-DOMAIN = b"ProsenjitOS:init-manifest:v1\0"
+PURPOSES = {
+    "INIT_IMAGE": 1,
+    "NATIVE_APP": 2,
+    "DRIVER": 3,
+    "PACKAGE": 4,
+}
+DOMAIN_PREFIX = b"ProsenjitOS:execution-manifest:v2:"
 ED25519_SPKI_PREFIX = bytes.fromhex("302a300506032b6570032100")
 
 
@@ -35,23 +41,26 @@ def openssl(*args: str) -> None:
 
 
 def make_prefix(image: bytes, key_id: bytes, major: int,
-                minor: int, sequence: int) -> bytes:
+                minor: int, sequence: int, purpose: int) -> bytes:
     if not image or len(image) > MAX_IMAGE_BYTES:
-        raise ValueError("image must be 1 byte to 16 MiB")
+        raise ValueError("INIT_IMAGE must be 1 byte to 16 MiB (the current kernel loader limit)")
     if len(key_id) != 16 or not any(key_id):
         raise ValueError("key ID must be 16 nonzero bytes")
     if major != 1 or minor != 0:
         raise ValueError("unsupported init ABI; this kernel supports ABI 1.0 only")
     if not 1 <= sequence <= 0xFFFFFFFFFFFFFFFF:
         raise ValueError("release sequence must be nonzero uint64")
+    if purpose not in PURPOSES.values():
+        raise ValueError("unsupported execution purpose")
 
     prefix = bytearray(PREFIX_BYTES)
     prefix[:8] = MAGIC
-    struct.pack_into("<HHIHH", prefix, 8, 1, MANIFEST_BYTES,
-                     MANIFEST_BYTES, 1, 0)
+    struct.pack_into("<HHIHH", prefix, 8, 2, MANIFEST_BYTES,
+                     MANIFEST_BYTES, 1, purpose)
     struct.pack_into("<QIIQ", prefix, 20, len(image), major, minor, sequence)
     prefix[44:60] = key_id
     prefix[60:92] = hashlib.sha256(image).digest()
+    # Bytes 92..95 are reserved and remain zero.
     return bytes(prefix)
 
 
@@ -98,8 +107,12 @@ def create(args: argparse.Namespace) -> None:
     if not key.is_file():
         raise ValueError("private key file does not exist")
     key_id = bytes.fromhex(args.key_id)
-    prefix = make_prefix(image, key_id, args.abi_major,
-                         args.abi_minor, args.release_sequence)
+    purpose = PURPOSES[args.purpose]
+    prefix = make_prefix(
+        image, key_id, args.abi_major, args.abi_minor,
+        args.release_sequence, purpose
+    )
+    domain = DOMAIN_PREFIX + args.purpose.encode("ascii") + b"\0"
 
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -112,7 +125,7 @@ def create(args: argparse.Namespace) -> None:
         signature_file = work / "signature"
         public_pem_file = work / "public.pem"
         public_der_file = work / "public.der"
-        message_file.write_bytes(DOMAIN + prefix)
+        message_file.write_bytes(domain + prefix)
 
         openssl("pkeyutl", "-sign", "-rawin", "-inkey", str(key),
                 "-in", str(message_file), "-out", str(signature_file))
@@ -143,7 +156,7 @@ def create(args: argparse.Namespace) -> None:
             raise ValueError("internal manifest length invariant failed")
         publish_manifest(output, manifest, args.force)
 
-    print("Created and locally verified 160-byte init.manifest: " + str(output))
+    print("Created and locally verified 160-byte v2 execution manifest: " + str(output))
     print("Image SHA-256: " + hashlib.sha256(image).hexdigest())
     print("Key ID: " + key_id.hex())
     print("Ed25519 public key (raw 32-byte hex): " + public_raw.hex())
@@ -158,6 +171,7 @@ def main() -> int:
     parser.add_argument("--key-id", required=True,
                         help="32 hex characters (16 bytes)")
     parser.add_argument("--release-sequence", required=True, type=int)
+    parser.add_argument("--purpose", choices=tuple(PURPOSES), default="INIT_IMAGE")
     parser.add_argument("--abi-major", type=int, default=1)
     parser.add_argument("--abi-minor", type=int, default=0)
     parser.add_argument("--output", default="init.manifest")
