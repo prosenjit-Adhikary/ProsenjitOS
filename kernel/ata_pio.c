@@ -956,11 +956,11 @@ int pros_ata_pio_resolve_edd3_legacy(
 
 /*
  * Decode only the single-controller topology that can be matched without
- * following PCI bridge secondary-bus windows: PciRoot(0)/Pci(IDE)/Atapi/LUN0
+ * following PCI bridge secondary-bus windows: PciRoot(0)/Pci(IDE)/ATA-or-ATAPI/LUN0
  * [/HD partition]/EndEntire. This is deliberately narrower than the UEFI
  * device-path grammar. More complex paths are rejected, never guessed.
  */
-int pros_ata_pio_resolve_uefi_atapi(
+int pros_ata_pio_resolve_uefi_ide(
     const struct pros_boot_v1_uefi_path_locator *locator,
     const struct pros_pci_device *inventory, uint32_t inventory_count,
     pros_ata_pci_config_read_fn read_config32, void *read_context,
@@ -1036,7 +1036,8 @@ int pros_ata_pio_resolve_uefi_atapi(
             saw_pci = 1u;
         } else if (!saw_atapi) {
             uint16_t lun;
-            if (node[0] != 0x03u || node[1] != 0x01u || length != 8u)
+            if (node[0] != 0x03u ||
+                (node[1] != 0x01u && node[1] != 0x02u) || length != 8u)
                 return PROS_ATA_ENOTSUP;
             channel = node[4];
             unit = node[5];
