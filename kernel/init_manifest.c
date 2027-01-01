@@ -439,7 +439,9 @@ int pros_app_manifest_verify(const struct pros_app_manifest *manifest,
     static const uint8_t domain[] = "ProsenjitOS:application-manifest:v1";
     enum pros_signature_result signature_result = PROS_SIGNATURE_RESULT_UNSUPPORTED;
 
-    if (!manifest || !manifest->canonical_bytes || !image || image_length == 0u)
+    if (!manifest || !manifest->canonical_bytes ||
+        manifest->canonical_length != PROS_APP_MANIFEST_SIGNATURE_OFFSET ||
+        !image || image_length == 0u)
         return PROS_APP_MANIFEST_EINVAL;
     if (pros_app_manifest_parse(manifest->canonical_bytes,
                                 PROS_APP_MANIFEST_BYTES, &parsed) !=
