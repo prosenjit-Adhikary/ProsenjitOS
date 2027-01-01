@@ -323,10 +323,6 @@ static int path_state(struct pros_prosenjitfs *fs, const char *path,
 static int verify_vfs_file(struct pros_prosenjitfs *fs, const char *path,
                            const uint8_t *expected, uint64_t expected_length)
 {
-    static const struct pros_vfs_credentials kernel_auth = {
-        .uid = 0u, .gid = 0u, .valid = 1u, .privileged = 1u,
-        .reserved = {0u, 0u}
-    };
     struct pros_vfs_file file = {0};
     uint8_t buffer[IO_CHUNK];
     uint64_t total = 0u;
@@ -343,7 +339,7 @@ static int verify_vfs_file(struct pros_prosenjitfs *fs, const char *path,
         uint32_t want = (uint32_t)((expected_length - total) > sizeof(buffer)
                                    ? sizeof(buffer) : expected_length - total);
         uint32_t got = 0u;
-        rc = vfs_file_read_as(&file, buffer, want, &got, &kernel_auth);
+        rc = vfs_file_read(&file, buffer, want, &got);
         if (rc != PROS_VFS_OK || got == 0u || got > want ||
             memcmp(buffer, expected + total, got) != 0) {
             (void)vfs_file_close(&file);
