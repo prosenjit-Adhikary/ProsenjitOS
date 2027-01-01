@@ -403,8 +403,9 @@ static void pros_elf_verified_snapshot_release(
     kfree(owned);
 }
 
-int pros_elf_load_init_authorized(
+int pros_elf_load_authorized(
     struct pros_process *process, const uint8_t *image, uint64_t size,
+    uint16_t expected_purpose,
     struct pros_init_authorization *authorization,
     struct pros_elf_load_result *result)
 {
@@ -413,8 +414,7 @@ int pros_elf_load_init_authorized(
 
     if (!process ||
         !pros_init_authorization_consume(
-            authorization, process, image, size,
-            PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE,
+            authorization, process, image, size, expected_purpose,
             &verified_image, &verified_size))
         return PROS_ELF_EPERM;
     if (!verified_image || verified_size != size) {
@@ -444,6 +444,15 @@ int pros_elf_load_init_authorized(
     pros_elf_verified_snapshot_release(verified_image, verified_size);
     (void)object_release(&process->object);
     return rc;
+}
+
+int pros_elf_load_init_authorized(
+    struct pros_process *process, const uint8_t *image, uint64_t size,
+    struct pros_init_authorization *authorization,
+    struct pros_elf_load_result *result)
+{
+    return pros_elf_load_authorized(process, image, size,
+        PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE, authorization, result);
 }
 
 #if defined(PROSENJIT_TEST_BOOT)
