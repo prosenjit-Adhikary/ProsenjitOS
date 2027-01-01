@@ -215,7 +215,7 @@ long_mode_entry:
 ; leave IA-32e paging, then enter the existing _start with the Boot v1 magic
 ; and physical handoff address in EAX/EBX. No firmware pointer crosses this
 ; boundary and the kernel rebuilds its own page tables before C.
-global uefi_enter_legacy32
+global uefi_enter_legacy32:function
 uefi_enter_legacy32:
     cli
     cld
