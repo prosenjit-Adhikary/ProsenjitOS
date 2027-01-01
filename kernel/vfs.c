@@ -1816,7 +1816,8 @@ int vfs_process_exec_open_for_process(
         process->parent != 0 &&
         process->parent->pid == PROS_INIT_SUPERVISOR_PID &&
         __atomic_load_n(&process->parent->execution_authority_valid,
-                        __ATOMIC_ACQUIRE) != 0u;
+                        __ATOMIC_ACQUIRE) != 0u &&
+        process_exec_state(process->parent) == PROS_EXEC_SPENT;
     if (process->root_mount != mount || process->root_vnode != process_root ||
         process->cwd_vnode != process_cwd ||
         __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u ||
@@ -1861,7 +1862,8 @@ int vfs_process_read_open_for_process(
         process->parent != 0 &&
         process->parent->pid == PROS_INIT_SUPERVISOR_PID &&
         __atomic_load_n(&process->parent->execution_authority_valid,
-                        __ATOMIC_ACQUIRE) != 0u;
+                        __ATOMIC_ACQUIRE) != 0u &&
+        process_exec_state(process->parent) == PROS_EXEC_SPENT;
     if (process->root_mount != mount || process->root_vnode != process_root ||
         process->cwd_vnode != process_cwd ||
         __atomic_load_n(&process->reaping, __ATOMIC_ACQUIRE) != 0u ||
