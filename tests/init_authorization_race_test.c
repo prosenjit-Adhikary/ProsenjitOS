@@ -42,6 +42,11 @@ int object_release(struct pros_object *object)
     return 0;
 }
 
+void *kmalloc(uint64_t size)
+{
+    return malloc((size_t)size);
+}
+
 void kfree(void *address)
 {
     free(address);
@@ -169,11 +174,20 @@ int main(void)
             pthread_attr_setaffinity_np(&attrs[0], sizeof(cpu_set_t), &sets[0]) != 0 ||
             pthread_attr_setaffinity_np(&attrs[1], sizeof(cpu_set_t), &sets[1]) != 0)
             return 5;
-        if (pthread_create(&threads[0], &attrs[0], consume_worker, &workers[0]) != 0 ||
-            pthread_create(&threads[1], &attrs[1], consume_worker, &workers[1]) != 0)
-            return 6;
+        int create0 = pthread_create(&threads[0], &attrs[0],
+                                     consume_worker, &workers[0]);
+        int create1 = create0 == 0
+            ? pthread_create(&threads[1], &attrs[1], consume_worker, &workers[1])
+            : -1;
         pthread_attr_destroy(&attrs[0]);
         pthread_attr_destroy(&attrs[1]);
+        if (create0 != 0)
+            return 6;
+        if (create1 != 0) {
+            atomic_store_explicit(&context.start, 1u, memory_order_release);
+            (void)pthread_join(threads[0], 0);
+            return 6;
+        }
 
         while (atomic_load_explicit(&context.ready, memory_order_acquire) != 2u)
             sched_yield();
