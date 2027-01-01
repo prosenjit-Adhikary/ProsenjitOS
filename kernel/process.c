@@ -2557,6 +2557,20 @@ static int process_selftest_run(void)
         staged_error = -21;
         goto staged_cleanup;
     }
+    /*
+     * Internal authorization may retain the exact unpublished staged child,
+     * while ordinary PID lookup must continue to hide it.
+     */
+    if (process_authorization_retain(&staged) != 0 ||
+        __atomic_load_n(&staged.object.refcount, __ATOMIC_ACQUIRE) != 2u) {
+        staged_error = -25;
+        goto staged_cleanup;
+    }
+    if (object_release(&staged.object) != 0 ||
+        __atomic_load_n(&staged.object.refcount, __ATOMIC_ACQUIRE) != 1u) {
+        staged_error = -26;
+        goto staged_cleanup;
+    }
 
     /* process_create() must reject the reserved PID before process_init()
      * can clear caller-owned storage. A return-code-only assertion would miss
