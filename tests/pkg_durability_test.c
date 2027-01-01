@@ -138,15 +138,11 @@ static int slot_ok(const char *path)
     return !memcmp(h, b + n - 32, 32);
 }
 
-/* NULL when the recovered store is acceptable. want: 0 absent, 1, 2, or -1 */
-static const char *check_state(int a, int b, char *got, int *rc_out)
+/* NULL when a mounted, recovered store is in one of the allowed states. */
+static const char *check_mounted_state(int a, int b, char *got, int *rc_out)
 {
     int rc, v;
     const struct pros_pkg_record *r;
-    *got = '?'; *rc_out = 0;
-    context.locked = 0;
-    rc = prosenjitfs_mount(&fs, &device, 0);
-    if (rc) { *rc_out = rc; return "filesystem does not mount"; }
     context.mount = &fs.mount;
     rc = prosenjitfs_check_integrity(&fs);
     if (rc) { *rc_out = rc; return "filesystem integrity check failed"; }
@@ -163,6 +159,51 @@ static const char *check_state(int a, int b, char *got, int *rc_out)
     if ((rc = pros_pkg_verify(&manager, "com.test.lib"))) { *rc_out = rc; return "bystander damaged"; }
     if (v && (rc = pros_pkg_verify(&manager, "com.test.app"))) { *rc_out = rc; return "target damaged"; }
     return NULL;
+}
+
+static const char *check_state(int a, int b, char *got, int *rc_out)
+{
+    int rc;
+    *got = '?'; *rc_out = 0;
+    context.locked = 0;
+    rc = prosenjitfs_mount(&fs, &device, 0);
+    if (rc) { *rc_out = rc; return "filesystem does not mount"; }
+    return check_mounted_state(a, b, got, rc_out);
+}
+
+/*
+ * A byte-torn device sector is outside the v1 block-atomic durability
+ * contract. We still require a strict safety property: either the old/new
+ * package state mounts and verifies, or ProsenjitFS rejects the damaged
+ * metadata as ECORRUPT without mutating the durable medium. Returning a
+ * mountable but inconsistent filesystem is never accepted.
+ */
+static long torn_sector_fail_closed;
+static long torn_sector_recovered;
+
+static const char *check_torn_state(int a, int b, char *got, int *rc_out)
+{
+    uint32_t durable_before, durable_after;
+    int rc;
+    *got = '?'; *rc_out = 0;
+    context.locked = 0;
+    durable_before = prosenjitfs_crc32c(media.data, sizeof(media.data));
+    rc = prosenjitfs_mount(&fs, &device, 0);
+    if (rc == PROSENJITFS_ECORRUPT) {
+        durable_after = prosenjitfs_crc32c(media.data, sizeof(media.data));
+        *rc_out = rc;
+        *got = '!';
+        if (durable_after != durable_before)
+            return "rejected torn filesystem modified durable medium";
+        ++torn_sector_fail_closed;
+        return NULL;
+    }
+    if (rc) {
+        *rc_out = rc;
+        return "unexpected torn-sector mount error";
+    }
+    ++torn_sector_recovered;
+    return check_mounted_state(a, b, got, rc_out);
 }
 
 static uint8_t base[sizeof(media.data)], pre[4][sizeof(media.data)];
@@ -318,7 +359,9 @@ int main(int argc, char **argv)
                 }
                 power_loss(keep, n);
                 dead = 0;
-                why = check_state(before[op], after[op], &got, &rc);
+                why = v < variants
+                    ? check_state(before[op], after[op], &got, &rc)
+                    : check_torn_state(before[op], after[op], &got, &rc);
                 ++runs;
                 if (why) {
                     if (fails++ < 300) {
@@ -335,6 +378,8 @@ int main(int argc, char **argv)
         failures += fails;
         total += runs;
     }
+    printf("TORN-SECTOR outcomes: fail-closed=%ld recovered-and-verified=%ld\n",
+           torn_sector_fail_closed, torn_sector_recovered);
     printf("RESULT runs=%ld failures=%ld success-durability-failures=%ld\n", total, failures, success_fail);
     if (failures || success_fail) {
         char line[768];
