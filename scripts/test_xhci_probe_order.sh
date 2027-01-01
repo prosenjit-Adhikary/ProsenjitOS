@@ -186,7 +186,7 @@ while IFS= read -r source; do
     esac
 done < <(grep -RIlF --include='*.c' 'pci_get_bar(' "$ROOT/kernel")
 
-xhci_sizing_calls="$(grep -Ec 'pci_get_bar[[:space:]]*\\(' "$XHCI")"
+xhci_sizing_calls="$(grep -Fc 'pci_get_bar(' "$XHCI")"
 [[ "$xhci_sizing_calls" -eq 1 ]] || {
     echo "xHCI must have exactly one sizing call, in its post-halt finalizer" >&2
     exit 1
