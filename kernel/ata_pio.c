@@ -1036,8 +1036,12 @@ int pros_ata_pio_resolve_uefi_ide(
             saw_pci = 1u;
         } else if (!saw_atapi) {
             uint16_t lun;
-            if (node[0] != 0x03u ||
-                (node[1] != 0x01u && node[1] != 0x02u) || length != 8u)
+            /*
+             * UEFI Messaging Device Path subtype 1 is ATAPI (8-byte node).
+             * Subtype 2 is SCSI, not ATA; SATA subtype 18 is unsupported by
+             * this legacy IDE compatibility-mode resolver.
+             */
+            if (node[0] != 0x03u || node[1] != 0x01u || length != 8u)
                 return PROS_ATA_ENOTSUP;
             channel = node[4];
             unit = node[5];
