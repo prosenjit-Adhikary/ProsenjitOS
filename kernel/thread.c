@@ -1954,12 +1954,17 @@ static struct pros_interrupt_frame *thread_schedule_interrupt_internal(
             frame_kind == PROS_INTERRUPT_FRAME_USER) {
             uint32_t wait_kind = atomic_load_explicit(
                 &prev->blocked_wait_kind, memory_order_acquire);
-            if (atomic_load_explicit(&prev->wait_wake_pending,
-                                     memory_order_acquire) != 0u) {
-                (void)thread_wake(prev);
-            } else if (wait_kind == PROS_THREAD_WAIT_IPC) {
+            if (wait_kind == PROS_THREAD_WAIT_IPC) {
+                /*
+                 * Keep IPC waiter ownership in the channel until a validated
+                 * USER frame is published. A deferred wake must not dequeue
+                 * the waiter or release its channel pin prematurely.
+                 */
                 (void)ipc_channel_wake_one(
                     (struct pros_ipc_channel *)prev->wait_channel);
+            } else if (atomic_load_explicit(&prev->wait_wake_pending,
+                                            memory_order_acquire) != 0u) {
+                (void)thread_wake(prev);
             } else if (wait_kind == PROS_THREAD_WAIT_CHILD &&
                        process_state((struct pros_process *)prev->wait_channel) ==
                            PROS_PROCESS_ZOMBIE) {
@@ -2184,7 +2189,8 @@ int thread_wake(struct pros_thread *thread) {
             atomic_store_explicit(&thread->wait_wake_pending, 1u,
                                   memory_order_release);
             thread_runq_lock_release(flags);
-            return 0;
+            /* 1 means deferred: the caller must retain its waiter registration. */
+            return 1;
         }
         /*
          * A blocked syscall may resume only from a validated CPL3 frame.
