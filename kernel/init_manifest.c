@@ -343,13 +343,28 @@ int pros_init_manifest_authorize(const struct pros_init_manifest *manifest,
 
 /*
  * Native application publisher trust is deliberately independent of the
- * /init trust store. No production application publisher key has yet been
- * provisioned, so this table is empty and every publisher fails closed.
- * The init-purpose key above must never be copied into this trust domain.
+ * /init trust store. Production builds have no provisioned application key
+ * until an owner-reviewed trust-store change. Host manifest tests may opt in
+ * to one deterministic public-only fixture; that macro is never used by the
+ * kernel/ISO/native production compile commands.
  */
+#ifndef PROS_APP_TRUST_KEY_COUNT
+#define PROS_APP_TRUST_KEY_COUNT 0u
+#endif
 #if PROS_APP_TRUST_KEY_COUNT > 0u
 static const uint8_t application_trust_keys[][PROS_INIT_MANIFEST_KEY_ID_BYTES + 32u] = {
-    /* Public publisher key entries are added only after owner approval. */
+#if defined(PROSENJIT_APP_MANIFEST_TEST_KEYS)
+    {
+        0x65u,0xb6u,0x06u,0x73u,0xd6u,0xedu,0x88u,0x4bu,
+        0xf0u,0x1cu,0x2cu,0x22u,0x2du,0x82u,0xadu,0xa0u,
+        0x79u,0xb5u,0x56u,0x2eu,0x8fu,0xe6u,0x54u,0xf9u,
+        0x40u,0x78u,0xb1u,0x12u,0xe8u,0xa9u,0x8bu,0xa7u,
+        0x90u,0x1fu,0x85u,0x3au,0xe6u,0x95u,0xbeu,0xd7u,
+        0xe0u,0xe3u,0x91u,0x0bu,0xadu,0x04u,0x96u,0x64u
+    },
+#else
+    /* Production publisher keys are provisioned only by reviewed changes. */
+#endif
 };
 #endif
 
@@ -548,7 +563,7 @@ int pros_app_manifest_admit(const struct pros_app_manifest *manifest,
 int pros_app_manifest_selftest(void)
 {
     uint8_t bytes[PROS_APP_MANIFEST_BYTES] = {0};
-    uint8_t image[4] = {0x7fu, 'E', 'L', 'F'};
+    uint8_t image[12] = {0x7fu, 'E', 'L', 'F', 2u, 1u, 1u, 0u, 0u, 0u, 0u, 0u};
     struct pros_app_manifest manifest;
     static const uint8_t magic[8] = {'P','R','O','S','A','P','P',0u};
 
@@ -560,18 +575,52 @@ int pros_app_manifest_selftest(void)
     bytes[16] = PROS_APP_MANIFEST_ALGORITHM_ED25519;
     bytes[20] = sizeof(image);
     bytes[28] = PROS_APP_ABI_MAJOR;
-    bytes[36] = 1u;
-    bytes[44] = 1u; /* Nonzero unknown application publisher ID. */
+    bytes[36] = 9u;
     pros_sha256(image, sizeof(image), bytes + 60u);
 
+#if PROS_APP_TRUST_KEY_COUNT == 0u
+    bytes[44] = 1u; /* Nonzero unknown application publisher ID. */
     if (pros_app_manifest_parse(bytes, sizeof(bytes), &manifest) !=
             PROS_APP_MANIFEST_OK ||
         manifest.image_bytes != sizeof(image) ||
         pros_app_manifest_verify(&manifest, image, sizeof(image)) !=
-            PROS_APP_MANIFEST_EKEY_UNKNOWN ||
-        pros_app_manifest_parse(bytes, sizeof(bytes) - 1u, &manifest) !=
-            PROS_APP_MANIFEST_ETRUNCATED)
+            PROS_APP_MANIFEST_EKEY_UNKNOWN)
         return -1;
+#else
+    static const uint8_t key_id[PROS_APP_MANIFEST_KEY_ID_BYTES] = {
+        0x65u,0xb6u,0x06u,0x73u,0xd6u,0xedu,0x88u,0x4bu,
+        0xf0u,0x1cu,0x2cu,0x22u,0x2du,0x82u,0xadu,0xa0u
+    };
+    static const uint8_t signature[PROS_APP_MANIFEST_SIGNATURE_BYTES] = {
+        0x9bu,0x20u,0x49u,0x4fu,0x0bu,0x33u,0xfdu,0xf9u,
+        0x94u,0xcfu,0xdbu,0x43u,0x30u,0x98u,0x6du,0xa4u,
+        0x52u,0x8bu,0xb9u,0xcfu,0x0eu,0x13u,0xb7u,0x2fu,
+        0xf3u,0x04u,0x19u,0x3du,0x8fu,0xaau,0xbcu,0xfau,
+        0x95u,0xd4u,0x46u,0xceu,0xc1u,0x1fu,0x00u,0xa6u,
+        0x01u,0x01u,0x77u,0x18u,0x2du,0x85u,0x12u,0x37u,
+        0x21u,0x64u,0x27u,0x62u,0x55u,0x5du,0xbd,0x47u,
+        0xf1u,0xdcu,0x89u,0x41u,0x1eu,0x32u,0x87u,0x03u
+    };
+    for (uint32_t i = 0u; i < sizeof(key_id); ++i)
+        bytes[44u + i] = key_id[i];
+    for (uint32_t i = 0u; i < sizeof(signature); ++i)
+        bytes[PROS_APP_MANIFEST_SIGNATURE_OFFSET + i] = signature[i];
+    if (pros_app_manifest_parse(bytes, sizeof(bytes), &manifest) !=
+            PROS_APP_MANIFEST_OK ||
+        pros_app_manifest_verify(&manifest, image, sizeof(image)) !=
+            PROS_APP_MANIFEST_OK)
+        return -2;
+    bytes[PROS_APP_MANIFEST_SIGNATURE_OFFSET] ^= 1u;
+    if (pros_app_manifest_parse(bytes, sizeof(bytes), &manifest) !=
+            PROS_APP_MANIFEST_OK ||
+        pros_app_manifest_verify(&manifest, image, sizeof(image)) !=
+            PROS_APP_MANIFEST_ESIGNATURE)
+        return -3;
+#endif
+
+    if (pros_app_manifest_parse(bytes, sizeof(bytes) - 1u, &manifest) !=
+        PROS_APP_MANIFEST_ETRUNCATED)
+        return -4;
 
     return 0;
 }
