@@ -80,7 +80,11 @@ int main(void)
     if (parsed.purpose != PROS_INIT_MANIFEST_PURPOSE_INIT_IMAGE ||
         parsed.image_bytes != sizeof(image) || parsed.abi_major != 1u ||
         parsed.abi_minor != 0u || parsed.release_sequence != 1u ||
-        parsed.canonical_length != PROS_INIT_MANIFEST_SIGNATURE_OFFSET)
+        parsed.canonical_length != PROS_INIT_MANIFEST_SIGNATURE_OFFSET ||
+        parsed.artifact_id[0] != 0x50u ||
+        parsed.requested_held_capabilities != 0x03u ||
+        parsed.requested_delegable_capabilities != 0x04u ||
+        parsed.requested_syscalls != 0x09u)
         return 2;
     if (!pros_init_manifest_matches_image(&parsed, image, sizeof(image)))
         return 3;
