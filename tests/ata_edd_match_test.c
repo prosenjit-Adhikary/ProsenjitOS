@@ -273,8 +273,6 @@ int main(void)
         CHECK(uefi_io == 0xAAAAu && uefi_drive == 0xAAu);
 
         uefi = make_uefi_locator(storage, sizeof(storage), 0u, 0u, 0u);
-        uefi->path_bytes[12u + 6u] = 0u;
-        uefi->path_bytes[12u + 7u] = 0u;
         /* ATAPI LUN is the final two bytes of its node. */
         uefi->path_bytes[12u + 6u + 6u] = 1u;
         CHECK(pros_ata_pio_resolve_uefi_atapi(
@@ -298,7 +296,7 @@ int main(void)
             &uefi_io, &uefi_drive) == PROS_ATA_EINVAL);
 
         uefi = make_uefi_locator(storage, sizeof(storage), 0u, 0u, 0u);
-        uefi->path_bytes[uefi->path_size - 4u] = 0x01u; /* Missing End Entire. */
+        uefi->path_bytes[uefi->path_size - 3u] = 0x01u; /* End Instance is ambiguous. */
         CHECK(pros_ata_pio_resolve_uefi_atapi(
             uefi, &uefi_device, 1u, fake_read32, &uefi_fake,
             &uefi_io, &uefi_drive) == PROS_ATA_EINVAL);
