@@ -5385,6 +5385,17 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             if (rc == PROS_USB_XHCI_OK)
                 rc = pros_xhci_halt_reset(&controller, 1000000u);
             if (rc == PROS_USB_XHCI_OK) {
+                /* Full BAR sizing is permitted only after the controller is halted. */
+                rc = pros_xhci_finalize_bar(&controller);
+                if (rc != PROS_USB_XHCI_OK) {
+                    ++xhci_lifecycle_failures;
+                    serial_write("ProsenjitOS: xHCI post-halt BAR finalization failed; rc = ");
+                    serial_hex64((uint64_t)(int64_t)rc);
+                    serial_write("\\n");
+                    pros_xhci_detach(&controller);
+                    continue;
+                }
+                serial_write("ProsenjitOS: xHCI BAR sizing after halt and full resource mapping passed\\n");
                 ++xhci_reset_count;
                 serial_write("ProsenjitOS: xHCI ownership/SMI/halt-reset passed; BDF = ");
                 serial_hex64(((uint64_t)pci_inventory[i].bus << 16) |
