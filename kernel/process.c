@@ -1449,6 +1449,9 @@ int process_set_state(struct pros_process *process, uint32_t state)
 int process_set_quarantined(struct pros_process *process, int quarantined)
 {
     int rc = -1;
+#ifndef PROSENJIT_HOST_TEST
+    int kick_peers = 0;
+#endif
     if (!process || !process_registry_cpu_allowed() ||
         (quarantined != 0 && quarantined != 1))
         return -1;
@@ -1467,6 +1470,10 @@ int process_set_quarantined(struct pros_process *process, int quarantined)
     if (quarantined) {
         if (was_quarantined) {
             rc = 0;
+#ifndef PROSENJIT_HOST_TEST
+            /* A prior send may have been ambiguous; repeated quarantine retries it. */
+            kick_peers = 1;
+#endif
             goto out;
         }
         if (state != PROS_PROCESS_READY &&
@@ -1485,6 +1492,10 @@ int process_set_quarantined(struct pros_process *process, int quarantined)
         if (process_exec_state(process) == PROS_EXEC_LOADING)
             __atomic_store_n(&process->exec_state, PROS_EXEC_POISONED,
                              __ATOMIC_RELEASE);
+#ifndef PROSENJIT_HOST_TEST
+        /* Stop remote CPUs from continuing to run a newly quarantined process. */
+        kick_peers = 1;
+#endif
         rc = 0;
         goto out;
     }
@@ -1507,6 +1518,14 @@ int process_set_quarantined(struct pros_process *process, int quarantined)
 
 out:
     pros_ticket_lock_release(&process_registry_lock, flags);
+#ifndef PROSENJIT_HOST_TEST
+    /*
+     * Send only after dropping process_registry_lock: the reschedule handler
+     * rechecks process/thread admission under that same registry path.
+     */
+    if (kick_peers)
+        (void)pros_smp_ipi_kick_online_cpus();
+#endif
     return rc;
 }
 
