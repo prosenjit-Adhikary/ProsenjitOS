@@ -2249,7 +2249,6 @@ static int pfs_file_truncate_unserialized(struct pros_vfs_file *file, uint64_t s
     {
         uint64_t previous = 0u;
         uint64_t first_removed = 0u;
-        uint64_t first_removed_next = 0u;
 
         while (current != 0u) {
             struct pros_prosenjitfs_extent extent;
@@ -2258,7 +2257,6 @@ static int pfs_file_truncate_unserialized(struct pros_vfs_file *file, uint64_t s
                 return pfs_vfs_error(rc);
             if (extent.logical_block >= keep_blocks) {
                 first_removed = current;
-                first_removed_next = extent.next;
                 break;
             }
             if (extent.logical_block > UINT64_MAX - extent.block_count)
@@ -2308,7 +2306,7 @@ static int pfs_file_truncate_unserialized(struct pros_vfs_file *file, uint64_t s
                     rc = PROSENJITFS_ECORRUPT;
                     goto truncate_abort;
                 }
-                prev_extent.next = first_removed_next;
+                prev_extent.next = 0u; /* the entire removed tail is freed below */
                 pfs_copy(prev_image, &prev_extent, sizeof(prev_extent));
                 pfs_put32(prev_image +
                           offsetof(struct pros_prosenjitfs_extent, checksum),
@@ -2320,7 +2318,7 @@ static int pfs_file_truncate_unserialized(struct pros_vfs_file *file, uint64_t s
                 if (rc != PROSENJITFS_OK)
                     goto truncate_abort;
             } else {
-                inode.extent_head = first_removed_next;
+                inode.extent_head = 0u;
             }
 
             scan = first_removed;

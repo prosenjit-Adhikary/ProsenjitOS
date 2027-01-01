@@ -1,0 +1,38 @@
+name: ProsenjitFS truncate regression
+
+on:
+  pull_request:
+    paths:
+      - "kernel/prosenjitfs.c"
+      - "kernel/vfs.c"
+      - "kernel/block.c"
+      - "kernel/include/**"
+      - "include/**"
+      - "tests/prosenjitfs_truncate_test.c"
+      - "tests/prosenjitfs_truncate_stubs.c"
+      - "scripts/test_prosenjitfs_truncate.sh"
+      - ".github/workflows/prosenjitfs-truncate.yml"
+  push:
+    paths:
+      - "kernel/prosenjitfs.c"
+      - "kernel/vfs.c"
+      - "kernel/block.c"
+      - "kernel/include/**"
+      - "include/**"
+      - "tests/prosenjitfs_truncate_test.c"
+      - "tests/prosenjitfs_truncate_stubs.c"
+      - "scripts/test_prosenjitfs_truncate.sh"
+      - ".github/workflows/prosenjitfs-truncate.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  truncate-regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run real ProsenjitFS regression
+        run: bash scripts/test_prosenjitfs_truncate.sh
