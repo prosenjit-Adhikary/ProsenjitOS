@@ -3,7 +3,7 @@ name: Package manager tests and source import
 on:
   push:
     paths:
-      - "artifacts/ProsenjitOS-package-manager-hardened.zip"
+      - "artifacts/pkgmgr-import/**"
       - ".github/workflows/pkg.yml"
       - "user/pkg/**"
       - "tools/pxpkg.c"
@@ -25,22 +25,32 @@ jobs:
           fetch-depth: 0
           persist-credentials: true
 
-      - name: Verify bundle and import source files
+      - name: Rebuild and verify the exact source bundle
         env:
           EXPECTED_SHA256: 404d1dfaac6dea9d251aff488661f9fbece1e936f7f3424acc0c3b2c7ab3cab0
-          TARGET_BRANCH: ${{ github.ref_name }}
-          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
           from pathlib import Path, PurePosixPath
+          import base64
           import hashlib
-          import os
           import stat
           import zipfile
 
-          archive = Path("artifacts/ProsenjitOS-package-manager-hardened.zip")
-          expected_sha = os.environ["EXPECTED_SHA256"]
+          encoded_dir = Path("artifacts/pkgmgr-import")
+          parts = sorted(encoded_dir.glob("[0-9][0-9].b64"))
+          if len(parts) != 14 or [p.name for p in parts] != [f"{i:02}.b64" for i in range(14)]:
+              raise SystemExit("package-manager import chunks incomplete or misnamed")
+
+          encoded = "".join(p.read_text(encoding="ascii").strip() for p in parts)
+          raw = base64.b64decode(encoded, validate=True)
+          expected_sha = "404d1dfaac6dea9d251aff488661f9fbece1e936f7f3424acc0c3b2c7ab3cab0"
+          actual_sha = hashlib.sha256(raw).hexdigest()
+          if actual_sha != expected_sha:
+              raise SystemExit(f"package-manager archive SHA-256 mismatch: {actual_sha}")
+
+          archive = Path("/tmp/ProsenjitOS-package-manager-hardened.zip")
+          archive.write_bytes(raw)
           expected = {
               ".github/workflows/pkg.yml",
               "docs/PACKAGE-MANAGER.md",
@@ -53,11 +63,6 @@ jobs:
               "user/pkg/pkg_internal.h",
               "user/pkg/pkg.h",
           }
-
-          raw = archive.read_bytes()
-          if hashlib.sha256(raw).hexdigest() != expected_sha:
-              raise SystemExit("package-manager source bundle SHA-256 mismatch")
-
           with zipfile.ZipFile(archive) as bundle:
               infos = bundle.infolist()
               names = [entry.filename for entry in infos]
@@ -73,16 +78,11 @@ jobs:
                       raise SystemExit(f"unsafe archive path: {entry.filename}")
                   if stat.S_ISLNK(mode) or entry.file_size > 100_000:
                       raise SystemExit(f"unsafe archive member metadata: {entry.filename}")
-
                   data = bundle.read(entry)
                   if len(data) != entry.file_size:
                       raise SystemExit(f"archive member size mismatch: {entry.filename}")
-
-                  # Keep the workflow currently performing this import. The
-                  # archived copy is its earlier standalone test definition.
                   if entry.filename == ".github/workflows/pkg.yml":
                       continue
-
                   target = Path.cwd().joinpath(*rel.parts)
                   if target.exists():
                       if not target.is_file() or target.read_bytes() != data:
@@ -90,11 +90,10 @@ jobs:
                       continue
                   target.parent.mkdir(parents=True, exist_ok=True)
                   target.write_bytes(data)
+          print(f"Verified source archive SHA-256: {actual_sha}")
           PY
 
       - name: Create source commit locally
-        env:
-          TARGET_BRANCH: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           git add docs/PACKAGE-MANAGER.md \
