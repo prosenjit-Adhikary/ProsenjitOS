@@ -1404,6 +1404,10 @@ int process_set_syscall_policy(struct pros_process *process, uint64_t policy) {
     /* Only a Super process may tighten its own policy at this layer. */
     if (process->security_level != PROS_SECURITY_SUPER)
         return -1;
+    if (__atomic_load_n(&process->execution_authority_valid,
+                        __ATOMIC_ACQUIRE) != 0u &&
+        (policy & ~process->syscall_policy) != 0u)
+        return -1; /* Artifact-held syscall rights may only be narrowed. */
     process->syscall_policy = policy;
     return 0;
 }
@@ -1416,6 +1420,14 @@ int process_apply_syscall_policy(struct pros_process *actor,
         (policy & ~PROSENJIT_SYSCALL_POLICY_ALL) != 0 ||
         actor->security_level != PROS_SECURITY_SUPER)
         return -1;
+    if (__atomic_load_n(&actor->execution_authority_valid,
+                        __ATOMIC_ACQUIRE) != 0u &&
+        (policy & ~actor->delegable_syscall_policy) != 0u)
+        return -1; /* A parent cannot grant beyond its delegable ceiling. */
+    if (__atomic_load_n(&target->execution_authority_valid,
+                        __ATOMIC_ACQUIRE) != 0u &&
+        (policy & ~target->syscall_policy) != 0u)
+        return -1; /* A target artifact's held ceiling is immutable. */
     target->syscall_policy = policy;
     return 0;
 }
