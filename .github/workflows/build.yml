@@ -698,6 +698,13 @@ jobs:
           fi
           echo "Native UEFI PE32+ loader -> Boot Protocol v1 -> PCI IDE/ATA -> ProsenjitFS root acceptance passed."
 
+      - name: Capture native UEFI ELF admission metadata
+        if: ${{ always() && steps.native_uefi_boot.outcome == 'failure' }}
+        run: |
+          {
+            readelf -W -h -l -S -s build/prosenjit.elf || true
+            objdump -h build/prosenjit.elf || true
+          } > build/qemu-native-uefi-kernel-elf.txt
       - name: Archive native UEFI failure trace
         if: ${{ always() && steps.native_uefi_boot.outcome == 'failure' }}
         uses: actions/upload-artifact@v4
@@ -706,6 +713,8 @@ jobs:
           path: |
             build/qemu-native-uefi-serial.log
             build/qemu-native-uefi-debug.log
+            build/qemu-native-uefi-kernel-elf.txt
+            build/prosenjit.elf
           if-no-files-found: warn
           retention-days: 7
 
