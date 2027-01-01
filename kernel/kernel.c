@@ -3776,6 +3776,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: persistent crash record self-test passed\n");
+#if defined(PROSENJIT_TEST_BOOT)
     int elf_selftest_rc = pros_elf_selftest();
     if (elf_selftest_rc != PROS_ELF_OK) {
         serial_write("ProsenjitOS: ERROR ELF validation negative self-test rc = ");
@@ -3784,6 +3785,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: ELF validation negative self-test passed\n");
+#endif
     if (pros_init_selftest() != PROS_INIT_OK) {
         serial_write("ProsenjitOS: ERROR /init filesystem-boundary self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
