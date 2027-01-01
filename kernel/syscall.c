@@ -725,8 +725,8 @@ ipc_receive_retry:
                                                 &exit_code, &blocked);
             (void)object_release(&process->object);
             if (rc != 0) {
-                registers[0] = rc == -2 || rc == -3
-                    ? PROSENJIT_SYSCALL_EAGAIN : PROSENJIT_SYSCALL_ECHILD;
+                registers[0] = rc == -1
+                    ? PROSENJIT_SYSCALL_ECHILD : PROSENJIT_SYSCALL_EAGAIN;
                 return;
             }
             if (blocked) {
