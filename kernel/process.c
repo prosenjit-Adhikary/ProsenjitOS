@@ -1375,6 +1375,7 @@ int process_set_execution_authority(struct pros_process *process,
         process_is_active(process) && process->pid == PROS_INIT_SUPERVISOR_PID &&
         process->parent_pid == 1u && process->parent != 0 &&
         process_is_registered_locked(process->parent) &&
+        process_is_active(process->parent) &&
         process->parent->pid == 1u &&
         process->security_level == PROS_SECURITY_LIMITED &&
         __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) ==
