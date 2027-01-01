@@ -184,17 +184,21 @@ static long torn_sector_recovered;
 static const char *check_torn_state(int a, int b, char *got, int *rc_out)
 {
     uint32_t durable_before, durable_after;
-    int rc;
+    int dirty_before, dirty_after, rc;
     *got = '?'; *rc_out = 0;
     context.locked = 0;
     durable_before = prosenjitfs_crc32c(media.data, sizeof(media.data));
+    dirty_before = ndirty();
     rc = prosenjitfs_mount(&fs, &device, 0);
     if (rc == PROSENJITFS_ECORRUPT) {
         durable_after = prosenjitfs_crc32c(media.data, sizeof(media.data));
+        dirty_after = ndirty();
         *rc_out = rc;
         *got = '!';
         if (durable_after != durable_before)
             return "rejected torn filesystem modified durable medium";
+        if (dirty_after != dirty_before || fs.mount.active)
+            return "rejected torn filesystem retained volatile writes or active mount";
         ++torn_sector_fail_closed;
         return NULL;
     }
