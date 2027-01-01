@@ -251,7 +251,7 @@ int main(void)
         make_device(&uefi_device, 0x8Au);
         uefi_device.bus = 0u;
         uefi = make_uefi_locator(storage, sizeof(storage), 0u, 1u, 1u);
-        CHECK(pros_ata_pio_resolve_uefi_atapi(
+        CHECK(pros_ata_pio_resolve_uefi_ide(
             uefi, &uefi_device, 1u, fake_read32, &uefi_fake,
             &uefi_io, &uefi_drive) == PROS_ATA_OK);
         CHECK(uefi_io == 0x1F0u && uefi_drive == 1u &&
@@ -259,7 +259,7 @@ int main(void)
 
         uefi_fake.reads = 0u;
         uefi = make_uefi_locator(storage, sizeof(storage), 1u, 0u, 0u);
-        CHECK(pros_ata_pio_resolve_uefi_atapi(
+        CHECK(pros_ata_pio_resolve_uefi_ide(
             uefi, &uefi_device, 1u, fake_read32, &uefi_fake,
             &uefi_io, &uefi_drive) == PROS_ATA_OK);
         CHECK(uefi_io == 0x170u && uefi_drive == 0u);
@@ -267,7 +267,7 @@ int main(void)
         uefi = make_uefi_locator(storage, sizeof(storage), 0u, 0u, 0u);
         uefi->path_bytes[4] = 0x11u; /* Not PNP0A03/PNP0A08. */
         uefi_io = 0xAAAAu; uefi_drive = 0xAAu;
-        CHECK(pros_ata_pio_resolve_uefi_atapi(
+        CHECK(pros_ata_pio_resolve_uefi_ide(
             uefi, &uefi_device, 1u, fake_read32, &uefi_fake,
             &uefi_io, &uefi_drive) == PROS_ATA_ENOTSUP);
         CHECK(uefi_io == 0xAAAAu && uefi_drive == 0xAAu);
@@ -275,7 +275,7 @@ int main(void)
         uefi = make_uefi_locator(storage, sizeof(storage), 0u, 0u, 0u);
         /* ATAPI LUN is the final two bytes of its node. */
         uefi->path_bytes[12u + 6u + 6u] = 1u;
-        CHECK(pros_ata_pio_resolve_uefi_atapi(
+        CHECK(pros_ata_pio_resolve_uefi_ide(
             uefi, &uefi_device, 1u, fake_read32, &uefi_fake,
             &uefi_io, &uefi_drive) == PROS_ATA_ENOTSUP);
 
@@ -283,7 +283,7 @@ int main(void)
         uefi->path_bytes[12u + 6u + 4u] = 0u;
         uefi_fake.class_word = 0x01010E00u; /* Primary channel in native mode. */
         uefi_device.prog_if = 0x0Eu;
-        CHECK(pros_ata_pio_resolve_uefi_atapi(
+        CHECK(pros_ata_pio_resolve_uefi_ide(
             uefi, &uefi_device, 1u, fake_read32, &uefi_fake,
             &uefi_io, &uefi_drive) == PROS_ATA_ENOTSUP);
         uefi_fake.class_word = 0x01018A00u;
@@ -291,18 +291,18 @@ int main(void)
 
         uefi = make_uefi_locator(storage, sizeof(storage), 0u, 0u, 0u);
         uefi->path_size--;
-        CHECK(pros_ata_pio_resolve_uefi_atapi(
+        CHECK(pros_ata_pio_resolve_uefi_ide(
             uefi, &uefi_device, 1u, fake_read32, &uefi_fake,
             &uefi_io, &uefi_drive) == PROS_ATA_EINVAL);
 
         uefi = make_uefi_locator(storage, sizeof(storage), 0u, 0u, 0u);
         uefi->path_bytes[uefi->path_size - 3u] = 0x01u; /* End Instance is ambiguous. */
-        CHECK(pros_ata_pio_resolve_uefi_atapi(
+        CHECK(pros_ata_pio_resolve_uefi_ide(
             uefi, &uefi_device, 1u, fake_read32, &uefi_fake,
             &uefi_io, &uefi_drive) == PROS_ATA_EINVAL);
 
         uefi = make_uefi_locator(storage, sizeof(storage), 0u, 0u, 0u);
-        CHECK(pros_ata_pio_resolve_uefi_atapi(
+        CHECK(pros_ata_pio_resolve_uefi_ide(
             uefi, &uefi_device, 0u, fake_read32, &uefi_fake,
             &uefi_io, &uefi_drive) == PROS_ATA_EINVAL);
     }
