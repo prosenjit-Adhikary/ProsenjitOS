@@ -2049,6 +2049,7 @@ static int process_selftest_run(void)
      * The thread remains scheduler-ineligible until process_commit_staged()
      * publishes READY, so the one-shot claim must accept NEW as well as READY.
      */
+    __atomic_store_n(&child.staged, 1u, __ATOMIC_RELEASE);
     __atomic_store_n(&child.state, PROS_PROCESS_NEW, __ATOMIC_RELEASE);
     if (process_exec_load_begin(&child) != 0 ||
         process_exec_load_finish(&child, 1) != 0 ||
@@ -2069,6 +2070,7 @@ static int process_selftest_run(void)
     if (process_exec_user_finish(&child) != 0 ||
         process_exec_state(&child) != PROS_EXEC_SPENT)
         return -74;
+    __atomic_store_n(&child.staged, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&child.state, PROS_PROCESS_READY, __ATOMIC_RELEASE);
     if (process_exec_unload_begin(&child) != 0 ||
         process_exec_state(&child) != PROS_EXEC_UNLOADING ||
