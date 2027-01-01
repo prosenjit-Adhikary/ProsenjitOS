@@ -1667,6 +1667,10 @@ static int process_selftest_run(void)
         return -31;
     if (child.parent != &parent || child.parent_pid != parent.pid)
         return -5;
+    /* Only the kernel-created /init supervisor may receive artifact authority. */
+    if (process_set_execution_authority(&child, 0u, 0u, 0u, 0u) == 0 ||
+        __atomic_load_n(&child.execution_authority_valid, __ATOMIC_ACQUIRE) != 0u)
+        return -33;
     if (process_set_state(&child, PROS_PROCESS_ZOMBIE) == 0 ||
         process_state(&child) != PROS_PROCESS_READY)
         return -32;
