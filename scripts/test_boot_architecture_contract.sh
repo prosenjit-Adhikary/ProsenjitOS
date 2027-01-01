@@ -33,6 +33,7 @@ echo "ProsenjitOS: boot architecture/documentation contract passed"
 grep -Fq 'PROSENJIT_BOOT_DEVICE_UEFI_PATH_V1' "$ABI"
 grep -Fq 'pros_boot_v1_decode_uefi_path_locator' "$PARSER"
 grep -Fq 'UEFI device-path handoff payload' "$DOC"
+grep -Fq 'clear `CR4.PCIDE` while paging is still enabled' "$DOC"
 
 # UEFI executes in compatibility mode before leaving IA-32e paging. Intel
 # requires CR4.PCIDE=0 before CR0.PG can be cleared; keep this order explicit.
