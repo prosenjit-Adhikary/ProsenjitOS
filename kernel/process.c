@@ -1107,6 +1107,17 @@ int process_loader_worker_init(void)
             0x50524F5300000001ULL,
             (uint64_t)(uintptr_t)process_exit_worker_entry) != 0)
         return -1;
+#ifndef PROSENJIT_HOST_TEST
+    struct pros_cpu_local *worker_cpu = kernel_cpu_current_local();
+    if (!worker_cpu || worker_cpu->logical_id >= 64u) {
+        (void)thread_set_state(&process_exit_worker_thread, PROS_THREAD_DEAD);
+        (void)thread_reap_kernel(&process_exit_worker_thread);
+        return -1;
+    }
+    /* Keep the reaper on BSP so the legacy PIT path can always wake its HLT. */
+    process_exit_worker_thread.cpu_affinity_mask =
+        1ULL << worker_cpu->logical_id;
+#endif
     if (thread_enqueue(&process_exit_worker_thread) != 0) {
         (void)thread_set_state(&process_exit_worker_thread, PROS_THREAD_DEAD);
         (void)thread_reap_kernel(&process_exit_worker_thread);
