@@ -76,6 +76,13 @@ static int process_current_count_locked(const struct pros_process *process,
 static int process_is_live(const struct pros_process *process);
 static int process_is_active(const struct pros_process *process);
 static int process_release_resources(struct pros_process *process);
+#if defined(PROSENJIT_TEST_BOOT)
+static volatile uint32_t process_test_fail_root_vnode_put;
+void process_test_fail_next_root_vnode_put(void)
+{
+    __atomic_store_n(&process_test_fail_root_vnode_put, 1u, __ATOMIC_RELEASE);
+}
+#endif
 static int process_has_children(const struct pros_process *process);
 static struct pros_process *process_list;
 static uint64_t next_pid = 1;
@@ -812,6 +819,11 @@ static int process_release_resources(struct pros_process *process) {
     }
     vnode = process->root_vnode;
     if (vnode) {
+#if defined(PROSENJIT_TEST_BOOT)
+        if (__atomic_exchange_n(&process_test_fail_root_vnode_put, 0u,
+                                __ATOMIC_ACQ_REL) != 0u)
+            return -1;
+#endif
         if (vfs_vnode_put(vnode) != PROS_VFS_OK) return -1;
         process->root_vnode = 0;
     }
@@ -1357,7 +1369,7 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code)
      */
     if (handle_table_validate(&child->handles, PROSENJIT_CAP_RIGHTS_ALL) != 0 ||
         address_space_can_destroy(&child->address_space) != 0 ||
-        ((child->root_vnode == NULL) != (child->cwd_vnode == NULL)) ||
+        /* Either vnode may already be released by a retryable prior reap. */
         (child->root_vnode &&
          (!child->root_vnode->initialized || !child->root_vnode->ops ||
           child->root_vnode->mount != child->root_mount ||
