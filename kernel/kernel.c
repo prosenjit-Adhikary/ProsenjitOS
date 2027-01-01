@@ -107,9 +107,11 @@ static volatile uint8_t *kernel_user_handoff_worker_marker;
 #define KERNEL_SMP_TEARDOWN_TEST_PID 0x534D5001ULL
 #define KERNEL_SMP_TEARDOWN_TEST_TID_BASE 0x534D5100ULL
 #define KERNEL_SMP_TEARDOWN_PROGRESS_MIN 256u
+#if defined(PROSENJIT_TEST_BOOT)
 static struct pros_process kernel_smp_teardown_process;
 static struct pros_thread kernel_smp_teardown_threads[PROS_CPU_TOPOLOGY_MAX_CPUS];
 static volatile uint64_t kernel_smp_teardown_progress[PROS_CPU_TOPOLOGY_MAX_CPUS];
+#endif
 
 /* Exact fault sites for the narrowly-scoped IA32_APIC_BASE helpers. */
 extern char pros_apic_rdmsr_fault_site[];
@@ -1950,6 +1952,7 @@ static void kernel_ap_admission_report_failure(
  * The receive handler must enter the per-CPU IDT path, issue exactly one EOI,
  * and retire the pending request before this coordinator accepts the result.
  */
+#if defined(PROSENJIT_TEST_BOOT)
 static int kernel_smp_map_private_user_stack(
     struct pros_process *process, uint64_t virtual_address)
 {
@@ -2515,6 +2518,7 @@ static int kernel_smp_runtime_tlb_reclaim_verify(
     serial_write("\n");
     return (int)remote_targets;
 }
+#endif
 
 static int kernel_ap_admit_ready_cpus(uint32_t expected_process_threads)
 {
@@ -4073,9 +4077,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
 
     struct pros_thread init_thread;
     struct pros_thread worker_thread;
+#if defined(PROSENJIT_TEST_BOOT)
     struct pros_thread worker_thread_2;
     struct pros_thread worker_thread_3;
     struct pros_thread worker_thread_4;
+#endif
     if (thread_manager_init() != 0 ||
         thread_kernel_selftest() != 0 ||
         thread_init(&init_thread, &init_process, 1,
