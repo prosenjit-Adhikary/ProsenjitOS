@@ -2565,3 +2565,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - AP idle admission preflight checks the ready native process, queued BSP affinity-pinned user-frame thread, and sole runnable-task invariant before publishing eligible APs ONLINE. The bounded CPU-local identity retry from #1000 remains.
 - Thread retirement tombstone is serialized with registry admission. New owner-thread registration is blocked at preflight and rechecked under the registry lock at final publication; quiescence also checks per-CPU current-process slots.
 - This update records source integration only. Exact #1002 Build/Boot and Security results must be re-run on the new head; no PASS is claimed here.
+
+
+## 2027-01-01 — Serialize native package-service workspace access
+
+- Cross-checked the kernel service against the package-core API contract. The service owns one shared manager/workspace, while the existing filesystem transaction lock only protects the core's transactional write path; read-only inspect/verify/entry-resolution calls also use the shared workspace.
+- Added a distinct atomic, non-blocking service API-admission guard around every public inspect/install/remove/rollback/verify/resolve operation. Concurrent or re-entrant access returns the explicit service status `PROS_PKG_SERVICE_EBUSY`; the existing filesystem transaction lock and VFS synchronization behavior are unchanged.
+- Extended the test-boot real-RootFS service selftest to verify re-entrant rejection. This proves the busy gate's fail-fast behavior only; it is not a claim of a concurrent AP/multi-vCPU package workload test.
+- Changed: `kernel/package_manager.c`, `kernel/include/package_manager.h`, `docs/PACKAGE-MANAGER.md`, and this log. The code candidate is based on parent `67aed939f6b6d51ac411a7c5577dc4872cfbd576` on `feature/native-pkgmgr-vfs-bridge-20270101`.
+- **Verification:** exact-head host tests, Build/Boot, Security Architecture, and the RootFS test-boot acceptance must be re-run on the new commit. No new-head PASS is claimed in this entry.

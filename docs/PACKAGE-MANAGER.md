@@ -22,6 +22,10 @@ The service prepares `/var/lib/prosenjit/packages` on the published ProsenjitFS 
 
 The package core does **not** rely on rename. Immutable version directories are addressed by the full 32-byte manifest SHA-256 digest. Database and pending state use two independent files (`db.0`/`db.1`, `pending.0`/`pending.1`) with sequence numbers and checksums. The transaction writes the older slot, calls `sync`, then mirrors the committed record. Recovery chooses the newest valid generation, rejects equal-generation divergent content, and never treats a no-op sync as durable.
 
+### Kernel-service workspace ownership
+
+The kernel service owns one shared package manager/workspace, including manifest buffers, database snapshots and file scratch storage. Every public service entry point (inspect, install, remove, rollback, verify and entry resolution) now takes a separate atomic API-admission guard before touching that state. The guard is non-blocking: a concurrent or re-entrant call returns `PROS_PKG_SERVICE_EBUSY`; it does not spin or assume scheduler-aware mutex support. The core filesystem transaction lock remains separate and continues to protect the package transaction contract. The test-boot RootFS selftest checks re-entrant busy rejection. This is not a multi-vCPU concurrent workload test; that acceptance gate remains open.
+
 ## Security gates
 
 - The package policy currently contains zero package-purpose trusted keys; unsigned installs are disabled. INIT_IMAGE keys are not reused. Native install/inspect therefore fails closed with a trust error.

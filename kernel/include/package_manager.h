@@ -6,6 +6,7 @@
 #define PROS_PKG_SERVICE_ESTATE -2
 #define PROS_PKG_SERVICE_EIO -3
 #define PROS_PKG_SERVICE_ENOTSUP -4
+#define PROS_PKG_SERVICE_EBUSY -5
 #define PROS_PKG_SERVICE_IMAGE_MAX (8u * 1024u * 1024u)
 #define PROS_PKG_SERVICE_FILE_MAX (1u * 1024u * 1024u)
 /* Kernel-only package service; not a userspace syscall ABI. */

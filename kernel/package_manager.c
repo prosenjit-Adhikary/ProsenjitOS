@@ -16,6 +16,9 @@ struct pkg_service {
     struct pros_pkg_fs fs;
     struct pros_pkg_policy policy;
     struct pros_pkg_manager manager;
+    /* Serializes every service call that shares manager/workspace memory. */
+    volatile uint32_t api_busy;
+    /* Core filesystem transaction admission remains a separate lock. */
     volatile uint32_t transaction_busy;
     uint8_t *scratch;
     uint8_t initialized;
@@ -308,29 +311,77 @@ static int pkg_service_ready(void) {
     return __atomic_load_n(&package_service_state,__ATOMIC_ACQUIRE)==PKG_SERVICE_READY &&
            package_service.initialized;
 }
+
+/*
+ * The package core has one shared workspace (manifests, database snapshots
+ * and scratch storage). Serialize every service entry point, including
+ * read-only inspect/verify/resolve calls. This is deliberately non-blocking:
+ * a concurrent or re-entrant caller gets EBUSY rather than spinning or
+ * depending on scheduler-aware mutex support.
+ */
+static int pkg_service_api_enter(void) {
+    uint32_t expected = 0u;
+
+    if (!pkg_service_ready())
+        return PROS_PKG_SERVICE_ESTATE;
+    if (!__atomic_compare_exchange_n(&package_service.api_busy, &expected, 1u,
+                                     0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+        return PROS_PKG_SERVICE_EBUSY;
+    return PROS_PKG_SERVICE_OK;
+}
+
+static void pkg_service_api_leave(void) {
+    __atomic_store_n(&package_service.api_busy, 0u, __ATOMIC_RELEASE);
+}
 int pros_pkg_service_install_image(const uint8_t *image,uint64_t length) {
+    int rc;
     if(!pkg_service_ready()) return PROS_PKG_SERVICE_ESTATE;
     if(!image || !length || length>PROS_PKG_SERVICE_IMAGE_MAX) return PROS_PKG_EINVAL;
-    if(!package_service.policy.key_count) return PROS_PKG_ETRUST;
-    return pros_pkg_install(&package_service.manager,image,length,0u);
+    rc=pkg_service_api_enter();
+    if(rc!=PROS_PKG_SERVICE_OK) return rc;
+    if(!package_service.policy.key_count) rc=PROS_PKG_ETRUST;
+    else rc=pros_pkg_install(&package_service.manager,image,length,0u);
+    pkg_service_api_leave();
+    return rc;
 }
 int pros_pkg_service_inspect_image(const uint8_t *image,uint64_t length) {
+    int rc;
     if(!pkg_service_ready()) return PROS_PKG_SERVICE_ESTATE;
     if(!image || !length || length>PROS_PKG_SERVICE_IMAGE_MAX) return PROS_PKG_EINVAL;
-    if(!package_service.policy.key_count) return PROS_PKG_ETRUST;
-    return pros_pkg_inspect(&package_service.manager,image,length);
+    rc=pkg_service_api_enter();
+    if(rc!=PROS_PKG_SERVICE_OK) return rc;
+    if(!package_service.policy.key_count) rc=PROS_PKG_ETRUST;
+    else rc=pros_pkg_inspect(&package_service.manager,image,length);
+    pkg_service_api_leave();
+    return rc;
 }
 int pros_pkg_service_remove(const char *id) {
-    return pkg_service_ready()?pros_pkg_remove(&package_service.manager,id):PROS_PKG_SERVICE_ESTATE;
+    int rc=pkg_service_api_enter();
+    if(rc!=PROS_PKG_SERVICE_OK) return rc;
+    rc=pros_pkg_remove(&package_service.manager,id);
+    pkg_service_api_leave();
+    return rc;
 }
 int pros_pkg_service_rollback(const char *id) {
-    return pkg_service_ready()?pros_pkg_rollback(&package_service.manager,id):PROS_PKG_SERVICE_ESTATE;
+    int rc=pkg_service_api_enter();
+    if(rc!=PROS_PKG_SERVICE_OK) return rc;
+    rc=pros_pkg_rollback(&package_service.manager,id);
+    pkg_service_api_leave();
+    return rc;
 }
 int pros_pkg_service_verify(const char *id) {
-    return pkg_service_ready()?pros_pkg_verify(&package_service.manager,id):PROS_PKG_SERVICE_ESTATE;
+    int rc=pkg_service_api_enter();
+    if(rc!=PROS_PKG_SERVICE_OK) return rc;
+    rc=pros_pkg_verify(&package_service.manager,id);
+    pkg_service_api_leave();
+    return rc;
 }
 int pros_pkg_service_resolve_entry(const char *id,char *path,uint64_t capacity) {
-    return pkg_service_ready()?pros_pkg_resolve_entry(&package_service.manager,id,path,capacity):PROS_PKG_SERVICE_ESTATE;
+    int rc=pkg_service_api_enter();
+    if(rc!=PROS_PKG_SERVICE_OK) return rc;
+    rc=pros_pkg_resolve_entry(&package_service.manager,id,path,capacity);
+    pkg_service_api_leave();
+    return rc;
 }
 
 #ifdef PROSENJIT_TEST_BOOT
@@ -373,6 +424,15 @@ int pros_pkg_service_selftest(void)
         return -12;
     if (pros_pkg_service_verify("com.test.app") != PROS_PKG_ENOTFOUND)
         return -13;
+
+    /* A nested service call must fail cleanly instead of racing shared state. */
+    if (pkg_service_api_enter() != PROS_PKG_SERVICE_OK)
+        return -14;
+    if (pros_pkg_service_verify("com.test.app") != PROS_PKG_SERVICE_EBUSY) {
+        pkg_service_api_leave();
+        return -15;
+    }
+    pkg_service_api_leave();
 
     return 0;
 }
