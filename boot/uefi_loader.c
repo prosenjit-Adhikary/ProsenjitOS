@@ -346,7 +346,7 @@ static EFI_STATUS read_kernel_file(struct efi_context *c,
     s=volume->open(volume,&file,file_path,EFI_OPEN_MODE_READ,0);
     if (s!=EFI_SUCCESS || !file) { (void)volume->close(volume); return s ? s : EFI_LOAD_ERROR; }
     if (!file->get_info || !file->read || !file->close) {
-        (void)file->close(file);
+        if (file->close) (void)file->close(file);
         (void)volume->close(volume);
         return EFI_UNSUPPORTED;
     }
