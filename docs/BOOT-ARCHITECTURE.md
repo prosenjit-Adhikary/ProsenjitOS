@@ -73,6 +73,13 @@ bounded fresh-map/`ExitBootServices()` retry. It makes no Boot Services call
 after a successful exit and enters the shared kernel bootstrap through a
 dedicated x86-64-to-compatibility-mode transition.
 
+The transition enters 32-bit compatibility mode before disabling paging. It
+must clear `CR4.PCIDE` while paging is still enabled, then clear `CR0.PG`;
+otherwise Intel processors can raise #GP when PCIDE remains set. The transition
+clears `CR4.LA57` only after paging is disabled. The assembly-level boot
+architecture contract test enforces this order so later handoff edits cannot
+silently regress it.
+
 The current kernel-side resolver supports only a direct bus-0 PCI IDE controller
 in legacy compatibility mode with a UEFI ATAPI messaging node. It matches one
 live PCI BDF and revalidates the controller identity before ATA PIO probing;
