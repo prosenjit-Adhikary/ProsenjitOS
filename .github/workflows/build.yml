@@ -452,6 +452,9 @@ jobs:
           require_log "ProsenjitOS: AP private IDT/GDT/TSS and bootstrap/IST stack preparation validated"
           if ! grep -Fq "ProsenjitOS: AP C-entry verified and READY; online/scheduler admission withheld" build/qemu-serial.log; then
             require_log "ProsenjitOS: AP startup skipped; firmware topology has no discovered AP candidates"
+            require_log "ProsenjitOS: SMP execution-trust N-18b/c real multi-CPU race skipped; BIOS ISO fixture has no AP candidates"
+          else
+            require_log "ProsenjitOS: SMP execution-trust N-18b/c real multi-CPU winner-order race tests passed"
           fi
           require_log "ProsenjitOS: x86-64 long mode active"
           require_log "ProsenjitOS: GRUB Multiboot2 translated to Boot Protocol v1; modules = 0x0000000000000001"

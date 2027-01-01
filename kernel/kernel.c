@@ -6668,8 +6668,16 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 serial_write("\n");
                 for (;;) __asm__ volatile ("cli; hlt");
             }
+        } else if (boot_ap_ready_count == 0u) {
+            /*
+             * The legacy SeaBIOS ISO fixture deliberately rejects its
+             * untrusted ACPI table and therefore has no admitted AP to run a
+             * cross-CPU race. This is an explicit fixture-only skip; the
+             * 2/4-vCPU UEFI repeated-boot gate still requires the PASS marker.
+             */
+            serial_write("ProsenjitOS: SMP execution-trust N-18b/c real multi-CPU race skipped; BIOS ISO fixture has no AP candidates\n");
         } else {
-            serial_write("ProsenjitOS: ERROR SMP execution-trust N-18b/c race requires an admitted AP\n");
+            serial_write("ProsenjitOS: ERROR SMP execution-trust N-18b/c race had READY AP candidates but none were admitted\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
 #endif
