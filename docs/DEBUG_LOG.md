@@ -2585,3 +2585,10 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Extended the kernel process lifecycle self-test to prove abort is rejected during `LOADING` and `AUTHORIZED`, then succeeds only after the execution transaction is explicitly returned to `EMPTY`; PID lookup remains hidden and the address space is reclaimed after a safe abort. `kernel.c` invokes this process self-test during boot.
 - No lock-order change or new lock was introduced. No staged process API was made externally visible. A failed/poisoned rollback remains retained rather than force-freed.
 - Exact-head Build/Boot and Security Architecture workflows are required after this code change; prior runs for older branch SHAs do not validate this commit. No build, boot, or cryptographic runtime PASS is claimed in this entry.
+
+
+## 2027-01-01 — Supervisor delegation admission self-test alignment
+
+- The latest code hardening requires the `/init` supervisor execution state to be `PROS_EXEC_SPENT` before child authority can be delegated. This correctly prevents a newly created process with pre-assigned artifact authority from spawning before its own authenticated first-user-thread publication.
+- Updated the process lifecycle self-test to assert delegation is denied while the supervisor is still `PROS_EXEC_EMPTY`, then drive the existing `EMPTY -> LOADING -> AUTHORIZED -> PUBLISHING -> SPENT` transition before testing the delegated-mask rejection and valid child-rights intersection. The production guard is unchanged.
+- The test models the lifecycle state transition, not a release-signed `/init` launch or real user-thread runtime; positive production signed-init acceptance remains a separate gate.
