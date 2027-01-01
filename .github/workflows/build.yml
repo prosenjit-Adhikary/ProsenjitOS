@@ -17,8 +17,8 @@ on:
         default: false
         type: boolean
 
-# Keep only the latest pending build for a pull request/branch. A running
-# build is allowed to finish so its diagnostics are not discarded.
+# Keep only the latest build for a pull request/branch. New commits cancel
+# superseded runs; success()-gated steps stop downstream tests after a failure.
 concurrency:
   group: prosenjitos-build-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
