@@ -76,6 +76,32 @@ class ManifestToolTests(unittest.TestCase):
                         "-inkey", str(public), "-in", str(message),
                         "-sigfile", str(signature)], check=True, capture_output=True)
 
+        # N-04: changing any signed authority field invalidates the signature.
+        tampered_message = self.root / "tampered-message"
+        tampered_prefix = bytearray(manifest[:128])
+        tampered_prefix[108] ^= 0x01
+        tampered_message.write_bytes(
+            b"ProsenjitOS:execution-manifest:v2:INIT_IMAGE\\0" +
+            bytes(tampered_prefix)
+        )
+        tampered = subprocess.run(
+            ["openssl", "pkeyutl", "-verify", "-rawin", "-pubin",
+             "-inkey", str(public), "-in", str(tampered_message),
+             "-sigfile", str(signature)], capture_output=True,
+        )
+        self.assertNotEqual(tampered.returncode, 0)
+
+        tampered_signature = self.root / "tampered-signature"
+        damaged = bytearray(manifest[128:])
+        damaged[0] ^= 0x80
+        tampered_signature.write_bytes(damaged)
+        tampered = subprocess.run(
+            ["openssl", "pkeyutl", "-verify", "-rawin", "-pubin",
+             "-inkey", str(public), "-in", str(message),
+             "-sigfile", str(tampered_signature)], capture_output=True,
+        )
+        self.assertNotEqual(tampered.returncode, 0)
+
     def test_rejects_zero_artifact_id(self):
         result = self.run_tool("--artifact-id", "00" * 16)
         self.assertNotEqual(result.returncode, 0)
