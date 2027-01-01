@@ -828,5 +828,17 @@ int pros_app_manifest_selftest(void)
     if (pros_app_manifest_parse(bytes, sizeof(bytes), &manifest) !=
         PROS_APP_MANIFEST_EARTIFACT)
         return -5;
+
+    /* Empty and replayed one-shot authorization handles never authorize. */
+    struct pros_app_authorization authorization = {0};
+    const uint8_t *verified_image = (const uint8_t *)1;
+    uint64_t verified_length = 1u;
+    if (pros_app_authorization_consume(&authorization, 0, image,
+            sizeof(image), &verified_image, &verified_length) != 0 ||
+        authorization.id != 0u || verified_image != 0 ||
+        verified_length != 0u)
+        return -6;
+    pros_app_authorization_clear(&authorization);
+    pros_app_authorization_clear(&authorization);
     return 0;
 }
