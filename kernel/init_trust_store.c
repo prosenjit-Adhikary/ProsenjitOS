@@ -33,17 +33,38 @@ static const struct pros_init_trust_key kernel_trust_keys[] = {
 
 #define PROS_INIT_TRUST_KEY_COUNT 1u
 
-#define INIT_POLICY_HELD_CAPS \
+/* Artifact ceilings and system policy are independent intersections. */
+#define INIT_ARTIFACT_HELD_CAPS \
     (PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE | \
      PROSENJIT_CAP_EXECUTE | PROSENJIT_CAP_DUPLICATE)
-#define INIT_POLICY_DELEGABLE_CAPS \
+#define INIT_SYSTEM_HELD_CAPS \
+    (PROSENJIT_CAP_RIGHTS_ALL & ~PROSENJIT_CAP_ADMIN & ~PROSENJIT_CAP_TRANSFER)
+#define INIT_ARTIFACT_DELEGABLE_CAPS \
     (PROSENJIT_CAP_READ | PROSENJIT_CAP_EXECUTE)
-#define INIT_POLICY_SYSCALLS \
+#define INIT_SYSTEM_DELEGATION_CAPS \
+    (PROSENJIT_CAP_READ | PROSENJIT_CAP_EXECUTE)
+#define INIT_ARTIFACT_HELD_SYSCALLS \
     (PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_GET_VERSION) | \
      PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_HANDLE_CLOSE) | \
      PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_HANDLE_DUP) | \
      PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_IPC_SEND) | \
      PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_IPC_RECEIVE))
+#define INIT_SYSTEM_HELD_SYSCALLS INIT_ARTIFACT_HELD_SYSCALLS
+#define INIT_ARTIFACT_DELEGABLE_SYSCALLS \
+    (PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_GET_VERSION) | \
+     PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_HANDLE_CLOSE) | \
+     PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_HANDLE_DUP) | \
+     PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_IPC_SEND) | \
+     PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_IPC_RECEIVE))
+#define INIT_SYSTEM_DELEGATION_SYSCALLS INIT_ARTIFACT_DELEGABLE_SYSCALLS
+
+#define INIT_POLICY_HELD_CAPS (INIT_ARTIFACT_HELD_CAPS & INIT_SYSTEM_HELD_CAPS)
+#define INIT_POLICY_DELEGABLE_CAPS \
+    (INIT_ARTIFACT_DELEGABLE_CAPS & INIT_SYSTEM_DELEGATION_CAPS)
+#define INIT_POLICY_HELD_SYSCALLS \
+    (INIT_ARTIFACT_HELD_SYSCALLS & INIT_SYSTEM_HELD_SYSCALLS)
+#define INIT_POLICY_DELEGABLE_SYSCALLS \
+    (INIT_ARTIFACT_DELEGABLE_SYSCALLS & INIT_SYSTEM_DELEGATION_SYSCALLS)
 
 /*
  * Stable v1 identity for the root supervisor artifact: "PROSENJITOSINIT" + 1.
@@ -145,14 +166,14 @@ int pros_init_artifact_policy_lookup(
         ((uint64_t)requested_delegable_capabilities &
          ~INIT_POLICY_DELEGABLE_CAPS) != 0u)
         return PROS_INIT_ARTIFACT_POLICY_CAPS;
-    if (((uint64_t)requested_syscalls & ~INIT_POLICY_SYSCALLS) != 0u)
+    if (((uint64_t)requested_syscalls & ~INIT_POLICY_HELD_SYSCALLS) != 0u)
         return PROS_INIT_ARTIFACT_POLICY_SYSCALLS;
 
     policy_out->minimum_release_sequence = minimum_release_sequence;
     policy_out->held_capability_ceiling = INIT_POLICY_HELD_CAPS;
     policy_out->delegable_capability_ceiling = INIT_POLICY_DELEGABLE_CAPS;
-    policy_out->held_syscall_ceiling = INIT_POLICY_SYSCALLS;
-    policy_out->delegable_syscall_ceiling = INIT_POLICY_SYSCALLS;
+    policy_out->held_syscall_ceiling = INIT_POLICY_HELD_SYSCALLS;
+    policy_out->delegable_syscall_ceiling = INIT_POLICY_DELEGABLE_SYSCALLS;
     policy_out->public_key = public_key;
     return PROS_INIT_ARTIFACT_POLICY_OK;
 }
@@ -231,8 +252,8 @@ int pros_init_trust_store_selftest(void)
             PROS_INIT_ARTIFACT_POLICY_OK ||
         policy.held_capability_ceiling != INIT_POLICY_HELD_CAPS ||
         policy.delegable_capability_ceiling != INIT_POLICY_DELEGABLE_CAPS ||
-        policy.held_syscall_ceiling != INIT_POLICY_SYSCALLS ||
-        policy.delegable_syscall_ceiling != INIT_POLICY_SYSCALLS ||
+        policy.held_syscall_ceiling != INIT_POLICY_HELD_SYSCALLS ||
+        policy.delegable_syscall_ceiling != INIT_POLICY_DELEGABLE_SYSCALLS ||
         policy.public_key != project_key)
         return -10;
     if (pros_init_artifact_policy_lookup(
