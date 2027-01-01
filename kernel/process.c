@@ -1513,6 +1513,56 @@ int process_set_execution_authority(struct pros_process *process,
     return valid ? 0 : -1;
 }
 
+/*
+ * Apply already artifact-bounded child authority. Only the root /init
+ * supervisor may create a v1 child; child-held rights must be contained in
+ * the supervisor's delegable set, and v1 children receive no onward rights.
+ */
+int process_set_child_execution_authority(struct pros_process *parent,
+                                          struct pros_process *child,
+                                          uint64_t held_capabilities,
+                                          uint64_t held_syscalls)
+{
+    if (!parent || !child || parent == child ||
+        !process_registry_cpu_allowed() ||
+        (held_capabilities & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
+        (held_syscalls & ~PROSENJIT_SYSCALL_POLICY_ALL) != 0u)
+        return -1;
+
+    uint64_t flags = pros_ticket_lock_acquire(&process_registry_lock);
+    uint64_t parent_delegable_caps =
+        __atomic_load_n(&parent->delegable_capability_policy, __ATOMIC_ACQUIRE);
+    uint64_t parent_delegable_syscalls =
+        __atomic_load_n(&parent->delegable_syscall_policy, __ATOMIC_ACQUIRE);
+    int valid = process_is_registered_locked(parent) &&
+        process_is_active(parent) && parent->pid == PROS_INIT_SUPERVISOR_PID &&
+        __atomic_load_n(&parent->execution_authority_valid, __ATOMIC_ACQUIRE) != 0u &&
+        process_is_registered_locked(child) && child->parent == parent &&
+        child->parent_pid == parent->pid &&
+        __atomic_load_n(&child->state, __ATOMIC_ACQUIRE) == PROS_PROCESS_NEW &&
+        process_exec_state(child) == PROS_EXEC_EMPTY &&
+        __atomic_load_n(&child->reaping, __ATOMIC_ACQUIRE) == 0u &&
+        __atomic_load_n(&child->execution_authority_valid, __ATOMIC_ACQUIRE) == 0u &&
+        child->user_entry == 0u && child->user_stack_top == 0u &&
+        thread_process_has_live(child) == 0 &&
+        (held_capabilities & ~parent_delegable_caps) == 0u &&
+        (held_syscalls & ~parent_delegable_syscalls) == 0u;
+    if (valid) {
+        __atomic_store_n(&child->capability_policy, held_capabilities,
+                         __ATOMIC_RELEASE);
+        __atomic_store_n(&child->syscall_policy, held_syscalls,
+                         __ATOMIC_RELEASE);
+        __atomic_store_n(&child->delegable_capability_policy, 0u,
+                         __ATOMIC_RELEASE);
+        __atomic_store_n(&child->delegable_syscall_policy, 0u,
+                         __ATOMIC_RELEASE);
+        __atomic_store_n(&child->execution_authority_valid, 1u,
+                         __ATOMIC_RELEASE);
+    }
+    pros_ticket_lock_release(&process_registry_lock, flags);
+    return valid ? 0 : -1;
+}
+
 int process_set_syscall_policy(struct pros_process *process, uint64_t policy) {
     if (!process || !process_registry_cpu_allowed() ||
         (policy & ~PROSENJIT_SYSCALL_POLICY_ALL) != 0u)
