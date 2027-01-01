@@ -44,7 +44,7 @@ static int pros_native_load(struct pros_process *process,
     struct pros_init_manifest manifest = {0};
     struct pros_init_authorization authorization = {0};
     uint8_t manifest_bytes[PROS_INIT_MANIFEST_BYTES];
-    const uint8_t *image = 0;
+    uint8_t *image = 0;
     uint64_t image_length = 0u;
     uint64_t manifest_length = 0u;
     int image_open = 0;
