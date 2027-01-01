@@ -2045,18 +2045,20 @@ static int process_selftest_run(void)
                             __ATOMIC_ACQUIRE) != 0u)
             return -44; /* N-27: pre-execution supervisor cannot spawn. */
 
-        /* Model the already-running /init supervisor for delegation tests. */
-        __atomic_store_n(&supervisor.exec_state, PROS_EXEC_SPENT,
-                         __ATOMIC_RELEASE);
-        if (process_set_execution_authority(
-                &supervisor, 0u, 0u, 0u, 0u) == 0)
-            return -36; /* One-shot policy cannot be widened/replaced. */
+        /*
+         * Model successful authenticated INIT_IMAGE loading and first CPL3
+         * thread publication through the real execution-state transitions.
+         * Do not force SPENT directly: load_begin() must consume EMPTY.
+         */
         if (process_exec_load_begin(&supervisor) != 0 ||
             process_exec_load_finish(&supervisor, 1) != 0 ||
             process_exec_user_claim(&supervisor) != 0 ||
             process_exec_user_finish(&supervisor) != 0 ||
             process_exec_state(&supervisor) != PROS_EXEC_SPENT)
             return -45; /* Model successful authenticated first-thread publication. */
+        if (process_set_execution_authority(
+                &supervisor, 0u, 0u, 0u, 0u) == 0)
+            return -36; /* One-shot policy cannot be widened/replaced. */
         if (process_set_child_execution_authority(
                 &supervisor, &delegated_child, PROSENJIT_CAP_WRITE, 0u) == 0 ||
             __atomic_load_n(&delegated_child.execution_authority_valid,
