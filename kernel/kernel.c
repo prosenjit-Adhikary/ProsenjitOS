@@ -3872,11 +3872,6 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     syscall_smp_ipc_test_configure(&smp_ipc_test_channel);
     process_set_current(&init_process);
-    if (syscall_selftest(&init_process) != 0) {
-        serial_write("ProsenjitOS: ERROR syscall dispatcher runtime self-test failed\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
-    serial_write("ProsenjitOS: syscall dispatcher ABI/policy self-test passed\n");
     if (process_state(&init_process) != PROS_PROCESS_NEW ||
         process_set_state(&init_process, PROS_PROCESS_RUNNING) != 0 ||
         process_state(&init_process) != PROS_PROCESS_RUNNING ||
@@ -4082,6 +4077,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR staged init publication after task preparation failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    /* The syscall policy self-test requires an active READY process. */
+    if (syscall_selftest(&init_process) != 0) {
+        serial_write("ProsenjitOS: ERROR syscall dispatcher runtime self-test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: syscall dispatcher ABI/policy self-test passed\n");
     if (thread_set_state(&init_thread, PROS_THREAD_READY) != 0 ||
         thread_set_state(&worker_thread, PROS_THREAD_READY) != 0) {
         serial_write("ProsenjitOS: ERROR thread scheduler task readiness failed\n");
