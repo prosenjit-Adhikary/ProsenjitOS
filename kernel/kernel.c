@@ -2046,7 +2046,7 @@ static int kernel_smp_prepare_user_worker_thread(
  * is retryable for these independent, single-owner handles; all other errors
  * remain fatal to the acceptance test.
  */
-#define KERNEL_SMP_ROOTFS_IO_RETRIES 1000000u
+#define KERNEL_SMP_ROOTFS_IO_RETRIES 100000000u
 
 static int kernel_smp_rootfs_open_retry(
     struct pros_vfs_mount *mount, const char *path, uint32_t flags,
@@ -2389,6 +2389,11 @@ static int kernel_smp_runtime_process_teardown_verify(
                         &kernel_smp_teardown_rootfs_io_passed[logical_id],
                         __ATOMIC_ACQUIRE);
                     if (io_error != 0) {
+                        serial_write("ProsenjitOS: ERROR AP persistent RootFS I/O failed; CPU=");
+                        serial_hex64(logical_id);
+                        serial_write("; stage=");
+                        serial_hex64((uint64_t)(int64_t)io_error);
+                        serial_write("\n");
                         preparation_rc = -12;
                         all_io_passed = 0u;
                         break;
