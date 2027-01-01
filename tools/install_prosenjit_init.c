@@ -670,6 +670,7 @@ int main(int argc, char **argv)
         goto out;
     }
 
+    printf("ProsenjitFS /init executable mode: 0755 verified.\n");
     printf("Owner-signed /init and /init.manifest installed and byte-verified.\n");
     printf("INIT_IMAGE release sequence: %" PRIu64 "\n",
            parsed_manifest.release_sequence);
