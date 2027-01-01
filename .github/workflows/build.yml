@@ -655,11 +655,25 @@ jobs:
             echo "::error::tee failed while recording native UEFI QEMU output: $tee_status"
             exit "$tee_status"
           fi
-          if [[ ! -s build/qemu-native-uefi-serial.log || ! -s build/qemu-native-uefi-debug.log ]]; then
-            echo "::error::Native UEFI QEMU did not produce required serial/debug logs"
+          if [[ ! -s build/qemu-native-uefi-serial.log ]]; then
+            echo "::error::Native UEFI QEMU produced no serial/firmware output"
+            if [[ -f build/qemu-native-uefi-debug.log ]]; then
+              tail -n 160 build/qemu-native-uefi-debug.log || true
+            fi
             exit 1
           fi
+          if [[ ! -f build/qemu-native-uefi-debug.log ]]; then
+            echo "::error::Native UEFI QEMU debug log file was not created"
+            exit 1
+          fi
+          echo "===== Native UEFI firmware/COM1 trace ====="
           cat build/qemu-native-uefi-serial.log
+          echo "===== Native UEFI guest-error trace (may be empty on a clean boot) ====="
+          if [[ -s build/qemu-native-uefi-debug.log ]]; then
+            tail -n 160 build/qemu-native-uefi-debug.log
+          else
+            echo "No QEMU guest errors were recorded."
+          fi
           require_uefi_log() {
             local marker="$1"
             if ! grep -Fq "$marker" build/qemu-native-uefi-serial.log; then
