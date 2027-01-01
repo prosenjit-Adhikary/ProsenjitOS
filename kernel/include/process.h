@@ -130,6 +130,11 @@ int process_apply_syscall_policy(struct pros_process *actor,
                                  struct pros_process *target,
                                  uint64_t policy);
 
+/* Kernel bootstrap only: grant to a registered NEW process before publication. */
+int process_grant_handle_staged(struct pros_process *process,
+                                struct pros_object *object,
+                                uint64_t rights,
+                                uint64_t *handle_out);
 int process_grant_handle(struct pros_process *process,
                          struct pros_object *object,
                          uint64_t rights,
