@@ -1692,8 +1692,16 @@ static int process_selftest_run(void)
      * omit it, in which case the ordinary-child denial below still runs.
      */
     struct pros_process supervisor;
+    struct pros_process root_fixture;
     struct pros_process *root_process = process_lookup(1u);
-    if (root_process) {
+    int root_fixture_owned = 0;
+    if (!root_process) {
+        if (process_create(0, &root_fixture, 1u, PROS_SECURITY_LIMITED) != 0)
+            return -34;
+        root_process = &root_fixture;
+        root_fixture_owned = 1;
+    }
+    {
         int32_t supervisor_exit = -1;
         const uint64_t held_caps = PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE;
         const uint64_t delegated_caps =
@@ -1725,6 +1733,15 @@ static int process_selftest_run(void)
             process_wait(root_process, supervisor.pid, &supervisor_exit) != 0 ||
             supervisor_exit != 0)
             return -37;
+    }
+    if (root_fixture_owned) {
+        if (process_exit(root_process, 0) != 0 ||
+            process_release_resources(root_process) != 0)
+            return -38;
+        __atomic_store_n(&root_process->state, PROS_PROCESS_DEAD,
+                         __ATOMIC_RELEASE);
+        if (process_unregister(root_process) != 0)
+            return -39;
     }
 
     if (process_create(0, &parent, 1001u, PROS_SECURITY_SUPER) != 0)
