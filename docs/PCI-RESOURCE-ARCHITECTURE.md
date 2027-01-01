@@ -8,13 +8,13 @@ A configuration write that reports an error is ambiguous: the device may still h
 
 ## Caller audit and quiescence boundary
 
-`pci_get_bar()` is a destructive sizing transaction, not a discovery primitive. Its only production caller is `pros_xhci_finalize_bar()`, reached after the xHCI driver has claimed OS ownership, disabled legacy SMI, and verified controller halt/reset with PCI bus mastering disabled. `pci_scan()` and ATA/EDD discovery do not size BARs. The compatibility `pci_map_mmio_bar()` wrapper also invokes `pci_get_bar()` and is reserved for explicitly quiesced callers; it is not used by generic enumeration or ATA discovery. New storage-controller drivers must use read-only assignment metadata for bootstrap and must not call the compatibility wrapper before a device-specific quiescence proof.
+`pci_get_bar_quiesced()` is the only public destructive sizing entry point. It requires a BDF-matched proof that OS ownership was claimed, PCI bus mastering is disabled, and the device is halted. Its only production caller is `pros_xhci_finalize_bar()`, after ownership handoff, legacy-SMI shutdown, and verified halt/reset; the caller re-disables and reads back bus mastering immediately before sizing. The raw sizing transaction is private to `pci.c`. The unguarded `pci_map_mmio_bar()` compatibility wrapper has been removed. `pci_scan()` and ATA/EDD discovery do not size BARs. New storage-controller drivers must use read-only assignment metadata for bootstrap and provide a device-specific quiescence proof before any later sizing transaction.
 
 ## Assignment is not extent
 
 `pci_read_bar_assignment()` is read-only. It returns the programmed base, type, attributes, BDF and PCI identity, but deliberately returns no BAR size. An assigned base is not proof of the resource aperture or its bounds.
 
-Only a separately validated `struct pros_pci_bar` snapshot containing both base and extent may be passed to `pci_map_mmio_bar_resource()`. Mapping validates power-of-two size, base alignment and overflow, maps exactly that snapshot, and does not re-size the BAR. The compatibility `pci_map_mmio_bar()` helper performs one sizing transaction and then maps that exact result; its caller must independently prove the target function is quiesced and exclusively owned before calling it.
+Only a separately validated `struct pros_pci_bar` snapshot containing both base and extent may be passed to `pci_map_mmio_bar_resource()`. Mapping validates power-of-two size, base alignment and overflow, maps exactly that snapshot, and does not re-size the BAR. The removed unguarded `pci_map_mmio_bar()` compatibility helper must not be reintroduced; callers must supply a validated resource snapshot to `pci_map_mmio_bar_resource()`.
 
 ## Storage-controller boundary
 
