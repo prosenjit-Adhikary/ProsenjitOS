@@ -1973,9 +1973,12 @@ static int process_selftest_run(void)
         process_state(&staged_child) != PROS_PROCESS_READY ||
         process_lookup(1003u) != &staged_child)
         return -72;
-    if (thread_terminate_process(&staged_child) != 0 ||
-        thread_reap_process(&staged_child) != 0 ||
-        process_exit(&staged_child, 33) != 0 ||
+    /*
+     * The exit/wait transaction owns the process reaping gate. It terminates
+     * the staged thread on exit and performs stack reclamation only from wait,
+     * after exclusive zombie-reap admission has closed new thread attachment.
+     */
+    if (process_exit(&staged_child, 33) != 0 ||
         process_wait(&parent, 1003u, &exit_code) != 0 || exit_code != 33)
         return -73;
 
